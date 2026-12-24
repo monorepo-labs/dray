@@ -6,6 +6,8 @@ use super::*;
 struct App {
     open: bool,
     passing: bool,
+    /// Whether the trigger is to get no focus back.
+    loose: bool,
     sub: Option<String>,
     picked: Vec<&'static str>,
 }
@@ -23,7 +25,7 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
     let mut layer = Layer::new();
     if s.open {
         let here = Item::new("Here").submenu(vec![pick("Now").into(), pick("Later").into()]);
-        let entries = vec![
+        let mut entries: Vec<Entry<App>> = vec![
             Item::new("Fork")
                 .submenu(vec![
                     Item::new("Locked").disabled(true).into(),
@@ -37,8 +39,13 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
             pick("Rename").keep_open().into(),
             pick("Delete").danger().into(),
         ];
-        Menu::new("m", At::Key("more".into(), Side::Bottom), entries)
-            .width(160.0)
+        if s.loose {
+            let act = |_: &mut App, tx: &mut Tx| tx.focus("under", true);
+            entries.push(Item::new("Go under").on_select(act).into());
+        }
+        let menu = Menu::new("m", At::Key("more".into(), Side::Bottom), entries);
+        let menu = if s.loose { menu.no_focus_return() } else { menu };
+        menu.width(160.0)
             .modal(!s.passing)
             .submenus(s.sub.clone(), |s: &mut App, sub| s.sub = sub)
             .build(&look, &mut layer, |s: &mut App, _| (s.open, s.sub) = (false, None));
@@ -49,6 +56,7 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
         .key("under")
         .absolute(600.0, 300.0)
         .size(80.0, 24.0)
+        .focusable(true)
         .on_press(|s: &mut App, _: &mut Tx| s.picked.push("under"));
     menus_close_on_blur::<App>(
         col().w_full().h_full().child(more).child(under).children(layer),
@@ -225,6 +233,24 @@ fn escape_shuts_the_whole_menu_and_gives_the_trigger_focus_back() {
     assert!(!rt.state.open);
     wait(&mut rt, 0.3);
     assert_eq!(focused(&rt).as_deref(), Some("more"));
+}
+
+#[test]
+fn a_menu_told_not_to_gives_no_focus_back_but_keeps_what_a_pick_put_somewhere() {
+    for (key, ends) in [(None, None), (Some("m/6"), Some("under"))] {
+        let mut rt = app(false);
+        rt.state.loose = true;
+        press(&mut rt, Key::Tab);
+        press(&mut rt, Key::Enter);
+        assert!(rt.state.open);
+        match key {
+            Some(row) => click(&mut rt, row),
+            None => press(&mut rt, Key::Escape),
+        }
+        wait(&mut rt, 0.3);
+        assert!(!rt.state.open);
+        assert_eq!(focused(&rt).as_deref(), ends);
+    }
 }
 
 #[test]

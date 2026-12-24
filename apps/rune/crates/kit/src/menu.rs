@@ -310,7 +310,8 @@ impl<S: 'static> Menu<S> {
         self
     }
 
-    /// Leaves focus alone as it closes, where a pick puts it somewhere itself.
+    /// Gives its trigger no focus as it closes, as a prevented `onCloseAutoFocus`
+    /// does. A pick that puts it somewhere itself still can.
     pub fn no_focus_return(mut self) -> Self {
         self.returns = false;
         self
@@ -383,7 +384,13 @@ impl<S: 'static> Menu<S> {
                 let surface = if returns {
                     surface.focus_return(&anchor)
                 } else {
-                    surface
+                    // Closing hands focus back to what had it before all the same.
+                    let trigger = anchor.clone();
+                    surface.on_unmount(move |_: &mut S, tx: &mut Tx| {
+                        if tx.focused() == Some(trigger.as_str()) {
+                            tx.blur();
+                        }
+                    })
                 };
                 float(surface, side, self.align, |e| {
                     e.anchored_fit(anchor, side, self.align, self.gap)
