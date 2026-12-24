@@ -93,8 +93,8 @@ fn paged(page: Page) -> bool {
 }
 
 /// Whether a view stays mounted once it is left. A terminal rests its shell when
-/// it goes, and Files starts and stops its reads on mounting, so hidden it would
-/// come back stale, as a pick of a bot's may hold Files. The pages are the same: Issues and Pulls poll while mounted.
+/// it goes, and Files starts and stops its reads on mounting, as a bot's pick of
+/// Files does. Issues and Pulls are left out alike: they poll while mounted.
 fn keeps(view: View) -> bool {
     !matches!(view, View::Terminal | View::Files | View::Pick)
 }

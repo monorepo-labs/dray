@@ -956,6 +956,8 @@ mod tests {
         assert!(app.welcome_bot().is_none(), "it has nothing to say");
         app.store.bots[0].greeting = vec!["Hi!".into()];
         assert!(app.welcome_bot().is_some());
+        app.set_view(NEW_TASK_ROW, View::Browser);
+        assert_eq!(app.new_task_view(), View::Chat, "a greeting's page has no tabs");
         app.act(Action::Go(Page::Issues), &mut tx);
         assert_eq!(app.nav.new_bot.as_deref(), Some("b"), "Issues is a page over it");
         app.act(Action::Go(Page::NewTask), &mut tx);

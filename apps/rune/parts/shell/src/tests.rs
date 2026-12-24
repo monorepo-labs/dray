@@ -226,6 +226,16 @@ fn another_task_starts_with_none_of_the_last_ones_views() {
 }
 
 #[test]
+fn a_closed_runs_view_is_let_go() {
+    let mut app = app();
+    app.open("idle");
+    app.part_mut::<State>().views = vec![View::Chat, View::Run];
+    app.part_mut::<State>().row = "idle".into();
+    remember(&mut app);
+    assert_eq!(app.part::<State>().unwrap().views, [View::Chat]);
+}
+
+#[test]
 fn what_reads_on_mounting_goes_when_it_is_left() {
     let mut rt = window();
     act(&mut rt, Action::Show(View::Files));

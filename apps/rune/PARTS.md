@@ -1030,6 +1030,8 @@ Files: `components/onboarding/Onboarding.tsx` `components/onboarding/Welcome.tsx
 
 First launch, the second half: a bot, importing sessions, a first task.
 
+Also here: installing the bundled `dray` CLI at launch, as the Tauri app does.
+
 Files: `components/onboarding/BotSteps.tsx` `components/onboarding/FirstTask.tsx` `components/onboarding/ImportStep.tsx` `lib/readerName.ts`
 
 ## Not needed
