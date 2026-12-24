@@ -321,7 +321,39 @@ mod a_home {
         let mut prefs = Prefs::default();
         run(&folder, &mut prefs);
         run(&folder, &mut prefs);
-        assert!(Got::read(&prefs) == Some(Got::All), "and no more than once");
+        assert!(Got::read(&prefs) == Some(Got::Missed), "and no more than once");
+    }
+
+    #[test]
+    fn with_no_store_where_it_should_be_is_owed_its_settings() {
+        let folder = Folder::new("missed");
+        let state = std::fs::read(fixture("dray-0.52.0").join("window-state.json")).unwrap();
+        folder.put(".config/com.yogesh.dray/.window-state.json", state);
+        let mut prefs = Prefs::default();
+        run(&folder, &mut prefs);
+        assert!(Got::read(&prefs) == Some(Got::Nothing));
+        run(&folder, &mut prefs);
+        assert!(Got::read(&prefs) == Some(Got::Missed));
+    }
+
+    #[test]
+    fn adds_its_work_in_hand_to_what_this_app_has_begun() {
+        let held = |id: &str| json!({ "id": id, "key": null, "message": id });
+        let mut prefs = Prefs::default();
+        prefs.set("ade.boatHeld", json!([held("own"), held("both")]));
+        prefs.set("dray.botMoves", json!([]));
+        let moved = json!([{ "id": "m", "bot": "b", "from": "local", "to": "srv1" }]);
+        let theirs = json!({ "ade.boatHeld": [held("both"), held("theirs")], "dray.botMoves": moved.clone() });
+        take(&mut prefs, theirs.as_object().unwrap().clone());
+        assert_eq!(
+            prefs.get("ade.boatHeld"),
+            Some(&json!([held("own"), held("both"), held("theirs")]))
+        );
+        assert_eq!(
+            prefs.get("dray.botMoves"),
+            Some(&moved),
+            "an empty list is no reason to lose it"
+        );
     }
 
     #[test]

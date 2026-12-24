@@ -16,7 +16,7 @@ Everything in `~/.dray` (dictation, sign-ins, trackers, the vault, machines, bot
 
 ## Rules
 
-- Once, before anything reads a preference. `dray.carried` in `rune-ui.json` says how far it got: `all`, `settings` (all but the work in hand, below) or `none`. A store that could not be read is tried on one more launch. By then this app has stars and a window of its own, and those stand.
+- Once, before anything reads a preference. `dray.carried` in `rune-ui.json` says how far it got: `all`, `settings` (all but the work in hand, below), `none` or `missed`. A store that could not be read, or was not where that app should have left it, is `none` and tried on one more launch, then `missed` for good. A version that finds the right place can look for `missed`. By then this app has stars and a window of its own, and those stand.
 - A release build does this whatever `DRAY_HOME` says: today's app keeps one store for them all.
 - The store is copied and the copy read, so nothing is written to and the other app may be running.
 - What this app already holds stands. Onboarding marks, stars and sandbox picks each go together or not at all.
@@ -32,7 +32,7 @@ The window's place becomes `window`. Its file has no scale: on a Mac and on Wayl
 ## What stays
 
 - **What is read again anyway:** `ade.fxModels`, `ade.githubRepos`, `dray.pictureSizes`, `dray.pictureRefused`.
-- **Work in hand while the other app is open:** `dray.botMoves` and `ade.boatHeld`. It sees to both itself, and two apps on one bot's move could undo it. They come over on the first launch that finds it shut, if they are still there. A held prompt goes into the draft, and into it again if the reader opens that app after.
+- **Work in hand while the other app is open:** `dray.botMoves` and `ade.boatHeld`. It sees to both itself, and two apps on one bot's move could undo it. They come over on the first launch that finds it shut, if they are still there. A held prompt goes into the message box, and into that app's too if the reader opens it after, but neither ever sends it by itself. A move both apps hold ends the same whichever asks: the servers keep how it went, by its id.
 - **A developer's own:** `dray.pretendHoliday`, `dray.holidayMoves`, `dray.dev.faceFinish`.
 - **The browser's profiles, sign-ins, history and tabs.** They are in `~/.dray/browser` and hold cookies. This app's browser keeps its own in `~/.dray/pages`.
 

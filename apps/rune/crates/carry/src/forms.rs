@@ -1,8 +1,10 @@
 //! What each setting looks like, there and here. The names are the same. There a
 //! value is text: JSON, or for a few the words themselves. Here it is the value.
 
+use serde::Deserialize;
 use serde_json::{Map, Value};
 use ui_base::dray_core::models::Effort;
+use ui_base::store::split::Split;
 use ui_theme::{Mode, Palette};
 
 /// The setting `key` as this app keeps it, or `None` for one it has no use for
@@ -110,7 +112,8 @@ fn shaped(key: &str, value: Value) -> Option<Value> {
         "dray.botMoves" => some(rows(value, |row| {
             has_words(row, &["id", "bot", "from", "to"]) && (row["chat"].is_null() || word(&row["chat"]))
         })),
-        "ade.handoff" | "ade.splitGroups" => rows(value, Value::is_object),
+        "ade.handoff" => rows(value, Value::is_object),
+        "ade.splitGroups" => rows(value, |row| Split::deserialize(row).is_ok()),
 
         "ade.offeredModels" | "ade.starredModelsByHarness" => {
             let lists = fields(value, |list| {

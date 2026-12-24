@@ -1,7 +1,7 @@
 //! Where the window was and how big, over a restart, as Tauri's window-state
 //! plugin keeps it.
 
-use rune::{App as Host, WindowPlacement};
+use rune::{App as Host, Tx, WindowPlacement};
 use serde::{Deserialize, Serialize};
 use ui_base::App;
 
@@ -57,6 +57,13 @@ impl Placed {
         self.scale == 0.0 && self.width > 0 && self.height > 0 && !self.maximized && !self.fullscreen
     }
 
+    /// Makes the window the size it is owed, once.
+    fn resize(&mut self, scale: f64, tx: &mut Tx) {
+        if let Some((w, h)) = self.owed_size.take() {
+            tx.resize_window_instant(((f64::from(w) / scale) as f32, (f64::from(h) / scale) as f32));
+        }
+    }
+
     /// A Mac's very first window is full screen, and so is the one after
     /// quitting in it. Behind that is the made size, centred, not the frame it had.
     fn opens(saved: Option<Placed>, mac: bool) -> Opens {
@@ -79,7 +86,8 @@ impl Placed {
 /// Opens the window as it was left, and hears where it goes from there.
 pub fn restore(host: Host<App>, app: &mut App) -> Host<App> {
     let saved: Option<Placed> = app.prefs.get(KEY).and_then(|v| serde_json::from_value(v.clone()).ok());
-    let in_points = cfg!(target_os = "macos") || std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let in_points = cfg!(target_os = "macos") || wayland;
     let unscaled = saved.filter(|p| in_points && p.unscaled());
     app.part_mut::<State>().place = Placed {
         owed: saved
@@ -91,9 +99,7 @@ pub fn restore(host: Host<App>, app: &mut App) -> Host<App> {
     };
     let host = host.on_placement(|app, now, tx| {
         let place = &mut app.part_mut::<State>().place;
-        if let Some((w, h)) = place.owed_size.take() {
-            tx.resize_window_instant(((f64::from(w) / now.scale) as f32, (f64::from(h) / now.scale) as f32));
-        }
+        place.resize(now.scale, tx);
         let owed = place.owed.take().filter(|at| *at != now.position && on_a_display(*at));
         place.moved(&now);
         if let (Some((x, y)), Some(handle)) = (owed, app.handle()) {
@@ -102,7 +108,16 @@ pub fn restore(host: Host<App>, app: &mut App) -> Host<App> {
         false
     });
     if unscaled.is_some() {
-        return host;
+        if !wayland {
+            return host;
+        }
+        // Which never tells of a placement, but does of the display it is on.
+        return host.on_window_geometry(|app, now, tx| {
+            if now.has_output {
+                app.part_mut::<State>().place.resize(now.scale_factor, tx);
+            }
+            false
+        });
     }
     match Placed::opens(saved, cfg!(target_os = "macos")) {
         Opens::New => host,
