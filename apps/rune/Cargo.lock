@@ -4705,10 +4705,19 @@ version = "0.1.0"
 name = "ui-markdown"
 version = "0.1.0"
 dependencies = [
+ "log",
+ "regex",
  "rune",
  "rune-kit-core",
+ "rune-markdown",
+ "serde_json",
+ "ui-base",
  "ui-code",
+ "ui-icons",
+ "ui-kit",
+ "ui-text",
  "ui-theme",
+ "url",
 ]
 
 [[package]]
