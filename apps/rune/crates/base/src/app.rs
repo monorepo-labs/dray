@@ -13,7 +13,7 @@ use ui_theme::{Palette, Theme, shell};
 use ui_turns::Transcript;
 use ui_wire::{Reply, Signal, Wire, error_text};
 
-use crate::{Action, Page, PanelTab, Part, Place, Prefs, Shortcut, View, pressed};
+use crate::{Action, Page, PanelTab, Part, Place, Prefs, Shortcut, TabFacts, View, pressed};
 
 /// Where the reader is.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -196,6 +196,11 @@ impl App {
         self.parts.iter().filter_map(|p| p.draw(place, self)).collect()
     }
 
+    /// What the first part with something in that tab says of it.
+    pub fn panel_tab(&self, tab: PanelTab, session: &str) -> Option<TabFacts> {
+        self.parts.iter().find_map(|p| p.panel_tab(tab, session, self))
+    }
+
     /// Floats something over the window: a menu, a dialog. Called while drawing.
     pub fn float(&self, build: impl FnOnce(&mut Layer)) {
         build(&mut self.layer.borrow_mut());
@@ -252,7 +257,9 @@ impl App {
             None => {
                 let (send, reply) = std::sync::mpsc::channel();
                 self.wire.call(cmd, args, move |reply| drop(send.send(reply)));
-                if let Ok(reply) = reply.try_recv() {
+                if let Ok(reply) = reply.try_recv()
+                    && reply != crate::snapshot::WAITING
+                {
                     land(self, reply, &mut Tx::default());
                 }
             }

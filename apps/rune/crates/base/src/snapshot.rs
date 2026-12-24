@@ -16,6 +16,9 @@ use crate::{App, Part};
 /// A name, and what puts the app in the state to draw.
 pub type Scene = (&'static str, fn(&mut App));
 
+/// A reply that never lands, for what the wait for one looks like.
+pub const WAITING: Reply = Err(Value::Null);
+
 /// Runs Rune's snapshot tool over `scenes`. `DRAY_UI_MODE=light` and
 /// `DRAY_UI_THEME=gruvbox` draw them in another look.
 pub fn run(scenes: &'static [Scene]) {
@@ -59,6 +62,16 @@ impl App {
         };
         let map: HashMap<_, _> = answers.iter().map(|(cmd, v)| (cmd.to_string(), answer(v))).collect();
         self.fixture_wire(Wire::fixture(map));
+    }
+
+    /// [`App::answers`] where one may be refused, or [`WAITING`] for good.
+    pub fn replies(&mut self, replies: &[(&str, Reply)]) {
+        let each = |(cmd, reply): &(&str, Reply)| {
+            let reply = reply.clone();
+            let answer = Arc::new(move |_: &Value| reply.clone()) as ui_wire::Answer;
+            (cmd.to_string(), answer)
+        };
+        self.fixture_wire(Wire::fixture(replies.iter().map(each).collect()));
     }
 
     /// [`App::answers`] for replies that read their call, or refuse it.
