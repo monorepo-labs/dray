@@ -62,6 +62,7 @@ fn mixed(app: &mut App) {
     setup(app, "idle");
     app.part_mut::<Rows>().remember("idle", |m| m.changes = true);
     app.part_mut::<Kept>().fill("idle");
+    holder::terminal(app, "idle");
 }
 
 fn plus(app: &mut App, sub: Option<&str>) {
@@ -103,12 +104,11 @@ fn bot(app: &mut App) {
 fn beside(app: &mut App, view: View) {
     setup(app, "login");
     app.store.land_sessions(holder::seeded_sessions());
-    app.part_mut::<Kept>()
-        .add("login", View::Terminal, "terminal:1", "Terminal");
+    holder::terminal(app, "login");
     app.part_mut::<Kept>().add("login", View::Browser, "blank:0", "New tab");
     app.part_mut::<Rows>().remember("login", |m| {
         (m.changes, m.files) = (true, true);
-        m.order = ["chat", "changes", "terminal:1", "blank:0", "files"]
+        m.order = ["chat", "changes", "terminal", "blank:0", "files"]
             .map(String::from)
             .to_vec();
     });
@@ -156,6 +156,7 @@ fn main() {
         ("strip-working", |app| {
             setup(app, "working");
             app.part_mut::<Kept>().fill("working");
+            holder::terminal(app, "working");
             app.nav.view = View::Files;
         }),
         ("strip-remote", |app| {
@@ -219,6 +220,8 @@ fn main() {
             setup(app, "idle");
             app.nav.page = Page::NewTask;
             app.part_mut::<Kept>().fill("new-task");
+            holder::terminal(app, "new-task");
+            app.store.terminals.unlight("new-task");
         }),
         ("new-task-plus", |app| {
             setup(app, "idle");

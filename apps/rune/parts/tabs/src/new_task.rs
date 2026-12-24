@@ -4,27 +4,41 @@
 
 use rune::{El, Tx};
 use ui_base::kit::Entry;
-use ui_base::{App, NEW_TASK_ROW as ROW, TabAct, TerminalPlace, View};
+use ui_base::{Action, App, NEW_TASK_ROW as ROW, TabAct, TermAct, TerminalPlace, View};
 
 use crate::marks::Mark;
 use crate::row::{Item, machines, rows};
 use crate::strip::{float_plus, plus, settled, tabs, terminal_entry};
 use crate::tab::Wiring;
+use crate::terminals;
 
 type MenuItem = ui_base::kit::Item<App>;
 
 const PAGE: &str = "new-task";
 
+/// What the page shows. A lit terminal wins, as its part draws over the page
+/// while there is one, and one closed from elsewhere gives the page back.
+fn on(app: &App) -> View {
+    match app.view_of(ROW) {
+        _ if app.store.terminals.lit(ROW).is_some() => View::Terminal,
+        View::Browser => View::Browser,
+        _ => View::Chat,
+    }
+}
+
+/// Puts the page or its browser on screen, which takes the lit terminal off it.
+fn show(app: &mut App, view: View, tx: &mut Tx) {
+    app.set_view(ROW, view);
+    if view != View::Terminal {
+        app.act(Action::Terminal(TermAct::Unlight(ROW.into())), tx);
+    }
+}
+
 pub fn items(app: &App) -> Vec<Item> {
-    let on = app.view_of(ROW);
+    let on = on(app);
     let mut items = vec![Item {
         closes: false,
-        ..Item::new(
-            PAGE,
-            Mark::NewTask,
-            "New task",
-            !matches!(on, View::Browser | View::Terminal),
-        )
+        ..Item::new(PAGE, Mark::NewTask, "New task", on == View::Chat)
     }];
     for view in [View::Browser, View::Terminal] {
         let kept = app.tabs(view, ROW).unwrap_or_default();
@@ -40,7 +54,7 @@ pub fn strip(app: &App) -> El {
         close,
         arranged: false,
     };
-    let gone = app.view_of(ROW) == View::Browser && app.tabs(View::Browser, ROW).is_some_and(|t| t.is_empty());
+    let gone = on(app) == View::Browser && app.tabs(View::Browser, ROW).is_some_and(|t| t.is_empty());
     let items = items(app);
     let lit = items.iter().find(|i| i.active).map(|i| i.key.clone());
     rows(app).remember(ROW, |m| m.saw(&lit));
@@ -57,7 +71,7 @@ pub fn strip(app: &App) -> El {
 
 fn pick(app: &mut App, key: &str, tx: &mut Tx) {
     let view = items(app).into_iter().find(|i| i.key == key).and_then(|i| i.view);
-    app.set_view(ROW, view.unwrap_or(View::Chat));
+    show(app, view.unwrap_or(View::Chat), tx);
     if view.is_some() {
         app.tab(ROW, TabAct::Pick(key), tx);
     }
@@ -69,18 +83,15 @@ fn close(app: &mut App, key: &str, tx: &mut Tx) {
         return;
     };
     app.tab(ROW, TabAct::Close(key), tx);
-    // The last shell gone, its view goes with it; the browser's own is kept in `strip`.
-    let left = app
-        .tabs(View::Terminal, ROW)
-        .is_some_and(|t| t.iter().any(|t| t.active));
-    if item.view == Some(View::Terminal) && item.active && !left {
+    // Closing the lit shell goes back to the page; the browser's own last page is kept in `strip`.
+    if item.view == Some(View::Terminal) && item.active {
         app.set_view(ROW, View::Chat);
     }
 }
 
 /// Closes the terminal or page on screen. False on the page itself.
 pub fn close_lit(app: &mut App, tx: &mut Tx) -> bool {
-    if !matches!(app.view_of(ROW), View::Browser | View::Terminal) {
+    if on(app) == View::Chat {
         return false;
     }
     if let Some(item) = items(app).into_iter().find(|i| i.active && i.closes) {
@@ -90,23 +101,13 @@ pub fn close_lit(app: &mut App, tx: &mut Tx) -> bool {
 }
 
 pub fn new_page(app: &mut App, tx: &mut Tx) {
-    app.set_view(ROW, View::Browser);
+    show(app, View::Browser, tx);
     app.tab(ROW, TabAct::NewPage, tx);
 }
 
 fn open(app: &mut App, place: &TerminalPlace, tx: &mut Tx) {
-    if let TerminalPlace::Machine { server } = place {
-        app.set_view(ROW, View::Terminal);
-        app.tab(
-            ROW,
-            TabAct::NewTerminal {
-                server,
-                home: true,
-                task: None,
-            },
-            tx,
-        );
-    }
+    show(app, View::Terminal, tx);
+    terminals::open(app, ROW, place, tx);
 }
 
 fn menu(app: &App) {

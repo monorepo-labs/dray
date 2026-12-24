@@ -3,14 +3,14 @@
 #[path = "../fixtures/holder.rs"]
 mod holder;
 
-use holder::{Holder, Kept};
+use holder::{Holder, Kept, terminal};
 use rune::{Key, KeyEvent, Mods, Tx};
 use ui_base::kit::At;
 use ui_base::{Action, App, Page, PanelTab, Part, TerminalPlace, Turn, Value, View, fixture, json};
 
 use crate::row::{Row, Rows, items, own_view, project_title, row, rows, turns};
 use crate::tasks::PickKind;
-use crate::{Tabs, acts, keys, new_task, rename, strip};
+use crate::{Tabs, acts, keys, new_task, rename, strip, terminals};
 
 fn on(session: &str) -> App {
     let mut app = App::with_parts(&[&Tabs, &Holder]);
@@ -24,6 +24,7 @@ fn on(session: &str) -> App {
 fn mixed() -> App {
     let mut app = on("idle");
     app.part_mut::<Kept>().fill("idle");
+    terminal(&mut app, "idle");
     rows(&app).remember("idle", |m| m.changes = true);
     drawn(&app);
     app
@@ -119,9 +120,9 @@ fn closing_the_lit_tab_moves_to_its_left_then_its_right() {
 #[test]
 fn closing_a_tab_that_is_not_lit_leaves_the_reader_where_they_are() {
     let mut app = mixed();
-    close(&mut app, "terminal:1");
+    close(&mut app, "terminal");
     assert_eq!(lit(&app).as_deref(), Some("chat"));
-    assert!(!drawn(&app).contains(&"terminal:1".into()));
+    assert!(!drawn(&app).contains(&"terminal".into()));
 }
 
 #[test]
@@ -172,9 +173,9 @@ fn a_shortcut_bound_to_a_digit_keeps_it() {
 fn the_close_chord_is_left_alone_on_chat() {
     let mut app = mixed();
     assert!(!chord(&mut app, 'w', false));
-    press(&mut app, "terminal:1");
+    press(&mut app, "terminal");
     assert!(chord(&mut app, 'w', false));
-    assert!(!drawn(&app).contains(&"terminal:1".into()));
+    assert!(!drawn(&app).contains(&"terminal".into()));
 }
 
 #[test]
@@ -504,20 +505,19 @@ fn a_subagent_opens_as_a_tab_in_its_own_sessions_row() {
 fn the_new_tab_page_becomes_a_view_in_its_own_slot() {
     let mut app = on("idle");
     acts::new_page(&mut app, &mut tx());
-    app.part_mut::<Kept>()
-        .add("idle", View::Terminal, "terminal:1", "Terminal");
-    assert_eq!(drawn(&app), ["chat", "blank:7", "terminal:1"]);
+    terminal(&mut app, "idle");
+    assert_eq!(drawn(&app), ["chat", "blank:7", "terminal"]);
     app.act(Action::Turn(Turn::Diff), &mut tx());
-    assert_eq!(drawn(&app), ["chat", "changes", "terminal:1"]);
+    assert_eq!(drawn(&app), ["chat", "changes", "terminal"]);
     assert_eq!(lit(&app).as_deref(), Some("changes"));
     // One the row already holds is lit instead of doubled.
     acts::new_page(&mut app, &mut tx());
     app.act(Action::Turn(Turn::Diff), &mut tx());
-    assert_eq!(drawn(&app), ["chat", "changes", "terminal:1"]);
+    assert_eq!(drawn(&app), ["chat", "changes", "terminal"]);
     acts::new_page(&mut app, &mut tx());
     let own = TerminalPlace::Own { server: "local".into() };
     app.act(Action::Turn(Turn::Terminal(own)), &mut tx());
-    assert_eq!(drawn(&app), ["chat", "changes", "terminal:1", "terminal:n1"]);
+    assert_eq!(drawn(&app), ["chat", "changes", "terminal", "terminal#2"]);
 }
 
 #[test]
@@ -580,6 +580,73 @@ fn the_new_task_row_closes_its_own_tabs_back_to_the_page() {
 }
 
 #[test]
+fn a_new_task_terminal_puts_the_page_away_until_it_is_left_or_closed() {
+    let mut app = on("idle");
+    app.nav.page = Page::NewTask;
+    let lit = |app: &App| new_task::items(app).into_iter().find(|i| i.active).map(|i| i.key);
+    let open = |app: &mut App| {
+        let home = TerminalPlace::Machine { server: "vps".into() };
+        terminals::open(app, "new-task", &home, &mut tx())
+    };
+    assert_eq!(open(&mut app), "terminal:home:vps");
+    assert_eq!(lit(&app).as_deref(), Some("terminal:home:vps"));
+    // Its part draws while one is lit, so the browser has to put it out.
+    new_task::new_page(&mut app, &mut tx());
+    assert_eq!(lit(&app).as_deref(), Some("blank:7"));
+    assert_eq!(app.store.terminals.lit("new-task"), None);
+    open(&mut app);
+    assert!(chord(&mut app, 'w', false));
+    assert_eq!(lit(&app).as_deref(), Some("new-task"));
+}
+
+#[test]
+fn a_terminal_comes_back_unlit_under_its_own_number() {
+    let mut app = on("idle");
+    let own = TerminalPlace::Own { server: "local".into() };
+    for _ in 0..2 {
+        acts::new_terminal(&mut app, &own, &mut tx());
+    }
+    assert_eq!(drawn(&app), ["chat", "terminal", "terminal#2"]);
+    close(&mut app, "terminal#2");
+    assert_eq!(lit(&app).as_deref(), Some("terminal"));
+    acts::reopen(&mut app, &mut tx());
+    assert_eq!(drawn(&app), ["chat", "terminal", "terminal#2"]);
+    assert_eq!(lit(&app).as_deref(), Some("terminal"));
+}
+
+#[test]
+fn a_terminal_names_the_machine_and_task_it_is_not_the_rows_own_for() {
+    let mut app = bot();
+    app.act(
+        Action::OpenTask {
+            id: "task-a".into(),
+            alone: false,
+        },
+        &mut tx(),
+    );
+    let of = |app: &App, key: &str| {
+        let item = items(app, &row(app).unwrap())
+            .into_iter()
+            .find(|i| i.key == key)
+            .unwrap();
+        (item.label, item.machine)
+    };
+    let title = app.store.session("task-a").unwrap().title.clone();
+    let task = TerminalPlace::Task {
+        server: "local".into(),
+        session: "task-a".into(),
+        title: title.clone(),
+        working: false,
+    };
+    let key = acts::new_terminal(&mut app, &task, &mut tx()).unwrap();
+    assert_eq!(key, "terminal:task:task-a");
+    assert_eq!(of(&app, &key), (format!("Terminal · {title}"), None));
+    let far = TerminalPlace::Machine { server: "vps".into() };
+    let key = acts::new_terminal(&mut app, &far, &mut tx()).unwrap();
+    assert_eq!(of(&app, &key), ("Terminal".into(), Some("vps".into())));
+}
+
+#[test]
 fn the_sheet_squares_its_corner_under_a_lit_first_tab() {
     let mut app = mixed();
     assert_eq!(strip::sheet_corner(&app), Some(0.0));
@@ -593,7 +660,7 @@ fn the_sheet_squares_its_corner_under_a_lit_first_tab() {
 #[test]
 fn only_a_page_has_a_right_click_menu() {
     let mut app = mixed();
-    acts::open_tab_menu(&mut app, "terminal:1", (1.0, 2.0));
+    acts::open_tab_menu(&mut app, "terminal", (1.0, 2.0));
     assert!(app.menu.is_none());
     acts::open_tab_menu(&mut app, "page:1", (1.0, 2.0));
     assert_eq!(app.menu.as_ref().map(|m| m.at.clone()), Some(At::Point(1.0, 2.0)));

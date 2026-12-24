@@ -2,8 +2,8 @@
 //! diff, pages, files, terminals, subagents and, for a bot, its tasks and picks,
 //! all tabs of one row the reader arranges however they like.
 //!
-//! The browser, Files and the terminal keep their own tabs and answer for them
-//! through [`Part::tabs`] and [`Part::tab`]; the row keeps the order. Dragging
+//! The browser and Files keep their own tabs and answer for them through
+//! [`Part::tabs`] and [`Part::tab`], and terminals are the store's; the row keeps the order. Dragging
 //! a tab out of it, and the group tabs that makes, are the `splits` part's.
 
 mod acts;
@@ -19,6 +19,7 @@ mod row;
 mod strip;
 mod tab;
 mod tasks;
+mod terminals;
 #[cfg(test)]
 mod tests;
 
@@ -27,7 +28,7 @@ mod tests;
 extern crate self as part_tabs;
 
 use rune::{El, KeyEvent, Tx};
-use ui_base::{Action, App, Part, Place, Turn, Value, View};
+use ui_base::{Action, App, Part, Place, Tab, TabAct, Turn, Value, View};
 
 pub use row::{Machine, Rename, Rows};
 pub use tasks::{Pick, PickKind};
@@ -67,6 +68,14 @@ impl Part for Tabs {
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         keys::key(key, app, tx)
+    }
+
+    fn tabs(&self, view: View, row: &str, app: &App) -> Option<Vec<Tab>> {
+        (view == View::Terminal).then(|| terminals::tabs(app, row))
+    }
+
+    fn tab(&self, row: &str, act: TabAct, app: &mut App, tx: &mut Tx) -> Option<Value> {
+        terminals::act(app, row, act, tx)
     }
 
     fn turns(&self, app: &App) -> Option<Vec<Turn>> {

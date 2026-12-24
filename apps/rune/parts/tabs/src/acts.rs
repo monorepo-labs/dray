@@ -17,6 +17,7 @@ use crate::tab::ease;
 use crate::tasks::{
     Pick, PickKind, TaskTab, close_pick, close_picks_on, close_task_tab, new_pick_target, open_task_tab,
 };
+use crate::terminals;
 
 /// The second click of a rename lands within this of the first.
 const DOUBLE: Duration = Duration::from_millis(400);
@@ -302,14 +303,8 @@ pub fn new_page(app: &mut App, tx: &mut Tx) {
 /// Every pick is a new shell. Answers its key.
 pub fn new_terminal(app: &mut App, place: &TerminalPlace, tx: &mut Tx) -> Option<Key> {
     let row = row(app)?;
-    let (server, home, task) = match place {
-        TerminalPlace::Own { server } => (server, false, None),
-        TerminalPlace::Task { server, session, .. } => (server, false, Some(session.as_str())),
-        TerminalPlace::Machine { server } => (server, true, None),
-    };
     show(app, &row, View::Terminal, tx);
-    let key = app.tab(&row.id, TabAct::NewTerminal { server, home, task }, tx)?;
-    key.as_str().map(String::from)
+    Some(terminals::open(app, &row.id, place, tx))
 }
 
 /// The new-tab page's cards: the blank on screen becomes the view in its own

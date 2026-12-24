@@ -1,13 +1,14 @@
-//! Stands in for the parts that keep a view's own tabs: the browser, Files and
-//! the terminal.
+//! Stands in for the parts that keep a view's own tabs: the browser and Files.
+//! It does what the terminal part does to the store, with no shell behind it.
 
 use std::collections::HashMap;
 
 use part_tabs::Machine;
 use rune::{Color, El, Tx, canvas, el, icon};
-use ui_base::icons::{dray, hero, lucide};
+use ui_base::icons::{dray, lucide};
+use ui_base::store::LOCAL;
 use ui_base::store::fixture::session_json;
-use ui_base::{App, Part, Tab, TabAct, Value, View, fixture, json};
+use ui_base::{Action, App, Part, Tab, TabAct, TermAct, Value, View, fixture, json};
 
 #[derive(Clone)]
 pub struct Own {
@@ -24,7 +25,6 @@ pub struct Kept {
     pub calls: Vec<String>,
     /// Refuses to close, as Files does over unsaved work.
     pub holds: bool,
-    next: usize,
 }
 
 impl Kept {
@@ -38,12 +38,11 @@ impl Kept {
         self.lit.insert((row.into(), view), key.into());
     }
 
-    /// Two pages, a file and a terminal.
+    /// Two pages and a file.
     pub fn fill(&mut self, row: &str) {
         self.add(row, View::Browser, "blank:0", "New tab");
         self.add(row, View::Browser, "page:1", "Rune — a native UI toolkit for Rust");
         self.add(row, View::Files, "file:/a/ViewTabs.tsx", "ViewTabs.tsx");
-        self.add(row, View::Terminal, "terminal:1", "Terminal");
     }
 
     #[allow(dead_code)]
@@ -52,6 +51,13 @@ impl Kept {
             self.add(row, View::Files, &format!("file:/a/{i}.rs"), &format!("part_{i}.rs"));
         }
     }
+}
+
+/// A row's own terminal, lit.
+pub fn terminal(app: &mut App, row: &str) {
+    let tab = app.store.new_terminal(row, LOCAL, false, None);
+    app.store.terminals.light(row, &tab.key);
+    app.store.terminals.add(row, tab);
 }
 
 pub struct Holder;
@@ -69,7 +75,6 @@ impl Part for Holder {
         Some(
             own.map(|o| Tab {
                 active: lit == Some(&o.key),
-                fixed: view == View::Terminal,
                 duplicates: o.key.starts_with("page:"),
                 fill: o.key.starts_with("page:").then(|| Color::srgb(0x1b1f3a)),
                 ..Tab::new(&o.key, mark(view, &o.key, muted), &o.label)
@@ -121,21 +126,31 @@ impl Part for Holder {
                 kept.add(row, View::Browser, "blank:7", "New tab");
                 Some(json!("blank:7"))
             }
-            TabAct::NewTerminal { .. } => {
-                kept.next += 1;
-                let key = format!("terminal:n{}", kept.next);
-                kept.add(row, View::Terminal, &key, "Terminal");
-                Some(json!(key))
-            }
             TabAct::Duplicate(_) => Some(Value::Null),
         }
+    }
+
+    fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
+        let Action::Terminal(act) = action else { return false };
+        let tabs = &mut app.store.terminals;
+        match act {
+            TermAct::Open(row, tab) => {
+                tabs.add(row, tab.clone());
+                tabs.light(row, &tab.key);
+            }
+            TermAct::Restore(row, tab) => tabs.add(row, tab.clone()),
+            TermAct::Light(row, key) => tabs.light(row, key),
+            TermAct::Unlight(row) => tabs.unlight(row),
+            TermAct::Close(row, key) => tabs.remove(row, key),
+            TermAct::Focus(_) => {}
+        }
+        true
     }
 }
 
 fn mark(view: View, key: &str, muted: Color) -> El {
     match view {
         View::Files => icon(&lucide::FILE, 14.0).color(muted),
-        View::Terminal => icon(&hero::COMMAND_LINE, 16.0).color(muted),
         _ if key.starts_with("blank:") => icon(&dray::GLOBE_FILLED, 16.0).color(muted),
         _ => {
             let disc = rune::Shape::new().fill_svg("M8 0a8 8 0 1 0 0 16A8 8 0 0 0 8 0Z", Color::srgb(0xf59e0b));

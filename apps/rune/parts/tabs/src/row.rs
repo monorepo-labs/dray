@@ -14,8 +14,7 @@ use crate::marks::Mark;
 use crate::order::{ClosedTabs, Kept, Key, reconcile};
 use crate::tasks::{Pick, PickKind, Picks, Strip, TaskTabs, strip_of};
 
-/// This Mac, or whatever machine the app attached to.
-pub const LOCAL: &str = "local";
+pub use ui_base::store::LOCAL;
 
 /// The machine a path lives on: another's is `dray://<server>/abs/path` (`transport.ts`).
 pub fn server_of(path: &str) -> &str {
