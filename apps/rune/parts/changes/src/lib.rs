@@ -14,13 +14,15 @@ mod reads;
 #[cfg(test)]
 mod tests;
 mod view;
+#[cfg(test)]
+mod window_tests;
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use rune::{El, KeyEvent, Tx, el};
 use ui_base::dray_core::store::SessionStatus;
-use ui_base::{Action, App, PanelTab, Part, Place, Shortcut, View, pressed};
+use ui_base::{Action, App, PanelTab, Part, Place, Shortcut, TabFacts, View, pressed};
 
 pub use crate::commit::SubTab;
 use crate::reads::{Reads, Slot};
@@ -36,8 +38,6 @@ struct State {
     panels: HashMap<String, panel::PanelState>,
     derived: panel::Derived,
     blank: ui_code::diff::DiffState,
-    /// Diffs drawn so far.
-    draws: std::cell::Cell<u64>,
 }
 
 fn state(app: &mut App) -> &mut State {
@@ -59,11 +59,28 @@ impl Part for Changes {
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         match place {
-            Place::View(View::Changes, id) => Some(view::view(app, id)),
+            Place::View(View::Changes, id) => Some(view::view(app, id, None)),
+            Place::Picked {
+                view: View::Changes,
+                tab,
+                session,
+                ..
+            } => Some(view::view(app, session, Some(tab))),
             Place::Panel(PanelTab::Changes, id) => Some(panel::panel(app, id)),
             Place::Overlay => Some(leaving(app)),
             _ => None,
         }
+    }
+
+    fn panel_tab(&self, tab: PanelTab, session: &str, app: &App) -> Option<TabFacts> {
+        if tab != PanelTab::Changes || session.is_empty() {
+            return None;
+        }
+        let read = held(app).reads.ranges.get(&(session.into(), Slot::Panel));
+        Some(TabFacts {
+            refreshing: Some(read.is_some_and(|r| r.loading)),
+            ..TabFacts::default()
+        })
     }
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
@@ -77,7 +94,7 @@ impl Part for Changes {
     }
 
     fn act(&self, action: &Action, app: &mut App, _tx: &mut Tx) -> bool {
-        if *action != Action::Refresh(PanelTab::Changes) {
+        if *action != Action::RefreshPanel(PanelTab::Changes) {
             return false;
         }
         if let Some(id) = app.nav.session.clone() {

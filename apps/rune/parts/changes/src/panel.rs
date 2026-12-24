@@ -1,21 +1,21 @@
 //! What the newest turn that wrote anything changed, file by file
 //! (`components/ChangesPanel.tsx`, and what `App.tsx` feeds it).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
 use std::rc::Rc;
 
-use rune::{Cursor, El, ScrollSpec, col, el, icon, memo, row, text};
+use rune::{Cursor, El, col, el, icon, memo, row, text};
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant, divider, focus_ring};
 use ui_base::{Action, App, View, fade, type_};
 use ui_code::diff::{DiffLabel, DiffView};
 
-use crate::bits::{COMPARE, centred, counts, file_icon, inks, note, ruled, size};
+use crate::bits::{COMPARE, centred, counts, file_icon, inks, note, ruled, scroller, size};
 use crate::changes::{Range, change_range, last_tool_result, split_path, writing_turns};
 use crate::data::{ChangeSet, ChangedFile, unreadable_text};
-use crate::reads::{self, FileWant, Slot, Spot, Want};
+use crate::reads::{self, FileRead, FileWant, Slot, Spot, Want};
 use crate::{Turns, busy, fx, held, state};
 
 #[derive(Default)]
@@ -23,6 +23,7 @@ pub struct PanelState {
     /// The rows the reader opened, by path, so a refresh leaves them open.
     open: HashSet<String>,
     turns: Turns,
+    scroll: Rc<Cell<f32>>,
 }
 
 /// The files `set` lists, each with a row of its own.
@@ -247,13 +248,8 @@ fn list(app: &App, id: &str, cwd: &str, set: &Rc<ChangeSet>) -> El {
             .children(open.then(|| file_body(app, id, cwd, set, file).key("body")))
             .child(divider(look).key("rule"))
     });
-    let rows = col()
-        .key("changes/files")
-        .scroll(ScrollSpec::default())
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .children(rows);
+    let at = held(app).panels.get(id).map(|p| &p.scroll);
+    let rows = scroller(format!("changes/files/{id}"), at).children(rows);
     col().w_full().h_full().min_h(0.0).child(ruled(look, head)).child(rows)
 }
 
@@ -314,11 +310,10 @@ fn file_body(app: &App, id: &str, cwd: &str, set: &ChangeSet, file: &ChangedFile
         move |app, _| reads::sync_file(app, of.clone(), want.clone())
     });
     let body = drawn(app, read, "Loading…").unwrap_or_else(|| {
-        let draws = &held(app).draws;
-        draws.set(draws.get() + 1);
-        // Never reused itself. It is here to name the lines' own memos apart,
-        // since every open diff calls its first line the same.
-        memo(format!("changes/diff/{}", file.path), draws.get(), || {
+        let version = (look.version(), id, read.map(FileRead::version));
+        // Also names the lines' own memos apart: every open diff calls its
+        // first line the same.
+        memo(format!("changes/diff/{}", file.path), version, || {
             let view = diff_view(app, &spot, "code".into()).whole(true);
             let code = ui_code::diff::dressed(view, look).build(app, &ui_code::diff::kit(look));
             // `--diffs-gap-block`, the library's own 8px over and under the code.
@@ -329,7 +324,7 @@ fn file_body(app: &App, id: &str, cwd: &str, set: &ChangeSet, file: &ChangedFile
 }
 
 /// What stands where a file's diff would be, or `None` once there is one.
-pub fn drawn(app: &App, read: Option<&reads::FileRead>, loading: &str) -> Option<El> {
+pub fn drawn(app: &App, read: Option<&FileRead>, loading: &str) -> Option<El> {
     let look = app.look();
     let Some(read) = read else {
         return Some(note(look, loading, false));
@@ -357,7 +352,11 @@ pub fn diff_view(app: &App, spot: &Spot, key: String) -> DiffView<App> {
         move |app: &mut App| {
             let all = state(app);
             let file = all.reads.files.get_mut(&set);
-            file.and_then(|f| f.diff.as_mut()).unwrap_or(&mut all.blank)
+            let diff = file.and_then(|f| {
+                f.touched += 1;
+                f.diff.as_mut()
+            });
+            diff.unwrap_or(&mut all.blank)
         },
     )
     .key(key)

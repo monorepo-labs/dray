@@ -1,19 +1,20 @@
 //! The Diff view: what is uncommitted, what has been committed, and the diff of
 //! whichever file is selected (`components/changes/ChangesView.tsx`).
 
+use std::cell::Cell;
 use std::rc::Rc;
 
-use rune::{Cursor, El, ScrollSpec, Side, col, el, memo, row, text};
+use rune::{Cursor, El, Side, col, el, memo, row, text};
 use ui_base::kit::{divider, focus_ring};
 use ui_base::theme::Theme;
-use ui_base::{App, Page, Shortcut, View, faces, fade, keycaps, radius, store::time, type_};
+use ui_base::{App, Page, Place, Shortcut, View, faces, fade, keycaps, radius, store::time, type_};
 
-use crate::bits::{centred, file_icon, size};
+use crate::bits::{centred, file_icon, scroller, size};
 use crate::changes::split_path;
 use crate::commit::{SubTab, commit_base, default_sub_tab};
 use crate::data::{ChangeSet, ChangedFile, Commit};
 use crate::panel::{spoken, write_revision};
-use crate::reads::{self, HeadRead, LogKind, LogRead, RangeRead, Slot, Want};
+use crate::reads::{self, HeadRead, LIVE_REFRESH_GAP, LogKind, LogRead, RangeRead, Slot, Timer, Want, after};
 use crate::{Pose, Turns, busy, fx, held, pane, state};
 
 /// Two lines of the interface's type, which a closed commit message is cut to.
@@ -39,6 +40,12 @@ pub struct ViewState {
     message: Option<String>,
     /// The commit whose message two lines cannot hold.
     clipped: Option<String>,
+    /// Where the reader left the list.
+    scroll: Rc<Cell<f32>>,
+    /// A bot row's tab, by the screen's name and not a session's.
+    picked: bool,
+    ticks: u64,
+    ticker: Timer,
 }
 
 impl ViewState {
@@ -68,6 +75,20 @@ impl ViewState {
 
 fn mine<'a>(app: &'a mut App, id: &str) -> &'a mut ViewState {
     state(app).views.entry(id.into()).or_default()
+}
+
+/// Reads a picked task's tree again as it works. No tool of its own is heard
+/// finishing here: its transcript is not held.
+fn tick(app: &mut App, id: &str) {
+    let next = state(app).reads.next();
+    let of = id.to_string();
+    let ticker = after(app, next, LIVE_REFRESH_GAP, move |app, _| {
+        if let Some(view) = state(app).views.get_mut(&of).filter(|v| v.ticker.is(next)) {
+            view.ticks += 1;
+            tick(app, &of);
+        }
+    });
+    mine(app, id).ticker = ticker;
 }
 
 /// Everything a draw works out from the reads, by reference.
@@ -119,12 +140,17 @@ fn derived(working: Option<&RangeRead>, branch: Option<&LogRead>) -> SubTab {
 
 /// ⌘⇧← and ⌘⇧→, only while the view is the one on screen.
 pub fn step(app: &mut App, by: isize) -> bool {
-    let Some(id) = app.nav.session.clone() else {
-        return false;
-    };
-    if app.nav.page != Page::Task || app.nav.view != View::Changes {
+    if app.nav.page != Page::Task {
         return false;
     }
+    let id = match app.nav.view {
+        View::Changes => app.nav.session.clone(),
+        _ => {
+            let mut views = held(app).views.iter();
+            views.find(|(_, v)| v.shown && v.picked).map(|(id, _)| id.clone())
+        }
+    };
+    let Some(id) = id else { return false };
     let at = now(app, &id).tab;
     // Past either end nothing is picked, so the default can still settle.
     if at.step(by) != at {
@@ -134,7 +160,9 @@ pub fn step(app: &mut App, by: isize) -> bool {
 }
 
 fn pick(app: &mut App, id: &str, tab: SubTab) {
-    mine(app, id).pick = Some(tab);
+    let view = mine(app, id);
+    view.pick = Some(tab);
+    view.scroll = Rc::default();
     fold(app, id);
 }
 
@@ -154,15 +182,29 @@ fn picked<'a>(set: Option<&'a Rc<ChangeSet>>, path: Option<&String>) -> Option<(
     Some((&**set, named.or(set.files.first())?))
 }
 
-pub fn view(app: &App, id: &str) -> El {
+/// `session`'s Diff view, or a bot row's `tab` on it, led by the tab's picker.
+pub fn view(app: &App, session: &str, tab: Option<&str>) -> El {
     let look = app.look();
-    let cwd = app.store.session(id).map(|i| i.cwd.clone()).unwrap_or_default();
-    let effects = effects(app, id, &cwd);
+    // Another tab, or the same one on another task, opens fresh.
+    let id = tab.map_or(session.into(), |tab| format!("{tab}:{session}"));
+    let id = id.as_str();
+    let picker = tab.and_then(|tab| app.draw(Place::PickTarget(tab)));
+    let cwd = app.store.session(session).map(|i| i.cwd.clone()).unwrap_or_default();
+    let effects = effects(app, id, session, tab.is_some(), &cwd);
     let now = now(app, id);
     let working = now.working.and_then(|w| w.changes.as_ref());
     if now.head.is_some_and(|h| h.settled && h.tree.is_none()) && working.is_none() {
         let note = centred(look, "This session is not in a git repository.", false, 24.0);
-        return col().w_full().h_full().min_h(0.0).child(effects).child(note);
+        let side = picker.map(|picker| side().child(picker));
+        let rule = side.is_some().then(|| rule(look));
+        return row()
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .child(effects)
+            .children(side)
+            .children(rule)
+            .child(col().grow(1.0).min_w(0.0).h_full().child(note));
     }
 
     let none = ViewState::default();
@@ -183,7 +225,8 @@ pub fn view(app: &App, id: &str) -> El {
     let list = match now.tab {
         SubTab::Uncommitted => match working {
             Some(set) if !set.files.is_empty() => {
-                scroller("changes/working").children(set.files.iter().map(|f| file_row(app, id, f, selected, now.tab)))
+                let rows = scroller(format!("changes/working/{id}"), Some(&view.scroll));
+                rows.children(set.files.iter().map(|f| file_row(app, id, f, selected, now.tab)))
             }
             Some(_) => said(look, "No uncommitted changes.", false),
             None => said(look, "Reading the working tree…", false),
@@ -197,11 +240,8 @@ pub fn view(app: &App, id: &str) -> El {
             history(app, id, log, kind, open, files, selected, empty)
         }
     };
-    let side = col()
-        .w(287.0)
-        .shrink_by(0.0)
-        .h_full()
-        .min_h(0.0)
+    let side = side()
+        .children(picker)
         .child(tabs(app, id, now.tab, working.map_or(0, |s| s.files.len())))
         .child(list);
 
@@ -224,18 +264,34 @@ pub fn view(app: &App, id: &str) -> El {
         .min_h(0.0)
         .child(effects)
         .child(side)
-        .child(el().w(1.0).h_full().shrink_by(0.0).fill(look.c.border))
+        .child(rule(look))
         .child(main)
+}
+
+fn side() -> El {
+    col().w(287.0).shrink_by(0.0).h_full().min_h(0.0)
+}
+
+fn rule(look: &Theme) -> El {
+    el().w(1.0).h_full().shrink_by(0.0).fill(look.c.border)
 }
 
 const NO_BRANCH: &str = "This branch has no commits of its own yet.";
 
 /// The reads, each asked again when what it was asked with moves.
-fn effects(app: &App, id: &str, cwd: &str) -> El {
+fn effects(app: &App, id: &str, session: &str, picked: bool, cwd: &str) -> El {
     let now = now(app, id);
-    let busy = busy(app, id);
-    let ended = held(app).views.get(id).map_or(0, |v| v.turns.ended);
-    let revision = write_revision(app, id, ended);
+    let busy = busy(app, session);
+    let (ended, ticks) = held(app).views.get(id).map_or((0, 0), |v| (v.turns.ended, v.ticks));
+    // What moves the logs, and what moves the tree.
+    let (ended, revision) = if picked {
+        let modified = app.store.session(session).map_or("", |i| &i.modified);
+        let ended = format!("{modified}:{busy}");
+        let revision = format!("{ended}:{ticks}");
+        (ended, revision)
+    } else {
+        (ended.to_string(), write_revision(app, session, ended))
+    };
     let working = Want {
         cwd: cwd.into(),
         baseline: now.head.and_then(|h| h.tree.clone()),
@@ -254,7 +310,7 @@ fn effects(app: &App, id: &str, cwd: &str) -> El {
     // The logs move as a turn ends; what an agent commits before that can wait.
     let log = |kind: LogKind, active: bool| {
         let (id, cwd) = (id.to_string(), cwd.to_string());
-        let deps = (cwd.clone(), ended, active);
+        let deps = (cwd.clone(), &ended, active);
         fx(kind.name(), deps, move |app, _| {
             reads::sync_log(app, &id, kind, &cwd, active);
         })
@@ -264,15 +320,32 @@ fn effects(app: &App, id: &str, cwd: &str) -> El {
 
     let of = || id.to_string();
     let (up, down, turns, folder, tip, tree, open, settle) = (of(), of(), of(), of(), of(), of(), of(), of());
+    let beat = of();
     let (here, there) = (cwd.to_string(), cwd.to_string());
     let (working_, commit_) = (working.clone(), commit.clone());
     el().key(format!("changes/view/{id}"))
         .absolute(0.0, 0.0)
-        .on_mount(move |app: &mut App, _| mine(app, &up).shown = true)
+        .on_mount(move |app: &mut App, _| {
+            let view = mine(app, &up);
+            (view.shown, view.picked) = (true, picked);
+        })
         .on_unmount(move |app: &mut App, _| {
             mine(app, &down).shown = false;
             state(app).reads.hide(&down, &[Slot::Working, Slot::Commit]);
+            // React unmounts a pick where it hides a session's own view.
+            if picked {
+                state(app).views.remove(&down);
+                state(app).reads.keep(|id| id != down);
+            }
         })
+        .children(picked.then(|| {
+            fx("tick", busy, move |app, _| {
+                mine(app, &beat).ticker = Timer::default();
+                if busy {
+                    tick(app, &beat);
+                }
+            })
+        }))
         .child(fx("turns", busy, move |app, _| mine(app, &turns).turns.see(busy)))
         // Another directory is another repository: the tab picked for one says
         // nothing about the other.
@@ -370,15 +443,6 @@ fn both_ways(prev: Vec<String>, next: Vec<String>) -> Vec<String> {
     }
 }
 
-fn scroller(key: &str) -> El {
-    col()
-        .key(key)
-        .scroll(ScrollSpec::default())
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-}
-
 /// A list's one line when it has no rows.
 fn said(look: &Theme, words: impl Into<String>, error: bool) -> El {
     let c = &look.c;
@@ -407,7 +471,7 @@ fn file_row(app: &App, id: &str, file: &ChangedFile, selected: Option<&str>, tab
         file.binary,
         &file.old_path,
     );
-    memo(format!("changes/file/{}", file.path), version, || {
+    memo(format!("changes/file/{id}/{}", file.path), version, || {
         let (muted, ink) = (look.c.muted_foreground, look.var("--sidebar-foreground"));
         let accent = look.var("--sidebar-accent");
         let (dir, name) = split_path(&file.path);
@@ -539,14 +603,16 @@ fn history(
             );
         focus_ring(look, e).on_press(move |app: &mut App| reads::load_more(app, &id, kind))
     });
-    scroller(kind.name()).children(error).children(rows).children(more)
+    let at = held(app).views.get(id).map(|v| &v.scroll);
+    let list = scroller(format!("{}/{id}", kind.name()), at);
+    list.children(error).children(rows).children(more)
 }
 
 fn commit_row(app: &App, id: &str, commit: &Commit, on: bool, kind: LogKind) -> El {
     let look = app.look();
     let when = time::relative(&commit.authored_at, app.now);
     memo(
-        format!("changes/commit/{}", commit.sha),
+        format!("changes/commit/{id}/{}", commit.sha),
         (
             look.version(),
             id,

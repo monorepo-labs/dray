@@ -4,8 +4,10 @@
 //! React runs these from effects. Here a screen draws an element whose key is
 //! the effect's dependencies (`fx` in lib.rs), and its mount calls `sync`.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use rune::Tx;
@@ -28,7 +30,7 @@ const FILE_BYTES_BUDGET: usize = 32 << 20;
 const REFRESH_DEBOUNCE: Duration = Duration::from_millis(300);
 /// While a turn runs, one read of the working tree per this long: each is five
 /// `git` spawns and a `git add -A` over the whole tree.
-const LIVE_REFRESH_GAP: Duration = Duration::from_secs(15);
+pub const LIVE_REFRESH_GAP: Duration = Duration::from_secs(15);
 /// One page of history.
 const LOG_PAGE: usize = 50;
 /// Pages read back for a turn that wrote before giving up: 256 turns.
@@ -97,7 +99,7 @@ pub struct RangeRead {
     /// The key and revision last read for. While they stand, nothing that could
     /// move the answer has happened.
     read_for: Option<(String, String)>,
-    timer: u64,
+    timer: Timer,
 }
 
 impl RangeRead {
@@ -156,7 +158,7 @@ struct Polled {
     cwd: String,
     started: bool,
     issued: u64,
-    timer: u64,
+    timer: Timer,
 }
 
 /// One file as a diff wants it.
@@ -168,7 +170,6 @@ pub struct FileWant {
     pub path: String,
     pub old_path: Option<String>,
     pub enabled: bool,
-    pub split: bool,
 }
 
 impl FileWant {
@@ -180,7 +181,6 @@ impl FileWant {
             path: file.path.clone(),
             old_path: file.old_path.clone(),
             enabled: !file.binary,
-            split: false,
         }
     }
 
@@ -198,7 +198,20 @@ pub struct FileRead {
     pub diff: Option<DiffState>,
     /// Tells this diff from every other one drawn: see `panel::diff_view`.
     pub made: u64,
+    /// Moves whenever the view changes the diff: a line selected, a fold opened.
+    pub touched: u64,
+    split: bool,
+    /// Where the reader left it, for a pane that comes back.
+    pub scroll: Rc<Cell<f32>>,
+    /// The read that is out, or 0.
     issued: u64,
+}
+
+impl FileRead {
+    /// What everything drawn of the diff follows from.
+    pub fn version(&self) -> (u64, u64, u64) {
+        (self.made, self.touched, self.diff.as_ref().map_or(0, DiffState::rev))
+    }
 }
 
 /// The read back for a turn that wrote above the held events.
@@ -207,6 +220,7 @@ struct Older {
     key: String,
     live: u64,
     tries: u32,
+    timer: Timer,
 }
 
 /// Where a file's diff is drawn: the session, and the panel row's path or
@@ -230,7 +244,7 @@ pub struct Reads {
 }
 
 impl Reads {
-    fn next(&mut self) -> u64 {
+    pub fn next(&mut self) -> u64 {
         self.last += 1;
         self.last
     }
@@ -269,17 +283,17 @@ impl Reads {
         for slot in slots {
             if let Some(r) = self.ranges.get_mut(&(id.into(), *slot)) {
                 r.read_for = None;
-                r.timer = 0;
+                r.timer = Timer::default();
             }
         }
         if slots.contains(&Slot::Working) {
             for kind in [LogKind::Branch, LogKind::History] {
                 if let Some(log) = self.logs.get_mut(&(id.into(), kind)) {
-                    log.polled.timer = 0;
+                    log.polled.timer = Timer::default();
                 }
             }
             if let Some(head) = self.heads.get_mut(id) {
-                head.polled.timer = 0;
+                head.polled.timer = Timer::default();
             }
         }
         if slots.contains(&Slot::Panel) {
@@ -318,13 +332,40 @@ fn parse<T: DeserializeOwned>(reply: Reply) -> Result<T, String> {
         .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
 }
 
-/// Runs `f` once `wait` is over. A snapshot has no clock, so there it never does.
-fn after(app: &App, wait: Duration, f: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
-    let Some(handle) = app.handle() else { return };
-    std::thread::spawn(move || {
-        std::thread::sleep(wait);
-        handle.update(f);
+/// A wait under way. Dropping it ends the wait, as `clearTimeout` does, so
+/// whoever holds one never has two.
+#[derive(Default)]
+pub struct Timer {
+    id: u64,
+    _waiting: Option<Sender<()>>,
+}
+
+impl Timer {
+    /// One that fired just before it was dropped still lands: this tells it.
+    pub fn is(&self, id: u64) -> bool {
+        self.id == id
+    }
+}
+
+/// Runs `f` once `wait` is over, unless what this answers is dropped first. A
+/// snapshot has no clock, so there it never does.
+pub fn after(app: &App, id: u64, wait: Duration, f: impl FnOnce(&mut App, &mut Tx) + Send + 'static) -> Timer {
+    let waiting = app.handle().map(|handle| {
+        wait_out(wait, move || {
+            handle.update(f);
+        })
     });
+    Timer { id, _waiting: waiting }
+}
+
+pub fn wait_out(wait: Duration, f: impl FnOnce() + Send + 'static) -> Sender<()> {
+    let (waiting, dropped) = mpsc::channel();
+    std::thread::spawn(move || {
+        if dropped.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
+            f();
+        }
+    });
+    waiting
 }
 
 /// How long a live range waits before its next read.
@@ -358,7 +399,7 @@ pub fn sync_range(app: &mut App, id: &str, slot: Slot, want: Want) {
         r.in_flight = false;
         r.issued = 0;
     }
-    r.timer = timer;
+    r.timer = Timer::default();
     r.want = want;
     let Some(key) = key.filter(|_| r.want.active) else {
         r.read_for = None;
@@ -374,16 +415,20 @@ pub fn sync_range(app: &mut App, id: &str, slot: Slot, want: Want) {
         return;
     }
     let wait = wait_for(r.want.busy, r.last_read.map(|at| at.elapsed()));
-    let id = id.to_string();
-    after(app, wait, move |app, _| {
-        let Some(r) = state(app).reads.ranges.get_mut(&(id.clone(), slot)) else {
+    let at = (id.to_string(), slot);
+    let of = at.clone();
+    let waiting = after(app, timer, wait, move |app, _| {
+        let Some(r) = state(app).reads.ranges.get_mut(&of) else {
             return;
         };
-        if r.timer == timer {
+        if r.timer.is(timer) {
             r.read_for = Some(mark);
-            read_range(app, &id, slot);
+            read_range(app, &of.0, slot);
         }
     });
+    if let Some(r) = state(app).reads.ranges.get_mut(&at) {
+        r.timer = waiting;
+    }
 }
 
 /// Reads a range now, whatever the debounce says: the refresh button.
@@ -430,18 +475,23 @@ pub fn sync_file(app: &mut App, spot: Spot, want: FileWant) {
     if file.key != key {
         *file = FileRead {
             key: key.clone(),
+            split: file.split,
             ..FileRead::default()
         };
     }
-    file.issued = token;
     if !want.enabled {
+        file.issued = 0;
         file.diff = None;
         return;
     }
     if held.is_some() || file.versions.is_some() {
         file.versions = held.or(file.versions.take());
-        return build(file, &want, made);
+        return build(file, &want.path, made);
     }
+    if file.issued != 0 {
+        return;
+    }
+    file.issued = token;
     let args = json!({
         "cwd": want.cwd, "base": want.base, "head": want.head,
         "path": want.path, "oldPath": want.old_path,
@@ -456,14 +506,32 @@ pub fn sync_file(app: &mut App, spot: Spot, want: FileWant) {
         let Some(file) = reads.files.get_mut(&spot).filter(|f| f.issued == token) else {
             return;
         };
+        file.issued = 0;
         match landed {
             Ok(versions) => {
+                file.error = None;
                 file.versions = Some(versions);
-                build(file, &want, made);
+                build(file, &want.path, made);
             }
             Err(e) => file.error = Some(e),
         }
     });
+}
+
+/// One column or two. Drawing alone: the text already read, or on its way, is
+/// the same.
+pub fn set_split(app: &mut App, spot: Spot, split: bool) {
+    let file = state(app).reads.files.entry(spot).or_default();
+    file.split = split;
+    if let Some(diff) = &mut file.diff {
+        lay_out(diff, split);
+    }
+}
+
+fn lay_out(diff: &mut DiffState, split: bool) {
+    diff.set_mode(if split { DiffMode::Split } else { DiffMode::Unified });
+    // Two columns scroll together only while their lines may run on.
+    diff.set_wrap(!split);
 }
 
 /// A closed row: its diff goes, and what was read stays.
@@ -474,7 +542,7 @@ pub fn close_file(app: &mut App, spot: &Spot) {
     }
 }
 
-fn build(file: &mut FileRead, want: &FileWant, made: u64) {
+fn build(file: &mut FileRead, path: &str, made: u64) {
     let Some(versions) = file.versions.clone().filter(|v| v.unreadable.is_none()) else {
         return;
     };
@@ -484,16 +552,14 @@ fn build(file: &mut FileRead, want: &FileWant, made: u64) {
     }
     let diff = file
         .diff
-        .get_or_insert_with(|| diff::state(&want.path, &side(&versions.old_text), &side(&versions.new_text)));
-    diff.set_mode(if want.split { DiffMode::Split } else { DiffMode::Unified });
-    // Two columns scroll together only while their lines may run on.
-    diff.set_wrap(!want.split);
+        .get_or_insert_with(|| diff::state(path, &side(&versions.old_text), &side(&versions.new_text)));
+    lay_out(diff, file.split);
 }
 
 /// Whether this is the first read of its directory, which waits for nothing:
 /// there is nothing on screen to keep.
-fn first(polled: &mut Polled, timer: u64) -> bool {
-    polled.timer = timer;
+fn first(polled: &mut Polled) -> bool {
+    polled.timer = Timer::default();
     !std::mem::replace(&mut polled.started, true)
 }
 
@@ -509,16 +575,19 @@ pub fn sync_head(app: &mut App, id: &str, cwd: &str) {
         *head = HeadRead::default();
         head.polled.cwd = cwd.into();
     }
-    if first(&mut head.polled, timer) {
+    if first(&mut head.polled) {
         return read_head(app, id);
     }
-    let id = id.to_string();
-    after(app, REFRESH_DEBOUNCE, move |app, _| {
-        let head = state(app).reads.heads.get(&id);
-        if head.is_some_and(|h| h.polled.timer == timer) {
-            read_head(app, &id);
+    let of = id.to_string();
+    let waiting = after(app, timer, REFRESH_DEBOUNCE, move |app, _| {
+        let head = state(app).reads.heads.get(&of);
+        if head.is_some_and(|h| h.polled.timer.is(timer)) {
+            read_head(app, &of);
         }
     });
+    if let Some(head) = state(app).reads.heads.get_mut(id) {
+        head.polled.timer = waiting;
+    }
 }
 
 fn read_head(app: &mut App, id: &str) {
@@ -547,19 +616,23 @@ pub fn sync_log(app: &mut App, id: &str, kind: LogKind, cwd: &str, active: bool)
         log.polled.cwd = cwd.into();
     }
     if cwd.is_empty() || !active {
-        log.polled.timer = 0;
+        log.polled.timer = Timer::default();
         return;
     }
-    if first(&mut log.polled, timer) {
+    if first(&mut log.polled) {
         return read_log(app, id, kind);
     }
-    let id = id.to_string();
-    after(app, REFRESH_DEBOUNCE, move |app, _| {
-        let log = state(app).reads.logs.get(&(id.clone(), kind));
-        if log.is_some_and(|l| l.polled.timer == timer) {
-            read_log(app, &id, kind);
+    let at = (id.to_string(), kind);
+    let of = at.clone();
+    let waiting = after(app, timer, REFRESH_DEBOUNCE, move |app, _| {
+        let log = state(app).reads.logs.get(&of);
+        if log.is_some_and(|l| l.polled.timer.is(timer)) {
+            read_log(app, &of.0, kind);
         }
     });
+    if let Some(log) = state(app).reads.logs.get_mut(&at) {
+        log.polled.timer = waiting;
+    }
 }
 
 fn read_log(app: &mut App, id: &str, kind: LogKind) {
@@ -642,7 +715,11 @@ pub fn sync_older(app: &mut App, id: &str, before: Option<u64>, need: usize) {
         return;
     }
     let live = reads.next();
-    let older = Older { key, live, tries: 0 };
+    let older = Older {
+        key,
+        live,
+        ..Older::default()
+    };
     reads.older.insert(id.into(), older);
     read_older(
         app,
@@ -679,9 +756,9 @@ fn read_older(app: &mut App, id: String, live: u64, from: u64, mut hunt: Hunt) {
                 log::warn!("reading back for the changes panel: {e}");
                 let wait = OLDER_RETRY_MAX.min(Duration::from_secs(1 << older.tries.min(5)));
                 older.tries += 1;
-                let need = hunt.need;
-                return after(app, wait, move |app, _| {
-                    let still = state(app).reads.older.get(&id).is_some_and(|o| o.live == live);
+                let (need, of) = (hunt.need, id.clone());
+                let waiting = after(app, live, wait, move |app, _| {
+                    let still = state(app).reads.older.get(&of).is_some_and(|o| o.live == live);
                     if still {
                         let hunt = Hunt {
                             before: from,
@@ -689,9 +766,13 @@ fn read_older(app: &mut App, id: String, live: u64, from: u64, mut hunt: Hunt) {
                             pages: 0,
                             ranges: Vec::new(),
                         };
-                        read_older(app, id, live, from, hunt);
+                        read_older(app, of, live, from, hunt);
                     }
                 });
+                if let Some(older) = state(app).reads.older.get_mut(&id) {
+                    older.timer = waiting;
+                }
+                return;
             }
         };
         let left = hunt.need - hunt.ranges.len();

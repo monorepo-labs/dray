@@ -7,6 +7,8 @@ use std::time::Duration;
 use ui_base::store::fixture::event_json;
 use ui_base::{App, Reply, Value, json};
 
+use ui_code::diff::DiffMode;
+
 use crate::commit::SubTab;
 use crate::reads::*;
 use crate::{Changes, state};
@@ -332,4 +334,36 @@ fn a_file_that_leaves_the_list_is_let_go_and_the_panes_stays() {
     let mut left: Vec<_> = reads.files.keys().map(|(_, p)| p.clone()).collect();
     left.sort();
     assert_eq!(left, [None, Some("b.rs".into())]);
+}
+
+#[test]
+fn switching_the_style_reads_nothing_again() {
+    let mut app = app();
+    let spot: Spot = ("s".into(), None);
+    // Chosen before the text lands, as a reader on a slow link does.
+    set_split(&mut app, spot.clone(), true);
+    sync_file(&mut app, spot.clone(), file("a.rs"));
+    let mode = |app: &mut App| state(app).reads.files[&spot].diff.as_ref().unwrap().mode();
+    assert_eq!(mode(&mut app), DiffMode::Split);
+    set_split(&mut app, spot.clone(), false);
+    assert_eq!(mode(&mut app), DiffMode::Unified);
+    // The next file keeps the reader's pick.
+    set_split(&mut app, spot.clone(), true);
+    sync_file(&mut app, spot.clone(), file("b.rs"));
+    assert_eq!(mode(&mut app), DiffMode::Split);
+    assert_eq!(calls(), 2);
+}
+
+#[test]
+fn a_wait_that_is_let_go_ends_there_and_never_lands() {
+    let (say, heard) = std::sync::mpsc::channel();
+    let kept = say.clone();
+    let long = wait_out(Duration::from_secs(60), move || say.send("dropped").unwrap());
+    let _short = wait_out(Duration::from_millis(5), move || kept.send("kept").unwrap());
+    drop(long);
+    let secs = Duration::from_secs(5);
+    assert_eq!(heard.recv_timeout(secs), Ok("kept"));
+    // Every sender is gone, so the long wait's thread is too.
+    let ended = heard.recv_timeout(secs);
+    assert_eq!(ended, Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
 }

@@ -1,9 +1,12 @@
 //! The small pieces both screens draw.
 
-use rune::{Cursor, El, Icon, Side, Span, TextStyle, col, icon, rich, row, text};
+use std::cell::Cell;
+use std::rc::Rc;
+
+use rune::{Cursor, El, Icon, ScrollSpec, Side, Span, TextStyle, Tx, col, icon, rich, row, text};
 use ui_base::kit::{divider, focus_ring, shadows};
 use ui_base::theme::Theme;
-use ui_base::{icons::lucide, radius, type_};
+use ui_base::{App, icons::lucide, radius, type_};
 
 const MONO: TextStyle = type_::UI.mono();
 
@@ -135,4 +138,25 @@ pub fn icon_toggle(
         .radius(radius::MD)
         .fill(c.well)
         .children(options.iter().enumerate().map(button))
+}
+
+/// A list that scrolls, back where `at` says the reader left it.
+pub fn scroller(key: String, at: Option<&Rc<Cell<f32>>>) -> El {
+    let at = at.cloned().unwrap_or_default();
+    let list = back_to(col(), key.clone(), at.get());
+    list.key(key)
+        .scroll(ScrollSpec::default())
+        .on_scroll_offset(move |to| at.set(to.offset[1]))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+}
+
+/// Scrolls what `key` names to `y` as `e` comes on screen. React hides a screen
+/// and its scroll with it; here one that is left is gone.
+pub fn back_to(e: El, key: String, y: f32) -> El {
+    if y <= 0.0 {
+        return e;
+    }
+    e.on_mount(move |_: &mut App, tx: &mut Tx| tx.scroll_to_instant(key.clone(), 0.0, y))
 }

@@ -1,0 +1,184 @@
+//! What only a window shows: what is drawn again, and where a list is left.
+
+use rune::{El, Runtime};
+use ui_base::store::fixture::event_json;
+use ui_base::{App, PanelTab, Part, Place, Reply, Value, View, fixture, json, offscreen};
+
+use crate::reads::Spot;
+use crate::{Changes, held, state};
+
+/// The app's frame: whichever screens a test asks for, side by side.
+struct Stage;
+
+#[derive(Default)]
+struct Up(Vec<&'static str>);
+
+impl Part for Stage {
+    fn id(&self) -> &'static str {
+        "stage"
+    }
+
+    fn draw(&self, place: Place, app: &App) -> Option<El> {
+        match place {
+            Place::Frame => {
+                let up = app.part::<Up>().map_or(&[][..], |u| &u.0[..]);
+                let screens = up.iter().filter_map(|name| {
+                    app.draw(match *name {
+                        "panel" => Place::Panel(PanelTab::Changes, "working"),
+                        "pick" => Place::Picked {
+                            view: View::Changes,
+                            tab: "tab",
+                            store: "",
+                            session: "working",
+                        },
+                        id => Place::View(View::Changes, id),
+                    })
+                });
+                let boxes = screens.map(|s| rune::col().grow(1.0).flex_basis(0.0).min_w(0.0).h_full().child(s));
+                Some(rune::row().w_full().h_full().children(boxes))
+            }
+            Place::PickTarget(tab) => Some(rune::text(format!("picker of {tab}"))),
+            _ => None,
+        }
+    }
+}
+
+/// Sixty files of two hundred lines, every one new.
+fn many(cmd: &str, args: &Value) -> Reply {
+    Ok(match cmd {
+        "head_tree" => json!("tree"),
+        "changes_since" => {
+            let file = |i| {
+                json!({ "path": format!("src/file_{i:02}.rs"), "oldPath": null, "status": "added",
+                "added": 200, "removed": 0, "binary": false })
+            };
+            json!({ "base": args["baseline"], "head": "now", "added": 1, "removed": 0,
+                "files": (0..60).map(file).collect::<Vec<_>>() })
+        }
+        "file_change" => {
+            let lines: String = (0..200)
+                .map(|i| format!("let line_{i} = {};\n", args["path"]))
+                .collect();
+            json!({ "oldText": null, "newText": lines, "unreadable": null })
+        }
+        _ => json!([]),
+    })
+}
+
+fn window(up: &[&'static str]) -> Runtime<App> {
+    static PARTS: &[&dyn Part] = &[&Stage, &Changes];
+    let mut app = App::with_parts(PARTS);
+    fixture::world(&mut app);
+    let every = [
+        "head_tree",
+        "changes_since",
+        "file_change",
+        "log_commits",
+        "log_branch_commits",
+    ];
+    app.answer_with(&every, many);
+    app.store.open("working");
+    let prompt = json!({ "type": "user_message", "text": "Go", "baseline": "tree" });
+    app.store.event("agent_event", &event_json("working", "p", 1, prompt));
+    app.nav.session = Some("working".into());
+    let mut window = offscreen(app);
+    show(&mut window, up);
+    window
+}
+
+fn show(window: &mut Runtime<App>, up: &[&'static str]) {
+    let up = up.to_vec();
+    window.update(move |app, _| app.part_mut::<Up>().0 = up.clone());
+    settle(window);
+}
+
+/// Each read lands on its own frame, and what it moves asks for the next.
+fn settle(window: &mut Runtime<App>) {
+    for _ in 0..12 {
+        window.frame(0.1);
+    }
+}
+
+fn says(window: &Runtime<App>, words: &str) -> usize {
+    let all = window.elements();
+    all.iter().filter(|e| e.text.as_deref() == Some(words)).count()
+}
+
+fn at(window: &Runtime<App>, key: &str) -> f64 {
+    window.scroll_offset_f64(key).map_or(-1.0, |at| at.1)
+}
+
+#[test]
+fn the_diff_view_comes_back_where_it_was_left() {
+    let mut window = window(&["working"]);
+    let (list, code) = ("changes/working/working", "changes/diff/working/scroll");
+    window.wheel(100.0, 300.0, -400.0);
+    window.wheel(800.0, 300.0, -900.0);
+    settle(&mut window);
+    let left = (at(&window, list), at(&window, code));
+    assert!(left.0 > 100.0 && left.1 > 100.0, "{left:?}");
+    show(&mut window, &[]);
+    show(&mut window, &["working"]);
+    let back = (at(&window, list), at(&window, code));
+    assert!(
+        (left.0 - back.0).abs() < 1.0 && (left.1 - back.1).abs() < 1.0,
+        "{left:?} {back:?}"
+    );
+}
+
+#[test]
+fn the_panel_comes_back_where_it_was_left() {
+    let mut window = window(&["panel"]);
+    let list = "changes/files/working";
+    window.wheel(100.0, 300.0, -400.0);
+    settle(&mut window);
+    let left = at(&window, list);
+    assert!(left > 100.0);
+    show(&mut window, &[]);
+    show(&mut window, &["panel"]);
+    assert!((left - at(&window, list)).abs() < 1.0);
+}
+
+#[test]
+fn an_open_file_is_drawn_again_only_when_it_moved() {
+    let mut window = window(&["panel"]);
+    let path = "src/file_00.rs";
+    window.update(move |app, _| state(app).panels.entry("working".into()).or_default().open(&[path]));
+    settle(&mut window);
+    let spot: Spot = ("working".into(), Some(path.into()));
+    let version = |w: &Runtime<App>| held(&w.state).reads.files[&spot].version();
+    let still = version(&window);
+    window.update(|app, _| {
+        let word = json!({ "type": "assistant_text", "text": "word" });
+        app.store.event("agent_event", &event_json("working", "w", 2, word));
+    });
+    settle(&mut window);
+    assert_eq!(version(&window), still);
+
+    let line = window.elements().into_iter().find(|e| e.text.as_deref() == Some("3"));
+    let [x, y, w, h] = line.expect("the third line's number").rect;
+    window.pointer_move(x + w / 2.0, y + h / 2.0);
+    window.pointer_down(x + w / 2.0, y + h / 2.0);
+    window.pointer_up(x + w / 2.0, y + h / 2.0);
+    settle(&mut window);
+    let read = &held(&window.state).reads.files[&spot];
+    assert!(read.diff.as_ref().is_some_and(|d| d.selection().is_some()));
+    assert_ne!(version(&window), still);
+}
+
+#[test]
+fn a_picked_tab_is_its_own_screen_and_opens_fresh() {
+    let mut window = window(&["working", "pick"]);
+    assert_eq!(says(&window, "picker of tab"), 1);
+    // Both list the files and both draw the first one's lines.
+    assert_eq!(says(&window, "file_03.rs"), 2);
+    let views = |w: &Runtime<App>| {
+        let mut all: Vec<_> = held(&w.state).views.keys().cloned().collect();
+        all.sort();
+        all
+    };
+    assert_eq!(views(&window), ["tab:working", "working"]);
+    show(&mut window, &["working"]);
+    assert_eq!(views(&window), ["working"]);
+    assert!(held(&window.state).reads.files.keys().all(|(id, _)| id == "working"));
+}
