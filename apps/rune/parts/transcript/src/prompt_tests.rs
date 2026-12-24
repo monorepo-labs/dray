@@ -191,6 +191,14 @@ fn a_queued_picture_is_the_one_the_composer_had() {
     assert_eq!(pictures(&w), 1);
     let held = |w: &Runtime<App>| crate::said::queued(&w.state, "idle");
     assert!(std::rc::Rc::ptr_eq(&held(&w), &held(&w)), "read once for every draw");
+    let before = held(&w);
+    w.state.store.chats.get_mut("idle").expect("it is open").version += 1;
+    let after = held(&w);
+    assert!(!std::rc::Rc::ptr_eq(&before, &after));
+    assert!(
+        before[0].shares_pictures(&after[0]),
+        "nor hashed again as the turn goes on"
+    );
 
     let changed = json!({ "sessionId": "idle", "queued": [] });
     w.update(|app, _| app.chats(|store| store.event("queue_changed", &changed)));
@@ -268,7 +276,13 @@ fn coming_back_to_the_end_lets_the_old_pages_go() {
             .child(button("to-end").on_press(to_end))
             .child(button("sent").on_press(sent))
     };
-    for by in ["to-end", "sent"] {
+    // A reader already at the end keeps what fills the pane.
+    for (by, up, left) in [
+        ("to-end", true, 30),
+        ("sent", true, 30),
+        ("to-end", false, 60),
+        ("sent", false, 60),
+    ] {
         let mut w = window(long(30, 60));
         w.update(|app, _| {
             app.stage((860.0, 700.0), press);
@@ -278,11 +292,11 @@ fn coming_back_to_the_end_lets_the_old_pages_go() {
             app.read_older("idle");
             let running = json!({ "sessionId": "idle", "status": "in_progress" });
             app.store.event("session_status", &running);
-            app.part_mut::<crate::State>().scroll.up = true;
+            app.part_mut::<crate::State>().scroll.up = up;
         });
         assert_eq!(turns(&w), 60, "{by}");
         w.click(by);
         wait(&mut w);
-        assert_eq!(turns(&w), 30, "{by}");
+        assert_eq!(turns(&w), left, "{by}, up: {up}");
     }
 }

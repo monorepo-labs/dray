@@ -251,32 +251,49 @@ pub struct Queued {
     id: String,
     body: String,
     lines: usize,
-    pictures: Vec<Picture>,
+    pictures: Rc<[Picture]>,
+}
+
+#[cfg(test)]
+impl Queued {
+    pub fn shares_pictures(&self, other: &Queued) -> bool {
+        Rc::ptr_eq(&self.pictures, &other.pictures)
+    }
 }
 
 /// What waits on `session`'s turn, oldest first. Dray's own prompts draw nothing.
 /// Worked out again only when the chat moved, which a change to its queue does.
 pub fn queued(app: &App, session: &str) -> Rc<[Queued]> {
-    let build = || {
+    let build = |old: &[Queued]| {
+        // Megabytes to copy and hash, and every event of the turn moves the chat.
+        let kept = |q: &ui_turns::queue::Queued| {
+            let old = old.iter().find(|o| o.id == q.message.id)?;
+            let count = q
+                .attachments
+                .iter()
+                .filter(|a| a.is_image && a.preview.is_some())
+                .count();
+            (old.pictures.len() == count).then(|| old.pictures.clone())
+        };
         let list = app.store.queued.get(session).into_iter().flatten();
         let list = list.filter(|q| !q.message.hidden);
         list.map(|q| Queued {
             id: q.message.id.clone(),
             body: body(&q.message.text, q.message.from.as_ref()),
             lines: relay::clamp_lines(q.message.from.as_ref()),
-            pictures: images_of(&q.attachments).iter().filter_map(Picture::of).collect(),
+            pictures: kept(q).unwrap_or_else(|| images_of(&q.attachments).iter().filter_map(Picture::of).collect()),
         })
         .collect()
     };
     let (Some(state), Some(chat)) = (app.part::<State>(), app.store.chats.get(session)) else {
-        return build();
+        return build(&[]);
     };
     let mut held = state.queued.borrow_mut();
     if let Some((_, rows)) = held.get(session).filter(|(version, _)| *version == chat.version) {
         return rows.clone();
     }
     held.retain(|id, _| app.store.queued.contains_key(id));
-    let rows: Rc<[Queued]> = build();
+    let rows: Rc<[Queued]> = build(held.get(session).map_or(&[], |(_, rows)| rows));
     held.insert(session.into(), (chat.version, rows.clone()));
     rows
 }
@@ -290,7 +307,7 @@ pub fn held(app: &App, session: &str) -> Vec<Queued> {
         id: h.id,
         body: body(&h.message, None),
         lines: relay::clamp_lines(None),
-        pictures: Vec::new(),
+        pictures: Rc::from([]),
     })
     .collect()
 }

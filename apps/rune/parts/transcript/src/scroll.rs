@@ -159,8 +159,9 @@ fn last_turns(events: &[Arc<AgentEvent>], turns: usize) -> Option<String> {
 /// lands meanwhile would cut a glide short of it.
 pub fn to_end(app: &mut App, id: &str, tx: &mut Tx) {
     if app.store.status_of(id) == SessionStatus::InProgress {
-        app.part_mut::<State>().scroll.up = false;
-        let_go(app, id);
+        if std::mem::take(&mut app.part_mut::<State>().scroll.up) {
+            let_go(app, id);
+        }
         tx.scroll_to_bottom_instant(key(id));
     } else {
         tx.scroll_to_bottom(key(id));
@@ -173,9 +174,11 @@ pub fn sent(app: &mut App, id: &str, row: String, tx: &mut Tx) {
     let scroll = &mut app.part_mut::<State>().scroll;
     if scroll.sent != row {
         scroll.sent = row;
-        scroll.up = false;
         scroll.spots.remove(id);
-        let_go(app, id);
+        // One already at the end holds only what fills the pane.
+        if std::mem::take(&mut scroll.up) {
+            let_go(app, id);
+        }
         tx.scroll_to_bottom_instant(key(id));
     }
 }

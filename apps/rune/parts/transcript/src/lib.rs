@@ -200,7 +200,7 @@ fn count_waits(app: &mut App) {
     let (Some(turns), Some(chat)) = (app.transcript(&id), app.store.chats.get(&id)) else {
         return;
     };
-    let up = tails(app, &id, chat, &turns, &asked(app, &id, &turns)).contains(&Tail::Working);
+    let up = tails(app, &id, chat, &turns, &asked(app, &id, &turns), false).contains(&Tail::Working);
     let wait = app.part_mut::<State>().waits.entry(id).or_default();
     wait.before += u64::from(wait.up && !up);
     wait.up = up;
@@ -276,7 +276,7 @@ impl Tail {
     }
 }
 
-fn tails(app: &App, id: &str, chat: &Chat, turns: &Turns, asked: &Turns) -> Vec<Tail> {
+fn tails(app: &App, id: &str, chat: &Chat, turns: &Turns, asked: &Turns, waiting: bool) -> Vec<Tail> {
     let busy = app.store.status_of(id) == SessionStatus::InProgress;
     let running = turns.turns.last().is_some_and(|t| t.completed.is_none());
     // Secrets asked for together share the first one's card.
@@ -299,7 +299,7 @@ fn tails(app: &App, id: &str, chat: &Chat, turns: &Turns, asked: &Turns) -> Vec<
     let mut add = |shown: bool, tail| tails.extend(shown.then_some(tail));
     add(preview && running, Tail::Preview);
     add(working, Tail::Working);
-    add(app.draw(Place::Waiting(id)).is_some(), Tail::Waiting);
+    add(waiting, Tail::Waiting);
     asks.into_iter().for_each(|i| add(true, Tail::Ask(i)));
     add(!said::queued(app, id).is_empty(), Tail::Queued);
     add(app.store.tasks.get(id).is_some_and(|t| !t.is_empty()), Tail::Tasks);
@@ -410,7 +410,10 @@ fn chat(app: &App, id: &str) -> El {
     };
     let lines = lines(app, &turns);
     let asked = asked(app, id, &turns);
-    let tails = Rc::new(tails(app, id, chat, &turns, &asked));
+    let waiting = app.draw(Place::Waiting(id));
+    let tails = Rc::new(tails(app, id, chat, &turns, &asked, waiting.is_some()));
+    // Drawn to know whether it is there, so its row takes that one.
+    let waiting = RefCell::new(waiting);
     let count = lines.len();
     let keys = (turns.clone(), lines.clone(), tails.clone(), asked.clone());
     let of = id.to_string();
@@ -430,7 +433,10 @@ fn chat(app: &App, id: &str) -> El {
             Some(line) => column(line.gap, draw(app, &of, &turns, &line.row)),
             None => {
                 let tail = tails[i - count];
-                let drawn = draw_tail(app, &of, &asked, tail).unwrap_or_else(rune::el);
+                let drawn = (tail == Tail::Waiting).then(|| waiting.borrow_mut().take()).flatten();
+                let drawn = drawn
+                    .or_else(|| draw_tail(app, &of, &asked, tail))
+                    .unwrap_or_else(rune::el);
                 column(if i == 0 { 0.0 } else { tail.gap() }, drawn)
             }
         },
