@@ -9,6 +9,7 @@ use ui_base::icons::{dray, lucide};
 use ui_base::kit::{self, Button, Size, Variant};
 use ui_base::theme::Theme;
 use ui_base::{Action, App, error_text, fade, json, mix, radius, type_};
+use ui_issues::{label_dot, short_identifier, tracker_of};
 
 use crate::card::facts;
 use crate::merge_card::{open_link, surface};
@@ -71,7 +72,7 @@ pub fn draw(
 }
 
 /// A plugin's card names its tracker where a repository goes. Its own mark is
-/// the `issue-data` part's to load; without one it is a letter, as in React.
+/// the `icons` part's to draw; without one it is a letter, as in React.
 fn tracker_icon(look: &Theme, repo: &str, issues: &[IssueCardRow]) -> El {
     let ink = look.c.muted_foreground;
     if issues.first().is_some_and(|i| i.identifier.is_some()) {
@@ -79,7 +80,7 @@ fn tracker_icon(look: &Theme, repo: &str, issues: &[IssueCardRow]) -> El {
         let mark = text(letter).font(type_::medium(type_::XS)).color(ink);
         return row().size(12.0, 12.0).center().child(mark).a11y_hidden();
     }
-    let mark = match IssueTracker::of(&format!("{repo}#1")) {
+    let mark = match tracker_of(&format!("{repo}#1")) {
         IssueTracker::Gitlab => &dray::GIT_LAB,
         _ => &dray::GIT_HUB,
     };
@@ -93,7 +94,7 @@ fn row_ref(repo: &str, issue: &IssueCardRow) -> IssueRef {
         .clone()
         .unwrap_or_else(|| format!("{repo}#{}", issue.number));
     IssueRef {
-        tracker: IssueTracker::of(&identifier),
+        tracker: tracker_of(&identifier),
         id: String::new(),
         identifier,
         title: issue.title.clone(),
@@ -104,7 +105,7 @@ fn row_ref(repo: &str, issue: &IssueCardRow) -> IssueRef {
 /// `#n`, or a plugin's key without its tracker: `WEB-12` of `jira:WEB-12`.
 fn name(issue: &IssueCardRow) -> String {
     match &issue.identifier {
-        Some(address) => ui_issues::short_identifier(address).into(),
+        Some(address) => short_identifier(address).into(),
         None => format!("#{}", issue.number),
     }
 }
@@ -172,7 +173,7 @@ fn label_dots(look: &Theme, labels: &[IssueLabel]) -> Option<El> {
     if labels.is_empty() {
         return None;
     }
-    let dots = labels.iter().take(4).map(|label| ui_issues::label_dot(look, label));
+    let dots = labels.iter().take(4).map(|label| label_dot(look, label));
     let names: Vec<_> = labels.iter().map(|l| l.name.as_str()).collect();
     Some(row().gap(2.0).items_center().children(dots).help(names.join(", ")))
 }
