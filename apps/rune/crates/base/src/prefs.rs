@@ -9,15 +9,26 @@ use serde_json::{Map, Value};
 pub struct Prefs {
     path: Option<PathBuf>,
     held: Map<String, Value>,
+    fresh: bool,
 }
 
 impl Prefs {
     pub fn load(path: PathBuf) -> Prefs {
-        let held = std::fs::read(&path)
+        let held: Map<String, Value> = std::fs::read(&path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
-        Prefs { path: Some(path), held }
+        Prefs {
+            path: Some(path),
+            fresh: held.is_empty(),
+            held,
+        }
+    }
+
+    /// Nothing was saved when this run started, so Dray has never run here.
+    /// Stays true for the run, whoever has written a choice since.
+    pub fn fresh(&self) -> bool {
+        self.fresh
     }
 
     /// Everything held, by key.

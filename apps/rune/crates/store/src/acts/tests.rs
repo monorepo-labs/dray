@@ -350,7 +350,7 @@ fn a_task_settled_while_the_settled_list_is_read_is_in_it() {
 #[test]
 fn a_late_read_never_brings_a_deleted_chat_back() {
     let snapshot = || row("a", json!({ "events": [], "olderBefore": null }));
-    let mut opened = || {
+    let opened = || {
         let mut store = store(&[row("a", json!({}))]);
         store.read(Read::Transcript("a".into()));
         let read = Asked::next(&mut store);

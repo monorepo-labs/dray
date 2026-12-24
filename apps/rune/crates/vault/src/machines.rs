@@ -25,6 +25,8 @@ pub struct Machine {
     pub connected: bool,
     /// Dray Cloud's, which the reader never picks one by one.
     pub cloud: bool,
+    /// A Boat sandbox, which Settings draws as a boat.
+    pub boat: bool,
 }
 
 /// What the reader calls a server.
@@ -50,13 +52,13 @@ pub fn server_of_session<'a>(app: &'a App, session: &str) -> &'a str {
 }
 
 /// This machine, then every other connected one the reader could pick.
-pub(crate) fn reachable(app: &App) -> impl Iterator<Item = &str> {
+pub fn reachable(app: &App) -> impl Iterator<Item = &str> {
     let others = app.part::<Machines>().into_iter().flat_map(|m| &m.servers);
     std::iter::once(LOCAL).chain(others.filter(|m| m.connected && !m.cloud).map(|m| m.id.as_str()))
 }
 
 /// [`App::call`] to any server, in the shape React's app calls another one.
-pub(crate) fn call(
+pub fn call(
     app: &mut App,
     server: &str,
     cmd: &str,

@@ -477,3 +477,12 @@ fn a_failed_read_empties_this_machines_bots_and_keeps_anothers_unless_it_has_non
     store.bots_refused("vps", "unknown command");
     assert!(store.bots.is_empty());
 }
+
+#[test]
+fn a_routines_run_is_left_out() {
+    let items = [
+        item("a", None),
+        with("run", Some("a"), json!({ "routineRun": "routine" })),
+    ];
+    assert!(crew(&items, "a").is_empty());
+}

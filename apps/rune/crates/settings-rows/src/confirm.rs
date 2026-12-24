@@ -11,6 +11,7 @@ pub struct CancelOrConfirm {
     destructive: bool,
     busy: bool,
     gap: f32,
+    muted: bool,
     ahead: Vec<El>,
 }
 
@@ -22,6 +23,7 @@ impl CancelOrConfirm {
             destructive: true,
             busy: false,
             gap: 6.0,
+            muted: false,
             ahead: Vec::new(),
         }
     }
@@ -40,6 +42,12 @@ impl CancelOrConfirm {
     /// Between the question and its answers, where a row sets them closer than 6.
     pub fn gap(mut self, gap: f32) -> Self {
         self.gap = gap;
+        self
+    }
+
+    /// Among the quiet lines under a row, whose ink Cancel takes.
+    pub fn muted(mut self) -> Self {
+        self.muted = true;
         self
     }
 
@@ -65,9 +73,9 @@ impl CancelOrConfirm {
         let keep = Button::new(format!("{}/cancel", self.key))
             .label("Cancel")
             .variant(Variant::Ghost)
-            .size(Size::Sm)
-            .build(look)
-            .on_press(cancel);
+            .size(Size::Sm);
+        let keep = if self.muted { keep.muted() } else { keep };
+        let keep = keep.build(look).on_press(cancel);
         let act = Button::new(format!("{}/confirm", self.key))
             .label(self.verb)
             .variant(if self.destructive {

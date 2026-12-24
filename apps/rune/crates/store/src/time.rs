@@ -3,19 +3,47 @@
 use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, SecondsFormat, TimeZone, Timelike, Utc};
 use icu_calendar::Gregorian;
 use icu_datetime::fieldsets::enums::DateFieldSet;
-use icu_datetime::fieldsets::{MD, T};
+use icu_datetime::fieldsets::{MD, T, YMD};
 use icu_datetime::input::{Date, Time};
 use icu_datetime::pattern::{DateTimePattern, FixedCalendarDateTimeNames};
 use icu_datetime::{DateTimeFormatterPreferences, FixedCalendarDateTimeFormatter, NoCalendarFormatter};
 use icu_locale_core::Locale;
 use writeable::TryWriteable;
 
+/// A pattern, with the month names it writes.
+struct Dates {
+    names: FixedCalendarDateTimeNames<Gregorian, DateFieldSet>,
+    pattern: DateTimePattern,
+}
+
+impl Dates {
+    fn of(prefs: DateTimeFormatterPreferences, pattern: &str) -> Option<Dates> {
+        let pattern = DateTimePattern::try_from_pattern_str(pattern).ok()?;
+        let mut names = FixedCalendarDateTimeNames::try_new(prefs).ok()?;
+        names.include_for_pattern(&pattern).ok()?;
+        Some(Dates { names, pattern })
+    }
+
+    fn write(&self, day: NaiveDate) -> String {
+        let Ok(date) = Date::try_new_gregorian(day.year(), day.month() as u8, day.day() as u8) else {
+            return String::new();
+        };
+        let written = self.names.with_pattern_unchecked(&self.pattern).format(&date);
+        written.try_write_to_string().unwrap_or_else(|(_, s)| s).into_owned()
+    }
+}
+
 /// How one locale writes a day and a time.
 struct Formats {
-    names: FixedCalendarDateTimeNames<Gregorian, DateFieldSet>,
-    day: DateTimePattern,
+    day: Dates,
+    /// With its year. It has names of its own, since Persian names a month one way
+    /// beside a year and another without.
+    dated: Option<Dates>,
     clock: NoCalendarFormatter<T>,
 }
+
+/// The languages a browser writes a short date with a year of in digits.
+const IN_DIGITS: [&str; 5] = ["bg", "cs", "fi", "lt", "sk"];
 
 impl Formats {
     /// `None` for a name that isn't a locale's, such as `C`.
@@ -24,26 +52,33 @@ impl Formats {
         let prefs: DateTimeFormatterPreferences = (&locale).into();
         // Its medium length writes German in digits, where a browser says "4. März".
         // The long one names the month everywhere, so that, with the name cut short.
+        let short = |long: String| long.replace("MMMM", "MMM").replace("LLLL", "LLL");
         let long = FixedCalendarDateTimeFormatter::<Gregorian, _>::try_new(prefs, MD::long()).ok()?;
         let any = Date::try_new_gregorian(2026, 1, 1).ok()?;
-        let day = long.format(&any).pattern().to_string();
-        let day = day.replace("MMMM", "MMM").replace("LLLL", "LLL");
-        let day = DateTimePattern::try_from_pattern_str(&day).ok()?;
-        let mut names = FixedCalendarDateTimeNames::try_new(prefs).ok()?;
-        names.include_for_pattern(&day).ok()?;
+        let day = short(long.format(&any).pattern().to_string());
+        // With a year, the medium length is a browser's own wherever it names the month.
+        let dated = |length| {
+            let dated = FixedCalendarDateTimeFormatter::<Gregorian, _>::try_new(prefs, length).ok()?;
+            Some(dated.format(&any).pattern().to_string())
+        };
+        let (language, region) = (locale.id.language.as_str(), locale.id.region);
+        // Every Portuguese but Brazil's, which a bare `pt` is.
+        let in_digits = IN_DIGITS.contains(&language) || language == "pt" && region.is_some_and(|r| r.as_str() != "BR");
+        let medium = dated(YMD::medium()).filter(|p| in_digits || p.contains("MMM") || p.contains("LLL"));
+        let dated = medium.or_else(|| dated(YMD::long()).map(short));
         Some(Formats {
-            names,
-            day,
+            day: Dates::of(prefs, &day)?,
+            dated: dated.and_then(|p| Dates::of(prefs, &p)),
             clock: NoCalendarFormatter::try_new(prefs, T::hm()).ok()?,
         })
     }
 
     fn day(&self, day: NaiveDate) -> String {
-        let Ok(date) = Date::try_new_gregorian(day.year(), day.month() as u8, day.day() as u8) else {
-            return String::new();
-        };
-        let written = self.names.with_pattern_unchecked(&self.day).format(&date);
-        written.try_write_to_string().unwrap_or_else(|(_, s)| s).into_owned()
+        self.day.write(day)
+    }
+
+    fn dated(&self, day: NaiveDate) -> String {
+        self.dated.as_ref().unwrap_or(&self.day).write(day)
     }
 
     fn clock(&self, at: NaiveDateTime) -> String {
@@ -70,6 +105,11 @@ thread_local! {
 /// "Mar 4", as the reader's own locale writes it.
 pub fn day(day: NaiveDate) -> String {
     OWN.with(|own| own.day(day))
+}
+
+/// "Mar 4, 2026", as the reader's own locale writes it.
+pub fn dated(day: NaiveDate) -> String {
+    OWN.with(|own| own.dated(day))
 }
 
 /// "3:45 PM", or "15:45" where the day has 24 hours.
@@ -213,5 +253,34 @@ mod tests {
             }
         }
         assert!(Formats::of("C").is_none());
+    }
+
+    #[test]
+    fn each_locale_writes_a_year_its_own_way() {
+        let day = NaiveDate::from_ymd_opt(2026, 11, 20).unwrap();
+        for (locale, want) in [
+            ("en-US", "Nov 20, 2026"),
+            ("en-GB", "20 Nov 2026"),
+            ("de-DE", "20. Nov. 2026"),
+            ("fr-FR", "20 nov. 2026"),
+            ("es-ES", "20 nov 2026"),
+            ("pt-BR", "20 de nov. de 2026"),
+            ("pl-PL", "20 lis 2026"),
+            ("sv-SE", "20 nov. 2026"),
+            ("ja-JP", "2026年11月20日"),
+            ("ko-KR", "2026년 11월 20일"),
+            ("zh-CN", "2026年11月20日"),
+            ("cs-CZ", "20. 11. 2026"),
+            ("sk-SK", "20. 11. 2026"),
+            ("fi-FI", "20.11.2026"),
+            ("lt-LT", "2026-11-20"),
+            ("pt-PT", "20/11/2026"),
+            ("pt-AO", "20/11/2026"),
+            ("pt", "20 de nov. de 2026"),
+            // The browser counts these years in the Persian calendar, which `day` doesn't either.
+            ("fa-IR", "۲۰ نوامبر ۲۰۲۶"),
+        ] {
+            assert_eq!(Formats::of(locale).expect(locale).dated(day), want, "{locale}");
+        }
     }
 }

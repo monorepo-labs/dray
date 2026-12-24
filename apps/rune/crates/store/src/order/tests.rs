@@ -1,7 +1,5 @@
 //! `sessionOrder.test.ts`'s cases.
 
-use serde_json::json;
-
 use super::*;
 
 fn item(id: &str, modified: &str, parent: Option<&str>, project: &str) -> SessionIndexItem {

@@ -58,8 +58,12 @@ pub struct Item<S: 'static> {
     tick: Tick,
     tint: Option<Color>,
     danger: bool,
+    muted: bool,
+    danger_ink: bool,
+    quiet_icon: bool,
     disabled: bool,
     truncate: bool,
+    max_label: Option<f32>,
     /// Set by the menu, where its width is not its rows' own.
     wrap: bool,
     pointer: bool,
@@ -86,8 +90,12 @@ impl<S: 'static> Item<S> {
             tick: Tick::None,
             tint: None,
             danger: false,
+            muted: false,
+            danger_ink: false,
+            quiet_icon: false,
             disabled: false,
             truncate: false,
+            max_label: None,
             wrap: false,
             pointer: false,
             act: None,
@@ -181,6 +189,24 @@ impl<S: 'static> Item<S> {
         self
     }
 
+    /// `text-muted-foreground`, taking the full ink while lit.
+    pub fn muted(mut self) -> Self {
+        self.muted = true;
+        self
+    }
+
+    /// `text-destructive` on an ordinary item: red until it is lit, then like any other.
+    pub fn danger_ink(mut self) -> Self {
+        self.danger_ink = true;
+        self
+    }
+
+    /// Where a caller writes `text-muted-foreground` on the glyph, which it keeps until lit.
+    pub fn quiet_icon(mut self) -> Self {
+        self.quiet_icon = true;
+        self
+    }
+
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -190,6 +216,12 @@ impl<S: 'static> Item<S> {
     pub fn truncate(mut self) -> Self {
         self.truncate = true;
         self
+    }
+
+    /// Cuts the label past this width, however wide the menu is.
+    pub fn max_label(mut self, width: f32) -> Self {
+        self.max_label = Some(width);
+        self.truncate()
     }
 
     /// The hand over the row, where React writes `cursor-pointer` on it.
@@ -901,6 +933,18 @@ impl<S: 'static> Rows<'_, S> {
         let c = &self.look.c;
         let (ink, lit) = self.inks(item.danger);
         let lit = item.tint.unwrap_or(lit);
+        let lit_ink = self.look.var("--accent-foreground");
+        // A row's words and marks, in their own ink until it is lit.
+        let inked = |e: El, rest: Color| match item.danger || item.disabled {
+            true => e.color(rest),
+            false => e.color(if open { lit_ink } else { rest }).group_color(lit_ink),
+        };
+        let words = match (item.danger_ink, item.muted) {
+            (true, _) => c.destructive,
+            (_, true) => c.muted_foreground,
+            _ => ink,
+        };
+        let glyph = if item.quiet_icon { c.muted_foreground } else { words };
         // `focus:**:text-accent-foreground`, which a destructive row leaves out.
         let quiet = |e: El| match item.danger {
             true => e.color(c.muted_foreground),
@@ -909,11 +953,15 @@ impl<S: 'static> Rows<'_, S> {
                 .group_color(self.look.var("--accent-foreground")),
         };
         let size = if has_sub { 16.0 } else { self.icon };
-        let label = text(item.label.clone()).font(self.font).color(ink).shrink();
+        let label = inked(text(item.label.clone()).font(self.font), words).shrink();
         let label = match (item.truncate, item.wrap) {
             (true, _) => label.truncate(),
             (_, true) => label.wrap(),
             _ => label,
+        };
+        let label = match item.max_label {
+            Some(width) => label.max_w(width),
+            None => label,
         };
         let front = row()
             .shrink()
@@ -921,11 +969,10 @@ impl<S: 'static> Rows<'_, S> {
             .gap(GAP)
             .items_center()
             .children(item.lead)
-            .children(item.icon.map(|i| icon(i, size).color(ink)))
+            .children(item.icon.map(|i| inked(icon(i, size), glyph)))
             .child(label);
         let on = matches!(item.tick, Tick::Check(true) | Tick::Radio(true));
         let mut e = row().gap(GAP).items_center().child(front);
-        let lit_ink = self.look.var("--accent-foreground");
         let cap = |digit: u8| crate::keys::keycap(self.look, &digit.to_string(), lit_ink);
         // A row with a tick has its cap where the tick would be.
         let (cap, in_place) = match item.tick {
@@ -943,14 +990,14 @@ impl<S: 'static> Rows<'_, S> {
             if has_sub {
                 end = end.child(
                     item.mark
-                        .unwrap_or_else(|| icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink)),
+                        .unwrap_or_else(|| inked(icon(&lucide::CHEVRON_RIGHT, 16.0), ink)),
                 );
             }
             e = e.justify_between().child(end);
         }
         if let Some(detail) = item.detail {
             if on {
-                e = e.justify_between().child(icon(&lucide::CHECK, 14.0).color(ink));
+                e = e.justify_between().child(inked(icon(&lucide::CHECK, 14.0), ink));
             }
             let detail = quiet(text(detail).font(type_::UI)).wrap();
             e = col().child(e.w_full()).child(detail).px(6.0);
@@ -959,7 +1006,7 @@ impl<S: 'static> Rows<'_, S> {
         } else {
             e = e.pl(6.0).pr(32.0);
             let end = if on {
-                Some(icon(&lucide::CHECK, 16.0).color(ink))
+                Some(inked(icon(&lucide::CHECK, 16.0), ink))
             } else {
                 in_place
             };

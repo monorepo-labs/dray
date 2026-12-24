@@ -10,10 +10,10 @@ use ui_base::kit::{At, Button, Size, Variant, focus_ring, shadows};
 use ui_base::{Action, App, error_text, fade, json, radius, type_};
 use ui_prs::{MergeMethod, PrStatus, pr_status, ready_to_merge, tone_ink};
 
-use crate::crew::CrewRow;
 use crate::pr;
 use crate::rails::{indent, rails};
 use crate::{Elsewhere, State, crew, menu, merge_via, pr_of, state};
+use ui_base::store::crew::CrewRow;
 
 /// `text-[12px]`, which keeps the row's own leading.
 const SMALL: TextStyle = TextStyle {
