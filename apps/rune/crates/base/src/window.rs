@@ -1,7 +1,9 @@
 use std::sync::{LazyLock, OnceLock};
 
 use dray_core::store::home_override;
-use rune::{App as Host, AppSpec, Cx, El, FontSmoothing, SystemMaterial, Titlebar, WindowPointerKind, col, el};
+use rune::{
+    App as Host, AppSpec, Cx, El, Env, FontSmoothing, Runtime, SystemMaterial, Titlebar, WindowPointerKind, col, el,
+};
 use ui_theme::{fade, shell};
 
 use crate::listener::{Heard, hearing};
@@ -54,8 +56,12 @@ pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
 
 /// The whole window with nothing on screen, for tests: `click`, `key`, `frame` and
 /// `window_focus` reach the app as they would in a real one.
-pub fn offscreen(app: App) -> rune::Runtime<App> {
-    let mut window = host(spec(App::bare)).headless_runtime((1200.0, 800.0), rune::Env::default());
+pub fn offscreen(app: App) -> Runtime<App> {
+    headless(app, (1200.0, 800.0), Env::default())
+}
+
+pub(crate) fn headless(app: App, size: (f32, f32), env: Env) -> Runtime<App> {
+    let mut window = host(spec(App::bare)).headless_runtime(size, env);
     window.state = app;
     window
 }
@@ -166,7 +172,8 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         reduced_motion: cx.system_reduced_motion(),
         software: draws_in_software(cx),
         scale: cx.env().scale,
-        focused: cx.window_focused(),
+        // As `App::window_focus` was last told: Rune's own says no until the first focus.
+        focused: app.window.get().focused,
     });
     ui_faces::reduce_motion(cx.is_reduced_motion());
     // A focused field that goes takes its focus with it, as in a browser. Rune
@@ -185,25 +192,29 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         cx.keyboard_focus_only();
     }
     let cover = app.cover();
-    // Under a page nothing that floats can be seen or pressed, so it is not drawn.
-    let over = if cover.is_none() {
-        app.draw_all(Place::Overlay)
-    } else {
-        Vec::new()
-    };
-    let (body, over) = match app.stage {
-        Some(((w, h), draw)) => (
-            Some(el().key("stage").size(w, h).child(draw(app)).children(over)),
-            Vec::new(),
-        ),
-        None if cover == Some(Cover::Instead) => (None, over),
+    let body = match app.stage {
+        Some(((w, h), draw)) => Some(el().key("stage").size(w, h).child(draw(app))),
+        None if cover == Some(Cover::Instead) => None,
         None => {
             let frame = page(app);
             // The same shape covered or not: a new parent would mount the app
             // afresh, and every list in it would lose its place.
             let frame = el().key("app").w_full().h_full().child(frame);
-            (Some(if cover.is_some() { frame.inert() } else { frame }), over)
+            Some(if cover.is_some() { frame.inert() } else { frame })
         }
+    };
+    // After the body, so what a part floats from here lands over what the screen
+    // floats. Under a page none of it can be seen or pressed, so it is not drawn.
+    // Under a veil it stays, or a dialog left open would start over once it lifts.
+    let floats = cover <= Some(Cover::Veil);
+    let over = if floats {
+        app.draw_all(Place::Overlay)
+    } else {
+        Vec::new()
+    };
+    let (body, over) = match app.stage {
+        Some(_) => (body.map(|stage| stage.children(over)), Vec::new()),
+        None => (body, over),
     };
     let layer = app.take_layer();
     let chrome = app.chrome();
@@ -234,7 +245,12 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
     } else {
         // Taken again: what the page floats was put up while it was being drawn.
         let covers = app.draw_covers();
-        page.children(body).children(covers).children(app.take_layer())
+        let under = floats.then_some(layer).into_iter().flatten();
+        page.children(body)
+            .children(over)
+            .children(under)
+            .children(covers)
+            .children(app.take_layer())
     };
     let window = el()
         .key("window")
@@ -252,8 +268,6 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
 
 #[cfg(test)]
 mod tests {
-    use rune::{Env, Runtime};
-
     use super::*;
     use crate::Page;
 
@@ -278,6 +292,30 @@ mod tests {
         rt.update(|app, _| app.nav.page = Page::Settings);
         rt.frame(0.0);
         assert_eq!(focused(&rt), None);
+    }
+
+    #[test]
+    fn tab_reaches_a_button_and_return_presses_it() {
+        let mut app = App::bare();
+        app.stage = Some(((200.0, 100.0), |_| {
+            let button = el().key("go").size(80.0, 30.0).role("button");
+            button.on_press(|app: &mut App| app.nav.page = Page::Settings)
+        }));
+        let mut rt = Runtime::new(app, view, (200.0, 100.0), Env::new(true, 1.0));
+        let press = |rt: &mut Runtime<App>, key| {
+            let mods = Default::default();
+            rt.key(rune::KeyEvent { key, mods });
+            rt.frame(0.0);
+        };
+        rt.frame(0.0);
+        press(&mut rt, rune::Key::Tab);
+        assert!(
+            rt.elements()
+                .into_iter()
+                .any(|e| e.focused && e.key.as_deref() == Some("go"))
+        );
+        press(&mut rt, rune::Key::Enter);
+        assert!(rt.state.nav.page == Page::Settings);
     }
 
     struct Lists;

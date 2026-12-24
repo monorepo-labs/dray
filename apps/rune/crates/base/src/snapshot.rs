@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rune::El;
+use rune::{El, Env, Runtime};
 use serde_json::Value;
 use ui_wire::{Reply, Wire};
 
@@ -39,6 +39,12 @@ pub fn run(scenes: &'static [Scene]) {
     crate::window::host(rune::AppSpec { scenes, ..spec }).run();
 }
 
+/// The window on `app` with nothing on screen, for a test that presses keys and
+/// reads what is focused.
+pub fn runtime(app: App, size: (f32, f32)) -> Runtime<App> {
+    crate::window::headless(app, size, Env::new(true, 1.0))
+}
+
 impl App {
     /// Draws `view` alone, `size` points, where the window would be. The PNG is cut to it.
     pub fn stage(&mut self, size: (f32, f32), view: fn(&App) -> El) {
@@ -61,8 +67,12 @@ impl App {
 
     /// Hands the app an event, as the server would.
     pub fn server_event(&mut self, name: &str, payload: Value, tx: &mut rune::Tx) {
-        let name = name.to_string();
-        self.signal(ui_wire::Signal::Event { name, payload }, tx);
+        let event = ui_wire::Event {
+            server: ui_wire::LOCAL.into(),
+            name: name.into(),
+            payload,
+        };
+        self.signal(ui_wire::Signal::Event(event), tx);
     }
 
     /// What the server answers each command with. One missing fails, naming itself.

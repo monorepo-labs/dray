@@ -357,6 +357,21 @@ mod cover {
     }
 
     #[test]
+    fn a_dialog_open_under_a_veil_is_still_there_beneath_it() {
+        let mut rt = start(Set {
+            cover: Some(Cover::Veil),
+            asks: true,
+            dialog: true,
+            ..Set::default()
+        });
+        rt.frame(0.5);
+        let drawn: Vec<_> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+        let at = |key: &str| drawn.iter().position(|k| k == key);
+        assert!(at("dialog-dialog").is_some());
+        assert!(at("asked-dialog") > at("dialog-dialog"), "{drawn:?}");
+    }
+
+    #[test]
     fn a_dialog_over_a_full_window_page_is_drawn_with_it_and_over_it() {
         for cover in [Cover::Over, Cover::Instead] {
             let mut rt = start(Set {
@@ -756,7 +771,9 @@ mod going {
     fn a_hidden_session_can_be_opened_itself() {
         let mut rt = start(Set::default());
         hide(&mut rt, "review", json!({ "parentSessionId": "working" }));
+        rt.state.nav.settings = Some("about");
         rt.state.open_following("review", &mut Tx::default());
+        assert_eq!(rt.state.nav.settings, None);
         assert_eq!(rt.state.selected(), Some("review"));
         assert!(said(&mut rt).contains(&format!("follow {}", fixture::DRAY)));
     }
@@ -821,6 +838,18 @@ mod transcripts {
     fn asks(app: &App) -> Vec<String> {
         let transcript = app.transcript("s").expect("an open chat");
         transcript.asks.iter().map(|a| a.id.clone()).collect()
+    }
+
+    #[test]
+    fn a_page_over_a_task_leaves_it_on_screen_and_a_new_task_does_not() {
+        let mut app = App::bare();
+        app.open("s");
+        app.act(Action::Go(Page::Issues), &mut Tx::default());
+        assert_eq!(app.on_screen(), Some("s"));
+        app.act(Action::Go(Page::NewTask), &mut Tx::default());
+        assert_eq!(app.on_screen(), None);
+        app.act(Action::Go(Page::Issues), &mut Tx::default());
+        assert_eq!(app.on_screen(), None);
     }
 
     #[test]
