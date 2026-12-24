@@ -3102,9 +3102,12 @@ dependencies = [
 name = "part-bot-waiting"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-markdown",
+ "ui-prs",
 ]
 
 [[package]]
