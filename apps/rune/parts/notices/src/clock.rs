@@ -1,8 +1,7 @@
 //! A card's countdown: the bar and the dismissal are one clock, so a pause
 //! holds both and neither can run ahead of the other.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use rune::Live;
@@ -20,12 +19,13 @@ pub struct Countdown {
 
 struct Run {
     since: Instant,
-    stop: Arc<AtomicBool>,
+    /// Held while the bar is written, so none is once a run is over.
+    stop: Arc<Mutex<bool>>,
 }
 
 impl Drop for Run {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        *self.stop.lock().unwrap_or_else(PoisonError::into_inner) = true;
     }
 }
 
@@ -59,7 +59,7 @@ impl Countdown {
         if self.run.is_some() {
             return;
         }
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(Mutex::new(false));
         self.run = Some(Run {
             since: now,
             stop: stop.clone(),
@@ -68,10 +68,13 @@ impl Countdown {
         std::thread::spawn(move || {
             loop {
                 let left = end.saturating_duration_since(Instant::now());
-                if stop.load(Ordering::Relaxed) {
-                    return;
+                {
+                    let stopped = stop.lock().unwrap_or_else(PoisonError::into_inner);
+                    if *stopped {
+                        return;
+                    }
+                    bar.set(left.as_secs_f32() / total);
                 }
-                bar.set(left.as_secs_f32() / total);
                 if left.is_zero() {
                     return done();
                 }
