@@ -209,6 +209,8 @@ pub enum Place<'a> {
     BotRuns(&'a str),
     /// The assistants connected to the account, last on Settings' servers tab.
     Assistants,
+    /// "Waiting on you" at the foot of a session's chat: what it needs the reader for.
+    ChatFoot(&'a str),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
@@ -539,6 +541,9 @@ pub enum Action {
     /// How that send ended: whether the task exists. Where none does, the page
     /// comes back by itself, with its text, for a reader who has not moved on.
     SendEnded(String, bool),
+    /// A task picked in a bot's "Waiting on you": light the bot's reply to its
+    /// last report in the chat on screen, or open the task where there is none.
+    LightTask(String),
 }
 
 /// Which pull request a [`Place::PullBody`] draws, and what is ticked in it.

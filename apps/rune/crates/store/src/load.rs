@@ -594,7 +594,12 @@ impl Store {
         if let Some(settled) = settled {
             self.kept.forget(settled);
         }
-        let held = |id: &str| self.on_screen(id) || self.status_of(id) == SessionStatus::InProgress || self.asking(id);
+        let held = |id: &str| {
+            self.on_screen(id)
+                || self.seen.drawn.contains(id)
+                || self.status_of(id) == SessionStatus::InProgress
+                || self.asking(id)
+        };
         let viewed = |id: &str| self.loads.viewed.get(id).copied().unwrap_or(0);
         let neighbour = |id: &str| self.loads.neighbours.contains(id);
         let mut drop = Vec::new();

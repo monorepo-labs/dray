@@ -22,6 +22,8 @@ pub(crate) struct Seen {
     pub(crate) away: bool,
     /// The panes beside the open task.
     panes: HashSet<String>,
+    /// Drawn above the open one, as a bot's earlier sessions are.
+    pub(crate) drawn: HashSet<String>,
     /// Marked unread by hand, so coming back to the window leaves it.
     kept_unread: Option<String>,
 }
@@ -76,6 +78,12 @@ impl Store {
                 self.refresh_held(id);
             }
         }
+    }
+
+    /// The sessions drawn as part of the open one's chat, whose transcripts have
+    /// to stay for as long.
+    pub fn set_drawn(&mut self, ids: Vec<String>) {
+        self.seen.drawn = ids.into_iter().collect();
     }
 
     pub(crate) fn opened(&mut self, id: &str) {
