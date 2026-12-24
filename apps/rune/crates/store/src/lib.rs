@@ -7,7 +7,9 @@
 pub mod chat;
 pub mod fixture;
 pub mod order;
+pub mod terminals;
 pub mod time;
+pub mod worktree;
 
 use std::collections::{HashMap, HashSet};
 
@@ -20,6 +22,10 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 pub use chat::{Chat, Load, Streaming};
+pub use terminals::{TermTab, Terminals};
+
+/// The server on this computer, and what every id with no other server is on.
+pub const LOCAL: &str = "local";
 
 /// Turns a transcript opens with. React's `FIRST_MOUNT`.
 pub const FIRST_TURNS: u32 = 8;
@@ -64,6 +70,8 @@ pub struct Store {
     pub working: HashMap<String, u64>,
     /// Prompts typed mid-turn, as `queue_changed` carries them.
     pub queued: HashMap<String, Value>,
+    /// Each row's terminal tabs.
+    pub terminals: Terminals,
     /// Moves with anything the sidebar draws.
     pub list_version: u64,
     statuses: HashMap<String, SessionStatus>,
@@ -82,6 +90,11 @@ impl Store {
             .find(|i| i.session_id == id)
     }
 
+    /// The server a session runs on. One connection is held today, to this computer's.
+    pub fn server_of(&self, _id: &str) -> &str {
+        LOCAL
+    }
+
     /// Live status first: the entry's own is as old as the last list read, and
     /// is what carries `completed` over a restart.
     pub fn status(&self, item: &SessionIndexItem) -> SessionStatus {
@@ -96,6 +109,34 @@ impl Store {
     /// A permission, question or secret card is open on it.
     pub fn asking(&self, id: &str) -> bool {
         self.asks.iter().any(|a| a.session_id == id) || self.secret_asks.contains_key(id)
+    }
+
+    /// How many sessions want the reader: the count the dock badge carries.
+    ///
+    /// The rule the sidebar's rail marks a row by, so the badge promises what
+    /// opening the window shows. A session the lists do not hold counts as
+    /// well: unread is unread whichever side of the settled split is read in.
+    pub fn attention(&self) -> usize {
+        // Asked on every change, so each list is walked once: `status_of`
+        // searches them all for a session with no live status.
+        let mut wanting: HashSet<&str> = self
+            .asks
+            .iter()
+            .map(|a| a.session_id.as_str())
+            .chain(self.secret_asks.keys().map(String::as_str))
+            .collect();
+        let live = self.statuses.iter();
+        wanting.extend(
+            live.filter(|(_, s)| **s == SessionStatus::Completed)
+                .map(|(id, _)| id.as_str()),
+        );
+        let listed = self.sessions.iter().chain(self.settled.iter().flatten());
+        wanting.extend(
+            listed
+                .filter(|i| self.status(i) == SessionStatus::Completed)
+                .map(|i| i.session_id.as_str()),
+        );
+        wanting.len()
     }
 
     pub fn asks_of<'a>(&'a self, id: &'a str) -> impl Iterator<Item = &'a AgentEvent> {
@@ -554,6 +595,57 @@ mod tests {
             reads,
             [Read::Sessions, Read::Projects, Read::Bots, Read::Transcript("s".into())]
         );
+    }
+
+    /// `attention.test.ts`, case for case.
+    #[test]
+    fn attention_counts_what_the_rail_marks() {
+        let at = "2026-01-01T00:00:00Z";
+        let with = |listed: Value, live: &[(&str, &str)], asks: &[&str]| {
+            let mut store = Store::default();
+            store.land_sessions(listed);
+            for (id, status) in live {
+                store.event("session_status", &json!({ "sessionId": id, "status": status }));
+            }
+            for request in asks {
+                store.event("agent_event", &ask(request, request));
+            }
+            store.attention()
+        };
+        let s = |status: &str| session_json("s", "One", at, json!({ "status": status }));
+        let live = |status| [("s", status)];
+        assert_eq!(with(json!([s("idle")]), &live("idle"), &[]), 0, "all idle");
+        assert_eq!(
+            with(json!([s("completed")]), &live("completed"), &[]),
+            1,
+            "finished unread"
+        );
+        assert_eq!(
+            with(json!([s("in_progress")]), &live("in_progress"), &["a"]),
+            1,
+            "waiting"
+        );
+        assert_eq!(
+            with(json!([s("completed")]), &live("completed"), &["a"]),
+            1,
+            "both, once"
+        );
+        let rest = session_json("t", "Two", at, json!({}));
+        assert_eq!(with(json!([s("completed"), rest]), &[], &[]), 1, "the index, at launch");
+        assert_eq!(with(json!([s("completed")]), &live("idle"), &[]), 0, "live wins");
+        assert_eq!(with(json!([]), &live("completed"), &[]), 1, "in no list held");
+    }
+
+    #[test]
+    fn an_answered_ask_no_longer_wants_the_reader() {
+        let mut store = store();
+        store.event("agent_event", &ask("1", "a"));
+        assert_eq!(store.attention(), 1);
+        let decided = json!({
+            "type": "permission_decided", "requestId": "a", "toolUseId": "u", "behavior": "allow", "label": "Allow"
+        });
+        store.event("agent_event", &event_json("s", "2", 0, decided));
+        assert_eq!(store.attention(), 0);
     }
 
     fn block(kind: &str, harness: &str) -> Value {

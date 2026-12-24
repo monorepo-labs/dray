@@ -1,14 +1,20 @@
 //! Dray's desktop app on Rune: the window, over every part.
 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use ui_base::Part;
 
 /// Every part, one line each. Where two answer the same place the first wins,
 /// so what decides for a case (a bot's chat) sits above what draws the rest.
+/// Pages that take the whole window stack the other way: the last is on top.
 static PARTS: &[&dyn Part] = &[
+    &ui_prs::PrData,
+    &ui_vault::Vaults,
     &part_shell::Shell,
     &part_tabs::Tabs,
     &part_splits::Splits,
     &part_sidebar::Sidebar,
+    &part_terminal::Terminal,
     &part_new_task::NewTask,
     &part_attach_project::AttachProject,
     &part_bot_chat::BotChat,
@@ -37,7 +43,6 @@ static PARTS: &[&dyn Part] = &[
     &part_pr_panel::PrPanel,
     &part_issues::Issues,
     &part_issue_panel::IssuePanel,
-    &part_terminal::Terminal,
     &part_browser::Browser,
     &part_browser_control::BrowserControl,
     &part_bots::Bots,
@@ -57,11 +62,11 @@ static PARTS: &[&dyn Part] = &[
     &part_plugin_market::PluginMarket,
     &part_updates::Updates,
     &part_holiday::Holiday,
+    &part_sign_in::SignIn,
     &part_onboarding::Onboarding,
     &part_first_run::FirstRun,
     &part_notices::Notices,
     &part_breaks::Breaks,
-    &part_sign_in::SignIn,
     &part_telemetry::Telemetry,
     &part_desktop::Desktop,
 ];
@@ -72,6 +77,9 @@ fn main() {
     if cfg!(debug_assertions) && std::env::var_os("DRAY_HOME").is_none_or(|v| v.is_empty()) {
         eprintln!("a debug build needs DRAY_HOME: run ./scratch app");
         std::process::exit(1);
+    }
+    if !part_desktop::start() {
+        return;
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,ui_=info,part_=info")).init();
     ui_base::run(PARTS);

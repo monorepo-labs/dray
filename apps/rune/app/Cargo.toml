@@ -10,6 +10,7 @@ env_logger.workspace = true
 log.workspace = true
 rune.workspace = true
 ui-base.workspace = true
+ui-prs.workspace = true
 part-accounts.workspace = true
 part-add-server.workspace = true
 part-assistants.workspace = true
@@ -69,6 +70,7 @@ part-tracker-settings.workspace = true
 part-transcript.workspace = true
 part-updates.workspace = true
 part-vault-settings.workspace = true
+ui-vault.workspace = true
 
 [lints]
 workspace = true

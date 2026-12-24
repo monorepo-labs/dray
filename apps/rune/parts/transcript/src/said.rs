@@ -86,7 +86,7 @@ fn sender(app: &App, id: &str, from: &MessageSender) -> El {
         .as_ref()
         .and_then(|id| app.store.bots.iter().find(|b| &b.id == id));
     let face = bot.and_then(|b| b.avatar.as_ref()).map_or_else(
-        || faces::Avatar::seeded(&from.session_id),
+        || faces::Avatar::seeded(bot.map_or(&from.session_id, |b| &b.id)),
         |a| faces::Avatar {
             shape: a.shape.clone(),
             hue: a.hue as f32,
