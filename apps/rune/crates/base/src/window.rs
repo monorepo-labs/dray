@@ -1,6 +1,6 @@
 use dray_core::store::home_override;
-use rune::{App as Host, AppSpec, Cx, El, SystemMaterial, Titlebar, col, el};
-use ui_theme::shell;
+use rune::{App as Host, AppSpec, Cx, El, FontSmoothing, SystemMaterial, Titlebar, col, el};
+use ui_theme::{fade, shell};
 
 use crate::{App, Part, Place, Prefs, WindowFacts};
 
@@ -19,9 +19,20 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
     }
 }
 
+/// An app whose text is drawn as the page's is: `-webkit-font-smoothing: antialiased`,
+/// which means something on a Mac alone. Elsewhere Rune already draws as Chromium does.
+pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
+    let host = Host::new(spec);
+    if cfg!(target_os = "macos") {
+        host.font_smoothing(FontSmoothing::Off)
+    } else {
+        host
+    }
+}
+
 /// Opens the window on `parts` and runs until it closes.
 pub fn run(parts: &'static [&'static dyn Part]) {
-    let host = Host::new(spec(App::bare))
+    let host = host(spec(App::bare))
         .app_id("dray-rune")
         .transparent(cfg!(target_os = "macos"))
         .titlebar(
@@ -53,7 +64,9 @@ pub fn run(parts: &'static [&'static dyn Part]) {
 }
 
 pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
-    cx.zoom(app.zoom() as f32);
+    let zoom = app.zoom() as f32;
+    cx.zoom(zoom);
+    cx.titlebar_height(shell::TITLEBAR * zoom);
     app.window.set(WindowFacts {
         size: cx.window_size(),
         maximized: cx.is_maximized(),
@@ -62,6 +75,8 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
     });
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));
+    // `* { outline-ring/50 }`, for whatever sets no ring of its own.
+    cx.focus_ring(3.0, 0.0, fade(look.c.ring, 0.5));
     let over = app.draw_all(Place::Overlay);
     let (body, over) = match app.stage {
         Some(((w, h), draw)) => (el().key("stage").size(w, h).child(draw(app)).children(over), Vec::new()),
