@@ -17,7 +17,7 @@ mod window_controls;
 
 pub use app::{App, Nav, OpenMenu, WindowFacts};
 pub use keys::{SHORTCUTS, Shortcut, chord, keycaps, label, pressed};
-pub use part::{Action, Cover, Page, PanelTab, Part, Place, TermAct, View};
+pub use part::{Action, Cover, ModelPick, Page, PanelTab, Part, Place, TabFacts, TermAct, View};
 pub use prefs::Prefs;
 pub use window::{offscreen, run};
 pub use window_controls::window_controls;

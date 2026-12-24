@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use dray_core::events::AgentEvent;
+use dray_core::harness::Harness;
 use dray_core::issues::IssueRef;
+use dray_core::models::{Effort, ModelId};
 use rune::{El, KeyEvent, Tx};
 use serde_json::Value;
 use ui_store::TermTab;
@@ -48,6 +50,18 @@ pub enum PanelTab {
     More,
 }
 
+/// What the panel has to know of a tab before it draws it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TabFacts {
+    /// Drawn after the tab's name.
+    pub count: Option<usize>,
+    /// The panel opens on it where the reader has picked none: an open pull request.
+    pub leads: bool,
+    /// Whether it is reading now. `None` where it has nothing to re-read, which
+    /// draws no Refresh.
+    pub refreshing: Option<bool>,
+}
+
 /// A spot on screen some part fills. Whoever draws the frame asks for it by
 /// name, so a part can be written, or be missing, without its neighbours knowing.
 #[derive(Clone, Copy)]
@@ -75,6 +89,17 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// What the panel beside a page holds: the picked row's details, or `None` with none picked.
+    Detail(Page),
+    /// One issue's own text, people and comments, for the issues page's panel.
+    Issue(&'a IssueRef),
+    /// The Issues page before any tracker is on it.
+    FirstTracker,
+    /// The Issues page's name, which is its tracker, and the menu of the others.
+    TrackerSwitch,
+    /// A model picker over a pick that is no session's. It answers with
+    /// [`Action::PickStartModel`].
+    StartModel(&'a ModelPick),
     /// One terminal of a row on its own, where no session's browser sits beside
     /// it: a sign-in's, in a dialog. Its links leave for the system browser.
     Terminal(&'a str, &'a TermTab),
@@ -130,6 +155,27 @@ pub enum Action {
         identifier: String,
         why: String,
     },
+    /// Write a new issue: the tracker's id, and the team or project it starts on.
+    NewIssue {
+        tracker: String,
+        place: Option<String>,
+    },
+    /// Raise the dialog that signs in to a tracker, by its id.
+    ConnectTracker(String),
+    /// The Issues page is to read another tracker: `ade.issueTracker`, already set.
+    TrackerPicked(String),
+    /// What the trackers answer may have changed, so nothing read before stands.
+    /// `off` is one just taken off Issues.
+    TrackersMoved {
+        off: Option<String>,
+    },
+    /// Read again what that tab of the panel shows, for the session on screen or
+    /// the row a page has open.
+    RefreshPanel(PanelTab),
+    PickStartModel(ModelPick),
+    /// Open the attach-project dialog on the server the picker shows. `None` is
+    /// this machine.
+    AttachProject(Option<String>),
     /// Bring the sign-in gate up over the app (`askSignIn`).
     SignIn,
     /// The reader chose Sign out, so the gate it leads to doesn't say they were signed out.
@@ -138,6 +184,15 @@ pub enum Action {
     PrMerged,
     /// A [`Cover`] came down, so what was under it is seen now.
     Uncovered,
+}
+
+/// What a task started away from the composer runs on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelPick {
+    pub harness: Harness,
+    pub model: ModelId,
+    pub effort: Option<Effort>,
+    pub fast: bool,
 }
 
 /// What the titlebar asks of a row's terminals. Each names the row first; the
@@ -178,6 +233,12 @@ pub trait Part: Sync {
     /// Whether this part's page has the window. Of several, the last in the
     /// registry is on top and alone gets the keys.
     fn cover(&self, app: &App) -> Option<Cover> {
+        None
+    }
+
+    /// What the right panel needs to know of `tab` for `session`, or `None` where
+    /// this part has nothing in it. An empty `session` asks of a page's panel.
+    fn panel_tab(&self, tab: PanelTab, session: &str, app: &App) -> Option<TabFacts> {
         None
     }
 
