@@ -9,11 +9,12 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use rune::{El, GrowthSpec, ScrollSpec, col, memo, row, text};
+use rune::{El, GrowthSpec, ScrollSpec, col, row, text};
 use ui_base::dray_core::events::{AgentEventPayload as P, BlockType};
 use ui_base::store::Load;
 use ui_base::theme::Theme;
 use ui_base::{App, Part, Place, View, faces, kit, shell::COLUMN, type_};
+use ui_markdown::{Markdown, Paths};
 use ui_turns::{Event, Item, Transcript as Turns, draws_failure, secret_card, tools};
 
 pub struct Transcript;
@@ -222,10 +223,7 @@ fn work(app: &App, session: &str, turns: &Turns, item: &Item) -> El {
     };
     match &event.payload {
         P::UserMessage { .. } => prompt(look, event),
-        // A committed reply never changes, so its Markdown is laid out once.
-        P::AssistantText { text, .. } => memo(event.id.as_str(), look.version(), || {
-            ui_markdown::reply(look, event.id.clone(), text.clone(), false)
-        }),
+        P::AssistantText { text, .. } => reply(app, session, event.id.clone(), text).render(app),
         P::Reasoning { .. } => quiet("Thought".into()).font(type_::UI),
         P::ToolCallStarted {
             name,
@@ -241,16 +239,20 @@ fn work(app: &App, session: &str, turns: &Turns, item: &Item) -> El {
     }
 }
 
+/// What an agent said, which keeps its own drawing between frames.
+fn reply(app: &App, session: &str, key: String, said: &str) -> Markdown {
+    Markdown::new(key, said).paths(Paths::Found).session(app, session)
+}
+
 /// The block being written now, or that the agent is thinking.
 fn live(app: &App, id: &str) -> El {
-    let look = app.look();
     let Some(chat) = app.store.chats.get(id) else {
         return rune::el();
     };
     match &chat.streaming {
-        Some(s) if matches!(s.kind, BlockType::Text) => {
-            ui_markdown::reply(look, format!("live/{id}"), s.text.clone(), true)
-        }
+        Some(s) if matches!(s.kind, BlockType::Text) => reply(app, id, format!("live/{id}"), &s.text)
+            .streaming(true)
+            .render(app),
         Some(_) => working(app),
         None if chat.waiting => working(app),
         None => rune::el(),
