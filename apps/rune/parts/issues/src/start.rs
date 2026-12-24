@@ -11,11 +11,10 @@ use dray_core::models::Model;
 use dray_core::projects::Project;
 use dray_core::store::{SessionIndexItem, SessionStatus};
 use rune::{TextEdit, Tx};
-use ui_base::new_task::{TaskPicks, last_task_picks, models_of, new_task_args, usable_pick};
+use ui_base::new_task::{Machines, TaskPicks, last_task_picks, models_of, new_task_args, repo_machines, usable_pick};
 use ui_base::servers::LOCAL;
-use ui_base::store::place::qualify;
-use ui_base::store::server_of_path;
 use ui_base::store::time::now_millis;
+use ui_base::store::{server_of_path, unreached};
 use ui_base::{Action, App, ModelPick, Value, dray_core, error_text, json, new_id};
 use ui_issues::{IssueName, data, tracker_id};
 
@@ -37,6 +36,14 @@ pub enum Act {
     Failed(String),
 }
 
+/// The repository a start is cloning, and where.
+pub struct Cloning {
+    pub slug: String,
+    on: String,
+    /// git's own line, empty before its first.
+    pub said: String,
+}
+
 /// The box at the pane's foot, for one issue.
 #[derive(Default)]
 pub struct Composer {
@@ -49,17 +56,20 @@ pub struct Composer {
     /// The server that is on, whose models the pick is from.
     pub server: String,
     pub starting: bool,
-    /// The repository its start is cloning, and git's own line, empty before its first.
-    pub cloning: Option<(String, String)>,
+    pub cloning: Option<Cloning>,
     pub said: Option<(String, bool)>,
     serial: u64,
 }
 
-/// The last start, until the server answers it.
+/// The last start, until its server answers it.
+#[derive(Clone)]
 struct Sent {
     words: String,
     session: String,
+    server: String,
     at: i64,
+    /// Still unanswered.
+    out: bool,
     /// The link dropped after it went, so it may have landed all the same.
     unsure: bool,
 }
@@ -96,37 +106,15 @@ pub fn start(app: &App) -> &Start {
     app.part::<Start>().expect("made in init")
 }
 
-/// Where a GitHub or GitLab issue's task can run.
-pub struct Machines {
-    pub places: Vec<Project>,
-    pub initial: String,
-}
-
-/// `None` for a Linear issue, which names no repository, so the reader picks a project.
+/// Where a GitHub or GitLab issue's task can run. `None` for a Linear issue,
+/// which names no repository, so the reader picks a project.
 pub fn machines_for(app: &App, issue: &IssueRef) -> Option<Machines> {
     let remote = issue_remote(issue)?;
-    let projects = &app.store.projects;
-    let servers = &app.machines.servers;
-    // A task's own machine is never picked, its checkout being that task's.
-    let real = projects
-        .iter()
-        .filter(|p| p.remote.as_ref() == Some(&remote) && !servers.cloud(server_of_path(&p.path)));
-    let mut places: Vec<Project> = real.cloned().collect();
-    let checkout = project_for(&places, issue).map(|p| p.path.clone());
-    let up = servers.list.iter().map(|s| s.id.as_str());
-    let up = up.filter(|id| servers.connected(id) && !servers.cloud(id));
-    let without: Vec<&str> = std::iter::once(LOCAL)
-        .chain(up)
-        .filter(|id| !places.iter().any(|p| server_of_path(&p.path) == *id))
-        .collect();
-    let name = remote.rsplit('/').next().unwrap_or(&remote);
-    for server in without {
-        let path = qualify(&format!("{CLONE}{name}"), server);
-        let stand_in = json!({ "path": path, "name": name, "remote": remote, "lastSelected": "" });
-        places.extend(serde_json::from_value(stand_in));
-    }
-    let initial = checkout.or(places.iter().find(|p| is_clone(&p.path)).map(|p| p.path.clone()))?;
-    Some(Machines { places, initial })
+    let checkout = |real: &[Project], clones: &[Project]| {
+        let place = project_for(real, issue).or(clones.first());
+        place.map(|p| p.path.clone())
+    };
+    Some(repo_machines(app, &remote, |_| false, checkout))
 }
 
 pub fn is_clone(path: &str) -> bool {
@@ -262,17 +250,17 @@ fn remember_bot(app: &mut App, bot: &str) -> Option<String> {
 /// The bot is told in a hidden prompt, with the reader's note, and starts it once free.
 fn send_to_bot(app: &mut App, issue: IssueRef, bot: &str, note: &str, done: Done) {
     let note = Some(note.trim()).filter(|n| !n.is_empty());
+    let home = app.store.bots.iter().find(|b| b.id == bot);
+    let server = home.map_or(LOCAL, |b| server_of_path(&b.path)).to_string();
     let issue = json!({
         "tracker": tracker_id(issue.tracker), "id": issue.id, "identifier": issue.identifier,
         "title": issue.title, "url": issue.url,
     });
     let args = json!({ "botId": bot, "issue": issue, "note": note });
-    app.call("send_issue_to_bot", args, move |app, reply, tx| {
+    let name = app.cloud.server_name(&server);
+    app.call_to(Some(&server), "send_issue_to_bot", args, move |app, reply, tx| {
         let said = |e: Value| match error_text(&e) {
-            old if old.contains("unknown command") => {
-                let machine = if cfg!(target_os = "macos") { "Mac" } else { "machine" };
-                format!("This {machine} needs an update")
-            }
+            old if old.contains("unknown command") => format!("{name} needs an update"),
             said => said,
         };
         done(app, reply.map(drop).map_err(said), tx);
@@ -364,10 +352,7 @@ pub fn pick_place(app: &mut App, path: String) {
 pub fn place(app: &App, issue: &IssueRef) -> Option<String> {
     let picked = &start(app).composer.place;
     match machines_for(app, issue) {
-        Some(m) => {
-            let offered = picked.as_ref().filter(|p| m.places.iter().any(|q| q.path == **p));
-            Some(offered.cloned().unwrap_or(m.initial))
-        }
+        Some(m) => Some(m.pick(picked.as_deref()).to_string()).filter(|p| !p.is_empty()),
         None => picked.clone(),
     }
 }
@@ -423,12 +408,14 @@ pub fn submit(app: &mut App, issue: IssueRef, bot: Option<String>, tx: &mut Tx) 
 /// git's progress while the composer's clone runs.
 pub fn clone_progress(app: &mut App, payload: &Value) {
     let line = payload["line"].as_str().unwrap_or_default();
+    let from = app.machines.from().to_string();
     // "Cloning into '<staging path>'" names a folder the reader never sees.
-    if let Some((slug, said)) = &mut app.part_mut::<Start>().composer.cloning
-        && payload["slug"] == slug.as_str()
+    if let Some(cloning) = &mut app.part_mut::<Start>().composer.cloning
+        && payload["slug"] == cloning.slug.as_str()
+        && cloning.on == from
         && !line.starts_with("Cloning into")
     {
-        *said = line.into();
+        cloning.said = line.into();
     }
 }
 
@@ -442,11 +429,15 @@ fn begin(app: &mut App, run: Run, place: Option<String>, tx: &mut Tx) {
         return in_checkout(app, run, place);
     };
     let shows = run.composer;
+    let on = server_of_path(&place).to_string();
     if let Some(composer) = shows.and_then(|id| opened(app, id)) {
-        composer.cloning = Some((slug.clone(), String::new()));
+        composer.cloning = Some(Cloning {
+            slug: slug.clone(),
+            on: on.clone(),
+            said: String::new(),
+        });
     }
     let before: Vec<String> = app.store.projects.iter().map(|p| p.path.clone()).collect();
-    let on = server_of_path(&place).to_string();
     app.call_to(
         Some(&on.clone()),
         "clone_github_repo",
@@ -524,19 +515,20 @@ fn later(app: &App, wait: Duration, f: impl FnOnce(&mut App) + Send + 'static) {
 /// Sends a start, unless the last one was these words, went unanswered and
 /// landed: then that one's session is the answer (#2494).
 fn start_once(app: &mut App, words: String, args: Value, done: Done, _: &mut Tx) {
-    let up = app.connected();
-    let sent = &mut app.part_mut::<Start>().sent;
-    let Some(last) = sent.take_if(|s| s.words == words && (s.unsure || !up)) else {
+    let unsure = |s: &Sent| match s.server == LOCAL {
+        true => s.out || s.unsure || !app.connected(),
+        false => app.machines.servers.connected(&s.server),
+    };
+    let last = start(app).sent.clone().filter(|s| s.words == words && unsure(s));
+    let Some(last) = last else {
         return send_start(app, words, new_id(), args, done);
     };
     let ask = json!({ "sessionId": last.session, "turns": 8 });
-    app.call("get_session_by_id", ask, move |app, reply, tx| {
+    let server = last.server.clone();
+    app.call_to(Some(&server), "get_session_by_id", ask, move |app, reply, tx| {
         let made = match reply {
             Ok(made) => made,
-            Err(e) => {
-                app.part_mut::<Start>().sent = Some(last);
-                return done(app, Err(error_text(&e)), tx);
-            }
+            Err(e) => return done(app, Err(error_text(&e)), tx),
         };
         // The row alone proves nothing, written before the agent starts: only the log does.
         let prompted = |e: &Value| e["payload"]["type"] == "user_message";
@@ -544,9 +536,9 @@ fn start_once(app: &mut App, words: String, args: Value, done: Done, _: &mut Tx)
             // The server answers a second start of one id with the first's session.
             send_start(app, words, last.session, args, done);
         } else if made["events"].as_array().is_some_and(|all| all.iter().any(prompted)) {
+            forget(app, &last.session);
             done(app, Ok(()), tx);
         } else if made["status"] == "in_progress" || now_millis() - last.at < STARTING_MS {
-            app.part_mut::<Start>().sent = Some(last);
             let why = "The task is still starting. Try again in a moment.";
             done(app, Err(why.into()), tx);
         } else {
@@ -560,13 +552,15 @@ fn send_start(app: &mut App, words: String, session: String, mut args: Value, do
     app.part_mut::<Start>().sent = Some(Sent {
         words,
         session: session.clone(),
+        server: server_of_path(args["cwd"].as_str().unwrap_or_default()).into(),
         at: now_millis(),
+        out: true,
         unsure: false,
     });
     app.call("send_msg", args, move |app, reply, tx| {
         match &reply {
             Ok(_) => forget(app, &session),
-            Err(_) => forget_refused(app, session),
+            Err(e) => refused(app, session, &error_text(e)),
         }
         done(app, reply.map(drop).map_err(|e| error_text(&e)), tx);
     });
@@ -576,9 +570,21 @@ fn forget(app: &mut App, session: &str) {
     app.part_mut::<Start>().sent.take_if(|s| s.session == session);
 }
 
-/// A refusal is an answer, so trying again is a new start. A dropped link fails
-/// a call the same way, and says it is down only after, hence the wait.
-fn forget_refused(app: &mut App, session: String) {
+/// A refusal is an answer, so trying again is a new start. This machine's
+/// dropped link fails a call the same way, and says it is down only after, hence
+/// the wait; another's says so itself.
+fn refused(app: &mut App, session: String, error: &str) {
+    let sent = &mut app.part_mut::<Start>().sent;
+    let Some(own) = sent.as_mut().filter(|s| s.session == session) else {
+        return;
+    };
+    if own.server != LOCAL {
+        if !unreached(error) {
+            *sent = None;
+        }
+        return;
+    }
+    own.out = false;
     let links = start(app).links;
     later(app, Duration::from_millis(500), move |app| {
         if app.connected() && start(app).links == links {

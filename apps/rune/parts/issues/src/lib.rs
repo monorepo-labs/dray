@@ -96,6 +96,7 @@ impl Part for Issues {
             }
             Action::RefreshPanel(PanelTab::Issue) if here => ui_issues::refresh_pane(app, Spot::Page),
             Action::PickStartModel(pick) if here => start::pick_model(app, pick.clone()),
+            Action::PickStartMachine(path) if here => start::pick_place(app, path.clone()),
             // The panel is shut by whoever keeps it; the page lets go of the issue.
             Action::Panel(None) if here => {
                 ui_issues::pick_issue(app, None);
