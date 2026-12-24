@@ -49,8 +49,8 @@ impl Part for Composer {
         }
     }
 
-    fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
-        suggest::event(app, name, payload);
+    fn event_from(&self, server: &str, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
+        suggest::event(app, server, name, payload);
     }
 
     fn frame(&self, _: f64, app: &mut App, tx: &mut Tx) -> bool {

@@ -8,8 +8,7 @@ use std::time::Duration;
 use rune::{Align, El, Key, KeyEvent, Side, TextStyle, Tx, col, icon, row, text};
 use ui_base::icons::hero;
 use ui_base::kit::{Entry, Item, Menu, SHADOW_XS, focus_ring, kbd, shadows};
-use ui_base::store::Read;
-use ui_base::{Action, App, Page, Shortcut, fade, json, keycaps, radius, type_};
+use ui_base::{Action, App, Page, Shortcut, fade, keycaps, radius, type_};
 
 use crate::hover::{self, PROJECTS, SPACES};
 use crate::scope::{self, Scope};
@@ -162,11 +161,7 @@ fn listed(app: &App, scope: &Scope, id: &str) -> bool {
 
 /// Where the next new task goes, which the server remembers.
 fn select_project(app: &mut App, path: String) {
-    app.call("set_last_selected_project", json!({ "path": path }), |app, reply, _| {
-        if reply.is_ok() {
-            app.read(Read::Projects);
-        }
-    });
+    app.chats(|store| store.select_project(Some(&path)));
 }
 
 /// One place along the filter, wrapping: the chords, a tap and a swipe alike.
@@ -195,11 +190,7 @@ pub fn change_space(app: &mut App, next: Option<String>, tx: &mut Tx) {
     if moved {
         flash(app, SPACES);
     }
-    let scope = Scope::of(app);
-    let outside = scope.current().is_some_and(|path| !scope.holds(path));
-    if let Some(first) = scope.first().filter(|_| outside) {
-        select_project(app, first.into());
-    }
+    // The composer's pick is `new-task`'s to move: a bot with no chat stays.
     keep_in_space(app, tx);
 }
 
@@ -598,7 +589,8 @@ fn hint(app: &App) -> El {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use ui_base::{Part, Place, fixture};
+    use ui_base::store::Read;
+    use ui_base::{Part, Place, fixture, json};
 
     const DRAY: &str = fixture::DRAY;
     const SITE: &str = fixture::SITE;
@@ -674,6 +666,15 @@ pub(crate) mod tests {
         change(&mut app, Some(SITE.into()));
         settle(&mut app);
         assert_eq!(at(&app), task("site"));
+    }
+
+    #[test]
+    fn the_next_new_task_goes_where_the_filter_is() {
+        let mut app = app();
+        change(&mut app, Some(SITE.into()));
+        assert_eq!(app.store.project.as_deref(), Some(SITE));
+        change(&mut app, None);
+        assert_eq!(app.store.project.as_deref(), Some(SITE), "All names no project");
     }
 
     #[test]
@@ -760,6 +761,18 @@ pub(crate) mod tests {
         assert_eq!(at(&app), task("nobody-knows"), "left alone where it cannot be placed");
         crate::spaces::tap(&mut app, &mut tx);
         assert!(Scope::of(&app).space.is_none(), "a click wraps to All");
+    }
+
+    #[test]
+    fn a_bot_with_no_chat_yet_stays_the_pick_in_every_space() {
+        let mut app = app();
+        app.store.land_projects(projects(Some("Work")));
+        let bot = app.store.bots[0].path.clone();
+        app.chats(|store| store.set_project(Some(bot.clone())));
+        change_space(&mut app, Some("Work".into()), &mut Tx::default());
+        assert_eq!(app.store.project.as_ref(), Some(&bot));
+        change_space(&mut app, None, &mut Tx::default());
+        assert_eq!(app.store.project, Some(bot));
     }
 
     #[test]

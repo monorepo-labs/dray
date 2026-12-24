@@ -9,6 +9,10 @@ const DRAY: &str = fixture::DRAY;
 const SITE: &str = fixture::SITE;
 const REMOTE: &str = "github.com/ada/dray";
 
+fn picked(app: &App) -> Option<&str> {
+    app.store.project.as_deref()
+}
+
 fn project(path: &str, last: &str, remote: Option<&str>) -> Value {
     json!({ "path": path, "name": "p", "space": null, "lastSelected": last, "remote": remote })
 }
@@ -30,8 +34,8 @@ fn app_with(branches_: Value, more: &[(&str, Value)]) -> App {
         (
             "list_projects",
             json!([
-                project(DRAY, "2026-01-02", Some(REMOTE)),
-                project(SITE, "2026-01-01", None)
+                project(DRAY, "2025-12-02", Some(REMOTE)),
+                project(SITE, "2025-12-01", None)
             ]),
         ),
         ("list_branches", branches_),
@@ -93,7 +97,7 @@ fn drafts(app: &App) -> Vec<&str> {
 #[test]
 fn opens_on_the_project_last_picked_and_its_branch() {
     let app = app();
-    assert_eq!(start(&app).project.as_deref(), Some(DRAY));
+    assert_eq!(picked(&app), Some(DRAY));
     assert_eq!(start(&app).branch.as_deref(), Some("main"));
 }
 
@@ -107,7 +111,7 @@ fn picking_a_project_stamps_it_newest_and_a_stand_in_reads_no_branches() {
         &mut app,
         Action::PickProject(Some("/h/.dray/scratch/2026-01-01-a1b2c3".into())),
     );
-    assert_eq!(start(&app).project.as_deref(), Some("/:no-project"));
+    assert_eq!(picked(&app), Some("/:no-project"));
     assert!(start(&app).branches.is_none());
     assert_eq!(store_last(&app), SITE);
 }
@@ -216,10 +220,10 @@ fn a_project_taken_away_leaves_the_composer_on_the_first() {
     let mut app = app();
     app.store.projects = vec![store::fixture::project(SITE)];
     act(&mut app, Action::Picked);
-    assert_eq!(start(&app).project.as_deref(), Some(SITE));
+    assert_eq!(picked(&app), Some(SITE));
     app.store.projects.clear();
     act(&mut app, Action::Picked);
-    assert_eq!(start(&app).project, None);
+    assert_eq!(app.store.project, None);
 }
 
 #[test]
@@ -240,9 +244,9 @@ fn the_chords_step_projects_and_the_machines_that_are_up() {
     let mut app = app();
     assert_eq!(next_server(&app), None);
     assert!(next_project(&mut app));
-    assert_eq!(start(&app).project.as_deref(), Some(SITE));
+    assert_eq!(picked(&app), Some(SITE));
     next_project(&mut app);
-    assert_eq!(start(&app).project.as_deref(), Some(DRAY));
+    assert_eq!(picked(&app), Some(DRAY));
 
     let there = serde_json::from_value(project("dray://box/srv/dray", "", Some(REMOTE))).unwrap();
     app.store.projects.push(there);
@@ -323,7 +327,7 @@ fn an_open_draft_brings_its_picks_and_saves_itself() {
     assert_eq!(drafts(&app), ["Plan it"]);
     act(&mut app, Action::OpenDraft("d".into()));
     let now = start(&app).clone();
-    assert_eq!(now.project.as_deref(), Some(SITE));
+    assert_eq!(picked(&app), Some(SITE));
     assert_eq!((now.worktree, now.base.as_deref()), (true, Some("next")));
     assert_eq!(now.composer_key().as_deref(), Some("draft:d"));
     let picks = app.store.pick();
@@ -374,7 +378,7 @@ fn a_sent_draft_goes_and_a_failed_send_puts_it_back() {
         // The task it makes comes up as part of the send.
         act(app, Action::Open("s".into()));
         assert_eq!(app.nav.session.as_deref(), Some("s"));
-        assert_eq!(start(app).project.as_deref(), Some(SITE));
+        assert_eq!(picked(app), Some(SITE));
     };
     let mut made = app_with(branches("main", 0), &listed);
     send(&mut made);
@@ -491,7 +495,7 @@ fn a_bots_folder_is_picked_without_a_stamp_and_has_no_pickers() {
     let mut app = app();
     let bot = app.store.bots[0].path.clone();
     act(&mut app, Action::PickProject(Some(bot.clone())));
-    assert_eq!(start(&app).project.as_ref(), Some(&bot));
+    assert_eq!(app.store.project.as_ref(), Some(&bot));
     assert_eq!(store_last(&app), DRAY);
     assert!(crate::tools::row(&app).is_none());
     assert_eq!(to_warm(&app), None);
@@ -504,9 +508,9 @@ fn projects_an_import_attached_never_move_the_pick() {
     app.answers(&[("list_projects", project), ("list_branches", branches("main", 0))]);
     event(&mut app, "projects_changed");
     assert_eq!(app.store.projects.len(), 1);
-    assert_eq!(start(&app).project, None);
+    assert_eq!(app.store.project, None);
     connected(&mut app);
-    assert_eq!(start(&app).project.as_deref(), Some(DRAY));
+    assert_eq!(picked(&app), Some(DRAY));
 }
 
 #[test]
@@ -607,22 +611,24 @@ fn tick(app: &mut App) -> bool {
 #[test]
 fn the_pick_stays_in_the_space_and_a_settled_page_asks_for_no_frame() {
     let mut app = app();
-    app.store.projects[1].space = Some("Work".into());
+    let mut projects = json!(app.store.projects);
+    projects[1]["space"] = "Work".into();
+    app.store.land_projects(projects);
     app.prefs.set("ade.space", "Work");
     assert!(tick(&mut app));
-    assert_eq!(start(&app).project.as_deref(), Some(SITE));
+    assert_eq!(picked(&app), Some(SITE));
     assert!(!tick(&mut app));
     assert!(!next_project(&mut app));
     app.prefs.set("ade.spaces", json!(["Empty"]));
     app.prefs.set("ade.space", "Empty");
     assert!(tick(&mut app));
-    assert_eq!(start(&app).project, None);
+    assert_eq!(app.store.project, None);
     assert!(!tick(&mut app));
     // No project is in every space, and a bot's folder in none and all.
     for path in ["/:no-project".to_string(), app.store.bots[0].path.clone()] {
         act(&mut app, Action::PickProject(Some(path.clone())));
         assert!(!tick(&mut app));
-        assert_eq!(start(&app).project, Some(path));
+        assert_eq!(app.store.project, Some(path));
     }
 }
 
@@ -638,7 +644,7 @@ fn a_bot_with_no_chat_opens_on_its_folder_and_the_pick_it_was_made_with() {
     act(&mut app, Action::OpenBot("new".into()));
     assert_eq!(app.nav.new_bot.as_deref(), Some("new"));
     assert!(tick(&mut app));
-    assert_eq!(start(&app).project.as_ref(), Some(&path));
+    assert_eq!(app.store.project.as_ref(), Some(&path));
     let picks = app.store.pick();
     assert_eq!((picks.model.as_str(), picks.fast), ("gpt", false));
     assert!(!tick(&mut app));
@@ -650,7 +656,7 @@ fn a_bot_with_no_chat_opens_on_its_folder_and_the_pick_it_was_made_with() {
     ended(&mut app, "s", false);
     assert_eq!(app.nav.new_bot.as_deref(), Some("new"));
     assert!(!tick(&mut app));
-    assert_eq!(start(&app).project.as_ref(), Some(&path));
+    assert_eq!(app.store.project.as_ref(), Some(&path));
 
     // The store has put the reader back itself by now, with what went wrong.
     act(&mut app, Action::Sending("s2".into()));
@@ -664,7 +670,7 @@ fn a_bot_with_no_chat_opens_on_its_folder_and_the_pick_it_was_made_with() {
     assert_eq!(app.store.error.as_deref(), Some("no agent"));
 
     act(&mut app, Action::Go(Page::NewTask));
-    assert_eq!(start(&app).project.as_deref(), Some(DRAY));
+    assert_eq!(picked(&app), Some(DRAY));
     assert!(!tick(&mut app));
 }
 
@@ -708,5 +714,5 @@ fn a_new_task_in_a_project_leaves_the_task_for_its_last_machine() {
     act(&mut app, Action::Open("idle".into()));
     act(&mut app, Action::NewTaskIn(SITE.into()));
     assert_eq!((app.nav.page, app.nav.session.as_deref()), (Page::NewTask, None));
-    assert_eq!(start(&app).project.as_deref(), Some(SITE));
+    assert_eq!(picked(&app), Some(SITE));
 }

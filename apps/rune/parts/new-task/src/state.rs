@@ -14,7 +14,7 @@ use ui_base::{Action, App, Page, PanelTab, Reply, Start, Value, View, draft_key,
 
 use crate::drafts::{Draft, Drafts, Job, Source};
 use crate::groups;
-use crate::paths::{attach_remote, is_projectless, is_stand_in, no_project, server_of};
+use crate::paths::{LOCAL, attach_remote, is_projectless, is_stand_in, server_of};
 use crate::prewarm::{Ask, Prewarm, Warm};
 
 const PREFS: &str = "ade.composerPrefs";
@@ -29,6 +29,8 @@ pub struct State {
     /// What the worktree branch menu is filtered by.
     pub filter: TextEdit,
     warm: Prewarm,
+    /// The project its branches were last read for, whoever picked it.
+    branches_of: Option<String>,
     /// Each composer's text, as it was last told. `None` is the new task's.
     text: HashMap<Option<String>, String>,
     /// The session on screen, as last heard of or seen in `nav`.
@@ -74,6 +76,12 @@ pub fn of(app: &App) -> &State {
     app.part::<State>().expect("made in init")
 }
 
+/// The project the next task starts in: a checkout's path, or a stand-in for no
+/// project or a machine without one.
+pub fn project(app: &App) -> Option<&str> {
+    app.store.project.as_deref()
+}
+
 pub fn start(app: &App) -> &Start {
     app.part::<Start>().expect("made in init")
 }
@@ -106,10 +114,9 @@ pub fn connected(app: &mut App) {
 fn read_projects(app: &mut App, pick: bool) {
     app.call("list_projects", json!({}), move |app, reply, _| {
         if let Ok(list) = reply {
-            app.store.land_projects(list);
-            if pick && start(app).project.is_none() {
-                let last = groups::last_selected(&app.store.projects).map(|p| p.path.clone());
-                point_at(app, last);
+            match pick {
+                true => app.store.land_projects(list),
+                false => app.store.land_projects_of(LOCAL, list),
             }
             settle(app);
         }
@@ -146,7 +153,7 @@ pub fn follow(app: &mut App, tx: &mut Tx) -> bool {
             return true;
         }
     }
-    let moved = vanished(app) || start(app).sandbox != sandbox_of(app);
+    let moved = vanished(app) || start(app).sandbox != sandbox_of(app) || of(app).branches_of != app.store.project;
     if moved || to_warm(app).as_ref() != of(app).warm.picks() {
         settle(app);
     }
@@ -165,8 +172,9 @@ pub fn settle(app: &mut App) {
         let first = groups::in_space(app).first().map(|p| p.path.clone());
         select(app, first);
     }
+    follow_project(app);
     let held = of(app);
-    let base = held.base.1.clone().filter(|_| held.base.0 == start(app).project);
+    let base = held.base.1.clone().filter(|_| held.base.0 == app.store.project);
     let sandbox = sandbox_of(app);
     let start = begun(app);
     start.base = base;
@@ -190,7 +198,7 @@ pub fn settle(app: &mut App) {
 /// another client, or filed elsewhere. A bot's folder is no project, and
 /// neither is No project, so both are in every space.
 fn vanished(app: &App) -> bool {
-    let Some(path) = start(app).project.as_deref().filter(|p| !is_projectless(p)) else {
+    let Some(path) = project(app).filter(|p| !is_projectless(p)) else {
         return false;
     };
     if app.store.bot_at(path).is_some() {
@@ -205,53 +213,40 @@ fn vanished(app: &App) -> bool {
 
 /// The account the task gets a machine of its own on.
 fn sandbox_of(app: &App) -> Option<String> {
-    app.cloud.sandbox_of(&app.store.projects, start(app).project.as_deref())
+    app.cloud.sandbox_of(&app.store.projects, project(app))
 }
 
-/// Picks the project the next task runs in. A scratch folder is one task's, so
-/// picking where one ran picks No project on its machine.
+/// Picks the project the next task runs in.
 pub fn select(app: &mut App, path: Option<String>) {
-    let path = match path {
-        Some(path) if is_projectless(&path) => return point_at(app, Some(no_project(server_of(&path)))),
-        // A bot's first chat runs in its folder, which is no project to come back to.
-        Some(path) if app.store.bot_at(&path).is_some() => return point_at(app, Some(path)),
-        path => path,
-    };
-    point_at(app, path.clone());
-    // A machine without the project yet has nothing to stamp until it clones.
-    let Some(path) = path.filter(|p| attach_remote(p).is_none()) else {
-        return;
-    };
-    // Held here too: this is what picks a project's machine next time, and the
-    // list is only read again on connect.
-    if let Some(project) = app.store.projects.iter_mut().find(|p| p.path == path) {
-        project.last_selected = iso_now();
-    }
-    // Losing the remembered pick costs one menu at the next launch.
-    app.call("set_last_selected_project", json!({ "path": path }), |_, _, _| {});
+    app.chats(|store| store.select_project(path.as_deref()));
+    follow_project(app);
 }
 
 fn point_at(app: &mut App, path: Option<String>) {
     if app.store.project != path {
-        app.chats(|store| store.set_project(path.clone()));
+        app.chats(|store| store.set_project(path));
     }
-    if start(app).project == path {
-        return;
+    follow_project(app);
+}
+
+/// The store moves the pick too: a clone lands on it, a project goes, a bot opens.
+fn follow_project(app: &mut App) {
+    if of(app).branches_of != app.store.project {
+        state(app).branches_of = app.store.project.clone();
+        read_branches(app);
     }
-    begun(app).project = path;
-    read_branches(app);
 }
 
 /// Branches change outside the app, so they are read for each project picked.
 fn read_branches(app: &mut App) {
-    let Some(cwd) = start(app).project.clone().filter(|p| !is_stand_in(p)) else {
+    let Some(cwd) = app.store.project.clone().filter(|p| !is_stand_in(p)) else {
         let start = begun(app);
         (start.branches, start.branch) = (None, None);
         return;
     };
     app.call("list_branches", json!({ "cwd": cwd }), move |app, reply, tx| {
         // A slower repo's answer must not land on the project picked since.
-        if start(app).project.as_ref() != Some(&cwd) {
+        if app.store.project.as_ref() != Some(&cwd) {
             return;
         }
         match branch_list(reply) {
@@ -269,12 +264,12 @@ fn read_branches(app: &mut App) {
 /// Read again as the worktree picker opens: a task started since may have made
 /// a remote-only branch local, or the reader fetched.
 pub fn refresh_branches(app: &mut App) {
-    let Some(cwd) = start(app).project.clone().filter(|p| !is_stand_in(p)) else {
+    let Some(cwd) = app.store.project.clone().filter(|p| !is_stand_in(p)) else {
         return;
     };
     app.call("list_branches", json!({ "cwd": cwd }), move |app, reply, _| {
         if let Ok(list) = branch_list(reply)
-            && start(app).project.as_ref() == Some(&cwd)
+            && app.store.project.as_ref() == Some(&cwd)
         {
             begun(app).branches = Some(list);
         }
@@ -287,9 +282,8 @@ pub fn refresh_branches(app: &mut App) {
 /// The dirty count is read again first: a stale zero would skip the question
 /// and move the reader's work.
 pub fn select_branch(app: &mut App, target: String) {
-    let held = start(app);
-    let current = held.branches.as_ref().and_then(|b| b.current.as_ref());
-    let Some(cwd) = held.project.clone().filter(|_| current != Some(&target)) else {
+    let current = start(app).branches.as_ref().and_then(|b| b.current.as_ref());
+    let Some(cwd) = app.store.project.clone().filter(|_| current != Some(&target)) else {
         return;
     };
     app.call("list_branches", json!({ "cwd": cwd }), move |app, reply, tx| {
@@ -301,7 +295,7 @@ fn switch_read(app: &mut App, cwd: String, target: String, reply: Reply, tx: &mu
     match branch_list(reply) {
         Ok(list) => {
             let dirty = list.dirty;
-            let here = start(app).project.as_ref() == Some(&cwd);
+            let here = app.store.project.as_ref() == Some(&cwd);
             if here {
                 begun(app).branches = Some(list);
             }
@@ -340,7 +334,7 @@ fn checkout(app: &mut App, cwd: String, target: String, stash: bool) {
     let args = json!({ "cwd": cwd, "branch": target, "stash": stash });
     app.call("checkout_branch", args, move |app, reply, tx| {
         match branch_list(reply) {
-            Ok(list) if start(app).project.as_ref() == Some(&cwd) => take_branches(app, list),
+            Ok(list) if app.store.project.as_ref() == Some(&cwd) => take_branches(app, list),
             Ok(_) => {}
             // Git refuses rather than clobbering, and its message names the files in the way.
             Err(e) => say(app, &e, tx),
@@ -381,7 +375,7 @@ pub fn toggle_worktree(app: &mut App) {
 
 /// The branch a new worktree starts on, `None` for the default one.
 pub fn pick_base(app: &mut App, branch: Option<String>) {
-    let project = start(app).project.clone();
+    let project = app.store.project.clone();
     state(app).base = (project, branch);
 }
 
@@ -391,7 +385,7 @@ pub fn next_project(app: &mut App) -> bool {
     if groups.len() < 2 {
         return false;
     }
-    let project = start(app).project.as_deref();
+    let project = project(app);
     let at = groups
         .iter()
         .position(|g| g.checkouts.iter().any(|p| Some(p.path.as_str()) == project));
@@ -414,7 +408,7 @@ pub fn last_used(app: &App, checkouts: &[Project]) -> Option<String> {
 
 /// The picked project's next machine that is up.
 pub fn next_server(app: &App) -> Option<String> {
-    let path = start(app).project.as_deref()?;
+    let path = project(app)?;
     let checkouts = groups::checkouts_of(&groups::in_space(app), path);
     groups::next_checkout(&checkouts, path, |s| offered(app, s)).map(|p| p.path.clone())
 }
@@ -423,18 +417,22 @@ pub fn next_server(app: &App) -> Option<String> {
 /// nothing on screen to show it, as in React.
 pub fn offers_worktree(app: &App) -> bool {
     let start = start(app);
-    start.project.is_some() && start.sandbox.is_none()
+    project(app).is_some() && start.sandbox.is_none()
 }
 
 /// Every way of leaving the new-task composer or starting it afresh: the draft
 /// closes, and the next task opens on the reader's own defaults.
 fn reset(app: &mut App) {
-    close_draft(app);
-    state(app).moves += 1;
     let projects = &app.store.projects;
     let known = |path: &str| is_stand_in(path) || projects.iter().any(|p| p.path == path);
-    let project = start(app).project.clone().filter(|p| known(p));
+    let project = app.store.project.clone().filter(|p| known(p));
     let project = project.or_else(|| groups::last_selected(projects).map(|p| p.path.clone()));
+    reset_to(app, project);
+}
+
+fn reset_to(app: &mut App, project: Option<String>) {
+    close_draft(app);
+    state(app).moves += 1;
     let worktree = pref(app, "useWorktree") == true;
     point_at(app, project.clone());
     let start = begun(app);
@@ -472,9 +470,8 @@ fn begin_bot(app: &mut App, id: &str, tx: &mut Tx) {
     let Some(bot) = app.store.bots.iter().find(|b| b.id == id).cloned() else {
         return;
     };
-    reset(app);
+    reset_to(app, Some(bot.path));
     state(app).composing = true;
-    point_at(app, Some(bot.path));
     app.chats(|store| store.new_bot_chat(id));
     app.act(Action::Picked, tx);
     settle(app);
@@ -608,7 +605,7 @@ pub fn save_draft(app: &mut App) -> bool {
             None,
         ),
         None => (
-            begun.project.clone(),
+            app.store.project.clone(),
             begun.worktree,
             begun.base.clone().filter(|_| begun.worktree),
         ),
@@ -705,7 +702,7 @@ pub fn sent(app: &mut App, send: Option<&str>, made: bool, tx: &mut Tx) {
 
 fn autosave_picks(app: &mut App, id: &str) {
     let start = start(app);
-    let Some(project) = &start.project else { return };
+    let Some(project) = project(app) else { return };
     let mut patch = picks_json(&app.store.pick());
     patch["useWorktree"] = start.worktree.into();
     patch["projectPath"] = json!(project);
@@ -742,7 +739,7 @@ fn pump(app: &mut App) {
 /// nothing to warm.
 fn to_warm(app: &App) -> Option<Warm> {
     let start = start(app);
-    let cwd = start.project.clone()?;
+    let cwd = app.store.project.clone()?;
     let idle = !of(app).composing || is_stand_in(&cwd) || app.store.bot_at(&cwd).is_some();
     if idle {
         return None;

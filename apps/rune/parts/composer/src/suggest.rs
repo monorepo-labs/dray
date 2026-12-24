@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use ui_base::store::place::LOCAL;
 use ui_base::{App, Value, json};
 
 #[derive(Default)]
@@ -34,7 +35,7 @@ fn switch(app: &mut App, on: bool) {
     }
 }
 
-pub fn event(app: &mut App, name: &str, payload: &Value) {
+pub fn event(app: &mut App, server: &str, name: &str, payload: &Value) {
     let guess = |p: &Value| Some((p["sessionId"].as_str()?.to_string(), p["text"].as_str()?.to_string()));
     match name {
         "prompt_suggestion" => app.part_mut::<Suggested>().by_session.extend(guess(payload)),
@@ -45,9 +46,13 @@ pub fn event(app: &mut App, name: &str, payload: &Value) {
         // An older server sends no list, and knows of none.
         "live_state" => {
             let all = payload["suggestions"].as_array().into_iter().flatten();
-            app.part_mut::<Suggested>().by_session = all.filter_map(guess).collect();
+            let mut held = std::mem::take(&mut app.part_mut::<Suggested>().by_session);
+            held.retain(|id, _| app.store.servers.of(id) != server);
+            held.extend(all.filter_map(guess));
+            app.part_mut::<Suggested>().by_session = held;
         }
-        "prompt_suggestions_changed" => switch(app, *payload != Value::Bool(false)),
+        // Every other server keeps its own copy of the switch.
+        "prompt_suggestions_changed" if server == LOCAL => switch(app, *payload != Value::Bool(false)),
         _ => {}
     }
 }

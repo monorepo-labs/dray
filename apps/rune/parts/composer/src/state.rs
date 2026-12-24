@@ -29,8 +29,6 @@ pub struct State {
     notes: Notes,
     commands: HashMap<(Harness, String), Rc<Vec<SlashCommand>>>,
     asked: HashSet<(Harness, String)>,
-    /// Prompts kept on disk while a machine wakes, by the send they are of.
-    pub held: HashMap<String, String>,
     /// The row the text and the controls share, and the controls.
     pub row: f32,
     pub controls: f32,
@@ -286,7 +284,7 @@ pub fn insert(app: &mut App, text: &str, tx: &mut Tx) {
 pub fn pasted(app: &mut App, key: &Key, words: String, tx: &mut Tx) {
     let Some(editor) = editor(app, key) else {
         let next = format!("{}{words}", text(app, key));
-        return hold(app, key, &next);
+        return write(app, key, next, tx);
     };
     editor.insert(&words);
     editor.reveal(&field(key), tx);
@@ -298,7 +296,7 @@ pub fn pasted(app: &mut App, key: &Key, words: String, tx: &mut Tx) {
 pub fn hold_back(app: &mut App) {
     for held in app.cloud.take_held() {
         let next = join_draft(text(app, &held.key), &held.message);
-        hold(app, &held.key, &next);
+        write(app, &held.key, next, &mut Tx::default());
     }
 }
 
@@ -308,7 +306,7 @@ pub fn aimed(app: &App, key: &Key) -> Option<String> {
     let session = key.as_deref().and_then(|id| app.store.session(id));
     match session {
         Some(session) => Some(session.cwd.clone()),
-        None => app.part::<Start>()?.project.clone(),
+        None => app.store.project.clone(),
     }
 }
 

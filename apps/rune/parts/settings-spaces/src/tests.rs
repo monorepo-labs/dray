@@ -24,7 +24,8 @@ fn view(app: &App) -> El {
 fn open(tab: &'static str) -> Runtime<App> {
     let mut app = App::with_parts(&[&SettingsSpaces]);
     app.prefs.set("ade.spaces", json!(["Work", "Personal", "Side"]));
-    app.store.projects = ["/a/one", "/a/two", "/a/three"].map(project).into();
+    app.store
+        .land_projects(json!(["/a/one", "/a/two", "/a/three"].map(project)));
     app.answers(&[("retag_space", json!(app.store.projects))]);
     app.part_mut::<Tab>().0 = tab;
     app.nav.settings = Some(tab);

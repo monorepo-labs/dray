@@ -26,6 +26,14 @@ pub const FX_MODELS_KEY: &str = "ade.fxModels";
 /// The last model picked per fx provider.
 pub const FX_PICK_KEY: &str = "ade.fxModelPick";
 
+/// The stances a menu offers, top down: the most used one nearest its trigger.
+pub const STANCES: [(ApprovalPolicy, &str); 4] = [
+    (ApprovalPolicy::BypassPermissions, "Bypass permissions"),
+    (ApprovalPolicy::Manual, "Ask every time"),
+    (ApprovalPolicy::Plan, "Plan"),
+    (ApprovalPolicy::Auto, "Auto"),
+];
+
 const DEFAULT_EFFORT: Effort = Effort::High;
 
 type Efforts = HashMap<String, Effort>;
@@ -150,7 +158,7 @@ impl Store {
     }
 
     /// The server the composer talks to: the open task's, or the picked project's.
-    pub(crate) fn active_server(&self) -> ServerId {
+    pub fn active_server(&self) -> ServerId {
         let open = self.selected.as_deref().and_then(|id| self.session(id));
         let path = open.map(|i| i.cwd.as_str()).or(self.project.as_deref());
         path.map_or(LOCAL, server_of).into()
@@ -179,7 +187,7 @@ impl Store {
     /// default, and `None` for one that takes no effort.
     pub fn effort(&self) -> Option<Effort> {
         let picked = self.controls.efforts.get(self.controls.model.as_str()).copied();
-        match self.models().iter().find(|m| m.id == self.controls.model) {
+        match self.model() {
             Some(model) => usable_effort(model, picked),
             None => picked,
         }
@@ -187,7 +195,23 @@ impl Store {
 
     /// The fast pick, off where this agent or model has no fast mode.
     pub fn fast(&self) -> bool {
-        self.controls.fast && fast_for(self.controls.harness, self.models(), &self.controls.model)
+        self.controls.fast && offers_fast(self.controls.harness, self.model())
+    }
+
+    /// The fast pick as it was asked for, whatever the model has.
+    pub fn fast_picked(&self) -> bool {
+        self.controls.fast
+    }
+
+    /// The picked model's own row, where the list has it.
+    pub fn model(&self) -> Option<&Model> {
+        self.models().iter().find(|m| m.id == self.controls.model)
+    }
+
+    /// Whether the picked model can be handed an image. One nobody listed is
+    /// taken to.
+    pub fn takes_images(&self) -> bool {
+        self.model().is_none_or(|m| m.accepts_images)
     }
 
     /// The controls as a warm agent or a saved draft takes them: the stance as
@@ -360,11 +384,7 @@ impl Store {
     }
 
     pub(crate) fn last_project(&self) -> Option<String> {
-        let last = self
-            .projects
-            .iter()
-            .max_by(|a, b| a.last_selected.cmp(&b.last_selected))?;
-        Some(last.path.clone())
+        crate::project::last_selected(&self.projects).map(|p| p.path.clone())
     }
 
     /// A bot's folder aims the composer at that bot alone.
@@ -514,17 +534,37 @@ impl Store {
             None => self.picks.bot_model.clone(),
         };
         let runs = started.is_some_and(|(on, model)| on == harness && !model.is_unset() && model == current);
-        self.controls.model = if local_fx {
-            match self.fx_provider(&current) {
-                Some(_) => current,
-                None => usable_fx_model(&list, current, &self.picks.fx_picks),
-            }
-        } else if runs {
-            current
-        } else {
-            usable_model(&list, current, harness)
+        self.controls.model = match runs && !local_fx {
+            true => current,
+            false => self.listed(&list, current, harness, &server),
         };
         self.picks.models.insert((server, harness), list);
+    }
+
+    /// What `picked` comes to on a server whose agent lists `list`.
+    fn listed(&self, list: &[Model], picked: ModelId, harness: Harness, server: &str) -> ModelId {
+        // fx lists one provider at a time, and another's model stands.
+        match harness == Harness::Fx && server == LOCAL {
+            true if self.fx_provider(&picked).is_some() => picked,
+            true => usable_fx_model(list, picked, &self.picks.fx_picks),
+            false => usable_model(list, picked, harness),
+        }
+    }
+
+    /// `controls` as near as an agent that lists `list` on `server` can run
+    /// them. For a start on a server the composer isn't aimed at; the caller's
+    /// copy, since the composer may move on while the list is read.
+    pub fn pick_on(&self, controls: &Controls, server: &str, list: &[Model]) -> Pick {
+        let model = self.listed(list, controls.model.clone(), controls.harness, server);
+        let row = list.iter().find(|m| m.id == model);
+        let level = controls.efforts.get(model.as_str()).copied();
+        Pick {
+            harness: controls.harness,
+            effort: row.map_or(level, |row| usable_effort(row, level)),
+            permission_mode: controls.permission_mode,
+            fast: controls.fast && offers_fast(controls.harness, row),
+            model,
+        }
     }
 
     /// Takes in what a server's `agent_availability` says of its added agents,
@@ -573,6 +613,12 @@ impl Store {
             true => mode,
             false => ApprovalPolicy::Manual,
         }
+    }
+
+    /// The stances `harness` can be told on `server`, as its menu lists them.
+    pub fn stances(&self, harness: Harness, server: &str) -> Vec<(ApprovalPolicy, &'static str)> {
+        let honours = |mode| self.stance_for(harness, mode, true, server) == mode;
+        STANCES.into_iter().filter(|(mode, _)| honours(*mode)).collect()
     }
 
     /// Drops what the agents cached and reads again: a provider signed in to
@@ -677,10 +723,11 @@ fn usable_effort(model: &Model, picked: Option<Effort>) -> Option<Effort> {
         .or(model.efforts.last().copied())
 }
 
-fn fast_for(harness: Harness, list: &[Model], model: &ModelId) -> bool {
+/// Whether there is a fast mode to switch on. With no model known fx alone
+/// still offers one: its own settings pick, and it says so where that has none.
+pub fn offers_fast(harness: Harness, model: Option<&Model>) -> bool {
     use Harness::*;
     let offers = matches!(harness, ClaudeCode | Codex | Fx | Grok);
-    let model = list.iter().find(|m| m.id == *model);
     offers && model.map_or(harness == Fx, |m| m.supports_fast)
 }
 
@@ -731,7 +778,7 @@ mod tests {
     fn at(session: Option<&str>) -> Looking {
         Looking {
             session: session.map(str::to_string),
-            away: false,
+            ..Looking::default()
         }
     }
 
@@ -965,6 +1012,46 @@ mod tests {
     }
 
     #[test]
+    fn a_pick_for_another_server_is_mended_against_its_own_list() {
+        let mut store = store();
+        store.set_model(ModelId::new("haiku"), None);
+        store.set_model(ModelId::new("opus"), Some(Effort::Low));
+        store.set_fast(true);
+        let on = |store: &Store, list: &[Model]| {
+            let pick = store.pick_on(&store.controls, "vps", list);
+            (pick.model.to_string(), pick.effort, pick.fast)
+        };
+        let all = ["low", "high"];
+        let there = models(&[("haiku", &[], false), ("opus", &all, true)]);
+        assert_eq!(on(&store, &there), ("opus".into(), Some(Effort::Low), true));
+        assert_eq!(
+            on(&store, &[]),
+            ("opus".into(), Some(Effort::Low), false),
+            "it would not say"
+        );
+        store.set_model(ModelId::new("gone"), None);
+        assert_eq!(
+            on(&store, &there),
+            ("opus".into(), Some(Effort::Low), true),
+            "at opus's own level"
+        );
+        assert_eq!(on(&store, &there[..1]), ("haiku".into(), None, false));
+
+        let mut store = on_fx();
+        store.controls.model = ModelId::new("fable");
+        let here = served("codex", &["sol"]);
+        assert_eq!(
+            store.pick_on(&store.controls, LOCAL, &here).model.as_str(),
+            "fable",
+            "another provider's"
+        );
+        assert!(
+            store.pick_on(&store.controls, "vps", &here).model.is_unset(),
+            "which these say nothing of there"
+        );
+    }
+
+    #[test]
     fn a_level_the_model_lacks_falls_to_its_own_default_then_its_top() {
         let usable = |efforts: &[&str], default: Option<Effort>, picked| {
             let mut model = models(&[("m", efforts, false)]).remove(0);
@@ -982,7 +1069,7 @@ mod tests {
     #[test]
     fn fast_goes_out_only_where_the_model_has_it() {
         let list = models(&[("opus", &[], true), ("haiku", &[], false)]);
-        let fast = |harness, list: &[Model], id| fast_for(harness, list, &ModelId::new(id));
+        let fast = |harness, list: &[Model], id: &str| offers_fast(harness, list.iter().find(|m| m.id.as_str() == id));
         assert!(fast(Harness::ClaudeCode, &list, "opus"));
         assert!(!fast(Harness::ClaudeCode, &list, "haiku"));
         assert!(!fast(Harness::Pi, &list, "opus"));
