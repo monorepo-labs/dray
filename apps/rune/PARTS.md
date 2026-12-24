@@ -326,7 +326,7 @@ Files: `components/chat/VaultUnlock.tsx` `lib/serverSecrets.ts` `lib/serverVault
 
 Which machine a task runs on: Dray Cloud, Boat and the other providers. Data only. **Done**, as `app.cloud`: a view reads it, a handler asks it, `app.wait(…)` hands back what a call answers. Left, and not here: `machines` must feed it the server list (`set_servers`) and answer the app-only commands; `servers.rs` is a stand-in until then.
 
-From `vault`: `seal_from` should wake a stopped sandbox first. `Cloud::wake_if_asleep` is ready for it; the call is still to add, in `crates/vault/src/names.rs`.
+From `vault`: `seal_from` should wake a stopped sandbox first. The secret cards, its one caller, wake it themselves (`parts/secrets/src/machines.rs`).
 
 Files: `lib/boat.ts` `lib/byoBoat.ts` `lib/cloud.ts` `lib/cloudAccount.ts` `lib/cloudBots.ts` `lib/boatWarm.ts` `lib/serverUpdate.ts`
 
@@ -574,9 +574,7 @@ Files: `components/chat/ImageLightbox.tsx` `components/chat/ProofVideo.tsx` `com
 
 Secret request and sign-in cards.
 
-Draw the vault's card with `ui_vault::unlock_card`, and call `ui_vault::read_missing` when a card that offers "Use from another machine" opens.
-
-From main (#2516, #2504): the locked card names the saved secret it would use, and a machine's vault may be waiting (`ui_vault::note_wait`).
+**Done**, the Unlock vault card with them. A card is any `Place::Ask` that names a secret; the lines are `Place::Row`. Waiting on others: `machines` for the servers themselves (`ui_vault::Machines` and `app.cloud.set_servers`) and for holding a decline while a server is down.
 
 Files: `components/chat/SecretRequest.tsx` `components/chat/SecretPicker.tsx` `components/chat/SignInRequest.tsx` `components/chat/VaultMachinePicker.tsx` `components/chat/VaultMenu.tsx` `hooks/useSecretParties.ts` `lib/secretPicker.ts` `lib/vaultChoices.ts`
 
