@@ -1,5 +1,6 @@
 //! How long a frame takes while a long diff scrolls:
-//! `cargo run --release -p ui-code --example frames`.
+//! `cargo run --release -p ui-code --example frames`. Each frame is drawn in three
+//! windows and the quickest counts, so a stall of the machine's own does not.
 
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
@@ -110,18 +111,29 @@ fn main() {
             opened,
             redrawn,
         }));
-        run(name);
+        let runs = [(); 3].map(|()| run());
+        // What the first compares and colours, the rest find done.
+        let first = runs[0][0][0];
+        let phases = (1..runs[0].len()).map(|phase| {
+            let frames = runs[0][phase].len();
+            let quickest = |at: usize| runs.iter().map(|run| run[phase][at]).fold(f64::MAX, f64::min);
+            let mut all: Vec<f64> = (0..frames).map(quickest).collect();
+            all.sort_by(f64::total_cmp);
+            format!(" {:.1} / {:.1} |", all[frames / 2], all[frames - 1])
+        });
+        println!("| {name} | {first:.1} |{}", phases.collect::<String>());
     }
 }
 
-fn run(name: &str) {
+/// How long each frame took: the first, then every phase the table names.
+fn run() -> [Vec<f64>; 5] {
     let mut app = App::with_parts(&[&Stage]);
     app.nav.session = None;
     let before = ui_code::version();
     let mut window = offscreen(app);
     let first = timed(&mut window, 1, |_, _| {});
     let from = Instant::now();
-    while ui_code::version() == before && from.elapsed() < Duration::from_secs(5) {
+    while ui_code::version() == before && from.elapsed() < Duration::from_secs(1) {
         std::thread::sleep(Duration::from_millis(5));
     }
     timed(&mut window, 30, |w, _| w.update(|app, _| app.store.list_version += 1));
@@ -136,22 +148,16 @@ fn run(name: &str) {
         SCENE.with_borrow_mut(|scene| scene.as_mut().unwrap().redrawn += 1);
         w.update(|app, _| app.store.list_version += 1);
     });
-    println!(
-        "| {name} | {} | {slow} | {fast} | {jump} | {redraw} |",
-        first.rsplit(' ').next().unwrap()
-    );
+    [first, slow, fast, jump, redraw]
 }
 
-/// Each of `n` frames after `step`, as `median / worst`.
-fn timed(window: &mut Runtime<App>, n: usize, step: impl Fn(&mut Runtime<App>, usize)) -> String {
-    let mut all: Vec<f64> = (0..n)
-        .map(|at| {
-            let from = Instant::now();
-            step(window, at);
-            window.frame(1.0 / 60.0);
-            from.elapsed().as_secs_f64() * 1e3
-        })
-        .collect();
-    all.sort_by(f64::total_cmp);
-    format!("{:.1} / {:.1}", all[n / 2], all[n - 1])
+/// Each of `n` frames after `step`, in milliseconds.
+fn timed(window: &mut Runtime<App>, n: usize, step: impl Fn(&mut Runtime<App>, usize)) -> Vec<f64> {
+    let frame = |at| {
+        let from = Instant::now();
+        step(window, at);
+        window.frame(1.0 / 60.0);
+        from.elapsed().as_secs_f64() * 1e3
+    };
+    (0..n).map(frame).collect()
 }
