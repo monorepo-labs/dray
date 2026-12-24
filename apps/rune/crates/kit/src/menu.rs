@@ -26,6 +26,7 @@ pub enum Entry<S: 'static> {
 
 pub struct Item<S: 'static> {
     label: String,
+    drawn: Option<El>,
     icon: Option<&'static Icon>,
     hint: Option<String>,
     checked: Option<bool>,
@@ -40,6 +41,7 @@ impl<S: 'static> Item<S> {
     pub fn new(label: impl Into<String>) -> Item<S> {
         Item {
             label: label.into(),
+            drawn: None,
             icon: None,
             hint: None,
             checked: None,
@@ -49,6 +51,12 @@ impl<S: 'static> Item<S> {
             sub: Vec::new(),
             keep_open: false,
         }
+    }
+
+    /// The whole row as the caller draws it, padding included. The label goes on naming it.
+    pub fn drawn(mut self, e: El) -> Self {
+        self.drawn = Some(e);
+        self
     }
 
     pub fn icon(mut self, icon: &'static Icon) -> Self {
@@ -108,6 +116,7 @@ pub struct Menu<S: 'static> {
     key: String,
     at: At,
     width: Option<f32>,
+    align: rune::Align,
     font: TextStyle,
     entries: Vec<Entry<S>>,
     sub: Option<String>,
@@ -125,6 +134,7 @@ impl<S: 'static> Menu<S> {
             key: key.into(),
             at,
             width: None,
+            align: rune::Align::Start,
             font: TEXT,
             entries,
             sub: None,
@@ -134,6 +144,12 @@ impl<S: 'static> Menu<S> {
 
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
+        self
+    }
+
+    /// Its right edge on the trigger's, for a menu at a row's end.
+    pub fn align_end(mut self) -> Self {
+        self.align = rune::Align::End;
         self
     }
 
@@ -173,7 +189,7 @@ impl<S: 'static> Menu<S> {
         let surface = match self.at {
             At::Key(anchor, side) => surface
                 .focus_return(&anchor)
-                .anchored_fit(anchor, side, rune::Align::Start, 4.0),
+                .anchored_fit(anchor, side, self.align, 4.0),
             At::Point(x, y) => surface.anchored_rect_fit([x, y, 0.0, 0.0], Side::Bottom, rune::Align::Start, 0.0),
         };
         layer.push(surface.children(sub));
@@ -264,6 +280,11 @@ impl<S: 'static> Rows<'_, S> {
         }
         if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
+        }
+        if let Some(drawn) = item.drawn {
+            e = drawn
+                .radius(radius::MD)
+                .fill(if open { lit } else { Color::TRANSPARENT });
         }
         let mut wired = headless::MenuItem::new(&key, item.label.clone())
             .disabled(item.disabled)
