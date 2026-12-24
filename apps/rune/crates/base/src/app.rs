@@ -7,12 +7,14 @@ use std::sync::Arc;
 use dray_core::store::SessionStatus;
 use rune::{App as Host, AppHandle, El, KeyEvent, Tx, el};
 use serde_json::{Value, json};
+use ui_cloud::{Cloud, LOCAL, Runner};
 use ui_kit::{At, Copied, Layer, Tip, Tips, cancels_window};
 use ui_store::{Link, Load, PAGE_TURNS, Read, Store, time};
 use ui_theme::{Palette, Theme, shell};
 use ui_turns::Transcript;
 use ui_wire::{Reply, Signal, Wire, error_text};
 
+use crate::reach::Reach;
 use crate::{Action, Cover, Page, PanelTab, Part, Place, Prefs, Shortcut, View, pressed};
 
 /// Where the reader is.
@@ -42,6 +44,13 @@ pub struct WindowFacts {
     pub maximized: bool,
     pub full_screen: bool,
     pub system_dark: bool,
+    /// The system asks for less motion.
+    pub reduced_motion: bool,
+    /// The window is drawn on the CPU: every frame costs dear. `None` until that is known.
+    pub software: Option<bool>,
+    /// Device pixels to a point.
+    pub scale: f32,
+    pub focused: bool,
 }
 
 type View_ = fn(&App) -> El;
@@ -52,6 +61,8 @@ pub struct App {
     pub store: Store,
     pub nav: Nav,
     pub prefs: Prefs,
+    /// Which machine a task runs on, shared by whatever starts or draws one.
+    pub cloud: Cloud,
     pub menu: Option<OpenMenu>,
     pub window: Cell<WindowFacts>,
     /// Now, in milliseconds. Fixed in a snapshot, so times read the same every run.
@@ -83,7 +94,9 @@ struct Built {
 impl App {
     /// With no server, no parts and nothing saved: what tests and snapshots start from.
     pub fn bare() -> App {
+        let wire = Wire::fixture(HashMap::new());
         App {
+            cloud: Reach::cloud(&wire, None, Runner::Still, &Prefs::default()),
             store: Store::default(),
             nav: Nav::default(),
             prefs: Prefs::default(),
@@ -94,7 +107,7 @@ impl App {
             due: Vec::new(),
             parts: &[],
             held: HashMap::new(),
-            wire: Wire::fixture(HashMap::new()),
+            wire,
             handle: None,
             looks: looks(Palette::Default),
             layer: RefCell::default(),
@@ -128,6 +141,7 @@ impl App {
         );
         let handle = host.handle();
         app.wire = Wire::attach(move |signal| handle.update(move |app, tx| app.signal(signal, tx)));
+        app.cloud = Reach::cloud(&app.wire, app.handle.clone(), Runner::live(), &app.prefs);
         app.init_parts();
         app
     }
@@ -138,7 +152,9 @@ impl App {
         }
     }
 
-    pub(crate) fn fixture_wire(&mut self, wire: Wire) {
+    /// Answers from `wire` instead of a server, for snapshots and tests.
+    pub fn fixture_wire(&mut self, wire: Wire) {
+        self.cloud.set_host(Reach::host(&wire, None));
         self.wire = wire;
     }
 
@@ -341,6 +357,7 @@ impl App {
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::OpenFile { .. } => self.nav.view = View::Files,
+            Action::Lies(..) | Action::PagePointer(_) | Action::WindowShown(_) => {}
             action => log::debug!("nobody took {action:?}"),
         }
     }
@@ -372,6 +389,31 @@ impl App {
                 app.act(Action::Notice(error_text(&e)), tx);
             }
         });
+    }
+
+    /// Waits on `work` off the UI thread, then runs `land` on it with what came
+    /// back: how a handler follows something [`App::cloud`] answers with. A
+    /// snapshot's lands before this returns, unless it had to wait for more
+    /// than a call.
+    pub fn wait<T: Send + 'static>(
+        &mut self,
+        work: impl Future<Output = T> + Send + 'static,
+        land: impl FnOnce(&mut App, T, &mut Tx) + Send + 'static,
+    ) {
+        let runner = self.cloud.runner().clone();
+        match self.handle.clone() {
+            Some(handle) => runner.spawn(async move {
+                let out = work.await;
+                handle.update(move |app, tx| land(app, out, tx));
+            }),
+            None => {
+                let (send, out) = std::sync::mpsc::channel();
+                runner.spawn(async move { drop(send.send(work.await)) });
+                if let Ok(out) = out.try_recv() {
+                    land(self, out, &mut Tx::default());
+                }
+            }
+        }
     }
 
     /// Runs `f` on the UI thread from any other, with the app to change.
@@ -472,10 +514,12 @@ impl App {
         match signal {
             Signal::Up => {
                 self.store.connected();
+                self.cloud.connected();
                 parts.iter().for_each(|p| p.connected(self));
             }
             Signal::Down(reason) => self.store.dropped(reason),
             Signal::Event { name, payload } => {
+                self.cloud.event(LOCAL, &name, &payload);
                 for read in self.store.event(&name, &payload) {
                     self.read(read);
                 }
@@ -533,6 +577,10 @@ impl App {
 
     pub(crate) fn window_focus(&mut self, focused: bool, tx: &mut Tx) {
         if self.focused.replace(focused) != Some(focused) {
+            if focused {
+                crate::holiday::check(self);
+            }
+            self.window.get_mut().focused = focused;
             self.parts.iter().for_each(|p| p.focus(focused, self, tx));
         }
     }

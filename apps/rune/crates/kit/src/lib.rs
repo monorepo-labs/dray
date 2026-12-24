@@ -29,7 +29,7 @@ pub use field::{FieldState, Input, input, input_box, spinner, switch, switch_dis
 pub use keys::{Caps, digit_caps, fold, kbd, shortcut_keys};
 pub use list::{divider, empty, group_header, list_row};
 pub use menu::{At, Entry, Item, Menu};
-pub use tabs::{Segment, icon_toggle, segmented, tab_button};
+pub use tabs::{Segment, icon_toggle, pill_segmented, segmented, tab_button};
 pub use tooltip::{Tip, Tips, truncated};
 
 use rune::{Color, Curve, Easing, El, HelpLook, Side, Spring, SpringPair, el};

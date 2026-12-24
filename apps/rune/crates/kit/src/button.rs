@@ -275,7 +275,7 @@ impl Button {
         self
     }
 
-    /// Anything else in the icon's place, in inks of its own: an agent's mark.
+    /// Anything else ahead of the label, in inks of its own: an agent's mark.
     pub fn leading(mut self, e: El) -> Self {
         self.leading = Some(e);
         self
@@ -361,7 +361,7 @@ impl Button {
         self
     }
 
-    /// A menu's trigger: holds its fill while open, and does not dip when pressed.
+    /// A menu's trigger: filled and in full ink while open, and does not dip when pressed.
     pub fn menu_open(mut self, open: bool) -> Self {
         self.open = Some(open);
         self
@@ -429,10 +429,9 @@ impl Button {
             e.child(stain(icon(&lucide::LOADER2, glyph)).looping(LoopSpec::rotation(1.0).essential(true)))
         } else if self.spinning {
             e.child(spinner(glyph, self.icon_ink.or(rest).unwrap_or(ink)))
-        } else if self.leading.is_some() {
-            e.children(self.leading)
         } else {
-            e.children(self.icon.map(|i| stain(icon(i, glyph))))
+            e.children(self.leading)
+                .children(self.icon.map(|i| stain(icon(i, glyph))))
         };
         let name = self.name.or_else(|| self.label.clone());
         if let Some(label) = self.label {

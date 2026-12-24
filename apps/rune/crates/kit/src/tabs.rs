@@ -171,3 +171,18 @@ pub fn icon_toggle(
         .fill(c.well)
         .children(options.iter().enumerate().map(option))
 }
+
+/// [`segmented`] where every segment draws something and one is always picked.
+pub fn pill_segmented(
+    look: &Look,
+    key: &str,
+    name: &str,
+    options: Vec<(String, El)>,
+    at: usize,
+    pick: impl Fn(usize, El) -> El,
+) -> El {
+    let segments = options
+        .into_iter()
+        .map(|(label, content)| Segment::content(label, content));
+    segmented(look, key, name, segments.collect(), Some(at), pick)
+}

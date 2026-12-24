@@ -37,9 +37,11 @@ pub fn group_header(look: &Look, key: &str, name: &str, count: Option<usize>, op
         .gap(6.0)
         .items_center()
         .cursor(Cursor::Pointer)
+        .hover_group()
         .child(
             icon(&lucide::CHEVRON_RIGHT, 14.0)
                 .color(c.muted_foreground)
+                .group_color(c.foreground)
                 .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 }),
         )
         .child(text(name).font(type_::medium(type_::UI)).color(c.foreground))
@@ -50,6 +52,7 @@ pub fn group_header(look: &Look, key: &str, name: &str, count: Option<usize>, op
                     ..type_::UI
                 })
                 .color(c.muted_foreground)
+                .group_color(c.foreground)
         }))
 }
 
