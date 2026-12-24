@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use rune::{Align, El, Key, KeyEvent, Side, TextStyle, Tx, col, icon, row, text};
 use ui_base::icons::hero;
-use ui_base::kit::{Entry, Item, Menu, focus_ring, kbd};
+use ui_base::kit::{Entry, Item, Menu, SHADOW_XS, focus_ring, kbd, shadows};
 use ui_base::store::Read;
 use ui_base::{Action, App, Page, Shortcut, fade, json, keycaps, radius, type_};
 
@@ -20,6 +20,9 @@ use crate::{bots, dots, state};
 const PROJECT_MENU_FROM: usize = 3;
 /// A run of steps opens one session, once it stops.
 const SETTLE: Duration = Duration::from_millis(150);
+/// How long the filter is rested on before it says its chords. It names itself
+/// on its face, so passing over it to the list should put no chip on screen.
+const TIP: Duration = Duration::from_millis(400);
 const FLASH: Duration = Duration::from_millis(1200);
 const REVEAL: rune::Anim = rune::Anim::new(rune::Curve::tween(0.15, rune::Easing::cubic(0.4, 0.0, 0.2, 1.0)));
 
@@ -50,6 +53,8 @@ pub struct Filter {
     flash: Option<&'static str>,
     flashes: u64,
     pub swipe: Swipe,
+    /// The chords' hint is up, under a filter with no menu to say them in.
+    tip: bool,
 }
 
 fn spot(app: &App) -> Spot {
@@ -295,7 +300,19 @@ fn chords(app: &App) -> Vec<String> {
     prev
 }
 
+fn caps(app: &App) -> Option<El> {
+    let look = app.look();
+    let caps = chords(app);
+    (!caps.is_empty()).then(|| {
+        row().gap(4.0).children(caps.iter().map(|cap| match cap.as_str() {
+            "/" => text("/").font(type_::XS).color(look.c.muted_foreground),
+            cap => kbd(look, cap),
+        }))
+    })
+}
+
 fn tap(app: &mut App, tx: &mut Tx) {
+    app.part_mut::<Filter>().tip = false;
     hover::clicked(app, PROJECTS);
     step(app, 1, tx);
 }
@@ -346,17 +363,42 @@ pub fn band(app: &App, scope: &Scope) -> El {
     if entries.len() < 2 {
         return band;
     }
-    // Its own delay: this control names itself on its face, and passing over it
-    // on the way to the list should not put a chip on screen.
-    let words = if HAS_SWIPE {
-        "or swipe anywhere on the sidebar"
+    band.hover_delays(TIP, Duration::ZERO)
+        .on_hover_change(|app: &mut App, on: bool, _: &mut Tx| app.part_mut::<Filter>().tip = on)
+}
+
+/// The filter's own tooltip. Rune's says its words before its keys, and says
+/// nothing where there are no words, as off a Mac.
+fn tip(app: &App) {
+    let up = app.part::<Filter>().is_some_and(|f| f.tip);
+    let caps = caps(app);
+    if !up || app.rail() || (caps.is_none() && !HAS_SWIPE) {
+        return;
+    }
+    let look = app.look();
+    let ink = look.var("--popover-foreground");
+    let words = HAS_SWIPE.then(|| text("or swipe anywhere on the sidebar").font(type_::XS).color(ink));
+    let chip = row()
+        .key("filter/tip")
+        .role("tooltip")
+        .inert()
+        .items_center()
+        .gap(6.0)
+        .px(6.0)
+        .py(6.0)
+        .radius(radius::MD)
+        .fill(look.c.popover)
+        .border(1.0, look.c.border)
+        .children(caps)
+        .children(words);
+    // Glass palettes let what is behind through, so it is blurred to be read over.
+    let chip = if look.c.popover.a < 1.0 {
+        chip.backdrop_blur(24.0)
     } else {
-        ""
+        chip
     };
-    band.help(words)
-        .help_keys(chords(app))
-        .help_side(Side::Bottom)
-        .help_delay(0.4)
+    let chip = shadows(chip, SHADOW_XS).anchored_fit(BAND, Side::Bottom, Align::Start, 6.0);
+    app.float(|layer| layer.push(chip));
 }
 
 /// A filter's pick on the rail, where its name has no room: the first letter
@@ -472,6 +514,7 @@ pub fn rail_spaces(app: &App, scope: &Scope) -> Option<El> {
 
 /// The open filter or space menu.
 pub fn float(app: &App) {
+    tip(app);
     let Some(open) = &app.menu else { return };
     let (id, entries, align, footer) = match open.id.as_str() {
         PROJECTS => (PROJECTS, project_rows(app), Align::Start, Some(hint(app))),
@@ -518,13 +561,7 @@ fn project_rows(app: &App) -> Vec<Entry<App>> {
 /// The tooltip's hint, moved into the menu, which opens where the tooltip would.
 fn hint(app: &App) -> El {
     let look = app.look();
-    let caps = chords(app);
-    let caps = (!caps.is_empty()).then(|| {
-        row().gap(4.0).children(caps.iter().map(|cap| match cap.as_str() {
-            "/" => text("/").font(type_::XS).color(look.c.muted_foreground),
-            cap => kbd(look, cap),
-        }))
-    });
+    let caps = caps(app);
     let swipe = HAS_SWIPE.then(|| {
         text("or swipe the sidebar")
             .font(type_::XS)
