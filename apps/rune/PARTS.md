@@ -33,10 +33,10 @@ Both repos are pinned in [Cargo.toml](Cargo.toml) and move together: OpenCode's 
 | Library | Use | How it went |
 |---|---|---|
 | `rune-markdown`, the parser | Replies, documents | `ui-markdown` draws its tree itself: Rune's finished view has no raw HTML, no picture in a link and no cap on a column. |
-| `rune-highlights` | Code colours | Direct. Pierre's palette is on it. Tokens fall in 17 kinds, so a theme with more scopes loses some. |
-| `rune-kit-core::diff` | Diffs, one column or two | Direct. Already 20px lines and Pierre's fold rows, as Dray draws them. Marks one changed range a line where Dray's marks each word. |
+| `rune-highlights` | Code colours | Finds the tokens. `colours.txt` in `crates/code` says what Shiki would have painted each, in every theme: 96.5% of characters agree on files it was not learnt from. No grammar for reStructuredText, AsciiDoc, Marko and ten rarer ones: those stay plain. |
+| `rune-kit-core::diff` | **Not used** | Its folds, bars, stripes, gutter and word marks cannot be made to look like `@pierre/diffs`, so `crates/code` lays out and draws its own rows. |
 | `opencode-code-view` | **Not used** | Builds here, but it wraps the view above and fixes a line at 24px, a header at 33 and a fold at 24; `Pal` carries colours, not sizes. Copying it in would buy a change rail Dray does not have. Look again if Dray wants one. |
-| `terminal` | The emulator (`term`) | Direct. `spawn_stream` runs without OpenCode's server. It drops typed bytes, so it needs an output callback: ask upstream or carry a small copy. Its first build fetches Zig and Ghostty's source. |
+| `terminal` | The emulator (`term`) | Its `VtCore` alone, without its sessions: `term` feeds it bytes, sends its replies to the shell and draws the grid itself. Its first build fetches Zig and Ghostty's source. |
 | `browser-pane`, `browser-policy`, `apps/browser-engine` | The browser (`pages`) | The client is direct and builds. The engine is a CEF program of 128–142 MB, fetched on first use from an address fixed at build time, so we need our own build, index and signing. Missing for Dray: profiles that last, screenshots at a set size, DevTools, pop-ups that keep their opener. |
 | `session-view` | **Not used** | Its rows, folding and data are OpenCode's own. Nothing in it can be told to draw Dray's. |
 | `hex-client` | **Not used** | It is their dictation client. Dray's own engine stays. |
@@ -133,7 +133,13 @@ Files: `components/AgentIcon.tsx` `components/AppIcon.tsx` `components/DrayIcons
 
 `crates/faces` · needs `theme` · [cases](port/faces.md) · 1,249 lines
 
-Bot faces, people, the working orb. **Flat and still today.** Left: the 3D finish, blinking, looking about, the orb (npm `@yogesharc/thinking-orbs`, patched), photos.
+Bot faces, people, the working orb. **Done.** See them with `./snap faces`.
+
+- **A face**: `Face::new(&bot.id, Some(&avatar)).size(…).mood(…).el(look)`. The id sets where in its breath it starts, so prefer it to `bot_face`. Faces of one bot drawn by one line of code, as in a list of its messages or a picker's shapes, want a `.key(…)` each, or they move as one. `.still()` for a face that says who, `.motion(Motion::Subtle)` for the bot's page. `face_of` picks the mood from what a bot is doing.
+- **An orb**: `Orb::new(OrbState::Searching).size(…).label(…).el(look)`; `orb` is the working one with no label, for beside words.
+- **A person**: `person_photo(look, name, size, url)`, with `avatar_url(email)` for a commit's author. The picture is fetched once it is on screen.
+- **The switchers' dots**: `dot_track`.
+- `set_finish` is the dev build's Faces switch; `sidebar-bots` draws the switch and keeps the pick.
 
 Files: `components/BotFace.css` `components/BotFace.tsx` `components/BotAvatar.tsx` `components/Avatar.tsx` `components/SessionAvatar.tsx` `components/Orb.tsx` `components/DotTrack.tsx` `hooks/useAvatar.ts` `lib/avatar.ts` `lib/botAvatar.ts` `lib/botShapes.ts` `lib/faceFinish.ts`
 
@@ -159,9 +165,11 @@ Files: `lib/filePath.ts` `lib/highlight.ts` `lib/markdown.ts` `lib/markdownPlugi
 
 `crates/markdown` · needs `text` `code` `pictures` · [cases](port/markdown.md) · 885 lines
 
-Replies and documents. **Done.** `Markdown::new(key, source)` with `.streaming`, `.paths`, `.session` and `.width`, then `.render(app)`; `markdown_doc` for a document, `file_link` for a path in a row, `link_dialog` for the overlay. `reply` is for a caller with no app: nothing in it folds, copies or opens.
+Replies and documents. **Done.** `Markdown::new(key, source)` with `.streaming`, `.paths`, `.session` and `.width`, then `.render(app)`; `markdown_doc` for a document, `file_link` for a path in a row, `link_dialog` for the overlay. It keeps its own drawing: a `memo` round it hides its folds, copies and pictures. `reply` is for a caller with no app: nothing in it folds, copies or opens.
 
-It reads Rune's Markdown parser and builds the same tree of elements React's plugins do, raw HTML included, then draws that itself. `rune-kit-core::markdown` is not used: it has no HTML, no picture inside a link and no cap on a column. Goldens in `fixtures/` come from React's own plugins. `picture` stands in for `pictures`: it reads files on this machine, and `picture::supply` takes the rest. A recording waits for `media`.
+It reads Rune's Markdown parser and builds the same tree of elements React's plugins do, raw HTML included, then draws that itself. `rune-kit-core::markdown` is not used: it has no HTML, no picture inside a link and no cap on a column. Goldens in `fixtures/` come from React's own plugins. `picture` stands in for `pictures`: it reads files, again each time a message comes on screen, and `picture::supply` takes web addresses. A message that names a video is drawn afresh each frame, since its player is `media`'s.
+
+Left: `marks.rs` repeats `ui_text::marks`' passes over its own tree, so `marks::mark` there has no caller and one of the two should go; folds a reader turns are remembered until the app quits; a caller can't draw one kind of link itself, which `issue-panel` needs for upload links (`IssuePanel.tsx`'s `components`); formatting left open across blocks is not carried into a raw tag at the message's root.
 
 From `text`: over one run, `find_bare_urls` comes before `find_agent_paths`, as a URL wins a tie. `marks::mark` drops unsafe addresses, not unsafe tags, and its `Element` keeps only `href`, `src` and `alt`: the parser of raw HTML drops the tags and caps the nesting, since a stack overflow ends the app. A table cell is capped at 448px. `open_link::LinkOpen` says "system browser" and which machine printed a link; `Action::OpenUrl` needs both when links are wired.
 
@@ -171,7 +179,7 @@ Files: `components/chat/Markdown.tsx` `components/chat/MarkdownTable.tsx` `compo
 
 `crates/code` · needs `theme` · [cases](port/code.md) · 1,174 lines
 
-Highlighted code and diffs. **Wires `rune-highlights` and `rune-kit-core`'s `DiffView`** (see *Libraries*); the colours are set and match. Left: the 13 code themes, the ranged read, many edits in one call, highlighting off the UI thread.
+Highlighted code and diffs. `diff_view` for a file's diff (`.pane(split)` in the Diff view, `.bare()` in the panel's Changes tab), `code_view` for a ranged read, `file_edits` for a patch, `Fences` and `highlight_fence` for Markdown's code. The caller keeps an `Opened` per diff and hands it each `Press`. Anything memoised round one puts `ui_code::version()` in its version: long code is drawn plain and coloured on a worker. `syntax`, `plain` and `ground` give the code theme's colours to code drawn elsewhere. Left: a diff builds every row, so one column of 6,800 lines takes up to 65 ms a frame, where a virtual list would need the caller's scroll; `syntax`, `plain` and `ground` follow the palette and not a stored code theme (`ade.codeTheme`); `user.profile.component.html` is Angular here and HTML in React, which reads all after the first dot; `file_edits` keeps no `memo` of its own; `colours.txt` is read on first use, not warmed at idle.
 
 Files: `components/chat/CodeView.tsx` `components/chat/DiffView.tsx` `components/chat/FileEdits.tsx` `components/DiffWorkerPool.tsx` `hooks/useCodeTheme.ts` `hooks/useHighlighter.ts` `lib/codePlugin.ts` `lib/codeTheme.ts` `lib/diff.ts`
 
@@ -285,7 +293,7 @@ Files: `components/OpenInButton.tsx` `hooks/useOpenApps.ts` `lib/openWith.ts`
 
 `crates/term` · needs `theme` · [cases](port/terminal.md) · 128 lines
 
-The terminal itself. **Wires OpenCode's `terminal` crate** (libghostty-vt) onto Rune's grid. It throws typed bytes away today: it needs an output callback, sent as `terminal_write`. See *Libraries* for its build.
+The terminal itself, as xterm.js draws and types it. **Done.** `Engine` is one terminal: `write` its output, `fit` and `view` it, give it `key`s, and hear what is typed and which links are pressed through `Said`. `app/src/emulator.rs` hands it to `terminal`, whose pane holds it. Emulation is OpenCode's `terminal` crate (libghostty-vt); see *Libraries* for its build. Left: questions in a replayed scrollback are answered into the live shell, as React's are, and Ghostty answers more of them (mark the first write after `reset` a replay and drop its replies); it answers `CSI ? u` though keys are never sent the kitty way; a theme report (mode 2031) waits for the next output; `parts/terminal`'s own `ansi`, `selection` and `cursor` colours are unused, `theme.rs` holding them; Ghostty's notice, and what it links in; not tried on a Mac, Windows or a real input method. `App.listener` is the window's one modifiers hook: extend `hearing()`, never add a second.
 
 Files: `lib/terminalEngine.ts`
 
@@ -395,7 +403,7 @@ Files: `components/ChatInput.tsx` `components/composer/SendButton.tsx` `componen
 
 `parts/attachments` · needs `pictures` `editor` · [cases](port/composer.md) · 657 lines
 
-Attaching by picker, paste and drop, the tray, uploads to another machine.
+Attaching by picker, paste and drop, the tray, uploads to another machine. The composer draws `Place::Attachments` over its text and `Place::DropToAttach` over its card. What it and the transcript call (pick, paste, upload, wait, sent files) is `crates/attachments`.
 
 Files: `components/composer/AttachmentTray.tsx` `hooks/useAttachments.ts` `hooks/useSentFiles.ts` `lib/sentFiles.ts` `lib/attachPick.ts` `lib/filePicker.ts` `lib/uploads.ts`
 
@@ -506,7 +514,7 @@ Files: `components/SubagentPanel.tsx` `components/SubagentView.tsx`
 
 `parts/changes` · needs `code` `prs` · [cases](port/changes.md) · 1,760 lines
 
-The Diff view and the panel's changes. Its diffs are `ui_code::diff`.
+The Diff view and the panel's changes. Its diffs are `ui_code::diff_view(…).pane(split)`.
 
 Files: `components/ChangesPanel.tsx` `components/changes/ChangesView.tsx` `components/changes/CommitMessage.tsx` `components/changes/DiffPane.tsx` `components/changes/FileList.tsx` `components/changes/HistoryList.tsx` `components/changes/Note.tsx` `hooks/useChanges.ts` `hooks/useRepo.ts` `lib/changes.ts` `lib/commit.ts`
 
@@ -534,7 +542,7 @@ Files: `components/DocsPanel.tsx` `components/DocEditing.tsx` `hooks/useDocs.ts`
 
 `parts/terminal` · needs `term` · [cases](port/terminal.md) · 740 lines
 
-Terminal tabs over the server's PTYs: offsets, gaps, acks, sleep. **Works bar the emulator**, which `term` owes: anything that implements `Engine` (`parts/terminal/src/engine.rs`), handed over with `use_engine`. The tabs live in `store.terminals`; the titlebar reads them there and asks with `Action::Terminal`. Left: links forwarded from another machine, and terminals on one, once the app holds more than one connection.
+Terminal tabs over the server's PTYs: offsets, gaps, acks, sleep. **Done**, on the emulator `app/src/emulator.rs` hands it with `use_engine`. The tabs live in `store.terminals`; the titlebar reads them there and asks with `Action::Terminal`. Left: links forwarded from another machine, and terminals on one, once the app holds more than one connection.
 
 Files: `components/TerminalPane.tsx` `lib/terminal.ts`
 
