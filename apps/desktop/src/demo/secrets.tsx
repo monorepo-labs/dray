@@ -158,13 +158,19 @@ mockIPC(
         SAVED[server] = SAVED[server].map((s) => (s.name === a.name ? { ...s, always: !!a.on } : s));
         changed(server);
         return null;
+      case "answer_secret_requests":
+        await wait();
+        if (VAULT[server].state === "locked" && a.passphrase) {
+          tryPassphrase(server, String(a.passphrase));
+          moveVault(server, { state: "open" });
+        }
+        return null;
       case "secret_delivery_key":
         return "demo-public-key";
       case "seal_secret_for":
         await wait();
         return { ephemeral: "demo-ephemeral", sealed: "demo-sealed" };
       case "answer_secret_request":
-      case "answer_secret_requests":
         await wait();
         return null;
       default:
@@ -317,6 +323,18 @@ function Demo() {
 
           <Section title="Unlock vault" note="An agent asked while the machine's vault was locked after a restart. The passphrase here is correct horse; anything else is refused.">
             <VaultUnlockCard sessionId={LOCKED_TASK} names={["GITHUB_TOKEN"]} autoFocus={false} />
+          </Section>
+
+          <Section title="Saved behind a locked vault" note="The passphrase is correct horse. Five wrong ones start a wait, the button off and the line counting down.">
+            <SecretRequest
+              sessionId={LOCKED_TASK}
+              {...base}
+              name="DATABASE_URL"
+              reason="Run the migration"
+              savedNames={["DATABASE_URL"]}
+              closest="DATABASE_URL"
+              autoFocus={false}
+            />
           </Section>
 
           <Section title="Use from another machine" note="CLOUDFLARE_API_TOKEN is saved on remotebox, not here: one tap sends it here sealed, kept in memory alone.">

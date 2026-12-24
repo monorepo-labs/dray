@@ -267,7 +267,7 @@ export default function SecretRequest({
     </Tooltip>
   );
   const share = (
-    <ShareButton type="submit" disabled={busy || !filled || !passReady}>
+    <ShareButton type="submit" className={cn(wait > 0 && WAITING)} disabled={busy || !filled || !passReady}>
       {sending === "paste" ? "Sharing…" : "Share"}
     </ShareButton>
   );
@@ -348,7 +348,7 @@ export default function SecretRequest({
                   setWrong(false);
                 }}
               />
-              <Button type="submit" size="sm" className="h-8 shrink-0 disabled:opacity-100" disabled={busy || !unlockPass || !passReady}>
+              <Button type="submit" size="sm" className={cn("h-8 shrink-0", wait === 0 && "disabled:opacity-100")} disabled={busy || !unlockPass || !passReady}>
                 <LockOpenIcon className="size-4" aria-hidden />
                 {sending === "saved" ? "Unlocking…" : "Unlock and share"}
               </Button>
@@ -684,6 +684,10 @@ function UnlockRow({
 /// A filled red button: the vault reset is the one thing a card deletes.
 const SOLID_DESTRUCTIVE = "h-8 shrink-0 bg-destructive text-white hover:bg-destructive/90 dark:bg-destructive dark:hover:bg-destructive/90";
 
+/// A card's button is full strength while its field is empty; during a wait
+/// that field may be filled, so only the dimming says it is off.
+const WAITING = "disabled:opacity-50";
+
 function secretsCount(n: number): string {
   return n === 1 ? "1 secret" : `${n} secrets`;
 }
@@ -932,7 +936,7 @@ export function SecretGroupRequest({
     </Tooltip>
   );
   const share = (className?: string) => (
-    <ShareButton type="submit" className={className} disabled={busy || !ready}>
+    <ShareButton type="submit" className={cn(wait > 0 && WAITING, className)} disabled={busy || !ready}>
       {sending === "share" ? "Sharing…" : "Share"}
     </ShareButton>
   );
