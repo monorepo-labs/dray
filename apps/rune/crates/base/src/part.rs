@@ -138,6 +138,30 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// Open the attach-project dialog on the server the picker shows. `None` is
+    /// this machine.
+    AttachProject(Option<String>),
+    /// Point the new task at the project at this path, as an attach ends.
+    PickProject(String),
+    /// Uncommitted files are in the way of `branch`: ask what becomes of them, in
+    /// a popover over the element keyed `over`. Open, it is `App::menu` "branch-switch".
+    AskSwitch {
+        branch: String,
+        dirty: u32,
+        over: String,
+    },
+    /// Check `branch` out, shelving the uncommitted files or bringing them along.
+    SwitchBranch {
+        branch: String,
+        stash: bool,
+    },
+    /// Delete a task's worktree and keep the task. `ask` says first what it
+    /// costs. `quiet` is the app's own pass on settling, whose refusal nobody hears.
+    DeleteWorktree {
+        session: String,
+        ask: bool,
+        quiet: bool,
+    },
     /// Raise the dialog that signs in to a tracker, by its id.
     ConnectTracker(String),
     /// The Issues page is to read another tracker: `ade.issueTracker`, already set.
