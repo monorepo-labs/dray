@@ -189,3 +189,52 @@ fn a_web_picture_is_no_wider_than_its_message() {
     let [_, _, width, height] = w.presented("m/picture/1").expect("a picture").0;
     assert_eq!((width, height), (400.0, 200.0));
 }
+
+/// A pull request names a picture by a path of its author's, as the chat beside it does.
+#[test]
+fn a_path_on_no_web_leaves_the_file_of_that_name_alone() {
+    let mut app = App::with_parts(&[]);
+    app.answer_with(&["read_file"], |_, _| {
+        Ok(json!({ "kind": "image", "dataUrl": DRAWING }))
+    });
+    app.stage((400.0, 500.0), |app| {
+        let here = Whose {
+            local: true,
+            ..Whose::default()
+        };
+        let said = "![shot](/tmp/shot.png)";
+        let chat = Markdown::new("chat", said).paths(Paths::Found).whose(here).render(app);
+        col()
+            .w_full()
+            .child(chat)
+            .child(Markdown::new("pull", said).render(app))
+    });
+    let mut w = offscreen(app);
+    wait(&mut w);
+    assert!(w.find("chat/picture/1").is_some());
+    assert!(w.find("pull/picture/1").is_none());
+}
+
+#[test]
+fn a_file_named_on_another_machine_is_asked_for_there() {
+    let mut app = App::with_parts(&[]);
+    app.stage((400.0, 500.0), |app| {
+        let there = Whose {
+            cwd: Some("dray://box/srv/dray".into()),
+            local: true,
+            ..Whose::default()
+        };
+        let said = "![a](/tmp/a.png) and ![b](out/b.png) and /tmp/c.mp4";
+        let said = Markdown::new("m", said).paths(Paths::Found).whose(there);
+        col().w_full().child(said.render(app))
+    });
+    let mut w = offscreen(app);
+    wait(&mut w);
+    for asked in [
+        "picture/m/dray://box/tmp/a.png",
+        "picture/m/dray://box/srv/dray/out/b.png",
+        "m/film/dray://box/tmp/c.mp4",
+    ] {
+        assert!(w.find(asked).is_some(), "{asked}");
+    }
+}

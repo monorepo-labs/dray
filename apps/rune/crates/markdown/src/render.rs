@@ -7,6 +7,7 @@ use std::rc::Rc;
 use rune::{
     Align, Color, Curve, Cycle, El, InlineAlign, Pixels, PointerButton, SpanBox, TextStyle, Tx, col, el, row, text,
 };
+use ui_base::store::place::{LOCAL, qualify, server_of, split};
 use ui_base::{Action, App, Place as Spot, Shown};
 use ui_pictures::Picture;
 use ui_text::borrowed::{MediaKind, media_kind};
@@ -42,9 +43,21 @@ pub type OpenFile = Rc<dyn Fn(&mut App, &str, Option<u32>, &mut Tx)>;
 pub struct Whose {
     pub session: Option<String>,
     pub cwd: Option<String>,
-    /// Its files are on this machine, so an editor here can open them.
+    /// Its files can be read, here or on the machine `cwd` names.
     pub local: bool,
     pub open: Option<OpenFile>,
+}
+
+impl Whose {
+    /// The machine its agent runs on, whose paths are the ones it names.
+    fn server(&self) -> &str {
+        self.cwd.as_deref().map_or(LOCAL, server_of)
+    }
+
+    /// An editor here can open its files.
+    fn near(&self) -> bool {
+        self.local && self.server() == LOCAL
+    }
 }
 
 /// What a drawing carries down the tree.
@@ -402,8 +415,19 @@ impl<'a> Draw<'a> {
         }
     }
 
+    /// The picture at the address `src`, asked for.
+    fn web_picture(&self, src: &str) -> Come {
+        // A path is on nobody's web, and is what a file is known by.
+        if !src.starts_with("http") {
+            return Come::Failed;
+        }
+        self.ask(Ask::Picture(Picture::url(src)));
+        self.picture(src)
+    }
+
     fn absolute(&self, path: &str) -> Option<String> {
-        absolute_path(path, self.whose.cwd.as_deref())
+        let path = absolute_path(path, self.whose.cwd.as_deref())?;
+        Some(qualify(&path, self.whose.server()))
     }
 }
 
@@ -437,10 +461,10 @@ pub fn follow(app: &mut App, whose: &Whose, id: &str, tx: &mut Tx) {
         return;
     };
     let line = line.parse().ok().filter(|n| *n > 0);
-    if let Some(open) = whose.open.clone().filter(|_| !(away && whose.local)) {
+    if let Some(open) = whose.open.clone().filter(|_| !(away && whose.near())) {
         return open(app, path, line, tx);
     }
-    if away && whose.local {
+    if away && whose.near() {
         return ui_open_with::open_file(app, path, line);
     }
     let Some(session) = whose.session.clone().or_else(|| app.nav.session.clone()) else {
@@ -866,7 +890,8 @@ impl<'d, 'a> Flow<'d, 'a> {
             Face::Link => Underline::Always(inside.color),
             _ => Underline::OnHover(inside.color),
         };
-        self.run.link(start, file_id(&path, line), Some(path.clone()), line_of);
+        self.run
+            .link(start, file_id(&path, line), Some(split(&path).1.into()), line_of);
         match draw.shows(&path) {
             Some(MediaKind::Image) => drop(self.proof(&path, "", ink)),
             Some(MediaKind::Video) => self.film(&path, ink),
@@ -955,17 +980,20 @@ impl<'d, 'a> Flow<'d, 'a> {
             if src == INCOMPLETE {
                 return Some(self.arriving().w(192.0).h(96.0).my(16.0).key(key));
             }
-            match file {
-                Some(_) => draw.ask_file(&src),
-                None => draw.ask(Ask::Picture(Picture::url(&src))),
-            }
+            let come = match file {
+                Some(_) => {
+                    draw.ask_file(&src);
+                    draw.picture(&src)
+                }
+                None => draw.web_picture(&src),
+            };
             let name = match file {
                 Some(path) => name_of(path),
                 None if alt.is_empty() => "image",
                 None => &alt,
             };
             let set = draw.beside(&src, name, false);
-            let tile = match draw.picture(&src) {
+            let tile = match come {
                 Come::In(size, pixels) => {
                     let size = fit(size, (draw.room().min(576.0) - 2.0, 286.0));
                     wide += size.0 + 8.0;
@@ -992,10 +1020,10 @@ impl<'d, 'a> Flow<'d, 'a> {
             let margin = self.picture_margin();
             return self.stand((192.0, 96.0), self.arriving(), margin);
         }
-        self.draw.ask(Ask::Picture(Picture::url(src)));
         self.draw.fits.set(true);
-        let Come::In(size, Some(pixels)) = self.draw.picture(src) else {
-            if matches!(self.draw.picture(src), Come::Failed) {
+        let come = self.draw.web_picture(src);
+        let Come::In(size, Some(pixels)) = come else {
+            if matches!(come, Come::Failed) {
                 if self.spot != In::Line {
                     self.close(ink);
                     return self.blocks.push(Block::new(self.unavailable(), 0.0, 0.0));
