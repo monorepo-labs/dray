@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use rune::{Cursor, El, LoopSpec, ScrollSpec, Side, Tx, col, el, icon, row, text};
+use rune::{Cursor, El, Key, KeyEvent, LoopSpec, ScrollSpec, Side, Tx, col, el, icon, row, text};
 use ui_base::dray_core::github::PrChecksState;
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::icons::{dray, lucide};
@@ -130,7 +130,7 @@ fn list(app: &App) -> El {
     let listing = data::listing(app);
     let column = col().w_full().h_full().min_h(0.0);
     if let Some(error) = &listing.missing {
-        return column.child(missing(app, error, listing.loading));
+        return column.child(missing(app, error, listing.loading).key("pulls/missing"));
     }
     let look = app.look();
     let c = &look.c;
@@ -143,11 +143,13 @@ fn list(app: &App) -> El {
             app,
             format!("{names} {are} offline, so some pull requests may be missing."),
         )
+        .key("pulls/offline")
         .pb(8.0)
     });
     let errors = shown_pulls_errors(&listing.errors, repo.as_deref())
         .into_iter()
-        .map(|e| {
+        .enumerate()
+        .map(|(at, e)| {
             let why = match &e.error {
                 Unavailable::Other(detail) => detail,
                 _ => "could not be read.",
@@ -157,13 +159,14 @@ fn list(app: &App) -> El {
                 .color(c.destructive)
                 .wrap();
             col()
+                .key(format!("pulls/error/{at}"))
                 .w_full()
                 .child(row().w_full().px(12.0).py(8.0).child(words.min_w(0.0)))
                 .child(el().h(1.0).w_full().fill(c.border))
         });
     column
-        .child(header(app, &listing, &names, repo.as_deref()))
-        .child(lists::search(app))
+        .child(header(app, &listing, &names, repo.as_deref()).key("pulls/header"))
+        .child(lists::search(app).key("pulls/search-row"))
         .children(offline)
         .children(errors)
         .child(
@@ -297,7 +300,15 @@ fn pull_row(app: &App, row_: &InboxRow, tasks: &[&SessionIndexItem], show_repo: 
         let ring = look.var("--sidebar-ring");
         e.hover_fill(fade(accent, 0.5)).focus_ring(2.0, 0.0, ring)
     };
-    let own = row_.clone();
+    let (own, picks) = (row_.clone(), row_.clone());
+    // Only a click with ⌘ or Ctrl goes to GitHub: from the keyboard it still picks.
+    let e = e.on_key(move |app: &mut App, key: &KeyEvent, _: &mut Tx| {
+        let presses = key.key == Key::Enter && (key.mods.cmd || key.mods.ctrl);
+        if presses {
+            toggle(app, &picks);
+        }
+        presses
+    });
     e.on_press(move |app: &mut App, tx: &mut Tx| {
         if tx.mods().cmd || tx.mods().ctrl {
             app.act(Action::OpenUrl(own.mark.url.clone()), tx);

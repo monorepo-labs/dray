@@ -46,10 +46,14 @@ struct State {
     /// The checkout here of each searched repo.
     checkouts: HashMap<String, String>,
     space_repos: Vec<String>,
-    /// The `repo_checkouts` questions already put.
-    asked: Vec<Value>,
+    /// The last `repo_checkouts` question for every project, and for the space's.
+    asked: [Option<Value>; 2],
 
     marks: HashMap<String, Marks>,
+    /// The keys All last set out to read.
+    planned: Option<Vec<String>>,
+    /// Sessions with a turn running, to notice one end.
+    busy: HashSet<String>,
     /// Keys the reader's own refresh is waiting on.
     refreshing: HashSet<String>,
 
@@ -65,6 +69,10 @@ struct State {
     /// The last one open, which the panel's shortcut puts back.
     cursor: Option<InboxRow>,
     pane: Pane,
+    /// Numbers each pane opened.
+    panes: u64,
+    /// Counts connections, to tell a refusal from a link that dropped.
+    links: u64,
     pulls: HashMap<(String, String), PullRead>,
 
     /// What the reader has written for each pull request, by its url.
@@ -78,13 +86,19 @@ struct State {
 /// What the pane holds for one pull request. Picking another starts it afresh.
 #[derive(Default)]
 struct Pane {
+    /// Which opening this is, so an old one's answer can't land in it.
+    id: u64,
     url: String,
     ticked: HashSet<String>,
     starting: bool,
     /// The repo being cloned, and git's last word on it.
     cloning: Option<(String, String)>,
     error: Option<String>,
-    touched: Option<ModelPick>,
+    /// What a plain task runs on, and the task it was taken from. The reader's
+    /// own pick is taken from nowhere and stays.
+    picks: Option<ModelPick>,
+    seeded: Option<String>,
+    touched: bool,
 }
 
 fn state(app: &App) -> &State {
@@ -100,6 +114,29 @@ pub fn stage(app: &mut App, number: u64, words: &str) {
         *start::draft_mut(app, &row.mark.url) = TextEdit::new(words);
     }
     reads::pick(app, row);
+}
+
+/// An agent says it opened or changed a pull request, ahead of its turn's end.
+fn pull_request_changed(app: &mut App, event: &Value) {
+    let said = &event["payload"];
+    if said["type"] != "repo_changed" || said["pullRequest"] != true {
+        return;
+    }
+    let id = event["sessionId"].as_str().unwrap_or_default();
+    let project = app.store.session(id).map(|i| i.project_path.clone());
+    reads::changed(app, project.as_deref());
+}
+
+/// The turn that ended may have opened a pull request, and on some agents
+/// nothing else says so. Only the task on screen is asked after.
+fn turn_ended(app: &mut App, status: &Value) {
+    let id = status["sessionId"].as_str().unwrap_or_default();
+    let busy = &mut app.part_mut::<State>().busy;
+    if status["status"] == "in_progress" {
+        busy.insert(id.into());
+    } else if busy.remove(id) && app.nav.session.as_deref() == Some(id) {
+        reads::changed(app, None);
+    }
 }
 
 impl Part for Pulls {
@@ -120,15 +157,17 @@ impl Part for Pulls {
     }
 
     fn connected(&self, app: &mut App) {
-        if let Some(sent) = &mut app.part_mut::<State>().sent {
+        let state = app.part_mut::<State>();
+        state.links += 1;
+        if let Some(sent) = &mut state.sent {
             sent.unsure = true;
         }
-        reads::sync(app);
+        reads::reconnected(app);
     }
 
     fn window_focused(&self, on: bool, app: &mut App, _: &mut Tx) {
         if on {
-            reads::sync(app);
+            reads::returned(app);
         }
     }
 
@@ -137,6 +176,13 @@ impl Part for Pulls {
             "clone_progress" => start::clone_progress(app, payload),
             // The list itself is read on the same event, so this waits for it.
             "projects_changed" => reads::later(app, 500, |app, _| reads::sync(app)),
+            "agent_event" => pull_request_changed(app, payload),
+            "session_status" => turn_ended(app, payload),
+            // A task may be the pull request's own, or in a repo not read yet.
+            "session_created" | "session_changed" | "session_deleted" | "live_state" => {
+                start::seed(app);
+                reads::sync(app);
+            }
             _ => {}
         }
     }
@@ -149,7 +195,7 @@ impl Part for Pulls {
         if is(Shortcut::PanelToggle) {
             page::toggle_pane(app);
         } else if is(Shortcut::PanelRefresh) {
-            match state(app).picked {
+            match data::listing(app).picked {
                 Some(_) => reads::pull(app, true),
                 None => reads::refresh(app),
             }
@@ -168,7 +214,9 @@ impl Part for Pulls {
             }
             // Only this page asks for the picker yet; the issues page will too.
             Action::PickStartModel(pick) if app.nav.page == Page::Pulls => {
-                app.part_mut::<State>().pane.touched = Some(pick.clone());
+                let pane = &mut app.part_mut::<State>().pane;
+                pane.picks = Some(pick.clone());
+                pane.touched = true;
                 start::models(app);
             }
             _ => return false,

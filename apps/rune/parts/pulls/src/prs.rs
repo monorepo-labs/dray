@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 use serde::Deserialize;
-use ui_base::dray_core::github::PrMark;
+use ui_base::dray_core::github::{PrChecksState, PrMark, PrMarkState};
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::{Value, error_text};
 
@@ -58,6 +58,12 @@ pub struct PullRequest {
     pub mergeable: Option<String>,
     #[serde(default)]
     pub merge_state_status: Option<String>,
+    #[serde(default)]
+    pub review_decision: Option<String>,
+    #[serde(default)]
+    pub is_draft: bool,
+    #[serde(default)]
+    pub updated_at: String,
     #[serde(default)]
     pub checks: Vec<Check>,
     #[serde(default)]
@@ -189,6 +195,85 @@ pub fn marks_repo(prs: &[PrMark]) -> Option<String> {
     }
     let (host, owner, name) = pull_request(url)?;
     Some(format!("{host}/{owner}/{name}").to_lowercase())
+}
+
+/// The one pull request of several on a branch that its mark speaks for: an
+/// open one, then a draft, then a merged one, the first of its kind.
+fn picked_mark<T>(prs: impl Iterator<Item = T>, of: impl Fn(&T) -> (bool, bool)) -> Option<T> {
+    prs.min_by_key(|pr| match of(pr) {
+        (true, false) => 0,
+        (true, true) => 1,
+        (false, _) => 2,
+    })
+}
+
+/// The mark `branch` draws.
+pub fn branch_mark<'a>(marks: &'a [PrMark], branch: &str) -> Option<&'a PrMark> {
+    let own = marks.iter().filter(|m| m.head_ref_name == branch);
+    picked_mark(own, |m| (m.state == PrMarkState::Open, m.is_draft))
+}
+
+/// What of a mark a row or a notice reads, checks aside.
+fn said(m: &PrMark) -> impl PartialEq + use<> {
+    (
+        (m.number, m.state == PrMarkState::Open, m.is_draft),
+        (
+            m.mergeable.clone(),
+            m.merge_state_status.clone(),
+            m.review_decision.clone(),
+        ),
+    )
+}
+
+/// Whether two readings of one branch's mark say the same.
+pub fn same_mark(a: Option<&PrMark>, b: Option<&PrMark>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => said(a) == said(b) && a.checks_state == b.checks_state,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Whether the pane's answer for a branch contradicts the mark the list holds
+/// for it, which is when the list is read again. Checks are compared loosely:
+/// the mark's is GitHub's own rollup, and the pane holds each one apart.
+pub fn mark_disagrees(mark: Option<&PrMark>, prs: &[PullRequest]) -> bool {
+    let mut seen: Vec<_> = prs
+        .iter()
+        .filter(|p| p.state == "OPEN" || p.state == "MERGED")
+        .collect();
+    // The marks' own order, which is what settles a tie.
+    seen.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    let pick = picked_mark(seen.into_iter(), |p| (p.state == "OPEN", p.is_draft));
+    let (Some(mark), Some(pr)) = (mark, pick) else {
+        return mark.is_some() != pick.is_some();
+    };
+    let open = pr.state == "OPEN";
+    let while_open = |field: &Option<String>| field.clone().filter(|_| open);
+    let same = said(mark)
+        == said(&PrMark {
+            number: pr.number,
+            is_draft: pr.is_draft,
+            state: if open { PrMarkState::Open } else { PrMarkState::Merged },
+            mergeable: while_open(&pr.mergeable),
+            merge_state_status: while_open(&pr.merge_state_status),
+            review_decision: while_open(&pr.review_decision),
+            ..mark.clone()
+        });
+    let any = |state: &str| pr.checks.iter().any(|c| c.state == state);
+    let (pending, failing) = (any("pending"), any("failure"));
+    !same
+        || match mark.checks_state {
+            PrChecksState::Running => !pending,
+            PrChecksState::Failing => !failing,
+            PrChecksState::Clear => failing && !pending,
+        }
+}
+
+/// Whether a checkout's path belongs to a repo: its root, or a worktree under it.
+pub fn in_repo(cwd: &str, repo: &str) -> bool {
+    cwd.strip_prefix(repo)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// How long after its nth failure in a row a read is tried again, in milliseconds.

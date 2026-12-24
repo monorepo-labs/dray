@@ -8,6 +8,7 @@ use ui_base::dray_core::models::{Effort, Model, ModelId};
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::icons::lucide;
 use ui_base::kit::{At, Entry, Item, Menu, grow, pill_segmented, shadows};
+use ui_base::store::time::now_millis;
 use ui_base::{App, ModelPick, Place, Value, error_text, faces, fade, json, new_id, radius, type_};
 
 use crate::inbox::{Checkout, InboxRow, pr_prompt};
@@ -16,6 +17,8 @@ use crate::prs::PullRequest;
 use crate::reads::{self, picked_pull};
 use crate::{Pane, State, data, state};
 
+/// How long a session with no prompt in its log may still be starting.
+const STARTING_MS: i64 = 60_000;
 /// The switch's last side, and the bot a task last went to.
 const MODE: &str = "dray.prStartMode";
 const BOT: &str = "dray.prStartBot";
@@ -25,6 +28,7 @@ const BOT_MENU: &str = "pulls/start-bot";
 pub struct Sent {
     words: String,
     session: String,
+    at: i64,
     /// The link dropped after it went, so its answer may have been lost.
     pub unsure: bool,
 }
@@ -58,19 +62,40 @@ fn remembered(app: &App) -> ModelPick {
     }
 }
 
-/// What a plain task would run on: the reader's own pick, else the latest
-/// task's, since that agent did the work, else the composer's. Put right once
-/// the agent's list is in, or a model it no longer runs would reach the server.
-pub fn picks(app: &App, row: &InboxRow) -> ModelPick {
-    let of = |item: &SessionIndexItem| ModelPick {
-        harness: item.harness,
-        model: item.model.clone(),
-        effort: item.effort,
-        fast: item.fast,
+/// Takes what a plain task would run on from the latest task, since that agent
+/// did the work, else from the composer. Once per task, so changing that task's
+/// own model later moves nothing here, and never over the reader's own pick.
+pub fn seed(app: &mut App) {
+    let Some(row) = data::listing(app).picked else { return };
+    let latest = data::sessions_for(app, &row).first().map(|i| {
+        let pick = ModelPick {
+            harness: i.harness,
+            model: i.model.clone(),
+            effort: i.effort,
+            fast: i.fast,
+        };
+        (i.session_id.clone(), pick)
+    });
+    let first = || remembered(app);
+    let pane = &state(app).pane;
+    let next = match latest {
+        Some((id, pick)) if !pane.touched && pane.seeded.as_ref() != Some(&id) => (Some(id), pick),
+        _ if pane.picks.is_none() => (None, first()),
+        _ => return,
     };
-    let own = state(app).pane.touched.clone();
-    let latest = || data::sessions_for(app, row).first().map(|i| of(i));
-    let pick = own.or_else(latest).unwrap_or_else(|| remembered(app));
+    let pane = &mut app.part_mut::<State>().pane;
+    let other_agent = pane.picks.as_ref().is_some_and(|p| p.harness != next.1.harness);
+    pane.seeded = next.0;
+    pane.picks = Some(next.1);
+    if other_agent {
+        models(app);
+    }
+}
+
+/// What a plain task would run on, put right once the agent's list is in, or a
+/// model it no longer runs would reach the server.
+pub fn picks(app: &App) -> ModelPick {
+    let pick = state(app).pane.picks.clone().unwrap_or_else(|| remembered(app));
     match state(app).models.get(&pick.harness.wire_name()) {
         Some(models) => repaired(models, pick),
         None => pick,
@@ -95,15 +120,14 @@ fn repaired(models: &[Model], pick: ModelPick) -> ModelPick {
     }
 }
 
-/// Reads the list the picker and the repair above need, once per agent.
+/// Reads the list the picker and the repair above need: again each time, since
+/// an updated agent runs models the held list lacks. That one is used meanwhile.
 pub fn models(app: &mut App) {
-    let Some(row) = data::listing(app).picked else { return };
-    if bot(app).is_some() {
+    if bot(app).is_some() || data::listing(app).picked.is_none() {
         return;
     }
-    let harness = picks(app, &row).harness.wire_name();
-    let state = app.part_mut::<State>();
-    if state.models.contains_key(&harness) || !state.asked_models.insert(harness.clone()) {
+    let harness = picks(app).harness.wire_name();
+    if !app.part_mut::<State>().asked_models.insert(harness.clone()) {
         return;
     }
     app.call("list_models", json!({ "harness": harness }), move |app, reply, _| {
@@ -147,7 +171,7 @@ pub fn start(app: &mut App) {
     }
     let Some(pr) = picked_pull(app, &row) else { return };
     let prompt = prompt(app, &row, pr);
-    let picks = picks(app, &row);
+    let picks = picks(app);
     let bot = bot(app).map(|b| b.id.clone());
     if let Some(id) = &bot {
         app.prefs.set(BOT, id.as_str());
@@ -159,6 +183,7 @@ pub fn start(app: &mut App) {
         prompt,
         picks,
         bot,
+        pane: state(app).pane.id,
         row,
     };
     match data::checkout(app, &ask.row) {
@@ -179,16 +204,18 @@ struct Ask {
     picks: ModelPick,
     bot: Option<String>,
     row: InboxRow,
+    /// The pane it was asked from.
+    pane: u64,
 }
 
-/// The pane, while it is still on this pull request.
-fn pane<'a>(app: &'a mut App, row: &InboxRow) -> Option<&'a mut Pane> {
+/// The pane it was asked from, while that is still open.
+fn pane<'a>(app: &'a mut App, ask: &Ask) -> Option<&'a mut Pane> {
     let pane = &mut app.part_mut::<State>().pane;
-    (pane.url == row.mark.url).then_some(pane)
+    (pane.id == ask.pane).then_some(pane)
 }
 
-fn failed(app: &mut App, row: &InboxRow, why: String) {
-    if let Some(pane) = pane(app, row) {
+fn failed(app: &mut App, ask: &Ask, why: String) {
+    if let Some(pane) = pane(app, ask) {
         pane.starting = false;
         pane.cloning = None;
         pane.error = Some(why);
@@ -200,9 +227,10 @@ fn attach(app: &mut App, path: String, ask: Ask) {
         "add_project",
         json!({ "path": path }),
         move |app, reply, _| match reply {
-            Err(e) => failed(app, &ask.row, format!("Could not attach {path}: {}", error_text(&e))),
+            Err(e) => failed(app, &ask, format!("Could not attach {path}: {}", error_text(&e))),
             Ok(list) => {
                 app.store.land_projects(list);
+                reads::sync(app);
                 made(app, |p| p == path, ask);
             }
         },
@@ -210,7 +238,7 @@ fn attach(app: &mut App, path: String, ask: Ask) {
 }
 
 fn clone(app: &mut App, slug: String, ask: Ask) {
-    if let Some(pane) = pane(app, &ask.row) {
+    if let Some(pane) = pane(app, &ask) {
         pane.cloning = Some((slug.clone(), String::new()));
     }
     let before: Vec<_> = app.store.projects.iter().map(|p| p.path.clone()).collect();
@@ -220,11 +248,12 @@ fn clone(app: &mut App, slug: String, ask: Ask) {
         move |app, reply, _| match reply {
             Err(e) => {
                 let why = format!("Could not clone {slug} into ~/dray: {}", error_text(&e));
-                failed(app, &ask.row, why);
+                failed(app, &ask, why);
             }
             Ok(list) => {
                 app.store.land_projects(list);
-                if let Some(pane) = pane(app, &ask.row) {
+                reads::sync(app);
+                if let Some(pane) = pane(app, &ask) {
                     pane.cloning = None;
                 }
                 // The one entry not listed before, else any whose remote is the repo:
@@ -250,7 +279,7 @@ fn made(app: &mut App, is: impl Fn(&str) -> bool, ask: Ask) {
         Some(path) => launch(app, path, ask),
         None => failed(
             app,
-            &ask.row,
+            &ask,
             "The checkout was made but is not in the project list.".into(),
         ),
     }
@@ -271,18 +300,18 @@ fn launch(app: &mut App, path: String, ask: Ask) {
     app.call("get_session_by_id", args, move |app, reply, _| match reply {
         Err(e) => {
             app.part_mut::<State>().sent = Some(last);
-            failed(app, &ask.row, error_text(&e));
+            failed(app, &ask, error_text(&e));
         }
         // The server answers a second start of one id with the first's session.
         Ok(Value::Null) => send(app, path, ask, words, last.session),
         Ok(found) => {
             let prompted = |e: &Value| e["payload"]["type"] == "user_message";
             if found["events"].as_array().is_some_and(|all| all.iter().any(prompted)) {
-                started(app, &ask.row);
-            } else if found["status"] == "in_progress" {
+                started(app, &ask);
+            } else if found["status"] == "in_progress" || now_millis() - last.at < STARTING_MS {
                 app.part_mut::<State>().sent = Some(last);
                 let why = "The task is still starting. Try again in a moment.";
-                failed(app, &ask.row, why.into());
+                failed(app, &ask, why.into());
             } else {
                 send(app, path, ask, words, new_id());
             }
@@ -307,7 +336,8 @@ fn send(app: &mut App, path: String, ask: Ask, words: String, session: String) {
     });
     app.part_mut::<State>().sent = Some(Sent {
         words,
-        session,
+        session: session.clone(),
+        at: now_millis(),
         unsure: false,
     });
     app.call("start_pr_session", args, move |app, reply, _| match reply {
@@ -316,14 +346,15 @@ fn send(app: &mut App, path: String, ask: Ask, words: String, session: String) {
             if let Ok(item) = serde_json::from_value::<SessionIndexItem>(item) {
                 reads::add_session(app, item);
             }
-            started(app, &ask.row);
+            started(app, &ask);
         }
         Err(e) => {
+            forget_refused(app, session);
             let said = error_text(&e);
             let machine = if cfg!(target_os = "macos") { "Mac" } else { "machine" };
             failed(
                 app,
-                &ask.row,
+                &ask,
                 if said.contains("unknown command") {
                     format!("This {machine} needs an update")
                 } else {
@@ -334,10 +365,29 @@ fn send(app: &mut App, path: String, ask: Ask, words: String, session: String) {
     });
 }
 
+/// A refusal is an answer, so trying again is a new start. A dropped link fails
+/// a call the same way, and says it is down only after, hence the wait.
+fn forget_refused(app: &mut App, session: String) {
+    let links = state(app).links;
+    reads::later(app, 500, move |app, _| {
+        let up = app.connected();
+        let state = app.part_mut::<State>();
+        let own = state.sent.as_ref().is_some_and(|s| s.session == session);
+        if own && up && state.links == links {
+            state.sent = None;
+        }
+    });
+}
+
 /// The words and the ticks go only now, so a start that failed keeps both.
-fn started(app: &mut App, row: &InboxRow) {
-    app.part_mut::<State>().drafts.remove(&row.mark.url);
-    if let Some(pane) = pane(app, row) {
+fn started(app: &mut App, ask: &Ask) {
+    // Emptied, not dropped, or the caret goes with it.
+    if let Some(draft) = app.part_mut::<State>().drafts.get_mut(&ask.row.mark.url) {
+        let focused = draft.focused;
+        *draft = TextEdit::new("");
+        draft.focused = focused;
+    }
+    if let Some(pane) = pane(app, ask) {
         pane.starting = false;
         pane.cloning = None;
         pane.ticked.clear();
@@ -394,7 +444,7 @@ pub fn start_box(app: &App, row_: &InboxRow) -> El {
     tools = match to {
         Some(bot) if several => tools.child(bot_menu(app, bot)),
         Some(_) => tools,
-        None => tools.child(model(app, &picks(app, row_))),
+        None => tools.child(model(app, &picks(app))),
     };
     let pane = &state(app).pane;
     let title = match to {
@@ -407,7 +457,7 @@ pub fn start_box(app: &App, row_: &InboxRow) -> El {
     let foot = row()
         .min_w(0.0)
         .gap(4.0)
-        .h(41.0)
+        .h(if chosen(app).is_some() { 42.2 } else { 41.0 })
         .px(12.0)
         .pb(12.0)
         .items_center()
@@ -547,21 +597,24 @@ fn send_button(app: &App, off: bool, title: &str) -> El {
         .label(title)
         .size(28.0, 28.0)
         .center()
-        .radius(14.0)
-        .help(title)
-        .help_side(rune::Side::Top);
+        .radius(14.0);
+    // The words are on a box around it, since one switched off shows no tooltip.
+    let around = |button: El| row().child(button).help(title).help_side(rune::Side::Top);
     let glyph = icon(&lucide::ARROW_UP, 16.0);
     if off {
-        return button
-            .disabled(true)
-            .fill(c.muted)
-            .child(glyph.color(c.muted_foreground));
+        return around(
+            button
+                .disabled(true)
+                .fill(c.muted)
+                .child(glyph.color(c.muted_foreground)),
+        );
     }
-    shadows(button, look.shadow("--shadow-button"))
+    let button = shadows(button, look.shadow("--shadow-button"))
         .cursor(Cursor::Pointer)
         .fill(c.primary)
         .hover_fill(fade(c.primary, 0.9))
         .press_offset(0.0, 1.0)
         .child(glyph.color(c.primary_foreground))
-        .on_press(|app: &mut App, _: &mut Tx| start(app))
+        .on_press(|app: &mut App, _: &mut Tx| start(app));
+    around(button)
 }

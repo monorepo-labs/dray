@@ -13,7 +13,7 @@ use crate::inbox::{
     self, Checkout, InboxRow, People, PrSearch, PullsError, Reads, failed_read_repo, inbox_rows, pulls_reads,
     search_errors, sessions_for_pr, slug_repo,
 };
-use crate::prs::{Unavailable, marks_repo, session_branch, slug_key, slug_of};
+use crate::prs::{Unavailable, marks_repo, pr_repo_slug, session_branch, slug_key, slug_of};
 use crate::{State, state};
 
 pub const PEOPLE: &str = "ade.pullsPeople";
@@ -243,12 +243,14 @@ fn read_error(app: &App, key: &str, error: &Unavailable) -> PullsError {
     let project = project(app, key);
     let slug = slug_of(key);
     let folder = || key.rsplit('/').next().unwrap_or(key);
+    // What its marks were last read as, which names a repo off github.com too.
+    let read = marks_in(state(app), key).and_then(|m| pr_repo_slug(&m.first()?.url));
     let remote = project
         .and_then(|p| p.remote.as_deref())
         .filter(|r| r.starts_with("github.com/"));
     PullsError {
         name: project.map_or_else(|| slug.unwrap_or_else(folder).to_string(), |p| p.name.clone()),
-        repo: failed_read_repo(slug.or(remote)),
+        repo: failed_read_repo(slug.or(read.as_deref()).or(remote)),
         error: error.clone(),
     }
 }

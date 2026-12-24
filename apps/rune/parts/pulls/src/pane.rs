@@ -18,11 +18,7 @@ const EARLIER: &str = "pulls/earlier";
 
 /// The pane, while something is picked.
 pub fn pane(app: &App) -> Option<El> {
-    let listing = data::listing(app);
-    if listing.missing.is_some() {
-        return None;
-    }
-    let row_ = listing.picked?;
+    let row_ = data::listing(app).picked?;
     let look = app.look();
     let loading = pull_read(app, &row_).is_some_and(|r| r.loading);
     let heading = text("Details").font(type_::medium(type_::UI)).color(look.c.foreground);
@@ -137,7 +133,7 @@ fn earlier_tasks(app: &App, tasks: &[&SessionIndexItem]) -> El {
                 item = item.mark(faces::bot_face(look, &avatar(bot), 16.0, faces::Mood::Idle));
             }
             if task.archived {
-                item = item.hint("Settled");
+                item = item.note("Settled");
             }
             Entry::from(item.on_select(move |app: &mut App, tx| app.act(Action::Open(id.clone()), tx)))
         });
@@ -180,11 +176,13 @@ fn foot(app: &App, row_: &InboxRow) -> El {
         let words = "Read only. This branch lives in a fork, so an agent here can't push to it.";
         note(words.into()).wrap()
     };
-    let cloning = pane.cloning.as_ref().filter(|_| writable).map(|(slug, said)| {
+    let cloning = pane.cloning.as_ref().filter(|_| writable).map(|(_, said)| {
+        let parts: Vec<&str> = row_.repo.rsplitn(3, '/').take(2).collect();
+        let name = parts.into_iter().rev().collect::<Vec<_>>().join("/");
         let words = if said.is_empty() {
-            format!("Cloning {slug}…")
+            format!("Cloning {name}…")
         } else {
-            format!("Cloning {slug} · {said}")
+            format!("Cloning {name} · {said}")
         };
         padded(note(words).font(FIGURES).truncate())
     });

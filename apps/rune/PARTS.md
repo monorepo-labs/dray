@@ -287,6 +287,8 @@ Each needs only wave 1. Where a needed crate is still thin, use what is there an
 
 The window's frame. **Works.** Left: resizing by the handle, full screen, narrow windows, page sheets, the branch button.
 
+`Place::PagePane` is a page's pane, 512 wide by default. The pull requests page draws it beside its list until the shell gives it a sheet and the titlebar's toggle.
+
 Files: `components/layout/AppShell.tsx` `components/layout/WindowControls.tsx` `components/layout/BranchButton.tsx` `components/ResizeHandle.tsx` `hooks/useFullscreen.ts` `lib/resize.ts`
 
 ### sidebar-list
@@ -358,6 +360,8 @@ Files: `components/composer/AttachmentTray.tsx` `hooks/useAttachments.ts` `hooks
 `parts/pickers` · needs `kit-lists` · [cases](port/pickers.md) · 2,422 lines
 
 Model, effort, fast, agent and stance.
+
+The pull requests page's start box wants its picker through `Place::StartModel`, sending `Action::PickStartModel`.
 
 Files: `components/composer/ModelSelector.tsx` `components/composer/ModelLibraryDialog.tsx` `components/composer/PermissionSelector.tsx` `components/composer/AgentUpdateLine.tsx` `hooks/useAgentAvailability.ts` `hooks/useAgentUpdates.ts` `hooks/useEnabledAgents.ts` `lib/acpAgents.ts` `lib/agentUpdates.ts` `lib/fastMode.ts` `lib/liveControls.ts` `lib/model.ts` `lib/permission.ts` `lib/starredModels.ts`
 
@@ -495,7 +499,12 @@ Files: none
 
 `parts/pulls` · needs `prs` `markdown` · [cases](port/pulls.md) · 1,442 lines
 
-The pull requests page.
+The pull requests page. **Done**, over stand-ins:
+
+- `src/prs.rs` and the calls in `src/reads.rs` go once this page asks `prs`.
+- `Place::PullBody` draws the pull request itself, and sends `Action::PickComments` as its boxes are ticked.
+- `Place::StartModel` draws the start box's model picker. The machine picker is missing until `machines` lands: a task runs on this machine.
+- `src/lists.rs` (state icon, counts, task chip) and `src/missing.rs` (the missing `gh` card) belong in shared crates once a second part needs them. The issues page starts tasks from the same box, `src/start.rs`.
 
 Files: `components/PullsView.tsx` `components/PullDetail.tsx` `hooks/usePrSearch.ts` `lib/prInbox.ts`
 
@@ -504,6 +513,8 @@ Files: `components/PullsView.tsx` `components/PullDetail.tsx` `hooks/usePrSearch
 `parts/pr-panel` · needs `prs` `markdown` `open-with` · [cases](port/pulls.md) · 1,189 lines
 
 A task's pull request in the panel: checks, reviews, merge.
+
+The pull requests page shows the same body: answer `Place::PullBody` too, with a box on each comment.
 
 Files: `components/PrPanel.tsx`
 

@@ -106,7 +106,11 @@ pub fn task_chip(app: &App, row_: &InboxRow, tasks: &[&SessionIndexItem]) -> Opt
         .key(format!("pulls/chip/{}", row_.mark.url))
         .role("button")
         .label(label)
-        .min_h(if several { 22.0 } else { 18.0 })
+        .min_h(match bot {
+            _ if several => 22.0,
+            Some(_) => 18.0,
+            None => 16.0,
+        })
         .gap(4.0)
         .px(if several { 7.0 } else { 5.0 })
         .items_center()

@@ -194,6 +194,20 @@ fn main() {
             app.prefs.set("ade.pullsRepo", "acme/dray");
             app.open_menu("pulls/repos", At::Key("pulls/repos/trigger".into(), Side::Bottom));
         }),
+        ("menu-long", |app| {
+            setup(app);
+            let mut found = search();
+            let one = found["prs"][2].clone();
+            let more = (0..60).map(|n| {
+                let mut pr = one.clone();
+                pr["repo"] = json!(format!("acme/service-{n:02}"));
+                pr["mark"]["url"] = json!(format!("https://github.com/acme/service-{n:02}/pull/1"));
+                pr
+            });
+            found["prs"].as_array_mut().expect("a list").extend(more);
+            answer(app, &[("pr_search", found)]);
+            app.open_menu("pulls/repos", At::Key("pulls/repos/trigger".into(), Side::Bottom));
+        }),
         ("empty", |app| {
             setup(app);
             app.prefs.set("ade.pullsPeople", "review");

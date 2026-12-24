@@ -16,7 +16,10 @@ use ui_base::{App, Value, json};
 
 use crate::data::{self, repo_of};
 use crate::inbox::{InboxRow, People, PrSearch, searched_owner};
-use crate::prs::{PullRequest, Unavailable, is_settling, marks_repo, marks_retry_delay};
+use crate::prs::{
+    PullRequest, Unavailable, branch_mark, in_repo, is_settling, mark_disagrees, marks_repo, marks_retry_delay,
+    same_mark,
+};
 use crate::{Pane, State, start};
 
 /// How old a search may be drawn from, and how often it is read again. Each is
@@ -46,6 +49,8 @@ pub struct Marks {
     reading: Option<u64>,
     /// Asked for again while one was out.
     again: bool,
+    /// The branch whose own read asked for this one, and so needs no telling.
+    except: Option<String>,
 }
 
 /// The pull requests of one branch, as last read.
@@ -78,7 +83,9 @@ fn held(app: &mut App) -> &mut State {
 
 /// The page came on screen.
 pub fn opened(app: &mut App) {
-    held(app).open = true;
+    let state = held(app);
+    state.open = true;
+    state.planned = None;
     settled(app);
     sync(app);
 }
@@ -90,24 +97,91 @@ pub fn closed(app: &mut App) {
 }
 
 /// Reads whatever the page now shows and does not hold fresh, then waits for
-/// the next thing due. Called whenever a filter, the projects or the link moves.
+/// the next thing due. Called whenever a filter or the projects move.
 pub fn sync(app: &mut App) {
     if !held(app).open {
         return;
     }
     if data::people(app) == People::All {
-        marks(app, false);
+        let keys = data::plan(app).keys;
+        // The same repos as before are the polls' business, failed ones too.
+        if held(app).planned.as_ref() != Some(&keys) {
+            held(app).planned = Some(keys);
+            marks(app);
+        }
     } else {
+        held(app).planned = None;
         search(app, false);
     }
     pull(app, false);
     arm(app);
 }
 
+/// The window is back in front: what the pause let go stale is read now.
+pub fn returned(app: &mut App) {
+    let now = now(app);
+    let stale = |app: &App, key: &String| {
+        let read = crate::state(app).marks.get(key);
+        read.is_some_and(|m| m.open() && now - m.at >= MARKS_POLL_MS)
+    };
+    let due: Vec<_> = data::plan(app).keys.into_iter().filter(|k| stale(app, k)).collect();
+    if held(app).open {
+        force_marks(app, &due, None);
+    }
+    sync(app);
+}
+
+/// The server is back. Reads failed all the while it was gone, so their
+/// back-off is forgotten.
+pub fn reconnected(app: &mut App) {
+    held(app).marks.values_mut().for_each(|m| m.failures = 0);
+    if held(app).open {
+        let keys = data::plan(app).keys;
+        force_marks(app, &keys, None);
+    }
+    sync(app);
+}
+
+/// A pull request changed in `project`'s repo, or in one unknown. An answer
+/// already on its way was asked before that, so it is not waited for. Off
+/// screen it only stops counting as fresh.
+pub fn changed(app: &mut App, project: Option<&str>) {
+    let repo = project.and_then(|p| repo_of(app, p));
+    let is = |key: &String| match project {
+        Some(project) => key == project || (repo.is_some() && repo_of(app, key) == repo),
+        None => true,
+    };
+    let plan = data::plan(app).keys;
+    let held_keys = crate::state(app).marks.keys();
+    let keys: BTreeSet<String> = held_keys.chain(&plan).filter(|k| is(k)).cloned().collect();
+    let shown: Vec<_> = plan.into_iter().filter(|k| keys.contains(k)).collect();
+    let state = held(app);
+    for key in &keys {
+        if let Some(read) = state.marks.get_mut(key) {
+            read.at = 0;
+            read.reading = None;
+        }
+        if !shown.contains(key) {
+            state.refreshing.remove(key);
+        }
+    }
+    if held(app).open {
+        read_marks(app, &shown, None);
+        arm(app);
+    }
+}
+
 /// What the page's own refresh reads: the list, whatever its age.
 pub fn refresh(app: &mut App) {
     if data::people(app) == People::All {
-        marks(app, true);
+        let keys = data::plan(app).keys;
+        let state = held(app);
+        for key in &keys {
+            // Held from here on, so whichever read answers for its repo clears it.
+            state.marks.entry(key.clone()).or_default();
+            state.refreshing.insert(key.clone());
+        }
+        force_marks(app, &keys, None);
     } else {
         search(app, true);
     }
@@ -136,7 +210,7 @@ fn tick(app: &mut App) {
     if data::people(app) == People::All {
         let due = |app: &App, key: &str| mark_due(app, key).is_some_and(|at| at <= now);
         let keys: Vec<_> = data::plan(app).keys.into_iter().filter(|k| due(app, k)).collect();
-        read_marks(app, &keys);
+        read_marks(app, &keys, None);
     } else if held(app).searched_at + SEARCH_MS <= now {
         search(app, true);
     }
@@ -156,17 +230,23 @@ fn next_due(app: &App) -> Option<i64> {
     list.into_iter().chain(pull_due(app)).min()
 }
 
-fn mark_due(app: &App, key: &str) -> Option<i64> {
+pub fn mark_due(app: &App, key: &str) -> Option<i64> {
     let read = crate::state(app).marks.get(key)?;
     if read.reading.is_some() {
         return None;
     }
-    if read.failures > 0 {
-        return Some(read.failed_at + marks_retry_delay(read.failures));
+    let retry = (read.failures > 0).then(|| read.failed_at + marks_retry_delay(read.failures));
+    // From the last try, or one that keeps failing would be due the moment it did.
+    let poll = read.open().then(|| read.at.max(read.failed_at) + MARKS_POLL_MS);
+    retry.into_iter().chain(poll).min()
+}
+
+impl Marks {
+    /// Only a repo with an open pull request can change without a word.
+    fn open(&self) -> bool {
+        let open = |m: &PrMark| m.state == PrMarkState::Open;
+        self.prs.as_ref().is_some_and(|all| all.iter().any(open))
     }
-    let open = |m: &PrMark| matches!(m.state, PrMarkState::Open);
-    let any = read.prs.as_ref()?.iter().any(open);
-    any.then_some(read.at + MARKS_POLL_MS)
 }
 
 /// Whether `who` is an organization, as any answer so far named it, which is
@@ -257,80 +337,82 @@ fn checkouts(app: &mut App) {
     };
     let all = local(app.store.projects.iter().map(|p| p.path.as_str()).collect());
     let space = local(data::space_projects(app).into_iter().map(|p| p.path.as_str()).collect());
-    if repos.is_empty() {
-        return;
-    }
-    if space.is_empty() {
+    if repos.is_empty() || space.is_empty() {
         held(app).space_repos.clear();
     }
-    let mut ask = |paths: Vec<String>, land: fn(&mut State, HashMap<String, String>)| {
-        let args = json!({ "paths": paths, "repos": repos });
-        let state = held(app);
-        if paths.is_empty() || state.asked.contains(&args) {
+    let mut ask = |at: usize, paths: Vec<String>, land: fn(&mut State, HashMap<String, String>)| {
+        let args = (!repos.is_empty() && !paths.is_empty()).then(|| json!({ "paths": paths, "repos": repos }));
+        // Only the last question counts: an answer to an older one is of other repos.
+        if held(app).asked[at] == args {
             return;
         }
-        // One for all the projects and one for the space's: older ones can't recur unseen.
-        if state.asked.len() > 7 {
-            state.asked.clear();
-        }
-        state.asked.push(args.clone());
-        let mine = args.clone();
+        held(app).asked[at] = args.clone();
+        let Some(args) = args else { return };
+        let mine = Some(args.clone());
         app.call("repo_checkouts", args, move |app, reply, _| {
-            let found = reply.ok().and_then(|v| serde_json::from_value(v).ok());
-            match found {
-                Some(found) => land(held(app), found),
-                None => held(app).asked.retain(|a| *a != mine),
+            let state = held(app);
+            if state.asked[at] != mine {
+                return;
+            }
+            match reply.ok().and_then(|v| serde_json::from_value(v).ok()) {
+                Some(found) => land(state, found),
+                None => state.asked[at] = None,
             }
         });
     };
-    ask(all, |state, found| state.checkouts = found);
-    ask(space, |state, found| state.space_repos = found.into_keys().collect());
+    ask(0, all, |state, found| state.checkouts = found);
+    ask(1, space, |state, found| state.space_repos = found.into_keys().collect());
 }
 
-fn marks(app: &mut App, force: bool) {
+/// Reads the planned repos not held fresh.
+fn marks(app: &mut App) {
     let now = now(app);
     let keys = data::plan(app).keys;
     let stale = |app: &App, key: &String| {
         let read = crate::state(app).marks.get(key);
-        force || read.is_none_or(|m| m.prs.is_none() || m.error.is_some() || now - m.at >= MARKS_FRESH_MS)
+        read.is_none_or(|m| m.prs.is_none() || m.error.is_some() || now - m.at >= MARKS_FRESH_MS)
     };
     let due: Vec<_> = keys.into_iter().filter(|k| stale(app, k)).collect();
-    if force {
-        let state = held(app);
-        for key in &due {
-            state.refreshing.insert(key.clone());
-            if let Some(read) = state.marks.get_mut(key) {
-                read.again |= read.reading.is_some();
-            }
+    read_marks(app, &due, None);
+}
+
+/// Reads `keys` whatever their age, and one being read again once it lands,
+/// since that was asked before whatever wants it now.
+fn force_marks(app: &mut App, keys: &[String], except: Option<&str>) {
+    let state = held(app);
+    for key in keys {
+        if let Some(read) = state.marks.get_mut(key) {
+            read.again |= read.reading.is_some();
         }
     }
-    read_marks(app, &due);
+    read_marks(app, keys, except);
 }
 
 /// Reads each key once, and each repo once however many keys hold it: the
 /// answer is GitHub's, so it is the same for them all.
-fn read_marks(app: &mut App, keys: &[String]) {
+fn read_marks(app: &mut App, keys: &[String], except: Option<&str>) {
     let mut asked: Vec<String> = Vec::new();
     for key in keys {
         let repo = repo_of(app, key).unwrap_or_else(|| key.clone());
         let reading = held(app).marks.get(key).is_some_and(|m| m.reading.is_some());
         if !reading && !asked.contains(&repo) {
             asked.push(repo);
-            read_mark(app, key.clone());
+            read_mark(app, key.clone(), except.map(str::to_string));
         }
     }
 }
 
-fn read_mark(app: &mut App, key: String) {
+fn read_mark(app: &mut App, key: String, except: Option<String>) {
     let state = held(app);
     state.reads += 1;
     let turn = state.reads;
     let read = state.marks.entry(key.clone()).or_default();
     read.reading = Some(turn);
     read.again = false;
+    read.except = except;
     let late = key.clone();
     later(app, MARKS_CALL_MS, move |app, _| {
-        land_marks(app, &late, turn, Err(json!("gh took too long to answer")));
+        land_marks(app, &late, turn, Err(json!("Error: gh took too long to answer")));
     });
     let args = json!({ "cwd": key, "listing": true });
     app.call("pr_marks", args, move |app, reply, _| {
@@ -349,12 +431,15 @@ fn land_marks(app: &mut App, key: &str, turn: u64, reply: Result<Value, Value>) 
         .and_then(|v| serde_json::from_value::<Vec<PrMark>>(v).map_err(|e| Unavailable::Other(e.to_string())));
     let repo = repo_of(app, key);
     let shares = |app: &App, other: &String| repo.is_some() && repo_of(app, other) == repo;
-    let mut keys: Vec<_> = data::plan(app).keys.into_iter().filter(|k| shares(app, k)).collect();
-    if !keys.iter().any(|k| k == key) {
-        keys.push(key.into());
-    }
+    // Keys the page no longer lists too: one a refresh is waiting on would hold
+    // the spinner for good.
+    let known = crate::state(app).marks.keys().cloned();
+    let mut keys: BTreeSet<_> = known.chain(data::plan(app).keys).filter(|k| shares(app, k)).collect();
+    keys.insert(key.into());
     let state = held(app);
-    let mut again = false;
+    let except = state.marks.get_mut(key).and_then(|m| m.except.take());
+    let (mut again, mut spins) = (false, false);
+    let mut moved: Vec<(String, String)> = Vec::new();
     for other in keys {
         let read = state.marks.entry(other.clone()).or_default();
         if read.reading.is_some_and(|r| r != turn) {
@@ -364,6 +449,12 @@ fn land_marks(app: &mut App, key: &str, turn: u64, reply: Result<Value, Value>) 
         read.reading = None;
         match &answer {
             Ok(prs) => {
+                if let Some(before) = &read.prs {
+                    let branches: BTreeSet<_> = before.iter().chain(prs).map(|m| m.head_ref_name.as_str()).collect();
+                    let differs = |b: &&str| !same_mark(branch_mark(before, b), branch_mark(prs, b));
+                    let told = branches.into_iter().filter(|b| except.as_deref() != Some(*b));
+                    moved.extend(told.filter(differs).map(|b| (other.clone(), b.to_string())));
+                }
                 *read = Marks {
                     prs: Some(prs.clone()),
                     at: now,
@@ -377,13 +468,57 @@ fn land_marks(app: &mut App, key: &str, turn: u64, reply: Result<Value, Value>) 
                 read.error = Some(e.clone());
             }
         }
-        state.refreshing.remove(&other);
+        spins |= state.refreshing.remove(&other);
     }
     if again {
-        state.refreshing.insert(key.into());
-        read_mark(app, key.into());
+        if spins {
+            state.refreshing.insert(key.into());
+        }
+        read_mark(app, key.into(), None);
     }
+    outdate_pulls(app, &moved);
     arm(app);
+}
+
+/// The list saw these branches change, so what the pane holds of them is old,
+/// and the one on screen is read at once.
+fn outdate_pulls(app: &mut App, moved: &[(String, String)]) {
+    let hit = |(cwd, branch): &(String, String)| moved.iter().any(|(repo, b)| b == branch && in_repo(cwd, repo));
+    for (key, read) in &mut held(app).pulls {
+        if hit(key) {
+            read.at = 0;
+            // Asked before the change, so its answer is of before it.
+            read.turn += std::mem::take(&mut read.loading) as u64;
+        }
+    }
+    if held(app).open && pull_key(app).is_some_and(|key| hit(&key)) {
+        pull(app, true);
+    }
+}
+
+/// The pane's answer is the newer one: where the list's mark says otherwise,
+/// that repo is read now rather than at its next poll.
+fn check_mark(app: &mut App, cwd: &str, branch: &str) {
+    let state = held(app);
+    let Some(prs) = state.pulls.get(&(cwd.into(), branch.into())).map(|r| &r.prs) else {
+        return;
+    };
+    let held_keys = state
+        .marks
+        .iter()
+        .filter(|(key, m)| m.prs.is_some() && in_repo(cwd, key));
+    let Some((key, read)) = held_keys.max_by_key(|(key, _)| key.len()) else {
+        return;
+    };
+    let mark = branch_mark(read.prs.as_deref().unwrap_or_default(), branch);
+    if !mark_disagrees(mark, prs) {
+        return;
+    }
+    let key = key.clone();
+    state.marks.get_mut(&key).expect("just found").at = 0;
+    if data::plan(app).keys.contains(&key) {
+        force_marks(app, &[key], Some(branch));
+    }
 }
 
 /// Both sides of the index are what a pull request is matched to its tasks by.
@@ -392,7 +527,7 @@ fn settled(app: &mut App) {
     app.call("list_session_index_items", args, |app, reply, _| {
         if let Ok(list) = reply {
             app.store.land_settled(list);
-            start::models(app);
+            start::seed(app);
         }
     });
 }
@@ -414,7 +549,9 @@ pub fn pick(app: &mut App, row: Option<InboxRow>) {
     }
     state.picked = row;
     if state.pane.url != url.clone().unwrap_or_default() {
+        state.panes += 1;
         state.pane = Pane {
+            id: state.panes,
             url: url.clone().unwrap_or_default(),
             ..Pane::default()
         };
@@ -423,6 +560,7 @@ pub fn pick(app: &mut App, row: Option<InboxRow>) {
         settled(app);
         pull(app, false);
         arm(app);
+        start::seed(app);
         start::models(app);
     }
 }
@@ -470,7 +608,7 @@ pub fn pull(app: &mut App, force: bool) {
     let args = json!({ "cwd": key.0, "branch": key.1 });
     app.call("prs_for_branch", args, move |app, reply, _| {
         let at = self::now(app);
-        let read = held(app).pulls.entry(key).or_default();
+        let read = held(app).pulls.entry(key.clone()).or_default();
         if read.turn != turn {
             return;
         }
@@ -483,6 +621,7 @@ pub fn pull(app: &mut App, force: bool) {
                 read.prs = prs;
                 read.at = at;
                 read.read = true;
+                check_mark(app, &key.0, &key.1);
             }
             // The body says why: it makes this read of its own.
             Err(e) => log::warn!("prs_for_branch: {e:?}"),

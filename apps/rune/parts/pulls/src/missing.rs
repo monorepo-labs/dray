@@ -75,6 +75,7 @@ pub fn missing(app: &App, error: &Unavailable, loading: bool) -> El {
         note(&words).spans(vec![lit.to_span()])
     });
     col()
+        .on_unmount(|app: &mut App, _| *held(app) = State::default())
         .w_full()
         .grow(1.0)
         .min_h(0.0)
