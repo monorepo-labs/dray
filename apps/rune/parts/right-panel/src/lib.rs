@@ -12,6 +12,7 @@ mod tabs;
 #[cfg(test)]
 mod tests;
 mod thumbs;
+mod titlebar;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -54,8 +55,7 @@ struct State {
     reads: Option<Reads>,
     todos: Option<Vec<Todo>>,
     attachments: Attachments,
-    /// How far the swipe under way has gone, until it steps.
-    swipe: Option<f32>,
+    swipe: kit::Swipe,
 }
 
 /// What `todos` and the attachment logs were read from.
@@ -74,7 +74,7 @@ impl Part for RightPanel {
         match place {
             Place::RightPanel(session) => Some(frame::panel(app, session)),
             Place::PagePanel(page) => frame::page(app, page),
-            Place::PanelToggle => frame::toggle_button(app),
+            Place::PanelToggle => titlebar::end(app),
             Place::Overlay => attachments::viewer(app, &app.part::<State>()?.attachments),
             _ => None,
         }
@@ -104,6 +104,10 @@ impl Part for RightPanel {
                 }
                 mine
             }
+            Action::Tick => {
+                kit::swipe_tick();
+                true
+            }
             _ => false,
         }
     }
@@ -114,9 +118,9 @@ impl Part for RightPanel {
         if is(Shortcut::PanelSide) {
             let left = app.prefs.str("ade.panelSide") == Some("left");
             app.prefs.set("ade.panelSide", if left { "right" } else { "left" });
-        } else if app.nav.page != Page::Settings && is(Shortcut::PanelTabPrev) {
+        } else if is(Shortcut::PanelTabPrev) {
             step(app, -1);
-        } else if app.nav.page != Page::Settings && is(Shortcut::PanelTabNext) {
+        } else if is(Shortcut::PanelTabNext) {
             step(app, 1);
         } else if on_task && is(Shortcut::PanelToggle) {
             toggle(app);
@@ -204,8 +208,10 @@ fn refresh(app: &mut App, tx: &mut Tx) {
 
 /// What React does in effects: the panel answering for changes it did not make.
 fn settle(app: &mut App) {
-    let on_task = app.nav.page == Page::Task;
+    let page = app.nav.page;
     let state = app.part_mut::<State>();
+    // Settings only covers what was there.
+    let on_task = page == Page::Task || page == Page::Settings && state.on_task;
     let left = std::mem::replace(&mut state.on_task, on_task) && !on_task;
     let asked = std::mem::take(&mut state.page_asked);
     if !on_task {

@@ -161,23 +161,13 @@ fn name(m: &SessionMedia) -> String {
     }
 }
 
-const TABULAR: TextStyle = TextStyle {
-    features: "'tnum' 1",
-    ..type_::UI
-};
-
 /// The section of the More tab.
 pub fn section(app: &App, state: &Attachments) -> El {
     let look = app.look();
     let muted = look.c.muted_foreground;
     let list = state.list();
     let count = (!list.more && list.total > 1).then_some(list.total);
-    let title = row()
-        .gap(6.0)
-        .items_center()
-        .child(text("Attachments").font(type_::UI).color(muted))
-        .children(count.map(|n| text(n.to_string()).font(TABULAR).color(muted)));
-    let heading = row().w_full().items_center().px(12.0).pt(16.0).pb(8.0).child(title);
+    let heading = kit::section_heading(look, "Attachments", count.map(|n| n.to_string()));
     let heading = match list.filter {
         Some(on) => heading.child(kit::grow()).child(filters(app, on)),
         None => heading,

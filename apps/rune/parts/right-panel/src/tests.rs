@@ -1,11 +1,12 @@
 //! What the panel does on its own, driven through the app as the window drives it.
 
+use rune::WheelEvent;
 use ui_base::store::fixture::event_json;
 use ui_base::{Value, fixture, json};
 
 use super::*;
 
-/// A pull request on "working", open.
+/// An open pull request on "working" and "idle".
 struct Pulls;
 
 impl Part for Pulls {
@@ -18,14 +19,31 @@ impl Part for Pulls {
             leads: true,
             ..Default::default()
         };
-        (tab == PanelTab::Pull && session == "working").then_some(leads)
+        (tab == PanelTab::Pull && ["working", "idle"].contains(&session)).then_some(leads)
     }
 }
 
 fn app() -> App {
-    let mut app = App::with_parts(&[&RightPanel, &Pulls]);
+    let mut app = App::with_parts(&[&RightPanel, &Pulls, &ui_prs::PrData]);
     fixture::world(&mut app);
     app
+}
+
+/// Has the checkout's marks read, with one on "idle"'s branch.
+fn marked(app: &mut App, mark: Value) {
+    let mut own = json!({ "number": 7, "url": "https://github.com/o/r/pull/7", "headRefName": "fix",
+        "isDraft": false, "state": "OPEN", "checksState": "CLEAR" });
+    own.as_object_mut().unwrap().extend(mark.as_object().unwrap().clone());
+    app.answers(&[("pr_marks", json!([own]))]);
+    let watch = ui_prs::Watch {
+        paths: vec![fixture::DRAY.into()],
+        ..Default::default()
+    };
+    ui_prs::watch(app, watch);
+    let mut item = serde_json::to_value(app.store.session("idle")).unwrap();
+    item["branch"] = json!("fix");
+    app.store.sessions.retain(|s| s.session_id != "idle");
+    app.store.sessions.push(serde_json::from_value(item).unwrap());
 }
 
 /// Opens `id` on a log of `payloads`, with older turns before byte `older`.
@@ -226,7 +244,7 @@ fn a_plan_is_kept_whatever_covers_the_chat() {
 }
 
 #[test]
-fn leaving_the_task_takes_the_attachment_list_back_to_its_start() {
+fn leaving_the_task_takes_the_attachment_list_back_to_its_start_and_settings_does_not() {
     let mut app = app();
     let sent = |i: u32| {
         let image = json!({ "path": format!("/shots/{i}.png"), "url": null, "mimeType": "image/png" });
@@ -239,6 +257,14 @@ fn leaving_the_task_takes_the_attachment_list_back_to_its_start() {
     attachments::load_more(&mut app, &mut Tx::default());
     assert_eq!(shown(&app), 14);
     app.part_mut::<State>().attachments.open = Some("/shots/3.png".into());
+    app.nav.settings = Some("general");
+    settle(&mut app);
+    app.nav.settings = None;
+    act(&mut app, Action::Go(Page::Settings));
+    assert_eq!(app.nav.panel, Some(PanelTab::More), "it only covers the panel");
+    act(&mut app, Action::Go(Page::Task));
+    assert_eq!(shown(&app), 14);
+    assert!(app.part::<State>().unwrap().attachments.open.is_some());
     act(&mut app, Action::Go(Page::Issues));
     act(&mut app, Action::Go(Page::Task));
     assert_eq!(shown(&app), 10);
@@ -248,11 +274,125 @@ fn leaving_the_task_takes_the_attachment_list_back_to_its_start() {
 #[test]
 fn the_toggle_stands_only_where_there_is_a_panel() {
     let mut app = app();
-    assert!(frame::toggle_button(&app).is_none(), "no task open");
+    assert!(titlebar::end(&app).is_none(), "no task open");
     open(&mut app, "idle", &[], None);
-    assert!(frame::toggle_button(&app).is_some());
+    assert!(titlebar::end(&app).is_some());
     for page in [Page::NewTask, Page::Settings, Page::Issues] {
         act(&mut app, Action::Go(page));
-        assert!(frame::toggle_button(&app).is_none(), "{page:?}");
+        assert!(titlebar::end(&app).is_none(), "{page:?}");
     }
+}
+
+#[test]
+fn more_stays_while_an_ended_shell_is_open_in_it() {
+    let mut app = app();
+    let shell = json!({ "type": "tool_call_started", "callId": "s1", "name": "Bash", "toolType": "shell",
+        "input": { "command": "pnpm dev", "run_in_background": true }, "rawInput": null, "title": null });
+    let answer = json!({ "type": "tool_call_completed", "callId": "s1", "result": { "text": "", "isError": false,
+        "structured": null, "exitCode": null, "durationMs": null, "images": [] } });
+    open(&mut app, "idle", &[shell], None);
+    let state = |kind: &str, more: Value| {
+        let mut payload = json!({ "type": kind, "agentId": "t1" });
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        payload
+    };
+    let started = state(
+        "subagent_started",
+        json!({ "label": "local_bash", "description": "Serve", "prompt": null }),
+    );
+    let ended = state(
+        "subagent_completed",
+        json!({ "status": "completed", "summary": null, "usage": null }),
+    );
+    for (seq, own, payload) in [(1, true, started), (2, false, answer), (3, true, ended)] {
+        let mut event = event_json("idle", &format!("run-{seq}"), seq, payload);
+        if own {
+            event["subagent"] = json!({ "id": "s1", "label": null });
+        }
+        app.store.event("agent_event", &event);
+    }
+    settle(&mut app);
+    assert!(
+        !drawn(&app, "idle").contains(&PanelTab::More),
+        "ended, so it is not listed"
+    );
+    app.runs.expanded = Some("s1".into());
+    assert!(drawn(&app, "idle").contains(&PanelTab::More));
+}
+
+#[test]
+fn a_swipe_over_a_bots_panel_steps_it_once_and_a_scroll_never_does() {
+    use rune::GesturePhase::{Began, Ended, Moved};
+    let mut app = app();
+    open(&mut app, "bot-chat", &[list(&["a"])], None);
+    act(&mut app, Action::Panel(Some(PanelTab::Tasks)));
+    let mut gesture = |moves: [(f32, f32); 3]| {
+        let mut one = |phase, (dx, dy)| {
+            let e = WheelEvent::new(dx, dy).phase(phase).precise(true);
+            frame::swipe(&mut app, e, &mut Tx::default())
+        };
+        one(Began, (0.0, 0.0));
+        let ours = moves.map(|by| one(Moved, by));
+        one(Ended, (0.0, 0.0));
+        settle(&mut app);
+        (ours, app.nav.panel.unwrap())
+    };
+    let drift = [(-2.0, 9.0), (-40.0, 9.0), (-40.0, 0.0)];
+    assert_eq!(gesture(drift), ([false; 3], PanelTab::Tasks));
+    let across = [(-9.0, 2.0), (-40.0, 9.0), (-90.0, 0.0)];
+    assert_eq!(gesture(across), ([true; 3], PanelTab::More));
+}
+
+#[test]
+fn a_pull_request_stands_in_for_the_toggle_and_opens_on_itself() {
+    let mut app = app();
+    marked(&mut app, json!({}));
+    open(&mut app, "site", &[], None);
+    assert!(titlebar::face(&app, "site").is_none(), "none on its branch");
+    open(&mut app, "idle", &[], None);
+    assert_eq!(titlebar::face(&app, "idle").unwrap().number, 7);
+    titlebar::open_pull(&mut app);
+    assert!(is_open(&app));
+    let picked = |app: &App| app.part::<State>().unwrap().picks.get("idle").copied();
+    assert_eq!(picked(&app), Some(PanelTab::Pull));
+    pick(&mut app, PanelTab::Changes);
+    titlebar::open_pull(&mut app);
+    assert!(!is_open(&app));
+    assert_eq!(picked(&app), Some(PanelTab::Changes), "shutting it picks nothing");
+}
+
+#[test]
+fn a_block_that_takes_its_own_wheel_scrolls_and_leaves_the_tab_alone() {
+    use rune::GesturePhase::{Began, Moved};
+    use rune::{Cx, Env, Runtime, ScrollSpec, col, el, row};
+    fn view(_: &App, _: &mut Cx<App>) -> El {
+        let own = |_: &mut App, e: WheelEvent, tx: &mut Tx| {
+            let across = e.dx.abs() > e.dy.abs();
+            if across {
+                tx.forward_wheel_to("block");
+            }
+            across
+        };
+        let wide = el().key("wide").size(900.0, 40.0);
+        let block = row().key("block").w_full().scroll_x().on_wheel(own).child(wide);
+        let list = col().size(300.0, 300.0).scroll(ScrollSpec::default()).child(block);
+        list.on_wheel(frame::swipe)
+    }
+    let mut app = app();
+    open(&mut app, "bot-chat", &[list(&["a"])], None);
+    act(&mut app, Action::Panel(Some(PanelTab::Tasks)));
+    let mut rt = Runtime::new(app, view, (300.0, 300.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    for (phase, dx) in [(Began, 0.0), (Moved, -20.0), (Moved, -40.0), (Moved, -40.0)] {
+        let e = WheelEvent::new(dx, 0.0).at(50.0, 20.0).phase(phase);
+        rt.wheel_event(e.precise(true));
+        rt.frame(0.016);
+    }
+    let wide = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("wide"));
+    assert!(wide.expect("drawn").rect[0] < 0.0);
+    settle(&mut rt.state);
+    assert_eq!(rt.state.nav.panel, Some(PanelTab::Tasks));
 }

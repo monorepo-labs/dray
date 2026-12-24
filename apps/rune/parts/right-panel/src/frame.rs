@@ -1,11 +1,12 @@
 //! The panel's own frame (`RightPanel.tsx`): one strip, one body per tab.
 
-use rune::{AlignContent, Curve, Easing, El, Side, TextStyle, Tx, WheelEvent, col, el, row, text};
-use ui_base::icons::dray;
-use ui_base::kit::{self, Button, Size, Variant, grow};
+use rune::{AlignContent, El, Side, TextStyle, Tx, WheelEvent, col, row, text};
+use ui_base::faces::dot_track;
+use ui_base::kit::{self, grow};
 use ui_base::{Action, App, Page, PanelTab, Place, Shortcut, fade, folded, keycaps, type_};
+use ui_open_with::{DIR_OPENER, open_in_button};
 
-use crate::{State, more, plan, step, tabs, toggle};
+use crate::{State, more, plan, step, tabs};
 
 const PAIR: [Shortcut; 2] = [Shortcut::PanelTabPrev, Shortcut::PanelTabNext];
 /// The dots' band under a bot's panel.
@@ -45,7 +46,11 @@ pub fn panel(app: &App, session: &str) -> El {
             .hidden(tab != active)
             .children(body)
     };
-    let strip = (!bot).then(|| strip(tab_row(app, session, &tabs, active), refresh));
+    let strip = (!bot).then(|| {
+        let cwd = app.store.session(session).map(|i| i.cwd.as_str());
+        let open = cwd.and_then(|cwd| open_in_button(app, "panel", cwd, &DIR_OPENER, None));
+        strip(tab_row(app, session, &tabs, active), refresh.into_iter().chain(open))
+    });
     let seen = |tab: &&PanelTab| **tab == active || state.visited.contains(tab);
     let e = shell(app)
         .children(strip)
@@ -55,11 +60,16 @@ pub fn panel(app: &App, session: &str) -> El {
     }
     let at = tabs.iter().position(|t| *t == active).unwrap_or(0);
     let e = e.child(switcher(app, tabs.len(), at));
-    if cfg!(target_os = "macos") {
-        e.on_wheel(swipe)
-    } else {
-        e
+    if kit::HAS_SWIPE { e.on_wheel(swipe) } else { e }
+}
+
+/// A sideways swipe over a bot's panel steps it.
+pub fn swipe(app: &mut App, e: WheelEvent, _: &mut Tx) -> bool {
+    let (ours, by) = app.part_mut::<State>().swipe.step(e);
+    if let Some(by) = by {
+        step(app, by);
     }
+    ours
 }
 
 /// The issues and pull requests pages' panel, which holds one thing and says so.
@@ -87,7 +97,7 @@ fn shell(app: &App) -> El {
         .fill(app.look().var("--sidebar"))
 }
 
-fn strip(lead: El, refresh: Option<El>) -> El {
+fn strip(lead: El, actions: impl IntoIterator<Item = El>) -> El {
     row()
         .key("strip")
         .w_full()
@@ -100,7 +110,7 @@ fn strip(lead: El, refresh: Option<El>) -> El {
         .window_drag()
         .child(lead)
         .child(grow())
-        .children(refresh)
+        .child(row().gap(4.0).items_center().children(actions))
 }
 
 fn refresh(app: &App, tab: PanelTab, session: &str) -> Option<El> {
@@ -157,7 +167,7 @@ fn tab_row(app: &App, session: &str, tabs: &[PanelTab], active: PanelTab) -> El 
 /// The foot of a bot's panel: dots over the view, one press stepping on.
 fn switcher(app: &App, count: usize, at: usize) -> El {
     let sidebar = app.look().var("--sidebar");
-    let hint = if cfg!(target_os = "macos") {
+    let hint = if kit::HAS_SWIPE {
         "or swipe the panel"
     } else {
         "Next panel view"
@@ -172,102 +182,10 @@ fn switcher(app: &App, count: usize, at: usize) -> El {
         .gradient(fade(sidebar, 0.0), sidebar)
         .cursor(rune::Cursor::Pointer)
         .no_focus_ring()
-        .child(dots(app, count, at))
+        .child(dot_track(app.look(), count, at))
         .help(hint)
         .help_keys(folded(app, &PAIR).concat())
         .help_side(Side::Top)
         .help_delay(0.4)
         .on_press(|app: &mut App| step(app, 1))
-}
-
-/// `DotTrack.tsx`: the one shown always in the middle, the row sliding under it.
-fn dots(app: &App, count: usize, at: usize) -> El {
-    const DOT: f32 = 4.0;
-    const PITCH: f32 = 8.0;
-    const WIDTH: f32 = PITCH * 5.0 - 4.0;
-    let c = &app.look().c;
-    let dot = |i: usize| {
-        // Two inks trading places: a fill has no curve of its own to change on.
-        let ink = |key: &str, ink, on| {
-            el().key(key)
-                .absolute(0.0, 0.0)
-                .size(DOT, DOT)
-                .radius(DOT / 2.0)
-                .fill(ink)
-                .opacity(if on { 1.0 } else { 0.0 })
-                .opacity_motion(Curve::tween(0.15, Easing::cubic(0.4, 0.0, 0.2, 1.0)))
-        };
-        el().key(i.to_string())
-            .size(DOT, DOT)
-            .child(ink("rest", fade(c.muted_foreground, 0.3), i != at))
-            .child(ink("lit", fade(c.foreground, 0.8), i == at))
-    };
-    let dots = row()
-        .key("dots")
-        .absolute(0.0, 1.0)
-        .gap(PITCH - DOT)
-        .offset((WIDTH - DOT) / 2.0 - at as f32 * PITCH, 0.0)
-        .offset_motion(Curve::tween(0.2, Easing::cubic(0.0, 0.0, 0.2, 1.0)))
-        .children((0..count).map(dot));
-    el().size(WIDTH, 6.0)
-        .clip_rounded(0.0)
-        .mask_fade_x(0.3, 0.3)
-        .child(dots)
-}
-
-/// Finger travel before a swipe takes its one step.
-const SWIPE: f32 = 30.0;
-
-/// A sideways swipe steps once, as soon as it has travelled far enough. Never
-/// takes the wheel, so what scrolls under it still does.
-fn swipe(app: &mut App, e: WheelEvent, _: &mut Tx) -> bool {
-    use rune::GesturePhase::{Began, Ended, Moved};
-    let state = app.part_mut::<State>();
-    if e.momentum || !e.precise {
-        return false;
-    }
-    match e.phase {
-        Began => state.swipe = Some(0.0),
-        Ended => state.swipe = None,
-        Moved => {
-            // Fingers moving left go forward, as a page does.
-            let travel = state.swipe.map(|t| t - e.dx);
-            state.swipe = travel.filter(|t| t.abs() < SWIPE);
-            if let Some(travel) = travel.filter(|t| t.abs() >= SWIPE) {
-                step(app, if travel > 0.0 { 1 } else { -1 });
-            }
-        }
-    }
-    false
-}
-
-/// The titlebar's button for it. The issues and pulls pages have a panel only
-/// while a row is open, and the other pages none.
-pub fn toggle_button(app: &App) -> Option<El> {
-    let on_page = matches!(app.nav.page, Page::Issues | Page::Pulls);
-    let shows = match app.nav.page {
-        Page::Task => app.nav.session.is_some(),
-        _ => on_page && app.nav.panel.is_some(),
-    };
-    if !shows {
-        return None;
-    }
-    let button = Button::new("panel-toggle")
-        .name("Toggle panel")
-        .icon(&dray::PANEL_RIGHT)
-        .icon_size(18.0)
-        .variant(Variant::Ghost)
-        .size(Size::IconSm)
-        .muted()
-        .build(app.look())
-        .help("Toggle Panel")
-        .help_keys(keycaps(app, Shortcut::PanelToggle))
-        .help_side(Side::Left);
-    Some(button.on_press(move |app: &mut App, tx: &mut Tx| {
-        if on_page {
-            app.act(Action::Panel(None), tx);
-        } else {
-            toggle(app);
-        }
-    }))
 }

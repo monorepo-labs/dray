@@ -6,11 +6,14 @@ publish.workspace = true
 
 [dependencies]
 base64 = "0.23"
+dray-proto = { path = "../../../../crates/dray-proto" }
 log.workspace = true
 rune.workspace = true
 serde_json.workspace = true
 ui-base.workspace = true
 ui-markdown.workspace = true
+ui-open-with.workspace = true
+ui-prs.workspace = true
 
 [lints]
 workspace = true

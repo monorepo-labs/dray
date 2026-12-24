@@ -13,8 +13,8 @@ Every screen and behaviour of the React app (`apps/desktop/src`), cut into jobs 
 
 | | Jobs | React lines |
 |---|---|---|
-| Wave 1 | 26 | 42,362 |
-| Wave 2 | 38 | 49,808 |
+| Wave 1 | 26 | 42,301 |
+| Wave 2 | 38 | 49,869 |
 | Wave 3 | 22 | 22,107 |
 | All | 86 | 114,579 in 532 files |
 
@@ -373,11 +373,11 @@ Files: `components/chat/TurnBlock.tsx` `components/chat/EventRow.tsx` `component
 
 ### tools
 
-`parts/tools` · needs `turns` `code` · [cases](port/tools.md) · 1,141 lines
+`parts/tools` · needs `turns` `code` · [cases](port/tools.md) · 1,044 lines
 
 Tool calls: one row each, grouped runs, what each expands to, the call still being written.
 
-Files: `components/chat/ToolCall.tsx` `components/chat/ToolGroupRow.tsx` `components/chat/StreamingToolCall.tsx` `components/chat/SubagentRow.tsx` `components/chat/TodoList.tsx` `lib/streaming.ts`
+Files: `components/chat/ToolCall.tsx` `components/chat/ToolGroupRow.tsx` `components/chat/StreamingToolCall.tsx` `components/chat/SubagentRow.tsx` `lib/streaming.ts`
 
 ### cards
 
@@ -490,13 +490,13 @@ Files: `components/chat/SecretRequest.tsx` `components/chat/SecretPicker.tsx` `c
 
 ### right-panel
 
-`parts/right-panel` · needs `kit-controls` `markdown` `pictures` · [cases](port/right-panel.md) · 1,188 lines
+`parts/right-panel` · needs `kit-controls` `markdown` `pictures` · [cases](port/right-panel.md) · 1,285 lines
 
-The panel's frame and tabs, the plan, attachments, More. **Done**, bar what waits on others. A tab's owner answers `Part::panel_tab`, which says whether it shows, its count and whether it can refresh, and draws at `Place::Panel(tab, session)`; the reader's Refresh reaches it as `Action::RefreshPanel`. A section of More draws at `Place::More(section, session)`. Pictures open in `Place::Viewer`. The swipe's tick is `kit::swipe_tick`, the sidebar's too. Left to the shell: the sheet, its width and drag handle, the toggle.
+The panel's frame and tabs, the plan, attachments, More. **Done**, bar what waits on others. A tab's owner answers `Part::panel_tab`, which says whether it shows, its count and whether it can refresh, and draws at `Place::Panel(tab, session)`; the reader's Refresh reaches it as `Action::RefreshPanel`. A section of More draws at `Place::More(section, session)`. `Place::PanelToggle` is the titlebar's far end: Open in over the Files view, then the toggle or the pull request that stands in for it. Left to the shell: the sheet, its width and drag handle.
 
-From `pr-panel`: a task's pull requests are `ui_prs::prs(app, TASK_VIEW)`, right before the tab is opened. The tab's glyph and number (`prFace`) come from `ui_prs::pr_for`.
+For `tools`: an agent's task list is `kit::todo_list`. For `sidebar`: `kit::Swipe` is `src/swipe.rs`'s state machine for both, and `Action::Tick` plays the click.
 
-Files: `components/RightPanel.tsx` `components/MorePanel.tsx` `components/PlanPanel.tsx` `components/AttachmentsPanel.tsx` `lib/plan.ts` `lib/olderMedia.ts` `lib/sidebarAuto.ts` `lib/tick.ts`
+Files: `components/RightPanel.tsx` `components/MorePanel.tsx` `components/PlanPanel.tsx` `components/AttachmentsPanel.tsx` `components/chat/TodoList.tsx` `lib/plan.ts` `lib/olderMedia.ts` `lib/sidebarAuto.ts` `lib/tick.ts`
 
 ### runs
 

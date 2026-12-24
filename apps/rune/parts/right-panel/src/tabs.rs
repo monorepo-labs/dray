@@ -3,7 +3,7 @@
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::store::{Load, time};
 use ui_base::turns::listed_runs;
-use ui_base::{App, More, PanelTab, Place};
+use ui_base::{App, PanelTab};
 
 use crate::State;
 
@@ -38,13 +38,12 @@ fn has_more(app: &App, state: &State, session: &str) -> bool {
             && (app.store.tasks.get(session).is_some_and(|t| !t.is_empty())
                 || app
                     .transcript(session)
-                    .is_some_and(|t| !listed_runs(t.runs(), None).is_empty()))
+                    .is_some_and(|t| !listed_runs(t.runs(), app.runs.expanded.as_deref()).is_empty()))
     };
     let held = state.reads.as_ref().is_some_and(|r| r.session == session);
     (held && (state.todos.is_some() || state.attachments.logs.is_some()))
         || runs()
         || app.panel_tab(PanelTab::More, session).is_some()
-        || app.draw(Place::More(More::Detail, session)).is_some()
 }
 
 /// The reader's pick while it is still drawn, else where the panel opens on its

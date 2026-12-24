@@ -2,7 +2,7 @@
 
 use ui_base::rune::{El, Tx, col, el, row, text};
 use ui_base::store::fixture::event_json;
-use ui_base::{Action, App, Page, PanelTab, Part, Place, TabFacts, Value, fixture, json, kit, snapshot, type_};
+use ui_base::{Action, App, Page, PanelTab, Part, Place, TabFacts, Value, View, fixture, json, kit, snapshot, type_};
 
 const DESK: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/desk.png");
 const PHONE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/phone.png");
@@ -31,7 +31,7 @@ impl Part for Neighbours {
         }
     }
 
-    fn panel_tab(&self, tab: PanelTab, session: &str, _: &App) -> Option<TabFacts> {
+    fn panel_tab(&self, tab: PanelTab, session: &str, app: &App) -> Option<TabFacts> {
         let facts = TabFacts {
             refreshing: Some(false),
             ..TabFacts::default()
@@ -39,7 +39,7 @@ impl Part for Neighbours {
         let busy = session == "working";
         match tab {
             PanelTab::Changes => Some(facts),
-            PanelTab::Pull if busy => Some(TabFacts { leads: true, ..facts }),
+            PanelTab::Pull if busy || app.prefs.bool("pr") == Some(true) => Some(TabFacts { leads: true, ..facts }),
             PanelTab::Docs if busy => Some(facts),
             PanelTab::Issue if session.is_empty() => Some(TabFacts {
                 refreshing: Some(true),
@@ -107,7 +107,7 @@ fn pictures() -> Vec<Value> {
 
 /// `id` open on `payloads`, its panel showing `tab`, on a sheet `width` across.
 fn open(app: &mut App, id: &'static str, payloads: Vec<Value>, older: Option<u64>, tab: Option<PanelTab>) {
-    app.use_parts(&[&part_right_panel::RightPanel, &Neighbours]);
+    app.use_parts(&[&part_right_panel::RightPanel, &Neighbours, &ui_prs::PrData]);
     fixture::world(app);
     let events: Vec<_> = payloads
         .into_iter()
@@ -121,7 +121,15 @@ fn open(app: &mut App, id: &'static str, payloads: Vec<Value>, older: Option<u64
     let mut item = serde_json::to_value(app.store.session(id)).expect("an entry");
     item["events"] = json!(events);
     item["olderBefore"] = json!(older);
-    app.answers(&[("get_session_by_id", item), ("mark_session_read", Value::Null)]);
+    let apps = include_str!("../../../crates/open-with/fixtures/apps.json");
+    app.answers(&[
+        ("get_session_by_id", item),
+        ("mark_session_read", Value::Null),
+        (
+            "list_open_apps",
+            serde_json::from_str(apps).expect("the fixture is JSON"),
+        ),
+    ]);
     app.open(id);
     part_right_panel::RightPanel.tick(app, &mut Tx::default());
     if let Some(tab) = tab {
@@ -153,6 +161,32 @@ fn ask_plan(app: &mut App, id: &str, plan: &str) {
         "toolName": "ExitPlanMode", "input": { "plan": plan }, "options": [] });
     app.store.event("agent_event", &event_json(id, "plan", 90, ask));
     part_right_panel::RightPanel.tick(app, &mut Tx::default());
+}
+
+/// The titlebar's end over a task whose branch carries `mark`.
+fn pull(app: &mut App, mark: Value, open_: bool) {
+    open(app, "idle", vec![], None, open_.then_some(PanelTab::Changes));
+    let mut own = json!({ "number": 2546, "url": "https://github.com/o/r/pull/2546", "headRefName": "fix",
+        "isDraft": false, "state": "OPEN", "checksState": "CLEAR" });
+    if let (Some(own), Value::Object(mark)) = (own.as_object_mut(), mark) {
+        own.extend(mark);
+    }
+    app.answers(&[("pr_marks", json!([own]))]);
+    let watch = ui_prs::Watch {
+        paths: vec![fixture::DRAY.into()],
+        ..Default::default()
+    };
+    ui_prs::watch(app, watch);
+    app.prefs.set("pr", true);
+    let mut item = serde_json::to_value(app.store.session("idle")).expect("an entry");
+    item["branch"] = json!("fix");
+    app.store.sessions.retain(|s| s.session_id != "idle");
+    app.store.sessions.push(serde_json::from_value(item).expect("an entry"));
+    app.stage((220.0, 36.0), titlebar);
+}
+
+fn titlebar(app: &App) -> El {
+    row().w_full().h_full().center().children(app.draw(Place::PanelToggle))
 }
 
 fn more(app: &mut App) {
@@ -203,9 +237,20 @@ fn main() {
         }),
         ("panel-toggle", |app| {
             open(app, "idle", vec![], None, None);
-            app.stage((120.0, 36.0), |app| {
-                row().w_full().h_full().center().children(app.draw(Place::PanelToggle))
-            });
+            app.stage((220.0, 36.0), titlebar);
+        }),
+        ("toggle-files", |app| {
+            open(app, "idle", vec![], None, None);
+            app.nav.view = View::Files;
+            app.stage((220.0, 36.0), titlebar);
+        }),
+        ("toggle-pr", |app| pull(app, json!({}), false)),
+        ("toggle-pr-open", |app| pull(app, json!({ "state": "MERGED" }), true)),
+        ("toggle-pr-running", |app| {
+            pull(app, json!({ "checksState": "RUNNING" }), false)
+        }),
+        ("toggle-pr-failing", |app| {
+            pull(app, json!({ "checksState": "FAILING", "isDraft": true }), true);
         }),
         ("plan", |app| {
             open(app, "idle", vec![], None, None);

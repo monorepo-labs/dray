@@ -62,14 +62,16 @@ fn toggle_button(app: &App) -> El {
 /// The pull request that stands in for the toggle, merged too. Off the sidebar's
 /// mark, which its own poll keeps current. Several live ones keep the count, on
 /// the panel's own tab.
-fn face<'a>(app: &'a App, session: &str) -> Option<&'a PrMark> {
+pub fn face<'a>(app: &'a App, session: &str) -> Option<&'a PrMark> {
     let item = app.store.session(session)?;
-    if tabs::bot(app, session).is_some() || is_scratch_path(&item.cwd) {
+    let tab = app.panel_tab(PanelTab::Pull, session)?;
+    if tab.count.is_some() || tabs::bot(app, session).is_some() || is_scratch_path(&item.cwd) {
         return None;
     }
-    let live = app.panel_tab(PanelTab::Pull, session).and_then(|f| f.count);
-    let branch = ui_prs::session_branch(item, None);
-    ui_prs::pr_for(app, &item.project_path, branch.as_deref()).filter(|_| live.is_none())
+    // What the tab read is on the branch git reports; the index only remembers one.
+    let read = ui_prs::prs(app, ui_prs::TASK_VIEW).prs.first();
+    let branch = ui_prs::session_branch(item, read.map(|pr| pr.head_ref_name.as_str()));
+    ui_prs::pr_for(app, &item.project_path, branch.as_deref())
 }
 
 /// `ItemTab` as the titlebar draws a pull request: its glyph and number, lit
@@ -120,12 +122,15 @@ fn pull_button(app: &App, pr: &PrMark) -> El {
         .help_keys(keycaps(app, Shortcut::PanelToggle))
         .help_side(Side::Bottom)
         .help_delay(0.7)
-        .on_press(|app: &mut App| {
-            if !is_open(app) {
-                pick(app, PanelTab::Pull);
-            }
-            toggle(app);
-        })
+        .on_press(open_pull)
+}
+
+/// Opens the panel on the pull request, or shuts it.
+pub fn open_pull(app: &mut App) {
+    if !is_open(app) {
+        pick(app, PanelTab::Pull);
+    }
+    toggle(app);
 }
 
 /// `PrStateIcon`, or the ring that turns while an open one's checks run.
