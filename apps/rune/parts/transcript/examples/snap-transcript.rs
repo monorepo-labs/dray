@@ -1,7 +1,24 @@
 //! `./snap transcript`
 
+use rune::{El, Tx};
 use ui_base::store::fixture::event_json;
-use ui_base::{App, Page, Place, Value, View, fixture, json, snapshot};
+use ui_base::{App, Page, Part, Place, Value, View, fixture, json, snapshot};
+
+/// A stand-in for the `cards` part: how tall one is, and which.
+struct Cards;
+
+impl Part for Cards {
+    fn id(&self) -> &'static str {
+        "cards"
+    }
+
+    fn draw(&self, place: Place, app: &App) -> Option<El> {
+        let Place::Ask(ask) = place else { return None };
+        let c = &app.look().c;
+        let card = rune::col().w_full().h(120.0).center().radius(12.0).fill(c.card);
+        Some(card.child(rune::text(ask.id.clone()).color(c.foreground)))
+    }
+}
 
 /// Opens `idle` on these payloads, in a pane as wide as the app's own.
 fn open(app: &mut App, payloads: Vec<Value>, running: bool) {
@@ -10,7 +27,7 @@ fn open(app: &mut App, payloads: Vec<Value>, running: bool) {
         .enumerate()
         .map(|(i, p)| event_json("idle", &format!("e{i}"), i as u64, p))
         .collect();
-    app.use_parts(&[&part_transcript::Transcript]);
+    app.use_parts(&[&part_transcript::Transcript, &Cards]);
     fixture::world(app);
     let mut item = serde_json::to_value(app.store.session("idle")).expect("an entry");
     item["events"] = json!(events);
@@ -73,6 +90,69 @@ fn calls(n: usize) -> Vec<Value> {
 }
 
 const LONG: &str = "The list jumps while I read it.\n\nSteps:\n1. Open a long chat\n2. Scroll up a little\n3. Merge something\n\nIt should stay where it is.";
+
+/// Thirty turns, the last a question.
+fn long() -> Vec<Value> {
+    let turn = |t: usize| {
+        [
+            asked(&format!("Question {t}")),
+            said(&format!("Answer {t}\n\n{LONG}")),
+            done(),
+        ]
+    };
+    (0..30).flat_map(turn).chain([asked("And now?")]).collect()
+}
+
+/// A corner no one sees, pressed by a script.
+fn hidden(key: &str, x: f32, press: impl Fn(&mut App, &mut Tx) + 'static) -> El {
+    rune::el().key(key).absolute(x, 0.0).size(8.0, 8.0).on_press(press)
+}
+
+/// A live event as the app hears one: the store first, then the part.
+fn hear(app: &mut App, payload: Value, tx: &mut Tx) {
+    app.now += 1;
+    let event = event_json(
+        "idle",
+        &format!("live{}", app.now),
+        900 + app.now as u64 % 1000,
+        payload,
+    );
+    app.store.event("agent_event", &event);
+    part_transcript::Transcript.event("agent_event", &event, app, tx);
+}
+
+fn ask(id: &str) -> Value {
+    json!({ "type": "permission_requested", "requestId": id, "toolName": "Bash", "toolUseId": id, "input": { "command": "rm -r dist" }, "options": [] })
+}
+
+fn answer(id: &str) -> Value {
+    json!({ "type": "permission_decided", "requestId": id, "toolUseId": id, "behavior": "allow", "label": "Allow" })
+}
+
+/// Two long chats, and what a script does to them: `fixtures/scroll-*.json`.
+fn scrolling(app: &mut App) {
+    open(app, long(), true);
+    let mut other = serde_json::to_value(app.store.session("working")).expect("an entry");
+    other["events"] = json!([event_json("working", "w0", 0, asked("The other chat"))]);
+    other["olderBefore"] = Value::Null;
+    app.answers(&[("get_session_by_id", other), ("mark_session_read", Value::Null)]);
+    app.open("working");
+    app.open("idle");
+    app.stage((860.0, 700.0), |app| {
+        let id = app.nav.session.as_deref().unwrap_or("idle");
+        let chat = app.draw(Place::View(View::Chat, id)).unwrap_or_else(rune::el);
+        rune::col()
+            .w_full()
+            .h_full()
+            .child(chat)
+            .child(hidden("other", 0.0, |app, _| app.open("working")))
+            .child(hidden("back", 10.0, |app, _| app.open("idle")))
+            .child(hidden("say", 20.0, |app, tx| hear(app, said(LONG), tx)))
+            .child(hidden("ask", 30.0, |app, tx| hear(app, ask("a"), tx)))
+            .child(hidden("answer", 40.0, |app, tx| hear(app, answer("a"), tx)))
+            .child(hidden("again", 50.0, |app, tx| hear(app, ask("b"), tx)))
+    });
+}
 
 fn main() {
     snapshot::run(&[
@@ -215,10 +295,12 @@ fn main() {
                 live(app, payload);
             }
         }),
-        ("loading", |app| {
+        ("scrolling", scrolling),
+        ("skeleton", |app| {
             open(app, turn(), false);
             app.store.chats.clear();
             app.store.open("idle");
+            app.store.dropped("the server is away".into());
         }),
     ]);
 }
