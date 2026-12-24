@@ -100,7 +100,7 @@ pub struct Under {
 
 /// The session `item` hangs under: its parent while that is here, else the one
 /// that adopted it when the parent was settled or deleted.
-fn tree_parent<'a>(item: &'a SessionIndexItem, held: impl Fn(&str) -> bool) -> Option<&'a str> {
+fn tree_parent(item: &SessionIndexItem, held: impl Fn(&str) -> bool) -> Option<&str> {
     let parent = item.parent_session_id.as_deref();
     let adopted = item.adopted_by.as_deref();
     parent.filter(|p| held(p)).or(adopted).or(parent)

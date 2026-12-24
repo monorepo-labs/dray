@@ -2,7 +2,7 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use rune::{Anim, Curve, Easing, El, LoopSpec, Shape as Drawing, Side, Tx, canvas, el, icon, row, text};
+use rune::{Anim, Curve, Easing, El, LoopSpec, Shape as Drawing, Side, Transition, Tx, canvas, el, icon, row, text};
 use ui_base::dray_core::store::{SessionIndexItem, SessionStatus};
 use ui_base::icons::{hero, lucide};
 use ui_base::kit::{At, Button, Look, Size, Variant, kbd};
@@ -171,27 +171,35 @@ fn draw(look: &Look, f: Facts) -> El {
     } else {
         1.0
     };
-    let mut e = surface(
-        look,
-        row_key(&f.id),
-        &f.said(mark.map(|(_, name)| name)),
-        f.active,
-        f.menu,
-    )
-    .opacity(if lit { 1.0 } else { rest })
-    .opacity_motion(ease())
-    .children(rails(look, &f))
-    .child(slot);
+    // All but the opacity lands at once, so what comes and goes is a row down.
+    let mut body = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(HEIGHT)
+        .pr(2.0)
+        .items_center()
+        .instant_changes()
+        .children(rails(look, &f))
+        .child(slot);
     if f.depth > 0 {
         let own = RAIL_X + (f.depth - 1) as f32 * RAIL_STEP;
-        e = e.child(el().w(own + ELBOW - SLOT));
+        body = body.child(el().w(own + ELBOW - SLOT));
     }
-    e = e
+    body = body
         .children(f.pull.as_ref().map(|pr| pull_mark(look, pr)))
         .children(f.kids.then(|| subtasks(look)))
         .child(title(&f.title, ink, lit, live))
         .child(trail(look, &f, lit, live))
         .child(buttons(look, &f, lit, live));
+    let name = f.said(mark.map(|(_, name)| name));
+    let e = surface(look, row_key(&f.id), &name, f.active, f.menu)
+        .pr(0.0)
+        .opacity(if lit { 1.0 } else { rest })
+        .opacity_motion(ease())
+        .animated_changes()
+        .transition(Transition::none())
+        .frame_motion(Anim::INSTANT)
+        .child(body);
 
     let (press, hover, focus, point) = (f.id.clone(), f.id.clone(), f.id.clone(), f.id);
     e.on_press(move |app: &mut App, tx: &mut Tx| app.act(Action::Open(press.clone()), tx))
@@ -334,6 +342,7 @@ fn trail(look: &Look, f: &Facts, lit: bool, live: bool) -> El {
                 row()
                     .opacity(if lit && !live { 0.0 } else { 1.0 })
                     .opacity_motion(ease())
+                    .animated_changes()
                     .child(mark),
             ),
         )
@@ -378,6 +387,7 @@ fn buttons(look: &Look, f: &Facts, lit: bool, live: bool) -> El {
         .gap(2.0)
         .opacity(if lit { 1.0 } else { 0.0 })
         .opacity_motion(ease())
+        .animated_changes()
         .child(more)
         .children(check)
 }

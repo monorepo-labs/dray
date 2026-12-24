@@ -22,6 +22,8 @@ use crate::{State, current, drafts, jump, later, open_draft, state};
 /// Rows the settled list opens at, and how many more each time its end is near.
 const STEP: usize = 40;
 const NEAR: f32 = 240.0;
+/// The strip the project filter keeps for its dots, whether or not they show.
+const DOTS: f32 = 6.0;
 /// How long the pointer rests on a row before its transcript is read ahead.
 const REST: Duration = Duration::from_millis(100);
 /// How long a walk pauses before the rows either side are, so a held chord
@@ -111,7 +113,10 @@ pub fn header(app: &App) -> Option<El> {
         toggle("list/settled", state(app).settled, "Show settled", &lucide::CHECK_CHECK).on_press(toggle_settled);
     let scope = scope(app);
     let label = scope.project.map_or("All Projects", |p| name(&scope.projects, p));
-    let label = text(label).font(type_::UI).color(look.c.muted_foreground).truncate();
+    let label = text(label).font(type_::UI).color(look.c.muted_foreground);
+    let label = label.truncate().max_w(160.0);
+    // The room of the filter's dots, drawn under the label once it is in.
+    let filter = col().gap(4.0).child(label).child(row().h(DOTS));
     Some(
         row()
             .mt(16.0)
@@ -120,7 +125,8 @@ pub fn header(app: &App) -> Option<El> {
             .pr(8.0)
             .gap(2.0)
             .items_start()
-            .child(row().grow(1.0).min_w(0.0).child(label))
+            .instant_changes()
+            .child(row().grow(1.0).min_w(0.0).child(filter))
             .children([search, drafts, settled]),
     )
 }
@@ -221,7 +227,7 @@ pub fn search(app: &App) -> Option<El> {
     // Said only while it would do something.
     let esc = (state(app).search_focused && !edit.text.is_empty()).then(|| kbd(look, "Esc"));
     let field = row().h(28.0).px(7.0).gap(4.0).items_center().child(field).children(esc);
-    Some(col().px(8.0).child(field))
+    Some(col().px(8.0).instant_changes().child(field))
 }
 
 pub fn list(app: &App) -> El {
@@ -233,6 +239,7 @@ pub fn list(app: &App) -> El {
 
     let mut list = col()
         .key(format!("list/{:x}", view(app)))
+        .instant_changes()
         .scroll(ScrollSpec::default())
         .grow(1.0)
         .min_h(0.0)
