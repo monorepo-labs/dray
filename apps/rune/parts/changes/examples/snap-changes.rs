@@ -3,7 +3,7 @@
 use part_changes::{Pose, SubTab, pose};
 use serde_json::{Value, json};
 use ui_base::store::fixture::event_json;
-use ui_base::{App, PanelTab, Place, Reply, View, fixture, snapshot};
+use ui_base::{App, Page, PanelTab, Place, Reply, View, fixture, snapshot};
 
 const ID: &str = "working";
 const COMMANDS: &[&str] = &[
@@ -134,6 +134,7 @@ fn panel(app: &mut App, answer: fn(&str, &Value) -> Reply, baseline: Option<&str
 
 fn view(app: &mut App, answer: fn(&str, &Value) -> Reply, at: Pose) {
     start(app, answer);
+    (app.nav.page, app.nav.view) = (Page::Task, View::Changes);
     pose(app, ID, at);
     app.stage((1100.0, 700.0), |app| {
         app.draw(Place::View(View::Changes, ID)).unwrap_or_else(rune::el)

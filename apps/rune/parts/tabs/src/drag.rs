@@ -43,4 +43,8 @@ pub fn drags(keys: Vec<Key>) -> Drags<App> {
             false
         },
     )
+    .leaving(
+        |app: &mut App, _: &mut Tx, key, at| acts::held_over(app, key, at),
+        |app: &mut App, tx: &mut Tx, key| acts::split_out(app, key, tx),
+    )
 }

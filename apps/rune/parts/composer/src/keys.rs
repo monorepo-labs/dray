@@ -13,7 +13,8 @@ use crate::{send, suggest};
 /// The agent's guess, where the box is empty for it to fill.
 pub fn ghost<'a>(app: &'a App, key: &Of) -> Option<&'a str> {
     let id = key.as_deref().filter(|id| app.store.session(id).is_some())?;
-    suggest::of(app, id).filter(|_| state::text(app, key).is_empty())
+    let empty = state::text(app, key).is_empty() && ui_splits::groups::composer_target(app).is_none();
+    suggest::of(app, id).filter(|_| empty)
 }
 
 /// A key in the box, before its editor reads it.

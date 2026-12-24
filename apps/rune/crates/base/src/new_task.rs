@@ -3,8 +3,11 @@
 
 use dray_core::harness::Harness;
 use dray_core::models::{Effort, Model, ModelId, default_model_for};
+use dray_core::projects::Project;
 use rune::Tx;
 use serde_json::{Value, json};
+use ui_machines::LOCAL;
+use ui_store::place::{qualify, server_of};
 use ui_wire::error_text;
 
 use crate::{App, ModelPick, new_id};
@@ -33,6 +36,57 @@ pub fn last_task_picks(app: &App) -> TaskPicks {
             effort,
             fast: stored["fast"].as_bool().unwrap_or(false),
         },
+    }
+}
+
+/// Where a repo's task can run (`PrMachines`).
+pub struct Machines {
+    /// Its checkouts, then a stand-in on each machine without one.
+    pub places: Vec<Project>,
+    /// The stand-ins' paths: a start there clones the repo first.
+    pub clones: Vec<String>,
+    /// Where it runs unless the reader picks another, empty for nowhere.
+    pub initial: String,
+}
+
+impl Machines {
+    /// The reader's own pick while it is still offered, else `initial`.
+    pub fn pick<'a>(&'a self, picked: Option<&'a str>) -> &'a str {
+        let offered = picked.filter(|path| self.places.iter().any(|p| p.path == *path));
+        offered.unwrap_or(&self.initial)
+    }
+}
+
+/// The machines a task for `repo`, as git spells its remote, can run on: every
+/// checkout of it or one `also` names, then a stand-in on each machine that is
+/// up and has none (`repoMachines`). Never a task's own machine.
+pub fn repo_machines(
+    app: &App,
+    repo: &str,
+    also: impl Fn(&Project) -> bool,
+    initial: impl FnOnce(&[Project], &[Project]) -> Option<String>,
+) -> Machines {
+    let servers = &app.machines.servers;
+    let ours = |p: &&Project| p.remote.as_deref() == Some(repo) || also(p);
+    let real = app.store.projects.iter().filter(ours);
+    let real: Vec<Project> = real.filter(|p| !servers.cloud(server_of(&p.path))).cloned().collect();
+    let up = servers.list.iter().map(|s| s.id.as_str());
+    let up = up.filter(|id| *id != LOCAL && servers.connected(id) && !servers.cloud(id));
+    let without = std::iter::once(LOCAL)
+        .chain(up)
+        .filter(|id| !real.iter().any(|p| server_of(&p.path) == *id));
+    let name = repo.rsplit('/').next().unwrap_or(repo);
+    let clones: Vec<Project> = without
+        .filter_map(|server| {
+            let path = qualify(&format!("/~/dray/{name}"), server);
+            serde_json::from_value(json!({ "path": path, "name": name, "remote": repo, "lastSelected": "" })).ok()
+        })
+        .collect();
+    let initial = initial(&real, &clones).unwrap_or_default();
+    Machines {
+        clones: clones.iter().map(|p| p.path.clone()).collect(),
+        places: real.into_iter().chain(clones).collect(),
+        initial,
     }
 }
 

@@ -479,7 +479,6 @@ Its neighbours draw into it: `Place::ComposerModel`, `ComposerTools`, `ComposerS
 
 Left:
 
-- `splits`: a pane's title in the placeholder.
 - Making, waking and cloning are only unit-tested: nobody has run them on a real sandbox. An ACP agent isn't carried onto a machine just made (`carryAgent`).
 
 Files: `components/ChatInput.tsx` `components/composer/SendButton.tsx` `components/composer/ComposerToolbar.tsx` `components/composer/AttachLine.tsx` `components/composer/ContextMeter.tsx` `components/composer/TaskStatus.tsx` `hooks/useDraft.ts` `hooks/useComposerPrefs.ts` `lib/sendLine.ts` `lib/promptSuggestions.ts`
@@ -522,7 +521,7 @@ Files: `components/composer/BotMentionMenu.tsx` `components/composer/FileMention
 
 `parts/new-task` · needs `composer` `pickers` · [cases](port/new-task.md) · 1,253 lines
 
-The page a task starts on, its project, branch, worktree and machine pickers, prewarming. **Done**: `./snap new-task`. Other parts read `ui_base::Start` and speak to it through `Action`. Machines and sandboxes come from `app.cloud`, the agent's picks from the store's `controls`. Left: removing the picked project lands on the space's first, where React takes the last selected; warming a worktree asks no server version, which matters with `machines`; any `Typed` with new text warms, where React warms on what the reader typed alone, not a restored draft.
+The page a task starts on, its project, branch, worktree and machine pickers, prewarming. **Done**: `./snap new-task`. Other parts read `ui_base::Start` and speak to it through `Action`. Machines and sandboxes come from `app.cloud`, the agent's picks from the store's `controls`. It draws the machine picker for the Pulls and Issues start boxes too, `Place::StartMachine`. Left: asking a machine whether it can clone the repo as the menu opens, rather than once it is up; removing the picked project lands on the space's first, where React takes the last selected; warming a worktree asks no server version, which matters with `machines`; any `Typed` with new text warms, where React warms on what the reader typed alone, not a restored draft.
 
 Files: `components/composer/ProjectSelector.tsx` `components/composer/BranchSelector.tsx` `components/composer/WorktreeBranchSelector.tsx` `components/composer/WorktreeToggle.tsx` `components/composer/MachineSelector.tsx` `lib/prewarm.ts` `lib/worktreeBranches.ts` `lib/scratch.ts` `hooks/useDrafts.ts`
 
@@ -633,7 +632,7 @@ The Files view. **Works**: list, filter, tree, resize, code, pictures, video, fo
 
 Left here: a scrolled spot is kept per session and not per file, so a file opened over a scrolled page can start part way down; a new task does not end the view, so its video keeps playing; `watch_docs` is never sent an empty list; the panes scroll without `Theme::scroll_bar`; a markdown file goes through `ui_markdown::markdown_doc`.
 
-For `splits` and `bot-panel`: `scope()` gives every pick one name, so two on screen would drop each other's tree and watch, where React's split has `pick:<id>`. ⌘⇧←/→ reads only the session on screen.
+A pick in a split card has a `scope()` of its own, `pick:<id>`, so two on screen keep their trees and watches apart; `turn()` stops one reading while its group is not lit. For `bot-panel`: ⌘⇧←/→ reads only the session on screen.
 
 From `shell`: `src/resize.rs` can go for `ui_base::resize`, whose `taken_by` counts the panel's real width. The view loses its scroll place when it is left, until `arrive` and `leave` follow `app.nav` in `Part::frame` rather than the mount; then add it to `keeps` in `parts/shell`.
 
@@ -707,7 +706,7 @@ The pull requests page. **Done**, over stand-ins:
 
 - `src/prs.rs` and the calls in `src/reads.rs` go once this page asks `prs`.
 - `Place::PullBody` draws the pull request itself, and sends `Action::PickComments` as its boxes are ticked.
-- `Place::StartModel` draws the start box's model picker. The machine picker is still to draw, from `app.machines.servers`: a task runs on this machine.
+- `Place::StartModel` draws the start box's model picker and `Place::StartMachine` its machine picker, whose pick comes back as `Action::PickStartMachine`. A task starts on the machine picked, in its checkout or cloning the repo there.
 - `src/lists.rs` (state icon, counts, task chip) and `src/missing.rs` (the missing `gh` card) belong in shared crates once a second part needs them. The issues page starts tasks from the same box, `src/start.rs`.
 
 From `pr-panel`: the pane's own Refresh is `Action::RefreshPanel(PanelTab::Pull)`, and what it read is `ui_prs::prs(app, PAGE_VIEW)`, so the pane needs no read of its own. Until it does, an open pull request is read and polled twice, the pane's Refresh leaves the body as it was, and a merge in the body reaches the list only at its next poll: take `Action::Merged` or `pulls_read` and read the list again.
@@ -732,7 +731,7 @@ Files: `components/PrPanel.tsx`
 
 `parts/issues` · needs `issue-data` · [cases](port/issues.md) · 1,604 lines
 
-The issues page, and starting a task from an issue. **Done.** It answers `Place::Detail(Page::Issues)` for the panel beside it, and draws `Place::TrackerSwitch`, `FirstTracker`, `Issue` and `StartModel` from the parts that own them. The box in `pane.rs` is the one `pulls` has in its `start.rs`: one of them should move to a crate, before a third. For later: a project row has no tooltip with its full path; `later()` in `start.rs` could be `App::after`; `server_of` and `is_pull` repeat `ui_store::place` and `ui_prs`. `pulls` still opens a bot's task on its own, where `start::opening` here opens it in its bot's row.
+The issues page, and starting a task from an issue. **Done.** It answers `Place::Detail(Page::Issues)` for the panel beside it, and draws `Place::TrackerSwitch`, `FirstTracker`, `Issue`, `StartModel` and `StartMachine` from the parts that own them. The box in `pane.rs` is the one `pulls` has in its `start.rs`: one of them should move to a crate, before a third. For later: a project row has no tooltip with its full path; `later()` in `start.rs` could be `App::after`; `server_of` and `is_pull` repeat `ui_store::place` and `ui_prs`. `pulls` still opens a bot's task on its own, where `start::opening` here opens it in its bot's row.
 
 Files: `components/IssuesView.tsx` `components/IssueStart.tsx` `lib/issueStart.ts`
 
@@ -842,11 +841,13 @@ These sit inside, or act on, a wave 2 screen. Start one once its needs are merge
 
 `parts/splits` · needs `tabs` `transcript` `composer` · [cases](port/tabs.md) · 893 lines
 
-Two chats side by side, dropping one on another, the grid.
+Two chats side by side, dropping one on another, the grid; and a tab dragged out of the row into a card. **Works**: the grid, its headers, keys and drags, the drop zones, the cards and the gaps between them. What a split is lives in `crates/splits` (`ui-splits`), since the sidebar, the tab row, Files and the composer read it too.
 
-From `base`: answer `Part::digit` for `DigitRow::PaneFocus`.
+Every tab in a card stays mounted, a sibling of the main card, so it keeps its place while its group is not lit; its body is drawn again only once it is. A new kind of tab needs only `Place::TabBody`. While the settled list is up (`nav.settled`) there are no groups, as in React.
 
-From `shell`: set `app.panes.share` and `app.panes.chat_floor`, and answer `SplitCards`, laying `Theme::frame_scrim` in the gaps between cards. `Over(Page::NewTask)` is where a drop on the new task shows.
+`shell` asks for the cards and gaps one at a time, `Place::SplitCards(session, left, n)`, until there is none. What a view in a card should stop doing while its group is not lit, it asks of `panes.rests(row, key)`, as `changes` does.
+
+`Store::set_panes` takes everything on screen beside the open task, and this part alone calls it: a crew's cards and a bot's earlier chats must join `on_screen` there, or each would wipe the other's.
 
 Files: `components/SplitView.tsx` `components/SplitPanes.tsx` `lib/splitPanes.ts` `lib/dragSession.ts`
 

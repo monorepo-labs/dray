@@ -398,6 +398,89 @@ fn every_machine_up_without_a_checkout_offers_a_clone() {
 }
 
 #[test]
+fn a_task_starts_on_the_machine_picked() {
+    use ui_base::servers::fixture::server as machine;
+    let (mut window, server) = launch("github");
+    let told = Arc::<Mutex<Vec<(String, String, Value)>>>::default();
+    let log = told.clone();
+    window.update(|app, tx| {
+        app.machines.servers.list = vec![machine("vps", json!({}))];
+        app.answer_elsewhere(move |on, cmd, args| {
+            log.lock().unwrap().push((on.into(), cmd.into(), args.clone()));
+            Ok(match cmd {
+                "clone_github_repo" => json!([
+                    { "path": "/root/dray/site", "name": "site", "remote": "github.com/ada/site", "lastSelected": "" },
+                ]),
+                "list_models" => json!([]),
+                _ => json!({}),
+            })
+        });
+        app.prefs.set(crate::start::LAST_MODE, "task");
+        app.act(Action::OpenIssue(issue("ada/site#12")), tx);
+        let pick = Action::PickStartMachine("dray://vps/~/dray/site".into());
+        app.act(pick, tx);
+        crate::start::submit(app, issue("ada/site#12"), None, tx);
+    });
+    let told = told.lock().unwrap();
+    let sent = |cmd: &str| {
+        let call = told.iter().find(|(_, c, _)| c == cmd).expect("a call");
+        (call.0.clone(), call.2.clone())
+    };
+    let (on, args) = sent("clone_github_repo");
+    assert_eq!((on.as_str(), &args["slug"]), ("vps", &json!("ada/site")));
+    let (on, args) = sent("send_msg");
+    assert_eq!((on.as_str(), &args["cwd"]), ("vps", &json!("/root/dray/site")));
+    assert_eq!(server.times("send_msg"), 0);
+}
+
+#[test]
+fn a_picked_machine_that_drops_hands_the_models_back() {
+    use ui_base::servers::fixture::server as machine;
+    let (mut window, server) = launch("github");
+    window.update(|app, tx| {
+        app.machines.servers.list = vec![machine("vps", json!({}))];
+        app.answer_elsewhere(|_, _, _| Ok(json!([])));
+        app.act(Action::OpenIssue(issue("ada/site#12")), tx);
+        app.act(Action::PickStartMachine("dray://vps/~/dray/site".into()), tx);
+    });
+    let on = |w: &Runtime<App>| crate::start::start(&w.state).composer.server.clone();
+    assert_eq!(on(&window), "vps");
+    let reads = server.times("list_models");
+    let down = json!([ui_base::servers::fixture::server_json(
+        "vps",
+        json!({ "status": "disconnected" })
+    )]);
+    window.update(|app, tx| app.server_event("servers_changed", down, tx));
+    assert_eq!(on(&window), "local");
+    assert_eq!(server.times("list_models"), reads + 1);
+}
+
+#[test]
+fn an_issue_goes_to_the_bots_own_server() {
+    let (mut window, server) = launch("github");
+    let told = Arc::<Mutex<Vec<(String, String)>>>::default();
+    let log = told.clone();
+    window.update(|app, _| {
+        app.answer_elsewhere(move |on, cmd, _| {
+            log.lock().unwrap().push((on.into(), cmd.into()));
+            Ok(Value::Null)
+        });
+        let far =
+            json!([{ "id": "far", "name": "Far", "path": "dray://vps/root/.dray/bots/far", "created": "2025-12-01T09:00:00Z" }]);
+        let remote = ui_base::store::servers::Remote::default();
+        app.store.set_remotes([("vps".into(), remote)].into());
+        app.store.land_bots_of("vps", far);
+        crate::start::quick_send(app, issue("ada/site#12"), "far");
+    });
+    assert!(
+        told.lock()
+            .unwrap()
+            .contains(&("vps".into(), "send_issue_to_bot".into()))
+    );
+    assert_eq!(server.times("send_issue_to_bot"), 0);
+}
+
+#[test]
 fn one_with_no_checkout_is_cloned_first() {
     let (mut window, server) = launch("github");
     window.update(|app, tx| crate::start::quick_start(app, issue("ada/engine#7"), tx));

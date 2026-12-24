@@ -5,6 +5,7 @@ mod machine;
 mod project;
 
 use rune::{Cursor, El, Icon, TextStyle, Tx, el, icon, row as hrow, text};
+use ui_base::dray_core::projects::Project;
 use ui_base::icons::{Ink, lucide};
 use ui_base::kit::{At, Look, focus_ring, menu_trigger};
 use ui_base::{App, Shortcut, fade, keycaps, radius, type_};
@@ -50,6 +51,11 @@ pub fn row(app: &App) -> Option<El> {
         (None, true) => branch::base_trigger(app),
         (None, false) => branch::trigger(app),
     }))
+}
+
+/// The machine picker of a start box on another page.
+pub fn start_machine(app: &App, checkouts: &[Project], path: &str) -> Option<El> {
+    machine::start(app, checkouts, path)
 }
 
 /// The menu that is open, if it is one of these.

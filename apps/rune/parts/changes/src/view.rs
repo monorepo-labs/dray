@@ -23,8 +23,13 @@ const CLAMP: usize = 2;
 
 #[derive(Default)]
 pub struct ViewState {
-    /// Drawn now, in the main column or a split.
-    pub shown: bool,
+    /// How many draw it: the main column, which keeps it hidden behind the
+    /// row's other tabs, and a split card.
+    pub mounted: usize,
+    /// None of them is on screen.
+    resting: bool,
+    /// How many times it came back from that, each of which reads everything again.
+    wakes: u64,
     turns: Turns,
     cwd: String,
     /// `None` until the reader picks or both reads behind the default answer.
@@ -81,7 +86,7 @@ impl ViewState {
 
 /// Lets go of the picks a page covered and nothing shows again.
 pub fn uncovered(app: &mut App) {
-    let left = |(id, v): (&String, &ViewState)| (is_pick(id) && !v.shown).then(|| id.clone());
+    let left = |(id, v): (&String, &ViewState)| (is_pick(id) && v.mounted == 0).then(|| id.clone());
     let left: Vec<_> = state(app).views.iter().filter_map(left).collect();
     for id in left {
         forget(app, &id);
@@ -96,6 +101,42 @@ fn forget(app: &mut App, id: &str) {
 
 fn mine<'a>(app: &'a mut App, id: &str) -> &'a mut ViewState {
     state(app).views.entry(id.into()).or_default()
+}
+
+/// Whether a Diff view is on screen nowhere, though something may hold it.
+fn rests(app: &App, id: &str) -> bool {
+    let session = app.nav.session.as_ref();
+    let row = app.nav.row.as_ref().or(session);
+    let cards = row.zip(ui_splits::of(app)).map(|(row, splits)| (row, &splits.panes));
+    if is_pick(id) {
+        // Its card is named for its tab, without the session picked in it.
+        let tab = id.rsplit_once(':').map_or(id, |(tab, _)| tab);
+        return cards.is_some_and(|(row, panes)| panes.rests(row, tab));
+    }
+    let main = app.nav.view == View::Changes && session.is_some_and(|s| s == id);
+    let card = cards.is_some_and(|(row, panes)| row == id && panes.split_panes(row).iter().any(|k| k == "changes"));
+    app.nav.main() != Page::Task || !(main || card)
+}
+
+/// Stops the reads of a view that went off screen, and starts them over as it
+/// comes back. A card is not drawn at rest, so no effect of its own can.
+pub fn rest(app: &mut App) -> bool {
+    let views = held(app).views.iter().filter(|(_, v)| v.mounted > 0);
+    let moved: Vec<_> = views
+        .filter(|(id, v)| rests(app, id) != v.resting)
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in &moved {
+        let view = mine(app, id);
+        view.resting = !view.resting;
+        if view.resting {
+            view.ticker = 0;
+            state(app).reads.hide(id, &[Slot::Working, Slot::Commit]);
+        } else {
+            view.wakes += 1;
+        }
+    }
+    !moved.is_empty()
 }
 
 /// Reads a picked task's tree again as it works. No tool of its own is heard
@@ -164,7 +205,7 @@ pub fn step(app: &mut App, by: isize) -> bool {
     if app.nav.page != Page::Task {
         return false;
     }
-    let shown = held(app).views.iter().filter(|(_, v)| v.shown);
+    let shown = held(app).views.iter().filter(|(_, v)| v.mounted > 0 && !v.resting);
     let mut ids: Vec<_> = shown.map(|(id, _)| id.clone()).collect();
     if let Some(id) = app.nav.session.clone().filter(|_| app.nav.view == View::Changes)
         && !ids.contains(&id)
@@ -358,25 +399,10 @@ fn effects(app: &App, id: &str, session: &str, cwd: &str) -> El {
     let beat = of();
     let (here, there) = (cwd.to_string(), cwd.to_string());
     let (working_, commit_) = (working.clone(), commit.clone());
-    el().key(format!("changes/view/{id}"))
+    let wakes = held(app).views.get(id).map_or(0, |v| v.wakes);
+    let reading = el()
+        .key(format!("reading/{wakes}"))
         .absolute(0.0, 0.0)
-        .on_mount(move |app: &mut App, _| {
-            let row = app.nav.session.clone();
-            let view = mine(app, &up);
-            (view.shown, view.row) = (true, row);
-        })
-        .on_unmount(move |app: &mut App, _| {
-            let row = app.nav.session.clone();
-            let covered = app.nav.page != Page::Task;
-            let view = mine(app, &down);
-            (view.shown, view.ticker) = (false, 0);
-            let covered = covered && view.row == row;
-            state(app).reads.hide(&down, &[Slot::Working, Slot::Commit]);
-            // React hides a pick under a page, and unmounts it for another tab.
-            if picked && !covered {
-                forget(app, &down);
-            }
-        })
         .children(picked.then(|| {
             fx("tick", busy, move |app, _| {
                 mine(app, &beat).ticker = 0;
@@ -415,7 +441,33 @@ fn effects(app: &App, id: &str, session: &str, cwd: &str) -> El {
                 let tab = crate::view::now(app, &settle).tab;
                 mine(app, &settle).pick = Some(tab);
             }
-        }))
+        }));
+    el().key(format!("changes/view/{id}"))
+        .absolute(0.0, 0.0)
+        .on_mount(move |app: &mut App, _| {
+            let row = app.nav.session.clone();
+            let resting = rests(app, &up);
+            let view = mine(app, &up);
+            view.mounted += 1;
+            (view.resting, view.row) = (resting, row);
+        })
+        .on_unmount(move |app: &mut App, _| {
+            let row = app.nav.session.clone();
+            let covered = app.nav.page != Page::Task;
+            let view = mine(app, &down);
+            view.mounted = view.mounted.saturating_sub(1);
+            if view.mounted > 0 {
+                return;
+            }
+            view.ticker = 0;
+            let covered = covered && view.row == row;
+            state(app).reads.hide(&down, &[Slot::Working, Slot::Commit]);
+            // React hides a pick under a page, and unmounts it for another tab.
+            if picked && !covered {
+                forget(app, &down);
+            }
+        })
+        .children((!rests(app, id)).then_some(reading))
 }
 
 fn tabs(app: &App, id: &str, at: SubTab, uncommitted: usize) -> El {

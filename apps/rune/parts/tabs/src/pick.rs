@@ -8,7 +8,7 @@ use ui_base::{App, Place, type_};
 
 use crate::marks::Mark;
 use crate::row::{Rows, bot_tasks, item_of, pick_title, row as shown_row, rows, working};
-use crate::tasks::{Pick, PickKind, repick};
+use crate::tasks::{Pick, PickKind, Strip, repick};
 
 /// The side column of Diff and Files alike.
 const COLUMN: f32 = 288.0;
@@ -17,7 +17,17 @@ const COLUMN: f32 = 288.0;
 pub fn body(app: &App) -> Option<El> {
     let shown = shown_row(app)?;
     let of = shown.strip.as_ref()?;
-    let pick = rows(app).lit_pick(&of.bot)?;
+    shows(app, of, rows(app).lit_pick(&of.bot)?)
+}
+
+/// A pick in a split card, whichever is lit.
+pub fn split(app: &App, id: &str) -> Option<El> {
+    let shown = shown_row(app)?;
+    let of = shown.strip.as_ref()?;
+    shows(app, of, rows(app).pick(&of.bot, id)?)
+}
+
+fn shows(app: &App, of: &Strip, pick: &Pick) -> Option<El> {
     let item = item_of(app, pick.session(of));
     // A deleted worktree leaves `cwd` on the project root, whose tree is not
     // this task's work.
