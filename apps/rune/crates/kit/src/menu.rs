@@ -300,7 +300,15 @@ impl<S: 'static> Rows<'_, S> {
         }
         let surface = shadows(popover_surface(self.look, list), SHADOW_MD)
             .radius(radius::LG)
-            .border(1.0, fade(c.foreground, 0.1))
+            // Around the surface, as `ring-1` is: inside, it would lighten the popover's own edge.
+            .box_shadow(rune::Shadow {
+                color: fade(c.foreground, 0.1),
+                x: 0.0,
+                y: 0.0,
+                blur: 0.0,
+                spread: 1.0,
+                inset: false,
+            })
             .transition(Transition::opacity());
         (surface, sub)
     }
