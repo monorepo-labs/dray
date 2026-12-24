@@ -3,6 +3,7 @@
 use part_composer::Composer;
 use ui_base::dray_core::attachments::Attachment;
 use ui_base::rune::{El, Tx, col, row, text};
+use ui_base::store::Load;
 use ui_base::store::fixture::event_json;
 use ui_base::{Action, App, Page, Part, Place, Start, Value, View, fixture, json, snapshot, type_};
 
@@ -38,6 +39,7 @@ impl Part for Around {
 fn stage(app: &mut App) {
     app.use_parts(&[&Composer, &Around]);
     fixture::world(app);
+    app.answer_with(&["get_session_by_id"], |_, _| snapshot::WAITING);
 }
 
 fn page(app: &App) -> El {
@@ -54,6 +56,9 @@ fn task(app: &mut App, id: &str) {
     app.nav.page = Page::Task;
     app.nav.view = View::Chat;
     app.nav.session = Some(id.into());
+    app.store.open(id).load = Load::Ready;
+    // The store looks at the task, as it does ahead of a frame.
+    app.chats(|_| ());
     app.stage((800.0, 220.0), page);
 }
 
@@ -142,8 +147,6 @@ fn main() {
             let why =
                 "fatal: could not read from remote repository\n\nPlease make sure you have the correct access rights.";
             write(app, "Push it");
-            // Coming on screen clears one, as a move does.
-            Composer.frame(0.0, app, &mut Tx::default());
             app.act(Action::ComposerError(Some(why.into())), &mut Tx::default());
         }),
         ("settled", |app| {
