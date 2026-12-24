@@ -105,6 +105,12 @@ fn a_clean_tree_switches_and_a_dirty_one_waits_on_the_reader() {
     };
     assert_eq!(dirty.part_mut::<Heard>().asked, [asked]);
     assert_eq!(start(&dirty).branch.as_deref(), Some("main"));
+    // Moving on under the question doesn't move what it is about.
+    act(&mut dirty, Action::PickProject(Some(SITE.into())));
+    act(&mut dirty, switch_to("next", true));
+    assert_eq!(start(&dirty).branch.as_deref(), Some("main"));
+    act(&mut dirty, Action::PickProject(Some(DRAY.into())));
+    select_branch(&mut dirty, "next".into());
     // Held while the question is up, and again until git has answered.
     dirty.open_menu(ASKING, ui_base::kit::At::Point(0.0, 0.0));
     assert!(holds_branch(&dirty));
@@ -114,6 +120,7 @@ fn a_clean_tree_switches_and_a_dirty_one_waits_on_the_reader() {
     assert_eq!(start(&dirty).branch.as_deref(), Some("next"));
     assert!(!holds_branch(&dirty));
     dirty.replies(&[("checkout_branch", ui_base::snapshot::WAITING)]);
+    state(&mut dirty).asked = Some(DRAY.into());
     act(&mut dirty, switch_to("main", false));
     assert!(holds_branch(&dirty));
 }
@@ -156,6 +163,7 @@ fn switch_to(branch: &str, stash: bool) -> Action {
 fn a_refused_switch_stays_put_and_lets_the_picker_go() {
     // No answer for the checkout is a refusal.
     let mut app = app_with(branches("main", 2), &[]);
+    select_branch(&mut app, "next".into());
     act(&mut app, switch_to("next", false));
     assert!(!holds_branch(&app));
     assert_eq!(start(&app).branch.as_deref(), Some("main"));
@@ -383,7 +391,16 @@ fn a_plain_task_that_failed_to_start_gives_its_words_back() {
     assert_eq!(app.nav.page, Page::NewTask);
     assert_eq!(of(&app).text[&None], "Fix it");
 
-    // Gone back for another task, and writing it.
+    // Still being placed as the reader starts another.
+    act(&mut app, Action::Sending("s".into()));
+    typed(&mut app, None, "");
+    act(&mut app, Action::Open("idle".into()));
+    act(&mut app, Action::Go(Page::NewTask));
+    typed(&mut app, None, "Another");
+    act(&mut app, Action::Sent("s".into(), false));
+    assert_eq!(of(&app).text[&None], "Another\n\nFix it");
+
+    // Gone back for another once it had come up, which React forgets too.
     send(&mut app);
     act(&mut app, Action::Go(Page::NewTask));
     typed(&mut app, None, "Another");
@@ -526,6 +543,11 @@ fn a_sandbox_pick_takes_the_task_while_its_account_is_connected() {
     app.cloud.set_boat_size("boat", "s");
     tick(&mut app);
     assert_eq!(*started.lock().unwrap(), ["l", "s"]);
+
+    // The composer's clear after a send is no keystroke, which would start another.
+    act(&mut app, Action::Sending("s".into()));
+    typed(&mut app, None, "");
+    assert_eq!(started.lock().unwrap().len(), 2);
 
     app.answers(&[("list_branches", branches("main", 0))]);
     act(&mut app, Action::Go(Page::NewTask));

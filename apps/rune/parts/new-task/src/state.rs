@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use rune::{TextEdit, Tx};
-use ui_base::cloud::{BoatTarget, WarmAgent};
+use ui_base::cloud::{BoatTarget, WarmAgent, join_draft};
 use ui_base::dray_core::events::ApprovalPolicy;
 use ui_base::dray_core::git::BranchList;
 use ui_base::dray_core::projects::Project;
@@ -41,6 +41,12 @@ pub struct State {
     sending: HashMap<String, Sending>,
     /// The bot whose first chat the page is on, as last seen in `nav`.
     bot: Option<String>,
+    /// A send went out and the composer has yet to clear, which is no keystroke:
+    /// counted as one, it would warm the next machine over the one just taken.
+    clearing: bool,
+    /// The repo a dirty tree was last asked about. The chords still move the
+    /// project under the question, and its answer is for this one.
+    asked: Option<String>,
     /// The checkout the reader answered a dirty tree for is out, so another
     /// pick would race it.
     switching: bool,
@@ -291,6 +297,7 @@ fn switch_read(app: &mut App, cwd: String, target: String, reply: Reply, tx: &mu
             match dirty {
                 0 => checkout(app, cwd, target, false),
                 _ if here => {
+                    state(app).asked = Some(cwd);
                     let over = crate::tools::BRANCH.into();
                     let branch = target;
                     app.act(Action::AskSwitch { branch, dirty, over }, tx);
@@ -304,7 +311,7 @@ fn switch_read(app: &mut App, cwd: String, target: String, reply: Reply, tx: &mu
 
 /// The reader's answer to a switch over uncommitted files.
 pub fn switch(app: &mut App, target: String, stash: bool) {
-    if let Some(cwd) = start(app).project.clone().filter(|p| !is_stand_in(p)) {
+    if let Some(cwd) = state(app).asked.take() {
         state(app).switching = true;
         checkout(app, cwd, target, stash);
     }
@@ -534,6 +541,7 @@ pub fn delete_draft(app: &mut App, id: &str, tx: &mut Tx) {
 
 /// The reader typed in, or something wrote to, the composer `key` names.
 pub fn heard(app: &mut App, key: &Option<String>, text: &str, by_hand: bool) {
+    let clear = std::mem::take(&mut state(app).clearing) && text.is_empty();
     // Emptied is the same as absent, so a long run holds only composers with text.
     if text.is_empty() {
         state(app).text.remove(key);
@@ -546,7 +554,7 @@ pub fn heard(app: &mut App, key: &Option<String>, text: &str, by_hand: bool) {
         state(app).drafts.update(&id, &json!({ "prompt": text }), now_millis());
     }
     settle(app);
-    if by_hand && *key == start(app).composer_key() && of(app).composing {
+    if by_hand && !clear && *key == start(app).composer_key() && of(app).composing {
         let asks = state(app).warm.typed(now_millis());
         warm(app, asks);
         arm(app);
@@ -634,6 +642,7 @@ pub fn sending(app: &mut App, send: &str) {
     // A send is a move like any other: one still out before it comes back to
     // nothing it left.
     state.moves += 1;
+    state.clearing = true;
     let sending = Sending {
         draft,
         bot,
@@ -671,6 +680,12 @@ pub fn sent(app: &mut App, send: &str, made: bool, tx: &mut Tx) {
             app.act(Action::Write(key, sending.prompt), tx);
         }
         begun(app).draft = sending.draft;
+    } else if sending.draft.is_none() && !sending.opened && !sending.prompt.is_empty() {
+        // It failed before there was a task to open, and the reader is elsewhere.
+        // A draft still holds its own.
+        let there = of(app).text.get(&None).map_or("", String::as_str);
+        let words = join_draft(there, &sending.prompt);
+        app.act(Action::Write(None, words), tx);
     }
     settle(app);
 }
