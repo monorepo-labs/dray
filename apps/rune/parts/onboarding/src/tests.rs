@@ -69,6 +69,7 @@ const COMMANDS: &[&str] = &[
     "recheck_agent",
     "recheck_gh",
     "run_agent_login",
+    "run_gh_login",
     "track_onboarding",
 ];
 
@@ -475,6 +476,7 @@ fn windows_has_no_fx_and_gets_git_ahead_of_an_agent_on_git_bash() {
 #[test]
 fn github_signs_in_inside_the_app_and_giving_up_puts_the_card_back() {
     let (mut window, server) = at_setup(|s| s.set(|m| m.gh = true));
+    *window.state.part_mut::<Os>() = Os::Linux;
     assert_eq!(github::state(&window.state).0, State::SignIn);
     window.update(|app, tx| crate::press(app, "gh", tx));
     window.frame(0.02);
@@ -489,6 +491,30 @@ fn github_signs_in_inside_the_app_and_giving_up_puts_the_card_back() {
         server.told(),
         ["github_sign_in shown", "github_sign_in failed cancelled"]
     );
+}
+
+#[test]
+fn on_a_mac_github_signs_in_in_a_terminal_and_is_read_on_the_way_back() {
+    let (mut window, server) = at_setup(|s| {
+        s.set(|m| m.gh = true);
+        s.says("run_gh_login", Err(json!("no terminal")));
+    });
+    *window.state.part_mut::<Os>() = Os::Mac;
+    window.update(|app, tx| crate::press(app, "gh", tx));
+    window.frame(0.02);
+    assert_eq!(server.heard("run_gh_login"), [json!({ "server": null })]);
+    assert!(!dialog::is_open(&window.state, github::DIALOG));
+    assert_eq!(github::state(&window.state).0, State::SignIn, "no terminal opened");
+
+    server.set(|m| drop(m.replies.remove("run_gh_login")));
+    window.update(|app, tx| crate::press(app, "gh", tx));
+    window.frame(0.02);
+    assert_eq!(github::state(&window.state).0, State::Signing);
+    server.set(|m| m.gh_signed_in = true);
+    window.update(|app, _| github::read(app));
+    window.frame(0.02);
+    assert_eq!(github::state(&window.state).0, State::Ready);
+    assert_eq!(server.told().last().unwrap(), "github_sign_in done");
 }
 
 #[test]

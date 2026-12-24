@@ -68,14 +68,23 @@ fn found(app: &mut App, now: State) {
     }
 }
 
-/// Signs in inside the app. React sends a Mac's reader to a terminal instead,
-/// but the core keeps that call, `run_gh_login`, behind its `desktop` feature,
-/// and a page with no way past can't be left with a card that does nothing.
+/// Signs in inside the app, or in a terminal on a Mac: there, coming back to
+/// the window reads it again.
 fn sign_in(app: &mut App) {
     let it = github(app);
     it.signing_in = true;
     it.doing = Some((State::Signing, None));
-    track::report(app, OnboardingStep::GithubSignIn, Outcome::Shown, Detail::default());
+    let step = OnboardingStep::GithubSignIn;
+    track::report(app, step, Outcome::Shown, Detail::default());
+    if os(app) == Os::Mac {
+        return app.call("run_gh_login", json!({ "server": null }), move |app, reply, _| {
+            let Err(error) = reply else { return };
+            let it = github(app);
+            it.doing = None;
+            it.signing_in = false;
+            track::failed(app, step, Detail::default(), &error_text(&error));
+        });
+    }
     dialog::open(app, DIALOG, LOCAL, SignInAgent::Gh, |app, signed_in, failure, _| {
         closed(app, signed_in, failure)
     });

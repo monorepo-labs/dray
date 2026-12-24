@@ -860,9 +860,11 @@ Files: `components/SplitView.tsx` `components/SplitPanes.tsx` `lib/splitPanes.ts
 
 `parts/handoff` · needs `composer` `prs` · [cases](port/handoff.md) · 749 lines
 
-The row of next steps above the composer, and its settings.
+The row of next steps above the composer, and its settings. **Done.**
 
-From `settings`: answer `Place::SettingsTab("composer")`; it draws under Composer's own rows.
+- `actions` is the rules and the stored row (`ade.handoff`), `status` when git is asked, `row` and `settings` the two drawings.
+- `ui_prs::work_status` holds git's answer about a checkout, read here for the session on screen. `pr-panel` still makes a read of its own, and has its own copy of the bot-or-scratch rule in `status::no_repo`: both belong in `ui_prs` once it moves over.
+- Untested: a pointer that crosses the shut row in under 150ms, and the row shutting when its focused button goes.
 
 Files: `components/composer/HandoffRow.tsx` `components/composer/handoffIcons.ts` `components/settings/HandoffSettings.tsx` `hooks/useHandoffConfig.ts` `hooks/useWorkStatus.ts` `lib/handoff.ts`
 
@@ -1054,7 +1056,7 @@ Files: `components/settings/PluginMarket.tsx` `components/InstallCount.tsx` `lib
 
 First launch: the welcome, agents, tools, a project. **Done**: the welcome, setup's cards, the music and its mute button (`Place::MuteButton`). `./snap onboarding` draws them.
 
-What onboarding remembers is `ui_base::onboarding` (`state.ts`). `setup_due` and `bot_due` say which pages are owed, `finish` ends the bot's, `this_run` says What's New should wait, and `ask_to_open_dray_bot` leaves the last page's ask, which this part carries out. `first-run` draws its own `Place::Cover` while `bot_due`, under the gate, and sends `Action::Uncovered` when it ends. GitHub signs in through the dialog on every system: the Tauri app's `run_gh_login`, which a Mac uses, needs the core's `desktop` feature.
+What onboarding remembers is `ui_base::onboarding` (`state.ts`). `setup_due` and `bot_due` say which pages are owed, `finish` ends the bot's, `this_run` says What's New should wait, and `ask_to_open_dray_bot` leaves the last page's ask, which this part carries out. `first-run` draws its own `Place::Cover` while `bot_due`, under the gate, and sends `Action::Uncovered` when it ends.
 
 Files: `components/onboarding/Onboarding.tsx` `components/onboarding/Welcome.tsx` `components/onboarding/agents.tsx` `components/onboarding/MuteButton.tsx` `components/onboarding/onboarding.css` `components/onboarding/state.ts` `components/onboarding/welcomeSounds.ts`
 
