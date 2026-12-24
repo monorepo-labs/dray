@@ -54,6 +54,7 @@ impl Part for Tabs {
             Place::Titlebar => strip::titlebar(app),
             Place::View(View::Pick, _) => pick::body(app),
             Place::PickHead(key) => pick::head(app, key),
+            Place::TabBody(_, key) => pick::split(app, key.strip_prefix("pick:")?),
             _ => None,
         }
     }
@@ -72,6 +73,10 @@ impl Part for Tabs {
 
     fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         rename::kept_from_app(app, key, tx)
+    }
+
+    fn keeps_key(&self, key: &KeyEvent, tx: &Tx) -> bool {
+        rename::typed_in(key, tx)
     }
 
     fn digit(&self, row: DigitRow, slot: usize, app: &mut App, tx: &mut Tx) -> bool {

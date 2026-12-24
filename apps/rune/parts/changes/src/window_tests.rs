@@ -27,7 +27,7 @@ impl Part for Stage {
                 let screens = up.iter().filter_map(|name| {
                     app.draw(match *name {
                         "panel" => Place::Panel(PanelTab::Changes, "working"),
-                        id => Place::View(View::Changes, id),
+                        id => return Some(card(app, id)),
                     })
                 });
                 let boxes = screens.map(|s| rune::col().grow(1.0).flex_basis(0.0).min_w(0.0).h_full().child(s));
@@ -39,6 +39,19 @@ impl Part for Stage {
     }
 }
 
+/// A Diff view as `splits` draws one: at rest, what was last built stands.
+fn card(app: &App, id: &'static str) -> El {
+    let key = if id == PICK { "pick:tab" } else { "changes" };
+    let rests = ui_splits::of(app).is_some_and(|s| s.panes.rests("working", key));
+    DRAWN.set(DRAWN.get() + !rests as u64);
+    rune::memo::memo_unverified(format!("card/{id}"), DRAWN.get(), || {
+        rune::col()
+            .w_full()
+            .h_full()
+            .children(app.draw(Place::View(View::Changes, id)))
+    })
+}
+
 /// The pane's scroll.
 const CODE: &str = "changes/diff/working";
 /// A bot row's tab on the same session.
@@ -48,6 +61,7 @@ const EDITED: &str = "src/file_01.rs";
 thread_local! {
     /// Reads of the working tree so far.
     static TREES: Cell<usize> = const { Cell::new(0) };
+    static DRAWN: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Sixty files of two hundred lines, every one new but the second, whose hundredth changed.
@@ -96,7 +110,8 @@ fn window(up: &[&'static str]) -> Runtime<App> {
     ];
     app.answer_with(&every, many);
     app.open("working");
-    (app.nav.page, app.nav.panel) = (Page::Task, Some(PanelTab::Changes));
+    (app.nav.page, app.nav.view) = (Page::Task, View::Changes);
+    app.nav.panel = Some(PanelTab::Changes);
     let mut window = offscreen(app);
     show(&mut window, up);
     window
@@ -315,14 +330,79 @@ fn a_page_over_a_picked_tab_keeps_its_place() {
 #[test]
 fn the_chord_steps_every_diff_view_on_screen() {
     let mut window = window(&["working", PICK]);
-    window.update(|app, _| {
-        app.nav.view = View::Chat;
-        assert!(crate::view::step(app, 1));
-    });
+    window.update(|app, _| assert!(crate::view::step(app, 1)));
     let tabs: Vec<_> = held(&window.state).views.values().map(|v| v.tab()).collect();
     assert_eq!(tabs, [Some(crate::SubTab::Branch); 2]);
     show(&mut window, &[]);
     window.update(|app, _| assert!(!crate::view::step(app, 1)));
+}
+
+/// The Diff view in a split card of its own beside the chat, whose group is lit or not.
+fn light(window: &mut Runtime<App>, lit: bool) {
+    window.update(move |app, _| {
+        let panes = &mut app.part_mut::<ui_splits::Splits>().panes;
+        panes.light("working", lit.then(|| "chat".into()));
+    });
+    settle(window);
+}
+
+#[test]
+fn a_card_at_rest_hears_no_chord_and_reads_again_once_lit() {
+    for (id, card) in [("working", "changes"), (PICK, "pick:tab")] {
+        let mut window = window(&[id]);
+        window.update(move |app, _| {
+            app.nav.view = View::Chat;
+            let panes = &mut app.part_mut::<ui_splits::Splits>().panes;
+            panes.add("working", "chat", card, ui_splits::panes::Side::Right);
+        });
+        light(&mut window, true);
+        window.update(|app, _| assert!(crate::view::step(app, 1)));
+        light(&mut window, false);
+        window.update(|app, _| assert!(!crate::view::step(app, 1)));
+        assert_eq!(held(&window.state).views[id].tab(), Some(crate::SubTab::Branch));
+
+        // Nothing the agent did moved, and the reader's own edits may have.
+        let waits = |window: &Runtime<App>| {
+            let working = (id.to_string(), crate::reads::Slot::Working);
+            held(&window.state).reads.ranges[&working].waits()
+        };
+        assert!(!waits(&window), "{id} reads at rest");
+        light(&mut window, true);
+        assert!(waits(&window), "{id} does not read again");
+        window.update(|app, _| assert!(crate::view::step(app, 1)));
+    }
+}
+
+#[test]
+fn a_view_left_behind_another_tab_rests_until_it_is_back() {
+    let mut window = window(&["working"]);
+    let waits = |window: &Runtime<App>| {
+        let working = ("working".to_string(), crate::reads::Slot::Working);
+        held(&window.state).reads.ranges[&working].waits()
+    };
+    let turn = |window: &mut Runtime<App>, view| {
+        window.update(move |app, _| app.nav.view = view);
+        settle(window);
+    };
+    turn(&mut window, View::Chat);
+    window.update(|app, _| assert!(!crate::view::step(app, 1)));
+    assert!(!waits(&window));
+
+    // A card of the same view goes, and the one behind the chat is still there.
+    window.update(|app, _| {
+        let panes = &mut app.part_mut::<ui_splits::Splits>().panes;
+        panes.add("working", "chat", "changes", ui_splits::panes::Side::Right);
+    });
+    light(&mut window, true);
+    show(&mut window, &["working", "working"]);
+    assert!(waits(&window));
+    window.update(|app, _| {
+        app.part_mut::<ui_splits::Splits>().panes.remove("working", "changes");
+    });
+    show(&mut window, &["working"]);
+    assert!(!waits(&window), "it reads behind the chat");
+    turn(&mut window, View::Changes);
+    assert!(waits(&window), "it does not read again");
 }
 
 #[test]

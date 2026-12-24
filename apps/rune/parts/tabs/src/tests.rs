@@ -4,10 +4,13 @@
 mod holder;
 
 use holder::{Holder, Kept, terminal};
-use rune::{Key, KeyEvent, Mods, Tx};
+use rune::{El, Key, KeyEvent, Mods, Tx, col, el};
 use ui_base::kit::At;
 use ui_base::store::fixture::session_json;
-use ui_base::{Action, App, DigitRow, Page, Part, TerminalPlace, Turn, Value, View, fixture, json};
+use ui_base::{
+    Action, App, DigitRow, Page, Part, Place, Shortcut, TerminalPlace, Turn, Value, View, fixture, json, offscreen,
+    pressed,
+};
 
 use crate::row::{Row, Rows, items, own_view, project_title, row, rows, turns};
 use crate::tasks::PickKind;
@@ -229,6 +232,50 @@ fn a_title_being_edited_keeps_the_chords_it_is_typed_under() {
     press(&mut app, "chat");
     let kept = Tabs.key_first(&new_page, &mut app, &mut tx());
     assert_eq!(kept, cfg!(not(target_os = "macos")));
+}
+
+/// The field with a button before it, and the app's chords behind both.
+struct Titled;
+impl Part for Titled {
+    fn id(&self) -> &'static str {
+        "titled"
+    }
+    fn draw(&self, place: Place, app: &App) -> Option<El> {
+        let before = el().key("before").size(20.0, 20.0).role("button").focusable(true);
+        matches!(place, Place::Frame).then(|| col().child(before).children(rename::renaming(app, "idle")))
+    }
+    fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        let next = pressed(app, Shortcut::ModelNext, key, tx);
+        app.nav.panel_foot += f32::from(next);
+        next
+    }
+}
+
+#[test]
+fn shift_tab_leaves_the_title_and_never_changes_the_model() {
+    let mut app = App::with_parts(&[&Tabs, &Holder, &Titled]);
+    fixture::world(&mut app);
+    app.nav.page = Page::Task;
+    app.nav.session = Some("idle".into());
+    let mut rt = offscreen(app);
+    let back = |rt: &mut rune::Runtime<App>| {
+        let mods = Mods {
+            shift: true,
+            ..Mods::default()
+        };
+        rt.key(KeyEvent { key: Key::Tab, mods });
+        rt.frame(0.0);
+        rt.frame(0.0);
+    };
+    rt.frame(0.0);
+    rt.update(|app, tx| assert!(rename::start(app, "idle", tx)));
+    rt.frame(0.0);
+    rt.frame(0.0);
+    back(&mut rt);
+    assert!(rows(&rt.state).rename.is_none(), "it is left");
+    assert_eq!(rt.state.nav.panel_foot, 0.0, "the model stays");
+    back(&mut rt);
+    assert_eq!(rt.state.nav.panel_foot, 1.0, "the chord is the app's again");
 }
 
 #[test]
@@ -834,4 +881,57 @@ fn a_scratch_folder_reads_as_no_project() {
         "2026-01-01-fix-it-0a1b2z"
     );
     assert_eq!(project_title("C:\\code\\dray"), "dray");
+}
+
+/// `mixed`, its Diff split out beside the chat.
+fn grouped() -> App {
+    let mut app = mixed();
+    let panes = &mut app.part_mut::<ui_splits::Splits>().panes;
+    panes.add("idle", "chat", "changes", ui_splits::panes::Side::Right);
+    acts::tick(&mut app, &mut tx());
+    app
+}
+
+#[test]
+fn a_split_group_is_one_tab_that_only_a_member_closes() {
+    let whole = drawn(&mixed());
+    let mut app = grouped();
+    let left: Vec<String> = whole.iter().filter(|k| *k != "changes").cloned().collect();
+    assert_eq!(drawn(&app), left);
+    let held = items(&app, &shown(&app)).swap_remove(0);
+    let members: Vec<_> = held.group.unwrap().into_iter().map(|m| m.key).collect();
+    assert_eq!(members, ["chat", "changes"]);
+    // As a middle click would.
+    close(&mut app, "chat");
+    assert_eq!(drawn(&app), left);
+    // The chat has no cross; Diff's takes it off the row.
+    assert!(!acts::close_member(&mut app, "chat", &mut tx()));
+    assert!(acts::close_member(&mut app, "changes", &mut tx()));
+    assert_eq!(drawn(&app), left);
+    assert!(items(&app, &shown(&app)).iter().all(|i| i.group.is_none()));
+}
+
+#[test]
+fn a_member_reached_some_other_way_leaves_its_group() {
+    let mut app = grouped();
+    app.nav.view = View::Changes;
+    acts::tick(&mut app, &mut tx());
+    assert!(drawn(&app).contains(&"changes".to_string()));
+    assert_eq!(lit(&app).as_deref(), Some("changes"));
+}
+
+#[test]
+fn a_hint_does_not_outlive_the_tab_it_was_for() {
+    let mut app = grouped();
+    let panes = &mut app.part_mut::<ui_splits::Splits>().panes;
+    let (row, key) = ("idle".into(), "page:gone".into());
+    let side = ui_splits::panes::Side::Right;
+    panes.hint = Some(ui_splits::panes::Hint {
+        row,
+        key,
+        label: None,
+        side,
+    });
+    assert!(!acts::held_over(&mut app, "page:gone", None));
+    assert_eq!(ui_splits::of(&app).unwrap().panes.hint, None);
 }

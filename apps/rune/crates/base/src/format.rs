@@ -2,10 +2,11 @@
 //!
 //! `now` is [`crate::App::now`], so a snapshot reads the same every run.
 
-use chrono::{DateTime, Datelike, Local, NaiveDate};
+use chrono::{DateTime, Datelike, Local};
 use unicode_segmentation::UnicodeSegmentation;
 
-pub use ui_store::time::{relative as relative_time, same_day as is_today};
+use ui_store::time;
+pub use ui_store::time::{relative as relative_time, reset as reset_time, same_day as is_today};
 
 fn local(ms: i64) -> Option<DateTime<Local>> {
     DateTime::from_timestamp_millis(ms).map(|t| t.with_timezone(&Local))
@@ -17,26 +18,8 @@ fn read(stamp: &str) -> Option<DateTime<Local>> {
         .map(|t| t.with_timezone(&Local))
 }
 
-fn short(day: NaiveDate) -> String {
-    day.format("%b %-d").to_string()
-}
-
-/// A future clock time, with its day only where it needs one: a limit hit late
-/// in the evening resets past midnight, and a bare "1:00 AM" would say today.
-pub fn reset_time(stamp: &str, now: i64) -> String {
-    let (Some(at), Some(now)) = (read(stamp), local(now)) else {
-        return String::new();
-    };
-    let time = at.format("%-I:%M %p");
-    match (at.date_naive() - now.date_naive()).num_days() {
-        ..=0 => time.to_string(),
-        1 => format!("{time} tomorrow"),
-        _ => format!("{time} on {}", short(at.date_naive())),
-    }
-}
-
 /// A day for a list read down rather than watched: "Today", "Yesterday", then
-/// "Aug 23", with the year once it is not this one.
+/// "Aug 23" as the reader's locale writes it, with the year once it is not this one.
 pub fn calendar_day(stamp: &str, now: i64) -> String {
     let (Some(at), Some(now)) = (read(stamp), local(now)) else {
         return String::new();
@@ -45,8 +28,8 @@ pub fn calendar_day(stamp: &str, now: i64) -> String {
     match (today - day).num_days() {
         ..=0 => "Today".into(),
         1 => "Yesterday".into(),
-        _ if day.year() == today.year() => short(day),
-        _ => day.format("%b %-d, %Y").to_string(),
+        _ if day.year() == today.year() => time::day(day),
+        _ => time::dated(day),
     }
 }
 

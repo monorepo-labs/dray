@@ -59,6 +59,9 @@ pub struct Nav {
     pub settings: Option<&'static str>,
     /// On the new-task page: the bot whose first message it writes.
     pub new_bot: Option<String>,
+    /// The sidebar is asked for the settled list in place of the live one.
+    /// `sidebar` keeps it.
+    pub settled: bool,
 }
 
 impl Nav {
@@ -1109,18 +1112,19 @@ impl App {
 
     /// A key nothing focused took. A shortcut was offered on the way down.
     pub(crate) fn key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
+        // Taken even with no app to act on it: unhandled, macOS would leave full
+        // screen on the one and shut the window on the other.
+        let systems = |tx: &Tx| {
+            let close = || rune::Chord::parse("mod+w").is_ok_and(|w| w.matches_tx(key, tx));
+            cancels_window(key) || (cfg!(target_os = "macos") && close())
+        };
         if self.crashed {
-            return false;
+            return systems(tx);
         }
         if let Some(top) = self.top_cover() {
             // Held back from the app even where the page has no use for it. A
             // veil has the window's keyboard, so what reaches here is the system's.
-            return top.key(key, self, tx)
-                || self.cover() == Some(Cover::Over)
-                // Taken even with no app behind: unhandled, macOS would leave
-                // full screen on the one and shut the window on the other.
-                || cancels_window(key)
-                || (cfg!(target_os = "macos") && rune::Chord::parse("mod+w").is_ok_and(|w| w.matches_tx(key, tx)));
+            return top.key(key, self, tx) || self.cover() == Some(Cover::Over) || systems(tx);
         }
         let press = Press::of(key, tx);
         if !self.is_chord(&press) && self.offer_key(key, tx) {

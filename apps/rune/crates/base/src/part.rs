@@ -240,14 +240,19 @@ pub enum Place<'a> {
     AgentUpdate,
     /// The assistants connected to the account, last on Settings' servers tab.
     Assistants,
+    /// What a tab dragged out into a card of its own shows, by its row's session
+    /// and its key there: one open file (`file:<path>`), or a bot's pick
+    /// (`pick:<id>`) whether or not it is the one lit.
+    TabBody(&'a str, &'a str),
     /// "Waiting on you", at the foot of a session's transcript: after a bot
     /// chat's waiting prompts, and before the open cards of either.
     Waiting(&'a str),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
-    /// Split cards beside a task's own, left of it for `true`.
-    SplitCards(&'a str, bool),
+    /// One of the split cards and gaps beside a task's own card, left of it for
+    /// `true`, counted from the left. Asked for until there is none.
+    SplitCards(&'a str, bool, usize),
     ComposerTools(Option<&'a str>),
     /// Left of Send, on Send's side of the composer: the microphone.
     ComposerSend(Option<&'a str>),
