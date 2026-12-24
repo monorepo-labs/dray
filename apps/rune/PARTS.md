@@ -1091,7 +1091,7 @@ The app as something to install: a `.deb` and an AppImage, a Mac `.app` and `.dm
 
 A release build alone starts a server; a debug one attaches to whatever serves its `DRAY_HOME`, as before.
 
-Left: publishing, which nothing here does, and `updates` installing one. **Two things stop it reaching readers**: built without the core's `desktop` feature, the server can't open a Linux vault kept in the system keyring and makes no Dray bot. [What it can't do yet](packaging/README.md#what-it-cant-do-yet) has the rest.
+Left: publishing, which nothing here does, and `updates` installing one. Its server still takes itself for a remote one in some things: [What it can't do yet](packaging/README.md#what-it-cant-do-yet).
 
 ## Not needed
 
