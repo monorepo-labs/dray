@@ -17,6 +17,7 @@ mod new_issue;
 mod panel;
 #[doc(hidden)]
 pub mod scene;
+mod style;
 mod uploads;
 
 use ui_base::rune::{El, Tx};

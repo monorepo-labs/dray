@@ -11,7 +11,7 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 **Needs.** Every part. See the job list.
 
 **Cases to match.**
-- Entry order: script error reports first; focus changes count an active day; surveys, agent update checks, island settings, zoom at launch.
+- Entry order: script error reports first; focus changes count an active day; agent update checks, island settings, zoom at launch.
 - A selection copied over an `@name` chip copies the path.
 - An unhandled Escape or ⌘. is swallowed so the window does not leave fullscreen. The only fallback closes drafts view, then settled view.
 - A render crash shows "Dray hit an error and stopped drawing. Your sessions are still running." and a Reload button, never a blank window.

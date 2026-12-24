@@ -83,7 +83,7 @@ fn escape(app: &mut App, key: &KeyEvent) -> bool {
 
 /// A key no focused field took.
 pub fn elsewhere(app: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
-    if !state::visible(app) || app.menu.is_some() {
+    if !state::visible(app) || app.menu.is_some() || ui_base::kit::in_dialog(tx) {
         return false;
     }
     let Some(of) = current(app) else { return false };

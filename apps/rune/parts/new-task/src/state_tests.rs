@@ -652,6 +652,17 @@ fn a_bot_with_no_chat_opens_on_its_folder_and_the_pick_it_was_made_with() {
     assert!(!tick(&mut app));
     assert_eq!(start(&app).project.as_ref(), Some(&path));
 
+    // The store has put the reader back itself by now, with what went wrong.
+    act(&mut app, Action::Sending("s2".into()));
+    act(&mut app, Action::Open("s2".into()));
+    tick(&mut app);
+    app.nav.session = None;
+    (app.nav.page, app.nav.new_bot) = (Page::NewTask, Some("new".into()));
+    app.store.error = Some("no agent".into());
+    ended(&mut app, "s2", false);
+    tick(&mut app);
+    assert_eq!(app.store.error.as_deref(), Some("no agent"));
+
     act(&mut app, Action::Go(Page::NewTask));
     assert_eq!(start(&app).project.as_deref(), Some(DRAY));
     assert!(!tick(&mut app));

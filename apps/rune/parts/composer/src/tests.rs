@@ -437,6 +437,28 @@ fn a_prompt_with_no_files_for_a_machine_that_is_up_goes_at_once() {
 }
 
 #[test]
+fn a_send_that_failed_behind_the_reader_lets_its_words_go() {
+    let (mut app, _) = app(Some("idle"), |cmd, args| match cmd {
+        "send_msg" => Err(json!("gone")),
+        _ => sent(cmd, args),
+    });
+    let prompt = Prompt {
+        session: Some("idle".into()),
+        text: "Go on".into(),
+        ..Prompt::default()
+    };
+    let held = app.cloud.hold_through_resume(Some("idle"), "Go on");
+    state(&mut app).held.insert("idle".into(), held);
+    app.chats(|store| {
+        store.send(prompt);
+        store.select(None);
+    });
+    told(&mut app);
+    assert!(state(&mut app).held.is_empty());
+    assert!(app.cloud.held_through_resume().is_empty());
+}
+
+#[test]
 fn a_clone_that_fails_has_the_clouds_own_notice() {
     let (mut app, _) = app(None, sent);
     app.act(Action::NotPlaced("no disk".into()), &mut Tx::default());

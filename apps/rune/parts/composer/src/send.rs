@@ -5,7 +5,7 @@
 use rune::Tx;
 use ui_attachments as files;
 use ui_base::cloud::join_draft;
-use ui_base::store::place::{LOCAL, server_of};
+use ui_base::store::place::LOCAL;
 use ui_base::store::{GiveBack, Prompt};
 use ui_base::{Action, App, NewTaskBrowser, Start, draft_key, reply, set_reply, take_reply};
 
@@ -29,7 +29,7 @@ pub fn submit(app: &mut App, tx: &mut Tx) -> bool {
     };
     let attachments = files::files(app, key.as_deref());
     // A file the server would refuse can only fail the send. Its tile says so.
-    let server = state::cwd(app, &key).map_or(LOCAL.to_string(), |cwd| server_of(&cwd).into());
+    let server = crate::keys::server(app, &key);
     if server != LOCAL && attachments.iter().any(|f| f.size > MAX_UPLOAD_BYTES) {
         return false;
     }

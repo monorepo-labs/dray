@@ -42,6 +42,8 @@ pub enum Effect {
     GiveBack(GiveBack),
     /// A send its server took, for whoever kept a draft of it.
     Sent(Prompt),
+    /// A send that failed once its reader had left the task: its words are gone.
+    Dropped(Prompt),
     /// Work a send waits on that needs another machine. Its answer goes to
     /// [`Store::ran`] under this number.
     Errand(u64, Errand),

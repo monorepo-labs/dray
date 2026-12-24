@@ -18,19 +18,7 @@ const PAGE: &str = "new-task";
 
 /// Whether the page is up. A new bot that greets has its own instead, with no row.
 pub fn up(app: &App) -> bool {
-    let bot = |id: &String| app.store.bots.iter().find(|b| b.id == *id);
-    let greets = |b: &ui_base::dray_core::bots::Bot| !b.greeting.is_empty() || b.welcome.is_some();
-    app.nav.page == Page::NewTask && !app.nav.new_bot.as_ref().and_then(bot).is_some_and(greets)
-}
-
-/// What the page shows. A lit terminal wins, as its part draws over the page
-/// while there is one, and one closed from elsewhere gives the page back.
-fn on(app: &App) -> View {
-    match app.view_of(ROW) {
-        _ if app.store.terminals.lit(ROW).is_some() => View::Terminal,
-        View::Browser => View::Browser,
-        _ => View::Chat,
-    }
+    app.nav.page == Page::NewTask && app.welcome_bot().is_none()
 }
 
 /// Puts the page or its browser on screen, which takes the lit terminal off it.
@@ -42,7 +30,7 @@ fn show(app: &mut App, view: View, tx: &mut Tx) {
 }
 
 pub fn items(app: &App) -> Vec<Item> {
-    let on = on(app);
+    let on = app.new_task_view();
     let mut items = vec![Item {
         closes: false,
         ..Item::new(PAGE, Mark::NewTask, "New task", on == View::Chat)
@@ -70,7 +58,7 @@ pub fn strip(app: &App) -> El {
 
 /// The last page closed takes the browser off screen, back to the page.
 pub fn tick(app: &mut App) -> bool {
-    let up = up(app) && on(app) == View::Browser;
+    let up = up(app) && app.new_task_view() == View::Browser;
     let gone = up && app.tabs(View::Browser, ROW).is_some_and(|t| t.is_empty());
     if gone {
         app.set_view(ROW, View::Chat);
@@ -100,7 +88,7 @@ fn close(app: &mut App, key: &str, tx: &mut Tx) {
 
 /// Closes the terminal or page on screen. False on the page itself.
 pub fn close_lit(app: &mut App, tx: &mut Tx) -> bool {
-    if on(app) == View::Chat {
+    if app.new_task_view() == View::Chat {
         return false;
     }
     if let Some(item) = items(app).into_iter().find(|i| i.active && i.closes) {

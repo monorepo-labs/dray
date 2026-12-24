@@ -5,12 +5,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-chrono.workspace = true
-log.workspace = true
 rune.workspace = true
-serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
 ui-attachments.workspace = true
 ui-base.workspace = true
 ui-editor.workspace = true
@@ -18,7 +14,6 @@ ui-issues.workspace = true
 ui-prs.workspace = true
 ui-signin.workspace = true
 ui-text.workspace = true
-ui-wire.workspace = true
 
 [lints]
 workspace = true

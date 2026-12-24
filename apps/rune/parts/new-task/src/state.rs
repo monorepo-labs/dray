@@ -677,6 +677,10 @@ pub fn sent(app: &mut App, send: Option<&str>, made: bool, tx: &mut Tx) {
         if app.nav.page == Page::Task {
             app.nav.page = Page::NewTask;
         }
+    } else if !made && sending.bot.is_some() && app.nav.new_bot == sending.bot {
+        // The store put the reader back on the bot's page itself. Beginning it
+        // again would clear what went wrong.
+        state(app).bot = sending.bot.clone();
     }
     if made {
         if let Some(draft) = &sending.draft {

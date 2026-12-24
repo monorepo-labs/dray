@@ -190,16 +190,10 @@ fn state(app: &mut App) -> &mut Transcription {
     app.part_mut()
 }
 
-/// Asks one machine. The wire reaches only the app's own server until PARTS.md's
-/// "machines" is in; until then `list_servers` names no other, and a snapshot
-/// answers for one as `<id>/<command>`.
+/// Asks one machine by name. This one's answers are the app's own: its
+/// microphones and its "Transcribe on", which the server beside it knows nothing of.
 fn ask(app: &mut App, server: &str, cmd: &str, args: Value, land: impl FnOnce(&mut App, Reply) + Send + 'static) {
-    let cmd = if server == LOCAL {
-        cmd.to_string()
-    } else {
-        format!("{server}/{cmd}")
-    };
-    app.call(&cmd, args, move |app, reply, _| land(app, reply));
+    app.call_to(Some(server), cmd, args, move |app, reply, _| land(app, reply));
 }
 
 /// Reads one machine's status again.
@@ -341,20 +335,27 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+    use crate::far;
 
     type Asked = Arc<Mutex<Vec<(String, Value)>>>;
 
     /// An app whose wire answers from `replies` and writes down what it was asked.
     fn app(replies: &[(&str, Reply)]) -> (App, Asked) {
+        wired(App::bare(), replies)
+    }
+
+    fn wired(mut app: App, replies: &[(&str, Reply)]) -> (App, Asked) {
         let asked = Asked::default();
         let cmds: Vec<&str> = replies.iter().map(|(cmd, _)| *cmd).collect();
         let replies: HashMap<_, _> = replies.iter().map(|(cmd, r)| (cmd.to_string(), r.clone())).collect();
-        let mut app = App::bare();
         let log = asked.clone();
-        app.answer_with(&cmds, move |cmd, args| {
-            log.lock().unwrap().push((cmd.into(), args.clone()));
+        let answer = Arc::new(move |cmd: &str, args: Value| {
+            log.lock().unwrap().push((cmd.into(), args));
             replies[cmd].clone()
         });
+        let here = answer.clone();
+        app.answer_with(&cmds, move |cmd, args| here(cmd, args.clone()));
+        far::answer_far(&app, move |cmd, args| answer(cmd, args));
         (app, asked)
     }
 
@@ -525,6 +526,49 @@ mod tests {
                 here,
             ]
         );
+    }
+
+    /// The app's own answers, as `dictation` gives them.
+    struct Dictation(Mutex<Vec<String>>);
+
+    impl ui_base::Part for Dictation {
+        fn id(&self) -> &'static str {
+            "dictation"
+        }
+
+        fn answer(&self, cmd: &str, _: &Value, _: &mut App) -> Option<ui_base::Work> {
+            self.0.lock().unwrap().push(cmd.into());
+            let status = json!({ "devices": [{ "name": "USB" }], "muteWhileRecording": true });
+            Some(Box::new(move || Ok(status)))
+        }
+    }
+
+    #[test]
+    fn this_machines_answers_are_the_apps_own_and_never_the_servers() {
+        static OWN: Dictation = Dictation(Mutex::new(Vec::new()));
+        static PARTS: &[&dyn ui_base::Part] = &[&OWN];
+        let far = [("s/transcription_status", Ok(json!({})))];
+        let (mut app, asked) = wired(App::with_parts(PARTS), &far);
+        select_device(&mut app, Some("USB"));
+        set_mute(&mut app, true);
+        set_transcribe_on(&mut app, "s");
+        refresh(&mut app, "s");
+        assert_eq!(names(&asked), ["s/transcription_status"]);
+        let status = "transcription_status";
+        assert_eq!(
+            *OWN.0.lock().unwrap(),
+            [
+                "select_transcription_device",
+                status,
+                "set_transcription_mute",
+                status,
+                "set_transcribe_on",
+                status
+            ]
+        );
+        let here = state(&mut app).machines[LOCAL].as_ref().unwrap();
+        assert_eq!(here.devices[0].name, "USB");
+        assert!(here.mute_while_recording);
     }
 
     #[test]

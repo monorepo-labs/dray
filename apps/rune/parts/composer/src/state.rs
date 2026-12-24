@@ -230,7 +230,8 @@ pub fn composed(app: &mut App, key: &Key, text: &str, caret: usize, tx: &mut Tx)
     hold(app, key, text);
     let Some(editor) = editor(app, key) else { return };
     // Before the text: a tag the caret lands in is open only in a box with focus.
-    if tx.text_focused() || editor.focused() {
+    // Another field's caret stays where the reader put it.
+    if editor.focused() {
         editor.focus(&field(key), tx);
     }
     editor.set(text, caret);

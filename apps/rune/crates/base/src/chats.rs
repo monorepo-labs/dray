@@ -104,6 +104,7 @@ impl App {
                 }
                 Effect::GiveBack(back) => self.owed.push(News::Act(Box::new(Action::GiveBack(back)))),
                 Effect::Sent(prompt) => self.owed.push(News::Act(Box::new(Action::PromptSent(prompt)))),
+                Effect::Dropped(prompt) => self.owed.push(News::Act(Box::new(Action::PromptDropped(prompt)))),
                 Effect::NotPlaced(why) => self.owed.push(News::Act(Box::new(Action::NotPlaced(why)))),
                 Effect::Errand(id, errand) => self.owed.push(News::Act(Box::new(Action::Errand(id, errand)))),
             }

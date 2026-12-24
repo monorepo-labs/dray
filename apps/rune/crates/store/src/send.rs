@@ -204,8 +204,11 @@ impl Store {
                     store.projects_of(server_of(&path), projects);
                     (sending.cwd, sending.project) = (path.clone(), path);
                     (sending.placed, sending.worktree) = (true, true);
-                    // Of the checkout here, which this machine never saw.
-                    sending.prompt.base_ref = None;
+                    // The checkout's own branch, which this machine never saw. A
+                    // draft's base was picked by hand.
+                    if sending.prompt.draft.is_none() {
+                        sending.prompt.base_ref = None;
+                    }
                     store.begin(sending);
                 }
                 Ok(_) => store.refused(sending, None),
@@ -573,6 +576,8 @@ impl Store {
             }
             let to = sending.prompt.session.clone().filter(|_| stayed);
             self.give_back(sending.prompt, to, !stayed);
+        } else {
+            self.ask(Effect::Dropped(sending.prompt));
         }
         self.leave(&id, !sending.starts);
     }

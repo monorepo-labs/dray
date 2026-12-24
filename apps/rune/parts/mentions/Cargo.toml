@@ -6,7 +6,6 @@ publish.workspace = true
 
 [dependencies]
 dray_core.workspace = true
-dray-proto = { path = "../../../../crates/dray-proto" }
 log.workspace = true
 rune.workspace = true
 serde.workspace = true

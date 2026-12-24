@@ -203,6 +203,10 @@ pub(crate) fn own_size(path: &str) -> Option<Option<Size>> {
 /// How long someone else's server, which may never answer, is waited on.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(30);
 
+/// More than any picture comes to. A message can name any address, and what is
+/// at it is held whole.
+const LARGEST: usize = 64 * 1024 * 1024;
+
 /// The bytes at a `data:` or web address, given up after `patience` or once
 /// `stop` says nobody wants them.
 pub(crate) fn read_url(url: &str, patience: Duration, stop: impl Fn() -> bool) -> Option<Vec<u8>> {
@@ -213,8 +217,15 @@ pub(crate) fn read_url(url: &str, patience: Duration, stop: impl Fn() -> bool) -
     runtime().block_on(async {
         let read = async {
             let ask = dray_core::http().get(url).timeout(patience).send();
-            let answer = ask.await.ok()?.error_for_status().ok()?;
-            answer.bytes().await.ok().map(|b| b.to_vec())
+            let mut answer = ask.await.ok()?.error_for_status().ok()?;
+            let mut bytes = Vec::new();
+            while let Some(chunk) = answer.chunk().await.ok()? {
+                if bytes.len() + chunk.len() > LARGEST {
+                    return None;
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Some(bytes)
         };
         let stopped = async {
             while !stop() {

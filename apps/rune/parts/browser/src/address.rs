@@ -2,6 +2,7 @@
 //! (`normalizeUrl`, `browserTarget` and `lib/history.ts`).
 
 use serde::Deserialize;
+use ui_base::BrowserTarget;
 use url::{Host, Url};
 
 /// What the URL bar opens. A scheme is taken as written; `host:port` looks like
@@ -60,7 +61,7 @@ fn encode(s: &str) -> String {
 
 /// What a page the reader opened is, for the `browser_open` count: a dev server,
 /// any other site, or `None` for no web page at all. Never the address itself.
-pub fn target(url: &str) -> Option<&'static str> {
+pub fn target(url: &str) -> Option<BrowserTarget> {
     let u = Url::parse(url).ok()?;
     if !matches!(u.scheme(), "http" | "https") {
         return None;
@@ -70,7 +71,11 @@ pub fn target(url: &str) -> Option<&'static str> {
         Host::Ipv4(ip) => ip.is_loopback() || ip.is_private() || ip.is_unspecified(),
         Host::Ipv6(ip) => ip.is_loopback(),
     };
-    Some(if dev { "localhost" } else { "site" })
+    Some(if dev {
+        BrowserTarget::Localhost
+    } else {
+        BrowserTarget::Site
+    })
 }
 
 /// The port of a page on this machine's own loopback, and its scheme.
@@ -155,7 +160,7 @@ mod tests {
             "http://mac-mini.local:3000",
             "https://dev.local",
         ] {
-            assert_eq!(target(url), Some("localhost"), "{url}");
+            assert_eq!(target(url), Some(BrowserTarget::Localhost), "{url}");
         }
     }
 
@@ -173,7 +178,7 @@ mod tests {
             "http://[2001:db8::1]/",
             "https://local.example.com",
         ] {
-            assert_eq!(target(url), Some("site"), "{url}");
+            assert_eq!(target(url), Some(BrowserTarget::Site), "{url}");
         }
     }
 
@@ -186,12 +191,12 @@ mod tests {
 
     #[test]
     fn the_url_bar_reads_what_is_typed() {
-        assert_eq!(target(&normalize("localhost:5173")), Some("localhost"));
+        assert_eq!(target(&normalize("localhost:5173")), Some(BrowserTarget::Localhost));
         assert_eq!(normalize("192.168.1.20:5173/app"), "http://192.168.1.20:5173/app");
         assert_eq!(normalize("example.com"), "https://example.com");
-        assert_eq!(target(&normalize("[::1]:3000")), Some("localhost"));
-        assert_eq!(target(&normalize("example.com")), Some("site"));
-        assert_eq!(target(&normalize("how to center a div")), Some("site"));
+        assert_eq!(target(&normalize("[::1]:3000")), Some(BrowserTarget::Localhost));
+        assert_eq!(target(&normalize("example.com")), Some(BrowserTarget::Site));
+        assert_eq!(target(&normalize("how to center a div")), Some(BrowserTarget::Site));
     }
 
     #[test]

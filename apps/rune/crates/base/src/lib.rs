@@ -25,6 +25,8 @@ mod prefs;
 mod presence;
 mod reach;
 mod reply;
+mod report;
+pub mod resize;
 mod runs;
 pub mod sign_in;
 pub mod snapshot;
@@ -36,7 +38,7 @@ mod updater;
 mod window;
 mod window_controls;
 
-pub use app::{App, CardIssue, Nav, OpenMenu, WindowFacts};
+pub use app::{App, CardIssue, Nav, OpenMenu, SIDEBAR_WIDTH, WindowFacts};
 pub use backdrop::over_backdrop;
 pub use chromium::{Chromium, Engine};
 pub use host::HostCall;
@@ -46,11 +48,13 @@ pub use listener::{Heard, Listener};
 pub use new_task_browser::NewTaskBrowser;
 pub use notice::{Notice, NoticeKind, Sound};
 pub use part::{
-    Action, Cover, FileAsk, Landmark, ModelPick, More, Page, PanelTab, Part, Picture, Place, PullBody, ServerAsk,
-    Shown, TabFacts, Tailscale, TermAct, Tray, Typing, View, Work,
+    Action, Cover, FailedCall, FileAsk, Landmark, ModelPick, More, Page, PanelTab, Part, Picture, Place, PullBody,
+    ServerAsk, Shown, TabFacts, Tailscale, TermAct, Tray, Typing, View, Work,
 };
 pub use prefs::Prefs;
 pub use reply::{reply, set_reply, take_reply};
+pub use report::{BrowserTarget, Detail, Outcome, Report, onboarding_failure};
+pub use resize::{CHAT_MIN, Panes};
 pub use runs::{OpenRuns, RunTab};
 pub use start::{DraftRow, Start, draft_key};
 pub use tab::{NEW_TASK_ROW, Tab, TabAct, TerminalPlace, Turn};

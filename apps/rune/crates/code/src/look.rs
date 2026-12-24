@@ -52,18 +52,24 @@ const KINDS: [(Syntax, &str); 17] = [
 #[derive(Clone, Copy)]
 pub struct CodeLook<'a> {
     pub app: &'a Theme,
-    pub(crate) theme: ThemeAt,
-    pub(crate) bg: Color,
-    pub(crate) fg: Color,
+    pub(crate) inks: Inks,
+}
+
+/// The colours alone, for rows built after the view that asked for them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Inks {
+    theme: ThemeAt,
+    pub bg: Color,
+    pub fg: Color,
     /// Line numbers and the words of a fold.
-    pub(crate) number: Color,
+    pub number: Color,
     /// Under a fold's words.
-    pub(crate) fold: Color,
+    pub fold: Color,
     /// The stripes where one side has no line, and that side's gutter.
-    pub(crate) stripe: Color,
-    pub(crate) stripe_gutter: Color,
-    pub(crate) added: Tint,
-    pub(crate) removed: Tint,
+    pub stripe: Color,
+    pub stripe_gutter: Color,
+    added: Tint,
+    removed: Tint,
 }
 
 /// The colours of a changed line.
@@ -95,8 +101,7 @@ impl<'a> CodeLook<'a> {
             }
         };
         let context = lab_mix(bg, pick(0.985, 0.925), ink);
-        CodeLook {
-            app,
+        let inks = Inks {
             theme,
             bg,
             fg,
@@ -106,36 +111,39 @@ impl<'a> CodeLook<'a> {
             stripe_gutter: lab_mix(context, pick(0.90, 0.45), bg),
             added: tint(chrome.added, 0x0dbe4e, 0x5ecc71),
             removed: tint(chrome.deleted, 0xff2e3f, 0xff6762),
-        }
+        };
+        CodeLook { app, inks }
     }
 
     /// Changes with anything these colours come from: part of a `memo` version.
     pub fn version(&self) -> (u64, usize) {
-        (self.app.version(), self.theme.index())
+        (self.app.version(), self.inks.theme.index())
     }
 
     /// Code no token colours.
     pub fn plain(&self) -> Color {
-        self.fg
+        self.inks.fg
     }
 
     /// What code sits on.
     pub fn ground(&self) -> Color {
-        self.bg
+        self.inks.bg
     }
 
     /// The colours of Rune's own highlighter, for code this crate does not draw.
     pub fn syntax(&self) -> SyntaxTheme {
         KINDS.iter().fold(SyntaxTheme::neutral(self.app.dark), |all, kind| {
-            all.with(kind.0, self.theme.kind(kind.1).unwrap_or(self.fg))
+            all.with(kind.0, self.inks.theme.kind(kind.1).unwrap_or(self.inks.fg))
         })
     }
+}
 
-    pub(crate) fn paint(&self, run: std::ops::Range<usize>, ink: Ink) -> rune::Span {
+impl Inks {
+    pub fn paint(&self, run: std::ops::Range<usize>, ink: Ink) -> rune::Span {
         self.theme.paint(run, ink)
     }
 
-    pub(crate) fn tint(&self, kind: Kind) -> Option<&Tint> {
+    pub fn tint(&self, kind: Kind) -> Option<&Tint> {
         match kind {
             Kind::Same => None,
             Kind::Added => Some(&self.added),
@@ -143,7 +151,7 @@ impl<'a> CodeLook<'a> {
         }
     }
 
-    pub(crate) fn mark(&self, kind: Kind, at: std::ops::Range<usize>) -> TextHighlight {
+    pub fn mark(&self, kind: Kind, at: std::ops::Range<usize>) -> TextHighlight {
         let word = self.tint(kind).map_or(Color::TRANSPARENT, |tint| tint.word);
         TextHighlight::new(at, word).pad(0.0).vpad(0.0).radius(3.0)
     }
@@ -216,7 +224,7 @@ mod tests {
         for theme in crate::CODE_THEMES {
             let look = CodeLook::new(&app, Some(theme.id));
             assert!(
-                KINDS.iter().any(|(_, name)| look.theme.kind(name).is_some()),
+                KINDS.iter().any(|(_, name)| look.inks.theme.kind(name).is_some()),
                 "{}",
                 theme.id
             );
@@ -227,7 +235,7 @@ mod tests {
     #[test]
     fn mixes_as_the_browser_does() {
         let look = Theme::new(ui_theme::Palette::Default, true, false);
-        let code = CodeLook::new(&look, None);
+        let code = CodeLook::new(&look, None).inks;
         let near = |c: Color, lab: [f32; 3]| {
             let got = to_lab(c);
             assert!(

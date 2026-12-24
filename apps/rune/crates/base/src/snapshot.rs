@@ -11,6 +11,7 @@ use rune::{El, Env, Runtime};
 use serde_json::Value;
 use ui_wire::{Reply, Wire};
 
+use crate::appearance::Looks;
 use crate::{App, Part};
 
 /// A name, and what puts the app in the state to draw.
@@ -20,7 +21,8 @@ pub type Scene = (&'static str, fn(&mut App));
 pub const WAITING: Reply = Err(Value::Null);
 
 /// Runs Rune's snapshot tool over `scenes`. `DRAY_UI_MODE=light` and
-/// `DRAY_UI_THEME=gruvbox` draw them in another look.
+/// `DRAY_UI_THEME=gruvbox` draw them in another look, and `DRAY_UI_GLASS=1` as a
+/// Mac's window is, clear where its material would be.
 pub fn run(scenes: &'static [Scene]) {
     let init = || {
         let mut app = App::bare();
@@ -32,6 +34,9 @@ pub fn run(scenes: &'static [Scene]) {
             .and_then(|id| ui_theme::Palette::from_id(&id))
         {
             app.set_palette(p);
+        }
+        if std::env::var("DRAY_UI_GLASS").is_ok_and(|on| on == "1") {
+            app.looks = Looks::new(app.look().palette, true);
         }
         app
     };
@@ -64,10 +69,10 @@ impl App {
     /// Puts parts on the stage's app, and lets each set itself up.
     pub fn use_parts(&mut self, parts: &'static [&'static dyn Part]) {
         let prefs = std::mem::take(&mut self.prefs);
-        let palette = self.look().palette;
+        let looks = std::mem::replace(&mut self.looks, Looks::new(Default::default(), false));
         *self = App::with_parts(parts);
         self.prefs = prefs;
-        self.set_palette(palette);
+        self.looks = looks;
     }
 
     /// Hands the app an event, as the server would.

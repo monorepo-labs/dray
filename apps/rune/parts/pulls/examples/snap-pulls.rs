@@ -2,7 +2,7 @@
 
 use ui_base::kit::At;
 use ui_base::rune::Side;
-use ui_base::rune::{Tx, el};
+use ui_base::rune::{Tx, col, el, row};
 use ui_base::store::fixture::{project, session_json};
 use ui_base::{Action, App, Page, Place, Value, fixture, json, snapshot};
 
@@ -29,8 +29,18 @@ fn setup(app: &mut App) {
     app.stage((860.0, 640.0), page);
 }
 
+/// The page, and its details beside it without the strip the panel draws over them.
 fn page(app: &App) -> ui_base::rune::El {
-    app.draw(Place::Page(Page::Pulls)).unwrap_or_else(el)
+    let page = app.draw(Place::Page(Page::Pulls)).unwrap_or_else(el);
+    let pane = app.draw(Place::Detail(Page::Pulls)).map(|pane| {
+        let edge = el().w(1.0).h_full().fill(app.look().c.border);
+        row().h_full().child(edge).child(col().w(512.0).h_full().child(pane))
+    });
+    row()
+        .w_full()
+        .h_full()
+        .child(col().grow(1.0).min_w(0.0).h_full().child(page))
+        .children(pane)
 }
 
 /// The usual answers, with `own` in place of any of them.

@@ -10,7 +10,7 @@ use dray_core::{binpath, store};
 use rune::Tx;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use ui_base::{App, Reply};
+use ui_base::{App, Reply, Report};
 
 use crate::host::host;
 
@@ -152,7 +152,7 @@ pub fn close(app: &mut App) {
 pub fn star(app: &mut App, land: impl FnOnce(&mut App, bool, &mut Tx) + Send + 'static) {
     host(app, "star_dray", json!({}), give_star(), |app, reply, tx| {
         if reply.is_ok() {
-            app.call("track_feature", json!({ "feature": "github_starred" }), |_, _, _| {});
+            app.report(Report::Feature("github_starred"));
         }
         land(app, reply.is_ok(), tx);
     });
