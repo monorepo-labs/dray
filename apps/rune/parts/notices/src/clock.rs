@@ -1,7 +1,7 @@
 //! A card's countdown: the bar and the dismissal are one clock, so a pause
 //! holds both and neither can run ahead of the other.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use rune::Live;
@@ -19,13 +19,13 @@ pub struct Countdown {
 
 struct Run {
     since: Instant,
-    /// Held while the bar is moved, so a pause is never followed by one more move.
+    /// Held while the bar is written, so none is once a run is over.
     stop: Arc<Mutex<bool>>,
 }
 
 impl Drop for Run {
     fn drop(&mut self) {
-        *self.stop.lock().unwrap() = true;
+        *self.stop.lock().unwrap_or_else(PoisonError::into_inner) = true;
     }
 }
 
@@ -69,7 +69,7 @@ impl Countdown {
             loop {
                 let left = end.saturating_duration_since(Instant::now());
                 {
-                    let stopped = stop.lock().unwrap();
+                    let stopped = stop.lock().unwrap_or_else(PoisonError::into_inner);
                     if *stopped {
                         return;
                     }
