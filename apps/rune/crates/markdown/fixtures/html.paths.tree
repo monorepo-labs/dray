@@ -1,0 +1,186 @@
+<h3>
+  <span>
+    <img align="top" alt="P1" src="https://greptile.com/p1.svg">
+  " "
+  <strong>
+    "Severity"
+  " text"
+=====
+<details>
+  <summary>
+    "More "
+    <b>
+      "words"
+  <ul>
+    <li>
+      "a"
+    <li>
+      "b"
+=====
+<details open="">
+  <summary>
+    "Shown"
+  "Plain text "
+  <code>
+    "x"
+=====
+<p align="center">
+  <img alt="Logo" src="https://x.y/logo.png" width="120">
+  "\n  "
+  <br>
+  "\n  "
+  <strong>
+    "Name"
+=====
+"b{}after in end"
+=====
+<p>
+  <span>
+    "bad"
+  " "
+  <a href="https://ok.io/">
+    "ok"
+  " "
+  <span>
+    "d"
+  " "
+  <span class="dray-local-image" title="x">
+=====
+<p>
+  "Press "
+  <kbd>
+    "Ctrl"
+  "+"
+  <kbd>
+    "C"
+  ", H"
+  <sub>
+    "2"
+  "O, x"
+  <sup>
+    "2"
+  ", "
+  <ins>
+    "new"
+  " "
+  <del>
+    "old"
+  " "
+  <s>
+    "s"
+  " u m tiny "
+  <span title="/etc/passwd">
+    "x"
+=====
+<table>
+  <tbody>
+    <tr>
+      <th>
+        "A"
+      <th align="right">
+        "B"
+    <tr>
+      <td>
+        "1"
+      <td>
+        "2"
+    <tr>
+      <td colspan="2">
+        "wide"
+=====
+<table>
+  <tbody>
+    <tr>
+      <td>
+        <p>
+          <strong>
+            "md"
+          " in a cell"
+=====
+<p>
+  <b>
+    "bold "
+    <i>
+      "both"
+  <i>
+    " italic"
+  " plain"
+=====
+<p>
+  <b>
+<p>
+  <b>
+    "para"
+  " after"
+"end"
+<p>
+=====
+<div>
+  "one"
+  <p>
+    "two"
+  <div>
+    "three"
+  "four"
+<ul>
+  <li>
+    "a"
+  <li>
+    "b"
+    <ul>
+      <li>
+        "c"
+=====
+"shown"
+<p>
+  "b --> also"
+=====
+<p>
+  "text inside and 1 < 2 and a<b"
+<p>
+  "a "
+  <span title="q\"s">
+    "span"
+  " "
+  <br>
+<hr>
+"x"
+<p>
+=====
+<h1 align="center">
+  "Title"
+<p>
+  <picture>
+    <source>
+    <img alt="p" src="https://x.y/a.png">
+=====
+<dl>
+  <dt>
+    "Term"
+  <dd>
+    "Def"
+  <dt>
+    "Two"
+  <dd>
+    "Def two"
+<blockquote>
+  "quoted"
+  <p>
+    "para"
+<ol start="4">
+  <li>
+    "four"
+=====
+"stray  close  tags "
+<a href="https://a.b/">
+  "one "
+<a href="https://c.d/">
+  "two"
+=====
+<pre>
+  "kept   as\n  is"
+<p>
+  <input checked="" disabled="" type="checkbox">
+  " "
+  <input disabled="" type="checkbox" value="v">
+  " press"

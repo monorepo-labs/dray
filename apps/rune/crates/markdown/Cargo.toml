@@ -5,10 +5,21 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+log.workspace = true
+regex = "1"
 rune.workspace = true
 rune-kit-core.workspace = true
+rune-markdown.workspace = true
+ui-base.workspace = true
 ui-code.workspace = true
+ui-icons.workspace = true
+ui-kit.workspace = true
+ui-text.workspace = true
 ui-theme.workspace = true
+url = "2"
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [lints]
 workspace = true

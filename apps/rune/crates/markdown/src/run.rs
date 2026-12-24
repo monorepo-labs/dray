@@ -1,0 +1,296 @@
+//! One paragraph's worth of inline text, gathered node by node and drawn as a
+//! single Rune text, so it wraps, selects and copies as one.
+
+use std::ops::Range;
+
+use rune::text::{RichLayoutOptions, measure_inline_with};
+use rune::{Align, Color, El, InlineAlign, InlineBox, Link, LinkPaint, Span, SpanBox, TextDecoration, TextStyle, rich};
+use ui_theme::Theme;
+
+/// How the text about to be added is drawn: what CSS would have it inherit.
+/// Nothing slants: Geist has no italic and the app lets no browser fake one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ink {
+    pub color: Color,
+    pub weight: f32,
+    pub size: f32,
+    pub mono: bool,
+    pub struck: bool,
+    pub under: bool,
+    pub code: bool,
+    /// Points the baseline is raised.
+    pub lift: f32,
+    /// A URL written out, which breaks wherever the line ends.
+    pub breaks: bool,
+    pub align: Align,
+}
+
+impl Ink {
+    /// Plain text in `font`.
+    pub fn new(font: TextStyle, color: Color) -> Ink {
+        Ink {
+            color,
+            weight: font.weight,
+            size: font.size,
+            mono: false,
+            struck: false,
+            under: false,
+            code: false,
+            lift: 0.0,
+            breaks: false,
+            align: Align::Start,
+        }
+    }
+}
+
+/// A place in the text something other than text stands.
+struct Slot {
+    at: usize,
+    room: InlineBox,
+    child: El,
+}
+
+/// The gathered text and everything said about ranges of it.
+#[derive(Default)]
+pub struct Run {
+    text: String,
+    spans: Vec<Span>,
+    boxes: Vec<(Range<usize>, SpanBox)>,
+    lines: Vec<TextDecoration>,
+    lifts: Vec<(Range<usize>, f32)>,
+    links: Vec<Link>,
+    /// Drawn in place of what was written, which a copy still gets.
+    faces: Vec<(Range<usize>, String)>,
+    uncopied: Vec<Range<usize>>,
+    slots: Vec<Slot>,
+    /// The line ends in something seen, so a space after it counts.
+    inked: bool,
+}
+
+const ZERO_WIDTH: char = '\u{200b}';
+
+impl Run {
+    pub fn is_empty(&self) -> bool {
+        self.text.trim_end_matches([' ', ZERO_WIDTH]).is_empty() && self.slots.is_empty()
+    }
+
+    /// Where the next text goes.
+    pub fn at(&self) -> usize {
+        self.text.len()
+    }
+
+    /// Adds `text` with its white space collapsed, as a page's is.
+    pub fn push(&mut self, text: &str, ink: &Ink) {
+        let start = self.at();
+        for c in text.chars() {
+            if matches!(c, ' ' | '\n' | '\t' | '\r' | '\u{c}') {
+                if std::mem::take(&mut self.inked) {
+                    self.text.push(' ');
+                }
+                continue;
+            }
+            self.inked = true;
+            self.text.push(c);
+            if ink.breaks {
+                self.text.push(ZERO_WIDTH);
+                self.uncopied
+                    .push(self.text.len() - ZERO_WIDTH.len_utf8()..self.text.len());
+            }
+        }
+        self.dress(start..self.at(), ink);
+    }
+
+    /// Adds `text` exactly, drawn but never copied: a list's marker.
+    pub fn mark(&mut self, text: &str, ink: &Ink) {
+        let start = self.at();
+        self.text.push_str(text);
+        self.uncopied.push(start..self.at());
+        self.inked = false;
+        self.dress(start..self.at(), ink);
+    }
+
+    /// A new line, wanted by the author.
+    pub fn line_break(&mut self) {
+        self.trim();
+        self.inked = false;
+        self.text.push('\n');
+    }
+
+    /// Drops the space at the end, and one line break: a page draws no line
+    /// after a `<br>` with nothing behind it.
+    fn finish(&mut self) {
+        self.trim();
+        let end = self.text.len();
+        if self.text.ends_with('\n') && end > 1 && self.slots.last().is_none_or(|s| s.at < end) {
+            self.text.pop();
+        }
+    }
+
+    fn trim(&mut self) {
+        let kept = self.text.trim_end_matches(' ').len();
+        if self.slots.last().is_none_or(|s| s.at <= kept) {
+            self.text.truncate(kept);
+        }
+    }
+
+    fn dress(&mut self, range: Range<usize>, ink: &Ink) {
+        if range.is_empty() {
+            return;
+        }
+        let mut span = Span::new(range.start, range.end)
+            .weight(ink.weight)
+            .size(ink.size)
+            .color(ink.color);
+        if ink.mono {
+            span = span.mono();
+        }
+        self.spans.push(span);
+        if ink.lift != 0.0 {
+            self.lifts.push((range.clone(), ink.lift));
+        }
+        if ink.struck {
+            self.lines
+                .push(TextDecoration::strikethrough(range.clone()).color(ink.color));
+        }
+        if ink.under {
+            self.lines.push(TextDecoration::underline(range).color(ink.color));
+        }
+    }
+
+    /// Puts `chip` round everything since `start`: inline code's fill.
+    pub fn boxed(&mut self, start: usize, chip: SpanBox) {
+        if start < self.at() {
+            self.boxes.push((start..self.at(), chip));
+        }
+    }
+
+    /// The bare text, for a caller that says its own font and colour.
+    pub fn plain(self) -> El {
+        let text = rune::text(self.text).wrap_anywhere().selectable(true);
+        self.uncopied.into_iter().fold(text, |e, range| e.uncopied(range))
+    }
+
+    /// Makes everything since `start` pressable, and underlines it as `line` says.
+    pub fn link(&mut self, start: usize, id: String, help: Option<String>, line: Underline) {
+        let range = start..self.at();
+        if range.is_empty() {
+            return;
+        }
+        let mut link = Link::new(range.clone(), id);
+        if let Some(help) = help {
+            link = link.help(help);
+        }
+        match line {
+            Underline::Always(color) => {
+                // CSS counts its 2px from the baseline, Rune from the font's own line.
+                self.lines
+                    .push(TextDecoration::underline(range).color(color).offset(0.5));
+            }
+            Underline::OnHover(color) => link = link.hover(LinkPaint::new().underline(color)),
+            Underline::Never => {}
+        }
+        self.links.push(link);
+    }
+
+    /// Draws `face` where the text since `start` stands. A copy gets the text.
+    pub fn face(&mut self, start: usize, face: String) {
+        if start < self.at() {
+            self.faces.push((start..self.at(), face));
+        }
+    }
+
+    /// Stands `child` in the line, `size` points of it.
+    pub fn slot(&mut self, size: (f32, f32), align: InlineAlign, child: El) {
+        self.slots.push(Slot {
+            at: self.at(),
+            room: InlineBox::new(size.0, size.1).align(align),
+            child: child.w(size.0).h(size.1),
+        });
+        self.inked = true;
+    }
+
+    /// Stands a list's marker at the start, where white space still counts for nothing.
+    pub fn bullet(&mut self, size: (f32, f32), child: El) {
+        self.slot(size, InlineAlign::Baseline, child);
+        self.inked = false;
+    }
+
+    fn drawn(&self) -> (String, Vec<Span>) {
+        // What is measured is what is drawn, so each face goes in for its text.
+        let mut text = self.text.clone();
+        let mut spans = self.spans.clone();
+        for (range, face) in self.faces.iter().rev() {
+            text.replace_range(range.clone(), face);
+            let shift = |b: u32| match b as usize {
+                b if b <= range.start => b as u32,
+                b if b >= range.end => (b - range.len() + face.len()) as u32,
+                _ => (range.start + face.len()) as u32,
+            };
+            for span in &mut spans {
+                (span.start, span.end) = (shift(span.start), shift(span.end));
+            }
+        }
+        (text, spans)
+    }
+
+    /// The width it would take on one line.
+    pub fn natural_width(&self, font: TextStyle) -> f32 {
+        let (text, spans) = self.drawn();
+        let slots: Vec<_> = self.slots.iter().map(|s| (s.at.min(text.len()), s.room)).collect();
+        let (width, _) = measure_inline_with(&text, &spans, &slots, font, None, RichLayoutOptions::default());
+        width + 12.0 * self.boxes.len() as f32
+    }
+
+    /// The text as an element, with whatever its links do still to be said.
+    pub fn build(mut self, font: TextStyle, color: Color, align: Align, look: &Theme) -> El {
+        self.finish();
+        let end = self.text.len();
+        self.spans.retain_mut(|s| {
+            s.end = s.end.min(end as u32);
+            s.start < s.end
+        });
+        let cut = |r: &Range<usize>| r.start..r.end.min(end);
+        let mut e = rich(self.text, self.spans)
+            .font(font)
+            .color(color)
+            .align(align)
+            .wrap_anywhere()
+            .selectable(true)
+            .link_menu(false)
+            .selection_color(look.c.primary.alpha(0.25))
+            .span_boxes(self.boxes.iter().map(|(r, b)| (cut(r), *b)))
+            .span_baseline_offsets(self.lifts.iter().map(|(r, l)| (cut(r), *l)))
+            .text_decorations(self.lines.into_iter().map(|l| {
+                let range = l.range();
+                l.with_range(cut(&range))
+            }));
+        for range in self.uncopied {
+            e = e.uncopied(cut(&range));
+        }
+        for (range, face) in self.faces {
+            e = e.replace_range(range, face);
+        }
+        for mut link in self.links {
+            link.end = link.end.min(end as u32);
+            if link.start < link.end {
+                e = e.link(link);
+            }
+        }
+        for slot in self.slots {
+            e = e.inline(slot.at.min(end), slot.room, slot.child);
+        }
+        e
+    }
+}
+
+/// When a link shows its line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Underline {
+    Always(Color),
+    OnHover(Color),
+    Never,
+}
+
+#[cfg(test)]
+#[path = "run_tests.rs"]
+mod tests;
