@@ -18,6 +18,7 @@ mod list;
 mod menu;
 mod pick;
 mod picker;
+mod question_glyph;
 mod radio;
 mod rail;
 mod reorder;
@@ -38,6 +39,7 @@ pub use list::{Folds, ListGroup, divider, empty, fold_heading, group_header, lis
 pub use menu::{At, Entry, Item, Menu, menu_trigger, menus_close_on_blur};
 pub use pick::{PickOption, Repo, RepoMenu, pick_target, pick_target_menu};
 pub use picker::{Picker, PickerGroup, PickerRow, dotted, step};
+pub use question_glyph::question_glyph;
 pub use radio::segmented_radio;
 pub use rail::{rail_pop, rail_trigger};
 pub use reorder::{Axis, Drags, Move, Reorder};
