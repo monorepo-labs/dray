@@ -84,7 +84,7 @@ impl Engine {
                     save(&engine.purges.due);
                 }
                 Err(e) => {
-                    log::warn!("browser profile {folder}: {e}");
+                    log::debug!("browser profile {folder} stays for now: {e}");
                     engine.purge_in(AGAIN, folder, turn);
                 }
             }
