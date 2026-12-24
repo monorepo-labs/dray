@@ -2186,6 +2186,8 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-prs",
+ "ui-vault",
 ]
 
 [[package]]

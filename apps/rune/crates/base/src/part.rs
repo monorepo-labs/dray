@@ -6,7 +6,7 @@ use dray_core::harness::Harness;
 use dray_core::models::{Effort, ModelId};
 use rune::{El, KeyEvent, Tx};
 use serde_json::Value;
-use ui_store::TermTab;
+use ui_store::{Read, TermTab};
 use ui_turns::{Event, Item, Run, Transcript};
 
 use crate::App;
@@ -137,6 +137,8 @@ pub enum Place<'a> {
     /// A model picker over a pick that is no session's. It answers with
     /// [`Action::PickStartModel`].
     StartModel(&'a ModelPick),
+    /// A bot's subagents and background tasks, under its task list.
+    BotRuns(&'a str),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
@@ -242,6 +244,12 @@ pub enum Action {
     },
     /// Put the caret back in the composer on screen.
     FocusComposer,
+    /// A task from a bot's chat or its Tasks tab, which opens as a tab in the
+    /// bot's row. `alone` (⌘-click) goes to it with a row of its own.
+    OpenTask {
+        id: String,
+        alone: bool,
+    },
     /// A merge the reader pressed went through.
     Merged,
     Terminal(TermAct),
@@ -374,6 +382,10 @@ pub trait Part: Sync {
 
     /// One event from the server, after the store has folded it in.
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}
+
+    /// One of the store's own reads landed: a reconnect brings its lists and
+    /// transcripts as replies, which are no event.
+    fn landed(&self, read: &Read, app: &mut App, tx: &mut Tx) {}
 
     /// A key no focused field took. Answer true to claim it.
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
