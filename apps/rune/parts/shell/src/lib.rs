@@ -8,7 +8,6 @@
 mod branch;
 mod titlebar;
 
-use std::cell::Cell;
 use std::time::Duration;
 
 use rune::{El, KeyEvent, Tx, col, el};
@@ -21,9 +20,6 @@ pub struct Shell;
 
 #[derive(Default)]
 struct State {
-    /// Whether the last frame had a panel beside a page. Asking draws the panel,
-    /// so [`size_panes`] reads what the frame found.
-    page_panel: Cell<bool>,
     /// The titlebar row on screen, and the views opened in it.
     row: String,
     views: Vec<View>,
@@ -106,10 +102,13 @@ fn keeps(view: View) -> bool {
 /// Notes what is up, for [`main_column`] to keep once it is not.
 fn remember(app: &mut App) {
     let (up, view, row) = (!paged(app.nav.main()), view(app), row(app).to_string());
+    let run = app.runs.lit(&row).is_some();
     let state = app.part_mut::<State>();
     if state.row != row {
         (state.row, state.views) = (row, Vec::new());
     }
+    // A subagent's view with none lit draws the chat, under the real one's own keys.
+    state.views.retain(|v| *v != View::Run || run);
     if up && keeps(view) && !state.views.contains(&view) {
         state.views.push(view);
     }
@@ -122,10 +121,7 @@ fn size_panes(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
         None => "ade.rightPanelWidth".into(),
     };
     let sidebar = app.sidebar_width().is_some();
-    let panel = match task(app) {
-        Some(_) => app.nav.panel.is_some(),
-        None => state(app).page_panel.get(),
-    };
+    let panel = app.nav.panel.is_some();
     app.panes.sidebar.widen = app.unfolded;
     app.panes.panel.edge = if panel_left(app) { Edge::Right } else { Edge::Left };
     // The new task has none, so the next task's comes up at its own width.
@@ -186,7 +182,6 @@ fn frame(app: &App) -> El {
         Some(_) => app.nav.panel.is_some(),
         None => content.is_some(),
     };
-    state(app).page_panel.set(open && session.is_none());
     shell.panel = content.map(|content| Panel {
         content: col()
             .w_full()

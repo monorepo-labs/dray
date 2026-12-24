@@ -73,7 +73,8 @@ pub fn run(parts: &'static [&'static dyn Part]) {
                 .traffic_lights(9.0, 12.0)
                 .controls(cfg!(target_os = "macos"))
                 .own_frame(true),
-        );
+        )
+        .on_quit(|app, _| app.quit());
     let prefs = Prefs::load(home().join("rune-ui.json"));
     let mut app = App::live(parts, prefs, &host);
     holiday::check(&mut app);

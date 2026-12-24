@@ -183,6 +183,8 @@ Replies and documents. **Wires `rune-kit-core::markdown`**, which already stream
 
 From `text`: over one run, `find_bare_urls` comes before `find_agent_paths`, as a URL wins a tie. `marks::mark` drops unsafe addresses, not unsafe tags, and its `Element` keeps only `href`, `src` and `alt`: the parser of raw HTML drops the tags and caps the nesting, since a stack overflow ends the app. A table cell is capped at 448px. `open_link::LinkOpen` says "system browser" and which machine printed a link; `Action::OpenUrl` needs both when links are wired.
 
+From `issue-panel`: measured in React, blocks stand 16px apart with nothing above the first (`paragraph_margin(0, 16)`), a list's numbers sit in the text at its left edge in the text's colour, each item is 32.75px, and inline code is padded 6px and 22px tall. Rune reads `\[…\]` as math, which React does not. Any image with `.images()` set is never memoised.
+
 Files: `components/chat/Markdown.tsx` `components/chat/MarkdownTable.tsx` `components/chat/LinkDialog.tsx` `components/chat/InlineMark.tsx` `components/chat/FileLink.tsx` `components/MarkdownDoc.tsx`
 
 ### code
@@ -230,6 +232,8 @@ From `wire`: call `ui_wire::network::suspect` when a remote call fails, and give
 
 From `vault`: replace its stand-in, `crates/vault/src/machines.rs`, and hand each remote server's events to `ui_vault::hear`, marking the server connected first.
 
+From `cloud-bots`: until this lands nobody can start a Cloud machine here, so Subscribe and Buy hours only raise a notice. Undo that: in `intro.rs` press `state::subscribe`, in `page.rs` have Buy hours open `HOURS_MENU` as Add agent opens its own, then drop `state::not_yet` and its test. The set-up steps show again by themselves once `list_servers` answers. `start_cloud_machine`, `carry_bot`, `resume_boat` and `list_servers` are the Tauri app's own commands, so `dray-serve` refuses them until they move. `state::land_machines` does two jobs beside `app.cloud.set_servers`: it says a list has landed (`listed`) and reads the bots of each server that comes up. `catch_up`, which hears a list another part lands, does neither yet: move both there before dropping it, or a Cloud user is asked to set up again. Bring each server's kept bots with the list (`serverCache`), or a machine asleep at launch reads as having none and the page wakes it, and read a remote's bots again on its `bots_changed` and `account_changed`.
+
 From `bots`: once `server::call` can reach another server and `start_cloud_machine` answers, turn `State::cloud` on, or drop the flag, so New bot and Edit offer Cloud, and draw `ui_signin::dialog` where `sign_in` in `parts/bots/src/view.rs` has an empty one, with `forget` in its `on_close`. Never test it with a real checkout.
 
 From `new-task`: `app.cloud.set_servers` is all the machine picker reads of a server, so fill it, with every server's projects in the store, and unwrap the `dray://` arguments its calls carry.
@@ -238,9 +242,13 @@ Files: `lib/servers.ts` `lib/serverCache.ts` `lib/heldAnswers.ts` `lib/heldFlags
 
 ### editor
 
-`crates/editor` · needs `text` `kit-controls` · [cases](port/composer.md) · 1,207 lines
+`crates/editor` · needs `text` `icons` `kit-controls` · [cases](port/composer.md) · 1,207 lines
 
-The rich text field: chips, paste, undo, IME, history. React fights `contenteditable`; Rune has `TextEdit` with inline boxes. The composer, reply box and issue comments all sit on it.
+The rich text field: chips, paste, undo, IME, history. React fights `contenteditable`; Rune has `TextEdit` with inline boxes. The composer and the reply box sit on it. An issue's comment box does not: React's is a plain `<textarea>`.
+
+**Built.** An `Editor` holds the draft (a string and a byte caret); `Field` draws it. Give it a `Parse`: `ui_text::highlight` with the issue titles put in. The owner brings the rest: `on_key` for Return, Escape and the menus, `on_paste` to ask the clipboard for files, `take_key` for typing that starts elsewhere, `window_focused` when the window comes and goes, `reveal` after putting a draft in, and `measure` to choose between one line and two rows (not while something is being composed). One `Editor` per session, each drawn under a key of its own (`editor/<session>`): two under one key would share a focus and neither would hear it move.
+
+Left, both small: a right-click or a middle-click past a tag left open puts the caret by the old layout, since Rune focuses the field without `on_input_press` (wait a frame before opening the tag); and Escape scrolls a long draft back to its caret.
 
 Files: `components/composer/RichInput.tsx` `lib/richDom.ts` `lib/richText.ts` `lib/chipCopy.ts` `lib/composerFocus.ts`
 
@@ -458,7 +466,9 @@ Files: `components/chat/PermissionRequest.tsx` `components/chat/QuestionRequest.
 
 The composer: send, stop, drafts, the context ring, the toolbar. At launch it puts back the prompts `cloud` kept through a quit: `app.cloud.take_held()`, joined on with `join_draft` (`App.tsx`'s `takeHeld`).
 
-From `new-task`: key its text by `Start::composer_key`, which is the `session` of its `Typed` and `Compose`, and act `Dictating`. A new task's send acts `Sending(id)` with the session it makes, then clears, opens it, and acts `SendEnded(id, made)`; the page puts a failed one's text back. Start the task with what `Start` holds, `app.cloud.take_boat_warm` where it names a sandbox, and draw the draft hint (`Start::nudged`).
+From `new-task`: key its text by `Start::composer_key`, which is the `session` of its `Typed` and `Compose`. A new task's send acts `Sending(id)` with the session it makes, then clears, opens it, and acts `SendEnded(id, made)`; the page puts a failed one's text back. Start the task with what `Start` holds, `app.cloud.take_boat_warm` where it names a sandbox, and draw the draft hint (`Start::nudged`).
+
+From `browser`: make a new task's session under `app.part_mut::<NewTaskBrowser>().id()`, unless it is one sent again, so it gets the tabs opened on the New task page. `browser` readies the next id on `Sending`.
 
 Files: `components/ChatInput.tsx` `components/composer/SendButton.tsx` `components/composer/ComposerToolbar.tsx` `components/composer/AttachLine.tsx` `components/composer/ContextMeter.tsx` `components/composer/TaskStatus.tsx` `hooks/useDraft.ts` `hooks/useComposerPrefs.ts` `lib/sendLine.ts` `lib/promptSuggestions.ts`
 
@@ -488,7 +498,9 @@ Files: `components/composer/ModelSelector.tsx` `components/composer/ModelLibrary
 
 `parts/mentions` · needs `kit-lists` `editor` `text` `issue-data` `prs` · [cases](port/mentions.md) · 998 lines
 
-The composer's `/` `@` `#` `&` menus.
+The composer's `/` `@` `#` `&` menus. **Done**, on stand-ins for what is not in yet: each file in `parts/mentions/src/owed/` names the crate that replaces it, with its tests to move along. `lib/slash.ts` is `ui_text::slash`.
+
+A composer has five things to do for them, and `parts/mentions/fixtures/composer.rs` does them all: send `Action::Typed` when its text, caret or session changes and when it comes on screen; offer each key to `app.typing_key` before its editor, never while an IME composes; take `Action::Compose`, keeping the focus; send `Action::Sent` before it clears; draw `Place::ComposerMenu` after its card, in an element the card's own size.
 
 Files: `components/composer/BotMentionMenu.tsx` `components/composer/FileMentionMenu.tsx` `components/composer/IssueMentionMenu.tsx` `components/composer/SessionMentionMenu.tsx` `components/composer/SlashCommandMenu.tsx` `components/composer/MentionRepoPicker.tsx` `components/IssueTrackerChips.tsx` `hooks/useBotMentionRepo.ts` `hooks/useFileSearch.ts` `hooks/useSlashCommands.ts` `hooks/useRecentCommands.ts` `lib/slash.ts`
 
@@ -618,7 +630,11 @@ Files: `components/files/FilesView.tsx` `components/files/FileTree.tsx` `compone
 
 `parts/docs` · needs `markdown` `editor` · [cases](port/docs.md) · 1,071 lines
 
-A task's documents, read and edited beside the chat.
+A task's documents, read and edited beside the chat, and markdown in the Files view. **Done**, over a stand-in for the rendered page (`markdown`, which brings the panel's links and the section-by-section mount).
+
+`crates/docs` (`ui-docs`) holds the drafts and the editing controls. This part answers the panel (`panel_tab`, `Action::RefreshPanel`) and `files` (`Place::FileDoc`, `Action::FileRead`, and a close it holds while there are edits). Left to call it: `tabs` draws `tab_icon`; `right-panel` and `splits` draw `controls`; `bot-panel` keeps a Library doc under `library_key`.
+
+`Action::OpenFile` does not say who asked, and React does: a chat's link to markdown opens here, and one from the Files tree or a document in it opens in Files. This part tells them apart by the view on screen, so a markdown link pressed in the panel while Files is up opens in Files.
 
 Files: `components/DocsPanel.tsx` `components/DocEditing.tsx` `hooks/useDocs.ts`
 
@@ -634,7 +650,18 @@ Files: `components/TerminalPane.tsx` `lib/terminal.ts`
 
 `parts/browser` · needs `pages` · [cases](port/browser.md) · 3,432 lines
 
-The browser's own chrome: tabs, address bar, start page, device bar, Settings' tab. Can start against a fake page.
+The browser's own chrome: tabs, address bar, start page, device bar, Settings' tab. **Drawn whole**, against the same `browser_*` calls and events as React. Nothing answers those yet, so ⌘T and Settings' tab stay hidden (`ui_base::Engine::here`, true once `chromium_status` is answered) and a link goes to the system browser.
+
+- `src/calls.rs` is every call and `src/web.rs` what is remembered: tabs, blanks, sizes, shares.
+- `src/icons.rs` loads a page's icon as it comes on screen, off the UI thread, and keeps 128.
+- Its tabs reach the titlebar through `Part::tabs` and `Part::tab`; the row owns their order, ⌘W, ⌘⇧T and the Duplicate menu. A new tab's cards are `app.turns()`, pressed as `Action::Turn`.
+- `Browser` sits above `Tabs` in `PARTS`, so it can keep ⌘T from the row while there is no engine. The + menus leave Browser out then too.
+- The engine draws at `Place::WebPage(browser, tab)`, laid out at the size that place is given. It is composited, so nothing hides or freezes a page under a menu as React must.
+- `NewTaskBrowser` (`crates/base`) is the New task page's browser. The task sent from there takes its id on `Sending`, and its tabs with it; a failed send gives it back.
+- Left, in a second PR: `pages` behind the calls, with page dialogs, permission and password prompts and `flush` before a profile is copied; `ui_base::pages::Pages` lent to `browser-control`, which sweeps idle tabs.
+- For that PR: refuse `chromium_status` where there is no engine to fetch, or Retry shows and does nothing; keep history (200, http and https only) and the saved tabs, which `Pages` does not; `Pages`' tab ids are `u64` and these are `i64`.
+- Later: `Action::OpenUrl` cannot ask for the system browser; `watchers` looks up a bot's chat every frame; a tab icon's whole address is hashed on each draw; visits are kept per session for good.
+- Stand-in: `Web.machines` is empty until `machines` fills it.
 
 Hide the page while `ui_breaks::is_due(app)`.
 
@@ -644,7 +671,15 @@ Files: `components/browser/*` `components/settings/BrowserSettings.tsx` `lib/bro
 
 `parts/browser-control` · needs `pages` `wire` · [cases](port/browser.md) · 0 lines
 
-What agents drive: the `dray browser` verbs, screenshots, recording. No React: it is `src-tauri/src/browser/automation.rs` over a new backend, and the server's `host_call`. Until it lands our hello claims no browser and the server uses headless Chromium.
+What agents drive: the `dray browser` verbs, screenshots, recording. **Written, and waiting for `browser`'s tabs.** The verbs are the Tauri app's own `automation.rs`, compiled in by path and never copied, over [`Pages`](crates/base/src/pages.rs): what it asks of the browser, in 13 calls.
+
+- **To switch it on**, `browser` implements `Pages` over its strip and `ui-pages`, and calls `app.lend_browser` once the engine can run here. That offers the server our browser. A server that has a host asks it more than that, and what no part keeps is an error rather than the server's own answer. So these must be answered first, in `Part::host`: `request`, `reload_servers`, `start_cloud_machine`, `drop_cloud_machine`, `extend_boat`, `show_session`, `selected_session`, `island_links` and dictation's. Only `dray --serve` asks its app: a `dray-serve`, which `./scratch` runs, ignores the offer. Until then the hello offers none and the server uses headless Chromium.
+- **What the engine did by itself** goes to `app.browser_said`: a tab changed, a new document, a console line. The verbs wait on these.
+- **The pane listens for** `browser_driven`, `browser_shooting` and `browser_recording` in `Part::event`, shaped as React's are. A shot asks `Pages` to hold the frame on screen, so there is no still to draw and nothing to acknowledge.
+- **It discards idle tabs too**, since only it knows which are driven or filmed. The pane must not.
+- **Try it on a real page** with [`examples/drive.rs`](parts/browser-control/examples/drive.rs), a small `Pages` over OpenCode's engine.
+- **Only `lend_browser` offers to host**: `App::host` counts once a run, so a part that offers first, for its own questions, keeps the browser from ever being offered. `machines` and `dictation` need a way to add to the offer.
+- Left: in `screenshot --full`, an open `<dialog>` or popover hangs off the screen and not the page, so it shows in every screenful. `console` and `errors` lack what Chromium says itself, a CSP refusal or a CORS block, until `browser` turns on `Log.enable`. No test runs the capture's JavaScript; `drive.rs` does, by hand.
 
 Files: none
 
@@ -687,9 +722,9 @@ Files: `components/IssuesView.tsx` `components/IssueStart.tsx` `lib/issueStart.t
 
 ### issue-panel
 
-`parts/issue-panel` · needs `issue-data` `markdown` `editor` · [cases](port/issues.md) · 1,136 lines
+`parts/issue-panel` · needs `issue-data` `markdown` · [cases](port/issues.md) · 1,136 lines
 
-One issue: body, comments, files, filing a new one.
+One issue: body, comments, files, filing a new one. **Done.** Its data is `ui_issues`': `Spot::Task` for a session's tab, `Spot::Page` for the issues page's pick, which that page sets with `pick_issue`. A plugin's mark is its first letter until `icons` has `TrackerIcon`. A Linear upload in a description is rewritten to an image of its own scheme (`src/uploads.rs`), since Rune's markdown swaps images and not links. A file's download asks where to save it.
 
 Files: `components/IssuePanel.tsx` `components/IssueAsset.tsx` `components/trackers/CommentBox.tsx` `components/trackers/NewIssueDialog.tsx` `lib/newIssue.ts`
 
@@ -734,6 +769,10 @@ Files: `components/UpdateRow.tsx` `components/ServerUpdateDialog.tsx` `component
 `parts/dictation` · needs `composer` · [cases](port/dictation.md) · 1,069 lines
 
 The microphone button, its beam, dictating into the composer. The engine is Rust in `src-tauri`, app-only.
+
+The button and the shortcut are `parts/dictation`. What they do is `crates/dictation`, which the composer reads too: `recorder` is `useRecorder`, and `engine` compiles the desktop's own capture, live decode and model by path. The part answers the app's own transcription commands (`Part::answer`), so `dictation-settings` asks with a plain `app.call`. The beam is `ui_kit::{voice_beam, agent_beam}`; `tabs` and `pages` want the second. Left: transcribing on another server, which waits on `servers`.
+
+For `composer`: draw `Place::ComposerSend` and `Place::ComposerGlow`, take the draft actions (`useDraft.test.ts` holds their rules), call `recorder::draft_written` on every write, and hide Send while `recorder::dictating`. `Action::Dictating` is dictation's to act, so the composer need not. A focused field spends Esc before a part's `key` sees it, so its `on_input_key` must offer it to `recorder::escape` first.
 
 Files: `components/composer/DictateControl.tsx` `components/browser/AgentBeam.tsx` `hooks/useTranscription.ts` `lib/voiceLevel.ts`
 
@@ -823,9 +862,9 @@ Files: `components/chat/BotReply.tsx` `components/chat/Subtasks.tsx` `components
 
 `parts/bot-cards` · needs `prs` `issue-data` `turns` · [cases](port/bot-chat.md) · 918 lines
 
-Merge and issue cards posted in a bot's chat, and the loop that posts a merge card once a task's pull request is ready. **Done**, for one server. What a button says to a task's own agent is `ui_base::to_task`, for `bot-tasks` and `sandbox-bases` to share: `App::send_to_task`, `fix_conflicts_prompt`, `base_fix_prompt`, `fix_asks`.
+Merge and issue cards posted in a bot's chat, and the loop that posts a merge card once a task's pull request is ready. **Done**, for one server. What a button says to a task's own agent is `ui_base::to_task`, for `bot-tasks` and `sandbox-bases` to share: `App::send_to_task`, `fix_conflicts_prompt`, `base_fix_prompt`, `fix_asks`. A button that starts a task calls `App::start_task` (`ui_base::new_task`); `pulls` still has its own copy of those picks.
 
-Waiting on others: `tabs` takes `Action::OpenTask`, which opens the task alone until then; `issue-panel` takes `Action::ShowIssue`, which only shows its tab; `icons` has a plugin tracker's mark; `bot-waiting` calls `record_fix_ask` and `prune_fix_asks`, as `useStalledTasks` does; `machines` brings "Can't merge from here", repositories on another server and a settle held for one that is down.
+Waiting on others: `tabs` takes `Action::OpenTask`, which opens the task alone until then; `icons` has a plugin tracker's mark; `bot-waiting` calls `record_fix_ask` and `prune_fix_asks`, as `useStalledTasks` does; `machines` brings "Can't merge from here", repositories on another server and a settle held for one that is down.
 
 Left: a merge from a card and one from the Tasks tab each tidy the worktree on their own (`removingWorktrees` in React is one set for both), so doing both at once can report a cleanup that worked as failed; the pull request's state icon and `checks_running` are drawn here, in `pulls` and in `bot-tasks`, and belong in `ui_prs`; scrolling a card away drops an open Confirm and a picked method.
 
@@ -873,7 +912,7 @@ Files: `components/settings/ChangelogSettings.tsx` `components/settings/ImportSe
 
 Settings' Transcription tab: models, where they run, the microphone. **Done**, with `useTranscriptionSettings` from `hooks/useTranscription.ts` in `state.rs`.
 
-What a live server leaves out, all for `dictation`: a `dray-serve` refuses `select_transcription_device`, `set_transcription_mute` and `set_transcribe_on`, and always answers `devices: []`, so the tab says "No microphone was found." on a machine that has one. Tauri's app answers all four itself. A second server waits on `machines`.
+The microphone list, `select_transcription_device`, `set_transcription_mute` and `set_transcribe_on` are answered by `dictation` in the app, as Tauri's app does. A second server waits on `machines`.
 
 Files: `components/settings/TranscriptionSettings.tsx`
 
@@ -889,9 +928,9 @@ Files: `components/settings/AccountsSettings.tsx` `components/settings/AcpAgents
 
 `parts/assistants` · needs `settings-rows` · [cases](port/accounts.md) · 528 lines
 
-The Dray account card and the assistants connected to it.
+The Dray account card and the assistants connected to it. **Done.** `settings` draws the card over its tabs; the assistants wait on `servers` to draw `Place::Assistants` under its notes.
 
-From `settings`: answer `Place::SettingsAccount`, above the list of tabs.
+A stand-in to swap out as `machines` lands: the link read in `account.rs`. Left: use `kit::Copied` with `App::copy`, `App::after`, and `Button::cancel` and `action` in place of its own; its Google mark is also in `sign-in`, and `initials` in `settings`.
 
 Files: `components/settings/AccountCard.tsx` `components/settings/AssistantsSettings.tsx` `hooks/useAssistants.ts` `lib/assistants.ts`
 
@@ -899,9 +938,9 @@ Files: `components/settings/AccountCard.tsx` `components/settings/AssistantsSett
 
 `parts/vault-settings` · needs `settings-rows` `vault` · [cases](port/secrets.md) · 774 lines
 
-Settings' Vault tab.
+Settings' Vault tab. **Done.** It answers `SettingsTab("secrets")` and puts Add secret beside the title with `header_action`. The vault itself is `crates/vault`'s.
 
-From main (#2504): after too many wrong passphrases a vault waits. Draw `ui_vault::too_many_tries(vault_wait(app, server))` as the error of Unlock and Change passphrase, keep their button off meanwhile, and pass each refusal through `note_wait` first.
+Left: `machines` must fill `ui_vault::Machines`, `Machine::boat` included, and pass each server's events to `part_vault_settings::hear` as well as `ui_vault::hear`.
 
 Files: `components/settings/SecretDialog.tsx` `components/settings/SecretsSettings.tsx`
 
@@ -909,7 +948,9 @@ Files: `components/settings/SecretDialog.tsx` `components/settings/SecretsSettin
 
 `parts/servers` · needs `settings-rows` `machines` · [cases](port/servers.md) · 1,602 lines
 
-Settings' Servers tab: rows, menus, updates, remote access, the pairing code.
+Settings' Servers tab: rows, menus, updates, remote access, the pairing code. **Done.** The tab puts its filter and Add server beside the title with `header_action`. It asks `add-server` for its dialogs with `Action::Server`, and draws that part's Tailscale controls and `assistants`' section as places.
+
+- `machines` takes over `src/model.rs` and `src/orgs.rs`, and answers `list_servers`, `server_invoke` and the other app-side commands, `server_event` included. Until then the app shows this machine alone. It also calls `ui_vault::hear` for each server, which `state::hear` does today. This machine's dot has no yellow for a try under way: the link says up or down alone.
 
 Files: `components/settings/ServersSettings.tsx`
 
@@ -949,7 +990,11 @@ Files: `components/settings/SandboxesSettings.tsx`
 
 `parts/sandbox-bases` · needs `settings-rows` `cloud` · [cases](port/sandboxes.md) · 1,293 lines
 
-A project's base: its setup, building it, the log. Also the lower half of `SandboxesSettings.tsx`. `CloudSettings`' own page is never mounted; only its shared pieces are needed.
+A project's base: its setup, building it, the log. Also the lower half of `SandboxesSettings.tsx`. `CloudSettings`' own page is never mounted; only its shared pieces are needed. **Done on This Mac's server.** Draws `Place::SandboxSize` and `Place::SandboxBases` in each account's block, and `SettingsTab("sandboxes")` while a base's setup is open. Hears `Action::SandboxChanged` from the sign-ins. See it with `./snap sandbox-bases`.
+
+Left:
+- `updates` could answer `latest_dray` through `Part::answer`; until then no Dray update is offered on a base.
+- `machines`: every call goes to This Mac. `state::call` should go through `app.cloud.sandbox_api(id)` to `boat_key_server(id)`, and `Account::release` take that server's.
 
 Files: `components/settings/CloudSettings.tsx`
 
@@ -957,15 +1002,17 @@ Files: `components/settings/CloudSettings.tsx`
 
 `parts/cloud-bots` · needs `settings-rows` `cloud` `signin` · [cases](port/sandboxes.md) · 781 lines
 
-Settings' Dray Cloud tab: bots that live there.
+Settings' Dray Cloud tab: bots that live there. **Done**, on `app.cloud`, bar buying: Subscribe and Buy hours only say so until `machines` can start what they sell. `agents.rs` is a stand-in for `pickers`.
+
+Left: Move still sends `export_bot` and `import_bot`, which the server refuses since #2503; React now moves a bot in steps it can recover from (`lib/botMove.ts`), and its Move is off while the bot works. `Cloud::move_bot` is the place for it, shared with `bots`. No test has a reply land after the page has closed.
 
 Files: `components/settings/CloudBotsIntro.tsx` `components/settings/CloudBotsSettings.tsx` `components/settings/CloudBotsSetup.tsx`
 
 ### plugin-market
 
-`parts/plugin-market` · needs `settings-rows` · [cases](port/sandboxes.md) · 398 lines
+`parts/plugin-market`, `crates/plugins` · needs `settings-rows` · [cases](port/sandboxes.md) · 398 lines
 
-The marketplace for sandbox and tracker plugins.
+The marketplace for sandbox and tracker plugins. **Done.** The section answers `Place::PluginMarket`, which `sandboxes` draws at the foot of its tab; its Connect button is `Action::ConnectSandbox`. `ui-plugins` holds the listings, install and remove, the install count and every plugin's mark, for `tracker-settings` and `icons` too. Waiting on others: `rows.rs` and the copied prompt give way to `settings-rows`, `ui-plugins`' `installed.rs` to `cloud`, and `state::hold_servers` to `machines`, which is what lets the server menu show.
 
 Files: `components/settings/PluginMarket.tsx` `components/InstallCount.tsx` `lib/pluginMarket.ts`
 

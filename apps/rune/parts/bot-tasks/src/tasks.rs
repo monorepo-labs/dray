@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use rune::{El, ScrollSpec, TextStyle, col, el, row, text};
 use ui_base::{App, Place, fade, type_};
 
-use crate::crew::CrewRow;
 use crate::{crew, groups, menu, pr_of, row as task};
+use ui_base::store::crew::CrewRow;
 
 /// `--panel-foot`: the room a bot's pane keeps for the band its views switch on.
 const FOOT: f32 = 30.0;

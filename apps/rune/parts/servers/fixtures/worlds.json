@@ -1,0 +1,1735 @@
+{
+ "orgs": {
+  "servers": [
+   {
+    "id": "vps",
+    "name": "Hetzner",
+    "named": true,
+    "url": "",
+    "ssh": "ssh root@203.0.113.7",
+    "on": true,
+    "status": "connected",
+    "stage": null,
+    "error": null,
+    "fix": null,
+    "release": "0.36.0",
+    "beta": false,
+    "latest": null,
+    "app": false,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": null,
+    "cloud": false,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "linux"
+   },
+   {
+    "id": "studio",
+    "name": "Mac Studio",
+    "named": true,
+    "url": "wss://k3n8pp.relay.drayhq.com",
+    "ssh": null,
+    "on": true,
+    "status": "connecting",
+    "stage": null,
+    "error": null,
+    "fix": null,
+    "release": "0.36.0",
+    "beta": false,
+    "latest": null,
+    "app": false,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": null,
+    "cloud": false,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "mac"
+   },
+   {
+    "id": "build",
+    "name": "Build box",
+    "named": true,
+    "url": "",
+    "ssh": "ssh -p 2222 deploy@box.example.com",
+    "on": true,
+    "status": "disconnected",
+    "stage": null,
+    "error": "could not reach box.example.com: Connection refused",
+    "fix": null,
+    "release": "0.36.0",
+    "beta": false,
+    "latest": null,
+    "app": false,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": null,
+    "cloud": false,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "linux"
+   },
+   {
+    "id": "find",
+    "name": "Office tower",
+    "named": true,
+    "url": "",
+    "ssh": "ssh office",
+    "on": true,
+    "status": "connecting",
+    "stage": "finding",
+    "error": null,
+    "fix": null,
+    "release": "0.36.0",
+    "beta": false,
+    "latest": null,
+    "app": false,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": null,
+    "cloud": false,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "windows"
+   },
+   {
+    "id": "sandbox",
+    "name": "Preview sandbox",
+    "named": true,
+    "url": "",
+    "ssh": "ssh dray-sandbox",
+    "on": true,
+    "status": "disconnected",
+    "stage": null,
+    "error": null,
+    "fix": null,
+    "release": "0.36.0",
+    "beta": false,
+    "latest": null,
+    "app": false,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": {
+     "phase": "stopped",
+     "stopsAt": null,
+     "warning": false,
+     "note": null
+    },
+    "cloud": false,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "boat"
+   },
+   {
+    "id": "nas",
+    "name": "NAS",
+    "named": true,
+    "url": "ws://10.0.0.4:7317",
+    "ssh": null,
+    "on": false,
+    "status": "disconnected",
+    "stage": null,
+    "error": null,
+    "fix": null,
+    "release": "0.36.0",
+    "beta": false,
+    "latest": null,
+    "app": false,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": null,
+    "cloud": false,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "server"
+   },
+   {
+    "id": "task",
+    "name": "Cloud task",
+    "named": true,
+    "url": "",
+    "ssh": null,
+    "on": true,
+    "status": "connected",
+    "stage": null,
+    "error": null,
+    "fix": null,
+    "release": "0.36.0",
+    "beta": false,
+    "latest": null,
+    "app": false,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": null,
+    "cloud": true,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "cloud"
+   }
+  ],
+  "answers": {
+   "local": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-personal",
+       "name": "Personal",
+       "slug": "personal"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": true,
+     "tailscale": false,
+     "address": "wss://m7q2xk.relay.drayhq.com",
+     "error": null,
+     "need": null,
+     "used": true
+    },
+    "share_machines": {
+     "on": true,
+     "machines": []
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   },
+   "vps": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-personal",
+       "name": "Personal",
+       "slug": "personal"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": false,
+     "tailscale": false,
+     "address": null,
+     "error": null,
+     "need": null,
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   },
+   "studio": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-personal",
+       "name": "Personal",
+       "slug": "personal"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": false,
+     "tailscale": false,
+     "address": null,
+     "error": null,
+     "need": null,
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   },
+   "build": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-acme",
+       "name": "Acme Labs",
+       "slug": "acme"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": false,
+     "tailscale": false,
+     "address": null,
+     "error": null,
+     "need": null,
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   },
+   "find": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-acme",
+       "name": "Acme Labs",
+       "slug": "acme"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": false,
+     "tailscale": false,
+     "address": null,
+     "error": null,
+     "need": null,
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   },
+   "sandbox": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-acme",
+       "name": "Acme Labs",
+       "slug": "acme"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": false,
+     "tailscale": false,
+     "address": null,
+     "error": null,
+     "need": null,
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   },
+   "nas": {
+    "org_link_state": {
+     "linked": null,
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": false,
+     "tailscale": false,
+     "address": null,
+     "error": null,
+     "need": null,
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   }
+  }
+ },
+ "solo": {
+  "servers": [],
+  "answers": {
+   "local": {
+    "org_link_state": {
+     "linked": null,
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": false,
+     "tailscale": false,
+     "address": null,
+     "error": null,
+     "need": null,
+     "used": false
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   }
+  }
+ },
+ "updates": {
+  "servers": [
+   {
+    "id": "behind",
+    "name": "Behind",
+    "named": true,
+    "url": "",
+    "ssh": "ssh root@203.0.113.7",
+    "on": true,
+    "status": "connected",
+    "stage": null,
+    "error": null,
+    "fix": null,
+    "release": "0.36.0",
+    "beta": false,
+    "latest": "0.37.0",
+    "app": false,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": null,
+    "cloud": false,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "linux"
+   },
+   {
+    "id": "landed",
+    "name": "Landed",
+    "named": true,
+    "url": "",
+    "ssh": "ssh root@198.51.100.4",
+    "on": true,
+    "status": "connected",
+    "stage": null,
+    "error": null,
+    "fix": null,
+    "release": "0.36.0",
+    "beta": false,
+    "latest": null,
+    "app": false,
+    "transcription": false,
+    "restarting": true,
+    "terminalTabs": true,
+    "boat": null,
+    "cloud": false,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "linux"
+   },
+   {
+    "id": "mini",
+    "name": "Mac mini",
+    "named": true,
+    "url": "wss://k3n8pp.relay.drayhq.com",
+    "ssh": null,
+    "on": true,
+    "status": "connected",
+    "stage": null,
+    "error": null,
+    "fix": null,
+    "release": null,
+    "beta": false,
+    "latest": "0.48.0",
+    "app": true,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": null,
+    "cloud": false,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "mac"
+   },
+   {
+    "id": "beta",
+    "name": "On beta",
+    "named": true,
+    "url": "",
+    "ssh": "ssh root@192.0.2.9",
+    "on": true,
+    "status": "connected",
+    "stage": null,
+    "error": null,
+    "fix": null,
+    "release": "0.36.0",
+    "beta": true,
+    "latest": null,
+    "app": false,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": null,
+    "cloud": false,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "linux"
+   }
+  ],
+  "answers": {
+   "local": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-personal",
+       "name": "Personal",
+       "slug": "personal"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": false,
+     "tailscale": false,
+     "address": null,
+     "error": null,
+     "need": null,
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   },
+   "behind": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-personal",
+       "name": "Personal",
+       "slug": "personal"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": false,
+     "tailscale": false,
+     "address": null,
+     "error": null,
+     "need": null,
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   },
+   "landed": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-personal",
+       "name": "Personal",
+       "slug": "personal"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": false,
+     "tailscale": false,
+     "address": null,
+     "error": null,
+     "need": null,
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   },
+   "mini": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-personal",
+       "name": "Personal",
+       "slug": "personal"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": false,
+     "tailscale": false,
+     "address": null,
+     "error": null,
+     "need": null,
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   },
+   "beta": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-personal",
+       "name": "Personal",
+       "slug": "personal"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": false,
+     "tailscale": false,
+     "address": null,
+     "error": null,
+     "need": null,
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   }
+  }
+ },
+ "fixes": {
+  "servers": [
+   {
+    "id": "key",
+    "name": "No key",
+    "named": true,
+    "url": "",
+    "ssh": "ssh root@203.0.113.7",
+    "on": true,
+    "status": "disconnected",
+    "stage": null,
+    "error": "The server refused this Mac's key.",
+    "fix": {
+     "kind": "copy",
+     "command": "ssh-copy-id root@203.0.113.7"
+    },
+    "release": "0.36.0",
+    "beta": false,
+    "latest": null,
+    "app": false,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": null,
+    "cloud": false,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "linux"
+   },
+   {
+    "id": "host",
+    "name": "New host",
+    "named": true,
+    "url": "",
+    "ssh": "ssh root@198.51.100.4",
+    "on": true,
+    "status": "disconnected",
+    "stage": null,
+    "error": "This server's key is not known here.",
+    "fix": {
+     "kind": "trust_host",
+     "host": "198.51.100.4",
+     "keyType": "ED25519",
+     "fingerprint": "SHA256:uNiVztksCsDhcc0u9e8BrrJXVGDKQ1ho3vDJ0o2WZBk"
+    },
+    "release": "0.36.0",
+    "beta": false,
+    "latest": null,
+    "app": false,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": null,
+    "cloud": false,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "linux"
+   },
+   {
+    "id": "moved",
+    "name": "Moved tunnel",
+    "named": true,
+    "url": "wss://old1.relay.drayhq.com",
+    "ssh": null,
+    "on": true,
+    "status": "disconnected",
+    "stage": null,
+    "error": "The tunnel at wss://old1.relay.drayhq.com has a new address.",
+    "fix": {
+     "kind": "new_address"
+    },
+    "release": "0.36.0",
+    "beta": false,
+    "latest": null,
+    "app": false,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": null,
+    "cloud": false,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "linux"
+   },
+   {
+    "id": "bare",
+    "name": "No Dray there",
+    "named": true,
+    "url": "",
+    "ssh": "ssh root@192.0.2.9",
+    "on": true,
+    "status": "disconnected",
+    "stage": null,
+    "error": "Dray is not installed on this server.",
+    "fix": {
+     "kind": "install"
+    },
+    "release": "0.36.0",
+    "beta": false,
+    "latest": null,
+    "app": false,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": null,
+    "cloud": false,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "linux"
+   },
+   {
+    "id": "waking",
+    "name": "Waking sandbox",
+    "named": true,
+    "url": "",
+    "ssh": null,
+    "on": true,
+    "status": "connecting",
+    "stage": null,
+    "error": null,
+    "fix": null,
+    "release": "0.36.0",
+    "beta": false,
+    "latest": null,
+    "app": false,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": {
+     "phase": "resuming",
+     "stopsAt": null,
+     "warning": false,
+     "note": null
+    },
+    "cloud": false,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "boat"
+   },
+   {
+    "id": "ending",
+    "name": "Ending sandbox",
+    "named": true,
+    "url": "",
+    "ssh": null,
+    "on": true,
+    "status": "connected",
+    "stage": null,
+    "error": null,
+    "fix": null,
+    "release": "0.36.0",
+    "beta": false,
+    "latest": null,
+    "app": false,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": {
+     "phase": "running",
+     "stopsAt": "2026-01-01T12:07:30Z",
+     "warning": true,
+     "note": null
+    },
+    "cloud": false,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "boat"
+   },
+   {
+    "id": "long",
+    "name": "A server somebody gave a very long name indeed, long enough that no row could ever hold all of it",
+    "named": true,
+    "url": "",
+    "ssh": "ssh administrator@internal.example.com",
+    "on": true,
+    "status": "connected",
+    "stage": null,
+    "error": null,
+    "fix": null,
+    "release": "0.36.0",
+    "beta": false,
+    "latest": null,
+    "app": false,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": null,
+    "cloud": true,
+    "cloudBot": true,
+    "via": null,
+    "viaMachine": null,
+    "kind": "cloud"
+   }
+  ],
+  "answers": {
+   "local": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-personal",
+       "name": "Personal",
+       "slug": "personal"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": true,
+     "tailscale": false,
+     "address": null,
+     "error": null,
+     "need": null,
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   },
+   "key": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-personal",
+       "name": "Personal",
+       "slug": "personal"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": false,
+     "tailscale": false,
+     "address": null,
+     "error": null,
+     "need": null,
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   },
+   "host": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-personal",
+       "name": "Personal",
+       "slug": "personal"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": false,
+     "tailscale": false,
+     "address": null,
+     "error": null,
+     "need": null,
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   },
+   "moved": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-personal",
+       "name": "Personal",
+       "slug": "personal"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": false,
+     "tailscale": false,
+     "address": null,
+     "error": null,
+     "need": null,
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   },
+   "bare": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-personal",
+       "name": "Personal",
+       "slug": "personal"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": false,
+     "tailscale": false,
+     "address": null,
+     "error": null,
+     "need": null,
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   },
+   "waking": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-personal",
+       "name": "Personal",
+       "slug": "personal"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": false,
+     "tailscale": false,
+     "address": null,
+     "error": null,
+     "need": null,
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   },
+   "ending": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-personal",
+       "name": "Personal",
+       "slug": "personal"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": false,
+     "tailscale": false,
+     "address": null,
+     "error": null,
+     "need": null,
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   },
+   "long": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-personal",
+       "name": "Personal",
+       "slug": "personal"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": true,
+     "tailscale": false,
+     "address": null,
+     "error": "The relay refused this server: its account is over the limit.",
+     "need": null,
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   }
+  }
+ },
+ "needs": {
+  "servers": [
+   {
+    "id": "n0",
+    "name": "Install",
+    "named": true,
+    "url": "",
+    "ssh": "ssh root@203.0.113.0",
+    "on": true,
+    "status": "connected",
+    "stage": null,
+    "error": null,
+    "fix": null,
+    "release": "0.36.0",
+    "beta": false,
+    "latest": null,
+    "app": false,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": null,
+    "cloud": false,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "linux"
+   },
+   {
+    "id": "n1",
+    "name": "Download",
+    "named": true,
+    "url": "",
+    "ssh": "ssh root@203.0.113.1",
+    "on": true,
+    "status": "connected",
+    "stage": null,
+    "error": null,
+    "fix": null,
+    "release": "0.36.0",
+    "beta": false,
+    "latest": null,
+    "app": false,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": null,
+    "cloud": false,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "linux"
+   },
+   {
+    "id": "n2",
+    "name": "Start",
+    "named": true,
+    "url": "",
+    "ssh": "ssh root@203.0.113.2",
+    "on": true,
+    "status": "connected",
+    "stage": null,
+    "error": null,
+    "fix": null,
+    "release": "0.36.0",
+    "beta": false,
+    "latest": null,
+    "app": false,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": null,
+    "cloud": false,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "linux"
+   },
+   {
+    "id": "n3",
+    "name": "Sign in",
+    "named": true,
+    "url": "",
+    "ssh": "ssh root@203.0.113.3",
+    "on": true,
+    "status": "connected",
+    "stage": null,
+    "error": null,
+    "fix": null,
+    "release": "0.36.0",
+    "beta": false,
+    "latest": null,
+    "app": false,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": null,
+    "cloud": false,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "linux"
+   },
+   {
+    "id": "n4",
+    "name": "HTTPS",
+    "named": true,
+    "url": "",
+    "ssh": "ssh root@203.0.113.4",
+    "on": true,
+    "status": "connected",
+    "stage": null,
+    "error": null,
+    "fix": null,
+    "release": "0.36.0",
+    "beta": false,
+    "latest": null,
+    "app": false,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": null,
+    "cloud": false,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "linux"
+   },
+   {
+    "id": "n5",
+    "name": "Operator",
+    "named": true,
+    "url": "",
+    "ssh": "ssh root@203.0.113.5",
+    "on": true,
+    "status": "connected",
+    "stage": null,
+    "error": null,
+    "fix": null,
+    "release": "0.36.0",
+    "beta": false,
+    "latest": null,
+    "app": false,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": null,
+    "cloud": false,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "linux"
+   },
+   {
+    "id": "n6",
+    "name": "Taken",
+    "named": true,
+    "url": "",
+    "ssh": "ssh root@203.0.113.6",
+    "on": true,
+    "status": "connected",
+    "stage": null,
+    "error": null,
+    "fix": null,
+    "release": "0.36.0",
+    "beta": false,
+    "latest": null,
+    "app": false,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": null,
+    "cloud": false,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "linux"
+   }
+  ],
+  "answers": {
+   "local": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-personal",
+       "name": "Personal",
+       "slug": "personal"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": true,
+     "tailscale": true,
+     "address": null,
+     "error": null,
+     "need": null,
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   },
+   "n0": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-personal",
+       "name": "Personal",
+       "slug": "personal"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": true,
+     "tailscale": true,
+     "address": null,
+     "error": null,
+     "need": {
+      "kind": "install",
+      "fix": true
+     },
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   },
+   "n1": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-personal",
+       "name": "Personal",
+       "slug": "personal"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": true,
+     "tailscale": true,
+     "address": null,
+     "error": null,
+     "need": {
+      "kind": "install",
+      "fix": false
+     },
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   },
+   "n2": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-personal",
+       "name": "Personal",
+       "slug": "personal"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": true,
+     "tailscale": true,
+     "address": null,
+     "error": null,
+     "need": {
+      "kind": "start",
+      "fix": true
+     },
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   },
+   "n3": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-personal",
+       "name": "Personal",
+       "slug": "personal"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": true,
+     "tailscale": true,
+     "address": null,
+     "error": null,
+     "need": {
+      "kind": "sign_in",
+      "fix": false,
+      "url": null
+     },
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   },
+   "n4": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-personal",
+       "name": "Personal",
+       "slug": "personal"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": true,
+     "tailscale": true,
+     "address": null,
+     "error": null,
+     "need": {
+      "kind": "https",
+      "url": null
+     },
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   },
+   "n5": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-personal",
+       "name": "Personal",
+       "slug": "personal"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": true,
+     "tailscale": true,
+     "address": null,
+     "error": null,
+     "need": {
+      "kind": "operator",
+      "user": "ada"
+     },
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   },
+   "n6": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-personal",
+       "name": "Personal",
+       "slug": "personal"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": true,
+     "tailscale": true,
+     "address": null,
+     "error": null,
+     "need": {
+      "kind": "taken",
+      "target": "http://127.0.0.1:3000"
+     },
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   }
+  }
+ },
+ "locked": {
+  "servers": [
+   {
+    "id": "vps",
+    "name": "Hetzner",
+    "named": true,
+    "url": "",
+    "ssh": "ssh root@203.0.113.7",
+    "on": true,
+    "status": "connected",
+    "stage": null,
+    "error": null,
+    "fix": null,
+    "release": "0.36.0",
+    "beta": false,
+    "latest": null,
+    "app": false,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": null,
+    "cloud": false,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "linux"
+   },
+   {
+    "id": "waiting",
+    "name": "Waiting",
+    "named": true,
+    "url": "",
+    "ssh": "ssh root@198.51.100.4",
+    "on": true,
+    "status": "connected",
+    "stage": null,
+    "error": null,
+    "fix": null,
+    "release": "0.36.0",
+    "beta": false,
+    "latest": null,
+    "app": false,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": null,
+    "cloud": false,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "linux"
+   },
+   {
+    "id": "failed",
+    "name": "Link failed",
+    "named": true,
+    "url": "",
+    "ssh": "ssh root@192.0.2.9",
+    "on": true,
+    "status": "connected",
+    "stage": null,
+    "error": null,
+    "fix": null,
+    "release": "0.36.0",
+    "beta": false,
+    "latest": null,
+    "app": false,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": null,
+    "cloud": false,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "linux"
+   }
+  ],
+  "answers": {
+   "local": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-personal",
+       "name": "Personal",
+       "slug": "personal"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": true,
+     "tailscale": true,
+     "address": "wss://ada-mac.tail1234.ts.net",
+     "error": null,
+     "need": null,
+     "used": true
+    },
+    "share_machines": {
+     "on": false,
+     "machines": []
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   },
+   "vps": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-personal",
+       "name": "Personal",
+       "slug": "personal"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": false,
+     "tailscale": false,
+     "address": null,
+     "error": null,
+     "need": null,
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "locked"
+    }
+   },
+   "waiting": {
+    "org_link_state": {
+     "linked": null,
+     "pending": {
+      "url": "https://www.drayhq.com/link?code=ABCD-EFGH",
+      "shortUrl": "https://www.drayhq.com/link",
+      "code": "ABCD-EFGH",
+      "expiresInSecs": 600
+     },
+     "error": null
+    },
+    "get_remote_access": {
+     "on": false,
+     "tailscale": false,
+     "address": null,
+     "error": null,
+     "need": null,
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   },
+   "failed": {
+    "org_link_state": {
+     "linked": null,
+     "pending": null,
+     "error": "The link expired before anyone approved it."
+    },
+    "get_remote_access": {
+     "on": false,
+     "tailscale": false,
+     "address": null,
+     "error": null,
+     "need": null,
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   }
+  }
+ },
+ "relayed": {
+  "servers": [
+   {
+    "id": "studio",
+    "name": "Mac Studio",
+    "named": true,
+    "url": "wss://k3n8pp.relay.drayhq.com",
+    "ssh": null,
+    "on": true,
+    "status": "connected",
+    "stage": null,
+    "error": null,
+    "fix": null,
+    "release": "0.36.0",
+    "beta": false,
+    "latest": null,
+    "app": false,
+    "transcription": false,
+    "restarting": false,
+    "terminalTabs": true,
+    "boat": null,
+    "cloud": false,
+    "cloudBot": false,
+    "via": null,
+    "viaMachine": null,
+    "kind": "mac"
+   }
+  ],
+  "answers": {
+   "local": {
+    "org_link_state": {
+     "linked": null,
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": false,
+     "tailscale": false,
+     "address": null,
+     "error": null,
+     "need": null,
+     "used": false
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   },
+   "studio": {
+    "org_link_state": {
+     "linked": {
+      "serverName": "x",
+      "org": {
+       "id": "org-personal",
+       "name": "Personal",
+       "slug": "personal"
+      },
+      "site": "https://www.drayhq.com"
+     },
+     "pending": null,
+     "error": null
+    },
+    "get_remote_access": {
+     "on": true,
+     "tailscale": false,
+     "address": "wss://k3n8pp.relay.drayhq.com",
+     "error": null,
+     "need": null,
+     "used": true
+    },
+    "vault_status": {
+     "keeper": "passphrase",
+     "state": "open"
+    }
+   }
+  }
+ }
+}

@@ -58,10 +58,12 @@ pub struct Item<S: 'static> {
     tick: Tick,
     tint: Option<Color>,
     danger: bool,
+    muted: bool,
     danger_ink: bool,
     quiet_icon: bool,
     disabled: bool,
     truncate: bool,
+    max_label: Option<f32>,
     /// Set by the menu, where its width is not its rows' own.
     wrap: bool,
     pointer: bool,
@@ -88,10 +90,12 @@ impl<S: 'static> Item<S> {
             tick: Tick::None,
             tint: None,
             danger: false,
+            muted: false,
             danger_ink: false,
             quiet_icon: false,
             disabled: false,
             truncate: false,
+            max_label: None,
             wrap: false,
             pointer: false,
             act: None,
@@ -185,6 +189,12 @@ impl<S: 'static> Item<S> {
         self
     }
 
+    /// `text-muted-foreground`, taking the full ink while lit.
+    pub fn muted(mut self) -> Self {
+        self.muted = true;
+        self
+    }
+
     /// `text-destructive` on an ordinary item: red until it is lit, then like any other.
     pub fn danger_ink(mut self) -> Self {
         self.danger_ink = true;
@@ -206,6 +216,12 @@ impl<S: 'static> Item<S> {
     pub fn truncate(mut self) -> Self {
         self.truncate = true;
         self
+    }
+
+    /// Cuts the label past this width, however wide the menu is.
+    pub fn max_label(mut self, width: f32) -> Self {
+        self.max_label = Some(width);
+        self.truncate()
     }
 
     /// The hand over the row, where React writes `cursor-pointer` on it.
@@ -923,7 +939,11 @@ impl<S: 'static> Rows<'_, S> {
             true => e.color(rest),
             false => e.color(if open { lit_ink } else { rest }).group_color(lit_ink),
         };
-        let words = if item.danger_ink { c.destructive } else { ink };
+        let words = match (item.danger_ink, item.muted) {
+            (true, _) => c.destructive,
+            (_, true) => c.muted_foreground,
+            _ => ink,
+        };
         let glyph = if item.quiet_icon { c.muted_foreground } else { words };
         // `focus:**:text-accent-foreground`, which a destructive row leaves out.
         let quiet = |e: El| match item.danger {
@@ -938,6 +958,10 @@ impl<S: 'static> Rows<'_, S> {
             (true, _) => label.truncate(),
             (_, true) => label.wrap(),
             _ => label,
+        };
+        let label = match item.max_label {
+            Some(width) => label.max_w(width),
+            None => label,
         };
         let front = row()
             .shrink()

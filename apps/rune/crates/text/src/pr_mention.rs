@@ -17,10 +17,10 @@ pub fn pr_identifier(pr: &PrMark) -> Option<String> {
 
 /// `prs` narrowed to those whose number, title or branch holds `query`, in the
 /// order given. A number matches from its start, so `#13` finds 1349.
-pub fn filter_prs<'a>(prs: &'a [PrMark], query: &str) -> Vec<&'a PrMark> {
+pub fn filter_prs<'a>(prs: impl IntoIterator<Item = &'a PrMark>, query: &str) -> Vec<&'a PrMark> {
     let needle = trim(query).to_lowercase();
     let holds = |text: &str| text.to_lowercase().contains(&needle);
-    prs.iter()
+    prs.into_iter()
         .filter(|pr| {
             needle.is_empty()
                 || pr.number.to_string().starts_with(&needle)

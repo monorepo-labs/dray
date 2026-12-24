@@ -421,7 +421,7 @@ pub fn handle(app: &App, pane: &Resizable, get: fn(&mut App) -> &mut Resizable) 
                 tx.set_cursor(None);
                 let width = get(app).release();
                 // Whatever the second press moved, as a browser's `dblclick` has it.
-                let width = if drag.clicks == 2 {
+                let width = if drag.clicks == 2 && !drag.cancelled {
                     Some(get(app).reset())
                 } else {
                     width

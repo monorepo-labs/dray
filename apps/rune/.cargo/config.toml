@@ -1,0 +1,12 @@
+[env]
+# As apps/desktop/src-tauri/.cargo/config.toml has it: off a Mac the speech
+# engine would link the build machine's BLAS, and need it on every other.
+# NATIVE off, or it is also tuned to that machine's CPU: a build from one with
+# AVX-512 dies on one without. Off means AVX2, FMA and F16C, which
+# `transcription::unsupported` asks for before a model loads.
+TRANSCRIBE_CMAKE_ARGS = "-DTRANSCRIBE_USE_SYSTEM_BLAS=OFF -DGGML_NATIVE=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded"
+
+# The static CRT's other half: one binary cannot mix the engine's `/MT` with
+# the `/MD` Rust picks by default.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
