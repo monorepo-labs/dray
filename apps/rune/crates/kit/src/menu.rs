@@ -26,6 +26,7 @@ pub enum Entry<S: 'static> {
 
 pub struct Item<S: 'static> {
     label: String,
+    detail: Option<String>,
     icon: Option<&'static Icon>,
     hint: Option<String>,
     checked: Option<bool>,
@@ -42,6 +43,7 @@ impl<S: 'static> Item<S> {
     pub fn new(label: impl Into<String>) -> Item<S> {
         Item {
             label: label.into(),
+            detail: None,
             icon: None,
             hint: None,
             checked: None,
@@ -57,6 +59,12 @@ impl<S: 'static> Item<S> {
 
     pub fn icon(mut self, icon: &'static Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// What picking it does, on lines of its own under the label.
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
         self
     }
 
@@ -123,10 +131,10 @@ impl<S: 'static> From<Item<S>> for Entry<S> {
 pub struct Menu<S: 'static> {
     key: String,
     at: At,
+    align: rune::Align,
     width: Option<f32>,
     font: TextStyle,
     glyph: f32,
-    align: rune::Align,
     focus_back: bool,
     entries: Vec<Entry<S>>,
     sub: Option<String>,
@@ -143,10 +151,10 @@ impl<S: 'static> Menu<S> {
         Menu {
             key: key.into(),
             at,
+            align: rune::Align::Start,
             width: None,
             font: TEXT,
             glyph: 16.0,
-            align: rune::Align::Start,
             focus_back: true,
             entries,
             sub: None,
@@ -159,6 +167,12 @@ impl<S: 'static> Menu<S> {
         self
     }
 
+    /// Lines its far edge up with the trigger's, for one at the end of a row.
+    pub fn align_end(mut self) -> Self {
+        self.align = rune::Align::End;
+        self
+    }
+
     /// Rows at the interface's 13px, as the sidebar's menus write `text-ui`.
     pub fn ui_text(mut self) -> Self {
         self.font = type_::UI;
@@ -168,12 +182,6 @@ impl<S: 'static> Menu<S> {
     /// A right-click's menu, whose glyphs `context-menu.tsx` draws at 14px.
     pub fn context(mut self) -> Self {
         self.glyph = 14.0;
-        self
-    }
-
-    /// `align="end"`: its far edge on the trigger's.
-    pub fn align_end(mut self) -> Self {
-        self.align = rune::Align::End;
         self
     }
 
@@ -298,14 +306,10 @@ impl<S: 'static> Rows<'_, S> {
             true => fade(c.destructive, if self.look.dark { 0.2 } else { 0.1 }),
             false => self.look.var("--accent"),
         };
+        let rest = if open { lit } else { Color::TRANSPARENT };
         let mut e = row()
-            .px(6.0)
-            .py(4.0)
             .gap(6.0)
             .items_center()
-            .radius(radius::MD)
-            .hover_group()
-            .fill(if open { lit } else { Color::TRANSPARENT })
             .children(
                 item.icon
                     .map(|i| icon(i, self.glyph).color(glyph_ink).group_color(lit_ink)),
@@ -322,11 +326,21 @@ impl<S: 'static> Rows<'_, S> {
             e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
         }
         if item.checked == Some(true) {
-            e = e.child(icon(&lucide::CHECK, 16.0).color(ink));
+            let size = if item.detail.is_some() { 14.0 } else { 16.0 };
+            e = e.child(icon(&lucide::CHECK, size).color(ink));
         }
         if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
         }
+        if let Some(detail) = item.detail {
+            let detail = text(detail)
+                .font(type_::UI)
+                .color(c.muted_foreground)
+                .group_color(self.look.var("--accent-foreground"))
+                .wrap();
+            e = col().child(e).child(detail);
+        }
+        let e = e.px(6.0).py(4.0).radius(radius::MD).fill(rest).hover_group();
         let mut wired = headless::MenuItem::new(&key, item.label.clone())
             .disabled(item.disabled)
             .visual(e);
