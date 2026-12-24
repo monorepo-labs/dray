@@ -1,0 +1,305 @@
+use std::sync::{Arc, Mutex};
+
+use rune::{Key, Tx};
+use ui_base::store::files::{FileBody, FileState};
+use ui_base::{Action, App, FileAsk, Page, Part, View as Tab, fixture, json};
+
+use super::*;
+
+const CWD: &str = "/home/ada/dray";
+
+type Calls = Arc<Mutex<Vec<(String, Value)>>>;
+
+fn answer(cmd: &str, args: &Value) -> Result<Value, Value> {
+    let entry = |path: &str, is_dir: bool| {
+        let name = path.rsplit('/').next();
+        json!({ "name": name, "path": path, "isDir": is_dir, "ignored": false })
+    };
+    match cmd {
+        "list_dir" => Ok(match args["dir"].as_str().unwrap_or("") {
+            "" => json!([entry("src", true), entry("a.txt", false), entry("b.txt", false)]),
+            "src" => json!([entry("src/lib", true), entry("src/main.ts", false)]),
+            "src/lib" => json!([entry("src/lib/deep.ts", false)]),
+            _ => json!([]),
+        }),
+        "read_file" => match args["path"].as_str() {
+            Some(path) if path.ends_with("gone.txt") => Err(json!("No such file.")),
+            path => Ok(json!({ "kind": "text", "text": format!("text of {}", path.unwrap_or("")) })),
+        },
+        "search_files" => Ok(json!([
+            { "path": "src/lib/deep.ts", "name": "deep.ts", "dir": "src/lib" },
+            { "path": "a.txt", "name": "a.txt", "dir": "" },
+        ])),
+        _ => Ok(Value::Null),
+    }
+}
+
+fn app() -> (App, Calls) {
+    let mut app = App::with_parts(&[&Files]);
+    fixture::world(&mut app);
+    app.nav.page = Page::Task;
+    app.nav.session = Some("working".into());
+    let calls = Calls::default();
+    let log = calls.clone();
+    let cmds = ["list_dir", "read_file", "search_files", "warm_file_index", "watch_docs"];
+    app.answers_by(&cmds, move |cmd, args| {
+        log.lock().unwrap().push((cmd.into(), args.clone()));
+        answer(cmd, args)
+    });
+    (app, calls)
+}
+
+fn shown() -> (App, Calls) {
+    let (mut app, calls) = app();
+    arrive(&mut app, "working", &mut Tx::default());
+    (app, calls)
+}
+
+fn count(calls: &Calls, cmd: &str) -> usize {
+    calls.lock().unwrap().iter().filter(|(c, _)| c == cmd).count()
+}
+
+fn last(calls: &Calls, cmd: &str) -> Value {
+    let calls = calls.lock().unwrap();
+    calls
+        .iter()
+        .rfind(|(c, _)| c == cmd)
+        .map(|(_, a)| a.clone())
+        .unwrap_or_default()
+}
+
+fn at(path: &str) -> String {
+    format!("{CWD}/{path}")
+}
+
+fn press_open(app: &mut App, path: &str, line: Option<u32>) {
+    let (session, path) = ("working".into(), at(path));
+    app.act(Action::OpenFile { session, path, line }, &mut Tx::default());
+}
+
+fn ask(app: &mut App, path: &str, ask: FileAsk) {
+    let (files, path) = ("working".into(), at(path));
+    app.act(Action::File { files, path, ask }, &mut Tx::default());
+}
+
+fn rows(app: &App) -> Vec<String> {
+    let view = view(app, "working").unwrap();
+    view.rows.iter().map(|r| r.entry.path.clone()).collect()
+}
+
+fn active(app: &App) -> Option<&str> {
+    app.store.files.of("working").active.as_deref()
+}
+
+#[test]
+fn arriving_lists_the_root_and_starts_the_index() {
+    let (app, calls) = shown();
+    assert_eq!(rows(&app), ["src", "a.txt", "b.txt"]);
+    assert_eq!(last(&calls, "warm_file_index"), json!({ "cwd": CWD }));
+    assert_eq!(count(&calls, "warm_file_index"), 1);
+}
+
+#[test]
+fn opening_a_file_reads_watches_and_saves_it() {
+    let (mut app, calls) = shown();
+    press_open(&mut app, "a.txt", None);
+    assert_eq!(app.nav.view, Tab::Files);
+    assert_eq!(active(&app), Some(at("a.txt").as_str()));
+    let body = app
+        .store
+        .files
+        .of("working")
+        .current()
+        .unwrap()
+        .text()
+        .unwrap()
+        .to_string();
+    assert_eq!(body, format!("text of {}", at("a.txt")));
+    assert_eq!(
+        last(&calls, "watch_docs"),
+        json!({ "scope": "files", "paths": [at("a.txt")] })
+    );
+    let saved = app.prefs.get(OPEN).unwrap();
+    assert_eq!(
+        saved["working"],
+        json!({ "paths": [at("a.txt")], "active": at("a.txt") })
+    );
+    // Again reads nothing, and moves the line.
+    let reads = count(&calls, "read_file");
+    press_open(&mut app, "a.txt", Some(3));
+    assert_eq!(count(&calls, "read_file"), reads);
+    assert_eq!(app.store.files.of("working").current().unwrap().line, Some(3));
+}
+
+#[test]
+fn an_open_file_unfolds_the_tree_down_to_itself() {
+    let (mut app, _) = shown();
+    press_open(&mut app, "src/lib/deep.ts", None);
+    assert_eq!(
+        rows(&app),
+        ["src", "src/lib", "src/lib/deep.ts", "src/main.ts", "a.txt", "b.txt"]
+    );
+    // A folder shut by hand stays shut until the file is opened afresh.
+    let mut tx = Tx::default();
+    tree::press_row(&mut app, "working", 0, &mut tx);
+    changed(&mut app, "working", &mut tx);
+    assert_eq!(rows(&app), ["src", "a.txt", "b.txt"]);
+    press_open(&mut app, "src/lib/deep.ts", None);
+    assert_eq!(rows(&app).len(), 6);
+}
+
+#[test]
+fn a_file_from_outside_the_folder_leaves_the_tree_alone() {
+    let (mut app, _) = shown();
+    let (session, path) = ("working".into(), "/etc/hosts".into());
+    app.act(
+        Action::OpenFile {
+            session,
+            path,
+            line: None,
+        },
+        &mut Tx::default(),
+    );
+    assert_eq!(rows(&app).len(), 3);
+    assert_eq!(active(&app), Some("/etc/hosts"));
+}
+
+#[test]
+fn closing_saves_and_says_which_tab_went() {
+    let (mut app, calls) = shown();
+    press_open(&mut app, "a.txt", None);
+    press_open(&mut app, "b.txt", None);
+    ask(&mut app, "b.txt", FileAsk::Close);
+    assert_eq!(active(&app), Some(at("a.txt").as_str()));
+    assert_eq!(last(&calls, "watch_docs")["paths"], json!([at("a.txt")]));
+    ask(&mut app, "b.txt", FileAsk::Reopen);
+    assert_eq!(app.store.files.of("working").open.len(), 2);
+    assert_eq!(active(&app), Some(at("a.txt").as_str()));
+    ask(&mut app, "b.txt", FileAsk::Activate);
+    assert_eq!(active(&app), Some(at("b.txt").as_str()));
+    ask(&mut app, "a.txt", FileAsk::Close);
+    ask(&mut app, "b.txt", FileAsk::Close);
+    assert_eq!(app.prefs.get(OPEN), Some(&json!({})));
+}
+
+#[test]
+fn a_file_that_will_not_read_says_why() {
+    let (mut app, _) = shown();
+    press_open(&mut app, "gone.txt", None);
+    let state = &app.store.files.of("working").current().unwrap().state;
+    assert_eq!(*state, FileState::Error("No such file.".into()));
+}
+
+#[test]
+fn a_change_on_disk_reads_the_open_file_again() {
+    let (mut app, calls) = shown();
+    press_open(&mut app, "a.txt", None);
+    let reads = count(&calls, "read_file");
+    Files.event("doc_changed", &json!(at("a.txt")), &mut app, &mut Tx::default());
+    assert_eq!(count(&calls, "read_file"), reads + 1);
+    Files.event("doc_changed", &json!(at("b.txt")), &mut app, &mut Tx::default());
+    assert_eq!(count(&calls, "read_file"), reads + 1);
+}
+
+#[test]
+fn a_turns_end_lists_and_reads_again() {
+    let (mut app, calls) = shown();
+    press_open(&mut app, "a.txt", None);
+    let before = (count(&calls, "list_dir"), count(&calls, "read_file"));
+    let mut tx = Tx::default();
+    Files.event("agent_event", &Value::Null, &mut app, &mut tx);
+    assert_eq!((count(&calls, "list_dir"), count(&calls, "read_file")), before);
+    let ended = json!({ "sessionId": "working", "status": "completed", "modified": null });
+    app.store.event("session_status", &ended);
+    Files.event("session_status", &ended, &mut app, &mut tx);
+    assert_eq!(
+        (count(&calls, "list_dir"), count(&calls, "read_file")),
+        (before.0 + 1, before.1 + 1)
+    );
+}
+
+#[test]
+fn a_deleted_session_takes_its_files_with_it() {
+    let (mut app, _) = shown();
+    press_open(&mut app, "a.txt", None);
+    Files.event("session_deleted", &json!("working"), &mut app, &mut Tx::default());
+    assert!(app.store.files.of("working").open.is_empty());
+    assert_eq!(app.prefs.get(OPEN), Some(&json!({})));
+}
+
+#[test]
+fn saved_files_come_back_and_are_read_on_arrival() {
+    let (mut app, calls) = app();
+    let saved = json!({ "working": { "paths": [at("a.txt"), at("b.txt")], "active": at("b.txt") } });
+    app.prefs.set(OPEN, saved);
+    Files.init(&mut app);
+    assert_eq!(count(&calls, "read_file"), 0);
+    arrive(&mut app, "working", &mut Tx::default());
+    assert_eq!(count(&calls, "read_file"), 2);
+    let file = app.store.files.of("working").current().unwrap();
+    assert!(matches!(file.state, FileState::Ready(FileBody::Text { .. })));
+}
+
+#[test]
+fn the_filter_searches_picks_and_clears() {
+    let (mut app, calls) = shown();
+    let mut tx = Tx::default();
+    list::type_in(&mut app, "working", "de");
+    assert_eq!(
+        last(&calls, "search_files"),
+        json!({ "cwd": CWD, "query": "de", "limit": 25 })
+    );
+    let hit = |app: &App| view(app, "working").unwrap().hit;
+    for (key, to) in [(Key::Down, 1), (Key::Down, 1), (Key::Up, 0), (Key::Up, 0)] {
+        assert!(list::press(&mut app, "working", key, &mut tx));
+        assert_eq!(hit(&app), to);
+    }
+    assert!(list::press(&mut app, "working", Key::Enter, &mut tx));
+    assert_eq!(active(&app), Some(at("src/lib/deep.ts").as_str()));
+    let it = view(&app, "working").unwrap();
+    assert!(it.query.text.is_empty() && it.matches.is_empty());
+    // Escape clears without picking.
+    list::type_in(&mut app, "working", "a");
+    assert!(list::press(&mut app, "working", Key::Escape, &mut tx));
+    assert!(view(&app, "working").unwrap().query.text.is_empty());
+    assert_eq!(app.store.files.of("working").open.len(), 1);
+}
+
+#[test]
+fn the_keyboard_walks_the_tree() {
+    let (mut app, _) = shown();
+    let mut tx = Tx::default();
+    let mut key = |app: &mut App, key: Key| {
+        tree::press(app, "working", key, &mut tx);
+        view(app, "working").unwrap().cursor.clone().unwrap_or_default()
+    };
+    assert_eq!(key(&mut app, Key::Down), "src");
+    assert_eq!(key(&mut app, Key::Right), "src");
+    assert_eq!(rows(&app), ["src", "src/lib", "src/main.ts", "a.txt", "b.txt"]);
+    assert_eq!(key(&mut app, Key::Right), "src/lib");
+    assert_eq!(key(&mut app, Key::Down), "src/main.ts");
+    assert_eq!(key(&mut app, Key::Left), "src");
+    key(&mut app, Key::Left);
+    assert_eq!(rows(&app).len(), 3);
+    assert_eq!(key(&mut app, Key::Down), "a.txt");
+    key(&mut app, Key::Enter);
+    assert_eq!(active(&app), Some(at("a.txt").as_str()));
+}
+
+#[test]
+fn a_video_that_will_not_play_says_why_until_it_is_read_again() {
+    let (mut app, _) = shown();
+    let path = at("clip.mp4");
+    let ok = json!({ "kind": "video", "path": path });
+    app.answers_by(&["read_file", "watch_docs", "list_dir"], move |_, _| Ok(ok.clone()));
+    press_open(&mut app, "clip.mp4", None);
+    let why = |app: &App| viewer::video_failure(app, "working", &at("clip.mp4"));
+    assert_eq!(why(&app), None);
+    viewer::fail_video(&mut app, "working", &path);
+    assert_eq!(why(&app).as_deref(), Some("This video's format can't be played here."));
+    super::read(&mut app, "working", &path);
+    assert_eq!(why(&app), None);
+    app.answers_by(&["read_file"], |_, _| Err(json!("No such file.")));
+    viewer::fail_video(&mut app, "working", &path);
+    assert_eq!(why(&app).as_deref(), Some("No such file."));
+}

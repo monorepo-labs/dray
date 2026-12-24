@@ -1,18 +1,398 @@
-//! The Files view: tree, viewer, editor and its tabs.
+//! The Files view: the session's directory as a tree, a filter over it, and
+//! the file that is open beside them (`FilesView.tsx`, `useOpenFiles.ts`).
 //!
-//! A stand-in. PARTS.md, "files", says what goes here.
+//! The open files are the store's, since the tab row and splits draw them too.
+//! They change here alone, asked for with an [`Action`]. The editor behind a
+//! markdown file is `docs`', at [`Place::FileDoc`].
 
-use rune::El;
-use ui_base::{App, Part, Place, View, stand_in};
+mod list;
+mod resize;
+mod tree;
+mod viewer;
+
+use std::collections::{HashMap, HashSet};
+
+use rune::{El, KeyEvent, TextEdit, Tx, col, row};
+use serde_json::Value;
+use ui_base::store::OpenFiles;
+use ui_base::store::files::{DirEntry, FileBody, FileState};
+use ui_base::{Action, App, FileAsk, Page, Part, Place, Shortcut, View as Tab, error_text, json, pressed};
+
+use tree::TreeRow;
+
+const OPEN: &str = "ade.openFiles";
 
 pub struct Files;
+
+#[derive(Default)]
+struct State {
+    /// What `ade.openFiles` last held.
+    saved: Value,
+    views: HashMap<String, View>,
+    watches: HashMap<&'static str, Watch>,
+    shown: viewer::Shown,
+}
+
+/// One session's list, or one bot row's pick, by its files key. Kept while
+/// another tab is up, so what was unfolded is still unfolded.
+#[derive(Default)]
+struct View {
+    cwd: String,
+    on_screen: bool,
+    busy: bool,
+    listings: HashMap<String, Vec<DirEntry>>,
+    expanded: HashSet<String>,
+    rows: Vec<TreeRow>,
+    /// The keyboard's row, as a path: one that goes costs a step, not a wrong row.
+    cursor: Option<String>,
+    tree_focused: bool,
+    by_keys: bool,
+    /// The opening the tree was last unfolded for.
+    revealed: Option<(String, u32)>,
+    query: TextEdit,
+    matches: Vec<list::Match>,
+    /// Which search is out, and whether one has landed since the box was empty.
+    asked: u64,
+    landed: bool,
+    hit: usize,
+    /// The opening the viewer last centred a line for.
+    centred: Option<(String, u32)>,
+    drag: Option<resize::Drag>,
+}
+
+impl View {
+    fn reflow(&mut self) {
+        self.rows = tree::flatten_tree(&self.listings, &self.expanded);
+    }
+
+    /// Where the cursor is among the rows.
+    fn at(&self) -> Option<usize> {
+        let cursor = self.cursor.as_deref()?;
+        self.rows.iter().position(|r| r.entry.path == cursor)
+    }
+}
+
+/// `watch_docs` for one scope. It replaces the whole set, and two calls can
+/// land in either order, so one waits for the other.
+#[derive(Default)]
+struct Watch {
+    armed: Vec<String>,
+    wanted: Vec<String>,
+    out: bool,
+}
+
+fn state(app: &App) -> &State {
+    app.part::<State>().expect("made in init")
+}
+
+fn view<'a>(app: &'a App, key: &str) -> Option<&'a View> {
+    state(app).views.get(key)
+}
+
+fn view_mut<'a>(app: &'a mut App, key: &str) -> Option<&'a mut View> {
+    app.part_mut::<State>().views.get_mut(key)
+}
+
+/// The session a files key is about: itself, or a pick's `pick:<tab>:<session>`.
+fn session_of(key: &str) -> &str {
+    match key.strip_prefix("pick:") {
+        Some(pick) => pick.rsplit(':').next().unwrap_or(pick),
+        None => key,
+    }
+}
+
+fn scope(key: &str) -> &'static str {
+    if key.starts_with("pick:") { "pick" } else { "files" }
+}
+
+fn cwd(app: &App, key: &str) -> String {
+    let session = app.store.session(session_of(key));
+    session.map(|s| s.cwd.clone()).unwrap_or_default()
+}
+
+fn busy(app: &App, key: &str) -> bool {
+    app.store.status_of(session_of(key)) == ui_base::dray_core::store::SessionStatus::InProgress
+}
 
 impl Part for Files {
     fn id(&self) -> &'static str {
         "files"
     }
 
+    fn init(&self, app: &mut App) {
+        let saved = app.prefs.get(OPEN).cloned().unwrap_or_default();
+        app.store.files = OpenFiles::restore(&saved);
+        app.part_mut::<State>().saved = saved;
+    }
+
     fn draw(&self, place: Place, app: &App) -> Option<El> {
-        matches!(place, Place::View(View::Files, _)).then(|| stand_in(app.look(), "Files"))
+        match place {
+            Place::View(Tab::Files, key) => Some(files(app, key)),
+            _ => None,
+        }
+    }
+
+    fn connected(&self, app: &mut App) {
+        // The server that held the watches has gone, or this is a new one.
+        app.part_mut::<State>().watches.clear();
+        for key in on_screen(app) {
+            tree::relist(app, &key);
+            refresh(app, &key);
+            watch(app, &key);
+        }
+    }
+
+    fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
+        match name {
+            "doc_changed" => {
+                let Some(path) = payload.as_str() else { return };
+                let keys: Vec<String> = state(app).views.keys().cloned().collect();
+                for key in keys {
+                    if app.store.files.of(&key).get(path).is_some() {
+                        read(app, &key, path);
+                    }
+                }
+            }
+            "session_deleted" => {
+                let gone = payload.as_str().or_else(|| payload["sessionId"].as_str());
+                if let Some(id) = gone.filter(|id| app.store.files.forget(id)) {
+                    app.part_mut::<State>().views.remove(id);
+                    save(app);
+                }
+            }
+            _ => {}
+        }
+        for key in on_screen(app) {
+            follow(app, &key);
+        }
+    }
+
+    fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        let is = |s| pressed(app, s, key, tx);
+        let step = is(Shortcut::SubtabNext) as isize - is(Shortcut::SubtabPrev) as isize;
+        let on = app.nav.page == Page::Task && app.nav.view == Tab::Files;
+        let Some(files) = app.nav.session.clone().filter(|_| on && step != 0) else {
+            return false;
+        };
+        // Clamped, as the Diff view's own tabs are.
+        let held = app.store.files.of(&files);
+        let at = held.open.iter().position(|f| Some(&f.path) == held.active.as_ref());
+        let next = at.map_or(-1, |at| at as isize) + step;
+        if let Some(path) = usize::try_from(next).ok().and_then(|i| held.open.get(i)) {
+            let path = path.path.clone();
+            app.store.files.activate(&files, &path);
+            changed(app, &files, tx);
+        }
+        true
+    }
+
+    fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
+        match action {
+            Action::OpenFile { session, path, line } => open(app, session, path, *line, tx),
+            Action::File { files, path, ask } => match ask {
+                FileAsk::Activate => {
+                    app.store.files.activate(files, path);
+                    changed(app, files, tx);
+                }
+                FileAsk::Reopen => {
+                    if app.store.files.reopen(files, path) {
+                        read(app, files, path);
+                    }
+                    changed(app, files, tx);
+                }
+                FileAsk::Close => {
+                    if app.store.files.close(files, path) {
+                        let (session, key) = (files.clone(), format!("file:{path}"));
+                        app.act(Action::TabClosed { session, key }, tx);
+                        changed(app, files, tx);
+                    }
+                }
+            },
+            _ => return false,
+        }
+        true
     }
 }
+
+fn on_screen(app: &App) -> Vec<String> {
+    let views = state(app).views.iter();
+    views.filter(|(_, v)| v.on_screen).map(|(k, _)| k.clone()).collect()
+}
+
+/// Opens `path` among `key`'s files, or goes back to it at `line`.
+fn open(app: &mut App, key: &str, path: &str, line: Option<u32>, tx: &mut Tx) {
+    // A pick's tab is on screen already, and is not its session's own view.
+    if !key.starts_with("pick:") && app.nav.page == Page::Task {
+        app.nav.view = Tab::Files;
+    }
+    if app.store.files.open(key, path, line) {
+        read(app, key, path);
+    }
+    changed(app, key, tx);
+}
+
+/// [`open`] for a path the tree or the filter names, under the session's own directory.
+fn open_relative(app: &mut App, key: &str, path: &str, tx: &mut Tx) {
+    let Some(cwd) = view(app, key).map(|v| v.cwd.clone()) else {
+        return;
+    };
+    let (session, path) = (key.to_string(), format!("{cwd}/{path}"));
+    let line = None;
+    app.act(Action::OpenFile { session, path, line }, tx);
+}
+
+/// What follows any change to which files are open, or which one is in front.
+fn changed(app: &mut App, key: &str, tx: &mut Tx) {
+    save(app);
+    viewer::prune(app, key);
+    if view(app, key).is_some() {
+        watch(app, key);
+        tree::reveal(app, key);
+        viewer::centre(app, key, tx);
+    }
+}
+
+/// Written only where the set, the order or the file in front moved.
+fn save(app: &mut App) {
+    let now = app.store.files.saved();
+    let state = app.part_mut::<State>();
+    if state.saved != now {
+        state.saved = now.clone();
+        app.prefs.set(OPEN, now);
+    }
+}
+
+/// Reads one open file, which stays as it was on screen until the new text lands.
+fn read(app: &mut App, key: &str, path: &str) {
+    let seq = app.store.files.issue(key, path);
+    let (files, at) = (key.to_string(), path.to_string());
+    app.call("read_file", json!({ "path": path }), move |app, reply, tx| {
+        let state = match reply {
+            Ok(body) => match serde_json::from_value::<FileBody>(body) {
+                Ok(body) => FileState::Ready(body),
+                Err(e) => FileState::Error(e.to_string()),
+            },
+            Err(e) => FileState::Error(error_text(&e)),
+        };
+        if !app.store.files.land(&files, &at, seq, state) {
+            return;
+        }
+        viewer::prepare(app, &files, &at);
+        viewer::centre(app, &files, tx);
+        let (files, path) = (files.clone(), at.clone());
+        app.act(Action::FileRead { files, path }, tx);
+    });
+}
+
+/// Reads every open file again: the agent's own writes are why one goes stale.
+fn refresh(app: &mut App, key: &str) {
+    let open = app.store.files.of(key).open.iter();
+    let paths: Vec<String> = open.map(|f| f.path.clone()).collect();
+    paths.iter().for_each(|path| read(app, key, path));
+}
+
+/// Has the server say when an open file changes on disk.
+fn watch(app: &mut App, key: &str) {
+    let open = app.store.files.of(key).open.iter();
+    let paths = open.map(|f| f.path.clone()).collect();
+    let scope = scope(key);
+    app.part_mut::<State>().watches.entry(scope).or_default().wanted = paths;
+    arm(app, scope);
+}
+
+fn arm(app: &mut App, scope: &'static str) {
+    let watch = app.part_mut::<State>().watches.entry(scope).or_default();
+    if watch.out || watch.armed == watch.wanted {
+        return;
+    }
+    watch.out = true;
+    let paths = watch.wanted.clone();
+    let args = json!({ "scope": scope, "paths": paths });
+    app.call("watch_docs", args, move |app, reply, _| {
+        if let Err(e) = reply {
+            log::warn!("watch_docs: {}", error_text(&e));
+        }
+        let watch = app.part_mut::<State>().watches.entry(scope).or_default();
+        watch.out = false;
+        // A failed one counts as made, or it would be asked for without end.
+        watch.armed = paths;
+        arm(app, scope);
+    });
+}
+
+/// The view came on screen, for the first time or again.
+fn arrive(app: &mut App, key: &str, tx: &mut Tx) {
+    let (cwd, busy) = (cwd(app, key), busy(app, key));
+    let state = app.part_mut::<State>();
+    // Each view is its session's alone, and the one before it has gone.
+    state.views.retain(|k, _| k == key || scope(k) != scope(key));
+    let new = !state.views.contains_key(key);
+    let view = state.views.entry(key.into()).or_default();
+    let moved = view.cwd != cwd;
+    (view.cwd, view.busy, view.on_screen) = (cwd, busy, true);
+    if new || moved {
+        list::warm(app, key);
+    }
+    tree::relist(app, key);
+    changed(app, key, tx);
+    refresh(app, key);
+    list::focus(app, key, tx);
+}
+
+/// Puts a session's view up with `query` in its filter, for a snapshot.
+pub fn filter(app: &mut App, key: &str, query: &str) {
+    arrive(app, key, &mut Tx::default());
+    list::type_in(app, key, query);
+}
+
+fn leave(app: &mut App, key: &str) {
+    if let Some(view) = view_mut(app, key) {
+        view.on_screen = false;
+        view.tree_focused = false;
+        view.drag = None;
+    }
+}
+
+/// Lists and reads again when the turn ends, or the session moves to another folder.
+fn follow(app: &mut App, key: &str) {
+    let (cwd, busy) = (cwd(app, key), busy(app, key));
+    let Some(view) = view_mut(app, key) else { return };
+    let ended = std::mem::replace(&mut view.busy, busy) && !busy;
+    let moved = view.cwd != cwd;
+    if moved {
+        view.cwd = cwd;
+        list::warm(app, key);
+    }
+    if moved || ended {
+        tree::relist(app, key);
+    }
+    if ended {
+        refresh(app, key);
+    }
+}
+
+fn files(app: &App, key: &str) -> El {
+    let left = list::on_left(app);
+    let list = list::list(app, key);
+    let viewer = col()
+        .key("viewer")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .child(viewer::viewer(app, key));
+    let (mounted, gone) = (key.to_string(), key.to_string());
+    let sides = if left { [list, viewer] } else { [viewer, list] };
+    row()
+        .key(format!("files:{key}"))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .items_stretch()
+        .on_mount(move |app: &mut App, tx| arrive(app, &mounted, tx))
+        .on_unmount(move |app: &mut App, _| leave(app, &gone))
+        .children(sides)
+        .children(list::handle(app, key))
+}
+
+#[cfg(test)]
+mod tests;
