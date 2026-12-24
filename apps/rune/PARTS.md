@@ -131,7 +131,9 @@ Files: `lib/transcript.ts` `lib/turnWindow.ts` `lib/queueRows.ts` `lib/relay.ts`
 
 `crates/text` · needs nothing · [cases](port/markdown.md) · 2,152 lines
 
-Pure rules over text: what in a prompt or reply is a file, a session, an issue, a PR, a link. With their tests.
+Pure rules over text: what in a prompt or reply is a file, a session, an issue, a PR, a link. With their tests. **Done.** A prompt goes through `highlight::highlight_segments`, a parsed reply through `marks::mark`, or its single rules (`file_link`, `code_path`, `web_link`…) where the parser has hooks of its own. Offsets are bytes. What React keeps in a module (known bots, installed trackers, commands) is passed in `Known`.
+
+`borrowed` holds four small rules whose files belong to `pictures`, `issue-data`, `mentions` and `prs`, since those crates sit above this one: re-export them rather than write them again.
 
 Files: `lib/filePath.ts` `lib/highlight.ts` `lib/markdown.ts` `lib/markdownPlugins.ts` `lib/markdownTable.ts` `lib/mention.ts` `lib/prMention.ts` `lib/sessionTag.ts` `lib/openLink.ts`
 
