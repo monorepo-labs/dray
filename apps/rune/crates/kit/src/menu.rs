@@ -434,6 +434,7 @@ impl<S: 'static> Menu<S> {
             close: close.clone(),
             on_sub: self.on_sub,
             rested: self.rested,
+            search: self.first.clone(),
         };
         let trigger = match &self.at {
             At::Key(anchor, _) => rune::memo::layout_with(anchor, |r| r[2]),
@@ -681,6 +682,8 @@ struct Rows<'a, S: 'static> {
     close: Act<S>,
     on_sub: Option<OnSub<S>>,
     rested: bool,
+    /// Its search holds the focus, which Rune lets no hovered row take.
+    search: Option<String>,
 }
 
 impl<S: 'static> Rows<'_, S> {
@@ -1022,6 +1025,9 @@ impl<S: 'static> Rows<'_, S> {
             // Rune lights no row while a text field holds the caret, as it may here.
             e = e.hover_fill(lit);
         }
+        if let Some(search) = self.search.clone().filter(|_| !item.disabled) {
+            e = pointed(e, level.key.clone(), key.clone(), search);
+        }
         if let Some(on_sub) = &self.on_sub {
             let own = (has_sub && !item.disabled).then(|| level.to(&item.label));
             e = hovered(e, level, &key, own.clone().filter(|_| !open), open_sub, on_sub.clone());
@@ -1034,6 +1040,28 @@ impl<S: 'static> Rows<'_, S> {
         }
         self.picks(e, item.act, item.keep_open)
     }
+}
+
+/// Takes the focus from the field `search` as the pointer moves over the
+/// row, and leaves it with the menu as the pointer goes. Coming in is not
+/// enough: a row that slides under a still pointer as the search narrows takes
+/// nothing from the typing.
+fn pointed(e: El, menu: String, row: String, search: String) -> El {
+    let own = row.clone();
+    e.on_pointer_move_any(move |_, tx| match tx.focused() == Some(row.as_str()) {
+        true => tx.live_only(),
+        false => tx.focus(row.clone(), true),
+    })
+    .on_hover_change_any(move |on, tx| {
+        // The row left lets go before the next takes hold, and the last word wins.
+        if on && !tx.focus_within(&search) {
+            tx.focus(own.clone(), true);
+        } else if !on && tx.focused() == Some(own.as_str()) {
+            tx.focus(menu.clone(), false);
+        } else {
+            tx.live_only();
+        }
+    })
 }
 
 /// A numbered item's key and act, unless it is disabled.

@@ -506,3 +506,31 @@ fn a_menu_with_a_search_starts_there_and_can_give_focus_to_another_than_its_anch
     press(&mut rt, Key::Down);
     assert_eq!(focused(&rt).as_deref(), Some("search"), "by the keys too");
 }
+
+#[test]
+fn below_a_search_the_row_under_the_pointer_takes_the_focus_and_lets_it_go() {
+    let draw = |s: &App, cx: &mut Cx<App>| {
+        cx.web_focus();
+        let look = Look::new(ui_theme::Palette::ALL[0], true, false);
+        let mut layer = Layer::new();
+        if s.open {
+            let search = el().key("search").size(80.0, 24.0).focusable(true);
+            let entries = vec![Entry::El(search), pick("One").into(), pick("Two").into()];
+            Menu::new("m", At::Key("more".into(), Side::Bottom), entries)
+                .first("search")
+                .build(&look, &mut layer, |s: &mut App, _| s.open = false);
+        }
+        let more = el().key("more").size(24.0, 24.0).role("button").focusable(true);
+        let more = menu_trigger(more, |s: &mut App, _: &mut Tx| s.open = true);
+        col().w_full().h_full().child(more).children(layer)
+    };
+    let mut rt = Runtime::new(App::default(), draw, (800.0, 480.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    click(&mut rt, "more");
+    for (over, held) in [("m/1", "m/1"), ("m/2", "m/2"), ("m/1", "m/1"), ("search", "m")] {
+        let (x, y) = rt.find(over).expect("on screen");
+        rt.pointer_move(x, y);
+        wait(&mut rt, 0.05);
+        assert_eq!(focused(&rt).as_deref(), Some(held), "over {over}");
+    }
+}
