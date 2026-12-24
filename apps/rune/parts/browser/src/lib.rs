@@ -6,10 +6,13 @@ mod address;
 mod calls;
 mod chrome;
 mod device;
+mod engine;
+mod hosting;
 mod icons;
 mod marks;
 #[cfg(test)]
 mod pane_tests;
+pub mod prompts;
 pub mod settings;
 mod start;
 mod stopped;
@@ -19,11 +22,13 @@ use rune::{Color, El, KeyEvent, Tx, col, el, row, text};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use ui_base::{
-    Action, App, Engine, NEW_TASK_ROW, NewTaskBrowser, Page, Part, Place, Shortcut, Start, Tab as RowTab, TabAct, View,
-    pressed, type_,
+    Action, App, Engine, HostCall, NEW_TASK_ROW, NewTaskBrowser, Page, Part, Place, Shortcut, Start, Tab as RowTab,
+    TabAct, View, Work, pressed, type_,
 };
 
 use crate::calls::web;
+// By the name `profiles.rs` knows it.
+use crate::engine::headless;
 use crate::web::{Pane, Web, tabs_from};
 
 pub struct Browser;
@@ -35,6 +40,7 @@ impl Part for Browser {
 
     fn init(&self, app: &mut App) {
         app.part_mut::<NewTaskBrowser>();
+        engine::start(app);
         app.call("machine_name", json!({}), |app, reply, _| {
             let name = reply.ok().and_then(|n| n.as_str().map(String::from));
             web(app).host = name.filter(|n| !n.is_empty());
@@ -51,6 +57,7 @@ impl Part for Browser {
                     tab: Some(tab),
                 },
             )),
+            Place::WebPage(session, tab) => engine::view(app, session, tab),
             Place::Page(Page::NewTask) => Some(pane(app, &main(calls::new_task_browser(app)?))),
             Place::SettingsTab("browser") => Some(settings::tab(app)),
             Place::Overlay => Some(watchers(app)),
@@ -124,6 +131,7 @@ impl Part for Browser {
                 let run = payload["run"].as_u64().unwrap_or_default();
                 web(app).drive(run, tab, payload["verb"].as_str(), now);
                 calls::arm(app);
+                prompts::settle(app);
             }
             "browser_recording" => {
                 web(app).record(session, tab, now);
@@ -140,9 +148,29 @@ impl Part for Browser {
                     calls::fetch_tabs(app, &browser);
                 }
             }
-            "session_deleted" => web(app).forget(session),
+            "session_deleted" => {
+                web(app).forget(session);
+                engine::close_session(app, session);
+            }
             _ => {}
         }
+    }
+
+    fn answer(&self, cmd: &str, args: &Value, app: &mut App) -> Option<Work> {
+        engine::answer(cmd, args, app)
+    }
+
+    fn host(&self, call: HostCall, app: &mut App, tx: &mut Tx) -> Option<HostCall> {
+        hosting::host(call, app, tx)
+    }
+
+    fn frame(&self, _: f64, app: &mut App, _: &mut Tx) -> bool {
+        engine::frame(app);
+        false
+    }
+
+    fn quit(&self, app: &mut App) {
+        engine::quit(app);
     }
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
@@ -352,6 +380,7 @@ fn pane(app: &App, pane: &Pane) -> El {
                 Some(size) => stage.child(device::framed(look, size, app.zoom() as f32, page)),
                 None => stage.child(page),
             }
+            .children(prompts::over(app, tab.id))
         }
     };
     let recorded = w
