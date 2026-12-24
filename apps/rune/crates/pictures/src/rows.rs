@@ -260,13 +260,18 @@ pub fn thumb(app: &App, id: &str, root: Option<&Root>, item: &Media, side: f32) 
             .child(frame.absolute(0.0, 0.0))
             .child(play_mark(side));
     };
-    let Drawn { image, .. } = shown(app, &picture.key);
-    let failed = copy_failed(app, &copy_id(id, &picture.key));
-    let e = watched(el().size(side, side), id, root, picture, false);
-    match image {
+    let e = cover(app, id, root, picture, el().size(side, side));
+    let waiting = shown(app, &picture.key).image.is_none() && !copy_failed(app, &copy_id(id, &picture.key));
+    e.children(waiting.then(|| pulse(look, side)))
+}
+
+/// `picture` cropped to fill `frame`, which brings its own size. The frame is
+/// left as it is until the picture comes, and where it never does.
+pub fn cover(app: &App, id: &str, root: Option<&Root>, picture: &Picture, frame: El) -> El {
+    let e = watched(frame, id, root, picture, false);
+    match shown(app, &picture.key).image {
         Some(image) => e.pixels_fit(image.pixels(), SurfaceFit::Fill),
-        None if failed => e,
-        None => e.child(pulse(look, side)),
+        None => e,
     }
 }
 

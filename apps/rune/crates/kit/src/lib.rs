@@ -67,7 +67,7 @@ pub use typing::{RENEW, Typing};
 pub use work::{fold_chevron, refresh_button, todo_list};
 
 use list::TABULAR;
-use rune::{Color, Curve, Easing, El, HelpLook, Side, Spring, SpringPair, el};
+use rune::{Anim, Color, Curve, Easing, El, HelpLook, Side, Spring, SpringPair, Transition, el};
 pub use rune_kit_core::headless;
 use ui_theme::{Theme, fade, radius, type_};
 
@@ -81,7 +81,7 @@ pub type Look = Theme;
 const POPOVER_BLUR: f32 = 24.0;
 
 /// A popover's surface: the fill, and the blur its veil needs to be read over.
-pub(crate) fn popover_surface(look: &Look, surface: El) -> El {
+pub fn popover_surface(look: &Look, surface: El) -> El {
     let fill = look.c.popover;
     let surface = surface.fill(fill);
     // Flat palettes fill it solid, where a blur would cost a pass and show nothing.
@@ -168,6 +168,14 @@ pub fn help_only_keys(e: El, caps: &[String]) -> El {
     // `help_keys` adds caps to words alone, so they go in as Rune stores them.
     let text: String = caps.iter().flat_map(|cap| ["\u{1f}", cap]).collect();
     if text.is_empty() { e } else { e.help(text) }
+}
+
+/// `animate-in` on what React unmounts whole, and so never animates out: `t`
+/// over 150ms of CSS's `ease`.
+pub fn animate_in(e: El, t: Transition) -> El {
+    let ease = Curve::tween(0.15, Easing::EASE);
+    e.transition(Transition::asymmetric(t, Transition::none()))
+        .transition_motion(ease, Anim::INSTANT)
 }
 
 /// A CSS `box-shadow` list, as [`Look::shadow`] answers one.

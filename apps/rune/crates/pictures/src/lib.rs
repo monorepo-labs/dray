@@ -23,7 +23,7 @@ pub use cache::{BUDGET_BYTES, KEPT_FOR_MS, viewed_around};
 pub use load::{Drawn, Pictures, carry, shown, supply, version};
 pub use media_path::{is_recording, is_screenshot};
 pub use near::{NEAR_SCREENS, Root, watch_scroller};
-pub use rows::{Side, gallery, gallery_picture, image_row, media_row, proof_image, thumb, watch};
+pub use rows::{Side, cover, gallery, gallery_picture, image_row, media_row, proof_image, thumb, watch};
 pub use size::{Size, header_size};
 pub use source::{Media, Picture};
 pub use thumbnail::small_thumb;
