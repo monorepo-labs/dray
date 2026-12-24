@@ -143,6 +143,12 @@ pub trait Part: Sync {
     /// A mouse button came up anywhere in the window, once what it was over has heard it.
     fn released(&self, app: &mut App) {}
 
+    /// A key nothing else took, every part and the app's own included: what a
+    /// bare Escape falls back to.
+    fn key_last(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
+
     /// A key no focused field took. Answer true to claim it.
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         false

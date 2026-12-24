@@ -55,8 +55,8 @@ pub fn run(parts: &'static [&'static dyn Part]) {
     let clock = host.handle();
     std::thread::spawn(move || {
         loop {
-            // Rows read "5m", so nothing on screen is staler than half of its own unit.
-            std::thread::sleep(std::time::Duration::from_secs(30));
+            // `useClock.ts`'s own beat.
+            std::thread::sleep(std::time::Duration::from_secs(10));
             clock.update(|app, _| {
                 app.now = ui_store::time::now_millis();
                 app.store.list_version += 1;

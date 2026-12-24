@@ -279,15 +279,25 @@ impl App {
     /// Selects a session, reads its transcript if it is not held, and clears its unread mark.
     pub fn open(&mut self, id: &str) {
         self.nav.page = Page::Task;
+        self.select(id);
+    }
+
+    /// [`App::open`] without leaving the page over the task, if one is up.
+    pub fn select(&mut self, id: &str) {
+        self.store.kept_unread = None;
         if self.nav.session.as_deref() != Some(id) {
             self.nav.view = View::Chat;
             self.nav.session = Some(id.into());
         }
-        if !self.store.chats.contains_key(id) {
-            self.store.open(id);
+        // A read that failed is made again: nobody may have been looking when it did.
+        if !matches!(
+            self.store.chats.get(id).map(|c| &c.load),
+            Some(Load::Loading | Load::Ready)
+        ) {
+            self.store.open(id).load = Load::Loading;
             self.read(Read::Transcript(id.into()));
         }
-        if self.store.seen(id) {
+        if self.nav.page == Page::Task && self.store.seen(id) {
             self.send("mark_session_read", json!({ "sessionId": id, "read": true }));
         }
     }
@@ -356,11 +366,26 @@ impl App {
         match reply {
             (Read::Sessions, list) => self.store.land_sessions(list),
             (Read::Settled, list) => self.store.land_settled(list),
-            (Read::Projects, list) => self.store.land_projects(list),
+            (Read::Projects, list) => {
+                self.store.land_projects(list);
+                self.arrange_projects();
+            }
             (Read::Bots, list) => self.store.land_bots(list),
             (_, previews) => return self.store.land_previews(previews),
         }
         self.read(Read::Previews);
+    }
+
+    /// Puts the projects in the reader's order. Call it again once that has moved.
+    pub fn arrange_projects(&mut self) {
+        let order = self.prefs.get("ade.projectOrder").and_then(|o| o.as_array());
+        let order: Vec<String> = order
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p.as_str().map(Into::into))
+            .collect();
+        ui_store::projects::arrange(&mut self.store.projects, &order);
+        self.store.list_version += 1;
     }
 
     pub(crate) fn signal(&mut self, signal: Signal, tx: &mut Tx) {
@@ -387,7 +412,7 @@ impl App {
             return;
         }
         let Some(id) = self.nav.session.clone() else { return };
-        if self.store.seen(&id) {
+        if self.store.kept_unread.as_ref() != Some(&id) && self.store.seen(&id) {
             self.send("mark_session_read", json!({ "sessionId": id, "read": true }));
         }
     }
@@ -426,7 +451,7 @@ impl App {
                 self.prefs.set("ade.mode", if self.dark() { "light" } else { "dark" });
             }
         } else {
-            return false;
+            return parts.iter().any(|p| p.key_last(key, self, tx));
         }
         true
     }
@@ -468,6 +493,7 @@ mod tests {
     use ui_store::fixture::{event_json, session_json};
 
     use super::*;
+    use crate::dray_core::store::SessionStatus;
 
     const AT: &str = "2026-01-01T00:00:00Z";
 
@@ -500,6 +526,19 @@ mod tests {
     fn asks(app: &App) -> Vec<String> {
         let transcript = app.transcript("s").expect("an open chat");
         transcript.asks.iter().map(|a| a.id.clone()).collect()
+    }
+
+    #[test]
+    fn a_task_marked_unread_stays_so_until_it_is_opened_again() {
+        let tx = &mut Tx::default();
+        let mut app = App::bare();
+        open(&mut app, json!([]));
+        app.open("s");
+        app.store.mark_unread("s");
+        app.see_open(tx);
+        assert_eq!(app.store.status_of("s"), SessionStatus::Completed);
+        app.open("s");
+        assert_eq!(app.store.status_of("s"), SessionStatus::Idle);
     }
 
     #[test]
