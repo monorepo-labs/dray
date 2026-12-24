@@ -658,6 +658,26 @@ mod tests {
     }
 
     #[test]
+    fn a_bot_works_while_its_chat_or_a_routine_does() {
+        let mut store = store();
+        let bot = json!({ "id": "dev", "name": "Dev", "path": "/bots/dev/", "created": AT });
+        store.land_bots(json!([bot]));
+        assert!(!store.bot_working("dev"), "another folder's turn");
+        let rows = [
+            (json!({}), false),
+            (json!({ "status": "in_progress" }), true),
+            (json!({ "status": "in_progress", "routineRun": "r" }), true),
+            (json!({ "status": "in_progress", "archived": true }), false),
+        ];
+        for (mut row, works) in rows {
+            row["cwd"] = json!("/bots/dev");
+            store.land_sessions(json!([session_json("c", "Dev", AT, row.clone())]));
+            assert_eq!(store.bot_working("dev"), works, "{row}");
+        }
+        assert!(!store.bot_working("gone"));
+    }
+
+    #[test]
     fn settling_moves_a_session_between_the_lists_held() {
         let mut store = store();
         let settled = session_json("t", "Two", "2026-01-02T00:00:00Z", json!({ "archived": true }));

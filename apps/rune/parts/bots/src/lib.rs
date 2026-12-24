@@ -6,11 +6,12 @@ mod pick;
 mod server;
 #[cfg(test)]
 mod tests;
+mod unsent;
 mod view;
 
 use rune::{El, Tx, el};
 use serde_json::{Value, json};
-use ui_base::cloud::server_of_path;
+use ui_base::cloud::{Unsent, server_of_path};
 use ui_base::dray_core::bots::Bot;
 use ui_base::store::Read;
 use ui_base::{Action, App, Page, Part, Place, error_text};
@@ -33,6 +34,7 @@ pub struct State {
     /// Whether Cloud is offered. Nothing in the app turns it on until `machines`
     /// is in: its checkout takes real money, and no bot could be made there yet.
     pub cloud: bool,
+    unsent: unsent::Texts,
 }
 
 impl Part for Bots {
@@ -64,6 +66,7 @@ impl Part for Bots {
     }
 
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
+        unsent::heard(app, action);
         let bot = |id: &str| app.store.bots.iter().find(|b| b.id == id).cloned();
         match action {
             Action::Go(Page::NewBot) => form::open_new(app, tx),
@@ -78,6 +81,15 @@ impl Part for Bots {
             }
             _ => return false,
         }
+        true
+    }
+
+    fn take_unsent(&self, session: &str, app: &mut App, tx: &mut Tx) -> Option<Unsent> {
+        Some(unsent::take(app, session, tx))
+    }
+
+    fn put_unsent(&self, session: &str, unsent: &Unsent, app: &mut App, tx: &mut Tx) -> bool {
+        unsent::put(app, session, unsent, tx);
         true
     }
 }
