@@ -1,0 +1,661 @@
+//! The Diff view: what is uncommitted, what has been committed, and the diff of
+//! whichever file is selected (`components/changes/ChangesView.tsx`).
+
+use std::rc::Rc;
+
+use rune::{Cursor, El, ScrollSpec, Side, col, el, memo, row, text};
+use ui_base::kit::{divider, focus_ring};
+use ui_base::theme::Theme;
+use ui_base::{App, Page, Shortcut, View, faces, fade, keycaps, radius, store::time, type_};
+
+use crate::bits::{centred, file_icon, size};
+use crate::changes::split_path;
+use crate::commit::{SubTab, commit_base, default_sub_tab};
+use crate::data::{ChangeSet, ChangedFile, Commit};
+use crate::panel::write_revision;
+use crate::reads::{self, HeadRead, LogKind, LogRead, RangeRead, Slot, Want};
+use crate::{Pose, Turns, busy, fx, held, pane, state};
+
+/// Two lines of the interface's type, which a closed commit message is cut to.
+const CLAMP: usize = 2;
+
+#[derive(Default)]
+pub struct ViewState {
+    /// Drawn now, in the main column or a split.
+    pub shown: bool,
+    turns: Turns,
+    cwd: String,
+    /// `None` until the reader picks or both reads behind the default answer.
+    pick: Option<SubTab>,
+    /// History's open commit.
+    commit: Option<Commit>,
+    branch_sha: Option<String>,
+    working_path: Option<String>,
+    /// One for each commit tab: a shared one would open a file of the same name
+    /// in the other tab's commit.
+    commit_path: Option<String>,
+    branch_path: Option<String>,
+    /// The commit whose whole message is up.
+    message: Option<String>,
+    /// The commit whose message two lines cannot hold.
+    clipped: Option<String>,
+}
+
+impl ViewState {
+    #[cfg(test)]
+    pub fn tab(&self) -> Option<SubTab> {
+        self.pick
+    }
+
+    pub fn pose(&mut self, pose: Pose, cwd: String) {
+        self.cwd = cwd;
+        let file = pose.file.map(str::to_string);
+        self.pick = pose.tab;
+        self.commit = pose.commit.and_then(|c| serde_json::from_value(c).ok());
+        self.message = self.commit.as_ref().filter(|_| pose.message).map(|c| c.sha.clone());
+        match pose.tab {
+            Some(SubTab::Branch) => self.branch_path = file,
+            Some(SubTab::History) => self.commit_path = file,
+            _ => self.working_path = file,
+        }
+    }
+}
+
+fn mine<'a>(app: &'a mut App, id: &str) -> &'a mut ViewState {
+    state(app).views.entry(id.into()).or_default()
+}
+
+/// Everything a draw works out from the reads, by reference.
+struct Now<'a> {
+    head: Option<&'a HeadRead>,
+    working: Option<&'a RangeRead>,
+    branch: Option<&'a LogRead>,
+    history: Option<&'a LogRead>,
+    tab: SubTab,
+    /// The commit open in the pane, whichever of the two tabs opened it.
+    open: Option<&'a Commit>,
+}
+
+fn now<'a>(app: &'a App, id: &str) -> Now<'a> {
+    let all = held(app);
+    let view = all.views.get(id);
+    let log = |kind| all.reads.logs.get(&(id.into(), kind));
+    let working = all.reads.ranges.get(&(id.into(), Slot::Working));
+    let (branch, history) = (log(LogKind::Branch), log(LogKind::History));
+    let tab = view.and_then(|v| v.pick).unwrap_or_else(|| derived(working, branch));
+    let open = match tab {
+        SubTab::Uncommitted => None,
+        // The newest unless one is picked, so the tab opens on a diff.
+        SubTab::Branch => branch.and_then(|b| {
+            let picked = view.and_then(|v| v.branch_sha.as_ref());
+            let held = b.commits.iter().find(|c| Some(&c.sha) == picked);
+            held.or(b.commits.first())
+        }),
+        SubTab::History => view.and_then(|v| v.commit.as_ref()),
+    };
+    Now {
+        head: all.reads.heads.get(id),
+        working,
+        branch,
+        history,
+        tab,
+        open,
+    }
+}
+
+fn derived(working: Option<&RangeRead>, branch: Option<&LogRead>) -> SubTab {
+    let set = working.and_then(|w| w.changes.as_ref());
+    default_sub_tab(
+        set.is_some_and(|s| !s.files.is_empty()),
+        set.is_some(),
+        branch.is_some_and(|b| !b.commits.is_empty()),
+    )
+}
+
+/// ⌘⇧← and ⌘⇧→, only while the view is the one on screen.
+pub fn step(app: &mut App, by: isize) -> bool {
+    let Some(id) = app.nav.session.clone() else {
+        return false;
+    };
+    if app.nav.page != Page::Task || app.nav.view != View::Changes {
+        return false;
+    }
+    let next = now(app, &id).tab.step(by);
+    mine(app, &id).pick = Some(next);
+    true
+}
+
+/// The file picked, or the first: with a pane of its own, opening one hides nothing.
+fn picked<'a>(set: Option<&'a Rc<ChangeSet>>, path: Option<&String>) -> Option<(&'a ChangeSet, &'a ChangedFile)> {
+    let set = set?;
+    let named = set.files.iter().find(|f| Some(&f.path) == path);
+    Some((&**set, named.or(set.files.first())?))
+}
+
+pub fn view(app: &App, id: &str) -> El {
+    let look = app.look();
+    let cwd = app.store.session(id).map(|i| i.cwd.clone()).unwrap_or_default();
+    let effects = effects(app, id, &cwd);
+    let now = now(app, id);
+    let working = now.working.and_then(|w| w.changes.as_ref());
+    if now.head.is_some_and(|h| h.settled && h.tree.is_none()) && working.is_none() {
+        let note = centred(look, "This session is not in a git repository.", false, 24.0);
+        return col().w_full().h_full().min_h(0.0).child(effects).child(note);
+    }
+
+    let none = ViewState::default();
+    let view = held(app).views.get(id).unwrap_or(&none);
+    let of_commit = held(app).reads.ranges.get(&(id.into(), Slot::Commit));
+    let of_commit = of_commit
+        .and_then(|r| r.changes.as_ref())
+        .filter(|_| now.open.is_some());
+    let files = of_commit.map_or(&[][..], |set| &set.files);
+    let (set, path) = match now.tab {
+        SubTab::Uncommitted => (working, &view.working_path),
+        SubTab::Branch => (of_commit, &view.branch_path),
+        SubTab::History => (of_commit, &view.commit_path),
+    };
+    let file = picked(set, path.as_ref());
+    let selected = file.map(|(_, f)| f.path.as_str());
+
+    let list = match now.tab {
+        SubTab::Uncommitted => match working {
+            Some(set) if !set.files.is_empty() => {
+                scroller("changes/working").children(set.files.iter().map(|f| file_row(app, id, f, selected, now.tab)))
+            }
+            Some(_) => said(look, "No uncommitted changes.", false),
+            None => said(look, "Reading the working tree…", false),
+        },
+        SubTab::Branch | SubTab::History => {
+            let (log, kind, empty) = match now.tab {
+                SubTab::Branch => (now.branch, LogKind::Branch, NO_BRANCH),
+                _ => (now.history, LogKind::History, "No commits yet."),
+            };
+            let open = now.open.map(|c| c.sha.as_str());
+            history(app, id, log, kind, open, files, selected, empty)
+        }
+    };
+    let side = col()
+        .w(287.0)
+        .shrink_by(0.0)
+        .h_full()
+        .min_h(0.0)
+        .child(tabs(app, id, now.tab, working.map_or(0, |s| s.files.len())))
+        .child(list);
+
+    let empty = match now.tab {
+        SubTab::History if now.open.is_none() => "Open a commit to see what it changed.",
+        SubTab::Branch if now.open.is_none() => NO_BRANCH,
+        _ => "Select a file to see what changed.",
+    };
+    let main = col()
+        .grow(1.0)
+        .flex_basis(0.0)
+        .min_w(0.0)
+        .h_full()
+        .min_h(0.0)
+        .children(now.open.map(|c| message(app, id, view, c)))
+        .child(pane::pane(app, id, &cwd, file, empty));
+    row()
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(effects)
+        .child(side)
+        .child(el().w(1.0).h_full().shrink_by(0.0).fill(look.c.border))
+        .child(main)
+}
+
+const NO_BRANCH: &str = "This branch has no commits of its own yet.";
+
+/// The reads, each asked again when what it was asked with moves.
+fn effects(app: &App, id: &str, cwd: &str) -> El {
+    let now = now(app, id);
+    let busy = busy(app, id);
+    let ended = held(app).views.get(id).map_or(0, |v| v.turns.ended);
+    let revision = write_revision(app, id, ended);
+    let working = Want {
+        cwd: cwd.into(),
+        baseline: now.head.and_then(|h| h.tree.clone()),
+        head: None,
+        revision: revision.clone(),
+        active: true,
+        busy,
+    };
+    let commit = Want {
+        cwd: cwd.into(),
+        baseline: now.open.map(|c| commit_base(c).into()),
+        head: now.open.map(|c| c.sha.clone()),
+        active: now.open.is_some(),
+        ..Want::default()
+    };
+    // The logs move as a turn ends; what an agent commits before that can wait.
+    let log = |kind: LogKind, active: bool| {
+        let (id, cwd) = (id.to_string(), cwd.to_string());
+        let deps = (cwd.clone(), ended, active);
+        fx(kind.name(), deps, move |app, _| {
+            reads::sync_log(app, &id, kind, &cwd, active);
+        })
+    };
+    let answered = now.working.is_some_and(|w| w.changes.is_some()) && now.branch.is_some_and(|b| b.settled);
+    let undecided = held(app).views.get(id).is_none_or(|v| v.pick.is_none());
+
+    let of = || id.to_string();
+    let (up, down, turns, folder, tip, tree, open, settle) = (of(), of(), of(), of(), of(), of(), of(), of());
+    let (here, there) = (cwd.to_string(), cwd.to_string());
+    let (working_, commit_) = (working.clone(), commit.clone());
+    el().key(format!("changes/view/{id}"))
+        .absolute(0.0, 0.0)
+        .on_mount(move |app: &mut App, _| mine(app, &up).shown = true)
+        .on_unmount(move |app: &mut App, _| {
+            mine(app, &down).shown = false;
+            state(app).reads.hide(&down, &[Slot::Working, Slot::Commit]);
+        })
+        .child(fx("turns", busy, move |app, _| mine(app, &turns).turns.see(busy)))
+        // Another directory is another repository: the tab picked for one says
+        // nothing about the other.
+        .child(fx("folder", cwd, move |app, _| {
+            let view = mine(app, &folder);
+            if view.cwd != here {
+                view.cwd = here.clone();
+                view.pick = None;
+            }
+        }))
+        // On every tool, not the turn's end: a commit made in the middle of one
+        // moves HEAD, and a stale one would list it as uncommitted.
+        .child(fx("head", (cwd, &revision), move |app, _| {
+            reads::sync_head(app, &tip, &there);
+        }))
+        .child(fx("working", &working, move |app, _| {
+            reads::sync_range(app, &tree, Slot::Working, working_.clone());
+        }))
+        .child(log(LogKind::Branch, true))
+        .child(log(LogKind::History, now.tab == SubTab::History))
+        .child(fx("commit", &commit, move |app, _| {
+            reads::sync_range(app, &open, Slot::Commit, commit_.clone());
+        }))
+        // Decided once, when both have answered, and held: worked out on every
+        // draw it would step the reader off what they are reading.
+        .child(fx("settle", answered && undecided, move |app, _| {
+            if answered && undecided {
+                let tab = crate::view::now(app, &settle).tab;
+                mine(app, &settle).pick = Some(tab);
+            }
+        }))
+}
+
+fn tabs(app: &App, id: &str, at: SubTab, uncommitted: usize) -> El {
+    let look = app.look();
+    let c = &look.c;
+    let caps = both_ways(keycaps(app, Shortcut::SubtabPrev), keycaps(app, Shortcut::SubtabNext));
+    let tab = |tab: SubTab| {
+        let on = tab == at;
+        let id = id.to_string();
+        let label = text(tab.label()).font(type_::UI);
+        let mut e = row()
+            .key(format!("changes/tab/{}", tab.label()))
+            .role("button")
+            .label(tab.label())
+            .a11y_selected(on)
+            .px(8.0)
+            .py(4.0)
+            .gap(4.0)
+            .radius(radius::MD)
+            .cursor(Cursor::Pointer)
+            .hover_group();
+        e = if on {
+            e.fill(look.var("--sidebar-accent"))
+                .child(label.color(look.var("--sidebar-accent-foreground")))
+        } else {
+            e.child(label.color(c.muted_foreground).group_color(c.foreground))
+        };
+        let count = (tab == SubTab::Uncommitted && uncommitted > 0)
+            .then(|| text(uncommitted.to_string()).font(type_::UI).color(c.muted_foreground));
+        // Only the caps: the name is on the button. The same ones on each, since
+        // they name the chord and not the way to it from here.
+        focus_ring(look, e.children(count))
+            .help_keys(caps.iter().map(String::as_str))
+            .help_side(Side::Bottom)
+            .on_press(move |app: &mut App| mine(app, &id).pick = Some(tab))
+    };
+    let row = row()
+        .h(35.0)
+        .w_full()
+        .items_center()
+        .gap(2.0)
+        .px(4.0)
+        .children(SubTab::ALL.map(tab));
+    crate::bits::ruled(look, row)
+}
+
+/// Two chords' caps as one hint where only the last differs: `⌘ Shift ←→`.
+fn both_ways(prev: Vec<String>, next: Vec<String>) -> Vec<String> {
+    let same = |a: &[String], b: &[String]| a.split_last().map(|x| x.1) == b.split_last().map(|x| x.1);
+    match (prev.last(), next.last()) {
+        (Some(_), Some(last)) if same(&prev, &next) => {
+            let mut caps = prev.clone();
+            caps.last_mut().expect("it has one").push_str(last);
+            caps
+        }
+        (Some(_), Some(_)) => [prev, vec!["/".into()], next].concat(),
+        (Some(_), None) => prev,
+        _ => next,
+    }
+}
+
+fn scroller(key: &str) -> El {
+    col()
+        .key(key)
+        .scroll(ScrollSpec::default())
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+}
+
+/// A list's one line when it has no rows.
+fn said(look: &Theme, words: impl Into<String>, error: bool) -> El {
+    let c = &look.c;
+    row().w_full().px(12.0).py(24.0).child(
+        text(words.into())
+            .font(type_::UI)
+            .color(if error { c.destructive } else { c.muted_foreground })
+            .wrap()
+            .grow(1.0)
+            .flex_basis(0.0)
+            .min_w(0.0),
+    )
+}
+
+/// `FileList.tsx`'s row: the name first and whole, its directory giving way.
+fn file_row(app: &App, id: &str, file: &ChangedFile, selected: Option<&str>, tab: SubTab) -> El {
+    let look = app.look();
+    let on = selected == Some(file.path.as_str());
+    let version = (
+        look.version(),
+        on,
+        file.added,
+        file.removed,
+        file.binary,
+        &file.old_path,
+    );
+    memo(format!("file/{}", file.path), version, || {
+        let (muted, ink) = (look.c.muted_foreground, look.var("--sidebar-foreground"));
+        let accent = look.var("--sidebar-accent");
+        let (dir, name) = split_path(&file.path);
+        let words = |s: &str, ink| text(s.to_string()).font(type_::UI).color(ink);
+        let path = row()
+            .items_center()
+            .gap(6.0)
+            .grow(1.0)
+            .flex_basis(0.0)
+            .min_w(0.0)
+            .child(words(name, ink))
+            .children((!dir.is_empty()).then(|| words(dir.trim_end_matches('/'), muted).truncate().shrink().min_w(0.0)))
+            .children(
+                file.old_path
+                    .as_ref()
+                    .map(|old| words(&format!("← {}", split_path(old).1), muted)),
+            );
+        let e = row()
+            .key(format!("changes/file/{}", file.path))
+            .role("button")
+            .label(file.path.clone())
+            .a11y_selected(on)
+            .w_full()
+            .shrink_by(0.0)
+            .items_center()
+            .gap(8.0)
+            .py(6.0)
+            .pr(12.0)
+            // The step in is what says these belong to the commit over them.
+            .pl(if tab == SubTab::Uncommitted { 12.0 } else { 24.0 })
+            .cursor(Cursor::Pointer)
+            .help(file.path.clone())
+            .help_delay(0.5)
+            .child(file_icon(look, &file.path))
+            .child(path)
+            .child(size(look, file));
+        let e = if on {
+            e.fill(accent)
+        } else {
+            e.hover_fill(fade(accent, 0.5))
+        };
+        let (id, path) = (id.to_string(), file.path.clone());
+        focus_ring(look, e).on_press(move |app: &mut App| {
+            let view = mine(app, &id);
+            let held = match tab {
+                SubTab::Uncommitted => &mut view.working_path,
+                SubTab::Branch => &mut view.branch_path,
+                SubTab::History => &mut view.commit_path,
+            };
+            *held = Some(path.clone());
+        })
+    })
+}
+
+/// `HistoryList.tsx`: commits, newest first, the open one's files under it.
+#[allow(clippy::too_many_arguments)]
+fn history(
+    app: &App,
+    id: &str,
+    log: Option<&LogRead>,
+    kind: LogKind,
+    open: Option<&str>,
+    files: &[ChangedFile],
+    selected: Option<&str>,
+    empty: &str,
+) -> El {
+    let look = app.look();
+    let c = &look.c;
+    let Some(log) = log else {
+        return said(look, empty, false);
+    };
+    if log.commits.is_empty() {
+        return match &log.error {
+            Some(error) => said(look, error.clone(), true),
+            None if log.loading => said(look, "Reading the history…", false),
+            None => said(look, empty, false),
+        };
+    }
+    let tab = match kind {
+        LogKind::Branch => SubTab::Branch,
+        LogKind::History => SubTab::History,
+    };
+    // Said over the list and never in place of it: a page that failed to load
+    // must not take the commits already here with it.
+    let error = log.error.as_ref().map(|error| {
+        row().w_full().shrink_by(0.0).px(12.0).py(8.0).child(
+            text(error.clone())
+                .font(type_::UI)
+                .color(c.destructive)
+                .wrap()
+                .grow(1.0)
+                .flex_basis(0.0)
+                .min_w(0.0),
+        )
+    });
+    let rows = log.commits.iter().map(|commit| {
+        let on = open == Some(commit.sha.as_str());
+        let list = on.then(|| {
+            col()
+                .w_full()
+                .fill(fade(look.var("--sidebar-accent"), 0.2))
+                .child(divider(look))
+                .children(files.iter().map(|f| file_row(app, id, f, selected, tab)))
+                .child(divider(look))
+        });
+        col()
+            .key(format!("changes/commit/{}", commit.sha))
+            .w_full()
+            .shrink_by(0.0)
+            .child(commit_row(app, id, commit, on, kind))
+            .children(list)
+    });
+    let more = log.has_more.then(|| {
+        let id = id.to_string();
+        let e = row()
+            .key("changes/more")
+            .role("button")
+            .label("Load more")
+            .w_full()
+            .shrink_by(0.0)
+            .px(12.0)
+            .py(8.0)
+            .cursor(Cursor::Pointer)
+            .hover_group()
+            .child(
+                text("Load more")
+                    .font(type_::UI)
+                    .color(c.muted_foreground)
+                    .group_color(c.foreground),
+            );
+        focus_ring(look, e).on_press(move |app: &mut App| reads::load_more(app, &id, kind))
+    });
+    scroller(kind.name()).children(error).children(rows).children(more)
+}
+
+fn commit_row(app: &App, id: &str, commit: &Commit, on: bool, kind: LogKind) -> El {
+    let look = app.look();
+    let when = time::relative(&commit.authored_at, app.now);
+    memo(
+        "row",
+        (look.version(), on, &when, &commit.subject, &commit.author),
+        || {
+            let (muted, ink) = (look.c.muted_foreground, look.var("--sidebar-foreground"));
+            let accent = look.var("--sidebar-accent");
+            let quiet = |s: &str| text(s.to_string()).font(type_::UI).color(muted);
+            let subject = text(commit.subject.clone())
+                .font(type_::UI)
+                .color(ink)
+                .truncate()
+                .w_full();
+            let by = row()
+                .w_full()
+                .items_center()
+                .gap(6.0)
+                .child(faces::person(look, &commit.author, 14.0).shrink_by(0.0))
+                .child(quiet(&commit.author).truncate().shrink().min_w(0.0))
+                .child(quiet("·"))
+                .child(quiet(&when));
+            let e = col()
+                .key("commit")
+                .role("button")
+                .label(commit.subject.clone())
+                .expanded(on)
+                .w_full()
+                .gap(2.0)
+                .px(12.0)
+                .py(8.0)
+                .cursor(Cursor::Pointer)
+                .child(subject)
+                .child(by);
+            let e = if on {
+                e.fill(accent)
+            } else {
+                e.hover_fill(fade(accent, 0.5))
+            };
+            let (id, commit) = (id.to_string(), commit.clone());
+            focus_ring(look, e).on_press(move |app: &mut App| {
+                let view = mine(app, &id);
+                match kind {
+                    // Never shut here: something is always open on this tab.
+                    LogKind::Branch => {
+                        view.branch_sha = Some(commit.sha.clone());
+                        view.branch_path = None;
+                    }
+                    LogKind::History => {
+                        let shut = view.commit.as_ref().is_some_and(|c| c.sha == commit.sha);
+                        view.commit = (!shut).then(|| commit.clone());
+                        view.commit_path = None;
+                    }
+                }
+            })
+        },
+    )
+}
+
+/// `CommitMessage.tsx`: the open commit's words, over the diff they explain.
+fn message(app: &App, id: &str, view: &ViewState, commit: &Commit) -> El {
+    let look = app.look();
+    let c = &look.c;
+    let is = |sha: &Option<String>| sha.as_deref() == Some(&commit.sha);
+    let (open, clipped) = (is(&view.message), is(&view.clipped));
+    let head = row()
+        .w_full()
+        .gap(8.0)
+        .child(
+            text(commit.subject.clone())
+                .font(type_::UI)
+                .color(look.var("--sidebar-foreground"))
+                .wrap()
+                .grow(1.0)
+                .flex_basis(0.0)
+                .min_w(0.0),
+        )
+        .child(
+            text(commit.sha.chars().take(7).collect::<String>())
+                .font(type_::UI.mono())
+                .color(c.muted_foreground),
+        );
+    let body = (!commit.body.is_empty()).then(|| {
+        let words = || {
+            text(commit.body.clone())
+                .font(type_::UI)
+                .color(c.muted_foreground)
+                .wrap()
+                .w_full()
+        };
+        let shown = if open { words() } else { words().max_lines(CLAMP) };
+        // The whole of it, laid out and never seen, is what says whether two
+        // lines hold it at this width. Only while shut: open, it has no answer.
+        let (id, sha) = (id.to_string(), commit.sha.clone());
+        let measure = (!open).then(|| {
+            let whole = words()
+                .shrink_by(0.0)
+                .a11y_hidden()
+                .on_layout(move |app: &mut App, [_, _, _, h]| {
+                    let over = h > type_::UI.line_height * CLAMP as f32 + 1.0;
+                    mine(app, &id).clipped = over.then(|| sha.clone());
+                });
+            col()
+                .key("measure")
+                .w_full()
+                .h(0.0)
+                .clip_x()
+                .clip_y()
+                .dim(0.0)
+                .child(whole)
+        });
+        col().w_full().pt(4.0).child(shown).children(measure)
+    });
+    let more = (clipped || open).then(|| {
+        let (id, sha) = (id.to_string(), commit.sha.clone());
+        let label = if open { "Show less" } else { "Show more" };
+        let e = row()
+            .key("changes/message/more")
+            .role("button")
+            .label(label)
+            .expanded(open)
+            .cursor(Cursor::Pointer)
+            .hover_group()
+            .child(
+                text(label)
+                    .font(type_::UI)
+                    .color(c.muted_foreground)
+                    .group_color(c.foreground),
+            );
+        let e = focus_ring(look, e).on_press(move |app: &mut App| {
+            mine(app, &id).message = (!open).then(|| sha.clone());
+        });
+        row().pt(4.0).child(e)
+    });
+    let all = col()
+        .key(format!("changes/message/{}", commit.sha))
+        .w_full()
+        .px(12.0)
+        .py(8.0)
+        .child(head)
+        .children(body)
+        .children(more);
+    crate::bits::ruled(look, all)
+}
