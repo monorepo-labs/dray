@@ -4,11 +4,13 @@ use std::collections::HashMap;
 
 use rune::{App as Host, AppHandle, El, KeyEvent, Tx};
 use serde_json::{Value, json};
+use ui_cloud::{Cloud, LOCAL, Runner};
 use ui_kit::{At, Layer};
 use ui_store::{Link, Load, PAGE_TURNS, Read, Store, time};
 use ui_theme::{Palette, Theme, shell};
 use ui_wire::{Reply, Signal, Wire, error_text};
 
+use crate::reach::Reach;
 use crate::{Action, Page, PanelTab, Part, Place, Prefs, Shortcut, View, pressed};
 
 /// Where the reader is.
@@ -47,6 +49,8 @@ pub struct App {
     pub store: Store,
     pub nav: Nav,
     pub prefs: Prefs,
+    /// Which machine a task runs on, shared by whatever starts or draws one.
+    pub cloud: Cloud,
     pub menu: Option<OpenMenu>,
     pub window: Cell<WindowFacts>,
     /// Now, in milliseconds. Fixed in a snapshot, so times read the same every run.
@@ -64,7 +68,9 @@ pub struct App {
 impl App {
     /// With no server, no parts and nothing saved: what tests and snapshots start from.
     pub fn bare() -> App {
+        let wire = Wire::fixture(HashMap::new());
         App {
+            cloud: Reach::cloud(&wire, None, Runner::Still, &Prefs::default()),
             store: Store::default(),
             nav: Nav::default(),
             prefs: Prefs::default(),
@@ -73,7 +79,7 @@ impl App {
             now: crate::fixture::NOW,
             parts: &[],
             held: HashMap::new(),
-            wire: Wire::fixture(HashMap::new()),
+            wire,
             handle: None,
             looks: looks(Palette::Default),
             layer: RefCell::default(),
@@ -105,6 +111,7 @@ impl App {
         );
         let handle = host.handle();
         app.wire = Wire::attach(move |signal| handle.update(move |app, tx| app.signal(signal, tx)));
+        app.cloud = Reach::cloud(&app.wire, app.handle.clone(), Runner::live(), &app.prefs);
         app.init_parts();
         app
     }
@@ -116,6 +123,7 @@ impl App {
     }
 
     pub(crate) fn fixture_wire(&mut self, wire: Wire) {
+        self.cloud.set_host(Reach::host(&wire, None));
         self.wire = wire;
     }
 
@@ -221,6 +229,31 @@ impl App {
         });
     }
 
+    /// Waits on `work` off the UI thread, then runs `land` on it with what came
+    /// back: how a handler follows something [`App::cloud`] answers with. A
+    /// snapshot's lands before this returns, unless it had to wait for more
+    /// than a call.
+    pub fn wait<T: Send + 'static>(
+        &mut self,
+        work: impl Future<Output = T> + Send + 'static,
+        land: impl FnOnce(&mut App, T, &mut Tx) + Send + 'static,
+    ) {
+        let runner = self.cloud.runner().clone();
+        match self.handle.clone() {
+            Some(handle) => runner.spawn(async move {
+                let out = work.await;
+                handle.update(move |app, tx| land(app, out, tx));
+            }),
+            None => {
+                let (send, out) = std::sync::mpsc::channel();
+                runner.spawn(async move { drop(send.send(work.await)) });
+                if let Ok(out) = out.try_recv() {
+                    land(self, out, &mut Tx::default());
+                }
+            }
+        }
+    }
+
     /// Runs `f` on the UI thread from any other, with the app to change.
     /// `None` in a snapshot.
     pub fn handle(&self) -> Option<AppHandle<App>> {
@@ -319,10 +352,12 @@ impl App {
         match signal {
             Signal::Up => {
                 self.store.connected();
+                self.cloud.connected();
                 parts.iter().for_each(|p| p.connected(self));
             }
             Signal::Down(reason) => self.store.dropped(reason),
             Signal::Event { name, payload } => {
+                self.cloud.event(LOCAL, &name, &payload);
                 for read in self.store.event(&name, &payload) {
                     self.read(read);
                 }
