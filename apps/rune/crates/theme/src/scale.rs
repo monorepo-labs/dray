@@ -54,6 +54,10 @@ pub mod shell {
     pub const GAP: f32 = 6.0;
     pub const SIDEBAR_MIN: f32 = 240.0;
     pub const SIDEBAR_DEFAULT: f32 = 240.0;
+    /// The sidebar's icon-only form.
+    pub const SIDEBAR_RAIL: f32 = 56.0;
+    pub const PANEL_MIN: f32 = 320.0;
+    pub const PANEL_DEFAULT: f32 = 512.0;
     /// The transcript's and the composer's column.
     pub const COLUMN: f32 = 768.0;
 }

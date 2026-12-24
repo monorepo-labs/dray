@@ -9,6 +9,7 @@
 mod button;
 mod dialog;
 mod field;
+pub mod frame;
 mod list;
 mod menu;
 mod tabs;

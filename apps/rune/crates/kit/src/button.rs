@@ -56,6 +56,7 @@ pub struct Button {
     muted: bool,
     disabled: bool,
     open: Option<bool>,
+    over: Option<rune::Color>,
 }
 
 impl Button {
@@ -72,6 +73,7 @@ impl Button {
             muted: false,
             disabled: false,
             open: None,
+            over: None,
         }
     }
 
@@ -114,6 +116,12 @@ impl Button {
     /// `text-muted-foreground`, taking the full ink on hover.
     pub fn muted(mut self) -> Self {
         self.muted = true;
+        self
+    }
+
+    /// The ink on hover, where it is not the variant's own.
+    pub fn hover_ink(mut self, ink: rune::Color) -> Self {
+        self.over = Some(ink);
         self
     }
 
@@ -175,10 +183,10 @@ impl Button {
             _ => e,
         };
         let tint = |e: El| {
-            if self.muted {
-                e.color(rest_ink).group_color(ink)
-            } else {
-                e.color(ink)
+            let e = e.color(rest_ink);
+            match self.over.or(self.muted.then_some(ink)) {
+                Some(over) => e.group_color(over),
+                None => e,
             }
         };
         if let Some(i) = self.icon {
