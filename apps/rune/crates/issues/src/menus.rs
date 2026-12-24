@@ -2,9 +2,9 @@
 //! (`components/IssueMenus.tsx`). One pair for every place that offers them.
 
 use dray_core::issues::{IssuePriority, IssueState};
-use rune::{El, HasPopup, Key, KeyEvent, Side, Tx, el};
+use rune::{El, Side, Tx, el};
 use ui_base::App;
-use ui_base::kit::{At, Entry, Item, Menu};
+use ui_base::kit::{At, Entry, Item, Menu, menu_trigger};
 use ui_base::theme::radius;
 
 use crate::marks::{priority_icon, priority_label, state_icon};
@@ -136,11 +136,10 @@ fn float(app: &App, id: &str, issue: &IssueName, choices: impl FnOnce() -> Vec<C
 fn glyph_button(app: &App, id: String, label: &str, glyph: El) -> El {
     let look = app.look();
     let open = app.menu(&id).is_some();
-    let below = id.clone();
-    el().key(id.clone())
+    let trigger = el()
+        .key(id.clone())
         .role("button")
         .label(label)
-        .has_popup(HasPopup::Menu)
         .expanded(open)
         .focusable(true)
         // Pulled back out as margin, so the room to press doesn't move the row.
@@ -150,20 +149,12 @@ fn glyph_button(app: &App, id: String, label: &str, glyph: El) -> El {
         .radius(radius::MD)
         .hover_fill(look.var("--sidebar-accent"))
         .focus_ring(2.0, 0.0, look.var("--sidebar-ring"))
-        .press_on_return()
-        .on_key(move |app: &mut App, key: &KeyEvent, _: &mut Tx| {
-            let down = key.key == Key::Down && app.menu(&below).is_none();
-            if down {
-                app.open_menu(below.clone(), At::Key(below.clone(), Side::Bottom));
-            }
-            down
-        })
-        .on_press(move |app: &mut App, _: &mut Tx| {
-            let shut = app.menu(&id).is_none();
-            app.menu = None;
-            if shut {
-                app.open_menu(id.clone(), At::Key(id.clone(), Side::Bottom));
-            }
-        })
-        .child(glyph)
+        .child(glyph);
+    menu_trigger(trigger, move |app: &mut App, _: &mut Tx| {
+        let shut = app.menu(&id).is_none();
+        app.menu = None;
+        if shut {
+            app.open_menu(id.clone(), At::Key(id.clone(), Side::Bottom));
+        }
+    })
 }

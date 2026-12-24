@@ -11,7 +11,7 @@ pub mod mention;
 pub mod open_link;
 pub mod pr_mention;
 pub mod session_tag;
-mod space;
+pub mod space;
 pub mod table;
 
 /// A text after a pick landed in it, and where the caret goes.

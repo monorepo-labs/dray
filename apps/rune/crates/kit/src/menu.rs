@@ -9,11 +9,11 @@ use rune::{
 use ui_icons::lucide;
 use ui_theme::{fade, radius, type_};
 
-use crate::field::keycap;
 use crate::{Layer, Look, SHADOW_LG, SHADOW_MD, headless, popover_surface, shadows};
 
 type Act<S> = Rc<dyn Fn(&mut S, &mut Tx)>;
 type OnSub<S> = Rc<dyn Fn(&mut S, Option<String>)>;
+type Hover<S> = Rc<dyn Fn(&mut S, bool, &mut Tx)>;
 
 /// Where a menu opens from.
 #[derive(Clone, Debug, PartialEq)]
@@ -59,11 +59,14 @@ pub struct Item<S: 'static> {
     danger: bool,
     disabled: bool,
     truncate: bool,
+    /// Set by the menu, where its width is not its rows' own.
+    wrap: bool,
     pointer: bool,
     act: Option<Act<S>>,
     sub: Vec<Entry<S>>,
     sub_size: Size,
     keep_open: bool,
+    title: Option<String>,
 }
 
 impl<S: 'static> Item<S> {
@@ -83,17 +86,25 @@ impl<S: 'static> Item<S> {
             danger: false,
             disabled: false,
             truncate: false,
+            wrap: false,
             pointer: false,
             act: None,
             sub: Vec::new(),
             sub_size: Size::default(),
             keep_open: false,
+            title: None,
         }
     }
 
     /// The whole row as the caller draws it, padding included. The label goes on naming it.
     pub fn drawn(mut self, e: El) -> Self {
         self.drawn = Some(Box::new(e));
+        self
+    }
+
+    /// Said on hover, where the label alone may not tell two rows apart.
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
         self
     }
 
@@ -128,7 +139,6 @@ impl<S: 'static> Item<S> {
     }
 
     /// The number key that picks this row while its list is up, drawn as a cap.
-    /// On a row that can be checked the cap has the check's place, until it is checked.
     pub fn digit(mut self, digit: u8) -> Self {
         self.digit = Some(digit);
         self
@@ -256,7 +266,12 @@ pub struct Menu<S: 'static> {
     on_sub: Option<OnSub<S>>,
     modal: bool,
     returns: bool,
+    rested: bool,
+    on_hover: Option<Hover<S>>,
 }
+
+/// Seconds before a row's `title` shows, about a browser's own.
+const TITLE_DELAY: f64 = 0.7;
 
 pub(crate) const TEXT: TextStyle = TextStyle {
     line_height: 20.0,
@@ -286,6 +301,8 @@ impl<S: 'static> Menu<S> {
             on_sub: None,
             modal: true,
             returns: true,
+            rested: false,
+            on_hover: None,
         }
     }
 
@@ -353,6 +370,18 @@ impl<S: 'static> Menu<S> {
         self
     }
 
+    /// Opened by resting on its trigger, so it takes no focus and blocks nothing.
+    pub fn rested(mut self, rested: bool) -> Self {
+        self.rested = rested;
+        self
+    }
+
+    /// Hears the pointer come onto the menu and leave it.
+    pub fn on_hover(mut self, on_hover: impl Fn(&mut S, bool, &mut Tx) + 'static) -> Self {
+        self.on_hover = Some(Rc::new(on_hover));
+        self
+    }
+
     /// Which submenu is open, by its row's label, and what to tell when that
     /// changes. One inside another is their labels with a newline between.
     pub fn submenus(mut self, open: Option<String>, on_sub: impl Fn(&mut S, Option<String>) + 'static) -> Self {
@@ -372,6 +401,7 @@ impl<S: 'static> Menu<S> {
             sub_min: if context { MIN_WIDTH } else { SUB_MIN_WIDTH },
             close: close.clone(),
             on_sub: self.on_sub,
+            rested: self.rested,
         };
         let trigger = match &self.at {
             At::Key(anchor, _) => rune::memo::layout_with(anchor, |r| r[2]),
@@ -397,7 +427,13 @@ impl<S: 'static> Menu<S> {
 
         let blurred = close.clone();
         on_blur::<S>().borrow_mut().push(blurred);
-        let surface = if self.modal {
+        let surface = match self.on_hover {
+            Some(on_hover) => surface.on_hover_change(move |s: &mut S, on: bool, tx: &mut Tx| on_hover(s, on, tx)),
+            None => surface,
+        };
+        let surface = if self.rested {
+            surface.on_escape(move |s: &mut S, tx: &mut Tx| close(s, tx))
+        } else if self.modal {
             layer.push(
                 el().key(format!("{}/scrim", self.key))
                     .absolute(0.0, 0.0)
@@ -610,6 +646,7 @@ struct Rows<'a, S: 'static> {
     sub_min: f32,
     close: Act<S>,
     on_sub: Option<OnSub<S>>,
+    rested: bool,
 }
 
 impl<S: 'static> Rows<'_, S> {
@@ -662,6 +699,7 @@ impl<S: 'static> Rows<'_, S> {
                     let row_key = format!("{key}/{i}");
                     let entries = std::mem::take(&mut item.sub);
                     let has_sub = !entries.is_empty();
+                    item.wrap = size.width.is_some();
                     let is_open = has_sub && open_row == Some(item.label.as_str());
                     let first = first_item(&entries);
                     if is_open {
@@ -861,6 +899,11 @@ impl<S: 'static> Rows<'_, S> {
         };
         let size = if has_sub { 16.0 } else { self.icon };
         let label = text(item.label.clone()).font(self.font).color(ink).shrink();
+        let label = match (item.truncate, item.wrap) {
+            (true, _) => label.truncate(),
+            (_, true) => label.wrap(),
+            _ => label,
+        };
         let front = row()
             .shrink()
             .min_w(0.0)
@@ -868,20 +911,23 @@ impl<S: 'static> Rows<'_, S> {
             .items_center()
             .children(item.lead)
             .children(item.icon.map(|i| icon(i, size).color(ink)))
-            .child(if item.truncate { label.truncate() } else { label });
+            .child(label);
         let on = matches!(item.tick, Tick::Check(true) | Tick::Radio(true));
-        let (cap, slot) = match item.tick {
-            Tick::None => (item.digit, None),
-            _ => (None, item.digit),
-        };
         let mut e = row().gap(GAP).items_center().child(front);
+        let lit_ink = self.look.var("--accent-foreground");
+        let cap = |digit: u8| crate::field::keycap(self.look, &digit.to_string(), lit_ink);
+        // A row with a tick has its cap where the tick would be.
+        let (cap, in_place) = match item.tick {
+            Tick::None => (item.digit.map(cap), None),
+            _ => (None, item.digit.filter(|_| !on).map(cap)),
+        };
         if item.hint.is_some() || item.note.is_some() || cap.is_some() || item.trail.is_some() || has_sub {
             let mut end = row()
                 .items_center()
                 .gap(GAP)
                 .children(item.hint.map(|hint| quiet(text(hint).font(type_::XS))))
                 .children(item.note.map(|note| quiet(text(note).font(self.font)).shrink_by(0.0)))
-                .children(cap.map(|digit| crate::kbd(self.look, &digit.to_string())))
+                .children(cap)
                 .children(item.trail);
             if has_sub {
                 end = end.child(
@@ -901,9 +947,10 @@ impl<S: 'static> Rows<'_, S> {
             e = e.px(6.0);
         } else {
             e = e.pl(6.0).pr(32.0);
-            let end = match on {
-                true => Some(icon(&lucide::CHECK, 16.0).color(ink)),
-                false => slot.map(|digit| keycap(self.look, &digit.to_string(), self.look.var("--accent-foreground"))),
+            let end = if on {
+                Some(icon(&lucide::CHECK, 16.0).color(ink))
+            } else {
+                in_place
             };
             e = e.children(end.map(|end| {
                 col()
@@ -933,6 +980,13 @@ impl<S: 'static> Rows<'_, S> {
         let mut e = wired.build_menu_item(key.clone(), false).focus_highlight(lit);
         if item.pointer {
             e = e.cursor(Cursor::Pointer);
+        }
+        if let Some(title) = item.title {
+            e = e.help(title).help_delay(TITLE_DELAY);
+        }
+        if self.rested {
+            // Rune lights no row while a text field holds the caret, as it may here.
+            e = e.hover_fill(lit);
         }
         if let Some(on_sub) = &self.on_sub {
             let own = (has_sub && !item.disabled).then(|| level.to(&item.label));

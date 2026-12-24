@@ -68,23 +68,11 @@ impl Plugins {
 
     /// `jira:WEB-12` out of a token, where that plugin is installed.
     pub fn parse_address(&self, text: &str) -> Option<String> {
-        let (id, rest) = text.split_once(':')?;
-        let id_ok = (2..=32).contains(&id.len())
-            && id.starts_with(|c: char| c.is_ascii_alphabetic())
-            && id.bytes().all(|b| b.is_ascii_alphanumeric());
-        if !id_ok {
-            return None;
-        }
-        let end = rest.find(|c| !in_key(c)).unwrap_or(rest.len());
-        // `localhost:8929/group/project#12` is a path, not a key.
-        if rest[end..].starts_with(['/', '#', ':', '@']) {
-            return None;
-        }
-        let id = id.to_ascii_lowercase();
-        let key = rest[..end].trim_end_matches(['.', '_', '-']);
-        let key_ok = key.len() <= 64 && key.starts_with(|c: char| c.is_ascii_alphanumeric());
-        let installed = self.all().iter().any(|p| p.id == id);
-        (key_ok && installed).then(|| format!("{id}:{key}"))
+        ui_text::borrowed::parse_plugin_address(text, &|id| self.installed(id))
+    }
+
+    pub(crate) fn installed(&self, id: &str) -> bool {
+        self.all().iter().any(|p| p.id == id)
     }
 }
 

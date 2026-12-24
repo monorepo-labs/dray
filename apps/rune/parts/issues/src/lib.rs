@@ -98,8 +98,6 @@ impl Part for Issues {
                 ui_issues::set_issue_tracker(app, ui_issues::tracker_of_id(id));
                 page::unfold(app);
             }
-            // `ui-issues`' part hears of a plugin itself; this is an account's.
-            Action::TrackersMoved { .. } => ui_issues::trackers_moved(app),
             Action::RefreshPanel(PanelTab::Issue) if here => ui_issues::refresh_pane(app, Spot::Page),
             Action::PickStartModel(pick) if here => start::pick_model(app, pick.clone()),
             // The panel is shut by whoever keeps it; the page lets go of the issue.

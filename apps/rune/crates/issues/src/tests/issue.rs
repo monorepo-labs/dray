@@ -320,3 +320,16 @@ fn a_field_names_its_page_with_what_is_filled_in() {
     assert_eq!(field_url(&field("{site}/keys"), &Default::default()), None);
     assert_eq!(field_url(&field("javascript:alert(1)"), &Default::default()), None);
 }
+
+/// A span from before an edit is cut to the text there is now, as `slice` does.
+#[test]
+fn a_span_past_the_text_is_cut_to_it() {
+    let span = IssueSpan {
+        start: 9,
+        end: 14,
+        query: String::new(),
+    };
+    assert_eq!(apply_issue("ab", &span, "DRA-1", "").0, "ab#DRA-1 ");
+    assert_eq!(insert_issue("ab", &span, 2, "DRA-1", "").0, "ab#DRA-1 ");
+    assert_eq!(cut_range("é", 2, 1, 9), (String::new(), 0));
+}
