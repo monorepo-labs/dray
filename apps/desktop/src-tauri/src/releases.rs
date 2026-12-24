@@ -210,6 +210,7 @@ async fn gh_token() -> Option<String> {
     command.args(["auth", "token"]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     #[cfg(windows)]
     command.creation_flags(crate::platform::CREATE_NO_WINDOW);
+    crate::keyring::keep_quiet(&mut command).await;
     let out = tokio::time::timeout(Duration::from_secs(5), command.output()).await.ok()?.ok()?;
     let token = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && !token.is_empty()).then_some(token)

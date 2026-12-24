@@ -81,6 +81,7 @@ pub mod harness;
 pub mod ibus;
 #[path = "issues/issues.rs"]
 pub mod issues;
+pub mod keyring;
 #[path = "models/models.rs"]
 pub mod models;
 #[cfg(feature = "desktop")]
