@@ -841,9 +841,10 @@ Files: `components/SplitView.tsx` `components/SplitPanes.tsx` `lib/splitPanes.ts
 
 `parts/handoff` · needs `composer` `prs` · [cases](port/handoff.md) · 749 lines
 
-The row of next steps above the composer, and its settings.
+The row of next steps above the composer, and its settings. **Done.**
 
-From `settings`: answer `Place::SettingsTab("composer")`; it draws under Composer's own rows.
+- `actions` is the rules and the stored row (`ade.handoff`), `status` when git is asked, `row` and `settings` the two drawings.
+- `ui_prs::work_status` holds git's answer about a checkout, read here for the session on screen. `pr-panel` still makes a read of its own.
 
 Files: `components/composer/HandoffRow.tsx` `components/composer/handoffIcons.ts` `components/settings/HandoffSettings.tsx` `hooks/useHandoffConfig.ts` `hooks/useWorkStatus.ts` `lib/handoff.ts`
 
