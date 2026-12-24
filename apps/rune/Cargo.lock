@@ -3413,9 +3413,14 @@ dependencies = [
 name = "part-onboarding"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
  "serde_json",
+ "tokio",
  "ui-base",
+ "ui-icons",
+ "ui-signin",
+ "ui-store",
 ]
 
 [[package]]
