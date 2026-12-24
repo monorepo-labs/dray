@@ -767,7 +767,7 @@ Files: `components/settings/TranscriptionSettings.tsx`
 
 `parts/accounts` · needs `settings-rows` `signin` · [cases](port/accounts.md) · 1,433 lines
 
-Settings' Agents tab. **Done.** It answers three more places: `SettingsLead` and `SettingsActions` go round the tab's title (`settings`), `ServerAgents` is the last step of installing Dray (`add-server`). Stand-ins until their jobs land: `src/rows.rs` (`settings-rows`), `src/method.rs` (`signin`), `src/marks.rs` (`icons`), `src/picks.rs` (`pickers`), `src/machines.rs` (`machines`), which leaves the server picker empty.
+Settings' Agents tab. **Done.** It also answers `ServerAgents`, the last step of installing Dray (`add-server`), whose dialog draws it inside `with_heading`. Stand-ins until their jobs land: `src/method.rs`, and the account list in `src/data.rs` and `src/state.rs` (`signin`, #2556: swap in its method picker, key field and `Accounts`), `src/marks.rs` (`icons`, #2571), `src/picks.rs` (`pickers`), `src/machines.rs` (`machines`), which leaves the server picker empty. `machines` also sends `set_bot_auto_merge` to the bot's own server: `state::set_auto_merge` asks `LOCAL`.
 
 Files: `components/settings/AccountsSettings.tsx` `components/settings/AcpAgents.tsx` `components/settings/AddAgentMenu.tsx` `components/settings/BotAutoMerge.tsx`
 
