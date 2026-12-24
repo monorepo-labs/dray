@@ -173,3 +173,19 @@ fn a_growing_block_keeps_its_newest_line_in_view() {
     let (past, further) = (grow(25), grow(40));
     assert!(past > 0.0 && further > past, "{past} {further}");
 }
+
+/// A pull request's panel is narrower than the chat a picture is measured for.
+#[test]
+fn a_web_picture_is_no_wider_than_its_message() {
+    let mut app = App::with_parts(&[]);
+    let wide = br#"<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="600"/>"#;
+    ui_pictures::supply(&mut app, "https://x.y/wide.png", wide);
+    app.stage((400.0, 500.0), |app| {
+        let said = Markdown::new("m", "Before.\n\n![wide](https://x.y/wide.png)").render(app);
+        col().w_full().child(said)
+    });
+    let mut w = offscreen(app);
+    wait(&mut w);
+    let [_, _, width, height] = w.presented("m/picture/1").expect("a picture").0;
+    assert_eq!((width, height), (400.0, 200.0));
+}

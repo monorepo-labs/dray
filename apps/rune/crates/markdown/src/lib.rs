@@ -133,7 +133,7 @@ impl Markdown {
                 streaming: self.streaming,
                 whose: self.whose.clone(),
                 place: Cell::new(render::Place {
-                    room: self.width,
+                    room: reading.map_or(self.width, |r| self.width.min(r.width(&self.key))),
                     item: false,
                     column: false,
                 }),
@@ -144,6 +144,7 @@ impl Markdown {
                 nth: Cell::new(0),
                 open_code: None,
                 widest: Cell::new(0.0),
+                fits: Cell::new(false),
             };
             draw.gather(&nodes);
             draw.root(&nodes)
@@ -171,7 +172,9 @@ impl Markdown {
             .hash(&mut hash);
         (&self.whose.session, &self.whose.cwd, self.whose.local).hash(&mut hash);
         self.whose.open.is_some().hash(&mut hash);
-        reading.map(|r| r.version(&self.key)).hash(&mut hash);
+        reading
+            .map(|r| (r.version(&self.key), r.width(&self.key).to_bits()))
+            .hash(&mut hash);
         hash.finish()
     }
 }

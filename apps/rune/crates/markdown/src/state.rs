@@ -52,6 +52,8 @@ pub struct Reading {
     pub sections: HashMap<String, usize>,
     /// Files the server says are recordings.
     films: HashSet<String>,
+    /// How wide each message with a web picture was laid out, by its key.
+    widths: HashMap<String, f32>,
     /// How often each message's own part of this has changed, by its key.
     changes: HashMap<String, u64>,
 }
@@ -90,6 +92,22 @@ impl Reading {
     /// Moves whenever anything the message `key` reads here does.
     pub fn version(&self, key: &str) -> u64 {
         self.changes.get(key).copied().unwrap_or_default()
+    }
+
+    /// How wide the message `key` was last laid out, where it had to say.
+    pub fn width(&self, key: &str) -> f32 {
+        self.widths.get(key).copied().unwrap_or(f32::INFINITY)
+    }
+
+    /// The message `key` was laid out `width` wide. True where that is news.
+    pub fn laid_out(&mut self, key: &str, width: f32) -> bool {
+        // A layout moves by less than a pixel for no reason of the reader's.
+        let width = width.floor();
+        if self.width(key) == width {
+            return false;
+        }
+        self.widths.insert(key.into(), width);
+        true
     }
 
     /// Whether the file at `path` is known to be a recording.

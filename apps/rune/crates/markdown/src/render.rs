@@ -64,6 +64,8 @@ pub struct Draw<'a> {
     pub shown: Cell<usize>,
     /// The widest line met on its way to a table's column.
     pub widest: Cell<f32>,
+    /// A picture in a line has to be told the room it has.
+    pub fits: Cell<bool>,
     pub place: Cell<Place>,
     /// Everything shown here that has to be read.
     pub asks: RefCell<Vec<Ask>>,
@@ -210,13 +212,22 @@ impl<'a> Draw<'a> {
         });
         let (key, live) = (self.key.to_string(), self.streaming);
         let gone = move |app: &mut App, _: &mut Tx| app.part_mut::<Reading>().forget(&key, live);
-        col()
+        let message = col()
             .key(self.key.to_string())
             .w_full()
             .selection_group(true)
             .on_unmount(gone)
             .children(stack.rows)
-            .children(asks.collect::<Vec<_>>())
+            .children(asks.collect::<Vec<_>>());
+        if !self.fits.get() {
+            return message;
+        }
+        let key = self.key.to_string();
+        message.on_layout_tx(move |app: &mut App, [_, _, width, _], tx: &mut Tx| {
+            if !app.part_mut::<Reading>().laid_out(&key, width) {
+                tx.live_only();
+            }
+        })
     }
 
     /// `nodes` as blocks.
@@ -982,6 +993,7 @@ impl<'d, 'a> Flow<'d, 'a> {
             return self.stand((192.0, 96.0), self.arriving(), margin);
         }
         self.draw.ask(Ask::Picture(Picture::url(src)));
+        self.draw.fits.set(true);
         let Come::In(size, Some(pixels)) = self.draw.picture(src) else {
             if matches!(self.draw.picture(src), Come::Failed) {
                 if self.spot != In::Line {
