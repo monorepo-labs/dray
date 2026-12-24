@@ -1,0 +1,230 @@
+//! Small square stills of pictures and recordings, for lists of them
+//! (`lib/thumbnail.ts`). What stays is the still, never the full-size decode.
+//!
+//! One at a time, so a long list holds one full-size picture at most. React
+//! seeks a `<video>` about to find its first frame (`lib/firstFrame.ts`), since
+//! WebKit paints none by itself; the decoder here answers the nearest one.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use rune::{El, Image, MediaInfo, Pixels, Player, PlayerState, SurfaceFit, Thumbnails, Tx, el};
+use ui_base::App;
+
+use crate::load::{Pictures, background, decoder};
+use crate::{Media, source};
+
+/// How long one may take before it is given up.
+const GIVE_UP: Duration = Duration::from_secs(8);
+/// Past a recording's start, where its first frame is: an iOS simulator
+/// recording's lands at about 0.095s, behind an empty edit.
+const FIRST_FRAME: f64 = 0.1;
+/// Stills are made for a display of two pixels a point.
+const SCALE: f32 = 2.0;
+
+/// Every still asked for, and the one being made.
+#[derive(Default)]
+pub(crate) struct Thumbs {
+    held: HashMap<String, Thumb>,
+    waiting: VecDeque<String>,
+    /// The one of `waiting` being made.
+    making: bool,
+}
+
+struct Thumb {
+    media: Media,
+    side: f32,
+    /// Made at once and never given up, as a `<video>` in a chat loads by itself.
+    alone: bool,
+    users: usize,
+    /// Set once nothing shows it, which stops the work.
+    dropped: Arc<AtomicBool>,
+    /// `None` until it is done; then the still, or nothing where it failed.
+    done: Option<Option<Still>>,
+}
+
+#[derive(Clone)]
+enum Still {
+    Picture(Image),
+    Frame(Pixels),
+    /// Rune draws no stills of a video on Linux, so there a player stands paused
+    /// on its first frame, as React's `<video>` does.
+    Paused(Player),
+}
+
+impl Still {
+    fn on(&self, e: El) -> El {
+        match self {
+            Still::Picture(image) => e.pixels_fit(image.pixels(), SurfaceFit::Fill),
+            Still::Frame(pixels) => e.pixels_fit(pixels, SurfaceFit::Fill),
+            Still::Paused(player) => e.video(player, SurfaceFit::Fill),
+        }
+    }
+}
+
+/// A still of `media`, `side` points square and cropped to fill it, made once it
+/// is on the page and let go when it leaves. Also whether it is done, drawn or
+/// not, which is when a pulse behind it stops. `id` names this copy on the page.
+pub fn small_thumb(app: &App, id: &str, media: &Media, side: f32) -> (El, bool) {
+    still(app, id, media, side, false)
+}
+
+/// [`small_thumb`], or, `alone`, one that waits for no other and is not given up.
+pub(crate) fn still(app: &App, id: &str, media: &Media, side: f32, alone: bool) -> (El, bool) {
+    let queue = if alone { "alone" } else { "small" };
+    let name = format!("{queue}/{side}/{}", media.path());
+    let thumb = app.part::<Pictures>().and_then(|p| p.thumbs.held.get(&name));
+    let done = thumb.and_then(|t| t.done.as_ref());
+    let still = done.and_then(|still| still.as_ref());
+    let opening =
+        matches!(still, Some(Still::Paused(p)) if app.handle().is_some() && p.state() == PlayerState::Loading);
+    let (mounted, gone) = (media.clone(), name.clone());
+    let e = el()
+        .key(format!("thumb/{id}/{name}"))
+        .size(side, side)
+        .on_mount(move |app: &mut App, _: &mut Tx| ask(app, &name, &mounted, side, alone))
+        .on_unmount(move |app: &mut App, _: &mut Tx| drop_one(app, &gone));
+    let e = match still {
+        Some(still) => still.on(e),
+        None => e,
+    };
+    (e, done.is_some() && !opening)
+}
+
+fn ask(app: &mut App, name: &str, media: &Media, side: f32, alone: bool) {
+    let thumbs = &mut app.part_mut::<Pictures>().thumbs;
+    let new = !thumbs.held.contains_key(name);
+    let thumb = thumbs.held.entry(name.into()).or_insert_with(|| {
+        if !alone {
+            thumbs.waiting.push_back(name.into());
+        }
+        Thumb {
+            media: media.clone(),
+            side,
+            alone,
+            users: 0,
+            dropped: Arc::default(),
+            done: None,
+        }
+    });
+    thumb.users += 1;
+    match alone {
+        true if new => make(app, name.into()),
+        true => {}
+        false => make_next(app),
+    }
+}
+
+fn drop_one(app: &mut App, name: &str) {
+    let thumbs = &mut app.part_mut::<Pictures>().thumbs;
+    let Some(thumb) = thumbs.held.get_mut(name) else { return };
+    thumb.users -= 1;
+    if thumb.users == 0 {
+        thumb.dropped.store(true, Ordering::Relaxed);
+        thumbs.held.remove(name);
+        thumbs.waiting.retain(|n| n != name);
+    }
+}
+
+fn make_next(app: &mut App) {
+    let thumbs = &mut app.part_mut::<Pictures>().thumbs;
+    if thumbs.making {
+        return;
+    }
+    if let Some(name) = thumbs.waiting.pop_front() {
+        thumbs.making = true;
+        make(app, name);
+    }
+}
+
+fn make(app: &mut App, name: String) {
+    let decoder = decoder(app);
+    let thumb = &app.part_mut::<Pictures>().thumbs.held[&name];
+    let (media, side, alone) = (thumb.media.clone(), thumb.side, thumb.alone);
+    let dropped = thumb.dropped.clone();
+    let mine = dropped.clone();
+    let work = move || {
+        let until = Instant::now() + GIVE_UP;
+        // True once `ready`, false on giving up or being let go.
+        let wait = |ready: &dyn Fn() -> bool| {
+            while !ready() {
+                if dropped.load(Ordering::Relaxed) || (!alone && Instant::now() > until) {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            true
+        };
+        match &media {
+            Media::Picture(picture) => {
+                let bytes = match &picture.url {
+                    Some(url) => source::read_url(url, GIVE_UP, || dropped.load(Ordering::Relaxed))?,
+                    None => source::read_own(&picture.key)?,
+                };
+                let image =
+                    decoder.load_resized_with_limits(bytes, [side, side], SCALE, SurfaceFit::Fill, source::limits());
+                image.wait().is_ok().then_some(Still::Picture(image))
+            }
+            Media::Video(path) => {
+                let file = PathBuf::from(path);
+                if cfg!(target_os = "linux") {
+                    // It opens its file only once it is drawn.
+                    return Some(Still::Paused(Player::video_only(file)));
+                }
+                let ends = MediaInfo::probe(file.clone()).ok().and_then(|info| info.duration);
+                let at = ends.map_or(FIRST_FRAME, |end| FIRST_FRAME.min(end / 2.0));
+                // The short side has to reach the box, and `max_size` caps the long one.
+                let px = (side * SCALE * 2.0) as u32;
+                let frames = Thumbnails::request(file).at(at).max_size(px).start();
+                let drawn = wait(&|| frames.is_done());
+                let frame = frames.frame(0).filter(|f| drawn && f.error().is_none())?;
+                Some(Still::Frame(frame.pixels().clone()))
+            }
+        }
+    };
+    background(app, work, move |app, still, _| {
+        let pictures = app.part_mut::<Pictures>();
+        if !alone {
+            pictures.thumbs.making = false;
+        }
+        let paused = match &still {
+            Some(Still::Paused(player)) => Some(player.clone()),
+            _ => None,
+        };
+        // Let go and asked for again is another still, still waiting its turn.
+        if let Some(thumb) = pictures
+            .thumbs
+            .held
+            .get_mut(&name)
+            .filter(|t| Arc::ptr_eq(&t.dropped, &mine))
+        {
+            thumb.done = Some(still);
+        }
+        pictures.touch();
+        if let Some(player) = paused {
+            stop_pulsing(app, player, mine);
+        }
+        make_next(app);
+    });
+}
+
+/// Draws again once `player`, now on the page, has opened its file or could not.
+fn stop_pulsing(app: &App, player: Player, dropped: Arc<AtomicBool>) {
+    let Some(handle) = app.handle() else { return };
+    std::thread::spawn(move || {
+        while player.state() == PlayerState::Loading {
+            if dropped.load(Ordering::Relaxed) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        handle.update(|app, _| app.part_mut::<Pictures>().touch());
+    });
+}
+
+#[cfg(test)]
+#[path = "tests/thumbnail.rs"]
+mod tests;
