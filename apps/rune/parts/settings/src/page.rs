@@ -1,10 +1,11 @@
 //! The page's frame: the list of tabs on the frame where the sidebar stands,
 //! and the picked tab's cards on the sheet beside it.
 
-use rune::{Cursor, El, ScrollSpec, Side, TextStyle, Tx, col, icon, row, text};
+use rune::{Color, Cursor, El, ScrollSpec, Side, TextStyle, Tx, col, icon, row, text};
 use ui_base::icons::lucide;
-use ui_base::kit::{Button, Size, Variant, grow, tall_sheet, window_controls};
+use ui_base::kit::{Button, Look, Size, Variant, grow, tall_sheet, window_controls};
 use ui_base::shell::TITLEBAR;
+use ui_base::theme::Palette;
 use ui_base::{App, Place, fade, radius, type_};
 
 use crate::tabs::{TABS, Tab, tab_of};
@@ -122,7 +123,17 @@ fn tab_row(app: &App, tab: &'static Tab, on: bool) -> El {
         .child(ink(icon(tab.icon, 14.0)))
         .child(ink(text(tab.label).font(type_::UI)))
         .on_press(move |app: &mut App| pick(app, tab.id));
-    if on { e.fill(look.sidebar_selected()) } else { e }
+    if on { e.fill(picked(look)) } else { e }
+}
+
+/// The picked tab's fill. On the default light palette's white frame it steps back a little.
+fn picked(look: &Look) -> Color {
+    let fill = look.sidebar_selected();
+    if look.palette == Palette::Default && !look.dark {
+        fade(fill, 0.8)
+    } else {
+        fill
+    }
 }
 
 fn content(app: &App, tab: &'static Tab) -> El {
