@@ -3,7 +3,7 @@
 //! end of a pipe on its stdin and quits when that closes, however the app goes.
 
 use serde_json::Value;
-use ui_base::{App, Prefs};
+use ui_base::App;
 
 /// What `island_running` and its neighbours come to, off the UI thread.
 #[cfg(target_os = "macos")]
@@ -11,21 +11,29 @@ pub use mac::*;
 #[cfg(not(target_os = "macos"))]
 pub use own::*;
 
-/// Every launch hands the island its key and starts or stops it to match the
-/// switch, which is what starts it at all (`applyIsland`).
+/// Every launch hands the island its key, which is what starts it at all
+/// (`applyIsland`).
+///
+/// The island's own settings are the shipped app's too, whatever `DRAY_HOME`
+/// says. So a debug build leaves them alone, a key picked there stays until one
+/// is picked here, and with the switch off nothing is stopped: this launch has
+/// started no island, so one that is up is the other app's.
 pub fn launch(app: &App) {
-    let key = launch_key(&app.prefs);
+    let on = app.prefs.bool("ade.islandEnabled").unwrap_or(true);
+    if cfg!(debug_assertions) || !on {
+        return;
+    }
+    let picked = app.prefs.str("ade.islandKey").map(str::to_string);
     std::thread::spawn(move || {
-        if let Err(e) = configure(key) {
+        if let Err(e) = configure(launch_key(picked, saved_key)) {
             log::warn!("could not start Dray Island: {e}");
         }
     });
 }
 
-fn launch_key(prefs: &Prefs) -> String {
-    let on = prefs.bool("ade.islandEnabled").unwrap_or(true);
-    let key = prefs.str("ade.islandKey").unwrap_or("control");
-    if on { key } else { "off" }.to_string()
+fn launch_key(picked: Option<String>, saved: impl FnOnce() -> Option<String>) -> String {
+    let known = |key: &String| matches!(key.as_str(), "control" | "option" | "command");
+    picked.or_else(saved).filter(known).unwrap_or_else(|| "control".into())
 }
 
 #[cfg(target_os = "macos")]
@@ -36,6 +44,16 @@ mod mac {
 
     pub fn configure(key: String) -> Result<(), String> {
         rt().block_on(apps::configure_island(key))
+    }
+
+    /// The key the island has now, whichever app picked it.
+    pub fn saved_key() -> Option<String> {
+        let out = std::process::Command::new("defaults")
+            .args(["read", "com.yogesh.dray.island", "island.key"])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
 
     pub fn running() -> bool {
@@ -196,6 +214,11 @@ mod own {
         let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
         std::fs::write(&tmp, serde_json::to_vec_pretty(&prefs)?)?;
         std::fs::rename(tmp, path)
+    }
+
+    /// The key the island has now, whichever app picked it.
+    pub fn saved_key() -> Option<String> {
+        read_prefs(&prefs_path()?).get("key")?.as_str().map(str::to_string)
     }
 
     fn read_prefs(path: &Path) -> Map<String, Value> {
@@ -411,12 +434,13 @@ mod launch_tests {
     use super::*;
 
     #[test]
-    fn the_island_is_on_and_on_control_until_told_otherwise() {
-        let mut prefs = Prefs::default();
-        assert_eq!(launch_key(&prefs), "control");
-        prefs.set("ade.islandKey", "option");
-        assert_eq!(launch_key(&prefs), "option");
-        prefs.set("ade.islandEnabled", false);
-        assert_eq!(launch_key(&prefs), "off");
+    fn a_key_picked_in_the_other_app_stays_until_one_is_picked_here() {
+        let key = |picked: Option<&str>, saved: Option<&str>| {
+            launch_key(picked.map(str::to_string), || saved.map(str::to_string))
+        };
+        assert_eq!(key(None, None), "control");
+        assert_eq!(key(None, Some("option")), "option");
+        assert_eq!(key(Some("command"), Some("option")), "command");
+        assert_eq!(key(None, Some("fn")), "control", "no key the island knows");
     }
 }

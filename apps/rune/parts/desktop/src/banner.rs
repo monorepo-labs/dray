@@ -4,7 +4,9 @@
 use rune::{AppHandle, Tx};
 use serde_json::{Value, json};
 use ui_base::dray_core::store::SessionIndexItem;
-use ui_base::{Action, App};
+use ui_base::{Action, App, Nav};
+
+use crate::State;
 
 /// How long a banner stays up, and so how long its click is waited on.
 const BANNER_MS: u32 = 60_000;
@@ -31,8 +33,9 @@ pub fn post(banner: Banner, app: AppHandle<App>) -> Result<(), String> {
 #[cfg(not(target_os = "linux"))]
 pub fn post(banner: Banner, app: AppHandle<App>) -> Result<(), String> {
     // `UNUserNotificationCenter` raises an uncaught exception in a process with
-    // no bundle, which a debug build is: an abort, not an error to return.
-    if cfg!(all(target_os = "macos", debug_assertions)) {
+    // no bundle: an abort, not an error to return.
+    #[cfg(target_os = "macos")]
+    if !std::env::current_exe().is_ok_and(|exe| bundled(&exe)) {
         return Ok(());
     }
     std::thread::spawn(move || {
@@ -71,6 +74,14 @@ pub fn post(banner: Banner, app: AppHandle<App>) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a binary runs from inside a `.app`.
+#[cfg(any(target_os = "macos", test))]
+fn bundled(exe: &std::path::Path) -> bool {
+    let up = exe.ancestors().nth(3);
+    up.is_some_and(|app| app.extension().is_some_and(|e| e == "app"))
+        && exe.parent().is_some_and(|dir| dir.ends_with("Contents/MacOS"))
+}
+
 /// Brings the window forward and says which session was asked for. The system
 /// raises the app on its own, but nothing about being in front selects one.
 #[cfg(unix)]
@@ -82,7 +93,9 @@ fn activate(app: &AppHandle<App>, session: String) {
 /// Opens what a banner was about. A hidden session draws its cards beside its
 /// parent, so that opens in its place, or where it was adopted, if either is there.
 pub fn activated(app: &mut App, id: &str, tx: &mut Tx) {
-    let from = app.nav.clone();
+    let clicks = &mut app.part_mut::<State>().clicks;
+    *clicks += 1;
+    let from = (*clicks, app.nav.clone());
     let id = id.to_string();
     find(app, id.clone(), tx, move |app, item, tx| {
         let up = item
@@ -97,9 +110,9 @@ pub fn activated(app: &mut App, id: &str, tx: &mut Tx) {
     });
 }
 
-/// The reader's own move since the click wins.
-fn arrive(app: &mut App, from: &ui_base::Nav, id: String, tx: &mut Tx) {
-    if app.nav == *from {
+/// The reader's own move since the click wins, and so does a later click.
+fn arrive(app: &mut App, from: &(u64, Nav), id: String, tx: &mut Tx) {
+    if app.part_mut::<State>().clicks == from.0 && app.nav == from.1 {
         app.act(Action::Open(id), tx);
     }
 }
@@ -327,6 +340,30 @@ mod tests {
             Some("hidden-child".into()),
             "nowhere better to go"
         );
+    }
+
+    #[test]
+    fn the_later_of_two_clicks_wins() {
+        let mut app = world();
+        let (first, second) = (
+            app.store.sessions[0].session_id.clone(),
+            app.store.sessions[1].session_id.clone(),
+        );
+        let nav = app.nav.clone();
+        app.part_mut::<State>().clicks = 2;
+        // The first one's lookup answers last.
+        arrive(&mut app, &(1, nav.clone()), first, &mut Tx::default());
+        assert_eq!(app.nav, nav);
+        arrive(&mut app, &(2, nav), second.clone(), &mut Tx::default());
+        assert_eq!(app.nav.session, Some(second));
+    }
+
+    #[test]
+    fn only_a_binary_in_an_app_is_bundled() {
+        let is = |path: &str| bundled(std::path::Path::new(path));
+        assert!(is("/Applications/Dray.app/Contents/MacOS/dray-rune"));
+        assert!(!is("/src/rune/target/release/dray-rune"));
+        assert!(!is("/src/My.app/target/release/dray-rune"));
     }
 
     #[test]

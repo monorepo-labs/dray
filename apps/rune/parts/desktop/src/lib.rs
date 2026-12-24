@@ -33,6 +33,8 @@ struct State {
     /// Set once the window's first frame is up.
     window: Rc<OnceCell<WindowHandle>>,
     quit_asked: bool,
+    /// Banner clicks so far.
+    clicks: u64,
     attention: usize,
     place: place::Placed,
     viewing: viewing::Viewing,

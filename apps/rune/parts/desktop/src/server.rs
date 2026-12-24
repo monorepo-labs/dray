@@ -51,13 +51,18 @@ mod launchd {
             .map_err(|e| format!("could not run launchctl: {e}"))
     }
 
-    /// The release app's job, where `pid` is its process and not a server of
-    /// some other home.
+    /// The release app's own server, and one `dray server start` set up.
+    const LABELS: [&str; 2] = ["com.yogesh.dray.server", "com.yogesh.dray-serve"];
+
+    /// The job whose process `pid` is, rather than a server of some other home.
     pub fn job_running(pid: u32) -> Option<String> {
         // SAFETY: no arguments, no failure mode.
-        let job = format!("gui/{}/com.yogesh.dray.server", unsafe { libc::getuid() });
-        let out = launchctl(&["print", &job]).ok().filter(|out| out.status.success())?;
-        (super::pid_of_job(&String::from_utf8_lossy(&out.stdout)) == Some(pid)).then_some(job)
+        let user = unsafe { libc::getuid() };
+        LABELS.iter().map(|label| format!("gui/{user}/{label}")).find(|job| {
+            launchctl(&["print", job]).is_ok_and(|out| {
+                out.status.success() && super::pid_of_job(&String::from_utf8_lossy(&out.stdout)) == Some(pid)
+            })
+        })
     }
 
     pub fn unload(job: &str) -> Result<(), String> {
