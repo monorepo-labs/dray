@@ -1388,9 +1388,21 @@ pub(crate) mod elsewhere {
         }
     }
 
-    async fn forward_to(saved: &machines::Saved, forward: &Forward) -> Result<Response> {
-        let answer = machines::call(saved, "orchestrate", serde_json::to_value(forward)?).await;
-        forwarded(saved, forward, answer).await
+    pub(crate) async fn forward_to(saved: &machines::Saved, forward: &Forward) -> Result<Response> {
+        let answer = machines::call_once(saved, "orchestrate", serde_json::to_value(forward)?).await;
+        // Never sent again, as `forwarded` would on a machine it wakes.
+        if let (Err(machines::Lost { sent: true, .. }), Some(unsure)) = (&answer, unanswered(&forward.line)) {
+            return Ok(Response::error(unsure));
+        }
+        forwarded(saved, forward, answer.map_err(|lost| lost.why)).await
+    }
+
+    /// What to say of an issue or comment sent as `line` that got no answer.
+    pub(crate) fn unanswered(line: &str) -> Option<&'static str> {
+        match serde_json::from_str::<Envelope>(line).ok()?.request {
+            Request::Tracker(verb) => verb.unanswered(),
+            _ => None,
+        }
     }
 
     /// What `forward` came to on `saved`, whose first `answer` this is.
@@ -3399,7 +3411,7 @@ async fn scope_of(list: &ListSessions) -> Result<Option<String>> {
 /// rather than deleted unseen.
 async fn remove_draft(id: &str, app: &Sink) -> Result<Response> {
     let draft = find_draft(id).await?;
-    drafts::take(id).await?.with_context(|| format!("no draft {id}"))?;
+    drafts::delete_draft(id.to_owned()).await.map_err(|e| e.0)?;
     app.emit(DRAFTS_CHANGED, ()).ok();
     Ok(Response::Draft { draft: summarize_draft(draft), warning: None })
 }
@@ -3429,7 +3441,12 @@ async fn start_draft(start: StartDraft, caller: Option<&Caller>, app: &Sink) -> 
     app.emit(DRAFTS_CHANGED, ()).ok();
     let owes = caller.is_some_and(|c| c.bot_tree);
     let started = start_session(&draft, start.parent_session_id.as_deref(), hidden, owes, app).await;
-    let Err(error) = started else { return started };
+    let Err(error) = started else {
+        if let Err(e) = drafts::started(&draft.id).await {
+            eprintln!("[draft remove err] {e:#}");
+        }
+        return started;
+    };
     // The prompt rides the error where the draft cannot go back, so the task
     // survives in the caller's output even with the file unwritable.
     if let Err(lost) = drafts::restore(held).await {

@@ -1,4 +1,4 @@
-import { auth } from "@/lib/auth";
+import { auth, GITHUB_UNVERIFIED } from "@/lib/auth";
 import { backToApp, mintAppCode, readAppAuth } from "@/lib/app-auth";
 
 /// Where the desktop app's Sign in opens the browser. Anyone not yet
@@ -13,6 +13,15 @@ export async function GET(req: Request) {
   const request = readAppAuth(url.searchParams);
   if (!request) return Response.redirect(new URL("/login?error=broken_link", url.origin).toString(), 302);
 
+  // One the reader can put right, so they are told rather than sent back.
+  if (url.searchParams.get("error") === GITHUB_UNVERIFIED) {
+    for (const key of ["error", "error_description", "confirmed"]) url.searchParams.delete(key);
+    const next = `${url.pathname}${url.search}`;
+    return Response.redirect(
+      new URL(`/login?next=${encodeURIComponent(next)}&error=${GITHUB_UNVERIFIED}`, url.origin).toString(),
+      302,
+    );
+  }
   if (url.searchParams.has("error")) return Response.redirect(backToApp(request, { error: "cancelled" }), 302);
 
   const session = await auth.api.getSession({ headers: req.headers });
@@ -25,6 +34,6 @@ export async function GET(req: Request) {
       302,
     );
   }
-  const code = await mintAppCode(session.user.id, request);
+  const code = await mintAppCode(session.session, request);
   return Response.redirect(backToApp(request, { code }), 302);
 }

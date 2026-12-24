@@ -511,6 +511,18 @@ pub enum TrackerRequest {
     Close { issue: String },
 }
 
+impl TrackerRequest {
+    /// What to say where this went out and no answer came back: `None` but for
+    /// the two a second try would do twice.
+    pub fn unanswered(&self) -> Option<&'static str> {
+        match self {
+            Self::Create(_) => Some("No answer came back, so this may have been created. Look in the tracker before you try again."),
+            Self::Comment { .. } => Some("No answer came back, so this may have been posted. Look in the tracker before you try again."),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct IssueList {
