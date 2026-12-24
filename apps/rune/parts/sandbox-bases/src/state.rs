@@ -318,10 +318,11 @@ fn tick(app: &mut App, id: &str) {
     let (Some(ms), turn, of) = (a.every, a.turn, id.to_string()) else {
         return;
     };
-    later(app, ms, move |app, _| {
+    later(app, ms, move |app, tx| {
         if account(app, &of).is_some_and(|a| a.turn == turn) {
             tick(app, &of);
-            read(app, &of);
+            // The account and sign-ins above the bases with them, as this part reads its own.
+            app.act(Action::SandboxChanged(of), tx);
         }
     });
 }
@@ -346,7 +347,7 @@ fn act(app: &mut App, id: &str, cmd: &str, args: Value, then: impl FnOnce(&mut A
         a.error = None;
     }
     let of = id.to_string();
-    call(app, id, cmd, args, move |app, reply, _| {
+    call(app, id, cmd, args, move |app, reply, tx| {
         match reply {
             Ok(v) => then(app, v),
             Err(e) => {
@@ -355,7 +356,7 @@ fn act(app: &mut App, id: &str, cmd: &str, args: Value, then: impl FnOnce(&mut A
                 }
             }
         }
-        read(app, &of);
+        app.act(Action::SandboxChanged(of), tx);
     });
 }
 

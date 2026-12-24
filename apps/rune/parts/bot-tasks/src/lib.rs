@@ -16,7 +16,7 @@ use rune::{El, Tx};
 use serde_json::Value;
 use ui_base::dray_core::github::PrMark;
 use ui_base::dray_core::store::SessionIndexItem;
-use ui_base::store::crew::{self, CrewRow, Heard};
+use ui_base::store::crew::{self, CrewRow};
 use ui_base::store::{LOCAL, Read};
 use ui_base::{Action, App, Page, PanelTab, Part, Place, error_text};
 
@@ -148,31 +148,8 @@ fn machine(app: &App, id: &str) -> Option<Machine> {
     })
 }
 
-/// Everything `id` started. A bot's chat spans a session for each agent it has
-/// been on, so the earlier ones' tasks are its own.
 fn crew<'a>(app: &'a App, id: &'a str) -> Vec<CrewRow<'a>> {
-    let store = &app.store;
-    let bot = store.session(id).and_then(|i| store.bot_at(&i.cwd));
-    let mut chat: Vec<_> = store
-        .sessions
-        .iter()
-        .filter(|i| bot.is_some() && !i.archived && i.routine_run.is_none())
-        .filter(|i| store.bot_at(&i.cwd).map(|b| &b.id) == bot.map(|b| &b.id))
-        .collect();
-    chat.sort_by_key(|i| ui_base::store::time::millis(&i.created));
-    let earlier: Vec<&str> = chat
-        .iter()
-        .map(|i| i.session_id.as_str())
-        .take_while(|i| *i != id)
-        .collect();
-    let heard = Heard {
-        status: &|i| store.status(i),
-        asking: &|id| store.asking(id),
-        tasked: &|id| store.tasks.get(id).is_some_and(|t| !t.is_empty()),
-        serving: &|id| store.serving.get(id).cloned().unwrap_or_default(),
-    };
-    let items: Vec<_> = store.sessions.iter().collect();
-    crew::rows(&items, id, &earlier, heard)
+    app.store.crew_of(id)
 }
 
 fn pr_of<'a>(app: &'a App, row: &CrewRow) -> Option<&'a PrMark> {

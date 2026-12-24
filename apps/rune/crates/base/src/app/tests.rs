@@ -369,6 +369,19 @@ mod keys {
         press(&mut rt, "s", "Escape", Code::Escape);
         assert_eq!(said(&mut rt), ["key Escape", "last", "key Escape"]);
     }
+
+    #[test]
+    fn an_escape_in_a_field_is_heard_and_leaves_the_focus_there() {
+        let mut rt = start(Set {
+            field: Some(TextEdit::new("")),
+            ..Set::default()
+        });
+        rt.click("field");
+        press(&mut rt, "", "Escape", Code::Escape);
+        assert_eq!(said(&mut rt), ["key Escape", "last"]);
+        press(&mut rt, "", "x", Code::KeyX);
+        assert_eq!(rt.state.part::<Set>().unwrap().field.as_ref().unwrap().text, "x");
+    }
 }
 
 /// The menu a field has where the system shows none.

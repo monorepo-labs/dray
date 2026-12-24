@@ -1,7 +1,7 @@
 use rune::{El, Side, TextStyle, Tx, el, icon, row, text};
 use serde_json::json;
 use ui_base::icons::{app_icon, dray, lucide};
-use ui_base::kit::{self, At, Button, Entry, Item, Menu, Size, Variant, spinner};
+use ui_base::kit::{self, At, Button, Entry, Item, Menu, Size, Variant, menu_trigger, spinner};
 use ui_base::{App, Chromium, Engine, error_text, fade, type_};
 use ui_open_with::{Kind, OPEN_FILE_KEY, file_opener_choices, pick_file_opener};
 use ui_settings_rows::{CancelOrConfirm, SettingRow, card as rows_card};
@@ -63,12 +63,12 @@ fn open_files_row(app: &App) -> El {
         .trailing(face)
         .menu_open(open.is_some())
         .disabled(held.is_none() || no_editor)
-        .build(look)
-        .on_press(|app: &mut App| {
-            app.open_menu(MENU, At::Key(MENU.into(), Side::Bottom));
-            // An editor installed since is found as the menu opens.
-            ui_open_with::refresh(app);
-        });
+        .build(look);
+    let button = menu_trigger(button, |app: &mut App, _| {
+        app.open_menu(MENU, At::Key(MENU.into(), Side::Bottom));
+        // An editor installed since is found as the menu opens.
+        ui_open_with::refresh(app);
+    });
 
     if let Some(open) = open {
         let mut entries: Vec<Entry<App>> = Vec::new();

@@ -2,7 +2,8 @@
 
 use rune::Tx;
 use serde_json::{Value, json};
-use ui_base::{App, Notice, NoticeKind, Sound};
+use ui_base::store::crew;
+use ui_base::{App, Notice, NoticeKind, Sound, View};
 
 use crate::{banner, gate, push, sound};
 
@@ -24,12 +25,23 @@ pub fn announce(app: &mut App, session: &str, kind: NoticeKind, label: &'static 
         });
         return false;
     }
-    if app.on_screen() == Some(session) {
+    if app.on_screen().is_some() && app.store.on_screen(session) {
         return true;
     }
     sound::unless_viewed(app, session, Sound::Notification);
+    if kind == NoticeKind::Asking && on_a_card(app, session) {
+        return true;
+    }
     push(app, Notice::new(session, kind, label), tx);
     false
+}
+
+/// Whether the open chat has it on a card above its composer, which a notice
+/// would double. A split has no such cards.
+fn on_a_card(app: &App, session: &str) -> bool {
+    let drawn = app.nav.view == View::Chat && app.nav.group.is_none() && !app.nav.settings_open();
+    let Some(chat) = app.on_screen() else { return false };
+    crew::seen(&app.store.crew_of(chat), drawn).contains(&session)
 }
 
 /// Dray Island where it is up and takes this kind, the desktop banner otherwise.

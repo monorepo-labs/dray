@@ -3,7 +3,7 @@
 
 use rune::{Cursor, El, Icon, LoopSpec, Side, TextStyle, col, icon, row, text};
 use ui_base::icons::lucide;
-use ui_base::kit::{Button, Size, Variant, grow};
+use ui_base::kit::{Button, Size, Variant};
 use ui_base::{App, ManualCheck, UpdateStatus, type_};
 use ui_updates::server_update;
 use ui_updates::updater;
@@ -35,7 +35,7 @@ pub fn view(app: &App, icon_only: bool) -> Option<El> {
             } else {
                 let words = muted(app, &words, type_::UI).truncate().min_w(0.0).shrink();
                 let percent = percent.map(|p| muted(app, &format!("{p}%"), type_::UI));
-                line(app, glyph, words).child(grow()).children(percent)
+                line(app, glyph, words).children(percent.map(|p| row().grow(1.0).justify_end().child(p)))
             }]
         }
         Some(UpdateStatus::Ready { version, .. }) => {

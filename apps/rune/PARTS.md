@@ -15,8 +15,8 @@ Every screen and behaviour of the React app (`apps/desktop/src`), cut into jobs 
 |---|---|---|
 | Wave 1 | 26 | 42,503 |
 | Wave 2 | 38 | 50,124 |
-| Wave 3 | 23 | 22,151 |
-| All | 87 | 115,228 in 536 files |
+| Wave 3 | 24 | 22,151 |
+| All | 88 | 115,228 in 536 files |
 
 <!-- /totals -->
 
@@ -38,6 +38,7 @@ Both repos are pinned in [Cargo.toml](Cargo.toml) and move together: OpenCode's 
 | `opencode-code-view` | **Not used** | Builds here, but it wraps the view above and fixes a line at 24px, a header at 33 and a fold at 24; `Pal` carries colours, not sizes. Copying it in would buy a change rail Dray does not have. Look again if Dray wants one. |
 | `terminal` | The emulator (`term`) | Its `VtCore` alone, without its sessions: `term` feeds it bytes, sends its replies to the shell and draws the grid itself. Its first build fetches Zig and Ghostty's source. |
 | `browser-pane`, `browser-policy`, `apps/browser-engine` | The browser (`pages`) | The client is direct and builds. The engine is a CEF program of 128–142 MB, fetched on first use from an address fixed at build time, so we need our own index and signing. What it lacked for Dray is in [our changes to it](crates/pages/engine/README.md). |
+| `rune-window`, patched | Rune's windows and keys | Fast typing through IBus on X11 came out in the wrong order. [Our patch](patches/rune-window/README.md) puts it right until Rune does; it goes along with the pin. |
 | `session-view` | **Not used** | Its rows, folding and data are OpenCode's own. Nothing in it can be told to draw Dray's. |
 | `hex-client` | **Not used** | It is their dictation client. Dray's own engine stays. |
 
@@ -118,6 +119,7 @@ Button, dialog, alert, input, switch, tooltip, key caps, segmented control. **Do
 - **Colour does not inherit** in Rune: a child handed to a `Tip`, an `Alert` or a `Segment` brings its own ink.
 - **An alert's buttons** are `Button::cancel` and `Button::action`; a dialog opens on its field, else its first button.
 - **A button at work** is `.spinning(busy).disabled(busy)`. `.busy(true)` in place of `disabled` keeps it at full strength.
+- **Escape in a field** reaches the window and leaves the focus there, as in a browser. A field that wants it takes it in `on_input_key`.
 - **What floats from a dialog**, a tooltip or a menu, is drawn inside its `app.float(…)`, so it lies over it.
 - **Hands**: only what React gives `cursor-pointer` shows one. Tabs, segments and icon toggles don't.
 - `escape.ts`'s fallback and `focus.ts` are `base`'s, as `Part::key_last` and `Part::focus`. `keyFocus.ts` is Rune's own `hover_group`.
@@ -222,10 +224,9 @@ Sessions, projects, bots, spaces, crews: the lists and their order. Also the ind
 Can wait:
 
 - `new-task` has its own `groups.rs` and `paths.rs`, which are `store::project`, `space` and `place`.
-- Written more than once: a worktree's removal in `attach-project`; path helpers in `cloud/src/servers.rs`, `text/src/borrowed.rs`, `pulls/src/data.rs` and `settings-spaces/src/space.rs`.
+- Written more than once: a worktree's removal in `attach-project`; path helpers in `cloud/src/servers.rs`, `text/src/borrowed.rs`, `pulls/src/data.rs` and `settings-spaces/src/space.rs`; filing a project on every machine in `settings-spaces/src/ops.rs`, as `store.set_project_space`.
 - The sidebar and `bot-tasks` send their own commands. `store.set_flags` and `store.delete` also reach a task's hidden children, and `store.move_bot` puts a refused move back without a read.
 - The sidebar's `scope.rs` and parts of `runs.rs` are `store::project`, `space` and `split`; its bot badge is `store::bots::badge`.
-- `settings-spaces` files, renames and removes on this machine alone. `store.set_project_space`, `retag_space` and `remove_project` ask every machine.
 
 For the shortcuts: `order::units` is the order ⌘⇧↑/↓ walks, one run to a step.
 
@@ -386,7 +387,7 @@ Files: `lib/chromium.ts`
 
 What only the OS does: the native menu, single instance, deep links, dock badge, banners, idle, window place, quitting, telling the server which chat is on screen. **Works.** The notes list all 111 app-only commands with their owners. It hears the window through `Part::window` and answers its commands through `Part::answer`; copy that for yours.
 
-It never starts the server or loads it in `launchd`: this app attaches to one. It only stops it, for *Quit and stop sessions*. Left: the server's calls back into the app (`show_session`, `app_selection`), which need the wire to say it is a host.
+It only stops the server, for *Quit and stop sessions*; `packaging` starts it. Left: the server's calls back into the app (`show_session`, `app_selection`), which need the wire to say it is a host. A window place carried over from today's Mac app is read at the scale of the display it was on; that wants a look on a Mac with two.
 
 To settle before Rune ships: a `dray-serve` built by `release-cli.yml` has no analytics key, so what `telemetry` sends through one is lost. The app's own server has it.
 
@@ -750,7 +751,9 @@ Files: `components/IssuePanel.tsx` `components/IssueAsset.tsx` `components/track
 
 The Settings page's frame, and Appearance, Composer and About.
 
-**Done.** A tab's part answers `Place::SettingsTab(id)`, and puts controls beside the title with `ui_settings_rows::header_action`. Settings covers the window, so `Settings` is first in `PARTS` and only `APP_WIDE` chords work under it. It hears Escape before any other part does, so a tab that wants Escape (a chord being recorded, a name field) takes it on its own element, not in `Part::key`. The Browser row shows once `browser` answers `chromium_status`.
+**Done.** A tab's part answers `Place::SettingsTab(id)`, and puts controls beside the title with `ui_settings_rows::header_action`. Settings covers the window, so `Settings` is first in `PARTS` and only `APP_WIDE` chords work under it. It hears Escape before any other part does, so a tab that wants Escape (a chord being recorded, a name field) takes it on its own element, not in `Part::key`. The Browser row shows once `browser` answers `chromium_status`. What overflows gives its scroll bar 8px, as in a browser.
+
+Left, from the sweep beside React: a dialog's buttons don't stack in a window under 640 wide, and its fields stay 14px there, where React's go 16; `cloud-bots` says "This Mac is not connected" on Linux too.
 
 Files: `components/SettingsPage.tsx` `components/ThemeSwatches.tsx`
 
@@ -774,7 +777,7 @@ Files: `lib/botMove.ts` `components/NewBotDialog.tsx`
 
 The app's and servers' updates, What's New, the star card, the quit dialog. `crates/updates` holds what other screens read or drive: the updater's state and channel, the changelog, servers behind on theirs. The part draws, and takes `Action::Quit`, `CheckForUpdates`, `CheckUpdates`, `InstallUpdate` and `Merged`. `desktop` does the quitting: the dialog answers it with `confirm_quit` or `dismiss_quit`.
 
-Installing has no answer yet. `rune-update` reads its own signed feed (an Ed25519 manifest over `.tar.zst` bundles), not Tauri's, so it needs a release pipeline, a key and a feed of Dray's before `updater` can use it. Until then a check compares version numbers, and one that finds a newer release says "Couldn't check for updates".
+Installing has no answer yet. [packaging](packaging/README.md#what-updates-needs) names each file and how it is swapped in, on the feed today's app reads. `rune-update` reads its own signed feed (an Ed25519 manifest over `.tar.zst` bundles) instead, which would need a pipeline and a key of Dray's. Until then a check compares version numbers, and one that finds a newer release says "Couldn't check for updates".
 
 Left: `updater::blocked` repeats `turn_running` in `parts/settings/src/about.rs`; `crates/updates/src/star.rs` repeats the core's `star.rs`, which is behind `desktop`, on the same file; a check whose manifest fails asks GitHub's API with the reader's `gh` token, where React's never does; a card's link in What's New shows no keyboard focus.
 
@@ -796,7 +799,7 @@ Files: `components/composer/DictateControl.tsx` `components/browser/AgentBeam.ts
 
 `parts/sign-in` · needs `kit-controls` `wire` · [cases](port/onboarding.md) · 727 lines
 
-The account gate and its nudge. **Done.** It takes the window through `Part::cover`, over the app or instead of it; onboarding, drawn above it, does the same and sends `Action::Uncovered` when it ends. Ask for the gate with `Action::SignIn`, say a sign-out is the reader's own with `Action::SignedOut`, a task's merged PR with `Action::PrMerged`. A debug build has no gate unless `VITE_DRAY_SIGN_IN=1`. Left to onboarding: the mute button (`Place::MuteButton`).
+The account gate and its nudge. **Done.** It takes the window through `Part::cover`, over the app or instead of it; onboarding, drawn above it, does the same and sends `Action::Uncovered` when it ends. Ask for the gate with `Action::SignIn`, say a sign-out is the reader's own with `Action::SignedOut`; it hears of a task's merged PR through `Part::pulls_read`. A debug build has no gate unless `VITE_DRAY_SIGN_IN=1`. Left to onboarding: the mute button (`Place::MuteButton`).
 
 Files: `components/AccountGate.tsx` `components/SignInGate.tsx` `lib/signInGate.ts` `lib/signInNudge.ts`
 
@@ -1070,7 +1073,7 @@ First launch, the second half: a bot, importing sessions, a first task. **Done.*
 
 Also here, in a release build alone:
 
-- `cli.rs` installs the bundled `dray` at launch. It is a copy of the Tauri app's `cli.rs`, which the core keeps behind its `desktop` feature. Packaging must put `dray-cli` beside the app's binary.
+- `cli.rs` installs the bundled `dray` at launch. It is a copy of the Tauri app's `cli.rs`, which the core keeps behind its `desktop` feature. `packaging` puts `dray-cli` beside the app's binary.
 
 Files: `components/onboarding/BotSteps.tsx` `components/onboarding/FirstTask.tsx` `components/onboarding/ImportStep.tsx` `lib/readerName.ts`
 
@@ -1082,6 +1085,16 @@ A reader who moves from today's app finds their settings as they left them. **Do
 
 - The names are React's, so a setting added there needs one line in `forms.rs`. A test reads `apps/desktop/src` and fails until it has one.
 - Try it with a debug build: `DRAY_CARRY_FROM=<a home folder> ./scratch app`. A debug build carries nothing otherwise.
+
+### packaging
+
+`packaging/server` · needs `desktop` `updates` · [cases](port/packaging.md) · 0 lines
+
+The app as something to install: a `.deb` and an AppImage, a Mac `.app` and `.dmg`, Windows' installers, and `part-server`, which keeps a server running for an installed app. All of it is in [packaging/](packaging/README.md), which also says how each is signed, how an update is swapped in and how a reader's Tauri install becomes this one. **Works on Linux x86_64**, where both packages are installed and opened by `packaging/linux/smoke.sh`. The Mac and Windows ones are written and were never run, nor was arm64.
+
+A release build alone starts a server; a debug one attaches to whatever serves its `DRAY_HOME`, as before.
+
+Left: publishing, which nothing here does, and `updates` installing one. **Two things stop it reaching readers**: built without the core's `desktop` feature, the server can't open a Linux vault kept in the system keyring and makes no Dray bot. [What it can't do yet](packaging/README.md#what-it-cant-do-yet) has the rest.
 
 ## Not needed
 

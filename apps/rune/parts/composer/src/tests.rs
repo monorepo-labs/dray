@@ -685,6 +685,30 @@ fn a_server_coming_back_replaces_its_own_guesses_alone() {
 }
 
 #[test]
+fn a_machine_is_told_this_ones_switch_as_it_connects() {
+    use ui_base::servers::{SERVER_CONNECTED, fixture::server_json};
+    let (mut app, _) = app(Some("idle"), sent);
+    let tx = &mut Tx::default();
+    app.server_event("servers_changed", json!([server_json("mini", json!({}))]), tx);
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let hear = |app: &mut App, on: bool| {
+        app.answers(&[("prompt_suggestions", json!(on))]);
+        let told = told.clone();
+        app.answer_elsewhere(move |server, cmd, args| {
+            told.lock().unwrap().push(format!("{server} {cmd} {}", args["on"]));
+            Ok(Value::Null)
+        });
+    };
+    hear(&mut app, false);
+    Composer.event_from("mini", SERVER_CONNECTED, &Value::Null, &mut app, tx);
+    assert!(told.lock().unwrap().is_empty(), "nothing to say before it is read");
+    crate::suggest::connected(&mut app);
+    Composer.event_from("mini", SERVER_CONNECTED, &Value::Null, &mut app, tx);
+    let line = "mini set_prompt_suggestions false";
+    assert_eq!(*told.lock().unwrap(), [line, line]);
+}
+
+#[test]
 fn a_letter_typed_elsewhere_lands_in_the_box() {
     let (mut app, _) = app(Some("idle"), sent);
     write(&mut app, "ab");

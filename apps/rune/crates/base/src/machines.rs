@@ -105,6 +105,17 @@ impl App {
         self.servers_listed();
     }
 
+    /// Asks every other machine that is connected, whatever it answers: an
+    /// older server may not know `cmd`.
+    pub fn tell_remotes(&mut self, cmd: &str, args: Value) {
+        let servers = &self.machines.servers;
+        let up = servers.list.iter().filter(|s| servers.connected(&s.id));
+        let up: Vec<String> = up.map(|s| s.id.clone()).collect();
+        for server in up {
+            self.call_to(Some(&server), cmd, args.clone(), |_, _, _| {});
+        }
+    }
+
     /// The list of servers moved: whoever keeps a copy of it is told.
     fn servers_listed(&mut self) {
         self.list_servers();
