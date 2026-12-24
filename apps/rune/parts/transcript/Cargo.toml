@@ -8,8 +8,12 @@ publish.workspace = true
 chrono.workspace = true
 rune.workspace = true
 serde_json.workspace = true
+ui-attachments.workspace = true
 ui-base.workspace = true
+ui-issues.workspace = true
 ui-markdown.workspace = true
+ui-pictures.workspace = true
+ui-text.workspace = true
 ui-turns.workspace = true
 
 [lints]
