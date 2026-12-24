@@ -179,7 +179,8 @@ pub fn keep_caret(app: &App, fields: &[String], tx: &mut Tx) {
 
 /// Whether `key` is dropped, as the rest of what was typed in a field that has
 /// closed: a card can go mid-word, answered from another device or by the try
-/// before. Ask it of every key, ahead of everything else that hears one.
+/// before. So is one for a field held while its value is sent: it is the field's
+/// own. Ask it of every key, ahead of everything else that hears one.
 pub fn ends_with_field(app: &mut App, key: &KeyEvent, tx: &Tx) -> bool {
     let guard = app.part_mut::<Guard>();
     let at = match &guard.recent {
@@ -190,7 +191,8 @@ pub fn ends_with_field(app: &mut App, key: &KeyEvent, tx: &Tx) -> bool {
     guard.pressed = false;
     let (typing, drop) = after_key(guard.typing, key, at, Instant::now());
     guard.typing = typing;
-    drop
+    let held = at == Where::Field && !tx.text_focused();
+    drop || held && matches!(kind_of(key), Kind::Text)
 }
 
 /// A press anywhere but on the focused field's own form is the reader moving

@@ -1060,3 +1060,25 @@ fn the_rest_of_a_secret_goes_nowhere_once_its_card_closes() {
     closed(&mut s);
     assert!(!s.dropped(&text("h")));
 }
+
+#[test]
+fn a_field_being_sent_keeps_its_keys() {
+    let mut s = stage(vec![ask(json!({}))], |_| {}, yes);
+    s.type_in("secret/q/value", "a-token");
+    s.key(Key::Enter);
+    assert!(s.state().single("q").busy(), "sending until the answer comes back");
+    assert_eq!(s.focused(), "secret/q/value");
+    let paste = KeyEvent {
+        key: Key::Command('v'),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    };
+    assert!(s.dropped(&paste));
+    let palette = KeyEvent {
+        key: Key::Command('k'),
+        ..paste
+    };
+    assert!(!s.dropped(&palette), "a shortcut is still one");
+}

@@ -1,12 +1,14 @@
 //! What the open cards hold: what was typed and picked, and what is on its way.
 
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use rune::{El, SecretInput, TextEdit, Tx, el};
 use ui_base::{App, Cover, Page, View};
 use ui_vault::passphrase_problem;
 
 use crate::ask::{Ask, is_open};
+use crate::bits;
 use crate::choices::VaultPlace;
 
 /// Every open card, by its request id; a group's by its first.
@@ -98,6 +100,17 @@ impl State {
         self.sign_ins.retain(|id, _| up.contains(&frame_key(id, false)));
         self.groups.retain(|id, _| up.contains(&frame_key(id, true)));
     }
+}
+
+/// Past the moment the transcript holds an answered card.
+const GONE: Duration = Duration::from_secs(1);
+
+/// The ask was answered. What its card held goes with the card, and on a clock
+/// where no frame is drawn to say it left.
+pub fn answered(app: &mut App, id: &str) {
+    app.part_mut::<State>().answered(id);
+    let id = id.to_string();
+    bits::after(app, GONE, move |app| app.part_mut::<State>().forget(&id));
 }
 
 /// A field that masks what is typed and wipes it when it goes.
