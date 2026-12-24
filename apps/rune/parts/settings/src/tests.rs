@@ -78,13 +78,27 @@ fn leaving_a_tab_takes_its_questions_back() {
     assert!(!state(&app).removing);
 }
 
+/// The browser's commands are the app's own, so a server refuses them.
 #[test]
-fn a_list_of_apps_that_cannot_be_read_is_an_empty_one() {
+fn a_browser_nobody_answers_for_has_no_row() {
     let mut app = app();
     app.answers(&[]);
     act(&mut app, Action::OpenSettings("integrations"));
-    assert_eq!(state(&app).apps.as_ref().map(Vec::len), Some(0));
     assert_eq!(state(&app).chromium, None);
+    assert!(
+        ui_open_with::apps(&app).is_none(),
+        "unread, so nothing is said of editors"
+    );
+}
+
+#[test]
+fn picking_the_tab_already_up_keeps_what_it_asked() {
+    let mut app = app();
+    act(&mut app, Action::OpenSettings("about"));
+    app.part_mut::<State>().channel = Some("beta");
+    pick(&mut app, "about");
+    assert_eq!(state(&app).channel, Some("beta"));
+    assert!(state(&app).analytics.is_some());
 }
 
 #[test]

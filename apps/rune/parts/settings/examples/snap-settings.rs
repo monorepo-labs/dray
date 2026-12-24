@@ -42,7 +42,18 @@ fn updater(app: &mut App, status: Option<UpdateStatus>, manual: ManualCheck) {
 fn main() {
     snapshot::run(&[
         ("default", |app| open(app, "appearance", &[])),
+        ("dark-only", |app| {
+            open(app, "appearance", &[]);
+            app.set_palette(ui_base::theme::Palette::Cobalt2);
+        }),
         ("about", |app| open(app, "about", &[analytics(false)])),
+        // Shorter than its cards, so both columns scroll.
+        ("short", |app| {
+            open(app, "about", &[analytics(false)]);
+            app.stage((1100.0, 460.0), |app| {
+                app.draw(Place::Settings).unwrap_or_else(ui_base::rune::el)
+            });
+        }),
         ("about-blocked", |app| {
             open(app, "about", &[analytics(true)]);
             let version = "0.53.0".into();

@@ -10,10 +10,7 @@ mod appearance;
 mod chromium;
 mod composer;
 mod integrations;
-mod open_with;
 mod page;
-mod rows;
-mod swatches;
 mod tabs;
 
 use rune::{El, Key, KeyEvent, Pixels, Tx};
@@ -34,7 +31,6 @@ struct State {
     /// `None` until the server answers.
     analytics: Option<Analytics>,
     suggestions: Option<bool>,
-    apps: Option<Vec<open_with::App>>,
     chromium: Option<Chromium>,
     /// Moves with each `chromium_status` event, so an older read never undoes one.
     chromium_events: u64,
@@ -117,7 +113,9 @@ fn open(app: &mut App, route: &'static str) {
 
 /// Shows a tab. The questions the last one left open go with it.
 fn pick(app: &mut App, route: &'static str) {
-    app.nav.settings = Some(route);
+    if app.nav.settings.replace(route) == Some(route) {
+        return;
+    }
     let state = app.part_mut::<State>();
     state.channel = None;
     state.analytics = None;

@@ -3,8 +3,8 @@ use serde_json::json;
 use ui_base::App;
 use ui_base::icons::dray;
 use ui_base::kit::switch;
+use ui_settings_rows::SettingRow;
 
-use crate::rows::{self, Row};
 use crate::{State, state};
 
 /// Claude Code's guess at the next prompt, drawn in an empty composer. The server
@@ -15,12 +15,12 @@ pub fn card(app: &App) -> El {
     let on = held.unwrap_or(false);
     let toggle = switch(look, "settings/suggestions", "Prompt suggestions", on);
     let flip = move |app: &mut App, _: &mut Tx| set(app, !on);
-    let row = Row::new("suggestions", &dray::PROMPT, "Prompt suggestions");
+    let row = SettingRow::new("settings/suggestions/label", "Prompt suggestions").icon(&dray::PROMPT);
     let row = match held {
-        Some(_) => row.on_label(flip).build(look, Some(toggle.on_press(flip))),
-        None => row.build(look, Some(unread(toggle))),
+        Some(_) => row.on_label(flip).child(toggle.on_press(flip)),
+        None => row.child(unread(toggle)),
     };
-    rows::card(look, [row])
+    ui_settings_rows::card(look, [row.build(look)])
 }
 
 /// A switch that cannot be flipped yet, or at all.

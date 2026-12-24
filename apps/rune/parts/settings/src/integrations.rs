@@ -1,12 +1,12 @@
-use rune::{El, Side, SurfaceFit, TextStyle, Tx, el, icon, row, text};
+use rune::{El, Side, TextStyle, Tx, icon, row, text};
 use serde_json::json;
 use ui_base::icons::{dray, lucide};
-use ui_base::kit::{At, Button, Entry, Item, Look, Menu, Size, Variant, spinner};
+use ui_base::kit::{At, Button, Entry, Item, Menu, Size, Variant, spinner};
 use ui_base::{App, error_text, type_};
+use ui_open_with::{Kind, OPEN_FILE_KEY, app_icon, file_opener_choices, pick_file_opener};
+use ui_settings_rows::{CancelOrConfirm, SettingRow, card as rows_card};
 
 use crate::chromium::Chromium;
-use crate::open_with::{self, Kind, OPEN_FILE_KEY};
-use crate::rows::{Row, cancel_or_confirm, card as rows_card, detail};
 use crate::{State, state};
 
 const MENU: &str = "settings/open-with";
@@ -27,7 +27,7 @@ pub fn card(app: &App) -> El {
 }
 
 pub fn read(app: &mut App) {
-    read_apps(app);
+    ui_open_with::refresh(app);
     let seen = app.part_mut::<State>().chromium_events;
     app.call("chromium_status", json!({}), move |app, reply, _| {
         let state = app.part_mut::<State>();
@@ -38,29 +38,12 @@ pub fn read(app: &mut App) {
     });
 }
 
-/// An editor installed while Dray runs is found the next time this is asked.
-fn read_apps(app: &mut App) {
-    app.call("list_open_apps", json!({}), |app, reply, _| {
-        let read = reply
-            .map_err(|e| error_text(&e))
-            .and_then(|v| serde_json::from_value::<Vec<open_with::App>>(v).map_err(|e| e.to_string()));
-        let held = &mut app.part_mut::<State>().apps;
-        match read {
-            Ok(apps) => *held = Some(apps.into_iter().map(open_with::App::decoded).collect()),
-            Err(e) => {
-                log::warn!("the apps that open a path: {e}");
-                held.get_or_insert_default();
-            }
-        }
-    });
-}
-
 fn open_files_row(app: &App) -> El {
     let look = app.look();
-    let held = state(app).apps.as_deref();
+    let held = ui_open_with::apps(app);
     let apps = held.unwrap_or_default();
-    let choices = open_with::choices(apps);
-    let pick = open_with::pick(apps, app.prefs.str(OPEN_FILE_KEY));
+    let choices = file_opener_choices(apps);
+    let pick = pick_file_opener(apps, app.prefs.str(OPEN_FILE_KEY));
     let no_editor = held.is_some() && !choices.iter().any(|a| a.kind == Kind::Editor);
     let reason = no_editor.then(|| {
         let files = choices.iter().find(|a| a.kind == Kind::Files);
@@ -73,7 +56,7 @@ fn open_files_row(app: &App) -> El {
     let face = row()
         .items_center()
         .gap(6.0)
-        .children(pick.map(|a| app_icon(look, a)))
+        .children(pick.map(|a| app_icon(a, 16.0, ink)))
         .child(text(name).font(VALUE).color(ink));
     let face = row()
         .items_center()
@@ -91,7 +74,8 @@ fn open_files_row(app: &App) -> El {
         .build(look)
         .on_press(|app: &mut App| {
             app.open_menu(MENU, At::Key(MENU.into(), Side::Bottom));
-            read_apps(app);
+            // An editor installed since is found as the menu opens.
+            ui_open_with::refresh(app);
         });
 
     if let Some(open) = open {
@@ -104,7 +88,8 @@ fn open_files_row(app: &App) -> El {
             last = Some(a.kind);
             let path = a.path.clone();
             let mut item = Item::new(a.name.as_str())
-                .leading(app_icon(look, a))
+                .leading(app_icon(a, 16.0, ink))
+                .pointer()
                 .on_select(move |app: &mut App, _| app.prefs.set(OPEN_FILE_KEY, path.as_str()));
             if pick.is_some_and(|p| p.path == a.path) {
                 item = item.trailing(icon(&lucide::CHECK, 14.0).color(look.var("--popover-foreground")));
@@ -118,16 +103,12 @@ fn open_files_row(app: &App) -> El {
                 .build(look, layer, |app, _| app.menu = None)
         });
     }
-    Row::new("open-with", &dray::DOCUMENT, "Open files with")
-        .description(look, reason)
-        .build(look, Some(button))
-}
-
-/// The app's own icon, or a plain window where none could be read.
-fn app_icon(look: &Look, app: &open_with::App) -> El {
-    match &app.picture {
-        Some(picture) => el().size(16.0, 16.0).pixels_fit(picture, SurfaceFit::Fit),
-        None => icon(&lucide::APP_WINDOW, 16.0).color(look.c.foreground),
+    let row = SettingRow::new("settings/open-with/label", "Open files with")
+        .icon(&dray::DOCUMENT)
+        .child(button);
+    match reason {
+        Some(reason) => row.description(reason).build(look),
+        None => row.build(look),
     }
 }
 
@@ -136,14 +117,11 @@ fn browser_row(app: &App) -> Option<El> {
     let state = state(app);
     let status = state.chromium.as_ref()?;
     let c = look.c;
-    let row = Row::new("chromium", &dray::GLOBE, "Browser");
+    let row = SettingRow::new("settings/chromium/label", "Browser").icon(&dray::GLOBE);
     let row = match &state.remove_error {
-        Some(e) => row.description_el(Some(detail(e.as_str()).color(c.destructive))),
-        None if state.removing => row.description(
-            look,
-            Some("Chromium will be downloaded again the next time Dray starts."),
-        ),
-        None => row.description(look, Some(status.describe())),
+        Some(e) => row.description(text(e.as_str()).font(type_::XS).color(c.destructive).wrap()),
+        None if state.removing => row.description("Chromium will be downloaded again the next time Dray starts."),
+        None => row.description(status.describe()),
     };
     let button = |label: &str| {
         Button::new("settings/chromium")
@@ -164,13 +142,14 @@ fn browser_row(app: &App) -> Option<El> {
         }
         Chromium::Extracting => (row, spinner(16.0, c.muted_foreground)),
         Chromium::Ready { .. } if state.removing => {
-            (row, cancel_or_confirm(look, "chromium", "Remove", true, keep, remove))
+            let ask = CancelOrConfirm::new("settings/chromium", "Remove");
+            (row, ask.build(look, remove, keep))
         }
         Chromium::Ready { .. } => (row.on_label(ask), button("Remove").on_press(ask)),
         Chromium::Failed { .. } => (row.on_label(download), button("Retry").on_press(download)),
         Chromium::Absent => (row.on_label(download), button("Download").on_press(download)),
     };
-    Some(row.build(look, Some(control)))
+    Some(row.child(control).build(look))
 }
 
 fn ask(app: &mut App, _: &mut Tx) {

@@ -5,10 +5,11 @@ use rune::{Color, Cursor, El, ScrollSpec, Side, TextStyle, Tx, col, icon, row, t
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Look, Size, Variant, grow, tall_sheet, window_controls};
 use ui_base::shell::TITLEBAR;
-use ui_base::theme::Palette;
+use ui_base::theme::{Palette, ScrollBar};
 use ui_base::{App, Place, fade, radius, type_};
+use ui_settings_rows::with_heading;
 
-use crate::tabs::{TABS, Tab, tab_of};
+use crate::tabs::{Tab, tab_of, tabs};
 use crate::{about, appearance, close, composer, integrations, pick};
 
 /// `w-60`, whatever width the sidebar under it has.
@@ -17,7 +18,7 @@ const COLUMN: f32 = 640.0;
 /// `text-lg`, tightened as the heading writes it.
 const TITLE: TextStyle = TextStyle {
     line_height: 28.0,
-    tracking: -0.01,
+    tracking: -0.18,
     ..TextStyle::new(18.0, 500.0)
 };
 
@@ -49,9 +50,10 @@ fn header(app: &App) -> El {
         .help("Back")
         .help_keys(["Esc"])
         .help_side(Side::Right)
-        .hover_group()
         .group_opacity(0.8, 1.0)
         .on_press(close);
+    // Around it, since an element's own group does not reach its own opacity.
+    let back = row().hover_group_pointer().child(back);
     row()
         .h(TITLEBAR)
         .items_center()
@@ -64,7 +66,7 @@ fn header(app: &App) -> El {
 
 /// Scrolls, since the account's card over this many tabs outgrows a window at its shortest.
 fn list(app: &App, at: &'static Tab) -> El {
-    let tabs = col()
+    let list = col()
         .key("settings/tabs")
         .role("tablist")
         .label("Settings")
@@ -76,19 +78,20 @@ fn list(app: &App, at: &'static Tab) -> El {
         .on_mount(|app: &mut App, tx: &mut Tx| {
             tx.focus(tab_key(tab_of(app.nav.settings)), tx.focus_visible());
         })
-        .children(TABS.iter().map(|tab| tab_row(app, tab, tab.id == at.id)));
+        .children(tabs().map(|tab| tab_row(app, tab, tab.id == at.id)));
     let inner = col()
         .w_full()
         .px(8.0)
         .children(app.draw(Place::SettingsAccount))
-        .child(tabs);
+        .child(list);
     let scroll = col()
         .key("settings/list")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
-        .child(inner);
+        .child(inner)
+        .scroll_bar_styled(app.look().scroll_bar());
     col().w(LIST).h_full().pt(TITLEBAR).child(scroll)
 }
 
@@ -137,29 +140,24 @@ fn picked(look: &Look) -> Color {
 }
 
 fn content(app: &App, tab: &'static Tab) -> El {
-    let title = || {
+    let look = app.look();
+    let (cards, heading) = with_heading(|| cards(app, tab.id));
+    let title = (!heading.own_title).then(|| {
+        let name = text(tab.label)
+            .font(TITLE)
+            .color(look.c.foreground)
+            .role("heading")
+            .grow(1.0)
+            .min_w(0.0);
         row()
             .h(32.0)
             .w_full()
             .items_center()
             .gap(8.0)
-            .child(
-                text(tab.label)
-                    .font(TITLE)
-                    .color(app.look().c.foreground)
-                    .role("heading"),
-            )
-            .children(app.draw(Place::SettingsHeader(tab.id)).map(|e| {
-                // The slot runs to the row's end; what lands in it sits there.
-                row()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(8.0)
-                    .items_center()
-                    .justify_end()
-                    .child(e)
-            }))
-    };
+            .children(heading.leads)
+            .child(name)
+            .children(heading.actions)
+    });
     let body = col()
         .key(format!("settings/body/{}", tab.id))
         .role("tabpanel")
@@ -173,16 +171,16 @@ fn content(app: &App, tab: &'static Tab) -> El {
         .pt(8.0)
         .pb(64.0)
         .gap(16.0)
-        .child(app.draw(Place::SettingsTitle(tab.id)).unwrap_or_else(title))
-        .child(body.children(cards(app, tab.id)));
+        .children(title)
+        .child(body.children(cards));
     col()
-        // By tab, so each opens at its own top.
-        .key(format!("settings/scroll/{}", tab.id))
+        .key("settings/scroll")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
         .child(col().w_full().items_center().child(column))
+        .scroll_bar_styled(look.scroll_bar())
 }
 
 /// What a tab shows. Composer and Integrations lead with rows of this part's,
