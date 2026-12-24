@@ -250,6 +250,11 @@ impl<S: 'static> Rows<'_, S> {
             .key(key)
             .role("menu")
             .focus_group()
+            // Under `web_focus` an opening menu holds the focus itself, and only
+            // something focusable hears the arrows.
+            .focusable(true)
+            .tab_index(-1)
+            .no_focus_ring()
             .min_w(width.unwrap_or(128.0))
             .padding(4.0);
         if let Some(width) = width {
@@ -388,5 +393,36 @@ impl<S: 'static> Rows<'_, S> {
                 act(s, tx);
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Cx, Env, Runtime};
+    use ui_theme::{Palette, Theme};
+
+    use super::*;
+
+    fn view(_: &(), cx: &mut Cx<()>) -> El {
+        cx.web_focus();
+        let look = Theme::new(Palette::Default, true, false);
+        let items = ["One", "Two"].map(|l| Item::new(l).on_select(|_: &mut (), _| {}).into());
+        let mut layer = Layer::default();
+        Menu::new("menu", At::Point(10.0, 10.0), items.into()).build(&look, &mut layer, |_, _| {});
+        col().w_full().h_full().children(layer)
+    }
+
+    #[test]
+    fn arrows_walk_a_menu_opened_with_the_pointer() {
+        let mut rt = Runtime::new((), view, (300.0, 200.0), Env::new(true, 1.0));
+        let focused = |rt: &Runtime<()>| rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).as_deref(), Some("menu"));
+        rt.key(Key::Down.into());
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).as_deref(), Some("menu/0"));
+        rt.key(Key::Down.into());
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).as_deref(), Some("menu/1"));
     }
 }
