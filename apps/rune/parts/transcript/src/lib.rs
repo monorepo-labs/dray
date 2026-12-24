@@ -26,7 +26,7 @@ use ui_base::dray_core::events::{AgentEventPayload as P, BlockType};
 use ui_base::dray_core::harness::Harness;
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::store::{Chat, Link, Load};
-use ui_base::{App, Page, Part, Place, Shortcut, View, kit, pressed, shell::COLUMN, type_};
+use ui_base::{App, Page, PanelTab, Part, Place, Shortcut, View, kit, pressed, shell::COLUMN, type_};
 use ui_turns::{Item, Transcript as Turns, secret_card, tools};
 
 use rows::{GAP, Line, Row, TURN_GAP, fold_key};
@@ -65,11 +65,12 @@ struct Cards {
 /// The list last worked out, for the transcript and the folds it came from.
 type Lines = (Rc<Turns>, u64, Rc<Vec<Line>>);
 
-/// One wait for the model: which it is, and how much it has thought.
+/// The working line of one chat: whether it was up when last looked at, and how
+/// many came before it, which picks its word.
 #[derive(Clone, Copy, Default)]
 struct Wait {
-    nth: u64,
-    tokens: u64,
+    up: bool,
+    before: u64,
 }
 
 impl State {
@@ -102,39 +103,44 @@ impl Part for Transcript {
     }
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
-        if (app.nav.page, app.nav.view) != (Page::Task, View::Chat) || !pressed(app, Shortcut::ChatBottom, key, tx) {
+        if (app.nav.page, app.nav.view) != (Page::Task, View::Chat) {
             return false;
         }
         let Some(id) = app.nav.session.clone() else {
             return false;
         };
-        scroll::to_end(app, &id, tx);
+        if pressed(app, Shortcut::ChatBottom, key, tx) {
+            scroll::to_end(app, &id, tx);
+            return true;
+        }
+        // The chord is the button's: where there is none, it is somebody else's.
+        if !pressed(app, Shortcut::QueueSend, key, tx)
+            || !said::sends_now(app, &id)
+            || said::queued(app, &id).is_empty()
+        {
+            return false;
+        }
+        said::send_now(app, &id);
         true
     }
 
-    fn event(&self, name: &str, event: &Value, app: &mut App, tx: &mut Tx) {
+    fn event(&self, _: &str, _: &Value, app: &mut App, tx: &mut Tx) {
         hold_cards(app, tx);
-        if name != "agent_event" || !event["subagent"].is_null() {
-            return;
-        }
-        let Some(id) = event["sessionId"].as_str() else {
-            return;
-        };
-        let payload = &event["payload"];
-        let wait = app.part_mut::<State>().waits.entry(id.into()).or_default();
-        match payload["type"].as_str() {
-            Some("model_request_started") => wait.tokens = 0,
-            // The same payload carries every other count, so only a reading counts.
-            Some("usage_update") => wait.tokens = payload["reasoningTokens"].as_u64().unwrap_or(wait.tokens),
-            Some("delta") if payload["delta"] != "block_start" => {}
-            _ => {
-                *wait = Wait {
-                    nth: wait.nth + 1,
-                    tokens: 0,
-                }
-            }
-        }
+        count_waits(app);
     }
+}
+
+/// Counts the waits of the chat on screen as each ends, so the next draws a
+/// word of its own and none changes its word midway.
+fn count_waits(app: &mut App) {
+    let Some(id) = app.nav.session.clone() else { return };
+    let (Some(turns), Some(chat)) = (app.transcript(&id), app.store.chats.get(&id)) else {
+        return;
+    };
+    let up = tails(app, &id, chat, &turns, &asked(app, &id, &turns)).contains(&Tail::Working);
+    let wait = app.part_mut::<State>().waits.entry(id).or_default();
+    wait.before += u64::from(wait.up && !up);
+    wait.up = up;
 }
 
 /// Keeps the open cards of the chat on screen, for a beat after the last is answered.
@@ -214,19 +220,15 @@ fn tails(app: &App, id: &str, chat: &Chat, turns: &Turns, asked: &Turns) -> Vec<
         .map(|(i, _)| i)
         .collect();
     let compacting = busy && note::is_compacting(&chat.events);
-    let retrying = busy && note::retrying(&chat.events).is_some();
+    let retrying = busy && note::retrying(chat).is_some();
     let preview = chat.streaming.as_ref().is_some_and(|s| match &s.kind {
         BlockType::ToolUse { name, .. } => !name.is_empty(),
         _ => !s.text.trim().is_empty(),
     });
     // fx says it is working for as long as it writes.
     let rides = app.store.session(id).is_some_and(|s| s.harness == Harness::Fx);
-    let sent = chat
-        .events
-        .last()
-        .is_some_and(|e| matches!(e.payload, P::UserMessage { .. }));
-    let working =
-        busy && (chat.waiting || sent) && !compacting && !retrying && asks.is_empty() && running && (!preview || rides);
+    let waits = app.store.working.contains_key(id);
+    let working = busy && waits && !compacting && !retrying && asks.is_empty() && running && (!preview || rides);
     let mut tails = Vec::new();
     let mut add = |shown: bool, tail| tails.extend(shown.then_some(tail));
     add(preview && running, Tail::Preview);
@@ -245,14 +247,23 @@ fn draw_tail(app: &App, id: &str, asked: &Turns, tail: Tail) -> Option<El> {
     match tail {
         Tail::Preview => preview(app, id, chat),
         Tail::Working => {
-            let wait = state.waits.get(id).copied().unwrap_or_default();
-            Some(note::working(app, wait.nth, wait.tokens))
+            let before = state.waits.get(id).map_or(0, |w| w.before);
+            let tokens = app.store.working.get(id).copied().unwrap_or(0);
+            Some(note::working(app, id, before, tokens))
         }
         Tail::Ask(i) => app.draw(Place::Ask(asked.asks.get(i)?)),
         Tail::Queued => Some(said::waiting(app, id, &said::queued(app, id))),
-        Tail::Tasks => Some(note::tasks(app, app.store.tasks.get(id)?.len())),
+        Tail::Tasks => {
+            // A bot's tasks have a tab of their own; anyone else's are under More.
+            let bot = app
+                .store
+                .session(id)
+                .is_some_and(|s| app.store.bot_at(&s.cwd).is_some());
+            let tab = if bot { PanelTab::Tasks } else { PanelTab::More };
+            Some(note::tasks(app, app.store.tasks.get(id)?.len(), tab))
+        }
         Tail::Compacting => Some(note::compacting(app)),
-        Tail::Retry => Some(note::retry(app, &note::retrying(&chat.events)?)),
+        Tail::Retry => Some(note::retry(app, &note::retrying(chat)?)),
     }
 }
 
@@ -262,7 +273,11 @@ fn preview(app: &App, id: &str, chat: &Chat) -> Option<El> {
     let key = format!("live/{id}");
     match &block.kind {
         BlockType::Text => Some(ui_markdown::reply(app.look(), key, block.text.clone(), true)),
-        BlockType::Thinking => note::thought(app, &key, &block.text, false, true),
+        BlockType::Thinking => {
+            // By block, or one the reader opened would open every one after it.
+            let key = format!("{key}/{}/{}", block.block.message_id, block.block.index);
+            note::thought(app, &key, &block.text, false, true)
+        }
         BlockType::ToolUse { name, .. } => Some(kit::shimmer(app.look(), &tools::streaming_label(name), type_::CHAT)),
     }
 }
@@ -362,9 +377,10 @@ fn chat(app: &App, id: &str) -> El {
         .on_scroll_offset_state(move |app: &mut App, pos, tx| scroll::moved(app, &moved, pos, tx));
     col()
         .key(format!("pane-{id}"))
-        // Rune fades in what appears. Here nothing does: not a row, not another chat.
+        // Rune eases what appears, goes or moves. A page does none of it: not for
+        // a row, not for another chat. What does move here asks to.
         .transition(Transition::none())
-        .instant_entrances()
+        .instant_changes()
         .w_full()
         .h_full()
         .min_h(0.0)
@@ -454,4 +470,69 @@ fn work(app: &App, session: &str, turns: &Turns, item: &Item) -> El {
         _ => note::line(app, event).or_else(|| app.draw(Place::Row(session, event))),
     };
     drawn.unwrap_or_else(rune::el)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use ui_base::store::fixture::{event_json, session_json};
+
+    use super::*;
+
+    /// A chat whose turn runs, and what the server says next.
+    fn running() -> (App, impl FnMut(&mut App, &str, Value)) {
+        let mut app = App::bare();
+        let at = "2026-01-01T00:00:00Z";
+        app.store.land_sessions(json!([session_json(
+            "s",
+            "One",
+            at,
+            json!({ "status": "in_progress" })
+        )]));
+        let mut item = session_json("s", "One", at, json!({ "status": "in_progress" }));
+        item["events"] = json!([]);
+        item["olderBefore"] = Value::Null;
+        app.store.open("s");
+        app.store.land_transcript("s", Ok(item));
+        app.nav.session = Some("s".into());
+        app.part_mut::<State>();
+        let mut seq = 0;
+        let hear = move |app: &mut App, kind: &str, more: Value| {
+            seq += 1;
+            let mut payload = json!({ "type": kind });
+            payload
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            app.store
+                .event("agent_event", &event_json("s", &format!("e{seq}"), seq, payload));
+            count_waits(app);
+        };
+        (app, hear)
+    }
+
+    fn block(kind: &str) -> Value {
+        json!({ "delta": "block_start", "block": { "messageId": "m", "index": 0 }, "blockType": { "type": kind } })
+    }
+
+    #[test]
+    fn a_wait_keeps_its_word_and_the_next_draws_another() {
+        let (mut app, mut hear) = running();
+        let before = |app: &App| app.part::<State>().unwrap().waits["s"].before;
+        hear(&mut app, "user_message", json!({ "text": "go" }));
+        hear(&mut app, "turn_started", json!({}));
+        hear(&mut app, "model_request_started", json!({}));
+        hear(&mut app, "background_tasks_changed", json!({ "tasks": [] }));
+        hear(&mut app, "delta", block("thinking"));
+        assert!(app.part::<State>().unwrap().waits["s"].up);
+        assert_eq!(before(&app), 0, "one wait all along");
+        hear(&mut app, "delta", block("text"));
+        hear(
+            &mut app,
+            "assistant_text",
+            json!({ "text": "Hi.", "block": { "messageId": "m", "index": 0 } }),
+        );
+        hear(&mut app, "model_request_started", json!({}));
+        assert_eq!(before(&app), 1);
+    }
 }

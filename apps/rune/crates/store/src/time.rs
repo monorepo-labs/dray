@@ -1,6 +1,59 @@
 //! Timestamps as the lists read them (`lib/format.ts`).
 
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveDateTime, Timelike};
+use icu_datetime::fieldsets::{MD, T};
+use icu_datetime::input::{Date, Time};
+use icu_datetime::{DateTimeFormatter, DateTimeFormatterPreferences, NoCalendarFormatter};
+use icu_locale_core::Locale;
+
+/// How one locale writes a day and a time.
+struct Formats {
+    day: DateTimeFormatter<MD>,
+    clock: NoCalendarFormatter<T>,
+}
+
+impl Formats {
+    /// `None` for a name that isn't a locale's, such as `C`.
+    fn of(locale: &str) -> Option<Formats> {
+        let locale: Locale = locale.parse().ok()?;
+        let prefs: DateTimeFormatterPreferences = (&locale).into();
+        Some(Formats {
+            day: DateTimeFormatter::try_new(prefs, MD::medium()).ok()?,
+            clock: NoCalendarFormatter::try_new(prefs, T::hm()).ok()?,
+        })
+    }
+
+    fn day(&self, day: NaiveDate) -> String {
+        let date = Date::try_new_iso(day.year(), day.month() as u8, day.day() as u8);
+        date.map_or_else(|_| String::new(), |date| self.day.format(&date).to_string())
+    }
+
+    fn clock(&self, at: NaiveDateTime) -> String {
+        let time = Time::try_new(at.hour() as u8, at.minute() as u8, 0, 0);
+        // The space before PM is a narrow one Geist has no glyph for.
+        time.map_or_else(
+            |_| String::new(),
+            |time| self.clock.format(&time).to_string().replace('\u{202f}', " "),
+        )
+    }
+}
+
+thread_local! {
+    static OWN: Formats = {
+        let own = sys_locale::get_locale().and_then(|l| Formats::of(&l));
+        own.or_else(|| Formats::of("en-US")).expect("English is built in")
+    };
+}
+
+/// "Mar 4", as the reader's own locale writes it.
+pub fn day(day: NaiveDate) -> String {
+    OWN.with(|own| own.day(day))
+}
+
+/// "3:45 PM", or "15:45" where the day has 24 hours.
+pub fn clock(at: NaiveDateTime) -> String {
+    OWN.with(|own| own.clock(at))
+}
 
 /// An RFC3339 stamp in unix milliseconds. 0 where it doesn't parse, which sorts last.
 pub fn millis(stamp: &str) -> i64 {
@@ -23,7 +76,7 @@ pub fn relative(stamp: &str, now: i64) -> String {
         ..3600 => format!("{}m", secs / 60),
         ..86_400 => format!("{}h", secs / 3600),
         ..604_800 => format!("{}d", secs / 86_400),
-        _ => then.with_timezone(&Local).format("%b %-d").to_string(),
+        _ => day(then.with_timezone(&Local).date_naive()),
     }
 }
 
@@ -48,10 +101,30 @@ mod tests {
             (3599, "59m"),
             (7200, "2h"),
             (172_800, "2d"),
-            (604_800, "Mar 4"),
+            (604_800, &day(NaiveDate::from_ymd_opt(2026, 3, 4).unwrap())),
         ] {
             assert_eq!(relative(at, then + secs * 1000), want, "{secs}s");
         }
         assert_eq!(relative("soon", then), "");
+    }
+
+    #[test]
+    fn each_locale_writes_a_date_its_own_way() {
+        let at = NaiveDate::from_ymd_opt(2026, 3, 4)
+            .unwrap()
+            .and_hms_opt(15, 5, 0)
+            .unwrap();
+        // What `toLocaleDateString` and `toLocaleTimeString` answer in a browser.
+        for (locale, want) in [
+            ("en-US", ["Mar 4", "3:05 PM"]),
+            ("en-GB", ["4 Mar", "15:05"]),
+            ("de-DE", ["4. März", "15:05"]),
+            ("fr-FR", ["4 mars", "15:05"]),
+            ("ja-JP", ["3月4日", "15:05"]),
+        ] {
+            let formats = Formats::of(locale).expect(locale);
+            assert_eq!([formats.day(at.date()), formats.clock(at)], want, "{locale}");
+        }
+        assert!(Formats::of("C").is_none());
     }
 }

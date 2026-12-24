@@ -5,6 +5,7 @@
 //! mark them, and pictures as the word until `crates/pictures` can draw one.
 
 use rune::{Color, Cursor, El, Tx, col, icon, row, text};
+use serde_json::Value;
 use ui_base::dray_core::events::{AgentEventPayload as P, MessageSender};
 use ui_base::dray_core::harness::Harness;
 use ui_base::icons::lucide;
@@ -56,15 +57,25 @@ pub fn prompt(app: &App, event: &Event) -> El {
         .items_end()
         .gap(6.0)
         .children(from.as_ref().map(|from| sender(app, &event.id, from)))
+        .children((!images.is_empty()).then(|| pictures(app, images.len())))
         .children(bubble)
-        .children(images.iter().map(|_| picture(app)))
 }
 
-fn picture(app: &App) -> El {
+/// The pictures sent with a prompt, as words for now.
+fn pictures(app: &App, count: usize) -> El {
     let c = app.look().c.muted_foreground;
-    let word = text("image").font(type_::CHAT).color(c);
-    let mark = icon(&lucide::IMAGE, 14.0).color(c);
-    row().gap(6.0).items_center().child(mark).child(word)
+    let one = |_| {
+        let word = text("image").font(type_::CHAT).color(c);
+        let mark = icon(&lucide::IMAGE, 14.0).color(c);
+        row().gap(6.0).items_center().child(mark).child(word)
+    };
+    row().wrap().justify_end().gap(8.0).children((0..count).map(one))
+}
+
+/// Whether a file goes to the agent as a picture (`attachments::image_mime`).
+fn is_picture(path: &str) -> bool {
+    let kind = path.rsplit_once('.').map(|(_, kind)| kind.to_lowercase());
+    kind.is_some_and(|k| ["png", "jpg", "jpeg", "gif", "webp"].contains(&k.as_str()))
 }
 
 /// Who a relayed message came from: a press opens their chat.
@@ -75,7 +86,7 @@ fn sender(app: &App, id: &str, from: &MessageSender) -> El {
         .as_ref()
         .and_then(|id| app.store.bots.iter().find(|b| &b.id == id));
     let face = bot.and_then(|b| b.avatar.as_ref()).map_or_else(
-        || faces::Avatar::seeded(from.bot_id.as_ref().unwrap_or(&from.session_id)),
+        || faces::Avatar::seeded(&from.session_id),
         |a| faces::Avatar {
             shape: a.shape.clone(),
             hue: a.hue as f32,
@@ -169,13 +180,17 @@ pub struct Queued {
     id: String,
     body: String,
     lines: usize,
-    files: bool,
+    pictures: usize,
 }
 
 /// What waits on `session`'s turn, oldest first. Dray's own prompts draw nothing.
 pub fn queued(app: &App, session: &str) -> Vec<Queued> {
     let list = app.store.queued.get(session).and_then(|q| q.as_array());
-    let row = |q: &serde_json::Value| {
+    let pictures = |paths: &Value| {
+        let paths = paths.as_array().into_iter().flatten();
+        paths.filter(|p| p.as_str().is_some_and(is_picture)).count()
+    };
+    let row = |q: &Value| {
         if q["hidden"].as_bool() == Some(true) {
             return None;
         }
@@ -184,10 +199,22 @@ pub fn queued(app: &App, session: &str) -> Vec<Queued> {
             id: q["id"].as_str()?.into(),
             body: body(q["text"].as_str()?, from.as_ref()),
             lines: relay::clamp_lines(from.as_ref()),
-            files: q["attachmentPaths"].as_array().is_some_and(|a| !a.is_empty()),
+            pictures: pictures(&q["attachmentPaths"]),
         })
     };
     list.into_iter().flatten().filter_map(row).collect()
+}
+
+/// Whether the agent can be told to take the queue at once. Only these two:
+/// the rest read a prompt sent mid-turn at their next step.
+pub fn sends_now(app: &App, session: &str) -> bool {
+    let of = app.store.session(session);
+    of.is_some_and(|s| matches!(s.harness, Harness::Fx | Harness::OpenCode))
+}
+
+/// Stops the turn, which sends what it held.
+pub fn send_now(app: &mut App, session: &str) {
+    app.send("interrupt_session", serde_json::json!({ "sessionId": session }));
 }
 
 /// The held prompts, dimmed, with what Esc does under the newest.
@@ -195,24 +222,33 @@ pub fn waiting(app: &App, session: &str, held: &[Queued]) -> El {
     let look = app.look();
     let quiet = ui_base::theme::fade(look.c.muted_foreground, 0.6);
     let words = |s: String| text(s).font(type_::UI).color(quiet);
-    let harness = app.store.session(session).map(|s| &s.harness);
     let hint = || {
-        // Only these two can be told to take the queue at once.
-        let now = matches!(harness, Some(Harness::Fx | Harness::OpenCode)).then(|| {
+        let now = sends_now(app, session).then(|| {
             let id = session.to_string();
-            let chord = keycaps(app, Shortcut::QueueSend).concat();
+            let mut caps = keycaps(app, Shortcut::QueueSend);
+            // Return is the composer's own glyph, a few pixels below.
+            let enter = caps.pop_if(|c| c == "⏎");
+            let enter = enter.map(|_| {
+                let mark = icon(&lucide::CORNER_DOWN_LEFT, 12.0).color(quiet);
+                mark.group_color(look.c.foreground)
+            });
+            let caps = (!caps.is_empty()).then(|| words(caps.concat()).group_color(look.c.foreground));
+            let bound = caps.is_some() || enter.is_some();
+            let chord = bound.then(|| {
+                let chord = row().ml(2.0).items_center().opacity(0.7);
+                chord.children(caps).children(enter)
+            });
             let e = row()
                 .key("now")
                 .role("button")
                 .label("Send now")
-                .gap(4.0)
+                .gap(2.0)
+                .items_center()
                 .radius(ui_base::radius::SM)
                 .hover_group_pointer()
                 .child(words("Now".into()).group_color(look.c.foreground))
-                .child(words(chord).opacity(0.7))
-                .on_press(move |app: &mut App| {
-                    app.send("interrupt_session", serde_json::json!({ "sessionId": id }));
-                });
+                .children(chord)
+                .on_press(move |app: &mut App| send_now(app, &id));
             kit::focus_ring(look, e)
         });
         let dot = now.is_some().then(|| words("·".into()));
@@ -225,7 +261,7 @@ pub fn waiting(app: &App, session: &str, held: &[Queued]) -> El {
             .child(words("Esc to cancel".into()))
     };
     let rows = held.iter().enumerate().map(|(i, q)| {
-        let file = q.files.then(|| picture(app));
+        let sent = (q.pictures > 0).then(|| pictures(app, q.pictures));
         let said = (!q.body.is_empty()).then(|| bubble(app, &q.id, &q.body, q.lines, false));
         col()
             .key(q.id.clone())
@@ -238,7 +274,7 @@ pub fn waiting(app: &App, session: &str, held: &[Queued]) -> El {
                     .items_end()
                     .gap(6.0)
                     .opacity(0.55)
-                    .children(file)
+                    .children(sent)
                     .children(said),
             )
             .children((i + 1 == held.len()).then(hint))
@@ -262,6 +298,16 @@ mod tests {
         }
         for said in ["/greptiles", "greptile", "/ greptile", "/compact", "run /greploop"] {
             assert!(brand(said).is_none(), "{said}");
+        }
+    }
+
+    #[test]
+    fn only_what_an_agent_is_shown_counts_as_a_picture() {
+        for path in ["/a/b.png", "shot.JPG", "a.b.webp"] {
+            assert!(is_picture(path), "{path}");
+        }
+        for path in ["/a/notes.pdf", "/a.png/notes", "png", "a.svg"] {
+            assert!(!is_picture(path), "{path}");
         }
     }
 

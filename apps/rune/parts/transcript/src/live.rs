@@ -1,6 +1,8 @@
 //! The window over a running turn: its five newest rows, sliding up as one
 //! arrives, the oldest fading out under the top edge (`LiveWork`).
 
+use std::collections::HashMap;
+
 use rune::{Curve, Easing, El, Transition, Tx, col};
 use ui_base::App;
 use ui_turns::Item;
@@ -49,11 +51,18 @@ fn window(heights: &[Option<f32>]) -> Window {
     }
 }
 
+/// How tall a row was last drawn. A call that becomes a group stands where the
+/// call did: nothing arrived, so nothing slides.
+fn height(heights: &HashMap<String, f32>, item: &Item) -> Option<f32> {
+    let of = |key: &str| heights.get(key).copied();
+    of(item.key()).or_else(|| item.events().iter().find_map(|e| of(&e.id)))
+}
+
 /// `items` in their window. `key` names the stretch; `draw` draws one.
 pub fn live(app: &App, items: &[Item], key: &str, draw: impl Fn(&Item) -> El) -> El {
     let state = app.part::<State>().expect("made in init");
     let rows: Vec<&Item> = items.iter().filter(|i| i.draws()).collect();
-    let heights: Vec<_> = rows.iter().map(|i| state.heights.get(i.key()).copied()).collect();
+    let heights: Vec<_> = rows.iter().map(|i| height(&state.heights, i)).collect();
     let at = window(&heights);
     let slides = state.slides.get(key).is_some_and(|s| s.eases);
     let anim = if slides {
@@ -64,13 +73,13 @@ pub fn live(app: &App, items: &[Item], key: &str, draw: impl Fn(&Item) -> El) ->
     let hidden = rows.len().saturating_sub(LIVE_ROWS);
     let drawn = rows.iter().enumerate().skip(at.from).map(|(i, item)| {
         let (row, stretch) = (item.key().to_string(), key.to_string());
-        let last = i + 1 == rows.len();
+        let arrived = heights[i].is_none() && i + 1 == rows.len();
         let e = col()
             .key(row.clone())
             .w_full()
             .transition(Transition::none())
             .on_layout_tx(move |app: &mut App, [_, _, _, h], tx| {
-                app.part_mut::<State>().measured(&stretch, &row, h, last, tx);
+                app.part_mut::<State>().measured(&stretch, &row, h, arrived, tx);
             })
             .child(draw(item));
         if i < hidden { e.inert() } else { e }
@@ -100,7 +109,7 @@ pub struct Slide {
 }
 
 impl State {
-    fn measured(&mut self, stretch: &str, row: &str, height: f32, last: bool, tx: &mut Tx) {
+    fn measured(&mut self, stretch: &str, row: &str, height: f32, arrived: bool, tx: &mut Tx) {
         let was = self.heights.insert(row.into(), height);
         if was == Some(height) {
             // Moved, by a scroll or the slide itself: nothing to draw again.
@@ -110,7 +119,7 @@ impl State {
         let now = tx.clock();
         match self.slides.get_mut(stretch) {
             // Only a row arriving slides. One that opens or grows moves the rest at once.
-            Some(slide) if was.is_none() && last => {
+            Some(slide) if arrived => {
                 *slide = Slide { at: now, eases: true };
                 // No press caused this, and Rune would otherwise land it at once.
                 tx.animated();
@@ -131,6 +140,12 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+    use std::sync::Arc;
+
+    use serde_json::json;
+    use ui_base::store::fixture::event_json;
+
     use super::*;
 
     const H: Option<f32> = Some(20.0);
@@ -157,6 +172,24 @@ mod tests {
         let moved = window(&rows);
         assert_eq!((moved.from, moved.offset), (0, ROW));
         assert_eq!(moved.height, Some(5.0 * ROW - GAP + 30.0));
+    }
+
+    #[test]
+    fn a_call_that_becomes_a_group_keeps_its_height() {
+        let calls = |n: usize| {
+            let call = |i| {
+                let p = json!({ "type": "tool_call_started", "callId": format!("c{i}"), "name": "Read",
+                    "toolType": "file_read", "input": { "file_path": format!("/{i}") }, "rawInput": null, "title": null });
+                Arc::new(serde_json::from_value(event_json("s", &format!("e{i}"), i, p)).expect("an event"))
+            };
+            let events: Vec<_> = (0..n as u64).map(call).collect();
+            let turns = ui_turns::Transcript::build(&events, true, &HashSet::new());
+            turns.turns[0].work[0].clone()
+        };
+        let (one, group) = (calls(1), calls(2));
+        assert_ne!(one.key(), group.key());
+        let drawn = HashMap::from([(one.key().to_string(), 20.0)]);
+        assert_eq!(height(&drawn, &group), H);
     }
 
     #[test]

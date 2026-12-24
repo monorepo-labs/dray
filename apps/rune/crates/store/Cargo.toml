@@ -7,9 +7,12 @@ publish.workspace = true
 [dependencies]
 chrono.workspace = true
 dray_core.workspace = true
+icu_datetime.workspace = true
+icu_locale_core.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sys-locale.workspace = true
 
 [lints]
 workspace = true

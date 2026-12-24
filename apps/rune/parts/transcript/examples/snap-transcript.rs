@@ -260,9 +260,21 @@ fn main() {
             app.store.queued.insert(
                 "idle".into(),
                 json!([
-                    { "id": "q1", "sessionId": "idle", "text": "Then the composer", "attachmentPaths": [] },
+                    { "id": "q1", "sessionId": "idle", "text": "Then the composer", "attachmentPaths": ["/tmp/a.png", "/tmp/notes.pdf", "/tmp/b.jpg"] },
                     { "id": "q2", "sessionId": "idle", "text": LONG, "attachmentPaths": [] },
                 ]),
+            );
+        }),
+        ("send-now", |app| {
+            open(app, vec![asked("Port the list")], true);
+            app.store
+                .sessions
+                .iter_mut()
+                .for_each(|s| s.harness = ui_base::dray_core::harness::Harness::Fx);
+            live(app, json!({ "type": "model_request_started" }));
+            app.store.queued.insert(
+                "idle".into(),
+                json!([{ "id": "q", "sessionId": "idle", "text": "Then the composer", "attachmentPaths": [] }]),
             );
         }),
         ("retrying", |app| {

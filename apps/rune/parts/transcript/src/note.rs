@@ -5,8 +5,9 @@ use chrono::{DateTime, Local};
 use rune::{Cursor, El, TextStyle, col, icon, memo, row, text};
 use ui_base::dray_core::events::AgentEventPayload as P;
 use ui_base::icons::lucide;
+use ui_base::store::{Chat, time};
 use ui_base::theme::{Theme, fade};
-use ui_base::{App, faces, kit, type_};
+use ui_base::{Action, App, PanelTab, faces, kit, type_};
 use ui_turns::Event;
 
 use crate::State;
@@ -36,12 +37,12 @@ fn compact(n: u64) -> String {
 fn reset_time(stamp: &str, now: i64) -> Option<String> {
     let at = DateTime::parse_from_rfc3339(stamp).ok()?.with_timezone(&Local);
     let today = DateTime::from_timestamp_millis(now)?.with_timezone(&Local);
-    let time = at.format("%-I:%M %p");
+    let time = time::clock(at.naive_local());
     // Calendar days: 11pm to 1am is two hours, and still tomorrow.
     Some(match (at.date_naive() - today.date_naive()).num_days() {
-        ..=0 => time.to_string(),
+        ..=0 => time,
         1 => format!("{time} tomorrow"),
-        _ => format!("{time} on {}", at.format("%b %-d")),
+        _ => format!("{time} on {}", time::day(at.date_naive())),
     })
 }
 
@@ -268,11 +269,15 @@ fn orb_line(look: &Theme, label: &str) -> El {
 
 const WAITS: [&str; 4] = ["Working", "Cooking", "Brewing", "Thinking"];
 
-/// The wait for the model. `turn` picks the word, one for as long as it lasts.
-pub fn working(app: &App, turn: u64, tokens: u64) -> El {
+/// The wait for the model, the one after `before` others in this chat. Which
+/// it is picks the word, so it keeps it for as long as it lasts.
+pub fn working(app: &App, id: &str, before: u64, tokens: u64) -> El {
     let look = app.look();
+    let seed = id
+        .bytes()
+        .fold(before, |n, b| n.wrapping_mul(31).wrapping_add(b.into()));
     // Spread, so one wait after another doesn't read down the list.
-    let word = WAITS[(turn.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 62) as usize];
+    let word = WAITS[(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 62) as usize];
     let count = (tokens > 0).then(|| {
         text(format!("{} tokens", compact(tokens)))
             .font(TextStyle {
@@ -300,14 +305,17 @@ pub fn is_compacting(events: &[Event]) -> bool {
 
 /// What a retry says, while one is the newest thing to happen. Nothing closes
 /// one: anything after it is the proof the request went through.
-pub fn retrying(events: &[Event]) -> Option<String> {
+pub fn retrying(chat: &Chat) -> Option<String> {
+    if chat.moved_on {
+        return None;
+    }
     let P::ApiRetry {
         attempt,
         max_retries,
         status,
         reason,
         message,
-    } = &events.last()?.payload
+    } = &chat.events.last()?.payload
     else {
         return None;
     };
@@ -336,9 +344,8 @@ pub fn retry(app: &App, label: &str) -> El {
     orb_line(app.look(), label)
 }
 
-/// What still runs behind the chat. A press shows it in the panel.
-pub fn tasks(app: &App, count: usize) -> El {
-    use ui_base::{Action, PanelTab};
+/// What still runs behind the chat. A press shows it in the panel, under `tab`.
+pub fn tasks(app: &App, count: usize, tab: PanelTab) -> El {
     let look = app.look();
     let s = if count == 1 { "" } else { "s" };
     let e = orb_line(look, &format!("{count} Background Task{s}"))
@@ -346,7 +353,7 @@ pub fn tasks(app: &App, count: usize) -> El {
         .role("button")
         .label(format!("Show {count} background task{s} in the subagent panel"))
         .cursor(Cursor::Pointer)
-        .on_press(|app: &mut App, tx: &mut rune::Tx| app.act(Action::Panel(Some(PanelTab::Tasks)), tx));
+        .on_press(move |app: &mut App, tx: &mut rune::Tx| app.act(Action::Panel(Some(tab)), tx));
     kit::focus_ring(look, e)
 }
 
@@ -365,6 +372,15 @@ mod tests {
             serde_json::from_value(e).map(Arc::new).expect("an event")
         };
         payloads.iter().enumerate().map(one).collect()
+    }
+
+    fn chat(payloads: &[Value]) -> Chat {
+        let mut chat = Chat::default();
+        for (i, p) in payloads.iter().enumerate() {
+            let e = event_json("s", &format!("e{i}"), i as u64, p.clone());
+            chat.event(serde_json::from_value(e).expect("an event"));
+        }
+        chat
     }
 
     fn words(payload: Value) -> String {
@@ -412,12 +428,14 @@ mod tests {
             json!({ "type": "api_retry", "attempt": 2, "maxRetries": 10, "status": 529, "reason": "overloaded" });
         let said = json!({ "type": "assistant_text", "text": "hi" });
         assert_eq!(
-            retrying(&log(&[said.clone(), retry.clone()])).as_deref(),
+            retrying(&chat(&[said.clone(), retry.clone()])).as_deref(),
             Some("Retrying — attempt 2 of 10 (529 overloaded)")
         );
-        assert_eq!(retrying(&log(&[retry, said])), None);
+        assert_eq!(retrying(&chat(&[retry.clone(), said])), None);
+        let asked = json!({ "type": "model_request_started" });
+        assert_eq!(retrying(&chat(&[retry, asked])), None, "the request went out again");
         let own = json!({ "type": "api_retry", "attempt": 0, "maxRetries": 0, "status": null, "reason": null, "message": "Gateway error" });
-        assert_eq!(retrying(&log(&[own])).as_deref(), Some("Gateway error"));
+        assert_eq!(retrying(&chat(&[own])).as_deref(), Some("Gateway error"));
     }
 
     #[test]
