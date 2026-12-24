@@ -227,21 +227,23 @@ impl Pages {
         self.host.set_message_waker(waker);
     }
 
-    /// Takes the engine off the disk, where no page runs in it.
-    pub fn remove(&mut self) -> Result<(), String> {
+    /// Takes the engine out of its place, where no page runs in it, and answers the folder left to
+    /// delete: hundreds of megabytes, so not on the UI thread. The installer deletes one a quit left.
+    pub fn remove(&mut self) -> Result<Option<PathBuf>, String> {
         if self.chromium.busy() {
             return Err("Chromium is still downloading".into());
         }
         if self.host.has_live_sidecar() || self.host.status() == EngineStatus::Connecting {
             return Err("Chromium is in use. Quit and reopen Dray, then remove it.".into());
         }
-        if let Some(dir) = installer::installed().and_then(|found| version_dir(&found)) {
-            std::fs::remove_dir_all(dir).map_err(|e| format!("could not remove Chromium: {e}"))?;
-        }
+        let gone = match installer::installed().and_then(|found| version_dir(&found)) {
+            Some(dir) => Some(set_aside(&dir).map_err(|e| format!("could not remove Chromium: {e}"))?),
+            None => None,
+        };
         self.on_disk = None;
         self.seen = None;
         self.read_status();
-        Ok(())
+        Ok(gone)
     }
 
     /// The app is quitting: ends a download where it is, waiting half a second at
@@ -862,6 +864,18 @@ fn version_dir(found: &installer::Installed) -> Option<PathBuf> {
     let version = found.version?.to_string();
     let dir = found.bin.ancestors().find(|p| p.ends_with(&version))?;
     Some(dir.to_path_buf())
+}
+
+/// Renames an engine's folder as the installer does one it is done with, which is how its next
+/// launch knows to finish the delete.
+fn set_aside(dir: &Path) -> std::io::Result<PathBuf> {
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    let gone = dir.with_file_name(format!(".{name}.old-{}-{}", std::process::id(), now.as_micros()));
+    std::fs::rename(dir, &gone)?;
+    Ok(gone)
 }
 
 fn dir_size(dir: &Path) -> u64 {
