@@ -1,8 +1,9 @@
 import { Check } from "lucide-react";
-import { useEffect, useState, type KeyboardEvent } from "react";
+import { useEffect, useState, type KeyboardEvent, type Ref } from "react";
 
 import AgentIcon from "@/components/AgentIcon";
 import { FolderIcon, LaptopIcon } from "@/components/DrayIcons";
+import { useRovingGroup } from "@/components/ThemeSwatches";
 import SettingsHeaderAction from "@/components/settings/headerAction";
 import { KindIcon } from "@/components/settings/ServerIcons";
 import { CardRow, IconTile, SettingsCard, SettingsSection } from "@/components/settings/SettingsCard";
@@ -47,7 +48,7 @@ export default function ImportSettings() {
         </Button>
       </SettingsHeaderAction>
       <SettingsSection title="From" action={refreshing && machines.every((m) => m.found !== null) && <Refreshing />}>
-        <MachineList machines={machines} picked={fromHere} onPick={busy ? undefined : setFrom} counts />
+        <MachineList label="From" machines={machines} picked={fromHere} onPick={busy ? undefined : setFrom} counts />
       </SettingsSection>
       <SettingsSection title="Projects" action={scanning && projects !== null && <Refreshing />}>
         <SettingsCard className="overflow-hidden">
@@ -87,41 +88,56 @@ export default function ImportSettings() {
         {error && <p className="px-1 pt-1 text-xs text-destructive">{error}</p>}
       </SettingsSection>
       <SettingsSection title="Onto">
-        <MachineList machines={machines} picked={ontoHere} onPick={busy ? undefined : setOnto} />
+        <MachineList label="Onto" machines={machines} picked={ontoHere} onPick={busy ? undefined : setOnto} />
       </SettingsSection>
     </>
   );
 }
 
 function MachineList({
+  label,
   machines,
   picked,
   onPick,
   counts = false,
 }: {
+  label: string;
   machines: ImportMachine[];
   picked: ServerId;
   onPick?: (id: ServerId) => void;
   counts?: boolean;
 }) {
+  const index = machines.findIndex((m) => m.id === picked);
+  const { refs, onKeyDown } = useRovingGroup(machines.length, index, (next) => onPick?.(machines[next].id));
   return (
-    <SettingsCard className="overflow-hidden">
-      {machines.map((m) => {
-        const on = m.id === picked;
-        return (
-          <Pickable key={m.id} role="radio" on={on} onPick={onPick && (() => onPick(m.id))}>
-            <CardRow
-              icon={<IconTile dim={!on}>{m.id === LOCAL ? <LaptopIcon /> : <KindIcon kind={m.kind ?? undefined} />}</IconTile>}
-              title={m.name}
-              detail={counts ? <Found found={m.found} /> : undefined}
-              dim={!on}
+    <div role="radiogroup" aria-label={label} onKeyDown={onPick && onKeyDown}>
+      <SettingsCard className="overflow-hidden">
+        {machines.map((m, i) => {
+          const on = m.id === picked;
+          return (
+            <Pickable
+              key={m.id}
+              ref={(el) => {
+                refs.current[i] = el;
+              }}
+              role="radio"
+              tabIndex={on ? 0 : -1}
+              on={on}
+              onPick={onPick && (() => onPick(m.id))}
             >
-              <Pick on={on} />
-            </CardRow>
-          </Pickable>
-        );
-      })}
-    </SettingsCard>
+              <CardRow
+                icon={<IconTile dim={!on}>{m.id === LOCAL ? <LaptopIcon /> : <KindIcon kind={m.kind ?? undefined} />}</IconTile>}
+                title={m.name}
+                detail={counts ? <Found found={m.found} /> : undefined}
+                dim={!on}
+              >
+                <Pick on={on} />
+              </CardRow>
+            </Pickable>
+          );
+        })}
+      </SettingsCard>
+    </div>
   );
 }
 
@@ -140,12 +156,16 @@ function Found({ found }: { found: ImportMachine["found"] }) {
 /// A row picked by clicking it, or Space and Enter on it. Flat, like any
 /// card row: keyboard focus tints it, and the card clips the tint at its ends.
 function Pickable({
+  ref,
   role,
+  tabIndex = 0,
   on,
   onPick,
   children,
 }: {
+  ref?: Ref<HTMLDivElement>;
   role: "radio" | "checkbox";
+  tabIndex?: number;
   on: boolean;
   onPick?: () => void;
   children: React.ReactNode;
@@ -157,10 +177,11 @@ function Pickable({
   };
   return (
     <div
+      ref={ref}
       role={role}
       aria-checked={on}
       aria-disabled={!onPick}
-      tabIndex={0}
+      tabIndex={tabIndex}
       onClick={onPick}
       // WebKit counts a click's focus as focus-visible, so a clicked row kept
       // the keyboard tint; a click picks without focusing.

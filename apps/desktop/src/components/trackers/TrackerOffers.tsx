@@ -62,6 +62,7 @@ function OfferRow({ offer, integrations, onAsk, onConnected }: { offer: TrackerO
   const [error, setError] = useState<string | null>(null);
   const use = async () => {
     setBusy(true);
+    setError(null);
     const refused = await integrations.setTracker(offer.id, true);
     setBusy(false);
     setError(refused);

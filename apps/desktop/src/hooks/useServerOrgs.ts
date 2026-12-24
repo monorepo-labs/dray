@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 
+import { channel } from "@/lib/channel";
 import { invoke, listen, type ServerId } from "@/lib/transport";
 import type { LinkState, LinkedOrg, RemoteAccess } from "@/types/events";
 
@@ -73,6 +74,10 @@ export function useServerOrgs(servers: { id: ServerId; connected: boolean }[]) {
   }, [links]);
 }
 
+/// What a control here wrote, heard by every other reader of the same value: a
+/// refusal comes back to the switch that asked, while its line is drawn apart.
+const written = channel<{ server: ServerId; event: string; value: unknown }>();
+
 /// A value one server holds and announces on `event`: read while `enabled`,
 /// set from the event's own payload. `null` until read, and for a server
 /// too old to answer `cmd`.
@@ -82,6 +87,9 @@ function useServerValue<T>(server: ServerId, enabled: boolean, cmd: string, even
     if (!enabled) return;
     let live = true;
     let unlisten: (() => void) | undefined;
+    const unhear = written.subscribe((w) => {
+      if (w.server === server && w.event === event) setValue(w.value as T);
+    });
     void listen<T>(event, ({ payload, server: from }) => {
       if (from === server) setValue(payload);
     }).then((off) => {
@@ -93,10 +101,12 @@ function useServerValue<T>(server: ServerId, enabled: boolean, cmd: string, even
     });
     return () => {
       live = false;
+      unhear();
       unlisten?.();
     };
   }, [server, enabled, cmd, event]);
-  return [value, setValue] as const;
+  const write = (next: T) => written.emit({ server, event, value: next });
+  return [value, write] as const;
 }
 
 /// A server's Remote access: its own relay address, which a phone or another

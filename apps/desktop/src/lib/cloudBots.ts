@@ -50,6 +50,14 @@ export function refreshCloudBots(): Promise<CloudBots | null> {
   );
 }
 
+/// Reads again at the reader's word, the last failure gone from the page while
+/// it does.
+export function retryCloudBots(): Promise<CloudBots | null> {
+  state = { ...state, error: null };
+  changed.emit();
+  return refreshCloudBots();
+}
+
 /// The reader's Cloud for bots, read when first wanted and again on `refresh`.
 export function useCloudBots(wanted = true): State {
   useEffect(() => {

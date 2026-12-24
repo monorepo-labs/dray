@@ -46,6 +46,11 @@ export default function AgentSignIn({
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const done = useRef(false);
+  /// The login on screen, null once it is closed: a code refused after that
+  /// asks for no fresh link, and says nothing in the sign-in opened next.
+  const open = useRef<object | null>(null);
+  /// The last cancel sent: a start overtaking it on the server is ended by it.
+  const cancelled = useRef<Promise<unknown>>(Promise.resolve());
   // Bumped once a server too old for the sign-in has updated: it starts again
   // on the new release rather than leaving "up to date" over a dead spinner.
   const [attempt, setAttempt] = useState(0);
@@ -104,12 +109,17 @@ export default function AgentSignIn({
   useEffect(() => {
     if (!agent || !ready || keyed) return;
     done.current = false;
+    const mine = {};
+    open.current = mine;
     setStart(null);
     setCode("");
+    setCopied(false);
     setError(null);
     let live = true;
     void (async () => {
       try {
+        await cancelled.current;
+        if (!live) return;
         const started = await agentLogin.start(server, agent);
         if (!live) return;
         setStart(started);
@@ -128,8 +138,10 @@ export default function AgentSignIn({
     })();
     return () => {
       live = false;
+      if (open.current === mine) open.current = null;
+      setBusy(false);
       // A sign-in left open keeps the agent waiting on that machine.
-      if (!done.current) void agentLogin.cancel(server);
+      if (!done.current) cancelled.current = agentLogin.cancel(server);
     };
     // `onClose` changes every render; the sign-in is per opening.
   }, [agent, server, ready, keyed, attempt]);
@@ -153,24 +165,33 @@ export default function AgentSignIn({
   const submit = () => {
     if (keyed) return saveKey();
     if (!code.trim() || busy) return;
+    const mine = open.current;
+    const closed = () => open.current !== mine;
     setBusy(true);
     setError(null);
     agentLogin
       .finish(server, code.trim())
       .then(
         () => {
-          done.current = true;
+          if (!closed()) done.current = true;
+          else if (open.current) return;
           onClose(true);
         },
         (e) => {
+          if (closed()) return;
           setError(e);
           // Claude takes one code per link: a fresh link for the next try.
           setStart(null);
           setCode("");
-          if (agent) void agentLogin.start(server, agent).then(setStart, (e2) => setError(e2 instanceof ServerTooOld ? e2 : `${e} · ${e2}`));
+          if (agent) {
+            void agentLogin.start(server, agent).then(
+              (next) => !closed() && setStart(next),
+              (e2) => !closed() && setError(e2 instanceof ServerTooOld ? e2 : `${e} · ${e2}`),
+            );
+          }
         },
       )
-      .finally(() => setBusy(false));
+      .finally(() => !closed() && setBusy(false));
   };
 
   const label = agent ? signInLabel(agent) : "";

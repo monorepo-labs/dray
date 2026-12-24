@@ -70,6 +70,7 @@ import { newTerminal, type TermTab } from "@/lib/terminal";
 import type { BaseFix } from "@/lib/baseFix";
 import { detectSetup, envToSave, typedOverSaved, withDetected, type CloudApp, type EnvEdit, type ProjectSave } from "@/lib/cloudAccount";
 import { keepCaret } from "@/lib/secretKeys";
+import { MACHINE } from "@/lib/platform";
 import { serverName, useServers } from "@/lib/servers";
 import { olderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
 import { invoke, listen, LOCAL, type ServerId } from "@/lib/transport";
@@ -221,7 +222,7 @@ export default function SandboxesSettings({
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
-        <p className="text-ui text-muted-foreground">Run tasks in the cloud, so they keep going while your Mac is off.</p>
+        <p className="text-ui text-muted-foreground">Run tasks in the cloud, so they keep going while your {MACHINE} is off.</p>
       </div>
       {shown.map((id) => (
         <SandboxContext.Provider key={id} value={id}>
