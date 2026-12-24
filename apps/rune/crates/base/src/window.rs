@@ -217,7 +217,11 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         .children(material)
         .child(dress)
         .child(page);
-    ui_kit::menus_close_on_blur(window, App::window_focus)
+    let window = ui_kit::menus_close_on_blur(window, App::window_focus);
+    if cover == Some(Cover::Instead) {
+        return window;
+    }
+    app.parts.iter().fold(window, |window, part| part.hears(window, app))
 }
 
 #[cfg(test)]

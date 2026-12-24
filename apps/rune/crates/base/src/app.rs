@@ -87,9 +87,9 @@ pub struct App {
     /// Now, in milliseconds. Fixed in a snapshot, so times read the same every run.
     pub now: i64,
     pub(crate) tips: Tips,
-    /// What [`App::after`] was asked to run, and when on [`Tx::clock`].
+    /// What [`App::wake_after`] was asked to run, and when on [`Tx::clock`].
     due: Vec<(f64, Later)>,
-    parts: &'static [&'static dyn Part],
+    pub(crate) parts: &'static [&'static dyn Part],
     held: HashMap<TypeId, Box<dyn Any>>,
     wire: Wire,
     handle: Option<AppHandle<App>>,
