@@ -21,12 +21,23 @@ struct Heard {
     said: Vec<String>,
     blocked: bool,
     covered: bool,
+    marks: bool,
     held: Option<String>,
 }
 
 impl Part for Around {
     fn id(&self) -> &'static str {
         "around"
+    }
+
+    fn draw(&self, place: Place, app: &App) -> Option<rune::El> {
+        app.part::<Heard>().filter(|h| h.marks)?;
+        let (what, of) = match place {
+            Place::ComposerMenu(of) => ("menu", of),
+            Place::ComposerSend(of) => ("microphone", of),
+            _ => return None,
+        };
+        Some(rune::el().key(format!("{what}-of-{}", of.unwrap_or("new"))))
     }
 
     fn blocks_send(&self, _: Option<&str>, app: &App) -> bool {
@@ -512,6 +523,19 @@ fn return_sends_and_with_shift_carries_a_list_on() {
     assert_eq!(here(&on.0.state), "");
     // Said now and then, not on every key.
     assert_eq!(calls(&asked, "note_typing").len(), 1);
+}
+
+#[test]
+fn an_open_drafts_menu_and_microphone_are_its_own() {
+    let (mut app, _) = app(None, sent);
+    app.nav.page = Page::NewTask;
+    app.part_mut::<Heard>().marks = true;
+    app.part_mut::<Start>().draft = Some("d".into());
+    let on = Window::new(app);
+    let drawn: Vec<_> = on.0.elements().into_iter().filter_map(|e| e.key).collect();
+    for key in ["menu-of-draft:d", "microphone-of-draft:d"] {
+        assert!(drawn.iter().any(|k| k == key), "{key}");
+    }
 }
 
 #[test]
