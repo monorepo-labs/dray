@@ -545,6 +545,16 @@ export function setPendingTab(sessionId: string, on: boolean) {
   putBlanks(sessionId, { ...b, active: null });
 }
 
+/// Leaves the blank on screen for another view, closing one with nothing typed
+/// in it and no page on its way.
+export function leaveBlankTab(sessionId: string) {
+  const id = blanks.get(sessionId)?.active ?? null;
+  if (id === null) return;
+  const loading = opening.get(sessionId)?.blank === id;
+  if (loading || drafts.get(`${sessionId}:blank:${id}`)?.trim()) setPendingTab(sessionId, false);
+  else closeBlankTab(sessionId, id, false);
+}
+
 /// Adds a blank tab without showing it — or, given a page, a reopened page held
 /// unloaded until picked, as a browser restores a tab. Answers its id.
 export function addBlankTab(sessionId: string, page?: ParkedPage): number {

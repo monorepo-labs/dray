@@ -52,7 +52,6 @@ import {
   useBlankTabs,
   setPickHandler,
   useBrowserTabs,
-  usePendingTab,
   fileSessionSpaces,
   renameSpaceProfile,
 } from "@/lib/browser";
@@ -236,6 +235,7 @@ import { readIssueTracker, setIssueRepo, setIssueTracker } from "@/lib/issueTrac
 import { authFailedTurn } from "@/lib/auth";
 import { focusComposer } from "@/lib/composerFocus";
 import { askQuestions, cardQuestions, dismissQuestion, listenForQuestions, useQuestions } from "@/lib/questions";
+import { giveBack } from "@/lib/notSent";
 import { clearReply, readReply, setReply } from "@/lib/replyTarget";
 import { changeRange, lastToolResult, writingTurns } from "@/lib/changes";
 import { useOlderWrites } from "@/hooks/useOlderWrites";
@@ -376,6 +376,7 @@ function App() {
     confirmBranchSwitch,
     cancelBranchSwitch,
     setUseWorktree,
+    modelName,
     handleSendMsg,
     handleInterrupt,
     handleStopTask,
@@ -527,15 +528,9 @@ function App() {
       // Taken with the text, and put back with it if the send fails.
       const reply = readReply(selectedSessionId);
       clearReply(selectedSessionId);
-      const sending = handleSendMsg(message, attachments, null, reply);
-      const nav = navGen.current;
-      // The composer cleared both on handing them over, and a failed upload
-      // is no reason to type the message or pick the files again.
-      if (!(await sending) && nav === navGen.current) {
-        if (!readDraft(selectedSessionId)) writeDraft(selectedSessionId, message);
-        restoreAttachments(selectedSessionId, attachments);
-        if (reply && selectedSessionId && !readReply(selectedSessionId)) setReply(selectedSessionId, reply);
-      }
+      // Back in the composer it was typed in, wherever the reader is by then.
+      const left = await handleSendMsg(message, attachments, null, reply);
+      if (left) giveBack(selectedSessionId, left);
       return;
     }
     const prompt = getDraft(id)?.prompt ?? message;
@@ -549,13 +544,16 @@ function App() {
     // Taken after the send's own bump, so only a move the reader makes while
     // it is out counts as leaving.
     const nav = navGen.current;
-    if (await sending) {
+    if (!(await sending)) {
       removeDraft(id);
       writeDraft(draftKey(id), "");
-    } else if (nav === navGen.current) {
-      // The composer cleared both on handing them over.
+      return;
+    }
+    // The composer cleared both on handing them over. The draft keeps its own
+    // text, so a reader who moved on needs only the files put back.
+    restoreAttachments(draftKey(id), attachments);
+    if (nav === navGen.current) {
       writeDraft(draftKey(id), prompt);
-      restoreAttachments(draftKey(id), attachments);
       setOpenDraftId(id);
     }
   };
@@ -4057,7 +4055,8 @@ function App() {
   // Its browser too: the pages the coming task will hold (`newTaskBrowser.ts`).
   const newTaskBrowser = useNewTaskBrowser();
   const newTaskPages = useBrowserTabs(newTaskBrowser.id);
-  const newTaskPending = usePendingTab(newTaskBrowser.id);
+  const newTaskBlank = useBlankTabs(newTaskBrowser.id).active;
+  const newTaskPending = newTaskBlank !== null;
   const newTaskBrowserLit = newTaskPage && newTaskBrowser.lit && !newTaskTermLit;
   // Either puts the composer away.
   const newTaskViewLit = newTaskTermLit || newTaskBrowserLit;
@@ -4070,7 +4069,7 @@ function App() {
     // session row's close never sees.
     if (newTaskTermLit && newTaskTerminals.lit) return closeTerminal(NEW_TASK_ROW, newTaskTerminals.lit);
     if (newTaskBrowserLit) {
-      if (newTaskPending) return setPendingTab(newTaskBrowser.id, false);
+      if (newTaskBlank !== null) return closeBlankTab(newTaskBrowser.id, newTaskBlank, false);
       const page = newTaskPages?.find((t) => t.active);
       if (page) void closeTab(newTaskBrowser.id, page.id);
       return;
@@ -4133,7 +4132,7 @@ function App() {
       return;
     }
     setBotAsk(null);
-    if (prompt) void handleSendMsg(prompt);
+    if (prompt) void handleSendMsg(prompt, [], null, null, false, true);
   }, [botAsk, onDrayBot]);
   // In a bot's chat `@` lists the other bots instead of files: those on its
   // own server, the only ones `dray bot send` reaches from there.
@@ -5248,7 +5247,7 @@ function App() {
                 actions={handoffActions(workStatus, sessionHasPr, !!selectedSessionId, handoffConfig)}
                 // Straight out as a prompt, exactly as if it had been typed. A
                 // turn already running queues it, like any other send.
-                onSend={(prompt) => void handleSendMsg(prompt)}
+                onSend={(prompt) => void handleSendMsg(prompt, [], null, null, false, true)}
                 disabled={!selectedSessionId || !!sendHeld}
               />
             )
@@ -5356,6 +5355,7 @@ function App() {
               harness={harness}
               onHarnessChange={setHarness}
               models={models}
+              modelName={modelName}
               modelId={modelId}
               effort={effort}
               fast={fast}

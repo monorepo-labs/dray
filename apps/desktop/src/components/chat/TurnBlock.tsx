@@ -99,9 +99,10 @@ export default memo(function TurnBlock({
   // worked on is live.
   let segments = collapsible || running ? segmentWork(turn, running ? resultByCallId : undefined) : [];
   // Too short to fold, a turn watched live keeps the rows it ran in: drawn flat
-  // they would all mount again, shutting whatever the reader had opened.
+  // they would all mount again, shutting whatever the reader had opened. One
+  // stopped with nothing drawn has none, and an empty stack still takes a gap.
   const [ranHere] = useState(running);
-  const settled = ranHere && !running && !collapsible && !turn.work.some((i) => !isToolGroup(i) && isQueuedPrompt(i));
+  const settled = ranHere && !running && turn.rows > 0 && !collapsible && !turn.work.some((i) => !isToolGroup(i) && isQueuedPrompt(i));
   if (settled) segments = segmentWork(turn);
   // The last message lives in the last segment, so opening that segment is what
   // puts it on screen twice if `finalText` keeps rendering.

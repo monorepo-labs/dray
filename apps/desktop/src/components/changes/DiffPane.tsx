@@ -96,11 +96,12 @@ export default function DiffPane({
       <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-3 text-ui">
         <FileIcon path={file.path} />
         {/* Name first, directory truncating after it — same reason as the list:
-            the filename is what has to survive a narrow pane. */}
+            the filename is what has to survive a narrow pane, so it gives way
+            only once the directory has. */}
         <span className="flex min-w-0 flex-1 items-center gap-1.5" title={file.path}>
-          <span className="shrink-0 text-sidebar-foreground">{name}</span>
+          <span className="min-w-0 truncate text-sidebar-foreground">{name}</span>
           {dir && (
-            <span className="min-w-0 truncate text-muted-foreground">
+            <span className="min-w-0 shrink-[9999] truncate text-muted-foreground">
               {dir.replace(/\/$/, "")}
             </span>
           )}
@@ -109,7 +110,7 @@ export default function DiffPane({
         {file.binary ? (
           <span className="text-muted-foreground">binary</span>
         ) : (
-          <Counts added={file.added} removed={file.removed} />
+          <Counts added={file.added} removed={file.removed} className="shrink-0" />
         )}
 
         <IconToggle value={diffStyle} options={STYLES} onChange={setDiffStyle} tooltips />
