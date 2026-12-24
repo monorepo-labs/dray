@@ -21,6 +21,7 @@ mod repo_access;
 mod state;
 mod text;
 mod types;
+mod work;
 
 pub use detail::{DetailRead, Picked};
 pub use draw::{counts, tone_ink};
@@ -35,3 +36,4 @@ pub use repo_access::{attach_slug, blocks_clone, github_slug};
 pub use state::*;
 pub use text::*;
 pub use types::*;
+pub use work::{WorkStatus, arrive_at_work, read_work, work_status};
