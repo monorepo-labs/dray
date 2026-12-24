@@ -133,7 +133,9 @@ Files: `lib/transcript.ts` `lib/turnWindow.ts` `lib/queueRows.ts` `lib/relay.ts`
 
 `crates/text` · needs nothing · [cases](port/markdown.md) · 2,152 lines
 
-Pure rules over text: what in a prompt or reply is a file, a session, an issue, a PR, a link. With their tests.
+Pure rules over text: what in a prompt or reply is a file, a session, an issue, a PR, a link. With their tests. **Done.** A prompt goes through `highlight::highlight_segments`, a parsed reply through `marks::mark`, or its single rules (`file_link`, `code_path`, `web_link`…) where the parser has hooks of its own. Offsets are bytes. What React keeps in a module (known bots, installed trackers, commands) is passed in `Known`.
+
+`borrowed` holds small rules whose files belong to `pictures`, `issue-data`, `mentions`, `prs` and `wire`, since those sit above this crate or stand apart from it: re-export them rather than write them again.
 
 Files: `lib/filePath.ts` `lib/highlight.ts` `lib/markdown.ts` `lib/markdownPlugins.ts` `lib/markdownTable.ts` `lib/mention.ts` `lib/prMention.ts` `lib/sessionTag.ts` `lib/openLink.ts`
 
@@ -142,6 +144,8 @@ Files: `lib/filePath.ts` `lib/highlight.ts` `lib/markdown.ts` `lib/markdownPlugi
 `crates/markdown` · needs `text` `code` `pictures` · [cases](port/markdown.md) · 885 lines
 
 Replies and documents. **Wires `rune-kit-core::markdown`**, which already streams without flicker, and `rune-mermaid`. Left: file links, chips, the table's menu, raw HTML, pictures, the link dialog.
+
+From `text`: over one run, `find_bare_urls` comes before `find_agent_paths`, as a URL wins a tie. `marks::mark` drops unsafe addresses, not unsafe tags, and its `Element` keeps only `href`, `src` and `alt`: the parser of raw HTML drops the tags and caps the nesting, since a stack overflow ends the app. A table cell is capped at 448px. `open_link::LinkOpen` says "system browser" and which machine printed a link; `Action::OpenUrl` needs both when links are wired.
 
 Files: `components/chat/Markdown.tsx` `components/chat/MarkdownTable.tsx` `components/chat/LinkDialog.tsx` `components/chat/InlineMark.tsx` `components/chat/FileLink.tsx` `components/MarkdownDoc.tsx`
 
