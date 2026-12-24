@@ -29,6 +29,10 @@ dray_core = { package = "dray", path = "../desktop/src-tauri", default-features 
 
 chrono = "0.4"
 env_logger = "0.11"
+# Dates and times in the reader's own format, off the tables browsers use.
+icu_datetime = "~2.3"
+icu_locale_core = "2"
+sys-locale = "0.3"
 futures = "0.3"
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
