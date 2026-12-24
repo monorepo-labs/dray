@@ -452,7 +452,7 @@ fn a_document_in_front_puts_its_save_and_its_mode_in_the_titlebar() {
     let mut rt = rune::Runtime::new(app, view, (600.0, 40.0), rune::Env::new(true, 1.0));
     let mut names = |view| {
         rt.update(move |app, _| app.nav.view = view);
-        (0..10).for_each(|_| drop(rt.frame(0.1)));
+        (0..10).for_each(|_| _ = rt.frame(0.1));
         let labels = rt.elements().into_iter().filter_map(|e| e.label);
         let known = ["Save", "Read", "Edit", "Toggle panel"];
         labels.filter(|l| known.contains(&l.as_str())).collect::<Vec<_>>()

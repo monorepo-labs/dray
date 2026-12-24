@@ -427,7 +427,7 @@ mod field_menu {
         assert!(up(&rt));
         click(&mut rt, "field-menu/1");
         let copied = rt.take_copy_request().expect("a copy");
-        assert!(!up(&rt) && "two words".contains(&copied.content().text()));
+        assert!(!up(&rt) && "two words".contains(copied.content().text()));
         press(&mut rt, "c", "a", Code::KeyA);
         assert!(all_picked(&mut rt));
     }

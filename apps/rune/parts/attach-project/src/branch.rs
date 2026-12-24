@@ -162,7 +162,7 @@ mod tests {
     #[test]
     fn tab_goes_to_the_answers_and_the_page_keeps_the_focus_until_then() {
         let mut app = asked();
-        app.stage((800.0, 600.0), |app| {
+        app.stage((800.0, 600.0), |_| {
             let button = |key: &'static str| rune::el().key(key).size(80.0, 24.0).role("button").focusable(true);
             col().w_full().h_full().child(button("branch")).child(button("after"))
         });

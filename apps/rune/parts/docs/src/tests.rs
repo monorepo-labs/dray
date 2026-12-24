@@ -353,7 +353,7 @@ mod in_files {
             rune::col().w_full().h_full().children(page).children(file::front(app))
         });
         let mut rt = ui_base::snapshot::runtime(app, (600.0, 400.0));
-        let settle = |rt: &mut rune::Runtime<App>| (0..5).for_each(|_| drop(rt.frame(0.1)));
+        let settle = |rt: &mut rune::Runtime<App>| (0..5).for_each(|_| _ = rt.frame(0.1));
         // How far up the page is drawn.
         let at = |rt: &rune::Runtime<App>| {
             let of = |e: &rune::ElementInfo| e.key.as_deref() == Some("sheet");

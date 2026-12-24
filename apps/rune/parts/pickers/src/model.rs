@@ -15,7 +15,7 @@ use ui_base::{App, Shortcut, fade, hint, radius, shortlist, type_};
 
 use crate::binding::{Binding, For, read_start};
 use crate::library::Library;
-use crate::{State, provider, recheck};
+use crate::{provider, recheck};
 
 const SLIDE: Curve = Curve::tween(0.15, Easing::cubic(0.0, 0.0, 0.2, 1.0));
 /// The menu's least width, inside its padding.
