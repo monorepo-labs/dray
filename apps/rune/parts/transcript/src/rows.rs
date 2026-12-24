@@ -30,6 +30,9 @@ pub enum Row {
         stretch: usize,
         label: String,
         open: bool,
+        /// What it hides stays hidden while the turn runs. After, its pictures
+        /// are lifted out from behind it.
+        live: bool,
     },
     /// One item of the turn's work.
     Work(usize, usize),
@@ -190,6 +193,7 @@ impl TurnRows<'_> {
                 stretch: s,
                 label: fold_label(seg.tool_calls, seg.messages, seg.rows),
                 open,
+                live: false,
             });
         }
         if open || seg.running {
@@ -210,6 +214,7 @@ impl TurnRows<'_> {
                 stretch: s,
                 label: hidden_label(&drawn[..hidden]),
                 open,
+                live: true,
             });
         }
         if open {

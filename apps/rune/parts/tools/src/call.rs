@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use ui_base::Value;
-use ui_base::dray_core::events::{AgentEventPayload as P, FileEdit, ToolResult, ToolType};
+use ui_base::dray_core::events::{AgentEventPayload as P, FileEdit, ImageRef, ToolResult, ToolType};
 use ui_base::turns::todos::{Todo, is_todo_call, todo_list};
 use ui_base::turns::{Event, thin::is_cut, tools};
 use ui_code::{Counts, ReadRange, Sides, count_unified_changes, edit_sides, read_range};
@@ -174,7 +174,7 @@ pub struct Row<'a> {
     /// Waits on a whole agent, and not on a call.
     pub orb: bool,
     pub exit: Option<i32>,
-    pub images: usize,
+    pub images: &'a [ImageRef],
     pub todos: Option<Vec<Todo>>,
     pub body: Vec<Body<'a>>,
     pub opens: bool,
@@ -319,7 +319,7 @@ pub fn read<'a>(call: &Call<'a>, bare: bool, count: impl Fn(&Sides) -> Counts) -
         changes: changes.filter(|c| c.added + c.removed > 0),
         orb: pending && kind == ToolType::SubagentSpawn,
         exit: result.and_then(|r| r.exit_code).filter(|code| *code != 0),
-        images: result.map_or(0, |r| r.images.len()),
+        images: result.map_or(&[], |r| &r.images),
         // Opening a run's row unfolds its brief in place, with nothing under it.
         opens: !body.is_empty() || brief.is_some(),
         label,

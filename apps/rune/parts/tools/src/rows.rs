@@ -3,15 +3,16 @@
 
 use std::hash::Hash;
 
-use rune::text::{Link, LinkPaint};
 use rune::{Cursor, El, Span, TextStyle, Tx, col, memo, rich, row, text};
-use ui_base::dray_core::events::{AgentEventPayload as P, FileEdit, ToolType};
+use ui_base::dray_core::events::{AgentEventPayload as P, FileEdit, ImageRef, ToolType};
 use ui_base::faces::{Orb, OrbState};
 use ui_base::kit::{self, Look, fold_chevron};
 use ui_base::theme::fade;
 use ui_base::turns::{Event, Item, Run, ToolGroup, Transcript, thin::is_cut, tools};
 use ui_base::{Action, App, type_};
 use ui_code::{Counts, edit_sides};
+use ui_markdown::{Whose, file_link};
+use ui_pictures::{Picture, Root, Side, image_row};
 
 use crate::call::{Call, Face, Row, basename, read};
 use crate::streaming::arriving;
@@ -53,28 +54,10 @@ fn counts(look: &Look, changes: Counts) -> El {
 }
 
 /// A file by its name: opens in the app, or with cmd held in the reader's editor.
-fn file(session: &str, path: &str, ink: rune::Color) -> El {
-    let name = basename(path).to_string();
-    let link = Link::new(0..name.len(), path)
-        .hover(LinkPaint::new().underline(ink))
-        .help(path);
-    let of = session.to_string();
-    mono(&name, ink)
-        .link(link)
-        .on_link(move |app: &mut App, path: &str, tx: &mut Tx| {
-            if tx.mods().cmd {
-                return ui_open_with::open_file(app, path, None);
-            }
-            let (session, path) = (of.clone(), path.to_string());
-            app.act(
-                Action::OpenFile {
-                    session,
-                    path,
-                    line: None,
-                },
-                tx,
-            );
-        })
+fn file(whose: &Whose, path: &str, ink: rune::Color) -> El {
+    file_link(whose, path, None, basename(path), MONO, ink)
+        .truncate()
+        .shrink()
 }
 
 /// A run handed on: its label, settings and whole brief as one sentence, which
@@ -127,7 +110,7 @@ fn brief(look: &Look, row_: &Row, open: bool) -> El {
 }
 
 /// The words of a row: its label and what it acted on.
-fn words(look: &Look, session: &str, row_: &Row, open: bool) -> Vec<El> {
+fn words(look: &Look, whose: &Whose, row_: &Row, open: bool) -> Vec<El> {
     let c = &look.c;
     if row_.face == Face::Brief {
         return vec![brief(look, row_, open)];
@@ -158,7 +141,7 @@ fn words(look: &Look, session: &str, row_: &Row, open: bool) -> Vec<El> {
     let e = match &row_.face {
         Face::File(path) if bare && row_.pending => kit::shimmer(look, basename(path), MONO),
         _ if bare && row_.pending => kit::shimmer(look, summary, MONO),
-        Face::File(path) => file(session, path, ink),
+        Face::File(path) => file(whose, path, ink),
         Face::Named(server, method) => {
             let dim = Span::new(0, server.len()).color(fade(c.muted_foreground, 0.6));
             let e = rich(format!("{server} {method}"), vec![dim]);
@@ -173,7 +156,7 @@ fn words(look: &Look, session: &str, row_: &Row, open: bool) -> Vec<El> {
     out
 }
 
-fn head(look: &Look, session: &str, row_: &Row, open: bool) -> El {
+fn head(look: &Look, whose: &Whose, row_: &Row, open: bool) -> El {
     let c = &look.c;
     let tall = open && row_.face == Face::Brief;
     let exit = row_.exit.map(|code| {
@@ -190,7 +173,7 @@ fn head(look: &Look, session: &str, row_: &Row, open: bool) -> El {
         .w_full()
         .gap(8.0)
         .children(row_.orb.then(|| Orb::new(OrbState::Gyro).el(look)))
-        .children(words(look, session, row_, open))
+        .children(words(look, whose, row_, open))
         .children(row_.changes.map(|n| counts(look, n)))
         .child(if row_.opens {
             fold_chevron(look, open)
@@ -228,8 +211,18 @@ pub fn call(app: &App, session: &str, turns: &Transcript, event: &Event, within:
     };
     let stamp = turns.item_stamp(&Item::Event(event.clone()));
     let inside = open.then(|| inside(app, state));
-    let version = (look.version(), stamp, how.bare, inside);
+    let shows = turns.result(call_id).is_some_and(|r| !r.images.is_empty());
+    let pictures = shows.then(|| ui_pictures::version(app));
+    let version = (look.version(), stamp, how.bare, inside, pictures);
     Some(memo(id.as_str(), version, || build().unwrap_or_else(rune::el)))
+}
+
+/// The pictures a call came back with, which show without the row being opened.
+fn pictures(app: &App, session: &str, event: &Event, key: &str, images: &[ImageRef]) -> Option<El> {
+    let server = app.store.server_of(session);
+    let shown: Vec<_> = images.iter().filter_map(Picture::of).map(|p| p.on(server)).collect();
+    let id = format!("{}:made", key.replace('/', ":"));
+    image_row(app, &id, Root::of(session, event).as_ref(), &shown, Side::Returned)
 }
 
 /// What an open row draws from besides its call: the code theme, colours still
@@ -251,7 +244,13 @@ fn one(app: &App, session: &str, event: &Event, call: &Call, key: &str, open: bo
     let look = app.look();
     let state = app.part::<State>().expect("made in init");
     let row_ = read(call, bare, |sides| state.count(&event.id, sides));
-    let head = head(look, session, &row_, open);
+    let whose = Whose {
+        session: Some(session.into()),
+        cwd: app.store.session(session).map(|s| s.cwd.clone()),
+        local: true,
+        open: None,
+    };
+    let head = head(look, &whose, &row_, open);
     let id = call.id.to_string();
     let head = if row_.opens {
         let said = [row_.label.as_deref(), row_.summary.as_deref()];
@@ -283,7 +282,7 @@ fn one(app: &App, session: &str, event: &Event, call: &Call, key: &str, open: bo
         .gap(GAP)
         .hover_group()
         .child(head)
-        .children((row_.images > 0).then(|| bodies::pictures(look, row_.images)))
+        .children(pictures(app, session, event, key, row_.images))
         .children(row_.todos.as_ref().map(|t| kit::todo_list(look, t, false)))
         .children(bodies);
     if !call.wants_whole(open) {

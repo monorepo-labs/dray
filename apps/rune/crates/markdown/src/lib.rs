@@ -33,7 +33,7 @@ pub use doc::markdown_doc;
 pub use file_link::file_link;
 pub use inline_mark::{inline_button, inline_link, inline_mark};
 pub use link_dialog::{ask_link, link_dialog};
-pub use render::{OpenFile, Whose, open_url};
+pub use render::{OpenFile, Whose, file_id, follow, open_url, url_id};
 pub use run::{Ink, Run, Underline};
 pub use state::{Menu, Reading};
 pub use tree::Paths;

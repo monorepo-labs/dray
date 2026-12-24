@@ -12,21 +12,18 @@ mod streaming;
 mod tests;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::collections::HashMap;
 
 use rune::El;
-use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P};
+use ui_base::dray_core::events::AgentEventPayload as P;
 use ui_base::turns::Item;
-use ui_base::{App, Part, Place, json};
+use ui_base::{App, Part, Place};
 use ui_code::{Counts, EditsOpen, Opened, Press, Sides, count_changes};
 
 use rows::How;
 
 /// Between a row and what is under it (`gap-1.5`).
 const GAP: f32 = 6.0;
-/// How long asks for whole calls gather before one goes out.
-const BATCH: Duration = Duration::from_millis(16);
 
 pub struct Tools;
 
@@ -45,9 +42,6 @@ struct State {
     touched: u64,
     /// What each edit changed, by event: a diff each, and a row is drawn often.
     counts: RefCell<HashMap<String, Counts>>,
-    /// Calls asked for whole and not here yet, and those the next ask takes.
-    asked: HashSet<(String, String)>,
-    batch: Vec<(String, String)>,
 }
 
 impl State {
@@ -93,42 +87,9 @@ impl State {
     }
 }
 
-/// Reads calls whole that a first read cut short (`completeCall`). Everything
-/// asked for within a frame goes in one.
+/// Reads calls whole that a first read cut short (`completeCall`).
 fn ask(app: &mut App, session: &str, calls: impl IntoIterator<Item = String>) {
-    let state = app.part_mut::<State>();
-    let idle = state.batch.is_empty();
-    for call in calls {
-        let call = (session.to_string(), call);
-        if state.asked.insert(call.clone()) {
-            state.batch.push(call);
-        }
-    }
-    if idle && !state.batch.is_empty() {
-        app.after(BATCH, |app, _| send(app));
-    }
-}
-
-fn send(app: &mut App) {
-    let mut sessions: HashMap<String, Vec<String>> = HashMap::new();
-    for (session, call) in std::mem::take(&mut app.part_mut::<State>().batch) {
-        sessions.entry(session).or_default().push(call);
-    }
-    for (session, calls) in sessions {
-        let args = json!({ "sessionId": session, "callIds": calls });
-        app.call("get_session_calls", args, move |app, reply, _| {
-            let asked = &mut app.part_mut::<State>().asked;
-            for call in calls {
-                asked.remove(&(session.clone(), call));
-            }
-            // One that failed is asked for again by opening its row.
-            let Ok(events) = reply else { return };
-            let events: Vec<AgentEvent> = serde_json::from_value(events).unwrap_or_default();
-            if let Some(chat) = app.store.chats.get_mut(&session) {
-                chat.complete(events);
-            }
-        });
-    }
+    app.chats(|store| calls.into_iter().for_each(|call| store.complete_call(session, &call)));
 }
 
 impl Part for Tools {
