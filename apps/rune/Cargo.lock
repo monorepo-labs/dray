@@ -3504,6 +3504,7 @@ dependencies = [
  "serde",
  "serde_json",
  "ui-base",
+ "ui-prs",
 ]
 
 [[package]]
