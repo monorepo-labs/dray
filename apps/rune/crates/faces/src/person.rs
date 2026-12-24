@@ -1,7 +1,7 @@
 //! People: their initial, and over it their picture once one loads (`Avatar.tsx`,
 //! `useAvatar.ts`, `lib/avatar.ts`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use rune::{El, ImageCache, Pixels, SurfaceFit, el, row, text};
+use rune::{El, ImageCache, ImageLimits, Pixels, SurfaceFit, el, row, text};
 use sha2::{Digest, Sha256};
 use ui_theme::{Theme, type_};
 
@@ -17,6 +17,11 @@ use ui_theme::{Theme, type_};
 const SIZE: u32 = 48;
 /// Far past any 48-pixel picture: whatever is this long is not one.
 const MOST: u64 = 2 << 20;
+/// The longest side kept, in pixels: sharp at the 28px one is drawn at most, on
+/// a screen of any scale. GitHub's own addresses ask for no size and answer 460.
+const SIDE: f32 = 96.0;
+/// Pictures kept that no screen is drawing.
+const HELD: usize = 256;
 
 /// The account in `12345+login@users.noreply.github.com`, the address GitHub hands out.
 fn github_account(email: &str) -> Option<&str> {
@@ -42,16 +47,24 @@ pub fn avatar_url(email: &str) -> Option<String> {
     Some(format!("https://gravatar.com/avatar/{hash}?s={SIZE}&d=404"))
 }
 
-/// A picture asked for when first seen, and kept while the app runs. Empty until it lands.
+/// A picture asked for when first seen, and kept while it is drawn. Empty until it lands.
 #[derive(Default)]
 struct Photo {
     pixels: Pixels,
     /// Asked for, and not lost on the way.
     asked: Arc<AtomicBool>,
+    /// Which draw was its last, of all of theirs.
+    drawn: Cell<u64>,
+}
+
+#[derive(Default)]
+struct Photos {
+    of: HashMap<String, Rc<Photo>>,
+    draws: u64,
 }
 
 thread_local! {
-    static PHOTOS: RefCell<HashMap<String, Rc<Photo>>> = RefCell::default();
+    static PHOTOS: RefCell<Photos> = RefCell::default();
 }
 
 enum Answer {
@@ -109,7 +122,8 @@ fn load(url: String, into: Pixels, asked: Arc<AtomicBool>) {
 
 /// Decodes `bytes` into the picture on screen. What does not decode leaves the initial.
 fn show(bytes: Vec<u8>, into: &Pixels) {
-    let picture = ImageCache::new(Arc::new(|| {})).load(bytes);
+    let once = ImageLimits::new().with_mips(false);
+    let picture = ImageCache::new(Arc::new(|| {})).load_scaled_with_limits(bytes, SIDE, 1.0, once);
     if picture.wait().is_ok()
         && let Some((w, h, rgba)) = picture.pixels().to_rgba()
     {
@@ -118,7 +132,32 @@ fn show(bytes: Vec<u8>, into: &Pixels) {
 }
 
 fn photo(url: &str) -> Rc<Photo> {
-    PHOTOS.with_borrow_mut(|kept| kept.entry(url.to_string()).or_default().clone())
+    PHOTOS.with_borrow_mut(|kept| kept.photo(url))
+}
+
+impl Photos {
+    fn photo(&mut self, url: &str) -> Rc<Photo> {
+        self.draws += 1;
+        if !self.of.contains_key(url) {
+            self.make_room();
+        }
+        let photo = self.of.entry(url.to_string()).or_default();
+        photo.drawn.set(self.draws);
+        photo.clone()
+    }
+
+    /// Lets go of the pictures unseen the longest. One on screen is held by its own
+    /// element and never goes, or a list longer than `HELD` would ask for ever.
+    fn make_room(&mut self) {
+        while self.of.len() >= HELD {
+            let idle = self.of.iter().filter(|(_, photo)| Rc::strong_count(photo) == 1);
+            let oldest = idle.min_by_key(|(_, photo)| photo.drawn.get());
+            let Some(url) = oldest.map(|(url, _)| url.clone()) else {
+                return;
+            };
+            self.of.remove(&url);
+        }
+    }
 }
 
 impl Photo {

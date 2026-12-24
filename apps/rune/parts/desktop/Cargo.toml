@@ -24,6 +24,7 @@ libc = "0.2"
 futures.workspace = true
 # A banner is posted on the connection that hears its click.
 zbus = "6"
+x11rb = "0.13"
 
 [lints]
 workspace = true

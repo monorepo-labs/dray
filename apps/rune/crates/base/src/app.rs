@@ -21,6 +21,7 @@ use ui_turns::Transcript;
 use ui_wire::{Cancel, Event, LOCAL, Reply, Signal, Wire, cancellable, error_text};
 
 use crate::appearance::Looks;
+use crate::batch::Batch;
 use crate::chats::{Follow, News, Timers};
 use crate::digits::Jump;
 use crate::field_menu::{self, FieldMenu};
@@ -178,6 +179,8 @@ pub struct App {
     wire: Wire,
     /// The way to other machines. `None` in a snapshot.
     pub(crate) net: Option<Net>,
+    /// What waits for chats off screen. `None` in a snapshot.
+    pub(crate) batch: Option<Arc<Batch>>,
     pub(crate) saving: Saving,
     /// What held flags are drawn over, by session.
     pub(crate) under: HashMap<String, crate::held::Under>,
@@ -198,8 +201,10 @@ pub struct App {
     pub(crate) life: u64,
     /// Drawing failed, and only the crash screen is up.
     pub(crate) crashed: bool,
-    /// The window is off screen: hidden, minimised, or covered whole.
-    pub(crate) hidden: bool,
+    /// The window is hidden or minimised.
+    away: bool,
+    /// Other windows cover this one whole.
+    buried: bool,
     /// What the store was last told is on screen.
     pub(crate) looked: Looking,
     pub(crate) hover: Hover,
@@ -258,6 +263,7 @@ impl App {
             held: HashMap::new(),
             wire,
             net: None,
+            batch: None,
             saving: Saving::default(),
             under: HashMap::new(),
             handle: None,
@@ -272,7 +278,8 @@ impl App {
             moves: 0,
             life: 0,
             crashed: false,
-            hidden: false,
+            away: false,
+            buried: false,
             looked: Looking::default(),
             hover: Hover::default(),
             timers: Timers::default(),
@@ -316,8 +323,18 @@ impl App {
         app.restore_picks();
         app.store.order_projects(app.prefs.list(project::ORDER_KEY));
         let (pictures, signals, failures) = (handle.clone(), handle.clone(), handle);
-        app.wire =
-            Wire::attach(move |signal| signals.update(move |app, tx| app.of(life, |app| app.signal(signal, tx))));
+        let batch = Batch::new(move |all| {
+            // Each on its own: one that panics must not cost the rest.
+            for signal in all {
+                signals.update_if(move |app, tx| {
+                    let mut seen = false;
+                    app.of(life, |app| seen = app.signal(signal, tx));
+                    seen
+                });
+            }
+        });
+        app.batch = Some(batch.clone());
+        app.wire = Wire::attach(move |signal| batch.hear(signal));
         app.net = Some(Net::start(&app.wire));
         app.wire.on_failure(move |cmd, args, server, error| {
             let (cmd, args, server, error) = (cmd.to_string(), args.clone(), server.to_string(), error.clone());
@@ -335,7 +352,7 @@ impl App {
     /// nothing kept but the preferences and what the window says of itself.
     pub(crate) fn reload(&mut self) {
         let (parts, window, life) = (self.parts, self.window.get(), self.life + 1);
-        let hidden = self.hidden;
+        let (away, buried) = (self.away, self.buried);
         // Not taken: a part that fails to start must not cost the reader these.
         let prefs = self.prefs.clone();
         let mut app = match self.handle.clone() {
@@ -352,7 +369,7 @@ impl App {
         parts.iter().for_each(|p| p.reloaded(self, &mut app));
         *self = app;
         self.window.set(window);
-        self.hidden = hidden;
+        (self.away, self.buried) = (away, buried);
     }
 
     /// Runs `f` unless the app has been reloaded since `life`.
@@ -1067,8 +1084,22 @@ impl App {
         self.parts.iter().for_each(|p| p.released(self, tx));
     }
 
-    pub(crate) fn signal(&mut self, signal: Signal, tx: &mut Tx) {
+    /// The chat of an event that only its own transcript draws, and whether the log
+    /// holds it too.
+    pub(crate) fn of_a_chat<'a>(name: &str, payload: &'a Value) -> Option<(&'a str, bool)> {
+        let logged = match payload["payload"]["type"].as_str()? {
+            "delta" | "usage_update" | "model_request_started" => false,
+            "assistant_text" | "reasoning" | "tool_call_started" | "tool_call_completed" => true,
+            _ => return None,
+        };
+        let id = payload["sessionId"].as_str()?;
+        (name == "agent_event").then_some((id, logged))
+    }
+
+    /// Takes in what the wire said. Whether the window has to draw again.
+    pub(crate) fn signal(&mut self, signal: Signal, tx: &mut Tx) -> bool {
         let parts = self.parts;
+        let mut seen = true;
         match signal {
             Signal::Up => {
                 self.chats(Store::connected);
@@ -1077,9 +1108,20 @@ impl App {
                 ui_machines::local_up(self);
             }
             Signal::Down(reason) => self.chats(|store| store.dropped(reason)),
-            Signal::Event(Event { server, name, payload }) => self.heard_from(&server, &name, payload, tx),
+            Signal::Event(Event { server, name, payload }) => {
+                // Tasks at work in the background send hundreds of these a second. One
+                // for a chat not held can show nowhere, and would draw the whole window
+                // again. Where nothing waits for it either, the log has it.
+                if let Some((id, logged)) = Self::of_a_chat(&name, &payload) {
+                    if logged && self.store.passes_over(id) {
+                        return false;
+                    }
+                    seen = self.store.chats.contains_key(id);
+                }
+                self.heard_from(&server, &name, payload, tx);
+            }
         }
-        self.tell(tx);
+        self.tell(tx) | seen
     }
 
     /// The space that is up, or `None` for every project.
@@ -1119,6 +1161,34 @@ impl App {
     /// window is read on coming back to it.
     pub fn see_open(&mut self) {
         self.chats(|_| ());
+    }
+
+    /// Whether nobody can see the window: hidden, minimised, or covered whole.
+    pub(crate) fn out_of_sight(&self) -> bool {
+        self.away || self.buried
+    }
+
+    /// Takes in whether the window is up, and not hidden or minimised.
+    pub(crate) fn shown(&mut self, shown: bool, tx: &mut Tx) {
+        self.away = !shown;
+        self.window_seen(tx);
+    }
+
+    /// Takes in whether other windows cover this one whole. Kept apart from
+    /// [`App::shown`]: a window comes back up as covered as it was. Whether it can be
+    /// seen now.
+    pub fn buried(&mut self, buried: bool, tx: &mut Tx) -> bool {
+        self.buried = buried;
+        self.window_seen(tx)
+    }
+
+    fn window_seen(&mut self, tx: &mut Tx) -> bool {
+        let seen = !self.out_of_sight();
+        crate::holiday::check(self);
+        ui_faces::hide(!seen, tx);
+        self.see_open();
+        self.act(Action::WindowShown(seen), tx);
+        seen
     }
 
     /// Every part's turn before a frame. True where one changed what is drawn.

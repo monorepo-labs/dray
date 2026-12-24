@@ -46,6 +46,9 @@ impl App {
             self.now
         };
         self.store.look(self.looked.clone(), now);
+        if let Some(batch) = &self.batch {
+            batch.show(self.store.watched());
+        }
         let out = change(&mut self.store);
         self.draw_held();
         self.carry_out();
@@ -72,7 +75,7 @@ impl App {
     fn looking(&self) -> Looking {
         Looking {
             session: self.nav.session.clone().filter(|_| !self.nav.page.is_new()),
-            hidden: self.hidden,
+            hidden: self.out_of_sight(),
             away: !self.window.get().focused || self.cover() == Some(Cover::Instead),
         }
     }

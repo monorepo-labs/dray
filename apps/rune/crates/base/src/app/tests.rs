@@ -1074,6 +1074,30 @@ mod transcripts {
     }
 
     #[test]
+    fn a_chat_not_held_draws_nothing_for_what_only_it_would_show() {
+        let mut app = App::bare();
+        let said = |app: &mut App, session: &str, payload: Value| {
+            let event = Event {
+                server: ui_wire::LOCAL.into(),
+                name: "agent_event".into(),
+                payload: event_json(session, "e", 1, payload),
+            };
+            app.signal(Signal::Event(event), &mut Tx::default())
+        };
+        let word = || json!({ "type": "assistant_text", "text": "hi" });
+        let done = || json!({ "type": "turn_completed", "isError": false });
+        open(&mut app, json!([]));
+        app.nav.session = Some("other".into());
+        assert!(
+            said(&mut app, "s", word()),
+            "a pane beside the chat in front may read it"
+        );
+        assert!(!said(&mut app, "never-opened", word()));
+        assert!(!app.store.chats.contains_key("never-opened"));
+        assert!(said(&mut app, "never-opened", done()), "a row may say so");
+    }
+
+    #[test]
     fn a_reconnect_that_swaps_the_cards_draws_the_new_ones() {
         let mut app = App::bare();
         open(&mut app, json!([]));
@@ -1199,6 +1223,18 @@ mod transcripts {
         assert!(read(true, Page::Settings), "it is still the selected chat");
         assert!(!read(false, Page::Task), "they are in another app");
         assert!(!read(true, Page::NewTask));
+    }
+
+    #[test]
+    fn a_window_back_up_is_still_as_covered_as_it_was() {
+        let (mut app, tx) = (App::bare(), &mut Tx::default());
+        assert!(!app.buried(true, tx));
+        app.shown(false, tx);
+        app.shown(true, tx);
+        assert!(app.out_of_sight());
+        assert!(app.buried(false, tx));
+        app.shown(false, tx);
+        assert!(!app.buried(false, tx), "minimised, whatever lies over it");
     }
 
     #[test]

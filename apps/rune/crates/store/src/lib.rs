@@ -684,6 +684,13 @@ pub(crate) fn read<T: DeserializeOwned>(what: &str, value: Value) -> Option<T> {
         .ok()
 }
 
+/// [`read`] of a value that is only lent. Copying it first would cost as much again.
+pub(crate) fn read_ref<T: DeserializeOwned>(what: &str, value: &Value) -> Option<T> {
+    T::deserialize(value)
+        .map_err(|e| log::warn!("could not read {what}: {e}"))
+        .ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

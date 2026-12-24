@@ -16,6 +16,8 @@ use ui_base::{Action, App, Part, Work};
 pub mod appimage;
 mod attention;
 mod banner;
+#[cfg(target_os = "linux")]
+mod cover;
 mod idle;
 mod island;
 mod place;
@@ -120,8 +122,14 @@ impl Part for Desktop {
 
     fn window(&self, host: Host<App>, app: &mut App) -> Host<App> {
         let window = app.part_mut::<State>().window.clone();
+        #[cfg(target_os = "linux")]
+        let covered = host.handle();
         let host = host
-            .on_ready(move |handle| drop(window.set(handle.clone())))
+            .on_ready(move |handle| {
+                #[cfg(target_os = "linux")]
+                cover::watch(handle, covered.clone());
+                let _ = window.set(handle.clone());
+            })
             .on_quit_request_with_reason(|app, reason: QuitReason, tx| quit::asked(app, reason, tx))
             .on_open_url(|app, _, _| linked(app));
         let host = if cfg!(target_os = "macos") { menus(host) } else { host };

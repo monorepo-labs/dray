@@ -9,6 +9,7 @@ pub mod agents;
 mod app;
 mod appearance;
 mod backdrop;
+mod batch;
 mod chats;
 mod chromium;
 mod commands;
