@@ -17,7 +17,7 @@ use ui_base::store::Store;
 use ui_base::store::crew::{self, Heard};
 use ui_base::store::place::attach_remote;
 use ui_base::store::time::{millis, now_millis};
-use ui_base::{Action, App, NewTaskBrowser, Page, Start, View, error_text};
+use ui_base::{Action, App, NEW_TASK_ROW, NewTaskBrowser, Page, Start, View, error_text};
 
 use crate::address::{self, Visit};
 use crate::web::{Ask, Device, Machine, Pane, ParkedPage, Servers, Stopped, Tab, Viewport, Web, tabs_from};
@@ -59,34 +59,34 @@ pub fn on_new_task(app: &App) -> bool {
     app.nav.page == Page::NewTask && app.welcome_bot().is_none()
 }
 
-/// The browser on screen, with whether it is the New task page's.
+/// The task's browser on screen. The New task page's takes none of its keys.
 pub fn on_screen(app: &App) -> Option<Pane> {
-    let session = match app.nav.page {
-        Page::Task if app.nav.view == View::Browser => browser_of(app, app.nav.session.as_deref()?),
-        Page::NewTask if on_new_task(app) => {
-            let own = app.part::<NewTaskBrowser>().filter(|b| b.lit)?;
-            own.id().to_string()
-        }
-        _ => return None,
-    };
-    Some(Pane { session, tab: None })
+    let up = app.nav.page == Page::Task && app.nav.view == View::Browser;
+    let session = app.nav.session.as_deref().filter(|_| up)?;
+    Some(Pane {
+        session: browser_of(app, session),
+        tab: None,
+    })
+}
+
+/// The New task page's browser, where it fills the page. A terminal lit there wins.
+pub fn new_task_browser(app: &App) -> Option<&str> {
+    let lit = on_new_task(app) && app.view_of(NEW_TASK_ROW) == View::Browser;
+    let own = app.part::<NewTaskBrowser>().filter(|_| lit)?;
+    app.store.terminals.lit(NEW_TASK_ROW).is_none().then(|| own.id())
+}
+
+/// The session whose row is on screen: a bot's chat while one of its tasks is lit in it.
+fn row(app: &App) -> Option<&str> {
+    app.nav.row.as_deref().or(app.nav.session.as_deref())
 }
 
 /// The browser the titlebar's row lists, on screen or not.
 pub fn row_browser(app: &App) -> Option<String> {
     match app.nav.page {
-        Page::Task => Some(browser_of(app, app.nav.session.as_deref()?)),
+        Page::Task => Some(browser_of(app, row(app)?)),
         Page::NewTask if on_new_task(app) => app.part::<NewTaskBrowser>().map(|b| b.id().to_string()),
         _ => None,
-    }
-}
-
-/// Puts the browser on screen in place of whatever the row shows.
-pub fn show(app: &mut App, tx: &mut Tx) {
-    if on_new_task(app) {
-        app.part_mut::<NewTaskBrowser>().lit = true;
-    } else {
-        app.act(Action::Show(View::Browser), tx);
     }
 }
 
@@ -188,37 +188,14 @@ pub fn activate(app: &mut App, session: &str, id: i64) {
     }
 }
 
-/// Moves a tab to place `to` among its session's pages.
-pub fn move_tab(app: &mut App, session: &str, id: i64, to: usize) {
-    let of = session.to_string();
-    let args = json!({ "sessionId": session, "id": id, "to": to });
-    app.call("browser_move", args, move |app, reply, _| {
-        if let Ok(order) = reply {
-            web(app).reorder(&of, &tabs_from(&order));
-        }
-    });
-}
-
-/// Closes a page, telling the row so it can be brought back. Never one being recorded.
-pub fn close_page(app: &mut App, session: &str, id: i64, tx: &mut Tx) {
+/// Closes a page, answering what brings it back. Never one being recorded.
+pub fn close_page(app: &mut App, session: &str, id: i64) -> Option<Value> {
     if web(app).recorded(session).is_some_and(|(tab, _)| tab == id) {
-        return;
+        return None;
     }
     let page = web(app).page(session, id).filter(|t| !t.url.is_empty()).map(parked);
-    let key = format!("page:{id}");
-    closed(app, session, key, page, tx);
     app.call("browser_close", json!({ "sessionId": session, "id": id }), quiet);
-}
-
-fn closed(app: &mut App, session: &str, key: String, page: Option<ParkedPage>, tx: &mut Tx) {
-    web(app).keep_closed(session, &key, page);
-    let session = session.to_string();
-    app.act(Action::TabClosed { session, key }, tx);
-}
-
-/// Puts a tab the reader closed back in the row, without showing it.
-pub fn reopen(app: &mut App, session: &str, key: &str) {
-    web(app).reopen(session, key);
+    Some(json!(page))
 }
 
 fn parked(tab: &Tab) -> ParkedPage {
@@ -227,15 +204,6 @@ fn parked(tab: &Tab) -> ParkedPage {
         title: tab.title.clone(),
         favicon: tab.favicon.clone(),
     }
-}
-
-/// `remember` is off for a blank turned into another view: it was never closed.
-pub fn close_blank(app: &mut App, session: &str, id: u32, remember: bool, tx: &mut Tx) {
-    let page = web(app).close_blank(session, id);
-    if remember {
-        closed(app, session, format!("blank:{id}"), page, tx);
-    }
-    leave_if_empty(app, session, tx);
 }
 
 /// Shows a blank tab. Picking a parked page is what loads it, into the blank it sits in.
@@ -254,10 +222,11 @@ pub fn pick_blank(app: &mut App, session: &str, id: u32, tx: &mut Tx) {
     }
 }
 
-pub fn new_tab(app: &mut App, session: &str, tx: &mut Tx) {
-    web(app).new_blank(session);
-    show(app, tx);
+/// A new tab awaiting its address, answering which.
+pub fn new_tab(app: &mut App, session: &str, tx: &mut Tx) -> u32 {
+    let id = web(app).new_blank(session);
     focus_address(app, session, tx);
+    id
 }
 
 /// A new tab is for typing into.
@@ -281,39 +250,6 @@ pub fn typing(w: &Web, session: &str) -> El {
             focus_address(app, &of, tx);
         }
     })
-}
-
-/// ⌘W: a blank on screen is dropped, a page is closed.
-pub fn close_shown(app: &mut App, session: &str, tx: &mut Tx) {
-    if let Some(id) = web(app).blanks(session).active {
-        // The New task page's row keeps nothing to bring back.
-        let remember = app.nav.page == Page::Task;
-        return close_blank(app, session, id, remember, tx);
-    }
-    if let Some(id) = web(app).active(session).map(|t| t.id) {
-        close_page(app, session, id, tx);
-    }
-}
-
-/// The last page gone takes the browser off screen, to a new tab still in the
-/// row, else back to the chat or the new task. Which tab sat beside the page is
-/// the row's to know.
-pub fn leave_if_empty(app: &mut App, session: &str, tx: &mut Tx) {
-    if on_screen(app).is_none_or(|p| p.session != session) {
-        return;
-    }
-    let w = web(app);
-    let reading = w.fetched.contains(session);
-    if w.blanks(session).active.is_some() || w.tabs.get(session).map_or(reading, |t| !t.is_empty()) {
-        return;
-    }
-    if on_new_task(app) {
-        app.part_mut::<NewTaskBrowser>().lit = false;
-    } else if let Some(&last) = web(app).blanks(session).ids.last() {
-        pick_blank(app, session, last, tx);
-    } else {
-        app.act(Action::Show(View::Chat), tx);
-    }
 }
 
 /// `url` as this machine can reach it. The browser is here, so a remote
@@ -354,9 +290,10 @@ pub fn reach(
     });
 }
 
-/// A link in the app: a new tab in the task's browser, which is shown once the
-/// page is there. With no session to hold it, or none that will take it, the
-/// system's browser.
+/// A link in the app: a new tab in the row's browser, which is shown once the
+/// page is there. A task lit in a bot's row is no exception: the row is the
+/// bot's, so the page lands there and the bot's chat comes up to show it. With no
+/// session to hold it, or none that will take it, the system's browser.
 pub fn open_link(app: &mut App, url: &str, tx: &mut Tx) {
     let session = app.nav.session.clone().filter(|_| app.nav.page == Page::Task);
     let Some(session) = session else {
@@ -372,8 +309,9 @@ pub fn open_link(app: &mut App, url: &str, tx: &mut Tx) {
             tx,
         );
     };
+    let row = row(app).unwrap_or(&session).to_string();
     let pane = Pane {
-        session: browser_of(app, &session),
+        session: browser_of(app, &row),
         tab: None,
     };
     let owner = session.clone();
@@ -393,7 +331,14 @@ pub fn open_link(app: &mut App, url: &str, tx: &mut Tx) {
                 return outside(tx, &shown);
             }
             count(app, &shown);
-            web(app).wanted = Some(session);
+            if row != session {
+                // Moved on: the page is there, in the bot's row.
+                if !on_task(app, &session) {
+                    return;
+                }
+                app.act(Action::Open(row.clone()), tx);
+            }
+            web(app).wanted = Some(row);
             show_wanted(app, tx);
         });
     };
@@ -691,12 +636,7 @@ pub fn give_back(app: &mut App, id: &str) {
         if reply != Ok(Value::Null) {
             return;
         }
-        let w = web(app);
-        let empty = w.pages(&id).is_empty() && w.blanks(&id).active.is_none();
-        let own = app.part_mut::<NewTaskBrowser>();
-        own.give_back(id);
-        // One lit under the id in between would cover the text put back.
-        own.lit &= !empty;
+        app.part_mut::<NewTaskBrowser>().give_back(id);
     });
 }
 
@@ -737,11 +677,10 @@ fn beat(app: &mut App) {
 }
 
 /// Opens a page again beside itself.
-pub fn duplicate(app: &mut App, session: &str, id: i64, tx: &mut Tx) {
+pub fn duplicate(app: &mut App, session: &str, id: i64) {
     let Some(url) = web(app).page(session, id).map(|t| t.url.clone()) else {
         return;
     };
-    show(app, tx);
     web(app).leave_blanks(session);
     let pane = Pane {
         session: session.into(),

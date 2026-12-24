@@ -6,7 +6,7 @@ use part_browser::web::{Field, Pane, Viewport, Web};
 use rune::{El, Side, TextEdit, TextStyle, Tx, col, el, row, text};
 use ui_base::kit::At;
 use ui_base::{
-    App, Chromium, Engine, Page, Part, Place, TabAsk, TurnSlot, Value, View, fixture, json, radius, snapshot, type_,
+    App, Chromium, Engine, Page, Part, Place, TerminalPlace, Turn, Value, View, fixture, json, radius, snapshot, type_,
 };
 
 const ID: &str = "working";
@@ -21,6 +21,20 @@ impl Part for FakePage {
 
     fn draw(&self, place: Place, _: &App) -> Option<El> {
         matches!(place, Place::WebPage(..)).then(acme)
+    }
+
+    fn turns(&self, app: &App) -> Option<Vec<Turn>> {
+        app.part::<Row>().map(|r| r.0.clone())
+    }
+}
+
+/// What the titlebar's row says a new tab may become.
+struct Row(Vec<Turn>);
+
+impl Default for Row {
+    fn default() -> Self {
+        let own = TerminalPlace::Own { server: "local".into() };
+        Row(vec![Turn::Diff, Turn::Files, Turn::Terminal(own)])
     }
 }
 
@@ -92,17 +106,9 @@ fn sheet(app: &App, place: Place) -> El {
 /// The start page, with nothing open, under a row that can turn its tab.
 fn start(app: &mut App) {
     world(app);
-    turns(app, ID);
+    app.part_mut::<Row>();
     tabs(app, json!([]));
     app.nav.view = View::Browser;
-}
-
-fn turns(app: &mut App, session: &str) {
-    *app.part_mut::<TurnSlot>() = TurnSlot {
-        session: session.into(),
-        views: vec![View::Changes, View::Files, View::Terminal],
-        places: Vec::new(),
-    };
 }
 
 fn tabs(app: &mut App, tabs: Value) {
@@ -124,7 +130,7 @@ fn main() {
         ("start", start),
         ("start-no-row", |app| {
             start(app);
-            app.part_mut::<TurnSlot>().session.clear();
+            app.part_mut::<Row>().0.clear();
         }),
         ("start-remote", |app| {
             start(app);
@@ -138,7 +144,6 @@ fn main() {
         }),
         ("start-bot", |app| {
             start(app);
-            turns(app, "bot-chat");
             app.nav.session = Some("bot-chat".into());
             app.store
                 .sessions
@@ -216,12 +221,19 @@ fn main() {
             let id = format!("browser/{ID}/profile");
             app.open_menu(id.clone(), At::Key(id, Side::Bottom));
         }),
-        ("tab-menu", |app| {
-            page(app, json!({}));
-            app.act(
-                ui_base::Action::Tab(ID.into(), "page:1".into(), TabAsk::Menu(At::Point(80.0, 90.0))),
-                &mut Tx::default(),
-            );
+        ("terminal-places", |app| {
+            start(app);
+            let task = TerminalPlace::Task {
+                server: "ada".into(),
+                session: "idle".into(),
+                title: "Why does the sidebar jump when a pull request merges".into(),
+                working: true,
+            };
+            let turns = &mut app.part_mut::<Row>().0;
+            turns.push(Turn::Terminal(task));
+            turns.push(Turn::Terminal(TerminalPlace::Machine { server: "ada".into() }));
+            let card = format!("turn/{ID}/Terminal");
+            app.open_menu(card.clone(), At::Key(card, Side::Bottom));
         }),
         ("chromium-absent", |app| {
             start(app);
@@ -264,9 +276,10 @@ fn main() {
             page(app, json!({}));
             event(app, "browser_driven", json!({ "run": 1, "tab": 1, "verb": "click" }));
             app.stage((420.0, 80.0), |app| {
-                let mark = app.draw(Place::TabMark(ID, "page:1")).unwrap_or_else(el);
+                let own = app.tabs(View::Browser, ID).unwrap_or_default().into_iter().next();
+                let own = own.expect("the page");
                 let ink = app.look().c.foreground;
-                let label = text("Acme — Ship faster").font(type_::UI).color(ink);
+                let label = text(own.label).font(type_::UI).color(ink);
                 let tab = row()
                     .key("tab")
                     .w(200.0)
@@ -276,9 +289,9 @@ fn main() {
                     .items_center()
                     .radius(radius::MD)
                     .fill(app.look().c.card)
-                    .child(mark)
+                    .child(own.icon)
                     .child(label)
-                    .children(app.draw(Place::TabEdge(ID, "page:1")));
+                    .children(own.overlay);
                 row().padding(24.0).child(tab)
             });
         }),

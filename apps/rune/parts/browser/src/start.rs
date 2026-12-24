@@ -6,11 +6,12 @@ use rune::{
     Anim, Color, Curve, Easing, El, Icon, Key, ScrollSpec, Side, Span, TextStyle, col, el, icon, rich, row, text,
 };
 use serde_json::json;
+use ui_base::cloud::LOCAL;
 use ui_base::faces::{self, Avatar, Face, Mood};
 use ui_base::icons::{FOLDER_FILLED, hero, lucide};
 use ui_base::kit::{At, Button, Item, Menu, Size, Variant, spinner};
 use ui_base::theme::Theme;
-use ui_base::{Action, App, Chromium, Engine, TerminalPlace, TurnSlot, View, fade, radius, type_};
+use ui_base::{Action, App, Chromium, Engine, TerminalPlace, Turn, fade, radius, type_};
 
 use crate::address::{Visit, bare, host_of};
 use crate::calls::{self, Owner, web};
@@ -159,26 +160,34 @@ fn chromium(look: &Theme, column: El, status: &Chromium, room: f32) -> El {
 /// page. Clicking one turns this tab into it, in the same slot of the row, so
 /// there are none until the row says it can.
 fn turn_cards(app: &App, session: &str) -> Option<El> {
-    let slot = app.part::<TurnSlot>().filter(|s| s.session == session)?;
-    let usual = [View::Changes, View::Files, View::Terminal];
-    let cards: Vec<_> = usual
+    let turns = app.turns();
+    let places: Vec<_> = turns
+        .iter()
+        .filter_map(|t| match t {
+            Turn::Terminal(place) => Some(place.clone()),
+            _ => None,
+        })
+        .collect();
+    let terminal = places.first().cloned().map(Turn::Terminal);
+    let cards: Vec<_> = [Turn::Diff, Turn::Files]
         .into_iter()
-        .filter(|v| slot.views.contains(v))
-        .map(|view| card(app, session, view, &slot.places))
+        .filter(|t| turns.contains(t))
+        .chain(terminal)
+        .map(|turn| card(app, session, turn, &places))
         .collect();
     (!cards.is_empty()).then(|| row().gap(8.0).items_stretch().children(cards))
 }
 
 /// The tab row's own marks, so a card and the tab it turns into match.
-fn card(app: &App, session: &str, view: View, places: &[TerminalPlace]) -> El {
+fn card(app: &App, session: &str, turn: Turn, places: &[TerminalPlace]) -> El {
     let look = app.look();
-    let (label, glyph, size): (_, &'static Icon, _) = match view {
-        View::Changes => ("Diff", &hero::DOCUMENT_PLUS, 16.0),
-        View::Files => ("Files", &FOLDER_FILLED, 14.0),
-        _ => ("Terminal", &lucide::SQUARE_TERMINAL, 16.0),
+    let (label, glyph, size): (_, &'static Icon, _) = match turn {
+        Turn::Diff => ("Diff", &hero::DOCUMENT_PLUS, 16.0),
+        Turn::Files => ("Files", &FOLDER_FILLED, 14.0),
+        Turn::Terminal(_) => ("Terminal", &lucide::SQUARE_TERMINAL, 16.0),
     };
+    let several = matches!(turn, Turn::Terminal(_)) && places.len() > 1;
     let key = format!("turn/{session}/{label}");
-    let of = session.to_string();
     let card = col()
         .key(key.clone())
         .role("button")
@@ -201,8 +210,8 @@ fn card(app: &App, session: &str, view: View, places: &[TerminalPlace]) -> El {
                 .child(icon(glyph, size).color(look.c.muted_foreground)),
         )
         .child(ui(label, look.c.foreground))
-        .on_press(move |app: &mut App, tx: &mut rune::Tx| app.act(Action::TurnTab(of.clone(), view, None), tx));
-    if view != View::Terminal || places.len() < 2 {
+        .on_press(move |app: &mut App, tx: &mut rune::Tx| app.act(Action::Turn(turn.clone()), tx));
+    if !several {
         return card;
     }
     where_menu(app, session, &key, places);
@@ -236,43 +245,38 @@ fn where_menu(app: &App, session: &str, key: &str, places: &[TerminalPlace]) {
     let look = app.look();
     let own = app.store.session(session);
     let bot = own.and_then(|o| app.store.bot_at(&o.cwd));
-    let entries = places.iter().enumerate().map(|(i, place)| {
-        let of = session.to_string();
-        let turn = move |app: &mut App, tx: &mut rune::Tx| {
-            app.act(Action::TurnTab(of.clone(), View::Terminal, Some(i)), tx);
-        };
+    let host = app.part::<Web>().and_then(|w| w.host.clone());
+    let machine = |id: &str| match &host {
+        Some(host) if id == LOCAL => host.clone(),
+        _ => app.cloud.server_name(id),
+    };
+    let entries = places.iter().map(|place| {
+        let turned = Turn::Terminal(place.clone());
+        let turn = move |app: &mut App, tx: &mut rune::Tx| app.act(Action::Turn(turned.clone()), tx);
         let server = || {
             let glyph = icon(&lucide::SERVER, 14.0).color(look.c.muted_foreground);
             row().size(16.0, 16.0).center().child(glyph)
         };
         let item = match place {
-            TerminalPlace::Own { machine } => match (bot, own) {
+            TerminalPlace::Own { server: at } => match (bot, own) {
                 (Some(bot), _) => {
-                    let avatar = bot.avatar.as_ref().map(|a| Avatar {
-                        shape: a.shape.clone(),
-                        hue: a.hue as f32,
-                        colour: a.colour.clone(),
-                    });
-                    Item::new(bot.name.clone()).lead(Face::new(bot.id.as_str(), avatar.as_ref()).el(look))
+                    Item::new(bot.name.clone()).lead(faces::bot_face(look, &Avatar::of(bot), 16.0, Mood::Idle))
                 }
                 (None, Some(own)) => Item::new(own.title.clone()).lead(faces::session_avatar(look, &own.session_id)),
-                (None, None) => Item::new(machine.clone()).lead(server()),
+                (None, None) => Item::new(machine(at)).lead(server()),
             },
             TerminalPlace::Task {
+                server: at,
                 session,
                 title,
                 working,
-                machine,
             } => {
                 let mood = if *working { Mood::Working } else { Mood::Idle };
                 let face = Face::new(session.as_str(), None).mood(mood).key("where");
                 let item = Item::new(title.clone()).lead(face.el(look));
-                match machine {
-                    Some(machine) => item.note(machine.clone()),
-                    None => item,
-                }
+                if at == LOCAL { item } else { item.note(machine(at)) }
             }
-            TerminalPlace::Machine { machine } => Item::new(machine.clone()).lead(server()),
+            TerminalPlace::Machine { server: at } => Item::new(machine(at)).lead(server()),
         };
         item.max_label(128.0).on_select(turn).into()
     });

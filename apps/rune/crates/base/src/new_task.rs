@@ -1,19 +1,15 @@
 /// The New task page's browser (`lib/newTaskBrowser.ts`), held with `part_mut`.
 /// Its id is the one the next task sent from that page takes, so the tabs opened
-/// here are the task's once it starts.
+/// here are the task's once it starts. Its row is [`NEW_TASK_ROW`](crate::NEW_TASK_ROW),
+/// whose view says whether it fills the page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NewTaskBrowser {
     id: String,
-    /// Whether it fills the page, in place of the composer.
-    pub lit: bool,
 }
 
 impl Default for NewTaskBrowser {
     fn default() -> Self {
-        NewTaskBrowser {
-            id: crate::new_id(),
-            lit: false,
-        }
+        NewTaskBrowser { id: crate::new_id() }
     }
 }
 
@@ -41,15 +37,11 @@ mod tests {
 
     #[test]
     fn a_send_takes_the_id_and_a_failed_one_gives_it_back() {
-        let mut b = NewTaskBrowser {
-            lit: true,
-            ..Default::default()
-        };
+        let mut b = NewTaskBrowser::default();
         let first = b.id().to_string();
         let taken = b.take();
         assert_eq!(taken, first);
         assert_ne!(b.id(), first);
-        assert!(!b.lit);
         b.give_back(taken);
         assert_eq!(b.id(), first);
     }

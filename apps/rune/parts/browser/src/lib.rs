@@ -18,10 +18,9 @@ pub mod web;
 use rune::{Color, El, KeyEvent, Tx, col, el, row, text};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use ui_base::icons::lucide;
-use ui_base::kit::{Item, Menu};
 use ui_base::{
-    Action, App, Engine, NewTaskBrowser, Page, Part, Place, RowTab, Shortcut, Start, TabAsk, View, pressed, type_,
+    Action, App, Engine, NEW_TASK_ROW, NewTaskBrowser, Page, Part, Place, Shortcut, Start, Tab as RowTab, TabAct, View,
+    pressed, type_,
 };
 
 use crate::calls::web;
@@ -34,6 +33,14 @@ impl Part for Browser {
         "browser"
     }
 
+    fn init(&self, app: &mut App) {
+        app.part_mut::<NewTaskBrowser>();
+        app.call("machine_name", json!({}), |app, reply, _| {
+            let name = reply.ok().and_then(|n| n.as_str().map(String::from));
+            web(app).host = name.filter(|n| !n.is_empty());
+        });
+    }
+
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         match place {
             Place::View(View::Browser, session) => Some(pane(app, &main(&calls::browser_of(app, session)))),
@@ -44,27 +51,48 @@ impl Part for Browser {
                     tab: Some(tab),
                 },
             )),
-            Place::Page(Page::NewTask) => {
-                let own = app
-                    .part::<NewTaskBrowser>()
-                    .filter(|b| b.lit && calls::on_new_task(app))?;
-                Some(pane(app, &main(own.id())))
-            }
-            Place::TabMark(session, key) => tab_mark(app, session, key),
-            Place::TabEdge(_, key) => {
-                let Key::Page(id) = key_of(key)? else { return None };
-                app.part::<Web>()?.driven(id)?;
-                Some(marks::beam(app.look()))
-            }
+            Place::Page(Page::NewTask) => Some(pane(app, &main(calls::new_task_browser(app)?))),
             Place::SettingsTab("browser") => Some(settings::tab(app)),
             Place::Overlay => Some(watchers(app)),
             _ => None,
         }
     }
 
-    fn tabs(&self, session: &str, app: &App) -> Vec<RowTab> {
-        let browser = calls::browser_of(app, session);
-        app.part::<Web>().map_or_else(Vec::new, |w| row_tabs(w, &browser))
+    fn tabs(&self, view: View, row: &str, app: &App) -> Option<Vec<RowTab>> {
+        if view != View::Browser {
+            return None;
+        }
+        let browser = browser_in(app, row)?;
+        let w = app.part::<Web>()?;
+        if row == NEW_TASK_ROW {
+            let known = w.tabs.contains_key(&browser) || w.blanks(&browser).active.is_some();
+            return known.then(|| coming_tabs(app, w, &browser));
+        }
+        // Not read yet, unless a new tab came first.
+        let known = w.tabs.contains_key(&browser) || !w.blanks(&browser).ids.is_empty();
+        known.then(|| row_tabs(app, w, &browser))
+    }
+
+    fn tab(&self, row: &str, act: TabAct, app: &mut App, tx: &mut Tx) -> Option<Value> {
+        let browser = browser_in(app, row)?;
+        let (TabAct::Pick(key) | TabAct::Close(key) | TabAct::Duplicate(key) | TabAct::Reopen(key, _)) = act else {
+            return new_page(app, row, &browser, tx);
+        };
+        match (act, key_of(key)?) {
+            (TabAct::Pick(_), Key::Page(id)) => calls::activate(app, &browser, id),
+            (TabAct::Pick(_), Key::Blank(id)) => calls::pick_blank(app, &browser, id, tx),
+            (TabAct::Close(_), Key::Page(id)) => return calls::close_page(app, &browser, id),
+            // As React, which only leaves it: the task sent from here still has it.
+            (TabAct::Close(_), Key::Blank(_)) if row == NEW_TASK_ROW => web(app).leave_blanks(&browser),
+            (TabAct::Close(_), Key::Blank(id)) => return Some(json!(web(app).close_blank(&browser, id))),
+            (TabAct::Duplicate(_), Key::Page(id)) => calls::duplicate(app, &browser, id),
+            (TabAct::Reopen(_, was), _) => {
+                let page = Option::deserialize(was).ok().flatten();
+                return Some(json!(blank_key(web(app).add_blank(&browser, page))));
+            }
+            _ => {}
+        }
+        Some(Value::Null)
     }
 
     fn connected(&self, app: &mut App) {
@@ -91,7 +119,6 @@ impl Part for Browser {
                 let tabs = tabs_from(&payload["tabs"]);
                 web(app).land(session, tabs, now);
                 calls::show_wanted(app, tx);
-                calls::leave_if_empty(app, session, tx);
             }
             "browser_driven" => {
                 let run = payload["run"].as_u64().unwrap_or_default();
@@ -120,31 +147,14 @@ impl Part for Browser {
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         let is = |app: &App, s, tx: &Tx| pressed(app, s, key, tx);
+        // The row opens the tab, once there is something to open it in.
         if is(app, Shortcut::BrowserNewTab, tx) {
-            if calls::on_new_task(app) {
-                app.part_mut::<NewTaskBrowser>();
-            }
-            let Some(browser) = calls::row_browser(app).filter(|_| Engine::here(app)) else {
-                return false;
-            };
-            calls::new_tab(app, &browser, tx);
-            return true;
+            return !Engine::here(app);
         }
         let Some(Pane { session, .. }) = calls::on_screen(app) else {
             return false;
         };
-        let w = web(app);
-        let blank = w.blanks(&session).active.is_some();
-        if is(app, Shortcut::TabClose, tx) {
-            let any = blank || !web(app).pages(&session).is_empty();
-            if any {
-                calls::close_shown(app, &session, tx);
-            }
-            return any;
-        }
-        if app.nav.page != Page::Task {
-            return false;
-        }
+        let blank = web(app).blanks(&session).active.is_some();
         if is(app, Shortcut::PanelRefresh, tx) {
             if !blank && web(app).active(&session).is_some() {
                 calls::navigate(app, &main(&session), "reload");
@@ -162,17 +172,13 @@ impl Part for Browser {
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         match action {
             Action::OpenUrl(url) => calls::open_link(app, url, tx),
-            Action::Tab(session, key, ask) => {
-                let Some(key) = key_of(key) else { return false };
-                let browser = calls::browser_of(app, session);
-                asked(app, &browser, key, ask, tx);
-            }
             // Both are `new-task`'s to take. One sent again keeps its first id,
             // which this page no longer holds.
             Action::Sending(id) => {
                 let own = app.part_mut::<NewTaskBrowser>();
                 if own.id() == id {
                     own.take();
+                    app.set_view(NEW_TASK_ROW, View::Chat);
                 }
                 return false;
             }
@@ -198,118 +204,111 @@ fn main(session: &str) -> Pane {
 enum Key {
     Page(i64),
     Blank(u32),
-    /// The row's + menu.
-    New,
 }
 
 fn key_of(key: &str) -> Option<Key> {
     match key.split_once(':')? {
         ("page", id) => id.parse().ok().map(Key::Page),
-        ("blank", "new") => Some(Key::New),
         ("blank", id) => id.parse().ok().map(Key::Blank),
         _ => None,
     }
 }
 
+fn blank_key(id: u32) -> String {
+    format!("blank:{id}")
+}
+
+/// The browser whose tabs a titlebar row lists.
+fn browser_in(app: &App, row: &str) -> Option<String> {
+    if row != NEW_TASK_ROW {
+        return Some(row.into());
+    }
+    app.part::<NewTaskBrowser>().map(|b| b.id().into())
+}
+
+/// The row has put the browser up by now, so with no engine it is taken down again.
+fn new_page(app: &mut App, row: &str, browser: &str, tx: &mut Tx) -> Option<Value> {
+    if Engine::here(app) {
+        return Some(json!(blank_key(calls::new_tab(app, browser, tx))));
+    }
+    if row == NEW_TASK_ROW {
+        app.set_view(row, View::Chat);
+    } else {
+        app.act(Action::Show(View::Chat), tx);
+    }
+    None
+}
+
 /// The browser's tabs for the titlebar's row: its pages, then the blanks.
-fn row_tabs(w: &Web, browser: &str) -> Vec<RowTab> {
+fn row_tabs(app: &App, w: &Web, browser: &str) -> Vec<RowTab> {
+    let look = app.look();
+    let ink = look.c.foreground;
     let blanks = w.blanks(browser);
+    let up = calls::on_screen(app).is_some_and(|p| p.session == browser);
     let recorded = w.recorded(browser).map(|(tab, _)| tab);
-    let pages = w.pages(browser).iter().map(|t| RowTab {
-        key: format!("page:{}", t.id),
-        label: w.label(t, browser),
-        active: t.active && blanks.active.is_none(),
-        fill: w
-            .colour(t, browser)
-            .map(|[r, g, b]| Color::srgb(u32::from_be_bytes([0, r, g, b]))),
-        closable: recorded != Some(t.id),
+    let pages = w.pages(browser).iter().map(|t| {
+        let key = format!("page:{}", t.id);
+        let doing = w.driven(t.id);
+        let active = t.active && blanks.active.is_none();
+        let fill = w.colour(t, browser);
+        // A lit tab wears its page's colour, so its mark takes ink that reads on it.
+        let worn = fill.filter(|_| up && active).map(|rgb| chrome::tint(look, rgb));
+        let worn = worn.as_ref().unwrap_or(look);
+        let icon = match doing {
+            Some(doing) => marks::orb(worn, &key, doing),
+            None => icons::of_tab(app, t, worn.c.foreground),
+        };
+        RowTab {
+            active,
+            locked: recorded == Some(t.id),
+            duplicates: !t.url.is_empty(),
+            fill: fill.map(|[r, g, b]| Color::srgb(u32::from_be_bytes([0, r, g, b]))),
+            overlay: doing.map(|_| marks::beam(look)),
+            ..RowTab::new(key, icon, w.label(t, browser))
+        }
     });
-    let empty = blanks.ids.iter().map(|id| RowTab {
-        key: format!("blank:{id}"),
-        label: match w.parked(browser, *id) {
-            Some(page) if page.title.is_empty() => address::host_of(&page.url),
-            Some(page) => page.title.clone(),
-            None => "New tab".into(),
-        },
-        active: blanks.active == Some(*id),
-        fill: None,
-        closable: true,
+    let empty = blanks.ids.iter().map(|id| {
+        let (icon, label) = match w.parked(browser, *id) {
+            Some(page) => {
+                let label = match page.title.as_str() {
+                    "" => address::host_of(&page.url),
+                    title => title.into(),
+                };
+                (icons::favicon(app, &page.favicon, ink), label)
+            }
+            None => (marks::globe(look), "New tab".into()),
+        };
+        RowTab {
+            active: blanks.active == Some(*id),
+            ..RowTab::new(blank_key(*id), icon, label)
+        }
     });
     pages.chain(empty).collect()
 }
 
-/// What the row asks of one of the browser's tabs.
-fn asked(app: &mut App, browser: &str, key: Key, ask: &TabAsk, tx: &mut Tx) {
-    match (ask, key) {
-        (TabAsk::Pick, Key::New) if Engine::here(app) => calls::new_tab(app, browser, tx),
-        (TabAsk::Pick, Key::Page(id)) => {
-            calls::show(app, tx);
-            calls::activate(app, browser, id);
-        }
-        (TabAsk::Pick, Key::Blank(id)) => {
-            calls::show(app, tx);
-            calls::pick_blank(app, browser, id, tx);
-        }
-        (TabAsk::Close | TabAsk::Drop, Key::Page(id)) => calls::close_page(app, browser, id, tx),
-        (TabAsk::Close, Key::Blank(id)) => calls::close_blank(app, browser, id, true, tx),
-        (TabAsk::Drop, Key::Blank(id)) => calls::close_blank(app, browser, id, false, tx),
-        (TabAsk::Move(to), Key::Page(id)) => calls::move_tab(app, browser, id, *to),
-        (TabAsk::Menu(at), Key::Page(id)) => {
-            let w = web(app);
-            let open = w.page(browser, id).is_some_and(|t| !t.url.is_empty());
-            if open && w.recorded(browser).is_none_or(|(tab, _)| tab != id) {
-                app.open_menu(format!("{TAB_MENU}{id}/{browser}"), at.clone());
-            }
-        }
-        (TabAsk::Reopen, Key::Page(id)) => calls::reopen(app, browser, &format!("page:{id}")),
-        (TabAsk::Reopen, Key::Blank(id)) => calls::reopen(app, browser, &format!("blank:{id}")),
-        _ => {}
-    }
-}
-
-/// A tab's right-click menu, by its page and session.
-const TAB_MENU: &str = "browser/tab/";
-
-fn tab_menu(app: &App) {
-    let Some(open) = &app.menu else { return };
-    let Some((id, browser)) = open.id.strip_prefix(TAB_MENU).and_then(|k| k.split_once('/')) else {
-        return;
-    };
-    let Ok(id) = id.parse::<i64>() else { return };
-    let browser = browser.to_string();
-    let duplicate = Item::new("Duplicate tab")
-        .icon(&lucide::COPY_PLUS)
-        .on_select(move |app: &mut App, tx| calls::duplicate(app, &browser, id, tx));
-    let menu = Menu::new(open.id.clone(), open.at.clone(), vec![duplicate.into()])
-        .ui_text()
-        .width(160.0);
-    app.float(|layer| menu.build(app.look(), layer, |app: &mut App, _| app.menu = None));
-}
-
-fn tab_mark(app: &App, session: &str, key: &str) -> Option<El> {
+/// The New task row's, which React draws plainer: no page's colour, glow or
+/// menu, and one new tab at most, there only while it is the one shown.
+fn coming_tabs(app: &App, w: &Web, browser: &str) -> Vec<RowTab> {
     let look = app.look();
-    let browser = calls::browser_of(app, session);
-    let none = Web::default();
-    let w = app.part::<Web>().unwrap_or(&none);
-    let ink = look.c.foreground;
-    Some(match key_of(key)? {
-        Key::Page(id) => match (w.driven(id), w.page(&browser, id)) {
-            (Some(doing), _) => marks::orb(look, key, doing),
-            (None, Some(t)) => icons::of_tab(app, t, ink),
-            (None, None) => return None,
-        },
-        Key::Blank(id) => match w.parked(&browser, id) {
-            Some(page) => icons::favicon(app, &page.favicon, ink),
-            None => marks::globe(look),
-        },
-        Key::New => marks::globe(look),
-    })
+    let blank = w.blanks(browser).active;
+    let pages = w.pages(browser).iter().map(|t| RowTab {
+        active: t.active && blank.is_none(),
+        ..RowTab::new(
+            format!("page:{}", t.id),
+            icons::of_tab(app, t, look.c.foreground),
+            w.label(t, browser),
+        )
+    });
+    let blank = blank.map(|id| RowTab {
+        active: true,
+        ..RowTab::new(blank_key(id), marks::globe(look), "New tab")
+    });
+    pages.chain(blank).collect()
 }
 
 /// Elements nobody sees: what has to happen when the session, or where one is
 /// filed, changes under the browser.
 fn watchers(app: &App) -> El {
-    tab_menu(app);
     let fetch = calls::row_browser(app).map(|browser| {
         start::unseen(format!("fetch/{browser}")).on_mount(move |app: &mut App, _| calls::fetch_tabs(app, &browser))
     });
@@ -385,13 +384,13 @@ mod tests {
     fn reads_a_tab_key() {
         assert_eq!(key_of("page:7"), Some(Key::Page(7)));
         assert_eq!(key_of("blank:2"), Some(Key::Blank(2)));
-        assert_eq!(key_of("blank:new"), Some(Key::New));
         assert_eq!(key_of("chat"), None);
         assert_eq!(key_of("file:src/page.rs"), None);
     }
 
     #[test]
     fn lists_pages_then_blanks() {
+        let app = App::bare();
         let mut w = Web::default();
         let tabs = json!([
             { "id": 1, "url": "https://a.dev/", "title": "A", "active": true, "background": "rgb(1, 2, 3)" },
@@ -407,22 +406,22 @@ mod tests {
                 ..Default::default()
             }),
         );
-        let row = row_tabs(&w, "s");
+        let row = row_tabs(&app, &w, "s");
         let said: Vec<_> = row
             .iter()
-            .map(|t| (t.key.as_str(), t.label.as_str(), t.active, t.closable))
+            .map(|t| (t.key.as_str(), t.label.as_str(), t.active, t.locked))
             .collect();
         let want = [
-            ("page:1", "A", true, true),
-            ("page:2", "b.dev", false, false),
-            ("blank:1", "New tab", false, true),
-            ("blank:2", "c.dev", false, true),
+            ("page:1", "A", true, false),
+            ("page:2", "b.dev", false, true),
+            ("blank:1", "New tab", false, false),
+            ("blank:2", "c.dev", false, false),
         ];
         assert_eq!(said, want);
         assert_eq!(row[0].fill, Some(Color::srgb(0x010203)));
         // A blank up front leaves no page lit.
         w.pick_blank("s", 1);
-        let lit: Vec<_> = row_tabs(&w, "s")
+        let lit: Vec<_> = row_tabs(&app, &w, "s")
             .into_iter()
             .filter(|t| t.active)
             .map(|t| t.key)

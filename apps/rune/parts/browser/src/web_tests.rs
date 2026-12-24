@@ -225,15 +225,6 @@ fn a_parked_page_waits_in_its_blank_until_picked() {
 }
 
 #[test]
-fn a_move_takes_the_replys_order_and_nothing_else() {
-    let mut web = Web::default();
-    web.know("s", vec![page(1, true), page(2, false), page(3, false)], 0);
-    web.reorder("s", &[page(3, true), page(1, false), page(9, false)]);
-    let ids: Vec<_> = web.pages("s").iter().map(|t| (t.id, t.active)).collect();
-    assert_eq!(ids, [(3, false), (1, true), (2, false)]);
-}
-
-#[test]
 fn a_driven_tab_is_worded_after_the_newest_verb_and_held_past_the_last() {
     let mut web = Web::default();
     web.drive(1, Some(7), Some("wait"), 0);

@@ -7,11 +7,11 @@ use dray_core::issues::{Issue, IssueRef, IssueTracker};
 use dray_core::models::{Effort, ModelId};
 use rune::{App as Host, El, KeyEvent, Tx};
 use serde_json::Value;
-use ui_store::{Read, TermTab};
+use ui_store::{GiveBack, Prompt, Read, TermTab};
 use ui_turns::{Event, Item, Run, Transcript};
 use ui_wire::Reply;
 
-use crate::{App, Notice, NoticeKind, RowTab, Sound, TabAsk};
+use crate::{App, Notice, NoticeKind, Sound, Tab, TabAct, Turn};
 
 /// What the main column shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -27,6 +27,14 @@ pub enum Page {
     Settings,
 }
 
+impl Page {
+    /// Whether it stands where a task would, so none is open behind it. A new
+    /// bot's dialog lies over the new task's page.
+    pub fn is_new(self) -> bool {
+        matches!(self, Page::NewTask | Page::NewBot)
+    }
+}
+
 /// The tabs of a task, in the titlebar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum View {
@@ -38,6 +46,8 @@ pub enum View {
     Terminal,
     /// One subagent's or background task's transcript. Which one, [`App::runs`] says.
     Run,
+    /// A bot row's Diff or Files tab, on a session picked at the head of its list.
+    Pick,
 }
 
 /// The right panel's tabs.
@@ -114,19 +124,19 @@ pub enum Place<'a> {
     /// An open card: a permission, a question, a secret or the vault. Secrets
     /// asked for together come as the first; `turns::secret_card` has the rest.
     Ask(&'a AgentEvent),
+    /// The branch and directory at the titlebar row's far end, for a session.
+    Branch(&'a str),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
     /// The web page itself: a session's browser and the tab's id. The engine draws it.
     WebPage(&'a str, i64),
     /// A split pane that is one browser tab: its session's browser, and the tab.
     WebPane(&'a str, i64),
-    /// A titlebar tab's icon, by the key its [`RowTab`] carries.
-    TabMark(&'a str, &'a str),
-    /// What lies along a titlebar tab's top edge, over it: the agent's beam.
-    TabEdge(&'a str, &'a str),
     /// One server's agents and their sign-ins, by its id: the last step of
     /// installing Dray there.
     ServerAgents(&'a str),
+    /// The panel beside the issues and pull requests pages: its frame.
+    PagePanel(Page),
     /// What the panel beside a page holds: the picked row's details, or `None` with none picked.
     Detail(Page),
     /// One issue's own text, people and comments, for the issues page's panel.
@@ -138,6 +148,8 @@ pub enum Place<'a> {
     SandboxBases(&'a str),
     /// The marketplace's section, at the foot of Settings' Sandboxes tab.
     PluginMarket,
+    /// The titlebar's button that opens and shuts the panel.
+    PanelToggle,
     /// The files pinned to a composer, over its text. Takes no room while there
     /// are none, but the composer draws it always: that is how it says where it sends.
     Attachments(Tray<'a>),
@@ -278,11 +290,6 @@ pub enum Action {
     OpenSettings(&'static str),
     /// Something the reader asked for failed, in a sentence.
     Notice(String),
-    /// What the titlebar row asks of a tab: a session, the tab's key, and what.
-    Tab(String, String, TabAsk),
-    /// Turn the blank tab on screen into another view, in its own slot of the
-    /// row. The place is a terminal's, by its index in [`TurnSlot`](crate::TurnSlot).
-    TurnTab(String, View, Option<usize>),
     /// A split pane's own cross, by its session and the key of the tab it shows.
     ClosePane(String, String),
     /// Put a card on the notice stack.
@@ -389,6 +396,8 @@ pub enum Action {
         identifier: String,
         why: String,
     },
+    /// The new browser tab on screen becomes one of [`App::turns`](crate::App::turns).
+    Turn(Turn),
     /// A merge the reader pressed went through.
     Merged,
     Terminal(TermAct),
@@ -410,6 +419,10 @@ pub enum Action {
     PrMerged,
     /// A [`Cover`] came down, so what was under it is seen now.
     Uncovered,
+    /// Put a failed send's words back in the composer they came from.
+    GiveBack(GiveBack),
+    /// A prompt its server took, so a draft of it can go.
+    PromptSent(Prompt),
     /// Where something a [`Place::Backdrop`] keeps clear of now lies, in window
     /// points, or `None` once it is gone. Whoever draws it says so from `on_layout_tx`.
     Lies(Landmark, Option<[f32; 4]>),
@@ -577,11 +590,6 @@ pub trait Part: Sync {
         None
     }
 
-    /// The tabs this part puts in a session's titlebar row, in its own order.
-    fn tabs(&self, session: &str, app: &App) -> Vec<RowTab> {
-        Vec::new()
-    }
-
     /// Adds what the whole window hears, such as files dropped anywhere on it.
     fn hears(&self, window: El, app: &App) -> El {
         window
@@ -590,6 +598,29 @@ pub trait Part: Sync {
     /// What the right panel needs to know of `tab` for `session`, or `None` where
     /// this part has nothing in it. An empty `session` asks of a page's panel.
     fn panel_tab(&self, tab: PanelTab, session: &str, app: &App) -> Option<TabFacts> {
+        None
+    }
+
+    /// The tabs of `view` it keeps in a titlebar row, in the order they opened.
+    /// `None` while they load, or where `view` is not its own. Runs on every
+    /// redraw. The browser's row is the session its pages are on, which for a
+    /// bot is its oldest chat; Files' is a files key.
+    fn tabs(&self, view: View, row: &str, app: &App) -> Option<Vec<Tab>> {
+        None
+    }
+
+    /// Acts on a tab of its own; `None` where the key is not. See [`TabAct`].
+    fn tab(&self, row: &str, act: TabAct, app: &mut App, tx: &mut Tx) -> Option<Value> {
+        None
+    }
+
+    /// The `tabs` part's answer to [`App::turns`].
+    fn turns(&self, app: &App) -> Option<Vec<Turn>> {
+        None
+    }
+
+    /// The `tabs` part's answer to [`App::sheet_corner`].
+    fn sheet_corner(&self, app: &App) -> Option<f32> {
         None
     }
 

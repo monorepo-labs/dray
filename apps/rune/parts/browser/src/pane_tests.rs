@@ -1,10 +1,11 @@
 //! The pane driven with a pointer and keys, in a window nobody sees.
 
-use rune::{El, Key, KeyEvent, Mods, Runtime, col};
+use rune::{El, Key, KeyEvent, Mods, Runtime, Tx, col};
 use serde_json::json;
 use ui_base::store::place::attach_pick;
 use ui_base::{
-    Action, App, Engine, NewTaskBrowser, Page, Part, Place, Start, TabAsk, TurnSlot, View, fixture, offscreen,
+    Action, App, Engine, NEW_TASK_ROW, NewTaskBrowser, Page, Part, Place, Start, TabAct, TerminalPlace, Turn, View,
+    fixture, offscreen,
 };
 
 use crate::Browser;
@@ -13,7 +14,38 @@ use crate::settings::Naming;
 use crate::web::{Pane, Viewport, Web};
 
 const ID: &str = "working";
-static PARTS: &[&dyn Part] = &[&Browser];
+static PARTS: &[&dyn Part] = &[&Browser, &Row];
+
+/// Says what a new tab may become, as the titlebar's row does.
+struct Row;
+
+#[derive(Default)]
+struct Turns(Vec<Turn>);
+
+impl Part for Row {
+    fn id(&self) -> &'static str {
+        "row"
+    }
+
+    fn turns(&self, app: &App) -> Option<Vec<Turn>> {
+        app.part::<Turns>().map(|t| t.0.clone())
+    }
+}
+
+/// Acts on a tab as the row does.
+fn tab(app: &mut App, row: &str, act: TabAct) -> Option<serde_json::Value> {
+    app.tab(row, act, &mut Tx::default())
+}
+
+/// The row's tabs, and which is active. `None` until they are read.
+fn row(app: &App, row: &str) -> Option<Vec<(String, bool)>> {
+    let tabs = app.tabs(View::Browser, row)?;
+    Some(tabs.into_iter().map(|t| (t.key, t.active)).collect())
+}
+
+fn on_page(app: &App) -> bool {
+    app.view_of(NEW_TASK_ROW) == View::Browser
+}
 
 fn window(view: fn(&App) -> El) -> Runtime<App> {
     let mut app = App::with_parts(PARTS);
@@ -54,6 +86,15 @@ fn browser() -> Runtime<App> {
         let page = app.draw(Place::View(View::Browser, &of)).expect("it draws");
         col().w_full().h_full().child(page)
     })
+}
+
+fn web_of(app: &App) -> &Web {
+    app.part::<Web>().expect("there")
+}
+
+fn tabs_now(app: &mut App, tabs: serde_json::Value) {
+    let payload = json!({ "sessionId": ID, "tabs": tabs });
+    Browser.event("browser_tabs", &payload, app, &mut Tx::default());
 }
 
 fn tabs(window: &mut Runtime<App>, session: &str, tabs: serde_json::Value) {
@@ -209,53 +250,110 @@ fn a_size_steps_with_the_arrows() {
 }
 
 #[test]
-fn a_page_gone_leaves_for_a_new_tab_before_the_chat() {
+fn a_closed_page_comes_back_unlit_and_waits() {
     let mut window = browser();
     window.update(|app, _| {
-        web(app).add_blank(ID, None);
+        let page = tab(app, ID, TabAct::Close("page:1")).expect("it is the browser's");
+        assert_eq!(page["url"], "http://localhost:3000/");
+        tabs_now(app, json!([]));
+        assert_eq!(tab(app, ID, TabAct::Reopen("page:1", &page)), Some(json!("blank:1")));
+        assert_eq!(
+            tab(app, ID, TabAct::Reopen("blank:9", &json!(null))),
+            Some(json!("blank:2"))
+        );
+        let back = [("blank:1".to_string(), false), ("blank:2".to_string(), false)];
+        assert_eq!(row(app, ID).as_deref(), Some(&back[..]));
+        let parked = |id| web_of(app).parked(ID, id).map(|p| p.url.as_str());
+        assert_eq!((parked(1), parked(2)), (Some("http://localhost:3000/"), None));
+        // Closed again before it loaded, it still holds its page.
+        let page = tab(app, ID, TabAct::Close("blank:1")).expect("it is the browser's");
+        assert_eq!(page["url"], "http://localhost:3000/");
+        tab(app, ID, TabAct::Reopen("blank:1", &page));
+        app.answers(&[("browser_open", json!(null))]);
+        tab(app, ID, TabAct::Pick("blank:3"));
+        assert_eq!(web_of(app).opening(ID), Some("http://localhost:3000/"));
     });
-    tabs(&mut window, ID, json!([]));
-    assert_eq!(window.state.nav.view, View::Browser);
-    assert!(web(&mut window.state).blanks(ID).active.is_some());
 }
 
 #[test]
-fn a_closed_page_comes_back_by_its_key_and_waits() {
+fn a_page_being_recorded_is_not_closed() {
     let mut window = browser();
-    window.update(|app, tx| {
-        calls::close_page(app, ID, 1, tx);
-        app.act(Action::Tab(ID.into(), "page:1".into(), TabAsk::Reopen), tx);
-        app.act(Action::Tab(ID.into(), "page:1".into(), TabAsk::Reopen), tx);
+    window.update(|app, _| {
+        web(app).record(ID, Some(1), 0);
+        assert!(app.tabs(View::Browser, ID).expect("read")[0].locked);
+        assert_eq!(tab(app, ID, TabAct::Close("page:1")), None);
     });
-    let blanks = web(&mut window.state).blanks(ID).clone();
-    assert_eq!((blanks.ids.len(), blanks.active), (2, None));
-    let kept: Vec<_> = blanks
-        .ids
-        .iter()
-        .map(|id| window.state.part::<Web>().and_then(|w| w.parked(ID, *id)))
-        .collect();
-    assert_eq!(kept[0].map(|p| p.url.as_str()), Some("http://localhost:3000/"));
-    assert_eq!(kept[1], None);
 }
 
 #[test]
-fn a_new_tab_closed_with_no_tabs_read_goes_back_to_the_chat() {
+fn the_row_hears_nothing_of_tabs_still_being_read() {
     let mut window = browser();
-    window.update(|app, tx| {
+    window.update(|app, _| {
         web(app).tabs.remove(ID);
-        web(app).fetched.remove(ID);
-        web(app).new_blank(ID);
-        calls::close_shown(app, ID, tx);
+        assert_eq!(row(app, ID), None);
+        assert!(app.tabs(View::Files, ID).is_none());
+        tab(app, ID, TabAct::NewPage);
+        assert_eq!(row(app, ID), Some(vec![("blank:1".into(), true)]));
+        assert_eq!(tab(app, ID, TabAct::Pick("file:/a.rs")), None);
+        assert_eq!(tab(app, ID, TabAct::Pick("chat")), None);
     });
-    assert_eq!(window.state.nav.view, View::Chat);
 }
 
 #[test]
-fn the_new_task_page_opens_a_tab_before_anyone_else_has_asked() {
+fn the_new_task_rows_tabs_are_its_own_browsers() {
     let mut window = browser();
-    window.update(|app, _| app.nav.page = Page::NewTask);
-    new_tab(&mut window);
-    assert!(window.state.part::<NewTaskBrowser>().is_some_and(|b| b.lit));
+    window.update(|app, _| {
+        app.nav.page = Page::NewTask;
+        let key = tab(app, NEW_TASK_ROW, TabAct::NewPage).expect("opened");
+        app.set_view(NEW_TASK_ROW, View::Browser);
+        let own = app.part::<NewTaskBrowser>().expect("made in init").id().to_string();
+        assert_eq!(calls::new_task_browser(app), Some(own.as_str()));
+        assert_eq!(calls::row_browser(app), Some(own));
+        let lit = [(key.as_str().expect("a key").to_string(), true)];
+        assert_eq!(row(app, NEW_TASK_ROW).as_deref(), Some(&lit[..]));
+        let shell = app.store.new_terminal(NEW_TASK_ROW, "local", false, None);
+        app.store.terminals.light(NEW_TASK_ROW, &shell.key);
+        app.store.terminals.add(NEW_TASK_ROW, shell);
+        assert_eq!(calls::new_task_browser(app), None, "a terminal lit there wins");
+    });
+}
+
+/// `NewTaskTabs`: only the new tab being shown is there, so with none and no
+/// page the row is empty, which is what sends the page back to the composer.
+#[test]
+fn the_new_task_row_holds_one_new_tab_and_none_once_it_is_closed() {
+    let mut window = browser();
+    window.update(|app, _| {
+        app.nav.page = Page::NewTask;
+        let own = app.part::<NewTaskBrowser>().expect("made in init").id().to_string();
+        app.part_mut::<Web>().know(&own, Vec::new(), 0);
+        assert_eq!(row(app, NEW_TASK_ROW), Some(Vec::new()));
+        tab(app, NEW_TASK_ROW, TabAct::NewPage);
+        let key = tab(app, NEW_TASK_ROW, TabAct::NewPage).expect("opened");
+        let key = key.as_str().expect("a key").to_string();
+        assert_eq!(row(app, NEW_TASK_ROW), Some(vec![(key.clone(), true)]));
+        tab(app, NEW_TASK_ROW, TabAct::Close(&key));
+        assert_eq!(row(app, NEW_TASK_ROW), Some(Vec::new()));
+    });
+}
+
+#[test]
+fn a_link_in_a_bots_task_lands_in_the_bots_browser() {
+    let mut window = browser();
+    window.update(|app, tx| {
+        app.answers(&[("browser_open", json!(null))]);
+        app.nav.row = Some("bot-chat".into());
+        calls::open_link(app, "https://a.dev/", tx);
+    });
+    let nav = &window.state.nav;
+    assert_eq!(nav.session.as_deref(), Some("bot-chat"));
+    assert_eq!(nav.view, View::Chat, "until the page is there");
+    tabs(
+        &mut window,
+        "bot-chat",
+        json!([{ "id": 5, "url": "https://a.dev/", "active": true }]),
+    );
+    assert_eq!(window.state.nav.view, View::Browser);
 }
 
 #[test]
@@ -267,7 +365,6 @@ fn the_new_task_pages_browser_is_filed_under_the_picked_projects_space() {
     };
     let path = window.state.store.projects[0].path.clone();
     window.update(|app, _| {
-        app.part_mut::<NewTaskBrowser>();
         app.store.projects[0].space = Some("Client".into());
         app.store.projects[0].remote = Some("github.com/acme/web".into());
         app.part_mut::<Start>().project = Some(path);
@@ -292,54 +389,54 @@ fn a_task_sent_from_the_page_takes_its_tabs_and_a_failed_send_brings_them_back()
     let mut window = browser();
     let own = |window: &Runtime<App>| {
         let b = window.state.part::<NewTaskBrowser>().expect("there");
-        (b.id().to_string(), b.lit)
+        (b.id().to_string(), on_page(&window.state))
     };
-    window.update(|app, _| app.nav.page = Page::NewTask);
-    new_tab(&mut window);
-    let (id, lit) = own(&window);
-    assert!(lit);
-    let say = |window: &mut Runtime<App>, action| window.update(|app, tx| app.act(action, tx));
+    window.update(|app, _| {
+        app.nav.page = Page::NewTask;
+        app.set_view(NEW_TASK_ROW, View::Browser);
+        tab(app, NEW_TASK_ROW, TabAct::NewPage);
+    });
+    let (id, _) = own(&window);
+    let count = |window: &Runtime<App>| row(&window.state, NEW_TASK_ROW).map(|tabs| tabs.len());
+    let say = |window: &mut Runtime<App>, action| {
+        window.update(|app, tx| app.act(action, tx));
+        settle(window);
+    };
     say(&mut window, Action::Sending("another".into()));
     assert_eq!(own(&window), (id.clone(), true), "one sent again has its own id");
     say(&mut window, Action::Sending(id.clone()));
     assert!(own(&window).0 != id && !own(&window).1);
+    assert_ne!(count(&window), Some(1));
     say(&mut window, Action::SendEnded(id.clone(), true));
     assert_ne!(own(&window).0, id, "the task has it now");
     window.update(|app, _| app.answers(&[("session_index_item", json!({ "sessionId": "made" }))]));
     say(&mut window, Action::SendEnded(id.clone(), false));
-    settle(&mut window);
     assert_ne!(own(&window).0, id, "its row was written before it failed");
     window.update(|app, _| app.answers(&[("session_index_item", json!(null))]));
-    let light = |window: &mut Runtime<App>| window.update(|app, _| app.part_mut::<NewTaskBrowser>().lit = true);
-    light(&mut window);
     say(&mut window, Action::SendEnded(id.clone(), false));
-    settle(&mut window);
-    assert_eq!(own(&window), (id, true), "its new tab is still open");
-    light(&mut window);
-    say(&mut window, Action::SendEnded("bare".into(), false));
-    settle(&mut window);
-    assert_eq!(own(&window), ("bare".into(), false), "nothing to show over the text");
+    assert_eq!(own(&window).0, id);
+    assert_eq!(count(&window), Some(1));
 }
 
-fn new_tab(window: &mut Runtime<App>) {
+fn new_tab(window: &mut Runtime<App>) -> bool {
     let mods = Mods {
         cmd: cfg!(target_os = "macos"),
         ctrl: !cfg!(target_os = "macos"),
         ..Default::default()
     };
-    window.key(KeyEvent {
+    let key = KeyEvent {
         key: Key::Text("t".into()),
         mods,
-    });
-    settle(window);
+    };
+    Browser.key(&key, &mut window.state, &mut Tx::default())
 }
 
 #[test]
 fn an_icon_is_drawn_off_the_thread_once_its_tab_is_on_screen() {
     let square = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'/%3E";
     let mut window = window(|app| {
-        let mark = app.draw(Place::TabMark(ID, "page:1"));
-        col().children(mark.filter(|_| app.nav.page == Page::Task))
+        let tabs = app.tabs(View::Browser, ID).filter(|_| app.nav.page == Page::Task);
+        col().children(tabs.into_iter().flatten().map(|t| t.icon))
     });
     window.update(|app, _| app.nav.page = Page::Pulls);
     tabs(
@@ -370,31 +467,32 @@ fn a_bots_welcome_is_never_covered() {
     let mut window = browser();
     window.update(|app, _| {
         app.nav.page = Page::NewTask;
-        app.part_mut::<NewTaskBrowser>().lit = true;
+        app.set_view(NEW_TASK_ROW, View::Browser);
     });
     let drawn = |window: &Runtime<App>| Browser.draw(Place::Page(Page::NewTask), &window.state).is_some();
-    assert!(drawn(&window) && calls::on_screen(&window.state).is_some());
+    assert!(drawn(&window));
     window.update(|app, _| {
         let bot = &mut app.store.bots[0];
         bot.greeting = vec!["Hi!".into()];
         app.nav.new_bot = Some(bot.id.clone());
-        app.part_mut::<NewTaskBrowser>().lit = false;
     });
-    new_tab(&mut window);
-    assert!(!window.state.part::<NewTaskBrowser>().is_some_and(|b| b.lit));
-    window.update(|app, _| app.part_mut::<NewTaskBrowser>().lit = true);
-    assert!(!drawn(&window) && calls::on_screen(&window.state).is_none());
+    assert!(!drawn(&window));
     assert_eq!(calls::row_browser(&window.state), None);
 }
 
 #[test]
 fn no_new_tab_without_an_engine_to_open_one_in() {
     let mut window = browser();
-    window.update(|app, tx| {
+    assert!(!new_tab(&mut window), "the row's to take");
+    window.update(|app, _| {
         app.part_mut::<Engine>().chromium = None;
-        app.act(Action::Tab(ID.into(), "blank:new".into(), TabAsk::Pick), tx);
+        assert_eq!(tab(app, ID, TabAct::NewPage), None);
+        assert_eq!(app.nav.view, View::Chat);
+        app.set_view(NEW_TASK_ROW, View::Browser);
+        assert_eq!(tab(app, NEW_TASK_ROW, TabAct::NewPage), None);
+        assert!(!on_page(app));
     });
-    new_tab(&mut window);
+    assert!(new_tab(&mut window), "kept from the row");
     assert!(web(&mut window.state).blanks(ID).ids.is_empty());
 }
 
@@ -402,19 +500,14 @@ fn no_new_tab_without_an_engine_to_open_one_in() {
 fn the_cards_wait_for_a_row_that_can_turn_the_tab() {
     let mut window = browser();
     tabs(&mut window, ID, json!([]));
-    window.update(|app, _| app.nav.view = View::Browser);
-    settle(&mut window);
-    let card = format!("turn/{ID}/Terminal");
-    assert!(window.find(&card).is_none());
+    let there = |window: &Runtime<App>, card: &str| window.find(&format!("turn/{ID}/{card}")).is_some();
+    assert!(!there(&window, "Terminal"));
     window.update(|app, _| {
-        *app.part_mut::<TurnSlot>() = TurnSlot {
-            session: ID.into(),
-            views: vec![View::Changes, View::Files, View::Terminal],
-            places: Vec::new(),
-        };
+        let own = TerminalPlace::Own { server: "local".into() };
+        app.part_mut::<Turns>().0 = vec![Turn::Files, Turn::Terminal(own)];
     });
     settle(&mut window);
-    assert!(window.find(&card).is_some());
+    assert!(there(&window, "Files") && there(&window, "Terminal") && !there(&window, "Diff"));
 }
 
 /// The page's dev server stopped, and `list_local_servers` answers `listed`.
