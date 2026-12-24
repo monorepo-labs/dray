@@ -1,13 +1,12 @@
 //! What the open cards hold: what was typed and picked, and what is on its way.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use rune::TextEdit;
-use ui_base::App;
+use rune::{El, TextEdit, Tx, el};
+use ui_base::{App, Page, View};
 
 use crate::ask::{Ask, is_open};
 use crate::choices::VaultPlace;
-use crate::machines::Machines;
 
 /// Every open card, by its request id; a group's by its first.
 #[derive(Default)]
@@ -18,7 +17,18 @@ pub struct State {
     /// The vault menu's search. One menu is open at a time.
     pub query: TextEdit,
     pub in_search: bool,
-    pub machines: Machines,
+    /// The cards on screen, by their frames' keys.
+    mounted: HashSet<String>,
+    /// The chat last read, and how often the reader has left one. A paste
+    /// field takes the caret again on each return, but not on a scroll back.
+    read: Option<String>,
+    pub visit: u32,
+}
+
+/// The key of a card's frame. A group's differs from its first ask's own, so
+/// one that turns into the other starts over.
+pub fn frame_key(id: &str, group: bool) -> String {
+    format!("secret/{id}{}", if group { "/group" } else { "" })
 }
 
 impl State {
@@ -42,6 +52,36 @@ impl State {
         for group in self.groups.values_mut() {
             group.fields.remove(id);
         }
+    }
+
+    /// Rune hands the caret to a field that comes back still marked as
+    /// holding it, wherever the reader has put it meanwhile.
+    fn blur(&mut self, id: &str) {
+        if let Some(c) = self.singles.get_mut(id) {
+            let new = &mut c.new_pass;
+            for e in [&mut c.value, &mut c.unlock, &mut new.passphrase, &mut new.repeat] {
+                e.focused = false;
+            }
+        }
+        if let Some(c) = self.sign_ins.get_mut(id) {
+            c.code.focused = false;
+        }
+        if let Some(g) = self.groups.get_mut(id) {
+            let new = &mut g.new_pass;
+            for e in [&mut g.unlock, &mut new.passphrase, &mut new.repeat] {
+                e.focused = false;
+            }
+            g.fields.values_mut().for_each(|f| f.value.focused = false);
+        }
+    }
+
+    /// Another chat came up: whatever was typed in the last one's cards goes,
+    /// those scrolled out of sight with the rest.
+    fn forget_unseen(&mut self) {
+        let up = &self.mounted;
+        self.singles.retain(|id, _| up.contains(&frame_key(id, false)));
+        self.sign_ins.retain(|id, _| up.contains(&frame_key(id, false)));
+        self.groups.retain(|id, _| up.contains(&frame_key(id, true)));
     }
 }
 
@@ -133,8 +173,8 @@ pub struct Single {
     pub wrong: bool,
     pub resetting: bool,
     pub place: VaultPlace,
-    /// The controls the caret was last put in.
-    pub shown: Option<Mode>,
+    /// The controls the caret was last put in, and on which visit.
+    pub shown: Option<(Mode, u32)>,
 }
 
 impl Default for Single {
@@ -258,7 +298,8 @@ pub struct SignInCard {
     /// The code was just copied; which copy, so an older one's timer clears nothing.
     pub copied: Option<u32>,
     pub copies: u32,
-    pub focused: bool,
+    /// The visit the caret was last put in the code field on.
+    pub focused: Option<u32>,
 }
 
 /// Whether the caret may go to a card in `session`: never one drawn beside
@@ -267,10 +308,37 @@ pub fn takes_caret(app: &App, session: &str) -> bool {
     app.nav.session.as_deref() == Some(session)
 }
 
+/// A card came up, its frame under the key `frame`.
+pub fn mounted(app: &mut App, frame: &str) {
+    app.part_mut::<State>().mounted.insert(frame.into());
+}
+
 /// A card left the screen. The transcript drops the rows it scrolls away, so
 /// one still open in the chat being read keeps what was typed into it.
-pub fn unmounted(app: &mut App, session: &str, id: &str) {
+pub fn unmounted(app: &mut App, session: &str, id: &str, frame: &str) {
+    let st = app.part_mut::<State>();
+    st.mounted.remove(frame);
+    st.blur(id);
     if !(takes_caret(app, session) && is_open(app, session, id)) {
         app.part_mut::<State>().forget(id);
     }
+}
+
+/// Drawn while a chat is what the reader looks at, to hear it come and go.
+/// A card scrolled away hears neither for itself.
+pub fn watch(app: &App) -> Option<El> {
+    let session = app.nav.session.clone()?;
+    let up = app.nav.page == Page::Task && app.nav.view == View::Chat;
+    up.then(|| {
+        el().key(format!("secrets/{session}"))
+            .absolute(0.0, 0.0)
+            .size(0.0, 0.0)
+            .on_mount(move |app: &mut App, _: &mut Tx| {
+                let st = app.part_mut::<State>();
+                if st.read.replace(session.clone()).is_some_and(|was| was != session) {
+                    st.forget_unseen();
+                }
+            })
+            .on_unmount(|app: &mut App, _: &mut Tx| app.part_mut::<State>().visit += 1)
+    })
 }

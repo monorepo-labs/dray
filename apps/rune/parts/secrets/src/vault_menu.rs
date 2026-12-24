@@ -7,9 +7,11 @@ use rune::{Align, El, Key, KeyEvent, ScrollSpec, Side, Tx, col, icon, row, text,
 use ui_base::icons::{hero, lucide};
 use ui_base::kit::{self, At, Button, Popup, Size, Variant, popup_row};
 use ui_base::{App, radius, type_};
+use ui_vault::machine_label;
 
 use crate::ask::Ask;
 use crate::bits::{SM, reachable, state};
+use crate::machines;
 use crate::names::{matches, split_likely};
 use crate::single::{Read, choose, trigger_glyphs};
 use crate::state::{Choice, State, VaultRow};
@@ -118,13 +120,13 @@ fn draw(app: &App, ask: &Arc<Ask>, read: &Read, anchor: String, trigger: String,
             let mark = if r.locked {
                 icon(&hero::LOCK_CLOSED, 12.0).label("Vault locked")
             } else {
-                icon(st.machines.icon(server), 14.0)
+                icon(machines::mark(server), 14.0)
             };
             row()
                 .items_center()
                 .gap(4.0)
                 .child(mark.color(quiet))
-                .child(text(st.machines.label(server).to_string()).font(type_::UI).color(quiet))
+                .child(text(machine_label(app, server)).font(type_::UI).color(quiet))
         });
         let body = row()
             .h(32.0)

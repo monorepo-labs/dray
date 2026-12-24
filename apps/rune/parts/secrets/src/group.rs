@@ -2,20 +2,21 @@
 //! beside its key. A field each with its own Save to Vault and Auto, one Share
 //! and one Decline. Each field still answers its own ask.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use rune::{Color, Cursor, El, Icon, Tx, col, el, icon, row, text};
 use ui_base::icons::{dray, hero, lucide};
 use ui_base::kit::{Button, Size, Variant};
 use ui_base::{App, Value, fade, json, radius, type_};
+use ui_vault::{holders, locked, machine_label, read_missing, seal_from, server_of_session};
 
 use crate::ask::Ask;
 use crate::bits::{self, Input, Party, PipeIf, SM, pressed, reachable, state};
 use crate::choices::VaultPlace;
-use crate::machines::{self, Seal, passphrase_ready};
+use crate::machines::{self, passphrase_ready};
 use crate::picker;
 use crate::single::{Life, VaultPick, machine_of, new_pass_fields, vault_pick};
-use crate::state::{Field, Group, Sharing, State, takes_caret, unmounted};
+use crate::state::{Field, Group, Sharing, State, frame_key, mounted, takes_caret, unmounted};
 use crate::vault_menu::{machine_menu, machine_row, opens};
 use crate::{machine_picker, state::NewPass};
 
@@ -40,14 +41,13 @@ impl Row {
     fn of(app: &App, ask: &Arc<Ask>, held: Option<&Field>) -> Row {
         let fresh = Field::fresh(ask);
         let f = held.unwrap_or(&fresh);
-        let m = &state(app).machines;
         // A row saved nowhere here but on another machine offers that one,
         // sealed there to the machine that asked.
         let offered = if ask.closest.is_some() {
             None
         } else {
-            let mut open = m.holders(m.server_of(&ask.session), &ask.name);
-            open.retain(|h| !m.locked(h));
+            let mut open = holders(app, server_of_session(app, &ask.session), &ask.name);
+            open.retain(|h| !locked(app, h));
             let picked = open.iter().find(|h| Some(*h) == f.source.as_ref());
             picked.or(open.first()).cloned()
         };
@@ -91,15 +91,14 @@ struct Read {
 
 impl Read {
     fn of(app: &App, asks: &[Arc<Ask>], g: &Group) -> Read {
-        let m = &state(app).machines;
         let first = &asks[0];
-        let server = m.server_of(&first.session);
+        let server = server_of_session(app, &first.session);
         let rows: Vec<Row> = asks.iter().map(|a| Row::of(app, a, g.fields.get(&a.id))).collect();
         let open: Vec<&Row> = rows.iter().filter(|r| !r.declined).collect();
         let pasted: Vec<&&Row> = open.iter().filter(|r| r.pasting()).collect();
         let kept = pasted.iter().filter(|r| r.kept()).count();
         let vault = vault_pick(app, first, g.place);
-        let here_locked = m.passphrase_locked(server);
+        let here_locked = machines::passphrase_locked(app, server);
         // Each saved row reads where its own ask says: the task's machine, or this one.
         let mut readers = open.iter().filter(|r| r.reads_saved()).map(|r| &r.ask);
         let task_locked = |a: &Ask| a.task.as_ref().is_some_and(|t| t.locked);
@@ -109,8 +108,9 @@ impl Read {
         // A locked vault the answer reads from or saves into: its passphrase
         // goes with Share and opens it.
         let opens = reads_locked || (kept > 0 && vault.locked);
-        let needs_passphrase =
-            !opens && ((kept > 0 && vault.no_passphrase) || (m.unset(server) && readers.any(|a| !a.saved_there())));
+        let needs_passphrase = !opens
+            && ((kept > 0 && vault.no_passphrase)
+                || (machines::unset(app, server) && readers.any(|a| !a.saved_there())));
         let pass_ready = if opens {
             !g.unlock.text.is_empty()
         } else {
@@ -185,11 +185,8 @@ fn share(app: &mut App, asks: &Asks, declines: bool, tx: &mut Tx) {
             }
             if let Some(from) = &r.from {
                 seals.push(Seal {
-                    session: r.ask.session.clone(),
-                    request: id.clone(),
-                    asked: r.ask.name.clone(),
+                    ask: r.ask.clone(),
                     from: from.clone(),
-                    saved: r.ask.name.clone(),
                 });
                 return json!({ "requestId": id });
             }
@@ -225,23 +222,42 @@ struct Sending {
     opens: bool,
 }
 
-fn seal_all(app: &mut App, mut sending: Sending, mut seals: Vec<Seal>) {
-    let Some(next) = seals.pop() else {
+/// A row whose value `from` keeps under the name asked for.
+struct Seal {
+    ask: Arc<Ask>,
+    from: String,
+}
+
+/// Asks every keeping machine at once. The first to refuse says why, and
+/// nothing is sent; what the others answer after it goes nowhere.
+fn seal_all(app: &mut App, sending: Sending, seals: Vec<Seal>) {
+    if seals.is_empty() {
         return deliver(app, sending);
-    };
-    machines::seal_from(app, next, move |app, sealed, _| match sealed {
-        Ok(reply) => {
-            if let Some(slot) = sending
-                .answers
-                .iter_mut()
-                .find(|a| a["requestId"] == reply["requestId"])
-            {
+    }
+    let waiting = Arc::new(Mutex::new(Some((sending, seals.len()))));
+    for Seal { ask, from } in seals {
+        let waiting = waiting.clone();
+        let land = move |app: &mut App, sealed, _: &mut Tx| {
+            let mut held = waiting.lock().unwrap_or_else(|e| e.into_inner());
+            let Some((mut sending, left)) = held.take() else {
+                return;
+            };
+            let reply = match sealed {
+                Ok(sealed) => machines::sealed_reply(sealed),
+                Err(e) => return failed(app, &sending.asks, sending.opens, e),
+            };
+            let of = |a: &&mut Value| a["requestId"] == reply["requestId"];
+            if let Some(slot) = sending.answers.iter_mut().find(of) {
                 *slot = reply;
             }
-            seal_all(app, sending, seals);
-        }
-        Err(e) => failed(app, &sending.asks, sending.opens, e),
-    });
+            if left > 1 {
+                *held = Some((sending, left - 1));
+            } else {
+                deliver(app, sending);
+            }
+        };
+        seal_from(app, &ask.session, &ask.id, &ask.name, &from, &ask.name, land);
+    }
 }
 
 fn deliver(app: &mut App, sending: Sending) {
@@ -370,9 +386,12 @@ pub fn draw(app: &App, asks: Vec<Arc<Ask>>) -> El {
         bits::shell(look, 16.0, 12.0, 12.0, 16.0).child(head).child(body),
         Some(bits::foot(look, read.life.line())),
     )
-    .key(key)
+    .key(frame_key(&first.id, true))
     .on_mount(move |app: &mut App, tx: &mut Tx| {
-        machines::listen(app);
+        mounted(app, &frame_key(&mounts[0].id, true));
+        let st = app.part_mut::<State>();
+        mounts.iter().for_each(|a| drop(st.singles.remove(&a.id)));
+        read_missing(app);
         // Once, on arrival: a field the reader is already in keeps the caret.
         let takes = takes_caret(app, &mounts[0].session);
         let paste = mounts.iter().find(|a| a.closest.is_none());
@@ -384,7 +403,9 @@ pub fn draw(app: &App, asks: Vec<Arc<Ask>>) -> El {
             tx.focus(input_key(ask), false);
         }
     })
-    .on_unmount(move |app: &mut App, _: &mut Tx| unmounted(app, &leaves.session, &leaves.id))
+    .on_unmount(move |app: &mut App, _: &mut Tx| {
+        unmounted(app, &leaves.session, &leaves.id, &frame_key(&leaves.id, true));
+    })
 }
 
 fn share_button(app: &App, asks: &Asks, read: &Read, g: &Group, key: &str) -> El {
@@ -542,7 +563,6 @@ fn toggles(app: &App, asks: &Asks, r: &Row, key: &str, busy: bool) -> [El; 2] {
 /// The masked field, or the saved one it would send.
 fn control(app: &App, asks: &Asks, r: &Row, g: &Group, key: &str, busy: bool) -> El {
     let look = app.look();
-    let m = &state(app).machines;
     let ask = &r.ask;
     let line = row().grow(1.0).shrink().flex_basis(0.0).items_center().gap(8.0);
     if let Some(from) = &r.from {
@@ -569,7 +589,7 @@ fn control(app: &App, asks: &Asks, r: &Row, g: &Group, key: &str, busy: bool) ->
     if r.pasting() {
         let back = (ask.closest.is_some() || r.offered.is_some()).then(|| {
             let name = match &r.offered {
-                Some(on) => format!("Use from {}", m.label(on)),
+                Some(on) => format!("Use from {}", machine_label(app, on)),
                 None => "Use saved".into(),
             };
             let (of, a, offered) = (asks.clone(), ask.clone(), r.offered.is_some());
@@ -651,20 +671,27 @@ fn control(app: &App, asks: &Asks, r: &Row, g: &Group, key: &str, busy: bool) ->
 
 /// "Use from X", a menu of the machines holding it where there are several.
 fn use_from(app: &App, asks: &Asks, r: &Row, from: &str, key: &str, busy: bool) -> El {
-    let m = &state(app).machines;
-    let holders = m.holders(m.server_of(&r.ask.session), &r.ask.name);
+    let holders = holders(app, server_of_session(app, &r.ask.session), &r.ask.name);
     let many = holders.len() > 1;
     let key = format!("{key}/from");
-    let name = format!("Use from {}", m.label(from));
-    let shape = field_shaped(app, key.clone(), m.icon(from), &name, many).w(272.0);
+    let name = format!("Use from {}", machine_label(app, from));
+    let shape = field_shaped(app, key.clone(), machines::mark(from), &name, many).w(272.0);
     if !many {
         return shape;
     }
     if app.menu(&key).is_some() {
         let rows = holders.iter().map(|h| {
-            let locked = m.locked(h);
+            let locked = locked(app, h);
             let row_key = format!("{key}/{h}");
-            let line = machine_row(app, &row_key, (m.icon(h), 16.0), m.label(h), h == from, locked, None);
+            let line = machine_row(
+                app,
+                &row_key,
+                (machines::mark(h), 16.0),
+                &machine_label(app, h),
+                h == from,
+                locked,
+                None,
+            );
             let (of, a, h) = (asks.clone(), r.ask.clone(), h.clone());
             pressed(line, locked, move |app, _| {
                 app.menu = None;

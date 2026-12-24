@@ -10,7 +10,7 @@ mod bits;
 pub mod choices;
 mod group;
 mod machine_picker;
-pub mod machines;
+mod machines;
 mod names;
 mod picker;
 mod rows;
@@ -22,10 +22,12 @@ mod tests;
 mod vault_menu;
 
 use rune::{El, Tx};
+use ui_base::dray_core::events::AgentEventPayload as P;
 use ui_base::{App, Part, Place, Value};
 
 use crate::ask::{Ask, card_asks};
 pub use crate::state::State;
+use crate::state::takes_caret;
 
 pub struct Secrets;
 
@@ -40,14 +42,27 @@ impl Part for Secrets {
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         match place {
-            Place::Ask(event) => Some(card(app, Ask::of(event)?)),
-            Place::Row(_, event, _) => rows::draw(app, event),
+            Place::Ask(event) => match &event.payload {
+                P::VaultUnlockRequested { request_id, names } => {
+                    let session = &event.session_id;
+                    let key = format!("vault/{request_id}");
+                    Some(ui_vault::unlock_card(
+                        app,
+                        &key,
+                        session,
+                        names,
+                        takes_caret(app, session),
+                    ))
+                }
+                _ => Some(card(app, Ask::of(event)?)),
+            },
+            Place::Overlay => state::watch(app),
+            Place::Row(_, event) => rows::draw(app, event),
             _ => None,
         }
     }
 
     fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
-        machines::event(app, name, payload);
         let answered = &payload["payload"];
         if name == "agent_event"
             && answered["type"] == "secret_answered"

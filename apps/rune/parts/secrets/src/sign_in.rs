@@ -13,7 +13,7 @@ use ui_base::{App, fade, json, type_};
 use crate::ask::Ask;
 use crate::bits::{self, Input, Party, SM, card_fill, host, pressed, state};
 use crate::machines;
-use crate::state::{SignAnswer, SignInCard, State, takes_caret, unmounted};
+use crate::state::{SignAnswer, SignInCard, State, frame_key, mounted, takes_caret, unmounted};
 
 /// How long Copy says it did.
 const COPIED: Duration = Duration::from_millis(1600);
@@ -77,7 +77,7 @@ fn copy(ask: &Arc<Ask>, code: &str, tx: &mut Tx) {
         c.copies += 1;
         let this = c.copies;
         c.copied = Some(this);
-        machines::after(app, COPIED, move |app| {
+        bits::after(app, COPIED, move |app| {
             if let Some(c) = app.part_mut::<State>().sign_ins.get_mut(&of.id) {
                 c.copied = c.copied.filter(|n| *n != this);
             }
@@ -151,14 +151,18 @@ pub fn draw(app: &App, ask: Arc<Ask>, sign_in: &SignIn) -> El {
             .children(error),
         None,
     )
-    .key(key)
+    .key(frame_key(&ask.id, false))
     .on_mount(move |app: &mut App, tx: &mut Tx| {
+        mounted(app, &frame_key(&mounts.id, false));
         let takes = takes_caret(app, &mounts.session) && paste;
-        if !std::mem::replace(&mut card(app, &mounts).focused, true) && takes {
+        let visit = Some(app.part_mut::<State>().visit);
+        if std::mem::replace(&mut card(app, &mounts).focused, visit) != visit && takes {
             tx.focus(value.clone(), false);
         }
     })
-    .on_unmount(move |app: &mut App, _: &mut Tx| unmounted(app, &leaves.session, &leaves.id))
+    .on_unmount(move |app: &mut App, _: &mut Tx| {
+        unmounted(app, &leaves.session, &leaves.id, &frame_key(&leaves.id, false));
+    })
 }
 
 /// A grey small button that opens the page, 32px tall.

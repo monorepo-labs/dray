@@ -6,12 +6,13 @@ use rune::{El, Tx, col, icon, row, text};
 use ui_base::icons::{hero, lucide};
 use ui_base::kit::{Button, Size, Variant};
 use ui_base::{App, fade, json, radius, type_};
+use ui_vault::{LOCAL, machine_label, read_missing, reset_vault, saved_elsewhere, seal_from, server_of_session};
 
 use crate::ask::Ask;
 use crate::bits::{self, Input, Party, PipeIf, SM, pressed, state};
 use crate::choices::{VaultChoice, VaultPlace, vault_choices};
-use crate::machines::{self, LOCAL, Seal, passphrase_ready};
-use crate::state::{Answer, Choice, Mode, Single, State, VaultRow, takes_caret, unmounted};
+use crate::machines::{self, passphrase_ready};
+use crate::state::{Answer, Choice, Mode, Single, State, VaultRow, frame_key, mounted, takes_caret, unmounted};
 use crate::{machine_picker, vault_menu};
 
 /// What a card shows and would send, worked out from what is in it.
@@ -68,22 +69,21 @@ pub struct VaultPick {
 
 /// `useVaultPick`.
 pub fn vault_pick(app: &App, ask: &Ask, place: VaultPlace) -> VaultPick {
-    let m = &state(app).machines;
-    let server = m.server_of(&ask.session);
+    let server = server_of_session(app, &ask.session);
     let task = ask.task.as_ref();
-    let choices = vault_choices(m.label(server), task);
+    let choices = vault_choices(&machine_label(app, server), task);
     let current = choices.iter().find(|c| c.place == place).unwrap_or(&choices[0]).clone();
     let there = current.place == VaultPlace::Task;
     VaultPick {
         no_passphrase: if there {
             task.is_some_and(|t| t.no_passphrase)
         } else {
-            m.unset(server)
+            machines::unset(app, server)
         },
         locked: if there {
             task.is_some_and(|t| t.locked)
         } else {
-            m.passphrase_locked(server)
+            machines::passphrase_locked(app, server)
         },
         choices,
         current,
@@ -92,13 +92,11 @@ pub fn vault_pick(app: &App, ask: &Ask, place: VaultPlace) -> VaultPick {
 
 impl Read {
     pub fn of(app: &App, ask: &Ask, card: &Single) -> Read {
-        let m = &state(app).machines;
-        let server = m.server_of(&ask.session);
+        let server = server_of_session(app, &ask.session);
         let task = ask.task.as_ref();
         // A card offering the task machine's own copy lists that machine as
         // its own, so the bot's machine is one more to seal from.
-        let others: Vec<VaultRow> = m
-            .saved_elsewhere(server, ask.saved_there())
+        let others: Vec<VaultRow> = saved_elsewhere(app, server, ask.saved_there())
             .into_iter()
             .map(|o| VaultRow {
                 name: o.name,
@@ -123,8 +121,8 @@ impl Read {
             _ => ask.closest.clone().unwrap_or_else(|| ask.name.clone()),
         };
         let vault = vault_pick(app, ask, card.place);
-        let here_unset = m.unset(server);
-        let here_locked = m.passphrase_locked(server);
+        let here_unset = machines::unset(app, server);
+        let here_locked = machines::passphrase_locked(app, server);
         let task_locked = task.is_some_and(|t| t.locked);
         // The saved one sits behind a locked vault: the task's, or this machine's.
         let locked_there = if ask.saved_there() { task_locked } else { here_locked };
@@ -164,17 +162,17 @@ impl Read {
             () if pasting => Mode::Paste,
             () => Mode::Saved,
         };
-        let on_task = || task.map_or_else(|| m.label(server).to_string(), |t| t.machine.clone());
+        let on_task = || task.map_or_else(|| machine_label(app, server), |t| t.machine.clone());
         let life = match mode {
             Mode::Reset => Life::Bare,
             Mode::Locked | Mode::Saved if ask.saved_there() => Life::Saved(on_task()),
-            Mode::Locked | Mode::Saved => Life::Saved(m.label(server).into()),
+            Mode::Locked | Mode::Saved => Life::Saved(machine_label(app, server)),
             Mode::Elsewhere if copies => Life::Saved(on_task()),
             Mode::Paste if keeps => Life::Saved(vault.current.label.clone()),
             Mode::Elsewhere | Mode::Paste => Life::Day,
         };
         Read {
-            here: m.label(server).to_string(),
+            here: machine_label(app, server),
             rows,
             choice,
             pick,
@@ -262,11 +260,14 @@ fn to_paste(app: &mut App, ask: &Ask, from: Choice) {
 /// the field they replaced goes with it.
 fn shown(app: &mut App, ask: &Ask, mode: Mode, tx: &mut Tx) {
     let takes = takes_caret(app, &ask.session);
+    let visit = app.part_mut::<State>().visit;
     let c = card(app, ask);
     if mode != Mode::Paste {
         c.value.clear();
     }
-    if c.shown.replace(mode) == Some(mode) || !takes {
+    // A button takes the caret as it comes up; the paste field on every visit too.
+    let again = |(was, on)| was == mode && (on == visit || mode != Mode::Paste);
+    if c.shown.replace((mode, visit)).is_some_and(again) || !takes {
         return;
     }
     if let Some(key) = caret_key(&ask.id, mode) {
@@ -310,24 +311,18 @@ fn send(app: &mut App, ask: &Arc<Ask>, answer: Answer, _: &mut Tx) {
     c.error = None;
 
     if let (Answer::Elsewhere, Some((name, server))) = (answer, from) {
-        let seal = Seal {
-            session: ask.session.clone(),
-            request: ask.id.clone(),
-            asked: ask.name.clone(),
-            from: server.clone(),
-            saved: name.clone(),
-        };
-        let ask = ask.clone();
-        return machines::seal_from(app, seal, move |app, sealed, _| {
-            let renamed = (name != ask.name).then_some(server);
+        let of = ask.clone();
+        let renamed = (name != ask.name).then(|| server.clone());
+        let land = move |app: &mut App, sealed, _: &mut Tx| {
             let mut reply = match sealed {
-                Ok(reply) => reply,
-                Err(e) => return failed(app, &ask, answer, opens, renamed, e),
+                Ok(sealed) => machines::sealed_reply(sealed),
+                Err(e) => return failed(app, &of, answer, opens, renamed, e),
             };
             reply["keep"] = json!(copies);
             reply["always"] = json!(copies);
-            deliver(app, &ask, answer, opens, renamed, reply, passphrase);
-        });
+            deliver(app, &of, answer, opens, renamed, reply, passphrase);
+        };
+        return seal_from(app, &ask.session, &ask.id, &ask.name, &server, &name, land);
     }
     deliver(app, ask, answer, opens, None, reply, passphrase);
 }
@@ -361,15 +356,16 @@ fn deliver(
 
 /// `renamed` is the machine a secret came from under a name of its own.
 fn failed(app: &mut App, ask: &Ask, answer: Answer, opens: bool, renamed: Option<String>, e: String) {
-    let st = app.part_mut::<State>();
     let old = renamed.filter(|_| e.contains("did not open"));
     let needs_update = old.map(|m| {
         format!(
             "{} needs updating to send a secret under another name",
-            st.machines.label(&m)
+            machine_label(app, &m)
         )
     });
-    let Some(c) = st.singles.get_mut(&ask.id) else { return };
+    let Some(c) = app.part_mut::<State>().singles.get_mut(&ask.id) else {
+        return;
+    };
     // A wrong passphrase reddens its field; the words would only repeat it.
     if answer != Answer::Decline && opens && e.contains("wrong passphrase") {
         c.wrong = true;
@@ -386,9 +382,9 @@ fn reset(app: &mut App, ask: &Arc<Ask>) {
     }
     c.reset_sending = true;
     c.error = None;
-    let server = state(app).machines.server_of(&ask.session).to_string();
+    let server = server_of_session(app, &ask.session).to_string();
     let ask = ask.clone();
-    machines::reset_vault(app, &server, move |app, done, _| {
+    reset_vault(app, &server, move |app, done, _| {
         let Some(c) = app.part_mut::<State>().singles.get_mut(&ask.id) else {
             return;
         };
@@ -519,12 +515,16 @@ pub fn draw(app: &App, ask: Arc<Ask>) -> El {
         bits::shell(look, 18.0, 18.0, 14.0, 16.0).child(head).child(body),
         Some(bits::foot(look, read.life.line())),
     )
-    .key(key)
+    .key(frame_key(&ask.id, false))
     .on_mount(move |app: &mut App, _: &mut Tx| {
+        mounted(app, &frame_key(&mounts.id, false));
+        app.part_mut::<State>().groups.remove(&mounts.id);
         card(app, &mounts);
-        machines::listen(app);
+        read_missing(app);
     })
-    .on_unmount(move |app: &mut App, _: &mut Tx| unmounted(app, &leaves.session, &leaves.id))
+    .on_unmount(move |app: &mut App, _: &mut Tx| {
+        unmounted(app, &leaves.session, &leaves.id, &frame_key(&leaves.id, false));
+    })
 }
 
 fn share_button(app: &App, ask: &Arc<Ask>, read: &Read, c: &Single, key: &str) -> El {
@@ -603,8 +603,7 @@ fn auto_switch(app: &App, ask: &Arc<Ask>, c: &Single, key: &str) -> El {
 
 fn reset_rows(app: &App, ask: &Arc<Ask>, read: &Read, c: &Single, key: &str) -> (El, El) {
     let look = app.look();
-    let m = &state(app).machines;
-    let mark = m.icon(m.server_of(&ask.session));
+    let mark = machines::mark(server_of_session(app, &ask.session));
     let count = match ask.saved_names.len() {
         1 => "1 secret".to_string(),
         n => format!("{n} secrets"),
@@ -778,9 +777,8 @@ fn paste_row(app: &App, ask: &Arc<Ask>, read: &Read, c: &Single, key: &str) -> E
     let busy = c.busy();
     let some = !read.rows.is_empty();
     let back = c.back.clone().map(|to| {
-        let m = &state(app).machines;
         let name = match &to.server {
-            Some(server) => format!("Use from {}", m.label(server)),
+            Some(server) => format!("Use from {}", machine_label(app, server)),
             None => "Use saved".into(),
         };
         let of = ask.clone();
@@ -826,15 +824,14 @@ fn paste_row(app: &App, ask: &Arc<Ask>, read: &Read, c: &Single, key: &str) -> E
 
 fn saved_row(app: &App, ask: &Arc<Ask>, read: &Read, c: &Single, key: &str) -> El {
     let look = app.look();
-    let m = &state(app).machines;
     let busy = c.busy();
     let (mark, said) = match read.elsewhere() {
         Some((name, server)) => (
-            m.icon(server),
+            machines::mark(server),
             match name {
                 _ if c.sending == Some(Answer::Elsewhere) => "Sending…".into(),
-                name if name == ask.name => format!("Use from {}", m.label(server)),
-                name => format!("Use {name} from {}", m.label(server)),
+                name if name == ask.name => format!("Use from {}", machine_label(app, server)),
+                name => format!("Use {name} from {}", machine_label(app, server)),
             },
         ),
         None => (&hero::KEY, format!("Use saved {}", read.pick)),
@@ -886,10 +883,9 @@ pub fn trigger_glyphs(look: &ui_base::kit::Look, open: bool) -> El {
 
 /// Settings' word for this machine, which the picker dialog uses.
 pub fn machine_of(app: &App, session: &str) -> String {
-    let m = &state(app).machines;
-    match m.server_of(session) {
+    match server_of_session(app, session) {
         LOCAL => "this machine".into(),
-        server => m.label(server).into(),
+        server => machine_label(app, server),
     }
 }
 

@@ -4,13 +4,15 @@
 //! `demo/signin-card.html`, so the two can be laid side by side.
 
 use part_secrets::State;
-use part_secrets::machines::{LOCAL, Machine};
 use part_secrets::state::{Answer, Choice, Sharing, SignAnswer, VaultRow};
 use rune::{Side, col, el};
 use ui_base::dray_core::events::AgentEventPayload as P;
+use ui_base::dray_core::vault::{Keeper, VaultState};
 use ui_base::kit::At;
 use ui_base::store::fixture::event_json;
 use ui_base::{App, Place, Value, fixture, json, snapshot};
+use ui_vault::fixture::{machine, status, vault_is};
+use ui_vault::{LOCAL, Machines};
 
 /// A chat whose machine is this one, and a bot's whose tasks run elsewhere.
 const TASK: &str = "idle";
@@ -23,13 +25,15 @@ fn state(app: &mut App) -> &mut State {
 
 /// The world, with `payloads` as the events of `session`.
 fn chat(app: &mut App, session: &'static str, height: f32, payloads: Vec<Value>) {
-    app.use_parts(&[&part_secrets::Secrets]);
+    app.use_parts(&[&ui_vault::Vaults, &part_secrets::Secrets]);
     fixture::world(app);
-    app.answers(&[
-        ("vault_status", json!({ "keeper": "keychain", "state": "open" })),
-        ("list_secrets", json!([{ "name": "GITHUB_TOKEN" }])),
-    ]);
-    machines(app);
+    machine(app, "remotebox", "remotebox", "a-chat-there");
+    machine(app, "boat-dray", "boat-dray", "a-chat-on-boat");
+    let kept: &[&str] = &["CLOUDFLARE_API_TOKEN", "DATABASE_URL", "RESEND_API_KEY"];
+    holds(app, &[("remotebox", kept)]);
+    vault_is(app, LOCAL, Keeper::Keychain, VaultState::Open);
+    vault(app, "remotebox", VaultState::Locked);
+    vault(app, "boat-dray", VaultState::NoPassphrase);
     app.store.open(session);
     for (i, payload) in payloads.into_iter().enumerate() {
         app.store.event(
@@ -42,8 +46,8 @@ fn chat(app: &mut App, session: &'static str, height: f32, payloads: Vec<Value>)
         chats.sort_by_key(|(id, _)| *id);
         let rows = chats.into_iter().flat_map(|(id, chat)| {
             chat.events.iter().filter_map(move |e| match &e.payload {
-                P::SecretRequested { bot: false, .. } => app.draw(Place::Ask(e)),
-                _ => app.draw(Place::Row(id, e, None)),
+                P::SecretRequested { bot: false, .. } | P::VaultUnlockRequested { .. } => app.draw(Place::Ask(e)),
+                _ => app.draw(Place::Row(id, e)),
             })
         });
         let page = col().w(560.0).gap(16.0).padding(24.0).children(rows);
@@ -51,46 +55,34 @@ fn chat(app: &mut App, session: &'static str, height: f32, payloads: Vec<Value>)
     });
 }
 
-/// remotebox keeps two secrets behind a passphrase; boat-dray has none set.
-fn machines(app: &mut App) {
-    let vault = |keeper: &str, state: &str| {
-        serde_json::from_value(json!({ "keeper": keeper, "state": state })).expect("a vault")
-    };
-    let m = &mut state(app).machines;
-    let machine = |id: &str, boat| Machine {
-        id: id.into(),
-        name: id.into(),
-        boat,
-    };
-    m.others = vec![machine("remotebox", false), machine("boat-dray", true)];
-    m.vaults = [
-        (LOCAL, vault("keychain", "open")),
-        ("remotebox", vault("passphrase", "locked")),
-        ("boat-dray", vault("passphrase", "no_passphrase")),
-    ]
-    .map(|(id, v)| (id.to_string(), Some(v)))
-    .into();
-    let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
-    m.names = [
-        (LOCAL, names(&[])),
-        (
-            "remotebox",
-            names(&["CLOUDFLARE_API_TOKEN", "DATABASE_URL", "RESEND_API_KEY"]),
-        ),
-        ("boat-dray", names(&[])),
-    ]
-    .map(|(id, n)| (id.to_string(), n))
-    .into();
+/// What each machine has saved, by its id. One left out has nothing.
+fn holds(app: &mut App, kept: &[(&'static str, &[&str])]) {
+    let kept: Vec<(&str, Value)> = kept
+        .iter()
+        .map(|(server, names)| (*server, names.iter().map(|n| json!({ "name": n })).collect()))
+        .collect();
+    app.answer_with(&["vault_status", "list_secrets", "server_invoke"], move |cmd, args| {
+        let (server, cmd) = match args["cmd"].as_str() {
+            Some(cmd) => (args["server"].as_str().unwrap_or_default(), cmd),
+            None => (LOCAL, cmd),
+        };
+        Ok(match cmd {
+            "list_secrets" => kept
+                .iter()
+                .find(|(s, _)| *s == server)
+                .map_or(json!([]), |(_, n)| n.clone()),
+            _ => status(Keeper::Passphrase, VaultState::Open),
+        })
+    });
 }
 
-/// This machine's vault, `keeper` and `state` as the wire spells them.
-fn vault(app: &mut App, server: &str, kind: &str) {
-    let status = serde_json::from_value(json!({ "keeper": "passphrase", "state": kind })).expect("a vault");
-    state(app).machines.vaults.insert(server.into(), Some(status));
+/// How `server`'s passphrase vault stands. Hearing it reads its names again.
+fn vault(app: &mut App, server: &str, state: VaultState) {
+    vault_is(app, server, Keeper::Passphrase, state);
 }
 
 fn alone(app: &mut App) {
-    state(app).machines.others.clear();
+    app.part_mut::<Machines>().servers.clear();
 }
 
 fn ask(name: &str, more: Value) -> Value {
@@ -202,7 +194,7 @@ fn typed(app: &mut App, id: &str, text: &str) {
 fn locked_saved(app: &mut App) {
     chat(app, TASK, 230.0, vec![saved()]);
     alone(app);
-    vault(app, LOCAL, "locked");
+    vault(app, LOCAL, VaultState::Locked);
 }
 
 fn elsewhere(app: &mut App, name: &str) {
@@ -212,7 +204,7 @@ fn elsewhere(app: &mut App, name: &str) {
         230.0,
         vec![ask(name, json!({ "reason": "Deploy the worker" }))],
     );
-    vault(app, "remotebox", "open");
+    vault(app, "remotebox", VaultState::Open);
 }
 
 fn main() {
@@ -316,7 +308,7 @@ fn main() {
         ("secret-new-passphrase", |app| {
             chat(app, TASK, 320.0, vec![ask("GITHUB_TOKEN", json!({}))]);
             alone(app);
-            vault(app, LOCAL, "no_passphrase");
+            vault(app, LOCAL, VaultState::NoPassphrase);
             let pass = &mut state(app).single("q").new_pass;
             pass.passphrase.replace_text("correct horse");
             pass.repeat.replace_text("correct hor");
@@ -324,7 +316,7 @@ fn main() {
         ("secret-save-locked", |app| {
             chat(app, TASK, 320.0, vec![ask("GITHUB_TOKEN", json!({}))]);
             alone(app);
-            vault(app, LOCAL, "locked");
+            vault(app, LOCAL, VaultState::Locked);
         }),
         ("secret-bot", |app| {
             chat(
@@ -394,15 +386,13 @@ fn main() {
         }),
         ("secret-group-elsewhere", |app| {
             chat(app, TASK, 460.0, group(&R2[..3], json!({})));
-            vault(app, "remotebox", "open");
-            vault(app, "boat-dray", "locked");
-            let names = &mut state(app).machines.names;
-            names.insert("remotebox".into(), vec![R2[0].into(), R2[1].into()]);
-            names.insert("boat-dray".into(), vec![R2[1].into()]);
+            holds(app, &[("remotebox", &R2[..2]), ("boat-dray", &R2[1..2])]);
+            vault(app, "remotebox", VaultState::Open);
+            vault(app, "boat-dray", VaultState::Locked);
         }),
         ("secret-group-locked", |app| {
             chat(app, TASK, 540.0, group(&R2, json!({})));
-            vault(app, LOCAL, "locked");
+            vault(app, LOCAL, VaultState::Locked);
             let g = state(app).group("g-R2_ACCOUNT_ID");
             g.unlock.replace_text("nope");
             g.wrong = true;
@@ -428,6 +418,12 @@ fn main() {
             let more = json!({ "savedNames": many, "closest": "GITHUB_TOKEN" });
             chat(app, TASK, 600.0, group(&["GITHUB_TOKEN", "GH_TOKEN"], more));
             state(app).group("g-GITHUB_TOKEN").picking = Some("g-GITHUB_TOKEN".into());
+        }),
+        ("vault-unlock", |app| {
+            let names = ["CLOUDFLARE_API_TOKEN", "NPM_TOKEN"];
+            let unlock = json!({ "type": "vault_unlock_requested", "requestId": "u", "names": names });
+            chat(app, TASK, 200.0, vec![unlock]);
+            vault(app, LOCAL, VaultState::Locked);
         }),
         ("signin-code", |app| chat(app, TASK, 240.0, vec![github(None)])),
         ("signin-bot", |app| chat(app, BOT, 270.0, vec![github(Some(flaky()))])),

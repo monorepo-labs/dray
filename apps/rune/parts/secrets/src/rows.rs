@@ -8,7 +8,8 @@ use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P, SecretOutco
 use ui_base::icons::hero;
 use ui_base::type_;
 
-use crate::bits::{Party, bot_of, machine_mark, open_party, state};
+use crate::bits::{Party, bot_of, machine_mark, open_party};
+use crate::machines;
 
 /// `drawsSecretAnswer`: a card a newer one replaced closes silently.
 fn draws(outcome: &SecretOutcome) -> bool {
@@ -95,7 +96,7 @@ fn answered(app: &App, event: &AgentEvent) -> El {
     }
     let used = *outcome == SecretOutcome::Used;
     if let (true, Some(machine)) = (used, machine.as_ref().filter(|m| !m.is_empty())) {
-        let mark = state(app).machines.icon_named(machine);
+        let mark = machines::mark_named(app, machine);
         return line(app, false).child(
             row()
                 .items_center()

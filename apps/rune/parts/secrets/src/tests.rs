@@ -3,67 +3,100 @@
 use std::sync::{Arc, Mutex};
 
 use rune::{Key, KeyEvent, Mods, Runtime, col};
+use ui_base::dray_core::events::AgentEventPayload as P;
+use ui_base::dray_core::vault::{Keeper, VaultState};
 use ui_base::store::fixture::event_json;
-use ui_base::{App, Place, Reply, Value, fixture, json, snapshot};
+use ui_base::{App, Page, PanelTab, Place, Reply, Value, View, fixture, json, snapshot};
+use ui_vault::LOCAL;
+use ui_vault::fixture::{machine, status, vault_is};
 
-use crate::machines::{LOCAL, Machine};
 use crate::state::{Choice, State};
 
 const CHAT: &str = "idle";
 
-type Sent = Arc<Mutex<Vec<(String, Value)>>>;
+struct Call {
+    server: String,
+    cmd: String,
+    args: Value,
+}
+
+type Sent = Arc<Mutex<Vec<Call>>>;
 
 struct Stage {
     rt: Runtime<App>,
     sent: Sent,
 }
 
-/// `payloads` open in the chat being read. `answer` is what the server says
-/// to each command; `None` is an ordinary yes.
+/// `payloads` open in the chat being read. `answer` is what a server
+/// says to each command; `None` is an ordinary yes.
 fn stage(
     payloads: Vec<Value>,
     set: impl FnOnce(&mut App),
-    answer: impl Fn(&str, &Value) -> Option<Reply> + Send + Sync + Clone + 'static,
+    answer: impl Fn(&str, &str) -> Option<Reply> + Send + Sync + 'static,
 ) -> Stage {
-    let mut app = App::with_parts(&[&crate::Secrets]);
+    let mut app = App::with_parts(&[&ui_vault::Vaults, &crate::Secrets]);
     fixture::world(&mut app);
     let sent = Sent::default();
-    let wired = [
-        ("vault_status", json!({ "keeper": "keychain", "state": "open" })),
-        ("list_secrets", json!([])),
-        ("answer_secret_requests", Value::Null),
-        ("secret_delivery_key", json!("a-public-key")),
-        ("seal_secret_for", json!({ "sealed": "s" })),
-        (
-            "reset_vault",
-            json!({ "keeper": "passphrase", "state": "no_passphrase" }),
-        ),
-    ]
-    .map(|(cmd, yes)| {
-        let (sent, answer) = (sent.clone(), answer.clone());
-        let reply = move |args: &Value| {
-            sent.lock().unwrap().push((cmd.into(), args.clone()));
-            answer(cmd, args).unwrap_or_else(|| Reply::Ok(yes.clone()))
+    let cmds = [
+        "vault_status",
+        "list_secrets",
+        "answer_secret_requests",
+        "secret_delivery_key",
+        "seal_secret_for",
+        "reset_vault",
+        "unlock_vault",
+        "server_invoke",
+    ];
+    let seen = sent.clone();
+    app.answer_with(&cmds, move |cmd, args| {
+        // A call for another machine is kept under its own name, with the machine.
+        let (server, cmd, args) = match cmd {
+            "server_invoke" => (
+                args["server"].as_str().unwrap(),
+                args["cmd"].as_str().unwrap(),
+                &args["args"],
+            ),
+            _ => (LOCAL, cmd, args),
         };
-        (cmd.to_string(), Arc::new(reply) as _)
+        seen.lock().unwrap().push(Call {
+            server: server.into(),
+            cmd: cmd.into(),
+            args: args.clone(),
+        });
+        let yes = || match cmd {
+            "vault_status" | "unlock_vault" => status(Keeper::Passphrase, VaultState::Open),
+            "list_secrets" => json!([]),
+            "secret_delivery_key" => json!("a-public-key"),
+            "seal_secret_for" => json!({ "sealed": "s" }),
+            "reset_vault" => status(Keeper::Passphrase, VaultState::NoPassphrase),
+            _ => Value::Null,
+        };
+        answer(server, cmd).unwrap_or_else(|| Reply::Ok(yes()))
     });
-    app.answers_with(wired);
     app.store.open(CHAT);
     app.nav.session = Some(CHAT.into());
+    app.nav.page = Page::Task;
     for (i, payload) in payloads.into_iter().enumerate() {
         event(&mut app, &format!("t{i}"), payload);
     }
     set(&mut app);
     app.stage((560.0, 900.0), |app| {
         let events = &app.store.chats[CHAT].events;
-        let open = events.iter().filter(|e| match crate::ask::Ask::of(e) {
-            Some(ask) => crate::ask::is_open(app, CHAT, &ask.id),
-            None => false,
+        let open = events.iter().filter(|e| match &e.payload {
+            P::VaultUnlockRequested { request_id, .. } | P::SecretRequested { request_id, .. } => {
+                crate::ask::is_open(app, CHAT, request_id)
+            }
+            _ => false,
         });
+        // Its rows are there only while the chat is what is read, and one can
+        // be scrolled away, which the panel stands for here.
+        let there = app.nav.page == Page::Task && app.nav.view == View::Chat && app.nav.panel.is_none();
+        let open = open.filter(|_| there);
         col()
             .w(560.0)
             .padding(24.0)
             .children(open.filter_map(|e| app.draw(Place::Ask(e))))
+            .child(rune::el().key("composer").size(100.0, 20.0).focusable(true))
     });
     let mut rt = snapshot::headless(app, (560.0, 900.0));
     rt.frame(0.1);
@@ -109,6 +142,11 @@ impl Stage {
         at
     }
 
+    fn go(&mut self, to: impl FnOnce(&mut App) + 'static) {
+        self.rt.update(move |app, _| to(app));
+        self.settle();
+    }
+
     fn state(&mut self) -> &mut State {
         self.rt.state.part_mut::<State>()
     }
@@ -116,7 +154,7 @@ impl Stage {
     /// The arguments of every `cmd` sent, in order.
     fn sent(&self, cmd: &str) -> Vec<Value> {
         let sent = self.sent.lock().unwrap();
-        sent.iter().filter(|(c, _)| c == cmd).map(|(_, a)| a.clone()).collect()
+        sent.iter().filter(|c| c.cmd == cmd).map(|c| c.args.clone()).collect()
     }
 
     fn answer(&self) -> Value {
@@ -126,13 +164,13 @@ impl Stage {
     }
 }
 
-fn yes(_: &str, _: &Value) -> Option<Reply> {
+fn yes(_: &str, _: &str) -> Option<Reply> {
     None
 }
 
 /// Refuses every answer with `why`.
-fn no(why: &'static str) -> impl Fn(&str, &Value) -> Option<Reply> + Send + Sync + Clone {
-    move |cmd, _| (cmd == "answer_secret_requests").then(|| Reply::Err(json!(why)))
+fn no(why: &'static str) -> impl Fn(&str, &str) -> Option<Reply> + Send + Sync {
+    move |_, cmd| (cmd == "answer_secret_requests").then(|| Reply::Err(json!(why)))
 }
 
 fn ask(more: Value) -> Value {
@@ -162,25 +200,20 @@ fn group() -> Vec<Value> {
     ]
 }
 
-fn vault(app: &mut App, server: &str, state: &str) {
-    let status = serde_json::from_value(json!({ "keeper": "passphrase", "state": state })).unwrap();
-    let m = &mut app.part_mut::<State>().machines;
-    m.vaults.insert(server.into(), Some(status));
-    m.names.entry(server.into()).or_default();
+fn vault(app: &mut App, server: &str, state: VaultState) {
+    vault_is(app, server, Keeper::Passphrase, state);
 }
 
-/// A second machine, unlocked, holding `names`.
-fn vps(app: &mut App, names: &[&str]) {
-    vault(app, LOCAL, "open");
-    vault(app, "vps", "open");
-    let m = &mut app.part_mut::<State>().machines;
-    m.others.push(Machine {
-        id: "vps".into(),
-        name: "vps".into(),
-        boat: false,
-    });
-    m.names
-        .insert("vps".into(), names.iter().map(|n| n.to_string()).collect());
+/// A second machine beside this one, unlocked.
+fn vps(app: &mut App) {
+    machine(app, "vps", "vps", "a-chat-there");
+    vault(app, LOCAL, VaultState::Open);
+    vault(app, "vps", VaultState::Open);
+}
+
+/// The second machine holds `name`; this one holds nothing.
+fn kept(name: &'static str) -> impl Fn(&str, &str) -> Option<Reply> + Send + Sync {
+    move |server, cmd| (server == "vps" && cmd == "list_secrets").then(|| Ok(json!([{ "name": name }])))
 }
 
 #[test]
@@ -305,10 +338,10 @@ fn down_leaves_the_search_for_the_rows() {
 #[test]
 fn a_locked_machines_secret_cannot_be_picked() {
     let set = |app: &mut App| {
-        vps(app, &["GITHUB_TOKEN"]);
-        vault(app, "vps", "locked");
+        vps(app);
+        vault(app, "vps", VaultState::Locked);
     };
-    let mut s = stage(vec![ask(json!({}))], set, yes);
+    let mut s = stage(vec![ask(json!({}))], set, kept("GITHUB_TOKEN"));
     assert_eq!(s.focused(), "secret/q/value", "a locked one is not offered");
     s.press("secret/q/saved");
     s.press("secret/q/vault/vps:GITHUB_TOKEN");
@@ -320,7 +353,7 @@ fn a_locked_machines_secret_cannot_be_picked() {
 
 #[test]
 fn one_saved_elsewhere_is_sealed_there() {
-    let mut s = stage(vec![ask(json!({}))], |app| vps(app, &["GITHUB_TOKEN"]), yes);
+    let mut s = stage(vec![ask(json!({}))], vps, kept("GITHUB_TOKEN"));
     s.press("secret/q/main");
     assert_eq!(
         s.sent("secret_delivery_key"),
@@ -338,11 +371,10 @@ fn one_saved_elsewhere_is_sealed_there() {
 
 #[test]
 fn an_older_machine_cannot_seal_under_another_name() {
-    let mut s = stage(
-        vec![ask(json!({}))],
-        |app| vps(app, &["GH_TOKEN"]),
-        no("the secret did not open"),
-    );
+    let (held, refuse) = (kept("GH_TOKEN"), no("the secret did not open"));
+    let mut s = stage(vec![ask(json!({}))], vps, move |server, cmd| {
+        held(server, cmd).or_else(|| refuse(server, cmd))
+    });
     s.press("secret/q/saved");
     s.press("secret/q/vault/vps:GH_TOKEN");
     s.press("secret/q/main");
@@ -354,7 +386,7 @@ fn an_older_machine_cannot_seal_under_another_name() {
 
 #[test]
 fn a_wrong_passphrase_reddens_and_offers_a_reset() {
-    let set = |app: &mut App| vault(app, LOCAL, "locked");
+    let set = |app: &mut App| vault(app, LOCAL, VaultState::Locked);
     let mut s = stage(vec![saved()], set, no("wrong passphrase"));
     assert_eq!(s.focused(), "secret/q/unlock");
     s.key(Key::Enter);
@@ -380,7 +412,11 @@ fn a_wrong_passphrase_reddens_and_offers_a_reset() {
 
 #[test]
 fn a_first_passphrase_goes_with_the_value_it_guards() {
-    let mut s = stage(vec![ask(json!({}))], |app| vault(app, LOCAL, "no_passphrase"), yes);
+    let mut s = stage(
+        vec![ask(json!({}))],
+        |app| vault(app, LOCAL, VaultState::NoPassphrase),
+        yes,
+    );
     s.type_in("secret/q/value", "v");
     s.type_in("secret/q/new", "correct horse");
     s.type_in("secret/q/repeat", "correct hors");
@@ -475,7 +511,7 @@ fn a_groups_saved_row_picks_another_in_a_dialog() {
 
 #[test]
 fn a_groups_row_saved_elsewhere_is_sealed_with_the_rest() {
-    let mut s = stage(group(), |app| vps(app, &["ONE"]), yes);
+    let mut s = stage(group(), vps, kept("ONE"));
     assert_eq!(s.focused(), "", "the first paste field is behind Use from");
     s.type_in("secret/two/field", "2");
     s.press("secret/one/share");
@@ -527,4 +563,104 @@ fn done_says_so_and_a_pasted_code_is_sent() {
     let mut s = stage(vec![sign_in(json!({}))], |_| {}, yes);
     s.press("secret/q/decline");
     assert_eq!(s.answer()["answers"], json!([{ "requestId": "q" }]));
+}
+
+#[test]
+fn a_task_elsewhere_is_answered_where_it_runs() {
+    let set = |app: &mut App| machine(app, "vps", "vps", CHAT);
+    let mut s = stage(vec![ask(json!({}))], set, yes);
+    s.type_in("secret/q/value", "v");
+    s.press("secret/q/share");
+    assert_eq!(s.answer()["sessionId"], CHAT);
+    let sent = s.sent.lock().unwrap();
+    let to = sent.iter().find(|c| c.cmd == "answer_secret_requests");
+    assert_eq!(to.map(|c| c.server.as_str()), Some("vps"));
+}
+
+#[test]
+fn an_ask_behind_a_locked_vault_unlocks_it_and_goes_with_its_answer() {
+    let unlock = json!({ "type": "vault_unlock_requested", "requestId": "u", "names": ["NPM_TOKEN"] });
+    let set = |app: &mut App| vault(app, LOCAL, VaultState::Locked);
+    let mut s = stage(vec![unlock], set, yes);
+    assert_eq!(s.focused(), "vault/u/form/passphrase/text");
+    s.key(Key::Text("correct horse".into()));
+    s.key(Key::Enter);
+    assert_eq!(s.sent("unlock_vault"), [json!({ "passphrase": "correct horse" })]);
+    let closed = event_json(
+        CHAT,
+        "done",
+        70,
+        json!({ "type": "secret_answered", "requestId": "u", "name": "NPM_TOKEN", "outcome": "unlocked" }),
+    );
+    s.rt.update(move |app, _| {
+        app.store.event("agent_event", &closed);
+    });
+    s.settle();
+    assert!(!s.there("vault/u"));
+}
+
+#[test]
+fn a_paste_waits_through_another_view_and_takes_the_caret_back() {
+    let mut s = stage(vec![ask(json!({}))], |_| {}, yes);
+    s.type_in("secret/q/value", "half a tok");
+    s.go(|app| app.nav.view = View::Changes);
+    assert_eq!(s.focused(), "");
+    s.go(|app| app.nav.view = View::Chat);
+    assert_eq!(s.focused(), "secret/q/value");
+    assert_eq!(s.state().single("q").value.text, "half a tok");
+}
+
+#[test]
+fn a_card_scrolled_back_takes_no_caret_and_keeps_its_value() {
+    let mut s = stage(vec![ask(json!({}))], |_| {}, yes);
+    s.type_in("secret/q/value", "half a tok");
+    s.go(|app| app.nav.panel = Some(PanelTab::Docs));
+    s.press("composer");
+    s.go(|app| app.nav.panel = None);
+    assert_eq!(s.focused(), "composer");
+    assert_eq!(s.state().single("q").value.text, "half a tok");
+}
+
+#[test]
+fn a_value_scrolled_away_goes_with_its_chat() {
+    let mut s = stage(vec![ask(json!({}))], |_| {}, yes);
+    s.type_in("secret/q/value", "half a tok");
+    s.go(|app| app.nav.panel = Some(PanelTab::Docs));
+    // By way of Settings, where no chat is up and this one is still the last.
+    s.go(|app| app.nav.page = Page::Settings);
+    assert!(!s.state().singles.is_empty());
+    s.go(|app| (app.nav.page, app.nav.session) = (Page::Task, Some("site".into())));
+    assert!(s.state().singles.is_empty());
+}
+
+#[test]
+fn a_second_ask_makes_the_card_a_group_that_starts_over() {
+    let mut asks = group();
+    let second = asks.remove(1);
+    asks.truncate(1);
+    let mut s = stage(asks, |_| {}, yes);
+    s.type_in("secret/one/value", "half a tok");
+    s.go(move |app| event(app, "later", second));
+    assert_eq!(s.focused(), "secret/one/field");
+    assert!(s.state().singles.is_empty());
+    s.key(Key::Text("1".into()));
+    let closed = json!({ "type": "secret_answered", "requestId": "two", "name": "TWO", "outcome": "withdrawn" });
+    s.go(move |app| event(app, "done", closed));
+    assert_eq!(s.focused(), "secret/one/value");
+    assert!(s.state().groups.is_empty() && s.state().single("one").value.text.is_empty());
+}
+
+#[test]
+fn a_group_asks_every_machine_and_one_refusal_sends_nothing() {
+    let answer = |server: &str, cmd: &str| match (server, cmd) {
+        ("vps", "list_secrets") => Some(Ok(json!([{ "name": "ONE" }, { "name": "TWO" }]))),
+        ("vps", "seal_secret_for") => Some(Err(json!("that machine is locked"))),
+        _ => None,
+    };
+    let mut s = stage(group(), vps, answer);
+    s.press("secret/one/share");
+    assert_eq!(s.sent("seal_secret_for").len(), 2);
+    assert!(s.sent("answer_secret_requests").is_empty());
+    let g = s.state().group("one");
+    assert_eq!((g.error.as_deref(), g.sending), (Some("vps is locked"), None));
 }

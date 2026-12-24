@@ -1,5 +1,7 @@
 //! What the cards are built from: their shell, fields, buttons and marks.
 
+use std::time::Duration;
+
 use rune::{Color, Cursor, El, Icon, Shadow, Side, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input};
 use ui_base::faces::{Avatar, Mood, bot_face};
 use ui_base::icons::{hero, lucide};
@@ -115,7 +117,7 @@ pub fn reason(look: &Look, key: &str, said: &str, url: Option<&str>) -> El {
         let at = url.to_string();
         row()
             .key(format!("{key}/url"))
-            .role("link")
+            .role("button")
             .focusable(true)
             .press_on_return()
             .items_center()
@@ -241,7 +243,7 @@ pub fn icon_toggle(look: &Look, key: String, mark: &'static Icon, tip: &str, on:
         .trailing(icon(mark, 16.0).color(ink))
         .disabled(disabled)
         .build(look)
-        .role("switch")
+        .role("button")
         .checked(on)
         .help(tip);
     if on {
@@ -476,8 +478,15 @@ pub fn bot_of(app: &App, session: &str) -> Option<Party> {
 /// Opens a party's chat, as a task row or a bot's line does.
 pub fn open_party(app: &mut App, id: &str, tx: &mut Tx) {
     let bot = app.store.bots.iter().find(|b| b.id == id);
-    let chat = bot.and_then(|b| app.store.bot_session(b)).map(|s| s.session_id.clone());
-    app.act(Action::Open(chat.unwrap_or_else(|| id.into())), tx);
+    let chat = match bot {
+        // React starts a chat for a bot with none. No [`Action`] asks for one
+        // yet, and its own id names no session.
+        Some(bot) => app.store.bot_session(bot).map(|s| s.session_id.clone()),
+        None => Some(id.into()),
+    };
+    if let Some(chat) = chat {
+        app.act(Action::Open(chat), tx);
+    }
 }
 
 /// `MachineMark`: a server glyph saying a task runs elsewhere, on hover where.
@@ -569,6 +578,15 @@ fn split_url(url: &str) -> Option<(String, String)> {
         .to_string();
     let path = &rest[..rest.find(['?', '#']).unwrap_or(rest.len())];
     Some((host, if path.is_empty() { "/".into() } else { path.into() }))
+}
+
+/// Runs `then` in a while. Never in a snapshot, whose clock stands still.
+pub fn after(app: &App, wait: Duration, then: impl FnOnce(&mut App) + Send + 'static) {
+    let Some(handle) = app.handle() else { return };
+    std::thread::spawn(move || {
+        std::thread::sleep(wait);
+        handle.update(move |app, _| then(app));
+    });
 }
 
 /// What the open cards hold. The part makes it at launch.

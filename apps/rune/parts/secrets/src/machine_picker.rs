@@ -7,10 +7,12 @@ use rune::{El, Tx, icon, row, text};
 use ui_base::App;
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant};
+use ui_vault::server_of_session;
 
 use crate::ask::Ask;
-use crate::bits::{self, state};
+use crate::bits;
 use crate::choices::{VaultChoice, VaultPlace};
+use crate::machines;
 use crate::single::machine_name;
 use crate::vault_menu::{machine_menu, machine_row, opens};
 
@@ -24,10 +26,9 @@ pub fn draw(
     pick: impl Fn(&mut App, VaultPlace) + Clone + 'static,
 ) -> El {
     let look = app.look();
-    let m = &state(app).machines;
     let mark = |c: &VaultChoice| match c.place {
-        VaultPlace::Card => m.icon(m.server_of(&ask.session)),
-        VaultPlace::Task => m.icon_named(&c.label),
+        VaultPlace::Card => machines::mark(server_of_session(app, &ask.session)),
+        VaultPlace::Task => machines::mark_named(app, &c.label),
     };
     if choices.len() < 2 {
         return machine_name(look, mark(current), &current.label);
