@@ -14,6 +14,9 @@ static PARTS: &[&dyn Part] = &[
     &part_settings::Settings,
     &ui_issues::IssueData,
     &ui_pictures::PictureViewer,
+    // Ahead of `PrData`: a turn's end is stamped before the read it sets off, or
+    // that read looks older than the turn and posts no merge card.
+    &part_bot_cards::BotCards,
     &ui_prs::PrData,
     &ui_vault::Vaults,
     &part_shell::Shell,
@@ -26,7 +29,6 @@ static PARTS: &[&dyn Part] = &[
     &part_attach_project::AttachProject,
     &part_bot_chat::BotChat,
     &part_transcript::Transcript,
-    &part_bot_cards::BotCards,
     &part_secrets::Secrets,
     &part_media::Media,
     &part_tools::Tools,
