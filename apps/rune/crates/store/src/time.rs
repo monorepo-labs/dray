@@ -43,10 +43,7 @@ impl Formats {
             return String::new();
         };
         let written = self.names.with_pattern_unchecked(&self.day).format(&date);
-        written
-            .try_write_to_string()
-            .map_or_else(|(_, s)| s, |s| s)
-            .into_owned()
+        written.try_write_to_string().unwrap_or_else(|(_, s)| s).into_owned()
     }
 
     fn clock(&self, at: NaiveDateTime) -> String {
