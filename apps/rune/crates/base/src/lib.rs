@@ -20,6 +20,7 @@ mod reach;
 mod runs;
 pub mod sign_in;
 pub mod snapshot;
+pub mod to_task;
 mod updater;
 mod window;
 mod window_controls;
