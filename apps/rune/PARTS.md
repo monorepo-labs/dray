@@ -37,7 +37,7 @@ Both repos are pinned in [Cargo.toml](Cargo.toml) and move together: OpenCode's 
 | `rune-kit-core::diff` | **Not used** | Its folds, bars, stripes, gutter and word marks cannot be made to look like `@pierre/diffs`, so `crates/code` lays out and draws its own rows. |
 | `opencode-code-view` | **Not used** | Builds here, but it wraps the view above and fixes a line at 24px, a header at 33 and a fold at 24; `Pal` carries colours, not sizes. Copying it in would buy a change rail Dray does not have. Look again if Dray wants one. |
 | `terminal` | The emulator (`term`) | Its `VtCore` alone, without its sessions: `term` feeds it bytes, sends its replies to the shell and draws the grid itself. Its first build fetches Zig and Ghostty's source. |
-| `browser-pane`, `browser-policy`, `apps/browser-engine` | The browser (`pages`) | The client is direct and builds. The engine is a CEF program of 128–142 MB, fetched on first use from an address fixed at build time, so we need our own build, index and signing. Missing for Dray: profiles that last, screenshots at a set size, DevTools, pop-ups that keep their opener. |
+| `browser-pane`, `browser-policy`, `apps/browser-engine` | The browser (`pages`) | The client is direct and builds. The engine is a CEF program of 128–142 MB, fetched on first use from an address fixed at build time, so we need our own index and signing. What it lacked for Dray is in [our changes to it](crates/pages/engine/README.md). |
 | `session-view` | **Not used** | Its rows, folding and data are OpenCode's own. Nothing in it can be told to draw Dray's. |
 | `hex-client` | **Not used** | It is their dictation client. Dray's own engine stays. |
 
@@ -343,7 +343,9 @@ Files: `lib/terminalEngine.ts`
 
 `crates/pages` · needs nothing · [cases](port/browser.md) · 30 lines
 
-The browser engine. **Wires OpenCode's `browser-pane`, `browser-policy` and their engine**, with an index and signing of our own. Notes: [browser-engine](port/browser-engine.md).
+The browser engine. **Done, bar publishing.** `Pages` wires OpenCode's `browser-pane` to their engine with [our changes](crates/pages/engine/README.md): profiles that last, a page at a set size, DevTools, pop-ups that keep their opener. The index and signing are still to do, and until then a build has no browser unless pointed at a local engine. `cargo run -p ui-pages --example page` opens one. Notes: [browser-engine](port/browser-engine.md).
+
+Left: **`Pages::poll` throws page events away**, and `browser-control` (#2584) needs navigations and console lines from them: hand them out as an `Event`, never by draining `host_mut()` beside it, which loses what lands between. A page that asks for a permission or a password hangs until `browser` draws the question. On a Mac `engine/build.sh` gives `install-local.sh` an empty `CEF_PATH`, which fetches a Chromium with no H.264. Mac and Windows were never run.
 
 Files: `lib/chromium.ts`
 
@@ -710,11 +712,13 @@ Files: `lib/botMove.ts` `components/NewBotDialog.tsx`
 
 ### updates
 
-`parts/updates` · needs `kit-controls` `markdown` · [cases](port/updates.md) · 1,483 lines
+`parts/updates` `crates/updates` · needs `kit-controls` `markdown` `cloud` `faces` `pictures` · [cases](port/updates.md) · 1,483 lines
 
-The app's and servers' updates, What's New, the star card, the quit dialog. Installing an update has no answer in Rune yet: `rune-update` exists and is unread.
+The app's and servers' updates, What's New, the star card, the quit dialog. `crates/updates` holds what other screens read or drive: the updater's state and channel, the changelog, servers behind on theirs. The part draws, and takes `Action::Quit`, `CheckForUpdates`, `CheckUpdates`, `InstallUpdate` and `Merged`. `desktop` does the quitting: the dialog answers it with `confirm_quit` or `dismiss_quit`.
 
-From `settings`: About draws what `app.part::<Updater>()` holds. Fill it, and take `Action::CheckUpdates` and `Action::InstallUpdate`.
+Installing has no answer yet. `rune-update` reads its own signed feed (an Ed25519 manifest over `.tar.zst` bundles), not Tauri's, so it needs a release pipeline, a key and a feed of Dray's before `updater` can use it. Until then a check compares version numbers, and one that finds a newer release says "Couldn't check for updates".
+
+Left: `machines` must send `servers_behind` to a part or a server, since `host()` in `crates/updates/src/server_update.rs` answers it with an empty list; `updater::blocked` repeats `turn_running` in `parts/settings/src/about.rs`; `crates/updates/src/star.rs` repeats the core's `star.rs`, which is behind `desktop`, on the same file; a check whose manifest fails asks GitHub's API with the reader's `gh` token, where React's never does; a card's link in What's New shows no keyboard focus.
 
 Files: `components/UpdateRow.tsx` `components/ServerUpdateDialog.tsx` `components/WhatsNewCard.tsx` `components/WhatsNewPage.tsx` `components/BotFacesArt.tsx` `components/Stripes.tsx` `components/QuitDialog.tsx` `components/StarCard.tsx` `components/changelogText.tsx` `hooks/useUpdater.ts` `hooks/useQuitAtOnce.ts` `hooks/useStarPrompt.ts` `lib/changelog.ts`
 
