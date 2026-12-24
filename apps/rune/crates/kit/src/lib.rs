@@ -7,6 +7,7 @@
 //! window's layer, so it is never clipped by what it hangs off.
 
 mod beam;
+mod brand;
 mod button;
 mod dialog;
 mod field;
@@ -15,6 +16,7 @@ mod menu;
 mod tabs;
 
 pub use beam::{Voice, agent_beam, voice_beam};
+pub use brand::{brand_cards, brand_heading, brand_indent, brand_tiles};
 pub use button::{Button, Size, Variant};
 pub use dialog::Dialog;
 pub use field::{FieldState, input, input_box, kbd, spinner, switch};
