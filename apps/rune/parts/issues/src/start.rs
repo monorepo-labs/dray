@@ -44,22 +44,26 @@ pub enum Act {
 /// The box at the pane's foot, for one issue.
 #[derive(Default)]
 pub struct Composer {
+    /// Which opening of the box this is, so an old one's answer can't land in it.
+    id: u64,
     pub identifier: String,
     pub note: TextEdit,
     pub picks: Option<Picks>,
     pub place: Option<String>,
     pub starting: bool,
-    /// git's own line while a clone runs, empty before its first.
-    pub cloning: Option<String>,
+    /// The repository its start is cloning, and git's own line, empty before its first.
+    pub cloning: Option<(String, String)>,
     pub said: Option<(String, bool)>,
     serial: u64,
 }
 
-/// A start whose server never answered, which may have landed all the same.
-struct Unsure {
+/// The last start, until the server answers it.
+struct Sent {
     words: String,
     session: String,
     at: i64,
+    /// The link dropped after it went, so it may have landed all the same.
+    unsure: bool,
 }
 
 #[derive(Default)]
@@ -68,9 +72,9 @@ pub struct Start {
     acts: HashMap<(String, Button), (Act, u64)>,
     serial: u64,
     pub composer: Composer,
-    /// The repository the composer's clone is of, whose progress it shows.
-    clone_of: Option<String>,
-    unsure: Option<Unsure>,
+    sent: Option<Sent>,
+    /// Counts connections, to tell a refusal from a link that dropped.
+    links: u64,
     /// What each agent can run, for the pickers.
     pub models: HashMap<Harness, Vec<Model>>,
 }
@@ -157,6 +161,8 @@ fn stance(harness: Harness, mode: &str) -> &str {
         ("codex" | "fx" | "grok", "plan") => "manual",
         ("codex" | "fx" | "opencode" | "antigravity", "dontAsk") => "auto",
         ("grok" | "omp", "dontAsk") | ("pi", _) => "bypassPermissions",
+        // An added agent asks for every card or for none, until its own are known.
+        (added, mode) if added.starts_with("acp:") && mode != "bypassPermissions" => "manual",
         _ => mode,
     }
 }
@@ -273,7 +279,14 @@ fn outcome(identifier: String, button: Button, said: String) -> Done {
 pub fn quick_start(app: &mut App, issue: IssueRef, tx: &mut Tx) {
     set_act(app, &issue.identifier, Button::Task, Act::Busy);
     let done = outcome(issue.identifier.clone(), Button::Task, "Started".into());
-    begin(app, issue, String::new(), None, None, done, tx);
+    let run = Run {
+        picks: last_picks(app),
+        note: String::new(),
+        issue,
+        composer: None,
+        done,
+    };
+    begin(app, run, None, tx);
 }
 
 /// Send to bot on a row.
@@ -299,26 +312,46 @@ fn send_to_bot(app: &mut App, issue: IssueRef, bot: &str, note: &str, done: Done
     });
     let args = json!({ "botId": bot, "issue": issue, "note": note });
     app.call("send_issue_to_bot", args, move |app, reply, tx| {
-        done(app, reply.map(drop).map_err(|e| error_text(&e)), tx);
+        let said = |e: Value| match error_text(&e) {
+            old if old.contains("unknown command") => {
+                let machine = if cfg!(target_os = "macos") { "Mac" } else { "machine" };
+                format!("This {machine} needs an update")
+            }
+            said => said,
+        };
+        done(app, reply.map(drop).map_err(said), tx);
     });
 }
 
-/// Points the pane's box at `issue`, empty unless it was already there.
+/// Opens the pane's box on `issue`, unless it is open there already.
 pub fn compose(app: &mut App, issue: &IssueRef) {
+    if start(app).composer.identifier == issue.identifier {
+        return;
+    }
     let picks = last_picks(app);
     let harness = picks.on.harness;
+    shut(app);
     let state = app.part_mut::<Start>();
-    if state.composer.identifier != issue.identifier {
-        state.composer = Composer {
-            identifier: issue.identifier.clone(),
-            picks: Some(picks),
-            ..Composer::default()
-        };
-    }
+    state.composer.identifier = issue.identifier.clone();
+    state.composer.picks = Some(picks);
     mend(state);
-    if !state.models.contains_key(&harness) {
-        read_models(app, harness);
-    }
+    read_models(app, harness);
+}
+
+/// The pane went, and the note, the picks and any error in its box with it.
+pub fn shut(app: &mut App) {
+    let state = app.part_mut::<Start>();
+    state.serial += 1;
+    state.composer = Composer {
+        id: state.serial,
+        ..Composer::default()
+    };
+}
+
+/// The box a start was made from, while it is still open.
+fn opened(app: &mut App, id: u64) -> Option<&mut Composer> {
+    let composer = &mut app.part_mut::<Start>().composer;
+    (composer.id == id).then_some(composer)
 }
 
 /// What `harness` can run, and the composer's pick mended against it.
@@ -349,9 +382,10 @@ pub fn pick_model(app: &mut App, pick: ModelPick) {
     let state = app.part_mut::<Start>();
     let Some(picks) = &mut state.composer.picks else { return };
     let harness = pick.harness;
+    let moved = picks.on.harness != harness;
     picks.on = pick;
     mend(state);
-    if !state.models.contains_key(&harness) {
+    if moved {
         read_models(app, harness);
     }
 }
@@ -382,16 +416,10 @@ pub fn submit(app: &mut App, issue: IssueRef, bot: Option<String>, tx: &mut Tx) 
     composer.starting = true;
     composer.said = None;
     composer.serial += 1;
-    let (note, picks) = (composer.note.text.clone(), composer.picks.clone());
-    let identifier = issue.identifier.clone();
+    let (id, note, picks) = (composer.id, composer.note.text.clone(), composer.picks.clone());
     let said = name.map_or("Task started.".into(), |name| format!("Sent to {name}."));
     let done: Done = Box::new(move |app, result, _| {
-        let state = app.part_mut::<Start>();
-        state.clone_of = None;
-        let composer = &mut state.composer;
-        if composer.identifier != identifier {
-            return;
-        }
+        let Some(composer) = opened(app, id) else { return };
         composer.starting = false;
         composer.cloning = None;
         if let Err(why) = result {
@@ -402,8 +430,7 @@ pub fn submit(app: &mut App, issue: IssueRef, bot: Option<String>, tx: &mut Tx) 
         composer.said = Some((said, false));
         let serial = composer.serial;
         later(app, Duration::from_secs(3), move |app| {
-            let composer = &mut app.part_mut::<Start>().composer;
-            if composer.serial == serial && composer.identifier == identifier {
+            if let Some(composer) = opened(app, id).filter(|c| c.serial == serial) {
                 composer.said = None;
             }
         });
@@ -411,54 +438,48 @@ pub fn submit(app: &mut App, issue: IssueRef, bot: Option<String>, tx: &mut Tx) 
     match bot {
         Some(bot) => send_to_bot(app, issue, &bot, &note, done),
         None => {
-            app.part_mut::<Start>().clone_of = issue_slug(&issue);
-            begin(app, issue, note, picks, place, done, tx);
+            let run = Run {
+                picks: picks.unwrap_or_else(|| last_picks(app)),
+                note,
+                issue,
+                composer: Some(id),
+                done,
+            };
+            begin(app, run, place, tx);
         }
     }
 }
 
 /// git's progress while the composer's clone runs.
 pub fn clone_progress(app: &mut App, payload: &Value) {
-    let state = app.part_mut::<Start>();
-    let ours = state.clone_of.is_some() && state.clone_of.as_deref() == payload["slug"].as_str();
     let line = payload["line"].as_str().unwrap_or_default();
     // "Cloning into '<staging path>'" names a folder the reader never sees.
-    if ours && state.composer.cloning.is_some() && !line.starts_with("Cloning into") {
-        state.composer.cloning = Some(line.into());
+    if let Some((slug, said)) = &mut app.part_mut::<Start>().composer.cloning
+        && payload["slug"] == slug.as_str()
+        && !line.starts_with("Cloning into")
+    {
+        *said = line.into();
     }
 }
 
-/// Starts a task for `issue` in `place`, else its own checkout, cloned if need be.
-fn begin(
-    app: &mut App,
-    issue: IssueRef,
-    note: String,
-    picks: Option<Picks>,
-    place: Option<String>,
-    done: Done,
-    tx: &mut Tx,
-) {
-    let Some(place) = place.or_else(|| machines_for(app, &issue).map(|m| m.initial)) else {
-        return done(app, Err("Pick a project for this issue first.".into()), tx);
-    };
-    let picks = picks.unwrap_or_else(|| last_picks(app));
-    let run = Run {
-        issue,
-        note,
-        picks,
-        done,
+/// Starts a task in `place`, else in the issue's own checkout, cloned if need be.
+fn begin(app: &mut App, run: Run, place: Option<String>, tx: &mut Tx) {
+    let Some(place) = place.or_else(|| machines_for(app, &run.issue).map(|m| m.initial)) else {
+        return (run.done)(app, Err("Pick a project for this issue first.".into()), tx);
     };
     let clone = Some(&place).filter(|p| is_clone(p));
     let (Some(_), Some(slug), Some(remote)) = (clone, issue_slug(&run.issue), issue_remote(&run.issue)) else {
         return in_checkout(app, run, place);
     };
-    let state = app.part_mut::<Start>();
-    if state.clone_of.as_deref() == Some(&slug) {
-        state.composer.cloning = Some(String::new());
+    let shows = run.composer;
+    if let Some(composer) = shows.and_then(|id| opened(app, id)) {
+        composer.cloning = Some((slug.clone(), String::new()));
     }
     let before: Vec<String> = app.store.projects.iter().map(|p| p.path.clone()).collect();
     app.call("clone_github_repo", json!({ "slug": slug }), move |app, reply, tx| {
-        app.part_mut::<Start>().composer.cloning = None;
+        if let Some(composer) = shows.and_then(|id| opened(app, id)) {
+            composer.cloning = None;
+        }
         let list = match reply {
             Ok(list) => list,
             Err(e) => {
@@ -485,6 +506,8 @@ struct Run {
     issue: IssueRef,
     note: String,
     picks: Picks,
+    /// The box it was started from, which shows a clone's progress.
+    composer: Option<u64>,
     done: Done,
 }
 
@@ -534,8 +557,8 @@ fn device() -> Option<&'static str> {
 /// landed: then that one's session is the answer (#2494).
 fn start_once(app: &mut App, words: String, args: Value, done: Done, _: &mut Tx) {
     let up = app.connected();
-    let unsure = app.part_mut::<Start>().unsure.take_if(|u| up && u.words == words);
-    let Some(last) = unsure else {
+    let sent = &mut app.part_mut::<Start>().sent;
+    let Some(last) = sent.take_if(|s| s.words == words && (s.unsure || !up)) else {
         return send_start(app, words, new_id(), args, done);
     };
     let ask = json!({ "sessionId": last.session, "turns": 8 });
@@ -543,7 +566,7 @@ fn start_once(app: &mut App, words: String, args: Value, done: Done, _: &mut Tx)
         let made = match reply {
             Ok(made) => made,
             Err(e) => {
-                app.part_mut::<Start>().unsure = Some(last);
+                app.part_mut::<Start>().sent = Some(last);
                 return done(app, Err(error_text(&e)), tx);
             }
         };
@@ -555,7 +578,7 @@ fn start_once(app: &mut App, words: String, args: Value, done: Done, _: &mut Tx)
         } else if made["events"].as_array().is_some_and(|all| all.iter().any(prompted)) {
             done(app, Ok(()), tx);
         } else if made["status"] == "in_progress" || now_millis() - last.at < STARTING_MS {
-            app.part_mut::<Start>().unsure = Some(last);
+            app.part_mut::<Start>().sent = Some(last);
             let why = "The task is still starting. Try again in a moment.";
             done(app, Err(why.into()), tx);
         } else {
@@ -566,12 +589,41 @@ fn start_once(app: &mut App, words: String, args: Value, done: Done, _: &mut Tx)
 
 fn send_start(app: &mut App, words: String, session: String, mut args: Value, done: Done) {
     args["sessionId"] = json!(session);
-    let at = now_millis();
+    app.part_mut::<Start>().sent = Some(Sent {
+        words,
+        session: session.clone(),
+        at: now_millis(),
+        unsure: false,
+    });
     app.call("send_msg", args, move |app, reply, tx| {
-        // A refusal is an answer; only a link that went down leaves it unsure.
-        if reply.is_err() && !app.connected() {
-            app.part_mut::<Start>().unsure = Some(Unsure { words, session, at });
+        match &reply {
+            Ok(_) => forget(app, &session),
+            Err(_) => forget_refused(app, session),
         }
         done(app, reply.map(drop).map_err(|e| error_text(&e)), tx);
     });
+}
+
+fn forget(app: &mut App, session: &str) {
+    app.part_mut::<Start>().sent.take_if(|s| s.session == session);
+}
+
+/// A refusal is an answer, so trying again is a new start. A dropped link fails
+/// a call the same way, and says it is down only after, hence the wait.
+fn forget_refused(app: &mut App, session: String) {
+    let links = start(app).links;
+    later(app, Duration::from_millis(500), move |app| {
+        if app.connected() && start(app).links == links {
+            forget(app, &session);
+        }
+    });
+}
+
+/// The link is back: a start still unanswered may have landed before it dropped.
+pub fn reconnected(app: &mut App) {
+    let state = app.part_mut::<Start>();
+    state.links += 1;
+    if let Some(sent) = &mut state.sent {
+        sent.unsure = true;
+    }
 }

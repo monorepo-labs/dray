@@ -1,6 +1,7 @@
 //! The page: its states, its search box, its list and its foot.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -52,6 +53,9 @@ pub struct State {
     folded: HashSet<&'static str>,
     /// The finished groups opened, which start shut.
     opened: HashSet<&'static str>,
+    /// How far down the list is, and where it goes back to as the page returns.
+    scrolled: Rc<Cell<f32>>,
+    back_to: Option<f32>,
 }
 
 pub fn state(app: &App) -> &State {
@@ -64,6 +68,8 @@ pub fn pick(app: &mut App, issue: Option<IssueRef>, tx: &mut Tx) {
     if let Some(issue) = &issue {
         app.part_mut::<State>().cursor = Some(issue.clone());
         start::compose(app, issue);
+    } else {
+        start::shut(app);
     }
     ui_issues::pick_issue(app, issue);
     app.act(Action::Panel(panel), tx);
@@ -75,6 +81,17 @@ pub fn ask(app: &mut App, change: impl FnOnce(&mut IssueQuery)) {
     let mut query = page.query().clone();
     change(&mut query);
     ui_issues::set_query(app, query);
+    // Folds last as long as the groups do, and a list being read has none.
+    if data(app).page().is_none_or(|p| !p.list().loaded()) {
+        unfold(app);
+    }
+}
+
+/// Another tracker's groups are not the ones folded.
+pub fn unfold(app: &mut App) {
+    let state = app.part_mut::<State>();
+    state.folded.clear();
+    state.opened.clear();
 }
 
 /// Selected rather than only focused, so pressing it on a query replaces it.
@@ -106,7 +123,8 @@ pub fn page(app: &App) -> El {
         .on_mount(|app: &mut App, tx: &mut Tx| {
             ui_issues::show_page(app, true);
             // The pane comes back with the page.
-            if data(app).picked().is_some() {
+            if let Some(issue) = data(app).picked().cloned() {
+                start::compose(app, &issue);
                 app.act(Action::Panel(Some(PanelTab::Issue)), tx);
             }
             // A task's chip names finished tasks too.
@@ -116,6 +134,9 @@ pub fn page(app: &App) -> El {
         })
         .on_unmount(|app: &mut App, tx: &mut Tx| {
             ui_issues::show_page(app, false);
+            start::shut(app);
+            let state = app.part_mut::<State>();
+            state.back_to = Some(state.scrolled.get());
             app.act(Action::NewIssue(None), tx);
         });
     let all = data(app);
@@ -402,6 +423,7 @@ fn lines(state: &State, page: &Page) -> Vec<Line> {
 }
 
 fn list(app: &App, page: &Page) -> El {
+    let scrolled = state(app).scrolled.clone();
     let lines: Rc<[Line]> = lines(state(app), page).into();
     let keys: Rc<[Line]> = lines.clone();
     let query = page.query().clone();
@@ -423,6 +445,12 @@ fn list(app: &App, page: &Page) -> El {
         .w_full()
         .on_layout_tx(|app: &mut App, [_, _, w, _], _| app.part_mut::<State>().list_width = w)
         .scroll(ScrollSpec::default())
+        .on_scroll_offset(move |at| scrolled.set(at.offset[1]))
+        .on_mount(|app: &mut App, tx: &mut Tx| {
+            if let Some(y) = app.part_mut::<State>().back_to.take() {
+                tx.scroll_to_y("issues/list", y);
+            }
+        })
         .child(rows)
 }
 
@@ -528,6 +556,11 @@ pub fn step(app: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
     }
     let focused = tx.focused().map(str::to_string);
     if focused.as_ref().is_some_and(|f| !f.starts_with(LIST)) {
+        return false;
+    }
+    // Nor the screens drawn in the list's place, which hide the rows still held.
+    let signed_in = page_tracker(app).is_some_and(|here| here.account.is_some() || here.reading);
+    if !signed_in || data(app).page().is_none() {
         return false;
     }
     let down = match key.key {

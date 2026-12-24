@@ -33,7 +33,11 @@ impl Part for Shell {
         let Place::Frame = place else { return None };
         let detail = app.draw(Place::Detail(Page::Issues));
         let page = app.draw(Place::Page(app.nav.page)).unwrap_or_else(rune::el);
-        let page = rune::col().h_full().grow(1.0).min_w(0.0).child(page);
+        let page = rune::col().grow(1.0).min_w(0.0).child(page);
+        let page = match app.prefs.get("test.short") {
+            Some(_) => page.h(260.0),
+            None => page.h_full(),
+        };
         Some(
             rune::row()
                 .w_full()
@@ -55,6 +59,7 @@ const COMMANDS: &[&str] = &[
     "update_issue",
     "send_issue_to_bot",
     "send_msg",
+    "get_session_by_id",
     "clone_github_repo",
 ];
 
@@ -378,6 +383,123 @@ fn a_linear_issue_waits_for_a_project() {
         server.got("send_msg")["cwd"],
         window.state.store.projects[0].path.as_str()
     );
+}
+
+#[test]
+fn a_start_lost_with_the_link_is_tried_under_its_own_id() {
+    let (mut window, server) = launch("github");
+    let start = |w: &mut Runtime<App>| {
+        w.update(|app, tx| crate::start::quick_start(app, issue("ada/site#12"), tx));
+        server.got("send_msg")["sessionId"].clone()
+    };
+    server.refuse("send_msg");
+    let refused = start(&mut window);
+    let lost = start(&mut window);
+    assert_ne!(refused, lost, "a refusal is an answer");
+    assert_eq!(server.times("get_session_by_id"), 0);
+    window.update(|app, _| Issues.connected(app));
+    assert_eq!(start(&mut window), lost);
+    assert_eq!(server.got("get_session_by_id")["sessionId"], lost);
+}
+
+#[test]
+fn the_box_is_empty_each_time_the_pane_opens() {
+    let (mut window, server) = launch("linear");
+    server.refuse("send_issue_to_bot");
+    click(&mut window, DRA_168);
+    click(&mut window, "issue/note");
+    types(&mut window, "keep it small");
+    chord(&mut window, Key::Enter, command());
+    let composer = |w: &Runtime<App>| {
+        let held = &crate::start::start(&w.state).composer;
+        (held.note.text.clone(), held.said.is_some())
+    };
+    assert_eq!(composer(&window), ("keep it small".into(), true));
+    assert_eq!(window.state.prefs.str("dray.prStartBot"), Some("bot"));
+    window.update(|app, tx| app.act(Action::Panel(None), tx));
+    window.frame(0.0);
+    click(&mut window, DRA_168);
+    assert_eq!(composer(&window), (String::new(), false));
+
+    click(&mut window, "issue/note");
+    types(&mut window, "x");
+    for page in [Page::NewTask, Page::Issues] {
+        window.update(|app, tx| app.act(Action::Go(page), tx));
+        window.frame(0.0);
+        window.frame(0.0);
+    }
+    assert_eq!(picked(&window), Some("DRA-168"));
+    assert_eq!(composer(&window), (String::new(), false));
+    assert!(crate::start::start(&window.state).composer.picks.is_some());
+}
+
+#[test]
+fn the_list_comes_back_where_it_was() {
+    let (mut window, _) = launch_with("linear", |app| app.prefs.set("test.short", true));
+    window.update(|_, tx| tx.scroll_to_y("issues/list", 90.0));
+    window.frame(0.0);
+    assert_eq!(window.scroll_offset_f64("issues/list"), Some((0.0, 90.0)));
+    for page in [Page::NewTask, Page::Issues] {
+        window.update(|app, tx| app.act(Action::Go(page), tx));
+        window.frame(0.0);
+        window.frame(0.0);
+    }
+    assert_eq!(window.scroll_offset_f64("issues/list"), Some((0.0, 90.0)));
+}
+
+#[test]
+fn a_row_opens_by_key_whatever_is_held() {
+    let (mut window, _) = launch("linear");
+    press(&mut window, Key::Down);
+    chord(&mut window, Key::Enter, command());
+    assert_eq!(picked(&window), Some("DRA-173"));
+}
+
+#[test]
+fn a_menu_opens_from_its_button_with_the_down_arrow() {
+    let (mut window, _) = launch("linear");
+    window.update(|_, tx| tx.focus("issues/filter", true));
+    press(&mut window, Key::Down);
+    assert!(window.state.menu.is_some());
+    assert_eq!(cursor(&window), None, "the list kept still");
+}
+
+#[test]
+fn keys_are_still_where_the_list_is_not_drawn() {
+    let (mut window, _) = launch("linear");
+    click(&mut window, DRA_168);
+    window.update(|app, tx| app.act(Action::Panel(None), tx));
+    window.update(|_, tx| tx.blur());
+    window.update(|app, _| {
+        let all: Value = serde_json::from_str(include_str!("../fixtures/issues.json")).unwrap();
+        app.answer_with(COMMANDS, move |_, _| Ok(all["integrations"]["signedOut"].clone()));
+        ui_issues::read_trackers(app);
+    });
+    window.frame(0.0);
+    assert!(says(&window, "GitHub is signed out."));
+    press(&mut window, Key::Enter);
+    assert_eq!(picked(&window), None);
+}
+
+#[test]
+fn folds_go_with_the_groups() {
+    let (mut window, _) = launch("linear");
+    let head = "issues/list/head/Open/Started";
+    click(&mut window, head);
+    let rows = |w: &Runtime<App>| {
+        w.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(DRA_168))
+    };
+    assert!(!rows(&window));
+    for tracker in ["github", "linear"] {
+        window.update(|app, tx| {
+            app.prefs.set("ade.issueTracker", tracker);
+            app.act(Action::TrackerPicked(tracker.into()), tx);
+        });
+        window.frame(0.0);
+    }
+    assert!(rows(&window));
 }
 
 fn issue(identifier: &str) -> dray_core::issues::IssueRef {

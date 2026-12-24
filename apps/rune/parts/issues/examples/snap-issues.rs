@@ -172,7 +172,8 @@ const SCENES: &[Scene] = &[
         open(app, "linear", "linear", |a| {
             drop(a.insert("list_issues_page".into(), once))
         });
-        ui_issues::IssueData.event("plugins_changed", &Value::Null, app, &mut Tx::default());
+        ui_issues::show_page(app, true);
+        ui_issues::refresh_page(app);
     }),
     ("offline", |app| {
         let down: Answer = Arc::new(|_| Err(json!({ "kind": "offline", "detail": "" })));

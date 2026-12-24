@@ -51,6 +51,10 @@ impl Part for Issues {
         })
     }
 
+    fn connected(&self, app: &mut App) {
+        start::reconnected(app);
+    }
+
     fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
         if name == "clone_progress" {
             start::clone_progress(app, payload);
@@ -87,9 +91,13 @@ impl Part for Issues {
             Action::OpenIssue(issue) => open(app, issue, tx),
             Action::IssueFiled(issue) => {
                 ui_issues::set_issue_tracker(app, issue.tracker);
+                page::unfold(app);
                 page::pick(app, Some(issue.to_ref()), tx);
             }
-            Action::TrackerPicked(id) => ui_issues::set_issue_tracker(app, ui_issues::tracker_of_id(id)),
+            Action::TrackerPicked(id) => {
+                ui_issues::set_issue_tracker(app, ui_issues::tracker_of_id(id));
+                page::unfold(app);
+            }
             // `ui-issues`' part hears of a plugin itself; this is an account's.
             Action::TrackersMoved { .. } => ui_issues::trackers_moved(app),
             Action::RefreshPanel(PanelTab::Issue) if here => ui_issues::refresh_pane(app, Spot::Page),
@@ -97,6 +105,7 @@ impl Part for Issues {
             // The panel is shut by whoever keeps it; the page lets go of the issue.
             Action::Panel(None) if here => {
                 ui_issues::pick_issue(app, None);
+                start::shut(app);
                 return false;
             }
             _ => return false,
@@ -120,6 +129,9 @@ fn open(app: &mut App, issue: &IssueRef, tx: &mut Tx) {
         ui_issues::set_issue_tracker(app, IssueTracker::Github);
     } else if data(app).plugins().get(tracker).is_some() {
         ui_issues::set_issue_tracker(app, tracker);
+    }
+    if ui_issues::issue_tracker(&app.prefs, data(app).plugins()) != now {
+        page::unfold(app);
     }
     app.nav.page = Page::Issues;
     page::pick(app, Some(issue.clone()), tx);

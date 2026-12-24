@@ -1,7 +1,7 @@
 //! One issue on the page (`IssueRow`).
 
 use dray_core::issues::{Issue, IssueScope, IssueState};
-use rune::{Cursor, El, TextStyle, Tx, icon, row, text};
+use rune::{Cursor, El, Key, KeyEvent, TextStyle, Tx, icon, row, text};
 use ui_base::icons::lucide;
 use ui_base::{App, dray_core, fade, type_};
 use ui_issues::{IssueName, IssueQuery, Row, data, is_plugin, label_chip, label_dot, open_or_closed, short_identifier};
@@ -109,6 +109,7 @@ pub fn issue_row(app: &App, query: &IssueQuery, issue: &Row, side: Side) -> El {
             .focus_ring(2.0, 0.0, look.var("--sidebar-ring"))
     };
     let (press, enter) = (issue.clone(), key.clone());
+    let (opened, own) = (issue.clone(), key.clone());
     e.children(
         data(app)
             .plugins()
@@ -141,6 +142,15 @@ pub fn issue_row(app: &App, query: &IssueQuery, issue: &Row, side: Side) -> El {
         {
             log::warn!("could not open an issue: {e:?}");
         }
+    })
+    // By key it opens here whatever is held: only a click goes to the tracker.
+    .on_key(move |app: &mut App, key: &KeyEvent, tx: &mut Tx| {
+        let pressed = key.key == Key::Enter || key.key == Key::Text(" ".into());
+        let ours = pressed && tx.focused() == Some(own.as_str());
+        if ours {
+            page::pick(app, Some(opened.to_ref()), tx);
+        }
+        ours
     })
     .on_hover_change(move |app: &mut App, on: bool, _: &mut Tx| {
         let hovered = &mut app.part_mut::<State>().hovered;

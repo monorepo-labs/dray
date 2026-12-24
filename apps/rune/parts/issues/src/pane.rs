@@ -4,19 +4,25 @@
 use dray_core::issues::IssueRef;
 use dray_core::models::Effort;
 use dray_core::projects::Project;
-use rune::{Cursor, El, Side, Tx, col, el, icon, row, text, text_input};
+use rune::{Cursor, El, KeyEvent, Side, TextStyle, Tx, col, el, icon, row, text, text_input};
 use ui_base::icons::{hero, lucide};
-use ui_base::kit::{At, Button, Entry, Item, Menu, Size, Variant, pill_segmented, shadows};
+use ui_base::kit::{Button, Entry, Item, Menu, Size, Variant, pill_segmented, shadows};
 use ui_base::{Action, App, ModelPick, Place, Shortcut, dray_core, fade, keycaps, radius, stand_in, type_};
 use ui_issues::data;
 
-use crate::header::segment;
+use crate::header::{below, opens, segment};
 use crate::issue_start::repo_name;
 use crate::start::{self, Act, Composer, LAST_MODE, Start, model_name, start};
 use crate::start_ui;
 
 const BOTS: &str = "issues/composer/bots";
+const PR_BOT: &str = "dray.prStartBot";
 const PROJECT: &str = "issues/composer/project";
+
+const NUMERIC: TextStyle = TextStyle {
+    features: "'tnum' 1",
+    ..type_::UI
+};
 
 pub fn pane(app: &App) -> Option<El> {
     let issue = data(app).picked()?;
@@ -53,6 +59,10 @@ fn go(app: &mut App, tx: &mut Tx) {
     let bot = to_bot(app)
         .then(|| start::last_bot(app).map(|b| b.id.clone()))
         .flatten();
+    if let Some(bot) = bot.as_deref().filter(|_| !start(app).composer.starting) {
+        // The pull requests page's box is this one, and opens on the same bot.
+        app.prefs.set(PR_BOT, bot);
+    }
     start::submit(app, issue, bot, tx);
 }
 
@@ -66,6 +76,8 @@ fn composer(app: &App, issue: &IssueRef) -> El {
         .placeholder("Anything to add? The issue goes with it.", c.muted_foreground)
         .color(c.foreground)
         .w_full()
+        // The whole box takes the press, as a textarea does.
+        .min_h(40.0)
         .return_inserts_newline(true)
         .no_focus_ring()
         .on_edit(|app: &mut App| &mut composing(app).note)
@@ -86,7 +98,7 @@ fn composer(app: &App, issue: &IssueRef) -> El {
         .child(field)
         .child(controls(app, issue));
     let line = |s: String, ink| col().px(12.0).child(text(s).font(type_::UI).color(ink).wrap());
-    let cloning = box_.cloning.as_ref().map(|at| {
+    let cloning = box_.cloning.as_ref().map(|(_, at)| {
         let at = if at.is_empty() {
             "…".into()
         } else {
@@ -95,7 +107,7 @@ fn composer(app: &App, issue: &IssueRef) -> El {
         let said = format!("Cloning {}{at}", repo_name(issue));
         row()
             .px(12.0)
-            .child(text(said).font(type_::UI).color(c.muted_foreground).truncate())
+            .child(text(said).font(NUMERIC).color(c.muted_foreground).truncate())
     });
     let said = box_.said.as_ref().map(|(said, failed)| {
         let ink = if *failed { c.destructive } else { c.muted_foreground };
@@ -209,7 +221,8 @@ fn picker(app: &App, key: &'static str, name: &str, words: El) -> El {
         .build(look)
         .px(7.0)
         .shrink_by(0.0)
-        .on_press(move |app: &mut App| app.open_menu(key, At::Key(key.into(), Side::Bottom)))
+        .on_press(move |app: &mut App| below(app, key))
+        .on_key(move |app: &mut App, pressed: &KeyEvent, tx: &mut Tx| opens(app, key, pressed, tx))
 }
 
 /// The composer's model picker on this pick, or, while no part draws one, its words alone.
@@ -269,6 +282,11 @@ fn project_button(app: &App) -> El {
     if app.store.projects.is_empty() {
         // Nothing to choose between, so it does what the menu's one row would.
         return button.on_press(|app: &mut App, tx: &mut Tx| app.act(Action::AttachProject(None), tx));
+    }
+    // The chord steps to the next project, so it is only said where there is one.
+    if project_groups(app).len() > 1 {
+        let keys = keycaps(app, Shortcut::ProjectNext);
+        return button.help("Next project").help_keys(keys).help_side(Side::Top);
     }
     button
 }
@@ -333,26 +351,31 @@ fn menus(app: &App, issue: &IssueRef) {
     app.float(|layer| menu.build(app.look(), layer, |app: &mut App, _| app.menu = None));
 }
 
+/// The checkouts of each project, by its remote.
+fn project_groups(app: &App) -> Vec<Vec<&Project>> {
+    let key = |p: &Project| p.remote.clone().unwrap_or_else(|| p.path.clone());
+    let mut groups: Vec<Vec<&Project>> = Vec::new();
+    for project in &app.store.projects {
+        match groups.iter_mut().find(|g| key(g[0]) == key(project)) {
+            Some(group) => group.push(project),
+            None => groups.push(vec![project]),
+        }
+    }
+    groups
+}
+
 /// One row a project, however many checkouts it has. Picking it picks the one
 /// last used.
 fn project_rows(app: &App) -> Vec<Entry<App>> {
     let place = start(app).composer.place.as_deref();
-    let key = |p: &Project| p.remote.clone().unwrap_or_else(|| p.path.clone());
-    let mut seen: Vec<String> = Vec::new();
-    let mut rows = Vec::new();
-    for project in &app.store.projects {
-        let own = key(project);
-        if seen.contains(&own) {
-            continue;
-        }
-        let checkouts = app.store.projects.iter().filter(|p| key(p) == own);
-        let on = checkouts.clone().any(|p| Some(p.path.as_str()) == place);
-        let last = checkouts.max_by(|a, b| a.last_selected.cmp(&b.last_selected));
-        let path = last.unwrap_or(project).path.clone();
+    let row = |group: &Vec<&Project>| {
+        let on = group.iter().any(|p| Some(p.path.as_str()) == place);
+        let last = group.iter().max_by(|a, b| a.last_selected.cmp(&b.last_selected));
+        let path = last.unwrap_or(&group[0]).path.clone();
         let pick = move |app: &mut App, _: &mut Tx| composing(app).place = Some(path.clone());
-        rows.push(Item::new(&project.name).checked(on).on_select(pick).into());
-        seen.push(own);
-    }
+        Item::new(&group[0].name).checked(on).on_select(pick).into()
+    };
+    let mut rows: Vec<Entry<App>> = project_groups(app).iter().map(row).collect();
     let attach = Item::new("Attach project…").icon(&lucide::FOLDER_PLUS);
     let attach = attach.on_select(|app: &mut App, tx| app.act(Action::AttachProject(None), tx));
     rows.push(attach.into());

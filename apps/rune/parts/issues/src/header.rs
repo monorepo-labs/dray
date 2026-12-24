@@ -3,7 +3,7 @@
 //! `NarrowMenu` and `FilterMenu` in `IssuesView.tsx`).
 
 use dray_core::issues::{IssueLabel, IssueScope, IssueTracker};
-use rune::{Cursor, El, Icon, LoopSpec, Side, icon, row, text};
+use rune::{Cursor, El, Icon, Key, KeyEvent, LoopSpec, Side, Tx, icon, row, text};
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{At, Button, Entry, Item, Menu, Size, Variant, focus_ring, pill_segmented};
 use ui_base::{Action, App, Place, Shortcut, dray_core, fade, keycaps, theme::Theme, type_};
@@ -40,7 +40,8 @@ pub fn header(app: &App, page: &Page) -> El {
         .gap(6.0)
         .px(12.0)
         .pt(12.0)
-        .on_layout_tx(|app: &mut App, [_, _, w, _], _| app.part_mut::<State>().header_width = w)
+        // A container is measured inside its padding.
+        .on_layout_tx(|app: &mut App, [_, _, w, _], _| app.part_mut::<State>().header_width = w - 24.0)
         .children(switch(app));
     if scopes.len() > 1 {
         for (scope, name) in scopes {
@@ -290,7 +291,11 @@ fn filter_button(app: &App, page: &Page) -> Option<El> {
         .size(Size::IconSm)
         .menu_open(open)
         .build(look);
-    Some(button.on_press(|app: &mut App| below(app, FILTER)))
+    Some(
+        button
+            .on_press(|app: &mut App| below(app, FILTER))
+            .on_key(|app: &mut App, key: &KeyEvent, tx: &mut Tx| opens(app, FILTER, key, tx)),
+    )
 }
 
 /// A pill whose fill says it is on.
@@ -335,10 +340,21 @@ fn menu_pill(look: &Theme, menu: &'static str, on: bool, mark: Mark, name: &str,
         .child(ink(look, on, name_el))
         .child(ink(look, on, icon(&lucide::CHEVRON_DOWN, 12.0)).dim(0.6))
         .on_press(move |app: &mut App| below(app, menu))
+        .on_key(move |app: &mut App, key: &KeyEvent, tx: &mut Tx| opens(app, menu, key, tx))
 }
 
 pub fn chevron(ink: rune::Color, size: f32) -> El {
     icon(&lucide::CHEVRON_DOWN, size).color(ink).dim(0.6)
+}
+
+/// ↓ opens a menu too, from its own button.
+pub fn opens(app: &mut App, menu: &str, key: &KeyEvent, tx: &Tx) -> bool {
+    let mods = tx.mods();
+    let down = key.key == Key::Down && !(mods.cmd || mods.ctrl || mods.alt || mods.shift);
+    if down {
+        below(app, menu);
+    }
+    down
 }
 
 /// Opens a menu under the button that carries its name.
