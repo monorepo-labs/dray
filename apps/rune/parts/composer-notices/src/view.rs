@@ -336,12 +336,12 @@ fn unbuilt(look: &Look, slug: String) -> El {
 
 fn moving(app: &App, harness: Harness) -> El {
     let look = app.look();
-    let named = app.store.agents.iter().flatten().find(|a| a.harness == harness);
+    let added = app.store.added_agent(harness);
     let label = match harness.acp_id() {
-        Some(id) => named.map_or(id, |a| &a.label),
+        Some(id) => added.and_then(|a| a.label.as_deref()).unwrap_or(id),
         None => harness.label(),
     };
-    let picture = named.and_then(|a| a.acp.as_ref()?.icon.as_deref());
+    let picture = added.and_then(|a| a.icon.as_deref());
     let mark = AgentIcon::new(harness).brand().added(Some(label), picture);
     let words = text(format!("Your next message goes to {label}"))
         .font(type_::medium(type_::UI))

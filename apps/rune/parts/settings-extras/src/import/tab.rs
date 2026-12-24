@@ -196,7 +196,7 @@ fn agent_label(harness: &str) -> &str {
     }
 }
 
-/// An agent's mark and what it is called. An added one's are what this machine
+/// An agent's mark and what it is called. An added one's are what a server
 /// says of it, and its mark keeps its own size, being no `svg` in React.
 fn agent(app: &App, harness: &str) -> (El, String) {
     let ink = app.look().c.muted_foreground;
@@ -204,9 +204,9 @@ fn agent(app: &App, harness: &str) -> (El, String) {
         let on = Harness::from_wire_name(harness).unwrap_or(Harness::ClaudeCode);
         return (AgentIcon::new(on).el(14.0, ink), agent_label(harness).into());
     };
-    let known = app.store.agents.iter().flatten().find(|a| a.harness == on);
-    let label = known.map_or(id, |a| &a.label);
-    let picture = known.and_then(|a| a.acp.as_ref()?.icon.as_deref());
+    let known = app.store.added_agent(on);
+    let label = known.and_then(|a| a.label.as_deref()).unwrap_or(id);
+    let picture = known.and_then(|a| a.icon.as_deref());
     let mark = AgentIcon::new(on).added(Some(label), picture).el(16.0, ink);
     (mark, label.into())
 }
