@@ -71,6 +71,7 @@ pub struct Draw<'a> {
     pub font: TextStyle,
     pub color: Color,
     pub streaming: bool,
+    pub plain_links: bool,
     pub whose: Whose,
     /// Tables, folds and fences met so far, which names each.
     pub met: Cell<usize>,
@@ -852,6 +853,7 @@ impl<'d, 'a> Flow<'d, 'a> {
                 lift: small * -0.25,
                 ..ink
             },
+            "a" if self.draw.plain_links => ink,
             "a" => {
                 let words = e.kids.iter().map(Node::text).collect::<String>();
                 let written = matches!(e.kids.as_slice(), [Node::Text(_)]) && is_address(&words);
@@ -874,7 +876,10 @@ impl<'d, 'a> Flow<'d, 'a> {
                 let link = Wrapping::Link {
                     id: url_id(e.attr("href").unwrap_or_default()),
                     help: e.attr("title").map(str::to_string),
-                    line: Underline::Always(c.primary),
+                    line: match self.draw.plain_links {
+                        true => Underline::Never,
+                        false => Underline::Always(c.primary),
+                    },
                 };
                 self.wrapped(link, &e.kids, inside);
             }

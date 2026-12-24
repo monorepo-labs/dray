@@ -21,7 +21,7 @@ pub fn issue_row(app: &App, query: &IssueQuery, issue: &Row, side: Side) -> El {
     let c = &look.c;
     let quiet = c.muted_foreground;
     let state = state(app);
-    let width = state.list_width;
+    let width = state.rows_width();
     let tracker = issue.tracker;
     let flat = open_or_closed(tracker);
     let key = row_key(issue, side);
@@ -178,7 +178,7 @@ fn actions(app: &App, issue: &Issue, row_key: &str) -> El {
         buttons = buttons.group_opacity(0.0, 1.0).group_focus_within(key.clone());
     }
     let mut e = row().key(key).child(buttons);
-    if state.list_width >= LG {
+    if state.rows_width() >= LG {
         e = e.shrink_by(0.0);
     } else {
         // Cut short before the date is, once the title has given all it has.
