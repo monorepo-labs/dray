@@ -61,7 +61,7 @@ pub fn draw(app: &App, files: &str, path: &str) -> Option<El> {
                     .w_full()
                     .grow(1.0)
                     .min_h(0.0)
-                    .child(keep_place(app, files, at, shown)),
+                    .child(keep_place(app, files, at, shown).scroll_bar_styled(app.look().scroll_bar())),
             ),
     )
 }
@@ -116,8 +116,7 @@ fn page(app: &App, files: &str, doc: &Doc) -> Option<El> {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .items_center()
-        .child(col().w_full().max_w(shell::COLUMN).px(32.0).py(24.0).child(page))
-        .scroll_bar_styled(look.scroll_bar());
+        .child(col().w_full().max_w(shell::COLUMN).px(32.0).py(24.0).child(page));
     Some(sheet)
 }
 

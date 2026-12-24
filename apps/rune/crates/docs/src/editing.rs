@@ -1,7 +1,6 @@
 use rune::{El, KeyEvent, LoopSpec, ScrollSpec, Span, Tx, col, el, icon, row, text, text_input};
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Dialog, Size, Variant, icon_toggle};
-use ui_base::theme::ScrollBar;
 use ui_base::{App, Shortcut, pressed, type_};
 
 use crate::{Doc, Mode, edit, file_name, find, reload_doc, save_doc, save_if_dirty, set_mode};
@@ -119,6 +118,9 @@ pub fn stale_strip(app: &App, store: &str, doc: &Doc) -> Option<El> {
 
 /// The draft as plain text, `pad` points in from the sides and from the top.
 ///
+/// It scrolls, and the caller adds the bar: that goes on last, since it wraps
+/// the scroller in a box of its own.
+///
 /// Tab moves on rather than indenting: it is the keyboard's way out of the box.
 pub fn editor(app: &App, store: &str, doc: &Doc, pad: (f32, f32)) -> Option<El> {
     let c = &app.look().c;
@@ -152,8 +154,7 @@ pub fn editor(app: &App, store: &str, doc: &Doc, pad: (f32, f32)) -> Option<El> 
         .scroll(ScrollSpec::default())
         .w_full()
         .h_full()
-        .min_h(0.0)
-        .scroll_bar_styled(app.look().scroll_bar());
+        .min_h(0.0);
     Some(scroll.child(field))
 }
 

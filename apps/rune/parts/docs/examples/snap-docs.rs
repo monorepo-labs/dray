@@ -159,7 +159,6 @@ fn file(app: &App) -> rune::El {
         .h_full()
         .fill(app.look().sheet())
         .children(app.draw(Place::FileDoc("working", PLAN)))
-        .children(app.draw(Place::Overlay))
 }
 
 fn doc(path: &str, body: Body) -> Doc {

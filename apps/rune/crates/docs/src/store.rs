@@ -148,6 +148,8 @@ struct Docs {
     /// a late answer neither overwrites a newer one nor brings back a closed doc.
     /// Never reset, or a doc closed and opened again could take the old answer.
     seq: HashMap<(String, String), u64>,
+    /// The text last handed to each doc by [`sync_doc`].
+    synced: HashMap<(String, String), String>,
     /// A Files tab whose close waits on the reader: its files key and path.
     closing: Option<(String, String)>,
     watch: Watch,
@@ -320,6 +322,17 @@ pub fn close_doc(app: &mut App, store: &str, path: &str) {
         }
     }
     state.issue(store, path);
+    state.synced.remove(&(store.to_string(), path.to_string()));
+}
+
+/// Closes a doc the reader said to discard. One saving stays: the write went out
+/// while the question was up, and can't be called off.
+pub fn discard_doc(app: &mut App, store: &str, path: &str) -> bool {
+    let saving = find(app, store, path).is_some_and(Doc::saving);
+    if !saving {
+        close_doc(app, store, path);
+    }
+    !saving
 }
 
 pub fn set_mode(app: &mut App, store: &str, path: &str, mode: Mode) {
@@ -439,9 +452,14 @@ pub fn refresh_doc(app: &mut App, store: &str, path: &str) {
 }
 
 /// Hands a doc the text the Files view or the Library read for it. They own the
-/// reading and the watching there, and this only the draft.
+/// reading and the watching there, and this only the draft. Text handed over
+/// before is no news: it can be a read from before a save, landing after it.
 pub fn sync_doc(app: &mut App, store: &str, path: &str, text: &str) {
     let state = app.part_mut::<Docs>();
+    let before = state.synced.insert((store.into(), path.into()), text.into());
+    if before.as_deref() == Some(text) && state.find(store, path).is_some() {
+        return;
+    }
     match state.find(store, path) {
         None => state.stores.entry(store.into()).or_default().docs.push(Doc {
             path: path.into(),
@@ -462,6 +480,7 @@ pub fn forget(app: &mut App, session: &str) {
     let state = app.part_mut::<Docs>();
     for store in [session.to_string(), files_key(session), library_key(session)] {
         state.stores.remove(&store);
+        state.synced.retain(|(of, _), _| *of != store);
         for ((of, _), seq) in &mut state.seq {
             if *of == store {
                 *seq += 1;
@@ -495,11 +514,11 @@ pub fn file_close_question(app: &App) -> Option<(&str, &str)> {
     Some((files, path))
 }
 
-/// Settles that question. What it answers is the tab to close, its draft gone.
+/// Settles that question. What it answers is the tab to close, its draft gone:
+/// see [`discard_doc`].
 pub fn answer_file_close(app: &mut App, discard: bool) -> Option<(String, String)> {
     let (files, path) = app.part_mut::<Docs>().closing.take().filter(|_| discard)?;
-    close_doc(app, &files_key(&files), &path);
-    Some((files, path))
+    discard_doc(app, &files_key(&files), &path).then_some((files, path))
 }
 
 /// Whose docs are on screen or behind it.

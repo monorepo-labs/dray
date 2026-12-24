@@ -188,7 +188,7 @@ pub fn confirm(app: &App) {
         &of,
         move |app, _| {
             app.part_mut::<Confirming>().0 = None;
-            ui_docs::close_doc(app, &session, &path);
+            ui_docs::discard_doc(app, &session, &path);
         },
         |app, _| app.part_mut::<Confirming>().0 = None,
     );
@@ -229,7 +229,8 @@ fn body(app: &App, session: &str, doc: &Doc) -> El {
         Body::Ready(ready) => ready,
     };
     if doc.mode == Mode::Edit {
-        return ui_docs::editor(app, session, doc, (12.0, 8.0)).unwrap_or_else(rune::el);
+        let editor = ui_docs::editor(app, session, doc, (12.0, 8.0));
+        return editor.map_or_else(rune::el, |e| e.scroll_bar_styled(look.scroll_bar()));
     }
     let key = format!("doc/read/{session}/{}", doc.path);
     let version = (look.version(), ready.edit.content_revision());

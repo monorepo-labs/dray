@@ -279,6 +279,36 @@ mod files_view_drafts {
     }
 
     #[test]
+    fn a_read_from_before_a_save_does_not_undo_it() {
+        let mut app = App::bare();
+        let store = files_key("s");
+        sync_doc(&mut app, &store, PATH, "one");
+        typed(&mut app, &store, PATH, "two");
+        let sent = begin_save(&mut app, &store, PATH, false).expect("dirty");
+        land_save(&mut app, sent, Ok(json!("saved")));
+        sync_doc(&mut app, &store, PATH, "one");
+        assert_eq!(body(&app, &store, PATH).draft(), "two");
+        sync_doc(&mut app, &store, PATH, "three");
+        assert_eq!(body(&app, &store, PATH).draft(), "three");
+        close_doc(&mut app, &store, PATH);
+        sync_doc(&mut app, &store, PATH, "three");
+        assert_eq!(paths(&app, &store), [PATH]);
+    }
+
+    #[test]
+    fn a_save_sent_under_the_question_keeps_the_file_open() {
+        let mut app = App::bare();
+        let store = files_key("s");
+        sync_doc(&mut app, &store, PATH, "a");
+        typed(&mut app, &store, PATH, "ab");
+        assert!(hold_file_close(&mut app, "s", PATH));
+        begin_save(&mut app, &store, PATH, false);
+        assert_eq!(answer_file_close(&mut app, true), None);
+        assert_eq!(file_close_question(&app), None);
+        assert_eq!(paths(&app, &store), [PATH]);
+    }
+
+    #[test]
     fn a_close_during_a_save_is_held_without_asking() {
         let mut app = App::bare();
         let store = files_key("s");
