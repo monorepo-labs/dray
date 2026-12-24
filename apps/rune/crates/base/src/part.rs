@@ -225,11 +225,6 @@ pub enum Action {
     /// A tab's id, and after a slash what to open it on: `spaces/new`.
     OpenSettings(&'static str),
     Notice(String),
-    /// Show an issue in a chat's Issue tab without linking it: an issue card's press.
-    ShowIssue {
-        session: String,
-        issue: IssueRef,
-    },
     /// Looks for a newer Dray. One the reader asked for says what it found.
     CheckUpdates {
         by_hand: bool,
@@ -323,6 +318,11 @@ pub enum Action {
     NewIssue(Option<(IssueTracker, Option<String>)>),
     /// The form filed one.
     IssueFiled(Box<Issue>),
+    /// Show an issue in a chat's Issue tab without linking it: an issue card's press.
+    ShowIssue {
+        session: String,
+        issue: IssueRef,
+    },
     /// Bring the sign-in gate up over the app (`askSignIn`).
     SignIn,
     /// The reader chose Sign out, so the gate it leads to doesn't say they were signed out.
