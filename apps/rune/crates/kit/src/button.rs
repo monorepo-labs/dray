@@ -58,6 +58,8 @@ pub struct Button {
     icon_ink: Option<Color>,
     disabled: bool,
     open: Option<bool>,
+    leading: Option<El>,
+    busy: bool,
 }
 
 impl Button {
@@ -76,6 +78,8 @@ impl Button {
             icon_ink: None,
             disabled: false,
             open: None,
+            leading: None,
+            busy: false,
         }
     }
 
@@ -144,6 +148,19 @@ impl Button {
         self
     }
 
+    /// Before the label, where a spinner goes.
+    pub fn leading(mut self, e: El) -> Self {
+        self.leading = Some(e);
+        self
+    }
+
+    /// Off without fading (`disabled:opacity-100`), where a write is in flight
+    /// and the label says so.
+    pub fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
+        self
+    }
+
     pub fn build(self, look: &Look) -> El {
         let c = &look.c;
         let (height, pad, gap, corner, glyph, font) = self.size.metrics();
@@ -163,7 +180,7 @@ impl Button {
                 look.var("--secondary-foreground"),
             ),
             Variant::Ghost if look.dark => (clear, fade(c.muted, 0.5), c.foreground),
-            Variant::Ghost => (clear, soft, c.foreground),
+            Variant::Ghost => (clear, look.fill_ghost(), c.foreground),
             Variant::Destructive => {
                 let (rest, over) = if look.dark { (0.2, 0.3) } else { (0.1, 0.2) };
                 (fade(c.destructive, rest), fade(c.destructive, over), c.destructive)
@@ -180,7 +197,11 @@ impl Button {
             .center()
             .gap(gap)
             .radius(corner)
-            .fill(if held { hover } else { fill })
+            .fill(match self.variant {
+                Variant::Ghost if held && !look.dark => soft,
+                _ if held => hover,
+                _ => fill,
+            })
             .hover_fill(hover)
             .hover_group()
             .cursor(Cursor::Pointer);
@@ -198,6 +219,7 @@ impl Button {
                 e.color(ink)
             }
         };
+        e = e.children(self.leading);
         if let Some(i) = self.icon {
             let i = icon(i, self.icon_size.unwrap_or(glyph));
             e = e.child(match self.icon_ink {
@@ -222,7 +244,9 @@ impl Button {
             Some(open) => e.expanded(open),
             None => e.press_offset(0.0, 1.0),
         };
-        if self.disabled {
+        if self.busy {
+            e = e.disabled(true);
+        } else if self.disabled {
             e = e.disabled(true).dim(0.5);
         }
         focus_ring(look, e)

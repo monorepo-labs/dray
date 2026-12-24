@@ -185,6 +185,13 @@ impl Theme {
         self.sheet.color("--fill-soft").unwrap_or(self.c.muted)
     }
 
+    /// The same under a button with no box of its own, fainter where the palette
+    /// names no soft fill.
+    pub fn fill_ghost(&self) -> Color {
+        let soft = self.sheet.color("--fill-soft");
+        soft.unwrap_or_else(|| fade(self.c.muted, 0.7))
+    }
+
     /// What the window is cleared to. On glass the material shows through it.
     pub fn backdrop(&self) -> Color {
         self.sheet.color("--backdrop-top").unwrap_or(self.c.background)
