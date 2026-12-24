@@ -77,7 +77,7 @@ pub fn claims(app: &App, ask: &AgentEvent, request: &str, card: El) -> El {
 /// A key nothing focused took.
 pub fn press(app: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
     let mods = key.mods;
-    if mods.cmd || mods.ctrl || mods.alt || mods.shift {
+    if mods.cmd || mods.ctrl || mods.alt || mods.shift || tx.key_repeat() {
         return false;
     }
     let digit = digit(key);
