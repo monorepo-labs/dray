@@ -73,11 +73,13 @@ impl Part for BotTasks {
     }
 
     fn event(&self, _: &str, _: &Value, app: &mut App, tx: &mut Tx) {
-        let at = (app.nav.session.clone(), app.store.list_version);
-        if app.part::<State>().is_some_and(|s| s.seen != at) {
-            keep_up(app, tx);
-            app.part_mut::<State>().seen = at;
-        }
+        look(app, tx);
+    }
+
+    /// However a chat came up, the bot's own row included, which says nothing of
+    /// its own here: no event need follow.
+    fn frame(&self, _: f64, app: &mut App, tx: &mut Tx) -> bool {
+        look(app, tx)
     }
 
     fn landed(&self, _: &Read, app: &mut App, tx: &mut Tx) {
@@ -101,6 +103,17 @@ impl Part for BotTasks {
         }
         false
     }
+}
+
+/// [`keep_up`] once the open chat or the list has moved. Whether it had.
+fn look(app: &mut App, tx: &mut Tx) -> bool {
+    let at = (app.nav.session.clone(), app.store.list_version);
+    let moved = app.part::<State>().is_some_and(|s| s.seen != at);
+    if moved {
+        keep_up(app, tx);
+        app.part_mut::<State>().seen = at;
+    }
+    moved
 }
 
 /// Reads and merges the chat that is open waits on.

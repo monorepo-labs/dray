@@ -125,6 +125,12 @@ impl Store {
         self.chats.contains_key(id) || self.loads.reads.contains_key(id) || self.loads.forking.contains(id)
     }
 
+    /// Whether a logged event of `id`'s transcript has nowhere to go: no transcript,
+    /// none on its way, and no preview for it to retire. Opening the chat reads it.
+    pub fn passes_over(&self, id: &str) -> bool {
+        !self.awaits(id) && !self.unopened.contains_key(id)
+    }
+
     /// Reads a session's newest turns, one read however many ask at once, so a
     /// hover and the click after it share theirs.
     pub(crate) fn load_tail(&mut self, id: &str, touch: bool, hover: bool) {

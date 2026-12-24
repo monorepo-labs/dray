@@ -319,8 +319,13 @@ impl App {
         app.restore_picks();
         app.store.order_projects(app.prefs.list(project::ORDER_KEY));
         let (pictures, signals, failures) = (handle.clone(), handle.clone(), handle);
-        app.wire =
-            Wire::attach(move |signal| signals.update(move |app, tx| app.of(life, |app| app.signal(signal, tx))));
+        app.wire = Wire::attach(move |signal| {
+            signals.update_if(move |app, tx| {
+                let mut seen = false;
+                app.of(life, |app| seen = app.signal(signal, tx));
+                seen
+            });
+        });
         app.net = Some(Net::start(&app.wire));
         app.wire.on_failure(move |cmd, args, server, error| {
             let (cmd, args, server, error) = (cmd.to_string(), args.clone(), server.to_string(), error.clone());
@@ -1070,8 +1075,22 @@ impl App {
         self.parts.iter().for_each(|p| p.released(self, tx));
     }
 
-    pub(crate) fn signal(&mut self, signal: Signal, tx: &mut Tx) {
+    /// The chat of an event that only its own transcript draws, and whether the log
+    /// holds it too.
+    fn of_a_chat<'a>(name: &str, payload: &'a Value) -> Option<(&'a str, bool)> {
+        let logged = match payload["payload"]["type"].as_str()? {
+            "delta" | "usage_update" | "model_request_started" => false,
+            "assistant_text" | "reasoning" | "tool_call_started" | "tool_call_completed" => true,
+            _ => return None,
+        };
+        let id = payload["sessionId"].as_str()?;
+        (name == "agent_event").then_some((id, logged))
+    }
+
+    /// Takes in what the wire said. Whether the window has to draw again.
+    pub(crate) fn signal(&mut self, signal: Signal, tx: &mut Tx) -> bool {
         let parts = self.parts;
+        let mut seen = true;
         match signal {
             Signal::Up => {
                 self.chats(Store::connected);
@@ -1080,9 +1099,20 @@ impl App {
                 ui_machines::local_up(self);
             }
             Signal::Down(reason) => self.chats(|store| store.dropped(reason)),
-            Signal::Event(Event { server, name, payload }) => self.heard_from(&server, &name, payload, tx),
+            Signal::Event(Event { server, name, payload }) => {
+                // Tasks at work in the background send hundreds of these a second. One
+                // for a chat not held can show nowhere, and would draw the whole window
+                // again. Where nothing waits for it either, the log has it.
+                if let Some((id, logged)) = Self::of_a_chat(&name, &payload) {
+                    if logged && self.store.passes_over(id) {
+                        return false;
+                    }
+                    seen = self.store.chats.contains_key(id);
+                }
+                self.heard_from(&server, &name, payload, tx);
+            }
         }
-        self.tell(tx);
+        self.tell(tx) | seen
     }
 
     /// The space that is up, or `None` for every project.
