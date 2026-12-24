@@ -1,11 +1,17 @@
 //! Profiles on their way off the disk. Which they are is on the disk too, so a
 //! quit before one goes only puts it off: what they hold is sign-ins.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use super::{Engine, browser_dir};
+use ui_base::store::Store;
+use ui_base::store::servers::{LOCAL, Remote};
+use ui_base::{App, NewTaskBrowser};
+use uuid::Uuid;
+
+use super::profiles::{self, Profiles};
+use super::{Engine, browser_dir, find_mut};
 
 /// How long after a profile's last page closed its folder can go: Chromium
 /// writes into it as they close.
@@ -41,8 +47,68 @@ fn save(due: &BTreeMap<String, u64>) {
 /// The folders a last run did not get to.
 pub fn left() -> Vec<String> {
     let read = std::fs::read(file()).ok();
-    read.and_then(|names| serde_json::from_slice(&names).ok())
-        .unwrap_or_default()
+    let named: Vec<String> = read
+        .and_then(|names| serde_json::from_slice(&names).ok())
+        .unwrap_or_default();
+    let profiles = profiles::read();
+    let left: BTreeMap<String, u64> = named
+        .iter()
+        .filter(|name| may_go(name, &profiles))
+        .map(|name| (name.clone(), 0))
+        .collect();
+    if left.len() != named.len() {
+        save(&left);
+    }
+    left.into_keys().collect()
+}
+
+/// Whether a name read off the disk is one this app would have put there: a
+/// session's folder, or a profile's no longer listed.
+fn may_go(name: &str, profiles: &Profiles) -> bool {
+    match name.strip_prefix("profile-") {
+        // By any case, as the disks of a Mac and of Windows read it.
+        Some(id) => !id.is_empty() && profiles.profiles.iter().all(|p| !p.id.eq_ignore_ascii_case(id)),
+        None => Uuid::parse_str(name).is_ok(),
+    }
+}
+
+/// The active sessions, once every server's list says so. `None` until then, and
+/// where this machine's is empty, since a missing index reads as no sessions.
+fn live(store: &Store) -> Option<HashSet<&str>> {
+    let read = |server: &str| store.lists_read.contains(server);
+    let known = |(id, remote): (&String, &Remote)| remote.kept.is_some() || !remote.off && read(id);
+    if !read(LOCAL) || !store.servers.remotes.iter().all(known) {
+        return None;
+    }
+    let kept = store.servers.remotes.values().filter_map(|r| r.kept.as_ref()).flatten();
+    let rows = store.sessions.iter().filter(|i| !i.archived);
+    let here = rows.clone().any(|i| store.server_of(&i.session_id) == LOCAL);
+    here.then(|| rows.chain(kept).map(|i| i.session_id.as_str()).collect())
+}
+
+/// Deletes what sessions no longer listed left here, once: tasks settled or
+/// deleted while the app was closed, and pages opened for one never sent. The
+/// server's own sweep (`sweep_browser_profiles`) does not know this folder.
+pub fn sweep(app: &mut App) {
+    if find_mut(app).is_none_or(|e| e.unswept.is_empty()) {
+        return;
+    }
+    let Some(live) = live(&app.store) else { return };
+    let coming = app.part::<NewTaskBrowser>().map(NewTaskBrowser::id);
+    let stays: HashSet<String> = live.into_iter().chain(coming).map(String::from).collect();
+    let Some(engine) = find_mut(app) else { return };
+    for session in std::mem::take(&mut engine.unswept) {
+        // An agent may browse for a session no list names.
+        let open = engine.tabs.all.iter().any(|t| t.session == session && t.page.is_some());
+        if stays.contains(&session) || open {
+            continue;
+        }
+        engine.drop_session(&session);
+        // At once: none of its pages ran, so nothing is still writing there.
+        if engine.pages.delete_profile(&session).is_err() {
+            engine.purge(&session);
+        }
+    }
 }
 
 impl Purges {
@@ -83,6 +149,11 @@ impl Engine {
                     engine.purges.due.remove(&folder);
                     save(&engine.purges.due);
                 }
+                Err(e) if engine.pages.profile_dir(&folder).is_none() => {
+                    log::warn!("browser: {folder} is let go of: {e}");
+                    engine.purges.due.remove(&folder);
+                    save(&engine.purges.due);
+                }
                 Err(e) => {
                     log::debug!("browser profile {folder} stays for now: {e}");
                     engine.purge_in(AGAIN, folder, turn);
@@ -94,7 +165,66 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+    use ui_base::fixture;
+
     use super::*;
+
+    const GONE: &str = "0b7c3f2e-1111-4222-8333-944455556666";
+
+    #[test]
+    fn only_a_folder_of_ours_is_taken_from_the_file() {
+        let profiles: Profiles = serde_json::from_value(json!({
+            "profiles": [{ "id": "default", "name": "Shared" }, { "id": "ab12", "name": "Work" }]
+        }))
+        .unwrap();
+        for name in [GONE, "profile-cd34"] {
+            assert!(may_go(name, &profiles), "{name}");
+        }
+        for name in [
+            "",
+            "Default",
+            "shots",
+            "..",
+            "profile-",
+            "profile-ab12",
+            "profile-default",
+            "profile-DEFAULT",
+        ] {
+            assert!(!may_go(name, &profiles), "{name}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_swept_until_every_list_is_read() {
+        let mut app = App::with_parts(&[]);
+        fixture::world(&mut app);
+        let store = &mut app.store;
+        let rows = store.sessions.clone();
+        let active = rows[0].session_id.clone();
+        store.lists_read.clear();
+        assert!(live(store).is_none(), "rows events brought are not the list");
+        store.land_sessions(json!([]));
+        assert!(live(store).is_none(), "an empty list may be a missing one");
+        let mut settled = rows[1].clone();
+        settled.archived = true;
+        store.land_sessions(json!([rows[0], settled]));
+        assert_eq!(live(store), Some(HashSet::from([active.as_str()])));
+
+        store.servers.remotes.insert("box".into(), Remote::default());
+        assert!(live(store).is_none(), "a machine not heard from");
+        let mut far = rows[1].clone();
+        far.session_id = GONE.into();
+        let kept = Some(vec![far]);
+        store.servers.remotes.insert(
+            "box".into(),
+            Remote {
+                kept,
+                ..Remote::default()
+            },
+        );
+        assert_eq!(live(store), Some(HashSet::from([active.as_str(), GONE])));
+    }
 
     #[test]
     fn a_folder_asked_for_again_waits_anew() {

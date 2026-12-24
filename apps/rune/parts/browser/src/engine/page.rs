@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 use ui_base::App;
 use ui_base::pages::Size;
 
-use super::{Engine, engine, find, find_mut};
+use super::{Engine, engine, find, find_mut, refused};
+use crate::calls::web;
 
 const KEY: &str = "web-page";
 /// How long a page waits to be laid out anew for the picture that covers it.
@@ -59,11 +60,16 @@ pub fn view(app: &App, session: &str, tab: i64) -> Option<El> {
         (None, None) => None,
     };
     let frame = el().key(format!("{KEY}/{id}")).w_full().grow(1.0).min_h(0.0);
+    let session = session.to_string();
     let frame = frame
         .on_mount(move |app: &mut App, _: &mut Tx| {
-            if let Some(e) = find_mut(app) {
-                *e.shown.entry(id).or_default() += 1;
-                e.came(id);
+            let Some(e) = find_mut(app) else { return };
+            *e.shown.entry(id).or_default() += 1;
+            e.came(id);
+            // Saved on an address nothing here opens, it has no page to say so.
+            let asleep = e.tabs.get(id).filter(|t| t.page.is_none());
+            if let Some(why) = asleep.and_then(|t| refused(&t.url).err()) {
+                web(app).errors.insert(session.clone(), why);
             }
         })
         .on_unmount(move |app: &mut App, _: &mut Tx| {

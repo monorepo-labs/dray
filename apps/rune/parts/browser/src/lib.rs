@@ -22,6 +22,7 @@ pub mod web;
 use rune::{Color, El, KeyEvent, Tx, col, el, row, text};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use ui_base::store::Read;
 use ui_base::{
     Action, App, Engine, HostCall, NEW_TASK_ROW, NewTaskBrowser, Page, Part, Place, Shortcut, Tab as RowTab, TabAct,
     View, Work, pressed, type_,
@@ -157,6 +158,12 @@ impl Part for Browser {
                 engine::close_session(app, session);
             }
             _ => {}
+        }
+    }
+
+    fn landed(&self, read: &Read, app: &mut App, _: &mut Tx) {
+        if *read == Read::Sessions {
+            engine::sweep(app);
         }
     }
 

@@ -19,6 +19,8 @@ pub struct Seen {
     pub can_go_back: bool,
     pub can_go_forward: bool,
     pub error: Option<String>,
+    /// The last address the engine would not go to, said until it is sent elsewhere.
+    pub refused: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -43,6 +45,8 @@ pub struct Tab {
     pub held_error: Option<String>,
     /// Whether the main frame committed a document since the load began.
     pub committed: bool,
+    /// Whether its page has shown a document, which one refused later leaves up.
+    pub landed: bool,
     /// An address asked for, and the one the page was on. It shows until the page moves.
     pub asked: Option<(String, String)>,
     pub opener: Option<i32>,
@@ -51,13 +55,20 @@ pub struct Tab {
 
 impl Tab {
     /// Takes in what the page says of itself now. True where the load just ended.
-    pub fn read(&mut self, now: Seen) -> bool {
+    pub fn read(&mut self, mut now: Seen) -> bool {
         if now.loading && !self.loading {
             self.held_error = self.error.take();
             self.committed = false;
         }
         let ended = self.loading && !now.loading;
+        if ended && now.refused.is_some() && !self.committed {
+            self.asked = None;
+        }
         if !now.loading {
+            // A press on a `mailto:` link is refused too, and the page it is on is fine.
+            let refused = now.refused.filter(|_| !self.landed);
+            self.landed |= ended && refused.is_none() && now.error.is_none();
+            now.error = now.error.or(refused);
             if now.error.is_some() {
                 self.error = now.error;
             } else if ended && !self.committed {
@@ -81,6 +92,7 @@ impl Tab {
     /// The main frame has a new document.
     pub fn commit(&mut self) {
         self.committed = true;
+        self.landed = true;
         self.asked = None;
     }
 
@@ -97,6 +109,7 @@ impl Tab {
     /// Its page is being made again.
     pub fn woke(&mut self, page: u64) {
         self.page = Some(page);
+        self.landed = false;
         self.waking = true;
         self.loading = true;
         // Said of the page before, or of a Chromium that was not there yet.
@@ -359,6 +372,27 @@ mod tests {
         tab.commit();
         tab.read(at("http://a.test/", false));
         assert_eq!(tab.error, None);
+    }
+
+    #[test]
+    fn a_refused_address_fails_only_a_tab_with_no_page() {
+        let refused = |url: &str, loading| Seen {
+            refused: Some("browser.address.web".into()),
+            ..at(url, loading)
+        };
+        let mut tab = page("http://a.test/");
+        tab.read(refused("http://a.test/", false));
+        assert_eq!(tab.error, None, "a mailto link was pressed");
+        // Sent on by the address asked for to one it may not go to.
+        tab.ask("http://b.test/");
+        tab.read(refused("http://a.test/", false));
+        assert_eq!((tab.url.as_str(), &tab.error), ("http://a.test/", &None));
+
+        let mut tab = Tab::default();
+        tab.woke(1);
+        tab.read(refused("http://b.test/", false));
+        tab.read(refused("http://b.test/", false));
+        assert!(tab.error.is_some(), "there is nothing else to show");
     }
 
     #[test]

@@ -36,6 +36,7 @@ use serde_json::{Value, json};
 use ui_base::dray_core::store::home_override;
 use ui_base::pages::{Done, Lent, Said, Size};
 use ui_base::{App, Chromium};
+use ui_pages::browser_pane::policy::{self, Refusal};
 use ui_pages::browser_pane::{BrowserHost, PageContextMenu};
 use ui_pages::{Event, Pages};
 
@@ -45,6 +46,7 @@ use strip::{Seen, Tab, TabInfo, Tabs};
 
 pub use answer::{answer, close_session};
 pub use page::view;
+pub use purge::sweep;
 
 /// Reports the colour at the top of the page, now and whenever it changes.
 const BG_JS: &str = include_str!("engine/background.js");
@@ -108,6 +110,8 @@ pub struct Engine {
     /// When the timer for the next question to come alive runs out.
     prompt: Option<Instant>,
     purges: purge::Purges,
+    /// The sessions with a folder here at launch, until the lists say whose are gone.
+    unswept: Vec<String>,
 }
 
 /// The engine while Chromium is on its way.
@@ -157,9 +161,10 @@ pub fn start(app: &mut App) {
     pages.set_message_waker(waker(&handle, &due));
     pages.download_in_background();
     let mut tabs = Tabs::default();
-    for session in saved() {
-        if let Some(strip) = history::read_strip(&session) {
-            tabs.restore(&session, strip);
+    let unswept = saved();
+    for session in &unswept {
+        if let Some(strip) = history::read_strip(session) {
+            tabs.restore(session, strip);
         }
     }
     // Before a page can open on one.
@@ -184,13 +189,14 @@ pub fn start(app: &mut App) {
         focus: None,
         prompt: None,
         purges: purge::Purges::default(),
+        unswept,
     };
     left.iter().for_each(|folder| engine.purge(folder));
     engine.soon();
     app.part_mut::<Kept>().0 = Some(Box::new(engine));
 }
 
-/// The sessions with a strip on disk.
+/// The sessions with a folder on disk, for a strip, a profile or both.
 fn saved() -> Vec<String> {
     let entries = std::fs::read_dir(browser_dir()).into_iter().flatten().flatten();
     let names = entries.filter_map(|e| e.file_name().into_string().ok());
@@ -469,7 +475,8 @@ impl Engine {
             loading: now.loading || now.has_engine_tab() && !now.engine_confirmed(),
             can_go_back: now.can_go_back,
             can_go_forward: now.can_go_forward,
-            error: now.load_error.clone().or(now.refusal.clone()),
+            error: now.load_error.clone(),
+            refused: now.refusal.clone(),
         };
         let (settled, url) = (!seen.loading, seen.url.clone());
         let ended = self.tabs.change(id, |t| {
@@ -635,6 +642,8 @@ impl Engine {
 
     /// Loads `url` in `tab`, waking one that sleeps, or in a new active tab.
     fn load(&mut self, session: &str, url: &str, tab: Option<i32>) -> Result<i32, String> {
+        // First, since the client only drops one, and the tab would name a page it never left for.
+        refused(url)?;
         let Some(id) = tab else {
             let page = self.make(session, url)?;
             return Ok(self.add(session.into(), page, url.into(), None));
@@ -654,6 +663,7 @@ impl Engine {
     }
 
     fn make(&mut self, session: &str, url: &str) -> Result<u64, String> {
+        refused(url)?;
         let page = self.pages.open(&profiles::dir_of(session), url);
         page.map_err(|why| match self.pages.chromium() {
             Chromium::Ready { .. } => why,
@@ -759,6 +769,16 @@ fn thrown(details: &Value) -> String {
     said.unwrap_or_else(|| "uncaught exception".into())
 }
 
+/// Says no to an address OpenCode's client takes nowhere. The React app loads them all.
+fn refused(url: &str) -> Result<(), String> {
+    let why = match policy::refusal(url, &[]) {
+        None => return Ok(()),
+        Some(Refusal::Credentials) => "Addresses with a user name or password in them can't be opened here.",
+        Some(_) => "Only http and https addresses can be opened here.",
+    };
+    Err(why.into())
+}
+
 /// Why no page can open (`chromium.rs`).
 fn not_ready(status: &Chromium) -> String {
     match status {
@@ -775,6 +795,31 @@ fn not_ready(status: &Chromium) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_address_that_goes_nowhere_is_refused_in_words() {
+        for url in [
+            "http://localhost:3000/",
+            "https://a.test/?q=a@b",
+            "about:blank",
+            "localhost:3000",
+        ] {
+            assert_eq!(refused(url), Ok(()), "{url}");
+        }
+        for url in [
+            "file:///x.html",
+            "data:text/html,hi",
+            "blob:http://a.test/1",
+            "javascript:1",
+            "chrome://gpu",
+            "view-source:http://a.test/",
+        ] {
+            assert!(refused(url).is_err_and(|e| e.contains("http and https")), "{url}");
+        }
+        for url in ["https://user:pass@staging.site", "http://user@a.test/"] {
+            assert!(refused(url).is_err_and(|e| e.contains("password")), "{url}");
+        }
+    }
 
     #[test]
     fn anything_thrown_says_what_it_is() {

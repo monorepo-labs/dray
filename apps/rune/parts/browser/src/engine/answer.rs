@@ -47,6 +47,17 @@ pub fn answer(cmd: &str, args: &Value, app: &mut App) -> Option<Work> {
         let (name, from) = (text(args, "name"), args["from"].as_str().map(String::from));
         return Some(Box::new(move || create(&handle, &name, from.as_deref())));
     }
+    if cmd == "chromium_remove" {
+        let engine = find_mut(app)?;
+        let gone = engine.pages.remove();
+        engine.soon();
+        return Some(Box::new(move || {
+            if let Some(dir) = gone? {
+                std::fs::remove_dir_all(dir).map_err(|e| format!("could not remove Chromium: {e}"))?;
+            }
+            Ok(Value::Null)
+        }));
+    }
     let session = text(args, "sessionId");
     let reply = match cmd {
         "browser_profile_rename" => changed(app, profiles::rename(&text(args, "id"), &text(args, "name"))),
@@ -230,16 +241,20 @@ impl Engine {
                 self.soon();
                 done
             }
-            "chromium_remove" => {
-                self.soon();
-                self.pages.remove().map(|()| Value::Null).map_err(Value::from)
-            }
             _ => return None,
         })
     }
 
     /// Closes a session's tabs, and its own profile once they have.
     pub(super) fn end(&mut self, session: &str) {
+        self.drop_session(session);
+        if uuid::Uuid::parse_str(session).is_ok() && browser_dir().join(session).exists() {
+            self.purge(session);
+        }
+    }
+
+    /// Closes a session's tabs and forgets what is kept for it, bar its folder.
+    pub(super) fn drop_session(&mut self, session: &str) {
         let mine = self.tabs.all.iter().filter(|t| t.session == session);
         for id in mine.map(|t| t.id).collect::<Vec<_>>() {
             self.close(id);
@@ -247,9 +262,6 @@ impl Engine {
         history::forget(session);
         // Told, or an unsettled task's picker still shows the pick it lost.
         self.profiles_moved |= profiles::forget(session).is_some();
-        if uuid::Uuid::parse_str(session).is_ok() && browser_dir().join(session).exists() {
-            self.purge(session);
-        }
         self.soon();
     }
 }
