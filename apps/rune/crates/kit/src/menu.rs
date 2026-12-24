@@ -26,6 +26,7 @@ pub enum Entry<S: 'static> {
 
 pub struct Item<S: 'static> {
     label: String,
+    drawn: Option<Box<El>>,
     detail: Option<String>,
     icon: Option<&'static Icon>,
     hint: Option<String>,
@@ -41,6 +42,7 @@ impl<S: 'static> Item<S> {
     pub fn new(label: impl Into<String>) -> Item<S> {
         Item {
             label: label.into(),
+            drawn: None,
             detail: None,
             icon: None,
             hint: None,
@@ -51,6 +53,12 @@ impl<S: 'static> Item<S> {
             sub: Vec::new(),
             keep_open: false,
         }
+    }
+
+    /// The whole row as the caller draws it, padding included. The label goes on naming it.
+    pub fn drawn(mut self, e: El) -> Self {
+        self.drawn = Some(Box::new(e));
+        self
     }
 
     pub fn icon(mut self, icon: &'static Icon) -> Self {
@@ -292,7 +300,9 @@ impl<S: 'static> Rows<'_, S> {
                 .wrap();
             e = col().hover_group().child(e).child(detail);
         }
-        let e = e.px(6.0).py(4.0).radius(radius::MD).fill(rest);
+        // A drawn row brings its own padding.
+        let e = item.drawn.map_or_else(|| e.px(6.0).py(4.0), |drawn| *drawn);
+        let e = e.radius(radius::MD).fill(rest);
         let mut wired = headless::MenuItem::new(&key, item.label.clone())
             .disabled(item.disabled)
             .visual(e);

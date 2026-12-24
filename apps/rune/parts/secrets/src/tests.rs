@@ -46,6 +46,7 @@ fn stage(
         "reset_vault",
         "unlock_vault",
         "server_invoke",
+        "resume_boat",
     ];
     let seen = sent.clone();
     app.answer_with(&cmds, move |cmd, args| {
@@ -663,4 +664,31 @@ fn a_group_asks_every_machine_and_one_refusal_sends_nothing() {
     assert!(s.sent("answer_secret_requests").is_empty());
     let g = s.state().group("one");
     assert_eq!((g.error.as_deref(), g.sending), (Some("vps is locked"), None));
+}
+
+#[test]
+fn a_stopped_sandbox_wakes_for_a_value_and_not_for_a_decline() {
+    let asleep = |app: &mut App| {
+        machine(app, "box", "box", CHAT);
+        let server = json!({ "id": "box", "name": "box", "kind": "boat", "boat": { "phase": "stopped" } });
+        app.cloud.set_servers(vec![serde_json::from_value(server).unwrap()]);
+    };
+    let mut s = stage(vec![ask(json!({}))], asleep, yes);
+    s.type_in("secret/q/value", "v");
+    s.press("secret/q/share");
+    let order: Vec<String> = s.sent.lock().unwrap().iter().map(|c| c.cmd.clone()).collect();
+    let at = |cmd: &str| order.iter().position(|c| c == cmd);
+    assert!(at("resume_boat").is_some() && at("resume_boat") < at("answer_secret_requests"));
+
+    let mut s = stage(vec![ask(json!({}))], asleep, yes);
+    s.press("secret/q/decline");
+    assert!(s.sent("resume_boat").is_empty());
+    s.answer();
+
+    let refuse = |_: &str, cmd: &str| (cmd == "resume_boat").then(|| Err(json!("no credit left")));
+    let mut s = stage(vec![ask(json!({}))], asleep, refuse);
+    s.type_in("secret/q/value", "v");
+    s.press("secret/q/share");
+    assert_eq!(s.state().single("q").error.as_deref(), Some("no credit left"));
+    assert!(s.sent("answer_secret_requests").is_empty());
 }

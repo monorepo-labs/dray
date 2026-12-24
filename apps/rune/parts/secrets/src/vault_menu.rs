@@ -120,7 +120,7 @@ fn draw(app: &App, ask: &Arc<Ask>, read: &Read, anchor: String, trigger: String,
             let mark = if r.locked {
                 icon(&hero::LOCK_CLOSED, 12.0).label("Vault locked")
             } else {
-                icon(machines::mark(server), 14.0)
+                icon(machines::mark(app, server), 14.0)
             };
             row()
                 .items_center()

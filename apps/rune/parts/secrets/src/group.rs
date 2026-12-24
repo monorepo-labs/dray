@@ -211,7 +211,14 @@ fn share(app: &mut App, asks: &Asks, declines: bool, tx: &mut Tx) {
     let g = group(app, asks);
     g.sending = Some(if declines { Sharing::Decline } else { Sharing::Share });
     g.error = None;
-    seal_all(app, sending, seals);
+    if declines {
+        return deliver(app, sending);
+    }
+    let session = asks[0].session.clone();
+    machines::awake(app, &session, move |app, up| match up {
+        Ok(()) => seal_all(app, sending, seals),
+        Err(e) => failed(app, &sending.asks, sending.opens, e),
+    });
 }
 
 /// A card's answers on their way, those from other machines still to be sealed.
@@ -675,7 +682,7 @@ fn use_from(app: &App, asks: &Asks, r: &Row, from: &str, key: &str, busy: bool) 
     let many = holders.len() > 1;
     let key = format!("{key}/from");
     let name = format!("Use from {}", machine_label(app, from));
-    let shape = field_shaped(app, key.clone(), machines::mark(from), &name, many).w(272.0);
+    let shape = field_shaped(app, key.clone(), machines::mark(app, from), &name, many).w(272.0);
     if !many {
         return shape;
     }
@@ -686,7 +693,7 @@ fn use_from(app: &App, asks: &Asks, r: &Row, from: &str, key: &str, busy: bool) 
             let line = machine_row(
                 app,
                 &row_key,
-                (machines::mark(h), 16.0),
+                (machines::mark(app, h), 16.0),
                 &machine_label(app, h),
                 h == from,
                 locked,

@@ -2,10 +2,11 @@
 //! holds and how its vault stands is `ui_vault`'s.
 
 use rune::{Icon, Tx};
+use ui_base::cloud::boat_asleep;
 use ui_base::dray_core::vault::{Keeper, VaultState};
 use ui_base::icons::dray;
 use ui_base::{App, Reply, Value, error_text, json};
-use ui_vault::{LOCAL, Machines, Sealed, passphrase_problem, server_of_session, vault};
+use ui_vault::{LOCAL, Sealed, passphrase_problem, server_of_session, vault};
 
 /// Its saved secrets sit behind a passphrase nobody has typed yet.
 pub fn passphrase_locked(app: &App, server: &str) -> bool {
@@ -17,23 +18,37 @@ pub fn unset(app: &App, server: &str) -> bool {
     vault(app, server).is_some_and(|v| v.state == VaultState::NoPassphrase)
 }
 
-/// The laptop for this one, the rack for any other. A sandbox's boat waits on
-/// `crates/machines`, which will know which those are.
-pub fn mark(server: &str) -> &'static Icon {
+/// The laptop for this one, the boat for a sandbox, the rack for any other.
+pub fn mark(app: &App, server: &str) -> &'static Icon {
+    let boat = || app.cloud.server(server).is_some_and(|s| s.kind == "boat");
     match server {
         LOCAL => &dray::LAPTOP,
+        _ if boat() => &dray::BOAT,
         _ => &dray::SERVERS,
     }
 }
 
 /// [`mark`] for a machine known by the name a card recorded.
 pub fn mark_named(app: &App, name: &str) -> &'static Icon {
-    let other = app
-        .part::<Machines>()
-        .is_some_and(|m| m.servers.iter().any(|m| m.name == name));
+    if let Some(server) = app.cloud.servers().iter().find(|s| s.name == name) {
+        return mark(app, &server.id);
+    }
     // Both, whichever this is: another client may have written the line.
-    let here = !other && matches!(name, "Mac" | "this machine");
-    mark(if here { LOCAL } else { name })
+    let here = matches!(name, "Mac" | "this machine");
+    mark(app, if here { LOCAL } else { name })
+}
+
+/// Goes on once the machine `session` runs on is up: a sandbox asleep wakes
+/// first, since a value can't wait in this app.
+pub fn awake(app: &mut App, session: &str, then: impl FnOnce(&mut App, Result<(), String>) + Send + 'static) {
+    let server = server_of_session(app, session);
+    if !app.cloud.server(server).is_some_and(|s| boat_asleep(&s)) {
+        return then(app, Ok(()));
+    }
+    let woken = app.cloud.wake_if_asleep(server);
+    app.wait(woken, move |app, woken, _| {
+        then(app, woken.map(drop).map_err(|e| e.to_string()));
+    });
 }
 
 /// A value another machine sealed, as the card's answer.

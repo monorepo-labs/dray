@@ -27,7 +27,7 @@ pub fn draw(
 ) -> El {
     let look = app.look();
     let mark = |c: &VaultChoice| match c.place {
-        VaultPlace::Card => machines::mark(server_of_session(app, &ask.session)),
+        VaultPlace::Card => machines::mark(app, server_of_session(app, &ask.session)),
         VaultPlace::Task => machines::mark_named(app, &c.label),
     };
     if choices.len() < 2 {

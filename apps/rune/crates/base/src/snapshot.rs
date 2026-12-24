@@ -60,6 +60,12 @@ impl App {
         self.set_palette(palette);
     }
 
+    /// Hands the app an event, as the server would.
+    pub fn server_event(&mut self, name: &str, payload: Value, tx: &mut rune::Tx) {
+        let name = name.to_string();
+        self.signal(ui_wire::Signal::Event { name, payload }, tx);
+    }
+
     /// What the server answers each command with. One missing fails, naming itself.
     pub fn answers(&mut self, answers: &[(&str, Value)]) {
         let answer = |v: &Value| {

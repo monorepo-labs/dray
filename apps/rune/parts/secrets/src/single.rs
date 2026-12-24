@@ -310,21 +310,32 @@ fn send(app: &mut App, ask: &Arc<Ask>, answer: Answer, _: &mut Tx) {
     c.sending = Some(answer);
     c.error = None;
 
-    if let (Answer::Elsewhere, Some((name, server))) = (answer, from) {
-        let of = ask.clone();
-        let renamed = (name != ask.name).then(|| server.clone());
+    let of = ask.clone();
+    let go = move |app: &mut App, up: Result<(), String>| {
+        if let Err(e) = up {
+            return failed(app, &of, answer, opens, None, e);
+        }
+        let (Answer::Elsewhere, Some((name, server))) = (answer, from) else {
+            return deliver(app, &of, answer, opens, None, reply, passphrase);
+        };
+        let renamed = (name != of.name).then(|| server.clone());
+        let ask = of.clone();
         let land = move |app: &mut App, sealed, _: &mut Tx| {
             let mut reply = match sealed {
                 Ok(sealed) => machines::sealed_reply(sealed),
-                Err(e) => return failed(app, &of, answer, opens, renamed, e),
+                Err(e) => return failed(app, &ask, answer, opens, renamed, e),
             };
             reply["keep"] = json!(copies);
             reply["always"] = json!(copies);
-            deliver(app, &of, answer, opens, renamed, reply, passphrase);
+            deliver(app, &ask, answer, opens, renamed, reply, passphrase);
         };
-        return seal_from(app, &ask.session, &ask.id, &ask.name, &server, &name, land);
+        seal_from(app, &of.session, &of.id, &of.name, &server, &name, land);
+    };
+    if answer == Answer::Decline {
+        go(app, Ok(()));
+    } else {
+        machines::awake(app, &ask.session, go);
     }
-    deliver(app, ask, answer, opens, None, reply, passphrase);
 }
 
 fn deliver(
@@ -603,7 +614,7 @@ fn auto_switch(app: &App, ask: &Arc<Ask>, c: &Single, key: &str) -> El {
 
 fn reset_rows(app: &App, ask: &Arc<Ask>, read: &Read, c: &Single, key: &str) -> (El, El) {
     let look = app.look();
-    let mark = machines::mark(server_of_session(app, &ask.session));
+    let mark = machines::mark(app, server_of_session(app, &ask.session));
     let count = match ask.saved_names.len() {
         1 => "1 secret".to_string(),
         n => format!("{n} secrets"),
@@ -827,7 +838,7 @@ fn saved_row(app: &App, ask: &Arc<Ask>, read: &Read, c: &Single, key: &str) -> E
     let busy = c.busy();
     let (mark, said) = match read.elsewhere() {
         Some((name, server)) => (
-            machines::mark(server),
+            machines::mark(app, server),
             match name {
                 _ if c.sending == Some(Answer::Elsewhere) => "Sending…".into(),
                 name if name == ask.name => format!("Use from {}", machine_label(app, server)),

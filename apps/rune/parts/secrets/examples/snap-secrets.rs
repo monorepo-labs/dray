@@ -29,6 +29,12 @@ fn chat(app: &mut App, session: &'static str, height: f32, payloads: Vec<Value>)
     fixture::world(app);
     machine(app, "remotebox", "remotebox", "a-chat-there");
     machine(app, "boat-dray", "boat-dray", "a-chat-on-boat");
+    let servers = json!([
+        { "id": "remotebox", "name": "remotebox", "status": "connected", "kind": "linux" },
+        { "id": "boat-dray", "name": "boat-dray", "status": "connected", "kind": "boat" },
+    ]);
+    app.cloud
+        .set_servers(serde_json::from_value(servers).expect("the servers"));
     let kept: &[&str] = &["CLOUDFLARE_API_TOKEN", "DATABASE_URL", "RESEND_API_KEY"];
     holds(app, &[("remotebox", kept)]);
     vault_is(app, LOCAL, Keeper::Keychain, VaultState::Open);
