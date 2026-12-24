@@ -17,7 +17,7 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 - Tree: depth indent 12px on an 8px base, chevrons on dirs, ignored entries dimmed not hidden, selected fill, 1px inset ring for the keyboard cursor, full-path tooltip.
 - Tree is one tab stop. Right expands or steps in; Left collapses or goes to the parent.
 - Dirs list once and are cached; all expanded ones re-list at turn end while active. An unreadable dir keeps its old list.
-- Opening a file expands to it and scrolls to it, also on a repeat open of the same file. It never steals focus from the composer.
+- Opening a file expands to it, also on a repeat open of the same file. It scrolls to it only while the tree has focus. It never steals focus from the composer.
 - Server rules: dirs first, then case-insensitive; `.git .svn .hg .DS_Store Thumbs.db` dropped. A symlinked dir expands.
 - Tree states: "Reading the directory…", "This directory is empty."
 - Open-file tabs: labels add " — parent" for equal names; active tab always shows its close cross, others on hover; tooltip "Close" (⌘W on the active one); middle-click closes; drag reorders; active scrolls into view.
