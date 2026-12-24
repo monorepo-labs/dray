@@ -1,4 +1,4 @@
-use rune::{Cursor, El, Icon, icon, row, text};
+use rune::{Color, Cursor, El, Icon, icon, row, text};
 use ui_theme::{fade, mix, radius, type_};
 
 use crate::{Look, focus_ring, shadows};
@@ -25,12 +25,12 @@ pub enum Size {
 }
 
 impl Size {
-    /// Height, side padding, gap, radius, icon and font size.
+    /// Height, side padding with React's 1px border in it, gap, radius, icon and font size.
     const fn metrics(self) -> (f32, f32, f32, f32, f32, f32) {
         match self {
-            Size::Default => (32.0, 10.0, 6.0, radius::LG, 16.0, 14.0),
-            Size::Sm => (28.0, 10.0, 4.0, radius::MD, 14.0, 12.8),
-            Size::Xs => (24.0, 8.0, 4.0, radius::MD, 12.0, 12.0),
+            Size::Default => (32.0, 11.0, 6.0, radius::LG, 16.0, 14.0),
+            Size::Sm => (28.0, 11.0, 4.0, radius::MD, 14.0, 12.8),
+            Size::Xs => (24.0, 9.0, 4.0, radius::MD, 12.0, 12.0),
             Size::Icon => (32.0, 0.0, 0.0, radius::LG, 16.0, 14.0),
             Size::IconSm => (28.0, 0.0, 0.0, radius::MD, 16.0, 14.0),
             Size::IconXs => (24.0, 0.0, 0.0, radius::MD, 12.0, 12.0),
@@ -56,6 +56,8 @@ pub struct Button {
     icon_size: Option<f32>,
     ui_text: bool,
     muted: bool,
+    ink: Option<Color>,
+    hover_ink: Option<Color>,
     disabled: bool,
     open: Option<bool>,
 }
@@ -74,6 +76,8 @@ impl Button {
             icon_size: None,
             ui_text: false,
             muted: false,
+            ink: None,
+            hover_ink: None,
             disabled: false,
             open: None,
         }
@@ -133,6 +137,18 @@ impl Button {
         self
     }
 
+    /// A colour at rest in place of the variant's own, which it takes on hover.
+    pub fn ink(mut self, ink: Color) -> Self {
+        self.ink = Some(ink);
+        self
+    }
+
+    /// The colour hovering gives it, where that is not the variant's own.
+    pub fn hover_ink(mut self, ink: Color) -> Self {
+        self.hover_ink = Some(ink);
+        self
+    }
+
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -169,7 +185,8 @@ impl Button {
                 (fade(c.destructive, rest), fade(c.destructive, over), c.destructive)
             }
         };
-        let rest_ink = if self.muted { c.muted_foreground } else { ink };
+        let rest_ink = self.ink.unwrap_or(if self.muted { c.muted_foreground } else { ink });
+        let over_ink = self.hover_ink.unwrap_or(ink);
         let held = self.open == Some(true);
 
         let mut e = row()
@@ -191,10 +208,10 @@ impl Button {
             _ => e,
         };
         let tint = |e: El| {
-            if self.muted {
-                e.color(rest_ink).group_color(ink)
+            if rest_ink == over_ink {
+                e.color(rest_ink)
             } else {
-                e.color(ink)
+                e.color(rest_ink).group_color(over_ink)
             }
         };
         if let Some(i) = self.icon {
@@ -219,7 +236,7 @@ impl Button {
             None => e.press_offset(0.0, 1.0),
         };
         if self.disabled {
-            e = e.disabled(true).dim(0.5);
+            e = e.disabled(true).layer_opacity(0.5);
         }
         focus_ring(look, e)
     }
