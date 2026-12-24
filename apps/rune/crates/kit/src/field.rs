@@ -120,18 +120,17 @@ pub fn kbd(look: &Look, label: &str) -> El {
 /// `spinner.tsx`: a 15% arc on a faint ring, once round in 0.4s.
 pub fn spinner(size: f32, ink: rune::Color) -> El {
     let arc = |share: f32, color| {
-        let path = Path::arc([size / 2.0; 2], size / 2.0 - 1.0, 0.0, std::f32::consts::TAU * share);
+        let path = Path::arc([size / 2.0; 2], size * 6.0 / 16.0, 0.0, std::f32::consts::TAU * share);
         canvas(
             Shape::new()
-                .stroke_path(&path, 2.0, LineCap::Round, color)
+                .stroke_path(&path, size / 8.0, LineCap::Round, color)
                 .view_box(size, size),
         )
         .absolute(0.0, 0.0)
         .size(size, size)
     };
     el().size(size, size)
-        .role("status")
-        .label("Loading")
+        .a11y_hidden()
         .child(arc(1.0, fade(ink, 0.2)))
         .child(arc(0.15, ink).looping(rune::LoopSpec::rotation(0.4)))
 }

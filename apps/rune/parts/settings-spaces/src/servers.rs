@@ -36,8 +36,6 @@ pub struct Known {
     asked: usize,
     /// `None` where there is no browser to have any.
     pub profiles: Option<Profiles>,
-    /// A project's move is still being written.
-    pub moving: bool,
 }
 
 /// One machine of the reader's list.

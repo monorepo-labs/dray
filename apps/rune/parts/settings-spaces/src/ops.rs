@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 use ui_base::dray_core::projects::Project;
 use ui_base::{Action, App, Reply, error_text};
 
+use crate::servers;
 use crate::space::{inherit_spaces, move_by, order_projects, project_key, space_names, split_path};
-use crate::{State, servers, state};
 
 /// Spaces declared here. Membership is a tag on the project; a space with
 /// nothing in it has nowhere else to live.
@@ -163,10 +163,8 @@ fn land(app: &mut App, reply: Reply, tx: &mut Tx) {
 
 /// Moves a project. The order is this device's, since it may interleave
 /// machines; the project's own server puts it after the neighbour it now follows.
-pub fn move_project(app: &mut App, path: &str, delta: isize) {
-    if state(app).known.moving {
-        return;
-    }
+/// `writing` is let go once that has answered.
+pub fn move_project(app: &mut App, path: &str, delta: isize, writing: impl Send + 'static) {
     let drawn: Vec<String> = projects(app).into_iter().map(|p| p.path).collect();
     let after = move_by(&drawn, path, delta);
     if after == drawn {
@@ -178,13 +176,12 @@ pub fn move_project(app: &mut App, path: &str, delta: isize) {
     if step == 0 {
         return;
     }
-    app.part_mut::<State>().known.moving = true;
     app.call(
         "move_project",
         json!({ "path": path, "delta": step }),
-        |app, reply, tx| {
-            app.part_mut::<State>().known.moving = false;
+        move |app, reply, tx| {
             land(app, reply, tx);
+            drop(writing);
         },
     );
 }
@@ -297,11 +294,10 @@ mod tests {
     #[test]
     fn a_move_is_drawn_at_once_and_asked_of_the_server() {
         let mut app = world(&[("move_project", list(&[(SITE, None), (DRAY, None)]))]);
-        move_project(&mut app, DRAY, 1);
+        move_project(&mut app, DRAY, 1, ());
         let drawn: Vec<_> = projects(&app).into_iter().map(|p| p.path).collect();
         assert_eq!(drawn, [SITE, DRAY]);
         assert_eq!(app.store.projects[0].path, SITE);
-        assert!(!state(&app).known.moving);
     }
 
     #[test]

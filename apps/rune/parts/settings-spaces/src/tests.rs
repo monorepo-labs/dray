@@ -227,8 +227,8 @@ fn asking_for_a_new_space_again_keeps_what_is_typed() {
 #[test]
 fn a_row_dragged_past_two_others_lands_after_them() {
     let mut rt = open("spaces");
-    let (x, y) = middle(&rt, "row/Work");
-    let to = middle(&rt, "row/Side").1;
+    let (x, y) = middle(&rt, "Work");
+    let to = middle(&rt, "Side").1;
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
     for step in 1..=10 {
@@ -244,8 +244,8 @@ fn a_row_dragged_past_two_others_lands_after_them() {
 #[test]
 fn a_drag_starts_on_no_button_and_escape_drops_it() {
     let mut rt = open("spaces");
-    let to = middle(&rt, "row/Side").1;
-    for (key, escape) in [("space/Work/rename", false), ("row/Work", true)] {
+    let to = middle(&rt, "Side").1;
+    for (key, escape) in [("space/Work/rename", false), ("Work", true)] {
         let (x, y) = middle(&rt, key);
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);
@@ -263,7 +263,7 @@ fn a_drag_starts_on_no_button_and_escape_drops_it() {
 #[test]
 fn arrows_on_a_grip_move_its_row_and_focus_goes_with_it() {
     let mut rt = open("spaces");
-    rt.update(|_, tx| tx.focus("row/Work/grip", true));
+    rt.update(|_, tx| tx.focus("grip", true));
     rest(&mut rt);
     press(&mut rt, Key::Down, Mods::NONE);
     press(&mut rt, Key::Down, Mods::NONE);

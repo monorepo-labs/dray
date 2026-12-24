@@ -9,6 +9,8 @@ use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant, input};
 use ui_base::{Action, App, SHORTCUTS, Shortcut, chord, keycaps, label, radius, type_};
 
+use ui_settings_rows::{Section, card, header_action, note, notes};
+
 use crate::chords::{self, DIGIT_ROWS, DigitRow, Group, Held};
 use crate::{State, rows, state};
 
@@ -38,7 +40,7 @@ fn mine(app: &mut App) -> &mut Shortcuts {
 }
 
 /// "Reset all to defaults", in the page's heading once anything has moved.
-pub fn action(app: &App) -> Option<El> {
+fn action(app: &App) -> Option<El> {
     chords::any_own(app).then(|| {
         rows::quiet_button(
             app.look(),
@@ -53,6 +55,9 @@ pub fn action(app: &App) -> Option<El> {
 /// The tab's body.
 pub fn tab(app: &App) -> El {
     let look = app.look();
+    if let Some(e) = action(app) {
+        header_action(e);
+    }
     let query = state(app).shortcuts.query.text.trim().to_lowercase();
     let matches =
         |label: &str, group: &str| query.is_empty() || [label, group].iter().any(|s| s.to_lowercase().contains(&query));
@@ -69,7 +74,7 @@ pub fn tab(app: &App) -> El {
             .map(|r| digit_row(app, r));
         let found: Vec<El> = shortcuts.chain(digits).collect();
         if !found.is_empty() {
-            blocks.push(rows::section(look, title, None, rows::card(look, found)));
+            blocks.push(Section::new(title).child(card(look, found)).build(look).key(title));
         }
     }
     let island = matches("Open Dray Island", "Dray Island");
@@ -123,7 +128,7 @@ fn island_note(app: &App) -> El {
         )
         .on_press(|app: &mut App, tx: &mut Tx| app.act(Action::OpenSettings("island"), tx));
     let line = row().gap(3.0).child(rows::detail(look, line)).child(link);
-    rows::notes([rows::note(look, &lucide::RECTANGLE_HORIZONTAL, line)])
+    notes([note(look, &lucide::RECTANGLE_HORIZONTAL, line)])
 }
 
 /// One row: its name, a way back where it has moved, its keys, and a refusal under it.

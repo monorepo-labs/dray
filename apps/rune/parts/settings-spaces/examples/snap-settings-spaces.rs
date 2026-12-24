@@ -7,6 +7,7 @@
 use part_settings_spaces::SettingsSpaces;
 use rune::{El, TextStyle, col, el, row, text};
 use ui_base::{App, Part, Place, Value, fixture, json, snapshot};
+use ui_settings_rows::with_heading;
 
 /// `text-lg/7 font-medium tracking-tight`, as the Settings page writes its titles.
 const TITLE: TextStyle = TextStyle {
@@ -165,13 +166,14 @@ fn show(app: &mut App, tab: &'static str) {
 
 fn page(app: &App, tab: &'static str, title: &'static str) -> El {
     let look = app.look();
+    let (body, heading) = with_heading(|| app.draw(Place::SettingsTab(tab)));
     let title = text(title).font(TITLE).color(look.c.foreground);
     let head = row()
         .h(32.0)
         .items_center()
         .child(title)
         .child(el().grow(1.0))
-        .children(app.draw(Place::SettingsHeader(tab)));
+        .children(heading.actions);
     col()
         .w(640.0)
         .h_full()
@@ -180,5 +182,5 @@ fn page(app: &App, tab: &'static str, title: &'static str) -> El {
         .gap(16.0)
         .fill(look.sheet())
         .child(head)
-        .children(app.draw(Place::SettingsTab(tab)))
+        .children(body)
 }

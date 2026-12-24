@@ -779,6 +779,7 @@ dependencies = [
  "part-vault-settings",
  "rune",
  "ui-base",
+ "ui-prs",
  "ui-vault",
 ]
 
@@ -2345,9 +2346,14 @@ dependencies = [
 name = "part-holiday"
 version = "0.1.0"
 dependencies = [
+ "futures",
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-kit",
+ "ui-theme",
 ]
 
 [[package]]
@@ -2372,6 +2378,7 @@ dependencies = [
 name = "part-media"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "rune",
  "serde_json",
  "ui-base",
@@ -2444,7 +2451,10 @@ dependencies = [
 name = "part-pulls"
 version = "0.1.0"
 dependencies = [
+ "log",
+ "regex",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
 ]
@@ -2465,6 +2475,7 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-markdown",
 ]
 
 [[package]]
@@ -2529,6 +2540,7 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-settings-rows",
 ]
 
 [[package]]
@@ -2553,6 +2565,7 @@ dependencies = [
 name = "part-sign-in"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "rune",
  "serde_json",
  "ui-base",
@@ -2589,9 +2602,11 @@ dependencies = [
 name = "part-terminal"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
  "serde_json",
  "ui-base",
+ "vt100",
 ]
 
 [[package]]
@@ -2607,7 +2622,10 @@ dependencies = [
 name = "part-tracker-settings"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
 ]
@@ -4640,6 +4658,7 @@ dependencies = [
  "log",
  "rune",
  "serde_json",
+ "ui-cloud",
  "ui-faces",
  "ui-icons",
  "ui-kit",
@@ -4653,6 +4672,17 @@ dependencies = [
 [[package]]
 name = "ui-cloud"
 version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dray",
+ "futures",
+ "log",
+ "serde",
+ "serde_json",
+ "tokio",
+ "ui-wire",
+ "uuid",
+]
 
 [[package]]
 name = "ui-code"
@@ -4694,6 +4724,7 @@ version = "0.1.0"
 dependencies = [
  "rune",
  "rune-kit-core",
+ "ui-base",
  "ui-icons",
  "ui-theme",
 ]
@@ -4715,6 +4746,15 @@ dependencies = [
 [[package]]
 name = "ui-open-with"
 version = "0.1.0"
+dependencies = [
+ "base64",
+ "log",
+ "rune",
+ "serde",
+ "serde_json",
+ "tokio",
+ "ui-base",
+]
 
 [[package]]
 name = "ui-pages"
@@ -4727,10 +4767,24 @@ version = "0.1.0"
 [[package]]
 name = "ui-prs"
 version = "0.1.0"
+dependencies = [
+ "dray",
+ "log",
+ "regex",
+ "rune",
+ "serde",
+ "serde_json",
+ "ui-base",
+]
 
 [[package]]
 name = "ui-settings-rows"
 version = "0.1.0"
+dependencies = [
+ "log",
+ "rune",
+ "ui-base",
+]
 
 [[package]]
 name = "ui-signin"
@@ -4767,6 +4821,8 @@ version = "0.1.0"
 dependencies = [
  "log",
  "rune",
+ "rune-kit-core",
+ "ui-base",
 ]
 
 [[package]]

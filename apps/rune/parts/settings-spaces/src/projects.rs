@@ -7,6 +7,8 @@ use ui_base::icons::{dray, lucide};
 use ui_base::kit::{At, Button, Entry, Item, Size, Variant, spinner};
 use ui_base::{App, type_};
 
+use ui_settings_rows::{CardRow, IconTile, card};
+
 use crate::servers::{self, Stage};
 use crate::space::github_slug;
 use crate::{ops, rows, spaces, state};
@@ -16,11 +18,11 @@ pub fn tab(app: &App) -> El {
     let look = app.look();
     let projects = ops::projects(app);
     let rows = if projects.is_empty() {
-        vec![rows::empty_row(look, &dray::FOLDER, "No projects", None)]
+        vec![rows::empty_row(look, &dray::FOLDER, "No projects").build(look)]
     } else {
         projects.iter().map(|p| project_row(app, p)).collect()
     };
-    rows::page("tab/projects", vec![rows::card(look, rows)])
+    rows::page("tab/projects", vec![card(look, rows)])
 }
 
 /// Somewhere a project's bot tasks can start.
@@ -74,13 +76,17 @@ fn project_row(app: &App, project: &Project) -> El {
         spaces::float(app, &id, |menu| menu.width(224.0), entries);
     }
     let old = project.runs_on.as_deref().filter(|id| servers::too_old(app, id));
-    rows::card_row(
-        rows::tile(look, &dray::FOLDER, false),
-        rows::name(look, &project.name),
-        github_slug(project.remote.as_deref()).map(|slug| rows::detail(look, slug)),
-        vec![rows::detail(look, "Bot tasks"), trigger],
-        old.map(|id| update_line(app, &project.path, id)),
-    )
+    let mut e = CardRow::new(project.name.as_str())
+        .icon(IconTile::new(&dray::FOLDER).build(look))
+        .child(rows::detail(look, "Bot tasks"))
+        .child(trigger);
+    if let Some(slug) = github_slug(project.remote.as_deref()) {
+        e = e.detail(slug);
+    }
+    if let Some(id) = old {
+        e = e.below(update_line(app, &project.path, id));
+    }
+    e.build(look)
 }
 
 /// The small button's own text.
@@ -105,7 +111,7 @@ fn choice_row(app: &App, project: &Project, choice: Choice) -> Entry<App> {
         .children(on.then(|| icon(&lucide::CHECK, 14.0).color(ink)));
     let path = project.path.clone();
     Item::new(choice.label)
-        .content(inside)
+        .drawn(inside.px(6.0).py(4.0))
         .on_select(move |app: &mut App, _: &mut Tx| {
             if !on {
                 ops::set_runs_on(app, &path, choice.id.as_deref());

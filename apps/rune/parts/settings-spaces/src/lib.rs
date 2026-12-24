@@ -3,7 +3,6 @@
 mod chords;
 mod ops;
 mod projects;
-mod reorder;
 mod rows;
 mod servers;
 mod shortcuts;
@@ -49,7 +48,6 @@ impl Part for SettingsSpaces {
             Place::SettingsTab("shortcuts") => shortcuts::tab(app).on_unmount(|app: &mut App, _| {
                 app.part_mut::<State>().shortcuts = Default::default();
             }),
-            Place::SettingsHeader("shortcuts") => return shortcuts::action(app),
             Place::SettingsTab("spaces") => spaces::tab(app)
                 .on_mount(|app: &mut App, tx| {
                     if state(app).start_naming {
