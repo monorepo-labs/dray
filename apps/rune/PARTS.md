@@ -13,10 +13,10 @@ Every screen and behaviour of the React app (`apps/desktop/src`), cut into jobs 
 
 | | Jobs | React lines |
 |---|---|---|
-| Wave 1 | 26 | 42,214 |
+| Wave 1 | 26 | 42,503 |
 | Wave 2 | 38 | 50,124 |
-| Wave 3 | 22 | 22,120 |
-| All | 86 | 114,908 in 534 files |
+| Wave 3 | 22 | 22,151 |
+| All | 86 | 115,228 in 536 files |
 
 <!-- /totals -->
 
@@ -90,7 +90,7 @@ Files: `App.tsx` `main.tsx` `components/CrashScreen.tsx` `hooks/useHotkey.ts` `h
 
 ### wire
 
-`crates/wire` · needs nothing · [cases](port/wire.md) · 796 lines
+`crates/wire` · needs nothing · [cases](port/wire.md) · 810 lines
 
 The one door to every server. **Done**: attach, call and reconnect; routing by server, path or session, with paths qualified both ways; dropping a read; files over each server's `/file`, This Mac's too, which refuses all but attachments, recordings and a video `read_file` opened; uploads; asking an old server to restart; whether this machine is offline; the resync folds. `cargo run -p ui-wire --example wire-log` shows it on a scratch server.
 
@@ -104,7 +104,7 @@ Files: `lib/transport.ts` `lib/network.ts` `lib/resync.ts` `lib/keep.ts`
 
 ### kit-controls
 
-`crates/kit` (`button` `dialog` `alert` `field` `tabs` `keys` `tooltip` `copied` `escape`) · needs `theme` `icons` · [cases](port/kit.md) · 1,147 lines
+`crates/kit` (`button` `dialog` `alert` `field` `tabs` `keys` `tooltip` `copied` `escape`) · needs `theme` `icons` · [cases](port/kit.md) · 1,151 lines
 
 Button, dialog, alert, input, switch, tooltip, key caps, segmented control. **Done.** `./snap kit` draws them all, and `fixtures/buttons.json` holds every colour React's buttons compute to, in every palette.
 
@@ -145,7 +145,7 @@ Files: `components/AgentIcon.tsx` `components/AppIcon.tsx` `components/DrayIcons
 
 ### faces
 
-`crates/faces` · needs `theme` · [cases](port/faces.md) · 1,249 lines
+`crates/faces` · needs `theme` · [cases](port/faces.md) · 1,273 lines
 
 Bot faces, people, the working orb. **Done.** See them with `./snap faces`.
 
@@ -228,7 +228,7 @@ Files: `hooks/useReachableSessions.ts` `lib/projectGroups.ts` `lib/groups.ts` `l
 
 ### store-chats
 
-`crates/store` (`chat` `load` `send` `lost` `picks` `seen` `events` `older` `keep` `cloud`), `crates/base` (`chats` `hover`) · needs `wire` · [cases](port/store.md) · 5,451 lines
+`crates/store` (`chat` `load` `send` `lost` `picks` `seen` `events` `older` `keep` `cloud`), `crates/base` (`chats` `hover`) · needs `wire` · [cases](port/store.md) · 5,506 lines
 
 Transcripts: load, page, stream, evict, send, queue, fork, reconnect and read marks. **Done** for the server on this machine.
 
@@ -320,7 +320,7 @@ Files: `components/settings/SettingRow.tsx` `components/settings/SettingsCard.ts
 
 ### signin
 
-`crates/signin` · needs `kit-controls` `wire` `term` · [cases](port/accounts.md) · 718 lines
+`crates/signin` · needs `kit-controls` `wire` `term` · [cases](port/accounts.md) · 721 lines
 
 Signing an agent in: the dialog, the method picker, the account list behind it. Five screens open it. **Done.** A screen calls `dialog::open` from a handler and `dialog::float` while drawing. Servers other than This Mac answer through `Machines`, which `machines` and `cloud` fill in. `ServerUpdateLine.tsx`'s lines are here too (`failure`), since a part can't draw another's.
 
@@ -330,15 +330,17 @@ Files: `components/AgentSignIn.tsx` `components/settings/SignInMethod.tsx` `comp
 
 ### vault
 
-`crates/vault` · needs `kit-controls` `wire` · [cases](port/secrets.md) · 459 lines
+`crates/vault` · needs `kit-controls` `wire` · [cases](port/secrets.md) · 588 lines
 
 The vault's state on each server and its unlock form. **Done.** `Vaults` is a part that listens; `unlock_card` and `unlock_form` are drawn by whoever holds the place (`secrets`, `bot-tasks`, `servers`). Two stand-ins: `src/machines.rs` until `machines` lands, and `seal_from` does not wake a stopped sandbox until `cloud` does.
 
-Files: `components/chat/VaultUnlock.tsx` `lib/serverSecrets.ts` `lib/serverVault.ts` `lib/vaultWait.ts`
+**A form that takes a secret** wraps each such field in `secret_field(key, …)` and itself in `secret_form(app, …, &keys)`, holds a try with the kit's `busy` in place of `disabled`, and calls `keep_caret` as it sends. The caret then stays through a wrong try and a press on the card, and what is typed as the card closes goes nowhere (`src/keys.rs`). A cover's `key_first` must ask `ends_with_field` first, since the window gives its keys to the top cover alone.
+
+Files: `components/chat/VaultUnlock.tsx` `lib/serverSecrets.ts` `lib/serverVault.ts` `lib/vaultWait.ts` `lib/secretKeys.ts`
 
 ### cloud
 
-`crates/cloud` · needs `wire` · [cases](port/sandboxes.md) · 1,796 lines
+`crates/cloud` · needs `wire` · [cases](port/sandboxes.md) · 1,829 lines
 
 Which machine a task runs on: Dray Cloud, Boat and the other providers. Data only. **Done**, as `app.cloud`: a view reads it, a handler asks it, `app.wait(…)` hands back what a call answers. Left, and not here: `machines` must feed it the server list (`set_servers`) and answer the app-only commands; `servers.rs` is a stand-in until then.
 
@@ -376,7 +378,7 @@ Files: `lib/chromium.ts`
 
 ### desktop
 
-`parts/desktop` · needs `base` `wire` · [cases](port/desktop.md) · 207 lines
+`parts/desktop` · needs `base` `wire` · [cases](port/desktop.md) · 234 lines
 
 What only the OS does: the native menu, single instance, deep links, dock badge, banners, idle, window place, quitting, telling the server which chat is on screen. **Works.** The notes list all 111 app-only commands with their owners. It hears the window through `Part::window` and answers its commands through `Part::answer`; copy that for yours.
 
@@ -559,7 +561,7 @@ Files: `components/NoticeStack.tsx` `components/BoatWarnings.tsx` `hooks/useNoti
 
 ### composer-notices
 
-`parts/composer-notices` · needs `signin` `cloud` · [cases](port/notices.md) · 588 lines
+`parts/composer-notices` · needs `signin` `cloud` · [cases](port/notices.md) · 591 lines
 
 What sits above the composer when it can't send: offline, logged out, agent missing, sandbox asleep. **Done.** `choose.rs` holds App.tsx's order. `Away` is what `machines` and `cloud` have to fill; until then offline, asleep and the cloud steps draw only in snapshots. Left for others:
 
@@ -595,13 +597,13 @@ Files: `components/chat/ImageLightbox.tsx` `components/chat/ProofVideo.tsx` `com
 
 ### secrets
 
-`parts/secrets` · needs `vault` `signin` · [cases](port/secrets.md) · 2,041 lines
+`parts/secrets` · needs `vault` `signin` · [cases](port/secrets.md) · 2,050 lines
 
 Secret request and sign-in cards.
 
 **Done**, the Unlock vault card with them. A card is any `Place::Ask` that names a secret; the lines are `Place::Row`. Waiting on others: `machines` for the servers themselves (`ui_vault::Machines` and `app.cloud.set_servers`) and for holding a decline while a server is down.
 
-Files: `components/chat/SecretRequest.tsx` `components/chat/SecretPicker.tsx` `components/chat/SignInRequest.tsx` `components/chat/VaultMachinePicker.tsx` `components/chat/VaultMenu.tsx` `hooks/useSecretParties.ts` `lib/secretPicker.ts` `lib/vaultChoices.ts` `lib/secretKeys.ts`
+Files: `components/chat/SecretRequest.tsx` `components/chat/SecretPicker.tsx` `components/chat/SignInRequest.tsx` `components/chat/VaultMachinePicker.tsx` `components/chat/VaultMenu.tsx` `hooks/useSecretParties.ts` `lib/secretPicker.ts` `lib/vaultChoices.ts`
 
 ### right-panel
 
@@ -807,7 +809,7 @@ Files: `components/AccountGate.tsx` `components/SignInGate.tsx` `lib/signInGate.
 
 ### holiday
 
-`parts/holiday` · needs `theme` · [cases](port/holiday.md) · 2,649 lines
+`parts/holiday` · needs `theme` · [cases](port/holiday.md) · 2,637 lines
 
 The Christmas scene. **Done.** The frame draws its scene, and `new-task` its foot. The days and the pref are `ui_base::holiday`, which `Holiday mode` in Settings sets. It waits on `composer`: draw `Place::OnWordmark` over the 120×40 wordmark, and send `Action::Lies` with where the whole form (wordmark, toolbar and box) and its open list lie, `None` once gone.
 
@@ -949,6 +951,8 @@ Settings' Agents tab. **Done.** It also answers `ServerAgents`, the last step of
 Settings' Agents tab. **Done.** It also answers `ServerAgents`, the last step of installing Dray (`add-server`), whose dialog draws it inside `with_heading`. Its accounts, form fields and calls to a server are `ui-signin`'s. Stand-in until its job lands: `src/picks.rs` (`pickers`). `machines` fills `State::machines`, which leaves the server picker empty until then, and `ui_signin::Machines`, and sends `set_bot_auto_merge` to the bot's own server: `state::set_auto_merge` asks `LOCAL`. On another server, GitHub's Sign in and an agent's say what to run instead of running it: `run_gh_login` and `run_server_login` need the core's connections (`machines`). Left: with no task open, agents are asked in the newest project's folder, where React uses the composer's pick, now `store.project`; `agent_availability` is read here and by the store at once; `acp_agents_changed` re-reads this machine whichever server said it, though `Part::event_from` now names it; `gh_install` repeats `ui_prs::cli_fix_command`.
 >>>>>>> a4d9544ddcc1628ac6ff89d0d8615c2a4918134b
 
+From `secret-focus`: wrap the key form in `ui_vault::secret_form`. Its field is a `secret_field` already.
+
 Files: `components/settings/AccountsSettings.tsx` `components/settings/AcpAgents.tsx` `components/settings/AddAgentMenu.tsx` `components/settings/BotAutoMerge.tsx`
 
 ### assistants
@@ -963,7 +967,7 @@ Files: `components/settings/AccountCard.tsx` `components/settings/AssistantsSett
 
 ### vault-settings
 
-`parts/vault-settings` · needs `settings-rows` `vault` · [cases](port/secrets.md) · 774 lines
+`parts/vault-settings` · needs `settings-rows` `vault` · [cases](port/secrets.md) · 780 lines
 
 Settings' Vault tab. **Done.** It answers `SettingsTab("secrets")` and puts Add secret beside the title with `header_action`. The vault itself is `crates/vault`'s.
 
@@ -991,11 +995,13 @@ Adding a server: address, host key, setting one up, Tailscale. **Done**, against
 - `servers`: send `Add`, `Trust` and `SetUp` to open the dialogs, `Orgs` when the orgs move, `Leave` when the tab goes; take `PickTailscale` and `Link` (React's `linkWhenUp`).
 - `accounts`: `ServerAgents` is the setup's last step. What it hands `header_lead` and `header_action` goes in the footer, and a lead, which is a form's way back, hides Done.
 
+From `secret-focus`: the token field wants `ui_vault::secret_field` and its form `secret_form`.
+
 Files: `components/settings/ServerSetupDialog.tsx` `components/settings/TailscaleSetup.tsx` `lib/tailscale.ts`
 
 ### tracker-settings
 
-`parts/tracker-settings` · needs `settings-rows` `issue-data` · [cases](port/issues.md) · 654 lines
+`parts/tracker-settings` · needs `settings-rows` `issue-data` · [cases](port/issues.md) · 657 lines
 
 Connecting Linear, GitHub, GitLab and plugins. **Done.** It answers `SettingsTab("integrations")` with its two lists only: `settings` draws that tab's other cards above them. The dialog goes up from `Action::ConnectTracker(id)`, on any page.
 
@@ -1007,7 +1013,7 @@ Files: `components/trackers/ConnectDialog.tsx` `components/trackers/FirstTracker
 
 ### sandboxes
 
-`parts/sandboxes` · needs `settings-rows` `cloud` `signin` · [cases](port/sandboxes.md) · 2,069 lines
+`parts/sandboxes` · needs `settings-rows` `cloud` `signin` · [cases](port/sandboxes.md) · 2,091 lines
 
 Settings' Sandboxes tab: accounts, keys, sign-ins. **Done**: `./snap sandboxes`. `sandbox-bases` draws `Place::SandboxSize` and `Place::SandboxBases` in each account's block, `plugin-market` draws `Place::PluginMarket` at the foot, and both hear or send `Action::SandboxChanged` and `Action::ConnectSandbox`. One stand-in to swap out: `stand_in/`, for `crates/signin`'s method form and update lines.
 
@@ -1022,6 +1028,8 @@ A project's base: its setup, building it, the log. Also the lower half of `Sandb
 Left:
 - `updates` could answer `latest_dray` through `Part::answer`; until then no Dray update is offered on a base.
 - `machines`: every call goes to This Mac. `state::call` should go through `app.cloud.sandbox_api(id)` to `boat_key_server(id)`, and `Account::release` take that server's.
+
+From `secret-focus`: a saved env value, a password field in React, wants `ui_vault::secret_field`. It has no form.
 
 Files: `components/settings/CloudSettings.tsx`
 
@@ -1048,6 +1056,8 @@ Files: `components/settings/PluginMarket.tsx` `components/InstallCount.tsx` `lib
 `parts/onboarding` · needs `sign-in` `signin` · [cases](port/onboarding.md) · 1,382 lines
 
 First launch: the welcome, agents, tools, a project.
+
+From `secret-focus`: this is a cover, so its `key_first` must ask `ui_vault::ends_with_field` before anything else.
 
 Files: `components/onboarding/Onboarding.tsx` `components/onboarding/Welcome.tsx` `components/onboarding/agents.tsx` `components/onboarding/MuteButton.tsx` `components/onboarding/onboarding.css` `components/onboarding/state.ts` `components/onboarding/welcomeSounds.ts`
 
