@@ -278,12 +278,3 @@ fn sessions_not_named_keep_their_space() {
     assert!(file(&mut web, "a", None));
     assert_eq!(web.spaces.keys().collect::<Vec<_>>(), ["b"]);
 }
-
-#[test]
-fn a_download_says_how_far_along_it_is() {
-    let at = |received, total| Chromium::Downloading { received, total };
-    assert_eq!(at(129, 200).percent(), 64);
-    assert_eq!(at(5, 0).percent(), 0);
-    assert_eq!(at(1, 2).describe(), "Downloading Chromium for the browser… 50%");
-    assert!(at(1, 2).busy() && !Chromium::Absent.busy());
-}

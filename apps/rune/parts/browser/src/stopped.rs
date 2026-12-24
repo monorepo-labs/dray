@@ -2,13 +2,14 @@
 //! where it ran and since when, a way to ask for it back, and what still runs.
 
 use rune::{El, TextStyle, col, icon, row, text};
+use ui_base::faces::Face;
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant, spinner};
 use ui_base::{App, type_};
 
 use crate::calls::{self, Owner, web};
 use crate::chrome::tool_wash;
-use crate::start::{face, groups, unseen, watch};
+use crate::start::{groups, unseen, watch};
 use crate::web::{Ask, Pane, Stopped, Tab, Web};
 
 /// How long ago a server stopped, in the page's own sentence.
@@ -75,7 +76,7 @@ pub fn stopped(app: &App, w: &Web, pane: &Pane, tab: &Tab, gone: &Stopped) -> El
                 .min_w(0.0)
                 .gap(6.0)
                 .items_center()
-                .child(face(look, &t.session_id, 14.0, false))
+                .child(Face::new(t.session_id.as_str(), None).size(14.0).el(look))
                 .child(ui(t.title.clone(), c.foreground).truncate().min_w(0.0).shrink())
         }))
         .child(fact(&lucide::SERVER, machine))
@@ -93,11 +94,12 @@ pub fn stopped(app: &App, w: &Web, pane: &Pane, tab: &Tab, gone: &Stopped) -> El
         button(look, "ask", label, Variant::Default, sending, sending || sent)
             .on_press(move |app: &mut App| calls::ask_restart(app, &of, id, &who, port))
     });
-    let again = pane.clone();
+    let here = format!("stopped/{id}/{}", pane.key());
+    let (again, page) = (pane.clone(), here.clone());
     let retry = button(look, "retry", "Retry", Variant::Outline, gone.retrying, gone.retrying)
         .hover_fill(tool_wash(look))
         .on_press(move |app: &mut App| {
-            calls::read_servers(app, &again.session);
+            calls::reread(app, &page);
             calls::navigate(app, &again, "reload");
         });
     let error = match state {
@@ -124,7 +126,7 @@ pub fn stopped(app: &App, w: &Web, pane: &Pane, tab: &Tab, gone: &Stopped) -> El
         .child(row().pt(4.0).gap(8.0).children(ask).child(retry))
         .children(error);
 
-    let running = groups(app, browser, &owners);
+    let running = groups(app, &here, browser, &owners);
     let list = (!running.is_empty()).then(|| {
         // The list sits apart from the buttons, a page of its own below the answer.
         col().mt(44.0).w_full().max_w(384.0).gap(16.0).children(running)
@@ -132,9 +134,7 @@ pub fn stopped(app: &App, w: &Web, pane: &Pane, tab: &Tab, gone: &Stopped) -> El
     let left = (browser.clone(), id);
     // What was asked is this visit's: another tab's, or this one's again, starts over.
     let visit = unseen("visit").on_unmount(move |app: &mut App, _| {
-        let w = web(app);
-        w.asked.remove(&left);
-        w.returned.remove(&left.1);
+        web(app).asked.remove(&left);
     });
     let column = col()
         .w_full()
@@ -142,7 +142,7 @@ pub fn stopped(app: &App, w: &Web, pane: &Pane, tab: &Tab, gone: &Stopped) -> El
         .gap(20.0)
         .child(answer)
         .children(list)
-        .child(watch(app, pane, &owners, &format!("stopped/{id}")))
+        .child(watch(app, pane, &owners, &here))
         .child(visit);
     crate::start::page(format!("stopped/{browser}/{id}"), column).fill(c.card)
 }

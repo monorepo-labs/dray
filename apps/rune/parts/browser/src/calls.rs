@@ -5,17 +5,20 @@
 //! Tauri app's does. Until it lands they fail as an unknown command, and a link
 //! goes to the system's browser.
 
+use std::cmp::Reverse;
+use std::rc::Rc;
 use std::time::Duration;
 
 use rune::{El, Tx};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use ui_base::store::time::now_millis;
+use ui_base::store::Store;
+use ui_base::store::crew::{self, Heard};
+use ui_base::store::time::{millis, now_millis};
 use ui_base::{Action, App, NewTaskBrowser, Page, View, error_text};
 
 use crate::address::{self, Visit};
-use crate::marks;
-use crate::web::{Ask, Device, LocalServer, Machine, Pane, ParkedPage, Stopped, Tab, Viewport, Web, tabs_from};
+use crate::web::{Ask, Device, Machine, Pane, ParkedPage, Servers, Stopped, Tab, Viewport, Web, tabs_from};
 
 /// Where the reader's own sizes are kept.
 const DEVICES: &str = "ade.browserDevices";
@@ -33,15 +36,6 @@ pub fn now(app: &App) -> i64 {
     if app.handle().is_some() { now_millis() } else { app.now }
 }
 
-/// Runs `f` after `wait`. Never in a snapshot, whose clock stands still.
-pub fn later(app: &App, wait: Duration, f: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
-    let Some(handle) = app.handle() else { return };
-    std::thread::spawn(move || {
-        std::thread::sleep(wait);
-        handle.update(f);
-    });
-}
-
 /// The session whose browser `session` uses. A bot's chat is several sessions
 /// once its agent is switched, and its pages live on the oldest.
 pub fn browser_of(app: &App, session: &str) -> String {
@@ -53,16 +47,21 @@ pub fn browser_of(app: &App, session: &str) -> String {
             .iter()
             .filter(|i| !i.archived && i.routine_run.is_none())
             .filter(|i| store.bot_at(&i.cwd).is_some_and(|b| b.id == bot.id))
-            .min_by_key(|i| ui_base::store::time::millis(&i.created))
+            .min_by_key(|i| millis(&i.created))
     });
     chat.map_or_else(|| session.into(), |i| i.session_id.clone())
+}
+
+/// The New task page is up, and not a bot's welcome in its place.
+pub fn on_new_task(app: &App) -> bool {
+    app.nav.page == Page::NewTask && app.welcome_bot().is_none()
 }
 
 /// The browser on screen, with whether it is the New task page's.
 pub fn on_screen(app: &App) -> Option<Pane> {
     let session = match app.nav.page {
         Page::Task if app.nav.view == View::Browser => browser_of(app, app.nav.session.as_deref()?),
-        Page::NewTask => {
+        Page::NewTask if on_new_task(app) => {
             let own = app.part::<NewTaskBrowser>().filter(|b| b.lit)?;
             own.id().to_string()
         }
@@ -75,14 +74,14 @@ pub fn on_screen(app: &App) -> Option<Pane> {
 pub fn row_browser(app: &App) -> Option<String> {
     match app.nav.page {
         Page::Task => Some(browser_of(app, app.nav.session.as_deref()?)),
-        Page::NewTask => app.part::<NewTaskBrowser>().map(|b| b.id().to_string()),
+        Page::NewTask if on_new_task(app) => app.part::<NewTaskBrowser>().map(|b| b.id().to_string()),
         _ => None,
     }
 }
 
 /// Puts the browser on screen in place of whatever the row shows.
 pub fn show(app: &mut App, tx: &mut Tx) {
-    if app.nav.page == Page::NewTask {
+    if on_new_task(app) {
         app.part_mut::<NewTaskBrowser>().lit = true;
     } else {
         app.act(Action::Show(View::Browser), tx);
@@ -217,9 +216,7 @@ fn closed(app: &mut App, session: &str, key: String, page: Option<ParkedPage>, t
 
 /// Puts a tab the reader closed back in the row, without showing it.
 pub fn reopen(app: &mut App, session: &str, key: &str) {
-    if let Some(page) = web(app).reopen(session, key) {
-        marks::want_icons(app, [page.favicon.as_str()]);
-    }
+    web(app).reopen(session, key);
 }
 
 fn parked(tab: &Tab) -> ParkedPage {
@@ -308,7 +305,7 @@ pub fn leave_if_empty(app: &mut App, session: &str, tx: &mut Tx) {
     if w.blanks(session).active.is_some() || w.tabs.get(session).map_or(reading, |t| !t.is_empty()) {
         return;
     }
-    if app.nav.page == Page::NewTask {
+    if on_new_task(app) {
         app.part_mut::<NewTaskBrowser>().lit = false;
     } else if let Some(&last) = web(app).blanks(session).ids.last() {
         pick_blank(app, session, last, tx);
@@ -448,63 +445,104 @@ pub fn owners(app: &App, browser: &str) -> Vec<Owner> {
         session: browser.into(),
         task: false,
     };
-    let tasks = tasks_of(app, browser).into_iter().take(TASK_READS);
-    let tasks = tasks.map(|session| Owner { session, task: true });
+    let tasks = tasks_of(app, browser);
+    let tasks = tasks.iter().take(TASK_READS).map(|id| Owner {
+        session: id.clone(),
+        task: true,
+    });
     [own].into_iter().chain(tasks).collect()
 }
 
 /// A bot's tasks, theirs included, newest first (`crewRows`): settled ones and
 /// routines' runs left out. Empty for a task's own browser.
-pub fn tasks_of(app: &App, browser: &str) -> Vec<String> {
-    let store = &app.store;
+pub fn tasks_of(app: &App, browser: &str) -> Rc<[String]> {
+    let version = app.store.list_version;
+    let held = app.part::<Web>().map(|w| &w.tasks);
+    if let Some((at, ids)) = held.and_then(|h| h.borrow().get(browser).cloned())
+        && at == version
+    {
+        return ids;
+    }
+    let ids: Rc<[String]> = under(&app.store, browser).into();
+    if let Some(held) = held {
+        let mut held = held.borrow_mut();
+        held.retain(|_, (at, _)| *at == version);
+        held.insert(browser.into(), (version, ids.clone()));
+    }
+    ids
+}
+
+fn under(store: &Store, browser: &str) -> Vec<String> {
     let Some(bot) = store.session(browser).and_then(|s| store.bot_at(&s.cwd)) else {
         return Vec::new();
     };
-    let live = || store.sessions.iter().filter(|i| !i.archived && i.routine_run.is_none());
-    let held = |id: &String| store.session(id).is_some_and(|i| !i.archived);
-    let mut up: Vec<&str> = live()
-        .filter(|i| store.bot_at(&i.cwd).is_some_and(|b| b.id == bot.id))
-        .map(|i| i.session_id.as_str())
-        .collect();
-    let chat = up.len();
-    let mut at = 0;
-    while at < up.len() {
-        let parent = up[at];
-        for i in live() {
-            // Its parent while that is live, else whoever adopted it.
-            let own = i.parent_session_id.as_ref();
-            let under = own.filter(|p| held(p)).or(i.adopted_by.as_ref()).or(own);
-            if under.is_some_and(|p| p == parent) && !up.contains(&i.session_id.as_str()) {
-                up.push(&i.session_id);
-            }
-        }
-        at += 1;
-    }
-    let mut tasks: Vec<_> = up[chat..].iter().filter_map(|id| store.session(id)).collect();
-    tasks.sort_by_key(|i| std::cmp::Reverse(ui_base::store::time::millis(&i.modified)));
-    tasks.into_iter().map(|i| i.session_id.clone()).collect()
-}
-
-/// Reads a pane's servers now, then every five seconds until [`stop_polling`].
-/// `watch` names the element on screen that wants them.
-pub fn poll(app: &mut App, watch: &str, pane: &Pane) {
-    let w = web(app);
-    w.last_poll += 1;
-    let run = w.last_poll;
-    w.polls.insert(watch.into(), (pane.clone(), run));
-    again(app, watch.into(), run);
-}
-
-pub fn stop_polling(app: &mut App, watch: &str) {
-    web(app).polls.remove(watch);
-}
-
-fn again(app: &mut App, watch: String, run: u64) {
-    let Some((pane, _)) = web(app).polls.get(&watch).filter(|p| p.1 == run).cloned() else {
-        return;
+    let items: Vec<_> = store.sessions.iter().collect();
+    // Its chat is several sessions once its agent is switched.
+    let chat = items.iter().filter(|i| !i.archived && i.routine_run.is_none());
+    let chat = chat.filter(|i| store.bot_at(&i.cwd).is_some_and(|b| b.id == bot.id));
+    let chat: Vec<_> = chat.map(|i| i.session_id.as_str()).collect();
+    // Who they are is all that is asked, not what they are doing.
+    let heard = Heard {
+        status: &|i| i.status,
+        asking: &|_| false,
+        tasked: &|_| false,
+        serving: &|_| Vec::new(),
     };
-    read_servers(app, &pane.session);
-    later(app, POLL, move |app, _| again(app, watch, run));
+    let mut tasks = crew::rows(&items, browser, &chat, heard);
+    tasks.sort_by_key(|r| Reverse(millis(&r.item.modified)));
+    tasks.into_iter().map(|r| r.item.session_id.clone()).collect()
+}
+
+/// Reads a page's servers now, then every five seconds until [`stop_polling`].
+/// `watch` names the element on it that wants them.
+pub fn poll(app: &mut App, page: &str, watch: &str, pane: &Pane) {
+    let w = web(app);
+    w.last_run += 1;
+    let run = w.last_run;
+    let held = w.servers.entry(page.into()).or_insert_with(|| Servers::new(pane));
+    held.watch = watch.into();
+    held.run = Some(run);
+    held.asking.clear();
+    again(app, page.into(), run);
+}
+
+/// Keeps the lists. A `watch` another has taken over from stops nothing.
+pub fn stop_polling(app: &mut App, page: &str, watch: &str) {
+    let held = web(app).servers.get_mut(page);
+    if let Some(held) = held.filter(|s| s.watch == watch) {
+        held.run = None;
+    }
+}
+
+/// The page went, and its lists with it.
+pub fn leave(app: &mut App, page: &str) {
+    web(app).servers.remove(page);
+}
+
+/// Reads a page's servers again at once, where they are being read.
+pub fn reread(app: &mut App, page: &str) {
+    let held = web(app).servers.get(page).filter(|s| s.run.is_some());
+    if let Some((watch, pane)) = held.map(|s| (s.watch.clone(), s.pane.clone())) {
+        poll(app, page, &watch, &pane);
+    }
+}
+
+/// [`reread`] for whatever page of `browser`'s is up.
+fn reread_all(app: &mut App, browser: &str) {
+    let held = web(app).servers.iter();
+    let pages: Vec<_> = held
+        .filter(|(_, s)| s.pane.session == browser)
+        .map(|(page, _)| page.clone())
+        .collect();
+    pages.iter().for_each(|page| reread(app, page));
+}
+
+fn again(app: &mut App, page: String, run: u64) {
+    if web(app).servers.get(&page).is_none_or(|s| s.run != Some(run)) {
+        return;
+    }
+    read_servers(app, &page, run);
+    app.after(POLL, move |app, _| again(app, page, run));
 }
 
 /// The dead dev server under a pane's page.
@@ -513,56 +551,51 @@ pub fn stopped(app: &App, pane: &Pane) -> Option<Stopped> {
     w.stopped(w.current(pane)?, &pane.session, now(app))
 }
 
-/// The panes of `browser`'s whose servers are being watched.
-fn watched(app: &mut App, browser: &str) -> Vec<Pane> {
-    let polls = web(app).polls.values().map(|(pane, _)| pane.clone());
-    polls.filter(|p| p.session == browser).collect()
-}
-
 /// One read of each owner's servers. An owner still to answer is not asked
 /// again, and a failed read keeps its last list.
-pub fn read_servers(app: &mut App, browser: &str) {
-    let mut ids: Vec<_> = owners(app, browser).into_iter().map(|o| o.session).collect();
-    for pane in watched(app, browser) {
-        // Read too, though it may run nothing else: its list is how a restart is seen.
-        let gone = stopped(app, &pane).and_then(|s| s.session);
-        ids.extend(gone.filter(|s| !ids.contains(s)));
-    }
+fn read_servers(app: &mut App, page: &str, run: u64) {
+    let Some(pane) = web(app).servers.get(page).map(|s| s.pane.clone()) else {
+        return;
+    };
+    let mut ids: Vec<_> = owners(app, &pane.session).into_iter().map(|o| o.session).collect();
+    // Read too, though it may run nothing else: its list is how a restart is seen.
+    let gone = stopped(app, &pane).and_then(|s| s.session);
+    ids.extend(gone.filter(|s| !ids.contains(s)));
     for id in ids {
-        if !web(app).asking.insert(id.clone()) {
+        let held = web(app).servers.get_mut(page);
+        if !held.is_some_and(|s| s.asking.insert(id.clone())) {
             continue;
         }
-        let browser = browser.to_string();
-        app.call(
-            "list_local_servers",
-            json!({ "sessionId": id }),
-            move |app, reply, _| {
-                web(app).asking.remove(&id);
-                if let Ok(list) = reply {
-                    let list: Vec<LocalServer> = Vec::deserialize(&list).unwrap_or_default();
-                    web(app).servers.insert(id, list);
-                    reload_returned(app, &browser);
-                }
-            },
-        );
+        let (args, page) = (json!({ "sessionId": id }), page.to_string());
+        app.call("list_local_servers", args, move |app, reply, _| {
+            // One the page has read again since, or that has gone, wants no answer.
+            let held = web(app).servers.get_mut(&page);
+            let Some(held) = held.filter(|s| s.run == Some(run)) else {
+                return;
+            };
+            held.asking.remove(&id);
+            if let Ok(list) = reply {
+                held.lists.insert(id, Vec::deserialize(&list).unwrap_or_default());
+                reload_returned(app, &page);
+            }
+        });
     }
 }
 
 /// A stopped page reloads by itself on the read that first lists its server
 /// again, once: one listening but still refusing would reload every read.
-fn reload_returned(app: &mut App, browser: &str) {
-    for pane in watched(app, browser) {
-        let Some(gone) = stopped(app, &pane) else { continue };
-        let w = web(app);
-        let Some(tab) = w.current(&pane).map(|t| t.id) else {
-            continue;
-        };
-        let list = gone.session.and_then(|s| w.servers.get(&s));
-        if !list.is_some_and(|l| l.iter().any(|s| s.port == gone.port)) {
-            w.returned.remove(&tab);
-        } else if w.returned.insert(tab) {
-            navigate(app, &pane, "reload");
-        }
+fn reload_returned(app: &mut App, page: &str) {
+    let Some(pane) = web(app).servers.get(page).map(|s| s.pane.clone()) else {
+        return;
+    };
+    let Some(gone) = stopped(app, &pane) else { return };
+    let Some(held) = web(app).servers.get_mut(page) else {
+        return;
+    };
+    let list = gone.session.and_then(|s| held.lists.get(&s));
+    let back = list.is_some_and(|l| l.iter().any(|s| s.port == gone.port));
+    if !std::mem::replace(&mut held.back, back) && back {
+        navigate(app, &pane, "reload");
     }
 }
 
@@ -607,14 +640,14 @@ pub fn share(app: &mut App, session: &str, port: u16, browser: &str) {
         if let Err(e) = reply {
             web(app).errors.insert(browser.clone(), error_text(&e));
         }
-        read_servers(app, &browser);
+        reread_all(app, &browser);
     });
 }
 
 pub fn unshare(app: &mut App, session: &str, port: u16, browser: &str) {
     let browser = browser.to_string();
     let args = json!({ "sessionId": session, "port": port });
-    app.call("stop_share", args, move |app, _, _| read_servers(app, &browser));
+    app.call("stop_share", args, move |app, _, _| reread_all(app, &browser));
 }
 
 /// Files every session under its project's space, whose browser profile it then
@@ -651,7 +684,7 @@ pub fn arm(app: &mut App) {
     }
     w.alarm = Some(next);
     let wait = Duration::from_millis(next.saturating_sub(now) as u64);
-    later(app, wait, move |app, _| {
+    app.after(wait, move |app, _| {
         let w = web(app);
         // One set earlier since stands in for this one.
         if w.alarm == Some(next) {
@@ -669,7 +702,7 @@ pub fn tick(app: &mut App) {
 }
 
 fn beat(app: &mut App) {
-    later(app, Duration::from_secs(1), |app, _| {
+    app.after(Duration::from_secs(1), |app, _| {
         web(app).ticking = web(app).recording_any();
         if web(app).ticking {
             beat(app);
@@ -724,7 +757,7 @@ pub fn copy(app: &mut App, text: &str, tx: &mut Tx) {
     tx.copy(text);
     web(app).copied = Some(text.into());
     let text = text.to_string();
-    later(app, Duration::from_millis(1600), move |app, _| {
+    app.after(Duration::from_millis(1600), move |app, _| {
         let w = web(app);
         if w.copied.as_ref() == Some(&text) {
             w.copied = None;

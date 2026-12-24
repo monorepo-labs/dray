@@ -6,6 +6,7 @@ mod address;
 mod calls;
 mod chrome;
 mod device;
+mod icons;
 mod marks;
 #[cfg(test)]
 mod pane_tests;
@@ -19,7 +20,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use ui_base::icons::lucide;
 use ui_base::kit::{Item, Menu};
-use ui_base::{Action, App, NewTaskBrowser, Page, Part, Place, RowTab, Shortcut, TabAsk, View, pressed, type_};
+use ui_base::{Action, App, Engine, NewTaskBrowser, Page, Part, Place, RowTab, Shortcut, TabAsk, View, pressed, type_};
 
 use crate::calls::web;
 use crate::web::{Pane, Web, tabs_from};
@@ -42,7 +43,9 @@ impl Part for Browser {
                 },
             )),
             Place::Page(Page::NewTask) => {
-                let own = app.part::<NewTaskBrowser>().filter(|b| b.lit)?;
+                let own = app
+                    .part::<NewTaskBrowser>()
+                    .filter(|b| b.lit && calls::on_new_task(app))?;
                 Some(pane(app, &main(own.id())))
             }
             Place::TabMark(session, key) => tab_mark(app, session, key),
@@ -64,17 +67,12 @@ impl Part for Browser {
 
     fn connected(&self, app: &mut App) {
         // An answer an event overtook is older than what it would replace.
+        Engine::ask(app);
         let seen = web(app).heard;
         app.call("browser_profiles", json!({}), move |app, reply, _| {
             let read = reply.ok().and_then(|p| Deserialize::deserialize(&p).ok());
-            if read.is_some() && web(app).heard.0 == seen.0 {
+            if read.is_some() && web(app).heard == seen {
                 web(app).profiles = read;
-            }
-        });
-        app.call("chromium_status", json!({}), move |app, reply, _| {
-            let read = reply.ok().and_then(|s| Deserialize::deserialize(&s).ok());
-            if read.is_some() && web(app).heard.1 == seen.1 {
-                web(app).chromium = read;
             }
         });
         if let Some(browser) = calls::row_browser(app) {
@@ -89,7 +87,6 @@ impl Part for Browser {
         match name {
             "browser_tabs" => {
                 let tabs = tabs_from(&payload["tabs"]);
-                marks::want_icons(app, tabs.iter().map(|t| t.favicon.as_str()));
                 web(app).land(session, tabs, now);
                 calls::show_wanted(app, tx);
                 calls::leave_if_empty(app, session, tx);
@@ -104,12 +101,11 @@ impl Part for Browser {
                 calls::tick(app);
             }
             "browser_profiles" => {
-                web(app).heard.0 += 1;
+                web(app).heard += 1;
                 web(app).profiles = Deserialize::deserialize(payload).ok();
             }
             "chromium_status" => {
-                web(app).heard.1 += 1;
-                web(app).chromium = Deserialize::deserialize(payload).ok();
+                Engine::told(app, payload);
                 // A read that failed as the engine started is asked again.
                 if let Some(browser) = calls::row_browser(app) {
                     calls::fetch_tabs(app, &browser);
@@ -123,10 +119,10 @@ impl Part for Browser {
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         let is = |app: &App, s, tx: &Tx| pressed(app, s, key, tx);
         if is(app, Shortcut::BrowserNewTab, tx) {
-            if app.nav.page == Page::NewTask {
+            if calls::on_new_task(app) {
                 app.part_mut::<NewTaskBrowser>();
             }
-            let Some(browser) = calls::row_browser(app) else {
+            let Some(browser) = calls::row_browser(app).filter(|_| Engine::here(app)) else {
                 return false;
             };
             calls::new_tab(app, &browser, tx);
@@ -168,15 +164,6 @@ impl Part for Browser {
                 let Some(key) = key_of(key) else { return false };
                 let browser = calls::browser_of(app, session);
                 asked(app, &browser, key, ask, tx);
-            }
-            // The row turns the tab in its own slot. Without one, the blank
-            // goes and the view shows.
-            Action::TurnTab(session, view, _) => {
-                let browser = calls::browser_of(app, session);
-                if let Some(id) = web(app).blanks(&browser).active {
-                    calls::close_blank(app, &browser, id, false, tx);
-                }
-                app.act(Action::Show(*view), tx);
             }
             _ => return false,
         }
@@ -239,7 +226,7 @@ fn row_tabs(w: &Web, browser: &str) -> Vec<RowTab> {
 /// What the row asks of one of the browser's tabs.
 fn asked(app: &mut App, browser: &str, key: Key, ask: &TabAsk, tx: &mut Tx) {
     match (ask, key) {
-        (TabAsk::Pick, Key::New) => calls::new_tab(app, browser, tx),
+        (TabAsk::Pick, Key::New) if Engine::here(app) => calls::new_tab(app, browser, tx),
         (TabAsk::Pick, Key::Page(id)) => {
             calls::show(app, tx);
             calls::activate(app, browser, id);
@@ -293,11 +280,11 @@ fn tab_mark(app: &App, session: &str, key: &str) -> Option<El> {
     Some(match key_of(key)? {
         Key::Page(id) => match (w.driven(id), w.page(&browser, id)) {
             (Some(doing), _) => marks::orb(look, key, doing),
-            (None, Some(t)) => marks::favicon(app, &t.favicon, t.error.is_some(), ink),
+            (None, Some(t)) => icons::of_tab(app, t, ink),
             (None, None) => return None,
         },
         Key::Blank(id) => match w.parked(&browser, id) {
-            Some(page) => marks::favicon(app, &page.favicon, false, ink),
+            Some(page) => icons::favicon(app, &page.favicon, ink),
             None => marks::globe(look),
         },
         Key::New => marks::globe(look),

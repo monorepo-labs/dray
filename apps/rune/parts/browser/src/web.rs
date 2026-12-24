@@ -6,13 +6,16 @@
 //! picture of itself so a menu can be read over it, this does nothing: the page
 //! is one more thing the window draws.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
-use rune::{Pixels, TextEdit};
+use rune::TextEdit;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::address::{Visit, host_of, loopback, matching};
+use crate::icons::Icons;
 
 /// One page, as `browser_tabs` carries it.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -38,42 +41,6 @@ pub struct Tab {
 pub struct Blanks {
     pub ids: Vec<u32>,
     pub active: Option<u32>,
-}
-
-/// Whether Chromium is on disk yet.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(tag = "state", rename_all = "camelCase")]
-pub enum Chromium {
-    Absent,
-    Downloading { received: u64, total: u64 },
-    Extracting,
-    Ready,
-    Failed { message: String },
-}
-
-impl Chromium {
-    /// How far along a download is, 0–100.
-    pub fn percent(&self) -> u64 {
-        match self {
-            Chromium::Downloading { received, total } if *total > 0 => received * 100 / total,
-            _ => 0,
-        }
-    }
-
-    pub fn describe(&self) -> String {
-        match self {
-            Chromium::Downloading { .. } => format!("Downloading Chromium for the browser… {}%", self.percent()),
-            Chromium::Extracting => "Unpacking Chromium…".into(),
-            Chromium::Failed { message } => format!("Chromium could not be downloaded: {message}"),
-            Chromium::Absent => "Chromium isn't downloaded, so the browser is off.".into(),
-            Chromium::Ready => String::new(),
-        }
-    }
-
-    /// Nothing to press, only to wait for.
-    pub fn busy(&self) -> bool {
-        matches!(self, Chromium::Downloading { .. } | Chromium::Extracting)
-    }
 }
 
 /// The built-in shared profile, every session's unless something says otherwise.
@@ -250,6 +217,9 @@ pub struct Sizes {
     pub room: (u32, u32),
 }
 
+/// Each browser's tasks, with the `list_version` they were worked out at.
+pub type Tasks = HashMap<String, (u64, Rc<[String]>)>;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
     Sending,
@@ -257,13 +227,34 @@ pub enum Ask {
     Failed(String),
 }
 
-/// A page's own icon: on its way, or here, or none that will draw.
-#[derive(Clone)]
-pub enum Icon {
-    Loading,
-    Ready(Pixels),
-    /// And when, for another go.
-    Broken(i64),
+/// The dev servers a page on screen lists, from its coming up to its going: the
+/// next one starts with none, or it would offer a port that has stopped since.
+pub struct Servers {
+    pub pane: Pane,
+    /// The element that wants them read, and which run of the reads is its own.
+    pub watch: String,
+    /// `None` while the window is behind another.
+    pub run: Option<u64>,
+    /// Each owner's, as last read.
+    pub lists: HashMap<String, Vec<LocalServer>>,
+    /// Owners still to answer.
+    pub asking: HashSet<String>,
+    /// The stopped server the page is about is listed again.
+    pub back: bool,
+}
+
+impl Servers {
+    /// None read yet.
+    pub fn new(pane: &Pane) -> Servers {
+        Servers {
+            pane: pane.clone(),
+            watch: String::new(),
+            run: None,
+            lists: HashMap::new(),
+            asking: HashSet::new(),
+            back: false,
+        }
+    }
 }
 
 /// How many closed pages a session keeps to bring back.
@@ -297,8 +288,6 @@ pub struct Web {
     driven: HashMap<i64, Driven>,
     failed: HashMap<i64, Failure>,
     served: HashMap<u16, Served>,
-    /// `None` until read, and for good where there is no engine.
-    pub chromium: Option<Chromium>,
     pub profiles: Option<Profiles>,
     /// Session to the space it is filed in, as last told to the engine.
     pub spaces: BTreeMap<String, String>,
@@ -310,14 +299,12 @@ pub struct Web {
     pub fields: HashMap<String, Field>,
     pub crawls: HashMap<String, Crawl>,
     pub sizes: Sizes,
-    pub icons: HashMap<String, Icon>,
-    /// Each session's dev servers, as last read.
-    pub servers: HashMap<String, Vec<LocalServer>>,
-    pub asking: HashSet<String>,
-    /// The panes watching their servers, by what on screen wants them, and
-    /// which run of the five-second read is each one's.
-    pub polls: HashMap<String, (Pane, u64)>,
-    pub last_poll: u64,
+    pub icons: Icons,
+    /// By the page that lists them.
+    pub servers: HashMap<String, Servers>,
+    pub last_run: u64,
+    /// As last worked out, since a draw asks for them more than once.
+    pub tasks: RefCell<Tasks>,
     pub recent: HashMap<String, Vec<Visit>>,
     /// The `session:port` being shared, and whether it waits on a certificate.
     pub sharing: HashMap<String, (String, bool)>,
@@ -327,14 +314,12 @@ pub struct Web {
     /// How wide each of the share button's labels is, to slide out to.
     pub labels: HashMap<&'static str, f32>,
     pub asked: HashMap<(String, i64), Ask>,
-    /// Stopped tabs already reloaded for the server's return.
-    pub returned: HashSet<i64>,
     /// The session to show the Browser view of, once the page a link opened is there.
     pub wanted: Option<String>,
     /// How wide the download's bar has to fill.
     pub download: f32,
-    /// How many times the profiles and Chromium's state have been told, not asked for.
-    pub heard: (u32, u32),
+    /// How many times the profiles have been told, not asked for.
+    pub heard: u32,
     /// Whether the browser last on screen was a new tab.
     pub typing: bool,
     /// When the timer already running fires, for the marks that run out.
@@ -367,6 +352,9 @@ impl Web {
     /// The first read of a session's tabs, which is no tab arriving.
     pub fn know(&mut self, session: &str, tabs: Vec<Tab>, now: i64) {
         self.note_failures(&tabs, now);
+        for old in self.tabs.get(session).into_iter().flatten() {
+            self.icons.turn(old, tabs.iter().find(|t| t.id == old.id));
+        }
         self.fetched.insert(session.into());
         self.tabs.insert(session.into(), tabs);
         self.sync();
@@ -748,9 +736,10 @@ impl Web {
     pub fn forget(&mut self, session: &str) {
         self.parked.retain(|(of, _), _| of != session);
         self.blanks.remove(session);
-        self.tabs.remove(session);
+        for old in self.tabs.remove(session).into_iter().flatten() {
+            self.icons.turn(&old, None);
+        }
         self.fetched.remove(session);
-        self.servers.remove(session);
         self.fields.retain(|key, _| pane_of(key).session != session);
     }
 }

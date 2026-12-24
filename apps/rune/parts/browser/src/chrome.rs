@@ -15,7 +15,8 @@ use ui_base::{Action, App, fade, radius, type_};
 use crate::address::{Visit, bare, normalize};
 use crate::calls::{self, web};
 use crate::device;
-use crate::marks::{self, favicon};
+use crate::icons::favicon;
+use crate::marks;
 use crate::web::{Crawl, OWN, Pane, Tab, Web};
 
 /// A pane's URL field.
@@ -301,7 +302,6 @@ fn address(app: &App, look: &Theme, w: &Web, pane: &Pane, over_page: bool) -> El
                 // Read on focus, so a page opened since is in the list next time.
                 let pane = focus.clone();
                 return calls::read_history(app, &focus.session, move |app, visits| {
-                    marks::want_icons(app, visits.iter().map(|v| v.favicon.as_str()));
                     field(app, &pane).visits = visits;
                 });
             }
@@ -352,7 +352,7 @@ fn suggestions(app: &App, look: &Theme, pane: &Pane, list: &[Visit], lit: Option
             .items_center()
             .radius(radius::MD)
             .fill(if on { look.var("--accent") } else { Color::TRANSPARENT })
-            .child(favicon(app, &visit.favicon, false, ink))
+            .child(favicon(app, &visit.favicon, ink))
             .child(
                 text(bare(&visit.url))
                     .font(type_::UI.mono())

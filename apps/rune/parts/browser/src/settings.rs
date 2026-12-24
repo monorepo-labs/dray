@@ -115,7 +115,7 @@ pub fn tab(app: &App) -> El {
         .size(Size::Sm)
         .muted()
         .build(look)
-        .pl(8.0)
+        .pl(9.0)
         .on_press(|app: &mut App, tx: &mut Tx| begin(app, "", "", tx));
     let new = (n.of.as_deref() == Some("")).then(|| row().padding(8.0).child(field(app, look, n, state)));
     let rows = state.profiles.iter().map(|p| {
@@ -298,7 +298,7 @@ fn copy_from(app: &App, look: &Theme, n: &Naming, state: &Profiles) -> El {
         .menu_open(open)
         .build(look)
         .max_w(176.0)
-        .px(8.0)
+        .px(9.0)
         .gap(4.0)
         .child(mark)
         .child(

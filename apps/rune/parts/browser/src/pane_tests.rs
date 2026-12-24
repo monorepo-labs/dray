@@ -2,7 +2,7 @@
 
 use rune::{El, Key, KeyEvent, Mods, Runtime, col};
 use serde_json::json;
-use ui_base::{Action, App, NewTaskBrowser, Page, Part, Place, TabAsk, View, fixture, offscreen};
+use ui_base::{Action, App, Engine, NewTaskBrowser, Page, Part, Place, TabAsk, TurnSlot, View, fixture, offscreen};
 
 use crate::Browser;
 use crate::calls::{self, web};
@@ -25,7 +25,7 @@ fn window(view: fn(&App) -> El) -> Runtime<App> {
             "browser_profiles",
             json!({ "profiles": [{ "id": "default", "name": "Shared" }, { "id": "work", "name": "Work" }] }),
         ),
-        ("chromium_status", json!({ "state": "ready" })),
+        ("chromium_status", ready()),
     ]);
     app.nav.page = Page::Task;
     app.nav.session = Some(ID.into());
@@ -39,6 +39,10 @@ fn window(view: fn(&App) -> El) -> Runtime<App> {
         json!([{ "id": 1, "url": "http://localhost:3000/", "active": true }]),
     );
     window
+}
+
+fn ready() -> serde_json::Value {
+    json!({ "state": "ready", "version": "151.3.24", "sizeBytes": 327_000_000 })
 }
 
 fn browser() -> Runtime<App> {
@@ -247,6 +251,11 @@ fn a_new_tab_closed_with_no_tabs_read_goes_back_to_the_chat() {
 fn the_new_task_page_opens_a_tab_before_anyone_else_has_asked() {
     let mut window = browser();
     window.update(|app, _| app.nav.page = Page::NewTask);
+    new_tab(&mut window);
+    assert!(window.state.part::<NewTaskBrowser>().is_some_and(|b| b.lit));
+}
+
+fn new_tab(window: &mut Runtime<App>) {
     let mods = Mods {
         cmd: cfg!(target_os = "macos"),
         ctrl: !cfg!(target_os = "macos"),
@@ -256,8 +265,162 @@ fn the_new_task_page_opens_a_tab_before_anyone_else_has_asked() {
         key: Key::Text("t".into()),
         mods,
     });
+    settle(window);
+}
+
+#[test]
+fn an_icon_is_drawn_off_the_thread_once_its_tab_is_on_screen() {
+    let square = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'/%3E";
+    let mut window = window(|app| {
+        let mark = app.draw(Place::TabMark(ID, "page:1"));
+        col().children(mark.filter(|_| app.nav.page == Page::Task))
+    });
+    window.update(|app, _| app.nav.page = Page::Pulls);
+    tabs(
+        &mut window,
+        ID,
+        json!([{ "id": 1, "url": "https://a.dev/", "favicon": square }]),
+    );
+    let held = |window: &Runtime<App>| {
+        let w = window.state.part::<Web>().expect("there");
+        (w.icons.holds(square), w.icons.is_ready(square))
+    };
+    assert_eq!(held(&window), (false, false), "nothing shows it");
+    window.update(|app, _| app.nav.page = Page::Task);
     settle(&mut window);
-    assert!(window.state.part::<NewTaskBrowser>().is_some_and(|b| b.lit));
+    assert!(held(&window).0);
+    for _ in 0..200 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        settle(&mut window);
+        if held(&window).1 {
+            return;
+        }
+    }
+    panic!("it never came");
+}
+
+#[test]
+fn a_bots_welcome_is_never_covered() {
+    let mut window = browser();
+    window.update(|app, _| {
+        app.nav.page = Page::NewTask;
+        app.part_mut::<NewTaskBrowser>().lit = true;
+    });
+    let drawn = |window: &Runtime<App>| Browser.draw(Place::Page(Page::NewTask), &window.state).is_some();
+    assert!(drawn(&window) && calls::on_screen(&window.state).is_some());
+    window.update(|app, _| {
+        let bot = &mut app.store.bots[0];
+        bot.greeting = vec!["Hi!".into()];
+        app.nav.new_bot = Some(bot.id.clone());
+        app.part_mut::<NewTaskBrowser>().lit = false;
+    });
+    new_tab(&mut window);
+    assert!(!window.state.part::<NewTaskBrowser>().is_some_and(|b| b.lit));
+    window.update(|app, _| app.part_mut::<NewTaskBrowser>().lit = true);
+    assert!(!drawn(&window) && calls::on_screen(&window.state).is_none());
+    assert_eq!(calls::row_browser(&window.state), None);
+}
+
+#[test]
+fn no_new_tab_without_an_engine_to_open_one_in() {
+    let mut window = browser();
+    window.update(|app, tx| {
+        app.part_mut::<Engine>().chromium = None;
+        app.act(Action::Tab(ID.into(), "blank:new".into(), TabAsk::Pick), tx);
+    });
+    new_tab(&mut window);
+    assert!(web(&mut window.state).blanks(ID).ids.is_empty());
+}
+
+#[test]
+fn the_cards_wait_for_a_row_that_can_turn_the_tab() {
+    let mut window = browser();
+    tabs(&mut window, ID, json!([]));
+    window.update(|app, _| app.nav.view = View::Browser);
+    settle(&mut window);
+    let card = format!("turn/{ID}/Terminal");
+    assert!(window.find(&card).is_none());
+    window.update(|app, _| {
+        *app.part_mut::<TurnSlot>() = TurnSlot {
+            session: ID.into(),
+            views: vec![View::Changes, View::Files, View::Terminal],
+            places: Vec::new(),
+        };
+    });
+    settle(&mut window);
+    assert!(window.find(&card).is_some());
+}
+
+/// The page's dev server stopped, and `list_local_servers` answers `listed`.
+fn stop(window: &mut Runtime<App>, listed: serde_json::Value) {
+    window.update(move |app, _| app.answers(&[("list_local_servers", listed.clone())]));
+    tabs(
+        window,
+        ID,
+        json!([{ "id": 1, "url": "http://localhost:3000/", "active": true, "error": "net::ERR_CONNECTION_REFUSED" }]),
+    );
+}
+
+fn listed(window: &Runtime<App>) -> Vec<(&str, usize)> {
+    let pages = window.state.part::<Web>().expect("there").servers.iter();
+    pages.map(|(page, s)| (page.as_str(), s.lists.len())).collect()
+}
+
+#[test]
+fn a_page_lists_servers_from_its_own_visit_alone() {
+    let mut window = browser();
+    stop(&mut window, json!([{ "port": 5173, "process": "vite" }]));
+    let page = format!("stopped/1/browser/{ID}");
+    assert_eq!(listed(&window), [(page.as_str(), 1)]);
+    // Away and back, with nobody answering this time.
+    window.update(|app, _| {
+        app.answers(&[]);
+        app.nav.page = Page::Pulls;
+        app.stage((860.0, 640.0), |_| col());
+    });
+    settle(&mut window);
+    assert!(listed(&window).is_empty());
+}
+
+#[test]
+fn a_read_from_before_the_last_one_is_dropped() {
+    let mut window = browser();
+    stop(&mut window, json!([]));
+    let page = format!("stopped/1/browser/{ID}");
+    let held = |window: &Runtime<App>| {
+        let w = window.state.part::<Web>().expect("there");
+        w.servers[&page].run
+    };
+    let first = held(&window);
+    assert!(first.is_some());
+    let at = page.clone();
+    window.update(move |app, _| calls::reread(app, &at));
+    assert_ne!(held(&window), first);
+    // A watch already taken over from stops nothing.
+    let at = page.clone();
+    window.update(move |app, _| calls::stop_polling(app, &at, "an older one"));
+    assert!(held(&window).is_some());
+}
+
+#[test]
+fn a_server_back_reloads_its_page_once() {
+    let mut window = browser();
+    stop(&mut window, json!([]));
+    let page = format!("stopped/1/browser/{ID}");
+    let back = |window: &Runtime<App>| window.state.part::<Web>().expect("there").servers[&page].back;
+    assert!(!back(&window));
+    for (list, want) in [
+        (json!([{ "port": 3000 }]), true),
+        (json!([{ "port": 3000 }]), true),
+        (json!([{ "port": 5173 }]), false),
+    ] {
+        let at = page.clone();
+        window.update(move |app, _| {
+            app.answers(&[("list_local_servers", list.clone())]);
+            calls::reread(app, &at);
+        });
+        assert_eq!(back(&window), want);
+    }
 }
 
 #[test]
@@ -289,11 +452,29 @@ fn a_bot_lists_live_tasks_alone() {
     under(&mut app, "working", Some("bot-chat"), None);
     // Adopted, but its own parent still lives: it hangs there.
     under(&mut app, "idle", Some("gone"), Some("bot-chat"));
-    let mut tasks = calls::tasks_of(&app, "bot-chat");
-    tasks.sort();
+    let tasks = calls::tasks_of(&app, "bot-chat");
     let has = |tasks: &[String], id: &str| tasks.iter().any(|t| t == id);
     assert!(has(&tasks, "working") && has(&tasks, "idle"));
     let item = app.store.sessions.iter_mut().find(|i| i.session_id == "idle");
     item.expect("in the fixture").routine_run = Some("nightly".into());
     assert!(!has(&calls::tasks_of(&app, "bot-chat"), "idle"));
+}
+
+#[test]
+fn a_bots_tasks_are_worked_out_once_a_list() {
+    let mut app = App::bare();
+    fixture::world(&mut app);
+    web(&mut app);
+    let task = |app: &mut App, parent: Option<&str>| {
+        let item = app.store.sessions.iter_mut().find(|i| i.session_id == "working");
+        item.expect("in the fixture").parent_session_id = parent.map(String::from);
+    };
+    task(&mut app, Some("bot-chat"));
+    app.store.list_version += 1;
+    let first = calls::tasks_of(&app, "bot-chat");
+    assert!(first.iter().any(|t| t == "working"));
+    assert!(std::rc::Rc::ptr_eq(&first, &calls::tasks_of(&app, "bot-chat")));
+    task(&mut app, None);
+    app.store.list_version += 1;
+    assert!(!calls::tasks_of(&app, "bot-chat").iter().any(|t| t == "working"));
 }

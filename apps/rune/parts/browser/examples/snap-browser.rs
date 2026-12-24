@@ -2,17 +2,19 @@
 
 use part_browser::Browser;
 use part_browser::settings::{COPY_FROM, Naming};
-use part_browser::web::{Chromium, Field, Pane, Viewport, Web};
+use part_browser::web::{Field, Pane, Viewport, Web};
 use rune::{El, Side, TextEdit, TextStyle, Tx, col, el, row, text};
 use ui_base::kit::At;
-use ui_base::{App, Page, Part, Place, TabAsk, Value, View, fixture, json, radius, snapshot, type_};
+use ui_base::{
+    App, Chromium, Engine, Page, Part, Place, TabAsk, TurnSlot, Value, View, fixture, json, radius, snapshot, type_,
+};
 
 const ID: &str = "working";
 
 /// Stands where the engine's page goes.
-struct Engine;
+struct FakePage;
 
-impl Part for Engine {
+impl Part for FakePage {
     fn id(&self) -> &'static str {
         "engine"
     }
@@ -62,14 +64,17 @@ fn web(app: &mut App) -> &mut Web {
 }
 
 fn world(app: &mut App) {
-    app.use_parts(&[&Browser, &Engine]);
+    app.use_parts(&[&Browser, &FakePage]);
     fixture::world(app);
     let data = data();
     app.answers(&[
         ("browser_history", data["history"].clone()),
         ("list_local_servers", data["servers"].clone()),
         ("browser_profiles", data["profiles"].clone()),
-        ("chromium_status", json!({ "state": "ready" })),
+        (
+            "chromium_status",
+            json!({ "state": "ready", "version": "151.3.24", "sizeBytes": 327_000_000 }),
+        ),
     ]);
     app.nav.page = Page::Task;
     app.nav.session = Some(ID.into());
@@ -84,11 +89,20 @@ fn sheet(app: &App, place: Place) -> El {
     col().w_full().h_full().fill(app.look().sheet()).child(page)
 }
 
-/// The start page, with nothing open.
+/// The start page, with nothing open, under a row that can turn its tab.
 fn start(app: &mut App) {
     world(app);
+    turns(app, ID);
     tabs(app, json!([]));
     app.nav.view = View::Browser;
+}
+
+fn turns(app: &mut App, session: &str) {
+    *app.part_mut::<TurnSlot>() = TurnSlot {
+        session: session.into(),
+        views: vec![View::Changes, View::Files, View::Terminal],
+        places: Vec::new(),
+    };
 }
 
 fn tabs(app: &mut App, tabs: Value) {
@@ -108,6 +122,10 @@ fn page(app: &mut App, more: Value) {
 fn main() {
     snapshot::run(&[
         ("start", start),
+        ("start-no-row", |app| {
+            start(app);
+            app.part_mut::<TurnSlot>().session.clear();
+        }),
         ("start-remote", |app| {
             start(app);
             web(app).machines.insert(
@@ -120,6 +138,7 @@ fn main() {
         }),
         ("start-bot", |app| {
             start(app);
+            turns(app, "bot-chat");
             app.nav.session = Some("bot-chat".into());
             app.store
                 .sessions
@@ -206,18 +225,18 @@ fn main() {
         }),
         ("chromium-absent", |app| {
             start(app);
-            web(app).chromium = Some(Chromium::Absent);
+            app.part_mut::<Engine>().chromium = Some(Chromium::Absent);
         }),
         ("chromium-progress", |app| {
             start(app);
-            web(app).chromium = Some(Chromium::Downloading {
+            app.part_mut::<Engine>().chromium = Some(Chromium::Downloading {
                 received: 46_900_000,
                 total: 110_000_000,
             });
         }),
         ("chromium-failed", |app| {
             start(app);
-            web(app).chromium = Some(Chromium::Failed {
+            app.part_mut::<Engine>().chromium = Some(Chromium::Failed {
                 message: "Could not download Chromium: the connection was reset.".into(),
             });
         }),

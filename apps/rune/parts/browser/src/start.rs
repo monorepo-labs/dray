@@ -6,17 +6,17 @@ use rune::{
     Anim, Color, Curve, Easing, El, Icon, Key, ScrollSpec, Side, Span, TextStyle, col, el, icon, rich, row, text,
 };
 use serde_json::json;
-use ui_base::faces::{self, Avatar, Mood};
-use ui_base::icons::{hero, lucide};
+use ui_base::faces::{self, Avatar, Face, Mood};
+use ui_base::icons::{FOLDER_FILLED, hero, lucide};
 use ui_base::kit::{At, Button, Item, Menu, Size, Variant, spinner};
 use ui_base::theme::Theme;
-use ui_base::{Action, App, TerminalPlace, TurnSlot, View, fade, radius, type_};
+use ui_base::{Action, App, Chromium, Engine, TerminalPlace, TurnSlot, View, fade, radius, type_};
 
 use crate::address::{Visit, bare, host_of};
 use crate::calls::{self, Owner, web};
 use crate::chrome::tool_wash;
-use crate::marks::{favicon, want_icons};
-use crate::web::{Chromium, LocalServer, Pane, Web};
+use crate::icons::favicon;
+use crate::web::{LocalServer, Pane, Web};
 
 /// How many of the session's visited pages are listed.
 const RECENT: usize = 8;
@@ -39,13 +39,14 @@ pub fn start(app: &App, pane: &Pane) -> El {
     let look = app.look();
     let column = col().w_full().max_w(384.0);
     let cards = turn_cards(app, session);
-    if let Some(status) = w.chromium.as_ref().filter(|c| **c != Chromium::Ready) {
+    if let Some(status) = Engine::chromium(app).filter(|c| !matches!(c, Chromium::Ready { .. })) {
         return page(
             format!("chromium/{session}"),
             chromium(look, column.gap(12.0).children(cards), status, w.download),
         );
     }
     let owners = calls::owners(app, session);
+    let here = format!("start/{}", pane.key());
     let recent: &[Visit] = w.recent.get(session).map_or(&[], Vec::as_slice);
     let recent = (!recent.is_empty()).then(|| {
         let heading = heading(look, "Recently visited".into());
@@ -60,10 +61,10 @@ pub fn start(app: &App, pane: &Pane) -> El {
     let column = column
         .gap(16.0)
         .children(cards)
-        .children(groups(app, session, &owners))
+        .children(groups(app, &here, session, &owners))
         .children(recent)
         .child(row().px(8.0).child(hint))
-        .child(watch(app, pane, &owners, "start"))
+        .child(watch(app, pane, &owners, &here))
         .child(recall(session));
     page(format!("start/{session}"), column)
 }
@@ -74,26 +75,29 @@ fn recall(session: &str) -> El {
     unseen("recall").on_mount(move |app: &mut App, _| {
         let at = of.clone();
         calls::read_history(app, &of, move |app, visits| {
-            want_icons(app, visits.iter().take(RECENT).map(|v| v.favicon.as_str()));
             web(app).recent.insert(at, visits);
         });
     })
 }
 
-/// Reads the servers for as long as this is on screen and the window frontmost:
-/// each read is a `ps` and two `lsof`s.
-pub fn watch(app: &App, pane: &Pane, owners: &[Owner], what: &str) -> El {
+/// Reads the servers for `page`, for as long as it is on screen and the window
+/// frontmost: each read is a `ps` and two `lsof`s. The lists go with the page.
+pub fn watch(app: &App, pane: &Pane, owners: &[Owner], page: &str) -> El {
     let focused = app.window.get().focused || app.handle().is_none();
     let ids: Vec<_> = owners.iter().map(|o| o.session.as_str()).collect();
-    let key = format!("{what}/{}/{focused}/{}", pane.key(), ids.join(" "));
+    let key = format!("{focused}/{}", ids.join(" "));
     let (start, stop, of) = (key.clone(), key.clone(), pane.clone());
-    unseen(key)
+    let (on, off, left) = (page.to_string(), page.to_string(), page.to_string());
+    let watching = unseen(key)
         .on_mount(move |app: &mut App, _| {
             if focused {
-                calls::poll(app, &start, &of);
+                calls::poll(app, &on, &start, &of);
             }
         })
-        .on_unmount(move |app: &mut App, _| calls::stop_polling(app, &stop))
+        .on_unmount(move |app: &mut App, _| calls::stop_polling(app, &off, &stop));
+    unseen(format!("visit/{page}"))
+        .child(watching)
+        .on_unmount(move |app: &mut App, _| calls::leave(app, &left))
 }
 
 /// An element that is only there or not, and takes no room in its column's gaps.
@@ -152,20 +156,15 @@ fn chromium(look: &Theme, column: El, status: &Chromium, room: f32) -> El {
 }
 
 /// Diff, Files and Terminal, for a new tab that wanted a view rather than a
-/// page. Clicking one turns this tab into it, in the same slot of the row.
+/// page. Clicking one turns this tab into it, in the same slot of the row, so
+/// there are none until the row says it can.
 fn turn_cards(app: &App, session: &str) -> Option<El> {
-    let slot = app.part::<TurnSlot>().filter(|s| s.session == session);
+    let slot = app.part::<TurnSlot>().filter(|s| s.session == session)?;
     let usual = [View::Changes, View::Files, View::Terminal];
-    let views = match slot {
-        Some(slot) => slot.views.clone(),
-        None if app.store.session(session).is_some() => usual.to_vec(),
-        None => Vec::new(),
-    };
-    let places = slot.map_or(&[][..], |s| &s.places);
     let cards: Vec<_> = usual
         .into_iter()
-        .filter(|v| views.contains(v))
-        .map(|view| card(app, session, view, places))
+        .filter(|v| slot.views.contains(v))
+        .map(|view| card(app, session, view, &slot.places))
         .collect();
     (!cards.is_empty()).then(|| row().gap(8.0).items_stretch().children(cards))
 }
@@ -230,12 +229,6 @@ fn card(app: &App, session: &str, view: View, places: &[TerminalPlace]) -> El {
     })
 }
 
-/// Lucide's folder, filled in, as the project picker draws one.
-static FOLDER_FILLED: Icon = Icon::svg(
-    "lucide-folder-filled",
-    r##"<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>"##,
-);
-
 /// Every place the Terminal card can open a shell: the row's own, its open
 /// tasks', and the other machines'.
 fn where_menu(app: &App, session: &str, key: &str, places: &[TerminalPlace]) {
@@ -255,17 +248,14 @@ fn where_menu(app: &App, session: &str, key: &str, places: &[TerminalPlace]) {
         let item = match place {
             TerminalPlace::Own { machine } => match (bot, own) {
                 (Some(bot), _) => {
-                    let avatar = match &bot.avatar {
-                        Some(a) => Avatar {
-                            shape: a.shape.clone(),
-                            hue: a.hue as f32,
-                            colour: a.colour.clone(),
-                        },
-                        None => Avatar::seeded(&bot.id),
-                    };
-                    Item::new(bot.name.clone()).lead(faces::bot_face(look, &avatar, 16.0, Mood::Idle))
+                    let avatar = bot.avatar.as_ref().map(|a| Avatar {
+                        shape: a.shape.clone(),
+                        hue: a.hue as f32,
+                        colour: a.colour.clone(),
+                    });
+                    Item::new(bot.name.clone()).lead(Face::new(bot.id.as_str(), avatar.as_ref()).el(look))
                 }
-                (None, Some(own)) => Item::new(own.title.clone()).lead(face(look, &own.session_id, 16.0, false)),
+                (None, Some(own)) => Item::new(own.title.clone()).lead(faces::session_avatar(look, &own.session_id)),
                 (None, None) => Item::new(machine.clone()).lead(server()),
             },
             TerminalPlace::Task {
@@ -274,7 +264,9 @@ fn where_menu(app: &App, session: &str, key: &str, places: &[TerminalPlace]) {
                 working,
                 machine,
             } => {
-                let item = Item::new(title.clone()).lead(face(look, session, 16.0, *working));
+                let mood = if *working { Mood::Working } else { Mood::Idle };
+                let face = Face::new(session.as_str(), None).mood(mood).key("where");
+                let item = Item::new(title.clone()).lead(face.el(look));
                 match machine {
                     Some(machine) => item.note(machine.clone()),
                     None => item,
@@ -291,12 +283,6 @@ fn where_menu(app: &App, session: &str, key: &str, places: &[TerminalPlace]) {
     app.float(|layer| menu.build(look, layer, |app: &mut App, _| app.menu = None));
 }
 
-/// A task's face, drawn from its id.
-pub fn face(look: &Theme, session: &str, size: f32, working: bool) -> El {
-    let mood = if working { Mood::Working } else { Mood::Idle };
-    faces::bot_face(look, &Avatar::seeded(session), size, mood)
-}
-
 fn visited(app: &App, look: &Theme, pane: &Pane, visit: &Visit) -> El {
     let title = match visit.title.as_str() {
         "" => host_of(&visit.url),
@@ -311,7 +297,7 @@ fn visited(app: &App, look: &Theme, pane: &Pane, visit: &Visit) -> El {
         .items_center()
         .radius(radius::MD)
         .hover_fill(fade(look.c.foreground, 0.05))
-        .child(favicon(app, &visit.favicon, false, look.c.foreground))
+        .child(favicon(app, &visit.favicon, look.c.foreground))
         .child(ui(title, look.c.foreground).truncate().min_w(0.0).shrink())
         .child(push(8.0))
         .child(
@@ -327,13 +313,16 @@ fn visited(app: &App, look: &Theme, pane: &Pane, visit: &Visit) -> El {
 
 /// The running servers, a section per owner with any: the new tab's list, and
 /// the one under a stopped server's page.
-pub fn groups(app: &App, browser: &str, owners: &[Owner]) -> Vec<El> {
+pub fn groups(app: &App, page: &str, browser: &str, owners: &[Owner]) -> Vec<El> {
     let Some(w) = app.part::<Web>() else {
+        return Vec::new();
+    };
+    let Some(held) = w.servers.get(page) else {
         return Vec::new();
     };
     let look = app.look();
     let lists = owners.iter().filter_map(|o| {
-        let list = w.servers.get(&o.session).filter(|l| !l.is_empty())?;
+        let list = held.lists.get(&o.session).filter(|l| !l.is_empty())?;
         let cards = list.iter().map(|s| server(look, w, browser, o, s));
         let section = col().key(format!("servers/{}", o.session)).gap(6.0);
         Some(section.child(whose(app, look, w, o)).children(cards))
@@ -355,7 +344,7 @@ fn whose(app: &App, look: &Theme, w: &Web, owner: &Owner) -> El {
         .pb(4.0)
         .gap(6.0)
         .items_center()
-        .child(face(look, &task.session_id, 16.0, false))
+        .child(Face::new(task.session_id.as_str(), None).el(look))
         .child(ui(task.title.clone(), look.c.foreground).truncate().min_w(0.0).shrink())
         .child(push(6.0))
         .children(machine.map(|m| {
@@ -478,7 +467,7 @@ fn share(look: &Theme, w: &Web, browser: &str, owner: &Owner, port: u16) -> El {
         .size(Size::Sm)
         .disabled(busy.is_some())
         .build(look)
-        .px(7.0)
+        .px(8.0)
         .gap(0.0)
         .hover_fill(tool_wash(look))
         .child(mark)
