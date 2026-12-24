@@ -11,7 +11,7 @@ pub fn space_names(projects: &[Project], declared: &[String]) -> Vec<String> {
         .filter_map(|p| p.space.as_ref())
         .filter(|s| !s.is_empty() && !declared.contains(s))
         .collect();
-    tagged.sort_by_key(|s| (s.to_lowercase(), s.to_string()));
+    tagged.sort_by_cached_key(|s| collated(s));
     let mut names: Vec<String> = Vec::new();
     for name in declared.iter().chain(tagged) {
         if !names.contains(name) {
@@ -19,6 +19,18 @@ pub fn space_names(projects: &[Project], declared: &[String]) -> Vec<String> {
         }
     }
     names
+}
+
+/// Where a name sorts as `localeCompare` has it: signs, digits, then letters
+/// whatever their case, a capital after its small letter where all else ties.
+fn collated(name: &str) -> (Vec<(usize, char)>, Vec<bool>) {
+    const BEFORE_LETTERS: &str = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$0123456789";
+    let place = |c: char| BEFORE_LETTERS.find(c).unwrap_or(BEFORE_LETTERS.len());
+    let letters = name.chars().flat_map(char::to_lowercase);
+    (
+        letters.map(|c| (place(c), c)).collect(),
+        name.chars().map(char::is_uppercase).collect(),
+    )
 }
 
 /// The list with one name stepped `delta` places. Off either end changes nothing.
@@ -124,6 +136,13 @@ mod tests {
             space_names(&projects(), &names(&["Work", "Side"])),
             names(&["Work", "Side", "Personal"])
         );
+    }
+
+    #[test]
+    fn sorts_undeclared_names_as_a_reader_would() {
+        let sorted = ["_misc", "2nd", "apple", "Apple", "banana", "Zed"];
+        let tagged: Vec<_> = sorted.iter().rev().map(|s| project(s, Some(s))).collect();
+        assert_eq!(space_names(&tagged, &[]), names(&sorted));
     }
 
     #[test]

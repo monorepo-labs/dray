@@ -153,6 +153,30 @@ fn a_digit_row_is_set_by_the_modifiers_held() {
 }
 
 #[test]
+fn a_letter_on_a_digit_row_is_told_what_to_hold_and_keeps_to_that_row() {
+    let mut rt = open("shortcuts");
+    let hint = if cfg!(target_os = "macos") {
+        "Hold ⌘, ⌃ or ⌥."
+    } else {
+        "Hold Ctrl or Alt."
+    };
+    tap(&mut rt, "shortcut/session.jump");
+    let a = KeyEvent {
+        key: Key::Text("a".into()),
+        mods: Mods::NONE,
+    };
+    rt.key(a.clone());
+    rt.key_up(a);
+    rest(&mut rt);
+    assert!(says(&rt, hint));
+    assert!(recording(&rt), "still listening");
+    tap(&mut rt, "shortcut/pane.focus");
+    assert!(says(&rt, hint), "another row's click leaves it");
+    tap(&mut rt, "shortcut/session.jump");
+    assert!(!says(&rt, hint));
+}
+
+#[test]
 fn escape_empties_the_search_before_it_leaves_the_page() {
     let mut rt = open("shortcuts");
     tap(&mut rt, "shortcuts/search/text");
@@ -185,6 +209,19 @@ fn a_space_is_made_renamed_and_removed() {
     tap(&mut rt, "space/Homely/remove");
     tap(&mut rt, "space/Homely/confirm");
     assert_eq!(spaces(&rt), ["Work", "Personal", "Side"]);
+}
+
+#[test]
+fn asking_for_a_new_space_again_keeps_what_is_typed() {
+    let mut rt = open("spaces");
+    rt.update(|app, tx| crate::spaces::start_naming(app, String::new(), tx));
+    rest(&mut rt);
+    write(&mut rt, "Ho");
+    rt.update(|app, tx| crate::spaces::start_naming(app, String::new(), tx));
+    rest(&mut rt);
+    write(&mut rt, "me");
+    press(&mut rt, Key::Enter, Mods::NONE);
+    assert_eq!(spaces(&rt).last().unwrap(), "Home");
 }
 
 #[test]

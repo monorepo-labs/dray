@@ -188,9 +188,45 @@ fn save(app: &mut App, key: &str, held: Map<String, Value>) {
     app.prefs.set(key, held);
 }
 
-/// Whether the reader has rebound or unbound this one.
+/// Whether the reader has rebound or unbound this one. An entry that no longer
+/// reads as a chord counts as never set, which is how it draws.
 pub fn is_own(app: &App, shortcut: Shortcut) -> bool {
-    app.prefs.get(OWN).and_then(|all| all.get(id(shortcut))).is_some()
+    let own = app.prefs.get(OWN).and_then(|all| all.get(id(shortcut)));
+    own.is_some_and(|v| v.is_null() || v.as_str().is_some_and(|c| Chord::parse(c).is_ok()))
+}
+
+/// What a row had before its default moved, or `None` for one that is new. A
+/// reader may hold the new default already, and only this build chose the other.
+const PREVIOUS_DEFAULTS: [(Shortcut, Option<&str>); 10] = [
+    (Shortcut::PanelTabPrev, Some("mod+shift+[")),
+    (Shortcut::PanelTabNext, Some("mod+shift+]")),
+    (Shortcut::TabPrev, None),
+    (Shortcut::TabNext, None),
+    (Shortcut::TabReopen, None),
+    (Shortcut::ModeToggle, None),
+    (Shortcut::AgentUpdate, None),
+    (Shortcut::ServerNext, None),
+    (Shortcut::MentionKind, None),
+    (Shortcut::PullsOpen, Some("mod+shift+i")),
+];
+
+/// Puts a row whose default moved back where it was, wherever the new default
+/// is a chord the reader has already bound to something else. Where the old one
+/// is taken too, the row is unbound rather than left colliding.
+pub fn yield_moved_defaults(app: &mut App) {
+    for (shortcut, ..) in SHORTCUTS {
+        let Some((_, previous)) = PREVIOUS_DEFAULTS.iter().find(|(s, _)| s == shortcut) else {
+            continue;
+        };
+        if is_own(app, *shortcut) || holder_of(app, default_chord(*shortcut), Some(*shortcut)).is_none() {
+            continue;
+        }
+        let previous = previous.and_then(|c| Chord::parse(c).ok());
+        match previous.filter(|c| holder_of(app, *c, Some(*shortcut)).is_none()) {
+            Some(chord) => set_chord(app, *shortcut, chord),
+            None => clear_chord(app, *shortcut),
+        }
+    }
 }
 
 /// Binds it, or forgets the rebinding where `chord` is the default again.
@@ -230,12 +266,11 @@ pub fn reset_all(app: &mut App) {
 
 /// Whether anything has left its default.
 pub fn any_own(app: &App) -> bool {
-    [OWN, OWN_DIGITS].iter().any(|key| {
-        app.prefs
-            .get(key)
-            .and_then(Value::as_object)
-            .is_some_and(|m| !m.is_empty())
-    })
+    let digits = app.prefs.get(OWN_DIGITS);
+    SHORTCUTS.iter().any(|s| is_own(app, s.0))
+        || DIGIT_ROWS
+            .iter()
+            .any(|r| digits.is_some_and(|all| all[r.id].is_object()))
 }
 
 /// A modifier set held on its own. Not a [`Chord`]: that has one accelerator,
@@ -606,6 +641,73 @@ mod tests {
         clear_chord(&mut app, Shortcut::Search);
         set_chord(&mut app, Shortcut::Search, default_chord(Shortcut::Search));
         assert!(!any_own(&app));
+    }
+
+    /// The next launch reads what this one saved.
+    #[test]
+    fn an_unbinding_survives_a_reload() {
+        let mut app = App::bare();
+        clear_chord(&mut app, Shortcut::Search);
+        let saved = app.prefs.get(OWN).cloned().unwrap();
+        let mut next = App::bare();
+        next.prefs.set(OWN, saved);
+        yield_moved_defaults(&mut next);
+        assert_eq!(ui_base::chord(&next, Shortcut::Search), None);
+        assert_eq!(
+            ui_base::chord(&next, Shortcut::SessionNew),
+            Some(default_chord(Shortcut::SessionNew))
+        );
+    }
+
+    /// An app launched on these rebindings.
+    fn launched(own: Value) -> App {
+        let mut app = App::bare();
+        app.prefs.set(OWN, own);
+        yield_moved_defaults(&mut app);
+        app
+    }
+
+    #[test]
+    fn leaves_a_store_with_nothing_in_the_way_untouched() {
+        let own = json!({ "search": "mod+j" });
+        assert_eq!(launched(own.clone()).prefs.get(OWN), Some(&own));
+        assert_eq!(launched(Value::Null).prefs.get(OWN), None);
+    }
+
+    #[test]
+    fn unbinds_a_moved_row_whose_old_chord_is_taken_now() {
+        let app = launched(json!({ "search": "mod+alt+[" }));
+        assert_eq!(ui_base::chord(&app, Shortcut::Search), Some(chord("mod+alt+[")));
+        assert_eq!(ui_base::chord(&app, Shortcut::PanelTabPrev), None);
+    }
+
+    #[test]
+    fn puts_a_moved_row_back_on_its_old_chord_where_that_is_free() {
+        let app = launched(json!({ "search": "mod+alt+[", "tab.prev": "mod+j" }));
+        assert_eq!(ui_base::chord(&app, Shortcut::PanelTabPrev), Some(chord("mod+shift+[")));
+    }
+
+    #[test]
+    fn unbinds_a_new_row_whose_default_the_reader_already_holds_and_saves_it() {
+        let app = launched(json!({ "search": "mod+alt+l" }));
+        let saved = json!({ "search": "mod+alt+l", "mode.toggle": null });
+        assert_eq!(app.prefs.get(OWN), Some(&saved));
+        assert_eq!(ui_base::chord(&app, Shortcut::ModeToggle), None);
+    }
+
+    /// A renamed shortcut's stale entry must not offer a reset that changes nothing.
+    #[test]
+    fn an_entry_that_no_longer_reads_counts_as_never_set() {
+        let mut app = App::bare();
+        app.prefs
+            .set(OWN, json!({ "gone": "mod+j", "search": "mod+", "settings": 4 }));
+        assert!(!any_own(&app));
+        assert_eq!(
+            ui_base::chord(&app, Shortcut::Search),
+            Some(default_chord(Shortcut::Search))
+        );
+        app.prefs.set(OWN, json!({ "search": null }));
+        assert!(any_own(&app));
     }
 
     #[test]

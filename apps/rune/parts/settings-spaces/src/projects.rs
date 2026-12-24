@@ -57,9 +57,9 @@ fn project_row(app: &App, project: &Project) -> El {
     let trigger = row()
         .gap(4.0)
         .items_center()
-        .child(mark(app, &shown, 14.0, look.c.foreground))
+        .child(mark(app, &shown, 14.0, look.c.foreground, look.c.foreground))
         .child(text(label.clone()).font(BUTTON).color(look.c.foreground))
-        .child(icon(&lucide::CHEVRON_DOWN, 12.0).color(look.c.foreground));
+        .child(icon(&CHEVRON, 12.0).color(look.c.foreground));
     let at = id.clone();
     let trigger = Button::new(id.clone())
         .name(label.clone())
@@ -79,7 +79,7 @@ fn project_row(app: &App, project: &Project) -> El {
         rows::name(look, &project.name),
         github_slug(project.remote.as_deref()).map(|slug| rows::detail(look, slug)),
         vec![rows::detail(look, "Bot tasks"), trigger],
-        old.map(|id| update_line(app, id)),
+        old.map(|id| update_line(app, &project.path, id)),
     )
 }
 
@@ -92,15 +92,16 @@ const BUTTON: TextStyle = TextStyle {
 fn choice_row(app: &App, project: &Project, choice: Choice) -> Entry<App> {
     let look = app.look();
     let ink = look.var("--popover-foreground");
+    let lit = look.var("--accent-foreground");
     let on = choice.id == project.runs_on;
     let old = choice.id.as_deref().is_some_and(|id| servers::too_old(app, id));
     let words = text(choice.label.clone()).font(type_::UI).color(ink).wrap();
     let inside = row()
         .gap(8.0)
         .items_center()
-        .child(mark(app, &choice.mark, 16.0, look.c.muted_foreground))
+        .child(mark(app, &choice.mark, 16.0, look.c.muted_foreground, lit))
         .child(words.grow(1.0).shrink())
-        .children(old.then(|| rows::detail(look, "Needs update")))
+        .children(old.then(|| rows::detail(look, "Needs update").group_color(lit)))
         .children(on.then(|| icon(&lucide::CHECK, 14.0).color(ink)));
     let path = project.path.clone();
     Item::new(choice.label)
@@ -159,6 +160,11 @@ fn choices(app: &App, project: &Project) -> Vec<Choice> {
 }
 
 // `SandboxIcon.tsx`'s own, and the two-colour ones apart: an icon here is one colour.
+/// Lucide's, drawn at `strokeWidth={2.2}`.
+static CHEVRON: Icon = Icon::svg(
+    "chevron-down-2.2",
+    r##"<svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"></path></svg>"##,
+);
 static TILE: Icon = Icon::svg(
     "sandbox-tile",
     r##"<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="5" fill="currentColor"></rect></svg>"##,
@@ -188,14 +194,15 @@ fn kind_icon(kind: &str) -> &'static Icon {
     }
 }
 
-fn mark(app: &App, mark: &Mark, size: f32, ink: rune::Color) -> El {
+/// `lit` is its colour on the menu's highlighted row.
+fn mark(app: &App, mark: &Mark, size: f32, ink: rune::Color, lit: rune::Color) -> El {
     let letter = match mark {
-        Mark::Icon(glyph) => return icon(glyph, size).color(ink),
+        Mark::Icon(glyph) => return icon(glyph, size).color(ink).group_color(lit),
         Mark::Cut(shape, cut) => {
             let cut = icon(cut, size).color(app.look().c.card);
             return el()
                 .size(size, size)
-                .child(icon(shape, size).color(ink))
+                .child(icon(shape, size).color(ink).group_color(lit))
                 .child(cut.absolute(0.0, 0.0));
         }
         Mark::Letter(letter) => letter,
@@ -210,14 +217,15 @@ fn mark(app: &App, mark: &Mark, size: f32, ink: rune::Color) -> El {
         .center()
         .radius(5.0 * unit)
         .fill(ink)
+        .group_fill(lit)
         .child(text(letter.clone()).font(style).color(app.look().c.card));
     row().size(size, size).center().child(tile)
 }
 
 /// `ServerUpdateLine`: "<Machine> needs an update", and the button for it.
-fn update_line(app: &App, id: &str) -> El {
+fn update_line(app: &App, at: &str, id: &str) -> El {
     let look = app.look();
-    let stage = servers::stage(app, id);
+    let stage = servers::stage(app, at, id);
     let up = servers::connected(app, id);
     let says = if stage == Stage::Done {
         "is up to date"
@@ -233,8 +241,8 @@ fn update_line(app: &App, id: &str) -> El {
     } else {
         let updating = stage == Stage::Updating;
         let ink = look.c.button_primary_foreground;
-        let pressed = id.to_string();
-        Button::new(format!("update/{id}"))
+        let (asked, pressed) = (at.to_string(), id.to_string());
+        Button::new(format!("update/{at}"))
             .size(Size::Sm)
             .name(if updating { "Updating…" } else { "Update" })
             .trailing(
@@ -250,10 +258,13 @@ fn update_line(app: &App, id: &str) -> El {
             )
             .disabled(updating || !up)
             .build(look)
-            .on_press(move |app: &mut App| servers::update(app, &pressed))
+            .on_press(move |app: &mut App| servers::update(app, &asked, &pressed))
     };
-    let said = state(app).updates.get(id).and_then(|u| u.said.as_deref());
+    let said = state(app).updates.get(at).and_then(|u| u.said.as_deref());
+    let gone = at.to_string();
     col()
+        .key(format!("update-line/{at}/{id}"))
+        .on_unmount(move |app: &mut App, _| drop(app.part_mut::<crate::State>().updates.remove(&gone)))
         .gap(4.0)
         .child(
             row()

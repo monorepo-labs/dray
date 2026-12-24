@@ -24,6 +24,7 @@ pub struct SettingsSpaces;
 struct State {
     spaces: spaces::Spaces,
     shortcuts: shortcuts::Shortcuts,
+    /// By the row an update was pressed on.
     updates: HashMap<String, servers::Update>,
     known: servers::Known,
     /// Opened by the sidebar's own "New space".
@@ -40,6 +41,7 @@ impl Part for SettingsSpaces {
 
     fn init(&self, app: &mut App) {
         app.part_mut::<State>();
+        chords::yield_moved_defaults(app);
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {

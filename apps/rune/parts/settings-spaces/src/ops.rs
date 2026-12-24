@@ -70,7 +70,7 @@ fn retag(app: &mut App, from: String, to: Option<String>, tx: &mut Tx) {
         .filter(|p| p.space.as_ref() == Some(&from))
         .find_map(|p| {
             let server = split_path(&p.path).0?;
-            (!servers::connected(app, server)).then(|| servers::name(app, server))
+            servers::cut_off(app, server).then(|| servers::name(app, server))
         });
     if let Some(name) = cut_off {
         let why = format!("{name} is disconnected and holds projects in this space. Reconnect it first.");
@@ -105,10 +105,8 @@ fn follow(app: &mut App, from: &str, to: Option<String>) {
         }
         app.prefs.set(SPLITS, groups);
     }
-    if state(app).known.profiles.is_some() {
-        let args = json!({ "from": from, "to": to });
-        app.call("browser_profile_space_rename", args, |_, _, _| {});
-    }
+    let args = json!({ "from": from, "to": to });
+    app.call("browser_profile_space_rename", args, |_, _, _| {});
     if app.prefs.str(ACTIVE) == Some(from) {
         if to.is_none() {
             app.prefs.set(FILTER, Value::Null);

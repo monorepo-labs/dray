@@ -75,6 +75,7 @@ pub fn detail(look: &Look, line: &str) -> El {
 /// `CardRow`: a tile, a title with a line under it, the controls at its end,
 /// and what needs the row's width below.
 pub fn card_row(tile: El, title: El, line: Option<El>, end: Vec<El>, below: Option<El>) -> El {
+    let line = line.map(|l| l.wrap());
     let words = col().gap(2.0).grow(1.0).shrink().child(title).children(line);
     let mut main = row().min_h(32.0).gap(12.0).items_center().child(tile).child(words);
     if !end.is_empty() {
@@ -161,7 +162,8 @@ pub fn quiet_button(look: &Look, key: &str, glyph: &'static Icon, label: &str) -
         .size(Size::Sm)
         .muted()
         .build(look)
-        .pl(8.0)
+        // `pl-2`, and the border.
+        .pl(9.0)
 }
 
 /// The handle a row is dragged or arrowed by. The drag itself is the row's.

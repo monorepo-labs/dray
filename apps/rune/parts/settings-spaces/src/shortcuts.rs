@@ -100,7 +100,7 @@ fn search(app: &App) -> El {
             })
     });
     let glass = icon(&lucide::SEARCH, 14.0).color(look.c.muted_foreground);
-    col().child(field.pl(32.0)).child(glass.absolute(12.0, 9.0))
+    col().child(field.pl(33.0)).child(glass.absolute(12.0, 9.0))
 }
 
 /// Off a Mac the Island's screenshot key is fixed, so only its open key is a pick.
@@ -134,14 +134,23 @@ fn line(app: &App, label: &str, reset: Option<El>, recorder: El, under: Vec<El>)
         .min_h(28.0)
         .gap(16.0)
         .items_center()
-        .child(text(label.to_string()).font(type_::UI).color(look.c.foreground))
-        .child(ui_base::kit::grow())
+        .child(
+            text(label.to_string())
+                .font(type_::UI)
+                .color(look.c.foreground)
+                .wrap()
+                .grow(1.0)
+                .shrink(),
+        )
         .child(end);
     col().gap(4.0).py(4.0).pr(8.0).pl(12.0).child(main).children(under)
 }
 
 fn refusal(app: &App, why: &str) -> El {
-    text(why.to_string()).font(type_::XS).color(app.look().c.destructive)
+    text(why.to_string())
+        .font(type_::XS)
+        .color(app.look().c.destructive)
+        .wrap()
 }
 
 fn reset_button(app: &App, id: &str) -> El {
@@ -179,8 +188,12 @@ fn recorder(
             let s = mine(app);
             s.recording = Some(id);
             s.peak = None;
-            s.refused = None;
-            s.refused_digits.remove(id);
+            // A digit row's refusal is its own; the others share one.
+            if DIGIT_ROWS.iter().any(|d| d.id == id) {
+                s.refused_digits.remove(id);
+            } else {
+                s.refused = None;
+            }
         })
         .on_focus_lost(move |app: &mut App, _| {
             let s = mine(app);
@@ -299,7 +312,15 @@ fn digit_row(app: &App, digits: &'static DigitRow) -> El {
         "Change shortcut for"
     };
     let recorder = recorder(app, id, format!("{says} {}", digits.label), caps, move |app, key, _| {
-        hear_mods(app, digits, key)
+        hear_mods(app, digits, key, false)
+    })
+    // Any key coming up with nothing held is an answer, so a plain letter is told what to hold.
+    .on_key_up(move |app: &mut App, key: &KeyEvent, _: &mut Tx| {
+        let on = state(app).shortcuts.recording == Some(id);
+        if on {
+            hear_mods(app, digits, key, true);
+        }
+        on
     });
     let held = digits.held(app);
     let reset = (held != digits.default).then(|| {
@@ -353,11 +374,16 @@ pub fn modifier(app: &mut App, key: &KeyEvent, tx: &Tx) -> bool {
         s.recording = None;
         return true;
     }
-    hear_mods(app, digits, key);
+    hear_mods(
+        app,
+        digits,
+        key,
+        matches!(key.key, Key::Modifier { pressed: false, .. }),
+    );
     true
 }
 
-fn hear_mods(app: &mut App, digits: &'static DigitRow, key: &KeyEvent) {
+fn hear_mods(app: &mut App, digits: &'static DigitRow, key: &KeyEvent, released: bool) {
     if key.key == Key::Escape {
         let s = mine(app);
         s.peak = None;
@@ -365,7 +391,6 @@ fn hear_mods(app: &mut App, digits: &'static DigitRow, key: &KeyEvent) {
         return;
     }
     let held = Held::of(key.mods);
-    let released = matches!(key.key, Key::Modifier { pressed: false, .. });
     if !released {
         let s = mine(app);
         s.peak = Some(s.peak.unwrap_or_default().and(held));
@@ -442,7 +467,7 @@ mod tests {
         mine(app).recording = Some(digits.id);
         for &(modifier, pressed, mods) in steps {
             let key = Key::Modifier { modifier, pressed };
-            hear_mods(app, digits, &KeyEvent { key, mods });
+            hear_mods(app, digits, &KeyEvent { key, mods }, !pressed);
         }
     }
 

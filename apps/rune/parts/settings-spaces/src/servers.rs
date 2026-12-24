@@ -31,6 +31,9 @@ pub struct Known {
     plugins: Vec<(String, String)>,
     /// The providers each server holds a key for.
     keys: HashMap<String, BTreeSet<String>>,
+    /// What this round of asking has answered so far, and which round it is.
+    answers: Vec<(String, bool)>,
+    asked: usize,
     /// `None` where there is no browser to have any.
     pub profiles: Option<Profiles>,
     /// A project's move is still being written.
@@ -48,6 +51,8 @@ pub struct Machine {
     pub restarting: bool,
     /// A task's or a bot's own machine, or one reached through another.
     pub hidden: bool,
+    /// A task's machine is one of many, and goes by what made it.
+    made_by: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -95,6 +100,10 @@ fn machines(v: &Value) -> Vec<Machine> {
         connected: s["status"] == "connected",
         restarting: on(&s["restarting"]),
         hidden: on(&s["cloud"]) || s["via"].is_string(),
+        made_by: (on(&s["cloud"]) && s["cloudBot"].as_str().is_none_or(str::is_empty)).then(|| {
+            let boat = if s["kind"] == "boat" { "boat" } else { "" };
+            s["provider"].as_str().unwrap_or(boat).to_string()
+        }),
     };
     v.as_array().into_iter().flatten().map(read).collect()
 }
@@ -138,9 +147,14 @@ fn read_plugins(app: &mut App) {
 }
 
 /// Asks this server which providers it holds a key for: the ones a bot here
-/// can start a task on.
+/// can start a task on. All of them land together, once the last has answered.
 pub fn read_accounts(app: &mut App) {
-    for (id, _) in providers(app) {
+    let all = providers(app);
+    let round = known(app);
+    round.asked += 1;
+    let (asked, count) = (round.asked, all.len());
+    round.answers.clear();
+    for (id, _) in all {
         // An older server takes no `provider` and knows Boat alone.
         let args = if id == "boat" {
             json!({})
@@ -149,11 +163,14 @@ pub fn read_accounts(app: &mut App) {
         };
         app.call("boat_account", args, move |app, reply, _| {
             let held = reply.is_ok_and(|a| a["connected"] == true);
-            let keys = known(app).keys.entry(LOCAL.into()).or_default();
-            if held {
-                keys.insert(id);
-            } else {
-                keys.remove(&id);
+            let known = known(app);
+            if known.asked != asked {
+                return;
+            }
+            known.answers.push((id, held));
+            if known.answers.len() == count {
+                let held = std::mem::take(&mut known.answers).into_iter().filter(|a| a.1);
+                known.keys.insert(LOCAL.into(), held.map(|a| a.0).collect());
             }
         });
     }
@@ -194,7 +211,22 @@ pub fn name(app: &App, id: &str) -> String {
     if id == LOCAL {
         return here().into();
     }
-    machine(app, id).map_or_else(|| id.into(), |m| m.name.clone())
+    let Some(machine) = machine(app, id) else {
+        return id.into();
+    };
+    match machine.made_by.as_deref() {
+        None => machine.name.clone(),
+        Some("") => "Cloud".into(),
+        Some(provider) => {
+            let named = providers(app).into_iter().find(|(id, _)| id == provider);
+            named.map_or_else(|| provider.into(), |(_, name)| name)
+        }
+    }
+}
+
+/// Whether `id` is a machine of the reader's that cannot be asked right now.
+pub fn cut_off(app: &App, id: &str) -> bool {
+    machine(app, id).is_some_and(|m| !m.connected)
 }
 
 /// The server a project is on, `None` for this one.
@@ -205,7 +237,8 @@ pub fn of(path: &str) -> Option<&str> {
 /// Whether a machine says it runs a release from before bot tasks. One that
 /// has said none never does.
 pub fn too_old(app: &App, id: &str) -> bool {
-    let release = machine(app, id).and_then(|m| m.release.as_deref());
+    let shown = machine(app, id).filter(|m| !m.hidden && m.id != LOCAL);
+    let release = shown.and_then(|m| m.release.as_deref());
     release.is_some_and(|r| older(r, BOT_TASKS))
 }
 
@@ -236,9 +269,9 @@ pub enum Stage {
     Done,
 }
 
-/// How far `id`'s update has got.
-pub fn stage(app: &App, id: &str) -> Stage {
-    let Some(from) = state(app).updates.get(id).and_then(|u| u.from.as_ref()) else {
+/// How far `id`'s update has got, as pressed on the row `at`.
+pub fn stage(app: &App, at: &str, id: &str) -> Stage {
+    let Some(from) = state(app).updates.get(at).and_then(|u| u.from.as_ref()) else {
         return Stage::Behind;
     };
     match machine(app, id) {
@@ -248,14 +281,14 @@ pub fn stage(app: &App, id: &str) -> Stage {
 }
 
 /// Has a machine update itself. It restarts once idle and comes back on the new release.
-pub fn update(app: &mut App, id: &str) {
+pub fn update(app: &mut App, at: &str, id: &str) {
     let from = machine(app, id).and_then(|m| m.release.clone());
     let update = Update {
         from: Some(from),
         said: None,
     };
-    app.part_mut::<State>().updates.insert(id.into(), update);
-    let id = id.to_string();
+    app.part_mut::<State>().updates.insert(at.into(), update);
+    let at = at.to_string();
     app.call(
         "update_server",
         json!({ "server": id }),
@@ -266,7 +299,7 @@ pub fn update(app: &mut App, id: &str) {
                 Err(e) => error_text(&e),
             };
             // The tab may have closed since, and forgotten the press with it.
-            if let Some(update) = app.part_mut::<State>().updates.get_mut(&id) {
+            if let Some(update) = app.part_mut::<State>().updates.get_mut(&at) {
                 *update = Update {
                     from: None,
                     said: Some(said),
@@ -323,26 +356,54 @@ mod tests {
     fn an_update_is_done_once_another_release_is_back_up() {
         let mut app = app(&[("update_server", json!("restarting"))]);
         event("servers_changed", &mini("0.20.0", json!({})), &mut app);
-        assert_eq!(stage(&app, "mini"), Stage::Behind);
-        update(&mut app, "mini");
-        assert_eq!(stage(&app, "mini"), Stage::Updating);
+        assert_eq!(stage(&app, "row", "mini"), Stage::Behind);
+        update(&mut app, "row", "mini");
+        assert_eq!(stage(&app, "row", "mini"), Stage::Updating);
         event(
             "servers_changed",
             &mini("0.30.0", json!({ "restarting": true })),
             &mut app,
         );
-        assert_eq!(stage(&app, "mini"), Stage::Updating);
+        assert_eq!(stage(&app, "row", "mini"), Stage::Updating);
         event("servers_changed", &mini("0.30.0", json!({})), &mut app);
-        assert_eq!(stage(&app, "mini"), Stage::Done);
+        assert_eq!(stage(&app, "row", "mini"), Stage::Done);
+    }
+
+    #[test]
+    fn an_update_shows_on_the_row_that_asked_and_no_other() {
+        let mut app = app(&[("update_server", json!("restarting"))]);
+        event("servers_changed", &mini("0.20.0", json!({})), &mut app);
+        update(&mut app, "row", "mini");
+        assert_eq!(stage(&app, "other", "mini"), Stage::Behind);
+    }
+
+    #[test]
+    fn a_tasks_own_machine_goes_by_what_made_it_and_is_never_behind() {
+        let mut app = app(&[]);
+        let cloud = |id: &str, more: Value| {
+            let mut s = json!({ "id": id, "name": "a1b2", "cloud": true, "release": "0.1.0", "status": "connected" });
+            s.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            s
+        };
+        let machines = json!([
+            cloud("a", json!({ "kind": "boat" })),
+            cloud("b", json!({ "kind": "ssh" })),
+            cloud("c", json!({ "provider": "e2b" })),
+            cloud("d", json!({ "kind": "boat", "cloudBot": "Ops" })),
+        ]);
+        event("servers_changed", &machines, &mut app);
+        let names = ["a", "b", "c", "d"].map(|id| name(&app, id));
+        assert_eq!(names, ["Boat", "Cloud", "E2B", "a1b2"]);
+        assert!(!too_old(&app, "a"));
     }
 
     #[test]
     fn a_channel_with_nothing_newer_says_so() {
         let mut app = app(&[("update_server", json!("current"))]);
         event("servers_changed", &mini("0.20.0", json!({})), &mut app);
-        update(&mut app, "mini");
-        assert_eq!(stage(&app, "mini"), Stage::Behind);
-        let said = state(&app).updates["mini"].said.as_deref();
+        update(&mut app, "row", "mini");
+        assert_eq!(stage(&app, "row", "mini"), Stage::Behind);
+        let said = state(&app).updates["row"].said.as_deref();
         assert_eq!(said, Some("No newer release yet"));
     }
 

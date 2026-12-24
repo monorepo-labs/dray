@@ -73,6 +73,10 @@ fn mine(app: &mut App) -> &mut Spaces {
 pub fn start_naming(app: &mut App, name: String, tx: &mut Tx) {
     let s = mine(app);
     s.removing = None;
+    // Asked for again, it keeps what is typed in it.
+    if s.naming.as_ref() == Some(&name) {
+        return;
+    }
     s.field = TextEdit::new(name.clone());
     s.naming = Some(name);
     tx.focus_when_shown(format!("{FIELD}/text"), false);
@@ -116,7 +120,7 @@ pub fn tab(app: &App) -> El {
     }
     let lines = lines
         .into_iter()
-        .map(|(line, glyph)| rows::note(look, glyph, rows::detail(look, line)));
+        .map(|(line, glyph)| rows::note(look, glyph, rows::detail(look, line).wrap()));
     rows::page(
         "tab/spaces",
         vec![
@@ -279,10 +283,9 @@ fn space_pick(app: &App, project: &Project, spaces: &[String]) -> El {
                 Item::new(label.clone())
                     .checked(on)
                     .content(rows::radio_row(look, None, &label, on))
+                    // The one ticked too: it may only be shown, from another copy of the project.
                     .on_select(move |app: &mut App, _: &mut Tx| {
-                        if !on {
-                            ops::set_project_space(app, &path, pick.clone());
-                        }
+                        ops::set_project_space(app, &path, pick.clone());
                     })
                     .into()
             })
@@ -329,10 +332,9 @@ fn profile_pick(app: &App, space: &str) -> Option<El> {
                 Item::new(label.clone())
                     .checked(on)
                     .content(rows::radio_row(look, lead, &label, on))
+                    // The one ticked too, which clears a pick of a profile since deleted.
                     .on_select(move |app: &mut App, _: &mut Tx| {
-                        if !on {
-                            ops::set_profile(app, &space, pick.as_deref());
-                        }
+                        ops::set_profile(app, &space, pick.as_deref());
                     })
                     .into()
             })
@@ -420,7 +422,10 @@ fn still_row(app: &App, list: List, i: usize, count: usize, key: &str, cells: Ve
     if drag.from == i {
         return held(look, e);
     }
-    // Only the rows making room glide.
+    // Only the rows making room glide, and never the one being renamed.
+    if list == List::Spaces && state(app).spaces.naming.as_deref() == Some(key) {
+        return e;
+    }
     e.animated_changes()
         .offset_motion(Curve::tween(0.15, rune::Easing::cubic(0.0, 0.0, 0.2, 1.0)))
 }
