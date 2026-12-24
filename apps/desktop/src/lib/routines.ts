@@ -31,3 +31,10 @@ export function scheduleLabel({ schedule }: Routine): string {
           : days.map((d) => DAYS[d]).join(", ");
   return `${when} at ${schedule.at ?? "?"}`;
 }
+
+/// Whether the edited name or instructions differ from the routine's own. Both
+/// sides trimmed: a bot can write a prompt ending in a space, and it would open
+/// as already changed.
+export function routineChanged(routine: Pick<Routine, "name" | "prompt">, name: string, prompt: string): boolean {
+  return name.trim() !== routine.name.trim() || prompt.trim() !== routine.prompt.trim();
+}

@@ -1045,7 +1045,7 @@ function App() {
       // a relocation that then fails has to say so, or that press is the click
       // with nothing to show for it this whole change is about. Settling asked
       // for nothing and hears nothing.
-      removeWorktree(sessionId, ask === "notice" ? "tidy" : "asked");
+      removeWorktree(sessionId, ask === "notice" ? "tidy" : "asked", title);
       return;
     }
 
@@ -1500,11 +1500,14 @@ function App() {
   );
   // Off every session held, not the space-filtered list: a bot is no project and
   // belongs to no space, so filtering would hide its chat and open a new one.
-  // Chatless while the settled side is loaded: the active chat is not in it, so
-  // an entry built there would open a second one — `openBot` switches back first.
+  // The settled side holds no active chat, so while it is loaded the bots' rows
+  // keep the active side as last seen; `openBot` switches back before opening one.
+  const activeSide = useRef<SessionIndexItem[]>([]);
+  if (!archivedShown) activeSide.current = sessionIndexItems;
+  const botItems = archivedShown ? activeSide.current : sessionIndexItems;
   const botChats = useMemo(
-    () => botEntries(bots, archivedShown ? [] : sessionIndexItems).flatMap((b) => (b.session ? [b.session] : [])),
-    [archivedShown, bots, sessionIndexItems],
+    () => botEntries(bots, botItems).flatMap((b) => (b.session ? [b.session] : [])),
+    [bots, botItems],
   );
   // Each chat's inbox line, read off the end of its log rather than loading the
   // transcript. Read again whenever a chat's status or last activity moves.
@@ -1520,8 +1523,8 @@ function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [previewKey]);
   const botList = useMemo(
-    () => botEntries(bots, archivedShown ? [] : sessionIndexItems, botPreviews),
-    [archivedShown, bots, sessionIndexItems, botPreviews],
+    () => botEntries(bots, botItems, botPreviews),
+    [bots, botItems, botPreviews],
   );
   const [newBotOpen, setNewBotOpen] = useState(false);
   const [botToDelete, setBotToDelete] = useState<Bot | null>(null);
@@ -2818,10 +2821,11 @@ function App() {
     [searchedSessions, projects, archivedShown, statusBySession, sidebarAsking, prMarks.prFor, spaceGroups, staleCount],
   );
   // What ⌘⇧↑/↓ and the jump digits walk: the bots' chats first, as the sidebar
-  // draws them above every project, then the sidebar's own order.
+  // draws them above every project, then the sidebar's own order. Settled rows
+  // alone with those up, since a bot opens by leaving them.
   const ordered = useMemo(
-    () => [...botList.flatMap((b) => (b.session ? [b.session] : [])), ...sidebarOrder],
-    [botList, sidebarOrder],
+    () => [...(archivedShown ? [] : botList.flatMap((b) => (b.session ? [b.session] : []))), ...sidebarOrder],
+    [archivedShown, botList, sidebarOrder],
   );
 
   // Wraps downward only. Falling off the bottom returns to the newest session,
@@ -3639,7 +3643,7 @@ function App() {
       // `--delete-worktree` anyway.
       const item = sessionIndexItems.find((i) => i.sessionId === sessionId);
       if (item?.worktreeName) {
-        if (inBotTree(bots, sessionIndexItems, sessionId)) removeWorktree(sessionId, "asked");
+        if (inBotTree(bots, sessionIndexItems, sessionId)) removeWorktree(sessionId, "asked", item.title);
         else void askAboutWorktree(sessionId, item.worktreeName, item.title, "notice");
       }
     }
@@ -5103,6 +5107,7 @@ function App() {
                         onDelete: routines.remove,
                         onSave: routines.save,
                         error: routines.error,
+                        onClearError: routines.clearError,
                       }
                     : undefined
                 }
@@ -5629,7 +5634,7 @@ function App() {
           showPanel("pr", id);
         })
       }
-      onDeleteWorktree={(id) => removeWorktree(id)}
+      onDeleteWorktree={(id, title) => removeWorktree(id, "asked", title)}
     />
     {whatsNew?.kind === "card" && (
       <WhatsNewCard

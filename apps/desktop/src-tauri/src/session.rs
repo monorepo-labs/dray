@@ -1191,6 +1191,9 @@ fn closing_turn(stop_reason: &str, final_text: Option<&str>) -> AgentEventPayloa
 /// `stop_reason` of a turn that ended because its sandbox did.
 pub const MACHINE_STOPPED: &str = "machine_stopped";
 
+/// `stop_reason` of a turn that ended because the server under it did.
+const SERVER_STOPPED: &str = "server_stopped";
+
 /// How a cut-off turn's report opens, for [`is_cut_off`].
 const CUT_OFF: &str = "(this task was cut off:";
 
@@ -1238,6 +1241,43 @@ pub async fn close_cut_off(cut: Vec<SessionIndexItem>, app: &Sink) {
         )
         .await;
     }
+}
+
+/// Logs every reply still being written, each marked as cut off, for a server on
+/// its way out: its text was streamed and is nowhere else (#2654).
+///
+/// Called once the agents are gone, so a reply that finished meanwhile has left
+/// [`OPEN_REPLIES`] and no event of a child's own can take the same number.
+pub async fn keep_open_replies() {
+    let open = std::mem::take(&mut *OPEN_REPLIES.lock().unwrap());
+    for (id, reply) in open {
+        let kept = async {
+            for event in cut_off_reply(&id, next_seq_by_session_id(&id).await?, reply) {
+                append_session_event(&id, event).await?;
+            }
+            anyhow::Ok(())
+        };
+        if let Err(e) = kept.await {
+            eprintln!("[open reply write err] {id}: {e:#}");
+        }
+    }
+}
+
+/// What a reply cut off by the server stopping leaves in the log: its text so
+/// far, then the turn's end. Nothing for one that had said nothing yet.
+fn cut_off_reply(session_id: &str, seq: u64, reply: OpenReply) -> Vec<AgentEvent> {
+    if !crate::events::has_text(&reply.text) {
+        return Vec::new();
+    }
+    let said = "Cut off: Dray stopped while this reply was being written.";
+    [
+        AgentEventPayload::AssistantText { block: Some(reply.block), text: reply.text },
+        closing_turn(SERVER_STOPPED, Some(said)),
+    ]
+    .into_iter()
+    .zip(seq..)
+    .map(|(payload, seq)| AgentEvent::mint(session_id.to_string(), reply.harness, seq, None, None, payload))
+    .collect()
 }
 
 /// Closes the turn `epoch` names with `closing`, where nothing has moved it
@@ -5749,6 +5789,39 @@ static CLOSED: std::sync::LazyLock<std::sync::Mutex<HashMap<String, std::collect
 static HELD_NAMES: std::sync::LazyLock<std::sync::Mutex<HashMap<String, (AgentEvent, String)>>> =
     std::sync::LazyLock::new(Default::default);
 
+/// A main-thread reply as streamed so far.
+struct OpenReply {
+    harness: Harness,
+    block: crate::events::BlockRef,
+    text: String,
+}
+
+/// Each session's reply still streaming. On screen, and in no log until it
+/// commits, so [`keep_open_replies`] writes it when the server stops.
+static OPEN_REPLIES: std::sync::LazyLock<std::sync::Mutex<HashMap<String, OpenReply>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Follows a main-thread event into [`OPEN_REPLIES`].
+fn note_open_reply(event: &AgentEvent) {
+    use crate::events::{BlockType, DeltaEvent};
+    let mut open = OPEN_REPLIES.lock().unwrap();
+    match &event.payload {
+        AgentEventPayload::Delta(DeltaEvent::BlockStart { block, block_type: BlockType::Text }) => {
+            let reply = OpenReply { harness: event.harness, block: block.clone(), text: String::new() };
+            open.insert(event.session_id.clone(), reply);
+        }
+        AgentEventPayload::Delta(DeltaEvent::TextDelta { block, text }) => {
+            if let Some(reply) = open.get_mut(&event.session_id).filter(|r| r.block == *block) {
+                reply.text.push_str(text);
+            }
+        }
+        AgentEventPayload::AssistantText { .. } | AgentEventPayload::TurnCompleted { .. } => {
+            open.remove(&event.session_id);
+        }
+        _ => {}
+    }
+}
+
 /// What a stream event does to a reply held as a possible tool name.
 enum HeldName {
     /// Kept back, or part of one that was: nothing to send.
@@ -5832,6 +5905,10 @@ fn forget_turn(session_id: &str) {
     REACTED.lock().unwrap().remove(session_id);
     CLOSED.lock().unwrap().remove(session_id);
     HELD_NAMES.lock().unwrap().remove(session_id);
+    // A server stopping settles its children too, and still has this to write.
+    if !exiting() {
+        OPEN_REPLIES.lock().unwrap().remove(session_id);
+    }
 }
 
 /// Records a reaction landing in `session_id`, for [`REACTED`].
@@ -6045,6 +6122,7 @@ async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink,
             match hold_name(&mut agent_event) {
                 HeldName::Kept => return,
                 HeldName::Opens(opening) => {
+                    note_open_reply(&opening);
                     app.emit("agent_event", &*opening).ok();
                 }
                 HeldName::Passes => {}
@@ -6128,6 +6206,9 @@ async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink,
         }
     }
 
+    if agent_event.subagent.is_none() {
+        note_open_reply(&agent_event);
+    }
     if let Err(err) = app.emit("agent_event", &agent_event) {
         eprintln!("[emit err] {err}");
     }
@@ -7092,6 +7173,50 @@ mod tests {
             AgentEventPayload::Delta(DeltaEvent::TextDelta { text, .. }) if text == "mcp is a protocol"
         ));
         assert!(matches!(hold_name(&mut more(1, " for")), HeldName::Passes));
+    }
+
+    #[test]
+    fn a_reply_cut_off_by_the_server_keeps_its_text() {
+        use crate::events::{BlockRef, BlockType, DeltaEvent};
+        let session = "open-reply";
+        let block = |index| BlockRef { message_id: "m".into(), index };
+        let note = |payload| {
+            note_open_reply(&AgentEvent::mint(session.into(), Harness::ClaudeCode, 0, None, None, payload))
+        };
+        let start = |index, block_type| {
+            note(AgentEventPayload::Delta(DeltaEvent::BlockStart { block: block(index), block_type }))
+        };
+        let more = |index, text: &str| {
+            note(AgentEventPayload::Delta(DeltaEvent::TextDelta { block: block(index), text: text.into() }))
+        };
+        let take = || OPEN_REPLIES.lock().unwrap().remove(session);
+
+        start(0, BlockType::Thinking);
+        more(0, "hmm");
+        assert!(take().is_none(), "a thought is not a reply");
+
+        start(1, BlockType::Text);
+        more(1, "Half a ");
+        more(0, "not this block");
+        more(1, "sentence");
+        let events = cut_off_reply(session, 7, take().unwrap());
+        assert_eq!(events.iter().map(|e| e.seq).collect::<Vec<_>>(), [7, 8]);
+        assert!(matches!(
+            &events[0].payload,
+            AgentEventPayload::AssistantText { block: Some(b), text } if *b == block(1) && text == "Half a sentence"
+        ));
+        assert!(matches!(
+            &events[1].payload,
+            AgentEventPayload::TurnCompleted { status: TurnStatus::Error, final_text: Some(_), .. }
+        ));
+
+        start(1, BlockType::Text);
+        assert!(cut_off_reply(session, 0, take().unwrap()).is_empty(), "nothing said yet");
+
+        start(1, BlockType::Text);
+        more(1, "Done.");
+        note(AgentEventPayload::AssistantText { block: Some(block(1)), text: "Done.".into() });
+        assert!(take().is_none(), "the committed text is in the log");
     }
 
     #[test]

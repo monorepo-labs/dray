@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 import { channel } from "@/lib/channel";
-import { invoke, listen, LOCAL } from "@/lib/transport";
+import { invoke, listen, LOCAL, type ServerId } from "@/lib/transport";
 
 /// Whether this machine is offline, as the app's probe last found
 /// ([network.rs](../../src-tauri/src/network.rs)). The webview's own
@@ -48,6 +48,17 @@ export function useNetworkOffline(): boolean {
 /// network stack's under them.
 const CONNECTION_FAILURE =
   /lost the connection to|is not connected|could not reach|error sending request|dns error|failed to lookup address|network is unreachable|error connecting to/i;
+
+/// Whether `message` says the server called `name` could not be reached, which
+/// stops being true once it answers.
+export function unreachableFailure(message: string, server: ServerId, name: string): boolean {
+  // This machine's server goes by the name Rust gives it on every platform.
+  const names = server === LOCAL ? [name, "This Mac", "dray-serve"] : [name];
+  const said = message.toLowerCase();
+  return [...names.map((n) => n.toLowerCase()), "the server"].some((n) =>
+    [`${n} is not connected`, `lost the connection to ${n}`, `could not reach ${n}`].some((s) => said.includes(s)),
+  );
+}
 
 /// Whether `message` is a failure being offline explains, which the offline
 /// line already says and an error banner would only repeat.

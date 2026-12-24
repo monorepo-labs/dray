@@ -3130,6 +3130,8 @@ function AttachBotName({ target: { bot, where } }: { target: AttachTarget }) {
 /// inside the unread rail's own 8px slot, `STEP` is one level of nesting, and
 /// `ELBOW` is how far the horizontal reaches before the title starts.
 const RAIL_X = 12;
+/// Half a title's line, so a parent's rail starts under its first letter.
+const RAIL_CLEAR = 10;
 const STEP = 12;
 const ELBOW = 10;
 
@@ -3530,7 +3532,7 @@ const SessionRow = memo(function SessionRow({
           )}
         </span>
 
-        <LineageRails depth={depth} guides={guides} opens={opens} railX={RAIL_X} step={STEP} elbow={ELBOW} on="frame" />
+        <LineageRails depth={depth} guides={guides} opens={opens} railX={RAIL_X} step={STEP} elbow={ELBOW} clear={RAIL_CLEAR} on="frame" />
 
         {/* A fixed slot rather than padding, so every row at a level starts its
             title on the same column whatever else the row is carrying. */}
