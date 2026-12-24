@@ -1,3 +1,4 @@
+import { isTextField } from "@/hooks/useHotkey";
 import { IS_MAC } from "@/lib/platform";
 
 /// Every field a passphrase or a secret value is typed into.
@@ -62,13 +63,11 @@ export function keepCaret(form: HTMLElement) {
   field?.focus({ preventScroll: true });
 }
 
-/// Whether a press landed on a disabled button of the form `field` is in. Such
-/// a button takes no pointer events, so the press reads as one on the card.
-function onDisabledButton(field: HTMLInputElement, e: MouseEvent) {
-  return [...(field.form?.querySelectorAll("button:disabled") ?? [])].some((button) => {
-    const r = button.getBoundingClientRect();
-    return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
-  });
+/// Whether a press on `target` should leave focus in `field`: anywhere on its
+/// own card but another text field. A button still gets its click.
+function keepsFocus(field: HTMLInputElement, target: EventTarget | null) {
+  const card = field.closest("[data-vault-card]") ?? field.form;
+  return target instanceof Element && !!card?.contains(target) && !isTextField(target);
 }
 
 /// Ends typing in a secret field with that field: a card can close mid-word,
@@ -105,7 +104,7 @@ export function guardSecretKeys() {
     "mousedown",
     (e) => {
       const field = secretField(document.activeElement);
-      if (field && onDisabledButton(field, e)) e.preventDefault();
+      if (field && keepsFocus(field, e.target)) e.preventDefault();
       // A press anywhere else is the reader moving on.
       else typing = null;
     },
