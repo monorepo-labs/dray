@@ -6,7 +6,7 @@ Nothing of Rune is copied into this repo. `build.rs` takes the source from Cargo
 
 ## What it fixes
 
-On X11 with IBus running, keys typed fast came out in the wrong order: "early" as "ealry". Korean did it at any speed.
+On X11 with IBus running, keys typed fast came out in the wrong order: "early" as "ealry". Korean did it at ordinary speed.
 
 Rune asks IBus about each key and carries on; the answer comes back later on a connection of its own. Each time the caret moves, Rune also tells IBus where, and libX11 waits there for the reply. Answers to keys that arrive during that wait are put back on its queue:
 
@@ -49,4 +49,4 @@ It types plain text, shortcuts, a held key, dead keys, Compose, Korean, Japanese
 2. **"no longer applies"**: in a clone of Rune at the new commit, `git apply --3way --directory=crates/rune-window/src keys-in-order.patch`, fix, then write it again with `git diff --relative=crates/rune-window/src HEAD`.
 3. **Features or dependencies changed**: compare `Cargo.toml` here with Rune's `crates/rune-window/Cargo.toml` and bring them over. Ours leaves out the web.
 
-It applies as it is to Rune at `fe9b5cfd54` (23 December 2026), which still has the bug.
+It applies as it is to Rune at `fe9b5cfd54` (23 December 2026), which still has the bug: the test fails there without it and passes with it.

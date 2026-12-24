@@ -37,13 +37,7 @@ mod text_box {
     }
 
     pub fn run() {
-        App::new(AppSpec::new(
-            "ibus-box",
-            (640.0, 400.0),
-            State::default,
-            view,
-        ))
-        .run();
+        App::new(AppSpec::new("ibus-box", (640.0, 400.0), State::default, view)).run();
     }
 
     fn view(state: &State, _: &mut Cx<State>) -> El {
@@ -93,30 +87,21 @@ mod cases {
             name: "key repeat",
             engine: US,
             layout: "us",
-            typed: &[
-                "keydown a",
-                "sleep 1.2",
-                "keyup a",
-                "type --delay 15 bcd efg",
-            ],
+            typed: &["keydown a", "sleep 1.2", "keyup a", "type --delay 15 bcd efg"],
             want: "a+bcd efg",
         },
         Case {
             name: "dead keys",
             engine: "xkb:us:intl:eng",
             layout: "us -variant intl",
-            typed: &[
-                "key --delay 20 dead_acute e dead_grave a dead_diaeresis o dead_diaeresis u space o k",
-            ],
+            typed: &["key --delay 20 dead_acute e dead_grave a dead_diaeresis o dead_diaeresis u space o k"],
             want: "éàöü ok",
         },
         Case {
             name: "compose",
             engine: US,
             layout: "us -option compose:ralt",
-            typed: &[
-                "key --delay 20 Multi_key apostrophe e space o k space Multi_key asciitilde n space d o",
-            ],
+            typed: &["key --delay 20 Multi_key apostrophe e space o k space Multi_key asciitilde n space d o"],
             want: "é ok ñ do",
         },
         // Each syllable is put in the text by the first key of the next.
@@ -124,9 +109,7 @@ mod cases {
             name: "Korean",
             engine: "hangul",
             layout: "us",
-            typed: &[
-                "key --delay 20 d k s s u d g k t p d y space q k s r k q t m q s l e k space",
-            ],
+            typed: &["key --delay 20 d k s s u d g k t p d y space q k s r k q t m q s l e k space"],
             want: "안녕하세요 반갑습니다 ",
         },
         Case {
@@ -168,9 +151,7 @@ mod outside {
 
     pub fn run() {
         // How IBus is started: Ubuntu's way, where it answers keys as they come, then its own.
-        let runs = CASES
-            .iter()
-            .flat_map(|case| ["0", "1"].map(|sync| (case, sync)));
+        let runs = CASES.iter().flat_map(|case| ["0", "1"].map(|sync| (case, sync)));
         let running: Vec<_> = runs
             .enumerate()
             .map(|(i, (case, sync))| {
@@ -192,9 +173,12 @@ mod outside {
 
     fn one(i: usize, case: &str, sync: &str) -> String {
         let home = env::temp_dir().join(format!("ibus-test-{}-{i}", std::process::id()));
-        fs::create_dir_all(&home).unwrap();
+        // Apart: `dconf` keeps a different `dconf/user` in each.
+        let (settings, running) = (home.join("settings"), home.join("running"));
+        fs::create_dir_all(&settings).unwrap();
+        fs::create_dir_all(&running).unwrap();
         // An X socket and the bus's folder want to be private.
-        fs::set_permissions(&home, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        fs::set_permissions(&running, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
         let display = format!(":{}", 200 + (std::process::id() as usize * 16 + i) % 4000);
         let mut screen = Command::new("Xvfb")
             .args([&display, "-screen", "0", "800x600x24"])
@@ -208,9 +192,9 @@ mod outside {
             .arg(env::current_exe().unwrap())
             .env("CASE", case)
             .env("DISPLAY", &display)
-            .env("XDG_RUNTIME_DIR", &home)
-            .env("XDG_CONFIG_HOME", &home)
-            .env("XDG_CACHE_HOME", &home)
+            .env("XDG_RUNTIME_DIR", &running)
+            .env("XDG_CONFIG_HOME", &settings)
+            .env("XDG_CACHE_HOME", &settings)
             .env("IBUS_ENABLE_SYNC_MODE", sync)
             .env("XMODIFIERS", "@im=ibus")
             .env("GTK_IM_MODULE", "ibus")
@@ -249,10 +233,7 @@ mod inside {
         let mut started = vec![quiet("openbox", &[]).spawn().expect("openbox")];
         did("setxkbmap", &words(case.layout));
         if case.engine == "hangul" {
-            did(
-                "gsettings",
-                &["set", HANGUL, "initial-input-mode", "hangul"],
-            );
+            did("gsettings", &["set", HANGUL, "initial-input-mode", "hangul"]);
             did("gsettings", &["set", HANGUL, "disable-latin-mode", "true"]);
         }
         // Or the panel goes back to the plain engine as it comes up.
@@ -260,7 +241,12 @@ mod inside {
         let general = "org.freedesktop.ibus.general";
         did("gsettings", &["set", general, "preload-engines", &engines]);
         started.push(quiet("ibus-daemon", &["--xim"]).spawn().expect("ibus-daemon"));
-        let up = until(80, || did("ibus", &["engine", case.engine]).then_some(()));
+        // It can set the engine and still answer with an error, so ask which one is on.
+        let up = until(80, || {
+            did("ibus", &["engine", case.engine]);
+            let on = Command::new("ibus").arg("engine").output().expect("ibus");
+            (String::from_utf8_lossy(&on.stdout).trim() == case.engine).then_some(())
+        });
         let said = match up {
             Some(()) => typed(case.typed, case.want),
             None => format!("skipped, no {} here", case.engine),
@@ -308,7 +294,11 @@ mod inside {
         thread::sleep(Duration::from_millis(300));
         let got = read();
         stop(&mut app);
-        if matches(&got, want) { "ok".into() } else { format!("WRONG, {got:?} for {want:?}") }
+        if matches(&got, want) {
+            "ok".into()
+        } else {
+            format!("WRONG, {got:?} for {want:?}")
+        }
     }
 
     fn words(line: &str) -> Vec<&str> {

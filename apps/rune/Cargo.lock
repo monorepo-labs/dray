@@ -5095,6 +5095,7 @@ version = "0.0.1"
 dependencies = [
  "libc",
  "raw-window-handle",
+ "rune",
  "rune-alloc",
  "rune-core",
  "rune-objc",
