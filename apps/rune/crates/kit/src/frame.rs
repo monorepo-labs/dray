@@ -4,7 +4,7 @@
 //! It draws what it is given and knows nothing of the app, so Settings can be
 //! the same frame round another list.
 
-use rune::{Anim, Color, Curve, Easing, El, LineCap, Path, Shadow, Shape, ShapeGradient, col, el, row};
+use rune::{Anim, Color, Curve, Easing, El, LineCap, Live, Path, Shadow, Shape, ShapeGradient, col, el, row};
 use ui_theme::radius::SHEET;
 use ui_theme::shell::{EDGE, GAP, TITLEBAR};
 
@@ -24,6 +24,14 @@ pub const CONTROLS_TRAIL: Option<f32> = if cfg!(target_os = "macos") {
 pub const TAB_RADIUS: f32 = 10.0;
 /// How far a tall sheet's contents sit below its top, to keep their place.
 const RISE: f32 = TITLEBAR - EDGE;
+
+thread_local!(static SPLIT_HOST: Live<[f32; 4]> = Live::new([0.0; 4]));
+
+/// Where the main card and the split cards beside it were last drawn, together,
+/// in window points: what a tab let go over them is measured against.
+pub fn split_host() -> [f32; 4] {
+    SPLIT_HOST.with(Live::get)
+}
 
 /// Rising to a page is quick; settling into a task is a little slower.
 /// Tailwind's own `ease-in` and `ease-out`.
@@ -488,6 +496,7 @@ impl AppShell {
             .child(
                 row()
                     .key("split-host")
+                    .drawn_rect_into(&SPLIT_HOST.with(Live::clone))
                     .grow(1.0)
                     .min_w(0.0)
                     .min_h(0.0)
