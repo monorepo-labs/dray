@@ -121,6 +121,11 @@ pub enum Place<'a> {
     ServerAgents(&'a str),
     /// A Tailscale control inside a server's row.
     Tailscale(Tailscale<'a>),
+    /// The files pinned to a composer, over its text. Takes no room while there
+    /// are none, but the composer draws it always: that is how it says where it sends.
+    Attachments(Tray<'a>),
+    /// "Drop to attach", over the composer's card. The card draws it last.
+    DropToAttach,
     /// Settings, over the whole window. The frame stays mounted, hidden, behind it.
     Settings,
     /// Above Settings' list of tabs: who is signed in.
@@ -218,6 +223,18 @@ pub enum ServerAsk {
     PickTailscale(String),
     /// Link a server just added to `org`, once it answers.
     Link { server: String, org: LinkedOrg },
+}
+
+/// What the attachments need to know of the composer they are drawn in.
+#[derive(Clone, Copy, Debug)]
+pub struct Tray<'a> {
+    /// Its session, or an open draft's key. `None` is a fresh new task.
+    pub key: Option<&'a str>,
+    pub new_task: bool,
+    /// The machine it sends to.
+    pub server: &'a str,
+    /// Whether the picked model can be handed an image at all.
+    pub takes_images: bool,
 }
 
 /// Something one part asks of the rest. It is offered to each in registry
@@ -495,6 +512,11 @@ pub trait Part: Sync {
     /// redraw: no I/O, and anything long goes behind `rune::memo`.
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         None
+    }
+
+    /// Adds what the whole window hears, such as files dropped anywhere on it.
+    fn hears(&self, window: El, app: &App) -> El {
+        window
     }
 
     /// What the right panel needs to know of `tab` for `session`, or `None` where
