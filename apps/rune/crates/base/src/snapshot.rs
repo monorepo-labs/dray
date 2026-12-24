@@ -50,7 +50,7 @@ pub fn runtime(app: App, size: (f32, f32)) -> Runtime<App> {
 pub fn headless(app: App) -> rune::Runtime<App> {
     let spec = crate::window::spec(App::bare);
     let size = spec.size;
-    Host::new(spec)
+    crate::window::host(spec)
         .with_state(app)
         .headless_runtime(size, rune::Env::default())
 }

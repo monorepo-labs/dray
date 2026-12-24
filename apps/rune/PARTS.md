@@ -217,6 +217,8 @@ Files: `lib/servers.ts` `lib/serverCache.ts` `lib/heldAnswers.ts` `lib/heldFlags
 
 The rich text field: chips, paste, undo, IME, history. React fights `contenteditable`; Rune has `TextEdit` with inline boxes. The composer, reply box and issue comments all sit on it.
 
+**Built.** An `Editor` holds the draft (a string and a byte caret); `Field` draws it. Give it a `Parse`, which cuts the draft into `Run`s: `ui_text::highlight` with the issue titles put in, once both are in. The owner brings the rest: `on_key` for Return, Escape and the menus, `on_paste` to ask the clipboard for files, `file_icon` for the glyphs, `take_key` for typing that starts elsewhere, `window_focused` when the window comes and goes, `reveal` after putting a draft in, and one `Editor` per session.
+
 Files: `components/composer/RichInput.tsx` `lib/richDom.ts` `lib/richText.ts` `lib/chipCopy.ts` `lib/composerFocus.ts`
 
 ### pictures

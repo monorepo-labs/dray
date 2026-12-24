@@ -5470,6 +5470,11 @@ dependencies = [
 [[package]]
 name = "ui-editor"
 version = "0.1.0"
+dependencies = [
+ "rune",
+ "ui-base",
+ "ui-theme",
+]
 
 [[package]]
 name = "ui-faces"
