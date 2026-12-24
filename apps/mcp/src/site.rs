@@ -99,11 +99,14 @@ impl Site {
             }
         };
         let at = Instant::now();
-        let answer = match self.ask(token).await {
-            Ok(answer) => answer,
-            Err(()) => return last.ok_or(No::Site),
-        };
+        let answer = self.ask(token).await;
         let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        // A later question may be answered first, and an older yes must not
+        // undo its no.
+        if let Some(newer) = held.get(&key).filter(|h| h.at > at) {
+            return newer.answer.clone();
+        }
+        let Ok(answer) = answer else { return last.ok_or(No::Site) };
         if held.len() >= MOST_KEPT {
             held.retain(|_, h| h.at.elapsed() < FRESH);
             if held.len() >= MOST_KEPT {
