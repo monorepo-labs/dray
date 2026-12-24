@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dray_core::events::AgentEvent;
 use dray_core::harness::Harness;
-use dray_core::issues::IssueRef;
+use dray_core::issues::{Issue, IssueRef, IssueTracker};
 use dray_core::models::{Effort, ModelId};
 use rune::{App as Host, El, KeyEvent, Tx};
 use serde_json::Value;
@@ -115,6 +115,10 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// What the panel beside a page holds: the picked row's details, or `None` with none picked.
+    Detail(Page),
+    /// One issue's own text, people and comments, for the issues page's panel.
+    Issue(&'a IssueRef),
     /// The files pinned to a composer, over its text. Takes no room while there
     /// are none, but the composer draws it always: that is how it says where it sends.
     Attachments(Tray<'a>),
@@ -334,6 +338,11 @@ pub enum Action {
     /// A merge the reader pressed went through.
     Merged,
     Terminal(TermAct),
+    /// Puts up the New issue form, on this tracker and place. `None` takes it
+    /// down as leaving the page does, keeping what was typed.
+    NewIssue(Option<(IssueTracker, Option<String>)>),
+    /// The form filed one.
+    IssueFiled(Box<Issue>),
     /// Show an issue in a chat's Issue tab without linking it: an issue card's press.
     ShowIssue {
         session: String,
