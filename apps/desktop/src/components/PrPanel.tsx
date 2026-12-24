@@ -924,7 +924,7 @@ function CheckRow({ check }: { check: PrCheck }) {
       <Avatar src={check.avatar} name={check.name} />
       <span className="truncate text-sidebar-foreground">{check.name}</span>
       {check.workflow && (
-        <span className="shrink-0 truncate text-muted-foreground">{check.workflow}</span>
+        <span className="max-w-1/2 shrink-0 truncate text-muted-foreground">{check.workflow}</span>
       )}
     </button>
   );
@@ -1065,14 +1065,14 @@ function CommentCard({ comment }: { comment: PrComment }) {
           )}
         />
         <Avatar src={comment.avatar} name={comment.author} />
-        <span className="shrink-0 text-sidebar-foreground">{comment.author}</span>
+        <span className="min-w-0 truncate text-sidebar-foreground">{comment.author}</span>
         {word && <span className={cn("shrink-0", tone)}>{word}</span>}
 
         {/* Where the note hangs, which for an inline comment is most of what it
-            is about. It keeps its width where the preview gives way, since a
-            half-clipped filename names nothing. */}
+            is about. The preview gives way first, since a half-clipped
+            filename names nothing; past that it is cut before the time is. */}
         {comment.path && (
-          <span className="shrink-0 font-mono text-muted-foreground" title={comment.path}>
+          <span className="min-w-0 truncate font-mono text-muted-foreground" title={comment.path}>
             {threadLabel(comment.path)}
           </span>
         )}
@@ -1155,7 +1155,7 @@ function Nested({ comment }: { comment: PrComment }) {
           </span>
         )}
         <Avatar src={comment.avatar} name={comment.author} className="size-3.5 text-[8px]" />
-        <span className="shrink-0 text-muted-foreground">{comment.author}</span>
+        <span className="min-w-0 truncate text-muted-foreground">{comment.author}</span>
         {comment.resolved && <span className="shrink-0 text-muted-foreground/60">resolved</span>}
         <span className="shrink-0 text-muted-foreground/60">
           {relativeTime(comment.createdAt)}

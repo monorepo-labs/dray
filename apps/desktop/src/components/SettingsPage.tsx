@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, ChartColumn, Check, ChevronDown, ExternalLink, Eye, MousePointer2, RotateCcw, Scan, Snowflake, SquareCheck, Star, Trash2 } from "lucide-react";
 
 import {
@@ -1846,6 +1846,11 @@ function SettingsTabs({
   // ref holds nothing on the first one.
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   const [ownTitle, setOwnTitle] = useState(false);
+  // One scroll box holds every tab, so a new one would open where the last was.
+  const scroller = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (scroller.current) scroller.current.scrollTop = 0;
+  }, [tab]);
 
   const index = SETTINGS_TABS.findIndex((t) => t.id === tab);
   const { refs, onKeyDown } = useRovingGroup(SETTINGS_TABS.length, index, (next) =>
@@ -1942,7 +1947,7 @@ function SettingsTabs({
           its label and its switch a screen apart. `shrink-0` on the sections,
           since a column flex item shrinks toward its content before the
           container agrees to scroll. */}
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
         {/* Centred: the column is cards now, and cards read as the page rather
             than as rows hung off its left edge. */}
         <div className="mx-auto flex w-full max-w-160 flex-col gap-4 px-8 pt-2 pb-16 [&>*]:shrink-0">

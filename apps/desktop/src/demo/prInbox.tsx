@@ -256,6 +256,7 @@ function Demo() {
             <PullsView
               rows={rows}
               loaded
+              answered
               hasRepos
               missing={null}
               errors={scope === "all" ? [{ name: "site", error: { kind: "other", detail: "API rate limit exceeded" } }] : []}

@@ -92,13 +92,15 @@ export function CardRow({
     // Opacity, not `invisible`, for a hidden row: visibility is inherited, and
     // `Button`'s `transition-all` animates it, so buttons lingered a beat.
     <div className={cn("flex flex-col gap-2 p-2", className)} inert={inert}>
-      <div className="flex min-h-8 items-center gap-3">
+      {/* A long question in the row's end takes a line of its own where it would
+          otherwise leave the title no room. */}
+      <div className="group/row flex min-h-8 items-center gap-3 has-data-question:flex-wrap">
         {icon}
-        <div className={cn("flex min-w-0 flex-1 flex-col gap-0.5", !icon && "pl-1")}>
+        <div className={cn("flex min-w-0 flex-1 flex-col gap-0.5 group-has-data-question/row:min-w-28", !icon && "pl-1")}>
           <span className={cn("truncate text-ui font-medium", dim && "text-muted-foreground")}>{title}</span>
           {detail && <div className="flex flex-col items-start gap-1 text-xs text-muted-foreground">{detail}</div>}
         </div>
-        {children && <div className="flex shrink-0 items-center gap-2">{children}</div>}
+        {children && <div className="ml-auto flex max-w-full shrink-0 items-center gap-2">{children}</div>}
       </div>
       {below && <div className={cn("flex flex-col gap-2 text-xs text-muted-foreground empty:hidden", icon ? "pl-11" : "pl-1")}>{below}</div>}
     </div>
