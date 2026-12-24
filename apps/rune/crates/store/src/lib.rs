@@ -294,6 +294,16 @@ impl Store {
         self.sessions.iter().filter(of)
     }
 
+    /// Whether bot `id` has a turn running, its chat's or a run of one of its
+    /// routines', so it stays on the server it is on.
+    pub fn bot_working(&self, id: &str) -> bool {
+        let Some(bot) = self.bots.iter().find(|b| b.id == id) else {
+            return false;
+        };
+        let at = |i: &&SessionIndexItem| !i.archived && trimmed(&i.cwd) == trimmed(&bot.path);
+        self.sessions.iter().filter(at).any(|i| self.busy(&i.session_id))
+    }
+
     /// What the sidebar lists: no bot's ongoing chat, which has a row of its
     /// own, and no hidden session whose parent is here to show it.
     pub fn listed_sessions(&self) -> Vec<&SessionIndexItem> {
@@ -629,6 +639,26 @@ mod tests {
     /// The call for this list, among everything a reconnect asks.
     fn asked(store: &mut Store, cmd: &str) -> Asked {
         Asked::all(store).into_iter().find(|a| a.cmd == cmd).expect(cmd)
+    }
+
+    #[test]
+    fn a_bot_works_while_its_chat_or_a_routine_does() {
+        let mut store = store();
+        let bot = json!({ "id": "dev", "name": "Dev", "path": "/bots/dev/", "created": AT });
+        store.land_bots(json!([bot]));
+        assert!(!store.bot_working("dev"), "another folder's turn");
+        let rows = [
+            (json!({}), false),
+            (json!({ "status": "in_progress" }), true),
+            (json!({ "status": "in_progress", "routineRun": "r" }), true),
+            (json!({ "status": "in_progress", "archived": true }), false),
+        ];
+        for (mut row, works) in rows {
+            row["cwd"] = json!("/bots/dev");
+            store.land_sessions(json!([session_json("c", "Dev", AT, row.clone())]));
+            assert_eq!(store.bot_working("dev"), works, "{row}");
+        }
+        assert!(!store.bot_working("gone"));
     }
 
     #[test]
