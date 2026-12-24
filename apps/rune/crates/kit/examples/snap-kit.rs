@@ -152,8 +152,8 @@ fn fields(app: &App) -> El {
                 "mode3",
                 "Mode",
                 ["Light", "Dark", "System"].map(Segment::new).into(),
-                Some(0),
-                |_, e| e,
+                Some(typed.mode),
+                |i, e| e.on_press(move |app: &mut App, _: &mut Tx| app.part_mut::<Typed>().mode = i),
             ),
             segmented(
                 look,
@@ -208,6 +208,7 @@ fn fields(app: &App) -> El {
 
 /// What the fields hold.
 struct Typed {
+    mode: usize,
     none: TextEdit,
     repo: TextEdit,
     host: TextEdit,
@@ -217,6 +218,7 @@ struct Typed {
 impl Default for Typed {
     fn default() -> Self {
         Typed {
+            mode: 0,
             none: TextEdit::default(),
             repo: TextEdit::new("acme/app"),
             host: TextEdit::new("root@203.0.113.7"),
