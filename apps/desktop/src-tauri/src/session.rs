@@ -1249,7 +1249,8 @@ pub async fn close_cut_off(cut: Vec<SessionIndexItem>, app: &Sink) {
 /// Called once the agents are gone, so a reply that finished meanwhile has left
 /// [`OPEN_REPLIES`] and no event of a child's own can take the same number.
 pub async fn keep_open_replies() {
-    let open = std::mem::take(&mut *OPEN_REPLIES.lock().unwrap());
+    // Left in place for [`will_cut_off`], which a child settled late still asks.
+    let open = OPEN_REPLIES.lock().unwrap().clone();
     for (id, reply) in open {
         let kept = async {
             for event in cut_off_reply(&id, next_seq_by_session_id(&id).await?, reply) {
@@ -1261,6 +1262,12 @@ pub async fn keep_open_replies() {
             eprintln!("[open reply write err] {id}: {e:#}");
         }
     }
+}
+
+/// Whether [`keep_open_replies`] is about to end this session's turn.
+fn will_cut_off(session_id: &str) -> bool {
+    exiting()
+        && OPEN_REPLIES.lock().unwrap().get(session_id).is_some_and(|reply| crate::events::has_text(&reply.text))
 }
 
 /// What a reply cut off by the server stopping leaves in the log: its text so
@@ -1409,8 +1416,12 @@ pub async fn settle_dead_child(
                     eprintln!("[dead turn write err] {err:#}");
                 }
             }
-            if let Err(err) = app.emit("agent_event", &event) {
-                eprintln!("[emit err] {err}");
+            // Never two endings: the one with the reply's text is logged next,
+            // and an open chat reads it as the server comes back.
+            if !(ends_turn && will_cut_off(session_id)) {
+                if let Err(err) = app.emit("agent_event", &event) {
+                    eprintln!("[emit err] {err}");
+                }
             }
             tracker.note_tool_call(&event.payload);
             next = tracker.on_event(&event.payload).or(next);
@@ -5790,6 +5801,7 @@ static HELD_NAMES: std::sync::LazyLock<std::sync::Mutex<HashMap<String, (AgentEv
     std::sync::LazyLock::new(Default::default);
 
 /// A main-thread reply as streamed so far.
+#[derive(Clone)]
 struct OpenReply {
     harness: Harness,
     block: crate::events::BlockRef,
