@@ -68,7 +68,7 @@ fn task(app: &App, r: &Row, settled: bool, aside: bool) -> El {
         status => status,
     };
     let asking = app.store.asking_below(&id);
-    let active = app.nav.page == Page::Task && app.nav.session.as_ref() == Some(&id);
+    let active = app.nav.main() == Page::Task && app.nav.session.as_ref() == Some(&id);
     let open = app.menu(&menu::id(&id)).is_some();
     // An asking agent has stopped, so it keeps its yellow mark and no shimmer.
     let working = status == SessionStatus::InProgress && !asking;
@@ -171,7 +171,7 @@ fn foot(app: &App, scope: &Scope) -> El {
         .help("Settings")
         .help_keys(keycaps(app, Shortcut::Settings))
         .help_side(Side::Right)
-        .on_press(|app: &mut App| app.nav.page = Page::Settings);
+        .on_press(|app: &mut App, tx: &mut Tx| app.act(Action::Go(Page::Settings), tx));
     col()
         .key("rail/foot")
         .items_center()

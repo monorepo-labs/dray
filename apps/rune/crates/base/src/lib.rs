@@ -9,12 +9,15 @@ mod app;
 mod appearance;
 mod backdrop;
 mod chats;
+mod chromium;
 pub mod fixture;
 pub mod holiday;
 mod host;
 mod hover;
 mod keys;
 mod listener;
+pub mod new_task;
+mod new_task_browser;
 mod notice;
 pub mod pages;
 mod part;
@@ -22,6 +25,7 @@ mod prefs;
 mod presence;
 mod reach;
 mod report;
+pub mod resize;
 mod runs;
 pub mod sign_in;
 pub mod snapshot;
@@ -32,19 +36,22 @@ mod updater;
 mod window;
 mod window_controls;
 
-pub use app::{App, Nav, OpenMenu, WindowFacts};
+pub use app::{App, CardIssue, Nav, OpenMenu, SIDEBAR_WIDTH, WindowFacts};
 pub use backdrop::over_backdrop;
+pub use chromium::{Chromium, Engine};
 pub use host::HostCall;
 pub use hover::prefetches;
 pub use keys::{SHORTCUTS, Shortcut, chord, hint, keycaps, label, pressed};
 pub use listener::{Heard, Listener};
+pub use new_task_browser::NewTaskBrowser;
 pub use notice::{Notice, NoticeKind, Sound};
 pub use part::{
     Action, Cover, FailedCall, FileAsk, Landmark, ModelPick, More, Page, PanelTab, Part, Picture, Place, PullBody,
     ServerAsk, Shown, TabFacts, Tailscale, TermAct, Tray, Typing, View, Work,
 };
 pub use prefs::Prefs;
-pub use report::{Detail, Outcome, Report, onboarding_failure};
+pub use report::{BrowserTarget, Detail, Outcome, Report, onboarding_failure};
+pub use resize::{CHAT_MIN, Panes};
 pub use runs::{OpenRuns, RunTab};
 pub use start::{DraftRow, Picks, Start, draft_key};
 pub use tab::{NEW_TASK_ROW, Tab, TabAct, TerminalPlace, Turn};

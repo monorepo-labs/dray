@@ -184,7 +184,7 @@ fn sidebar(app: &App) -> El {
 fn way_in(app: &App, name: &'static str, glyph: &'static rune::Icon, shortcut: Option<Shortcut>, page: Page) -> El {
     let look = app.look();
     // New Task is a verb rather than a place, so it is never lit.
-    let on = app.nav.page == page && matches!(page, Page::Issues | Page::Pulls);
+    let on = app.nav.main() == page && matches!(page, Page::Issues | Page::Pulls);
     let ink = if on {
         look.c.foreground
     } else {

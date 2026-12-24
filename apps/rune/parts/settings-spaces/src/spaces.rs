@@ -5,7 +5,7 @@ use rune::{El, Key, KeyEvent, Side, TextEdit, Tx, col, el, icon, row, text};
 use ui_base::dray_core::projects::Project;
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{At, Button, Entry, Item, Menu, Size, Variant, input};
-use ui_base::{App, faces, type_};
+use ui_base::{App, Report, faces, type_};
 use ui_settings_rows::{ConfirmOrKeep, IconTile, Moved, RowReorder, Section, card, note, notes};
 
 use crate::servers::OWN_PROFILE;
@@ -49,6 +49,10 @@ fn commit(app: &mut App, tx: &mut Tx) {
         return;
     }
     if from.is_empty() {
+        // One some project already carries as a tag is no new space to the reader.
+        if !ops::spaces(app).contains(&to) {
+            app.report(Report::Feature("space_created"));
+        }
         ops::create(app, to);
     } else {
         ops::rename(app, from, to, tx);

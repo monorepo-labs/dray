@@ -12,7 +12,10 @@ use ui_base::Part;
 static PARTS: &[&dyn Part] = &[
     // Before the rest, so a panic while one of them starts up is reported.
     &part_telemetry::Telemetry,
-    // First at the keys: Escape shuts Settings before anything under it hears one.
+    // Before Settings: a recording holds the microphone open, so it has the first
+    // claim on Escape, and takes it only then.
+    &part_dictation::Dictation,
+    // Then: Escape shuts Settings before anything under it hears one.
     &part_settings::Settings,
     &ui_issues::IssueData,
     &ui_pictures::PictureViewer,
@@ -22,6 +25,8 @@ static PARTS: &[&dyn Part] = &[
     &ui_prs::PrData,
     &ui_vault::Vaults,
     &part_shell::Shell,
+    // Ahead of `Tabs`: it keeps ⌘T from the row while there is no engine.
+    &part_browser::Browser,
     &part_tabs::Tabs,
     &part_splits::Splits,
     &part_sidebar::Sidebar,
@@ -40,7 +45,6 @@ static PARTS: &[&dyn Part] = &[
     &part_composer::Composer,
     &part_attachments::Attachments,
     &part_pickers::Pickers,
-    &part_dictation::Dictation,
     &part_bot_tasks::BotTasks,
     &part_composer_notices::ComposerNotices,
     &part_bot_waiting::BotWaiting,
@@ -56,7 +60,6 @@ static PARTS: &[&dyn Part] = &[
     &part_pr_panel::PrPanel,
     &part_issues::Issues,
     &part_issue_panel::IssuePanel,
-    &part_browser::Browser,
     &part_browser_control::BrowserControl,
     &part_bots::Bots,
     &part_settings_spaces::SettingsSpaces,
@@ -68,8 +71,8 @@ static PARTS: &[&dyn Part] = &[
     &part_servers::Servers,
     &part_add_server::AddServer,
     &part_tracker_settings::TrackerSettings,
-    &part_sandboxes::Sandboxes,
     &part_sandbox_bases::SandboxBases,
+    &part_sandboxes::Sandboxes,
     &part_cloud_bots::CloudBots,
     &part_plugin_market::PluginMarket,
     &part_updates::Updates,
@@ -91,6 +94,9 @@ fn main() {
         eprintln!("a debug build needs DRAY_HOME: run ./scratch app");
         std::process::exit(1);
     }
+    // It sets a variable, so before anything starts a thread.
+    #[cfg(target_os = "linux")]
+    ui_dictation::engine::audio::adopt_pulse_server();
     if !part_desktop::start() {
         return;
     }

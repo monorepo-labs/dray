@@ -11,10 +11,19 @@ use dray_core::harness::Harness;
 pub enum Report {
     /// A feature only the UI sees used, by its name in `feature_used`.
     Feature(&'static str),
+    /// A page the reader opened in Dray's browser, by its kind alone.
+    BrowserOpen(BrowserTarget),
     /// The sign-in gate came up.
     GateShown(GateReason),
     GateSkipped(GateReason),
     Onboarding(OnboardingStep, Outcome, Detail),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BrowserTarget {
+    /// A dev server on this machine or its network.
+    Localhost,
+    Site,
 }
 
 /// How an onboarding step went.

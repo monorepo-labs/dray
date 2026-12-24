@@ -14,6 +14,9 @@ pub(crate) const FONTS: &[&[u8]] = &[
     include_bytes!("../assets/GeistMono-Variable.ttf"),
 ];
 
+/// The size the window opens at.
+pub(crate) const OPENING: (f32, f32) = (1200.0, 800.0);
+
 pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
     AppSpec {
         min_size: Some((720.0, 480.0)),
@@ -21,7 +24,7 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
         families: ("Geist", "Geist Mono"),
         on_key: Some(|app, key, tx| app.key(key, tx)),
         poll: Some(poll),
-        ..AppSpec::new("Dray", (1200.0, 800.0), init, view)
+        ..AppSpec::new("Dray", OPENING, init, view)
     }
 }
 
@@ -47,7 +50,7 @@ fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
 /// The whole window with nothing on screen, for tests: `click`, `key`, `frame` and
 /// `window_focus` reach the app as they would in a real one.
 pub fn offscreen(app: App) -> rune::Runtime<App> {
-    let mut window = rune::Runtime::new(app, view, (1200.0, 800.0), rune::Env::default());
+    let mut window = rune::Runtime::new(app, view, OPENING, rune::Env::default());
     window.on_key = Some(|app, key, tx| app.key(key, tx));
     window.poll = Some(poll);
     window
@@ -70,21 +73,19 @@ pub fn run(parts: &'static [&'static dyn Part]) {
                 .traffic_lights(9.0, 12.0)
                 .controls(cfg!(target_os = "macos"))
                 .own_frame(true),
-        );
+        )
+        .on_quit(|app, _| app.quit());
     let prefs = Prefs::load(home().join("rune-ui.json"));
     let mut app = App::live(parts, prefs, &host);
     holiday::check(&mut app);
     let mut host = app.window_hooks(host);
-    // Rune keeps one of each of these, and a part may have hooked it already.
+    // Rune keeps one of these, and a part may have hooked it already.
     let mut ready = host.on_ready.take();
-    app.on_quit = host.on_quit.take();
     let opened = host.handle();
-    let host = host
-        .on_ready(move |window| {
-            ready.iter_mut().for_each(|f| f(window));
-            opened.update(|app, _| app.opened());
-        })
-        .on_quit(App::quitting);
+    let host = host.on_ready(move |window| {
+        ready.iter_mut().for_each(|f| f(window));
+        opened.update(|app, _| app.opened());
+    });
     let pointer = host.handle();
     let host = host.on_window_pointer(move |e| {
         if e.kind() == WindowPointerKind::Up {

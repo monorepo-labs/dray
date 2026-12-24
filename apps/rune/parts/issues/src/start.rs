@@ -7,10 +7,11 @@ use std::time::Duration;
 use dray_core::bots::Bot;
 use dray_core::harness::Harness;
 use dray_core::issues::IssueRef;
-use dray_core::models::{Effort, Model, ModelId, default_model_for};
+use dray_core::models::Model;
 use dray_core::projects::Project;
 use dray_core::store::{SessionIndexItem, SessionStatus};
 use rune::{TextEdit, Tx};
+use ui_base::new_task::{TaskPicks, last_task_picks, models_of, new_task_args, usable_pick};
 use ui_base::store::time::now_millis;
 use ui_base::{Action, App, ModelPick, Value, dray_core, error_text, json, new_id};
 use ui_issues::{IssueName, data, tracker_id};
@@ -24,14 +25,6 @@ pub const LAST_MODE: &str = "dray.prStartMode";
 const CLONE: &str = "/~/dray/";
 /// How long a session with no prompt in its log may still be starting.
 const STARTING_MS: i64 = 60_000;
-
-/// What a task runs on: a new task's picks.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Picks {
-    pub on: ModelPick,
-    pub permission_mode: String,
-    pub use_worktree: bool,
-}
 
 /// One action's progress, and its outcome for a few seconds after.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,7 +41,7 @@ pub struct Composer {
     id: u64,
     pub identifier: String,
     pub note: TextEdit,
-    pub picks: Option<Picks>,
+    pub picks: Option<TaskPicks>,
     pub place: Option<String>,
     pub starting: bool,
     /// The repository its start is cloning, and git's own line, empty before its first.
@@ -119,71 +112,6 @@ pub fn machines_for(app: &App, issue: &IssueRef) -> Option<Machines> {
 
 pub fn is_clone(path: &str) -> bool {
     path.starts_with(CLONE)
-}
-
-/// The picks a new task last started on, never the selected session's (`lastTaskPicks`).
-pub fn last_picks(app: &App) -> Picks {
-    let stored = app.prefs.get("ade.composerPrefs").cloned().unwrap_or_default();
-    let harness = serde_json::from_value(stored["harness"].clone()).unwrap_or(Harness::ClaudeCode);
-    let model = stored["modelByHarness"][harness.wire_name()].as_str();
-    let model = model.map_or_else(|| default_model(harness), model_id);
-    let effort = model_name(&model).and_then(|m| serde_json::from_value(stored["effortByModel"][m].clone()).ok());
-    Picks {
-        permission_mode: stance(harness, stored["permissionMode"].as_str().unwrap_or("auto")).into(),
-        use_worktree: stored["useWorktree"].as_bool().unwrap_or(false),
-        on: ModelPick {
-            harness,
-            model,
-            effort,
-            fast: stored["fast"].as_bool().unwrap_or(false),
-        },
-    }
-}
-
-fn model_id(id: &str) -> ModelId {
-    serde_json::from_value(json!(id)).expect("a model id is any string")
-}
-
-/// A model's id as text, or `None` where the agent's own settings pick one.
-pub fn model_name(id: &ModelId) -> Option<String> {
-    let id = serde_json::to_value(id).ok()?;
-    id.as_str().filter(|id| !id.is_empty()).map(str::to_string)
-}
-
-/// Empty where the agent's own settings say.
-fn default_model(harness: Harness) -> ModelId {
-    default_model_for(harness).unwrap_or_else(|| model_id(""))
-}
-
-/// The stance an agent runs when handed one it does not honour (`stanceFor`).
-fn stance(harness: Harness, mode: &str) -> &str {
-    match (harness.wire_name().as_str(), mode) {
-        ("codex" | "fx" | "grok", "plan") => "manual",
-        ("codex" | "fx" | "opencode" | "antigravity", "dontAsk") => "auto",
-        ("grok" | "omp", "dontAsk") | ("pi", _) => "bypassPermissions",
-        // An added agent asks for every card or for none, until its own are known.
-        (added, mode) if added.starts_with("acp:") && mode != "bypassPermissions" => "manual",
-        _ => mode,
-    }
-}
-
-/// `pick` mended against what the agent lists: a remembered model it has
-/// dropped would start nothing (`usablePicks`).
-fn mended(pick: ModelPick, models: &[Model]) -> ModelPick {
-    let find = |id: &ModelId| models.iter().find(|m| m.id == *id);
-    let fallback = default_model(pick.harness);
-    let runs = find(&pick.model).or_else(|| {
-        model_name(&fallback)?;
-        find(&fallback).or(models.first())
-    });
-    let Some(runs) = runs else { return pick };
-    let wanted = [pick.effort, runs.default_effort, Some(Effort::High)];
-    let effort = wanted.into_iter().flatten().find(|e| runs.efforts.contains(e));
-    ModelPick {
-        model: runs.id.clone(),
-        effort: effort.or(runs.efforts.last().copied()),
-        ..pick
-    }
 }
 
 /// The bot Send to bot names: the last one anything here was sent to.
@@ -289,7 +217,7 @@ pub fn quick_start(app: &mut App, issue: IssueRef, tx: &mut Tx) {
     set_act(app, &issue.identifier, Button::Task, Act::Busy);
     let done = outcome(issue.identifier.clone(), Button::Task, "Started".into());
     let run = Run {
-        picks: last_picks(app),
+        picks: last_task_picks(app),
         note: String::new(),
         issue,
         composer: None,
@@ -337,7 +265,7 @@ pub fn compose(app: &mut App, issue: &IssueRef) {
     if start(app).composer.identifier == issue.identifier {
         return;
     }
-    let picks = last_picks(app);
+    let picks = last_task_picks(app);
     let harness = picks.on.harness;
     shut(app);
     let state = app.part_mut::<Start>();
@@ -376,14 +304,10 @@ fn read_models(app: &mut App, harness: Harness) {
     });
 }
 
-fn models_of(list: Option<Value>) -> Vec<Model> {
-    list.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
-}
-
 fn mend(state: &mut Start) {
     let Some(picks) = &mut state.composer.picks else { return };
     if let Some(models) = state.models.get(&picks.on.harness) {
-        picks.on = mended(picks.on.clone(), models);
+        picks.on = usable_pick(picks.on.clone(), models);
     }
 }
 
@@ -451,7 +375,7 @@ pub fn submit(app: &mut App, issue: IssueRef, bot: Option<String>, tx: &mut Tx) 
         Some(bot) => send_to_bot(app, issue, &bot, &note, done),
         None => {
             let run = Run {
-                picks: picks.unwrap_or_else(|| last_picks(app)),
+                picks: picks.unwrap_or_else(|| last_task_picks(app)),
                 note,
                 issue,
                 composer: Some(id),
@@ -517,7 +441,7 @@ fn begin(app: &mut App, run: Run, place: Option<String>, tx: &mut Tx) {
 struct Run {
     issue: IssueRef,
     note: String,
-    picks: Picks,
+    picks: TaskPicks,
     /// The box it was started from, which shows a clone's progress.
     composer: Option<u64>,
     done: Done,
@@ -530,19 +454,12 @@ fn in_checkout(app: &mut App, run: Run, path: String) {
         let body = detail.ok().and_then(|d| d.description.clone());
         let harness = run.picks.on.harness;
         app.call("list_models", json!({ "harness": harness }), move |app, reply, tx| {
-            let on = mended(run.picks.on, &models_of(reply.ok()));
+            let on = usable_pick(run.picks.on.clone(), &models_of(reply.ok()));
             let (issue, agent) = (&run.issue, harness.wire_name());
             let words = [tracker_id(issue.tracker), &issue.identifier, &path, &agent, &run.note].join("|");
-            let args = json!({
-                "prompt": issue_prompt(issue, body.as_deref(), &run.note),
-                "attachmentPaths": [],
-                "harness": on.harness, "model": on.model, "effort": on.effort,
-                "permissionMode": run.picks.permission_mode, "fast": on.fast,
-                "cwd": path, "branch": null, "useWorktree": run.picks.use_worktree,
-                "worktreeName": null, "baseRef": null, "isNewSession": true,
-                "issueIds": [issue.identifier],
-                "device": device(), "sentAt": chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
-            });
+            let prompt = issue_prompt(issue, body.as_deref(), &run.note);
+            let mut args = new_task_args(&run.picks, &on, &path, prompt);
+            args["issueIds"] = json!([issue.identifier]);
             start_once(app, words, args, run.done, tx);
         });
     });
@@ -555,14 +472,6 @@ fn later(app: &App, wait: Duration, f: impl FnOnce(&mut App) + Send + 'static) {
         std::thread::sleep(wait);
         handle.update(move |app, _| f(app));
     });
-}
-
-fn device() -> Option<&'static str> {
-    match std::env::consts::OS {
-        "macos" => Some("mac"),
-        os @ ("windows" | "linux") => Some(os),
-        _ => None,
-    }
 }
 
 /// Sends a start, unless the last one was these words, went unanswered and

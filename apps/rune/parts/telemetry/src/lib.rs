@@ -75,7 +75,7 @@ impl Part for Telemetry {
         }
     }
 
-    fn quitting(&self, _app: &mut App) {
+    fn quit(&self, _app: &mut App) {
         process::quit();
     }
 }

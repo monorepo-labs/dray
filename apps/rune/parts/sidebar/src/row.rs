@@ -21,7 +21,7 @@ pub fn session(app: &App, r: &Row, settled: bool) -> El {
     let id = item.session_id.clone();
     let status = app.store.status(item);
     let live = !settled && status == SessionStatus::InProgress;
-    let active = app.nav.page == ui_base::Page::Task && app.nav.session.as_ref() == Some(&id);
+    let active = app.nav.main() == ui_base::Page::Task && app.nav.session.as_ref() == Some(&id);
     let open = app.menu(&menu::id(&id)).is_some();
     let lit = open || state(app).hovered.as_ref() == Some(&id);
     let ink = if active { c.foreground } else { fade(c.foreground, 0.8) };

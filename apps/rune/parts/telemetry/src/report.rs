@@ -2,7 +2,7 @@
 //! (`lib/analytics.ts`).
 
 use serde_json::{Map, Value, json};
-use ui_base::{Detail, Outcome, Report};
+use ui_base::{BrowserTarget, Detail, Outcome, Report};
 
 use crate::Sent;
 
@@ -11,6 +11,13 @@ use crate::Sent;
 pub(crate) fn frame(report: &Report, sent: &mut Sent) -> Option<(&'static str, Value)> {
     Some(match report {
         Report::Feature(name) => ("track_feature", json!({ "feature": name })),
+        Report::BrowserOpen(target) => {
+            let target = match target {
+                BrowserTarget::Localhost => "localhost",
+                BrowserTarget::Site => "site",
+            };
+            ("track_feature", json!({ "feature": "browser_open", "target": target }))
+        }
         Report::GateShown(reason) => ("track_sign_in_gate", json!({ "step": "shown", "reason": reason })),
         Report::GateSkipped(reason) => ("track_sign_in_gate", json!({ "step": "skipped", "reason": reason })),
         Report::Onboarding(step, outcome, detail) => {
