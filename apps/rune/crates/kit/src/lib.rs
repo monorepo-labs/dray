@@ -34,7 +34,7 @@ pub type Look = Theme;
 const POPOVER_BLUR: f32 = 24.0;
 
 /// A popover's surface: the fill, and the blur its veil needs to be read over.
-pub(crate) fn popover_surface(look: &Look, surface: El) -> El {
+pub fn popover_surface(look: &Look, surface: El) -> El {
     let fill = look.c.popover;
     let surface = surface.fill(fill);
     // Flat palettes fill it solid, where a blur would cost a pass and show nothing.

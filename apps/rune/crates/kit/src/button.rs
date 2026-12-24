@@ -49,10 +49,12 @@ pub struct Button {
     label: Option<String>,
     name: Option<String>,
     icon: Option<&'static Icon>,
+    leading: Option<El>,
     trailing: Option<El>,
     variant: Variant,
     size: Size,
     icon_size: Option<f32>,
+    ui_text: bool,
     muted: bool,
     disabled: bool,
     open: Option<bool>,
@@ -65,10 +67,12 @@ impl Button {
             label: None,
             name: None,
             icon: None,
+            leading: None,
             trailing: None,
             variant: Variant::Default,
             size: Size::Default,
             icon_size: None,
+            ui_text: false,
             muted: false,
             disabled: false,
             open: None,
@@ -93,6 +97,18 @@ impl Button {
     /// Where a caller writes `size-*` on the glyph itself.
     pub fn icon_size(mut self, size: f32) -> Self {
         self.icon_size = Some(size);
+        self
+    }
+
+    /// The interface's 13px, where a caller writes `text-ui` over the size's own.
+    pub fn ui_text(mut self) -> Self {
+        self.ui_text = true;
+        self
+    }
+
+    /// What stands where the icon would, as a spinner does while it works.
+    pub fn leading(mut self, e: El) -> Self {
+        self.leading = Some(e);
         self
     }
 
@@ -184,10 +200,11 @@ impl Button {
         if let Some(i) = self.icon {
             e = e.child(tint(icon(i, self.icon_size.unwrap_or(glyph))));
         }
+        e = e.children(self.leading);
         let name = self.name.or_else(|| self.label.clone());
         if let Some(label) = self.label {
             let style = rune::TextStyle {
-                size: font,
+                size: if self.ui_text { type_::UI.size } else { font },
                 line_height: 20.0,
                 ..type_::medium(type_::UI)
             };
