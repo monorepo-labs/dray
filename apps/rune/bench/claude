@@ -1,0 +1,125 @@
+#!/usr/bin/perl
+# A scripted `claude` for the bench: speaks stream-json, calls no model, and is
+# one small process so eighty of them cost the box little.
+#
+# The prompt picks what it does. "stream <per second> <seconds>" writes one long
+# reply at that rate and ends its turn; anything else works until it is stopped,
+# writing, thinking and running tools, about five events a second.
+use strict;
+use warnings;
+use JSON::PP;
+use Time::HiRes qw(time);
+
+my $args = join ' ', @ARGV;
+if ($args =~ /--version/) { print "2.1.330 (Claude Code)\n"; exit }
+if ($args =~ /--help/) { print "Usage: claude [options]\n"; exit }
+exit 0 unless $args =~ /stream-json/;
+my ($id) = $args =~ /--(?:session-id|resume)[ =](\S+)/;
+$id //= '00000000-0000-4000-8000-000000000000';
+$| = 1;
+my $json = JSON::PP->new->utf8;
+srand(unpack '%32C*', $id);
+my $MODEL = 'claude-haiku-5-5';
+
+sub uuid { sprintf '%08x-%04x-4%03x-8%03x-%012x', rand 2**32, rand 2**16, rand 2**12, rand 2**12, rand 2**47 }
+sub out { my $l = shift; $l->{session_id} = $id; $l->{uuid} = uuid(); print $json->encode($l), "\n" }
+sub frame { out({ type => 'stream_event', event => shift, parent_tool_use_id => undef }) }
+sub usage { my $o = shift; +{ input_tokens => 6, cache_creation_input_tokens => 1200, cache_read_input_tokens => 60000, output_tokens => $o } }
+
+my @WORDS = qw(the order page reads each row from a list that the server keeps and the total moves when
+  one of them changes so nothing else has to be drawn again while the export runs in its own task);
+sub words { join ' ', map { $WORDS[rand @WORDS] } 1 .. shift }
+
+my ($n, $msg, @queue) = (0);
+sub said { my $c = shift; out({ type => 'assistant', message => { model => $MODEL, id => $msg, type => 'message', role => 'assistant', content => [$c], stop_reason => undef, stop_sequence => undef, usage => usage(40) }, parent_tool_use_id => undef }) }
+
+sub opened {
+    $msg = sprintf 'msg_%012x', rand 2**47;
+    out({ type => 'system', subtype => 'status', status => 'requesting' });
+    frame({ type => 'message_start', message => { model => $MODEL, id => $msg, type => 'message', role => 'assistant', content => [], stop_reason => undef, stop_sequence => undef, usage => usage(1) } });
+}
+sub block { my ($i, $b) = @_; frame({ type => 'content_block_start', index => $i, content_block => $b }) }
+sub delta { my ($i, $d) = @_; frame({ type => 'content_block_delta', index => $i, delta => $d }) }
+sub shut { my ($i, $why) = @_; frame({ type => 'content_block_stop', index => $i }); frame({ type => 'message_delta', delta => { stop_reason => $why, stop_sequence => undef }, usage => usage(90) }); frame({ type => 'message_stop' }) }
+
+# One step of work: some prose, then a tool call and its answer.
+sub step {
+    my $call = sprintf 'toolu_%012x', rand 2**47;
+    my @parts = map { words(4 + rand 8) . ' ' } 1 .. 9;
+    my $text = join '', @parts;
+    push @queue, sub { opened() }, sub { block(0, { type => 'text', text => '' }) };
+    for my $p (@parts) { push @queue, sub { delta(0, { type => 'text_delta', text => $p }) } }
+    push @queue, sub { said({ type => 'text', text => $text }); frame({ type => 'content_block_stop', index => 0 }) };
+    my ($name, $input, $answer) = $n++ % 3 == 0
+        ? ('Read', { file_path => "/srv/acme/src/orders$n.ts", offset => 1, limit => 60 }, join "\n", map { "$_\t  const row$_ = " . words(6) } 1 .. 40)
+        : ('Bash', { command => "pnpm test orders-$n -- --run", description => "Run the orders tests" }, join "\n", map { "ok $_ - " . words(8) } 1 .. 25);
+    my $raw = $json->encode($input);
+    push @queue, sub { block(1, { type => 'tool_use', id => $call, name => $name, input => {} }) };
+    for my $at (0 .. 2) { push @queue, sub { delta(1, { type => 'input_json_delta', partial_json => substr($raw, $at * 25, $at == 2 ? length $raw : 25) }) } }
+    push @queue, sub { said({ type => 'tool_use', id => $call, name => $name, input => $input }); shut(1, 'tool_use') };
+    push @queue, sub { out({ type => 'user', message => { role => 'user', content => [{ tool_use_id => $call, type => 'tool_result', content => $answer, is_error => JSON::PP::false }] }, parent_tool_use_id => undef }) };
+}
+
+sub result {
+    my ($text, $why) = @_;
+    out({ type => 'result', subtype => 'success', is_error => JSON::PP::false, duration_ms => 1000, duration_api_ms => 900, num_turns => 1, stop_reason => 'end_turn', total_cost_usd => 0, usage => usage(500), modelUsage => {}, permission_denials => [], terminal_reason => $why, result => $text });
+}
+
+# Prose, a list, a table's worth of code: what a long reply is made of.
+sub reply {
+    my $secs = shift; my $out = '';
+    while (length $out < $secs) {
+        $out .= "## " . ucfirst(words(5)) . "\n\n" . ucfirst(words(45)) . ". See `src/orders.ts` and **" . words(3) . "**.\n\n";
+        $out .= join '', map { "- " . words(9) . "\n" } 1 .. 4;
+        $out .= "\n```ts\n" . join('', map { "const row$_ = await load(\"" . words(2) . "\", { page: $_ });\n" } 1 .. 8) . "```\n\n";
+    }
+    return $out;
+}
+
+my ($busy, $gap, $due, $buf) = (0, 0.2, 0, '');
+sub prompt {
+    my $said = shift;
+    out({ type => 'system', subtype => 'init', cwd => '.', tools => [], mcp_servers => [], model => $MODEL, permissionMode => 'default', slash_commands => [], apiKeySource => 'none' });
+    @queue = (); $busy = 1; $due = time;
+    if ($said =~ /stream (\d+) (\d+)/) {
+        my ($rate, $secs) = ($1, $2);
+        $gap = 1 / $rate;
+        my $text = reply($rate * $secs * 9);
+        push @queue, sub { opened() }, sub { block(0, { type => 'text', text => '' }) };
+        for my $k (0 .. $rate * $secs - 1) { my $p = substr $text, $k * 9, 9; push @queue, sub { delta(0, { type => 'text_delta', text => $p }) } }
+        $text = substr $text, 0, $rate * $secs * 9;
+        push @queue, sub { said({ type => 'text', text => $text }); shut(0, 'end_turn') };
+        push @queue, sub { result($text, 'completed'); $busy = 0 };
+    } else {
+        $gap = 0.2;
+        $due += rand 1;
+        step();
+    }
+}
+
+while (1) {
+    my $wait = $busy ? $due - time : undef;
+    $wait = 0 if defined $wait && $wait < 0;
+    my $in = ''; vec($in, 0, 1) = 1;
+    if (select($in, undef, undef, $wait)) {
+        sysread(STDIN, $buf, 1 << 16, length $buf) or exit 0;
+        while ($buf =~ s/^([^\n]*)\n//) {
+            my $line = eval { $json->decode($1) } or next;
+            if ($line->{type} eq 'control_request') {
+                my $kind = $line->{request}{subtype};
+                my $answer = $kind eq 'initialize' ? { commands => [], models => [{ value => 'haiku', resolvedModel => $MODEL, displayName => 'Haiku 5.5', description => 'Fastest', supportsEffort => JSON::PP::true, supportedEffortLevels => ['low', 'medium', 'high'] }] } : {};
+                print $json->encode({ type => 'control_response', response => { subtype => 'success', request_id => $line->{request_id}, response => $answer } }), "\n";
+                if ($kind eq 'interrupt' && $busy) { @queue = (); $busy = 0; result('', 'aborted_streaming') }
+            } elsif ($line->{type} eq 'user') {
+                my $c = $line->{message}{content};
+                prompt(ref $c ? join(' ', map { $_->{text} // '' } @$c) : $c);
+            }
+        }
+    }
+    if ($busy && time >= $due) {
+        (shift @queue)->();
+        step() if $busy && !@queue;
+        $due += $gap;
+        $due = time if $due < time - 1;
+    }
+}
