@@ -6,11 +6,13 @@
 //! part's to finish (PARTS.md); the signatures here are what others call.
 
 mod generated;
+mod marble;
 
 use rune::{Color, El, LineCap, LoopSpec, Path, Shape as Drawing, canvas, el, oklch, row, text};
 use ui_theme::{Theme, fade, type_};
 
 pub use generated::{COLOURS, SHAPES};
+pub use marble::marble;
 
 /// A body in a 100-unit box, and its eyes: width, height, the space between, and how far down they sit.
 pub struct Shape {
