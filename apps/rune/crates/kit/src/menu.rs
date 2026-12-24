@@ -302,7 +302,8 @@ impl<S: 'static> Rows<'_, S> {
         let shadow = if key.ends_with(SUB) { SHADOW_LG } else { SHADOW_MD };
         let surface = shadows(popover_surface(self.look, list), shadow)
             .radius(radius::LG)
-            .border(1.0, fade(c.foreground, 0.1))
+            // Tailwind's `ring-1` is a shadow: it lies over the page, not over the menu.
+            .outline(1.0, 0.0, fade(c.foreground, 0.1))
             .transition(Transition::opacity())
             .on_key(enter::<S>(key, stops));
         (surface, sub)
@@ -326,32 +327,36 @@ impl<S: 'static> Rows<'_, S> {
         } else {
             Color::TRANSPARENT
         };
-        let mut e = row()
+        let glyph = |i| icon(i, 16.0).color(ink);
+        let label = || text(item.label.clone()).font(self.font).color(ink).truncate();
+        let lead = row()
+            .min_w(0.0)
+            .shrink()
+            .gap(6.0)
+            .items_center()
+            .children(item.icon.map(|i| icon(i, item.icon_size).color(ink)))
+            .child(item.content.unwrap_or_else(label));
+        let trail = [
+            item.cap.map(|cap| crate::kbd(self.look, &cap)),
+            item.hint
+                .map(|hint| text(hint).font(type_::XS).color(c.muted_foreground)),
+            (item.checked == Some(true)).then(|| glyph(&lucide::CHECK)),
+            has_sub.then(|| glyph(&lucide::CHEVRON_RIGHT)),
+        ];
+        let e = row()
             .px(6.0)
             .py(4.0)
             .gap(6.0)
             .items_center()
             .radius(radius::MD)
             .fill(rest)
-            .children(item.icon.map(|i| icon(i, item.icon_size).color(ink)));
-        let label = || text(item.label.clone()).font(self.font).color(ink).truncate();
-        e = match item.content {
-            Some(content) => e.child(content),
-            None if item.centred => e.justify_center().child(label()),
-            None => e.child(label()).child(crate::grow()),
+            .child(lead)
+            .children(trail.into_iter().flatten());
+        let e = if item.centred {
+            e.justify_center()
+        } else {
+            e.justify_between()
         };
-        if let Some(cap) = item.cap {
-            e = e.child(crate::kbd(self.look, &cap));
-        }
-        if let Some(hint) = item.hint {
-            e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
-        }
-        if item.checked == Some(true) {
-            e = e.child(icon(&lucide::CHECK, 16.0).color(ink));
-        }
-        if has_sub {
-            e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
-        }
         let mut wired = headless::MenuItem::new(&key, item.label.clone())
             .disabled(item.disabled)
             .visual(e);
