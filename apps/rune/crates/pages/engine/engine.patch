@@ -461,6 +461,37 @@ index 5aee4d9..fbd8de8 100644
                  Event::WebNav(sig) => {
                      #[cfg(target_os = "macos")]
                      step_pump_cadence(&mut pump_state, PumpEvent::Activity(Instant::now()));
+diff --git a/packages/desktop/apps/browser-engine/src/menu.rs b/packages/desktop/apps/browser-engine/src/menu.rs
+index 676d2d4..bcd714e 100644
+--- a/packages/desktop/apps/browser-engine/src/menu.rs
++++ b/packages/desktop/apps/browser-engine/src/menu.rs
+@@ -188,6 +188,9 @@ impl TabMenuState {
+             ContextMenuCommand::AddToDictionary { word } => {
+                 host.add_word_to_dictionary(Some(&CefString::from(word.as_str())));
+             }
++            ContextMenuCommand::ExtensionItem { ext_id, item_id } if ext_id == crate::dray::MENU => {
++                crate::dray::run_menu(&item_id, browser, host);
++            }
+             ContextMenuCommand::ExtensionItem { ext_id, item_id } => {
+                 return Some(MenuFollowUp::Extension { ext_id, item_id, target: held.target });
+             }
+@@ -330,7 +333,7 @@ wrap_context_menu_handler! {
+                 is_editable,
+                 selection_text: sel_capped.clone(),
+             };
+-            let extensions = if self.preview.is_none()
++            let mut extensions = if self.preview.is_none()
+                 && !self.prompts.agent_driven.load(Ordering::Acquire)
+                 && let Some(catalog) = &self.ext_menus
+             {
+@@ -338,6 +341,7 @@ wrap_context_menu_handler! {
+             } else {
+                 Vec::new()
+             };
++            extensions.push(crate::dray::menu(edit));
+             let menu = PageContextMenu {
+                 id,
+                 x: params.xcoord(),
 diff --git a/packages/desktop/apps/browser-engine/src/permissions.rs b/packages/desktop/apps/browser-engine/src/permissions.rs
 index 6ffc96f..54573ea 100644
 --- a/packages/desktop/apps/browser-engine/src/permissions.rs

@@ -149,7 +149,6 @@ impl App {
                     let retire = Action::Retire(session, Some(NoticeKind::WorktreeFailed));
                     self.owed.push(News::Act(Box::new(retire)));
                 }
-                Effect::Dropped(prompt) => self.owed.push(News::Act(Box::new(Action::PromptDropped(prompt)))),
                 Effect::NotPlaced(why) => self.owed.push(News::Act(Box::new(Action::NotPlaced(why)))),
                 Effect::Errand(id, errand) => self.owed.push(News::Act(Box::new(Action::Errand(id, errand)))),
             }

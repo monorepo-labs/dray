@@ -65,8 +65,6 @@ pub enum Effect {
         title: String,
         why: String,
     },
-    /// A send that failed once its reader had left the task: its words are gone.
-    Dropped(Prompt),
     /// Work a send waits on that needs another machine. Its answer goes to
     /// [`Store::ran`] under this number.
     Errand(u64, Errand),
@@ -129,6 +127,8 @@ pub struct Prompt {
     pub base_ref: Option<String>,
     /// The saved draft this starts.
     pub draft: Option<String>,
+    /// Sent by a button, not typed: no composer takes it back.
+    pub pressed: bool,
     /// What keeps the words on disk until the send is over, one way or another.
     pub held: Option<String>,
 }
@@ -141,6 +141,8 @@ pub struct GiveBack {
     /// Under what is there already. Otherwise only an empty composer takes the
     /// words. The attachments come back either way, and a reply where none is set.
     pub append: bool,
+    /// The reader took it back themselves, so their next key goes on with it.
+    pub taken: bool,
 }
 
 /// By what was sent, an attachment being the file it came from.
