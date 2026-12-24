@@ -238,3 +238,40 @@ fn a_file_named_on_another_machine_is_asked_for_there() {
         assert!(w.find(asked).is_some(), "{asked}");
     }
 }
+
+/// The panel round a message takes a sideways swipe for its next tab.
+#[test]
+fn a_wide_block_keeps_a_sideways_wheel_and_passes_on_the_rest() {
+    let mut app = App::with_parts(&[]);
+    app.stage((300.0, 200.0), |app| {
+        let long = "word ".repeat(60);
+        let said = format!("```\n{long}\n```\n\n{}", "More.\n\n".repeat(40));
+        col()
+            .key("page")
+            .size(300.0, 200.0)
+            .scroll(rune::ScrollSpec::default())
+            .on_wheel(|app: &mut App, e: rune::WheelEvent, _: &mut Tx| {
+                let across = e.dx.abs() > e.dy.abs();
+                if across {
+                    app.part_mut::<Heard>().opened.push("swiped".into());
+                }
+                across
+            })
+            .child(Markdown::new("m", said).render(app))
+    });
+    let mut w = offscreen(app);
+    wait(&mut w);
+    let at = |w: &Runtime<App>| w.presented("m/1").expect("the block").0;
+    let start = at(&w);
+    let wheel = |w: &mut Runtime<App>, dx: f32, dy: f32| {
+        w.wheel_event(rune::WheelEvent::new(dx, dy).at(100.0, 30.0).precise(true));
+        wait(w);
+    };
+    wheel(&mut w, -40.0, 0.0);
+    assert!(w.state.part::<Heard>().is_none_or(|h| h.opened.is_empty()));
+    assert_eq!(at(&w), start);
+    let moved = w.elements().into_iter().any(|e| e.rect[0] < start[0] - 20.0);
+    assert!(moved, "what is in it has scrolled");
+    wheel(&mut w, 0.0, -40.0);
+    assert_eq!(at(&w)[1], start[1] - 40.0, "the page scrolls under it");
+}

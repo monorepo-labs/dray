@@ -10,7 +10,7 @@ use ui_kit::{Button, SHADOW_MD, Size, Variant, shadows};
 use ui_text::table::{TableFormat, serialize_table};
 use ui_theme::{Theme, fade, radius};
 
-use crate::render::{Copying, Draw, Place, stack};
+use crate::render::{Copying, Draw, Place, keeps_sideways, stack};
 use crate::run::Ink;
 use crate::state::{self, Menu, Reading};
 use crate::tree::{Element, Node};
@@ -133,9 +133,7 @@ impl Draw<'_> {
         let total: f32 = widths.iter().sum();
         let body = col().w(total).min_w_frac(1.0).children(lines.collect::<Vec<_>>());
         let thumb = fade(c.muted_foreground, 0.35);
-        let scroll = col()
-            .key(format!("{id}/scroll"))
-            .w_full()
+        let scroll = keeps_sideways(col().w_full(), format!("{id}/scroll"))
             .scroll_x()
             .child(body)
             .scroll_bar_styled(ScrollBarStyle::table_overlay(thumb, thumb).horizontal());

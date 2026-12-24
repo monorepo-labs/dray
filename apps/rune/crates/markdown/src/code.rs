@@ -10,7 +10,7 @@ use ui_code::{CODE_THEME_KEY, CodeLook, highlight_fence};
 use ui_icons::lucide;
 use ui_theme::{fade, radius, type_};
 
-use crate::render::Draw;
+use crate::render::{Draw, keeps_sideways};
 use crate::state::{self, Reading};
 
 /// Its padding and its border, which takes room of its own.
@@ -45,7 +45,7 @@ impl Draw<'_> {
         self.widen(|| rune::text::measure(shown, &[], type_::CODE, None).0 + 2.0 * PAD);
         let thumb = c.border;
         let bar = ScrollBarStyle::table_overlay(thumb, fade(c.muted_foreground, 0.4));
-        let scroll = col().key(format!("{id}/scroll")).w_full();
+        let scroll = keeps_sideways(col().w_full(), format!("{id}/scroll"));
         let inside = col().padding(PAD).child(text);
         let height = shown.split('\n').count() as f32 * type_::CODE.line_height + 2.0 * PAD;
         let scroll = if height > TALLEST || self.streaming {

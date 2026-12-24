@@ -5,7 +5,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use rune::{
-    Align, Color, Curve, Cycle, El, InlineAlign, Pixels, PointerButton, SpanBox, TextStyle, Tx, col, el, row, text,
+    Align, Color, Curve, Cycle, El, InlineAlign, Pixels, PointerButton, SpanBox, TextStyle, Tx, WheelEvent, col, el,
+    row, text,
 };
 use ui_base::store::place::{LOCAL, qualify, server_of, split};
 use ui_base::{Action, App, Place as Spot, Shown};
@@ -485,6 +486,20 @@ pub fn open_url(app: &mut App, url: &str, away: bool, tx: &mut Tx) {
     if let Err(e) = tx.open_url(url) {
         log::warn!("could not open a link: {e:?}");
     }
+}
+
+/// `e`, which scrolls sideways under `key`, keeping a sideways wheel to itself:
+/// the panel round it would take that for a swipe to its next tab.
+pub fn keeps_sideways(e: El, key: String) -> El {
+    e.key(key.clone())
+        .on_wheel(move |_: &mut App, e: WheelEvent, tx: &mut Tx| {
+            let across = e.dx.abs() > e.dy.abs();
+            if across {
+                tx.forward_wheel_to(key.clone());
+                tx.live_only();
+            }
+            across
+        })
 }
 
 /// Sets blocks one under another, two margins that meet becoming the larger.
