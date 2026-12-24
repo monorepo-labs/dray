@@ -177,6 +177,36 @@ impl Page {
         self.show_values();
     }
 
+    /// Fills a page not read before. What the reader put in while it was blank
+    /// stays, over the rest of the saved setup: without the rest, Save would
+    /// write blanks over it and drop its secrets.
+    fn fill_first(&mut self, saved: Option<&BaseSetup>) {
+        let edited = std::mem::take(&mut self.touched);
+        let runtime = std::mem::take(&mut self.runtime);
+        let install = std::mem::take(&mut self.install);
+        let apps = std::mem::take(&mut self.apps);
+        let env = std::mem::take(&mut self.env);
+        let open = std::mem::take(&mut self.open);
+        self.fill(saved, None);
+        if !edited {
+            return;
+        }
+        self.touched = true;
+        if !runtime.text.is_empty() {
+            self.runtime = runtime;
+        }
+        if !install.text.is_empty() {
+            self.install = install;
+        }
+        self.apps
+            .retain(|a| apps.iter().all(|mine| mine.app.path != a.app.path));
+        self.apps.extend(apps);
+        self.env
+            .retain(|v| env.iter().all(|mine| mine.name.text.trim() != v.name.text));
+        self.env.extend(env);
+        self.open.extend(open);
+    }
+
     /// Puts each saved value in its row where it is shown, and takes it out where not.
     fn show_values(&mut self) {
         for row in self.env.iter_mut().filter(|r| r.saved) {
@@ -323,7 +353,7 @@ impl Page {
     }
 
     /// The setup as `boat_base_save_setup` takes it.
-    fn setup(&self) -> Value {
+    pub fn setup(&self) -> Value {
         let env: Vec<Value> = self
             .env
             .iter()
@@ -384,7 +414,10 @@ fn load(app: &mut App) {
         page.error = None;
         page.current = found.as_ref().is_some_and(has_base);
         let saved = found.as_ref().and_then(|b| b.setup.clone());
-        page.fill(saved.as_ref(), None);
+        match page.base {
+            None => page.fill_first(saved.as_ref()),
+            Some(_) => page.fill(saved.as_ref(), None),
+        }
         page.base = Some(found);
         let (cmd, args) = match here {
             Some(path) => ("detect_cloud_setup", json!({ "path": path })),
@@ -400,16 +433,11 @@ fn load(app: &mut App) {
 }
 
 /// The base alone, never the setup being edited: a build's failed apps and
-/// status move under the page. One whose first read failed is filled now: with
-/// the base alone, Save would write its blank fields over the saved setup. So
-/// would a page typed on since, which stays as it is.
+/// status move under the page. One whose first read failed is filled now.
 pub fn reread(app: &mut App) {
     let Some(page) = &bases(app).page else { return };
     if page.base.is_none() {
-        if !page.touched {
-            load(app);
-        }
-        return;
+        return load(app);
     }
     let (account, of, opened) = (page.account.clone(), page.repo.clone(), page.opened);
     call(app, &account, "boat_bases", json!({}), move |app, reply, _| {

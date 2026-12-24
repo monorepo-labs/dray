@@ -1,4 +1,5 @@
 use serde_json::json;
+use ui_base::cloud::EnvEdit;
 use ui_base::fixture;
 
 use super::*;
@@ -129,15 +130,30 @@ fn a_page_whose_first_read_failed_is_filled_before_it_can_be_saved() {
 }
 
 #[test]
-fn one_typed_on_before_that_read_stays_held() {
+fn what_was_typed_before_the_first_read_keeps_the_rest_of_the_saved_setup() {
     let mut app = app(json!([]));
     unread(&mut app);
     let page = bases(&mut app).page.as_mut().unwrap();
-    page.install = TextEdit::new("npm ci");
-    page.typed(page::Field::Install);
+    page.runtime = TextEdit::new("node 22");
+    page.typed(page::Field::Runtime);
+    page.add_env(vec![EnvEdit {
+        name: "PORT".into(),
+        value: Some("80".into()),
+        sensitive: false,
+    }]);
     changed(&mut app);
+    reconnected(&mut app);
     let page = bases(&mut app).page.as_ref().unwrap();
-    assert!(page.held() && page.install.text == "npm ci");
+    assert!(!page.held());
+    let saved = page.setup();
+    assert_eq!(
+        (&saved["runtime"], &saved["install"]),
+        (&json!("node 22"), &json!("make"))
+    );
+    assert_eq!(
+        saved["env"],
+        json!([{ "name": "KEY", "value": null }, { "name": "PORT", "value": "80" }])
+    );
 }
 
 /// While Boat is being asked `cmd`, the reader goes back and opens the same repo on E2B.
