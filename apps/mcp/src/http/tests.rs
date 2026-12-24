@@ -300,6 +300,21 @@ async fn a_wait_goes_on_while_its_access_stands() {
 }
 
 #[tokio::test]
+async fn the_rest_of_a_batch_runs_under_the_access_left() {
+    let mut world = Holding::new().await;
+    let start = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "start_session", "arguments": { "prompt": "hi" } } });
+    let (batch, id) = world.call(json!([wait(), start])).await;
+    // Down to reading, which the wait may go on with and the start may not.
+    let read = json!({ "access": "read", "servers": [{ "id": "s1", "name": "Mac", "org": "Home", "seenAt": null, "permit": "p" }], "permitFor": 60 });
+    world.says(200, read);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    world.answer(id).await;
+    let answers: Value = soon(batch).await.json().await.unwrap();
+    assert_eq!(answers[0]["result"]["structuredContent"]["said"], "secret", "{answers}");
+    assert!(answers[1].to_string().contains("read-only"), "{answers}");
+}
+
+#[tokio::test]
 async fn a_call_that_changes_something_is_never_cut_off() {
     let mut world = Holding::new().await;
     let good = world.state.session.lock().unwrap().1.clone();

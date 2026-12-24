@@ -54,6 +54,8 @@ pub enum No {
     Site,
 }
 
+pub const SITE_AWAY: &str = "Can't reach drayhq.com to check this account's access. Try again in a minute.";
+
 struct Held {
     answer: Result<Arc<Session>, No>,
     at: Instant,

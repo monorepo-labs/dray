@@ -1,4 +1,4 @@
-//! A wait whose access may be taken away while it runs.
+//! Calls whose access may be taken away while they run.
 
 use std::{
     sync::{
@@ -14,14 +14,15 @@ use serde_json::Value;
 use crate::{
     protocol::{self, Tools},
     router::Everywhere,
-    site::{No, Session, Site},
+    site::{No, Session, Site, SITE_AWAY},
 };
 
 /// How often a running wait looks at its access. The site's last answer is
 /// shared with new calls, so a wait ends when a new call would be refused.
 const BEAT: Duration = Duration::from_secs(1);
 
-/// One caller's tools, whose waits end with the access they started on.
+/// One caller's tools, under the access it has at each call. A wait ends with
+/// its access.
 pub struct Watched<'a> {
     tools: Everywhere<'a>,
     site: &'a Site,
@@ -34,9 +35,14 @@ impl<'a> Watched<'a> {
         Watched { tools, site, token, signed_out: AtomicBool::new(false) }
     }
 
-    /// Whether a wait ended because the assistant was signed out.
+    /// Whether a call found the assistant signed out since it arrived.
     pub fn signed_out(&self) -> bool {
         self.signed_out.load(Relaxed)
+    }
+
+    fn refused(&self) -> Value {
+        self.signed_out.store(true, Relaxed);
+        protocol::result(Err("Not signed in.".into()))
     }
 
     /// Comes back once `tools` may no longer do this, with what the
@@ -80,26 +86,25 @@ impl Tools for Watched<'_> {
     }
 
     async fn call(&self, params: &Value) -> Option<Value> {
-        // The rest of a batch whose wait found this out.
-        if self.signed_out() {
-            return Some(protocol::result(Err("Not signed in.".into())));
-        }
-        if !waits(params) {
-            return self.tools.call(params).await;
-        }
+        // Asked for each call: one before it in a batch may have run for a
+        // while. The site's last answer is held, so this is no new question.
+        let mut session = match self.site.session(self.token).await {
+            Ok(session) => session,
+            Err(No::Token) => return Some(self.refused()),
+            Err(No::Site) => return Some(protocol::result(Err(SITE_AWAY.into()))),
+        };
         let name = params["name"].as_str().unwrap_or_default();
-        let mut session = self.tools.session.clone();
         loop {
             // Made again under what is left, it is refused as a new call is.
             let tools = self.tools.under(session);
+            if !waits(params) {
+                return tools.call(params).await;
+            }
             session = tokio::select! {
                 answer = tools.call(params) => return answer,
                 now = self.changed(&tools, name) => match now {
                     Some(now) => now,
-                    None => {
-                        self.signed_out.store(true, Relaxed);
-                        return Some(protocol::result(Err("Not signed in.".into())));
-                    }
+                    None => return Some(self.refused()),
                 },
             };
         }

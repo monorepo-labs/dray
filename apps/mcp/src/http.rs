@@ -36,7 +36,7 @@ use crate::{
     lines::{Counted, Lines},
     protocol,
     router::{Everywhere, Found},
-    site::{No, Site},
+    site::{No, Site, SITE_AWAY},
     watch::Watched,
 };
 
@@ -277,8 +277,7 @@ async fn call(req: Request<Incoming>, address: &str, bearer: Option<String>, fro
         // sign-in needs the site too.
         Err(No::Site) => {
             service.health.count("site");
-            let why = "Can't reach drayhq.com to check this account's access. Try again in a minute.";
-            return refusal(StatusCode::SERVICE_UNAVAILABLE, -32000, why);
+            return refusal(StatusCode::SERVICE_UNAVAILABLE, -32000, SITE_AWAY);
         }
     };
     let headers = req.headers().clone();
