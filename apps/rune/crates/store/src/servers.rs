@@ -5,6 +5,8 @@
 
 use std::collections::HashMap;
 
+use dray_core::store::SessionIndexItem;
+
 pub type ServerId = String;
 
 pub use crate::place::{qualify, server_of, split as split_path};
@@ -19,6 +21,10 @@ pub struct Remote {
     pub connected: bool,
     /// A Dray Cloud machine, which comes and goes with its task.
     pub cloud: bool,
+    /// Turned off in Settings, which takes its rows and bots off the lists.
+    pub off: bool,
+    /// Its active list as last read, for while it is stopped.
+    pub kept: Option<Vec<SessionIndexItem>>,
 }
 
 #[derive(Debug, Default)]
@@ -50,6 +56,19 @@ impl Servers {
     /// Whether a server that is not this machine's can be asked now.
     pub fn reaches(&self, server: &str) -> bool {
         self.remotes.get(server).is_some_and(|r| r.connected)
+    }
+
+    /// Whether `server` can be asked anything. This machine always counts: a
+    /// call waits for it.
+    pub fn up(&self, server: &str) -> bool {
+        server == LOCAL || self.reaches(server)
+    }
+
+    /// The other machines the lists draw, in an order that holds between reads.
+    pub fn on(&self) -> Vec<ServerId> {
+        let mut on: Vec<_> = self.remotes.iter().filter(|(_, r)| !r.off).collect();
+        on.sort_by_key(|(id, _)| *id);
+        on.into_iter().map(|(id, _)| id.clone()).collect()
     }
 }
 

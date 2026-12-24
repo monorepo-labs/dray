@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use dray_core::events::AgentEvent;
-use dray_core::store::{SessionIndexItem, SessionPage, SessionSnapshot, SessionStatus};
+use dray_core::store::{SessionPage, SessionSnapshot, SessionStatus};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -562,20 +562,7 @@ impl Store {
             self.catch_up(&id, None, queue_known, false);
             // The list read covers the sidebar alone: a settle made meanwhile
             // reached nobody holding the transcript.
-            let at = self.clock;
-            self.call(
-                &id.clone(),
-                "session_index_item",
-                json!({ "sessionId": id }),
-                move |store, reply| match parse::<Option<SessionIndexItem>>(reply) {
-                    Ok(Some(mut item)) if !store.moved_since(&id, at) => {
-                        store.retitle(&mut item, at);
-                        store.place(item);
-                    }
-                    Ok(_) => {}
-                    Err(e) => log::warn!("could not reread {id}: {e}"),
-                },
-            );
+            self.reread(&id, crate::nobody());
         }
         for id in self.shown() {
             if self.servers.of(&id) == server && !self.loaded(&id) {
@@ -689,6 +676,7 @@ mod tests {
             name: "box".into(),
             connected: true,
             cloud: false,
+            ..Remote::default()
         };
         store.servers.remotes.insert("box".into(), remote);
         store.land_sessions(json!([far_row()]));

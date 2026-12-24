@@ -66,7 +66,7 @@ impl Store {
                     let mark = [SessionStatus::Idle, SessionStatus::Completed];
                     let (id, status) = (item.session_id.clone(), item.status);
                     let moves = mark.contains(&self.status_of(&id)) && mark.contains(&status);
-                    self.place(item);
+                    self.apply(item);
                     if moves {
                         self.set_status(&id, status);
                         self.unread_working.remove(&id);

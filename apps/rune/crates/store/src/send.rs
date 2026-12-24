@@ -18,7 +18,7 @@ use ui_turns::queue::{self, Queued};
 use crate::effect::{Effect, Errand, GiveBack, Prompt, Ran};
 use crate::lost::{Landed, Lost, StartFrom, words_of};
 use crate::provisional::{Events, next_main_seq, provisional_id};
-use crate::servers::{qualify, server_of, split_path};
+use crate::servers::{qualify, server_of};
 use crate::{FIRST_TURNS, Store, place, time};
 
 /// Queued ids remembered per session past their row, well over any queue a
@@ -201,7 +201,7 @@ impl Store {
             let (project, prompt) = (sending.cwd.clone(), sending.prompt.clone());
             return self.errand(Errand::Place { project, prompt }, move |store, ran| match ran {
                 Ok(Ran::Placed { path, projects }) => {
-                    store.projects_of(server_of(&path), projects);
+                    store.set_projects_of(server_of(&path), projects);
                     (sending.cwd, sending.project) = (path.clone(), path);
                     (sending.placed, sending.worktree) = (true, true);
                     // The checkout's own branch, which this machine never saw. A
@@ -258,7 +258,7 @@ impl Store {
             store.cloning = None;
             let list = reply.and_then(|r| serde_json::from_value::<Vec<Project>>(r).map_err(|e| e.to_string()));
             let made = list.and_then(|list| {
-                store.projects_of(&server, list);
+                store.set_projects_of(&server, list);
                 let is = |p: &&Project| {
                     p.remote
                         .as_deref()
@@ -287,13 +287,6 @@ impl Store {
         });
     }
 
-    /// One machine's projects as it just listed them, in place of what was held of it.
-    fn projects_of(&mut self, server: &str, list: Vec<Project>) {
-        self.projects.retain(|p| server_of(&p.path) != server);
-        self.projects.extend(list);
-        self.list_version += 1;
-    }
-
     fn errand(&mut self, errand: Errand, then: impl FnOnce(&mut Store, Result<Ran, Option<String>>) + Send + 'static) {
         self.sends.errand += 1;
         let id = self.sends.errand;
@@ -310,19 +303,7 @@ impl Store {
 
     /// The pick moves onto the clone its machine just made, as the newest one.
     fn pick_clone(&mut self, path: &str) {
-        self.project = Some(path.into());
-        let now = time::rfc3339(self.now);
-        if let Some(clone) = self.projects.iter_mut().find(|p| p.path == path) {
-            clone.last_selected = now;
-        }
-        let (server, theirs) = split_path(path);
-        // Lost, it costs one stale pick at the next launch.
-        self.call_server(
-            server.into(),
-            "set_last_selected_project",
-            json!({ "path": theirs }),
-            |_, _| {},
-        );
+        self.select_project(Some(path));
     }
 
     /// Refused before there was a task: the words go back where they were typed,

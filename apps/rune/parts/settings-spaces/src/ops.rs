@@ -3,6 +3,7 @@
 use rune::Tx;
 use serde_json::{Value, json};
 use ui_base::dray_core::projects::Project;
+use ui_base::store::Store;
 use ui_base::{Action, App, Reply, error_text};
 
 use crate::servers;
@@ -63,16 +64,9 @@ pub fn remove(app: &mut App, name: String, tx: &mut Tx) {
 /// The tags move first, and what is kept here follows only once they have: a
 /// list claiming a rename its projects never took is one nothing could explain.
 fn retag(app: &mut App, from: String, to: Option<String>, tx: &mut Tx) {
-    let cut_off = app
-        .store
-        .projects
-        .iter()
-        .filter(|p| p.space.as_ref() == Some(&from))
-        .find_map(|p| {
-            let server = split_path(&p.path).0?;
-            servers::cut_off(app, server).then(|| servers::name(app, server))
-        });
-    if let Some(name) = cut_off {
+    let mut holders = app.store.space_holders(&from).into_iter();
+    if let Some(server) = holders.find(|s| servers::cut_off(app, s)) {
+        let name = servers::name(app, server);
         let why = format!("{name} is disconnected and holds projects in this space. Reconnect it first.");
         return app.act(Action::Notice(why), tx);
     }
@@ -161,43 +155,16 @@ fn land(app: &mut App, reply: Reply, tx: &mut Tx) {
     }
 }
 
-/// Moves a project. The order is this device's, since it may interleave
-/// machines; the project's own server puts it after the neighbour it now follows.
-/// `writing` is let go once that has answered.
+/// Moves a project, in the order the whole app draws. `writing` is let go once
+/// its server has answered.
 pub fn move_project(app: &mut App, path: &str, delta: isize, writing: impl Send + 'static) {
-    let drawn: Vec<String> = projects(app).into_iter().map(|p| p.path).collect();
-    let after = move_by(&drawn, path, delta);
-    if after == drawn {
-        return;
-    }
-    let theirs: Vec<String> = app.store.projects.iter().map(|p| p.path.clone()).collect();
-    let step = server_step(&after, &theirs, path);
-    app.prefs.set(ORDER, after);
-    if step == 0 {
-        return;
-    }
-    app.call(
-        "move_project",
-        json!({ "path": path, "delta": step }),
-        move |app, reply, tx| {
-            land(app, reply, tx);
-            drop(writing);
-        },
-    );
-}
-
-/// How far `path` steps in its own server's list, which another client may have
-/// arranged differently.
-fn server_step(after: &[String], theirs: &[String], path: &str) -> isize {
-    let server = split_path(path).0;
-    let share =
-        |paths: &[String]| -> Vec<String> { paths.iter().filter(|p| split_path(p).0 == server).cloned().collect() };
-    let at = |list: &[String], path: &str| list.iter().position(|p| p == path);
-    let (placed, current) = (share(after), share(theirs));
-    let before = at(&placed, path).and_then(|i| i.checked_sub(1)).map(|i| &placed[i]);
-    let rest: Vec<String> = current.iter().filter(|p| *p != path).cloned().collect();
-    let to = before.and_then(|b| at(&rest, b)).map_or(0, |i| i + 1);
-    to as isize - at(&current, path).unwrap_or(0) as isize
+    let moved = |store: &mut Store, then| store.move_project(path, delta, then);
+    app.chats_then(moved, move |app, went, tx| {
+        drop(writing);
+        if !went && let Some(why) = app.store.error.take() {
+            app.act(Action::Notice(why), tx);
+        }
+    });
 }
 
 /// The profile a space's tasks open pages in. `None` follows Settings › Browser.
@@ -300,21 +267,45 @@ mod tests {
         assert_eq!(app.store.projects[0].path, SITE);
     }
 
+    struct Said;
+
+    #[derive(Default)]
+    struct Notes(Vec<String>);
+
+    impl ui_base::Part for Said {
+        fn id(&self) -> &'static str {
+            "said"
+        }
+
+        fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
+            let Action::Notice(note) = action else { return false };
+            app.part_mut::<Notes>().0.push(note.clone());
+            true
+        }
+    }
+
     #[test]
-    fn a_server_steps_a_project_past_its_own_neighbours_alone() {
-        let theirs = names(&["/a", "/b", "dray://box/x", "/c"]);
-        // Past a project of another machine's, its own server has nothing to do.
-        assert_eq!(
-            server_step(&names(&["/a", "dray://box/x", "/b", "/c"]), &theirs, "/b"),
-            0
-        );
-        assert_eq!(
-            server_step(&names(&["/a", "dray://box/x", "/c", "/b"]), &theirs, "/b"),
-            1
-        );
-        assert_eq!(
-            server_step(&names(&["/c", "/a", "/b", "dray://box/x"]), &theirs, "/c"),
-            -2
-        );
+    fn a_move_the_server_refuses_is_said() {
+        let mut app = App::with_parts(&[&SettingsSpaces, &Said]);
+        fixture::world(&mut app);
+        app.answer_with(&["move_project"], |_, _| Err(json!("no room")));
+        let mut rt = ui_base::offscreen(app);
+        move_project(&mut rt.state, DRAY, 1, ());
+        rt.frame(0.1);
+        assert_eq!(rt.state.part_mut::<Notes>().0, ["no room"]);
+    }
+
+    #[test]
+    fn a_space_borrowed_by_a_machine_that_is_down_holds_nothing_up() {
+        let project = |path: &str, space: Option<&str>| json!({ "path": path, "name": "dray", "space": space, "lastSelected": "", "remote": "github.com/a/dray" });
+        let mut app = world(&[("retag_space", json!([project("/dray", Some("Job"))]))]);
+        let down = json!([{ "id": "box", "name": "Box", "status": "offline" }]);
+        servers::event("servers_changed", &down, &mut app);
+        app.store.land_projects(json!([project("/dray", Some("Work"))]));
+        app.store
+            .land_projects_of("box", json!([project("dray://box/dray", None)]));
+        app.prefs.set(DECLARED, names(&["Work"]));
+        rename(&mut app, "Work".into(), "Job".into(), &mut Tx::default());
+        assert_eq!(spaces(&app), ["Job"]);
     }
 }

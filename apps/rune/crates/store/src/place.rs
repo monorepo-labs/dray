@@ -42,9 +42,11 @@ pub fn qualify(path: &str, server: &str) -> String {
     format!("{SCHEME}{server}{slash}{path}")
 }
 
-/// No folder can be named either of these: each starts with a colon after the root.
+/// No folder can be named these: each has a colon after the root.
 const ATTACH: &str = "/:attach/";
-const NO_PROJECT: &str = "/:no-project";
+/// The one key every machine's projectless tasks group under.
+pub const NO_PROJECT_KEY: &str = "/:no-project";
+pub const NO_PROJECT_LABEL: &str = "No project";
 
 /// The composer's pick of a machine that does not hold the project yet: a
 /// stand-in path there, for the one keyed `remote` (`github.com/owner/name`).
@@ -64,9 +66,14 @@ pub fn attach_slug(path: &str) -> Option<&str> {
     github_slug(attach_remote(path)?)
 }
 
+/// The composer's No project pick on `server`.
+pub fn no_project_pick(server: &str) -> String {
+    qualify(NO_PROJECT_KEY, server)
+}
+
 /// Whether `path` stands for a task with no project.
 pub fn is_no_project(path: &str) -> bool {
-    split(path).1 == NO_PROJECT
+    split(path).1 == NO_PROJECT_KEY
 }
 
 /// A pick that names no folder yet, so nothing may be read from it.
@@ -77,18 +84,28 @@ pub fn is_stand_in(path: &str) -> bool {
 /// The folder a server makes for a task with no project:
 /// `…/scratch/2026-01-01-some-words-0a1b2c`.
 pub fn is_scratch(path: &str) -> bool {
-    let mut parts = split(path).1.trim_end_matches(['/', '\\']).rsplit(['/', '\\']);
-    let (Some(name), Some("scratch")) = (parts.next(), parts.next()) else {
-        return false;
-    };
-    let Some((date, rest)) = name.split_at_checked(10) else {
-        return false;
-    };
-    let shape = |c: char| if c.is_ascii_digit() { '0' } else { c };
-    let hex = |s: &str| s.len() == 6 && s.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'));
-    date.chars().map(shape).eq("0000-00-00".chars())
-        && rest.starts_with('-')
-        && rest.rsplit('-').next().is_some_and(hex)
+    dray_proto::is_scratch_path(split(path).1)
+}
+
+/// A task's or a pick's path that stands for no project, on any machine.
+pub fn is_projectless(path: &str) -> bool {
+    is_no_project(path) || is_scratch(path)
+}
+
+/// A task's project as a title names it: its folder, or No project.
+pub fn project_title(path: &str) -> &str {
+    if is_projectless(path) {
+        return NO_PROJECT_LABEL;
+    }
+    let own = split(path).1;
+    let name = own.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
+    if name.is_empty() { own } else { name }
+}
+
+/// A path as the settings list draws it: the leading slash separates nothing.
+pub fn shown(path: &str) -> &str {
+    let own = split(path).1;
+    own.strip_prefix('/').unwrap_or(own)
 }
 
 /// `owner/name` of a project keyed on GitHub.
@@ -120,7 +137,7 @@ mod tests {
     fn a_pick_is_a_stand_in_like_no_project_and_a_checkout_is_not() {
         assert!(is_stand_in(&attach_pick(REMOTE, "devbox")));
         assert!(is_stand_in(&attach_pick(REMOTE, LOCAL)));
-        assert!(is_stand_in(&qualify(NO_PROJECT, "devbox")));
+        assert!(is_stand_in(&no_project_pick("devbox")));
         assert!(!is_stand_in(&qualify("/work/api", "devbox")));
     }
 
@@ -157,5 +174,24 @@ mod tests {
         assert!(is_scratch("dray://box/x/scratch/2026-01-02-0a1b2c/"));
         assert!(!is_scratch("/x/scratch/2026-01-02-fix-it"));
         assert!(!is_scratch("/x/notes/2026-01-02-0a1b2c"));
+    }
+
+    #[test]
+    fn a_task_with_no_project_is_titled_so_on_any_machine() {
+        assert_eq!(server_of(&no_project_pick("vps1")), "vps1");
+        assert!(is_no_project(&no_project_pick(LOCAL)));
+        let there = "dray://vps1/root/.dray/scratch/2026-12-07-a1b2c3";
+        for path in [there, NO_PROJECT_KEY, &no_project_pick("vps1")] {
+            assert!(is_projectless(path));
+            assert_eq!(project_title(path), "No project");
+        }
+        assert_eq!(project_title("/home/me/app"), "app");
+    }
+
+    #[test]
+    fn a_shown_path_drops_the_leading_slash_and_nothing_else() {
+        assert_eq!(shown("/Users/y/proj"), "Users/y/proj");
+        assert_eq!(shown("C:/proj"), "C:/proj");
+        assert_eq!(shown(&qualify("/srv/proj", "box")), "srv/proj");
     }
 }

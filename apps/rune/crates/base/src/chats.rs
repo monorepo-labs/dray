@@ -8,7 +8,7 @@ use std::time::Duration;
 use rune::{Tx, WakeKey};
 use serde_json::{Value, json};
 use ui_store::servers::LOCAL;
-use ui_store::{Effect, Looking, Read, Store, time};
+use ui_store::{Effect, Looking, Read, Store, Then, time};
 use ui_wire::{Cancel, Reply, error_text};
 
 use crate::{Action, App, Cover, Page};
@@ -29,7 +29,11 @@ pub(crate) struct Timers {
 pub(crate) enum News {
     Act(Box<Action>),
     Landed(Read),
+    Done(u64, bool),
 }
+
+/// Runs once an action has landed or failed.
+pub(crate) type Follow = Box<dyn FnOnce(&mut App, bool, &mut Tx)>;
 
 impl App {
     /// Changes the store and carries out what that asks for. Every change goes
@@ -45,6 +49,20 @@ impl App {
         let out = change(&mut self.store);
         self.carry_out();
         out
+    }
+
+    /// [`App::chats`] for an action the app follows: `then` hears whether it
+    /// landed, once everything it led to has. A settle that failed moved
+    /// nothing, so there is nothing to celebrate or go on from.
+    pub fn chats_then(
+        &mut self,
+        change: impl FnOnce(&mut Store, Then),
+        then: impl FnOnce(&mut App, bool, &mut Tx) + 'static,
+    ) {
+        self.followed += 1;
+        let ticket = self.followed;
+        self.follows.insert(ticket, Box::new(then));
+        self.chats(|store| change(store, Store::followed(ticket)));
     }
 
     /// The open task, which Settings and the other pages lie over without
@@ -104,6 +122,13 @@ impl App {
                 }
                 Effect::GiveBack(back) => self.owed.push(News::Act(Box::new(Action::GiveBack(back)))),
                 Effect::Sent(prompt) => self.owed.push(News::Act(Box::new(Action::PromptSent(prompt)))),
+                Effect::Done(ticket, went) => self.owed.push(News::Done(ticket, went)),
+                // It names the task, and can land in a space since switched to.
+                Effect::CleanupFailed { session, why, .. } if self.may_announce(&session) => {
+                    let notice = Action::Notice(format!("Worktree cleanup failed: {why}"));
+                    self.owed.push(News::Act(Box::new(notice)));
+                }
+                Effect::CleanupFailed { .. } => {}
                 Effect::Dropped(prompt) => self.owed.push(News::Act(Box::new(Action::PromptDropped(prompt)))),
                 Effect::NotPlaced(why) => self.owed.push(News::Act(Box::new(Action::NotPlaced(why)))),
                 Effect::Errand(id, errand) => self.owed.push(News::Act(Box::new(Action::Errand(id, errand)))),
@@ -189,6 +214,11 @@ impl App {
             match news {
                 News::Act(action) => self.act(*action, tx),
                 News::Landed(read) => self.landed(&read, tx),
+                News::Done(ticket, went) => {
+                    if let Some(then) = self.follows.remove(&ticket) {
+                        then(self, went, tx);
+                    }
+                }
             }
         }
         any

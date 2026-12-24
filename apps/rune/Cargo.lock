@@ -6390,10 +6390,12 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "dray",
+ "dray-proto",
  "icu_calendar",
  "icu_datetime",
  "icu_locale_core",
  "log",
+ "regex",
  "serde",
  "serde_json",
  "sys-locale",
