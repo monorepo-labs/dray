@@ -8,7 +8,7 @@ use ui_base::dray_core::org_link::LinkedOrg;
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Dialog, Layer, Size, Variant, spinner, switch};
 use ui_base::{App, Place, Reply, Value, error_text, json, radius, stand_in, type_};
-use ui_settings_rows::command_chip;
+use ui_settings_rows::{Heading, command_chip, with_heading};
 
 use crate::wire::{Fix, Row, Survey, rows};
 use crate::{State, add, state};
@@ -17,8 +17,6 @@ use crate::{State, add, state};
 /// thousands, and only the end says how it went.
 const LOG_LINES: usize = 400;
 const LOG: &str = "server-setup/log";
-/// The Agents tab, whose rows and heading the last step borrows.
-const ACCOUNTS: &str = "accounts";
 
 /// How the server is connected once Dray is on it.
 #[derive(Clone, Debug)]
@@ -51,15 +49,13 @@ pub struct Setup {
     pub step: Step,
     pub error: Option<String>,
     pub picks: Vec<String>,
+    /// Each line as [`break_all`] leaves it.
     pub log: Vec<String>,
     /// Whether an install is out, whose lines the log takes.
     pub printing: bool,
     /// Picks still missing after an install that otherwise worked: `dray setup`
     /// warns and carries on, so its exit code alone would lose them.
     pub unfinished: Vec<String>,
-    /// The tab it was over has gone, and the dialog with it. An install that
-    /// was out runs on and connects, as React's does.
-    pub gone: bool,
 }
 
 impl Setup {
@@ -75,7 +71,6 @@ impl Setup {
             log: Vec::new(),
             printing: false,
             unfinished: Vec::new(),
-            gone: false,
         }
     }
 
@@ -207,46 +202,65 @@ fn needs_root(survey: &Survey) -> bool {
     survey.git_command.as_ref().is_some_and(|c| !c.is_empty())
 }
 
+/// What an install was pressed with. It goes by these to the end, since it runs
+/// on where its dialog has gone or another is open, as React's does.
+#[derive(Clone)]
+pub struct Job {
+    run: u64,
+    line: String,
+    picks: Vec<String>,
+    connect: Connect,
+}
+
+pub fn job(app: &mut App) -> Option<Job> {
+    let setup = app.part_mut::<State>().setup.as_ref()?;
+    Some(Job {
+        run: setup.run,
+        line: setup.line.clone(),
+        picks: setup.picks.clone(),
+        connect: setup.connect.clone(),
+    })
+}
+
 pub fn install(app: &mut App) {
-    let Some(setup) = &mut app.part_mut::<State>().setup else {
-        return;
-    };
-    setup.step = Step::Installing;
-    setup.error = None;
-    setup.unfinished.clear();
-    setup.log.clear();
-    setup.printing = true;
-    let (run, line) = (setup.run, setup.line.clone());
-    let args = json!({ "line": line, "picks": setup.picks });
-    app.call("install_on_server", args, move |app, reply, _| {
-        if asked(app, run).is_none() {
-            return;
-        }
-        if let Err(e) = reply {
-            return installed(app, run, Err(e));
-        }
-        app.call("survey_server", json!({ "line": line }), move |app, reply, _| {
-            installed(app, run, reply)
-        });
-    });
+    let Some(job) = job(app) else { return };
+    if let Some(setup) = asked(app, job.run) {
+        setup.step = Step::Installing;
+        setup.error = None;
+        setup.unfinished.clear();
+        setup.log.clear();
+        setup.printing = true;
+    }
+    let args = json!({ "line": job.line, "picks": job.picks });
+    app.call("install_on_server", args, move |app, reply, _| ran(app, job, reply));
+}
+
+pub fn ran(app: &mut App, job: Job, reply: Reply) {
+    if let Err(e) = reply {
+        return installed(app, job, Err(e));
+    }
+    let args = json!({ "line": job.line });
+    app.call("survey_server", args, move |app, reply, _| installed(app, job, reply));
 }
 
 /// The install over: `after` is the survey read behind it, or why it failed.
-fn installed(app: &mut App, run: u64, after: Reply) {
-    let Some(setup) = asked(app, run) else { return };
-    setup.printing = false;
+fn installed(app: &mut App, job: Job, after: Reply) {
+    if let Some(setup) = asked(app, job.run) {
+        setup.printing = false;
+    }
     let after = match after {
         Ok(after) => read_survey(&after),
-        Err(e) => return setup.error = Some(error_text(&e)),
+        Err(e) => return fail(asked(app, job.run), error_text(&e)),
     };
     let missing: Vec<_> = after
         .tools
         .iter()
-        .filter(|t| setup.picks.contains(&t.id) && !t.found)
+        .filter(|t| job.picks.contains(&t.id) && !t.found)
         .collect();
     if missing.is_empty() {
-        return finish(app);
+        return connect(app, job);
     }
+    let Some(setup) = asked(app, job.run) else { return };
     let names: Vec<_> = missing.iter().map(|t| t.name.as_str()).collect();
     setup.error = Some(format!(
         "{} did not install. Why is in the output above.",
@@ -256,32 +270,44 @@ fn installed(app: &mut App, run: u64, after: Reply) {
     setup.unfinished = setup.picks.clone();
 }
 
+fn fail(setup: Option<&mut Setup>, why: String) {
+    if let Some(setup) = setup {
+        setup.error = Some(why);
+    }
+}
+
 fn finish(app: &mut App) {
-    let Some(setup) = &mut app.part_mut::<State>().setup else {
-        return;
-    };
-    setup.step = Step::Connecting(None);
-    setup.error = None;
-    let (run, line, connect) = (setup.run, setup.line.clone(), setup.connect.clone());
-    let (cmd, args) = match &connect {
-        Connect::Add { name, .. } => ("add_ssh_server", json!({ "line": line, "name": name })),
+    if let Some(job) = job(app) {
+        connect(app, job);
+    }
+}
+
+fn connect(app: &mut App, job: Job) {
+    if let Some(setup) = asked(app, job.run) {
+        setup.step = Step::Connecting(None);
+        setup.error = None;
+    }
+    let (cmd, args) = match &job.connect {
+        Connect::Add { name, .. } => ("add_ssh_server", json!({ "line": job.line, "name": name })),
         Connect::Saved(id) => ("set_server_on", json!({ "id": id, "on": true })),
     };
     app.call(cmd, args, move |app, reply, tx| {
-        let (id, org) = match (reply, connect) {
-            (Err(e), _) => {
-                if let Some(setup) = asked(app, run) {
-                    setup.error = Some(error_text(&e));
-                }
-                return;
-            }
-            (Ok(added), Connect::Add { org, .. }) => (added["id"].as_str().unwrap_or_default().to_string(), org),
-            (Ok(_), Connect::Saved(id)) => (id, None),
+        let added = match reply {
+            Ok(added) => added,
+            Err(e) => return fail(asked(app, job.run), error_text(&e)),
         };
-        add::link(app, id.clone(), org, tx);
-        let Some(setup) = asked(app, run) else { return };
-        setup.step = Step::Connecting(Some(id));
-        follow(app);
+        let id = match job.connect {
+            Connect::Add { org, .. } => {
+                let id = add::added_id(&added);
+                add::link(app, id.clone(), org, tx);
+                id
+            }
+            Connect::Saved(id) => id,
+        };
+        if let Some(setup) = asked(app, job.run) {
+            setup.step = Step::Connecting(Some(id));
+            follow(app);
+        }
     });
 }
 
@@ -332,7 +358,7 @@ pub fn printed(app: &mut App, payload: &Value, tx: &mut Tx) {
     }
     let over = (setup.log.len() + 1).saturating_sub(LOG_LINES);
     setup.log.drain(..over);
-    setup.log.push(payload["text"].as_str().unwrap_or_default().into());
+    setup.log.push(break_all(payload["text"].as_str().unwrap_or_default()));
     tx.scroll_to_bottom_instant(LOG);
 }
 
@@ -342,7 +368,7 @@ fn close(app: &mut App) {
 
 pub fn view(app: &App, layer: &mut Layer) {
     let Some(held) = state(app) else { return };
-    let Some(setup) = held.setup.as_ref().filter(|s| !s.gone) else {
+    let Some(setup) = held.setup.as_ref() else {
         return;
     };
     let look = app.look();
@@ -352,11 +378,16 @@ pub fn view(app: &App, layer: &mut Layer) {
     let mut dialog = Dialog::new("server-setup", setup.title())
         .description(setup.about())
         .held();
+    let mut heading = Heading::default();
     match &setup.step {
         Step::Picking(survey) if setup.linux() => dialog = dialog.child(picks(app, setup, survey)),
         Step::Installing => dialog = dialog.child(log(app, setup)),
         Step::Connecting(_) if !setup.log.is_empty() => dialog = dialog.child(log(app, setup)),
-        Step::SigningIn(id) => dialog = dialog.child(logins(app, id)),
+        Step::SigningIn(id) => {
+            let (rows, asked) = with_heading(|| logins(app, id));
+            heading = asked;
+            dialog = dialog.child(rows);
+        }
         _ => {}
     }
     let waiting = match setup.step {
@@ -380,7 +411,7 @@ pub fn view(app: &App, layer: &mut Layer) {
     }
     // Drawn with nothing in it too, as React's is, which keeps its gap.
     dialog
-        .child(foot(app, setup, error))
+        .child(foot(app, setup, error, heading))
         .build(look, layer, |_: &mut App, _| {});
 }
 
@@ -458,8 +489,8 @@ pub fn toggle(app: &mut App, id: &str) {
 
 /// CSS's `break-all`: a line fills before it breaks, inside a word or not.
 /// Rune breaks words only when one is too long alone, so each letter is given
-/// a zero-width space to break at.
-fn break_all(text: &str) -> String {
+/// a zero-width space to break at. Done as a line arrives, never while drawing.
+pub fn break_all(text: &str) -> String {
     let mut out = String::with_capacity(text.len() * 4);
     let mut last = '\n';
     for c in text.chars() {
@@ -472,14 +503,14 @@ fn break_all(text: &str) -> String {
     out
 }
 
-const BREAK: char = '\u{200b}';
+pub const BREAK: char = '\u{200b}';
 
 fn log(app: &App, setup: &Setup) -> El {
     let look = app.look();
     let lines = if setup.log.is_empty() {
         "Logging in…".into()
     } else {
-        break_all(&setup.log.join("\n"))
+        setup.log.join("\n")
     };
     col()
         .key(LOG)
@@ -518,7 +549,7 @@ fn focused(key: &str, button: El) -> El {
     button.on_mount(move |_: &mut App, tx: &mut Tx| tx.focus(key.clone(), true))
 }
 
-fn foot(app: &App, setup: &Setup, error: Option<&str>) -> El {
+fn foot(app: &App, setup: &Setup, error: Option<&str>, heading: Heading) -> El {
     let look = app.look();
     let button = |key: &str, label: &str, variant| {
         Button::new(format!("server-setup/{key}"))
@@ -533,13 +564,12 @@ fn foot(app: &App, setup: &Setup, error: Option<&str>) -> El {
             .child(focused("close", button("close", "Close", Variant::Default)).on_press(|app: &mut App| close(app))),
         // The footer takes Refresh and the form's back arrow, which on the page sit in its heading.
         Step::SigningIn(_) => {
-            let lead = app.draw(Place::SettingsLead(ACCOUNTS));
-            let form_open = lead.is_some();
+            let form_open = !heading.leads.is_empty();
             let slot = row()
                 .items_center()
                 .gap(4.0)
-                .children(lead)
-                .children(app.draw(Place::SettingsActions(ACCOUNTS)));
+                .children(heading.leads)
+                .children(heading.actions);
             // Not while one agent's form is up: Done there reads as done with
             // that agent, and closes the logins the others still need.
             let done = (!form_open).then(|| {

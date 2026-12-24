@@ -3,13 +3,13 @@
 
 use std::mem::discriminant;
 
-use rune::{Cursor, El, Tx, col, row, text};
+use rune::{Color, Cursor, El, Tx, col, el, row, text};
 use ui_base::icons::{dray, lucide};
-use ui_base::kit::{Button, Dialog, Layer, Size, Variant, focus_ring, spinner};
+use ui_base::kit::{Button, Dialog, Layer, Look, Size, Variant, focus_ring, spinner};
 use ui_base::{Action, App, Reply, ServerAsk, Value, error_text, fade, json, radius, type_};
 use ui_settings_rows::{command_chip, prompts};
 
-use crate::borrowed::{copy, copy_icon, hover_rule, quiet};
+use crate::copied::{copy, copy_icon};
 use crate::tailscale::{Does, GUIDE, Way, need_line, way};
 use crate::wire::Need;
 use crate::{State, state};
@@ -35,6 +35,13 @@ impl Press {
             busy,
             error: error.map(str::to_string),
         })
+    }
+}
+
+#[cfg(test)]
+impl Press {
+    pub fn failed(&self) -> bool {
+        !self.busy && self.error.is_some()
     }
 }
 
@@ -99,17 +106,6 @@ fn answered(app: &mut App, server: &str, run: u64, error: Option<String>) {
     }
 }
 
-/// A need that has changed takes its press with it, so one still waiting on the
-/// last leaves no spinner on the next.
-pub fn moved(app: &mut App, remote: &Value) {
-    let need = read(&remote["need"]);
-    let presses = &mut app.part_mut::<State>().presses;
-    let same = |p: &Press| need.as_ref().map(discriminant) == Some(discriminant(&p.need));
-    if presses.get(LOCAL).is_some_and(|p| !same(p)) {
-        presses.remove(LOCAL);
-    }
-}
-
 fn open_page(tx: &mut Tx, url: &str) {
     if let Err(e) = tx.open_url(url) {
         log::warn!("could not open a link: {e}");
@@ -121,7 +117,8 @@ fn open_page(tx: &mut Tx, url: &str) {
 /// again every few seconds, so there is no Check again.
 pub fn need(app: &App, server: &str, need: &Value) -> El {
     let look = app.look();
-    let Some(need) = read(need) else { return rune::el() };
+    let kind = need["kind"].as_str().unwrap_or_default().to_string();
+    let Some(need) = read(need) else { return el() };
     let press = state(app)
         .and_then(|s| s.presses.get(server))
         .filter(|p| discriminant(&p.need) == discriminant(&need));
@@ -131,7 +128,7 @@ pub fn need(app: &App, server: &str, need: &Value) -> El {
         Some(error) => text(error).color(look.c.destructive).selectable(true),
         None => text(need_line(&need)).color(look.c.muted_foreground),
     };
-    let key = format!("tailscale/{server}");
+    let key = format!("tailscale/{server}/{kind}");
     let mut command = None;
     let action = match way(&need) {
         Way::Button(label, does) => {
@@ -140,29 +137,23 @@ pub fn need(app: &App, server: &str, need: &Value) -> El {
                 Need::Install { .. } if fixing => "Installing…",
                 _ => label,
             };
-            let ink = look.var("--secondary-foreground");
             let mut button = Button::new(format!("{key}/act"))
-                .name(label)
+                .label(label)
                 .variant(Variant::Secondary)
                 .size(Size::Sm)
-                .disabled(fixing)
-                .build(look);
-            // Ahead of the label, where the kit's button has room only for an icon.
+                .disabled(fixing);
             if fixing {
-                button = button.child(spinner(14.0, ink));
+                button = button.leading(spinner(14.0, look.var("--secondary-foreground")));
             }
-            let words = rune::TextStyle {
-                size: 12.8,
-                line_height: 20.0,
-                ..type_::medium(type_::UI)
-            };
             let (server, need) = (server.to_string(), need.clone());
-            Some(button.child(text(label).font(words).color(ink)).on_press(
-                move |app: &mut App, tx: &mut Tx| match &does {
-                    Does::Fix => fix(app, server.clone(), need.clone()),
-                    Does::Open(url) => open_page(tx, url),
-                },
-            ))
+            Some(
+                button
+                    .build(look)
+                    .on_press(move |app: &mut App, tx: &mut Tx| match &does {
+                        Does::Fix => fix(app, server.clone(), need.clone()),
+                        Does::Open(url) => open_page(tx, url),
+                    }),
+            )
         }
         Way::Command(line) => {
             command = Some(command_chip(app, &format!("{key}/command"), &line));
@@ -170,12 +161,16 @@ pub fn need(app: &App, server: &str, need: &Value) -> El {
         }
         Way::Nothing => None,
     };
-    let gone = server.to_string();
+    let (gone, own) = (server.to_string(), key.clone());
     col()
         .key(key.clone())
         .gap(8.0)
-        // A press belongs to the row it was made on: back on the page, it is not remembered.
-        .on_unmount(move |app: &mut App, _: &mut Tx| drop(app.part_mut::<State>().presses.remove(&gone)))
+        // Keyed by the need, so what was pressed on one is not remembered by the
+        // next, nor by the same one once the reader is back on the page.
+        .on_unmount(move |app: &mut App, _: &mut Tx| {
+            app.part_mut::<State>().presses.remove(&gone);
+            close_guide(app, &own);
+        })
         .child(
             row()
                 .min_h(32.0)
@@ -203,8 +198,17 @@ fn icon_action(app: &App, key: String, label: &str, glyph: &'static rune::Icon) 
 
 /// The info button that opens the guide, wherever Tailscale is offered.
 fn guide_button(app: &App, key: &str) -> El {
+    let own = key.to_string();
     icon_action(app, format!("{key}/guide"), "Tailscale guide", &lucide::INFO)
-        .on_press(|app: &mut App| app.part_mut::<State>().guide = true)
+        .on_press(move |app: &mut App| app.part_mut::<State>().guide = Some(own.clone()))
+}
+
+/// The guide is its opener's own, so it goes when that does.
+fn close_guide(app: &mut App, opener: &str) {
+    let guide = &mut app.part_mut::<State>().guide;
+    if guide.as_deref() == Some(opener) {
+        *guide = None;
+    }
 }
 
 /// The Tailscale choice when turning Remote on: one outlined control whose body
@@ -223,16 +227,18 @@ pub fn choice(app: &App, server: &str) -> El {
         .size(Size::Sm)
         .build(look)
         .h(26.0)
-        .pl(8.0)
-        .hover_fill(rune::Color::TRANSPARENT)
+        .pl(9.0)
+        .hover_fill(Color::TRANSPARENT)
         .on_press(move |app: &mut App, tx: &mut Tx| {
             app.act(Action::Server(ServerAsk::PickTailscale(server.clone())), tx)
         });
     let copy_key = format!("{key}/prompt");
     let prompt = icon_action(app, copy_key.clone(), "Copy agent prompt", copy_icon(app, &copy_key))
         .on_press(move |_: &mut App, tx: &mut Tx| copy(tx, copy_key.clone(), prompts::TAILSCALE));
+    let own = key.clone();
     row()
         .key(key.clone())
+        .on_unmount(move |app: &mut App, _: &mut Tx| close_guide(app, &own))
         .h(28.0)
         .items_center()
         .pr(2.0)
@@ -242,6 +248,20 @@ pub fn choice(app: &App, server: &str) -> El {
         .child(pick)
         .child(guide_button(app, &key))
         .child(prompt)
+}
+
+/// A muted ink that takes the page's on hover, as most quiet text here does.
+pub fn quiet(look: &Look, e: El) -> El {
+    e.color(look.c.muted_foreground).group_color(look.c.foreground)
+}
+
+/// The rule a link gets under the pointer, 2px under its baseline.
+pub fn hover_rule(ink: Color) -> El {
+    el().pin(Some(0.0), None, Some(0.0), Some(1.0))
+        .h(1.0)
+        .fill(fade(ink, 1.0))
+        .group_opacity(0.0, 1.0)
+        .a11y_hidden()
 }
 
 /// Quiet words that take the ink and a rule under the pointer.
@@ -260,15 +280,17 @@ fn words(app: &App, key: String, label: &str) -> El {
 
 /// The page's own way to the guide, whatever Remote is doing.
 pub fn note(app: &App) -> El {
-    words(app, "tailscale/note".into(), "Tailscale setup guide")
-        .on_press(|app: &mut App| app.part_mut::<State>().guide = true)
+    const NOTE: &str = "tailscale/note";
+    words(app, NOTE.into(), "Tailscale setup guide")
+        .on_unmount(|app: &mut App, _: &mut Tx| close_guide(app, NOTE))
+        .on_press(|app: &mut App| app.part_mut::<State>().guide = Some(NOTE.into()))
 }
 
 /// Tailscale's setup as numbered steps, with each platform's download: the
 /// server and every device that connects must share one tailnet. The prompt
 /// is for a reader who would rather have their agent do it.
 pub fn guide(app: &App, layer: &mut Layer) {
-    if !state(app).is_some_and(|s| s.guide) {
+    if !state(app).is_some_and(|s| s.guide.is_some()) {
         return;
     }
     let look = app.look();
@@ -307,5 +329,5 @@ pub fn guide(app: &App, layer: &mut Layer) {
         .width(384.0)
         .child(col().gap(12.0).children(steps))
         .child(row().child(prompt))
-        .build(look, layer, |app: &mut App, _| app.part_mut::<State>().guide = false);
+        .build(look, layer, |app: &mut App, _| app.part_mut::<State>().guide = None);
 }

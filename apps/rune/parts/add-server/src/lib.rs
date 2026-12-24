@@ -3,7 +3,7 @@
 //! draws the Tailscale controls as a [`Place`].
 
 mod add;
-mod borrowed;
+mod copied;
 mod host_key;
 #[doc(hidden)]
 pub mod scene;
@@ -14,7 +14,7 @@ mod tailscale;
 mod tests;
 mod wire;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rune::{El, Tx};
 use ui_base::{Action, App, Part, Place, ServerAsk, Tailscale, Value};
@@ -28,8 +28,10 @@ pub(crate) struct State {
     /// Over Add server, or on its own for a saved row.
     trust: Option<host_key::Trust>,
     setup: Option<setup::Setup>,
-    /// Whether the Tailscale guide is open.
-    guide: bool,
+    /// The adds out with no dialog on them, by ticket, whose answers count all the same.
+    unseen: HashSet<String>,
+    /// The Tailscale guide, open: by the control that opened it, and goes with.
+    guide: Option<String>,
     /// The last press of each server's Tailscale need, by the server's id.
     presses: HashMap<String, tailnet::Press>,
     /// The copy buttons wearing a check mark, and which copy each is from.
@@ -79,7 +81,6 @@ impl Part for AddServer {
                 app.part_mut::<State>().servers = Some(wire::rows(payload));
                 setup::settle(app);
             }
-            "remote_access_changed" => tailnet::moved(app, payload),
             _ => {}
         }
     }
@@ -93,10 +94,8 @@ impl Part for AddServer {
                 add::abandon(app);
                 let state = app.part_mut::<State>();
                 state.trust = None;
-                state.guide = false;
-                if let Some(setup) = &mut state.setup {
-                    setup.gone = true;
-                }
+                state.setup = None;
+                state.guide = None;
             }
             ServerAsk::Trust { id, line, fix } => match wire::fix(&fix) {
                 Some(wire::Fix::TrustHost(key)) => host_key::ask(app, line, key, host_key::Then::Connect(id)),

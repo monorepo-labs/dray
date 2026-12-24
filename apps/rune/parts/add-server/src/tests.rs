@@ -1,20 +1,68 @@
 //! The dialogs' own flow, answered from fixtures.
 
-use rune::{Side, Tx};
+use rune::{El, Key, KeyEvent, Mods, Runtime, Side, Tx, col, el};
 use ui_base::dray_core::org_link::LinkedOrg;
 use ui_base::kit::At;
-use ui_base::{Action, App, Part, Reply, ServerAsk, Value, json};
+use ui_base::{Action, App, Part, Place, Reply, ServerAsk, Tailscale, Value, json};
+use ui_settings_rows::{header_action, header_lead};
 
 use crate::host_key::Then;
 use crate::setup::{Connect, Step};
-use crate::{AddServer, State, add, scene};
+use crate::{AddServer, State, add, scene, setup};
 
 const LINE: &str = "ssh root@203.0.113.7";
 
 fn app(replies: &[(&str, Reply)]) -> App {
-    let mut app = App::with_parts(&[&AddServer]);
+    let mut app = App::with_parts(&[&AddServer, &Servers]);
     scene::replies(&mut app, replies);
     app
+}
+
+/// Stands for the Servers tab, which links what it is handed.
+struct Servers;
+
+#[derive(Default)]
+struct Linked(Vec<(String, String)>);
+
+impl Part for Servers {
+    fn id(&self) -> &'static str {
+        "servers"
+    }
+
+    fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
+        let Action::Server(ServerAsk::Link { server, org }) = action else {
+            return false;
+        };
+        let link = (server.clone(), org.id.clone());
+        app.part_mut::<Linked>().0.push(link);
+        true
+    }
+}
+
+fn org(id: &str) -> LinkedOrg {
+    LinkedOrg {
+        id: id.into(),
+        name: id.into(),
+        slug: id.into(),
+    }
+}
+
+/// The calls named `cmd`, less the ticket each add mints for itself.
+fn sent(calls: &scene::Sent, cmd: &str) -> Vec<Value> {
+    let calls = calls.lock().unwrap();
+    let of = calls.iter().filter(|(name, _)| name == cmd);
+    of.map(|(_, args)| {
+        let mut args = args.clone();
+        args.as_object_mut().unwrap().remove("ticket");
+        args
+    })
+    .collect()
+}
+
+fn ticket(calls: &scene::Sent, cmd: &str) -> String {
+    let calls = calls.lock().unwrap();
+    let (_, args) = calls.iter().find(|(name, _)| name == cmd).expect("a call");
+    args["ticket"].as_str().expect("a ticket").to_string()
 }
 
 fn ask(app: &mut App, ask: ServerAsk) {
@@ -66,6 +114,44 @@ fn an_add_that_lands_closes_the_dialog() {
 }
 
 #[test]
+fn an_add_over_ssh_sends_the_line_as_typed_and_the_name_trimmed() {
+    let mut app = adding(&[]);
+    let calls = scene::replies(&mut app, &[("add_ssh_server", Err(json!("no")))]);
+    scene::submit(&mut app);
+    scene::type_ssh(&mut app, LINE, "  ");
+    scene::submit(&mut app);
+    let named = |name: Value| json!({ "line": LINE, "name": name });
+    assert_eq!(
+        sent(&calls, "add_ssh_server"),
+        [named(json!("vps")), named(Value::Null)]
+    );
+    assert!(!ticket(&calls, "add_ssh_server").is_empty());
+}
+
+#[test]
+fn an_add_by_address_sends_its_token() {
+    let mut app = adding(&[]);
+    let calls = scene::replies(&mut app, &[("add_server", Ok(json!({ "id": "vps1" })))]);
+    scene::type_address(&mut app, "wss://m7q2", "abc", "box");
+    scene::submit(&mut app);
+    let args = json!({ "url": "wss://m7q2", "token": "abc", "name": "box" });
+    assert_eq!(sent(&calls, "add_server"), [args]);
+    assert!(!ticket(&calls, "add_server").is_empty());
+}
+
+#[test]
+fn cancel_stops_the_add_that_is_out_and_no_other() {
+    let mut app = adding(&[]);
+    let calls = scene::replies(&mut app, &[("cancel_add_server", Ok(Value::Null))]);
+    add::leave(&mut app);
+    assert!(calls.lock().unwrap().is_empty(), "none is out");
+    ask(&mut app, ServerAsk::Add(vec![]));
+    scene::adding(&mut app, None);
+    add::leave(&mut app);
+    assert_eq!(ticket(&calls, "cancel_add_server"), "scene");
+}
+
+#[test]
 fn nothing_typed_adds_nothing() {
     let mut app = adding(&[]);
     scene::type_ssh(&mut app, "  ", "vps");
@@ -104,11 +190,6 @@ fn an_answer_after_cancel_does_nothing() {
 #[test]
 fn an_add_goes_by_what_it_was_pressed_with() {
     let mut app = adding(&[("survey_server", survey(true, true, None))]);
-    let org = |id: &str| LinkedOrg {
-        id: id.into(),
-        name: id.into(),
-        slug: id.into(),
-    };
     ask(&mut app, ServerAsk::Orgs(vec![org("a"), org("b")]));
     scene::adding(&mut app, None);
     let tried = app.part_mut::<State>().add.as_ref().unwrap().attempt(None);
@@ -141,20 +222,69 @@ fn a_key_saved_after_both_dialogs_were_cancelled_still_adds() {
 }
 
 #[test]
-fn leaving_the_tab_takes_the_dialogs_and_lets_an_add_finish() {
-    let mut app = adding(&[]);
+fn leaving_the_tab_takes_the_dialogs_and_new_orgs_open_none() {
+    let mut app = adding(&[("survey_server", survey(true, true, None))]);
+    ask(&mut app, set_up());
+    scene::guide(&mut app);
     ask(&mut app, ServerAsk::Leave);
-    assert!(app.part_mut::<State>().add.is_none());
     ask(&mut app, ServerAsk::Orgs(vec![]));
-    assert!(app.part_mut::<State>().add.is_none(), "new orgs open nothing");
+    let state = app.part_mut::<State>();
+    assert!(state.add.is_none() && state.setup.is_none() && state.guide.is_none());
+}
 
-    ask(&mut app, ServerAsk::Add(vec![]));
+#[test]
+fn an_add_left_behind_is_still_linked_under_another_dialog() {
+    let mut app = adding(&[]);
+    ask(&mut app, ServerAsk::Orgs(vec![org("a")]));
     scene::adding(&mut app, None);
+    let tried = app.part_mut::<State>().add.as_ref().unwrap().attempt(None);
     ask(&mut app, ServerAsk::Leave);
-    assert!(app.part_mut::<State>().add.as_ref().unwrap().gone);
-    ask(&mut app, ServerAsk::Add(vec![]));
-    let add = app.part_mut::<State>().add.as_ref().unwrap();
-    assert!(!add.gone && !add.busy(), "the next one starts fresh");
+    ask(&mut app, ServerAsk::Add(vec![org("b")]));
+    let added = Ok(json!({ "id": "vps1" }));
+    add::land(&mut app, "scene", tried.clone(), added.clone(), &mut Tx::default());
+    // Counted once, however often it is answered.
+    add::land(&mut app, "scene", tried, added, &mut Tx::default());
+    assert_eq!(app.part_mut::<Linked>().0, [("vps1".to_string(), "a".to_string())]);
+    let add = app.part_mut::<State>().add.as_ref().expect("the new dialog stays");
+    assert!(!add.started && !add.busy());
+}
+
+#[test]
+fn an_install_left_behind_is_still_saved_under_another_dialog() {
+    let mut app = adding(&[
+        ("add_ssh_server", missing()),
+        ("survey_server", survey(true, true, None)),
+    ]);
+    ask(&mut app, ServerAsk::Orgs(vec![org("a")]));
+    scene::submit(&mut app);
+    scene::installing(&mut app, &[]);
+    let job = setup::job(&mut app).unwrap();
+    ask(&mut app, ServerAsk::Leave);
+    ask(&mut app, set_up());
+    let calls = scene::replies(
+        &mut app,
+        &[
+            ("survey_server", survey(true, true, None)),
+            ("add_ssh_server", Ok(json!({ "id": "new" }))),
+        ],
+    );
+    setup::ran(&mut app, job, Ok(Value::Null));
+    assert_eq!(sent(&calls, "add_ssh_server"), [json!({ "line": LINE, "name": "vps" })]);
+    assert_eq!(app.part_mut::<Linked>().0, [("new".to_string(), "a".to_string())]);
+    assert!(matches!(step(&mut app), Step::Picking(_)), "the other one is untouched");
+}
+
+#[test]
+fn an_install_left_behind_that_fails_says_nothing_to_another_dialog() {
+    let mut app = app(&[("survey_server", survey(true, true, None))]);
+    ask(&mut app, set_up());
+    scene::installing(&mut app, &[]);
+    let job = setup::job(&mut app).unwrap();
+    ask(&mut app, ServerAsk::Leave);
+    ask(&mut app, set_up());
+    setup::ran(&mut app, job, Err(json!("curl: (6)")));
+    let setup = app.part_mut::<State>().setup.as_ref().unwrap();
+    assert!(setup.error.is_none() && matches!(setup.step, Step::Picking(_)));
 }
 
 #[test]
@@ -194,7 +324,7 @@ fn a_key_never_seen_is_asked_about_then_added_again() {
     let mut app = adding(&[("add_ssh_server", trust_host())]);
     scene::submit(&mut app);
     assert!(app.part_mut::<State>().trust.is_some());
-    scene::replies(
+    let calls = scene::replies(
         &mut app,
         &[
             ("trust_host_key", Ok(Value::Null)),
@@ -202,6 +332,9 @@ fn a_key_never_seen_is_asked_about_then_added_again() {
         ],
     );
     scene::trust(&mut app);
+    let key = json!({ "line": LINE, "fingerprint": "SHA256:x" });
+    assert_eq!(sent(&calls, "trust_host_key"), [key]);
+    assert_eq!(sent(&calls, "add_ssh_server"), [json!({ "line": LINE, "name": "vps" })]);
     let state = app.part_mut::<State>();
     assert!(state.trust.is_none() && state.add.is_none());
 }
@@ -253,14 +386,28 @@ fn set_up() -> ServerAsk {
 
 #[test]
 fn an_install_connects_and_ends_on_the_logins() {
-    let mut app = app(&[
-        ("survey_server", survey(true, true, None)),
-        ("install_on_server", Ok(Value::Null)),
-        ("set_server_on", Ok(Value::Null)),
-        ("list_servers", Ok(up("connecting"))),
-    ]);
+    let mut app = app(&[("survey_server", survey(true, true, None))]);
     ask(&mut app, set_up());
+    let calls = scene::replies(
+        &mut app,
+        &[
+            ("survey_server", survey(true, true, None)),
+            ("install_on_server", Ok(Value::Null)),
+            ("set_server_on", Ok(Value::Null)),
+            ("list_servers", Ok(up("connecting"))),
+        ],
+    );
+    scene::toggle(&mut app, "gh");
     scene::install(&mut app);
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [
+            ("install_on_server".into(), json!({ "line": LINE, "picks": ["gh"] })),
+            ("survey_server".into(), json!({ "line": LINE })),
+            ("set_server_on".into(), json!({ "id": "vps1", "on": true })),
+            ("list_servers".into(), json!({})),
+        ]
+    );
     assert_eq!(step(&mut app), Step::Connecting(Some("vps1".into())));
     scene::hears(&mut app, "servers_changed", up("connected"));
     assert_eq!(step(&mut app), Step::SigningIn("vps1".into()));
@@ -314,8 +461,11 @@ fn the_log_keeps_its_last_lines_and_only_its_own_servers() {
     );
     let log = &app.part_mut::<State>().setup.as_ref().unwrap().log;
     assert_eq!(log.len(), 400);
-    assert_eq!(log.first().map(String::as_str), Some("line 1"));
-    assert_eq!(log.last().map(String::as_str), Some("line 400"));
+    let read = |line: Option<&String>| line.unwrap().replace(setup::BREAK, "");
+    assert_eq!(
+        (read(log.first()), read(log.last())),
+        ("line 1".into(), "line 400".into())
+    );
 }
 
 #[test]
@@ -331,17 +481,114 @@ fn asking_again_while_open_moves_only_the_orgs() {
     assert_eq!((add.line.text.as_str(), add.orgs.len()), (LINE, 1));
 }
 
+/// The need on screen, as the Servers tab would draw it.
+#[derive(Default)]
+struct Row(Option<Value>);
+
+fn page(app: &App) -> El {
+    let need = app.part::<Row>().and_then(|r| r.0.as_ref());
+    let row = need.and_then(|need| app.draw(Place::Tailscale(Tailscale::Need("local", need))));
+    col().size(600.0, 400.0).children(row)
+}
+
+fn wait(rt: &mut Runtime<App>) {
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn change(rt: &mut Runtime<App>, f: impl FnOnce(&mut App)) {
+    rt.update(|app, _| f(app));
+    wait(rt);
+}
+
+fn needs(rt: &mut Runtime<App>, need: Option<Value>) {
+    change(rt, |app| app.part_mut::<Row>().0 = need);
+}
+
+fn click(rt: &mut Runtime<App>, key: &str) {
+    rt.click(key);
+    wait(rt);
+}
+
+fn shows(rt: &Runtime<App>, key: &str) -> bool {
+    rt.elements().iter().any(|e| e.key.as_deref() == Some(key))
+}
+
 #[test]
-fn a_press_goes_with_the_need_it_was_for() {
-    let mut app = app(&[]);
+fn a_press_and_the_guide_go_with_the_need_they_were_for() {
     let start = json!({ "kind": "start", "fix": true });
-    scene::pressed(&mut app, "local", &start, None);
-    scene::hears(&mut app, "remote_access_changed", json!({ "need": start }));
-    assert!(app.part_mut::<State>().presses.contains_key("local"));
-    scene::hears(
-        &mut app,
-        "remote_access_changed",
-        json!({ "need": { "kind": "https", "url": null } }),
-    );
-    assert!(app.part_mut::<State>().presses.is_empty());
+    let mut app = app(&[("remote_access_fix", Err(json!("exit status 1")))]);
+    app.stage((600.0, 400.0), page);
+    let mut rt = ui_base::offscreen(app);
+    needs(&mut rt, Some(start.clone()));
+    click(&mut rt, "tailscale/local/start/act");
+    click(&mut rt, "tailscale/local/start/guide");
+    let state = rt.state.part_mut::<State>();
+    assert!(state.presses["local"].failed() && state.guide.is_some());
+    needs(&mut rt, Some(json!({ "kind": "https", "url": null })));
+    let state = rt.state.part_mut::<State>();
+    assert!(state.presses.is_empty() && state.guide.is_none());
+
+    // Nor is a failure there again for a reader who left the page and came back.
+    needs(&mut rt, Some(start.clone()));
+    click(&mut rt, "tailscale/local/start/act");
+    needs(&mut rt, None);
+    needs(&mut rt, Some(start));
+    assert!(rt.state.part_mut::<State>().presses.is_empty());
+}
+
+/// Stands for the accounts job, one agent's form up or not.
+struct Agents;
+
+#[derive(Default)]
+struct Form(bool);
+
+impl Part for Agents {
+    fn id(&self) -> &'static str {
+        "accounts"
+    }
+
+    fn draw(&self, place: Place, app: &App) -> Option<El> {
+        let Place::ServerAgents(_) = place else { return None };
+        match app.part::<Form>().is_some_and(|f| f.0) {
+            true => header_lead(el().key("back")),
+            false => header_action(el().key("refresh")),
+        }
+        Some(el().key("agents"))
+    }
+}
+
+#[test]
+fn the_logins_put_their_controls_in_the_footer_and_a_form_hides_done() {
+    let mut app = App::with_parts(&[&AddServer, &Agents]);
+    scene::replies(&mut app, &[("survey_server", survey(true, true, None))]);
+    ask(&mut app, set_up());
+    app.part_mut::<State>().setup.as_mut().unwrap().step = Step::SigningIn("vps1".into());
+    app.stage((600.0, 400.0), |_| el());
+    let mut rt = ui_base::offscreen(app);
+    wait(&mut rt);
+    let shown = |rt: &Runtime<App>| ["agents", "refresh", "back", "server-setup/done"].map(|k| shows(rt, k));
+    assert_eq!(shown(&rt), [true, true, false, true]);
+    change(&mut rt, |app| app.part_mut::<Form>().0 = true);
+    assert_eq!(shown(&rt), [true, false, true, false]);
+}
+
+#[test]
+fn return_presses_done_as_it_appears() {
+    let mut app = App::with_parts(&[&AddServer, &Agents]);
+    scene::replies(&mut app, &[("survey_server", survey(true, true, None))]);
+    ask(&mut app, set_up());
+    app.stage((600.0, 400.0), |_| el());
+    let mut rt = ui_base::offscreen(app);
+    wait(&mut rt);
+    change(&mut rt, |app| {
+        app.part_mut::<State>().setup.as_mut().unwrap().step = Step::SigningIn("vps1".into());
+    });
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    wait(&mut rt);
+    assert!(rt.state.part_mut::<State>().setup.is_none());
 }

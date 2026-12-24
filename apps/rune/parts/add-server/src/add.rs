@@ -3,11 +3,10 @@
 use rune::{El, Side, TextEdit, Tx, col, icon, row, text};
 use ui_base::dray_core::org_link::LinkedOrg;
 use ui_base::icons::lucide;
-use ui_base::kit::{At, Button, Dialog, Item, Layer, Menu, Size, Variant, input};
+use ui_base::kit::{At, Button, Dialog, Item, Layer, Menu, Size, Variant, input, pill_segmented};
 use ui_base::{Action, App, Reply, ServerAsk, Value, json, new_id, type_};
 use ui_settings_rows::{command_chip, org_badge};
 
-use crate::borrowed::segmented;
 use crate::wire::{Failure, Fix, HostKey, Stage};
 use crate::{State, host_key, setup, state};
 
@@ -34,14 +33,12 @@ pub struct Add {
     /// The add out now, by the name Cancel stops it under and no other: the
     /// `dray` CLI adds servers through the same commands.
     pub ticket: Option<String>,
-    /// The tab it was over has gone, and the dialog with it. What was out then
-    /// runs on, as React's does.
-    pub gone: bool,
 }
 
 /// What an add was pressed with. The fields stay live while it is out, so its
-/// answer goes by these and not by what they hold by then.
-#[derive(Clone, Debug, PartialEq)]
+/// answer goes by these and not by what they hold by then. No `Debug`, since it
+/// holds a token.
+#[derive(Clone)]
 pub struct Attempt {
     via_ssh: bool,
     pub line: String,
@@ -64,7 +61,6 @@ impl Add {
             failure: None,
             started: false,
             ticket: None,
-            gone: false,
         }
     }
 
@@ -116,8 +112,8 @@ fn split_connect_line(text: &str) -> (&str, Option<&str>) {
 pub fn open(app: &mut App, orgs: Vec<LinkedOrg>) {
     let add = &mut app.part_mut::<State>().add;
     match add {
-        Some(add) if !add.gone => add.orgs = orgs,
-        _ => *add = Some(Add::new(orgs)),
+        Some(add) => add.orgs = orgs,
+        None => *add = Some(Add::new(orgs)),
     }
 }
 
@@ -136,17 +132,17 @@ fn shut(app: &mut App) -> Option<Add> {
     app.part_mut::<State>().add.take()
 }
 
-/// The tab has gone. An add still out runs on with nothing on screen.
+/// The tab has gone. An add still out is let finish, as React's is: its server
+/// still goes in the org picked, whatever dialog is open by then.
 pub fn abandon(app: &mut App) {
-    if let Some(mut add) = shut(app).filter(Add::busy) {
-        add.gone = true;
-        app.part_mut::<State>().add = Some(add);
+    if let Some(ticket) = shut(app).and_then(|a| a.ticket) {
+        app.part_mut::<State>().unseen.insert(ticket);
     }
 }
 
 /// The reader walking away. An add still out is stopped, and its answer finds
 /// no dialog waiting on it.
-fn leave(app: &mut App) {
+pub fn leave(app: &mut App) {
     if let Some(ticket) = shut(app).and_then(|a| a.ticket) {
         app.call("cancel_add_server", json!({ "ticket": ticket }), |_, _, _| {});
     }
@@ -177,15 +173,16 @@ fn attempt(app: &mut App, when: fn(&Add) -> bool) -> Option<Attempt> {
 /// Sends an add. One whose dialog was cancelled while its host key was saving
 /// goes out all the same, with nothing on screen: React's does.
 pub fn run(app: &mut App, tried: Attempt) {
-    let add = app.part_mut::<State>().add.get_or_insert_with(|| Add {
-        gone: true,
-        ..Add::new(Vec::new())
-    });
     let ticket = new_id();
-    add.ticket = Some(ticket.clone());
-    add.started = true;
-    add.stage = None;
-    add.failure = None;
+    let state = app.part_mut::<State>();
+    if let Some(add) = &mut state.add {
+        add.ticket = Some(ticket.clone());
+        add.started = true;
+        add.stage = None;
+        add.failure = None;
+    } else {
+        state.unseen.insert(ticket.clone());
+    }
     let name = some(&tried.name);
     let (cmd, args) = if tried.via_ssh {
         (
@@ -207,8 +204,15 @@ fn some(text: &str) -> Option<&str> {
 
 /// The add's answer, dropped where Cancel already let its ticket go.
 pub fn land(app: &mut App, ticket: &str, tried: Attempt, reply: Reply, tx: &mut Tx) {
-    let add = &mut app.part_mut::<State>().add;
-    let Some(add) = add.as_mut().filter(|a| a.ticket.as_deref() == Some(ticket)) else {
+    let state = app.part_mut::<State>();
+    if state.unseen.remove(ticket) {
+        // A failure has nowhere to show.
+        if let Ok(added) = reply {
+            link(app, added_id(&added), tried.org, tx);
+        }
+        return;
+    }
+    let Some(add) = state.add.as_mut().filter(|a| a.ticket.as_deref() == Some(ticket)) else {
         return;
     };
     add.ticket = None;
@@ -216,10 +220,8 @@ pub fn land(app: &mut App, ticket: &str, tried: Attempt, reply: Reply, tx: &mut 
     let failure = match reply {
         Ok(added) => {
             shut(app);
-            let server = added["id"].as_str().unwrap_or_default().to_string();
-            return link(app, server, tried.org, tx);
+            return link(app, added_id(&added), tried.org, tx);
         }
-        Err(_) if add.gone => return drop(shut(app)),
         Err(e) => Failure::read(&e),
     };
     match &failure.fix {
@@ -237,6 +239,11 @@ pub fn land(app: &mut App, ticket: &str, tried: Attempt, reply: Reply, tx: &mut 
     add.failure = Some(failure);
 }
 
+/// The new server's id, off the row an add answers with.
+pub fn added_id(added: &Value) -> String {
+    added["id"].as_str().unwrap_or_default().to_string()
+}
+
 /// Asks about a host key, over the line as it reads now.
 fn check_key(app: &mut App, key: HostKey) {
     if let Some(attempt) = attempt(app, |_| true) {
@@ -252,7 +259,7 @@ pub fn link(app: &mut App, server: String, org: Option<LinkedOrg>, tx: &mut Tx) 
 }
 
 pub fn view(app: &App, layer: &mut Layer) {
-    let Some(add) = state(app).and_then(|s| s.add.as_ref()).filter(|a| !a.gone) else {
+    let Some(add) = state(app).and_then(|s| s.add.as_ref()) else {
         return;
     };
     let about = if add.via_ssh {
@@ -456,7 +463,7 @@ fn orgs(app: &App, add: &Add, picked: &LinkedOrg) -> El {
             let name = if org.id == picked.id {
                 named(org, look.c.foreground)
             } else {
-                crate::borrowed::quiet(look, named(org, look.c.foreground))
+                crate::tailnet::quiet(look, named(org, look.c.foreground))
             };
             let content = row()
                 .gap(6.0)
@@ -468,8 +475,12 @@ fn orgs(app: &App, add: &Add, picked: &LinkedOrg) -> El {
         let ids = [a.id.clone(), b.id.clone()];
         let at = (b.id == picked.id) as usize;
         let options = vec![option(a), option(b)];
-        return segmented(look, ORG_MENU, "Organization", options, at, move |app, i| {
-            pick_org(app, &ids[i])
+        return pill_segmented(look, ORG_MENU, "Organization", options, at, |i, segment| {
+            let id = ids[i].clone();
+            // The caret stays in the field, so the reader types on after picking.
+            segment
+                .preserve_focus_on_press(true)
+                .on_press(move |app: &mut App| pick_org(app, &id))
         })
         .self_start();
     }
@@ -504,7 +515,9 @@ fn org_menu(app: &App, add: &Add, layer: &mut Layer) {
     let ink = app.look().var("--popover-foreground");
     let rows = add.orgs.iter().map(|org| {
         let id = org.id.clone();
-        let mut item = Item::new(org.name.clone()).lead(org_badge(app.look(), Some(org)));
+        let mut item = Item::new(org.name.clone())
+            .lead(org_badge(app.look(), Some(org)))
+            .truncate();
         if picked.as_ref() == Some(&org.id) {
             item = item.trail(icon(&lucide::CHECK, 14.0).color(ink));
         }

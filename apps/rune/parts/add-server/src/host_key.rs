@@ -14,7 +14,7 @@ use crate::{State, add, state};
 const MACHINE: &str = if cfg!(target_os = "macos") { "Mac" } else { "machine" };
 
 /// What a yes goes on to.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone)]
 pub enum Then {
     /// The add that stopped on it, run again as it read when asked.
     Add(add::Attempt),
