@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { invoke } from "@/lib/transport";
+import { useReadAgain } from "@/hooks/useReadAgain";
+import { unreached } from "@/lib/heldAnswers";
+import { invoke, serverOfPath } from "@/lib/transport";
 
 import type { ChangedFile, ChangeSet, FileVersions } from "@/types/events";
 
@@ -166,6 +168,7 @@ export function useChanges(
   // pair means nothing that could move the answer has happened since, so a
   // turn *starting* costs no snapshot.
   const readFor = useRef<string | null>(null);
+  const { again, missed } = useReadAgain(serverOfPath(cwd));
 
   const read = useCallback(async () => {
     if (!key || !baseline) return;
@@ -189,14 +192,17 @@ export function useChanges(
       );
       setError(null);
     } catch (e) {
-      if (issued.current === token) setError(String(e));
+      if (issued.current === token) {
+        setError(String(e));
+        if (unreached(e)) missed();
+      }
     } finally {
       if (issued.current === token) {
         inFlight.current = false;
         setLoading(false);
       }
     }
-  }, [cwd, baseline, head, key]);
+  }, [cwd, baseline, head, key, missed]);
 
   useEffect(() => {
     // Forgotten while hidden, so reopening always re-reads: the reader's own
@@ -205,7 +211,7 @@ export function useChanges(
       readFor.current = null;
       return;
     }
-    const mark = `${key}\0${revision}`;
+    const mark = `${key}\0${revision}\0${again}`;
 
     // Nothing on screen and nothing already fetching: read now, since waiting
     // buys nothing. The `inFlight` half matters — without it, every revision
@@ -235,7 +241,7 @@ export function useChanges(
       void read();
     }, wait);
     return () => clearTimeout(timer);
-  }, [key, read, revision, active, head, busy]);
+  }, [key, read, revision, again, active, head, busy]);
 
   return { changes, error, loading, refresh: read };
 }

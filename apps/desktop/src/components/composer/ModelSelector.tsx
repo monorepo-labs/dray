@@ -179,6 +179,7 @@ export default function ModelSelector({
   harness,
   onHarnessChange,
   models,
+  modelName,
   modelId,
   effort,
   fast,
@@ -197,6 +198,8 @@ export default function ModelSelector({
   harness: Harness;
   onHarnessChange: (harness: Harness) => void;
   models: Model[];
+  /// What to call the model while `models` has yet to list it.
+  modelName?: string;
   modelId: ModelId;
   effort: Effort | null;
   /// The session's fast-mode pick, as asked for rather than as clamped — the
@@ -501,7 +504,7 @@ export default function ModelSelector({
                   the list no longer holds, as on an agent that lists none
                   until signed in, drops its `provider/` path. */}
               <span>
-                {selected?.label ?? (isUnsetModel(modelId) ? "Select Model" : modelId.slice(modelId.lastIndexOf("/") + 1))}
+                {selected?.label ?? modelName ?? (isUnsetModel(modelId) ? "Select Model" : modelId.slice(modelId.lastIndexOf("/") + 1))}
               </span>
               {effort && (
                 <span className="text-muted-foreground/60">{EFFORT_LABELS[effort]}</span>

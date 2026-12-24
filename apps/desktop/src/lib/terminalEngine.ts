@@ -3,6 +3,7 @@
 // drop-in with the same API — ghostty-web — swaps in here alone.
 
 import { FitAddon } from "@xterm/addon-fit";
+import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal, type ITheme } from "@xterm/xterm";
@@ -20,6 +21,9 @@ export type Engine = {
   /// `done` runs once the emulator has parsed `data`, which is what output
   /// is acknowledged by.
   write: (data: string, done?: () => void) => void;
+  /// Draws output from before now, answering none of the questions in it:
+  /// whatever asked has its answer, and a second one lands in the shell as typing.
+  replay: (data: string, done: () => void) => void;
   reset: () => void;
   focus: () => void;
   /// Sizes the grid to the element's box; false while it has none.
@@ -53,6 +57,26 @@ function loseContexts(canvases: HTMLCanvasElement[]) {
 /// xterm activates a link on any button's mouseup, so a right-click opened it.
 const primary = (event: MouseEvent) => event.button === 0;
 
+/// Every sequence xterm answers by itself: device attributes and status,
+/// modes, the text area's size, settings and colours.
+function holdAnswers({ parser }: Pick<Terminal, "parser">, held: () => boolean) {
+  for (const id of [
+    { final: "c" },
+    { prefix: ">", final: "c" },
+    { final: "n" },
+    { prefix: "?", final: "n" },
+    { final: "t" },
+    { intermediates: "$", final: "p" },
+    { prefix: "?", intermediates: "$", final: "p" },
+  ]) {
+    parser.registerCsiHandler(id, held);
+  }
+  parser.registerDcsHandler({ intermediates: "$", final: "q" }, held);
+  for (const colour of [4, 10, 11, 12]) {
+    parser.registerOscHandler(colour, (data) => held() && data.includes("?"));
+  }
+}
+
 export function createEngine(theme: EngineTheme, onLink: LinkOpener): Engine {
   const el = document.createElement("div");
   el.style.width = "100%";
@@ -71,6 +95,11 @@ export function createEngine(theme: EngineTheme, onLink: LinkOpener): Engine {
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
+  // xterm's own table has every emoji one cell wide, where shells count two.
+  term.loadAddon(new Unicode11Addon());
+  term.unicode.activeVersion = "11";
+  let replaying = false;
+  holdAnswers(term, () => replaying);
   term.loadAddon(new WebLinksAddon((event, uri) => primary(event) && onLink(uri, event)));
   let opened = false;
   let webgl: WebglAddon | null = null;
@@ -100,6 +129,13 @@ export function createEngine(theme: EngineTheme, onLink: LinkOpener): Engine {
   return {
     el,
     write: (data, done) => term.write(data, done),
+    replay: (data, done) => {
+      replaying = true;
+      term.write(data, () => {
+        replaying = false;
+        done();
+      });
+    },
     reset: () => term.reset(),
     focus: () => term.focus(),
     fit: () => {
