@@ -24,7 +24,7 @@ impl Part for Attachments {
         }
     }
 
-    fn window(&self, window: El, app: &App) -> El {
+    fn hears(&self, window: El, app: &App) -> El {
         drop::target(window, app)
     }
 
