@@ -13,7 +13,7 @@ use ui_base::store::STANCES;
 use ui_base::{App, Place, fade, stand_in, type_};
 
 use crate::State;
-use crate::form::{Form, change, close, harness, shown_server, shut, stance_for, submit, verb};
+use crate::form::{Form, can_submit, change, close, harness, shown_server, shut, stance_for, submit, verb, working};
 use crate::server::{CLOUD, name, remotes};
 
 const KEY: &str = "bot-form";
@@ -59,7 +59,7 @@ fn dialog(app: &App, form: &Form, layer: &mut Layer) {
     let mut go = Button::new("bot-form/go")
         .label(verb(app, form))
         .size(Size::Sm)
-        .disabled(!form.ready());
+        .disabled(!can_submit(app, form));
     if form.busy {
         go = go.leading(spinner(14.0, look.c.button_primary_foreground));
     }
@@ -259,8 +259,8 @@ fn server_trigger(app: &App, form: &Form) -> Option<El> {
     };
     // Locked once made: the bot lives on the server it was made on, and a retry
     // starts that one.
-    let button =
-        trigger(app, SERVER_MENU, "Server", name(app, &value), Some(glyph)).disabled(form.busy || form.made.is_some());
+    let locked = form.busy || form.made.is_some() || working(app, form);
+    let button = trigger(app, SERVER_MENU, "Server", name(app, &value), Some(glyph)).disabled(locked);
     let e = built(app, SERVER_MENU, button).gap(6.0).max_w(160.0);
     Some(opens(e, SERVER_MENU))
 }
