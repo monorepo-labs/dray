@@ -153,9 +153,11 @@ Files: `components/chat/CodeView.tsx` `components/chat/DiffView.tsx` `components
 
 ### store-index
 
-`crates/store` (`lib` `order`, new `space` `drafts` `crew`) · needs `wire` · [cases](port/store.md) · 1,412 lines
+`crates/store` (`lib` `index` `order` `path` `project` `space` `split` `crew` `bots` `drafts` `acts` `project_acts` `tick`) · needs `wire` · [cases](port/store.md) · 1,412 lines
 
-Sessions, projects, bots, spaces, drafts, crews: the lists and their order. **Sessions, projects, bots and their order work.** Also the index half of `useSessions.ts`: flags, rename, delete, fork, settle.
+Sessions, projects, bots, spaces, drafts, crews: the lists and their order. Also the index half of `useSessions.ts`: flags, rename, delete, fork, settle, projects, branches. **Done.** The store does no I/O: an action answers with `Effect`s, and a part hands them on with `app.run(effects, tx)`, or `app.run_then(…)` to hear whether it landed. Waiting on others: `machines` fills `Store::servers`, sends an `Ask` to its own `server`, and holds flags for a machine that is down; `notices` plays `tick::wav()` and draws the failures; the sidebar has yet to draw drafts, splits and spaces from here.
+
+`path.rs` holds the path rules of `scratch.ts` and `attachPick.ts`, and `index.rs` those of `keep.ts`, since the lists stand on them.
 
 Files: `hooks/useReachableSessions.ts` `hooks/useDrafts.ts` `lib/projectGroups.ts` `lib/groups.ts` `lib/sidebarAuto.ts` `lib/space.ts` `lib/bots.ts` `lib/crew.ts` `lib/tick.ts`
 

@@ -48,3 +48,47 @@ pub fn event_json(session: &str, id: &str, seq: u64, payload: Value) -> Value {
         "ts": "2026-01-01T00:00:00Z", "turnId": null, "subagent": null, "payload": payload,
     })
 }
+
+/// Carries effects out against a server made of `answers`: what each command
+/// says, in order. Returns every call made, then what was left for the app.
+#[cfg(test)]
+pub fn run(
+    store: &mut crate::Store,
+    effects: Vec<crate::Effect>,
+    mut answers: impl FnMut(&str, &str, &Value) -> Result<Value, String>,
+) -> (Vec<String>, Vec<String>) {
+    use crate::Effect;
+    let mut queue: std::collections::VecDeque<Effect> = effects.into();
+    let (mut calls, mut said) = (Vec::new(), Vec::new());
+    while let Some(effect) = queue.pop_front() {
+        let more = match effect {
+            Effect::Ask(ask) => {
+                let on = if ask.server == crate::path::LOCAL {
+                    String::new()
+                } else {
+                    format!("{}: ", ask.server)
+                };
+                calls.push(format!("{on}{} {}", ask.cmd, ask.args));
+                let reply = answers(&ask.server, ask.cmd, &ask.args);
+                ask.answer(store, reply)
+            }
+            Effect::Later(_, then) => then(store),
+            other => {
+                said.push(match other {
+                    Effect::Open(id) => format!("open {id}"),
+                    Effect::Leave(id) => format!("leave {id}"),
+                    Effect::Fail(e) => format!("fail: {e}"),
+                    Effect::FailHere(e) => format!("fail here: {e}"),
+                    Effect::CleanupFailed { title, reason, .. } => format!("cleanup of {title}: {reason}"),
+                    Effect::Keep(key, value) => format!("keep {key} {value}"),
+                    Effect::Done(landed) => format!("done {landed}"),
+                    Effect::Read(read) => format!("read {read:?}"),
+                    Effect::Ask(_) | Effect::Later(..) => unreachable!(),
+                });
+                Vec::new()
+            }
+        };
+        queue.extend(more);
+    }
+    (calls, said)
+}

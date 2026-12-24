@@ -1,5 +1,6 @@
-//! `sessionOrder.test.ts`'s cases, bar those on split groups and drafts, which
-//! belong to the parts that hold them.
+//! `sessionOrder.test.ts`'s cases.
+
+use serde_json::json;
 
 use super::*;
 
@@ -373,5 +374,157 @@ fn the_settled_list_is_one_run_per_project_in_the_project_lists_order() {
             ("/b", &["b1"]),
             ("/loose", &["loose"])
         ])
+    );
+}
+
+fn titled(id: &str, title: &str, parent: Option<&str>) -> SessionIndexItem {
+    let mut item = item(id, &day(1), parent, "/a");
+    item.title = title.into();
+    item
+}
+
+fn found(items: &[SessionIndexItem], query: &str) -> Vec<String> {
+    let found = filter_sessions(&refs(items), query);
+    found.iter().map(|i| i.session_id.clone()).collect()
+}
+
+/// The live list a query leaves, with nothing heard about any of it.
+fn searched(items: &[SessionIndexItem], query: &str) -> Shape {
+    let live = Live {
+        status: &|i| i.status,
+        asking: &|_| false,
+        mark: &|_| None,
+        now: millis(&day(1)),
+    };
+    shape(&live_groups(&filter_sessions(&refs(items), query), &live))
+}
+
+#[test]
+fn a_search_matches_any_part_of_a_title_in_any_case() {
+    let items = [
+        titled("a", "Fix the parser", None),
+        titled("b", "PARSER rewrite", None),
+        titled("c", "Sidebar search", None),
+    ];
+    assert_eq!(found(&items, "parser"), ["a", "b"]);
+    assert_eq!(found(&items, "  PaRsEr "), ["a", "b"]);
+    assert_eq!(found(&items, "search"), ["c"]);
+    assert_eq!(found(&items, "   "), ["a", "b", "c"]);
+    assert!(found(&items, "codex").is_empty());
+}
+
+#[test]
+fn a_match_whose_parent_is_filtered_out_is_a_root_with_nothing_to_detach_from() {
+    let items = [
+        titled("parent", "Something else", None),
+        titled("child", "Fix the parser", Some("parent")),
+    ];
+    assert!(is_nested(&items[1], &refs(&items)));
+    let left = filter_sessions(&refs(&items), "parser");
+    assert!(!is_nested(left[0], &left));
+    assert_eq!(rows(&left).iter().map(|r| r.depth).collect::<Vec<_>>(), [0]);
+}
+
+#[test]
+fn a_search_keeps_a_pin_that_matches_and_drops_the_run_with_none() {
+    let items = [
+        pin(titled("kept", "Fix the parser", None)),
+        pin(titled("gone", "Ship v2", None)),
+        titled("under", "parser under a pin", Some("gone")),
+        titled("plain", "parser rewrite", None),
+    ];
+    assert_eq!(
+        searched(&items, "parser"),
+        want(&[("Pinned", &["kept"]), ("Idle", &["under", "plain"])])
+    );
+    assert_eq!(searched(&items, "rewrite"), want(&[("Idle", &["plain"])]));
+    let settled = |query| shape(&settled_groups(&filter_sessions(&refs(&items), query), &[]));
+    assert_eq!(settled("rewrite"), want(&[("/a", &["plain"])]));
+    assert!(settled("codex").is_empty());
+}
+
+#[test]
+fn a_split_group_leads_in_grid_order_and_holds_its_members_alone() {
+    let items = [
+        pin(at("member", &day(3))),
+        item("newer", &day(2), None, "/other"),
+        at("older", &day(1)),
+        kid("child", &day(4), "older"),
+    ];
+    let split = |id, columns: &[&[&str]]| Split {
+        id,
+        columns: columns
+            .iter()
+            .map(|c| c.iter().map(|s| s.to_string()).collect())
+            .collect(),
+        space: None,
+    };
+    let items = refs(&items);
+    let splits = [
+        split(2, &[&["older"], &["gone", "member"]]),
+        split(3, &[&["x"], &["y"]]),
+    ];
+    let (runs, rest) = split_runs(&items, &splits);
+    let drawn: Vec<_> = runs
+        .iter()
+        .map(|(s, rows)| {
+            (
+                s.id,
+                rows.iter().map(|r| r.item.session_id.as_str()).collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        drawn,
+        [(2, vec!["older", "member"])],
+        "a group left with nobody is not drawn"
+    );
+    assert_eq!(
+        shape(&settled_groups(&rest, &[])),
+        want(&[("/repo", &["child"]), ("/other", &["newer"])])
+    );
+}
+
+#[test]
+fn drafts_lead_their_project_and_take_its_place_where_it_has_no_sessions() {
+    let draft = |id: &str, path: &str, created: &str| -> Draft {
+        serde_json::from_value(json!({ "id": id, "projectPath": path, "created": created })).expect("a draft")
+    };
+    let projects = ["/a", "/b", "/c"].map(crate::fixture::project);
+    let items = [item("s1", &day(1), None, "/a"), item("s2", &day(1), None, "/c")];
+    let drafts = [
+        draft("old", "/a", "2026-09-01"),
+        draft("x", "/gone", "2026-09-01"),
+        draft("d", "/b", "2026-09-01"),
+        draft("new", "/a", "2026-09-02"),
+    ];
+    let runs: Vec<_> = place_drafts(settled_groups(&refs(&items), &projects), &drafts, &projects)
+        .iter()
+        .map(|run| match run {
+            Placed::Sessions(group) => shape(std::slice::from_ref(group))[0].0.clone(),
+            Placed::Drafts(path, drafts) => {
+                let ids: Vec<_> = drafts.iter().map(|d| d.id.as_str()).collect();
+                format!("drafts {path}: {}", ids.join(","))
+            }
+        })
+        .collect();
+    assert_eq!(
+        runs,
+        ["drafts /a: new,old", "/a", "drafts /b: d", "/c", "drafts /gone: x"]
+    );
+}
+
+#[test]
+fn checkouts_of_one_repository_settle_under_one_heading() {
+    let checkout = |path: &str| {
+        let mut project = crate::fixture::project(path);
+        project.remote = Some("github.com/a/dray".into());
+        project
+    };
+    let far = "dray://vps/srv/dray";
+    let items = [item("here", &day(1), None, "/dray"), item("there", &day(2), None, far)];
+    assert_eq!(
+        shape(&settled_groups(&refs(&items), &[checkout("/dray"), checkout(far)])),
+        want(&[("/dray", &["there", "here"])])
     );
 }

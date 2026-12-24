@@ -8,6 +8,9 @@ use std::collections::{HashMap, HashSet};
 use dray_core::projects::Project;
 use dray_core::store::{SessionIndexItem, SessionStatus};
 
+use crate::Draft;
+use crate::project::lead_path;
+use crate::split::Split;
 use crate::time::millis;
 
 const ASIDE_AFTER_MS: i64 = 3 * 24 * 60 * 60 * 1000;
@@ -177,24 +180,7 @@ pub fn live_groups<'a>(items: &[&'a SessionIndexItem], live: &Live) -> Vec<Group
     let (aside, active) = split_aside(&rest, live);
 
     let stage = |nest: &[Row]| nest.iter().map(|r| live.stage(r.item)).min().unwrap_or(Stage::Idle);
-    let mut runs: Vec<(Stage, Vec<Row<'a>>)> = Vec::new();
-    let mut file = |stage: Stage, rows: Vec<Row<'a>>| match runs.iter_mut().find(|(s, _)| *s == stage) {
-        Some((_, run)) => run.extend(rows),
-        None => runs.push((stage, rows)),
-    };
-    let nests = nests(rows(&active));
-    if nests.iter().map(Vec::len).sum::<usize>() < STATE_SPLIT_MIN {
-        let flat: Vec<_> = nests.into_iter().flatten().collect();
-        if !flat.is_empty() {
-            file(stage(&flat), flat);
-        }
-    } else {
-        for nest in nests {
-            file(stage(&nest), nest);
-        }
-    }
-    runs.sort_by_key(|(stage, _)| *stage);
-    share_breaks(&mut runs);
+    let mut runs = stage_runs(nests(rows(&active)), stage, &SHARED_BREAKS);
     let aside = rows(&aside);
     if !aside.is_empty() {
         runs.push((Stage::Aside, aside));
@@ -209,11 +195,11 @@ pub fn live_groups<'a>(items: &[&'a SessionIndexItem], live: &Live) -> Vec<Group
 
 /// The settled list: one run per project, in the project list's own order, with
 /// a project no longer attached after the rest.
-pub fn settled_groups<'a>(items: &[&'a SessionIndexItem], projects: &[Project]) -> Vec<Group<'a>> {
+pub fn settled_groups<'a>(items: &[&'a SessionIndexItem], projects: &'a [Project]) -> Vec<Group<'a>> {
     let mut runs: Vec<(&'a str, Vec<Row<'a>>)> = Vec::new();
     for nest in nests(rows(items)) {
         // The root's: a spawned session stays under its parent whatever repo it ran in.
-        let path = nest[0].item.project_path.as_str();
+        let path = lead_path(projects, &nest[0].item.project_path);
         match runs.iter_mut().find(|(p, _)| *p == path) {
             Some((_, run)) => run.extend(nest),
             None => runs.push((path, nest)),
@@ -223,6 +209,123 @@ pub fn settled_groups<'a>(items: &[&'a SessionIndexItem], projects: &[Project]) 
     runs.into_iter()
         .map(|(path, rows)| Group::Project(path, rows))
         .collect()
+}
+
+/// Files whole nests into one run per stage, strongest first. The bot's Tasks
+/// tab splits its own rows by its own stages with this.
+pub fn stage_runs<S: Copy + Ord, R>(
+    nests: Vec<Vec<R>>,
+    stage: impl Fn(&[R]) -> S,
+    shared: &[&[S]],
+) -> Vec<(S, Vec<R>)> {
+    let mut runs: Vec<(S, Vec<R>)> = Vec::new();
+    // A short list is one run: there is nothing to scan in two rows.
+    let nests = if nests.iter().map(Vec::len).sum::<usize>() < STATE_SPLIT_MIN {
+        let flat: Vec<R> = nests.into_iter().flatten().collect();
+        if flat.is_empty() { Vec::new() } else { vec![flat] }
+    } else {
+        nests
+    };
+    for nest in nests {
+        let stage = stage(&nest);
+        match runs.iter_mut().find(|(s, _)| *s == stage) {
+            Some((_, run)) => run.extend(nest),
+            None => runs.push((stage, nest)),
+        }
+    }
+    runs.sort_by_key(|(stage, _)| *stage);
+    share_breaks(&mut runs, shared);
+    runs
+}
+
+/// The split groups as runs of their own, in grid order, and the sessions left
+/// for the rest of the list. A member is drawn in its group and nowhere else,
+/// a pinned one too, with no rails: its children stay in the list.
+pub fn split_runs<'a, 's>(
+    items: &[&'a SessionIndexItem],
+    splits: &'s [Split],
+) -> (Vec<(&'s Split, Vec<Row<'a>>)>, Vec<&'a SessionIndexItem>) {
+    let row = |id: &str| {
+        let item = items.iter().find(|i| i.session_id == id)?;
+        Some(Row {
+            item,
+            depth: 0,
+            guides: Vec::new(),
+            opens: false,
+        })
+    };
+    let runs = splits
+        .iter()
+        .map(|split| (split, split.members().filter_map(row).collect::<Vec<_>>()));
+    let runs = runs.filter(|(_, rows)| !rows.is_empty()).collect();
+    let rest = items
+        .iter()
+        .copied()
+        .filter(|i| !splits.iter().any(|s| s.holds(&i.session_id)));
+    (runs, rest.collect())
+}
+
+/// One run of the settled list, or a project's drafts.
+#[derive(Clone, Debug)]
+pub enum Placed<'a> {
+    Sessions(Group<'a>),
+    Drafts(&'a str, Vec<&'a Draft>),
+}
+
+/// The runs with each project's drafts ahead of its sessions, newest first. A
+/// project with drafts alone gets a run at its place in the order, and one
+/// nobody attached goes last. Apart from the ⌘⇧↑/↓ walk, which steps sessions.
+pub fn place_drafts<'a>(groups: Vec<Group<'a>>, drafts: &'a [Draft], projects: &'a [Project]) -> Vec<Placed<'a>> {
+    let mut newest: Vec<&Draft> = drafts.iter().collect();
+    newest.sort_by(|a, b| b.created.cmp(&a.created));
+    let mut waiting: Vec<(&str, Vec<&Draft>)> = Vec::new();
+    for draft in newest {
+        let path = lead_path(projects, &draft.project_path);
+        match waiting.iter_mut().find(|(p, _)| *p == path) {
+            Some((_, run)) => run.push(draft),
+            None => waiting.push((path, vec![draft])),
+        }
+    }
+    let rank = |path: &str| projects.iter().position(|p| p.path == path).unwrap_or(usize::MAX);
+    waiting.sort_by_key(|(path, _)| rank(path));
+    let with_sessions: HashSet<String> = groups
+        .iter()
+        .filter_map(|g| match g {
+            Group::Project(path, _) => Some(path.to_string()),
+            _ => None,
+        })
+        .collect();
+
+    let mut out = Vec::new();
+    for group in groups {
+        if let Group::Project(path, _) = &group {
+            let ahead =
+                |(p, _): &(&str, Vec<&Draft>)| p == path || (!with_sessions.contains(*p) && rank(p) < rank(path));
+            let (now, later) = waiting.into_iter().partition(ahead);
+            waiting = later;
+            let now: Vec<(&str, Vec<&Draft>)> = now;
+            out.extend(now.into_iter().map(|(path, run)| Placed::Drafts(path, run)));
+        }
+        out.push(Placed::Sessions(group));
+    }
+    out.extend(waiting.into_iter().map(|(path, run)| Placed::Drafts(path, run)));
+    out
+}
+
+/// The rows a query leaves, by title alone, in any case. Applied ahead of
+/// grouping, so a heading draws only over a row and the walk steps what is
+/// drawn. No fuzzy match: a ranked list could not keep the order the rails need.
+pub fn filter_sessions<'a>(items: &[&'a SessionIndexItem], query: &str) -> Vec<&'a SessionIndexItem> {
+    let needle = query.trim().to_lowercase();
+    let hit = |i: &&SessionIndexItem| needle.is_empty() || i.title.to_lowercase().contains(&needle);
+    items.iter().copied().filter(hit).collect()
+}
+
+/// Whether a row hangs under one in the list, so the menu never offers to cut
+/// a link that is not drawn.
+pub fn is_nested(item: &SessionIndexItem, drawn: &[&SessionIndexItem]) -> bool {
+    let parent = item.parent_session_id.as_deref();
+    parent.is_some_and(|p| drawn.iter().any(|i| i.session_id == p))
 }
 
 /// Each root with everything drawn under it.
@@ -239,8 +342,8 @@ fn nests(rows: Vec<Row>) -> Vec<Vec<Row>> {
 
 /// Folds neighbouring one-row runs of a family together: a lone row between two
 /// breaks reads as a heading. A stage holding nothing is no neighbour.
-fn share_breaks(runs: &mut Vec<(Stage, Vec<Row>)>) {
-    for family in SHARED_BREAKS {
+fn share_breaks<S: PartialEq, R>(runs: &mut Vec<(S, Vec<R>)>, shared: &[&[S]]) {
+    for family in shared {
         let mut into: Option<usize> = None;
         let mut at = 0;
         while at < runs.len() {
@@ -262,11 +365,11 @@ fn share_breaks(runs: &mut Vec<(Stage, Vec<Row>)>) {
     }
 }
 
-type Split<'a> = (Vec<&'a SessionIndexItem>, Vec<&'a SessionIndexItem>);
+type Halves<'a> = (Vec<&'a SessionIndexItem>, Vec<&'a SessionIndexItem>);
 
 /// Sessions pinned, or under one that is, and the rest. Set aside outranks a
 /// pin only inherited.
-fn split_pinned<'a>(items: &[&'a SessionIndexItem]) -> Split<'a> {
+fn split_pinned<'a>(items: &[&'a SessionIndexItem]) -> Halves<'a> {
     let by_id: HashMap<&str, &SessionIndexItem> = items.iter().map(|i| (i.session_id.as_str(), *i)).collect();
     items.iter().partition(|item| {
         let mut seen = HashSet::new();
@@ -283,7 +386,7 @@ fn split_pinned<'a>(items: &[&'a SessionIndexItem]) -> Split<'a> {
 
 /// Sessions out of the way — set aside by hand, or three days untouched — and
 /// the rest. A stale one stays while anything under it still moves.
-fn split_aside<'a>(items: &[&'a SessionIndexItem], live: &Live) -> Split<'a> {
+fn split_aside<'a>(items: &[&'a SessionIndexItem], live: &Live) -> Halves<'a> {
     let mut kids: HashMap<&str, Vec<&SessionIndexItem>> = HashMap::new();
     for item in items {
         if let Some(parent) = &item.parent_session_id {

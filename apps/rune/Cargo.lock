@@ -4739,9 +4739,12 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "dray",
+ "dray-proto",
  "log",
+ "regex",
  "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]
