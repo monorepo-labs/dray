@@ -48,9 +48,6 @@ pub struct PageState {
     /// What the controls stand on, a press drawn before its answer. Absent until
     /// read, and for a server too old to answer.
     pub remotes: HashMap<String, Remote>,
-    /// What each server last said of its own Remote, which the lines are drawn
-    /// from. React's lines hear nothing of a press or of why one was refused.
-    pub announced: HashMap<String, Remote>,
     pub sharing: HashMap<String, Sharing>,
     pub filter: OrgFilter,
     pub confirming: Option<Confirm>,
@@ -378,11 +375,7 @@ fn load(app: &mut App, id: &str) {
     let server = id.to_string();
     let land = here(app, move |app, reply, tx| match reply {
         Ok(remote) => land_remote(app, &server, &remote, tx),
-        Err(_) => {
-            let page = page_mut(app);
-            page.remotes.remove(&server);
-            page.announced.remove(&server);
-        }
+        Err(_) => drop(page_mut(app).remotes.remove(&server)),
     });
     call(app, id, "get_remote_access", json!({}), land);
     let server = id.to_string();
@@ -489,7 +482,6 @@ fn land_servers(app: &mut App, tx: &mut Tx) {
 
 fn land_remote(app: &mut App, id: &str, remote: &Value, tx: &mut Tx) {
     if let Some(remote) = read::<Remote>(remote) {
-        page_mut(app).announced.insert(id.into(), remote.clone());
         set_remote(app, id, remote, tx);
     }
 }

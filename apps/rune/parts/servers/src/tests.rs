@@ -235,27 +235,30 @@ fn turning_remote_off_asks_first_and_names_no_way() {
 }
 
 #[test]
-fn a_refused_switch_goes_back_and_as_in_react_says_nothing() {
+fn a_refused_switch_goes_back_and_says_why() {
     let (mut app, _) = open(json!([]), |_, cmd, _| {
         (cmd == "set_remote_access").then(|| Err(json!("no relay to be had")))
     });
     turn_on(&mut app, LOCAL, Way::Relay, &mut tx());
-    let page = page(&app).unwrap();
-    assert!(!page.remotes[LOCAL].on);
-    assert_eq!(page.announced[LOCAL].error, None);
+    let remote = &page(&app).unwrap().remotes[LOCAL];
+    assert!(!remote.on);
+    assert_eq!(remote.error.as_deref(), Some("no relay to be had"));
+    assert!(crate::remote::status_line(app.look(), remote).is_some());
 }
 
 #[test]
-fn a_press_moves_the_controls_and_the_servers_word_moves_the_lines() {
-    let (mut app, _) = off(true);
-    turn_on(&mut app, "up", Way::Relay, &mut tx());
-    let on = |app: &App| {
-        let page = page(app).unwrap();
-        (page.remotes["up"].on, page.announced["up"].on)
+fn a_refused_rename_says_why_until_the_next_one() {
+    let (mut app, _) = open(json!([server("up", "connected")]), |_, cmd, args| {
+        (cmd == "rename_server" && args["name"] == "bad").then(|| Err(json!("the list is not writable")))
+    });
+    let name = |app: &mut App, to: &str| {
+        rename(app, "up", &mut tx());
+        page_mut(app).renaming = Some(("up".into(), rune::TextEdit::new(to)));
+        commit_rename(app);
+        page(app).unwrap().link_errors.get("up").cloned()
     };
-    assert_eq!(on(&app), (true, false));
-    from(&mut app, "up", "remote_access_changed", json!({ "on": true }));
-    assert_eq!(on(&app), (true, true));
+    assert_eq!(name(&mut app, "bad").as_deref(), Some("the list is not writable"));
+    assert_eq!(name(&mut app, "good"), None);
 }
 
 #[test]

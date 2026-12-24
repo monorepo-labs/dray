@@ -563,6 +563,13 @@ impl<'d, 'a> Flow<'d, 'a> {
         for (i, node) in nodes.iter().enumerate() {
             match node {
                 Node::Text(t) => self.run.push(t, &ink),
+                // Streamdown draws an item's paragraphs inline, so the first sits by its
+                // marker. Those after it are blocks: `[&_li>p~p]:mt-2`.
+                Node::El(e) if e.tag == "p" && self.spot == In::Item && nodes[..i].iter().any(|n| n.is("p")) => {
+                    self.close(ink);
+                    let kids = self.draw.flow(&e.kids, ink, In::Line, self.copy);
+                    self.push(kids, 8.0, 0.0);
+                }
                 Node::El(e) if e.tag == "p" && self.spot == In::Item => {
                     // The line end between two paragraphs is all that parts them.
                     self.nodes(&e.kids, ink);

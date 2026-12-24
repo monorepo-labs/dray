@@ -8,7 +8,6 @@ use rune::{
     TextStyle, Tx, col, row, text, text_input,
 };
 use ui_icons::file_pixels;
-use ui_text::highlight::split_mention;
 use ui_theme::{Theme, fade, radius, type_};
 
 use crate::{Editor, Paste};
@@ -240,8 +239,8 @@ impl<'a, S: 'static> Field<'a, S> {
             // `break-words`: a word wider than the box goes on over the next line.
             .wrap_anywhere()
             .pill_style(style)
-            // A folder's chip has no face, and what stands in for one is not text.
-            .pill_copy_text(|id| (id.starts_with('@') && split_mention(id).1.is_empty()).then(String::new))
+            // What it stands for, as its face is not its path.
+            .pill_copy_text(|id| Some(id.to_string()))
             .pill_image(move |id| file_pixels(files.get(id)?, false))
     }
 
@@ -269,7 +268,7 @@ impl<'a, S: 'static> Field<'a, S> {
             })
         };
         let (on_key, on_paste, on_files) = (self.on_key.clone(), self.on_paste.clone(), self.on_files.clone());
-        let (key, name) = (self.key.clone(), self.key.clone());
+        let (key, name, field_key) = (self.key.clone(), self.key.clone(), self.key.clone());
 
         field
             .on_edit_opt(move |s: &mut S| edit(s).map(|e| &mut e.edit))
@@ -314,9 +313,23 @@ impl<'a, S: 'static> Field<'a, S> {
                 }
                 true
             })
-            // React puts a drop where the caret is, not where it lands.
+            // Rune would move a chip's face. Text from elsewhere goes in where the
+            // caret is, as in React.
             .accepts_text_drop(false)
-            .on_drop_text(move |s: &mut S, text, tx| dropped.after(s, tx, |e| told(e, |e| e.insert(text))))
+            .on_drop_text(move |s: &mut S, text, tx| {
+                let Some(editor) = (dropped.access)(s) else { return };
+                let (start, end) = editor.selection();
+                let own = start < end && editor.value()[start..end] == *text;
+                let Some(to) = tx.drop_point().filter(|_| own) else {
+                    return dropped.after(s, tx, |e| told(e, |e| e.insert(text)));
+                };
+                let dropped = dropped.clone();
+                tx.text_offset_at(field_key.clone(), to.x, to.y, move |s: &mut S, at, tx| {
+                    if let Some(at) = at {
+                        dropped.after(s, tx, |e| told(e, |e| e.move_selection(at)));
+                    }
+                });
+            })
             .on_focus_change(move |s: &mut S, on, tx| {
                 let Some(editor) = (tell.access)(s) else { return };
                 let now = tx.frame_id();

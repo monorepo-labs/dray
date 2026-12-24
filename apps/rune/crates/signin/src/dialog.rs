@@ -46,7 +46,7 @@ pub(crate) struct SignIn {
     pub(crate) step: Option<String>,
     pub(crate) code: TextEdit,
     pub(crate) busy: bool,
-    copied: bool,
+    pub(crate) copied: bool,
     pub(crate) error: Option<Failure>,
     /// The login ended well, so there is none to cancel.
     done: bool,
@@ -57,6 +57,9 @@ pub(crate) struct SignIn {
     /// The run getting the machine ready, and the one signing in.
     preparing: Option<u64>,
     login: Option<u64>,
+    /// The last login's cancel, until the server answers it. The next one waits
+    /// for that, or the cancel could end it instead.
+    cancelling: Option<u64>,
 }
 
 impl SignIn {
@@ -77,9 +80,9 @@ fn next_run(app: &mut App) -> u64 {
 
 /// Opens `id`'s dialog on `agent`'s sign-in on `server`. [`float`] draws it.
 ///
-/// As in React, a dialog kept mounted opens again with its last Copy tick, and
-/// with the "Installing" line of an install it was closed on. A screen that
-/// mounts one only while signing in calls [`forget`] in `on_close`.
+/// As in React, a dialog kept mounted opens again with the "Installing" line of
+/// an install it was closed on. A screen that mounts one only while signing in
+/// calls [`forget`] in `on_close`.
 pub fn open(
     app: &mut App,
     id: &str,
@@ -236,7 +239,15 @@ fn start_login(app: &mut App, id: &str) {
     it.start = None;
     // In place, so the field keeps its focus.
     it.code.clear();
+    it.copied = false;
     it.error = None;
+    if it.cancelling.is_none() {
+        begin_login(app, id, agent, run);
+    }
+}
+
+fn begin_login(app: &mut App, id: &str, agent: SignInAgent, run: u64) {
+    let Some(it) = signing_in(app, id, run) else { return };
     let (id, server) = (id.to_string(), it.server.clone());
     ask_login(app, &server.clone(), agent, move |app, started, tx| {
         let Some(it) = signing_in(app, &id, run) else { return };
@@ -294,12 +305,26 @@ fn wait(app: &mut App, id: String, server: String, run: u64, _: &mut Tx) {
 
 /// A sign-in left open keeps the agent waiting on that machine.
 fn end_login(app: &mut App, id: &str) {
+    let run = next_run(app);
     let Some(it) = dialog(app, id) else { return };
-    if it.login.take().is_none() || it.done {
+    if it.login.take().is_none() {
         return;
     }
-    let server = it.server.clone();
-    call(app, &server, "agent_login_cancel", json!({}), |_, _, _| ());
+    it.busy = false;
+    if it.done {
+        return;
+    }
+    it.cancelling = Some(run);
+    let (id, server) = (id.to_string(), it.server.clone());
+    call(app, &server, "agent_login_cancel", json!({}), move |app, _, _| {
+        let Some(it) = dialog(app, &id).filter(|it| it.cancelling == Some(run)) else {
+            return;
+        };
+        it.cancelling = None;
+        if let Some((agent, next)) = it.agent.zip(it.login) {
+            begin_login(app, &id, agent, next);
+        }
+    });
 }
 
 /// Moves between the login and the key as the method picked says.
@@ -326,6 +351,7 @@ pub(crate) fn submit(app: &mut App, id: &str) {
     if code.is_empty() || it.busy {
         return;
     }
+    let Some(run) = it.login else { return };
     it.busy = true;
     it.error = None;
     let (id, server, agent) = (id.to_string(), it.server.clone(), it.agent);
@@ -337,11 +363,20 @@ pub(crate) fn submit(app: &mut App, id: &str) {
         args,
         move |app, reply, tx| {
             let Some(it) = dialog(app, &id) else { return };
-            it.busy = false;
+            // Shut or started again since: its answer is no longer this login's.
+            let ours = it.login == Some(run);
             let Err(e) = reply else {
-                it.done = true;
+                if ours {
+                    (it.done, it.busy) = (true, false);
+                } else if it.login.is_some() {
+                    return;
+                }
                 return close(app, &id, true, tx);
             };
+            if !ours {
+                return;
+            }
+            it.busy = false;
             let refused = Failure::newer(&e, &server);
             it.error = Some(refused.clone());
             // Claude takes one code per link: a fresh link for the next try.
@@ -351,7 +386,7 @@ pub(crate) fn submit(app: &mut App, id: &str) {
             ask_login(app, &server, agent, move |app, started, _| {
                 let error = match started {
                     Ok(start) => {
-                        if let Some(it) = dialog(app, &id) {
+                        if let Some(it) = signing_in(app, &id, run) {
                             it.start = Some(start);
                         }
                         return;
@@ -359,7 +394,7 @@ pub(crate) fn submit(app: &mut App, id: &str) {
                     Err(Failure::Said(again)) => Failure::Said(format!("{} · {again}", refused.words(app))),
                     Err(old) => old,
                 };
-                if let Some(it) = dialog(app, &id) {
+                if let Some(it) = signing_in(app, &id, run) {
                     it.error = Some(error);
                 }
             });

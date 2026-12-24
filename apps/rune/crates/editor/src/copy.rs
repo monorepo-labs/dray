@@ -1,7 +1,5 @@
 //! Copying a chip drawn over prose — a path in a reply shown as `@name` —
 //! carries the text it stands for, not its face (`lib/chipCopy.ts`).
-//!
-//! The editor's own chips are not these: React copies their faces, and so do we.
 
 use std::ops::Range;
 

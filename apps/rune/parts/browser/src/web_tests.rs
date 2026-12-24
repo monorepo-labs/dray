@@ -258,3 +258,34 @@ fn sessions_not_named_keep_their_space() {
     assert!(file(&mut web, "a", None));
     assert_eq!(web.spaces.keys().collect::<Vec<_>>(), ["b"]);
 }
+
+/// `blankTabs.test.ts`: leaving a blank tab for a page.
+#[test]
+fn a_blank_left_with_nothing_typed_in_it_closes() {
+    let mut web = Web::default();
+    web.new_blank("s");
+    web.leave_blank("s");
+    assert_eq!((web.blanks("s").ids, web.blanks("s").active), (vec![], None));
+}
+
+#[test]
+fn a_blank_left_with_an_address_half_typed_stays() {
+    let mut web = Web::default();
+    let id = web.new_blank("s");
+    web.set_draft(&pane("s"), Some("exam".into()));
+    web.leave_blank("s");
+    assert_eq!((web.blanks("s").ids, web.blanks("s").active), (vec![id], None));
+    web.pick_blank("s", id);
+    assert_eq!(web.draft(&pane("s")), Some("exam"));
+    web.close_blank("s", id);
+    assert_eq!(web.draft(&pane("s")), None);
+}
+
+#[test]
+fn a_blank_left_with_its_page_on_the_way_stays() {
+    let mut web = Web::default();
+    let id = web.new_blank("s");
+    web.opens("s", "https://example.com", true, Some(id));
+    web.leave_blank("s");
+    assert_eq!(web.blanks("s").ids, [id]);
+}

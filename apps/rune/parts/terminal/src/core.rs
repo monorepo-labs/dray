@@ -47,6 +47,9 @@ pub enum Out {
         id: Id,
         data: String,
         end: Option<u64>,
+        /// Output drawn again. What it asks the terminal was answered long ago,
+        /// and answering again would type into the shell.
+        again: bool,
     },
     Reset(String),
     Dispose(String),
@@ -574,7 +577,12 @@ impl Core {
                     live.unprompted = true;
                 }
                 self.out.push(Out::Reset(id.key.clone()));
-                self.write(id, snap["data"].as_str().unwrap_or_default().into(), Some(end));
+                self.out.push(Out::Write {
+                    id: id.clone(),
+                    data: snap["data"].as_str().unwrap_or_default().into(),
+                    end: Some(end),
+                    again: true,
+                });
                 if starting {
                     self.out
                         .push(Out::After(PROMPT_NEVER, Timer::Prompt(id.clone(), prompt)));
@@ -623,6 +631,7 @@ impl Core {
             id: id.clone(),
             data,
             end,
+            again: false,
         });
     }
 

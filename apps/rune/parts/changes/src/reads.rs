@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
+use ui_base::store::{place::server_of, unreached};
 use ui_base::{App, Reply, error_text, json};
 use ui_code::{Opened, Sides};
 
@@ -91,6 +92,8 @@ pub struct RangeRead {
     /// move the answer has happened.
     read_for: Option<(String, String)>,
     timer: u64,
+    /// Its server was out of reach: it is read again once that is back.
+    missed: bool,
 }
 
 impl RangeRead {
@@ -156,6 +159,8 @@ struct Polled {
     started: bool,
     issued: u64,
     timer: u64,
+    /// Its server was out of reach: it is read again once that is back.
+    missed: bool,
 }
 
 /// One file as a diff wants it.
@@ -235,6 +240,14 @@ impl Reads {
     pub fn next(&mut self) -> u64 {
         self.last += 1;
         self.last
+    }
+
+    /// Whether a commit list or HEAD of `id` is owed a read.
+    #[cfg(test)]
+    pub fn missed(&self, id: &str) -> bool {
+        let logs = self.logs.iter().filter(|((of, _), _)| of == id);
+        let mut polled = logs.map(|(_, l)| &l.polled);
+        polled.any(|p| p.missed) || self.heads.get(id).is_some_and(|h| h.polled.missed)
     }
 
     fn change_set(&self, key: &str) -> Option<Rc<ChangeSet>> {
@@ -398,9 +411,48 @@ pub fn read_range(app: &mut App, id: &str, slot: Slot) {
                 r.changes = Some(set.clone());
                 reads.remember_change_set(key, set);
             }
-            Err(e) => r.error = Some(e),
+            Err(e) => {
+                r.missed |= unreached(&e);
+                r.error = Some(e);
+            }
         }
     });
+}
+
+/// `server` is back: what it was out of reach for is read again, and nothing else
+/// would. A hidden screen reads as it comes back on.
+pub fn read_again(app: &mut App, server: &str) {
+    let theirs = |cwd: &str| server_of(cwd) == server;
+    let reads = &mut state(app).reads;
+    let (mut ranges, mut heads, mut logs) = (Vec::new(), Vec::new(), Vec::new());
+    for (at, r) in &mut reads.ranges {
+        if r.missed && theirs(&r.want.cwd) {
+            (r.missed, r.read_for) = (false, None);
+            if r.timer != 0 {
+                ranges.push((at.clone(), r.want.clone()));
+            }
+        }
+    }
+    let again = |polled: &mut Polled| {
+        let due = polled.missed && theirs(&polled.cwd);
+        polled.missed &= !due;
+        (due && polled.timer != 0).then(|| polled.cwd.clone())
+    };
+    for (id, head) in &mut reads.heads {
+        heads.extend(again(&mut head.polled).map(|cwd| (id.clone(), cwd)));
+    }
+    for (at, log) in &mut reads.logs {
+        logs.extend(again(&mut log.polled).map(|cwd| (at.clone(), cwd)));
+    }
+    for ((id, slot), want) in ranges {
+        sync_range(app, &id, slot, want);
+    }
+    for (id, cwd) in heads {
+        sync_head(app, &id, &cwd);
+    }
+    for ((id, kind), cwd) in logs {
+        sync_log(app, &id, kind, &cwd, true);
+    }
 }
 
 /// Loads one file's two sides into `spot`.
@@ -511,9 +563,15 @@ fn read_head(app: &mut App, id: &str) {
     app.call("head_tree", args, move |app, reply, _| {
         let head = state(app).reads.heads.get_mut(&id);
         if let Some(head) = head.filter(|h| h.polled.issued == token) {
-            // No repository answers null, and a failure reads the same.
-            head.tree = parse(reply).unwrap_or(None);
-            head.settled = true;
+            // No repository answers null, and a failure reads the same, but for a
+            // server out of reach: no answer isn't that one.
+            match parse(reply) {
+                Err(e) if unreached(&e) => head.polled.missed = true,
+                tree => {
+                    head.tree = tree.unwrap_or(None);
+                    head.settled = true;
+                }
+            }
         }
     });
 }
@@ -564,7 +622,10 @@ fn read_log(app: &mut App, id: &str, kind: LogKind) {
                 log.commits = reconcile_log(&log.commits, page);
                 log.error = None;
             }
-            Err(e) => log.error = Some(e),
+            Err(e) => {
+                log.polled.missed |= unreached(&e);
+                log.error = Some(e);
+            }
         }
     });
 }

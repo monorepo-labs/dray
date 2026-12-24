@@ -120,18 +120,21 @@ pub fn learned(app: &App, key: &str, session: &str, commit: &str, file: &Learned
         .on_press(move |app: &mut App, _: &mut Tx| toggle(app, &of, asks.clone()));
     let diff = held.filter(|l| l.open).and_then(|l| Some((l, l.diff.as_ref()?)));
     let below = diff.map(|(lesson, sides)| {
-        let of = key.to_string();
-        let press = move |app: &mut App, press, _: &mut Tx| self::lesson(app, &of).lines.press(press);
-        let id = format!("diff:{}", key.replace('/', ":"));
-        let code = CodeLook::new(look, app.prefs.str(CODE_THEME_KEY));
-        let diff = diff_view(id, &code, sides, &lesson.lines).on_press(press).build();
-        let diff = col()
-            .key("diff")
-            .w_full()
-            .radius(radius::LG)
-            .border(1.0, fade(c.border, 0.6))
-            .clip_rounded(radius::LG)
-            .child(diff);
+        let changed = sides.old.as_deref() != Some(&*sides.new);
+        let diff = changed.then(|| {
+            let of = key.to_string();
+            let press = move |app: &mut App, press, _: &mut Tx| self::lesson(app, &of).lines.press(press);
+            let id = format!("diff:{}", key.replace('/', ":"));
+            let code = CodeLook::new(look, app.prefs.str(CODE_THEME_KEY));
+            let diff = diff_view(id, &code, sides, &lesson.lines).on_press(press).build();
+            col()
+                .key("diff")
+                .w_full()
+                .radius(radius::LG)
+                .border(1.0, fade(c.border, 0.6))
+                .clip_rounded(radius::LG)
+                .child(diff)
+        });
         let foot = if undone {
             text("Undone")
                 .font(SMALL)
@@ -150,7 +153,7 @@ pub fn learned(app: &App, key: &str, session: &str, commit: &str, file: &Learned
                 .ml(-8.0)
                 .on_press(move |app: &mut App, _: &mut Tx| undo(app, &of, asks.clone()))
         };
-        [diff, foot]
+        diff.into_iter().chain([foot])
     });
     let error = held.and_then(|l| l.error.clone()).map(|e| {
         let e = text(e).font(SMALL).color(c.destructive);

@@ -74,10 +74,11 @@ fn turn_off_in_place(look: &Look, id: &str, cuts_off: bool) -> El {
     let ask = rows::Confirm {
         server: id,
         key: turn_off_key(id),
-        verb: "Turn off Remote Access",
-        lead: cuts_off.then_some("This drops Dray's connection to it."),
+        verb: "Turn off Remote",
+        lead: cuts_off.then_some("Disconnects Dray"),
         busy: false,
         quiet: false,
+        wrap: true,
         keep: |app, id, _| keep(app, id),
         go: turn_off,
     };
@@ -141,13 +142,13 @@ fn switch_dialog(app: &App, id: &str, to: Way, from: Way) {
 }
 
 /// What Remote access is doing, while it is worth a line: starting, or why it
-/// is not answering.
+/// is not answering or could not be switched.
 pub fn status_line(look: &Look, remote: &Remote) -> Option<El> {
-    if !remote.on {
-        return None;
-    }
     if let Some(error) = remote.error.as_ref().filter(|e| !e.is_empty()) {
         return Some(wrong(look, error));
+    }
+    if !remote.on {
+        return None;
     }
     let tailscale = remote.way() == Way::Tailscale;
     if remote.address.is_some() || (tailscale && remote.need.is_some()) {

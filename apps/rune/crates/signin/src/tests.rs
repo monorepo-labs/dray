@@ -413,7 +413,7 @@ fn picking_the_key_ends_the_login_and_picking_it_back_starts_another() {
     answer(&mut app, "agent_login_start", Ok(json!({ "url": "x", "code": "AB" })));
     let late = take("agent_login_wait");
     dialog::pick(&mut app, "t", |pick| pick.method = key_method());
-    take("agent_login_cancel");
+    answer(&mut app, "agent_login_cancel", Ok(Value::Null));
     (late.land)(
         &mut app,
         Err(json!("The sign-in ended. Start again.")),
@@ -470,7 +470,59 @@ fn an_updated_server_starts_the_sign_in_again() {
     assert_eq!(dialog::dialog(&mut app, "t").unwrap().error, old);
     dialog::restart(&mut app, "t");
     assert_eq!(dialog::dialog(&mut app, "t").unwrap().error, None);
+    answer(&mut app, "agent_login_cancel", Ok(Value::Null));
     take("agent_login_start");
+}
+
+// `AgentSignIn.test.ts`.
+
+#[test]
+fn a_code_refused_after_the_sign_in_closed_starts_no_other_login() {
+    let mut app = app();
+    sign_in(&mut app, SignInAgent::Claude);
+    answer(&mut app, "agent_login_start", Ok(json!({ "url": "x" })));
+    dialog::dialog(&mut app, "t").unwrap().code = TextEdit::new("abc");
+    dialog::submit(&mut app, "t");
+    dialog::close(&mut app, "t", false, &mut Tx::default());
+    answer(&mut app, "agent_login_finish", Err(json!("Invalid code")));
+    answer(&mut app, "agent_login_cancel", Ok(Value::Null));
+    assert!(!waiting().contains(&"agent_login_start".into()));
+    assert_eq!(dialog::dialog(&mut app, "t").unwrap().error, None);
+}
+
+#[test]
+fn the_next_sign_in_waits_for_the_last_ones_cancel_to_land() {
+    let mut app = app();
+    sign_in(&mut app, SignInAgent::Claude);
+    answer(&mut app, "agent_login_start", Ok(json!({ "url": "x" })));
+    dialog::dialog(&mut app, "t").unwrap().code = TextEdit::new("abc");
+    dialog::submit(&mut app, "t");
+    sign_in(&mut app, SignInAgent::Antigravity);
+    answer(&mut app, "agent_availability", Ok(json!([])));
+    let started = |cmd: &String| cmd == "agent_login_start";
+    assert!(!waiting().iter().any(started));
+    // The first one's code landing now is no word on this one.
+    answer(&mut app, "agent_login_finish", Ok(Value::Null));
+    assert!(is_open(&app, "t"));
+    answer(&mut app, "agent_login_cancel", Err(json!("offline")));
+    assert_eq!(take("agent_login_start").args, json!({ "agent": "antigravity" }));
+}
+
+#[test]
+fn the_next_sign_in_starts_with_no_copy_tick() {
+    let mut app = app();
+    sign_in(&mut app, SignInAgent::Codex);
+    answer(
+        &mut app,
+        "agent_login_start",
+        Ok(json!({ "url": "x", "code": "ABCD-1234" })),
+    );
+    let mut rt = drawn(app);
+    rt.click("sign-in/t/copy");
+    settle(&mut rt);
+    assert!(dialog::dialog(&mut rt.state, "t").unwrap().copied);
+    sign_in(&mut rt.state, SignInAgent::Gh);
+    assert!(!dialog::dialog(&mut rt.state, "t").unwrap().copied);
 }
 
 // The accounts.
@@ -555,7 +607,14 @@ fn a_write_reads_again_and_says_whether_it_took() {
     assert_eq!(asked.server, "vps");
     (asked.land)(&mut app, who("one"), &mut Tx::default());
     assert_eq!(app.nav.session.as_deref(), Some("false"));
-    assert_eq!(shown(&app, "tab").unwrap().error, None, "as React: the read clears it");
+    let error = |app: &App| shown(app, "tab").unwrap().error.clone();
+    assert_eq!(error(&app).as_deref(), Some("Too short"), "the read keeps it");
+    accounts::reread(&mut app, "tab");
+    answer(&mut app, "agent_accounts", who("one"));
+    assert_eq!(error(&app).as_deref(), Some("Too short"), "so does the window's return");
+    accounts::refresh(&mut app, "tab");
+    assert_eq!(error(&app), None);
+    answer(&mut app, "agent_accounts", who("one"));
 
     accounts::sign_out(&mut app, "tab", Harness::Pi, Some("openai"));
     let args = answer(&mut app, "sign_out_agent", Ok(Value::Null));
@@ -837,12 +896,13 @@ fn an_old_server_updates_and_the_sign_in_starts_again() {
     release("2");
     rt.update(|_, _| ());
     settle(&mut rt);
-    assert_eq!(waiting(), ["agent_login_cancel", "agent_login_start"]);
+    assert_eq!(waiting(), ["agent_login_cancel"]);
+    land(&mut rt, "agent_login_cancel", Err(json!("unknown command")));
 
     // Still too old: it asks again rather than going round by itself.
     land(&mut rt, "agent_login_start", Err(json!("unknown command")));
     assert!(says(&rt, "vps needs an update"));
-    assert_eq!(waiting(), ["agent_login_cancel"]);
+    assert_eq!(waiting(), [""; 0]);
     assert!(rt.find_by_role("button", "Update").is_ok());
 }
 
@@ -869,6 +929,7 @@ fn an_update_left_running_is_not_the_next_servers() {
     settle(&mut rt);
     rt.click("sign-in/t/cancel");
     settle(&mut rt);
+    land(&mut rt, "agent_login_cancel", Ok(Value::Null));
     ASKED.take();
     release("2");
     rt.update(|app, _| dialog::open(app, "t", "other", SignInAgent::Gh, |_, _, _, _| ()));

@@ -164,6 +164,8 @@ pub struct Listing {
     pub rows: Vec<InboxRow>,
     pub picked: Option<InboxRow>,
     pub loaded: bool,
+    /// At least one repo has answered. Without it, an error says all there is.
+    pub answered: bool,
     pub has_repos: bool,
     /// With the checkout that says so, or nothing for a search's.
     pub missing: Option<(Unavailable, String)>,
@@ -219,12 +221,11 @@ pub fn listing(app: &App) -> Listing {
             .map(|(key, e)| read_error(app, key, e))
             .collect()
     };
-    let loaded = if search {
-        answer(app).is_some() || state.search_error.is_some()
+    let (answered, failed) = if search {
+        (answer(app).is_some(), state.search_error.is_some())
     } else {
-        plan.keys
-            .iter()
-            .any(|k| marks_in(state, k).is_some() || error_for(k).is_some())
+        let any = |is: &dyn Fn(&String) -> bool| plan.keys.iter().any(is);
+        (any(&|k| marks_in(state, k).is_some()), any(&|k| error_for(k).is_some()))
     };
     let mut offline: Vec<String> = Vec::new();
     // A stopped task machine is expected, so it goes unsaid.
@@ -238,7 +239,8 @@ pub fn listing(app: &App) -> Listing {
     Listing {
         rows,
         picked,
-        loaded,
+        loaded: answered || failed,
+        answered,
         has_repos: search || !plan.keys.is_empty(),
         missing,
         errors,

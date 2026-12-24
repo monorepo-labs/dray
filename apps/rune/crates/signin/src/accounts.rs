@@ -37,7 +37,17 @@ struct Reading {
     /// The read that owns the rows: a late one from another directory must not
     /// draw its accounts under this one's.
     current: u64,
+    unread: Option<String>,
+    /// Why the last write was refused, apart from `unread`: every write reads the
+    /// rows again after it, and that read landing must not take the reason away.
+    refused: Option<String>,
     shown: Accounts,
+}
+
+impl Reading {
+    fn settle(&mut self) {
+        self.shown.error = self.refused.as_ref().or(self.unread.as_ref()).cloned();
+    }
 }
 
 #[derive(Default)]
@@ -72,6 +82,8 @@ pub fn open(app: &mut App, id: &str, server: &str, cwd: &str) {
     }
     reading.asked = asked.clone();
     reading.shown.agents = kept;
+    reading.refused = None;
+    reading.settle();
     load(app, id, asked, |_, _| ());
 }
 
@@ -87,7 +99,15 @@ pub fn shown<'a>(app: &'a App, id: &str) -> Option<&'a Accounts> {
     Some(&app.part::<State>()?.open.get(id)?.shown)
 }
 
-/// Reads them again: Refresh, the window coming back, the form's back arrow.
+/// The rows again on the window's return, which answers no refusal: the reader
+/// may have left only to copy the key whole.
+pub fn reread(app: &mut App, id: &str) {
+    if let Some(asked) = asked(app, id) {
+        load(app, id, asked, |_, _| ());
+    }
+}
+
+/// Reads them again: Refresh, the form's back arrow.
 pub fn refresh(app: &mut App, id: &str) {
     refresh_then(app, id, |_, _| ());
 }
@@ -95,6 +115,10 @@ pub fn refresh(app: &mut App, id: &str) {
 /// [`refresh`], then `then` once it has been answered, well or not.
 pub fn refresh_then(app: &mut App, id: &str, then: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
     if let Some(asked) = asked(app, id) {
+        if let Some(reading) = app.part_mut::<State>().open.get_mut(id) {
+            reading.refused = None;
+            reading.settle();
+        }
         load(app, id, asked, then);
     }
 }
@@ -127,11 +151,12 @@ fn load(app: &mut App, id: &str, asked: Asked, then: impl FnOnce(&mut App, &mut 
             match read {
                 Ok(agents) => {
                     reading.shown.agents = Some(agents);
-                    reading.shown.error = None;
+                    reading.unread = None;
                 }
                 // The rows stay: they were true a moment ago and may still be.
-                Err(e) => reading.shown.error = Some(e),
+                Err(e) => reading.unread = Some(e),
             }
+            reading.settle();
         }
         then(app, tx);
     });
@@ -168,7 +193,8 @@ fn write(
 ) {
     let Some(asked) = asked(app, id) else { return };
     if let Some(reading) = app.part_mut::<State>().open.get_mut(id) {
-        reading.shown.error = None;
+        reading.refused = None;
+        reading.settle();
         reading.shown.busy = true;
     }
     let (id, server) = (id.to_string(), asked.server.clone());
@@ -181,11 +207,12 @@ fn write(
         if let Some(reading) = app.part_mut::<State>().open.get_mut(&id) {
             reading.shown.busy = false;
             if let Err(e) = &reply {
-                reading.shown.error = Some(error_text(e));
+                reading.refused = Some(error_text(e));
+                reading.settle();
             }
         }
         // A refused write is read again too: the CLI may have cleared what was
-        // there first. As in React, that read clears the error it left.
+        // there first.
         load(app, &id, asked, move |app, tx| done(app, took, tx));
     });
 }

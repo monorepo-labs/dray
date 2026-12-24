@@ -91,21 +91,25 @@ fn failure(app: &App, file: &OpenFile) -> Option<El> {
     )
 }
 
-/// The draft rendered, its links read against the folder the file is in.
-fn page(app: &App, files: &str, doc: &Doc) -> Option<El> {
-    let ready = doc.ready()?;
-    let folder = doc.path.rsplit_once('/').map_or("", |(dir, _)| dir);
-    let (of, path) = (files.to_string(), doc.path.clone());
-    let whose = Whose {
+/// Whose the document at `path` is: its links are read against its own folder.
+pub fn whose(files: &str, path: &str) -> Whose {
+    let folder = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let (of, at) = (files.to_string(), path.to_string());
+    Whose {
         session: Some(files.into()),
         cwd: Some(if folder.is_empty() { "/" } else { folder }.into()),
         local: true,
         open: Some(Rc::new(move |app: &mut App, to: &str, line, tx: &mut Tx| {
-            app.act(opened(&of, &path, to, line), tx);
+            app.act(opened(&of, &at, to, line), tx);
         })),
-    };
+    }
+}
+
+/// The draft rendered, its links read against the folder the file is in.
+fn page(app: &App, files: &str, doc: &Doc) -> Option<El> {
+    let ready = doc.ready()?;
     let key = format!("doc/page/{files}/{}", doc.path);
-    let page = markdown_doc(app, &key, &ready.draft(), Paths::Written, &whose);
+    let page = markdown_doc(app, &key, &ready.draft(), Paths::Written, &whose(files, &doc.path));
     let sheet = col()
         .key(format!("doc/read/{}", doc.path))
         .w_full()

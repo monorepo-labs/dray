@@ -3,7 +3,9 @@ use ui_base::icons::{file_icon, lucide};
 use ui_base::kit::{Button, Size, Tip, Variant};
 use ui_base::{App, Shortcut, fade, hint, keycaps, radius, type_};
 use ui_docs::{Body, Doc, Mode};
-use ui_markdown::{Paths, Whose};
+use ui_markdown::Paths;
+
+use crate::file::whose;
 
 /// What `El::help_keys` puts before each cap. It takes keys only after words, so
 /// a tooltip of caps alone writes its own.
@@ -234,7 +236,7 @@ fn body(app: &App, session: &str, doc: &Doc) -> El {
         });
     }
     let key = format!("doc/read/{session}/{}", doc.path);
-    let page = ui_markdown::markdown_doc(app, &key, &ready.draft(), Paths::Off, &Whose::default());
+    let page = ui_markdown::markdown_doc(app, &key, &ready.draft(), Paths::Written, &whose(session, &doc.path));
     // One box for every doc, as React's is, so the next opens as far down as the last.
     let sheet = col()
         .scroll(ScrollSpec::default())

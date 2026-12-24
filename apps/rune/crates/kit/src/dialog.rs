@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use rune::{Color, Curve, Easing, El, Span, Transition, Tx, col, el, icon, rich, row, text};
+use rune::{Color, Curve, Easing, El, ScrollSpec, Span, Transition, Tx, col, el, icon, rich, row, text};
 use ui_icons::lucide;
 use ui_theme::{radius, type_};
 
@@ -204,9 +204,11 @@ impl Dialog {
             .border_layout()
             .children(head)
             .children(self.body);
-        if let Some(height) = self.max_height {
-            card = card.max_h(height);
-        }
+        // Taller than the window, it scrolls, its cross along with the rest.
+        card = match self.max_height {
+            Some(height) => card.max_h(height),
+            None => card.max_h_full().scroll(ScrollSpec::default()),
+        };
         if !self.footer.is_empty() {
             let mut footer = self.footer;
             if bare && !self.alert {

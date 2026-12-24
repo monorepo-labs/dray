@@ -219,6 +219,12 @@ impl Cloud {
         self.run(self.refresh_cloud_bots().map(drop));
     }
 
+    /// Forgets why the last read failed, for the reader trying again.
+    pub fn forget_bots_failure(&self) {
+        self.state().bots.error = None;
+        self.changed();
+    }
+
     pub fn refresh_cloud_bots(&self) -> BoxFuture<'static, Option<Arc<CloudBots>>> {
         let read = self.site::<CloudBots>("GET", "bots", Value::Null);
         let cloud = self.clone();

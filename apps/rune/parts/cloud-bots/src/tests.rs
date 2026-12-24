@@ -2,6 +2,7 @@
 //! has no tests of its own for this tab; each case is one of its effects or
 //! promise chains.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rune::{Cx, Env, Runtime, Side, Tx, col};
@@ -304,6 +305,7 @@ fn create_makes_the_bot_and_its_chat_on_the_agent_signed_in() {
         [
             "m1:create_bot",
             "m1:list_bots",
+            "m1:list_session_index_items",
             "m1:list_models",
             "m1:start_bot",
             // The chat opened, for its composer's picker.
@@ -332,6 +334,25 @@ fn a_failed_create_stays_on_the_steps_and_says_why() {
     assert_eq!(add.error.as_deref(), Some("refused"));
     assert_eq!(world.count("m1:start_bot"), 0);
     assert_eq!(app.nav.session, None);
+}
+
+#[test]
+fn a_bot_whose_chat_would_not_start_is_kept_and_only_its_chat_tried_again() {
+    static TRIED: AtomicBool = AtomicBool::new(false);
+    fn start() -> Reply {
+        match TRIED.swap(true, Ordering::Relaxed) {
+            false => refused(),
+            true => usual("m1:start_bot"),
+        }
+    }
+    let (mut app, world) = World::open(&[("m1:start_bot", start)]);
+    state::add_bot(&mut app);
+    assert_eq!(setup(&app).add.error.as_deref(), Some("refused"));
+    assert_eq!(state::add_label(&app), "Try again");
+    world.asked();
+    state::add_bot(&mut app);
+    assert_eq!(world.count("m1:create_bot"), 0);
+    assert_eq!(app.nav.session.as_deref(), Some("started"));
 }
 
 #[test]

@@ -11,7 +11,7 @@ const ROW: &str = "working";
 struct Deaf;
 
 impl Engine for Deaf {
-    fn feed(&mut self, _: &str, parsed: Box<dyn FnOnce() + Send>) {
+    fn feed(&mut self, _: &str, _: bool, parsed: Box<dyn FnOnce() + Send>) {
         parsed();
     }
     fn reset(&mut self) {}

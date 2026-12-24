@@ -404,12 +404,10 @@ impl Pane<'_> {
                     check.avatar.as_deref(),
                 ))
                 .child(text(check.name.clone()).font(type_::UI).color(ink).truncate())
-                .children(
-                    check
-                        .workflow
-                        .as_ref()
-                        .map(|workflow| text(workflow.clone()).font(type_::UI).color(c.muted_foreground)),
-                );
+                .children(check.workflow.as_ref().map(|workflow| {
+                    let words = text(workflow.clone()).font(type_::UI).color(c.muted_foreground);
+                    words.max_w_frac(0.5).truncate().shrink_by(0.0)
+                }));
             // The whole row opens the log: one fact, one destination.
             match &check.url {
                 Some(url) => kit::focus_ring(self.look, line)

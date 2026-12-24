@@ -1,4 +1,4 @@
-use rune::{El, Tx, col, el, row, text};
+use rune::{El, Key, KeyEvent, Tx, col, el, row, text};
 use ui_base::cloud::LOCAL;
 use ui_base::dray_core::harness::Harness;
 use ui_base::icons::{AgentIcon, ServerKind, dray, kind_glyph, lucide};
@@ -53,9 +53,22 @@ pub fn draw(app: &App) -> El {
     }
 
     let refreshing = |on: bool| on.then(|| spinner(14.0, look.c.muted_foreground).mr(4.0));
-    let list = |side, picked: &str, pick, counts| {
+    let list = |side: &'static str, name: &str, picked: &str, pick: Pick, counts| {
         let row = |m: &Machine| machine(look, my, m, side, m.id == picked, pick, counts);
-        card(look, machines.iter().map(row))
+        let group = card(look, machines.iter().map(row)).role("radiogroup").label(name);
+        if page.busy {
+            return group;
+        }
+        let at = ids.iter().position(|id| *id == picked);
+        let ids = ids.clone();
+        group.on_key(move |app: &mut App, key: &KeyEvent, tx: &mut Tx| {
+            let Some(to) = step(at, ids.len(), key) else {
+                return false;
+            };
+            pick(app, &ids[to]);
+            tx.focus(row_key(side, &ids[to]), true);
+            true
+        })
     };
     let section = |title: &str, action: Option<El>, body: El| {
         let section = Section::new(title).child(body);
@@ -73,10 +86,10 @@ pub fn draw(app: &App) -> El {
         section(
             "From",
             refreshing(page.waiting > 0 && counted),
-            list("from", &from, pick_from as Pick, true),
+            list("from", "From", &from, pick_from, true),
         ),
         section("Projects", refreshing(page.scanning && page.projects.is_some()), listed),
-        section("Onto", None, list("onto", &onto, pick_onto as Pick, false)),
+        section("Onto", None, list("onto", "Onto", &onto, pick_onto, false)),
     ])
     .child(watch)
 }
@@ -99,6 +112,25 @@ impl Machine<'_> {
 }
 
 type Pick = fn(&mut App, &str);
+
+fn row_key(side: &str, id: &str) -> String {
+    format!("import/{side}/{id}")
+}
+
+/// Where a key moves the pick of `count` rows. The arrows go round, and Home and
+/// End are the ends.
+fn step(at: Option<usize>, count: usize, key: &KeyEvent) -> Option<usize> {
+    if count == 0 || key.mods.cmd || key.mods.ctrl || key.mods.alt {
+        return None;
+    }
+    match key.key {
+        Key::Home => Some(0),
+        Key::End => Some(count - 1),
+        Key::Right | Key::Down => Some(at.map_or(0, |at| (at + 1) % count)),
+        Key::Left | Key::Up => Some(at.map_or(count - 1, |at| (at + count - 1) % count)),
+        _ => None,
+    }
+}
 
 fn machine(look: &Look, my: &Import, m: &Machine, side: &str, on: bool, pick: Pick, counts: bool) -> El {
     let glyph = match m.id {
@@ -130,15 +162,7 @@ fn machine(look: &Look, my: &Import, m: &Machine, side: &str, on: bool, pick: Pi
         line.child(pick_mark(look, on)).build(look)
     };
     let act = (!my.page.busy).then_some(move |app: &mut App, _: &mut Tx| pick(app, &id));
-    pickable(
-        look,
-        format!("import/{side}/{}", m.id),
-        "radio",
-        name.trim(),
-        on,
-        act,
-        inner,
-    )
+    pickable(look, row_key(side, m.id), "radio", name.trim(), on, act, inner).tab_index(if on { 0 } else { -1 })
 }
 
 fn projects(app: &App, my: &Import) -> El {
@@ -209,4 +233,24 @@ fn agent(app: &App, harness: &str) -> (El, String) {
     let picture = known.and_then(|a| a.icon.as_deref());
     let mark = AgentIcon::new(on).added(Some(label), picture).el(16.0, ink);
     (mark, label.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::Mods;
+
+    use super::*;
+
+    #[test]
+    fn the_keys_go_round_the_machines() {
+        let to = |at, key| {
+            let mods = Mods::default();
+            step(at, 3, &KeyEvent { key, mods })
+        };
+        assert_eq!(to(Some(2), Key::Down), Some(0));
+        assert_eq!(to(Some(0), Key::Up), Some(2));
+        assert_eq!(to(Some(1), Key::Home), Some(0));
+        assert_eq!(to(Some(1), Key::End), Some(2));
+        assert_eq!(to(Some(1), Key::Enter), None);
+    }
 }

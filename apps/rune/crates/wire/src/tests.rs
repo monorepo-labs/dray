@@ -208,7 +208,7 @@ fn a_drop_fails_what_was_out_and_reconnects() {
     server.drop_client();
     assert_eq!(
         answers.recv_timeout(SOON).unwrap(),
-        Err("lost the connection to This Mac".into())
+        Err(format!("lost the connection to {}", live::NAME).into())
     );
     let Signal::Down(why) = next(&signals) else { panic!() };
     assert!(why.ends_with("restarted."), "{why}");
@@ -233,7 +233,7 @@ fn a_call_waits_for_a_server_and_then_gives_up() {
     assert!(answers.recv_timeout(Duration::from_secs(1)).is_err(), "it waits");
     assert_eq!(
         answers.recv_timeout(SOON).unwrap(),
-        Err("This Mac is not connected".into())
+        Err(format!("{} is not connected", live::NAME).into())
     );
 }
 

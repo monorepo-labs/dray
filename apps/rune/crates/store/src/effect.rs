@@ -133,14 +133,13 @@ pub struct Prompt {
     pub held: Option<String>,
 }
 
+/// Words that did not go out, back under what was typed since. A reply comes
+/// back where none is set.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GiveBack {
     pub prompt: Prompt,
     /// The composer it goes to: a session's, or the new task's.
     pub to: Option<String>,
-    /// Under what is there already. Otherwise only an empty composer takes the
-    /// words. The attachments come back either way, and a reply where none is set.
-    pub append: bool,
     /// The reader took it back themselves, so their next key goes on with it.
     pub taken: bool,
 }

@@ -153,6 +153,10 @@ fn main() {
         ("orgs-two", |app| {
             add(app, &[("a", "Acme"), ("ab", "Personal")]);
         }),
+        ("orgs-long", |app| {
+            let long = "The Very Long Name Of An Organization That Never Ends Here";
+            add(app, &[("a", "Acme"), ("org_acme", long)]);
+        }),
         ("orgs-menu", |app| {
             add(
                 app,

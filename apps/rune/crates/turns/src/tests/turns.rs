@@ -439,3 +439,33 @@ fn a_compaction_draws_a_row_only_when_it_landed() {
         [true, false]
     );
 }
+
+#[test]
+fn ends_on_the_reply_rather_than_on_the_failures_sentence() {
+    let log = [
+        prompt(0, "go"),
+        said(1, "Looking."),
+        call(2, "c1"),
+        said(3, "Found it, now"),
+        said(4, "Half a sentence"),
+        closed(5, "error", Some("Cut off: Dray stopped."), Some("server_stopped")),
+    ];
+    let t = build(&log, false);
+    assert_eq!(t.turns[0].final_text.as_deref(), Some("Half a sentence"));
+}
+
+#[test]
+fn a_run_of_question_calls_counts_the_questions_not_the_calls() {
+    let ask = |seq: u64, count: usize| {
+        let questions: Vec<_> = (0..count).map(|i| json!({ "question": format!("{i}?") })).collect();
+        event(
+            seq,
+            call_json("AskUserQuestion", &format!("q{seq}"), json!({ "questions": questions })),
+        )
+    };
+    let t = build(&[prompt(0, "go"), ask(1, 3), ask(2, 2)], true);
+    let Item::Group(group) = &t.turns[0].work[0] else {
+        panic!("a group");
+    };
+    assert_eq!((group.targets, group.target.as_deref()), (5, None));
+}

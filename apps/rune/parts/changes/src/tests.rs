@@ -4,7 +4,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use ui_base::{App, Reply, Value, json};
+use rune::Tx;
+use ui_base::servers::SERVER_CONNECTED;
+use ui_base::{App, Part, Reply, Value, json};
 
 use crate::commit::SubTab;
 use crate::reads::*;
@@ -55,7 +57,7 @@ fn app() -> App {
         "log_commits",
         "log_branch_commits",
     ];
-    app.answer_with(&every, |cmd, args| {
+    app.answer_everywhere(&every, |cmd, args| {
         CALLS.with(|c| c.borrow_mut().push((cmd.into(), args.clone())));
         ANSWER.with(|a| *a.borrow())(cmd, args)
     });
@@ -227,6 +229,54 @@ fn a_page_is_added_once_and_a_repeated_commit_never() {
     // Another folder's list starts from nothing.
     sync_log(&mut app, "s", LogKind::History, "/other", false);
     assert_eq!(log(&mut app), (0, false, false));
+}
+
+#[test]
+fn what_a_dropped_server_missed_is_read_once_it_is_back() {
+    fn lost(_: &str, _: &Value) -> Reply {
+        Err(json!("box is not connected"))
+    }
+    let mut app = app();
+    ANSWER.with(|a| *a.borrow_mut() = lost);
+    let cwd = "dray://box/repo";
+    let far = Want {
+        cwd: cwd.into(),
+        ..want("a", None, "1")
+    };
+    sync_range(&mut app, "s", Slot::Panel, far);
+    sync_head(&mut app, "s", cwd);
+    sync_log(&mut app, "s", LogKind::History, cwd, true);
+    assert!(range(&mut app).error.is_some());
+    assert!(
+        !state(&mut app).reads.heads["s"].settled,
+        "no answer isn't no repository"
+    );
+    assert_eq!(calls(), 3);
+    ANSWER.with(|a| *a.borrow_mut() = git);
+    let back =
+        |app: &mut App, server| Changes.event_from(server, SERVER_CONNECTED, &Value::Null, app, &mut Tx::default());
+    back(&mut app, "den");
+    assert!(state(&mut app).reads.missed("s"), "not another server's");
+    assert_eq!(calls(), 3);
+    back(&mut app, "box");
+    assert!(range(&mut app).error.is_none());
+    assert_eq!(calls(), 4, "the lists wait out the debounce");
+    assert!(!state(&mut app).reads.missed("s"), "all asked for");
+    back(&mut app, "box");
+    assert_eq!(calls(), 4);
+    // Out of sight it waits to be shown, and is read then.
+    let far = || Want {
+        cwd: cwd.into(),
+        ..want("b", None, "2")
+    };
+    ANSWER.with(|a| *a.borrow_mut() = lost);
+    sync_range(&mut app, "s", Slot::Panel, far());
+    state(&mut app).reads.hide("s", &[Slot::Panel]);
+    ANSWER.with(|a| *a.borrow_mut() = git);
+    back(&mut app, "box");
+    assert_eq!(calls(), 5);
+    sync_range(&mut app, "s", Slot::Panel, far());
+    assert_eq!(calls(), 6);
 }
 
 #[test]

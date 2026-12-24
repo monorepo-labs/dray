@@ -271,7 +271,7 @@ fn bot_row(app: &App, bot: &Bot, i: usize) -> El {
     let look = app.look();
     let rail = app.rail();
     let nav = &app.nav;
-    let chat = app.store.bot_session(bot).filter(|_| !app.nav.settled);
+    let chat = app.store.bot_session(bot);
     let id = chat.map(|s| s.session_id.as_str());
     let offline = crate::row::offline(app, &bot.path);
     let status = id.map(|id| app.store.status_of(id)).unwrap_or_default();

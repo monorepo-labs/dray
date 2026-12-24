@@ -235,6 +235,7 @@ impl App {
             let (name, cloud, off) = (servers.name(&s.id), s.cloud, !s.on);
             let remote = Remote {
                 name,
+                saved: s.name.clone(),
                 connected,
                 cloud,
                 at,

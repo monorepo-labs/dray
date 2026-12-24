@@ -389,12 +389,15 @@ pub fn discard(state: &mut State) {
         d.name = Field::new(&r.name);
         d.prompt = Field::new(&r.prompt);
     }
+    // Why a save failed goes with what it was of.
+    state.routines_error = None;
 }
 
 pub fn open_routine(app: &mut App, id: Option<&str>) {
     let state = app.part_mut::<State>();
     state.open_routine = id.map(Into::into);
     state.details = None;
+    state.routines_error = None;
     state.settle();
 }
 

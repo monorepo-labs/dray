@@ -79,8 +79,8 @@ fn switch_remote(app: &mut App, id: &str, on: bool, way: Option<Way>, tx: &mut T
             }
         }
         Err(e) => {
-            log::warn!("set_remote_access: {}", error_text(&e));
-            set_remote(app, &server, was, tx);
+            let error = Some(error_text(&e));
+            set_remote(app, &server, Remote { error, ..was }, tx);
         }
     });
     call(app, id, "set_remote_access", args, land);

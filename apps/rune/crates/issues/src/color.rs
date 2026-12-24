@@ -8,6 +8,12 @@ use rune::Color;
 /// object, which against white is a relative luminance of `1.05/3 - 0.05`.
 const MAX_LIGHT_LUMINANCE: f64 = 0.3;
 
+/// Under this a colour is as good as black on the dark surfaces, and is lifted
+/// to `MIN_DARK_LUMINANCE`, about 3:1 there. The gap keeps GitHub's own darkest
+/// labels, `#5319e7` and `#b60205`, as they are.
+const NEAR_BLACK: f64 = 0.07;
+const MIN_DARK_LUMINANCE: f64 = 0.14;
+
 /// It converges geometrically, so three passes is already past the rounding.
 const MAX_PASSES: usize = 8;
 
@@ -34,18 +40,29 @@ fn luminance_of([r, g, b]: [u8; 3]) -> f64 {
     0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
 }
 
-/// The tracker's colour, dark enough to read on the mode's own background.
+/// The tracker's colour, readable on the mode's own background. Dark mode is
+/// what the palettes were made for, so only a near-black moves there.
 ///
 /// The hue is kept and the lightness spent. Repeated until it lands: sRGB's
 /// curve has a toe, so one pass left Linear's `#f2c94c` still short of 3:1.
 pub fn readable(color: &str, light: bool) -> String {
-    match parse_hex(color) {
-        Some(rgb) if light && luminance_of(rgb) > MAX_LIGHT_LUMINANCE => {
-            let [r, g, b] = darken(rgb);
-            format!("#{r:02x}{g:02x}{b:02x}")
-        }
-        _ => color.to_string(),
-    }
+    let moved = parse_hex(color).and_then(|rgb| match luminance_of(rgb) {
+        l if light && l > MAX_LIGHT_LUMINANCE => Some(darken(rgb)),
+        l if !light && l < NEAR_BLACK => Some(lift(rgb)),
+        _ => None,
+    });
+    moved.map_or(color.to_string(), |[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"))
+}
+
+/// Mixed toward white until it reads. Not scaled as [`darken`] does: black
+/// times anything is black.
+fn lift(rgb: [u8; 3]) -> [u8; 3] {
+    let mixed = |step: i32| {
+        let mix = f64::from(step) * 0.05;
+        rgb.map(|c| (f64::from(c) + (255.0 - f64::from(c)) * mix).round() as u8)
+    };
+    let reads = |rgb: &[u8; 3]| luminance_of(*rgb) >= MIN_DARK_LUMINANCE;
+    (1..20).map(mixed).find(reads).unwrap_or(rgb)
 }
 
 fn darken(rgb: [u8; 3]) -> [u8; 3] {
@@ -100,6 +117,18 @@ mod tests {
     fn dark_mode_is_left_alone() {
         assert_eq!(readable("#f2c94c", false), "#f2c94c");
         assert_eq!(readable("#e2e2e2", false), "#e2e2e2");
+    }
+
+    #[test]
+    fn lifts_only_a_near_black_in_dark_mode() {
+        for dark in ["#000000", "#0a0a0a", "#1d1d3a"] {
+            assert!(luminance_of(parse_hex(&readable(dark, false)).unwrap()) >= 0.14);
+        }
+        for reads in ["#5319e7", "#b60205"] {
+            assert_eq!(readable(reads, false), reads);
+        }
+        let [r, _, b] = parse_hex(&readable("#00003a", false)).unwrap();
+        assert!(b > r, "the hue comes through");
     }
 
     #[test]

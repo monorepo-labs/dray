@@ -55,6 +55,15 @@ impl Memory {
 }
 
 /// What the part remembers.
+/// A tab closing out of its split.
+#[derive(Clone)]
+pub struct Leave {
+    pub row: String,
+    pub key: String,
+    /// The member the main view goes to, where the lit lead left.
+    pub next: Option<String>,
+}
+
 #[derive(Default)]
 pub struct Rows {
     /// Brought up to date while drawing, as React's own module map is: what a
@@ -62,6 +71,8 @@ pub struct Rows {
     /// tabs in twice changes nothing.
     memory: RefCell<HashMap<String, Memory>>,
     pub closed: ClosedTabs,
+    /// A split's file asked to close, until its unsaved edits let it.
+    pub leaving: Option<Leave>,
     pub tasks: TaskTabs,
     /// The bot a task tab was last picked from.
     pub via: Option<String>,

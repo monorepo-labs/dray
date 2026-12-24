@@ -206,7 +206,13 @@ pub fn with_kept<'k, T: Clone + 'k>(
             continue;
         };
         if next.iter().all(|i| server_of(path_of(i)) != server) {
-            next.extend(rows.iter().cloned());
+            // Where the server list puts it, whichever went down first.
+            let rank =
+                |id: &str| (id != LOCAL).then(|| servers.list.iter().position(|s| s.id == id).unwrap_or(usize::MAX));
+            let own = rank(&server);
+            let later = next.iter().position(|i| rank(server_of(path_of(i))) > own);
+            let at = later.unwrap_or(next.len());
+            next.splice(at..at, rows.iter().cloned());
             moved = true;
         }
     }
@@ -384,6 +390,21 @@ mod tests {
         assert_eq!(kept(&[HERE], down.clone(), Some(vec![KEPT])).unwrap(), [HERE, KEPT]);
         // Rows already on screen are newer.
         assert_eq!(kept(&[HERE, BOX], down, Some(vec![KEPT])), None);
+    }
+
+    #[test]
+    fn a_kept_servers_rows_go_where_the_list_puts_it() {
+        let list = ["box", "mac"].map(|id| {
+            let status = if id == "box" { "disconnected" } else { "connected" };
+            server(id, json!({ "status": status }))
+        });
+        let servers = Servers {
+            list: list.into(),
+            ..Servers::default()
+        };
+        let rows = vec![KEPT];
+        let next = with_kept(&[HERE, "dray://mac/x"], &servers, |_| Some(&rows), |p| p);
+        assert_eq!(next.unwrap(), [HERE, KEPT, "dray://mac/x"]);
     }
 
     #[test]

@@ -185,7 +185,7 @@ fn carry_out(app: &mut App, tx: &mut Tx, out: Out) {
             });
         }
         Out::Wake(key) => wake(app, key),
-        Out::Write { id, data, end } => {
+        Out::Write { id, data, end, again } => {
             let handle = app.handle();
             let Some(pane) = app.part_mut::<State>().panes.get_mut(&id.key) else {
                 return;
@@ -195,7 +195,7 @@ fn carry_out(app: &mut App, tx: &mut Tx, out: Out) {
                     handle.update(move |app, tx| with(app, tx, |core, _| core.parsed(&id, end)));
                 }
             };
-            pane.engine.feed(&data, Box::new(parsed));
+            pane.engine.feed(&data, again, Box::new(parsed));
         }
         Out::Reset(key) => {
             if let Some(pane) = app.part_mut::<State>().panes.get_mut(&key) {

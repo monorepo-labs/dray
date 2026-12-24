@@ -76,7 +76,6 @@ pub fn height(turns: &Transcript, line: &Line, width: f32) -> Option<f32> {
         Row::Final(t) => reply(turns.turns[*t].final_text.as_deref()?, width),
         Row::Fold { .. } | Row::Failed(_) => one,
         Row::Card(..) => return None,
-        Row::Empty(_) => 0.0,
     };
     Some(line.gap + tall)
 }

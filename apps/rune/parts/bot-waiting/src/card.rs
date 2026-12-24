@@ -36,6 +36,11 @@ const TITLE_DELAY: f64 = 0.5;
 /// The width a row's words start at, past its face: `pl-[52px]`.
 const PAST_FACE: f32 = 52.0;
 
+/// The card's width over which a row says what ⌘ does with it, and over which
+/// "Open task" has its words. The chat's own is its padding more: 576 and 480.
+const HINT_FROM: f32 = 528.0;
+const WORDS_FROM: f32 = 432.0;
+
 const TNUM: &str = "'tnum' 1";
 
 /// What the reader has done to the card on screen. Another chat's starts clean.
@@ -175,6 +180,7 @@ pub fn draw(app: &App, chat: &str) -> Option<El> {
     });
     Some(
         card(look, "waiting")
+            .on_layout(|app: &mut App, [_, _, width, _]: [f32; 4]| state_mut(app).width = Some(width))
             .child(head)
             .children(questions.into_iter().map(|q| question(app, chat, q)))
             .children(drawn(app, chat).into_iter().map(|s| task(app, chat, s)))
@@ -500,8 +506,14 @@ fn open_task(app: &App, id: &str) -> El {
         .fill(c.muted)
         .child(icon(&lucide::MOUSE_POINTER_CLICK, 12.0).color(c.muted_foreground));
     let held = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" };
-    let button = Button::new(format!("waiting/{id}/open"))
-        .label("Open task")
+    let width = state(app).width.unwrap_or(f32::INFINITY);
+    let button = Button::new(format!("waiting/{id}/open")).name("Open task");
+    let button = if width > WORDS_FROM {
+        button.label("Open task")
+    } else {
+        button
+    };
+    let button = button
         .icon_end(&lucide::ARROW_UP_RIGHT, 1.0)
         .variant(Variant::Ghost)
         .size(Size::Xs)
@@ -511,11 +523,9 @@ fn open_task(app: &App, id: &str) -> El {
             let (id, alone) = (to.clone(), is_mod(tx.mods()));
             app.act(Action::OpenTask { id, alone }, tx);
         });
-    row()
-        .items_center()
-        .gap(4.0)
-        .child(row().items_center().gap(4.0).child(kbd(look, held)).child(click))
-        .child(button)
+    // Hidden or not they hold their width, which would leave the title none.
+    let hint = (width > HINT_FROM).then(|| row().items_center().gap(4.0).child(kbd(look, held)).child(click));
+    row().items_center().gap(4.0).children(hint).child(button)
 }
 
 #[cfg(test)]

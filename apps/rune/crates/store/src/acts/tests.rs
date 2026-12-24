@@ -243,7 +243,7 @@ fn a_worktree_goes_once_and_only_an_asked_for_failure_is_said() {
     for (origin, want) in [
         (Origin::Tidy, vec![]),
         (Origin::Asked, vec!["cleanup of a: locked".to_string()]),
-        (Origin::Card, vec!["cleanup of : locked".to_string()]),
+        (Origin::Card, vec!["cleanup of a: locked".to_string()]),
     ] {
         store.remove_worktree("a", origin);
         store.remove_worktree("a", Origin::Asked);

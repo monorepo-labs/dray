@@ -265,7 +265,8 @@ pub fn listed_icon(offer: &Offer) -> Option<&str> {
 
 /// Puts one whose CLI is signed in already on the Issues page.
 fn put_on(app: &mut App, spot: Spot, id: &str, key: String) {
-    state(app).rows.entry(key.clone()).or_default().busy = true;
+    let row = state(app).rows.entry(key.clone()).or_default();
+    (row.busy, row.error) = (true, None);
     let asked = id.to_string();
     ui_issues::set_tracker_on(app, tracker_of_id(id), true, move |app, refused, _| {
         let on = refused.is_none();

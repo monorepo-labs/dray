@@ -360,17 +360,20 @@ impl Store {
     /// Deletes the worktree a session ran in and keeps the session. Started
     /// and not waited for: git can take a while over a large tree.
     pub fn remove_worktree(&mut self, id: &str, origin: Origin) {
-        // Claimed for good on success. The button outlives the first press,
-        // and a second removal is refused, which would read as one that failed.
-        if !self.acts.removing.insert(id.into()) {
+        // The button outlives the first press, and a second removal is refused,
+        // which would read as one that failed.
+        let row = self.anywhere(id);
+        if row.is_some_and(|i| i.worktree_name.is_none()) || self.acts.removing.contains(id) {
             return;
         }
         // The row may have moved by the time a refusal lands.
-        let named = self.anywhere(id).filter(|_| origin != Origin::Card);
-        let title = named.map(|i| i.title.clone()).unwrap_or_default();
+        let title = row.map(|i| i.title.clone()).unwrap_or_default();
+        self.acts.removing.insert(id.into());
         let session = id.to_string();
         let args = json!({ "sessionId": id });
         self.call(id, "remove_session_worktree", args, move |store, reply| {
+            // A task restored from an archive has a worktree again, to delete again.
+            store.acts.removing.remove(&session);
             match parse::<SessionIndexItem>(reply) {
                 Ok(row) => {
                     store.place(row);
@@ -379,7 +382,6 @@ impl Store {
                     store.ask(Effect::CleanedUp(session));
                 }
                 Err(why) => {
-                    store.acts.removing.remove(&session);
                     log::warn!("could not remove the worktree of {title}: {why}");
                     if origin != Origin::Tidy {
                         store.ask(Effect::CleanupFailed { session, title, why });

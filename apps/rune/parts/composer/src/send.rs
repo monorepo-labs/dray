@@ -126,11 +126,9 @@ pub fn back(app: &mut App, back: &GiveBack, tx: &mut Tx) {
     let there = state::text(app, &key).to_string();
     let words = match () {
         _ if page_has_it || prompt.text.is_empty() => None,
-        _ if there.is_empty() => Some(prompt.text.clone()),
-        // One of a chat's own goes under what was typed there since.
-        _ if back.append && back.to.is_some() => Some(format!("{there}\n{}", prompt.text)),
-        _ if back.append => Some(join_draft(&there, &prompt.text)),
-        _ => None,
+        _ if there.trim().is_empty() => Some(prompt.text.clone()),
+        _ if back.to.is_some() => Some(format!("{there}\n{}", prompt.text)),
+        _ => Some(join_draft(&there, &prompt.text)),
     };
     if let Some(words) = words {
         // A reader still typing goes on where they were, above what came back.

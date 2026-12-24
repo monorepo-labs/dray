@@ -31,7 +31,8 @@ impl Store {
     }
 
     pub(crate) fn set_projects_of(&mut self, server: &str, fresh: Vec<Project>) {
-        self.raw_projects = project::merge(&self.raw_projects, server, fresh, |p| &p.path);
+        let place = |id: &str| self.servers.remotes.get(id).map(|r| r.at);
+        self.raw_projects = project::merge(&self.raw_projects, server, fresh, |p| &p.path, place);
         self.arrange_projects();
     }
 

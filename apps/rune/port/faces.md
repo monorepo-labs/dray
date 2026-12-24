@@ -27,7 +27,7 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 - SessionAvatar: a still 16px seeded face from the session id.
 - Person avatar: 16px circle, initial underneath, image covers it when loaded, stays initial on error.
 - Email → GitHub noreply id first, else Gravatar SHA-256 of trimmed lowercase with `d=404`, size 48; cached per process.
-- Orb: foreground ink (not the surrounding muted colour), sizes 20 (rows) and 16 (tabs), about 22 frames a second (45ms), nothing drawn while off screen, sleeps between blinks, re-inks on theme change.
+- Orb: foreground ink (not the surrounding muted colour), sizes 20 (rows) and 16 (tabs), 20 frames a second (50ms), nothing drawn while off screen, sleeps between blinks, re-inks on theme change.
 - Orb state/variant pairs used in the app: working, working/gyro, idle/blink, searching, searching/lighthouse, background/spiral, waiting, retrying, reasoning, compacting. Dot radius floor 0.45px.
 - DotTrack: 4px dots, 4px gap, 5 visible slots (36px), active always centred, row slides 200ms, ends faded from 30%/70%, fixed 6px height, nothing for 1 entry.
 - BotFacesArt: three faces (Developer working, Designer, CTO) on white, 16:9, sized relative to width.

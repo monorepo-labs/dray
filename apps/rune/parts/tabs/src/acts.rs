@@ -13,8 +13,8 @@ use crate::marks::Mark;
 use crate::order::{Kept, Key, move_key, moved_to};
 use crate::rename;
 use crate::row::{
-    Item, Row, Rows, Watched, all_items, bot_tasks, browser_of, hidden_parent, items, keeper, own_view, row, row_of,
-    rows,
+    Item, Leave, Row, Rows, Watched, all_items, bot_tasks, browser_of, hidden_parent, items, keeper, own_view, row,
+    row_of, rows,
 };
 use crate::tab::ease;
 use crate::tasks::{
@@ -137,6 +137,7 @@ pub fn close(app: &mut App, key: &str, tx: &mut Tx) {
     if item.locked || !item.closes {
         return;
     }
+    app.part_mut::<Rows>().leaving = None;
     if item.active && !item.keeps_view {
         let left = at.checked_sub(1).and_then(|i| items.get(i));
         if let Some(near) = left.or_else(|| items.get(at + 1)) {
@@ -164,24 +165,47 @@ pub fn close_member(app: &mut App, key: &str, tx: &mut Tx) -> bool {
         return false;
     }
     let lit = all.iter().any(|i| i.key == group.lead && i.active);
-    app.part_mut::<ui_splits::Splits>().panes.remove(&row.id, key);
-    if let Some(next) = group
-        .keys
-        .iter()
-        .find(|k| *k != key)
-        .filter(|_| lit && key == group.lead)
-    {
-        match (all.iter().find(|i| i.key == *next), next.strip_prefix("pick:")) {
-            (Some(next), _) => pick(app, &row, next, tx),
-            (None, Some(id)) => show_pick(app, &row, id, tx),
-            _ => {}
-        }
+    let next = group.keys.iter().find(|k| *k != key);
+    let leave = Leave {
+        row: row.id.clone(),
+        key: key.into(),
+        next: next.filter(|_| lit && key == group.lead).cloned(),
+    };
+    // A file with unsaved edits asks first, and stays in the split until told.
+    let asks = key.starts_with(FILE);
+    app.part_mut::<Rows>().leaving = asks.then(|| leave.clone());
+    if !asks {
+        leave_split(app, leave, tx);
     }
     let stand_in = Item::new(key, Mark::Folder, "", false);
     if let Some(kept) = take(app, &row, own.unwrap_or(&stand_in), tx) {
         app.part_mut::<Rows>().closed.push(&row.id, key, kept);
     }
     true
+}
+
+fn still_split(app: &App, leave: &Leave) -> bool {
+    let of = |keys: &[String]| {
+        [Some(&leave.key), leave.next.as_ref()]
+            .into_iter()
+            .flatten()
+            .all(|k| keys.contains(k))
+    };
+    ui_splits::of(app).is_some_and(|s| s.panes.groups(&leave.row).iter().any(|g| of(&g.keys)))
+}
+
+/// Takes a closed member out of its split. The lead's place goes to the next.
+fn leave_split(app: &mut App, leave: Leave, tx: &mut Tx) {
+    app.part_mut::<ui_splits::Splits>().panes.remove(&leave.row, &leave.key);
+    let Some((row, next)) = row(app).filter(|r| r.id == leave.row).zip(leave.next) else {
+        return;
+    };
+    let all = all_items(app, &row);
+    match (all.iter().find(|i| i.key == next), next.strip_prefix("pick:")) {
+        (Some(next), _) => pick(app, &row, next, tx),
+        (None, Some(id)) => show_pick(app, &row, id, tx),
+        _ => {}
+    }
 }
 
 /// The view a tab dragged out joins, where it can be dragged out at all.
@@ -273,7 +297,13 @@ fn take(app: &mut App, row: &Row, item: &Item, tx: &mut Tx) -> Option<Kept> {
 
 /// A file or terminal closed, from the row or not. `tabs` is whose it was: a
 /// session, or a pick by its files key.
-pub fn gone(app: &mut App, tabs: &str, key: &str) {
+pub fn gone(app: &mut App, tabs: &str, key: &str, tx: &mut Tx) {
+    let leaving = &mut app.part_mut::<Rows>().leaving;
+    // One the reader kept after all, and whose split has changed since, asks for nothing.
+    let leave = leaving.take_if(|l| l.row == tabs && l.key == key);
+    if let Some(leave) = leave.filter(|l| still_split(app, l)) {
+        leave_split(app, leave, tx);
+    }
     let closed = &mut app.part_mut::<Rows>().closed;
     let Some(pick) = tabs.strip_prefix("pick:") else {
         return closed.push(tabs, key, Kept::Nothing);

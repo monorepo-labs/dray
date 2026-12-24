@@ -378,6 +378,12 @@ pub fn ready_transitions<'a>(
     (next, became)
 }
 
+/// [`ready_to_merge`] for the "Ready to merge" card, which also waits for the
+/// checks: GitHub reads one as `CLEAN` while a check it does not require runs.
+pub fn ready_to_announce(mark: &PrMark) -> Option<bool> {
+    ready_to_merge(mark).map(|ready| ready && mark.checks_state != PrChecksState::Running)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Readiness {
     pub tone: Tone,
@@ -389,7 +395,17 @@ pub struct Readiness {
 /// Whether the PR can land, in the words the panel says it in.
 pub fn merge_readiness(pr: &PullRequest) -> Readiness {
     let base = &pr.base_ref_name;
+    let checks = summarize_checks(&pr.checks);
     let (tone, label, detail) = match merge_verdict(pr) {
+        // GitHub says `UNSTABLE` for a check still going as for one that failed,
+        // and `CLEAN` over one it does not require.
+        MergeVerdict::Unstable | MergeVerdict::Ready if checks.pending > 0 => {
+            let (label, why) = match checks.failed > 0 {
+                true => ("Checks not passing", "something is red and checks are still running."),
+                false => ("Checks running", "checks are still running."),
+            };
+            (Tone::Pending, label, Some(format!("Merging is allowed, but {why}")))
+        }
         MergeVerdict::Merged => (Tone::Neutral, "Merged", None),
         MergeVerdict::Closed => (Tone::Neutral, "Closed without merging", None),
         MergeVerdict::Conflict => {
@@ -790,10 +806,50 @@ mod tests {
         fn distinguishes_behind_base_from_blocked() {
             assert_eq!(merge_readiness(&status("BEHIND")).label, "Behind main");
         }
+
+        fn checked(pr: PullRequest, states: &[CheckState]) -> Readiness {
+            let checks = states.iter().map(|s| check(*s)).collect();
+            merge_readiness(&PullRequest { checks, ..pr })
+        }
+
+        #[test]
+        fn says_checks_are_running_while_they_are_whatever_github_calls_it() {
+            use CheckState::*;
+            for word in ["UNSTABLE", "CLEAN"] {
+                let running = checked(status(word), &[Success, Pending]);
+                assert_eq!(running.label, "Checks running");
+                assert!(!running.detail.unwrap().contains("red"));
+            }
+            let both = checked(status("UNSTABLE"), &[Failure, Pending]);
+            assert_eq!(both.label, "Checks not passing");
+            assert!(both.detail.unwrap().contains("still running"));
+        }
+
+        #[test]
+        fn keeps_a_real_blocker_over_running_checks() {
+            let pending = [CheckState::Pending];
+            assert_eq!(checked(status("BEHIND"), &pending).label, "Behind main");
+            assert_eq!(checked(mergeable("CONFLICTING"), &pending).tone, Tone::Conflict);
+        }
     }
 
     mod ready_to_merge {
         use super::*;
+
+        #[test]
+        fn the_card_waits_for_checks_github_does_not() {
+            let running = PrMark {
+                checks_state: PrChecksState::Running,
+                ..mark()
+            };
+            assert_eq!(ready_to_announce(&running), Some(false));
+            assert_eq!(ready_to_announce(&mark()), Some(true));
+            let unknown = PrMark {
+                mergeable: some("UNKNOWN"),
+                ..running
+            };
+            assert_eq!(ready_to_announce(&unknown), None, "or a recompute reads as a change");
+        }
 
         fn with(change: impl FnOnce(&mut PrMark)) -> Option<bool> {
             let mut mark = mark();

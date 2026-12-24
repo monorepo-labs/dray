@@ -191,6 +191,14 @@ pub fn activate(app: &mut App, session: &str, id: i64) {
     }
 }
 
+/// Picks a page off the row. The one already lit too: this is what gives a page
+/// the keyboard.
+pub fn pick_page(app: &mut App, session: &str, id: i64) {
+    web(app).leave_blanks(session);
+    web(app).activate(session, id);
+    app.call("browser_activate", json!({ "sessionId": session, "id": id }), quiet);
+}
+
 /// Closes a page, answering what brings it back. Never one being recorded.
 pub fn close_page(app: &mut App, session: &str, id: i64) -> Option<Value> {
     if web(app).recorded(session).is_some_and(|(tab, _)| tab == id) {
@@ -209,9 +217,14 @@ fn parked(tab: &Tab) -> ParkedPage {
     }
 }
 
-/// Shows a blank tab. Picking a parked page is what loads it, into the blank it sits in.
-pub fn pick_blank(app: &mut App, session: &str, id: u32, tx: &mut Tx) {
-    let typing = web(app).blanks(session).active.is_some();
+/// Shows a blank tab. Picking a parked page is what loads it, into the blank it
+/// sits in. `drops` closes the blank it is picked from, where that is empty.
+pub fn pick_blank(app: &mut App, session: &str, id: u32, drops: bool, tx: &mut Tx) {
+    let from = web(app).blanks(session).active;
+    let typing = from.is_some();
+    if drops && from != Some(id) {
+        web(app).leave_blank(session);
+    }
     if let Some(page) = web(app).pick_blank(session, id) {
         let pane = Pane {
             session: session.into(),

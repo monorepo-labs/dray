@@ -185,6 +185,12 @@ impl Core {
         self.replies()
     }
 
+    /// [`Core::write`] for output drawn again, whose questions were answered long ago.
+    pub fn replay(&mut self, bytes: &[u8]) -> Vec<Out> {
+        self.write(bytes);
+        Vec::new()
+    }
+
     /// Draws on after a hold the program never let go of. True where one is still on.
     pub fn release(&mut self, force: bool) -> bool {
         if force || self.held.is_some_and(|since| since.elapsed() >= HOLD) {
@@ -1349,6 +1355,14 @@ mod tests {
         core.drag(5.0, -400.0, Held::default(), false);
         assert_eq!(core.extent.1, 0);
         assert!(core.grabbed());
+    }
+
+    #[test]
+    fn answers_a_running_shells_questions_and_none_in_output_drawn_again() {
+        const ASKS: &[u8] = b"\x1b[c\x1b[>c\x1b[5n\x1b[6n\x1b[?6n\x1b[?2004$p\x1b[4$p\x1bP$qm\x1b\\";
+        let mut core = core(20, 3);
+        assert_eq!(core.replay(&[b"$ vim\r\n", ASKS].concat()), []);
+        assert!(!data(core.write(ASKS)).is_empty());
     }
 
     #[test]

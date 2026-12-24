@@ -3,7 +3,7 @@ use crate::NewTask;
 use ui_base::cloud::{Server, ServerStatus};
 use ui_base::dray_core::events::ApprovalPolicy;
 use ui_base::store::{GiveBack, Prompt};
-use ui_base::{fixture, store};
+use ui_base::{Part, fixture, store};
 
 const DRAY: &str = fixture::DRAY;
 const SITE: &str = fixture::SITE;
@@ -72,13 +72,12 @@ fn ended(app: &mut App, id: &str, made: bool) {
     if made {
         return act(app, Action::PromptSent(prompt));
     }
-    let (to, append) = (None, false);
+    let to = None;
     act(
         app,
         Action::GiveBack(GiveBack {
             prompt,
             to,
-            append,
             taken: false,
         }),
     );
@@ -472,12 +471,19 @@ fn a_plain_task_that_failed_to_start_gives_its_words_back() {
     ended(&mut app, "s", false);
     assert_eq!(of(&app).text[&None], "Another\n\nFix it");
 
-    // Gone back for another once it had come up, which React forgets too.
+    // Gone back for another once it had come up.
     send(&mut app);
     act(&mut app, Action::Go(Page::NewTask));
     typed(&mut app, None, "Another");
     ended(&mut app, "s", false);
-    assert_eq!(of(&app).text[&None], "Another");
+    assert_eq!(of(&app).text[&None], "Another\n\nFix it");
+
+    // Nothing but blank space is nothing typed.
+    send(&mut app);
+    act(&mut app, Action::Go(Page::NewTask));
+    typed(&mut app, None, " \n");
+    ended(&mut app, "s", false);
+    assert_eq!(of(&app).text[&None], "Fix it");
 }
 
 #[test]
@@ -538,7 +544,7 @@ fn projects_an_import_attached_never_move_the_pick() {
     let mut app = app_with(branches("main", 0), &[("list_projects", json!([]))]);
     let project = json!([project(DRAY, "2026-01-02", None)]);
     app.answers(&[("list_projects", project), ("list_branches", branches("main", 0))]);
-    event(&mut app, "projects_changed");
+    event(&mut app, LOCAL, "projects_changed");
     assert_eq!(app.store.projects.len(), 1);
     assert_eq!(app.store.project, None);
     connected(&mut app);
@@ -562,7 +568,7 @@ fn an_open_draft_the_cli_took_away_closes() {
     let mut app = app_with(branches("main", 0), &[("list_drafts", json!([draft("d", "Plan it")]))]);
     act(&mut app, Action::OpenDraft("d".into()));
     app.answers(&[("list_drafts", json!([]))]);
-    event(&mut app, "drafts_changed");
+    event(&mut app, LOCAL, "drafts_changed");
     assert_eq!(start(&app).draft, None);
     assert!(drafts(&app).is_empty());
 }
@@ -832,6 +838,21 @@ fn under_the_branch_filter_the_row_pointed_at_lights() {
 }
 
 #[test]
+fn down_from_the_branch_filter_goes_to_the_first_branch() {
+    let many: Vec<String> = (0..10).map(|i| format!("b{i}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let mut rt = window(&many, true, (800.0, 600.0));
+    open_at(&mut rt, "new-task/base");
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Down,
+        mods: rune::Mods::default(),
+    });
+    rt.frame(0.1);
+    let on = rt.elements().into_iter().find(|e| e.focused).expect("one has it");
+    assert_eq!(on.role, "menuitemradio", "{:?}", on.key);
+}
+
+#[test]
 fn a_page_taller_than_the_window_shows_its_scroll_bar() {
     let width = |high| {
         let mut app = app();
@@ -846,4 +867,21 @@ fn a_page_taller_than_the_window_shows_its_scroll_bar() {
         composer.expect("drawn").rect[2]
     };
     assert_eq!([width(780.0), width(300.0)], [600.0, 592.0]);
+}
+
+#[test]
+fn branches_a_dropped_server_never_gave_are_read_when_it_is_back() {
+    let mut app = app();
+    app.replies(&[
+        ("list_branches", Err(json!("This Mac is not connected"))),
+        ("set_last_selected_project", Ok(Value::Null)),
+    ]);
+    act(&mut app, Action::PickProject(Some(SITE.into())));
+    assert!(start(&app).branches.is_none());
+    app.answers(&[("list_branches", branches("next", 0))]);
+    let tx = &mut Tx::default();
+    NewTask.event_from("box", SERVER_CONNECTED, &Value::Null, &mut app, tx);
+    assert!(start(&app).branches.is_none(), "not another server's");
+    NewTask.event_from(LOCAL, SERVER_CONNECTED, &Value::Null, &mut app, tx);
+    assert_eq!(start(&app).branch.as_deref(), Some("next"));
 }

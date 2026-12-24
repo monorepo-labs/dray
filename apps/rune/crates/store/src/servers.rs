@@ -18,6 +18,9 @@ pub const LOCAL: &str = "local";
 #[derive(Clone, Debug, Default)]
 pub struct Remote {
     pub name: String,
+    /// The name it is saved under, which is what an error calls it: `name` shows
+    /// a task's machine as its provider.
+    pub saved: String,
     pub connected: bool,
     /// A Dray Cloud machine, which comes and goes with its task.
     pub cloud: bool,
@@ -40,7 +43,45 @@ pub struct Servers {
     homes: HashMap<String, ServerId>,
 }
 
+/// What this machine is called where its server is named.
+pub(crate) const OURS: &str = if cfg!(target_os = "macos") {
+    "This Mac"
+} else {
+    "This machine"
+};
+
+/// Whether `message` says the server going by any of `known` could not be
+/// reached, which stops being true once it answers.
+fn unreachable_failure(message: &str, server: &str, known: &[&str]) -> bool {
+    let said = message.to_lowercase();
+    // This machine's server goes by the name the core gives it on every platform.
+    let own: &[&str] = if server == LOCAL {
+        &["This Mac", "dray-serve"]
+    } else {
+        &[]
+    };
+    let mut names = known.iter().chain(own).chain(&["the server"]).map(|n| n.to_lowercase());
+    names.any(|n| {
+        [
+            format!("{n} is not connected"),
+            format!("lost the connection to {n}"),
+            format!("could not reach {n}"),
+        ]
+        .iter()
+        .any(|sign| said.contains(sign))
+    })
+}
+
 impl Servers {
+    /// Whether all `message` says is that `server` was out of reach.
+    pub(crate) fn unreached(&self, message: &str, server: &str) -> bool {
+        match self.remotes.get(server) {
+            Some(r) => unreachable_failure(message, server, &[&r.name, &r.saved]),
+            None if server == LOCAL => unreachable_failure(message, server, &[OURS]),
+            None => unreachable_failure(message, server, &[server]),
+        }
+    }
+
     pub fn of(&self, session: &str) -> &str {
         self.homes.get(session).map_or(LOCAL, String::as_str)
     }
@@ -129,5 +170,48 @@ mod tests {
         assert_eq!(servers.of("s"), "box");
         servers.note("s", LOCAL);
         assert_eq!(servers.of("s"), LOCAL);
+    }
+}
+
+/// `network.test.ts`: a failure to reach a server that is back.
+#[cfg(test)]
+mod reach_tests {
+    use super::*;
+
+    #[test]
+    fn is_known_by_the_servers_name() {
+        assert!(unreachable_failure("vps is not connected", "vps-id", &["vps"]));
+        assert!(unreachable_failure("lost the connection to vps", "vps-id", &["vps"]));
+        assert!(!unreachable_failure("box is not connected", "vps-id", &["vps"]));
+    }
+
+    #[test]
+    fn knows_a_tasks_machine_by_the_name_it_is_saved_under() {
+        let said = "lost the connection to cloud-12345678";
+        assert!(unreachable_failure(said, "c1", &["Instabox", "cloud-12345678"]));
+    }
+
+    #[test]
+    fn knows_this_machines_server_by_every_name_it_goes_by() {
+        let here = |said| unreachable_failure(said, LOCAL, &["This machine"]);
+        assert!(here("This Mac is not connected"));
+        assert!(here("could not reach dray-serve at ws://127.0.0.1:1"));
+    }
+
+    #[test]
+    fn this_machines_coming_back_takes_its_own_failure_down() {
+        let error = Some(format!("lost the connection to {OURS}"));
+        let mut store = Store {
+            error,
+            ..Store::default()
+        };
+        store.event("live_state", &serde_json::json!({}));
+        assert_eq!(store.error, None);
+    }
+
+    #[test]
+    fn leaves_a_failure_of_something_else_up() {
+        assert!(!unreachable_failure("Could not reach GitHub", LOCAL, &["This machine"]));
+        assert!(!unreachable_failure("vps: no such folder", "vps-id", &["vps"]));
     }
 }

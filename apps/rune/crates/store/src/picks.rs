@@ -116,7 +116,6 @@ impl Default for Controls {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Unsent {
     model: Option<ModelId>,
-    /// Apart from the model: moving agent picks one and no level.
     effort: Option<Option<Effort>>,
     efforts: Option<Efforts>,
     permission_mode: Option<ApprovalPolicy>,
@@ -177,6 +176,13 @@ impl Store {
             }
             _ => active,
         }
+    }
+
+    /// This Mac's name for the picked model, for while its own server has listed none.
+    pub fn local_model_name(&self) -> Option<&str> {
+        let list = self.picks.models.get(&(LOCAL.into(), self.controls.harness))?;
+        let row = list.iter().find(|m| m.id == self.controls.model)?;
+        Some(&row.label)
     }
 
     pub fn loading_models(&self) -> bool {
@@ -242,7 +248,8 @@ impl Store {
         match self.selected.clone() {
             Some(id) => {
                 self.picked.insert(id.clone(), harness);
-                self.unsent(&id, |p| p.model = Some(model));
+                // The recorded level belongs to the agent it leaves.
+                self.unsent(&id, |p| (p.model, p.effort) = (Some(model), Some(None)));
             }
             None => self.remember(|p| p.harness = harness),
         }
@@ -916,14 +923,14 @@ mod tests {
     }
 
     #[test]
-    fn moving_agent_inside_a_task_leaves_its_level_alone() {
+    fn moving_agent_inside_a_task_leaves_its_level_behind() {
         let mut store = store();
         store.look(at(Some("s")), 1);
         store.set_harness(Harness::Codex);
         store.look(at(None), 2);
         store.look(at(Some("s")), 3);
         assert_eq!(store.controls.harness, Harness::Codex);
-        assert_eq!(store.effort(), Some(Effort::Low), "the level the task runs on");
+        assert_ne!(store.effort(), Some(Effort::Low), "the level of the agent it left");
     }
 
     #[test]

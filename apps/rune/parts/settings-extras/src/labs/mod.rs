@@ -48,6 +48,12 @@ pub struct Labs {
     /// Which voices the menu lists.
     pub shown: Option<(Accent, Gender)>,
     visit: u64,
+    /// How many times the model was asked for. A read out while the reader asks
+    /// again still carries the last failure, and would switch the retry off.
+    asks: u64,
+    /// A download asked for and not yet begun: read before it has, the model
+    /// still says it failed.
+    starting: bool,
     /// The newest sample asked for, and the one playing.
     sample: u64,
     playing: Option<AudioClipPlayer>,
@@ -71,7 +77,15 @@ pub fn leave(app: &mut App) {
 }
 
 fn read_model(app: &mut App) {
-    app.call("island_voice_model", json!({}), |app, reply, tx| {
+    let my = app.part_mut::<Labs>();
+    if my.starting {
+        return;
+    }
+    let mine = my.asks;
+    app.call("island_voice_model", json!({}), move |app, reply, tx| {
+        if app.part_mut::<Labs>().asks != mine {
+            return;
+        }
         if let Some(model) = reply.ok().and_then(|r| serde_json::from_value::<Model>(r).ok()) {
             let running = |m: Model| m.state == State::Downloading;
             // Nothing the reader did caused this, so Rune would move the bar at once.
@@ -117,6 +131,7 @@ fn set_voice(app: &mut App, on: bool) {
     if !on || model.is_some_and(|m| m.state == State::Downloading) {
         return;
     }
+    app.part_mut::<Labs>().asks += 1;
     // Asked fresh: the model may have gone since this page read it.
     app.call("island_voice_model", json!({}), |app, reply, _| {
         let Some(model) = reply.ok().and_then(|r| serde_json::from_value::<Model>(r).ok()) else {
@@ -136,12 +151,13 @@ fn download(app: &mut App) {
         done: 0.0,
         total: my.model.map_or(0.0, |m| m.total),
     });
+    my.starting = true;
     let visit = my.visit;
-    // Read once it has begun: before, a retry still reads as failed, which turns the voice off.
     app.call("download_island_voice_model", json!({}), move |app, reply, _| {
         if let Err(e) = reply {
             log::warn!("[island] download_island_voice_model: {}", error_text(&e));
         }
+        app.part_mut::<Labs>().starting = false;
         read_model(app);
         watch(app, visit);
     });
@@ -296,6 +312,31 @@ mod tests {
         assert_eq!((state(&app), pref(&app, VOICE)), (State::Failed, Some("off")));
         set_voice(&mut app, true);
         assert_eq!((state(&app), pref(&app, VOICE)), (State::Downloading, Some("on")));
+    }
+
+    /// The reader turns the voice on while the page's own read is out.
+    struct AskedMeanwhile;
+
+    impl Part for AskedMeanwhile {
+        fn id(&self) -> &'static str {
+            "asked-meanwhile"
+        }
+
+        fn answer(&self, cmd: &str, _: &Value, app: &mut App) -> Option<Work> {
+            (cmd == "island_voice_model").then(|| {
+                app.part_mut::<Labs>().asks += 1;
+                Box::new(|| Ok(json!({ "state": "failed", "done": 0, "total": 10 }))) as Work
+            })
+        }
+    }
+
+    #[test]
+    fn a_read_out_as_the_switch_goes_on_cant_put_it_off() {
+        let mut app = App::with_parts(&[&AskedMeanwhile]);
+        island::keep(&mut app, VOICE, "on");
+        arrive(&mut app);
+        assert_eq!(app.part::<Labs>().unwrap().model, None);
+        assert_eq!(pref(&app, VOICE), Some("on"));
     }
 
     #[test]

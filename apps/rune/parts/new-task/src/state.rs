@@ -8,6 +8,7 @@ use ui_base::cloud::{BoatTarget, WarmAgent, join_draft};
 use ui_base::dray_core::git::BranchList;
 use ui_base::dray_core::harness::Harness;
 use ui_base::dray_core::projects::Project;
+use ui_base::servers::SERVER_CONNECTED;
 use ui_base::store::Pick;
 use ui_base::store::time::now_millis;
 use ui_base::{
@@ -34,6 +35,8 @@ pub struct State {
     warm: Prewarm,
     /// The project its branches were last read for, whoever picked it.
     branches_of: Option<String>,
+    /// That read failed, and is made again once the project's server is back.
+    missed: bool,
     /// Each composer's text, as it was last told. `None` is the new task's.
     text: HashMap<Option<String>, String>,
     /// The session on screen, as last heard of or seen in `nav`.
@@ -126,8 +129,12 @@ fn read_projects(app: &mut App, pick: bool) {
     });
 }
 
-pub fn event(app: &mut App, name: &str) {
+pub fn event(app: &mut App, server: &str, name: &str) {
     match name {
+        // Nothing else would read them: the project hasn't moved.
+        SERVER_CONNECTED if of(app).missed && app.store.project.as_deref().map_or(LOCAL, server_of) == server => {
+            read_branches(app);
+        }
         "projects_changed" => read_projects(app, false),
         "drafts_changed" => {
             state(app).drafts.reload();
@@ -242,6 +249,7 @@ fn follow_project(app: &mut App) {
 
 /// Branches change outside the app, so they are read for each project picked.
 fn read_branches(app: &mut App) {
+    state(app).missed = false;
     let Some(cwd) = app.store.project.clone().filter(|p| !is_stand_in(p)) else {
         let start = begun(app);
         (start.branches, start.branch) = (None, None);
@@ -255,6 +263,7 @@ fn read_branches(app: &mut App) {
         match branch_list(reply) {
             Ok(list) => take_branches(app, list),
             Err(e) => {
+                state(app).missed = true;
                 let start = begun(app);
                 (start.branches, start.branch) = (None, None);
                 say(app, &e, tx);
@@ -687,18 +696,18 @@ pub fn sent(app: &mut App, send: Option<&str>, made: bool, tx: &mut Tx) {
             state(app).drafts.remove(draft);
             write(app, key, String::new(), tx);
         }
-    } else if of(app).moves == sending.moves {
-        // Text typed since into a plain composer is not written over.
-        if sending.draft.is_some() || !of(app).text.contains_key(&None) {
-            write(app, key, sending.prompt, tx);
+    } else if sending.draft.is_none() {
+        // Under what has been typed there since, wherever the reader is by now.
+        if !sending.prompt.is_empty() {
+            let there = of(app).text.get(&None).map_or("", String::as_str);
+            let there = if there.trim().is_empty() { "" } else { there };
+            let words = join_draft(there, &sending.prompt);
+            write(app, None, words, tx);
         }
+    } else if of(app).moves == sending.moves {
+        // One the reader left still holds its own.
+        write(app, key, sending.prompt, tx);
         begun(app).draft = sending.draft;
-    } else if sending.draft.is_none() && !sending.opened && !sending.prompt.is_empty() {
-        // It failed before there was a task to open, and the reader is elsewhere.
-        // A draft still holds its own.
-        let there = of(app).text.get(&None).map_or("", String::as_str);
-        let words = join_draft(there, &sending.prompt);
-        write(app, None, words, tx);
     }
     settle(app);
 }

@@ -117,11 +117,11 @@ impl Part for Tabs {
             Action::Turn(turn) => acts::turn(app, turn, tx),
             // Noted, for ⌘⇧T, and left to whoever it is asked of.
             Action::TabClosed { session, key } => {
-                acts::gone(app, session, key);
+                acts::gone(app, session, key, tx);
                 return false;
             }
             Action::Terminal(TermAct::Close(row, key)) => {
-                acts::gone(app, row, key);
+                acts::gone(app, row, key, tx);
                 return false;
             }
             _ => return false,

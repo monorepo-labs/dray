@@ -678,3 +678,23 @@ fn a_long_failure_is_cut_short_before_its_button() {
     let [x, _, w, _] = found.expect("its button").target;
     assert!(x + w <= 400.0, "ends at {}", x + w);
 }
+
+#[test]
+fn a_model_its_own_server_has_not_listed_goes_by_this_macs_name() {
+    let named = |cmd: &str, args: &Value| {
+        let mut list = usual(cmd, args)?;
+        if cmd == "list_models" {
+            list[0]["label"] = "Opus the Great".into();
+        }
+        Ok(list)
+    };
+    let (mut app, _) = app(None, named);
+    let words = |app: &App| crate::model::name(&crate::binding::Binding::of(app, &For::Composer));
+    app.answer_elsewhere(|_, _, _| Err(json!("box is not connected")));
+    app.chats(|store| {
+        store.set_project(Some("dray://box/x".into()));
+        store.set_model(ModelId::new("opus"), None);
+    });
+    assert!(app.store.models().is_empty());
+    assert_eq!(words(&app), "Opus the Great");
+}

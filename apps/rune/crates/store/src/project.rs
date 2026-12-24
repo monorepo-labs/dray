@@ -166,14 +166,25 @@ pub fn step(arranged: &[Project], raw: &[Project], path: &str, delta: isize) -> 
     (after, lands as isize - was as isize)
 }
 
-/// `held` with `server`'s share replaced by `fresh`. This machine's stays first.
-pub fn merge<T: Clone>(held: &[T], server: &str, fresh: Vec<T>, path: impl Fn(&T) -> &str) -> Vec<T> {
-    let others = held.iter().filter(|t| server_of(path(t)) != server).cloned();
-    if server == place::LOCAL {
-        fresh.into_iter().chain(others).collect()
-    } else {
-        others.chain(fresh).collect()
-    }
+/// `held` with `server`'s share replaced by `fresh`. This machine's stays first
+/// and the rest keep the server list's order, which `place` gives, never the
+/// order they answered in.
+pub fn merge<T: Clone>(
+    held: &[T],
+    server: &str,
+    fresh: Vec<T>,
+    path: impl Fn(&T) -> &str,
+    place: impl Fn(&str) -> Option<usize>,
+) -> Vec<T> {
+    let rank = |id: &str| (id != place::LOCAL).then(|| place(id).unwrap_or(usize::MAX));
+    let mut next: Vec<T> = held.iter().filter(|t| server_of(path(t)) != server).cloned().collect();
+    let own = rank(server);
+    let at = next
+        .iter()
+        .position(|t| rank(server_of(path(t))) > own)
+        .unwrap_or(next.len());
+    next.splice(at..at, fresh);
+    next
 }
 
 #[cfg(test)]
@@ -368,14 +379,28 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn one_servers_answer_replaces_its_share_alone() {
-        let held = [here(), there()];
-        let fresh = checkout("/code/new", None);
-        let paths = |all: Vec<Project>| all.into_iter().map(|p| p.path).collect::<Vec<_>>();
+    fn one_servers_answer_replaces_its_share_in_place() {
+        let (mac, box_) = ("dray://mac/mac", "dray://box/box");
+        let place = |id: &str| ["mac", "box"].iter().position(|s| *s == id);
+        let merged =
+            |held: &[&'static str], server, fresh: &[&'static str]| merge(held, server, fresh.to_vec(), |p| p, place);
+        let answers = [(LOCAL, "/here"), ("mac", mac), ("box", box_)];
+        for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0], [2, 0, 1]] {
+            let all = order.iter().fold(Vec::new(), |held, i| {
+                let (server, path) = answers[*i];
+                merged(&held, server, &[path])
+            });
+            assert_eq!(all, ["/here", mac, box_], "whichever server answers last");
+        }
+        let held = ["/here", mac, box_];
+        let two = "dray://mac/mac-two";
+        assert_eq!(merged(&held, "mac", &[two, mac]), ["/here", two, mac, box_]);
+        assert_eq!(merged(&held, "mac", &[]), ["/here", box_]);
+        let odd = "dray://odd/odd";
         assert_eq!(
-            paths(merge(&held, LOCAL, vec![fresh.clone()], |p| &p.path)),
-            ["/code/new", "dray://box/srv/dray"]
+            merged(&["/here", odd], "box", &[box_]),
+            ["/here", box_, odd],
+            "one not listed is last"
         );
-        assert_eq!(paths(merge(&held, "box", Vec::new(), |p| &p.path)), ["/code/dray"]);
     }
 }

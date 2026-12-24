@@ -342,7 +342,7 @@ pub fn set_server(app: &mut App, server: &str) {
     }
 }
 
-/// Reads the rows again: Refresh, the form's way back, the window's return.
+/// Reads the rows again: Refresh, the form's way back.
 pub fn refresh(app: &mut App) {
     if let Some(reading) = shown(app).map(Tab::reading) {
         accounts::refresh(app, &reading);
@@ -512,8 +512,9 @@ pub fn focused(app: &mut App) {
     for server in known {
         recheck_missing(app, &server);
     }
-    if state(app).tab.is_some() {
-        refresh(app);
+    if let Some(reading) = shown(app).map(Tab::reading) {
+        accounts::reread(app, &reading);
+        read_github(app);
     }
 }
 

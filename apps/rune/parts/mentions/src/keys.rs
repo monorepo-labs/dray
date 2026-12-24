@@ -14,11 +14,13 @@ pub fn typing(app: &mut App, at: &Composer, key: &KeyEvent, tx: &mut Tx) -> bool
     }
     let Some(open) = menu::open(app, at) else { return false };
     let (len, active) = (open.rows.len(), open.active);
-    if len == 0 {
-        return false;
-    }
     let mods = key.mods;
     let command = mods.cmd || mods.ctrl;
+    if len == 0 {
+        // On a bare `#` the reader is still choosing, so Return must not send.
+        let plain = key.key == Key::Enter && !command && !mods.alt && !mods.shift;
+        return plain && bare_issue(app, at);
+    }
     match key.key {
         Key::Down => menu::set_active(app, at, (active + 1) % len, tx),
         Key::Up => menu::set_active(app, at, (active + len - 1) % len, tx),
@@ -29,10 +31,17 @@ pub fn typing(app: &mut App, at: &Composer, key: &KeyEvent, tx: &mut Tx) -> bool
     true
 }
 
+fn token<'a>(app: &'a App, at: &Composer) -> Option<&'a Token> {
+    app.part::<Held>()?.at(at)?.token.as_ref()
+}
+
 /// Whether the menu at `at` is the `#` one.
 fn lists_issues(app: &App, at: &Composer) -> bool {
-    let token = app.part::<Held>().and_then(|h| h.at(at)?.token.as_ref());
-    matches!(token, Some(Token::Issue(_)))
+    matches!(token(app, at), Some(Token::Issue(_)))
+}
+
+fn bare_issue(app: &App, at: &Composer) -> bool {
+    matches!(token(app, at), Some(Token::Issue(span)) if span.query.is_empty())
 }
 
 /// The composer last typed in, while its menu is open.

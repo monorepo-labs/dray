@@ -96,6 +96,12 @@ impl Engine {
         self.watch_hold();
     }
 
+    /// [`Engine::write`] for output drawn again: nothing it asks is answered.
+    pub fn replay(&self, bytes: &[u8]) {
+        self.with(|core| core.replay(bytes));
+        self.watch_hold();
+    }
+
     /// Empties it, as if just opened.
     pub fn reset(&self) {
         self.core.borrow_mut().reset();

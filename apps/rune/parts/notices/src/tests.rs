@@ -530,6 +530,7 @@ fn a_held_settle_that_kept_its_worktree_says_so() {
 #[test]
 fn a_refused_removal_is_a_card_and_can_be_tried_again() {
     let mut app = app(&[]);
+    with_tree(&mut app, "idle");
     push(
         &mut app,
         Notice::new("idle", Worktree, "Delete worktree?").detail("x"),
