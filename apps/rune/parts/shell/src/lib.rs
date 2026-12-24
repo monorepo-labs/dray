@@ -9,7 +9,7 @@ use rune::{Cursor, El, KeyEvent, Tx, col, el, row};
 use ui_base::icons::{dray, hero, lucide};
 use ui_base::kit::{Button, Size, Variant, grow, shadows};
 use ui_base::{
-    App, Page, Part, Place, Shortcut, keycaps, label, pressed, radius,
+    Action, App, Page, Part, Place, Shortcut, keycaps, label, pressed, radius,
     shell::{EDGE, GAP, TITLEBAR},
 };
 
