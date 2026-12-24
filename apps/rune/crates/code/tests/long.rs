@@ -307,3 +307,53 @@ fn a_fold_at_the_top_of_the_screen_opens_downward() {
         }
     }
 }
+
+/// A file whose mode alone changed reads the same on both sides.
+#[test]
+fn two_sides_that_read_the_same_take_no_room() {
+    let height = |old: String| {
+        let mut heights = [Some(false), Some(true)].map(|pane| {
+            let window = window(Some(old.clone()), lines(3), pane, WIDTH);
+            window.find("a/diff.rs").map_or(0.0, |_| tallest_diff(&window))
+        });
+        heights.sort_by(f32::total_cmp);
+        heights
+    };
+    assert_eq!(height(lines(3)), [0.0, 0.0]);
+    assert!(height(lines(2))[0] > 3.0 * 22.0);
+}
+
+fn tallest_diff(window: &Window) -> f32 {
+    let of = window.elements().into_iter().filter(|e| e.path.contains("diff.rs"));
+    of.map(|e| e.rect[3]).fold(0.0, f32::max)
+}
+
+/// The bar lies in the gap under the code, and either side's moves both.
+#[test]
+fn a_split_is_dragged_sideways_by_the_bar_under_it() {
+    let wide = lines(2) + &"wide ".repeat(80);
+    let mut window = window(Some(wide.replace("line_1", "was")), wide, Some(true), WIDTH);
+    window.pointer_move(200.0, 30.0);
+    settle(&mut window);
+    let thumb = |window: &Window| {
+        let all = window.elements().into_iter();
+        let mut all = all.filter(|e| e.path.contains("Old-scroll-area/scroll-bar") && e.path.ends_with("/thumb"));
+        all.next().expect("a bar").rect
+    };
+    let [x, y, w, h] = thumb(&window);
+    let bottom = tallest_diff(&window);
+    assert_eq!((h, y + h), (4.0, bottom - 1.0));
+    let code = |window: &Window| finds(window, "wide wide").iter().map(|e| e.rect[0]).collect::<Vec<_>>();
+    let was = code(&window);
+    window.pointer_down(x + w / 2.0, y + 2.0);
+    window.pointer_move(x + w / 2.0 + 40.0, y + 2.0);
+    settle(&mut window);
+    window.pointer_up(x + w / 2.0 + 40.0, y + 2.0);
+    settle(&mut window);
+    let now = code(&window);
+    assert_eq!((was.len(), now.len()), (2, 2));
+    assert!(
+        was.iter().zip(&now).all(|(was, now)| now + 30.0 < *was),
+        "{was:?} then {now:?}"
+    );
+}

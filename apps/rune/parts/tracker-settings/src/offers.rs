@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use rune::{El, Side, TextStyle, Tx, col, icon, row, text};
 use ui_base::icons::{dray, lucide};
-use ui_base::kit::{At, Button, Entry, Item, Look, Menu, Size, Variant, spinner};
+use ui_base::kit::{At, Button, Entry, Item, Look, Menu, Size, Variant, menu_trigger, spinner};
 use ui_base::{App, type_};
 use ui_issues::{TrackerPlugin, tracker_icon, tracker_of_id};
 
@@ -367,15 +367,17 @@ pub fn plugin_menu(app: &App, row_key: &str, plugin: &TrackerPlugin, listing: Op
         app.float(|layer| menu.build(look, layer, |app: &mut App, _| app.menu = None));
     }
     let button = format!("{key}/more");
-    Button::new(button.clone())
+    let more = Button::new(button.clone())
         .name(format!("Update or remove the {} plugin", plugin.name))
         .icon(&lucide::ELLIPSIS)
         .variant(Variant::Ghost)
         .size(Size::IconSm)
         .muted()
         .menu_open(open.is_some())
-        .build(look)
-        .on_press(move |app: &mut App| app.open_menu(key.clone(), At::Key(button.clone(), Side::Bottom)))
+        .build(look);
+    menu_trigger(more, move |app: &mut App, _| {
+        app.open_menu(key.clone(), At::Key(button.clone(), Side::Bottom))
+    })
 }
 
 /// Marks the row busy, and answers what to run once the job has landed.

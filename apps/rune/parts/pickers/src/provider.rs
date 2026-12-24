@@ -135,9 +135,8 @@ pub fn control(app: &App, of: &For, bound: &Binding) -> El {
             .checked(on)
             .size(24.0, 24.0)
             .center()
-            .tab_index(-1)
-            .no_focus_ring()
-            .hover_group()
+            .focusable(false)
+            .hover_group_pointer()
             .cursor(Cursor::Pointer)
             .child(fades(el().size(24.0, 24.0).center().child(glyph), on));
         // Pressed or not, it hears the pointer, for the reason's tooltip.

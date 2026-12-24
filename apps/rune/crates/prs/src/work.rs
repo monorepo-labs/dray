@@ -4,7 +4,10 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
+use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::{App, Reply, error_text, json};
+
+use crate::pr::session_branch;
 
 /// The half of the server's `WorkStatus` a screen reads.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -35,6 +38,13 @@ struct Works {
 pub fn work_status<'a>(app: &'a App, cwd: &str) -> Option<&'a WorkStatus> {
     let works = app.part::<Works>()?;
     works.held.get(cwd).filter(|_| !works.lost.contains(cwd))
+}
+
+/// The branch the task on screen works on, by git's own reading of its folder,
+/// or as the index recorded it until that lands.
+pub fn branch_here(app: &App, item: &SessionIndexItem) -> Option<String> {
+    let read = work_status(app, &item.cwd).and_then(|w| w.branch.as_deref());
+    session_branch(item, read)
 }
 
 /// Asks git about `cwd` as the reader arrives at it, drawing its last good answer till then.
@@ -103,6 +113,17 @@ mod tests {
             Some(2),
             "kept for coming back"
         );
+    }
+
+    #[test]
+    fn the_branch_is_gits_own_and_the_recorded_one_until_that_lands() {
+        let mut app = App::bare();
+        ui_base::fixture::world(&mut app);
+        let mut item = app.store.session("idle").unwrap().clone();
+        (item.cwd, item.branch) = ("/r".into(), Some("main".into()));
+        assert_eq!(branch_here(&app, &item).as_deref(), Some("main"));
+        read(&mut app, Ok(json!({ "dirty": 0, "branch": "feature/limits" })));
+        assert_eq!(branch_here(&app, &item).as_deref(), Some("feature/limits"));
     }
 
     #[test]

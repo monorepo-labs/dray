@@ -1,7 +1,7 @@
 //! The choice between an agent's own login and an API key, for a dialog that
 //! signs one in (`SignInMethod.tsx`).
 
-use rune::{Cursor, El, Side, TextEdit, Tx, col, el, icon, row, text};
+use rune::{El, Side, TextEdit, Tx, col, el, icon, row, text};
 use serde::Deserialize;
 use ui_base::icons::lucide;
 use ui_base::kit::{At, Button, Item, Look, Menu, Size, Variant, grow, input, menu_trigger};
@@ -121,7 +121,6 @@ fn radio(look: &Look, option: &AuthOption, on: bool) -> El {
         .py(6.0)
         .items_start()
         .radius(radius::LG)
-        .cursor(Cursor::Pointer)
         .child(dot)
         .child(
             text(option.label.clone())

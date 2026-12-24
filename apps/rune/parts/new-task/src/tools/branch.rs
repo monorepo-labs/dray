@@ -23,6 +23,12 @@ pub fn fixed(app: &App) -> Option<El> {
     Some(row().min_w(0.0).px(6.0).child(label))
 }
 
+/// In a narrow toolbar the branch is cut first, down to its glyph, and the
+/// project only by what is still missing.
+fn gives_way(e: El) -> El {
+    e.shrink_by(1000.0).min_w(28.0)
+}
+
 pub fn trigger(app: &App) -> Option<El> {
     let start = state::start(app);
     // A folder that is no repo has none, and an empty picker is worse than none.
@@ -43,10 +49,10 @@ pub fn trigger(app: &App) -> Option<El> {
     };
     // The question about the last pick is up, or its answer is out, and a
     // second would jump it.
-    Some(match held {
+    Some(gives_way(match held {
         true => trigger.build(app),
         false => trigger.opens(app, |_| {}),
-    })
+    }))
 }
 
 pub fn menu(app: &App) {
@@ -63,6 +69,7 @@ pub fn menu(app: &App) {
         let own = branch.clone();
         entries.push(
             Item::new(branch)
+                .truncate()
                 .checked(start.branch.as_ref() == Some(branch))
                 .on_select(move |app: &mut App, _: &mut Tx| state::select_branch(app, own.clone()))
                 .into(),
@@ -85,7 +92,7 @@ pub fn base_trigger(app: &App) -> Option<El> {
     // React writes nothing after "from" on a detached head.
     let from = from.or(list.current.as_ref()).map_or("", String::as_str);
     let label = format!("from {from}");
-    Some(
+    Some(gives_way(
         Trigger {
             key: BASE,
             glyph: glyph(app, BASE, &dray::GIT_BRANCH),
@@ -98,7 +105,7 @@ pub fn base_trigger(app: &App) -> Option<El> {
             app.part_mut::<State>().filter = TextEdit::new("");
             state::refresh_branches(app);
         }),
-    )
+    ))
 }
 
 pub fn base_menu(app: &App) {
@@ -161,7 +168,8 @@ pub fn base_menu(app: &App) {
     if entries.is_empty() && !browsing {
         entries.push(aside(look, "No branch matches"));
     }
-    if list.branches.len() + list.remote_branches.len() > FILTER_FROM {
+    let filters = list.branches.len() + list.remote_branches.len() > FILTER_FROM;
+    if filters {
         let field = text_input(filter, type_::UI)
             .key(FILTER)
             .single_line()
@@ -170,18 +178,18 @@ pub fn base_menu(app: &App) {
             .label("Filter branches")
             .grow(1.0)
             .no_focus_ring()
-            .autofocus()
-            // A menu opened by the keyboard goes to its first row otherwise.
-            .on_mount(|_: &mut App, tx: &mut Tx| tx.focus(FILTER, false))
             .on_edit(|app: &mut App| &mut app.part_mut::<State>().filter);
         let field = row().mb(4.0).px(8.0).py(4.0).radius(radius::MD).child(field);
         entries.insert(0, Entry::El(field));
     }
-    let menu = Menu::new("new-task/base-menu", open.at.clone(), entries)
+    let mut menu = Menu::new("new-task/base-menu", open.at.clone(), entries)
         .auto_width()
         .min_width(208.0)
         .max_width(320.0)
         .max_height(320.0)
         .ui_text();
+    if filters {
+        menu = menu.first(FILTER);
+    }
     app.float(|layer| menu.build(look, layer, |app: &mut App, _| app.menu = None));
 }

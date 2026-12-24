@@ -5,7 +5,7 @@
 use rune::{El, Side, TextEdit, Tx, col, el, icon, row, text};
 use serde_json::{Value, json};
 use ui_base::icons::{dray, lucide};
-use ui_base::kit::{At, Button, Entry, Item, Menu, Size, Variant, input, switch};
+use ui_base::kit::{At, Button, Entry, Item, Menu, Size, Variant, input, menu_trigger, switch};
 use ui_base::theme::Theme;
 use ui_base::{App, error_text, type_};
 use ui_settings_rows::{ConfirmOrKeep, IconTile, Section, SettingRow, card};
@@ -144,7 +144,7 @@ pub fn tab(app: &App) -> El {
         crate::start::unseen("profiles/visit").on_unmount(|app: &mut App, _: &mut Tx| *naming(app) = Naming::default());
     // Settings lays a tab out with its own gap between sections.
     col()
-        .gap(24.0)
+        .gap(16.0)
         .child(card(look, [per_task]))
         .child(profiles.build(look))
         .child(visit)
@@ -292,7 +292,7 @@ fn copy_from(app: &App, look: &Theme, n: &Naming, state: &Profiles) -> El {
         None => icon(&lucide::COPY, 14.0).color(ink).group_color(full),
     };
     let label = source.map_or("Empty".into(), |p| format!("Copy of {}", p.name));
-    Button::new(COPY_FROM)
+    let trigger = Button::new(COPY_FROM)
         .name("Copy from")
         .variant(Variant::Ghost)
         .menu_open(open)
@@ -315,7 +315,8 @@ fn copy_from(app: &App, look: &Theme, n: &Naming, state: &Profiles) -> El {
                 .color(ink)
                 .group_color(full)
                 .opacity(0.6),
-        )
-        .press_on_down()
-        .on_press(|app: &mut App| app.open_menu(COPY_FROM, At::Key(COPY_FROM.into(), Side::Bottom)))
+        );
+    menu_trigger(trigger, |app: &mut App, _| {
+        app.open_menu(COPY_FROM, At::Key(COPY_FROM.into(), Side::Bottom))
+    })
 }

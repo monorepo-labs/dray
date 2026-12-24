@@ -14,6 +14,7 @@ mod chromium;
 mod commands;
 mod crash;
 mod digits;
+mod field_menu;
 pub mod fixture;
 pub mod format;
 mod held;
@@ -60,8 +61,9 @@ pub use listener::{Heard, Listener};
 pub use new_task_browser::NewTaskBrowser;
 pub use notice::{Notice, NoticeKind, Sound};
 pub use part::{
-    Action, Cover, FailedCall, FileAsk, Landmark, ModelPick, More, Page, PanelTab, Part, Picture, Place, PullBody,
-    QUESTION_FORM, ServerAsk, Shown, TabFacts, Tailscale, TermAct, Tray, Typing, View, Work, composer_field,
+    Action, CHANGELOG_PLAYER, Cover, FailedCall, FileAsk, Landmark, ModelPick, More, Page, PanelTab, Part, Picture,
+    Place, PullBody, QUESTION_FORM, ServerAsk, Shown, TabFacts, Tailscale, TermAct, Tray, Typing, View, Work,
+    composer_field,
 };
 pub use prefs::Prefs;
 pub use reply::{chat_scroller, reply, set_reply, take_reply};

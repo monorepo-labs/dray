@@ -251,6 +251,25 @@ fn a_real_engine() {
         "not one of ours"
     );
 
+    eprintln!("-- an edit's key, which the page can refuse");
+    r.eval(
+        a,
+        "i.value = 'ab'; i.select(); window.heard = []; i.onkeydown = e => { heard.push(e.key); no && e.preventDefault() }; \
+         i.onpaste = () => heard.push('paste'); window.no = false; 1",
+    );
+    let chord = |key: &str, edit: &str| {
+        let vk = key.to_uppercase().as_bytes()[0];
+        json!({ "type": "rawKeyDown", "key": key, "code": "", "windowsVirtualKeyCode": vk, "modifiers": 2, "commands": [edit] })
+    };
+    for (key, edit) in [("x", "cut"), ("v", "paste"), ("v", "paste")] {
+        r.call(a, "Input.dispatchKeyEvent", chord(key, edit)).unwrap();
+    }
+    r.until("two pastes", |r| (r.eval(a, "i.value") == "abab").then_some(()));
+    r.eval(a, "no = true; 1");
+    r.call(a, "Input.dispatchKeyEvent", chord("v", "paste")).unwrap();
+    r.wait(300);
+    assert_eq!(r.eval(a, "i.value + heard.join()"), "ababx,v,paste,v,paste,v");
+
     eprintln!("-- zoom");
     let ratio = |r: &mut Rig| r.eval(a, "devicePixelRatio").as_f64().unwrap();
     r.pages.zoom(a, 1);

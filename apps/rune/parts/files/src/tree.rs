@@ -288,7 +288,6 @@ pub fn tree(app: &App, key: &str, view: &View, hidden: bool) -> El {
             move |app: &App, i| tree_row(app, &build, i),
         );
     let list = col()
-        .key(tree_key(key))
         .role("tree")
         .label("Files")
         .w_full()
@@ -309,7 +308,7 @@ pub fn tree(app: &App, key: &str, view: &View, hidden: bool) -> El {
         Some(at) => list.active_descendant(row_key(at)),
         None => list,
     };
-    list.color(look.var("--sidebar-foreground"))
+    look.scroll_box(tree_key(key), list.color(look.var("--sidebar-foreground")))
 }
 
 /// The one quiet line a list draws in place of rows.
