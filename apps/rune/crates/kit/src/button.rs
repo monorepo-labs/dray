@@ -190,6 +190,7 @@ pub struct Button {
     muted: bool,
     ink: Option<Color>,
     rest_ink: Option<Color>,
+    accent: Option<Color>,
     icon_ink: Option<Color>,
     spinning: bool,
     busy: bool,
@@ -219,6 +220,7 @@ impl Button {
             muted: false,
             ink: None,
             rest_ink: None,
+            accent: None,
             icon_ink: None,
             spinning: false,
             busy: false,
@@ -339,6 +341,12 @@ impl Button {
         self
     }
 
+    /// `bg-*/15 text-*`: a tint of `accent`, stronger under the pointer.
+    pub fn accent(mut self, accent: Color) -> Self {
+        self.accent = Some(accent);
+        self
+    }
+
     /// `[&_svg]:text-*`: the glyph's own colour, which hover leaves alone.
     pub fn icon_ink(mut self, ink: Color) -> Self {
         self.icon_ink = Some(ink);
@@ -386,7 +394,10 @@ impl Button {
     /// Draws it. Chain `.on_press(…)` on what this answers.
     pub fn build(self, look: &Look) -> El {
         let m = self.size.metrics();
-        let paint = self.variant.paint(look, self.open == Some(true));
+        let mut paint = self.variant.paint(look, self.open == Some(true));
+        if let Some(accent) = self.accent {
+            (paint.fill, paint.hover, paint.ink) = (fade(accent, 0.15), fade(accent, 0.25), accent);
+        }
         let pad = |inset| BORDER + if inset { m.pad_icon } else { m.pad };
 
         let mut e = row()
