@@ -7,6 +7,7 @@ import {
   type HighlightToken,
 } from "streamdown";
 
+import KeepSelection from "@/components/chat/KeepSelection";
 import { useCodeTheme } from "@/hooks/useCodeTheme";
 import { CodeTint } from "@/lib/codeTint";
 import type { Long, Piece } from "@/lib/longReply";
@@ -213,23 +214,26 @@ export default function LiveCode({
           {/* A block, which its lines are: inside an inline one, a browser laid
               every line out again for each one added. It looks the same. */}
           <code className="block">
-            {Array.from({ length: Math.ceil(count / GROUP) }, (_, g) => {
-              const from = g * GROUP;
-              const to = Math.min(count, from + GROUP);
-              const tinted = waiting.includes(g) ? 0 : Math.min(coloured, to);
-              return (
-                <Lines
-                  key={g}
-                  // A group of finished lines is the same on every frame.
-                  text={to <= start ? before!.lines : line}
-                  from={from}
-                  to={to}
-                  tint={tint}
-                  tinted={Math.max(tinted, from)}
-                  last={last && to === count && tinted === count ? last : null}
-                />
-              );
-            })}
+            {/* Its colours come in updates of its own, which replace the text. */}
+            <KeepSelection root={body}>
+              {Array.from({ length: Math.ceil(count / GROUP) }, (_, g) => {
+                const from = g * GROUP;
+                const to = Math.min(count, from + GROUP);
+                const tinted = waiting.includes(g) ? 0 : Math.min(coloured, to);
+                return (
+                  <Lines
+                    key={g}
+                    // A group of finished lines is the same on every frame.
+                    text={to <= start ? before!.lines : line}
+                    from={from}
+                    to={to}
+                    tint={tint}
+                    tinted={Math.max(tinted, from)}
+                    last={last && to === count && tinted === count ? last : null}
+                  />
+                );
+              })}
+            </KeepSelection>
           </code>
         </pre>
       </div>
