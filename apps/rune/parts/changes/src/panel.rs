@@ -10,7 +10,7 @@ use rune::{Cursor, El, col, el, icon, memo, row, text};
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant, divider, focus_ring};
 use ui_base::{Action, App, View, fade, type_};
-use ui_code::diff::{DiffLabel, DiffView};
+use ui_code::{CODE_THEME_KEY, CodeLook, diff_view};
 use ui_prs::counts;
 
 use crate::bits::{centred, file_icon, inks, note, ruled, scroller, size};
@@ -310,62 +310,52 @@ fn file_body(app: &App, id: &str, cwd: &str, set: &ChangeSet, file: &ChangedFile
         let want = want.clone();
         move |app, _| reads::sync_file(app, of.clone(), want.clone())
     });
-    let body = drawn(app, read, "Loading…").unwrap_or_else(|| {
-        let version = (look.version(), id, read.map(FileRead::version));
-        // Also names the lines' own memos apart: every open diff calls its
-        // first line the same.
-        memo(format!("changes/diff/{}", file.path), version, || {
-            let view = diff_view(app, &spot, "code".into()).whole(true);
-            let code = ui_code::diff::dressed(view, look).build(app, &ui_code::diff::kit(look));
-            // `--diffs-gap-block`, the library's own 8px over and under the code.
-            col().w_full().py(8.0).fill(ui_code::ground(look)).child(code)
-        })
-    });
+    let body = drawn(app, spot, read, format!("changes/diff/{id}/{}", file.path), None);
     col().w_full().child(effect).child(divider(look)).child(body)
 }
 
-/// What stands where a file's diff would be, or `None` once there is one.
-pub fn drawn(app: &App, read: Option<&FileRead>, loading: &str) -> Option<El> {
-    let look = app.look();
-    let Some(read) = read else {
-        return Some(note(look, loading, false));
-    };
-    if let Some(error) = &read.error {
-        return Some(note(look, error.clone(), true));
-    }
-    match read.versions.as_deref().map(|v| v.unreadable) {
-        Some(Some(why)) => Some(note(look, unreadable_text(why), false)),
-        Some(None) if read.diff.is_some() => None,
-        _ => Some(note(look, loading, false)),
-    }
+#[cfg(test)]
+thread_local! {
+    /// Diffs drawn afresh.
+    pub static BUILT: Cell<usize> = const { Cell::new(0) };
 }
 
-/// The diff at `spot`.
-pub fn diff_view(app: &App, spot: &Spot, key: String) -> DiffView<App> {
-    let (get, set) = (spot.clone(), spot.clone());
-    let made = held(app).reads.files.get(spot).map_or(0, |f| f.made);
-    DiffView::new(
-        move |app: &App| {
-            let all = held(app);
-            let file = all.reads.files.get(&get);
-            file.and_then(|f| f.diff.as_ref()).unwrap_or(&all.blank)
-        },
-        move |app: &mut App| {
-            let all = state(app);
-            let file = all.reads.files.get_mut(&set);
-            let diff = file.and_then(|f| {
-                f.touched += 1;
-                f.diff.as_mut()
-            });
-            diff.unwrap_or(&mut all.blank)
-        },
-    )
-    .key(key)
-    // The view keeps its drawn lines by number and by each diff's own count of
-    // edits, so one file's line 1 would stand in for the next one's. Its labels
-    // are the one thing hashed with them that a caller sets, and this label
-    // belongs to a fold row Dray does not use.
-    .labels(move |label| matches!(label, DiffLabel::UnchangedLinesBefore { .. }).then(|| made.to_string()))
+/// The diff of the file at `spot`, or what stands where it would be. In a pane
+/// of its own `split` says which way; in a row there is no pane. `key` carries
+/// the session, since a press in the diff goes to `spot`.
+pub fn drawn(app: &App, spot: Spot, read: Option<&FileRead>, key: String, split: Option<bool>) -> El {
+    let look = app.look();
+    let Some(read) = read else {
+        return note(look, "Loading…", false);
+    };
+    if let Some(error) = &read.error {
+        return note(look, error.clone(), true);
+    }
+    let Some(loaded) = &read.loaded else {
+        return note(look, "Loading…", false);
+    };
+    if let Some(why) = loaded.unreadable {
+        return note(look, unreadable_text(why), false);
+    }
+    let look = CodeLook::new(look, app.prefs.str(CODE_THEME_KEY));
+    // Over the view's own, which reads the whole text again to know it.
+    let version = (look.version(), read.version(), split, ui_code::version());
+    memo(key.clone(), version, || {
+        #[cfg(test)]
+        BUILT.set(BUILT.get() + 1);
+        let view = diff_view(key.clone(), &look, &loaded.sides, &read.opened);
+        let view = match split {
+            Some(split) => view.pane(split),
+            None => view.bare(),
+        };
+        let spot = spot.clone();
+        let view = view.on_press(move |app: &mut App, press, _| {
+            if let Some(file) = state(app).reads.files.get_mut(&spot) {
+                file.opened.press(press);
+            }
+        });
+        view.build().shrink_by(0.0)
+    })
 }
 
 /// What a file's row says aloud: all it shows, as a button names itself.

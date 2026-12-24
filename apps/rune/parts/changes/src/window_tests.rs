@@ -4,7 +4,7 @@ use rune::{El, Runtime, WheelEvent};
 use ui_base::store::fixture::event_json;
 use ui_base::{App, Page, PanelTab, Part, Place, Reply, Value, View, fixture, json, offscreen};
 
-use crate::reads::Spot;
+use crate::panel::BUILT;
 use crate::{Changes, held, state};
 
 /// The app's frame: whichever screens a test asks for, side by side.
@@ -38,11 +38,12 @@ impl Part for Stage {
 }
 
 /// The pane's scroll.
-const CODE: &str = "changes/diff/working/scroll";
+const CODE: &str = "changes/diff/working";
 /// A bot row's tab on the same session.
 const PICK: &str = "pick:tab:working";
+const EDITED: &str = "src/file_01.rs";
 
-/// Sixty files of two hundred lines, every one new.
+/// Sixty files of two hundred lines, every one new but the second, whose hundredth changed.
 fn many(cmd: &str, args: &Value) -> Reply {
     Ok(match cmd {
         "head_tree" => json!("tree"),
@@ -58,7 +59,8 @@ fn many(cmd: &str, args: &Value) -> Reply {
             let lines: String = (0..200)
                 .map(|i| format!("let line_{i} = {};\n", args["path"]))
                 .collect();
-            json!({ "oldText": null, "newText": lines, "unreadable": null })
+            let old = (args["path"] == EDITED).then(|| lines.replace("line_100 ", "before "));
+            json!({ "oldText": old, "newText": lines, "unreadable": null })
         }
         _ => json!([]),
     })
@@ -138,31 +140,68 @@ fn the_panel_comes_back_where_it_was_left() {
     assert!((left - at(&window, list)).abs() < 1.0);
 }
 
+/// Presses the `n`th fold from the top left, by its words.
+fn press_fold(window: &mut Runtime<App>, n: usize) {
+    let all = window.elements();
+    let mut folds: Vec<_> = all
+        .iter()
+        .filter(|e| e.text.as_deref().is_some_and(|t| t.ends_with("unmodified lines")) && e.accessible_name.is_some())
+        .map(|e| e.rect)
+        .collect();
+    folds.sort_by(|a, b| (a[0], a[1]).partial_cmp(&(b[0], b[1])).unwrap());
+    folds.dedup();
+    let [x, y, _, h] = folds[n];
+    window.pointer_move(x + 4.0, y + h / 2.0);
+    window.pointer_down(x + 4.0, y + h / 2.0);
+    window.pointer_up(x + 4.0, y + h / 2.0);
+    settle(window);
+}
+
 #[test]
 fn an_open_file_is_drawn_again_only_when_it_moved() {
     let mut window = window(&["panel"]);
-    let path = "src/file_00.rs";
-    window.update(move |app, _| state(app).panels.entry("working".into()).or_default().open(&[path]));
+    let paths: Vec<_> = (1..21).map(|i| format!("src/file_{i:02}.rs")).collect();
+    window.update(move |app, _| {
+        let paths: Vec<_> = paths.iter().map(String::as_str).collect();
+        state(app).panels.entry("working".into()).or_default().open(&paths);
+    });
     settle(&mut window);
-    let spot: Spot = ("working".into(), Some(path.into()));
-    let version = |w: &Runtime<App>| held(&w.state).reads.files[&spot].version();
-    let still = version(&window);
+    assert_eq!(held(&window.state).reads.files.len(), 20);
+    let built = BUILT.get();
+    assert!(built >= 20, "{built}");
     window.update(|app, _| {
         let word = json!({ "type": "assistant_text", "text": "word" });
         app.store.event("agent_event", &event_json("working", "w", 2, word));
     });
     settle(&mut window);
-    assert_eq!(version(&window), still);
+    assert_eq!(BUILT.get(), built);
 
-    let line = window.elements().into_iter().find(|e| e.text.as_deref() == Some("3"));
-    let [x, y, w, h] = line.expect("the third line's number").rect;
-    window.pointer_move(x + w / 2.0, y + h / 2.0);
-    window.pointer_down(x + w / 2.0, y + h / 2.0);
-    window.pointer_up(x + w / 2.0, y + h / 2.0);
+    assert_eq!(says(&window, "50"), 19, "the edited file folds its own");
+    press_fold(&mut window, 0);
+    assert_eq!(BUILT.get(), built + 1, "the pressed one alone");
+    assert_eq!(says(&window, "50"), 20, "the fold's lines are out");
+}
+
+#[test]
+fn a_press_in_one_of_two_diffs_opens_that_one() {
+    let mut window = window(&["working", PICK]);
+    window.update(|app, _| {
+        for view in state(app).views.values_mut() {
+            view.pick_file(EDITED);
+        }
+    });
     settle(&mut window);
-    let read = &held(&window.state).reads.files[&spot];
-    assert!(read.diff.as_ref().is_some_and(|d| d.selection().is_some()));
-    assert_ne!(version(&window), still);
+    let opened = |w: &Runtime<App>, id: &str| held(&w.state).reads.files[&(id.to_string(), None)].opened.clone();
+    let folded = ui_code::Opened::default();
+    assert_eq!(
+        (opened(&window, "working"), opened(&window, PICK)),
+        (folded.clone(), folded.clone())
+    );
+    let all = says(&window, "96 unmodified lines");
+    assert!(all >= 2, "{all}");
+    press_fold(&mut window, 0);
+    assert_ne!(opened(&window, "working"), folded);
+    assert_eq!(opened(&window, PICK), folded);
 }
 
 #[test]

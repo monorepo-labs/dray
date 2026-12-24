@@ -55,6 +55,11 @@ impl ViewState {
     }
 
     #[cfg(test)]
+    pub fn pick_file(&mut self, path: &str) {
+        self.working_path = Some(path.into());
+    }
+
+    #[cfg(test)]
     pub fn unfolded(&self) -> bool {
         self.message.is_some()
     }

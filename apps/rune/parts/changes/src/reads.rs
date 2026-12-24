@@ -12,11 +12,11 @@ use std::time::{Duration, Instant};
 use serde::de::DeserializeOwned;
 use ui_base::dray_core::store::SessionPage;
 use ui_base::{App, Reply, error_text, json};
-use ui_code::diff::{self, DiffMode, DiffState};
+use ui_code::{Opened, Sides};
 
 use crate::changes::{Range, writing_turns};
 use crate::commit::reconcile_log;
-use crate::data::{ChangeSet, ChangedFile, Commit, FileVersions};
+use crate::data::{ChangeSet, ChangedFile, Commit, FileVersions, Unreadable};
 use crate::state;
 
 /// One entry per turn read with the panel open; the newest few cover reopening.
@@ -187,18 +187,20 @@ impl FileWant {
     }
 }
 
-/// One file's two sides on screen, and the diff drawn from them.
+/// A file's two sides, or why there is nothing to draw.
+pub struct Loaded {
+    pub sides: Sides,
+    pub unreadable: Option<Unreadable>,
+}
+
+/// One file on screen, and what the reader did to its diff.
 #[derive(Default)]
 pub struct FileRead {
     key: String,
-    pub versions: Option<Rc<FileVersions>>,
+    pub loaded: Option<Rc<Loaded>>,
     pub error: Option<String>,
-    pub diff: Option<DiffState>,
-    /// Tells this diff from every other one drawn: see `panel::diff_view`.
-    pub made: u64,
-    /// Moves whenever the view changes the diff: a line selected, a fold opened.
-    pub touched: u64,
-    split: bool,
+    /// The folds and long lines the reader opened.
+    pub opened: Opened,
     /// Where the reader left it, for a pane that comes back.
     pub scroll: Rc<Cell<f32>>,
     /// The read that is out, or 0.
@@ -207,8 +209,8 @@ pub struct FileRead {
 
 impl FileRead {
     /// What everything drawn of the diff follows from.
-    pub fn version(&self) -> (u64, u64, u64) {
-        (self.made, self.touched, self.diff.as_ref().map_or(0, DiffState::rev))
+    pub fn version(&self) -> (&str, u64) {
+        (&self.key, self.opened.version())
     }
 }
 
@@ -228,8 +230,8 @@ pub type Spot = (String, Option<String>);
 pub struct Reads {
     /// Least recently written first, as are the other caches here.
     change_sets: Vec<(String, Rc<ChangeSet>)>,
-    versions: Vec<(String, Rc<FileVersions>)>,
-    version_bytes: usize,
+    files_read: Vec<(String, Rc<Loaded>)>,
+    file_bytes: usize,
     older_found: Vec<(String, Rc<Vec<Range>>)>,
     pub ranges: HashMap<(String, Slot), RangeRead>,
     pub logs: HashMap<(String, LogKind), LogRead>,
@@ -257,15 +259,15 @@ impl Reads {
         self.change_sets.drain(..over);
     }
 
-    fn remember_versions(&mut self, key: String, versions: Rc<FileVersions>) {
-        self.version_bytes += size_of(&versions);
-        if let Some(at) = self.versions.iter().position(|(k, _)| *k == key) {
-            self.version_bytes -= size_of(&self.versions.remove(at).1);
+    fn remember_file(&mut self, key: String, file: Rc<Loaded>) {
+        self.file_bytes += size_of(&file);
+        if let Some(at) = self.files_read.iter().position(|(k, _)| *k == key) {
+            self.file_bytes -= size_of(&self.files_read.remove(at).1);
         }
-        self.versions.push((key, versions));
+        self.files_read.push((key, file));
         // One entry over the budget by itself is kept: it is what is being read.
-        while self.version_bytes > FILE_BYTES_BUDGET && self.versions.len() > 1 {
-            self.version_bytes -= size_of(&self.versions.remove(0).1);
+        while self.file_bytes > FILE_BYTES_BUDGET && self.files_read.len() > 1 {
+            self.file_bytes -= size_of(&self.files_read.remove(0).1);
         }
     }
 
@@ -318,9 +320,8 @@ fn find<T>(list: &[(String, Rc<T>)], key: &str) -> Option<Rc<T>> {
     list.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
 }
 
-fn size_of(v: &FileVersions) -> usize {
-    let len = |side: &Option<String>| side.as_ref().map_or(0, String::len);
-    len(&v.old_text) + len(&v.new_text) + 1
+fn size_of(file: &Loaded) -> usize {
+    file.sides.old.as_ref().map_or(0, String::len) + file.sides.new.len() + 1
 }
 
 fn parse<T: DeserializeOwned>(reply: Reply) -> Result<T, String> {
@@ -422,28 +423,26 @@ pub fn read_range(app: &mut App, id: &str, slot: Slot) {
     });
 }
 
-/// Loads one file's two sides into `spot` and builds their diff.
+/// Loads one file's two sides into `spot`.
 pub fn sync_file(app: &mut App, spot: Spot, want: FileWant) {
     let key = want.key();
     let reads = &mut state(app).reads;
-    let (token, made) = (reads.next(), reads.next());
-    let held = find(&reads.versions, &key);
+    let token = reads.next();
+    let held = find(&reads.files_read, &key);
     let file = reads.files.entry(spot.clone()).or_default();
     if file.key != key {
         *file = FileRead {
             key: key.clone(),
-            split: file.split,
             ..FileRead::default()
         };
     }
     if !want.enabled {
         file.issued = 0;
-        file.diff = None;
         return;
     }
-    if held.is_some() || file.versions.is_some() {
-        file.versions = held.or(file.versions.take());
-        return build(file, &want.path, made);
+    if held.is_some() || file.loaded.is_some() {
+        file.loaded = held.or(file.loaded.take());
+        return;
     }
     if file.issued != 0 {
         return;
@@ -455,62 +454,41 @@ pub fn sync_file(app: &mut App, spot: Spot, want: FileWant) {
     });
     app.call("file_change", args, move |app, reply, _| {
         let reads = &mut state(app).reads;
-        let made = reads.next();
-        let landed = parse::<FileVersions>(reply).map(Rc::new);
-        if let Ok(versions) = &landed {
-            reads.remember_versions(key, versions.clone());
+        let landed = parse::<FileVersions>(reply).map(|versions| {
+            // A deletion has no new side and reads as emptied. An addition keeps
+            // its missing old one, which is how it draws as new.
+            Rc::new(Loaded {
+                sides: Sides {
+                    path: want.path,
+                    old: versions.old_text,
+                    new: versions.new_text.unwrap_or_default(),
+                },
+                unreadable: versions.unreadable,
+            })
+        });
+        if let Ok(loaded) = &landed {
+            reads.remember_file(key, loaded.clone());
         }
         let Some(file) = reads.files.get_mut(&spot).filter(|f| f.issued == token) else {
             return;
         };
         file.issued = 0;
         match landed {
-            Ok(versions) => {
+            Ok(loaded) => {
                 file.error = None;
-                file.versions = Some(versions);
-                build(file, &want.path, made);
+                file.loaded = Some(loaded);
             }
             Err(e) => file.error = Some(e),
         }
     });
 }
 
-/// One column or two. Drawing alone: the text already read, or on its way, is
-/// the same.
-pub fn set_split(app: &mut App, spot: Spot, split: bool) {
-    let file = state(app).reads.files.entry(spot).or_default();
-    file.split = split;
-    if let Some(diff) = &mut file.diff {
-        lay_out(diff, split);
-    }
-}
-
-fn lay_out(diff: &mut DiffState, split: bool) {
-    diff.set_mode(if split { DiffMode::Split } else { DiffMode::Unified });
-    // Two columns scroll together only while their lines may run on.
-    diff.set_wrap(!split);
-}
-
-/// A closed row: its diff goes, and what was read stays.
+/// A closed row: what was opened in its diff goes, and what was read stays.
 pub fn close_file(app: &mut App, spot: &Spot) {
     if let Some(file) = state(app).reads.files.get_mut(spot) {
-        file.diff = None;
+        file.opened = Opened::default();
         file.issued = 0;
     }
-}
-
-fn build(file: &mut FileRead, path: &str, made: u64) {
-    let Some(versions) = file.versions.clone().filter(|v| v.unreadable.is_none()) else {
-        return;
-    };
-    let side = |text: &Option<String>| text.clone().unwrap_or_default();
-    if file.diff.is_none() {
-        file.made = made;
-    }
-    let diff = file
-        .diff
-        .get_or_insert_with(|| diff::state(path, &side(&versions.old_text), &side(&versions.new_text)));
-    lay_out(diff, file.split);
 }
 
 /// Whether this is the first read of its directory, which waits for nothing:

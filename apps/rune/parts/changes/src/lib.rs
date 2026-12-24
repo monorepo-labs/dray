@@ -37,7 +37,6 @@ struct State {
     views: HashMap<String, view::ViewState>,
     panels: HashMap<String, panel::PanelState>,
     derived: panel::Derived,
-    blank: ui_code::diff::DiffState,
 }
 
 fn state(app: &mut App) -> &mut State {

@@ -9,8 +9,6 @@ use ui_base::theme::Theme;
 use ui_base::{App, icons::lucide, radius, type_};
 use ui_prs::counts;
 
-const MONO: TextStyle = type_::UI.mono();
-
 /// Text in several inks on one line.
 pub fn inks(parts: &[(&str, rune::Color)], font: TextStyle) -> El {
     let mut all = String::new();
@@ -124,22 +122,20 @@ pub fn icon_toggle(
 /// screen and its scroll with it; here one that is left is gone.
 pub fn scroller(key: String, at: Option<&Rc<Cell<f32>>>) -> El {
     let at = at.cloned().unwrap_or_default();
-    back_to(col(), key.clone(), at.get())
+    let (y, named) = (at.get(), key.clone());
+    // Rune runs this the first time it meets the handler and not the element, so
+    // it is always here: one added once the list had moved would cut that scroll.
+    let back = move |_: &mut App, tx: &mut Tx| {
+        if y > 0.0 {
+            tx.scroll_to_instant(named.clone(), 0.0, y);
+        }
+    };
+    col()
+        .on_mount(back)
         .key(key)
         .scroll(ScrollSpec::default())
         .on_scroll_offset(move |to| at.set(to.offset[1]))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-}
-
-/// Scrolls what `key` names to `y` as `e` comes on screen. Rune runs this the
-/// first time it meets the handler and not the element, so it is always there:
-/// one added once `y` had moved would cut the scroll that moved it.
-pub fn back_to(e: El, key: String, y: f32) -> El {
-    e.on_mount(move |_: &mut App, tx: &mut Tx| {
-        if y > 0.0 {
-            tx.scroll_to_instant(key.clone(), 0.0, y);
-        }
-    })
 }

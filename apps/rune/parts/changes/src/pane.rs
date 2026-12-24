@@ -1,13 +1,13 @@
 //! The selected file's diff, filling the Diff view (`components/changes/DiffPane.tsx`).
 
-use rune::{El, col, memo, row, text};
+use rune::{El, col, row, text};
 use ui_base::{App, type_};
 
-use crate::bits::{COLUMNS, ROWS, back_to, centred, file_icon, icon_toggle, note, ruled, size};
+use crate::bits::{COLUMNS, ROWS, centred, file_icon, icon_toggle, note, ruled, scroller, size};
 use crate::changes::split_path;
 use crate::data::{ChangeSet, ChangedFile, Unreadable, unreadable_text};
-use crate::panel::{diff_view, drawn};
-use crate::reads::{self, FileRead, FileWant, Spot};
+use crate::panel::drawn;
+use crate::reads::{self, FileWant, Spot};
 use crate::{fx, held};
 
 const STYLE: &str = "ade.diffStyle";
@@ -32,13 +32,6 @@ pub fn pane(app: &App, id: &str, cwd: &str, file: Option<(&ChangeSet, &ChangedFi
             reads::sync_file(app, spot.clone(), want.clone())
         })
     };
-    let style = {
-        let spot = spot.clone();
-        fx("style", (id, split), move |app, _| {
-            reads::set_split(app, spot.clone(), split)
-        })
-    };
-
     let muted = look.c.muted_foreground;
     let (dir, name) = split_path(&file.path);
     let path = row()
@@ -83,36 +76,11 @@ pub fn pane(app: &App, id: &str, cwd: &str, file: Option<(&ChangeSet, &ChangedFi
         note(look, unreadable_text(Unreadable::Binary), false)
     } else {
         let read = held(app).reads.files.get(&spot);
-        drawn(app, read, "Loading…").unwrap_or_else(|| {
-            let key = format!("changes/diff/{id}");
-            let at = read.map(|r| r.scroll.clone()).unwrap_or_default();
-            let version = (look.version(), id, read.map(FileRead::version));
-            // Named for the screen, as two can be up and each calls its first
-            // line the same.
-            let code = memo(format!("changes/pane/{id}"), version, || {
-                let at = at.clone();
-                let view = diff_view(app, &spot, key.clone()).on_scroll_offset(move |to| at.set(to.offset[1]));
-                let view = ui_code::diff::dressed(view, look).build(app, &ui_code::diff::kit(look));
-                col().w_full().h_full().min_h(0.0).child(view)
-            });
-            // `--diffs-gap-block`, dialled down here so the code meets the header.
-            // As tall as the code and no taller, so the page shows under a short one.
-            let rows = rune::memo::layout(&format!("{key}/scroll/rows"));
-            let body = back_to(col(), format!("{key}/scroll"), at.get())
-                .key("changes/code")
-                .w_full()
-                .min_h(0.0)
-                .py(6.0);
-            match rows {
-                Some([_, _, _, h]) if h > 0.0 => body.h(h + 12.0).shrink(),
-                _ => body.h_full(),
-            }
-            .fill(ui_code::ground(look))
-            .child(code)
-        })
+        let code = drawn(app, spot, read, format!("changes/pane/{id}"), Some(split));
+        let at = read.filter(|r| r.loaded.is_some()).map(|r| &r.scroll);
+        scroller(format!("changes/diff/{id}"), at).child(code)
     };
     frame()
-        .child(style)
         .child(effect)
         .child(ruled(look, head))
         .child(col().w_full().grow(1.0).min_h(0.0).child(body))
