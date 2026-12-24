@@ -13,7 +13,7 @@ Every screen and behaviour of the React app (`apps/desktop/src`), cut into jobs 
 
 | | Jobs | React lines |
 |---|---|---|
-| Wave 1 | 26 | 42,464 |
+| Wave 1 | 26 | 42,413 |
 | Wave 2 | 38 | 50,022 |
 | Wave 3 | 22 | 22,120 |
 | All | 86 | 114,908 in 534 files |
@@ -205,11 +205,20 @@ Files: `hooks/useReachableSessions.ts` `hooks/useDrafts.ts` `lib/projectGroups.t
 
 ### store-chats
 
-`crates/store` (`chat`, new `send` `keep`) · needs `wire` · [cases](port/store.md) · 5,502 lines
+`crates/store` (`chat` `load` `send` `lost` `picks` `seen` `events` `older` `keep` `cloud`), `crates/base` (`chats` `hover`) · needs `wire` · [cases](port/store.md) · 5,451 lines
 
-Transcripts: load, page, stream, evict, send, queue, reconnect. **Load, paging, streaming, open cards and reconnect work.** Left: send and queue, eviction, kept copies, forks, early events. Also `rowId`'s hand-over, from a prompt drawn as it is sent to the one the server logs: a turn's key is made in `crates/turns/src/turn.rs` (`Open::new` in `turns()`), which needs a way to be told the older id, or the row remounts.
+Transcripts: load, page, stream, evict, send, queue, fork, reconnect and read marks. **Done** for the server on this machine.
 
-Files: `hooks/useSessions.ts` `hooks/useStreamingBlock.ts` `hooks/useChatSession.ts` `hooks/useHoverPrefetch.ts` `hooks/useOlderWrites.ts` `lib/earlyEvents.ts` `lib/provisional.ts` `lib/lostSends.ts` `lib/liveChunks.ts` `lib/olderPages.ts` `lib/keptTranscripts.ts` `lib/cloudTranscripts.ts`
+- **Change the store through `App::chats(|store| …)`**, never on `app.store`: it does no I/O, and what a change asks for (an `Effect`) is carried out there.
+- `load_older` and `drop_older` page a transcript, `load_older_media` its gallery, `respond_permission`, `answer_questions` and `interrupt` are for cards, `send`, `cancel_queued` and `fork` for the composer, `set_model` and its kin for the pickers, `restore_draft` and `new_bot_chat` for the new task.
+- Wrap a session's row in `ui_base::prefetches`, which reads it after a 100ms rest.
+- A new task is `Action::Go(Page::NewTask)`, which clears the last one's error and controls. Go there before `new_bot_chat`, not after.
+- Parts hear `Action::GiveBack` and `PromptSent` (composer). What a task says without being asked is `notices`'. `store.error` goes over the composer.
+- `note_acp_agents` is fed by each `agent_availability` answer the store reads, so an added agent gets its own stances.
+- Also here: `lib/resync.ts`, and what a send needs of `lib/sendLine.ts`, `lib/keep.ts` and `lib/attention.ts`.
+- Left, for `machines` and `cloud`: placing and resuming a task on another machine, uploads to it, held flags and answers. For `new-task`: the repo check before a clone, its failure's notice, and the id a new task's browser was opened under.
+
+Files: `hooks/useSessions.ts` `hooks/useStreamingBlock.ts` `hooks/useChatSession.ts` `hooks/useHoverPrefetch.ts` `hooks/useOlderWrites.ts` `lib/earlyEvents.ts` `lib/provisional.ts` `lib/lostSends.ts` `lib/olderPages.ts` `lib/keptTranscripts.ts` `lib/cloudTranscripts.ts`
 
 ### machines
 
@@ -526,7 +535,13 @@ Files: `components/composer/AcpSignInNotice.tsx` `components/composer/AgentMissi
 
 `parts/tabs` · needs `kit-controls` `icons` · [cases](port/tabs.md) · 1,972 lines
 
-The titlebar row: a task's views, subagent and bot-task tabs, breadcrumbs, ⌘W.
+The titlebar row: a task's views, subagent and bot-task tabs, breadcrumbs, ⌘W. **Done**, bar what others bring:
+
+- `browser` answers `Part::tabs` and `Part::tab` ([tab.rs](crates/base/src/tab.rs)) with its pages. Order, closing, ⌘⇧T, renames, drags and menus are already here, and files, terminals and subagents are read off `store.files`, `store.terminals` and `app.runs`. `splits` adds group tabs.
+- A bot row's Files or Diff tab draws `View::Files` or `View::Changes` on the key `pick:<tab>:<session>`, and answers `Place::PickHead` for the head of its list. `files` draws it; `changes` has to.
+- `shell` rounds the sheet by `app.sheet_corner()` and answers `Place::Branch`.
+- It keeps `nav.row` for `right-panel`, which hides the panel for a wide view (`lib/sidebarAuto.ts`).
+- The machines + ▸ Terminal lists are `app.cloud`'s.
 
 Files: `components/layout/ViewTabs.tsx` `lib/taskTabs.ts` `lib/tabOrder.ts`
 
@@ -954,6 +969,7 @@ Files: `components/onboarding/BotSteps.tsx` `components/onboarding/FirstTask.tsx
 | File | Why |
 |---|---|
 | `hooks/useHandlers.ts` | Keeps callbacks stable across React renders. Rune builds no closures between frames. |
+| `lib/liveChunks.ts` | Splits a live reply so WebKit lays out less of it. Rune draws only what moved. |
 | `lib/utils.ts` | `cn` joins class names. Its `MASKED_INPUT_TYPE` is `TextEdit`'s own password mode. |
 | `components/files/FileTabs.tsx` | Only a demo page imports it. The app's file tabs are drawn by `ViewTabs.tsx` (tabs). |
 | `vite-env.d.ts` | Vite's types. |
