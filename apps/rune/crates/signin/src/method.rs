@@ -10,7 +10,7 @@ use std::rc::Rc;
 use rune::{El, Side, Span, TextEdit, TextStyle, Tx, col, el, icon, rich, row, text};
 use ui_base::dray_core::harness::Harness;
 use ui_base::icons::lucide;
-use ui_base::kit::{self, At, Button, Item, Menu, Size, Variant, focus_ring};
+use ui_base::kit::{self, At, Button, Item, Menu, Size, Variant, focus_ring, menu_trigger};
 use ui_base::{App, Reply, fade, json, radius, type_};
 
 use crate::machines::{LOCAL, call};
@@ -30,6 +30,16 @@ const LABEL_WIDTH: f32 = 80.0;
 /// A labelled control. `centred` lines the two up; a tall one starts level instead.
 pub fn field(app: &App, label: &str, wide: bool, centred: bool, control: El) -> El {
     laid_out(name(app, label), wide, centred, control)
+}
+
+/// [`field`] under a `<label>`: pressing its word goes to `of`, the control's key.
+pub fn labelled(app: &App, label: &str, of: &str, wide: bool, control: El) -> El {
+    let to = of.to_string();
+    let name = name(app, label)
+        .key(format!("{of}/label"))
+        .role("none")
+        .on_press(move |_: &mut App, tx: &mut Tx| tx.focus(to.clone(), false));
+    laid_out(name, wide, true, control)
 }
 
 fn name(app: &App, label: &str) -> El {
@@ -77,22 +87,18 @@ pub fn picker(
         line_height: 19.2,
         ..type_::medium(type_::UI)
     };
+    let said = current.map_or(placeholder, |item| &item.label);
     let shown = row()
         .grow(1.0)
         .min_w(0.0)
         .gap(4.0)
         .items_center()
         .justify_between()
-        .child(
-            text(current.map_or(placeholder, |item| &item.label))
-                .font(style)
-                .color(ink)
-                .truncate(),
-        )
+        .child(text(said).font(style).color(ink).truncate())
         .child(icon(&lucide::CHEVRON_DOWN, 14.0).color(look.var("--secondary-foreground")));
     let (id, laid) = (key.to_string(), key.to_string());
     let trigger = Button::new(key)
-        .name(label)
+        .name(format!("{label}: {said}"))
         .variant(Variant::Secondary)
         .size(Size::Sm)
         .menu_open(open)
@@ -101,8 +107,10 @@ pub fn picker(
         .on_layout(move |app: &mut App, [_, _, w, _]| {
             let widths = app.part_mut::<Widths>();
             widths.0.insert(laid.clone(), w);
-        })
-        .on_press(move |app: &mut App, _: &mut Tx| app.open_menu(id.clone(), At::Key(id.clone(), Side::Bottom)));
+        });
+    let trigger = menu_trigger(trigger, move |app: &mut App, _: &mut Tx| {
+        app.open_menu(id.clone(), At::Key(id.clone(), Side::Bottom));
+    });
     // Stacked, React's `flex-1` gives the button its words' height instead of 28.
     let trigger = if wide { trigger } else { trigger.h(21.2) };
 
@@ -123,7 +131,7 @@ pub fn picker(
         }
         app.float(|layer| list.build(look, layer, |app: &mut App, _| app.menu = None));
     }
-    field(app, label, wide, true, trigger)
+    labelled(app, label, key, wide, trigger)
 }
 
 /// How to sign in, one radio a way: `None` where there is only the one.
@@ -225,12 +233,7 @@ pub fn key_field(
     });
     // As the picker's: stacked, the box is its line and its padding.
     let input = if wide { input } else { input.h(28.0) };
-    // A `<label>`: its word focuses the field too.
-    let name = name(app, "Key")
-        .key(format!("{key}/label"))
-        .role("none")
-        .on_press(move |_: &mut App, tx: &mut Tx| tx.focus(label_for.clone(), false));
-    laid_out(name, wide, true, input)
+    labelled(app, "Key", &label_for, wide, input)
 }
 
 /// One sign-in's pick between the agent's own login and an API key, with the
