@@ -10,9 +10,10 @@ use std::time::Duration;
 
 use rune::Tx;
 use serde_json::{Value, json};
+use ui_base::dray_core::analytics::GateReason;
 use ui_base::sign_in::{ONBOARDED, SIGNED_IN};
 use ui_base::store::time::now_millis;
-use ui_base::{App, Cover, Nav, error_text};
+use ui_base::{App, Cover, Nav, Report, error_text};
 
 use crate::nudge::{self, SKIPPED};
 
@@ -58,12 +59,12 @@ pub enum Reason {
 }
 
 impl Reason {
-    fn id(self) -> &'static str {
+    fn said(self) -> GateReason {
         match self {
-            Reason::FirstLaunch => "first_launch",
-            Reason::Settings => "settings",
-            Reason::Required => "required",
-            Reason::SignedOut => "signed_out",
+            Reason::FirstLaunch => GateReason::FirstLaunch,
+            Reason::Settings => GateReason::Settings,
+            Reason::Required => GateReason::Required,
+            Reason::SignedOut => GateReason::SignedOut,
         }
     }
 }
@@ -324,16 +325,8 @@ pub fn settle(app: &mut App) {
     }
     gate.counted = showing;
     if let Some(reason) = showing {
-        track(app, "shown", reason);
+        app.report(Report::GateShown(reason.said()));
     }
-}
-
-fn track(app: &mut App, step: &str, reason: Reason) {
-    app.call(
-        "track_sign_in_gate",
-        json!({ "step": step, "reason": reason.id() }),
-        |_, _, _| {},
-    );
 }
 
 /// Starts a sign-in and opens its page in the browser.
@@ -392,7 +385,7 @@ pub fn cancel(app: &mut App) {
 /// Goes on without an account: for good online, for this run past a required gate.
 pub fn skip(app: &mut App) {
     if let Some(reason) = app.part::<Gate>().and_then(Gate::showing) {
-        track(app, "skipped", reason);
+        app.report(Report::GateSkipped(reason.said()));
     }
     app.prefs.set(SKIPPED, "1");
     // Clears an `offline` or failed sign-in, so a later gate opens fresh.

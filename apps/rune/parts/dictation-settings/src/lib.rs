@@ -2,6 +2,9 @@
 //!
 //! [`state`] is what it reads and writes, [`view`] what it draws.
 
+#[cfg(test)]
+#[path = "../fixtures/far.rs"]
+mod far;
 mod state;
 mod view;
 

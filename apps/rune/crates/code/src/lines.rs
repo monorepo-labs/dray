@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::rc::Rc;
 
+use rune::text::{RichLayoutOptions, measure_inline_with, measure_with};
 use rune::{
     Anim, Color, Cursor, El, Icon, InlineAlign, InlineBox, Shape, Span, TextStyle, Tx, col, el, icon, rich, row, text,
 };
@@ -12,7 +13,7 @@ use ui_theme::radius;
 
 use crate::highlight::{MAX_LINE, Paint};
 use crate::hunks::Text;
-use crate::look::CodeLook;
+use crate::look::{CodeLook, Inks};
 use crate::rows::{Kind, Line, Way};
 
 /// The coloured bar at the edge of a changed line.
@@ -24,6 +25,8 @@ const ELLIPSIS: Icon = Icon::svg(
     "diffs-ellipsis",
     r#"<svg viewBox="0 0 16 16" fill="currentColor"><path d="M4 8a2 2 0 1 1-4 0 2 2 0 0 1 4 0M10 8a2 2 0 1 1-4 0 2 2 0 0 1 4 0M16 8a2 2 0 1 1-4 0 2 2 0 0 1 4 0"/></svg>"#,
 );
+
+const NO_NEWLINE: &str = "No newline at end of file";
 
 /// Something pressed in a diff or a read view. Give it to [`crate::Opened::press`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,18 +45,25 @@ pub(crate) fn ch(font: TextStyle) -> f32 {
     rune::text::measure("0000000000", &[], font, None).0 / 10.0
 }
 
+/// Whether the face gives every plain character the same room.
+pub(crate) fn fixed(font: TextStyle) -> bool {
+    rune::text::ascii_metrics(font).is_some_and(|(.., fixed)| fixed)
+}
+
 pub(crate) fn digits(n: usize) -> usize {
     n.max(1).ilog10() as usize + 1
 }
 
 /// What every line of one view shares.
-pub(crate) struct Lines<'a, S> {
-    pub look: &'a CodeLook<'a>,
+pub(crate) struct Lines<S> {
+    pub look: Inks,
     /// Lines break at the edge, or run on under a scroll.
     pub wrap: bool,
     pub font: TextStyle,
     /// Its [`ch`].
     pub ch: f32,
+    /// Whether every plain character is one [`ch`] wide.
+    pub fixed: bool,
     /// Digits the number column has room for.
     pub digits: usize,
     /// Background between the numbers and the code.
@@ -84,7 +94,7 @@ impl CodeLine<'_> {
     }
 }
 
-impl<S: 'static> Lines<'_, S> {
+impl<S: 'static> Lines<S> {
     /// How wide the number column is.
     pub fn gutter_width(&self) -> f32 {
         (self.digits as f32 + 3.0) * self.ch + self.rule
@@ -124,6 +134,37 @@ impl<S: 'static> Lines<'_, S> {
             Kind::Removed => dashes(h, line, hue, under),
             _ => Shape::new().rect([0.0, 0.0, BAR, h], hue),
         })
+    }
+
+    /// The room code has in a view `width` across.
+    pub fn room(&self, width: f32) -> f32 {
+        width - self.gutter_width() - 2.0 * self.ch
+    }
+
+    /// How tall [`Lines::line`] draws it where its code has `room`.
+    pub fn height(&self, line: &CodeLine, room: f32) -> f32 {
+        self.measured(line, Some(room)).1.max(self.font.line_height)
+    }
+
+    /// How wide its code is where it does not wrap.
+    pub fn width(&self, line: &CodeLine) -> f32 {
+        self.measured(line, None).0
+    }
+
+    /// The size of a line's code. Only what might wrap or has odd characters is
+    /// laid out: a long file has thousands of the rest.
+    fn measured(&self, line: &CodeLine, room: Option<f32>) -> (f32, f32) {
+        let full = line.text.line(line.at).1;
+        let shown = if line.whole { full } else { cut(full) };
+        let cut = shown.len() < full.len() && self.press.is_some();
+        let tabs = Tabs::of(shown);
+        let wide = tabs.text.len() as f32 * self.ch;
+        if self.fixed && !cut && tabs.text.is_ascii() && room.is_none_or(|room| wide < room) {
+            return (wide, self.font.line_height);
+        }
+        let slot = cut.then(|| (tabs.text.len(), self.slot()));
+        let options = RichLayoutOptions::default().wrap_anywhere();
+        measure_inline_with(&tabs.text, &[], slot.as_slice(), self.font, room, options)
     }
 
     /// A line beside its number.
@@ -223,16 +264,31 @@ impl<S: 'static> Lines<'_, S> {
             code = code.uncopied(pad);
         }
         for (at, button) in buttons {
-            let slot = InlineBox::new(1.1 * self.font.line_height + self.ch, 0.6 * self.font.line_height)
-                .align(InlineAlign::TextCenter);
-            code = code.inline(at, slot, button);
+            code = code.inline(at, self.slot(), button);
         }
         code
     }
 
+    /// The place [`Lines::show_whole`] takes in its line.
+    fn slot(&self) -> InlineBox {
+        InlineBox::new(1.1 * self.font.line_height + self.ch, 0.6 * self.font.line_height)
+            .align(InlineAlign::TextCenter)
+    }
+
+    /// How tall [`Lines::no_newline`] is where its words have `room`.
+    pub fn no_newline_height(&self, room: f32) -> f32 {
+        let options = RichLayoutOptions::default().wrap_anywhere();
+        measure_with(NO_NEWLINE, &[], self.font, Some(room), options).1
+    }
+
+    /// How wide they are where they do not wrap.
+    pub fn no_newline_width(&self) -> f32 {
+        measure_with(NO_NEWLINE, &[], self.font, None, RichLayoutOptions::default()).0
+    }
+
     /// "No newline at end of file", in the colours of the line above it.
     pub fn no_newline(&self, kind: Kind) -> El {
-        let words = text("No newline at end of file")
+        let words = text(NO_NEWLINE)
             .font(self.font)
             .color(ui_theme::fade(self.look.fg, 0.6));
         let words = if self.wrap {
@@ -254,14 +310,15 @@ impl<S: 'static> Lines<'_, S> {
             .child(code)
     }
 
-    /// `n` lines the other side has and this one does not.
-    pub fn blank(&self, n: usize) -> El {
-        let (stripe, height) = (self.look.stripe, n as f32 * self.font.line_height);
+    /// `n` lines the other side has and this one does not, `over` more of them above.
+    pub fn blank(&self, n: usize, over: usize) -> El {
+        let line_height = self.font.line_height;
+        let (stripe, height, above) = (self.look.stripe, n as f32 * line_height, over as f32 * line_height);
         let stripes = el()
             .key("line")
             .grow(1.0)
             .clip_rounded(0.0)
-            .shape_with(move |[w, h], _| stripes(w, h, stripe));
+            .shape_with(move |[w, h], _| stripes(w, h, above, stripe));
         row()
             .w_full()
             .h(height)
@@ -375,10 +432,13 @@ fn dashes(height: f32, line: f32, hue: Color, under: Color) -> Shape {
 }
 
 /// `repeating-linear-gradient(-45deg, …)` in 8px tiles set 5px in: a 2px stripe
-/// of every 8, measured along either edge.
-fn stripes(width: f32, height: f32, ink: Color) -> Shape {
+/// of every 8, measured along either edge. `above` is how much of it is already drawn over this.
+fn stripes(width: f32, height: f32, above: f32, ink: Color) -> Shape {
     let mut shape = Shape::new();
-    let mut at = 6.0;
+    let mut at = (6.0 - above).rem_euclid(8.0);
+    if at > 7.0 {
+        at -= 8.0;
+    }
     while at < width + height + 2.0 {
         shape = shape.line(
             [at, 0.0],

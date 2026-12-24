@@ -5,10 +5,14 @@
 //! things in them (`--script`); a write a press sends is printed, not done.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use part_dictation_settings::{DictationSettings, body};
 use rune::{El, Tx, col};
 use ui_base::{App, Part, Place, Reply, Value, fixture, json, snapshot};
+
+#[path = "../fixtures/far.rs"]
+mod far;
 
 const SCENES: &str = include_str!("../fixtures/scenes.json");
 const STATUS: &str = include_str!("../fixtures/status.json");
@@ -50,12 +54,15 @@ fn scene(app: &mut App, name: &str) {
     }
     let cmds: Vec<String> = replies.keys().cloned().collect();
     let cmds: Vec<&str> = cmds.iter().map(String::as_str).collect();
-    app.answer_with(&cmds, move |cmd, args| {
+    let answer = Arc::new(move |cmd: &str, args: Value| {
         if WRITES.iter().any(|write| cmd.ends_with(write)) {
             eprintln!("sent {cmd} {args}");
         }
-        replies[cmd].clone()
+        replies.get(cmd).cloned().unwrap_or(snapshot::WAITING)
     });
+    let here = answer.clone();
+    app.answer_with(&cmds, move |cmd, args| here(cmd, args.clone()));
+    far::answer_far(app, move |cmd, args| answer(cmd, args));
     if scene["waiting"] == true {
         // Read only this machine, and draw without the mount that reads them all.
         if machines.contains_key("local") {
