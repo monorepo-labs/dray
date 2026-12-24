@@ -9,9 +9,11 @@ pub struct Dialog {
     key: String,
     title: String,
     description: Option<String>,
+    description_el: Option<El>,
     body: Vec<El>,
     footer: Vec<El>,
     width: f32,
+    gap: f32,
     alert: bool,
     dismissible: bool,
 }
@@ -22,9 +24,11 @@ impl Dialog {
             key: key.into(),
             title: title.into(),
             description: None,
+            description_el: None,
             body: Vec::new(),
             footer: Vec::new(),
             width: 400.0,
+            gap: 16.0,
             alert: false,
             dismissible: true,
         }
@@ -40,6 +44,13 @@ impl Dialog {
 
     pub fn description(mut self, text: impl Into<String>) -> Self {
         self.description = Some(text.into());
+        self
+    }
+
+    /// Draws the description as `e`, where part of it is set in another face.
+    /// [`Dialog::description`] still says it to a screen reader.
+    pub fn description_el(mut self, e: El) -> Self {
+        self.description_el = Some(e);
         self
     }
 
@@ -59,6 +70,12 @@ impl Dialog {
         self
     }
 
+    /// The space between its parts, where it is not 16.
+    pub fn gap(mut self, gap: f32) -> Self {
+        self.gap = gap;
+        self
+    }
+
     /// Neither Escape nor a press outside closes it.
     pub fn held(mut self) -> Self {
         self.dismissible = false;
@@ -73,7 +90,9 @@ impl Dialog {
                 .color(look.var("--popover-foreground"))
                 .wrap(),
         );
-        if let Some(d) = &self.description {
+        if let Some(e) = self.description_el {
+            head = head.child(e);
+        } else if let Some(d) = &self.description {
             head = head.child(text(d.clone()).font(type_::UI).color(c.muted_foreground).wrap());
         }
         let cross = !self.alert && self.dismissible;
@@ -81,7 +100,7 @@ impl Dialog {
             .w_full()
             .max_w(self.width)
             .padding(20.0)
-            .gap(16.0)
+            .gap(self.gap)
             .radius(radius::XL)
             .border(1.0, c.border)
             .child(if cross { head.pr(24.0) } else { head })
