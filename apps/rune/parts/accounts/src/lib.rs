@@ -176,7 +176,12 @@ fn opens(button: El, key: &str, also: impl Fn(&mut App) + 'static) -> El {
     })
 }
 
-/// A line of the tab that is only a failure.
-fn failure(app: &App, why: &str) -> El {
-    text(why).font(type_::UI).color(app.look().c.destructive).wrap().px(4.0)
+/// A line of the tab that is only a failure, `of` naming what failed.
+fn failure(app: &App, of: &str, why: &str) -> El {
+    text(why)
+        .key(format!("accounts/{of}-failed"))
+        .font(type_::UI)
+        .color(app.look().c.destructive)
+        .wrap()
+        .px(4.0)
 }

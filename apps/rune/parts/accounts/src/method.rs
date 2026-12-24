@@ -39,16 +39,17 @@ pub fn label(look: &Look, words: &str, of: String) -> El {
 /// whose label then sits a little down to meet the first. `of` is the control's
 /// key, where the label is one: pressing it goes there.
 pub fn field(look: &Look, room: Room, name: &str, of: Option<String>, centred: bool, control: El) -> El {
+    let key = format!("field/{name}");
     let label = match of {
         Some(key) => label(look, name, key),
         None => text(name),
     };
     let label = label.font(type_::UI).color(look.c.muted_foreground);
     if !room.wide() {
-        return col().w_full().gap(6.0).child(label).child(control.w_full());
+        return col().key(key).w_full().gap(6.0).child(label).child(control.w_full());
     }
     let label = el().w(LABEL).child(label);
-    let row = row().w_full().gap(GAP);
+    let row = row().key(key).w_full().gap(GAP);
     let row = if centred {
         row.items_center().child(label)
     } else {

@@ -23,15 +23,15 @@ pub fn view(app: &App, tab: &Tab) -> Vec<El> {
         out.extend(auto_merge(app));
     }
     // Asleep or waking, "not connected" is no news: Start says it.
-    out.extend(tab.error.as_deref().filter(|_| !away).map(|e| failure(app, e)));
+    out.extend(tab.error.as_deref().filter(|_| !away).map(|e| failure(app, "read", e)));
     out.extend(
         tab.acp
             .error
             .as_deref()
             .filter(|_| tab.form.is_none())
-            .map(|e| failure(app, e)),
+            .map(|e| failure(app, "add", e)),
     );
-    out.extend(tab.wake.error.as_deref().map(|e| failure(app, e)));
+    out.extend(tab.wake.error.as_deref().map(|e| failure(app, "wake", e)));
 
     match (&tab.agents, tab.signing_in()) {
         _ if away => out.push(waking(app, tab)),
@@ -53,14 +53,17 @@ pub fn view(app: &App, tab: &Tab) -> Vec<El> {
     if page {
         let updates =
             format!("Updates reach the agents that are on, on this {MACHINE}. Off, you update each one yourself");
-        out.push(notes([
-            note(
-                look,
-                &lucide::TOGGLE_RIGHT,
-                "Switch an agent off to hide it from the model picker",
-            ),
-            note(look, &lucide::DOWNLOAD, updates),
-        ]));
+        out.push(
+            notes([
+                note(
+                    look,
+                    &lucide::TOGGLE_RIGHT,
+                    "Switch an agent off to hide it from the model picker",
+                ),
+                note(look, &lucide::DOWNLOAD, updates),
+            ])
+            .key("accounts/notes"),
+        );
     }
     out
 }
@@ -69,6 +72,7 @@ pub fn view(app: &App, tab: &Tab) -> Vec<El> {
 fn waiting(app: &App, what: &str) -> El {
     let c = &app.look().c;
     row()
+        .key("accounts/waiting")
         .px(4.0)
         .py(16.0)
         .gap(8.0)
@@ -87,7 +91,7 @@ fn waking(app: &App, tab: &Tab) -> El {
         .size(Size::Sm)
         .build(app.look())
         .on_press(state::wake);
-    row().px(4.0).py(16.0).child(start)
+    row().key("accounts/waking").px(4.0).py(16.0).child(start)
 }
 
 fn auto_update(app: &App) -> El {
@@ -99,7 +103,7 @@ fn auto_update(app: &App) -> El {
         .icon(&dray::DOWNLOAD)
         .on_label(flip)
         .child(switch(look, "auto-update-agents", name, on).on_press(flip));
-    card(look, [row.build(look)])
+    card(look, [row.build(look)]).key("accounts/auto-update")
 }
 
 /// Each bot's Auto merge switch, the one its chat's merge cards carry. Only
@@ -136,9 +140,11 @@ fn auto_merge(app: &App) -> Option<El> {
             None => row,
         }
         .build(look)
+        .key(format!("{key}/row"))
     };
     let rows = card(look, bots.iter().map(row));
-    Some(Section::new("Auto merge").child(rows).build(look))
+    let section = Section::new("Auto merge").child(rows).build(look);
+    Some(section.key("accounts/auto-merge"))
 }
 
 fn tab_state(app: &App) -> Option<&State> {
@@ -190,6 +196,7 @@ fn agent_section(app: &App, tab: &Tab, agent: &AgentAccounts) -> El {
         None => section,
     }
     .build(look)
+    .key(format!("agent/{}", agent.harness))
 }
 
 fn account_rows(app: &App, tab: &Tab, agent: &AgentAccounts) -> Vec<El> {
@@ -235,12 +242,13 @@ fn nobody(app: &App, glyph: &'static rune::Icon, why: &str) -> El {
         .truncate()
         .grow(1.0)
         .min_w(0.0);
-    plain(IconTile::new(glyph).dim(true).build(look), why)
+    plain(IconTile::new(glyph).dim(true).build(look), why).key("nobody")
 }
 
 /// A failure under the rows, lined up with their words.
 fn under_error(app: &App, why: &str) -> El {
     text(why)
+        .key("error")
         .font(type_::XS)
         .color(app.look().c.destructive)
         .wrap()
@@ -277,6 +285,7 @@ fn account_row(
         let who = text(who).font(type_::XS).color(look.c.muted_foreground);
         row = row.detail(who.truncate().max_w_full());
     }
+    let key = format!("account/{id}");
     let busy = tab.busy();
     if tab.confirming.as_ref() == Some(&id) {
         let (of, provider) = (harness.unwrap_or_default().to_string(), account.provider.clone());
@@ -291,12 +300,13 @@ fn account_row(
         };
         return row
             .child(ask.build(look, sign_out, |app, _| set_confirming(app, None)))
-            .build(look);
+            .build(look)
+            .key(key);
     }
     // An extension's provider: its sign-in is the extension's, so every button
     // here would end in the agent saying it never heard of the provider.
     if account.signs_in_elsewhere {
-        return row.build(look);
+        return row.build(look).key(key);
     }
     if !signed_in {
         let button = Button::new(format!("account/{id}/in"))
@@ -305,9 +315,9 @@ fn account_row(
             .size(Size::Sm)
             .disabled(busy)
             .build(look);
-        return row.child(button.on_press(change)).build(look);
+        return row.child(button.on_press(change)).build(look).key(key);
     }
-    row.child(options(app, account, &id, busy, change)).build(look)
+    row.child(options(app, account, &id, busy, change)).build(look).key(key)
 }
 
 fn set_confirming(app: &mut App, id: Option<String>) {
@@ -455,5 +465,5 @@ fn github(app: &App, tab: &Tab) -> Option<El> {
     }
     rows.extend(github.error.as_deref().map(|e| under_error(app, e)));
     let section = Section::new("GitHub").icon(&dray::GIT_HUB);
-    Some(section.child(card(look, rows)).build(look))
+    Some(section.child(card(look, rows)).build(look).key("accounts/github"))
 }

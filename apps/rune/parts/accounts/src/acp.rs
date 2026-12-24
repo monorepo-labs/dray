@@ -198,4 +198,5 @@ fn agent_section(app: &App, tab: &Tab, agent: &Availability) -> El {
         .dim(!on)
         .children(on.then(|| card(look, [runs()])))
         .build(look)
+        .key(format!("agent/{harness}"))
 }

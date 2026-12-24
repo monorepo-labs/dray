@@ -45,6 +45,7 @@ pub fn view(app: &App, tab: &Tab, form: &Form, agent: &AgentAccounts) -> El {
         })
         .child(
             row()
+                .key("form/title")
                 .gap(8.0)
                 .items_center()
                 .child(marks::agent(&agent.harness, None, 16.0, c.muted_foreground))
@@ -132,7 +133,10 @@ pub fn view(app: &App, tab: &Tab, form: &Form, agent: &AgentAccounts) -> El {
             .disabled(!form.ready(agent) || tab.busy())
             .build(look)
             .on_press(state::submit_form);
-        return card(look, [out.child(row().w_full().justify_end().child(save))]);
+        return card(
+            look,
+            [out.child(row().key("form/foot").w_full().justify_end().child(save))],
+        );
     }
 
     // It ends at its own button: the sign-in happens over in the terminal, so
