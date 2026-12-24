@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use rune::{Color, El, Icon, Key, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune::{Color, El, Icon, Key, ScrollSpec, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
 use ui_icons::lucide;
 use ui_theme::{fade, radius, type_};
 
@@ -34,7 +34,9 @@ pub struct Item<S: 'static> {
     drawn: Option<Box<El>>,
     detail: Option<String>,
     icon: Option<&'static Icon>,
+    lead: Option<Box<El>>,
     hint: Option<String>,
+    note: Option<String>,
     checked: Option<bool>,
     danger: bool,
     disabled: bool,
@@ -55,7 +57,9 @@ impl<S: 'static> Item<S> {
             drawn: None,
             detail: None,
             icon: None,
+            lead: None,
             hint: None,
+            note: None,
             checked: None,
             danger: false,
             disabled: false,
@@ -87,9 +91,21 @@ impl<S: 'static> Item<S> {
         self
     }
 
+    /// A drawn mark where the icon goes: a bot's face, 16 points square.
+    pub fn lead(mut self, lead: El) -> Self {
+        self.lead = Some(Box::new(lead));
+        self
+    }
+
     /// The shortcut, or any quiet word at the row's end.
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
+        self
+    }
+
+    /// A quiet word at the row's end, as large as its label.
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
         self
     }
 
@@ -257,20 +273,7 @@ impl<S: 'static> Rows<'_, S> {
     /// The menu, and the submenu open off one of its rows.
     fn surface(&self, key: &str, entries: Vec<Entry<S>>, width: Option<f32>, open: Option<&str>) -> (El, Option<El>) {
         let c = &self.look.c;
-        let mut list = col()
-            .key(key)
-            .role("menu")
-            .focus_group()
-            // Under `web_focus` an opening menu holds the focus itself, and only
-            // something focusable hears the arrows.
-            .focusable(true)
-            .tab_index(-1)
-            .no_focus_ring()
-            .min_w(width.unwrap_or(128.0))
-            .padding(4.0);
-        if let Some(width) = width {
-            list = list.w(width);
-        }
+        let mut list = col().padding(4.0);
         let mut sub = None;
         for (i, entry) in entries.into_iter().enumerate() {
             list = list.child(match entry {
@@ -308,7 +311,30 @@ impl<S: 'static> Rows<'_, S> {
             });
         }
         let shadow = if key.ends_with(SUB) { SHADOW_LG } else { SHADOW_MD };
-        let surface = shadows(popover_surface(self.look, list), shadow)
+        // More rows than the window has room for scroll inside it.
+        let rows = col()
+            .key(format!("{key}/rows"))
+            .w_full()
+            .shrink()
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .child(list.w_full());
+        let mut menu = col()
+            .key(key)
+            .role("menu")
+            .focus_group()
+            // Under `web_focus` an opening menu holds the focus itself, and only
+            // something focusable hears the arrows.
+            .focusable(true)
+            .tab_index(-1)
+            .no_focus_ring()
+            .min_w(width.unwrap_or(128.0))
+            .min_h(0.0)
+            .child(rows);
+        if let Some(width) = width {
+            menu = menu.w(width);
+        }
+        let surface = shadows(popover_surface(self.look, menu), shadow)
             .radius(radius::LG)
             // Tailwind's `ring-1` is a shadow: it lies over the page, not over the menu.
             .outline(1.0, 0.0, fade(c.foreground, 0.1))
@@ -342,11 +368,14 @@ impl<S: 'static> Rows<'_, S> {
             .gap(6.0)
             .items_center()
             .children(item.icon.map(|i| icon(i, item.icon_size).color(ink)))
+            .children(item.lead.map(|m| *m))
             .child(item.content.unwrap_or_else(label));
         let trail = [
             item.cap.map(|cap| crate::kbd(self.look, &cap)),
             item.hint
                 .map(|hint| text(hint).font(type_::XS).color(c.muted_foreground)),
+            item.note
+                .map(|note| text(note).font(self.font).color(c.muted_foreground).shrink_by(0.0)),
             (item.checked == Some(true))
                 .then(|| glyph(&lucide::CHECK, if item.detail.is_some() { 14.0 } else { 16.0 })),
             has_sub.then(|| glyph(&lucide::CHEVRON_RIGHT, 16.0)),
