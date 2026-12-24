@@ -12,6 +12,7 @@ pub mod fixture;
 pub mod holiday;
 mod keys;
 mod listener;
+mod notice;
 mod part;
 mod prefs;
 mod presence;
@@ -32,6 +33,7 @@ pub use app::{App, Nav, OpenMenu, WindowFacts};
 pub use backdrop::over_backdrop;
 pub use keys::{SHORTCUTS, Shortcut, chord, keycaps, label, pressed};
 pub use listener::{Heard, Listener};
+pub use notice::{Notice, NoticeKind, Sound};
 pub use part::{
     Action, Cover, FileAsk, Landmark, ModelPick, More, Page, PanelTab, Part, Picture, Place, PullBody, Shown, TabFacts,
     TermAct, Tray, Typing, View, Work,

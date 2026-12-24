@@ -290,7 +290,7 @@ fn preview(app: &App, id: &str, chat: &Chat) -> Option<El> {
             let key = format!("{key}/{}/{}", block.block.message_id, block.block.index);
             note::thought(app, &key, &block.text, false, true)
         }
-        BlockType::ToolUse { name, .. } => Some(kit::shimmer(app.look(), &tools::streaming_label(name), type_::CHAT)),
+        BlockType::ToolUse { name, .. } => app.draw(Place::LiveCall(name, &block.text)),
     }
 }
 
@@ -476,7 +476,9 @@ fn work(app: &App, session: &str, turns: &Turns, item: &Item) -> El {
             let words = format!("{} {}", tools::label(name, pending), of.unwrap_or_default());
             Some(quiet(words))
         }),
-        _ => words(app, event).or_else(|| app.draw(Place::Row(session, event))),
+        _ => words(app, event)
+            .or_else(|| app.draw(Place::Work(session, turns, item)))
+            .or_else(|| app.draw(Place::Row(session, event))),
     };
     drawn.unwrap_or_else(rune::el)
 }

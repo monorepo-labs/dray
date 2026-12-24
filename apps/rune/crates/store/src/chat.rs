@@ -114,6 +114,16 @@ impl Chat {
         self.version += 1;
     }
 
+    /// Whole events in place of the ones a first read cut short.
+    pub fn complete(&mut self, events: Vec<AgentEvent>) {
+        for whole in events {
+            if let Some(cut) = self.events.iter_mut().find(|e| e.id == whole.id) {
+                *cut = Arc::new(whole);
+            }
+        }
+        self.version += 1;
+    }
+
     /// One live event.
     pub fn event(&mut self, event: AgentEvent) {
         let main = event.subagent.is_none();
