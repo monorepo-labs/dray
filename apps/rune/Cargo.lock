@@ -2537,9 +2537,16 @@ dependencies = [
 name = "part-files"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "log",
  "rune",
+ "rune-kit-core",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-code",
+ "ui-markdown",
+ "ui-text",
 ]
 
 [[package]]

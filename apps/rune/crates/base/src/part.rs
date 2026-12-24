@@ -95,6 +95,8 @@ pub enum Place<'a> {
     Sidebar,
     /// The foot of the sidebar.
     SidebarFoot,
+    /// The space's name in the titlebar, left of the gear. Nothing while no space exists.
+    SpaceSwitcher,
     Page(Page),
     View(View, &'a str),
     /// The panel beside a session's chat, with its tabs. Its body is a [`Place::Panel`].
@@ -137,6 +139,13 @@ pub enum Place<'a> {
     /// One terminal of a row on its own, where no session's browser sits beside
     /// it: a sign-in's, in a dialog. Its links leave for the system browser.
     Terminal(&'a str, &'a TermTab),
+    /// An open markdown file in the Files view, by its files key and path, as
+    /// its draft stands: rendered or in the editor, under what is stale about
+    /// it. `None` where it has no draft, and Files draws the text it read.
+    FileDoc(&'a str, &'a str),
+    /// What sits at the head of a list whose session the reader picks: a bot
+    /// row's Files or Diff tab, by its key. `None` for any other.
+    PickHead(&'a str),
     /// One pull request drawn whole, for the pull requests page's pane.
     PullBody(&'a PullBody<'a>),
     /// A model picker over a pick that is no session's. It answers with
@@ -148,6 +157,8 @@ pub enum Place<'a> {
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
     ComposerTools(Option<&'a str>),
+    /// The buttons at the foot of the icon rail, over the space and the gear.
+    RailFoot,
     /// Over the whole window: notices, dialogs, a picker.
     Overlay,
     /// The full-window page of a part whose [`Part::cover`] says it is up.
@@ -262,6 +273,16 @@ pub enum Action {
         id: String,
         alone: bool,
     },
+    /// Open a bot's chat, or the empty one a bot starts on.
+    OpenBot(String),
+    EditBot(String),
+    /// Ask whether to delete a bot.
+    DeleteBot(String),
+    /// About to show this project's task: the project filter goes to it, or to
+    /// All where it has no entry. Said before the task opens.
+    Follow(String),
+    /// The click a step through the projects makes.
+    Tick,
     /// A merge the reader pressed went through.
     Merged,
     Terminal(TermAct),
@@ -280,6 +301,22 @@ pub enum Action {
     PagePointer(Option<[f32; 2]>),
     /// The window came on screen, or went off it: hidden, minimised, or covered whole.
     WindowShown(bool),
+    /// Something done to one of a session's open files, by its files key.
+    File {
+        files: String,
+        path: String,
+        ask: FileAsk,
+    },
+    /// A read of an open file landed; its state is in `store.files`.
+    FileRead {
+        files: String,
+        path: String,
+    },
+    /// A tab of a session's row went, by its key there: what ⌘⇧T brings back.
+    TabClosed {
+        session: String,
+        key: String,
+    },
     /// The comments now ticked in a [`Place::PullBody`], by key.
     PickComments(Vec<String>),
     PickStartModel(ModelPick),
@@ -359,6 +396,15 @@ pub enum TermAct {
     Focus(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileAsk {
+    Activate,
+    /// Back in the row, without switching to it.
+    Reopen,
+    /// A part above `files` that takes this holds the tab open: unsaved edits.
+    Close,
+}
+
 /// The slow half of a command this machine answers itself. It runs on a thread
 /// of its own.
 pub type Work = Box<dyn FnOnce() -> Reply + Send>;
@@ -428,6 +474,9 @@ pub trait Part: Sync {
     /// One of the store's own reads landed: a reconnect brings its lists and
     /// transcripts as replies, which are no event.
     fn landed(&self, read: &Read, app: &mut App, tx: &mut Tx) {}
+
+    /// The pointer was let go, wherever it was, after what it pressed heard so.
+    fn released(&self, app: &mut App, tx: &mut Tx) {}
 
     /// A key no focused field took. Answer true to claim it.
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {

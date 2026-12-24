@@ -1,7 +1,7 @@
 use std::sync::{LazyLock, OnceLock};
 
 use dray_core::store::home_override;
-use rune::{App as Host, AppSpec, Cx, El, FontSmoothing, SystemMaterial, Titlebar, col, el};
+use rune::{App as Host, AppSpec, Cx, El, FontSmoothing, SystemMaterial, Titlebar, WindowPointerKind, col, el};
 use ui_theme::{fade, shell};
 
 use crate::listener::hearing;
@@ -63,6 +63,12 @@ pub fn run(parts: &'static [&'static dyn Part]) {
     let mut app = App::live(parts, prefs, &host);
     holiday::check(&mut app);
     let host = app.window_hooks(host);
+    let pointer = host.handle();
+    let host = host.on_window_pointer(move |e| {
+        if e.kind() == WindowPointerKind::Up {
+            pointer.update(|app, tx| app.released(tx));
+        }
+    });
     let clock = host.handle();
     std::thread::spawn(move || {
         loop {
