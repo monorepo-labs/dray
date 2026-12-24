@@ -26,7 +26,7 @@ pub enum Entry<S: 'static> {
 
 pub struct Item<S: 'static> {
     label: String,
-    drawn: Option<El>,
+    drawn: Option<Box<El>>,
     icon: Option<&'static Icon>,
     hint: Option<String>,
     checked: Option<bool>,
@@ -55,7 +55,7 @@ impl<S: 'static> Item<S> {
 
     /// The whole row as the caller draws it, padding included. The label goes on naming it.
     pub fn drawn(mut self, e: El) -> Self {
-        self.drawn = Some(e);
+        self.drawn = Some(Box::new(e));
         self
     }
 
@@ -282,7 +282,7 @@ impl<S: 'static> Rows<'_, S> {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
         }
         if let Some(drawn) = item.drawn {
-            e = drawn
+            e = (*drawn)
                 .radius(radius::MD)
                 .fill(if open { lit } else { Color::TRANSPARENT });
         }
