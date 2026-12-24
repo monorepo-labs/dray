@@ -291,7 +291,7 @@ impl Button {
         if self.busy {
             e = e.disabled(true);
         } else if self.disabled {
-            e = e.disabled(true).opacity(0.5);
+            e = e.disabled(true).layer_opacity(0.5);
         }
         match self.variant {
             Variant::Danger => e.focus_ring(3.0, 0.0, fade(c.destructive, 0.4)).focus_border(c.ring),
