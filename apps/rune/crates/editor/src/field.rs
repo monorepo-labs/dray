@@ -234,7 +234,7 @@ impl<'a, S: 'static> Field<'a, S> {
             (tell.clone(), tell.clone(), tell.clone(), tell.clone(), tell.clone());
         // With it Rune starts no drag of the selected text, so only while the
         // press is one that brings focus.
-        let field = if self.editor.held() {
+        let field = if self.editor.heard {
             field
         } else {
             let pressed = self.access.clone();
@@ -288,6 +288,7 @@ impl<'a, S: 'static> Field<'a, S> {
             .on_focus_change(move |s: &mut S, on, tx| {
                 let Some(editor) = (tell.access)(s) else { return };
                 let now = tx.frame_id();
+                editor.heard = on;
                 if !on && editor.escaped.take() == Some(now) {
                     editor.restoring = Some(now);
                     tx.focus(key.clone(), false);

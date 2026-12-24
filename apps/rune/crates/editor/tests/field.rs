@@ -155,6 +155,11 @@ impl App {
         self.0.state.drawn.take().expect("measured")
     }
 
+    /// How wide `text` is drawn, in an editor of its own.
+    fn measure_of(&self, text: &str) -> f32 {
+        App::on(text).measure().width
+    }
+
     fn value(&self) -> &str {
         self.0.state.editor.value()
     }
@@ -418,6 +423,42 @@ fn a_shift_click_takes_from_the_caret_there_was() {
         app.shift_down(x, y);
         app.up(x, y);
         assert_eq!(app.0.state.editor.selection(), want);
+    }
+}
+
+/// The tag the caret was left in opens, as by any other way back.
+#[test]
+fn a_shift_click_on_the_caret_opens_its_tag() {
+    let draft = "see @src/a.ts now";
+    let mut app = App::on("");
+    app.act(move |s, _| s.editor.set(draft, 10));
+    app.focus("other");
+    let edge = app.measure_of("see ") + 1.0;
+    let (_, y) = app.0.find("editor").unwrap();
+    app.shift_down(edge, y);
+    app.up(edge, y);
+    assert_eq!(app.now(), (draft, 4, vec![]));
+    assert_eq!(app.0.state.editor.selection(), (4, 4));
+}
+
+/// The field can go and come back without a word of its focus.
+#[test]
+fn a_click_on_a_field_shown_again_lands_where_it_is_drawn() {
+    let draft = "see @src/components/a.ts and then some";
+    for escape in [false, true] {
+        let mut app = App::on("");
+        app.act(move |s, _| s.editor.set(draft, 15));
+        app.0.state.hidden = true;
+        if escape {
+            app.press(Key::Escape);
+        }
+        app.act(|_, _| {});
+        app.0.state.hidden = false;
+        app.act(|_, _| {});
+        app.click(390.0);
+        assert_eq!(app.now(), (draft, draft.len(), vec!["a.ts"]), "escape {escape}");
+        app.focus("other");
+        assert!(!app.0.state.editor.focused());
     }
 }
 

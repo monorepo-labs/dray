@@ -79,8 +79,10 @@ pub struct Editor {
     /// Whether a tag can be open. Ahead of the field's own focus in
     /// [`Editor::focus`], and off while the window is not the one in use.
     focused: bool,
-    /// Whether the field has focus, in use or not.
+    /// Whether the field has focus or was given it, in use or not.
     held: bool,
+    /// Whether Rune last said it has.
+    pub(crate) heard: bool,
     /// The frame an Escape came in. Rune blurs the field in that same frame,
     /// and React never does.
     pub(crate) escaped: Option<u64>,
@@ -115,6 +117,7 @@ impl Editor {
             placed: Vec::new(),
             focused: false,
             held: false,
+            heard: false,
             escaped: None,
             restoring: None,
             pressed: None,
@@ -312,17 +315,15 @@ impl Editor {
     /// which `extends` the selection with Shift.
     pub(crate) fn press(&mut self, at: usize, extends: bool) {
         // As coming back by any other road, it starts from the caret alone.
-        self.edit.set_caret(drawn::drawn_at(&self.edit, self.caret));
-        if extends {
-            return;
-        }
+        let here = drawn::drawn_at(&self.edit, self.caret);
+        self.edit.set_caret(here);
         // Rune says nothing of a caret put where it was, and the tag it is on
         // would stay closed. A place inside a chip becomes one of its edges.
         let mut after = self.edit.clone();
-        after.set_caret(at);
+        after.set_selection(if extends { here } else { at }, at);
         if after.range() == self.edit.range() {
-            let away = if after.range().0 == 0 { after.text.len() } else { 0 };
-            self.edit.set_caret(away);
+            let away = if here == 0 { self.edit.text.len() } else { 0 };
+            self.edit.set_selection(here, away);
         }
     }
 
@@ -338,11 +339,6 @@ impl Editor {
             return false;
         }
         self.refocus(focused)
-    }
-
-    /// Whether the field has focus, whatever the window has.
-    pub(crate) fn held(&self) -> bool {
-        self.held
     }
 
     fn refocus(&mut self, focused: bool) -> bool {
