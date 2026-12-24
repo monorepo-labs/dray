@@ -10,7 +10,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { holdsWork, worktreeCost } from "@/lib/worktree";
+import { holdsWork, isUnchecked, worktreeCost } from "@/lib/worktree";
 import type { WorktreeDisposition } from "@/types/events";
 
 export type WorktreePrompt = {
@@ -76,7 +76,7 @@ export default function WorktreeDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>Delete this worktree?</AlertDialogTitle>
           <AlertDialogDescription>
-            {prompt?.disposition.unchecked ? (
+            {prompt && isUnchecked(prompt.disposition) ? (
               <>
                 <span className="text-destructive">Couldn't check for unsaved work.</span> Deletes{" "}
                 <span className="font-medium text-foreground">{prompt.worktreeName}</span> and its

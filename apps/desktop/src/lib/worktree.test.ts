@@ -40,10 +40,14 @@ describe("what git keeps to itself", () => {
   });
 
   // A remote server from before these counts sends neither.
-  it("reads an older server's counts as they were", () => {
-    const { ignoredFiles: _, submoduleCommits: __, unchecked: ___, ...older } = tree(2, 1);
-    expect(worktreeCost(older as ReturnType<typeof tree>)).toBe("2 uncommitted files and 1 commit on no other branch");
-    expect(holdsWork(older as ReturnType<typeof tree>)).toBe(true);
+  it("believes an older server's counts, not its zeros", () => {
+    const older = (files: number, commits: number) => {
+      const { ignoredFiles: _, submoduleCommits: __, unchecked: ___, ...rest } = tree(files, commits);
+      return rest as ReturnType<typeof tree>;
+    };
+    expect(worktreeNoticeDetail(older(2, 1))).toContain("2 uncommitted files and 1 commit on no other branch");
+    expect(holdsWork(older(0, 0))).toBe(true);
+    expect(worktreeNoticeDetail(older(0, 0))).toContain("Couldn't check");
   });
 
   it("never calls a tree git couldn't read empty", () => {

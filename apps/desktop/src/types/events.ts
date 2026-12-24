@@ -4101,7 +4101,9 @@ unpushedCommits: number,
  */
 submoduleCommits: number, 
 /**
- * Git could not say what the tree holds, so the counts mean nothing.
+ * Git could not say what the tree holds, so the counts mean nothing. A
+ * server from before this field missed ignored files and answered 0 where
+ * git failed, so its answer reads as unchecked too.
  */
 unchecked: boolean, 
 /**

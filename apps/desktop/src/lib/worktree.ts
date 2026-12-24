@@ -1,8 +1,14 @@
 import type { WorktreeDisposition } from "@/types/events";
 
-/// Whether deleting the tree takes anything, or git couldn't say.
+/// Whether nobody could say what the tree holds. A server from before
+/// `unchecked` answered 0 for ignored files and where git failed, so its zeros
+/// prove nothing; what it did count is real.
+export const isUnchecked = (disposition: WorktreeDisposition) =>
+  (disposition.unchecked as boolean | undefined) ?? worktreeCost(disposition) === null;
+
+/// Whether deleting the tree takes anything, or might.
 export const holdsWork = (disposition: WorktreeDisposition) =>
-  !!disposition.unchecked || worktreeCost(disposition) !== null;
+  isUnchecked(disposition) || worktreeCost(disposition) !== null;
 
 /// What a tree whose server never answered is drawn as.
 export const UNCHECKED: WorktreeDisposition = {
@@ -58,7 +64,7 @@ export function worktreeCost({
 /// reader is deciding in fifteen seconds and "some changes" is not a decision
 /// they can make.
 export function worktreeNoticeDetail(disposition: WorktreeDisposition): string {
-  if (disposition.unchecked) return "Couldn't check for unsaved work. The chat stays either way.";
+  if (isUnchecked(disposition)) return "Couldn't check for unsaved work. The chat stays either way.";
   const cost = worktreeCost(disposition);
 
   return cost

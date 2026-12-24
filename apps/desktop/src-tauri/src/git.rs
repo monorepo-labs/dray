@@ -1637,8 +1637,10 @@ pub struct WorktreeDisposition {
     /// the worktree's own and goes with it.
     #[serde(default)]
     pub submodule_commits: u32,
-    /// Git could not say what the tree holds, so the counts mean nothing.
-    #[serde(default)]
+    /// Git could not say what the tree holds, so the counts mean nothing. A
+    /// server from before this field missed ignored files and answered 0 where
+    /// git failed, so its answer reads as unchecked too.
+    #[serde(default = "unsaid")]
     pub unchecked: bool,
     /// The reason string on git's own lock, when one is held by a **live**
     /// process. `None` covers both the unlocked tree and the far commoner
@@ -1717,6 +1719,10 @@ fn is_managed_worktree(project_path: &Path, worktree_path: &Path) -> bool {
 
     worktree_path.parent() == Some(&worktrees_dir(project_path))
         && worktree_path.file_name().is_some()
+}
+
+fn unsaid() -> bool {
+    true
 }
 
 impl WorktreeDisposition {
@@ -1818,10 +1824,7 @@ async fn count_unsaved(worktree_path: &str, project_path: &str) -> Option<Worktr
     for sub in submodules(Path::new(worktree_path)).await? {
         let at = Path::new(worktree_path).join(&sub);
         ignored_files += self::ignored_files(&at, &Path::new(project_path).join(&sub)).await?;
-        let at = at.to_str()?;
-        submodule_commits +=
-            git_count(at, &["rev-list", "--count", "HEAD", "--branches", "--not", "--remotes", "--tags", "--"]).await?;
-        submodule_commits += count_changes(&git(at, &["stash", "list"]).await?);
+        submodule_commits += commits_only_in(at.to_str()?).await?;
     }
 
     Some(WorktreeDisposition {
@@ -1831,6 +1834,25 @@ async fn count_unsaved(worktree_path: &str, project_path: &str) -> Option<Worktr
         submodule_commits,
         ..Default::default()
     })
+}
+
+/// How many commits and stashes the submodule at `cwd` holds that its remote
+/// does not, or `None` where git cannot say. Its tags go with it too, but most
+/// came with the clone and may sit on no branch, so a tagged commit counts only
+/// where HEAD's reflog says it was made here.
+async fn commits_only_in(cwd: &str) -> Option<u32> {
+    let untagged = git_count(cwd, &["rev-list", "--count", "HEAD", "--branches", "--not", "--remotes", "--tags", "--"]).await?;
+    let stashes = count_changes(&git(cwd, &["stash", "list"]).await?);
+    let tagged = git(cwd, &["rev-list", "--tags", "--not", "--remotes", "--"]).await?;
+    let log = git(cwd, &["log", "-g", "--format=%H %gs", "HEAD", "--"]).await?;
+    let moves = ["checkout:", "clone:", "reset:"];
+    let made: HashSet<&str> = log
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .filter(|(_, why)| !moves.iter().any(|m| why.starts_with(m)))
+        .map(|(sha, _)| sha)
+        .collect();
+    Some(untagged + stashes + tagged.lines().filter(|sha| made.contains(sha)).count() as u32)
 }
 
 /// Ignored files in `tree` worth naming before it goes, or `None` where git
@@ -3654,6 +3676,18 @@ pub(crate) mod tests {
         run(lib, &["update-ref", "refs/remotes/origin/pushed", "HEAD"]).await.unwrap();
         assert_eq!(commits(worktree_disposition(tree, at).await), (1, 1), "a pushed one is safe");
 
+        // A tag the clone brought, on no branch, is the remote's. One made here is not.
+        let base = git_line(lib, &["rev-parse", "HEAD~"]).await.unwrap();
+        let theirs = git_line(lib, &["commit-tree", "HEAD^{tree}", "-p", &base, "-m", "release"]).await.unwrap();
+        run(lib, &["tag", "v1", &theirs]).await.unwrap();
+        run(lib, &["checkout", "-q", "v1"]).await.unwrap();
+        assert_eq!(commits(worktree_disposition(tree, at).await), (1, 1), "a fetched tag");
+        run(lib, &["commit", "-q", "--allow-empty", "-m", "tagged here"]).await.unwrap();
+        run(lib, &["tag", "mine"]).await.unwrap();
+        run(lib, &["checkout", "-q", &base]).await.unwrap();
+        assert_eq!(commits(worktree_disposition(tree, at).await), (2, 2), "only a tag made here holds it");
+        run(lib, &["tag", "-d", "mine"]).await.unwrap();
+
         fs::write(path.join("lib/keep.txt"), "stashed\n").await.unwrap();
         run(lib, &["stash", "-q"]).await.unwrap();
         assert_eq!(commits(worktree_disposition(tree, at).await), (2, 2), "its stash is its own");
@@ -3699,14 +3733,16 @@ pub(crate) mod tests {
         fs::remove_dir_all(&dir).await.ok();
     }
 
-    /// Another machine's answer: one from before these counts reads as it was,
-    /// and one naming no count is refused rather than read as zero.
+    /// Another machine's answer: one from before `unchecked` could answer 0 for
+    /// an `.env`, so its zeros prove nothing.
     #[test]
-    fn an_older_servers_cost_still_reads() {
+    fn an_older_servers_zeros_are_not_believed() {
         let read = |raw: &str| serde_json::from_str::<WorktreeDisposition>(raw);
-        let cost = |files| read(&format!(r#"{{"exists":true,"changedFiles":{files},"unpushedCommits":0,"lockedBy":null}}"#));
-        assert!(!cost("0").unwrap().holds_work());
-        assert!(cost("2").unwrap().holds_work());
+        let older = |exists| read(&format!(r#"{{"exists":{exists},"changedFiles":0,"unpushedCommits":0,"lockedBy":null}}"#)).unwrap();
+        assert!(older(true).holds_work());
+        assert!(!older(false).holds_work(), "nothing there to lose");
+        let now = serde_json::to_string(&WorktreeDisposition { exists: true, ..Default::default() }).unwrap();
+        assert!(!read(&now).unwrap().holds_work());
         read(r#"{"exists":true,"changedFiles":0}"#).unwrap_err();
     }
 
