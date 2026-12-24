@@ -5,7 +5,11 @@
 //! swaps the two elements as it renders. Rune's markdown can swap an image
 //! alone, so each upload is rewritten as one whose address is its place in a list.
 
-use ui_markdown::markdown::{Block, parse};
+use std::cell::RefCell;
+use std::ops::Range;
+use std::rc::Rc;
+
+use rune_markdown::{Event, Options, Parser, Tag, TagEnd};
 
 /// An upload named in a description.
 #[derive(Clone, Debug, PartialEq)]
@@ -15,11 +19,51 @@ pub struct Upload {
     pub picture: bool,
 }
 
+/// A description with its uploads swapped for images to be drawn over, and the list.
+#[derive(Debug, PartialEq)]
+pub struct Rewritten {
+    pub text: String,
+    pub found: Vec<Upload>,
+}
+
 const SCHEME: &str = "dray-upload:";
+const HOST: &str = "uploads.linear.app";
+/// How many descriptions are kept rewritten, more than are ever open at once.
+const KEPT: usize = 16;
+
+thread_local! {
+    /// The newest last. A description is drawn on every redraw and read once.
+    static HELD: RefCell<Vec<(String, Rc<Rewritten>)>> = const { RefCell::new(Vec::new()) };
+}
 
 /// Which upload a rewritten image stands for.
 pub fn index_of(src: &str) -> Option<usize> {
     src.strip_prefix(SCHEME)?.parse().ok()
+}
+
+/// `source` rewritten, or `None` where it names no upload.
+pub fn read(source: &str) -> Option<Rc<Rewritten>> {
+    let host = HOST.as_bytes();
+    if !source
+        .as_bytes()
+        .windows(host.len())
+        .any(|w| w.eq_ignore_ascii_case(host))
+    {
+        return None;
+    }
+    let read = HELD.with_borrow_mut(|held| {
+        if let Some(at) = held.iter().position(|(of, _)| of == source) {
+            let kept = held.remove(at);
+            held.push(kept);
+        } else {
+            if held.len() == KEPT {
+                held.remove(0);
+            }
+            held.push((source.into(), Rc::new(rewrite(source))));
+        }
+        held.last().map(|(_, read)| read.clone())
+    });
+    read.filter(|r| !r.found.is_empty())
 }
 
 /// Whether `url` is one of Linear's uploads. By the whole host, as Rust's
@@ -35,211 +79,92 @@ fn is_upload(url: &str) -> bool {
     } else {
         ":80"
     };
-    host.strip_suffix(port).unwrap_or(&host) == "uploads.linear.app"
+    host.strip_suffix(port).unwrap_or(&host) == HOST
 }
 
-/// `source` with its uploads swapped for images to be drawn over, and the list.
-pub fn rewrite(source: &str) -> (String, Vec<Upload>) {
-    let mut out = String::with_capacity(source.len());
-    let mut found = Vec::new();
-    let mut fence: Option<(char, usize)> = None;
-    let mut prose = String::new();
-    for line in source.split_inclusive('\n') {
-        let mark = line.trim_start_matches([' ', '\t', '>']);
-        let first = mark.chars().next().filter(|c| matches!(c, '`' | '~'));
-        let run = first.map_or(0, |c| mark.chars().take_while(|m| *m == c).count());
-        match fence {
-            Some((c, n)) => {
-                out.push_str(line);
-                if first == Some(c) && run >= n && mark[run..].trim().is_empty() {
-                    fence = None;
-                }
-            }
-            // A backtick fence's own line holds no other backtick, or it is code in a sentence.
-            None if run >= 3 && !(first == Some('`') && mark[run..].contains('`')) => {
-                swap(&prose, &mut out, &mut found);
-                prose.clear();
-                out.push_str(line);
-                fence = first.map(|c| (c, run));
-            }
-            None => prose.push_str(line),
-        }
-    }
-    swap(&prose, &mut out, &mut found);
-    (out, found)
-}
-
-fn swap(prose: &str, out: &mut String, found: &mut Vec<Upload>) {
-    let mut at = 0;
-    while let Some(c) = prose[at..].chars().next() {
-        let rest = &prose[at..];
-        let mut keep = c.len_utf8();
-        match c {
-            '\\' => keep += rest[1..].chars().next().map_or(0, char::len_utf8),
-            '`' => {
-                let run = rest.bytes().take_while(|b| *b == b'`').count();
-                keep = code_end(rest, run).unwrap_or(run);
-            }
-            '!' if rest[1..].starts_with('[') => match link(&rest[1..]) {
-                Some((alt, url, len)) if is_upload(&url) => {
-                    push(out, found, url, plain(alt).unwrap_or_else(|| alt.to_string()), true);
-                    at += 1 + len;
-                    continue;
-                }
-                // The `[` after it is an image's, never a link's.
-                _ => keep = 2,
-            },
-            '[' => {
-                if let Some((label, url, len)) = link(rest).filter(|(_, url, _)| is_upload(url)) {
-                    // Named by its text, which holds the file's name; by its address
-                    // where that is more than text.
-                    let name = plain(label).unwrap_or_else(|| url.clone());
-                    push(out, found, url, name, false);
-                    at += len;
-                    continue;
-                }
-            }
-            '<' => {
-                let end = rest.find(['>', ' ', '\n']).filter(|e| rest[*e..].starts_with('>'));
-                if let Some(url) = end.map(|e| &rest[1..e]).filter(|url| is_upload(url)) {
-                    push(out, found, url.into(), url.into(), false);
-                    at += url.len() + 2;
-                    continue;
-                }
-            }
-            'h' | 'H' if opens_word(&prose[..at]) => {
-                if let Some(url) = bare(rest).filter(|url| is_upload(url)) {
-                    push(out, found, url.into(), url.into(), false);
-                    at += url.len();
-                    continue;
-                }
-            }
-            _ => {}
-        }
-        out.push_str(&rest[..keep]);
-        at += keep;
-    }
-}
-
-fn push(out: &mut String, found: &mut Vec<Upload>, url: String, name: String, picture: bool) {
-    let n = found.len();
-    out.push_str(&format!("![{n}]({SCHEME}{n})"));
-    found.push(Upload { url, name, picture });
-}
-
-/// Where the code span opened by `run` backticks ends.
-fn code_end(rest: &str, run: usize) -> Option<usize> {
-    let mut at = run;
-    while let Some(next) = rest[at..].find('`') {
-        let start = at + next;
-        let len = rest[start..].bytes().take_while(|b| *b == b'`').count();
-        // A blank line ends the paragraph, and with it the span.
-        if rest[at..start].contains("\n\n") {
-            return None;
-        }
-        at = start + len;
-        if len == run {
-            return Some(at);
-        }
-    }
-    None
-}
-
-/// `[label](address "title")` at the start of `s`: its label, address and length.
-fn link(s: &str) -> Option<(&str, String, usize)> {
-    let mut depth = 0;
-    let mut chars = s.char_indices();
-    let close = loop {
-        let (i, c) = chars.next()?;
-        match c {
-            '\\' => drop(chars.next()),
-            '[' => depth += 1,
-            ']' if depth == 1 => break i,
-            ']' => depth -= 1,
-            _ => {}
-        }
+/// Read by the parser Rune's markdown draws with, so what is code there is code here.
+fn rewrite(source: &str) -> Rewritten {
+    let options = Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TABLES
+        | Options::ENABLE_TASKLISTS
+        | Options::TABLES_INTERRUPT_PARAGRAPH
+        | Options::NO_TABLE_CELL_PADDING
+        | Options::ENABLE_AUTOLINKS;
+    let mut events = Parser::new_ext(source, options).into_offset_iter();
+    let mut read = Rewritten {
+        text: String::with_capacity(source.len()),
+        found: Vec::new(),
     };
-    let inner = s[close + 1..].strip_prefix('(')?;
-    let from = close + 2 + (inner.len() - inner.trim_start().len());
-    let (url, mut at) = match s[from..].strip_prefix('<') {
-        Some(angled) => {
-            let end = angled.find(['>', '\n']).filter(|e| angled[*e..].starts_with('>'))?;
-            (&angled[..end], from + end + 2)
-        }
-        None => {
-            let mut depth = 0;
-            let end = s[from..].find(|c: char| {
-                depth += (c == '(') as i32 - (c == ')') as i32;
-                depth < 0 || c.is_whitespace()
-            })?;
-            (&s[from..from + end], from + end)
-        }
-    };
-    let tail = s[at..].trim_start();
-    at = s.len() - tail.len();
-    let quote = tail.chars().next().filter(|c| matches!(c, '"' | '\'' | '('));
-    if let Some(q) = quote {
-        let end = if q == '(' { ')' } else { q };
-        at += 1 + tail[1..].find(end)? + 1;
-        at = s.len() - s[at..].trim_start().len();
-    }
-    s[at..]
-        .starts_with(')')
-        .then(|| (&s[1..close], url.to_string(), at + 1))
-}
-
-/// Text as it reads, or `None` where it is marked up.
-fn plain(label: &str) -> Option<String> {
-    // Rune takes `\[` for math, so what is escaped goes past it as another letter.
-    const HIDDEN: u32 = 0xE000;
-    let mut hidden = String::with_capacity(label.len());
-    let mut chars = label.chars().peekable();
-    while let Some(c) = chars.next() {
-        match chars.next_if(|next| c == '\\' && next.is_ascii_punctuation()) {
-            Some(next) => hidden.extend(char::from_u32(HIDDEN + next as u32)),
-            None => hidden.push(c),
-        }
-    }
-    let shown = |c: char| match (c as u32).checked_sub(HIDDEN) {
-        Some(ascii @ 0..128) => ascii as u8 as char,
-        _ => c,
-    };
-    // Behind a word, so a leading `1.` or `#` is not taken for a list or a heading.
-    match parse(&format!("x {hidden}")).as_slice() {
-        [Block::Para(inline)] if inline.spans.is_empty() && inline.links.is_empty() => {
-            Some(inline.text.get(2..).unwrap_or_default().chars().map(shown).collect())
-        }
-        _ => None,
-    }
-}
-
-fn opens_word(before: &str) -> bool {
-    before
-        .chars()
-        .next_back()
-        .is_none_or(|c| c.is_whitespace() || matches!(c, '*' | '_' | '~' | '('))
-}
-
-/// A bare address at the start of `s`, less the punctuation a sentence puts after one.
-fn bare(s: &str) -> Option<&str> {
-    let starts = |scheme: &str| s.get(..scheme.len()).is_some_and(|h| h.eq_ignore_ascii_case(scheme));
-    if !starts("https://") && !starts("http://") {
-        return None;
-    }
-    let end = s.find(|c: char| c.is_whitespace() || c == '<').unwrap_or(s.len());
-    let mut url = &s[..end];
-    loop {
-        let open = url.matches('(').count();
-        let cut = match url.chars().next_back() {
-            Some('?' | '!' | '.' | ',' | ':' | '*' | '_' | '~' | '\'' | '"' | ';') => true,
-            Some(')') => url.matches(')').count() > open,
-            _ => false,
+    let mut done = 0;
+    while let Some((event, range)) = events.next() {
+        let Event::Start(tag @ (Tag::Image { .. } | Tag::Link { .. })) = event else {
+            continue;
         };
-        if !cut {
-            return Some(url);
+        let picture = matches!(tag, Tag::Image { .. });
+        let (Tag::Image { dest_url, .. } | Tag::Link { dest_url, .. }) = tag else {
+            continue;
+        };
+        if !is_upload(&dest_url) {
+            continue;
         }
-        url = &url[..url.len() - 1];
+        let url = dest_url.into_owned();
+        let label = label(&mut events, picture);
+        // A file is named by its text, which holds its name, or by its address
+        // where that is more than text.
+        let name = match picture {
+            true => label.said,
+            false if label.marked || label.said.is_empty() => url.clone(),
+            false => label.said,
+        };
+        let n = read.found.len();
+        read.text.push_str(&source[done..range.start]);
+        read.text.push_str(&format!("![{n}]({SCHEME}{n})"));
+        read.found.push(Upload { url, name, picture });
+        done = range.end;
     }
+    read.text.push_str(&source[done..]);
+    read
+}
+
+struct Label {
+    said: String,
+    /// Whether anything in it is more than text.
+    marked: bool,
+}
+
+/// Reads the words of the link or image just opened, up to its end.
+fn label<'a>(events: &mut impl Iterator<Item = (Event<'a>, Range<usize>)>, picture: bool) -> Label {
+    let mut label = Label {
+        said: String::new(),
+        marked: false,
+    };
+    // An image's words can hold another image, a link's never another link.
+    let mut images = usize::from(picture);
+    for (event, _) in events {
+        match event {
+            Event::Text(text) => {
+                label.said.push_str(&text);
+                continue;
+            }
+            Event::SoftBreak => {
+                label.said.push(' ');
+                continue;
+            }
+            Event::HardBreak => label.said.push(' '),
+            Event::Code(text) => label.said.push_str(&text),
+            Event::Start(Tag::Image { .. }) => images += 1,
+            Event::End(TagEnd::Image) => {
+                images -= 1;
+                if picture && images == 0 {
+                    break;
+                }
+            }
+            Event::End(TagEnd::Link) if !picture => break,
+            _ => {}
+        }
+        label.marked = true;
+    }
+    label
 }
 
 #[cfg(test)]
@@ -249,15 +174,15 @@ mod tests {
     const PNG: &str = "https://uploads.linear.app/a/b.png";
 
     fn one(source: &str) -> Upload {
-        let (_, found) = rewrite(source);
+        let found = rewrite(source).found;
         assert_eq!(found.len(), 1, "{source}");
         found.into_iter().next().unwrap()
     }
 
     #[test]
     fn a_picture_and_a_file_are_told_apart() {
-        let (out, found) = rewrite(&format!("See ![the panel]({PNG}) and\n\n[crash.log]({PNG} \"x\")."));
-        assert_eq!(out, "See ![0](dray-upload:0) and\n\n![1](dray-upload:1).");
+        let Rewritten { text, found } = rewrite(&format!("See ![the panel]({PNG}) and\n\n[crash.log]({PNG} \"x\")."));
+        assert_eq!(text, "See ![0](dray-upload:0) and\n\n![1](dray-upload:1).");
         assert_eq!((found[0].name.as_str(), found[0].picture), ("the panel", true));
         assert_eq!((found[1].name.as_str(), found[1].picture), ("crash.log", false));
         assert_eq!(index_of("dray-upload:1"), Some(1));
@@ -274,8 +199,10 @@ mod tests {
             "/uploads.linear.app/a",
         ] {
             let source = format!("![a]({other}) [b]({other}) {other}");
-            assert_eq!(rewrite(&source), (source.clone(), vec![]), "{other}");
+            let read = rewrite(&source);
+            assert_eq!((read.text, read.found), (source, vec![]), "{other}");
         }
+        assert_eq!(one("![a](HTTPS://Uploads.Linear.App/a)").name, "a");
     }
 
     #[test]
@@ -285,12 +212,32 @@ mod tests {
             format!("``[a`]({PNG})``"),
             format!("```md\n![a]({PNG})\n```\n"),
             format!("~~~\n[a]({PNG})\n~~~"),
-            format!("\\[a]({PNG}").replace("https", "x"),
+            format!("Like so:\n\n    ![a]({PNG})\n"),
+            format!("- ```\n  ![a]({PNG})\n  ```\n"),
+            format!("1. ~~~md\n   {PNG}\n   ~~~\n"),
+            format!("> ```\n> ![a]({PNG})\n> ```\n"),
+            format!("- One\n\n      [a]({PNG})\n"),
         ] {
-            assert_eq!(rewrite(&source).0, source);
+            let read = rewrite(&source);
+            assert_eq!((read.text, read.found), (source, vec![]));
         }
-        // The fence closed, so what follows is prose again.
-        assert_eq!(one(&format!("```\ncode\n```\n![a]({PNG})")).name, "a");
+    }
+
+    #[test]
+    fn what_follows_code_is_prose_again() {
+        for code in [
+            "```\ncode\n```\n",
+            "- ```\n  code\n  ```\n\n",
+            "- ```\n  never closed\n\n",
+            "1. ~~~\n   code\n   ~~~\n2. ",
+            "Like so:\n\n    code\n\n",
+        ] {
+            let read = rewrite(&format!("{code}![a]({PNG})"));
+            assert_eq!(read.text, format!("{code}![0](dray-upload:0)"));
+            assert_eq!(read.found[0].name, "a");
+        }
+        // Indented as far, a sentence's second line is still the sentence.
+        assert_eq!(one(&format!("See\n    ![a]({PNG})")).name, "a");
     }
 
     #[test]
@@ -300,19 +247,58 @@ mod tests {
             "my [new] file.pdf"
         );
         assert_eq!(one(&format!("[1. notes.txt]({PNG})")).name, "1. notes.txt");
+        assert_eq!(one(&format!("[a_b_c &amp; d.txt]({PNG})")).name, "a_b_c & d.txt");
         assert_eq!(one(&format!("[**bold**]({PNG})")).name, PNG);
+        assert_eq!(one(&format!("[]({PNG})")).name, PNG);
+        assert_eq!(one(&format!("[![a](https://x.test/a.png)]({PNG})")).name, PNG);
         assert_eq!(one(&format!("Look at {PNG}.")).name, PNG);
+        assert_eq!(one(&format!("(see {PNG})")).name, PNG);
         assert_eq!(one(&format!("<{PNG}>")).name, PNG);
+        assert_eq!(one(&format!("[{PNG}]({PNG})")).name, PNG);
+        assert_eq!(one(&format!("[the log][1]\n\n[1]: {PNG}")).name, "the log");
+    }
+
+    #[test]
+    fn a_picture_is_named_by_its_words_alone() {
+        assert_eq!(one(&format!("![the **new** `panel`]({PNG})")).name, "the new panel");
+        assert_eq!(one(&format!("![]({PNG})")).name, "");
+        let read = rewrite(&format!("[![a]({PNG})](https://x.test)"));
+        assert_eq!(read.text, "[![0](dray-upload:0)](https://x.test)");
     }
 
     #[test]
     fn an_unclosed_link_is_text() {
-        for source in ["[a](https://uploads.linear.app/a", "![a", "[", "a ` b", "\\"] {
-            assert_eq!(
-                rewrite(source).0.contains("dray-upload"),
-                source.contains("(http"),
-                "{source}"
-            );
+        for source in ["![a", "[", "a ` b", "\\", "\\[a](b)"] {
+            assert_eq!(rewrite(source).text, source);
+        }
+        assert_eq!(
+            one("[a](https://uploads.linear.app/a").name,
+            "https://uploads.linear.app/a"
+        );
+    }
+
+    #[test]
+    fn a_description_is_read_once_and_only_where_it_names_an_upload() {
+        assert!(read("![a](https://x.test/a.png)").is_none());
+        assert!(read("uploads.linear.app is down").is_none());
+        let source = format!("![a]({PNG})");
+        let first = read(&source).unwrap();
+        for n in 0..KEPT - 1 {
+            read(&format!("{n} {PNG}"));
+        }
+        assert!(Rc::ptr_eq(&first, &read(&source).unwrap()));
+        assert_eq!(HELD.with_borrow(Vec::len), KEPT);
+    }
+
+    /// Each `[` was once searched to the end of the text, for minutes on this.
+    #[test]
+    fn a_text_of_open_brackets_is_read_at_once() {
+        for open in ["[", "![", "[a](", "`", "<", "- [", "[a]["] {
+            let source = format!("{}{PNG}", open.repeat(65_000 / open.len()));
+            let began = std::time::Instant::now();
+            rewrite(&source);
+            let took = began.elapsed();
+            assert!(took.as_secs() < 5, "{open} took {took:?}");
         }
     }
 }

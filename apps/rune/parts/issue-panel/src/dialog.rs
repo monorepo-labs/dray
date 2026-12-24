@@ -185,6 +185,11 @@ fn tracker_mark(look: &Theme, plugins: &Plugins, tracker: IssueTracker) -> El {
 
 /// Puts the form up, on what was being written or on a blank one.
 pub fn open(app: &mut App, tracker: IssueTracker, place: Option<String>) {
+    // Asked again with the form up, it stays as it is: another would take its
+    // place, and what it says went wrong or is filing with it.
+    if forms(app).open.is_some() {
+        return;
+    }
     let trackers = filing(app);
     let prefs = std::mem::take(&mut app.prefs);
     forms(app).open(&trackers, (tracker, place), |t, p| Draft::blank(&prefs, t, p));
@@ -684,6 +689,27 @@ mod tests {
         let form = forms(&mut app).open.as_ref().unwrap();
         assert_eq!((form.busy, form.failed.as_deref()), (false, Some("No.")));
         assert_eq!(form.draft.title, "Fix it");
+    }
+
+    #[test]
+    fn asking_for_a_form_with_one_up_leaves_it_as_it_is() {
+        let again = |app: &mut App| {
+            let ask = Action::NewIssue(Some((IssueTracker::Linear, Some("other".into()))));
+            app.act(ask, &mut Tx::default());
+        };
+        let mut app = file(Err("No.".into()));
+        again(&mut app);
+        let form = forms(&mut app).open.as_ref().unwrap();
+        assert_eq!(
+            (form.failed.as_deref(), form.draft.title.as_str()),
+            (Some("No."), "Fix it")
+        );
+
+        let mut app = file(ui_base::snapshot::WAITING);
+        let serial = forms(&mut app).open.as_ref().unwrap().serial;
+        again(&mut app);
+        let form = forms(&mut app).open.as_ref().unwrap();
+        assert_eq!((form.busy, form.serial), (true, serial));
     }
 
     fn title(forms: &Forms) -> &str {

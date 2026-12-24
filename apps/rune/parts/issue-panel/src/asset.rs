@@ -13,7 +13,9 @@ use base64::Engine;
 use serde::Deserialize;
 use ui_base::icons::lucide;
 use ui_base::kit::focus_ring;
-use ui_base::rune::{Cursor, El, FileDialogOptions, Image, ImageCache, LoopSpec, Tx, col, el, icon, row, text};
+use ui_base::rune::{
+    Cursor, El, FileDialogOptions, Image, ImageCache, ImageLimits, LoopSpec, Tx, col, el, icon, probe_raster, row, text,
+};
 use ui_base::theme::Theme;
 use ui_base::{Action, App, Shown, fade, json, radius, type_};
 use ui_markdown::markdown::Markdown;
@@ -22,6 +24,17 @@ use crate::uploads::{self, Upload};
 
 /// Held to a byte budget, the least recently shown going first.
 const BUDGET: usize = 32 * 1024 * 1024;
+/// The widest a pane draws a picture sharp, in points, and the pixels to each.
+/// A screenshot is decoded to that and no larger: whole, one can be 27MB.
+const WIDEST: f32 = 1024.0;
+const SCALE: f32 = 2.0;
+/// The longest side Rune draws, in pixels.
+const LONGEST: f32 = 8192.0;
+
+thread_local! {
+    /// What each upload stands on: the markdown gives way only to an image that is ready.
+    static DOT: Image = ImageCache::new(Arc::new(|| {})).rgba(1, 1, vec![0; 4]);
+}
 
 /// `fetch_issue_asset`'s answer.
 #[derive(Deserialize)]
@@ -35,15 +48,28 @@ struct Wire {
 pub struct Asset {
     bytes: u64,
     data_url: Arc<str>,
-    /// `None` for what is no picture.
-    picture: Option<Image>,
+    /// `None` for what is no picture, or one that can't be read.
+    picture: Option<Picture>,
+}
+
+impl Asset {
+    /// Its `data:` address, which is what React weighs, and its pixels.
+    fn size(&self) -> usize {
+        self.data_url.len() + self.picture.as_ref().map_or(0, |p| p.image.decoded_bytes())
+    }
+}
+
+/// A picture ready to draw.
+#[derive(Clone)]
+struct Picture {
+    image: Image,
+    /// Its own width, before any scaling.
+    width: f32,
 }
 
 struct Cached {
     generation: u64,
     asset: Option<Arc<Asset>>,
-    /// The length of its `data:` address, which is what React weighs.
-    size: usize,
     used: u64,
 }
 
@@ -69,7 +95,22 @@ impl Assets {
         self.out.insert(url.into(), generation) != Some(generation)
     }
 
-    fn land(&mut self, url: &str, asked: u64, now: u64, answer: Option<(Asset, usize)>) {
+    /// A card on screen draws `url`, until [`Assets::release`].
+    fn hold(&mut self, url: &str) {
+        *self.shown.entry(url.into()).or_default() += 1;
+    }
+
+    fn release(&mut self, url: &str) {
+        if let Some(cards) = self.shown.get_mut(url) {
+            *cards -= 1;
+            if *cards == 0 {
+                self.shown.remove(url);
+                self.trim();
+            }
+        }
+    }
+
+    fn land(&mut self, url: &str, asked: u64, now: u64, answer: Option<Asset>) {
         if self.out.get(url) == Some(&asked) {
             self.out.remove(url);
         }
@@ -77,11 +118,9 @@ impl Assets {
             return;
         }
         self.clock += 1;
-        let (asset, size) = answer.map_or((None, 0), |(a, size)| (Some(Arc::new(a)), size));
         let cached = Cached {
             generation: asked,
-            asset,
-            size: size + 1,
+            asset: answer.map(Arc::new),
             used: self.clock,
         };
         self.cache.insert(url.into(), cached);
@@ -89,13 +128,14 @@ impl Assets {
     }
 
     fn trim(&mut self) {
-        let mut total: usize = self.cache.values().map(|c| c.size).sum();
+        let size = |c: &Cached| 1 + c.asset.as_ref().map_or(0, |a| a.size());
+        let mut total: usize = self.cache.values().map(size).sum();
         while total > BUDGET {
             let idle = self.cache.iter().filter(|(url, _)| !self.shown.contains_key(*url));
             let Some(oldest) = idle.min_by_key(|(_, c)| c.used).map(|(url, _)| url.clone()) else {
                 return;
             };
-            total -= self.cache.remove(&oldest).map_or(0, |c| c.size);
+            total -= self.cache.remove(&oldest).map_or(0, |c| size(&c));
         }
     }
 
@@ -107,15 +147,10 @@ impl Assets {
         (held.and_then(|c| c.asset.clone()), loading)
     }
 
-    fn images(&mut self, app: Option<ui_base::rune::AppHandle<App>>) -> Arc<ImageCache> {
-        let images = self.images.get_or_insert_with(|| {
-            Arc::new(ImageCache::new(Arc::new(move || {
-                if let Some(app) = &app {
-                    app.wake();
-                }
-            })))
-        });
-        images.clone()
+    /// Nothing is woken as one is decoded: [`decode`] waits, and landing it redraws.
+    fn images(&mut self) -> Arc<ImageCache> {
+        let made = || Arc::new(ImageCache::new(Arc::new(|| {})));
+        self.images.get_or_insert_with(made).clone()
     }
 }
 
@@ -129,16 +164,65 @@ fn bytes_of(data_url: &str) -> Option<Vec<u8>> {
     base64::engine::general_purpose::STANDARD.decode(coded).ok()
 }
 
-/// Decodes an answer. Off the UI thread: an upload is up to 10MB.
-fn decode(wire: Wire, images: &ImageCache) -> (Asset, usize) {
+/// Reads an answer, its picture decoded. Off the UI thread: an upload is up to 10MB.
+fn decode(wire: Wire, images: &ImageCache) -> Asset {
     let bytes = wire.mime.starts_with("image/").then(|| bytes_of(&wire.data_url));
-    let asset = Asset {
+    Asset {
         bytes: wire.bytes,
-        picture: bytes.flatten().map(|b| images.load_mime(b, &wire.mime, 1024.0, 1.0)),
+        picture: bytes.flatten().and_then(|b| picture_of(b, &wire.mime, images)),
         data_url: wire.data_url.into(),
+    }
+}
+
+/// `bytes` as a picture no larger than it is drawn, or `None` where it is none.
+fn picture_of(bytes: Vec<u8>, mime: &str, images: &ImageCache) -> Option<Picture> {
+    let size = probe_raster(&bytes, limits()).ok();
+    let size = size.map(|i| i.upright_size.unwrap_or(i.encoded_size).map(|px| px as f32));
+    let image = match size {
+        Some([w, h]) if !moves(&bytes) || w.max(h) > LONGEST => {
+            let fits = (WIDEST * SCALE / w).min(LONGEST / w.max(h)).min(1.0);
+            images.load_scaled_with_limits(bytes, w.max(h) * fits, 1.0, limits())
+        }
+        // An animation is kept whole, since one scaled is its first frame alone.
+        _ => images.load_mime(bytes, mime, WIDEST, 1.0),
     };
-    let size = asset.data_url.len();
-    (asset, size)
+    image.wait().ok()?;
+    let width = size.or(image.intrinsic_size()).map_or(1.0, |[w, _]| w);
+    Some(Picture { image, width })
+}
+
+/// Rune refuses a picture over [`LONGEST`] a side. A whole page's screenshot can
+/// be taller, so it is read under looser limits and scaled down to that.
+fn limits() -> ImageLimits {
+    ImageLimits::new()
+        .with_max_source_side(u32::from(u16::MAX))
+        .with_max_source_pixels(200_000_000)
+        .with_max_source_alloc(800_000_000)
+}
+
+/// Whether it is an animation: a GIF, or a WebP or PNG that says it is one.
+fn moves(bytes: &[u8]) -> bool {
+    let webp = bytes.starts_with(b"RIFF") && bytes.get(12..16) == Some(b"VP8X");
+    let webp = webp && bytes.get(20).is_some_and(|flags| flags & 2 != 0);
+    bytes.starts_with(b"GIF8") || webp || apng(bytes)
+}
+
+/// Whether a PNG's `acTL` comes before its pixels.
+fn apng(bytes: &[u8]) -> bool {
+    let Some(mut rest) = bytes.strip_prefix(b"\x89PNG\r\n\x1a\n") else {
+        return false;
+    };
+    while let Some((head, after)) = rest.split_first_chunk::<8>() {
+        let [a, b, c, d, kind @ ..] = *head;
+        match &kind {
+            b"acTL" => return true,
+            b"IDAT" => return false,
+            _ => {}
+        }
+        let skip = (u32::from_be_bytes([a, b, c, d]) as usize).saturating_add(4);
+        rest = after.get(skip..).unwrap_or_default();
+    }
+    false
 }
 
 fn load(app: &mut App, url: String) {
@@ -154,15 +238,9 @@ fn load(app: &mut App, url: String) {
         let Some(wire) = reply.ok().and_then(|v| serde_json::from_value::<Wire>(v).ok()) else {
             return land(app, None);
         };
-        let handle = app.handle();
-        let images = app.part_mut::<Assets>().images(handle.clone());
-        let Some(handle) = handle else {
-            // A snapshot takes one frame, so it waits for the picture to be in it.
-            let answer = decode(wire, &images);
-            if let Some(picture) = &answer.0.picture {
-                let _ = picture.wait();
-            }
-            return land(app, Some(answer));
+        let images = app.part_mut::<Assets>().images();
+        let Some(handle) = app.handle() else {
+            return land(app, Some(decode(wire, &images)));
         };
         std::thread::spawn(move || {
             let answer = decode(wire, &images);
@@ -187,8 +265,8 @@ fn format_bytes(n: u64) -> String {
 /// A description with its uploads drawn in place.
 pub fn description(app: &App, key: &str, source: &str) -> El {
     let look = app.look();
-    let (source, found) = uploads::rewrite(source);
-    let doc = Markdown::new(source)
+    let read = uploads::read(source);
+    let doc = Markdown::new(read.as_ref().map_or(source, |r| r.text.as_str()))
         .key(key)
         .selectable(true)
         .on_link_tx(|app: &mut App, url, tx| app.act(Action::OpenUrl(url.into()), tx));
@@ -198,17 +276,19 @@ pub fn description(app: &App, key: &str, source: &str) -> El {
         .image_margin(16.0, 4.0)
         .link(look.c.foreground)
         .link_underline(fade(look.c.foreground, 0.0));
-    if found.is_empty() {
+    let Some(read) = read else {
         return doc.render(&style);
-    }
-    let drawn: Vec<_> = found
+    };
+    // Named by its address too: a place given another is another card, which
+    // reads the new one and lets go of the old.
+    let card = |n: usize, upload: &Upload| draw(app, &format!("{key}/upload/{n}/{}", upload.url), upload);
+    let drawn: Vec<_> = read
+        .found
         .iter()
         .enumerate()
-        .map(|(n, upload)| RefCell::new(Some(draw(app, &format!("{key}/upload/{n}"), upload))))
+        .map(|(n, upload)| RefCell::new(Some(card(n, upload))))
         .collect();
-    // The markdown gives way only to an image that is ready, so each stands on a dot.
-    let dot = ImageCache::new(Arc::new(|| {})).rgba(1, 1, vec![0; 4]);
-    doc.images(move |src| uploads::index_of(src).map(|_| dot.clone()))
+    doc.images(|src| uploads::index_of(src).map(|_| DOT.with(Image::clone)))
         .image_frame(move |plain, frame| {
             uploads::index_of(frame.src)
                 .and_then(|n| drawn.get(n)?.take())
@@ -225,18 +305,15 @@ fn draw(app: &App, key: &str, upload: &Upload) -> El {
         .map_or((None, true), |assets| assets.at(&upload.url, now));
     let picture = asset
         .as_ref()
-        .and_then(|a| Some((a.picture.clone()?, a.data_url.clone())));
-    let decoding = picture
-        .as_ref()
-        .is_some_and(|(p, _)| !p.is_ready() && p.error().is_none());
-    let shown = if upload.picture && (loading || decoding) {
+        .and_then(|a| Some((a.picture.as_ref()?, a.data_url.clone())));
+    let shown = if upload.picture && loading {
         el().w_full()
             .h(96.0)
             .radius(radius::LG)
             .fill(fade(look.c.muted, 0.5))
             .looping(LoopSpec::opacity(2.0, 0.0, 0.5, 1.0))
-    } else if let Some((picture, src)) = picture.filter(|(p, _)| upload.picture && p.error().is_none()) {
-        image(look, upload, &picture, src)
+    } else if let Some((picture, src)) = picture.filter(|_| upload.picture) {
+        image(look, upload, picture, src)
     } else {
         let name = match upload.name.as_str() {
             "" => "Image",
@@ -253,45 +330,36 @@ fn draw(app: &App, key: &str, upload: &Upload) -> El {
     col()
         .key(key)
         .w_full()
-        .on_mount(move |app: &mut App, _: &mut Tx| {
-            *app.part_mut::<Assets>().shown.entry(seen.clone()).or_default() += 1;
-        })
-        .on_unmount(move |app: &mut App, _: &mut Tx| {
-            let assets = app.part_mut::<Assets>();
-            if let Some(n) = assets.shown.get_mut(&gone) {
-                *n -= 1;
-                if *n == 0 {
-                    assets.shown.remove(&gone);
-                }
-            }
-        })
+        .on_mount(move |app: &mut App, _: &mut Tx| app.part_mut::<Assets>().hold(&seen))
+        .on_unmount(move |app: &mut App, _: &mut Tx| app.part_mut::<Assets>().release(&gone))
         .child(shown)
         .child(read)
 }
 
 /// The picture at its own size, up to the pane's width. A press opens it over the window.
-fn image(look: &Theme, upload: &Upload, picture: &Image, src: Arc<str>) -> El {
-    let [w, _] = picture.intrinsic_size().unwrap_or([1.0, 1.0]);
+fn image(look: &Theme, upload: &Upload, picture: &Picture, src: Arc<str>) -> El {
     let name = if upload.name.is_empty() { "Image" } else { &upload.name };
-    let opened = Shown {
-        src: src.to_string(),
-        name: name.to_string(),
-        video: false,
-    };
+    let opened = name.to_string();
     let shown = el()
         .key("picture")
         .role("button")
         .label(name)
         .w_full()
-        .max_w(w + 2.0)
+        .max_w(picture.width + 2.0)
         .px(1.0)
         .py(1.0)
         .radius(radius::LG)
         .border(1.0, look.c.border)
         .cursor(Cursor::ZoomIn)
-        .child(el().w_full().pixels(picture.pixels()).radius(radius::LG - 1.0))
+        .child(el().w_full().pixels(picture.image.pixels()).radius(radius::LG - 1.0))
         .on_press(move |app: &mut App, tx: &mut Tx| {
-            let items = vec![opened.clone()];
+            // The address is the whole picture, so it is copied out on a press alone.
+            let opened = Shown {
+                src: src.to_string(),
+                name: opened.clone(),
+                video: false,
+            };
+            let items = vec![opened];
             app.act(Action::ViewMedia { items, at: 0 }, tx);
         });
     row().w_full().child(focus_ring(look, shown))
@@ -378,17 +446,124 @@ fn not_saved(app: &mut App, why: &str, tx: &mut Tx) {
 
 #[cfg(test)]
 mod tests {
+    use ui_base::Value;
+    use ui_base::rune::{Cx, Env, Runtime};
+
     use super::*;
 
     const URL: &str = "https://uploads.linear.app/1.png";
 
-    fn asset(size: usize) -> Option<(Asset, usize)> {
-        let asset = Asset {
+    fn asset() -> Option<Asset> {
+        Some(Asset {
             bytes: 1,
             data_url: "data:text/plain;base64,aGk=".into(),
             picture: None,
+        })
+    }
+
+    /// One whose address is short and whose pixels are just over a third of the budget.
+    fn heavy() -> Option<Asset> {
+        let side = (BUDGET as f32 / 3.0 / 4.0).sqrt() as u32 + 1;
+        let image = ImageCache::new(Arc::new(|| {})).rgba(side, side, vec![0; (side * side * 4) as usize]);
+        image.wait().unwrap();
+        let picture = Some(Picture { image, width: 1.0 });
+        Some(Asset { picture, ..asset()? })
+    }
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(w, h)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    }
+
+    fn picture(bytes: Vec<u8>) -> Option<Picture> {
+        picture_of(bytes, "image/png", &ImageCache::new(Arc::new(|| {})))
+    }
+
+    fn answer(cmd: &str, args: &Value) -> ui_base::Reply {
+        assert_eq!(cmd, "fetch_issue_asset");
+        assert!(args["url"].is_string());
+        let coded = base64::engine::general_purpose::STANDARD.encode(png(40, 20));
+        Ok(json!({ "mime": "image/png", "dataUrl": format!("data:image/png;base64,{coded}"), "bytes": 1 }))
+    }
+
+    #[derive(Default)]
+    struct Source(String);
+
+    #[derive(Default)]
+    struct Clock(f64);
+
+    /// A pane drawing the description held in [`Source`].
+    fn pane(app: App) -> Runtime<App> {
+        let view = |app: &App, _: &mut Cx<App>| {
+            let source = app.part::<Source>().map_or("", |s| &s.0);
+            col().size(400.0, 600.0).child(description(app, "issue/1", source))
         };
-        Some((asset, size))
+        Runtime::new(app, view, (400.0, 600.0), Env::new(true, 1.0))
+    }
+
+    /// Draws `source` until what it replaced is gone, which takes Rune five frames.
+    fn write(pane: &mut Runtime<App>, source: String) {
+        pane.update(|app, _| app.part_mut::<Source>().0 = source);
+        for _ in 0..10 {
+            let at = &mut pane.state.part_mut::<Clock>().0;
+            *at += 1.0 / 60.0;
+            let at = *at;
+            pane.frame(at);
+        }
+    }
+
+    #[test]
+    fn a_place_given_another_address_reads_it_and_lets_go_of_the_old() {
+        let mut app = App::bare();
+        app.answer_with(&["fetch_issue_asset"], answer);
+        let mut pane = pane(app);
+        let other = "https://uploads.linear.app/2.png";
+        for url in [URL, other] {
+            write(&mut pane, format!("Look:\n\n![a]({url})"));
+            let assets = pane.state.part::<Assets>().unwrap();
+            assert_eq!(assets.shown, HashMap::from([(url.to_string(), 1)]));
+            assert!(assets.at(url, 0).0.is_some_and(|a| a.picture.is_some()));
+            let elements = pane.elements();
+            let drawn = elements.iter().filter(|e| e.key.as_deref() == Some("picture"));
+            assert_eq!(drawn.count(), 1, "{url} is a picture");
+        }
+        write(&mut pane, "Nothing.".into());
+        assert!(pane.state.part::<Assets>().unwrap().shown.is_empty());
+    }
+
+    #[test]
+    fn a_picture_is_decoded_no_wider_than_it_is_drawn() {
+        let held = picture(png(3456, 1944)).unwrap();
+        assert_eq!(held.width, 3456.0);
+        assert_eq!(held.image.size(), Some([2048, 1152]));
+        // With its smaller copies, which are a third as much again.
+        assert!((2048 * 1152 * 4..2048 * 1152 * 6).contains(&held.image.decoded_bytes()));
+        assert_eq!(picture(png(40, 20)).unwrap().image.size(), Some([40, 20]));
+    }
+
+    #[test]
+    fn a_whole_pages_screenshot_is_a_picture_too() {
+        let held = picture(png(1200, 12_000)).unwrap();
+        assert_eq!(held.width, 1200.0);
+        assert_eq!(held.image.size().map(|[_, h]| h), Some(8192));
+        assert!(picture(b"not one".to_vec()).is_none());
+    }
+
+    #[test]
+    fn an_animation_is_told_from_a_still() {
+        assert!(moves(b"GIF89a"));
+        assert!(moves(b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x02"));
+        assert!(!moves(b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x10"));
+        assert!(!moves(b"RIFF\0\0\0\0WEBPVP8L"));
+        let still = png(4, 4);
+        assert!(!moves(&still));
+        let mut apng = still[..33].to_vec();
+        apng.extend(b"\0\0\0\x08acTL\0\0\0\x02\0\0\0\0crc!");
+        apng.extend(&still[33..]);
+        assert!(moves(&apng));
     }
 
     /// `IssueAsset.test.ts`.
@@ -401,7 +576,7 @@ mod tests {
         assert!(assets.at(URL, 1).1, "still loading");
         assert!(!assets.begin(URL, 1), "asked for once");
 
-        assets.land(URL, 1, 1, asset(1));
+        assets.land(URL, 1, 1, asset());
         let (held, loading) = assets.at(URL, 1);
         assert!(held.is_some() && !loading);
     }
@@ -420,19 +595,24 @@ mod tests {
     #[test]
     fn the_oldest_goes_first_and_never_one_on_screen() {
         let mut assets = Assets::default();
-        assets.shown.insert("a".into(), 1);
+        assets.hold("a");
         for url in ["a", "b", "c", "d"] {
             assets.begin(url, 0);
-            assets.land(url, 0, 0, asset(BUDGET / 3));
+            assets.land(url, 0, 0, heavy());
         }
         let mut held: Vec<_> = assets.cache.keys().map(String::as_str).collect();
         held.sort_unstable();
         assert_eq!(held, ["a", "d"]);
+        // Off screen it goes as any other does, once there is no room for it.
+        assets.release("a");
+        assert_eq!(assets.cache.len(), 2);
+        assets.land("e", 0, 0, heavy());
+        assert!(!assets.cache.contains_key("a"));
     }
 
     #[test]
     fn a_files_bytes_come_out_of_its_address() {
-        let held = asset(1).unwrap().0;
+        let held = asset().unwrap();
         assert_eq!(bytes_of(&held.data_url).as_deref(), Some(&b"hi"[..]));
         assert_eq!(bytes_of("data:text/plain,hi"), None);
     }
