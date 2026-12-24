@@ -17,7 +17,11 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
         fonts: FONTS,
         families: ("Geist", "Geist Mono"),
         on_key: Some(|app, key, tx| app.key(key, tx)),
-        poll: Some(|app, clock, tx| app.tick(tx) | app.poll(clock, tx)),
+        poll: Some(|app, clock, tx| {
+            // What faces and orbs move on. It changes no state, so no view is rebuilt.
+            ui_faces::tick(clock, tx);
+            app.tick(tx) | app.poll(clock, tx)
+        }),
         ..AppSpec::new("Dray", (1200.0, 800.0), init, view)
     }
 }
@@ -139,6 +143,7 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         scale: cx.env().scale,
         focused: cx.window_focused(),
     });
+    ui_faces::reduce_motion(cx.is_reduced_motion());
     // A focused field that goes takes its focus with it, as in a browser. Rune
     // would pass it to the next control, and the rest of a passphrase with it.
     cx.no_focus_rescue();
