@@ -103,6 +103,17 @@ fn paged(page: Page) -> bool {
     matches!(page, Page::Issues | Page::Pulls)
 }
 
+/// Whether a page or view stays mounted once it is left. A terminal rests its
+/// shell when it goes, and the other two start and stop their reads on mounting,
+/// so hidden they would poll on, or come back stale.
+fn keeps(page: Page, view: View) -> bool {
+    match page {
+        Page::Issues => true,
+        Page::Pulls => false,
+        _ => !matches!(view, View::Terminal | View::Files),
+    }
+}
+
 /// Notes what is up, for [`main_column`] to keep once it is not.
 fn remember(app: &mut App) {
     let (page, view, row) = (app.nav.main(), view(app), row(app).to_string());
@@ -110,13 +121,14 @@ fn remember(app: &mut App) {
     if state.row != row {
         (state.row, state.views) = (row, Vec::new());
     }
+    if !keeps(page, view) {
+        return;
+    }
     if paged(page) {
         if !state.pages.contains(&page) {
             state.pages.push(page);
         }
-    // A terminal looks after itself: off screen its shell is let go of a while
-    // later, and its emulator holds the screen until then.
-    } else if view != View::Terminal && !state.views.contains(&view) {
+    } else if !state.views.contains(&view) {
         state.views.push(view);
     }
 }
@@ -229,30 +241,44 @@ fn main_column(app: &App, centered: bool, welcome: Option<El>) -> El {
     let (page, view, row) = (app.nav.main(), view(app), row(app));
     let kept = state(app);
     let layer = |key: String, on: bool| col().key(key).w_full().grow(1.0).min_h(0.0).min_w(0.0).hidden(!on);
+    let draw = |place: Place, on: bool| {
+        if on {
+            return app.draw(place);
+        }
+        // A menu left open in one off screen would float over the one that is on.
+        let floated = app.take_layer();
+        let drawn = app.draw(place);
+        app.take_layer();
+        app.float(|layer| *layer = floated);
+        drawn
+    };
     let mut layers = Vec::new();
     for each in [Page::Issues, Page::Pulls] {
         if page == each || kept.pages.contains(&each) {
-            layers.push(layer(format!("page/{each:?}"), page == each).children(app.draw(Place::Page(each))));
+            let on = page == each;
+            layers.push(layer(format!("page/{each:?}"), on).children(draw(Place::Page(each), on)));
         }
     }
-    let chat = !paged(page) && view == View::Chat;
-    if centered {
-        layers.push(layer("centered".into(), true).child(centered_page(app, page)));
-    } else if let Some(welcome) = welcome {
-        layers.push(layer("welcome".into(), true).child(welcome));
+    let chat = welcome.is_some() || !paged(page) && view == View::Chat;
+    // What stands in for the new task's chat, which has no transcript to draw.
+    let stand_in = if centered {
+        Some(("centered", centered_page(app, page)))
     } else {
-        let here = (!paged(page)).then_some(view);
-        let kept = kept.views.iter().filter(|_| kept.row == row);
-        let kept = kept.copied().filter(|v| Some(*v) != here);
-        for each in kept.chain(here) {
-            // What a session has open in these goes with it. The rest key what they hold themselves.
-            let key = match each {
-                View::Changes | View::Files | View::Run => format!("view/{each:?}/{row}"),
-                _ => format!("view/{each:?}"),
-            };
-            layers.push(layer(key, Some(each) == here).children(app.draw(Place::View(each, row))));
-        }
+        welcome.map(|welcome| ("welcome", welcome))
+    };
+    let here = (!paged(page) && stand_in.is_none()).then_some(view);
+    let views = kept.views.iter().filter(|_| kept.row == row).copied();
+    let views = views.filter(|v| Some(*v) != here && !(row == NEW_TASK_ROW && *v == View::Chat));
+    for each in views.chain(here) {
+        // What a session has open in these goes with it. The rest key what they hold themselves.
+        let key = match each {
+            View::Changes | View::Files | View::Run => format!("view/{each:?}/{row}"),
+            _ => format!("view/{each:?}"),
+        };
+        let on = Some(each) == here;
+        layers.push(layer(key, on).children(draw(Place::View(each, row), on)));
     }
+    layers.extend(stand_in.map(|(key, page)| layer(key.into(), true).child(page)));
     let foot = col().key("composer").w_full();
     let foot = match task(app) {
         _ if !chat || centered => None,

@@ -75,6 +75,7 @@ fn the_tab_row_starts_at_the_sheet_or_after_the_toggle() {
 
 thread_local! {
     static PANELS: Cell<usize> = const { Cell::new(0) };
+    static FLOATS: Cell<usize> = const { Cell::new(0) };
 }
 
 struct Search(TextEdit);
@@ -101,8 +102,18 @@ impl Part for Rest {
         let key = match place {
             Place::Page(Page::NewTask) => return Some(el().key("new-task").w_full().h(120.0)),
             Place::Page(page) => format!("{page:?}"),
-            Place::View(view, id) => format!("{view:?} {id}"),
+            Place::View(view, id) => {
+                if view == View::Changes {
+                    FLOATS.set(FLOATS.get() + 1);
+                    app.float(|layer| layer.push(el().key("floated").size(10.0, 10.0)));
+                }
+                format!("{view:?} {id}")
+            }
             Place::Composer(id) => return Some(el().key(format!("composer {id:?}")).w_full().h(100.0)),
+            Place::Titlebar => {
+                let (branch, cwd) = ("main", "dray://box/srv/app");
+                return app.draw(Place::BranchButton { branch, cwd });
+            }
             Place::PagePanel(Page::Issues) => {
                 PANELS.set(PANELS.get() + 1);
                 return Some(el().key("issue").w_full().h(40.0));
@@ -164,10 +175,10 @@ fn scrolled(rt: &Runtime<App>, key: &str) -> f64 {
 #[test]
 fn a_view_and_a_page_keep_their_place_while_another_is_up() {
     let mut rt = window();
-    act(&mut rt, Action::Show(View::Files));
+    act(&mut rt, Action::Show(View::Changes));
     rt.wheel(600.0, 400.0, -300.0);
     settle(&mut rt);
-    let at = scrolled(&rt, "Files idle");
+    let at = scrolled(&rt, "Changes idle");
     assert_ne!(at, 0.0, "it scrolled");
     let away = [
         Action::Show(View::Chat),
@@ -178,9 +189,9 @@ fn a_view_and_a_page_keep_their_place_while_another_is_up() {
     for action in away {
         let name = format!("{action:?}");
         act(&mut rt, action);
-        rt.update(|app, _| (app.nav.page, app.nav.view, app.nav.settings) = (Page::Task, View::Files, None));
+        rt.update(|app, _| (app.nav.page, app.nav.view, app.nav.settings) = (Page::Task, View::Changes, None));
         settle(&mut rt);
-        assert_eq!(scrolled(&rt, "Files idle"), at, "{name}");
+        assert_eq!(scrolled(&rt, "Changes idle"), at, "{name}");
     }
     act(&mut rt, Action::Go(Page::Issues));
     rt.wheel(600.0, 400.0, -300.0);
@@ -194,11 +205,38 @@ fn a_view_and_a_page_keep_their_place_while_another_is_up() {
 }
 
 #[test]
+fn a_view_off_screen_floats_nothing() {
+    let floats = |rt: &mut Runtime<App>| {
+        FLOATS.set(0);
+        rt.update(|app, _| app.now += 1);
+        rt.frame(1.0 / 60.0);
+        shown(rt, "floated")
+    };
+    let mut rt = window();
+    act(&mut rt, Action::Show(View::Changes));
+    assert!(floats(&mut rt));
+    act(&mut rt, Action::Show(View::Chat));
+    assert!(!floats(&mut rt));
+    assert_eq!(FLOATS.get(), 1, "though it is still drawn");
+}
+
+#[test]
 fn another_task_starts_with_none_of_the_last_ones_views() {
     let mut rt = window();
-    act(&mut rt, Action::Show(View::Files));
+    act(&mut rt, Action::Show(View::Changes));
     act(&mut rt, Action::Open("done".into()));
     assert_eq!(rt.state.part::<State>().unwrap().views, [View::Chat]);
+}
+
+#[test]
+fn a_view_that_reads_on_mounting_goes_when_it_is_left() {
+    let mut rt = window();
+    act(&mut rt, Action::Show(View::Files));
+    act(&mut rt, Action::Go(Page::Pulls));
+    act(&mut rt, Action::Show(View::Chat));
+    let drawn = |rt: &Runtime<App>, key: &str| rt.elements().iter().any(|e| e.key.as_deref() == Some(key));
+    act(&mut rt, Action::Open("idle".into()));
+    assert!(!drawn(&rt, "Files idle") && !drawn(&rt, "Pulls"));
 }
 
 #[test]
@@ -215,8 +253,14 @@ fn the_new_task_has_a_view_of_its_own() {
     assert_ne!(rt.state.nav.view, View::Browser);
     act(&mut rt, Action::Go(Page::NewTask));
     assert!(shown(&rt, "Browser new-task"));
+    rt.wheel(600.0, 400.0, -300.0);
+    settle(&mut rt);
+    let at = scrolled(&rt, "Browser new-task");
+    assert_ne!(at, 0.0);
     act(&mut rt, Action::Show(View::Chat));
     assert!(shown(&rt, "new-task"));
+    act(&mut rt, Action::Show(View::Browser));
+    assert_eq!(scrolled(&rt, "Browser new-task"), at);
 }
 
 #[test]
@@ -315,4 +359,17 @@ fn settings_and_new_bot_lie_over_the_page_they_opened_on() {
     app.tick(&mut Tx::default());
     assert_eq!(app.nav.main(), Page::Task);
     assert_eq!(task(&app), Some("idle"));
+}
+
+#[test]
+fn a_branch_on_another_machine_copies_the_path_alone() {
+    let mut rt = window();
+    let button = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("branch"));
+    let [x, y, w, h] = button.expect("in the titlebar").rect;
+    rt.pointer_move(x + w / 2.0, y + h / 2.0);
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    settle(&mut rt);
+    let copied = rt.take_copy_request().expect("a press copies");
+    assert_eq!(&*copied, "/srv/app");
 }

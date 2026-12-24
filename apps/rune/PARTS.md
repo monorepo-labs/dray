@@ -72,7 +72,7 @@ Palettes, light and dark, type, radii, shadows, glass, zoom. **Done**, bar a loo
 - `Theme` reads every token out of `App.css`; `element`, `bubble` and `branded_bubble` read what it sets on an element of its own.
 - `App::pick_palette`, `App::pick_mode` and `App::zoom` (`crates/base/src/appearance.rs`) hold the choice. `swatches` is the picker, for `settings` to mount.
 - `motion` has the shimmer and the other animations, `Theme::scroll_bar` and `scroll_bar_overlay` the two scroll bars.
-- On glass, lay `Theme::frame_scrim` on the frame's own pieces and never under a sheet. `shell` does not yet.
+- On glass, lay `Theme::frame_scrim` on the frame's own pieces and never under a sheet. Settings' page does not yet: it fills the whole window with `frame()`.
 - Nothing crossfades when the theme changes: React swaps the page in one paint.
 - Left, on a Mac's glass: tooltips, the composer card and toasts have no blur behind their see-through fill, so they need an opaque one or a material; the sidebar's rails mix their ink from `Theme::backdrop`, which is see-through there (use `c.background`); `window.rs` pins the window's appearance where React pins the whole app's (`AppHandle::set_color_scheme`).
 - Left everywhere: the system going light or dark fades where React swaps at once; `Theme::element` and `branded_bubble` run the whole cascade on every call, so keep their answer rather than ask once a row; `motion::shimmer` replaces any shimmer of a part's own; the swatches' focus keys are bare palette names.
@@ -319,17 +319,12 @@ Each needs only wave 1. Where a needed crate is still thin, use what is there an
 
 The window's frame. **Done.** What other jobs hang on it:
 
-- The frame itself is `ui_kit::frame` and draggable widths are `ui_base::resize`, for Settings, splits and Files to draw with too.
-- `tabs`: answer `Crumb`, set `app.sheet_corner` to 0 while the first tab is lit on the sheet's edge, draw tabs with `lit_tab`, put `BranchButton` at the row's end.
-- `right-panel`: answer `TitlebarEnd` with the panel's toggle, and `RightPanel` even while it is shut.
-- `splits`: set `panes.share` and `panes.chat_floor`, answer `SplitCards`. `Over(NewTask)` is where a drop on the new task shows.
-- `settings`: it has the whole window, the frame hidden under it. Draw `WindowButtons`, and go back to `nav.under`.
-- `bots`: `Page::NewBot` lies over the page it opened on. `Welcome` is Dray Bot's empty chat.
-- `holiday`: `Behind(NewTask)` and `Foot(NewTask)`.
-
-From `settings`: the gear should `act(Action::OpenSettings("servers"))` instead of setting `nav.page`, or closing Settings forgets the page under it. `ui_kit::tall_sheet` draws a page's sheet. `sheet()` clips itself, and a clip takes an element's own shadow: clip inside it, or its ring never shows.
-
-The pull requests page draws its pane beside its list, 512 wide by default, until the shell gives a page a sheet of its own and the titlebar its toggle.
+- The frame is `ui_kit::frame` and draggable widths are `ui_base::resize`, for Settings, splits and Files to draw with too.
+- **The main column keeps the pages and views the reader has been on, hidden** (`main_column`), so each has its scroll place on the way back. A task's own views go when another task opens. A kept part is drawn while it is off screen and `on_unmount` never fires, so ask `app.nav` before acting on a key or a timer. Terminal, Files and Pulls are left out (`keeps`), since they start and stop their work on mounting.
+- The new task has a view of its own, `app.new_task_view()`: a terminal lit in its row, or the browser. `Action::Show` sets it while the new task is up, and a task's view otherwise.
+- `app.nav.main()` is the page the frame shows, under New bot and Settings. Ask it, not `nav.page`, for what is on screen.
+- On glass the frame's own pieces wear `Theme::frame_scrim`. `DRAY_UI_GLASS=1 ./snap <part>` draws a Mac's window.
+- A page's panel is `PagePanel`, a sheet of its own beside the page's, and `None` with nothing picked.
 
 Files: `components/layout/AppShell.tsx` `components/layout/WindowControls.tsx` `components/layout/BranchButton.tsx` `components/ResizeHandle.tsx` `hooks/useFullscreen.ts` `lib/resize.ts`
 
@@ -339,6 +334,8 @@ Files: `components/layout/AppShell.tsx` `components/layout/WindowControls.tsx` `
 
 The task list: rows, stages, rails, menus, search, settled, drafts. **Works bar drafts, subtasks and PR marks.**
 
+From `shell`: `app.unfolded` is what opens the rail out for the search (`panes.sidebar.widen`). The rail's gear (`rail.rs`) sets `nav.page`: send `Action::OpenSettings("servers")`, or closing Settings forgets the page under it.
+
 Files: `components/Sidebar.tsx` `components/LineageRails.tsx`
 
 ### sidebar-bots
@@ -347,12 +344,10 @@ Files: `components/Sidebar.tsx` `components/LineageRails.tsx`
 
 Bot rows, the project filter, the space switcher, the 56px rail, swiping through the filter. Also from `Sidebar.tsx`. **Done**, bar what others hold:
 
-- `shell`: draw `Place::SpaceSwitcher` left of the gear (4px gap, not on the rail), hide its own gear on the rail, let the sidebar reach the window's bottom, and own dragging the edge into the rail.
 - `store-index`: `Action::Tick`, the filter's sound, plays nothing. `app.jumps`, the digits shown while the jump chord is held, is never filled.
 - `machines`: fill `store.offline`, and give a server's name where labels show its id.
 - `faces`: `dots.rs` is a stand-in for `DotTrack`.
 - `notices`: a change of space also dismisses the notices outside it (`App.tsx`'s `changeSpace`), and only `notices` knows them. Its #2548 adds `Action::SpaceChanged` for this: once in, `filter::change_space` sends it.
-- Once `shell`'s #2544 is in, the rail reads its width off `app.panes.sidebar`.
 - Anything that opens a task from outside the sidebar sends `Action::Follow` first, so the filter and space come along.
 - A card that sits on the rail draws at `Place::RailFoot`.
 - The bot dialogs take `Action::EditBot` and `DeleteBot`; the new task page reads `nav.new_bot`.
@@ -474,6 +469,8 @@ Files: `components/composer/AcpSignInNotice.tsx` `components/composer/AgentMissi
 
 The titlebar row: a task's views, subagent and bot-task tabs, breadcrumbs, ⌘W.
 
+From `shell`: answer `Titlebar` and `Crumb`, set `app.sheet_corner` to 0 while the first tab is lit on the sheet's edge, draw tabs with `ui_kit::frame::lit_tab`, and put `BranchButton` at the row's end. `app.views` holds the new task's view under `NEW_TASK_ROW`, for the row to fill with every task's.
+
 Files: `components/layout/ViewTabs.tsx` `lib/taskTabs.ts` `lib/tabOrder.ts`
 
 ### media
@@ -502,6 +499,8 @@ The panel's frame and tabs, the plan, attachments, More.
 
 From `pr-panel`: a task's pull requests are `ui_prs::prs(app, TASK_VIEW)`, right before the tab is opened. The tab's glyph and number (`prFace`) come from `ui_prs::pr_for`.
 
+From `shell`: answer `RightPanel` even while it is shut, which the frame hides, and `TitlebarEnd` with the panel's toggle. Its width, `ade.panelSide` and its handle are the frame's.
+
 Files: `components/RightPanel.tsx` `components/MorePanel.tsx` `components/PlanPanel.tsx` `components/AttachmentsPanel.tsx` `lib/plan.ts`
 
 ### runs
@@ -529,6 +528,8 @@ The Files view. **Works**: list, filter, tree, resize, code, pictures, video, fo
 Left here: a scrolled spot is kept per session and not per file, so a file opened over a scrolled page can start part way down; a new task does not end the view, so its video keeps playing; `watch_docs` is never sent an empty list; the panes scroll without `Theme::scroll_bar`; a markdown file is drawn whole, where React mounts a long one in sections.
 
 For `splits` and `bot-panel`: `scope()` gives every pick one name, so two on screen would drop each other's tree and watch, where React's split has `pick:<id>`. ⌘⇧←/→ reads only the session on screen.
+
+From `shell`: `src/resize.rs` can go for `ui_base::resize`, whose `taken_by` counts the panel's real width. The view loses its scroll place when it is left, until `arrive` and `leave` follow `app.nav` in `tick` rather than the mount; then add it to `keeps` in `parts/shell`.
 
 Files: `components/files/FilesView.tsx` `components/files/FileTree.tsx` `components/files/FileViewer.tsx` `hooks/useOpenFiles.ts` `lib/fileTree.ts`
 
@@ -577,6 +578,8 @@ The pull requests page. **Done**, over stand-ins:
 
 From `pr-panel`: the pane's own Refresh is `Action::RefreshPanel(PanelTab::Pull)`, and what it read is `ui_prs::prs(app, PAGE_VIEW)`, so the pane needs no read of its own. Until it does, an open pull request is read and polled twice, the pane's Refresh leaves the body as it was, and a merge in the body reaches the list only at its next poll: take `Action::Merged` or `pulls_read` and read the list again.
 
+From `shell`: draw the pane at `Place::PagePanel(Page::Pulls)` instead of beside the list, `None` while nothing is picked. The frame gives it a sheet, a handle and a width; its toggle goes at `TitlebarEnd`. The page loses its scroll place when it is left, until `reads::opened` and `closed` follow `app.nav` in `tick` rather than the mount; then add it to `keeps` in `parts/shell`.
+
 Files: `components/PullsView.tsx` `components/PullDetail.tsx` `hooks/usePrSearch.ts` `lib/prInbox.ts`
 
 ### pr-panel
@@ -598,6 +601,8 @@ Files: `components/PrPanel.tsx`
 The issues page, and starting a task from an issue.
 
 From `tracker-settings`: draw `Place::FirstTracker` before any tracker is on the page and `Place::TrackerSwitch` as its name. Raise the sign-in with `Action::ConnectTracker(id)`.
+
+From `shell`: the picked issue goes at `Place::PagePanel(Page::Issues)`, `None` while nothing is picked, and its toggle at `TitlebarEnd`.
 
 Files: `components/IssuesView.tsx` `components/IssueStart.tsx` `lib/issueStart.ts`
 
@@ -625,6 +630,8 @@ Files: `components/SettingsPage.tsx` `components/ThemeSwatches.tsx`
 
 Making and editing a bot.
 
+From `shell`: `Page::NewBot` lies over the page it opened on, which stays drawn.
+
 Files: `components/NewBotDialog.tsx`
 
 ### updates
@@ -634,6 +641,8 @@ Files: `components/NewBotDialog.tsx`
 The app's and servers' updates, What's New, the star card, the quit dialog. Installing an update has no answer in Rune yet: `rune-update` exists and is unread.
 
 From `settings`: About draws what `app.part::<Updater>()` holds. Fill it, and take `Action::CheckUpdates` and `Action::InstallUpdate`.
+
+From `shell`: the ✕ and the window manager's own close both come as `on_close_request`, which has to reach the quit dialog too.
 
 Files: `components/UpdateRow.tsx` `components/ServerUpdateDialog.tsx` `components/ServerUpdateLine.tsx` `components/WhatsNewCard.tsx` `components/WhatsNewPage.tsx` `components/BotFacesArt.tsx` `components/Stripes.tsx` `components/QuitDialog.tsx` `components/StarCard.tsx` `components/changelogText.tsx` `hooks/useUpdater.ts` `hooks/useQuitAtOnce.ts` `hooks/useStarPrompt.ts` `lib/changelog.ts`
 
@@ -657,10 +666,9 @@ Files: `components/AccountGate.tsx` `components/SignInGate.tsx` `lib/signInGate.
 
 `parts/holiday` · needs `theme` · [cases](port/holiday.md) · 2,649 lines
 
-The Christmas scene. **Done, and drawn nowhere yet.** The days and the pref are `ui_base::holiday`, which `Holiday mode` in Settings sets. It waits on three jobs:
+The Christmas scene. **Done.** The frame draws its scene and its foot on the new task. The days and the pref are `ui_base::holiday`, which `Holiday mode` in Settings sets. It waits on two jobs:
 
-- `shell`: draw `Place::Backdrop(Page::NewTask)` in the sheet, behind the page and clipped to it, and give the card `ui_base::over_backdrop`.
-- `new-task`: draw `Place::Foot(Page::NewTask)` under the composer, in the rest of the column's height.
+- `new-task`: leave `Place::Foot` to the frame, which draws it under the page.
 - `composer`: draw `Place::OnWordmark` over the 120×40 wordmark, and send `Action::Lies` with where the whole form (wordmark, toolbar and box) and its open list lie, `None` once gone.
 
 `examples/live-holiday.rs` runs it in a window of its own until then; `DRAY_HOLIDAY=moves` or `still` picks the version.
@@ -693,6 +701,8 @@ These sit inside, or act on, a wave 2 screen. Start one once its needs are merge
 
 Two chats side by side, dropping one on another, the grid.
 
+From `shell`: set `app.panes.share` and `app.panes.chat_floor`, and answer `SplitCards`, laying `Theme::frame_scrim` in the gaps between cards. `Over(Page::NewTask)` is where a drop on the new task shows.
+
 Files: `components/SplitView.tsx` `components/SplitPanes.tsx` `lib/splitPanes.ts` `lib/dragSession.ts`
 
 ### handoff
@@ -710,6 +720,8 @@ Files: `components/composer/HandoffRow.tsx` `components/composer/handoffIcons.ts
 `parts/bot-chat` · needs `transcript` `turn-rows` `faces` · [cases](port/bot-chat.md) · 1,881 lines
 
 What a bot's chat adds: bubbles, reactions, replies, senders, the welcome.
+
+From `shell`: answer `Place::Welcome` for a bot whose empty chat opens on a greeting. The new task then draws as a chat under way: this, and the composer below it.
 
 Files: `components/chat/BotTranscript.tsx` `components/chat/BotWelcome.tsx` `components/chat/PartyChip.tsx` `components/chat/Reactions.tsx` `components/chat/Replies.tsx` `lib/botTranscript.ts` `lib/reactions.ts` `lib/replyTarget.ts` `lib/swipeReply.ts` `lib/emojiInk.ts`
 

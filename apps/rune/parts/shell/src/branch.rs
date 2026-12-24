@@ -4,6 +4,7 @@
 use rune::{Cursor, El, Tx, icon, row, text};
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::focus_ring;
+use ui_base::store::place;
 use ui_base::{App, radius, type_};
 
 /// How long the check stands in for the mark (`useCopied`).
@@ -38,10 +39,12 @@ fn shown_name(branch: &str) -> &str {
 
 pub fn button(app: &App, branch: &str, cwd: &str) -> El {
     let look = app.look();
+    // Off this machine the folder is `dray://server/path`, and a terminal takes only the path.
+    let path = place::split(cwd).1.to_string();
     let copied = app
         .part::<Copied>()
         .and_then(|c| c.path.as_ref())
-        .is_some_and(|(path, _)| path == cwd);
+        .is_some_and(|(copied, _)| *copied == path);
     let worktree = is_worktree(cwd);
     let name = shown_name(branch);
     let mark = match (copied, worktree) {
@@ -50,11 +53,10 @@ pub fn button(app: &App, branch: &str, cwd: &str) -> El {
         _ => &dray::GIT_BRANCH,
     };
     let ink = |e: El| e.color(look.c.muted_foreground).group_color(look.c.foreground);
-    let path = cwd.to_string();
     let e = row()
         .key("branch")
         .role("button")
-        .label(format!("Copy the working directory, {cwd}"))
+        .label(format!("Copy the working directory, {path}"))
         // Shrinks, as a worktree's name is long and unbounded: fixed, it drew
         // over the tabs rather than giving up width.
         .shrink()
