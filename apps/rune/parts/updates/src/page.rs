@@ -5,12 +5,13 @@
 
 use rune::{Color, Cursor, Curve, Easing, El, Icon, ScrollSpec, TextStyle, Transition, Tx, col, el, icon, row, text};
 use ui_base::icons::lucide;
-use ui_base::kit::{Button, Size, Variant, headless};
+use ui_base::kit::{Button, Size, Variant, animate_in, headless};
 use ui_base::shell::TITLEBAR;
+use ui_base::theme::fade;
 use ui_base::{Action, App, Page};
-use ui_updates::changelog::Highlight;
+use ui_updates::changelog::{Highlight, Media};
 
-use crate::{media, stripes};
+use crate::{faces, media, stripes};
 
 const BLUE: u32 = 0x1612F8;
 /// Tailwind's `lg`, under which the page gives up its indents and its pairs.
@@ -114,15 +115,16 @@ pub fn float(app: &App, highlights: &[Highlight]) {
         // The page itself, not Continue, which would wear a focus ring nobody asked for.
         .focusable(true)
         .autofocus()
-        .no_focus_ring()
-        .transition(Transition::opacity());
+        .no_focus_ring();
+    let scrim = el().fill(Color::BLACK.alpha(0.5));
     app.float(|layer| {
         headless::Dialog::new("whats-new-page")
             .open(true)
             .label("New in Dray")
             .click_outside(false)
             .layer_box(el())
-            .content(page)
+            .scrim(animate_in(scrim, Transition::opacity()))
+            .content(animate_in(page, Transition::scale(0.95)))
             .on_close(crate::close_whats_new)
             .build(layer)
     });
@@ -255,7 +257,7 @@ fn card(app: &App, i: usize, h: &Highlight, width: f32) -> El {
             .on_press(move |app: &mut App, tx: &mut Tx| target.go(app, tx));
         words = words.child(link);
     }
-    let picture = h.item.media.first().map(|m| media::view(app, m, width));
+    let picture = h.item.media.first().map(|m| art(app, m, width));
     col()
         .role("article")
         .w(width)
@@ -312,7 +314,7 @@ fn required(app: &App, i: usize, h: &Highlight, width: f32, wide: bool) -> El {
         .item
         .media
         .first()
-        .map(|m| col().w(half).child(el().grow(1.0)).child(media::view(app, m, half)));
+        .map(|m| col().w(half).child(el().grow(1.0)).child(art(app, m, half)));
     let card = if wide { row().items_stretch() } else { col() };
     card.role("article")
         .w(width)
@@ -376,6 +378,14 @@ fn row_continue(app: &App, wide: bool) -> El {
     continue_button(app, e, continue_words(24.0, 32.0, -0.01), false)
 }
 
+/// A highlight's picture, or what the app draws live in place of it.
+fn art(app: &App, m: &Media, width: f32) -> El {
+    if faces::is_live(&m.url) {
+        return faces::view(app, &m.alt, width);
+    }
+    media::view(app, m, width)
+}
+
 /// The strip the window is dragged by, with its buttons off a Mac.
 fn titlebar(app: &App) -> El {
     let bar = row().w_full().h(TITLEBAR).items_center().justify_end().window_drag();
@@ -384,7 +394,10 @@ fn titlebar(app: &App) -> El {
     }
     let look = app.look();
     let windows = cfg!(target_os = "windows");
-    let button = |name: &str, glyph, size, act: fn(&mut App, &mut Tx)| {
+    let ink = look.c.foreground;
+    let soft = (fade(ink, 0.1), ink);
+    let red = (Color::srgb(0xe81123), Color::WHITE);
+    let button = |name: &str, glyph, size, (fill, lit): (Color, Color), act: fn(&mut App, &mut Tx)| {
         let e = Button::new(format!("whats-new-page/{name}"))
             .name(name)
             .icon(glyph)
@@ -392,27 +405,28 @@ fn titlebar(app: &App) -> El {
             .variant(Variant::Ghost)
             .size(Size::IconSm)
             .muted()
+            .hover_ink(if windows { lit } else { ink })
             .build(look)
             .on_press(act);
-        if windows { e.size(44.0, TITLEBAR).radius(0.0) } else { e }
+        if windows {
+            e.size(44.0, TITLEBAR).radius(0.0).hover_fill(fill)
+        } else {
+            e
+        }
     };
-    let (name, glyph) = if app.window.get().maximized {
-        ("Restore", &lucide::COPY)
+    let maximize = |name, glyph| button(name, glyph, 14.0, soft, |_, tx| tx.toggle_maximized());
+    let maximize = if app.window.get().maximized {
+        maximize("Restore", &lucide::COPY).scale_xy(-1.0, 1.0)
     } else {
-        ("Maximize", &lucide::SQUARE)
+        maximize("Maximize", &lucide::SQUARE)
     };
-    let close = button("Close", &lucide::X, 16.0, |_, tx| tx.request_quit());
     bar.child(
         row()
             .items_center()
             .gap(if windows { 0.0 } else { 2.0 })
-            .child(button("Minimize", &lucide::MINUS, 16.0, |_, tx| tx.minimize()))
-            .child(button(name, glyph, 14.0, |_, tx| tx.toggle_maximized()))
-            .child(if windows {
-                close.hover_fill(Color::srgb(0xe81123))
-            } else {
-                close
-            }),
+            .child(button("Minimize", &lucide::MINUS, 16.0, soft, |_, tx| tx.minimize()))
+            .child(maximize)
+            .child(button("Close", &lucide::X, 16.0, red, |_, tx| tx.request_quit())),
     )
 }
 

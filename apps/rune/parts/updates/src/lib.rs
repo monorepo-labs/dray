@@ -13,7 +13,7 @@ pub mod star;
 mod stripes;
 
 use rune::{El, Transition, Tx, el};
-use ui_base::kit::{popover_surface, shadows};
+use ui_base::kit::{animate_in, popover_surface, shadows};
 use ui_base::{Action, App, Part, Place, radius, shell};
 use ui_updates::changelog::{self, Announcement};
 use ui_updates::{quit as quitting, updater};
@@ -55,16 +55,18 @@ impl Part for Updates {
         }
     }
 
-    fn quit(&self, app: &mut App, _: &mut Tx) -> bool {
+    fn quit(&self, app: &mut App, tx: &mut Tx) -> bool {
+        tx.animated();
         quitting::requested(app)
     }
 }
 
 /// Puts What's New up, and starts its pictures.
-pub fn announce(app: &mut App, found: Announcement, _: &mut Tx) {
+pub fn announce(app: &mut App, found: Announcement, tx: &mut Tx) {
     for url in media::wanted(&found) {
         media::load(app, url);
     }
+    tx.animated();
     app.part_mut::<WhatsNew>().0 = Some(found);
 }
 
@@ -132,7 +134,6 @@ fn surface(app: &App, e: El) -> El {
 
 fn in_corner(_: &App, key: &str, e: El) -> El {
     let rise = Transition::opacity().combined(Transition::offset(0.0, 8.0));
-    e.key(format!("corner/{key}"))
-        .pin(Some(12.0), None, None, Some(12.0))
-        .transition(Transition::asymmetric(rise, Transition::none()))
+    let e = e.key(format!("corner/{key}")).pin(Some(12.0), None, None, Some(12.0));
+    animate_in(e, rise)
 }

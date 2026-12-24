@@ -122,11 +122,18 @@ struct Prompt(bool);
 /// Counts a merge made in the app, raising the star card where one is due.
 /// Silent on failure: the merge already landed.
 pub fn note_merge(app: &mut App) {
-    host(app, "note_merge_for_star", json!({}), count_merge(), |app, reply, _| {
-        if reply.is_ok_and(|ask| ask == true) {
-            app.part_mut::<Prompt>().0 = true;
-        }
-    });
+    host(
+        app,
+        "note_merge_for_star",
+        json!({}),
+        count_merge(),
+        |app, reply, tx| {
+            if reply.is_ok_and(|ask| ask == true) {
+                tx.animated();
+                app.part_mut::<Prompt>().0 = true;
+            }
+        },
+    );
 }
 
 /// Whether the star card is up.

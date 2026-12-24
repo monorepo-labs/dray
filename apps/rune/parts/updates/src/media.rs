@@ -19,20 +19,20 @@ enum Loaded {
     Video(Player),
 }
 
-/// Every picture `found` draws, bar the ones the app draws itself.
+/// Every picture `found` draws, bar the ones the page draws itself.
 pub fn wanted(found: &Announcement) -> Vec<Media> {
     let media: Vec<_> = match found {
         Announcement::Card { release, .. } => {
             let mut items = release.sections.iter().flat_map(|s| &s.items);
             items.find_map(|i| i.media.first()).into_iter().collect()
         }
-        Announcement::Highlights { highlights, .. } => highlights.iter().filter_map(|h| h.item.media.first()).collect(),
+        Announcement::Highlights { highlights, .. } => highlights
+            .iter()
+            .filter_map(|h| h.item.media.first())
+            .filter(|m| !crate::faces::is_live(&m.url))
+            .collect(),
     };
-    media
-        .into_iter()
-        .filter(|m| !crate::faces::is_live(&m.url))
-        .cloned()
-        .collect()
+    media.into_iter().cloned().collect()
 }
 
 /// Starts `media` loading. A snapshot reads a path on this disk, whole, before
@@ -95,9 +95,6 @@ pub fn forget(app: &mut App) {
 
 /// `media` at 16:9, covering its box. White until it has arrived.
 pub fn view(app: &App, media: &Media, width: f32) -> El {
-    if crate::faces::is_live(&media.url) {
-        return crate::faces::view(app, &media.alt, width);
-    }
     let frame = el().w(width).h(width * 9.0 / 16.0);
     let held = app.part::<Held>().and_then(|h| h.by_url.get(&media.url));
     let frame = match held {

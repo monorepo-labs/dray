@@ -172,7 +172,9 @@ fn press_update(app: &mut App, server: &str, then: Option<Then>) {
             said,
             ..Update::default()
         };
-        app.part_mut::<Servers>().updating.insert(id, ended);
+        if let Some(update) = app.part_mut::<Servers>().updating.get_mut(&id) {
+            *update = ended;
+        }
     });
 }
 
@@ -216,7 +218,20 @@ pub fn server_update_line(app: &App, server: &str, on_updated: Option<Then>) -> 
     let said = update
         .said
         .map(|said| text(said).font(type_::XS).color(look.c.muted_foreground).wrap());
-    col().w_full().gap(4.0).child(line).children(said)
+    let id = server.to_string();
+    col()
+        .key(format!("server-update-line/{server}"))
+        .w_full()
+        .gap(4.0)
+        .child(line)
+        .children(said)
+        .on_unmount(move |app: &mut App, _: &mut Tx| forget(app, &id))
+}
+
+/// The line went, and what it was told goes with it: the server may be asked
+/// for a newer release still, and nobody waits on the call that asked.
+fn forget(app: &mut App, server: &str) {
+    app.part_mut::<Servers>().updating.remove(server);
 }
 
 /// A failed call's line: a server too old for it asks for an update, anything
@@ -276,6 +291,7 @@ pub fn request_install(app: &mut App) {
             if ids.is_empty() {
                 return updater::install(app, tx);
             }
+            tx.animated();
             app.part_mut::<Servers>().behind = Some(Behind {
                 servers: ids,
                 ..Behind::default()
@@ -385,6 +401,17 @@ mod tests {
         let failure = newer("vps", Err("unknown command boat_connect".into())).unwrap_err();
         assert_eq!(failure, Failure::TooOld("vps".into()));
         assert_eq!(failure_text(&app, &failure), "VPS needs an update");
+    }
+
+    #[test]
+    fn a_line_shown_again_starts_over() {
+        let mut app = App::bare();
+        app.answers(&[("update_server", json!("restarting"))]);
+        set_servers(&mut app, vec![vps(Some("0.22.0"))], &mut Tx::default());
+        press_update(&mut app, "vps", None);
+        assert!(servers(&app).unwrap().updating["vps"].from.is_some());
+        forget(&mut app, "vps");
+        assert!(servers(&app).unwrap().updating.is_empty());
     }
 
     #[test]

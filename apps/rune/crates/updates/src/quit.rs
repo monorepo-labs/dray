@@ -65,7 +65,7 @@ pub fn at_once(app: &mut App, who: &'static str, active: bool) {
 
 /// Stops the server this app is attached to, and its agents with it.
 async fn stop_server(connected: bool) -> Reply {
-    use dray_core::store::{get_home_app_dir, home_override};
+    use dray_core::store::get_home_app_dir;
     let run = async |program: &str, args: &[&str]| {
         let done = tokio::process::Command::new(program).args(args).output().await;
         let done = done.map_err(|e| format!("{program}: {e}"))?;
@@ -74,17 +74,12 @@ async fn stop_server(connected: bool) -> Reply {
             .then_some(Value::Null)
             .ok_or_else(|| Value::from(String::from_utf8_lossy(&done.stderr).trim()))
     };
-    // launchd's job is the default home's; a home of its own runs a server as a child.
-    if cfg!(target_os = "macos") && home_override().is_none() {
+    // A release on a Mac runs its server under launchd; any other is a child.
+    if cfg!(all(target_os = "macos", not(debug_assertions))) {
         let uid = tokio::process::Command::new("id").arg("-u").output().await;
         let uid = uid.map_err(|e| e.to_string())?.stdout;
         let job = format!("gui/{}/com.yogesh.dray.server", String::from_utf8_lossy(&uid).trim());
         return run("launchctl", &["bootout", &job]).await;
-    }
-    // `serve-port` outlives a server that died, and its pid may be another
-    // program's by now, so only a server on the other end of the wire is stopped.
-    if !connected {
-        return Ok(Value::Null);
     }
     let home = get_home_app_dir().await.map_err(|e| format!("{e:#}"))?;
     let written = tokio::fs::read_to_string(home.join(dray_core::serve::PORT_FILE)).await;
@@ -92,6 +87,11 @@ async fn stop_server(connected: bool) -> Reply {
     let pid = written.lines().nth(2).and_then(|l| l.trim().parse::<u32>().ok());
     let pid = pid.ok_or("no pid in serve-port")?.to_string();
     if cfg!(windows) {
+        // `serve-port` outlives a server that died, and its pid may be another
+        // program's by now.
+        if !connected {
+            return Ok(Value::Null);
+        }
         run("taskkill", &["/PID", &pid, "/T", "/F"]).await
     } else {
         run("kill", &["-TERM", &pid]).await

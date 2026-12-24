@@ -165,6 +165,12 @@ fn main() {
             updater::install(app, &mut Tx::default());
             app.stage((240.0, 72.0), full_foot);
         }),
+        ("update-row-relaunch-failed", |app| {
+            rows(app, false);
+            ready(app);
+            app.part_mut::<Updater>().manual = ManualCheck::RelaunchFailed;
+            app.stage((240.0, 92.0), full_foot);
+        }),
         ("update-row-rail", |app| {
             rows(app, true);
             ready(app);
@@ -182,6 +188,7 @@ fn main() {
         }),
         ("server-update-line", |app| {
             servers(app, &[]);
+            app.answers(&[("update_server", json!("restarting"))]);
             app.stage((360.0, 180.0), lines);
         }),
         ("whats-new-card", card),

@@ -29,12 +29,13 @@ pub fn view(app: &App, icon_only: bool) -> Option<El> {
         Some(UpdateStatus::Downloading { version, percent }) => {
             let words = format!("Downloading v{version}");
             let glyph = Glyph::Still(&lucide::DOWNLOAD);
-            vec![match percent {
-                Some(p) if icon_only => note(glyph, &format!("{words} · {p}%")),
-                Some(p) => note(glyph, &words)
-                    .child(grow())
-                    .child(muted(app, &format!("{p}%"), type_::UI)),
-                None => note(glyph, &words),
+            vec![if icon_only {
+                let percent = percent.map(|p| format!(" · {p}%")).unwrap_or_default();
+                note(glyph, &format!("{words}{percent}"))
+            } else {
+                let words = muted(app, &words, type_::UI).truncate().min_w(0.0).shrink();
+                let percent = percent.map(|p| muted(app, &format!("{p}%"), type_::UI));
+                line(app, glyph, words).child(grow()).children(percent)
             }]
         }
         Some(UpdateStatus::Ready { version, .. }) => {
@@ -58,6 +59,16 @@ enum Glyph {
     Turning(&'static Icon),
 }
 
+impl Glyph {
+    fn draw(self, app: &App) -> El {
+        let ink = app.look().c.muted_foreground;
+        match self {
+            Glyph::Still(i) => icon(i, 16.0).color(ink),
+            Glyph::Turning(i) => icon(i, 16.0).color(ink).looping(LoopSpec::rotation(1.0)),
+        }
+    }
+}
+
 fn muted(app: &App, words: &str, style: TextStyle) -> El {
     text(words)
         .font(style.features("'tnum' 1"))
@@ -66,11 +77,6 @@ fn muted(app: &App, words: &str, style: TextStyle) -> El {
 
 /// A line the row states rather than offers.
 fn note(app: &App, glyph: Glyph, words: &str, icon_only: bool) -> El {
-    let ink = app.look().c.muted_foreground;
-    let glyph = match glyph {
-        Glyph::Still(i) => icon(i, 16.0).color(ink),
-        Glyph::Turning(i) => icon(i, 16.0).color(ink).looping(LoopSpec::rotation(1.0)),
-    };
     if icon_only {
         return row()
             .role("img")
@@ -78,18 +84,22 @@ fn note(app: &App, glyph: Glyph, words: &str, icon_only: bool) -> El {
             .w_full()
             .justify_center()
             .py(6.0)
-            .child(glyph)
+            .child(glyph.draw(app))
             .help(words)
             .help_side(Side::Right);
     }
+    line(app, glyph, muted(app, words, type_::UI).wrap().min_w(0.0).shrink())
+}
+
+fn line(app: &App, glyph: Glyph, words: El) -> El {
     row()
         .w_full()
         .items_center()
         .gap(8.0)
         .px(6.0)
         .py(4.0)
-        .child(glyph)
-        .child(muted(app, words, type_::UI).truncate().min_w(0.0).shrink())
+        .child(glyph.draw(app))
+        .child(words)
 }
 
 fn restart(app: &App, version: &str, icon_only: bool) -> El {
