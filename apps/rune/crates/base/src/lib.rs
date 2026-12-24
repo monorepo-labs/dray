@@ -7,7 +7,9 @@
 
 mod app;
 mod appearance;
+mod backdrop;
 pub mod fixture;
+pub mod holiday;
 mod keys;
 mod part;
 mod prefs;
@@ -18,8 +20,9 @@ mod window;
 mod window_controls;
 
 pub use app::{App, Nav, OpenMenu, WindowFacts};
+pub use backdrop::over_backdrop;
 pub use keys::{SHORTCUTS, Shortcut, chord, keycaps, label, pressed};
-pub use part::{Action, Cover, Page, PanelTab, Part, Place, TermAct, View};
+pub use part::{Action, Cover, Landmark, Page, PanelTab, Part, Place, TermAct, View};
 pub use prefs::Prefs;
 pub use updater::{ManualCheck, UpdateStatus, Updater};
 pub use window::{offscreen, run};
