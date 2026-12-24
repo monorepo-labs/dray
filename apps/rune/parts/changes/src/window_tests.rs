@@ -120,6 +120,13 @@ fn says(window: &Runtime<App>, words: &str) -> usize {
     all.iter().filter(|e| e.text.as_deref() == Some(words)).count()
 }
 
+/// How many diffs have line `n` drawn: numbers go many to a text.
+fn numbered(window: &Runtime<App>, n: &str) -> usize {
+    let all = window.elements();
+    let has = |text: &str| text.lines().any(|line| line.trim() == n);
+    all.iter().filter(|e| e.text.as_deref().is_some_and(has)).count()
+}
+
 fn at(window: &Runtime<App>, key: &str) -> f64 {
     window.scroll_offset_f64(key).map_or(-1.0, |at| at.1)
 }
@@ -218,10 +225,10 @@ fn an_open_file_is_drawn_again_only_when_it_moved() {
     settle(&mut window);
     assert_eq!(BUILT.get(), built);
 
-    assert_eq!(says(&window, "50"), 19, "the edited file folds its own");
+    assert_eq!(numbered(&window, "50"), 19, "the edited file folds its own");
     press_fold(&mut window, 0);
     assert_eq!(BUILT.get(), built + 1, "the pressed one alone");
-    assert_eq!(says(&window, "50"), 20, "the fold's lines are out");
+    assert_eq!(numbered(&window, "50"), 20, "the fold's lines are out");
 }
 
 #[test]
