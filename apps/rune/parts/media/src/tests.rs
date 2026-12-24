@@ -85,7 +85,19 @@ fn wait(window: &mut Window) {
     }
 }
 
+/// Gives a recording's decoder the time it takes, which no number of frames is.
+fn until(window: &mut Window, ready: impl Fn(&Window) -> bool) {
+    for _ in 0..500 {
+        if ready(window) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        window.frame(1.0 / 60.0);
+    }
+}
+
 fn click(window: &mut Window, key: &str) {
+    until(window, |w| w.find(key).is_some());
     window.click(key);
     wait(window);
 }
@@ -178,10 +190,12 @@ fn stepping_away_stops_a_recording() {
     click(&mut w, "thumb/1");
     assert_eq!(at(&w), Some(1));
     click(&mut w, "Play");
+    until(&mut w, |w| plays(w, &viewed()) == Some(true));
     assert_eq!(plays(&w, &viewed()), Some(true));
     press(&mut w, Key::Right);
     assert_eq!(plays(&w, &viewed()), None);
     press(&mut w, Key::Left);
+    until(&mut w, |w| plays(w, &viewed()) == Some(false));
     assert_eq!(plays(&w, &viewed()), Some(false), "from its start again");
     press(&mut w, Key::Escape);
     assert_eq!(plays(&w, &viewed()), None);
@@ -204,12 +218,15 @@ fn the_seek_bar_keeps_the_arrows() {
 fn a_press_plays_and_another_pauses() {
     let mut w = window(alone);
     wait(&mut w);
+    until(&mut w, |w| plays(w, &inline()) == Some(false));
     assert_eq!(plays(&w, &inline()), Some(false));
     assert!(w.find("play").is_some());
     click(&mut w, "play");
+    until(&mut w, |w| plays(w, &inline()) == Some(true));
     assert_eq!(plays(&w, &inline()), Some(true));
     assert!(w.find("play").is_none(), "no mark over a recording that plays");
     click(&mut w, "Pause");
+    until(&mut w, |w| plays(w, &inline()) == Some(false));
     assert_eq!(plays(&w, &inline()), Some(false));
 }
 
@@ -231,6 +248,7 @@ fn one_beside_others_opens_the_viewer_on_itself() {
     click(&mut w, "play");
     click(&mut w, "Full screen");
     assert_eq!(at(&w), Some(1));
+    until(&mut w, |w| plays(w, &inline()) == Some(false));
     assert_eq!(plays(&w, &inline()), Some(false), "paused behind it");
     assert!(w.state.part::<State>().unwrap().full.is_none());
 }
@@ -277,6 +295,7 @@ fn the_same_recording_twice_stays_up() {
     );
     press(&mut w, Key::Right);
     assert_eq!(at(&w), Some(1));
+    until(&mut w, |w| plays(w, &viewed()) == Some(false));
     assert_eq!(plays(&w, &viewed()), Some(false));
 }
 
@@ -289,6 +308,7 @@ fn a_set_that_grows_stays_on_the_item_shown() {
     more.insert(0, item("product-shot/task-view.png"));
     show(&mut w, more, 0);
     assert_eq!(at(&w), Some(2));
+    until(&mut w, |w| plays(w, &viewed()) == Some(true));
     assert_eq!(plays(&w, &viewed()), Some(true), "and plays on");
     show(&mut w, vec![item("product-shot/task-view.png")], 0);
     assert_eq!(plays(&w, &viewed()), None, "its item is gone");
@@ -329,6 +349,7 @@ fn a_recording_written_late_plays_on_the_next_look() {
     w.state.answers(&[("read_file", clip)]);
     crate::clips::mount(&mut w.state, &inline(), &item(CLIP).src);
     wait(&mut w);
+    until(&mut w, |w| plays(w, &inline()) == Some(false));
     assert_eq!(plays(&w, &inline()), Some(false));
 }
 
@@ -428,9 +449,11 @@ fn a_seek_back_from_the_end_stays_paused() {
     for _ in 0..5 {
         wait(&mut w);
     }
+    until(&mut w, |w| plays(w, &inline()) == Some(false));
     assert_eq!(plays(&w, &inline()), Some(false), "it ended");
     crate::clips::seek(&mut w.state, &inline(), 0.5);
     wait(&mut w);
+    until(&mut w, |w| plays(w, &inline()) == Some(false));
     assert_eq!(plays(&w, &inline()), Some(false));
     let (at, _) = w.state.part::<State>().unwrap().clips.times(&inline());
     assert!((at - 0.5).abs() < 0.05, "{at}");

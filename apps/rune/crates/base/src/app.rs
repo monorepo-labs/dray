@@ -469,6 +469,12 @@ impl App {
         });
     }
 
+    /// Takes a question off every device's "Waiting on you" card.
+    pub fn dismiss_question(&mut self, session: &str, id: &str) {
+        self.store.questions.dismiss(session, id);
+        self.send("dismiss_question", json!({ "sessionId": session, "id": id }));
+    }
+
     /// Waits on `work` off the UI thread, then runs `land` on it with what came
     /// back: how a handler follows something [`App::cloud`] answers with. A
     /// snapshot's lands before this returns, unless it had to wait for more
