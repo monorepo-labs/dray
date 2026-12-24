@@ -32,7 +32,7 @@ Both repos are pinned in [Cargo.toml](Cargo.toml) and move together: OpenCode's 
 
 | Library | Use | How it went |
 |---|---|---|
-| `rune-kit-core::markdown`, `rune-mermaid` | Replies, documents | Direct. Every measure and colour can be set. Streams without flicker. |
+| `rune-markdown`, the parser | Replies, documents | `ui-markdown` draws its tree itself: Rune's finished view has no raw HTML, no picture in a link and no cap on a column. |
 | `rune-highlights` | Code colours | Finds the tokens. `colours.txt` in `crates/code` says what Shiki would have painted each, in every theme: 96.5% of characters agree on files it was not learnt from. No grammar for reStructuredText, AsciiDoc, Marko and ten rarer ones: those stay plain. |
 | `rune-kit-core::diff` | **Not used** | Its folds, bars, stripes, gutter and word marks cannot be made to look like `@pierre/diffs`, so `crates/code` lays out and draws its own rows. |
 | `opencode-code-view` | **Not used** | Builds here, but it wraps the view above and fixes a line at 24px, a header at 33 and a fold at 24; `Pal` carries colours, not sizes. Copying it in would buy a change rail Dray does not have. Look again if Dray wants one. |
@@ -73,7 +73,7 @@ Palettes, light and dark, type, radii, shadows, glass, zoom. **Done**, bar a loo
 - `Theme` reads every token out of `App.css`; `element`, `bubble` and `branded_bubble` read what it sets on an element of its own.
 - `App::pick_palette`, `App::pick_mode` and `App::zoom` (`crates/base/src/appearance.rs`) hold the choice. `swatches` is the picker, for `settings` to mount.
 - `motion` has the shimmer and the other animations, `Theme::scroll_bar` and `scroll_bar_overlay` the two scroll bars.
-- On glass, lay `Theme::frame_scrim` on the frame's own pieces and never under a sheet. `shell` does not yet.
+- On glass, lay `Theme::frame_scrim` on the frame's own pieces and never under a sheet. Settings' page does not yet: it fills the whole window with `frame()`.
 - Nothing crossfades when the theme changes: React swaps the page in one paint.
 - Left, on a Mac's glass: tooltips, the composer card and toasts have no blur behind their see-through fill, so they need an opaque one or a material; the sidebar's rails mix their ink from `Theme::backdrop`, which is see-through there (use `c.background`); `window.rs` pins the window's appearance where React pins the whole app's (`AppHandle::set_color_scheme`).
 - Left everywhere: the system going light or dark fades where React swaps at once; `Theme::element` and `branded_bubble` run the whole cascade on every call, so keep their answer rather than ask once a row; `motion::shimmer` replaces any shimmer of a part's own; the swatches' focus keys are bare palette names.
@@ -179,7 +179,13 @@ Files: `lib/filePath.ts` `lib/highlight.ts` `lib/markdown.ts` `lib/markdownPlugi
 
 `crates/markdown` · needs `text` `code` `pictures` · [cases](port/markdown.md) · 885 lines
 
-Replies and documents. **Wires `rune-kit-core::markdown`**, which already streams without flicker, and `rune-mermaid`. Left: file links, chips, the table's menu, raw HTML, pictures, the link dialog.
+Replies and documents. **Done.** `Markdown::new(key, source)` with `.streaming`, `.paths`, `.session` and `.width`, then `.render(app)`; `markdown_doc` for a document, `file_link` for a path in a row, `link_dialog` for the overlay. It keeps its own drawing: a `memo` round it hides its folds, copies and pictures. `reply` is for a caller with no app: nothing in it folds, copies or opens.
+
+It reads Rune's Markdown parser and builds the same tree of elements React's plugins do, raw HTML included, then draws that itself. `rune-kit-core::markdown` is not used: it has no HTML, no picture inside a link and no cap on a column. Goldens in `fixtures/` come from React's own plugins. Pictures come from `ui-pictures`: `shown` to draw one its own way, `watch` to have it read while the message is on screen. A message that names a video is drawn afresh each frame, since its player is `media`'s.
+
+Later: `<picture>` ignores `<source srcset>`, so a badge with a dark version shows its light one; hundreds of pictures in a message are checked against each other on every draw; widths, folds and film state are never let go.
+
+Left: `marks.rs` repeats `ui_text::marks`' passes over its own tree, so `marks::mark` there has no caller and one of the two should go; folds a reader turns are remembered until the app quits; a message's pictures are all read and held at full size while it is on the page, as nothing hands it the `Root` of its scroller yet; a long document come back to is drawn whole at once, to keep its place; a web picture opens the viewer, which `media` can't fill yet; a caller can't draw one kind of link itself, which `issue-panel` needs for upload links (`IssuePanel.tsx`'s `components`); formatting left open across blocks is not carried into a raw tag at the message's root.
 
 From `text`: over one run, `find_bare_urls` comes before `find_agent_paths`, as a URL wins a tie. `marks::mark` drops unsafe addresses, not unsafe tags, and its `Element` keeps only `href`, `src` and `alt`: the parser of raw HTML drops the tags and caps the nesting, since a stack overflow ends the app. A table cell is capped at 448px. `open_link::LinkOpen` says "system browser" and which machine printed a link; `Action::OpenUrl` needs both when links are wired.
 
@@ -205,16 +211,15 @@ Sessions, projects, bots, spaces, crews: the lists and their order. Also the ind
 - `Store::projects` and `Store::bots` are worked out from what the servers sent, so write them through `land_projects`, `land_bots` and the actions. A direct write is gone at the next answer.
 - `Store::project` is the one project pick, `new-task`'s too. `store.select_project` moves it.
 - Drafts are `new-task`'s, in `parts/new-task/src/drafts.rs`. `order::place_drafts` puts them among the sidebar's groups.
-- Waiting on others: `machines` fills `Servers::remotes`, each one's `off` and its `kept` list with it, and holds flags for a machine that is down; `notices` plays `tick::wav()`; the sidebar has yet to draw drafts, splits and spaces from here.
+- Waiting on others: `machines` fills `Servers::remotes`, each one's `off` and its `kept` list with it, and holds flags for a machine that is down; `notices` plays `tick::wav()`.
 
 Can wait:
 
 - `new-task` has its own `groups.rs` and `paths.rs`, which are `store::project`, `space` and `place`.
 - Written more than once: a worktree's removal in `attach-project`; path helpers in `cloud/src/servers.rs`, `text/src/borrowed.rs`, `pulls/src/data.rs` and `settings-spaces/src/space.rs`.
-- The sidebar's `move_bot` writes `store.bots` itself; `store.move_bot` does it.
+- The sidebar sends its own commands. `store.set_flags` and `store.delete` also reach a task's hidden children, and `store.move_bot` puts a refused move back without a read.
+- The sidebar's `scope.rs` and parts of `runs.rs` are `store::project`, `space` and `split`; its bot badge is `store::bots::badge`.
 - `settings-spaces` files, renames and removes on this machine alone. `store.set_project_space`, `retag_space` and `remove_project` ask every machine.
-
-For `sidebar-bots`: a bot's badge is `store::bots::badge`. The row now counts any reply as unread, so a chat already read keeps its number.
 
 For the shortcuts: `order::units` is the order ⌘⇧↑/↓ walks, one run to a step.
 
@@ -271,10 +276,9 @@ Files: `components/composer/RichInput.tsx` `lib/richDom.ts` `lib/richText.ts` `l
 
 `crates/pictures` · needs `wire` `kit-controls` · [cases](port/media.md) · 2,087 lines
 
-Loading, caching and sizing pictures from any server, and the rows that show them. **Done.** Rows: `image_row`, `media_row`, `gallery`, `proof_image`. A small list's thumbnail is `small_thumb`; any other picture is `Picture::file` or `Picture::url`. See them with `./snap pictures`. Waiting on others:
+Loading, caching and sizing pictures from any server, and the rows that show them. **Done.** Rows: `image_row`, `media_row`, `gallery`, `proof_image`. A small list's thumbnail is `small_thumb`; any other picture is `Picture::file` or `Picture::url`. A caller that draws one its own way reads `shown` and keeps it read with `watch`. See them with `./snap pictures`. Waiting on others:
 
 - `transcript`: wrap the scroller in `watch_scroller`, hand rows its `Root`, and put `version(app)` in a memoised row's version. Without a `Root` every picture counts as on screen. A row taller than the window that isn't virtual needs `.scroll_anchor()` to keep its place.
-- `markdown`: one `MediaSet` per message, passed to each picture in page order. Once all are added, `shown` gives a recording's list and place for `Place::Player`.
 - `turn-rows`: `Media::of` turns `turns::media` into what `media_row` takes. Memoise a queued prompt's row: its pictures are whole `data:` URLs, hashed each time it is built.
 - `store-chats`: call `carry` once a send is archived, so its pictures don't blink.
 - `media`: read through `shown` here instead of `src/pictures.rs`, which loads an open picture a second time. Keep its percent-encoded `data:` SVGs.
@@ -290,7 +294,7 @@ Files: `components/chat/ImageGallery.tsx` `components/chat/ImageRow.tsx` `compon
 
 `crates/prs` · needs `wire` `store-index` `store-chats` · [cases](port/pulls.md) · 2,082 lines
 
-Pull request data: marks, status, checks, readiness, polling, and the merge button with its counts. Six screens draw it. **Done.** The part is `ui_prs::PrData`, asked through functions in `ui_prs`: `watch` says which checkouts are on screen, `watch_as` the same for one of several screens, `pr_for` answers a row's mark, `show_prs` and `prs` run a panel, `merge_button` and `merge_control` draw the two buttons. `draw` only reads; every ask goes out from a handler. It reads the repos of the tasks the sidebar lists by itself; the pull requests page's own repos join once `pulls` asks `ui_prs`. Waiting on others: `wire` names a server per call, whoever holds the other machines calls `server_back`, and the sidebar's settled list still reads the live one's repos, where React stops.
+Pull request data: marks, status, checks, readiness, polling, and the merge button with its counts. Six screens draw it. **Done.** The part is `ui_prs::PrData`, asked through functions in `ui_prs`: `watch` says which checkouts are on screen, `watch_as` the same for one of several screens, `pr_for` answers a row's mark, `show_prs` and `prs` run a panel, `merge_button` and `merge_control` draw the two buttons. `draw` only reads; every ask goes out from a handler. `sidebar` says the repos of the tasks it lists; the pull requests page's own join once `pulls` asks `ui_prs`. Waiting on others: `wire` names a server per call, and whoever holds the other machines calls `server_back`.
 
 Files: `components/changes/Counts.tsx` `hooks/usePrDetail.ts` `hooks/usePrMarks.ts` `hooks/usePullRequest.ts` `lib/pr.ts` `lib/prSync.ts` `lib/mergeAccess.ts` `lib/repoAccess.ts`
 
@@ -336,7 +340,7 @@ Files: `components/chat/VaultUnlock.tsx` `lib/serverSecrets.ts` `lib/serverVault
 
 Which machine a task runs on: Dray Cloud, Boat and the other providers. Data only. **Done**, as `app.cloud`: a view reads it, a handler asks it, `app.wait(…)` hands back what a call answers. Left, and not here: `machines` must feed it the server list (`set_servers`) and answer the app-only commands; `servers.rs` is a stand-in until then.
 
-From `vault`: `seal_from` should wake a stopped sandbox first. `Cloud::wake_if_asleep` is ready for it; the call is still to add, in `crates/vault/src/names.rs`.
+From `vault`: `seal_from` should wake a stopped sandbox first. The secret cards, its one caller, wake it themselves (`parts/secrets/src/machines.rs`).
 
 Files: `lib/boat.ts` `lib/byoBoat.ts` `lib/cloud.ts` `lib/cloudAccount.ts` `lib/cloudBots.ts` `lib/boatWarm.ts` `lib/serverUpdate.ts`
 
@@ -386,11 +390,15 @@ Each needs only wave 1. Where a needed crate is still thin, use what is there an
 
 `parts/shell` · needs `kit-controls` · [cases](port/shell.md) · 1,023 lines
 
-The window's frame. **Works.** Left: resizing by the handle, full screen, narrow windows, page sheets, the branch button.
+The window's frame. **Done.** What other jobs hang on it:
 
-From `settings`: the gear should `act(Action::OpenSettings("servers"))` instead of setting `nav.page`, or closing Settings forgets the page under it. `ui_kit::tall_sheet` draws a page's sheet. `sheet()` clips itself, and a clip takes an element's own shadow: clip inside it, or its ring never shows.
-
-The pull requests page draws its pane beside its list, 512 wide by default, until the shell gives a page a sheet of its own and the titlebar its toggle.
+- The frame is `ui_kit::frame` and draggable widths are `ui_base::resize`, for Settings, splits and Files to draw with too.
+- **The main column keeps the views a task has been on, hidden** (`main_column`), so each has its scroll place on the way back. They go when another task opens. A kept view is drawn while it is off screen and its `on_unmount` never fires, so ask `app.nav` before acting on a key or a timer. Terminal and Files are left out (`keeps`), since they start and stop their work on mounting, and so are the pages: Issues puts its own scroll back.
+- The new task has a view of its own, `app.new_task_view()`: a terminal lit in its row, or the browser. `Action::Show` sets it while the new task is up, and a task's view otherwise.
+- `app.nav.main()` is the page the frame shows, under New bot and Settings. Ask it, not `nav.page`, for what is on screen.
+- On glass the frame's own pieces wear `Theme::frame_scrim`. `DRAY_UI_GLASS=1 ./snap <part>` draws a Mac's window.
+- `Place::PagePanel` is a page's panel, a sheet of its own beside the page's, and `None` with nothing picked.
+- The branch button knows git's own reading of the branch only from the pull request on it (`branch.rs`); a checkout moved by hand shows the recorded name until `pr-panel` shares its `head`.
 
 Files: `components/layout/AppShell.tsx` `components/layout/WindowControls.tsx` `components/layout/BranchButton.tsx` `components/ResizeHandle.tsx` `hooks/useFullscreen.ts` `lib/resize.ts`
 
@@ -398,9 +406,7 @@ Files: `components/layout/AppShell.tsx` `components/layout/WindowControls.tsx` `
 
 `parts/sidebar` (`list` `row` `menu`) · needs `store-index` `faces` `prs` · [cases](port/sidebar.md) · 3,815 lines
 
-The task list: rows, stages, rails, menus, search, settled, drafts. **Works bar drafts, subtasks and PR marks.**
-
-From `new-task`: ⌘N and New Task should act `Action::Go(Page::NewTask)`, or the page isn't reset, and a project's own New Task `NewTaskIn`. Draw `Start::drafts`; a row acts `OpenDraft` or `DeleteDraft`.
+The task list: rows, stages, rails, menus, search, settled, drafts, jump badges. **Done.** Its offline rows wait on `machines` to fill `Store::machines` (names) and `Store::offline` (why).
 
 Files: `components/Sidebar.tsx` `components/LineageRails.tsx`
 
@@ -410,16 +416,12 @@ Files: `components/Sidebar.tsx` `components/LineageRails.tsx`
 
 Bot rows, the project filter, the space switcher, the 56px rail, swiping through the filter. Also from `Sidebar.tsx`. **Done**, bar what others hold:
 
-- `shell`: draw `Place::SpaceSwitcher` left of the gear (4px gap, not on the rail), hide its own gear on the rail, let the sidebar reach the window's bottom, and own dragging the edge into the rail.
-- `store-index`: `Action::Tick`, the filter's sound, plays nothing. `app.jumps`, the digits shown while the jump chord is held, is never filled.
-- `machines`: fill `store.offline`, and give a server's name where labels show its id.
+- `store-index`: `Action::Tick`, the filter's sound, plays nothing.
+- `machines`: fill `Store::machines`, whose names the labels read.
 - `faces`: `dots.rs` is a stand-in for `DotTrack`.
-- Once `shell`'s #2544 is in, the rail reads its width off `app.panes.sidebar`.
 - Anything that opens a task from outside the sidebar sends `Action::Follow` first, so the filter and space come along.
 - A card that sits on the rail draws at `Place::RailFoot`.
 - The bot dialogs take `Action::EditBot` and `DeleteBot`; the new task page reads `nav.new_bot`.
-- `new-task`: hold the picked project itself, and move it to the space's first, or to none, when it falls outside the space.
-- `sidebar-list`: a row's yellow mark should ask `store.asking_below`, as the bots and the rail do, so a hidden task's card lights its parent.
 
 Files: `lib/swipe.ts`
 
@@ -432,7 +434,6 @@ The scroller: following the end, jump to it, spots kept per chat, older pages, t
 - `composer`: a send goes back to the end, wherever the reader was.
 - `store-chats`: letting older pages go once back at the end; events held for a chat still under its skeleton; the skeleton of a sleeping machine.
 - `bot-chat`: jumping to a message and lighting it, "Waiting on you" at the foot.
-- `markdown`: a double click on inline code takes the whole of it.
 - `pictures`: keeping the place as a picture above it loads.
 
 Files: `components/Chat.tsx` `components/chat/TranscriptSkeleton.tsx`
@@ -466,6 +467,8 @@ Files: `components/chat/ToolCall.tsx` `components/chat/ToolGroupRow.tsx` `compon
 `parts/cards` · needs `kit-controls` `store-chats` · [cases](port/cards.md) · 1,104 lines
 
 Permission and question cards that answer, drawn at `Place::Ask` for the open chat and, for another session's, beside it: cut shorter, taking no caret, second to the keys. The open questions of every session are `app.store.questions` with `card_questions` and `app.dismiss_question`, and their face is `question_glyph` in the kit; `bot-waiting` draws the "Waiting on you" card from them.
+
+From `shell`: the chat stays mounted while another view or page is up, so a question that comes in then spends its one focus (`question.rs`, `on_mount`) on a card nobody sees, and the caret stays in the composer on the way back. React waits for `active`: hang the `on_mount` on a child drawn only while `app.nav.main()` is `Task` and `app.nav.view` is `Chat`.
 
 Files: `components/chat/PermissionRequest.tsx` `components/chat/QuestionRequest.tsx` `components/chat/QuestionGlyph.tsx` `components/ui/questionnaire.tsx` `lib/cardKeys.ts` `lib/questionDrafts.ts` `lib/questions.ts`
 
@@ -568,7 +571,6 @@ The titlebar row: a task's views, subagent and bot-task tabs, breadcrumbs, ⌘W.
 
 - `browser` answers `Part::tabs` and `Part::tab` ([tab.rs](crates/base/src/tab.rs)) with its pages. Order, closing, ⌘⇧T, renames, drags and menus are already here, and files, terminals and subagents are read off `store.files`, `store.terminals` and `app.runs`. `splits` adds group tabs.
 - A bot row's Files or Diff tab draws `View::Files` or `View::Changes` on the key `pick:<tab>:<session>`, and answers `Place::PickHead` for the head of its list. `files` draws it; `changes` has to.
-- `shell` rounds the sheet by `app.sheet_corner()` and answers `Place::Branch`.
 - It keeps `nav.row` for `right-panel`, which hides the panel for a wide view (`lib/sidebarAuto.ts`).
 - The machines + ▸ Terminal lists are `app.cloud`'s.
 
@@ -588,9 +590,7 @@ Files: `components/chat/ImageLightbox.tsx` `components/chat/ProofVideo.tsx` `com
 
 Secret request and sign-in cards.
 
-Draw the vault's card with `ui_vault::unlock_card`, and call `ui_vault::read_missing` when a card that offers "Use from another machine" opens.
-
-From main (#2516, #2504): the locked card names the saved secret it would use, and a machine's vault may be waiting (`ui_vault::note_wait`).
+**Done**, the Unlock vault card with them. A card is any `Place::Ask` that names a secret; the lines are `Place::Row`. Waiting on others: `machines` for the servers themselves (`ui_vault::Machines` and `app.cloud.set_servers`) and for holding a decline while a server is down.
 
 Files: `components/chat/SecretRequest.tsx` `components/chat/SecretPicker.tsx` `components/chat/SignInRequest.tsx` `components/chat/VaultMachinePicker.tsx` `components/chat/VaultMenu.tsx` `hooks/useSecretParties.ts` `lib/secretPicker.ts` `lib/vaultChoices.ts`
 
@@ -601,6 +601,8 @@ Files: `components/chat/SecretRequest.tsx` `components/chat/SecretPicker.tsx` `c
 The panel's frame and tabs, the plan, attachments, More. **Done**, bar what waits on others. A tab's owner answers `Part::panel_tab`, which says whether it shows, its count and whether it can refresh, and draws at `Place::Panel(tab, session)`; the reader's Refresh reaches it as `Action::RefreshPanel`. A section of More draws at `Place::More(section, session)`. `Place::PanelToggle` is the titlebar's far end: Open in over the Files view, then the toggle or the pull request that stands in for it. Left to the shell: the sheet, its width and drag handle.
 
 For `tools`: an agent's task list is `kit::todo_list`. For `sidebar`: `kit::Swipe` is `src/swipe.rs`'s state machine for both, and `Action::Tick` plays the click.
+
+From `shell`: answer `RightPanel` even while it is shut, which the frame hides.
 
 Files: `components/RightPanel.tsx` `components/MorePanel.tsx` `components/PlanPanel.tsx` `components/AttachmentsPanel.tsx` `components/chat/TodoList.tsx` `lib/plan.ts` `lib/olderMedia.ts` `lib/sidebarAuto.ts` `lib/tick.ts`
 
@@ -616,7 +618,9 @@ Files: `components/SubagentPanel.tsx` `components/SubagentView.tsx`
 
 `parts/changes` · needs `code` `prs` · [cases](port/changes.md) · 1,760 lines
 
-The Diff view and the panel's changes. Its diffs are `ui_code::diff_view(…).pane(split)`.
+The Diff view and the panel's changes. **Done**. Its diffs are `ui_code::diff_view`: `.pane(split)` in the view, `.bare()` in the panel, whose list frames its own rows. A bot row's Diff tab is the view keyed `pick:<tab>:<session>`, led by `Place::PickHead`. React hides these screens and here one that is left is gone, so each remembers its scroll. The panel reads only while `nav.panel` is Changes, and the store finds the turns above the held ones (`watch_writes`, `older_writes`).
+
+For `splits`: ⌘⇧←/→ goes to the Diff views on screen first, so Files or a doc beside one never steps, where React steps every view up.
 
 Files: `components/ChangesPanel.tsx` `components/changes/ChangesView.tsx` `components/changes/CommitMessage.tsx` `components/changes/DiffPane.tsx` `components/changes/FileList.tsx` `components/changes/HistoryList.tsx` `components/changes/Note.tsx` `hooks/useChanges.ts` `hooks/useRepo.ts` `lib/changes.ts` `lib/commit.ts`
 
@@ -626,9 +630,11 @@ Files: `components/ChangesPanel.tsx` `components/changes/ChangesView.tsx` `compo
 
 The Files view. **Works**: list, filter, tree, resize, code, pictures, video, folders, rendered markdown, saved tabs, live re-reads. The viewer is `virtual_rows` over `rune-kit-core`'s highlighter, not its `CodeView`, which leaves windowing a long file to its caller. The open files are `store.files`: read them there, change them with `Action::File` and `Action::OpenFile`. Left to others: editing (`docs`, at `Place::FileDoc`), the tab row (`tabs`), a file in a split (`splits`), file icons (`icons`).
 
-Left here: a scrolled spot is kept per session and not per file, so a file opened over a scrolled page can start part way down; a new task does not end the view, so its video keeps playing; `watch_docs` is never sent an empty list; the panes scroll without `Theme::scroll_bar`; a markdown file is drawn whole, where React mounts a long one in sections.
+Left here: a scrolled spot is kept per session and not per file, so a file opened over a scrolled page can start part way down; a new task does not end the view, so its video keeps playing; `watch_docs` is never sent an empty list; the panes scroll without `Theme::scroll_bar`; a markdown file goes through `ui_markdown::markdown_doc`.
 
 For `splits` and `bot-panel`: `scope()` gives every pick one name, so two on screen would drop each other's tree and watch, where React's split has `pick:<id>`. ⌘⇧←/→ reads only the session on screen.
+
+From `shell`: `src/resize.rs` can go for `ui_base::resize`, whose `taken_by` counts the panel's real width. The view loses its scroll place when it is left, until `arrive` and `leave` follow `app.nav` in `Part::frame` rather than the mount; then add it to `keeps` in `parts/shell`.
 
 Files: `components/files/FilesView.tsx` `components/files/FileTree.tsx` `components/files/FileViewer.tsx` `hooks/useOpenFiles.ts` `lib/fileTree.ts`
 
@@ -702,6 +708,8 @@ The pull requests page. **Done**, over stand-ins:
 
 From `pr-panel`: the pane's own Refresh is `Action::RefreshPanel(PanelTab::Pull)`, and what it read is `ui_prs::prs(app, PAGE_VIEW)`, so the pane needs no read of its own. Until it does, an open pull request is read and polled twice, the pane's Refresh leaves the body as it was, and a merge in the body reaches the list only at its next poll: take `Action::Merged` or `pulls_read` and read the list again.
 
+From `shell`: draw the pane at `Place::Detail(Page::Pulls)` instead of beside the list, `None` while nothing is picked. `right-panel` draws its head and toggle, and the frame its sheet, handle and width. The page unmounts when it is left, which is what stops its reads, so put its scroll back as `issues` does (`back_to`).
+
 Files: `components/PullsView.tsx` `components/PullDetail.tsx` `hooks/usePrSearch.ts` `lib/prInbox.ts`
 
 ### pr-panel
@@ -728,7 +736,7 @@ Files: `components/IssuesView.tsx` `components/IssueStart.tsx` `lib/issueStart.t
 
 `parts/issue-panel` · needs `issue-data` `markdown` · [cases](port/issues.md) · 1,136 lines
 
-One issue: body, comments, files, filing a new one. **Done.** Its data is `ui_issues`': `Spot::Task` for a session's tab, `Spot::Page` for the issues page's pick, which that page sets with `pick_issue`. A plugin's mark is its first letter until `icons` has `TrackerIcon`. A Linear upload in a description is rewritten to an image of its own scheme (`src/uploads.rs`), since Rune's markdown swaps images and not links. A file's download asks where to save it.
+One issue: body, comments, files, filing a new one. **Done.** Its data is `ui_issues`': `Spot::Task` for a session's tab, `Spot::Page` for the issues page's pick, which that page sets with `pick_issue`. A plugin's mark is its first letter until `icons` has `TrackerIcon`. A Linear upload in a description is rewritten to an image of its own scheme (`src/uploads.rs`), since Rune's markdown swaps images and not links. So a description is still drawn by Rune's, in `src/style.rs`'s measures, until `ui-markdown` can hand one kind of link to its caller; comments are `ui-markdown`'s. A file's download asks where to save it.
 
 Files: `components/IssuePanel.tsx` `components/IssueAsset.tsx` `components/trackers/CommentBox.tsx` `components/trackers/NewIssueDialog.tsx` `lib/newIssue.ts`
 
@@ -792,11 +800,7 @@ Files: `components/AccountGate.tsx` `components/SignInGate.tsx` `lib/signInGate.
 
 `parts/holiday` · needs `theme` · [cases](port/holiday.md) · 2,649 lines
 
-The Christmas scene. **Done, and drawn nowhere yet.** The days and the pref are `ui_base::holiday`, which `Holiday mode` in Settings sets. It waits on three jobs:
-
-- `shell`: draw `Place::Backdrop(Page::NewTask)` in the sheet, behind the page and clipped to it, and give the card `ui_base::over_backdrop`.
-- `new-task`: draw `Place::Foot(Page::NewTask)` under the composer, in the rest of the column's height.
-- `composer`: draw `Place::OnWordmark` over the 120×40 wordmark, and send `Action::Lies` with where the whole form (wordmark, toolbar and box) and its open list lie, `None` once gone.
+The Christmas scene. **Done.** The frame draws its scene, and `new-task` its foot. The days and the pref are `ui_base::holiday`, which `Holiday mode` in Settings sets. It waits on `composer`: draw `Place::OnWordmark` over the 120×40 wordmark, and send `Action::Lies` with where the whole form (wordmark, toolbar and box) and its open list lie, `None` once gone.
 
 `examples/live-holiday.rs` runs it in a window of its own until then; `DRAY_HOLIDAY=moves` or `still` picks the version.
 
@@ -834,6 +838,8 @@ These sit inside, or act on, a wave 2 screen. Start one once its needs are merge
 
 Two chats side by side, dropping one on another, the grid.
 
+From `shell`: set `app.panes.share` and `app.panes.chat_floor`, and answer `SplitCards`, laying `Theme::frame_scrim` in the gaps between cards. `Over(Page::NewTask)` is where a drop on the new task shows.
+
 Files: `components/SplitView.tsx` `components/SplitPanes.tsx` `lib/splitPanes.ts` `lib/dragSession.ts`
 
 ### handoff
@@ -851,6 +857,8 @@ Files: `components/composer/HandoffRow.tsx` `components/composer/handoffIcons.ts
 `parts/bot-chat` · needs `transcript` `turn-rows` `faces` · [cases](port/bot-chat.md) · 1,881 lines
 
 What a bot's chat adds: bubbles, reactions, replies, senders, the welcome.
+
+From `shell`: answer `Place::Welcome` for a bot whose empty chat opens on a greeting. The new task then draws as a chat under way: this, and the composer below it.
 
 Files: `components/chat/BotTranscript.tsx` `components/chat/BotWelcome.tsx` `components/chat/PartyChip.tsx` `components/chat/Reactions.tsx` `components/chat/Replies.tsx` `lib/botTranscript.ts` `lib/reactions.ts` `lib/replyTarget.ts` `lib/swipeReply.ts` `lib/emojiInk.ts`
 
@@ -886,7 +894,7 @@ Files: `components/TasksPanel.tsx` `components/Crew.tsx`
 
 `parts/bot-panel` · needs `settings-rows` · [cases](port/bots.md) · 1,152 lines
 
-A bot's routines, runs and library. **Done**, bar editing a Library doc, which waits on `ui-docs`. Its sections draw at `Place::More(Library | Routines | Detail)`, its runs at `Place::BotRuns(session)`, each row being `Place::RunRow`. **right-panel** asks `panel_tab(More)` whether the bot has anything there, and draws `Detail` in place of every section while it answers. Left: a routine saved, closed and reopened before the save lands loses what was typed since; a change from the server between a keystroke and the next frame drops that keystroke (`follow` in `state.rs` trusts `touched`); `live`, `stop` and `stop_all` repeat `parts/runs/src/list.rs`, and `follow` in `lib.rs` the `open_link` of `bot-cards`; a doc's look waits on `markdown_doc` (#2590).
+A bot's routines, runs and library. **Done**, bar editing a Library doc, which waits on `ui-docs`. Its sections draw at `Place::More(Library | Routines | Detail)`, its runs at `Place::BotRuns(session)`, each row being `Place::RunRow`. **right-panel** asks `panel_tab(More)` whether the bot has anything there, and draws `Detail` in place of every section while it answers. Left: a routine saved, closed and reopened before the save lands loses what was typed since; a change from the server between a keystroke and the next frame drops that keystroke (`follow` in `state.rs` trusts `touched`); `live`, `stop` and `stop_all` repeat `parts/runs/src/list.rs`, and `follow` in `lib.rs` the `open_link` of `bot-cards`.
 
 Files: `components/BotRuns.tsx` `components/RoutinesSection.tsx` `components/LibrarySection.tsx` `hooks/useLibrary.ts` `hooks/useRoutines.ts` `lib/library.ts` `lib/routines.ts`
 
@@ -1033,6 +1041,8 @@ Files: `components/onboarding/Onboarding.tsx` `components/onboarding/Welcome.tsx
 `parts/first-run` · needs `onboarding` `bots` · [cases](port/onboarding.md) · 909 lines
 
 First launch, the second half: a bot, importing sessions, a first task.
+
+Also here: installing the bundled `dray` CLI at launch, as the Tauri app does.
 
 Files: `components/onboarding/BotSteps.tsx` `components/onboarding/FirstTask.tsx` `components/onboarding/ImportStep.tsx` `lib/readerName.ts`
 

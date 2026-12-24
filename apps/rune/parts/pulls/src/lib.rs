@@ -16,11 +16,13 @@ mod start;
 #[cfg(test)]
 mod tests;
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use rune::{El, KeyEvent, TextEdit, Tx};
 use ui_base::dray_core::models::Model;
-use ui_base::{Action, App, ModelPick, Page, Part, Place, Shortcut, Value, pressed};
+use ui_base::{Action, App, ModelPick, Page, PanelTab, Part, Place, Shortcut, Value, pressed};
 
 use inbox::{InboxRow, PrSearch, Section};
 use prs::Unavailable;
@@ -64,6 +66,9 @@ struct State {
     folded: HashSet<Section>,
     /// The list's width, which decides the columns a row has.
     width: Option<f32>,
+    /// How far down the list is, and where it goes back to as the page returns.
+    scrolled: Rc<Cell<f32>>,
+    back_to: Option<f32>,
 
     picked: Option<InboxRow>,
     /// The last one open, which the panel's shortcut puts back.
@@ -151,8 +156,23 @@ impl Part for Pulls {
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         match place {
             Place::Page(Page::Pulls) => Some(page::page(app)),
+            Place::Detail(Page::Pulls) => pane::pane(app),
             _ => None,
         }
+    }
+
+    /// Keeps the window's panel to what is picked: a pick changes from a row, a
+    /// filter, a key and a read alike.
+    fn frame(&self, _: f64, app: &mut App, tx: &mut Tx) -> bool {
+        if app.nav.page != Page::Pulls {
+            return false;
+        }
+        let panel = state(app).picked.as_ref().map(|_| PanelTab::Pull);
+        let moved = app.nav.panel != panel;
+        if moved {
+            app.act(Action::Panel(panel), tx);
+        }
+        moved
     }
 
     fn connected(&self, app: &mut App) {
@@ -210,6 +230,16 @@ impl Part for Pulls {
         match action {
             Action::PickComments(keys) => {
                 app.part_mut::<State>().pane.ticked = keys.iter().cloned().collect();
+            }
+            // Answered false: the pull request's own part reads its body again.
+            Action::RefreshPanel(PanelTab::Pull) if app.nav.page == Page::Pulls => {
+                reads::pull(app, true);
+                return false;
+            }
+            // The panel is shut by whoever keeps it; the page lets go of the pick.
+            Action::Panel(None) if app.nav.page == Page::Pulls => {
+                reads::pick(app, None);
+                return false;
             }
             // Only this page asks for the picker yet; the issues page will too.
             Action::PickStartModel(pick) if app.nav.page == Page::Pulls => {

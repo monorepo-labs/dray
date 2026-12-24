@@ -6,7 +6,7 @@ use dray_core::harness::Harness;
 use dray_core::issues::{Issue, IssueRef, IssueTracker};
 use dray_core::models::{Effort, ModelId};
 use dray_core::org_link::LinkedOrg;
-use rune::{App as Host, El, KeyEvent, Tx};
+use rune::{App as Host, El, KeyEvent, Mods, Tx};
 use serde_json::Value;
 use ui_store::{GiveBack, Prompt, Read, TermTab};
 use ui_turns::{Event, Item, Run, Transcript};
@@ -129,6 +129,11 @@ pub enum Place<'a> {
     Branch(&'a str),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// Over a page that starts in the upper middle, and it alone, out to its card's edge: where a drag would drop.
+    Over(Page),
+    /// What a bot's empty chat opens on. The new task then draws as a chat already
+    /// under way, this in the transcript's place and the composer below it.
+    Welcome,
     /// The web page itself: a session's browser and the tab's id. The engine draws it.
     WebPage(&'a str, i64),
     /// A split pane that is one browser tab: its session's browser, and the tab.
@@ -151,7 +156,7 @@ pub enum Place<'a> {
     SandboxBases(&'a str),
     /// The marketplace's section, at the foot of Settings' Sandboxes tab.
     PluginMarket,
-    /// The titlebar's button that opens and shuts the panel.
+    /// The titlebar's right end, before the window's buttons: what opens and shuts the panel.
     PanelToggle,
     /// The files pinned to a composer, over its text. Takes no room while there
     /// are none, but the composer draws it always: that is how it says where it sends.
@@ -207,6 +212,8 @@ pub enum Place<'a> {
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
+    /// Split cards beside a task's own, left of it for `true`.
+    SplitCards(&'a str, bool),
     ComposerTools(Option<&'a str>),
     /// Left of Send, on Send's side of the composer: the microphone.
     ComposerSend(Option<&'a str>),
@@ -700,6 +707,21 @@ pub trait Part: Sync {
     /// One event from the server, after the store has folded it in, or one this
     /// machine raised with [`App::emit`].
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}
+
+    /// A key before anything focused hears it, a text field included. Answer
+    /// true to claim it. For what has to beat typing; everything else is [`Part::key`].
+    fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
+
+    /// The modifiers held have changed. None are, once the window loses focus.
+    fn modifiers(&self, held: Mods, app: &mut App) {}
+
+    /// A key nothing else took, every part and the app's own included: what a
+    /// bare Escape falls back to.
+    fn key_last(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
 
     /// Before each frame, with the window's clock in seconds, which a snapshot
     /// steps by hand. For what moves by itself: `tx.wake_after(Duration::ZERO)`

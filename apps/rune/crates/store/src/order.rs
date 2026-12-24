@@ -99,7 +99,9 @@ impl Live<'_> {
     }
 
     fn stale(&self, item: &SessionIndexItem) -> bool {
-        self.now - millis(&item.modified) > ASIDE_AFTER_MS
+        let at = millis(&item.modified);
+        // A stamp nobody can read says nothing of its age.
+        at > 0 && self.now - at > ASIDE_AFTER_MS
     }
 }
 

@@ -119,6 +119,19 @@ fn a_missing_parent_leaves_its_child_a_root() {
     );
 }
 
+/// `isNested`: only under a parent in the same list.
+#[test]
+fn a_row_is_nested_only_where_its_parent_is_drawn() {
+    let items = [
+        at("parent", &day(3)),
+        kid("child", &day(1), "parent"),
+        kid("orphan", &day(2), "gone"),
+    ];
+    let depths: Vec<_> = layout(&items).into_iter().map(|(id, depth, ..)| (id, depth)).collect();
+    let want = [("parent", 0), ("child", 1), ("orphan", 0)];
+    assert_eq!(depths, want.map(|(id, d)| (id.to_string(), d)));
+}
+
 #[test]
 fn an_ancestors_rail_stays_open_past_its_later_descendants() {
     let items = [

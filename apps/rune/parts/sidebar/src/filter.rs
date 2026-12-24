@@ -8,13 +8,12 @@ use std::time::Duration;
 use rune::{Align, El, Key, KeyEvent, Side, TextStyle, Tx, col, icon, row, text};
 use ui_base::icons::hero;
 use ui_base::kit::{Entry, Item, Menu, SHADOW_XS, focus_ring, kbd, shadows};
-use ui_base::store::Read;
 use ui_base::{Action, App, Page, Shortcut, fade, json, keycaps, radius, type_};
 
 use crate::hover::{self, PROJECTS, SPACES};
 use crate::scope::{self, Scope};
 use crate::swipe::{HAS_SWIPE, Swipe};
-use crate::{bots, dots, state};
+use crate::{bots, dots, state, watch};
 
 /// Projects, All aside, before the filter is a menu too.
 const PROJECT_MENU_FROM: usize = 3;
@@ -115,6 +114,7 @@ pub fn change(app: &mut App, next: Option<String>) {
     filter.moves += 1;
     let turn = filter.moves;
     store_filter(app, &scope, next.clone());
+    watch::follow(app);
     if let Some(path) = &next {
         let up = |server: &str| !app.store.offline.contains_key(server);
         if let Some(path) = scope.last_used(path, up) {
@@ -161,11 +161,7 @@ fn listed(app: &App, scope: &Scope, id: &str) -> bool {
 
 /// Where the next new task goes, which the server remembers.
 fn select_project(app: &mut App, path: String) {
-    app.call("set_last_selected_project", json!({ "path": path }), |app, reply, _| {
-        if reply.is_ok() {
-            app.read(Read::Projects);
-        }
-    });
+    app.chats(|store| store.select_project(Some(&path)));
 }
 
 /// One place along the filter, wrapping: the chords, a tap and a swipe alike.
@@ -190,11 +186,13 @@ pub fn change_space(app: &mut App, next: Option<String>, tx: &mut Tx) {
     leave(app, &scope, current_pick(app));
     scope::store_space(app, next.as_deref());
     store_filter(app, &scope, None);
+    watch::follow(app);
     if moved {
         flash(app, SPACES);
     }
     let scope = Scope::of(app);
-    let outside = scope.current().is_some_and(|path| !scope.holds(path));
+    let picked = app.store.project.as_deref();
+    let outside = picked.is_some_and(|path| !scope::is_projectless(path) && !scope.holds(path));
     if let Some(first) = scope.first().filter(|_| outside) {
         select_project(app, first.into());
     }
@@ -222,6 +220,7 @@ pub fn follow(app: &mut App, path: &str) {
     leave(app, &scope, current_pick(app));
     let next = scope.holds(path).then(|| path.to_string());
     store_filter(app, &scope, next.clone());
+    watch::follow(app);
     if let Some(path) = next {
         select_project(app, path);
     }
@@ -256,7 +255,7 @@ pub fn keep_in_space(app: &mut App, tx: &mut Tx) {
 /// The filter is on screen. With no project in the space it has nothing to
 /// narrow, unless something it controls is still in force.
 pub fn shown(app: &App, scope: &Scope) -> bool {
-    scope.first().is_some() || scope.filter.is_some() || state(app).settled
+    scope.first().is_some() || scope.filter.is_some() || state(app).settled || state(app).drafts_shown
 }
 
 fn flashing(app: &App, menu: &str) -> bool {
@@ -595,6 +594,7 @@ fn hint(app: &App) -> El {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use ui_base::store::Read;
     use ui_base::{Part, Place, fixture};
 
     const DRAY: &str = fixture::DRAY;
@@ -636,8 +636,8 @@ pub(crate) mod tests {
     }
 
     fn drawn(app: &App) -> Vec<String> {
-        let groups = crate::list::groups(app);
-        let rows = groups.iter().flat_map(|g| g.rows());
+        let runs = crate::runs::runs(app);
+        let rows = runs.iter().flat_map(|r| r.rows());
         rows.map(|r| r.item.session_id.clone()).collect()
     }
 
@@ -650,6 +650,9 @@ pub(crate) mod tests {
         assert!(!shown(&app, &Scope::of(&app)));
         app.part_mut::<crate::State>().settled = true;
         assert!(shown(&app, &Scope::of(&app)), "its toggle is the way back");
+        let state = app.part_mut::<crate::State>();
+        (state.settled, state.drafts_shown) = (false, true);
+        assert!(shown(&app, &Scope::of(&app)), "and so is the drafts' own");
     }
 
     #[test]
@@ -668,6 +671,18 @@ pub(crate) mod tests {
         change(&mut app, Some(SITE.into()));
         settle(&mut app);
         assert_eq!(at(&app), task("site"));
+    }
+
+    #[test]
+    fn the_next_new_task_goes_where_the_filter_and_the_space_are() {
+        let mut app = app();
+        change(&mut app, Some(SITE.into()));
+        assert_eq!(app.store.project.as_deref(), Some(SITE));
+        change(&mut app, None);
+        assert_eq!(app.store.project.as_deref(), Some(SITE), "All names no project");
+        app.store.land_projects(projects(Some("Work")));
+        change_space(&mut app, Some("Work".into()), &mut Tx::default());
+        assert_eq!(app.store.project.as_deref(), Some(DRAY), "the space's first");
     }
 
     #[test]

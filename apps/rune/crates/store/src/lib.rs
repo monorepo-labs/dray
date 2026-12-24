@@ -147,6 +147,9 @@ pub struct Store {
     /// Servers that cannot be asked anything, by id, each with the line that
     /// says why. This Mac is never in it: a call to it waits.
     pub offline: HashMap<String, String>,
+    /// What the reader calls every other machine, by the id its paths carry.
+    /// The `machines` job fills it.
+    pub machines: HashMap<String, String>,
     /// This machine has no network at all.
     pub no_network: bool,
     /// Which machine each session is on.
