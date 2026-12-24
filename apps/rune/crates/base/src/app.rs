@@ -5,15 +5,17 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use dray_core::store::SessionStatus;
-use rune::{App as Host, AppHandle, El, KeyEvent, Tx};
+use rune::{App as Host, AppHandle, El, KeyEvent, Tx, el};
 use serde_json::{Value, json};
+use ui_cloud::{Cloud, LOCAL, Runner};
 use ui_kit::{At, Layer};
 use ui_store::{Link, Load, PAGE_TURNS, Read, Store, time};
 use ui_theme::{Palette, Theme, shell};
 use ui_turns::Transcript;
 use ui_wire::{Reply, Signal, Wire, error_text};
 
-use crate::{Action, Page, PanelTab, Part, Place, Prefs, Shortcut, View, pressed};
+use crate::reach::Reach;
+use crate::{Action, Cover, Page, PanelTab, Part, Place, Prefs, Shortcut, View, pressed};
 
 /// Where the reader is.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -42,6 +44,12 @@ pub struct WindowFacts {
     pub maximized: bool,
     pub full_screen: bool,
     pub system_dark: bool,
+    /// The system asks for less motion.
+    pub reduced_motion: bool,
+    /// The window is drawn on the CPU: every frame costs dear. `None` until that is known.
+    pub software: Option<bool>,
+    /// Device pixels to a point.
+    pub scale: f32,
 }
 
 type View_ = fn(&App) -> El;
@@ -51,6 +59,8 @@ pub struct App {
     pub store: Store,
     pub nav: Nav,
     pub prefs: Prefs,
+    /// Which machine a task runs on, shared by whatever starts or draws one.
+    pub cloud: Cloud,
     pub menu: Option<OpenMenu>,
     pub window: Cell<WindowFacts>,
     /// Now, in milliseconds. Fixed in a snapshot, so times read the same every run.
@@ -61,6 +71,7 @@ pub struct App {
     handle: Option<AppHandle<App>>,
     looks: [Theme; 2],
     layer: RefCell<Layer>,
+    focused: Option<bool>,
     transcripts: RefCell<HashMap<String, Built>>,
     /// A snapshot's own view, in place of the whole window.
     pub(crate) stage: Option<((f32, f32), View_)>,
@@ -78,7 +89,9 @@ struct Built {
 impl App {
     /// With no server, no parts and nothing saved: what tests and snapshots start from.
     pub fn bare() -> App {
+        let wire = Wire::fixture(HashMap::new());
         App {
+            cloud: Reach::cloud(&wire, None, Runner::Still, &Prefs::default()),
             store: Store::default(),
             nav: Nav::default(),
             prefs: Prefs::default(),
@@ -87,10 +100,11 @@ impl App {
             now: crate::fixture::NOW,
             parts: &[],
             held: HashMap::new(),
-            wire: Wire::fixture(HashMap::new()),
+            wire,
             handle: None,
             looks: looks(Palette::Default),
             layer: RefCell::default(),
+            focused: None,
             transcripts: RefCell::default(),
             stage: None,
         }
@@ -120,6 +134,7 @@ impl App {
         );
         let handle = host.handle();
         app.wire = Wire::attach(move |signal| handle.update(move |app, tx| app.signal(signal, tx)));
+        app.cloud = Reach::cloud(&app.wire, app.handle.clone(), Runner::live(), &app.prefs);
         app.init_parts();
         app
     }
@@ -131,6 +146,7 @@ impl App {
     }
 
     pub(crate) fn fixture_wire(&mut self, wire: Wire) {
+        self.cloud.set_host(Reach::host(&wire, None));
         self.wire = wire;
     }
 
@@ -196,6 +212,47 @@ impl App {
         self.parts.iter().filter_map(|p| p.draw(place, self)).collect()
     }
 
+    /// The part whose full-window page is on top, if one is up.
+    fn top_cover(&self) -> Option<&'static dyn Part> {
+        self.parts.iter().rev().find(|p| p.cover(self).is_some()).copied()
+    }
+
+    /// The id of the part whose full-window page is on top.
+    pub fn covered_by(&self) -> Option<&'static str> {
+        self.top_cover().map(|p| p.id())
+    }
+
+    /// What the full-window pages leave of the app: `Instead` where any stands in for it.
+    /// A quit asks nothing then, the dialog being the app's (`useQuitAtOnce`).
+    pub fn cover(&self) -> Option<Cover> {
+        let mut covers = self.parts.iter().filter_map(|p| p.cover(self));
+        let first = covers.next()?;
+        Some(if first == Cover::Instead || covers.any(|c| c == Cover::Instead) {
+            Cover::Instead
+        } else {
+            Cover::Over
+        })
+    }
+
+    /// The pages of every part that has the window, bottom first. Only the top one takes input.
+    pub(crate) fn draw_covers(&self) -> Vec<El> {
+        let top = self.covered_by();
+        self.parts
+            .iter()
+            .filter(|p| p.cover(self).is_some())
+            .filter_map(|p| Some((p.id(), p.draw(Place::Cover, self)?)))
+            .map(|(id, page)| {
+                let page = el()
+                    .key(format!("cover/{id}"))
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .child(page);
+                if top == Some(id) { page } else { page.inert() }
+            })
+            .collect()
+    }
+
     /// Floats something over the window: a menu, a dialog. Called while drawing.
     pub fn float(&self, build: impl FnOnce(&mut Layer)) {
         build(&mut self.layer.borrow_mut());
@@ -236,7 +293,8 @@ impl App {
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::OpenFile { .. } => self.nav.view = View::Files,
-            Action::Insert(_) | Action::Notice(_) | Action::Refresh(_) => log::debug!("nobody took {action:?}"),
+            Action::Lies(..) | Action::PagePointer(_) | Action::WindowShown(_) => {}
+            action => log::debug!("nobody took {action:?}"),
         }
     }
 
@@ -267,6 +325,31 @@ impl App {
                 app.act(Action::Notice(error_text(&e)), tx);
             }
         });
+    }
+
+    /// Waits on `work` off the UI thread, then runs `land` on it with what came
+    /// back: how a handler follows something [`App::cloud`] answers with. A
+    /// snapshot's lands before this returns, unless it had to wait for more
+    /// than a call.
+    pub fn wait<T: Send + 'static>(
+        &mut self,
+        work: impl Future<Output = T> + Send + 'static,
+        land: impl FnOnce(&mut App, T, &mut Tx) + Send + 'static,
+    ) {
+        let runner = self.cloud.runner().clone();
+        match self.handle.clone() {
+            Some(handle) => runner.spawn(async move {
+                let out = work.await;
+                handle.update(move |app, tx| land(app, out, tx));
+            }),
+            None => {
+                let (send, out) = std::sync::mpsc::channel();
+                runner.spawn(async move { drop(send.send(work.await)) });
+                if let Ok(out) = out.try_recv() {
+                    land(self, out, &mut Tx::default());
+                }
+            }
+        }
     }
 
     /// Runs `f` on the UI thread from any other, with the app to change.
@@ -367,10 +450,12 @@ impl App {
         match signal {
             Signal::Up => {
                 self.store.connected();
+                self.cloud.connected();
                 parts.iter().for_each(|p| p.connected(self));
             }
             Signal::Down(reason) => self.store.dropped(reason),
             Signal::Event { name, payload } => {
+                self.cloud.event(LOCAL, &name, &payload);
                 for read in self.store.event(&name, &payload) {
                     self.read(read);
                 }
@@ -382,7 +467,7 @@ impl App {
 
     /// A turn that ends in the chat being read is read already.
     fn see_open(&mut self, _tx: &mut Tx) {
-        if self.nav.page != Page::Task {
+        if self.nav.page != Page::Task || self.cover() == Some(Cover::Instead) {
             return;
         }
         let Some(id) = self.nav.session.clone() else { return };
@@ -391,8 +476,18 @@ impl App {
         }
     }
 
+    /// Tells every part that pull requests were read again.
+    pub fn pulls_read(&mut self, tx: &mut Tx) {
+        let parts = self.parts;
+        parts.iter().for_each(|p| p.pulls_read(self, tx));
+    }
+
     pub(crate) fn key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
         let parts = self.parts;
+        if let Some(top) = self.top_cover() {
+            // Held back from the app even where the page has no use for it.
+            return top.key(key, self, tx) || self.cover() == Some(Cover::Over);
+        }
         if parts.iter().any(|p| p.key(key, self, tx)) {
             return true;
         }
@@ -413,6 +508,15 @@ impl App {
             return false;
         }
         true
+    }
+
+    pub(crate) fn window_focus(&mut self, focused: bool, tx: &mut Tx) {
+        if self.focused.replace(focused) != Some(focused) {
+            if focused {
+                crate::holiday::check(self);
+            }
+            self.parts.iter().for_each(|p| p.focus(focused, self, tx));
+        }
     }
 
     pub fn connected(&self) -> bool {

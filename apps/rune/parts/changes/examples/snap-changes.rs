@@ -100,7 +100,7 @@ fn many(cmd: &str, args: &Value) -> Reply {
 fn start(app: &mut App, answer: fn(&str, &Value) -> Reply) {
     app.use_parts(&[&part_changes::Changes]);
     fixture::world(app);
-    app.answers_with(COMMANDS, answer);
+    app.answer_with(COMMANDS, answer);
     app.nav.session = Some(ID.into());
 }
 

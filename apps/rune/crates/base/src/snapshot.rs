@@ -51,14 +51,10 @@ impl App {
         self.set_palette(palette);
     }
 
-    /// Answers `cmds` by what they were asked, for reads that differ in their arguments.
-    pub fn answers_with(&mut self, cmds: &[&str], answer: fn(&str, &Value) -> Reply) {
-        let of = |cmd: &str| {
-            let cmd = cmd.to_string();
-            Arc::new(move |args: &Value| answer(&cmd, args)) as ui_wire::Answer
-        };
-        let map: HashMap<_, _> = cmds.iter().map(|cmd| (cmd.to_string(), of(cmd))).collect();
-        self.fixture_wire(Wire::fixture(map));
+    /// Hands the app an event, as the server would.
+    pub fn server_event(&mut self, name: &str, payload: Value, tx: &mut rune::Tx) {
+        let name = name.to_string();
+        self.signal(ui_wire::Signal::Event { name, payload }, tx);
     }
 
     /// What the server answers each command with. One missing fails, naming itself.

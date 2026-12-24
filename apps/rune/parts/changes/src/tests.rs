@@ -80,7 +80,7 @@ fn app() -> App {
         "log_branch_commits",
         "get_session_page",
     ];
-    app.answers_with(&every, |cmd, args| {
+    app.answer_with(&every, |cmd, args| {
         CALLS.with(|c| c.borrow_mut().push((cmd.into(), args.clone())));
         ANSWER.with(|a| *a.borrow())(cmd, args)
     });
