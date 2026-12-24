@@ -667,7 +667,7 @@ impl App {
     /// A turn that ends in the chat being read is read already. Nobody reads a
     /// window they are away from, so coming back to it asks again.
     pub fn see_open(&mut self) {
-        let shown = !matches!(self.nav.page, Page::NewTask | Page::NewBot) && self.cover() != Some(Cover::Instead);
+        let shown = self.nav.main() != Page::NewTask && self.cover() != Some(Cover::Instead);
         let Some(id) = self.nav.session.clone() else { return };
         if shown && self.window.get().focused {
             self.mark_seen(&id);
@@ -861,7 +861,7 @@ mod tests {
         crate::fixture::world(&mut app);
         app.answers(&[("mark_session_read", json!(null))]);
         let id = app.store.sessions[0].session_id.clone();
-        (app.nav.session, app.nav.page) = (Some(id.clone()), page);
+        (app.nav.session, app.nav.page, app.nav.under) = (Some(id.clone()), page, Page::Task);
         app.window.set(WindowFacts {
             focused,
             ..WindowFacts::default()
@@ -881,6 +881,7 @@ mod tests {
     fn a_finish_is_read_only_by_someone_looking() {
         assert!(read(true, Page::Task));
         assert!(read(true, Page::Settings), "it is still the selected chat");
+        assert!(read(true, Page::NewBot), "and so under New bot");
         assert!(!read(false, Page::Task), "they are in another app");
         assert!(!read(true, Page::NewTask));
     }
