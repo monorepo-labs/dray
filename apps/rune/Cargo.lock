@@ -2451,7 +2451,10 @@ dependencies = [
 name = "part-pulls"
 version = "0.1.0"
 dependencies = [
+ "log",
+ "regex",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
 ]
@@ -2616,7 +2619,10 @@ dependencies = [
 name = "part-tracker-settings"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
 ]
@@ -4812,6 +4818,8 @@ version = "0.1.0"
 dependencies = [
  "log",
  "rune",
+ "rune-kit-core",
+ "ui-base",
 ]
 
 [[package]]
