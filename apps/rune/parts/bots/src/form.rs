@@ -149,6 +149,16 @@ fn home(app: &App, bot: &Bot) -> String {
     if is_cloud_bots(app, home) { CLOUD } else { home }.into()
 }
 
+/// The edited bot has a turn running, so it stays where it is.
+pub fn working(app: &App, form: &Form) -> bool {
+    form.editing.as_ref().is_some_and(|bot| app.store.bot_working(&bot.id))
+}
+
+/// Whether the button may be pressed.
+pub fn can_submit(app: &App, form: &Form) -> bool {
+    form.ready() && !(moving(app, form) && working(app, form))
+}
+
 fn moving(app: &App, form: &Form) -> bool {
     let bot = form.editing.as_ref();
     bot.zip(form.move_to.as_ref())
@@ -176,7 +186,7 @@ pub fn verb(app: &App, form: &Form) -> String {
 
 /// Saves, moves or makes the bot, whichever the dialog is for.
 pub fn submit(app: &mut App, tx: &mut Tx) {
-    let Some(form) = form(app).filter(|f| f.ready()) else {
+    let Some(form) = form(app).filter(|f| can_submit(app, f)) else {
         return;
     };
     let editing = form.editing.clone();
@@ -329,9 +339,9 @@ fn relocate(app: &mut App, bot: Bot, harness: Option<Harness>, to: String, tx: &
         };
         let from = server_of_path(&bot.path).to_string();
         let (left, there) = (from.clone(), to.clone());
-        let landed = app.cloud.move_bot(&bot.id, &from, &to);
+        let landed = app.cloud.move_bot(&bot, &from, &to);
         app.wait(landed, move |app, landed, tx| match landed {
-            Ok((bot, _)) => refresh_bots(app, &left, tx, move |app, tx| {
+            Ok(bot) => refresh_bots(app, &left, tx, move |app, tx| {
                 refresh_bots(app, &there.clone(), tx, move |app, tx| {
                     arrived(app, bot, harness, there, tx)
                 });

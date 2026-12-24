@@ -62,14 +62,14 @@ fn usual(name: &str) -> Reply {
         ]),
         "m1:get_integrations" => json!({ "github": { "userName": "ada" } }),
         "m1:create_bot" => bot("new", "/cloud/new"),
-        // As the wire hands it over: a snapshot's own answers are never qualified.
-        "m1:import_bot" => bot("moved", "dray://m1/cloud/moved"),
+        "m1:finish_bot_move" => bot("moved", "/cloud/moved"),
         "m1:list_models" => json!([{ "id": "gpt-6.2-luna" }, { "id": "gpt-6.2-terra" }]),
         "m1:start_bot" => chat("started", "/cloud/new", "2026-01-01T12:00:00Z", Value::Null),
-        "export_bot" => json!({ "path": "/tmp/packed", "bytes": 1 }),
+        "begin_bot_move" => json!({ "path": "/tmp/packed", "bytes": 1 }),
         "carry_bot" => json!("/cloud/landed"),
-        "leave_bot" => json!({ "kept": false, "tasks": 0 }),
-        "drop_bot_export" | "m1:drop_bot_export" | "resume_boat" => Value::Null,
+        // Asked how it ended, the old server says it gave the bot up.
+        "leave_bot_move" | "drop_bot_move" => json!({ "kept": false, "tasks": 0 }),
+        "m1:receive_bot_move" | "resume_boat" => Value::Null,
         other => return Err(format!("unexpected `{other}`").into()),
     })
 }
@@ -94,19 +94,27 @@ impl World {
             "list_bots",
             "start_cloud_machine",
             "resume_boat",
-            "export_bot",
+            "begin_bot_move",
             "carry_bot",
-            "leave_bot",
-            "drop_bot_export",
+            "receive_bot_move",
+            "leave_bot_move",
+            "drop_bot_move",
+            "finish_bot_move",
+            "list_session_index_items",
             "agent_accounts",
             "get_integrations",
-            "import_bot",
         ];
         let here = answer.clone();
         app.answer_with(&cmds, move |cmd, args| {
             // The cloud store's own calls reach a snapshot with no server's name.
-            let there = matches!(cmd, "agent_accounts" | "get_integrations" | "import_bot")
-                || cmd == "drop_bot_export" && args["path"] == "/cloud/landed";
+            let there = matches!(
+                cmd,
+                "agent_accounts"
+                    | "get_integrations"
+                    | "receive_bot_move"
+                    | "finish_bot_move"
+                    | "list_session_index_items"
+            );
             let name = if there { format!("m1:{cmd}") } else { cmd.into() };
             here(&name, args.clone())
         });
@@ -153,6 +161,10 @@ fn on_machine(app: &App) -> bool {
 
 fn down() -> Reply {
     Ok(machine("disconnected"))
+}
+
+fn nothing() -> Reply {
+    Ok(Value::Null)
 }
 
 fn refused() -> Reply {
@@ -342,8 +354,14 @@ fn move_carries_the_bot_over_and_opens_the_chat_it_had() {
         world.args("carry_bot"),
         json!({ "from": "local", "to": "m1", "path": "/tmp/packed" })
     );
-    assert_eq!(world.args("m1:import_bot"), json!({ "path": "/cloud/landed" }));
-    assert_eq!(world.args("leave_bot"), json!({ "id": "a", "export": "/tmp/packed" }));
+    let id = world.args("begin_bot_move")["moveId"].clone();
+    assert_eq!(world.args("begin_bot_move"), json!({ "id": "a", "moveId": id }));
+    assert_eq!(
+        world.args("m1:receive_bot_move"),
+        json!({ "moveId": id, "path": "/cloud/landed" })
+    );
+    assert_eq!(world.args("leave_bot_move"), json!({ "moveId": id }));
+    assert_eq!(world.args("m1:finish_bot_move"), json!({ "moveId": id }));
     assert_eq!(world.count("m1:start_bot"), 0);
     assert_eq!(app.nav.session.as_deref(), Some("newest"));
 }
@@ -355,19 +373,21 @@ fn a_moved_bot_with_no_chat_starts_one() {
 }
 
 #[test]
-fn a_move_that_cant_be_carried_drops_its_export() {
-    let (app, world) = moving(&[("carry_bot", refused)]);
-    assert_eq!(world.args("drop_bot_export"), json!({ "path": "/tmp/packed" }));
-    assert_eq!(world.count("m1:drop_bot_export"), 0);
+fn a_move_that_cant_be_carried_is_undone_at_both_ends() {
+    let (app, world) = moving(&[("carry_bot", refused), ("drop_bot_move", nothing)]);
+    assert_eq!(world.count("drop_bot_move"), 2);
+    assert_eq!(world.count("m1:finish_bot_move"), 0);
     assert_eq!(setup(&app).add.error.as_deref(), Some("refused"));
 }
 
 #[test]
-fn a_move_the_machine_wont_take_drops_both_ends() {
-    let (app, world) = moving(&[("m1:import_bot", || Err("unknown command import_bot".into()))]);
-    assert_eq!(world.args("drop_bot_export"), json!({ "path": "/tmp/packed" }));
-    assert_eq!(world.args("m1:drop_bot_export"), json!({ "path": "/cloud/landed" }));
-    assert_eq!(world.count("leave_bot"), 0);
+fn a_move_the_machine_wont_take_never_asks_the_bot_to_go() {
+    let (app, world) = moving(&[
+        ("m1:receive_bot_move", || Err("unknown command receive_bot_move".into())),
+        ("drop_bot_move", nothing),
+    ]);
+    assert_eq!(world.count("leave_bot_move"), 0);
+    assert_eq!(world.count("drop_bot_move"), 2);
     assert_eq!(setup(&app).add.error.as_deref(), Some("Cloud needs an update"));
 }
 
@@ -379,7 +399,9 @@ fn a_move_wakes_the_machine_first() {
     state::land_machines(&mut app, machine("disconnected"));
     world.asked();
     state::add_bot(&mut app);
-    assert_eq!(&world.asked()[..2], ["resume_boat", "export_bot"]);
+    let asked = world.asked();
+    let at = |cmd: &str| asked.iter().position(|c| c == cmd).expect(cmd);
+    assert!(at("resume_boat") < at("begin_bot_move"));
 }
 
 #[test]
@@ -480,7 +502,7 @@ fn a_menu_goes_with_the_page_and_with_its_button() {
 
 #[test]
 fn step_3_starts_over_once_its_agent_signs_out() {
-    let (mut app, _) = World::with(&[("export_bot", refused)], |app| {
+    let (mut app, _) = World::with(&[("begin_bot_move", refused), ("drop_bot_move", nothing)], |app| {
         app.store.land_bots(json!([bot("a", "/bots/a")]))
     });
     state::pick(&mut app, Some("a".into()));
