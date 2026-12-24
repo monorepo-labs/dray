@@ -120,11 +120,13 @@ pub fn search(app: &App) -> El {
                 .get_or_insert_with(|| rune::TextEdit::new(""))
         })
         .on_input_change(|app: &mut App, _| typed(app))
-        .on_input_key(|app: &mut App, key, _| {
+        .on_input_key(|app: &mut App, key, tx| {
             let escape = key.key == rune::Key::Escape;
             if escape && !state(app).query_text().is_empty() {
                 app.part_mut::<State>().field = Some(focused_blank());
                 typed(app);
+            } else if escape {
+                app.last_key(key, tx);
             }
             // With nothing to clear too, or the caret would leave the field.
             escape
