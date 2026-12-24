@@ -240,7 +240,10 @@ mod tests {
         let sent = Picture::url(file.preview.as_deref().unwrap());
         assert!(ui_pictures::shown(&app, &sent.key).image.is_some());
         ui_pictures::carry(&mut app, &sent, "/kept.png");
-        assert!(ui_pictures::shown(&app, "/kept.png").image.is_some(), "and once archived");
+        assert!(
+            ui_pictures::shown(&app, "/kept.png").image.is_some(),
+            "and once archived"
+        );
     }
 
     #[test]

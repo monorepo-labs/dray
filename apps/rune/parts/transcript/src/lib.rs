@@ -29,7 +29,7 @@ use serde_json::Value;
 use ui_base::dray_core::events::{AgentEventPayload as P, BlockType};
 use ui_base::dray_core::harness::Harness;
 use ui_base::dray_core::store::SessionStatus;
-use ui_base::store::{Chat, LOCAL, Link, Load, is_provisional};
+use ui_base::store::{Chat, Link, Load, is_provisional};
 use ui_base::{App, Page, PanelTab, Part, Place, Shortcut, View, kit, pressed, shell::COLUMN, type_};
 use ui_issues::Issues;
 use ui_pictures::{Media, Picture, Root, media_row, watch_scroller};
@@ -370,7 +370,7 @@ fn key(turns: &Turns, row: &Row) -> String {
 fn away(app: &App, id: &str) -> bool {
     let servers = &app.store.servers;
     let server = servers.of(id);
-    server != LOCAL && !servers.reaches(server) && !servers.is_cloud(server)
+    !servers.up(server) && !servers.is_cloud(server)
 }
 
 fn chat(app: &App, id: &str) -> El {
