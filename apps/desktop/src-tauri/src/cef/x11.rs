@@ -119,6 +119,9 @@ fn frame(h: &Host) -> Option<c_ulong> {
             return None;
         }
         xlib::XMapWindow(h.display, frame);
+        // Made by the server before another connection names it.
+        xlib::XSync(h.display, xlib::False);
+        hold_presses(frame);
         FRAME.store(frame, Ordering::Relaxed);
         Some(frame)
     }
@@ -253,21 +256,11 @@ pub(super) fn refocus_webview(view: usize) {
     });
 }
 
-/// Where a mouse button went down, as far as keyboard focus cares.
-pub(super) enum Pressed {
-    /// On the page.
-    Page,
-    /// Somewhere else in the main window.
-    App,
-    /// In another app.
-    Elsewhere,
-}
-
 /// Calls `on_press` on the main thread after every left, middle or right
 /// button press anywhere on the display, with where on the screen the
 /// pointer was *at the press*: read here rather than when the main thread
 /// gets to it, or a click on the composer followed by a quick move onto the
-/// page would hand the page the keyboard. Only the root is asked, which no
+/// page would leave the page the keyboard. Only the root is asked, which no
 /// client can destroy; this connection has no error trap, and a `BadWindow`
 /// on it would end the process. Started once.
 ///
@@ -277,8 +270,8 @@ pub(super) enum Pressed {
 /// Chromium asks it for nothing (watched: no `_NET_ACTIVE_WINDOW` on a
 /// click). Keys then went on landing in the webview, and the reverse held
 /// once the page had them: clicking the composer left them in the page.
-/// CEF's own GTK sample moves focus from the host the same way. Raw XI2
-/// events because they reach every client whoever holds the button's
+/// CEF's own GTK sample moves focus from the host the same way. This is the
+/// app's half, and `hold_presses` the page's. Raw XI2 events because they reach every client whoever holds the button's
 /// selection — Chromium does, and only one client may — and grab nothing,
 /// so a stalled main loop can never freeze the pointer.
 pub(super) fn watch_presses(on_press: fn(i32, i32)) {
@@ -294,7 +287,7 @@ pub(super) fn watch_presses(on_press: fn(i32, i32)) {
             }
             let (mut opcode, mut event, mut error) = (0, 0, 0);
             if xlib::XQueryExtension(display, c"XInputExtension".as_ptr(), &mut opcode, &mut event, &mut error) == 0 {
-                eprintln!("cef: no XInput2, so a click on the page will not take the keyboard");
+                eprintln!("cef: no XInput2, so a click on the app will not take the keyboard back");
                 return;
             }
             let mut bits = [0u8; 4];
@@ -362,30 +355,95 @@ unsafe fn window_at(display: *mut xlib::Display, x: i32, y: i32) -> xlib::Window
     }
 }
 
-/// Where a press at a point on the root landed: the page, elsewhere in the
-/// main window, or another app.
-pub(super) fn classify(x: i32, y: i32) -> Pressed {
+/// Whether a point on the root is in the main window and off the page.
+pub(super) fn on_app(x: i32, y: i32) -> bool {
     with_display(|h| unsafe {
         let frame = FRAME.load(Ordering::Relaxed);
         let leaf = window_at(h.display, x, y);
-        if frame != 0 && is_within(h.display, leaf, frame) {
-            Pressed::Page
-        } else if is_within(h.display, leaf, h.window) {
-            Pressed::App
-        } else {
-            Pressed::Elsewhere
-        }
+        is_within(h.display, leaf, h.window) && (frame == 0 || !is_within(h.display, leaf, frame))
     })
-    .unwrap_or(Pressed::Elsewhere)
+    .unwrap_or(false)
 }
 
-/// Gives X's input focus to a tab's window. CEF reads the `FocusIn` and
-/// passes it to Chromium's own window under it; the host's `set_focus`
-/// alone moves nothing on X11.
-pub(super) fn focus_page(view: usize) {
-    with_display(|h| unsafe {
-        xlib::XSetInputFocus(h.display, view as xlib::Window, xlib::RevertToParent, xlib::CurrentTime);
-    });
+/// Gives the page the keyboard before it sees the press, for every left,
+/// middle or right press on the frame.
+///
+/// **Before, never after.** A page that is moved the keyboard once it has the
+/// press loses focus for a moment, and closes the dropdown that press opened
+/// (#2681). So the press is held by a synchronous grab, as window managers
+/// hold theirs, and let through once focus has moved. openbox focuses the
+/// main window on every click, so this has to run on every press too.
+///
+/// On a thread and connection of its own, which wait on nothing of the app's:
+/// the pointer is frozen while a press is held, and a stalled main loop must
+/// not freeze it.
+fn hold_presses(frame: xlib::Window) {
+    std::thread::Builder::new()
+        .name("cef-x11-focus".into())
+        .spawn(move || unsafe {
+            let display = xlib::XOpenDisplay(std::ptr::null());
+            if display.is_null() {
+                eprintln!("cef: no X display, so a click on the page will not take the keyboard");
+                return;
+            }
+            for button in 1..=3 {
+                xlib::XGrabButton(
+                    display,
+                    button,
+                    xlib::AnyModifier,
+                    frame,
+                    xlib::False,
+                    xlib::ButtonPressMask as c_uint,
+                    xlib::GrabModeSync,
+                    xlib::GrabModeAsync,
+                    0,
+                    0,
+                );
+            }
+            loop {
+                let mut ev: xlib::XEvent = std::mem::zeroed();
+                xlib::XNextEvent(display, &mut ev);
+                if ev.get_type() != xlib::ButtonPress {
+                    continue;
+                }
+                focus_tab(display, frame, ev.button.subwindow);
+                xlib::XAllowEvents(display, xlib::ReplayPointer, ev.button.time);
+                xlib::XFlush(display);
+            }
+        })
+        .expect("cef focus thread");
+}
+
+/// Moves X's input focus to Chromium's window inside `view`, a tab in the
+/// frame. Not to `view` itself: CEF passes focus on from there, after the
+/// press. The server is held throughout, so a closing tab's window cannot go
+/// between the look and the call: this connection has no error trap.
+unsafe fn focus_tab(display: *mut xlib::Display, frame: xlib::Window, view: xlib::Window) {
+    xlib::XGrabServer(display);
+    if children(display, frame).contains(&view) {
+        let page = children(display, view).last().copied().unwrap_or(view);
+        let (mut focus, mut revert) = (0, 0);
+        xlib::XGetInputFocus(display, &mut focus, &mut revert);
+        let mut attrs: xlib::XWindowAttributes = std::mem::zeroed();
+        let shown = xlib::XGetWindowAttributes(display, page, &mut attrs) != 0
+            && attrs.map_state == xlib::IsViewable;
+        if shown && focus != page {
+            xlib::XSetInputFocus(display, page, xlib::RevertToParent, xlib::CurrentTime);
+        }
+    }
+    xlib::XUngrabServer(display);
+}
+
+/// A window's children, bottom to top.
+unsafe fn children(display: *mut xlib::Display, window: xlib::Window) -> Vec<xlib::Window> {
+    let (mut root, mut parent, mut count) = (0, 0, 0);
+    let mut list: *mut xlib::Window = std::ptr::null_mut();
+    if xlib::XQueryTree(display, window, &mut root, &mut parent, &mut list, &mut count) == 0 || list.is_null() {
+        return Vec::new();
+    }
+    let found = std::slice::from_raw_parts(list, count as usize).to_vec();
+    xlib::XFree(list.cast());
+    found
 }
 
 /// Gives X's input focus to the main window, from wherever it is.
