@@ -84,7 +84,7 @@ fn a_browser_nobody_answers_for_has_no_row() {
     let mut app = app();
     app.answers(&[]);
     act(&mut app, Action::OpenSettings("integrations"));
-    assert_eq!(state(&app).chromium, None);
+    assert!(!ui_base::Engine::here(&app));
     assert!(
         ui_open_with::apps(&app).is_none(),
         "unread, so nothing is said of editors"

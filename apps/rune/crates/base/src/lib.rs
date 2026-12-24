@@ -8,11 +8,12 @@
 mod app;
 mod appearance;
 mod backdrop;
+mod chromium;
 pub mod fixture;
 pub mod holiday;
 mod keys;
-mod new_task;
 mod listener;
+mod new_task;
 mod part;
 mod prefs;
 mod presence;
@@ -27,9 +28,10 @@ mod window_controls;
 
 pub use app::{App, Nav, OpenMenu, WindowFacts};
 pub use backdrop::over_backdrop;
+pub use chromium::{Chromium, Engine};
 pub use keys::{SHORTCUTS, Shortcut, chord, keycaps, label, pressed};
-pub use new_task::NewTaskBrowser;
 pub use listener::{Heard, Listener};
+pub use new_task::NewTaskBrowser;
 pub use part::{
     Action, Cover, FileAsk, Landmark, ModelPick, More, Page, PanelTab, Part, Picture, Place, PullBody, Shown, TabFacts,
     TermAct, Tray, View, Work,

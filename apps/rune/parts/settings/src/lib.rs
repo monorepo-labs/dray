@@ -7,7 +7,6 @@
 
 mod about;
 mod appearance;
-mod chromium;
 mod composer;
 mod integrations;
 mod page;
@@ -18,7 +17,6 @@ use serde::Deserialize;
 use serde_json::Value;
 use ui_base::{Action, App, Page, Part, Place, Shortcut, holiday, pressed};
 
-use chromium::Chromium;
 use tabs::tab_of;
 
 pub struct Settings;
@@ -31,9 +29,6 @@ struct State {
     /// `None` until the server answers.
     analytics: Option<Analytics>,
     suggestions: Option<bool>,
-    chromium: Option<Chromium>,
-    /// Moves with each `chromium_status` event, so an older read never undoes one.
-    chromium_events: u64,
     removing: bool,
     remove_error: Option<String>,
     avatar: Option<Pixels>,
@@ -66,14 +61,8 @@ impl Part for Settings {
     }
 
     fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
-        match name {
-            "prompt_suggestions_changed" => app.part_mut::<State>().suggestions = payload.as_bool(),
-            "chromium_status" => {
-                let state = app.part_mut::<State>();
-                state.chromium_events += 1;
-                state.chromium = Chromium::read(payload);
-            }
-            _ => {}
+        if name == "prompt_suggestions_changed" {
+            app.part_mut::<State>().suggestions = payload.as_bool();
         }
     }
 
@@ -143,7 +132,7 @@ fn close(app: &mut App, tx: &mut Tx) {
 
 /// Asks for what the tab on screen draws.
 fn read(app: &mut App) {
-    match tab_of(app.nav.settings).id {
+    match tab_of(app).id {
         "appearance" => holiday::check(app),
         "composer" => composer::read(app),
         "integrations" => integrations::read(app),

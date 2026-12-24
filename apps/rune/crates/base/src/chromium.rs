@@ -1,7 +1,50 @@
 //! The browser's Chromium, which is downloaded after install (`chromium.ts`).
 
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
+
+use crate::App;
+
+/// What is known of the engine behind the browser. The `browser` part moves it;
+/// Settings draws it too.
+#[derive(Default)]
+pub struct Engine {
+    /// `None` until read, and for good in a build with no engine.
+    pub chromium: Option<Chromium>,
+    /// Moves with each event, so an older read never undoes one.
+    told: u32,
+}
+
+impl Engine {
+    /// Where Chromium stands.
+    pub fn chromium(app: &App) -> Option<&Chromium> {
+        app.part::<Engine>()?.chromium.as_ref()
+    }
+
+    /// Whether this build has an engine at all. Without one there is nothing to
+    /// open a page with, so no way in is offered.
+    pub fn here(app: &App) -> bool {
+        Engine::chromium(app).is_some()
+    }
+
+    /// Reads the status. A build with no engine refuses.
+    pub fn ask(app: &mut App) {
+        let seen = app.part_mut::<Engine>().told;
+        app.call("chromium_status", json!({}), move |app, reply, _| {
+            let engine = app.part_mut::<Engine>();
+            if engine.told == seen {
+                engine.chromium = reply.ok().as_ref().and_then(Chromium::read);
+            }
+        });
+    }
+
+    /// Takes a `chromium_status` event.
+    pub fn told(app: &mut App, payload: &Value) {
+        let engine = app.part_mut::<Engine>();
+        engine.told += 1;
+        engine.chromium = Chromium::read(payload);
+    }
+}
 
 /// `chromium.rs`'s status, spelled again since the core has it only with its desktop half.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -24,6 +67,7 @@ pub enum Chromium {
 }
 
 impl Chromium {
+    /// The status an event or a reply carries.
     pub fn read(payload: &Value) -> Option<Chromium> {
         Chromium::deserialize(payload)
             .inspect_err(|e| log::warn!("chromium status: {e}"))
@@ -38,6 +82,12 @@ impl Chromium {
         }
     }
 
+    /// Nothing to press, only to wait for.
+    pub fn busy(&self) -> bool {
+        matches!(self, Chromium::Downloading { .. } | Chromium::Extracting)
+    }
+
+    /// One sentence for where it stands.
     pub fn describe(&self) -> String {
         match self {
             Chromium::Downloading { .. } => format!("Downloading Chromium for the browser… {}%", self.percent()),
@@ -91,6 +141,12 @@ mod tests {
     }
 
     #[test]
+    fn only_what_is_on_its_way_is_busy() {
+        assert!(at(1, 2).busy() && Chromium::Extracting.busy());
+        assert!(!Chromium::Absent.busy() && !failed("no").busy());
+    }
+
+    #[test]
     fn a_download_carries_its_percentage() {
         assert_eq!(at(50, 200).describe(), "Downloading Chromium for the browser… 25%");
     }
@@ -108,6 +164,21 @@ mod tests {
             failed("no route to host").describe(),
             "Chromium could not be downloaded: no route to host"
         );
+    }
+
+    #[test]
+    fn an_answer_an_event_overtook_is_dropped() {
+        let mut app = App::bare();
+        assert!(!Engine::here(&app));
+        app.answers(&[("chromium_status", json!({ "state": "absent" }))]);
+        Engine::ask(&mut app);
+        assert_eq!(Engine::chromium(&app), Some(&Chromium::Absent));
+        Engine::told(&mut app, &json!({ "state": "extracting" }));
+        assert_eq!(Engine::chromium(&app), Some(&Chromium::Extracting));
+        // Refused, as by a build with no engine.
+        app.answers(&[]);
+        Engine::ask(&mut app);
+        assert!(!Engine::here(&app));
     }
 
     #[test]
