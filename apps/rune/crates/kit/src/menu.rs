@@ -27,7 +27,7 @@ pub enum Entry<S: 'static> {
 pub struct Item<S: 'static> {
     label: String,
     icon: Option<&'static Icon>,
-    glyph: Option<El>,
+    glyph: Option<Box<El>>,
     digit: Option<u8>,
     hint: Option<String>,
     checked: Option<bool>,
@@ -60,9 +60,10 @@ impl<S: 'static> Item<S> {
         self
     }
 
-    /// Any drawing in the icon's place, one with colours of its own.
+    /// Any drawing in the icon's place, one with colours of its own. Its
+    /// `group_color` is the one it takes on the lit row.
     pub fn glyph(mut self, glyph: El) -> Self {
-        self.glyph = Some(glyph);
+        self.glyph = Some(Box::new(glyph));
         self
     }
 
@@ -330,7 +331,7 @@ impl<S: 'static> Rows<'_, S> {
             .items_center()
             .radius(radius::MD)
             .fill(if open { lit } else { Color::TRANSPARENT })
-            .children(item.glyph)
+            .children(item.glyph.map(|g| *g))
             .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
             .child(text(item.label.clone()).font(self.font).color(ink).truncate())
             .child(crate::grow());
@@ -367,7 +368,8 @@ impl<S: 'static> Rows<'_, S> {
         }
         let mut e = wired
             .build_menu_item(key, item.checked == Some(true))
-            .focus_highlight(lit);
+            .focus_highlight(lit)
+            .hover_group();
         if item.disabled {
             return e.dim(0.5);
         }

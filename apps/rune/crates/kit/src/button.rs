@@ -235,7 +235,7 @@ impl Button {
             None => e.press_offset(0.0, 1.0),
         };
         if self.disabled {
-            e = e.disabled(true).dim(0.5);
+            e = e.disabled(true).layer_opacity(0.5);
         }
         focus_ring(look, e)
     }
