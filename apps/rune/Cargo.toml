@@ -27,11 +27,14 @@ terminal = { git = "https://github.com/anomalyco/opencode", rev = "e60e25eddc521
 # so no Tauri; `serve` for `machines::admit_with` and the protocol constants.
 dray_core = { package = "dray", path = "../desktop/src-tauri", default-features = false, features = ["serve"] }
 
+base64 = "0.23"
 chrono = "0.4"
 env_logger = "0.11"
 futures = "0.3"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
+percent-encoding = "2"
 serde_json = "1"
 regex = "1"
 uuid = { version = "1.29", features = ["v4"] }
@@ -39,6 +42,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "
 # Same major as the core's, so Cargo builds it once.
 tokio-tungstenite = { version = "0.30", default-features = false }
 
+ui-attachments = { path = "crates/attachments" }
 ui-theme = { path = "crates/theme" }
 ui-icons = { path = "crates/icons" }
 ui-kit = { path = "crates/kit" }
