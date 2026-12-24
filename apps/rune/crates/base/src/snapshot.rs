@@ -36,6 +36,16 @@ pub fn run(scenes: &'static [Scene]) {
     Host::new(rune::AppSpec { scenes, ..spec }).run();
 }
 
+/// The window on `app` with no screen, for a test to press and type in. Call
+/// `frame` once to draw it.
+pub fn headless(app: App) -> rune::Runtime<App> {
+    let spec = crate::window::spec(App::bare);
+    let size = spec.size;
+    Host::new(spec)
+        .with_state(app)
+        .headless_runtime(size, rune::Env::default())
+}
+
 impl App {
     /// Draws `view` alone, `size` points, where the window would be. The PNG is cut to it.
     pub fn stage(&mut self, size: (f32, f32), view: fn(&App) -> El) {
