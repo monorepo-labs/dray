@@ -1,4 +1,4 @@
-use rune::{Cursor, El, Icon, icon, row, text};
+use rune::{Color, Cursor, El, Icon, icon, row, text};
 use ui_theme::{fade, mix, radius, type_};
 
 use crate::{Look, focus_ring, shadows};
@@ -49,13 +49,16 @@ pub struct Button {
     label: Option<String>,
     name: Option<String>,
     icon: Option<&'static Icon>,
+    leading: Option<El>,
     trailing: Option<El>,
     variant: Variant,
     size: Size,
     icon_size: Option<f32>,
     muted: bool,
+    rest: Option<Color>,
     disabled: bool,
     open: Option<bool>,
+    accent: Option<Color>,
 }
 
 impl Button {
@@ -65,13 +68,16 @@ impl Button {
             label: None,
             name: None,
             icon: None,
+            leading: None,
             trailing: None,
             variant: Variant::Default,
             size: Size::Default,
             icon_size: None,
             muted: false,
+            rest: None,
             disabled: false,
             open: None,
+            accent: None,
         }
     }
 
@@ -96,6 +102,12 @@ impl Button {
         self
     }
 
+    /// Something before the icon and label: a spinner while it works.
+    pub fn leading(mut self, e: El) -> Self {
+        self.leading = Some(e);
+        self
+    }
+
     pub fn trailing(mut self, e: El) -> Self {
         self.trailing = Some(e);
         self
@@ -114,6 +126,18 @@ impl Button {
     /// `text-muted-foreground`, taking the full ink on hover.
     pub fn muted(mut self) -> Self {
         self.muted = true;
+        self
+    }
+
+    /// Its icon and label in `ink`, taking the full ink on hover.
+    pub fn rest(mut self, ink: Color) -> Self {
+        self.rest = Some(ink);
+        self
+    }
+
+    /// A soft chip in one of the accents: its ink, on 15% of itself and 25% on hover.
+    pub fn accent(mut self, accent: Color) -> Self {
+        self.accent = Some(accent);
         self
     }
 
@@ -153,7 +177,11 @@ impl Button {
                 (fade(c.destructive, rest), fade(c.destructive, over), c.destructive)
             }
         };
-        let rest_ink = if self.muted { c.muted_foreground } else { ink };
+        let (fill, hover, ink) = match self.accent {
+            Some(a) => (fade(a, 0.15), fade(a, 0.25), a),
+            None => (fill, hover, ink),
+        };
+        let rest_ink = self.rest.or(self.muted.then_some(c.muted_foreground));
         let held = self.open == Some(true);
 
         let mut e = row()
@@ -174,13 +202,11 @@ impl Button {
             Variant::Outline => e.border(1.0, if look.dark { c.input } else { c.border }),
             _ => e,
         };
-        let tint = |e: El| {
-            if self.muted {
-                e.color(rest_ink).group_color(ink)
-            } else {
-                e.color(ink)
-            }
+        let tint = |e: El| match rest_ink {
+            Some(rest) => e.color(rest).group_color(ink),
+            None => e.color(ink),
         };
+        e = e.children(self.leading);
         if let Some(i) = self.icon {
             e = e.child(tint(icon(i, self.icon_size.unwrap_or(glyph))));
         }
