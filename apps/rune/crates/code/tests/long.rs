@@ -262,6 +262,28 @@ fn a_copy_holds_the_lines_not_built() {
     }
 }
 
+/// Its lines come out under it, though the first row on screen is gone.
+#[test]
+fn an_opened_fold_does_not_move_the_scroll() {
+    for split in [false, true] {
+        let new = lines(2000);
+        // A hundred changed in a row, so there is somewhere to scroll with all folded.
+        let mut window = window(Some(new.replace("line_10", "was_10")), new, Some(split), WIDTH);
+        for (index, y) in [(0, 0.0), (0, 10.0), (1, 200.0)] {
+            OPENED.set(Opened::default());
+            to(&mut window, y);
+            OPENED.with_borrow_mut(|opened| opened.press(Press::Fold(index, Way::All)));
+            window.update(|app, _| app.store.list_version += 1);
+            settle(&mut window);
+            let at = window.scroll_offset_f64(SCROLL).unwrap().1;
+            assert!(
+                (at - f64::from(y)).abs() < 0.1,
+                "split {split}, fold {index}: {y} became {at}"
+            );
+        }
+    }
+}
+
 #[test]
 fn an_opened_fold_leaves_the_lines_above_it_in_place() {
     let (old, new) = one_changed(3000, 1000);

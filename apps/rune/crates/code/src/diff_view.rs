@@ -231,6 +231,9 @@ fn tall<S: 'static>(
     col()
         .growth(growth)
         .exact_rows()
+        // Rows named the same are held in place otherwise, and a fold that opens at
+        // the top of the screen would push its own lines off it.
+        .no_scroll_anchor()
         .virtual_rows(
             last + 1,
             FONT.line_height,
