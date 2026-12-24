@@ -131,6 +131,20 @@ mod tests {
     }
 
     #[test]
+    fn a_reload_keeps_the_windows_place() {
+        use ui_base::Part;
+        let start = || App::with_parts(&[&crate::Desktop]);
+        let (mut before, mut app) = (start(), start());
+        let state = before.part_mut::<State>();
+        (state.place.width, state.attention, state.quit_asked) = (900, 2, true);
+        let window = state.window.clone();
+        crate::Desktop.reloaded(&mut before, &mut app);
+        let now = app.part_mut::<State>();
+        assert!(std::rc::Rc::ptr_eq(&now.window, &window));
+        assert_eq!((now.place.width, now.attention, now.quit_asked), (900, 2, false));
+    }
+
+    #[test]
     fn a_maximized_window_keeps_the_frame_it_grew_from() {
         let mut placed = Placed::default();
         placed.moved(&at(100, 1200));
