@@ -3,6 +3,7 @@ use std::sync::Arc;
 use dray_core::events::AgentEvent;
 use rune::{El, KeyEvent, Tx};
 use serde_json::Value;
+use ui_store::TermTab;
 use ui_turns::{Item, Transcript};
 
 use crate::App;
@@ -73,12 +74,35 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// One terminal of a row on its own, where no session's browser sits beside
+    /// it: a sign-in's, in a dialog. Its links leave for the system browser.
+    Terminal(&'a str, &'a TermTab),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
     ComposerTools(Option<&'a str>),
     /// Over the whole window: notices, dialogs, a picker.
     Overlay,
+    /// The full-window page of a part whose [`Part::cover`] says it is up.
+    Cover,
+    /// The mute button in the titlebar row of a full-window page. Exactly one part answers it.
+    MuteButton,
+    /// Behind a page's contents, on its card, clipped with it and taking no
+    /// click. The card is wrapped in [`crate::over_backdrop`] while there is one.
+    Backdrop(Page),
+    /// The foot of a page, in the room its contents leave above it.
+    Foot(Page),
+    /// Over the new task's wordmark, in its 120 × 40 box.
+    OnWordmark,
+}
+
+/// What a full-window page leaves of the app under it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cover {
+    /// The app stays as it was, out of reach of keys and the pointer.
+    Over,
+    /// The app is not drawn at all.
+    Instead,
 }
 
 /// Something one part asks of the rest. It is offered to each in registry
@@ -102,6 +126,51 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// A merge the reader pressed went through.
+    Merged,
+    Terminal(TermAct),
+    /// Bring the sign-in gate up over the app (`askSignIn`).
+    SignIn,
+    /// The reader chose Sign out, so the gate it leads to doesn't say they were signed out.
+    SignedOut,
+    /// A task's pull request reads merged (`notePrMerged`).
+    PrMerged,
+    /// A [`Cover`] came down, so what was under it is seen now.
+    Uncovered,
+    /// Where something a [`Place::Backdrop`] keeps clear of now lies, in window
+    /// points, or `None` once it is gone. Whoever draws it says so from `on_layout_tx`.
+    Lies(Landmark, Option<[f32; 4]>),
+    /// The cursor over a page with a backdrop, in window points; `None` as it leaves.
+    PagePointer(Option<[f32; 2]>),
+    /// The window came on screen, or went off it: hidden, minimised, or covered whole.
+    WindowShown(bool),
+}
+
+/// What a page's backdrop keeps clear of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Landmark {
+    /// The new task's form: the wordmark, the toolbar and the box.
+    Composer,
+    /// The list open below the box: files, tasks or commands.
+    ComposerList,
+}
+
+/// What the titlebar asks of a row's terminals. Each names the row first; the
+/// tabs themselves are read off `store.terminals`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TermAct {
+    /// Puts the tab in the row, lights it and gives it the keyboard.
+    Open(String, TermTab),
+    /// Puts it in the row and leaves the reader where they are.
+    Restore(String, TermTab),
+    /// Lights the tab with this key.
+    Light(String, String),
+    /// Puts the row back on its own view.
+    Unlight(String),
+    /// Closes the tab with this key and ends its shell.
+    Close(String, String),
+    /// Gives the row's lit terminal the keyboard, as a menu that opened it shuts.
+    Focus(String),
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.
@@ -121,8 +190,21 @@ pub trait Part: Sync {
         None
     }
 
+    /// Whether this part's page has the window. Of several, the last in the
+    /// registry is on top and alone gets the keys.
+    fn cover(&self, app: &App) -> Option<Cover> {
+        None
+    }
+
     /// The link came up, first time or again.
     fn connected(&self, app: &mut App) {}
+
+    /// The window came to the front, or left it. Polls rest while it is away.
+    fn focus(&self, focused: bool, app: &mut App, tx: &mut Tx) {}
+
+    /// Pull requests were read again, or one was merged: what a part works out
+    /// from them may have moved.
+    fn pulls_read(&self, app: &mut App, tx: &mut Tx) {}
 
     /// One event from the server, after the store has folded it in.
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}
