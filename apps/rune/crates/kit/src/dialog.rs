@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use rune::{Color, Cursor, Curve, Easing, El, Span, Transition, Tx, col, el, icon, rich, row, text};
+use rune::{Color, Curve, Easing, El, Span, Transition, Tx, col, el, icon, rich, row, text};
 use ui_icons::lucide;
 use ui_theme::{radius, type_};
 
@@ -17,13 +17,18 @@ const LIFT: Curve = Curve::tween(0.25, Easing::cubic(0.4, 0.0, 0.2, 1.0));
 pub struct Dialog {
     key: String,
     title: String,
+    heading: Option<El>,
+    titled: bool,
     title_end: Option<El>,
     description: Option<String>,
     described: Option<El>,
     strong: Option<Range<usize>>,
     body: Vec<El>,
     footer: Vec<El>,
+    footer_start: Option<El>,
     width: f32,
+    padding: f32,
+    gap: f32,
     alert: bool,
     dismissible: bool,
     cross: bool,
@@ -35,13 +40,18 @@ impl Dialog {
         Dialog {
             key: key.into(),
             title: title.into(),
+            heading: None,
+            titled: true,
             title_end: None,
             description: None,
             described: None,
             strong: None,
             body: Vec::new(),
             footer: Vec::new(),
+            footer_start: None,
             width: 400.0,
+            padding: 20.0,
+            gap: 16.0,
             alert: false,
             dismissible: true,
             cross: true,
@@ -76,6 +86,19 @@ impl Dialog {
         self
     }
 
+    /// Drawn in place of the title, which goes on naming the dialog: one with a
+    /// mark beside it.
+    pub fn heading(mut self, e: El) -> Self {
+        self.heading = Some(e);
+        self
+    }
+
+    /// `sr-only`: the title names the dialog and is not drawn.
+    pub fn hide_title(mut self) -> Self {
+        self.titled = false;
+        self
+    }
+
     /// A header whose right end holds a control of its own, so there is no
     /// close cross. The title's row is 28px high with or without one.
     pub fn title_end(mut self, control: Option<El>) -> Self {
@@ -84,7 +107,7 @@ impl Dialog {
         self
     }
 
-    /// Something under the header, 16px below what came before it.
+    /// Something under the header, a gap below what came before it.
     pub fn child(mut self, e: El) -> Self {
         self.body.push(e);
         self
@@ -93,6 +116,24 @@ impl Dialog {
     /// Right-aligned, in order: the destructive or confirming button goes last.
     pub fn footer(mut self, buttons: impl IntoIterator<Item = El>) -> Self {
         self.footer.extend(buttons);
+        self
+    }
+
+    /// A quiet choice across the footer from the others.
+    pub fn footer_start(mut self, button: El) -> Self {
+        self.footer_start = Some(button);
+        self
+    }
+
+    /// `p-*`: 20 unless told.
+    pub fn padding(mut self, padding: f32) -> Self {
+        self.padding = padding;
+        self
+    }
+
+    /// `gap-*` between its header, its body and its footer: 16 unless told.
+    pub fn gap(mut self, gap: f32) -> Self {
+        self.gap = gap;
         self
     }
 
@@ -118,10 +159,12 @@ impl Dialog {
     /// Floats it. `close` runs when the reader dismisses it.
     pub fn build<S: 'static>(self, look: &Look, layer: &mut Layer, close: impl Fn(&mut S, &mut Tx) + Clone + 'static) {
         let c = &look.c;
-        let title = text(self.title.clone())
-            .font(type_::medium(type_::UI))
-            .color(look.var("--popover-foreground"))
-            .wrap();
+        let title = self.heading.unwrap_or_else(|| {
+            text(self.title.clone())
+                .font(type_::medium(type_::UI))
+                .color(look.var("--popover-foreground"))
+                .wrap()
+        });
         let title = match self.title_end {
             Some(end) => row()
                 .min_h(28.0)
@@ -138,16 +181,18 @@ impl Dialog {
             let words = rich(self.description.clone()?, strong.collect());
             Some(words.font(type_::UI).color(c.muted_foreground).wrap())
         });
+        let title = self.titled.then_some(title);
+        let head = (title.is_some() || about.is_some()).then(|| col().gap(6.0).children(title).children(about));
         let bare = self.body.is_empty();
         let mut card = shadows(col(), SHADOW_LG)
             .w_full()
             .max_w(self.width)
-            .padding(20.0)
-            .gap(16.0)
+            .padding(self.padding)
+            .gap(self.gap)
             .radius(radius::XL)
             .border(1.0, c.border)
             .border_layout()
-            .child(col().gap(6.0).child(title).children(about))
+            .children(head)
             .children(self.body);
         if !self.footer.is_empty() {
             let mut footer = self.footer;
@@ -158,7 +203,11 @@ impl Dialog {
                     .map(|(i, e)| if i == 0 { e.autofocus() } else { e })
                     .collect();
             }
-            card = card.child(row().justify_end().gap(8.0).children(footer));
+            let answers = row().gap(8.0).children(footer);
+            card = card.child(match self.footer_start {
+                Some(start) => row().justify_between().gap(8.0).child(start).child(answers),
+                None => row().justify_end().child(answers),
+            });
         }
         if self.cross {
             let close = close.clone();
@@ -171,7 +220,6 @@ impl Dialog {
                 .role("button")
                 .label("Close")
                 .radius(radius::SM)
-                .cursor(Cursor::Pointer)
                 .hover_group_pointer()
                 .child(glyph)
                 .on_press(move |s: &mut S, tx: &mut Tx| close(s, tx));

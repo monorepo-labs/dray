@@ -41,6 +41,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if !s.off {
         other = other.on_press(say("other"));
     }
+    let slow = Button::new("slow").label("Slow").build(&look);
+    let slow = Tip::new("In a while")
+        .delay(0.7)
+        .build(&look, &s.tips, &mut layer, "slow", slow, |s: &mut State| &mut s.tips);
     let picks = ["One", "Two"].map(Segment::new).into();
     let picks = segmented(&look, "picks", "Picks", picks, Some(0), |i, e| {
         e.on_press(say(["one", "two"][i]))
@@ -82,6 +86,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(40.0)
         .child(bar)
         .child(field.w(200.0))
+        .child(slow)
         .children(layer)
 }
 
@@ -170,6 +175,34 @@ mod tooltip {
     }
 
     #[test]
+    fn return_shuts_it_and_still_presses() {
+        let mut rt = start(State::default());
+        tab(&mut rt);
+        assert!(tip_up(&rt));
+        press(&mut rt, Key::Enter, Code::Enter);
+        assert!(!tip_up(&rt));
+        assert_eq!(rt.state.said, ["refresh"]);
+    }
+
+    #[test]
+    fn a_delayed_one_waits_unless_another_was_just_up() {
+        let slow_up = |rt: &mut Runtime<State>| {
+            let (x, y) = rt.find("slow").unwrap();
+            rt.pointer_move(x, y);
+            rt.frame(0.0);
+            rt.frame(0.1);
+            rt.find("slow/tip").is_some()
+        };
+        assert!(!slow_up(&mut start(State::default())));
+        let mut rt = hovering();
+        assert!(slow_up(&mut rt), "straight from another");
+        let mut rt = hovering();
+        rt.pointer_move(700.0, 500.0);
+        rest(&mut rt);
+        assert!(!slow_up(&mut rt), "0.6s after another");
+    }
+
+    #[test]
     fn the_keyboard_opens_it_and_a_click_elsewhere_does_not() {
         let mut rt = start(State::default());
         click(&mut rt, "other");
@@ -212,6 +245,20 @@ mod button {
         rest(&mut rt);
         tab(&mut rt);
         assert_eq!(focused(&rt).as_deref(), Some("picks/0"));
+    }
+
+    #[test]
+    fn a_press_on_a_fields_padding_goes_to_its_text() {
+        let mut rt = start(State::default());
+        let (x, y) = rt.find("name").unwrap();
+        for at in [(x, y - 13.0), (x, y + 13.0), (x - 95.0, y)] {
+            let mut rt = start(State::default());
+            click_at(&mut rt, at);
+            assert_eq!(focused(&rt).as_deref(), Some("name/text"), "{at:?}");
+        }
+        click(&mut rt, "name/text");
+        click_at(&mut rt, (x, y - 13.0));
+        assert_eq!(focused(&rt).as_deref(), Some("name/text"), "nor does it blur");
     }
 
     #[test]

@@ -202,6 +202,37 @@ mod tests {
         assert!(rt.find("slow/tip").is_some());
     }
 
+    fn floating(app: &App) -> El {
+        app.float(|layer| {
+            let button = |key: &'static str| el().key(key).size(80.0, 30.0).role("button");
+            let inner = app.tip("inner", button("inner"), ui_kit::Tip::new("Inside"));
+            ui_kit::Dialog::new("ask", "Which?").child(inner).build(
+                app.look(),
+                layer,
+                |_: &mut App, _: &mut rune::Tx| {},
+            );
+        });
+        el()
+    }
+
+    #[test]
+    fn a_tooltip_inside_a_dialog_lies_over_it() {
+        let mut app = App::bare();
+        app.stage = Some(((400.0, 300.0), floating));
+        let mut rt = Runtime::new(app, view, (400.0, 300.0), Env::new(true, 1.0));
+        (0..20).for_each(|_| {
+            rt.frame(0.02);
+        });
+        let (x, y) = rt.find("inner").unwrap();
+        rt.pointer_move(x, y);
+        (0..20).for_each(|_| {
+            rt.frame(0.02);
+        });
+        let keys: Vec<_> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+        let at = |key: &str| keys.iter().position(|k| k == key);
+        assert!(at("inner/tip") > at("inner"), "{keys:?}");
+    }
+
     struct Lists;
     impl Part for Lists {
         fn id(&self) -> &'static str {

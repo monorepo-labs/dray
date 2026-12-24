@@ -1,4 +1,4 @@
-use rune::{Color, Cursor, Curve, Easing, El, Icon, el, icon, row, text};
+use rune::{Color, Curve, Easing, El, Icon, el, icon, row, text};
 use ui_theme::{fade, radius, type_};
 
 use crate::{Look, field::fades, outline, shadows};
@@ -31,7 +31,6 @@ pub fn tab_button(look: &Look, key: impl rune::IntoMemoKey, label: &str, active:
         .gap(6.0)
         .items_center()
         .radius(radius::MD)
-        .cursor(Cursor::Pointer)
         .hover_group_pointer()
         .fill(fill)
         // Inside the edge, so no scrolling row clips it.
@@ -77,18 +76,28 @@ pub fn segmented(
 ) -> El {
     let c = &look.c;
     let count = segments.len();
+    // One layer under every label, so the thumb crosses beneath them.
+    let thumb = shadows(el(), look.shadow("--shadow-button"))
+        .key(format!("{key}/thumb"))
+        .radius(PILL)
+        .fill(c.thumb)
+        .matched(format!("{key}/thumb"))
+        .matched_in_place()
+        .matched_motion(Curve::tween(0.2, Easing::cubic(0.0, 0.0, 0.2, 1.0)));
+    let track = |at: usize| {
+        let cells = (0..count).map(|i| {
+            el().grow(1.0)
+                .h_full()
+                .children((i == at).then(|| thumb.clone().w_full().h_full()))
+        });
+        row()
+            .pin(Some(2.0), Some(2.0), Some(2.0), Some(2.0))
+            .a11y_hidden()
+            .children(cells)
+    };
+    let track = at.map(track);
     let segment = |(i, segment): (usize, Segment)| {
         let on = Some(i) == at;
-        let thumb = shadows(el(), look.shadow("--shadow-button"))
-            .key(format!("{key}/thumb"))
-            .absolute(0.0, 0.0)
-            .w_full()
-            .h_full()
-            .radius(PILL)
-            .fill(c.thumb)
-            .matched(format!("{key}/thumb"))
-            .matched_in_place()
-            .matched_motion(Curve::tween(0.2, Easing::cubic(0.0, 0.0, 0.2, 1.0)));
         let content = segment
             .content
             .unwrap_or_else(|| text(segment.label.clone()).font(type_::UI));
@@ -106,12 +115,10 @@ pub fn segmented(
             .py(4.0)
             .center()
             .radius(PILL)
-            .cursor(Cursor::Pointer)
             .hover_group_pointer()
             // The composer's `#` menu closes when its editor loses focus, which
             // a press here would do before the pick landed.
             .preserve_focus_on_press(true)
-            .children(on.then_some(thumb))
             .child(content);
         pick(i, outline(look, cell))
     };
@@ -122,6 +129,7 @@ pub fn segmented(
         .padding(2.0)
         .radius(PILL)
         .fill(c.well)
+        .children(track)
         .children(segments.into_iter().enumerate().map(segment))
 }
 
@@ -146,7 +154,6 @@ pub fn icon_toggle(
             .checked(on)
             .padding(4.0)
             .radius(radius::SM)
-            .cursor(Cursor::Pointer)
             .hover_group_pointer();
         let cell = if on {
             shadows(cell.fill(c.thumb), look.shadow("--shadow-button")).child(glyph.color(c.foreground))

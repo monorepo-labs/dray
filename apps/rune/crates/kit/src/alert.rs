@@ -8,6 +8,18 @@ const TEXT: TextStyle = TextStyle {
     ..TextStyle::new(14.0, 400.0)
 };
 
+/// `alert.tsx`'s frame alone, 10 by 8 inside, for a caller that lays out its own
+/// title, buttons and ink (`--popover-foreground`).
+pub fn alert(look: &Look, e: El) -> El {
+    popover_surface(look, e)
+        .role("alert")
+        .px(10.0)
+        .py(8.0)
+        .radius(radius::LG)
+        .border(1.0, look.c.border)
+        .border_layout()
+}
+
 /// `alert.tsx`: a boxed note, as wide as it is let be.
 pub struct Alert {
     title: String,
@@ -58,18 +70,12 @@ impl Alert {
             .child(title)
             .children(about)
             .children(self.child);
-        let box_ = row()
-            .role("alert")
+        let body = row()
             .w_full()
-            .px(10.0)
-            .py(8.0)
             .gap(8.0)
             .items_start()
-            .radius(radius::LG)
-            .border(1.0, look.c.border)
-            .border_layout()
             .children(self.icon.map(|i| icon(i, 16.0).color(ink).mt(2.0)))
             .child(words);
-        popover_surface(look, box_)
+        alert(look, body)
     }
 }

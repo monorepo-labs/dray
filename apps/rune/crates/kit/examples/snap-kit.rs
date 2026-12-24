@@ -298,14 +298,23 @@ fn quit(app: &App) -> El {
     let look = app.look();
     ask(app, |layer| {
         Dialog::alert("quit", "Quit Dray?")
-            .description("Sessions keep running.")
-            .footer([
-                Button::action("stop", "Quit and stop sessions")
+            .description("Sessions keep running in the background. Quit completely stops them too.")
+            .footer_start(
+                Button::action("stop", "Quit completely")
                     .variant(Variant::Ghost)
+                    .muted()
+                    .ink(look.c.destructive)
+                    .build(look)
+                    .hover_fill(rune::Color::TRANSPARENT)
+                    .px(2.0)
+                    .on_press(shut),
+            )
+            .footer([
+                Button::cancel("no", "Cancel")
+                    .autofocus(false)
                     .build(look)
                     .on_press(shut),
-                Button::cancel("no", "Cancel").build(look).on_press(shut),
-                Button::action("yes", "Quit").build(look).on_press(shut),
+                Button::action("yes", "Quit").autofocus(true).build(look).on_press(shut),
             ])
             .build(look, layer, shut)
     })

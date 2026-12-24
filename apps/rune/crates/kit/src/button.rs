@@ -4,7 +4,7 @@ use rune::{Color, Cursor, El, Icon, LoopSpec, TextStyle, el, icon, row, text};
 use ui_icons::lucide;
 use ui_theme::{Palette, fade, radius, type_};
 
-use crate::{Look, TRANSITION, shadows};
+use crate::{Look, TRANSITION, shadows, spinner};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Variant {
@@ -179,6 +179,7 @@ pub struct Button {
     label: Option<String>,
     name: Option<String>,
     icon: Option<&'static Icon>,
+    leading: Option<El>,
     end: Option<(&'static Icon, f32)>,
     /// Which sides `data-icon` pulls in.
     inset: (bool, bool),
@@ -189,7 +190,9 @@ pub struct Button {
     font: Option<TextStyle>,
     muted: bool,
     ink: Option<Color>,
+    rest_ink: Option<Color>,
     icon_ink: Option<Color>,
+    spinning: bool,
     busy: bool,
     disabled: bool,
     autofocus: bool,
@@ -204,6 +207,7 @@ impl Button {
             label: None,
             name: None,
             icon: None,
+            leading: None,
             end: None,
             inset: (false, false),
             trailing: None,
@@ -213,7 +217,9 @@ impl Button {
             font: None,
             muted: false,
             ink: None,
+            rest_ink: None,
             icon_ink: None,
+            spinning: false,
             busy: false,
             autofocus: false,
             disabled: false,
@@ -269,6 +275,19 @@ impl Button {
         self
     }
 
+    /// Anything else in the icon's place, in inks of its own: an agent's mark.
+    pub fn leading(mut self, e: El) -> Self {
+        self.leading = Some(e);
+        self
+    }
+
+    /// `<Spinner>` in the icon's place while what it started runs, at the icon's
+    /// size and in the button's ink. React nearly always disables it too.
+    pub fn spinning(mut self, spinning: bool) -> Self {
+        self.spinning = spinning;
+        self
+    }
+
     /// Where a caller writes `size-*` on the glyph itself.
     pub fn icon_size(mut self, size: f32) -> Self {
         self.icon_size = Some(size);
@@ -311,9 +330,21 @@ impl Button {
         self
     }
 
+    /// `text-*` at rest alone, where hovering brings [`Button::ink`].
+    pub fn rest_ink(mut self, ink: Color) -> Self {
+        self.rest_ink = Some(ink);
+        self
+    }
+
     /// `[&_svg]:text-*`: the glyph's own colour, which hover leaves alone.
     pub fn icon_ink(mut self, ink: Color) -> Self {
         self.icon_ink = Some(ink);
+        self
+    }
+
+    /// Whether its dialog opens on it. A [`Button::cancel`] says yes by itself.
+    pub fn autofocus(mut self, on: bool) -> Self {
+        self.autofocus = on;
         self
     }
 
@@ -377,15 +408,17 @@ impl Button {
             None => e.no_focus_ring(),
         };
 
-        let ink = self.ink.unwrap_or(paint.ink);
-        let tint = |e: El| {
-            if self.muted {
-                e.color(look.c.muted_foreground)
-                    .group_color(ink)
-                    .hover_motion(TRANSITION, TRANSITION)
-            } else {
-                e.color(ink)
-            }
+        // `aria-expanded:text-*` outranks whatever ink the caller gave it.
+        let flat = matches!(self.variant, Variant::Outline | Variant::Secondary | Variant::Ghost);
+        let (ink, rest) = if flat && self.open == Some(true) {
+            (paint.ink, None)
+        } else {
+            let muted = self.muted.then_some(look.c.muted_foreground);
+            (self.ink.unwrap_or(paint.ink), self.rest_ink.or(muted))
+        };
+        let tint = |e: El| match rest {
+            Some(rest) => e.color(rest).group_color(ink).hover_motion(TRANSITION, TRANSITION),
+            None => e.color(ink),
         };
         let stain = |e: El| match self.icon_ink {
             Some(own) => e.color(own),
@@ -393,7 +426,11 @@ impl Button {
         };
         let glyph = self.icon_size.unwrap_or(m.icon);
         e = if self.busy {
-            e.child(stain(icon(&lucide::LOADER2, glyph)).looping(LoopSpec::rotation(1.0)))
+            e.child(stain(icon(&lucide::LOADER2, glyph)).looping(LoopSpec::rotation(1.0).essential(true)))
+        } else if self.spinning {
+            e.child(spinner(glyph, self.icon_ink.or(rest).unwrap_or(ink)))
+        } else if self.leading.is_some() {
+            e.children(self.leading)
         } else {
             e.children(self.icon.map(|i| stain(icon(i, glyph))))
         };

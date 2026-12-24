@@ -19,7 +19,7 @@ mod menu;
 mod tabs;
 mod tooltip;
 
-pub use alert::Alert;
+pub use alert::{Alert, alert};
 pub use brand::{brand_cards, brand_heading, brand_indent, brand_tiles};
 pub use button::{Button, Size, Variant};
 pub use copied::Copied;
@@ -82,9 +82,11 @@ pub fn help_look(look: &Look) -> HelpLook {
         .ink(look.var("--popover-foreground"))
         .ring(1.0, look.c.border)
         .radius(radius::MD)
-        .padding(12.0, 6.0)
+        // The ring is inside both, where CSS lays its border outside.
+        .padding(13.0, 7.0)
         .font(type_::XS)
-        .max_width(Some(320.0))
+        // The words' width, not the box's.
+        .max_width(Some(320.0 - 26.0))
         .gap(6.0)
         .delay(0.0)
         .on_focus(true)

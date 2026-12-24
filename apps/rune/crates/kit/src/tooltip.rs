@@ -1,4 +1,4 @@
-use rune::{Align, BoolHandler, El, Side, Transition, Tx, Vec2, col, row, text};
+use rune::{Align, BoolHandler, El, Key, KeyEvent, Side, Transition, Tx, Vec2, col, row, text};
 use ui_theme::{radius, type_};
 
 use crate::keys::shortcut_keys;
@@ -6,6 +6,8 @@ use crate::{ANIMATE, Caps, Layer, Look, SHADOW_XS, popover_surface, shadows};
 
 /// The gap between a tooltip and what it names.
 const GAP: f32 = 6.0;
+/// Radix's `skipDelayDuration`: how soon after one shuts the next needs no delay.
+const WARM: f64 = 0.3;
 
 /// Which tooltip is up. The app holds one, so there is only ever one.
 ///
@@ -22,12 +24,37 @@ pub struct Tips {
     spent: bool,
     /// When a delayed one opens, on [`Tx::clock`].
     due: Option<f64>,
+    /// When the last one shut, on the same clock.
+    shut: Option<f64>,
 }
 
 impl Tips {
     /// Whether `key`'s tooltip is up.
     pub fn is_open(&self, key: &str) -> bool {
         self.key == key && !self.spent && self.due.is_none() && (self.over || self.inside || self.focus)
+    }
+
+    fn up(&self) -> bool {
+        self.is_open(&self.key)
+    }
+
+    /// Whether a delayed one would open at once: another is up, or just was.
+    pub fn warm(&self, clock: f64) -> bool {
+        self.up() || self.shut.is_some_and(|at| clock < at + WARM)
+    }
+
+    /// Makes a change at `clock`, noting where it shut what was up.
+    fn change(&mut self, clock: f64, f: impl FnOnce(&mut Tips)) {
+        let (was, shut) = (self.up(), self.shut);
+        f(self);
+        self.shut = if was && !self.up() { Some(clock) } else { shut };
+    }
+
+    /// Return pressed the control the keyboard is on.
+    fn entered(&mut self, clock: f64) {
+        if self.focus {
+            self.change(clock, Tips::close);
+        }
     }
 
     /// The pointer came onto `key` or left it. `due` holds the tooltip back until then.
@@ -74,13 +101,11 @@ impl Tips {
         }
     }
 
-    /// Shuts whatever is up. Whether anything was.
-    pub fn close(&mut self) -> bool {
-        let was = self.is_open(&self.key);
+    /// Shuts whatever is up.
+    pub fn close(&mut self) {
         self.spent = true;
         self.inside = false;
         self.due = None;
-        was
     }
 
     /// Opens a delayed one whose time has come. Whether it did.
@@ -105,7 +130,10 @@ pub struct Tip {
     pieces: Vec<Piece>,
     lines: Vec<(String, bool)>,
     side: Side,
+    align: Align,
     delay: f64,
+    alone: bool,
+    shown: bool,
 }
 
 impl Tip {
@@ -120,7 +148,10 @@ impl Tip {
             pieces: Vec::new(),
             lines: Vec::new(),
             side: Side::Top,
+            align: Align::Center,
             delay: 0.0,
+            alone: false,
+            shown: false,
         }
     }
 
@@ -162,9 +193,28 @@ impl Tip {
         self
     }
 
-    /// Seconds of hovering before it opens. None unless told; focus never waits.
+    /// Which edge it lines up with: its middle unless told.
+    pub fn align(mut self, align: Align) -> Self {
+        self.align = align;
+        self
+    }
+
+    /// Seconds of hovering before it opens. None unless told; focus never waits,
+    /// nor does one reached straight from another.
     pub fn delay(mut self, secs: f64) -> Self {
         self.delay = secs;
+        self
+    }
+
+    /// `skipDelayDuration={0}`: it waits its delay out wherever the pointer came from.
+    pub fn always_waits(mut self) -> Self {
+        self.alone = true;
+        self
+    }
+
+    /// Up whether or not it is pointed at, to say what went wrong.
+    pub fn shown(mut self, shown: bool) -> Self {
+        self.shown = shown;
         self
     }
 
@@ -215,29 +265,37 @@ impl Tip {
         at: fn(&mut S) -> &mut Tips,
     ) -> El {
         let owned = || key.to_string();
-        let (k, delay) = (owned(), self.delay);
+        let (k, delay, alone) = (owned(), self.delay, self.alone);
         let hover = BoolHandler::new(move |s: &mut S, on: bool, tx: &mut Tx| {
-            let due = (delay > 0.0).then(|| tx.clock() + delay);
-            at(s).hover(&k, on, due);
+            let clock = tx.clock();
+            let waits = delay > 0.0 && (alone || !at(s).warm(clock));
+            let due = waits.then_some(clock + delay);
+            at(s).change(clock, |tips| tips.hover(&k, on, due));
             if let (true, Some(due)) = (on, due) {
                 tx.wake_at(due);
             }
         });
-        let press = BoolHandler::new(move |s: &mut S, on: bool, _: &mut Tx| {
+        let press = BoolHandler::new(move |s: &mut S, on: bool, tx: &mut Tx| {
             if on {
-                at(s).close();
+                at(s).change(tx.clock(), Tips::close);
             }
         });
         let k = owned();
         let mut trigger = trigger
             .chain_on_hover_change_handler(hover)
             .chain_on_pressing_change_handler(press)
+            .chain_on_key_preview(move |s: &mut S, key: &KeyEvent, tx: &mut Tx| {
+                if key.key == Key::Enter {
+                    at(s).entered(tx.clock());
+                }
+                false
+            })
             .chain_on_focus_change(move |s: &mut S, on: bool, tx: &mut Tx| {
                 let visible = tx.focus_visible();
-                at(s).focus(&k, on, visible);
+                at(s).change(tx.clock(), |tips| tips.focus(&k, on, visible));
             });
-        if tips.is_open(key) {
-            let side = self.side;
+        if self.shown || tips.is_open(key) {
+            let (side, align) = (self.side, self.align);
             let surface_key = format!("{key}/tip");
             trigger = trigger.described_by(surface_key.clone());
             let k = owned();
@@ -250,14 +308,14 @@ impl Tip {
             let hung = hung
                 .key(format!("{key}/tip-hung"))
                 .child(self.surface(look).key(surface_key).role("tooltip"))
-                .chain_on_hover_change_handler(BoolHandler::new(move |s: &mut S, on: bool, _: &mut Tx| {
-                    at(s).content(&k, on)
+                .chain_on_hover_change_handler(BoolHandler::new(move |s: &mut S, on: bool, tx: &mut Tx| {
+                    at(s).change(tx.clock(), |tips| tips.content(&k, on))
                 }))
-                .on_escape(move |s: &mut S, _: &mut Tx| {
-                    at(s).close();
+                .on_escape(move |s: &mut S, tx: &mut Tx| {
+                    at(s).change(tx.clock(), Tips::close);
                 })
-                .transition(slide(side))
-                .anchored(key, side, Align::Center, 0.0)
+                .transition(slide(side, align))
+                .anchored(key, side, align, 0.0)
                 .anchored_margin(0.0);
             layer.push(hung);
         }
@@ -267,12 +325,17 @@ impl Tip {
 
 /// In: a fade, 95% to whole about the edge it hangs by, and 8px out from the
 /// control. Out: the fade and the scale alone.
-fn slide(side: Side) -> Transition {
+fn slide(side: Side, align: Align) -> Transition {
+    let along = match align {
+        Align::Start => 0.0,
+        Align::End => 1.0,
+        _ => 0.5,
+    };
     let (edge, from) = match side {
-        Side::Top => (Vec2::new(0.5, 1.0), (0.0, 8.0)),
-        Side::Bottom => (Vec2::new(0.5, 0.0), (0.0, -8.0)),
-        Side::Left => (Vec2::new(1.0, 0.5), (8.0, 0.0)),
-        _ => (Vec2::new(0.0, 0.5), (-8.0, 0.0)),
+        Side::Top => (Vec2::new(along, 1.0), (0.0, 8.0)),
+        Side::Bottom => (Vec2::new(along, 0.0), (0.0, -8.0)),
+        Side::Left => (Vec2::new(1.0, along), (8.0, 0.0)),
+        _ => (Vec2::new(0.0, along), (-8.0, 0.0)),
     };
     let zoom = Transition::scale_anchor(0.95, edge);
     Transition::asymmetric(zoom.combined(Transition::offset(from.0, from.1)), zoom).springs(ANIMATE)
@@ -311,7 +374,7 @@ mod tests {
     #[test]
     fn a_press_shuts_it_until_the_pointer_has_left() {
         let mut tips = over("a");
-        assert!(tips.close());
+        tips.close();
         assert!(!tips.is_open("a"));
         tips.hover("a", false, None);
         tips.hover("a", true, None);
@@ -336,6 +399,27 @@ mod tests {
         assert!(tips.is_open("b") && !tips.is_open("a"));
         tips.hover("a", false, None);
         assert!(tips.is_open("b"));
+    }
+
+    #[test]
+    fn the_next_one_opens_at_once_for_a_while_after() {
+        let mut tips = over("a");
+        assert!(tips.warm(9.0));
+        tips.change(9.0, |t| t.hover("a", false, None));
+        assert!(tips.warm(9.2) && !tips.warm(9.4));
+        tips.hover("b", true, Some(9.9));
+        tips.change(9.5, |t| t.hover("b", false, None));
+        assert!(!tips.warm(9.5), "one that never opened warms nothing");
+    }
+
+    #[test]
+    fn return_shuts_the_one_the_keyboard_is_on() {
+        let mut tips = over("a");
+        tips.entered(0.0);
+        assert!(tips.is_open("a"), "it pressed something else");
+        tips.focus("a", true, true);
+        tips.entered(0.0);
+        assert!(!tips.is_open("a"));
     }
 
     #[test]

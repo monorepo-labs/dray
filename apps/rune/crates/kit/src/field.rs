@@ -1,7 +1,7 @@
-use rune::{Align, Color, El, LineCap, Path, Shape, Spring, TextEdit, TextStyle, canvas, el, row, text_input};
+use rune::{Align, Color, Cursor, El, LineCap, Path, Shape, Spring, TextEdit, TextStyle, canvas, el, row, text_input};
 use ui_theme::{fade, radius};
 
-use crate::{Look, TRANSITION, focus_ring};
+use crate::{Look, TRANSITION, focus_ring, headless};
 
 /// What an input's box shows of the field in it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -26,8 +26,10 @@ pub fn input_box(look: &Look, key: &str, state: FieldState, field: El) -> El {
         (false, false) => Color::TRANSPARENT,
         (false, true) => fade(c.input, 0.5),
     };
-    let mut e = row()
+    // The whole box is the field in React, so a press anywhere in it goes to the text.
+    let mut e = headless::TextField::textbox_container(row())
         .key(key)
+        .cursor(Cursor::Text)
         .h(32.0)
         // `px-2.5` and the border, which Rune draws over the padding.
         .px(11.0)
@@ -249,7 +251,7 @@ pub fn spinner(size: f32, ink: Color) -> El {
     el().size(size, size)
         .a11y_hidden()
         .child(arc(1.0, fade(ink, 0.2)))
-        .child(arc(0.15, ink).looping(rune::LoopSpec::rotation(0.4)))
+        .child(arc(0.15, ink).looping(rune::LoopSpec::rotation(0.4).essential(true)))
 }
 
 /// What a control that fades between states fades over.

@@ -246,8 +246,13 @@ impl App {
     }
 
     /// Floats something over the window: a menu, a dialog. Called while drawing.
+    /// What `build` floats itself lies over it, so a dialog's tooltips are drawn there.
     pub fn float(&self, build: impl FnOnce(&mut Layer)) {
-        build(&mut self.layer.borrow_mut());
+        let under = self.layer.take();
+        let mut mine = Layer::new();
+        build(&mut mine);
+        let over = self.layer.replace(under);
+        self.layer.borrow_mut().extend(mine.into_iter().chain(over));
     }
 
     /// Hangs a tooltip on `trigger`, whose own key is `key`. Called while drawing.
