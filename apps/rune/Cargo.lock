@@ -2328,6 +2328,7 @@ dependencies = [
  "serde_json",
  "ui-base",
  "ui-markdown",
+ "ui-text",
 ]
 
 [[package]]

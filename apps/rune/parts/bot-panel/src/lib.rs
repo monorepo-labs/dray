@@ -17,7 +17,7 @@ mod tests;
 
 use rune::{El, TextStyle, Tx, text};
 use ui_base::kit::Look;
-use ui_base::{App, More, PanelTab, Part, Place, TabFacts, Value, fade, type_};
+use ui_base::{Action, App, More, PanelTab, Part, Place, TabFacts, Value, fade, type_};
 
 pub struct BotPanel;
 
@@ -74,6 +74,16 @@ impl Part for BotPanel {
 
 /// `--panel-foot`: the room a bot's pane keeps for the band its views switch on.
 const FOOT: f32 = 30.0;
+
+/// A click opens a link in Dray's browser; with ⌘ or Ctrl held, in the system's.
+fn follow(app: &mut App, url: &str, tx: &mut Tx) {
+    let mods = tx.mods();
+    if !(mods.cmd || mods.ctrl) {
+        app.act(Action::OpenUrl(url.into()), tx);
+    } else if let Err(e) = tx.open_url(url) {
+        log::warn!("could not open a link: {e:?}");
+    }
+}
 
 /// Why the last change to a section failed, under its heading.
 fn error(look: &Look, said: &str) -> El {

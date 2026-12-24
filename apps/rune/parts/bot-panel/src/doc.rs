@@ -2,12 +2,13 @@
 //!
 //! Read only: editing one wants `ui-docs`' drafts, filed under [`state::doc_store`].
 
-use rune::{El, ScrollSpec, col, row, text};
+use rune::{El, ScrollSpec, Tx, col, row, text};
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant, spinner};
 use ui_base::{App, type_};
+use ui_text::marks::web_link;
 
-use crate::{FOOT, error, state};
+use crate::{FOOT, error, follow, state};
 
 /// A bar's own Back, at the left of whatever stands over the tab.
 pub fn back(app: &App, key: &str) -> El {
@@ -64,7 +65,13 @@ pub fn page(app: &App, session: &str) -> Option<El> {
                 .px(12.0 + 12.0)
                 .pt(4.0 + 8.0)
                 .pb(8.0 + 12.0 + FOOT)
-                .child(ui_markdown::reply(look, key, text.as_str(), false))
+                .child(ui_markdown::reply(look, key, text.as_str(), false).on_link(
+                    |app: &mut App, url: &str, tx: &mut Tx| {
+                        if let Some(url) = web_link(url) {
+                            follow(app, &url, tx);
+                        }
+                    },
+                ))
         }
         (None, Some(e)) => col().px(12.0).pt(4.0).child(error(look, e)),
         (None, None) => row().px(12.0).pt(4.0).child(spinner(16.0, c.muted_foreground)),

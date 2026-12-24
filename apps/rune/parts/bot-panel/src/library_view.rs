@@ -7,7 +7,7 @@ use ui_base::{Action, App, fade, radius, type_};
 
 use crate::library::{Entry, Group, Kind, entries, groups_in, is_markdown, narrow};
 use crate::state::{self, State, state};
-use crate::{COUNT, error};
+use crate::{COUNT, error, follow};
 
 /// Past this many the section grows a search and a filter, and shows this many at a time.
 const PAGE: usize = 10;
@@ -306,13 +306,7 @@ fn open(app: &mut App, session: &str, entry: &Entry, tx: &mut Tx) {
     let mods = tx.mods();
     let away = mods.cmd || mods.ctrl;
     if entry.kind == Kind::Link {
-        if away {
-            if let Err(e) = tx.open_url(&entry.target) {
-                log::warn!("could not open a link: {e:?}");
-            }
-        } else {
-            app.act(Action::OpenUrl(entry.target.clone()), tx);
-        }
+        follow(app, &entry.target, tx);
     } else if is_markdown(&entry.target) && !away {
         state::open_doc(app, session, Some(&entry.key));
     } else {
