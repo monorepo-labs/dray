@@ -23,7 +23,9 @@ use rune::{El, Key, KeyEvent, Mods, Side, TextEdit, Tx, col, icon, row as hrow, 
 use ui_base::icons::dray;
 use ui_base::kit::{focus_ring, grow, kbd, list_row};
 use ui_base::store::Read;
-use ui_base::{Action, App, DraftRow, Page, Part, Place, Shortcut, Start, Value, fade, json, keycaps, pressed, type_};
+use ui_base::{
+    Action, App, DraftRow, Page, Part, Place, Reply, Shortcut, Start, Value, fade, json, keycaps, pressed, type_,
+};
 
 use crate::scope::Scope;
 use crate::swipe::{HAS_SWIPE, swipeable};
@@ -301,16 +303,16 @@ fn pressable(app: &App, e: El) -> El {
 
 /// Writes a session's flags and folds the answer in. `then` runs once they hold.
 fn set_flags(app: &mut App, id: &str, flags: Value, then: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
-    let mut args = json!({ "sessionId": id });
-    if let (Some(args), Value::Object(flags)) = (args.as_object_mut(), flags) {
-        args.extend(flags);
-    }
-    write(app, "set_session_flags", args, then);
+    app.write_flags(id, flags, |app, reply, tx| wrote(app, reply, then, tx));
 }
 
 /// A command that answers the session as it now is, or null where nothing was changed.
 fn write(app: &mut App, cmd: &'static str, args: Value, then: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
-    app.call(cmd, args, move |app, reply, tx| match reply {
+    app.call(cmd, args, |app, reply, tx| wrote(app, reply, then, tx));
+}
+
+fn wrote(app: &mut App, reply: Reply, then: impl FnOnce(&mut App, &mut Tx), tx: &mut Tx) {
+    match reply {
         Ok(item) => {
             if item["sessionId"].is_string() {
                 app.chats(|store| store.event("session_changed", &item));
@@ -318,7 +320,7 @@ fn write(app: &mut App, cmd: &'static str, args: Value, then: impl FnOnce(&mut A
             }
         }
         Err(e) => app.act(Action::Notice(ui_base::error_text(&e)), tx),
-    });
+    }
 }
 
 /// Leaves a task that is gone, for the composer rather than a neighbour nobody
