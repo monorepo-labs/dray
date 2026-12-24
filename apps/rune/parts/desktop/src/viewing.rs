@@ -20,9 +20,6 @@ const RENEW_MS: i64 = 20_000;
 /// Renews the leases, and says "nothing" once the reader goes idle.
 const TICK: Duration = Duration::from_secs(10);
 
-/// The one server there is until the wire holds more.
-const LOCAL: &str = "local";
-
 /// What was last said to a server, and when.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Said {
@@ -110,9 +107,8 @@ pub fn show(app: &mut App) {
     }
 }
 
-/// A server's new connection holds nothing the old one said.
-pub fn reconnected(app: &mut App) {
-    app.part_mut::<State>().viewing.said.remove(LOCAL);
+pub fn reconnected(app: &mut App, server: &str) {
+    app.part_mut::<State>().viewing.said.remove(server);
     report(app);
 }
 
@@ -120,8 +116,9 @@ pub fn reconnected(app: &mut App) {
 pub fn report(app: &mut App) {
     let now = now_millis();
     let looking = app.window.get().focused && now - TOUCHED.load(Ordering::Relaxed) < IDLE_MS;
+    let wire = app.wire().clone();
     let held = &mut app.part_mut::<State>().viewing;
-    let out = due(&held.shown, looking, |_| LOCAL.into(), &held.said, now);
+    let out = due(&held.shown, looking, |id| wire.server_of_session(id), &held.said, now);
     for (server, sessions) in out {
         let said = &mut app.part_mut::<State>().viewing.said;
         if sessions.is_empty() {
@@ -130,7 +127,8 @@ pub fn report(app: &mut App) {
             let sessions = sessions.clone();
             said.insert(server.clone(), Said { sessions, at: now });
         }
-        app.call("set_viewing", json!({ "sessions": sessions }), move |app, reply, _| {
+        let (to, args) = (server.clone(), json!({ "sessions": sessions }));
+        app.call_to(Some(&to), "set_viewing", args, move |app, reply, _| {
             // An older server holds nothing. Anything else, a link down most
             // likely, is said again next tick rather than at the renewal.
             let Err(e) = reply else { return };
