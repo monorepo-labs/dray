@@ -1,6 +1,6 @@
 use rune::{Color, Cursor, El, Icon, Tx, icon, row};
 use ui_icons::lucide;
-use ui_kit::{Button, Size, Variant};
+use ui_kit::{Button, Size, TRANSITION, Variant};
 use ui_theme::{fade, shell::TITLEBAR};
 
 use crate::App;
@@ -26,6 +26,8 @@ pub fn window_controls(app: &App) -> Option<El> {
                 .cursor(Cursor::Pointer)
                 .hover_group()
                 .hover_fill(fill)
+                .hover_motion(TRANSITION, TRANSITION)
+                .press_offset(0.0, 1.0)
                 .child(icon(glyph, size).color(look.c.muted_foreground).group_color(lit));
         }
         Button::new(key)

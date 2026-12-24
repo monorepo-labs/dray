@@ -61,9 +61,9 @@ pub fn ruled(look: &Theme, e: El) -> El {
     col().w_full().shrink_by(0.0).child(e).child(divider(look))
 }
 
-/// A list that scrolls, back where `at` says the reader left it. React hides a
-/// screen and its scroll with it; here one that is left is gone.
-pub fn scroller(key: String, at: Option<&Rc<Cell<f32>>>) -> El {
+/// `content` in a list that scrolls, back where `at` says the reader left it.
+/// React hides a screen and its scroll with it; here one that is left is gone.
+pub fn scroller(look: &Theme, key: String, at: Option<&Rc<Cell<f32>>>, content: impl IntoIterator<Item = El>) -> El {
     let at = at.cloned().unwrap_or_default();
     let (y, named) = (at.get(), key.clone());
     // Rune runs this the first time it meets the handler and not the element, so
@@ -73,12 +73,13 @@ pub fn scroller(key: String, at: Option<&Rc<Cell<f32>>>) -> El {
             tx.scroll_to_instant(named.clone(), 0.0, y);
         }
     };
-    col()
+    let list = col()
         .on_mount(back)
-        .key(key)
         .scroll(ScrollSpec::default())
         .on_scroll_offset(move |to| at.set(to.offset[1]))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .children(content);
+    look.scroll_box(key, list)
 }

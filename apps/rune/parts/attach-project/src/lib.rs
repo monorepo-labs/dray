@@ -13,7 +13,7 @@ pub mod servers;
 mod testing;
 pub mod worktree;
 
-use rune::{El, Tx};
+use rune::{El, KeyEvent, Tx};
 use serde_json::Value;
 use ui_base::{Action, App, Part, Place};
 
@@ -37,6 +37,10 @@ impl Part for AttachProject {
         if name == "clone_progress" {
             attach::progress(app, payload);
         }
+    }
+
+    fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        branch::tab_in(app, key, tx)
     }
 
     fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {

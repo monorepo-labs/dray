@@ -40,8 +40,12 @@ fn set(app: &mut App, on: bool) {
     app.call(
         "set_prompt_suggestions",
         json!({ "on": on }),
-        |app, reply, _| match reply {
-            Ok(on) => app.part_mut::<State>().suggestions = on.as_bool(),
+        move |app, reply, _| match reply {
+            Ok(now) => {
+                app.part_mut::<State>().suggestions = now.as_bool();
+                // Each spawns its own agents, on a copy of the switch.
+                app.tell_remotes("set_prompt_suggestions", json!({ "on": on }));
+            }
             Err(e) => log::warn!("prompt suggestions: {}", ui_base::error_text(&e)),
         },
     );

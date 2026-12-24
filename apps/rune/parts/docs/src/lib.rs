@@ -177,6 +177,7 @@ fn effects(app: &App) -> El {
         .size(0.0, 0.0)
         .child(watched)
         .children(seen)
+        .children(file::front(app))
 }
 
 #[cfg(test)]

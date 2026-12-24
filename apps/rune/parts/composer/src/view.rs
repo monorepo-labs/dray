@@ -80,7 +80,8 @@ pub fn draw(app: &App, session: Option<&str>) -> El {
         .shrink_by(0.0)
         .justify_center()
         .px(16.0)
-        .pb(16.0)
+        // The new task's list is as far down as its page goes.
+        .pb(if new && listing { 0.0 } else { 16.0 })
         .child(form)
 }
 

@@ -108,6 +108,7 @@ fn menus(host: Host<App>) -> Host<App> {
             Ok(key) => full.menu("View").key_equivalent(key),
             Err(_) => full.menu("View"),
         })
+        .menu_item(MenuItem::new("Zoom", |_: &mut App, tx: &mut Tx| tx.toggle_maximized()).menu("Window"))
 }
 
 impl Part for Desktop {

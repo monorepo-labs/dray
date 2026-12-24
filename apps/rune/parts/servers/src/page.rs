@@ -2,7 +2,7 @@
 
 use rune::{El, Icon, Key, KeyEvent, Side, Tx, col, icon, row};
 use ui_base::icons::{dray, lucide};
-use ui_base::kit::{At, Button, Entry, Item, Look, Menu, Size, Variant, input, spinner, switch};
+use ui_base::kit::{At, Button, Entry, Item, Look, Menu, Size, Variant, input, menu_trigger, spinner, switch};
 use ui_base::servers::kept::unfinished_warning;
 use ui_base::servers::orgs::{OrgFilter, connects_via, group_by_org};
 use ui_base::{Action, App, Place, ServerAsk, Tailscale, fade, type_};
@@ -96,8 +96,10 @@ fn header(app: &App) -> El {
         .size(Size::Sm)
         .menu_open(open.is_some())
         .build(look)
-        .pr(9.0)
-        .on_press(|app: &mut App, _: &mut Tx| app.open_menu(FILTER, At::Key(FILTER.into(), Side::Bottom)));
+        .pr(9.0);
+    let trigger = menu_trigger(trigger, |app: &mut App, _| {
+        app.open_menu(FILTER, At::Key(FILTER.into(), Side::Bottom))
+    });
     if let Some(open) = open {
         filter_menu(app, &open.at, &orgs, &filter);
     }
@@ -149,6 +151,7 @@ fn filter_menu(app: &App, at: &At, orgs: &[LinkedOrg], filter: &OrgFilter) {
     );
     let menu = Menu::new(format!("{FILTER}/menu"), at.clone(), entries)
         .align_end()
+        .auto_width()
         .min_width(192.0);
     app.float(|layer| menu.build(look, layer, |app: &mut App, _| app.menu = None));
 }
@@ -163,6 +166,7 @@ fn row_menu(app: &App, id: &str, name: &str, entries: impl FnOnce() -> Vec<Entry
     if let Some(open) = app.menu(&key) {
         let menu = Menu::new(format!("{key}/list"), open.at.clone(), entries())
             .align_end()
+            .auto_width()
             .min_width(176.0)
             .no_focus_return()
             .submenus(open.sub.clone(), |app: &mut App, sub| {
@@ -172,17 +176,17 @@ fn row_menu(app: &App, id: &str, name: &str, entries: impl FnOnce() -> Vec<Entry
             });
         app.float(|layer| menu.build(look, layer, |app: &mut App, _| app.menu = None));
     }
-    Button::new(key.clone())
+    let more = Button::new(key.clone())
         .name(format!("{name} options"))
         .icon(&lucide::MORE_HORIZONTAL)
         .icon_size(14.0)
         .variant(Variant::Ghost)
         .size(Size::IconSm)
         .menu_open(app.menu(&key).is_some())
-        .build(look)
-        .on_press(move |app: &mut App, _: &mut Tx| {
-            app.open_menu(key.clone(), At::Key(key.clone(), Side::Bottom));
-        })
+        .build(look);
+    menu_trigger(more, move |app: &mut App, _| {
+        app.open_menu(key.clone(), At::Key(key.clone(), Side::Bottom));
+    })
 }
 
 fn item(id: &str, words: impl Into<String>, f: impl Fn(&mut App, &str, &mut Tx) + 'static) -> Item<App> {

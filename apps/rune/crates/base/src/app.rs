@@ -23,6 +23,7 @@ use ui_wire::{Cancel, Event, LOCAL, Reply, Signal, Wire, cancellable, error_text
 use crate::appearance::Looks;
 use crate::chats::{Follow, News, Timers};
 use crate::digits::Jump;
+use crate::field_menu::{self, FieldMenu};
 use crate::hover::Hover;
 use crate::keys::Bound;
 use crate::listener::{Heard, Listener};
@@ -88,6 +89,15 @@ pub struct OpenMenu {
     pub at: At,
     /// The open submenu's label.
     pub sub: Option<String>,
+}
+
+/// The page on screen as the last handlers ended, and the menu open over it.
+#[derive(Default)]
+struct Turned {
+    page: Page,
+    settings: Option<&'static str>,
+    session: Option<String>,
+    menu: Option<String>,
 }
 
 /// An issue a chat's card opened. It joins the session's links in the Issue
@@ -174,11 +184,13 @@ pub struct App {
     handle: Option<AppHandle<App>>,
     pub(crate) looks: Looks,
     layer: RefCell<Layer>,
+    pub(crate) field_menu: Option<FieldMenu>,
     pub(crate) focused: Option<bool>,
     pub(crate) bound: Bound,
     pub(crate) jump: Jump,
     /// The selection the parts were last told of.
     told: Option<String>,
+    turned: Turned,
     /// Counts the reader's moves to a task or a new one, notices included, so
     /// one still being looked up gives way to whatever came after it.
     pub(crate) moves: u64,
@@ -253,10 +265,12 @@ impl App {
             handle: None,
             looks: Looks::new(Palette::Default, false),
             layer: RefCell::default(),
+            field_menu: None,
             focused: None,
             bound: Bound::default(),
             jump: Jump::default(),
             told: None,
+            turned: Turned::default(),
             moves: 0,
             life: 0,
             crashed: false,
@@ -963,13 +977,34 @@ impl App {
     /// True where a part changed something to draw.
     pub(crate) fn settle(&mut self, clock: f64, tx: &mut Tx) -> bool {
         let numbered = self.tick_jump(clock);
+        let turned = self.shut_left_menu();
         let moved = self.told.as_deref() != self.selected();
         if moved {
             self.told = self.selected().map(str::to_string);
             let parts = self.parts;
             parts.iter().for_each(|p| p.moved(self, tx));
         }
-        self.frame(clock, tx) | self.poll(clock, tx) | numbered | moved
+        self.frame(clock, tx) | self.poll(clock, tx) | numbered | moved | turned
+    }
+
+    /// Shuts a menu whose page has gone, whatever changed the page. One opened
+    /// with the change belongs to the new page and stays.
+    fn shut_left_menu(&mut self) -> bool {
+        let here = Turned {
+            page: self.nav.page,
+            settings: self.nav.settings,
+            session: self.selected().map(str::to_string),
+            menu: self.menu.as_ref().map(|m| m.id.clone()),
+        };
+        let was = std::mem::replace(&mut self.turned, here);
+        let same_page =
+            (was.page, was.settings, &was.session) == (self.turned.page, self.turned.settings, &self.turned.session);
+        let left = !same_page && was.menu.is_some() && was.menu == self.turned.menu;
+        if left {
+            self.menu = None;
+            self.turned.menu = None;
+        }
+        left
     }
 
     /// Whether something covers the shell. Its shortcuts would act on what the
@@ -1126,6 +1161,9 @@ impl App {
     pub(crate) fn capture(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
         if self.crashed {
             return false;
+        }
+        if field_menu::key(self, key, tx) {
+            return true;
         }
         // Under a full-window page only that page hears a key first.
         if let Some(top) = self.top_cover().filter(|_| self.cover() > Some(Cover::Veil)) {

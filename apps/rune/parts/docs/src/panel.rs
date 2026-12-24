@@ -1,7 +1,6 @@
 use rune::{El, LoopSpec, ScrollSpec, Side, Tx, col, icon, row, text};
 use ui_base::icons::{file_icon, lucide};
 use ui_base::kit::{Button, Size, Variant};
-use ui_base::theme::ScrollBar;
 use ui_base::{App, Shortcut, fade, keycaps, radius, type_};
 use ui_docs::{Body, Doc, Mode};
 use ui_markdown::{Paths, Whose};
@@ -231,19 +230,20 @@ fn body(app: &App, session: &str, doc: &Doc) -> El {
     };
     if doc.mode == Mode::Edit {
         let editor = ui_docs::editor(app, session, doc, (12.0, 8.0));
-        return editor.map_or_else(rune::el, |e| e.scroll_bar_styled(look.scroll_bar()));
+        return editor.map_or_else(rune::el, |e| {
+            look.scroll_box(format!("doc/edit/{session}/{}", doc.path), e)
+        });
     }
     let key = format!("doc/read/{session}/{}", doc.path);
     let page = ui_markdown::markdown_doc(app, &key, &ready.draft(), Paths::Off, &Whose::default());
     // One box for every doc, as React's is, so the next opens as far down as the last.
-    col()
-        .key("docs/page")
+    let sheet = col()
         .scroll(ScrollSpec::default())
         .w_full()
         .h_full()
         .min_h(0.0)
-        .child(page)
-        .scroll_bar_styled(look.scroll_bar())
+        .child(page);
+    look.scroll_box("docs/page", sheet)
 }
 
 /// Drops the question with the session it was about.

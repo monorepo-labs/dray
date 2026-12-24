@@ -267,7 +267,7 @@ pub fn line(app: &App) -> Option<El> {
     let (look, harness) = (app.look(), now.harness);
     let ink = fade(look.c.muted_foreground, 0.6);
     let said = |words: String| text(words).font(type_::UI).color(ink);
-    let line = |all: Vec<El>| row().h(24.0).min_w(0.0).gap(4.0).items_center().children(all);
+    let line = |all: Vec<El>| row().h(24.0).min_w(0.0).shrink().gap(4.0).items_center().children(all);
     if now.done() {
         let check = icon(&lucide::CHECK, 12.0).color(ink);
         return Some(line(vec![check, said("Updated".into())]));
