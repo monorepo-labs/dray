@@ -14,8 +14,8 @@ pub mod snapshot;
 mod window;
 
 pub use app::{App, Nav, OpenMenu, WindowFacts};
-pub use keys::{SHORTCUTS, Shortcut, chord, keycaps, label, pressed};
-pub use part::{Action, Page, PanelTab, Part, Place, View};
+pub use keys::{SHORTCUTS, Shortcut, chord, folded, keycaps, label, pressed};
+pub use part::{Action, More, Page, PanelTab, Part, Place, Shown, TabFacts, View};
 pub use prefs::Prefs;
 pub use window::run;
 

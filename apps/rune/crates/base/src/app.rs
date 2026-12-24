@@ -13,7 +13,7 @@ use ui_theme::{Palette, Theme, shell};
 use ui_turns::Transcript;
 use ui_wire::{Reply, Signal, Wire, error_text};
 
-use crate::{Action, Page, PanelTab, Part, Place, Prefs, Shortcut, View, pressed};
+use crate::{Action, Page, PanelTab, Part, Place, Prefs, Shortcut, TabFacts, View, pressed};
 
 /// Where the reader is.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -22,7 +22,16 @@ pub struct Nav {
     /// The task on screen, or the last one that was.
     pub session: Option<String>,
     pub view: View,
+    /// The right panel's tab, or `None` while it is shut. `right-panel` keeps it:
+    /// ask for a change with [`Action::Panel`].
     pub panel: Option<PanelTab>,
+    /// The bot's chat whose tab row the session is open in, where it is a task
+    /// there. One row shares one panel. `tabs` keeps it.
+    pub row: Option<String>,
+    /// The split group on screen. Its panes share one panel. `splits` keeps it.
+    pub group: Option<String>,
+    /// What a panel body pads its end by, to scroll clear of the dots over it.
+    pub panel_foot: f32,
 }
 
 /// The one menu or popover that is open, whoever drew it. Opening another shuts it.
@@ -196,6 +205,17 @@ impl App {
         self.parts.iter().filter_map(|p| p.draw(place, self)).collect()
     }
 
+    /// What the first part with something in that tab says of it.
+    pub fn panel_tab(&self, tab: PanelTab, session: &str) -> Option<TabFacts> {
+        self.parts.iter().find_map(|p| p.panel_tab(tab, session, self))
+    }
+
+    /// Lets each part answer for what the last handler changed.
+    pub fn settle(&mut self, tx: &mut Tx) -> bool {
+        let parts = self.parts;
+        parts.iter().fold(false, |any, p| p.settled(self, tx) | any)
+    }
+
     /// Floats something over the window: a menu, a dialog. Called while drawing.
     pub fn float(&self, build: impl FnOnce(&mut Layer)) {
         build(&mut self.layer.borrow_mut());
@@ -236,7 +256,9 @@ impl App {
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::OpenFile { .. } => self.nav.view = View::Files,
-            Action::Insert(_) | Action::Notice(_) => log::debug!("nobody took {action:?}"),
+            Action::Insert(_) | Action::Notice(_) | Action::RefreshPanel(_) | Action::Viewer(_) => {
+                log::debug!("nobody took {action:?}")
+            }
         }
     }
 
@@ -424,6 +446,14 @@ impl App {
         let shut = self.prefs.bool("ade.sidebarCollapsed").unwrap_or(false);
         let width = || self.prefs.f32("ade.sidebarWidth").unwrap_or(shell::SIDEBAR_DEFAULT);
         (!shut).then(|| width().max(shell::SIDEBAR_MIN))
+    }
+
+    /// The right panel's width: a session's own, or the pages' one for `None`.
+    /// Before the window's own limits, which the frame knows.
+    pub fn panel_width(&self, session: Option<&str>) -> f32 {
+        let key = session.map_or("ade.rightPanelWidth".into(), |id| format!("ade.rightPanelWidth.{id}"));
+        let width = self.prefs.f32(&key).unwrap_or(shell::PANEL_DEFAULT);
+        width.max(shell::PANEL_MIN)
     }
 
     /// Dark unless the reader chose light, or chose the system's and it is light.

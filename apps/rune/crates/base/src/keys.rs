@@ -5,6 +5,8 @@
 
 use rune::{Chord, ChordKey, ChordMod, KeyEvent, KeyPlatform, Tx};
 
+use ui_kit::FOLD;
+
 use crate::App;
 
 macro_rules! shortcuts {
@@ -80,6 +82,25 @@ pub fn chord(app: &App, shortcut: Shortcut) -> Option<Chord> {
 /// Whether `key` is that shortcut.
 pub fn pressed(app: &App, shortcut: Shortcut, key: &KeyEvent, tx: &Tx) -> bool {
     chord(app, shortcut).is_some_and(|c| c.matches_tx(key, tx))
+}
+
+/// The caps of several shortcuts drawn as one hint (`formatChords`): one run
+/// where they share modifiers, its last cap holding every key, else a run each.
+pub fn folded(app: &App, shortcuts: &[Shortcut]) -> Vec<Vec<String>> {
+    let runs: Vec<_> = shortcuts
+        .iter()
+        .map(|s| keycaps(app, *s))
+        .filter(|c| !c.is_empty())
+        .collect();
+    let mods = |caps: &[String]| caps[..caps.len() - 1].to_vec();
+    let Some(first) = runs.first().map(|r| mods(r)) else {
+        return Vec::new();
+    };
+    if runs.iter().any(|r| mods(r) != first) {
+        return runs;
+    }
+    let keys: Vec<_> = runs.iter().filter_map(|r| r.last().cloned()).collect();
+    vec![first.into_iter().chain([keys.join(&FOLD.to_string())]).collect()]
 }
 
 /// What the reader calls it.
@@ -167,5 +188,20 @@ mod tests {
         assert_eq!(caps(Shortcut::SessionNew), format!("{m} N"));
         assert_eq!(caps(Shortcut::SessionPrev), format!("{m} Shift ↑"));
         assert_eq!(caps(Shortcut::Settings), format!("{m} ,"));
+    }
+
+    #[test]
+    fn a_pair_with_the_same_modifiers_folds_into_one_cap() {
+        let mut app = App::bare();
+        let pair = [Shortcut::PanelTabPrev, Shortcut::PanelTabNext];
+        let runs = folded(&app, &pair);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].last().unwrap(), "[\u{2009}]");
+        app.prefs
+            .set("ade.shortcuts", serde_json::json!({ "panel.tab.prev": "mod+k" }));
+        assert_eq!(folded(&app, &pair).len(), 2);
+        app.prefs
+            .set("ade.shortcuts", serde_json::json!({ "panel.tab.prev": null }));
+        assert_eq!(folded(&app, &pair)[0].last().unwrap(), "]");
     }
 }

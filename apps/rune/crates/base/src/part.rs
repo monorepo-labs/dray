@@ -44,6 +44,41 @@ pub enum PanelTab {
     Issue,
     Docs,
     More,
+    Plan,
+}
+
+/// A section of the More tab that another part draws. The todo list and the
+/// attachments are the panel's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum More {
+    /// Subagents and background tasks.
+    Runs,
+    Library,
+    Routines,
+    /// Drawn in place of every section while it is there: a routine's details,
+    /// a library document.
+    Detail,
+}
+
+/// What the panel has to know of a tab before it draws it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TabFacts {
+    /// Drawn after the tab's name.
+    pub count: Option<usize>,
+    /// The panel opens on it where the reader has picked none: an open pull request.
+    pub leads: bool,
+    /// Whether it is reading now. `None` where it has nothing to re-read, which
+    /// draws no Refresh.
+    pub refreshing: Option<bool>,
+}
+
+/// One picture or recording the full-window viewer steps through.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    /// A path on the server, or an address. Its identity in the set.
+    pub src: String,
+    pub name: String,
+    pub video: bool,
 }
 
 /// A spot on screen some part fills. Whoever draws the frame asks for it by
@@ -73,6 +108,16 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// The panel beside the issues and pull requests pages: its frame.
+    PagePanel(Page),
+    /// What that panel holds: the picked row's details, or `None` with none picked.
+    Detail(Page),
+    /// The titlebar's button that opens and shuts the panel.
+    PanelToggle,
+    More(More, &'a str),
+    /// The full-window viewer over a set, at one of it. It asks for what comes
+    /// next with [`Action::Viewer`], which whoever drew it takes.
+    Viewer(&'a [Shown], usize),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
@@ -102,6 +147,11 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// Read again what that tab of the panel shows, for the session on screen or
+    /// the row a page has open.
+    RefreshPanel(PanelTab),
+    /// The open viewer moves to that [`Shown::src`], or `None` to shut.
+    Viewer(Option<String>),
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.
@@ -119,6 +169,19 @@ pub trait Part: Sync {
     /// redraw: no I/O, and anything long goes behind `rune::memo`.
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         None
+    }
+
+    /// What the right panel needs to know of `tab` for `session`, or `None` where
+    /// this part has nothing in it. An empty `session` asks of a page's panel.
+    fn panel_tab(&self, tab: PanelTab, session: &str, app: &App) -> Option<TabFacts> {
+        None
+    }
+
+    /// After every handler and event, before the next draw: where a part answers
+    /// for a change it did not make, as a React effect does. True if it changed
+    /// anything. Runs often, so it must be cheap where nothing moved.
+    fn settled(&self, app: &mut App, tx: &mut Tx) -> bool {
+        false
     }
 
     /// The link came up, first time or again.
