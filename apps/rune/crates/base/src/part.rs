@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use dray_core::events::AgentEvent;
+use dray_core::harness::Harness;
 use rune::{El, KeyEvent, Tx};
 use serde_json::Value;
 
@@ -73,8 +74,24 @@ pub enum Place<'a> {
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
     ComposerTools(Option<&'a str>),
+    /// The menu open over a composer, `None` while none is. It places itself
+    /// against its parent, which is the card's own size.
+    ComposerMenu(Option<&'a str>),
     /// Over the whole window: notices, dialogs, a picker.
     Overlay,
+}
+
+/// What a composer holds, for the menus over it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Typing {
+    /// The task it writes to, or the new one's for `None`.
+    pub session: Option<String>,
+    pub text: String,
+    /// In bytes, as Rune's editor counts.
+    pub caret: usize,
+    /// Where its agent runs. `None` with no project picked.
+    pub cwd: Option<String>,
+    pub harness: Option<Harness>,
 }
 
 /// Something one part asks of the rest. It is offered to each in registry
@@ -96,6 +113,19 @@ pub enum Action {
     OpenUrl(String),
     /// Put text at the composer's caret.
     Insert(String),
+    /// A composer's text or caret moved, or it came on screen.
+    Typed(Typing),
+    /// A menu's pick: put this whole text in `session`'s composer, and the caret there.
+    Compose {
+        session: Option<String>,
+        text: String,
+        caret: usize,
+    },
+    /// A composer sent this text.
+    Sent {
+        session: Option<String>,
+        text: String,
+    },
     OpenSettings(&'static str),
     Notice(String),
 }
@@ -122,6 +152,12 @@ pub trait Part: Sync {
 
     /// One event from the server, after the store has folded it in.
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}
+
+    /// A key typed in a composer, before its editor reads it. Answer true to
+    /// claim it, as an open menu does with the arrows and Enter.
+    fn typing_key(&self, session: Option<&str>, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
 
     /// A key no focused field took. Answer true to claim it.
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {

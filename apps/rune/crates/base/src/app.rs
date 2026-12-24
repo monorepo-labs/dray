@@ -188,8 +188,16 @@ impl App {
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::OpenFile { .. } => self.nav.view = View::Files,
-            Action::Insert(_) | Action::Notice(_) => log::debug!("nobody took {action:?}"),
+            Action::Typed(_) | Action::Sent { .. } => {}
+            Action::Insert(_) | Action::Compose { .. } | Action::Notice(_) => log::debug!("nobody took {action:?}"),
         }
+    }
+
+    /// Offers a key typed in `session`'s composer to every part, before its
+    /// editor reads it. True where one claimed it.
+    pub fn typing_key(&mut self, session: Option<&str>, key: &KeyEvent, tx: &mut Tx) -> bool {
+        let parts = self.parts;
+        parts.iter().any(|p| p.typing_key(session, key, self, tx))
     }
 
     /// Sends `cmd` with camelCase `args`, as React's `invoke` does. `land` runs
