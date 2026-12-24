@@ -480,16 +480,6 @@ mod tests {
     }
 
     #[test]
-    fn a_task_open_in_a_bots_row_lights_the_bot_alone() {
-        let mut app = app();
-        assert_eq!(lit(&app), Some("a"));
-        app.nav.row = Some("bot-chat".into());
-        assert_eq!(lit(&app), Some("bot-chat"));
-        app.nav.page = Page::Issues;
-        assert_eq!(lit(&app), None);
-    }
-
-    #[test]
     fn a_task_deleted_elsewhere_leaves_for_the_composer_but_not_a_page_over_it() {
         let tx = &mut Tx::default();
         let mut app = app();

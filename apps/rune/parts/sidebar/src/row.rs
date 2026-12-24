@@ -11,7 +11,7 @@ use ui_base::store::one_line;
 use ui_base::store::order::Row;
 use ui_base::store::time::{relative, same_day};
 use ui_base::theme::over;
-use ui_base::{Action, App, DraftRow, faces, fade, radius, type_};
+use ui_base::{Action, App, DraftRow, Page, faces, fade, radius, type_};
 
 use crate::marks::{pull, running};
 use crate::scope::server_of;
@@ -194,9 +194,9 @@ fn draw(look: &Look, f: Facts) -> El {
             f.kids
                 .then(|| subtask_spinner(look).key("kids").mr(4.0).help_delay(TITLE)),
         )
-        .child(title(&f.title, ink, live))
-        .child(trail(look, &f, live))
-        .child(buttons(look, &f, live));
+        .child(title(&f.title, ink, lit, live))
+        .child(trail(look, &f, lit, live))
+        .child(buttons(look, &f, lit, live));
     let name = f.said(mark.map(|(_, name)| name));
     let e = surface(look, row_key(&f.id), &name, f.active, f.menu)
         .pr(0.0)

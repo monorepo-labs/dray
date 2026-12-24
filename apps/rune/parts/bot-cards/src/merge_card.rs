@@ -7,6 +7,7 @@ use ui_base::dray_core::bots::Bot;
 use ui_base::dray_core::events::BackgroundTask;
 use ui_base::faces::{self, Avatar, Mood};
 use ui_base::icons::{self, checks_running};
+use ui_base::store::one_line;
 use ui_base::theme::{Palette, Theme};
 use ui_base::{Action, App, fade, kit, radius, type_};
 use ui_prs::{MergeVerdict, PrChecksState, PrMark, PrMarkState, merge_verdict};
@@ -70,7 +71,7 @@ pub fn draw(app: &App, session: &str, card: Card) -> El {
     let bot = bot_of(app, session);
     let open = pr.filter(|pr| pr.state == PrMarkState::Open);
     let compact = compact(app, session, &card);
-    let title = app.store.session(&card.task).map_or(&card.title, |i| &i.title).clone();
+    let title = one_line(app.store.session(&card.task).map_or(&card.title, |i| &i.title));
     let tasks: &[BackgroundTask] = match merged {
         true => &[],
         false => app.store.tasks.get(&card.task).map_or(&[], Vec::as_slice),

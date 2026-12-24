@@ -9,7 +9,7 @@ use rune::{El, ScrollSpec, TextStyle, Tx, col, row, text};
 use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P};
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant, grow};
-use ui_base::store::{Load, Read};
+use ui_base::store::{Load, Read, one_line};
 use ui_base::{Action, App, Page, Place, json, shell, type_};
 
 use crate::{State, state};
@@ -99,7 +99,7 @@ pub fn card(app: &App, id: &str) -> Option<El> {
     let asking = asking(app, id);
     let at = at(app, &asking);
     let up = asking.get(at)?.clone();
-    let title = app.store.session(&up)?.title.clone();
+    let title = one_line(&app.store.session(&up)?.title);
     let ink = look.c.muted_foreground;
 
     let mut head = row().w_full().h(32.0).items_center().gap(8.0).pl(12.0).pr(6.0).child(

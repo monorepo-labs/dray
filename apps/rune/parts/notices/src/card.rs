@@ -3,6 +3,7 @@
 use rune::{Beat, Color, Easing, El, Sequence, Transition, Tx, col, el, row, text};
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Look, SHADOW_LG, Size, Tip, Variant, alert, shadows};
+use ui_base::store::one_line;
 use ui_base::{App, Notice, NoticeKind, Shortcut, fade, hint, radius, shell, type_};
 
 use crate::stack::{Card, Stack, key};
@@ -132,7 +133,7 @@ fn two_lines(look: &Look, notice: &Notice, detail: &str) -> El {
         title(look, &notice.label).wrap().shrink()
     });
     if let Some(subject) = notice.subject.as_ref().filter(|s| !s.is_empty()) {
-        let subject = text(subject.clone())
+        let subject = text(one_line(subject))
             .font(type_::UI)
             .color(ink)
             .truncate()

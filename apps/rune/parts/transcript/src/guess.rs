@@ -12,15 +12,36 @@ use crate::rows::{GAP, LIVE_ROWS, Line, Row};
 const LETTER: f32 = 6.8;
 /// What a blank line in markdown leaves.
 const BLANK: f32 = 12.0;
+/// A block of code's padding and border, and the tallest it is drawn (`ui-markdown`).
+const FENCE_PAD: f32 = 34.0;
+const FENCE_MOST: f32 = 402.0;
 
 fn lines(said: &str, width: f32) -> impl Iterator<Item = f32> {
     let room = (width / LETTER).max(1.0);
-    said.lines().map(move |line| (line.len() as f32 / room).ceil())
+    said.lines()
+        .map(move |line| (line.chars().count() as f32 / room).ceil())
 }
 
 fn reply(said: &str, width: f32) -> f32 {
     let tall = |n: f32| if n == 0.0 { BLANK } else { n * type_::CHAT.line_height };
-    lines(said, width).map(tall).sum()
+    let (mut sum, mut code) = (0.0, None::<f32>);
+    for (line, n) in said.lines().zip(lines(said, width)) {
+        let fence = line.trim_start().starts_with("```");
+        code = match code {
+            None if fence => Some(FENCE_PAD),
+            None => {
+                sum += tall(n);
+                None
+            }
+            Some(high) if fence => {
+                sum += high.min(FENCE_MOST);
+                None
+            }
+            // It scrolls sideways and does not wrap.
+            Some(high) => Some(high + type_::CODE.line_height),
+        };
+    }
+    sum + code.map_or(0.0, |high| high.min(FENCE_MOST))
 }
 
 fn item(item: &Item, width: f32) -> f32 {
@@ -58,4 +79,25 @@ pub fn height(turns: &Transcript, line: &Line, width: f32) -> Option<f32> {
         Row::Empty(_) => 0.0,
     };
     Some(line.gap + tall)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WIDE: f32 = 680.0;
+
+    #[test]
+    fn letters_are_counted_and_not_bytes() {
+        assert_eq!(reply(&"д".repeat(90), WIDE), reply(&"d".repeat(90), WIDE));
+    }
+
+    #[test]
+    fn code_neither_wraps_nor_stands_past_its_box() {
+        let fence = |code: &str| reply(&format!("```\n{code}\n```"), WIDE);
+        assert_eq!(fence(&"x".repeat(900)), fence("x"));
+        assert_eq!(fence(&"x\n".repeat(500)), FENCE_MOST);
+        let open = format!("```\n{}", "x\n".repeat(500));
+        assert_eq!(reply(&open, WIDE), FENCE_MOST, "still streaming");
+    }
 }

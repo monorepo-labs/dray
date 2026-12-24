@@ -851,9 +851,10 @@ impl App {
 
     /// Selects a session, reads its transcript or what it missed, and clears its unread mark.
     pub fn open(&mut self, id: &str) {
-        // Another pane of the chat on screen is up already.
+        // Another pane of the chat on screen is up already, and a page over a chat
+        // only covers it.
         let up = self.nav.session.as_deref() == Some(id) || self.nav.view == View::Chat && self.store.on_screen(id);
-        let here = matches!(self.nav.page, Page::Task | Page::Settings) && up;
+        let here = !self.nav.page.is_new() && up;
         self.nav.visit += u64::from(!here);
         self.moves += 1;
         self.nav.page = Page::Task;
