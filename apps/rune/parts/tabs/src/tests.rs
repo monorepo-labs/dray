@@ -4,10 +4,13 @@
 mod holder;
 
 use holder::{Holder, Kept, terminal};
-use rune::{Key, KeyEvent, Mods, Tx};
+use rune::{El, Key, KeyEvent, Mods, Tx, col, el};
 use ui_base::kit::At;
 use ui_base::store::fixture::session_json;
-use ui_base::{Action, App, DigitRow, Page, Part, TerminalPlace, Turn, Value, View, fixture, json};
+use ui_base::{
+    Action, App, DigitRow, Page, Part, Place, Shortcut, TerminalPlace, Turn, Value, View, fixture, json, offscreen,
+    pressed,
+};
 
 use crate::row::{Row, Rows, items, own_view, project_title, row, rows, turns};
 use crate::tasks::PickKind;
@@ -229,6 +232,50 @@ fn a_title_being_edited_keeps_the_chords_it_is_typed_under() {
     press(&mut app, "chat");
     let kept = Tabs.key_first(&new_page, &mut app, &mut tx());
     assert_eq!(kept, cfg!(not(target_os = "macos")));
+}
+
+/// The field with a button before it, and the app's chords behind both.
+struct Titled;
+impl Part for Titled {
+    fn id(&self) -> &'static str {
+        "titled"
+    }
+    fn draw(&self, place: Place, app: &App) -> Option<El> {
+        let before = el().key("before").size(20.0, 20.0).role("button").focusable(true);
+        matches!(place, Place::Frame).then(|| col().child(before).children(rename::renaming(app, "idle")))
+    }
+    fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        let next = pressed(app, Shortcut::ModelNext, key, tx);
+        app.nav.panel_foot += f32::from(next);
+        next
+    }
+}
+
+#[test]
+fn shift_tab_leaves_the_title_and_never_changes_the_model() {
+    let mut app = App::with_parts(&[&Tabs, &Holder, &Titled]);
+    fixture::world(&mut app);
+    app.nav.page = Page::Task;
+    app.nav.session = Some("idle".into());
+    let mut rt = offscreen(app);
+    let back = |rt: &mut rune::Runtime<App>| {
+        let mods = Mods {
+            shift: true,
+            ..Mods::default()
+        };
+        rt.key(KeyEvent { key: Key::Tab, mods });
+        rt.frame(0.0);
+        rt.frame(0.0);
+    };
+    rt.frame(0.0);
+    rt.update(|app, tx| assert!(rename::start(app, "idle", tx)));
+    rt.frame(0.0);
+    rt.frame(0.0);
+    back(&mut rt);
+    assert!(rows(&rt.state).rename.is_none(), "it is left");
+    assert_eq!(rt.state.nav.panel_foot, 0.0, "the model stays");
+    back(&mut rt);
+    assert_eq!(rt.state.nav.panel_foot, 1.0, "the chord is the app's again");
 }
 
 #[test]

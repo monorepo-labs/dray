@@ -74,6 +74,10 @@ impl Part for Tabs {
         rename::kept_from_app(app, key, tx)
     }
 
+    fn keeps_key(&self, key: &KeyEvent, tx: &Tx) -> bool {
+        rename::typed_in(key, tx)
+    }
+
     fn digit(&self, row: DigitRow, slot: usize, app: &mut App, tx: &mut Tx) -> bool {
         row == DigitRow::TabPick && keys::pick(slot, app, tx)
     }

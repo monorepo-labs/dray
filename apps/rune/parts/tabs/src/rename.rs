@@ -44,6 +44,15 @@ pub fn open(app: &App) -> bool {
     rows(app).rename.is_some()
 }
 
+fn held(key: &KeyEvent) -> bool {
+    key.mods.cmd || key.mods.ctrl || key.mods.alt || key.mods.logo
+}
+
+/// A bare key is the field's to act on: ⇧Tab leaves it, and is no Next model.
+pub fn typed_in(key: &KeyEvent, tx: &Tx) -> bool {
+    tx.focused() == Some(FIELD) && !held(key)
+}
+
 /// The field keeps the app's chords to itself, as React's does by stopping any
 /// key without ⌘: off a Mac that is every one of them, bar the digit rows, which
 /// are read first. The caret's own pass.
@@ -51,9 +60,8 @@ pub fn kept_from_app(app: &App, key: &KeyEvent, tx: &Tx) -> bool {
     let mac = cfg!(target_os = "macos");
     let command = if mac { key.mods.cmd } else { key.mods.logo };
     let editing = matches!(&key.key, Key::Command('a' | 'c' | 'v' | 'x' | 'y' | 'z'));
-    let held = key.mods.cmd || key.mods.ctrl || key.mods.alt;
     let chord = || Shortcut::ALL.iter().any(|s| pressed(app, *s, key, tx));
-    open(app) && held && !command && !editing && chord()
+    open(app) && held(key) && !command && !editing && chord()
 }
 
 /// Losing the keys saves, unless its tab went first: picking another drops
