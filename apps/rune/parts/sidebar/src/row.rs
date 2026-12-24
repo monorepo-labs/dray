@@ -49,7 +49,7 @@ pub fn session(app: &App, r: &Row, settled: bool) -> El {
 
     let mut trail = row().shrink().h_full().items_center().pl(8.0).pr(6.0);
     trail = if live {
-        trail.child(faces::orb(look, 20.0))
+        trail.child(faces::Orb::new(faces::OrbState::Working).label("Working").el(look))
     } else if lit {
         trail
     } else {

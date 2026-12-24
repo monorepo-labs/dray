@@ -21,6 +21,20 @@ impl Store {
 
     /// Folds in one event from `server`, its paths spelled as [`crate::servers`] says.
     pub fn event_from(&mut self, server: &str, name: &str, payload: &Value) {
+        // Not on the stream itself, which says nothing of either and never stops.
+        if name == "agent_event" {
+            return self.fold(server, name, payload);
+        }
+        let id = payload["sessionId"].as_str().unwrap_or_default();
+        let was = self.preview_key(id);
+        self.fold(server, name, payload);
+        let now = self.preview_key(id);
+        if now.is_some() && now != was {
+            self.read_from(server, Read::Previews);
+        }
+    }
+
+    fn fold(&mut self, server: &str, name: &str, payload: &Value) {
         let id = payload["sessionId"].as_str().unwrap_or_default();
         let item = |what| read::<SessionIndexItem>(what, payload.clone());
         match name {
@@ -35,10 +49,6 @@ impl Store {
                     return;
                 };
                 self.status_said(id, status, payload["modified"].as_str());
-                let bots = self.session(id).is_some_and(|i| self.bot_at(&i.cwd).is_some());
-                if status != SessionStatus::InProgress && bots {
-                    self.read_from(server, Read::Previews);
-                }
                 self.keep_cloud_chats();
             }
             "session_title" => {
@@ -60,6 +70,7 @@ impl Store {
                     self.place(item);
                     if moves {
                         self.set_status(&id, status);
+                        self.unread_working.remove(&id);
                     }
                 }
             }
@@ -89,6 +100,7 @@ impl Store {
             "models_changed" => self.load_models(),
             "network_changed" if server == LOCAL => self.set_offline(payload == true),
             "projects_changed" => self.land_projects_of(server, payload.clone()),
+            "acp_agents_changed" => self.read_from(server, Read::Agents),
             "bots_changed" | "account_changed" => self.read_from(server, Read::Bots),
             _ => {}
         }
@@ -330,6 +342,9 @@ impl Store {
         self.serving.remove(id);
         self.queued.remove(id);
         self.secret_asks.remove(id);
+        self.unread_working.remove(id);
+        self.picked.remove(id);
+        self.picks.unsent.remove(id);
         self.dismiss(id, Dismissed::All);
         self.kept.forget(id);
         self.list_version += 1;
@@ -414,6 +429,7 @@ impl Store {
         }
         self.read_from(server, Read::Projects);
         self.read_from(server, Read::Bots);
+        self.read_from(server, Read::Agents);
         self.resync(server, queue_known);
     }
 }

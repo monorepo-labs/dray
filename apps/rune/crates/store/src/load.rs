@@ -176,6 +176,11 @@ impl Store {
     }
 
     fn land_tail(&mut self, id: &str, ticket: u64, touch: bool, at: u64, reply: Reply) {
+        self.fold_tail(id, ticket, touch, at, reply);
+        self.ask(crate::Effect::Landed(crate::Read::Transcript(id.into())));
+    }
+
+    fn fold_tail(&mut self, id: &str, ticket: u64, touch: bool, at: u64, reply: Reply) {
         if self.loads.reads.get(id).is_none_or(|r| r.ticket != ticket) {
             return;
         }

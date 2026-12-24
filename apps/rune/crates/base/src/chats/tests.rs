@@ -169,7 +169,7 @@ fn a_prompt_keeps_its_row_once_the_server_logs_it() {
 #[test]
 fn a_timer_runs_once_its_wait_is_over_and_only_once() {
     let (mut rt, _) = start(&[]);
-    rt.state.after(Duration::from_millis(100), |app| app.store.error = None);
+    rt.state.later(Duration::from_millis(100), |app| app.store.error = None);
     rt.state.store.error = Some("up".into());
     rt.frame(0.0);
     rt.frame(0.05);

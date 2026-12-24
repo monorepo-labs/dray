@@ -25,14 +25,16 @@ pub(crate) struct Timers {
     set: Vec<(f64, Tick)>,
 }
 
+/// What the store has to say, for the next handler that can pass it on.
+pub(crate) enum News {
+    Act(Action),
+    Landed(Read),
+}
+
 impl App {
     /// Changes the store and carries out what that asks for. Every change goes
     /// through here: left on the store, a call it wants waits for the next one.
     pub fn chats<R>(&mut self, change: impl FnOnce(&mut Store) -> R) -> R {
-        if self.nav.page.is_new() {
-            // Left named, the task would open again behind the next page.
-            self.nav.session = None;
-        }
         self.looked = self.looking();
         let now = if self.handle().is_some() {
             time::now_millis()
@@ -71,6 +73,9 @@ impl App {
             .partition(|e| matches!(e, Effect::Select(_)));
         for effect in moves.into_iter().chain(rest) {
             match effect {
+                // A snapshot has no frame coming to pass it on.
+                Effect::Landed(read) if self.handle().is_none() => self.landed(&read, &mut Tx::default()),
+                Effect::Landed(read) => self.owed.push(News::Landed(read)),
                 Effect::Select(to) => self.show_session(to),
                 Effect::Call {
                     server,
@@ -83,12 +88,12 @@ impl App {
                     };
                     self.ask_server(&server, cmd, args, land);
                 }
-                Effect::Later(wait, tick) => self.after(wait, move |app| app.chats(tick)),
+                Effect::Later(wait, tick) => self.later(wait, move |app| app.chats(tick)),
                 Effect::Remember(key, value) => self.prefs.set(key, value),
-                Effect::Announce(news) => self.owed.push(Action::Announce(news)),
-                Effect::Dismiss { session, kinds } => self.owed.push(Action::Dismiss(session, kinds)),
-                Effect::GiveBack(back) => self.owed.push(Action::GiveBack(back)),
-                Effect::Sent(prompt) => self.owed.push(Action::PromptSent(prompt)),
+                Effect::Announce(news) => self.owed.push(News::Act(Action::Announce(news))),
+                Effect::Dismiss { session, kinds } => self.owed.push(News::Act(Action::Dismiss(session, kinds))),
+                Effect::GiveBack(back) => self.owed.push(News::Act(Action::GiveBack(back))),
+                Effect::Sent(prompt) => self.owed.push(News::Act(Action::PromptSent(prompt))),
             }
         }
     }
@@ -120,6 +125,9 @@ impl App {
     /// Follows a selection the store moved: a task started or forked, or one
     /// that turned out to be gone.
     fn show_session(&mut self, to: Option<String>) {
+        if to.is_some() {
+            self.nav.new_bot = None;
+        }
         match &to {
             Some(_) if self.nav.page.is_new() => self.nav.page = Page::Task,
             None if self.nav.page == Page::Task => self.nav.page = Page::NewTask,
@@ -132,7 +140,7 @@ impl App {
     }
 
     /// Runs `f` once `wait` has passed, on the window's clock.
-    pub fn after(&mut self, wait: Duration, f: impl FnOnce(&mut App) + 'static) {
+    pub(crate) fn later(&mut self, wait: Duration, f: impl FnOnce(&mut App) + 'static) {
         self.timers.new.push((wait, Box::new(f)));
         // A timer set outside a frame has none coming to start it.
         if let Some(handle) = self.handle() {
@@ -144,7 +152,8 @@ impl App {
     /// True where either did anything.
     pub(crate) fn tick_chats(&mut self, clock: f64, tx: &mut Tx) -> bool {
         // The page is set in many places, and a cover comes and goes by itself.
-        if self.looking() != self.looked {
+        // A part may also have changed the store itself.
+        if self.looking() != self.looked || self.store.wants() {
             self.chats(|_| ());
         }
         let new = std::mem::take(&mut self.timers.new);
@@ -163,11 +172,21 @@ impl App {
     pub(crate) fn tell(&mut self, tx: &mut Tx) -> bool {
         let owed = std::mem::take(&mut self.owed);
         let any = !owed.is_empty();
-        owed.into_iter().for_each(|action| self.act(action, tx));
+        for news in owed {
+            match news {
+                News::Act(action) => self.act(action, tx),
+                News::Landed(read) => self.landed(&read, tx),
+            }
+        }
         any
     }
 
-    /// Reads one of the store's lists again.
+    fn landed(&mut self, read: &Read, tx: &mut Tx) {
+        let parts = self.parts();
+        parts.iter().for_each(|p| p.landed(read, self, tx));
+    }
+
+    /// Makes one of the store's reads and folds the reply back in.
     pub fn read(&mut self, read: Read) {
         self.chats(|store| store.read(read));
     }

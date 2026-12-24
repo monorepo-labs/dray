@@ -101,6 +101,7 @@ impl Store {
         };
         let session = open.filter(|_| !starts).unwrap_or_default();
         if let Some(open) = prompt.session.as_ref().filter(|_| switches) {
+            self.picked.remove(open);
             self.picks.unsent.remove(open);
         }
         if starts {

@@ -3,19 +3,21 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
+use dray_core::harness::Harness;
 use dray_core::store::SessionStatus;
 use rune::{App as Host, AppHandle, El, KeyEvent, Tx, el};
 use serde_json::Value;
 use ui_cloud::{Cloud, LOCAL, Runner};
 use ui_kit::{At, Layer};
-use ui_store::{Link, Looking, Store, time};
+use ui_store::{Link, Looking, Read, Store, time};
 use ui_theme::{Palette, shell};
 use ui_turns::Transcript;
 use ui_wire::{Reply, Signal, Wire, error_text};
 
 use crate::appearance::Looks;
-use crate::chats::Timers;
+use crate::chats::{News, Timers};
 use crate::hover::Hover;
 use crate::reach::Reach;
 use crate::{Action, Cover, OpenRuns, Page, PanelTab, Part, Place, Prefs, TabFacts, View};
@@ -31,6 +33,8 @@ pub struct Nav {
     /// Settings is up, on this tab. It covers the window and changes nothing
     /// under it, so closing it goes back to what was there.
     pub settings: Option<&'static str>,
+    /// On the new-task page: the bot whose first message it writes.
+    pub new_bot: Option<String>,
 }
 
 impl Nav {
@@ -76,6 +80,10 @@ pub struct App {
     pub cloud: Cloud,
     pub menu: Option<OpenMenu>,
     pub runs: OpenRuns,
+    /// Sessions wearing a jump digit while the chord is held, in digit order.
+    pub jumps: Vec<String>,
+    /// Search has the icon rail open at full width, for as long as it is up.
+    pub unfolded: bool,
     pub window: Cell<WindowFacts>,
     /// Now, in milliseconds. Fixed in a snapshot, so times read the same every run.
     pub now: i64,
@@ -91,7 +99,7 @@ pub struct App {
     pub(crate) hover: Hover,
     pub(crate) timers: Timers,
     /// What the store has to say, for the next handler that can pass it on.
-    pub(crate) owed: Vec<Action>,
+    pub(crate) owed: Vec<News>,
     transcripts: RefCell<HashMap<String, Built>>,
     /// A snapshot's own view, in place of the whole window.
     pub(crate) stage: Option<((f32, f32), View_)>,
@@ -117,6 +125,8 @@ impl App {
             prefs: Prefs::default(),
             menu: None,
             runs: OpenRuns::default(),
+            jumps: Vec::new(),
+            unfolded: false,
             window: Cell::default(),
             now: crate::fixture::NOW,
             parts: &[],
@@ -289,7 +299,8 @@ impl App {
         build(&mut self.layer.borrow_mut());
     }
 
-    pub(crate) fn take_layer(&self) -> Layer {
+    /// What this draw floated: menus and dialogs, for whoever draws the window.
+    pub fn take_layer(&self) -> Layer {
         self.layer.take()
     }
 
@@ -335,10 +346,19 @@ impl App {
             return;
         }
         match action {
-            Action::Open(id) => self.open(&id),
+            Action::Open(id) | Action::OpenTask { id, .. } => self.open(&id),
             Action::Go(page) => {
                 self.nav.page = page;
                 self.nav.settings = None;
+                // A page over a new task has no task under it to come back to,
+                // but one over a bot's first chat goes back to that bot.
+                if page == Page::NewTask {
+                    self.nav.new_bot = None;
+                }
+                if page.is_new() {
+                    // Left named, the task would open again behind the next page.
+                    self.nav.session = None;
+                }
                 // Asked for with no task open, it starts over all the same.
                 if page.is_new() && self.store.selected().is_none() {
                     self.chats(Store::new_task);
@@ -351,10 +371,35 @@ impl App {
                     log::warn!("could not open a link: {e:?}");
                 }
             }
+            // With no page to show it, the tracker's own is the only answer left.
+            Action::IssueFailed { identifier, why } => {
+                self.act(Action::Notice(format!("Could not update {identifier}\n{why}")), tx);
+            }
+            Action::OpenIssue(issue) if issue.url.is_empty() => {}
+            Action::OpenIssue(issue) => {
+                if let Err(e) = tx.open_url(&issue.url) {
+                    log::warn!("could not open an issue: {e:?}");
+                }
+            }
             Action::OpenSettings(tab) => self.nav.settings = Some(tab),
             Action::OpenFile { .. } => self.nav.view = View::Files,
+            // Told rather than asked: nobody has to care.
+            Action::FileRead { .. } | Action::TabClosed { .. } => {}
             Action::Lies(..) | Action::PagePointer(_) | Action::WindowShown(_) => {}
             Action::Quit => tx.quit(),
+            Action::OpenBot(id) => {
+                let bot = self.store.bots.iter().find(|b| b.id == id);
+                match bot.map(|b| self.store.bot_session(b).map(|s| s.session_id.clone())) {
+                    Some(Some(chat)) => self.open(&chat),
+                    Some(None) => {
+                        self.nav.page = Page::NewTask;
+                        self.nav.session = None;
+                        self.chats(|store| store.new_bot_chat(&id));
+                        self.nav.new_bot = Some(id);
+                    }
+                    None => log::debug!("no bot {id}"),
+                }
+            }
             action => log::debug!("nobody took {action:?}"),
         }
     }
@@ -368,7 +413,10 @@ impl App {
             match self.handle.clone() {
                 Some(handle) => drop(std::thread::spawn(move || {
                     let reply = work();
-                    handle.update(move |app, tx| land(app, reply, tx));
+                    handle.update(move |app, tx| {
+                        land(app, reply, tx);
+                        app.tell(tx);
+                    });
                 })),
                 None => land(self, work(), &mut Tx::default()),
             }
@@ -436,10 +484,43 @@ impl App {
         self.handle.clone()
     }
 
+    /// Runs `f` once `delay` has passed. Never in a snapshot, which has no clock.
+    pub fn after(&self, delay: Duration, f: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
+        let Some(handle) = self.handle() else { return };
+        let timer = rune::task::spawn_after("after", delay, move || handle.update(f));
+        if let Err(e) = timer {
+            log::warn!("could not set a timer: {e}");
+        }
+    }
+
+    /// Where `session` sits among the jump digits on screen, as its keycap reads.
+    pub fn jump_digit(&self, session: &str) -> Option<String> {
+        let at = self.jumps.iter().position(|id| id == session)?;
+        (at < 10).then(|| ((at + 1) % 10).to_string())
+    }
+
+    /// Whether a part refuses sends from this composer for now.
+    pub fn send_blocked(&self, session: Option<&str>) -> bool {
+        self.parts.iter().any(|p| p.blocks_send(session, self))
+    }
+
+    /// The agent the composer's next message goes to: the one picked, else the
+    /// session's own, else what a new task starts on.
+    pub fn harness(&self, session: Option<&str>) -> Harness {
+        let own = |id| self.store.session(id).map(|i| i.harness);
+        let prefs = || serde_json::from_value(self.prefs.get("ade.composerPrefs")?["harness"].clone()).ok();
+        match session {
+            Some(id) => self.store.picked.get(id).copied().or_else(|| own(id)),
+            None => prefs(),
+        }
+        .unwrap_or(Harness::ClaudeCode)
+    }
+
     /// Selects a session, reads its transcript or what it missed, and clears its unread mark.
     pub fn open(&mut self, id: &str) {
         self.nav.page = Page::Task;
         self.nav.settings = None;
+        self.nav.new_bot = None;
         if self.nav.session.as_deref() != Some(id) {
             self.nav.view = View::Chat;
             self.nav.session = Some(id.into());
@@ -453,6 +534,11 @@ impl App {
         });
     }
 
+    /// Reads `id`'s transcript ahead of its being opened, unless it is held.
+    pub fn prefetch(&mut self, id: &str) {
+        self.read(Read::Transcript(id.into()));
+    }
+
     /// Closes a run's tab. One closed while on screen leaves its session on the chat.
     pub fn close_run(&mut self, session: &str, run: &str) {
         self.runs.close(session, run);
@@ -462,6 +548,14 @@ impl App {
         {
             self.nav.view = View::Chat;
         }
+    }
+
+    pub(crate) fn parts(&self) -> &'static [&'static dyn Part] {
+        self.parts
+    }
+
+    pub(crate) fn released(&mut self, tx: &mut Tx) {
+        self.parts.iter().for_each(|p| p.released(self, tx));
     }
 
     pub(crate) fn signal(&mut self, signal: Signal, tx: &mut Tx) {
@@ -521,8 +615,17 @@ impl App {
     /// The sidebar's width, or `None` while it is shut.
     pub fn sidebar_width(&self) -> Option<f32> {
         let shut = self.prefs.bool("ade.sidebarCollapsed").unwrap_or(false);
-        let width = || self.prefs.f32("ade.sidebarWidth").unwrap_or(shell::SIDEBAR_DEFAULT);
-        (!shut).then(|| width().max(shell::SIDEBAR_MIN))
+        let width = self.prefs.f32("ade.sidebarWidth").unwrap_or(shell::SIDEBAR_DEFAULT);
+        let halfway = (shell::SIDEBAR_RAIL + shell::SIDEBAR_MIN) / 2.0;
+        (!shut).then_some(match width < halfway && !self.unfolded {
+            true => shell::SIDEBAR_RAIL,
+            false => width.max(shell::SIDEBAR_MIN),
+        })
+    }
+
+    /// The sidebar is up as the strip of icons.
+    pub fn rail(&self) -> bool {
+        self.sidebar_width() == Some(shell::SIDEBAR_RAIL)
     }
 }
 
@@ -530,6 +633,7 @@ impl App {
 mod tests {
     use dray_core::store::SessionStatus;
     use serde_json::json;
+    use ui_store::Load;
     use ui_store::fixture::{event_json, session_json};
 
     use super::*;
@@ -592,6 +696,33 @@ mod tests {
             &json!({ "asks": [card("new", 2)], "tasks": [], "queued": [] }),
         );
         assert_eq!(asks(&app), ["new"]);
+    }
+
+    #[test]
+    fn a_bot_with_no_chat_leaves_no_task_open_under_it() {
+        let mut app = App::bare();
+        let mut tx = Tx::default();
+        open(&mut app, json!([]));
+        app.open("s");
+        let bot = json!({ "id": "b", "name": "Bot", "path": "/bots/b", "created": AT });
+        app.store.land_bots(json!([bot]));
+        app.act(Action::OpenBot("b".into()), &mut tx);
+        assert_eq!((app.nav.page, app.nav.session.as_deref()), (Page::NewTask, None));
+        app.act(Action::Go(Page::Issues), &mut tx);
+        assert_eq!(app.nav.new_bot.as_deref(), Some("b"), "Issues is a page over it");
+        app.act(Action::Go(Page::NewTask), &mut tx);
+        assert_eq!(app.nav.new_bot, None);
+    }
+
+    #[test]
+    fn a_chat_that_failed_to_load_is_read_again() {
+        let mut app = App::bare();
+        app.store.land_transcript("s", Err("the link dropped".into()));
+        let mut snapshot = session_json("s", "One", AT, json!({}));
+        snapshot["events"] = json!([]);
+        app.answers(&[("get_session_by_id", snapshot)]);
+        app.prefetch("s");
+        assert_eq!(app.store.chats["s"].load, Load::Ready);
     }
 
     #[test]

@@ -102,10 +102,10 @@ impl Default for Controls {
     }
 }
 
-/// A pick made on a task and not sent yet.
+/// A pick made on a task and not sent yet, its agent aside: that is in
+/// [`Store::picked`].
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Unsent {
-    harness: Option<Harness>,
     model: Option<ModelId>,
     /// Apart from the model: moving agent picks one and no level.
     effort: Option<Option<Effort>>,
@@ -197,10 +197,10 @@ impl Store {
         self.controls.harness = harness;
         self.controls.model = model.clone();
         match self.selected.clone() {
-            Some(id) => self.unsent(&id, |p| {
-                p.harness = Some(harness);
-                p.model = Some(model);
-            }),
+            Some(id) => {
+                self.picked.insert(id.clone(), harness);
+                self.unsent(&id, |p| p.model = Some(model));
+            }
             None => self.remember(|p| p.harness = harness),
         }
         self.sync_models();
@@ -289,6 +289,7 @@ impl Store {
         if self.unsent_edit(id) != edit {
             return;
         }
+        self.picked.remove(id);
         let efforts = self.picks.unsent.remove(id).and_then(|p| p.efforts);
         if efforts.is_some() {
             self.unsent(id, |p| p.efforts = efforts);
@@ -356,7 +357,7 @@ impl Store {
     pub(crate) fn restore_controls(&mut self, item: &SessionIndexItem) {
         let mut pick = Pick::of(item);
         let unsent = self.picks.unsent.get(&item.session_id).cloned().unwrap_or_default();
-        pick.harness = unsent.harness.unwrap_or(pick.harness);
+        pick.harness = self.picked.get(&item.session_id).copied().unwrap_or(pick.harness);
         pick.model = unsent.model.unwrap_or(pick.model);
         pick.effort = unsent.effort.unwrap_or(pick.effort);
         pick.permission_mode = unsent.permission_mode.unwrap_or(pick.permission_mode);
@@ -423,9 +424,9 @@ impl Store {
     pub(crate) fn follow_model(&mut self, item: &SessionIndexItem) {
         let id = &item.session_id;
         *self.picks.moves.entry(id.clone()).or_default() += 1;
+        self.picked.remove(id);
         if let Some(pick) = self.picks.unsent.get_mut(id) {
-            (pick.harness, pick.model) = (None, None);
-            (pick.effort, pick.efforts) = (None, None);
+            (pick.model, pick.effort, pick.efforts) = (None, None, None);
         }
         if self.selected.as_deref() == Some(id) {
             self.restore_controls(item);

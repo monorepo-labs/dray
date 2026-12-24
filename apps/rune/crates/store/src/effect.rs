@@ -18,6 +18,8 @@ type Tick = Box<dyn FnOnce(&mut Store) + Send>;
 
 /// One thing for the app to do.
 pub enum Effect {
+    /// A read is in the store, or failed: the parts may look again.
+    Landed(crate::Read),
     /// Ask `server`, and hand the store its answer.
     Call {
         server: ServerId,
@@ -120,6 +122,11 @@ impl Store {
         std::mem::take(&mut self.effects)
     }
 
+    /// Whether anything asked for still waits to be carried out.
+    pub fn wants(&self) -> bool {
+        !self.effects.is_empty()
+    }
+
     pub(crate) fn ask(&mut self, effect: Effect) {
         self.effects.push(effect);
     }
@@ -182,14 +189,14 @@ impl Store {
     /// being offline explains is left to the offline line.
     pub fn say(&mut self, why: impl Into<String>) {
         let why = why.into();
-        if !self.offline || !crate::lost::offline_explains(&why) {
+        if !self.no_network || !crate::lost::offline_explains(&why) {
             self.error = Some(why);
         }
     }
 
     /// Whether this machine has a network, as its probe last found.
     pub(crate) fn set_offline(&mut self, offline: bool) {
-        self.offline = offline;
+        self.no_network = offline;
         if offline && self.error.as_deref().is_some_and(crate::lost::offline_explains) {
             self.error = None;
         }

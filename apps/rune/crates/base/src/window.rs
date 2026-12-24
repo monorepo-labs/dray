@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::{LazyLock, OnceLock};
 
 use dray_core::store::home_override;
-use rune::{App as Host, AppSpec, Cx, El, FontSmoothing, SystemMaterial, Titlebar, Tx, col, el};
+use rune::{App as Host, AppSpec, Cx, El, FontSmoothing, SystemMaterial, Titlebar, Tx, WindowPointerKind, col, el};
 use ui_store::Store;
 use ui_theme::{fade, shell};
 
@@ -37,6 +37,8 @@ pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
 
 /// The store's timers and news first, so the parts compare what they changed.
 fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
+    // What faces and orbs move on. It changes no state, so no view is rebuilt.
+    ui_faces::tick(clock, tx);
     app.tick_chats(clock, tx) | app.tick(tx)
 }
 
@@ -72,6 +74,12 @@ pub fn run(parts: &'static [&'static dyn Part]) {
     let mut app = App::live(parts, prefs, &host);
     holiday::check(&mut app);
     let host = app.window_hooks(host);
+    let pointer = host.handle();
+    let host = host.on_window_pointer(move |e| {
+        if e.kind() == WindowPointerKind::Up {
+            pointer.update(|app, tx| app.released(tx));
+        }
+    });
     let clock = host.handle();
     std::thread::spawn(move || {
         let mut swept = false;
@@ -151,6 +159,7 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         scale: cx.env().scale,
         focused: cx.window_focused(),
     });
+    ui_faces::reduce_motion(cx.is_reduced_motion());
     // A focused field that goes takes its focus with it, as in a browser. Rune
     // would pass it to the next control, and the rest of a passphrase with it.
     cx.no_focus_rescue();

@@ -91,7 +91,7 @@ impl App {
         let Some(ticket) = over.ticket else { return };
         let drop = move |app: &mut App| app.chats(|store| store.unhover(&over.session, ticket));
         match over.pressed {
-            true => self.after(PRESSED, drop),
+            true => self.later(PRESSED, drop),
             false => drop(self),
         }
     }
@@ -104,7 +104,7 @@ impl App {
         self.hover.waits += 1;
         let this = self.hover.waits;
         over.waiting = Some(this);
-        self.after(REST, move |app| {
+        self.later(REST, move |app| {
             let Some(over) = app.hover.over.as_mut().filter(|o| o.waiting == Some(this)) else {
                 return;
             };
