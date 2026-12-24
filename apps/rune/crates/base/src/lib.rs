@@ -12,6 +12,7 @@ pub mod holiday;
 mod keys;
 mod part;
 mod prefs;
+mod reach;
 pub mod sign_in;
 pub mod snapshot;
 mod window;
@@ -36,6 +37,7 @@ pub fn stand_in(look: &ui_theme::Theme, name: &str) -> rune::El {
 pub use dray_core;
 pub use rune;
 pub use serde_json::{Value, json};
+pub use ui_cloud as cloud;
 pub use ui_faces as faces;
 pub use ui_icons as icons;
 pub use ui_kit as kit;
