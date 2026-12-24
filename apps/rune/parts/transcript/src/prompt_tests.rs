@@ -306,9 +306,11 @@ fn coming_back_to_the_end_lets_the_old_pages_go() {
             app.read_older("idle");
             let running = json!({ "sessionId": "idle", "status": "in_progress" });
             app.store.event("session_status", &running);
-            app.part_mut::<crate::State>().scroll.up = up;
         });
+        // Mounting reads where the chat was left, so the reader goes up after it.
+        wait(&mut w);
         assert_eq!(turns(&w), 60, "{by}");
+        w.state.part_mut::<crate::State>().scroll.up = up;
         w.click(by);
         wait(&mut w);
         assert_eq!(turns(&w), left, "{by}, up: {up}");
