@@ -2591,9 +2591,11 @@ dependencies = [
 name = "part-terminal"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
  "serde_json",
  "ui-base",
+ "vt100",
 ]
 
 [[package]]

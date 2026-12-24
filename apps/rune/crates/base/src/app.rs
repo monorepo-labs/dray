@@ -251,9 +251,7 @@ impl App {
                 self.runs.insert(session.clone(), run);
                 self.set_view(&session, View::Run);
             }
-            Action::Insert(_) | Action::Notice(_) | Action::Turn(_) | Action::Merged => {
-                log::debug!("nobody took {action:?}")
-            }
+            action => log::debug!("nobody took {action:?}"),
         }
     }
 
