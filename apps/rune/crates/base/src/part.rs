@@ -354,6 +354,8 @@ pub enum Action {
     Quit,
     /// The Mac menu's Check for Updates….
     CheckForUpdates,
+    /// Send what the composer holds, as Enter would.
+    Submit,
 }
 
 /// Which pull request a [`Place::PullBody`] draws, and what is ticked in it.
@@ -441,6 +443,11 @@ pub type Work = Box<dyn FnOnce() -> Reply + Send>;
 #[allow(unused_variables)]
 pub trait Part: Sync {
     fn id(&self) -> &'static str;
+
+    /// Whether the composer for `session` may not send while things stand as they do.
+    fn blocks_send(&self, session: Option<&str>, app: &App) -> bool {
+        false
+    }
 
     /// Once, at launch, before the first frame.
     fn init(&self, app: &mut App) {}
