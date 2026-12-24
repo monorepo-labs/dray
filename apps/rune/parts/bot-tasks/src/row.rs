@@ -337,7 +337,7 @@ fn merge(app: &App, r: &CrewRow, pr: &PrMark) -> El {
     let run = format!("merge/{id}#{}", pr.number);
     let what = Landing {
         run: run.clone(),
-        task: Settling::of(r.item),
+        task: r.item.clone(),
         cwd: match &via {
             Some(via) => ui_prs::slug_key(&via.slug),
             None => r.item.project_path.clone(),
@@ -363,7 +363,7 @@ fn merge(app: &App, r: &CrewRow, pr: &PrMark) -> El {
 #[derive(Clone)]
 struct Landing {
     run: String,
-    task: Settling,
+    task: SessionIndexItem,
     /// The repo's root, a task's worktree being gone already, or its name.
     cwd: String,
     number: u64,
@@ -373,7 +373,7 @@ struct Landing {
 fn land(app: &mut App, what: Landing, method: MergeMethod) {
     let cwd = what.cwd.clone();
     ui_prs::merge(app, &cwd, what.number, method, move |app, answer, _| match answer {
-        Ok(()) if what.settles => set_archived(app, what.task, move |app| {
+        Ok(()) if what.settles => app.settle_merged(&what.task, move |app| {
             ui_prs::merge_done(app, &what.run, Ok(()));
         }),
         answer => ui_prs::merge_done(app, &what.run, answer),
@@ -400,7 +400,7 @@ pub fn watch_merges(app: &mut App, id: &str) {
 pub fn settle(app: &mut App, id: &str) {
     if let Some(item) = app.store.session(id) {
         let done = Settling::of(item);
-        set_archived(app, done, |_| {});
+        set_archived(app, done);
     }
 }
 
@@ -426,18 +426,15 @@ impl Settling {
 }
 
 /// Settles it, then drops its worktree where it had one.
-pub fn set_archived(app: &mut App, what: Settling, then: impl FnOnce(&mut App) + Send + 'static) {
+pub fn set_archived(app: &mut App, what: Settling) {
     let args = json!({ "sessionId": what.session, "archived": true });
     let at = (app.nav.page, app.nav.session.clone());
-    app.call("set_session_flags", args, move |app, reply, tx| {
-        then(app);
-        match reply {
-            // It names no session any more, so nothing was settled.
-            Ok(serde_json::Value::Null) => {}
-            Ok(_) if what.treed => drop_worktree(app, what),
-            Ok(_) => {}
-            Err(e) => crate::fail_unless_left(app, &at, &e, tx),
-        }
+    app.call("set_session_flags", args, move |app, reply, tx| match reply {
+        // It names no session any more, so nothing was settled.
+        Ok(serde_json::Value::Null) => {}
+        Ok(_) if what.treed => drop_worktree(app, what),
+        Ok(_) => {}
+        Err(e) => crate::fail_unless_left(app, &at, &e, tx),
     });
 }
 
