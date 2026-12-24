@@ -25,6 +25,7 @@ const {
   takeCloudRoute,
   projectRows,
   parseDotenv,
+  envToSave,
   typedOverSaved,
   withDetected,
   clock,
@@ -246,20 +247,28 @@ describe("typedOverSaved", () => {
     expect(typedOverSaved(saved, blank)).toEqual(saved);
   });
 
-  it("puts a typed variable in place of the saved one, and ahead of the rest", () => {
+  it("puts what was typed ahead of every saved row", () => {
     const { env } = typedOverSaved(saved, { ...blank, env: [{ name: "PORT", value: "80" }, { name: "", value: "" }] });
-    expect(env).toEqual([
-      { name: "PORT", value: "80" },
-      { name: "", value: "" },
-      { name: "API_KEY", value: null },
-    ]);
+    expect(env).toEqual([{ name: "PORT", value: "80" }, { name: "", value: "" }, ...saved.env]);
   });
 
   it("numbers a new app past a saved one, never over it", () => {
     const added = (path: string) => ({ name: "", path, enabled: true, build: "b", test: "" });
     const { apps } = typedOverSaved(saved, { ...blank, apps: [added("app-1"), added("app-2")] });
-    expect(apps[0]).toEqual(web);
-    expect(apps.map((a) => a.path)).toEqual(["app-1", "app-2", "app-3"]);
+    expect(apps.map((a) => a.path)).toEqual(["app-2", "app-3", "app-1"]);
+    expect(apps[2]).toEqual(web);
+  });
+});
+
+describe("envToSave", () => {
+  it("sends a typed value ahead of the saved one, which the server then takes", () => {
+    const env = [{ name: " PORT ", value: "80" }, { name: "PORT", value: null }, { name: "", value: "x" }];
+    expect(envToSave(env)).toEqual([{ name: "PORT", value: "80" }, { name: "PORT", value: null }]);
+  });
+
+  it("never lets a blank row erase a saved value, and still sends a new blank one", () => {
+    const env = [{ name: "API_KEY", value: "" }, { name: "NEW", value: "" }, { name: "API_KEY", value: null }];
+    expect(envToSave(env)).toEqual([{ name: "NEW", value: "" }, { name: "API_KEY", value: null }]);
   });
 });
 

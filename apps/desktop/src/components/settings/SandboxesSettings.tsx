@@ -68,7 +68,7 @@ import { carryAgent } from "@/lib/acpAgents";
 import { githubSlug } from "@/lib/cloud";
 import { newTerminal, type TermTab } from "@/lib/terminal";
 import type { BaseFix } from "@/lib/baseFix";
-import { detectSetup, typedOverSaved, withDetected, type CloudApp, type EnvEdit, type ProjectSave } from "@/lib/cloudAccount";
+import { detectSetup, envToSave, typedOverSaved, withDetected, type CloudApp, type EnvEdit, type ProjectSave } from "@/lib/cloudAccount";
 import { keepCaret } from "@/lib/secretKeys";
 import { serverName, useServers } from "@/lib/servers";
 import { olderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
@@ -1792,10 +1792,9 @@ function BasePage({
       if (first && touched.current) {
         const { setup: typed, openApps: open } = now.current;
         const next = typedOverSaved(withDetected(saved, null).setup, typed);
-        // Its apps come last, one perhaps under a new path.
-        const added = next.apps.slice(next.apps.length - typed.apps.length);
         setSetup(next);
-        setOpenApps(new Set(added.filter((_, i) => open.has(typed.apps[i].path)).map((a) => a.path)));
+        // Its apps come first, one perhaps under a new path.
+        setOpenApps(new Set(typed.apps.flatMap((a, i) => (open.has(a.path) ? [next.apps[i].path] : []))));
       }
       const apply = (detect: Parameters<typeof withDetected>[1]) => {
         if (!live || touched.current) return;
@@ -1860,7 +1859,7 @@ function BasePage({
       install: setup.install,
       workspace: setup.workspace,
       apps: setup.apps,
-      env: setup.env.filter((e) => e.name.trim()).map((e) => ({ name: e.name.trim(), value: e.value })),
+      env: envToSave(setup.env),
     });
   const run = (work: () => Promise<unknown>, after: () => void) => {
     setBusy(true);
@@ -2041,9 +2040,10 @@ function BasePage({
           {setup.apps.length === 0 ? (
             <CardRow title="None" dim />
           ) : (
-            setup.apps.map((app) => (
+            setup.apps.map((app, i) => (
               <AppRow
-                key={app.path}
+                // By place: a path can change under a name still being typed.
+                key={i}
                 app={app}
                 open={openApps.has(app.path)}
                 detected={detected}
