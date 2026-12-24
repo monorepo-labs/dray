@@ -779,6 +779,7 @@ dependencies = [
  "part-vault-settings",
  "rune",
  "ui-base",
+ "ui-vault",
 ]
 
 [[package]]
@@ -4643,6 +4644,7 @@ dependencies = [
  "ui-kit",
  "ui-store",
  "ui-theme",
+ "ui-turns",
  "ui-wire",
  "uuid",
 ]
@@ -4765,6 +4767,7 @@ name = "ui-turns"
 version = "0.1.0"
 dependencies = [
  "dray",
+ "regex",
  "serde_json",
  "ui-store",
 ]
@@ -4772,6 +4775,12 @@ dependencies = [
 [[package]]
 name = "ui-vault"
 version = "0.1.0"
+dependencies = [
+ "log",
+ "rune",
+ "serde_json",
+ "ui-base",
+]
 
 [[package]]
 name = "ui-wire"
