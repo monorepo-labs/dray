@@ -20,7 +20,7 @@ Nothing is published yet. **A build with no `OPENCODE_BROWSER_ENGINE_SOURCE` has
 | An app that dies while its page asks something leaves the engine stuck, and every launch after it without a browser | The question is let go, and the engine carries on |
 | Cookies reach the disk when Chromium gets to it | `flush` writes a profile's at once, for a copy |
 | A page's menu can't undo, redo, print or show the source | It can. Print is the system's own dialog, and the source opens in the system's text editor |
-| On a Mac, Chromium asks to show notifications of its own as it starts, in the engine and in its Alerts helper | macOS is never asked. A page's question is the app's to put. A notice it then shows is sent to the app, which draws none yet |
+| On a Mac, Chromium asks to show notifications of its own as it starts, in the engine and in its Alerts helper | macOS is never asked. The app turns down a page that wants to show one, as nobody would see it |
 | OpenCode's names and ids on the Mac, and a helper app for each of Chromium's jobs | "Dray Browser" and one "Dray Browser Helper", `com.yogesh.dray.browser-engine`, our team, and a Keychain item of our own |
 | `Emulation.*`, clipboard keys, and `Runtime.evaluate` without a frame are refused | Four calls pass: set and clear a page's size, a key press, and `Runtime.evaluate` on the page itself |
 

@@ -164,15 +164,21 @@ fn kin(a: &Ask, b: &Ask) -> bool {
 }
 
 /// Answers for the agent whose verb is running, which can neither see a question
-/// nor go on until it is answered.
+/// nor go on until it is answered. And turns down a page that wants to notify:
+/// the React app never asks for one, and nobody would see its notices.
 pub fn settle(app: &mut App) {
     let w = web(app);
-    let tabs: Vec<i64> = w.prompts.keys().copied().filter(|tab| w.driving(*tab)).collect();
+    let settled = |(tab, open): (&i64, &Open)| (w.driving(*tab) || notifies(&open.asked.ask)).then_some(*tab);
+    let tabs: Vec<i64> = w.prompts.iter().filter_map(settled).collect();
     for tab in tabs {
         let ask = &web(app).prompts[&tab].asked.ask;
         let yes = matches!(ask, Ask::Dialog { .. });
         answer(app, tab, yes, None);
     }
+}
+
+fn notifies(ask: &Ask) -> bool {
+    matches!(ask, Ask::Permission { kinds, .. } if kinds[..] == [PermissionKind::Notifications])
 }
 
 /// Whether the keyboard is in this tab's question.
@@ -665,6 +671,26 @@ mod tests {
         assert!(web(&mut app).driven(7).is_some());
         tell(&mut app, &page(&[DialogKind::Confirm]));
         assert_eq!(web(&mut app).prompts.len(), 1);
+    }
+
+    #[test]
+    fn a_page_is_never_let_notify() {
+        let mut app = App::bare();
+        app.use_parts(&[&crate::Browser]);
+        let mut asks = |kinds: &[PermissionKind]| {
+            let asked = Asked {
+                id: 1,
+                ask: Ask::Permission {
+                    origin: "https://acme.dev".into(),
+                    kinds: kinds.to_vec(),
+                },
+                live: true,
+            };
+            told(&mut app, [(7, asked)].into(), &mut Tx::default());
+            web(&mut app).prompts.len()
+        };
+        assert_eq!(asks(&[PermissionKind::Notifications]), 0);
+        assert_eq!(asks(&[PermissionKind::Camera]), 1);
     }
 
     #[test]
