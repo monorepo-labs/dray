@@ -27,7 +27,6 @@ use rune::{El, KeyEvent, Live, Tx};
 use ui_base::{Action, App, Part, Place, Typing, Value};
 
 use owed::issues::{Cache, Search};
-use owed::prs::Prs;
 use owed::tags::Tag;
 use owed::trackers::{self, Integrations};
 
@@ -43,7 +42,6 @@ pub(crate) struct Held {
     last: Option<Composer>,
     pub commands: listing::Commands,
     pub issues: Cache,
-    pub prs: Prs,
     pub trackers: Integrations,
     /// Each folder's GitHub repository, `None` where it has none.
     pub repos: HashMap<String, Option<String>>,
@@ -66,8 +64,8 @@ pub(crate) struct Typed {
     pub pointer: Option<(f32, f32)>,
     pub files: listing::Files,
     pub issues: Search,
-    /// The repository whose pull requests are being kept up to date.
-    pub watching: Option<(String, u64)>,
+    /// The repository whose pull requests `ui_prs` keeps read for this menu.
+    pub watching: Option<String>,
     /// The bot's folder its repositories were last asked for.
     pub asked_repos: Option<String>,
     pub asked_commands: Option<listing::CommandsKey>,
@@ -134,6 +132,10 @@ impl Part for Mentions {
         if name == "plugins_changed" {
             trackers::read(app);
         }
+    }
+
+    fn pulls_read(&self, app: &mut App, _: &mut Tx) {
+        listing::rest(app);
     }
 
     fn typing_key(&self, session: Option<&str>, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {

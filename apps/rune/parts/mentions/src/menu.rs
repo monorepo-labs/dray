@@ -10,6 +10,7 @@ use dray_core::store::SessionIndexItem;
 use rune::Tx;
 use ui_base::store::time::millis;
 use ui_base::{Action, App, Typing};
+use ui_prs::PrUnavailable;
 use ui_text::mention::{apply_mention, mention_span};
 use ui_text::pr_mention::{filter_prs, pr_empty_note, pr_identifier};
 use ui_text::session_tag::{apply_bot, apply_session, filter_sessions, session_span};
@@ -176,14 +177,29 @@ fn pulls<'a>(app: &'a App, typing: &Typing, query: &str) -> Listed<'a> {
         };
         return (none.0, Some(note));
     };
-    let Some(all) = held.prs.open(&slug) else { return none };
-    let rows: Vec<_> = filter_prs(all, query)
+    let marks = ui_prs::mentions(app, &ui_prs::slug_key(&slug));
+    if marks.loading {
+        return none;
+    }
+    let rows: Vec<_> = filter_prs(marks.prs, query)
         .into_iter()
         .filter_map(|pr| Some((pr, pr_identifier(pr)?)))
         .collect();
-    let note = || pr_empty_note(Some(&slug), query, held.prs.error(&slug));
+    let note = || pr_empty_note(Some(&slug), query, marks.error.map(kind));
     let note = rows.is_empty().then(note);
     (Rows::Prs(rows), note)
+}
+
+/// The server's word for why a read failed, which is what the note goes by.
+fn kind(error: &PrUnavailable) -> &'static str {
+    match error {
+        PrUnavailable::NoCli => "no_cli",
+        PrUnavailable::NotAuthenticated => "not_authenticated",
+        PrUnavailable::NoRemote => "no_remote",
+        PrUnavailable::NoGlab => "no_glab",
+        PrUnavailable::GlabNotAuthenticated(_) => "glab_not_authenticated",
+        PrUnavailable::Other(_) => "other",
+    }
 }
 
 /// The tasks a `&` may name: a bot's own in its chat, else those of the same

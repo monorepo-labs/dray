@@ -350,6 +350,30 @@ fn shift_tab_flips_to_pull_requests_even_with_no_rows() {
 }
 
 #[test]
+fn a_composer_off_screen_stops_the_pull_request_reads() {
+    let mut app = app(&[]);
+    app.prefs.set("ade.mentionKind", "prs");
+    let at = type_in(&mut app, "fix #");
+    let watching = |app: &App, at| app.part::<Held>().unwrap().at(at).unwrap().watching.clone();
+    assert_eq!(watching(&app, &at).as_deref(), Some("github:ada/dray"));
+    app.nav.page = Page::Settings;
+    ui_prs::refresh(&mut app);
+    assert_eq!(watching(&app, &at), None);
+    app.nav.page = Page::Task;
+    let at = type_in(&mut app, "fix #");
+    assert_eq!(watching(&app, &at).as_deref(), Some("github:ada/dray"));
+    assert_eq!(rows(&app, &at), ["monorepo-labs/dray#12"]);
+}
+
+#[test]
+fn a_failed_pull_request_read_says_why() {
+    let mut app = app(&[("pr_marks", Value::Null)]);
+    app.prefs.set("ade.mentionKind", "prs");
+    let at = type_in(&mut app, "fix #");
+    assert_eq!(seen(&app, &at).unwrap().2, Some("Couldn't read pull requests."));
+}
+
+#[test]
 fn a_folder_with_no_repository_says_so() {
     let mut app = app(&[("github_repo", Value::Null)]);
     app.prefs.set("ade.issueTracker", "github");

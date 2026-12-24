@@ -16,7 +16,7 @@ use ui_text::slash::SlashCommand;
 use crate::menu::{self, Token};
 use crate::owed::issues::{self, Query};
 use crate::owed::tags::Tag;
-use crate::owed::{prs, tags, trackers};
+use crate::owed::{tags, trackers};
 use crate::{Composer, Held, later, repo_menu, round};
 
 const FILES: usize = 25;
@@ -89,11 +89,12 @@ pub fn typed(app: &mut App, typing: Typing, tx: &mut Tx) {
     };
     let held = app.part_mut::<Held>();
     if held.last.as_ref() != Some(&at) {
-        held.composers.clear();
+        let left: Vec<_> = held.composers.drain().filter_map(|(_, t)| t.watching).collect();
         held.last = Some(at.clone());
+        left.iter().for_each(|key| ui_prs::unmention(app, key));
     }
 
-    let typed = held.typed(&at);
+    let typed = app.part_mut::<Held>().typed(&at);
     let slash = |t: &Option<Token>| match t {
         Some(Token::Slash(span)) => Some(span.start),
         _ => None,
@@ -310,27 +311,29 @@ fn ask_bot_repos(app: &mut App, at: &Composer, folder: &str, open: bool) {
 }
 
 fn watch_prs(app: &mut App, at: &Composer, slug: Option<String>) {
+    let key = slug.as_deref().map(ui_prs::slug_key);
     let watching = &mut app.part_mut::<Held>().typed(at).watching;
-    if watching.as_ref().map(|(slug, _)| slug) == slug.as_ref() {
+    if *watching == key {
         return;
     }
-    // A poll left over from an earlier look at the same repository ends rather
-    // than running beside this one.
-    let round = round();
-    *watching = slug.clone().map(|slug| (slug, round));
-    let Some(slug) = slug else { return };
-    let at = at.clone();
-    let wanted = move |app: &mut App| {
-        let seen = on_screen(app, &at);
-        let watching = &mut app.part_mut::<Held>().typed(&at).watching;
-        let ours = watching.as_ref().is_some_and(|(_, r)| *r == round);
-        if ours && !seen {
-            // Coming back starts another.
-            *watching = None;
-        }
-        ours && seen
+    let left = std::mem::replace(watching, key.clone());
+    if let Some(left) = left {
+        ui_prs::unmention(app, &left);
+    }
+    if let Some(key) = key {
+        ui_prs::mention(app, &key);
+    }
+}
+
+/// Nothing says when a composer leaves the screen, so a read landing is where
+/// its polling stops. Coming back types again, which starts another.
+pub fn rest(app: &mut App) {
+    let Some(at) = app.part_mut::<Held>().last.clone() else {
+        return;
     };
-    prs::watch(app, slug, wanted);
+    if !on_screen(app, &at) {
+        watch_prs(app, &at, None);
+    }
 }
 
 /// Whether the reader can see that composer.
