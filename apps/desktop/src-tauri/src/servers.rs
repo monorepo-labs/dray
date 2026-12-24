@@ -2278,6 +2278,12 @@ async fn serve(id: &str, ws: Socket) {
             }
             continue;
         };
+        // An app that isn't Tauri's hears its own machine's tasks on a line of its own,
+        // and dropped each of these once read: hundreds a second with a bot at work.
+        #[cfg(not(feature = "desktop"))]
+        if id == LOCAL && text.starts_with(r#"{"event":"agent_event","#) {
+            continue;
+        }
         let Ok(mut frame) = serde_json::from_str::<Value>(&text) else {
             continue;
         };

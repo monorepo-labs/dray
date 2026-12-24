@@ -166,7 +166,6 @@ pub fn run(
             | Effect::Cancel(_)
             | Effect::GiveBack(_)
             | Effect::Sent(_)
-            | Effect::Dropped(_)
             | Effect::NotPlaced(_)
             | Effect::Errand(..) => {}
         }

@@ -9,7 +9,7 @@ use ui_store::Store;
 use ui_theme::{fade, shell};
 
 use crate::listener::{Heard, hearing};
-use crate::{Action, App, Cover, Part, Place, Prefs, WindowFacts, crash, field_menu, holiday};
+use crate::{App, Cover, Part, Place, Prefs, WindowFacts, crash, field_menu};
 
 pub(crate) const FONTS: &[&[u8]] = &[
     include_bytes!("../assets/Geist-Variable.ttf"),
@@ -139,11 +139,7 @@ pub fn run_with(parts: &'static [&'static dyn Part], ready: impl FnOnce(&mut Pre
     let chrome = app.chrome();
     host.color_scheme(chrome)
         .on_visibility(|app, shown, tx| {
-            holiday::check(app);
-            ui_faces::hide(!shown, tx);
-            app.hidden = !shown;
-            app.see_open();
-            app.act(Action::WindowShown(shown), tx);
+            app.shown(shown, tx);
         })
         .with_state(app)
         .run();
