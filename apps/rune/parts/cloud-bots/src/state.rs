@@ -13,6 +13,7 @@ use ui_base::{Action, App, Reply, Value, error_text, json};
 use crate::agents;
 use crate::machines::call_on;
 use crate::page::{ADD_MENU, HOURS_MENU};
+use crate::signin;
 
 const GH_SKIPPED: &str = "dray.cloudSetup.ghSkipped";
 /// What a bot made here is called.
@@ -89,13 +90,12 @@ pub enum Body {
     Machine(Signs),
 }
 
-/// A machine's sign-ins as read, and the one being signed in.
+/// A machine's sign-ins as read.
 #[derive(Default)]
 pub struct Signs {
     /// The machine and whether it was up when last looked at.
     at: Option<(Option<String>, bool)>,
     pub all: Option<MachineSignIns>,
-    pub open: Option<SignInAgent>,
 }
 
 impl Signs {
@@ -215,11 +215,13 @@ pub fn refresh(app: &mut App) {
 /// The page went, and everything on it but the account.
 pub fn closed(app: &mut App) {
     app.part_mut::<CloudTab>().page = None;
-    drop_menus(app);
+    drop_floats(app);
 }
 
-/// Closes a menu whose button has gone: it would open by itself with the next one.
-fn drop_menus(app: &mut App) {
+/// Closes what the page had open. A menu whose button has gone would open by
+/// itself with the next one.
+fn drop_floats(app: &mut App) {
+    signin::forget(app);
     let (hours, add) = (app.menu(HOURS_MENU).is_some(), app.menu(ADD_MENU).is_some());
     if hours || add {
         app.menu = None;
@@ -327,7 +329,7 @@ pub fn settle(app: &mut App, machines_moved: bool) {
         page.body = Body::Unread;
         page.plan = Flow::default();
         page.hours_error = None;
-        return drop_menus(app);
+        return drop_floats(app);
     };
     if !planned {
         page.hours_error = None;
@@ -347,6 +349,9 @@ pub fn settle(app: &mut App, machines_moved: bool) {
             !first
         }
     };
+
+    let was = page.signs().and_then(|s| s.at.clone()).and_then(|(id, _)| id);
+    let moved_on = swapped || was != id;
 
     match &mut page.body {
         Body::Unread => {}
@@ -373,6 +378,9 @@ pub fn settle(app: &mut App, machines_moved: bool) {
     }
     if (swapped && app.menu(ADD_MENU).is_some()) || (!planned && app.menu(HOURS_MENU).is_some()) {
         app.menu = None;
+    }
+    if moved_on {
+        signin::forget(app);
     }
     keep_step_3(app);
 }
@@ -450,16 +458,13 @@ pub fn start_machine(app: &mut App) {
 
 /// Opens `agent`'s sign-in on the machine.
 pub fn sign_in(app: &mut App, agent: SignInAgent) {
-    if let Some(signs) = app.part_mut::<CloudTab>().signs_mut() {
-        signs.open = Some(agent);
+    if let Some(machine) = machine(app) {
+        signin::open(app, &machine.id, agent);
     }
 }
 
 /// Its dialog closed. `done` where somebody signed in.
 pub fn signed_in(app: &mut App, done: bool) {
-    if let Some(signs) = app.part_mut::<CloudTab>().signs_mut() {
-        signs.open = None;
-    }
     if done {
         read_signs(app);
     }

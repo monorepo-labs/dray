@@ -1,33 +1,37 @@
-//! Signing an agent in on the machine.
-//!
-//! A stand-in for `crates/signin`, which owns `AgentSignIn.tsx`: it opens and
-//! closes as that dialog does and signs nobody in. Its real one goes in here.
+//! Signing an agent in on the machine, through `ui_signin`'s dialog.
 
-use rune::text;
-use ui_base::cloud::Server;
-use ui_base::kit::{Button, Dialog, Variant};
-use ui_base::{App, type_};
+use ui_base::App;
+use ui_base::cloud::SignInAgent;
+use ui_signin::dialog;
 
-use crate::state::{self, Signs};
+use crate::state;
 
-/// The dialog, while a sign-in is open.
-pub fn draw(app: &App, machine: Option<&Server>, signs: Option<&Signs>) {
-    let Some((agent, _)) = signs.and_then(|s| s.open).zip(machine) else {
-        return;
+const DIALOG: &str = "cloud-bots";
+
+/// Opens `agent`'s sign-in on `server`.
+pub fn open(app: &mut App, server: &str, agent: SignInAgent) {
+    // Both crates have the enum, and one of them is to go (PARTS.md, `signin`).
+    let agent = match agent.harness() {
+        Some(harness) => ui_signin::SignInAgent::of(harness),
+        None => Some(ui_signin::SignInAgent::Gh),
     };
-    let look = app.look();
-    let note = text("Signing in is not ported yet")
-        .font(type_::UI)
-        .color(look.c.muted_foreground);
-    let cancel = Button::new("cloud/sign-in-cancel")
-        .label("Cancel")
-        .variant(Variant::Outline)
-        .build(look)
-        .on_press(|app: &mut App| state::signed_in(app, false));
-    app.float(|layer| {
-        Dialog::new("cloud/sign-in-dialog", format!("Sign in to {}", agent.label()))
-            .child(note)
-            .footer([cancel])
-            .build(look, layer, |app: &mut App, _| state::signed_in(app, false));
-    });
+    if let Some(agent) = agent {
+        dialog::open(app, DIALOG, server, agent, |app, done, _, _| {
+            state::signed_in(app, done)
+        });
+    }
+}
+
+/// Lets it go with what it was opened from, ending a login still waiting.
+pub fn forget(app: &mut App) {
+    dialog::forget(app, DIALOG);
+}
+
+pub fn draw(app: &App) {
+    dialog::float(app, DIALOG);
+}
+
+#[cfg(test)]
+pub fn is_open(app: &App) -> bool {
+    dialog::is_open(app, DIALOG)
 }

@@ -67,7 +67,7 @@ fn sections(app: &App, page: &Page) -> Vec<El> {
     if let (Body::Machine(signs), Some(machine)) = (&page.body, machine) {
         out.push(machine_section(app, machine, signs).key("cloud/machine"));
     }
-    signin::draw(app, machine, page.signs());
+    signin::draw(app);
     out
 }
 

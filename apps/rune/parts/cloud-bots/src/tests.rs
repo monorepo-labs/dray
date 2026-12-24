@@ -9,9 +9,9 @@ use ui_base::cloud::{MachineSignIns, SignInAgent};
 use ui_base::kit::At;
 use ui_base::{Action, App, Part, Place, Reply, Value, json};
 
-use crate::CloudBots;
 use crate::page::{ADD_MENU, HOURS_MENU};
 use crate::state::{self, Body, CloudTab, Setup};
+use crate::{CloudBots, signin};
 
 /// A server that can fail one command and answers the rest as a paid account
 /// with its machine up. Every call is kept, a remote's under `m1:`.
@@ -538,4 +538,37 @@ fn subscribe_and_buy_hours_only_say_that_nothing_can_be_bought() {
         assert!(heard[0].starts_with("Can't buy this here yet"));
         assert_eq!(*calls.lock().unwrap(), ["GET"], "{button} asked the site for something");
     }
+}
+
+#[test]
+fn a_sign_in_opens_on_the_machine_reads_again_and_goes_with_its_page() {
+    let (mut app, world) = World::open(&[("m1:list_bots", has_a_bot)]);
+    app.part_mut::<ui_signin::Machines>().call = |app, server, cmd, _, land| {
+        assert!(server == "m1" || !cmd.starts_with("agent_login"), "`{cmd}` on {server}");
+        let reply = match cmd {
+            "agent_login_start" => Ok(json!({ "url": "https://login.example", "code": "AB-12" })),
+            "agent_login_wait" => Ok(json!(true)),
+            _ => Ok(json!([])),
+        };
+        land(app, reply, &mut Tx::default());
+    };
+    world.asked();
+    // A device login that ends well closes its own dialog.
+    state::sign_in(&mut app, SignInAgent::Codex);
+    assert!(!signin::is_open(&app));
+    assert_eq!(world.asked(), ["m1:agent_accounts", "m1:get_integrations"]);
+
+    // GitHub's is no agent, and one still waiting goes with the page.
+    app.part_mut::<ui_signin::Machines>().call = |_, _, _, _, _| ();
+    state::sign_in(&mut app, SignInAgent::Gh);
+    assert!(signin::is_open(&app));
+    state::land_machines(&mut app, machine("connected"));
+    assert!(signin::is_open(&app));
+    state::closed(&mut app);
+    assert!(!signin::is_open(&app));
+    // So does one whose machine is gone.
+    state::opened(&mut app);
+    state::sign_in(&mut app, SignInAgent::Grok);
+    state::land_machines(&mut app, json!([]));
+    assert!(!signin::is_open(&app));
 }

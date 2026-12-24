@@ -251,6 +251,15 @@ fn main() {
         }),
         ("sign-in", |app| {
             Site::new().open(app);
+            app.part_mut::<ui_signin::Machines>().call = |app, _, cmd, _, land| {
+                let reply = match cmd {
+                    "agent_sign_in_choices" => json!({ "options": [], "providers": [] }),
+                    "agent_availability" => json!([]),
+                    "agent_login_start" => json!({ "url": "https://example.com/login" }),
+                    _ => return,
+                };
+                land(app, Ok(reply), &mut rune::Tx::default());
+            };
             state::sign_in(app, SignInAgent::Claude);
         }),
     ]);
