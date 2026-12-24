@@ -83,7 +83,9 @@ Files: `App.tsx` `main.tsx` `components/CrashScreen.tsx` `hooks/useHotkey.ts` `h
 
 `crates/wire` · needs nothing · [cases](port/wire.md) · 796 lines
 
-The connection to This Mac's server. **Works**: attach, call, events, reconnect with resync. Left: `$/cancel`, files over `/file`, the restart of an older server.
+The one door to every server. **Done**: attach, call and reconnect; routing by server, path or session, with paths qualified both ways; dropping a read; files off the disk or over `/file`, and uploads; asking an old server to restart; whether this machine is offline; the resync and keep folds. `cargo run -p ui-wire --example wire-log` shows it on a scratch server.
+
+What others plug in: `machines` gives it the other servers (`Wire::reach`, `Wire::deliver`); a part answers the app commands it owns (`Wire::answer`), and one takes the server's own calls, `dray browser` first (`Wire::host`); `telemetry` hears failed calls (`Wire::on_failure`). `store-chats` and `store-index` fold with `ui_wire::resync` and `ui_wire::keep`; until then the store has a shorter version of its own.
 
 Files: `lib/transport.ts` `lib/network.ts` `lib/resync.ts` `lib/keep.ts`
 
