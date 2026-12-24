@@ -52,7 +52,7 @@ impl Part for Notices {
     }
 
     /// Entering a space takes down the cards of every other.
-    fn tick(&self, app: &mut App, _: &mut Tx) -> bool {
+    fn frame(&self, _: f64, app: &mut App, _: &mut Tx) -> bool {
         let space = gate::active_space(app);
         if app.part::<State>().is_none_or(|s| s.space.as_deref() == space) {
             return false;

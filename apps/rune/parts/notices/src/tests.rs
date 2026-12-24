@@ -243,7 +243,7 @@ fn another_space_is_silent_and_entering_one_drops_its_cards() {
         push(&mut app, Notice::new(about, kind, "x"), &mut tx());
     }
     app.prefs.set("ade.space", "Work");
-    assert!(Notices.tick(&mut app, &mut tx()) && !Notices.tick(&mut app, &mut tx()));
+    assert!(Notices.frame(0.0, &mut app, &mut tx()) && !Notices.frame(0.0, &mut app, &mut tx()));
     assert_eq!(up(&app), [card("site", Completed)]);
     finish(&mut app, "working");
     assert_eq!(up(&app), [card("site", Completed)]);
