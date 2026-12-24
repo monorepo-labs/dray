@@ -1,3 +1,5 @@
+//! What the store asks for, carried out: read marks, and where an error goes.
+
 use ui_store::Flags;
 use ui_store::fixture::session_json;
 use ui_wire::Answer;
@@ -80,10 +82,10 @@ fn a_turn_ending_in_front_of_the_reader_is_read_and_no_other_event_reads_it() {
     status(&mut app, "b", "completed");
     assert!(log.take().is_empty());
 
-    app.focus(false);
+    app.focus(false, &mut Tx::default());
     status(&mut app, "a", "completed");
     assert!(log.take().is_empty(), "nobody is looking");
-    app.focus(true);
+    app.focus(true, &mut Tx::default());
     assert_eq!(log.take(), ["mark_session_read a"]);
 
     app.nav.page = Page::Settings;

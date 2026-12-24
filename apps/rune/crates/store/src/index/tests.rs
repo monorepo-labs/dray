@@ -202,7 +202,7 @@ fn an_open_transcript_keeps_its_row_when_no_list_has_it() {
     let mut snapshot = row("old", json!({ "archived": true }));
     snapshot["events"] = json!([]);
     snapshot["olderBefore"] = Value::Null;
-    store.land_transcript("old", Ok(snapshot), store.asked());
+    store.land_transcript("old", Ok(snapshot));
     assert!(store.session("old").is_some_and(|i| i.archived));
     store.open("a");
     store.event("session_changed", &row("a", json!({ "archived": true })));

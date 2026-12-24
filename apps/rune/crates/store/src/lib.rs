@@ -102,6 +102,8 @@ pub struct Store {
     kept: bots::Kept,
     index: index::Index,
     out: Vec<Effect>,
+    /// Chats opened so far.
+    opened: u64,
 }
 
 impl Store {
@@ -145,11 +147,20 @@ impl Store {
 
     /// The transcript to draw for `id`, made empty and loading on first ask.
     pub fn open(&mut self, id: &str) -> &mut Chat {
-        self.chats.entry(id.to_string()).or_default()
+        self.chats.entry(id.to_string()).or_insert_with(|| {
+            self.opened += 1;
+            // High enough apart that a chat let go and opened again never comes
+            // back to a version its last copy was drawn at.
+            Chat::at(self.opened << 32)
+        })
     }
 
-    /// A transcript read at `asked`.
-    pub fn land_transcript(&mut self, id: &str, reply: Result<Value, String>, asked: u64) {
+    pub fn land_transcript(&mut self, id: &str, reply: Result<Value, String>) {
+        self.land_transcript_at(id, reply, self.asked());
+    }
+
+    /// A transcript read at `asked`, so a title heard since stands over its row's.
+    pub fn land_transcript_at(&mut self, id: &str, reply: Result<Value, String>, asked: u64) {
         let chat = self.open(id);
         let snapshot = match reply {
             Ok(Value::Null) => Err("Session not found.".to_string()),

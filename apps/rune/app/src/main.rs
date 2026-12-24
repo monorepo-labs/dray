@@ -5,6 +5,8 @@ use ui_base::Part;
 /// Every part, one line each. Where two answer the same place the first wins,
 /// so what decides for a case (a bot's chat) sits above what draws the rest.
 static PARTS: &[&dyn Part] = &[
+    &ui_prs::PrData,
+    &ui_vault::Vaults,
     &part_shell::Shell,
     &part_tabs::Tabs,
     &part_splits::Splits,
@@ -67,6 +69,12 @@ static PARTS: &[&dyn Part] = &[
 ];
 
 fn main() {
+    // Unset, the home is `~/.dray`: this machine's real server, and maybe the
+    // one running whoever built this.
+    if cfg!(debug_assertions) && std::env::var_os("DRAY_HOME").is_none_or(|v| v.is_empty()) {
+        eprintln!("a debug build needs DRAY_HOME: run ./scratch app");
+        std::process::exit(1);
+    }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,ui_=info,part_=info")).init();
     ui_base::run(PARTS);
 }
