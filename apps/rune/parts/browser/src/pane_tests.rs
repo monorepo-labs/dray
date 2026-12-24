@@ -693,3 +693,57 @@ fn a_bots_tasks_are_worked_out_once_a_list() {
     app.store.list_version += 1;
     assert!(!calls::tasks_of(&app, "bot-chat").iter().any(|t| t == "working"));
 }
+
+/// Takes every shortcut it is offered, and counts them.
+struct Taker;
+
+#[derive(Default)]
+struct Taken(usize);
+
+impl Part for Taker {
+    fn id(&self) -> &'static str {
+        "taker"
+    }
+
+    fn key(&self, _: &KeyEvent, app: &mut App, _: &mut Tx) -> bool {
+        app.part_mut::<Taken>().0 += 1;
+        true
+    }
+}
+
+#[test]
+fn a_page_with_the_keyboard_keeps_its_own_chords() {
+    let mut app = App::with_parts(&[&Browser, &Taker]);
+    app.stage((200.0, 100.0), |_| {
+        let field = |key: &'static str| rune::el().key(key).size(80.0, 30.0).focusable(true);
+        col().child(field("web-page-7-page")).child(field("elsewhere"))
+    });
+    let mut rt = ui_base::snapshot::runtime(app, (200.0, 100.0));
+    rt.frame(0.0);
+    let mut offered = |on: &'static str, key: Key, shift: bool| {
+        rt.update(move |_, tx| tx.focus(on, true));
+        rt.frame(0.1);
+        let before = rt.state.part_mut::<Taken>().0;
+        let accel = key != Key::Tab;
+        let mods = Mods {
+            shift,
+            cmd: accel,
+            ctrl: accel && !cfg!(target_os = "macos"),
+            ..Mods::default()
+        };
+        rt.key(KeyEvent { key, mods });
+        rt.frame(0.1);
+        rt.state.part_mut::<Taken>().0 > before
+    };
+    // Zoom, reload and stepping back through the page.
+    for (key, shift) in [
+        (Key::Command('='), false),
+        (Key::Command('0'), false),
+        (Key::Command('r'), false),
+        (Key::Tab, true),
+    ] {
+        assert!(!offered("web-page-7-page", key.clone(), shift), "{key:?}");
+        assert!(offered("elsewhere", key.clone(), shift), "{key:?}");
+    }
+    assert!(offered("web-page-7-page", Key::Command('k'), false), "the app's still");
+}

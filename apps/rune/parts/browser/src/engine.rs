@@ -45,7 +45,7 @@ use crate::{page_menu, prompts};
 use strip::{Seen, Tab, TabInfo, Tabs};
 
 pub use answer::{answer, close_session};
-pub use page::view;
+pub use page::{has_keys, view};
 pub use purge::sweep;
 
 /// Reports the colour at the top of the page, now and whenever it changes.

@@ -24,6 +24,12 @@ pub fn focus_key(page: u64) -> String {
     format!("{KEY}-{page}-page")
 }
 
+/// Whether a page has the keyboard.
+pub fn has_keys(tx: &Tx) -> bool {
+    let page = |on: &str| on.starts_with(&format!("{KEY}-")) && on.ends_with("-page");
+    tx.focused().is_some_and(page)
+}
+
 /// A frame a pane holds on to while the page behind it is any size.
 #[derive(Default)]
 pub struct Held {

@@ -786,6 +786,13 @@ pub trait Part: Sync {
         false
     }
 
+    /// Whether what has the keyboard keeps this key from every shortcut, a digit
+    /// row's included: a web page, which has ⇧Tab and ⌘+ of its own. It goes on
+    /// to what is focused.
+    fn keeps_key(&self, key: &KeyEvent, tx: &Tx) -> bool {
+        false
+    }
+
     /// The modifiers held have changed. None are, once the window loses focus.
     fn modifiers(&self, held: Mods, app: &mut App) {}
 

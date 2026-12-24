@@ -185,6 +185,10 @@ impl Part for Browser {
         engine::quit(app);
     }
 
+    fn keeps_key(&self, key: &KeyEvent, tx: &Tx) -> bool {
+        engine::has_keys(tx) && !ui_pages::goes_to_app(key)
+    }
+
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         let is = |app: &App, s, tx: &Tx| pressed(app, s, key, tx);
         // The row opens the tab, once there is something to open it in.
