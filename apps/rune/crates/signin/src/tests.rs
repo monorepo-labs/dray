@@ -363,7 +363,10 @@ fn a_sleeping_machine_is_woken_first() {
     let mut app = app();
     let machines = app.part_mut::<Machines>();
     machines.asleep = |_, _| true;
-    machines.wake = |_, _, land| drop(WAKE.replace(Some(land)));
+    machines.wake = |_, _, brief, land| {
+        assert!(!brief, "a login needs the usual idle time");
+        drop(WAKE.replace(Some(land)));
+    };
     sign_in(&mut app, SignInAgent::Claude);
     assert_eq!(dialog::dialog(&mut app, "t").unwrap().step.as_deref(), Some("Starting"));
     assert_eq!(waiting(), ["agent_sign_in_choices"]);
@@ -542,6 +545,21 @@ fn a_write_reads_again_and_says_whether_it_took() {
 }
 
 #[test]
+fn an_account_that_cannot_be_read_goes_alone() {
+    let mut app = app();
+    accounts::open(&mut app, "tab", LOCAL, "");
+    let pi = json!({
+        "harness": "pi", "label": "pi",
+        "accounts": [{ "label": "ada" }, { "label": 7 }, null],
+        "providers": [{ "id": 7 }, { "id": "openai" }],
+    });
+    answer(&mut app, "agent_accounts", Ok(json!([pi, { "harness": 7 }])));
+    let agents = accounts::shown(&app, "tab").unwrap().agents.clone().unwrap();
+    assert_eq!(agents.len(), 1);
+    assert_eq!((agents[0].accounts.len(), agents[0].providers.len()), (1, 1));
+}
+
+#[test]
 fn a_forms_ways_in_follow_its_provider() {
     let mut app = app();
     let ways = || Ok(json!([{ "id": "api_key", "label": "API key", "needsKey": true }]));
@@ -686,6 +704,7 @@ fn the_word_provider_goes_to_its_menu_and_down_opens_it() {
     rt.click("sign-in/t/choice/provider/label");
     settle(&mut rt);
     assert_eq!(focused(&rt), "sign-in/t/choice/provider");
+    assert!(rt.find_by_role("button", "Provider: Pick a provider").is_ok());
     hit(&mut rt, Key::Down);
     assert!(rt.find_by_role("menuitem", "OpenAI").is_ok());
 }
@@ -723,7 +742,10 @@ fn a_machine_still_waking_starts_nothing_for_a_key() {
     let mut app = app();
     let machines = app.part_mut::<Machines>();
     machines.asleep = |_, _| true;
-    machines.wake = |_, _, land| drop(WAKE.replace(Some(land)));
+    machines.wake = |_, _, brief, land| {
+        assert!(!brief, "a login needs the usual idle time");
+        drop(WAKE.replace(Some(land)));
+    };
     sign_in(&mut app, SignInAgent::Codex);
     answer(&mut app, "agent_sign_in_choices", choices_reply());
     dialog::pick(&mut app, "t", |pick| {

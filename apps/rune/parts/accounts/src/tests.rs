@@ -37,7 +37,7 @@ fn app() -> App {
     *app.part_mut::<Machines>() = Machines {
         name: |_, id| if id == "box" { "Box" } else { "This machine" }.into(),
         asleep: |app, id| id == "box" && app.part::<Wire>().is_some_and(|w| w.asleep),
-        wake: |app, server, land| hold(app, server, "wake", json!(null), land),
+        wake: |app, server, brief, land| hold(app, server, "wake", json!({ "brief": brief }), land),
         call: hold,
         ..Machines::default()
     };
@@ -223,7 +223,7 @@ fn a_sleeping_cloud_machine_is_woken_once_per_pick() {
     }
     let before = out(&mut app).iter().filter(|c| *c == "agent_accounts").count();
     app.part_mut::<Wire>().asleep = false;
-    land(&mut app, "wake", Ok(json!(null)));
+    assert_eq!(land(&mut app, "wake", Ok(json!(null))), json!({ "brief": true }));
     assert!(!tab(&mut app).wake.starting);
     let after = out(&mut app).iter().filter(|c| *c == "agent_accounts").count();
     assert_eq!(after, before + 1);

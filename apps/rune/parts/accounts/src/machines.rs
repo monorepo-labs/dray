@@ -29,9 +29,9 @@ pub fn asleep(app: &App, id: &str) -> bool {
     listed.iter().any(|m| m.id == id && m.cloud) && (machines(app).asleep)(app, id)
 }
 
-/// Wakes `id`, only to look at it.
+/// Wakes `id`, only to look at it, so briefly.
 pub fn wake(app: &mut App, id: &str, land: impl FnOnce(&mut App, Reply) + Send + 'static) {
-    (machines(app).wake)(app, id, Box::new(move |app, reply, _| land(app, reply)));
+    (machines(app).wake)(app, id, true, Box::new(move |app, reply, _| land(app, reply)));
 }
 
 /// [`App::call`], on one server.

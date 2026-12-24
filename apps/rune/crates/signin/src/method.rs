@@ -87,22 +87,18 @@ pub fn picker(
         line_height: 19.2,
         ..type_::medium(type_::UI)
     };
+    let said = current.map_or(placeholder, |item| &item.label);
     let shown = row()
         .grow(1.0)
         .min_w(0.0)
         .gap(4.0)
         .items_center()
         .justify_between()
-        .child(
-            text(current.map_or(placeholder, |item| &item.label))
-                .font(style)
-                .color(ink)
-                .truncate(),
-        )
+        .child(text(said).font(style).color(ink).truncate())
         .child(icon(&lucide::CHEVRON_DOWN, 14.0).color(look.var("--secondary-foreground")));
     let (id, laid) = (key.to_string(), key.to_string());
     let trigger = Button::new(key)
-        .name(label)
+        .name(format!("{label}: {said}"))
         .variant(Variant::Secondary)
         .size(Size::Sm)
         .menu_open(open)

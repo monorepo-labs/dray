@@ -134,7 +134,7 @@ fn world(app: &mut App, hold: Option<Hold>, answer: fn(&str, &Value, &Value) -> 
             _ => (Machines::default().name)(app, id),
         },
         asleep: |app, id| id == "box" && scene(app).is_some_and(|s| s.asleep),
-        wake: |app, _, land| {
+        wake: |app, _, _, land| {
             if !waits(app, "wake") {
                 land(app, Err(json!("the machine is not answering")), &mut Tx::default());
             }
