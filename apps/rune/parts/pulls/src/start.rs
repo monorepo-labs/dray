@@ -12,7 +12,6 @@ use ui_base::store::time::now_millis;
 use ui_base::{App, ModelPick, Place, Value, error_text, faces, fade, json, new_id, radius, type_};
 
 use crate::inbox::{Checkout, InboxRow, pr_prompt};
-use crate::lists::avatar;
 use crate::prs::PullRequest;
 use crate::reads::{self, picked_pull};
 use crate::{Pane, State, data, state};
@@ -426,7 +425,7 @@ pub fn start_box(app: &App, row_: &InboxRow) -> El {
         let own = row()
             .gap(4.0)
             .items_center()
-            .children((!several).then(|| faces::bot_face(look, &avatar(bot), 14.0, faces::Mood::Idle)))
+            .children((!several).then(|| faces::bot_face(look, &faces::Avatar::of(bot), 14.0, faces::Mood::Idle)))
             .child(label(name, to.is_some()));
         let halves = vec![
             (name.to_string(), own),
@@ -527,7 +526,7 @@ fn bot_menu(app: &App, bot: &Bot) -> El {
             Entry::from(
                 Item::new(b.name.clone())
                     .truncate()
-                    .lead(faces::bot_face(look, &avatar(b), 16.0, faces::Mood::Idle))
+                    .lead(faces::bot_face(look, &faces::Avatar::of(b), 16.0, faces::Mood::Idle))
                     .checked(b.id == bot.id)
                     .on_select(move |app: &mut App, _| app.prefs.set(BOT, id.as_str())),
             )
@@ -549,7 +548,7 @@ fn bot_menu(app: &App, bot: &Bot) -> El {
         .radius(radius::MD)
         .cursor(Cursor::Pointer)
         .hover_fill(look.var("--sidebar-accent"))
-        .child(faces::bot_face(look, &avatar(bot), 14.0, faces::Mood::Idle))
+        .child(faces::bot_face(look, &faces::Avatar::of(bot), 14.0, faces::Mood::Idle))
         .child(text(bot.name.clone()).font(type_::UI).color(c.foreground).truncate())
         .child(icon(&lucide::CHEVRON_DOWN, 12.0).color(fade(c.foreground, 0.6)))
         .on_press(move |app: &mut App| app.open_menu(BOT_MENU, At::Key(key.into(), rune::Side::Bottom)))
