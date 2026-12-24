@@ -376,7 +376,7 @@ fn face(look: &Theme, bot: &Bot, mood: faces::Mood, badge: Option<Badge>) -> El 
             colour: a.colour.clone(),
         },
     );
-    let face = faces::bot_face(look, &avatar, FACE, mood);
+    let face = faces::Face::new(&bot.id, Some(&avatar)).size(FACE).mood(mood).el(look);
     let holder = el().size(FACE, FACE);
     let Some(badge) = badge else { return holder.child(face) };
     // Dray's own palette marks unread in its own colours; the others in ink.
