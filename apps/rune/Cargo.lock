@@ -3215,9 +3215,13 @@ dependencies = [
 name = "part-updates"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "log",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-pictures",
+ "ui-updates",
 ]
 
 [[package]]
@@ -5695,6 +5699,19 @@ dependencies = [
  "regex",
  "serde_json",
  "ui-store",
+]
+
+[[package]]
+name = "ui-updates"
+version = "0.1.0"
+dependencies = [
+ "dray",
+ "log",
+ "rune",
+ "serde",
+ "serde_json",
+ "tokio",
+ "ui-base",
 ]
 
 [[package]]

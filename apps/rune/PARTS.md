@@ -706,11 +706,13 @@ Files: `lib/botMove.ts` `components/NewBotDialog.tsx`
 
 ### updates
 
-`parts/updates` · needs `kit-controls` `markdown` · [cases](port/updates.md) · 1,483 lines
+`parts/updates` `crates/updates` · needs `kit-controls` `markdown` `cloud` `faces` `pictures` · [cases](port/updates.md) · 1,483 lines
 
-The app's and servers' updates, What's New, the star card, the quit dialog. Installing an update has no answer in Rune yet: `rune-update` exists and is unread.
+The app's and servers' updates, What's New, the star card, the quit dialog. `crates/updates` holds what other screens read or drive: the updater's state and channel, the changelog, servers behind on theirs. The part draws, and takes `Action::Quit`, `CheckForUpdates`, `CheckUpdates`, `InstallUpdate` and `Merged`. `desktop` does the quitting: the dialog answers it with `confirm_quit` or `dismiss_quit`.
 
-From `settings`: About draws what `app.part::<Updater>()` holds. Fill it, and take `Action::CheckUpdates` and `Action::InstallUpdate`.
+Installing has no answer yet. `rune-update` reads its own signed feed (an Ed25519 manifest over `.tar.zst` bundles), not Tauri's, so it needs a release pipeline, a key and a feed of Dray's before `updater` can use it. Until then a check compares version numbers, and one that finds a newer release says "Couldn't check for updates".
+
+Left: `machines` must send `servers_behind` to a part or a server, since `host()` in `crates/updates/src/server_update.rs` answers it with an empty list; `updater::blocked` repeats `turn_running` in `parts/settings/src/about.rs`; `crates/updates/src/star.rs` repeats the core's `star.rs`, which is behind `desktop`, on the same file; a check whose manifest fails asks GitHub's API with the reader's `gh` token, where React's never does; a card's link in What's New shows no keyboard focus.
 
 Files: `components/UpdateRow.tsx` `components/ServerUpdateDialog.tsx` `components/WhatsNewCard.tsx` `components/WhatsNewPage.tsx` `components/BotFacesArt.tsx` `components/Stripes.tsx` `components/QuitDialog.tsx` `components/StarCard.tsx` `components/changelogText.tsx` `hooks/useUpdater.ts` `hooks/useQuitAtOnce.ts` `hooks/useStarPrompt.ts` `lib/changelog.ts`
 

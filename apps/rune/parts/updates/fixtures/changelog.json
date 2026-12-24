@@ -1,0 +1,29 @@
+{
+  "card": {
+    "version": "0.52.0", "date": "2026-07-28", "notify": true, "beta": false,
+    "sections": [
+      { "kind": "new", "items": [
+        { "title": "Use Dray from any agent with its MCP", "body": "", "media": [{ "kind": "image", "url": "mcp-address.png", "alt": "One address" }] },
+        { "title": "Connect Jira, Trello or any other issue tracker you like", "body": "", "media": [] }
+      ] },
+      { "kind": "improved", "items": [
+        { "title": null, "body": "**Faster** start: `dray` opens in half the time", "media": [] },
+        { "title": "Copy a file's path from its tab", "body": "", "media": [] }
+      ] },
+      { "kind": "fixed", "items": [{ "title": "A reply no longer jumps", "body": "", "media": [] }] }
+    ]
+  },
+  "required": {
+    "title": "Reconnect your phone and other Macs. Remote access is now more reliable and faster",
+    "body": "", "media": [{ "kind": "image", "url": "relay-reconnect.png", "alt": "A phone and a Mac, linked" }],
+    "highlight": { "apps": ["desktop"], "action": { "label": "Open Servers settings", "target": "settings/servers" }, "required": true }
+  },
+  "features": [
+    { "title": "Use Dray from any agent with its MCP", "body": "", "media": [{ "kind": "image", "url": "mcp-address.png", "alt": "Claude, ChatGPT and Grok Bot, side by side" }],
+      "highlight": { "apps": ["desktop"], "action": { "label": "Open Servers settings", "target": "settings/servers" } } },
+    { "title": "Connect Jira, Trello or any issue tracker", "body": "", "media": [{ "kind": "image", "url": "trackers.png", "alt": "Jira, Trello and an open slot" }],
+      "highlight": { "apps": ["desktop"], "action": { "label": "Open Integrations settings", "target": "settings/integrations" } } },
+    { "title": "Bots have faces that breathe, blink and follow your pointer while they work", "body": "", "media": [{ "kind": "image", "url": "bot-faces.png", "alt": "Three bot faces" }],
+      "highlight": { "apps": ["desktop"], "action": null } }
+  ]
+}
