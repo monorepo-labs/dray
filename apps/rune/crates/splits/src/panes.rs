@@ -34,12 +34,6 @@ impl Group {
     pub fn members(&self) -> impl Iterator<Item = &Key> {
         self.keys.iter().filter(|k| **k != self.lead)
     }
-
-    /// The cards left and right of the main one.
-    pub fn beside(&self) -> [&[Key]; 2] {
-        let at = self.keys.iter().position(|k| *k == self.lead).unwrap_or(0);
-        [&self.keys[..at], self.keys.get(at + 1..).unwrap_or_default()]
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -155,6 +149,13 @@ impl Panes {
     /// Whether `key` sits in a group behind its lead, so out of the row.
     pub fn is_split(&self, row: &str, key: &str) -> bool {
         self.groups(row).iter().any(|g| g.members().any(|m| covers(m, key)))
+    }
+
+    /// Whether `key` is a card whose group's tab is not lit: mounted, and hidden.
+    pub fn rests(&self, row: &str, key: &str) -> bool {
+        let lit = self.lit_group(row).map(|g| &g.lead);
+        let resting = self.groups(row).iter().filter(|g| Some(&g.lead) != lit);
+        resting.flat_map(Group::members).any(|k| k == key)
     }
 
     /// Keeps `next`, each group's lead among its keys: one gone hands the group

@@ -76,6 +76,10 @@ impl Part for Changes {
         })
     }
 
+    fn frame(&self, _: f64, app: &mut App, _: &mut Tx) -> bool {
+        view::rest(app)
+    }
+
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         // In a text field the same chord selects to the start of the line.
         if tx.text_focused() {

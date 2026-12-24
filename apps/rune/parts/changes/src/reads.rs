@@ -94,6 +94,12 @@ pub struct RangeRead {
 }
 
 impl RangeRead {
+    /// Whether a read is due once the debounce has passed.
+    #[cfg(test)]
+    pub fn waits(&self) -> bool {
+        self.timer != 0
+    }
+
     pub fn is_empty(&self) -> bool {
         self.changes.as_ref().is_some_and(|c| c.files.is_empty())
     }
