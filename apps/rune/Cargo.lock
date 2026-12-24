@@ -2861,9 +2861,14 @@ dependencies = [
 name = "part-holiday"
 version = "0.1.0"
 dependencies = [
+ "futures",
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-kit",
+ "ui-theme",
 ]
 
 [[package]]

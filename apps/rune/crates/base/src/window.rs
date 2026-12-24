@@ -1,8 +1,10 @@
+use std::sync::{LazyLock, OnceLock};
+
 use dray_core::store::home_override;
 use rune::{App as Host, AppSpec, Cx, El, Titlebar, col, el};
 use ui_theme::shell;
 
-use crate::{App, Cover, Page, Part, Place, Prefs, WindowFacts};
+use crate::{Action, App, Cover, Page, Part, Place, Prefs, WindowFacts, holiday};
 
 pub(crate) const FONTS: &[&[u8]] = &[
     include_bytes!("../assets/Geist-Variable.ttf"),
@@ -45,7 +47,8 @@ pub fn run(parts: &'static [&'static dyn Part]) {
             .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".dray"))
             .join("rune-ui.json"),
     );
-    let app = App::live(parts, prefs, &host);
+    let mut app = App::live(parts, prefs, &host);
+    holiday::check(&mut app);
     let clock = host.handle();
     std::thread::spawn(move || {
         loop {
@@ -57,7 +60,37 @@ pub fn run(parts: &'static [&'static dyn Part]) {
             });
         }
     });
-    host.with_state(app).run();
+    host.on_visibility(|app, shown, tx| {
+        holiday::check(app);
+        app.act(Action::WindowShown(shown), tx);
+    })
+    .with_state(app)
+    .run();
+}
+
+/// Whether no GPU draws this window, answered once a run and `None` until then:
+/// Rune paints the first frames on the CPU while the GPU gets ready. A Linux
+/// machine without one still has a software driver that calls itself a GPU, so
+/// there the machine itself is asked.
+fn draws_in_software(cx: &Cx<App>) -> Option<bool> {
+    static ANSWER: OnceLock<bool> = OnceLock::new();
+    static NO_DEVICE: LazyLock<bool> = LazyLock::new(|| {
+        cfg!(target_os = "linux")
+            && !std::fs::read_dir("/dev/dri").is_ok_and(|nodes| {
+                nodes
+                    .flatten()
+                    .any(|node| node.file_name().to_string_lossy().starts_with("renderD"))
+            })
+    });
+    if ANSWER.get().is_none() {
+        let answer = if *NO_DEVICE {
+            Some(true)
+        } else {
+            cx.render_tier().map(|tier| tier.is_software())
+        };
+        answer.map(|is| ANSWER.set(is));
+    }
+    ANSWER.get().copied()
 }
 
 fn view(app: &App, cx: &mut Cx<App>) -> El {
@@ -66,6 +99,9 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         maximized: cx.is_maximized(),
         full_screen: cx.is_full_screen(),
         system_dark: cx.system_dark(),
+        reduced_motion: cx.system_reduced_motion(),
+        software: draws_in_software(cx),
+        scale: cx.env().scale,
     });
     // A focused field that goes takes its focus with it, as in a browser. Rune
     // would pass it to the next control, and the rest of a passphrase with it.
