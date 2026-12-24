@@ -316,6 +316,8 @@ struct LiveState: Decodable {
     let questions: [Lenient<OpenQuestion>]?
     /// Each session's suggested next prompt (#1894); absent from a server that makes none.
     let suggestions: [PromptSuggestion]?
+    /// Whether the server's vault reads now (#2284); absent from a server with no vault.
+    let vault: Lenient<VaultStatus>?
 }
 
 /// What a sent message replies to (#1937): a message in the chat, an open
@@ -635,9 +637,32 @@ struct SecretTask: Decodable, Hashable {
     let sessionId: String
     let title: String
     let machine: String
+    /// The card's saved names are the task's machine's, looked in before the bot's: Use saved reads there.
+    let savedThere: Bool?
+    /// That machine's vault is locked behind its passphrase, so reading a saved one there sends it.
+    let locked: Bool?
 }
 
-/// How a secret card closed: `saved`, `declined`, `replaced`, `used` or `withdrawn`. Never the value.
+/// `vault.rs`'s `VaultStatus`: whether a server's saved secrets read now, and what keeps their key.
+struct VaultStatus: Decodable, Hashable {
+    let keeper: String
+    let state: String
+
+    var locked: Bool { state == "locked" }
+    /// A passphrase vault with none set yet: the first save sets one.
+    var unset: Bool { state == "no_passphrase" }
+    /// False on a vault the OS keystore keeps, which unlocks by asking it again.
+    var takesPassphrase: Bool { keeper == "passphrase" }
+}
+
+/// An agent's ask held behind a locked vault, closed by a `secret_answered` with this id and
+/// outcome `unlocked`. A server today draws the secret card instead; an older build may have left one.
+struct VaultUnlockRequest: Decodable, Hashable {
+    let requestId: String
+    let names: [String]?
+}
+
+/// How a secret card closed: `saved`, `declined`, `replaced`, `used`, `withdrawn` or `unlocked`. Never the value.
 struct SecretAnswer: Decodable, Hashable {
     let requestId: String
     let name: String
@@ -648,7 +673,7 @@ struct SecretAnswer: Decodable, Hashable {
     /// The service a sign-in card named: its line reads "Signed in to GitHub".
     let signIn: String?
 
-    /// A card a newer one replaced, or the agent took back, closes silently.
+    /// A card a newer one replaced, the agent took back or an unlock closed goes silently.
     var draws: Bool { ["saved", "declined", "used", "signed_in"].contains(outcome) }
 }
 
@@ -733,6 +758,7 @@ enum Payload: Decodable {
     case agentSwitched(to: String)
     case secretRequested(SecretRequest)
     case secretAnswered(SecretAnswer)
+    case vaultUnlockRequested(VaultUnlockRequest)
     case error(String)
     case other(String)
 
@@ -822,6 +848,8 @@ enum Payload: Decodable {
                 self = .secretRequested(try SecretRequest(from: decoder))
             case "secret_answered":
                 self = .secretAnswered(try SecretAnswer(from: decoder))
+            case "vault_unlock_requested":
+                self = .vaultUnlockRequested(try VaultUnlockRequest(from: decoder))
             default:
                 self = .other(type)
             }
@@ -840,6 +868,16 @@ enum Payload: Decodable {
         switch self {
         case .permissionRequested(let r): r.requestId
         case .questionsAsked(let r): r.requestId
+        default: nil
+        }
+    }
+
+    /// The id of a card in `Store.secretAsks`: a secret's, or a locked vault's. Never a task's ask
+    /// of its bot on another machine, which is that chat's card.
+    var secretAskId: String? {
+        switch self {
+        case .secretRequested(let r) where r.bot != true: r.requestId
+        case .vaultUnlockRequested(let r): r.requestId
         default: nil
         }
     }

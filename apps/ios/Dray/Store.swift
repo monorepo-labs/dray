@@ -109,9 +109,11 @@ final class Store {
     var libraryRevision = 0
     /// Bumped by `secrets_changed`, which Settings › Secrets re-reads on.
     var secretsRevision = 0
+    /// Each server's vault as it last said (#2284). Absent from one too old to have a vault.
+    private(set) var vaults: [UUID: VaultStatus] = [:]
     /// Per server, moves on each `boat_bases_changed`: a build started or moved on, from any client or an auto rebuild.
     var basesRevision: [UUID: Int] = [:]
-    /// Open secret cards (#1578), apart from `asks`: logged and closed only by
+    /// Open secret and Unlock vault cards (#1578), apart from `asks`: logged and closed only by
     /// their own answer, so no turn ending or task draining may strand them. Not
     /// in `asks` either because the Island, which shares this store, has no card for them.
     private(set) var secretAsks: [SessionKey: [AgentEvent]] = [:]
@@ -425,6 +427,7 @@ final class Store {
         for key in items.keys where key.server == id { items[key] = nil }
         for key in asks.keys where key.server == id { asks[key] = nil }
         for key in secretAsks.keys where key.server == id { secretAsks[key] = nil }
+        vaults[id] = nil
         for key in marks.keys where key.server == id { marks[key] = nil }
         held[id] = nil
         // Or a reconnect inside the poll's gap skips the read that would bring them back.
@@ -549,6 +552,10 @@ final class Store {
     func call<T: Decodable>(_ server: UUID, _ cmd: String, _ args: [String: JSON] = [:], as: T.Type = T.self,
                             timeout: Duration = .seconds(60)) async throws -> T {
         guard let c = connections[server] else { throw DrayError("Not connected") }
+        if exposesPassphrase(c.url, args["passphrase"]) {
+            throw DrayError("\(name(of: server)) is reached over an unencrypted address, so its vault passphrase can't be sent. "
+                + "Connect over Tailscale or Remote access.")
+        }
         return try await c.call(cmd, args, timeout: timeout)
     }
 
@@ -1689,22 +1696,32 @@ final class Store {
     /// Answers a secret card on the session's own server, which writes the value to an
     /// owner-only file and tells the agent its path. `value` is the pasted one, nil to use a
     /// saved one (`from`) or to decline. The card closes on the `secret_answered` that follows.
+    /// `passphrase` sets the vault's on its first save, or opens a locked one for this answer.
     func answerSecret(_ key: SessionKey, requestId: String, value: String?, keep: Bool,
-                      useSaved: Bool, always: Bool, from: String?) async throws {
+                      useSaved: Bool, always: Bool, from: String?, passphrase: String? = nil) async throws {
         try await answerSecretCard(key, "answer_secret_request", [
             "sessionId": .string(key.id), "requestId": .string(requestId),
             "value": value.map(JSON.string) ?? .null, "keep": .bool(keep),
             "useSaved": .bool(useSaved), "always": .bool(always), "from": from.map(JSON.string) ?? .null,
+            "passphrase": passphrase.map(JSON.string) ?? .null,
         ], [requestId], declined: value == nil && !useSaved)
     }
 
     /// Answers a grouped card whole: the server checks every field before writing any
     /// file, then tells the agent of them all in one prompt. A declined field is `{requestId}` alone.
-    func answerSecrets(_ key: SessionKey, _ answers: [[String: JSON]]) async throws {
+    func answerSecrets(_ key: SessionKey, _ answers: [[String: JSON]], passphrase: String? = nil) async throws {
         let ids = answers.compactMap { a -> String? in if case .string(let id)? = a["requestId"] { id } else { nil } }
         try await answerSecretCard(key, "answer_secret_requests", [
             "sessionId": .string(key.id), "answers": .array(answers.map(JSON.object)),
+            "passphrase": passphrase.map(JSON.string) ?? .null,
         ], ids, declined: answers.allSatisfy { $0.count == 1 })
+    }
+
+    /// Unlocks `server`'s vault, or sets its passphrase where it has none; empty asks a keystore again.
+    /// Every Unlock vault card on it closes and the asks behind them go ahead.
+    func unlockVault(_ server: UUID, passphrase: String) async throws {
+        // The new state comes on `vault_changed`, which a reply can overtake.
+        _ = try await call(server, "unlock_vault", ["passphrase": .string(passphrase)], as: JSON.self)
     }
 
     /// A card's answer given while its session's server could not be reached.
@@ -1740,7 +1757,7 @@ final class Store {
         if declined {
             try await answerCard(key, cmd, args, requestIds)
             if answerHeld(requestIds.first) {
-                secretAsks[key]?.removeAll { if case .secretRequested(let r) = $0.payload { requestIds.contains(r.requestId) } else { false } }
+                secretAsks[key]?.removeAll { requestIds.contains($0.payload.secretAskId ?? "") }
             }
             return
         }
@@ -1797,10 +1814,11 @@ final class Store {
             for a in live.asks where !answerHeld(a.payload.askId) { asks[SessionKey(server: server, id: a.sessionId), default: []].append(a) }
             for key in secretAsks.keys where key.server == server { secretAsks[key] = nil }
             for s in live.secrets ?? [] {
-                if case .secretRequested(let r) = s.payload, r.bot != true, !answerHeld(r.requestId) {
+                if let id = s.payload.secretAskId, !answerHeld(id) {
                     secretAsks[SessionKey(server: server, id: s.sessionId), default: []].append(s)
                 }
             }
+            vaults[server] = live.vault?.value
             for t in live.tasks {
                 if case .backgroundTasks(let list) = t.payload { tasks[SessionKey(server: server, id: t.sessionId)] = list }
             }
@@ -1893,6 +1911,9 @@ final class Store {
             libraryRevision += 1
         case "secrets_changed":
             secretsRevision += 1
+        case "vault_changed":
+            guard let vault = try? decoder.decode(EventFrame<VaultStatus>.self, from: data).payload else { return }
+            vaults[server] = vault
         case "boat_bases_changed":
             basesRevision[server, default: 0] += 1
         case "machines_shared":
@@ -1937,10 +1958,11 @@ final class Store {
         case .permissionDecided(let id):
             retire(key, id)
         // A task's ask of its bot on another machine is that chat's card, not this one's.
-        case .secretRequested(let r) where r.bot != true:
+        case .secretRequested, .vaultUnlockRequested:
+            guard e.payload.secretAskId != nil else { break }
             if !(secretAsks[key]?.contains { $0.id == e.id } ?? false) { secretAsks[key, default: []].append(e) }
         case .secretAnswered(let a):
-            secretAsks[key]?.removeAll { if case .secretRequested(let r) = $0.payload { r.requestId == a.requestId } else { false } }
+            secretAsks[key]?.removeAll { $0.payload.secretAskId == a.requestId }
         case .backgroundTasks(let list):
             tasks[key] = list
             serving[key] = nil
@@ -1970,6 +1992,22 @@ final class Store {
     private func strand(_ key: SessionKey) {
         if items[key]?.busy != true && (tasks[key] ?? []).isEmpty { asks[key] = nil }
     }
+}
+
+/// Whether `url` carries a call in plain text across a network: `ws://` to a host that is neither this
+/// device nor a Tailscale peer, whose link is encrypted. `servers.rs`'s `in_the_clear`.
+func inTheClear(_ url: String) -> Bool {
+    guard let socket = socketURL(url), let host = socket.host?.lowercased() else { return true }
+    if socket.scheme?.lowercased() == "wss" || host == "localhost" || host.hasSuffix(".ts.net") { return false }
+    if let ip = IPv4Address(host)?.rawValue { return !(ip[0] == 127 || (ip[0] == 100 && ip[1] & 0xC0 == 64)) }
+    if let ip = IPv6Address(host) { return !(ip.isLoopback || ip.rawValue.starts(with: [0xFD, 0x7A, 0x11, 0x5C, 0xA1, 0xE0])) }
+    return true
+}
+
+/// Whether sending `passphrase` to `url` shows it to the network. An empty one only asks a keystore again, so it goes.
+func exposesPassphrase(_ url: String, _ passphrase: JSON?) -> Bool {
+    guard case .string(let p)? = passphrase, !p.isEmpty else { return false }
+    return inTheClear(url)
 }
 
 /// Tokens live in the Keychain, never in defaults.
