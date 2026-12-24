@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use dray_core::harness::Harness;
 use dray_core::store::SessionStatus;
 use rune::{App as Host, AppHandle, El, KeyEvent, Tx, el};
 use serde_json::{Value, json};
@@ -458,6 +459,23 @@ impl App {
         (at < 10).then(|| ((at + 1) % 10).to_string())
     }
 
+    /// Whether a part refuses sends from this composer for now.
+    pub fn send_blocked(&self, session: Option<&str>) -> bool {
+        self.parts.iter().any(|p| p.blocks_send(session, self))
+    }
+
+    /// The agent the composer's next message goes to: the one picked, else the
+    /// session's own, else what a new task starts on.
+    pub fn harness(&self, session: Option<&str>) -> Harness {
+        let own = |id| self.store.session(id).map(|i| i.harness);
+        let prefs = || serde_json::from_value(self.prefs.get("ade.composerPrefs")?["harness"].clone()).ok();
+        match session {
+            Some(id) => self.store.picked.get(id).copied().or_else(|| own(id)),
+            None => prefs(),
+        }
+        .unwrap_or(Harness::ClaudeCode)
+    }
+
     /// Selects a session, reads its transcript if it is not held, and clears its unread mark.
     pub fn open(&mut self, id: &str) {
         self.nav.page = Page::Task;
@@ -533,6 +551,7 @@ impl App {
                 }
                 ("bot_previews", json!({ "sessionIds": chats }))
             }
+            Read::Agents => ("agent_availability", json!({})),
             Read::Transcript(id) => {
                 let bot = self
                     .store
@@ -564,6 +583,7 @@ impl App {
             (Read::Settled, list) => self.store.land_settled(list),
             (Read::Projects, list) => self.store.land_projects(list),
             (Read::Bots, list) => self.store.land_bots(list),
+            (Read::Agents, list) => return self.store.land_agents(list),
             (_, previews) => return self.store.land_previews(previews),
         }
         self.read(Read::Previews);
