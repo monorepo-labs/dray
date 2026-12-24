@@ -268,13 +268,16 @@ mod tests {
             close_picks_on(&mut tabs, target, kind);
             tabs
         };
-        assert_eq!(closed(start.clone(), "a", None), picks(&[("bot", &[f.clone()])]));
+        assert_eq!(
+            closed(start.clone(), "a", None),
+            picks(&[("bot", std::slice::from_ref(&f))])
+        );
         assert_eq!(closed(start.clone(), "zzz", None), start);
         let both = picks(&[("bot", &[d.clone(), pick("2", PickKind::Files, "a")])]);
         let files = Some(PickKind::Files);
-        assert_eq!(closed(both, "a", files), picks(&[("bot", &[d.clone()])]));
+        assert_eq!(closed(both, "a", files), picks(&[("bot", std::slice::from_ref(&d))]));
         assert_eq!(
-            closed(picks(&[("bot", &[d.clone()])]), "a", files),
+            closed(picks(&[("bot", std::slice::from_ref(&d))]), "a", files),
             picks(&[("bot", &[d])])
         );
     }

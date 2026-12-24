@@ -84,8 +84,9 @@ impl Part for Tabs {
             Action::Turn(turn) => acts::turn(app, turn, tx),
             Action::Panel(_) => {
                 // A pane moved by hand is the reader's: leaving the view gives none back.
-                let session = app.nav.session.clone().unwrap_or_default();
-                app.part_mut::<Rows>().claims.remove(&session);
+                if let Some(row) = row::row(app) {
+                    app.part_mut::<Rows>().claims.remove(&row.id);
+                }
                 return false;
             }
             _ => return false,

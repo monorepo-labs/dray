@@ -22,6 +22,8 @@ pub struct Kept {
     pub rows: HashMap<String, Vec<Own>>,
     pub lit: HashMap<(String, View), String>,
     pub calls: Vec<String>,
+    /// Refuses to close, as Files does over unsaved work.
+    pub holds: bool,
     next: usize,
 }
 
@@ -86,6 +88,7 @@ impl Part for Holder {
                 kept.lit.insert((row.into(), view), key.into());
                 Some(Value::Null)
             }
+            TabAct::Close(_) if kept.holds => Some(json!(false)),
             TabAct::Close(key) => {
                 let own = has(kept, key)?;
                 let tabs = kept.rows.get_mut(row)?;

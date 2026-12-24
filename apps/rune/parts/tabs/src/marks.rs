@@ -3,7 +3,7 @@
 use rune::{Color, El, Icon, icon, row, text};
 use ui_base::faces::{Avatar, Mood, bot_face, orb};
 use ui_base::icons::{dray, hero, lucide};
-use ui_base::kit::kbd;
+use ui_base::kit::kbd_on;
 use ui_base::{App, Shortcut, keycaps};
 
 /// Solid marks, the way a page's favicon is a filled mark rather than a line drawing.
@@ -74,8 +74,9 @@ pub fn fold(caps: Vec<Vec<String>>) -> Vec<Vec<String>> {
     vec![one]
 }
 
-/// `ShortcutKeys.tsx`, or `None` where every one of them is unbound.
-pub fn shortcut_keys(app: &App, shortcuts: &[Shortcut]) -> Option<El> {
+/// `ShortcutKeys.tsx`, or `None` where every one of them is unbound. `lit` is
+/// its ink while the row it sits in is highlighted.
+pub fn shortcut_keys(app: &App, shortcuts: &[Shortcut], lit: Color) -> Option<El> {
     let look = app.look();
     let groups = fold(shortcuts.iter().map(|s| keycaps(app, *s)).collect());
     let mut caps = Vec::new();
@@ -84,14 +85,15 @@ pub fn shortcut_keys(app: &App, shortcuts: &[Shortcut]) -> Option<El> {
             caps.push(text("/").font(ui_base::type_::XS).color(look.c.muted_foreground));
         }
         caps.extend(group.iter().map(|cap| match cap.split_once(FOLD) {
-            None => kbd(look, cap),
+            None => kbd_on(look, cap, lit),
             Some((a, b)) => {
                 let key = |k| {
                     text(k)
                         .font(ui_base::type_::medium(ui_base::type_::XS))
                         .color(look.c.muted_foreground)
+                        .group_color(lit)
                 };
-                kbd(look, a).gap(4.0).child(key(b))
+                kbd_on(look, a, lit).gap(4.0).child(key(b))
             }
         }));
     }

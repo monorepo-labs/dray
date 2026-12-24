@@ -29,11 +29,14 @@ fn tab_mods(app: &App) -> Mods {
 
 /// The slot a digit names, 0 to 8.
 fn slot(key: &KeyEvent) -> Option<usize> {
-    let digit = match &key.key {
-        Key::Command(c) => c.to_digit(10),
-        Key::Text(t) => t.parse().ok(),
-        _ => None,
-    }?;
+    let typed = match &key.key {
+        Key::Command(c) => *c,
+        Key::Text(t) => t.chars().next().filter(|_| t.len() == 1)?,
+        _ => return None,
+    };
+    // With Shift a digit arrives as what it types; React reads the key itself.
+    let shifted = || "!@#$%^&*(".find(typed).filter(|_| key.mods.shift).map(|i| i as u32 + 1);
+    let digit = typed.to_digit(10).or_else(shifted)?;
     (1..=9).contains(&digit).then(|| digit as usize - 1)
 }
 
@@ -57,6 +60,11 @@ fn bound(app: &App, key: &KeyEvent, tx: &Tx) -> bool {
     SHORTCUTS
         .iter()
         .any(|(s, ..)| chord(app, *s).is_some_and(|c| c.matches_tx(key, tx)))
+}
+
+/// Whether this is "Go to tab" on some digit.
+pub fn picks(app: &App, key: &KeyEvent) -> bool {
+    slot(key).is_some() && tab_mods(app) == held(key)
 }
 
 pub fn key(key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
@@ -84,7 +92,7 @@ pub fn key(key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         // On Chat there is nothing to close, so the chord is left to a pane.
         let on_chat = row.lit_task().is_none() && app.view_of(&row.id) == View::Chat;
         return acts::close_lit(app, tx) || !on_chat;
-    } else if let Some(slot) = slot(key).filter(|_| tab_mods(app) == held(key) && !bound(app, key, tx)) {
+    } else if let Some(slot) = slot(key).filter(|_| picks(app, key) && !bound(app, key, tx)) {
         acts::press_at(app, |items| at(slot, items), tx);
     } else {
         return false;

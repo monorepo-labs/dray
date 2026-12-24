@@ -2,7 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rune::{Color, El, TextEdit};
 use ui_base::dray_core::store::{SessionIndexItem, SessionStatus};
@@ -24,6 +24,9 @@ pub fn server_of(path: &str) -> &str {
     };
     rest.split('/').next().unwrap_or(rest)
 }
+
+/// `duration-150`, and a frame to land in.
+const EASE: Duration = Duration::from_millis(170);
 
 /// Where a fresh session's row starts.
 const DEFAULT_ORDER: [&str; 3] = ["chat", "changes", "files"];
@@ -57,10 +60,20 @@ pub struct Memory {
     pub files: bool,
     /// The row as last drawn with a tab lit, and which: where an unlit browser hands over.
     pub lit: (Vec<Key>, usize),
-    /// The lit tab as last drawn, and whether it had moved from another: a
-    /// tab gaining or giving up its full width eases, and nothing else does.
+    /// The lit tab as last drawn, and when it took over from another: a tab
+    /// gaining or giving up its full width eases, and nothing else does.
     pub was: Option<Key>,
-    pub eases: bool,
+    pub moved: Option<Instant>,
+}
+
+impl Memory {
+    /// Notes which tab is lit as the row is drawn.
+    pub fn saw(&mut self, lit: &Option<Key>) {
+        if self.was != *lit {
+            self.moved = self.was.is_some().then(Instant::now);
+            self.was = lit.clone();
+        }
+    }
 }
 
 /// What the part remembers.
@@ -95,7 +108,7 @@ pub struct Rows {
     pub machines: Vec<Machine>,
     /// When the pointer last pressed a tab already lit: a second within 400ms renames it.
     pub clicked: Option<Instant>,
-    /// The session on screen and its view when [`crate::settle`] last looked.
+    /// The row on screen and its view when [`crate::settle`] last looked.
     pub settled: Option<(String, View)>,
     /// This computer's own name, once read.
     pub host: Option<String>,
@@ -110,6 +123,11 @@ impl Rows {
             order: DEFAULT_ORDER.map(String::from).to_vec(),
             ..Memory::default()
         }))
+    }
+
+    /// Whether `row`'s lit tab has only just moved, and so is still easing.
+    pub fn easing(&self, row: &str) -> bool {
+        self.remember(row, |m| m.moved.is_some_and(|at| at.elapsed() < EASE))
     }
 
     pub fn forget(&mut self, session: &str) {
@@ -480,10 +498,7 @@ pub fn items(app: &App, row: &Row) -> Vec<Item> {
     let lit = present.iter().find(|i| i.active).map(|i| i.key.clone());
     let order = rows.remember(&row.id, |m| {
         m.order = reconcile(&m.order, &keys);
-        if m.was != lit {
-            m.eases = m.was.is_some();
-            m.was = lit.clone();
-        }
+        m.saw(&lit);
         if let Some(at) = m.order.iter().position(|k| Some(k) == lit.as_ref()) {
             m.lit = (m.order.clone(), at);
         }
@@ -498,21 +513,10 @@ fn task_title(app: &App, id: &str, opened_as: &str) -> String {
     app.store.session(id).map_or(opened_as, |i| &i.title).into()
 }
 
-/// Whether the subagent a call spawned has not reported back.
-fn run_working(app: &App, session: &str, run: &str) -> bool {
-    use ui_base::dray_core::events::AgentEventPayload as P;
-    let Some(chat) = app.store.chats.get(session) else {
-        return false;
-    };
-    // The newest word on the run wins: a resumed one starts again.
-    let last = chat.events.iter().rev().find_map(|e| match &e.payload {
-        P::SubagentCompleted { .. } if e.subagent.as_ref().is_some_and(|s| s.id == run) => Some(false),
-        P::SubagentStarted { .. } if e.subagent.as_ref().is_some_and(|s| s.id == run) => Some(true),
-        P::ToolCallCompleted { call_id, .. } if call_id == run => Some(false),
-        P::ToolCallStarted { call_id, .. } if call_id == run => Some(true),
-        _ => None,
-    });
-    last == Some(true)
+/// Whether the subagent a call spawned is still at it.
+pub fn run_working(app: &App, session: &str, run: &str) -> bool {
+    let chat = app.transcript(session);
+    chat.is_some_and(|t| t.runs().any(|r| r.id == run && !r.done))
 }
 
 /// Every machine a terminal can open on at home, this one first.

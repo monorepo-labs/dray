@@ -7,8 +7,8 @@ use ui_base::kit::Entry;
 use ui_base::{App, NEW_TASK_ROW as ROW, TabAct, TerminalPlace, View};
 
 use crate::marks::Mark;
-use crate::row::{Item, machines};
-use crate::strip::{float_plus, plus, tabs, terminal_entry};
+use crate::row::{Item, machines, rows};
+use crate::strip::{float_plus, plus, settled, tabs, terminal_entry};
 use crate::tab::Wiring;
 
 type MenuItem = ui_base::kit::Item<App>;
@@ -41,7 +41,11 @@ pub fn strip(app: &App) -> El {
         arranged: false,
     };
     let gone = app.view_of(ROW) == View::Browser && app.tabs(View::Browser, ROW).is_some_and(|t| t.is_empty());
-    let strip = tabs(app, ROW, items(app), wiring, true).child(plus(app));
+    let items = items(app);
+    let lit = items.iter().find(|i| i.active).map(|i| i.key.clone());
+    rows(app).remember(ROW, |m| m.saw(&lit));
+    let eases = rows(app).easing(ROW);
+    let strip = tabs(app, ROW, items, wiring, eases).child(settled(plus(app), eases));
     // The last page closed takes the browser off screen, back to the page.
     strip.children(gone.then(|| {
         rune::el()
@@ -115,5 +119,5 @@ fn menu(app: &App) {
     let terminal = MenuItem::new("Terminal")
         .lead(Mark::Terminal.in_menu(app))
         .submenu(list);
-    float_plus(app, vec![Entry::from(browser), Entry::from(terminal)]);
+    float_plus(app, vec![Entry::from(browser), Entry::from(terminal)], false);
 }

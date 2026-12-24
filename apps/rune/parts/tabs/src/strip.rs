@@ -1,10 +1,10 @@
 //! The row itself: where it starts, its tabs, + and its menu, and the far end
 //! (`ViewTabs`).
 
-use rune::{El, Side, Tx, el, icon, row, text};
+use rune::{Anim, El, Side, Spring, SpringPair, Transition, Tx, el, icon, row, text};
 use ui_base::icons::lucide;
 use ui_base::kit::{At, Entry, Menu, grow};
-use ui_base::{App, Page, Place, Shortcut, TerminalPlace, fade, radius, type_};
+use ui_base::{App, Page, Place, Shortcut, TerminalPlace, View, fade, radius, type_};
 
 use crate::acts;
 use crate::marks::{Mark, shortcut_keys};
@@ -12,7 +12,7 @@ use crate::row::{
     Item, LOCAL, Row, elsewhere, hidden_parent, item_of, items, machine_name, row as shown_row, rows, server_name,
     terminal_places,
 };
-use crate::tab::{Pose, Wiring, still, tab};
+use crate::tab::{Pose, Wiring, reached, tab};
 use crate::tasks::PickKind;
 
 type MenuItem = ui_base::kit::Item<App>;
@@ -92,7 +92,7 @@ const WIRING: Wiring = Wiring {
 fn session_strip(app: &App, of: &Row) -> El {
     let items = items(app, of);
     let lone = items.len() == 1;
-    let eases = rows(app).remember(&of.id, |m| m.eases);
+    let eases = rows(app).easing(&of.id);
     let shown = app.nav.session.as_deref().unwrap_or(&of.id);
     plus_menu(app, of);
     tab_menu(app);
@@ -103,15 +103,13 @@ fn session_strip(app: &App, of: &Row) -> El {
         far.push(row_machine(app, &name));
     }
     if let Some(branch) = app.draw(Place::Branch(shown)) {
-        far.push(still(row()).min_w(26.0).shrink_by(999.0).pl(8.0).child(branch));
+        let far_end = appears(row()).key("tabs/branch").min_w(26.0).shrink_by(999.0);
+        far.push(far_end.pl(8.0).child(branch));
     }
     let hint = (!lone).then(|| step_hint(app)).flatten();
     let strip = tabs(app, &of.id, items, WIRING, eases)
-        .child(plus(app))
-        .child(match hint {
-            Some(hint) => hint,
-            None => grow().min_w(0.0),
-        })
+        .child(settled(plus(app), eases))
+        .child(settled(hint.unwrap_or_else(|| grow().min_w(0.0)), eases))
         .children(far)
         .child(probe(app, of));
     let Some(crumb) = crumb(app, of) else { return strip };
@@ -143,7 +141,8 @@ pub fn tabs(app: &App, id: &str, items: Vec<Item>, wiring: Wiring, eases: bool) 
         .as_ref()
         .filter(|d| d.moved && d.keys.iter().eq(items.iter().map(|i| &i.key)));
     let strip = row()
-        .key(format!("tabs/{id}"))
+        // One row for every session, so its far end fades in on arrival alone.
+        .key("tabs/row")
         .role("tablist")
         .h_full()
         .grow(1.0)
@@ -154,21 +153,22 @@ pub fn tabs(app: &App, id: &str, items: Vec<Item>, wiring: Wiring, eases: bool) 
         .ml(before)
         .pl(pad)
         .clip_soft(0.0)
-        .transition(rune::Transition::none())
-        .mount_whole();
-    let strip = if eases || drag.is_some() {
-        strip
-    } else {
-        strip.instant_changes()
-    };
+        .transition(Transition::none())
+        .frame_motion(Anim::INSTANT);
     strip.children(items.into_iter().enumerate().map(|(i, item)| {
         let pose = Pose {
             dx: drag.map_or(0.0, |d| d.offset(i)),
             held: drag.is_some_and(|d| d.from == i),
             foot: if i == 0 { foot } else { 1.0 },
         };
-        tab(app, id, item, wiring, pose)
+        settled(tab(app, id, item, wiring, pose), eases || drag.is_some())
     }))
+}
+
+/// Whole as it mounts, and moved at once unless the row is easing.
+pub fn settled(e: El, eases: bool) -> El {
+    let e = e.mount_whole();
+    if eases { e } else { e.instant_changes() }
 }
 
 /// Draws nothing. Its key moves with whatever [`acts::settle`] watches, so it
@@ -178,12 +178,15 @@ fn probe(app: &App, of: &Row) -> El {
     let seen = (
         &app.nav.session,
         app.nav.view,
+        app.tabs(View::Browser, &of.id).is_some(),
         app.nav.panel,
         app.store.list_version,
         lit,
         &of.id,
     );
     el().key(format!("settle/{seen:?}"))
+        // Out of the row, or the row's gap would hold its far end off the edge.
+        .absolute(0.0, 0.0)
         .size(0.0, 0.0)
         .on_layout_tx(|app: &mut App, _: [f32; 4], tx: &mut Tx| acts::settle(app, tx))
 }
@@ -198,11 +201,11 @@ fn crumb(app: &App, of: &Row) -> Option<El> {
         .color(c.muted_foreground)
         .group_color(c.foreground)
         .truncate();
-    let link = row()
+    let link = reached(app.look(), row())
         .key("tabs/crumb")
         .label(format!("{} /", parent.title))
         .max_w(160.0)
-        .hover_group()
+        .hover_group_pointer()
         .cursor(rune::Cursor::Pointer)
         .child(title)
         .on_press(move |app: &mut App, tx: &mut Tx| app.act(ui_base::Action::Open(id.clone()), tx));
@@ -214,7 +217,7 @@ pub fn plus(app: &App) -> El {
     let c = &app.look().c;
     let open = app.menu(PLUS).is_some();
     let over = fade(c.foreground, 0.05);
-    row()
+    reached(app.look(), row())
         .key(PLUS)
         .role("button")
         .label("Add a tab")
@@ -223,7 +226,7 @@ pub fn plus(app: &App) -> El {
         .center()
         .radius(radius::MD)
         .hover_fill(over)
-        .hover_group()
+        .hover_group_pointer()
         .child(
             icon(&lucide::PLUS, 14.0)
                 .color(c.muted_foreground)
@@ -239,7 +242,11 @@ pub fn plus(app: &App) -> El {
 /// It wraps rather than shrinks: a hint that does not fit whole drops to a
 /// second line the fixed height clips, and no tab gives up width for it.
 fn step_hint(app: &App) -> Option<El> {
-    let caps = shortcut_keys(app, &[Shortcut::TabPrev, Shortcut::TabNext])?;
+    let caps = shortcut_keys(
+        app,
+        &[Shortcut::TabPrev, Shortcut::TabNext],
+        app.look().c.muted_foreground,
+    )?;
     let hint = row()
         .h(28.0)
         .grow(1.0)
@@ -253,10 +260,19 @@ fn step_hint(app: &App) -> Option<El> {
     Some(hint)
 }
 
+/// `animate-in fade-in duration-200`, and moved with the row at once.
+fn appears(e: El) -> El {
+    let fade = SpringPair::new(Spring::smooth(0.2, 0.0), Spring::NONE);
+    e.transition(Transition::opacity().springs(fade))
+        .enter_in_instant()
+        .frame_motion(Anim::INSTANT)
+}
+
 /// The row's far end names a remote session's machine; this computer goes unnamed.
 fn row_machine(app: &App, name: &str) -> El {
     let c = &app.look().c;
-    row()
+    appears(row())
+        .key("tabs/machine")
         .min_w(26.0)
         .shrink_by(999.0)
         .pl(8.0)
@@ -267,8 +283,8 @@ fn row_machine(app: &App, name: &str) -> El {
         .child(text(name).font(type_::UI).color(c.muted_foreground).truncate())
 }
 
-/// Shared by both rows' + menus.
-pub fn float_plus(app: &App, entries: Vec<Entry<App>>) {
+/// Shared by both rows' + menus. The new-task page's gives no keys back to +.
+pub fn float_plus(app: &App, entries: Vec<Entry<App>>, returns: bool) {
     let Some(open) = app.menu(PLUS) else { return };
     let menu = Menu::new(PLUS.to_string() + "/menu", open.at.clone(), entries)
         .min_width(160.0)
@@ -277,6 +293,7 @@ pub fn float_plus(app: &App, entries: Vec<Entry<App>>) {
                 open.sub = sub;
             }
         });
+    let menu = if returns { menu } else { menu.no_focus_return() };
     app.float(|layer| menu.build(app.look(), layer, |app: &mut App, _| app.menu = None));
 }
 
@@ -320,7 +337,7 @@ fn plus_menu(app: &App, row: &Row) {
     }
     let (changes, files) = rows(app).remember(&row.id, |m| (m.changes, m.files));
     let bot = row.bot();
-    let no_file = || app.tabs(ui_base::View::Files, &row.id).is_none_or(|t| t.is_empty());
+    let no_file = || app.tabs(View::Files, &row.id).is_none_or(|t| t.is_empty());
     let view = |mark: Mark, label: &str, kind: PickKind| {
         MenuItem::new(label)
             .lead(mark.in_menu(app))
@@ -357,11 +374,11 @@ fn plus_menu(app: &App, row: &Row) {
     let mut browser = MenuItem::new("Browser")
         .lead(Mark::Globe.in_menu(app))
         .on_select(|app: &mut App, tx: &mut Tx| acts::new_page(app, tx));
-    if let Some(caps) = shortcut_keys(app, &[Shortcut::BrowserNewTab]) {
+    if let Some(caps) = shortcut_keys(app, &[Shortcut::BrowserNewTab], app.look().var("--accent-foreground")) {
         browser = browser.tail(caps);
     }
     entries.push(browser.into());
-    float_plus(app, entries);
+    float_plus(app, entries, true);
 }
 
 /// A page's right-click menu.
@@ -371,8 +388,13 @@ fn tab_menu(app: &App) {
         return;
     };
     let key = key.to_string();
+    let look = app.look();
     let copy = MenuItem::new("Duplicate tab")
-        .icon(&lucide::COPY_PLUS)
+        .lead(
+            icon(&lucide::COPY_PLUS, 14.0)
+                .color(look.var("--popover-foreground"))
+                .group_color(look.var("--accent-foreground")),
+        )
         .on_select(move |app: &mut App, tx: &mut Tx| acts::duplicate(app, &key, tx));
     let menu = Menu::new(open.id.clone(), open.at.clone(), vec![copy.into()])
         .width(160.0)

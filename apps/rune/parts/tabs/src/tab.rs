@@ -189,6 +189,11 @@ pub fn still(e: El) -> El {
     e.transition(Transition::none())
 }
 
+/// A stop for Tab, in the ring the browser draws round one (`outline-ring/50`).
+pub fn reached(look: &Theme, e: El) -> El {
+    e.focusable(true).focus_ring(2.0, -1.0, fade(look.c.ring, 0.5))
+}
+
 /// Where a tab's own width leaves no room for a part of it. A container query
 /// reads the content box, 14px in from the tab's edges.
 fn fits(width: Option<f32>, past: f32) -> bool {
@@ -235,14 +240,16 @@ pub fn tab(app: &App, row_id: &str, item: Item, wiring: Wiring, pose: Pose) -> E
     });
     let cross = (item.closes && !item.locked && fits(width, 100.0)).then(|| {
         let (close, key, id) = (wiring.close, key.clone(), format!("{id}/close"));
-        still(row())
+        reached(look, still(row()))
             .key(id.clone())
             .label(format!("Close {}", item.label))
             .padding(2.0)
             .radius(radius::SM)
             .group_opacity(0.0, 1.0)
+            // `transition-colors` leaves opacity out.
+            .group_motion(Anim::INSTANT, Anim::INSTANT)
             .group_focus_within(id)
-            .hover_group()
+            .hover_group_pointer()
             .child(icon(&lucide::X, 12.0).color(ink.muted).group_color(ink.text))
             .on_press(move |app: &mut App, tx: &mut Tx| close(app, &key, tx))
     });
@@ -265,7 +272,7 @@ pub fn tab(app: &App, row_id: &str, item: Item, wiring: Wiring, pose: Pose) -> E
         .pr(if item.closes { 5.0 } else { 9.0 })
         .pt(1.0)
         .pb(3.0)
-        .hover_group()
+        .hover_group_pointer()
         .hover_motion(ease(), ease())
         .frame_motion(ease())
         .offset(pose.dx, 0.0)
@@ -279,7 +286,10 @@ pub fn tab(app: &App, row_id: &str, item: Item, wiring: Wiring, pose: Pose) -> E
     }
     e = if item.active {
         let shape = lit_shape(look, ink.fill, pose.foot);
-        let e = e.children(shape.into_iter().map(|s| still(s).inert()));
+        // For its focus ring alone: the shape draws its own.
+        let e = e
+            .corners([CURVE, CURVE, 0.0, 0.0])
+            .children(shape.into_iter().map(|s| still(s).inert()));
         // `--tab-shadow`, which only that palette casts.
         match look.scoped(".tab-strip", "--tab-edge-top") {
             Some(_) if !look.dark => e.drop_shadow(0.0, 0.0, 3.0, fade(Color::BLACK, 0.1)),
@@ -306,7 +316,7 @@ pub fn tab(app: &App, row_id: &str, item: Item, wiring: Wiring, pose: Pose) -> E
         .children(label)
         .children(machine)
         .children(cross);
-    wire(e, row_id, key, item.active, wiring)
+    wire(reached(look, e), row_id, key, item.active, wiring)
 }
 
 /// The presses, keys and drag of a tab.
@@ -333,18 +343,26 @@ fn wire(e: El, row_id: &str, key: Key, active: bool, wiring: Wiring) -> El {
         return e;
     }
     let (dragged, menu, hovered) = (key.clone(), key.clone(), key.clone());
-    let (row, enter) = (row_id.to_string(), key.clone());
-    let renames = active && key == "chat";
+    let row = row_id.to_string();
     e = e
         .on_drag(move |app: &mut App, d: &mut rune::Drag, tx: &mut Tx| acts::drag(app, &dragged, d, tx))
         .on_secondary_press(move |app: &mut App, p: rune::PointerPress, _: &mut Tx| {
             acts::open_tab_menu(app, &menu, (p.x, p.y))
         })
         .on_hover_change(move |app: &mut App, on: bool, tx: &mut Tx| acts::hover(app, &hovered, on, tx));
-    if !renames {
-        return e;
-    }
+    let cross = format!("tab/{row_id}/{key}/close");
     e.on_key(move |app: &mut App, k: &rune::KeyEvent, tx: &mut Tx| {
-        k.key == rune::Key::Enter && enter == "chat" && rename::start(app, &row, tx)
+        let enter = k.key == rune::Key::Enter;
+        // Not a key meant for the cross inside, nor for the field.
+        if !(enter || k.key == rune::Key::Text(" ".into())) || tx.focus_within(&cross) || rename::open(app) {
+            return false;
+        }
+        if !(enter && active && key == "chat" && rename::start(app, &row, tx)) {
+            acts::press_key(app, &key, tx);
+        }
+        true
     })
+    // A press here is a drag's first, which takes no focus: the title being
+    // edited closes as its tab goes unlit, not on a blur.
+    .preserve_focus_on_press(true)
 }

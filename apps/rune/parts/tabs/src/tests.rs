@@ -6,7 +6,7 @@ mod holder;
 use holder::{Holder, Kept};
 use rune::{Key, KeyEvent, Mods, Tx};
 use ui_base::kit::At;
-use ui_base::{Action, App, Page, PanelTab, Part, TerminalPlace, Turn, View, fixture, json};
+use ui_base::{Action, App, Page, PanelTab, Part, TerminalPlace, Turn, Value, View, fixture, json};
 
 use crate::row::{Row, Rows, items, own_view, project_title, row, rows, turns};
 use crate::tasks::PickKind;
@@ -211,6 +211,22 @@ fn a_second_click_renames_and_saves_what_changed() {
 }
 
 #[test]
+fn a_title_is_saved_on_blur_and_dropped_with_its_tab() {
+    let edited = || {
+        let mut app = mixed();
+        app.answers(&[("rename_session", json!(null))]);
+        press(&mut app, "chat");
+        press(&mut app, "chat");
+        app.part_mut::<Rows>().rename.as_mut().unwrap().edit = rune::TextEdit::new("Renamed");
+        app
+    };
+    assert!(rename::leave(&mut edited()));
+    let mut app = edited();
+    press(&mut app, "changes");
+    assert!(!rename::leave(&mut app));
+}
+
+#[test]
 fn a_double_click_that_picks_the_chat_does_not_rename() {
     let mut app = mixed();
     app.nav.view = View::Changes;
@@ -365,9 +381,111 @@ fn settling_a_task_closes_its_tab_and_files_and_leaves_its_diff() {
     assert_eq!(own_view(&app, &shown(&app)), Some(View::Chat));
 }
 
+/// Lands a log in `idle` where each call spawned a subagent of the same name.
+fn spawned(app: &mut App, runs: &[&str]) {
+    let event = |seq: usize, by: Option<&str>, payload: Value| {
+        json!({
+            "id": format!("run-{seq}"), "sessionId": "idle", "harness": "claude_code", "seq": 1000 + seq,
+            "ts": "2026-01-01T09:20:00Z", "turnId": null,
+            "subagent": by.map(|id| json!({ "id": id, "label": "Explore" })), "payload": payload,
+        })
+    };
+    app.store.open("idle");
+    for (i, id) in runs.iter().enumerate() {
+        let started = json!({
+            "type": "subagent_started", "agentId": format!("task-{id}"), "label": "Explore",
+            "description": id, "prompt": null,
+        });
+        app.store.event("agent_event", &event(i * 2, Some(id), started));
+        let answered = json!({
+            "type": "tool_call_completed", "callId": id,
+            "result": { "text": "Launched", "isError": false, "structured": null, "exitCode": null, "durationMs": null },
+        });
+        app.store.event("agent_event", &event(i * 2 + 1, None, answered));
+    }
+}
+
+#[test]
+fn a_background_subagent_works_for_as_long_as_its_task_lives() {
+    let mut app = on("idle");
+    spawned(&mut app, &["t1"]);
+    // Its call has answered, which is only the launch.
+    let tasks = json!([{ "taskId": "task-t1", "taskType": "local_agent", "description": "t1" }]);
+    let live = |app: &mut App, tasks: Value| {
+        let tasks = serde_json::from_value(tasks).expect("tasks");
+        app.store.tasks.insert("idle".into(), tasks);
+    };
+    live(&mut app, tasks);
+    assert!(crate::row::run_working(&app, "idle", "t1"));
+    live(&mut app, json!([]));
+    assert!(!crate::row::run_working(&app, "idle", "t1"), "its child is gone");
+}
+
+#[test]
+fn a_reopened_subagent_is_the_one_shown_among_them() {
+    let mut app = on("idle");
+    spawned(&mut app, &["t1", "t2"]);
+    for run in ["t1", "t2"] {
+        acts::open_run(&mut app, "idle", run, run, &mut tx());
+    }
+    press(&mut app, "subagent:t1");
+    close(&mut app, "subagent:t2");
+    acts::reopen(&mut app, &mut tx());
+    assert_eq!(lit(&app).as_deref(), Some("subagent:t2"));
+}
+
+#[test]
+fn a_bots_whole_row_shares_one_panel() {
+    let mut app = bot();
+    let step = |app: &mut App| {
+        drawn(app);
+        acts::settle(app, &mut tx());
+    };
+    let open = Action::OpenTask {
+        id: "task-a".into(),
+        alone: false,
+    };
+    app.act(open, &mut tx());
+    press(&mut app, "chat");
+    app.nav.panel = Some(PanelTab::More);
+    step(&mut app);
+    acts::add_view(&mut app, PickKind::Changes, &mut tx());
+    step(&mut app);
+    assert_eq!(app.nav.panel, None, "Diff takes the width");
+    press(&mut app, "task:task-a");
+    step(&mut app);
+    assert_eq!(app.nav.panel, Some(PanelTab::More), "and a task's chat gives it back");
+}
+
+#[test]
+fn a_tab_held_back_is_not_a_tab_closed() {
+    let mut app = mixed();
+    app.part_mut::<Kept>().holds = true;
+    close(&mut app, "file:/a/ViewTabs.tsx");
+    app.part_mut::<Kept>().holds = false;
+    let before = drawn(&app);
+    assert!(before.contains(&"file:/a/ViewTabs.tsx".to_string()));
+    acts::reopen(&mut app, &mut tx());
+    assert_eq!(drawn(&app), before);
+}
+
+#[test]
+fn shift_leaves_a_digit_its_number() {
+    let mut app = mixed();
+    app.prefs.set(
+        "ade.digitChords",
+        json!({ "tab.pick": { "ctrl": true, "shift": true } }),
+    );
+    if cfg!(not(target_os = "macos")) {
+        assert!(chord(&mut app, '@', true));
+        assert_eq!(lit(&app).as_deref(), Some("changes"));
+    }
+}
+
 #[test]
 fn a_subagent_opens_as_a_tab_in_its_own_sessions_row() {
     let mut app = on("idle");
+    spawned(&mut app, &["t1"]);
     let run = Action::OpenRun {
         session: "idle".into(),
         run: "t1".into(),

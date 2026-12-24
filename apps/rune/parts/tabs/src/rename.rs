@@ -1,9 +1,10 @@
 //! The chat tab's title, edited in place of its label (`TitleInput`).
 
 use rune::{El, Key, KeyEvent, TextEdit, Tx, text_input};
-use ui_base::{App, error_text, json, type_};
+use ui_base::{App, SHORTCUTS, error_text, json, pressed, type_};
 
-use crate::row::{Rename, Rows, item_of, rows};
+use crate::keys;
+use crate::row::{Rename, Rows, item_of, items, row, rows};
 
 const FIELD: &str = "tabs/rename";
 
@@ -24,25 +25,56 @@ pub fn renaming(app: &App, row: &str) -> Option<El> {
             let rename = app.part_mut::<Rows>().rename.as_mut();
             &mut rename.expect("the field is drawn while a title is edited").edit
         })
-        .on_submit(|app: &mut App, _: &mut Tx| finish(app, true))
+        .on_submit(|app: &mut App, _: &mut Tx| {
+            finish(app, true);
+        })
         .on_focus_change(|app: &mut App, on: bool, _: &mut Tx| {
             if !on {
-                finish(app, true);
+                leave(app);
             }
         })
-        .on_input_key(|app: &mut App, key: &KeyEvent, _: &mut Tx| {
-            let escaped = key.key == Key::Escape;
-            if escaped {
+        .on_input_key(|app: &mut App, key: &KeyEvent, tx: &mut Tx| {
+            if key.key == Key::Escape {
                 finish(app, false);
+                return true;
             }
-            escaped
+            kept_from_app(app, key, tx)
         });
     Some(field)
+}
+
+/// Whether a title is being edited.
+pub fn open(app: &App) -> bool {
+    rows(app).rename.is_some()
+}
+
+/// The field keeps the app's chords to itself, as React's does by stopping any
+/// key without ⌘: off a Mac that is every one of them. The caret's own pass.
+fn kept_from_app(app: &App, key: &KeyEvent, tx: &Tx) -> bool {
+    let mac = cfg!(target_os = "macos");
+    let command = if mac { key.mods.cmd } else { key.mods.logo };
+    let editing = matches!(&key.key, Key::Command('a' | 'c' | 'v' | 'x' | 'y' | 'z'));
+    let held = key.mods.cmd || key.mods.ctrl || key.mods.alt;
+    let chord = || SHORTCUTS.iter().any(|(s, ..)| pressed(app, *s, key, tx)) || keys::picks(app, key);
+    held && !command && !editing && chord()
+}
+
+/// Losing the keys saves, unless its tab went first: picking another drops
+/// what was typed.
+pub fn leave(app: &mut App) -> bool {
+    let on = rows(app).rename.as_ref().map(|r| r.row.clone());
+    let lit = row(app)
+        .filter(|r| Some(&r.id) == on.as_ref())
+        .is_some_and(|r| items(app, &r).iter().any(|i| i.active && i.renames));
+    finish(app, lit)
 }
 
 /// Opens the field on `row`'s title, the caret at its end: a rename is usually
 /// an edit, and one stray key would otherwise erase the lot.
 pub fn start(app: &mut App, row: &str, tx: &mut Tx) -> bool {
+    if open(app) {
+        return true;
+    }
     let Some(item) = item_of(app, row).filter(|i| app.store.bot_at(&i.cwd).is_none()) else {
         return false;
     };
@@ -53,15 +85,15 @@ pub fn start(app: &mut App, row: &str, tx: &mut Tx) -> bool {
     true
 }
 
-/// Closes the field. An empty or unchanged title saves nothing.
-pub fn finish(app: &mut App, save: bool) {
+/// Closes the field, and answers whether it saved: an empty or unchanged title does not.
+pub fn finish(app: &mut App, save: bool) -> bool {
     let Some(rename) = app.part_mut::<Rows>().rename.take() else {
-        return;
+        return false;
     };
     let title = rename.edit.text.trim().to_string();
     let same = item_of(app, &rename.row).is_none_or(|i| i.title == title);
     if !save || title.is_empty() || same {
-        return;
+        return false;
     }
     let args = json!({ "sessionId": rename.row, "title": title });
     app.call("rename_session", args, |_, reply, _| {
@@ -69,4 +101,5 @@ pub fn finish(app: &mut App, save: bool) {
             log::warn!("rename failed: {}", error_text(&e));
         }
     });
+    true
 }

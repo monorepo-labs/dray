@@ -9,6 +9,7 @@ use ui_base::{App, Place, fade, radius, type_};
 
 use crate::marks::Mark;
 use crate::row::{Rows, bot_tasks, item_of, pick_title, row as shown_row, rows, working};
+use crate::tab::reached;
 use crate::tasks::{Pick, PickKind, repick};
 
 /// The side column of Diff and Files alike.
@@ -72,8 +73,12 @@ pub fn target(app: &App, id: &str) -> Option<El> {
 /// The bot's own face, a task's, or the orb while it works.
 fn face(app: &App, bot: &str, target: &str) -> El {
     if let Some(bot) = app.store.bots.iter().find(|b| b.id == bot && b.id == target) {
-        let busy = app.store.bot_session(bot).is_some_and(|i| working(app, &i.session_id));
-        let mood = if busy { Mood::Working } else { Mood::Idle };
+        let chat = app.store.bot_session(bot).map(|i| i.session_id.as_str());
+        let mood = match chat {
+            Some(id) if working(app, id) => Mood::Working,
+            Some(id) if app.store.asking(id) => Mood::Alive(0.5),
+            _ => Mood::Idle,
+        };
         let avatar = bot.avatar.as_ref().map_or_else(
             || Avatar::seeded(&bot.id),
             |a| Avatar {
@@ -100,7 +105,7 @@ fn picker(app: &App, bot: &str, pick: &Pick) -> El {
     let key = format!("tabs/target/{}", pick.id);
     menu(app, bot, pick, &key);
     let anchor = key.clone();
-    let button = row()
+    let button = reached(app.look(), row())
         .key(key.clone())
         .label(format!("Showing {title}. Pick another"))
         .expanded(app.menu(&key).is_some())
