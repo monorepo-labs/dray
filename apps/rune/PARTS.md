@@ -216,6 +216,8 @@ From `vault`: replace its stand-in, `crates/vault/src/machines.rs`, and hand eac
 
 From `cloud-bots`: until this lands nobody can start a Cloud machine here, so Subscribe and Buy hours only raise a notice. Undo that: in `intro.rs` press `state::subscribe`, in `page.rs` have Buy hours open `HOURS_MENU` as Add agent opens its own, then drop `state::not_yet` and its test. The set-up steps show again by themselves once `list_servers` answers. `start_cloud_machine`, `carry_bot`, `resume_boat` and `list_servers` are the Tauri app's own commands, so `dray-serve` refuses them until they move. Feed `app.cloud.set_servers` in place of `state::land_machines`. Bring each server's kept bots with the list (`serverCache`), or a machine asleep at launch reads as having none and the page wakes it, and read a remote's bots again on its `bots_changed` and `account_changed`.
 
+From `bots`: once `server::call` can reach another server and `start_cloud_machine` answers, turn `State::cloud` on, or drop the flag, so New bot and Edit offer Cloud, and draw `ui_signin::dialog` where `sign_in` in `parts/bots/src/view.rs` has an empty one, with `forget` in its `on_close`. Never test it with a real checkout.
+
 From `new-task`: `app.cloud.set_servers` is all the machine picker reads of a server, so fill it, with every server's projects in the store, and unwrap the `dray://` arguments its calls carry.
 
 Files: `lib/servers.ts` `lib/serverCache.ts` `lib/heldAnswers.ts` `lib/heldFlags.ts` `lib/serverOrgs.ts` `hooks/useServerOrgs.ts` `hooks/useOrgLink.ts`
@@ -454,6 +456,8 @@ Model, effort, fast, agent and stance.
 
 The pull requests page's start box wants its picker through `Place::StartModel`, sending `Action::PickStartModel`.
 
+From `bots` and `pulls`: each repairs a saved pick its agent no longer lists, in `parts/bots/src/pick.rs` and in `repaired` of `parts/pulls/src/start.rs`. Fold them into one here; the one in `bots` does what React does. New bot wants its picker through `Place::ModelPicker`.
+
 From `new-task`: keep `ui_base::Picks` filled with what the reader picked, never narrowed, and act `Picked` on a change. An opened draft writes its own there. That holds for the stance alone: React narrows `fast` and `effort` to the model as it stores and warms, so do that here. `stance_for` and its tests, half of `lib/permission.ts`, wait in `parts/new-task/src/stance.rs`.
 
 Files: `components/composer/ModelSelector.tsx` `components/composer/ModelLibraryDialog.tsx` `components/composer/PermissionSelector.tsx` `components/composer/AgentUpdateLine.tsx` `hooks/useAgentAvailability.ts` `hooks/useAgentUpdates.ts` `hooks/useEnabledAgents.ts` `lib/acpAgents.ts` `lib/agentUpdates.ts` `lib/fastMode.ts` `lib/liveControls.ts` `lib/model.ts` `lib/permission.ts` `lib/starredModels.ts`
@@ -666,7 +670,9 @@ Files: `components/SettingsPage.tsx` `components/ThemeSwatches.tsx`
 
 `parts/bots` · needs `faces` `pickers` · [cases](port/bots.md) · 381 lines
 
-Making and editing a bot.
+Making, editing and deleting a bot. **Done.** The plan, the machine, moving a bot and its sign-ins are `ui_cloud`'s. Three things are stand-ins until their own jobs land: `server` sends calls down the one connection there is (`machines`), `pick` and `stance` read the composer's pick from `ade.composerPrefs`, where React keeps it (`pickers`, which also answers `Place::ModelPicker`), and the sign-in after a move to Cloud is an empty dialog, for `ui_signin::dialog` to fill once Cloud is offered.
+
+**Cloud is hidden here** until `machines` is in: its checkout takes real money, and no bot could be made there after it. The code is all there behind `State::cloud` in `parts/bots/src/lib.rs`, which nothing but tests and snapshots sets.
 
 The new bot dialog calls `ui_signin::dialog::forget` in `on_close`, since React mounts a fresh one each time.
 
