@@ -1,0 +1,276 @@
+//! What the open cards hold: what was typed and picked, and what is on its way.
+
+use std::collections::HashMap;
+
+use rune::TextEdit;
+use ui_base::App;
+
+use crate::ask::{Ask, is_open};
+use crate::choices::VaultPlace;
+use crate::machines::Machines;
+
+/// Every open card, by its request id; a group's by its first.
+#[derive(Default)]
+pub struct State {
+    pub singles: HashMap<String, Single>,
+    pub groups: HashMap<String, Group>,
+    pub sign_ins: HashMap<String, SignInCard>,
+    /// The vault menu's search. One menu is open at a time.
+    pub query: TextEdit,
+    pub in_search: bool,
+    pub machines: Machines,
+}
+
+impl State {
+    pub fn single(&mut self, id: &str) -> &mut Single {
+        self.singles.entry(id.into()).or_default()
+    }
+
+    pub fn group(&mut self, id: &str) -> &mut Group {
+        self.groups.entry(id.into()).or_default()
+    }
+
+    pub fn sign_in(&mut self, id: &str) -> &mut SignInCard {
+        self.sign_ins.entry(id.into()).or_default()
+    }
+
+    /// Drops what a card held, its typed value with it.
+    pub fn forget(&mut self, id: &str) {
+        self.singles.remove(id);
+        self.groups.remove(id);
+        self.sign_ins.remove(id);
+        for group in self.groups.values_mut() {
+            group.fields.remove(id);
+        }
+    }
+}
+
+/// A field that masks what is typed and wipes it when it goes.
+pub fn masked() -> TextEdit {
+    TextEdit::new("").secure()
+}
+
+/// A saved secret a card could send: on the card's own machine where `server`
+/// is `None`, else on the one named, which can't seal while `locked`.
+#[derive(Clone, Debug)]
+pub struct VaultRow {
+    pub name: String,
+    pub server: Option<String>,
+    pub locked: bool,
+}
+
+impl VaultRow {
+    pub fn here(name: impl Into<String>) -> VaultRow {
+        VaultRow {
+            name: name.into(),
+            server: None,
+            locked: false,
+        }
+    }
+}
+
+/// Whether it is still locked says nothing about which one it is.
+impl PartialEq for VaultRow {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name && self.server == other.server
+    }
+}
+
+/// What the card would send.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Choice {
+    Paste,
+    Row(VaultRow),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Paste,
+    Saved,
+    Elsewhere,
+    Decline,
+}
+
+/// Which of its controls a single card shows. The caret follows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Paste,
+    Saved,
+    Elsewhere,
+    Locked,
+    Reset,
+}
+
+pub struct NewPass {
+    pub passphrase: TextEdit,
+    pub repeat: TextEdit,
+}
+
+impl Default for NewPass {
+    fn default() -> Self {
+        NewPass {
+            passphrase: masked(),
+            repeat: masked(),
+        }
+    }
+}
+
+/// A card for one name.
+pub struct Single {
+    pub value: TextEdit,
+    pub keep: bool,
+    pub auto: bool,
+    pub sending: Option<Answer>,
+    pub reset_sending: bool,
+    pub error: Option<String>,
+    pub chosen: Option<Choice>,
+    /// Where Paste a new one's back arrow returns to.
+    pub back: Option<VaultRow>,
+    /// A vault reset here leaves nothing of this machine's to pick.
+    pub was_reset: bool,
+    pub new_pass: NewPass,
+    pub unlock: TextEdit,
+    pub wrong: bool,
+    pub resetting: bool,
+    pub place: VaultPlace,
+    /// The controls the caret was last put in.
+    pub shown: Option<Mode>,
+}
+
+impl Default for Single {
+    fn default() -> Self {
+        Single {
+            value: masked(),
+            keep: true,
+            auto: false,
+            sending: None,
+            reset_sending: false,
+            error: None,
+            chosen: None,
+            back: None,
+            was_reset: false,
+            new_pass: NewPass::default(),
+            unlock: masked(),
+            wrong: false,
+            resetting: false,
+            place: VaultPlace::Card,
+            shown: None,
+        }
+    }
+}
+
+impl Single {
+    pub fn busy(&self) -> bool {
+        self.sending.is_some() || self.reset_sending
+    }
+}
+
+/// One name's row in a card for several.
+pub struct Field {
+    pub value: TextEdit,
+    pub filled: bool,
+    pub pasting: bool,
+    pub pick: String,
+    pub keep: bool,
+    pub auto: bool,
+    pub declined: bool,
+    /// Paste a new one chosen over Use from another machine.
+    pub chose_paste: bool,
+    /// The machine Use from reads, where several hold it.
+    pub source: Option<String>,
+}
+
+impl Field {
+    pub fn fresh(ask: &Ask) -> Field {
+        let pick = ask.closest.as_ref().or(ask.saved_names.first()).unwrap_or(&ask.name);
+        Field {
+            value: masked(),
+            filled: false,
+            pasting: ask.closest.is_none(),
+            pick: pick.clone(),
+            keep: false,
+            auto: false,
+            declined: false,
+            chose_paste: false,
+            source: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sharing {
+    Share,
+    Decline,
+}
+
+/// A card for several names asked together.
+pub struct Group {
+    pub fields: HashMap<String, Field>,
+    pub sending: Option<Sharing>,
+    pub error: Option<String>,
+    pub new_pass: NewPass,
+    pub unlock: TextEdit,
+    pub wrong: bool,
+    pub place: VaultPlace,
+    /// The caret was put in it once, on arrival.
+    pub focused: bool,
+    /// The row whose saved secret is being picked, and the search over them.
+    pub picking: Option<String>,
+    pub query: TextEdit,
+}
+
+impl Default for Group {
+    fn default() -> Self {
+        Group {
+            fields: HashMap::new(),
+            sending: None,
+            error: None,
+            new_pass: NewPass::default(),
+            unlock: masked(),
+            wrong: false,
+            place: VaultPlace::Card,
+            focused: false,
+            picking: None,
+            query: TextEdit::default(),
+        }
+    }
+}
+
+impl Group {
+    pub fn field(&mut self, ask: &Ask) -> &mut Field {
+        self.fields.entry(ask.id.clone()).or_insert_with(|| Field::fresh(ask))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignAnswer {
+    Done,
+    Send,
+    Decline,
+}
+
+/// A card asking the reader to sign in somewhere.
+#[derive(Default)]
+pub struct SignInCard {
+    pub code: TextEdit,
+    pub sending: Option<SignAnswer>,
+    pub error: Option<String>,
+    /// The code was just copied; which copy, so an older one's timer clears nothing.
+    pub copied: Option<u32>,
+    pub copies: u32,
+    pub focused: bool,
+}
+
+/// Whether the caret may go to a card in `session`: never one drawn beside
+/// another session's chat.
+pub fn takes_caret(app: &App, session: &str) -> bool {
+    app.nav.session.as_deref() == Some(session)
+}
+
+/// A card left the screen. The transcript drops the rows it scrolls away, so
+/// one still open in the chat being read keeps what was typed into it.
+pub fn unmounted(app: &mut App, session: &str, id: &str) {
+    if !(takes_caret(app, session) && is_open(app, session, id)) {
+        app.part_mut::<State>().forget(id);
+    }
+}
