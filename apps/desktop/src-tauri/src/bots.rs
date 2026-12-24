@@ -169,7 +169,8 @@ pub(crate) async fn bots_here() -> Vec<Bot> {
     read_list().await.unwrap_or_default()
 }
 
-async fn read_list() -> Result<Vec<Bot>, Fail> {
+/// The saved list, or why it could not be read.
+pub(crate) async fn read_list() -> Result<Vec<Bot>, Fail> {
     Ok(read_json(&list_path().await?).await?)
 }
 

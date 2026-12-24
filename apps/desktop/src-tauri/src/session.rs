@@ -1113,7 +1113,8 @@ pub async fn close_cut_off(cut: Vec<SessionIndexItem>, app: &Sink) {
                  is gone; its files are as it left them. It is not waiting on the user: message it to carry on.)"
             ),
             app,
-        );
+        )
+        .await;
     }
 }
 
@@ -1205,6 +1206,9 @@ pub async fn settle_dead_child(
     why: &str,
     app: &Sink,
 ) {
+    // Ahead of the slot's lock, which a restart reads while it waits: what
+    // this child owes others must go out before the server may close.
+    let _counted = Sending::enter_unless_exiting().await;
     let slot = manager().existing(session_id).await;
     let guard = match &slot {
         Some(slot) => Some(slot.lock().await),
@@ -1254,11 +1258,13 @@ pub async fn settle_dead_child(
     }
     // This close never passes through `ingest_event`, where a bot's child
     // reports; without this the bot would wait on a turn that is over.
+    let died = format!("(the session's process exited mid-turn: {why})");
     if died_mid_turn {
         forget_turn(session_id);
-        report(session_id, format!("(the session's process exited mid-turn: {why})"), app);
+        report(session_id, died.clone(), app).await;
         crate::routines::turn_ended(session_id, None, false, app).await;
     }
+    pass_back(session_id, crate::bots::talk::drain_asks(session_id), died, app).await;
 }
 
 /// Reports a failed turn. An exit counts only while the slot still holds the
@@ -1446,6 +1452,19 @@ impl Sending {
             }
             SENDS.fetch_sub(1, SeqCst);
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    /// [`Self::enter`] for a child's reader, whose last events are still to be
+    /// logged when the server is exiting for good: that wait would never end.
+    async fn enter_unless_exiting() -> Option<Self> {
+        loop {
+            if exiting() {
+                return None;
+            }
+            if let Ok(counted) = tokio::time::timeout(std::time::Duration::from_millis(200), Self::enter()).await {
+                return Some(counted);
+            }
         }
     }
 }
@@ -5048,7 +5067,12 @@ async fn deliver_prompt(
         HandoverGuard { session_id: session_id.to_string(), text: if lead_in { take_hidden(session_id).await } else { None }, ask: false };
     // Here, where the prompt reaches the child, not at send: a queued message
     // joins whichever turn takes it, and that turn is the one that answers.
-    handover.ask = crate::bots::talk::delivered(session_id, from.as_ref());
+    // Claude Code alone says when it reads a message, on a bot's folder.
+    let says_read = matches!(transport, Transport::Lines(_));
+    handover.ask = crate::bots::talk::delivered(session_id, from.as_ref(), says_read.then_some(text.as_str()));
+    if !says_read {
+        crate::routines::heard(session_id, &text);
+    }
     // Here too, for the same reason: the turn this prompt opens is counted
     // as its sender's, a queued one included.
     crate::analytics::note_turn_client(session_id, origin.as_ref().and_then(|o| o.client));
@@ -5507,12 +5531,48 @@ fn drops_echo(session_id: &str, payload: &mut AgentEventPayload) -> bool {
 }
 
 /// Sends `text` to the session that started `session_id`, where it is a bot's.
-fn report(session_id: &str, text: String, app: &Sink) {
+/// Counted as a send before the turn it closes is seen to end, or a restart
+/// waiting on that turn exits with the report unsent.
+async fn report(session_id: &str, text: String, app: &Sink) {
     let report = crate::orchestration::report_to_parent(session_id.to_string(), text, app.clone());
+    let counted = Sending::enter_unless_exiting().await;
     tokio::spawn(async move {
+        let _counted = counted;
         if let Err(e) = report.await {
             eprintln!("[bot report err] {e:#}");
         }
+    });
+}
+
+/// Passes `text` back to whoever asked `session_id` something, counted as
+/// [`report`] is.
+async fn pass_back(session_id: &str, asks: Vec<crate::bots::talk::Ask>, text: String, app: &Sink) {
+    if asks.is_empty() {
+        return;
+    }
+    let pass = crate::bots::talk::pass_back(session_id.to_string(), asks, text, app.clone());
+    let counted = Sending::enter_unless_exiting().await;
+    tokio::spawn(async move {
+        let _counted = counted;
+        if let Err(e) = pass.await {
+            eprintln!("[bot answer err] {e:#}");
+        }
+    });
+}
+
+/// Answers the asks a turn ended without reading with that turn's words, where
+/// no other turn opens to read them: nothing else ever would.
+async fn answer_passed(session_id: &str, status: Arc<Mutex<StatusTracker>>, text: String, app: &Sink) {
+    let counted = Sending::enter_unless_exiting().await;
+    let (session_id, app) = (session_id.to_string(), app.clone());
+    tokio::spawn(async move {
+        let _counted = counted;
+        tokio::time::sleep(crate::bots::talk::NEXT_TURN).await;
+        // Its own end answers them, or comes back here.
+        if status.lock().await.turn_in_flight() {
+            return;
+        }
+        pass_back(&session_id, crate::bots::talk::take_passed(&session_id), text, &app).await;
     });
 }
 
@@ -5747,20 +5807,16 @@ async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink,
                     && *status == TurnStatus::Success
                     && crate::routines::is_run(ctx.session_id).await;
                 if !quiet_run && !waiting {
-                    report(ctx.session_id, report_text(*status, stop_reason.as_deref(), said), app);
+                    report(ctx.session_id, report_text(*status, stop_reason.as_deref(), said), app).await;
                 }
                 if !quiet_run && !waiting && !silent_bot_turn {
                     crate::push::notify(ctx.session_id, &agent_event.payload, said);
                 }
                 let asks = crate::bots::talk::take_asks(ctx.session_id);
-                if !asks.is_empty() {
-                    let text = report_text(*status, stop_reason.as_deref(), said);
-                    let pass = crate::bots::talk::pass_back(ctx.session_id.to_string(), asks, text, app.clone());
-                    tokio::spawn(async move {
-                        if let Err(e) = pass.await {
-                            eprintln!("[bot answer err] {e:#}");
-                        }
-                    });
+                let text = report_text(*status, stop_reason.as_deref(), said);
+                pass_back(ctx.session_id, asks, text.clone(), app).await;
+                if crate::bots::talk::asked(ctx.session_id) {
+                    answer_passed(ctx.session_id, ctx.status.clone(), text, app).await;
                 }
                 ask_name = crate::bots::take_name_ask(ctx.session_id).filter(|_| *status == TurnStatus::Success);
                 // Awaited, not spawned: the queued flush below would start the
