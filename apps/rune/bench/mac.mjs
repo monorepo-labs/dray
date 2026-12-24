@@ -3,6 +3,8 @@
 // every process it has, its web page's and its browser's too. Load it with
 // bench/load.mjs first; bench/README.md has the whole order.
 //
+//   node bench/mac.mjs watch [--minutes 15]         who is in front, every 30 s
+//   node bench/mac.mjs round <app binary>           open, front, covered, minimised, close
 //   node bench/mac.mjs open <app binary>            starts it on the bench home
 //   node bench/mac.mjs cost <label> [--secs 12]     what it spends now
 //   node bench/mac.mjs soak [--minutes 15]          memory a minute, then CPU
@@ -16,7 +18,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { checkBrowser, processes, tree } from "./procs.mjs";
+import { benchEnv, checkBrowser, processes, tree } from "./procs.mjs";
 
 const argv = process.argv.slice(2);
 const option = (name, or) => {
@@ -47,13 +49,16 @@ async function open() {
   }
   if (!fs.existsSync(path.join(root, "data", "serve-port"))) throw new Error("start the load first: bench/load.mjs start");
   const before = new Set(webkit());
-  const home = path.join(root, "home");
-  const env = { ...process.env, HOME: home, DRAY_HOME: path.join(root, "data"), DRAY_NO_ANALYTICS: "1" };
-  for (const name of ["DRAY_SESSION_ID", "DRAY_ENDPOINT"]) delete env[name];
   const log = fs.openSync(path.join(root, `${path.basename(binary)}.log`), "a");
-  const child = spawn(binary, [], { env, detached: true, stdio: ["ignore", log, log] });
+  const child = spawn(binary, [], { env: benchEnv(root), detached: true, stdio: ["ignore", log, log] });
   child.unref();
   await sleep(6000);
+  // The same frame for both, wherever each chose to open.
+  const frame = [120, 40, 1200, 800];
+  helper("frame", child.pid, ...frame);
+  await sleep(500);
+  const w = JSON.parse(helper("window", child.pid));
+  if (!w.shown || [w.x, w.y, w.width, w.height].some((n, i) => n !== frame[i])) throw new Error(`its window is ${JSON.stringify(w)}, not ${frame}`);
   const page = webkit().filter((pid) => !before.has(pid));
   fs.writeFileSync(stateFile, JSON.stringify({ pid: child.pid, page, name: path.basename(binary) }));
   console.log(JSON.stringify({ app: child.pid, page }));
@@ -68,10 +73,13 @@ function pids(app) {
   return [...new Set([...tree(app.pid).map((p) => p.pid), ...app.page, ...own])].filter((p) => alive.has(p));
 }
 
-/** CPU seconds since each process began: `[[dd-]hh:]mm:ss.cc`. */
-function seconds(of) {
-  const out = execFileSync("ps", ["-o", "time=", "-p", of.join(",")], { encoding: "utf8" });
-  return out.trim().split("\n").reduce((sum, t) => sum + t.trim().split(/[-:]/).reduce((s, n, i, all) => s * (i === 1 && all.length === 4 ? 24 : 60) + Number(n), 0), 0);
+/** CPU seconds since each process began, by pid: `[[dd-]hh:]mm:ss.cc`. */
+function clocks() {
+  const out = execFileSync("ps", ["-axo", "pid=,time="], { encoding: "utf8", maxBuffer: 1 << 24 });
+  return new Map(out.trim().split("\n").map((line) => {
+    const [pid, t] = line.trim().split(/\s+/);
+    return [Number(pid), t.split(/[-:]/).reduce((s, n, i, all) => s * (i === 1 && all.length === 4 ? 24 : 60) + Number(n), 0)];
+  }));
 }
 
 /** Megabytes as Activity Monitor counts them, shared pages left out. */
@@ -84,18 +92,97 @@ function memory(of) {
   }, 0));
 }
 
+const helper = (...args) => execFileSync(path.join(root, "macwin"), args.map(String), { encoding: "utf8" });
+const front = () => JSON.parse(helper("front"));
+const BUILDS = /(^|\/)(cargo|rustc|xcodebuild|swift-frontend|clang|ld)(\s|$)/;
+
+/**
+ * CPU over `secs`, as % of one core, with the app's millions of instructions a
+ * second and milliwatts, which a slower core does not swell. WindowServer's, and that of
+ * everything but the app and the load, which says whether the Mac was quiet.
+ * `touched` is a key or the pointer used by hand meanwhile: drop that reading.
+ */
 async function cost(app) {
   const of = pids(app);
-  const [t, a] = [performance.now(), seconds(of)];
+  const load = tree(Number(fs.readFileSync(path.join(root, "server.pid"), "utf8")), processes().map((p) => ({ ...p, args: p.args.replace("--serve", "") }))).map((p) => p.pid);
+  const screen = processes().filter((p) => p.args.includes("/WindowServer")).map((p) => p.pid);
+  const work = () => JSON.parse(helper("spent", ...of));
+  const [t, a, from] = [performance.now(), clocks(), work()];
   await sleep(secs * 1000);
-  const cpu = +(((seconds(of) - a) / ((performance.now() - t) / 1000)) * 100).toFixed(1);
+  const [to, b, took] = [work(), clocks(), (performance.now() - t) / 1000];
+  const spent = (pids) => +(pids.reduce((sum, p) => sum + (b.get(p) ?? 0) - (a.get(p) ?? 0), 0) / took * 100).toFixed(1);
+  const ours = new Set([...of, ...load, ...screen]);
   // One opened or shut midway was counted for part of the time only.
   checkBrowser(app.pid, root, browser);
-  return { app: app.name, cpu, mb: memory(of), processes: of.length, browser };
+  const { name, idle } = front();
+  return {
+    app: app.name, cpu: spent(of), minstr: Math.round((to.instructions - from.instructions) / took / 1e6), mw: Math.round((to.energy - from.energy) / took / 1e6), mb: memory(of), processes: of.length, browser, windowServer: spent(screen), load: spent(load),
+    others: spent([...b.keys()].filter((p) => a.has(p) && !ours.has(p))), builds: processes().filter((p) => BUILDS.test(p.args)).length,
+    front: name, touched: idle < took + 1, at: new Date().toISOString(),
+  };
+}
+
+/** Brings the app forward and says so only once it is. */
+async function forward(pid) {
+  for (let n = 0; n < 20; n++) {
+    helper("activate", pid);
+    await sleep(250);
+    if (front().pid === pid) return;
+  }
+  throw new Error("could not bring the app to the front");
+}
+
+async function place(name) {
+  const { pid } = held();
+  await forward(pid);
+  helper("click", pid, ...JSON.parse(fs.readFileSync(new URL("./places.json", import.meta.url), "utf8"))[name]);
+}
+
+/** Read again, up to three times, where the reader or a build got in the way. */
+async function clean(label, ready) {
+  for (let n = 0; n < 3; n++) {
+    await ready();
+    const got = { label, ...(await cost(held())) };
+    got.dropped = got.touched || got.builds > 0;
+    console.log(JSON.stringify(got));
+    fs.appendFileSync(path.join(root, "mac.jsonl"), JSON.stringify(got) + "\n");
+    if (!got.dropped) return;
+  }
+}
+
+async function round() {
+  await open();
+  const { pid } = held();
+  await place("bot");
+  await sleep(10_000);
+  await clean("front", () => forward(pid));
+  let cover;
+  await clean("covered", async () => {
+    cover?.kill();
+    cover = spawn(path.join(root, "macwin"), ["cover", String(secs + 20)], { stdio: "ignore" });
+    await sleep(5000);
+    if (front().pid !== cover.pid) throw new Error("the cover is not in front");
+  });
+  cover.kill();
+  await forward(pid);
+  await clean("minimised", async () => {
+    helper("minimise", pid);
+    await sleep(5000);
+    if (JSON.parse(helper("window", pid)).shown) throw new Error("the window is still on screen");
+  });
+  helper("restore", pid);
+  await verbs.close();
 }
 
 const verbs = {
   open,
+  round,
+  place: () => place(arg),
+  async watch() {
+    for (const end = Date.now() + minutes * 60_000; Date.now() < end; await sleep(30_000)) {
+      fs.appendFileSync(path.join(root, "front.log"), JSON.stringify({ at: new Date().toISOString(), ...front(), load: os.loadavg()[0] }) + "\n");
+    }
+  },
   async cost() {
     console.log(JSON.stringify({ label: arg ?? "", ...(await cost(held())) }));
   },
@@ -105,7 +192,7 @@ const verbs = {
       mb.push(memory(pids(held())));
       if (n < minutes) await sleep(60_000);
     }
-    console.log(JSON.stringify({ label: "soak", mb, ...(await cost(held())) }));
+    console.log(JSON.stringify({ label: "soak", minutes: mb, ...(await cost(held())) }));
   },
   async close() {
     const { pid } = held();
