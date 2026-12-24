@@ -474,6 +474,45 @@ fn a_press_on_a_fields_padding_or_lock_is_the_fields() {
 }
 
 #[test]
+fn a_wrong_try_from_the_button_leaves_the_caret_in_the_field() {
+    let mut rt = window("locked");
+    rt.update(|app, tx| state::unlock(app, LOCAL, tx));
+    rt.frame(1.0 / 60.0);
+    let field = crate::card::value_key(LOCAL, 0);
+    rt.click(&field);
+    rt.frame(1.0 / 60.0);
+    rt.key(KeyEvent {
+        key: Key::Text("wrong".into()),
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    rt.click_by_role("button", "Unlock");
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(sent().iter().any(|(cmd, _)| cmd == "unlock_vault"));
+    assert_eq!(focused(&rt).as_deref(), Some(field.as_str()));
+}
+
+#[test]
+fn a_field_on_its_way_keeps_the_caret_and_takes_no_typing() {
+    let mut rt = window("locked");
+    rt.update(|app, tx| state::unlock(app, LOCAL, tx));
+    rt.frame(1.0 / 60.0);
+    let field = crate::card::value_key(LOCAL, 0);
+    rt.click(&field);
+    rt.frame(1.0 / 60.0);
+    rt.update(|app, _| app.part_mut::<State>().cards.get_mut(LOCAL).unwrap().busy = true);
+    rt.frame(1.0 / 60.0);
+    rt.key(KeyEvent {
+        key: Key::Text("x".into()),
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(focused(&rt).as_deref(), Some(field.as_str()));
+    assert!(card(&rt.state).values[0].is_empty());
+}
+
+#[test]
 fn down_opens_a_menu_and_a_lock_takes_it_away() {
     let mut rt = window("open");
     let menu = format!("secret-menu/{LOCAL}/NPM_TOKEN");

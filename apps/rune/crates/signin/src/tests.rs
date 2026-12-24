@@ -688,8 +688,14 @@ fn the_word_key_focuses_its_field() {
     let mut rt = drawn(told(SignInAgent::Codex));
     rt.click("sign-in/t/choice/method/api_key");
     settle(&mut rt);
-    rt.click("sign-in/t/choice/method/api_key");
+    assert_eq!(
+        focused(&rt),
+        "sign-in/t/choice/key/text",
+        "a press beside it leaves it the caret"
+    );
+    rt.click("sign-in/t/choice/provider");
     settle(&mut rt);
+    hit(&mut rt, Key::Escape);
     assert_ne!(focused(&rt), "sign-in/t/choice/key/text");
     rt.click("sign-in/t/choice/key/text/label");
     settle(&mut rt);
@@ -900,4 +906,42 @@ fn a_form_hears_of_its_ways_in_only_while_it_wants_them() {
     want(&mut app, "xai");
     assert_eq!(waiting(), [""; 0]);
     assert_eq!(app.part_mut::<Heard>().0, [1]);
+}
+
+/// A login whose site hands back a code to paste.
+fn pasting() -> Runtime<App> {
+    let mut app = app();
+    sign_in(&mut app, SignInAgent::Claude);
+    let reply = json!({ "url": "https://claude.ai/oauth", "code": null });
+    answer(&mut app, "agent_login_start", Ok(reply));
+    drawn(app)
+}
+
+#[test]
+fn a_code_sent_from_the_button_keeps_the_caret() {
+    let mut rt = pasting();
+    let field = "sign-in/t/code/text";
+    rt.click(field);
+    settle(&mut rt);
+    hit(&mut rt, Key::Text("c0de".into()));
+    rt.click_by_role("button", "Sign in");
+    settle(&mut rt);
+    assert_eq!(focused(&rt), field, "while the code is checked");
+    hit(&mut rt, Key::Text("more".into()));
+    rt.update(|app, _| assert_eq!(dialog::dialog(app, "t").unwrap().code.text, "c0de"));
+}
+
+#[test]
+fn a_press_on_the_dialog_leaves_the_caret_in_the_code() {
+    let mut rt = pasting();
+    rt.click("sign-in/t/code/text");
+    settle(&mut rt);
+    // Its foot, beside the buttons.
+    let (_, y) = rt.find("sign-in/t/cancel").unwrap();
+    let x = rt.find("sign-in/t/code/text").unwrap().0 - 100.0;
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+    assert_eq!(focused(&rt), "sign-in/t/code/text");
 }

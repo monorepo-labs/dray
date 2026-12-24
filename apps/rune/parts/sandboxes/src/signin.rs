@@ -5,11 +5,12 @@
 
 use std::time::Duration;
 
-use rune::{El, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input};
+use rune::{El, TextEdit, TextStyle, Tx, col, el, icon, row, text};
 use ui_base::cloud::{Answer, Error, LOCAL, SandboxApi, SignInAgent, SignInProgress, SignInState, provider_of};
 use ui_base::icons::{dray, lucide};
-use ui_base::kit::{Button, Dialog, FieldState, Look, Size, Variant, input, input_box, spinner};
+use ui_base::kit::{Button, Dialog, Input, Size, Variant, spinner};
 use ui_base::{App, fade, json, radius, type_};
+use ui_vault::{keep_caret, secret_field, secret_form};
 
 use crate::agents::{agent_label, wire_name};
 use crate::marks::{self, titled};
@@ -200,6 +201,9 @@ fn progressed(app: &mut App, beat: u64, reply: Result<Option<SignInProgress>, Er
     }
 }
 
+const CODE_FIELD: &str = "sign-in/code/text";
+const KEY_FIELD: &str = "sign-in/key/text";
+
 fn send_code(app: &mut App, tx: &mut Tx) {
     let Some(s) = signing(app) else { return };
     let code = s.code.text.clone();
@@ -207,6 +211,7 @@ fn send_code(app: &mut App, tx: &mut Tx) {
         return;
     };
     tx.instant();
+    keep_caret(app, &[CODE_FIELD.into()], tx);
     note(
         app,
         SignInProgress {
@@ -228,7 +233,7 @@ fn pick_method(app: &mut App, method: Option<AuthOption>, tx: &mut Tx) {
     tx.instant();
     if s.pick.method.is_some() != keyed {
         if !keyed {
-            tx.focus("sign-in/key/text", tx.by_keys());
+            tx.focus(KEY_FIELD, tx.by_keys());
         }
         begin(app);
     }
@@ -434,7 +439,8 @@ fn form(app: &App, s: &Signing) -> Option<El> {
         save = save.leading(spinner(14.0, look.c.button_primary_foreground));
     }
     let save = row().w_full().justify_end().child(save.build(look).on_press(save_key));
-    Some(col().w_full().gap(12.0).children(form).child(save))
+    let form = col().w_full().gap(12.0).children(form).child(save);
+    Some(secret_form(app, form, &[KEY_FIELD.into()]))
 }
 
 /// `text-base` at 14px here, spaced out so a code is read letter by letter.
@@ -482,57 +488,30 @@ fn at_the_page(app: &App, s: &Signing, p: &SignInProgress, url: &str) -> Vec<El>
         );
     }
     if p.paste {
-        let field = if checking {
-            sent_code(look, &s.code)
-        } else {
-            input(look, "sign-in/code", &s.code, "Code", |field| {
-                field
-                    .secure()
+        let field = Input::new("sign-in/code", &s.code, "Code")
+            .secure()
+            .busy(checking)
+            .build(look, |field| {
+                let field = field
                     .on_edit_opt(|app: &mut App| signing(app).map(|s| &mut s.code))
-                    .on_submit(send_code)
-            })
-        };
+                    .on_submit(send_code);
+                secret_field(CODE_FIELD, field)
+            });
         let done = Button::new("sign-in/done")
             .label("Done")
             .disabled(checking || s.code.text.trim().is_empty())
             .build(look)
             .on_press(send_code);
-        all.push(
-            row()
-                .key("sign-in/paste-row")
-                .w_full()
-                .gap(8.0)
-                .items_center()
-                .child(field.grow(1.0))
-                .child(done),
-        );
+        let form = row()
+            .key("sign-in/paste-row")
+            .w_full()
+            .gap(8.0)
+            .items_center()
+            .child(field.grow(1.0))
+            .child(done);
+        all.push(secret_form(app, form, &[CODE_FIELD.into()]));
     }
     all
-}
-
-/// The code's field while it is checked: the kit's own input has no disabled look.
-fn sent_code(look: &Look, code: &TextEdit) -> El {
-    let c = &look.c;
-    let style = TextStyle {
-        tracking: 0.0,
-        weight: 400.0,
-        ..CODE
-    };
-    let field = text_input(code, style)
-        .key("sign-in/code/text")
-        .single_line()
-        .secure()
-        .disabled(true)
-        .color(c.foreground)
-        .placeholder("Code", c.muted_foreground)
-        .label("Code")
-        .grow(1.0)
-        .no_focus_ring();
-    let state = FieldState {
-        disabled: true,
-        ..FieldState::default()
-    };
-    input_box(look, "sign-in/code", state, field)
 }
 
 /// A field that only shows the code, to be read or selected.
