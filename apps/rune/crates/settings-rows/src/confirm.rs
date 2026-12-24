@@ -152,7 +152,9 @@ mod tests {
     }
 
     fn view(app: &App, cx: &mut Cx<App>) -> El {
+        // As the app's own view sets them.
         cx.web_focus();
+        cx.no_focus_rescue();
         let look = app.look();
         let test = app.part::<Test>().unwrap();
         if !test.asking {
@@ -211,6 +213,8 @@ mod tests {
         press(&mut rt, Key::Enter);
         assert_eq!(state(&rt), (true, 1));
         rt.update(|app, _| app.part_mut::<Test>().busy = true);
+        press(&mut rt, Key::Enter);
+        assert_eq!(state(&rt), (true, 1));
         rt.frame(1.0 / 60.0);
         let x = 90.0; // On the verb: Cancel is 62 wide.
         rt.pointer_move(x, 14.0);
