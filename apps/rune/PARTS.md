@@ -852,7 +852,7 @@ Files: `components/settings/AccountsSettings.tsx` `components/settings/AcpAgents
 
 The Dray account card and the assistants connected to it. **Done.** `settings` draws the card over its tabs; the assistants wait on `servers` to draw `Place::Assistants` under its notes.
 
-Stand-ins to swap out as their jobs land: `marks.rs` (`icons`, #2571) and the link read in `account.rs` (`machines`).
+A stand-in to swap out as `machines` lands: the link read in `account.rs`.
 
 Files: `components/settings/AccountCard.tsx` `components/settings/AssistantsSettings.tsx` `hooks/useAssistants.ts` `lib/assistants.ts`
 

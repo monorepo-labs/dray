@@ -6,14 +6,14 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use rune::{El, Side, Tx, col, el, icon, row, text};
-use ui_base::icons::{dray, lucide};
+use ui_base::icons::{AgentIcon, dray, lucide};
 use ui_base::kit::{At, Button, Dialog, Entry, Item, Menu, Size, Variant, menu_trigger};
 use ui_base::{App, error_text, json, radius, type_};
 use ui_settings_rows::{CancelOrConfirm, CardRow, IconTile, Section, card, prompts};
 
 use crate::model::{Assistant, AssistantServer, Assistants, Reach, mark_of, reach_said, server_label, used_said};
 use crate::roster::{Change, Roster, Ticket};
-use crate::{account, later, marks};
+use crate::{account, later};
 
 /// How long a copy button says so.
 const COPIED: Duration = Duration::from_millis(1600);
@@ -232,7 +232,7 @@ fn list(app: &App, who: &str, found: &Assistants) -> El {
 fn assistant_row(app: &App, assistant: &Assistant, servers: &[AssistantServer]) -> El {
     let look = app.look();
     let glyph = match mark_of(&assistant.name) {
-        Some(mark) => marks::agent(look, mark, 16.0),
+        Some(mark) => AgentIcon::new(mark).brand().el(16.0, look.c.foreground),
         None => icon(&lucide::BOT, 16.0).color(look.c.foreground),
     };
     let error = state(app).roster.error.as_ref().filter(|(id, _)| *id == assistant.id);

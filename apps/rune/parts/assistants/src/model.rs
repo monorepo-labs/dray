@@ -1,6 +1,7 @@
 //! What drayhq.com says of the assistants on an account (`lib/assistants.ts`).
 
 use serde::{Deserialize, Serialize};
+use ui_base::dray_core::harness::Harness;
 use ui_base::store::time::relative;
 
 /// Remote MCP's UI. `dray_proto::REMOTE_MCP` is the server's half; flip both together.
@@ -69,24 +70,17 @@ pub struct Assistants {
     pub servers: Vec<AssistantServer>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Mark {
-    Claude,
-    OpenAi,
-    Grok,
-}
-
 /// Whose mark an assistant wears, or `None` for one Dray has none for: another
 /// company's would say it is somebody it isn't.
-pub fn mark_of(name: &str) -> Option<Mark> {
+pub fn mark_of(name: &str) -> Option<Harness> {
     let name = name.trim().to_lowercase();
     let is = |makers: &[&str]| makers.iter().any(|m| name.starts_with(m));
     if is(&["claude"]) {
-        Some(Mark::Claude)
+        Some(Harness::ClaudeCode)
     } else if is(&["chatgpt", "codex", "openai"]) {
-        Some(Mark::OpenAi)
+        Some(Harness::Codex)
     } else if is(&["grok"]) {
-        Some(Mark::Grok)
+        Some(Harness::Grok)
     } else {
         None
     }
@@ -158,10 +152,10 @@ mod tests {
         assert_eq!(
             ["Claude Code", "ChatGPT", "codex", "Grok", "Cursor", "Not Claude"].map(mark_of),
             [
-                Some(Mark::Claude),
-                Some(Mark::OpenAi),
-                Some(Mark::OpenAi),
-                Some(Mark::Grok),
+                Some(Harness::ClaudeCode),
+                Some(Harness::Codex),
+                Some(Harness::Codex),
+                Some(Harness::Grok),
                 None,
                 None
             ]
