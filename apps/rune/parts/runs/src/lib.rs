@@ -75,8 +75,9 @@ fn open_tab(app: &mut App, session: &str, id: &str) {
 }
 
 /// Whether the titlebar's row is this session's own, so a tab has somewhere to go.
+/// One open in a bot's row is not: the row is the bot's.
 fn has_row(app: &App, session: &str) -> bool {
-    app.nav.session.as_deref() == Some(session)
+    app.nav.session.as_deref() == Some(session) && app.nav.row.is_none()
 }
 
 fn of_bot(app: &App, session: &str) -> bool {

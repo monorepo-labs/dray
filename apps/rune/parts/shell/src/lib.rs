@@ -9,7 +9,7 @@ use rune::{Cursor, El, KeyEvent, Tx, col, el, row};
 use ui_base::icons::{dray, hero, lucide};
 use ui_base::kit::{Button, Size, Variant, grow, shadows};
 use ui_base::{
-    App, Page, Part, Place, Shortcut, keycaps, label, pressed, radius,
+    Action, App, Page, Part, Place, Shortcut, keycaps, label, pressed, radius,
     shell::{EDGE, GAP, TITLEBAR},
 };
 
@@ -34,7 +34,7 @@ impl Part for Shell {
         if is(Shortcut::SidebarToggle) {
             toggle_sidebar(app);
         } else if is(Shortcut::Settings) {
-            app.nav.page = Page::Settings;
+            app.act(Action::Go(Page::Settings), tx);
         } else {
             return false;
         }
@@ -111,7 +111,7 @@ fn titlebar(app: &App, sidebar: Option<f32>) -> El {
     match sidebar {
         Some(width) => {
             let gear = tool("settings", Shortcut::Settings, &hero::COG6_TOOTH, 16.0)
-                .on_press(|app: &mut App| app.nav.page = Page::Settings);
+                .on_press(|app: &mut App, tx: &mut Tx| app.act(Action::Go(Page::Settings), tx));
             lead = lead.w(width.max(LEAD)).pr(8.0).child(grow()).child(gear);
         }
         None => lead = lead.w(LEAD),
