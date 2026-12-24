@@ -536,3 +536,78 @@ mod going {
         assert_eq!(said(&mut rt), ["focus false", "focus true"]);
     }
 }
+
+mod transcripts {
+    use ui_store::fixture::{event_json, session_json};
+
+    use super::*;
+
+    const AT: &str = "2026-01-01T00:00:00Z";
+
+    fn card(id: &str, seq: u64) -> Value {
+        event_json(
+            "s",
+            id,
+            seq,
+            json!({ "type": "permission_requested", "requestId": id, "toolUseId": "t", "toolName": "Bash", "input": {}, "options": [] }),
+        )
+    }
+
+    fn secret(id: &str, seq: u64) -> Value {
+        event_json(
+            "s",
+            id,
+            seq,
+            json!({ "type": "secret_requested", "requestId": id, "name": "TOKEN", "reason": "to push" }),
+        )
+    }
+
+    /// `s` open on `events`, with its turn running.
+    fn open(app: &mut App, events: Value) {
+        let mut snapshot = session_json("s", "One", AT, json!({ "status": "in_progress" }));
+        app.store.land_sessions(json!([snapshot.clone()]));
+        snapshot["events"] = events;
+        app.store.land_transcript("s", Ok(snapshot));
+    }
+
+    fn asks(app: &App) -> Vec<String> {
+        let transcript = app.transcript("s").expect("an open chat");
+        transcript.asks.iter().map(|a| a.id.clone()).collect()
+    }
+
+    #[test]
+    fn open_cards_of_every_kind_are_one_list_in_order() {
+        let mut app = App::bare();
+        open(&mut app, json!([secret("logged", 2)]));
+        for event in [card("before", 1), card("after", 3)] {
+            app.store.event("agent_event", &event);
+        }
+        assert_eq!(asks(&app), ["before", "logged", "after"]);
+        let decided = json!({ "type": "permission_decided", "requestId": "before", "toolUseId": "t", "behavior": "allow", "label": "Allow" });
+        app.store.event("agent_event", &event_json("s", "d", 4, decided));
+        assert_eq!(asks(&app), ["logged", "after"]);
+    }
+
+    #[test]
+    fn a_reconnect_that_swaps_the_cards_draws_the_new_ones() {
+        let mut app = App::bare();
+        open(&mut app, json!([]));
+        app.store.event("agent_event", &card("old", 1));
+        assert_eq!(asks(&app), ["old"]);
+        app.store.event(
+            "live_state",
+            &json!({ "asks": [card("new", 2)], "tasks": [], "queued": [] }),
+        );
+        assert_eq!(asks(&app), ["new"]);
+    }
+
+    #[test]
+    fn a_chat_let_go_and_opened_again_is_worked_out_afresh() {
+        let mut app = App::bare();
+        open(&mut app, json!([secret("a", 1)]));
+        assert_eq!(asks(&app), ["a"]);
+        app.store.chats.clear();
+        open(&mut app, json!([secret("b", 1)]));
+        assert_eq!(asks(&app), ["b"]);
+    }
+}

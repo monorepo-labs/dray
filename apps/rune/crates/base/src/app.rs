@@ -1,13 +1,16 @@
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
 
-use dray_core::store::SessionIndexItem;
+use dray_core::store::{SessionIndexItem, SessionStatus};
 use rune::{AppHandle, El, KeyEvent, Tx};
 use serde_json::{Value, json};
 use ui_kit::{At, Layer};
 use ui_store::{Link, Load, PAGE_TURNS, Read, Store, time};
 use ui_theme::{Palette, Theme, shell};
+use ui_turns::Transcript;
 use ui_wire::{Reply, Signal, Wire, error_text};
 
 use crate::digits::Jump;
@@ -71,8 +74,18 @@ pub struct App {
     told: Option<String>,
     /// Counts notices opened, so of two still being looked up the later one wins.
     notices: u64,
+    transcripts: RefCell<HashMap<String, Built>>,
     /// A snapshot's own view, in place of the whole window.
     pub(crate) stage: Option<((f32, f32), View_)>,
+}
+
+/// A transcript as last worked out, and what it was worked out from.
+struct Built {
+    version: u64,
+    live: bool,
+    tasks: HashSet<String>,
+    asks: Vec<String>,
+    transcript: Rc<Transcript>,
 }
 
 impl App {
@@ -97,6 +110,7 @@ impl App {
             under_settings: Page::default(),
             told: None,
             notices: 0,
+            transcripts: RefCell::default(),
             stage: None,
         }
     }
@@ -180,6 +194,39 @@ impl App {
     /// The theme to draw with.
     pub fn look(&self) -> &Theme {
         &self.looks[self.dark() as usize]
+    }
+
+    /// A session's turns, runs and results, worked out once for everything that
+    /// draws them. `None` where its chat was never opened; one still loading has
+    /// no turns yet.
+    pub fn transcript(&self, id: &str) -> Option<Rc<Transcript>> {
+        let chat = self.store.chats.get(id)?;
+        let live = self.store.status_of(id) == SessionStatus::InProgress;
+        let tasks = self.store.tasks.get(id).into_iter().flatten();
+        let tasks: HashSet<_> = tasks.map(|t| t.task_id.clone()).collect();
+        // A reconnect swaps the open cards without touching the chat's version.
+        let asks: Vec<_> = self.store.asks_of(id).map(|a| a.id.clone()).collect();
+        let mut built = self.transcripts.borrow_mut();
+        if let Some(b) = built.get(id)
+            && (b.version, b.live, &b.tasks, &b.asks) == (chat.version, live, &tasks, &asks)
+        {
+            return Some(b.transcript.clone());
+        }
+        built.retain(|id, _| self.store.chats.contains_key(id));
+        // Permission and question cards are never logged, so the store keeps them
+        // apart. `build` puts them among the logged ones by `seq`.
+        let open = self.store.asks_of(id).cloned().map(Arc::new);
+        let log: Vec<_> = chat.events.iter().cloned().chain(open).collect();
+        let transcript = Rc::new(Transcript::build(&log, live, &tasks));
+        let kept = Built {
+            version: chat.version,
+            live,
+            tasks,
+            asks,
+            transcript: transcript.clone(),
+        };
+        built.insert(id.into(), kept);
+        Some(transcript)
     }
 
     /// The first part that answers `place`.
