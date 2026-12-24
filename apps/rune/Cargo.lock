@@ -3234,6 +3234,7 @@ dependencies = [
  "ui-issues",
  "ui-prs",
  "ui-signin",
+ "ui-splits",
  "ui-text",
 ]
 
@@ -3315,6 +3316,7 @@ dependencies = [
  "ui-base",
  "ui-code",
  "ui-markdown",
+ "ui-splits",
  "ui-text",
 ]
 
@@ -3646,6 +3648,7 @@ dependencies = [
  "serde_json",
  "ui-base",
  "ui-prs",
+ "ui-splits",
 ]
 
 [[package]]
@@ -3662,9 +3665,18 @@ dependencies = [
 name = "part-splits"
 version = "0.1.0"
 dependencies = [
+ "part-changes",
+ "part-composer",
+ "part-shell",
+ "part-tabs",
+ "part-tools",
+ "part-transcript",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-docs",
+ "ui-prs",
+ "ui-splits",
 ]
 
 [[package]]
@@ -3676,6 +3688,7 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-splits",
 ]
 
 [[package]]
@@ -6434,6 +6447,15 @@ dependencies = [
  "serde_json",
  "ui-base",
  "ui-vault",
+]
+
+[[package]]
+name = "ui-splits"
+version = "0.1.0"
+dependencies = [
+ "rune",
+ "serde_json",
+ "ui-base",
 ]
 
 [[package]]

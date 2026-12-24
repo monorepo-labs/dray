@@ -117,22 +117,26 @@ fn forget(app: &mut App, key: &str, path: &str) {
     app.part_mut::<State>().shown.bodies.remove(&(key.into(), path.into()));
 }
 
-pub fn drop_bodies(app: &mut App, keep: impl Fn(&str) -> bool) {
-    app.part_mut::<State>().shown.bodies.retain(|(key, _), _| keep(key));
+pub fn drop_bodies(app: &mut App, keep: impl Fn(&str, &str) -> bool) {
+    app.part_mut::<State>()
+        .shown
+        .bodies
+        .retain(|(key, path), _| keep(key, path));
 }
 
-/// Lets go of what closed files held, and stops a video that is not in front.
+/// Lets go of what closed files held, and stops a video that is not in front
+/// nor in a card of its own.
 pub fn prune(app: &mut App, key: &str) {
     let held = app.store.files.of(key);
     let open: Vec<String> = held.open.iter().map(|f| f.path.clone()).collect();
     let front = held.active.clone();
+    let cards = crate::state(app).cards.clone();
+    let shown = |path: &String| Some(path) == front.as_ref() || cards.iter().any(|(k, p)| k == key && p == path);
     let bodies = &mut app.part_mut::<State>().shown.bodies;
     bodies.retain(|(files, path), _| files != key || open.contains(path));
     let restart: Vec<(String, String)> = bodies
         .iter()
-        .filter(|((files, path), body)| {
-            files == key && Some(path) != front.as_ref() && matches!(body, Body::Video(v) if v.started())
-        })
+        .filter(|((files, path), body)| files == key && !shown(path) && matches!(body, Body::Video(v) if v.started()))
         .filter_map(|((_, path), body)| match body {
             Body::Video(v) => Some((path.clone(), v.path().to_string())),
             _ => None,
@@ -245,6 +249,17 @@ pub fn viewer(app: &App, key: &str) -> El {
                 .selectable(true),
         );
     };
+    shown(app, key, file, pane_key(key), true)
+}
+
+/// One open file in a split card of its own, whichever is in front.
+pub fn split(app: &App, key: &str, path: &str) -> Option<El> {
+    let file = app.store.files.of(key).get(path)?;
+    let card = col().key(format!("filepane:{path}")).w_full().grow(1.0).min_h(0.0);
+    Some(card.child(shown(app, key, file, format!("filepane:{key}/{path}"), false)))
+}
+
+fn shown(app: &App, key: &str, file: &OpenFile, pane_id: String, front: bool) -> El {
     if is_markdown(&file.path) {
         // Its draft first: edits outlive a file that has gone or grown.
         if let Some(doc) = app.draw(Place::FileDoc(key, &file.path)) {
@@ -255,20 +270,20 @@ pub fn viewer(app: &App, key: &str) -> El {
         }
     }
     let pane = col()
-        .key(pane_key(key))
+        .key(pane_id.clone())
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .scroll_xy()
         .on_layout({
-            let key = key.to_string();
+            let id = pane_id.clone();
             move |app: &mut App, [_, _, w, _]: [f32; 4]| {
-                app.part_mut::<State>().shown.pane.insert(key.clone(), w);
+                app.part_mut::<State>().shown.pane.insert(id.clone(), w);
             }
         });
-    let pane = followed(app, key, pane);
-    let width = state(app).shown.pane.get(key).copied().unwrap_or(0.0);
+    let pane = if front { followed(app, key, pane) } else { pane };
+    let width = state(app).shown.pane.get(&pane_id).copied().unwrap_or(0.0);
     let body = body(app, key, &file.path);
     pane.child(match &file.state {
         FileState::Loading => note(app, "Loading…", false),

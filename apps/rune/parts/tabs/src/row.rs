@@ -297,6 +297,8 @@ pub struct Item {
     pub prefetch: Option<String>,
     /// The view of a tab some other part keeps.
     pub view: Option<View>,
+    /// A split group, drawn as one tab: its members as the cards sit.
+    pub group: Option<Vec<ui_splits::row::Tab>>,
 }
 
 impl Item {
@@ -317,6 +319,7 @@ impl Item {
             machine: None,
             prefetch: None,
             view: None,
+            group: None,
         }
     }
 
@@ -370,8 +373,77 @@ pub fn project_title(path: &str) -> String {
     trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed).into()
 }
 
-/// Every tab of the row, in its order, and the order brought up to date.
+/// The tabs the row draws, a split group being one of them.
 pub fn items(app: &App, row: &Row) -> Vec<Item> {
+    let all = all_items(app, row);
+    ui_splits::row::fold(
+        app,
+        &row.id,
+        all,
+        &stand_ins(app, row),
+        |i| member(app, i),
+        |item, held| {
+            // The tab itself answers a press and a drag alone: no middle click, no
+            // menu, and no page's colour.
+            (item.renames, item.closes, item.duplicates, item.fill) = (false, false, false, None);
+            item.group = Some(held);
+        },
+    )
+}
+
+/// A tab as its group and its card know it.
+fn member(app: &App, item: &Item) -> ui_splits::row::Tab {
+    let icon = match &item.icon {
+        Icon::Mark(mark) => mark.el(app, app.look().c.muted_foreground),
+        Icon::Theirs(e) => e.clone(),
+    };
+    ui_splits::row::Tab {
+        key: item.key.clone(),
+        icon,
+        label: item.label.clone(),
+        active: item.active,
+        closes: item.closes && !item.locked,
+        prefetch: item.prefetch.clone(),
+    }
+}
+
+/// A bot's picks by their stand-ins, which name one split out even while its
+/// files hold its place in the row.
+fn stand_ins(app: &App, row: &Row) -> Vec<ui_splits::row::Tab> {
+    let Some(bot) = row.bot() else { return Vec::new() };
+    let up = own_view(app, row) == Some(View::Pick);
+    let picks = rows(app).picks.get(bot).into_iter().flatten();
+    let tab = |pick: &Pick| {
+        let mark = match pick.kind {
+            PickKind::Changes => Mark::Diff,
+            PickKind::Files => Mark::Folder,
+        };
+        let lit = up && rows(app).pick_lit.get(bot) == Some(&pick.id);
+        member(
+            app,
+            &Item::new(
+                format!("pick:{}", pick.id),
+                mark,
+                pick_title(app, bot, &pick.target),
+                lit,
+            ),
+        )
+    };
+    picks.map(tab).collect()
+}
+
+/// Tells the split cards what the row holds now. Answers whether it moved one.
+pub fn split(app: &mut App, row: &Row) -> bool {
+    if ui_splits::of(app).is_none_or(|s| s.panes.groups(&row.id).is_empty()) {
+        return false;
+    }
+    let tabs: Vec<_> = all_items(app, row).iter().map(|i| member(app, i)).collect();
+    let loaded = app.tabs(View::Browser, browser_of(app, &row.id)).is_some();
+    ui_splits::row::sync(app, &row.id, &tabs, &stand_ins(app, row), loaded)
+}
+
+/// Every tab of the row, in its order, and the order brought up to date.
+pub fn all_items(app: &App, row: &Row) -> Vec<Item> {
     let rows = rows(app);
     let own = own_view(app, row);
     let bot = row.bot();
@@ -384,17 +456,19 @@ pub fn items(app: &App, row: &Row) -> Vec<Item> {
     });
 
     let mut present = Vec::new();
+    let grid = ui_splits::groups::active(app);
     let busy = working(app, &row.id) && own != Some(View::Chat);
     present.push(Item {
         closes: false,
         // A bot's chat is renamed with the bot.
-        renames: item_of(app, &row.id).is_some_and(|i| app.store.bot_at(&i.cwd).is_none()),
+        renames: grid.is_none() && item_of(app, &row.id).is_some_and(|i| app.store.bot_at(&i.cwd).is_none()),
         // A bot's chat, out of view while one of its tasks is lit.
         prefetch: bot.map(|_| row.id.clone()),
         ..Item::new(
             "chat",
             if busy { Mark::Working } else { Mark::Chat },
-            chat_label(app, &row.id),
+            // Over a grid each pane already names its own session.
+            grid.map_or_else(|| chat_label(app, &row.id), |g| g.name()),
             own == Some(View::Chat),
         )
     });

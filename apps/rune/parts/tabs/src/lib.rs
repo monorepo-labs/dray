@@ -54,6 +54,7 @@ impl Part for Tabs {
             Place::Titlebar => strip::titlebar(app),
             Place::View(View::Pick, _) => pick::body(app),
             Place::PickHead(key) => pick::head(app, key),
+            Place::TabBody(_, key) => pick::split(app, key.strip_prefix("pick:")?),
             _ => None,
         }
     }
