@@ -122,6 +122,8 @@ pub enum Place<'a> {
     ServerAgents(&'a str),
     /// A Tailscale control inside a server's row.
     Tailscale(Tailscale<'a>),
+    /// The panel beside the issues and pull requests pages: its frame.
+    PagePanel(Page),
     /// What the panel beside a page holds: the picked row's details, or `None` with none picked.
     Detail(Page),
     /// One issue's own text, people and comments, for the issues page's panel.
@@ -133,6 +135,8 @@ pub enum Place<'a> {
     SandboxBases(&'a str),
     /// The marketplace's section, at the foot of Settings' Sandboxes tab.
     PluginMarket,
+    /// The titlebar's button that opens and shuts the panel.
+    PanelToggle,
     /// The files pinned to a composer, over its text. Takes no room while there
     /// are none, but the composer draws it always: that is how it says where it sends.
     Attachments(Tray<'a>),
