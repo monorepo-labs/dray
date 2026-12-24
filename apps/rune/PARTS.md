@@ -227,8 +227,6 @@ Files: `components/IssueLabelChip.tsx` `components/IssueMenus.tsx` `hooks/useIss
 
 The rows, cards and confirms every Settings tab is made of, the tab list, the org badge, copy prompts. **Done.** A tab puts a control beside the page's title with `header_action` (`header_lead` ahead of it), and `settings` draws the tab inside `with_heading` to collect it. A list that drags is `RowReorder`; move its `Writing` into the write's reply. Two stand-ins to swap out: `slide.rs` for `kit-lists`' drag to reorder, and `badge_of` in `org.rs` for `machines`' port of `lib/serverOrgs.ts`. See it with `./snap settings-rows`.
 
-From `settings`: `parts/settings/src/rows.rs` holds first cuts of these rows. Take what fits, then delete it.
-
 Files: `components/settings/SettingRow.tsx` `components/settings/SettingsCard.tsx` `components/settings/InRowConfirm.tsx` `components/settings/headerAction.tsx` `components/settings/rowReorder.tsx` `components/settings/CommandChip.tsx` `components/settings/OrgBadge.tsx` `lib/settingsTabs.ts` `lib/copyPrompts.ts`
 
 ### signin
@@ -545,7 +543,7 @@ Files: `components/IssuePanel.tsx` `components/IssueAsset.tsx` `components/track
 
 The Settings page's frame, and Appearance, Composer and About.
 
-**Done.** A tab's part answers `Place::SettingsTab(id)`, with `SettingsHeader(id)` for what sits beside its title and `SettingsTitle(id)` to replace the title. Settings covers the window, so `Settings` is first in `PARTS` and only `APP_WIDE` chords work under it. Stand-ins: `rows.rs` until `settings-rows` lands, `open_with.rs` until `open-with` does, and the holiday dates.
+**Done.** A tab's part answers `Place::SettingsTab(id)`, and puts controls beside the title with `ui_settings_rows::header_action`. Settings covers the window, so `Settings` is first in `PARTS` and only `APP_WIDE` chords work under it. Stand-in: the holiday dates, until `ui_base::holiday` lands. The Browser row shows once `browser` answers `chromium_status`.
 
 Files: `components/SettingsPage.tsx` `components/ThemeSwatches.tsx`
 
