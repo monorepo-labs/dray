@@ -3122,9 +3122,15 @@ dependencies = [
 name = "part-right-panel"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "dray-proto",
+ "log",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-markdown",
+ "ui-open-with",
+ "ui-prs",
 ]
 
 [[package]]
@@ -5706,8 +5712,10 @@ dependencies = [
 name = "ui-kit"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
  "rune-kit-core",
+ "serde_json",
  "ui-base",
  "ui-icons",
  "ui-theme",

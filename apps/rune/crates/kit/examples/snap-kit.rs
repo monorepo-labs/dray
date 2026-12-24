@@ -1,4 +1,5 @@
-//! `./snap kit`: menus, the picker, lists, drag to reorder, confetti.
+//! `./snap kit`: menus, the picker, lists, drag to reorder, confetti, and every
+//! control from `kit/controls.rs`.
 //!
 //! Each scene is live, so `--script` can hover, click and drag in it.
 
@@ -12,6 +13,9 @@ use ui_base::kit::{
 use ui_base::rune::{Color, El, Shape, Side, TextEdit, Tx, canvas, col, el, icon, row, text};
 use ui_base::theme::{radius, type_};
 use ui_base::{App, snapshot};
+
+#[path = "kit/controls.rs"]
+mod controls;
 
 #[derive(Default)]
 struct Demo {
@@ -505,7 +509,7 @@ fn paper(_: &App) -> El {
 }
 
 fn main() {
-    snapshot::run(&[
+    let lists: &[snapshot::Scene] = &[
         ("menu", |app| {
             app.stage((420.0, 320.0), menus);
             app.open_menu("more", At::Key("more".into(), Side::Bottom));
@@ -561,5 +565,6 @@ fn main() {
             app.open_menu("rail", At::Key("rail".into(), Side::Right));
         }),
         ("confetti", |app| app.stage((960.0, 320.0), paper)),
-    ]);
+    ];
+    snapshot::run([lists, controls::SCENES].concat().leak());
 }
