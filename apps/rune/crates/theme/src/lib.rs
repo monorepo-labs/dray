@@ -153,6 +153,11 @@ impl Theme {
         self.sheet.color(name).unwrap_or(Color::TRANSPARENT)
     }
 
+    /// `var(--name, fallback)`: for a property only some palettes set.
+    pub fn var_or(&self, name: &str, fallback: Color) -> Color {
+        self.sheet.color(name).unwrap_or(fallback)
+    }
+
     /// A `box-shadow` custom property. Empty for `none` or an unset name.
     pub fn shadow(&self, name: &str) -> Vec<Shadow> {
         self.sheet.shadow(name)
