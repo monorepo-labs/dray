@@ -22,6 +22,10 @@ pub enum Entry<S: 'static> {
     Item(Item<S>),
     Label(String),
     Separator,
+    /// A line of the caller's own, which nothing picks.
+    Line(El),
+    /// Items side by side, sharing the width: a question's two answers.
+    Row(Vec<Item<S>>),
 }
 
 pub struct Item<S: 'static> {
@@ -34,6 +38,11 @@ pub struct Item<S: 'static> {
     act: Option<Act<S>>,
     sub: Vec<Entry<S>>,
     keep_open: bool,
+    content: Option<El>,
+    cap: Option<String>,
+    icon_size: f32,
+    filled: bool,
+    centred: bool,
 }
 
 impl<S: 'static> Item<S> {
@@ -48,6 +57,11 @@ impl<S: 'static> Item<S> {
             act: None,
             sub: Vec::new(),
             keep_open: false,
+            content: None,
+            cap: None,
+            icon_size: 16.0,
+            filled: false,
+            centred: false,
         }
     }
 
@@ -85,6 +99,30 @@ impl<S: 'static> Item<S> {
     /// Leaves the menu up when picked, as Delete does to ask "Are you sure?".
     pub fn keep_open(mut self) -> Self {
         self.keep_open = true;
+        self
+    }
+
+    /// Drawn in the label's place, which is still what a screen reader says.
+    pub fn content(mut self, content: El) -> Self {
+        self.content = Some(content);
+        self
+    }
+
+    /// A keycap at the row's end, for a key that picks it.
+    pub fn cap(mut self, cap: impl Into<String>) -> Self {
+        self.cap = Some(cap.into());
+        self
+    }
+
+    /// `context-menu.tsx` draws its items' glyphs at 14px, a submenu's own at 16.
+    pub fn icon_size(mut self, size: f32) -> Self {
+        self.icon_size = size;
+        self
+    }
+
+    /// Tinted at rest too, as the second press of a Delete is.
+    pub fn filled(mut self) -> Self {
+        self.filled = true;
         self
     }
 
@@ -211,6 +249,14 @@ impl<S: 'static> Rows<'_, S> {
                     .mb(4.0)
                     .fill(c.border)
                     .role("separator"),
+                Entry::Line(line) => line,
+                Entry::Row(items) => {
+                    let cell = |(n, mut item): (usize, Item<S>)| {
+                        item.centred = true;
+                        self.row(format!("{key}/{i}/{n}"), item, false, false).grow(1.0)
+                    };
+                    row().mt(4.0).gap(4.0).children(items.into_iter().enumerate().map(cell))
+                }
                 Entry::Label(label) => row()
                     .px(6.0)
                     .py(4.0)
@@ -246,16 +292,30 @@ impl<S: 'static> Rows<'_, S> {
             true => fade(c.destructive, if self.look.dark { 0.2 } else { 0.1 }),
             false => self.look.var("--accent"),
         };
+        let rest = if open {
+            lit
+        } else if item.filled {
+            fade(c.destructive, 0.1)
+        } else {
+            Color::TRANSPARENT
+        };
         let mut e = row()
             .px(6.0)
             .py(4.0)
             .gap(6.0)
             .items_center()
             .radius(radius::MD)
-            .fill(if open { lit } else { Color::TRANSPARENT })
-            .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
-            .child(text(item.label.clone()).font(self.font).color(ink).truncate())
-            .child(crate::grow());
+            .fill(rest)
+            .children(item.icon.map(|i| icon(i, item.icon_size).color(ink)));
+        let label = || text(item.label.clone()).font(self.font).color(ink).truncate();
+        e = match item.content {
+            Some(content) => e.child(content),
+            None if item.centred => e.justify_center().child(label()),
+            None => e.child(label()).child(crate::grow()),
+        };
+        if let Some(cap) = item.cap {
+            e = e.child(crate::kbd(self.look, &cap));
+        }
         if let Some(hint) = item.hint {
             e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
         }
