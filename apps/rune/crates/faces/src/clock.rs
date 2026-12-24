@@ -20,6 +20,7 @@ thread_local! {
     static NOW: Cell<f64> = const { Cell::new(0.0) };
     static SCALE: Cell<f32> = const { Cell::new(1.0) };
     static REDUCED: Cell<bool> = const { Cell::new(false) };
+    static HIDDEN: Cell<bool> = const { Cell::new(false) };
     static MOVERS: RefCell<Vec<Weak<dyn Mover>>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -44,12 +45,23 @@ pub(crate) fn join(mover: &Rc<dyn Mover>) {
 pub fn tick(clock: f64, tx: &mut Tx) {
     NOW.set(clock);
     SCALE.set(tx.scale());
+    if HIDDEN.get() {
+        return;
+    }
     MOVERS.with_borrow_mut(|all| all.retain(|m| m.strong_count() > 0));
     // Out of the borrow, since a mover may draw.
     let movers: Vec<_> = MOVERS.with_borrow(|all| all.iter().filter_map(Weak::upgrade).collect());
     let next = movers.iter().filter_map(|m| m.tick(clock)).reduce(f64::min);
     if let Some(due) = next {
         tx.wake_at(due);
+    }
+}
+
+/// Whether the window is off screen: hidden, minimised, or covered whole. Nothing
+/// here moves then, and it carries on where it stopped once the window is back.
+pub fn hide(on: bool, tx: &mut Tx) {
+    if HIDDEN.replace(on) && !on {
+        tx.wake_at(tx.clock());
     }
 }
 

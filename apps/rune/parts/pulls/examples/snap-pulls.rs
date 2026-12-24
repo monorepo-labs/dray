@@ -16,14 +16,22 @@ fn marks() -> Value {
     all.map(|p| p["mark"].clone()).collect()
 }
 
+/// A project as the server lists it.
+fn listed(path: &str, remote: Option<&str>) -> Value {
+    let mut project = serde_json::to_value(project(path)).expect("a project");
+    project["remote"] = json!(remote);
+    project
+}
+
 /// Every project with a GitHub remote, and a server that answers everything.
 fn setup(app: &mut App) {
     app.use_parts(&[&part_pulls::Pulls]);
     fixture::world(app);
     app.nav.page = Page::Pulls;
-    for (project, repo) in app.store.projects.iter_mut().zip(["dray", "site"]) {
-        project.remote = Some(format!("github.com/acme/{repo}"));
-    }
+    app.store.land_projects(json!([
+        listed(fixture::DRAY, Some("github.com/acme/dray")),
+        listed(fixture::SITE, Some("github.com/acme/site")),
+    ]));
     app.prefs.set("ade.pullsScope", "all");
     answer(app, &[]);
     app.stage((860.0, 640.0), page);
@@ -118,8 +126,10 @@ fn beside_react(app: &mut App) {
             }),
         )
     };
-    app.store.projects = vec![project(fixture::DRAY), project("dray://sandbox/home/ada/shop")];
-    app.store.projects[0].remote = Some("github.com/monorepo-labs/dray".into());
+    app.store
+        .land_projects(json!([listed(fixture::DRAY, Some("github.com/monorepo-labs/dray"))]));
+    let shop = json!([listed("dray://sandbox/home/ada/shop", None)]);
+    app.store.land_projects_of("sandbox", shop);
     app.store.land_bots(json!([]));
     app.store.land_sessions(json!([
         task("s-1340", "Plan and build the pull requests page", 1340, false),
@@ -158,7 +168,8 @@ fn main() {
         ("involving", setup),
         ("pulls-page-groups", |app| {
             everyone(app);
-            app.store.projects.push(project("dray://studio/home/ada/shop"));
+            let shop = json!([listed("dray://studio/home/ada/shop", None)]);
+            app.store.land_projects_of("studio", shop);
         }),
         ("pulls-page-narrow", narrow),
         ("pull-detail-start-box", |app| {
@@ -226,7 +237,7 @@ fn main() {
         }),
         ("no-projects", |app| {
             everyone(app);
-            app.store.projects.clear();
+            app.store.land_projects(json!([]));
             app.store.land_sessions(json!([]));
         }),
         ("failed", |app| {

@@ -21,7 +21,7 @@ use rune::El;
 use ui_theme::Theme;
 
 pub use avatar::{Avatar, Colour, Shape};
-pub use clock::{now, reduce_motion, tick};
+pub use clock::{hide, now, reduce_motion, tick};
 pub use face::{Face, Mood, Motion, face_of};
 pub use generated::{COLOURS, SHAPES};
 pub use marble::marble;

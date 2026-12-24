@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -38,7 +37,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
@@ -190,13 +188,11 @@ fun SignInCard(key: SessionKey, request: SecretRequest, asker: SecretParty?, mod
                             contentAlignment = Alignment.CenterStart,
                         ) {
                             if (pasted.isEmpty()) Text("Paste the code", style = Dray.Font.subhead.copy(color = Dray.tertiary), maxLines = 1)
-                            BasicTextField(
+                            HoldField(
                                 pasted, { pasted = it; error = null },
                                 Modifier.fillMaxWidth().semantics { contentDescription = "Code from ${signIn.service}" },
-                                enabled = !busy,
-                                singleLine = true,
+                                busy = busy,
                                 textStyle = Dray.Font.subhead,
-                                cursorBrush = SolidColor(Dray.text),
                                 // Hidden like a secret's value: it signs the agent in, so it must not show in a screen share.
                                 visualTransformation = PasswordVisualTransformation(),
                                 keyboardOptions = KeyboardOptions(
@@ -240,13 +236,7 @@ fun SignInCard(key: SessionKey, request: SecretRequest, asker: SecretParty?, mod
                 }
                 else -> actions()
             }
-            error?.let {
-                Text(
-                    sentence(it),
-                    if (signIn.paste) Modifier.padding(bottom = 12.dp) else Modifier,
-                    style = Dray.Font.footnote.copy(color = Dray.destructive),
-                )
-            }
+            error?.let { CardError(it, if (signIn.paste) Modifier.padding(bottom = 12.dp) else Modifier) }
         }
     }
 }

@@ -13,8 +13,8 @@ Every screen and behaviour of the React app (`apps/desktop/src`), cut into jobs 
 
 | | Jobs | React lines |
 |---|---|---|
-| Wave 1 | 26 | 42,413 |
-| Wave 2 | 38 | 49,925 |
+| Wave 1 | 26 | 42,214 |
+| Wave 2 | 38 | 50,124 |
 | Wave 3 | 22 | 22,120 |
 | All | 86 | 114,908 in 534 files |
 
@@ -92,9 +92,9 @@ Files: `App.tsx` `main.tsx` `components/CrashScreen.tsx` `hooks/useHotkey.ts` `h
 
 `crates/wire` · needs nothing · [cases](port/wire.md) · 796 lines
 
-The one door to every server. **Done**: attach, call and reconnect; routing by server, path or session, with paths qualified both ways; dropping a read; files over each server's `/file`, This Mac's too, which refuses all but attachments, recordings and a video `read_file` opened; uploads; asking an old server to restart; whether this machine is offline; the resync and keep folds. `cargo run -p ui-wire --example wire-log` shows it on a scratch server.
+The one door to every server. **Done**: attach, call and reconnect; routing by server, path or session, with paths qualified both ways; dropping a read; files over each server's `/file`, This Mac's too, which refuses all but attachments, recordings and a video `read_file` opened; uploads; asking an old server to restart; whether this machine is offline; the resync folds. `cargo run -p ui-wire --example wire-log` shows it on a scratch server.
 
-What others plug in: `machines` gives it the other servers (`Wire::reach`, `Wire::deliver`); a part answers the app commands it owns (`Wire::answer`), and one takes the server's own calls, `dray browser` first (`Wire::host`); `telemetry` hears failed calls (`Wire::on_failure`). `store-chats` and `store-index` fold with `ui_wire::resync` and `ui_wire::keep`; until then the store has a shorter version of its own.
+What others plug in: `machines` gives it the other servers (`Wire::reach`, `Wire::deliver`); a part answers the app commands it owns (`Wire::answer`), and one takes the server's own calls, `dray browser` first (`Wire::host`); `telemetry` hears failed calls (`Wire::on_failure`). The store has its own folds: nothing uses `ui_wire::resync`.
 
 On Windows nothing notices going offline mid-run yet: the watch there is a remote call failing, `network::suspect`, which nothing calls until `machines` does.
 
@@ -153,9 +153,10 @@ Bot faces, people, the working orb. **Done.** See them with `./snap faces`.
 - **An orb**: `Orb::new(OrbState::Searching).size(…).label(…).el(look)`; `orb` is the working one with no label, for beside words.
 - **A person**: `person_photo(look, name, size, url)`, with `avatar_url(email)` for a commit's author. The picture is fetched once it is on screen.
 - **The switchers' dots**: `dot_track`.
+- They rest while the window is off screen: `hide`, which `base` calls.
 - `set_finish` is the dev build's Faces switch; `sidebar-bots` draws the switch and keeps the pick.
 
-Files: `components/BotFace.css` `components/BotFace.tsx` `components/BotAvatar.tsx` `components/Avatar.tsx` `components/SessionAvatar.tsx` `components/Orb.tsx` `components/DotTrack.tsx` `hooks/useAvatar.ts` `lib/avatar.ts` `lib/botAvatar.ts` `lib/botShapes.ts` `lib/faceFinish.ts`
+Files: `components/BotFace.css` `components/BotFace.tsx` `components/BotAvatar.tsx` `components/Avatar.tsx` `components/SessionAvatar.tsx` `components/Orb.tsx` `components/DotTrack.tsx` `hooks/useAvatar.ts` `lib/avatar.ts` `lib/botAvatar.ts` `lib/botShapes.ts` `lib/faceFinish.ts` `lib/covered.ts`
 
 ### turns
 
@@ -203,13 +204,27 @@ Files: `components/chat/CodeView.tsx` `components/chat/DiffView.tsx` `components
 
 ### store-index
 
-`crates/store` (`lib` `order`, new `space` `drafts` `crew`) · needs `wire` · [cases](port/store.md) · 1,266 lines
+`crates/store` (`acts` `bots` `crew` `order` `place` `project` `project_acts` `space` `split` `tick`) · needs `wire` · [cases](port/store.md) · 1,067 lines
 
-Sessions, projects, bots, spaces, drafts, crews: the lists and their order. **Sessions, projects, bots and their order work.** Also the index half of `useSessions.ts`: flags, rename, delete, fork, settle.
+Sessions, projects, bots, spaces, crews: the lists and their order. Also the index half of `useSessions.ts`: flags, rename, delete, settle, hand over, projects. **Done.**
 
-From `new-task`: its `space.rs` and `project.rs` replace `parts/new-task/src/groups.rs`.
+- Run an action with `app.chats(|store| store.rename(…))`. One that says whether it landed takes a `Then`: `app.chats_then(|store, then| store.set_flags(id, flags, then), |app, went, tx| …)` is told once the hidden tasks under it have moved too, and `nobody()` is for whoever does not ask.
+- `Store::projects` and `Store::bots` are worked out from what the servers sent, so write them through `land_projects`, `land_bots` and the actions. A direct write is gone at the next answer.
+- `Store::project` is the one project pick, `new-task`'s too. `store.select_project` moves it.
+- Drafts are `new-task`'s, in `parts/new-task/src/drafts.rs`. `order::place_drafts` puts them among the sidebar's groups.
+- Waiting on others: `machines` fills `Servers::remotes`, each one's `off` and its `kept` list with it, and holds flags for a machine that is down; `notices` plays `tick::wav()`.
 
-Files: `hooks/useReachableSessions.ts` `hooks/useDrafts.ts` `lib/projectGroups.ts` `lib/groups.ts` `lib/space.ts` `lib/bots.ts` `lib/crew.ts`
+Can wait:
+
+- `new-task` has its own `groups.rs` and `paths.rs`, which are `store::project`, `space` and `place`.
+- Written more than once: a worktree's removal in `attach-project`; path helpers in `cloud/src/servers.rs`, `text/src/borrowed.rs`, `pulls/src/data.rs` and `settings-spaces/src/space.rs`.
+- The sidebar and `bot-tasks` send their own commands. `store.set_flags` and `store.delete` also reach a task's hidden children, and `store.move_bot` puts a refused move back without a read.
+- The sidebar's `scope.rs` and parts of `runs.rs` are `store::project`, `space` and `split`; its bot badge is `store::bots::badge`.
+- `settings-spaces` files, renames and removes on this machine alone. `store.set_project_space`, `retag_space` and `remove_project` ask every machine.
+
+For the shortcuts: `order::units` is the order ⌘⇧↑/↓ walks, one run to a step.
+
+Files: `hooks/useReachableSessions.ts` `lib/projectGroups.ts` `lib/groups.ts` `lib/space.ts` `lib/bots.ts` `lib/crew.ts`
 
 ### store-chats
 
@@ -219,6 +234,7 @@ Transcripts: load, page, stream, evict, send, queue, fork, reconnect and read ma
 
 - **Change the store through `App::chats(|store| …)`**, never on `app.store`: it does no I/O, and what a change asks for (an `Effect`) is carried out there.
 - `load_older` and `drop_older` page a transcript, `load_older_media` its gallery, `respond_permission`, `answer_questions` and `interrupt` are for cards, `send`, `cancel_queued` and `fork` for the composer, `set_model` and its kin for the pickers, `restore_draft` and `new_bot_chat` for the new task.
+- **What is on screen goes to each server** (`set_open_chats`, `apps/desktop/SERVE-PLAN.md`), on every connect and change, so it sends no words of the rest. A server is one `live_state` came from.
 - Wrap a session's row in `ui_base::prefetches`, which reads it after a 100ms rest.
 - A new task is `Action::Go(Page::NewTask)`, which clears the last one's error and controls. Go there before `new_bot_chat`, not after.
 - Parts hear `Action::GiveBack` and `PromptSent` (composer). What a task says without being asked is `notices`'. `store.error` goes over the composer.
@@ -410,7 +426,6 @@ Bot rows, the project filter, the space switcher, the 56px rail, swiping through
 - Anything that opens a task from outside the sidebar sends `Action::Follow` first, so the filter and space come along.
 - A card that sits on the rail draws at `Place::RailFoot`.
 - The bot dialogs take `Action::EditBot` and `DeleteBot`; the new task page reads `nav.new_bot`.
-- `new-task`: hold the picked project itself, and move it to the space's first, or to none, when it falls outside the space.
 
 Files: `lib/swipe.ts`
 
@@ -512,11 +527,11 @@ Files: `components/composer/BotMentionMenu.tsx` `components/composer/FileMention
 
 ### new-task
 
-`parts/new-task` · needs `composer` `pickers` · [cases](port/new-task.md) · 1,054 lines
+`parts/new-task` · needs `composer` `pickers` · [cases](port/new-task.md) · 1,253 lines
 
 The page a task starts on, its project, branch, worktree and machine pickers, prewarming. **Done**: `./snap new-task`. Other parts read `ui_base::Start` and speak to it through `Action`. Machines and sandboxes come from `app.cloud`, the agent's picks from the store's `controls`. Left: removing the picked project lands on the space's first, where React takes the last selected; warming a worktree asks no server version, which matters with `machines`; any `Typed` with new text warms, where React warms on what the reader typed alone, not a restored draft.
 
-Files: `components/composer/ProjectSelector.tsx` `components/composer/BranchSelector.tsx` `components/composer/WorktreeBranchSelector.tsx` `components/composer/WorktreeToggle.tsx` `components/composer/MachineSelector.tsx` `lib/prewarm.ts` `lib/worktreeBranches.ts` `lib/scratch.ts`
+Files: `components/composer/ProjectSelector.tsx` `components/composer/BranchSelector.tsx` `components/composer/WorktreeBranchSelector.tsx` `components/composer/WorktreeToggle.tsx` `components/composer/MachineSelector.tsx` `lib/prewarm.ts` `lib/worktreeBranches.ts` `lib/scratch.ts` `hooks/useDrafts.ts`
 
 ### attach-project
 
@@ -586,7 +601,7 @@ Secret request and sign-in cards.
 
 **Done**, the Unlock vault card with them. A card is any `Place::Ask` that names a secret; the lines are `Place::Row`. Waiting on others: `machines` for the servers themselves (`ui_vault::Machines` and `app.cloud.set_servers`) and for holding a decline while a server is down.
 
-Files: `components/chat/SecretRequest.tsx` `components/chat/SecretPicker.tsx` `components/chat/SignInRequest.tsx` `components/chat/VaultMachinePicker.tsx` `components/chat/VaultMenu.tsx` `hooks/useSecretParties.ts` `lib/secretPicker.ts` `lib/vaultChoices.ts`
+Files: `components/chat/SecretRequest.tsx` `components/chat/SecretPicker.tsx` `components/chat/SignInRequest.tsx` `components/chat/VaultMachinePicker.tsx` `components/chat/VaultMenu.tsx` `hooks/useSecretParties.ts` `lib/secretPicker.ts` `lib/vaultChoices.ts` `lib/secretKeys.ts`
 
 ### right-panel
 
@@ -928,7 +943,11 @@ Files: `components/settings/TranscriptionSettings.tsx`
 
 `parts/accounts` · needs `settings-rows` `signin` · [cases](port/accounts.md) · 1,433 lines
 
+<<<<<<< HEAD
 Settings' Agents tab. **Done.** It also answers `ServerAgents`, the last step of installing Dray (`add-server`), whose dialog draws it inside `with_heading`. Its accounts, form fields and calls to a server are `ui-signin`'s. `machines` fills `State::machines`, which leaves the server picker empty until then, and `ui_signin::Machines`, and sends `set_bot_auto_merge` to the bot's own server: `state::set_auto_merge` asks `LOCAL`. GitHub's Sign in, and an agent's on another server, say what to run instead of running it: the core keeps `run_gh_login` and `run_server_login` behind `desktop`. Left: with no task open, agents are asked in the newest project's folder, where React uses the composer's pick, now in `ui_base::Start`; `agent_availability` is read here and by the store at once; `acp_agents_changed` re-reads this machine whichever server said it, since `Part::event` isn't told; `gh_install` repeats `ui_prs::cli_fix_command`.
+=======
+Settings' Agents tab. **Done.** It also answers `ServerAgents`, the last step of installing Dray (`add-server`), whose dialog draws it inside `with_heading`. Its accounts, form fields and calls to a server are `ui-signin`'s. Stand-in until its job lands: `src/picks.rs` (`pickers`). `machines` fills `State::machines`, which leaves the server picker empty until then, and `ui_signin::Machines`, and sends `set_bot_auto_merge` to the bot's own server: `state::set_auto_merge` asks `LOCAL`. On another server, GitHub's Sign in and an agent's say what to run instead of running it: `run_gh_login` and `run_server_login` need the core's connections (`machines`). Left: with no task open, agents are asked in the newest project's folder, where React uses the composer's pick, now `store.project`; `agent_availability` is read here and by the store at once; `acp_agents_changed` re-reads this machine whichever server said it, though `Part::event_from` now names it; `gh_install` repeats `ui_prs::cli_fix_command`.
+>>>>>>> a4d9544ddcc1628ac6ff89d0d8615c2a4918134b
 
 Files: `components/settings/AccountsSettings.tsx` `components/settings/AcpAgents.tsx` `components/settings/AddAgentMenu.tsx` `components/settings/BotAutoMerge.tsx`
 

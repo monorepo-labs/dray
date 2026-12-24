@@ -52,6 +52,12 @@ impl Prefs {
         self.held.get(key)?.as_bool()
     }
 
+    /// A list of words, empty until something keeps one.
+    pub fn list(&self, key: &str) -> Vec<String> {
+        let held = self.held.get(key).and_then(Value::as_array).into_iter().flatten();
+        held.filter_map(|v| v.as_str().map(Into::into)).collect()
+    }
+
     /// `Value::Null` forgets it.
     pub fn set(&mut self, key: &str, value: impl Into<Value>) {
         match value.into() {

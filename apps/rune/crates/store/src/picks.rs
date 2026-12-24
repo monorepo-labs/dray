@@ -384,11 +384,7 @@ impl Store {
     }
 
     pub(crate) fn last_project(&self) -> Option<String> {
-        let last = self
-            .projects
-            .iter()
-            .max_by(|a, b| a.last_selected.cmp(&b.last_selected))?;
-        Some(last.path.clone())
+        crate::project::last_selected(&self.projects).map(|p| p.path.clone())
     }
 
     /// A bot's folder aims the composer at that bot alone.
@@ -782,7 +778,7 @@ mod tests {
     fn at(session: Option<&str>) -> Looking {
         Looking {
             session: session.map(str::to_string),
-            away: false,
+            ..Looking::default()
         }
     }
 

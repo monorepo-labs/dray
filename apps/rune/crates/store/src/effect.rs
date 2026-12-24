@@ -17,6 +17,14 @@ pub type Reply = Result<Value, String>;
 pub(crate) type Land = Box<dyn FnOnce(&mut Store, Reply) + Send>;
 type Tick = Box<dyn FnOnce(&mut Store) + Send>;
 
+/// Hears once whether an action landed, after everything it led to has.
+pub type Then = Box<dyn FnOnce(&mut Store, bool) + Send>;
+
+/// For an action nobody waits on.
+pub fn nobody() -> Then {
+    Box::new(|_, _| {})
+}
+
 /// One thing for the app to do.
 pub enum Effect {
     /// A read is in the store, or failed: the parts may look again.
@@ -43,6 +51,14 @@ pub enum Effect {
     GiveBack(GiveBack),
     /// A send its server took, for whoever kept a draft of it.
     Sent(Prompt),
+    /// Whether the action the app follows under this number landed.
+    Done(u64, bool),
+    /// A worktree the reader was told is gone is not.
+    CleanupFailed {
+        session: String,
+        title: String,
+        why: String,
+    },
     /// A send that failed once its reader had left the task: its words are gone.
     Dropped(Prompt),
     /// Work a send waits on that needs another machine. Its answer goes to
@@ -107,6 +123,8 @@ pub struct Prompt {
     pub base_ref: Option<String>,
     /// The saved draft this starts.
     pub draft: Option<String>,
+    /// What keeps the words on disk until the send is over, one way or another.
+    pub held: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -140,6 +158,11 @@ impl Store {
     /// Whether anything asked for still waits to be carried out.
     pub fn wants(&self) -> bool {
         !self.effects.is_empty()
+    }
+
+    /// What tells the app how the action it follows under `ticket` went.
+    pub fn followed(ticket: u64) -> Then {
+        Box::new(move |store, went| store.ask(Effect::Done(ticket, went)))
     }
 
     pub(crate) fn ask(&mut self, effect: Effect) {
@@ -272,9 +295,18 @@ impl Store {
     pub fn fork(&mut self, session: &str, worktree: bool) {
         let fork = uuid::Uuid::new_v4().to_string();
         let args = json!({ "sessionId": session, "forkId": fork, "worktree": worktree });
-        self.act(session, "fork_session", args, |store, made| {
-            store.error = None;
-            store.forked(made);
+        // Its first events can beat the answer.
+        self.loads.forking.insert(fork.clone());
+        let here = self.moves;
+        self.call(session, "fork_session", args, move |store, reply| {
+            store.loads.forking.remove(&fork);
+            match reply {
+                Ok(made) => {
+                    store.error = None;
+                    store.forked(made);
+                }
+                Err(e) => store.fail(here, e),
+            }
         });
     }
 }

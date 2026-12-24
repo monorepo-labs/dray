@@ -8,22 +8,16 @@ use ui_attachments as files;
 use ui_base::agents::agent_label;
 use ui_base::cloud::{CLOUD_NOUN, CloudFailure, OnStep, Placed, place_task};
 use ui_base::dray_core::harness::Harness;
-use ui_base::store::place::{LOCAL, server_of};
+use ui_base::store::place::{LOCAL, attach_remote, server_of};
 use ui_base::store::{Errand, Prompt, Ran};
 use ui_base::{Action, App};
-
-use crate::state::state;
 
 type How = Result<Ran, Option<String>>;
 
 pub fn run(app: &mut App, id: u64, errand: &Errand, tx: &mut Tx) {
     match errand.clone() {
-        Errand::Place {
-            project,
-            harness,
-            prompt,
-        } => place(app, id, project, harness, &prompt),
-        Errand::Reach { pick, prompt } => reach(app, id, pick, &prompt, tx),
+        Errand::Place { project, harness, .. } => place(app, id, project, harness),
+        Errand::Reach { pick, .. } => reach(app, id, pick, tx),
         Errand::Wake {
             session,
             server,
@@ -43,30 +37,28 @@ pub fn failed(app: &mut App, session_id: Option<String>, message: String) {
     app.cloud.set_cloud_failure(Some(failure));
 }
 
-/// Which send this is, from its errand to its end.
-fn name(prompt: &Prompt) -> Option<&String> {
-    prompt.id.as_ref().or(prompt.session.as_ref())
-}
-
-/// Keeps the prompt on disk while a machine wakes or is made, which takes
-/// minutes, till [`let_go`] hears how the send ended.
-fn hold(app: &mut App, prompt: &Prompt, chat: Option<&str>) {
-    let Some(name) = name(prompt).cloned() else { return };
-    if !state(app).held.contains_key(&name) {
-        let held = app.cloud.hold_through_resume(chat, &prompt.text);
-        state(app).held.insert(name, held);
+/// Keeps a prompt's words on disk where its send first waits on a machine to
+/// wake, clone or be made, which takes minutes. From the send itself, since one
+/// in line behind another is in memory alone too.
+pub fn hold(app: &App, prompt: &mut Prompt) {
+    let session = prompt.session.as_deref().and_then(|id| app.store.session(id));
+    let to = session.map(|s| s.cwd.as_str()).or(app.store.project.as_deref());
+    let Some(to) = to else { return };
+    let made = session.is_none() && (prompt.own_machine || attach_remote(to).is_some());
+    if made || app.cloud.asleep_by_id(server_of(to)) {
+        let held = app.cloud.hold_through_resume(prompt.session.as_deref(), &prompt.text);
+        prompt.held = Some(held);
     }
 }
 
 /// The send is over, one way or the other.
-pub fn let_go(app: &mut App, prompt: &Prompt) {
-    if let Some(held) = name(prompt).and_then(|name| state(app).held.remove(name)) {
-        app.cloud.let_go(&held);
+pub fn let_go(app: &App, prompt: &Prompt) {
+    if let Some(held) = &prompt.held {
+        app.cloud.let_go(held);
     }
 }
 
-fn place(app: &mut App, id: u64, project: String, harness: Harness, prompt: &Prompt) {
-    hold(app, prompt, None);
+fn place(app: &mut App, id: u64, project: String, harness: Harness) {
     let projects = app.store.projects.clone();
     let boat = app.cloud.boat_target(&projects, Some(&project));
     let cloud = app.cloud.clone();
@@ -108,8 +100,7 @@ fn place(app: &mut App, id: u64, project: String, harness: Harness, prompt: &Pro
 
 /// The composer refuses a machine that can't reach the repo, so a refusal here
 /// is only a stale answer.
-fn reach(app: &mut App, id: u64, pick: String, prompt: &Prompt, tx: &mut Tx) {
-    hold(app, prompt, None);
+fn reach(app: &mut App, id: u64, pick: String, tx: &mut Tx) {
     let server = server_of(&pick).to_string();
     let slug = ui_prs::attach_slug(&pick).unwrap_or_default().to_string();
     let name = app.cloud.server_name(&server);
@@ -127,8 +118,6 @@ fn wake(app: &mut App, id: u64, session: String, server: String, row: String, pr
     if !app.cloud.asleep_by_id(&server) {
         return upload(app, id, server, row, prompt, tx);
     }
-    let old = prompt.session.as_ref() == Some(&session);
-    hold(app, &prompt, old.then_some(&session));
     let resume = app.cloud.resume_boat(&server);
     app.wait(resume, move |app, woke, tx| match woke {
         Ok(()) => upload(app, id, server, row, prompt, tx),

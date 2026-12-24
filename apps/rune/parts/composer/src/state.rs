@@ -29,8 +29,6 @@ pub struct State {
     notes: Notes,
     commands: HashMap<(Harness, String), Rc<Vec<SlashCommand>>>,
     asked: HashSet<(Harness, String)>,
-    /// Prompts kept on disk while a machine wakes, by the send they are of.
-    pub held: HashMap<String, String>,
     /// The row the text and the controls share, and the controls.
     pub row: f32,
     pub controls: f32,
@@ -308,7 +306,7 @@ pub fn aimed(app: &App, key: &Key) -> Option<String> {
     let session = key.as_deref().and_then(|id| app.store.session(id));
     match session {
         Some(session) => Some(session.cwd.clone()),
-        None => app.part::<Start>()?.project.clone(),
+        None => app.store.project.clone(),
     }
 }
 

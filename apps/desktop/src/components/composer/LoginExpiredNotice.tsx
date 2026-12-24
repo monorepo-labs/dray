@@ -140,7 +140,7 @@ export default function LoginExpiredNotice({
         }}
       />
       <div className="flex shrink-0 items-center gap-1.5">
-        {!inApp && <Button variant="ghost" size="sm" onClick={() => void copy()}>
+        {!inApp && <Button type="button" variant="ghost" size="sm" onClick={() => void copy()}>
           {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
           {copied ? "Copied" : "Copy command"}
         </Button>}
@@ -153,6 +153,7 @@ export default function LoginExpiredNotice({
         <Tooltip key={error ? "failed" : "idle"} open={error ? true : undefined}>
           <TooltipTrigger asChild>
             <Button
+              type="button"
               variant="secondary"
               size="sm"
               className={cn(error && "text-destructive")}
