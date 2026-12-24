@@ -56,6 +56,8 @@ struct State {
     scroll: scroll::Scrolls,
     jump: Option<jump::Jump>,
     cards: Cards,
+    /// The transcript [`hold_cards`] and [`count_waits`] last saw.
+    counted: Weak<Turns>,
     heights: HashMap<String, f32>,
     slides: HashMap<String, live::Slide>,
     waits: HashMap<String, Wait>,
@@ -188,6 +190,14 @@ impl Part for Transcript {
         let Some(id) = app.nav.session.clone() else {
             return false;
         };
+        // One opened, not only one an event moved.
+        if let Some(turns) = app.transcript(&id)
+            && Rc::as_ptr(&turns) != app.part_mut::<State>().counted.as_ptr()
+        {
+            app.part_mut::<State>().counted = Rc::downgrade(&turns);
+            hold_cards(app);
+            count_waits(app);
+        }
         let events = app.store.chats.get(&id).map(|c| c.events.iter());
         let sent = events.and_then(|mut e| e.rfind(|e| is_provisional(e)).map(|e| e.id.clone()));
         if let Some(sent) = sent {

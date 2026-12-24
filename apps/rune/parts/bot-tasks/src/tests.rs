@@ -561,6 +561,20 @@ fn a_task_listed_after_it_asked_is_read() {
     assert_eq!(state(&app).picked.as_deref(), Some("t"));
 }
 
+/// Nothing else need be heard first: with no other task at work, nothing would be.
+#[test]
+fn a_bot_opened_from_its_row_has_its_waiting_task_read() {
+    let (mut app, _) = app(&[("t", json!({}), json!(null))]);
+    let asked = answers(&mut app, &[]);
+    app.nav.session = Some("elsewhere".into());
+    hear(&mut app, ask("t"));
+    assert!(cmds(&asked).is_empty(), "{:?}", cmds(&asked));
+    app.nav.session = Some(BOT.into());
+    assert!(BotTasks.frame(0.0, &mut app, &mut Tx::default()));
+    assert!(cmds(&asked).contains(&"get_session_by_id".into()));
+    assert!(!BotTasks.frame(0.0, &mut app, &mut Tx::default()));
+}
+
 #[test]
 fn a_card_that_would_not_load_is_tried_again_as_the_asking_moves() {
     let (mut app, _) = app(&[("a", json!({}), json!(null)), ("b", json!({}), json!(null))]);
