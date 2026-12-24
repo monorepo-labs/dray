@@ -90,8 +90,8 @@ pub struct Store {
     pub queued: HashMap<String, Value>,
     /// Every other machine, by the id its paths carry. The `machines` job fills it.
     pub machines: HashMap<String, Machine>,
-    /// The task the reader marked unread by hand. It stays so under their eyes, until opened again.
-    pub kept_unread: Option<String>,
+    /// Tasks the reader marked unread by hand. They stay so under their eyes, until the next is opened.
+    pub kept_unread: HashSet<String>,
     /// The Files view's tabs. Written by the `files` part alone.
     pub files: OpenFiles,
     /// Each row's terminal tabs.
@@ -336,9 +336,9 @@ impl Store {
                 let Some(status) = read::<SessionStatus>("a status", payload["status"].clone()) else {
                     return Vec::new();
                 };
-                if status == SessionStatus::InProgress && self.kept_unread.as_deref() == Some(id) {
+                if status == SessionStatus::InProgress {
                     // What it finishes with is news of its own.
-                    self.kept_unread = None;
+                    self.kept_unread.remove(id);
                 }
                 if status == SessionStatus::InProgress && self.status_of(id) == SessionStatus::Completed {
                     self.unread_working.insert(id.into());
@@ -429,7 +429,7 @@ impl Store {
 
     /// Puts the unread mark back, ahead of the server's answer.
     pub fn mark_unread(&mut self, id: &str) {
-        self.kept_unread = Some(id.into());
+        self.kept_unread.insert(id.into());
         self.statuses.insert(id.into(), SessionStatus::Completed);
         self.list_version += 1;
     }

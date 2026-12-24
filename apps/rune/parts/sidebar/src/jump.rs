@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use ui_base::rune::{ChordKey, ChordMod, Key, KeyEvent, Mods, PhysicalKeyCode, Tx};
-use ui_base::{Action, App, SHORTCUTS, Shortcut, chord};
+use ui_base::{App, SHORTCUTS, Shortcut, chord};
 
 use crate::{State, list, state};
 
@@ -160,7 +160,7 @@ pub fn key(app: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
     hide(app);
     let Some(slot) = claimed else { return false };
     if let Some(id) = shown.unwrap_or_else(|| first(app)).get(slot) {
-        app.act(Action::Open(id.clone()), tx);
+        list::go(app, id, tx);
     }
     true
 }

@@ -524,7 +524,7 @@ pub fn walk(app: &mut App, delta: isize, tx: &mut Tx) {
     let Some(next) = step(at, ids.len(), delta) else { return };
     let id = ids[next].clone();
     app.part_mut::<State>().stepped = Some(id.clone());
-    app.act(Action::Open(id.clone()), tx);
+    go(app, &id, tx);
     app.after(PAUSE, move |app, _| {
         if state(app).stepped.as_ref() == Some(&id) && current(app) == Some(&id) {
             around(app, &[1, 2, -1, -2]);
@@ -541,8 +541,18 @@ pub fn walk_runs(app: &mut App, delta: isize, tx: &mut Tx) {
     let next = step(runs.iter().position(holds), runs.len(), delta);
     let id = next.map(|n| runs[n].rows()[0].item.session_id.clone());
     if let Some(id) = id {
-        app.act(Action::Open(id), tx);
+        go(app, &id, tx);
     }
+}
+
+/// Goes to a task by key. One the reader is on only loses the page over it:
+/// opening it again would clear an unread mark they just put there.
+pub fn go(app: &mut App, id: &str, tx: &mut Tx) {
+    let to = match current(app) == Some(id) {
+        true => Action::Go(Page::Task),
+        false => Action::Open(id.into()),
+    };
+    app.act(to, tx);
 }
 
 /// Brings a task's row into sight, opening the settled list far enough to draw it.
@@ -723,6 +733,23 @@ mod tests {
         walk_runs(&mut app, 1, &mut Tx::default());
         assert_eq!(app.nav.session.as_deref(), Some("a"));
         assert!(drafts_shown(&app), "the view stays, as in React");
+    }
+
+    #[test]
+    fn a_step_onto_the_task_already_open_keeps_its_unread_mark() {
+        let mut app = App::with_parts(&[&crate::Sidebar]);
+        app.answers(&[("get_session_by_id", json!(null)), ("mark_session_read", json!(null))]);
+        app.store.sessions = vec![ui_base::store::fixture::session("a", "One", "2026-01-01T00:00:00Z")];
+        app.open("a");
+        app.store.mark_unread("a");
+        app.nav.page = Page::Issues;
+        for step in [walk, walk_runs] {
+            step(&mut app, -1, &mut Tx::default());
+            assert_eq!(app.nav.page, Page::Task);
+            assert!(app.store.unread("a"));
+        }
+        app.open("a");
+        assert!(!app.store.unread("a"));
     }
 
     /// The search field over a control that takes the focus from it.

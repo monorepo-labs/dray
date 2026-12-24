@@ -530,7 +530,7 @@ impl App {
 
     /// [`App::open`] without leaving the page over the task, if one is up.
     pub fn select(&mut self, id: &str) {
-        self.store.kept_unread = None;
+        self.store.kept_unread.clear();
         self.nav.new_bot = None;
         if self.nav.session.as_deref() != Some(id) {
             self.nav.view = View::Chat;
@@ -557,7 +557,7 @@ impl App {
     /// Clears a finished turn's unread mark, here and on the server. One the
     /// reader put there stays until they open the task again.
     pub fn mark_read(&mut self, id: &str) {
-        if self.store.kept_unread.as_deref() != Some(id) && self.store.seen(id) {
+        if !self.store.kept_unread.contains(id) && self.store.seen(id) {
             // A lost write costs one stale mark after a restart, so nobody hears of it.
             let args = json!({ "sessionId": id, "read": true });
             self.call("mark_session_read", args, |_, _, _| {});
@@ -822,6 +822,7 @@ mod tests {
         open(&mut app, json!([]));
         app.open("s");
         app.store.mark_unread("s");
+        app.store.mark_unread("another");
         app.see_open();
         assert_eq!(app.store.status_of("s"), SessionStatus::Completed);
         app.open("s");
