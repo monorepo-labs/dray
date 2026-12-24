@@ -123,6 +123,8 @@ pub fn confetti_layer(reduced_motion: bool) -> El {
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
+        // `pointer-events-none`, or it takes the wheel from the whole window.
+        .inert()
         .drawn_rect_into(&WINDOW)
         .live_shape(&SHAPE)
         .raise()

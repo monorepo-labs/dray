@@ -13,8 +13,8 @@ Every screen and behaviour of the React app (`apps/desktop/src`), cut into jobs 
 
 | | Jobs | React lines |
 |---|---|---|
-| Wave 1 | 26 | 42,292 |
-| Wave 2 | 38 | 49,878 |
+| Wave 1 | 26 | 42,362 |
+| Wave 2 | 38 | 49,808 |
 | Wave 3 | 22 | 22,107 |
 | All | 86 | 114,579 in 532 files |
 
@@ -221,6 +221,8 @@ Files: `components/changes/Counts.tsx` `hooks/usePrDetail.ts` `hooks/usePrMarks.
 
 Issue data: trackers, tags, search, states, colours. Five screens draw it.
 
+From `tracker-settings`: `parts/tracker-settings/src/data.rs` holds the trackers already read, with `useIntegrations`'s race rules and their tests. Move it here; a write or read refused for a signed-out tracker must fill its `refused`.
+
 Files: `components/IssueLabelChip.tsx` `components/IssueMenus.tsx` `hooks/useIssues.ts` `hooks/useIssueSearch.ts` `hooks/useIntegrations.ts` `lib/issue.ts` `lib/issueColor.ts` `lib/issuePages.ts` `lib/issueServer.ts` `lib/issueTracker.ts` `lib/refusedTrackers.ts` `lib/trackerPlugins.ts`
 
 ### settings-rows
@@ -249,13 +251,13 @@ Files: `components/chat/VaultUnlock.tsx` `lib/serverSecrets.ts` `lib/serverVault
 
 ### cloud
 
-`crates/cloud` · needs `wire` · [cases](port/sandboxes.md) · 1,754 lines
+`crates/cloud` · needs `wire` · [cases](port/sandboxes.md) · 1,824 lines
 
-Which machine a task runs on: Dray Cloud, Boat and the other providers. Data only.
+Which machine a task runs on: Dray Cloud, Boat and the other providers. Data only. **Done**, as `app.cloud`: a view reads it, a handler asks it, `app.wait(…)` hands back what a call answers. Left, and not here: `machines` must feed it the server list (`set_servers`) and answer the app-only commands; `servers.rs` is a stand-in until then.
 
-From `vault`: `seal_from` should wake a stopped sandbox first (`wakeIfAsleep`).
+From `vault`: `seal_from` should wake a stopped sandbox first. `Cloud::wake_if_asleep` is ready for it; the call is still to add, in `crates/vault/src/names.rs`.
 
-Files: `lib/boat.ts` `lib/byoBoat.ts` `lib/cloud.ts` `lib/cloudAccount.ts` `lib/cloudBots.ts` `lib/boatWarm.ts`
+Files: `lib/boat.ts` `lib/byoBoat.ts` `lib/cloud.ts` `lib/cloudAccount.ts` `lib/cloudBots.ts` `lib/boatWarm.ts` `lib/serverUpdate.ts`
 
 ### open-with
 
@@ -298,6 +300,8 @@ Each needs only wave 1. Where a needed crate is still thin, use what is there an
 `parts/shell` · needs `kit-controls` · [cases](port/shell.md) · 1,023 lines
 
 The window's frame. **Works.** Left: resizing by the handle, full screen, narrow windows, page sheets, the branch button.
+
+The pull requests page draws its pane beside its list, 512 wide by default, until the shell gives a page a sheet of its own and the titlebar its toggle.
 
 Files: `components/layout/AppShell.tsx` `components/layout/WindowControls.tsx` `components/layout/BranchButton.tsx` `components/ResizeHandle.tsx` `hooks/useFullscreen.ts` `lib/resize.ts`
 
@@ -353,7 +357,7 @@ Files: `components/chat/PermissionRequest.tsx` `components/chat/QuestionRequest.
 
 `parts/composer` · needs `editor` `store-chats` · [cases](port/composer.md) · 2,283 lines
 
-The composer: send, stop, drafts, the context ring, the toolbar.
+The composer: send, stop, drafts, the context ring, the toolbar. At launch it puts back the prompts `cloud` kept through a quit: `app.cloud.take_held()`, joined on with `join_draft` (`App.tsx`'s `takeHeld`).
 
 Files: `components/ChatInput.tsx` `components/composer/SendButton.tsx` `components/composer/ComposerToolbar.tsx` `components/composer/AttachLine.tsx` `components/composer/ContextMeter.tsx` `components/composer/TaskStatus.tsx` `hooks/useDraft.ts` `hooks/useComposerPrefs.ts` `lib/sendLine.ts` `lib/promptSuggestions.ts`
 
@@ -370,6 +374,8 @@ Files: `components/composer/AttachmentTray.tsx` `hooks/useAttachments.ts` `hooks
 `parts/pickers` · needs `kit-lists` · [cases](port/pickers.md) · 2,422 lines
 
 Model, effort, fast, agent and stance.
+
+The pull requests page's start box wants its picker through `Place::StartModel`, sending `Action::PickStartModel`.
 
 Files: `components/composer/ModelSelector.tsx` `components/composer/ModelLibraryDialog.tsx` `components/composer/PermissionSelector.tsx` `components/composer/AgentUpdateLine.tsx` `hooks/useAgentAvailability.ts` `hooks/useAgentUpdates.ts` `hooks/useEnabledAgents.ts` `lib/acpAgents.ts` `lib/agentUpdates.ts` `lib/fastMode.ts` `lib/liveControls.ts` `lib/model.ts` `lib/permission.ts` `lib/starredModels.ts`
 
@@ -507,7 +513,12 @@ Files: none
 
 `parts/pulls` · needs `prs` `markdown` · [cases](port/pulls.md) · 1,442 lines
 
-The pull requests page.
+The pull requests page. **Done**, over stand-ins:
+
+- `src/prs.rs` and the calls in `src/reads.rs` go once this page asks `prs`.
+- `Place::PullBody` draws the pull request itself, and sends `Action::PickComments` as its boxes are ticked.
+- `Place::StartModel` draws the start box's model picker. The machine picker is missing until `machines` lands: a task runs on this machine.
+- `src/lists.rs` (state icon, counts, task chip) and `src/missing.rs` (the missing `gh` card) belong in shared crates once a second part needs them. The issues page starts tasks from the same box, `src/start.rs`.
 
 Files: `components/PullsView.tsx` `components/PullDetail.tsx` `hooks/usePrSearch.ts` `lib/prInbox.ts`
 
@@ -517,6 +528,8 @@ Files: `components/PullsView.tsx` `components/PullDetail.tsx` `hooks/usePrSearch
 
 A task's pull request in the panel: checks, reviews, merge.
 
+The pull requests page shows the same body: answer `Place::PullBody` too, with a box on each comment.
+
 Files: `components/PrPanel.tsx`
 
 ### issues
@@ -524,6 +537,8 @@ Files: `components/PrPanel.tsx`
 `parts/issues` · needs `issue-data` · [cases](port/issues.md) · 1,604 lines
 
 The issues page, and starting a task from an issue.
+
+From `tracker-settings`: draw `Place::FirstTracker` before any tracker is on the page and `Place::TrackerSwitch` as its name. Take `Action::TrackerPicked(id)`, and `Action::TrackersMoved`, after which nothing read before stands. Raise the sign-in with `Action::ConnectTracker(id)`.
 
 Files: `components/IssuesView.tsx` `components/IssueStart.tsx` `lib/issueStart.ts`
 
@@ -553,11 +568,11 @@ Files: `components/NewBotDialog.tsx`
 
 ### updates
 
-`parts/updates` · needs `kit-controls` `markdown` · [cases](port/updates.md) · 1,630 lines
+`parts/updates` · needs `kit-controls` `markdown` · [cases](port/updates.md) · 1,560 lines
 
 The app's and servers' updates, What's New, the star card, the quit dialog. Installing an update has no answer in Rune yet: `rune-update` exists and is unread.
 
-Files: `components/UpdateRow.tsx` `components/ServerUpdateDialog.tsx` `components/ServerUpdateLine.tsx` `components/WhatsNewCard.tsx` `components/WhatsNewPage.tsx` `components/BotFacesArt.tsx` `components/Stripes.tsx` `components/QuitDialog.tsx` `components/StarCard.tsx` `components/changelogText.tsx` `hooks/useUpdater.ts` `hooks/useQuitAtOnce.ts` `hooks/useStarPrompt.ts` `lib/changelog.ts` `lib/serverUpdate.ts`
+Files: `components/UpdateRow.tsx` `components/ServerUpdateDialog.tsx` `components/ServerUpdateLine.tsx` `components/WhatsNewCard.tsx` `components/WhatsNewPage.tsx` `components/BotFacesArt.tsx` `components/Stripes.tsx` `components/QuitDialog.tsx` `components/StarCard.tsx` `components/changelogText.tsx` `hooks/useUpdater.ts` `hooks/useQuitAtOnce.ts` `hooks/useStarPrompt.ts` `lib/changelog.ts`
 
 ### dictation
 
@@ -734,7 +749,9 @@ Files: `components/settings/ServerSetupDialog.tsx` `components/settings/Tailscal
 
 `parts/tracker-settings` · needs `settings-rows` `issue-data` · [cases](port/issues.md) · 654 lines
 
-Connecting Linear, GitHub, GitLab and plugins.
+Connecting Linear, GitHub, GitLab and plugins. **Done.** It answers `SettingsTab("integrations")` with its two lists only: `settings` draws that tab's other cards above them. The dialog goes up from `Action::ConnectTracker(id)`, on any page.
+
+Four stand-ins to swap: `src/rows.rs` (the settings card and rows) for `settings-rows`; `src/data.rs` (`useIntegrations`, the trackers half of `issueTracker.ts` and `trackerPlugins.ts`, `refusedTrackers.ts`) for `issue-data`; `src/market.rs`'s listings, install and remove for `plugin-market`, which must share them through a crate; `src/mark.rs` (`TrackerIcon`) for `icons`.
 
 Files: `components/trackers/ConnectDialog.tsx` `components/trackers/FirstTracker.tsx` `components/trackers/TrackerOffers.tsx` `components/trackers/TrackerSettings.tsx` `components/trackers/TrackerSwitch.tsx` `lib/trackerOffers.ts`
 

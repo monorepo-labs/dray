@@ -43,10 +43,12 @@ enum Tick {
 
 pub struct Item<S: 'static> {
     label: String,
+    drawn: Option<Box<El>>,
     detail: Option<String>,
     icon: Option<&'static Icon>,
     lead: Option<El>,
     hint: Option<String>,
+    note: Option<String>,
     trail: Option<El>,
     mark: Option<El>,
     tick: Tick,
@@ -63,10 +65,12 @@ impl<S: 'static> Item<S> {
     pub fn new(label: impl Into<String>) -> Item<S> {
         Item {
             label: label.into(),
+            drawn: None,
             detail: None,
             icon: None,
             lead: None,
             hint: None,
+            note: None,
             trail: None,
             mark: None,
             tick: Tick::None,
@@ -78,6 +82,12 @@ impl<S: 'static> Item<S> {
             sub_size: Size::default(),
             keep_open: false,
         }
+    }
+
+    /// The whole row as the caller draws it, padding included. The label goes on naming it.
+    pub fn drawn(mut self, e: El) -> Self {
+        self.drawn = Some(Box::new(e));
+        self
     }
 
     pub fn icon(mut self, icon: &'static Icon) -> Self {
@@ -101,6 +111,12 @@ impl<S: 'static> Item<S> {
     /// The shortcut, or any quiet word at the row's end.
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
+        self
+    }
+
+    /// A quiet word at the row's end, as large as its label.
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
         self
     }
 
@@ -746,11 +762,12 @@ impl<S: 'static> Rows<'_, S> {
             .child(if item.truncate { label.truncate() } else { label });
         let on = matches!(item.tick, Tick::Check(true) | Tick::Radio(true));
         let mut e = row().gap(GAP).items_center().child(front);
-        if item.hint.is_some() || item.trail.is_some() || has_sub {
+        if item.hint.is_some() || item.note.is_some() || item.trail.is_some() || has_sub {
             let mut end = row()
                 .items_center()
                 .gap(GAP)
                 .children(item.hint.map(|hint| quiet(text(hint).font(type_::XS))))
+                .children(item.note.map(|note| quiet(text(note).font(self.font)).shrink_by(0.0)))
                 .children(item.trail);
             if has_sub {
                 end = end.child(
@@ -779,8 +796,9 @@ impl<S: 'static> Rows<'_, S> {
                 );
             }
         }
+        // A drawn row brings its own padding.
+        let e = item.drawn.map_or_else(|| e.py(4.0), |drawn| *drawn);
         let e = e
-            .py(4.0)
             .radius(radius::MD)
             .hover_group()
             .fill(if open { lit } else { Color::TRANSPARENT });
