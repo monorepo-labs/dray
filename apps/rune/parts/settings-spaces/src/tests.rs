@@ -1,8 +1,8 @@
 //! The three tabs driven as a reader drives them: by pointer and by key.
 
-use rune::{Cx, El, Env, Key, KeyEvent, Modifier, Mods, Runtime, col};
+use rune::{Code, Cx, El, Env, Key, KeyEvent, Mods, PhysicalInput, Runtime, col};
 use ui_base::store::fixture::project;
-use ui_base::{Action, App, Part, Place, Shortcut, chord, json, label};
+use ui_base::{App, Part, Place, Shortcut, chord, json, label};
 
 use crate::{SettingsSpaces, ops, state};
 
@@ -129,20 +129,27 @@ fn another_row_or_a_click_away_ends_a_recording() {
 #[test]
 fn a_digit_row_is_set_by_the_modifiers_held() {
     let mut rt = open("shortcuts");
+    rt.set_modifier_keys(true);
+    rt.on_key = Some(|app, key, tx| SettingsSpaces.key(key, app, tx));
     tap(&mut rt, "shortcut/session.jump");
     let held = Mods {
         shift: true,
         ..Mods::ALT
     };
-    for (modifier, pressed, mods) in [
-        (Modifier::AltLeft, true, Mods::ALT),
-        (Modifier::ShiftLeft, true, held),
-        (Modifier::ShiftLeft, false, Mods::ALT),
-        (Modifier::AltLeft, false, Mods::NONE),
+    for (key, pressed, mods) in [
+        (Code::AltLeft, true, Mods::ALT),
+        (Code::ShiftLeft, true, held),
+        (Code::ShiftLeft, false, Mods::ALT),
+        (Code::AltLeft, false, Mods::NONE),
     ] {
-        // As the window hands them on: to the app, never to the row with focus.
-        let key = Key::Modifier { modifier, pressed };
-        rt.update(|app, tx| assert!(SettingsSpaces.key(&KeyEvent { key, mods }, app, tx)));
+        rt.physical(PhysicalInput::Key {
+            key,
+            mods,
+            pressed,
+            repeat: false,
+            text: None,
+            consumed_mods: Mods::NONE,
+        });
         rest(&mut rt);
     }
     assert!(!recording(&rt));
@@ -275,8 +282,8 @@ fn arrows_on_a_grip_move_its_row_and_focus_goes_with_it() {
 #[test]
 fn a_new_space_asked_for_elsewhere_opens_the_field() {
     let mut rt = open("");
-    rt.update(|app, tx| {
-        SettingsSpaces.act(&Action::OpenSettings("spaces/new"), app, tx);
+    rt.update(|app, _| {
+        app.nav.settings = Some("spaces/new");
         app.part_mut::<Tab>().0 = "spaces";
     });
     rest(&mut rt);

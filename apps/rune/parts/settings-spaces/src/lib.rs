@@ -14,7 +14,7 @@ mod tests;
 use std::collections::HashMap;
 
 use rune::{El, KeyEvent, Tx};
-use ui_base::{Action, App, Page, Part, Place, Value};
+use ui_base::{App, Part, Place, Value};
 
 pub struct SettingsSpaces;
 
@@ -26,11 +26,9 @@ struct State {
     /// By the row an update was pressed on.
     updates: HashMap<String, servers::Update>,
     known: servers::Known,
-    /// Opened by the sidebar's own "New space".
-    start_naming: bool,
 }
 
-/// Where the sidebar's own "New space" asks to go.
+/// Where the sidebar's own "New space" goes: the tab with the field already up.
 const NEW_SPACE: &str = "spaces/new";
 
 impl Part for SettingsSpaces {
@@ -50,7 +48,7 @@ impl Part for SettingsSpaces {
             }),
             Place::SettingsTab("spaces") => spaces::tab(app)
                 .on_mount(|app: &mut App, tx| {
-                    if state(app).start_naming {
+                    if app.nav.settings == Some(NEW_SPACE) {
                         spaces::start_naming(app, String::new(), tx);
                     }
                 })
@@ -76,23 +74,6 @@ impl Part for SettingsSpaces {
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         shortcuts::modifier(app, key, tx)
-    }
-
-    fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
-        match action {
-            // The sidebar's "New space" lands on the tab with the field already up.
-            Action::OpenSettings(NEW_SPACE) => {
-                app.part_mut::<State>().start_naming = true;
-                app.act(Action::OpenSettings("spaces"), tx);
-                true
-            }
-            // It holds for as long as Settings is open, as React's own does.
-            Action::Open(_) | Action::Go(_) if *action != Action::Go(Page::Settings) => {
-                app.part_mut::<State>().start_naming = false;
-                false
-            }
-            _ => false,
-        }
     }
 }
 
