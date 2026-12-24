@@ -51,6 +51,7 @@ pub struct Button {
     label: Option<String>,
     name: Option<String>,
     icon: Option<&'static Icon>,
+    spinning: bool,
     trailing: Option<El>,
     variant: Variant,
     size: Size,
@@ -73,6 +74,7 @@ impl Button {
             label: None,
             name: None,
             icon: None,
+            spinning: false,
             trailing: None,
             variant: Variant::Default,
             size: Size::Default,
@@ -119,6 +121,12 @@ impl Button {
     /// The most the label is wide, where a longer one ends in "…".
     pub fn label_max(mut self, width: f32) -> Self {
         self.label_max = Some(width);
+        self
+    }
+
+    /// A 14px spinner before the label, in place of any icon, while what it started runs.
+    pub fn spinning(mut self, spinning: bool) -> Self {
+        self.spinning = spinning;
         self
     }
 
@@ -252,7 +260,9 @@ impl Button {
                 e.color(ink)
             }
         };
-        if let Some(i) = self.icon {
+        if self.spinning {
+            e = e.child(crate::spinner(14.0, rest_ink));
+        } else if let Some(i) = self.icon {
             let i = icon(i, self.icon_size.unwrap_or(glyph));
             e = e.child(match self.icon_ink {
                 Some(own) => i.color(own),
