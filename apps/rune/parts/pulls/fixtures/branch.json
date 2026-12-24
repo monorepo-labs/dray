@@ -1,0 +1,64 @@
+[
+ {
+  "number": 412,
+  "title": "Keep the sidebar still when a pull request merges while the list is scrolled down",
+  "url": "https://github.com/acme/dray/pull/412",
+  "state": "OPEN",
+  "isDraft": false,
+  "headRefName": "sidebar-jump",
+  "baseRefName": "main",
+  "mergeable": "MERGEABLE",
+  "mergeStateStatus": "BLOCKED",
+  "reviewDecision": null,
+  "additions": 184,
+  "deletions": 62,
+  "checks": [],
+  "comments": [
+   {
+    "id": "c1",
+    "author": "grace",
+    "authorAvatar": null,
+    "body": "This still jumps when the row above is folded.",
+    "createdAt": "2026-01-01T10:00:00Z",
+    "url": "https://github.com/acme/dray/pull/412#c1",
+    "kind": "comment",
+    "path": "src/list.rs",
+    "resolved": false,
+    "replies": []
+   },
+   {
+    "id": "c2",
+    "author": "linus",
+    "authorAvatar": null,
+    "body": "Can the offset live in one place?",
+    "createdAt": "2026-01-01T10:00:00Z",
+    "url": "https://github.com/acme/dray/pull/412#c2",
+    "kind": "comment",
+    "path": null,
+    "resolved": false,
+    "replies": []
+   },
+   {
+    "id": "c3",
+    "author": "grace",
+    "authorAvatar": null,
+    "body": "Done",
+    "createdAt": "2026-01-01T10:00:00Z",
+    "url": "https://github.com/acme/dray/pull/412#c3",
+    "kind": "comment",
+    "path": null,
+    "resolved": true,
+    "replies": []
+   }
+  ]
+ },
+ {
+  "number": 398,
+  "title": "Accept a trailing slash in project paths",
+  "url": "https://github.com/acme/dray/pull/398",
+  "state": "OPEN",
+  "headRefName": "slash",
+  "checks": [],
+  "comments": []
+ }
+]
