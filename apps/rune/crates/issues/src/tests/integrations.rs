@@ -294,6 +294,19 @@ fn the_trackers_are_read_again_when_a_plugin_moves_and_told_of() {
 }
 
 #[test]
+fn a_reconnect_reads_what_moved_while_the_link_was_down() {
+    let mut app = App::with_parts(&[&crate::IssueData]);
+    for linear in [true, false] {
+        app.answers(&[("get_integrations", view(linear, json!([])))]);
+        crate::IssueData.connected(&mut app);
+        assert_eq!(
+            crate::data(&app).trackers().connected().has(IssueTracker::Linear),
+            linear
+        );
+    }
+}
+
+#[test]
 fn a_read_that_is_refused_or_overtaken_still_ends() {
     let mut bench = bench();
     let (send, ended) = channel();

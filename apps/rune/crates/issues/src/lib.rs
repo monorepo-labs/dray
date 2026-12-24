@@ -184,9 +184,9 @@ pub fn data(app: &App) -> &Issues {
     app.part::<Issues>().unwrap_or_else(|| NOTHING.with(|n| *n))
 }
 
-/// Hears the server for the whole crate: what is connected is read once the
-/// link is up, and again when a plugin comes or goes. In the app's list of
-/// parts, though it draws nothing.
+/// Hears the server for the whole crate: what is connected is read each time
+/// the link comes up, since a plugin can have moved while it was down, and
+/// again when one does. In the app's list of parts, though it draws nothing.
 pub struct IssueData;
 
 impl Part for IssueData {
@@ -195,9 +195,7 @@ impl Part for IssueData {
     }
 
     fn connected(&self, app: &mut App) {
-        if data(app).trackers.view().is_none() {
-            read_trackers(app);
-        }
+        read_trackers(app);
     }
 
     fn event(&self, name: &str, _: &Value, app: &mut App, _: &mut Tx) {
