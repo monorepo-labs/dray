@@ -16,7 +16,7 @@ mod tabs;
 
 pub use button::{Button, Size, Variant};
 pub use dialog::Dialog;
-pub use field::{input, kbd, spinner, switch};
+pub use field::{FieldState, input, input_box, kbd, spinner, switch};
 pub use list::{divider, empty, group_header, list_row};
 pub use menu::{At, Entry, Item, Menu};
 pub use tabs::{segmented, tab_button};
