@@ -5,8 +5,8 @@ use futures::channel::oneshot;
 use futures::future::{BoxFuture, ready};
 use rune::AppHandle;
 use serde_json::Value;
-use ui_cloud::{Cloud, Host, LOCAL, Runner};
-use ui_wire::{Reply, Wire};
+use ui_cloud::{Cloud, Host, Runner};
+use ui_wire::{LOCAL, Reply, Wire};
 
 use crate::{App, Prefs};
 
@@ -31,13 +31,10 @@ impl Reach {
 }
 
 impl Host for Reach {
-    /// This Mac's server is the only one there is until `crates/machines` holds
-    /// the others. A snapshot answers for any of them.
+    /// A snapshot answers for every server, the ones its paths name included.
     fn call(&self, server: &str, cmd: &str, args: Value, done: Box<dyn FnOnce(Reply) + Send>) {
-        if server != LOCAL && matches!(self.wire, Wire::Live(_)) {
-            return done(Err(format!("{server} is not connected").into()));
-        }
-        self.wire.call(cmd, args, done);
+        let server = if self.handle.is_some() { server } else { LOCAL };
+        self.wire.call_to(Some(server), cmd, args, done);
     }
 
     fn changed(&self) {

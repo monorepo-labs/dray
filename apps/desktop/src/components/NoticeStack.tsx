@@ -8,6 +8,7 @@ import ShortcutKeys from "@/components/ShortcutKeys";
 import { useHotkey } from "@/hooks/useHotkey";
 import {
   dismissNotice,
+  markNoticeDone,
   noticeKey,
   useNotices,
   NOTICE_TTL_MS,
@@ -136,22 +137,17 @@ function WithShortcut({
 function NoticeCard({
   notice,
   isNext,
-  done,
   onTake,
   onDeleteWorktree,
 }: {
   notice: Notice;
   isNext: boolean;
-  /// Acted on already, and saying so for a moment before it goes. Owned by the
-  /// stack rather than by the card, because it is what takes the card out of
-  /// the running for the shortcuts — a card the reader has answered must not
-  /// still be what the next keypress lands on.
-  done: boolean;
   onTake: () => void;
   onDeleteWorktree: () => void;
 }) {
   const [hovered, setHovered] = useState(false);
   const worktree = notice.kind === "worktree";
+  const done = !!notice.done;
 
   const bar = useRef<HTMLSpanElement>(null);
   const timer = useRef<Animation | null>(null);
@@ -327,15 +323,6 @@ export default function NoticeStack({
 }: NoticeStackProps) {
   const notices = useNotices();
 
-  // Cards the reader has answered, which are still on screen only to say so.
-  // Pruned as it is written, so keys of cards long gone cannot pile up.
-  const [acted, setActed] = useState<string[]>([]);
-  const markActed = (key: string) =>
-    setActed((keys) => [
-      ...keys.filter((k) => notices.some((n) => noticeKey(n) === k)),
-      key,
-    ]);
-
   // The oldest card *still waiting on an answer*, which is the top one and the
   // next to expire. Acting on it rather than the newest is what makes the
   // shortcut repeatable: hitting it twice clears two cards in the order they
@@ -343,7 +330,7 @@ export default function NoticeStack({
   // lands. Skipping the answered ones is the other half of that — a worktree
   // card keeps its place for the moment it spends saying "Deleted", and a key
   // pressed in that window belongs to the card behind it.
-  const next = notices.find((n) => !acted.includes(noticeKey(n))) ?? null;
+  const next = notices.find((n) => !n.done) ?? null;
 
   // Where a card leads, which is the same for the key and for the button. The
   // navigating kinds go somewhere and a worktree card only leaves: its Skip is
@@ -374,11 +361,10 @@ export default function NoticeStack({
   // reports a removal that is under way rather than one that has happened:
   // the alternative is a spinner saying "still going" over three git
   // commands, which is the click that reads as missed. A cleanup that fails
-  // comes back on a `worktree-failed` card, which exists to take this word
-  // back.
+  // comes back on a `worktree-failed` card, which takes this one's place.
   const remove = (notice: Notice) => {
     onDeleteWorktree(notice.sessionId);
-    markActed(noticeKey(notice));
+    markNoticeDone(notice.sessionId, notice.kind);
   };
 
   // ⌘⇧D deletes without the trip to a 40px button, which is the whole point of
@@ -408,7 +394,6 @@ export default function NoticeStack({
           key={noticeKey(notice)}
           notice={notice}
           isNext={notice === next}
-          done={acted.includes(noticeKey(notice))}
           onTake={() => take(notice)}
           onDeleteWorktree={() => remove(notice)}
         />

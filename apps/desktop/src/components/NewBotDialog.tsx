@@ -20,8 +20,9 @@ import Spinner from "@/components/ui/spinner";
 import PermissionSelector, { offersPermissionModes } from "@/components/composer/PermissionSelector";
 import { COLOURS, DEFAULT_AVATAR, SHAPES, colourOf, shapeOf, withColour } from "@/lib/botAvatar";
 import { useFaceFinish } from "@/lib/faceFinish";
-import { refreshBots, serverOfBot } from "@/lib/bots";
-import { moveBot, type SignInAgent, signedIn, startBotMachine, subscribe, useCloudBots } from "@/lib/cloudBots";
+import { moveBot } from "@/lib/botMove";
+import { refreshBots, serverOfBot, useBotWorking } from "@/lib/bots";
+import { type SignInAgent, signedIn, startBotMachine, subscribe, useCloudBots } from "@/lib/cloudBots";
 import { stanceFor } from "@/lib/permission";
 import { cloudBotServer, serverName, useServers } from "@/lib/servers";
 import { CLOUD_BOT } from "@/lib/cloud";
@@ -96,6 +97,7 @@ export default function NewBotDialog({
   // create uses it rather than making another.
   const [placed, setPlaced] = useState<ServerId | null>(null);
   const { bots: cloud } = useCloudBots(open);
+  const working = useBotWorking(editing?.id);
   // Where an edited bot is to run; its own server until the reader picks another.
   const [moveTo, setMoveTo] = useState<ServerId | null>(null);
   // An agent the bot's new machine is not signed in to, asked after a move.
@@ -184,8 +186,7 @@ export default function NewBotDialog({
   const move = async (bot: Bot): Promise<boolean> => {
     const from = serverOfBot(bot);
     const to = moveTo === CLOUD_BOT ? await cloudMachine() : moveTo!;
-    const { bot: moved } = await moveBot(bot, from, to);
-    await Promise.all([refreshBots(from), refreshBots(to)]);
+    const moved = await moveBot(bot, from, to);
     onMoved?.(moved);
     const agent: SignInAgent | null = harness === "claude_code" ? "claude" : harness === "codex" ? "codex" : null;
     if (agent && cloudBotServer(to) && !(await signedIn(to))[agent]) {
@@ -196,7 +197,7 @@ export default function NewBotDialog({
   };
 
   const submit = async () => {
-    if (!name.trim() || busy) return;
+    if (!name.trim() || busy || (moving && working)) return;
     setBusy(true);
     try {
       let chat: SessionIndexItem | undefined;
@@ -284,7 +285,7 @@ export default function NewBotDialog({
 
         <div className="flex flex-wrap items-center justify-center gap-1">
           {editing ? (
-            <ServerPicker value={shownServer ?? LOCAL} onChange={setMoveTo} disabled={busy} cloud={!!cloud} />
+            <ServerPicker value={shownServer ?? LOCAL} onChange={setMoveTo} disabled={busy || working} cloud={!!cloud} />
           ) : (
             <>
               {/* Locked from Create on: the bot lives on the server it was
@@ -304,7 +305,7 @@ export default function NewBotDialog({
           <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => close(false)}>
             Cancel
           </Button>
-          <Button type="button" size="sm" disabled={!name.trim() || busy} onClick={() => void submit()}>
+          <Button type="button" size="sm" disabled={!name.trim() || busy || (moving && working)} onClick={() => void submit()}>
             {busy && <Spinner className="size-3.5" />}
             {submitLabel}
           </Button>
