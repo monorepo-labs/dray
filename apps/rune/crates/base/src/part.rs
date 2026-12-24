@@ -135,7 +135,7 @@ pub trait Part: Sync {
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}
 
     /// The window came to the front, or left it.
-    fn focused(&self, on: bool, app: &mut App, tx: &mut Tx) {}
+    fn focus(&self, focused: bool, app: &mut App, tx: &mut Tx) {}
 
     /// A key no focused field took. Answer true to claim it.
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {

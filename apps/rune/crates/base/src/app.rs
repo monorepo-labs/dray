@@ -391,9 +391,9 @@ impl App {
         }
     }
 
-    pub(crate) fn focused(&mut self, on: bool, tx: &mut Tx) {
+    pub(crate) fn focus(&mut self, focused: bool, tx: &mut Tx) {
         let parts = self.parts;
-        parts.iter().for_each(|p| p.focused(on, self, tx));
+        parts.iter().for_each(|p| p.focus(focused, self, tx));
     }
 
     pub(crate) fn key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
