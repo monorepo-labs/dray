@@ -48,12 +48,15 @@ fn drawn(app: &App, session: &str) -> (Vec<String>, bool) {
 }
 
 /// Loads the chat's earlier sessions and keeps them for as long as it is on
-/// screen. Asked before each frame, so one let go comes back.
-pub fn keep_earlier(app: &mut App, session: &str) {
-    let ids = earlier_ids(app, session);
-    let absent: Vec<_> = ids.iter().filter(|id| !app.store.chats.contains_key(*id)).collect();
-    absent.into_iter().for_each(|id| app.prefetch(id));
-    app.store.set_drawn(ids);
+/// screen. Called before each frame, so it asks only as the list changes: one
+/// that can't be read would be asked for on every frame.
+pub fn keep_earlier(app: &mut App, session: Option<&str>) {
+    let ids = session.map_or_else(Vec::new, |id| earlier_ids(app, id));
+    let state = app.part_mut::<State>();
+    if state.earlier != ids {
+        state.earlier.clone_from(&ids);
+        app.chats(|store| store.set_drawn(&ids));
+    }
 }
 
 /// What came of asking for more of the log.
@@ -94,14 +97,10 @@ pub fn read_further(app: &mut App, session: &str, turns: Option<u32>) -> Further
         app.chats(|store| store.load_older(oldest, turns));
         return Further::Asked;
     }
-    // `keep_earlier` has the one before it on its way.
+    // `keep_earlier` asked for the one before it: it is on its way, or can't be had.
     let ids = earlier_ids(app, session);
     let before = ids.len().checked_sub(run.len()).and_then(|at| ids.get(at));
-    let failed = |id: &String| {
-        let chat = app.store.chats.get(id);
-        chat.is_some_and(|c| matches!(c.load, Load::Failed(_)))
-    };
-    if more && !before.is_some_and(failed) {
+    if more && before.is_some_and(|id| app.store.reading(id)) {
         Further::Asked
     } else {
         Further::Done
@@ -203,8 +202,10 @@ pub fn chat(app: &App, session: &str) -> Rc<Chat> {
         return chat.clone();
     }
     let logs = || drawn.iter().filter_map(of);
-    let items: Vec<Item> = logs().flat_map(|c| items(&c.events)).collect();
+    let mut commands = state.commands.borrow_mut();
+    let items: Vec<Item> = logs().flat_map(|c| items(&c.events, &mut commands)).collect();
     let events: Vec<Event> = logs().flat_map(|c| c.events.iter().cloned()).collect();
+    commands.keep(&events);
     let named = |event: &Event| match of(&event.session_id) {
         Some(chat) => chat.row_id(event).to_string(),
         None => event.id.clone(),

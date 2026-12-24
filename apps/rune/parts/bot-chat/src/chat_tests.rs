@@ -1,9 +1,11 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ui_base::store::fixture::{event_json, session_json};
 use ui_base::{Value, json};
 
 use super::*;
+use crate::items::Commands;
 
 fn event(n: u64, at: &str, payload: Value) -> Event {
     let mut e = event_json("s", &format!("e{n}"), n, payload);
@@ -21,7 +23,7 @@ fn reply(n: u64, at: &str) -> Event {
 
 /// Each line by its kind and the event under it, a tight one with a `^`.
 fn drawn(events: &[Event], new_from: Option<&str>) -> Vec<String> {
-    let of = lines(&items(events), new_from, |e| e.id.clone());
+    let of = lines(&items(events, &mut Commands::default()), new_from, |e| e.id.clone());
     let name = |line: &Line| match line {
         Line::New => "new".into(),
         Line::Time { row, .. } => format!("time {row}"),
@@ -74,7 +76,7 @@ fn is_a_card_in_a_bots_chat_and_its_approval_no_row() {
         read(1, card).expect("a card"),
         read(2, approved).expect("an approval"),
     ];
-    let items = items(&events);
+    let items = items(&events, &mut Commands::default());
     assert_eq!(items.iter().map(Item::key).collect::<Vec<_>>(), ["e0", "e1"]);
     assert!(matches!(items[1], Item::Card(_)));
 }
@@ -119,4 +121,36 @@ fn reads_back_from_the_oldest_session_drawn() {
     assert!(!chat(&app, "new").more);
     assert_eq!(cursor(&app, "new"), None);
     assert_eq!(read_further(&mut app, "new", None), Further::Done);
+}
+
+/// One that can't be read was asked for on every frame, and a hunt went on
+/// waiting for it.
+#[test]
+fn an_earlier_session_that_cannot_be_read_is_asked_for_once() {
+    let mut app = two([None, None]);
+    app.store.chats.remove("old");
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    app.answer_with(&["get_session_by_id"], move |_, args| {
+        count.fetch_add(usize::from(args["sessionId"] == "old"), Ordering::Relaxed);
+        Err("no".into())
+    });
+    for _ in 0..5 {
+        keep_earlier(&mut app, Some("new"));
+    }
+    assert_eq!(asked.load(Ordering::Relaxed), 1);
+    assert!(chat(&app, "new").more);
+    assert_eq!(read_further(&mut app, "new", None), Further::Done);
+    keep_earlier(&mut app, None);
+    keep_earlier(&mut app, Some("new"));
+    assert_eq!(asked.load(Ordering::Relaxed), 2, "come back to");
+}
+
+#[test]
+fn an_earlier_session_on_its_way_is_waited_for() {
+    let mut app = two([None, None]);
+    app.store.chats.remove("old");
+    app.replies(&[("get_session_by_id", ui_base::snapshot::WAITING)]);
+    keep_earlier(&mut app, Some("new"));
+    assert_eq!(read_further(&mut app, "new", None), Further::Asked);
 }

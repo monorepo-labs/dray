@@ -91,11 +91,12 @@ impl Store {
 
     /// Every session on screen, the open one first.
     pub(crate) fn shown(&self) -> Vec<String> {
-        self.selected.iter().chain(&self.seen.panes).cloned().collect()
+        let beside = self.seen.panes.union(&self.seen.drawn);
+        self.selected.iter().chain(beside).cloned().collect()
     }
 
     pub(crate) fn on_screen(&self, id: &str) -> bool {
-        self.selected.as_deref() == Some(id) || self.seen.panes.contains(id)
+        self.selected.as_deref() == Some(id) || self.seen.panes.contains(id) || self.seen.drawn.contains(id)
     }
 
     /// The panes a split view has beside the open task. One arriving gets what
@@ -103,10 +104,25 @@ impl Store {
     pub fn set_panes(&mut self, ids: &[String]) {
         let next: HashSet<String> = ids.iter().cloned().collect();
         let prev = std::mem::replace(&mut self.seen.panes, next.clone());
-        for id in prev.symmetric_difference(&next) {
+        self.arrive(&prev, &next);
+    }
+
+    /// The sessions drawn as part of the open one's chat, on screen as a pane
+    /// is. Each is asked for once as it arrives, and again when its server is back.
+    pub fn set_drawn(&mut self, ids: &[String]) {
+        let next: HashSet<String> = ids.iter().cloned().collect();
+        let prev = std::mem::replace(&mut self.seen.drawn, next.clone());
+        self.arrive(&prev, &next);
+        for id in ids.iter().filter(|id| !prev.contains(*id)) {
+            self.ensure_loaded(id, true);
+        }
+    }
+
+    fn arrive(&mut self, prev: &HashSet<String>, next: &HashSet<String>) {
+        for id in prev.symmetric_difference(next) {
             self.loads.viewed.insert(id.clone(), self.now);
         }
-        for id in next.difference(&prev) {
+        for id in next.difference(prev) {
             if !self.seen.away {
                 self.unread_working.remove(id);
                 self.read_if_done(id);
@@ -116,12 +132,6 @@ impl Store {
             }
         }
         self.name_open();
-    }
-
-    /// The sessions drawn as part of the open one's chat, whose transcripts have
-    /// to stay for as long.
-    pub fn set_drawn(&mut self, ids: Vec<String>) {
-        self.seen.drawn = ids.into_iter().collect();
     }
 
     pub(crate) fn opened(&mut self, id: &str) {

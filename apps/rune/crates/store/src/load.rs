@@ -286,6 +286,11 @@ impl Store {
         self.land_tail(id, ticket, false, self.clock, reply);
     }
 
+    /// Whether a read of `id`'s transcript is on its way.
+    pub fn reading(&self, id: &str) -> bool {
+        self.loads.reads.contains_key(id)
+    }
+
     /// Loads a transcript without selecting it: a pane beside the chat, or a
     /// session a key press away.
     pub fn ensure_loaded(&mut self, id: &str, touch: bool) {
@@ -593,9 +598,7 @@ impl Store {
         }
         let running = |id: &str| self.status_of(id) == SessionStatus::InProgress;
         let sending = |c: &Chat| c.events.iter().any(|e| is_provisional(e));
-        let held = |id: &str, chat: &Chat| {
-            self.on_screen(id) || self.seen.drawn.contains(id) || self.asking(id) || sending(chat)
-        };
+        let held = |id: &str, chat: &Chat| self.on_screen(id) || self.asking(id) || sending(chat);
         let viewed = |id: &str| self.loads.viewed.get(id).copied().unwrap_or(0);
         let neighbour = |id: &str| self.loads.neighbours.contains(id);
         let mut drop = Vec::new();
@@ -948,6 +951,45 @@ mod tests {
         assert_eq!(held(&store), "card near open pane secret");
         store.drop_neighbours();
         assert_eq!(held(&store), "card open pane secret");
+    }
+
+    #[test]
+    fn a_session_drawn_above_is_asked_for_once_and_again_when_its_server_is_back() {
+        let mut store = Store::default();
+        holding(&mut store, "s", vec![], None);
+        look(&mut store, Some("s"), 1);
+        store.take_effects();
+        store.set_drawn(&["old".into()]);
+        assert!(store.reading("old"));
+        Asked::next(&mut store).fails(&mut store, "no");
+        assert!(!store.reading("old"));
+        store.set_drawn(&["old".into()]);
+        assert!(Asked::all(&mut store).is_empty(), "the same list");
+        store.resync(LOCAL, true);
+        let again = Asked::all(&mut store)
+            .into_iter()
+            .find(|a| a.args["sessionId"] == "old");
+        again
+            .expect("asked again")
+            .answers(&mut store, tail("old", vec![], None));
+        assert_eq!(held(&store), "old s");
+    }
+
+    #[test]
+    fn a_session_drawn_above_stays_ten_minutes_after_its_chat_was_left() {
+        let mut store = Store::default();
+        holding(&mut store, "old", vec![], None);
+        store.set_drawn(&["old".into()]);
+        look(&mut store, None, 11 * MINUTE);
+        store.sweep();
+        assert_eq!(held(&store), "old");
+        store.set_drawn(&[]);
+        look(&mut store, None, 20 * MINUTE);
+        store.sweep();
+        assert_eq!(held(&store), "old");
+        look(&mut store, None, 22 * MINUTE);
+        store.sweep();
+        assert_eq!(held(&store), "");
     }
 
     #[test]

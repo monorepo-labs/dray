@@ -75,6 +75,9 @@ struct State {
     seek: seek::Seek,
     /// The width a new bot's chat has, 0 before its first layout.
     welcome: f32,
+    /// The sessions from before this one, as the store was last told.
+    earlier: Vec<String>,
+    commands: RefCell<items::Commands>,
     built: RefCell<Option<(chat::Key, Rc<chat::Chat>)>>,
 }
 
@@ -140,11 +143,12 @@ impl Part for BotChat {
     }
 
     fn frame(&self, _: f64, app: &mut App, tx: &mut Tx) -> bool {
-        let Some(id) = on_screen(app) else {
-            app.store.set_drawn(Vec::new());
-            return false;
-        };
-        chat::keep_earlier(app, &id);
+        let id = on_screen(app);
+        chat::keep_earlier(app, id.as_deref());
+        if id.is_none() || (app.nav.page, app.nav.view) != (Page::Task, View::Chat) {
+            seek::stop(app);
+        }
+        let Some(id) = id else { return false };
         scroll::follow_sent(app, &id, tx);
         scroll::fill(app, &id);
         chat::settle_unread(app, &id) | seek::go_on(app, &id, tx)
