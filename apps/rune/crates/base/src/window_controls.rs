@@ -1,7 +1,7 @@
-use rune::{Color, Cursor, El, Icon, Tx, row};
+use rune::{Color, Cursor, El, Icon, Tx, icon, row};
 use ui_icons::lucide;
 use ui_kit::{Button, Size, Variant};
-use ui_theme::shell::TITLEBAR;
+use ui_theme::{fade, shell::TITLEBAR};
 
 use crate::App;
 
@@ -12,45 +12,52 @@ pub fn window_controls(app: &App) -> Option<El> {
         return None;
     }
     let windows = cfg!(target_os = "windows");
-    let button = |key: &str, name: &str, icon: &'static Icon, size: f32, act: fn(&mut App, &mut Tx)| {
-        let button = Button::new(key)
+    let look = app.look();
+    let ink = look.c.foreground;
+    let button = |key: &str, name: &str, glyph: &'static Icon, size: f32, (fill, lit): (Color, Color)| {
+        if windows {
+            // Flat against the frame, as Windows' own caption buttons are.
+            return row()
+                .key(key)
+                .role("button")
+                .label(name)
+                .size(44.0, TITLEBAR)
+                .center()
+                .cursor(Cursor::Pointer)
+                .hover_group()
+                .hover_fill(fill)
+                .child(icon(glyph, size).color(look.c.muted_foreground).group_color(lit));
+        }
+        Button::new(key)
             .name(name)
-            .icon(icon)
+            .icon(glyph)
             .icon_size(size)
             .variant(Variant::Ghost)
             .size(Size::IconSm)
             .muted()
-            .build(app.look())
-            .cursor(Cursor::Default)
-            .on_press(act);
-        // Flat against the frame, as Windows' own caption buttons are.
-        if windows {
-            button.size(44.0, TITLEBAR).radius(0.0)
-        } else {
-            button
-        }
+            .build(look)
     };
-    let (name, glyph) = if app.window.get().maximized {
-        ("Restore", &lucide::COPY)
+    let soft = (fade(ink, 0.1), ink);
+    let red = (Color::srgb(0xe81123), Color::WHITE);
+    let maximize = if app.window.get().maximized {
+        button("window/maximize", "Restore", &lucide::COPY, 14.0, soft).scale_xy(-1.0, 1.0)
     } else {
-        ("Maximize", &lucide::SQUARE)
+        button("window/maximize", "Maximize", &lucide::SQUARE, 14.0, soft)
     };
-    let close = button("window/close", "Close", &lucide::X, 16.0, |_, tx| tx.close_window());
     Some(
         row()
             .h_full()
             .items_center()
             .gap(if windows { 0.0 } else { 2.0 })
-            .child(button("window/minimize", "Minimize", &lucide::MINUS, 16.0, |_, tx| {
-                tx.minimize()
-            }))
-            .child(button("window/maximize", name, glyph, 14.0, |_, tx| {
-                tx.toggle_maximized()
-            }))
-            .child(if windows {
-                close.hover_fill(Color::srgb(0xe81123))
-            } else {
-                close
-            }),
+            .child(
+                button("window/minimize", "Minimize", &lucide::MINUS, 16.0, soft)
+                    .on_press(|_: &mut App, tx: &mut Tx| tx.minimize()),
+            )
+            .child(maximize.on_press(|_: &mut App, tx: &mut Tx| tx.toggle_maximized()))
+            // The request, not the close itself, so whatever guards a close is asked.
+            .child(
+                button("window/close", "Close", &lucide::X, 16.0, red)
+                    .on_press(|_: &mut App, tx: &mut Tx| tx.request_user_close()),
+            ),
     )
 }
