@@ -1218,7 +1218,7 @@ function UpdateLine({
   return <div className="flex min-h-7 items-center gap-1.5">{line}</div>;
 }
 
-/// `dray tunnel` prints the address and the token as one line, so a paste of
+/// `dray server tunnel on` prints the address and the token as one line, so a paste of
 /// it fills both fields. Anything else is an address alone.
 function splitConnectLine(text: string): { url: string; token?: string } {
   const [url, token, ...rest] = text.trim().split(/\s+/);
@@ -1393,7 +1393,7 @@ function AddServerDialog({
           <DialogDescription>
             {viaSsh
               ? "Run sessions on a machine you can SSH into. Dray uses your existing key."
-              : "Connect by the address dray tunnel prints, or any running dray serve."}
+              : "Connect by the address dray server tunnel on prints, or any running Dray server."}
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={submit} className="flex flex-col gap-3">
@@ -1418,7 +1418,7 @@ function AddServerDialog({
             </Field>
           ) : (
             <>
-              <Field label="Address" hint="Paste dray tunnel's whole line and the token fills in too.">
+              <Field label="Address" hint="Paste the whole line it prints and the token fills in too.">
                 <Input
                   value={url}
                   onChange={(e) => {

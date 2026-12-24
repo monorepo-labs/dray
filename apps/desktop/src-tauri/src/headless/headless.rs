@@ -915,7 +915,7 @@ async fn preflight(exe: &Path) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "Chromium needs system libraries this server lacks ({}). Run `dray setup` there and pick \
+        "Chromium needs system libraries this server lacks ({}). Run `dray server install` there and pick \
          Browser for agents, then try again.",
         missing.join(", ")
     ))

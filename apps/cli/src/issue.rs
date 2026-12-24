@@ -9,12 +9,11 @@ use clap::{Args, Subcommand};
 use dray_proto::{IssueCreate, IssueList, Request, Response, TrackerRequest};
 use serde_json::Value;
 
-use crate::{send, unexpected};
+use crate::{send_once, unexpected};
 
 #[derive(Subcommand)]
 pub enum TrackerCommand {
-    /// The issue trackers on this server, who each is signed in as, and what a
-    /// plugin asks for to connect.
+    /// The issue trackers on this server, and who each is signed in as.
     Trackers(Json),
     /// Sign a tracker plugin in. Give each secret in a file, `--file
     /// token=<path>`, the way `dray secret request` hands one over; a value
@@ -26,8 +25,8 @@ pub enum TrackerCommand {
     Disconnect { id: String },
     /// The projects a tracker holds.
     Projects(Projects),
-    /// List or search issues, newest first: open ones assigned to you, unless
-    /// you say otherwise.
+    /// List or search issues: open ones assigned to you, unless you say
+    /// otherwise. Newest first, or by priority for open Linear issues.
     #[command(after_help = "dray issue ls --scope all --project Website\n\
                             dray issue ls \"login loop\" --scope all\n\
                             dray issue ls --tracker github --project owner/repo")]
@@ -245,7 +244,12 @@ fn moved(issue: Value) -> Result<(), String> {
 
 /// Sends one verb, saying which half is old where the server can't read it.
 fn ask(verb: TrackerRequest) -> Result<Value, String> {
-    match send(Request::Tracker(verb))? {
+    let unsure = verb.unanswered();
+    let answer = send_once(Request::Tracker(verb)).map_err(|lost| match unsure {
+        Some(unsure) if lost.sent => unsure.to_string(),
+        _ => lost.why,
+    })?;
+    match answer {
         Response::Tracker { data } => Ok(data),
         Response::Error { message } if message.contains("the app speaks v") => {
             Err(format!("this needs a newer Dray server than this one ({message})"))

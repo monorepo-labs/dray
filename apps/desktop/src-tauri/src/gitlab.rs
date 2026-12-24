@@ -46,6 +46,9 @@ pub(crate) const NO_CLI: &str = "GitLab CLI (glab) not found.";
 /// Prefix of the sentence a logged-out host answers with, the host after it.
 pub(crate) const LOGGED_OUT: &str = "glab is not logged in to ";
 
+/// A write that went out and got nothing whole back, so it may have landed.
+pub(crate) const UNANSWERED: &str = "GitLab didn't answer.";
+
 /// One GitLab project: the host it lives on and its full path, nested groups
 /// and all.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -693,7 +696,8 @@ pub(crate) async fn api(host: &str, args: &[&str]) -> Result<String, String> {
     api_with(host, args, None).await
 }
 
-/// [`api`] posting `body` as JSON to `route`, once.
+/// [`api`] posting `body` as JSON to `route`, once. [`UNANSWERED`] where
+/// nobody knows whether it landed.
 pub(crate) async fn post(host: &str, route: &str, body: &serde_json::Value) -> Result<String, String> {
     let args = ["-X", "POST", "-H", "Content-Type: application/json", route, "--input", "-"];
     api_with(host, &args, Some(&body.to_string())).await
@@ -707,6 +711,10 @@ async fn api_with(host: &str, args: &[&str], input: Option<&str>) -> Result<Stri
     let out = crate::github::run_with(&mut command, input).await.map_err(|e| format!("could not run glab: {e}"))?;
     if !out.status.success() {
         let said = crate::git::stderr_or(&out, || "glab exited with an error".to_string());
+        // Before `classify`, which keeps one line of an error glab wraps.
+        if input.is_some() && crate::github::unanswered(&said) {
+            return Err(UNANSWERED.into());
+        }
         return Err(classify(host, said));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())

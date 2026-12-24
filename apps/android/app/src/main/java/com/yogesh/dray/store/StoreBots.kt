@@ -34,6 +34,7 @@ import com.yogesh.dray.wire.jsonOf
 import com.yogesh.dray.wire.sentFrom
 import com.yogesh.dray.wire.parseDate
 import com.yogesh.dray.wire.str
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -339,6 +340,7 @@ private suspend fun Store.botSendNow(
     }
     // An agent switch on a paused Cloud machine wakes it as a plain send does.
     wake(key.server)
+    var out: LostSend? = null
     return try {
         val fresh = decodeOrNull<SessionItem>(call(key.server, "get_session_by_id", jsonOf("sessionId" to key.id, "turns" to 0)))
             ?: throw DrayError("Session not found")
@@ -346,18 +348,29 @@ private suspend fun Store.botSendNow(
         // One id per switch, kept across retries: a switch whose reply was lost already made its session.
         var to = botState.switches[key] ?: SessionKey(key.server, UUID.randomUUID().toString())
         botState.switches[key] = to
-        val made = runCatching { decodeOrNull<SessionItem>(call(key.server, "get_session_by_id", jsonOf("sessionId" to to.id, "turns" to 0))) }.getOrNull()
+        val first = lostCalls.sends[key]?.takeIf { it.to == to }
+        var made: SessionItem?
+        while (true) {
+            val landing = first?.landing?.isActive == true
+            made = runCatching { decodeOrNull<SessionItem>(call(key.server, "get_session_by_id", jsonOf("sessionId" to to.id, "turns" to 0))) }.getOrNull()
+            // Not listed yet is not never: a second session would run the words twice.
+            if (made != null || !landing) break
+            delay(1_000)
+        }
         if (made != null) {
             created(key.server, made)
             // The index entry lands before the agent starts: the words landed only if its log holds them.
             val log = Snapshot.decode(call(key.server, "get_session_by_id", jsonOf("sessionId" to to.id, "turns" to 8)))
             val said = log?.events.orEmpty().mapNotNull { (it.payload as? Payload.UserMessage)?.text?.trim() }
             if (said.isNotEmpty()) {
+                lostCalls.sends.remove(key)
                 // Other words than the ones that landed are a message of their own, for the session those made.
-                if (text !in said && !send(to, text, replyTo = replyTo)) return null
-                botState.switches.remove(key)
-                botState.unsent.remove(key)
-                return to
+                if (text !in said && !send(to, text, replyTo = replyTo)) {
+                    // Sent from this chat's box, which empties once they are seen there.
+                    lostSend(to, text)?.let { lostCalls.sends[key] = it }
+                    return null
+                }
+                return switched(key, to)
             }
             if (made.busy) throw DrayError("The switch is still starting. Try again in a moment.")
             // Its agent never started: a new one, rather than resume a thread that was never made.
@@ -366,6 +379,8 @@ private suspend fun Store.botSendNow(
         }
         // The desktop's rule: the old agent's turn would be cut off by the switch.
         if (fresh.busy) throw DrayError("Wait for this turn to end to switch agent.")
+        out = LostSend(to, text, replyTo, landing = scope.launch { delay(lostCalls.startLandsMs) })
+        lostCalls.sends[key] = out
         val reply = call(
             key.server, "send_msg",
             jsonOf(
@@ -376,16 +391,27 @@ private suspend fun Store.botSendNow(
                 "isNewSession" to true, *sentFrom(), *replyArg(replyTo),
             ),
         )
+        lostCalls.sends.remove(key)
         decodeOrNull<SessionItem>(reply["snapshot"])?.let { created(key.server, it) }
         decodeOrNull<Queued>(reply["queued"])?.let { q -> if (queued[to]?.contains(q) != true) queued[to] = queued[to].orEmpty() + q }
-        botState.unsent.remove(key)
-        botState.switches.remove(key)
         sends[to] = (sends[to] ?: 0) + 1
-        to
+        switched(key, to)
     } catch (e: Exception) {
+        if (out != null && (e as? DrayError)?.answered == true) lostCalls.sends.remove(key)
+        else if (out?.seen == true) {
+            lostCalls.sends.remove(key)
+            return switched(key, out.to)
+        }
         lastError = e.message
         null
     }
+}
+
+/** An agent switch that landed: the next pick makes a session of its own. */
+private fun Store.switched(key: SessionKey, to: SessionKey): SessionKey {
+    botState.switches.remove(key)
+    botState.unsent.remove(key)
+    return to
 }
 
 /** Where a bot's first message waits, before it has a chat to be the draft of. */
@@ -398,17 +424,18 @@ suspend fun Store.startBotChat(server: String, bot: Bot, words: String): Session
     val harness = agents.firstOrNull { it.harness == "claude_code" }?.harness ?: agents.firstOrNull()?.harness ?: "claude_code"
     val models = models(server, harness)
     val model = Picks.defaultModel[harness].orEmpty().let { want -> models.firstOrNull { it.id == want } ?: models.firstOrNull() }
-    val id = UUID.randomUUID().toString()
-    val reply = call(server, "send_msg", jsonOf(
-        "sessionId" to id, "prompt" to words, "attachmentPaths" to emptyList<String>(),
-        "harness" to harness, "model" to (model?.id ?: ""), "effort" to model?.let { Picks.usableEffort(it, null) },
-        "permissionMode" to Picks.stanceFor(harness, "auto"), "fast" to false, "cwd" to bot.path,
-        "branch" to null, "useWorktree" to false, "worktreeName" to null, "baseRef" to null, "isNewSession" to true,
-        *sentFrom(),
-    ))
-    decodeOrNull<SessionItem>(reply["snapshot"])?.let { created(server, it) }
+    val key = startOnce("bot ${bot.id}", server, words, kind = "chat") { id ->
+        val reply = call(server, "send_msg", jsonOf(
+            "sessionId" to id, "prompt" to words, "attachmentPaths" to emptyList<String>(),
+            "harness" to harness, "model" to (model?.id ?: ""), "effort" to model?.let { Picks.usableEffort(it, null) },
+            "permissionMode" to Picks.stanceFor(harness, "auto"), "fast" to false, "cwd" to bot.path,
+            "branch" to null, "useWorktree" to false, "worktreeName" to null, "baseRef" to null, "isNewSession" to true,
+            *sentFrom(),
+        ))
+        decodeOrNull<SessionItem>(reply["snapshot"])
+    }
     drafts.remove(botStartDraft(server, bot))
-    SessionKey(server, id)
+    key
 }
 
 /** The card `botId`'s server judged, as rows to draw; null where it is too old to judge or not connected. */

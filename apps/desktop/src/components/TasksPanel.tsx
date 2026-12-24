@@ -330,6 +330,7 @@ function TaskRow({
 
   return (
     <RowMenu
+      harness={item.harness}
       onFork={(worktree) => void onFork(id, worktree)}
       forkDisabled={row.busy}
       onDelete={() => void onDelete(id)}

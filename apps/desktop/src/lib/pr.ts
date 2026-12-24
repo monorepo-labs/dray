@@ -235,7 +235,8 @@ export function cliOsOf(kind: ServerKind | undefined): CliOs {
 }
 
 /// The command that cures a missing or logged-out CLI. Homebrew on this Mac,
-/// since that is how `gh` arrives here; `dray setup` for `gh` on a server,
+/// since that is how `gh` arrives here, and winget on Windows; `dray server
+/// install` for `gh` on a server,
 /// which installs it whatever the distribution. glab by the machine's own OS
 /// (#2007): Homebrew on a Mac, winget on Windows, and the Snap Store on Linux,
 /// the one way glab's docs give that does not depend on the distribution. Its
@@ -249,7 +250,8 @@ export function cliFixCommand(kind: CliMissing["kind"], local: boolean, host?: s
     case "not_authenticated":
       return "gh auth login";
     case "no_cli":
-      return local ? "brew install gh" : "dray setup";
+      if (!local) return "dray server install";
+      return os === "windows" ? "winget install GitHub.cli" : "brew install gh";
   }
 }
 

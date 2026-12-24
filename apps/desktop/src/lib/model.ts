@@ -244,7 +244,7 @@ export const AGENT_LABELS: Record<BuiltinHarness, string> = {
   // xAI's own name for the CLI. Not "grok", which is the chat assistant every
   // one of these models is also served by — the installer calls this one Grok
   // Build and the picker is naming an agent, not a model.
-  grok: "Grok",
+  grok: "Grok Build",
   opencode: "OpenCode",
   antigravity: "Antigravity",
 };

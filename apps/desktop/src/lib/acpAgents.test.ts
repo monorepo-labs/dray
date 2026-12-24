@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const invoke = vi.fn(async (..._args: unknown[]): Promise<unknown> => null);
 vi.mock("@/lib/transport", () => ({ invoke: (...args: unknown[]) => invoke(...args) }));
 
-import { carryAgent } from "@/lib/acpAgents";
+import { carryAgent, forksIntoWorktree } from "@/lib/acpAgents";
 
 const omp = { id: "omp", label: "omp", command: "omp", args: ["acp"], env: {}, version: null, fromRegistry: false, icon: null };
 
@@ -16,6 +16,12 @@ function servers(lists: Record<string, unknown[]>) {
     throw new Error(`unexpected ${cmd}`);
   });
 }
+
+describe("forksIntoWorktree", () => {
+  it("leaves out the agents whose fork the server refuses to move", () => {
+    expect((["claude_code", "codex", "opencode", "acp:kiro"] as const).map(forksIntoWorktree)).toEqual([true, true, false, false]);
+  });
+});
 
 describe("carryAgent", () => {
   beforeEach(() => {

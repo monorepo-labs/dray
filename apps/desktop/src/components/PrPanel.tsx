@@ -44,6 +44,7 @@ import {
   defaultMergeMethod,
   firstLine,
   mergeReadiness,
+  mergeRequestProject,
   stripBotMarkers,
   summarizeChecks,
   threadLabel,
@@ -96,7 +97,7 @@ export const TONE_TEXT: Record<Tone, string> = {
 const UNAVAILABLE: Record<PrUnavailable["kind"], string> = {
   no_cli: "GitHub CLI (gh) is not installed.",
   not_authenticated: "GitHub CLI is not logged in. Run `gh auth login` to see pull requests here.",
-  no_remote: "This directory has no GitHub remote.",
+  no_remote: "This directory has no GitHub or GitLab remote.",
   no_glab: "GitLab CLI (glab) is not installed.",
   glab_not_authenticated: "GitLab CLI is not logged in. Run `glab auth login` to see merge requests here.",
   other: "",
@@ -347,6 +348,7 @@ function PrRow({
   const [collapsed, setCollapsed] = useState(!defaultOpen);
   const open = !collapsible || !collapsed;
   const checks = summarizeChecks(pr.checks);
+  const openLabel = `Open on ${mergeRequestProject(pr.url) ? "GitLab" : "GitHub"}`;
 
   const toggle = () => setCollapsed((prev) => !prev);
 
@@ -402,8 +404,8 @@ function PrRow({
           variant="ghost"
           size="icon-xs"
           className="-mr-1 shrink-0 text-muted-foreground/60 hover:text-muted-foreground"
-          aria-label="Open on GitHub"
-          title="Open on GitHub"
+          aria-label={openLabel}
+          title={openLabel}
           onClick={(e) => {
             // The row toggles on click, and this sits inside it.
             e.stopPropagation();

@@ -153,8 +153,12 @@ are linked to no org and are left out of the first version.
 | Taken off one server's Access list | The same, for that server. |
 | Server unticked for one connection | The same, for that one assistant. |
 | Server unlinked | Gone for everybody. |
-| Assistant signed out on the account page | It reaches nothing from then on. |
+| Assistant signed out on the account page | It reaches nothing from then on. Its registration, a name and web addresses, stays 90 days so it can connect again. |
 | Account deleted | All of its assistants are signed out. |
+
+A wait already running then ends within the same 10s, with the refusal a new call
+gets ([watch.rs](../mcp/src/watch.rs)). A call that changes something is never cut
+off: it could not say what it had done.
 
 A session an assistant already started keeps running: it is the server's work.
 
@@ -188,7 +192,8 @@ What limits it:
   the assistant, whose it is, its access, its servers, when it was connected and
   last used, which the account page needs to list it and sign it out. "Last
   used" is one time, moved at most once an hour, and spent tokens are cleared,
-  so no trail of use builds up.
+  so no trail of use builds up. A client that was connected keeps its registration
+  for 90 days after its last use or its sign-out, naming nobody.
 - **Health is a count of errors by kind**, with no person, server or tool in
   it.
 - Tokens are held in memory for seconds and never logged.
@@ -346,7 +351,8 @@ the site is still off**. The service can't tell anyone apart until it says 401.
    in the dev app's sidebar.
 4. Untick your name under that server's **Access** on the site: within a minute
    it can't list anything. Tick it again.
-5. Sign it out under **Assistants**: its next call after 10 seconds is refused.
+5. Sign it out under **Assistants**: its next call after 10 seconds is refused,
+   and a wait it had running ends by then.
 6. Then Claude, ChatGPT and Grok themselves, which is step 9.
 
 ### Undoing it in one step
