@@ -11,6 +11,8 @@ pub enum Variant {
     Secondary,
     Ghost,
     Destructive,
+    /// `AlertDialogAction destructive`: solid red, for the button that does it.
+    Danger,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -49,18 +51,19 @@ pub struct Button {
     label: Option<String>,
     name: Option<String>,
     icon: Option<&'static Icon>,
-    glyph: Option<El>,
     trailing: Option<El>,
     variant: Variant,
     size: Size,
     icon_size: Option<f32>,
-    muted: bool,
-    regular: bool,
+    font: Option<rune::TextStyle>,
     label_max: Option<f32>,
+    muted: bool,
     ink: Option<Color>,
     icon_ink: Option<Color>,
     disabled: bool,
     open: Option<bool>,
+    leading: Option<El>,
+    busy: bool,
 }
 
 impl Button {
@@ -70,18 +73,19 @@ impl Button {
             label: None,
             name: None,
             icon: None,
-            glyph: None,
             trailing: None,
             variant: Variant::Default,
             size: Size::Default,
             icon_size: None,
-            muted: false,
-            regular: false,
+            font: None,
             label_max: None,
+            muted: false,
             ink: None,
             icon_ink: None,
             disabled: false,
             open: None,
+            leading: None,
+            busy: false,
         }
     }
 
@@ -100,27 +104,27 @@ impl Button {
         self
     }
 
-    /// Any drawing in the icon's place: a spinner, or a mark with colours of its own.
-    pub fn glyph(mut self, glyph: El) -> Self {
-        self.glyph = Some(glyph);
+    /// Where a caller writes `size-*` on the glyph itself.
+    pub fn icon_size(mut self, size: f32) -> Self {
+        self.icon_size = Some(size);
         self
     }
 
-    /// `font-normal`, for a button that reads as a field.
-    pub fn regular(mut self) -> Self {
-        self.regular = true;
+    /// Where a caller writes `text-ui` or `font-normal` over the size's own type.
+    pub fn font(mut self, font: rune::TextStyle) -> Self {
+        self.font = Some(font);
         self
     }
 
-    /// The label's widest, past which it is cut with an ellipsis.
+    /// The most the label is wide, where a longer one ends in "…".
     pub fn label_max(mut self, width: f32) -> Self {
         self.label_max = Some(width);
         self
     }
 
-    /// Where a caller writes `size-*` on the glyph itself.
-    pub fn icon_size(mut self, size: f32) -> Self {
-        self.icon_size = Some(size);
+    /// Drawn ahead of the label: a spinner, or a mark that isn't one of the app's icons.
+    pub fn leading(mut self, e: El) -> Self {
+        self.leading = Some(e);
         self
     }
 
@@ -162,9 +166,16 @@ impl Button {
         self
     }
 
-    /// A menu's trigger: lit while open, and does not dip when pressed.
+    /// A menu's trigger: filled and in full ink while open, and does not dip when pressed.
     pub fn menu_open(mut self, open: bool) -> Self {
         self.open = Some(open);
+        self
+    }
+
+    /// Off without fading (`disabled:opacity-100`), where a write is in flight
+    /// and the label says so.
+    pub fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
         self
     }
 
@@ -187,20 +198,26 @@ impl Button {
                 look.var("--secondary-foreground"),
             ),
             Variant::Ghost if look.dark => (clear, fade(c.muted, 0.5), c.foreground),
-            Variant::Ghost => (clear, soft, c.foreground),
+            Variant::Ghost => (clear, look.fill_ghost(), c.foreground),
             Variant::Destructive => {
                 let (rest, over) = if look.dark { (0.2, 0.3) } else { (0.1, 0.2) };
                 (fade(c.destructive, rest), fade(c.destructive, over), c.destructive)
             }
+            Variant::Danger => (c.destructive, fade(c.destructive, 0.9), rune::Color::WHITE),
         };
         let ink = self.ink.unwrap_or(ink);
-        let held = self.open == Some(true);
-        let rest_ink = if self.muted && !held { c.muted_foreground } else { ink };
-        // `aria-expanded:bg-*`, which the dark outline's own fill outranks.
-        let open_fill = match self.variant {
+        // `aria-expanded:`, which is stronger than the hover on chrome.
+        let held = (self.open == Some(true)).then_some(match self.variant {
+            // `dark:bg-input/30` outranks it.
             Variant::Outline if look.dark => fill,
-            Variant::Outline | Variant::Ghost => soft,
-            _ => fill,
+            Variant::Ghost | Variant::Outline => soft,
+            Variant::Secondary => c.secondary,
+            _ => hover,
+        });
+        let rest_ink = if self.muted && held.is_none() {
+            c.muted_foreground
+        } else {
+            ink
         };
 
         let mut e = row()
@@ -210,17 +227,29 @@ impl Button {
             .center()
             .gap(gap)
             .radius(corner)
-            .fill(if held { open_fill } else { fill })
-            .hover_fill(hover)
-            .hover_group()
+            .fill(held.unwrap_or(fill))
+            .hover_fill(
+                held.filter(|_| !(look.dark && matches!(self.variant, Variant::Outline)))
+                    .unwrap_or(hover),
+            )
+            .hover_group_pointer()
             .cursor(Cursor::Pointer);
-        e = if self.size.square() { e.w(height) } else { e.px(pad) };
+        // CSS counts the border every button has as 1px of its padding; here it takes none.
+        e = if self.size.square() {
+            e.w(height)
+        } else {
+            e.px(pad + 1.0)
+        };
         e = match self.variant {
-            Variant::Default => shadows(e, look.shadow("--shadow-button")),
+            Variant::Default | Variant::Danger => shadows(e, look.shadow("--shadow-button")),
             Variant::Secondary => shadows(e, look.shadow("--shadow-surface")),
             Variant::Outline => e.border(1.0, if look.dark { c.input } else { c.border }),
             _ => e,
         };
+        if self.variant != Variant::Outline {
+            // Every button has a border, so focus has one to colour.
+            e = e.border(1.0, clear);
+        }
         let tint = |e: El| {
             if self.muted {
                 e.color(rest_ink).group_color(ink)
@@ -235,18 +264,14 @@ impl Button {
                 None => tint(i),
             });
         }
-        e = e.children(self.glyph);
+        e = e.children(self.leading);
         let name = self.name.or_else(|| self.label.clone());
         if let Some(label) = self.label {
-            let style = rune::TextStyle {
+            let style = self.font.unwrap_or(rune::TextStyle {
                 size: font,
                 line_height: 20.0,
-                ..if self.regular {
-                    type_::UI
-                } else {
-                    type_::medium(type_::UI)
-                }
-            };
+                ..type_::medium(type_::UI)
+            });
             let mut label = text(label).font(style);
             if let Some(width) = self.label_max {
                 label = label.max_w(width).truncate();
@@ -261,9 +286,17 @@ impl Button {
             Some(open) => e.expanded(open),
             None => e.press_offset(0.0, 1.0),
         };
-        if self.disabled {
-            e = e.disabled(true).layer_opacity(0.5);
+        if self.busy {
+            e = e.disabled(true);
+        } else if self.disabled {
+            e = e.disabled(true).opacity(0.5);
         }
-        focus_ring(look, e)
+        match self.variant {
+            Variant::Danger => e.focus_ring(3.0, 0.0, fade(c.destructive, 0.4)).focus_border(c.ring),
+            Variant::Destructive => e
+                .focus_ring(3.0, 0.0, fade(c.destructive, if look.dark { 0.4 } else { 0.2 }))
+                .focus_border(fade(c.destructive, 0.4)),
+            _ => focus_ring(look, e).focus_border(c.ring),
+        }
     }
 }

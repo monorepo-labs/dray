@@ -12,12 +12,10 @@ use std::sync::Arc;
 use base64::Engine;
 use serde::Deserialize;
 use ui_base::icons::lucide;
-use ui_base::kit::{Button, Size, Variant, focus_ring, headless, kbd};
-use ui_base::rune::{
-    Color, Cursor, El, FileDialogOptions, Image, ImageCache, LoopSpec, Transition, Tx, col, el, icon, row, text,
-};
+use ui_base::kit::focus_ring;
+use ui_base::rune::{Cursor, El, FileDialogOptions, Image, ImageCache, LoopSpec, Tx, col, el, icon, row, text};
 use ui_base::theme::Theme;
-use ui_base::{Action, App, Reply, fade, json, radius, type_};
+use ui_base::{Action, App, Shown, fade, json, radius, type_};
 use ui_markdown::markdown::Markdown;
 
 use crate::data::Issues;
@@ -37,7 +35,7 @@ struct Wire {
 
 pub struct Asset {
     bytes: u64,
-    data: Arc<[u8]>,
+    data_url: Arc<str>,
     /// `None` for what is no picture.
     picture: Option<Image>,
 }
@@ -57,9 +55,7 @@ pub struct Assets {
     /// How many cards on screen draw each address. One on screen is never dropped.
     shown: HashMap<String, usize>,
     clock: u64,
-    images: Option<ImageCache>,
-    /// The picture open over the window, and its name.
-    open: Option<(String, String)>,
+    images: Option<Arc<ImageCache>>,
 }
 
 impl Assets {
@@ -112,14 +108,15 @@ impl Assets {
         (held.and_then(|c| c.asset.clone()), loading)
     }
 
-    fn images(&mut self, app: Option<ui_base::rune::AppHandle<App>>) -> &ImageCache {
-        self.images.get_or_insert_with(|| {
-            ImageCache::new(Arc::new(move || {
+    fn images(&mut self, app: Option<ui_base::rune::AppHandle<App>>) -> Arc<ImageCache> {
+        let images = self.images.get_or_insert_with(|| {
+            Arc::new(ImageCache::new(Arc::new(move || {
                 if let Some(app) = &app {
                     app.wake();
                 }
-            }))
-        })
+            })))
+        });
+        images.clone()
     }
 }
 
@@ -127,28 +124,22 @@ fn generation(app: &App) -> u64 {
     app.part::<Issues>().map_or(0, Issues::generation)
 }
 
-/// Decodes an answer. `None` for a refusal, or what is not base64.
-fn decode(app: &mut App, reply: Reply) -> Option<(Asset, usize)> {
-    let wire: Wire = serde_json::from_value(reply.ok()?).ok()?;
-    let coded = wire.data_url.split_once(";base64,")?.1;
-    let data: Arc<[u8]> = base64::engine::general_purpose::STANDARD.decode(coded).ok()?.into();
-    let handle = app.handle();
-    let still = handle.is_none();
-    let images = app.part_mut::<Assets>().images(handle);
-    let picture = wire
-        .mime
-        .starts_with("image/")
-        .then(|| images.load_mime(data.clone(), &wire.mime, 1024.0, 1.0));
-    // A snapshot takes one frame, so it waits for the picture to be in it.
-    if let Some(picture) = picture.as_ref().filter(|_| still) {
-        let _ = picture.wait();
-    }
+/// The bytes behind a `data:` address.
+fn bytes_of(data_url: &str) -> Option<Vec<u8>> {
+    let coded = data_url.split_once(";base64,")?.1;
+    base64::engine::general_purpose::STANDARD.decode(coded).ok()
+}
+
+/// Decodes an answer. Off the UI thread: an upload is up to 10MB.
+fn decode(wire: Wire, images: &ImageCache) -> (Asset, usize) {
+    let bytes = wire.mime.starts_with("image/").then(|| bytes_of(&wire.data_url));
     let asset = Asset {
         bytes: wire.bytes,
-        data,
-        picture,
+        picture: bytes.flatten().map(|b| images.load_mime(b, &wire.mime, 1024.0, 1.0)),
+        data_url: wire.data_url.into(),
     };
-    Some((asset, wire.data_url.len()))
+    let size = asset.data_url.len();
+    (asset, size)
 }
 
 fn load(app: &mut App, url: String) {
@@ -157,9 +148,27 @@ fn load(app: &mut App, url: String) {
         return;
     }
     app.call("fetch_issue_asset", json!({ "url": url }), move |app, reply, _| {
-        let answer = decode(app, reply);
-        let now = generation(app);
-        app.part_mut::<Assets>().land(&url, asked, now, answer);
+        let land = move |app: &mut App, answer| {
+            let now = generation(app);
+            app.part_mut::<Assets>().land(&url, asked, now, answer);
+        };
+        let Some(wire) = reply.ok().and_then(|v| serde_json::from_value::<Wire>(v).ok()) else {
+            return land(app, None);
+        };
+        let handle = app.handle();
+        let images = app.part_mut::<Assets>().images(handle.clone());
+        let Some(handle) = handle else {
+            // A snapshot takes one frame, so it waits for the picture to be in it.
+            let answer = decode(wire, &images);
+            if let Some(picture) = &answer.0.picture {
+                let _ = picture.wait();
+            }
+            return land(app, Some(answer));
+        };
+        std::thread::spawn(move || {
+            let answer = decode(wire, &images);
+            handle.update(move |app, _| land(app, Some(answer)));
+        });
     });
 }
 
@@ -215,16 +224,20 @@ fn draw(app: &App, key: &str, upload: &Upload) -> El {
     let (asset, loading) = app
         .part::<Assets>()
         .map_or((None, true), |assets| assets.at(&upload.url, now));
-    let picture = asset.as_ref().and_then(|a| a.picture.clone());
-    let decoding = picture.as_ref().is_some_and(|p| !p.is_ready() && p.error().is_none());
+    let picture = asset
+        .as_ref()
+        .and_then(|a| Some((a.picture.clone()?, a.data_url.clone())));
+    let decoding = picture
+        .as_ref()
+        .is_some_and(|(p, _)| !p.is_ready() && p.error().is_none());
     let shown = if upload.picture && (loading || decoding) {
         el().w_full()
             .h(96.0)
             .radius(radius::LG)
             .fill(fade(look.c.muted, 0.5))
             .looping(LoopSpec::opacity(2.0, 0.0, 0.5, 1.0))
-    } else if let Some(picture) = picture.filter(|p| upload.picture && p.error().is_none()) {
-        image(look, upload, &picture)
+    } else if let Some((picture, src)) = picture.filter(|(p, _)| upload.picture && p.error().is_none()) {
+        image(look, upload, &picture, src)
     } else {
         let name = match upload.name.as_str() {
             "" => "Image",
@@ -257,11 +270,15 @@ fn draw(app: &App, key: &str, upload: &Upload) -> El {
         .child(read)
 }
 
-/// The picture at its own size, up to the pane's width. A press opens it.
-fn image(look: &Theme, upload: &Upload, picture: &Image) -> El {
+/// The picture at its own size, up to the pane's width. A press opens it over the window.
+fn image(look: &Theme, upload: &Upload, picture: &Image, src: Arc<str>) -> El {
     let [w, _] = picture.intrinsic_size().unwrap_or([1.0, 1.0]);
     let name = if upload.name.is_empty() { "Image" } else { &upload.name };
-    let open = (upload.url.clone(), name.to_string());
+    let opened = Shown {
+        src: src.to_string(),
+        name: name.to_string(),
+        video: false,
+    };
     let shown = el()
         .key("picture")
         .role("button")
@@ -274,7 +291,10 @@ fn image(look: &Theme, upload: &Upload, picture: &Image) -> El {
         .border(1.0, look.c.border)
         .cursor(Cursor::ZoomIn)
         .child(el().w_full().pixels(picture.pixels()).radius(radius::LG - 1.0))
-        .on_press(move |app: &mut App, _: &mut Tx| app.part_mut::<Assets>().open = Some(open.clone()));
+        .on_press(move |app: &mut App, tx: &mut Tx| {
+            let items = vec![opened.clone()];
+            app.act(Action::ViewMedia { items, at: 0 }, tx);
+        });
     row().w_full().child(focus_ring(look, shown))
 }
 
@@ -309,7 +329,7 @@ fn file(look: &Theme, name: &str, asset: Option<Arc<Asset>>, loading: bool) -> E
     let Some(asset) = asset else {
         return card.disabled(true).cursor(Cursor::Default);
     };
-    let (name, data) = (name.to_string(), asset.data.clone());
+    let (name, data_url) = (name.to_string(), asset.data_url.clone());
     let card = card
         .hover_group()
         .hover_fill(fade(look.var("--sidebar-accent"), 0.5))
@@ -319,90 +339,42 @@ fn file(look: &Theme, name: &str, asset: Option<Arc<Asset>>, loading: bool) -> E
                 .color(c.muted_foreground)
                 .group_opacity(0.0, 1.0),
         )
-        .on_press(move |_: &mut App, tx: &mut Tx| save(&name, data.clone(), tx));
+        .on_press(move |_: &mut App, tx: &mut Tx| save(&name, data_url.clone(), tx));
     focus_ring(look, card)
 }
 
 /// Asks where, since there is no webview here to put it in Downloads.
-fn save(name: &str, data: Arc<[u8]>, tx: &mut Tx) {
+fn save(name: &str, data_url: Arc<str>, tx: &mut Tx) {
     let options = FileDialogOptions {
         file_name: Some(name.replace(['/', '\\'], "_")),
         ..FileDialogOptions::default()
     };
     tx.save_file(options, move |app: &mut App, picked, tx| {
-        let written = match picked {
-            Ok(Some(path)) => std::fs::write(path, &data).map_err(|e| e.to_string()),
-            Ok(None) => Ok(()),
-            Err(e) => Err(format!("{e:?}")),
+        let path = match picked {
+            Ok(Some(path)) => path,
+            Ok(None) => return,
+            Err(e) => return not_saved(app, &format!("{e:?}"), tx),
         };
-        if let Err(e) = written {
-            app.act(Action::Notice(format!("Could not save the file. {e}")), tx);
-        }
+        let write = move || match bytes_of(&data_url) {
+            Some(bytes) => std::fs::write(path, bytes).map_err(|e| e.to_string()),
+            None => Err("Its contents could not be read.".into()),
+        };
+        let Some(handle) = app.handle() else {
+            if let Err(e) = write() {
+                not_saved(app, &e, tx);
+            }
+            return;
+        };
+        std::thread::spawn(move || {
+            if let Err(e) = write() {
+                handle.update(move |app, tx| not_saved(app, &e, tx));
+            }
+        });
     });
 }
 
-/// The picture opened from a description, over the whole window
-/// (`ImageLightbox.tsx`, for its one picture). The arrows and the strip of a set
-/// are the `media` part's.
-pub fn lightbox(app: &App) {
-    let Some(assets) = app.part::<Assets>() else { return };
-    let Some((url, name)) = &assets.open else { return };
-    let Some(picture) = assets.at(url, 0).0.and_then(|a| a.picture.clone()) else {
-        return;
-    };
-    let look = app.look();
-    let (width, height) = app.window.get().size;
-    // 40px round the window, and four fifths of what is left.
-    let room = [(width - 80.0) * 0.8, (height - 80.0) * 0.8];
-    let [w, h] = picture.intrinsic_size().unwrap_or([1.0, 1.0]);
-    let fit = (room[0] / w).min(room[1] / h).clamp(0.0, 1.0);
-    let shown = el()
-        .size(w * fit, h * fit)
-        .radius(radius::LG)
-        .pixels(picture.pixels())
-        .role("image")
-        .label(name);
-    let close = |app: &mut App, _: &mut Tx| app.part_mut::<Assets>().open = None;
-    let button = Button::new("issue-picture/close")
-        .name("Close")
-        .icon(&lucide::X)
-        .variant(Variant::Secondary)
-        .size(Size::IconSm)
-        .build(look)
-        .on_press(close);
-    let corner = row()
-        .pin(None, Some(16.0), Some(16.0), None)
-        .items_center()
-        .gap(8.0)
-        .child(kbd(look, "Esc"))
-        .child(button);
-    let backdrop = el().absolute(0.0, 0.0).w_full().h_full().a11y_hidden().on_press(close);
-    // Under the picture, or a press on it would reach the backdrop and close.
-    let shown = shown.on_press(|_: &mut App, _: &mut Tx| {}).role("image");
-    app.float(|layer| {
-        headless::Dialog::new("issue-picture")
-            .open(true)
-            .role("dialog")
-            .label(name.clone())
-            .scrim(el().fill(Color::BLACK.alpha(0.8)).transition(Transition::opacity()))
-            .layer_box(col().center())
-            .content(
-                col()
-                    .size(width, height)
-                    .center()
-                    .child(backdrop)
-                    .child(shown)
-                    .child(corner)
-                    .transition(Transition::scale(0.95)),
-            )
-            .on_close_tx(close)
-            .build(layer);
-    });
-}
-
-/// Opens an upload as pressing it does. For snapshots.
-pub fn open(app: &mut App, url: &str, name: &str) {
-    app.part_mut::<Assets>().open = Some((url.into(), name.into()));
+fn not_saved(app: &mut App, why: &str, tx: &mut Tx) {
+    app.act(Action::Notice(format!("Could not save the file. {why}")), tx);
 }
 
 #[cfg(test)]
@@ -414,7 +386,7 @@ mod tests {
     fn asset(size: usize) -> Option<(Asset, usize)> {
         let asset = Asset {
             bytes: 1,
-            data: Arc::new([1]),
+            data_url: "data:text/plain;base64,aGk=".into(),
             picture: None,
         };
         Some((asset, size))
@@ -457,6 +429,13 @@ mod tests {
         let mut held: Vec<_> = assets.cache.keys().map(String::as_str).collect();
         held.sort_unstable();
         assert_eq!(held, ["a", "d"]);
+    }
+
+    #[test]
+    fn a_files_bytes_come_out_of_its_address() {
+        let held = asset(1).unwrap().0;
+        assert_eq!(bytes_of(&held.data_url).as_deref(), Some(&b"hi"[..]));
+        assert_eq!(bytes_of("data:text/plain,hi"), None);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use ui_base::dray_core::issues::{Issue, IssueLabel, IssuePriority, IssueTracker};
 use ui_base::icons::lucide;
-use ui_base::kit::{At, Button, Dialog, Item, Layer, Menu, Size, Variant, spinner};
+use ui_base::kit::{At, Button, Dialog, Item, Layer, Menu, Size, Variant, menu_trigger, spinner};
 use ui_base::rune::{El, Icon, Key, KeyEvent, Side, TextEdit, TextStyle, Tx, col, icon, row, text, text_input};
 use ui_base::theme::Theme;
 use ui_base::{Action, App, json, type_};
@@ -226,13 +226,15 @@ fn submit(app: &mut App) {
         return;
     };
     let (tracker, issue) = (draft.tracker, to_new_issue(&draft, at.as_deref()));
-    let done = move |app: &mut App, made: Result<Issue, Unavailable>, tx: &mut Tx| match made {
+    let done = move |app: &mut App, made: Result<Option<Issue>, Unavailable>, tx: &mut Tx| match made {
         Ok(issue) => {
             if let Some(at) = &at {
                 remember_place(app, draft.tracker, at);
             }
             forms(app).open = None;
-            app.act(Action::IssueFiled(Box::new(issue)), tx);
+            if let Some(issue) = issue {
+                app.act(Action::IssueFiled(Box::new(issue)), tx);
+            }
         }
         Err(e) => {
             let trackers = marks::trackers(app);
@@ -271,7 +273,7 @@ impl Pick<'_> {
                 false => row.into(),
             });
             let menu = Menu::new(format!("{id}/menu"), open.at.clone(), rows.collect());
-            menus.push(menu.width_between(240.0, 384.0).max_height(320.0));
+            menus.push(menu.auto_width().min_width(240.0).max_width(384.0).max_height(320.0));
         }
         let ink = if self.unset && open.is_none() {
             c.muted_foreground
@@ -282,7 +284,7 @@ impl Pick<'_> {
             .name(format!("{}: {}", self.name, self.label))
             .label(self.label)
             .label_max(320.0)
-            .regular()
+            .font(TextStyle { size: 12.8, ..BODY })
             .variant(Variant::Outline)
             .size(Size::Sm)
             .disabled(self.disabled)
@@ -300,17 +302,18 @@ impl Pick<'_> {
             button = button.icon(icon);
         }
         if let Some(mark) = self.mark {
-            button = button.glyph(mark);
+            button = button.leading(mark);
         }
-        button
-            .build(look)
-            .on_press(move |app: &mut App, _: &mut Tx| app.open_menu(id.clone(), At::Key(id.clone(), Side::Bottom)))
+        menu_trigger(button.build(look), move |app: &mut App, _: &mut Tx| {
+            app.open_menu(id.clone(), At::Key(id.clone(), Side::Bottom))
+        })
     }
 }
 
 fn option(name: &str, on: bool, pick: impl Fn(&mut App) + 'static) -> Item<App> {
     Item::new(name)
-        .checked(on)
+        .checkbox(on)
+        .truncate()
         .on_select(move |app: &mut App, _: &mut Tx| pick(app))
 }
 
@@ -334,7 +337,7 @@ pub fn draw(app: &App) {
     let body = col()
         .w_full()
         .gap(16.0)
-        .on_key(|app: &mut App, key: &KeyEvent, _: &mut Tx| {
+        .on_key_preview(|app: &mut App, key: &KeyEvent, _: &mut Tx| {
             let send = matches!(key.key, Key::Enter) && (key.mods.cmd || key.mods.ctrl);
             if send {
                 submit(app);
@@ -347,10 +350,7 @@ pub fn draw(app: &App) {
         .children(problem(app, form, trackers))
         .child(buttons(look, form));
 
-    let mut dialog = Dialog::new("new-issue", "New issue")
-        .untitled()
-        .width(576.0)
-        .child(body);
+    let mut dialog = Dialog::new("new-issue", "New issue").heading(body).width(576.0);
     if form.busy {
         dialog = dialog.held();
     }
@@ -379,7 +379,7 @@ fn where_to(app: &App, form: &Form, trackers: &Trackers, menus: &mut Vec<Menu<Ap
     let tracker = tracker.draw(menus, || {
         let rows = trackers.filing().into_iter().map(|id| {
             let row = option(trackers.name(id), id == now, move |app| move_to(app, id));
-            row.glyph(marks::tracker(look, trackers, id, 14.0))
+            row.lead(marks::tracker(look, trackers, id, 14.0))
         });
         rows.collect()
     });
@@ -509,7 +509,7 @@ fn pills(app: &App, form: &Form, trackers: &Trackers, menus: &mut Vec<Menu<App>>
                     let kind = (!on).then(|| name.clone());
                     set(app, |d| d.kind = kind);
                 });
-                row.glyph(marks::dot(look, t))
+                row.lead(marks::dot(look, t))
             });
             rows.collect()
         })
@@ -525,7 +525,7 @@ fn pills(app: &App, form: &Form, trackers: &Trackers, menus: &mut Vec<Menu<App>>
                 let row = option(marks::priority_label(to), to == now, move |app| {
                     set(app, |d| d.priority = to);
                 });
-                row.glyph(marks::row_priority(look, to))
+                row.lead(marks::row_priority(look, to))
             });
             rows.collect()
         })
@@ -547,7 +547,7 @@ fn pills(app: &App, form: &Form, trackers: &Trackers, menus: &mut Vec<Menu<App>>
                         false => d.labels.push(name),
                     });
                 });
-                row.glyph(marks::dot(look, l))
+                row.lead(marks::dot(look, l))
             });
             rows.collect()
         })
@@ -592,7 +592,7 @@ fn buttons(look: &Theme, form: &Form) -> El {
         .label(if form.busy { "Creating…" } else { "Create issue" })
         .disabled(form.busy || !form.ready());
     if form.busy {
-        create = create.glyph(spinner(16.0, look.c.button_primary_foreground));
+        create = create.leading(spinner(16.0, look.c.button_primary_foreground));
     }
     let create = create.build(look).on_press(|app: &mut App, _: &mut Tx| submit(app));
     row().justify_end().gap(8.0).child(cancel).child(create)
@@ -626,6 +626,31 @@ mod tests {
                 ..Filters::default()
             },
         });
+    }
+
+    /// Presses Create on a written form, with the server answering `reply`.
+    fn file(reply: ui_base::Reply) -> App {
+        let mut app = App::with_parts(&[&crate::IssuePanel]);
+        app.replies(&[("create_issue", reply)]);
+        open(forms(&mut app));
+        forms(&mut app).set(|d| d.title = "Fix it".into());
+        submit(&mut app);
+        app
+    }
+
+    #[test]
+    fn an_issue_filed_with_an_answer_nobody_can_read_is_not_offered_again() {
+        let mut app = file(Ok(json!({ "of": "another version" })));
+        assert!(forms(&mut app).open.is_none());
+        assert!(forms(&mut app).kept.is_none());
+    }
+
+    #[test]
+    fn a_refused_issue_keeps_its_words() {
+        let mut app = file(Err("No.".into()));
+        let form = forms(&mut app).open.as_ref().unwrap();
+        assert_eq!((form.busy, form.failed.as_deref()), (false, Some("No.")));
+        assert_eq!(form.draft.title, "Fix it");
     }
 
     fn title(forms: &Forms) -> &str {

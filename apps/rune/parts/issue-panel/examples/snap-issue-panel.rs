@@ -189,14 +189,6 @@ fn main() {
                     .unwrap_or_else(rune::el)
             });
         }),
-        ("picture", |app| {
-            full(app);
-            scene::picture(app, "https://uploads.linear.app/a/shot.png", "The sidebar mid-jump");
-            app.stage(WINDOW, |app| {
-                let panel = app.draw(Place::Panel(PanelTab::Issue, "working"));
-                col().size(420.0, 800.0).fill(app.look().c.background).children(panel)
-            });
-        }),
         ("new", |app| form(app, IssueTracker::Linear, None)),
         ("new-filled", filled),
         ("new-failed", |app| {

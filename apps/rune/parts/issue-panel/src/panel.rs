@@ -14,7 +14,7 @@ use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant, divider};
 use ui_base::rune::{Cursor, El, LoopSpec, Mods, ScrollSpec, Side, TextStyle, Tx, col, el, icon, row, text};
 use ui_base::store::time::relative;
-use ui_base::theme::Theme;
+use ui_base::theme::{Theme, motion::TRANSITION};
 use ui_base::{Action, App, Shortcut, error_text, fade, json, keycaps, type_};
 use ui_markdown::markdown::Markdown;
 
@@ -210,6 +210,7 @@ impl Panel<'_> {
                 icon(&lucide::CHEVRON_RIGHT, 14.0)
                     .color(c.muted_foreground)
                     .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 })
+                    .rotate_motion(TRANSITION)
             }))
             .children(priority)
             .child(
@@ -309,7 +310,7 @@ impl Panel<'_> {
         }
         Button::new("refresh")
             .name("Refresh")
-            .glyph(glyph)
+            .leading(glyph)
             .variant(Variant::Ghost)
             .size(Size::IconSm)
             .build(look)

@@ -1,0 +1,417 @@
+use rune::{Cx, Env, KeyEvent, Mods, Runtime};
+
+use super::*;
+
+#[derive(Default)]
+struct App {
+    open: bool,
+    passing: bool,
+    /// Whether the trigger is to get no focus back.
+    loose: bool,
+    sub: Option<String>,
+    picked: Vec<&'static str>,
+}
+
+fn pick(name: &'static str) -> Item<App> {
+    Item::new(name).on_select(move |s: &mut App, _: &mut Tx| s.picked.push(name))
+}
+
+/// The menu a row opens: Fork ▸ (New worktree, Here ▸ (Now, Later)), Pin, Model ▸ (Opus), and a
+/// few more to walk past.
+fn view(s: &App, cx: &mut Cx<App>) -> El {
+    // As the app's own window has it.
+    cx.web_focus();
+    let look = Look::new(ui_theme::Palette::ALL[0], true, false);
+    let mut layer = Layer::new();
+    if s.open {
+        let here = Item::new("Here").submenu(vec![pick("Now").into(), pick("Later").into()]);
+        let mut entries: Vec<Entry<App>> = vec![
+            Item::new("Fork")
+                .submenu(vec![
+                    Item::new("Locked").disabled(true).into(),
+                    pick("New worktree").into(),
+                    here.into(),
+                ])
+                .into(),
+            pick("Pin").digit(2).into(),
+            Item::new("Model").submenu(vec![pick("Opus").into()]).into(),
+            Entry::Separator,
+            pick("Rename").keep_open().into(),
+            pick("Delete").danger().into(),
+        ];
+        if s.loose {
+            let act = |_: &mut App, tx: &mut Tx| tx.focus("under", true);
+            entries.push(Item::new("Go under").on_select(act).into());
+        }
+        let menu = Menu::new("m", At::Key("more".into(), Side::Bottom), entries);
+        let menu = if s.loose { menu.no_focus_return() } else { menu };
+        menu.width(160.0)
+            .modal(!s.passing)
+            .submenus(s.sub.clone(), |s: &mut App, sub| s.sub = sub)
+            .build(&look, &mut layer, |s: &mut App, _| (s.open, s.sub) = (false, None));
+    }
+    let more = el().key("more").size(80.0, 24.0).role("button").focusable(true);
+    let more = menu_trigger(more, |s: &mut App, _: &mut Tx| s.open = !s.open);
+    let under = el()
+        .key("under")
+        .absolute(600.0, 300.0)
+        .size(80.0, 24.0)
+        .focusable(true)
+        .on_press(|s: &mut App, _: &mut Tx| s.picked.push("under"));
+    menus_close_on_blur::<App>(
+        col().w_full().h_full().child(more).child(under).children(layer),
+        |_, _, _| {},
+    )
+}
+
+const FORK: &str = "m/0";
+const PIN: &str = "m/1";
+const MODEL: &str = "m/2";
+const NEW: &str = "m/0/sub/1";
+const HERE: &str = "m/0/sub/2";
+
+fn app(open: bool) -> Runtime<App> {
+    let state = App { open, ..App::default() };
+    let mut rt = Runtime::new(state, view, (800.0, 480.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    rt
+}
+
+fn wait(rt: &mut Runtime<App>, seconds: f64) {
+    for _ in 0..(seconds * 60.0).round() as usize {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn rect(rt: &Runtime<App>, key: &str) -> [f32; 4] {
+    let found = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting);
+    found.unwrap_or_else(|| panic!("no `{key}`")).target
+}
+
+fn point(rt: &mut Runtime<App>, key: &str) {
+    let [x, y, w, h] = rect(rt, key);
+    rt.pointer_move(x + w / 2.0, y + h / 2.0);
+    rt.frame(1.0 / 60.0);
+}
+
+fn click(rt: &mut Runtime<App>, key: &str) {
+    let [x, y, w, h] = rect(rt, key);
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(x, y);
+    wait(rt, 0.05);
+}
+
+fn press(rt: &mut Runtime<App>, key: Key) {
+    let mods = Mods::default();
+    rt.key(KeyEvent { key, mods });
+    wait(rt, 0.05);
+}
+
+fn focused(rt: &Runtime<App>) -> Option<String> {
+    rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key)
+}
+
+fn sub(rt: &Runtime<App>) -> Option<&str> {
+    rt.state.sub.as_deref()
+}
+
+#[test]
+fn a_menu_hangs_4_under_its_trigger_and_a_submenu_off_its_rows_edge() {
+    let mut rt = app(true);
+    let trigger = rect(&rt, "more");
+    let menu = rect(&rt, "m");
+    assert_eq!(menu[..3], [trigger[0], trigger[1] + trigger[3] + 4.0, 160.0]);
+    click(&mut rt, FORK);
+    let (row, inner) = (rect(&rt, FORK), rect(&rt, "m/0/sub"));
+    assert_eq!(inner[..2], [row[0] + row[2], row[1]]);
+    assert!(inner[2] >= 96.0);
+}
+
+#[test]
+fn a_submenu_opens_once_the_pointer_rests() {
+    let mut rt = app(true);
+    point(&mut rt, FORK);
+    wait(&mut rt, 0.05);
+    assert_eq!(sub(&rt), None);
+    wait(&mut rt, 0.1);
+    assert_eq!(sub(&rt), Some("Fork"));
+    point(&mut rt, NEW);
+    wait(&mut rt, 0.5);
+    assert_eq!(sub(&rt), Some("Fork"), "the pointer went inside");
+}
+
+#[test]
+fn a_click_opens_it_at_once_and_never_shuts_it() {
+    let mut rt = app(true);
+    click(&mut rt, FORK);
+    assert_eq!(sub(&rt), Some("Fork"));
+    click(&mut rt, FORK);
+    assert_eq!(sub(&rt), Some("Fork"));
+    assert!(rt.state.open);
+}
+
+#[test]
+fn another_row_shuts_it_and_another_submenu_takes_over_after_its_own_rest() {
+    let mut rt = app(true);
+    click(&mut rt, FORK);
+    wait(&mut rt, 0.2);
+    // Straight down, which is not on the way to the submenu.
+    point(&mut rt, PIN);
+    wait(&mut rt, 0.4);
+    assert_eq!(sub(&rt), None);
+
+    click(&mut rt, FORK);
+    point(&mut rt, MODEL);
+    wait(&mut rt, 0.03);
+    assert_ne!(sub(&rt), Some("Model"));
+    wait(&mut rt, 0.5);
+    assert_eq!(sub(&rt), Some("Model"));
+}
+
+#[test]
+fn a_slanted_path_to_the_submenu_keeps_it_open() {
+    let mut rt = app(true);
+    click(&mut rt, FORK);
+    let from = rect(&rt, FORK);
+    let to = rect(&rt, HERE);
+    let (x0, y0) = (from[0] + from[2] - 40.0, from[1] + from[3] - 2.0);
+    let (x1, y1) = (to[0] + 6.0, to[1] + to[3] / 2.0);
+    rt.pointer_move(x0, y0);
+    rt.frame(1.0 / 60.0);
+    let mut crossed = false;
+    for step in 1..=10 {
+        let t = step as f32 / 10.0;
+        let y = y0 + (y1 - y0) * t;
+        let x = x0 + (x1 - x0) * t;
+        crossed |= x < to[0] && y > from[1] + from[3];
+        rt.pointer_move(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(sub(&rt), Some("Fork"), "at step {step}");
+    }
+    assert!(crossed, "the path has to cross the row below");
+}
+
+#[test]
+fn arrows_go_in_and_back_out_a_level_at_a_time() {
+    let mut rt = app(true);
+    press(&mut rt, Key::Down);
+    if focused(&rt).as_deref() != Some(FORK) {
+        press(&mut rt, Key::Up);
+    }
+    assert_eq!(focused(&rt).as_deref(), Some(FORK));
+    press(&mut rt, Key::Right);
+    assert_eq!(sub(&rt), Some("Fork"));
+    assert_eq!(focused(&rt).as_deref(), Some(NEW), "past the one it can't take");
+    press(&mut rt, Key::Down);
+    press(&mut rt, Key::Enter);
+    assert_eq!(sub(&rt), Some("Fork\nHere"));
+    assert_eq!(focused(&rt).as_deref(), Some("m/0/sub/2/sub/0"));
+    press(&mut rt, Key::Left);
+    assert_eq!((sub(&rt), focused(&rt).as_deref()), (Some("Fork"), Some(HERE)));
+    press(&mut rt, Key::Left);
+    assert_eq!((sub(&rt), focused(&rt).as_deref()), (None, Some(FORK)));
+    press(&mut rt, Key::Down);
+    assert_eq!(focused(&rt).as_deref(), Some(PIN));
+}
+
+#[test]
+fn escape_shuts_the_whole_menu_and_gives_the_trigger_focus_back() {
+    let mut rt = app(false);
+    click(&mut rt, "more");
+    assert!(rt.state.open);
+    click(&mut rt, FORK);
+    press(&mut rt, Key::Right);
+    press(&mut rt, Key::Escape);
+    assert!(!rt.state.open);
+    wait(&mut rt, 0.3);
+    assert_eq!(focused(&rt).as_deref(), Some("more"));
+}
+
+#[test]
+fn a_menu_told_not_to_gives_no_focus_back_but_keeps_what_a_pick_put_somewhere() {
+    for (key, ends) in [(None, None), (Some("m/6"), Some("under"))] {
+        let mut rt = app(false);
+        rt.state.loose = true;
+        press(&mut rt, Key::Tab);
+        press(&mut rt, Key::Enter);
+        assert!(rt.state.open);
+        match key {
+            Some(row) => click(&mut rt, row),
+            None => press(&mut rt, Key::Escape),
+        }
+        wait(&mut rt, 0.3);
+        assert!(!rt.state.open);
+        assert_eq!(focused(&rt).as_deref(), ends);
+    }
+}
+
+#[test]
+fn a_pick_deep_inside_runs_and_shuts_the_menu() {
+    let mut rt = app(true);
+    click(&mut rt, FORK);
+    click(&mut rt, HERE);
+    click(&mut rt, "m/0/sub/2/sub/1");
+    assert_eq!(rt.state.picked, ["Later"]);
+    assert!(!rt.state.open);
+}
+
+#[test]
+fn a_row_that_asks_again_leaves_the_menu_up() {
+    let mut rt = app(true);
+    click(&mut rt, "m/4");
+    assert_eq!(rt.state.picked, ["Rename"]);
+    assert!(rt.state.open);
+}
+
+#[test]
+fn a_rows_digit_picks_it_and_shuts_the_menu() {
+    let mut rt = app(true);
+    press(&mut rt, Key::Text("3".into()));
+    assert!(rt.state.open);
+    press(&mut rt, Key::Text("2".into()));
+    assert!(!rt.state.open);
+    assert_eq!(rt.state.picked, ["Pin"]);
+}
+
+#[test]
+fn a_press_outside_shuts_it() {
+    let mut rt = app(true);
+    click(&mut rt, FORK);
+    rt.pointer_down(700.0, 400.0);
+    rt.pointer_up(700.0, 400.0);
+    wait(&mut rt, 0.05);
+    assert!(!rt.state.open);
+    assert!(rt.state.picked.is_empty());
+}
+
+/// The row drawn lit, which is not the focused one until a key or the pointer
+/// has shown it.
+fn lit(rt: &Runtime<App>) -> Option<String> {
+    let mut rows = rt.elements().into_iter().filter(|e| !e.exiting);
+    let row = rows.find(|e| {
+        e.key.as_deref().is_some_and(|key| key.starts_with("m/"))
+            && e.role == "menuitem"
+            && e.effective_fill.is_some_and(|c| c.a > 0.01)
+    });
+    row.and_then(|e| e.key)
+}
+
+#[test]
+fn opened_by_the_pointer_no_row_is_lit_and_by_a_key_the_first_is() {
+    let mut rt = app(false);
+    click(&mut rt, "more");
+    wait(&mut rt, 0.2);
+    assert!(rt.state.open);
+    assert_eq!(lit(&rt), None);
+    press(&mut rt, Key::Up);
+    assert_eq!(lit(&rt).as_deref(), Some("m/5"), "Up starts from the last");
+
+    for key in [Key::Text(" ".into()), Key::Enter, Key::Down] {
+        let mut rt = app(false);
+        press(&mut rt, Key::Tab);
+        press(&mut rt, key);
+        wait(&mut rt, 0.2);
+        assert!(rt.state.open);
+        assert_eq!(lit(&rt).as_deref(), Some(FORK));
+    }
+}
+
+#[test]
+fn it_opens_as_the_button_goes_down() {
+    let mut rt = app(false);
+    rt.pointer_move(40.0, 12.0);
+    rt.pointer_down(40.0, 12.0);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.open);
+    rt.pointer_up(40.0, 12.0);
+    wait(&mut rt, 0.2);
+    assert!(rt.state.open, "letting go does nothing more");
+}
+
+#[test]
+fn arrows_stop_at_the_ends_and_a_page_goes_all_the_way() {
+    let mut rt = app(false);
+    press(&mut rt, Key::Tab);
+    press(&mut rt, Key::Enter);
+    press(&mut rt, Key::Up);
+    assert_eq!(focused(&rt).as_deref(), Some(FORK));
+    press(&mut rt, Key::PageDown);
+    assert_eq!(focused(&rt).as_deref(), Some("m/5"));
+    press(&mut rt, Key::Down);
+    assert_eq!(focused(&rt).as_deref(), Some("m/5"));
+    press(&mut rt, Key::PageUp);
+    assert_eq!(focused(&rt).as_deref(), Some(FORK));
+    press(&mut rt, Key::Tab);
+    assert_eq!(focused(&rt).as_deref(), Some(FORK), "Tab stays put");
+    assert!(rt.state.open);
+}
+
+#[test]
+fn leaving_the_open_row_away_from_its_submenu_shuts_that() {
+    let mut rt = app(true);
+    // Down the page a little, so there is room to its left.
+    click(&mut rt, FORK);
+    let [x, y, w, h] = rect(&rt, FORK);
+    rt.pointer_move(x + w / 2.0, y + h / 2.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(x + 8.0, y + h / 2.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(sub(&rt), Some("Fork"));
+    rt.pointer_move(x - 2.0, y + h / 2.0);
+    wait(&mut rt, 0.05);
+    assert_eq!(sub(&rt), None);
+    assert!(rt.state.open);
+}
+
+#[test]
+fn it_shuts_as_the_window_loses_focus() {
+    let mut rt = app(true);
+    click(&mut rt, FORK);
+    rt.window_focus(false);
+    wait(&mut rt, 0.05);
+    assert!(!rt.state.open);
+}
+
+#[test]
+fn a_press_outside_lands_only_where_the_menu_lets_it_through() {
+    for (passing, picked) in [(false, vec![]), (true, vec!["under"])] {
+        let mut rt = app(false);
+        rt.state.passing = passing;
+        click(&mut rt, "more");
+        wait(&mut rt, 0.2);
+        click(&mut rt, FORK);
+        assert!(rt.state.open);
+        click(&mut rt, "under");
+        assert!(!rt.state.open);
+        assert_eq!(rt.state.picked, picked);
+    }
+}
+
+#[test]
+fn one_that_lets_presses_through_still_takes_the_keys() {
+    let mut rt = app(false);
+    rt.state.passing = true;
+    press(&mut rt, Key::Tab);
+    press(&mut rt, Key::Enter);
+    wait(&mut rt, 0.2);
+    assert_eq!(lit(&rt).as_deref(), Some(FORK));
+    press(&mut rt, Key::Down);
+    assert_eq!(focused(&rt).as_deref(), Some(PIN));
+    press(&mut rt, Key::Escape);
+    wait(&mut rt, 0.2);
+    assert!(!rt.state.open);
+    assert_eq!(focused(&rt).as_deref(), Some("more"));
+    click(&mut rt, "more");
+    wait(&mut rt, 0.2);
+    assert!(rt.state.open);
+    click(&mut rt, "more");
+    assert!(!rt.state.open, "the trigger shuts it");
+}

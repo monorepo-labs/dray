@@ -21,7 +21,7 @@ pub mod scene;
 mod uploads;
 
 use ui_base::rune::{El, Tx};
-use ui_base::{Action, App, PanelTab, Part, Place, TabFacts, Value};
+use ui_base::{Action, App, PanelTab, Part, Place, TabFacts};
 
 pub struct IssuePanel;
 
@@ -36,7 +36,6 @@ impl Part for IssuePanel {
             Place::Issue(issue) => Some(panel::alone(app, issue)),
             Place::Overlay => {
                 dialog::draw(app);
-                asset::lightbox(app);
                 None
             }
             _ => None,
@@ -57,19 +56,17 @@ impl Part for IssuePanel {
         data::read_trackers(app);
     }
 
-    fn event(&self, name: &str, _: &Value, app: &mut App, _: &mut Tx) {
-        // `dray plugin add` and `dray issue connect` land behind the app.
-        if name == "plugins_changed" {
-            data::trackers_moved(app);
-        }
-    }
-
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         match action {
             Action::ShowIssue { session, issue } => panel::show(app, session, issue, tx),
             Action::NewIssue(Some((tracker, place))) => dialog::open(app, *tracker, place.clone()),
             Action::NewIssue(None) => dialog::drop_form(app),
             Action::RefreshPanel(PanelTab::Issue) => data::refresh(app),
+            // Every part that reads issues lets go of them.
+            Action::TrackersMoved { .. } => {
+                data::trackers_moved(app);
+                return false;
+            }
             _ => return false,
         }
         true

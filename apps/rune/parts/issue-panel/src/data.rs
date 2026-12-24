@@ -9,8 +9,9 @@ use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use ui_base::dray_core::issues::{
-    Issue, IssueDetail, IssuePriority, IssueRef, IssueState, IssueTracker, TrackerAccount,
+    Issue, IssueDetail, IssuePriority, IssueRef, IssueState, IssueTracker, TrackerAccount, parse_identifier,
 };
 use ui_base::rune::Tx;
 use ui_base::store::time::now_millis;
@@ -191,7 +192,16 @@ pub fn short_identifier(identifier: &str) -> &str {
 
 /// Whether two links name one issue, by address or by identifier.
 pub fn same_issue(a: &IssueRef, b: &IssueRef) -> bool {
-    (!a.url.is_empty() && a.url == b.url) || a.identifier.eq_ignore_ascii_case(&b.identifier)
+    (!a.url.is_empty() && a.url == b.url) || same_identifier(&a.identifier, &b.identifier)
+}
+
+/// A plugin's address and a Linear key read alike in any case. A repository's name doesn't.
+fn same_identifier(a: &str, b: &str) -> bool {
+    if let IssueTracker::Plugin(_) = IssueTracker::of(a) {
+        return a.to_lowercase() == b.to_lowercase();
+    }
+    let named = |text: &str| parse_identifier(text).unwrap_or_else(|| text.into());
+    named(a) == named(b)
 }
 
 /// What a write names. The identifier is the *link's*, the key its body is
@@ -498,7 +508,7 @@ impl Issues {
         issue: &Name,
         serial: u64,
         sent: i64,
-        answer: Result<IssueDetail, Unavailable>,
+        answer: Result<Option<IssueDetail>, Unavailable>,
         now: i64,
     ) -> Option<Unavailable> {
         let key = issue.key();
@@ -516,7 +526,7 @@ impl Issues {
                         None => !self.holds(&issue.identifier),
                     };
                     self.settle(&key);
-                    if newest && forgets == Some(self.forgets) {
+                    if let Some(next) = next.filter(|_| newest && forgets == Some(self.forgets)) {
                         self.remember(&issue.identifier, next, self.generation, now);
                     }
                 }
@@ -551,6 +561,14 @@ fn detail_from(reply: Reply) -> Result<IssueDetail, Unavailable> {
     reply
         .map_err(|e| Unavailable::read(&e))
         .and_then(|v| serde_json::from_value(v).map_err(|e| Unavailable::Other(e.to_string())))
+}
+
+/// What a write that landed answers with. An answer this can't read is no
+/// failure: told it failed, the reader sends it again and makes a second one.
+fn written<T: DeserializeOwned>(cmd: &str, v: Value) -> Option<T> {
+    serde_json::from_value(v)
+        .inspect_err(|e| log::warn!("{cmd} landed, and its answer can't be read: {e}"))
+        .ok()
 }
 
 /// `get_issue`'s arguments. The id goes along only where it is the tracker's
@@ -612,7 +630,10 @@ fn send_next(app: &mut App, key: String) {
     let sent = clock(app);
     app.call("update_issue", args, move |app, reply, tx| {
         let now = clock(app);
-        let failed = issues(app).wrote(&issue, serial, sent, detail_from(reply), now);
+        let answer = reply
+            .map(|v| written("update_issue", v))
+            .map_err(|e| Unavailable::read(&e));
+        let failed = issues(app).wrote(&issue, serial, sent, answer, now);
         if let Some(e) = failed {
             let why = issues(app).trackers.error_text(&e, issue.tracker);
             app.act(
@@ -661,17 +682,16 @@ pub fn comment(app: &mut App, issue: Name, body: &str, done: Done<()>) {
 }
 
 /// Files an issue. Every list may hold it now, so all that was read is dropped.
-pub fn create(app: &mut App, tracker: IssueTracker, issue: Value, done: Done<Issue>) {
+/// `None` is one filed whose answer can't be read.
+pub fn create(app: &mut App, tracker: IssueTracker, issue: Value, done: Done<Option<Issue>>) {
     app.call(
         "create_issue",
         json!({ "tracker": tracker, "issue": issue }),
         move |app, reply, tx| {
-            let made = reply
-                .map_err(|e| Unavailable::of_write(&e))
-                .and_then(|v| serde_json::from_value(v).map_err(|e| Unavailable::Other(e.to_string())));
-            if made.is_ok() {
+            let made = reply.map_err(|e| Unavailable::of_write(&e)).map(|v| {
                 issues(app).forget();
-            }
+                written("create_issue", v)
+            });
             done(app, made, tx);
         },
     );
@@ -727,6 +747,8 @@ fn draw_trackers(app: &mut App, read: u64, trackers: Trackers) {
 
 #[cfg(test)]
 mod tests {
+    use ui_base::Part;
+
     use super::*;
 
     const NOW: i64 = 1_000_000;
@@ -788,13 +810,41 @@ mod tests {
     }
 
     #[test]
+    fn a_write_whose_answer_nobody_can_read_still_landed() {
+        let mut data = held("todo");
+        data.pick(&name(), to("doing"));
+        assert_eq!(data.wrote(&name(), 1, NOW, Ok(None), NOW), None);
+        assert_eq!(state(&data), "doing");
+        assert!(!data.fresh("DRA-1", NOW), "read again");
+    }
+
+    #[test]
+    fn case_parts_two_repositories_and_not_two_keys() {
+        let same = |a, b| same_identifier(a, b);
+        assert!(same("dra-1", "DRA-1"));
+        assert!(same("jira:web-1", "jira:WEB-1"));
+        assert!(!same("acme/web#1", "Acme/Web#1"));
+        assert!(same("Git.Corp/a/b#5", "git.corp/a/b#5"));
+    }
+
+    #[test]
+    fn a_tracker_moving_lets_go_of_what_was_read_and_tells_the_next_part() {
+        let mut app = App::with_parts(&[&crate::IssuePanel]);
+        app.answers(&[("get_integrations", json!({ "github": { "name": "mona" } }))]);
+        issues(&mut app).remember("DRA-1", detail("u1", "todo"), 0, NOW);
+        let moved = Action::TrackersMoved { off: None };
+        assert!(!crate::IssuePanel.act(&moved, &mut app, &mut Tx::default()));
+        assert!(!issues(&mut app).holds("DRA-1"));
+    }
+
+    #[test]
     fn a_failure_a_later_pick_replaced_says_nothing() {
         let mut data = held("todo");
         assert!(data.pick(&name(), to("doing")));
         assert!(!data.pick(&name(), to("done")));
         assert_eq!(data.wrote(&name(), 1, NOW, Err(offline()), NOW), None);
         assert_eq!(state(&data), "done");
-        assert_eq!(data.wrote(&name(), 2, NOW, Ok(detail("u1", "done")), NOW), None);
+        assert_eq!(data.wrote(&name(), 2, NOW, Ok(Some(detail("u1", "done"))), NOW), None);
         assert_eq!(state(&data), "done");
         assert!(data.picks.is_empty());
     }
@@ -808,7 +858,7 @@ mod tests {
             priority: Some(IssuePriority::Low),
         };
         data.pick(&name(), priority);
-        data.wrote(&name(), 1, NOW, Ok(detail("u1", "doing")), NOW);
+        data.wrote(&name(), 1, NOW, Ok(Some(detail("u1", "doing"))), NOW);
         assert_eq!(state(&data), "doing");
         // The second is refused, and the first stays put.
         assert!(
@@ -826,7 +876,7 @@ mod tests {
         let mut newer = detail("u1", "todo");
         newer.description = Some("Read later".into());
         data.remember("DRA-1", newer, 0, NOW + 5);
-        data.wrote(&name(), 1, NOW, Ok(detail("u1", "doing")), NOW + 9);
+        data.wrote(&name(), 1, NOW, Ok(Some(detail("u1", "doing"))), NOW + 9);
         let shown = data.detail("DRA-1").unwrap();
         assert_eq!(shown.description.as_deref(), Some("Read later"));
         assert_eq!(shown.issue.state.id, "doing");

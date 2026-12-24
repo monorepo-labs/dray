@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use ui_base::dray_core::issues::IssueTracker;
 use ui_base::kit::{Button, Size, spinner};
-use ui_base::rune::{El, TextEdit, TextStyle, Tx, col, row, text, text_input};
+use ui_base::rune::{El, Key, KeyEvent, TextEdit, TextStyle, Tx, col, row, text, text_input};
 use ui_base::{App, radius, type_};
 
 use crate::data::{self, Name, Trackers, Unavailable};
@@ -85,6 +85,7 @@ pub fn draw(app: &App, issue: &Name, tracker: IssueTracker) -> El {
         move |app: &mut App, _: &mut Tx| post(app, &issue, tracker)
     };
 
+    let by_key = post.clone();
     let edit = key.clone();
     let mut field = text_input(&draft.edit, LINE)
         .key(format!("comment/{key}"))
@@ -96,8 +97,7 @@ pub fn draw(app: &App, issue: &Name, tracker: IssueTracker) -> El {
         .max_h(240.0)
         .no_focus_ring()
         .return_inserts_newline(true)
-        .on_edit(move |app: &mut App| &mut app.part_mut::<Comments>().at(&edit).edit)
-        .on_submit(post.clone());
+        .on_edit(move |app: &mut App| &mut app.part_mut::<Comments>().at(&edit).edit);
     if draft.posting {
         field = field.disabled(true).dim(0.6);
     }
@@ -107,6 +107,14 @@ pub fn draw(app: &App, issue: &Name, tracker: IssueTracker) -> El {
         .padding(10.0)
         .radius(radius::LG)
         .fill(c.veil_raised)
+        // Not the field's own submit, which on a Mac takes ⌘ and not ⌃.
+        .on_key_preview(move |app: &mut App, key: &KeyEvent, tx: &mut Tx| {
+            let send = key.key == Key::Enter && (key.mods.cmd || key.mods.ctrl);
+            if send {
+                by_key(app, tx);
+            }
+            send
+        })
         .child(field);
     if !draft.edit.text.is_empty() {
         let mut button = Button::new(format!("comment/{key}/post"))
@@ -114,7 +122,7 @@ pub fn draw(app: &App, issue: &Name, tracker: IssueTracker) -> El {
             .size(Size::Sm)
             .disabled(draft.posting || draft.edit.text.trim().is_empty());
         if draft.posting {
-            button = button.glyph(spinner(12.0, c.button_primary_foreground));
+            button = button.leading(spinner(12.0, c.button_primary_foreground));
         }
         card = card.child(row().justify_end().child(button.build(look).on_press(post)));
     }

@@ -6,7 +6,7 @@
 
 use ui_base::dray_core::issues::{IssueLabel, IssuePriority, IssueState, IssueStateKind, IssueTracker};
 use ui_base::icons::dray;
-use ui_base::kit::{At, Item, Menu};
+use ui_base::kit::{At, Item, Menu, menu_trigger};
 use ui_base::rune::{Color, Cursor, El, Icon, Side, Tx, el, icon, row, text};
 use ui_base::theme::Theme;
 use ui_base::{App, fade, radius, type_};
@@ -231,7 +231,7 @@ pub fn tracker(look: &Theme, trackers: &Trackers, tracker: IssueTracker, size: f
 /// A mark that opens a menu, drawn as the mark alone until the pointer is on it.
 fn trigger(look: &Theme, id: String, label: String, open: bool, mark: El) -> El {
     let menu = id.clone();
-    row()
+    let e = row()
         .key(id)
         .role("button")
         .label(label)
@@ -246,8 +246,10 @@ fn trigger(look: &Theme, id: String, label: String, open: bool, mark: El) -> El 
         .cursor(Cursor::Default)
         .hover_fill(look.var("--sidebar-accent"))
         .focus_ring(2.0, 0.0, look.var("--sidebar-ring"))
-        .on_press(move |app: &mut App, _: &mut Tx| app.open_menu(menu.clone(), At::Key(menu.clone(), Side::Bottom)))
-        .child(mark)
+        .child(mark);
+    menu_trigger(e, move |app: &mut App, _: &mut Tx| {
+        app.open_menu(menu.clone(), At::Key(menu.clone(), Side::Bottom))
+    })
 }
 
 fn glyph_menu(app: &App, id: String, label: String, mark: El, rows: Vec<Item<App>>) -> El {
@@ -276,8 +278,8 @@ pub fn status_menu(app: &App, issue: &Name, now: &IssueState, states: &[IssueSta
     let rows = states.iter().map(|to| {
         let (issue, patch) = (issue.clone(), to.clone());
         Item::new(to.name.clone())
-            .glyph(state(look, to.kind, &to.color, None))
-            .checked(to.id == now.id)
+            .lead(state(look, to.kind, &to.color, None))
+            .checkbox(to.id == now.id)
             .on_select(move |app: &mut App, _: &mut Tx| {
                 let patch = Patch {
                     state: Some(patch.clone()),
@@ -301,8 +303,8 @@ pub fn priority_menu(app: &App, issue: &Name, now: IssuePriority) -> El {
     let rows = PRIORITIES.into_iter().map(|to| {
         let issue = issue.clone();
         Item::new(priority_label(to))
-            .glyph(row_priority(look, to))
-            .checked(to == now)
+            .lead(row_priority(look, to))
+            .checkbox(to == now)
             .on_select(move |app: &mut App, _: &mut Tx| {
                 let patch = Patch {
                     state: None,

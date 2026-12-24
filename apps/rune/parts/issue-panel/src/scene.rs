@@ -27,11 +27,6 @@ pub fn filing(app: &mut App, busy: bool, failed: Option<&str>) {
     }
 }
 
-/// A picture open over the window.
-pub fn picture(app: &mut App, url: &str, name: &str) {
-    crate::asset::open(app, url, name);
-}
-
 /// The panel's read, still out.
 pub fn reading(app: &mut App, session: &str) {
     let links = app.store.session(session).map(|i| i.issues.clone()).unwrap_or_default();
