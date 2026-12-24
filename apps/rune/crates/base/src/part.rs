@@ -74,6 +74,8 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// What a Settings tab puts beside its title, at the row's far end.
+    SettingsHeader(&'a str),
     /// One terminal of a row on its own, where no session's browser sits beside
     /// it: a sign-in's, in a dialog. Its links leave for the system browser.
     Terminal(&'a str, &'a TermTab),
