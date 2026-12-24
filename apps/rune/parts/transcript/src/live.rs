@@ -96,6 +96,7 @@ pub fn live(app: &App, items: &[Item], key: &str, draw: impl Fn(&Item) -> El) ->
     col()
         .key(key)
         .w_full()
+        .animated_changes()
         .animated_height(height, anim)
         .clip_fade_linear(0.0, FADE, 0.0, 0.0)
         .child(inner)

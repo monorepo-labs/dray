@@ -68,6 +68,7 @@ pub fn chevron(look: &Theme, open: bool) -> El {
     };
     icon(&lucide::CHEVRON_RIGHT, 12.0)
         .color(look.c.muted_foreground)
+        .animated_changes()
         .rotate(turn)
         .group_opacity(rest, 1.0)
 }

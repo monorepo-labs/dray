@@ -129,7 +129,8 @@ fn answer(id: &str) -> Value {
     json!({ "type": "permission_decided", "requestId": id, "toolUseId": id, "behavior": "allow", "label": "Allow" })
 }
 
-/// Two long chats, and what a script does to them: `fixtures/scroll-*.json`.
+/// Two long chats, for a script to scroll: `./snap transcript scrolling --script
+/// parts/transcript/fixtures/scroll-follow.json --video out/scroll.mp4`.
 fn scrolling(app: &mut App) {
     open(app, long(), true);
     let mut other = serde_json::to_value(app.store.session("working")).expect("an entry");

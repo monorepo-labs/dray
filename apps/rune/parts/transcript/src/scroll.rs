@@ -63,27 +63,50 @@ pub fn shown(app: &mut App, id: &str, tx: &mut Tx) {
     }
 }
 
+/// What a move of the view asks for.
+#[derive(Debug, PartialEq)]
+enum Moved {
+    /// Back to the end: something landed under a reader who was at it.
+    Pin,
+    /// The button or the bar's room came or went.
+    Redraw,
+    Nothing,
+}
+
+impl Scroll {
+    /// The view stands `at` of `max`, in a pane this high.
+    fn heard(&mut self, at: f32, max: f32, height: f32, by_hand: bool) -> Moved {
+        let resized = self.range != [max, height];
+        self.range = [max, height];
+        // Rune follows from the very end alone, so a reader a little short of it
+        // would be left behind by whatever lands next.
+        if resized && !self.up && !by_hand && max - at > 0.5 {
+            return Moved::Pin;
+        }
+        let was = (self.up, self.fits);
+        self.up = max - at >= AT_END;
+        self.fits = max <= 0.5;
+        if was == (self.up, self.fits) {
+            Moved::Nothing
+        } else {
+            Moved::Redraw
+        }
+    }
+}
+
 /// The view moved, or what it moves in changed size.
 pub fn moved(app: &mut App, id: &str, pos: ScrollPos, tx: &mut Tx) {
     let ([_, at], [_, max], [_, height]) = (pos.offset, pos.max, pos.viewport);
-    let gap = max - at;
     let by_hand = matches!(
         pos.source,
         ScrollSource::Direct | ScrollSource::Momentum | ScrollSource::EdgeReturn
     );
     let scroll = &mut app.part_mut::<State>().scroll;
-    let resized = scroll.range != [max, height];
-    scroll.range = [max, height];
-    // Rune follows from the very end alone, so a reader a little short of it
-    // would be left behind by whatever lands next.
-    if resized && !scroll.up && !by_hand && gap > 0.5 {
-        tx.scroll_to_bottom_instant(key(id));
-        return;
+    match scroll.heard(at, max, height, by_hand) {
+        Moved::Pin => return tx.scroll_to_bottom_instant(key(id)),
+        Moved::Redraw => {}
+        Moved::Nothing => tx.live_only(),
     }
-    let was = (scroll.up, scroll.fits);
-    scroll.up = gap >= AT_END;
-    scroll.fits = max <= 0.5;
-    let changed = was != (scroll.up, scroll.fits);
     if scroll.up {
         let id = id.to_string();
         tx.read_anchor(format!("{}/rows", key(&id)), move |app: &mut App, spot, tx| {
@@ -97,9 +120,6 @@ pub fn moved(app: &mut App, id: &str, pos: ScrollPos, tx: &mut Tx) {
     }
     if at < height {
         app.read_older(id);
-    }
-    if !changed {
-        tx.live_only();
     }
 }
 
@@ -142,4 +162,42 @@ pub fn button(app: &App, id: &str) -> Option<El> {
             .justify_center()
             .child(button),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reader_near_the_end_is_kept_at_it() {
+        let mut s = Scroll::default();
+        assert_eq!(s.heard(1000.0, 1000.0, 700.0, false), Moved::Nothing);
+        assert_eq!(s.heard(980.0, 1000.0, 700.0, true), Moved::Nothing, "their own nudge");
+        assert_eq!(s.heard(980.0, 1200.0, 700.0, false), Moved::Pin);
+        assert_eq!(s.heard(1200.0, 1200.0, 700.0, false), Moved::Nothing);
+        assert_eq!(s.heard(1200.0, 1300.0, 600.0, false), Moved::Pin, "a shorter pane too");
+    }
+
+    #[test]
+    fn a_reader_further_up_is_left_alone() {
+        let mut s = Scroll::default();
+        s.heard(1000.0, 1000.0, 700.0, false);
+        assert_eq!(s.heard(961.0, 1000.0, 700.0, true), Moved::Nothing);
+        assert_eq!(s.heard(960.0, 1000.0, 700.0, true), Moved::Redraw, "the button shows");
+        assert_eq!(s.heard(960.0, 5000.0, 700.0, false), Moved::Nothing);
+        assert_eq!(s.heard(4970.0, 5000.0, 700.0, true), Moved::Redraw, "and goes");
+        assert_eq!(s.heard(4970.0, 5100.0, 700.0, false), Moved::Pin);
+    }
+
+    #[test]
+    fn a_chat_shorter_than_its_pane_gives_the_bar_no_room() {
+        let mut s = Scroll::default();
+        assert_eq!(s.gutter(), SCROLL_BAR);
+        assert_eq!(s.heard(0.0, 0.0, 700.0, false), Moved::Redraw);
+        assert_eq!(s.gutter(), 0.0);
+        s.width = 600.0;
+        assert_eq!(s.column(), 552.0);
+        s.heard(20.0, 20.0, 700.0, false);
+        assert_eq!(s.column(), 544.0);
+    }
 }
