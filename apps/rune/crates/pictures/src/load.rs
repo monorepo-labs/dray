@@ -82,6 +82,9 @@ struct Pic {
     decoding: Option<Source>,
     /// A read of its file, or of its web address, is on its way.
     reading: bool,
+    /// It drew since anything last failed to find it. A copy that failed before
+    /// then says so of itself alone.
+    came: bool,
 }
 
 impl Pic {
@@ -97,7 +100,7 @@ pub struct Drawn<'a> {
     pub image: Option<&'a Image>,
     /// Its size, once learned.
     pub size: Option<Size>,
-    /// Every copy on the page found no picture.
+    /// Every copy on the page found no picture, and none has come since.
     pub failed: bool,
 }
 
@@ -164,6 +167,10 @@ impl Pictures {
     }
 
     fn all_failed(&self, key: &str) -> bool {
+        // The copy that found it may have gone, leaving only ones that hadn't.
+        if self.pics.get(key).is_some_and(|p| p.came) {
+            return false;
+        }
         let mut copies = self.copies.values().filter(|c| c.key == key).peekable();
         copies.peek().is_some() && copies.all(|c| c.failed)
     }
@@ -273,7 +280,11 @@ pub(crate) fn hold(app: &mut App, picture: &Picture, id: &str, root: Option<&Roo
         view,
         failed: false,
     };
+    let failed = pictures.all_failed(key);
     pictures.copies.insert(id.into(), copy);
+    if failed {
+        pictures.touch();
+    }
     // One on the web is left until it is near, as a lazy `<img>` is.
     if probe && !picture.is_web() {
         pictures.sizes.learn(key, pictures.cache.distance(key));
@@ -288,8 +299,13 @@ pub(crate) fn hold(app: &mut App, picture: &Picture, id: &str, root: Option<&Roo
 pub(crate) fn unmount(app: &mut App, id: &str) {
     let now = now(app);
     let pictures = app.part_mut::<Pictures>();
-    let Some(copy) = pictures.copies.remove(id) else { return };
-    let key = copy.key;
+    let Some(copy) = pictures.copies.get(id) else { return };
+    let key = copy.key.clone();
+    let failed = pictures.all_failed(&key);
+    pictures.copies.remove(id);
+    if pictures.all_failed(&key) != failed {
+        pictures.touch();
+    }
     let pic = pictures.pics.get(&key);
     let reading = pic.is_some_and(|p| p.reading || p.decoding.is_some());
     pictures.cache.release(&key, id, reading, now);
@@ -339,6 +355,12 @@ pub(crate) fn see(app: &mut App, id: &str, view: View) {
         copy.view = view;
         pictures.cache.see(&copy.key, id, view, 0.0, now);
     }
+}
+
+/// Has the web picture at `url` be `bytes`, for a scene that draws one with no
+/// network. No bytes is one that isn't there.
+pub fn supply(app: &mut App, url: &str, bytes: &[u8]) {
+    app.part_mut::<Pictures>().pic(url).body = Some(bytes.into());
 }
 
 /// Lets the picture just sent, now archived at `path`, draw from what the
@@ -496,6 +518,7 @@ fn decoded(app: &mut App, key: &str, source: Source, image: Option<Image>) {
         note(app, key, Size::new(w.round() as u32, h.round() as u32));
     }
     let pictures = app.part_mut::<Pictures>();
+    pictures.pic(key).came = true;
     if source == Source::File {
         pictures.cache.remember(key);
     }
@@ -564,7 +587,8 @@ fn landed(app: &mut App, key: &str, bytes: Option<Vec<u8>>) {
 /// Neither route found a picture at `key`, for every copy on the page.
 fn fail(app: &mut App, key: &str) {
     let pictures = app.part_mut::<Pictures>();
-    pictures.pic(key).image = None;
+    let pic = pictures.pic(key);
+    (pic.image, pic.came) = (None, false);
     for copy in pictures.copies.values_mut().filter(|c| c.key == key) {
         copy.failed = true;
     }
