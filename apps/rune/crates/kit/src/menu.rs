@@ -59,6 +59,8 @@ pub struct Item<S: 'static> {
     danger: bool,
     disabled: bool,
     truncate: bool,
+    /// Set by the menu, where its width is not its rows' own.
+    wrap: bool,
     pointer: bool,
     act: Option<Act<S>>,
     sub: Vec<Entry<S>>,
@@ -84,6 +86,7 @@ impl<S: 'static> Item<S> {
             danger: false,
             disabled: false,
             truncate: false,
+            wrap: false,
             pointer: false,
             act: None,
             sub: Vec::new(),
@@ -696,6 +699,7 @@ impl<S: 'static> Rows<'_, S> {
                     let row_key = format!("{key}/{i}");
                     let entries = std::mem::take(&mut item.sub);
                     let has_sub = !entries.is_empty();
+                    item.wrap = size.width.is_some();
                     let is_open = has_sub && open_row == Some(item.label.as_str());
                     let first = first_item(&entries);
                     if is_open {
@@ -895,6 +899,11 @@ impl<S: 'static> Rows<'_, S> {
         };
         let size = if has_sub { 16.0 } else { self.icon };
         let label = text(item.label.clone()).font(self.font).color(ink).shrink();
+        let label = match (item.truncate, item.wrap) {
+            (true, _) => label.truncate(),
+            (_, true) => label.wrap(),
+            _ => label,
+        };
         let front = row()
             .shrink()
             .min_w(0.0)
@@ -902,16 +911,23 @@ impl<S: 'static> Rows<'_, S> {
             .items_center()
             .children(item.lead)
             .children(item.icon.map(|i| icon(i, size).color(ink)))
-            .child(if item.truncate { label.truncate() } else { label });
+            .child(label);
         let on = matches!(item.tick, Tick::Check(true) | Tick::Radio(true));
         let mut e = row().gap(GAP).items_center().child(front);
-        if item.hint.is_some() || item.note.is_some() || item.digit.is_some() || item.trail.is_some() || has_sub {
+        let lit_ink = self.look.var("--accent-foreground");
+        let cap = |digit: u8| crate::field::keycap(self.look, &digit.to_string(), lit_ink);
+        // A row with a tick has its cap where the tick would be.
+        let (cap, in_place) = match item.tick {
+            Tick::None => (item.digit.map(cap), None),
+            _ => (None, item.digit.filter(|_| !on).map(cap)),
+        };
+        if item.hint.is_some() || item.note.is_some() || cap.is_some() || item.trail.is_some() || has_sub {
             let mut end = row()
                 .items_center()
                 .gap(GAP)
                 .children(item.hint.map(|hint| quiet(text(hint).font(type_::XS))))
                 .children(item.note.map(|note| quiet(text(note).font(self.font)).shrink_by(0.0)))
-                .children(item.digit.map(|digit| crate::kbd(self.look, &digit.to_string())))
+                .children(cap)
                 .children(item.trail);
             if has_sub {
                 end = end.child(
@@ -931,14 +947,17 @@ impl<S: 'static> Rows<'_, S> {
             e = e.px(6.0);
         } else {
             e = e.pl(6.0).pr(32.0);
-            if on {
-                e = e.child(
-                    col()
-                        .pin(None, Some(0.0), Some(8.0), Some(0.0))
-                        .justify_center()
-                        .child(icon(&lucide::CHECK, 16.0).color(ink)),
-                );
-            }
+            let end = if on {
+                Some(icon(&lucide::CHECK, 16.0).color(ink))
+            } else {
+                in_place
+            };
+            e = e.children(end.map(|end| {
+                col()
+                    .pin(None, Some(0.0), Some(8.0), Some(0.0))
+                    .justify_center()
+                    .child(end)
+            }));
         }
         // A drawn row brings its own padding.
         let e = item.drawn.map_or_else(|| e.py(4.0), |drawn| *drawn);

@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use dray_core::events::AgentEvent;
 use dray_core::harness::Harness;
+use dray_core::issues::IssueRef;
 use dray_core::models::{Effort, ModelId};
 use rune::{App as Host, El, KeyEvent, Tx};
 use serde_json::Value;
@@ -283,6 +284,13 @@ pub enum Action {
     Follow(String),
     /// The click a step through the projects makes.
     Tick,
+    /// An issue named in a prompt or a card, which the issues page shows.
+    OpenIssue(IssueRef),
+    /// A status or priority the tracker refused. A notice, unless a part draws it better.
+    IssueFailed {
+        identifier: String,
+        why: String,
+    },
     /// A merge the reader pressed went through.
     Merged,
     Terminal(TermAct),
