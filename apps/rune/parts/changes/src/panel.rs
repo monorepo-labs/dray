@@ -154,7 +154,7 @@ pub fn panel(app: &App, id: &str) -> El {
     // A row that leaves the list forgets it was open.
     let rows = changes.map(|set| {
         let (id, paths) = (id.to_string(), paths(set));
-        fx("rows", &paths.clone(), move |app, _| {
+        fx("rows", paths.clone(), move |app, _| {
             let state = state(app);
             if let Some(panel) = state.panels.get_mut(&id) {
                 panel.open.retain(|p| paths.contains(p));
