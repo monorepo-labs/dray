@@ -35,9 +35,10 @@ pub mod service;
 
 use crate::attachments::PreparedImage;
 use crate::events::{AgentEventPayload, ApprovalPolicy};
-use crate::harness::acp::{self, PermissionChoice};
+use crate::harness::acp::{self, Heard, PermissionChoice};
 use crate::harness::claude_code::permissions::{rpc_request_id, PendingPermissions, PendingRequest, Reply};
 use crate::harness::codex::rpc::{Incoming, RpcClient};
+use crate::harness::rpc::AgentLines;
 use crate::harness::{read_stderr, record_failure, record_unsupported_request, Harness::OpenCode};
 use crate::models::{Effort, Model};
 use crate::session::{QueuedMessages, Session, StatusTracker, Transport};
@@ -50,7 +51,6 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::{
-    io::{AsyncBufReadExt, BufReader, Lines},
     process::{Child, ChildStdout, Command},
     sync::Mutex,
 };
@@ -112,7 +112,7 @@ pub async fn init(
     let rules = write_rules(session_id, session_cwd).await?;
 
     let Spawned { mut child, client, stdout } = spawn(cwd, session_cwd, &rules, permission_mode, session_id).await?;
-    let reader = start_reader(BufReader::new(stdout).lines(), &client, session_id, session_cwd, seq_start, app);
+    let reader = start_reader(AgentLines::new(stdout), &client, session_id, session_cwd, seq_start, app);
 
     let opened = open_session(&client, Some(session_id), session_cwd, open, model, effort, permission_mode).await;
     let opened = match opened {
@@ -202,7 +202,7 @@ struct Reader {
 /// Starts reading `lines` as `session_id`'s. Nothing is drawn until
 /// [`Reader::hand_over`].
 fn start_reader(
-    lines: Lines<BufReader<ChildStdout>>,
+    lines: AgentLines,
     client: &RpcClient,
     session_id: &str,
     session_cwd: &str,
@@ -704,11 +704,8 @@ struct ReaderHandles {
     app: Sink,
 }
 
-/// How long a turn OpenCode woke on its own may go quiet before it is closed.
-const WAKE_QUIET: std::time::Duration = std::time::Duration::from_secs(10);
-
 async fn read_stdout(
-    mut lines: Lines<BufReader<ChildStdout>>,
+    mut lines: AgentLines,
     handles: ReaderHandles,
     ready: tokio::sync::oneshot::Receiver<OpenCodeSession>,
     status: Arc<Mutex<StatusTracker>>,
@@ -724,12 +721,8 @@ async fn read_stdout(
 
     loop {
         // OpenCode 2 wakes the parent on its own when a background subagent
-        // reports after the turn, and that turn has no `session/prompt` whose
-        // answer would close it. Nothing on the wire ends it, so it is closed
-        // once it goes quiet between steps with no card waiting.
-        // ponytail: a quiet timer; a slow first token past it splits the
-        // wake-up into two turns. An end marker from OpenCode would replace it.
-        let promptless = match &transport {
+        // reports after the turn. Never closed with a card waiting.
+        let promptless = || match &transport {
             Some(Transport::OpenCode(session)) => {
                 mapper.between_steps()
                     && session.prompt_id.lock().expect("opencode prompt id poisoned").is_none()
@@ -737,41 +730,32 @@ async fn read_stdout(
             }
             _ => false,
         };
-        let next = if promptless {
-            match tokio::time::timeout(WAKE_QUIET, lines.next_line()).await {
-                Ok(next) => next,
-                Err(_) => {
-                    let done = parser::OpenCodeEvent::PromptDone(Box::new(parser::PromptResponse {
-                        stop_reason: "end_turn".into(),
-                        ..Default::default()
-                    }));
-                    if let Some(transport) = transport.as_ref() {
-                        let ingest = crate::session::Ingest {
-                            session_id: &handles.session_id,
-                            harness: OpenCode,
-                            session_cwd: &handles.session_cwd,
-                            status: &status,
-                            queued: &queued,
-                            flush_seq: &seq,
-                            flush_transport: transport,
-                        };
-                        for agent_event in mapper.map(done) {
-                            crate::session::ingest(&ingest, agent_event, &handles.app).await;
-                        }
-                        service::settled();
+        let line = match acp::hear(&mut lines, "opencode", promptless()).await {
+            Heard::Line(line) => line,
+            Heard::Ended => break,
+            // A steer handed it a prompt while it was quiet.
+            Heard::Quiet if !promptless() => continue,
+            Heard::Quiet => {
+                let done = parser::OpenCodeEvent::PromptDone(Box::new(parser::PromptResponse {
+                    stop_reason: "end_turn".into(),
+                    ..Default::default()
+                }));
+                if let Some(transport) = transport.as_ref() {
+                    let ingest = crate::session::Ingest {
+                        session_id: &handles.session_id,
+                        harness: OpenCode,
+                        session_cwd: &handles.session_cwd,
+                        status: &status,
+                        queued: &queued,
+                        flush_seq: &seq,
+                        flush_transport: transport,
+                    };
+                    for agent_event in mapper.map(done) {
+                        crate::session::ingest(&ingest, agent_event, &handles.app).await;
                     }
-                    continue;
+                    service::settled();
                 }
-            }
-        } else {
-            lines.next_line().await
-        };
-        let line = match next {
-            Ok(Some(line)) => line,
-            Ok(None) => break,
-            Err(err) => {
-                eprintln!("[opencode stdout err] {err}");
-                break;
+                continue;
             }
         };
         if line.trim().is_empty() {
@@ -804,7 +788,7 @@ async fn read_stdout(
                 // buttons answer an id nothing waits on, and a held card keeps a
                 // promptless wake-up turn from ever closing.
                 Incoming::Notification { method, params } if method == acp::CANCEL_REQUEST => {
-                    if let Some(payload) = acp::withdraw(&handles.pending, &params) {
+                    if let Some(payload) = acp::withdraw(&handles.client, &handles.pending, &params) {
                         let _ = handles.app.emit("agent_event", &mapper.synthesize(payload));
                     }
                     continue;
@@ -1379,11 +1363,12 @@ mod tests {
         let (held, _) = acp::pending_for("opencode", &request.tool_call.tool_call_id, "execute", &request.options, rpc_id);
         let pending: PendingPermissions = Default::default();
         pending.lock().unwrap().insert("card".into(), held);
+        let client = RpcClient::over(tokio::sync::mpsc::unbounded_channel().0);
 
         // Another id leaves the card where it is.
-        assert!(acp::withdraw(&pending, &json!({"requestId": rpc_id + 1})).is_none());
+        assert!(acp::withdraw(&client, &pending, &json!({"requestId": rpc_id + 1})).is_none());
 
-        match acp::withdraw(&pending, &cancel["params"]) {
+        match acp::withdraw(&client, &pending, &cancel["params"]) {
             Some(AgentEventPayload::PermissionDecided { request_id, tool_use_id, automatic, .. }) => {
                 assert_eq!(request_id, "card");
                 assert_eq!(tool_use_id, "call_35c244c2a54145b89a016f92");
@@ -1392,6 +1377,6 @@ mod tests {
             other => panic!("expected the card retired, got {other:?}"),
         }
         assert!(pending.lock().unwrap().is_empty());
-        assert!(acp::withdraw(&pending, &cancel["params"]).is_none());
+        assert!(acp::withdraw(&client, &pending, &cancel["params"]).is_none());
     }
 }

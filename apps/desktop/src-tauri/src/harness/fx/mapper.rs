@@ -65,6 +65,8 @@ pub struct Mapper {
     outputs: HashMap<String, String>,
     /// Calls fx ran as `execute`, whose stream is their output.
     shells: HashSet<String>,
+    /// Calls started and not yet answered.
+    running: HashSet<String>,
     /// Message ids whose chunks are fx diagnostics, not the answer — kept so a
     /// diagnostic streamed over several chunks is dropped whole, not only its
     /// first fragment.
@@ -115,6 +117,7 @@ impl Mapper {
             subagents: HashMap::new(),
             stops: HashMap::new(),
             shells: HashSet::new(),
+            running: HashSet::new(),
             compaction: None,
         }
     }
@@ -149,6 +152,11 @@ impl Mapper {
             duration_ms: Some(at.elapsed().as_millis() as u64),
             aborted: false,
         })]
+    }
+
+    /// A turn is open with no call of its own running.
+    pub fn between_steps(&self) -> bool {
+        self.turn_open && self.running.is_empty()
     }
 
     pub fn map(&mut self, event: FxEvent) -> Vec<AgentEvent> {
@@ -226,6 +234,7 @@ impl Mapper {
             } => {
                 let mut out = self.ensure_turn();
                 out.extend(self.close_open());
+                self.running.insert(tool_call_id.clone());
                 // fx 0.0.17 runs an MCP tool through `toolbox` and shows the
                 // call as the tool itself, named `mcp_<server>_<tool>` — which
                 // nothing can split, since either half may hold `_`. `_meta`
@@ -328,6 +337,7 @@ impl Mapper {
 
                 let streamed = self.outputs.remove(&tool_call_id).unwrap_or_default();
                 let shell = self.shells.remove(&tool_call_id);
+                self.running.remove(&tool_call_id);
                 let result = ToolResult {
                     text: result_text(shell, streamed, text),
                     is_error: status == ToolStatus::Failed,
@@ -528,6 +538,7 @@ impl Mapper {
         self.turn_open = false;
         self.outputs.clear();
         self.shells.clear();
+        self.running.clear();
         event
     }
 

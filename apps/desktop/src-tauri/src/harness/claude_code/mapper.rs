@@ -6,7 +6,7 @@
 use crate::{
     events::{
         rfc3339_from_unix, AgentEvent, AgentEventPayload, BackgroundTask, BlockRef,
-        BlockType, ContextWindow, DeltaEvent, ImageRef, ModelUsage, PermissionBehavior, Question,
+        BlockType, ContextWindow, DeltaEvent, ImageRef, ModelUsage, Question,
         QuestionOption, SessionInfo,
         Settings, Subagent, ToolResult, ToolType, TurnStatus, Usage,
     },
@@ -247,13 +247,7 @@ impl Mapper {
                 };
 
                 let session_id = self.session_id.clone().unwrap_or_default();
-                let payload = AgentEventPayload::PermissionDecided {
-                    request_id,
-                    tool_use_id: pending.tool_use_id,
-                    behavior: PermissionBehavior::Deny,
-                    label: "Withdrawn".to_string(),
-                    automatic: true,
-                };
+                let payload = pending.withdrawn(request_id);
 
                 Ok(Some(self.build(session_id, None, None, payload)))
             }
@@ -2653,7 +2647,7 @@ mod tests {
         assert!(matches!(
             &event.payload,
             AgentEventPayload::PermissionDecided {
-                behavior: PermissionBehavior::Deny,
+                behavior: crate::events::PermissionBehavior::Deny,
                 automatic: true,
                 ..
             }
