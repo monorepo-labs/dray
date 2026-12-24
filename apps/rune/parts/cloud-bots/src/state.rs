@@ -8,9 +8,13 @@ use ui_base::cloud::{
     Cancel, CloudBotsState, Error, LOCAL, MachineSignIns, Server, ServerStatus, SignInAgent, server_of_path,
 };
 use ui_base::dray_core::bots::Bot;
+use ui_base::dray_core::events::ApprovalPolicy;
+use ui_base::dray_core::harness::Harness;
+use ui_base::dray_core::models::default_model_for;
 use ui_base::dray_core::store::SessionIndexItem;
+use ui_base::new_task::{models_of, usable_pick};
 use ui_base::store::time;
-use ui_base::{Action, App, Reply, Value, error_text, json};
+use ui_base::{Action, App, ModelPick, Reply, Value, error_text, json};
 
 use crate::agents;
 use crate::page::{ADD_MENU, HOURS_MENU};
@@ -669,23 +673,27 @@ fn start_chat(
     agent: SignInAgent,
     done: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static,
 ) {
-    let args = json!({ "harness": agent.harness() });
+    // Of what the machine signs in to, GitHub alone is no agent.
+    let on = agent.harness().unwrap_or(Harness::ClaudeCode);
+    let args = json!({ "harness": on });
     let server = to.clone();
     app.call_to(Some(&server), "list_models", args, move |app, models, _| {
-        let models = models.unwrap_or_default();
-        let ids: Vec<String> = models
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|m| Some(m["id"].as_str()?.to_string()))
-            .collect();
+        // The agent's default where the machine serves it, else its first.
+        let first = ModelPick {
+            harness: on,
+            model: default_model_for(on).unwrap_or_default(),
+            effort: None,
+            fast: false,
+        };
+        let model = usable_pick(first, &models_of(models.ok())).model;
+        let stance = app.store.stance_for(on, ApprovalPolicy::Auto, true, &to);
         let args = json!({
             "id": bot,
-            "harness": agent.harness(),
-            "model": agents::usable_model(&ids, agents::default_model(agent)),
+            "harness": on,
+            "model": model,
             "effort": null,
             "fast": false,
-            "permissionMode": agents::stance(agent),
+            "permissionMode": stance,
         });
         app.call_to(Some(&to), "start_bot", args, done);
     });

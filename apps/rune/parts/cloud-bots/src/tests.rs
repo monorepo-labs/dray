@@ -64,7 +64,9 @@ fn usual(name: &str) -> Reply {
         "m1:create_bot" => bot("new", "/cloud/new"),
         // As the wire hands it over: a snapshot's own answers are never qualified.
         "m1:import_bot" => bot("moved", "dray://m1/cloud/moved"),
-        "m1:list_models" => json!([{ "id": "gpt-6.2-luna" }, { "id": "gpt-6.2-terra" }]),
+        "m1:list_models" => ["gpt-6.2-luna", "gpt-6.2-terra"]
+            .map(|id| json!({ "id": id, "label": id, "arg": id, "efforts": [], "defaultEffort": null, "supportsFast": false }))
+            .into(),
         "m1:start_bot" => chat("started", "/cloud/new", "2026-01-01T12:00:00Z", Value::Null),
         "export_bot" => json!({ "path": "/tmp/packed", "bytes": 1 }),
         "carry_bot" => json!("/cloud/landed"),

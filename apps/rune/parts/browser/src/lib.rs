@@ -23,8 +23,8 @@ use rune::{Color, El, KeyEvent, Tx, col, el, row, text};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use ui_base::{
-    Action, App, Engine, HostCall, NEW_TASK_ROW, NewTaskBrowser, Page, Part, Place, Shortcut, Start, Tab as RowTab,
-    TabAct, View, Work, pressed, type_,
+    Action, App, Engine, HostCall, NEW_TASK_ROW, NewTaskBrowser, Page, Part, Place, Shortcut, Tab as RowTab, TabAct,
+    View, Work, pressed, type_,
 };
 
 use crate::calls::web;
@@ -349,7 +349,7 @@ fn watchers(app: &App) -> El {
     });
     let new = app
         .part::<NewTaskBrowser>()
-        .map(|b| format!("{}/{:?}", b.id(), app.part::<Start>().and_then(|s| s.project.as_ref())));
+        .map(|b| format!("{}/{:?}", b.id(), app.store.project));
     let filed = format!("spaces/{}/{}", app.store.list_version, new.unwrap_or_default());
     el().key("browser/watch")
         .absolute(0.0, 0.0)

@@ -4,7 +4,9 @@
 //!
 //! Holds what several parts share. State only one part reads lives in that part.
 
+mod acts;
 pub mod agents;
+pub mod bots;
 pub mod chat;
 mod cloud;
 pub mod crew;
@@ -20,13 +22,18 @@ pub mod older;
 pub mod order;
 pub mod picks;
 pub mod place;
+pub mod project;
+mod project_acts;
 mod provisional;
 pub mod questions;
 mod resync;
 mod seen;
 mod send;
 pub mod servers;
+pub mod space;
+pub mod split;
 pub mod terminals;
+pub mod tick;
 pub mod time;
 pub mod worktree;
 
@@ -40,12 +47,14 @@ use dray_core::store::{SessionIndexItem, SessionStatus};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+pub use acts::{Flags, Origin};
 pub use agents::{Added, Agent};
+pub use bots::in_order;
 pub use chat::{Chat, Load, Preview, Retry, Streaming};
-pub use effect::{Effect, Errand, GiveBack, Prompt, Ran};
+pub use effect::{Effect, Errand, GiveBack, Prompt, Ran, Then, nobody};
 pub use files::OpenFiles;
 pub use lost::{StartFrom, Started, unreached, words_of};
-pub use picks::{ComposerPrefs, Control, Controls, Pick};
+pub use picks::{ComposerPrefs, Control, Controls, PREFS_KEY, Pick, STANCES, offers_fast};
 pub use provisional::is_provisional;
 pub use questions::{OpenQuestion, Questions, card_questions};
 pub use seen::Looking;
@@ -86,11 +95,20 @@ pub struct Store {
     /// The active list. The settled one is read only once it is looked at.
     pub sessions: Vec<SessionIndexItem>,
     pub settled: Option<Vec<SessionIndexItem>>,
+    /// Every server's, as the reader arranged them. Changed through
+    /// [`Store::land_projects_of`], or the next answer undoes it.
     pub projects: Vec<Project>,
+    /// The same as each server gave them, unarranged.
+    pub(crate) raw_projects: Vec<Project>,
+    /// The paths in the order the reader dragged them into.
+    pub(crate) project_order: Vec<String>,
     pub bots: Vec<Bot>,
+    pub(crate) bot_lists: bots::Lists,
     pub previews: HashMap<String, BotPreview>,
     /// `None` until the first answer, when nothing is known to be missing.
     pub agents: Option<Vec<Agent>>,
+    /// The same, of each other server.
+    pub(crate) other_agents: HashMap<String, Vec<Agent>>,
     /// An agent picked for a session's next message, where it is not the session's own.
     pub picked: HashMap<String, Harness>,
     /// Whether the first list has landed, so an empty one can say so.
@@ -138,6 +156,8 @@ pub struct Store {
     pub no_network: bool,
     /// Which machine each session is on.
     pub servers: Servers,
+    /// The sessions elsewhere each server can message.
+    pub reachable: HashMap<String, HashSet<String>>,
 
     pub(crate) now: i64,
     pub(crate) selected: Option<String>,
@@ -159,6 +179,7 @@ pub struct Store {
     /// Settled here before the settled list was ever read.
     put_away: Vec<SessionIndexItem>,
     pub(crate) effects: Vec<Effect>,
+    pub(crate) acts: acts::Acts,
     pub(crate) picks: picks::Picks,
     pub(crate) loads: load::Loads,
     pub(crate) sends: send::Sends,
@@ -279,38 +300,6 @@ impl Store {
         self.asks.iter().filter(move |a| a.session_id == id)
     }
 
-    /// The bot whose folder `cwd` is, which is all that makes a session a bot's.
-    pub fn bot_at(&self, cwd: &str) -> Option<&Bot> {
-        self.bots.iter().find(|b| trimmed(&b.path) == trimmed(cwd))
-    }
-
-    /// The bot's chat: its newest unsettled session that is no routine's run.
-    pub fn bot_session(&self, bot: &Bot) -> Option<&SessionIndexItem> {
-        self.bot_chat(bot).max_by_key(|i| time::millis(&i.created))
-    }
-
-    /// Every session the bot's chat has been held in, in no order: each switch of
-    /// agent starts another.
-    pub fn bot_chat<'a>(&'a self, bot: &Bot) -> impl Iterator<Item = &'a SessionIndexItem> + use<'a> {
-        let home = trimmed(&bot.path).to_owned();
-        let of = move |i: &&SessionIndexItem| !i.archived && i.routine_run.is_none() && trimmed(&i.cwd) == home;
-        self.sessions.iter().filter(of)
-    }
-
-    /// What the sidebar lists: no bot's ongoing chat, which has a row of its
-    /// own, and no hidden session whose parent is here to show it.
-    pub fn listed_sessions(&self) -> Vec<&SessionIndexItem> {
-        let held: HashSet<&str> = self.sessions.iter().map(|i| i.session_id.as_str()).collect();
-        let parent = |i: &SessionIndexItem| {
-            let up = [&i.parent_session_id, &i.adopted_by];
-            up.into_iter().flatten().any(|p| held.contains(p.as_str()))
-        };
-        self.sessions
-            .iter()
-            .filter(|i| !(i.hidden && parent(i)) && self.bot_at(&i.cwd).is_none())
-            .collect()
-    }
-
     pub fn connected(&mut self) {
         self.link = Link::Up;
         self.list_version += 1;
@@ -324,6 +313,7 @@ impl Store {
 
     pub fn dropped(&mut self, reason: String) {
         self.link = Link::Down(reason);
+        self.unreached(LOCAL);
         self.list_version += 1;
     }
 
@@ -363,8 +353,17 @@ impl Store {
             Ok(list) => list,
             Err(e) => {
                 log::warn!("{read:?}: {e}");
-                // An offline machine has a notice of its own.
-                if from == LOCAL && matches!(read, Read::Sessions | Read::Settled) {
+                // An offline machine has a notice of its own. Projects held from
+                // the last read stand in for a failed one.
+                let bare = match read {
+                    Read::Sessions | Read::Settled => true,
+                    Read::Projects => self.projects.is_empty(),
+                    _ => false,
+                };
+                if *read == Read::Bots {
+                    self.bots_refused(from, &e);
+                }
+                if from == LOCAL && bare {
                     self.say(e);
                 }
                 return;
@@ -374,7 +373,10 @@ impl Store {
             Read::Sessions | Read::Settled => self.land_list(from, *read == Read::Settled, list, at),
             Read::Projects => {
                 self.land_projects_of(from, list);
-                self.aim();
+                // Whichever machine answers first, the pick starts here.
+                if from == LOCAL {
+                    self.aim();
+                }
             }
             Read::Bots => self.land_bots_of(from, list),
             Read::Agents => return self.land_agents_of(from, list),
@@ -446,35 +448,7 @@ impl Store {
     /// change to the list is not one: the reader may have picked none.
     fn aim(&mut self) {
         if self.project.is_none() {
-            self.project = self.last_project();
-        }
-    }
-
-    fn land_projects_of(&mut self, server: &str, reply: Value) {
-        if let Some(projects) = read::<Vec<Project>>("the projects", reply) {
-            self.projects.retain(|p| server_of(&p.path) != server);
-            self.projects.extend(projects);
-            self.list_version += 1;
-        }
-    }
-
-    pub fn land_bots(&mut self, reply: Value) {
-        self.land_bots_of(LOCAL, reply);
-    }
-
-    fn land_bots_of(&mut self, server: &str, reply: Value) {
-        if let Some(bots) = read::<Vec<Bot>>("the bots", reply) {
-            self.bots.retain(|b| server_of(&b.path) != server);
-            self.bots.extend(bots);
-            in_order(&mut self.bots);
-            self.list_version += 1;
-        }
-    }
-
-    pub fn land_previews(&mut self, reply: Value) {
-        if let Some(previews) = read::<HashMap<String, BotPreview>>("the bots' previews", reply) {
-            self.previews.extend(previews);
-            self.list_version += 1;
+            self.pick_newest(LOCAL);
         }
     }
 
@@ -482,10 +456,44 @@ impl Store {
         self.land_agents_of(LOCAL, reply);
     }
 
+    /// The agents on `server`. `None` until it has answered, when nothing is
+    /// known to be missing.
+    pub fn agents_on(&self, server: &str) -> Option<&[Agent]> {
+        match server {
+            LOCAL => self.agents.as_deref(),
+            _ => self.other_agents.get(server).map(Vec::as_slice),
+        }
+    }
+
+    /// Whether a turn may be running on `harness` on this machine. A running
+    /// session with no row could be on any agent, so it counts, which delays an
+    /// update and never breaks a turn.
+    pub fn turn_running_on(&self, harness: Harness) -> bool {
+        self.statuses.iter().any(|(id, status)| {
+            let on = self.session(id).is_none_or(|item| item.harness == harness);
+            *status == SessionStatus::InProgress && self.server_of(id) == LOCAL && on
+        })
+    }
+
+    /// The servers that have said which agents they have.
+    pub fn agent_servers(&self) -> impl Iterator<Item = &str> {
+        let here = self.agents.is_some().then_some(LOCAL);
+        here.into_iter().chain(self.other_agents.keys().map(String::as_str))
+    }
+
+    /// Asks `server` for its agents again, keeping the last answer until then.
+    pub fn read_agents(&mut self, server: &str) {
+        self.read_from(server, Read::Agents);
+    }
+
     fn land_agents_of(&mut self, server: &str, reply: Value) {
         self.note_acp_agents(server, &reply);
-        if server == LOCAL {
-            self.agents = read("the agents", reply).or(self.agents.take());
+        let Some(agents) = read("the agents", reply) else {
+            return;
+        };
+        match server {
+            LOCAL => self.agents = Some(agents),
+            _ => drop(self.other_agents.insert(server.into(), agents)),
         }
     }
 
@@ -593,16 +601,6 @@ pub fn request_of(event: &AgentEvent) -> Option<&str> {
     }
 }
 
-/// `inOrder`: placed bots by their `order`, then the rest as listed. Stable, so
-/// a tie or a new bot keeps the place it came in.
-pub fn in_order(bots: &mut [Bot]) {
-    bots.sort_by_key(|b| b.order.unwrap_or(i64::MAX));
-}
-
-fn trimmed(path: &str) -> &str {
-    path.trim_end_matches('/')
-}
-
 pub(crate) fn read<T: DeserializeOwned>(what: &str, value: Value) -> Option<T> {
     serde_json::from_value(value)
         .map_err(|e| log::warn!("could not read {what}: {e}"))
@@ -632,6 +630,31 @@ mod tests {
     /// The call for this list, among everything a reconnect asks.
     fn asked(store: &mut Store, cmd: &str) -> Asked {
         Asked::all(store).into_iter().find(|a| a.cmd == cmd).expect(cmd)
+    }
+
+    /// `agentUpdates.test.ts`'s `turnRunningOn`.
+    #[test]
+    fn a_turn_holds_its_own_agents_update() {
+        use Harness::{Fx, Pi};
+        let said = |rows: &[(&str, &str, &str)], status: &str| {
+            let mut store = Store::default();
+            let row = |(id, harness, _): &(&str, &str, &str)| session_json(id, id, AT, json!({ "harness": harness }));
+            store.land_sessions(rows.iter().filter(|r| !r.1.is_empty()).map(row).collect());
+            for (id, _, server) in rows {
+                store.servers.note(id, server);
+                let id = json!({ "sessionId": id, "status": status });
+                store.event_from(server, "session_status", &id);
+            }
+            store
+        };
+        let running = |rows: &[(&str, &str, &str)]| said(rows, "in_progress");
+        let own = running(&[("a", "pi", LOCAL)]);
+        assert!(own.turn_running_on(Pi) && !own.turn_running_on(Fx));
+        assert!(!said(&[("a", "pi", LOCAL)], "completed").turn_running_on(Pi));
+        let unlisted = running(&[("gone", "", LOCAL)]);
+        assert!(unlisted.turn_running_on(Pi) && unlisted.turn_running_on(Fx));
+        let far = running(&[("a", "pi", "vps"), ("gone", "", "vps")]);
+        assert!(!far.turn_running_on(Pi), "on another machine, row or no row");
     }
 
     #[test]
@@ -732,11 +755,12 @@ mod tests {
             "list_projects",
             "list_bots",
             "agent_availability",
+            "set_open_chats",
         ];
         assert_eq!(cmds, lists);
         store.land_settled(json!([]));
         store.event("live_state", &json!({}));
-        assert_eq!(Asked::all(&mut store).len(), 5);
+        assert_eq!(Asked::all(&mut store).len(), 6);
         store.read(Read::Bots);
         let bot = json!([{ "id": "b", "name": "Bot", "path": "/bots/b", "created": AT }]);
         store.land_sessions(json!([session_json("chat", "Chat", AT, json!({ "cwd": "/bots/b" }))]));

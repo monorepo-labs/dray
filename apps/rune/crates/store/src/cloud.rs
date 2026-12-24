@@ -217,6 +217,7 @@ mod tests {
             name: "box".into(),
             connected: true,
             cloud: true,
+            ..Remote::default()
         };
         store.servers.remotes.insert("box".into(), remote);
         store.servers.note("s", "box");

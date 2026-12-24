@@ -19,6 +19,8 @@ struct Around;
 #[derive(Default)]
 struct Heard {
     said: Vec<String>,
+    /// Texts put in a composer, and in whose.
+    wrote: Vec<(Option<String>, String)>,
     blocked: bool,
     covered: bool,
     held: Option<String>,
@@ -43,8 +45,9 @@ impl Part for Around {
 
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         let typed = text(app, &None).to_string();
-        let said = &mut app.part_mut::<Heard>().said;
+        let Heard { said, wrote, .. } = app.part_mut::<Heard>();
         match action {
+            Action::Compose { session, text, .. } => wrote.push((session.clone(), text.clone())),
             Action::Sending(_) => said.push(format!("sending, with {typed:?} in the box")),
             Action::PromptSent(Prompt { id: Some(_), .. }) => said.push("made".into()),
             Action::GiveBack(GiveBack { prompt, .. }) if prompt.id.is_some() => {
@@ -93,9 +96,7 @@ fn app(session: Option<&str>, with: impl Fn(&str, &Value) -> Reply + Send + Sync
     (app, asked)
 }
 
-/// As the new-task page points both at one project.
 fn start_in(app: &mut App, project: Option<&str>) {
-    app.part_mut::<Start>().project = project.map(String::from);
     app.store.project = project.map(String::from);
 }
 
@@ -436,6 +437,55 @@ fn a_prompt_with_no_files_for_a_machine_that_is_up_goes_at_once() {
     assert!(app.cloud.held_through_resume().is_empty());
 }
 
+/// `idle` on a sandbox that is stopped, or never comes back up.
+fn asleep(app: &mut App) {
+    let of = json!([{ "id": "box", "status": "disconnected", "boat": { "phase": "stopped" } }]);
+    app.cloud.set_servers(serde_json::from_value(of).expect("a server"));
+    let item = app.store.sessions.iter_mut().find(|i| i.session_id == "idle");
+    item.expect("a task").cwd = "dray://box/repo".into();
+}
+
+fn kept(app: &App) -> Vec<String> {
+    let held = app.cloud.held_through_resume().into_iter();
+    held.map(|h| h.message).collect()
+}
+
+#[test]
+fn every_prompt_for_a_sleeping_machine_is_kept_from_enter_till_it_ends() {
+    let (mut app, _) = app(Some("idle"), sent);
+    asleep(&mut app);
+    for said in ["one", "two"] {
+        send::prompt(&mut app, said.into(), &mut Tx::default());
+    }
+    assert_eq!(kept(&app), ["one", "two"], "the one in line too");
+    let one = Prompt {
+        held: app.cloud.held_through_resume().first().map(|h| h.id.clone()),
+        ..Prompt::default()
+    };
+    app.act(Action::PromptSent(one), &mut Tx::default());
+    assert_eq!(kept(&app), ["two"]);
+}
+
+/// A bot that moves takes its half-written words along, by what it heard of them.
+#[test]
+fn words_that_land_in_a_box_off_screen_are_told() {
+    let (mut app, _) = app(None, sent);
+    app.cloud.hold_through_resume(Some("idle"), "Go on");
+    state::hold_back(&mut app);
+    let key = Some("idle".to_string());
+    state::pasted(&mut app, &key, "!".into(), &mut Tx::default());
+    assert_eq!(text(&app, &key), "Go on!");
+    let wrote = &app.part::<Heard>().unwrap().wrote;
+    assert_eq!(wrote[..], [(key.clone(), "Go on".into()), (key, "Go on!".into())]);
+}
+
+#[test]
+fn a_prompt_for_a_machine_that_is_up_is_not_kept() {
+    let (mut app, _) = app(Some("idle"), sent);
+    send::prompt(&mut app, "one".into(), &mut Tx::default());
+    assert_eq!(kept(&app), [""; 0]);
+}
+
 #[test]
 fn a_send_that_failed_behind_the_reader_lets_its_words_go() {
     let (mut app, _) = app(Some("idle"), |cmd, args| match cmd {
@@ -445,17 +495,15 @@ fn a_send_that_failed_behind_the_reader_lets_its_words_go() {
     let prompt = Prompt {
         session: Some("idle".into()),
         text: "Go on".into(),
+        held: Some(app.cloud.hold_through_resume(Some("idle"), "Go on")),
         ..Prompt::default()
     };
-    let held = app.cloud.hold_through_resume(Some("idle"), "Go on");
-    state(&mut app).held.insert("idle".into(), held);
     app.chats(|store| {
         store.send(prompt);
         store.select("working");
     });
     told(&mut app);
-    assert!(state(&mut app).held.is_empty());
-    assert!(app.cloud.held_through_resume().is_empty());
+    assert_eq!(kept(&app), [""; 0]);
 }
 
 #[test]
@@ -532,6 +580,26 @@ fn tab_takes_the_agents_guess() {
         &mut Tx::default(),
     );
     assert_eq!(keys::ghost(app, &idle()), None);
+}
+
+#[test]
+fn a_server_coming_back_replaces_its_own_guesses_alone() {
+    let (mut app, _) = app(Some("idle"), sent);
+    app.store.servers.note("working", "box");
+    let tx = &mut Tx::default();
+    let state = |id: &str, text: &str| json!({ "suggestions": [{ "sessionId": id, "text": text }] });
+    Composer.event_from("local", "live_state", &state("idle", "Here"), &mut app, tx);
+    Composer.event_from("box", "live_state", &state("working", "There"), &mut app, tx);
+    let guess = |app: &App, id: &str| crate::suggest::of(app, id).map(String::from);
+    assert_eq!(guess(&app, "idle").as_deref(), Some("Here"));
+    Composer.event_from("box", "prompt_suggestions_changed", &json!(false), &mut app, tx);
+    Composer.event_from("box", "live_state", &json!({}), &mut app, tx);
+    assert_eq!(
+        guess(&app, "idle").as_deref(),
+        Some("Here"),
+        "the switch is this machine's"
+    );
+    assert_eq!(guess(&app, "working"), None);
 }
 
 #[test]

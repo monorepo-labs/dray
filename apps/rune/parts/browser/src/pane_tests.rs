@@ -5,8 +5,8 @@ use serde_json::json;
 use ui_base::store::place::attach_pick;
 use ui_base::store::{GiveBack, Prompt};
 use ui_base::{
-    Action, App, Engine, NEW_TASK_ROW, NewTaskBrowser, Page, Part, Place, Start, TabAct, TerminalPlace, Turn, View,
-    fixture, offscreen,
+    Action, App, Engine, NEW_TASK_ROW, NewTaskBrowser, Page, Part, Place, TabAct, TerminalPlace, Turn, View, fixture,
+    offscreen,
 };
 
 use crate::Browser;
@@ -385,21 +385,23 @@ fn the_new_task_pages_browser_is_filed_under_the_picked_projects_space() {
     };
     let path = window.state.store.projects[0].path.clone();
     window.update(|app, _| {
-        app.store.projects[0].space = Some("Client".into());
-        app.store.projects[0].remote = Some("github.com/acme/web".into());
-        app.part_mut::<Start>().project = Some(path);
+        let mut projects = app.store.projects.clone();
+        projects[0].space = Some("Client".into());
+        projects[0].remote = Some("github.com/acme/web".into());
+        app.store.land_projects(json!(projects));
+        app.store.project = Some(path);
     });
     settle(&mut window);
     assert_eq!(own(&window.state).as_deref(), Some("Client"));
     let pick = attach_pick("github.com/acme/web", "devbox");
-    window.update(|app, _| app.part_mut::<Start>().project = Some(pick));
+    window.update(|app, _| app.store.project = Some(pick));
     settle(&mut window);
     assert_eq!(
         own(&window.state).as_deref(),
         Some("Client"),
         "a machine without it yet"
     );
-    window.update(|app, _| app.part_mut::<Start>().project = None);
+    window.update(|app, _| app.store.project = None);
     settle(&mut window);
     assert_eq!(own(&window.state), None);
 }
