@@ -1,0 +1,564 @@
+//! React has no tests of its own for these three files, so these hold the rules
+//! its comments and effects state.
+
+use std::cell::RefCell;
+
+use rune::{TextEdit, Tx};
+use ui_base::dray_core::harness::Harness;
+use ui_base::{App, Reply, Value, dray_core, json};
+
+use crate::accounts::{self, shown};
+use crate::dialog::{self, is_open};
+use crate::method::{KeyPick, choices, want_choices, with_choices};
+use crate::wire::{list, read};
+use crate::*;
+
+/// A call waiting to be answered.
+struct Asked {
+    server: String,
+    cmd: String,
+    args: Value,
+    land: Land,
+}
+
+thread_local! {
+    static ASKED: RefCell<Vec<Asked>> = const { RefCell::new(Vec::new()) };
+    static CLOSED: RefCell<Vec<(bool, Option<Failure>)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn app() -> App {
+    ASKED.take();
+    CLOSED.take();
+    let mut app = App::bare();
+    app.part_mut::<Machines>().call = |_, server, cmd, args, land| {
+        ASKED.with_borrow_mut(|all| {
+            all.push(Asked {
+                server: server.into(),
+                cmd: cmd.into(),
+                args,
+                land,
+            })
+        });
+    };
+    app
+}
+
+/// Takes the oldest waiting call, which must be `cmd`.
+fn take(cmd: &str) -> Asked {
+    let at = ASKED.with_borrow(|all| all.iter().position(|a| a.cmd == cmd));
+    let at = at.unwrap_or_else(|| panic!("no {cmd} waiting, only {:?}", waiting()));
+    ASKED.with_borrow_mut(|all| all.remove(at))
+}
+
+fn waiting() -> Vec<String> {
+    ASKED.with_borrow(|all| all.iter().map(|a| a.cmd.clone()).collect())
+}
+
+fn answer(app: &mut App, cmd: &str, reply: Reply) -> Value {
+    let asked = take(cmd);
+    (asked.land)(app, reply, &mut Tx::default());
+    asked.args
+}
+
+fn sign_in(app: &mut App, agent: SignInAgent) {
+    dialog::open(app, "t", LOCAL, agent, |_, signed_in, failure, _| {
+        CLOSED.with_borrow_mut(|all| all.push((signed_in, failure)))
+    });
+}
+
+fn choices_reply() -> Reply {
+    Ok(json!({
+        "options": [
+            { "id": "oauth", "label": "Sign in", "needsKey": false },
+            { "id": "api_key", "label": "API key", "needsKey": true },
+        ],
+        "providers": [{ "id": "openai", "label": "OpenAI" }],
+    }))
+}
+
+fn key_method() -> Option<AuthOption> {
+    Some(AuthOption {
+        id: "api_key".into(),
+        needs_key: true,
+        ..AuthOption::default()
+    })
+}
+
+fn said(text: &str) -> Option<Failure> {
+    Some(Failure::Said(text.into()))
+}
+
+// The wire.
+
+#[test]
+fn choices_read_as_the_core_writes_them() {
+    let fixture: Value = serde_json::from_str(include_str!("../fixtures/choices.json")).unwrap();
+    for harness in Harness::ALL {
+        let written = serde_json::to_value(dray_core::accounts::sign_in_choices(harness)).unwrap();
+        let back: SignInChoices = read(written.clone()).unwrap();
+        let options = written["options"].as_array().unwrap();
+        assert_eq!(back.options.len(), options.len());
+        for (ours, theirs) in back.options.iter().zip(options) {
+            assert_eq!(json!(ours.id), theirs["id"]);
+            assert_eq!(json!(ours.needs_key), theirs["needsKey"]);
+        }
+        assert_eq!(back.providers.len(), written["providers"].as_array().unwrap().len());
+        if let Some(kept) = fixture.get(harness.wire_name()) {
+            assert_eq!(*kept, written, "{harness:?}");
+        }
+    }
+}
+
+#[test]
+fn accounts_read_as_the_core_writes_them() {
+    let written = serde_json::to_value(dray_core::accounts::AgentAccounts {
+        harness: Harness::Pi,
+        label: "pi".into(),
+        installed: true,
+        accounts: vec![dray_core::accounts::Account {
+            provider: Some("openai".into()),
+            label: "OpenAI".into(),
+            state: dray_core::accounts::AccountState::LoggedOut,
+            detail: Some("No key".into()),
+            auth_type: Some("API key".into()),
+            can_sign_out: true,
+            can_change_method: true,
+            signs_in_elsewhere: true,
+        }],
+        providers: Vec::new(),
+        provider_freeform: true,
+        login_hint: Some("hint".into()),
+        error: Some("error".into()),
+    });
+    let read: Vec<AgentAccounts> = list(json!([written.unwrap(), { "harness": 3 }]));
+    let [agent] = read.as_slice() else {
+        panic!("an unread entry costs itself alone")
+    };
+    let account = &agent.accounts[0];
+    assert_eq!(
+        (agent.harness, agent.installed, agent.provider_freeform),
+        (Harness::Pi, true, true)
+    );
+    assert_eq!(
+        (agent.login_hint.as_deref(), agent.error.as_deref()),
+        (Some("hint"), Some("error"))
+    );
+    assert_eq!(
+        (account.provider.as_deref(), account.state),
+        (Some("openai"), AccountState::LoggedOut)
+    );
+    assert_eq!(account.auth_type.as_deref(), Some("API key"));
+    assert!(account.can_sign_out && account.can_change_method && account.signs_in_elsewhere);
+    let odd: Account = read_one(json!({ "label": "x", "state": "half" }));
+    assert_eq!(odd.state, AccountState::Unknown);
+}
+
+fn read_one<T: serde::de::DeserializeOwned>(value: Value) -> T {
+    read(value).unwrap()
+}
+
+#[test]
+fn a_sign_in_names_its_agent_as_the_picker_does() {
+    assert_eq!(SignInAgent::Gh.label(), "GitHub");
+    assert_eq!(SignInAgent::Gh.harness(), None);
+    for harness in Harness::ALL {
+        let agent = SignInAgent::of(harness).unwrap();
+        assert_eq!(agent.harness(), Some(harness));
+        assert_eq!(agent.label(), harness.label());
+    }
+}
+
+// Failures.
+
+#[test]
+fn unknown_command_reads_as_the_server_needing_an_update() {
+    let app = App::bare();
+    let old = Failure::newer(&json!("unknown command agent_login_start"), "vps");
+    assert_eq!(old, Failure::TooOld { server: "vps".into() });
+    assert_eq!(old.words(&app), "vps needs an update");
+    let other = Failure::newer(&json!({ "message": "Refused the key" }), "vps");
+    assert_eq!(other, Failure::Said("Refused the key".into()));
+}
+
+// The pick.
+
+#[test]
+fn a_key_is_ready_with_a_method_a_key_and_any_provider_asked_for() {
+    let mut told: SignInChoices = read(choices_reply().unwrap()).unwrap();
+    let mut pick = KeyPick {
+        key: TextEdit::new(" k "),
+        ..KeyPick::default()
+    };
+    assert!(!pick.ready(&told), "the login is picked");
+    pick.method = key_method();
+    assert!(!pick.ready(&told), "no provider");
+    pick.provider = Some("openai".into());
+    assert!(pick.ready(&told));
+    pick.key = TextEdit::new("  ");
+    assert!(!pick.ready(&told), "blank key");
+    pick.key = TextEdit::new("k");
+    pick.provider = None;
+    told.providers.clear();
+    assert!(pick.ready(&told), "this agent asks for no provider");
+}
+
+#[test]
+fn choices_are_asked_of_this_mac_once_and_again_after_a_failure() {
+    let mut app = app();
+    want_choices(&mut app, Harness::Pi);
+    answer(&mut app, "agent_sign_in_choices", Err(json!("down")));
+    assert_eq!(choices(&app, Some(Harness::Pi)), SignInChoices::default());
+    want_choices(&mut app, Harness::Pi);
+    let asked = take("agent_sign_in_choices");
+    assert_eq!(
+        (asked.server.as_str(), &asked.args),
+        (LOCAL, &json!({ "harness": "pi" }))
+    );
+    (asked.land)(&mut app, choices_reply(), &mut Tx::default());
+    want_choices(&mut app, Harness::Pi);
+    assert_eq!(waiting(), [""; 0]);
+    with_choices(&mut app, Harness::Pi, &mut Tx::default(), |app, told, _| {
+        assert_eq!(told.options.len(), 2);
+        app.nav.session = Some("told at once".into());
+    });
+    assert!(app.nav.session.is_some());
+}
+
+// The dialog.
+
+#[test]
+fn a_pasted_code_signs_in() {
+    let mut app = app();
+    sign_in(&mut app, SignInAgent::Claude);
+    let asked = answer(&mut app, "agent_login_start", Ok(json!({ "url": "https://x" })));
+    assert_eq!(asked, json!({ "agent": "claude" }));
+    assert!(!waiting().contains(&"agent_login_wait".into()), "nothing to wait on");
+    dialog::submit(&mut app, "t");
+    assert!(!waiting().contains(&"agent_login_finish".into()), "no code yet");
+    dialog::dialog(&mut app, "t").unwrap().code = TextEdit::new(" abc \n");
+    dialog::submit(&mut app, "t");
+    dialog::submit(&mut app, "t");
+    assert_eq!(
+        answer(&mut app, "agent_login_finish", Ok(Value::Null)),
+        json!({ "code": "abc" })
+    );
+    assert_eq!(CLOSED.take(), [(true, None)]);
+    assert!(!is_open(&app, "t"));
+    assert_eq!(waiting(), ["agent_sign_in_choices"], "sent once, and nothing cancelled");
+}
+
+#[test]
+fn a_rejected_code_gets_a_fresh_link_and_keeps_its_reason() {
+    let mut app = app();
+    sign_in(&mut app, SignInAgent::Claude);
+    answer(&mut app, "agent_login_start", Ok(json!({ "url": "one" })));
+    dialog::dialog(&mut app, "t").unwrap().code = TextEdit::new("abc");
+    dialog::submit(&mut app, "t");
+    answer(&mut app, "agent_login_finish", Err(json!("Wrong code")));
+    let it = dialog::dialog(&mut app, "t").unwrap();
+    assert!(it.start.is_none() && it.code.text.is_empty() && !it.busy);
+    answer(&mut app, "agent_login_start", Ok(json!({ "url": "two" })));
+    let it = dialog::dialog(&mut app, "t").unwrap();
+    assert_eq!(
+        (it.start.as_ref().unwrap().url.as_str(), &it.error),
+        ("two", &said("Wrong code"))
+    );
+
+    it.code = TextEdit::new("abc");
+    dialog::submit(&mut app, "t");
+    answer(&mut app, "agent_login_finish", Err(json!("Wrong code")));
+    answer(&mut app, "agent_login_start", Err(json!("No link")));
+    let it = dialog::dialog(&mut app, "t").unwrap();
+    assert_eq!(it.error, said("Wrong code · No link"));
+}
+
+#[test]
+fn a_device_code_waits_until_the_page_is_done() {
+    let mut app = app();
+    sign_in(&mut app, SignInAgent::Gh);
+    assert_eq!(waiting(), ["agent_login_start"], "gh has no choices and no install");
+    answer(&mut app, "agent_login_start", Ok(json!({ "url": "x", "code": "AB" })));
+    answer(&mut app, "agent_login_wait", Ok(json!(false)));
+    answer(&mut app, "agent_login_wait", Ok(json!(true)));
+    assert_eq!(CLOSED.take(), [(true, None)]);
+    assert_eq!(waiting(), [""; 0]);
+}
+
+#[test]
+fn closing_cancels_the_login_on_its_machine_and_says_why() {
+    let mut app = app();
+    sign_in(&mut app, SignInAgent::Gh);
+    answer(&mut app, "agent_login_start", Ok(json!({ "url": "x", "code": "AB" })));
+    let late = take("agent_login_wait");
+    dialog::dialog(&mut app, "t").unwrap().error = said("Slow");
+    dialog::close(&mut app, "t", false, &mut Tx::default());
+    assert_eq!(CLOSED.take(), [(false, said("Slow"))]);
+    answer(&mut app, "agent_login_cancel", Err(json!("unknown command")));
+    (late.land)(&mut app, Ok(json!(true)), &mut Tx::default());
+    assert_eq!(CLOSED.take(), [], "a wait since dropped closes nothing");
+}
+
+#[test]
+fn a_screen_that_goes_cancels_and_tells_nobody() {
+    let mut app = app();
+    sign_in(&mut app, SignInAgent::Gh);
+    dialog::forget(&mut app, "t");
+    assert_eq!(waiting(), ["agent_login_start", "agent_login_cancel"]);
+    answer(&mut app, "agent_login_start", Ok(json!({ "url": "x" })));
+    assert_eq!(waiting(), ["agent_login_cancel"]);
+    assert_eq!(CLOSED.take(), []);
+}
+
+#[test]
+fn a_missing_agent_is_installed_before_its_login() {
+    let mut app = app();
+    sign_in(&mut app, SignInAgent::Grok);
+    answer(
+        &mut app,
+        "agent_availability",
+        Ok(json!([{ "harness": "pi", "available": true }, { "harness": "grok", "available": false }])),
+    );
+    assert_eq!(
+        dialog::dialog(&mut app, "t").unwrap().step.as_deref(),
+        Some("Installing Grok Build")
+    );
+    assert!(!waiting().contains(&"agent_login_start".into()));
+    assert_eq!(
+        answer(&mut app, "install_agent", Ok(Value::Null)),
+        json!({ "harness": "grok" })
+    );
+    assert_eq!(dialog::dialog(&mut app, "t").unwrap().step, None);
+    take("agent_login_start");
+}
+
+#[test]
+fn an_install_that_fails_stops_there() {
+    let mut app = app();
+    sign_in(&mut app, SignInAgent::Grok);
+    answer(
+        &mut app,
+        "agent_availability",
+        Ok(json!([{ "harness": "grok", "available": false }])),
+    );
+    answer(&mut app, "install_agent", Err(json!("No space")));
+    let it = dialog::dialog(&mut app, "t").unwrap();
+    assert_eq!(
+        (it.step.clone(), it.error.clone(), it.ready),
+        (None, said("No space"), false)
+    );
+    assert!(!waiting().contains(&"agent_login_start".into()));
+}
+
+#[test]
+fn a_probe_that_fails_goes_on_to_the_login() {
+    let mut app = app();
+    sign_in(&mut app, SignInAgent::Grok);
+    answer(&mut app, "agent_availability", Err(json!("no")));
+    take("agent_login_start");
+}
+
+#[test]
+fn a_sleeping_machine_is_woken_first() {
+    thread_local!(static WAKE: RefCell<Option<Land>> = const { RefCell::new(None) });
+    let mut app = app();
+    let machines = app.part_mut::<Machines>();
+    machines.asleep = |_, _| true;
+    machines.wake = |_, _, land| drop(WAKE.replace(Some(land)));
+    sign_in(&mut app, SignInAgent::Claude);
+    assert_eq!(dialog::dialog(&mut app, "t").unwrap().step.as_deref(), Some("Starting"));
+    assert_eq!(waiting(), ["agent_sign_in_choices"]);
+    WAKE.take().unwrap()(&mut app, Err(json!("out of hours")), &mut Tx::default());
+    let it = dialog::dialog(&mut app, "t").unwrap();
+    assert_eq!(it.step, None);
+    let Some(Failure::Said(why)) = &it.error else {
+        panic!("no reason given")
+    };
+    assert!(
+        why.starts_with("Couldn't start This ") && why.ends_with(": out of hours"),
+        "{why}"
+    );
+
+    dialog::restart(&mut app, "t");
+    WAKE.take().unwrap()(&mut app, Ok(Value::Null), &mut Tx::default());
+    take("agent_login_start");
+}
+
+#[test]
+fn picking_the_key_ends_the_login_and_picking_it_back_starts_another() {
+    let mut app = app();
+    sign_in(&mut app, SignInAgent::Codex);
+    answer(&mut app, "agent_sign_in_choices", choices_reply());
+    answer(&mut app, "agent_login_start", Ok(json!({ "url": "x", "code": "AB" })));
+    let late = take("agent_login_wait");
+    dialog::pick(&mut app, "t", |pick| pick.method = key_method());
+    take("agent_login_cancel");
+    (late.land)(
+        &mut app,
+        Err(json!("The sign-in ended. Start again.")),
+        &mut Tx::default(),
+    );
+    assert_eq!(dialog::dialog(&mut app, "t").unwrap().error, None);
+    dialog::pick(&mut app, "t", |pick| pick.provider = Some("openai".into()));
+    assert_eq!(waiting(), [""; 0], "still on the key");
+    dialog::pick(&mut app, "t", |pick| pick.method = None);
+    take("agent_login_start");
+}
+
+#[test]
+fn a_key_is_saved_trimmed_and_a_refused_one_stays() {
+    let mut app = app();
+    sign_in(&mut app, SignInAgent::Codex);
+    answer(&mut app, "agent_sign_in_choices", choices_reply());
+    dialog::pick(&mut app, "t", |pick| {
+        pick.method = key_method();
+        pick.provider = Some("openai".into());
+        pick.key = TextEdit::new(" sk ");
+    });
+    ASKED.take();
+    dialog::submit(&mut app, "t");
+    let asked = answer(&mut app, "add_agent_account", Err(json!("Too short")));
+    assert_eq!(
+        asked,
+        json!({ "harness": "codex", "provider": "openai", "auth": "api_key", "key": "sk" })
+    );
+    let it = dialog::dialog(&mut app, "t").unwrap();
+    assert_eq!(
+        (it.error.clone(), it.pick.key.text.as_str(), it.busy),
+        (said("Too short"), " sk ", false)
+    );
+    dialog::submit(&mut app, "t");
+    answer(&mut app, "add_agent_account", Ok(Value::Null));
+    assert_eq!(CLOSED.take(), [(true, None)]);
+    assert!(
+        dialog::dialog(&mut app, "t").unwrap().pick.key.text.is_empty(),
+        "the key is dropped"
+    );
+}
+
+#[test]
+fn an_updated_server_starts_the_sign_in_again() {
+    let mut app = app();
+    sign_in(&mut app, SignInAgent::Claude);
+    answer(
+        &mut app,
+        "agent_login_start",
+        Err(json!("unknown command agent_login_start")),
+    );
+    let old = Some(Failure::TooOld { server: LOCAL.into() });
+    assert_eq!(dialog::dialog(&mut app, "t").unwrap().error, old);
+    dialog::restart(&mut app, "t");
+    assert_eq!(dialog::dialog(&mut app, "t").unwrap().error, None);
+    take("agent_login_start");
+}
+
+// The accounts.
+
+fn who(label: &str) -> Reply {
+    Ok(json!([{ "harness": "codex", "label": label }]))
+}
+
+fn label(app: &App, id: &str) -> Option<String> {
+    Some(shown(app, id)?.agents.as_ref()?.first()?.label.clone())
+}
+
+#[test]
+fn the_last_answer_is_drawn_while_a_fresh_one_reads() {
+    let mut app = app();
+    accounts::open(&mut app, "tab", LOCAL, "/a");
+    let first = shown(&app, "tab").unwrap();
+    assert!(first.agents.is_none() && first.busy);
+    assert_eq!(answer(&mut app, "agent_accounts", who("one")), json!({ "cwd": "/a" }));
+    accounts::shut(&mut app, "tab");
+    accounts::open(&mut app, "tab", LOCAL, "/a");
+    assert_eq!(label(&app, "tab").as_deref(), Some("one"));
+    assert!(shown(&app, "tab").unwrap().busy);
+    accounts::open(&mut app, "tab", LOCAL, "/a");
+    assert_eq!(waiting(), ["agent_accounts"], "already reading that");
+}
+
+#[test]
+fn another_directorys_late_answer_draws_nothing_here() {
+    let mut app = app();
+    accounts::open(&mut app, "tab", LOCAL, "/a");
+    accounts::open(&mut app, "tab", LOCAL, "/b");
+    answer(&mut app, "agent_accounts", who("a"));
+    let now = shown(&app, "tab").unwrap();
+    assert!(now.agents.is_none() && now.busy, "the live read is still running");
+    answer(&mut app, "agent_accounts", who("b"));
+    assert_eq!(label(&app, "tab").as_deref(), Some("b"));
+    accounts::open(&mut app, "tab", LOCAL, "/a");
+    assert_eq!(label(&app, "tab").as_deref(), Some("a"), "kept for its own directory");
+}
+
+#[test]
+fn the_newest_read_issued_is_the_one_kept() {
+    let mut app = app();
+    accounts::open(&mut app, "one", LOCAL, "");
+    accounts::open(&mut app, "two", LOCAL, "");
+    let (old, new) = (take("agent_accounts"), take("agent_accounts"));
+    (new.land)(&mut app, who("new"), &mut Tx::default());
+    (old.land)(&mut app, who("old"), &mut Tx::default());
+    accounts::open(&mut app, "three", LOCAL, "");
+    assert_eq!(label(&app, "three").as_deref(), Some("new"));
+}
+
+#[test]
+fn a_failed_refresh_keeps_the_rows() {
+    let mut app = app();
+    accounts::open(&mut app, "tab", "vps", "");
+    assert_eq!(ASKED.with_borrow(|all| all[0].server.clone()), "vps");
+    answer(&mut app, "agent_accounts", who("one"));
+    accounts::refresh(&mut app, "tab");
+    answer(&mut app, "agent_accounts", Err(json!("offline")));
+    let now = shown(&app, "tab").unwrap();
+    assert_eq!((now.error.as_deref(), now.busy), (Some("offline"), false));
+    assert_eq!(label(&app, "tab").as_deref(), Some("one"));
+}
+
+#[test]
+fn a_write_reads_again_and_says_whether_it_took() {
+    let mut app = app();
+    accounts::open(&mut app, "tab", "vps", "/a");
+    answer(&mut app, "agent_accounts", who("one"));
+    let told = |app: &mut App, took: bool, _: &mut Tx| app.nav.session = Some(took.to_string());
+    accounts::add(&mut app, "tab", Harness::Codex, None, "api_key", Some("k"), told);
+    let args = answer(&mut app, "add_agent_account", Err(json!("Too short")));
+    assert_eq!(
+        args,
+        json!({ "harness": "codex", "provider": null, "auth": "api_key", "key": "k" })
+    );
+    assert_eq!(shown(&app, "tab").unwrap().error.as_deref(), Some("Too short"));
+    assert_eq!(app.nav.session, None, "told once the rows are read");
+    let asked = take("agent_accounts");
+    assert_eq!(asked.server, "vps");
+    (asked.land)(&mut app, who("one"), &mut Tx::default());
+    assert_eq!(app.nav.session.as_deref(), Some("false"));
+    assert_eq!(shown(&app, "tab").unwrap().error, None, "as React: the read clears it");
+
+    accounts::sign_out(&mut app, "tab", Harness::Pi, Some("openai"));
+    let args = answer(&mut app, "sign_out_agent", Ok(Value::Null));
+    assert_eq!(args, json!({ "harness": "pi", "provider": "openai" }));
+    take("agent_accounts");
+}
+
+#[test]
+fn a_forms_ways_in_follow_its_provider() {
+    let mut app = app();
+    let ways = || Ok(json!([{ "id": "api_key", "label": "API key", "needsKey": true }]));
+    accounts::want_options(&mut app, "tab", LOCAL, Some(Harness::Pi), Some("openai"));
+    accounts::want_options(&mut app, "tab", LOCAL, Some(Harness::Pi), Some("xai"));
+    let late = take("agent_auth_options");
+    answer(&mut app, "agent_auth_options", ways());
+    (late.land)(&mut app, Ok(json!([])), &mut Tx::default());
+    assert_eq!(accounts::options(&app, "tab").len(), 1);
+    accounts::want_options(&mut app, "tab", LOCAL, Some(Harness::Pi), Some("nope"));
+    assert_eq!(
+        accounts::options(&app, "tab").len(),
+        1,
+        "the old ones stay up meanwhile"
+    );
+    answer(&mut app, "agent_auth_options", Err(json!("no")));
+    assert!(accounts::options(&app, "tab").is_empty());
+    accounts::want_options(&mut app, "tab", LOCAL, None, None);
+    assert_eq!(waiting(), [""; 0]);
+}

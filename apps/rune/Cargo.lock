@@ -4732,6 +4732,13 @@ version = "0.1.0"
 [[package]]
 name = "ui-signin"
 version = "0.1.0"
+dependencies = [
+ "log",
+ "rune",
+ "serde",
+ "serde_json",
+ "ui-base",
+]
 
 [[package]]
 name = "ui-store"
