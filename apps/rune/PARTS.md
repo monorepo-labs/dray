@@ -14,7 +14,7 @@ Every screen and behaviour of the React app (`apps/desktop/src`), cut into jobs 
 | | Jobs | React lines |
 |---|---|---|
 | Wave 1 | 26 | 42,362 |
-| Wave 2 | 38 | 49,808 |
+| Wave 2 | 38 | 49,711 |
 | Wave 3 | 22 | 22,107 |
 | All | 86 | 114,579 in 532 files |
 
@@ -91,7 +91,7 @@ Files: `App.tsx` `main.tsx` `components/CrashScreen.tsx` `hooks/useHotkey.ts` `h
 
 `crates/wire` · needs nothing · [cases](port/wire.md) · 796 lines
 
-The connection to This Mac's server. **Works**: attach, call, events, reconnect with resync. Left: `$/cancel`, files over `/file`, the restart of an older server.
+The connection to This Mac's server. **Works**: attach, call, events, reconnect with resync. Left: `$/cancel`, files over `/file`, the restart of an older server. A remote server also needs the hello's `counts: true`, its sends and starts counted here, and the errors it holds: `telemetry` has only this machine's.
 
 Files: `lib/transport.ts` `lib/network.ts` `lib/resync.ts` `lib/keep.ts`
 
@@ -308,6 +308,8 @@ Files: `lib/chromium.ts`
 What only the OS does: the native menu, single instance, deep links, dock badge, banners, idle, window place, quitting, telling the server which chat is on screen. **Works.** The notes list all 111 app-only commands with their owners. It hears the window through `Part::window` and answers its commands through `Part::answer`; copy that for yours.
 
 It never starts the server or loads it in `launchd`: this app attaches to one. It only stops it, for *Quit and stop sessions*. Left, each waiting on another job: `set_present` to other machines (the wire holds one server), and the server's calls back into the app (`show_session`, `app_selection`), which need the wire to say it is a host.
+
+To settle before Rune ships: a `dray-serve` built by `release-cli.yml` has no analytics key, so what `telemetry` sends through one is lost. The app's own server has it.
 
 Files: `hooks/useDockBadge.ts` `lib/attention.ts` `lib/presence.ts`
 
@@ -671,13 +673,11 @@ Files: `components/BreakOverlay.tsx` `components/breakScenes.tsx` `lib/breaks.ts
 
 ### telemetry
 
-`parts/telemetry` · needs `base` · [cases](port/desktop.md) · 424 lines
+`parts/telemetry` · needs `base` · [cases](port/desktop.md) · 327 lines
 
 Analytics and error reports. **Works**, and draws nothing. Count something with `Action::Report` (`crates/base/src/report.rs`), which covers `trackFeature`, `trackSignInGate` and `trackOnboarding`; the part that owns the moment asks. Failed calls and a day of use are heard here on their own. `trackRenderError` and the script errors are one panic hook, the core's.
 
-Left: surveys. The pop-up is PostHog's own web widget: ask before writing one.
-
-Files: `lib/analytics.ts` `lib/surveys.ts` `lib/scriptErrors.ts`
+Files: `lib/analytics.ts` `lib/scriptErrors.ts`
 
 ## Wave 3: on top of the screens
 
@@ -878,6 +878,7 @@ Files: `components/onboarding/BotSteps.tsx` `components/onboarding/FirstTask.tsx
 | `hooks/useHandlers.ts` | Keeps callbacks stable across React renders. Rune builds no closures between frames. |
 | `lib/utils.ts` | `cn` joins class names. Its `MASKED_INPUT_TYPE` is `TextEdit`'s own password mode. |
 | `components/files/FileTabs.tsx` | Only a demo page imports it. The app's file tabs are drawn by `ViewTabs.tsx` (tabs). |
+| `lib/surveys.ts` | PostHog's web widget, dropped on purpose. |
 | `vite-env.d.ts` | Vite's types. |
 | `test/find.ts` | A React test helper. |
 | `test/renderHook.ts` | A React test helper. |
