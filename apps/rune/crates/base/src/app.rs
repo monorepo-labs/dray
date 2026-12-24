@@ -237,7 +237,7 @@ impl App {
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::NewTaskIn(_) | Action::OpenDraft(_) => self.nav.page = Page::NewTask,
             Action::OpenFile { .. } => self.nav.view = View::Files,
-            Action::Insert(_) | Action::Notice(_) => log::debug!("nobody took {action:?}"),
+            action => log::debug!("nobody took {action:?}"),
         }
     }
 
@@ -430,6 +430,17 @@ impl App {
     pub(crate) fn modifiers(&mut self, held: Mods) {
         let parts = self.parts;
         parts.iter().for_each(|p| p.modifiers(held, self));
+    }
+
+    pub(crate) fn focus(&mut self, on: bool, tx: &mut Tx) {
+        let parts = self.parts;
+        parts.iter().for_each(|p| p.focus(on, self, tx));
+    }
+
+    /// Tells every part that pull requests were read again.
+    pub fn pulls_read(&mut self, tx: &mut Tx) {
+        let parts = self.parts;
+        parts.iter().for_each(|p| p.pulls_read(self, tx));
     }
 
     pub(crate) fn key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {

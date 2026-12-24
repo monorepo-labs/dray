@@ -31,6 +31,7 @@ pub enum Entry<S: 'static> {
 
 pub struct Item<S: 'static> {
     label: String,
+    detail: Option<String>,
     icon: Option<&'static Icon>,
     hint: Option<String>,
     checked: Option<bool>,
@@ -50,6 +51,7 @@ impl<S: 'static> Item<S> {
     pub fn new(label: impl Into<String>) -> Item<S> {
         Item {
             label: label.into(),
+            detail: None,
             icon: None,
             hint: None,
             checked: None,
@@ -68,6 +70,12 @@ impl<S: 'static> Item<S> {
 
     pub fn icon(mut self, icon: &'static Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// What picking it does, on lines of its own under the label.
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
         self
     }
 
@@ -146,6 +154,7 @@ impl<S: 'static> From<Item<S>> for Entry<S> {
 pub struct Menu<S: 'static> {
     key: String,
     at: At,
+    align: rune::Align,
     width: Option<f32>,
     font: TextStyle,
     entries: Vec<Entry<S>>,
@@ -166,6 +175,7 @@ impl<S: 'static> Menu<S> {
         Menu {
             key: key.into(),
             at,
+            align: rune::Align::Start,
             width: None,
             font: TEXT,
             entries,
@@ -176,6 +186,12 @@ impl<S: 'static> Menu<S> {
 
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
+        self
+    }
+
+    /// Lines its far edge up with the trigger's, for one at the end of a row.
+    pub fn align_end(mut self) -> Self {
+        self.align = rune::Align::End;
         self
     }
 
@@ -215,27 +231,10 @@ impl<S: 'static> Menu<S> {
         let surface = match self.at {
             At::Key(anchor, side) => surface
                 .focus_return(&anchor)
-                .anchored_fit(anchor, side, rune::Align::Start, 4.0),
+                .anchored_fit(anchor, side, self.align, 4.0),
             At::Point(x, y) => surface.anchored_rect_fit([x, y, 0.0, 0.0], Side::Bottom, rune::Align::Start, 0.0),
         };
         layer.push(surface.children(sub));
-    }
-}
-
-/// A menu opens holding the focus itself, so the first arrow goes in at the end it points from.
-fn enter<S>(menu: &str, stops: Vec<String>) -> impl Fn(&mut S, &rune::KeyEvent, &mut Tx) -> bool + 'static {
-    let menu = menu.to_string();
-    move |_, key, tx| {
-        let to = match key.key {
-            Key::Down | Key::Home => stops.first(),
-            Key::Up | Key::End => stops.last(),
-            _ => None,
-        };
-        let Some(to) = to.filter(|_| tx.focused() == Some(menu.as_str())) else {
-            return false;
-        };
-        tx.focus(to.clone(), true);
-        true
     }
 }
 
@@ -254,13 +253,17 @@ impl<S: 'static> Rows<'_, S> {
             .key(key)
             .role("menu")
             .focus_group()
+            // Under `web_focus` an opening menu holds the focus itself, and only
+            // something focusable hears the arrows.
+            .focusable(true)
+            .tab_index(-1)
+            .no_focus_ring()
             .min_w(width.unwrap_or(128.0))
             .padding(4.0);
         if let Some(width) = width {
             list = list.w(width);
         }
         let mut sub = None;
-        let mut stops: Vec<String> = Vec::new();
         for (i, entry) in entries.into_iter().enumerate() {
             list = list.child(match entry {
                 Entry::Separator => el()
@@ -274,10 +277,8 @@ impl<S: 'static> Rows<'_, S> {
                 Entry::Line(line) => line,
                 Entry::Row(items) => {
                     let cell = |(n, mut item): (usize, Item<S>)| {
-                        let cell_key = format!("{key}/{i}/{n}");
                         item.centred = true;
-                        stops.extend((!item.disabled).then(|| cell_key.clone()));
-                        self.row(cell_key, item, false, false).grow(1.0)
+                        self.row(format!("{key}/{i}/{n}"), item, false, false).grow(1.0)
                     };
                     row().mt(4.0).gap(4.0).children(items.into_iter().enumerate().map(cell))
                 }
@@ -289,7 +290,6 @@ impl<S: 'static> Rows<'_, S> {
                     let row_key = format!("{key}/{i}");
                     let entries = std::mem::take(&mut item.sub);
                     let has_sub = !entries.is_empty();
-                    stops.extend((!item.disabled).then(|| row_key.clone()));
                     let is_open = has_sub && open == Some(item.label.as_str());
                     if is_open {
                         let (surface, _) = self.surface(&format!("{row_key}{SUB}"), entries, None, None);
@@ -304,8 +304,7 @@ impl<S: 'static> Rows<'_, S> {
             .radius(radius::LG)
             // Tailwind's `ring-1` is a shadow: it lies over the page, not over the menu.
             .outline(1.0, 0.0, fade(c.foreground, 0.1))
-            .transition(Transition::opacity())
-            .on_key(enter::<S>(key, stops));
+            .transition(Transition::opacity());
         (surface, sub)
     }
 
@@ -327,7 +326,7 @@ impl<S: 'static> Rows<'_, S> {
         } else {
             Color::TRANSPARENT
         };
-        let glyph = |i| icon(i, 16.0).color(ink);
+        let glyph = |i, size| icon(i, size).color(ink);
         let label = || text(item.label.clone()).font(self.font).color(ink).truncate();
         let lead = row()
             .min_w(0.0)
@@ -340,16 +339,13 @@ impl<S: 'static> Rows<'_, S> {
             item.cap.map(|cap| crate::kbd(self.look, &cap)),
             item.hint
                 .map(|hint| text(hint).font(type_::XS).color(c.muted_foreground)),
-            (item.checked == Some(true)).then(|| glyph(&lucide::CHECK)),
-            has_sub.then(|| glyph(&lucide::CHEVRON_RIGHT)),
+            (item.checked == Some(true))
+                .then(|| glyph(&lucide::CHECK, if item.detail.is_some() { 14.0 } else { 16.0 })),
+            has_sub.then(|| glyph(&lucide::CHEVRON_RIGHT, 16.0)),
         ];
         let e = row()
-            .px(6.0)
-            .py(4.0)
             .gap(6.0)
             .items_center()
-            .radius(radius::MD)
-            .fill(rest)
             .child(lead)
             .children(trail.into_iter().flatten());
         let e = if item.centred {
@@ -357,6 +353,18 @@ impl<S: 'static> Rows<'_, S> {
         } else {
             e.justify_between()
         };
+        let e = match item.detail {
+            Some(detail) => {
+                let detail = text(detail)
+                    .font(type_::UI)
+                    .color(c.muted_foreground)
+                    .group_color(self.look.var("--accent-foreground"))
+                    .wrap();
+                col().hover_group().child(e).child(detail)
+            }
+            None => e,
+        };
+        let e = e.px(6.0).py(4.0).radius(radius::MD).fill(rest);
         let mut wired = headless::MenuItem::new(&key, item.label.clone())
             .disabled(item.disabled)
             .visual(e);
@@ -429,7 +437,7 @@ impl<S: 'static> Rows<'_, S> {
 
 #[cfg(test)]
 mod tests {
-    use rune::{Env, KeyEvent, Mods, Runtime};
+    use rune::{Cx, Env, Runtime};
     use ui_theme::{Palette, Theme};
 
     use super::*;
@@ -440,7 +448,7 @@ mod tests {
         closed: bool,
     }
 
-    fn view(state: &State, cx: &mut rune::Cx<State>) -> El {
+    fn view(state: &State, cx: &mut Cx<State>) -> El {
         cx.web_focus();
         let look = Theme::new(Palette::Default, true, false);
         let item = |label: &str| Item::new(label);
@@ -463,10 +471,7 @@ mod tests {
         let mut rt = Runtime::new(State::default(), view, (600.0, 400.0), Env::new(true, 1.0));
         rt.frame(0.0);
         let mut press = |key: Key| {
-            rt.key(KeyEvent {
-                key,
-                mods: Mods::default(),
-            });
+            rt.key(key.into());
             rt.frame(0.0);
             let focused = rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
             (focused.unwrap_or_default(), rt.state.sub.clone())
@@ -483,10 +488,7 @@ mod tests {
     fn up_enters_a_menu_from_its_end() {
         let mut rt = Runtime::new(State::default(), view, (600.0, 400.0), Env::new(true, 1.0));
         rt.frame(0.0);
-        rt.key(KeyEvent {
-            key: Key::Up,
-            mods: Mods::default(),
-        });
+        rt.key(Key::Up.into());
         rt.frame(0.0);
         let focused = rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
         assert_eq!(focused.as_deref(), Some("menu/2"));
