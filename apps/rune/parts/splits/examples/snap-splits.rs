@@ -20,9 +20,9 @@ impl Part for Rest {
         let name = match place {
             Place::Sidebar => "The sidebar",
             Place::Composer(_) => {
-                let box_ = el().w(640.0).h(96.0).radius(14.0).fill(look.c.composer);
+                let box_ = el().w_full().max_w(768.0).h(96.0).radius(14.0).fill(look.c.composer);
                 let box_ = box_.border(1.0, look.c.border);
-                return Some(col().w_full().items_center().pb(12.0).pt(4.0).child(box_));
+                return Some(col().w_full().items_center().px(16.0).pb(12.0).pt(4.0).child(box_));
             }
             Place::Page(Page::NewTask) => "The new task",
             Place::WebPane(..) => "A page",
@@ -47,7 +47,11 @@ fn code(app: &App) -> El {
 /// A short chat for whichever task asks.
 fn chats(app: &mut App) {
     let sessions = app.store.sessions.clone();
-    app.answer_with(&["get_session_by_id"], move |_, args| {
+    let asked = ["get_session_by_id", "mark_session_read", "refresh_session"];
+    app.answer_with(&asked, move |cmd, args| {
+        if cmd != "get_session_by_id" {
+            return Ok(Value::Null);
+        }
         let id = args["sessionId"].as_str().or(args["id"].as_str()).unwrap_or_default();
         let item = sessions.iter().find(|i| i.session_id == id);
         let mut item = serde_json::to_value(item).map_err(|e| json!(e.to_string()))?;
@@ -64,7 +68,6 @@ fn chats(app: &mut App) {
         item["olderBefore"] = Value::Null;
         Ok(item)
     });
-    app.answers(&[("mark_session_read", Value::Null), ("refresh_session", Value::Null)]);
 }
 
 fn setup(app: &mut App) {
@@ -121,7 +124,7 @@ fn cards(app: &mut App, keys: &[(&str, &str, Side)]) {
     };
     let heads = keys.iter().map(|(key, label, _)| {
         let head = Head {
-            icon: icon(glyph(key), 14.0).color(muted),
+            icon: icon(glyph(key), if key.starts_with("file:") { 14.0 } else { 16.0 }).color(muted),
             label: (*label).into(),
         };
         (key.to_string(), head)
@@ -154,7 +157,7 @@ fn tabs(app: &App) -> El {
     let c = &look.c;
     let of = |key: &str, label: &str, glyph| Tab {
         key: key.into(),
-        icon: icon(glyph, 14.0).color(c.muted_foreground),
+        icon: icon(glyph, if key.starts_with("file:") { 14.0 } else { 16.0 }).color(c.muted_foreground),
         label: label.into(),
         active: false,
         closes: key != "chat",

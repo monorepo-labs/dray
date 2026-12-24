@@ -119,8 +119,16 @@ pub fn grip(e: El, session: impl Into<String>, title: impl Into<String>) -> El {
                 if let Some(over) = over.filter(|_| !d.cancelled()) {
                     groups::drop_on(app, &over, &session, tx);
                 }
+                // Rune's slop is per axis, so a short diagonal sends its click too.
+                app.part_mut::<Splits>().dropped = Some(session.clone());
             }
         })
+}
+
+/// Whether this open is the click a drag of `session` ended in.
+pub fn swallows(app: &mut App, session: &str) -> bool {
+    let dropped = &mut app.part_mut::<Splits>().dropped;
+    dropped.take_if(|d| d == session).is_some()
 }
 
 /// Where the task in hand would land on `session`'s pane, and what letting go there does.

@@ -24,6 +24,10 @@ impl Part for Rest {
             Place::TabBody(row, key) => format!("body {row} {key}"),
             Place::WebPane(row, page) => format!("page {row} {page}"),
             Place::Page(Page::NewTask) => "new-task".into(),
+            Place::Sidebar => {
+                let row = session::grip(el().key("row").w_full().h(28.0), "done", "Done");
+                return Some(row.on_press(|app: &mut App, tx: &mut Tx| app.act(Action::Open("done".into()), tx)));
+            }
             _ => return None,
         };
         let button = el().key(format!("{key}/button")).size(80.0, 24.0).role("button");
@@ -36,7 +40,6 @@ fn app() -> App {
     let mut app = App::with_parts(&[&part_shell::Shell, &Splits, &Rest]);
     fixture::world(&mut app);
     app.answer_with(&["get_session_by_id"], |_, _| Err(json!("offline")));
-    app.answers(&[("mark_session_read", json!(null)), ("refresh_session", json!(null))]);
     app
 }
 
@@ -66,7 +69,9 @@ fn cards(keys: &[&str]) -> Runtime<App> {
 }
 
 fn settle(rt: &mut Runtime<App>) {
-    (0..60).for_each(|_| drop(rt.frame(1.0 / 60.0)));
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
 }
 
 fn rect(rt: &Runtime<App>, key: &str) -> Option<[f32; 4]> {
@@ -161,6 +166,21 @@ fn closing_a_pane_does_not_focus_it_and_the_last_pair_dissolves() {
     assert_eq!(selected(&rt), "done", "the focused one hands the focus on");
     assert!(columns(&rt).is_empty());
     assert_eq!(rt.state.panes.chat_floor, CHAT_MIN);
+}
+
+#[test]
+fn nothing_fades_or_slides_as_a_pane_goes() {
+    let mut rt = grid();
+    let (x, y) = middle(&rt, "pane/site/close");
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..2 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(rect(&rt, "pane/site"), None);
+    let whole = rect(&rt, "split-view").unwrap()[2];
+    assert_eq!(rect(&rt, "pane/idle").unwrap()[2], whole);
 }
 
 #[test]
@@ -321,4 +341,40 @@ fn a_task_held_over_the_new_tasks_column_opens_there() {
         w,
         "whole, whatever side the pointer is on"
     );
+}
+
+#[test]
+fn a_drag_too_short_for_runes_slop_opens_nothing() {
+    let mut app = app();
+    app.open("idle");
+    let mut rt = window(app);
+    let (x, y) = middle(&rt, "row");
+    drag(&mut rt, (x, y), (x + 5.0, y + 5.0));
+    assert!(ui_splits::of(&rt.state).unwrap().held.is_some());
+    rt.pointer_up(x + 5.0, y + 5.0);
+    settle(&mut rt);
+    assert_eq!(selected(&rt), "idle");
+    press(&mut rt, "row");
+    assert_eq!(selected(&rt), "done");
+}
+
+#[test]
+fn cards_at_rest_stay_mounted_bar_a_page_and_a_pick() {
+    let light = |rt: &mut Runtime<App>, lead: Option<&str>| {
+        rt.state
+            .part_mut::<ui_splits::Splits>()
+            .panes
+            .light("idle", lead.map(Into::into));
+        rt.update(|_, _| {});
+        settle(rt);
+    };
+    let mut rt = cards(&["changes", "file:/a", "page:3"]);
+    let mounted = |rt: &Runtime<App>, key: &str| rt.elements().iter().any(|e| e.key.as_deref() == Some(key));
+    light(&mut rt, None);
+    assert_eq!(rect(&rt, "Changes idle"), None);
+    let row = &rt.state.part::<ui_splits::Splits>().unwrap().panes;
+    assert_eq!(row.groups("idle").len(), 1);
+    assert!(!mounted(&rt, "page idle 3"));
+    light(&mut rt, Some("chat"));
+    assert!(rect(&rt, "Changes idle").is_some() && rect(&rt, "body idle file:/a").is_some());
 }

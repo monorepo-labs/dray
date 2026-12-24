@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use rune::{Cursor, Drag, El, Live, Phase, Tx, col, el, row, text};
+use rune::{Anim, Cursor, Drag, El, Live, Phase, Tx, col, el, row, text};
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::icons::lucide;
 use ui_base::kit::frame::{Sheet, split_host};
@@ -13,7 +13,7 @@ use ui_docs::files_key;
 use ui_splits::Splits;
 use ui_splits::panes::{CARD_MIN, GAP, Group, Key, own_min};
 
-use crate::{State, chat, state, still};
+use crate::{State, chat, state, still, trailing};
 
 /// Where each card was last drawn, by its row and its key.
 pub type Rects = RefCell<HashMap<(String, Key), Live<[f32; 4]>>>;
@@ -43,7 +43,7 @@ fn browser_of<'a>(app: &'a App, id: &'a str) -> &'a str {
 
 /// The row on screen, where `session`'s browser is the one its pages are in.
 pub fn row_of_page(app: &App, session: &str) -> Option<String> {
-    let row = crate::row(app)?;
+    let row = crate::row_of(app)?;
     (row == session || browser_of(app, row) == session).then(|| row.into())
 }
 
@@ -64,18 +64,16 @@ pub fn beside(app: &App, row_id: &str, left: bool) -> Option<El> {
         return None;
     }
     let resting = resting.into_iter().map(|key| card(app, row_id, key, false));
+    // The one key either way: under another a card at rest is made again as it is lit.
+    let line = still(row().key(if left { "split-cards/left" } else { "split-cards/right" }));
+    let line = line.child_exit_motion(Anim::INSTANT);
     let Some(lit) = lit.filter(|_| !cards.is_empty()) else {
-        return Some(row().key("split-cards/rest").hidden(true).children(resting));
+        return Some(line.hidden(true).children(resting));
     };
     let gaps = cards.len() as f32 * GAP;
     let shares: f32 = cards.iter().map(|k| panes.weight(row_id, k)).sum();
     let floors: f32 = cards.iter().map(|k| own_min(k)).sum();
-    let mut line = row()
-        .key(if left { "split-cards/left" } else { "split-cards/right" })
-        .grow(shares)
-        .flex_basis(gaps)
-        .min_w(floors + gaps)
-        .min_h(0.0);
+    let mut line = line.grow(shares).flex_basis(gaps).min_w(floors + gaps).min_h(0.0);
     for key in cards {
         let at = lit.keys.iter().position(|k| k == key).unwrap_or_default();
         let shown = card(app, row_id, key, true);
@@ -90,10 +88,10 @@ pub fn beside(app: &App, row_id: &str, left: bool) -> Option<El> {
     Some(line.children(resting))
 }
 
-/// Whether a card stays mounted while its group is not lit, by the frame's own
-/// rule for a view left: Files, a pick and a page start and stop on mounting.
+/// Whether a card stays mounted while its group is not lit. A pick reads for as
+/// long as it is mounted, and a page is the engine's to keep.
 fn keeps(key: &str) -> bool {
-    key == "changes" || key.starts_with("task:")
+    !key.starts_with("pick:") && !key.starts_with("page:")
 }
 
 fn card(app: &App, row_id: &str, key: &Key, shown: bool) -> El {
@@ -154,7 +152,7 @@ fn header(app: &App, row_id: &str, key: &str) -> El {
     let file = key.strip_prefix("file:");
     let controls = file.map(|path| {
         let controls = ui_docs::controls(app, &files_key(row_id), path);
-        row().shrink_by(0.0).items_center().gap(4.0).children(controls)
+        trailing(row().items_center().gap(4.0).children(controls))
     });
     let (of, closes) = (row_id.to_string(), key.to_string());
     let close = Button::new(format!("split/{key}/close"))
@@ -164,7 +162,6 @@ fn header(app: &App, row_id: &str, key: &str) -> El {
         .icon(&lucide::X)
         .rest_ink(muted)
         .build(look)
-        .shrink_by(0.0)
         .on_press(move |app: &mut App, tx: &mut Tx| {
             tx.instant();
             app.part_mut::<Splits>().panes.remove(&of, &closes);
@@ -177,12 +174,14 @@ fn header(app: &App, row_id: &str, key: &str) -> El {
         .items_center()
         .gap(8.0)
         .px(12.0)
+        .pb(1.0)
         .color(muted)
         .children(head.map(|h| h.icon.clone()))
         .child(text(label).font(type_::UI).color(muted).truncate())
-        .child(el().grow(1.0).min_w(0.0))
+        // Two of them share it, so a file's controls float between its name and
+        // the close, as React has them.
         .children(controls)
-        .child(close)
+        .child(trailing(close))
         .child(
             el().pin(Some(0.0), None, Some(0.0), Some(0.0))
                 .h(1.0)

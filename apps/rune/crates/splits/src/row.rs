@@ -64,9 +64,14 @@ pub fn sync(app: &mut App, row: &str, tabs: &[Tab], picks: &[Tab], loaded: bool)
     let panes = &mut app.part_mut::<Splits>().panes;
     let find = |key: &str| tabs.iter().chain(picks).find(|t| t.key == key);
     // Not while the pages are still loading.
-    let mut moved = panes.prune(row, |k| {
-        k == "changes" || find(k).is_some() || (!loaded && k.starts_with("page:"))
-    });
+    let loading = |k: &str| !loaded && k.starts_with("page:");
+    let mut moved = panes.prune(row, |k| k == "changes" || find(k).is_some() || loading(k));
+    // A lead needs a tab of its own to draw the group on: a pick whose files
+    // took its place hands the group to the next member.
+    let own = |k: &str| tabs.iter().any(|t| t.key == k) || loading(k);
+    let leads = panes.groups(row).iter().map(|g| &g.lead);
+    let dead: Vec<Key> = leads.filter(|k| !own(k)).cloned().collect();
+    moved |= panes.prune(row, |k| !dead.iter().any(|d| d == k));
 
     // A member is lit through its group, never alone: one reached some other
     // way, by a file link in the chat or a page the agent brought forward,

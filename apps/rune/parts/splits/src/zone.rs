@@ -78,7 +78,7 @@ pub fn overlay(app: &App) -> Option<El> {
 /// would land: past the gap and with a card's corners.
 fn tab_zone(app: &App) -> Option<El> {
     let panes = &ui_splits::of(app)?.panes;
-    let row_id = crate::row(app).filter(|_| app.nav.main() == Page::Task)?;
+    let row_id = crate::row_of(app).filter(|_| app.nav.main() == Page::Task)?;
     let hint = panes.hint.as_ref().filter(|h| h.row == row_id)?;
     let label = hint.label?;
     let cards = panes.lit_group(row_id).map_or(0, |g| g.keys.len());

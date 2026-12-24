@@ -84,11 +84,12 @@ pub fn key(key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         return true;
     }
     let at = digit(key).filter(|_| mods(app) == Some(held(key)) && !bound(app, key, tx));
-    // A digit past the last pane reaches nothing.
-    let Some(pane) = at.and_then(|at| grid.pane_order().get(at - 1).cloned()) else {
-        return false;
+    let Some(at) = at else { return false };
+    // A digit past the last pane reaches nothing, and types nothing either.
+    let Some(pane) = grid.pane_order().get(at - 1).cloned() else {
+        return true;
     };
-    groups::focus(app, &pane, tx);
+    groups::focus(app, pane, tx);
     app.act(Action::FocusComposer, tx);
     true
 }

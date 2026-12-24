@@ -75,7 +75,8 @@ pub fn members(app: &App, of: &str, lead: &str, members: Vec<Tab>, look: Look, c
     let mut groups = drags.groups.borrow_mut();
     let reorder = groups.entry(group.clone()).or_insert_with(|| Reorder::new(Axis::X));
     let list = format!("{}/members", look.tab);
-    let grips = drags.alt.then(|| {
+    // Asked at the press alone, so letting ⌥ go first still drops it.
+    let grips = (drags.alt || reorder.dragging().is_some()).then(|| {
         let (key, row, lead) = (group.clone(), of.to_string(), lead.to_string());
         Reordering::new(
             list.clone(),
@@ -109,7 +110,7 @@ pub fn members(app: &App, of: &str, lead: &str, members: Vec<Tab>, look: Look, c
 fn member(app: &App, group: &str, m: Tab, look: &Look, width: Option<f32>, held: bool, close: Close) -> El {
     let theme = app.look();
     let end = if m.closes { 4.0 } else { 8.0 };
-    let fits = move |w: Option<f32>| w.is_none_or(|w| w - 8.0 - end > WORDS);
+    let fits = move |w: Option<f32>| w.is_none_or(|w| w - 8.0 - end >= WORDS);
     let words = fits(width);
     // Lit with the whole tab, where the cross answers to this member alone.
     let label = words.then(|| {

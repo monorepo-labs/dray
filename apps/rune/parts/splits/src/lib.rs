@@ -14,9 +14,9 @@ mod zone;
 
 use std::cell::Cell;
 
-use rune::{Anim, El, KeyEvent, Mods, Transition, Tx};
+use rune::{Anim, El, KeyEvent, Mods, Transition, Tx, row};
 use ui_base::{Action, App, CHAT_MIN, Page, Part, Place, Value, View};
-use ui_splits::{groups, panes};
+use ui_splits::{groups, panes, session};
 
 pub struct Splits;
 
@@ -46,6 +46,11 @@ fn still(e: El) -> El {
     e.transition(Transition::none()).frame_motion(Anim::INSTANT)
 }
 
+/// Takes what width is left, its own content at the end of it (`ml-auto`).
+fn trailing(e: El) -> El {
+    row().grow(1.0).justify_end().child(e.shrink_by(0.0))
+}
+
 /// The chat itself, for a pane or a card of it.
 fn chat(app: &App, session: &str) -> Option<El> {
     let inside = &state(app).inside;
@@ -56,7 +61,7 @@ fn chat(app: &App, session: &str) -> Option<El> {
 }
 
 /// The session whose tabs the titlebar draws: a bot's chat over its lit task.
-fn row(app: &App) -> Option<&str> {
+fn row_of(app: &App) -> Option<&str> {
     let shown = app.nav.session.as_deref().filter(|_| app.nav.main() == Page::Task)?;
     Some(app.nav.row.as_deref().unwrap_or(shown))
 }
@@ -65,7 +70,7 @@ fn row(app: &App) -> Option<&str> {
 fn on_screen(app: &App) -> Vec<String> {
     let grid = groups::active(app);
     let mut ids: Vec<String> = grid.iter().flat_map(|g| g.members()).map(Into::into).collect();
-    let held = row(app).zip(ui_splits::of(app));
+    let held = row_of(app).zip(ui_splits::of(app));
     let cards = held.map(|(row, splits)| splits.panes.split_panes(row));
     ids.extend(
         cards
@@ -93,7 +98,7 @@ impl Part for Splits {
                 _ => zone::single(app, id, chat(app, id)?),
             },
             Place::Over(Page::NewTask) => Some(zone::empty(app)),
-            Place::SplitCards(_, left) => cards::beside(app, row(app)?, left),
+            Place::SplitCards(_, left) => cards::beside(app, row_of(app)?, left),
             Place::Overlay => zone::overlay(app),
             _ => None,
         }
@@ -106,6 +111,7 @@ impl Part for Splits {
                 tx.instant();
                 row.is_some_and(|row| app.part_mut::<ui_splits::Splits>().panes.remove(&row, key))
             }
+            Action::Open(id) => session::swallows(app, id),
             // Heard on its way to whoever wants it.
             Action::Typed(typing) => {
                 let state = app.part_mut::<State>();
@@ -142,6 +148,7 @@ impl Part for Splits {
 
     fn frame(&self, _: f64, app: &mut App, _: &mut Tx) -> bool {
         let mut moved = false;
+        app.part_mut::<ui_splits::Splits>().dropped = None;
         if app.store.listed && state(app).list != Some(app.store.list_version) {
             app.part_mut::<State>().list = Some(app.store.list_version);
             moved |= groups::tidy(app);
@@ -151,7 +158,7 @@ impl Part for Splits {
         // One conversation keeps a readable floor whatever the panes beside it
         // are dragged to; a grid holds several small ones on purpose.
         let floor = if group.is_some() { 0.0 } else { CHAT_MIN };
-        let share = row(app).map_or((1.0, 0.0), |row| {
+        let share = row_of(app).map_or((1.0, 0.0), |row| {
             let splits = &app.part::<ui_splits::Splits>().expect("made in init").panes;
             splits.lit_group(row).map_or((1.0, 0.0), |lit| {
                 (splits.weight(row, &lit.lead), panes::own_min(&lit.lead))

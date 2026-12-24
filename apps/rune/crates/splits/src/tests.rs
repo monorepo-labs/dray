@@ -4,7 +4,7 @@
 use ui_base::store::split::Region;
 
 use crate::panes::{Group, Panes, Side, room_for, target};
-use crate::row::{lead_for, splittable};
+use crate::row::{self, lead_for, splittable};
 use crate::session::region_at;
 
 fn group(lead: &str, keys: &[&str]) -> Group {
@@ -141,4 +141,25 @@ fn a_tab_dragged_out_joins_the_lit_one_or_its_neighbour() {
     assert_eq!(lead(vec![("changes", true)], "changes"), None, "alone");
     let blank = vec![("blank:1", true), ("changes", false)];
     assert_eq!(lead(blank, "changes"), None);
+}
+
+#[test]
+fn a_lead_without_a_tab_hands_its_group_on() {
+    let tab = |key: &str| row::Tab {
+        key: key.into(),
+        icon: rune::el(),
+        label: key.into(),
+        active: false,
+        closes: true,
+        prefetch: None,
+    };
+    let mut app = ui_base::App::with_parts(&[]);
+    let panes = &mut app.part_mut::<crate::Splits>().panes;
+    panes.add("s", "pick:1", "task:a", Side::Right);
+    panes.add("s", "pick:1", "task:b", Side::Right);
+    // Its files hold its place, so the stand-in alone still names it.
+    let tabs = [tab("chat"), tab("pickfile:1:/a"), tab("task:a"), tab("task:b")];
+    assert!(row::sync(&mut app, "s", &tabs, &[tab("pick:1")], true));
+    let held = crate::of(&app).unwrap().panes.groups("s").to_vec();
+    assert_eq!(held, [group("task:a", &["task:a", "task:b"])]);
 }

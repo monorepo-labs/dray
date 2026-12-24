@@ -11,7 +11,7 @@ use ui_base::theme::{Palette, fade};
 use ui_base::{App, Shortcut, hint, type_};
 use ui_splits::{groups, session};
 
-use crate::{chat, keys, state, still, zone};
+use crate::{chat, keys, state, still, trailing, zone};
 
 pub fn grid(app: &App, grid: &Split, focused: &str) -> El {
     let look = app.look();
@@ -172,11 +172,11 @@ impl Pane<'_> {
             .items_center()
             .gap(8.0)
             .px(12.0)
+            .pb(1.0)
             .child_exit_motion(Anim::INSTANT)
             .child(named)
             .children(branch)
-            .child(el().grow(1.0).min_w(0.0))
-            .children(end.map(|e| still(e).shrink_by(0.0)))
+            .children(end.map(|e| trailing(still(e))))
             .child(
                 el().pin(Some(0.0), None, Some(0.0), Some(0.0))
                     .h(1.0)
@@ -187,7 +187,7 @@ impl Pane<'_> {
             // it is darker than the lit sidebar row it is borrowed from.
             let soft = look.palette == Palette::Default && !look.dark;
             let accent = look.var("--sidebar-accent");
-            let mark = el().pin(Some(0.0), Some(0.0), None, Some(0.0)).w(2.0);
+            let mark = el().pin(Some(0.0), Some(0.0), None, Some(1.0)).w(2.0);
             header = header
                 .fill(if soft { fade(accent, 0.6) } else { accent })
                 .child(still(mark).fill(look.c.primary));

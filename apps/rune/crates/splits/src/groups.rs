@@ -25,8 +25,15 @@ fn saved(app: &App) -> Vec<Split> {
 }
 
 fn save(app: &mut App, groups: &[Split]) {
+    learn(app, groups);
     let groups = serde_json::to_value(groups).expect("ids and names");
     app.prefs.set(GROUPS_KEY, groups);
+}
+
+fn learn(app: &mut App, groups: &[Split]) {
+    if !groups.is_empty() && app.prefs.bool(LEARNED) != Some(true) {
+        app.prefs.set(LEARNED, true);
+    }
 }
 
 /// The groups of the space on screen, less the members no longer in it. One
@@ -135,9 +142,7 @@ pub fn tidy(app: &mut App) -> bool {
     let present: HashSet<&str> = live.map(|i| i.session_id.as_str()).collect();
     let groups = saved(app);
     let next = prune(&groups, &present);
-    if !groups.is_empty() && app.prefs.bool(LEARNED) != Some(true) {
-        app.prefs.set(LEARNED, true);
-    }
+    learn(app, &groups);
     let Some(next) = next else { return false };
     save(app, &next);
     true

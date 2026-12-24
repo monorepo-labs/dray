@@ -28,6 +28,8 @@ pub struct Splits {
     pub panes: panes::Panes,
     /// A task in hand, from its row or its pane's header.
     pub held: Option<session::Held>,
+    /// The task just let go, until the next frame.
+    pub dropped: Option<String>,
     /// Where each pane a task can be dropped on was last drawn.
     pub(crate) targets: RefCell<HashMap<String, Live<[f32; 4]>>>,
     pub(crate) tabs: tab::Drags,
