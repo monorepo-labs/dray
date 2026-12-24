@@ -249,20 +249,31 @@ impl Run {
         })
     }
 
-    /// The width it would take on one line.
+    /// What stands in the line beside its text: the slots, and the room inline code
+    /// keeps at its ends, which measuring knows no other way to be told of.
+    fn rooms(&self) -> Vec<(usize, InlineBox)> {
+        let room = |width: f32| InlineBox::new(width, 1.0).align(InlineAlign::Baseline);
+        let chips = self.boxes.iter().flat_map(|(range, chip)| {
+            let ends = [(range.start, chip.pad_left()), (range.end, chip.pad_right())];
+            ends.map(|(at, pad)| (self.faced(at), room(pad)))
+        });
+        let slots = self.slots.iter().map(|s| (self.faced(s.at), s.room));
+        let mut all: Vec<_> = slots.chain(chips).collect();
+        all.sort_by_key(|(at, _)| *at);
+        all
+    }
+
+    /// The width its longest line would take unwrapped.
     pub fn natural_width(&self, font: TextStyle) -> f32 {
         let (text, spans) = self.drawn();
-        let slots: Vec<_> = self.slots.iter().map(|s| (s.at.min(text.len()), s.room)).collect();
-        let (width, _) = measure_inline_with(&text, &spans, &slots, font, None, RichLayoutOptions::default());
-        width + 12.0 * self.boxes.len() as f32
+        measure_inline_with(&text, &spans, &self.rooms(), font, None, RichLayoutOptions::default()).0
     }
 
     /// How tall it is, wrapped at `width`.
     pub fn height(&self, font: TextStyle, width: f32) -> f32 {
         let (text, spans) = self.drawn();
-        let slots: Vec<_> = self.slots.iter().map(|s| (self.faced(s.at), s.room)).collect();
         let options = RichLayoutOptions::default().wrap_anywhere();
-        measure_inline_with(&text, &spans, &slots, font, Some(width), options).1
+        measure_inline_with(&text, &spans, &self.rooms(), font, Some(width), options).1
     }
 
     /// The text as an element, with whatever its links do still to be said.

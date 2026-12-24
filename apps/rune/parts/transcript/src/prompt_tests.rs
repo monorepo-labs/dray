@@ -111,6 +111,20 @@ fn what_a_prompt_names_opens() {
 }
 
 #[test]
+fn a_forks_copied_prompt_names_files_where_its_server_has_them() {
+    let mut said = prompt("See src/list.ts:12");
+    said["cwd"] = json!("/srv/app");
+    let mut w = window(vec![said]);
+    w.update(|app, _| app.chats(|store| store.servers.note("idle", "vps")));
+    wait(&mut w);
+    let file = ui_base::store::place::qualify("/srv/app/src/list.ts", "vps");
+    w.click(&format!("file:12:{file}"));
+    wait(&mut w);
+    let heard = &w.state.part::<Heard>().expect("something opened").0;
+    assert_eq!(heard, &[format!("file {file} Some(12)")]);
+}
+
+#[test]
 fn a_bot_is_only_named_in_a_tasks_chat() {
     const BOT: &str = "5eed0002-0000-4000-8000-000000000b08";
     let w = window(vec![prompt(&format!("Ask @Ops Bot ({BOT}) first"))]);

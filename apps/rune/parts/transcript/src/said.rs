@@ -10,6 +10,7 @@ use ui_base::dray_core::events::{AgentEventPayload as P, ImageRef, MessageSender
 use ui_base::dray_core::harness::Harness;
 use ui_base::icons::lucide;
 use ui_base::store::images_of;
+use ui_base::store::place::qualify;
 use ui_base::{Action, App, Shortcut, faces, keycaps, kit, type_};
 use ui_pictures::{Picture, Root, Side, image_row};
 use ui_turns::{Event, relay};
@@ -58,9 +59,11 @@ pub fn prompt(app: &App, session: &str, event: &Event) -> El {
     let look = app.look();
     let body = body(said, from.as_ref());
     let own = app.store.session(session).map(|s| s.cwd.as_str());
+    // A fork's copied prompts name their folder as its server does.
+    let there = cwd.as_deref().map(|cwd| qualify(cwd, app.store.server_of(session)));
     let said = Said {
         session,
-        cwd: cwd.as_deref().or(own).filter(|cwd| !cwd.is_empty()),
+        cwd: there.as_deref().or(own).filter(|cwd| !cwd.is_empty()),
         issues,
         held: false,
     };
