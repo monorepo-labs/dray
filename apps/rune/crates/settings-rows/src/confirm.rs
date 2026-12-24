@@ -10,6 +10,7 @@ pub struct CancelOrConfirm {
     verb: String,
     destructive: bool,
     busy: bool,
+    muted: bool,
     ahead: Vec<El>,
 }
 
@@ -20,6 +21,7 @@ impl CancelOrConfirm {
             verb: verb.into(),
             destructive: true,
             busy: false,
+            muted: false,
             ahead: Vec::new(),
         }
     }
@@ -32,6 +34,12 @@ impl CancelOrConfirm {
 
     pub fn busy(mut self, busy: bool) -> Self {
         self.busy = busy;
+        self
+    }
+
+    /// Among the quiet lines under a row, whose ink Cancel takes.
+    pub fn muted(mut self) -> Self {
+        self.muted = true;
         self
     }
 
@@ -57,9 +65,9 @@ impl CancelOrConfirm {
         let keep = Button::new(format!("{}/cancel", self.key))
             .label("Cancel")
             .variant(Variant::Ghost)
-            .size(Size::Sm)
-            .build(look)
-            .on_press(cancel);
+            .size(Size::Sm);
+        let keep = if self.muted { keep.muted() } else { keep };
+        let keep = keep.build(look).on_press(cancel);
         let act = Button::new(format!("{}/confirm", self.key))
             .label(self.verb)
             .variant(if self.destructive {
