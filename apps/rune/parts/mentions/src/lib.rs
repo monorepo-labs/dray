@@ -102,10 +102,7 @@ pub(crate) fn round() -> u64 {
 /// Runs `f` after `wait`, or now where nothing keeps time, as in a snapshot.
 pub(crate) fn later(app: &mut App, wait: Duration, f: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
     match app.handle() {
-        Some(handle) => drop(std::thread::spawn(move || {
-            std::thread::sleep(wait);
-            handle.update(f);
-        })),
+        Some(_) => app.after(wait, f),
         None => f(app, &mut Tx::default()),
     }
 }

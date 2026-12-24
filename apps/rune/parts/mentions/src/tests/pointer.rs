@@ -1,7 +1,7 @@
 //! The menus drawn and pressed on, in a window with no screen.
 
 use rune::{Key, KeyEvent, Mods, Runtime};
-use ui_base::{App, Part, Place, Value, fixture as world, json, snapshot};
+use ui_base::{App, Part, Place, Value, fixture as world, json};
 
 use super::{BOT, at, rows, seen};
 use crate::{Mentions, menu};
@@ -26,7 +26,7 @@ fn window(session: &str, cwd: &str, prompt: &str, more: &[(&str, Value)]) -> Win
         rune::col().w_full().h_full().justify_end().children(composer)
     });
     let mut window = Window {
-        rt: snapshot::headless(app),
+        rt: ui_base::offscreen(app),
         t: 0.0,
     };
     window.draw();

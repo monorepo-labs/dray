@@ -282,10 +282,15 @@ impl Store {
 
     /// The bot's chat: its newest unsettled session that is no routine's run.
     pub fn bot_session(&self, bot: &Bot) -> Option<&SessionIndexItem> {
-        self.sessions
-            .iter()
-            .filter(|i| !i.archived && i.routine_run.is_none() && trimmed(&i.cwd) == trimmed(&bot.path))
-            .max_by_key(|i| time::millis(&i.created))
+        self.bot_chat(bot).max_by_key(|i| time::millis(&i.created))
+    }
+
+    /// Every session the bot's chat has been held in, in no order: each switch of
+    /// agent starts another.
+    pub fn bot_chat<'a>(&'a self, bot: &Bot) -> impl Iterator<Item = &'a SessionIndexItem> + use<'a> {
+        let home = trimmed(&bot.path).to_owned();
+        let of = move |i: &&SessionIndexItem| !i.archived && i.routine_run.is_none() && trimmed(&i.cwd) == home;
+        self.sessions.iter().filter(of)
     }
 
     /// What the sidebar lists: no bot's ongoing chat, which has a row of its
