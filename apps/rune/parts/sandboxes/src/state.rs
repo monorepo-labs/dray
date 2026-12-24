@@ -100,15 +100,6 @@ pub fn fresh(app: &mut App) -> u64 {
     state.made
 }
 
-/// Runs `f` on the UI thread after `wait`. Never in a snapshot, whose clock stands still.
-pub fn later(app: &App, wait: Duration, f: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
-    let Some(handle) = app.handle() else { return };
-    std::thread::spawn(move || {
-        std::thread::sleep(wait);
-        handle.update(f);
-    });
-}
-
 pub fn overview<'a>(app: &'a App, id: &str) -> Option<&'a Overview> {
     app.part::<State>()?.overviews.iter().find(|o| o.id == id)
 }
@@ -316,7 +307,7 @@ fn follow(app: &mut App, id: &str) {
     }
     o.polling = Some(n);
     let id = id.to_string();
-    later(app, Duration::from_secs(2), move |app, _| {
+    app.after(Duration::from_secs(2), move |app, _| {
         let all = &mut app.part_mut::<State>().overviews;
         // The number is this block's own, not one's from before the tab was left.
         if let Some(o) = all.iter_mut().find(|o| o.id == id && o.polling == Some(n)) {
@@ -370,7 +361,7 @@ pub fn copy(tx: &mut Tx, spot: &'static str, words: String) {
         }
         let n = fresh(app);
         app.part_mut::<State>().copied = Some((spot, n));
-        later(app, Duration::from_millis(1600), move |app, _| {
+        app.after(Duration::from_millis(1600), move |app, _| {
             let copied = &mut app.part_mut::<State>().copied;
             copied.take_if(|(_, made)| *made == n);
         });

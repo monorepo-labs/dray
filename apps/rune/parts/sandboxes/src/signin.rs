@@ -15,7 +15,7 @@ use crate::agents::{agent_label, wire_name};
 use crate::marks::{self, titled};
 use crate::stand_in::choice::{AuthOption, Choices, Pick, choice, key_ready};
 use crate::stand_in::updates::{error_text, failure_line};
-use crate::state::{State, changed, copied, copy, failed, fresh, later, overview};
+use crate::state::{State, changed, copied, copy, failed, fresh, overview};
 
 pub struct Signing {
     id: String,
@@ -104,6 +104,9 @@ fn begin(app: &mut App) {
     let attempt = fresh(app);
     let Some(s) = signing(app) else { return };
     s.attempt = attempt;
+    // The poll already armed is about the login just ended.
+    s.beat = attempt;
+    s.sent = false;
     s.progress = None;
     s.error = None;
     s.code = TextEdit::new("");
@@ -166,7 +169,7 @@ fn note(app: &mut App, progress: SignInProgress) {
         SignInState::Waiting => 1500,
         SignInState::Working | SignInState::Checking => 1000,
     };
-    later(app, Duration::from_millis(wait), move |app, _| {
+    app.after(Duration::from_millis(wait), move |app, _| {
         if signing(app).is_none_or(|s| s.beat != beat) {
             return;
         }
@@ -234,7 +237,7 @@ fn pick_method(app: &mut App, method: Option<AuthOption>, tx: &mut Tx) {
 fn save_key(app: &mut App, tx: &mut Tx) {
     let choices = choices(app);
     let Some(s) = signing(app) else { return };
-    let ready = key_ready(&choices, &s.pick) && !s.ending;
+    let ready = key_ready(&choices, &s.pick) && !s.ending && !s.sent;
     let Some(method) = s.pick.method.as_ref().filter(|_| ready) else {
         return;
     };
@@ -631,7 +634,7 @@ mod tests {
     #[test]
     fn picking_a_key_ends_the_login_and_going_back_starts_it_over() {
         let mut app = started_on(waiting(true));
-        let first = at(&app).attempt;
+        let (first, polled) = (at(&app).attempt, at(&app).beat);
         let key = AuthOption {
             id: "anthropic".into(),
             label: "API key".into(),
@@ -640,8 +643,27 @@ mod tests {
         pick_method(&mut app, Some(key), &mut Tx::default());
         assert!(at(&app).progress.is_none() && !at(&app).ending);
         assert_ne!(at(&app).attempt, first);
+        progressed(&mut app, polled, Ok(None));
+        assert!(at(&app).error.is_none(), "the old login's last poll says nothing here");
         pick_method(&mut app, None, &mut Tx::default());
         assert_eq!(at(&app).state(), Some(SignInState::Waiting));
+    }
+
+    #[test]
+    fn a_key_on_its_way_is_not_sent_again() {
+        let mut app = started_on(waiting(true));
+        let s = signing(&mut app).unwrap();
+        s.pick.method = Some(AuthOption {
+            id: "anthropic".into(),
+            label: "API key".into(),
+            needs_key: true,
+        });
+        s.pick.key = TextEdit::new("sk-1");
+        answers_by(&mut app, &[("boat_sign_in_key", |_| Err(json!("The key was refused")))]);
+        save_key(&mut app, &mut Tx::default());
+        signing(&mut app).unwrap().error = None;
+        save_key(&mut app, &mut Tx::default());
+        assert!(at(&app).error.is_none(), "a second one would have been refused too");
     }
 
     #[test]
