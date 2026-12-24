@@ -4,9 +4,9 @@
 
 use rune::{Anim, El, Icon, Side, Tx, el, row};
 use ui_base::icons::{dray, hero};
-use ui_base::kit::{Button, Size, Variant};
+use ui_base::kit::{Button, Size, Tip, Variant};
 use ui_base::shell::{SIDEBAR_RAIL, TITLEBAR, TRAFFIC_LIGHTS};
-use ui_base::{Action, App, Place, Shortcut, keycaps, window_controls};
+use ui_base::{Action, App, Place, Shortcut, hint, window_controls};
 
 /// `px-3`, and the row's gap.
 const PAD: f32 = 12.0;
@@ -40,11 +40,9 @@ pub fn toggle_sidebar(app: &mut App, tx: &mut Tx) {
 pub fn titlebar(app: &App, sidebar: Option<f32>, crumb: Option<El>) -> El {
     let look = app.look();
     let tool = |key: &str, name: &str, shortcut, icon, size| {
-        chrome_button(key, name, icon, size)
-            .build(look)
-            .help(name)
-            .help_keys(keycaps(app, shortcut))
-            .help_side(Side::Right)
+        let button = chrome_button(key, name, icon, size).build(look);
+        let tip = Tip::new(name).keys(hint(app, &[shortcut])).side(Side::Right);
+        app.tip(key, button, tip)
     };
     let left = lead(app) - 28.0 - GAP;
     // With no traffic lights it sits over the rail, whose icons centre 2px further in.

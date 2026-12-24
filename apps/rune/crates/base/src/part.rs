@@ -50,6 +50,7 @@ pub enum PanelTab {
     Issue,
     Docs,
     More,
+    Plan,
 }
 
 /// What the panel has to know of a tab before it draws it.
@@ -131,6 +132,9 @@ pub enum Place<'a> {
     /// What a bot's empty chat opens on. The new task then draws as a chat already
     /// under way, this in the transcript's place and the composer below it.
     Welcome,
+    /// One server's agents and their sign-ins, by its id: the last step of
+    /// installing Dray there.
+    ServerAgents(&'a str),
     /// What the panel beside a page holds: the picked row's details, or `None` with none picked.
     Detail(Page),
     /// One issue's own text, people and comments, for the issues page's panel.

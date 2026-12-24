@@ -36,7 +36,7 @@ impl Part for Shell {
 
     fn init(&self, app: &mut App) {
         app.part_mut::<State>();
-        app.part_mut::<branch::Copied>();
+        app.part_mut::<branch::State>();
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
@@ -49,7 +49,7 @@ impl Part for Shell {
 
     fn frame(&self, clock: f64, app: &mut App, tx: &mut Tx) -> bool {
         remember(app);
-        size_panes(app, clock, tx) | branch::expire(app, clock)
+        size_panes(app, clock, tx)
     }
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {

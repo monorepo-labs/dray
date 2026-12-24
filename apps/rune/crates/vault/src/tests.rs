@@ -210,8 +210,8 @@ fn a_late_answer_leaves_a_form_opened_since_alone() {
         if again {
             fixture::sending(&mut app, "f");
         }
-        unlock::landed(&mut app, "f", &old, Ok(()));
-        unlock::landed(&mut app, "f", &old, Err("wrong passphrase".into()));
+        unlock::landed(&mut app, "f", LOCAL, &old, Ok(()));
+        unlock::landed(&mut app, "f", LOCAL, &old, Err("wrong passphrase".into()));
         let (sending, empty, error) = of(&app);
         assert_eq!((sending.is_some(), empty, error), (again, false, None));
     }
@@ -359,4 +359,50 @@ fn a_refusal_to_seal_names_the_machine_as_the_reader_does() {
         *said.lock().unwrap() = sealed.unwrap_err();
     });
     assert_eq!(*heard.lock().unwrap(), "the vault on remotebox is locked");
+}
+
+#[test]
+fn a_wait_counts_down_on_whichever_clock_is_further_along() {
+    use std::time::{Duration, Instant, SystemTime};
+    let wait = crate::wait::Wait {
+        ms: 60_000,
+        wall: SystemTime::now(),
+        steady: Instant::now(),
+    };
+    let left = |wall: i64, steady: u64| {
+        let by = Duration::from_millis(wall.unsigned_abs());
+        let wall = if wall < 0 { wait.wall - by } else { wait.wall + by };
+        wait.left(wall, wait.steady + Duration::from_millis(steady))
+    };
+    assert_eq!(left(10_000, 10_000), 50_000);
+    assert_eq!(left(90_000, 90_000), 0);
+    assert_eq!(left(-1_000_000, 60_000), 0, "a clock set back");
+    assert_eq!(left(60_000, 200), 0, "a sleep the steady one missed");
+}
+
+#[test]
+fn a_wait_reads_in_minutes_then_seconds_rounded_up_and_back_again() {
+    let said = |ms| too_many_tries(ms);
+    assert_eq!(said(240_000), "Too many tries. Try again in 4 min.");
+    assert_eq!(said(180_001), "Too many tries. Try again in 4 min.");
+    assert_eq!(said(60_000), "Too many tries. Try again in 1 min.");
+    assert_eq!(said(58_200), "Too many tries. Try again in 59 sec.");
+    let read = crate::wait::wait_said;
+    assert_eq!(read(&said(240_000)), Some(240_000));
+    assert_eq!(read(&format!("Error: {}", said(45_000))), Some(45_000));
+    assert_eq!(read("wrong passphrase"), None);
+}
+
+#[test]
+fn a_vault_that_waits_says_so_until_its_status_says_otherwise() {
+    let (mut app, _) = app(saved);
+    let mut waiting = status(Passphrase, Locked);
+    waiting["retryAfterMs"] = json!(90_000);
+    hear(&mut app, LOCAL, "vault_changed", &waiting);
+    assert!((80_000..=90_000).contains(&vault_wait(&app, LOCAL)));
+    assert!(note_wait(&mut app, LOCAL, "Too many tries. Try again in 5 min."));
+    assert!(vault_wait(&app, LOCAL) <= 90_000, "the status is the closer of the two");
+    assert!(!note_wait(&mut app, LOCAL, "wrong passphrase"));
+    hear(&mut app, LOCAL, "vault_changed", &status(Passphrase, Open));
+    assert_eq!(vault_wait(&app, LOCAL), 0);
 }

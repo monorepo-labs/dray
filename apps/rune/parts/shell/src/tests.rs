@@ -146,7 +146,7 @@ fn window() -> Runtime<App> {
     ]);
     app.open("idle");
     let mut rt = offscreen(app);
-    rt.poll = Some(|app, clock, tx| app.frame(clock, tx));
+    rt.poll = Some(|app, clock, tx| app.frame(clock, tx) | app.poll(clock, tx));
     settle(&mut rt);
     rt
 }
@@ -363,4 +363,13 @@ fn a_branch_on_another_machine_copies_the_path_alone() {
     settle(&mut rt);
     let copied = rt.take_copy_request().expect("a press copies");
     assert_eq!(&*copied, "/srv/app");
+    let id = copied.id().expect("it says when it landed");
+    let check = |rt: &Runtime<App>| rt.state.part::<branch::State>().unwrap().0.get().is_some();
+    rt.complete_copy(id, Ok(()));
+    rt.frame(0.0);
+    assert!(check(&rt));
+    for _ in 0..2 {
+        settle(&mut rt);
+    }
+    assert!(!check(&rt), "1.6 seconds later");
 }

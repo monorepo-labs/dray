@@ -3,28 +3,13 @@
 
 use rune::{Cursor, El, Tx, icon, row, text};
 use ui_base::icons::{dray, lucide};
-use ui_base::kit::focus_ring;
+use ui_base::kit::{Copied, focus_ring};
 use ui_base::store::place;
 use ui_base::{App, radius, type_};
 
-/// How long the check stands in for the mark (`useCopied`).
-const COPIED_SECS: f64 = 1.6;
-
-/// The folder last copied, and when its check comes off again.
+/// The folder last copied.
 #[derive(Default)]
-pub struct Copied {
-    path: Option<(String, f64)>,
-}
-
-/// Takes the check off once it has had its time. True where it did.
-pub fn expire(app: &mut App, now: f64) -> bool {
-    let copied = app.part_mut::<Copied>();
-    let done = copied.path.as_ref().is_some_and(|(_, until)| now >= *until);
-    if done {
-        copied.path = None;
-    }
-    done
-}
+pub struct State(pub Copied);
 
 /// Whether `cwd` is one of Dray's own trees, read off the folder rather than the
 /// branch, which a reader can rename to anything.
@@ -41,10 +26,7 @@ pub fn button(app: &App, branch: &str, cwd: &str) -> El {
     let look = app.look();
     // Off this machine the folder is `dray://server/path`, and a terminal takes only the path.
     let path = place::split(cwd).1.to_string();
-    let copied = app
-        .part::<Copied>()
-        .and_then(|c| c.path.as_ref())
-        .is_some_and(|(copied, _)| *copied == path);
+    let copied = app.part::<State>().is_some_and(|s| s.0.is(&path));
     let worktree = is_worktree(cwd);
     let name = shown_name(branch);
     let mark = match (copied, worktree) {
@@ -67,15 +49,7 @@ pub fn button(app: &App, branch: &str, cwd: &str) -> El {
         .cursor(Cursor::Pointer)
         .hover_group()
         .on_press(move |_: &mut App, tx: &mut Tx| {
-            let mark = path.clone();
-            tx.copy_then(path.clone(), move |app: &mut App, done, tx| match done {
-                Ok(()) => {
-                    let until = tx.clock() + COPIED_SECS;
-                    app.part_mut::<Copied>().path = Some((mark, until));
-                    tx.wake_at(until);
-                }
-                Err(e) => log::warn!("failed to copy: {e:?}"),
-            });
+            App::copy(path.clone(), path.clone(), tx, |app| &mut app.part_mut::<State>().0);
         })
         .child(ink(icon(mark, 14.0)))
         .child(ink(text(name).key("name").font(type_::UI)).truncate().min_w(0.0));
@@ -107,14 +81,5 @@ mod tests {
         assert_eq!(shown_name("worktree-ivory-plum"), "ivory-plum");
         assert_eq!(shown_name("fix/worktree-names"), "fix/worktree-names");
         assert_eq!(shown_name("main"), "main");
-    }
-
-    #[test]
-    fn the_check_comes_off_after_its_time() {
-        let mut app = App::bare();
-        app.part_mut::<Copied>().path = Some(("/a".into(), 1.6));
-        assert!(!expire(&mut app, 1.5));
-        assert!(expire(&mut app, 1.6));
-        assert!(!expire(&mut app, 1.7));
     }
 }
