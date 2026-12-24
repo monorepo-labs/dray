@@ -244,7 +244,9 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
     let page = if cover.is_none() || app.stage.is_some() {
         page.children(body).children(over).children(layer).child(confetti)
     } else {
-        page.children(body).children(app.draw_covers())
+        let covers = app.draw_covers();
+        // What a page floats, a dialog of onboarding's, lies over it.
+        page.children(body).children(covers).children(app.take_layer())
     };
     let window = el()
         .key("window")

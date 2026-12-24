@@ -865,7 +865,12 @@ impl App {
         let parts = self.parts;
         if let Some(top) = self.top_cover() {
             // Held back from the app even where the page has no use for it.
-            return top.key(key, self, tx) || self.cover() == Some(Cover::Over);
+            return top.key(key, self, tx)
+                || self.cover() == Some(Cover::Over)
+                // Taken even with no app behind: unhandled, macOS would leave
+                // full screen on the one and shut the window on the other.
+                || cancels_window(key)
+                || (cfg!(target_os = "macos") && rune::Chord::parse("mod+w").is_ok_and(|w| w.matches_tx(key, tx)));
         }
         parts.iter().any(|p| p.key(key, self, tx))
             || self.appearance_key(key, tx)
