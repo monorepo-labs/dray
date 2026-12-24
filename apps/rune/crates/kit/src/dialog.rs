@@ -9,6 +9,7 @@ pub struct Dialog {
     key: String,
     title: String,
     title_end: Option<El>,
+    heading: Option<El>,
     description: Option<String>,
     described: Option<El>,
     body: Vec<El>,
@@ -25,6 +26,7 @@ impl Dialog {
             key: key.into(),
             title: title.into(),
             title_end: None,
+            heading: None,
             description: None,
             described: None,
             body: Vec::new(),
@@ -42,6 +44,12 @@ impl Dialog {
             alert: true,
             ..Dialog::new(key, title)
         }
+    }
+
+    /// Drawn in place of the title, which goes on naming the dialog.
+    pub fn heading(mut self, e: El) -> Self {
+        self.heading = Some(e);
+        self
     }
 
     pub fn description(mut self, text: impl Into<String>) -> Self {
@@ -88,10 +96,13 @@ impl Dialog {
 
     pub fn build<S: 'static>(self, look: &Look, layer: &mut Layer, close: impl Fn(&mut S, &mut Tx) + Clone + 'static) {
         let c = &look.c;
-        let title = text(self.title.clone())
-            .font(type_::medium(type_::UI))
-            .color(look.var("--popover-foreground"))
-            .wrap();
+        let own = self.heading.is_some();
+        let title = self.heading.unwrap_or_else(|| {
+            text(self.title.clone())
+                .font(type_::medium(type_::UI))
+                .color(look.var("--popover-foreground"))
+                .wrap()
+        });
         let mut head = col().gap(6.0).child(match self.title_end {
             Some(end) => row()
                 .min_h(28.0)
@@ -116,7 +127,7 @@ impl Dialog {
             .gap(16.0)
             .radius(radius::XL)
             .border(1.0, c.border)
-            .child(if cross { head.pr(24.0) } else { head })
+            .child(if cross && !own { head.pr(24.0) } else { head })
             .children(self.body);
         if !self.footer.is_empty() {
             card = card.child(row().justify_end().gap(8.0).children(self.footer));
