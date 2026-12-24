@@ -1066,6 +1066,16 @@ impl App {
         self.chats(|_| ());
     }
 
+    /// Takes in whether the window can be seen: not while it is hidden, minimised or
+    /// covered whole.
+    pub fn shown(&mut self, shown: bool, tx: &mut Tx) {
+        crate::holiday::check(self);
+        ui_faces::hide(!shown, tx);
+        self.hidden = !shown;
+        self.see_open();
+        self.act(Action::WindowShown(shown), tx);
+    }
+
     /// Every part's turn before a frame. True where one changed what is drawn.
     pub(crate) fn frame(&mut self, clock: f64, tx: &mut Tx) -> bool {
         self.nav.under = self.nav.main();
