@@ -1,0 +1,63 @@
+# Dray's browser engine
+
+The program that runs Chromium for `ui-pages`. It is OpenCode's `apps/browser-engine`, at the commit `apps/rune/Cargo.toml` pins, with our changes:
+
+- `engine.patch`: edits to their files.
+- `src/`: files of ours, copied in beside theirs.
+
+Nothing is published yet. **A build with no `OPENCODE_BROWSER_ENGINE_SOURCE` has no browser**: `ui-pages` says so and fetches nothing. Without that check the client would fetch OpenCode's engine from opencode.ai.
+
+## What we change
+
+| Theirs | Ours |
+|---|---|
+| One profile on disk; the rest live in memory | A profile is a folder of its own that lasts, as many as asked for |
+| A pop-up is refused and its address handed over, so `window.open` gives `null` | The pop-up is kept and becomes the tab, so `opener` and `postMessage` work |
+| A pop-up needs a click made by hand | A `dray browser click` counts too. One nobody clicked for is still refused |
+| A page's own file (`blob:`) or an address over 16 KB is refused in a pop-up | Both open |
+| No DevTools | DevTools in a window of its own |
+| Zoom by Chrome's presets | A level at a time, from -5 to 7. `SetZoom` is ignored on a profile, and `Pages` turns the client's Ctrl+wheel presets into levels |
+| Cookies reach the disk when Chromium gets to it | `flush` writes a profile's at once, for a copy |
+| `Emulation.*`, clipboard keys, and `Runtime.evaluate` without a frame are refused | Four calls pass: set and clear a page's size, a key press, and `Runtime.evaluate` on the page itself |
+
+The client is unchanged, so ours are carried in fields it already sends: a profile and a pop-up's opener in `ContextKind::Preview`, our calls in the params of `Page.getLayoutMetrics`. `src/dray.rs` and `../src/pages.rs` are the two ends. `hello` tells our engine from theirs; raise `VERSION` when a call changes shape.
+
+## Build and run
+
+```bash
+engine/build.sh ~/dray-engine          # about a minute once Chromium is down; 3 GB of disk
+
+export OPENCODE_BROWSER_ENGINE_SOURCE=file://$HOME/dray-engine/index.json
+export OPENCODE_BROWSER_ENGINE_TRUST=local
+cargo run -p ui-pages --example page -- https://example.com
+cargo test -p ui-pages --test engine -- --ignored
+cargo test -p ui-pages --test quiet -- --ignored
+```
+
+These are read at run time by a debug build alone.
+
+**On a Mac** `build.sh` leaves the app itself, in `<out-dir>/dray-browser-engine`, and no index. Run it in place, with any source set, since a build with none has no browser:
+
+```bash
+export OPENCODE_BROWSER_ENGINE_SOURCE=file://$HOME/dray-engine/index.json
+export OPENCODE_BROWSER_ENGINE_APP="$HOME/dray-engine/dray-browser-engine/OpenCode Browser Engine.app"
+```
+
+This has not been tried on a Mac. `OPENCODE_BROWSER_ENGINE_BIN` does the same with a program on any system.
+
+**After a rebuild, delete the installed engine**, or the old one runs on: the client goes by the version, and `<Chromium>.<revision>` stays the same. The example keeps its own in `~/.dray-rune/browser`.
+
+## Publishing
+
+What it needs, none of it done:
+
+1. **A place for the archives and one `index.json` per channel**, over https. 128 to 142 MB per platform. R2 beside the app's own would do. The index names each archive with its size and SHA-256; `package-linux.sh` writes one for its own platform, so the six want merging.
+2. **Three variables in every build of the app**: `OPENCODE_BROWSER_ENGINE_SOURCE` (the index), `OPENCODE_BROWSER_ENGINE_TRUST` and `OPENCODE_BROWSER_CEF_TRUST`. A release build ignores them at run time.
+3. **Signing.** The Mac and Windows trust is `publisher:<id>`, so archives signed with our own certificates and our ids there. Linux has no signature: it takes `sha256:<hash>`, so **each new Linux engine needs a new app build**.
+4. **Our own ids on the Mac.** Three name OpenCode and are not changed here, since none can be tested without the certificate: the signature the engine checks itself for (`src/mac_app.rs`, team `5NZ4Q7NXJ4`), the bundle id (`scripts/package-release.sh`), and the Keychain item holding the cookie key (`src/cef_runtime.rs`). With the first left as it is, a build signed by us won't use the Keychain.
+5. **A version that moves with our changes.** The client takes only revision 76, so a changed engine on the same pin looks the same as the last and is not offered. Either ship changes with a pin, or let the client's version carry a number of ours.
+6. **Chromium with codecs** comes from `github.com/anomalyco/cef-builds`, checked by SHA-256 at build. Copy those archives, or build 158.0.7 in `dray-cef`.
+
+## Moving the pin
+
+`build.sh` reads the new commit by itself. If `engine.patch` no longer applies: apply it with `git apply --3way` in the checkout, fix, then write it again with `git diff <pin> -- packages/desktop`, leaving our own files out. Run the live test after.
