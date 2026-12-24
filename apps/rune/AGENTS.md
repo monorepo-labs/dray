@@ -106,6 +106,7 @@ The `rune` label keeps Greptile off it; Claude reviews it instead. In the PR, pu
 - **Costly rows** go behind `rune::memo(key, version, build)`. The version must cover everything the row reads, `look.version()` included.
 - **Sibling keys must differ**, or Rune renames one and its state moves.
 - **The two pins move together**, by one person, in a PR of its own. Never bump one for your job.
+- **On Linux it needs `libasound2-dev`** (dictation's `cpal`): `sudo apt install libasound2-dev`.
 - **The first build is long** (about 10 minutes, 900MB of git). After that a part rebuilds in a second or two. Use `cargo build -p part-<name>`, not the workspace.
 
 ## Style
