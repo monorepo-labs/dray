@@ -15,6 +15,11 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
         fonts: FONTS,
         families: ("Geist", "Geist Mono"),
         on_key: Some(|app, key, tx| app.key(key, tx)),
+        // What faces and orbs move on. It changes no state, so no view is rebuilt.
+        poll: Some(|_, clock, tx| {
+            ui_faces::tick(clock, tx);
+            false
+        }),
         ..AppSpec::new("Dray", (1200.0, 800.0), init, view)
     }
 }
@@ -55,6 +60,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         full_screen: cx.is_full_screen(),
         system_dark: cx.system_dark(),
     });
+    ui_faces::reduce_motion(cx.is_reduced_motion());
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));
     let over = app.draw_all(Place::Overlay);
