@@ -263,23 +263,11 @@ impl Store {
     /// has been on, so the earlier ones' tasks are its own.
     pub fn crew_of<'a>(&'a self, id: &'a str) -> Vec<CrewRow<'a>> {
         let bot = self.session(id).and_then(|i| self.bot_at(&i.cwd));
-        let ours = |i: &&SessionIndexItem| self.bot_at(&i.cwd).map(|b| &b.id) == bot.map(|b| &b.id);
-        let sessions = self.sessions.iter();
-        let mut chat: Vec<_> = sessions
-            .filter(|i| bot.is_some() && !i.archived && i.routine_run.is_none())
-            .filter(ours)
-            .collect();
-        chat.sort_by_key(|i| millis(&i.created));
-        let ids = chat.iter().map(|i| i.session_id.as_str());
-        let earlier: Vec<&str> = ids.take_while(|i| *i != id).collect();
-        let heard = Heard {
-            status: &|i| self.status(i),
-            asking: &|id| self.asking(id),
-            tasked: &|id| self.tasks.get(id).is_some_and(|t| !t.is_empty()),
-            serving: &|id| self.serving.get(id).cloned().unwrap_or_default(),
-        };
+        let chat = bot.map_or_else(Vec::new, |b| self.bot_chat(b));
+        let earlier = chat.iter().map(|i| i.session_id.as_str());
+        let earlier: Vec<_> = earlier.take_while(|i| *i != id).collect();
         let items: Vec<_> = self.sessions.iter().collect();
-        rows(&items, id, &earlier, heard)
+        self.heard(|heard| rows(&items, id, &earlier, heard))
     }
 
     /// Hands `f` the live readings a crew's rows are judged by.

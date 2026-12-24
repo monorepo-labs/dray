@@ -625,6 +625,7 @@ impl App {
                 }
             }
             Action::OpenNotice(id) => self.open_notice(&id, tx),
+            Action::Notice(why) => self.store.say(why),
             Action::Show(view) if self.nav.main() == Page::NewTask => {
                 self.set_view(NEW_TASK_ROW, view);
             }
@@ -760,12 +761,14 @@ impl App {
         &self.wire
     }
 
-    /// [`App::call`] for a write whose reply says nothing: a failure is a notice.
+    /// [`App::call`] for a write whose reply says nothing. A failure is said over
+    /// the composer, unless the reader has moved on (`failUnlessLeft`).
     pub fn send(&mut self, cmd: &'static str, args: Value) {
-        self.call(cmd, args, move |app, reply, tx| {
+        let here = self.store.here();
+        self.call(cmd, args, move |app, reply, _| {
             if let Err(e) = reply {
                 log::warn!("{cmd}: {}", error_text(&e));
-                app.act(Action::Notice(error_text(&e)), tx);
+                app.store.fail(here, error_text(&e));
             }
         });
     }
@@ -773,7 +776,12 @@ impl App {
     /// Takes a question off every device's "Waiting on you" card.
     pub fn dismiss_question(&mut self, session: &str, id: &str) {
         self.store.questions.dismiss(session, id);
-        self.send("dismiss_question", json!({ "sessionId": session, "id": id }));
+        let args = json!({ "sessionId": session, "id": id });
+        self.call("dismiss_question", args, |_, reply, _| {
+            if let Err(e) = reply {
+                log::warn!("dismiss_question: {}", error_text(&e));
+            }
+        });
     }
 
     /// Waits on `work` off the UI thread, then runs `land` on it with what came
@@ -846,7 +854,10 @@ impl App {
 
     /// Selects a session, reads its transcript or what it missed, and clears its unread mark.
     pub fn open(&mut self, id: &str) {
-        let here = matches!(self.nav.page, Page::Task | Page::Settings) && self.nav.session.as_deref() == Some(id);
+        // Another pane of the chat on screen is up already, and a page over a chat
+        // only covers it.
+        let up = self.nav.session.as_deref() == Some(id) || self.nav.view == View::Chat && self.store.on_screen(id);
+        let here = !self.nav.page.is_new() && up;
         self.nav.visit += u64::from(!here);
         self.moves += 1;
         self.nav.page = Page::Task;
@@ -877,6 +888,11 @@ impl App {
         if let Some(left) = self.nav.session.take() {
             self.views.insert(left, view);
         }
+    }
+
+    /// How many times the reader has gone to a task or a new one since launch.
+    pub fn moves(&self) -> u64 {
+        self.moves
     }
 
     /// The selected task, or `None` on the new-task page.
@@ -933,7 +949,7 @@ impl App {
             return;
         }
         match found {
-            Ok(None) => return self.act(Action::Notice("Session not found.".into()), tx),
+            Ok(None) => return self.store.say("Session not found."),
             Ok(Some(item)) => self.act(Action::Follow(item.project_path), tx),
             // Opened anyway: its own read says what is wrong.
             Err(_) => {}
@@ -977,7 +993,7 @@ impl App {
     /// True where a part changed something to draw.
     pub(crate) fn settle(&mut self, clock: f64, tx: &mut Tx) -> bool {
         let numbered = self.tick_jump(clock);
-        let turned = self.shut_left_menu();
+        let turned = self.shut_left_menu(tx);
         let moved = self.told.as_deref() != self.selected();
         if moved {
             self.told = self.selected().map(str::to_string);
@@ -989,7 +1005,7 @@ impl App {
 
     /// Shuts a menu whose page has gone, whatever changed the page. One opened
     /// with the change belongs to the new page and stays.
-    fn shut_left_menu(&mut self) -> bool {
+    fn shut_left_menu(&mut self, tx: &mut Tx) -> bool {
         let here = Turned {
             page: self.nav.page,
             settings: self.nav.settings,
@@ -1004,7 +1020,11 @@ impl App {
             self.menu = None;
             self.turned.menu = None;
         }
-        left
+        let field = !same_page && self.field_menu.is_some();
+        if field {
+            crate::field_menu::answer(self, None, tx);
+        }
+        left || field
     }
 
     /// Whether something covers the shell. Its shortcuts would act on what the
@@ -1199,9 +1219,15 @@ impl App {
         if !self.is_chord(&press) && self.offer_key(key, tx) {
             return true;
         }
-        let parts = self.parts;
         // Taken either way: unhandled, macOS would leave full screen on an Escape.
-        parts.iter().any(|p| p.key_last(key, self, tx)) || cancels_window(key)
+        self.last_key(key, tx) || cancels_window(key)
+    }
+
+    /// Offers a key nothing else had a use for to every part's
+    /// [`key_last`](Part::key_last): for a field that keeps its keys to itself.
+    pub fn last_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
+        let parts = self.parts;
+        parts.iter().any(|p| p.key_last(key, self, tx))
     }
 
     fn offer_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
@@ -1242,7 +1268,13 @@ impl App {
     /// The sidebar is up as the strip of icons. It keeps its rows while it folds,
     /// clipped, and turns into the strip once it lands.
     pub fn rail(&self) -> bool {
-        self.sidebar_width() == Some(shell::SIDEBAR_RAIL)
+        self.folding().is_none() && self.sidebar_width() == Some(shell::SIDEBAR_RAIL)
+    }
+
+    /// While the sidebar folds to that strip or opens out of it: how strongly
+    /// what the strip has no room for is drawn.
+    pub fn folding(&self) -> Option<f32> {
+        self.panes.sidebar.folding()
     }
 
     /// The new task's own view, which is not the last task's: a terminal or the

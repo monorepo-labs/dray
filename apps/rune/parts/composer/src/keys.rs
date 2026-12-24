@@ -31,7 +31,8 @@ pub fn typed(app: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     match key.key {
-        Key::Escape => escape(app, key),
+        // The box would keep it to itself, so the page behind is asked here.
+        Key::Escape => escape(app, key) || app.last_key(key, tx),
         // Bare alone: ⇧Tab is the next model.
         Key::Tab | Key::Right if key.mods == Mods::NONE => {
             let Some(ghost) = ghost(app, &of).map(String::from) else {

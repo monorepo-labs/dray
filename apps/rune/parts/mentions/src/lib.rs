@@ -148,6 +148,7 @@ impl Part for Mentions {
 
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         match action {
+            Action::TrackersRead => trackers::read(app),
             Action::Typed(typing) => listing::typed(app, typing.clone(), tx),
             Action::Sent { text, session } => recent::sent(app, session, text),
             _ => {}

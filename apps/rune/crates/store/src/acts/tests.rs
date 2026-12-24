@@ -243,6 +243,7 @@ fn a_worktree_goes_once_and_only_an_asked_for_failure_is_said() {
     for (origin, want) in [
         (Origin::Tidy, vec![]),
         (Origin::Asked, vec!["cleanup of a: locked".to_string()]),
+        (Origin::Card, vec!["cleanup of : locked".to_string()]),
     ] {
         store.remove_worktree("a", origin);
         store.remove_worktree("a", Origin::Asked);
@@ -252,7 +253,8 @@ fn a_worktree_goes_once_and_only_an_asked_for_failure_is_said() {
     }
     store.remove_worktree("a", Origin::Asked);
     let moved = json!({ "worktreeRemoved": true, "branch": "worktree-x" });
-    run(&mut store, |_, _, _| Ok(row("a", moved.clone())));
+    let (_, said) = run(&mut store, |_, _, _| Ok(row("a", moved.clone())));
+    assert_eq!(said, ["a has no tree"]);
     assert_eq!(store.session("a").unwrap().cwd, "/repo");
     assert_eq!(store.status_of("a"), SessionStatus::Idle, "its child was killed");
     store.remove_worktree("a", Origin::Asked);
@@ -424,4 +426,30 @@ fn another_clients_read_mark_is_followed_and_a_running_turn_is_not() {
     store.event("session_status", &json!({ "sessionId": "a", "status": "in_progress" }));
     store.event("session_changed", &row("a", json!({ "status": "idle" })));
     assert_eq!(store.status_of("a"), SessionStatus::InProgress);
+}
+
+#[test]
+fn a_row_sent_again_unchanged_does_not_outlast_the_next() {
+    let mut store = store(&[row("a", json!({}))]);
+    store.event("session_changed", &row("a", json!({})));
+    store.event("session_changed", &row("a", json!({ "status": "in_progress" })));
+    assert_eq!(
+        store.status_of("a"),
+        SessionStatus::InProgress,
+        "its turn began unheard"
+    );
+}
+
+#[test]
+fn a_settled_task_whose_tree_would_not_go_is_still_named() {
+    let tree = json!({ "worktreeName": "x", "cwd": "/repo/x", "branch": "worktree-x" });
+    let mut store = store(&[row("a", tree.clone())]);
+    store.settled = None;
+    let mut settled = row("a", tree);
+    settled["archived"] = true.into();
+    store.event("session_changed", &settled);
+    assert!(store.session("a").is_none(), "nobody has opened the settled list");
+    store.remove_worktree("a", Origin::Asked);
+    let (_, said) = run(&mut store, |_, _, _| Err("locked".into()));
+    assert_eq!(said, ["cleanup of a: locked"]);
 }

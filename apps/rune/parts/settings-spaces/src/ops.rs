@@ -64,9 +64,10 @@ pub fn remove(app: &mut App, name: String) {
 fn retag(app: &mut App, from: String, to: Option<String>) {
     let (old, new) = (from.clone(), to.clone());
     let moved = move |store: &mut Store, then| store.retag_space(&old, new.as_deref(), then);
-    app.chats_then(moved, move |app, went, tx| match went {
-        true => follow(app, &from, to, tx),
-        false => say_refusal(app, went, tx),
+    app.chats_then(moved, move |app, went, tx| {
+        if went {
+            follow(app, &from, to, tx);
+        }
     });
 }
 
@@ -126,17 +127,7 @@ fn file(app: &mut App, mut left: Vec<String>, space: Option<String>) {
 
 /// Detaches a project. Its tasks keep their own paths and stay in the sidebar.
 pub fn remove_project(app: &mut App, path: &str) {
-    app.chats_then(
-        |store, then| store.remove_project(path, then),
-        |app, went, tx| say_refusal(app, went, tx),
-    );
-}
-
-/// Why the server would not, where it said.
-fn say_refusal(app: &mut App, went: bool, tx: &mut Tx) {
-    if !went && let Some(why) = app.store.error.take() {
-        app.act(Action::Notice(why), tx);
-    }
+    app.chats_then(|store, then| store.remove_project(path, then), |_, _, _| {});
 }
 
 /// Where a bot's tasks in a project start. `None` is the project's own machine.
@@ -160,10 +151,7 @@ fn land(app: &mut App, path: &str, reply: Reply, tx: &mut Tx) {
 /// its server has answered.
 pub fn move_project(app: &mut App, path: &str, delta: isize, writing: impl Send + 'static) {
     let moved = |store: &mut Store, then| store.move_project(path, delta, then);
-    app.chats_then(moved, move |app, went, tx| {
-        drop(writing);
-        say_refusal(app, went, tx);
-    });
+    app.chats_then(moved, move |_, _, _| drop(writing));
 }
 
 /// The profile a space's tasks open pages in. `None` follows Settings › Browser.
@@ -310,25 +298,23 @@ mod tests {
         }
 
         fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
-            let note = match action {
-                Action::Notice(note) => note.clone(),
-                Action::LeaveSpace => "left".into(),
-                _ => return false,
-            };
-            app.part_mut::<Notes>().0.push(note);
-            true
+            let left = matches!(action, Action::LeaveSpace);
+            if left {
+                app.part_mut::<Notes>().0.push("left".into());
+            }
+            left
         }
     }
 
     #[test]
     fn a_move_the_server_refuses_is_said() {
-        let mut app = App::with_parts(&[&SettingsSpaces, &Said]);
+        let mut app = App::with_parts(&[&SettingsSpaces]);
         fixture::world(&mut app);
         app.answer_with(&["move_project"], |_, _| Err(json!("no room")));
         let mut rt = ui_base::offscreen(app);
         move_project(&mut rt.state, DRAY, 1, ());
         rt.frame(0.1);
-        assert_eq!(rt.state.part_mut::<Notes>().0, ["no room"]);
+        assert_eq!(rt.state.store.error.as_deref(), Some("no room"));
     }
 
     #[test]

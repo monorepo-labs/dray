@@ -11,7 +11,7 @@ use ui_store::servers::LOCAL;
 use ui_store::{Effect, Looking, Read, Store, Then, time};
 use ui_wire::{Cancel, Reply, error_text};
 
-use crate::{Action, App, Cover, Page};
+use crate::{Action, App, Cover, Notice, NoticeKind, Page};
 
 const WAKE: WakeKey = WakeKey::new(0x6368_6174);
 
@@ -138,11 +138,17 @@ impl App {
                 }
                 Effect::Done(ticket, went) => self.owed.push(News::Done(ticket, went)),
                 // It names the task, and can land in a space since switched to.
-                Effect::CleanupFailed { session, why, .. } if self.may_announce(&session) => {
-                    let notice = Action::Notice(format!("Worktree cleanup failed: {why}"));
-                    self.owed.push(News::Act(Box::new(notice)));
+                Effect::CleanupFailed { session, title, why } if self.may_announce(&session) => {
+                    let card = Notice::new(session, NoticeKind::WorktreeFailed, "Worktree cleanup failed");
+                    let raise = Action::Raise(card.subject(title).detail(why));
+                    self.owed.push(News::Act(Box::new(raise)));
                 }
                 Effect::CleanupFailed { .. } => {}
+                // One that worked retires the card about the one that didn't.
+                Effect::CleanedUp(session) => {
+                    let retire = Action::Retire(session, Some(NoticeKind::WorktreeFailed));
+                    self.owed.push(News::Act(Box::new(retire)));
+                }
                 Effect::Dropped(prompt) => self.owed.push(News::Act(Box::new(Action::PromptDropped(prompt)))),
                 Effect::NotPlaced(why) => self.owed.push(News::Act(Box::new(Action::NotPlaced(why)))),
                 Effect::Errand(id, errand) => self.owed.push(News::Act(Box::new(Action::Errand(id, errand)))),

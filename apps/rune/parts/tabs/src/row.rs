@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use rune::{Color, El, TextEdit};
 use ui_base::cloud::{LOCAL, server_of_path};
 use ui_base::dray_core::store::{SessionIndexItem, SessionStatus};
+use ui_base::store::one_line;
 use ui_base::store::time::millis;
 use ui_base::{App, Page, TerminalPlace, Turn, View};
 
@@ -265,7 +266,7 @@ pub fn pick_title(app: &App, bot: &str, target: &str) -> String {
         let bot = app.store.bots.iter().find(|b| b.id == bot);
         return bot.map_or_else(|| "Bot".into(), |b| b.name.clone());
     }
-    item_of(app, target).map_or_else(|| "Task gone".into(), |i| i.title.clone())
+    item_of(app, target).map_or_else(|| "Task gone".into(), |i| one_line(&i.title))
 }
 
 /// What a tab's icon is.
@@ -350,13 +351,13 @@ fn chat_label(app: &App, id: &str) -> String {
         return bot.name.clone();
     }
     if filtered(app) {
-        return item.title.clone();
+        return one_line(&item.title);
     }
     let project = app
         .store
         .bot_at(&item.project_path)
         .map_or_else(|| project_title(&item.project_path), |b| b.name.clone());
-    format!("{project} / {}", item.title)
+    format!("{project} / {}", one_line(&item.title))
 }
 
 fn filtered(app: &App) -> bool {
@@ -593,7 +594,7 @@ fn files_of(app: &App, row: &Row, pick: &Pick) -> Vec<ui_base::Tab> {
 
 /// The entry's title now, or the one it was opened with once it is gone from the list.
 fn task_title(app: &App, id: &str, opened_as: &str) -> String {
-    app.store.session(id).map_or(opened_as, |i| &i.title).into()
+    one_line(app.store.session(id).map_or(opened_as, |i| &i.title))
 }
 
 /// Whether the subagent a call spawned is still at it.

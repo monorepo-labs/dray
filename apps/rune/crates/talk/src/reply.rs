@@ -127,7 +127,9 @@ pub fn reply_strip(app: &App, session: &str) -> Option<El> {
 
 /// The least width a quote of `reply` asks its bubble for: all its words in a line.
 pub fn quote_width(reply: &ReplyRef) -> f32 {
-    let words = rune::text::measure(&reply.text, &[], type_::UI, None).0;
+    // Its line breaks are drawn as spaces.
+    let line = ui_base::store::one_line(&reply.text);
+    let words = rune::text::measure(&line, &[], type_::UI, None).0;
     let marked = reply.question_id.is_some() || reply.task_id.is_some();
     // Its padding, less what it reaches past the bubble's words.
     words + 8.0 + if marked { 22.0 } else { 0.0 }
@@ -148,7 +150,8 @@ pub fn reply_quote(app: &App, reply: &ReplyRef, ink: rune::Color, jump: Option<R
         .py(4.0)
         .children(mark(app, reply, 16.0))
         .child(
-            text(reply.text.clone())
+            kit::swept(text(reply.text.clone()))
+                .cursor(Cursor::Pointer)
                 .font(type_::UI)
                 .color(ink)
                 .truncate()
@@ -192,6 +195,15 @@ mod tests {
             task_id: None,
             need: None,
         }
+    }
+
+    #[test]
+    fn a_quote_asks_for_all_its_lines_as_one() {
+        // The fonts first, or another test may load them between two measures.
+        let _app = ui_base::offscreen(App::bare());
+        let width = |words: &str| quote_width(&to(words));
+        assert_eq!(width("Two lines\n\nof words"), width("Two lines of words"));
+        assert!(width("Two lines\nof words") > width("Two lines"));
     }
 
     #[test]

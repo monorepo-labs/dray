@@ -24,6 +24,7 @@ macro_rules! fail {
 extern crate transcribe_serve as transcribe_cpp;
 
 pub mod accounts;
+mod agent_keep;
 pub mod agent_updates;
 pub mod agent_upkeep;
 pub mod analytics;
@@ -64,6 +65,7 @@ pub mod headless;
 pub mod recording;
 mod local_servers;
 pub mod platform;
+mod process_tree;
 pub mod docs;
 pub mod download;
 #[path = "events/events.rs"]

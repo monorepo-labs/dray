@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use logs::Log;
 use ui_base::dray_core::events::AgentEventPayload as P;
-use ui_base::{Page, fixture, json};
+use ui_base::{Page, Value, fixture, json};
 
 use super::*;
 
@@ -203,4 +203,54 @@ fn an_fx_child_reads_from_what_fx_saved_and_never_the_parents_log() {
         .map(std::sync::Arc::new)
         .collect();
     assert_eq!(Conversation::of(run, None, Some(&saved)).events.len(), 2);
+}
+
+/// What a press on `on` and Ctrl+A select, with `shown` on screen.
+fn all_of(mut app: App, on: &str, shown: fn(&App) -> rune::El) -> Option<String> {
+    app.stage((800.0, 600.0), shown);
+    let mut rt = ui_base::offscreen(app);
+    let wait = |rt: &mut rune::Runtime<App>| (0..10).for_each(|_| drop(rt.frame(0.1)));
+    wait(&mut rt);
+    let words = rt.elements().into_iter().find(|e| e.text.as_deref() == Some(on));
+    let [x, y, _, h] = words.expect("it is drawn").rect;
+    let (x, y) = (x + 4.0, y + h / 2.0);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    wait(&mut rt);
+    let mods = rune::Mods {
+        cmd: true,
+        ctrl: cfg!(not(target_os = "macos")),
+        ..Default::default()
+    };
+    let key = rune::Key::Command('a');
+    rt.key(rune::KeyEvent { key, mods });
+    wait(&mut rt);
+    rt.selected_text()
+}
+
+#[test]
+fn a_runs_talk_is_one_selection_in_its_tab_and_in_the_panel() {
+    let ran = || {
+        let mut app = app();
+        let mut log = Log::new("working", "claude_code");
+        log.agent("a", "Look", "Search the repo").say(Some("a"), "One.\n\nTwo.");
+        log.land(&mut app, &["task-a"]);
+        // The window reads the chat it opens on.
+        let mut item = serde_json::to_value(app.store.session("working")).expect("an entry");
+        (item["events"], item["olderBefore"]) = (log.events(), Value::Null);
+        app.answers(&[("get_session_by_id", item), ("mark_session_read", Value::Null)]);
+        app
+    };
+    let mut tab = ran();
+    press(&mut tab, "working", "a");
+    let said = all_of(tab, "Two.", |app| view::draw(app, "working"));
+    assert_eq!(said.as_deref(), Some("Search the repo\nOne.\n\nTwo."));
+
+    // A task in a bot's row of tabs has none of its own, so its runs open in place.
+    let mut panel = ran();
+    panel.nav.row = Some("bot-chat".into());
+    panel.runs.expanded = Some("a".into());
+    let said = all_of(panel, "Two.", |app| list::draw(app, "working").expect("a section"));
+    assert_eq!(said.as_deref(), Some("Search the repo\nOne.\n\nTwo."));
 }

@@ -7,11 +7,11 @@ use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use ui_base::dray_core::store::SessionIndexItem;
-use ui_base::rune::Tx;
+use ui_base::rune::{El, Tx};
 use ui_base::servers::kept::SeenPr;
 use ui_base::servers::{MACHINES_READ, SERVER_CONNECTED};
 use ui_base::store::time;
-use ui_base::{Action, App, Part, Reply, Value, error_text, json};
+use ui_base::{Action, App, Part, Place, Reply, Value, error_text, json};
 
 use crate::detail::{DetailRead, Details, Picked};
 use crate::marks::{Marks, Mentions, Watch};
@@ -45,13 +45,21 @@ pub(crate) struct Prs {
     due: Option<i64>,
 }
 
-/// Keeps pull request data up to date behind every screen that draws it. It
-/// draws nothing: the app lists it so the readers hear the window and the link.
+/// Keeps pull request data up to date behind every screen that draws it. The app
+/// lists it so the readers hear the window and the link. It draws the merge
+/// buttons' menu and nothing else.
 pub struct PrData;
 
 impl Part for PrData {
     fn id(&self) -> &'static str {
         "prs"
+    }
+
+    fn draw(&self, place: Place, app: &App) -> Option<El> {
+        if let Place::Overlay = place {
+            crate::merge::float_methods(app);
+        }
+        None
     }
 
     fn seen_pr(&self, item: &SessionIndexItem, app: &App) -> Option<Option<SeenPr>> {
@@ -412,6 +420,7 @@ pub fn act(
             }
             // Whatever the reader has moved on to: the marks are the whole repo's.
             refresh_after_write(app);
+            app.act(Action::PullWritten, tx);
             changed(app, tx);
         }
         with(app, |prs, now| prs.panels.acted(view, &key, error, now));

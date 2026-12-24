@@ -2,8 +2,9 @@
 
 use rune::{Beat, Color, Easing, El, Sequence, Transition, Tx, col, el, row, text};
 use ui_base::icons::lucide;
-use ui_base::kit::{Button, Look, SHADOW_LG, Size, Variant, alert, help_only_keys, shadows};
-use ui_base::{App, Notice, NoticeKind, Shortcut, fade, keycaps, radius, shell, type_};
+use ui_base::kit::{Button, Look, SHADOW_LG, Size, Tip, Variant, alert, shadows};
+use ui_base::store::one_line;
+use ui_base::{App, Notice, NoticeKind, Shortcut, fade, hint, radius, shell, type_};
 
 use crate::stack::{Card, Stack, key};
 use crate::{delete, hover, skip, take};
@@ -132,7 +133,7 @@ fn two_lines(look: &Look, notice: &Notice, detail: &str) -> El {
         title(look, &notice.label).wrap().shrink()
     });
     if let Some(subject) = notice.subject.as_ref().filter(|s| !s.is_empty()) {
-        let subject = text(subject.clone())
+        let subject = text(one_line(subject))
             .font(type_::UI)
             .color(ink)
             .truncate()
@@ -160,7 +161,11 @@ fn buttons(app: &App, notice: &Notice, is_next: bool, done: bool) -> El {
     let worktree = notice.kind == NoticeKind::Worktree;
     // Only the top card answers to the keys, so only it names them.
     let keyed = |e: El, shortcut| match is_next {
-        true => help_only_keys(e, &keycaps(app, shortcut)).help_side(rune::Side::Bottom),
+        true => {
+            let key = format!("{}/{shortcut:?}", of.0);
+            let tip = Tip::empty().keys(hint(app, &[shortcut])).side(rune::Side::Bottom);
+            app.tip(&key, e.key(key.clone()), tip)
+        }
         false => e,
     };
 

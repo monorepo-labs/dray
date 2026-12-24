@@ -45,13 +45,15 @@ impl Comments {
     }
 
     fn land(&mut self, key: &str, plugins: &Plugins, tracker: IssueTracker, answer: Result<(), IssueUnavailable>) {
+        let draft = self.at(key);
+        draft.posting = false;
         let Err(e) = answer else {
-            self.0.remove(key);
+            // Emptied in place: a new `TextEdit` would drop the caret out of it.
+            draft.edit.set_selection(0, draft.edit.text.len());
+            draft.edit.insert("");
             return;
         };
         let why = new_issue::unanswered(plugins, &e, tracker, "posted");
-        let draft = self.at(key);
-        draft.posting = false;
         draft.failed = Some(why.unwrap_or_else(|| plugins.error_text(&e, tracker)));
     }
 }
@@ -90,6 +92,7 @@ pub fn draw(app: &App, issue: &IssueName, tracker: IssueTracker) -> El {
     let mut field = text_input(&draft.edit, LINE)
         .key(format!("comment/{key}"))
         .label("Comment")
+        .wrap_anywhere()
         .color(c.foreground)
         .placeholder("Add a comment", c.muted_foreground)
         .w_full()
@@ -99,7 +102,8 @@ pub fn draw(app: &App, issue: &IssueName, tracker: IssueTracker) -> El {
         .return_inserts_newline(true)
         .on_edit(move |app: &mut App| &mut app.part_mut::<Comments>().at(&edit).edit);
     if draft.posting {
-        field = field.disabled(true).dim(0.6);
+        // Not `disabled`, which would take the caret out of it.
+        field = field.read_only(true).dim(0.6);
     }
 
     let mut card = col()

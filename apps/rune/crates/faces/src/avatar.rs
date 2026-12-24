@@ -2,7 +2,7 @@
 //! (`lib/botAvatar.ts`).
 
 use dray_core::bots::{Bot, BotAvatar};
-use rune::{Color, oklch};
+use rune::{Color, color::oklch_wide};
 
 use crate::{COLOURS, SHAPES};
 
@@ -123,9 +123,10 @@ impl Avatar {
     }
 
     /// The body's flat fill: the palette's own, or near its lightness for a bare hue.
+    /// That one can lie outside the screen's colours, as the CSS it is mixed from does.
     pub fn fill(&self) -> Color {
         self.colour()
-            .map_or_else(|| oklch(0.68, 0.15, self.hue), |c| Color::srgb(c.fill))
+            .map_or_else(|| oklch_wide(0.68, 0.15, self.hue), |c| Color::srgb(c.fill))
     }
 }
 
