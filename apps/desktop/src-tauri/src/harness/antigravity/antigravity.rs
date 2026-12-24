@@ -81,11 +81,9 @@ pub async fn init(
     fork_from: Option<&str>,
     app: &Sink,
 ) -> Result<Session> {
-    let seq_start = if is_new_session {
-        0
-    } else {
-        next_seq_by_session_id(session_id).await?
-    };
+    // Off the log even for a new conversation: one an agent switch starts, or a
+    // retry after a failed start, carries on this session's log.
+    let seq_start = next_seq_by_session_id(session_id).await?;
     let open = if is_new_session {
         Open::New
     } else {

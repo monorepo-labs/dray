@@ -150,6 +150,16 @@ three routes back:
 Deltas are dropped, being previews; a reconnect retires any half-drawn one. The
 socket retries every second while anything listens.
 
+**A send whose reply was lost is looked for before it goes again** (#2494,
+[lostSends.ts](src/lib/lostSends.ts), the iPhone's rule in `Store.swift`). The
+request may have landed with only its answer gone, so the same words sent again
+ask that server first. A message counts as landed where the queue or the log
+holds it past what was held when it went out; a start, where its session's log
+holds a prompt, since the row is written before the agent starts. A start with
+no row yet goes again under its first id, and the server answers a second start
+of one id with the first's session. A refusal is an answer, and is never looked
+for.
+
 ## Files
 
 `GET /file?token=…&path=…` on the same port serves what `convertFileSrc` serves
