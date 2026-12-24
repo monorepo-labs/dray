@@ -28,6 +28,14 @@ impl Slot {
     }
 }
 
+/// A call answered by something other than the wire: where its one answer goes,
+/// and what drops it.
+pub fn cancellable(done: impl FnOnce(Reply) + Send + 'static) -> (impl FnOnce(Reply) + Send + 'static, Cancel) {
+    let slot = Slot::new(done);
+    let call = Cancel::new(slot.clone(), None);
+    (move |reply| slot.answer(reply), call)
+}
+
 /// Drops the call it came with. Letting go of it does nothing.
 pub struct Cancel {
     slot: Slot,
