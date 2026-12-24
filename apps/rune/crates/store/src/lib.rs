@@ -17,7 +17,7 @@ pub mod worktree;
 use std::collections::{HashMap, HashSet};
 
 use dray_core::bots::{Bot, BotPreview};
-use dray_core::events::{AgentEvent, AgentEventPayload as P, BackgroundTask};
+use dray_core::events::{AgentEvent, AgentEventPayload as P, BackgroundTask, BlockType, DeltaEvent};
 use dray_core::harness::Harness;
 use dray_core::projects::Project;
 use dray_core::store::{SessionIndexItem, SessionPage, SessionSnapshot, SessionStatus};
@@ -75,6 +75,9 @@ pub struct Store {
     /// Open permission and question cards, oldest first.
     pub asks: Vec<AgentEvent>,
     pub tasks: HashMap<String, Vec<BackgroundTask>>,
+    /// The chats waiting for the model to say something, and how much it has
+    /// thought meanwhile, in tokens.
+    pub working: HashMap<String, u64>,
     /// Prompts typed mid-turn, as `queue_changed` carries them.
     pub queued: HashMap<String, Value>,
     /// The Files view's tabs. Written by the `files` part alone.
@@ -327,6 +330,7 @@ impl Store {
                     self.patch(id, |i| i.modified = modified.into());
                 }
                 if status != SessionStatus::InProgress {
+                    self.working.remove(id);
                     if let Some(chat) = self.chats.get_mut(id) {
                         chat.stopped();
                     }
@@ -359,6 +363,7 @@ impl Store {
                 self.statuses.remove(id);
                 self.unread_working.remove(id);
                 self.tasks.remove(id);
+                self.working.remove(id);
                 self.queued.remove(id);
                 self.secret_asks.remove(id);
                 self.picked.remove(id);
@@ -406,6 +411,7 @@ impl Store {
 
     fn agent_event(&mut self, event: AgentEvent) {
         let id = event.session_id.clone();
+        self.wait(&event);
         match &event.payload {
             P::PermissionRequested { .. } | P::QuestionsAsked { .. } => {
                 if !self.asks.iter().any(|a| a.id == event.id) {
@@ -426,6 +432,7 @@ impl Store {
                     self.tasks.insert(id.clone(), tasks.clone());
                 }
                 if let Some(chat) = self.chats.get_mut(&id) {
+                    chat.moved_on = true;
                     chat.version += 1;
                 }
                 return;
@@ -451,6 +458,37 @@ impl Store {
         }
         if let Some(chat) = self.chats.get_mut(&id) {
             chat.event(event);
+        }
+    }
+
+    /// Starts and ends the wait for the model. A block that draws ends it, bar
+    /// fx's: its calls arrive whole, with nothing said before them, so there the
+    /// wait is the turn.
+    fn wait(&mut self, event: &AgentEvent) {
+        let id = &event.session_id;
+        match &event.payload {
+            P::ModelRequestStarted | P::UserMessage { .. } => {
+                self.working.insert(id.clone(), 0);
+            }
+            // The same payload carries every other count, so only a reading counts.
+            P::UsageUpdate(usage) => {
+                if let (Some(tokens), Some(thought)) = (self.working.get_mut(id), usage.reasoning_tokens) {
+                    *tokens = thought;
+                }
+            }
+            P::TurnCompleted { .. } => {
+                self.working.remove(id);
+            }
+            P::Delta(DeltaEvent::BlockStart { block_type, .. })
+                if event.subagent.is_none() && event.harness != Harness::Fx =>
+            {
+                if *block_type == BlockType::Thinking {
+                    self.working.insert(id.clone(), 0);
+                } else {
+                    self.working.remove(id);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -512,6 +550,7 @@ impl Store {
     fn asks_moved(&mut self, id: &str) {
         self.list_version += 1;
         if let Some(chat) = self.chats.get_mut(id) {
+            chat.moved_on = true;
             chat.version += 1;
         }
     }
@@ -733,6 +772,52 @@ mod tests {
         });
         store.event("agent_event", &event_json("s", "2", 0, decided));
         assert_eq!(store.attention(), 0);
+    }
+
+    fn block(kind: &str, harness: &str) -> Value {
+        let mut e = event_json(
+            "s",
+            "",
+            0,
+            json!({
+                "type": "delta", "delta": "block_start", "block": { "messageId": "m", "index": 0 }, "blockType": { "type": kind }
+            }),
+        );
+        e["harness"] = json!(harness);
+        e
+    }
+
+    #[test]
+    fn a_wait_lasts_until_a_block_that_draws() {
+        let mut store = store();
+        let live = |p: Value| event_json("s", "", 0, p);
+        store.event("agent_event", &live(json!({ "type": "user_message", "text": "hi" })));
+        assert_eq!(store.working.get("s"), Some(&0), "a prompt going out starts one");
+        store.event("agent_event", &live(json!({ "type": "turn_started" })));
+        assert!(store.working.contains_key("s"));
+        store.event(
+            "agent_event",
+            &live(json!({ "type": "usage_update", "reasoningTokens": 40 })),
+        );
+        assert_eq!(store.working.get("s"), Some(&40));
+        store.event(
+            "agent_event",
+            &live(json!({ "type": "usage_update", "reasoningTokens": null })),
+        );
+        assert_eq!(
+            store.working.get("s"),
+            Some(&40),
+            "another count says nothing of thinking"
+        );
+        store.event("agent_event", &block("thinking", "claude_code"));
+        assert_eq!(store.working.get("s"), Some(&0));
+        store.event("agent_event", &block("text", "fx"));
+        assert!(store.working.contains_key("s"), "fx says nothing before a call");
+        store.event("agent_event", &block("text", "claude_code"));
+        assert!(!store.working.contains_key("s"));
+        store.event("agent_event", &live(json!({ "type": "model_request_started" })));
+        store.event("session_status", &json!({ "sessionId": "s", "status": "idle" }));
+        assert!(!store.working.contains_key("s"), "a stop ends it");
     }
 
     #[test]
