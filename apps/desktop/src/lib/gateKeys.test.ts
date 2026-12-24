@@ -2,12 +2,12 @@ import { beforeEach, expect, test, vi } from "vitest";
 
 import { gateKey } from "@/lib/gateKeys";
 
-type Button = { focus: () => void };
+type Button = { focus: (options?: FocusOptions) => void };
 let focused: unknown;
 const button = (): Button => ({ focus: () => (focused = undefined) });
 const [first, second, last] = [button(), button(), button()];
 const all = [first, second, last];
-for (const b of all) b.focus = () => void (focused = b);
+for (const b of all) b.focus = (options) => void (focused = options?.focusVisible && b);
 const gate = { contains: (n: unknown) => all.includes(n as Button), querySelectorAll: () => all } as unknown as Element;
 const app = {};
 

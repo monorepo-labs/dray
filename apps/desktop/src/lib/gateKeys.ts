@@ -17,5 +17,6 @@ export function gateKey(e: Key, gate: Element | null) {
   e.preventDefault();
   if (!gate || e.key !== "Tab") return;
   const stops = [...gate.querySelectorAll<HTMLElement>("button:not([disabled])")];
-  stops[nextStop(stops.indexOf(e.target as HTMLElement), stops.length, e.shiftKey)]?.focus();
+  // WebKit draws no ring for a script's focus once a click opened the gate.
+  stops[nextStop(stops.indexOf(e.target as HTMLElement), stops.length, e.shiftKey)]?.focus({ focusVisible: true });
 }
