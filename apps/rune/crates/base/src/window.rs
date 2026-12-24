@@ -30,7 +30,8 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
 /// An app whose text is drawn as the page's is: `-webkit-font-smoothing: antialiased`,
 /// which means something on a Mac alone. Elsewhere Rune already draws as Chromium does.
 pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
-    let host = hearing(Host::new(spec));
+    // Recording a digit row listens for modifiers held on their own.
+    let host = hearing(Host::new(spec)).modifier_keys();
     if cfg!(target_os = "macos") {
         host.font_smoothing(FontSmoothing::Off)
     } else {
@@ -148,7 +149,8 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         reduced_motion: cx.system_reduced_motion(),
         software: draws_in_software(cx),
         scale: cx.env().scale,
-        focused: cx.window_focused(),
+        // As `App::window_focus` was last told: Rune's own says no until the first focus.
+        focused: app.window.get().focused,
     });
     ui_faces::reduce_motion(cx.is_reduced_motion());
     // A focused field that goes takes its focus with it, as in a browser. Rune
