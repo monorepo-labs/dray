@@ -1,11 +1,11 @@
 //! One task's row: its face, its title, its pull request, and Merge once GitHub
 //! says it can land.
 
-use rune::{Color, Cursor, El, Key, LoopSpec, Side, TextStyle, Tx, col, el, icon, row, text};
-use ui_base::dray_core::github::{PrChecksState, PrMark, PrMarkState};
+use rune::{Color, Cursor, El, Key, Side, TextStyle, Tx, col, el, icon, row, text};
+use ui_base::dray_core::github::{PrMark, PrMarkState};
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::faces::{Face, Mood, Orb, OrbState};
-use ui_base::icons::{hero, lucide};
+use ui_base::icons::{self, checks_running, hero, lucide, machine_mark};
 use ui_base::kit::{At, Button, Size, Variant, focus_ring, shadows};
 use ui_base::{Action, App, error_text, fade, json, radius, type_};
 use ui_prs::{MergeMethod, PrStatus, pr_status, ready_to_merge, tone_ink};
@@ -76,7 +76,7 @@ pub fn task(app: &App, r: &CrewRow, guides: &[bool], opens: bool) -> El {
         .gap(8.0)
         .children(face)
         .child(title(app, r, ink, lit, settles))
-        .children(crate::machine(app, &id).map(|m| machine(app, &m.name)))
+        .children(crate::machine(app, &id).and_then(|m| machine_mark(app.look(), &m.name)))
         .children(r.serving.first().map(|port| {
             let on: Vec<_> = r.serving.iter().map(|p| format!("localhost:{p}")).collect();
             text(format!(":{port}"))
@@ -249,34 +249,15 @@ fn buttons(app: &App, id: &str, lit: bool, settles: bool) -> El {
         })
 }
 
-/// A server glyph for a task on another machine, the name in its tooltip.
-fn machine(app: &App, name: &str) -> El {
-    let says = format!("Runs on {name}");
-    row()
-        .role("img")
-        .label(says.clone())
-        .child(icon(&lucide::SERVER, 12.0).color(app.look().c.muted_foreground))
-        .help(says)
-        .help_side(Side::Bottom)
-}
-
 /// The pull request's mark and number, which open it.
 fn pr_button(app: &App, id: &str, pr: &PrMark, status: PrStatus) -> El {
     let look = app.look();
     let c = &look.c;
     let conflict = status == PrStatus::Conflict;
     let glyph = if status == PrStatus::ChecksRunning {
-        icon(&lucide::CIRCLE_DASHED, 14.0)
-            .color(c.accent_command)
-            .looping(LoopSpec::rotation(3.0))
+        checks_running(look, 14.0)
     } else {
-        let (glyph, ink) = match (pr.state, pr.is_draft) {
-            (PrMarkState::Merged, _) => (&lucide::GIT_MERGE, c.accent_merged),
-            (_, true) => (&lucide::GIT_PULL_REQUEST_DRAFT, c.muted_foreground),
-            _ => (&lucide::GIT_PULL_REQUEST, c.accent_add),
-        };
-        let failing = pr.checks_state == PrChecksState::Failing && pr.state == PrMarkState::Open;
-        icon(glyph, 14.0).color(if failing { c.destructive } else { ink })
+        icons::PrMark::of(pr).icon(look, 14.0, 1.5)
     };
     let ring = rune::Shadow {
         x: 0.0,
@@ -316,13 +297,7 @@ fn pr_button(app: &App, id: &str, pr: &PrMark, status: PrStatus) -> El {
         .radius(4.0)
         .cursor(Cursor::Pointer)
         .hover_group()
-        // Lucide draws at 2px; a list's marks are 1.5.
-        .child(
-            row()
-                .size(14.0, 14.0)
-                .child(glyph.icon_stroke_scale(0.75))
-                .children(dot),
-        )
+        .child(row().size(14.0, 14.0).child(glyph).children(dot))
         .child(number)
         .help(help)
         .help_side(Side::Bottom)

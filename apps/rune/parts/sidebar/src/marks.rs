@@ -7,11 +7,8 @@ use std::collections::{HashMap, HashSet};
 use ui_base::App;
 use ui_base::dray_core::github::{PrChecksState, PrMark, PrMarkState};
 use ui_base::dray_core::store::{SessionIndexItem, SessionStatus};
-use ui_base::icons::lucide;
-use ui_base::rune::{Color, Icon};
 use ui_base::store::Store;
 use ui_base::store::order::Mark;
-use ui_base::theme::Theme;
 
 /// The pull request on a task's branch, off the marks held for its repo.
 pub fn pull<'a>(app: &'a App, item: &SessionIndexItem) -> Option<&'a PrMark> {
@@ -30,55 +27,6 @@ pub fn standing(pr: &PrMark) -> Mark {
 
 pub fn running(pr: &PrMark) -> bool {
     matches!(pr.checks_state, PrChecksState::Running)
-}
-
-/// A pull request as a row draws it (`PrStateIcon.tsx`).
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub struct Pull {
-    pub number: u64,
-    merged: bool,
-    draft: bool,
-    /// Only while it is open: a merged one's checks are history.
-    failing: bool,
-}
-
-impl Pull {
-    pub fn read(pr: &PrMark) -> Pull {
-        let merged = matches!(pr.state, PrMarkState::Merged);
-        Pull {
-            number: pr.number,
-            merged,
-            draft: pr.is_draft,
-            failing: !merged && matches!(pr.checks_state, PrChecksState::Failing),
-        }
-    }
-
-    pub fn icon(&self) -> &'static Icon {
-        match (self.merged, self.draft) {
-            (true, _) => &lucide::GIT_MERGE,
-            (_, true) => &lucide::GIT_PULL_REQUEST_DRAFT,
-            _ => &lucide::GIT_PULL_REQUEST,
-        }
-    }
-
-    pub fn ink(&self, look: &Theme) -> Color {
-        match (self.failing, self.merged, self.draft) {
-            (true, ..) => look.c.destructive,
-            (_, true, _) => look.c.accent_merged,
-            (.., true) => look.c.muted_foreground,
-            _ => look.c.accent_add,
-        }
-    }
-
-    pub fn label(&self) -> String {
-        let state = match (self.merged, self.draft) {
-            (true, _) => "Merged",
-            (_, true) => "Draft",
-            _ => "Open",
-        };
-        let checks = if self.failing { ", checks failing" } else { "" };
-        format!("{state}{checks}")
-    }
 }
 
 /// The session `item` hangs under: its parent while that is here, else the one
@@ -171,20 +119,5 @@ mod tests {
         child.adopted_by = Some("bot".into());
         let items = [item("bot", None, false), parent, child];
         assert_eq!(working(&items, &[], &["c"]), ["bot"]);
-    }
-
-    #[test]
-    fn a_mark_says_failing_only_while_it_is_open() {
-        let mark = |state: &str, draft: bool, checks: &str| {
-            let pr: PrMark = serde_json::from_value(ui_base::json!({
-                "number": 7, "url": "", "headRefName": "b", "isDraft": draft,
-                "state": state, "checksState": checks,
-            }))
-            .unwrap();
-            Pull::read(&pr).label()
-        };
-        assert_eq!(mark("OPEN", false, "CLEAR"), "Open");
-        assert_eq!(mark("OPEN", true, "FAILING"), "Draft, checks failing");
-        assert_eq!(mark("MERGED", false, "FAILING"), "Merged");
     }
 }

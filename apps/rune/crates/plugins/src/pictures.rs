@@ -3,45 +3,37 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use base64::Engine;
 use rune::Pixels;
 use rune::image::{Image, ImageCache, ImageError};
 use ui_base::App;
 
 use crate::Market;
 
-/// The side a mark is drawn at, for the ones that are vectors.
-const ICON: f32 = 20.0;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Listings' own marks, which arrive as `data:` URLs, and their authors' faces,
-/// which GitHub serves. React leaves both to `<img>`.
+/// Listings' authors' faces, which GitHub serves.
 #[derive(Default)]
 pub struct Pictures {
     cache: Option<ImageCache>,
-    icons: HashMap<String, Image>,
     faces: HashMap<String, Image>,
 }
 
 impl Pictures {
-    /// A listing's `icon`, by the URL itself. Empty until decoded.
-    pub fn icon(&self, url: &str) -> Option<&Pixels> {
-        self.icons.get(url).map(Image::pixels)
-    }
-
     /// A GitHub login's face. Empty until fetched, and for good where there is none.
     pub fn face(&self, login: &str) -> Option<&Pixels> {
         self.faces.get(login).map(Image::pixels)
     }
 
-    /// Reads what the listings name and is not held, and tries a face that failed again.
+    /// Fetches the faces not held, and tries one that failed again.
     pub fn load(app: &mut App) {
         let handle = app.handle();
         let market = app.part_mut::<Market>();
         let listings = market.listings.as_deref().unwrap_or_default();
         let held = &mut market.pictures;
         // A snapshot has no network, so it draws the disc a face lands on.
-        let faces = market.faces && handle.is_some();
+        if !market.faces || handle.is_none() {
+            return;
+        }
         let cache = held.cache.get_or_insert_with(|| {
             ImageCache::new(Arc::new(move || {
                 if let Some(handle) = &handle {
@@ -49,16 +41,7 @@ impl Pictures {
                 }
             }))
         });
-        for l in listings {
-            if let Some(url) = &l.icon
-                && !held.icons.contains_key(url)
-                && let Some((mime, bytes)) = data_url(url)
-            {
-                held.icons.insert(url.clone(), cache.load_mime(bytes, &mime, ICON, 2.0));
-            }
-            if !faces || l.kind != "sandbox" {
-                continue;
-            }
+        for l in listings.iter().filter(|l| l.kind == "sandbox") {
             if let Some(failed) = held.faces.get(&l.author).filter(|f| f.error().is_some()) {
                 cache.evict(failed.id());
                 held.faces.remove(&l.author);
@@ -78,19 +61,6 @@ impl Pictures {
         }
         self.faces.insert(login.into(), face);
     }
-
-    /// Waits for every mark, so a snapshot draws them on its first frame.
-    pub fn settle(&self) {
-        for icon in self.icons.values() {
-            let _ = icon.wait();
-        }
-    }
-}
-
-fn data_url(url: &str) -> Option<(String, Vec<u8>)> {
-    let (mime, body) = url.strip_prefix("data:")?.split_once(";base64,")?;
-    let bytes = base64::engine::general_purpose::STANDARD.decode(body).ok()?;
-    Some((mime.into(), bytes))
 }
 
 fn fetch(cache: &ImageCache, login: &str) -> Image {
@@ -129,19 +99,4 @@ fn runtime() -> &'static tokio::runtime::Runtime {
             .build()
             .expect("could not start the pictures' runtime")
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_data_url_is_its_type_and_bytes() {
-        let (mime, bytes) = data_url("data:image/svg+xml;base64,PHN2Zy8+").unwrap();
-        assert_eq!(
-            (mime.as_str(), bytes.as_slice()),
-            ("image/svg+xml", b"<svg/>".as_slice())
-        );
-        assert!(data_url("https://example.com/icon.png").is_none());
-    }
 }

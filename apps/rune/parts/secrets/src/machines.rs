@@ -3,7 +3,7 @@
 
 use rune::{Icon, SecretString, Tx};
 use ui_base::dray_core::vault::{Keeper, VaultState};
-use ui_base::icons::dray;
+use ui_base::icons::{Machine, ServerKind, machine_glyph, machine_named};
 use ui_base::{App, Reply, Value, error_text, json};
 use ui_vault::{LOCAL, Sealed, server_of_session, vault};
 
@@ -31,22 +31,23 @@ pub fn opening(app: &App, ask: &Ask, on_task: bool) -> String {
 
 /// The laptop for this one, the boat for a sandbox, the rack for any other.
 pub fn mark(app: &App, server: &str) -> &'static Icon {
-    let boat = || app.cloud.server(server).is_some_and(|s| s.kind == "boat");
-    match server {
-        LOCAL => &dray::LAPTOP,
-        _ if boat() => &dray::BOAT,
-        _ => &dray::SERVERS,
-    }
+    let kind = app.cloud.server(server).map(|s| ServerKind::from_wire(&s.kind));
+    machine_glyph(server == LOCAL, kind)
 }
 
 /// [`mark`] for a machine known by the name a card recorded.
 pub fn mark_named(app: &App, name: &str) -> &'static Icon {
-    if let Some(server) = app.cloud.servers().iter().find(|s| s.name == name) {
-        return mark(app, &server.id);
-    }
-    // Both, whichever this is: another client may have written the line.
-    let here = matches!(name, "Mac" | "this machine");
-    mark(app, if here { LOCAL } else { name })
+    let servers = app.cloud.servers();
+    let known: Vec<_> = servers
+        .iter()
+        .map(|s| Machine {
+            id: &s.id,
+            name: &s.name,
+            local: s.id == LOCAL,
+            kind: Some(ServerKind::from_wire(&s.kind)),
+        })
+        .collect();
+    machine_named(name, &known)
 }
 
 /// Goes on once the machine `session` runs on is up: a sandbox asleep wakes
