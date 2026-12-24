@@ -1,12 +1,27 @@
-//! What the app knows, folded from the wire. No drawing and no I/O: an event
-//! that needs a read answers with the [`Read`]s to make, and the caller hands
-//! the replies back.
+//! What the app knows, folded from the wire. No drawing and no I/O: whatever a
+//! change needs done is an [`Effect`] left for the app, which makes the calls and
+//! hands the replies back.
 //!
 //! Holds what several parts share. State only one part reads lives in that part.
 
 pub mod chat;
+mod cloud;
+mod early;
+pub mod effect;
+mod events;
 pub mod fixture;
+mod keep;
+mod load;
+mod lost;
+pub mod older;
 pub mod order;
+pub mod picks;
+pub mod place;
+mod provisional;
+mod resync;
+mod seen;
+mod send;
+pub mod servers;
 pub mod time;
 
 use std::collections::{HashMap, HashSet};
@@ -14,11 +29,19 @@ use std::collections::{HashMap, HashSet};
 use dray_core::bots::{Bot, BotPreview};
 use dray_core::events::{AgentEvent, AgentEventPayload as P, BackgroundTask};
 use dray_core::projects::Project;
-use dray_core::store::{SessionIndexItem, SessionPage, SessionSnapshot, SessionStatus};
+use dray_core::store::{SessionIndexItem, SessionStatus};
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Value, json};
 
-pub use chat::{Chat, Load, Streaming};
+pub use chat::{Chat, Load, Preview, Retry, Streaming};
+pub use effect::{Announcement, Channel, Dismissed, Effect, GiveBack, Kind, Prompt};
+pub use lost::{StartFrom, Started, unreached, words_of};
+pub use picks::{ComposerPrefs, Control, Controls, Pick};
+pub use provisional::is_provisional;
+pub use seen::Looking;
+pub use send::{Queued, images_of};
+
+use servers::{LOCAL, Servers, server_of};
 
 /// Turns a transcript opens with. React's `FIRST_MOUNT`.
 pub const FIRST_TURNS: u32 = 8;
@@ -32,15 +55,14 @@ pub enum Link {
     Down(String),
 }
 
-/// Something to ask the server for.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One of the lists the sidebar is drawn from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Read {
     Sessions,
     Settled,
     Projects,
     Bots,
     Previews,
-    Transcript(String),
 }
 
 #[derive(Default)]
@@ -58,18 +80,74 @@ pub struct Store {
     /// Open permission and question cards, oldest first.
     pub asks: Vec<AgentEvent>,
     pub tasks: HashMap<String, Vec<BackgroundTask>>,
-    /// Prompts typed mid-turn, as `queue_changed` carries them.
-    pub queued: HashMap<String, Value>,
+    /// The ports each session's tasks serve on.
+    pub serving: HashMap<String, Vec<u16>>,
+    /// Prompts waiting behind the running turn, oldest first.
+    pub queued: HashMap<String, Vec<Queued>>,
+    /// Sessions whose turn began before the one ahead of it was read.
+    pub unread_working: HashSet<String>,
+    /// What the composer's controls hold.
+    pub controls: Controls,
+    /// The project a new task starts in, or a stand-in from [`place`].
+    pub project: Option<String>,
+    /// The pick whose project is being cloned for a start.
+    pub cloning: Option<String>,
+    /// The space the window shows, whose tasks alone may be announced.
+    pub space: Option<String>,
+    /// The reader's last action that failed, said over the composer.
+    pub error: Option<String>,
     /// Moves with anything the sidebar draws.
     pub list_version: u64,
-    statuses: HashMap<String, SessionStatus>,
+    /// Which machine each session is on.
+    pub servers: Servers,
+
+    pub(crate) now: i64,
+    pub(crate) selected: Option<String>,
+    /// Moves each time the reader goes somewhere, so what was asked for from
+    /// one place does not report into another.
+    pub(crate) moves: u64,
+    pub(crate) statuses: HashMap<String, SessionStatus>,
+    /// The servers' own word alone, where `statuses` also holds a send's guess.
+    pub(crate) server_statuses: HashMap<String, SessionStatus>,
+    /// Turns with nothing to show yet, and how much their thinking holds.
+    pub(crate) working: HashMap<String, u64>,
     /// Sessions waiting on a secret or the vault. Their cards are in the log,
     /// so only who is waiting is kept.
-    secret_asks: HashMap<String, HashSet<String>>,
+    pub(crate) secret_asks: HashMap<String, HashSet<String>>,
+    pub(crate) deleted: HashSet<String>,
+    /// Counts what is heard, so a slower read can tell what overtook it.
+    pub(crate) clock: u64,
+    /// When each session's entry last moved here.
+    writes_at: HashMap<String, u64>,
+    titles: HashMap<String, Title>,
+    /// Settled here before the settled list was ever read.
+    put_away: Vec<SessionIndexItem>,
+    pub(crate) effects: Vec<Effect>,
+    pub(crate) picks: picks::Picks,
+    pub(crate) loads: load::Loads,
+    pub(crate) sends: send::Sends,
+    pub(crate) seen: seen::Seen,
+    pub(crate) early: early::Early,
+    pub(crate) kept: keep::Kept,
+    pub(crate) cloud: cloud::Cloud,
+    pub(crate) writes: older::Writes,
+}
+
+/// The last title heard for a session, and when.
+struct Title {
+    at: u64,
+    title: String,
+    locked: bool,
 }
 
 impl Store {
+    /// A session wherever it is held: a list, else its open transcript.
     pub fn session(&self, id: &str) -> Option<&SessionIndexItem> {
+        let open = || self.chats.get(id).and_then(|c| c.item.as_ref());
+        self.listed_item(id).or_else(open)
+    }
+
+    pub(crate) fn listed_item(&self, id: &str) -> Option<&SessionIndexItem> {
         self.sessions
             .iter()
             .chain(self.settled.iter().flatten())
@@ -85,6 +163,11 @@ impl Store {
     pub fn status_of(&self, id: &str) -> SessionStatus {
         let known = self.statuses.get(id).copied();
         known.or_else(|| self.session(id).map(|i| i.status)).unwrap_or_default()
+    }
+
+    /// Whether a turn is running, a send's own word on it included.
+    pub fn busy(&self, id: &str) -> bool {
+        self.status_of(id) == SessionStatus::InProgress
     }
 
     /// A permission, question or secret card is open on it.
@@ -126,6 +209,7 @@ impl Store {
     pub fn connected(&mut self) {
         self.link = Link::Up;
         self.list_version += 1;
+        self.sync_models();
     }
 
     pub fn dropped(&mut self, reason: String) {
@@ -133,29 +217,127 @@ impl Store {
         self.list_version += 1;
     }
 
+    /// Asks for one of the lists again.
+    pub fn read(&mut self, read: Read) {
+        self.read_from(LOCAL, read);
+    }
+
+    pub(crate) fn read_from(&mut self, server: &str, read: Read) {
+        let (cmd, args) = match read {
+            Read::Sessions => ("list_session_index_items", json!({ "archived": false })),
+            Read::Settled => ("list_session_index_items", json!({ "archived": true })),
+            Read::Projects => ("list_projects", json!({})),
+            Read::Bots => ("list_bots", json!({})),
+            Read::Previews => {
+                let chats = self.bots.iter().filter_map(|b| self.bot_session(b));
+                let ours = chats.map(|s| &s.session_id).filter(|id| self.servers.of(id) == server);
+                let ids: Vec<&String> = ours.collect();
+                if ids.is_empty() {
+                    return;
+                }
+                ("bot_previews", json!({ "sessionIds": ids }))
+            }
+        };
+        let (from, at) = (server.to_string(), self.clock);
+        self.call_server(server.into(), cmd, args, move |store, reply| {
+            let list = match reply {
+                Ok(list) => list,
+                Err(e) => {
+                    log::warn!("{read:?}: {e}");
+                    // An offline machine has a notice of its own.
+                    if from == LOCAL && matches!(read, Read::Sessions | Read::Settled) {
+                        store.error = Some(e);
+                    }
+                    return;
+                }
+            };
+            match read {
+                Read::Sessions | Read::Settled => store.land_list(&from, read == Read::Settled, list, at),
+                Read::Projects => store.land_projects_of(&from, list),
+                Read::Bots => store.land_bots_of(&from, list),
+                Read::Previews => return store.land_previews(list),
+            }
+            store.read_from(&from, Read::Previews);
+        });
+    }
+
     pub fn land_sessions(&mut self, reply: Value) {
-        if let Some(sessions) = read("the session list", reply) {
-            self.sessions = sessions;
-            self.listed = true;
-            self.list_version += 1;
-        }
+        self.land_list(LOCAL, false, reply, self.clock);
     }
 
     pub fn land_settled(&mut self, reply: Value) {
-        self.settled = read("the settled list", reply).or(self.settled.take());
+        self.land_list(LOCAL, true, reply, self.clock);
+    }
+
+    /// `server`'s share of a list, read when `clock` stood at `at`. Replies and
+    /// events leave a server on separate queues, so a row that moved here since
+    /// stays: taken whole, the read brought a settled one back.
+    fn land_list(&mut self, server: &str, settled: bool, reply: Value, at: u64) {
+        let Some(mut rows) = read::<Vec<SessionIndexItem>>("the session list", reply) else {
+            return;
+        };
+        for row in &mut rows {
+            self.retitle(row, at);
+            self.servers.note(&row.session_id, server);
+            // A pick moved while this server was out of reach sent no event here.
+            // Ours mirror every send of our own, so one that differs moved elsewhere.
+            let was = self.listed_item(&row.session_id);
+            if was.is_some_and(|was| was.model != row.model || was.effort != row.effort) {
+                self.follow_model(row);
+            }
+            // Marked read here on an older row, a running task would stay idle
+            // for its whole turn.
+            let id = &row.session_id;
+            let read_here = self.statuses.get(id) == Some(&SessionStatus::Idle);
+            if row.status == SessionStatus::InProgress && read_here && !self.server_statuses.contains_key(id) {
+                self.set_status(id, row.status);
+            }
+        }
+        rows.retain(|i| !self.moved_since(&i.session_id, at));
+        let held = match settled {
+            true => self
+                .settled
+                .take()
+                .unwrap_or_else(|| std::mem::take(&mut self.put_away)),
+            false => std::mem::take(&mut self.sessions),
+        };
+        let stays = |i: &SessionIndexItem| server_of(&i.cwd) != server || self.moved_since(&i.session_id, at);
+        rows.extend(held.into_iter().filter(stays));
+        match settled {
+            true => self.settled = Some(rows),
+            false => {
+                self.sessions = rows;
+                self.listed = true;
+            }
+        }
         self.list_version += 1;
+        self.keep_cloud_chats();
     }
 
     pub fn land_projects(&mut self, reply: Value) {
-        if let Some(projects) = read("the projects", reply) {
-            self.projects = projects;
+        self.land_projects_of(LOCAL, reply);
+    }
+
+    fn land_projects_of(&mut self, server: &str, reply: Value) {
+        if let Some(projects) = read::<Vec<Project>>("the projects", reply) {
+            self.projects.retain(|p| server_of(&p.path) != server);
+            self.projects.extend(projects);
+            // A launch whose first read beat the server to it picked nothing.
+            if server == LOCAL && self.project.is_none() {
+                self.project = self.last_project();
+            }
             self.list_version += 1;
         }
     }
 
     pub fn land_bots(&mut self, reply: Value) {
-        if let Some(bots) = read("the bots", reply) {
-            self.bots = bots;
+        self.land_bots_of(LOCAL, reply);
+    }
+
+    fn land_bots_of(&mut self, server: &str, reply: Value) {
+        if let Some(bots) = read::<Vec<Bot>>("the bots", reply) {
+            self.bots.retain(|b| server_of(&b.path) != server);
+            self.bots.extend(bots);
             self.list_version += 1;
         }
     }
@@ -172,259 +354,67 @@ impl Store {
         self.chats.entry(id.to_string()).or_default()
     }
 
-    pub fn land_transcript(&mut self, id: &str, reply: Result<Value, String>) {
-        let chat = self.open(id);
-        let snapshot = match reply {
-            Ok(Value::Null) => Err("Session not found.".to_string()),
-            Ok(reply) => serde_json::from_value::<SessionSnapshot>(reply).map_err(|e| e.to_string()),
-            Err(e) => Err(e),
-        };
-        match snapshot {
-            Ok(snapshot) => chat.land(snapshot),
-            Err(e) if chat.load == Load::Ready => log::warn!("could not catch {id} up: {e}"),
-            Err(e) => {
-                chat.load = Load::Failed(e);
-                chat.version += 1;
-            }
+    /// Marks a session's entry as moved here, over any read already out.
+    pub(crate) fn note_write(&mut self, id: &str) {
+        self.clock += 1;
+        self.writes_at.insert(id.into(), self.clock);
+    }
+
+    pub(crate) fn moved_since(&self, id: &str, at: u64) -> bool {
+        self.writes_at.get(id).is_some_and(|moved| *moved > at)
+    }
+
+    /// Puts a title heard since the read was asked for over the one it brought.
+    /// One made by Dray never undoes a rename.
+    pub(crate) fn retitle(&self, item: &mut SessionIndexItem, at: u64) {
+        if let Some(heard) = self.titles.get(&item.session_id)
+            && heard.at > at
+            && (heard.locked || !item.title_locked)
+        {
+            (item.title, item.title_locked) = (heard.title.clone(), heard.locked);
         }
     }
 
-    pub fn land_older(&mut self, id: &str, reply: Result<Value, String>) {
-        let chat = self.open(id);
-        match reply.and_then(|r| serde_json::from_value::<SessionPage>(r).map_err(|e| e.to_string())) {
-            Ok(page) => chat.land_older(page),
-            Err(e) => {
-                chat.loading_older = false;
-                chat.version += 1;
-                log::warn!("could not read further back in {id}: {e}");
-            }
-        }
-    }
-
-    /// Folds one server event in, and answers what now has to be read.
-    /// `selected` is the session on screen, whose finished turn is read at once.
-    pub fn event(&mut self, name: &str, payload: &Value) -> Vec<Read> {
-        let id = payload["sessionId"].as_str().unwrap_or_default();
-        match name {
-            "agent_event" => {
-                if let Some(event) = read::<AgentEvent>("an event", payload.clone()) {
-                    self.agent_event(event);
-                }
-            }
-            "live_state" => return self.live_state(payload),
-            "session_status" => {
-                let Some(status) = read::<SessionStatus>("a status", payload["status"].clone()) else {
-                    return Vec::new();
-                };
-                self.statuses.insert(id.into(), status);
-                if let Some(modified) = payload["modified"].as_str() {
-                    self.patch(id, |i| i.modified = modified.into());
-                }
-                if status != SessionStatus::InProgress {
-                    if let Some(chat) = self.chats.get_mut(id) {
-                        chat.stopped();
-                    }
-                    self.strand(id);
-                    if self.session(id).is_some_and(|i| self.bot_at(&i.cwd).is_some()) {
-                        return vec![Read::Previews];
-                    }
-                }
-            }
-            "session_title" => {
-                let (title, locked) = (
-                    payload["title"].as_str().unwrap_or_default(),
-                    payload["titleLocked"] == true,
-                );
-                // A generated title can land after the reader's own rename.
-                self.patch(id, |i| {
-                    if locked || !i.title_locked {
-                        i.title = title.into();
-                        i.title_locked |= locked;
-                    }
-                });
-            }
-            "session_created" | "session_changed" | "session_model_changed" => {
-                if let Some(item) = read::<SessionIndexItem>("a session", payload.clone()) {
-                    self.place(item);
-                }
-            }
-            "session_deleted" => {
-                self.sessions.retain(|i| i.session_id != id);
-                self.settled.iter_mut().for_each(|s| s.retain(|i| i.session_id != id));
-                self.asks.retain(|a| a.session_id != id);
-                self.chats.remove(id);
-                self.statuses.remove(id);
-                self.tasks.remove(id);
-                self.queued.remove(id);
-                self.secret_asks.remove(id);
-            }
-            "queue_changed" => {
-                self.queue(payload);
-                if let Some(chat) = self.chats.get_mut(id) {
-                    chat.version += 1;
-                }
-            }
-            "projects_changed" => return vec![Read::Projects],
-            "bots_changed" | "account_changed" => return vec![Read::Bots],
-            _ => return Vec::new(),
-        }
-        self.list_version += (name != "agent_event") as u64;
-        Vec::new()
-    }
-
-    /// The reader has seen it: a finished turn's mark comes off at once, ahead
-    /// of the server's answer. Whether there was one to clear.
-    pub fn seen(&mut self, id: &str) -> bool {
-        let unread = self.status_of(id) == SessionStatus::Completed;
-        if unread {
-            self.statuses.insert(id.into(), SessionStatus::Idle);
-            self.list_version += 1;
-        }
-        unread
-    }
-
-    fn agent_event(&mut self, event: AgentEvent) {
-        let id = event.session_id.clone();
-        match &event.payload {
-            P::PermissionRequested { .. } | P::QuestionsAsked { .. } => {
-                if !self.asks.iter().any(|a| a.id == event.id) {
-                    self.asks.push(event);
-                }
-                return self.asks_moved(&id);
-            }
-            P::PermissionDecided { request_id, .. } => {
-                let of = |a: &AgentEvent| request_of(a) == Some(request_id.as_str()) && a.session_id == id;
-                self.asks.retain(|a| !of(a));
-                return self.asks_moved(&id);
-            }
-            P::BackgroundTasksChanged { tasks } => {
-                if tasks.is_empty() {
-                    self.tasks.remove(&id);
-                    self.strand(&id);
-                } else {
-                    self.tasks.insert(id.clone(), tasks.clone());
-                }
-                if let Some(chat) = self.chats.get_mut(&id) {
-                    chat.version += 1;
-                }
-                return;
-            }
-            P::SecretRequested { request_id, .. } | P::VaultUnlockRequested { request_id, .. } => {
-                self.secret_asks
-                    .entry(id.clone())
-                    .or_default()
-                    .insert(request_id.clone());
-                self.list_version += 1;
-            }
-            // Closes either kind of card.
-            P::SecretAnswered { request_id, .. } => {
-                if let Some(open) = self.secret_asks.get_mut(&id) {
-                    open.remove(request_id);
-                    if open.is_empty() {
-                        self.secret_asks.remove(&id);
-                    }
-                }
-                self.list_version += 1;
-            }
-            _ => {}
-        }
-        if let Some(chat) = self.chats.get_mut(&id) {
-            chat.event(event);
-        }
-    }
-
-    /// The server's unlogged state, sent on every connect. It replaces ours:
-    /// whatever moved while the link was down is in it or gone.
-    fn live_state(&mut self, state: &Value) -> Vec<Read> {
-        let list = |key: &str| state[key].as_array().cloned().unwrap_or_default();
-        self.asks = list("asks")
-            .into_iter()
-            .filter_map(|a| read("an open card", a))
-            .collect();
-        self.tasks = list("tasks")
-            .into_iter()
-            .filter_map(|t| read::<AgentEvent>("a task set", t))
-            .filter_map(|e| match e.payload {
-                P::BackgroundTasksChanged { tasks } => Some((e.session_id, tasks)),
-                _ => None,
-            })
-            .collect();
-        self.secret_asks.clear();
-        for card in list("secrets") {
-            if let (Some(id), Some(request)) = (card["sessionId"].as_str(), card["payload"]["requestId"].as_str()) {
-                self.secret_asks.entry(id.into()).or_default().insert(request.into());
-            }
-        }
-        self.queued.clear();
-        list("queued").iter().for_each(|q| self.queue(q));
-        // The index is written on every change, so the list read after this is the answer.
-        self.statuses.clear();
-        self.list_version += 1;
-        let mut reads = vec![Read::Sessions, Read::Projects, Read::Bots];
-        if self.settled.is_some() {
-            reads.push(Read::Settled);
-        }
-        reads.extend(self.chats.keys().cloned().map(Read::Transcript));
-        reads
-    }
-
-    fn queue(&mut self, payload: &Value) {
-        let Some(id) = payload["sessionId"].as_str() else {
-            return;
-        };
-        if payload["queued"].as_array().is_none_or(Vec::is_empty) {
-            self.queued.remove(id);
-        } else {
-            self.queued.insert(id.into(), payload["queued"].clone());
-        }
-    }
-
-    /// Drops cards nothing could answer: no turn running, and no task whose
-    /// subagent might be the one asking. The server's own rule (`Live::strand`).
-    fn strand(&mut self, id: &str) {
-        if self.status_of(id) != SessionStatus::InProgress && !self.tasks.contains_key(id) {
-            self.asks.retain(|a| a.session_id != id);
-            self.asks_moved(id);
-        }
-    }
-
-    fn asks_moved(&mut self, id: &str) {
-        self.list_version += 1;
-        if let Some(chat) = self.chats.get_mut(id) {
-            chat.version += 1;
-        }
-    }
-
-    /// Files an entry as the server now has it, in whichever list it belongs to.
-    fn place(&mut self, item: SessionIndexItem) {
+    /// Files an entry as its server now has it, in whichever list it belongs to,
+    /// and in the open transcript.
+    pub(crate) fn place(&mut self, item: SessionIndexItem) {
         let id = item.session_id.clone();
-        // Only the read mark's own move: a turn's status comes from `session_status`.
-        let read_mark = [SessionStatus::Idle, SessionStatus::Completed];
-        if read_mark.contains(&self.status_of(&id)) && read_mark.contains(&item.status) {
-            self.statuses.insert(id.clone(), item.status);
+        self.servers.note(&id, server_of(&item.cwd));
+        self.note_write(&id);
+        if let Some(open) = self.chats.get_mut(&id).and_then(|c| c.item.as_mut()) {
+            // Its picks stay as the composer last left them.
+            let picks = (open.model.clone(), open.effort, open.permission_mode, open.fast);
+            *open = item.clone();
+            (open.model, open.effort, open.permission_mode, open.fast) = picks;
         }
-        let (home, other) = if item.archived {
-            (self.settled.as_mut(), Some(&mut self.sessions))
-        } else {
-            (Some(&mut self.sessions), self.settled.as_mut())
+        let settled = item.archived;
+        self.put_away.retain(|i| i.session_id != id);
+        let away = self.settled.as_mut().unwrap_or(&mut self.put_away);
+        let (home, other) = match settled {
+            true => (away, &mut self.sessions),
+            false => (&mut self.sessions, away),
         };
-        if let Some(other) = other {
-            other.retain(|i| i.session_id != id);
+        other.retain(|i| i.session_id != id);
+        match home.iter_mut().find(|i| i.session_id == id) {
+            Some(held) => *held = item,
+            None => home.push(item),
         }
-        if let Some(home) = home {
-            match home.iter_mut().find(|i| i.session_id == id) {
-                Some(held) => *held = item,
-                None => home.push(item),
-            }
+        self.list_version += 1;
+        if settled {
+            self.evict(Some(&id));
         }
     }
 
-    fn patch(&mut self, id: &str, change: impl Fn(&mut SessionIndexItem)) {
+    /// Changes a session's entry everywhere it is held.
+    pub(crate) fn patch(&mut self, id: &str, change: impl Fn(&mut SessionIndexItem)) {
+        let open = self.chats.get_mut(id).and_then(|c| c.item.as_mut());
         self.sessions
             .iter_mut()
             .chain(self.settled.iter_mut().flatten())
             .filter(|i| i.session_id == id)
+            .chain(open)
             .for_each(change);
+        self.list_version += 1;
     }
 }
 
@@ -440,7 +430,7 @@ fn trimmed(path: &str) -> &str {
     path.trim_end_matches('/')
 }
 
-fn read<T: DeserializeOwned>(what: &str, value: Value) -> Option<T> {
+pub(crate) fn read<T: DeserializeOwned>(what: &str, value: Value) -> Option<T> {
     serde_json::from_value(value)
         .map_err(|e| log::warn!("could not read {what}: {e}"))
         .ok()
@@ -449,112 +439,141 @@ fn read<T: DeserializeOwned>(what: &str, value: Value) -> Option<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{event_json, session_json};
-    use serde_json::json;
+    use crate::fixture::{Asked, event_json, session_json};
+
+    const AT: &str = "2026-01-01T00:00:00Z";
 
     fn store() -> Store {
         let mut store = Store::default();
-        let at = "2026-01-01T00:00:00Z";
         store.land_sessions(json!([
-            session_json("s", "One", at, json!({ "status": "in_progress" })),
-            session_json("t", "Two", at, json!({ "titleLocked": true })),
+            session_json("s", "One", AT, json!({ "status": "in_progress" })),
+            session_json("t", "Two", AT, json!({ "titleLocked": true })),
         ]));
         store
     }
 
-    fn ask(id: &str, request: &str) -> Value {
-        event_json(
-            "s",
-            id,
-            0,
-            json!({
-                "type": "questions_asked", "requestId": request, "toolUseId": "u", "questions": []
-            }),
-        )
+    fn ids(items: &[SessionIndexItem]) -> Vec<&str> {
+        items.iter().map(|i| i.session_id.as_str()).collect()
     }
 
-    #[test]
-    fn a_card_closes_on_its_own_decision_and_no_other() {
-        let mut store = store();
-        store.event("agent_event", &ask("1", "a"));
-        store.event("agent_event", &ask("2", "b"));
-        store.event("agent_event", &ask("2", "b"));
-        assert_eq!(store.asks.len(), 2);
-        let decided = json!({
-            "type": "permission_decided", "requestId": "a", "toolUseId": "u", "behavior": "allow", "label": "Allow"
-        });
-        store.event("agent_event", &event_json("s", "3", 0, decided));
-        assert_eq!(store.asks_of("s").filter_map(request_of).collect::<Vec<_>>(), ["b"]);
-        assert!(store.asking("s"));
-        store.event(
-            "session_status",
-            &json!({ "sessionId": "s", "status": "completed", "modified": null }),
-        );
-        assert!(!store.asking("s"), "nothing is left to answer");
-    }
-
-    #[test]
-    fn a_reconnect_takes_the_servers_live_state_over_ours() {
-        let mut store = store();
-        store.event("agent_event", &ask("1", "old"));
-        store.open("s");
-        let reads = store.event(
-            "live_state",
-            &json!({ "asks": [ask("9", "new")], "tasks": [], "queued": [] }),
-        );
-        assert_eq!(store.asks_of("s").filter_map(request_of).collect::<Vec<_>>(), ["new"]);
-        assert_eq!(
-            reads,
-            [Read::Sessions, Read::Projects, Read::Bots, Read::Transcript("s".into())]
-        );
-    }
-
-    #[test]
-    fn a_generated_title_never_undoes_a_rename() {
-        let mut store = store();
-        store.event(
-            "session_title",
-            &json!({ "sessionId": "t", "title": "Generated", "titleLocked": false }),
-        );
-        assert_eq!(store.session("t").unwrap().title, "Two");
-        store.event(
-            "session_title",
-            &json!({ "sessionId": "s", "title": "Generated", "titleLocked": false }),
-        );
-        assert_eq!(store.session("s").unwrap().title, "Generated");
+    /// The call for this list, among everything a reconnect asks.
+    fn asked(store: &mut Store, cmd: &str) -> Asked {
+        Asked::all(store).into_iter().find(|a| a.cmd == cmd).expect(cmd)
     }
 
     #[test]
     fn settling_moves_a_session_between_the_lists_held() {
         let mut store = store();
-        store.settled = Some(Vec::new());
-        store.event(
-            "session_changed",
-            &session_json("t", "Two", "2026-01-02T00:00:00Z", json!({ "archived": true })),
+        let settled = session_json("t", "Two", "2026-01-02T00:00:00Z", json!({ "archived": true }));
+        store.event("session_changed", &settled);
+        assert_eq!(ids(&store.sessions), ["s"]);
+        store.land_settled(json!([]));
+        assert!(store.settled.as_ref().unwrap().is_empty(), "the read is newer");
+
+        store.read(Read::Settled);
+        let read = Asked::next(&mut store);
+        store.event("session_changed", &settled);
+        read.answers(&mut store, json!([]));
+        assert_eq!(
+            ids(store.settled.as_ref().unwrap()),
+            ["t"],
+            "settled while the list was read"
         );
-        assert_eq!(store.sessions.len(), 1);
-        assert_eq!(store.settled.as_ref().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_list_an_event_overtook_neither_loses_a_task_nor_brings_one_back() {
+        let mut store = store();
+        store.read(Read::Sessions);
+        let read = Asked::next(&mut store);
+        store.event("session_created", &session_json("made", "Made", AT, Value::Null));
+        store.event("session_deleted", &json!({ "sessionId": "t" }));
+        store.event("session_changed", &session_json("s", "Newer", AT, Value::Null));
+        store.event(
+            "session_title",
+            &json!({ "sessionId": "u", "title": "Heard", "titleLocked": true }),
+        );
+        read.answers(
+            &mut store,
+            json!([
+                session_json("s", "Read", AT, Value::Null),
+                session_json("t", "Two", AT, Value::Null),
+                session_json("u", "Read", AT, Value::Null),
+            ]),
+        );
+        assert_eq!(ids(&store.sessions), ["u", "s", "made"]);
+        assert_eq!(store.session("s").unwrap().title, "Newer");
+        assert_eq!(store.session("u").unwrap().title, "Heard");
+    }
+
+    #[test]
+    fn a_title_heard_before_the_read_was_asked_for_gives_way_to_it() {
+        let mut store = store();
+        store.event(
+            "session_title",
+            &json!({ "sessionId": "t", "title": "Heard", "titleLocked": true }),
+        );
+        assert_eq!(store.session("t").unwrap().title, "Heard");
+        store.land_sessions(json!([session_json("t", "Read", AT, Value::Null)]));
+        assert_eq!(store.session("t").unwrap().title, "Read");
+    }
+
+    #[test]
+    fn a_running_task_outranks_a_read_mark_made_on_its_older_row() {
+        let mut store = store();
+        store.statuses.insert("t".into(), SessionStatus::Idle);
+        let row = json!([session_json("t", "Two", AT, json!({ "status": "in_progress" }))]);
+        store.land_sessions(row.clone());
+        assert!(store.busy("t"));
+        store.event(
+            "session_status",
+            &json!({ "sessionId": "t", "status": "idle", "modified": null }),
+        );
+        store.land_sessions(row);
+        assert!(!store.busy("t"), "there is a live word since");
     }
 
     #[test]
     fn a_bots_chat_and_a_hidden_child_are_not_listed() {
         let mut store = store();
-        let at = "2026-01-01T00:00:00Z";
-        store.land_bots(json!([{ "id": "b", "name": "Bot", "path": "/bots/b/", "created": at }]));
-        store.event(
-            "session_created",
-            &session_json("chat", "Chat", at, json!({ "cwd": "/bots/b" })),
-        );
-        store.event(
-            "session_created",
-            &session_json("kid", "Kid", at, json!({ "hidden": true, "parentSessionId": "s" })),
-        );
-        store.event(
-            "session_created",
-            &session_json("lost", "Lost", at, json!({ "hidden": true, "parentSessionId": "x" })),
-        );
+        store.land_bots(json!([{ "id": "b", "name": "Bot", "path": "/bots/b/", "created": AT }]));
+        for (id, more) in [
+            ("chat", json!({ "cwd": "/bots/b" })),
+            ("kid", json!({ "hidden": true, "parentSessionId": "s" })),
+            ("lost", json!({ "hidden": true, "parentSessionId": "x" })),
+        ] {
+            store.event("session_created", &session_json(id, id, AT, more));
+        }
         let ids: Vec<_> = store.listed_sessions().iter().map(|i| i.session_id.as_str()).collect();
         assert_eq!(ids, ["s", "t", "lost"]);
         assert_eq!(store.bot_session(&store.bots[0]).unwrap().session_id, "chat");
+    }
+
+    #[test]
+    fn a_reconnect_rereads_the_lists_that_are_held() {
+        let mut store = store();
+        store.event("live_state", &json!({ "asks": [], "tasks": [], "queued": [] }));
+        let cmds: Vec<_> = Asked::all(&mut store).iter().map(|a| a.cmd).collect();
+        assert_eq!(cmds, ["list_session_index_items", "list_projects", "list_bots"]);
+        store.land_settled(json!([]));
+        store.event("live_state", &json!({}));
+        assert_eq!(Asked::all(&mut store).len(), 4);
+        store.read(Read::Bots);
+        let bot = json!([{ "id": "b", "name": "Bot", "path": "/bots/b", "created": AT }]);
+        store.land_sessions(json!([session_json("chat", "Chat", AT, json!({ "cwd": "/bots/b" }))]));
+        asked(&mut store, "list_bots").answers(&mut store, bot);
+        assert_eq!(Asked::next(&mut store).args["sessionIds"], json!(["chat"]));
+    }
+
+    #[test]
+    fn a_missing_field_costs_one_event_and_never_the_store() {
+        let mut store = store();
+        store.event("agent_event", &json!({ "sessionId": "s" }));
+        store.event(
+            "agent_event",
+            &event_json("s", "x", 0, json!({ "type": "from the future" })),
+        );
+        store.event("nobody knows", &Value::Null);
+        assert_eq!(ids(&store.sessions), ["s", "t"]);
     }
 }

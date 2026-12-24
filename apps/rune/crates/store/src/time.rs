@@ -1,6 +1,6 @@
 //! Timestamps as the lists read them (`lib/format.ts`).
 
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Local, SecondsFormat, TimeZone, Utc};
 
 /// An RFC3339 stamp in unix milliseconds. 0 where it doesn't parse, which sorts last.
 pub fn millis(stamp: &str) -> i64 {
@@ -8,7 +8,19 @@ pub fn millis(stamp: &str) -> i64 {
 }
 
 pub fn now_millis() -> i64 {
-    chrono::Utc::now().timestamp_millis()
+    Utc::now().timestamp_millis()
+}
+
+/// Unix milliseconds as an RFC3339 stamp, as the server writes its own.
+pub fn rfc3339(ms: i64) -> String {
+    let at = DateTime::from_timestamp_millis(ms).unwrap_or_default();
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// A wall clock with its UTC offset, as `send_msg`'s `sentAt`: a bot is told
+/// the reader's own time, not its server's.
+pub fn wall_clock<Z: TimeZone<Offset: std::fmt::Display>>(at: DateTime<Z>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Secs, false)
 }
 
 /// "now", "4m", "3h", "2d", then "Mar 4".
@@ -53,5 +65,16 @@ mod tests {
             assert_eq!(relative(at, then + secs * 1000), want, "{secs}s");
         }
         assert_eq!(relative("soon", then), "");
+    }
+
+    #[test]
+    fn the_wall_clock_carries_its_offset_and_names_the_same_instant() {
+        let zone = chrono::FixedOffset::east_opt(2 * 3600).unwrap();
+        let at = zone.with_ymd_and_hms(2026, 11, 24, 9, 5, 0).unwrap();
+        let sent = wall_clock(at);
+        assert_eq!(sent, "2026-11-24T09:05:00+02:00");
+        assert_eq!(millis(&sent), at.timestamp_millis());
+        assert_eq!(wall_clock(at.with_timezone(&Utc)), "2026-11-24T07:05:00+00:00");
+        assert_eq!(rfc3339(millis(&sent)), "2026-11-24T07:05:00.000Z");
     }
 }
