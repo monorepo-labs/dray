@@ -44,26 +44,16 @@ pub struct Jump {
     held: Held,
     /// Moves whenever a hold ends, so a timer from an earlier one says nothing.
     hold: u64,
-    /// The rows wearing a number, in order. A digit opens the row wearing it
-    /// even if the list has moved underneath.
-    shown: Option<Vec<String>>,
 }
 
-impl Jump {
-    fn hide(&mut self) {
-        self.hold += 1;
-        self.shown = None;
-    }
+fn hide(app: &mut App) {
+    app.part_mut::<State>().jump.hold += 1;
+    app.jumps.clear();
+}
 
-    pub fn show(&mut self, ids: Vec<String>) {
-        self.shown = Some(ids);
-    }
-
-    /// The digit a row answers to while the numbers are up.
-    pub fn digit(&self, id: &str) -> Option<usize> {
-        let at = self.shown.as_ref()?.iter().position(|s| s == id)?;
-        Some((at + 1) % 10)
-    }
+/// Numbers the first ten rows, bots' chats included.
+pub fn show(app: &mut App) {
+    app.jumps = first(app);
 }
 
 /// ⌥, not ⌃: off a Mac that is the accelerator the tabs hold.
@@ -135,17 +125,15 @@ impl Held {
 pub fn modifiers(app: &mut App, held: Mods) {
     let held = Held::read(held);
     let starts = held.starts(state(app).jump.held, bound(app));
-    let jump = &mut app.part_mut::<State>().jump;
-    jump.held = held;
-    jump.hide();
+    app.part_mut::<State>().jump.held = held;
+    hide(app);
     if !starts {
         return;
     }
-    let hold = jump.hold;
-    crate::later(app, Duration::from_millis(HOLD), move |app, _| {
+    let hold = state(app).jump.hold;
+    app.after(Duration::from_millis(HOLD), move |app, _| {
         if state(app).jump.hold == hold {
-            let ids = first(app);
-            app.part_mut::<State>().jump.show(ids);
+            show(app);
         }
     });
 }
@@ -163,8 +151,9 @@ pub fn key(app: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
     let m = bound(app);
     let slot = tx.physical_key().and_then(slot).filter(|_| Held::read(key.mods) == m);
     let claimed = slot.filter(|slot| holder(app, m, *slot).is_none());
-    let shown = state(app).jump.shown.clone();
-    app.part_mut::<State>().jump.hide();
+    // A digit opens the row wearing it, even if the list has moved underneath.
+    let shown = Some(app.jumps.clone()).filter(|ids| !ids.is_empty());
+    hide(app);
     let Some(slot) = claimed else { return false };
     if let Some(id) = shown.unwrap_or_else(|| first(app)).get(slot) {
         app.act(Action::Open(id.clone()), tx);
@@ -235,14 +224,19 @@ mod tests {
     }
 
     #[test]
-    fn a_row_wears_its_place_and_the_tenth_wears_nought() {
-        let mut jump = Jump::default();
-        assert_eq!(jump.digit("s0"), None);
-        jump.show((0..10).map(|n| format!("s{n}")).collect());
-        assert_eq!(jump.digit("s0"), Some(1));
-        assert_eq!(jump.digit("s9"), Some(0));
-        assert_eq!(jump.digit("other"), None);
-        jump.hide();
-        assert_eq!(jump.digit("s0"), None);
+    fn the_first_ten_wear_a_number_until_the_hold_ends() {
+        let mut app = App::with_parts(&[&crate::Sidebar]);
+        let row = |n: usize| {
+            let at = format!("2026-01-01T00:00:{:02}Z", 59 - n);
+            ui_base::store::fixture::session(&format!("s{n}"), "Fix it", &at)
+        };
+        app.store.sessions = (0..12).map(row).collect();
+        assert_eq!(app.jump_digit("s0"), None);
+        show(&mut app);
+        assert_eq!(app.jump_digit("s0").as_deref(), Some("1"));
+        assert_eq!(app.jump_digit("s9").as_deref(), Some("0"));
+        assert_eq!(app.jump_digit("s10"), None);
+        modifiers(&mut app, Mods::default());
+        assert_eq!(app.jump_digit("s0"), None);
     }
 }

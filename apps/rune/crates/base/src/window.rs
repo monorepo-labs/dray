@@ -1,9 +1,10 @@
 use std::sync::{LazyLock, OnceLock};
 
 use dray_core::store::home_override;
-use rune::{App as Host, AppSpec, Cx, El, FontSmoothing, SystemMaterial, Titlebar, WindowEvent, col, el};
+use rune::{App as Host, AppSpec, Cx, El, FontSmoothing, SystemMaterial, Titlebar, WindowPointerKind, col, el};
 use ui_theme::{fade, shell};
 
+use crate::listener::hearing;
 use crate::{Action, App, Cover, Part, Place, Prefs, WindowFacts, holiday};
 
 pub(crate) const FONTS: &[&[u8]] = &[
@@ -17,6 +18,11 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
         fonts: FONTS,
         families: ("Geist", "Geist Mono"),
         on_key: Some(|app, key, tx| app.key(key, tx)),
+        poll: Some(|app, clock, tx| {
+            // What faces and orbs move on. It changes no state, so no view is rebuilt.
+            ui_faces::tick(clock, tx);
+            app.tick(tx)
+        }),
         ..AppSpec::new("Dray", (1200.0, 800.0), init, view)
     }
 }
@@ -25,18 +31,7 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
 /// which means something on a Mac alone. Elsewhere Rune already draws as Chromium does.
 /// It hears keys ahead of whatever has focus.
 pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
-    let host = Host::new(spec)
-        .on_key_capture(|app, key, tx| app.key_first(key, tx))
-        .on_modifiers(|app, held, _| app.modifiers(held))
-        .on_window_event(|app, event, _| {
-            // As an update of its own: it then runs after the click has landed, and redraws.
-            if matches!(event, WindowEvent::PointerButton { pressed: false, .. })
-                && let Some(handle) = app.handle()
-            {
-                handle.update(|app: &mut App, _| app.released());
-            }
-            false
-        });
+    let host = hearing(Host::new(spec)).on_key_capture(|app, key, tx| app.key_first(key, tx));
     if cfg!(target_os = "macos") {
         host.font_smoothing(FontSmoothing::Off)
     } else {
@@ -72,6 +67,13 @@ pub fn run(parts: &'static [&'static dyn Part]) {
     );
     let mut app = App::live(parts, prefs, &host);
     holiday::check(&mut app);
+    let host = app.window_hooks(host);
+    let pointer = host.handle();
+    let host = host.on_window_pointer(move |e| {
+        if e.kind() == WindowPointerKind::Up {
+            pointer.update(|app, tx| app.released(tx));
+        }
+    });
     let clock = host.handle();
     std::thread::spawn(move || {
         loop {
@@ -83,6 +85,9 @@ pub fn run(parts: &'static [&'static dyn Part]) {
             });
         }
     });
+    // Long code is coloured off this thread, and nothing else would draw it once done.
+    let wake = host.handle();
+    ui_code::on_ready(move || wake.update(|_, _| {}));
     let chrome = app.chrome();
     host.color_scheme(chrome)
         .on_visibility(|app, shown, tx| {
@@ -118,6 +123,20 @@ fn draws_in_software(cx: &Cx<App>) -> Option<bool> {
     ANSWER.get().copied()
 }
 
+/// The frame, or Settings over it. The frame is hidden there rather than gone,
+/// so every transcript and draft is where it was left.
+fn page(app: &App) -> El {
+    let frame = app.draw(Place::Frame).unwrap_or_else(el);
+    let settings = app.nav.settings_open().then(|| app.draw(Place::Settings)).flatten();
+    let layer = |key: &str, e: El| col().key(key).w_full().h_full().child(e);
+    let hidden = settings.is_some();
+    col()
+        .w_full()
+        .h_full()
+        .child(layer("app", frame).hidden(hidden))
+        .children(settings.map(|e| layer("settings", e)))
+}
+
 pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
     let zoom = app.zoom() as f32;
     cx.zoom(zoom);
@@ -132,6 +151,7 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         scale: cx.env().scale,
         focused: cx.window_focused(),
     });
+    ui_faces::reduce_motion(cx.is_reduced_motion());
     // A focused field that goes takes its focus with it, as in a browser. Rune
     // would pass it to the next control, and the rest of a passphrase with it.
     cx.no_focus_rescue();
@@ -139,6 +159,8 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
     cx.help_look(ui_kit::help_look(look));
     // `* { outline-ring/50 }`, for whatever sets no ring of its own.
     cx.focus_ring(3.0, 0.0, fade(look.c.ring, 0.5));
+    // Enter presses a focused control, as it does any `<button>`.
+    cx.press_on_return();
     // Tab stops at every button, as in the React app. A click focuses one too,
     // but for WebKit on a Mac, where Return must still reach a waiting card.
     cx.web_focus();
@@ -159,7 +181,7 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         ),
         None if cover == Some(Cover::Instead) => (None, over),
         None => {
-            let frame = app.draw(Place::Frame).unwrap_or_else(el);
+            let frame = page(app);
             // The same shape covered or not: a new parent would mount the app
             // afresh, and every list in it would lose its place.
             let frame = el().key("app").w_full().h_full().child(frame);
@@ -189,18 +211,24 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         .h_full()
         .fill(look.window())
         .color(look.c.foreground);
+    let confetti = ui_kit::confetti_layer(cx.is_reduced_motion());
     let page = if cover.is_none() || app.stage.is_some() {
-        page.children(body).children(over).children(layer)
+        page.children(body).children(over).children(layer).child(confetti)
     } else {
         page.children(body).children(app.draw_covers())
     };
-    el().key("window")
+    let window = el()
+        .key("window")
         .w_full()
         .h_full()
-        .on_window_focus(|app: &mut App, focused, tx| app.window_focus(focused, tx))
         .children(material)
         .child(dress)
-        .child(page)
+        .child(page);
+    let window = ui_kit::menus_close_on_blur(window, App::window_focus);
+    if cover == Some(Cover::Instead) {
+        return window;
+    }
+    app.parts.iter().fold(window, |window, part| part.hears(window, app))
 }
 
 #[cfg(test)]

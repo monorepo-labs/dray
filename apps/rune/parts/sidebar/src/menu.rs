@@ -1,6 +1,6 @@
 //! A row's menu, the same one from a right-click and from More, and a draft's.
 
-use rune::{El, Tx, row, text};
+use rune::{El, Tx, icon, row, text};
 use ui_base::dray_core::bots::Bot;
 use ui_base::dray_core::harness::Harness;
 use ui_base::dray_core::store::{SessionIndexItem, SessionStatus};
@@ -11,11 +11,9 @@ use ui_base::store::Store;
 use ui_base::store::order::Stage;
 use ui_base::{Action, App, Page, faces, json, type_};
 
-use crate::projects::server_of;
 use crate::runs::{Run, items, runs, settled_shown};
-use crate::{State, drafts, forget, marks, set_flags, state, write};
-
-const FORK: &str = "Fork";
+use crate::scope::server_of;
+use crate::{State, drafts, forget, set_flags, settle, state, write};
 
 pub fn id(session: &str) -> String {
     format!("session/{session}")
@@ -46,14 +44,14 @@ pub fn float(app: &App) {
             _ => 160.0,
         };
         let entries = if armed {
-            confirm(app, &open.id)
+            confirm(&open.id)
         } else {
             session(app, item, targets)
         };
         (width, entries)
     } else if open.id.starts_with("draft/") {
         let entries = if armed {
-            confirm(app, &open.id)
+            confirm(&open.id)
         } else {
             vec![delete(&open.id)]
         };
@@ -72,34 +70,27 @@ pub fn float(app: &App) {
     app.float(|layer| menu.build(app.look(), layer, |app: &mut App, _| app.menu = None));
 }
 
-fn item(name: &str, icon: &'static Icon, act: impl Fn(&mut App, &mut Tx) + 'static) -> Entry<App> {
-    Item::new(name).icon(icon).icon_size(14.0).on_select(act).into()
+fn item(name: &str, glyph: &'static Icon, act: impl Fn(&mut App, &mut Tx) + 'static) -> Entry<App> {
+    Item::new(name).icon(glyph).on_select(act).into()
 }
 
 /// Asks in place: the menu is already under the pointer, on a row that names the task.
 fn delete(menu: &str) -> Entry<App> {
     let about = menu.to_string();
     let arm = move |app: &mut App, _: &mut Tx| app.part_mut::<State>().armed = Some(about.clone());
-    let delete = Item::new("Delete").icon(&lucide::TRASH2).icon_size(14.0);
+    let delete = Item::new("Delete").icon(&lucide::TRASH2);
     delete.danger().keep_open().on_select(arm).into()
 }
 
-fn confirm(app: &App, menu: &str) -> Vec<Entry<App>> {
-    let ink = app.look().c.muted_foreground;
-    let question = text("Are you sure?").font(type_::UI).color(ink);
+fn confirm(menu: &str) -> Vec<Entry<App>> {
     let about = menu.to_string();
     let gone = move |app: &mut App, _: &mut Tx| match about.split_once('/') {
         Some(("draft", id)) => drafts::delete(app, id),
         Some((_, id)) => delete_session(app, id),
         None => {}
     };
-    vec![
-        Entry::Line(row().px(6.0).py(4.0).child(question)),
-        Entry::Row(vec![
-            Item::new("Cancel"),
-            Item::new("Delete").danger().filled().on_select(gone),
-        ]),
-    ]
+    let answers = [Item::new("Cancel"), Item::new("Delete").danger().on_select(gone)];
+    vec![Entry::Confirm("Are you sure?".into(), answers)]
 }
 
 fn delete_session(app: &mut App, id: &str) {
@@ -128,13 +119,13 @@ fn session(app: &App, session: &SessionIndexItem, targets: Vec<Target>) -> Vec<E
     let forks = forks(session.harness).iter().enumerate().map(|(i, worktree)| {
         let (id, worktree) = (id.clone(), *worktree);
         let name = if worktree { "Fork in new worktree" } else { "Fork here" };
-        let pick = Item::new(name).cap((i + 1).to_string());
+        let pick = Item::new(name).digit(i as u8 + 1);
         pick.on_select(move |app: &mut App, _: &mut Tx| fork(app, &id, worktree))
             .into()
     });
     out.push(
         // The copy is read off a transcript a running turn is still writing.
-        Item::new(FORK)
+        Item::new("Fork")
             .icon(&lucide::GIT_BRANCH_PLUS)
             .disabled(status == SessionStatus::InProgress)
             .submenu(forks.collect())
@@ -172,6 +163,15 @@ fn session(app: &App, session: &SessionIndexItem, targets: Vec<Target>) -> Vec<E
             );
         }));
     }
+    // A dot has no room for the button a full row draws. Never mid-turn.
+    if app.rail() && (session.archived || status != SessionStatus::InProgress) {
+        let (id, archived) = (id.clone(), session.archived);
+        let (name, icon) = match archived {
+            true => ("Unsettle", &lucide::UNDO2),
+            false => ("Settle", &lucide::CHECK),
+        };
+        out.push(item(name, icon, move |app, tx| settle(app, &id, !archived, tx)));
+    }
     if place.nested {
         let id = id.clone();
         out.push(item("Detach from parent", &lucide::UNLINK, move |app, _| {
@@ -204,7 +204,7 @@ fn place(app: &App, session: &SessionIndexItem) -> Placed {
     if settled_shown(app) {
         return out;
     }
-    let runs = runs(app, &marks::under(&app.store));
+    let runs = runs(app);
     for run in &runs {
         let Some(row) = run.rows().iter().find(|r| r.item.session_id == session.session_id) else {
             continue;
@@ -235,24 +235,6 @@ fn fork(app: &mut App, id: &str, worktree: bool) {
     });
 }
 
-/// A digit picks a fork as soon as the submenu is drawn, wherever the focus is.
-pub fn key(app: &mut App, tx: &mut Tx) -> bool {
-    let Some(open) = app.menu.as_ref().filter(|m| m.sub.as_deref() == Some(FORK)) else {
-        return false;
-    };
-    let Some(id) = open.id.strip_prefix("session/").map(String::from) else {
-        return false;
-    };
-    let forks = app.store.session(&id).map_or(&[][..], |s| forks(s.harness));
-    let digit = tx.key_base().and_then(|c| c.to_digit(10)).unwrap_or(0) as usize;
-    let Some(worktree) = digit.checked_sub(1).and_then(|n| forks.get(n)) else {
-        return false;
-    };
-    app.menu = None;
-    fork(app, &id, *worktree);
-    true
-}
-
 /// A bot a task can be handed to, and its machine where that is not the task's.
 type Target<'a> = (&'a Bot, Option<&'a str>);
 
@@ -280,43 +262,51 @@ fn attach(app: &App, id: &str, targets: Vec<Target>) -> Option<Entry<App>> {
     match &targets[..] {
         [] => None,
         [(bot, there)] => {
-            let words = text("Attach to").font(type_::UI).color(ink(app));
-            let named = bot_name(app, bot, *there);
-            let content = row()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(6.0)
-                .items_center()
-                .child(words)
-                .child(named);
             let item = Item::new(format!("Attach to {}", bot.name));
-            Some(
-                item.icon(&lucide::LINK2)
-                    .icon_size(14.0)
-                    .content(content)
-                    .on_select(act(bot))
-                    .into(),
-            )
+            Some(item.drawn(attach_to(app, bot, *there)).on_select(act(bot)).into())
         }
         many => {
             let pick = |(bot, there): &Target| {
-                let item = Item::new(bot.name.clone());
-                // A submenu is as wide as its rows: 256px less its own padding.
-                let named = bot_name(app, bot, *there).max_w(236.0);
-                item.content(named).on_select(act(bot)).into()
+                let item = Item::new(bot.name.clone()).lead(face(app, bot)).truncate();
+                let item = item.on_select(act(bot));
+                match there {
+                    Some(id) => item.note(machine(app, id)).into(),
+                    None => item.into(),
+                }
             };
-            let item = Item::new("Attach to bot").icon(&lucide::LINK2);
+            let item = Item::new("Attach to bot").icon(&lucide::LINK2).submenu_max_width(256.0);
             Some(item.submenu(many.iter().map(pick).collect()).into())
         }
     }
 }
 
-fn ink(app: &App) -> rune::Color {
-    app.look().var("--popover-foreground")
+/// The one bot's item, whole: its face stands inside the words.
+fn attach_to(app: &App, bot: &Bot, there: Option<&str>) -> El {
+    let look = app.look();
+    let ink = look.var("--popover-foreground");
+    let words = |s: &str| text(s).font(type_::UI).color(ink);
+    let quiet = |id| {
+        let words = text(machine(app, id)).font(type_::UI).color(look.c.muted_foreground);
+        words.group_color(look.var("--accent-foreground")).ml(8.0)
+    };
+    row()
+        .px(6.0)
+        .py(4.0)
+        .gap(6.0)
+        .items_center()
+        .child(icon(&lucide::LINK2, 14.0).color(ink))
+        .child(words("Attach to"))
+        .child(face(app, bot))
+        .child(row().shrink().min_w(0.0).child(words(&bot.name).truncate()))
+        .child(grow())
+        .children(there.map(quiet))
 }
 
-fn bot_name(app: &App, bot: &Bot, there: Option<&str>) -> El {
-    let look = app.look();
+fn machine<'a>(app: &'a App, id: &'a str) -> &'a str {
+    app.store.machines.get(id).map_or(id, |m| m.name.as_str())
+}
+
+fn face(app: &App, bot: &Bot) -> El {
     let avatar = bot.avatar.as_ref().map_or_else(
         || faces::Avatar::seeded(&bot.id),
         |a| faces::Avatar {
@@ -325,20 +315,7 @@ fn bot_name(app: &App, bot: &Bot, there: Option<&str>) -> El {
             colour: a.colour.clone(),
         },
     );
-    let name = text(bot.name.clone()).font(type_::UI).color(ink(app)).truncate();
-    let machine = there.map(|id| {
-        let name = app.store.machines.get(id).map_or(id, |m| m.name.as_str());
-        text(name).font(type_::UI).color(look.c.muted_foreground).ml(8.0)
-    });
-    row()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(6.0)
-        .items_center()
-        .child(faces::bot_face(look, &avatar, 16.0, faces::Mood::Idle))
-        .child(row().shrink().min_w(0.0).child(name))
-        .child(grow())
-        .children(machine)
+    faces::bot_face(app.look(), &avatar, 16.0, faces::Mood::Idle)
 }
 
 #[cfg(test)]

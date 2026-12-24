@@ -5,13 +5,12 @@
 use std::collections::HashSet;
 
 use ui_base::App;
-use ui_base::dray_core::projects::Project;
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::store::order::{Group, Live, Row, Stage, live_groups, rows};
 
 use crate::drafts::Draft;
-use crate::marks::{Under, pull, standing};
-use crate::projects::{Scope, lead_path, scope};
+use crate::marks::{pull, standing};
+use crate::scope::Scope;
 use crate::state;
 
 pub enum Run<'a> {
@@ -19,8 +18,8 @@ pub enum Run<'a> {
     Split(u64, Vec<Row<'a>>),
     Pinned(Vec<Row<'a>>),
     Stage(Stage, Vec<Row<'a>>),
-    Project(&'a str, Vec<Row<'a>>),
-    Drafts(&'a str, Vec<&'a Draft>),
+    Project(String, Vec<Row<'a>>),
+    Drafts(String, Vec<&'a Draft>),
 }
 
 impl<'a> Run<'a> {
@@ -39,7 +38,7 @@ impl<'a> Run<'a> {
     }
 
     /// The project a heading over it names and starts a task in.
-    pub fn project(&self) -> Option<&'a str> {
+    pub fn project(&self) -> Option<&str> {
         match self {
             Run::Project(path, _) | Run::Drafts(path, _) => Some(path),
             _ => None,
@@ -74,12 +73,12 @@ struct Split {
 }
 
 /// The groups of the space on screen, less the members no longer in it. One
-/// left with a single member is not a group. The project filter and the search
-/// have no say: they narrow a group's rows, not what the grid holds.
+/// left with a single member is not a group. A member with no row of its own, a
+/// bot's chat, counts as well: the grid holds it. The project filter and the
+/// search have no say: they narrow a group's rows, not what the grid holds.
 fn splits(app: &App) -> Vec<Split> {
-    let scope = scope(app);
-    let listed = app.store.listed_sessions();
-    let held = listed.iter().filter(|i| scope.in_space(&i.project_path));
+    let scope = Scope::of(app);
+    let held = app.store.sessions.iter().filter(|i| scope.in_space(&i.project_path));
     let held: HashSet<&str> = held.map(|i| i.session_id.as_str()).collect();
     let saved = app.prefs.get("ade.splitGroups").and_then(|v| v.as_array());
     let read = |group: &ui_base::Value| {
@@ -87,7 +86,7 @@ fn splits(app: &App) -> Vec<Split> {
         let members = columns.iter().flat_map(|c| c.as_array().into_iter().flatten());
         let members = members.filter_map(|m| m.as_str());
         let members: Vec<String> = members.filter(|m| held.contains(m)).map(Into::into).collect();
-        let here = group["space"].as_str() == scope.space;
+        let here = group["space"].as_str() == scope.space.as_deref();
         (here && members.len() > 1).then_some(Split {
             id: group["id"].as_u64()?,
             members,
@@ -122,12 +121,12 @@ fn matches(text: &str, query: &str) -> bool {
 
 /// The tasks this view, the filter and the search leave.
 pub fn items(app: &App) -> Vec<&SessionIndexItem> {
-    let (scope, query) = (scope(app), query(app));
+    let (scope, query) = (Scope::of(app), query(app));
     let mut items = match settled_shown(app) {
         true => settled_items(app),
         false => app.store.listed_sessions(),
     };
-    items.retain(|i| scope.holds(&i.project_path) && matches(&i.title, query));
+    items.retain(|i| scope.shows(&i.project_path) && matches(&i.title, query));
     items
 }
 
@@ -143,18 +142,22 @@ fn settled_items(app: &App) -> Vec<&SessionIndexItem> {
 }
 
 /// Every run now up, in the order it is drawn, whole.
-pub fn runs<'a>(app: &'a App, under: &Under) -> Vec<Run<'a>> {
-    let Scope { projects, .. } = &scope(app);
+pub fn runs(app: &App) -> Vec<Run<'_>> {
     if drafts_shown(app) {
-        return place_drafts(&shown_drafts(app), projects);
+        return place_drafts(&shown_drafts(app), &Scope::of(app));
     }
+    task_runs(app)
+}
+
+/// The same, less the drafts: what the group chords step, whatever is up.
+pub fn task_runs(app: &App) -> Vec<Run<'_>> {
     let items = items(app);
     if settled_shown(app) {
-        return project_runs(&items, projects);
+        return project_runs(&items, &Scope::of(app));
     }
     let live = Live {
         status: &|i| app.store.status(i),
-        asking: &|id| under.asking.contains(id),
+        asking: &|id| app.store.asking_below(id),
         mark: &|i| pull(app, i).map(standing),
         now: app.now,
     };
@@ -163,9 +166,9 @@ pub fn runs<'a>(app: &'a App, under: &Under) -> Vec<Run<'a>> {
 
 /// The drafts the filter and the search leave. A draft's whole text is searched.
 fn shown_drafts(app: &App) -> Vec<&Draft> {
-    let (scope, query) = (scope(app), query(app));
+    let (scope, query) = (Scope::of(app), query(app));
     let mut drafts: Vec<&Draft> = state(app).drafts.list.iter().collect();
-    drafts.retain(|d| scope.holds(&d.project) && matches(&d.prompt, query));
+    drafts.retain(|d| scope.shows(&d.project) && matches(&d.prompt, query));
     drafts
 }
 
@@ -194,20 +197,20 @@ fn live_runs<'a>(items: &[&'a SessionIndexItem], splits: &[Split], live: &Live) 
     out.extend(live_groups(&rest, live).into_iter().map(|group| match group {
         Group::Pinned(rows) => Run::Pinned(rows),
         Group::Stage(stage, rows) => Run::Stage(stage, rows),
-        Group::Project(path, rows) => Run::Project(path, rows),
+        Group::Project(path, rows) => Run::Project(path.into(), rows),
     }));
     out
 }
 
 /// One run per project in the project list's own order, a project no longer
 /// attached after the rest. Checkouts of one repo share a run.
-fn project_runs<'a>(items: &[&'a SessionIndexItem], projects: &[&'a Project]) -> Vec<Run<'a>> {
-    let mut runs: Vec<(&'a str, Vec<Row<'a>>)> = Vec::new();
+fn project_runs<'a>(items: &[&'a SessionIndexItem], scope: &Scope) -> Vec<Run<'a>> {
+    let mut runs: Vec<(String, Vec<Row<'a>>)> = Vec::new();
     let mut at = 0;
     for row in rows(items) {
         // The root's: a spawned session stays under its parent whatever repo it ran in.
         if row.depth == 0 {
-            let path = lead_path(projects, &row.item.project_path);
+            let path = scope.lead_path(&row.item.project_path);
             at = runs.iter().position(|(p, _)| *p == path).unwrap_or_else(|| {
                 runs.push((path, Vec::new()));
                 runs.len() - 1
@@ -215,27 +218,23 @@ fn project_runs<'a>(items: &[&'a SessionIndexItem], projects: &[&'a Project]) ->
         }
         runs[at].1.push(row);
     }
-    runs.sort_by_key(|(path, _)| rank(projects, path));
+    runs.sort_by_key(|(path, _)| scope.rank(path));
     runs.into_iter().map(|(path, rows)| Run::Project(path, rows)).collect()
 }
 
-fn rank(projects: &[&Project], path: &str) -> usize {
-    projects.iter().position(|p| p.path == path).unwrap_or(usize::MAX)
-}
-
 /// One run of drafts per project, newest first, in the project list's order.
-fn place_drafts<'a>(drafts: &[&'a Draft], projects: &[&'a Project]) -> Vec<Run<'a>> {
+fn place_drafts<'a>(drafts: &[&'a Draft], scope: &Scope) -> Vec<Run<'a>> {
     let mut newest = drafts.to_vec();
     newest.sort_by(|a, b| b.created.cmp(&a.created));
-    let mut runs: Vec<(&'a str, Vec<&'a Draft>)> = Vec::new();
+    let mut runs: Vec<(String, Vec<&'a Draft>)> = Vec::new();
     for draft in newest {
-        let path = lead_path(projects, &draft.project);
+        let path = scope.lead_path(&draft.project);
         match runs.iter_mut().find(|(p, _)| *p == path) {
             Some((_, run)) => run.push(draft),
             None => runs.push((path, vec![draft])),
         }
     }
-    runs.sort_by_key(|(path, _)| rank(projects, path));
+    runs.sort_by_key(|(path, _)| scope.rank(path));
     runs.into_iter().map(|(path, run)| Run::Drafts(path, run)).collect()
 }
 
@@ -375,7 +374,8 @@ mod tests {
         here.remote = Some("github.com/a/a".into());
         let mut there = project("dray://box/srv/a");
         there.remote = here.remote.clone();
-        let projects = [&here, &project("/b"), &there];
+        let mut app = App::bare();
+        app.store.projects = vec![here, project("/b"), there];
         let items = [
             item("far", "2026-01-04T00:00:00Z", None, "dray://box/srv/a"),
             item("b", "2026-01-03T00:00:00Z", None, "/b"),
@@ -384,7 +384,7 @@ mod tests {
             item("kid", "2026-01-01T00:00:00Z", Some("b"), "/a"),
         ];
         assert_eq!(
-            shape(&project_runs(&items.iter().collect::<Vec<_>>(), &projects)),
+            shape(&project_runs(&items.iter().collect::<Vec<_>>(), &Scope::of(&app))),
             ["project /a: far near", "project /b: b kid", "project /gone: gone"]
         );
     }
@@ -404,9 +404,10 @@ mod tests {
             draft("new", "/b", "2026-09-02"),
             draft("a", "/a", "2026-08-01"),
         ];
-        let projects = [&project("/a"), &project("/b"), &project("/c")];
+        let mut app = App::bare();
+        app.store.projects = ["/a", "/b", "/c"].map(project).to_vec();
         assert_eq!(
-            shape(&place_drafts(&drafts.iter().collect::<Vec<_>>(), &projects)),
+            shape(&place_drafts(&drafts.iter().collect::<Vec<_>>(), &Scope::of(&app))),
             ["drafts /a: a", "drafts /b: new old", "drafts /gone: x"]
         );
     }
@@ -435,7 +436,7 @@ mod tests {
             titled("child", "parser rewrite", Some("gone")),
         ];
         app.store.listed = true;
-        let found = runs(&app, &Under::default());
+        let found = runs(&app);
         assert_eq!(shape(&found), ["pinned: kept", "stage Idle: child"]);
         assert_eq!(found[1].rows()[0].depth, 0);
     }
@@ -455,7 +456,7 @@ mod tests {
             titled("child", "Fix the parser", Some("gone"), "/a"),
             titled("other", "Sidebar search", None, "/b"),
         ]);
-        let found = runs(&app, &Under::default());
+        let found = runs(&app);
         assert_eq!(shape(&found), ["project /a: child"]);
         assert_eq!(found[0].rows()[0].depth, 0);
     }
@@ -503,13 +504,29 @@ mod tests {
         assert_eq!(held(&app), [["a", "b"]]);
     }
 
+    /// `splitGroups` in `App.tsx` counts every session held, not the rows drawn.
+    #[test]
+    fn a_task_beside_a_bots_chat_is_still_a_group() {
+        let mut app = App::bare();
+        app.part_mut::<crate::State>();
+        let mut chat = on("chat", 1);
+        chat.cwd = "/h/bots/b".into();
+        app.store
+            .land_bots(ui_base::json!([{ "id": "b", "name": "Ops", "path": "/h/bots/b", "created": "" }]));
+        app.store.sessions = vec![chat, on("task", 2), on("other", 3)];
+        let groups = ui_base::json!([{ "id": 1, "space": null, "columns": [["chat"], ["task"]] }]);
+        app.prefs.set("ade.splitGroups", groups);
+        assert_eq!(shape(&runs(&app)), ["group 1: task", "stage Idle: other"]);
+    }
+
     #[test]
     fn a_window_is_a_prefix_and_cuts_one_run_at_most() {
         let items: Vec<_> = (1..=5).map(|n| on(&format!("s{n}"), n)).collect();
         let mut more = items.clone();
         more.iter_mut().skip(3).for_each(|i| i.project_path = "/z".into());
-        let projects = [&project("/repo"), &project("/z")];
-        let whole = || project_runs(&more.iter().collect::<Vec<_>>(), &projects);
+        let mut app = App::bare();
+        app.store.projects = ["/repo", "/z"].map(project).to_vec();
+        let whole = || project_runs(&more.iter().collect::<Vec<_>>(), &Scope::of(&app));
         assert_eq!(shape(&window(whole(), 2)), ["project /repo: s3 s2"]);
         assert_eq!(
             shape(&window(whole(), 4)),

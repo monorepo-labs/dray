@@ -1,26 +1,33 @@
 //! The left column: the four ways in, the bots' inbox, and the task list
 //! (`Sidebar.tsx`). The order of the rows is `ui_store::order`'s.
-//!
-//! Still to do, all `sidebar-bots`' (PARTS.md): the icon rail, the project
-//! filter and spaces, dragging bots.
 
 mod bots;
+mod dots;
 mod drafts;
+mod filter;
+mod hover;
 mod jump;
 mod list;
 mod marks;
 mod menu;
-mod projects;
+mod rail;
 mod row;
 mod runs;
+mod scope;
+mod spaces;
+mod swipe;
 mod watch;
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use rune::{El, Key, KeyEvent, Mods, TextEdit, Tx, col, icon, row as hrow, text};
+use rune::{El, Key, KeyEvent, Mods, Side, TextEdit, Tx, col, icon, row as hrow, text};
 use ui_base::icons::dray;
 use ui_base::kit::{focus_ring, grow, kbd, list_row};
+use ui_base::store::Read;
 use ui_base::{Action, App, Page, Part, Place, Shortcut, Value, fade, json, keycaps, pressed, type_};
+
+use crate::scope::Scope;
+use crate::swipe::{HAS_SWIPE, swipeable};
 
 pub struct Sidebar;
 
@@ -51,11 +58,16 @@ struct State {
     jump: jump::Jump,
     /// The checkout a dev build runs from. `None` in a release.
     dev: Option<String>,
-    /// The repos whose marks are being read, and the open task with whether it runs.
+    /// The repos whose marks are being read.
     watching: Option<ui_prs::Watch>,
-    turn: (Option<String>, bool),
-    /// The modifiers held, to tell one going down from one let go.
-    held: Mods,
+    /// The modifiers down, to tell one pressed from one let go.
+    mods: Mods,
+    /// A bot's row being dragged.
+    held: Option<bots::Held>,
+    /// That drag was let go, so the press it ends in opens nothing.
+    dropped: bool,
+    /// The bots' order is on its way to their servers.
+    placing: bool,
 }
 
 impl Part for Sidebar {
@@ -74,8 +86,11 @@ impl Part for Sidebar {
             Place::Sidebar => Some(sidebar(app)),
             Place::Overlay => {
                 menu::float(app);
+                bots::float(app);
+                filter::float(app);
                 None
             }
+            Place::SpaceSwitcher => spaces::switcher(app),
             _ => None,
         }
     }
@@ -84,28 +99,43 @@ impl Part for Sidebar {
         drafts::reload(app);
     }
 
-    fn listed(&self, app: &mut App) {
-        watch::follow(app);
-    }
-
-    fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
-        watch::heard(app, name, payload);
+    fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {
+        let id = payload["sessionId"].as_str().unwrap_or_default();
         match name {
+            // The stream moves none of what follows, and never stops.
+            "agent_event" => return,
             "drafts_changed" => drafts::reload(app),
-            "session_deleted" => {
-                if let Some(id) = payload["sessionId"].as_str() {
-                    forget(app, id);
-                }
-            }
+            "session_deleted" => forget(app, id),
+            "session_changed" if payload["archived"] == true => filter::forget(app, id),
             _ => {}
         }
+        moved(app, tx);
+    }
+
+    fn landed(&self, _: &Read, app: &mut App, tx: &mut Tx) {
+        moved(app, tx);
     }
 
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         match action {
+            Action::Follow(path) => {
+                filter::follow(app, path);
+                return true;
+            }
+            Action::Open(id) if !filter::may_show(app, id) => {
+                app.act(Action::Go(Page::NewTask), tx);
+                return true;
+            }
             Action::Open(id) => {
                 drafts::leave(app);
                 list::reveal(app, id, tx);
+            }
+            // Neither the settled list nor the drafts have the bots' chats, so opening one leaves both.
+            Action::OpenBot(_) => {
+                drafts::leave(app);
+                let state = app.part_mut::<State>();
+                (state.settled, state.drafts_shown) = (false, false);
+                watch::follow(app);
             }
             Action::OpenDraft(id) => {
                 if state(app).open_draft.as_ref() != Some(id) {
@@ -123,7 +153,7 @@ impl Part for Sidebar {
     }
 
     fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
-        jump::key(app, key, tx) || menu::key(app, tx)
+        jump::key(app, key, tx)
     }
 
     fn modifiers(&self, held: Mods, app: &mut App) {
@@ -131,12 +161,8 @@ impl Part for Sidebar {
         list::arm(app, held);
     }
 
-    fn released(&self, app: &mut App) {
-        let state = app.part_mut::<State>();
-        state.released = Some(Instant::now());
-        if std::mem::take(&mut state.folding) {
-            list::close_search(app);
-        }
+    fn released(&self, app: &mut App, _: &mut Tx) {
+        list::fold_search(app);
     }
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
@@ -149,6 +175,12 @@ impl Part for Sidebar {
             list::walk_runs(app, jump, tx);
         } else if is(Shortcut::Search) {
             list::open_search(app, tx);
+        } else if is(Shortcut::FilterPrev) || is(Shortcut::FilterNext) {
+            if Scope::of(app).first().is_none() {
+                return false;
+            }
+            let delta = is(Shortcut::FilterNext) as isize * 2 - 1;
+            filter::step(app, delta, tx);
         } else if is(Shortcut::SessionNew) {
             app.act(Action::Go(Page::NewTask), tx);
         } else if is(Shortcut::IssuesOpen) {
@@ -166,6 +198,13 @@ impl Part for Sidebar {
         let bare = key.mods == Mods::default();
         key.key == Key::Escape && bare && list::back(app, tx)
     }
+}
+
+/// A session, a project or the reader may have moved: what is on screen must be
+/// in the space, and the marks read those of what is listed.
+fn moved(app: &mut App, tx: &mut Tx) {
+    watch::follow(app);
+    filter::keep_in_space(app, tx);
 }
 
 fn state(app: &App) -> &State {
@@ -187,15 +226,6 @@ fn open_draft(app: &App) -> Option<&str> {
         .filter(|_| app.nav.page == Page::NewTask)
 }
 
-/// Runs `f` after a wait. A snapshot has no clock to wait on, and never does.
-fn later(app: &App, wait: Duration, f: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
-    let Some(handle) = app.handle() else { return };
-    std::thread::spawn(move || {
-        std::thread::sleep(wait);
-        handle.update(f);
-    });
-}
-
 fn sidebar(app: &App) -> El {
     let strip = col().px(8.0).pt(12.0).gap(1.0).children([
         way_in(
@@ -215,7 +245,7 @@ fn sidebar(app: &App) -> El {
         ),
         way_in(app, "New bot", &dray::NEW_BOT, None, Page::NewBot),
     ]);
-    col()
+    let column = col()
         .key("sidebar")
         .role("navigation")
         .label("Tasks")
@@ -223,12 +253,18 @@ fn sidebar(app: &App) -> El {
         .h_full()
         .min_h(0.0)
         .child(strip)
-        .children(bots::bots(app))
-        .children(list::header(app))
-        .children(list::search(app))
-        .child(list::list(app))
-        .children(app.draw(Place::SidebarFoot))
-        .children(list::dev_badge(app))
+        .children(bots::bots(app));
+    let column = if app.rail() {
+        column.children(rail::below(app))
+    } else {
+        column
+            .children(list::header(app))
+            .children(list::search(app))
+            .child(list::list(app))
+            .children(app.draw(Place::SidebarFoot))
+            .children(list::dev_badge(app))
+    };
+    if HAS_SWIPE { swipeable(column) } else { column }
 }
 
 /// One of the four rows at the top, drawn as an unselected session row is.
@@ -242,15 +278,24 @@ fn way_in(app: &App, name: &'static str, glyph: &'static rune::Icon, shortcut: O
         fade(look.c.foreground, 0.8)
     };
     let caps = shortcut.map(|s| keycaps(app, s)).unwrap_or_default();
-    list_row(look, format!("way/{name}"), on)
+    let e = list_row(look, format!("way/{name}"), on)
         .label(name)
-        .px(6.0)
+        .on_press(move |app: &mut App, tx: &mut Tx| app.act(Action::Go(page), tx));
+    // The filled icons sit at 80% beside a label and at full strength alone.
+    if app.rail() {
+        return e
+            .px(12.0)
+            .child(icon(glyph, 16.0).color(ink))
+            .help(name)
+            .help_keys(caps)
+            .help_side(Side::Right);
+    }
+    e.px(6.0)
         .gap(4.0)
         .child(icon(glyph, 16.0).color(ink).dim(0.8))
         .child(text(name).font(type_::medium(type_::UI)).color(ink))
         .child(grow())
         .child(hrow().gap(4.0).children(caps.iter().map(|cap| kbd(look, cap))))
-        .on_press(move |app: &mut App, tx: &mut Tx| app.act(Action::Go(page), tx))
 }
 
 /// A focusable list row whose child buttons do not press it.
@@ -296,7 +341,7 @@ fn forget(app: &mut App, id: &str) {
 fn settle(app: &mut App, id: &str, settled: bool, tx: &mut Tx) {
     let cwd = app.store.session(id).map(|s| s.cwd.clone()).unwrap_or_default();
     if settled && row::offline(app, &cwd).is_some() {
-        let server = projects::server_of(&cwd);
+        let server = scope::server_of(&cwd);
         let name = app.store.machines.get(server).map_or(server, |m| m.name.as_str());
         let why = format!(
             "{name} isn't connected, so this task can't be settled there. \
@@ -306,11 +351,15 @@ fn settle(app: &mut App, id: &str, settled: bool, tx: &mut Tx) {
     }
     let about = id.to_string();
     set_flags(app, id, json!({ "archived": settled }), move |app, tx| {
+        if settled {
+            filter::forget(app, &about);
+        }
         if !settled {
             // The search that found it would hide everything but it in the live list.
             list::close_search(app);
             let state = app.part_mut::<State>();
             (state.settled, state.drafts_shown) = (false, false);
+            watch::follow(app);
             app.act(Action::Open(about), tx);
         } else if current(app) == Some(&about) {
             app.act(Action::Go(Page::NewTask), tx);
@@ -350,8 +399,7 @@ pub mod scene {
 
     /// The jump modifier held.
     pub fn badges(app: &mut App) {
-        let ids = list::ordered(app).into_iter().take(10).collect();
-        app.part_mut::<State>().jump.show(ids);
+        jump::show(app);
     }
 
     /// Delete pressed once on menu `id`.
@@ -375,6 +423,7 @@ mod tests {
 
     fn app() -> App {
         let mut app = App::bare();
+        Sidebar.init(&mut app);
         app.store.sessions = vec![
             session("a", "One", "2026-01-02T00:00:00Z"),
             session("b", "Two", "2026-01-01T00:00:00Z"),
@@ -434,6 +483,16 @@ mod tests {
         }
         let left: Vec<&str> = state(&app).drafts.list.iter().map(|d| d.id.as_str()).collect();
         assert_eq!(left, ["kept"]);
+    }
+
+    #[test]
+    fn a_bots_chat_is_in_neither_the_drafts_nor_the_settled_list() {
+        let mut app = app();
+        land(&mut app, &[("kept", "Fix it")]);
+        let state_of = app.part_mut::<State>();
+        (state_of.drafts_shown, state_of.open_draft) = (true, Some("kept".into()));
+        Sidebar.act(&Action::OpenBot("b".into()), &mut app, &mut Tx::default());
+        assert!(!state(&app).drafts_shown && state(&app).open_draft.is_none());
     }
 
     #[test]

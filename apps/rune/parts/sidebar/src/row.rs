@@ -1,19 +1,20 @@
 //! One task's row, and a draft's.
 
+use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use rune::{Anim, Curve, Easing, El, LoopSpec, Shape as Drawing, Side, Transition, Tx, canvas, el, icon, row, text};
 use ui_base::dray_core::store::{SessionIndexItem, SessionStatus};
 use ui_base::icons::{hero, lucide};
-use ui_base::kit::{At, Button, Look, Size, Variant, kbd};
+use ui_base::kit::{At, Button, Look, Size, Variant, burst_confetti, kbd};
 use ui_base::store::order::Row;
 use ui_base::store::time::{relative, same_day};
 use ui_base::theme::over;
 use ui_base::{Action, App, Page, faces, fade, radius, type_};
 
 use crate::drafts::Draft;
-use crate::marks::{Pull, Under, pull, running};
-use crate::projects::server_of;
+use crate::marks::{Pull, pull, running};
+use crate::scope::server_of;
 use crate::{State, menu, open_draft, settle, state};
 
 /// Where the first rail runs, how far each level steps in, and how far an elbow
@@ -67,7 +68,7 @@ pub struct Facts {
     aside: bool,
     faded: bool,
     /// The number it answers to while the jump modifier is held.
-    digit: Option<usize>,
+    digit: Option<String>,
 }
 
 impl Facts {
@@ -97,10 +98,10 @@ pub struct Spot {
 
 /// Why a path's machine can't be reached, or `None` while it can.
 pub fn offline<'a>(app: &'a App, path: &str) -> Option<&'a str> {
-    app.store.machines.get(server_of(path))?.offline.as_deref()
+    app.store.offline(server_of(path))
 }
 
-pub fn facts(app: &App, r: &Row, under: &Under, spot: Spot) -> Facts {
+pub fn facts(app: &App, r: &Row, working: &HashSet<String>, spot: Spot) -> Facts {
     let item: &SessionIndexItem = r.item;
     let (id, state) = (&item.session_id, state(app));
     let status = app.store.status(item);
@@ -111,10 +112,10 @@ pub fn facts(app: &App, r: &Row, under: &Under, spot: Spot) -> Facts {
         depth: r.depth,
         guides: r.guides.clone(),
         opens: r.opens,
-        asking: under.asking.contains(id),
+        asking: app.store.asking_below(id),
         unread: status == SessionStatus::Completed,
         pull: pr.map(Pull::read),
-        kids: !spot.settled && under.working.contains(id),
+        kids: !spot.settled && working.contains(id),
         active: app.nav.page == Page::Task && is(&app.nav.session),
         menu: app.menu(&menu::id(id)).is_some(),
         reached: is(&state.hovered) || is(&state.focused),
@@ -125,7 +126,7 @@ pub fn facts(app: &App, r: &Row, under: &Under, spot: Spot) -> Facts {
         archived: item.archived,
         aside: !spot.settled && (spot.aside || item.aside),
         faded: offline.is_some() || (spot.settled && !same_day(&item.modified, app.now)),
-        digit: state.jump.digit(id),
+        digit: app.jump_digit(id),
         title: item.title.clone(),
         id: id.clone(),
         offline,
@@ -322,15 +323,15 @@ fn trail(look: &Look, f: &Facts, lit: bool, live: bool) -> El {
             .label("Checks running")
             .looping(LoopSpec::rotation(3.0))
     } else if f.working {
-        faces::orb(look, 20.0)
+        faces::Orb::new(faces::OrbState::Working).label("Working").el(look)
     } else {
         text(f.time.clone()).font(type_::UI).color(c.muted_foreground)
     };
-    let digit = f.digit.map(|d| {
+    let digit = f.digit.as_ref().map(|d| {
         row()
             .pin(None, Some(0.0), Some(0.0), Some(0.0))
             .items_center()
-            .child(kbd(look, &d.to_string()))
+            .child(kbd(look, d))
     });
     row()
         .min_h(20.0)
@@ -364,8 +365,13 @@ fn buttons(look: &Look, f: &Facts, lit: bool, live: bool) -> El {
     let more = button("more", "More", &lucide::ELLIPSIS)
         .muted()
         .build(look)
-        .on_press(move |app: &mut App| {
-            menu::open(app, menu::id(&about), At::Key(more_key.clone(), Side::Bottom));
+        // The right-click's own menu, opened under the button.
+        .on_press(move |_: &mut App, tx: &mut Tx| {
+            let about = about.clone();
+            tx.read_layout(more_key.clone(), move |app: &mut App, at, _| {
+                let Some([x, y, _, h]) = at else { return };
+                menu::open(app, menu::id(&about), At::Point(x, y + h + 4.0));
+            });
         });
     let archived = f.archived;
     let check = (archived || !f.working).then(|| {
@@ -373,13 +379,21 @@ fn buttons(look: &Look, f: &Facts, lit: bool, live: bool) -> El {
             true => button("settle", "Unsettle", &lucide::UNDO2),
             false => button("settle", "Settle", &lucide::CHECK).muted(),
         };
-        let id = f.id.clone();
+        let (id, key) = (f.id.clone(), format!("row/{}/settle", f.id));
         e.build(look)
             .checked(archived)
             .help(if archived { "Unsettle" } else { "Settle" })
             .help_side(Side::Bottom)
             .help_delay(0.6)
-            .on_press(move |app: &mut App, tx: &mut Tx| settle(app, &id, !archived, tx))
+            .on_press(move |app: &mut App, tx: &mut Tx| {
+                if !archived {
+                    // The button's own answer: its row is gone once the write lands.
+                    tx.read_layout(key.clone(), |_: &mut App, at, _| {
+                        at.into_iter().for_each(burst_confetti)
+                    });
+                }
+                settle(app, &id, !archived, tx);
+            })
     });
     row()
         .pin(None, Some(0.0), Some(if live { 26.0 } else { 2.0 }), Some(0.0))
@@ -393,9 +407,9 @@ fn buttons(look: &Look, f: &Facts, lit: bool, live: bool) -> El {
 }
 
 /// The lines that tie a spawned task to what spawned it (`LineageRails.tsx`).
-/// Opaque, or a joint where two meet would draw brighter than either.
+/// Opaque on glass too, or a joint where two meet would draw brighter than either.
 fn rails(look: &Look, f: &Facts) -> Vec<El> {
-    let ink = over(look.var("--sidebar-border"), look.frame());
+    let ink = over(look.var("--sidebar-border"), over(look.c.frame, look.c.background));
     let line = |x: f32, top: f32, w: f32, h: f32| el().absolute(x, top).size(w, h).fill(ink).a11y_hidden();
     let mid = HEIGHT / 2.0;
     // A piece that carries on reaches over the 1px between rows, or the rail reads dashed.
