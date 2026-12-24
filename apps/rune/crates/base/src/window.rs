@@ -30,7 +30,8 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
 /// An app whose text is drawn as the page's is: `-webkit-font-smoothing: antialiased`,
 /// which means something on a Mac alone. Elsewhere Rune already draws as Chromium does.
 pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
-    let host = hearing(Host::new(spec));
+    // Recording a digit row listens for modifiers held on their own.
+    let host = hearing(Host::new(spec)).modifier_keys();
     if cfg!(target_os = "macos") {
         host.font_smoothing(FontSmoothing::Off)
     } else {

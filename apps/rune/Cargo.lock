@@ -3062,9 +3062,11 @@ dependencies = [
 name = "part-settings-spaces"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-settings-rows",
 ]
 
 [[package]]
