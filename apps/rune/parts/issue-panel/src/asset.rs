@@ -170,8 +170,8 @@ fn format_bytes(n: u64) -> String {
         format!("{} {unit}", said.strip_suffix(".0").unwrap_or(&said))
     };
     match n {
-        ..1_000 => format!("{n} B"),
-        ..1_000_000 => short(n as f64 / 1e3, "KB"),
+        0..=999 => format!("{n} B"),
+        1_000..=999_999 => short(n as f64 / 1e3, "KB"),
         _ => short(n as f64 / 1e6, "MB"),
     }
 }

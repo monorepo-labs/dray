@@ -95,6 +95,8 @@ Button, dialog, alert, input, switch, tooltip, key caps, segmented control. **Fi
 
 From `vault`: `Button` is 2px narrower than React's, whose border adds to its padding, and keeps the hand cursor while disabled. The unlock form sets both itself; drop that when the kit does.
 
+From `issue-panel`: a dialog's border adds to its padding as well, so React's is 1px bigger on each side.
+
 Files: `components/ui/alert-dialog.tsx` `components/ui/alert.tsx` `components/ui/button.tsx` `components/ui/dialog.tsx` `components/ui/input.tsx` `components/ui/kbd.tsx` `components/ui/spinner.tsx` `components/ui/switch.tsx` `components/ui/tooltip.tsx` `components/IconToggle.tsx` `components/Segmented.tsx` `components/TruncatedText.tsx` `components/ShortcutKeys.tsx` `components/TabButton.tsx` `hooks/useCopied.ts` `hooks/useClock.ts` `lib/escape.ts` `lib/focus.ts` `lib/keyFocus.ts`
 
 ### kit-lists
@@ -102,6 +104,8 @@ Files: `components/ui/alert-dialog.tsx` `components/ui/alert.tsx` `components/ui
 `crates/kit` (`menu` `list`, new `picker` `reorder` `confetti`) · needs `theme` `icons` · [cases](port/kit.md) · 1,713 lines
 
 Menus **(done)**, the searchable picker list every composer menu and picker is built on, drag to reorder, page search, the settle confetti.
+
+From `issue-panel`: `Menu` lights nothing when it opens, but the first arrow down lands on the second row, and the arrows go round at the ends. React's land on the first and stop.
 
 Files: `components/ui/context-menu.tsx` `components/ui/dropdown-menu.tsx` `components/composer/PickerMenu.tsx` `components/ListGroup.tsx` `components/PageSearch.tsx` `components/PickTarget.tsx` `components/RailPop.tsx` `components/TaskChip.tsx` `hooks/useDebouncedSearch.ts` `hooks/useDragReorder.ts` `lib/list.ts` `lib/typing.ts` `lib/confetti.ts`
 
@@ -146,6 +150,8 @@ Files: `lib/filePath.ts` `lib/highlight.ts` `lib/markdown.ts` `lib/markdownPlugi
 Replies and documents. **Wires `rune-kit-core::markdown`**, which already streams without flicker, and `rune-mermaid`. Left: file links, chips, the table's menu, raw HTML, pictures, the link dialog.
 
 From `text`: over one run, `find_bare_urls` comes before `find_agent_paths`, as a URL wins a tie. `marks::mark` drops unsafe addresses, not unsafe tags, and its `Element` keeps only `href`, `src` and `alt`: the parser of raw HTML drops the tags and caps the nesting, since a stack overflow ends the app. A table cell is capped at 448px. `open_link::LinkOpen` says "system browser" and which machine printed a link; `Action::OpenUrl` needs both when links are wired.
+
+From `issue-panel`: measured in React, blocks stand 16px apart with nothing above the first (`paragraph_margin(0, 16)`), a list's numbers sit in the text at its left edge in the text's colour, each item is 32.75px, and inline code is padded 6px and 22px tall. Rune reads `\[…\]` as math, which React does not. Any image with `.images()` set is never memoised.
 
 Files: `components/chat/Markdown.tsx` `components/chat/MarkdownTable.tsx` `components/chat/LinkDialog.tsx` `components/chat/InlineMark.tsx` `components/chat/FileLink.tsx` `components/MarkdownDoc.tsx`
 
@@ -212,6 +218,8 @@ Files: `components/changes/Counts.tsx` `hooks/usePrDetail.ts` `hooks/usePrMarks.
 `crates/issues` · needs `wire` · [cases](port/issues.md) · 2,637 lines
 
 Issue data: trackers, tags, search, states, colours. Five screens draw it.
+
+From `issue-panel`: its `src/data.rs` (reads, writes and what they hold) and `src/marks.rs` (the marks, chips and the two menus) stand in for this crate, with tests. Move them here. Left out of them: the list's cache, which `url_on` should read too, plugins' own pictures, and forgetting what is held when a sign-in changes.
 
 Files: `components/IssueLabelChip.tsx` `components/IssueMenus.tsx` `hooks/useIssues.ts` `hooks/useIssueSearch.ts` `hooks/useIntegrations.ts` `lib/issue.ts` `lib/issueColor.ts` `lib/issuePages.ts` `lib/issueServer.ts` `lib/issueTracker.ts` `lib/refusedTrackers.ts` `lib/trackerPlugins.ts`
 
@@ -419,6 +427,8 @@ Files: `components/layout/ViewTabs.tsx` `lib/taskTabs.ts` `lib/tabOrder.ts`
 
 The full-screen picture viewer and the video player. Rune plays video with the system's decoder; check VP9 and MP4 on Linux first.
 
+From `issue-panel`: its `asset::lightbox` shows one picture until the viewer here does.
+
 Files: `components/chat/ImageLightbox.tsx` `components/chat/ProofVideo.tsx` `components/chat/VideoPlayer.tsx`
 
 ### secrets
@@ -436,6 +446,8 @@ Files: `components/chat/SecretRequest.tsx` `components/chat/SecretPicker.tsx` `c
 `parts/right-panel` · needs `kit-controls` `markdown` `pictures` · [cases](port/right-panel.md) · 942 lines
 
 The panel's frame and tabs, the plan, attachments, More.
+
+From `issue-panel`: show the Issue tab where the session's `issues` or `app.card_issues` has any, and send `Action::Refresh(PanelTab::Issue)` for the button and its shortcut.
 
 Files: `components/RightPanel.tsx` `components/MorePanel.tsx` `components/PlanPanel.tsx` `components/AttachmentsPanel.tsx` `lib/plan.ts`
 
@@ -517,13 +529,15 @@ Files: `components/PrPanel.tsx`
 
 The issues page, and starting a task from an issue.
 
+From `issue-panel`: draw `Place::Issue` for the picked issue, send `Action::NewIssue` for the form (`None` when the page goes), and take `Action::IssueFiled`: move to its tracker and pick it.
+
 Files: `components/IssuesView.tsx` `components/IssueStart.tsx` `lib/issueStart.ts`
 
 ### issue-panel
 
 `parts/issue-panel` · needs `issue-data` `markdown` `editor` · [cases](port/issues.md) · 1,136 lines
 
-One issue: body, comments, files, filing a new one.
+One issue: body, comments, files, filing a new one. **Done**, on stand-ins for `issue-data` and `media` (see both). A Linear upload in a description is rewritten to an image of its own scheme (`src/uploads.rs`), since Rune's markdown swaps images and not links. A file's download asks where to save it.
 
 Files: `components/IssuePanel.tsx` `components/IssueAsset.tsx` `components/trackers/CommentBox.tsx` `components/trackers/NewIssueDialog.tsx` `lib/newIssue.ts`
 
@@ -632,6 +646,8 @@ Files: `components/chat/BotReply.tsx` `components/chat/Subtasks.tsx` `components
 `parts/bot-cards` · needs `prs` `issue-data` `turns` · [cases](port/bot-chat.md) · 918 lines
 
 Merge and issue cards posted in a bot's chat.
+
+From `issue-panel`: a press on an issue's row sends `Action::OpenIssue`.
 
 Files: `components/chat/MergeCard.tsx` `components/chat/AutoMergeHint.tsx` `components/chat/IssueCard.tsx` `hooks/useAutoMergeCards.ts` `hooks/useFixAsks.ts` `lib/mergeCard.ts` `lib/autoMergeCard.ts` `lib/autoMergeHint.ts` `lib/issueCard.ts` `lib/sendToTask.ts` `lib/baseFix.ts` `lib/fixConflicts.ts`
 

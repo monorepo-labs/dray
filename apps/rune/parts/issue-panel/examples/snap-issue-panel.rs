@@ -139,6 +139,17 @@ fn main() {
             pane(app);
         }),
         ("status-menu", |app| with_menu(app, "issue-status/DRA-53")),
+        ("long-menu", |app| {
+            let mut detail = issue("full");
+            let states = (1..=40).map(|n| json!({ "id": format!("n{n}"), "name": format!("State {n}"), "kind": "started", "color": "#f2c94c" }));
+            detail["states"] = states.collect();
+            start(app, &[link(&detail)], Some(&detail));
+            pane(app);
+            app.open_menu(
+                "issue-status/DRA-53",
+                At::Key("issue-status/DRA-53".into(), Side::Bottom),
+            );
+        }),
         ("priority-menu", |app| with_menu(app, "issue-priority/DRA-53")),
         ("comment-written", |app| {
             short(app);

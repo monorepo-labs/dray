@@ -48,8 +48,9 @@ impl Part for IssuePanel {
     }
 
     fn event(&self, name: &str, _: &Value, app: &mut App, _: &mut Tx) {
+        // `dray plugin add` and `dray issue connect` land behind the app.
         if name == "plugins_changed" {
-            data::read_trackers(app);
+            data::trackers_moved(app);
         }
     }
 

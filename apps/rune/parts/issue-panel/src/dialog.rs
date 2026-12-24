@@ -516,7 +516,7 @@ fn pills(app: &App, form: &Form, trackers: &Trackers, menus: &mut Vec<Menu<App>>
                 let row = option(marks::priority_label(to), to == now, move |app| {
                     set(app, |d| d.priority = to);
                 });
-                row.glyph(marks::priority(look, to))
+                row.glyph(marks::row_priority(look, to))
             });
             rows.collect()
         })

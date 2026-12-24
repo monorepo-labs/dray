@@ -180,6 +180,15 @@ pub fn priority(look: &Theme, priority: IssuePriority) -> El {
         .label(priority_label(priority))
 }
 
+/// The same mark on a menu's row, which it brightens with. Urgent keeps its red.
+pub fn row_priority(look: &Theme, level: IssuePriority) -> El {
+    let mark = priority(look, level);
+    match level {
+        IssuePriority::Urgent => mark,
+        _ => mark.group_color(look.var("--accent-foreground")),
+    }
+}
+
 /// A label's colour alone, beside a name already written.
 pub fn dot(look: &Theme, label: &IssueLabel) -> El {
     let ink = readable(&label.color, !look.dark).unwrap_or(look.c.muted_foreground);
@@ -248,7 +257,10 @@ fn glyph_menu(app: &App, id: String, label: String, mark: El, rows: Vec<Item<App
             ..=9 => row.digit(n).into(),
             _ => row.into(),
         });
-        let menu = Menu::new(format!("{id}/menu"), menu.at.clone(), numbered.collect()).width(208.0);
+        // Cut to the room there is, a team's long list of states scrolls.
+        let menu = Menu::new(format!("{id}/menu"), menu.at.clone(), numbered.collect())
+            .width(208.0)
+            .max_height(app.window.get().size.1);
         app.float(|layer| menu.build(app.look(), layer, |app: &mut App, _| app.menu = None));
     }
     trigger(app.look(), id, label, open, mark)
@@ -289,7 +301,7 @@ pub fn priority_menu(app: &App, issue: &Name, now: IssuePriority) -> El {
     let rows = PRIORITIES.into_iter().map(|to| {
         let issue = issue.clone();
         Item::new(priority_label(to))
-            .glyph(priority(look, to))
+            .glyph(row_priority(look, to))
             .checked(to == now)
             .on_select(move |app: &mut App, _: &mut Tx| {
                 let patch = Patch {

@@ -38,6 +38,8 @@ struct Panel<'a> {
     loose: Option<String>,
     /// Refresh is on the first row in a bot's chat, whose pane has no strip to hold it.
     refresh: bool,
+    /// The card press that put this up. Another starts from the top.
+    click: u64,
 }
 
 /// What a card's pick leads: its own link where there is one, which keeps that
@@ -58,14 +60,16 @@ pub fn session(app: &App, id: &str) -> El {
     let links = item.map_or(&[][..], |i| &i.issues);
     let picked = app.card_issues.get(id);
     let (links, loose) = arrange(links, picked.map(|p| &p.issue));
+    let click = picked.map_or(0, |p| p.click);
     let panel = Panel {
         app,
         session: Some(id),
         links,
         loose,
         refresh: item.is_some_and(|i| app.store.bot_at(&i.cwd).is_some()),
+        click,
     };
-    panel.draw(format!("{id}/{}", picked.map_or(0, |p| p.click)))
+    panel.draw(format!("{id}/{click}"))
 }
 
 /// One issue under no session.
@@ -76,6 +80,7 @@ pub fn alone(app: &App, issue: &IssueRef) -> El {
         links: vec![issue.clone()],
         loose: None,
         refresh: false,
+        click: 0,
     };
     panel.draw("page".into())
 }
@@ -102,7 +107,7 @@ impl Panel<'_> {
             [Some(row), (i < last).then(|| divider(look))]
         });
         col()
-            .key("issue-panel")
+            .key(format!("issue-panel/{}", self.click))
             .w_full()
             .grow(1.0)
             .min_h(0.0)

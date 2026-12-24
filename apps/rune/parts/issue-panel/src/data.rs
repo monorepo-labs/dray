@@ -6,6 +6,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
+use std::time::Duration;
 
 use serde::Deserialize;
 use ui_base::dray_core::issues::{
@@ -75,6 +76,8 @@ pub struct Trackers {
     off: Option<Vec<IssueTracker>>,
     on: Option<Vec<IssueTracker>>,
     plugins: Vec<PluginTracker>,
+    /// glab's sign-ins were still being read, and are left out.
+    gitlab_reading: bool,
 }
 
 /// The tracker's id, as preferences are filed under.
@@ -271,11 +274,17 @@ struct Read {
     out: usize,
     any: bool,
     failed: Option<Unavailable>,
+    /// What has landed, with when and under which generation. The panel draws
+    /// it all at once, when the last is in.
+    landed: Vec<(String, IssueDetail, u64, i64)>,
 }
 
 #[derive(Default)]
 pub struct Issues {
     pub trackers: Trackers,
+    /// The newest read of the trackers asked, and the newest drawn: of two out
+    /// at once, the older landing last changes nothing.
+    tracker_reads: (u64, u64),
     held: Vec<Held>,
     /// Moves on with every sign-in and every Refresh. An answer asked for under
     /// an older one is not kept.
@@ -393,7 +402,11 @@ impl Issues {
             .cloned()
             .collect();
         let painted = links.iter().any(|l| self.holds(&l.identifier));
-        let read = self.reads.entry(set_key(links)).or_default();
+        let set = set_key(links);
+        // Leaving a set lets go of its failure, and its read answers the cache alone.
+        let left: Vec<_> = self.reads.extract_if(|key, _| *key != set).collect();
+        left.into_iter().for_each(|(_, read)| self.keep(read.landed));
+        let read = self.reads.entry(set).or_default();
         read.turn += 1;
         read.out = wanted.len();
         read.any = false;
@@ -409,19 +422,44 @@ impl Issues {
         self.stuck = true;
     }
 
-    fn land(&mut self, set: &str, turn: u64, failed: Option<Unavailable>) {
+    fn keep(&mut self, landed: Vec<(String, IssueDetail, u64, i64)>) {
+        for (identifier, detail, generation, at) in landed {
+            self.remember(&identifier, detail, generation, at);
+        }
+    }
+
+    fn land(
+        &mut self,
+        set: &str,
+        turn: u64,
+        identifier: &str,
+        answer: Result<IssueDetail, Unavailable>,
+        generation: u64,
+        now: i64,
+    ) {
         let Some(read) = self.reads.get_mut(set).filter(|r| r.turn == turn) else {
+            if let Ok(detail) = answer {
+                self.remember(identifier, detail, generation, now);
+            }
             return;
         };
         read.out = read.out.saturating_sub(1);
         // One issue that can't be read costs its own body, not the others'.
-        match failed {
-            Some(e) => read.failed = Some(e),
-            None => read.any = true,
+        match answer {
+            Ok(detail) => {
+                read.any = true;
+                read.landed.push((identifier.into(), detail, generation, now));
+            }
+            Err(e) => read.failed = Some(e),
         }
-        if read.out == 0 && read.any {
+        if read.out > 0 {
+            return;
+        }
+        if read.any {
             read.failed = None;
         }
+        let landed = std::mem::take(&mut read.landed);
+        self.keep(landed);
     }
 
     /// Ends the picks on `key`: what landed becomes what is held.
@@ -535,15 +573,8 @@ pub fn read(app: &mut App, links: &[IssueRef]) {
         let set = set.clone();
         app.call("get_issue", asked(&link.identifier, &link.id), move |app, reply, _| {
             let now = clock(app);
-            let data = issues(app);
-            let failed = match detail_from(reply) {
-                Ok(detail) => {
-                    data.remember(&link.identifier, detail, generation, now);
-                    None
-                }
-                Err(e) => Some(e),
-            };
-            data.land(&set, turn, failed);
+            let answer = detail_from(reply);
+            issues(app).land(&set, turn, &link.identifier, answer, generation, now);
         });
     }
 }
@@ -646,16 +677,51 @@ pub fn create(app: &mut App, tracker: IssueTracker, issue: Value, done: Done<Iss
     );
 }
 
+/// glab's sign-ins take up to ten seconds to read where a host is out of reach.
+const GITLAB_AGAIN: Duration = Duration::from_secs(5);
+
+/// The trackers may have moved behind the app: everything read under the old
+/// ones is let go of.
+pub fn trackers_moved(app: &mut App) {
+    issues(app).forget();
+    read_trackers(app);
+}
+
 /// Reads which trackers are connected, and what each can do.
 pub fn read_trackers(app: &mut App) {
-    app.call("get_integrations", json!({}), |app, reply, _| {
+    let reads = &mut issues(app).tracker_reads;
+    reads.0 += 1;
+    let mine = reads.0;
+    app.call("get_integrations", json!({}), move |app, reply, _| {
+        if mine < issues(app).tracker_reads.1 {
+            return;
+        }
         let read = reply
             .map_err(|e| error_text(&e))
             .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()));
         match read {
-            Ok(trackers) => issues(app).trackers = trackers,
+            Ok(trackers) => draw_trackers(app, mine, trackers),
             Err(e) => log::warn!("get_integrations: {e}"),
         }
+    });
+}
+
+fn draw_trackers(app: &mut App, read: u64, trackers: Trackers) {
+    let again = trackers.gitlab_reading;
+    let data = issues(app);
+    data.tracker_reads.1 = read;
+    data.trackers = trackers;
+    let Some(handle) = app.handle().filter(|_| again) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        std::thread::sleep(GITLAB_AGAIN);
+        handle.update(move |app, _| {
+            // Another read has been drawn since, and asks again for itself.
+            if issues(app).tracker_reads.1 == read {
+                read_trackers(app);
+            }
+        });
     });
 }
 
@@ -768,8 +834,10 @@ mod tests {
 
     #[test]
     fn an_answer_from_before_a_refresh_is_not_kept() {
-        let mut data = Issues::default();
-        data.generation = 1;
+        let mut data = Issues {
+            generation: 1,
+            ..Issues::default()
+        };
         data.remember("DRA-1", detail("u1", "todo"), 0, NOW);
         assert!(data.detail("DRA-1").is_none());
     }
@@ -782,11 +850,47 @@ mod tests {
         assert_eq!(wanted.len(), 1);
         assert!(data.loading(&[link()]));
         // An answer to the read before this one doesn't end it.
-        data.land("DRA-1", turn - 1, None);
+        data.land("DRA-1", turn - 1, "DRA-1", Err(offline()), 0, NOW);
         assert!(data.loading(&[link()]));
-        data.land("DRA-1", turn, Some(offline()));
+        data.land("DRA-1", turn, "DRA-1", Err(offline()), 0, NOW);
         assert!(!data.loading(&[link()]));
         assert_eq!(data.unavailable(&[link()]), Some(&offline()));
+    }
+
+    fn two() -> [IssueRef; 2] {
+        let mut other = link();
+        (other.id, other.identifier) = ("u2".into(), "DRA-2".into());
+        [link(), other]
+    }
+
+    #[test]
+    fn issues_read_together_show_together() {
+        let mut data = Issues::default();
+        let links = two();
+        let (turn, _) = data.begin(&links, NOW);
+        data.land("DRA-1,DRA-2", turn, "DRA-1", Ok(detail("u1", "todo")), 0, NOW);
+        assert!(data.detail("DRA-1").is_none());
+        data.land("DRA-1,DRA-2", turn, "DRA-2", Err(offline()), 0, NOW);
+        assert!(data.detail("DRA-1").is_some());
+        assert_eq!(
+            data.unavailable(&links),
+            None,
+            "one unread issue is not the panel's failure"
+        );
+    }
+
+    #[test]
+    fn a_failure_goes_with_the_issues_it_was_for() {
+        let mut data = Issues::default();
+        let [one, other] = two();
+        let (turn, _) = data.begin(&[one.clone()], NOW);
+        data.land("DRA-1", turn, "DRA-1", Err(offline()), 0, NOW);
+        // What landed for a set since left is kept, though nothing waits on it.
+        let (turn, _) = data.begin(&[other], NOW);
+        data.begin(&[one.clone()], NOW);
+        assert_eq!(data.unavailable(&[one]), None);
+        data.land("DRA-2", turn, "DRA-2", Ok(detail("u2", "todo")), 0, NOW);
+        assert!(data.detail("DRA-2").is_some());
     }
 
     #[test]
