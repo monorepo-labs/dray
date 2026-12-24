@@ -133,7 +133,7 @@ Under the list, the bot's own runs: **Subagents** and **Background tasks**, each
 
 ### Merge and settle
 
-**Merge** is a split button. The arrow picks **Squash and merge**, **Create a merge commit** or **Rebase and merge**; clicking it asks **Confirm** or **Cancel**. Merging settles the task and deletes its worktree and branch, whatever they still hold. Settling a bot's task by hand deletes its worktree the same way, without asking.
+**Merge** is a split button. The arrow picks **Squash and merge**, **Create a merge commit** or **Rebase and merge**; clicking it asks **Confirm** or **Cancel**. Merging settles the task and deletes its worktree and branch, and asks first when the worktree holds unsaved work. Settling a bot's task by hand deletes its worktree without asking.
 
 The bot settles finished tasks itself once their pull request merges, so you rarely need to. **Settle** shows on a row only when its pull request was merged somewhere else and the bot has not got to it yet.
 
@@ -181,7 +181,7 @@ When a task's pull request is ready to merge and the task's turn has ended, Dray
 
 The card shows the task's face and title (click to open the task), the pull request's number (click to open it), its status, and any background work the task still has running. **Merge** names its method, and asks you to confirm. When the pull request conflicts with its base, **Fix conflicts** stands in its place and asks the task to resolve them.
 
-In a bot's chat, Merge also settles the task and deletes its worktree. In any other chat it only merges. The card shrinks to one line once the pull request is merged, or after you have sent three more messages.
+In a bot's chat, Merge also settles the task and deletes its worktree, asking first when it holds unsaved work. In any other chat it only merges. The card shrinks to one line once the pull request is merged, or after you have sent three more messages.
 
 Dray posts one card per pull request. A bot or any agent can post one by hand with [`dray session merge-card`](/cli/sessions#merge-card).
 
@@ -226,7 +226,7 @@ Dray stops a runaway exchange. After 4 messages back and forth in one exchange, 
 
 ## Bots on other machines
 
-A bot lives on one machine: its folder, chat and tasks are all there. Pick the machine in **New bot**'s server picker. A bot on a server looks like one on This Mac. While its machine is unreachable, its row stays, faded, with an offline mark. To move one, right-click it, choose **Edit…**, pick another machine and click **Move**. If it has tasks you haven't settled, a copy named like "Ops Local" stays behind to finish them.
+A bot lives on one machine: its folder, chat and tasks are all there. Pick the machine in **New bot**'s server picker. A bot on a server looks like one on This Mac. While its machine is unreachable, its row stays, faded, with an offline mark. To move one, right-click it, choose **Edit…**, pick another machine and click **Move**. You can't move it while it or one of its routines is working. A message sent to it while it moves isn't taken: send it again once the move is over. If it has tasks you haven't settled, a copy named like "Ops Local" stays behind to finish them. A move cut short, by quitting Dray or losing the connection, finishes or is undone once both machines are connected again.
 
 A bot can start a task on another machine you have added, such as a Linux server or a sandbox. Ask it to: "run this on vps". The task runs hidden there like any of its tasks and reports back a few seconds after each turn ends, videos and screenshots included. Its row in the Tasks tab and its tab carry a server mark, and the titlebar names the machine while it is open. A task that changes no repository, like setting up a machine, runs in a folder there with no worktree.
 

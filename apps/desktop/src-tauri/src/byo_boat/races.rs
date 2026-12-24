@@ -9,7 +9,7 @@ const REPO: &str = "o/r";
 
 /// Runs `body` as test `name` in a process of its own: the fakes' addresses
 /// and `DRAY_HOME`, where bases and sign-ins are kept, are process-wide.
-fn alone<F: std::future::Future<Output = ()>>(name: &str, body: impl FnOnce(Fake) -> F) {
+pub fn alone<F: std::future::Future<Output = ()>>(name: &str, body: impl FnOnce(Fake) -> F) {
     if std::env::var("DRAY_RACE_TEST").is_ok_and(|n| n == name) {
         let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
         return runtime.block_on(async {
@@ -25,8 +25,9 @@ fn alone<F: std::future::Future<Output = ()>>(name: &str, body: impl FnOnce(Fake
     }
     let home = std::env::temp_dir().join(format!("dray-race-{}", uuid::Uuid::new_v4().simple()));
     let module = module_path!().split_once("::").unwrap().1;
+    let path = if name.contains("::") { name.to_string() } else { format!("{module}::{name}") };
     let ran = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &format!("{module}::{name}"), "--nocapture"])
+        .args(["--exact", &path, "--nocapture"])
         .envs([("DRAY_RACE_TEST", name), ("DRAY_NO_ANALYTICS", "1")])
         .env("DRAY_HOME", &home)
         .output()
@@ -168,7 +169,7 @@ fn a_sandbox_nothing_names_yet_holds_off_a_restart() {
     alone("a_sandbox_nothing_names_yet_holds_off_a_restart", |fake| async move {
         let c = on(Provider::Boat);
         let base = fake.sandbox("boat", "stopped");
-        let (made, loose) = fork(&c, &base, "default").await.unwrap();
+        let (made, loose) = fork(&c, &base, "default", false).await.unwrap();
         // Long enough for the ask's own task to end.
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(busy(), "a restart now would leave {made} with nothing naming it");
@@ -181,7 +182,7 @@ fn a_sandbox_nothing_names_yet_holds_off_a_restart() {
         soon("the delete ends", async || !busy()).await;
         assert!(!fake.boxes().contains_key(&made));
 
-        let (_, loose) = fork(&c, &base, "default").await.unwrap();
+        let (_, loose) = fork(&c, &base, "default", false).await.unwrap();
         loose.kept();
         soon("one a file names lets go", async || !busy()).await;
     });

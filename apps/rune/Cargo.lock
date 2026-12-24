@@ -2719,9 +2719,16 @@ dependencies = [
 name = "part-accounts"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "dray",
+ "log",
  "rune",
+ "serde",
  "serde_json",
+ "tokio",
  "ui-base",
+ "ui-settings-rows",
+ "ui-signin",
 ]
 
 [[package]]
@@ -2869,6 +2876,7 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-markdown",
 ]
 
 [[package]]
@@ -5684,7 +5692,12 @@ dependencies = [
 name = "ui-icons"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "dray",
+ "log",
+ "png",
  "rune",
+ "ui-base",
  "ui-theme",
 ]
 
