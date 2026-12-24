@@ -10,13 +10,15 @@ pub mod fixture;
 mod keys;
 mod part;
 mod prefs;
+mod report;
 pub mod snapshot;
 mod window;
 
 pub use app::{App, Nav, OpenMenu, WindowFacts};
 pub use keys::{SHORTCUTS, Shortcut, chord, keycaps, label, pressed};
-pub use part::{Action, Page, PanelTab, Part, Place, View};
+pub use part::{Action, FailedCall, Page, PanelTab, Part, Place, View};
 pub use prefs::Prefs;
+pub use report::{Detail, Outcome, Report, onboarding_failure};
 pub use window::run;
 
 /// What a part not written yet draws: its name, quietly, in the middle of its place.

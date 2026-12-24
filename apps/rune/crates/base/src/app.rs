@@ -9,7 +9,7 @@ use ui_store::{Link, Load, PAGE_TURNS, Read, Store, time};
 use ui_theme::{Palette, Theme, shell};
 use ui_wire::{Reply, Signal, Wire, error_text};
 
-use crate::{Action, Page, PanelTab, Part, Place, Prefs, Shortcut, View, pressed};
+use crate::{Action, FailedCall, Page, PanelTab, Part, Place, Prefs, Shortcut, View, pressed};
 
 /// Where the reader is.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -188,13 +188,26 @@ impl App {
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::OpenFile { .. } => self.nav.view = View::Files,
-            Action::Insert(_) | Action::Notice(_) => log::debug!("nobody took {action:?}"),
+            Action::Insert(_) | Action::Notice(_) | Action::Report(_) => log::debug!("nobody took {action:?}"),
         }
     }
 
     /// Sends `cmd` with camelCase `args`, as React's `invoke` does. `land` runs
     /// on the UI thread with the reply; a snapshot's runs before this returns.
     pub fn call(&mut self, cmd: &str, args: Value, land: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static) {
+        let (sent, with) = (cmd.to_string(), args.clone());
+        let land = move |app: &mut App, reply: Reply, tx: &mut Tx| {
+            if let Err(error) = &reply {
+                // The wire knows one server yet, and it is this machine's.
+                app.call_failed(&FailedCall {
+                    cmd: &sent,
+                    args: &with,
+                    remote: false,
+                    error,
+                });
+            }
+            land(app, reply, tx);
+        };
         match self.handle.clone() {
             Some(handle) => {
                 self.wire.call(cmd, args, move |reply| {
@@ -209,6 +222,12 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Tells every part a call failed. [`App::call`] does; only a command this
+    /// app answers itself, as the Tauri side did, has to say so.
+    pub fn call_failed(&mut self, call: &FailedCall) {
+        self.parts.iter().for_each(|p| p.call_failed(call, self));
     }
 
     /// [`App::call`] for a write whose reply says nothing: a failure is a notice.
@@ -343,6 +362,18 @@ impl App {
         }
     }
 
+    pub(crate) fn opened(&mut self) {
+        self.parts.iter().for_each(|p| p.opened(self));
+    }
+
+    pub(crate) fn focused(&mut self, focused: bool, tx: &mut Tx) {
+        self.parts.iter().for_each(|p| p.focused(focused, self, tx));
+    }
+
+    pub(crate) fn quitting(&mut self) {
+        self.parts.iter().for_each(|p| p.quitting(self));
+    }
+
     pub(crate) fn key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
         let parts = self.parts;
         if parts.iter().any(|p| p.key(key, self, tx)) {
@@ -397,4 +428,45 @@ impl App {
 /// The palette in light and in dark. Glass is the Mac window's alone, and not wired yet.
 fn looks(palette: Palette) -> [Theme; 2] {
     [Theme::new(palette, false, false), Theme::new(palette, true, false)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Hears every failed call.
+    struct Ear;
+
+    #[derive(Default)]
+    struct Heard(Vec<(String, Value, String)>);
+
+    impl Part for Ear {
+        fn id(&self) -> &'static str {
+            "ear"
+        }
+
+        fn call_failed(&self, call: &FailedCall, app: &mut App) {
+            let heard = (call.cmd.into(), call.args.clone(), error_text(call.error));
+            app.part_mut::<Heard>().0.push(heard);
+        }
+    }
+
+    #[test]
+    fn every_part_hears_a_call_fail_before_its_caller_does() {
+        let mut app = App::with_parts(&[&Ear]);
+        app.answers(&[("list_bots", json!([]))]);
+        app.call("list_bots", json!({}), |_, _, _| {});
+        assert!(app.part::<Heard>().is_none());
+
+        app.call("send_msg", json!({ "prompt": "hi" }), |app, reply, _| {
+            assert!(reply.is_err());
+            assert_eq!(app.part::<Heard>().unwrap().0.len(), 1);
+        });
+        let heard = (
+            "send_msg".into(),
+            json!({ "prompt": "hi" }),
+            "no fixture for `send_msg`".into(),
+        );
+        assert_eq!(app.part::<Heard>().unwrap().0, [heard]);
+    }
 }

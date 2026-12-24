@@ -4,7 +4,7 @@ use dray_core::events::AgentEvent;
 use rune::{El, KeyEvent, Tx};
 use serde_json::Value;
 
-use crate::App;
+use crate::{App, Report};
 
 /// What the main column shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -98,6 +98,17 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// Count something. It goes unanswered, and a failure is never said.
+    Report(Report),
+}
+
+/// A call the server refused, or that never reached it.
+pub struct FailedCall<'a> {
+    pub cmd: &'a str,
+    pub args: &'a Value,
+    /// It went to another machine than this one.
+    pub remote: bool,
+    pub error: &'a Value,
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.
@@ -117,6 +128,9 @@ pub trait Part: Sync {
         None
     }
 
+    /// The window is up. Never runs in a snapshot, or a launch that failed to open one.
+    fn opened(&self, app: &mut App) {}
+
     /// The link came up, first time or again.
     fn connected(&self, app: &mut App) {}
 
@@ -132,4 +146,14 @@ pub trait Part: Sync {
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         false
     }
+
+    /// The window became the front one, or stopped being it.
+    fn focused(&self, focused: bool, app: &mut App, tx: &mut Tx) {}
+
+    /// Any part's call failed, before whoever made it hears so.
+    fn call_failed(&self, call: &FailedCall, app: &mut App) {}
+
+    /// The app is about to end: save what must survive it before returning. It
+    /// may yet run on, where Windows was shutting down and another app refused.
+    fn quitting(&self, app: &mut App) {}
 }

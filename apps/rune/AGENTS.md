@@ -17,6 +17,7 @@ port/       what the React app does, screen by screen
 - **A part is a unit struct implementing `Part`.** It answers `draw(place, app)` for the places that are its own, and may take events, keys and actions.
 - **What it remembers** is a struct of its own, `Default`, held by `app.part_mut::<Mine>()` and read by `app.part::<Mine>()`.
 - **`draw` does no I/O and changes nothing.** It runs on every redraw. Ask the server from a handler with `app.call(cmd, args, |app, reply, tx| …)` and the same camelCase arguments as React's `invoke`.
+- **Where React calls `trackFeature`, `trackSignInGate` or `trackOnboarding`**, act `Action::Report(…)`.
 - **Menus and dialogs** go up with `app.float(…)` while drawing. One menu is open at a time: `app.open_menu(id, at)`.
 
 ## Adding a part
