@@ -496,7 +496,7 @@ pub fn draw(app: &App, ask: Arc<Ask>) -> El {
     let party = ask.task.as_ref().map(Party::task);
     let asker = party.map(|p| {
         let face = p.face(look, 16.0);
-        row().child(bits::asker(look, format!("{key}/asker"), &p, face))
+        row().child(bits::asker(look, format!("{key}/asker"), &p, face).shrink())
     });
     let declines = ask.clone();
     let head = row()
