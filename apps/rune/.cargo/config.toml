@@ -1,0 +1,4 @@
+[env]
+# As apps/desktop/src-tauri/.cargo/config.toml has it: off a Mac the speech
+# engine would link the build machine's BLAS, and need it on every other.
+TRANSCRIBE_CMAKE_ARGS = "-DTRANSCRIBE_USE_SYSTEM_BLAS=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded"
