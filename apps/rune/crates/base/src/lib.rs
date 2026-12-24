@@ -42,7 +42,7 @@ pub use app::{App, CardIssue, Nav, OpenMenu, SIDEBAR_WIDTH, WindowFacts};
 pub use backdrop::over_backdrop;
 pub use chromium::{Chromium, Engine};
 pub use host::HostCall;
-pub use hover::prefetches;
+pub use hover::{is_mod, prefetches};
 pub use keys::{SHORTCUTS, Shortcut, chord, hint, keycaps, label, pressed};
 pub use listener::{Heard, Listener};
 pub use new_task_browser::NewTaskBrowser;
