@@ -63,8 +63,8 @@ describe("assistants", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgr
   const ask = (token) => post("/api/mcp/session", { token }, { authorization: `Bearer ${SERVICE_SECRET}` });
   const register = (extra) => post("/api/auth/oauth2/register", { client_name: "Grok", token_endpoint_auth_method: "none", ...extra });
 
-  /// A whole browser sign-in, as an assistant and its reader's browser do it.
-  async function signIn({ clientId, redirect, scope, resource = MCP, readOnly = false, servers = "any", cookie = USER }) {
+  /// The allow page, as an assistant opens it in its reader's browser.
+  async function openPage({ clientId, redirect, scope, resource = MCP, cookie = USER }) {
     const verifier = randomBytes(32).toString("base64url");
     const asked = form({
       response_type: "code",
@@ -79,7 +79,13 @@ describe("assistants", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgr
     const { to: page } = await visit(`/api/auth/oauth2/authorize?${asked}`, cookie);
     assert.match(page, /\/connect\?/, "the reader is always asked");
     const { text: shown } = await visit(page, cookie);
-    const query = new URL(page, app.base).search.slice(1);
+    return { verifier, shown, query: new URL(page, app.base).search.slice(1) };
+  }
+
+  /// A whole browser sign-in, as an assistant and its reader's browser do it.
+  async function signIn({ readOnly = false, servers = "any", ...how }) {
+    const { clientId, redirect, resource = MCP, cookie = USER } = how;
+    const { verifier, shown, query } = await openPage(how);
     const back = new URL(await lib.answerQuery(query, true, { readOnly, servers }, as(cookie)));
     const token = await post(
       "/api/auth/oauth2/token",
@@ -96,6 +102,18 @@ describe("assistants", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgr
   }
   const refresh = (clientId, token, resource) =>
     post("/api/auth/oauth2/token", form({ grant_type: "refresh_token", client_id: clientId, refresh_token: token, ...(resource && { resource }) }));
+
+  /// Until `n` statements here are held up by another.
+  async function waitsOnALock(n = 1) {
+    const watch = new pg.Client({ connectionString: DB });
+    await watch.connect();
+    for (let i = 0; i < 100; i++) {
+      const { rowCount } = await watch.query(`select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`);
+      if (rowCount >= n) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    await watch.end();
+  }
 
   /// A link and code, approved as the page's action does.
   async function byCode(name, { readOnly = false, servers = "any" } = {}) {
@@ -342,6 +360,58 @@ describe("assistants", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgr
     assert.equal(other.body.error, "invalid_target");
   });
 
+  test("one sign-in allowed in two tabs at once is one assistant", async () => {
+    const client = await register({ client_name: "Twice", redirect_uris: ["https://grok.example/cb"] });
+    const how = { clientId: client.body.client_id, redirect: "https://grok.example/cb" };
+    const pages = [await openPage(how), await openPage(how)];
+    // Both held at the moment each would add its own.
+    await db.query("begin");
+    await db.query(`select 1 from "oauthClient" where "clientId" = $1 for update`, [how.clientId]);
+    const both = Promise.all(pages.map(({ query }) => lib.answerQuery(query, true, { readOnly: false, servers: "any" }, as(USER))));
+    await waitsOnALock(2);
+    await db.query("commit");
+    await both;
+    const { rows } = await db.query(`select id from "oauthConsent" where "clientId" = $1`, [how.clientId]);
+    assert.equal(rows.length, 1);
+  });
+
+  test("two pages allowed at once leave one page's choices whole", async () => {
+    const client = await register({ client_name: "Mixed", redirect_uris: ["https://grok.example/cb"] });
+    const how = { clientId: client.body.client_id, redirect: "https://grok.example/cb", scope: "dray:read dray:full offline_access" };
+    await signIn(how);
+    const picks = [{ readOnly: true, servers: "any" }, { readOnly: false, servers: [HOME] }];
+    for (let n = 0; n < 5; n++) {
+      const pages = [await openPage(how), await openPage(how)];
+      await Promise.all(pages.map(({ query }, i) => lib.answerQuery(query, true, picks[i], as(USER))));
+      const { rows } = await db.query(
+        `select k.scopes, array(select "serverId" from connection_server where "connectionId" = k.id) as servers
+           from "oauthConsent" k where "clientId" = $1`,
+        [how.clientId],
+      );
+      assert.equal(rows.length, 1);
+      const won = picks[JSON.stringify(rows[0].scopes).includes("full") ? 1 : 0];
+      assert.deepEqual(rows[0].servers, won.servers === "any" ? [null] : won.servers);
+    }
+  });
+
+  test("an allow that fails leaves the next page as it was", async () => {
+    const client = await register({ redirect_uris: ["https://grok.example/cb"] });
+    const { query } = await openPage({ clientId: client.body.client_id, redirect: "https://grok.example/cb" });
+    await assert.rejects(lib.answerQuery(`${query}x`, true, { readOnly: false, servers: [HOME] }, as(USER)));
+    assert.equal((await lib.offeredServers(USER, client.body.client_id)).chosen, "any");
+  });
+
+  test("the cleanup leaves an assistant whose allow page is open", async () => {
+    const client = await register({ redirect_uris: ["https://grok.example/cb"] });
+    const clientId = client.body.client_id;
+    await db.query(`update "oauthClient" set "createdAt" = now() - interval '2 days', "updatedAt" = null where "clientId" = $1`, [clientId]);
+    const { query } = await openPage({ clientId, redirect: "https://grok.example/cb" });
+    // Starting a code runs the cleanup.
+    await post("/api/mcp/device", form({ client_name: "Other" }));
+    const to = await lib.answerQuery(query, true, { readOnly: false, servers: "any" }, as(USER));
+    assert.ok(new URL(to).searchParams.get("code"));
+  });
+
   test("a lost refresh answer can be asked for again", async () => {
     const client = await register({ redirect_uris: ["https://grok.example/cb"] });
     const { body } = await signIn({ clientId: client.body.client_id, redirect: "https://grok.example/cb" });
@@ -489,6 +559,24 @@ describe("assistants", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgr
     assert.deepEqual(await names(), ["Mac"]);
     await db.query(`insert into member (id, "organizationId", "userId", role, "createdAt") values ($1, $1, $2, 'owner', now())`, [WORK, USER]);
     assert.deepEqual(await names(), ["Box", "Mac"]);
+  });
+
+  test("a server unlinked as it is picked costs only itself", async () => {
+    const gone = `gone-${tag}`;
+    await db.query(
+      `insert into server (id, "organizationId", name, "linkedBy", "linkedAt", "tokenHash", "lastUsedAt") values ($1, $2, 'Old', $3, now(), $1, now())`,
+      [gone, HOME, USER],
+    );
+    await db.query(`insert into server_access (id, "serverId", "userId") values ($1, $1, $2)`, [gone, USER]);
+    const { body } = await byCode("Picker");
+    const { id } = (await lib.assistantsOf(USER)).find((a) => a.name === "Picker");
+    await db.query("begin");
+    await db.query(`delete from server where id = $1`, [gone]);
+    const picked = lib.pickServers(USER, id, [gone, WORK]).catch((e) => e);
+    await waitsOnALock();
+    await db.query("commit");
+    assert.equal(await picked, true);
+    assert.deepEqual((await ask(body.access_token)).body.servers.map((s) => s.id), [WORK]);
   });
 
   test("any of my servers takes in one linked later, only selected ones doesn't", async () => {

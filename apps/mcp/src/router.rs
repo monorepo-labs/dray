@@ -183,9 +183,12 @@ impl Everywhere<'_> {
         for (servers, wait) in [(up, Duration::ZERO), (down, COMING_BACK)] {
             let asked = servers.iter().map(|s| async {
                 if !wait.is_zero() && !self.lines.wait_for(&s.id, wait).await {
-                    return Err(*s);
+                    return Err(self.offline(s));
                 }
-                self.find(s, what).await.map(|(here, on)| (*s, here, on)).ok_or(*s)
+                self.find(s, what).await.map(|(here, on)| (*s, here, on)).ok_or_else(|| match self.lines.online(&s.id) {
+                    true => format!("{} did not answer in time.", self.label(s)),
+                    false => self.offline(s),
+                })
             });
             let mut here = Vec::new();
             let mut through = Vec::new();
@@ -194,7 +197,7 @@ impl Everywhere<'_> {
                     Ok((server, true, _)) => here.push(server),
                     Ok((server, false, on)) if !on.is_empty() => through.push(server),
                     Ok(_) => {}
-                    Err(server) => silent.push(server),
+                    Err(why) => silent.push(why),
                 }
             }
             if !here.is_empty() {
@@ -211,10 +214,9 @@ impl Everywhere<'_> {
             What::Project(name) => format!("project {name}"),
             What::Machine(name) => format!("machine {name}"),
         };
-        let quiet: Vec<String> = silent.iter().map(|s| self.offline(s)).collect();
-        Err(match quiet.is_empty() {
+        Err(match silent.is_empty() {
             true => format!("There is no {what} on any of your user's servers: {}.", self.names(&self.session.servers.iter().collect::<Vec<_>>())),
-            false => format!("No server that answered has {what}. {} Nothing was sent.", quiet.join(" ")),
+            false => format!("No server that answered has {what}. {} Nothing was sent.", silent.join(" ")),
         })
     }
 
