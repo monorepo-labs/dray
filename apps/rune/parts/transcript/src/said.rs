@@ -1,13 +1,17 @@
 //! The reader's own words: a sent prompt, and one still waiting its turn
 //! (`UserMessage.tsx`, `QueuedMessages.tsx`, `ClampedBody.tsx`).
 
+use std::rc::Rc;
+use std::sync::Arc;
+
 use rune::{Align, Cursor, El, Tx, col, icon, row, text};
 use ui_base::dray_core::bots::Bot;
-use ui_base::dray_core::events::{AgentEventPayload as P, MessageSender};
+use ui_base::dray_core::events::{AgentEventPayload as P, ImageRef, MessageSender};
 use ui_base::dray_core::harness::Harness;
 use ui_base::icons::lucide;
+use ui_base::store::images_of;
 use ui_base::{Action, App, Shortcut, faces, keycaps, kit, type_};
-use ui_pictures::{Picture, Side, image_row};
+use ui_pictures::{Picture, Root, Side, image_row};
 use ui_turns::{Event, relay};
 
 use crate::State;
@@ -65,13 +69,18 @@ pub fn prompt(app: &App, session: &str, event: &Event) -> El {
         let (words, cwd) = (body.clone(), said.cwd.map(String::from));
         let server = app.store.server_of(session).to_string();
         let e = bubble(app, &event.id, &body, lines, &said);
-        // Which of the files it may name are there, asked as it comes on screen.
-        e.on_mount(move |app: &mut App, tx: &mut Tx| {
-            ui_attachments::ask_sent_files(app, &words, cwd.as_deref(), &server, tx);
-        })
+        // Which of the files it may name are there, asked as it comes on screen
+        // and as its folder moves.
+        let asks = rune::el().key(format!("files/{server}/{}", cwd.as_deref().unwrap_or_default()));
+        let asks = asks
+            .absolute(0.0, 0.0)
+            .size(0.0, 0.0)
+            .on_mount(move |app: &mut App, tx: &mut Tx| {
+                ui_attachments::ask_sent_files(app, &words, cwd.as_deref(), &server, tx);
+            });
+        e.child(asks)
     });
-    let server = app.store.server_of(session);
-    let pictures: Vec<_> = images.iter().filter_map(Picture::of).map(|p| p.on(server)).collect();
+    let pictures = pictures(app, session, event, images);
     let missing = images.len() - pictures.len();
     // Dimmed as a queued one is: the same message a moment early.
     let uploading = ui_attachments::send_progress(app, &event.id);
@@ -91,15 +100,32 @@ pub fn prompt(app: &App, session: &str, event: &Event) -> El {
         .gap(6.0)
         .opacity(faint)
         .children(from.as_ref().map(|from| sender(app, &event.id, from)))
-        .children(sent(app, session, &event.id, &pictures))
+        .children(sent(app, Root::of(session, event).as_ref(), &event.id, &pictures))
         .children(bubble)
         .children((0..missing).map(|_| lost(app)))
         .children(uploading)
 }
 
-fn sent(app: &App, session: &str, id: &str, pictures: &[Picture]) -> Option<El> {
-    let id = format!("{id}/pictures");
-    image_row(app, &id, Some(&crate::root(session)), pictures, Side::Sent)
+fn sent(app: &App, root: Option<&Root>, id: &str, pictures: &[Picture]) -> Option<El> {
+    image_row(app, &format!("{id}/pictures"), root, pictures, Side::Sent)
+}
+
+/// The pictures sent with `event`. Kept while the event is, where one came as its
+/// own bytes: those are megabytes to copy and hash, and the row may redraw often.
+fn pictures(app: &App, session: &str, event: &Event, images: &[ImageRef]) -> Rc<[Picture]> {
+    let server = app.store.server_of(session);
+    let build = || images.iter().filter_map(Picture::of).map(|p| p.on(server)).collect();
+    let Some(state) = app.part::<State>().filter(|_| images.iter().any(|i| i.url.is_some())) else {
+        return build();
+    };
+    let (mut held, of) = (state.pictures.borrow_mut(), Arc::downgrade(event));
+    if let Some((_, pictures)) = held.get(&event.id).filter(|(e, _)| e.ptr_eq(&of)) {
+        return pictures.clone();
+    }
+    held.retain(|_, (e, _)| e.strong_count() > 0);
+    let pictures: Rc<[Picture]> = build();
+    held.insert(event.id.clone(), (of, pictures.clone()));
+    pictures
 }
 
 /// A picture whose file is gone, named: a broken frame says nothing of what was sent.
@@ -108,12 +134,6 @@ fn lost(app: &App) -> El {
     let word = text("image").font(type_::CHAT).color(c);
     let mark = icon(&lucide::IMAGE, 14.0).color(c);
     row().gap(6.0).items_center().child(mark).child(word)
-}
-
-/// Whether a file goes to the agent as a picture (`attachments::image_mime`).
-fn is_picture(path: &str) -> bool {
-    let kind = path.rsplit_once('.').map(|(_, kind)| kind.to_lowercase());
-    kind.is_some_and(|k| ["png", "jpg", "jpeg", "gif", "webp"].contains(&k.as_str()))
 }
 
 /// A bot's face, small and still.
@@ -235,23 +255,44 @@ pub struct Queued {
 }
 
 /// What waits on `session`'s turn, oldest first. Dray's own prompts draw nothing.
-pub fn queued(app: &App, session: &str) -> Vec<Queued> {
-    let list = app.store.queued.get(session).into_iter().flatten();
-    let server = app.store.server_of(session);
-    // The file here, where this app sent it over: the copy there may still be on its way.
-    let shown = |path: &String| match ui_attachments::original_of(app, server, path) {
-        Some(here) => Picture::file(here),
-        None => Picture::file(path).on(server),
-    };
-    list.map(|q| &q.message)
-        .filter(|q| !q.hidden)
-        .map(|q| Queued {
-            id: q.id.clone(),
-            body: body(&q.text, q.from.as_ref()),
-            lines: relay::clamp_lines(q.from.as_ref()),
-            pictures: q.attachment_paths.iter().filter(|p| is_picture(p)).map(shown).collect(),
+/// Worked out again only when the chat moved, which a change to its queue does.
+pub fn queued(app: &App, session: &str) -> Rc<[Queued]> {
+    let build = || {
+        let list = app.store.queued.get(session).into_iter().flatten();
+        let list = list.filter(|q| !q.message.hidden);
+        list.map(|q| Queued {
+            id: q.message.id.clone(),
+            body: body(&q.message.text, q.message.from.as_ref()),
+            lines: relay::clamp_lines(q.message.from.as_ref()),
+            pictures: images_of(&q.attachments).iter().filter_map(Picture::of).collect(),
         })
         .collect()
+    };
+    let (Some(state), Some(chat)) = (app.part::<State>(), app.store.chats.get(session)) else {
+        return build();
+    };
+    let mut held = state.queued.borrow_mut();
+    if let Some((_, rows)) = held.get(session).filter(|(version, _)| *version == chat.version) {
+        return rows.clone();
+    }
+    held.retain(|id, _| app.store.queued.contains_key(id));
+    let rows: Rc<[Queued]> = build();
+    held.insert(session.into(), (chat.version, rows.clone()));
+    rows
+}
+
+/// What waits on `session`'s machine to wake, drawn while the transcript it will
+/// join can't be read.
+pub fn held(app: &App, session: &str) -> Vec<Queued> {
+    let held = app.cloud.held_through_resume().into_iter();
+    let held = held.filter(|h| h.key.as_deref() == Some(session));
+    held.map(|h| Queued {
+        id: h.id,
+        body: body(&h.message, None),
+        lines: relay::clamp_lines(None),
+        pictures: Vec::new(),
+    })
+    .collect()
 }
 
 /// Whether the agent can be told to take the queue at once. Only these two:
@@ -266,8 +307,8 @@ pub fn send_now(app: &mut App, session: &str) {
     app.send("interrupt_session", serde_json::json!({ "sessionId": session }));
 }
 
-/// The held prompts, dimmed, with what Esc does under the newest.
-pub fn waiting(app: &App, session: &str, held: &[Queued]) -> El {
+/// The held prompts, dimmed, with what Esc does under the newest where it does it.
+pub fn waiting(app: &App, session: &str, held: &[Queued], hints: bool) -> El {
     let look = app.look();
     let quiet = ui_base::theme::fade(look.c.muted_foreground, 0.6);
     let words = |s: String| text(s).font(type_::UI).color(quiet);
@@ -316,7 +357,7 @@ pub fn waiting(app: &App, session: &str, held: &[Queued]) -> El {
         held: true,
     };
     let rows = held.iter().enumerate().map(|(i, q)| {
-        let sent = sent(app, session, &q.id, &q.pictures);
+        let sent = sent(app, Some(&Root::chat(session)), &q.id, &q.pictures);
         let said = (!q.body.is_empty()).then(|| bubble(app, &q.id, &q.body, q.lines, &words_of));
         col()
             .key(q.id.clone())
@@ -332,7 +373,7 @@ pub fn waiting(app: &App, session: &str, held: &[Queued]) -> El {
                     .children(sent)
                     .children(said),
             )
-            .children((i + 1 == held.len()).then(hint))
+            .children((hints && i + 1 == held.len()).then(hint))
     });
     col().w_full().items_end().gap(6.0).children(rows)
 }
@@ -353,16 +394,6 @@ mod tests {
         }
         for said in ["/greptiles", "greptile", "/ greptile", "/compact", "run /greploop"] {
             assert!(brand(said).is_none(), "{said}");
-        }
-    }
-
-    #[test]
-    fn only_what_an_agent_is_shown_counts_as_a_picture() {
-        for path in ["/a/b.png", "shot.JPG", "a.b.webp"] {
-            assert!(is_picture(path), "{path}");
-        }
-        for path in ["/a/notes.pdf", "/a.png/notes", "png", "a.svg"] {
-            assert!(!is_picture(path), "{path}");
         }
     }
 

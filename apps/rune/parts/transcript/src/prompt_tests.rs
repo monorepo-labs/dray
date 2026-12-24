@@ -1,6 +1,7 @@
 //! Prompts drawn and pressed as a reader would.
 
-use rune::{Runtime, Tx};
+use rune::{El, Runtime, Tx};
+use ui_base::store::Link;
 use ui_base::store::fixture::event_json;
 use ui_base::{Action, App, Part, Place, Value, View, fixture, json, offscreen};
 
@@ -8,7 +9,7 @@ use crate::Transcript;
 
 const PNG: &str = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI3IiBoZWlnaHQ9IjUiPjxyZWN0IHdpZHRoPSI3IiBoZWlnaHQ9IjUiLz48L3N2Zz4=";
 
-/// Stands in for what a prompt asks of the rest of the app.
+/// Stands in for what a prompt asks of the rest of the app, and for the cards.
 struct Hears;
 
 #[derive(Default)]
@@ -17,6 +18,15 @@ struct Heard(Vec<String>);
 impl Part for Hears {
     fn id(&self) -> &'static str {
         "hears"
+    }
+
+    fn draw(&self, place: Place, app: &App) -> Option<El> {
+        let word = match place {
+            Place::Waiting(_) if app.nav.group.is_none() => "Waiting on you",
+            Place::Ask(_) => "A card",
+            _ => return None,
+        };
+        Some(rune::text(word))
     }
 
     fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
@@ -31,12 +41,19 @@ impl Part for Hears {
     }
 }
 
+/// These payloads as a log has them. A prompt numbered by its words is that event.
+fn events(payloads: Vec<Value>) -> Vec<Value> {
+    let number = |p: &Value| p["text"].as_str()?.strip_prefix("Turn ")?.parse().ok();
+    let events = payloads.into_iter().enumerate();
+    let events = events.map(|(i, p)| (number(&p).unwrap_or(i as u64), p));
+    events
+        .map(|(seq, p)| event_json("idle", &format!("e{seq}"), seq, p))
+        .collect()
+}
+
 /// `idle` open on these payloads.
 fn window(payloads: Vec<Value>) -> Runtime<App> {
-    let events = payloads.into_iter().enumerate();
-    let events: Vec<_> = events
-        .map(|(i, p)| event_json("idle", &format!("e{i}"), i as u64, p))
-        .collect();
+    let events = events(payloads);
     let mut app = App::with_parts(&[&Transcript, &Hears]);
     fixture::world(&mut app);
     let mut item = serde_json::to_value(app.store.session("idle")).expect("an entry");
@@ -151,4 +168,121 @@ fn what_folded_work_made_shows_under_its_line() {
     all.push(json!({ "type": "assistant_text", "text": "Done.", "block": { "messageId": "m", "index": 0 } }));
     all.push(json!({ "type": "turn_completed", "status": "success", "finalText": "Done.", "durationMs": 1 }));
     assert_eq!(pictures(&window(all)), 1);
+}
+
+/// Where the words `text` stand, from the top.
+fn top(w: &Runtime<App>, text: &str) -> Option<f32> {
+    let all = w.elements();
+    let found = all.iter().find(|e| e.text.as_deref() == Some(text));
+    found.map(|e| e.rect[1])
+}
+
+#[test]
+fn a_queued_picture_is_the_one_the_composer_had() {
+    let mut w = window(vec![prompt("Go")]);
+    let file = |path: &str, is_image: bool, preview: Option<&str>| json!({ "path": path, "name": path, "mimeType": null, "size": 1, "isImage": is_image, "preview": preview });
+    // One too big to be sent as a picture is a file, whatever its name ends in.
+    let files = json!([file("/gone.png", true, Some(PNG)), file("/big.png", false, None)]);
+    w.state.answers(&[("read_attachments", files)]);
+    let row = json!({ "id": "q", "sessionId": "idle", "text": "And this", "attachmentPaths": ["/gone.png", "/big.png"], "from": null });
+    let changed = json!({ "sessionId": "idle", "queued": [row] });
+    w.update(|app, _| app.chats(|store| store.event("queue_changed", &changed)));
+    wait(&mut w);
+    assert_eq!(pictures(&w), 1);
+    let held = |w: &Runtime<App>| crate::said::queued(&w.state, "idle");
+    assert!(std::rc::Rc::ptr_eq(&held(&w), &held(&w)), "read once for every draw");
+
+    let changed = json!({ "sessionId": "idle", "queued": [] });
+    w.update(|app, _| app.chats(|store| store.event("queue_changed", &changed)));
+    wait(&mut w);
+    assert_eq!((pictures(&w), top(&w, "And this")), (0, None));
+}
+
+#[test]
+fn what_waits_for_a_machine_to_wake_stands_under_the_skeleton() {
+    let mut w = window(vec![]);
+    w.update(|app, _| {
+        app.store.chats.insert("idle".into(), Default::default());
+        app.store.link = Link::Down("asleep".into());
+        app.cloud.hold_through_resume(Some("idle"), "Wake up");
+        app.cloud.hold_through_resume(Some("working"), "Not here");
+        app.cloud.hold_through_resume(None, "Nor here");
+    });
+    wait(&mut w);
+    assert!(top(&w, "Wake up").is_some_and(|y| y > 600.0), "{:?}", texts(&w));
+    let all = texts(&w);
+    let not = ["Not here", "Nor here", "Esc to cancel"];
+    assert!(!all.iter().any(|t| not.contains(&t.as_str())), "{all:?}");
+}
+
+#[test]
+fn waiting_on_you_stands_over_the_open_cards() {
+    let ask = json!({ "type": "questions_asked", "requestId": "r", "toolUseId": "t", "questions": [] });
+    let mut w = window(vec![prompt("Go"), ask]);
+    let (waiting, card) = (top(&w, "Waiting on you"), top(&w, "A card"));
+    assert!(waiting.is_some() && waiting < card, "{waiting:?} {card:?}");
+    w.update(|app, _| app.nav.group = Some("split".into()));
+    wait(&mut w);
+    assert_eq!(top(&w, "Waiting on you"), None);
+}
+
+#[test]
+fn a_worktrees_first_prompt_keeps_its_projects_commands() {
+    let mut w = window(vec![prompt("Then /ship it")]);
+    let lit = |w: &Runtime<App>| {
+        let said = crate::body::Said {
+            session: "idle",
+            cwd: None,
+            issues: &[],
+            held: true,
+        };
+        said.segments(&w.state, "Then /ship it").len() > 1
+    };
+    assert!(!lit(&w));
+    let item = w.state.store.session("idle").expect("it is open").clone();
+    let list = json!([{ "name": "ship", "description": "Ships it (user)", "argumentHint": "", "aliases": [] }]);
+    w.state.answers(&[("list_slash_commands", list)]);
+    w.update(|app, _| ui_base::ask_slash_commands(app, item.harness, &item.cwd));
+    wait(&mut w);
+    assert!(lit(&w));
+    let tree = format!("{}/.claude/worktrees/calm-owl", item.cwd);
+    let mut moved = serde_json::to_value(&item).expect("an entry");
+    moved["cwd"] = json!(tree);
+    w.update(|app, _| app.chats(|store| store.event("session_changed", &moved)));
+    assert_eq!(w.state.store.session("idle").map(|s| s.cwd.clone()), Some(tree));
+    assert!(lit(&w));
+}
+
+#[test]
+fn coming_back_to_the_end_lets_the_old_pages_go() {
+    let turns = |w: &Runtime<App>| w.state.store.chats["idle"].events.len();
+    let long = |from: usize, to: usize| (from..to).map(|i| prompt(&format!("Turn {i}"))).collect::<Vec<_>>();
+    let press = |app: &App| {
+        let to_end = |app: &mut App, tx: &mut Tx| crate::scroll::to_end(app, "idle", tx);
+        let sent = |app: &mut App, tx: &mut Tx| crate::scroll::sent(app, "idle", "row".into(), tx);
+        let button = |key: &'static str| rune::el().key(key).size(20.0, 20.0);
+        let chat = app.draw(Place::View(View::Chat, "idle")).unwrap_or_else(rune::el);
+        let chat = rune::el().w(860.0).h(600.0).child(chat);
+        rune::col()
+            .child(chat)
+            .child(button("to-end").on_press(to_end))
+            .child(button("sent").on_press(sent))
+    };
+    for by in ["to-end", "sent"] {
+        let mut w = window(long(30, 60));
+        w.update(|app, _| {
+            app.stage((860.0, 700.0), press);
+            let older = json!({ "events": events(long(0, 30)), "olderBefore": null });
+            app.answers(&[("get_session_page", older)]);
+            app.store.chats.get_mut("idle").expect("it is open").older_before = Some(30);
+            app.read_older("idle");
+            let running = json!({ "sessionId": "idle", "status": "in_progress" });
+            app.store.event("session_status", &running);
+            app.part_mut::<crate::State>().scroll.up = true;
+        });
+        assert_eq!(turns(&w), 60, "{by}");
+        w.click(by);
+        wait(&mut w);
+        assert_eq!(turns(&w), 30, "{by}");
+    }
 }

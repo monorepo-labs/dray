@@ -29,7 +29,7 @@ pub struct Scroll {
     /// One per chat left scrolled up. One followed at its end has none.
     spots: HashMap<String, Spot>,
     /// The chat on screen is away from its end.
-    up: bool,
+    pub up: bool,
     /// The chat is shorter than its pane. Rare, so the bar keeps its room till told.
     fits: bool,
     /// How far it could scroll, in what height, as last heard.
@@ -160,6 +160,7 @@ fn last_turns(events: &[Arc<AgentEvent>], turns: usize) -> Option<String> {
 pub fn to_end(app: &mut App, id: &str, tx: &mut Tx) {
     if app.store.status_of(id) == SessionStatus::InProgress {
         app.part_mut::<State>().scroll.up = false;
+        let_go(app, id);
         tx.scroll_to_bottom_instant(key(id));
     } else {
         tx.scroll_to_bottom(key(id));
@@ -174,6 +175,7 @@ pub fn sent(app: &mut App, id: &str, row: String, tx: &mut Tx) {
         scroll.sent = row;
         scroll.up = false;
         scroll.spots.remove(id);
+        let_go(app, id);
         tx.scroll_to_bottom_instant(key(id));
     }
 }

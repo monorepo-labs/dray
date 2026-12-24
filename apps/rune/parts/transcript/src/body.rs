@@ -4,9 +4,9 @@
 use rune::{Color, Cursor, El, InlineAlign, Tx, col, el};
 use ui_base::dray_core::issues::IssueRef;
 use ui_base::theme::fade;
-use ui_base::{Action, App, faces, slash_commands, type_};
+use ui_base::{Action, App, faces, known_slash_commands, type_};
 use ui_issues::Issues;
-use ui_markdown::{Ink, Run, Underline, Whose, file_id, follow, inline_link, inline_mark};
+use ui_markdown::{Ink, Run, Underline, Whose, file_id, follow, inline_mark, url_id};
 use ui_text::file_path::absolute_path;
 use ui_text::highlight::{
     Kind, Known, Segment, highlight_segments, issue_face, split_mention, with_issue_titles, with_paths,
@@ -32,7 +32,7 @@ impl Said<'_> {
     /// coloured while typed is still coloured once sent.
     pub fn segments(&self, app: &App, body: &str) -> Vec<Segment> {
         let commands = app.store.session(self.session).and_then(|s| {
-            let list = slash_commands(app, s.harness, &s.cwd)?;
+            let list = known_slash_commands(app, s.harness, &s.cwd)?;
             Some(inline_names(list, Some(s.harness)))
         });
         let claims = match self.held {
@@ -154,7 +154,9 @@ impl Said<'_> {
                         breaks: true,
                         ..ink
                     };
-                    inline_link(&mut run, href, &segment.text, &ink);
+                    // Not `inline_link`, whose tooltip a prompt's address has none of.
+                    run.push(&segment.text, &ink);
+                    run.link(start, url_id(href), None, Underline::Always(fade(ink.color, 0.6)));
                 }
                 _ => run.push(&segment.text, &ink),
             }

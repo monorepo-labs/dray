@@ -394,6 +394,15 @@ fn main() {
                 app.store.open("idle");
                 app.store.dropped("the server is away".into());
             }),
+            ("asleep", |app| {
+                open(app, turn(), false);
+                app.store.chats.clear();
+                app.store.open("idle");
+                app.store.dropped("the server is away".into());
+                app.cloud
+                    .hold_through_resume(Some("idle"), "Run the tests again once you are up");
+                app.cloud.hold_through_resume(Some("idle"), LONG);
+            }),
         ]);
     });
 }

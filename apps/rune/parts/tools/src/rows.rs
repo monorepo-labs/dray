@@ -218,11 +218,11 @@ pub fn call(app: &App, session: &str, turns: &Transcript, event: &Event, within:
 }
 
 /// The pictures a call came back with, which show without the row being opened.
-fn pictures(app: &App, session: &str, key: &str, images: &[ImageRef]) -> Option<El> {
+fn pictures(app: &App, session: &str, event: &Event, key: &str, images: &[ImageRef]) -> Option<El> {
     let server = app.store.server_of(session);
     let shown: Vec<_> = images.iter().filter_map(Picture::of).map(|p| p.on(server)).collect();
     let id = format!("{}:made", key.replace('/', ":"));
-    image_row(app, &id, Some(&Root::chat(session)), &shown, Side::Returned)
+    image_row(app, &id, Root::of(session, event).as_ref(), &shown, Side::Returned)
 }
 
 /// What an open row draws from besides its call: the code theme, colours still
@@ -282,7 +282,7 @@ fn one(app: &App, session: &str, event: &Event, call: &Call, key: &str, open: bo
         .gap(GAP)
         .hover_group()
         .child(head)
-        .children(pictures(app, session, key, row_.images))
+        .children(pictures(app, session, event, key, row_.images))
         .children(row_.todos.as_ref().map(|t| kit::todo_list(look, t, false)))
         .children(bodies);
     if !call.wants_whole(open) {

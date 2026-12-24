@@ -21,12 +21,13 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Weak;
 use std::time::Duration;
 
 use rune::growth::edge::NO_MASK;
 use rune::{El, GrowthSpec, KeyEvent, ScrollSpec, Spring, Transition, Tx, col, row, text};
 use serde_json::Value;
-use ui_base::dray_core::events::{AgentEventPayload as P, BlockType};
+use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P, BlockType};
 use ui_base::dray_core::harness::Harness;
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::store::{Chat, Link, Load, is_provisional};
@@ -55,7 +56,11 @@ struct State {
     waits: HashMap<String, Wait>,
     lines: RefCell<Option<Lines>>,
     /// What each fold on screen hides, for the transcript it was read in.
-    media: RefCell<(Option<Rc<Turns>>, HashMap<String, Vec<Media>>)>,
+    media: RefCell<Lifted>,
+    /// The pictures sent with each prompt that carries its own.
+    pictures: RefCell<HashMap<String, Sent>>,
+    /// What waits on each chat's turn, for the version of the chat it was read in.
+    queued: RefCell<HashMap<String, Waiting>>,
 }
 
 /// How long an answered card holds its place. The next one is an event of its
@@ -73,6 +78,12 @@ struct Cards {
 
 /// The list last worked out, for the transcript and the folds it came from.
 type Lines = (Rc<Turns>, u64, Rc<Vec<Line>>);
+
+type Lifted = (Option<Rc<Turns>>, HashMap<String, Vec<Media>>);
+
+type Sent = (Weak<AgentEvent>, Rc<[Picture]>);
+
+type Waiting = (u64, Rc<[said::Queued]>);
 
 /// The working line of one chat: whether it was up when last looked at, and how
 /// many came before it, which picks its word.
@@ -232,6 +243,8 @@ fn asked(app: &App, id: &str, turns: &Rc<Turns>) -> Rc<Turns> {
 enum Tail {
     Preview,
     Working,
+    /// "Waiting on you": what the agent asked and the reader has not answered.
+    Waiting,
     Ask(usize),
     Queued,
     Tasks,
@@ -253,6 +266,7 @@ impl Tail {
         match self {
             Tail::Preview => "tail/preview".into(),
             Tail::Working => "tail/working".into(),
+            Tail::Waiting => "tail/waiting".into(),
             Tail::Ask(i) => format!("tail/ask/{}", asked.asks[i].id).into(),
             Tail::Queued => "tail/queued".into(),
             Tail::Tasks => "tail/tasks".into(),
@@ -285,6 +299,7 @@ fn tails(app: &App, id: &str, chat: &Chat, turns: &Turns, asked: &Turns) -> Vec<
     let mut add = |shown: bool, tail| tails.extend(shown.then_some(tail));
     add(preview && running, Tail::Preview);
     add(working, Tail::Working);
+    add(app.draw(Place::Waiting(id)).is_some(), Tail::Waiting);
     asks.into_iter().for_each(|i| add(true, Tail::Ask(i)));
     add(!said::queued(app, id).is_empty(), Tail::Queued);
     add(app.store.tasks.get(id).is_some_and(|t| !t.is_empty()), Tail::Tasks);
@@ -303,8 +318,9 @@ fn draw_tail(app: &App, id: &str, asked: &Turns, tail: Tail) -> Option<El> {
             let tokens = app.store.working.get(id).copied().unwrap_or(0);
             Some(note::working(app, id, before, tokens))
         }
+        Tail::Waiting => app.draw(Place::Waiting(id)),
         Tail::Ask(i) => app.draw(Place::Ask(asked.asks.get(i)?)),
-        Tail::Queued => Some(said::waiting(app, id, &said::queued(app, id))),
+        Tail::Queued => Some(said::waiting(app, id, &said::queued(app, id), true)),
         Tail::Tasks => {
             // A bot's tasks have a tab of their own; anyone else's are under More.
             let bot = app
@@ -383,9 +399,9 @@ fn chat(app: &App, id: &str) -> El {
         Load::Ready => {}
         // Read again once the link is back.
         _ if app.store.link != Link::Up => {
-            return skeleton::skeleton(look, matches!(app.store.link, Link::Down(_)));
+            return skeleton::skeleton(app, id, matches!(app.store.link, Link::Down(_)));
         }
-        _ if away(app, id) => return skeleton::skeleton(look, true),
+        _ if away(app, id) => return skeleton::skeleton(app, id, true),
         Load::Loading => return blank(),
         Load::Failed(why) => return blank().child(kit::empty(look, why.clone())),
     }
@@ -435,7 +451,8 @@ fn chat(app: &App, id: &str) -> El {
             hold_cards(app);
         })
         .on_scroll_offset_state(move |app: &mut App, pos, tx| scroll::moved(app, &moved, pos, tx));
-    col()
+    // Here and not on the scroller, whose own watch is for its pictures.
+    measured(col())
         .key(format!("pane-{id}"))
         // Rune eases what appears, goes or moves. A page does none of it: not for
         // a row, not for another chat. What does move here asks to.
@@ -444,16 +461,19 @@ fn chat(app: &App, id: &str) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
-        // Here and not on the scroller, whose own watch is for its pictures.
-        .on_layout_tx(|app: &mut App, [_, _, w, _], tx: &mut Tx| {
-            let scroll = &mut app.part_mut::<State>().scroll;
-            if scroll.width == w {
-                tx.live_only();
-            }
-            scroll.width = w;
-        })
         .child(look.scroll_bar().fill_viewport(scroller))
         .children(scroll::button(app, id))
+}
+
+/// Has `pane` say how wide it is, which the reading column follows.
+fn measured(pane: El) -> El {
+    pane.on_layout_tx(|app: &mut App, [_, _, w, _], tx: &mut Tx| {
+        let scroll = &mut app.part_mut::<State>().scroll;
+        if scroll.width == w {
+            tx.live_only();
+        }
+        scroll.width = w;
+    })
 }
 
 /// The scroller `session`'s pictures are read near the view of.
