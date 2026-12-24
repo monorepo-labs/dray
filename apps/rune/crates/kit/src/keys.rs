@@ -64,6 +64,11 @@ pub(crate) fn arrow(cap: &str) -> Option<&'static Icon> {
 /// `ShortcutKeys.tsx`: a hint's caps. `None` where nothing is bound, which must
 /// leave no gap behind it.
 pub fn shortcut_keys(look: &Look, caps: &Caps) -> Option<El> {
+    shortcut_keys_lit(look, caps, look.c.muted_foreground)
+}
+
+/// [`shortcut_keys`] whose keys turn `lit` with the hover group they sit in.
+pub fn shortcut_keys_lit(look: &Look, caps: &Caps, lit: rune::Color) -> Option<El> {
     if caps.is_empty() {
         return None;
     }
@@ -72,7 +77,7 @@ pub fn shortcut_keys(look: &Look, caps: &Caps) -> Option<El> {
         if i > 0 {
             e = e.child(text("/").font(type_::XS).color(look.c.muted_foreground));
         }
-        e = e.children(group.iter().map(|cap| kbd(look, cap)));
+        e = e.children(group.iter().map(|cap| keycap(look, cap, lit)));
     }
     Some(e)
 }
