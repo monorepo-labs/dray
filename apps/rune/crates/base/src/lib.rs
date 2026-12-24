@@ -9,7 +9,9 @@ mod app;
 mod backdrop;
 pub mod fixture;
 pub mod holiday;
+mod host;
 mod keys;
+pub mod pages;
 mod part;
 mod prefs;
 pub mod sign_in;
@@ -19,6 +21,7 @@ mod window_controls;
 
 pub use app::{App, Nav, OpenMenu, WindowFacts};
 pub use backdrop::over_backdrop;
+pub use host::HostCall;
 pub use keys::{SHORTCUTS, Shortcut, chord, keycaps, label, pressed};
 pub use part::{Action, Cover, Landmark, Page, PanelTab, Part, Place, TermAct, View};
 pub use prefs::Prefs;

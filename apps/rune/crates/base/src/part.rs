@@ -6,7 +6,7 @@ use serde_json::Value;
 use ui_store::TermTab;
 use ui_turns::{Item, Transcript};
 
-use crate::App;
+use crate::{App, HostCall};
 
 /// What the main column shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -217,5 +217,11 @@ pub trait Part: Sync {
     /// Answer true to take it.
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         false
+    }
+
+    /// The server asks this app something, having been told it may with
+    /// [`App::host`]. Hand back what is not this part's: a call nobody keeps is refused.
+    fn host(&self, call: HostCall, app: &mut App, tx: &mut Tx) -> Option<HostCall> {
+        Some(call)
     }
 }

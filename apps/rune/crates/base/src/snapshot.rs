@@ -53,8 +53,12 @@ impl App {
 
     /// Hands the app an event, as the server would.
     pub fn server_event(&mut self, name: &str, payload: Value, tx: &mut rune::Tx) {
-        let name = name.to_string();
-        self.signal(ui_wire::Signal::Event { name, payload }, tx);
+        let event = ui_wire::Event {
+            server: ui_wire::LOCAL.into(),
+            name: name.into(),
+            payload,
+        };
+        self.signal(ui_wire::Signal::Event(event), tx);
     }
 
     /// What the server answers each command with. One missing fails, naming itself.

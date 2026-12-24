@@ -61,7 +61,7 @@ pub struct App {
     pub window: Cell<WindowFacts>,
     /// Now, in milliseconds. Fixed in a snapshot, so times read the same every run.
     pub now: i64,
-    parts: &'static [&'static dyn Part],
+    pub(crate) parts: &'static [&'static dyn Part],
     held: HashMap<TypeId, Box<dyn Any>>,
     wire: Wire,
     handle: Option<AppHandle<App>>,
@@ -267,6 +267,12 @@ impl App {
         });
     }
 
+    /// Tells every part something this machine noticed, as an event of the server's.
+    pub fn emit(&mut self, name: &str, payload: Value, tx: &mut Tx) {
+        let parts = self.parts;
+        parts.iter().for_each(|p| p.event(name, &payload, self, tx));
+    }
+
     /// Asks the rest of the app for something.
     pub fn act(&mut self, action: Action, tx: &mut Tx) {
         let parts = self.parts;
@@ -442,7 +448,7 @@ impl App {
                 for read in self.store.event(&name, &payload) {
                     self.read(read);
                 }
-                parts.iter().for_each(|p| p.event(&name, &payload, self, tx));
+                self.emit(&name, payload, tx);
                 self.see_open(tx);
             }
         }
