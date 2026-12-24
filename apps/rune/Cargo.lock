@@ -909,6 +909,7 @@ dependencies = [
  "rune",
  "ui-base",
  "ui-dictation",
+ "ui-issues",
  "ui-prs",
  "ui-vault",
 ]
@@ -2608,6 +2609,8 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-prs",
+ "ui-vault",
 ]
 
 [[package]]
@@ -2696,8 +2699,11 @@ dependencies = [
 name = "part-composer-notices"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
+ "serde",
  "serde_json",
+ "tokio",
  "ui-base",
 ]
 
@@ -2750,9 +2756,16 @@ dependencies = [
 name = "part-files"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "log",
  "rune",
+ "rune-kit-core",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-code",
+ "ui-markdown",
+ "ui-text",
 ]
 
 [[package]]
@@ -2954,9 +2967,13 @@ dependencies = [
 name = "part-settings"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-open-with",
+ "ui-settings-rows",
 ]
 
 [[package]]
@@ -5257,6 +5274,7 @@ dependencies = [
  "futures",
  "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-cloud",
  "ui-faces",
@@ -5329,8 +5347,13 @@ version = "0.1.0"
 name = "ui-faces"
 version = "0.1.0"
 dependencies = [
+ "dray",
+ "log",
  "rune",
- "ui-icons",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "ui-base",
  "ui-theme",
 ]
 
@@ -5345,6 +5368,15 @@ dependencies = [
 [[package]]
 name = "ui-issues"
 version = "0.1.0"
+dependencies = [
+ "dray",
+ "log",
+ "rune",
+ "serde",
+ "serde_json",
+ "ui-base",
+ "ui-text",
+]
 
 [[package]]
 name = "ui-kit"

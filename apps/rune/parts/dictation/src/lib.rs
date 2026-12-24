@@ -44,8 +44,7 @@ impl Part for Dictation {
     }
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
-        // Settings covers the app, and a chord there would act on what nobody sees.
-        if pressed(app, Shortcut::Dictate, key, tx) && app.nav.page != Page::Settings {
+        if pressed(app, Shortcut::Dictate, key, tx) {
             recorder::toggle(app, tx);
             return true;
         }
@@ -55,12 +54,13 @@ impl Part for Dictation {
     }
 }
 
-/// Esc is the composer's, so it answers only while there is one on screen.
+/// Esc is the composer's, so it answers only while there is one on screen, or
+/// one under Settings, which still listens as in the React app.
 fn composer_up(app: &App) -> bool {
     match app.nav.page {
         Page::NewTask => true,
         Page::Task => app.nav.view == View::Chat,
-        // It covers a composer that still listens, as in the React app.
+        // The gear's own way in, until it opens Settings over the page.
         Page::Settings => app.composer().is_none() || app.nav.view == View::Chat,
         _ => false,
     }
@@ -107,8 +107,9 @@ mod tests {
     #[test]
     fn the_chord_dictates_everywhere_but_over_settings() {
         let mut app = app();
-        app.nav.page = Page::Settings;
+        app.nav.settings = Some("about");
         assert!(!mod_d(&mut app));
+        app.nav.settings = None;
         app.nav.page = Page::Issues;
         assert!(mod_d(&mut app));
         assert_eq!(phase(&app), Phase::Recording);
@@ -143,6 +144,7 @@ mod tests {
         });
         assert!(!esc(&mut app));
         app.menu = None;
+        app.nav.settings = Some("about");
         assert!(esc(&mut app) && phase(&app) == Phase::Recording);
         assert!(esc(&mut app) && phase(&app) == Phase::Idle);
     }
