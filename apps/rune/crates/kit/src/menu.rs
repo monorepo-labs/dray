@@ -43,6 +43,7 @@ enum Tick {
 
 pub struct Item<S: 'static> {
     label: String,
+    detail: Option<String>,
     icon: Option<&'static Icon>,
     lead: Option<El>,
     hint: Option<String>,
@@ -62,6 +63,7 @@ impl<S: 'static> Item<S> {
     pub fn new(label: impl Into<String>) -> Item<S> {
         Item {
             label: label.into(),
+            detail: None,
             icon: None,
             lead: None,
             hint: None,
@@ -80,6 +82,13 @@ impl<S: 'static> Item<S> {
 
     pub fn icon(mut self, icon: &'static Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// What picking it does, on lines of its own under the label. Its check then
+    /// ends the label's line.
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
         self
     }
 
@@ -280,6 +289,12 @@ impl<S: 'static> Menu<S> {
     /// How far off the trigger it stands, where that isn't 4.
     pub fn gap(mut self, gap: f32) -> Self {
         self.gap = gap;
+        self
+    }
+
+    /// Lines its far edge up with the trigger's, for one at the end of a row.
+    pub fn align_end(mut self) -> Self {
+        self.align = Align::End;
         self
     }
 
@@ -717,15 +732,8 @@ impl<S: 'static> Rows<'_, S> {
             .children(item.lead)
             .children(item.icon.map(|i| icon(i, size).color(ink)))
             .child(if item.truncate { label.truncate() } else { label });
-        let mut e = row()
-            .px(6.0)
-            .py(4.0)
-            .gap(GAP)
-            .items_center()
-            .radius(radius::MD)
-            .hover_group()
-            .fill(if open { lit } else { Color::TRANSPARENT })
-            .child(front);
+        let on = matches!(item.tick, Tick::Check(true) | Tick::Radio(true));
+        let mut e = row().gap(GAP).items_center().child(front);
         if item.hint.is_some() || item.trail.is_some() || has_sub {
             let mut end = row()
                 .items_center()
@@ -740,17 +748,30 @@ impl<S: 'static> Rows<'_, S> {
             }
             e = e.justify_between().child(end);
         }
-        if item.tick != Tick::None {
-            e = e.pr(32.0);
+        if let Some(detail) = item.detail {
+            if on {
+                e = e.justify_between().child(icon(&lucide::CHECK, 14.0).color(ink));
+            }
+            let detail = quiet(text(detail).font(type_::UI)).wrap();
+            e = col().child(e.w_full()).child(detail).px(6.0);
+        } else if item.tick == Tick::None {
+            e = e.px(6.0);
+        } else {
+            e = e.pl(6.0).pr(32.0);
+            if on {
+                e = e.child(
+                    col()
+                        .pin(None, Some(0.0), Some(8.0), Some(0.0))
+                        .justify_center()
+                        .child(icon(&lucide::CHECK, 16.0).color(ink)),
+                );
+            }
         }
-        if matches!(item.tick, Tick::Check(true) | Tick::Radio(true)) {
-            e = e.child(
-                col()
-                    .pin(None, Some(0.0), Some(8.0), Some(0.0))
-                    .justify_center()
-                    .child(icon(&lucide::CHECK, 16.0).color(ink)),
-            );
-        }
+        let e = e
+            .py(4.0)
+            .radius(radius::MD)
+            .hover_group()
+            .fill(if open { lit } else { Color::TRANSPARENT });
 
         let mut wired = headless::MenuItem::new(&key, item.label.clone())
             .disabled(item.disabled)
