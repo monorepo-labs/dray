@@ -33,7 +33,7 @@ fn view(s: &App, cx: &mut Cx<App>) -> El {
                     here.into(),
                 ])
                 .into(),
-            pick("Pin").digit(2).into(),
+            pick("Pin").into(),
             Item::new("Model").submenu(vec![pick("Opus").into()]).into(),
             Entry::Separator,
             pick("Rename").keep_open().into(),
@@ -272,16 +272,6 @@ fn a_row_that_asks_again_leaves_the_menu_up() {
 }
 
 #[test]
-fn a_rows_digit_picks_it_and_shuts_the_menu() {
-    let mut rt = app(true);
-    press(&mut rt, Key::Text("3".into()));
-    assert!(rt.state.open);
-    press(&mut rt, Key::Text("2".into()));
-    assert!(!rt.state.open);
-    assert_eq!(rt.state.picked, ["Pin"]);
-}
-
-#[test]
 fn a_press_outside_shuts_it() {
     let mut rt = app(true);
     click(&mut rt, FORK);
@@ -414,4 +404,74 @@ fn one_that_lets_presses_through_still_takes_the_keys() {
     assert!(rt.state.open);
     click(&mut rt, "more");
     assert!(!rt.state.open, "the trigger shuts it");
+}
+
+/// Three numbered rows, the second already picked.
+fn numbered() -> Runtime<App> {
+    let draw = |s: &App, cx: &mut Cx<App>| {
+        cx.web_focus();
+        let look = Look::new(ui_theme::Palette::ALL[0], true, false);
+        let mut layer = Layer::new();
+        if s.open {
+            let row = |digit, name| pick(name).checkbox(name == "two").digit(digit).into();
+            let entries = vec![row(1, "one"), row(2, "two"), row(3, "three")];
+            Menu::new("m", At::Point(0.0, 0.0), entries).build(&look, &mut layer, |s: &mut App, _| s.open = false);
+        }
+        col().w_full().h_full().children(layer)
+    };
+    let state = App {
+        open: true,
+        ..App::default()
+    };
+    let mut rt = Runtime::new(state, draw, (800.0, 480.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt
+}
+
+#[test]
+fn a_digit_picks_its_row_and_shuts_the_menu() {
+    let mut rt = numbered();
+    press(&mut rt, Key::Text("4".into()));
+    assert!(rt.state.picked.is_empty() && rt.state.open);
+    press(&mut rt, Key::Text("3".into()));
+    assert_eq!(rt.state.picked, ["three"]);
+    assert!(!rt.state.open);
+}
+
+#[test]
+fn a_digit_with_a_modifier_is_somebody_elses() {
+    let mut rt = numbered();
+    let mods = Mods {
+        alt: true,
+        ..Mods::default()
+    };
+    let key = Key::Text("3".into());
+    rt.key(KeyEvent { key, mods });
+    wait(&mut rt, 0.05);
+    assert!(rt.state.picked.is_empty() && rt.state.open);
+}
+
+/// Radix starts a menu of checkboxes at its first row, checked or not.
+#[test]
+fn the_arrows_start_from_the_top_of_a_checkbox_menu() {
+    let mut rt = numbered();
+    press(&mut rt, Key::Down);
+    press(&mut rt, Key::Enter);
+    assert_eq!(rt.state.picked, ["one"]);
+}
+
+#[test]
+fn a_long_label_wraps_in_a_menu_of_a_set_width() {
+    let draw = |_: &App, _: &mut Cx<App>| {
+        let look = Look::new(ui_theme::Palette::ALL[0], true, false);
+        let mut layer = Layer::new();
+        let entries = vec![pick("One").into(), pick("Waiting on a customer to answer").into()];
+        let menu = Menu::new("m", At::Point(0.0, 0.0), entries).width(160.0);
+        menu.build(&look, &mut layer, |_: &mut App, _| {});
+        col().w_full().h_full().children(layer)
+    };
+    let mut rt = Runtime::new(App::default(), draw, (800.0, 480.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert_eq!(rect(&rt, "m/0")[3], 28.0);
+    assert_eq!(rect(&rt, "m/1")[3], 48.0);
 }

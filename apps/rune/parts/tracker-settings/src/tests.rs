@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use rune::{Key, KeyEvent, Mods, Runtime};
-use ui_base::{App, Page, Part, Place, Prefs, Reply, Value, json};
+use ui_base::{App, Part, Place, Prefs, Reply, Value, json};
 
 use crate::data::*;
 use crate::market::*;
@@ -741,7 +741,7 @@ mod pressed {
         press(&mut rt, "Tracker: GitHub");
         rt.click_by_role("menuitem", "Add a tracker");
         rt.frame(0.1);
-        assert_eq!(rt.state.nav.page, Page::Settings);
+        assert!(rt.state.nav.settings_open());
     }
 
     #[test]
