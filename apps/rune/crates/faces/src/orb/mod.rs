@@ -32,8 +32,9 @@ pub enum OrbState {
     Compacting,
 }
 
-/// About 22 frames a second: at 16 points it reads the same as 60.
-const GAP: f64 = 0.045;
+/// 20 frames a second: at 16 points it reads the same as 60. React waits 45ms and then
+/// for the screen's next refresh, which comes to this at 60 and at 120Hz.
+const GAP: f64 = 0.05;
 
 /// How strong a dot too faint to see is drawn: no eye or 8-bit screen can tell, and Rune
 /// would leave out a weaker one. While an orb keeps its number of dots Rune swaps those
