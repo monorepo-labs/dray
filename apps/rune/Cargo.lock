@@ -2929,9 +2929,12 @@ dependencies = [
 name = "part-notices"
 version = "0.1.0"
 dependencies = [
+ "dray-proto",
+ "log",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-prs",
 ]
 
 [[package]]
