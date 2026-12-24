@@ -310,7 +310,11 @@ mod tests {
                 .size(300.0, 150.0)
                 .modal(true, |_: &mut App| ())
                 .child(secret_form(app, form, &["secret".into()]))
-                .child(el().key("cross").size(20.0, 20.0).on_press(|_: &mut App, _: &mut Tx| ()))
+                .child(
+                    el().key("cross")
+                        .size(20.0, 20.0)
+                        .on_press(|_: &mut App, _: &mut Tx| ()),
+                )
         });
         hears(col().size(400.0, 300.0).child(composer).children(dialog))
     }

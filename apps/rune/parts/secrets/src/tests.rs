@@ -1,5 +1,6 @@
 //! The cards pressed and typed in, against a wire that keeps what was sent.
 
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use rune::{Key, KeyEvent, Mods, Runtime, col};
@@ -20,6 +21,10 @@ struct Call {
 }
 
 type Sent = Arc<Mutex<Vec<Call>>>;
+
+/// The chat as it was, still drawn.
+#[derive(Default)]
+struct Held(Option<Rc<ui_turns::Transcript>>);
 
 struct Stage {
     rt: Runtime<App>,
@@ -82,6 +87,9 @@ fn stage(
     set(&mut app);
     app.stage((560.0, 900.0), |app| {
         let open = app.transcript(CHAT);
+        // The transcript holds the last card a moment after it is answered.
+        let held = app.part::<Held>().and_then(|h| h.0.clone());
+        let open = held.or(open);
         let open = open.iter().flat_map(|t| &t.asks);
         // Its rows are there only while the chat is what is read, and one can
         // be scrolled away, which the panel stands for here.
@@ -995,8 +1003,31 @@ fn a_press_on_another_of_its_fields_still_moves_the_caret() {
     assert_eq!(s.focused(), "secret/q/value");
 }
 
+#[test]
+fn a_card_held_a_moment_after_its_answer_keeps_the_caret() {
+    let mut s = stage(vec![ask(json!({}))], |_| {}, yes);
+    s.type_in("secret/q/value", "half a tok");
+    s.go(|app| app.part_mut::<Held>().0 = app.transcript(CHAT));
+    answered(&mut s);
+    assert_eq!(s.focused(), "secret/q/value");
+    s.key(Key::Text("en".into()));
+    s.go(|app| app.part_mut::<Held>().0 = None);
+    assert!(!s.there("secret/q/value"));
+    let rest = KeyEvent {
+        key: Key::Text("!".into()),
+        mods: Mods::default(),
+    };
+    assert!(s.dropped(&rest));
+    assert!(s.state().singles.is_empty(), "what it held goes with it");
+}
+
 /// The card is answered from another device while its field is typed in.
 fn closed(s: &mut Stage) {
+    answered(s);
+    assert!(!s.there("secret/q/value"), "the card is gone");
+}
+
+fn answered(s: &mut Stage) {
     let done = event_json(
         CHAT,
         "done",
@@ -1005,8 +1036,8 @@ fn closed(s: &mut Stage) {
     );
     s.go(move |app| {
         app.store.event("agent_event", &done);
+        crate::Secrets.event("agent_event", &done, app, &mut rune::Tx::default());
     });
-    assert!(!s.there("secret/q/value"), "the card is gone");
 }
 
 #[test]

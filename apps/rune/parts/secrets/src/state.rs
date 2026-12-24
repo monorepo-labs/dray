@@ -61,6 +61,17 @@ impl State {
         }
     }
 
+    /// The ask was answered. A card on screen stays up a moment longer, caret and
+    /// all, and drops what it held as it leaves.
+    pub fn answered(&mut self, id: &str) {
+        if !self.is_up(id, false) && !self.is_up(id, true) {
+            return self.forget(id);
+        }
+        for group in self.groups.values_mut().filter(|g| g.fields.len() > 1) {
+            group.fields.remove(id);
+        }
+    }
+
     /// Rune hands the caret to a field that comes back still marked as
     /// holding it, wherever the reader has put it meanwhile.
     fn blur(&mut self, id: &str) {

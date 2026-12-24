@@ -71,7 +71,7 @@ impl Part for Secrets {
             && answered["type"] == "secret_answered"
             && let Some(id) = answered["requestId"].as_str()
         {
-            app.part_mut::<State>().forget(id);
+            app.part_mut::<State>().answered(id);
         }
     }
 }
