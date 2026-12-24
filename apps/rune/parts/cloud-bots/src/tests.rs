@@ -9,6 +9,7 @@ use ui_base::cloud::{MachineSignIns, SignInAgent};
 use ui_base::kit::At;
 use ui_base::{Action, App, Part, Place, Reply, Value, json};
 
+use crate::far::answer_far;
 use crate::page::{ADD_MENU, HOURS_MENU};
 use crate::state::{self, Body, CloudTab, Setup};
 use crate::{CloudBots, signin};
@@ -61,7 +62,8 @@ fn usual(name: &str) -> Reply {
         ]),
         "m1:get_integrations" => json!({ "github": { "userName": "ada" } }),
         "m1:create_bot" => bot("new", "/cloud/new"),
-        "m1:import_bot" => bot("moved", "/cloud/moved"),
+        // As the wire hands it over: a snapshot's own answers are never qualified.
+        "m1:import_bot" => bot("moved", "dray://m1/cloud/moved"),
         "m1:list_models" => json!([{ "id": "gpt-6.2-luna" }, { "id": "gpt-6.2-terra" }]),
         "m1:start_bot" => chat("started", "/cloud/new", "2026-01-01T12:00:00Z", Value::Null),
         "export_bot" => json!({ "path": "/tmp/packed", "bytes": 1 }),
@@ -81,11 +83,15 @@ impl World {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let mut app = App::with_parts(&[&CloudBots]);
         let kept = calls.clone();
+        let answer = Arc::new(move |name: &str, args: Value| {
+            kept.lock().unwrap().push((name.to_string(), args));
+            let own = over.iter().find(|(cmd, _)| *cmd == name);
+            own.map_or_else(|| usual(name), |(_, answer)| answer())
+        });
         let cmds = [
             "cloud_api",
             "list_servers",
             "list_bots",
-            "server_invoke",
             "start_cloud_machine",
             "resume_boat",
             "export_bot",
@@ -96,21 +102,15 @@ impl World {
             "get_integrations",
             "import_bot",
         ];
+        let here = answer.clone();
         app.answer_with(&cmds, move |cmd, args| {
-            let (name, args) = match cmd {
-                "server_invoke" => (
-                    format!("{}:{}", text(&args["server"]), text(&args["cmd"])),
-                    args["args"].clone(),
-                ),
-                // The cloud store's own calls reach a snapshot with no server's name.
-                "agent_accounts" | "get_integrations" | "import_bot" => (format!("m1:{cmd}"), args.clone()),
-                "drop_bot_export" if args["path"] == "/cloud/landed" => (format!("m1:{cmd}"), args.clone()),
-                cmd => (cmd.to_string(), args.clone()),
-            };
-            kept.lock().unwrap().push((name.clone(), args));
-            let own = over.iter().find(|(cmd, _)| *cmd == name);
-            own.map_or_else(|| usual(&name), |(_, answer)| answer())
+            // The cloud store's own calls reach a snapshot with no server's name.
+            let there = matches!(cmd, "agent_accounts" | "get_integrations" | "import_bot")
+                || cmd == "drop_bot_export" && args["path"] == "/cloud/landed";
+            let name = if there { format!("m1:{cmd}") } else { cmd.into() };
+            here(&name, args.clone())
         });
+        answer_far(&app, move |name, args| answer(name, args));
         before(&mut app);
         CloudBots.connected(&mut app);
         state::opened(&mut app);
@@ -271,8 +271,15 @@ fn create_makes_the_bot_and_its_chat_on_the_agent_signed_in() {
     );
     assert_eq!(
         world.asked(),
-        ["m1:create_bot", "m1:list_bots", "m1:list_models", "m1:start_bot"]
+        [
+            "m1:create_bot",
+            "m1:list_bots",
+            "m1:list_models",
+            "m1:start_bot",
+            "m1:get_session_by_id"
+        ]
     );
+    // The wire learnt where the chat lives, so it is read from there too.
     assert_eq!(app.nav.session.as_deref(), Some("started"));
 }
 
@@ -292,6 +299,16 @@ fn a_failed_create_stays_on_the_steps_and_says_why() {
     assert_eq!(add.error.as_deref(), Some("refused"));
     assert_eq!(world.count("m1:start_bot"), 0);
     assert_eq!(app.nav.session, None);
+}
+
+#[test]
+fn only_this_machines_bots_are_offered_to_move() {
+    let (app, _) = World::with(&[], |app| {
+        let bots = json!([bot("a", "/bots/a"), bot("b", "dray://m1/bots/b")]);
+        app.store.land_bots(bots);
+    });
+    let ids: Vec<_> = state::bots_here(&app).map(|b| b.id.as_str()).collect();
+    assert_eq!(ids, ["a"]);
 }
 
 /// Opens the page with one bot on this machine, picked to move.
@@ -414,10 +431,12 @@ fn an_account_read_by_another_part_settles_the_page() {
 #[test]
 fn a_machine_from_before_bots_has_none_and_one_out_of_reach_keeps_its_own() {
     let (mut app, _) = World::open(&[("m1:list_bots", has_a_bot)]);
-    app.answer_with(&["server_invoke"], |_, _| refused());
+    app.answer_with(&[], |_, _| refused());
+    answer_far(&app, |_, _| refused());
     state::read_bots(&mut app, "m1", |_, _| {});
     assert!(on_machine(&app));
-    app.answer_with(&["server_invoke"], |_, _| Err("unknown command `list_bots`".into()));
+    app.answer_with(&[], |_, _| refused());
+    answer_far(&app, |_, _| Err("unknown command `list_bots`".into()));
     state::read_bots(&mut app, "m1", |_, _| {});
     assert!(!on_machine(&app));
 }

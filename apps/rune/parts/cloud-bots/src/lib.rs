@@ -3,7 +3,6 @@
 mod agents;
 mod glyphs;
 mod intro;
-mod machines;
 mod marks;
 mod page;
 mod rows;
@@ -12,6 +11,9 @@ mod signin;
 pub mod state;
 mod words;
 
+#[cfg(test)]
+#[path = "../fixtures/far.rs"]
+mod far;
 #[cfg(test)]
 mod tests;
 

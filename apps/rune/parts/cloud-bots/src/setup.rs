@@ -191,7 +191,7 @@ fn add_bot(app: &App, setup: &Setup) -> El {
         .border_dash(4.5, 3.35)
         .child(icon(&glyphs::PLUS, 12.0).color(c.muted_foreground));
     let mut tiles = vec![choice(look, None, picked.is_none(), BOT_NAME, plus)];
-    tiles.extend(app.store.bots.iter().map(|b| {
+    tiles.extend(state::bots_here(app).map(|b| {
         let on = picked == Some(b.id.as_str());
         choice(look, Some(&b.id), on, &b.name, face(look, b))
     }));

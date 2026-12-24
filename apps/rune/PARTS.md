@@ -892,7 +892,7 @@ Files: `components/settings/CloudSettings.tsx`
 
 `parts/cloud-bots` · needs `settings-rows` `cloud` `signin` · [cases](port/sandboxes.md) · 780 lines
 
-Settings' Dray Cloud tab: bots that live there. **Done**, on `app.cloud`, bar buying: Subscribe and Buy hours only say so until `machines` can start what they sell. Its stand-ins, each a file to swap for the real crate: `machines.rs` (`machines`), `agents.rs` (`pickers`), `marks.rs` (`icons`).
+Settings' Dray Cloud tab: bots that live there. **Done**, on `app.cloud`, bar buying: Subscribe and Buy hours only say so until `machines` can start what they sell. Its stand-ins, each a file to swap for the real crate: `agents.rs` (`pickers`), `marks.rs` (`icons`).
 
 Files: `components/settings/CloudBotsIntro.tsx` `components/settings/CloudBotsSettings.tsx` `components/settings/CloudBotsSetup.tsx`
 

@@ -4,14 +4,15 @@
 use std::collections::HashMap;
 
 use rune::Tx;
-use ui_base::cloud::{Cancel, CloudBotsState, Error, LOCAL, MachineSignIns, Server, ServerStatus, SignInAgent};
+use ui_base::cloud::{
+    Cancel, CloudBotsState, Error, LOCAL, MachineSignIns, Server, ServerStatus, SignInAgent, server_of_path,
+};
 use ui_base::dray_core::bots::Bot;
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::store::time;
 use ui_base::{Action, App, Reply, Value, error_text, json};
 
 use crate::agents;
-use crate::machines::call_on;
 use crate::page::{ADD_MENU, HOURS_MENU};
 use crate::signin;
 
@@ -276,11 +277,11 @@ pub fn land_machines(app: &mut App, list: Value) {
 /// Reads the bots on `server` again. One that can't be reached keeps what it last said.
 pub fn read_bots(app: &mut App, server: &str, then: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
     let id = server.to_string();
-    call_on(app, server, "list_bots", json!({}), move |app, reply, tx| {
+    app.call_to(Some(server), "list_bots", json!({}), move |app, reply, tx| {
         let bots = match reply {
             Ok(list) => serde_json::from_value(list).ok(),
             // From before bots: it has none to list.
-            Err(e) => e.contains("unknown command").then(Vec::new),
+            Err(e) => error_text(&e).contains("unknown command").then(Vec::new),
         };
         if let Some(bots) = bots {
             app.part_mut::<CloudTab>().bots.insert(id, bots);
@@ -528,13 +529,18 @@ pub fn buy_hours(app: &mut App, dollars: f64) {
     });
 }
 
+/// The bots on this machine, which are the ones that can move.
+pub fn bots_here(app: &App) -> impl Iterator<Item = &Bot> {
+    app.store.bots.iter().filter(|b| server_of_path(&b.path) == LOCAL)
+}
+
 /// This machine's bot picked to move, if it is still here.
 pub fn picked(app: &App) -> Option<&Bot> {
     let Body::Setup(setup) = &app.part::<CloudTab>()?.page.as_ref()?.body else {
         return None;
     };
     let picked = setup.picked.as_ref()?;
-    app.store.bots.iter().find(|b| b.id == *picked)
+    bots_here(app).find(|b| b.id == *picked)
 }
 
 /// What step 3's button says.
@@ -556,7 +562,7 @@ pub fn add_bot(app: &mut App) {
         busy: true,
         error: None,
     };
-    let done = move |app: &mut App, chat: Result<Value, String>, tx: &mut Tx| {
+    let done = move |app: &mut App, chat: Reply, tx: &mut Tx| {
         // The chat opens even where the reader has left the page, as React's does.
         let opened = chat.map(|chat| open_chat(app, chat, tx));
         let tab = app.part_mut::<CloudTab>();
@@ -567,7 +573,7 @@ pub fn add_bot(app: &mut App) {
             {
                 setup.add = Flow {
                     busy: false,
-                    error: opened.err(),
+                    error: opened.err().map(|e| error_text(&e)),
                 };
             }
         }
@@ -591,13 +597,13 @@ fn create_here(
     app: &mut App,
     to: String,
     agent: SignInAgent,
-    done: impl FnOnce(&mut App, Result<Value, String>, &mut Tx) + Send + 'static,
+    done: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static,
 ) {
     // `DEFAULT_AVATAR`: white, over the hue a build with no colour names draws.
     let avatar = json!({ "shape": "round", "hue": 250, "colour": "white" });
     let args = json!({ "name": BOT_NAME, "avatar": avatar });
     let server = to.clone();
-    call_on(app, &server, "create_bot", args, move |app, made, tx| {
+    app.call_to(Some(&server), "create_bot", args, move |app, made, tx| {
         let id = match made {
             Ok(bot) => bot["id"].as_str().unwrap_or_default().to_string(),
             Err(e) => return done(app, Err(e), tx),
@@ -613,12 +619,12 @@ fn move_here(
     bot: Bot,
     to: String,
     agent: SignInAgent,
-    done: impl FnOnce(&mut App, Result<Value, String>, &mut Tx) + Send + 'static,
+    done: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static,
 ) {
     app.wait(app.cloud.move_bot(&bot.id, LOCAL, &to), move |app, moved, tx| {
         let moved = match moved {
             Ok((bot, _)) => bot,
-            Err(Error { text, .. }) => return done(app, Err(text), tx),
+            Err(Error { text, .. }) => return done(app, Err(text.into()), tx),
         };
         app.read(ui_base::store::Read::Bots);
         let server = to.clone();
@@ -627,9 +633,8 @@ fn move_here(
             // its own time, and looking too soon would start a second one.
             let args = json!({ "archived": false });
             let server = to.clone();
-            call_on(
-                app,
-                &server,
+            app.call_to(
+                Some(&server),
                 "list_session_index_items",
                 args,
                 move |app, items, tx| match items.map(|items| chat_of(&items, &moved)) {
@@ -662,11 +667,11 @@ fn start_chat(
     to: String,
     bot: String,
     agent: SignInAgent,
-    done: impl FnOnce(&mut App, Result<Value, String>, &mut Tx) + Send + 'static,
+    done: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static,
 ) {
     let args = json!({ "harness": agent.harness() });
     let server = to.clone();
-    call_on(app, &server, "list_models", args, move |app, models, _| {
+    app.call_to(Some(&server), "list_models", args, move |app, models, _| {
         let models = models.unwrap_or_default();
         let ids: Vec<String> = models
             .as_array()
@@ -682,6 +687,6 @@ fn start_chat(
             "fast": false,
             "permissionMode": agents::stance(agent),
         });
-        call_on(app, &to, "start_bot", args, done);
+        app.call_to(Some(&to), "start_bot", args, done);
     });
 }

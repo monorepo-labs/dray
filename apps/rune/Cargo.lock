@@ -2764,6 +2764,7 @@ dependencies = [
  "ui-base",
  "ui-settings-rows",
  "ui-signin",
+ "ui-wire",
 ]
 
 [[package]]

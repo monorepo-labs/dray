@@ -1,5 +1,8 @@
 //! `./snap cloud-bots`
 
+#[path = "../fixtures/far.rs"]
+mod far;
+
 use part_cloud_bots::state::{self, Body, CloudTab, Page, Setup};
 use rune::{Side, col};
 use ui_base::cloud::SignInAgent;
@@ -72,22 +75,23 @@ impl Site {
         let cmds = [
             "cloud_api",
             "list_servers",
-            "server_invoke",
             "start_cloud_machine",
             "agent_accounts",
             "get_integrations",
         ];
-        app.answer_with(&cmds, move |cmd, args| match cmd {
+        let there = self.cloud_bots.clone();
+        app.answer_with(&cmds, move |cmd, _| match cmd {
             "cloud_api" => self.account.clone(),
             "list_servers" => Ok(self.machines.clone()),
             "start_cloud_machine" => Err("Couldn't reach Dray Cloud: connection refused".into()),
             "agent_accounts" => Ok(self.accounts.clone()),
             "get_integrations" => Ok(self.trackers.clone()),
-            _ => match args["cmd"].as_str().unwrap_or_default() {
-                "list_bots" => Ok(self.cloud_bots.clone()),
-                "create_bot" => Err("No space left on device".into()),
-                other => Err(format!("no fixture for `{other}`").into()),
-            },
+            other => Err(format!("no fixture for `{other}`").into()),
+        });
+        far::answer_far(app, move |cmd, _| match cmd {
+            "m1:list_bots" => Ok(there.clone()),
+            "m1:create_bot" => Err("No space left on device".into()),
+            other => Err(format!("no fixture for `{other}`").into()),
         });
         app.stage((640.0, 764.0), |app| {
             col()

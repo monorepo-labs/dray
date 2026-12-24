@@ -14,5 +14,8 @@ ui-base.workspace = true
 ui-settings-rows.workspace = true
 ui-signin.workspace = true
 
+[dev-dependencies]
+ui-wire.workspace = true
+
 [lints]
 workspace = true
