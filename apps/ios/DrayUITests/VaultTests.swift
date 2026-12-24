@@ -166,7 +166,8 @@ final class VaultTests: XCTestCase {
         attach("settings-vault-open")
     }
 
-    /// A vault with no passphrase, first saved into from Settings › Vault.
+    /// A vault with no passphrase, first saved into from Settings › Vault. No card may be open: the
+    /// list behind the sheet would hold the same fields.
     func testFirstSaveFromSettings() throws {
         try pair()
         XCTAssertTrue(app.staticTexts[env["DRAY_TITLE"] ?? "Vault"].firstMatch.waitForExistence(timeout: 20), "never connected")
@@ -178,16 +179,17 @@ final class VaultTests: XCTestCase {
         XCTAssertTrue(name.waitForExistence(timeout: 5), "no Name field")
         name.typeText("DEMO_KEY")
         fill("Value", "made-up-value-1")
-        fill("New", pass)
+        fill("New vault passphrase", pass)
         XCTAssertFalse(app.navigationBars.buttons["Save"].isEnabled, "Save before the repeat")
-        fill("Repeat", pass)
+        fill("Repeat passphrase", pass)
         sleep(1)
         attach("settings-first-save")
         app.navigationBars.buttons["Save"].tap()
         XCTAssertTrue(app.buttons["DEMO_KEY options"].waitForExistence(timeout: 15), "not saved")
     }
 
-    /// `TEST_RUNNER_DRAY_URL` a `ws://` address on this Mac's network, not loopback: the passphrase never leaves.
+    /// `TEST_RUNNER_DRAY_URL` a `ws://` address that is not loopback by the rule, like `[::ffff:127.0.0.1]`:
+    /// the passphrase never leaves. iOS itself blocks `0.0.0.0`.
     func testPlainAddressRefused() throws {
         try openTask()
         XCTAssertTrue(button("Unlock and share").waitForExistence(timeout: 15), "no Unlock and share")

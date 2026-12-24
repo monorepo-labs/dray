@@ -1252,7 +1252,7 @@ private struct SecretSheet: View {
         VStack(alignment: .leading, spacing: Theme.Space.s) {
             GroupLabel("Vault passphrase").padding(.horizontal, Theme.Space.m)
             RowGroup(radius: Theme.Radius.group) {
-                field("New") {
+                field("New", spoken: "New vault passphrase") {
                     SecureField("New", text: $entry.passphrase, prompt: Text("New passphrase").foregroundStyle(Theme.tertiary))
                         .textContentType(.oneTimeCode)
                         .focused($focus, equals: .passphrase)
@@ -1260,7 +1260,7 @@ private struct SecretSheet: View {
                         .onSubmit { focus = .again }
                 }
                 RowDivider(inset: 0)
-                field("Repeat") {
+                field("Repeat", spoken: "Repeat passphrase") {
                     SecureField("Repeat", text: $entry.again, prompt: Text("Repeat passphrase").foregroundStyle(Theme.tertiary))
                         .textContentType(.oneTimeCode)
                         .focused($focus, equals: .again)
@@ -1272,13 +1272,13 @@ private struct SecretSheet: View {
         }
     }
 
-    private func field(_ label: String, @ViewBuilder _ input: () -> some View) -> some View {
+    private func field(_ label: String, spoken: String? = nil, @ViewBuilder _ input: () -> some View) -> some View {
         HStack(spacing: Theme.Space.m) {
             Text(label).foregroundStyle(Theme.secondary).frame(width: 72, alignment: .leading)
             input()
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-                .accessibilityLabel(label)
+                .accessibilityLabel(spoken ?? label)
         }
         .font(Theme.Font.body)
         .padding(.horizontal, Theme.Space.l)
