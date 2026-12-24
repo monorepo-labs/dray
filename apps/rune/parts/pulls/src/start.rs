@@ -2,12 +2,13 @@
 //! written in (`StartBox` in `PullDetail.tsx`), and the start itself.
 
 use rune::{Cursor, El, KeyEvent, ScrollSpec, TextEdit, Tx, col, icon, row, text, text_input};
+use ui_base::agents::effort_label;
 use ui_base::dray_core::bots::Bot;
-use ui_base::dray_core::harness::Harness;
-use ui_base::dray_core::models::{Effort, Model, ModelId};
+use ui_base::dray_core::models::Model;
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::icons::lucide;
 use ui_base::kit::{At, Entry, Item, Menu, grow, pill_segmented, shadows};
+use ui_base::new_task::{last_task_picks, usable_pick};
 use ui_base::store::time::now_millis;
 use ui_base::{App, ModelPick, Place, Value, error_text, faces, fade, json, new_id, radius, type_};
 
@@ -32,35 +33,6 @@ pub struct Sent {
     pub unsure: bool,
 }
 
-/// What a harness runs with nothing picked. Empty lets the agent choose.
-fn default_model(harness: Harness) -> &'static str {
-    match harness {
-        Harness::ClaudeCode => "opus",
-        Harness::Codex => "gpt-6.2-sol",
-        Harness::Grok => "grok-4.7",
-        Harness::Antigravity => "gemini-4-hydrogen",
-        _ => "",
-    }
-}
-
-fn model_id(id: &str) -> ModelId {
-    serde_json::from_value(json!(id)).expect("a model id is any string")
-}
-
-/// The composer's own last picks, for a pull request with no task yet.
-fn remembered(app: &App) -> ModelPick {
-    let prefs = app.prefs.get("ade.composerPrefs").cloned().unwrap_or_default();
-    let harness = serde_json::from_value(prefs["harness"].clone()).unwrap_or(Harness::ClaudeCode);
-    let model = prefs["modelByHarness"][harness.wire_name()].as_str();
-    let model = model.unwrap_or(default_model(harness));
-    ModelPick {
-        harness,
-        model: model_id(model),
-        effort: serde_json::from_value(prefs["effortByModel"][model].clone()).unwrap_or(None),
-        fast: prefs["fast"].as_bool().unwrap_or(false),
-    }
-}
-
 /// Takes what a plain task would run on from the latest task, since that agent
 /// did the work, else from the composer. Once per task, so changing that task's
 /// own model later moves nothing here, and never over the reader's own pick.
@@ -75,7 +47,7 @@ pub fn seed(app: &mut App) {
         };
         (i.session_id.clone(), pick)
     });
-    let first = || remembered(app);
+    let first = || last_task_picks(app).on;
     let pane = &state(app).pane;
     let next = match latest {
         Some((id, pick)) if !pane.touched && pane.seeded.as_ref() != Some(&id) => (Some(id), pick),
@@ -94,28 +66,10 @@ pub fn seed(app: &mut App) {
 /// What a plain task would run on, put right once the agent's list is in, or a
 /// model it no longer runs would reach the server.
 pub fn picks(app: &App) -> ModelPick {
-    let pick = state(app).pane.picks.clone().unwrap_or_else(|| remembered(app));
+    let pick = state(app).pane.picks.clone().unwrap_or_else(|| last_task_picks(app).on);
     match state(app).models.get(&pick.harness.wire_name()) {
-        Some(models) => repaired(models, pick),
+        Some(models) => usable_pick(pick, models),
         None => pick,
-    }
-}
-
-fn repaired(models: &[Model], pick: ModelPick) -> ModelPick {
-    let by = |id: &ModelId| models.iter().find(|m| m.id == *id);
-    let fallback = default_model(pick.harness);
-    let runs = by(&pick.model).or_else(|| {
-        let own = by(&model_id(fallback));
-        own.or_else(|| models.first().filter(|_| !fallback.is_empty()))
-    });
-    let Some(model) = runs else { return pick };
-    let offered = |e: &Effort| model.efforts.contains(e);
-    let wanted = [pick.effort, model.default_effort, Some(Effort::High)];
-    let effort = wanted.into_iter().flatten().find(offered);
-    ModelPick {
-        model: model.id.clone(),
-        effort: effort.or(model.efforts.last().copied()),
-        ..pick
     }
 }
 
@@ -568,14 +522,7 @@ fn model(app: &App, pick: &ModelPick) -> El {
         None if id.is_empty() => "Select Model".into(),
         None => id.rsplit('/').next().unwrap_or(&id).into(),
     };
-    let effort = pick.effort.map(|effort| match effort {
-        Effort::Low => "Low",
-        Effort::Medium => "Medium",
-        Effort::High => "High",
-        Effort::Xhigh => "Extra High",
-        Effort::Ultra => "Ultra",
-        Effort::Max => "Max",
-    });
+    let effort = pick.effort.map(effort_label);
     let ink = app.look().c.muted_foreground;
     let part = |words: String, ink| text(words).font(type_::medium(type_::UI)).color(ink).truncate();
     row()

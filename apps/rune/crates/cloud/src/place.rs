@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+use dray_core::harness::Harness;
+use dray_core::harness::acp_agent::{AcpAgent, same_agent};
 use dray_core::projects::Project;
 use futures::FutureExt;
 use futures::future::{BoxFuture, Shared};
@@ -154,6 +156,36 @@ pub async fn place_task(
         Err(e) => {
             io.drop_machine(&server);
             Err(Error::new(format!("Couldn't clone {slug} onto its {noun}: {e}")))
+        }
+    }
+}
+
+impl Cloud {
+    /// Adds the agent `harness` names onto `to` where `from` added it and `to`
+    /// lacks it, so a task on a fresh machine runs the agent the reader picked.
+    /// Nothing for one of Dray's own, or one `from` doesn't hold.
+    pub async fn carry_agent(&self, harness: Harness, from: &str, to: &str) -> Result<(), Error> {
+        let Harness::Acp(id) = harness else { return Ok(()) };
+        if from == to {
+            return Ok(());
+        }
+        let held = async |server: &str| {
+            let all = self.invoke::<Vec<AcpAgent>>(server, "acp_agents", json!({})).await?;
+            Ok::<_, Error>(all.into_iter().find(|a| a.id == id))
+        };
+        let Some(agent) = held(from).await? else {
+            return Ok(());
+        };
+        match held(to).await? {
+            None => {
+                let args = json!({ "agent": agent });
+                self.invoke::<Value>(to, "acp_agent_adopt", args).await.map(drop)
+            }
+            // Ids are picked per machine, so the same one may name another agent there.
+            Some(there) if !same_agent(&there, &agent) => Err(Error::new(format!(
+                "{id} names another agent on that machine; remove it there, or add this one under another name"
+            ))),
+            Some(_) => Ok(()),
         }
     }
 }
@@ -383,6 +415,56 @@ mod tests {
         // Each machine is bound to the repo it clones, for its GitHub tokens.
         assert_eq!(did.repos, ["octocat/app", "octocat/app"]);
         assert_eq!(*steps.lock().unwrap(), [PlaceStep::Starting, PlaceStep::Cloning]);
+    }
+
+    fn goose() -> Harness {
+        serde_json::from_value(json!("acp:goose")).unwrap()
+    }
+
+    fn added(command: &str) -> Value {
+        json!([{ "id": "goose", "label": "Goose", "command": command, "args": ["acp"] }])
+    }
+
+    #[tokio::test]
+    async fn an_added_agent_goes_along_to_a_machine_that_lacks_it() {
+        let fake = Fake::new();
+        fake.on("acp_agents", |server, _| {
+            Ok(if server == LOCAL { added("goose") } else { json!([]) })
+        });
+        fake.on("acp_agent_adopt", |_, args| Ok(args["agent"].clone()));
+        let cloud = fake.cloud();
+        cloud.carry_agent(goose(), LOCAL, "m1").await.unwrap();
+        let took = fake.calls("acp_agent_adopt");
+        assert_eq!(
+            (took[0].0.as_str(), &took[0].1["agent"]["command"]),
+            ("m1", &json!("goose"))
+        );
+
+        cloud.carry_agent(goose(), "m2", "m1").await.unwrap();
+        cloud.carry_agent(goose(), LOCAL, LOCAL).await.unwrap();
+        cloud.carry_agent(Harness::Pi, LOCAL, "m1").await.unwrap();
+        assert_eq!(
+            fake.calls("acp_agent_adopt").len(),
+            1,
+            "none to take, or nowhere to take it"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_id_that_names_another_agent_there_is_refused() {
+        let fake = Fake::new();
+        fake.on("acp_agents", |server, _| {
+            Ok(added(match server {
+                LOCAL => "goose",
+                "same" => "/usr/local/bin/goose",
+                _ => "gander",
+            }))
+        });
+        let cloud = fake.cloud();
+        cloud.carry_agent(goose(), LOCAL, "same").await.unwrap();
+        let why = cloud.carry_agent(goose(), LOCAL, "m1").await.unwrap_err();
+        assert!(why.text.starts_with("goose names another agent on that machine"));
+        assert!(fake.calls("acp_agent_adopt").is_empty());
     }
 
     #[tokio::test]

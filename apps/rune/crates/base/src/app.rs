@@ -14,13 +14,13 @@ use serde_json::{Value, json};
 use ui_cloud::{Cloud, Runner};
 use ui_kit::{At, Copied, Layer, Tip, Tips, cancels_window};
 use ui_store::terminals::NEW_TASK_ROW;
-use ui_store::{Link, Looking, Read, Store, time};
+use ui_store::{Link, Looking, Read, Store, project, space, time};
 use ui_theme::{Palette, shell};
 use ui_turns::Transcript;
 use ui_wire::{Cancel, Event, LOCAL, Reply, Signal, Wire, cancellable, error_text};
 
 use crate::appearance::Looks;
-use crate::chats::{News, Timers};
+use crate::chats::{Follow, News, Timers};
 use crate::hover::Hover;
 use crate::listener::{Heard, Listener};
 use crate::reach::Reach;
@@ -159,12 +159,17 @@ pub struct App {
     pub(crate) looks: Looks,
     layer: RefCell<Layer>,
     pub(crate) focused: Option<bool>,
+    /// The window is off screen: hidden, minimised, or covered whole.
+    pub(crate) hidden: bool,
     /// What the store was last told is on screen.
     pub(crate) looked: Looking,
     pub(crate) hover: Hover,
     pub(crate) timers: Timers,
     /// What the store has to say, for the next handler that can pass it on.
     pub(crate) owed: Vec<News>,
+    /// Who waits on an action, by the ticket it was given.
+    pub(crate) follows: HashMap<u64, Follow>,
+    pub(crate) followed: u64,
     /// Transcript reads a leaving pointer may drop, by ticket.
     pub(crate) reads: HashMap<u64, Cancel>,
     transcripts: RefCell<HashMap<String, Built>>,
@@ -216,10 +221,13 @@ impl App {
             looks: Looks::new(Palette::Default, false),
             layer: RefCell::default(),
             focused: None,
+            hidden: false,
             looked: Looking::default(),
             hover: Hover::default(),
             timers: Timers::default(),
             owed: Vec::new(),
+            follows: HashMap::new(),
+            followed: 0,
             reads: HashMap::new(),
             transcripts: RefCell::default(),
             stage: None,
@@ -245,6 +253,7 @@ impl App {
         // What lies behind a window is only ever seen through on a Mac.
         app.looks = Looks::new(Palette::coerce(app.prefs.str(Palette::KEY)), cfg!(target_os = "macos"));
         app.restore_picks();
+        app.store.order_projects(app.prefs.list(project::ORDER_KEY));
         let handle = host.handle();
         app.wire = Wire::attach(move |signal| handle.update(move |app, tx| app.signal(signal, tx)));
         let handle = host.handle();
@@ -379,7 +388,14 @@ impl App {
         self.parts
             .iter()
             .filter(|p| p.cover(self).is_some())
-            .filter_map(|p| Some((p.id(), p.draw(Place::Cover, self)?)))
+            .filter_map(|p| {
+                let page = p.draw(Place::Cover, self);
+                // Drawn after every page, a dialog of one below would lie over the top one.
+                if top != Some(p.id()) {
+                    self.take_layer();
+                }
+                Some((p.id(), page?))
+            })
             .map(|(id, page)| {
                 let page = el()
                     .key(format!("cover/{id}"))
@@ -480,7 +496,7 @@ impl App {
     /// Tells every part something this machine noticed, as an event of the server's.
     pub fn emit(&mut self, name: &str, payload: Value, tx: &mut Tx) {
         let parts = self.parts;
-        parts.iter().for_each(|p| p.event(name, &payload, self, tx));
+        parts.iter().for_each(|p| p.event_from(LOCAL, name, &payload, self, tx));
     }
 
     /// Whether some part took `action`. [`App::act`] for one the app has no answer to itself.
@@ -803,10 +819,23 @@ impl App {
             Signal::Event(Event { server, name, payload }) => {
                 self.cloud.event(&server, &name, &payload);
                 self.chats(|store| store.event_from(&server, &name, &payload));
-                parts.iter().for_each(|p| p.event(&name, &payload, self, tx));
+                parts
+                    .iter()
+                    .for_each(|p| p.event_from(&server, &name, &payload, self, tx));
             }
         }
         self.tell(tx);
+    }
+
+    /// The space that is up, or `None` for every project.
+    pub fn space(&self) -> Option<&str> {
+        let declared = self.prefs.list(space::SPACE_LIST_KEY);
+        space::active(&self.store.projects, self.prefs.str(space::SPACE_KEY), &declared)
+    }
+
+    /// Whether anything may be said out loud about a session in the space that is up.
+    pub fn may_announce(&self, id: &str) -> bool {
+        self.store.may_announce(id, None, self.space())
     }
 
     /// The session the reader has in front of them, whatever window is in front.
@@ -865,7 +894,12 @@ impl App {
         let parts = self.parts;
         if let Some(top) = self.top_cover() {
             // Held back from the app even where the page has no use for it.
-            return top.key(key, self, tx) || self.cover() == Some(Cover::Over);
+            return top.key(key, self, tx)
+                || self.cover() == Some(Cover::Over)
+                // Taken even with no app behind: unhandled, macOS would leave
+                // full screen on the one and shut the window on the other.
+                || cancels_window(key)
+                || (cfg!(target_os = "macos") && rune::Chord::parse("mod+w").is_ok_and(|w| w.matches_tx(key, tx)));
         }
         parts.iter().any(|p| p.key(key, self, tx))
             || self.appearance_key(key, tx)

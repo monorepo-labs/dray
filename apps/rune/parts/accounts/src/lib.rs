@@ -13,7 +13,6 @@ mod launch;
 mod list;
 mod machines;
 mod marks;
-mod picks;
 pub mod state;
 #[cfg(test)]
 mod tests;

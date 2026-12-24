@@ -77,9 +77,10 @@ static PARTS: &[&dyn Part] = &[
     &part_plugin_market::PluginMarket,
     &part_updates::Updates,
     &part_holiday::Holiday,
+    // The last page is on top: setup, then the gate, then the bot's pages.
+    &part_first_run::FirstRun,
     &part_sign_in::SignIn,
     &part_onboarding::Onboarding,
-    &part_first_run::FirstRun,
     &part_notices::Notices,
     &part_desktop::Desktop,
     // Last, so a break covers whatever is open, bar the quit question.
