@@ -153,6 +153,9 @@ pub trait Part: Sync {
     /// The link came up, first time or again.
     fn connected(&self, app: &mut App) {}
 
+    /// The task list moved: which tasks there are, their projects, or how one stands.
+    fn listed(&self, app: &mut App) {}
+
     /// The window came to the front, or left it. Polls rest while it is away.
     fn focus(&self, focused: bool, app: &mut App, tx: &mut Tx) {}
 

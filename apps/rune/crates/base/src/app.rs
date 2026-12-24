@@ -352,7 +352,19 @@ impl App {
                 )
             }
         };
-        self.call(cmd, args, move |app, reply, _| app.land(read, reply));
+        self.call(cmd, args, move |app, reply, _| {
+            let before = app.store.list_version;
+            app.land(read, reply);
+            app.listed(before);
+        });
+    }
+
+    /// Tells every part, where the list has moved since `before`.
+    fn listed(&mut self, before: u64) {
+        let parts = self.parts;
+        if self.store.list_version != before {
+            parts.iter().for_each(|p| p.listed(self));
+        }
     }
 
     fn land(&mut self, read: Read, reply: Reply) {
@@ -397,11 +409,13 @@ impl App {
             }
             Signal::Down(reason) => self.store.dropped(reason),
             Signal::Event { name, payload } => {
+                let before = self.store.list_version;
                 for read in self.store.event(&name, &payload) {
                     self.read(read);
                 }
                 parts.iter().for_each(|p| p.event(&name, &payload, self, tx));
                 self.see_open(tx);
+                self.listed(before);
             }
         }
     }
