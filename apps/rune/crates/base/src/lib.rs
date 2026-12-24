@@ -11,6 +11,7 @@ mod keys;
 mod part;
 mod prefs;
 pub mod snapshot;
+pub mod to_task;
 mod window;
 
 pub use app::{App, Nav, OpenMenu, WindowFacts};

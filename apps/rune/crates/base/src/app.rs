@@ -23,6 +23,9 @@ pub struct Nav {
     pub session: Option<String>,
     pub view: View,
     pub panel: Option<PanelTab>,
+    /// Counts the times a task came on screen. What a row holds only while its
+    /// chat is up is kept under this: a row scrolled away unmounts as well.
+    pub visit: u64,
 }
 
 /// The one menu or popover that is open, whoever drew it. Opening another shuts it.
@@ -225,7 +228,7 @@ impl App {
             return;
         }
         match action {
-            Action::Open(id) => self.open(&id),
+            Action::Open(id) | Action::OpenTask(id) => self.open(&id),
             Action::Go(page) => self.nav.page = page,
             Action::Show(view) => self.nav.view = view,
             Action::Panel(tab) => self.nav.panel = tab,
@@ -236,6 +239,7 @@ impl App {
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::OpenFile { .. } => self.nav.view = View::Files,
+            Action::PickIssue { .. } => self.nav.panel = Some(PanelTab::Issue),
             action => log::debug!("nobody took {action:?}"),
         }
     }
@@ -277,6 +281,8 @@ impl App {
 
     /// Selects a session, reads its transcript if it is not held, and clears its unread mark.
     pub fn open(&mut self, id: &str) {
+        let here = matches!(self.nav.page, Page::Task | Page::Settings) && self.nav.session.as_deref() == Some(id);
+        self.nav.visit += u64::from(!here);
         self.nav.page = Page::Task;
         if self.nav.session.as_deref() != Some(id) {
             self.nav.view = View::Chat;

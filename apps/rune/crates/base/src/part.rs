@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use dray_core::events::AgentEvent;
+use dray_core::issues::IssueRef;
 use rune::{El, KeyEvent, Tx};
 use serde_json::Value;
 use ui_store::TermTab;
@@ -109,6 +110,14 @@ pub enum Action {
     /// A merge the reader pressed went through.
     Merged,
     Terminal(TermAct),
+    /// A task named in a bot's chat, which opens beside that chat. ⌘-click is
+    /// [`Action::Open`], which leaves for it.
+    OpenTask(String),
+    /// Show an issue in the side panel, beside that session's chat.
+    PickIssue {
+        session: String,
+        issue: IssueRef,
+    },
 }
 
 /// What the titlebar asks of a row's terminals. Each names the row first; the
