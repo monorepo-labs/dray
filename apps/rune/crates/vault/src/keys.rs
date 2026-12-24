@@ -75,6 +75,9 @@ struct Recent {
     key: String,
     focused: bool,
     gone: bool,
+    /// Its focus went with no press or key to move it, as a field's does when it
+    /// closes. Rune says that a little ahead of the unmount, and keys come between.
+    lost: bool,
 }
 
 #[derive(Default)]
@@ -83,11 +86,21 @@ struct Guard {
     recent: Option<Recent>,
     /// The press now heard is on the focused field's own form.
     kept: bool,
+    /// A press came after the last key.
+    pressed: bool,
 }
 
 impl Guard {
     fn recent(&mut self, key: &str) -> Option<&mut Recent> {
         self.recent.as_mut().filter(|r| r.key == key)
+    }
+
+    /// The reader's own press may move the caret, before this or after it.
+    fn press(&mut self) {
+        self.pressed = true;
+        if let Some(recent) = &mut self.recent {
+            recent.lost = false;
+        }
     }
 }
 
@@ -103,9 +116,13 @@ pub fn secret_field(key: &str, field: El) -> El {
                     key: own.clone(),
                     focused: true,
                     gone: false,
+                    lost: false,
                 });
-            } else if let Some(recent) = guard.recent(&own) {
-                recent.focused = false;
+                return;
+            }
+            let lost = guard.typing.is_some() && !guard.pressed;
+            if let Some(recent) = guard.recent(&own) {
+                (recent.focused, recent.lost) = (false, lost);
             }
         })
         .on_input_press(|app: &mut App, _, _: &mut Tx| {
@@ -137,6 +154,7 @@ pub fn secret_form(app: &App, form: El, fields: &[String]) -> El {
         .on_double_press(|_: &mut App, _: &mut Tx| ())
         .on_any_press(move |app: &mut App, _: PointerButton, p: PointerEvent, tx: &mut Tx| {
             let guard = app.part_mut::<Guard>();
+            guard.press();
             guard.kept = on_form(&p);
             if !guard.kept {
                 guard.typing = None;
@@ -166,9 +184,10 @@ pub fn ends_with_field(app: &mut App, key: &KeyEvent, tx: &Tx) -> bool {
     let guard = app.part_mut::<Guard>();
     let at = match &guard.recent {
         Some(r) if !r.gone && tx.focused() == Some(r.key.as_str()) => Where::Field,
-        Some(r) if !r.gone => Where::Elsewhere,
+        Some(r) if !r.gone && !r.lost => Where::Elsewhere,
         _ => Where::Gone,
     };
+    guard.pressed = false;
     let (typing, drop) = after_key(guard.typing, key, at, Instant::now());
     guard.typing = typing;
     drop
@@ -179,6 +198,7 @@ pub fn ends_with_field(app: &mut App, key: &KeyEvent, tx: &Tx) -> bool {
 pub(crate) fn hears(window: El) -> El {
     window.on_any_press(|app: &mut App, _: PointerButton, _: PointerEvent, tx: &mut Tx| {
         let guard = app.part_mut::<Guard>();
+        guard.press();
         if !std::mem::take(&mut guard.kept) {
             guard.typing = None;
         }
@@ -287,6 +307,7 @@ mod tests {
         open: bool,
         secret: TextEdit,
         message: TextEdit,
+        name: TextEdit,
     }
 
     /// A composer under a dialog that asks for a secret.
@@ -304,7 +325,11 @@ mod tests {
                 .size(200.0, 30.0)
                 .on_edit(|app: &mut App| &mut app.part_mut::<Page>().secret);
             let save = el().key("save").size(60.0, 20.0).on_press(|_: &mut App, _: &mut Tx| ());
-            let form = col().child(secret_field("secret", field)).child(save);
+            let name = text_input(&mine.name, style)
+                .key("name")
+                .size(200.0, 30.0)
+                .on_edit(|app: &mut App| &mut app.part_mut::<Page>().name);
+            let form = col().child(name).child(secret_field("secret", field)).child(save);
             col()
                 .absolute(0.0, 100.0)
                 .size(300.0, 150.0)
@@ -356,6 +381,27 @@ mod tests {
         assert!(dropped(&mut rt), "still typing the secret");
         click(&mut rt, "composer");
         assert!(!dropped(&mut rt), "a press on the composer ends it");
+    }
+
+    #[test]
+    fn a_field_that_loses_focus_mid_word_has_closed_before_it_says_so() {
+        let mut rt = typed_in_dialog();
+        rt.update(|_, tx| tx.blur());
+        rt.frame(0.1);
+        assert!(rt.find("secret").is_some(), "no unmount yet");
+        assert!(dropped(&mut rt) && dropped(&mut rt));
+        rt.update(|_, tx| tx.focus("composer", false));
+        rt.frame(0.1);
+        assert!(dropped(&mut rt), "wherever the caret went");
+        click(&mut rt, "secret");
+        assert!(!dropped(&mut rt), "back in it, it is typed in");
+    }
+
+    #[test]
+    fn a_press_that_moves_the_caret_ends_typing() {
+        let mut rt = typed_in_dialog();
+        click(&mut rt, "name");
+        assert!(!dropped(&mut rt));
     }
 
     #[test]
