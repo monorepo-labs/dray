@@ -2905,9 +2905,15 @@ dependencies = [
 name = "part-cloud-bots"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-settings-rows",
+ "ui-signin",
+ "ui-wire",
 ]
 
 [[package]]
