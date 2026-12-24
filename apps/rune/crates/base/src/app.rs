@@ -2,6 +2,7 @@ use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
+use dray_core::harness::Harness;
 use rune::{App as Host, AppHandle, El, KeyEvent, Tx};
 use serde_json::{Value, json};
 use ui_kit::{At, Layer};
@@ -188,7 +189,10 @@ impl App {
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::OpenFile { .. } => self.nav.view = View::Files,
-            Action::Insert(_) | Action::Notice(_) => log::debug!("nobody took {action:?}"),
+            Action::OpenTerminal { session: Some(_), .. } => self.nav.view = View::Terminal,
+            Action::Insert(_) | Action::Notice(_) | Action::Submit | Action::OpenTerminal { .. } => {
+                log::debug!("nobody took {action:?}")
+            }
         }
     }
 
@@ -225,6 +229,33 @@ impl App {
     /// `None` in a snapshot.
     pub fn handle(&self) -> Option<AppHandle<App>> {
         self.handle.clone()
+    }
+
+    /// Runs `land` on the UI thread once `after` has passed. Never in a snapshot,
+    /// whose clock stands still.
+    pub fn later(&self, after: std::time::Duration, land: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
+        let Some(handle) = self.handle.clone() else { return };
+        std::thread::spawn(move || {
+            std::thread::sleep(after);
+            handle.update(land);
+        });
+    }
+
+    /// Whether a part refuses sends from this composer for now.
+    pub fn send_blocked(&self, session: Option<&str>) -> bool {
+        self.parts.iter().any(|p| p.blocks_send(session, self))
+    }
+
+    /// The agent the composer's next message goes to: the one picked, else the
+    /// session's own, else what a new task starts on.
+    pub fn harness(&self, session: Option<&str>) -> Harness {
+        let own = |id| self.store.session(id).map(|i| i.harness);
+        let prefs = || serde_json::from_value(self.prefs.get("ade.composerPrefs")?["harness"].clone()).ok();
+        match session {
+            Some(id) => self.store.picked.get(id).copied().or_else(|| own(id)),
+            None => prefs(),
+        }
+        .unwrap_or(Harness::ClaudeCode)
     }
 
     /// Selects a session, reads its transcript if it is not held, and clears its unread mark.
@@ -282,6 +313,7 @@ impl App {
                 }
                 ("bot_previews", json!({ "sessionIds": chats }))
             }
+            Read::Agents => ("agent_availability", json!({})),
             Read::Transcript(id) => {
                 let bot = self
                     .store
@@ -309,6 +341,7 @@ impl App {
             (Read::Settled, list) => self.store.land_settled(list),
             (Read::Projects, list) => self.store.land_projects(list),
             (Read::Bots, list) => self.store.land_bots(list),
+            (Read::Agents, list) => return self.store.land_agents(list),
             (_, previews) => return self.store.land_previews(previews),
         }
         self.read(Read::Previews);

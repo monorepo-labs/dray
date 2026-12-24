@@ -98,6 +98,14 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// Send what the composer holds, as Enter would.
+    Submit,
+    /// Show terminal `n` of a session, or of the new-task page for `None`,
+    /// giving it a tab where it has none.
+    OpenTerminal {
+        session: Option<String>,
+        n: u32,
+    },
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.
@@ -107,6 +115,11 @@ pub enum Action {
 #[allow(unused_variables)]
 pub trait Part: Sync {
     fn id(&self) -> &'static str;
+
+    /// Whether the composer for `session` may not send while things stand as they do.
+    fn blocks_send(&self, session: Option<&str>, app: &App) -> bool {
+        false
+    }
 
     /// Once, at launch, before the first frame.
     fn init(&self, app: &mut App) {}
