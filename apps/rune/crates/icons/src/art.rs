@@ -1,23 +1,44 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use rune::{Color, El, ImageCache, OwnedIcon, Pixels, SurfaceFit, el, icon};
+use rune::{Color, El, Image, ImageCache, ImageLimits, OwnedIcon, SurfaceFit, el, icon, probe_raster};
 
 /// A picture that came as a `data:` URL: an app's icon, a plugin's mark.
 #[derive(Clone, Debug)]
 pub enum Art {
     Svg(OwnedIcon),
-    Raster(Pixels),
+    Raster(Image),
 }
 
-/// Pictures held at once. Past it every one is read and drawn afresh.
+/// Pictures held at once, each no bigger than [`SIDE`]. Past it every one is
+/// read and drawn afresh.
 const HELD: usize = 256;
+/// The longest side kept, in pixels: sharp at the 24px a mark is drawn at most.
+const SIDE: f32 = 64.0;
+/// The longest side read. A small file can name a huge picture, and all of one
+/// is unpacked before it is scaled down.
+const LARGEST: u32 = 2048;
+
+type Wake = dyn Fn() + Send + Sync;
+static WAKE: OnceLock<Box<Wake>> = OnceLock::new();
 
 thread_local! {
     static READ: RefCell<HashMap<String, Option<Art>>> = RefCell::default();
+    static CACHE: ImageCache = ImageCache::new(Arc::new(|| {
+        if let Some(wake) = WAKE.get() {
+            wake();
+        }
+    }));
+}
+
+/// What to do when a picture is ready to draw: have the window draw again. The
+/// app says once, at its start. With none said, a picture is waited for, so a
+/// snapshot has it.
+pub fn on_picture(wake: impl Fn() + Send + Sync + 'static) {
+    let _ = WAKE.set(Box::new(wake));
 }
 
 /// Reads a `data:` URL, once however often it is drawn. `None` for
@@ -55,7 +76,7 @@ impl Art {
         let slot = el().size(size, size).shrink_by(0.0);
         match self {
             Art::Svg(svg) => slot.child(icon(svg.clone(), size)),
-            Art::Raster(pixels) => slot.pixels_fit(pixels, fit),
+            Art::Raster(image) => slot.pixels_fit(image.pixels(), fit),
         }
     }
 
@@ -64,7 +85,7 @@ impl Art {
         let slot = el().size(size, size).shrink_by(0.0);
         match self {
             Art::Svg(svg) => slot.child(icon(svg.clone(), size).icon_one_color().color(ink)),
-            Art::Raster(pixels) => slot.pixels_fit(pixels, SurfaceFit::Fit).pixels_tint(ink),
+            Art::Raster(image) => slot.pixels_fit(image.pixels(), SurfaceFit::Fit).pixels_tint(ink),
         }
     }
 }
@@ -81,7 +102,7 @@ fn decode(url: &str) -> Option<Art> {
     if mime.eq_ignore_ascii_case("image/svg+xml") {
         return svg(std::str::from_utf8(&bytes).ok()?).map(Art::Svg);
     }
-    raster(&bytes).map(Art::Raster)
+    raster(bytes).map(Art::Raster)
 }
 
 fn percent(data: &str) -> Vec<u8> {
@@ -109,19 +130,17 @@ fn svg(file: &str) -> Option<OwnedIcon> {
     let (head, body) = file.split_at(start);
     // Illustrator names its namespaces in the DOCTYPE and writes `xmlns="&ns_svg;"`.
     let doctype = head.find("<!DOCTYPE").map_or("", |at| &head[at..]).trim_end();
-    let end = body.find('>')?;
+    let (attributes, end) = tag(body)?;
+    let of = |name: &str| attributes.iter().find(|(n, _)| *n == name).map(|(_, value)| *value);
     let mut root = body[..end].trim_end_matches('/').to_string();
-    if attribute(&root, "viewBox").is_none() {
-        let (w, h) = (
-            length(attribute(&root, "width")?)?,
-            length(attribute(&root, "height")?)?,
-        );
+    if of("viewBox").is_none() {
+        let (w, h) = (length(of("width")?)?, length(of("height")?)?);
         root.push_str(&format!(" viewBox=\"0 0 {w} {h}\""));
     }
     let rest = &body[end..];
     // Rune draws an icon in colour only where it reads a hex fill, and black is
     // SVG's own default. On the root it changes nothing that names another.
-    if attribute(&root, "fill").is_none() {
+    if of("fill").is_none() {
         root.push_str(" fill=\"#000\"");
     } else if !(root.contains("fill=\"#") || rest.contains("fill=\"#")) {
         root = format!("{root}><g fill=\"#000\"></g");
@@ -132,15 +151,23 @@ fn svg(file: &str) -> Option<OwnedIcon> {
     icon.view_box().map(|_| icon)
 }
 
-/// What a tag's attribute says, in either kind of quote.
-fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    tag.match_indices(name).find_map(|(at, _)| {
-        let value = tag[at + name.len()..].trim_start().strip_prefix('=')?.trim_start();
+/// What an opening tag's attributes say, and where the `>` closing it is. One
+/// inside quotes closes nothing.
+fn tag(text: &str) -> Option<(Vec<(&str, &str)>, usize)> {
+    let mut found = Vec::new();
+    let mut rest = text.trim_start_matches(|c: char| !c.is_whitespace() && c != '>');
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '/');
+        if rest.starts_with('>') {
+            return Some((found, text.len() - rest.len()));
+        }
+        let (name, value) = rest.split_once('=')?;
+        let value = value.trim_start();
         let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
-        tag[..at]
-            .ends_with(char::is_whitespace)
-            .then(|| value[1..].split(quote).next())?
-    })
+        let (value, after) = value[1..].split_once(quote)?;
+        found.push((name.trim_end(), value));
+        rest = after;
+    }
 }
 
 /// A CSS length in pixels. `None` for a percentage, which is of nothing here.
@@ -161,12 +188,16 @@ fn length(value: &str) -> Option<f32> {
     Some(number * pixels)
 }
 
-/// Any picture Rune's own decoder reads: PNG, JPEG, WebP, GIF. Small, and read once.
-fn raster(bytes: &[u8]) -> Option<Pixels> {
-    let image = ImageCache::new(Arc::new(|| {})).load(bytes);
-    image.wait().ok()?;
-    let (width, height, rgba) = image.pixels().to_rgba()?;
-    Some(Pixels::from_rgba(width, height, rgba))
+/// Any picture Rune's own decoder reads: PNG, JPEG, WebP, GIF. Only its header
+/// is read here; the rest is decoded, and scaled down, on a thread of the cache's.
+fn raster(bytes: Vec<u8>) -> Option<Image> {
+    let limits = ImageLimits::new().with_max_source_side(LARGEST);
+    probe_raster(&bytes, limits).ok()?;
+    let image = CACHE.with(|cache| cache.load_scaled_with_limits(bytes, SIDE, 1.0, limits));
+    if WAKE.get().is_none() {
+        image.wait().ok()?;
+    }
+    Some(image)
 }
 
 #[cfg(test)]
@@ -192,16 +223,16 @@ mod tests {
     #[test]
     fn every_kind_of_picture_an_img_shows_is_read() {
         for url in [JPEG, WEBP, GIF] {
-            let Some(Art::Raster(pixels)) = art(url) else {
+            let Some(Art::Raster(image)) = art(url) else {
                 panic!("{url}")
             };
-            assert_eq!(pixels.size(), (4, 2), "{url}");
+            assert_eq!(image.size(), Some([4, 2]), "{url}");
         }
     }
 
-    fn png(color: png::ColorType, data: &[u8]) -> String {
+    fn png((width, height): (u32, u32), color: png::ColorType, data: &[u8]) -> String {
         let mut bytes = Vec::new();
-        let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
+        let mut encoder = png::Encoder::new(&mut bytes, width, height);
         encoder.set_color(color);
         encoder.write_header().unwrap().write_image_data(data).unwrap();
         format!("data:image/png;base64,{}", STANDARD.encode(bytes))
@@ -250,6 +281,27 @@ mod tests {
     }
 
     #[test]
+    fn a_bracket_in_quotes_does_not_end_the_tag() {
+        let drawn = body(&svg_url(
+            r##"<svg aria-label="a > b, width='3'" width="24" height="12"><path fill="#abc" d="M0 0h8v8z"/></svg>"##,
+        ));
+        assert!(drawn.contains(r#"a > b, width='3'""#) && drawn.contains(r#"viewBox="0 0 24 12""#));
+    }
+
+    #[test]
+    fn a_large_picture_is_kept_small_and_a_huge_one_is_not_read() {
+        let blank = |side: u32| {
+            let data = vec![0; (side * side) as usize];
+            art(&png((side, side), png::ColorType::Grayscale, &data))
+        };
+        let Some(Art::Raster(image)) = blank(2048) else {
+            panic!()
+        };
+        assert_eq!(image.size(), Some([64, 64]));
+        assert!(blank(2049).is_none());
+    }
+
+    #[test]
     fn an_unescaped_svg_url_is_read_too() {
         let drawn =
             body("data:image/svg+xml,%3Csvg viewBox='0 0 4 4'%3E%3Cpath fill=%22%23abc%22 d='M0 0h4v4z'/%3E%3C/svg%3E");
@@ -263,10 +315,10 @@ mod tests {
             (png::ColorType::Rgb, &[1, 2, 3, 4, 5, 6]),
             (png::ColorType::Grayscale, &[1, 2]),
         ] {
-            let Some(Art::Raster(pixels)) = art(&png(color, data)) else {
+            let Some(Art::Raster(image)) = art(&png((2, 1), color, data)) else {
                 panic!("{color:?}")
             };
-            assert_eq!(pixels.size(), (2, 1));
+            assert_eq!(image.size(), Some([2, 1]));
         }
     }
 

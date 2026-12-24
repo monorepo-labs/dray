@@ -45,6 +45,8 @@ pub fn kind_glyph(kind: Option<ServerKind>) -> &'static Icon {
 /// A server the app knows, as far as its icon goes.
 #[derive(Clone, Copy, Debug)]
 pub struct Machine<'a> {
+    /// What the server is known by.
+    pub id: &'a str,
     pub name: &'a str,
     /// This Mac.
     pub local: bool,
@@ -61,11 +63,14 @@ pub fn machine_glyph(local: bool, kind: Option<ServerKind>) -> &'static Icon {
     }
 }
 
-/// [`machine_glyph`] for a machine known by the name a closed card recorded.
-pub fn machine_named<'a>(name: &str, servers: impl IntoIterator<Item = Machine<'a>>) -> &'static Icon {
-    match servers.into_iter().find(|m| m.name == name) {
+/// [`machine_glyph`] for a machine known by what a closed card recorded: its
+/// name, or its id where it had none.
+pub fn machine_named<'a>(name: &str, servers: &[Machine<'a>]) -> &'static Icon {
+    let found = |same: fn(&Machine<'a>) -> &'a str| servers.iter().find(|m| same(m) == name);
+    match found(|m| m.name) {
         Some(m) => machine_glyph(m.local, m.kind),
-        None => machine_glyph(matches!(name, "Mac" | "this machine"), None),
+        None if matches!(name, "Mac" | "this machine" | "local") => &dray::LAPTOP,
+        None => found(|m| m.id).map_or(&dray::SERVERS, |m| machine_glyph(m.local, m.kind)),
     }
 }
 
@@ -108,21 +113,24 @@ mod tests {
     fn a_recorded_name_finds_its_server_first() {
         let servers = [
             Machine {
+                id: "boat-1",
                 name: "Mac",
                 local: false,
                 kind: Some(ServerKind::Boat),
             },
             Machine {
+                id: "local",
                 name: "studio",
                 local: true,
                 kind: Some(ServerKind::Mac),
             },
         ];
-        is(machine_named("Mac", servers), &dray::BOAT);
-        is(machine_named("studio", servers), &dray::LAPTOP);
-        is(machine_named("Mac", []), &dray::LAPTOP);
-        is(machine_named("this machine", []), &dray::LAPTOP);
-        is(machine_named("gone", servers), &dray::SERVERS);
+        is(machine_named("Mac", &servers), &dray::BOAT);
+        is(machine_named("studio", &servers), &dray::LAPTOP);
+        is(machine_named("Mac", &[]), &dray::LAPTOP);
+        is(machine_named("this machine", &[]), &dray::LAPTOP);
+        is(machine_named("gone", &servers), &dray::SERVERS);
+        is(machine_named("boat-1", &servers), &dray::BOAT);
     }
 
     #[test]

@@ -22,7 +22,7 @@ mod tracker;
 
 pub use agent::{AgentIcon, CLAUDE_RUST, provider_glyph};
 pub use app::app_icon;
-pub use art::{Art, art};
+pub use art::{Art, art, on_picture};
 pub use file::{file_glyph, file_icon, file_pixels};
 pub use generated::*;
 pub use machine::{Machine, ServerKind, kind_glyph, machine_glyph, machine_mark, machine_named};
