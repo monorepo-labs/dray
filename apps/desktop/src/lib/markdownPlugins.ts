@@ -134,7 +134,7 @@ export const FILE_CODE_CLASS = "dray-file-path-code";
 
 /// Enough of hast to walk it. Typed here rather than pulled from `@types/hast`,
 /// which is not a dependency and would be one for four fields.
-type HastNode = {
+export type HastNode = {
   type: string;
   tagName?: string;
   value?: string;

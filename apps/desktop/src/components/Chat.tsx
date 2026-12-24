@@ -1,7 +1,6 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowDown } from "lucide-react";
 
-import AssistantMessage from "@/components/chat/AssistantMessage";
 import BotTranscript, { type BotTask } from "@/components/chat/BotTranscript";
 import BackgroundTasksIndicator from "@/components/chat/BackgroundTasksIndicator";
 import { IssueCardChatContext } from "@/components/chat/IssueCard";
@@ -18,6 +17,7 @@ import { focusComposer } from "@/lib/composerFocus";
 import { setReply } from "@/lib/replyTarget";
 import Reasoning from "@/components/chat/Reasoning";
 import WorkingIndicator, { OrbLine } from "@/components/chat/WorkingIndicator";
+import StreamingReply from "@/components/chat/StreamingReply";
 import StreamingToolCall from "@/components/chat/StreamingToolCall";
 import TurnBlock from "@/components/chat/TurnBlock";
 import { Button } from "@/components/ui/button";
@@ -37,7 +37,7 @@ import { RANK_OWN } from "@/lib/cardKeys";
 import { planAsked, setPlan } from "@/lib/plan";
 import { toolArgument } from "@/lib/tools";
 import { buildTranscript, secretCard, type PendingAsk } from "@/lib/transcript";
-import { drawnSegments, earlierTurns, hasText, lastTurns } from "@/lib/botTranscript";
+import { drawnSegments, earlierTurns, lastTurns } from "@/lib/botTranscript";
 import { readerMessagesAfter } from "@/lib/mergeCard";
 import { isProvisional, rowId } from "@/lib/provisional";
 import { dropOlder, loadOlder } from "@/lib/olderPages";
@@ -1180,18 +1180,5 @@ export function StreamingPreview({ sessionId }: { sessionId: string }) {
     return block.name ? <StreamingToolCall name={block.name} partialJson={block.text} /> : null;
   }
 
-  if (!block.settled.length) return <AssistantMessage text={block.tail} streaming />;
-  return (
-    <div className="space-y-4">
-      <SettledBlocks blocks={block.settled} />
-      {hasText(block.tail) && <AssistantMessage text={block.tail} streaming />}
-    </div>
-  );
+  return <StreamingReply reply={block.reply} />;
 }
-
-/// A streaming reply's finished blocks, each drawn once. Memoized on the array,
-/// which changes only when a block settles, so a frame renders the tail alone:
-/// mapping a long reply's blocks every frame was over half its garbage.
-const SettledBlocks = memo(function SettledBlocks({ blocks }: { blocks: string[] }) {
-  return blocks.map((md, i) => <AssistantMessage key={i} text={md} />);
-});
