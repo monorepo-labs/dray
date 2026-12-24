@@ -53,7 +53,12 @@ export async function POST(req: Request) {
     // `sessionId` was kept names none.
     if (
       claim.sessionId &&
-      !(await db.query(`select 1 from session where id = $1 and "userId" = $2 for share`, [claim.sessionId, claim.userId])).rowCount
+      !(
+        await db.query(`select 1 from session where id = $1 and "userId" = $2 and "expiresAt" > now() for share`, [
+          claim.sessionId,
+          claim.userId,
+        ])
+      ).rowCount
     ) {
       await db.query("rollback");
       return refuse("invalid_grant");

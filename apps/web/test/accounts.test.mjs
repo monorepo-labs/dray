@@ -209,13 +209,16 @@ describe("accounts", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgres
   test("a sign-in on its way back to an app ends with the browser's session", async () => {
     const verifier = randomBytes(32).toString("base64url");
     const challenge = createHash("sha256").update(verifier).digest("base64url");
+    const id = `gone-${tag}`;
     await db.query(
       `insert into session (id, token, "userId", "expiresAt", "createdAt", "updatedAt") values ($1, $1, $2, now() + interval '1 day', now(), now())`,
-      [`gone-${tag}`, ANN],
+      [id, ANN],
     );
-    const code = await mintAppCode({ id: `gone-${tag}`, userId: ANN }, { challenge, redirect: "http://127.0.0.1:1/auth/callback", name: "box", app: "desktop" });
-    await db.query(`delete from session where id = $1`, [`gone-${tag}`]);
-    assert.deepEqual(await post(trade, { code, verifier }), { status: 400, body: { error: "invalid_grant" } });
+    for (const end of [`update session set "expiresAt" = now() - interval '1 second' where id = $1`, `delete from session where id = $1`]) {
+      const code = await mintAppCode({ id, userId: ANN }, { challenge, redirect: "http://127.0.0.1:1/auth/callback", name: "box", app: "desktop" });
+      await db.query(end, [id]);
+      assert.deepEqual(await post(trade, { code, verifier }), { status: 400, body: { error: "invalid_grant" } });
+    }
   });
 
   test("GitHub makes an account only from an email verified there", async () => {
