@@ -29,6 +29,11 @@ pub fn split(path: &str) -> (&str, &str) {
     (&rest[..slash], own)
 }
 
+/// The machine `path` is on.
+pub fn server_of(path: &str) -> &str {
+    split(path).0
+}
+
 /// `path` as it is keyed on `server`. A relative or already qualified one is untouched.
 pub fn qualify(path: &str, server: &str) -> String {
     if server == LOCAL || !(path.starts_with('/') || windows_root(path)) {
@@ -87,6 +92,7 @@ mod tests {
         for (path, own) in [
             ("/work/api", "/work/api"),
             (r"C:\work", r"C:\work"),
+            ("C:/work", "C:/work"),
             (r"\\nas\x", r"\\nas\x"),
         ] {
             assert_eq!(split(&qualify(path, "vps")), ("vps", own));
@@ -95,6 +101,7 @@ mod tests {
         assert_eq!(qualify("src/a.ts", "vps"), "src/a.ts");
         assert_eq!(qualify("dray://vps/x", "box"), "dray://vps/x");
         assert_eq!(split("dray://vps"), ("vps", "/"));
+        assert_eq!(server_of("dray://vps/x"), "vps");
         assert_eq!(split("/work"), (LOCAL, "/work"));
     }
 }
