@@ -3971,9 +3971,9 @@ async fn record_save(
     if let Some(loose) = loose {
         loose.kept();
     }
-    if left.is_some() {
+    if let Some(left) = left {
         let (c, repo) = (c.clone(), repo.to_string());
-        tokio::spawn(async move { drop_sandbox_of(&c, &repo).await });
+        tokio::spawn(async move { drop_sandbox(&c, &repo, &left).await });
     }
     // The last save goes only once the new one is recorded, so a failed save
     // leaves the base as it was. Failing to delete it costs storage, not the base.
@@ -3990,9 +3990,16 @@ async fn record_save(
 /// is gone. The row is what remembers one the provider won't let go of yet,
 /// across a restart too.
 async fn drop_sandbox_of(c: &Conn, repo: &str) {
-    let Some(id) = base_of(&read_bases(c.account).await, repo).and_then(|b| b.sandbox.clone()) else { return };
-    if delete_soon(c, &id).await {
-        forget_sandbox(c.account, repo, &id).await;
+    if let Some(id) = base_of(&read_bases(c.account).await, repo).and_then(|b| b.sandbox.clone()) {
+        drop_sandbox(c, repo, &id).await;
+    }
+}
+
+/// [`drop_sandbox_of`] once its job may be over: by then the row could name
+/// the next job's sandbox, so the caller says which.
+async fn drop_sandbox(c: &Conn, repo: &str, id: &str) {
+    if delete_soon(c, id).await {
+        forget_sandbox(c.account, repo, id).await;
     }
 }
 
@@ -4937,8 +4944,10 @@ async fn drop_cut_off_agents(c: &Conn) {
         })
         .await;
         // Its retries must hold up neither a read nor a job starting.
-        let c = c.clone();
-        tokio::spawn(async move { drop_sandbox_of(&c, &base.repo).await });
+        if let Some(id) = base.sandbox {
+            let c = c.clone();
+            tokio::spawn(async move { drop_sandbox(&c, &base.repo, &id).await });
+        }
     }
 }
 

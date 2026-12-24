@@ -457,6 +457,20 @@ fn the_apps_save_keeps_a_machine_its_server_just_added() {
     });
 }
 
+#[cfg(feature = "desktop")]
+#[test]
+fn a_task_machines_new_address_is_saved() {
+    let p = Provider::Instabox;
+    lab(p, true, async |lab| {
+        write_rows(lab, &[("t1", "m_1", "ws://127.0.0.1:9", p)]);
+        ade_lib::servers::reload().await;
+        let row = machines::load().await.remove(0);
+        let url = idle_server().await;
+        ade_lib::servers::set_server_address(row.id, url.clone()).await.unwrap();
+        assert_eq!(machines::load().await[0].url, url, "the next launch goes back to the old one");
+    });
+}
+
 #[test]
 fn a_restart_that_can_wait_waits_for_a_build() {
     lab(Provider::Boat, true, async |lab| {

@@ -2368,6 +2368,11 @@ pub async fn set_server_address(id: String, url: String) -> Result<(), String> {
     let url = normalize(&url)?;
     let token = crate::issues::credential(&credential_name(&id)).await.unwrap_or_default();
     admit(&url, &token).await?.0.close(None).await.ok();
+    // [`save`] leaves a task machine's address as the file has it.
+    let byo = conns().iter().find(|c| c.saved.id == id).and_then(|c| c.saved.byo.clone());
+    if let Some(mark) = byo {
+        crate::machines::move_byo(&mark, &url).await?;
+    }
     {
         let mut list = conns();
         let conn = list.iter_mut().find(|c| c.saved.id == id).ok_or("no such server")?;
