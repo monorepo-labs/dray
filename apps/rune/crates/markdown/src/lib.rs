@@ -50,6 +50,7 @@ pub struct Markdown {
     width: f32,
     hugs: bool,
     joined: bool,
+    plain_links: bool,
     whose: Whose,
 }
 
@@ -66,6 +67,7 @@ impl Markdown {
             width: shell::COLUMN,
             hugs: false,
             joined: false,
+            plain_links: false,
             whose: Whose::default(),
         }
     }
@@ -138,6 +140,13 @@ impl Markdown {
         self
     }
 
+    /// Its links look like the words round them, as a page's do where it gives them
+    /// no style of its own.
+    pub fn plain_links(mut self) -> Self {
+        self.plain_links = true;
+        self
+    }
+
     /// Draws it, with its folds, copies and pictures as the app holds them.
     pub fn render(mut self, app: &App) -> El {
         self.whose.open = self.whose.open.map(|open| state::opens_with(&self.key, open));
@@ -158,6 +167,7 @@ impl Markdown {
                 font: self.font,
                 color: self.color.unwrap_or(look.c.foreground),
                 streaming: self.streaming,
+                plain_links: self.plain_links,
                 whose: self.whose.clone(),
                 place: Cell::new(render::Place {
                     room: match reading.filter(|_| !self.hugs) {
@@ -196,7 +206,15 @@ impl Markdown {
     fn version(&self, look: &Theme, reading: Option<&Reading>) -> u64 {
         let mut hash = std::hash::DefaultHasher::new();
         self.source.hash(&mut hash);
-        (self.streaming, self.hugs, self.joined, self.paths, look.version()).hash(&mut hash);
+        (
+            self.streaming,
+            self.hugs,
+            self.joined,
+            self.plain_links,
+            self.paths,
+            look.version(),
+        )
+            .hash(&mut hash);
         (
             self.font.size.to_bits(),
             self.font.line_height.to_bits(),

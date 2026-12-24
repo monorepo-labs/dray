@@ -1,6 +1,6 @@
 //! The panel's own frame (`RightPanel.tsx`): one strip, one body per tab.
 
-use rune::{AlignContent, El, Side, TextStyle, Tx, WheelEvent, col, row, text};
+use rune::{AlignContent, El, Side, Tx, WheelEvent, col, row, text};
 use ui_base::faces::dot_track;
 use ui_base::kit::{self, Tip, grow};
 use ui_base::{Action, App, Page, PanelTab, Place, Shortcut, fade, hint, type_};
@@ -49,7 +49,7 @@ pub fn panel(app: &App, session: &str) -> El {
     let strip = (!bot).then(|| {
         let cwd = app.store.session(session).map(|i| i.cwd.as_str());
         let open = cwd.and_then(|cwd| open_in_button(app, "panel", cwd, &DIR_OPENER, None));
-        strip(tab_row(app, session, &tabs, active), refresh.into_iter().chain(open))
+        strip(tab_row(app, &tabs, active), refresh.into_iter().chain(open))
     });
     let seen = |tab: &&PanelTab| **tab == active || state.visited.contains(tab);
     let e = shell(app)
@@ -123,20 +123,11 @@ fn refresh(app: &App, tab: PanelTab, session: &str) -> Option<El> {
 
 /// The tabs, then their chord. Two lines clipped to one: the caps wrap out of
 /// sight whole when they stop fitting, and only then do the tabs scroll.
-fn tab_row(app: &App, session: &str, tabs: &[PanelTab], active: PanelTab) -> El {
+fn tab_row(app: &App, tabs: &[PanelTab], active: PanelTab) -> El {
     let look = app.look();
     let tab = |tab: &PanelTab| {
         let tab = *tab;
-        let count = app.panel_tab(tab, session).and_then(|f| f.count);
-        let count = count.map(|n| {
-            let font = TextStyle {
-                features: "'tnum' 1",
-                ..type_::UI
-            };
-            text(n.to_string()).font(font).color(look.c.muted_foreground)
-        });
         kit::tab_button(look, label(tab), label(tab), tab == active)
-            .children(count)
             .on_press(move |app: &mut App| crate::pick(app, tab))
     };
     let caps = kit::shortcut_keys(look, &hint(app, &PAIR)).filter(|_| tabs.len() > 1);

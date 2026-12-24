@@ -16,7 +16,7 @@ use crate::list::{limited, scrolled};
 use crate::row::{draft_key, offline, row_key};
 use crate::runs::{Run, settled_shown};
 use crate::scope::Scope;
-use crate::{filter, keycap, lit, menu, open_draft, pressable};
+use crate::{filter, keycap, menu, open_draft, pressable};
 
 const DOT: f32 = 8.0;
 /// CSS's own `ease`, for the foot.
@@ -70,7 +70,8 @@ fn task(app: &App, r: &Row, settled: bool, aside: bool) -> El {
         status => status,
     };
     let asking = app.store.asking_below(&id);
-    let active = lit(app) == Some(id.as_str());
+    let on = app.nav.main() == Page::Task && app.nav.session.as_ref() == Some(&id);
+    let active = on && app.row_owner().as_ref() == Some(&id);
     let open = app.menu(&menu::id(&id)).is_some();
     // An asking agent has stopped, so it keeps its yellow mark and no shimmer.
     let working = status == SessionStatus::InProgress && !asking;

@@ -989,7 +989,7 @@ impl App {
     /// True where a part changed something to draw.
     pub(crate) fn settle(&mut self, clock: f64, tx: &mut Tx) -> bool {
         let numbered = self.tick_jump(clock);
-        let turned = self.shut_left_menu();
+        let turned = self.shut_left_menu(tx);
         let moved = self.told.as_deref() != self.selected();
         if moved {
             self.told = self.selected().map(str::to_string);
@@ -1001,7 +1001,7 @@ impl App {
 
     /// Shuts a menu whose page has gone, whatever changed the page. One opened
     /// with the change belongs to the new page and stays.
-    fn shut_left_menu(&mut self) -> bool {
+    fn shut_left_menu(&mut self, tx: &mut Tx) -> bool {
         let here = Turned {
             page: self.nav.page,
             settings: self.nav.settings,
@@ -1016,7 +1016,11 @@ impl App {
             self.menu = None;
             self.turned.menu = None;
         }
-        left
+        let field = !same_page && self.field_menu.is_some();
+        if field {
+            crate::field_menu::answer(self, None, tx);
+        }
+        left || field
     }
 
     /// Whether something covers the shell. Its shortcuts would act on what the

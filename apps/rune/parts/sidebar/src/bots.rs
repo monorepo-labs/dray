@@ -13,7 +13,7 @@ use ui_base::store::{Read, Store, in_order, one_line, server_of_path};
 use ui_base::theme::{Palette, Theme};
 use ui_base::{Action, App, Page, Value, faces, fade, json, radius, type_};
 
-use crate::{State, fades, keycap, lit, pressable, state};
+use crate::{State, fades, keycap, pressable, state};
 
 const FACE: f32 = 32.0;
 const ROW: f32 = 44.0;
@@ -279,7 +279,7 @@ fn bot_row(app: &App, bot: &Bot, i: usize) -> El {
     let unread = id.is_some_and(|id| app.store.unread(id));
     let preview = id.and_then(|id| app.store.previews.get(id));
     let active = match nav.main() {
-        Page::Task => id.is_some() && lit(app) == id,
+        Page::Task => id.is_some() && app.row_owner().as_deref() == id,
         Page::NewTask => nav.new_bot.as_ref() == Some(&bot.id),
         _ => false,
     };

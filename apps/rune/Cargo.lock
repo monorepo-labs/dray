@@ -3494,6 +3494,7 @@ dependencies = [
  "serde_json",
  "ui-base",
  "ui-markdown",
+ "ui-open-with",
  "ui-prs",
 ]
 
@@ -3507,6 +3508,7 @@ dependencies = [
  "serde",
  "serde_json",
  "ui-base",
+ "ui-open-with",
  "ui-prs",
 ]
 

@@ -152,8 +152,7 @@ impl Panel<'_> {
             let row = self.row(&scope, i, link, detail, loading);
             [Some(row), (i < last).then(|| divider(look))]
         });
-        col()
-            .key(format!("issue-panel/{}", self.click))
+        let rows = col()
             .w_full()
             .grow(1.0)
             .min_h(0.0)
@@ -162,7 +161,8 @@ impl Panel<'_> {
             .instant_changes()
             .child(self.reader(&scope))
             .children(failed)
-            .children(rows.flatten())
+            .children(rows.flatten());
+        look.scroll_box(format!("issue-panel/{}", self.click), rows)
     }
 
     fn spot(&self) -> Spot {
@@ -214,7 +214,7 @@ impl Panel<'_> {
                 .error_text(e, IssueTracker::of(&link.identifier)),
         };
         let line = text(said).font(type_::UI).color(look.c.destructive).wrap();
-        row().px(12.0).py(8.0).child(line.grow(1.0).shrink())
+        row().w_full().px(12.0).py(8.0).child(line.min_w(0.0).shrink())
     }
 
     fn row(&self, scope: &str, i: usize, link: &IssueRef, detail: Option<&IssueDetail>, loading: bool) -> El {
@@ -359,16 +359,16 @@ impl Panel<'_> {
         if loading {
             glyph = glyph.looping(LoopSpec::rotation(1.0));
         }
-        let button = Button::new("refresh")
+        let key = "issue-panel/refresh";
+        let button = Button::new(key)
             .name("Refresh")
             .leading(glyph)
             .variant(Variant::Ghost)
             .size(Size::IconSm)
             .build(look)
             .on_press(|app: &mut App, _: &mut Tx| refresh(app));
-        let caps = hint(self.app, &[Shortcut::PanelRefresh]);
-        let tip = Tip::new("Refresh").keys(caps).side(Side::Left);
-        self.app.tip("refresh", button, tip)
+        let tip = Tip::new("Refresh").keys(hint(self.app, &[Shortcut::PanelRefresh]));
+        self.app.tip(key, button, tip.side(Side::Left))
     }
 
     /// Its people, its description, then what has been said on it.
@@ -422,10 +422,11 @@ impl Panel<'_> {
         let line = |said: String| text(said).font(type_::UI).color(look.c.muted_foreground);
         let with = |mark: El, said: String| {
             row()
+                .max_w_full()
                 .items_center()
                 .gap(6.0)
                 .child(mark)
-                .child(line(said).wrap().shrink())
+                .child(line(said).wrap().min_w(0.0).shrink())
         };
         let who = |p: &IssuePerson, said: String| with(avatar(look, p), said);
         let updated = relative(&issue.updated_at, self.app.now);

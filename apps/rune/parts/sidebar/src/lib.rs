@@ -212,13 +212,6 @@ fn state(app: &App) -> &State {
     app.part::<State>().expect("made in init")
 }
 
-/// The session whose row is lit: the bot's chat while one of its tasks is open in
-/// its tab row. The task draws none of its own then, and the chat is one tab away.
-fn lit(app: &App) -> Option<&str> {
-    let shown = app.nav.row.as_ref().or(app.nav.session.as_ref());
-    shown.filter(|_| app.nav.main() == Page::Task).map(String::as_str)
-}
-
 /// The kit's cap on the sidebar's own ground, which a light page draws darker.
 fn keycap(look: &Look, key: &str) -> El {
     kbd(look, key).fill(keycap_fill(look, 1.0))

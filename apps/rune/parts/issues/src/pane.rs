@@ -5,9 +5,9 @@ use dray_core::issues::IssueRef;
 use dray_core::projects::Project;
 use rune::{Cursor, El, TextStyle, Tx, col, el, icon, row, text, text_input};
 use ui_base::agents::effort_label;
-use ui_base::icons::{hero, lucide};
+use ui_base::icons::lucide;
 use ui_base::kit::{Button, Entry, Item, Menu, Size, Tip, Variant, menu_trigger, pill_segmented, shadows};
-use ui_base::store::server_of_path;
+use ui_base::store::{server_of_path, servers::split_path};
 use ui_base::{Action, App, ModelPick, Place, Shortcut, dray_core, fade, hint, radius, stand_in, type_};
 use ui_issues::data;
 
@@ -270,11 +270,15 @@ fn project_button(app: &App) -> El {
     });
     let label = name.unwrap_or("Attach project");
     let glyph = if place.is_some() {
-        &hero::FOLDER
+        &lucide::FOLDER_FILLED
     } else {
         &lucide::FOLDER_PLUS
     };
-    let ink = |e: El| e.color(c.muted_foreground).group_color(c.foreground);
+    let open = app.menu(PROJECT).is_some();
+    let ink = |e: El| match open {
+        true => e.color(c.foreground),
+        false => e.color(c.muted_foreground).group_color(c.foreground),
+    };
     let words = row()
         .shrink()
         .min_w(0.0)
@@ -289,8 +293,8 @@ fn project_button(app: &App) -> El {
     }
     // The chord steps to the next project, so it is only said where there is one.
     if project_groups(app).len() > 1 {
-        let keys = hint(app, &[Shortcut::ProjectNext]);
-        return app.tip(PROJECT, button, Tip::new("Next project").keys(keys));
+        let tip = Tip::new("Next project").keys(hint(app, &[Shortcut::ProjectNext]));
+        return app.tip(PROJECT, button, tip);
     }
     button
 }
@@ -316,7 +320,8 @@ fn worktree_toggle(app: &App) -> El {
         true => label.color(c.foreground),
         false => label.color(c.muted_foreground).group_color(c.foreground),
     };
-    let button = Button::new("issue/worktree")
+    let key = "issue/worktree";
+    let toggle = Button::new(key)
         .name("Worktree")
         .leading(track)
         .trailing(label)
@@ -333,8 +338,8 @@ fn worktree_toggle(app: &App) -> El {
                 picks.use_worktree = !picks.use_worktree;
             }
         });
-    let caps = hint(app, &[Shortcut::WorktreeToggle]);
-    app.tip("issue/worktree", button, Tip::new("Run in a worktree").keys(caps))
+    let tip = Tip::new("Run in a worktree").keys(hint(app, &[Shortcut::WorktreeToggle]));
+    app.tip(key, toggle, tip)
 }
 
 /// Floats whichever of the box's menus is open.
@@ -377,7 +382,12 @@ fn project_rows(app: &App) -> Vec<Entry<App>> {
         let last = group.iter().max_by(|a, b| a.last_selected.cmp(&b.last_selected));
         let path = last.unwrap_or(&group[0]).path.clone();
         let pick = move |app: &mut App, _: &mut Tx| start::pick_place(app, path.clone());
-        Item::new(&group[0].name).checked(on).on_select(pick).into()
+        let mut item = Item::new(&group[0].name).checked(on);
+        // Two projects can share a folder's name, so the path is a hover away.
+        if let [only] = group.as_slice() {
+            item = item.title(split_path(&only.path).1);
+        }
+        item.on_select(pick).into()
     };
     let mut rows: Vec<Entry<App>> = project_groups(app).iter().map(row).collect();
     let attach = Item::new("Attach project…").icon(&lucide::FOLDER_PLUS);

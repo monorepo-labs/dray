@@ -457,6 +457,14 @@ mod field_menu {
     }
 
     #[test]
+    fn it_goes_with_its_page() {
+        let mut rt = open(Set::default());
+        rt.update(|app, tx| app.act(Action::Go(Page::Issues), tx));
+        rt.frame(0.1);
+        assert!(!up(&rt));
+    }
+
+    #[test]
     fn a_dialogs_field_has_one_that_leaves_the_dialog_up() {
         let mut rt = open(Set {
             dialog: true,

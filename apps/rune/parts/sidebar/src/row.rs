@@ -15,7 +15,7 @@ use ui_base::{Action, App, DraftRow, faces, fade, radius, type_};
 
 use crate::marks::{pull, running};
 use crate::scope::server_of;
-use crate::{State, keycap, lit, menu, open_draft, settle, state};
+use crate::{State, keycap, menu, open_draft, settle, state};
 
 /// Where the first rail runs, how far each level steps in, and how far an elbow
 /// reaches before the title starts, all from the row's left edge.
@@ -117,7 +117,8 @@ pub fn facts(app: &App, r: &Row, working: &HashSet<String>, spot: Spot) -> Facts
         unread: status == SessionStatus::Completed,
         pull: pr.map(|pr| (pr.number, PrMark::of(pr))),
         kids: !spot.settled && working.contains(id),
-        active: lit(app) == Some(id.as_str()),
+        // Not for a task open as a tab in its bot's row, where the bot is lit.
+        active: app.nav.main() == Page::Task && is(&app.nav.session) && is(&app.row_owner()),
         menu: app.menu(&menu::id(id)).is_some(),
         reached: is(&state.hovered) || is(&state.focused),
         // Nothing refreshes a settled row's mark, and a spinner would claim something did.
@@ -193,9 +194,9 @@ fn draw(look: &Look, f: Facts) -> El {
             f.kids
                 .then(|| subtask_spinner(look).key("kids").mr(4.0).help_delay(TITLE)),
         )
-        .child(title(&f.title, ink, lit, live))
-        .child(trail(look, &f, lit, live))
-        .child(buttons(look, &f, lit, live));
+        .child(title(&f.title, ink, live))
+        .child(trail(look, &f, live))
+        .child(buttons(look, &f, live));
     let name = f.said(mark.map(|(_, name)| name));
     let e = surface(look, row_key(&f.id), &name, f.active, f.menu)
         .pr(0.0)

@@ -274,9 +274,13 @@ fn format_bytes(n: u64) -> String {
 
 /// A description with its uploads drawn in place.
 pub fn description(app: &App, key: &str, source: &str) -> El {
+    // `ui-markdown` can't hand an upload's link to its caller, so Rune's own
+    // draws a description that names one.
+    let Some(read) = uploads::read(source) else {
+        return ui_markdown::Markdown::new(key, source).plain_links().render(app);
+    };
     let look = app.look();
-    let read = uploads::read(source);
-    let doc = Markdown::new(read.as_ref().map_or(source, |r| r.text.as_str()))
+    let doc = Markdown::new(read.text.as_str())
         .key(key)
         .selectable(true)
         .on_link_tx(|app: &mut App, url, tx| app.act(Action::OpenUrl(url.into()), tx));
@@ -286,9 +290,6 @@ pub fn description(app: &App, key: &str, source: &str) -> El {
         .image_margin(16.0, 4.0)
         .link(look.c.foreground)
         .link_underline(fade(look.c.foreground, 0.0));
-    let Some(read) = read else {
-        return doc.render(&style);
-    };
     // Named by its address too: a place given another is another card, which
     // reads the new one and lets go of the old.
     let card = |n: usize, upload: &Upload| draw(app, &format!("{key}/upload/{n}/{}", upload.url), upload);

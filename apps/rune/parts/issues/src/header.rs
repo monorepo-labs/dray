@@ -5,7 +5,7 @@
 use dray_core::issues::{IssueLabel, IssueScope, IssueTracker};
 use rune::{Cursor, El, Icon, LoopSpec, Side, Tx, icon, row, text};
 use ui_base::icons::{dray, lucide};
-use ui_base::kit::{At, Button, Caps, Entry, Item, Menu, Size, Tip, Variant, focus_ring, menu_trigger, pill_segmented};
+use ui_base::kit::{At, Button, Entry, Item, Menu, Size, Tip, Variant, focus_ring, menu_trigger, pill_segmented};
 use ui_base::{Action, App, Place, Shortcut, dray_core, fade, hint, theme::Theme, type_};
 use ui_issues::{IssueGroup, IssueQuery, Offered, Page, data, is_plugin, label_dot, open_or_closed, scope_label};
 
@@ -93,10 +93,7 @@ fn narrowing(app: &App, page: &Page) -> El {
             .children(narrow_button(app, page, &TYPE))
             .children(narrow_button(app, page, &LABEL));
     }
-    let caps = hint(app, &[Shortcut::PanelRefresh]);
-    let refresh = refresh_button(app, "issues/refresh", 14.0, page.loading(), caps)
-        .on_press(|app: &mut App| ui_issues::refresh_page(app));
-    group = group.child(refresh);
+    group = group.child(refresh_button(app, page.loading()));
     let all = data(app);
     let mut rows = all.trackers().on_issues().into_iter();
     if rows.any(|r| r.account.is_some() && all.plugins().can_create(r.id)) {
@@ -105,11 +102,12 @@ fn narrowing(app: &App, page: &Page) -> El {
     group
 }
 
-/// The page's and the pane's: it turns while a read is out.
-pub fn refresh_button(app: &App, key: &str, size: f32, turning: bool, caps: Caps) -> El {
+/// It turns while a read is out.
+fn refresh_button(app: &App, turning: bool) -> El {
+    let key = "issues/refresh";
     let look = app.look();
     let c = look.c.muted_foreground;
-    let mut glyph = icon(&lucide::REFRESH_CW, size).color(fade(c, 0.6)).group_color(c);
+    let mut glyph = icon(&lucide::REFRESH_CW, 14.0).color(fade(c, 0.6)).group_color(c);
     if turning {
         glyph = glyph.looping(LoopSpec::rotation(1.0));
     }
@@ -118,8 +116,10 @@ pub fn refresh_button(app: &App, key: &str, size: f32, turning: bool, caps: Caps
         .leading(glyph)
         .variant(Variant::Ghost)
         .size(Size::IconSm)
-        .build(look);
-    app.tip(key, button, Tip::new("Refresh").keys(caps).side(Side::Left))
+        .build(look)
+        .on_press(|app: &mut App| ui_issues::refresh_page(app));
+    let tip = Tip::new("Refresh").keys(hint(app, &[Shortcut::PanelRefresh]));
+    app.tip(key, button, tip.side(Side::Left))
 }
 
 fn new_button(app: &App) -> El {
