@@ -3177,10 +3177,13 @@ dependencies = [
 name = "part-changes"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
  "ui-code",
+ "ui-prs",
 ]
 
 [[package]]
