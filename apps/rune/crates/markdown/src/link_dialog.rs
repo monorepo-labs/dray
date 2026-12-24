@@ -1,6 +1,6 @@
 //! The question a link can ask: here, or in the system browser (`LinkDialog.tsx`).
 
-use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, icon};
+use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, icon, row};
 use ui_base::App;
 use ui_icons::lucide;
 use ui_kit::{Button, Dialog, Size, Variant};
@@ -56,6 +56,7 @@ pub fn link_dialog(app: &App) {
         .size(Size::Icon)
         .build(look)
         .help("Copy link")
+        .help_above()
         .on_press(move |app: &mut App, tx: &mut Tx| {
             tx.copy(copied.clone());
             dismiss(app, tx);
@@ -63,6 +64,7 @@ pub fn link_dialog(app: &App) {
     let cancel = Button::new("link/cancel")
         .label("Cancel")
         .variant(Variant::Outline)
+        .size(Size::Sm)
         .build(look)
         .on_press(dismiss);
     let outside = Button::new("link/outside")
@@ -74,19 +76,25 @@ pub fn link_dialog(app: &App) {
     let here = Button::new("link/here")
         .label("Open in Dray")
         .trailing(
-            icon(&lucide::CORNER_DOWN_LEFT, 16.0)
+            icon(&lucide::CORNER_DOWN_LEFT, 14.0)
                 .color(c.button_primary_foreground)
                 .opacity(0.7),
         )
+        .size(Size::Sm)
         .build(look)
         .autofocus()
         .on_press(|app: &mut App, tx: &mut Tx| resolve(app, false, tx));
+    let answers = row()
+        .w_full()
+        .items_center()
+        .gap(8.0)
+        .children([copy, ui_kit::grow(), cancel, outside, here]);
     app.float(|layer| {
         Dialog::alert("link", "Open this link?")
             .description("In Dray's browser, or in your default browser.")
             .width(480.0)
             .child(address)
-            .footer([copy, ui_kit::grow(), cancel, outside, here])
+            .footer([answers])
             .build(look, layer, dismiss);
     });
 }

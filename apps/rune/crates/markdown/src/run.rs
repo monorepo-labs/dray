@@ -4,7 +4,10 @@
 use std::ops::Range;
 
 use rune::text::{RichLayoutOptions, measure_inline_with};
-use rune::{Align, Color, El, InlineAlign, InlineBox, Link, LinkPaint, Span, SpanBox, TextDecoration, TextStyle, rich};
+use rune::{
+    Align, Color, El, InlineAlign, InlineBox, Link, LinkPaint, Span, SpanBox, TextDecoration, TextStyle, Tx, rich,
+};
+use ui_base::App;
 use ui_theme::Theme;
 
 /// How the text about to be added is drawn: what CSS would have it inherit.
@@ -221,16 +224,23 @@ impl Run {
         let mut spans = self.spans.clone();
         for (range, face) in self.faces.iter().rev() {
             text.replace_range(range.clone(), face);
-            let shift = |b: u32| match b as usize {
-                b if b <= range.start => b as u32,
-                b if b >= range.end => (b - range.len() + face.len()) as u32,
-                _ => (range.start + face.len()) as u32,
-            };
-            for span in &mut spans {
-                (span.start, span.end) = (shift(span.start), shift(span.end));
-            }
+        }
+        for span in &mut spans {
+            (span.start, span.end) = (
+                self.faced(span.start as usize) as u32,
+                self.faced(span.end as usize) as u32,
+            );
         }
         (text, spans)
+    }
+
+    /// Where byte `at` is once every face stands in for its text.
+    fn faced(&self, at: usize) -> usize {
+        self.faces.iter().rev().fold(at, |at, (range, face)| match at {
+            at if at <= range.start => at,
+            at if at >= range.end => at - range.len() + face.len(),
+            _ => range.start + face.len(),
+        })
     }
 
     /// The width it would take on one line.
@@ -250,6 +260,11 @@ impl Run {
             s.start < s.end
         });
         let cut = |r: &Range<usize>| r.start..r.end.min(end);
+        let chips = self
+            .boxes
+            .iter()
+            .map(|(r, _)| self.faced(r.start)..self.faced(r.end.min(end)));
+        let chips: Vec<_> = chips.collect();
         let mut e = rich(self.text, self.spans)
             .font(font)
             .color(color)
@@ -279,7 +294,22 @@ impl Run {
         for slot in self.slots {
             e = e.inline(slot.at.min(end), slot.room, slot.child);
         }
-        e
+        if chips.is_empty() {
+            return e;
+        }
+        e.on_double_press(move |_: &mut App, tx: &mut Tx| select_chip(&chips, tx))
+    }
+}
+
+/// A double click in inline code takes all of it, since a path or a command cut
+/// at its first mark is never what was wanted.
+fn select_chip(chips: &[Range<usize>], tx: &mut Tx) {
+    let Some([word]) = tx.text_selection().map(|s| s.texts()) else {
+        return;
+    };
+    let (path, range) = (word.path().to_string(), word.range());
+    if let Some(chip) = chips.iter().find(|c| c.start <= range.start && range.start < c.end) {
+        tx.select_text(path, chip.clone());
     }
 }
 
