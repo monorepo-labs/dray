@@ -2920,7 +2920,6 @@ dependencies = [
  "ui-attachments",
  "ui-base",
  "ui-editor",
- "ui-icons",
  "ui-issues",
  "ui-prs",
  "ui-signin",
@@ -5728,6 +5727,7 @@ version = "0.1.0"
 dependencies = [
  "rune",
  "ui-base",
+ "ui-icons",
  "ui-text",
  "ui-theme",
 ]

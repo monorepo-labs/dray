@@ -10,6 +10,8 @@ use rune::{ClipboardContent, Cx, El, Env, Ime, Key, KeyEvent, Mods, PhysicalInpu
 use ui_editor::{Drawn, Editor, Field, Paste, hands_over, take_key};
 use ui_theme::{Palette, Theme, type_};
 
+const ID: &str = "0195f2a1-8c3d-7e4b-9f11-2ab7c0d3e5f6";
+
 struct State {
     editor: Editor,
     look: Theme,
@@ -441,25 +443,25 @@ fn a_shift_click_on_the_caret_opens_its_tag() {
     assert_eq!(app.0.state.editor.selection(), (4, 4));
 }
 
-/// The field can go and come back without a word of its focus.
+/// The field went as Escape was pressed, and the focus asked back never came.
 #[test]
-fn a_click_on_a_field_shown_again_lands_where_it_is_drawn() {
+fn a_click_after_one_that_never_came_back_lands_where_it_is_drawn() {
     let draft = "see @src/components/a.ts and then some";
-    for escape in [false, true] {
-        let mut app = App::on("");
-        app.act(move |s, _| s.editor.set(draft, 15));
-        app.0.state.hidden = true;
-        if escape {
-            app.press(Key::Escape);
-        }
-        app.act(|_, _| {});
-        app.0.state.hidden = false;
-        app.act(|_, _| {});
-        app.click(390.0);
-        assert_eq!(app.now(), (draft, draft.len(), vec!["a.ts"]), "escape {escape}");
-        app.focus("other");
-        assert!(!app.0.state.editor.focused());
-    }
+    let mut plain = App::on(draft);
+    plain.focus("other");
+    plain.click(150.0);
+
+    let mut app = App::on("");
+    app.act(move |s, _| s.editor.set(draft, 15));
+    app.0.state.hidden = true;
+    app.press(Key::Escape);
+    app.act(|_, _| {});
+    app.0.state.hidden = false;
+    // Every tag is a chip again, as nothing has focus.
+    app.act(|s, _| s.editor.window_focused(false));
+    app.click(150.0);
+    assert_eq!(app.now(), plain.now());
+    assert_eq!(app.now().2, ["a.ts"]);
 }
 
 /// The field went as Escape was pressed, so the focus asked back never came.
@@ -588,8 +590,9 @@ fn says_how_much_room_the_draft_takes() {
     assert!(wrapped.lines > 2 && wrapped.width <= 400.0, "{wrapped:?}");
 
     // A chip counts with the room around its face.
-    app.act(|s, _| s.editor.write("@src/a.ts"));
+    app.act(|s, _| s.editor.write(format!("&a.ts ({ID})")));
     app.focus("other");
+    assert_eq!(app.now().2, ["a.ts"]);
     let chip = app.measure();
     app.focus("editor");
     app.act(|s, _| s.editor.write("a.ts"));

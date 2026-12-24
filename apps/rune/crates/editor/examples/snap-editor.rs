@@ -5,7 +5,7 @@ mod draft;
 
 use std::rc::Rc;
 
-use rune::{El, Pixels, col};
+use rune::{El, col};
 use ui_base::{App, snapshot};
 use ui_editor::{Editor, Field};
 
@@ -15,23 +15,6 @@ const TASK: &str = "&Port the settings page (0195f2a1-8c3d-7e4b-9f11-2ab7c0d3e5f
 #[derive(Default)]
 struct Held(Option<Editor>);
 
-/// The glyph the React app serves, where its dev server has staged one.
-fn glyph(path: &str) -> Option<Pixels> {
-    let name = match path.rsplit('.').next()? {
-        "ts" => "typescript",
-        "rs" => "rust",
-        "md" => "markdown",
-        _ => "document",
-    };
-    let file = format!(
-        "{}/../../../desktop/public/file-icons/{name}.svg",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let svg = std::fs::read(file).ok()?;
-    let (w, h, rgba) = rune::image::svg_rgba(&svg, 64).ok()?;
-    Some(Pixels::from_rgba(w, h, rgba))
-}
-
 fn draw(app: &App) -> El {
     let Some(editor) = app.part::<Held>().and_then(|held| held.0.as_ref()) else {
         return col();
@@ -39,7 +22,6 @@ fn draw(app: &App) -> El {
     let field = Field::new("editor", editor, editor_of)
         .placeholder("Follow-up. @files. /skills. &tasks. #issues and PRs.")
         .padding(4.0, 4.0)
-        .file_icon(glyph)
         .build(app.look());
     col().w_full().padding(12.0).fill(app.look().c.background).child(field)
 }

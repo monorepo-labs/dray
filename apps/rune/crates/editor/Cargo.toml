@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 rune.workspace = true
+ui-icons.workspace = true
 ui-text.workspace = true
 ui-theme.workspace = true
 
