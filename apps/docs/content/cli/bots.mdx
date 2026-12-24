@@ -5,7 +5,7 @@ sidebar:
   order: 3
 ---
 
-`dray bot` does from a terminal what the sidebar's bot rows do: make a bot, list them, message one, rename or delete it. `dray bot routine` manages a bot's scheduled checks. Bots themselves use these to talk to each other and to schedule their own work. For what a bot is and does, see [Bots](/using-dray/bots).
+`dray bot` does from a terminal what the sidebar's bot rows do: make a bot, list them, message one, rename or delete it. `dray bot routine` manages a bot's scheduled checks, `dray bot library` files links and files in its Library, and `dray bot memory` reads other bots' memory. Bots themselves use these to talk to each other and to schedule their own work. For what a bot is and does, see [Bots](/using-dray/bots).
 
 A bot is named by its name, in any case, or by its id. Two bots cannot share a name.
 
@@ -20,8 +20,8 @@ Prints the new bot's id, then a line saying how to start its chat. It shows in t
 
 | Flag | What it does |
 |---|---|
-| `--shape <shape>` | Its face: `round`, `organic`, `boxy`, `capsule`, `nub`, `cloud`, `hexagon`, `sun` or `triangle`. Random without it. |
-| `--colour <colour>` | `red`, `orange`, `amber`, `green`, `teal`, `blue`, `purple`, `pink`, or a hue in degrees. `--color` works too. White without it. |
+| `--shape <shape>` | Its face: `round`, `boxy`, `capsule`, `nub`, `cloud`, `hexagon`, `triangle`, `clover`, `ghost` or `brain`. Random without it. |
+| `--colour <colour>` | `white`, `brown`, `red`, `orange`, `amber`, `yellow`, `green`, `teal`, `blue`, `purple`, `pink`, `grey`, or a hue in degrees. `--color` works too. White without it. |
 | `--harness <name>` | Which agent its first chat runs on, by the names [`dray session new`](/cli/sessions) takes: `claude_code`, `codex`, `pi`, `omp`, `fx`, `grok`, `opencode`, `antigravity`, or `acp:<id>`. It must be installed on the bot's machine. |
 | `--model <alias>` | The model its first chat runs on: `opus`, `sonnet`, `fable` or `haiku` on Claude Code. Claude Code, Codex and fx refuse a name they don't have. The others take one they don't list as written, so a newer model still runs, and a wrong one fails when the chat starts: any name on Grok, OpenCode and Antigravity, a full `provider/model` on pi and omp. |
 | `--effort <level>` | `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. A level the model lacks is refused, naming the ones it has. |
@@ -116,13 +116,12 @@ dray --machine vps bot ls
 dray --machine vps bot send --ask "Ops" "Has the nightly backup finished?"
 ```
 
-`--machine` runs any `dray bot` command on a machine from `dray machine ls`. `--ask` works there too: the answer comes back once that machine is reachable from this one, usually within seconds of the bot's turn ending. An answer waits there for 7 days if this machine is offline.
+`--machine` runs a `dray bot` command on a machine from `dray machine ls`, all but `dray bot memory`, which looks on your org's other machines by itself. `--ask` works there too: the answer comes back once that machine is reachable from this one, usually within seconds of the bot's turn ending. An answer waits there for 7 days if this machine is offline.
 
-`routine add` with `--machine` needs `--bot`, since without it the routine would go to the calling bot, which is on this machine.
+`routine add` and `library` with `--machine` need `--bot`, since without it they would act on the calling bot, which is on this machine.
 
 ## Limits
 
-- Making a bot here cannot pick its agent or model. Change them in the bot's composer.
 - A bot cannot move to another machine.
 - `dray bot rm` asks nothing. The bot's instructions and memory go with it.
 - Routines have no one-off reminders and no cron expressions, and keep only their last result.

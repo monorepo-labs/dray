@@ -25,7 +25,7 @@ On Windows, in PowerShell:
 irm https://www.drayhq.com/install.ps1 | iex
 ```
 
-This puts `dray` (and `dray-serve`, the server) in `~/.local/bin`. Set `DRAY_INSTALL_DIR` to put them somewhere else. If that directory is not on your `PATH`, the installer says so and prints the line to add.
+This puts `dray` (and `dray-serve`, the server) in `~/.local/bin`. Set `DRAY_INSTALL_DIR` to put them somewhere else. If that directory is not on your `PATH`, the installer adds it on Linux and Windows. On a Mac it prints the line to add.
 
 It also installs the skill that teaches your agents to use `dray`. See [The skill](#the-skill).
 
@@ -89,16 +89,21 @@ Prints a completion script for `bash`, `zsh`, `fish`, `elvish` or `powershell`.
 | Command | What it does | Page |
 |---|---|---|
 | `dray session` | Start, list, message, rename, stop, settle and set aside sessions, switch their model, hand them to bots, and post merge and issue cards | [Sessions](/cli/sessions) |
-| `dray bot` | Make, list, message, rename and delete bots, and manage their routines | [Bots](/cli/bots) |
+| `dray bot` | Make, list, message, rename and delete bots, manage their routines and Library, and read other bots' memory | [Bots](/cli/bots) |
 | `dray draft` | Save a task for later, list drafts, start or remove one | [Drafts](/cli/drafts) |
-| `dray issue` | Tag a session with the issues its work is against | [Issues](/cli/issues) |
+| `dray issue` | Tag a session with the issues its work is against, and read, make and change issues | [Issues](/cli/issues) |
+| `dray ask` | Pin a question for you in the session's **Waiting on you** card, list open ones, or take one back | `dray ask --help` |
+| `dray secret` | Ask you for a token, a password or a sign-in through a card in the chat, and list saved secrets | `dray secret --help` |
 | `dray browser` | Drive a session's browser: open, read, click, type, screenshot, record | [Browser](/cli/browser) |
+| `dray terminal` | Read and drive a session's terminal tabs | `dray terminal --help` |
 | `dray video add` | Put a video in a session's chat, converting it to MP4 if needed | [Browser](/cli/browser#record-a-video) |
 | `dray image add` | Put a PNG or JPEG screenshot in a session's chat | [Browser](/cli/browser#record-a-video) |
 | `dray share` | Publish a session's dev server as a public link | [Share](/cli/share) |
 | `dray server` | Make this machine a Dray server | [Servers](/cli/servers) |
 | `dray login`, `dray logout` | Link this machine's Dray server to an org at drayhq.com, or unlink it | [Servers](/cli/servers#link-to-an-org) |
 | `dray machine` | The list of machines this one reaches | [Servers](/cli/servers) |
+| `dray sandbox` | Connect sandbox providers, sign in the logins bases carry, and set up and build each project's base | `dray sandbox --help` |
+| `dray plugin` | Add, list, remove and check plugins | [Plugins](/plugins/marketplace) |
 | `dray transcription` | List, download, use and delete this machine's dictation models | [Dictation](/settings/dictation#on-a-server) |
 | `dray update` | Install the newest release | above |
 | `dray skill install` | Write the skill for your agents | above |
@@ -118,7 +123,7 @@ dray --machine vps session new "Run the load test"
 dray session ls --machine all
 ```
 
-`--machine <name>` runs a command on another machine from `dray machine ls`, through this machine's Dray server, with the app open or not. It takes `session`, `bot`, `draft`, `issue`, `browser`, `share` and `transcription` commands. `dray session ls --machine all` lists this machine's sessions and every connected machine's.
+`--machine <name>` runs a command on another machine from `dray machine ls`, through this machine's Dray server, with the app open or not. It takes `session`, `bot`, `draft`, `issue`, `browser`, `terminal`, `share`, `sandbox` and `plugin` commands. `dray session ls --machine all` lists this machine's sessions and every connected machine's.
 
 A command that names a session id needs no `--machine`: an id this machine does not hold is looked for on every machine it reaches. You reach a machine this one added; it reaches you only if it added this one too. See [Servers](/cli/servers) for adding machines.
 
@@ -149,4 +154,4 @@ Three messages, and only the second means the app is closed:
 
 - `dray` needs the app, or a Dray server, running on the same machine. It reaches another machine only through that, with `--machine`.
 - You cannot read another session's transcript from the CLI. See [Orchestration](/cli/orchestration#limits).
-- `dray` never writes to your issue tracker. See [Issues](/cli/issues).
+- Linking an issue to a session never writes to your issue tracker. See [Issues](/cli/issues).
