@@ -374,13 +374,15 @@ impl Account {
 }
 
 /// A provider saying no: its code, for a caller that acts on one, and its own words.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Refusal {
     pub who: &'static str,
     pub code: String,
     pub said: String,
     /// The request never got an answer: offline, or no answer in time.
     pub unreached: bool,
+    /// It was sent, and only its answer is missing, so it may have been done.
+    pub lost: bool,
 }
 
 impl std::fmt::Display for Refusal {
@@ -397,7 +399,7 @@ impl From<Refusal> for String {
 
 impl Refusal {
     pub fn new(who: &'static str, said: &str) -> Refusal {
-        Refusal { who, code: String::new(), said: said.into(), unreached: false }
+        Refusal { who, code: String::new(), said: said.into(), unreached: false, lost: false }
     }
 
     pub fn not_found(&self) -> bool {
@@ -425,10 +427,15 @@ pub async fn http(
     }
     let answer = request.send().await.map_err(|e| {
         let said = if e.is_timeout() { "didn't answer in time." } else { "couldn't be reached." };
-        Refusal { unreached: true, ..Refusal::new(who, said) }
+        Refusal { unreached: true, lost: !e.is_connect(), ..Refusal::new(who, said) }
     })?;
     let status = answer.status();
-    let text = answer.text().await.unwrap_or_default();
+    let text = match answer.text().await {
+        Err(_) if status.is_success() => {
+            return Err(Refusal { unreached: true, lost: true, ..Refusal::new(who, "answered only in part.") });
+        }
+        text => text.unwrap_or_default(),
+    };
     let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     if status.is_success() {
         return Ok(body);
@@ -457,7 +464,9 @@ pub fn refusal_of(who: &'static str, status: u16, body: &Value) -> Refusal {
         .and_then(Value::as_str)
         .map(str::to_string)
         .unwrap_or_else(|| format!("answered {status}"));
-    Refusal { who, code, said, unreached: false }
+    // A gateway giving up on its own provider, which may still do it.
+    let lost = matches!(status, 502 | 504) && code.is_empty();
+    Refusal { who, code, said, unreached: false, lost }
 }
 
 /// Where a sandbox stands, in the words every provider's states map onto.
@@ -589,18 +598,20 @@ impl Conn {
 
     /// A new sandbox, its serve port published. Answers its id once the
     /// provider has taken it; [`Conn::up`] waits for it to run. `files` ride
-    /// the create where [`Provider::files_at_create`].
-    pub async fn create(&self, from: Source<'_>, name: &str, size: &str, files: &[(&str, &str)]) -> Result<String, Refusal> {
-        each!(self, create(from, name, size, files))
+    /// the create where [`Provider::files_at_create`]. Asked again with one
+    /// `key`, a provider answers the sandbox it already made; a plugin has no
+    /// such key and never says its answer was lost.
+    pub async fn create(&self, key: &str, from: Source<'_>, name: &str, size: &str, files: &[(&str, &str)]) -> Result<String, Refusal> {
+        each!(self, create(key, from, name, size, files))
     }
 
     /// [`Conn::create`] in two: this answers as soon as the sandbox exists,
     /// so a caller can record it before [`Conn::finish`] waits for the rest.
     /// Only Instabox has a rest, the operation making it.
-    pub async fn begin(&self, from: Source<'_>, name: &str, size: &str, files: &[(&str, &str)]) -> Result<Begun, Refusal> {
+    pub async fn begin(&self, key: &str, from: Source<'_>, name: &str, size: &str, files: &[(&str, &str)]) -> Result<Begun, Refusal> {
         match self.account.provider {
-            Provider::Instabox => super::instabox::begin(&self.key, from, name, size, files).await.map(|b| Begun { id: b.id.clone(), rest: Some(b) }),
-            _ => self.create(from, name, size, files).await.map(Begun::made),
+            Provider::Instabox => super::instabox::begin(&self.key, key, from, name, size, files).await.map(|b| Begun { id: b.id.clone(), rest: Some(b) }),
+            _ => self.create(key, from, name, size, files).await.map(Begun::made),
         }
     }
 
@@ -658,9 +669,10 @@ impl Conn {
         each!(self, exec_detached(id, command, env))
     }
 
-    /// A new sandbox forked from `source` at `size`, its disk and logins with it.
-    pub async fn fork(&self, source: &str, size: &str) -> Result<String, Refusal> {
-        each!(self, fork(source, size))
+    /// A new sandbox forked from `source` at `size`, its disk and logins with
+    /// it. `key` as in [`Conn::create`].
+    pub async fn fork(&self, key: &str, source: &str, size: &str) -> Result<String, Refusal> {
+        each!(self, fork(key, source, size))
     }
 
     /// Saves sandbox `id` as snapshot `name`. False where the reader's plan

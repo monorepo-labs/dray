@@ -71,6 +71,8 @@ pub struct Everywhere<'a> {
     pub health: &'a crate::health::Health,
     /// drayhq.com, for where it sends a person with no server.
     pub site: &'a str,
+    /// The server its latest call went to.
+    pub on: Mutex<Option<String>>,
 }
 
 /// Where a call goes: a server, and one it reaches where it said so.
@@ -108,6 +110,16 @@ impl Tools for Everywhere<'_> {
 }
 
 impl Everywhere<'_> {
+    /// The same tools over what `session` reaches.
+    pub fn under(&self, session: Arc<Session>) -> Everywhere<'_> {
+        Everywhere { session, on: Mutex::default(), ..*self }
+    }
+
+    /// The server a running call waits on, once it is known.
+    pub fn waiting_on(&self) -> Option<String> {
+        self.on.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     async fn run(&self, name: &str, mut args: Value) -> Result<Value, String> {
         if self.session.servers.is_empty() {
             return Err(format!(
@@ -171,9 +183,12 @@ impl Everywhere<'_> {
         for (servers, wait) in [(up, Duration::ZERO), (down, COMING_BACK)] {
             let asked = servers.iter().map(|s| async {
                 if !wait.is_zero() && !self.lines.wait_for(&s.id, wait).await {
-                    return Err(*s);
+                    return Err(self.offline(s));
                 }
-                self.find(s, what).await.map(|(here, on)| (*s, here, on)).ok_or(*s)
+                self.find(s, what).await.map(|(here, on)| (*s, here, on)).ok_or_else(|| match self.lines.online(&s.id) {
+                    true => format!("{} did not answer in time.", self.label(s)),
+                    false => self.offline(s),
+                })
             });
             let mut here = Vec::new();
             let mut through = Vec::new();
@@ -182,7 +197,7 @@ impl Everywhere<'_> {
                     Ok((server, true, _)) => here.push(server),
                     Ok((server, false, on)) if !on.is_empty() => through.push(server),
                     Ok(_) => {}
-                    Err(server) => silent.push(server),
+                    Err(why) => silent.push(why),
                 }
             }
             if !here.is_empty() {
@@ -199,10 +214,9 @@ impl Everywhere<'_> {
             What::Project(name) => format!("project {name}"),
             What::Machine(name) => format!("machine {name}"),
         };
-        let quiet: Vec<String> = silent.iter().map(|s| self.offline(s)).collect();
-        Err(match quiet.is_empty() {
+        Err(match silent.is_empty() {
             true => format!("There is no {what} on any of your user's servers: {}.", self.names(&self.session.servers.iter().collect::<Vec<_>>())),
-            false => format!("No server that answered has {what}. {} Nothing was sent.", quiet.join(" ")),
+            false => format!("No server that answered has {what}. {} Nothing was sent.", silent.join(" ")),
         })
     }
 
@@ -249,6 +263,7 @@ impl Everywhere<'_> {
     /// Sends one call, and says plainly what became of it.
     async fn send(&self, name: &str, mut args: Value, place: Place<'_>) -> Result<Value, String> {
         let Place { server, machine } = place;
+        *self.on.lock().unwrap_or_else(|e| e.into_inner()) = Some(server.id.clone());
         let label = self.label(server);
         let on = match &machine {
             Some(machine) => format!("{label}/{machine}"),

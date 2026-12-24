@@ -230,7 +230,7 @@ import { draftKey, useDrafts } from "@/hooks/useDrafts";
 import { sameIssueRef, setIssueOpener, trackerOf } from "@/lib/issue";
 import { isPluginTracker, trackerPlugin } from "@/lib/trackerPlugins";
 import { setCardIssueOpener } from "@/lib/issueCard";
-import { issuePrompt, issueRepo, lastTaskPicks, projectForIssue, tasksForIssue, usablePicks, type IssuePicks } from "@/lib/issueStart";
+import { issuePrompt, issueRemote, issueRepo, issueSlug, lastTaskPicks, projectForIssue, tasksForIssue, usablePicks, type IssuePicks } from "@/lib/issueStart";
 import { baseFixPrompt, type BaseFix } from "@/lib/baseFix";
 import { readIssueTracker, setIssueRepo, setIssueTracker } from "@/lib/issueTracker";
 import { authFailedTurn } from "@/lib/auth";
@@ -246,7 +246,8 @@ import { usePrSearch } from "@/hooks/usePrSearch";
 import { failedReadRepo, inboxRows, pullsReads, searchedOwner, searchErrors, sessionsForPr, slugRepo, type InboxRow, type PrCheckout, type PrMachines, type PrPicks } from "@/lib/prInbox";
 import type { PullsScope } from "@/components/PullsView";
 import type { PeopleFilter } from "@/lib/prInbox";
-import { botServerOf, holdSettle } from "@/lib/heldFlags";
+import { botServerOf, holdSettle, onLanded } from "@/lib/heldFlags";
+import { startOnce } from "@/lib/lostSends";
 import { confirmMerge, mergeBlock, readLogin, useMergeAccess } from "@/lib/mergeAccess";
 import { keptRepo } from "@/lib/serverCache";
 import { botAt, botBrowser, botChat, botEntries, botOf, botSession, greetingOf, inBotTree, listenForBots, readPreviews, refreshBots, serverOfBot, useBots } from "@/lib/bots";
@@ -296,7 +297,7 @@ import {
   SPACE_KEY,
   SPACE_LIST_KEY,
 } from "@/lib/space";
-import { worktreeNoticeDetail } from "@/lib/worktree";
+import { holdsWork, UNCHECKED, worktreeNoticeDetail } from "@/lib/worktree";
 import { useEnabledAgents, useOff, usePickerAgents } from "@/hooks/useEnabledAgents";
 import { isAcpHarness } from "@/lib/acpAgents";
 import { useHandlers } from "@/hooks/useHandlers";
@@ -995,7 +996,17 @@ function App() {
   // machine, and the words land in a local draft.
   useHotkey("dictate", () => void recorder.toggle(), { platformOnly: true, enabled: HAS_DICTATION });
 
-  const [worktreePrompt, setWorktreePrompt] = useState<WorktreePrompt | null>(null);
+  // One dialog at a time: two merges close together each ask. The gap between
+  // them keeps a double click on the first from answering the second.
+  const [worktreePrompts, setWorktreePrompts] = useState<WorktreePrompt[]>([]);
+  const [worktreeGap, setWorktreeGap] = useState(false);
+  const askWorktree = (prompt: WorktreePrompt) =>
+    setWorktreePrompts((prev) => [...prev.filter((p) => p.sessionId !== prompt.sessionId), prompt]);
+  const closeWorktreePrompt = () => {
+    setWorktreePrompts((prev) => prev.slice(1));
+    setWorktreeGap(true);
+    setTimeout(() => setWorktreeGap(false), 400);
+  };
 
   // Reads what the removal would cost *before* deciding whether to ask, so a
   // worktree that isn't there any more — deleted by hand, or by a `claude` run
@@ -1007,12 +1018,13 @@ function App() {
   // notice that expires into "keep it", because the reader was doing something
   // else and this is an offer. The settled bar's own button raises the dialog,
   // because there the reader asked for the deletion and is owed a confirm
-  // naming what it costs.
+  // naming what it costs. A merge deletes the tree without a word, and raises
+  // the same dialog only where something unsaved would go with it.
   const askAboutWorktree = async (
     sessionId: string,
     worktreeName: string,
     title: string,
-    ask: "notice" | "dialog",
+    ask: "notice" | "dialog" | "merge",
   ) => {
     let disposition: WorktreeDisposition;
     try {
@@ -1020,23 +1032,24 @@ function App() {
     } catch {
       // An offer, not a step: a session whose state can't be read keeps its
       // worktree and says nothing. The button on the settled bar is still
-      // there to try again.
-      return;
+      // there to try again. A press is owed an answer.
+      if (ask === "notice") return;
+      disposition = UNCHECKED;
     }
 
-    if (!disposition.exists) {
+    if (!disposition.exists || (ask === "merge" && !holdsWork(disposition))) {
       // Skipping the question is right either way — there is nothing left to
       // weigh — but *who asked* still decides whether a failure is reported.
       // The dialog route is a button the reader pressed and watched close, so
       // a relocation that then fails has to say so, or that press is the click
       // with nothing to show for it this whole change is about. Settling asked
       // for nothing and hears nothing.
-      removeWorktree(sessionId, ask === "dialog" ? "asked" : "tidy");
+      removeWorktree(sessionId, ask === "notice" ? "tidy" : "asked");
       return;
     }
 
-    if (ask === "dialog") {
-      setWorktreePrompt({ sessionId, worktreeName, disposition });
+    if (ask !== "notice") {
+      askWorktree({ sessionId, worktreeName, disposition });
       return;
     }
 
@@ -1061,6 +1074,19 @@ function App() {
       subject: title,
     });
   };
+  // A merge while the task's machine was down settles it on reconnect, and
+  // leaves a tree with unsaved work in it. That was a while ago, so it is an offer.
+  const askAboutWorktreeRef = useRef(askAboutWorktree);
+  askAboutWorktreeRef.current = askAboutWorktree;
+  useEffect(
+    () =>
+      onLanded(({ item, worktreeError }) => {
+        if (!item.archived || !item.worktreeName || item.worktreeRemoved || worktreeError) return;
+        void askAboutWorktreeRef.current(item.sessionId, item.worktreeName, item.title, "notice");
+      }),
+    [],
+  );
+
   const setViewTab = (tab: ViewTab) => {
     if (selectedSessionId) setViewTabs((prev) => ({ ...prev, [selectedSessionId]: tab }));
   };
@@ -2133,18 +2159,17 @@ function App() {
     if ("error" in made) return made;
     const projectPath = made.path;
     try {
-      const started = await invoke<SessionIndexItem>(
-        "start_pr_session",
-        {
-          sessionId: crypto.randomUUID(),
-          prompt,
-          ...picks,
-          cwd: projectPath,
-          prHead: { branch: row.mark.headRefName, repo: row.repo },
-          prNumber: row.mark.number,
-          bot: bot?.id ?? null,
-        },
-        server,
+      const args = {
+        prompt,
+        ...picks,
+        cwd: projectPath,
+        prHead: { branch: row.mark.headRefName, repo: row.repo },
+        prNumber: row.mark.number,
+        bot: bot?.id ?? null,
+      };
+      const words = [projectPath, row.mark.number, picks.harness, bot?.id, prompt].join("|");
+      const started = await startOnce("pr", words, server, (sessionId) =>
+        invoke<SessionIndexItem>("start_pr_session", { sessionId, ...args }, server),
       );
       // Ahead of `session_created`, so the pane names it the moment it answers.
       setOtherIndexSide((prev) => (prev.some((i) => i.sessionId === started.sessionId) ? prev : [...prev, started]));
@@ -3463,14 +3488,14 @@ function App() {
     setSettingsOpen(true);
   };
 
-  /// Where a task for a GitHub `issue` can run: its repo's checkouts, then a
+  /// Where a task for a GitHub or GitLab `issue` can run: its repo's checkouts, then a
   /// clone stand-in on each machine with none. Null for a Linear issue, which
   /// names no repository, so the reader picks a project.
   const issueMachines = (issue: IssueRef): PrMachines | null => {
-    const repo = issueRepo(issue);
-    if (!repo) return null;
+    const remote = issueRemote(issue);
+    if (!remote) return null;
     return repoMachines(
-      `github.com/${repo}`.toLowerCase(),
+      remote,
       () => false,
       (real, clones) => projectForIssue(real, issue)?.path ?? clones[0]?.path ?? "",
     );
@@ -3494,16 +3519,17 @@ function App() {
         : machines.initial
       : where;
     if (!pick) throw new Error("Pick a project for this issue first.");
-    const repo = issueRepo(issue);
+    const slug = issueSlug(issue);
+    const remote = issueRemote(issue);
     const made =
-      machines?.clones.includes(pick) && repo
-        ? await makeCheckout({ kind: "clone", slug: repo, server: serverOfPath(pick) }, `github.com/${repo}`.toLowerCase(), onCloning)
+      machines?.clones.includes(pick) && slug && remote
+        ? await makeCheckout({ kind: "clone", slug, server: serverOfPath(pick) }, remote, onCloning)
         : { path: pick };
     if ("error" in made) throw new Error(made.error);
     const body = await readIssueDetail(issue).then((d) => d.description, () => null);
     const { useWorktree: worktree, ...rest } = await usablePicks(serverOfPath(made.path), picks ?? lastTaskPicks());
-    await invoke("send_msg", {
-      sessionId: crypto.randomUUID(),
+    const words = [issue.tracker, issue.identifier, made.path, rest.harness, note].join("|");
+    const args = {
       prompt: issuePrompt(issue, body, note),
       attachmentPaths: [],
       ...rest,
@@ -3516,7 +3542,8 @@ function App() {
       issueIds: [issue.identifier],
       device: DEVICE,
       sentAt: localNow(),
-    });
+    };
+    await startOnce("issue", words, serverOfPath(made.path), (sessionId) => invoke("send_msg", { sessionId, ...args }));
   };
   /// Fix on a base's failed app (#2015): a task on This Mac in the repo's
   /// checkout, cloned into `~/dray` where there is none, told the app, its
@@ -4237,10 +4264,7 @@ function App() {
       return;
     }
     if (!(await setSessionFlags(item.sessionId, { archived: true }))) return;
-    // The merge landed the work, so whatever the tree still holds is leftover:
-    // asking here put a "Delete worktree?" notice on every merge with a stray file.
-    // "asked" so a refused delete still says so rather than orphaning the tree.
-    if (removeTree) removeWorktree(item.sessionId, "asked");
+    if (removeTree) void askAboutWorktree(item.sessionId, item.worktreeName!, item.title, "merge");
   };
 
   /// A card row for a task this app reaches no machine for: merged by its repo
@@ -5671,9 +5695,9 @@ function App() {
     <SettingsReady onReady={setSettingsReady} />
     </MountOnce>
     <WorktreeDialog
-      prompt={worktreePrompt}
+      prompt={worktreeGap ? null : (worktreePrompts[0] ?? null)}
       onConfirm={(sessionId) => removeWorktree(sessionId)}
-      onClose={() => setWorktreePrompt(null)}
+      onClose={closeWorktreePrompt}
     />
     {serverUpdateDialog}
     <NewBotDialog

@@ -57,6 +57,15 @@ impl Fault {
     fn new(code: &str, message: impl Into<String>) -> Fault {
         Fault { code: code.into(), message: message.into() }
     }
+
+    /// A failure from before a write went out: its own words, and never the
+    /// `unreachable` that says one may have landed.
+    fn unsent(self) -> Fault {
+        match self.code.as_str() {
+            "unreachable" => Fault::new("unsent", self.message),
+            _ => self,
+        }
+    }
 }
 
 impl From<Fault> for IssueUnavailable {
@@ -439,7 +448,7 @@ pub async fn say(a: &Plugin, auth: &Auth, gate: &Gate, command: &str, args: Valu
     let fail = |code: &str, message: String| Said { answer: Err(Fault::new(code, message)), printed: String::new() };
     let out = match ran {
         Ok(out) => out,
-        Err(Stopped::Start(e)) => return fail("broken", format!("The {who} plugin didn't start: {e}")),
+        Err(Stopped::Start(e)) => return fail("not_started", format!("The {who} plugin didn't start: {e}")),
         Err(Stopped::Failed(e)) => return fail("broken", format!("The {who} plugin failed: {e}")),
         Err(Stopped::Late) => return fail("unreachable", format!("{who} took longer than {} seconds to answer.", wait.as_secs())),
         Err(Stopped::TooMuch) => return fail("broken", format!("The {who} plugin answered more than {} MB.", MAX_ANSWER / 1024 / 1024)),
@@ -491,6 +500,22 @@ pub fn secrets<'a>(a: &'a Plugin, auth: &'a Auth) -> impl Iterator<Item = &'a st
 /// [`say`] behind the plugin's gate: at most a few at once, none while the
 /// tracker asked for quiet. The wait for a turn counts against `wait`.
 async fn ask(a: &'static Plugin, auth: &Auth, gate: &Gate, command: &str, args: Value, wait: Duration) -> Result<Value, Fault> {
+    let (_turn, left) = turn(a, gate, wait).await?;
+    run(a, auth, gate, command, args, left).await
+}
+
+/// [`ask`] for a write a second try would do twice, `done` being what it may
+/// have been where the plugin ran and gave no answer.
+async fn write(a: &'static Plugin, auth: &Auth, gate: &Gate, command: &str, args: Value, done: &str) -> Result<Value, Fault> {
+    let (_turn, left) = turn(a, gate, WRITE).await.map_err(Fault::unsent)?;
+    run(a, auth, gate, command, args, left).await.map_err(|f| match f.code.as_str() {
+        "broken" => Fault { message: format!("{}. This may have been {done}. Look in {} before you try again.", f.message.trim_end_matches('.'), a.label), ..f },
+        _ => f,
+    })
+}
+
+/// A place among the plugin's few calls at once, and what is left of `wait`.
+async fn turn<'a>(a: &Plugin, gate: &'a Gate, wait: Duration) -> Result<(tokio::sync::SemaphorePermit<'a>, Duration), Fault> {
     let quiet = *gate.until.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(left) = quiet.and_then(|u| u.checked_duration_since(Instant::now())) {
         return Err(limited(a.label, left.as_secs() + 1));
@@ -498,12 +523,16 @@ async fn ask(a: &'static Plugin, auth: &Auth, gate: &Gate, command: &str, args: 
     let started = Instant::now();
     let late = || Fault::new("unreachable", format!("{} took longer than {} seconds to answer.", a.label, wait.as_secs()));
     let turn = tokio::time::timeout(wait, gate.running.acquire()).await.map_err(|_| late())?;
-    let _turn = turn.map_err(|_| late())?;
+    let turn = turn.map_err(|_| late())?;
     let left = wait.checked_sub(started.elapsed()).filter(|l| !l.is_zero()).ok_or_else(late)?;
+    Ok((turn, left))
+}
+
+async fn run(a: &Plugin, auth: &Auth, gate: &Gate, command: &str, args: Value, left: Duration) -> Result<Value, Fault> {
     let said = say(a, auth, gate, command, args, left).await.answer;
     // The plugin's own failures are worth a log line, not the tracker's.
     if let Err(f) = &said {
-        if f.code == "broken" {
+        if matches!(f.code.as_str(), "broken" | "not_started") {
             eprintln!("[plugin {}] {command}: {}", a.id, f.message);
         }
     }
@@ -992,7 +1021,7 @@ pub async fn comment(id: &str, key: &str, issue_id: Option<&str>, body: &str) ->
     let mut args = which(a, key, issue_id);
     args["body"] = body.into();
     args["html"] = markup::to_html(body).into();
-    ask(a, &auth, &gate, "comment", args, WRITE).await.map(drop)
+    write(a, &auth, &gate, "comment", args, "posted").await.map(drop)
 }
 
 pub fn create_args(new: &NewIssue) -> Value {
@@ -1018,16 +1047,21 @@ pub async fn create(id: &str, mut new: NewIssue) -> Result<Issue, Fault> {
     if new.title.trim().is_empty() {
         return Err(Fault::new("invalid", "Give the issue a title."));
     }
+    let level = new.level().map_err(|e| Fault::new("invalid", e.to_string()))?;
+    if level.is_some() {
+        may(a, "priority", "set a priority")?;
+    }
+    new.priority = level.and_then(|l| serde_json::to_value(l).ok()?.as_str().map(str::to_string));
     new.project = new.project.or(new.team.take());
     // A person names a project by its name or key; the tracker wants its id.
     if let (Some(said), true) = (new.project.clone(), a.has("filters")) {
-        let answer = ask(a, &auth, &gate, "filters", json!({}), READ).await?;
+        let answer = ask(a, &auth, &gate, "filters", json!({}), READ).await.map_err(Fault::unsent)?;
         new.project = Some(project_id(&answer, &said).ok_or_else(|| {
             let names: Vec<String> = answer["projects"].as_array().into_iter().flatten().filter_map(|p| p["name"].as_str()).take(20).map(str::to_string).collect();
             Fault::new("not_found", format!("{} has no project {said:?}. It has: {}.", a.label, names.join(", ")))
         })?);
     }
-    let answer = ask(a, &auth, &gate, "create", create_args(&new), WRITE).await?;
+    let answer = write(a, &auth, &gate, "create", create_args(&new), "created").await?;
     let mut read = Reader::new(a);
     let made = read.issue(&answer, "ok").ok_or_else(|| {
         // Said as made: asking again would make a second one.

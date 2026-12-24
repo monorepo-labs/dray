@@ -47,6 +47,9 @@ import { agentLabel, defaultModelFor, fxListFor, isUnsetModel, landedFxModel, op
 import { islandOn } from "@/lib/island";
 import { keepRows, overtaken, patchRow, retitled, stillRunning, withEntry, withRow } from "@/lib/keep";
 import { lineUp } from "@/lib/sendLine";
+import {
+  landedStart, messageLanded, messageUnsure, sendAnswered, sendingMessage, sendingStart, unsureStart, wordsOf,
+} from "@/lib/lostSends";
 import { postOS } from "@/lib/notify";
 import { DEVICE, localNow } from "@/lib/platform";
 import { setCallReader, setOlderDropper, setOlderLoader } from "@/lib/olderPages";
@@ -1010,6 +1013,22 @@ useEffect(() => {
   );
 }, [sessions]);
 
+/// Puts a session just started on screen and in the sidebar.
+const takeStarted = (snapshot: SessionSnapshot) => {
+  upsertSession(snapshot);
+  // A new session is never archived, so it belongs to the active list only —
+  // pushed unconditionally it would show up under the archived filter too.
+  // Deduped: the server announces every new session on `session_created`,
+  // and that can land before this reply does. The ref, not the closure:
+  // the reader can toggle the split while the send is in flight.
+  if (showArchivedRef.current) return;
+  setSessionIndexItems((prev) =>
+    prev.some((i) => i.sessionId === snapshot.sessionId)
+      ? prev.map((i) => (i.sessionId === snapshot.sessionId ? snapshot : i))
+      : [...prev, snapshot],
+  );
+};
+
 const handleSendMsg = async (
   message: string,
   // Resolved, not paths, and only because a queued prompt needs them: the row
@@ -1087,6 +1106,43 @@ const handleSendMsg = async (
   const before = navGen.current;
   setCloudFailure(null);
   const remote = projects.find((p) => p.path === cwd)?.remote;
+  /// Puts the words in the New task composer, for a reader who moved on: the
+  /// caller puts them back only for one still where they typed.
+  const wordsBack = () => {
+    if (before === navGen.current) return;
+    const there = readDraft(null);
+    writeDraft(null, there ? `${there}\n\n${message}` : message);
+  };
+  // Keyed by repo where there is one: a clone the first try made moves the pick.
+  const words = wordsOf(message, attachmentPaths);
+  const repo = attachSlug(cwd) ?? githubSlug(remote) ?? cwd;
+  const start = switching
+    ? `${selected.sessionId}|${harness}|${words}`
+    : `${serverOfPath(cwd)}|${repo.toLowerCase()}|${harness}|${words}`;
+  const unsure = isNewSession ? unsureStart("task", start) : null;
+  let again: string | undefined;
+  if (unsure) {
+    setError(null);
+    try {
+      const { made, again: under } = await landedStart(unsure);
+      again = under;
+      if (made) {
+        sendAnswered(made.sessionId);
+        takeStarted(made);
+        const status = serverStatusRef.current[made.sessionId] ?? made.status;
+        setStatusBySession((prev) => withEntry(prev, made.sessionId, status));
+        if (before === navGen.current) {
+          selectionRequestRef.current = made.sessionId;
+          setSelectedSessionId(made.sessionId);
+        }
+        return true;
+      }
+    } catch (e) {
+      if (before === navGen.current) setError(e instanceof Error ? e.message : String(e));
+      wordsBack();
+      return false;
+    }
+  }
   const boat = isNewSession && !!remote && onBoat(projects, cwd);
   if (isNewSession && remote && (boat || onCloud(projects, cwd))) {
     const letGo = holdThroughResume(null, message);
@@ -1110,10 +1166,7 @@ const handleSendMsg = async (
       setCloudFailure({ sessionId: null, message: e instanceof Error ? e.message : String(e) });
       // The composer puts the prompt back only for a reader still on it; one
       // who moved on finds it in the new-task composer, beside the failure.
-      if (before !== navGen.current) {
-        const there = readDraft(null);
-        writeDraft(null, there ? `${there}\n\n${message}` : message);
-      }
+      wordsBack();
       return false;
     } finally {
       letGo();
@@ -1144,10 +1197,7 @@ const handleSendMsg = async (
       cloned = cwd = made.path;
     } catch (e) {
       setCloudFailure({ sessionId: null, message: e instanceof Error ? e.message : String(e) });
-      if (before !== navGen.current) {
-        const there = readDraft(null);
-        writeDraft(null, there ? `${there}\n\n${message}` : message);
-      }
+      wordsBack();
       return false;
     } finally {
       letGo();
@@ -1174,7 +1224,8 @@ const handleSendMsg = async (
   if (!sessionId) {
     // From the New task page, the id its browser already runs under, so the
     // tabs opened there are this task's. A switch of agent is no such send.
-    sessionId = switching ? crypto.randomUUID() : takeNewTaskId();
+    // One sent again goes under its first id, or both could make a task.
+    sessionId = again ?? (switching ? crypto.randomUUID() : takeNewTaskId());
     // Before the selection moves, so the composer reads this server's models
     // on the very frame it lands on the new session.
     noteSession(sessionId, serverOfPath(cwd));
@@ -1284,6 +1335,18 @@ const handleSendMsg = async (
 
   const { ahead, leave } = lineUp(sessionId);
   let hasTask = true;
+  let out = false;
+  // Nothing will arrive to clear the status drawn at Enter, so it is released
+  // here rather than leaving the composer stuck. Unless a turn is running: that
+  // one is untouched by this prompt, and clearing it would strand a live session
+  // as idle. The server's word, not the rendered status: a turn another client
+  // started during this send is not in the rendered one yet, and an earlier
+  // failed send's optimistic write still is.
+  const release = () => {
+    if (serverStatusOf(sessionId) === "in_progress") return;
+    setStatusBySession((prev) => withEntry(prev, sessionId, "idle"));
+    setWorkingBySession((prev) => ({ ...prev, [sessionId]: null }));
+  };
 
   try {
     // An attachment is a path on this Mac, which a remote server cannot read,
@@ -1316,6 +1379,24 @@ const handleSendMsg = async (
     // A local send too: a new task can have uploaded them to a machine it was
     // on before this one.
     if (attachments.length) forget(attachmentPaths);
+    const lastTurns = (turns: number) =>
+      invoke<SessionSnapshot | null>("get_session_by_id", { sessionId, turns, ...readAs(server, cwd) }, server).then(
+        (s) => s?.events ?? [],
+      );
+    const waiting = () => (queuedRef.current[sessionId] ?? []).map((q) => q.message);
+    // The same words again after a send with no answer: they may have landed.
+    if (!isNewSession && !moving && messageUnsure(sessionId, words)) {
+      const logged = await lastTurns(8);
+      const files = attachmentPaths.map((p) => p.split(/[\\/]/).pop() ?? p);
+      if (messageLanded(sessionId, message, files, waiting(), logged)) {
+        sendAnswered(sessionId);
+        dropProvisional(sessionId, provisional);
+        release();
+        refreshHeld(sessionId);
+        if (heldAtSend) void settleAfterSend(heldAtSend, sentAt).catch((e) => console.error("could not settle a held flag", e));
+        return true;
+      }
+    }
     // A task moving agent moves ahead of its send, once its machine is awake,
     // so a server from before #1414 refuses it rather than the old agent
     // answering under the new one's name.
@@ -1326,6 +1407,14 @@ const handleSendMsg = async (
         },
       );
     }
+    if (isNewSession) {
+      sendingStart("task", start, server, sessionId);
+    } else {
+      // Not loaded here, its last turn is enough to tell this send from an older one.
+      const held = sessionsRef.current.find((s) => s.sessionId === sessionId)?.events ?? (await lastTurns(1));
+      sendingMessage(sessionId, words, held.map((e) => e.id), waiting());
+    }
+    out = true;
     // Nothing awaited between here and the dispatch, so a send queued behind
     // this one cannot overtake it.
     const outcome = await invoke<SendOutcome>("send_msg", {
@@ -1363,6 +1452,7 @@ const handleSendMsg = async (
       firstPickShown: true,
       ...(isNewSession && fromDraft ? { fromDraft } : {}),
     });
+    sendAnswered(sessionId);
     if (heldAtSend) {
       void settleAfterSend(heldAtSend, sentAt).catch((e) => console.error("could not settle a held flag", e));
     }
@@ -1439,36 +1529,15 @@ const handleSendMsg = async (
     // Only a new session yields a snapshot. Built by the backend, so the resolved
     // worktree name and truncated title come from disk rather than a guess here.
     if (snapshot) {
-      upsertSession(snapshot);
-      // A new session is never archived, so it belongs to the active list only —
-      // pushed unconditionally it would show up under the archived filter too.
-      // Deduped: the server announces every new session on `session_created`,
-      // and that can land before this reply does. The ref, not the closure:
-      // the reader can toggle the split while the send is in flight.
-      if (!showArchivedRef.current) {
-        setSessionIndexItems((prev) =>
-          prev.some((i) => i.sessionId === snapshot.sessionId)
-            ? prev.map((i) => (i.sessionId === snapshot.sessionId ? snapshot : i))
-            : [...prev, snapshot],
-        );
-      }
+      takeStarted(snapshot);
       return true;
     }
 
     applySentIssues();
     return true;
   } catch (e) {
-    // A rejected invoke means the turn never started, so nothing will arrive to
-    // clear the status — release it here rather than leaving the composer stuck.
-    // Unless a turn is running: that one is untouched by this prompt failing,
-    // and clearing it would strand a live session as idle. The server's word,
-    // not the rendered status: a turn another client started during this send
-    // is not in the rendered one yet, and an earlier failed send's optimistic
-    // write still is.
-    if (serverStatusOf(sessionId) !== "in_progress") {
-      setStatusBySession((prev) => withEntry(prev, sessionId, "idle"));
-      setWorkingBySession((prev) => ({ ...prev, [sessionId]: null }));
-    }
+    if (out) sendAnswered(sessionId, e);
+    release();
     // The shell described a session the backend never made, so it goes with the
     // failure — left behind it is a transcript for a session no sidebar row
     // names and no child is behind. The selection goes too, which puts the

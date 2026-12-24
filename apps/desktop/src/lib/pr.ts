@@ -235,12 +235,13 @@ export function cliOsOf(kind: ServerKind | undefined): CliOs {
 }
 
 /// The command that cures a missing or logged-out CLI. Homebrew on this Mac,
-/// since that is how `gh` arrives here; `dray setup` for `gh` on a server,
-/// which installs it whatever the distribution. glab by the machine's own OS
+/// since that is how `gh` arrives here, and winget on Windows; `dray server
+/// install` for `gh` on a server, which installs it whatever the distribution. glab by the machine's own OS
 /// (#2007): Homebrew on a Mac, winget on Windows, and the Snap Store on Linux,
 /// the one way glab's docs give that does not depend on the distribution. Its
-/// login names the host it is logged out of.
-export function cliFixCommand(kind: CliMissing["kind"], local: boolean, host?: string, os: CliOs = "mac"): string {
+/// login names the host it is logged out of. Null where there is no one
+/// command: `gh` on Linux, which gets [GH_LINUX_PAGE] instead.
+export function cliFixCommand(kind: CliMissing["kind"], local: boolean, host?: string, os: CliOs = "mac"): string | null {
   switch (kind) {
     case "glab_not_authenticated":
       return `glab auth login${host ? ` -h ${host}` : ""}`;
@@ -249,9 +250,13 @@ export function cliFixCommand(kind: CliMissing["kind"], local: boolean, host?: s
     case "not_authenticated":
       return "gh auth login";
     case "no_cli":
-      return local ? "brew install gh" : "dray setup";
+      if (!local) return "dray server install";
+      return os === "windows" ? "winget install GitHub.cli" : os === "linux" ? null : "brew install gh";
   }
 }
+
+/// GitHub's own steps for installing `gh`, one set per distribution.
+export const GH_LINUX_PAGE = "https://github.com/cli/cli/blob/trunk/docs/install_linux.md";
 
 /// What the tab's badge says, or nothing.
 ///

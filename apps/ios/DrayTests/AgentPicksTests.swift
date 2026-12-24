@@ -22,4 +22,9 @@ final class AgentPicksTests: XCTestCase {
         XCTAssertEqual(groupLabel("replace_file_content", count: 2, pending: false), "Edited 2 files")
         XCTAssertEqual(groupLabel("glob", count: 2, pending: false), "Searched 2 patterns")
     }
+
+    func testOnlyOpenCodeAndAddedAgentsCannotForkIntoAWorktree() {
+        for h in Picks.agentLabels.keys { XCTAssertEqual(Picks.forksIntoWorktree(h), h != "opencode", h) }
+        XCTAssertFalse(Picks.forksIntoWorktree("acp:kimi"))
+    }
 }

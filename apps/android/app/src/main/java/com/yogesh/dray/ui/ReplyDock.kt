@@ -60,7 +60,9 @@ import com.yogesh.dray.model.Picks
 import com.yogesh.dray.model.SessionKey
 import com.yogesh.dray.net.ConnState
 import com.yogesh.dray.store.AgentPick
+import com.yogesh.dray.store.LostSend
 import com.yogesh.dray.store.botSend
+import com.yogesh.dray.store.lostSend
 import com.yogesh.dray.store.rememberedModel
 import com.yogesh.dray.store.setAutoContinue
 import com.yogesh.dray.wire.parseDate
@@ -90,6 +92,8 @@ fun ReplyDock(key: SessionKey) {
     var tapped by remember { mutableStateOf(false) }
     val sending = tapped || key in store.sending
     var failed by remember { mutableStateOf<String?>(null) }
+    // The send `failed` is about, which may turn out to have landed.
+    var lost by remember { mutableStateOf<LostSend?>(null) }
     var sheet by remember { mutableStateOf(false) }
     // Tagged with the agent they were read for, so a pick is never judged against the last agent's list.
     var modelsOf by remember { mutableStateOf("" to emptyList<Model>()) }
@@ -152,6 +156,7 @@ fun ReplyDock(key: SessionKey) {
                 picks = ReplyPicks()
             } else {
                 failed = store.lastError ?: "The server didn't answer."
+                lost = store.lostSend(key, text)
                 store.lastError = null
                 // A signed-out added agent is refused before any turn runs, so nothing else would read it again.
                 if (harness.startsWith("acp:")) {
@@ -165,7 +170,7 @@ fun ReplyDock(key: SessionKey) {
     VoiceDock(
         sending = sending,
         ready = draft.isNotBlank() && sendable && !sending,
-        failure = failed?.let { "Couldn't send. ${sentence(it)}" },
+        failure = failed?.takeIf { lost?.landed != true }?.let { "Couldn't send. ${sentence(it)}" },
         clearFailure = { failed = null },
         start = ::send,
         picks = { edit ->

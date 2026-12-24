@@ -33,7 +33,7 @@ A list read is remembered (`seen`), so a tag picked off it needs no second read 
 
 **What a call learns belongs to the account it started under** (#2450). `Gate` holds the remembered rows, the rate limit and that account's own folder in the plugin's cache; `connected` takes it before the sign-in, and a reconnect or a disconnect drops it. So a call still running from before writes to a gate nobody reads.
 
-**A plugin's folder is swapped, never deleted and then replaced** (`swap_in`): a running call can make its cache folder again mid-delete, which left a plugin listed with none of its files.
+**A plugin's folder is swapped, never deleted and then replaced** (`swap_in`): a running call can make its cache folder again mid-delete, which left a plugin listed with none of its files. On Linux and macOS the two folders trade places in one step (`exchange`), since a program that has only just started still opens its own files by path, and the old version stays where that leaves it, `.adding-*`, for 15 minutes.
 
 ## Tests
 

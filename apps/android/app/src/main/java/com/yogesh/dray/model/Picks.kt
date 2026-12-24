@@ -115,6 +115,9 @@ object Picks {
 
     fun lockedMidTurn(harness: String, control: String, busy: Boolean) = busy && live[harness]?.contains(control) != true
 
+    /** `forksIntoWorktree`: OpenCode and added agents keep a conversation in the folder it started in, so the server refuses. */
+    fun forksIntoWorktree(harness: String) = harness != "opencode" && !harness.startsWith("acp:")
+
     /** The harness needs a route to fast mode (pi has none) and the model a faster tier; fx decides per model itself. */
     fun offersFast(harness: String, model: Model?): Boolean {
         if (harness !in setOf("claude_code", "codex", "fx", "grok")) return false

@@ -35,6 +35,9 @@ const COALESCE: Duration = Duration::from_millis(5);
 /// One read off the PTY. Under load a read returns what is waiting, so output
 /// arrives in chunks this size rather than an event per byte.
 const CHUNK: usize = 32 * 1024;
+/// "Where is the cursor?", which a ConPTY asks first of all, drawing nothing
+/// and running no shell until it hears.
+const CURSOR_QUERY: &[u8] = b"\x1b[6n";
 /// The size a terminal starts at when an agent opens it before any tab has.
 const DEFAULT_SIZE: (u16, u16) = (32, 120);
 
@@ -188,7 +191,7 @@ fn spawn(id: &str, session_id: &str, home: bool, n: u32, cwd: &str, size: (u16, 
     let child = pair.slave.spawn_command(cmd).context("couldn't start a shell")?;
     drop(pair.slave);
     let mut reader = pair.master.try_clone_reader()?;
-    let writer = pair.master.take_writer()?;
+    let writer = Arc::new(Mutex::new(pair.master.take_writer()?));
     let screen = Arc::new(Mutex::new(Screen {
         parser: vt100::Parser::new(size.0, size.1, SCROLLBACK),
         tail: Vec::new(),
@@ -199,22 +202,36 @@ fn spawn(id: &str, session_id: &str, home: bool, n: u32, cwd: &str, size: (u16, 
         exited: None,
     }));
     let wake = Arc::new(Condvar::new());
-    let (shared, woken) = (screen.clone(), wake.clone());
+    let (shared, woken, answer) = (screen.clone(), wake.clone(), writer.clone());
     std::thread::Builder::new().name(format!("terminal {id} read")).spawn(move || {
         let mut buf = vec![0u8; CHUNK];
+        let mut starting = cfg!(windows);
         loop {
-            let n = match reader.read(&mut buf) {
+            let mut read = match reader.read(&mut buf) {
                 Ok(0) | Err(_) => break,
-                Ok(n) => n,
+                Ok(n) => &buf[..n],
             };
+            // Answered here and kept from every client: with no tab on screen
+            // nothing else would, and a tab opened later would answer the one
+            // in its replay, into a shell already running.
+            if std::mem::take(&mut starting) {
+                if let Some(rest) = read.strip_prefix(CURSOR_QUERY) {
+                    let mut writer = answer.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = writer.write_all(b"\x1b[1;1R").and_then(|()| writer.flush());
+                    read = rest;
+                }
+            }
+            if read.is_empty() {
+                continue;
+            }
             let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
-            s.parser.process(&buf[..n]);
-            s.tail.extend_from_slice(&buf[..n]);
+            s.parser.process(read);
+            s.tail.extend_from_slice(read);
             if s.tail.len() > TAIL {
                 let cut = s.tail.len() - TAIL;
                 s.tail.drain(..cut);
             }
-            s.pending.extend_from_slice(&buf[..n]);
+            s.pending.extend_from_slice(read);
             drop(s);
             woken.notify_one();
         }
@@ -256,7 +273,7 @@ fn spawn(id: &str, session_id: &str, home: bool, n: u32, cwd: &str, size: (u16, 
         shared.lock().unwrap_or_else(|e| e.into_inner()).exited = Some(code);
         let _ = sink.emit("terminal_exit", serde_json::json!({ "terminal": id, "code": code }));
     })?;
-    Ok(Term { session: session_id.to_string(), home, n, claimed_until: None, cwd: cwd.to_string(), writer: Arc::new(Mutex::new(writer)), master: pair.master, child, screen })
+    Ok(Term { session: session_id.to_string(), home, n, claimed_until: None, cwd: cwd.to_string(), writer, master: pair.master, child, screen })
 }
 
 /// The shell's exit code once its output has closed, -1 where it can't be
@@ -570,17 +587,45 @@ async fn settle(id: &str, from: u64, quiet: Duration, text: Option<&str>, typed:
 /// alone is output, so a command silent for a while before printing read as
 /// finished on it.
 fn past_echo(id: &str, from: u64, typed: Option<&str>) -> Result<bool> {
-    let Some(typed) = typed.and_then(|t| t.lines().last()).map(str::trim).filter(|t| !t.is_empty()) else {
-        return Ok(true);
-    };
-    // The command's tail: a long line wraps, and only its end is sure to sit
-    // on the echo's last row.
-    let tail: String = typed.chars().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect();
-    let text = since(id, from)?;
-    Ok(match text.find(&tail) {
-        Some(at) => !text[at + tail.len()..].trim().is_empty(),
+    match typed.and_then(|t| t.lines().last()).map(str::trim).filter(|t| !t.is_empty()) {
+        Some(typed) => Ok(answers(&since(id, from)?, typed)),
+        None => Ok(true),
+    }
+}
+
+/// Whether `text` goes on past its echo of the line `typed`.
+fn answers(text: &str, typed: &str) -> bool {
+    // Rows wrap anywhere, so a match looks past whitespace.
+    let squash = |s: &str| s.split_whitespace().collect::<String>();
+    let typed = squash(typed);
+    let tail: String = typed.chars().skip(typed.chars().count().saturating_sub(12)).collect();
+    let rows: Vec<String> = text.lines().map(squash).filter(|r| !r.is_empty()).collect();
+    let drawn = rows.concat();
+    // Of a line that wrapped, only the end is sure to be left.
+    let cut = || rows.first().filter(|r| typed.ends_with(*r)).map(String::len);
+    let Some(echo) = drawn.find(&tail).map(|at| at + tail.len()).or_else(cut) else {
         // No echo to find (a program reading without one): any output counts.
-        None => true,
+        return true;
+    };
+    // fish prints a line it refuses, then puts it back at its prompt.
+    let refused = || rows.iter().filter(|r| **r == typed).count() > 1;
+    echo < drawn.len() && (!redrawn(text, &typed) || refused())
+}
+
+/// Whether `text` ends with `typed` (its whitespace out) at a prompt: typed
+/// before the shell was there, a line is echoed by the tty and drawn once more
+/// after the prompt.
+fn redrawn(text: &str, typed: &str) -> bool {
+    let text = text.trim_end();
+    let row = text.rfind('\n').map_or(0, |at| at + 1);
+    // A right-hand prompt stands off from the line.
+    let left = text[row..].rfind("  ").map_or(text, |at| text[..row + at].trim_end());
+    [text, left].into_iter().any(|text| {
+        let mut chars = text.chars().rev();
+        let found = typed.chars().rev().all(|c| chars.find(|d| !d.is_whitespace()) == Some(c));
+        // At a row's start it is a program's answer (`cat`), and inside a word
+        // the prompt's own: `ls` in `~/tools`.
+        found && chars.next().is_some_and(|c| c != '\n' && !c.is_alphanumeric() && !"/-_.".contains(c))
     })
 }
 
@@ -782,14 +827,13 @@ async fn step(request: TerminalRequest, home: bool, sink: &Sink) -> Result<Respo
     Ok(Response::Terminal { output, tab: Some(tab) })
 }
 
-/// What the terminal drew after offset `from`, as plain text.
+/// What the terminal drew after offset `from`, as plain text. Bytes not yet
+/// sent count: `settle` looks for text on the screen, which holds them already.
 fn since(id: &str, from: u64) -> Result<String> {
     with(id, |term| {
         let s = term.screen.lock().unwrap_or_else(|e| e.into_inner());
-        let new = (s.end - from) as usize;
-        let whole = s.sent();
-        let at = whole.saturating_sub(new);
-        Ok(plain(&s.tail[at..whole], s.parser.screen().size().1))
+        let at = s.sent().saturating_sub((s.end - from) as usize);
+        Ok(plain(&s.tail[at..], s.parser.screen().size().1))
     })
 }
 
@@ -839,18 +883,96 @@ mod tests {
         let id = key(&session, true, 1);
         let term = spawn(&id, &session, true, 1, &home_dir(), (24, 80), &sink).unwrap();
         TERMS.lock().unwrap().insert(id.clone(), term);
-        let from = snapshot_end(&id);
-        write(&id, b"echo dray-$((40+2))\r".to_vec()).await.unwrap();
-        assert!(settle(&id, from, Duration::from_millis(500), Some("dray-42"), None, Duration::from_secs(10)).await.unwrap());
-        assert!(since(&id, from).unwrap().contains("dray-42"));
-        // Silent longer than the quiet window: the echo alone must not settle it.
-        let from = snapshot_end(&id);
-        let command = "sleep 1; echo late-$((1+1))";
-        write(&id, format!("{command}\r").into_bytes()).await.unwrap();
-        assert!(settle(&id, from, Duration::from_millis(300), None, Some(command), Duration::from_secs(10)).await.unwrap());
-        assert!(since(&id, from).unwrap().contains("late-2"));
+        // What each shell prints is in no command, so an echo never passes for it.
+        #[cfg(unix)]
+        let shells = [(None::<&str>, "echo dray-$((40+2))", "dray-42", "sleep 1; echo late-$((1+1))", "late-2")];
+        #[cfg(windows)]
+        let shells = [
+            (None, "echo dray-%OS%", "dray-Windows_NT", "ping -n 2 127.0.0.1 >nul & echo late-%OS%", "late-Windows_NT"),
+            (Some("powershell -NoLogo -NoProfile"), "\"dray-$(40+2)\"", "dray-42", "Start-Sleep 1; \"late-$(1+1)\"", "late-2"),
+        ];
+        for (enter, quick, quick_answer, slow, slow_answer) in shells {
+            if let Some(shell) = enter {
+                let from = snapshot_end(&id);
+                write(&id, format!("{shell}\r").into_bytes()).await.unwrap();
+                assert!(settle(&id, from, Duration::from_millis(500), Some("PS "), None, Duration::from_secs(30)).await.unwrap(), "{shell}");
+            }
+            let from = snapshot_end(&id);
+            write(&id, format!("{quick}\r").into_bytes()).await.unwrap();
+            assert!(settle(&id, from, Duration::from_millis(500), Some(quick_answer), None, Duration::from_secs(10)).await.unwrap(), "{quick}");
+            assert!(since(&id, from).unwrap().contains(quick_answer), "{quick}");
+            // Silent longer than the quiet window: the echo alone must not settle it.
+            let from = snapshot_end(&id);
+            write(&id, format!("{slow}\r").into_bytes()).await.unwrap();
+            assert!(settle(&id, from, Duration::from_millis(300), None, Some(slow), Duration::from_secs(10)).await.unwrap(), "{slow}");
+            let text = since(&id, from).unwrap();
+            assert!(text.contains(slow_answer), "{slow}: {text:?}");
+        }
+        with(&id, |t| {
+            let asked = t.screen.lock().unwrap().tail.windows(CURSOR_QUERY.len()).any(|w| w == CURSOR_QUERY);
+            assert!(!asked, "a tab replaying it would answer again");
+            Ok(())
+        })
+        .unwrap();
         terminal_close(session, true, 1, sink).await.unwrap();
         assert!(TERMS.lock().unwrap().get(&id).is_none());
+    }
+
+    #[test]
+    fn an_echo_is_no_answer() {
+        let typed = "sleep 1; echo late-$((1+1))";
+        for (text, done) in [
+            ("sleep 1; echo late-$((1+1))", false),
+            ("sleep 1; echo late-$((1+1))\nlate-2\n~$", true),
+            // Typed before the prompt: the tty's echo, then the shell's.
+            ("sleep 1; echo late-$((1+1))\n~$", true),
+            ("sleep 1; echo late-$((1+1))\n~$ sleep 1; echo late-$((1+1))", false),
+            ("sleep 1; echo late-$((1+1))\nWelcome\n~$ sleep 1; echo late-$((1+1))   12:30", false),
+            ("sleep 1; echo late-$((1+1))\n~$ sleep 1; echo late-$((1+1))\nlate-2\n~$", true),
+            // Wrapped inside its end, and what zsh leaves of a wrapped line.
+            ("sleep 1; echo late-$((1\n+1))", false),
+            ("+1))", false),
+            ("+1))\nlate-2\n~$", true),
+            // fish quotes a line it refuses, then puts it back at the prompt.
+            ("sleep 1; echo late-$((1+1))\nfish: no\nsleep 1; echo late-$((1+1))\n ^\n~> sleep 1; echo late-$((1+1))", true),
+            // A program that echoes nothing.
+            ("thanks", true),
+        ] {
+            assert_eq!(answers(text, typed), done, "{text:?}");
+        }
+        for (text, typed, done) in [
+            ("hello\nhello", "hello", true),
+            // A finished command's name inside the prompt that follows.
+            ("ls\n~/tools$", "ls", true),
+            ("ls\n➜  tools", "ls", true),
+            ("ls\n~/x/ls $", "ls", true),
+            ("make\n~/cmake$ make", "make", false),
+            ("make all\n➜  dray make all", "make all", false),
+            ("make  all\nPS C:\\>make  all", "make  all", false),
+        ] {
+            assert_eq!(answers(text, typed), done, "{text:?}");
+        }
+    }
+
+    /// What `settle` finds on the screen, `since` answers, sent or not.
+    #[tokio::test]
+    async fn output_not_yet_sent_is_answered() {
+        let sink = Sink::new(|_, _| {});
+        let session = format!("test-{}", uuid::Uuid::new_v4());
+        let id = key(&session, true, 1);
+        let term = spawn(&id, &session, true, 1, &home_dir(), (24, 80), &sink).unwrap();
+        TERMS.lock().unwrap().insert(id.clone(), term);
+        let from = snapshot_end(&id);
+        with(&id, |t| {
+            let mut s = t.screen.lock().unwrap();
+            s.parser.process(b"unsent-42");
+            s.tail.extend_from_slice(b"unsent-42");
+            s.pending.extend_from_slice(b"unsent-42");
+            Ok(())
+        })
+        .unwrap();
+        assert!(since(&id, from).unwrap().contains("unsent-42"));
+        close_session(&session, &sink).await;
     }
 
     #[test]

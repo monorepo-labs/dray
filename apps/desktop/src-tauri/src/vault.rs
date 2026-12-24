@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::store;
+use crate::vault_tries::{too_many, Limit, Refused};
 
 /// Where the vault's key lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -47,9 +48,15 @@ pub enum VaultState {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
+#[serde(rename_all = "camelCase")]
 pub struct VaultStatus {
     pub keeper: Keeper,
     pub state: VaultState,
+    /// Milliseconds until a passphrase is checked again, after too many wrong
+    /// ones. Set on an open vault too, whose Change passphrase waits with the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub retry_after_ms: Option<u64>,
 }
 
 /// Emitted with a [`VaultStatus`] whenever it moves, so clients redraw the lock.
@@ -63,6 +70,9 @@ static OPENED: LazyLock<tokio::sync::watch::Sender<bool>> = LazyLock::new(|| tok
 static KEEPER: Mutex<Option<Keeper>> = Mutex::new(None);
 /// Held across [`unlock`], so setting a key up reads and writes `vault.json` alone.
 static SETUP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Wrong passphrases, however they were tried.
+static LIMIT: LazyLock<Limit> = LazyLock::new(Limit::new);
 
 /// Sealed files open with this, so a file from another format reads as one.
 const MAGIC: &[u8] = b"DV1";
@@ -101,15 +111,26 @@ async fn vault_file_path() -> Result<std::path::PathBuf> {
     Ok(secrets_root().await?.join("vault.json"))
 }
 
+async fn tries_path() -> Result<std::path::PathBuf> {
+    Ok(secrets_root().await?.join("vault-tries.json"))
+}
+
 async fn secrets_root() -> Result<std::path::PathBuf> {
     let root = store::app_subdir("secrets").await?;
     store::restrict_to_owner(&root).await;
     Ok(root)
 }
 
-async fn read_vault_file() -> VaultFile {
-    let Ok(path) = vault_file_path().await else { return VaultFile::default() };
-    tokio::fs::read(path).await.ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+/// An error for a file that is there and cannot be read: taken for a vault with
+/// no passphrase, the next one set would write a fresh key over the only copy
+/// of the one every saved secret is sealed under.
+async fn read_vault_file() -> Result<VaultFile> {
+    let path = vault_file_path().await?;
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => serde_json::from_slice(&bytes).context("vault.json is damaged"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(VaultFile::default()),
+        Err(e) => Err(e).with_context(|| format!("could not read {}", path.display())),
+    }
 }
 
 async fn write_vault_file(file: &VaultFile) -> Result<()> {
@@ -139,7 +160,15 @@ fn default_keeper() -> Keeper {
 /// that never used it falls back to a passphrase, so a Linux desktop with no
 /// keyring still gets a vault.
 pub async fn start() -> VaultStatus {
-    let mut file = read_vault_file().await;
+    if let Ok(path) = tries_path().await {
+        LIMIT.load(&path).await;
+    }
+    let read = read_vault_file().await;
+    let unread = read.is_err();
+    let mut file = read.unwrap_or_else(|e| {
+        eprintln!("[vault] {e:#}");
+        VaultFile { keeper: Some(default_keeper()), ..Default::default() }
+    });
     let recorded = file.keeper;
     let mut keeper = recorded.unwrap_or_else(default_keeper);
     if keeper != Keeper::Passphrase {
@@ -167,7 +196,8 @@ pub async fn start() -> VaultStatus {
         }
     }
     *KEEPER.lock().unwrap() = Some(keeper);
-    *PASSPHRASE_SET.lock().unwrap() = file.passphrase.is_some();
+    // Locked, not unset: unlocking reads the file again.
+    *PASSPHRASE_SET.lock().unwrap() = file.passphrase.is_some() || unread;
     if recorded != Some(keeper) && (keeper != Keeper::Passphrase || file.passphrase.is_some()) {
         file.keeper = Some(keeper);
         if let Err(e) = write_vault_file(&file).await {
@@ -249,7 +279,9 @@ pub fn status() -> VaultStatus {
     } else {
         VaultState::Locked
     };
-    VaultStatus { keeper, state }
+    let waits = keeper == Keeper::Passphrase && state != VaultState::NoPassphrase;
+    let retry_after_ms = LIMIT.left().filter(|_| waits).map(|left| left.as_millis() as u64);
+    VaultStatus { keeper, state, retry_after_ms }
 }
 
 /// `vault_status` on the serve wire: the lock a server's row draws.
@@ -264,8 +296,8 @@ pub fn is_open() -> bool {
 }
 
 /// Sets the passphrase on a vault that has none, or unlocks one that does.
-/// A wrong one costs the Argon2 pass plus a second, so guessing is slow. A
-/// keystore's vault takes no passphrase: unlocking asks the keystore again.
+/// A wrong one counts towards the wait [`checked`] keeps. A keystore's vault
+/// takes no passphrase: unlocking asks the keystore again.
 pub async fn unlock(passphrase: &str) -> Result<()> {
     // Two first saves at once would each mint a key, and the later one would
     // orphan whatever the earlier sealed; in turn, the second finds the first's.
@@ -273,7 +305,7 @@ pub async fn unlock(passphrase: &str) -> Result<()> {
     if keeper() != Keeper::Passphrase {
         return reopen().await;
     }
-    let mut file = read_vault_file().await;
+    let mut file = read_vault_file().await?;
     let passphrase = passphrase.to_string();
     match file.passphrase.clone() {
         None => {
@@ -284,11 +316,12 @@ pub async fn unlock(passphrase: &str) -> Result<()> {
             file.keeper = Some(Keeper::Passphrase);
             file.passphrase = Some(wrap_key(&passphrase, &key).await?);
             write_vault_file(&file).await?;
+            LIMIT.clear(&tries_path().await?).await;
             *PASSPHRASE_SET.lock().unwrap() = true;
             set_key(Some(key));
         }
         Some(wrapped) => {
-            let key = unwrap_key(&passphrase, &wrapped).await?;
+            let key = checked(&passphrase, &wrapped).await?;
             set_key(Some(key));
         }
     }
@@ -318,9 +351,9 @@ pub async fn change_passphrase(old: &str, new: &str) -> Result<()> {
     if new.chars().count() < MIN_PASSPHRASE {
         bail!("use at least {MIN_PASSPHRASE} characters");
     }
-    let mut file = read_vault_file().await;
+    let mut file = read_vault_file().await?;
     let Some(wrapped) = file.passphrase.clone() else { bail!("set a passphrase first") };
-    let key = unwrap_key(old, &wrapped).await?;
+    let key = checked(old, &wrapped).await?;
     file.passphrase = Some(wrap_key(new, &key).await?);
     write_vault_file(&file).await?;
     set_key(Some(key));
@@ -333,11 +366,13 @@ pub async fn change_passphrase(old: &str, new: &str) -> Result<()> {
 pub async fn reset() -> Result<()> {
     let _setup = SETUP.lock().await;
     let keeper = keeper();
-    let mut file = read_vault_file().await;
+    // Starting over is what a damaged file is left with.
+    let mut file = read_vault_file().await.unwrap_or_default();
     if keeper == Keeper::Passphrase {
         file.keeper = Some(Keeper::Passphrase);
         file.passphrase = None;
         write_vault_file(&file).await?;
+        LIMIT.clear(&tries_path().await?).await;
         *PASSPHRASE_SET.lock().unwrap() = false;
         set_key(None);
     } else {
@@ -362,19 +397,34 @@ async fn wrap_key(passphrase: &str, key: &Key) -> Result<Wrapped> {
     })
 }
 
-/// The key `wrapped` seals, where `passphrase` opens it. A wrong one costs a
-/// second on top of the Argon2 pass, so guessing is slow.
-async fn unwrap_key(passphrase: &str, wrapped: &Wrapped) -> Result<Key> {
+/// [`unwrap_key`], for a passphrase someone typed: every way of trying one
+/// comes through here, so the count of wrong ones is one count. A wrong one
+/// costs a second on top of the Argon2 pass, and past the limit, a wait during
+/// which none is checked.
+async fn checked(passphrase: &str, wrapped: &Wrapped) -> Result<Key> {
+    match LIMIT.attempt(&tries_path().await?, unwrap_key(passphrase, wrapped)).await {
+        Ok(key) => Ok(key),
+        Err(Refused::Waiting(left)) => bail!(too_many(left)),
+        Err(Refused::Wrong(wait)) => {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            match wait {
+                Some(wait) => bail!(too_many(wait)),
+                None => bail!("wrong passphrase"),
+            }
+        }
+        Err(Refused::Failed(e)) => Err(e),
+    }
+}
+
+/// The key `wrapped` seals, none where `passphrase` does not open it.
+async fn unwrap_key(passphrase: &str, wrapped: &Wrapped) -> Result<Option<Key>> {
     let passphrase = passphrase.to_string();
     let salt = base64::Engine::decode(&b64(), &wrapped.salt).context("vault.json is damaged")?;
     let sealed = base64::Engine::decode(&b64(), &wrapped.key).context("vault.json is damaged")?;
     let (memory, passes) = (wrapped.memory_kib, wrapped.passes);
     let kek = tokio::task::spawn_blocking(move || stretch(&passphrase, &salt, memory, passes)).await??;
-    let Ok(key) = open_with(&kek, b"dray-vault-key", &sealed) else {
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        bail!("wrong passphrase");
-    };
-    key.try_into().map_err(|_| anyhow::anyhow!("vault.json is damaged"))
+    let Ok(key) = open_with(&kek, b"dray-vault-key", &sealed) else { return Ok(None) };
+    key.try_into().map(Some).map_err(|_| anyhow::anyhow!("vault.json is damaged"))
 }
 
 fn stretch(passphrase: &str, salt: &[u8], memory_kib: u32, passes: u32) -> Result<Key> {

@@ -113,7 +113,10 @@ class StartPick(
     val effort: String?,
     val fast: Boolean,
     val worktree: Boolean,
-)
+) {
+    /** What makes two presses of Start the same one: `Store.startOnce`. */
+    val what: String get() = listOf(server, cwd, bot?.id, harness, text).joinToString("\n")
+}
 
 /**
  * The box a task starts from on a PR's or an issue's page: a bot or the reader's own task, the

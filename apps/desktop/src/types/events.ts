@@ -2703,12 +2703,11 @@ export type QueueChangedEvent = { sessionId: string, queued: Array<QueuedMessage
  * A prompt typed while a turn was running, held here until the turn reaches a
  * point where handing it to the CLI costs nothing.
  *
- * It is *not* persisted while it waits, and that is what makes cancelling it
+ * It is *not* logged while it waits, and that is what makes cancelling it
  * clean: the log is append-only, so a queued message written on arrival could
  * only be retracted with a tombstone event. Held here instead, a cancel leaves
- * no trace at all. Nothing is lost by waiting — the flush persists it, and the
- * only window where it exists solely in memory is one the user is still
- * allowed to take it back from.
+ * no trace at all. What the reader typed waits in a file of its own beside it
+ * (`store::save_queue`), so a stop loses nothing either.
  */
 export type QueuedMessage = { id: string, sessionId: string, 
 /**
@@ -3984,7 +3983,12 @@ perModel: Array<ModelUsage>, };
  */
 export type VaultState = "open" | "locked" | "no_passphrase";
 
-export type VaultStatus = { keeper: Keeper, state: VaultState, };
+export type VaultStatus = { keeper: Keeper, state: VaultState, 
+/**
+ * Milliseconds until a passphrase is checked again, after too many wrong
+ * ones. Set on an open vault too, whose Change passphrase waits with the rest.
+ */
+retryAfterMs?: number, };
 
 /**
  * What the composer's action row needs to decide which buttons it has, in one
@@ -4069,9 +4073,15 @@ export type WorktreeDisposition = {
  */
 exists: boolean, 
 /**
- * `git status --porcelain` lines: modified, staged, and untracked alike.
+ * Files the removal takes that no commit holds: `git status --porcelain`
+ * lines, plus `ignored_files`. Never 0 while `unchecked`: the phones and
+ * older apps read these two counts alone, and delete on a pair of zeros.
  */
 changedFiles: number, 
+/**
+ * How many of `changed_files` git ignores. Counted by [`ignored_files`].
+ */
+ignoredFiles: number, 
 /**
  * Commits **only this branch holds** — reachable from its HEAD and from
  * no other branch, remote or tag. That is the question the reader is
@@ -4086,8 +4096,21 @@ changedFiles: number,
  * A squash-merged PR still counts, since its commits are genuinely on no
  * other ref whatever landed on `main`. The CLI's own exit prompt has the
  * same blind spot; it over-warns, which is the safe direction.
+ *
+ * `submodule_commits` are in here too.
  */
 unpushedCommits: number, 
+/**
+ * How many of `unpushed_commits` sit in a submodule, whose repository is
+ * the worktree's own and goes with it.
+ */
+submoduleCommits: number, 
+/**
+ * Git could not say what the tree holds, so the counts mean nothing. A
+ * server from before this field missed ignored files and answered 0 where
+ * git failed, so its answer reads as unchecked too.
+ */
+unchecked: boolean, 
 /**
  * The reason string on git's own lock, when one is held by a **live**
  * process. `None` covers both the unlocked tree and the far commoner

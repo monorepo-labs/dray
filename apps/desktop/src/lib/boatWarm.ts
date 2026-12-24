@@ -96,7 +96,11 @@ export function warmBoat(target: BoatTarget, agent: BoatAgent) {
         if (h.dropped) return void ioFor(h.target).drop(placed.server).catch(() => {});
         if (held !== h) return;
         askAgent(h, true);
-        h.beat = setInterval(() => askAgent(h, true), AGENT_REFRESH_MS);
+        h.beat = setInterval(() => {
+          askAgent(h, true);
+          // One with no task yet is deleted once it reads ten minutes idle.
+          void invoke("note_woken", { brief: false }, placed.server).catch(() => {});
+        }, AGENT_REFRESH_MS);
       },
       () => {
         if (held === h) held = null;

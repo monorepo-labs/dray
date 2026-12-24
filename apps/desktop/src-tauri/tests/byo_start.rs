@@ -177,7 +177,7 @@ async fn connect(p: Provider, home: &std::path::Path) -> Conn {
     let account = Account::first(p);
     let c = Conn { account, key: fakes::KEY.into() };
     if p != Provider::Boat {
-        let id = c.create(Source::Image("stock"), "seed", p.default_size(), &[]).await.unwrap();
+        let id = c.create("seed", Source::Image("stock"), "seed", p.default_size(), &[]).await.unwrap();
         let _ = c.get(&id).await;
         c.wait_running(&id, Duration::from_secs(30)).await.unwrap();
         c.save_snapshot(&id, IMAGE).await.unwrap();

@@ -56,6 +56,13 @@ always the app's own build, so it is never asked.
 The shell is the user's login shell (`CommandBuilder::new_default_prog`), with
 `DRAY_SESSION_ID` set so `dray` typed there acts on that session.
 
+**On Windows the server answers the ConPTY's first question itself.** It asks
+where the cursor is (`ESC[6n`) and runs no shell until it hears. xterm would
+answer, but a tab an agent opens goes up unlit with no emulator, so `dray
+terminal run` there got nothing back. The query is answered as it is read and
+kept out of the tail and the events: a tab opened later would answer the one
+in its replay too, into a shell already running.
+
 ## The wire
 
 `terminal_open` starts or joins the shell and answers the raw tail (512KB) to
@@ -217,6 +224,12 @@ The app puts a tab an agent opened up unlit (`terminal_started`). `read` is a
 `vt100` screen model kept beside the tail, so it answers what the user sees;
 `run` types the command and Enter, then answers the output once it has gone
 quiet for 800ms, 30s at most. The base prompt of every harness names it.
+
+**Quiet counts only past the command's echo, and there can be two** (#2482,
+`answers`). Typed before the shell is at its prompt, as in any new terminal,
+the line is echoed by the tty and drawn once more after the prompt. That second
+echo read as output, so a command quiet for 800ms before printing answered
+without it.
 
 **A tab in the row on another machine is reached through that machine**
 (#2348). Picked from + on a bot's or task's row, it is a home terminal there,

@@ -98,6 +98,7 @@ pub mod remote_reports;
 pub mod remote_asks;
 pub mod secrets;
 pub mod vault;
+pub mod vault_tries;
 pub mod held_flags;
 pub mod library;
 pub mod routines;
@@ -419,8 +420,16 @@ async fn send_msg(
             // error, and may retry under the same id.
             if is_new_session && from_draft == Some(true) {
                 manager().undo_start(session_id).await;
+                return Err(e.into());
             }
-            return Err(e.into());
+            if !e.is::<session::KeptInChat>() {
+                return Err(e.into());
+            }
+            let kept = session::kept_outcome(session_id, is_new_session).await?;
+            if let Some(snap) = &kept.snapshot {
+                sink.emit(orchestration::SESSION_CREATED, &snap.index_item).ok();
+            }
+            return Ok(kept);
         }
     };
     if !analytics::client_counts() {
@@ -518,7 +527,11 @@ async fn start_pr_session(
             None,
             &sink,
         )
-        .await?;
+        .await;
+    let outcome = match outcome {
+        Err(e) if e.is::<session::KeptInChat>() => session::kept_outcome(&session_id, true).await?,
+        sent => sent?,
+    };
     let Some(item) = outcome.snapshot.map(|s| s.index_item) else {
         fail!("the session started but returned no index entry");
     };
@@ -997,15 +1010,10 @@ async fn session_keeps_children(session_id: &str) -> Result<bool, Fail> {
 /// branch on.
 #[cfg_attr(feature = "desktop", tauri::command)]
 async fn worktree_disposition(session_id: &str) -> Result<git::WorktreeDisposition, Fail> {
-    let item = store::get_session_index_item(session_id).await?;
-
-    let Some(item) = item.filter(|i| i.worktree_name.is_some()) else {
-        return Ok(git::WorktreeDisposition::default());
-    };
-
-    let path = store::worktree_path(&item.project_path, item.worktree_name.as_deref().unwrap());
-
-    Ok(git::worktree_disposition(&path, &item.project_path).await)
+    Ok(match store::get_session_index_item(session_id).await? {
+        Some(item) => session::worktree_cost(&item).await?,
+        None => git::WorktreeDisposition::default(),
+    })
 }
 
 /// Deletes the session's worktree and its branch, and moves the session to its
