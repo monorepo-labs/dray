@@ -5505,6 +5505,7 @@ version = "0.1.0"
 dependencies = [
  "rune",
  "ui-base",
+ "ui-text",
  "ui-theme",
 ]
 

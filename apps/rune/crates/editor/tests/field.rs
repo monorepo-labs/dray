@@ -1,14 +1,14 @@
 //! The field in Rune's own runtime: real keys, pastes, focus and composition.
 //! What React's `RichInput` does here was read off the page it runs on.
 
-#[path = "../fixtures/parse.rs"]
-mod parse;
+#[path = "../fixtures/draft.rs"]
+mod draft;
 
 use std::rc::Rc;
 
-use rune::{ClipboardContent, Cx, El, Env, Ime, Key, KeyEvent, Mods, Runtime, col, el};
-use ui_editor::{Editor, Field, Paste, hands_over, take_key};
-use ui_theme::{Palette, Theme};
+use rune::{ClipboardContent, Cx, El, Env, Ime, Key, KeyEvent, Mods, PhysicalInput, Runtime, col, el};
+use ui_editor::{Drawn, Editor, Field, Paste, hands_over, take_key};
+use ui_theme::{Palette, Theme, type_};
 
 struct State {
     editor: Editor,
@@ -17,19 +17,30 @@ struct State {
     carets: usize,
     asked: Vec<Paste>,
     asks: bool,
+    /// Whether Escape hands focus to the other element.
+    leaves: bool,
+    drawn: Option<Drawn>,
+    hidden: bool,
 }
 
 fn view(s: &State, _: &mut Cx<State>) -> El {
     let mut field = Field::new("editor", &s.editor, |s: &mut State| Some(&mut s.editor))
         .placeholder("Follow-up.")
         .on_change(|s, _| s.changes += 1)
-        .on_caret(|s, _| s.carets += 1);
+        .on_caret(|s, _| s.carets += 1)
+        .on_key(|s, ev, tx| {
+            let leaves = s.leaves && ev.key == Key::Escape;
+            if leaves {
+                tx.focus("other", false);
+            }
+            leaves
+        });
     if s.asks {
         field = field.on_paste(|s, paste, _| s.asked.push(paste));
     }
     col()
         .size(400.0, 300.0)
-        .child(field.build(&s.look))
+        .children((!s.hidden).then(|| field.build(&s.look)))
         .child(el().key("other").size(50.0, 50.0).focusable(true))
 }
 
@@ -38,12 +49,15 @@ struct App(Runtime<State>, f64);
 impl App {
     fn on(draft: &str) -> App {
         let state = State {
-            editor: Editor::with(Rc::new(parse::parse), draft),
+            editor: Editor::with(Rc::new(draft::parse), draft),
             look: Theme::new(Palette::Default, true, false),
             changes: 0,
             carets: 0,
             asked: Vec::new(),
             asks: false,
+            leaves: false,
+            drawn: None,
+            hidden: false,
         };
         let mut app = App(Runtime::new(state, view, (400.0, 300.0), Env::new(true, 1.0)), 0.0);
         app.frame();
@@ -94,6 +108,56 @@ impl App {
     fn paste(&mut self, text: &str) {
         self.0.paste(text);
         self.frame();
+    }
+
+    /// The middle of the field's `line`th line of three.
+    fn line_y(&self, line: f32) -> f32 {
+        let (_, middle) = self.0.find("editor").unwrap();
+        middle + (line - 1.0) * type_::PROMPT.line_height
+    }
+
+    fn down(&mut self, x: f32, y: f32) {
+        self.0.pointer_down(x, y);
+        self.frame();
+    }
+
+    fn up(&mut self, x: f32, y: f32) {
+        self.0.pointer_up(x, y);
+        self.frame();
+    }
+
+    fn shift_down(&mut self, x: f32, y: f32) {
+        let shift = Mods {
+            shift: true,
+            ..Mods::default()
+        };
+        self.0.physical_input(PhysicalInput::Modifiers(shift));
+        self.down(x, y);
+        self.0.physical_input(PhysicalInput::Modifiers(Mods::default()));
+    }
+
+    fn drag(&mut self, x: f32, y: f32) {
+        self.0.pointer_move(x, y);
+        self.frame();
+    }
+
+    fn click(&mut self, x: f32) {
+        let (_, y) = self.0.find("editor").unwrap();
+        self.down(x, y);
+        self.up(x, y);
+        // Or the next one counts as a double click.
+        self.1 += 5.0;
+        self.frame();
+    }
+
+    fn measure(&mut self) -> Drawn {
+        self.act(|_, tx| Editor::measure("editor", tx, |s: &mut State, drawn, _| s.drawn = Some(drawn)));
+        self.0.state.drawn.take().expect("measured")
+    }
+
+    /// How wide `text` is drawn, in an editor of its own.
+    fn measure_of(&self, text: &str) -> f32 {
+        App::on(text).measure().width
     }
 
     fn value(&self) -> &str {
@@ -188,6 +252,71 @@ fn a_click_says_where_the_caret_goes() {
     assert_eq!(app.now().1, 0);
 }
 
+/// The caret React left inside a tag must not decide where a click lands.
+#[test]
+fn a_click_past_a_closed_tag_lands_where_it_is_drawn() {
+    let draft = "see @src/components/a.ts and then some";
+    let mut landed = Vec::new();
+    for x in (0..=280).step_by(7) {
+        let mut plain = App::on(draft);
+        plain.focus("other");
+        plain.click(x as f32);
+
+        let mut inside = App::on(draft);
+        inside.act(|s, _| s.editor.set("", 0));
+        inside.act(move |s, _| s.editor.set(draft, 15));
+        assert_eq!(inside.now(), (draft, 15, vec![]));
+        inside.focus("other");
+        assert_eq!(inside.now(), (draft, 15, vec!["a.ts"]));
+        inside.click(x as f32);
+
+        assert_eq!(inside.now(), plain.now(), "at {x}");
+        assert!(inside.0.state.editor.focused());
+        landed.push(inside.now().1);
+    }
+    assert!(landed.is_sorted(), "{landed:?}");
+    assert_eq!((landed[0], landed[landed.len() - 1]), (0, draft.len()));
+}
+
+#[test]
+fn a_drag_goes_on_when_the_press_closes_a_tag() {
+    let mut app = App::on("one\ntwo\nsee @src/components/a.t");
+    app.typed("s");
+    assert_eq!(app.now().2, [""; 0]);
+    let y = app.line_y(0.0);
+    app.down(1.0, y);
+    assert_eq!(app.now(), ("one\ntwo\nsee @src/components/a.ts", 0, vec!["a.ts"]));
+    app.drag(390.0, y);
+    assert_eq!(app.0.state.editor.selection(), (0, 3));
+    app.up(390.0, y);
+    app.typed("x");
+    assert_eq!(app.value(), "x\ntwo\nsee @src/components/a.ts");
+}
+
+/// The text under the pointer moves as the tag closes, and the drag starts
+/// where the press landed in it.
+#[test]
+fn a_drag_back_over_a_tag_the_press_closed_takes_all_of_it() {
+    let draft = "see @src/components/a.ts and more";
+    let mut app = App::on("");
+    app.act(move |s, _| s.editor.set(draft, 15));
+    let (_, y) = app.0.find("editor").unwrap();
+    app.down(390.0, y);
+    assert_eq!(app.now(), (draft, draft.len(), vec!["a.ts"]));
+    // Reaching the tag opens it, under the pointer and mid-drag.
+    let mut opened = false;
+    for x in (1..390).rev().step_by(3) {
+        app.drag(x as f32, y);
+        opened |= app.now().2.is_empty();
+    }
+    assert!(opened);
+    app.drag(1.0, y);
+    app.up(1.0, y);
+    assert_eq!(app.0.state.editor.selection(), (0, draft.len()));
+    app.typed("x");
+    assert_eq!(app.value(), "x");
+}
+
 #[test]
 fn a_window_put_behind_closes_the_tag_being_typed() {
     let mut app = App::on("see @src/a.ts");
@@ -199,6 +328,12 @@ fn a_window_put_behind_closes_the_tag_being_typed() {
     app.focus("other");
     app.act(|s, _| s.editor.window_focused(true));
     assert!(!app.0.state.editor.focused());
+    // Behind before the focus asked for has landed.
+    app.act(|s, tx| {
+        s.editor.focus("editor", tx);
+        s.editor.window_focused(false);
+        assert!(!s.editor.focused());
+    });
 }
 
 #[test]
@@ -240,6 +375,229 @@ fn escape_does_not_take_the_focus() {
     assert_eq!(app.now(), ("see @src/a.tsxy", 15, vec![]));
     app.focus("other");
     assert!(!app.0.state.editor.focused());
+}
+
+/// Rune picks a selection up to be dragged away only where nothing hears the press.
+#[test]
+fn a_press_on_the_selection_picks_it_up() {
+    let mut app = App::on("hello world");
+    app.cmd('a', false);
+    let (_, y) = app.0.find("editor").unwrap();
+    app.down(20.0, y);
+    assert_eq!(app.0.state.editor.selection(), (0, 11));
+}
+
+/// One tag closes and another opens, either side of where the drag starts.
+#[test]
+fn a_drag_from_the_edge_of_a_tag_takes_the_whole_tag() {
+    let draft = "@src/a.ts x @src/b.ts";
+    let mut app = App::on("");
+    app.act(move |s, _| s.editor.set(draft, 4));
+    assert_eq!(app.now(), (draft, 4, vec!["b.ts"]));
+    let (_, y) = app.0.find("editor").unwrap();
+    // The first place from the left that is the chip's own edge.
+    let edge = (0..390).map(|x| x as f32).find(|&x| {
+        let mut probe = App::on("");
+        probe.act(move |s, _| s.editor.set(draft, 4));
+        probe.down(x, y);
+        probe.now().1 == 12
+    });
+    let edge = edge.expect("an edge");
+    app.down(edge, y);
+    assert_eq!(app.now(), (draft, 12, vec!["a.ts"]));
+    app.drag(390.0, y);
+    app.up(390.0, y);
+    assert_eq!(app.0.state.editor.selection(), (12, 21));
+}
+
+#[test]
+fn a_shift_click_takes_from_the_caret_there_was() {
+    for (caret, x, want) in [(11, 390.0, (11, 11)), (0, 0.0, (0, 0)), (5, 390.0, (5, 11))] {
+        let mut app = App::on("hello world");
+        for _ in caret..11 {
+            app.press(Key::Left);
+        }
+        assert_eq!(app.now().1, caret);
+        app.focus("other");
+        let (_, y) = app.0.find("editor").unwrap();
+        app.shift_down(x, y);
+        app.up(x, y);
+        assert_eq!(app.0.state.editor.selection(), want);
+    }
+}
+
+/// The tag the caret was left in opens, as by any other way back.
+#[test]
+fn a_shift_click_on_the_caret_opens_its_tag() {
+    let draft = "see @src/a.ts now";
+    let mut app = App::on("");
+    app.act(move |s, _| s.editor.set(draft, 10));
+    app.focus("other");
+    let edge = app.measure_of("see ") + 1.0;
+    let (_, y) = app.0.find("editor").unwrap();
+    app.shift_down(edge, y);
+    app.up(edge, y);
+    assert_eq!(app.now(), (draft, 4, vec![]));
+    assert_eq!(app.0.state.editor.selection(), (4, 4));
+}
+
+/// The field can go and come back without a word of its focus.
+#[test]
+fn a_click_on_a_field_shown_again_lands_where_it_is_drawn() {
+    let draft = "see @src/components/a.ts and then some";
+    for escape in [false, true] {
+        let mut app = App::on("");
+        app.act(move |s, _| s.editor.set(draft, 15));
+        app.0.state.hidden = true;
+        if escape {
+            app.press(Key::Escape);
+        }
+        app.act(|_, _| {});
+        app.0.state.hidden = false;
+        app.act(|_, _| {});
+        app.click(390.0);
+        assert_eq!(app.now(), (draft, draft.len(), vec!["a.ts"]), "escape {escape}");
+        app.focus("other");
+        assert!(!app.0.state.editor.focused());
+    }
+}
+
+/// The field went as Escape was pressed, so the focus asked back never came.
+#[test]
+fn a_focus_after_one_that_never_came_back_still_pastes() {
+    let mut app = App::on("ab");
+    app.0.state.hidden = true;
+    app.press(Key::Escape);
+    app.frame();
+    app.frame();
+    app.0.state.hidden = false;
+    app.act(|s, tx| {
+        let mods = Mods {
+            cmd: true,
+            ..Mods::default()
+        };
+        let key = KeyEvent {
+            key: Key::Command('v'),
+            mods,
+        };
+        assert!(take_key(&mut s.editor, "editor", &key, tx));
+    });
+    assert_eq!(app.0.take_paste_requests().len(), 1);
+}
+
+#[test]
+fn escape_does_not_drop_the_selection() {
+    let mut app = App::on("hello world");
+    app.cmd('a', false);
+    app.press(Key::Escape);
+    app.frame();
+    assert_eq!(app.0.state.editor.selection(), (0, 11));
+    app.typed("x");
+    assert_eq!(app.now(), ("x", 1, vec![]));
+    // Only that one time.
+    app.cmd('a', false);
+    app.focus("other");
+    app.focus("editor");
+    assert_eq!(app.0.state.editor.selection(), (0, 0));
+}
+
+#[test]
+fn an_escape_kept_to_move_the_focus_leaves_the_editor() {
+    let mut app = App::on("see @src/a.ts");
+    app.typed("x");
+    app.0.state.leaves = true;
+    app.press(Key::Escape);
+    app.frame();
+    assert!(!app.0.state.editor.focused());
+    assert_eq!(app.now().2, ["a.tsx"]);
+}
+
+/// React mounts a box per session, and each keeps its own focus.
+#[test]
+fn an_editor_swapped_for_another_leaves_its_focus_behind() {
+    struct Two {
+        editors: [Editor; 2],
+        on: usize,
+        look: Theme,
+    }
+    const KEYS: [&str; 2] = ["editor/one", "editor/two"];
+    fn view(s: &Two, _: &mut Cx<Two>) -> El {
+        let on = s.on;
+        let field = Field::new(KEYS[on], &s.editors[on], move |s: &mut Two| Some(&mut s.editors[on]));
+        col().size(400.0, 300.0).child(field.build(&s.look))
+    }
+    let editor = |draft: &str| Editor::with(Rc::new(draft::parse), draft);
+    let state = Two {
+        editors: [editor("see @src/a.ts"), editor("and @src/b.ts")],
+        on: 0,
+        look: Theme::new(Palette::Default, true, false),
+    };
+    let mut app = Runtime::new(state, view, (400.0, 300.0), Env::new(true, 1.0));
+    let mut time = 0.0;
+    let mut go = |app: &mut Runtime<Two>, on: usize| {
+        app.update(move |s, tx| {
+            s.on = on;
+            s.editors[on].focus(KEYS[on], tx);
+        });
+        for _ in 0..3 {
+            time += 0.05;
+            app.frame(time);
+        }
+    };
+    go(&mut app, 0);
+    assert!(app.state.editors[0].focused());
+    go(&mut app, 1);
+    let focused = |app: &Runtime<Two>| app.state.editors.each_ref().map(Editor::focused);
+    assert_eq!(focused(&app), [false, true]);
+    app.paste("!");
+    go(&mut app, 1);
+    // A window coming back tells every editor, and only one is being typed in.
+    app.update(|s, _| s.editors.iter_mut().for_each(|e| e.window_focused(true)));
+    assert_eq!(focused(&app), [false, true]);
+    assert_eq!(
+        app.state.editors.each_ref().map(Editor::value),
+        ["see @src/a.ts", "and @src/b.ts!"]
+    );
+    go(&mut app, 0);
+    assert_eq!(focused(&app), [true, false]);
+}
+
+/// What the composer needs to choose between one line and two rows.
+#[test]
+fn says_how_much_room_the_draft_takes() {
+    let mut app = App::on("");
+    assert_eq!(app.measure(), Drawn::default());
+
+    app.typed("hello");
+    let word = app.measure();
+    assert_eq!(word.lines, 1);
+    app.typed(" hello");
+    let both = app.measure();
+    assert!(both.width > 2.0 * word.width, "{word:?} {both:?}");
+
+    app.press(Key::Enter);
+    let broken = app.measure();
+    assert_eq!(broken.lines, 2);
+    app.typed("a");
+    let two = app.measure();
+    assert_eq!(two.lines, 2);
+    assert!(two.width >= both.width, "{both:?} {two:?}");
+
+    app.act(|s, _| s.editor.write("word ".repeat(40)));
+    let wrapped = app.measure();
+    assert!(wrapped.lines > 2 && wrapped.width <= 400.0, "{wrapped:?}");
+
+    // A chip counts with the room around its face.
+    app.act(|s, _| s.editor.write("@src/a.ts"));
+    app.focus("other");
+    let chip = app.measure();
+    app.focus("editor");
+    app.act(|s, _| s.editor.write("a.ts"));
+    let face = app.measure();
+    assert_eq!(chip.lines, 1);
+    // Four points either side, and its text a notch smaller.
+    let want = face.width * 0.94 + 8.0;
+    assert!((chip.width - want).abs() <= 1.0, "{chip:?} {face:?}");
 }
 
 #[test]
