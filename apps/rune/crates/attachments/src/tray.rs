@@ -7,7 +7,7 @@ use rune::{Image, ImageCache, ImageLimits, Tx, probe_raster};
 use ui_base::store::place::LOCAL;
 use ui_base::{App, error_text, json};
 
-use crate::{Pick, call_on, pick_paths, uploads};
+use crate::{Pick, pick_paths, uploads};
 
 /// One file in a tray. `picture` is there for an image sent as pixels.
 #[derive(Clone)]
@@ -84,7 +84,7 @@ pub fn add(
     }
     let key = key.map(str::to_string);
     let args = json!({ "paths": paths });
-    call_on(app, LOCAL, "read_attachments", args, tx, move |app, reply, tx| {
+    app.call_to(Some(LOCAL), "read_attachments", args, move |app, reply, tx| {
         let found = reply.and_then(|r| serde_json::from_value::<Vec<Attachment>>(r).map_err(|e| e.to_string().into()));
         let found = match found {
             Ok(found) => found,
