@@ -56,6 +56,14 @@ reads and drives it over the same WebSocket the desktop and iOS use
   (`Store.outlive`, #2455). A composition's own scope ends with it, which cut
   the call off halfway: words unsent, or sent and still in the box. The store
   empties the box and says which chats have a send out.
+- **A lost answer is not a refusal** (`store/StoreLost.kt`, #2489, iOS's
+  `unsure`): `DrayError.answered` says the server itself refused, and anything
+  else leaves it open whether the call was carried out. So the same words sent
+  again ask the session's log and its queue first, a start again asks for the
+  session the last one was to make, and a draft is saved again under the same
+  id. Its box empties, and "Couldn't send" goes, as soon as the words are seen
+  in the chat. A prompt taken back whose answer was lost returns to the box on
+  the next read, where it is neither waiting nor sent.
 - **Settled sessions are read once per connection** (#2411), after the
   transcripts, and again as the settled view opens: every one of them, so never
   each time the list shows. `session_changed` keeps them current between.
