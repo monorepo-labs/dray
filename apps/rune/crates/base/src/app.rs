@@ -16,7 +16,7 @@ use ui_wire::{Reply, Signal, Wire, error_text};
 
 use crate::appearance::Looks;
 use crate::reach::Reach;
-use crate::{Action, Cover, Page, PanelTab, Part, Place, Prefs, TabFacts, View};
+use crate::{Action, Cover, OpenRuns, Page, PanelTab, Part, Place, Prefs, TabFacts, View};
 
 /// Where the reader is.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -64,6 +64,7 @@ pub struct App {
     /// Which machine a task runs on, shared by whatever starts or draws one.
     pub cloud: Cloud,
     pub menu: Option<OpenMenu>,
+    pub runs: OpenRuns,
     pub window: Cell<WindowFacts>,
     /// Now, in milliseconds. Fixed in a snapshot, so times read the same every run.
     pub now: i64,
@@ -98,6 +99,7 @@ impl App {
             nav: Nav::default(),
             prefs: Prefs::default(),
             menu: None,
+            runs: OpenRuns::default(),
             window: Cell::default(),
             now: crate::fixture::NOW,
             parts: &[],
@@ -372,6 +374,17 @@ impl App {
         }
         if self.store.seen(id) {
             self.send("mark_session_read", json!({ "sessionId": id, "read": true }));
+        }
+    }
+
+    /// Closes a run's tab. One closed while on screen leaves its session on the chat.
+    pub fn close_run(&mut self, session: &str, run: &str) {
+        self.runs.close(session, run);
+        if self.nav.view == View::Run
+            && self.nav.session.as_deref() == Some(session)
+            && self.runs.lit(session).is_none()
+        {
+            self.nav.view = View::Chat;
         }
     }
 
