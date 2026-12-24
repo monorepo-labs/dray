@@ -13,9 +13,10 @@ use crate::read;
 pub struct Questions(HashMap<String, Vec<OpenQuestion>>);
 
 impl Questions {
-    /// The server's whole list. One too old to keep questions sends none.
-    pub(crate) fn connected(&mut self, all: &Value) {
-        self.0.clear();
+    /// A server's whole list, for the sessions that are `its`. One too old to
+    /// keep questions sends none.
+    pub(crate) fn connected(&mut self, all: &Value, its: impl Fn(&str) -> bool) {
+        self.0.retain(|id, _| !its(id));
         for question in asked(all) {
             self.0.entry(question.session_id.clone()).or_default().push(question);
         }

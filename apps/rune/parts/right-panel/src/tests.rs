@@ -201,7 +201,9 @@ fn older_turns_landing_open_nothing() {
     open(&mut app, "idle", &[], Some(100));
     let older = event_json("idle", "old", 0, list(&["a"]));
     let page = json!({ "events": [older], "olderBefore": 40 });
-    app.store.land_older("idle", Ok(page));
+    app.answers(&[("get_session_page", page)]);
+    app.read_older("idle");
+    assert_eq!(app.store.chats["idle"].older_before, Some(40));
     settle(&mut app);
     assert!(app.part::<State>().unwrap().todos.is_some());
     assert_eq!(app.nav.panel, None);

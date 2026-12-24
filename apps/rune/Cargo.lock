@@ -3141,6 +3141,8 @@ dependencies = [
 name = "part-tabs"
 version = "0.1.0"
 dependencies = [
+ "dray-proto",
+ "log",
  "rune",
  "serde_json",
  "ui-base",
@@ -5639,6 +5641,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sys-locale",
+ "ui-turns",
+ "uuid",
  "writeable",
 ]
 
