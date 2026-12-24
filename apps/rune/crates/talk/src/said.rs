@@ -24,6 +24,7 @@ use ui_text::highlight::{
 use ui_text::mention::mention_path;
 
 use crate::Talk;
+use crate::commands::commands;
 use crate::lit::lit;
 use crate::reactions::reaction_badge;
 use crate::reply::{Reply, quote_width, reply_quote};
@@ -241,10 +242,10 @@ fn sender(app: &App, from: &MessageSender, widest: f32) -> El {
     kit::focus_ring(look, e)
 }
 
-/// A task named in a chat: ⌘-click goes to it alone.
+/// Opens a task a message names. ⌘ asks for nothing more here, as it does on a
+/// line about one.
 fn open_task(app: &mut App, id: String, tx: &mut Tx) {
-    let alone = is_mod(tx.mods());
-    app.act(Action::OpenTask { id, alone }, tx);
+    app.act(Action::OpenTask { id, alone: false }, tx);
 }
 
 /// What a bubble is painted with: the palette's own, and a brand's over it.
@@ -315,18 +316,21 @@ pub(crate) fn bubble(app: &App, of: Bubble, run: Run, paint: &Paint) -> El {
     };
     let more = clipped.then(|| {
         let (label, id) = (if open { "Show less" } else { "Show more" }, of.id.to_string());
-        let e = text(label)
-            .key("more")
+        let word = text(label)
             .font(type_::UI)
             .color(ink)
+            .group_opacity(0.7, 1.0)
+            .group_motion(kit::TRANSITION, kit::TRANSITION);
+        let e = row()
+            .key("more")
+            .child(word)
             .role("button")
+            .label(label)
             .expanded(open)
             .cursor(Cursor::Pointer)
             .self_start()
             .mt(4.0)
             .hover_group_pointer()
-            .group_opacity(0.7, 1.0)
-            .group_motion(kit::TRANSITION, kit::TRANSITION)
             .on_press(move |app: &mut App| {
                 let opened = &mut app.part_mut::<Talk>().opened;
                 if !opened.remove(&id) {
@@ -365,7 +369,7 @@ fn words(app: &App, of: &Said, body: &str, paint: &Paint) -> Run {
     let is_bot = |id: &str| app.store.bots.iter().any(|b| b.id == id);
     let is_tracker = |id: &str| issues.all().iter().any(|p| p.id == id);
     let known = Known {
-        commands: None,
+        commands: commands(app, of.session),
         claims: &claims,
         bot: &is_bot,
         tracker: &is_tracker,

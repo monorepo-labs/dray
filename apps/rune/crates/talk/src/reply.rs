@@ -8,9 +8,8 @@ use ui_base::faces::{Avatar, Face};
 use ui_base::icons::lucide;
 use ui_base::kit::{self, question_glyph};
 use ui_base::theme::fade;
-use ui_base::{Action, App, radius, shell::COLUMN, type_};
+use ui_base::{Action, App, radius, shell::COLUMN, take_reply, type_};
 
-use crate::Talk;
 use crate::lit::lit;
 use crate::reactions::{PAST_BADGE, hover_button};
 use crate::swipe::swipe_reply;
@@ -21,23 +20,8 @@ pub type Reply = Rc<dyn Fn(&mut App, &mut Tx)>;
 /// Puts `reply` in `session`'s composer, replacing any earlier one, and the
 /// caret with it.
 pub fn set_reply(app: &mut App, session: &str, reply: ReplyRef, tx: &mut Tx) {
-    app.part_mut::<Talk>().replying.insert(session.into(), reply);
+    ui_base::set_reply(app, session, reply);
     app.act(Action::FocusComposer, tx);
-}
-
-/// What `session`'s composer is replying to.
-pub fn read_reply<'a>(app: &'a App, session: &str) -> Option<&'a ReplyRef> {
-    app.part::<Talk>()?.replying.get(session)
-}
-
-pub fn clear_reply(app: &mut App, session: &str) {
-    take_reply(app, session);
-}
-
-/// Takes the reply out as its message is sent. Put it back with [`set_reply`]
-/// if that fails, unless there is a newer one by then.
-pub fn take_reply(app: &mut App, session: &str) -> Option<ReplyRef> {
-    app.part_mut::<Talk>().replying.remove(session)
 }
 
 /// The hover button beside a message's React. `past` where the reader's badge
@@ -86,7 +70,7 @@ fn mark(app: &App, reply: &ReplyRef, size: f32) -> Option<El> {
 /// The composer's strip while `session` replies: what to, and a cross to stop.
 /// `None` while it replies to nothing.
 pub fn reply_strip(app: &App, session: &str) -> Option<El> {
-    let reply = read_reply(app, session)?;
+    let reply = ui_base::reply(app, session)?;
     let look = app.look();
     let c = &look.c;
     let of = session.to_string();
@@ -114,7 +98,7 @@ pub fn reply_strip(app: &App, session: &str) -> Option<El> {
                 .group_color(c.foreground),
         )
         .on_press(move |app: &mut App, tx: &mut Tx| {
-            clear_reply(app, &of);
+            take_reply(app, &of);
             app.act(Action::FocusComposer, tx);
         });
     let gap = need.is_none().then(|| row().grow(1.0).ml(-8.0));
@@ -150,12 +134,9 @@ pub(crate) fn quote_width(reply: &ReplyRef) -> f32 {
 /// press jumps to the original where `jump` can.
 pub fn reply_quote(app: &App, reply: &ReplyRef, ink: rune::Color, jump: Option<Reply>) -> El {
     let look = app.look();
-    let e = row()
-        .key("quote")
-        .role("button")
-        .label(reply.text.clone())
-        .mx(-4.0)
-        .mb(6.0)
+    let fill = row()
+        .grow(1.0)
+        .shrink()
         .gap(6.0)
         .items_center()
         .radius(radius::LG)
@@ -171,14 +152,26 @@ pub fn reply_quote(app: &App, reply: &ReplyRef, ink: rune::Color, jump: Option<R
                 .grow(1.0)
                 .shrink(),
         );
+    // The press and the group stand round what they brighten: an element is
+    // never in its own group.
+    let e = row()
+        .key("quote")
+        .role("button")
+        .label(reply.text.clone())
+        .mx(-4.0)
+        .mb(6.0)
+        .radius(radius::LG);
     let Some(jump) = jump else {
-        return e.layer_opacity(0.85).disabled(true).inert();
+        return e.child(fill.layer_opacity(0.85)).disabled(true).inert();
     };
-    let e = e
-        .hover_group_pointer()
+    let fill = fill
         .group_opacity(0.85, 1.0)
+        .group_motion(kit::TRANSITION, kit::TRANSITION)
         .hover_fill(fade(ink, 0.16))
-        .hover_motion(kit::TRANSITION, kit::TRANSITION)
+        .hover_motion(kit::TRANSITION, kit::TRANSITION);
+    let e = e
+        .child(fill)
+        .hover_group_pointer()
         .cursor(Cursor::Pointer)
         .on_press(move |app: &mut App, tx: &mut Tx| jump(app, tx));
     kit::focus_ring(look, e)
@@ -205,10 +198,9 @@ mod tests {
         set_reply(&mut app, "a", to("one"), tx);
         set_reply(&mut app, "a", to("two"), tx);
         set_reply(&mut app, "b", to("three"), tx);
-        assert_eq!(read_reply(&app, "a").map(|r| r.text.as_str()), Some("two"));
+        assert_eq!(ui_base::reply(&app, "a").map(|r| r.text.as_str()), Some("two"));
         assert_eq!(take_reply(&mut app, "a").map(|r| r.text), Some("two".into()));
-        assert!(read_reply(&app, "a").is_none(), "sent, and gone");
-        clear_reply(&mut app, "b");
-        assert!(read_reply(&app, "b").is_none());
+        assert!(ui_base::reply(&app, "a").is_none(), "sent, and gone");
+        assert_eq!(ui_base::reply(&app, "b").map(|r| r.text.as_str()), Some("three"));
     }
 }

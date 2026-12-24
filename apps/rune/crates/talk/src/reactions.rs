@@ -70,8 +70,7 @@ pub fn reaction_badge(app: &App, emoji: &str, mine: bool) -> El {
     let who = if mine { "You" } else { "Bot" };
     let still = app.window.get().reduced_motion;
     let badge = row()
-        // By the emoji, so a new one comes in as the first did.
-        .key(format!("badge/{emoji}"))
+        .key("badge")
         .role("img")
         .label(format!("{who} reacted: {}", label(emoji)))
         .size(BADGE, BADGE)
@@ -98,7 +97,6 @@ pub(crate) const PAST_BADGE: f32 = 28.0;
 /// and always by the keyboard.
 pub(crate) fn hover_button(look: &Look, name: &'static str, glyph: &'static rune::Icon, open: bool) -> El {
     let c = &look.c;
-    let ink = if open { c.foreground } else { c.muted_foreground };
     let e = row()
         .key(name)
         .role("button")
@@ -112,7 +110,7 @@ pub(crate) fn hover_button(look: &Look, name: &'static str, glyph: &'static rune
         .hover_group_pointer()
         .child(
             icon(glyph, 16.0)
-                .color(ink)
+                .color(c.muted_foreground)
                 .group_color(c.foreground)
                 .group_motion(kit::TRANSITION, kit::TRANSITION),
         );

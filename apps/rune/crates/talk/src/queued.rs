@@ -13,6 +13,7 @@ use ui_markdown::{Ink, Run, inline_mark};
 use ui_pictures::{Picture, Root, Side, image_row};
 use ui_text::highlight::{Kind, Known, highlight_segments, split_mention, with_line_breaks};
 
+use crate::commands::commands;
 use crate::said::{Bubble, Paint, bubble};
 
 /// Whether the agent can be told to take the queue at once. Only these two:
@@ -58,7 +59,7 @@ pub fn queued(app: &App, session: &str, column: f32, root: Option<&Root>) -> Opt
                 quote: None,
                 links: None,
             };
-            bubble(app, holds, words(app, &body, &paint), &paint)
+            bubble(app, holds, words(app, session, &body, &paint), &paint)
         });
         let message = col().w_full().items_end().gap(6.0).layer_opacity(0.55);
         col()
@@ -73,12 +74,12 @@ pub fn queued(app: &App, session: &str, column: f32, root: Option<&Root>) -> Opt
 }
 
 /// `body` in the marks its sent bubble will draw, with nothing to press yet.
-fn words(app: &App, body: &str, paint: &Paint) -> Run {
+fn words(app: &App, session: &str, body: &str, paint: &Paint) -> Run {
     let is_bot = |id: &str| app.store.bots.iter().any(|b| b.id == id);
     let issues = ui_issues::data(app).plugins();
     let is_tracker = |id: &str| issues.all().iter().any(|p| p.id == id);
     let known = Known {
-        commands: None,
+        commands: commands(app, session),
         claims: &[],
         bot: &is_bot,
         tracker: &is_tracker,

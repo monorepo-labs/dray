@@ -2,6 +2,7 @@
 //! reaction, the tasks and bots it names, and the reader's own words
 //! (`Replies.tsx`, `Reactions.tsx`, `PartyChip.tsx`, `UserMessage.tsx`).
 
+mod commands;
 mod gesture;
 mod ink;
 mod lit;
@@ -12,28 +13,30 @@ mod reply;
 mod said;
 mod swipe;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-use ui_base::dray_core::events::ReplyRef;
+use ui_base::App;
 
+pub use commands::ask_commands;
 pub use lit::{light, lit};
 pub use party::{Party, party_chip};
 pub use queued::queued;
 pub use reactions::{REACTIONS, React, react_button, reaction_badge, reader_reactions};
-pub use reply::{
-    Reply, clear_reply, read_reply, reply_beside, reply_button, reply_quote, reply_strip, set_reply, take_reply,
-};
+pub use reply::{Reply, reply_beside, reply_button, reply_quote, reply_strip, set_reply};
 pub use said::{Jump, Said, said};
 pub use swipe::swipe_reply;
 
 /// What the crate remembers of the chats on screen.
 #[derive(Default)]
 pub struct Talk {
-    /// What each session's composer is replying to. Not saved: a reply is a
-    /// moment's intent, not text worth keeping.
-    replying: HashMap<String, ReplyRef>,
     /// Long messages shown whole, by event.
     opened: HashSet<String>,
+    commands: commands::Commands,
     lit: lit::Lit,
     swipe: swipe::Swiping,
+}
+
+/// Cuts every long message short again, as a chat left and come back to is.
+pub fn fold_all(app: &mut App) {
+    app.part_mut::<Talk>().opened.clear();
 }
