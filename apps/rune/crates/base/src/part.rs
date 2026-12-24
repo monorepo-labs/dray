@@ -47,6 +47,18 @@ pub enum PanelTab {
     More,
 }
 
+/// What the panel has to know of a tab before it draws it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TabFacts {
+    /// Drawn after the tab's name.
+    pub count: Option<usize>,
+    /// The panel opens on it where the reader has picked none: an open pull request.
+    pub leads: bool,
+    /// Whether it is reading now. `None` where it has nothing to re-read, which
+    /// draws no Refresh.
+    pub refreshing: Option<bool>,
+}
+
 /// A spot on screen some part fills. Whoever draws the frame asks for it by
 /// name, so a part can be written, or be missing, without its neighbours knowing.
 #[derive(Clone, Copy)]
@@ -59,6 +71,17 @@ pub enum Place<'a> {
     SidebarFoot,
     Page(Page),
     View(View, &'a str),
+    /// Diff or Files on a session other than the one on screen, its side column
+    /// led by [`Place::PickTarget`] with the same `tab`.
+    Picked {
+        view: View,
+        tab: &'a str,
+        /// Where Files keeps this tab's open files.
+        store: &'a str,
+        session: &'a str,
+    },
+    /// The row that says which session a picked tab shows, and changes it.
+    PickTarget(&'a str),
     /// The panel beside a session's chat, with its tabs. Its body is a [`Place::Panel`].
     RightPanel(&'a str),
     Panel(PanelTab, &'a str),
@@ -128,8 +151,9 @@ pub enum Action {
     Notice(String),
     /// A merge the reader pressed went through.
     Merged,
-    /// Read a panel tab again: the panel's one Refresh button, and its shortcut.
-    Refresh(PanelTab),
+    /// Read again what that tab of the panel shows, for the session on screen or
+    /// the row a page has open.
+    RefreshPanel(PanelTab),
     Terminal(TermAct),
     /// Bring the sign-in gate up over the app (`askSignIn`).
     SignIn,
@@ -189,6 +213,12 @@ pub trait Part: Sync {
     /// Draws `place`, or `None` where it is not this part's. Runs on every
     /// redraw: no I/O, and anything long goes behind `rune::memo`.
     fn draw(&self, place: Place, app: &App) -> Option<El> {
+        None
+    }
+
+    /// What the right panel needs to know of `tab` for `session`, or `None` where
+    /// this part has nothing in it. An empty `session` asks of a page's panel.
+    fn panel_tab(&self, tab: PanelTab, session: &str, app: &App) -> Option<TabFacts> {
         None
     }
 

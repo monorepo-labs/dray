@@ -15,7 +15,7 @@ use ui_turns::Transcript;
 use ui_wire::{Reply, Signal, Wire, error_text};
 
 use crate::reach::Reach;
-use crate::{Action, Cover, Page, PanelTab, Part, Place, Prefs, Shortcut, View, pressed};
+use crate::{Action, Cover, Page, PanelTab, Part, Place, Prefs, Shortcut, TabFacts, View, pressed};
 
 /// Where the reader is.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -210,6 +210,11 @@ impl App {
     /// What every part has to put there.
     pub fn draw_all(&self, place: Place) -> Vec<El> {
         self.parts.iter().filter_map(|p| p.draw(place, self)).collect()
+    }
+
+    /// What the first part with something in that tab says of it.
+    pub fn panel_tab(&self, tab: PanelTab, session: &str) -> Option<TabFacts> {
+        self.parts.iter().find_map(|p| p.panel_tab(tab, session, self))
     }
 
     /// The part whose full-window page is on top, if one is up.
