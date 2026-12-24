@@ -582,6 +582,9 @@ pub enum Action {
     SendPrompt(String),
     /// Count something. It goes unanswered, and a failure is never said.
     Report(Report),
+    /// A task picked in a bot's "Waiting on you": light the bot's reply to its
+    /// last report in the chat on screen, or open the task where there is none.
+    LightTask(String),
 }
 
 /// A call the server refused, or that never reached it.

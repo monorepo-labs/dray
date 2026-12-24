@@ -78,6 +78,7 @@ ui-plugins = { path = "crates/plugins" }
 ui-prs = { path = "crates/prs" }
 ui-settings-rows = { path = "crates/settings-rows" }
 ui-signin = { path = "crates/signin" }
+ui-talk = { path = "crates/talk" }
 ui-term = { path = "crates/term" }
 ui-text = { path = "crates/text" }
 ui-vault = { path = "crates/vault" }

@@ -95,6 +95,7 @@ impl Draw<'_> {
         let c = &self.look.c;
         let drawn: Vec<Row> = rows(table).iter().map(|line| self.table_row(line, ink)).collect();
         let widths = columns(&drawn);
+        self.widen(|| widths.iter().sum::<f32>() + 2.0);
         let lines = drawn.into_iter().map(|line| {
             let mut at = 0;
             let cells = line.cells.into_iter().map(|cell| {
@@ -186,6 +187,7 @@ impl Draw<'_> {
             let place = Place {
                 room: CAP,
                 column: true,
+                indent: 0.0,
                 ..self.place.get()
             };
             let blocks = self.within(place, || self.flow_other(&cell.kids, ink, Copying::Cell { first }));
