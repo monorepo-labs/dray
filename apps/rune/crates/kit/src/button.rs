@@ -1,4 +1,5 @@
 use rune::{Cursor, El, Icon, icon, row, text};
+use ui_icons::lucide;
 use ui_theme::{fade, mix, radius, type_};
 
 use crate::{Look, focus_ring, shadows};
@@ -11,6 +12,8 @@ pub enum Variant {
     Secondary,
     Ghost,
     Destructive,
+    /// `AlertDialogAction`'s `destructive`: solid red, for the one button that does the thing.
+    Danger,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,6 +58,7 @@ pub struct Button {
     icon_size: Option<f32>,
     muted: bool,
     disabled: bool,
+    busy: bool,
     open: Option<bool>,
 }
 
@@ -71,6 +75,7 @@ impl Button {
             icon_size: None,
             muted: false,
             disabled: false,
+            busy: false,
             open: None,
         }
     }
@@ -122,6 +127,13 @@ impl Button {
         self
     }
 
+    /// Its work is under way: `Loader2` turning before the label, no press, and
+    /// full strength, since the spinner is the state.
+    pub fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
+        self
+    }
+
     /// A menu's trigger: holds the hover fill while open, and does not dip when pressed.
     pub fn menu_open(mut self, open: bool) -> Self {
         self.open = Some(open);
@@ -152,6 +164,7 @@ impl Button {
                 let (rest, over) = if look.dark { (0.2, 0.3) } else { (0.1, 0.2) };
                 (fade(c.destructive, rest), fade(c.destructive, over), c.destructive)
             }
+            Variant::Danger => (c.destructive, fade(c.destructive, 0.9), rune::Color::WHITE),
         };
         let rest_ink = if self.muted { c.muted_foreground } else { ink };
         let held = self.open == Some(true);
@@ -164,12 +177,14 @@ impl Button {
             .gap(gap)
             .radius(corner)
             .fill(if held { hover } else { fill })
-            .hover_fill(hover)
-            .hover_group()
-            .cursor(Cursor::Pointer);
+            .hover_group();
+        // `disabled:pointer-events-none`: a busy one answers no hover either.
+        if !self.busy {
+            e = e.hover_fill(hover).cursor(Cursor::Pointer);
+        }
         e = if self.size.square() { e.w(height) } else { e.px(pad) };
         e = match self.variant {
-            Variant::Default => shadows(e, look.shadow("--shadow-button")),
+            Variant::Default | Variant::Danger => shadows(e, look.shadow("--shadow-button")),
             Variant::Secondary => shadows(e, look.shadow("--shadow-surface")),
             Variant::Outline => e.border(1.0, if look.dark { c.input } else { c.border }),
             _ => e,
@@ -181,7 +196,10 @@ impl Button {
                 e.color(ink)
             }
         };
-        if let Some(i) = self.icon {
+        if self.busy {
+            let loader = icon(&lucide::LOADER2, self.icon_size.unwrap_or(glyph));
+            e = e.child(tint(loader).looping(rune::LoopSpec::rotation(1.0)));
+        } else if let Some(i) = self.icon {
             e = e.child(tint(icon(i, self.icon_size.unwrap_or(glyph))));
         }
         let name = self.name.or_else(|| self.label.clone());
@@ -201,7 +219,9 @@ impl Button {
             Some(open) => e.expanded(open),
             None => e.press_offset(0.0, 1.0),
         };
-        if self.disabled {
+        if self.busy {
+            e = e.disabled(true);
+        } else if self.disabled {
             e = e.disabled(true).dim(0.5);
         }
         focus_ring(look, e)

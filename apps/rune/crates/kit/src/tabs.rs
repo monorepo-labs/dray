@@ -1,4 +1,4 @@
-use rune::{Cursor, El, el, row, text};
+use rune::{Cursor, El, Icon, el, icon, row, text};
 use ui_theme::{radius, type_};
 
 use crate::{Look, focus_ring, shadows};
@@ -73,4 +73,45 @@ pub fn segmented(look: &Look, key: &str, labels: &[&str], at: usize, pick: impl 
         .radius(radius::LG)
         .fill(c.well)
         .children(labels.iter().enumerate().map(segment))
+}
+
+/// `IconToggle.tsx`: glyphs side by side in a well, the chosen one raised.
+/// `pick` wires each one's own press.
+pub fn icon_toggle(
+    look: &Look,
+    key: &str,
+    options: &[(&str, &'static Icon)],
+    at: usize,
+    pick: impl Fn(usize, El) -> El,
+) -> El {
+    let c = &look.c;
+    let segment = |(i, (name, glyph)): (usize, &(&str, &'static Icon))| {
+        let on = i == at;
+        let cell = row()
+            .key(format!("{key}/{i}"))
+            .role("button")
+            .label(*name)
+            .checked(on)
+            .padding(4.0)
+            .radius(radius::SM)
+            .hover_group();
+        // `strokeWidth={1.5}`, off the glyphs' own 2.
+        let glyph = icon(glyph, 14.0).icon_stroke_scale(0.75);
+        let cell = if on {
+            shadows(cell, look.shadow("--shadow-button"))
+                .fill(c.thumb)
+                .child(glyph.color(c.foreground))
+        } else {
+            cell.child(glyph.color(c.muted_foreground).group_color(c.foreground))
+        };
+        pick(i, focus_ring(look, cell))
+    };
+    row()
+        .key(key)
+        .gap(2.0)
+        .padding(2.0)
+        .items_center()
+        .radius(radius::MD)
+        .fill(c.well)
+        .children(options.iter().enumerate().map(segment))
 }

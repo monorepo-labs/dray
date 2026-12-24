@@ -9,6 +9,7 @@ pub struct Dialog {
     key: String,
     title: String,
     description: Option<String>,
+    strong: Option<std::ops::Range<usize>>,
     body: Vec<El>,
     footer: Vec<El>,
     width: f32,
@@ -22,6 +23,7 @@ impl Dialog {
             key: key.into(),
             title: title.into(),
             description: None,
+            strong: None,
             body: Vec::new(),
             footer: Vec::new(),
             width: 400.0,
@@ -40,6 +42,12 @@ impl Dialog {
 
     pub fn description(mut self, text: impl Into<String>) -> Self {
         self.description = Some(text.into());
+        self
+    }
+
+    /// Bytes of the description in the page's own ink and medium, as a name in it is written.
+    pub fn strong(mut self, range: std::ops::Range<usize>) -> Self {
+        self.strong = Some(range);
         self
     }
 
@@ -74,7 +82,10 @@ impl Dialog {
                 .wrap(),
         );
         if let Some(d) = &self.description {
-            head = head.child(text(d.clone()).font(type_::UI).color(c.muted_foreground).wrap());
+            let strong = self.strong.iter();
+            let strong = strong.map(|r| rune::Span::new(r.start, r.end).weight(500.0).color(c.foreground));
+            let words = rune::rich(d.clone(), strong.collect());
+            head = head.child(words.font(type_::UI).color(c.muted_foreground).wrap());
         }
         let cross = !self.alert && self.dismissible;
         let mut card = shadows(col(), look.shadow("--shadow-floating"))
