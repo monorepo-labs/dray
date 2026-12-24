@@ -88,7 +88,7 @@ async fn logind(interrupted: impl Fn() + Clone + Send + Sync + 'static) -> zbus:
     let inhibit = || async {
         let args = ("sleep", "Dray", "Closing the microphone before sleep", "delay");
         logind
-            .call::<_, _, zbus::zvariant::OwnedFd>("Inhibit", &args)
+            .call::<_, _, zbus::OwnedFd>("Inhibit", &args)
             .await
             .inspect_err(|e| log::debug!("could not hold the sleep back: {e}"))
             .ok()
