@@ -67,7 +67,13 @@ Shared crates first. A screen that needs one can start beside it against a stand
 
 `crates/theme` · needs nothing · [cases](port/theme.md) · 2,480 lines
 
-Palettes, light and dark, type, radii, spacing. **Mostly done.** Left: the system's mode followed live, zoom, glass on a Mac (`rune` has the window effect; nothing calls it), the crossfade when the theme changes.
+Palettes, light and dark, type, radii, shadows, glass, zoom. **Done**, bar a look at glass on a real Mac.
+
+- `Theme` reads every token out of `App.css`; `element`, `bubble` and `branded_bubble` read what it sets on an element of its own.
+- `App::pick_palette`, `App::pick_mode` and `App::zoom` (`crates/base/src/appearance.rs`) hold the choice. `swatches` is the picker, for `settings` to mount.
+- `motion` has the shimmer and the other animations, `Theme::scroll_bar` and `scroll_bar_overlay` the two scroll bars.
+- On glass, lay `Theme::frame_scrim` on the frame's own pieces and never under a sheet. `shell` does not yet.
+- Nothing crossfades when the theme changes: React swaps the page in one paint.
 
 Files: `App.css` `hooks/useGlass.ts` `hooks/useTheme.ts` `lib/theme.ts` `lib/zoom.ts`
 

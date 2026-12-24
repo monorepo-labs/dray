@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rune::{App as Host, El};
+use rune::El;
 use serde_json::Value;
 use ui_wire::{Reply, Wire};
 
@@ -33,7 +33,7 @@ pub fn run(scenes: &'static [Scene]) {
         app
     };
     let spec = crate::window::spec(init);
-    Host::new(rune::AppSpec { scenes, ..spec }).run();
+    crate::window::host(rune::AppSpec { scenes, ..spec }).run();
 }
 
 impl App {

@@ -1,6 +1,6 @@
 use dray_core::store::home_override;
-use rune::{App as Host, AppSpec, Cx, El, Titlebar, col, el};
-use ui_theme::shell;
+use rune::{App as Host, AppSpec, Cx, El, FontSmoothing, SystemMaterial, Titlebar, col, el};
+use ui_theme::{fade, shell};
 
 use crate::{App, Part, Place, Prefs, WindowFacts};
 
@@ -19,10 +19,22 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
     }
 }
 
+/// An app whose text is drawn as the page's is: `-webkit-font-smoothing: antialiased`,
+/// which means something on a Mac alone. Elsewhere Rune already draws as Chromium does.
+pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
+    let host = Host::new(spec);
+    if cfg!(target_os = "macos") {
+        host.font_smoothing(FontSmoothing::Off)
+    } else {
+        host
+    }
+}
+
 /// Opens the window on `parts` and runs until it closes.
 pub fn run(parts: &'static [&'static dyn Part]) {
-    let host = Host::new(spec(App::bare))
+    let host = host(spec(App::bare))
         .app_id("dray-rune")
+        .transparent(cfg!(target_os = "macos"))
         .tab_visits_controls(true)
         .titlebar(
             // Dray draws its own three buttons off a Mac, as the React app does.
@@ -49,7 +61,8 @@ pub fn run(parts: &'static [&'static dyn Part]) {
             });
         }
     });
-    host.with_state(app).run();
+    let chrome = app.chrome();
+    host.color_scheme(chrome).with_state(app).run();
 }
 
 /// The frame, or Settings over it. The frame is hidden there rather than gone,
@@ -66,7 +79,10 @@ fn page(app: &App) -> El {
         .children(settings.map(|e| layer("settings", e)))
 }
 
-fn view(app: &App, cx: &mut Cx<App>) -> El {
+pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
+    let zoom = app.zoom() as f32;
+    cx.zoom(zoom);
+    cx.titlebar_height(shell::TITLEBAR * zoom);
     app.window.set(WindowFacts {
         size: cx.window_size(),
         maximized: cx.is_maximized(),
@@ -80,20 +96,44 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     cx.help_look(ui_kit::help_look(look));
     // Buttons, tabs and radios take Tab and the arrows, as they do in the React app.
     cx.web_focus();
+    // `* { outline-ring/50 }`, for whatever sets no ring of its own.
+    cx.focus_ring(3.0, 0.0, fade(look.c.ring, 0.5));
     let over = app.draw_all(Place::Overlay);
     let (body, over) = match app.stage {
         Some(((w, h), draw)) => (el().key("stage").size(w, h).child(draw(app)).children(over), Vec::new()),
         None => (page(app), over),
     };
-    col()
-        .key("window")
+    let chrome = app.chrome();
+    // Mounting under a new name is what runs it again when the choice changes.
+    let dress = el()
+        .key(format!("chrome/{chrome:?}"))
+        .absolute(0.0, 0.0)
+        .size(0.0, 0.0)
+        .on_mount(move |_: &mut App, tx| tx.set_color_scheme(chrome));
+    // Behind the page and not round it, so losing it in full screen moves nothing
+    // else in the tree. A material also stands in for its own element's fill.
+    let material = look.glass.then(|| {
+        el().key("material")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .system_material(SystemMaterial::Sidebar)
+    });
+    let page = col()
+        .key("page")
         .w_full()
         .h_full()
-        .fill(look.frame())
+        .fill(look.window())
         .color(look.c.foreground)
         .child(body)
         .children(over)
-        .children(app.take_layer())
+        .children(app.take_layer());
+    el().key("window")
+        .w_full()
+        .h_full()
+        .children(material)
+        .child(dress)
+        .child(page)
 }
 
 #[cfg(test)]
