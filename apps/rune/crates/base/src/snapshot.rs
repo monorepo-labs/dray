@@ -60,4 +60,10 @@ impl App {
         let map: HashMap<_, _> = answers.iter().map(|(cmd, v)| (cmd.to_string(), answer(v))).collect();
         self.fixture_wire(Wire::fixture(map));
     }
+
+    /// [`App::answers`] for a command whose answer depends on what was asked, or on when.
+    pub fn answers_with(&mut self, answers: Vec<(&str, ui_wire::Answer)>) {
+        let map = answers.into_iter().map(|(cmd, answer)| (cmd.to_string(), answer));
+        self.fixture_wire(Wire::fixture(map.collect()));
+    }
 }
