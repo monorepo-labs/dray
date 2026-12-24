@@ -3085,7 +3085,6 @@ dependencies = [
  "serde_json",
  "ui-base",
  "ui-markdown",
- "ui-text",
 ]
 
 [[package]]
@@ -3331,10 +3330,12 @@ dependencies = [
  "image",
  "log",
  "rune",
+ "rune-kit-core",
  "rune-markdown",
  "serde",
  "serde_json",
  "ui-base",
+ "ui-code",
  "ui-issues",
  "ui-markdown",
 ]
@@ -6266,9 +6267,19 @@ version = "0.1.0"
 name = "ui-markdown"
 version = "0.1.0"
 dependencies = [
+ "log",
+ "regex",
  "rune",
  "rune-kit-core",
+ "rune-markdown",
+ "serde_json",
+ "ui-base",
  "ui-code",
+ "ui-icons",
+ "ui-kit",
+ "ui-open-with",
+ "ui-pictures",
+ "ui-text",
  "ui-theme",
 ]
 

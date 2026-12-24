@@ -23,7 +23,7 @@ pub fn body(app: &App, session: &str, plan: Option<&String>) -> El {
         let note = text("No plan yet.").font(type_::UI).color(look.c.muted_foreground);
         return col().w_full().grow(1.0).min_h(0.0).center().padding(16.0).child(note);
     };
-    let words = ui_markdown::reply(look, format!("plan/{session}"), plan, false);
+    let words = ui_markdown::Markdown::new(format!("plan/{session}"), plan.as_str()).render(app);
     col()
         .key("plan-scroll")
         .w_full()
