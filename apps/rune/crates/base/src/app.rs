@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use rune::{App as Host, AppHandle, El, KeyEvent, Tx};
 use serde_json::{Value, json};
-use ui_kit::{At, Layer};
+use ui_kit::{At, COPIED_SECS, Copied, Escape, Layer, Tip, Tips, cancels_window};
 use ui_store::{Link, Load, PAGE_TURNS, Read, Store, time};
 use ui_theme::{Palette, Theme, shell};
 use ui_wire::{Reply, Signal, Wire, error_text};
@@ -38,9 +38,12 @@ pub struct WindowFacts {
     pub maximized: bool,
     pub full_screen: bool,
     pub system_dark: bool,
+    /// Frontmost. A native menu open over it doesn't take that away.
+    pub focused: bool,
 }
 
 type View_ = fn(&App) -> El;
+type Later = Box<dyn FnOnce(&mut App, &mut Tx)>;
 
 /// Everything the app holds. One value, changed only in handlers and drawn by the parts.
 pub struct App {
@@ -51,6 +54,11 @@ pub struct App {
     pub window: Cell<WindowFacts>,
     /// Now, in milliseconds. Fixed in a snapshot, so times read the same every run.
     pub now: i64,
+    /// What a bare Escape does once nothing on screen has answered it.
+    pub escape: Escape<App>,
+    pub(crate) tips: Tips,
+    /// What [`App::after`] was asked to run, and when on [`Tx::clock`].
+    later: Vec<(f64, Later)>,
     parts: &'static [&'static dyn Part],
     held: HashMap<TypeId, Box<dyn Any>>,
     wire: Wire,
@@ -71,6 +79,9 @@ impl App {
             menu: None,
             window: Cell::default(),
             now: crate::fixture::NOW,
+            escape: Escape::default(),
+            tips: Tips::default(),
+            later: Vec::new(),
             parts: &[],
             held: HashMap::new(),
             wire: Wire::fixture(HashMap::new()),
@@ -151,6 +162,65 @@ impl App {
     /// Floats something over the window: a menu, a dialog. Called while drawing.
     pub fn float(&self, build: impl FnOnce(&mut Layer)) {
         build(&mut self.layer.borrow_mut());
+    }
+
+    /// Hangs a tooltip on `trigger`, whose own key is `key`. Called while drawing.
+    pub fn tip(&self, key: &str, trigger: El, tip: Tip) -> El {
+        let mut layer = self.layer.borrow_mut();
+        tip.build(self.look(), &self.tips, &mut layer, key, trigger, |app: &mut App| {
+            &mut app.tips
+        })
+    }
+
+    /// Runs `f` in `secs` seconds. Nothing takes it back, so `f` checks that it
+    /// is still wanted.
+    pub fn after(&mut self, secs: f64, tx: &mut Tx, f: impl FnOnce(&mut App, &mut Tx) + 'static) {
+        let due = tx.clock() + secs;
+        self.later.push((due, Box::new(f)));
+        tx.wake_at(due);
+    }
+
+    /// Copies `text`, and marks it in the [`Copied`] that `at` finds until the
+    /// check has shown long enough. A failed write is logged and marks nothing.
+    pub fn copy<T: 'static>(text: impl Into<String>, mark: T, tx: &mut Tx, at: fn(&mut App) -> &mut Copied<T>) {
+        tx.copy_then(text.into(), move |app: &mut App, wrote, tx| {
+            if let Err(e) = wrote {
+                return log::error!("failed to copy: {e:?}");
+            }
+            let turn = at(app).set(mark);
+            app.after(COPIED_SECS, tx, move |app, _| at(app).clear(turn));
+        });
+    }
+
+    /// Runs what is due. Whether anything was, so the window draws again.
+    pub(crate) fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let opened = self.tips.tick(clock);
+        let (due, later) = std::mem::take(&mut self.later)
+            .into_iter()
+            .partition(|(at, _)| clock >= *at);
+        self.later = later;
+        let due: Vec<(f64, Later)> = due;
+        let ran = !due.is_empty();
+        due.into_iter().for_each(|(_, f)| f(self, tx));
+        ran || opened
+    }
+
+    /// Moves the clock. Rows are redrawn only where one's age would read differently.
+    pub(crate) fn tick(&mut self, now: i64) {
+        let was = std::mem::replace(&mut self.now, now);
+        let moved = |stamp: &str| {
+            time::relative(stamp, was) != time::relative(stamp, now)
+                || time::same_day(stamp, was) != time::same_day(stamp, now)
+        };
+        let held = self.store.sessions.iter().chain(self.store.settled.iter().flatten());
+        let moved = held.into_iter().any(|i| moved(&i.modified));
+        self.store.list_version += moved as u64;
+    }
+
+    pub(crate) fn window_focus(&mut self, focused: bool, tx: &mut Tx) {
+        let parts = self.parts;
+        self.window.get_mut().focused = focused;
+        parts.iter().for_each(|p| p.window_focus(focused, self, tx));
     }
 
     pub(crate) fn take_layer(&self) -> Layer {
@@ -361,8 +431,11 @@ impl App {
             if self.looks[0].palette.has_light() {
                 self.prefs.set("ade.mode", if self.dark() { "light" } else { "dark" });
             }
+        } else if let Some(act) = self.escape.answer(key) {
+            act(self, tx);
         } else {
-            return false;
+            // Taken either way: unhandled, macOS would leave full screen on it.
+            return cancels_window(key);
         }
         true
     }

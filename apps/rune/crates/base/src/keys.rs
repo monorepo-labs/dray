@@ -125,6 +125,12 @@ pub fn keycaps(app: &App, shortcut: Shortcut) -> Vec<String> {
     caps
 }
 
+/// `ShortcutKeys`: one hint for these, folded where they share modifiers.
+/// Empty where none is bound. For [`ui_kit::Tip::keys`] and [`ui_kit::shortcut_keys`].
+pub fn hint(app: &App, shortcuts: &[Shortcut]) -> ui_kit::Caps {
+    ui_kit::fold(&shortcuts.iter().map(|s| keycaps(app, *s)).collect::<Vec<_>>())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -128,6 +128,9 @@ pub trait Part: Sync {
         false
     }
 
+    /// The window came to the front or left it. `app.window.get().focused` says which it is.
+    fn window_focus(&self, focused: bool, app: &mut App, tx: &mut Tx) {}
+
     /// Answer true to take it.
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         false

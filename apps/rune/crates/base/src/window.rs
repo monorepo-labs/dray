@@ -15,6 +15,7 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
         fonts: FONTS,
         families: ("Geist", "Geist Mono"),
         on_key: Some(|app, key, tx| app.key(key, tx)),
+        poll: Some(|app, clock, tx| app.poll(clock, tx)),
         ..AppSpec::new("Dray", (1200.0, 800.0), init, view)
     }
 }
@@ -37,12 +38,9 @@ pub fn run(parts: &'static [&'static dyn Part]) {
     let clock = host.handle();
     std::thread::spawn(move || {
         loop {
-            // Rows read "5m", so nothing on screen is staler than half of its own unit.
-            std::thread::sleep(std::time::Duration::from_secs(30));
-            clock.update(|app, _| {
-                app.now = ui_store::time::now_millis();
-                app.store.list_version += 1;
-            });
+            // `useClock`: well inside a minute, the finest thing a row's time says.
+            std::thread::sleep(std::time::Duration::from_secs(10));
+            clock.update(|app, _| app.tick(ui_store::time::now_millis()));
         }
     });
     host.with_state(app).run();
@@ -54,9 +52,13 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         maximized: cx.is_maximized(),
         full_screen: cx.is_full_screen(),
         system_dark: cx.system_dark(),
+        focused: cx.window_focused(),
     });
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));
+    // As an HTML button takes them.
+    cx.press_on_return();
+    cx.press_on_space_release();
     let over = app.draw_all(Place::Overlay);
     let (body, over) = match app.stage {
         Some(((w, h), draw)) => (el().key("stage").size(w, h).child(draw(app)).children(over), Vec::new()),
@@ -64,6 +66,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     };
     col()
         .key("window")
+        .on_window_focus(|app: &mut App, focused, tx| app.window_focus(focused, tx))
         .w_full()
         .h_full()
         .fill(look.frame())
