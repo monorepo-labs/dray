@@ -10,12 +10,13 @@ use serde_json::{Value, json};
 use ui_cloud::{Cloud, LOCAL, Runner};
 use ui_kit::{At, Layer};
 use ui_store::{Link, Load, PAGE_TURNS, Read, Store, time};
-use ui_theme::{Palette, Theme, shell};
+use ui_theme::{Palette, shell};
 use ui_turns::Transcript;
 use ui_wire::{Reply, Signal, Wire, error_text};
 
+use crate::appearance::Looks;
 use crate::reach::Reach;
-use crate::{Action, Cover, Page, PanelTab, Part, Place, Prefs, Shortcut, View, pressed};
+use crate::{Action, Cover, Page, PanelTab, Part, Place, Prefs, View};
 
 /// Where the reader is.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -70,7 +71,7 @@ pub struct App {
     held: HashMap<TypeId, Box<dyn Any>>,
     wire: Wire,
     handle: Option<AppHandle<App>>,
-    looks: [Theme; 2],
+    pub(crate) looks: Looks,
     layer: RefCell<Layer>,
     focused: Option<bool>,
     transcripts: RefCell<HashMap<String, Built>>,
@@ -103,7 +104,7 @@ impl App {
             held: HashMap::new(),
             wire,
             handle: None,
-            looks: looks(Palette::Default),
+            looks: Looks::new(Palette::Default, false),
             layer: RefCell::default(),
             focused: None,
             transcripts: RefCell::default(),
@@ -127,12 +128,8 @@ impl App {
             now: time::now_millis(),
             ..App::bare()
         };
-        app.set_palette(
-            app.prefs
-                .str("ade.theme")
-                .and_then(Palette::from_id)
-                .unwrap_or(Palette::Default),
-        );
+        // What lies behind a window is only ever seen through on a Mac.
+        app.looks = Looks::new(Palette::coerce(app.prefs.str(Palette::KEY)), cfg!(target_os = "macos"));
         let handle = host.handle();
         app.wire = Wire::attach(move |signal| handle.update(move |app, tx| app.signal(signal, tx)));
         app.cloud = Reach::cloud(&app.wire, app.handle.clone(), Runner::live(), &app.prefs);
@@ -164,11 +161,6 @@ impl App {
     /// The part's own state for drawing: `None` until something has set it.
     pub fn part<T: 'static>(&self) -> Option<&T> {
         self.held.get(&TypeId::of::<T>())?.downcast_ref()
-    }
-
-    /// The theme to draw with.
-    pub fn look(&self) -> &Theme {
-        &self.looks[self.dark() as usize]
     }
 
     /// A session's turns, runs and results, worked out once for everything that
@@ -490,26 +482,7 @@ impl App {
             // Held back from the app even where the page has no use for it.
             return top.key(key, self, tx) || self.cover() == Some(Cover::Over);
         }
-        if parts.iter().any(|p| p.key(key, self, tx)) {
-            return true;
-        }
-        let is = |s| pressed(self, s, key, tx);
-        if is(Shortcut::ThemeNext) {
-            let at = Palette::ALL
-                .iter()
-                .position(|p| *p == self.looks[0].palette)
-                .unwrap_or(0);
-            let next = Palette::ALL[(at + 1) % Palette::ALL.len()];
-            self.prefs.set("ade.theme", next.id());
-            self.set_palette(next);
-        } else if is(Shortcut::ModeToggle) {
-            if self.looks[0].palette.has_light() {
-                self.prefs.set("ade.mode", if self.dark() { "light" } else { "dark" });
-            }
-        } else {
-            return false;
-        }
-        true
+        parts.iter().any(|p| p.key(key, self, tx)) || self.appearance_key(key, tx)
     }
 
     pub(crate) fn window_focus(&mut self, focused: bool, tx: &mut Tx) {
@@ -532,26 +505,6 @@ impl App {
         let width = || self.prefs.f32("ade.sidebarWidth").unwrap_or(shell::SIDEBAR_DEFAULT);
         (!shut).then(|| width().max(shell::SIDEBAR_MIN))
     }
-
-    /// Dark unless the reader chose light, or chose the system's and it is light.
-    /// A palette with no light half draws dark and leaves the choice alone.
-    fn dark(&self) -> bool {
-        !self.looks[0].palette.has_light()
-            || match self.prefs.str("ade.mode") {
-                Some("light") => false,
-                Some("system") => self.window.get().system_dark,
-                _ => true,
-            }
-    }
-
-    pub fn set_palette(&mut self, palette: Palette) {
-        self.looks = looks(palette);
-    }
-}
-
-/// The palette in light and in dark. Glass is the Mac window's alone, and not wired yet.
-fn looks(palette: Palette) -> [Theme; 2] {
-    [Theme::new(palette, false, false), Theme::new(palette, true, false)]
 }
 
 #[cfg(test)]
