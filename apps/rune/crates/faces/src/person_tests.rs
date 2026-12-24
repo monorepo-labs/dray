@@ -50,6 +50,41 @@ fn a_picture_that_decodes_covers_and_one_that_does_not_leaves_the_initial() {
     assert_eq!(into.size(), (2, 1));
 }
 
+#[test]
+fn a_large_picture_is_kept_no_larger_than_a_face_is_drawn() {
+    let png = Pixels::from_rgba(460, 230, vec![255; 460 * 230 * 4]).to_png().unwrap();
+    let into = Pixels::new();
+    show(png, &into);
+    assert_eq!(into.size(), (96, 48));
+}
+
+#[test]
+fn pictures_nobody_draws_are_let_go_oldest_first() {
+    let mut photos = Photos::default();
+    let on_screen = photos.photo("on screen");
+    let name = |n: usize| format!("{n}");
+    (1..HELD).for_each(|n| drop(photos.photo(&name(n))));
+    photos.photo(&name(1));
+    photos.photo("one more");
+    assert_eq!(photos.of.len(), HELD);
+    assert!(!photos.of.contains_key(&name(2)), "seen longest ago");
+    assert!(photos.of.contains_key(&name(1)), "seen since");
+    assert!(Rc::ptr_eq(&on_screen, &photos.photo("on screen")));
+}
+
+#[test]
+fn more_faces_than_are_held_all_stay_while_on_screen() {
+    let mut photos = Photos::default();
+    let drawn: Vec<_> = (0..HELD + 9).map(|n| photos.photo(&format!("{n}"))).collect();
+    assert_eq!(photos.of.len(), drawn.len());
+    assert!(
+        drawn
+            .iter()
+            .enumerate()
+            .all(|(n, kept)| Rc::ptr_eq(kept, &photos.photo(&format!("{n}"))))
+    );
+}
+
 /// A server on this machine that answers every request with `reply`, and how many it had.
 fn serve(reply: Vec<u8>) -> (String, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
