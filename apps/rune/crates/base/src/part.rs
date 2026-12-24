@@ -169,6 +169,9 @@ pub enum Place<'a> {
     ComposerTools(Option<&'a str>),
     /// The buttons at the foot of the icon rail, over the space and the gear.
     RailFoot,
+    /// The menu open over a composer, `None` while none is. It places itself
+    /// against its parent, which is the card's own size, and is drawn after it.
+    ComposerMenu(Option<&'a str>),
     /// Over the whole window: notices, dialogs, a picker.
     Overlay,
     /// The full-window page of a part whose [`Part::cover`] says it is up.
@@ -568,6 +571,12 @@ pub trait Part: Sync {
 
     /// The pointer was let go, wherever it was, after what it pressed heard so.
     fn released(&self, app: &mut App, tx: &mut Tx) {}
+
+    /// A key typed in a composer, before its editor reads it. Answer true to
+    /// claim it, as an open menu does with the arrows and Enter.
+    fn typing_key(&self, session: Option<&str>, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
 
     /// A key no focused field took. Answer true to claim it.
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
