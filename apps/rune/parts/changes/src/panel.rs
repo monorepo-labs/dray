@@ -204,9 +204,10 @@ fn list(app: &App, id: &str, cwd: &str, set: &Rc<ChangeSet>) -> El {
     let rows = set.files.iter().map(|file| {
         let open = !file.binary && open.is_some_and(|o| o.contains(&file.path));
         let head = memo(
-            format!("head/{}", file.path),
+            "head",
             (
                 look.version(),
+                id,
                 open,
                 file.added,
                 file.removed,

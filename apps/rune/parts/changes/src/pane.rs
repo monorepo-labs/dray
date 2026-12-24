@@ -31,7 +31,7 @@ pub fn pane(app: &App, id: &str, cwd: &str, file: Option<(&ChangeSet, &ChangedFi
     };
     let effect = {
         let (spot, want) = (spot.clone(), want.clone());
-        fx("file", &want.clone(), move |app, _| {
+        fx("file", want.clone(), move |app, _| {
             reads::sync_file(app, spot.clone(), want.clone())
         })
     };

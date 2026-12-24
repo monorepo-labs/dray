@@ -370,15 +370,17 @@ fn said(look: &Theme, words: impl Into<String>, error: bool) -> El {
 fn file_row(app: &App, id: &str, file: &ChangedFile, selected: Option<&str>, tab: SubTab) -> El {
     let look = app.look();
     let on = selected == Some(file.path.as_str());
+    // What a press writes to is part of the row too.
     let version = (
         look.version(),
+        (id, tab),
         on,
         file.added,
         file.removed,
         file.binary,
         &file.old_path,
     );
-    memo(format!("file/{}", file.path), version, || {
+    memo(format!("changes/file/{}", file.path), version, || {
         let (muted, ink) = (look.c.muted_foreground, look.var("--sidebar-foreground"));
         let accent = look.var("--sidebar-accent");
         let (dir, name) = split_path(&file.path);
@@ -397,7 +399,6 @@ fn file_row(app: &App, id: &str, file: &ChangedFile, selected: Option<&str>, tab
                     .map(|old| words(&format!("← {}", split_path(old).1), muted)),
             );
         let e = row()
-            .key(format!("changes/file/{}", file.path))
             .role("button")
             .label(file.path.clone())
             .a11y_selected(on)
@@ -518,8 +519,8 @@ fn commit_row(app: &App, id: &str, commit: &Commit, on: bool, kind: LogKind) -> 
     let look = app.look();
     let when = time::relative(&commit.authored_at, app.now);
     memo(
-        "row",
-        (look.version(), on, &when, &commit.subject, &commit.author),
+        "commit",
+        (look.version(), id, on, &when, &commit.subject, &commit.author),
         || {
             let (muted, ink) = (look.c.muted_foreground, look.var("--sidebar-foreground"));
             let accent = look.var("--sidebar-accent");
@@ -538,7 +539,6 @@ fn commit_row(app: &App, id: &str, commit: &Commit, on: bool, kind: LogKind) -> 
                 .child(quiet("·"))
                 .child(quiet(&when));
             let e = col()
-                .key("commit")
                 .role("button")
                 .label(commit.subject.clone())
                 .expanded(on)
