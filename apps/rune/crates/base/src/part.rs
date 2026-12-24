@@ -77,6 +77,9 @@ pub enum Place<'a> {
     /// One terminal of a row on its own, where no session's browser sits beside
     /// it: a sign-in's, in a dialog. Its links leave for the system browser.
     Terminal(&'a str, &'a TermTab),
+    /// The new-task composer's agent and model picker on its own, bound to the
+    /// same pick: what New bot starts a chat on.
+    ModelPicker,
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
@@ -144,6 +147,9 @@ pub enum Action {
     PagePointer(Option<[f32; 2]>),
     /// The window came on screen, or went off it: hidden, minimised, or covered whole.
     WindowShown(bool),
+    /// Edit the bot with this id, or ask before deleting it.
+    EditBot(String),
+    DeleteBot(String),
 }
 
 /// What a page's backdrop keeps clear of.
