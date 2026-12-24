@@ -34,6 +34,7 @@ pub struct Item<S: 'static> {
     act: Option<Act<S>>,
     sub: Vec<Entry<S>>,
     keep_open: bool,
+    content: Option<El>,
 }
 
 impl<S: 'static> Item<S> {
@@ -48,7 +49,15 @@ impl<S: 'static> Item<S> {
             act: None,
             sub: Vec::new(),
             keep_open: false,
+            content: None,
         }
+    }
+
+    /// Draws the row's inside itself, where a caller lays it out its own way.
+    /// The label is still what a screen reader says.
+    pub fn content(mut self, content: El) -> Self {
+        self.content = Some(content);
+        self
     }
 
     pub fn icon(mut self, icon: &'static Icon) -> Self {
@@ -108,6 +117,8 @@ pub struct Menu<S: 'static> {
     key: String,
     at: At,
     width: Option<f32>,
+    limits: Option<(f32, f32)>,
+    align: rune::Align,
     font: TextStyle,
     entries: Vec<Entry<S>>,
     sub: Option<String>,
@@ -125,6 +136,8 @@ impl<S: 'static> Menu<S> {
             key: key.into(),
             at,
             width: None,
+            limits: None,
+            align: rune::Align::Start,
             font: TEXT,
             entries,
             sub: None,
@@ -134,6 +147,18 @@ impl<S: 'static> Menu<S> {
 
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
+        self
+    }
+
+    /// As wide as its rows ask, between these two.
+    pub fn width_between(mut self, least: f32, most: f32) -> Self {
+        self.limits = Some((least, most));
+        self
+    }
+
+    /// Lines its right edge up with its trigger's (`align="end"`).
+    pub fn align_end(mut self) -> Self {
+        self.align = rune::Align::End;
         self
     }
 
@@ -157,7 +182,10 @@ impl<S: 'static> Menu<S> {
             close: close.clone(),
             on_sub: self.on_sub,
         };
-        let (surface, sub) = rows.surface(&self.key, self.entries, self.width, self.sub.as_deref());
+        let (mut surface, sub) = rows.surface(&self.key, self.entries, self.width, self.sub.as_deref());
+        if let Some((least, most)) = self.limits {
+            surface = surface.min_w(least).max_w(most);
+        }
 
         layer.push(
             el().key(format!("{}/scrim", self.key))
@@ -173,7 +201,7 @@ impl<S: 'static> Menu<S> {
         let surface = match self.at {
             At::Key(anchor, side) => surface
                 .focus_return(&anchor)
-                .anchored_fit(anchor, side, rune::Align::Start, 4.0),
+                .anchored_fit(anchor, side, self.align, 4.0),
             At::Point(x, y) => surface.anchored_rect_fit([x, y, 0.0, 0.0], Side::Bottom, rune::Align::Start, 0.0),
         };
         layer.push(surface.children(sub));
@@ -252,15 +280,20 @@ impl<S: 'static> Rows<'_, S> {
             .gap(6.0)
             .items_center()
             .radius(radius::MD)
-            .fill(if open { lit } else { Color::TRANSPARENT })
-            .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
-            .child(text(item.label.clone()).font(self.font).color(ink).truncate())
-            .child(crate::grow());
-        if let Some(hint) = item.hint {
-            e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
-        }
-        if item.checked == Some(true) {
-            e = e.child(icon(&lucide::CHECK, 16.0).color(ink));
+            .fill(if open { lit } else { Color::TRANSPARENT });
+        if let Some(content) = item.content {
+            e = e.child(content.grow(1.0).shrink());
+        } else {
+            e = e
+                .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
+                .child(text(item.label.clone()).font(self.font).color(ink).truncate())
+                .child(crate::grow());
+            if let Some(hint) = item.hint {
+                e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
+            }
+            if item.checked == Some(true) {
+                e = e.child(icon(&lucide::CHECK, 16.0).color(ink));
+            }
         }
         if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));

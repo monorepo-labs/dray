@@ -1,4 +1,5 @@
-use rune::{El, LineCap, Path, Shape, TextEdit, TextStyle, canvas, el, row, text, text_input};
+use rune::{El, LineCap, Path, Shape, TextEdit, TextStyle, canvas, el, icon, row, text, text_input};
+use ui_icons::lucide;
 use ui_theme::{fade, radius, type_};
 
 use crate::{Look, focus_ring};
@@ -59,8 +60,17 @@ pub fn switch(look: &Look, key: &str, name: &str, on: bool) -> El {
     focus_ring(look, track)
 }
 
-/// `kbd.tsx`: one keycap.
+/// `kbd.tsx`: one keycap. An arrow is drawn as an icon: the character sits a
+/// pixel high beside ⌘ and thins out at this size.
 pub fn kbd(look: &Look, label: &str) -> El {
+    let ink = look.c.muted_foreground;
+    let arrow = match label {
+        "←" => Some(&lucide::ARROW_LEFT),
+        "↑" => Some(&lucide::ARROW_UP),
+        "→" => Some(&lucide::ARROW_RIGHT),
+        "↓" => Some(&lucide::ARROW_DOWN),
+        _ => None,
+    };
     row()
         .h(20.0)
         .min_w(20.0)
@@ -68,11 +78,10 @@ pub fn kbd(look: &Look, label: &str) -> El {
         .center()
         .radius(radius::SM)
         .fill(look.c.muted)
-        .child(
-            text(label)
-                .font(type_::medium(type_::XS))
-                .color(look.c.muted_foreground),
-        )
+        .child(match arrow {
+            Some(arrow) => icon(arrow, 12.0).color(ink),
+            None => text(label).font(type_::medium(type_::XS)).color(ink),
+        })
 }
 
 /// `spinner.tsx`: a 15% arc on a faint ring, once round in 0.4s.
