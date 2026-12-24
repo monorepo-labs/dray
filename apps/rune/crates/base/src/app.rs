@@ -710,14 +710,23 @@ impl App {
         self.parts.iter().any(|p| p.blocks_send(session, self))
     }
 
+    /// Why a part has this composer's sends wait, or `None`.
+    pub fn send_held(&self, session: Option<&str>) -> Option<String> {
+        self.parts.iter().find_map(|p| p.holds_send(session, self))
+    }
+
+    /// Whether the composer on screen is being dictated into.
+    pub fn dictating(&self) -> bool {
+        self.parts.iter().any(|p| p.dictating(self))
+    }
+
     /// The agent the composer's next message goes to: the one picked, else the
     /// session's own, else what a new task starts on.
     pub fn harness(&self, session: Option<&str>) -> Harness {
         let own = |id| self.store.session(id).map(|i| i.harness);
-        let prefs = || serde_json::from_value(self.prefs.get("ade.composerPrefs")?["harness"].clone()).ok();
         match session {
             Some(id) => self.store.picked.get(id).copied().or_else(|| own(id)),
-            None => prefs(),
+            None => Some(self.store.controls.harness),
         }
         .unwrap_or(Harness::ClaudeCode)
     }

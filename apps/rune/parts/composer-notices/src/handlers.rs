@@ -294,7 +294,7 @@ mod tests {
     #[test]
     fn a_refused_sign_in_keeps_the_notice_and_says_why() {
         let mut app = app(&[]);
-        app.prefs.set("ade.composerPrefs", json!({ "harness": "acp:cursor" }));
+        app.store.controls.harness = Harness::Acp("cursor");
         let Some(Notice::AcpSignIn { agent, turn, key }) = current(&app, None) else {
             panic!("no sign-in notice");
         };

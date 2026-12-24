@@ -7,6 +7,7 @@ mod menu;
 mod pr;
 mod rails;
 mod row;
+mod status;
 mod tasks;
 
 use std::collections::{HashMap, HashSet};
@@ -78,6 +79,7 @@ impl Part for BotTasks {
         match place {
             Place::Panel(PanelTab::Tasks, id) => Some(tasks::panel(app, id)),
             Place::AboveComposer(Some(id)) => asks::card(app, id),
+            Place::TaskStatus(id) => status::draw(app, id),
             _ => None,
         }
     }
