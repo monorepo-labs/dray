@@ -38,6 +38,7 @@ pub struct WindowFacts {
     pub maximized: bool,
     pub full_screen: bool,
     pub system_dark: bool,
+    pub focused: bool,
 }
 
 type View_ = fn(&App) -> El;
@@ -115,7 +116,8 @@ impl App {
         }
     }
 
-    pub(crate) fn fixture_wire(&mut self, wire: Wire) {
+    /// Answers from `wire` instead of a server, for snapshots and tests.
+    pub fn fixture_wire(&mut self, wire: Wire) {
         self.wire = wire;
     }
 
@@ -188,7 +190,9 @@ impl App {
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::OpenFile { .. } => self.nav.view = View::Files,
-            Action::Insert(_) | Action::Notice(_) => log::debug!("nobody took {action:?}"),
+            Action::Insert(_) | Action::Notice(_) | Action::PickComments(_) | Action::PickStartModel(_) => {
+                log::debug!("nobody took {action:?}")
+            }
         }
     }
 
@@ -365,6 +369,12 @@ impl App {
             return false;
         }
         true
+    }
+
+    pub(crate) fn focus(&mut self, on: bool, tx: &mut Tx) {
+        self.window.get_mut().focused = on;
+        let parts = self.parts;
+        parts.iter().for_each(|p| p.window_focused(on, self, tx));
     }
 
     pub fn connected(&self) -> bool {

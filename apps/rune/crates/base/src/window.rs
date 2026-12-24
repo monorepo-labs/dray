@@ -54,6 +54,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         maximized: cx.is_maximized(),
         full_screen: cx.is_full_screen(),
         system_dark: cx.system_dark(),
+        focused: cx.window_focused(),
     });
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));
@@ -64,6 +65,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     };
     col()
         .key("window")
+        .on_window_focus(App::focus)
         .w_full()
         .h_full()
         .fill(look.frame())

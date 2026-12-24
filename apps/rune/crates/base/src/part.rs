@@ -1,6 +1,9 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use dray_core::events::AgentEvent;
+use dray_core::harness::Harness;
+use dray_core::models::{Effort, ModelId};
 use rune::{El, KeyEvent, Tx};
 use serde_json::Value;
 
@@ -69,6 +72,13 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// The panel beside a page while something on it is picked, or `None`.
+    PagePane(Page),
+    /// One pull request drawn whole, for the pull requests page's pane.
+    PullBody(&'a PullBody<'a>),
+    /// A model picker over a pick that is no session's. It answers with
+    /// [`Action::PickStartModel`].
+    StartModel(&'a ModelPick),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
@@ -98,6 +108,32 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// The comments now ticked in a [`Place::PullBody`], by key.
+    PickComments(Vec<String>),
+    PickStartModel(ModelPick),
+}
+
+/// Which pull request a [`Place::PullBody`] draws, and what is ticked in it.
+#[derive(Clone, Copy, Debug)]
+pub struct PullBody<'a> {
+    /// A checkout's path, or `github:owner/name`: where its reads are asked.
+    pub cwd: &'a str,
+    pub branch: &'a str,
+    pub number: u64,
+    /// Keys of the ticked comments: a comment's id, or its url and time with a
+    /// NUL between from a server older than ids.
+    pub picked: &'a HashSet<String>,
+    /// What "Select unresolved" ticks.
+    pub unresolved: &'a [String],
+}
+
+/// What a task started away from the composer runs on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelPick {
+    pub harness: Harness,
+    pub model: ModelId,
+    pub effort: Option<Effort>,
+    pub fast: bool,
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.
@@ -122,6 +158,9 @@ pub trait Part: Sync {
 
     /// One event from the server, after the store has folded it in.
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}
+
+    /// The window came to the front, or left it. Polls stop while it is away.
+    fn window_focused(&self, on: bool, app: &mut App, tx: &mut Tx) {}
 
     /// A key no focused field took. Answer true to claim it.
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {

@@ -15,7 +15,7 @@ mod window;
 
 pub use app::{App, Nav, OpenMenu, WindowFacts};
 pub use keys::{SHORTCUTS, Shortcut, chord, keycaps, label, pressed};
-pub use part::{Action, Page, PanelTab, Part, Place, View};
+pub use part::{Action, ModelPick, Page, PanelTab, Part, Place, PullBody, View};
 pub use prefs::Prefs;
 pub use window::run;
 
