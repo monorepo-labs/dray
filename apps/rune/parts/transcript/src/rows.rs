@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use ui_base::dray_core::events::AgentEventPayload as P;
-use ui_turns::{Item, Segment, Transcript, Turn, draws_failure};
+use ui_turns::{Event, Item, Segment, Transcript, Turn, draws_failure};
 
 /// Rows a finished turn needs before it folds: under this, a click would show
 /// less than the line it stood behind.
@@ -112,6 +112,11 @@ pub fn lines(transcript: &Transcript, open: &HashMap<String, bool>) -> Vec<Line>
     lines
 }
 
+/// Dray's own prompt, which draws nothing.
+fn kickoff(event: &Event) -> bool {
+    matches!(event.payload, P::UserMessage { kickoff: true, .. })
+}
+
 struct TurnRows<'a> {
     t: usize,
     turn: &'a Turn,
@@ -122,9 +127,8 @@ struct TurnRows<'a> {
 impl TurnRows<'_> {
     fn build(&mut self, transcript: &Transcript, open: &HashMap<String, bool>) {
         let (t, turn) = (self.t, self.turn);
-        // A bot's kickoff is Dray's own prompt: its chat opens on the reply.
-        let kickoff = |p: &P| matches!(p, P::UserMessage { kickoff: true, .. });
-        if turn.prompt.as_ref().is_some_and(|e| !kickoff(&e.payload)) {
+        // A bot's chat opens on the reply.
+        if turn.prompt.as_ref().is_some_and(|e| !kickoff(e)) {
             self.out.push(Row::Prompt(t));
         }
         let running = turn.completed.is_none();
@@ -164,7 +168,8 @@ impl TurnRows<'_> {
     }
 
     fn work(&mut self, i: usize) {
-        if self.turn.work[i].draws() {
+        let item = &self.turn.work[i];
+        if item.draws() && !item.events().iter().any(kickoff) {
             self.out.push(Row::Work(self.t, i));
         }
     }
@@ -337,6 +342,22 @@ mod tests {
         assert_eq!(
             shape(&built(all, false), &[]),
             ["prompt", "3 tool calls", "queued prompt", "1 message", "final"]
+        );
+    }
+
+    #[test]
+    fn drays_own_prompt_draws_nothing_wherever_it_lands() {
+        let own = json!({ "type": "user_message", "text": "Say hello", "kickoff": true });
+        let first = built(vec![own.clone(), said("Hello."), done()], false);
+        assert_eq!(shape(&first, &[]), ["row"]);
+        let mut late = own;
+        late["queued"] = json!(true);
+        let mut all = vec![asked("go")];
+        all.extend(work(3));
+        all.extend([late, said("Hello."), said("Done."), done()]);
+        assert_eq!(
+            shape(&built(all, false), &[]),
+            ["prompt", "3 tool calls", "1 message", "final"]
         );
     }
 
