@@ -695,7 +695,7 @@ Files: `components/settings/AccountCard.tsx` `components/settings/AssistantsSett
 
 `parts/vault-settings` · needs `settings-rows` `vault` · [cases](port/secrets.md) · 762 lines
 
-Settings' Vault tab.
+Settings' Vault tab. **Done.** It answers `SettingsTab("secrets")` and `SettingsHeader("secrets")`, its Add secret button. The vault itself is `crates/vault`'s. Stand-in: `src/rows.rs` holds the card and its rows until `settings-rows` lands. Once `machines` lists other servers, it should pass their events to `part_vault_settings::hear` as it does to `ui_vault::hear`.
 
 Files: `components/settings/SecretDialog.tsx` `components/settings/SecretsSettings.tsx`
 
