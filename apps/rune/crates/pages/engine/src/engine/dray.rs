@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use cef::{ImplBrowser, ImplBrowserHost};
+use cef::{ImplBrowser, ImplBrowserHost, ImplCookieManager, ImplRequestContext};
 use serde_json::{Value, json};
 
 use super::EngineManager;
@@ -115,6 +115,16 @@ impl EngineManager {
                 t.host.set_zoom_level(level);
                 t.snap.lock().unwrap().zoom = dray::factor(level);
                 reply(true, json!({ "zoom": dray::factor(level) }));
+            }
+            Some("flush") => {
+                let out_tx = self.out_tx.clone();
+                let mut done = crate::cookies::completion_cb(move || {
+                    crate::cdp_ledger::send_cdp_reply(&out_tx, tab_id, request_id, true, json!({}));
+                });
+                let cookies = t.host.request_context().and_then(|ctx| ctx.cookie_manager(None));
+                if cookies.is_none_or(|c| c.flush_store(Some(&mut done)) == 0) {
+                    reply(false, json!({ "message": "the profile has no cookies to write" }));
+                }
             }
             Some("cdp") => {
                 let method = call.get("method").and_then(Value::as_str).unwrap_or_default();

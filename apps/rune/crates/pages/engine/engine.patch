@@ -258,10 +258,20 @@ index 0c882b8..ba4f2c0 100644
  mod extensions;
  mod frames;
 diff --git a/packages/desktop/apps/browser-engine/src/engine/dispatch.rs b/packages/desktop/apps/browser-engine/src/engine/dispatch.rs
-index 23ecb43..272b85a 100644
+index 23ecb43..39bf00d 100644
 --- a/packages/desktop/apps/browser-engine/src/engine/dispatch.rs
 +++ b/packages/desktop/apps/browser-engine/src/engine/dispatch.rs
-@@ -339,6 +339,14 @@ impl EngineManager {
+@@ -63,7 +63,8 @@ impl EngineManager {
+                 }
+             }
+             HostMsg::SetZoom { tab_id, factor } => {
+-                if let Some(t) = self.tabs.get(&tab_id) {
++                // Dray sets a profile's zoom itself (`crate::dray`), a level at a time.
++                if let Some(t) = self.tabs.get(&tab_id).filter(|t| !crate::dray::is_profile(&t.context)) {
+                     let level = factor.max(0.25).ln() / 1.2f64.ln();
+                     t.host.set_zoom_level(level);
+                     let mut s = t.snap.lock().unwrap();
+@@ -339,6 +340,14 @@ impl EngineManager {
                      }
                  }
              }
@@ -405,6 +415,20 @@ index bd5d0d1..4066474 100644
          self.poll_cookie_mirror();
          for clear in clears {
              if let Some(tab) = self.tabs.get(&clear.tab_id) {
+diff --git a/packages/desktop/apps/browser-engine/src/handlers/request.rs b/packages/desktop/apps/browser-engine/src/handlers/request.rs
+index a9bb905..907fc59 100644
+--- a/packages/desktop/apps/browser-engine/src/handlers/request.rs
++++ b/packages/desktop/apps/browser-engine/src/handlers/request.rs
+@@ -305,7 +305,8 @@ wrap_request_handler! {
+                 return 0;
+             }
+             let roots = self.file_roots.lock().unwrap().clone();
+-            if let Some(why) = browser_policy::frame_guard(&url, is_main, &roots) {
++            let kept = crate::dray::is_profile_scope(self.context_scope_id.as_deref()) && crate::dray::is_page_blob(&url);
++            if !kept && let Some(why) = browser_policy::frame_guard(&url, is_main, &roots) {
+                 self.refuse_frame_guard(url, is_main, is_agent, user_gesture != 0, why);
+                 return 1;
+             }
 diff --git a/packages/desktop/apps/browser-engine/src/lib.rs b/packages/desktop/apps/browser-engine/src/lib.rs
 index 5aee4d9..fbd8de8 100644
 --- a/packages/desktop/apps/browser-engine/src/lib.rs
@@ -452,7 +476,7 @@ index 6ffc96f..54573ea 100644
          ContextKind::Artifact { artifact_id } => Some(format!("artifact:{}", artifact_id.trim())),
          ContextKind::Private => Some(format!("private:{tab_id}")),
 diff --git a/packages/desktop/apps/browser-engine/src/prompts.rs b/packages/desktop/apps/browser-engine/src/prompts.rs
-index 30a8634..183cd9c 100644
+index 30a8634..6d40971 100644
 --- a/packages/desktop/apps/browser-engine/src/prompts.rs
 +++ b/packages/desktop/apps/browser-engine/src/prompts.rs
 @@ -15,6 +15,7 @@
@@ -483,7 +507,26 @@ index 30a8634..183cd9c 100644
              _settings: Option<&mut BrowserSettings>,
              _extra_info: Option<&mut Option<DictionaryValue>>,
              _no_javascript_access: Option<&mut ::std::os::raw::c_int>,
-@@ -802,11 +805,16 @@ wrap_life_span_handler! {
+@@ -766,7 +769,8 @@ wrap_life_span_handler! {
+                 return 1;
+             }
+             let raw = target_url.map(CefString::to_string).unwrap_or_default();
+-            let url = if raw.len() > MAX_POPUP_URL_BYTES {
++            let kept = self.profile.is_some() && crate::dray::is_page_blob(&raw);
++            let url = if raw.len() > MAX_POPUP_URL_BYTES && self.profile.is_none() {
+                 let _ = self.out_tx.send(EngineMsg::Refused {
+                     tab_id: self.tab_id,
+                     reason: browser_policy::Refusal::Web.code().to_owned(),
+@@ -778,7 +782,7 @@ wrap_life_span_handler! {
+                 raw
+             };
+             // Pop-ups are never permitted to open `file://` or non-HTTP(S) schemes (`chromium.ts:448-468`).
+-            if let Some(why) = browser_policy::frame_guard(&url, true, &[]) {
++            if !kept && let Some(why) = browser_policy::frame_guard(&url, true, &[]) {
+                 let _ = self.out_tx.send(EngineMsg::Refused {
+                     tab_id: self.tab_id,
+                     reason: why.code().to_owned(),
+@@ -802,11 +806,18 @@ wrap_life_span_handler! {
                  }
                  return 1;
              }
@@ -491,6 +534,8 @@ index 30a8634..183cd9c 100644
 +                *target_disposition.as_ref() == sys::cef_window_open_disposition_t::CEF_WOD_NEW_BACKGROUND_TAB;
 +            // Dray opens what Chromium does: `dray browser click` is no gesture this engine counts.
 +            if let (Some(_), Some(window), Some(client)) = (&self.profile, window_info, client) {
++                // The app only needs a name for it: the pop-up is on its way to its page already.
++                let url = if kept || url.len() > MAX_POPUP_URL_BYTES { "about:blank".to_owned() } else { url };
 +                crate::dray::adopt(self.tab_id, url, background, self.out_tx.clone(), window, client);
 +                return 0;
 +            }
@@ -502,7 +547,7 @@ index 30a8634..183cd9c 100644
                  let _ = self.out_tx.send(EngineMsg::PopupOpen {
                      tab_id: self.tab_id,
                      url,
-@@ -822,6 +830,12 @@ wrap_life_span_handler! {
+@@ -822,6 +833,12 @@ wrap_life_span_handler! {
              1
          }
  

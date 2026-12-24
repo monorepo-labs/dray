@@ -62,6 +62,8 @@ fn owner(ev: &KeyEvent, mac: bool) -> Owner {
         c if plain && PAGE_CHORDS.contains(&c) => Owner::Page,
         c if c.is_ascii_alphanumeric() => Owner::App,
         '[' | '{' | ']' | '}' | ',' | '.' | '/' => Owner::App,
+        // Rune names no key, only what it types: these are a US keyboard's digits, `,`, `.` and `/`.
+        '!' | '@' | '#' | '$' | '%' | '^' | '&' | '*' | '(' | ')' | '<' | '>' | '?' if m.shift => Owner::App,
         _ => Owner::Page,
     }
 }
@@ -174,7 +176,9 @@ mod tests {
             for c in ['1', '9', 'b', 'e', 'n', 'k', '[', ']', ',', '.', '/'] {
                 assert_eq!(owner(&chord(c, accel), mac), Owner::App, "{c}");
             }
-            assert_eq!(owner(&chord('{', &format!("{accel}+shift")), mac), Owner::App);
+            for c in "{}!@#$%^&*()<>?".chars() {
+                assert_eq!(owner(&chord(c, &format!("{accel}+shift")), mac), Owner::App, "{c}");
+            }
             for k in [Key::Up, Key::Down, Key::Enter, Key::Escape] {
                 assert_eq!(owner(&key(k, accel), mac), Owner::App);
             }

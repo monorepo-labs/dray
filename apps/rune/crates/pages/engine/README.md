@@ -14,8 +14,10 @@ Nothing is published yet. **A build with no `OPENCODE_BROWSER_ENGINE_SOURCE` has
 | One profile on disk; the rest live in memory | A profile is a folder of its own that lasts, as many as asked for |
 | A pop-up is refused and its address handed over, so `window.open` gives `null` | The pop-up is kept and becomes the tab, so `opener` and `postMessage` work |
 | A pop-up needs a fresh click on the page | Whatever Chromium lets open, opens, a `dray browser click` included |
+| A page's own file (`blob:`) or an address over 16 KB is refused in a pop-up | Both open |
 | No DevTools | DevTools in a window of its own |
-| Zoom by Chrome's presets | A level at a time, from -5 to 7 |
+| Zoom by Chrome's presets | A level at a time, from -5 to 7. `SetZoom` is ignored on a profile, and `Pages` turns the client's Ctrl+wheel presets into levels |
+| Cookies reach the disk when Chromium gets to it | `flush` writes a profile's at once, for a copy |
 | `Emulation.*`, clipboard keys, and `Runtime.evaluate` without a frame are refused | Four calls pass: set and clear a page's size, a key press, and `Runtime.evaluate` on the page itself |
 
 The client is unchanged, so ours are carried in fields it already sends: a profile and a pop-up's opener in `ContextKind::Preview`, our calls in the params of `Page.getLayoutMetrics`. `src/dray.rs` and `../src/pages.rs` are the two ends. `hello` tells our engine from theirs; raise `VERSION` when a call changes shape.
@@ -29,6 +31,7 @@ export OPENCODE_BROWSER_ENGINE_SOURCE=file://$HOME/dray-engine/index.json
 export OPENCODE_BROWSER_ENGINE_TRUST=local
 cargo run -p ui-pages --example page -- https://example.com
 cargo test -p ui-pages --test engine -- --ignored
+cargo test -p ui-pages --test quiet -- --ignored
 ```
 
 These are read at run time by a debug build alone. `OPENCODE_BROWSER_ENGINE_BIN` runs an unpacked engine instead of installing one; set the source too.

@@ -51,6 +51,16 @@ pub fn is_profile(context: &ContextKind) -> bool {
     profile(context).is_some()
 }
 
+/// As [`is_profile`], of a tab known by `permissions::context_scope_id`.
+pub fn is_profile_scope(scope: Option<&str>) -> bool {
+    scope.is_some_and(|s| s.strip_prefix("preview:").is_some_and(|s| s.starts_with(PROFILE)))
+}
+
+/// A file a web page made, as an invoice or a report opens in a window of its own.
+pub fn is_page_blob(url: &str) -> bool {
+    ["blob:https://", "blob:http://"].iter().any(|p| url.starts_with(p))
+}
+
 /// The profile's folder, or None for every other context.
 pub fn cache_path(context: &ContextKind) -> Option<PathBuf> {
     Some(PROFILES.get()?.join(profile(context)?))

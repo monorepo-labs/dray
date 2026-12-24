@@ -134,6 +134,23 @@ fn site() -> String {
     origin
 }
 
+/// The engine's own process, found by the profile folder it was given.
+#[cfg(target_os = "linux")]
+fn engine_pid(profiles: &Path) -> u32 {
+    let profiles = profiles.to_str().unwrap();
+    let args = |pid: u32| std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    let found = std::fs::read_dir("/proc").unwrap().flatten().find_map(|e| {
+        let pid = e.file_name().to_str()?.parse().ok()?;
+        let whole = format!(
+            "{}{}",
+            String::from_utf8_lossy(&args(pid)),
+            String::from_utf8_lossy(&std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default())
+        );
+        (pid != std::process::id() && whole.contains(profiles) && !whole.contains("--type=")).then_some(pid)
+    });
+    found.expect("the engine's process")
+}
+
 fn png_size(data: &Value) -> (u32, u32) {
     // Base64 of a PNG's first 24 bytes is its first 32 characters.
     let text = &data["data"].as_str().unwrap()[..32];
@@ -228,6 +245,15 @@ fn a_real_engine() {
         ((ratio(r) - 1.2f64.powi(7)).abs() < 0.02).then_some(())
     });
     r.pages.zoom(a, 0);
+    r.until("zoom reset", |r| ((ratio(r) - 1.0).abs() < 0.01).then_some(()));
+    // What Ctrl+wheel calls.
+    r.pages.host_mut().step_zoom(a, 1);
+    r.pages.host_mut().step_zoom(a, 1);
+    r.until("two levels", |r| ((ratio(r) - 1.44).abs() < 0.01).then_some(()));
+    r.pages.host_mut().step_zoom(a, -1);
+    r.until("one back", |r| ((ratio(r) - 1.2).abs() < 0.01).then_some(()));
+    r.pages.zoom(a, 0);
+    r.until("zoom reset", |r| ((ratio(r) - 1.0).abs() < 0.01).then_some(()));
 
     eprintln!("-- pop-ups keep their opener");
     r.eval(
@@ -275,6 +301,21 @@ fn a_real_engine() {
     r.eval(c, "close(); 1");
     r.closed(c);
 
+    eprintln!("-- a file the page made, and an address of 20 KB");
+    r.eval(
+        a,
+        "window.w = open(URL.createObjectURL(new Blob(['<title>bill</title>'], { type: 'text/html' }))); 1",
+    );
+    let bill = r.popup_of(a);
+    r.until("the file", |r| (r.eval(bill, "document.title") == "bill").then_some(()));
+    r.pages.close(bill);
+    r.eval(a, "window.w = open('/long?' + 'x'.repeat(20000)); 1");
+    let long = r.popup_of(a);
+    r.until("the long one", |r| {
+        (r.eval(long, "location.search.length") == 20001).then_some(())
+    });
+    r.pages.close(long);
+
     eprintln!("-- cookies");
     r.eval(
         a,
@@ -284,6 +325,54 @@ fn a_real_engine() {
     assert_eq!(r.eval(other, "document.cookie"), "", "profiles stay apart");
     let same = r.open("profile-default", "/three");
     assert_eq!(r.eval(same, "document.cookie"), "kept=1; session=1", "tabs share one");
+
+    eprintln!("-- cookies on disk at once");
+    let stored = r.pages.profile_dir("profile-default").unwrap();
+    let written = |dir: &Path| {
+        let files = ["Cookies", "Cookies-wal", "Network/Cookies", "Network/Cookies-wal"];
+        files
+            .iter()
+            .any(|f| std::fs::read(dir.join(f)).is_ok_and(|b| b.windows(9).any(|w| w == b"flushed_c")))
+    };
+    r.eval(a, "document.cookie = 'flushed_c=1; max-age=9999'; 1");
+    assert!(!written(&stored), "Chromium waits to write");
+    let id = r.pages.flush("profile-default").unwrap();
+    let reply = r.until("flush", |r| {
+        r.events.iter().find_map(|e| match e {
+            Event::Answered { call, reply } if *call == id => Some(reply.clone()),
+            _ => None,
+        })
+    });
+    assert!(reply.is_ok() && written(&stored));
+    r.eval(a, "document.cookie = 'flushed_c=; max-age=0'; 1");
+    assert_eq!(r.pages.flush("profile-none"), None);
+
+    eprintln!("-- zoom asked before the page is up");
+    let quick = r.pages.open("profile-quick", &format!("{site}/quick")).unwrap();
+    r.pages.zoom(quick, 1);
+    r.pages.show(&[quick]);
+    r.pages.host_mut().embed_resize(quick, 800.0, 600.0, 1.0);
+    assert!(
+        r.pages.cdp(quick, "Runtime.evaluate", json!({})).is_err(),
+        "no page yet"
+    );
+    r.loaded(quick);
+    r.until("early zoom", |r| {
+        let at = r.eval(quick, "devicePixelRatio").as_f64().unwrap();
+        ((at - 1.2).abs() < 0.01).then_some(())
+    });
+    eprintln!("-- a call its tab never answers");
+    let hung = json!({ "expression": "new Promise(() => {})", "awaitPromise": true });
+    let id = r.pages.cdp(quick, "Runtime.evaluate", hung.clone()).unwrap();
+    r.pages.close(quick);
+    r.until("an error", |r| {
+        r.events
+            .iter()
+            .find(|e| matches!(e, Event::Answered { call, reply: Err(_) } if *call == id))
+            .map(|_| ())
+    });
+    assert!(r.pages.wake(quick).is_err());
+    r.pages.show(&[same]);
 
     eprintln!("-- discard and wake");
     assert!(!r.pages.discard(same), "it is on screen");
@@ -298,6 +387,42 @@ fn a_real_engine() {
         r.eval(same, "location.pathname + document.cookie"),
         "/threekept=1; session=1"
     );
+
+    #[cfg(target_os = "linux")]
+    {
+        eprintln!("-- an engine that dies");
+        r.eval(same, "window.w = open('/two'); 1");
+        let child = r.popup_of(same);
+        let id = r.pages.cdp(same, "Runtime.evaluate", hung).unwrap();
+        let pid = engine_pid(&r.pages.profile_dir("x").unwrap().parent().unwrap());
+        assert!(
+            std::process::Command::new("kill")
+                .args(["-9", &pid.to_string()])
+                .status()
+                .unwrap()
+                .success()
+        );
+        r.until("an error", |r| {
+            r.events
+                .iter()
+                .find(|e| matches!(e, Event::Answered { call, reply: Err(_) } if *call == id))
+                .map(|_| ())
+        });
+        r.until("trouble", |r| r.pages.trouble());
+        assert_eq!(r.pages.opener(child), None, "whoever opened it is gone");
+        let after = r.open("profile-default", "/after");
+        assert_eq!(r.eval(after, "location.pathname"), "/after");
+        assert_eq!(r.pages.trouble(), None);
+        r.loaded(same);
+        assert_eq!(r.eval(same, "location.pathname"), "/three");
+        r.pages.zoom(same, 1);
+        r.until("zoom in the next engine", |r| {
+            ((r.eval(same, "devicePixelRatio").as_f64().unwrap() - 1.2).abs() < 0.01).then_some(())
+        });
+        r.pages.zoom(same, 0);
+        r.pages.close(after);
+        r.pages.close(child);
+    }
 
     eprintln!("-- a profile outlives its tabs");
     assert!(r.pages.delete_profile("profile-work").is_err(), "a tab is open on it");

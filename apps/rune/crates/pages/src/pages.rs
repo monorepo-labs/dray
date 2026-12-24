@@ -2,9 +2,10 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
 use browser_pane::{
-    BrowserHost, BrowserTab, ContextKind, EngineStatus, RestoredTab, installer, set_page_reload_resolver,
+    BrowserHost, BrowserTab, ContextKind, EngineStatus, Fault, RestoredTab, installer, set_page_reload_resolver,
     set_page_zoom_resolver,
 };
 use rune::dirs::AppDirs;
@@ -17,7 +18,7 @@ use crate::keys::{self, BrowserKey};
 /// The profile every task shares unless it says otherwise.
 pub const SHARED_PROFILE: &str = "default";
 
-/// `ContextKind::Preview { workspace, grant }` as our engine reads them (`engine/patches`): a
+/// `ContextKind::Preview { workspace, grant }` as our engine reads them (`engine/src/dray.rs`): a
 /// profile's folder, and whether the tab is for a pop-up.
 const PROFILE: &str = "dray-profile:";
 const PLAIN: &str = "dray";
@@ -31,6 +32,22 @@ const PASSED: [&str; 4] = [
     "Runtime.evaluate",
 ];
 
+/// How long a page has to answer, as today's automation gives it.
+const ANSWER_WAIT: Duration = Duration::from_secs(30);
+/// How long the engine has to say whose it is before it is asked again.
+const HELLO_WAIT: Duration = Duration::from_secs(3);
+/// How often to look for an engine the quiet download may have put there.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+/// The client's zoom steps either side of 100%, which Ctrl+wheel and a pinch still go by.
+const PRESETS_UP: [f64; 9] = [1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0];
+const PRESETS_DOWN: [f64; 7] = [0.9, 0.8, 0.75, 0.67, 0.5, 0.33, 0.25];
+
+const NO_TAB: &str = "that tab isn't open";
+const ASLEEP: &str = "that tab's page isn't loaded";
+const TAB_GONE: &str = "the tab closed before it answered";
+const ENGINE_GONE: &str = "the browser stopped before it answered";
+const NO_ANSWER: &str = "Chromium did not answer";
 const NOT_PUBLISHED: &str = "this build has no browser engine";
 const NOT_OURS: &str = "the browser engine isn't Dray's build";
 
@@ -39,7 +56,7 @@ const NOT_OURS: &str = "the browser engine isn't Dray's build";
 pub enum Event {
     /// A page opened a tab, already open beside it. `background` for a middle click.
     Opened { tab: u64, opener: u64, background: bool },
-    /// A page closed itself, or the engine refused it.
+    /// A tab closed without [`Pages::close`]: its page did it, or its engine isn't ours.
     Closed { tab: u64 },
     /// The reply to [`Pages::cdp`], under the id it gave.
     Answered { call: u64, reply: Result<Value, String> },
@@ -48,6 +65,17 @@ pub enum Event {
 struct Tab {
     profile: String,
     opener: Option<u64>,
+    /// Its first page has loaded. Chromium keeps zoom by site, so one asked before is lost.
+    up: bool,
+}
+
+struct Call {
+    tab: u64,
+    since: Instant,
+    /// Whether anybody waits for the reply.
+    awaited: bool,
+    /// The engine it went to has ended.
+    lost: bool,
 }
 
 /// The browser: its tabs, its profiles and the engine they run in.
@@ -56,14 +84,17 @@ pub struct Pages {
     /// The engine's folder, with one inside for each profile.
     profiles: PathBuf,
     open: HashMap<u64, Tab>,
-    /// Calls out, and whether anybody waits for the reply.
-    calls: HashMap<u64, bool>,
-    hello: Option<u64>,
+    calls: HashMap<u64, Call>,
+    /// Zoom and DevTools asked of tabs whose first page isn't up yet.
+    early: Vec<(u64, Value)>,
+    /// The question whether the engine is ours: its call, its tab, and when.
+    hello: Option<(u64, u64, Instant)>,
     /// Whether the engine is our build, once it said.
     ours: Option<bool>,
     chromium: Chromium,
     on_disk: Option<(String, u64)>,
     seen: Option<EngineStatus>,
+    looked: Option<Instant>,
 }
 
 /// The folder of a profile, or of a task's own (`profile` is then the session's id).
@@ -113,11 +144,13 @@ impl Pages {
             profiles,
             open: HashMap::new(),
             calls: HashMap::new(),
+            early: Vec::new(),
             hello: None,
             ours: None,
             chromium: Chromium::Absent,
             on_disk: None,
             seen: None,
+            looked: None,
         };
         pages.read_status();
         pages
@@ -158,6 +191,7 @@ impl Pages {
     /// Download, Retry, and starting an engine that broke.
     pub fn download(&mut self) {
         if has_source() {
+            self.ours = None;
             self.host.start_install();
             self.read_status();
         }
@@ -168,13 +202,25 @@ impl Pages {
         self.host.set_waker(waker);
     }
 
-    fn check(&self) -> Result<(), String> {
-        match (&self.chromium, self.ours) {
-            _ if !has_source() => Err(NOT_PUBLISHED.into()),
-            (_, Some(false)) => Err(NOT_OURS.into()),
-            (Chromium::Ready { .. }, _) => Ok(()),
-            (status, _) => Err(crate::describe_chromium(status)),
+    /// Whether pages can open, starting again an engine that crashed.
+    fn check(&mut self) -> Result<(), String> {
+        if !has_source() {
+            return Err(NOT_PUBLISHED.into());
         }
+        self.host.recover_transient_fault();
+        self.looked = None;
+        self.read_status();
+        if let Some(why) = self.trouble() {
+            return Err(why);
+        }
+        if !matches!(self.chromium, Chromium::Ready { .. }) {
+            return Err(crate::describe_chromium(&self.chromium));
+        }
+        // The app before a move may still have held them at launch.
+        if !self.profiles.exists() {
+            follow(&self.profiles);
+        }
+        Ok(())
     }
 
     /// Opens a tab on the profile in `folder` ([`profile_folder`]).
@@ -189,7 +235,14 @@ impl Pages {
     fn open_in(&mut self, profile: String, url: &str, opener: Option<u64>) -> u64 {
         let context = context(&profile, opener);
         let tab = self.host.open_tab_with_context(url, Vec::new(), context, false, false);
-        self.open.insert(tab, Tab { profile, opener });
+        self.open.insert(
+            tab,
+            Tab {
+                profile,
+                opener,
+                up: false,
+            },
+        );
         tab
     }
 
@@ -214,6 +267,7 @@ impl Pages {
             Tab {
                 profile: folder.to_string(),
                 opener: None,
+                up: false,
             },
         );
         Ok(tab)
@@ -238,6 +292,9 @@ impl Pages {
     /// Puts a sleeping tab's page back, afresh.
     pub fn wake(&mut self, tab: u64) -> Result<(), String> {
         self.check()?;
+        if !self.open.contains_key(&tab) {
+            return Err(NO_TAB.into());
+        }
         self.host.wake_tab(tab, false);
         Ok(())
     }
@@ -304,16 +361,17 @@ impl Pages {
         self.quietly(tab, json!({ "op": "devtools" }));
     }
 
-    /// Sends a DevTools call to a page. Its reply is an [`Event::Answered`] under the id returned.
-    /// Those Dray makes are allowed, each named in `browser-policy` or [`PASSED`].
+    /// Sends a DevTools call to a page: one `browser-policy` allows, or one of [`PASSED`]. The reply
+    /// is an [`Event::Answered`] under the id returned, an error where the page went or took 30s.
     pub fn cdp(&mut self, tab: u64, method: &str, params: Value) -> Result<u64, String> {
         self.check()?;
+        self.live(tab)?;
         let call = if PASSED.contains(&method) {
             self.dray(tab, json!({ "op": "cdp", "method": method, "params": params }))?
         } else {
             self.host.send_typed_cdp(tab, method, params, None)?
         };
-        self.calls.insert(call, true);
+        self.expect(call, tab, true);
         Ok(call)
     }
 
@@ -324,17 +382,61 @@ impl Pages {
         }
     }
 
+    /// Writes a profile's cookies to disk, which Chromium does on its own every 30s or so, for a
+    /// copy to hold a sign-in made a moment ago. Answered as [`Pages::cdp`] is; wait two seconds at
+    /// most. `None` where no page is up on the profile: nothing is pending then.
+    pub fn flush(&mut self, folder: &str) -> Option<u64> {
+        let on_it = |id: &u64| self.open.get(id).is_some_and(|t| t.profile == folder);
+        let tab = self
+            .open
+            .keys()
+            .copied()
+            .filter(on_it)
+            .find(|id| self.live(*id).is_ok())?;
+        let call = self.dray(tab, json!({ "op": "flush" })).ok()?;
+        self.expect(call, tab, true);
+        Some(call)
+    }
+
+    fn live(&self, tab: u64) -> Result<(), String> {
+        let t = self.host.tab(tab).ok_or(NO_TAB)?;
+        if t.has_engine_tab() && t.engine_confirmed() {
+            Ok(())
+        } else {
+            Err(ASLEEP.into())
+        }
+    }
+
+    fn expect(&mut self, call: u64, tab: u64, awaited: bool) {
+        let since = Instant::now();
+        self.calls.insert(
+            call,
+            Call {
+                tab,
+                since,
+                awaited,
+                lost: false,
+            },
+        );
+    }
+
     /// A call of ours, in the params of one the client lets through and Chromium takes none for.
     fn dray(&mut self, tab: u64, call: Value) -> Result<u64, String> {
         self.host
             .send_typed_cdp(tab, "Page.getLayoutMetrics", json!({ "dray": call }), None)
     }
 
+    /// Asks something of a page nobody waits on. One still opening hears it once it is up.
     fn quietly(&mut self, tab: u64, call: Value) {
+        if !self.host.tab(tab).is_some_and(|t| t.has_engine_tab()) {
+            return;
+        }
+        if !self.open.get(&tab).is_some_and(|t| t.up) {
+            self.early.push((tab, call));
+            return;
+        }
         match self.dray(tab, call) {
-            Ok(id) => {
-                self.calls.insert(id, false);
-            }
+            Ok(id) => self.expect(id, tab, false),
             Err(why) => log::warn!("browser tab {tab}: {why}"),
         }
     }
@@ -391,20 +493,63 @@ impl Pages {
                 events.push(Event::Closed { tab });
             }
         }
+        // An engine that outlived the app's last run may still hold that run's tabs.
+        let strays: Vec<u64> = self.host.tabs().iter().map(|t| t.id).collect();
+        for tab in strays.into_iter().filter(|id| !self.open.contains_key(id)) {
+            self.host.close_tab(tab);
+        }
         self.greet(&mut events);
-        let answered: Vec<u64> = self.calls.keys().copied().collect();
-        for call in answered {
-            let Some(reply) = self.host.take_cdp_response(call) else {
-                continue;
+        self.step_wheel_zoom();
+        for (id, tab) in &mut self.open {
+            let page = self.host.tab(*id).filter(|t| t.has_engine_tab());
+            tab.up = page.is_some_and(|t| tab.up || t.engine_confirmed() && !t.loading);
+        }
+        for (tab, call) in std::mem::take(&mut self.early) {
+            self.quietly(tab, call);
+        }
+        self.answers(&mut events);
+        events
+    }
+
+    fn answers(&mut self, events: &mut Vec<Event>) {
+        let out: Vec<u64> = self.calls.keys().copied().collect();
+        for id in out {
+            let call = &self.calls[&id];
+            let reply = match self.host.take_cdp_response(id) {
+                Some(reply) => reply.map_err(|e| said(&e)),
+                None if call.lost => Err(ENGINE_GONE.into()),
+                None if self.live(call.tab).is_err() => Err(TAB_GONE.into()),
+                None if call.since.elapsed() > ANSWER_WAIT => Err(NO_ANSWER.into()),
+                None => continue,
             };
-            let reply = reply.map_err(|e| said(&e));
-            if self.calls.remove(&call) == Some(true) {
-                events.push(Event::Answered { call, reply });
+            let awaited = call.awaited;
+            self.forget_call(id);
+            if awaited {
+                events.push(Event::Answered { call: id, reply });
             } else if let Err(why) = reply {
                 log::warn!("browser: {why}");
             }
         }
-        events
+    }
+
+    /// The client answers Ctrl+wheel and a pinch itself, by its own presets. Our engine lets those
+    /// be; each becomes a level here, and the client goes back to 100% to count from.
+    fn step_wheel_zoom(&mut self) {
+        let turned: Vec<(u64, i32)> = self.host.tabs().iter().map(|t| (t.id, presets(t.zoom))).collect();
+        for (tab, steps) in turned.into_iter().filter(|(_, steps)| *steps != 0) {
+            self.host.step_zoom(tab, 0);
+            self.zoom(tab, steps);
+        }
+    }
+
+    /// The engine ended. The client opens its tabs again in the next one, where a pop-up is a page
+    /// like any other: whoever opened it is gone.
+    fn lost_engine(&mut self) {
+        self.hello = None;
+        // One that wasn't ours stays so until another is installed.
+        self.ours = self.ours.filter(|ours| !ours);
+        self.open.values_mut().for_each(|t| t.opener = None);
+        self.calls.values_mut().for_each(|c| c.lost = true);
     }
 
     /// Asks the engine once whether it is ours. Another would show the pages but forget every
@@ -413,10 +558,17 @@ impl Pages {
         if self.ours.is_some() {
             return;
         }
-        if let Some(reply) = self.hello.and_then(|id| self.host.take_cdp_response(id)) {
+        if let Some((call, tab, since)) = self.hello {
+            let reply = self.host.take_cdp_response(call);
+            if reply.is_none() && self.live(tab).is_ok() && since.elapsed() < HELLO_WAIT {
+                return;
+            }
             self.hello = None;
+            if reply.is_none() {
+                self.host.cancel_cdp(call);
+            }
             // An error is a page that wasn't ready to be asked. The next poll asks again.
-            if let Ok(value) = reply {
+            if let Some(Ok(value)) = reply {
                 self.ours = Some(value.get("dray").is_some());
                 if self.ours == Some(false) {
                     for tab in std::mem::take(&mut self.open).into_keys() {
@@ -428,27 +580,37 @@ impl Pages {
             }
         }
         if self.hello.is_none()
-            && let Some(tab) = self.host.tabs().iter().find(|t| t.engine_confirmed()).map(|t| t.id)
+            && let Some(tab) = self.host.tabs().iter().map(|t| t.id).find(|id| self.live(*id).is_ok())
         {
-            self.hello = self.dray(tab, json!({ "op": "hello" })).ok();
+            let call = self.dray(tab, json!({ "op": "hello" })).ok();
+            self.hello = call.map(|call| (call, tab, Instant::now()));
         }
     }
 
     fn read_status(&mut self) {
         let status = self.host.status();
-        if self.seen.as_ref() == Some(&status) {
+        let changed = self.seen.as_ref() != Some(&status);
+        // The quiet download says nothing when it is done.
+        let look = self.on_disk.is_none() && self.looked.is_none_or(|at| at.elapsed() > LOOK_EVERY);
+        if !changed && !look {
             return;
+        }
+        if changed && self.seen == Some(EngineStatus::Ready) {
+            self.lost_engine();
         }
         if !has_source() {
             self.chromium = Chromium::Failed {
                 message: NOT_PUBLISHED.into(),
             };
         } else {
-            // On disk or not only changes with an install, and measuring it walks 100 files.
-            let mid_install = matches!(status, EngineStatus::Downloading { .. } | EngineStatus::Verifying);
-            if self.on_disk.is_none() && !mid_install {
-                self.on_disk = on_disk();
+            // Kept, since measuring it walks 100 files.
+            match &status {
+                EngineStatus::Downloading { .. } | EngineStatus::Verifying => self.on_disk = None,
+                EngineStatus::Failed(f) if changed && matches!(f.fault, Fault::Damaged(_)) => self.on_disk = on_disk(),
+                _ if self.on_disk.is_none() => self.on_disk = on_disk(),
+                _ => {}
             }
+            self.looked = Some(Instant::now());
             self.chromium = from_engine(&status, self.on_disk.as_ref());
         }
         self.seen = Some(status);
@@ -489,9 +651,20 @@ impl Pages {
     }
 }
 
-/// Takes over the profiles of the one app that kept them here before, where `mine` has none: the
-/// client names the folder after the app's path, so an app that moved would find itself signed out.
+/// How many of the client's presets a zoom is from 100%.
+fn presets(zoom: f64) -> i32 {
+    let up = PRESETS_UP.iter().filter(|p| zoom > **p - 0.001).count();
+    let down = PRESETS_DOWN.iter().filter(|p| zoom < **p + 0.001).count();
+    up as i32 - down as i32
+}
+
+/// Takes over the profiles kept here by an app at another path, the last one used, where `mine` has
+/// none: the client names the folder after the app's path, so an app that moved would find itself
+/// signed out. An engine still running keeps its own, up to 15s after its app quit.
 fn follow(mine: &Path) {
+    if mine.exists() {
+        return;
+    }
     let Some((dir, name)) = mine.parent().zip(mine.file_name().and_then(|n| n.to_str())) else {
         return;
     };
@@ -499,20 +672,23 @@ fn follow(mine: &Path) {
         return;
     };
     let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let kin: Vec<PathBuf> = entries
+    let last = entries
         .flatten()
         .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(stem)))
         .map(|e| e.path())
-        .collect();
-    let [other] = kin.as_slice() else { return };
+        .max_by_key(|p| used(p));
+    let Some(last) = last else { return };
     // The engine holds this lock for its life.
-    let held = std::fs::File::open(other.join("engine.lock")).is_ok_and(|f| f.try_lock().is_err());
-    if other != mine
-        && !held
-        && let Err(why) = std::fs::rename(other, mine)
-    {
-        log::warn!("browser profiles stay in {}: {why}", other.display());
+    let held = std::fs::File::open(last.join("engine.lock")).is_ok_and(|f| f.try_lock().is_err());
+    if !held && let Err(why) = std::fs::rename(&last, mine) {
+        log::warn!("browser profiles stay in {}: {why}", last.display());
     }
+}
+
+/// When a profile folder was last used: Chromium writes `Local State` as it runs.
+fn used(dir: &Path) -> Option<SystemTime> {
+    let at = |p: &Path| p.metadata().and_then(|m| m.modified()).ok();
+    at(&dir.join("Local State")).or_else(|| at(dir))
 }
 
 /// The message of a DevTools error, or all of it.
@@ -604,11 +780,33 @@ mod tests {
         follow(&new);
         assert!(new.join("profile-default").exists() && !old.exists());
 
-        // With two to choose from, neither is taken.
+        // Of two, the one used last.
         std::fs::create_dir_all(&old).unwrap();
-        follow(&root.join("browser-profile-cc"));
-        assert!(old.exists() && new.exists());
+        let state = std::fs::File::create(new.join("Local State")).unwrap();
+        state.set_modified(SystemTime::now() + Duration::from_secs(60)).unwrap();
+        let third = root.join("browser-profile-cc");
+        follow(&third);
+        assert!(third.join("profile-default").exists() && old.exists() && !new.exists());
+
+        // One's own are never swapped.
+        follow(&third);
+        assert!(old.exists());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_wheel_steps_as_far_as_the_client_went() {
+        for (zoom, steps) in [
+            (1.0, 0),
+            (1.1, 1),
+            (1.5, 3),
+            (5.0, 9),
+            (0.9, -1),
+            (0.67, -4),
+            (0.25, -7),
+        ] {
+            assert_eq!(presets(zoom), steps, "{zoom}");
+        }
     }
 
     #[test]
