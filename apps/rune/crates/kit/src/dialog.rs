@@ -188,3 +188,11 @@ impl Dialog {
             .build(layer);
     }
 }
+
+/// Whether the keyboard is in a dialog, where a shortcut of the page behind has
+/// no business.
+pub fn in_dialog(tx: &Tx) -> bool {
+    let layer = headless::dialog_layer_key("");
+    tx.focused_path()
+        .is_some_and(|path| path.split('/').any(|key| key.ends_with(&layer)))
+}

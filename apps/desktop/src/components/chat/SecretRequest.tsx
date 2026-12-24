@@ -30,11 +30,12 @@ import { useSecretParties } from "@/hooks/useSecretParties";
 import { seededAvatar } from "@/lib/botAvatar";
 import { isModClick } from "@/lib/platform";
 import { serverName } from "@/lib/servers";
-import { passphraseProblem, resetVault, useLockedVaults, useVault } from "@/lib/serverVault";
+import { noteWait, passphraseProblem, resetVault, taskVault, useLockedVaults, useVault, useVaultWait } from "@/lib/serverVault";
 import { machineLabel, sealFrom, useHolders, useSavedElsewhere } from "@/lib/serverSecrets";
 import { LOCAL, serverOfSession, type ServerId } from "@/lib/transport";
 import { answerSecretCard } from "@/lib/heldAnswers";
 import { cn, MASKED_INPUT_TYPE } from "@/lib/utils";
+import { tooManyTries } from "@/lib/vaultWait";
 import type { SecretRequestedPayload } from "@/lib/transcript";
 import type { SecretTask } from "@/types/events";
 
@@ -81,6 +82,7 @@ export default function SecretRequest({
   const server = serverOfSession(sessionId);
   const inputRef = useRef<HTMLInputElement>(null);
   const mainRef = useRef<HTMLButtonElement>(null);
+  const passRef = useRef<HTMLInputElement>(null);
   const [filled, setFilled] = useState(false);
   const [keep, setKeep] = useState(true);
   const [auto, setAuto] = useState(false);
@@ -118,7 +120,7 @@ export default function SecretRequest({
     setBack(null);
     setWrong(false);
     setError(null);
-    requestAnimationFrame(() => mainRef.current?.focus());
+    requestAnimationFrame(() => (mainRef.current ?? passRef.current)?.focus());
   };
   const [newPass, setNewPass] = useState({ passphrase: "", repeat: "" });
   const [unlockPass, setUnlockPass] = useState("");
@@ -130,6 +132,8 @@ export default function SecretRequest({
   // The saved one sits behind a locked passphrase vault: the task's, or this machine's.
   const lockedThere = task?.savedThere ? !!task.locked : here?.state === "locked" && here.keeper === "passphrase";
   const locked = !pasting && !fromElsewhere && lockedThere;
+  // The title names what was asked for, so another name is said before it is shared.
+  const saysPick = locked && (pick !== name || closest !== name);
   // Forgot passphrase resets the vault the card can reach: this machine's.
   const resettable = !task?.savedThere;
   // A copy from another machine is kept only where Auto asks for it, and a
@@ -151,8 +155,15 @@ export default function SecretRequest({
       : pasting
         ? keeps && vault.noPassphrase
         : !task?.savedThere && hereUnset;
-  const passReady = saveLocked ? unlockPass !== "" : !needsPassphrase || passphraseProblem(newPass.passphrase, newPass.repeat) === null;
   const opens = locked || saveLocked;
+  // The vault that passphrase is for: the task's machine's, or this one's.
+  const opensThere = locked ? !!task?.savedThere : fromElsewhere ? !!task : vault.onTask;
+  const opening = opensThere && task ? taskVault(server, task.machineId) : server;
+  const left = useVaultWait(opening);
+  const wait = opens ? left : 0;
+  const passReady =
+    wait === 0 &&
+    (saveLocked ? unlockPass !== "" : !needsPassphrase || passphraseProblem(newPass.passphrase, newPass.repeat) === null);
 
   useEffect(() => {
     if (autoFocus && pasting && !fromElsewhere) inputRef.current?.focus({ preventScroll: true });
@@ -197,6 +208,7 @@ export default function SecretRequest({
     } catch (e) {
       // A wrong passphrase reddens its field; the words would only repeat it.
       if (answer !== "decline" && opens && String(e).includes("wrong passphrase")) setWrong(true);
+      else if (answer !== "decline" && opens && noteWait(opening, e)) setWrong(false);
       // A keeping machine from before sealed under its own name, which the
       // asking one can't open as the asked name.
       else if (answer === "elsewhere" && elsewhere && elsewhere.name !== name && String(e).includes("did not open"))
@@ -258,7 +270,7 @@ export default function SecretRequest({
     </Tooltip>
   );
   const share = (
-    <ShareButton type="submit" disabled={busy || !filled || !passReady}>
+    <ShareButton type="submit" className={cn(wait > 0 && WAITING)} disabled={busy || !filled || !passReady}>
       {sending === "paste" ? "Sharing…" : "Share"}
     </ShareButton>
   );
@@ -324,11 +336,21 @@ export default function SecretRequest({
                 {sending === "reset" ? "Resetting…" : "Reset vault"}
               </Button>
             </div>
-          ) : locked ? (
+          ) : saysPick ? (
+            rows.length > 1 ? (
+              <VaultMenu {...menu}>
+                <SavedPick pick={pick} many disabled={busy} />
+              </VaultMenu>
+            ) : (
+              <SavedPick pick={pick} />
+            )
+          ) : null}
+          {locked && !resetting ? (
             <div className="flex min-w-0 items-center gap-2">
               <IconField
+                ref={passRef}
                 icon={<LockClosedIcon />}
-                invalid={wrong}
+                invalid={wrong || wait > 0}
                 aria-label="Vault passphrase"
                 placeholder="Passphrase"
                 autoFocus={autoFocus}
@@ -339,7 +361,7 @@ export default function SecretRequest({
                   setWrong(false);
                 }}
               />
-              <Button type="submit" size="sm" className="h-8 shrink-0 disabled:opacity-100" disabled={busy || !unlockPass}>
+              <Button type="submit" size="sm" className={cn("h-8 shrink-0", wait === 0 && "disabled:opacity-100")} disabled={busy || !unlockPass || !passReady}>
                 <LockOpenIcon className="size-4" aria-hidden />
                 {sending === "saved" ? "Unlocking…" : "Unlock and share"}
               </Button>
@@ -462,7 +484,8 @@ export default function SecretRequest({
           ) : locked ? (
             <div className="flex items-center justify-between gap-x-5 gap-y-2 text-sm leading-5 text-muted-foreground">
               {autoSwitch}
-              {wrong && resettable
+              {/* An empty field keeps Paste in reach, the one way on during a wait. */}
+              {(wrong || (wait > 0 && unlockPass !== "")) && resettable
                 ? textButton("Forgot passphrase", () => setResetting(true))
                 : textButton("Paste a new one", toPaste)}
             </div>
@@ -500,7 +523,7 @@ export default function SecretRequest({
           {saveLocked && (
             <UnlockRow
               value={unlockPass}
-              wrong={wrong}
+              wrong={wrong || wait > 0}
               disabled={busy}
               onChange={(next) => {
                 setUnlockPass(next);
@@ -511,9 +534,9 @@ export default function SecretRequest({
             </UnlockRow>
           )}
 
-          {error && (
+          {(error || (wait > 0 && !resetting)) && (
             <p role="alert" className="text-ui text-destructive wrap-anywhere">
-              {error}
+              {wait > 0 && !resetting ? tooManyTries(wait) : error}
             </p>
           )}
         </div>
@@ -531,6 +554,30 @@ function PickAnother(props: Omit<ComponentProps<typeof VaultMenu>, "children">) 
         <ChevronDown />
       </Button>
     </VaultMenu>
+  );
+}
+
+/// Shaped like the field it stands in for: the saved one a card sends, with a ⌄
+/// where there is another to pick. A long name wraps: cut short, it could hide
+/// the `_PROD` that tells it from another.
+function SavedPick({ pick, many = false, disabled, className, ...props }: ComponentProps<"button"> & { pick: string; many?: boolean }) {
+  return (
+    <button
+      type="button"
+      aria-label={many ? `Use saved ${pick}, or pick another` : undefined}
+      {...props}
+      disabled={disabled || !many}
+      className={cn(
+        inputClassName,
+        "flex h-auto min-h-8 items-center gap-1.5 text-left text-sm disabled:pointer-events-auto disabled:cursor-default disabled:bg-transparent disabled:opacity-100 dark:disabled:bg-input/30",
+        many && "cursor-pointer",
+        className,
+      )}
+    >
+      <KeyIcon className="size-4 shrink-0" aria-hidden />
+      <span className="min-w-0 flex-1 wrap-anywhere">Use saved {pick}</span>
+      {many && <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
+    </button>
   );
 }
 
@@ -673,6 +720,10 @@ function UnlockRow({
 
 /// A filled red button: the vault reset is the one thing a card deletes.
 const SOLID_DESTRUCTIVE = "h-8 shrink-0 bg-destructive text-white hover:bg-destructive/90 dark:bg-destructive dark:hover:bg-destructive/90";
+
+/// A card's button is full strength while its field is empty; during a wait
+/// that field may be filled, so only the dimming says it is off.
+const WAITING = "disabled:opacity-50";
 
 function secretsCount(n: number): string {
   return n === 1 ? "1 secret" : `${n} secrets`;
@@ -847,8 +898,12 @@ export function SecretGroupRequest({
   // the picked machine's for a paste, this one's for a saved one read here.
   const needsPassphrase =
     !opens && ((kept > 0 && vault.noPassphrase) || (hereUnset && readers.some((a) => !a.task?.savedThere)));
+  const opensThere = readers.some((a) => a.task?.savedThere && a.task.locked) || (kept > 0 && vault.onTask && vault.locked);
+  const opening = opensThere && task ? taskVault(serverOfSession(sessionId), task.machineId) : serverOfSession(sessionId);
+  const left = useVaultWait(opening);
+  const wait = opens ? left : 0;
   const passReady = opens
-    ? unlockPass !== ""
+    ? wait === 0 && unlockPass !== ""
     : !needsPassphrase || passphraseProblem(newPass.passphrase, newPass.repeat) === null;
   const ready = open.length > 0 && pasted.every((a) => fieldOf(a).filled) && passReady;
 
@@ -885,6 +940,7 @@ export function SecretGroupRequest({
       for (const input of inputs.current.values()) input.value = "";
     } catch (e) {
       if (!decline && opens && String(e).includes("wrong passphrase")) setWrong(true);
+      else if (!decline && opens && noteWait(opening, e)) setWrong(false);
       else setError(String(e));
       setSending(null);
     } finally {
@@ -917,7 +973,7 @@ export function SecretGroupRequest({
     </Tooltip>
   );
   const share = (className?: string) => (
-    <ShareButton type="submit" className={className} disabled={busy || !ready}>
+    <ShareButton type="submit" className={cn(wait > 0 && WAITING, className)} disabled={busy || !ready}>
       {sending === "share" ? "Sharing…" : "Share"}
     </ShareButton>
   );
@@ -1037,23 +1093,7 @@ export function SecretGroupRequest({
     }
     return (
       <div className="flex min-w-0 flex-1 items-center gap-2">
-        {/* Shaped like the field it stands in for: what this one sends. */}
-        <button
-          type="button"
-          id={id}
-          disabled={busy || saved.length < 2}
-          aria-label={saved.length > 1 ? `Use saved ${field.pick}, or pick another` : undefined}
-          onClick={() => setPicking(ask)}
-          className={cn(
-            inputClassName,
-            "flex flex-1 items-center gap-1.5 text-left text-sm disabled:pointer-events-auto disabled:cursor-default disabled:bg-transparent disabled:opacity-100 dark:disabled:bg-input/30",
-            saved.length > 1 && "cursor-pointer",
-          )}
-        >
-          <KeyIcon className="size-4 shrink-0" aria-hidden />
-          <span className="min-w-0 flex-1 truncate">Use saved {field.pick}</span>
-          {saved.length > 1 && <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
-        </button>
+        <SavedPick id={id} pick={field.pick} many={saved.length > 1} disabled={busy} className="flex-1" onClick={() => setPicking(ask)} />
         <Button
           type="button"
           variant="ghost"
@@ -1167,7 +1207,7 @@ export function SecretGroupRequest({
       {opens ? (
         <UnlockRow
           value={unlockPass}
-          wrong={wrong}
+          wrong={wrong || wait > 0}
           disabled={busy}
           onChange={(next) => {
             setUnlockPass(next);
@@ -1214,9 +1254,9 @@ export function SecretGroupRequest({
 
         <div className="flex flex-col gap-3">
           {body}
-          {error && (
+          {(error || wait > 0) && (
             <p role="alert" className="text-ui text-destructive wrap-anywhere">
-              {error}
+              {wait > 0 ? tooManyTries(wait) : error}
             </p>
           )}
         </div>

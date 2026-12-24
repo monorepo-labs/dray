@@ -14,6 +14,7 @@ mod files;
 pub mod keep;
 mod live;
 mod net;
+pub use net::unreached;
 mod paths;
 pub mod resync;
 mod route;

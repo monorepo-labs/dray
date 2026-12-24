@@ -51,6 +51,7 @@ pub enum PanelTab {
     Issue,
     Docs,
     More,
+    Plan,
 }
 
 /// What the panel has to know of a tab before it draws it.

@@ -363,7 +363,10 @@ fn a_sleeping_machine_is_woken_first() {
     let mut app = app();
     let machines = app.part_mut::<Machines>();
     machines.asleep = |_, _| true;
-    machines.wake = |_, _, land| drop(WAKE.replace(Some(land)));
+    machines.wake = |_, _, brief, land| {
+        assert!(!brief, "a login needs the usual idle time");
+        drop(WAKE.replace(Some(land)));
+    };
     sign_in(&mut app, SignInAgent::Claude);
     assert_eq!(dialog::dialog(&mut app, "t").unwrap().step.as_deref(), Some("Starting"));
     assert_eq!(waiting(), ["agent_sign_in_choices"]);
@@ -542,6 +545,21 @@ fn a_write_reads_again_and_says_whether_it_took() {
 }
 
 #[test]
+fn an_account_that_cannot_be_read_goes_alone() {
+    let mut app = app();
+    accounts::open(&mut app, "tab", LOCAL, "");
+    let pi = json!({
+        "harness": "pi", "label": "pi",
+        "accounts": [{ "label": "ada" }, { "label": 7 }, null],
+        "providers": [{ "id": 7 }, { "id": "openai" }],
+    });
+    answer(&mut app, "agent_accounts", Ok(json!([pi, { "harness": 7 }])));
+    let agents = accounts::shown(&app, "tab").unwrap().agents.clone().unwrap();
+    assert_eq!(agents.len(), 1);
+    assert_eq!((agents[0].accounts.len(), agents[0].providers.len()), (1, 1));
+}
+
+#[test]
 fn a_forms_ways_in_follow_its_provider() {
     let mut app = app();
     let ways = || Ok(json!([{ "id": "api_key", "label": "API key", "needsKey": true }]));
@@ -673,9 +691,22 @@ fn the_word_key_focuses_its_field() {
     rt.click("sign-in/t/choice/method/api_key");
     settle(&mut rt);
     assert_ne!(focused(&rt), "sign-in/t/choice/key/text");
-    rt.click("sign-in/t/choice/key/label");
+    rt.click("sign-in/t/choice/key/text/label");
     settle(&mut rt);
     assert_eq!(focused(&rt), "sign-in/t/choice/key/text");
+}
+
+#[test]
+fn the_word_provider_goes_to_its_menu_and_down_opens_it() {
+    let mut rt = drawn(told(SignInAgent::Codex));
+    rt.click("sign-in/t/choice/method/api_key");
+    settle(&mut rt);
+    rt.click("sign-in/t/choice/provider/label");
+    settle(&mut rt);
+    assert_eq!(focused(&rt), "sign-in/t/choice/provider");
+    assert!(rt.find_by_role("button", "Provider: Pick a provider").is_ok());
+    hit(&mut rt, Key::Down);
+    assert!(rt.find_by_role("menuitem", "OpenAI").is_ok());
 }
 
 #[test]
@@ -711,7 +742,10 @@ fn a_machine_still_waking_starts_nothing_for_a_key() {
     let mut app = app();
     let machines = app.part_mut::<Machines>();
     machines.asleep = |_, _| true;
-    machines.wake = |_, _, land| drop(WAKE.replace(Some(land)));
+    machines.wake = |_, _, brief, land| {
+        assert!(!brief, "a login needs the usual idle time");
+        drop(WAKE.replace(Some(land)));
+    };
     sign_in(&mut app, SignInAgent::Codex);
     answer(&mut app, "agent_sign_in_choices", choices_reply());
     dialog::pick(&mut app, "t", |pick| {
@@ -845,4 +879,25 @@ fn another_agents_form_starts_with_no_ways_in() {
     answer(&mut app, "agent_auth_options", ways());
     accounts::want_options(&mut app, "tab", LOCAL, Some(Harness::ClaudeCode), None);
     assert!(accounts::options(&app, "tab").is_empty());
+}
+
+#[test]
+fn a_form_hears_of_its_ways_in_only_while_it_wants_them() {
+    #[derive(Default)]
+    struct Heard(Vec<usize>);
+    let mut app = app();
+    let want = |app: &mut App, provider| {
+        accounts::want_options_then(app, "tab", LOCAL, Some(Harness::Pi), Some(provider), |app| {
+            let many = accounts::options(app, "tab").len();
+            app.part_mut::<Heard>().0.push(many);
+        });
+    };
+    want(&mut app, "openai");
+    want(&mut app, "xai");
+    let late = take("agent_auth_options");
+    answer(&mut app, "agent_auth_options", Ok(json!([{ "id": "oauth" }])));
+    (late.land)(&mut app, Ok(json!([])), &mut Tx::default());
+    want(&mut app, "xai");
+    assert_eq!(waiting(), [""; 0]);
+    assert_eq!(app.part_mut::<Heard>().0, [1]);
 }
