@@ -897,7 +897,7 @@ Files: `components/settings/SandboxesSettings.tsx`
 A project's base: its setup, building it, the log. Also the lower half of `SandboxesSettings.tsx`. `CloudSettings`' own page is never mounted; only its shared pieces are needed. **Done on This Mac's server.** Draws `Place::SandboxSize` and `Place::SandboxBases` in each account's block, and `SettingsTab("sandboxes")` while a base's setup is open. Hears `Action::SandboxChanged` from the sign-ins. See it with `./snap sandbox-bases`.
 
 Left:
-- `new-task` must take `Action::StartTask`, which Fix sends. It has no answer, so a task that fails to start says nothing here.
+- No part takes `Action::StartTask`, which Fix sends, so Fix starts nothing yet: `new-task` must. It has no answer either, so a failed start would say nothing here.
 - `updates` could answer `latest_dray` through `Part::answer`; until then no Dray update is offered on a base.
 - `machines`: every call goes to This Mac. `state::call` should go through `app.cloud.sandbox_api(id)` to `boat_key_server(id)`, and `Account::release` take that server's.
 
