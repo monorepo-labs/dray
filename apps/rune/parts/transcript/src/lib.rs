@@ -19,7 +19,7 @@ use ui_turns::{Event, Item, Transcript as Turns, draws_failure, secret_card, too
 pub struct Transcript;
 
 /// One line of the list: where to find it in the transcript.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Row {
     Prompt(usize),
     Work(usize, usize),
@@ -60,18 +60,32 @@ fn rows(app: &App, turns: &Rc<Turns>) -> Rc<Vec<Row>> {
     {
         return rows.clone();
     }
+    let rows = Rc::new(listed(turns));
+    *held = Some((turns.clone(), rows.clone()));
+    rows
+}
+
+/// A card keeps its place against queued prompts: it draws ahead of the first
+/// one typed after it.
+fn listed(turns: &Turns) -> Vec<Row> {
     let mut rows = Vec::new();
     for (t, turn) in turns.turns.iter().enumerate() {
         rows.extend(turn.prompt.as_ref().map(|_| Row::Prompt(t)));
-        let drawn = turn.work.iter().enumerate().filter(|(_, i)| i.draws());
-        rows.extend(drawn.map(|(i, _)| Row::Work(t, i)));
-        rows.extend((0..turn.cards.len()).map(|i| Row::Card(t, i)));
+        let mut cards = (0..turn.cards.len()).peekable();
+        for (i, item) in turn.work.iter().enumerate().filter(|(_, i)| i.draws()) {
+            if item.is_prompt() {
+                let typed = item.events()[0].seq;
+                while let Some(c) = cards.next_if(|c| turn.cards[*c].seq < typed) {
+                    rows.push(Row::Card(t, c));
+                }
+            }
+            rows.push(Row::Work(t, i));
+        }
+        rows.extend(cards.map(|c| Row::Card(t, c)));
         if turn.completed.as_ref().is_some_and(draws_failure) {
             rows.push(Row::Failed(t));
         }
     }
-    let rows = Rc::new(rows);
-    *held = Some((turns.clone(), rows.clone()));
     rows
 }
 
@@ -247,4 +261,39 @@ fn working(app: &App) -> El {
     let look = app.look();
     let word = text("Working").font(type_::UI).color(look.c.muted_foreground);
     row().gap(8.0).items_center().child(faces::orb(look, 20.0)).child(word)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use serde_json::json;
+    use ui_base::store::fixture::event_json;
+
+    use super::*;
+
+    fn read(event: serde_json::Value) -> Event {
+        std::sync::Arc::new(serde_json::from_value(event).expect("an event"))
+    }
+
+    #[test]
+    fn a_card_draws_ahead_of_the_prompts_queued_after_it() {
+        let log = [
+            json!({ "type": "user_message", "text": "go" }),
+            json!({ "type": "secret_requested", "requestId": "r", "name": "TOKEN", "reason": "to push" }),
+            json!({ "type": "secret_answered", "requestId": "r", "name": "TOKEN", "outcome": "saved" }),
+            json!({ "type": "user_message", "text": "and this", "queued": true }),
+            json!({ "type": "assistant_text", "text": "Done." }),
+        ];
+        let log = log.into_iter().enumerate();
+        let log: Vec<Event> = log
+            .map(|(i, p)| read(event_json("s", &format!("e{i}"), i as u64, p)))
+            .collect();
+        let turns = Turns::build(&log, true, &HashSet::new());
+        assert_eq!(turns.turns[0].cards.len(), 1);
+        assert_eq!(
+            listed(&turns),
+            [Row::Prompt(0), Row::Card(0, 0), Row::Work(0, 1), Row::Work(0, 2)]
+        );
+    }
 }
