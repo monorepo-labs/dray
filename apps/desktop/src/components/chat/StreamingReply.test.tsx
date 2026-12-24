@@ -112,6 +112,19 @@ describe("a long reply", { timeout: 30_000 }, () => {
     expect(unsettled(reply)).toBe(text);
   });
 
+  it.each([
+    "<table><tr><th>h</th></tr><tbody><tr><td>a</td></tr></tbody>\n<tbody><tr><td>b</td></tr></tbody></table>",
+    "<table><caption>cap</caption><tbody></tbody><tbody><tr><td>x</td></tr></tbody></table>",
+    "<pre><code>a</code> more</pre>",
+    "<pre><code><b>x</b> y</code></pre>",
+    "<ul>\n<li>a</li>\ntext\n<li>b</li>\n</ul>",
+  ])("draws HTML in a reply as it did: %s", (html) => {
+    const list = many(40, (i) => `- item ${i}`);
+    for (const text of [html, `${list}\n${html}`]) {
+      expect(seen(renderToStaticMarkup(<StreamingReply reply={grow(EMPTY, text)} />))).toBe(seen(uncut([], text)));
+    }
+  });
+
   it("lands as one message only where it streamed as one", () => {
     const text = many(60, (i) => `- item ${i}`);
     rememberLanded(grow(EMPTY, text));

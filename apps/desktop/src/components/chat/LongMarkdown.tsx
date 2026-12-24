@@ -122,16 +122,15 @@ function childOf(
     return boxed(joined(before.box, node), groups(before, children, components), components);
   }
   if (tagName === "table") {
-    const rows = rowsOf(node);
-    const parts = node.children!.filter((c) => c.type === "element");
+    // One cut off is markdown's, with one body. A table written as HTML may
+    // have several, each with its own rows.
+    const cutRows = before && rowsOf(node);
     return boxed(
       node,
-      parts.flatMap((part, i) =>
-        part.tagName !== "tbody"
-          ? withKey(elementOf(part, components), i)
-          : rows.length || before
-            ? withKey(boxed(part, groups(before, rows, components), components), i)
-            : [],
+      solid(node).map((part, i) =>
+        part.tagName === "tbody"
+          ? withKey(boxed(part, groups(before, cutRows ?? solid(part), components), components), i)
+          : withKey(elementOf(part, components), i),
       ),
       components,
     );
@@ -144,11 +143,18 @@ function childOf(
       </Lines>
     );
   }
-  if (tagName === "pre" && children[0]?.tagName === "code") {
+  // One written as HTML may hold more than code, which Streamdown draws its own way.
+  if (tagName === "pre" && children.length === 1 && isPlainCode(children[0])) {
     return <LiveCode node={children[0]} long={long?.kind === "code" ? long : null} incomplete={incomplete} />;
   }
   return elementOf(node, components);
 }
+
+/// What React may be given inside a table: all but the space between its tags.
+const solid = ({ children = [] }: HastNode) => children.filter((c) => c.type !== "text" || /[^ \t\n\f\r]/.test(c.value ?? ""));
+
+const isPlainCode = ({ tagName, children = [] }: HastNode) =>
+  tagName === "code" && children.every((c) => c.type === "text");
 
 /// A paragraph, of which the first `count` nodes are cut off and done with.
 function Lines({ box, count, children }: { box: ReactElement; count: number; children: ReactNode[] }) {
