@@ -458,7 +458,7 @@ Files: `components/chat/PermissionRequest.tsx` `components/chat/QuestionRequest.
 
 The composer: send, stop, drafts, the context ring, the toolbar. At launch it puts back the prompts `cloud` kept through a quit: `app.cloud.take_held()`, joined on with `join_draft` (`App.tsx`'s `takeHeld`).
 
-From `new-task`: key its text by `Start::composer_key`, which is the `session` of its `Typed` and `Compose`, and act `Dictating`. A new task's send acts `Sending(id)` with the session it makes, then clears, opens it, and acts `SendEnded(id, made)`; the page puts a failed one's text back. Start the task with what `Start` holds, `app.cloud.take_boat_warm` where it names a sandbox, and draw the draft hint (`Start::nudged`).
+From `new-task`: key its text by `Start::composer_key`, which is the `session` of its `Typed` and `Compose`. A new task's send acts `Sending(id)` with the session it makes, then clears, opens it, and acts `SendEnded(id, made)`; the page puts a failed one's text back. Start the task with what `Start` holds, `app.cloud.take_boat_warm` where it names a sandbox, and draw the draft hint (`Start::nudged`).
 
 From `browser`: make a new task's session under `app.part_mut::<NewTaskBrowser>().id()`, unless it is one sent again, so it gets the tabs opened on the New task page. `browser` readies the next id on `Sending`.
 
@@ -757,6 +757,10 @@ Files: `components/UpdateRow.tsx` `components/ServerUpdateDialog.tsx` `component
 
 The microphone button, its beam, dictating into the composer. The engine is Rust in `src-tauri`, app-only.
 
+The button and the shortcut are `parts/dictation`. What they do is `crates/dictation`, which the composer reads too: `recorder` is `useRecorder`, and `engine` compiles the desktop's own capture, live decode and model by path. The part answers the app's own transcription commands (`Part::answer`), so `dictation-settings` asks with a plain `app.call`. The beam is `ui_kit::{voice_beam, agent_beam}`; `tabs` and `pages` want the second. Left: transcribing on another server, which waits on `servers`.
+
+For `composer`: draw `Place::ComposerSend` and `Place::ComposerGlow`, take the draft actions (`useDraft.test.ts` holds their rules), call `recorder::draft_written` on every write, and hide Send while `recorder::dictating`. `Action::Dictating` is dictation's to act, so the composer need not. A focused field spends Esc before a part's `key` sees it, so its `on_input_key` must offer it to `recorder::escape` first.
+
 Files: `components/composer/DictateControl.tsx` `components/browser/AgentBeam.tsx` `hooks/useTranscription.ts` `lib/voiceLevel.ts`
 
 ### sign-in
@@ -895,7 +899,7 @@ Files: `components/settings/ChangelogSettings.tsx` `components/settings/ImportSe
 
 Settings' Transcription tab: models, where they run, the microphone. **Done**, with `useTranscriptionSettings` from `hooks/useTranscription.ts` in `state.rs`.
 
-What a live server leaves out, all for `dictation`: a `dray-serve` refuses `select_transcription_device`, `set_transcription_mute` and `set_transcribe_on`, and always answers `devices: []`, so the tab says "No microphone was found." on a machine that has one. Tauri's app answers all four itself. A second server waits on `machines`.
+The microphone list, `select_transcription_device`, `set_transcription_mute` and `set_transcribe_on` are answered by `dictation` in the app, as Tauri's app does. A second server waits on `machines`.
 
 Files: `components/settings/TranscriptionSettings.tsx`
 
