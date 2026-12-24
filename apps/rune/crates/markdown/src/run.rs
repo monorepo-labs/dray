@@ -74,6 +74,8 @@ pub struct Run {
 }
 
 const ZERO_WIDTH: char = '\u{200b}';
+/// Nothing seen, and no place for a line to end.
+const JOINER: char = '\u{2060}';
 
 impl Run {
     pub fn is_empty(&self) -> bool {
@@ -221,6 +223,11 @@ impl Run {
     /// Stands a list's marker at the start, where white space still counts for nothing.
     pub fn bullet(&mut self, size: (f32, f32), child: El) {
         self.slot(size, InlineAlign::Baseline, child);
+        // Rune puts a chip's room ahead of a slot at the same byte, which moved the
+        // marker of an item that opens with code.
+        let start = self.at();
+        self.text.push(JOINER);
+        self.uncopied.push(start..self.at());
         self.inked = false;
     }
 
