@@ -273,7 +273,11 @@ impl Pick<'_> {
             let menu = Menu::new(format!("{id}/menu"), open.at.clone(), rows.collect());
             menus.push(menu.width_between(240.0, 384.0).max_height(320.0));
         }
-        let ink = if self.unset { c.muted_foreground } else { c.foreground };
+        let ink = if self.unset && open.is_none() {
+            c.muted_foreground
+        } else {
+            c.foreground
+        };
         let mut button = Button::new(id.clone())
             .name(format!("{}: {}", self.name, self.label))
             .label(self.label)
@@ -283,7 +287,12 @@ impl Pick<'_> {
             .size(Size::Sm)
             .disabled(self.disabled)
             .menu_open(open.is_some())
-            .trailing(icon(&lucide::CHEVRON_DOWN, 12.0).color(ink).opacity(0.6));
+            .trailing(
+                icon(&lucide::CHEVRON_DOWN, 12.0)
+                    .color(ink)
+                    .group_color(c.foreground)
+                    .opacity(0.6),
+            );
         if self.unset {
             button = button.muted();
         }
