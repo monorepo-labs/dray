@@ -33,8 +33,8 @@ Both repos are pinned in [Cargo.toml](Cargo.toml) and move together: OpenCode's 
 | Library | Use | How it went |
 |---|---|---|
 | `rune-kit-core::markdown`, `rune-mermaid` | Replies, documents | Direct. Every measure and colour can be set. Streams without flicker. |
-| `rune-highlights` | Code colours | Direct. Pierre's palette is on it. Tokens fall in 17 kinds, so a theme with more scopes loses some. |
-| `rune-kit-core::diff` | Diffs, one column or two | Direct. Already 20px lines and Pierre's fold rows, as Dray draws them. Marks one changed range a line where Dray's marks each word. |
+| `rune-highlights` | Code colours | Finds the tokens. `colours.txt` in `crates/code` says what Shiki would have painted each, in every theme: 96.5% of characters agree on files it was not learnt from. No grammar for reStructuredText, AsciiDoc, Marko and ten rarer ones: those stay plain. |
+| `rune-kit-core::diff` | **Not used** | Its folds, bars, stripes, gutter and word marks cannot be made to look like `@pierre/diffs`, so `crates/code` lays out and draws its own rows. |
 | `opencode-code-view` | **Not used** | Builds here, but it wraps the view above and fixes a line at 24px, a header at 33 and a fold at 24; `Pal` carries colours, not sizes. Copying it in would buy a change rail Dray does not have. Look again if Dray wants one. |
 | `terminal` | The emulator (`term`) | Its `VtCore` alone, without its sessions: `term` feeds it bytes, sends its replies to the shell and draws the grid itself. Its first build fetches Zig and Ghostty's source. |
 | `browser-pane`, `browser-policy`, `apps/browser-engine` | The browser (`pages`) | The client is direct and builds. The engine is a CEF program of 128–142 MB, fetched on first use from an address fixed at build time, so we need our own build, index and signing. Missing for Dray: profiles that last, screenshots at a set size, DevTools, pop-ups that keep their opener. |
@@ -175,7 +175,7 @@ Files: `components/chat/Markdown.tsx` `components/chat/MarkdownTable.tsx` `compo
 
 `crates/code` · needs `theme` · [cases](port/code.md) · 1,174 lines
 
-Highlighted code and diffs. **Wires `rune-highlights` and `rune-kit-core`'s `DiffView`** (see *Libraries*); the colours are set and match. Left: the 13 code themes, the ranged read, many edits in one call, highlighting off the UI thread.
+Highlighted code and diffs. `diff_view` for a file's diff (`.pane(split)` in the Diff view, `.bare()` in the panel's Changes tab), `code_view` for a ranged read, `file_edits` for a patch, `Fences` and `highlight_fence` for Markdown's code. The caller keeps an `Opened` per diff and hands it each `Press`. Anything memoised round one puts `ui_code::version()` in its version: long code is drawn plain and coloured on a worker. `syntax`, `plain` and `ground` give the code theme's colours to code drawn elsewhere. Left: a diff builds every row, so one column of 6,800 lines takes up to 65 ms a frame, where a virtual list would need the caller's scroll; `syntax`, `plain` and `ground` follow the palette and not a stored code theme (`ade.codeTheme`); `user.profile.component.html` is Angular here and HTML in React, which reads all after the first dot; `file_edits` keeps no `memo` of its own; `colours.txt` is read on first use, not warmed at idle.
 
 Files: `components/chat/CodeView.tsx` `components/chat/DiffView.tsx` `components/chat/FileEdits.tsx` `components/DiffWorkerPool.tsx` `hooks/useCodeTheme.ts` `hooks/useHighlighter.ts` `lib/codePlugin.ts` `lib/codeTheme.ts` `lib/diff.ts`
 
@@ -225,7 +225,7 @@ Files: `components/chat/ImageGallery.tsx` `components/chat/ImageRow.tsx` `compon
 
 `crates/prs` · needs `wire` `store-index` `store-chats` · [cases](port/pulls.md) · 2,082 lines
 
-Pull request data: marks, status, checks, readiness, polling, and the merge button with its counts. Six screens draw it. **Done.** The part is `ui_prs::PrData`, asked through functions in `ui_prs`: `watch` says which checkouts are on screen, `pr_for` answers a row's mark, `show_prs` and `prs` run a panel, `merge_button` and `merge_control` draw the two buttons. `draw` only reads; every ask goes out from a handler. Waiting on others: `wire` names a server per call, `pulls` calls `watch`, and whoever holds the other machines calls `server_back`.
+Pull request data: marks, status, checks, readiness, polling, and the merge button with its counts. Six screens draw it. **Done.** The part is `ui_prs::PrData`, asked through functions in `ui_prs`: `watch` says which checkouts are on screen, `watch_as` the same for one of several screens, `pr_for` answers a row's mark, `show_prs` and `prs` run a panel, `merge_button` and `merge_control` draw the two buttons. `draw` only reads; every ask goes out from a handler. Waiting on others: `wire` names a server per call, `pulls` calls `watch`, and whoever holds the other machines calls `server_back`.
 
 Files: `components/changes/Counts.tsx` `hooks/usePrDetail.ts` `hooks/usePrMarks.ts` `hooks/usePullRequest.ts` `lib/pr.ts` `lib/prSync.ts` `lib/mergeAccess.ts` `lib/repoAccess.ts`
 
@@ -235,9 +235,7 @@ Files: `components/changes/Counts.tsx` `hooks/usePrDetail.ts` `hooks/usePrMarks.
 
 Issue data: trackers, tags, search, states, colours. Five screens draw it. **Done.** `ui_issues::data(app)` is what a view reads; the functions beside it change it from a handler and ask the server. Say what is on screen with `show_page`, `show_task_issues` and `search`, again whenever that moves, and the reads follow. `status_menu`, `priority_menu`, `label_chip` and `state_icon` draw. Tag offsets are bytes, not UTF-16.
 
-From `tracker-settings`: its `src/data.rs` still reads the trackers for itself, and tells this crate with `TrackersMoved` and `TrackerPicked`. Swap it for `ui_issues`: a read needs a callback there ("Adding…" holds until a plugin's fields arrive), and one refused for a signed-out tracker must fill `refused`. Until then both ask to carry GitHub over, once, and the later answer may miss it.
-
-Left: `create_issue` calls an answer it can't read a failure, though the issue was filed; React takes any answer.
+Every answer of who is signed in to what is told with `Action::TrackersRead`, for a part that holds something by it. Whoever adds or removes a plugin calls `ui_issues::trackers_moved`.
 
 Files: `components/IssueLabelChip.tsx` `components/IssueMenus.tsx` `components/IssueStateIcon.tsx` `hooks/useIssues.ts` `hooks/useIssueSearch.ts` `hooks/useIntegrations.ts` `lib/issue.ts` `lib/issueColor.ts` `lib/issuePages.ts` `lib/issueServer.ts` `lib/issueTracker.ts` `lib/refusedTrackers.ts` `lib/trackerPlugins.ts`
 
@@ -510,7 +508,7 @@ Files: `components/SubagentPanel.tsx` `components/SubagentView.tsx`
 
 `parts/changes` · needs `code` `prs` · [cases](port/changes.md) · 1,760 lines
 
-The Diff view and the panel's changes. Its diffs are `ui_code::diff`.
+The Diff view and the panel's changes. Its diffs are `ui_code::diff_view(…).pane(split)`.
 
 Files: `components/ChangesPanel.tsx` `components/changes/ChangesView.tsx` `components/changes/CommitMessage.tsx` `components/changes/DiffPane.tsx` `components/changes/FileList.tsx` `components/changes/HistoryList.tsx` `components/changes/Note.tsx` `hooks/useChanges.ts` `hooks/useRepo.ts` `lib/changes.ts` `lib/commit.ts`
 
@@ -591,7 +589,7 @@ Files: `components/PrPanel.tsx`
 
 The issues page, and starting a task from an issue.
 
-From `tracker-settings`: draw `Place::FirstTracker` before any tracker is on the page and `Place::TrackerSwitch` as its name. Take `Action::TrackerPicked(id)`, and `Action::TrackersMoved`, after which nothing read before stands. Raise the sign-in with `Action::ConnectTracker(id)`.
+From `tracker-settings`: draw `Place::FirstTracker` before any tracker is on the page and `Place::TrackerSwitch` as its name. Raise the sign-in with `Action::ConnectTracker(id)`.
 
 Files: `components/IssuesView.tsx` `components/IssueStart.tsx` `lib/issueStart.ts`
 
@@ -719,7 +717,11 @@ Files: `components/chat/BotReply.tsx` `components/chat/Subtasks.tsx` `components
 
 `parts/bot-cards` · needs `prs` `issue-data` `turns` · [cases](port/bot-chat.md) · 918 lines
 
-Merge and issue cards posted in a bot's chat.
+Merge and issue cards posted in a bot's chat, and the loop that posts a merge card once a task's pull request is ready. **Done**, for one server. What a button says to a task's own agent is `ui_base::to_task`, for `bot-tasks` and `sandbox-bases` to share: `App::send_to_task`, `fix_conflicts_prompt`, `base_fix_prompt`, `fix_asks`.
+
+Waiting on others: `tabs` takes `Action::OpenTask`, which opens the task alone until then; `issue-panel` takes `Action::ShowIssue`, which only shows its tab; `icons` has a plugin tracker's mark; `bot-waiting` calls `record_fix_ask` and `prune_fix_asks`, as `useStalledTasks` does; `machines` brings "Can't merge from here", repositories on another server and a settle held for one that is down.
+
+Left: a merge from a card and one from the Tasks tab each tidy the worktree on their own (`removingWorktrees` in React is one set for both), so doing both at once can report a cleanup that worked as failed; the pull request's state icon and `checks_running` are drawn here, in `pulls` and in `bot-tasks`, and belong in `ui_prs`; scrolling a card away drops an open Confirm and a picked method.
 
 Files: `components/chat/MergeCard.tsx` `components/chat/AutoMergeHint.tsx` `components/chat/IssueCard.tsx` `hooks/useAutoMergeCards.ts` `hooks/useFixAsks.ts` `lib/mergeCard.ts` `lib/autoMergeCard.ts` `lib/autoMergeHint.ts` `lib/issueCard.ts` `lib/sendToTask.ts` `lib/baseFix.ts` `lib/fixConflicts.ts`
 
@@ -811,7 +813,7 @@ Files: `components/settings/ServerSetupDialog.tsx` `components/settings/Tailscal
 
 Connecting Linear, GitHub, GitLab and plugins. **Done.** It answers `SettingsTab("integrations")` with its two lists only: `settings` draws that tab's other cards above them. The dialog goes up from `Action::ConnectTracker(id)`, on any page.
 
-Four stand-ins to swap: `src/rows.rs` (the settings card and rows) for `settings-rows`; `src/data.rs` (`useIntegrations`, the trackers half of `issueTracker.ts` and `trackerPlugins.ts`, `refusedTrackers.ts`) for `issue-data`; `src/market.rs`'s listings, install and remove for `plugin-market`, which must share them through a crate; `src/mark.rs` (`TrackerIcon`) for `icons`.
+Three stand-ins to swap: `src/rows.rs` (the settings card and rows) for `settings-rows`; `src/market.rs`'s listings, install and remove for `plugin-market`, which must share them through a crate; `src/mark.rs` (`TrackerIcon`) for `icons`.
 
 From `settings`: answer `Place::SettingsTab("integrations")`; it draws under "Open files with" and Browser.
 

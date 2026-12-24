@@ -38,6 +38,9 @@ pub struct Nav {
     pub group: Option<String>,
     /// What a panel body pads its end by, to scroll clear of the dots over it.
     pub panel_foot: f32,
+    /// Counts the times a task came on screen. What a row holds only while its
+    /// chat is up is kept under this: a row scrolled away unmounts as well.
+    pub visit: u64,
     /// Settings is up, on this tab. It covers the window and changes nothing
     /// under it, so closing it goes back to what was there.
     pub settings: Option<&'static str>,
@@ -367,6 +370,7 @@ impl App {
             }
             Action::OpenSettings(tab) => self.nav.settings = Some(tab),
             Action::OpenFile { .. } => self.nav.view = View::Files,
+            Action::ShowIssue { .. } => self.nav.panel = Some(PanelTab::Issue),
             // Told rather than asked: nobody has to care.
             Action::FileRead { .. } | Action::TabClosed { .. } => {}
             Action::Lies(..) | Action::PagePointer(_) | Action::WindowShown(_) => {}
@@ -495,6 +499,8 @@ impl App {
 
     /// Selects a session, reads its transcript if it is not held, and clears its unread mark.
     pub fn open(&mut self, id: &str) {
+        let here = matches!(self.nav.page, Page::Task | Page::Settings) && self.nav.session.as_deref() == Some(id);
+        self.nav.visit += u64::from(!here);
         self.nav.page = Page::Task;
         self.nav.settings = None;
         self.nav.new_bot = None;

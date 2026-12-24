@@ -2452,9 +2452,12 @@ dependencies = [
 name = "part-bot-cards"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-issues",
+ "ui-prs",
 ]
 
 [[package]]
@@ -2951,11 +2954,13 @@ name = "part-tracker-settings"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "dray",
  "log",
  "rune",
  "serde",
  "serde_json",
  "ui-base",
+ "ui-issues",
 ]
 
 [[package]]
@@ -5193,6 +5198,7 @@ dependencies = [
  "serde",
  "serde_json",
  "ui-cloud",
+ "ui-code",
  "ui-faces",
  "ui-icons",
  "ui-kit",
@@ -5222,8 +5228,13 @@ dependencies = [
 name = "ui-code"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
+ "rune-highlights",
  "rune-kit-core",
+ "serde_json",
+ "ui-base",
+ "ui-icons",
  "ui-theme",
 ]
 
