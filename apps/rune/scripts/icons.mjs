@@ -57,6 +57,9 @@ const add = (set, name, Component) => {
   // Only a component that is one SVG; a control or a picker is a part's own work.
   if (!/^<svg[^]*<\/svg>$/.test(svg) || svg.indexOf("<svg", 1) >= 0) return skipped.push(`${set}::${name}`);
   svg = svg.replace(/ (class|style|aria-[a-z]+|data-[a-z-]+|focusable|role)="[^"]*"/g, "").replace(/ xmlns="[^"]*"/, "");
+  // Rune masks only an icon it takes for a coloured one, which a hex colour says.
+  if (svg.includes("<mask"))
+    svg = svg.replace(/(fill|stroke)="(white|black)"/g, (_, at, ink) => `${at}="${ink === "white" ? "#fff" : "#000"}"`);
   const id = name.replace(/Icon$/, "").replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/([A-Z])([A-Z][a-z])/g, "$1_$2").toUpperCase();
   const mod = out.get(set) ?? out.set(set, new Map()).get(set);
   mod.set(id, `pub static ${id}: Icon = Icon::svg("${set}-${id.toLowerCase().replaceAll("_", "-")}", r##"${svg}"##);`);

@@ -707,7 +707,7 @@ pub mod dray {
     );
     pub static GLOBE_FILLED: Icon = Icon::svg(
         "dray-globe-filled",
-        r##"<svg viewBox="0 0 16 16"><mask id="_R_0_"><rect width="16" height="16" fill="white"></rect><g fill="none" stroke="black" stroke-width="1.2"><path d="M1 5.6h14M1 10.4h14"></path><ellipse cx="8" cy="8" rx="3" ry="7"></ellipse></g></mask><circle cx="8" cy="8" r="7" fill="currentColor" mask="url(#_R_0_)"></circle></svg>"##,
+        r##"<svg viewBox="0 0 16 16"><mask id="_R_0_"><rect width="16" height="16" fill="#fff"></rect><g fill="none" stroke="#000" stroke-width="1.2"><path d="M1 5.6h14M1 10.4h14"></path><ellipse cx="8" cy="8" rx="3" ry="7"></ellipse></g></mask><circle cx="8" cy="8" r="7" fill="currentColor" mask="url(#_R_0_)"></circle></svg>"##,
     );
     pub static HEART: Icon = Icon::svg(
         "dray-heart",
@@ -839,7 +839,7 @@ pub mod dray {
     );
     pub static SERVER_FILLED: Icon = Icon::svg(
         "dray-server-filled",
-        r##"<svg viewBox="0 0 24 24"><mask id="_R_0_"><rect width="24" height="24" fill="white"></rect><circle cx="6" cy="6.25" r="1.5" fill="black"></circle><circle cx="6" cy="16.75" r="1.5" fill="black"></circle></mask><g fill="currentColor" mask="url(#_R_0_)"><rect x="1" y="2" width="22" height="8.5" rx="2.5"></rect><rect x="1" y="12.5" width="22" height="8.5" rx="2.5"></rect></g></svg>"##,
+        r##"<svg viewBox="0 0 24 24"><mask id="_R_0_"><rect width="24" height="24" fill="#fff"></rect><circle cx="6" cy="6.25" r="1.5" fill="#000"></circle><circle cx="6" cy="16.75" r="1.5" fill="#000"></circle></mask><g fill="currentColor" mask="url(#_R_0_)"><rect x="1" y="2" width="22" height="8.5" rx="2.5"></rect><rect x="1" y="12.5" width="22" height="8.5" rx="2.5"></rect></g></svg>"##,
     );
     pub static SHARE: Icon = Icon::svg(
         "dray-share",
