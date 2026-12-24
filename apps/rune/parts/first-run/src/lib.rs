@@ -4,10 +4,8 @@
 //! greets a signed-in reader by name, and it ends in Dray Bot's chat, the task
 //! sent there. `onboarding` draws the first half.
 //!
-//! Also what a first launch sets up unseen: the bundled `dray` command, and the
-//! mark of a reader who went through all this in the app before this one.
+//! Also what a first launch sets up unseen: the bundled `dray` command.
 
-mod carry;
 mod cli;
 mod colour;
 mod face;
@@ -50,11 +48,6 @@ pub fn switch_project(app: &mut App) {
 impl Part for FirstRun {
     fn id(&self) -> &'static str {
         ID
-    }
-
-    // Listed ahead of `onboarding`, whose own `init` works out what this launch owes.
-    fn init(&self, app: &mut App) {
-        carry::over(app);
     }
 
     fn opened(&self, app: &mut App) {

@@ -1,0 +1,126 @@
+{
+  "ade.autoHidePanelInBrowser": false,
+  "ade.autoUpdateAgents": false,
+  "ade.breakReminder": {
+    "on": true,
+    "minutes": 45,
+    "off": [
+      "Pull-ups",
+      "Push-ups",
+      "Side bend"
+    ]
+  },
+  "ade.changelogSeen": "0.52.0",
+  "ade.composerPrefs": {
+    "harness": "claude_code",
+    "modelByHarness": {
+      "claude_code": "sonnet"
+    },
+    "fast": false,
+    "permissionMode": "plan",
+    "useWorktree": true,
+    "effortByModel": {
+      "sonnet": "low"
+    }
+  },
+  "ade.disabledAgents": [
+    "fx",
+    "grok"
+  ],
+  "ade.fxStarsSeeded": [
+    "harness:claude_code"
+  ],
+  "ade.handoff": [
+    {
+      "kind": "builtin",
+      "id": "commit",
+      "on": true
+    },
+    {
+      "kind": "builtin",
+      "id": "pr",
+      "on": true
+    },
+    {
+      "kind": "builtin",
+      "id": "runServer",
+      "on": false
+    },
+    {
+      "kind": "custom",
+      "id": "custom-0bfeeb94-c1bd-41d5-b3c4-3b57fc7f1a1a",
+      "label": "Run tests",
+      "prompt": "run the tests"
+    }
+  ],
+  "ade.issueTrackerCarried": true,
+  "ade.mode": "light",
+  "ade.offeredModels": {
+    "harness:claude_code": [
+      "fable",
+      "opus",
+      "sonnet",
+      "haiku"
+    ]
+  },
+  "ade.openFiles": {
+    "5eed0001-0000-4000-8000-000000000001": {
+      "paths": [
+        "/home/user/oldapp/home/.dray/seed/projects/acme-web/src/theme.ts"
+      ],
+      "active": "/home/user/oldapp/home/.dray/seed/projects/acme-web/src/theme.ts"
+    }
+  },
+  "ade.panelSide": "left",
+  "ade.projectOrder": [
+    "/home/user/oldapp/home/.dray/seed/projects/notes",
+    "/home/user/oldapp/home/.dray/seed/projects/acme-web",
+    "/home/user/oldapp/home/.dray/seed/projects/acme-api"
+  ],
+  "ade.pullsPeople": "mine",
+  "ade.shortcuts": {
+    "theme.next": null
+  },
+  "ade.sidebarWidth": 300.8695673942566,
+  "ade.space": "Work",
+  "ade.spaces": [
+    "Home",
+    "Work"
+  ],
+  "ade.splitGroups": [
+    {
+      "id": 1,
+      "columns": [
+        [
+          "5eed0001-0000-4000-8000-000000000001"
+        ],
+        [
+          "5eed0001-0000-4000-8000-000000000005"
+        ]
+      ],
+      "space": "Work"
+    }
+  ],
+  "ade.splitLearned": true,
+  "ade.starredModelsByHarness": {
+    "claude_code": [
+      "fable",
+      "opus",
+      "sonnet"
+    ]
+  },
+  "ade.theme": "gruvbox",
+  "ade.zoom": 1.15,
+  "dray.holidayMode": false,
+  "dray.onboarded": "1",
+  "dray.signInSkipped": "1",
+  "dray.useDays": "{\"n\":1,\"last\":\"2026-12-24\"}",
+  "window": {
+    "fullscreen": false,
+    "height": 720,
+    "maximized": false,
+    "width": 1240,
+    "x": 500,
+    "y": 160
+  }
+}

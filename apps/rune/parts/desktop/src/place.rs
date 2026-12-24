@@ -24,6 +24,9 @@ pub struct Placed {
     /// new one whatever place it asks for, and moves it after without a word.
     #[serde(skip)]
     owed: Option<(i32, i32)>,
+    /// How big to make it once its display has said at what scale.
+    #[serde(skip)]
+    owed_size: Option<(u32, u32)>,
 }
 
 /// How the window opens.
@@ -48,6 +51,12 @@ impl Placed {
         }
     }
 
+    /// A frame carried over from the Tauri app, whose file has no scale. Where
+    /// windows are placed in points it can't be asked for before this one is up.
+    fn unscaled(&self) -> bool {
+        self.scale == 0.0 && self.width > 0 && self.height > 0 && !self.maximized && !self.fullscreen
+    }
+
     /// A Mac's very first window is full screen, and so is the one after
     /// quitting in it. Behind that is the made size, centred, not the frame it had.
     fn opens(saved: Option<Placed>, mac: bool) -> Opens {
@@ -70,14 +79,21 @@ impl Placed {
 /// Opens the window as it was left, and hears where it goes from there.
 pub fn restore(host: Host<App>, app: &mut App) -> Host<App> {
     let saved: Option<Placed> = app.prefs.get(KEY).and_then(|v| serde_json::from_value(v.clone()).ok());
+    let in_points = cfg!(target_os = "macos") || std::env::var_os("WAYLAND_DISPLAY").is_some();
+    let unscaled = saved.filter(|p| in_points && p.unscaled());
     app.part_mut::<State>().place = Placed {
         owed: saved
             .filter(|p| cfg!(target_os = "linux") && !p.maximized && !p.fullscreen)
+            .or(unscaled)
             .map(|p| (p.x, p.y)),
+        owed_size: unscaled.map(|p| (p.width, p.height)),
         ..saved.unwrap_or_default()
     };
-    let host = host.on_placement(|app, now, _| {
+    let host = host.on_placement(|app, now, tx| {
         let place = &mut app.part_mut::<State>().place;
+        if let Some((w, h)) = place.owed_size.take() {
+            tx.resize_window_instant(((f64::from(w) / now.scale) as f32, (f64::from(h) / now.scale) as f32));
+        }
         let owed = place.owed.take().filter(|at| *at != now.position && on_a_display(*at));
         place.moved(&now);
         if let (Some((x, y)), Some(handle)) = (owed, app.handle()) {
@@ -85,6 +101,9 @@ pub fn restore(host: Host<App>, app: &mut App) -> Host<App> {
         }
         false
     });
+    if unscaled.is_some() {
+        return host;
+    }
     match Placed::opens(saved, cfg!(target_os = "macos")) {
         Opens::New => host,
         Opens::FullScreen => host.centered().full_screen(true),
@@ -186,6 +205,19 @@ mod tests {
         placed.fullscreen = true;
         assert_eq!(Placed::opens(Some(placed), true), Opens::FullScreen);
         assert_eq!(Placed::opens(None, true), Opens::FullScreen);
+    }
+
+    /// The Tauri app's file never says at what scale its pixels were.
+    #[test]
+    fn a_frame_carried_over_has_no_scale_until_it_is_kept_here() {
+        let mut placed: Placed = serde_json::from_value(serde_json::json!({
+            "x": 100, "y": 40, "width": 2200, "height": 1480, "maximized": false, "fullscreen": false,
+        }))
+        .unwrap();
+        assert!(placed.unscaled());
+        placed.moved(&at(100, 1200));
+        assert!(!placed.unscaled());
+        assert!(!Placed::default().unscaled());
     }
 
     #[test]
