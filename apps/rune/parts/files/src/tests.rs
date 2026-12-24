@@ -303,3 +303,70 @@ fn a_video_that_will_not_play_says_why_until_it_is_read_again() {
     viewer::fail_video(&mut app, "working", &path);
     assert_eq!(why(&app).as_deref(), Some("No such file."));
 }
+
+#[test]
+fn another_task_starts_the_view_over_and_stops_its_video() {
+    let (mut app, _) = app();
+    let clip = json!({ "kind": "video", "path": at("clip.mp4") });
+    app.answer_with(&["read_file", "watch_docs", "list_dir"], move |_, _| Ok(clip.clone()));
+    arrive(&mut app, "working", &mut Tx::default());
+    press_open(&mut app, "clip.mp4", None);
+    list::type_in(&mut app, "working", "clip");
+    let held = |app: &App| {
+        let made = viewer::holds(app, "working", &at("clip.mp4"));
+        assert_eq!(view(app, "working").is_some(), made);
+        made
+    };
+    // Only looking at the chat keeps both.
+    leave(&mut app, "working");
+    app.act(Action::Open("working".into()), &mut Tx::default());
+    assert!(held(&app));
+    app.act(Action::Open("asking".into()), &mut Tx::default());
+    assert!(!held(&app));
+    assert_eq!(app.store.files.of("working").open.len(), 1);
+}
+
+#[test]
+fn a_list_brought_back_is_unfolded_to_the_open_file_alone() {
+    let (mut app, calls) = shown();
+    let mut tx = Tx::default();
+    press_open(&mut app, "a.txt", None);
+    tree::press_row(&mut app, "working", 0, &mut tx);
+    list::type_in(&mut app, "working", "de");
+    assert_eq!(rows(&app).len(), 5);
+    list::show(&mut app, "working", false, &mut tx);
+    // Hidden, there is no tree to list for.
+    let lists = count(&calls, "list_dir");
+    tree::relist(&mut app, "working");
+    press_open(&mut app, "src/lib/deep.ts", None);
+    assert_eq!(count(&calls, "list_dir"), lists);
+    ask(&mut app, "a.txt", FileAsk::Activate);
+    list::show(&mut app, "working", true, &mut tx);
+    assert_eq!(rows(&app), ["src", "a.txt", "b.txt"]);
+    let it = view(&app, "working").unwrap();
+    assert_eq!(it.cursor.as_deref(), Some("a.txt"));
+    assert_eq!(it.query.text, "de");
+}
+
+#[test]
+fn a_folder_link_opens_the_folder_without_its_slash() {
+    let (mut app, _) = shown();
+    press_open(&mut app, "src/", None);
+    assert_eq!(active(&app), Some(at("src").as_str()));
+}
+
+#[test]
+fn an_arrow_held_with_a_modifier_moves_in_the_tree_and_goes_on() {
+    let (mut app, _) = shown();
+    let mut chord = KeyEvent {
+        key: Key::Right,
+        mods: Default::default(),
+    };
+    tree::press(&mut app, "working", Key::Down, &mut Tx::default());
+    chord.mods.cmd = true;
+    assert!(!tree::pressed(&mut app, "working", &chord, &mut Tx::default()));
+    assert_eq!(rows(&app).len(), 5);
+    chord.key = Key::Enter;
+    assert!(!tree::pressed(&mut app, "working", &chord, &mut Tx::default()));
+    assert_eq!(rows(&app).len(), 5);
+}

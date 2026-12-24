@@ -10,9 +10,11 @@ mod resize;
 mod tree;
 mod viewer;
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
-use rune::{El, KeyEvent, TextEdit, Tx, col, row};
+use rune::{El, KeyEvent, ScrollPos, TextEdit, Tx, col, row};
 use serde_json::Value;
 use ui_base::store::OpenFiles;
 use ui_base::store::files::{DirEntry, FileBody, FileState};
@@ -58,6 +60,27 @@ struct View {
     /// The opening the viewer last centred a line for.
     centred: Option<(String, u32)>,
     drag: Option<resize::Drag>,
+    tree_at: Spot,
+    pane_at: Spot,
+}
+
+/// Where a list is scrolled to. Rune forgets it with the node, and React only
+/// hides the view, so coming back has to put it there again.
+#[derive(Clone, Default)]
+struct Spot(Rc<Cell<[f32; 2]>>);
+
+impl Spot {
+    fn follow(&self, list: El) -> El {
+        let at = self.0.clone();
+        list.on_scroll_offset(move |pos: ScrollPos| at.set(pos.offset))
+    }
+
+    fn restore(&self, list: String, tx: &mut Tx) {
+        let [x, y] = self.0.get();
+        if x > 0.0 || y > 0.0 {
+            tx.scroll_to_instant(list, x, y);
+        }
+    }
 }
 
 impl View {
@@ -155,8 +178,9 @@ impl Part for Files {
             }
             "session_deleted" => {
                 let gone = payload.as_str().or_else(|| payload["sessionId"].as_str());
-                if let Some(id) = gone.filter(|id| app.store.files.forget(id)) {
-                    app.part_mut::<State>().views.remove(id);
+                let Some(id) = gone else { return };
+                drop_views(app, |key| session_of(key) != id);
+                if app.store.files.forget(id) {
                     save(app);
                 }
             }
@@ -188,6 +212,11 @@ impl Part for Files {
 
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         match action {
+            // React's view is keyed on its session, so another one ends it.
+            Action::Open(id) => {
+                drop_views(app, |key| key.starts_with("pick:") || key == id);
+                return false;
+            }
             Action::OpenFile { session, path, line } => open(app, session, path, *line, tx),
             Action::File { files, path, ask } => match ask {
                 FileAsk::Activate => {
@@ -219,12 +248,23 @@ fn on_screen(app: &App) -> Vec<String> {
     views.filter(|(_, v)| v.on_screen).map(|(k, _)| k.clone()).collect()
 }
 
+/// Ends the views `keep` turns down, and what was made of their files: a video
+/// nobody draws would play on.
+fn drop_views(app: &mut App, keep: impl Fn(&str) -> bool) {
+    app.part_mut::<State>().views.retain(|key, _| keep(key));
+    viewer::drop_bodies(app, keep);
+}
+
 /// Opens `path` among `key`'s files, or goes back to it at `line`.
 fn open(app: &mut App, key: &str, path: &str, line: Option<u32>, tx: &mut Tx) {
     // A pick's tab is on screen already, and is not its session's own view.
     if !key.starts_with("pick:") && app.nav.page == Page::Task {
         app.nav.view = Tab::Files;
     }
+    // A link to a folder often ends in a slash, which is no other file.
+    let path = Some(path.trim_end_matches('/'))
+        .filter(|p| !p.is_empty())
+        .unwrap_or(path);
     if app.store.files.open(key, path, line) {
         read(app, key, path);
     }
@@ -247,7 +287,7 @@ fn changed(app: &mut App, key: &str, tx: &mut Tx) {
     viewer::prune(app, key);
     if view(app, key).is_some() {
         watch(app, key);
-        tree::reveal(app, key);
+        tree::reveal(app, key, tx);
         viewer::centre(app, key, tx);
     }
 }
@@ -323,16 +363,19 @@ fn arm(app: &mut App, scope: &'static str) {
 /// The view came on screen, for the first time or again.
 fn arrive(app: &mut App, key: &str, tx: &mut Tx) {
     let (cwd, busy) = (cwd(app, key), busy(app, key));
-    let state = app.part_mut::<State>();
     // Each view is its session's alone, and the one before it has gone.
-    state.views.retain(|k, _| k == key || scope(k) != scope(key));
+    drop_views(app, |k| k == key || scope(k) != scope(key));
+    let state = app.part_mut::<State>();
     let new = !state.views.contains_key(key);
     let view = state.views.entry(key.into()).or_default();
     let moved = view.cwd != cwd;
     (view.cwd, view.busy, view.on_screen) = (cwd, busy, true);
+    view.tree_at.restore(tree::tree_key(key), tx);
+
     if new || moved {
         list::warm(app, key);
     }
+    viewer::restore(app, key, tx);
     tree::relist(app, key);
     changed(app, key, tx);
     refresh(app, key);
@@ -388,6 +431,8 @@ fn files(app: &App, key: &str) -> El {
         .grow(1.0)
         .min_h(0.0)
         .items_stretch()
+        // Rune fades and glides what a press changes, and React does neither here.
+        .instant_changes()
         .on_mount(move |app: &mut App, tx| arrive(app, &mounted, tx))
         .on_unmount(move |app: &mut App, _| leave(app, &gone))
         .children(sides)

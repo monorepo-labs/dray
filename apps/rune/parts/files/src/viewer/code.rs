@@ -19,8 +19,6 @@ const EDGE: f32 = 8.0;
 const TAB: usize = 2;
 /// `@pierre/diffs` leaves a longer line plain, and so does this.
 const LONG: usize = 1000;
-/// As much of one line as is shaped, which is where Rune's own views stop.
-const SHAPED: usize = 4096;
 /// Colouring less than this costs less than a frame.
 const AT_ONCE: usize = 64 * 1024;
 
@@ -49,7 +47,6 @@ struct Line {
 
 impl Line {
     fn new(raw: &str) -> Line {
-        let raw = &raw[..raw.floor_char_boundary(SHAPED)];
         if !raw.contains('\t') {
             let (shown, tabs) = (raw.into(), Vec::new());
             return Line { shown, tabs };
@@ -343,8 +340,8 @@ mod tests {
     }
 
     #[test]
-    fn a_huge_line_is_cut_on_a_character() {
-        let line = Line::new(&"é".repeat(SHAPED));
-        assert_eq!(line.shown.len(), SHAPED);
+    fn a_huge_line_is_kept_whole() {
+        let line = "é".repeat(10_000);
+        assert_eq!(Line::new(&line).copy(0, line.len()).unwrap(), line);
     }
 }

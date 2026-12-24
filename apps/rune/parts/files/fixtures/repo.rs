@@ -81,7 +81,7 @@ fn read(path: &str) -> Reply {
         "public/icon.svg" => picture("svg+xml", include_bytes!("icon.svg")),
         "public/demo.mp4" => Ok(json!({ "kind": "video", "path": format!("{disk}demo.mp4") })),
         "public/bad.mp4" => Ok(json!({ "kind": "video", "path": format!("{disk}theme.ts") })),
-        "public/blob.bin" => Err(json!("This file isn't text.")),
+        "public/blob.bin" => Err(json!("Not text — nothing to show.")),
         dir => Ok(json!({ "kind": "dir", "entries": list(dir) })),
     }
 }

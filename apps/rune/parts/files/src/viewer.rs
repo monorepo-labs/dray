@@ -49,6 +49,11 @@ fn body_mut<'a>(app: &'a mut App, key: &str, path: &str) -> Option<&'a mut Body>
 }
 
 #[cfg(test)]
+pub fn holds(app: &App, key: &str, path: &str) -> bool {
+    body(app, key, path).is_some()
+}
+
+#[cfg(test)]
 pub use video::ask_why as fail_video;
 
 #[cfg(test)]
@@ -108,6 +113,10 @@ pub fn prepare(app: &mut App, key: &str, path: &str) {
 
 fn forget(app: &mut App, key: &str, path: &str) {
     app.part_mut::<State>().shown.bodies.remove(&(key.into(), path.into()));
+}
+
+pub fn drop_bodies(app: &mut App, keep: impl Fn(&str) -> bool) {
+    app.part_mut::<State>().shown.bodies.retain(|(key, _), _| keep(key));
 }
 
 /// Lets go of what closed files held, and stops a video that is not in front.
@@ -182,6 +191,24 @@ fn pane_key(key: &str) -> String {
     format!("pane:{key}")
 }
 
+/// Keyed on the path, so the next document starts at its own top.
+fn page_key(path: &str) -> String {
+    format!("page:{path}")
+}
+
+/// Scrolls the file in front to where the reader left it.
+pub fn restore(app: &App, key: &str, tx: &mut Tx) {
+    let front = app.store.files.of(key).current();
+    if let (Some(view), Some(file)) = (view(app, key), front) {
+        let pane = if renders(file) {
+            page_key(&file.path)
+        } else {
+            pane_key(key)
+        };
+        view.pane_at.restore(pane, tx);
+    }
+}
+
 /// One line standing where a file would be.
 fn note(app: &App, note: &str, error: bool) -> El {
     let look = app.look();
@@ -197,6 +224,13 @@ fn note(app: &App, note: &str, error: bool) -> El {
         .selectable(true)
         .px(12.0)
         .py(8.0)
+}
+
+fn followed(app: &App, key: &str, pane: El) -> El {
+    match view(app, key) {
+        Some(view) => view.pane_at.follow(pane),
+        None => pane,
+    }
 }
 
 /// Whatever file is in front, or that none is.
@@ -231,6 +265,7 @@ pub fn viewer(app: &App, key: &str) -> El {
                 app.part_mut::<State>().shown.pane.insert(key.clone(), w);
             }
         });
+    let pane = followed(app, key, pane);
     let width = state(app).shown.pane.get(key).copied().unwrap_or(0.0);
     let body = body(app, key, &file.path);
     pane.child(match &file.state {
@@ -351,15 +386,15 @@ fn document(app: &App, key: &str, path: &str, source: &str) -> El {
             }
         })
         .render(&ui_markdown::style(app.look()));
-    // Keyed on the path, so the next file starts at its own top.
-    col()
-        .key(format!("page:{path}"))
+    let sheet = col()
+        .key(page_key(path))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .items_center()
-        .child(col().w_full().max_w(shell::COLUMN).px(32.0).py(24.0).child(page))
+        .child(col().w_full().max_w(shell::COLUMN).px(32.0).py(24.0).child(page));
+    followed(app, key, sheet)
 }
 
 /// What pressing `url` in the document at `path` asks for. Nothing where it

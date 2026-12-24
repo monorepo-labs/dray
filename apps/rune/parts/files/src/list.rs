@@ -38,7 +38,7 @@ pub fn on_left(app: &App) -> bool {
     app.prefs.str(SIDE) == Some("left")
 }
 
-fn shown(app: &App) -> bool {
+pub fn shown(app: &App) -> bool {
     app.prefs.bool(SHOWN).unwrap_or(true)
 }
 
@@ -179,7 +179,7 @@ pub fn list(app: &App, key: &str) -> El {
         .px(8.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], look.c.border);
     if !shown(app) {
-        return column(col().h_full().child(head.child(show_hide(app, left, false))));
+        return column(col().h_full().child(head.child(show_hide(app, key, left, false))));
     }
     let query = view(app, key).map(|v| v.query.clone()).unwrap_or_default();
     let filtering = !query.text.trim().is_empty();
@@ -222,7 +222,7 @@ pub fn list(app: &App, key: &str) -> El {
             tool(app, "list-side", format!("Move list to the {other}"), glyph)
                 .on_press(move |app: &mut App| app.prefs.set(SIDE, other)),
         )
-        .child(show_hide(app, left, true));
+        .child(show_hide(app, key, left, true));
     let mut body = col()
         .h_full()
         .grow(1.0)
@@ -273,7 +273,6 @@ fn found(app: &App, key: &str) -> El {
             .gap(8.0)
             .px(8.0)
             .py(4.0)
-            .cursor(Cursor::Pointer)
             .help(found.path.clone())
             .help_delay(tree::NATIVE_TITLE)
             .child(file_icon(app, &found.path, false))
@@ -309,7 +308,6 @@ fn tool(app: &App, key: &str, name: String, glyph: &'static Icon) -> El {
         .label(name.clone())
         .padding(4.0)
         .radius(radius::MD)
-        .cursor(Cursor::Pointer)
         .hover_group()
         .help(name)
         .help_side(Side::Bottom)
@@ -317,16 +315,24 @@ fn tool(app: &App, key: &str, name: String, glyph: &'static Icon) -> El {
     focus_ring(look, button)
 }
 
-fn show_hide(app: &App, left: bool, shown: bool) -> El {
+fn show_hide(app: &App, key: &str, left: bool, shown: bool) -> El {
     let (name, glyph) = match (shown, left) {
         (true, true) => ("Hide file list", &lucide::PANEL_LEFT_CLOSE),
         (true, false) => ("Hide file list", &lucide::PANEL_RIGHT_CLOSE),
         (false, true) => ("Show file list", &lucide::PANEL_LEFT_OPEN),
         (false, false) => ("Show file list", &lucide::PANEL_RIGHT_OPEN),
     };
+    let key = key.to_string();
     tool(app, "list-shown", name.into(), glyph)
         .expanded(shown)
-        .on_press(move |app: &mut App| app.prefs.set(SHOWN, !shown))
+        .on_press(move |app: &mut App, tx: &mut Tx| show(app, &key, !shown, tx))
+}
+
+pub fn show(app: &mut App, key: &str, on: bool, tx: &mut Tx) {
+    app.prefs.set(SHOWN, on);
+    if on {
+        tree::restart(app, key, tx);
+    }
 }
 
 /// How wide the list draws now, mid-drag or at rest.
@@ -360,9 +366,9 @@ pub fn handle(app: &App, key: &str) -> Option<El> {
         .no_focus_ring()
         .focus_fill(look.c.ring);
     let e = if left {
-        e.absolute(now - 5.0, 0.0)
+        e.absolute(now - LINE - 5.0, 0.0)
     } else {
-        e.absolute_frac(1.0, 0.0).offset(-now - 5.0, 0.0)
+        e.absolute_frac(1.0, 0.0).offset(LINE - now - 5.0, 0.0)
     };
     let (drag, keys) = (key.to_string(), key.to_string());
     Some(

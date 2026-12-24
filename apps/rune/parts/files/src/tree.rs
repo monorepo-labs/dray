@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rune::{Color, Cursor, El, GrowthSpec, Icon, Key, KeyEvent, ScrollSpec, Tx, col, icon, row, text};
+use rune::{Color, El, GrowthSpec, Icon, Key, KeyEvent, ScrollSpec, Tx, col, icon, row, text};
 use ui_base::icons::lucide;
 use ui_base::store::files::DirEntry;
 use ui_base::{App, fade, json, type_};
@@ -74,8 +74,11 @@ pub fn list(app: &mut App, key: &str, dir: &str) {
     });
 }
 
-/// The root and every open folder, again.
+/// The root and every open folder, again, while there is a list to draw them.
 pub fn relist(app: &mut App, key: &str) {
+    if !crate::list::shown(app) {
+        return;
+    }
     let Some(open) = view(app, key).map(|v| v.expanded.iter().cloned().collect::<Vec<_>>()) else {
         return;
     };
@@ -96,8 +99,23 @@ fn toggle(app: &mut App, key: &str, dir: &str) {
     }
 }
 
+/// Starts the tree over, as a list brought back does.
+pub fn restart(app: &mut App, key: &str, tx: &mut Tx) {
+    let Some(view) = view_mut(app, key) else { return };
+    view.listings.clear();
+    view.expanded.clear();
+    (view.cursor, view.revealed) = (None, None);
+    view.tree_at = Default::default();
+    view.reflow();
+    relist(app, key);
+    reveal(app, key, tx);
+}
+
 /// Opens the tree down to the file on screen, once per opening of it.
-pub fn reveal(app: &mut App, key: &str) {
+pub fn reveal(app: &mut App, key: &str, tx: &mut Tx) {
+    if !crate::list::shown(app) {
+        return;
+    }
     let Some(file) = app.store.files.of(key).current() else {
         return;
     };
@@ -121,6 +139,17 @@ pub fn reveal(app: &mut App, key: &str) {
     view.cursor = Some(selected);
     view.reflow();
     missing.iter().for_each(|dir| list(app, key, dir));
+    // Only under the reader's own hands: a link must not move the list.
+    if view_mut(app, key).is_some_and(|v| v.tree_focused) {
+        show_cursor(app, key, tx);
+    }
+}
+
+/// Scrolls the least that has the cursor's row on screen.
+fn show_cursor(app: &App, key: &str, tx: &mut Tx) {
+    if let Some(at) = view(app, key).and_then(View::at) {
+        tx.scroll_into_view_in(tree_key(key), row_key(at));
+    }
 }
 
 /// `path` as the tree names it, or `None` for a file from outside it.
@@ -145,11 +174,14 @@ fn put(app: &mut App, key: &str, to: usize, tx: &mut Tx) {
     let Some(row) = view.rows.get(to) else { return };
     view.cursor = Some(row.entry.path.clone());
     view.by_keys = true;
-    tx.scroll_into_view_in(tree_key(key), row_key(to));
+    show_cursor(app, key, tx);
 }
 
-fn pressed(app: &mut App, key: &str, event: &KeyEvent, tx: &mut Tx) -> bool {
-    if event.mods.cmd || event.mods.alt {
+pub fn pressed(app: &mut App, key: &str, event: &KeyEvent, tx: &mut Tx) -> bool {
+    // React reads the arrows whatever is held with them, so ⌘⇧→ both steps the
+    // files and moves in here: done, and left for the part's own keys.
+    let chord = event.mods.cmd || event.mods.alt;
+    if chord && !matches!(event.key, Key::Up | Key::Down | Key::Left | Key::Right) {
         return false;
     }
     let Some(view) = view(app, key) else { return false };
@@ -188,7 +220,7 @@ fn pressed(app: &mut App, key: &str, event: &KeyEvent, tx: &mut Tx) -> bool {
         }
         _ => return false,
     }
-    true
+    !chord
 }
 
 #[cfg(test)]
@@ -221,6 +253,7 @@ fn focused(app: &mut App, key: &str, on: bool, tx: &mut Tx) {
     if view.cursor.is_none() {
         view.cursor = view.rows.first().map(|r| r.entry.path.clone());
     }
+    show_cursor(app, key, tx);
 }
 
 pub fn tree_key(key: &str) -> String {
@@ -271,6 +304,7 @@ pub fn tree(app: &App, key: &str, view: &View, hidden: bool) -> El {
         })
         .on_focus_within_change(move |app: &mut App, on, tx| focused(app, &owner, on, tx))
         .child(rows);
+    let list = view.tree_at.follow(list);
     let list = match view.at() {
         Some(at) => list.active_descendant(row_key(at)),
         None => list,
@@ -324,7 +358,6 @@ fn tree_row(app: &App, key: &str, i: usize) -> El {
         .py(4.0)
         .pr(8.0)
         .pl(8.0 + *depth as f32 * INDENT)
-        .cursor(Cursor::Pointer)
         .help(entry.path.clone())
         .help_delay(NATIVE_TITLE)
         .child(glyph)
@@ -340,11 +373,14 @@ fn tree_row(app: &App, key: &str, i: usize) -> El {
     } else {
         e.hover_fill(fade(accent, 0.5))
     };
+    let e = if cursor && !selected {
+        e.border(1.0, look.c.border)
+    } else {
+        e
+    };
     // React moves real focus onto the row, and the browser rings it.
     let e = if cursor && view.tree_focused && view.by_keys {
-        e.border(1.0, look.c.ring)
-    } else if cursor && !selected {
-        e.border(1.0, look.c.border)
+        e.outline(2.0, -1.0, fade(look.c.ring, 0.5))
     } else {
         e
     };
