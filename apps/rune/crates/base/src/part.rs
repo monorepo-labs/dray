@@ -115,11 +115,26 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
-    /// Look at pictures full size, starting on the one at `at`. Paths on this machine.
+    /// Look at pictures full size, starting on the one at `at`.
     OpenPictures {
-        paths: Vec<String>,
+        pictures: Vec<Picture>,
         at: usize,
     },
+}
+
+/// A picture as its viewer shows it.
+#[derive(Clone, PartialEq)]
+pub struct Picture {
+    /// A `data:` URL, or a path on This Mac's server.
+    pub src: Arc<str>,
+    pub name: String,
+}
+
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        // Not its source, which can be megabytes of base64.
+        write!(f, "Picture({})", self.name)
+    }
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.
@@ -137,6 +152,11 @@ pub trait Part: Sync {
     /// redraw: no I/O, and anything long goes behind `rune::memo`.
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         None
+    }
+
+    /// Adds what the whole window hears, such as files dropped anywhere on it.
+    fn window(&self, window: El, app: &App) -> El {
+        window
     }
 
     /// The link came up, first time or again.

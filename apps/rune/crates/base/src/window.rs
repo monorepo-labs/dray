@@ -62,7 +62,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         Some(((w, h), draw)) => (el().key("stage").size(w, h).child(draw(app)).children(over), Vec::new()),
         None => (app.draw(Place::Frame).unwrap_or_else(el), over),
     };
-    col()
+    let window = col()
         .key("window")
         .w_full()
         .h_full()
@@ -70,5 +70,6 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         .color(look.c.foreground)
         .child(body)
         .children(over)
-        .children(app.take_layer())
+        .children(app.take_layer());
+    app.parts.iter().fold(window, |window, part| part.window(window, app))
 }
