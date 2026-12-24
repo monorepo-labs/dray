@@ -1041,6 +1041,7 @@ dependencies = [
  "rune",
  "ui-base",
  "ui-dictation",
+ "ui-vault",
 ]
 
 [[package]]
@@ -5473,6 +5474,12 @@ version = "0.1.0"
 [[package]]
 name = "ui-text"
 version = "0.1.0"
+dependencies = [
+ "dray",
+ "regex",
+ "serde_json",
+ "url",
+]
 
 [[package]]
 name = "ui-theme"
@@ -5495,6 +5502,12 @@ dependencies = [
 [[package]]
 name = "ui-vault"
 version = "0.1.0"
+dependencies = [
+ "log",
+ "rune",
+ "serde_json",
+ "ui-base",
+]
 
 [[package]]
 name = "ui-wire"
