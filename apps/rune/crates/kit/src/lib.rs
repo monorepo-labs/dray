@@ -6,21 +6,31 @@
 //! caller chains its own `.on_press(…)`. Anything floating is pushed onto the
 //! window's layer, so it is never clipped by what it hangs off.
 
+mod alert;
 mod button;
+mod copied;
 mod dialog;
+mod escape;
 mod field;
+mod keys;
 mod list;
 mod menu;
 mod tabs;
+mod tooltip;
 
+pub use alert::Alert;
 pub use button::{Button, Size, Variant};
+pub use copied::{COPIED_SECS, Copied};
 pub use dialog::Dialog;
-pub use field::{input, kbd, spinner, switch};
+pub use escape::{Escape, cancels_window};
+pub use field::{Input, input, spinner, switch, switch_disabled};
+pub use keys::{Caps, digit_caps, fold, kbd, shortcut_keys};
 pub use list::{divider, empty, group_header, list_row};
 pub use menu::{At, Entry, Item, Menu};
-pub use tabs::{segmented, tab_button};
+pub use tabs::{Segment, icon_toggle, segmented, tab_button};
+pub use tooltip::{Tip, Tips, truncated};
 
-use rune::{Color, El, HelpLook, Side, el};
+use rune::{Color, Curve, Easing, El, HelpLook, Side, Spring, el};
 pub use rune_kit_core::headless;
 use ui_theme::{Theme, fade, radius, type_};
 
@@ -45,12 +55,19 @@ pub(crate) fn popover_surface(look: &Look, surface: El) -> El {
     }
 }
 
+/// Tailwind's `transition-*`: 150ms on its own curve.
+pub const TRANSITION: Curve = Curve::tween(0.15, Easing::cubic(0.4, 0.0, 0.2, 1.0));
+
+/// The same 150ms, for what comes and goes: Rune enters and leaves on springs alone.
+pub(crate) const FADE: Spring = Spring::new(0.15, 0.0);
+
 /// The 3px ring a focused control wears, at half the ring colour.
 pub fn focus_ring(look: &Look, e: El) -> El {
     e.focus_ring(3.0, 0.0, fade(look.c.ring, 0.5))
 }
 
-/// Tooltips as `tooltip.tsx` draws them. Set on a control with `El::help`.
+/// Tooltips as `tooltip.tsx` draws them, for `El::help`: words alone, or a name
+/// its row cut short. One with keycaps is a [`Tip`], whose padding differs.
 pub fn help_look(look: &Look) -> HelpLook {
     HelpLook::system(look.dark)
         .fill(look.c.popover)
@@ -66,6 +83,9 @@ pub fn help_look(look: &Look) -> HelpLook {
         .shadows(SHADOW_XS)
         .keycaps(look.c.muted, look.c.muted_foreground, type_::medium(type_::XS), false)
         .keycap_shape(20.0, 4.0, radius::SM, 4.0, 6.0)
+        .keycap_icon(keys::arrow)
+        .keycap_icon_size(12.0)
+        .fade(0.15, 0.15, 0.95)
         .side(Side::Top)
 }
 
@@ -87,6 +107,7 @@ const fn drop(y: f32, blur: f32, spread: f32, alpha: f32) -> rune::Shadow {
 
 /// Tailwind's own, for the few places React names them rather than a token.
 pub const SHADOW_XS: [rune::Shadow; 1] = [drop(1.0, 2.0, 0.0, 0.05)];
+pub const SHADOW_LG: [rune::Shadow; 2] = [drop(10.0, 15.0, -3.0, 0.1), drop(4.0, 6.0, -4.0, 0.1)];
 pub const SHADOW_MD: [rune::Shadow; 2] = [drop(4.0, 6.0, -1.0, 0.1), drop(2.0, 4.0, -2.0, 0.1)];
 
 /// A CSS `box-shadow` list, as [`Look::shadow`] answers one.
