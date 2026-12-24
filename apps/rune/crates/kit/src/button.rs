@@ -49,11 +49,14 @@ pub struct Button {
     label: Option<String>,
     name: Option<String>,
     icon: Option<&'static Icon>,
+    glyph: Option<El>,
     trailing: Option<El>,
     variant: Variant,
     size: Size,
     icon_size: Option<f32>,
     muted: bool,
+    regular: bool,
+    label_max: Option<f32>,
     disabled: bool,
     open: Option<bool>,
 }
@@ -65,11 +68,14 @@ impl Button {
             label: None,
             name: None,
             icon: None,
+            glyph: None,
             trailing: None,
             variant: Variant::Default,
             size: Size::Default,
             icon_size: None,
             muted: false,
+            regular: false,
+            label_max: None,
             disabled: false,
             open: None,
         }
@@ -87,6 +93,24 @@ impl Button {
 
     pub fn icon(mut self, icon: &'static Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// Any drawing in the icon's place: a spinner, or a mark with colours of its own.
+    pub fn glyph(mut self, glyph: El) -> Self {
+        self.glyph = Some(glyph);
+        self
+    }
+
+    /// `font-normal`, for a button that reads as a field.
+    pub fn regular(mut self) -> Self {
+        self.regular = true;
+        self
+    }
+
+    /// The label's widest, past which it is cut with an ellipsis.
+    pub fn label_max(mut self, width: f32) -> Self {
+        self.label_max = Some(width);
         self
     }
 
@@ -184,14 +208,23 @@ impl Button {
         if let Some(i) = self.icon {
             e = e.child(tint(icon(i, self.icon_size.unwrap_or(glyph))));
         }
+        e = e.children(self.glyph);
         let name = self.name.or_else(|| self.label.clone());
         if let Some(label) = self.label {
             let style = rune::TextStyle {
                 size: font,
                 line_height: 20.0,
-                ..type_::medium(type_::UI)
+                ..if self.regular {
+                    type_::UI
+                } else {
+                    type_::medium(type_::UI)
+                }
             };
-            e = e.child(tint(text(label).font(style)));
+            let mut label = text(label).font(style);
+            if let Some(width) = self.label_max {
+                label = label.max_w(width).truncate();
+            }
+            e = e.child(tint(label));
         }
         e = e.children(self.trailing);
         if let Some(name) = name {

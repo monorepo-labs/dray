@@ -13,6 +13,7 @@ pub struct Dialog {
     footer: Vec<El>,
     width: f32,
     alert: bool,
+    untitled: bool,
     dismissible: bool,
 }
 
@@ -26,6 +27,7 @@ impl Dialog {
             footer: Vec::new(),
             width: 400.0,
             alert: false,
+            untitled: false,
             dismissible: true,
         }
     }
@@ -45,6 +47,12 @@ impl Dialog {
 
     pub fn child(mut self, e: El) -> Self {
         self.body.push(e);
+        self
+    }
+
+    /// Draws no title: only a screen reader says it.
+    pub fn untitled(mut self) -> Self {
+        self.untitled = true;
         self
     }
 
@@ -77,6 +85,7 @@ impl Dialog {
             head = head.child(text(d.clone()).font(type_::UI).color(c.muted_foreground).wrap());
         }
         let cross = !self.alert && self.dismissible;
+        let head = (!self.untitled).then(|| if cross { head.pr(24.0) } else { head });
         let mut card = shadows(col(), look.shadow("--shadow-floating"))
             .w_full()
             .max_w(self.width)
@@ -84,7 +93,7 @@ impl Dialog {
             .gap(16.0)
             .radius(radius::XL)
             .border(1.0, c.border)
-            .child(if cross { head.pr(24.0) } else { head })
+            .children(head)
             .children(self.body);
         if !self.footer.is_empty() {
             card = card.child(row().justify_end().gap(8.0).children(self.footer));

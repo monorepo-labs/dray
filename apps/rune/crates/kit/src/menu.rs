@@ -27,6 +27,8 @@ pub enum Entry<S: 'static> {
 pub struct Item<S: 'static> {
     label: String,
     icon: Option<&'static Icon>,
+    glyph: Option<El>,
+    digit: Option<u8>,
     hint: Option<String>,
     checked: Option<bool>,
     danger: bool,
@@ -41,6 +43,8 @@ impl<S: 'static> Item<S> {
         Item {
             label: label.into(),
             icon: None,
+            glyph: None,
+            digit: None,
             hint: None,
             checked: None,
             danger: false,
@@ -53,6 +57,19 @@ impl<S: 'static> Item<S> {
 
     pub fn icon(mut self, icon: &'static Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// Any drawing in the icon's place, one with colours of its own.
+    pub fn glyph(mut self, glyph: El) -> Self {
+        self.glyph = Some(glyph);
+        self
+    }
+
+    /// The digit that picks this row while the menu is open. A row already
+    /// checked shows its check instead.
+    pub fn digit(mut self, digit: u8) -> Self {
+        self.digit = Some(digit);
         self
     }
 
@@ -108,10 +125,19 @@ pub struct Menu<S: 'static> {
     key: String,
     at: At,
     width: Option<f32>,
+    bounds: Bounds,
     font: TextStyle,
     entries: Vec<Entry<S>>,
     sub: Option<String>,
     on_sub: Option<Rc<dyn Fn(&mut S, Option<String>)>>,
+}
+
+/// How far a menu sized by its rows may go.
+#[derive(Clone, Copy, Default)]
+struct Bounds {
+    min_w: Option<f32>,
+    max_w: Option<f32>,
+    max_h: Option<f32>,
 }
 
 const TEXT: TextStyle = TextStyle {
@@ -125,6 +151,7 @@ impl<S: 'static> Menu<S> {
             key: key.into(),
             at,
             width: None,
+            bounds: Bounds::default(),
             font: TEXT,
             entries,
             sub: None,
@@ -134,6 +161,19 @@ impl<S: 'static> Menu<S> {
 
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
+        self
+    }
+
+    /// As wide as its rows, between these two.
+    pub fn width_between(mut self, min: f32, max: f32) -> Self {
+        self.bounds.min_w = Some(min);
+        self.bounds.max_w = Some(max);
+        self
+    }
+
+    /// No taller than this: a longer list scrolls inside.
+    pub fn max_height(mut self, height: f32) -> Self {
+        self.bounds.max_h = Some(height);
         self
     }
 
@@ -157,7 +197,7 @@ impl<S: 'static> Menu<S> {
             close: close.clone(),
             on_sub: self.on_sub,
         };
-        let (surface, sub) = rows.surface(&self.key, self.entries, self.width, self.sub.as_deref());
+        let (surface, sub) = rows.surface(&self.key, self.entries, self.width, self.bounds, self.sub.as_deref());
 
         layer.push(
             el().key(format!("{}/scrim", self.key))
@@ -189,16 +229,52 @@ struct Rows<'a, S: 'static> {
 
 impl<S: 'static> Rows<'_, S> {
     /// The menu, and the submenu open off one of its rows.
-    fn surface(&self, key: &str, entries: Vec<Entry<S>>, width: Option<f32>, open: Option<&str>) -> (El, Option<El>) {
+    fn surface(
+        &self,
+        key: &str,
+        entries: Vec<Entry<S>>,
+        width: Option<f32>,
+        bounds: Bounds,
+        open: Option<&str>,
+    ) -> (El, Option<El>) {
         let c = &self.look.c;
         let mut list = col()
             .key(key)
             .role("menu")
             .focus_group()
-            .min_w(width.unwrap_or(128.0))
+            .min_w(width.or(bounds.min_w).unwrap_or(128.0))
             .padding(4.0);
         if let Some(width) = width {
             list = list.w(width);
+        }
+        if let Some(width) = bounds.max_w {
+            list = list.max_w(width);
+        }
+        if let Some(height) = bounds.max_h {
+            list = list.max_h(height).scroll(rune::ScrollSpec::default());
+        }
+        let digits: Vec<(u8, Act<S>)> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Item(item) => Some((item.digit?, item.act.clone()?)),
+                _ => None,
+            })
+            .collect();
+        if !digits.is_empty() {
+            let close = self.close.clone();
+            // Ahead of the menu's own type-to-find, which would take the digit as a letter.
+            list = list.on_key_preview(move |s: &mut S, key: &rune::KeyEvent, tx: &mut Tx| {
+                let Key::Text(typed) = &key.key else { return false };
+                if key.mods.cmd || key.mods.ctrl || key.mods.alt {
+                    return false;
+                }
+                let Some((_, act)) = digits.iter().find(|(digit, _)| *typed == digit.to_string()) else {
+                    return false;
+                };
+                close(s, tx);
+                act(s, tx);
+                true
+            });
         }
         let mut sub = None;
         for (i, entry) in entries.into_iter().enumerate() {
@@ -221,7 +297,8 @@ impl<S: 'static> Rows<'_, S> {
                     let has_sub = !entries.is_empty();
                     let is_open = has_sub && open == Some(item.label.as_str());
                     if is_open {
-                        let (surface, _) = self.surface(&format!("{row_key}/sub"), entries, None, None);
+                        let (surface, _) =
+                            self.surface(&format!("{row_key}/sub"), entries, None, Bounds::default(), None);
                         sub = Some(surface.anchored_fit(&row_key, Side::Right, rune::Align::Start, 0.0));
                     }
                     self.row(row_key, item, has_sub, is_open)
@@ -253,14 +330,28 @@ impl<S: 'static> Rows<'_, S> {
             .items_center()
             .radius(radius::MD)
             .fill(if open { lit } else { Color::TRANSPARENT })
+            .children(item.glyph)
             .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
             .child(text(item.label.clone()).font(self.font).color(ink).truncate())
             .child(crate::grow());
         if let Some(hint) = item.hint {
             e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
         }
-        if item.checked == Some(true) {
-            e = e.child(icon(&lucide::CHECK, 16.0).color(ink));
+        // A row that can be checked keeps room for the mark, checked or not, so
+        // no label moves with it. The digit shares the slot.
+        if let Some(on) = item.checked {
+            let mark = match item.digit {
+                _ if on => Some(icon(&lucide::CHECK, 16.0).color(ink)),
+                Some(digit) => Some(crate::kbd(self.look, &digit.to_string())),
+                None => None,
+            };
+            let slot = |mark| {
+                row()
+                    .pin(None, Some(0.0), Some(8.0), Some(0.0))
+                    .items_center()
+                    .child(mark)
+            };
+            e = e.pr(32.0).children(mark.map(slot));
         }
         if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
