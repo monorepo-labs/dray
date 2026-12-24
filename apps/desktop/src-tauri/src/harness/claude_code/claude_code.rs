@@ -200,6 +200,19 @@ async fn undo_start(mut child: tokio::process::Child, cwd: &str, tree: &str, nam
     Ok(())
 }
 
+/// Whether Claude Code has written a conversation down under `id`, whichever
+/// folder it ran in.
+pub(crate) async fn has_transcript(id: &str) -> bool {
+    let Ok(homes) = crate::archive::Homes::here().await else { return false };
+    let Ok(mut dirs) = tokio::fs::read_dir(homes.claude.join("projects")).await else { return false };
+    while let Ok(Some(dir)) = dirs.next_entry().await {
+        if tokio::fs::try_exists(dir.path().join(format!("{id}.jsonl"))).await.unwrap_or(false) {
+            return true;
+        }
+    }
+    false
+}
+
 /// The prompt appended to the CLI's own for `session_id`.
 pub(crate) async fn system_prompt(session_id: &str, session_cwd: &str) -> String {
     crate::bots::system_prompt(APPEND_SYSTEM_PROMPT, session_id, session_cwd, ClaudeCode).await

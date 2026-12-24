@@ -247,6 +247,7 @@ import { failedReadRepo, inboxRows, pullsReads, searchedOwner, searchErrors, ses
 import type { PullsScope } from "@/components/PullsView";
 import type { PeopleFilter } from "@/lib/prInbox";
 import { botServerOf, holdSettle } from "@/lib/heldFlags";
+import { startOnce } from "@/lib/lostSends";
 import { confirmMerge, mergeBlock, readLogin, useMergeAccess } from "@/lib/mergeAccess";
 import { keptRepo } from "@/lib/serverCache";
 import { botAt, botBrowser, botChat, botEntries, botOf, botSession, greetingOf, inBotTree, listenForBots, readPreviews, refreshBots, serverOfBot, useBots } from "@/lib/bots";
@@ -2132,19 +2133,20 @@ function App() {
     const made = await makeCheckout(plan, row.repo, onCloning);
     if ("error" in made) return made;
     const projectPath = made.path;
+    const sessionId = crypto.randomUUID();
     try {
-      const started = await invoke<SessionIndexItem>(
-        "start_pr_session",
-        {
-          sessionId: crypto.randomUUID(),
-          prompt,
-          ...picks,
-          cwd: projectPath,
-          prHead: { branch: row.mark.headRefName, repo: row.repo },
-          prNumber: row.mark.number,
-          bot: bot?.id ?? null,
-        },
-        server,
+      const args = {
+        sessionId,
+        prompt,
+        ...picks,
+        cwd: projectPath,
+        prHead: { branch: row.mark.headRefName, repo: row.repo },
+        prNumber: row.mark.number,
+        bot: bot?.id ?? null,
+      };
+      const words = [projectPath, row.mark.number, picks.harness, bot?.id, prompt].join("|");
+      const started = await startOnce("pr", words, server, sessionId, () =>
+        invoke<SessionIndexItem>("start_pr_session", args, server),
       );
       // Ahead of `session_created`, so the pane names it the moment it answers.
       setOtherIndexSide((prev) => (prev.some((i) => i.sessionId === started.sessionId) ? prev : [...prev, started]));
@@ -3502,8 +3504,10 @@ function App() {
     if ("error" in made) throw new Error(made.error);
     const body = await readIssueDetail(issue).then((d) => d.description, () => null);
     const { useWorktree: worktree, ...rest } = await usablePicks(serverOfPath(made.path), picks ?? lastTaskPicks());
-    await invoke("send_msg", {
-      sessionId: crypto.randomUUID(),
+    const sessionId = crypto.randomUUID();
+    const words = [issue.tracker, issue.identifier, made.path, rest.harness, note].join("|");
+    const args = {
+      sessionId,
       prompt: issuePrompt(issue, body, note),
       attachmentPaths: [],
       ...rest,
@@ -3516,7 +3520,8 @@ function App() {
       issueIds: [issue.identifier],
       device: DEVICE,
       sentAt: localNow(),
-    });
+    };
+    await startOnce("issue", words, serverOfPath(made.path), sessionId, () => invoke("send_msg", args));
   };
   /// Fix on a base's failed app (#2015): a task on This Mac in the repo's
   /// checkout, cloned into `~/dray` where there is none, told the app, its

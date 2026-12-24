@@ -133,7 +133,7 @@ pub async fn init(
 ) -> Result<Session> {
     let agent_id = harness.acp_id().context("not an added agent")?;
     let agent = super::find(agent_id).await?;
-    let seq_start = if is_new_session { 0 } else { next_seq_by_session_id(session_id).await? };
+    let seq_start = next_seq_by_session_id(session_id).await?;
     let recorded = if is_new_session {
         None
     } else {
