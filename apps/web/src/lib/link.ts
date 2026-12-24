@@ -20,6 +20,13 @@ export function newSecret(prefix: string): string {
   return prefix + randomBytes(32).toString("base64url");
 }
 
+/// The credential a device code is traded for. Made from the code, so a server
+/// that lost the answer asks again and gets the same one, with nothing kept
+/// that could make it: the table holds only the code's own hash.
+export function serverSecret(deviceCode: string): string {
+  return `drs_${createHash("sha256").update(`server-link:${deviceCode}`).digest("base64url")}`;
+}
+
 /// Eight characters, stored without the dash.
 export function newUserCode(): string {
   return Array.from({ length: 8 }, () => ALPHABET[randomInt(ALPHABET.length)]).join("");

@@ -61,6 +61,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -168,6 +169,8 @@ class Store(private val context: Context) {
     val sends = mutableStateMapOf<SessionKey, Int>()
     /** Counts `session_changed` per session, so a send can tell whether the server already spoke for it. */
     private val announced = mutableMapOf<SessionKey, Int>()
+    /** Counts `queue_changed` per session, the same way. */
+    internal val queueMoves = mutableMapOf<SessionKey, Int>()
     var projects by mutableStateOf(mapOf<String, List<Project>>())
         private set
     /** Each repo's PR marks by branch, as `pr_marks` last answered. */
@@ -486,7 +489,7 @@ class Store(private val context: Context) {
         if (serverState[server] == ConnState.Connected) scope.launch { loadIndex(server) } else connections[server]?.retryNow()
     }
 
-    suspend fun refresh() {
+    suspend fun refresh() = outlive {
         for (s in servers.filter { serverState[it.id] == ConnState.Connected }) {
             loadShared(s.id)
             loadIndex(s.id)
@@ -641,7 +644,8 @@ class Store(private val context: Context) {
 
     /** A session this phone started, put in the list before its `session_created` lands. */
     fun created(server: String, item: SessionItem) {
-        setItem(SessionKey(server, item.sessionId), item)
+        // Already announced, the row has heard what came since: a title, or its turn's end.
+        if (SessionKey(server, item.sessionId) !in items) setItem(SessionKey(server, item.sessionId), item)
         scope.launch { loadMarks(server, force = false, only = setOf(item.projectPath)) }
     }
 
@@ -810,16 +814,41 @@ class Store(private val context: Context) {
         sessionBranch(item.branch, item.worktreeName, item.worktreeRemoved ?: false, null)
             ?.let { marks[ProjectKey(key.server, item.projectPath)]?.get(it) }
 
+    /** What events did to the list while a read of `server`'s rows is out. */
+    private class RowRead(val server: String) {
+        val moves = mutableListOf<(Map<SessionKey, SessionItem>) -> Map<SessionKey, SessionItem>>()
+    }
+    private val rowReads = mutableListOf<RowRead>()
+
+    /** An event's change to the list, kept for every read out over it. */
+    private fun move(server: String, change: (Map<SessionKey, SessionItem>) -> Map<SessionKey, SessionItem>) {
+        rowReads.forEach { if (it.server == server) it.moves += change }
+        putItems(change(items))
+    }
+
+    /** Runs `read` and lays its rows on the list. An event can overtake the reply, so what came meanwhile goes on again, over it. */
+    private suspend fun <T> readRows(server: String, read: suspend () -> T, lay: (T) -> Map<SessionKey, SessionItem>): T {
+        val out = RowRead(server).also { rowReads += it }
+        try {
+            val got = read()
+            putItems(out.moves.fold(lay(got)) { rows, change -> change(rows) })
+            return got
+        } finally {
+            rowReads -= out
+        }
+    }
+
     private suspend fun loadIndex(server: String) {
         try {
-            val list = decodeList<SessionItem>(call(server, "list_session_index_items", jsonOf("archived" to false)))
-            // Settled rows are the settled view's to replace; built apart and written once, so the list redraws once.
-            val next = items.filter { it.key.server != server || it.value.archived == true }.toMutableMap()
-            for (item in list) {
-                val key = SessionKey(server, item.sessionId)
-                next[key] = merged(key, item)
+            readRows(server, { decodeList<SessionItem>(call(server, "list_session_index_items", jsonOf("archived" to false))) }) { list ->
+                // Settled rows are the settled view's to replace; built apart and written once, so the list redraws once.
+                val next = items.filter { it.key.server != server || it.value.archived == true }.toMutableMap()
+                for (item in list) {
+                    val key = SessionKey(server, item.sessionId)
+                    next[key] = merged(key, item)
+                }
+                next
             }
-            putItems(next)
             loadErrors.remove(server)
             listed = listed + server
         } catch (e: Exception) {
@@ -829,27 +858,28 @@ class Store(private val context: Context) {
     }
 
     /** Every connected server's settled sessions, which the live read leaves out: the settled view's opening, pull and Retry. */
-    suspend fun loadSettled() {
+    suspend fun loadSettled() = outlive {
         for (s in servers.filter { serverState[it.id] == ConnState.Connected }) readSettled(s.id)
     }
 
     private suspend fun readSettled(server: String) {
         val held = items.filter { it.key.server == server && it.value.archived == true }.mapValues { it.value.modified }
-        val read = runCatching { decodeList<SessionItem>(call(server, "list_session_index_items", jsonOf("archived" to true))) }
-        val list = read.getOrNull() ?: run {
-            settledErrors[server] = read.exceptionOrNull()?.message ?: "The server didn't answer."
-            return
+        try {
+            readRows(server, { decodeList<SessionItem>(call(server, "list_session_index_items", jsonOf("archived" to true))) }) { list ->
+                val listedIds = list.map { it.sessionId }.toSet()
+                val next = items.toMutableMap()
+                // A row the reply leaves out was deleted, unless an event moved it meanwhile.
+                for ((key, modified) in held) if (key.id !in listedIds) {
+                    val now = next[key]
+                    if (now != null && now.archived == true && now.modified == modified) next.remove(key)
+                }
+                for (item in list) next[SessionKey(server, item.sessionId)] = merged(SessionKey(server, item.sessionId), item)
+                next
+            }
+            settledErrors.remove(server)
+        } catch (e: Exception) {
+            settledErrors[server] = e.message ?: "The server didn't answer."
         }
-        val listedIds = list.map { it.sessionId }.toSet()
-        val next = items.toMutableMap()
-        // A row the reply leaves out was deleted, unless an event moved it meanwhile.
-        for ((key, modified) in held) if (key.id !in listedIds) {
-            val now = next[key]
-            if (now != null && now.archived == true && now.modified == modified) next.remove(key)
-        }
-        for (item in list) next[SessionKey(server, item.sessionId)] = merged(SessionKey(server, item.sessionId), item)
-        putItems(next)
-        settledErrors.remove(server)
     }
 
     /** Moves when any client saves a draft or this one drops one: the drafts view reads again. */
@@ -977,6 +1007,7 @@ class Store(private val context: Context) {
     private suspend fun reload(key: SessionKey) {
         val c = connections[key.server] ?: return
         val before = transcripts[key]?.ids.orEmpty()
+        if (transcripts[key] == null) early.getOrPut(key) { mutableListOf() }
         try {
             val reply = c.call("get_session_by_id", readArgs(key, jsonOf("sessionId" to key.id, "turns" to 8)))
             val snap = withContext(Dispatchers.Default) { Snapshot.decode(reply.ok) }
@@ -991,7 +1022,7 @@ class Store(private val context: Context) {
             val readIds = snap.events.map { it.id }.toSet()
             val held = transcripts[key]?.events.orEmpty()
             val heldById = held.associateBy { it.id }
-            val live = held.filter { it.id !in before && it.id !in readIds }
+            val live = (held + early[key].orEmpty()).filter { it.id !in before && it.id !in readIds }
             val first = snap.events.firstOrNull()
             val i = first?.let { f -> held.indexOfFirst { it.id == f.id } } ?: -1
             val older = if (i > 0) held.subList(0, i) else emptyList()
@@ -1005,8 +1036,13 @@ class Store(private val context: Context) {
             throw e
         } catch (e: Exception) {
             transcriptErrors[key] = e.message ?: "Couldn't load"
+        } finally {
+            early.remove(key)
         }
     }
+
+    /** What lands for a chat whose first read is out: that read may predate it, and no transcript holds it yet. */
+    private val early = mutableMapOf<SessionKey, MutableList<AgentEvent>>()
 
     /**
      * How a transcript is asked for, the desktop's `readAs`: a bot's chat as the conversation alone,
@@ -1058,6 +1094,8 @@ class Store(private val context: Context) {
                 val reply = c.call("get_session_page", readArgs(key, jsonOf("sessionId" to key.id, "before" to before, "turns" to 16)))
                 val page = withContext(Dispatchers.Default) { Snapshot.decode(reply.ok) } ?: throw DrayError("Session not found.")
                 val t = transcripts[key] ?: return@launch
+                // A catch-up replaced what this page sat above: laid down now it would leave a gap between them.
+                if (t.olderBefore != before) return@launch
                 val older = page.events.filter { it.id !in t.ids }
                 transcripts[key] = Transcript(older + t.events, t.ids + older.map { it.id }, page.olderBefore)
             } catch (e: Exception) {
@@ -1078,20 +1116,50 @@ class Store(private val context: Context) {
         key: SessionKey, text: String, model: String? = null, effort: String? = null,
         stance: String? = null, fast: Boolean? = null, effortMoved: Boolean = false, harness: String? = null,
         replyTo: ReplyRef? = null,
+    ): Boolean = sending(key) {
+        sendNow(key, text, model, effort, stance, fast, effortMoved, harness, replyTo).also { if (it) wentOut(key, text, replyTo) }
+    }
+
+    /**
+     * Empties the box a send came from, which the dock can't once it has closed. Words typed, a queued
+     * message taken back under them and a Reply picked while it was out all stay.
+     */
+    internal fun wentOut(key: SessionKey, text: String, replyTo: ReplyRef?) {
+        val box = drafts[key]?.trim()
+        if (box == text) drafts.remove(key) else if (box?.startsWith("$text\n") == true) drafts[key] = box.removePrefix("$text\n")
+        if (replies[key] == replyTo) replies.remove(key)
+    }
+
+    /** Chats with a send out, kept here since a chat left and opened again must not offer the same words to send. */
+    var sending by mutableStateOf(setOf<SessionKey>())
+        private set
+
+    internal suspend fun <T> sending(key: SessionKey, send: suspend () -> T): T = outlive {
+        sending = sending + key
+        try { send() } finally { sending = sending - key }
+    }
+
+    /** Runs `work` to its end even where the screen that asked closes first: the server may already have heard it. */
+    internal suspend fun <T> outlive(work: suspend () -> T): T = scope.async { work() }.await()
+
+    private suspend fun sendNow(
+        key: SessionKey, text: String, model: String?, effort: String?, stance: String?, fast: Boolean?, effortMoved: Boolean, harness: String?,
+        replyTo: ReplyRef?,
     ): Boolean {
         // A paused Cloud machine is woken first, and the message goes once it answers. One that
         // can't be woken fails below as any server down does, and the dock keeps the words.
         if (serverState[key.server] != ConnState.Connected) wake(key.server)
         val c = connections[key.server] ?: return false.also { lastError = "Not connected" }
         return try {
-            var item = decodeOrNull<SessionItem>(c.call("get_session_by_id", jsonOf("sessionId" to key.id, "turns" to 0)).ok)
-                ?: throw DrayError("Session not found")
-            setItem(key, merged(key, item))
+            var item = readRows(key.server, {
+                decodeOrNull<SessionItem>(c.call("get_session_by_id", jsonOf("sessionId" to key.id, "turns" to 0)).ok) ?: throw DrayError("Session not found")
+            }) { items + (key to merged(key, it)) }
             if (harness != null && harness != item.harness) {
                 switchAgent(c, key, merged(key, item), harness, model ?: item.model, effort, stance, fast)
                 item = item.copy(harness = harness)
             }
             val heard = announced[key]
+            val moved = queueMoves[key]
             val sent = item.copy(
                 model = model ?: item.model,
                 effort = if (effortMoved) effort else effort ?: item.effort,
@@ -1127,10 +1195,8 @@ class Store(private val context: Context) {
             if (announced[key] == heard) items[key]?.let {
                 setItem(key, it.copy(model = sent.model.ifEmpty { it.model }, effort = sent.effort, permissionMode = sent.permissionMode, fast = sent.fast))
             }
-            // By id: the server's `queue_changed` usually lands before this reply.
-            decodeOrNull<Queued>(reply["queued"])?.let { q ->
-                if (queued[key]?.contains(q) != true) queued[key] = queued[key].orEmpty() + q
-            }
+            // The server's `queue_changed` usually lands before this reply, and may have said since that it went out.
+            if (queueMoves[key] == moved) decodeOrNull<Queued>(reply["queued"])?.let { q -> queued[key] = queued[key].orEmpty() + q }
             sends[key] = (sends[key] ?: 0) + 1
             true
         } catch (e: Exception) {
@@ -1173,23 +1239,22 @@ class Store(private val context: Context) {
         runCatching { call(key.server, "interrupt_session", jsonOf("sessionId" to key.id)) }.onFailure { lastError = it.message }
     }
 
-    suspend fun respond(key: SessionKey, requestId: String, optionId: String): Boolean = try {
-        answerCard(key, "respond_permission", jsonOf("sessionId" to key.id, "requestId" to requestId, "optionId" to optionId), listOf(requestId))
-        retire(key, requestId)
-        true
-    } catch (e: Exception) {
-        lastError = e.message
-        false
-    }
+    suspend fun respond(key: SessionKey, requestId: String, optionId: String): Boolean =
+        answered(key, requestId, "respond_permission", jsonOf("sessionId" to key.id, "requestId" to requestId, "optionId" to optionId))
 
     /** Answers keyed by each question's own text, which is how the CLI matches them. */
-    suspend fun answer(key: SessionKey, requestId: String, answers: Map<String, String>): Boolean = try {
-        answerCard(key, "answer_questions", jsonOf("sessionId" to key.id, "requestId" to requestId, "answers" to answers), listOf(requestId))
-        retire(key, requestId)
-        true
-    } catch (e: Exception) {
-        lastError = e.message
-        false
+    suspend fun answer(key: SessionKey, requestId: String, answers: Map<String, String>): Boolean =
+        answered(key, requestId, "answer_questions", jsonOf("sessionId" to key.id, "requestId" to requestId, "answers" to answers))
+
+    private suspend fun answered(key: SessionKey, requestId: String, cmd: String, args: JsonObject): Boolean = outlive {
+        try {
+            answerCard(key, cmd, args, listOf(requestId))
+            retire(key, requestId)
+            true
+        } catch (e: Exception) {
+            lastError = e.message
+            false
+        }
     }
 
     /**
@@ -1233,12 +1298,12 @@ class Store(private val context: Context) {
      * here at once and the answer goes once it is back ([HeldAnswers]).
      */
     private suspend fun answerCard(key: SessionKey, cmd: String, args: JsonObject, requestIds: List<String>) {
-        if (serverState[key.server] == ConnState.Connected) {
+        if (up(key.server)) {
             try {
                 call(key.server, cmd, args)
                 return
             } catch (e: Exception) {
-                if (serverState[key.server] == ConnState.Connected) throw e
+                if (up(key.server)) throw e
             }
         }
         heldAnswers.hold(HeldAnswers.Held(key.server, cmd, args, requestIds))
@@ -1252,7 +1317,10 @@ class Store(private val context: Context) {
     }
 
     private suspend fun flushHeld(server: String) =
-        heldAnswers.flush(server, up = { serverState[server] == ConnState.Connected }) { call(server, it.cmd, it.args) }
+        heldAnswers.flush(server, up = { up(server) }) { call(server, it.cmd, it.args) }
+
+    /** The socket's own word: it fails its calls before `serverState` hears that it dropped. */
+    private fun up(server: String) = connections[server]?.connected == true
 
     private fun retire(key: SessionKey, requestId: String) {
         asks[key]?.let { list -> asks[key] = list.filter { it.payload.askId != requestId } }
@@ -1307,6 +1375,7 @@ class Store(private val context: Context) {
             "queue_changed" -> decodeOrNull<QueueChanged>(payload)?.let { q ->
                 // Every client's sends, the desktop's and the CLI's included; `send_msg` answers only its caller.
                 val k = SessionKey(server, q.sessionId)
+                queueMoves[k] = (queueMoves[k] ?: 0) + 1
                 if (q.queued.isEmpty()) queued.remove(k) else queued[k] = q.queued
             }
             "session_status" -> decodeOrNull<StatusEvent>(payload)?.let { s ->
@@ -1315,9 +1384,11 @@ class Store(private val context: Context) {
                 notice(key)
                 val item = items[key]
                 val ended = item?.busy == true && s.status != "in_progress"
+                move(server) { rows ->
+                    rows[key]?.let { rows + (key to it.copy(status = s.status, modified = s.modified ?: it.modified)) } ?: rows
+                }
                 // A turn ending is when a pull request appears.
                 if (ended) scope.launch { loadMarks(server, force = true, only = setOf(item!!.projectPath)) }
-                if (item != null) setItem(key, item.copy(status = s.status, modified = s.modified ?: item.modified))
                 if (s.status != "in_progress") strand(key)
                 // Live events reach memory alone; the turn's end re-reads it so a cold open has the reply.
                 if (ended && transcripts[key] != null) scope.launch { reload(key) }
@@ -1326,9 +1397,13 @@ class Store(private val context: Context) {
             }
             "session_title" -> decodeOrNull<TitleEvent>(payload)?.let { t ->
                 val key = SessionKey(server, t.sessionId)
-                items[key]?.let { setItem(key, it.copy(title = t.title)) }
+                move(server) { rows -> rows[key]?.let { rows + (key to it.copy(title = t.title)) } ?: rows }
             }
-            "session_deleted" -> decodeOrNull<DeletedEvent>(payload)?.let { forget(SessionKey(server, it.sessionId)) }
+            "session_deleted" -> decodeOrNull<DeletedEvent>(payload)?.let {
+                val key = SessionKey(server, it.sessionId)
+                forget(key)
+                move(server) { rows -> rows - key }
+            }
             "bots_changed" -> scope.launch { loadBots(server) }
             // Any client saved or dropped a draft, the CLI included: the drafts view reads again.
             "drafts_changed" -> draftsRevision++
@@ -1344,7 +1419,7 @@ class Store(private val context: Context) {
             "session_created", "session_changed" -> decodeOrNull<SessionItem>(payload)?.let { item ->
                 SessionKey(server, item.sessionId).let { announced[it] = (announced[it] ?: 0) + 1 }
                 dropStalePick(SessionKey(server, item.sessionId), item)
-                setItem(SessionKey(server, item.sessionId), item)
+                move(server) { rows -> rows + (SessionKey(server, item.sessionId) to item) }
                 scope.launch { loadMarks(server, force = false, only = setOf(item.projectPath)) }
                 // `bots_changed` comes from the CLI alone, and a bot the app made is first seen as its chat.
                 if (name == "session_created" && bots[server].orEmpty().none { it.path == item.cwd }) scope.launch { loadBots(server) }
@@ -1386,7 +1461,7 @@ class Store(private val context: Context) {
             }
             else -> {}
         }
-        if (!e.payload.isTransient) transcripts[key]?.let { transcripts[key] = it.plus(e) }
+        if (!e.payload.isTransient) transcripts[key]?.let { transcripts[key] = it.plus(e) } ?: early[key]?.add(e)
     }
 
     /**

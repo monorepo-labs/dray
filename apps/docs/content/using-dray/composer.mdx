@@ -27,7 +27,7 @@ These controls appear on a new task only. Once the session starts they are gone,
 | Control | What it does |
 |---|---|
 | Project (folder icon) | Picks the project. **Attach project…** at the bottom adds a folder. `⌘⇧P` steps to the next project. |
-| Server (server icon) | Shown when the project lives on a server. Picks which machine the task runs on. `⌘⇧S` steps to the next connected one. |
+| Server (server icon) | Shown when the task can run somewhere other than this computer: a server you added, or a connected sandbox account. Picks which machine it runs on. `⌘⇧S` steps to the next connected one. |
 | **Worktree** switch | Runs the session in its own copy of the repo. `⌘⇧T` flips it. See [Worktrees](/using-dray/worktrees). |
 | Branch (branch icon) | With Worktree off, the branch the project is on. With Worktree on, the branch the task starts from, like "from origin/main". |
 
@@ -146,10 +146,10 @@ Some agents cannot take a change in the middle of a turn. There, the control dim
 
 You do not have to wait. Type and press `⏎` during a turn, and the prompt is queued. It shows dimmed at the bottom of the transcript until the agent takes it. The send button's tooltip says "Send — queued onto this turn".
 
-- **Claude Code, Codex, pi, omp and Grok** take the queued prompt into the running turn, usually at the next tool call.
+- **Claude Code, Codex, pi, omp, Grok and OpenCode** take the queued prompt into the running turn, usually at the next tool call.
 - **Antigravity** takes the queued prompt into the work under way.
 - **An added ACP agent** takes it into the running turn where the agent supports that. Otherwise it waits for the turn to end.
-- **fx and OpenCode** take one prompt per turn, so queued prompts wait for the turn to end and then go together as the next turn. Under the newest one, **Now** stops the running turn so they go at once. `⌘⏎` does the same.
+- **fx and OpenCode 1** take one prompt per turn, so queued prompts wait for the turn to end and then go together as the next turn. Under the newest one, **Now** stops the running turn so they go at once. `⌘⏎` does the same.
 
 **Esc** takes back the newest queued prompt and puts its text back in the box. The hint "Esc to cancel" sits under it.
 
@@ -209,10 +209,10 @@ They are suggestions to the agent, not commands Dray runs itself.
 | `⌘⇧P` | Next project (new task) |
 | `⌘⇧S` | Next server (new task) |
 | `⌘⇧T` | Toggle worktree (new task) |
-| `⌘⏎` | Send queued prompts now (fx, OpenCode) |
-| `⌘S` | Save as draft (new task) |
+| `⌘⏎` | Send queued prompts now (fx, OpenCode 1) |
+| `⌘S` | Save as draft |
 
-You can change any of these in Settings → Shortcuts.
+You can change any of these but `⏎` and `Shift+⏎` in Settings → Shortcuts.
 
 ## Limits
 

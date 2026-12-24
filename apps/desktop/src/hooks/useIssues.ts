@@ -3,12 +3,14 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 
 import { SEARCH_DEBOUNCE_MS } from "@/hooks/useDebouncedSearch";
 import { pushNotice } from "@/hooks/useNotices";
+import { channel } from "@/lib/channel";
 import {
   isSettled,
   issueGeneration,
+  issueKey,
   newIssueGeneration,
   subscribeIssueGeneration,
-  trackerOf,
+  type IssueName,
 } from "@/lib/issue";
 import { ISSUE_PAGE, readIssues, readMore } from "@/lib/issuePages";
 import { invokeIssues } from "@/lib/issueServer";
@@ -108,7 +110,10 @@ export function cachedIssues(query: IssueQuery): { issues: Issue[]; fresh: boole
   const issues = cache.get(key);
   if (!issues) return undefined;
 
-  return { issues, fresh: Date.now() - (fetchedAt.get(key) ?? 0) < FRESH_MS };
+  return {
+    issues: listWithPicks(issues, picks, query.settled),
+    fresh: Date.now() - (fetchedAt.get(key) ?? 0) < FRESH_MS,
+  };
 }
 
 /// Files a list read under `query`, so the picker's reads warm the page and the
@@ -158,7 +163,7 @@ export async function readIssueDetail(issue: { identifier: string; id: string })
   return detail;
 }
 
-type Read = { key: string; details: Record<string, IssueDetail> };
+type Read = { key: string; at: number; details: Record<string, IssueDetail> };
 
 function split(key: string): string[] {
   return key ? key.split(",") : [];
@@ -197,19 +202,27 @@ export function forgetIssues() {
 /// the change.
 export type IssuePatch = { state?: IssueState; priority?: IssuePriority };
 
-/// Puts back what the caches held before an optimistic patch, and leaves what it
-/// restored **stale**.
+/// What a menu picked and the tracker has not yet confirmed on every read.
 ///
-/// Stale rather than re-stamped, because a failed command does not prove the
-/// write failed: `update_issue` mutates and then re-reads, so a mutation that
-/// landed under a read that did not comes back as an error. Restoring the old
-/// value keeps an unconfirmed status off the screen; clearing the stamp is what
-/// then sends one read to find out which of the two actually happened.
-type Rollback = () => void;
+/// **Laid over the answers when they are drawn, never written into them.** The
+/// caches hold only what the tracker said, so a read landing mid-write (another
+/// issue's write settling, a refresh) can't take a pick off the screen, and a
+/// write that fails has the tracker's own answer to go back to.
+type Pick = { key: string; patch: IssuePatch; landed: boolean };
+
+let picks: Pick[] = [];
+const picksChanged = channel<void>();
+
+function setPicks(next: Pick[]) {
+  picks = next;
+  picksChanged.emit();
+}
+
+const usePicks = () => useSyncExternalStore(picksChanged.subscribe, () => picks);
 
 /// Writes in flight per issue, chained so one lands before the next is sent.
 ///
-/// **Keyed by the tracker's stable id, never the identifier.** One issue can be
+/// **Keyed by [`issueKey`], never the identifier.** One issue can be
 /// two spellings at once — a session linked to `DRA-53` reading a body that now
 /// calls itself `ENG-12` — and two surfaces writing under two aliases would take
 /// two independent places in the queue and race each other again.
@@ -221,20 +234,20 @@ const outstanding = new Map<string, number>();
 
 /// Whether this completion is the last one for its issue, and so the one that
 /// reconciles. Read *before* [`released`] takes this write off the count.
-function settles(id: string): boolean {
-  return (outstanding.get(id) ?? 1) === 1;
+function settles(key: string): boolean {
+  return (outstanding.get(key) ?? 1) === 1;
 }
 
-function released(id: string) {
-  const left = (outstanding.get(id) ?? 1) - 1;
+function released(key: string) {
+  const left = (outstanding.get(key) ?? 1) - 1;
   if (left > 0) {
-    outstanding.set(id, left);
+    outstanding.set(key, left);
     return;
   }
   // Nothing else is waiting, so no later write is chained off this queue entry
   // and dropping it cannot orphan one.
-  outstanding.delete(id);
-  queues.delete(id);
+  outstanding.delete(key);
+  queues.delete(key);
 }
 
 /// One issue with the patch applied. Serves `Issue` and `IssueDetail` alike,
@@ -250,82 +263,41 @@ function patched<T extends { state: IssueState; priority: IssuePriority }>(
   };
 }
 
-/// Writes the patch into every cached answer holding this issue, and **stamps
-/// each one fresh**.
-///
-/// The stamp is the load-bearing half, and getting it wrong is visible. Every
-/// mounted reader re-reads its own cache on a generation bump and then asks the
-/// network for whatever is stale — so an entry left with its old stamp fires a
-/// read *immediately*, that read leaves before the mutation lands, and Linear
-/// answers with the status the reader has just moved away from. It then writes
-/// that answer back over the patch. On screen: the new status, then the old one,
-/// then the new one again once the reconcile lands.
-///
-/// It was tempting to read the stamp as "when the tracker last told us", which
-/// this is not — but `FRESH_MS` is a minute, so on any list older than that the
-/// race is not a race at all, it happens every time. Stamped, nothing goes out
-/// until the write says so.
-///
-/// **Everything is matched on the stable id, bodies included** — the identifier
-/// is a cache *slot*, never an identity. One issue can occupy two slots at once
-/// after a team move: a session panel files it under the link's `DRA-53` while
-/// the issues page files the same issue under `ENG-12`. Looking the body up by
-/// the caller's spelling patched one of them and left the other drawing the old
-/// status until the reconcile landed.
-function patchCachedIssue(target: { identifier: string; id: string }, patch: IssuePatch): Rollback {
-  const now = Date.now();
-  const undo: (() => void)[] = [];
+/// `issue` with every pick made on it. **Matched on the stable id**: after a
+/// team move one issue can be held under two identifiers.
+function withPicks<T extends Issue>(issue: T, over: Pick[]): T {
+  if (over.length === 0) return issue;
+  const key = issueKey(issue);
+  return over.reduce((at, pick) => (pick.key === key ? patched(at, pick.patch) : at), issue);
+}
 
-  for (const [slot, detail] of detailCache) {
-    if (detail.id !== target.id) continue;
+/// A list with the picks laid over it. A row whose new status belongs to the
+/// other half leaves: Done drawn in place would put a second "Done" heading
+/// inside the open groups until the re-read dropped it.
+function listWithPicks(issues: Issue[], over: Pick[], settled: boolean): Issue[] {
+  if (over.length === 0) return issues;
+  return issues.flatMap((issue) => {
+    const moved = withPicks(issue, over);
+    return moved === issue || isSettled(moved.state.kind) === settled ? [moved] : [];
+  });
+}
 
-    undo.push(() => detailCache.set(slot, detail));
-    detailCache.set(slot, patched(detail, patch));
-    detailFetchedAt.set(slot, now);
-  }
-
-  for (const [key, issues] of cache) {
-    if (!issues.some((issue) => issue.id === target.id)) continue;
-
-    undo.push(() => cache.set(key, issues));
-
-    // A status write can move a row out of the half its list asked for — Done
-    // belongs to the settled read, not the open one. Patched in place it would
-    // draw a second "Done" heading inside the open groups until the re-read
-    // dropped it, so the row leaves here instead, which is what the answer will
-    // say anyway. The half it moves *into* is left to the reconcile: it is a
-    // row appearing late, never a wrong one on screen.
-    const wantsSettled = settledOfKey(key);
-
-    cache.set(
-      key,
-      issues.flatMap((issue) => {
-        if (issue.id !== target.id) return [issue];
-        const moved = patched(issue, patch);
-        return isSettled(moved.state.kind) === wantsSettled ? [moved] : [];
-      }),
-    );
-    fetchedAt.set(key, now);
-  }
-
-  // Repaint, not invalidate. The bump is also what refuses any read already in
-  // flight, which is holding the generation it started under and would put the
-  // pre-write answer back for the same reason.
+/// Leaves every answer in place to paint from, and has each one read again. The
+/// bump also refuses any read already out, which may predate the write.
+function staleIssues() {
+  fetchedAt.clear();
+  detailFetchedAt.clear();
   newIssueGeneration();
+}
 
-  return () => {
-    for (const step of undo) step();
-
-    // **Every stamp, not only the ones this write set.** A write that was
-    // superseded left patches of its own that nothing now reverts — it declined
-    // to, since a later write owned the screen — and those entries are stamped
-    // fresh. Restoring this write's snapshot alone would leave them standing for
-    // a minute with no read to correct them. The data is untouched, so nothing
-    // blanks: every reader repaints what it holds and reads behind it.
-    fetchedAt.clear();
-    detailFetchedAt.clear();
-    newIssueGeneration();
-  };
+/// Takes an issue's picks off the screen once its last write has answered. What
+/// landed goes into the caches, so the old status doesn't show until the re-read.
+function settlePicks(key: string) {
+  const landed = picks.filter((pick) => pick.key === key && pick.landed);
+  for (const [slot, detail] of detailCache) detailCache.set(slot, withPicks(detail, landed));
+  for (const [list, issues] of cache) cache.set(list, listWithPicks(issues, landed, settledOfKey(list)));
+  setPicks(picks.filter((pick) => pick.key !== key));
+  staleIssues();
 }
 
 /// Files an issue on `tracker`. Every list is read again: which of them it
@@ -338,13 +310,17 @@ export async function createIssue(tracker: IssueTracker, issue: NewIssue): Promi
 
 /// Comments on an issue, then reads it again before answering, so the comment
 /// is on screen when its box clears. A failed re-read is not a failed comment.
-export async function commentIssue(issue: { identifier: string; id: string }, body: string): Promise<void> {
+export async function commentIssue(issue: IssueName, body: string): Promise<void> {
   await invokeIssues("comment_issue", { identifier: issue.identifier, id: issue.id, body });
-  for (const [slot, detail] of detailCache) {
-    if (detail.id === issue.id) detailFetchedAt.delete(slot);
-  }
-  detailFetchedAt.delete(issue.identifier);
-  await readIssueDetail(issue).catch(() => {});
+  const stale = () => {
+    for (const [slot, detail] of detailCache) {
+      if (issueKey(detail) === issueKey(issue)) detailFetchedAt.delete(slot);
+    }
+    detailFetchedAt.delete(issue.identifier);
+  };
+  stale();
+  // Again on a failure: a read from before the comment may have landed since.
+  await readIssueDetail(issue).catch(stale);
   newIssueGeneration();
 }
 
@@ -377,10 +353,9 @@ export function heldIssueUrl(tracker: IssueTracker): string | null {
 /// order the click order. The optimistic paint stays immediate, since it is
 /// outside the chain.
 ///
-/// **Only the last write in a chain settles anything.** An earlier one returning
-/// with another still queued reconciles nothing and reports nothing: the screen
-/// belongs to the later pick, and a card naming a decision the reader has already
-/// replaced is noise.
+/// **Only the last write in a chain reads the lists again.** An earlier one that
+/// failed is still said, unless a later pick is for the same field: a card naming
+/// a decision the reader has already replaced is noise.
 ///
 /// **`issue.identifier` is the detail cache's key throughout, and the response's
 /// own is never used for one.** They differ after a team move: a session linked
@@ -389,28 +364,27 @@ export function heldIssueUrl(tracker: IssueTracker): string | null {
 /// the response would patch an entry nobody reads and file the answer where
 /// nobody asks. The wire gets `issue.id`, the stable half, which is what Rust
 /// looks up first anyway.
-export async function updateIssue(issue: { identifier: string; id: string }, patch: IssuePatch) {
-  outstanding.set(issue.id, (outstanding.get(issue.id) ?? 0) + 1);
+export async function updateIssue(issue: IssueName, patch: IssuePatch) {
+  const key = issueKey(issue);
+  outstanding.set(key, (outstanding.get(key) ?? 0) + 1);
 
-  const rollback = patchCachedIssue(issue, patch);
-  const prior = queues.get(issue.id) ?? Promise.resolve();
-  const run = prior.then(() => send(issue, patch, rollback));
+  const pick: Pick = { key, patch, landed: false };
+  setPicks([...picks, pick]);
+  const prior = queues.get(key) ?? Promise.resolve();
+  const run = prior.then(() => send(issue, pick));
 
   // Swallowed on the *stored* handle only: a rejection left on the chain would
   // take down every write queued behind it, while `run` itself still carries the
   // failure to the caller.
-  queues.set(issue.id, run.catch(() => {}));
+  queues.set(key, run.catch(() => {}));
 
   await run;
 }
 
 /// The request half, run in turn. Split out so the queueing above reads as
 /// queueing and nothing else.
-async function send(
-  issue: { identifier: string; id: string },
-  patch: IssuePatch,
-  rollback: Rollback,
-) {
+async function send(issue: IssueName, pick: Pick) {
+  const { key, patch } = pick;
   try {
     const next = await invoke<IssueDetail>("update_issue", {
       identifier: issue.identifier,
@@ -421,14 +395,21 @@ async function send(
       priority: patch.priority ?? null,
     });
 
-    if (!settles(issue.id)) return;
+    setPicks(picks.map((held) => (held === pick ? { ...held, landed: true } : held)));
+    if (!settles(key)) return;
 
-    forgetIssues();
+    settlePicks(key);
     rememberDetail(issue.identifier, next, issueGeneration());
   } catch (e) {
-    if (!settles(issue.id)) return;
+    const replaced = picks
+      .slice(picks.indexOf(pick) + 1)
+      .some((later) => later.key === key && Object.keys(patch).every((field) => field in later.patch));
+    setPicks(picks.filter((held) => held !== pick));
+    // Read again even though it failed: `update_issue` writes and then reads
+    // back, so a write that landed can still answer with an error.
+    if (settles(key)) settlePicks(key);
+    if (replaced) return;
 
-    rollback();
     pushNotice({
       sessionId: issue.identifier,
       kind: "issue-failed",
@@ -437,12 +418,10 @@ async function send(
       // The tracker's own words. A rejected key, an unreachable workspace and a
       // state belonging to another team each need a different thing done about
       // them, and only the sentence tells them apart.
-      // By shape, since a write names one issue and nothing here was told which
-      // tracker it belongs to.
-      detail: issueErrorText(asUnavailable(e), trackerOf(issue.identifier)),
+      detail: issueErrorText(asUnavailable(e), issue.tracker),
     });
   } finally {
-    released(issue.id);
+    released(key);
   }
 }
 
@@ -582,6 +561,15 @@ function useIssueList(query: IssueQuery, enabled: boolean, generation: number) {
   /// paints through.
   const [shownTracker, setShownTracker] = useState(query.tracker);
 
+  // Taken in the same render as the bump: a write settling drops its pick as it
+  // bumps, and rows left to the effect would show the old status for a frame.
+  const [shownAt, setShownAt] = useState(connection);
+  if (shownAt !== connection) {
+    setShownAt(connection);
+    const held = cache.get(key);
+    if (held) setIssues(held);
+  }
+
   if (shownTracker !== query.tracker) {
     // During render rather than in an effect, which lands after paint: the
     // frame in between is exactly the one that draws the wrong tracker's rows.
@@ -597,6 +585,13 @@ function useIssueList(query: IssueQuery, enabled: boolean, generation: number) {
 
     const cached = cache.get(key);
     const fresh = Date.now() - (fetchedAt.get(key) ?? 0) < FRESH_MS;
+
+    // A page still out for the last list is not this one's, nor is its failure.
+    if (depth.current.key !== key) {
+      reads.current += 1;
+      setLoadingMore(false);
+      setMoreFailed(null);
+    }
 
     // Painted first whatever happens: a cached answer is what the reader was
     // looking at, and blanking it to re-fetch the same rows is the flicker this
@@ -687,9 +682,12 @@ function useIssueList(query: IssueQuery, enabled: boolean, generation: number) {
       .finally(() => current() && setLoadingMore(false));
   }, [loading, loadingMore, tail, query, issues, key, show]);
 
+  const over = usePicks();
+
   return {
-    issues,
-    loading,
+    issues: useMemo(() => listWithPicks(issues, over, query.settled), [issues, over, query.settled]),
+    // A list switched off mid-read never hears it end.
+    loading: enabled && loading,
     unavailable,
     loaded: answered,
     /// Whether there are rows past these, and why part of the list isn't here.
@@ -836,7 +834,9 @@ export function useIssues(active: boolean, tracker: IssueQuery["tracker"] = "lin
     /// Forces a read past the cache, and re-reads the filter options too — a
     /// connection that just changed has neither.
     refresh: useCallback(() => {
-      forgetIssues();
+      // Kept while a write is out: it settles into the rows held here.
+      if (outstanding.size > 0) staleIssues();
+      else forgetIssues();
       setFilters(null);
       setGeneration((n) => n + 1);
     }, []),
@@ -881,11 +881,15 @@ export function useSessionIssues(issues: IssueRef[], active: boolean) {
   // paint, so state alone left one frame of the previous issue's description
   // under the new issue's title — most visible on the issues page, where
   // picking a row is a key change and nothing else.
-  const [read, setRead] = useState<Read>(() => ({ key, details: cachedDetails(split(key)) }));
-  const current = read.key === key ? read : { key, details: cachedDetails(split(key)) };
+  // The same goes for the generation, so a write settling never shows the old
+  // status for a frame.
+  const [read, setRead] = useState<Read>(() => ({ key, at: connection, details: cachedDetails(split(key)) }));
+  const details =
+    read.key === key && read.at === connection ? read.details : cachedDetails(split(key));
+  const over = usePicks();
 
   const [loading, setLoading] = useState(false);
-  const [unavailable, setUnavailable] = useState<IssueUnavailable | null>(null);
+  const [failed, setFailed] = useState<{ key: string; error: IssueUnavailable } | null>(null);
   const [generation, setGeneration] = useState(0);
 
   useEffect(() => {
@@ -898,8 +902,8 @@ export function useSessionIssues(issues: IssueRef[], active: boolean) {
     // every tab switch, every reselect, and every second visit to a row —
     // which is what watching it say "reading the issue…" over and over was.
     const cached = cachedDetails(identifiers);
-    setRead({ key, details: cached });
-    if (Object.keys(cached).length > 0) setUnavailable(null);
+    setRead({ key, at: connection, details: cached });
+    if (Object.keys(cached).length > 0) setFailed(null);
 
     // Only the ones nothing fresh is held for. A session tagged with three
     // issues, two of them read a moment ago, costs one request rather than
@@ -933,7 +937,7 @@ export function useSessionIssues(issues: IssueRef[], active: boolean) {
             // One issue that cannot be read costs its own body, not the panel:
             // a session tagged with two issues, one of them since deleted,
             // still draws the other.
-            if (!cancelled) setUnavailable(asUnavailable(e));
+            if (!cancelled) setFailed({ key, error: asUnavailable(e) });
             return null;
           }),
       ),
@@ -942,8 +946,8 @@ export function useSessionIssues(issues: IssueRef[], active: boolean) {
         if (cancelled) return;
         // Rebuilt from the cache rather than merged into what is on screen, so
         // an identifier that has left the set leaves the record with it.
-        setRead({ key, details: cachedDetails(identifiers) });
-        if (answers.some(Boolean)) setUnavailable(null);
+        setRead({ key, at: connection, details: cachedDetails(identifiers) });
+        if (answers.some(Boolean)) setFailed(null);
       })
       .finally(() => !cancelled && setLoading(false));
 
@@ -953,14 +957,19 @@ export function useSessionIssues(issues: IssueRef[], active: boolean) {
   }, [key, active, generation, connection, idFor]);
 
   return {
-    details: current.details,
+    details: useMemo(
+      () => Object.fromEntries(Object.entries(details).map(([slot, detail]) => [slot, withPicks(detail, over)])),
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [read, key, connection, over],
+    ),
     // Left as "a read is out", not masked by what is already cached: every
     // reader of it is per-issue, and each already draws its own body when it
     // has one — so a session holding one cached issue and one still arriving
     // needs this true or the second row reads as unreadable rather than
     // pending.
     loading,
-    unavailable,
+    // One issue's failure is not the next one's.
+    unavailable: failed?.key === key ? failed.error : null,
     /// Forces a re-read past the cache. Forgetting first rather than passing a
     /// flag down: the effect's own rule is "fetch what is not fresh", and
     /// dropping the stamps is what makes that rule answer yes.

@@ -17,7 +17,7 @@ Get it working on your own machine first, with `dray plugin add <your plugin fol
 
 <Steps>
 <Step title="Put it in a public repo">
-Push the plugin to a public GitHub repo, its `plugin.json` at the root or in a folder you name. Check it installs from there: `dray plugin add <your repo's git URL>`.
+Push the plugin to a public GitHub repo, its `plugin.json` at the root or in a folder you name. Check it installs from there: `dray plugin add <your repo's git URL>`, or for one in a folder, `dray plugin add <that folder in a clone>`.
 </Step>
 <Step title="Add your listing">
 Fork [dray-plugins](https://github.com/monorepo-labs/dray-plugins) and add `plugins/<name>.json`, named after your plugin:
@@ -68,7 +68,7 @@ The marketplace takes the title and version from your manifest's `name` and `ver
 - `author` is the pull request's author.
 - `repo` exists and is public, and `commit` is in it.
 - The manifest at that commit is one Dray accepts, and its `id` equals `name`.
-- The name and repo aren't listed already.
+- The name isn't listed already, nor the same folder of the same repo.
 - `icon`, when given, is in the folder and small enough.
 
 The check reads your listing as data and never runs your plugin. The review is where a person reads the code.

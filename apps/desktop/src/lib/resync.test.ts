@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { AgentEvent } from "@/types/events";
-import { appendLive, mergeMissed, missedEvents } from "./resync";
+import type { AgentEvent, SessionSnapshot } from "@/types/events";
+import { keepTranscript, takeTranscript } from "./keptTranscripts";
+import { appendLive, caughtUp, mergeMissed, missedEvents, turnOver } from "./resync";
 
 const ev = (id: string, seq: number) => ({ id, seq, payload: { type: "x" } }) as unknown as AgentEvent;
 
@@ -29,6 +30,14 @@ describe("mergeMissed", () => {
       "u1",
       "b",
     ]);
+  });
+
+  it("retires the pending row of a prompt sent during the read", () => {
+    const said = (id: string, seq: number, text: string) =>
+      ({ id, seq, payload: { type: "user_message", text, images: [] } }) as unknown as AgentEvent;
+    const current = [ev("a", 1), said("provisional:1", 2, "hi")];
+    const fresh = [ev("b", 2), said("u1", 3, "hi")];
+    expect(mergeMissed(current, [ev("a", 1)], fresh).map((e) => e.id)).toEqual(["a", "b", "u1"]);
   });
 
   it("fills a kept copy back in log order around what arrived while it was evicted", () => {
@@ -76,6 +85,44 @@ describe("catching up a session mid-turn", () => {
     const one = appendLive([ev("a", 1)], retry("r1", 2));
     expect(appendLive(one, retry("r2", 3)).map((e) => e.id)).toEqual(["a", "r2"]);
     expect(appendLive([retry("r1", 1), ev("b", 2)], retry("r2", 3)).map((e) => e.id)).toEqual(["r1", "b", "r2"]);
+  });
+});
+
+describe("caughtUp", () => {
+  const snap = (events: AgentEvent[]) => ({ sessionId: "s", events }) as unknown as SessionSnapshot;
+
+  it("puts the read into its session and leaves the kept copies alone", () => {
+    const held = [ev("a", 1)];
+    expect(caughtUp([snap(held)], "s", held, [ev("b", 2)])[0].events.map((e) => e.id)).toEqual(["a", "b"]);
+  });
+
+  it("forgets the kept copy of a session evicted during the read", () => {
+    keepTranscript(snap([ev("a", 1), ev("live", 4)]));
+    expect(caughtUp([], "s", [ev("a", 1)], [ev("b", 2), ev("live", 4)])).toEqual([]);
+    expect(takeTranscript("s")).toBeNull();
+  });
+});
+
+describe("turnOver", () => {
+  it("takes the word heard since the server connected", async () => {
+    const read = () => Promise.reject(new Error("not asked"));
+    expect(await turnOver(() => "completed", read)).toBe(true);
+    expect(await turnOver(() => "in_progress", read)).toBe(false);
+  });
+
+  it("asks the server where nothing was heard, the row held here being old", async () => {
+    expect(await turnOver(() => undefined, async () => ({ status: "in_progress" }))).toBe(false);
+    expect(await turnOver(() => undefined, async () => ({ status: "completed" }))).toBe(true);
+    expect(await turnOver(() => undefined, () => Promise.reject(new Error("down")))).toBe(false);
+  });
+
+  it("lets a word heard during the read win over it", async () => {
+    let heard: "in_progress" | undefined;
+    const read = async () => {
+      heard = "in_progress";
+      return { status: "completed" as const };
+    };
+    expect(await turnOver(() => heard, read)).toBe(false);
   });
 });
 

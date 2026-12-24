@@ -5,7 +5,7 @@ sidebar:
   order: 1.5
 ---
 
-An issue tracker plugin brings a tracker into Dray that Dray doesn't build in. GitHub, GitLab and Linear are built in. A plugin for any other tracker, such as Jira or Trello, shows wherever they show: the Issues page, the `#` menu in the composer, an issue tag in a prompt, issue cards, a task's Issue tab, the `dray issue` commands and the phone apps.
+An issue tracker plugin brings a tracker into Dray that Dray doesn't build in. GitHub, GitLab and Linear are built in. A plugin for any other tracker, such as Jira or Trello, shows wherever they show: the Issues page, the `#` menu in the composer, an issue tag in a prompt, issue cards, a task's Issue tab, the `dray issue` commands and the iPhone app.
 
 A plugin is a folder you add to a Dray server. You don't have to write it yourself: this page is written so an AI can write one from it.
 
@@ -74,7 +74,7 @@ A plugin is a folder holding two things:
 |---|---|
 | `protocol` | `1`. A manifest naming another is refused. |
 | `kind` | `issues`. |
-| `id` | 2–32 lowercase letters and digits, starting with a letter. No `-`. It begins every issue's address (`mytracker:WEB-12`), so keep it short. Not `github`, `gitlab` or `linear`. |
+| `id` | 2–32 lowercase letters and digits, starting with a letter. No `-`. It begins every issue's address (`mytracker:WEB-12`), so keep it short. Not `github`, `gitlab`, `linear`, `boat`, `instabox`, `agent37`, `e2b`, `cloud`, `here`, `local`, `plugin`, `sandbox`, `this` or `none`. |
 | `name` | What the app shows, up to 40 characters. |
 | `version` | The plugin's own version. |
 | `author` | Who made it, a GitHub login or a name, up to 40 characters. Shown as "by …" where the tracker is picked and connected. Added from the marketplace or a git address, the listing's author or the repo's owner is shown instead, with a link to the code. |
@@ -128,7 +128,7 @@ Dray runs the program once per command, in the plugin's folder, writes one line 
 
 People see the message after the tracker's name and a colon: `My Tracker: There is no issue WEB-12.` Write a plain sentence or two, in the tracker's words where they say more. Never put a secret in it.
 
-A read has 20 seconds and a write 30, and a program still running then is killed. An answer can be up to 8 MB. The program gets the server's environment, `PATH` included. Up to four runs go at once, so don't rely on being alone. Don't retry a rate limit yourself, and never retry a write whose answer was lost: it would make two.
+A read has 20 seconds and a write 30. A `get` for a tag in a prompt being sent has 5. A program still running then is killed. An answer can be up to 8 MB. The program gets the server's environment, `PATH` included. Up to four runs go at once, so don't rely on being alone. Don't retry a rate limit yourself, and never retry a write whose answer was lost: it would make two.
 
 ## Commands
 
@@ -163,7 +163,7 @@ The form gives no hints, so this sentence is also where people learn what the tr
 |---|---|
 | `scope` | `assigned` to the reader, `created` by them, or `all` they can see. Only one of the manifest's `scopes`, whatever else is filtered. |
 | `state` | `open` or `closed`. Closed is every status whose `kind` is `completed` or `canceled`, and open is every other. Dray hides a row on the wrong side. |
-| `limit` | The most rows to answer. Up to 100 from the app and 200 from `dray issue ls`. |
+| `limit` | The most rows to answer. Up to 100. |
 | `project` | A project's `id`, as `filters` gave it. |
 | `label`, `type` | A name, as `filters` gave it. |
 | `cursor` | The `next` of the page before. |
@@ -252,9 +252,9 @@ The page and the `#` menu wait on the plugin, and each run is a new process.
 dray plugin check ./my-tracker --set site=acme.example.com --file token=./token --write-to "Test project"
 ```
 
-It prints a line for each thing it tried, with `fail` where a rule is broken, naming the field: `issues[3].created is "yesterday", not a time like 2026-01-31T09:00:00Z`. It checks:
+It prints a line for each thing it tried, with `FAIL` where a rule is broken, naming the field: `issues[3].created is "yesterday", not a time like 2026-01-31T09:00:00Z`. It checks:
 
-- the manifest, the icon and the program, which `dray plugin add` needs too;
+- the manifest and the program, which `dray plugin add` needs too, and the icon;
 - `whoami`, and that a made-up secret answers `bad_key` and an unknown command `unsupported`;
 - every scope, open and closed, two pages deep: nothing twice, nothing on the wrong side, no more than `limit`;
 - `search` finds an issue by its title, and `get` answers the same issue by key and by id, and `not_found` for one that isn't there;

@@ -13,13 +13,13 @@
 
 use super::{kill_tree, open_session, rules_path, spawn, start_reader, write_rules, Open, Opened, Spawned};
 use crate::harness::codex::rpc::{Incoming, RpcClient};
+use crate::harness::rpc::AgentLines;
 use crate::harness::warm::Picks;
 use crate::session::Session;
 use crate::sink::Sink;
 use crate::store;
 use anyhow::{Context, Result};
-use tokio::io::{AsyncBufReadExt, BufReader, Lines};
-use tokio::process::{Child, ChildStdout};
+use tokio::process::Child;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
@@ -33,7 +33,7 @@ pub struct Parked {
     client: RpcClient,
     opened: Opened,
     /// Reads stdout until the start, which takes the lines back.
-    pump: JoinHandle<Lines<BufReader<ChildStdout>>>,
+    pump: JoinHandle<AgentLines>,
     stop: oneshot::Sender<()>,
 }
 
@@ -58,7 +58,7 @@ pub async fn park(picks: &Picks, alias: &str) -> Result<Parked> {
     let rules = write_rules(alias, &picks.cwd).await?;
     let Spawned { mut child, client, stdout } = spawn(&picks.cwd, &picks.cwd, &rules, picks.permission_mode, alias).await?;
     let (stop, stopped) = oneshot::channel();
-    let pump = tokio::spawn(pump(BufReader::new(stdout).lines(), client.clone(), picks.cwd.clone(), stopped));
+    let pump = tokio::spawn(pump(AgentLines::new(stdout), client.clone(), picks.cwd.clone(), stopped));
     let opened = open_session(
         &client,
         None,
@@ -105,11 +105,11 @@ pub async fn start(parked: Parked, session_id: &str, app: &Sink) -> Result<Sessi
 /// for the session's own read loop. What else arrives before a prompt is
 /// dropped, as a cold start's read loop drops it, bar the command list.
 async fn pump(
-    mut lines: Lines<BufReader<ChildStdout>>,
+    mut lines: AgentLines,
     client: RpcClient,
     cwd: String,
     mut stop: oneshot::Receiver<()>,
-) -> Lines<BufReader<ChildStdout>> {
+) -> AgentLines {
     loop {
         let line = tokio::select! {
             biased;

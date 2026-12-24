@@ -9,6 +9,7 @@
 //! plugin that hangs costs only its own list.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -203,7 +204,8 @@ pub async fn connect(id: &str, given: Auth) -> Result<(), String> {
     let a = find(id).map_err(|f| f.message)?;
     let auth = filled(a, &given)?;
     // The plugin's own words, since it alone can say which value is the wrong one.
-    let who = ask(a, &auth, "whoami", json!({}), READ).await.map_err(|f| f.message)?;
+    let gate = gates().of(a);
+    let who = ask(a, &auth, &gate, "whoami", json!({}), READ).await.map_err(|f| f.message)?;
     let body = serde_json::to_string(&auth).map_err(|e| e.to_string())?;
     super::set_credential(&stored(a.id), Some(&body)).await?;
     forget(a);
@@ -346,12 +348,35 @@ pub async fn claiming(key: &str) -> Option<&'static str> {
 
 // ── calling one ──────────────────────────────────────────────────────────────
 
-/// What Dray holds per plugin between calls.
-struct Gate {
+/// What Dray holds per connected account between calls. A call keeps the one
+/// it started under, so what it learns after a reconnect is dropped with it.
+pub struct Gate {
     running: Semaphore,
+    /// This account's folder in the plugin's own cache.
+    cache: PathBuf,
     /// Set by a rate limit: nothing is asked before then.
     until: Mutex<Option<Instant>>,
     seen: Mutex<VecDeque<IssueRef>>,
+}
+
+impl Gate {
+    pub fn new(cache: PathBuf) -> Gate {
+        Gate { running: Semaphore::new(AT_ONCE), cache, until: Mutex::new(None), seen: Mutex::new(VecDeque::new()) }
+    }
+}
+
+/// The folder a plugin's account keeps its cache in, named in the cache so it
+/// outlives a restart and goes when [`forget`] empties it.
+fn cache_of(a: &Plugin) -> PathBuf {
+    let cache = a.dir.join(envelope::CACHE);
+    let named = cache.join("account");
+    let name = std::fs::read_to_string(&named).ok().filter(|n| uuid::Uuid::parse_str(n).is_ok()).unwrap_or_else(|| {
+        let name = uuid::Uuid::new_v4().simple().to_string();
+        let _ = std::fs::create_dir(&cache);
+        let _ = std::fs::write(&named, &name);
+        name
+    });
+    cache.join(name)
 }
 
 static GATES: Mutex<Option<HashMap<&'static str, Arc<Gate>>>> = Mutex::new(None);
@@ -363,9 +388,13 @@ fn gates() -> Gates<'static> {
 }
 
 impl Gates<'_> {
-    fn of(&mut self, id: &'static str) -> Arc<Gate> {
-        let new = || Arc::new(Gate { running: Semaphore::new(AT_ONCE), until: Mutex::new(None), seen: Mutex::new(VecDeque::new()) });
-        self.0.get_or_insert_default().entry(id).or_insert_with(new).clone()
+    fn of(&mut self, a: &Plugin) -> Arc<Gate> {
+        self.0.get_or_insert_default().entry(a.id).or_insert_with(|| Arc::new(Gate::new(cache_of(a)))).clone()
+    }
+
+    /// Whether `gate` is still the connected account's.
+    fn holds(&self, id: &str, gate: &Arc<Gate>) -> bool {
+        self.0.as_ref().and_then(|all| all.get(id)).is_some_and(|now| Arc::ptr_eq(now, gate))
     }
 
     fn remove(&mut self, id: &str) {
@@ -379,11 +408,14 @@ fn find(id: &str) -> Result<&'static Plugin, Fault> {
     envelope::find_tracker(id).ok_or_else(|| Fault::new("not_installed", format!("The {id} plugin isn't installed on this server. `dray plugin add` installs it.")))
 }
 
-async fn connected(id: &str) -> Result<(&'static Plugin, Auth), Fault> {
+async fn connected(id: &str) -> Result<(&'static Plugin, Auth, Arc<Gate>), Fault> {
     envelope::ensure_loaded().await;
     let a = find(id)?;
+    // Taken before the sign-in is read, or a call holding the old account's
+    // could take the new one's gate.
+    let gate = gates().of(a);
     let auth = auth(id).await.ok_or_else(|| Fault::new("not_connected", format!("{} isn't connected.", a.label)))?;
-    Ok((a, auth))
+    Ok((a, auth, gate))
 }
 
 /// One command, and what the plugin printed for it.
@@ -392,11 +424,16 @@ pub struct Said {
     pub printed: String,
 }
 
-/// Runs `command` once, `cache` its folder to keep things in. `who` and every message carry the plugin's name, and
+/// Runs `command` once under `gate`. `who` and every message carry the plugin's name, and
 /// never a secret, even where the plugin echoed one.
-pub async fn say(a: &Plugin, auth: &Auth, cache: &std::path::Path, command: &str, args: Value, wait: Duration) -> Said {
-    let _ = tokio::fs::create_dir_all(cache).await;
-    let request = json!({ "protocol": envelope::PROTOCOL, "command": command, "auth": auth, "cache": cache, "args": args });
+pub async fn say(a: &Plugin, auth: &Auth, gate: &Gate, command: &str, args: Value, wait: Duration) -> Said {
+    // One level at a time: making the plugin's own folder would bring back one
+    // being replaced or taken out.
+    if let Some(cache) = gate.cache.parent() {
+        let _ = tokio::fs::create_dir(cache).await;
+    }
+    let _ = tokio::fs::create_dir(&gate.cache).await;
+    let request = json!({ "protocol": envelope::PROTOCOL, "command": command, "auth": auth, "cache": gate.cache, "args": args });
     let ran = envelope::run(a, &request, wait, MAX_ANSWER).await;
     let who = a.label;
     let fail = |code: &str, message: String| Said { answer: Err(Fault::new(code, message)), printed: String::new() };
@@ -408,10 +445,10 @@ pub async fn say(a: &Plugin, auth: &Auth, cache: &std::path::Path, command: &str
         Err(Stopped::TooMuch) => return fail("broken", format!("The {who} plugin answered more than {} MB.", MAX_ANSWER / 1024 / 1024)),
     };
     let printed = format!("{}\n{}", out.stdout, out.stderr);
-    Said { answer: read_answer(a, auth, &out.stdout, &out.stderr), printed }
+    Said { answer: read_answer(a, auth, gate, &out.stdout, &out.stderr), printed }
 }
 
-fn read_answer(a: &Plugin, auth: &Auth, stdout: &str, stderr: &str) -> Result<Value, Fault> {
+fn read_answer(a: &Plugin, auth: &Auth, gate: &Gate, stdout: &str, stderr: &str) -> Result<Value, Fault> {
     let who = a.label;
     let parsed = envelope::last_json(stdout);
     if let Some(ok) = parsed.as_ref().and_then(|v| v.get("ok")) {
@@ -424,7 +461,7 @@ fn read_answer(a: &Plugin, auth: &Auth, stdout: &str, stderr: &str) -> Result<Va
         let said: String = said.chars().take(500).collect();
         if code == "rate_limited" {
             let wait = error.get("retryAfter").and_then(Value::as_f64).filter(|s| s.is_finite()).map_or(30, |s| s.clamp(1.0, 900.0).ceil() as u64);
-            *gates().of(a.id).until.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + Duration::from_secs(wait));
+            *gate.until.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now() + Duration::from_secs(wait));
             return Err(limited(who, wait));
         }
         return Err(Fault::new(code, format!("{who}: {said}")));
@@ -453,8 +490,7 @@ pub fn secrets<'a>(a: &'a Plugin, auth: &'a Auth) -> impl Iterator<Item = &'a st
 
 /// [`say`] behind the plugin's gate: at most a few at once, none while the
 /// tracker asked for quiet. The wait for a turn counts against `wait`.
-async fn ask(a: &'static Plugin, auth: &Auth, command: &str, args: Value, wait: Duration) -> Result<Value, Fault> {
-    let gate = gates().of(a.id);
+async fn ask(a: &'static Plugin, auth: &Auth, gate: &Gate, command: &str, args: Value, wait: Duration) -> Result<Value, Fault> {
     let quiet = *gate.until.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(left) = quiet.and_then(|u| u.checked_duration_since(Instant::now())) {
         return Err(limited(a.label, left.as_secs() + 1));
@@ -464,7 +500,7 @@ async fn ask(a: &'static Plugin, auth: &Auth, command: &str, args: Value, wait: 
     let turn = tokio::time::timeout(wait, gate.running.acquire()).await.map_err(|_| late())?;
     let _turn = turn.map_err(|_| late())?;
     let left = wait.checked_sub(started.elapsed()).filter(|l| !l.is_zero()).ok_or_else(late)?;
-    let said = say(a, auth, &a.dir.join(envelope::CACHE), command, args, left).await.answer;
+    let said = say(a, auth, gate, command, args, left).await.answer;
     // The plugin's own failures are worth a log line, not the tracker's.
     if let Err(f) = &said {
         if f.code == "broken" {
@@ -765,7 +801,7 @@ fn settled(kind: IssueStateKind) -> bool {
 /// few pages deep, so an answer can run past `limit`; one that fails after the
 /// first leaves what came before, and `next` asks for it again.
 pub async fn list(id: &str, query: &IssueQuery, after: Option<&str>, limit: usize) -> Result<IssuePage, Fault> {
-    let (a, auth) = connected(id).await?;
+    let (a, auth, gate) = connected(id).await?;
     let deadline = Instant::now() + READ;
     let words = query.text.as_deref().map(str::trim).filter(|t| !t.is_empty());
     let searches = words.is_some() && a.manifest.commands.iter().any(|c| c == "search");
@@ -794,7 +830,7 @@ pub async fn list(id: &str, query: &IssueQuery, after: Option<&str>, limit: usiz
             args["cursor"] = at.as_str().into();
         }
         let left = deadline.saturating_duration_since(Instant::now());
-        let answer = match ask(a, &auth, command, args.clone(), left).await {
+        let answer = match ask(a, &auth, &gate, command, args.clone(), left).await {
             Ok(answer) => answer,
             Err(e) if page == 0 => return Err(e),
             Err(_) => break,
@@ -822,12 +858,11 @@ pub async fn list(id: &str, query: &IssueQuery, after: Option<&str>, limit: usiz
         rows.retain(|i| i.title.to_lowercase().contains(&needle) || i.identifier.to_lowercase().contains(&needle));
     }
     super::newest_first(&mut rows);
-    remember(a, rows.iter());
+    remember(&gate, rows.iter());
     Ok(IssuePage { issues: rows, next: at, missing: Vec::new() })
 }
 
-fn remember<'a>(a: &'static Plugin, rows: impl Iterator<Item = &'a Issue>) {
-    let gate = gates().of(a.id);
+fn remember<'a>(gate: &Gate, rows: impl Iterator<Item = &'a Issue>) {
     let mut seen = gate.seen.lock().unwrap_or_else(|e| e.into_inner());
     for row in rows {
         let row = row.to_ref();
@@ -845,8 +880,8 @@ pub async fn get(id: &str, key: &str, issue_id: Option<&str>) -> Result<IssueDet
 }
 
 async fn get_within(id: &str, key: &str, issue_id: Option<&str>, wait: Duration) -> Result<IssueDetail, Fault> {
-    let (a, auth) = connected(id).await?;
-    let answer = ask(a, &auth, "get", which(a, key, issue_id), wait).await?;
+    let (a, auth, gate) = connected(id).await?;
+    let answer = ask(a, &auth, &gate, "get", which(a, key, issue_id), wait).await?;
     let mut read = Reader::new(a);
     let detail = read.detail(&answer, "ok");
     let mut detail = detail.ok_or_else(|| unread(a, "an issue", read.notes))?;
@@ -854,7 +889,7 @@ async fn get_within(id: &str, key: &str, issue_id: Option<&str>, wait: Duration)
     if !a.has("update") {
         detail.states.clear();
     }
-    remember(a, std::iter::once(&detail.issue));
+    remember(&gate, std::iter::once(&detail.issue));
     Ok(detail)
 }
 
@@ -871,10 +906,9 @@ fn which(a: &Plugin, key: &str, issue_id: Option<&str>) -> Value {
 /// A tag's issue as a prompt goes out: off a list already read where it can
 /// be, since the send waits on this.
 pub async fn resolve(id: &str, key: &str) -> Result<IssueRef, Fault> {
-    let (a, _) = connected(id).await?;
+    let (a, _, gate) = connected(id).await?;
     let address = format!("{}:{key}", a.id);
     let held = {
-        let gate = gates().of(a.id);
         let seen = gate.seen.lock().unwrap_or_else(|e| e.into_inner());
         seen.iter().find(|r| r.identifier.eq_ignore_ascii_case(&address)).cloned()
     };
@@ -885,18 +919,18 @@ pub async fn resolve(id: &str, key: &str) -> Result<IssueRef, Fault> {
 }
 
 pub async fn filters(id: &str, project: Option<&str>) -> Result<IssueFilters, Fault> {
-    let (a, auth) = connected(id).await?;
+    let (a, auth, gate) = connected(id).await?;
     if !a.has("filters") {
         return Ok(IssueFilters { teams: Vec::new(), projects: Vec::new(), labels: Vec::new(), issue_types: Vec::new(), team_states: HashMap::new() });
     }
     let Some(project) = project.filter(|p| !p.is_empty()) else {
-        return read_filters(a, &auth, json!({})).await;
+        return read_filters(a, &auth, &gate, json!({})).await;
     };
-    let mut own = read_filters(a, &auth, json!({ "project": project })).await?;
+    let mut own = read_filters(a, &auth, &gate, json!({ "project": project })).await?;
     // Some trackers answer that project alone, which would leave a project
     // menu nothing else to pick.
     if own.projects.len() < 2 {
-        if let Ok(all) = read_filters(a, &auth, json!({})).await {
+        if let Ok(all) = read_filters(a, &auth, &gate, json!({})).await {
             let named = std::mem::replace(&mut own.projects, all.projects);
             for p in named {
                 if !own.projects.iter().any(|o| o.id == p.id) {
@@ -909,8 +943,8 @@ pub async fn filters(id: &str, project: Option<&str>) -> Result<IssueFilters, Fa
     Ok(own)
 }
 
-async fn read_filters(a: &'static Plugin, auth: &Auth, args: Value) -> Result<IssueFilters, Fault> {
-    let answer = ask(a, auth, "filters", args, READ).await?;
+async fn read_filters(a: &'static Plugin, auth: &Auth, gate: &Arc<Gate>, args: Value) -> Result<IssueFilters, Fault> {
+    let answer = ask(a, auth, gate, "filters", args, READ).await?;
     let mut read = Reader::new(a);
     let (filters, keys) = read.filters(&answer);
     if let Some(first) = read.notes.first() {
@@ -919,7 +953,7 @@ async fn read_filters(a: &'static Plugin, auth: &Auth, args: Value) -> Result<Is
     // A read for one project names that one alone in some trackers, so keys
     // are only ever added; connecting again starts them over.
     let _ = hold(|all| {
-        if let Some(held) = all.get_mut(a.id) {
+        if let Some(held) = all.get_mut(a.id).filter(|_| gates().holds(a.id, gate)) {
             for key in keys {
                 if !held.keys.contains(&key) {
                     held.keys.push(key);
@@ -939,7 +973,7 @@ fn may(a: &Plugin, command: &str, what: &str) -> Result<(), Fault> {
 }
 
 pub async fn update(id: &str, key: &str, issue_id: &str, state: Option<&str>, priority: Option<IssuePriority>) -> Result<(), Fault> {
-    let (a, auth) = connected(id).await?;
+    let (a, auth, gate) = connected(id).await?;
     may(a, "update", "change an issue")?;
     let mut args = which(a, key, Some(issue_id));
     if let Some(state) = state {
@@ -949,16 +983,16 @@ pub async fn update(id: &str, key: &str, issue_id: &str, state: Option<&str>, pr
         may(a, "priority", "change a priority")?;
         args["priority"] = serde_json::to_value(priority).unwrap_or_default();
     }
-    ask(a, &auth, "update", args, WRITE).await.map(drop)
+    ask(a, &auth, &gate, "update", args, WRITE).await.map(drop)
 }
 
 pub async fn comment(id: &str, key: &str, issue_id: Option<&str>, body: &str) -> Result<(), Fault> {
-    let (a, auth) = connected(id).await?;
+    let (a, auth, gate) = connected(id).await?;
     may(a, "comment", "comment")?;
     let mut args = which(a, key, issue_id);
     args["body"] = body.into();
     args["html"] = markup::to_html(body).into();
-    ask(a, &auth, "comment", args, WRITE).await.map(drop)
+    ask(a, &auth, &gate, "comment", args, WRITE).await.map(drop)
 }
 
 pub fn create_args(new: &NewIssue) -> Value {
@@ -979,7 +1013,7 @@ pub fn create_args(new: &NewIssue) -> Value {
 }
 
 pub async fn create(id: &str, mut new: NewIssue) -> Result<Issue, Fault> {
-    let (a, auth) = connected(id).await?;
+    let (a, auth, gate) = connected(id).await?;
     may(a, "create", "make an issue")?;
     if new.title.trim().is_empty() {
         return Err(Fault::new("invalid", "Give the issue a title."));
@@ -987,29 +1021,29 @@ pub async fn create(id: &str, mut new: NewIssue) -> Result<Issue, Fault> {
     new.project = new.project.or(new.team.take());
     // A person names a project by its name or key; the tracker wants its id.
     if let (Some(said), true) = (new.project.clone(), a.has("filters")) {
-        let answer = ask(a, &auth, "filters", json!({}), READ).await?;
+        let answer = ask(a, &auth, &gate, "filters", json!({}), READ).await?;
         new.project = Some(project_id(&answer, &said).ok_or_else(|| {
             let names: Vec<String> = answer["projects"].as_array().into_iter().flatten().filter_map(|p| p["name"].as_str()).take(20).map(str::to_string).collect();
             Fault::new("not_found", format!("{} has no project {said:?}. It has: {}.", a.label, names.join(", ")))
         })?);
     }
-    let answer = ask(a, &auth, "create", create_args(&new), WRITE).await?;
+    let answer = ask(a, &auth, &gate, "create", create_args(&new), WRITE).await?;
     let mut read = Reader::new(a);
     let made = read.issue(&answer, "ok").ok_or_else(|| {
         // Said as made: asking again would make a second one.
         Fault::new("broken", format!("The issue was sent, but the {} plugin answered nothing Dray can read back. Look in {} before trying again.", a.label, a.label))
     })?;
-    remember(a, std::iter::once(&made));
+    remember(&gate, std::iter::once(&made));
     Ok(made)
 }
 
 /// The id of the project `said` names, by name, key or id.
 pub async fn project_named(id: &str, said: &str) -> Result<Option<String>, Fault> {
-    let (a, auth) = connected(id).await?;
+    let (a, auth, gate) = connected(id).await?;
     if !a.has("filters") {
         return Ok(None);
     }
-    Ok(project_id(&ask(a, &auth, "filters", json!({}), READ).await?, said))
+    Ok(project_id(&ask(a, &auth, &gate, "filters", json!({}), READ).await?, said))
 }
 
 pub fn project_id(filters: &Value, said: &str) -> Option<String> {

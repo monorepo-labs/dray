@@ -1,3 +1,5 @@
+import type { SessionIndexItem } from "@/types/events";
+
 /// Holding on to what a list already had, so a write that says nothing new
 /// changes no identity and what draws it is left alone.
 
@@ -34,6 +36,60 @@ export function patchRow<T extends { sessionId: string }>(items: T[], sessionId:
 export function keepRows<T extends { sessionId: string }>(prev: readonly T[], next: readonly T[]): T[] {
   const held = new Map(prev.map((i) => [i.sessionId, i]));
   return next.map((i) => keep(held.get(i.sessionId), i));
+}
+
+/// A server's `read` list of its rows, with each one that moved here since the
+/// read was asked for left as `held` has it. A server's replies and events
+/// leave on separate queues, so the list can land after a newer event: taken
+/// whole, a task made elsewhere went missing and one settled or deleted came back.
+export function overtaken<T extends { sessionId: string }>(
+  held: readonly T[],
+  read: readonly T[],
+  moved: (sessionId: string) => boolean,
+): T[] {
+  return [...read.filter((i) => !moved(i.sessionId)), ...held.filter((i) => moved(i.sessionId))];
+}
+
+/// An open transcript with its own copy of the index fields taken from `row`.
+/// The composer reads `archived` off it and the titlebar `title`; the location
+/// rides along for `dray session settle --delete-worktree`, which moves `cwd`
+/// out of the deleted tree.
+export const withRow = <T extends SessionIndexItem>(open: T, row: SessionIndexItem): T => ({
+  ...open,
+  title: row.title,
+  titleLocked: row.titleLocked,
+  harness: row.harness,
+  archived: row.archived,
+  pinned: row.pinned,
+  hidden: row.hidden,
+  cwd: row.cwd,
+  worktreeName: row.worktreeName,
+  worktreeRemoved: row.worktreeRemoved,
+  branch: row.branch,
+});
+
+type Titled = Pick<SessionIndexItem, "title" | "titleLocked">;
+
+/// `row` as read, under the title `heard` since the read was asked for, `was`
+/// being the last one heard before. One made by Dray never undoes a rename.
+export const retitled = <T extends Titled>(row: T, was: Titled | undefined, heard: Titled | undefined): T =>
+  heard && heard !== was && (heard.titleLocked || !row.titleLocked)
+    ? { ...row, title: heard.title, titleLocked: heard.titleLocked }
+    : row;
+
+/// `status` once a server's rows are read: a task its server says is running,
+/// with no live word since, is not idle because it was marked read here on an
+/// older row. That mark would outrank the row for the whole turn.
+export function stillRunning<S extends string>(
+  status: Record<string, S>,
+  read: readonly { sessionId: string; status: S }[],
+  heard: Readonly<Record<string, S>>,
+): Record<string, S> {
+  return read.reduce(
+    (now, { sessionId, status }) =>
+      status === "in_progress" && now[sessionId] === "idle" && !heard[sessionId] ? withEntry(now, sessionId, status) : now,
+    status,
+  );
 }
 
 /// `record` with `key` set: the same object where it already says so.

@@ -6,12 +6,13 @@ use crate::events::{
     AgentEvent, AgentEventPayload, BlockRef, BlockType, DeltaEvent, PermissionBehavior,
     PermissionOption, PermissionOptionKind, ToolType,
 };
-use crate::harness::claude_code::permissions::{PendingPermissions, PendingRequest, Reply, ResolvedOption};
+use crate::harness::claude_code::permissions::{withdraw_all, PendingPermissions, PendingRequest, Reply, ResolvedOption};
 use crate::harness::codex::rpc::{Incoming, RpcClient};
+use crate::harness::rpc::AgentLines;
 use anyhow::{bail, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufRead, Lines};
+use tokio::io::AsyncRead;
 
 /// An ACP content block. Only text is drawn; anything else is kept from failing
 /// the line and drawn as nothing.
@@ -212,21 +213,73 @@ pub const CANCEL_REQUEST: &str = "$/cancel_request";
 /// retires it, or `None` where nothing waits on that id — already answered, the
 /// race with a button press being real. No reply is written: the agent has
 /// stopped waiting, which is what makes the card's buttons dead.
-pub fn withdraw(pending: &PendingPermissions, params: &Value) -> Option<AgentEventPayload> {
-    let rpc_id = params.get("requestId")?.as_i64()?;
+pub fn withdraw(client: &RpcClient, pending: &PendingPermissions, params: &Value) -> Option<AgentEventPayload> {
+    let rpc_id = client.withdrawn_id(params)?;
     let mut guard = pending.lock().expect("pending permissions mutex poisoned");
     let request_id = guard
         .iter()
         .find(|(_, p)| p.reply == Reply::Rpc(rpc_id))
         .map(|(id, _)| id.clone())?;
     let withdrawn = guard.remove(&request_id)?;
-    Some(AgentEventPayload::PermissionDecided {
-        request_id,
-        tool_use_id: withdrawn.tool_use_id,
-        behavior: PermissionBehavior::Deny,
-        label: "Withdrawn".to_string(),
-        automatic: true,
-    })
+    Some(withdrawn.withdrawn(request_id))
+}
+
+/// Answers every open card as cancelled and takes it down, for a turn the
+/// reader stopped. ACP asks this of the client: an agent that waits for the
+/// answer never ends the turn without it, and one that doesn't (grok) says
+/// nothing that would take the card down.
+pub fn cancel_cards(client: &RpcClient, pending: &PendingPermissions) -> Vec<AgentEventPayload> {
+    for card in pending.lock().expect("pending permissions mutex poisoned").values() {
+        let Reply::Rpc(id) = card.reply else { continue };
+        let consent = card.options.values().any(|o| o.decision.as_ref().is_some_and(|d| d["outcome"].is_object()));
+        let _ = if consent {
+            client.respond(id, json!({"outcome": {"outcome": "cancelled"}}))
+        } else if card.input.is_null() {
+            // grok's question and plan: no cancelled shape, and an error is
+            // measured to fail the tool alone.
+            client.respond_err(id, -32800, "Cancelled")
+        } else {
+            client.respond(id, json!({"action": "cancel"}))
+        };
+    }
+    withdraw_all(pending)
+}
+
+/// How long a turn the agent opened with no prompt of Dray's may go quiet
+/// before it is closed.
+const WAKE_QUIET: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
+
+/// What a read loop hears next.
+pub enum Heard {
+    Line(String),
+    /// A turn with no prompt behind it went quiet, so it is over.
+    Quiet,
+    Ended,
+}
+
+/// The next line off an agent's stdout. `promptless` is a turn that opened with
+/// no `session/prompt` running, whose answer would end it: a background
+/// subagent reporting back, or words landing after a Stop was answered. Nothing
+/// on the wire ends one, so it is closed once it goes quiet.
+// ponytail: a quiet timer; a slow first token past it splits a wake-up into two
+// turns. An end marker from the agent would replace it.
+pub async fn hear(lines: &mut AgentLines, name: &str, promptless: bool) -> Heard {
+    let next = if promptless {
+        match tokio::time::timeout(WAKE_QUIET, lines.next_line()).await {
+            Ok(next) => next,
+            Err(_) => return Heard::Quiet,
+        }
+    } else {
+        lines.next_line().await
+    };
+    match next {
+        Ok(Some(line)) => Heard::Line(line),
+        Ok(None) => Heard::Ended,
+        Err(err) => {
+            eprintln!("[{name} stdout err] {err}");
+            Heard::Ended
+        }
+    }
 }
 
 /// The reply `session/request_permission` wants for a picked option.
@@ -321,8 +374,8 @@ pub async fn steer(client: &RpcClient, session_id: &str, prompt: Vec<Value>, run
 ///
 /// An exit before the session is known still waits for it, so a session bound
 /// to a dead child is closed by its read loop as any other is.
-pub async fn await_bind<R: AsyncBufRead + Unpin, B>(
-    lines: &mut Lines<R>,
+pub async fn await_bind<R: AsyncRead + Unpin, B>(
+    lines: &mut AgentLines<R>,
     client: &RpcClient,
     mut bound: tokio::sync::oneshot::Receiver<B>,
 ) -> Option<B> {
@@ -351,7 +404,7 @@ pub async fn await_bind<R: AsyncBufRead + Unpin, B>(
 mod tests {
     use super::*;
     use crate::harness::rpc::Outbound;
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
+    use tokio::io::{AsyncWriteExt, DuplexStream};
     use tokio::sync::{mpsc, oneshot};
 
     /// A client, the agent's end of its stdout, and a read loop waiting for
@@ -369,7 +422,7 @@ mod tests {
         let (bind, bound) = oneshot::channel();
         let reader = tokio::spawn({
             let client = client.clone();
-            async move { await_bind(&mut BufReader::new(ours).lines(), &client, bound).await }
+            async move { await_bind(&mut AgentLines::new(ours), &client, bound).await }
         });
         (client, out, agent, bind, reader)
     }

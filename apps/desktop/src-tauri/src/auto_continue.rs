@@ -22,6 +22,10 @@ const PROMPT: &str = "continue";
 /// for the *next* window.
 const MARGIN: Duration = Duration::seconds(60);
 
+/// The longest single sleep of a timer: how late a continue can be once the
+/// machine wakes.
+const SLICE: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Records a continue for a minute after `resets_at` and arms its timer. A
 /// reset already past is skipped: the CLI reporting a stale time would
 /// otherwise loop a refused `continue` every turn.
@@ -69,6 +73,26 @@ pub async fn rearm(sink: &Sink) {
     }
 }
 
+/// A new run of routine `routine` takes over whatever its last ones owed. Each
+/// run the usage limit cut off scheduled a continue, and left alone they all
+/// went out at the reset, every one doing the same job.
+pub async fn drop_runs(routine: &str, sink: &Sink) {
+    match store::drop_run_continues(routine).await {
+        Ok(items) => items.iter().for_each(|item| {
+            sink.emit(SESSION_CHANGED, item).ok();
+        }),
+        Err(e) => eprintln!("[auto-continue] routine {routine}: {e:#}"),
+    }
+}
+
+/// Waits until the clock `now` reads `when`. In slices, since a timer stands
+/// still while the machine sleeps and one long sleep fired hours late.
+async fn wait_until(when: DateTime<Utc>, now: impl Fn() -> DateTime<Utc>) {
+    while let Some(left) = (when - now()).to_std().ok().filter(|left| !left.is_zero()) {
+        tokio::time::sleep(left.min(SLICE)).await;
+    }
+}
+
 /// Sleeps until `at`, then sends — `send_msg` claims the schedule under the
 /// session's lock and sends only if it still names `at` and the reader has not
 /// cancelled it. Nothing stops the sleep itself, which is cheaper than holding
@@ -79,9 +103,7 @@ fn arm(session_id: String, at: String, sink: Sink) {
         let Ok(when) = DateTime::parse_from_rfc3339(&at) else {
             return;
         };
-        if let Ok(wait) = (when.with_timezone(&Utc) - Utc::now()).to_std() {
-            tokio::time::sleep(wait).await;
-        }
+        wait_until(when.with_timezone(&Utc), Utc::now).await;
         let item = match store::get_session_index_item(&session_id).await {
             Ok(Some(item)) => item,
             Ok(None) => return,
@@ -100,4 +122,23 @@ fn arm(session_id: String, at: String, sink: Sink) {
             eprintln!("[auto-continue] could not continue {session_id}: {e:#}");
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A laptop closed over the reset: its timers stood still, the clock did not.
+    #[tokio::test(start_paused = true)]
+    async fn a_machine_that_slept_over_the_reset_continues_on_waking() {
+        let start: DateTime<Utc> = "2026-12-04T09:00:00Z".parse().unwrap();
+        let read = std::cell::Cell::new(0);
+        let clock = || {
+            read.set(read.get() + 1);
+            start + Duration::hours(if read.get() > 1 { 8 } else { 0 })
+        };
+        let began = tokio::time::Instant::now();
+        wait_until(start + Duration::hours(5), clock).await;
+        assert!(began.elapsed() <= SLICE, "waited {:?} awake", began.elapsed());
+    }
 }

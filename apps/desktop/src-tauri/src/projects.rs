@@ -58,6 +58,11 @@ pub struct Project {
     /// which moved every picker's rows on each pick; order is now the file's
     /// own, set by the reader in Settings.
     pub last_selected: String,
+    /// Fields a newer build wrote, carried back untouched: `SessionIndexItem`'s
+    /// own `unknown` bargain, since this file is rewritten whole too.
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub unknown: serde_json::Map<String, serde_json::Value>,
 }
 
 static PROJECTS_LOCK: Mutex<()> = Mutex::const_new(());
@@ -163,6 +168,7 @@ pub async fn add_project(path: &str) -> Result<Vec<Project>, Fail> {
             remote: None,
             runs_on: None,
             last_selected: now,
+            unknown: Default::default(),
         }),
     }
 
@@ -797,6 +803,13 @@ mod tests {
     }
 
     #[test]
+    fn rewriting_the_list_keeps_what_a_newer_build_wrote() {
+        let project: Project =
+            serde_json::from_str(r#"{"path":"/a","name":"a","lastSelected":"","fromLater":true}"#).unwrap();
+        assert_eq!(serde_json::to_value(&project).unwrap()["fromLater"], true);
+    }
+
+    #[test]
     fn a_project_written_before_spaces_existed_still_reads() {
         // The file is rewritten whole, so one entry failing to parse is the
         // whole index of projects gone.
@@ -816,6 +829,7 @@ mod tests {
             remote: None,
             runs_on: None,
             last_selected: "2026-08-01T00:00:00Z".into(),
+            unknown: Default::default(),
         }
     }
 

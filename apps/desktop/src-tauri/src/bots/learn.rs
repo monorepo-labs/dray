@@ -833,6 +833,7 @@ mod tests {
             order: None,
             auto_merge: None,
             first_pick: None,
+            unknown: Default::default(),
         };
         (bot, dir)
     }

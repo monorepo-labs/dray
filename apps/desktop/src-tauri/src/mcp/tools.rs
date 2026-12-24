@@ -372,6 +372,15 @@ fn turn_outcome(turn: &Value) -> Value {
     json!({ "outcome": "finished" })
 }
 
+/// Whether nothing is running or queued. A turn reads as over just before the
+/// message queued behind it opens the next, and an answer handed back in that
+/// gap is the last message's. A send can hold the locks for as long as its
+/// agent takes to start, so one that does is no idle session.
+async fn idle(session_id: &str) -> bool {
+    let judged = tokio::time::timeout(Duration::from_secs(1), crate::session::manager().lock_idle(session_id)).await;
+    matches!(judged, Ok(Ok(_)))
+}
+
 /// Polls until the session's turn is over or it needs the user, answering
 /// whether the wait ran out first. For a bot, a card on any of its tasks
 /// counts as needing the user too.
@@ -389,7 +398,7 @@ async fn wait_on(session_id: &str, seconds: Option<u64>, bot: Option<&Bot>) -> R
             Some(bot) => !bot_cards(bot).await.is_empty(),
             None => waiting(&serve::open_asks(), session_id),
         };
-        if settled || blocked {
+        if blocked || (settled && idle(session_id).await) {
             return Ok(false);
         }
         if started.elapsed() >= limit {

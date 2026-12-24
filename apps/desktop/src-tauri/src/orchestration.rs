@@ -3821,10 +3821,11 @@ async fn send_message(send: SendMessage, carried: Option<MessageSender>, app: &S
     };
     // `dray session send` from one bot's chat into another's is the exchange
     // `dray bot send` makes, and held to the same guards.
+    let mut admitted = None;
     if let (true, Some(f)) = (self_sent, from.as_mut()) {
         if f.bot_id.is_some() && target.routine_run.is_none() {
             if let Some(to) = crate::bots::bot_at(&target.cwd).await {
-                stamp_bot_message(f, &to, &send.prompt, false, app).await?;
+                admitted = stamp_bot_message(f, &to, &send.prompt, false, app).await?;
             }
         }
     }
@@ -3871,6 +3872,9 @@ async fn send_message(send: SendMessage, carried: Option<MessageSender>, app: &S
             app,
         )
         .await?;
+    if let Some(admitted) = admitted {
+        admitted.sent();
+    }
     if let Some(run) = asking_run {
         crate::routines::asked(&run);
     }
@@ -3962,10 +3966,13 @@ async fn send_to_bot(
     if from.as_ref().is_some_and(|f| f.bot_id.as_deref() == Some(&bot.id)) {
         bail!("a bot cannot message itself");
     }
+    let mut admitted = None;
     match from.as_mut() {
         // The exchange guards key on the sender's chat, which lives on its own
         // machine, as a relayed `dray session send` skips them too.
-        Some(f) if f.bot_id.is_some() && !relayed => stamp_bot_message(f, &bot, &send.prompt, send.ask, app).await?,
+        Some(f) if f.bot_id.is_some() && !relayed => {
+            admitted = stamp_bot_message(f, &bot, &send.prompt, send.ask, app).await?;
+        }
         // A task or a routine run asking: no exchange to guard, and the answer
         // goes back to the session itself.
         Some(f) if send.ask => {
@@ -3997,6 +4004,9 @@ async fn send_to_bot(
         crate::remote_asks::expect(id, &bot.id, &f.title, f.machine.as_deref()).await?;
     }
     let sent = send_into_bot_chat(send, bot, from, first, waiting_run, app).await;
+    if let (Some(admitted), Ok(_)) = (admitted, &sent) {
+        admitted.sent();
+    }
     if let (Some(id), Err(_)) = (&remote_ask, &sent) {
         crate::remote_asks::unexpect(id).await;
     }
@@ -4086,9 +4096,16 @@ pub(crate) async fn open_bot_chat(
 
 /// Numbers a bot's message to `to` into its exchange and holds it to the
 /// guards in [`bots::talk`]. A refusal fails the sending bot's command, with a
-/// line in its chat where the user should know an exchange was cut.
-async fn stamp_bot_message(from: &mut MessageSender, to: &bots::Bot, text: &str, ask: bool, app: &Sink) -> Result<()> {
-    let Some(from_bot) = from.bot_id.clone() else { return Ok(()) };
+/// line in its chat where the user should know an exchange was cut. The caller
+/// says whether the message then went.
+async fn stamp_bot_message(
+    from: &mut MessageSender,
+    to: &bots::Bot,
+    text: &str,
+    ask: bool,
+    app: &Sink,
+) -> Result<Option<bots::talk::Admitted>> {
+    let Some(from_bot) = from.bot_id.clone() else { return Ok(None) };
     let (chain, hop) = bots::talk::next_hop(&from.session_id);
     if let Err(refusal) = bots::talk::admit(&from_bot, &to.id, &chain, hop, text) {
         if let Some(text) = refusal.notice(&from.title, &to.name) {
@@ -4101,11 +4118,11 @@ async fn stamp_bot_message(from: &mut MessageSender, to: &bots::Bot, text: &str,
         }
         bail!("{}", refusal.to_bot(&to.name));
     }
-    bots::talk::answered(&from.session_id, &to.id);
+    let admitted = bots::talk::Admitted::new(&from.session_id, &to.id, &chain, text);
     from.chain = Some(chain);
     from.hop = Some(hop);
     from.ask = ask.then_some(true);
-    Ok(())
+    Ok(Some(admitted))
 }
 
 /// How much of a task's last message a stall nudge carries; the tail, where an

@@ -312,7 +312,7 @@ S=https://www.drayhq.com M=https://mcp.drayhq.com
 code() { curl -s -m 20 -o /dev/null -w "%{http_code}  want $1\n" "${@:2}"; }
 code "200, the site signs assistants in" $S/.well-known/oauth-authorization-server/api/auth
 code "200, its public keys"              $S/api/auth/jwks
-code "200, the docs"                     $S/docs/reference/assistants
+code "200, the docs"                     $S/docs/reference/dray-mcp
 curl -s $S/api/mcp/device --data-urlencode "client_name=Switch check" | grep -o '"user_code":"[^"]*"'   # a code
 ```
 

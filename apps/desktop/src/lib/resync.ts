@@ -1,5 +1,6 @@
-import type { AgentEvent, QueueChangedEvent, SessionServingEvent } from "@/types/events";
-import { retireOldestProvisional } from "@/lib/provisional";
+import type { AgentEvent, QueueChangedEvent, SessionServingEvent, SessionSnapshot, SessionStatus } from "@/types/events";
+import { forgetTranscript } from "@/lib/keptTranscripts";
+import { provisionalOf, retireOldestProvisional } from "@/lib/provisional";
 
 /// What a `dray-serve` sends on every connect: what lives in its memory and in
 /// no log. A request is only ever answerable by the child that asked, so this
@@ -55,13 +56,46 @@ export function mergeMissed(current: AgentEvent[], held: AgentEvent[], fresh: Ag
     if (heldIds.has(e.id)) lastHeld = i;
   });
   let events = current.filter((e, i) => i <= lastHeld && !freshIds.has(e.id));
-  const arrived = current.filter((e, i) => i > lastHeld && !freshIds.has(e.id));
+  let arrived = current.filter((e, i) => i > lastHeld && !freshIds.has(e.id));
   for (const e of fresh) {
     // One that arrived live already retired its own provisional prompt.
     const retire = e.payload.type === "user_message" && !have.has(e.id);
+    // Sent during the read, its provisional prompt sits past `held`, and the
+    // live event finds this one here and retires nothing.
+    if (retire && !events.some((p) => provisionalOf(p, e)) && arrived.some((p) => provisionalOf(p, e))) {
+      arrived = retireOldestProvisional(arrived, e);
+      events = [...events, e];
+      continue;
+    }
     events = [...(retire ? retireOldestProvisional(events, e) : events), e];
   }
   return [...events, ...arrived];
+}
+
+/// `sessions` with what one's catch-up read put into it. One evicted while the
+/// read was out loses the copy kept of it: that copy has these missing in its
+/// middle, and reopening it asks only for what follows its end.
+export function caughtUp(sessions: SessionSnapshot[], sessionId: string, held: AgentEvent[], fresh: AgentEvent[]): SessionSnapshot[] {
+  if (!sessions.some((s) => s.sessionId === sessionId)) forgetTranscript(sessionId);
+  return sessions.map((s) => {
+    if (s.sessionId !== sessionId) return s;
+    const events = mergeMissed(s.events, held, fresh);
+    return events === s.events ? s : { ...s, events };
+  });
+}
+
+/// Whether a session has no turn running, by its server's latest word. With
+/// none `heard` since that server connected, the row held here can predate the
+/// turn, so the server is asked; no answer counts as running.
+export async function turnOver(
+  heard: () => SessionStatus | undefined,
+  read: () => Promise<{ status: SessionStatus } | null>,
+): Promise<boolean> {
+  if (heard()) return heard() !== "in_progress";
+  return read().then(
+    (row) => (heard() ?? row?.status) !== "in_progress",
+    () => false,
+  );
 }
 
 /// A live event onto a session's events. The real prompt retires the provisional

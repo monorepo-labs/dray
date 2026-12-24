@@ -467,6 +467,9 @@ async fn install_update(channel: &str) -> Result<bool, String> {
     // the newer version, and the installer keeps a newer install.
     static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one = ONE.lock().await;
+    // A client meeting the half-installed binary asks for a restart, which
+    // would kill the installer and boot whatever it had written.
+    let _updating = crate::idle::Updating::start();
     let dray =STARTED_FROM.get().map(|(exe, _)| exe.with_file_name("dray")).ok_or("could not find this server's binary")?;
     use tokio::io::AsyncReadExt;
     let mut child = tokio::process::Command::new(&dray)
@@ -601,9 +604,7 @@ async fn auto_update(home: PathBuf) {
             continue;
         }
         eprintln!("[update] {running} -> {newest} on {channel}, installing while idle");
-        let updating = crate::idle::Updating::start();
         let installed = install_update(channel).await;
-        drop(updating);
         match installed {
             Err(e) => eprintln!("[update] failed: {e}"),
             Ok(false) => eprintln!("[update] dray update left the binary as it was"),
@@ -3033,6 +3034,28 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
 
 #[cfg(test)]
 mod tests {
+    /// Another client connecting mid-install sees a moved binary and asks for a
+    /// restart, which waits for `idle::updating` to clear.
+    #[cfg(all(unix, not(feature = "desktop")))]
+    #[tokio::test]
+    async fn an_update_asked_for_holds_the_restart_off_until_it_ends() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("dray-install-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("dray"), "#!/bin/sh\ncd \"$(dirname \"$0\")\"; touch started; sleep 1; echo new > dray-serve\n").unwrap();
+        std::fs::set_permissions(dir.join("dray"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(dir.join("dray-serve"), "old").unwrap();
+        super::STARTED_FROM.set((dir.join("dray-serve"), super::stamp_of(&dir.join("dray-serve")))).unwrap();
+
+        let install = tokio::spawn(super::install_update("stable"));
+        while !dir.join("started").exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(crate::idle::updating());
+        assert_eq!(install.await.unwrap(), Ok(true));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     fn host(connection: u64) -> super::Host {
         let (frames, _) = tokio::sync::mpsc::unbounded_channel();
         super::Host { connection, browser: false, frames, waiting: Default::default() }

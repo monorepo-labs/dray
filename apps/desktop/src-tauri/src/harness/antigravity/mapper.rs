@@ -73,6 +73,11 @@ impl Mapper {
         self.running.get(call_id)
     }
 
+    /// A turn is open with no call of its own running.
+    pub fn between_steps(&self) -> bool {
+        self.turn_open && self.running.is_empty()
+    }
+
     pub fn map(&mut self, event: AgyEvent) -> Vec<AgentEvent> {
         match event {
             AgyEvent::Update(update) => self.update(update),

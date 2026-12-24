@@ -9,7 +9,7 @@ use crate::{
         claude_code::{
             self,
             control::{ControlLine, ControlRequest, FlagSettings},
-            permissions::{answer_response, decision_response, PendingPermissions, Reply},
+            permissions::{answer_response, decision_response, withdraw_all, PendingPermissions, Reply},
         },
         fx::DeferredControls,
         FastMode,
@@ -391,6 +391,11 @@ pub async fn runnable_model_spec(harness: Harness, model: &ModelId) -> Result<Op
         bail!("{named} is not a {} model", harness.label());
     }
     Ok(spec)
+}
+
+/// Every issue `session_id` is linked to, for a send to answer with.
+async fn links_now(session_id: &str) -> Vec<IssueRef> {
+    get_session_index_item(session_id).await.ok().flatten().map(|item| item.issues).unwrap_or_default()
 }
 
 /// Refuses a send to an existing session off its row, read under the
@@ -1165,7 +1170,8 @@ pub async fn close_cut_off(cut: Vec<SessionIndexItem>, app: &Sink) {
                  is gone; its files are as it left them. It is not waiting on the user: message it to carry on.)"
             ),
             app,
-        );
+        )
+        .await;
     }
 }
 
@@ -1257,6 +1263,9 @@ pub async fn settle_dead_child(
     why: &str,
     app: &Sink,
 ) {
+    // Ahead of the slot's lock, which a restart reads while it waits: what
+    // this child owes others must go out before the server may close.
+    let _counted = Sending::enter_unless_exiting().await;
     let slot = manager().existing(session_id).await;
     let guard = match &slot {
         Some(slot) => Some(slot.lock().await),
@@ -1266,8 +1275,11 @@ pub async fn settle_dead_child(
     if held.is_some_and(|s| !Arc::ptr_eq(&s.status, status)) {
         return;
     }
-    if held.is_some() {
+    if let Some(dead) = held {
         strand_queue_on_exit(session_id, harness, queued, seq, app).await;
+        // Nobody is left to take an answer, and a card left up has buttons that
+        // only fail.
+        dead.retire(withdraw_all(&dead.pending_permissions), app);
     }
 
     let mint = |payload| {
@@ -1303,11 +1315,13 @@ pub async fn settle_dead_child(
     }
     // This close never passes through `ingest_event`, where a bot's child
     // reports; without this the bot would wait on a turn that is over.
+    let died = format!("(the session's process exited mid-turn: {why})");
     if died_mid_turn {
         forget_turn(session_id);
-        report(session_id, format!("(the session's process exited mid-turn: {why})"), app);
+        report(session_id, died.clone(), app).await;
         crate::routines::turn_ended(session_id, None, false, app).await;
     }
+    pass_back(session_id, crate::bots::talk::drain_asks(session_id), died, app).await;
 }
 
 /// Reports a failed turn. An exit counts only while the slot still holds the
@@ -1495,6 +1509,19 @@ impl Sending {
             }
             SENDS.fetch_sub(1, SeqCst);
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    /// [`Self::enter`] for a child's reader, whose last events are still to be
+    /// logged when the server is exiting for good: that wait would never end.
+    async fn enter_unless_exiting() -> Option<Self> {
+        loop {
+            if exiting() {
+                return None;
+            }
+            if let Ok(counted) = tokio::time::timeout(std::time::Duration::from_millis(200), Self::enter()).await {
+                return Some(counted);
+            }
         }
     }
 }
@@ -2390,6 +2417,7 @@ impl SessionManager {
 
         if respawn_needed(auth_failed, turn_in_flight, busy, settings_changed || swap_fx) {
             if let Some(s) = slot_guard.take() {
+                s.retire(withdraw_all(&s.pending_permissions), app);
                 s.kill().await?;
             }
         }
@@ -2423,19 +2451,12 @@ impl SessionManager {
         // on a boundary to appear. Failures are logged and dropped — the link
         // is a record, and losing one must not cost the send.
         //
-        // What each write answered with is kept, because that is what goes back
-        // to the frontend: re-tagging *replaces* an entry rather than appending
-        // one, so the list as written is not something the caller could work out
-        // from `issues` alone. A session nothing was tagged on answers with the
-        // links it already had, so every path can report the same fact.
-        let mut linked = indexed
-            .as_ref()
-            .map(|item| item.issues.clone())
-            .unwrap_or_default();
+        // What goes back to the frontend is read as the send ends
+        // ([`links_now`]), never kept from here: a resume can take seconds, and
+        // a link removed or added in them would be undone on screen.
         for issue in linked_issues {
-            match link_session_issue(session_id, issue.clone()).await {
-                Ok(next) => linked = next,
-                Err(e) => eprintln!("[issue link err] {e:#}"),
+            if let Err(e) = link_session_issue(session_id, issue.clone()).await {
+                eprintln!("[issue link err] {e:#}");
             }
         }
 
@@ -2521,7 +2542,7 @@ impl SessionManager {
                 if s.stdin.steers() {
                     s.steer(prompt, attachment_paths, issues, from, origin, app).await?;
                     return Ok(SendOutcome {
-                        issues: linked,
+                        issues: links_now(session_id).await,
                         ..Default::default()
                     });
                 }
@@ -2555,7 +2576,7 @@ impl SessionManager {
                         return Ok(SendOutcome {
                             snapshot: None,
                             queued: Some(queued),
-                            issues: linked,
+                            issues: links_now(session_id).await,
                         });
                     }
                     // The turn ended under the read, so this send opens the next
@@ -2572,7 +2593,7 @@ impl SessionManager {
                         s.queue_and_flush(prompt, attachment_paths, issues, from, origin, app)
                             .await?;
                         return Ok(SendOutcome {
-                            issues: linked,
+                            issues: links_now(session_id).await,
                             ..Default::default()
                         });
                     }
@@ -2588,7 +2609,7 @@ impl SessionManager {
                         return Ok(SendOutcome {
                             snapshot: None,
                             queued: Some(queued),
-                            issues: linked,
+                            issues: links_now(session_id).await,
                         });
                     }
                 }
@@ -2604,7 +2625,7 @@ impl SessionManager {
             s.send_msg(prompt, attachment_paths, issues, baseline, from, origin, app)
                 .await?;
             return Ok(SendOutcome {
-                issues: linked,
+                issues: links_now(session_id).await,
                 ..Default::default()
             });
         }
@@ -2727,7 +2748,7 @@ impl SessionManager {
         }
         *slot_guard = Some(session);
         Ok(SendOutcome {
-            issues: linked,
+            issues: links_now(session_id).await,
             ..Default::default()
         })
     }
@@ -2987,6 +3008,7 @@ impl SessionManager {
         let mut guard = slot.lock().await;
         let session = live(&mut guard, session_id)?;
         session.interrupt().await?;
+        session.cancel_cards(app);
 
         // Claude Code acks an interrupt with no turn to stop and sends nothing
         // else (v2.1.310) — and a turn it opened for a task notification can
@@ -3168,8 +3190,7 @@ impl SessionManager {
         };
         note_reaction(session_id, &payload);
         let event = AgentEvent::mint(session_id.to_string(), harness, seq, None, None, payload);
-        app.emit("agent_event", &event)?;
-        append_session_event(session_id, event.clone()).await?;
+        log_and_emit(session_id, &event, app).await?;
         Ok(event)
     }
 
@@ -3985,11 +4006,9 @@ impl Session {
                     head: baseline,
                 },
             );
-            if let Err(err) = app.emit("agent_event", &closed) {
-                eprintln!("[emit err] {err}");
-            }
+            let logged = log_and_emit(&self.id, &closed, app).await;
             next = self.status.lock().await.on_event(&closed.payload).or(next);
-            append_session_event(&self.id, closed).await?;
+            logged?;
         }
 
         if let Some(next) = next {
@@ -4463,6 +4482,33 @@ impl Session {
         write_line(self.stdin.lines()?, &ControlLine::new(ControlRequest::Interrupt)).await?;
 
         Ok(())
+    }
+
+    /// Takes down the cards Stop leaves behind on an ACP agent. The others take
+    /// theirs back themselves: Claude Code with `control_cancel_request`, Codex
+    /// with `serverRequest/resolved`.
+    fn cancel_cards(&self, app: &Sink) {
+        let client = match &self.stdin {
+            Transport::Fx(s) => &s.client,
+            Transport::Grok(s) => &s.client,
+            Transport::OpenCode(s) => &s.client,
+            Transport::Antigravity(s) => &s.client,
+            Transport::Acp(s) => &s.client,
+            Transport::Lines(_) | Transport::Rpc(_) | Transport::Pi(_) => return,
+        };
+        self.retire(crate::harness::acp::cancel_cards(client, &self.pending_permissions), app);
+    }
+
+    /// Sends the events that take cards down. Emitted, never logged, as the
+    /// cards themselves are.
+    fn retire(&self, cards: Vec<AgentEventPayload>, app: &Sink) {
+        for payload in cards {
+            let event = AgentEvent::mint(self.id.clone(), self.harness, self.seq.fetch_add(1, Relaxed), None, None, payload);
+            if let Err(err) = app.emit("agent_event", &event) {
+                eprintln!("[emit err] {err}");
+            }
+            crate::questions::note_event(&self.id, &event, app);
+        }
     }
 
     /// Stops one background task by id.
@@ -5140,7 +5186,12 @@ async fn deliver_prompt(
         HandoverGuard { session_id: session_id.to_string(), text: if lead_in { take_hidden(session_id).await } else { None }, ask: false };
     // Here, where the prompt reaches the child, not at send: a queued message
     // joins whichever turn takes it, and that turn is the one that answers.
-    handover.ask = crate::bots::talk::delivered(session_id, from.as_ref());
+    // Claude Code alone says when it reads a message, on a bot's folder.
+    let says_read = matches!(transport, Transport::Lines(_));
+    handover.ask = crate::bots::talk::delivered(session_id, from.as_ref(), says_read.then_some(text.as_str()));
+    if !says_read {
+        crate::routines::heard(session_id, &text);
+    }
     // Here too, for the same reason: the turn this prompt opens is counted
     // as its sender's, a queued one included.
     crate::analytics::note_turn_client(session_id, origin.as_ref().and_then(|o| o.client));
@@ -5206,8 +5257,7 @@ async fn deliver_prompt(
             None,
             AgentEventPayload::AssistantText { block: None, text },
         );
-        app.emit("agent_event", &event)?;
-        append_session_event(session_id, event).await?;
+        log_and_emit(session_id, &event, app).await?;
     }
     let seq = seq.fetch_add(1, Relaxed);
     let dray = crate::bots::take_dray_prompt(session_id, prompt);
@@ -5250,13 +5300,11 @@ async fn deliver_prompt(
         }
     }
 
-    app.emit("agent_event", &agent_event)?;
-
     let event_id = agent_event.id.clone();
     // A queued prompt has no composer to go back to.
     match queued {
-        true => append_or_hold(session_id, agent_event).await?,
-        false => append_session_event(session_id, agent_event).await?,
+        true => hold_and_emit(session_id, &agent_event, app).await?,
+        false => log_and_emit(session_id, &agent_event, app).await?,
     }
     if typed {
         crate::questions::after_user_message(session_id, harness, &event_id, &text, reply.as_ref(), app);
@@ -5606,12 +5654,48 @@ fn drops_echo(session_id: &str, payload: &mut AgentEventPayload) -> bool {
 }
 
 /// Sends `text` to the session that started `session_id`, where it is a bot's.
-fn report(session_id: &str, text: String, app: &Sink) {
+/// Counted as a send before the turn it closes is seen to end, or a restart
+/// waiting on that turn exits with the report unsent.
+async fn report(session_id: &str, text: String, app: &Sink) {
     let report = crate::orchestration::report_to_parent(session_id.to_string(), text, app.clone());
+    let counted = Sending::enter_unless_exiting().await;
     tokio::spawn(async move {
+        let _counted = counted;
         if let Err(e) = report.await {
             eprintln!("[bot report err] {e:#}");
         }
+    });
+}
+
+/// Passes `text` back to whoever asked `session_id` something, counted as
+/// [`report`] is.
+async fn pass_back(session_id: &str, asks: Vec<crate::bots::talk::Ask>, text: String, app: &Sink) {
+    if asks.is_empty() {
+        return;
+    }
+    let pass = crate::bots::talk::pass_back(session_id.to_string(), asks, text, app.clone());
+    let counted = Sending::enter_unless_exiting().await;
+    tokio::spawn(async move {
+        let _counted = counted;
+        if let Err(e) = pass.await {
+            eprintln!("[bot answer err] {e:#}");
+        }
+    });
+}
+
+/// Answers the asks a turn ended without reading with that turn's words, where
+/// no other turn opens to read them: nothing else ever would.
+async fn answer_passed(session_id: &str, status: Arc<Mutex<StatusTracker>>, text: String, app: &Sink) {
+    let counted = Sending::enter_unless_exiting().await;
+    let (session_id, app) = (session_id.to_string(), app.clone());
+    tokio::spawn(async move {
+        let _counted = counted;
+        tokio::time::sleep(crate::bots::talk::NEXT_TURN).await;
+        // Its own end answers them, or comes back here.
+        if status.lock().await.turn_in_flight() {
+            return;
+        }
+        pass_back(&session_id, crate::bots::talk::take_passed(&session_id), text, &app).await;
     });
 }
 
@@ -5622,8 +5706,7 @@ async fn after_bot_turn(ctx: &Ingest<'_>, turn: crate::bots::learn::Turn, app: &
     if let Some(payload) = turn.learned() {
         let seq = ctx.flush_seq.fetch_add(1, Relaxed);
         let event = AgentEvent::mint(ctx.session_id.to_string(), ctx.harness, seq, None, None, payload);
-        app.emit("agent_event", &event).ok();
-        if let Err(err) = append_session_event(ctx.session_id, event).await {
+        if let Err(err) = log_and_emit(ctx.session_id, &event, app).await {
             eprintln!("[learned write err] {err}");
         }
     }
@@ -5648,6 +5731,67 @@ fn report_text(status: TurnStatus, stop_reason: Option<&str>, final_text: Option
         }
         None => "(the turn ended without a message)".to_string(),
     }
+}
+
+/// Whether an event is written to the session's log.
+///
+/// What is not is live-view only. Deltas are superseded by the
+/// committed event; a usage update is a running counter whose final
+/// value lands on `turn_completed` — and `thinking_tokens` alone fires
+/// dozens of times per turn, which would be most of a session's log.
+///
+/// A permission request is left out for a different reason: it is a question,
+/// and it can only be answered by the child that asked. That child does
+/// not survive a restart, so a persisted request would come back as a
+/// card whose buttons cannot work. Dropping it is what makes the stale
+/// card impossible rather than merely unlikely. Nothing is lost — the
+/// tool call it belongs to is persisted and shows the outcome either way,
+/// and a live card survives re-selection because the frontend keeps a
+/// loaded session in memory rather than re-reading it.
+///
+/// Questions are dropped on the same reasoning, and the "nothing is lost"
+/// half holds harder there: the `AskUserQuestion` result the harness
+/// writes carries both the questions and the answers, so the transcript
+/// keeps the whole exchange without this line. What outlives the card is
+/// the open question filed by `note_event` (#1937).
+fn logged(payload: &AgentEventPayload) -> bool {
+    !matches!(
+        payload,
+        AgentEventPayload::Delta(_)
+            | AgentEventPayload::UsageUpdate(_)
+            // Transient by the same rule: it says a request is in flight,
+            // and no request survives the process that made it. Persisting
+            // it would also be most of a busy session's log — it fires once
+            // per turn *and* once per tool result, 89 times in one capture.
+            | AgentEventPayload::ModelRequestStarted
+            // A prompt to re-read git and GitHub, true only of the moment.
+            | AgentEventPayload::RepoChanged { .. }
+            | AgentEventPayload::PermissionRequested { .. }
+            | AgentEventPayload::QuestionsAsked { .. }
+            // The decision retiring a withdrawn card. Dropped for the same
+            // reason as the request it retires, and to keep one rule: the
+            // decision `Session::respond_permission` mints is emitted and
+            // never written, so persisting this one would make "was it
+            // answered" true of cancels and false of real answers.
+            | AgentEventPayload::PermissionDecided { .. }
+    )
+}
+
+/// Writes an event Dray minted to the session's log, then sends it out. In that
+/// order for [`ingest_event`]'s reason: a client connecting between the two
+/// would take it from neither. One the disk refuses is still sent.
+async fn log_and_emit(session_id: &str, event: &AgentEvent, app: &Sink) -> Result<()> {
+    let logged = append_session_event(session_id, event.clone()).await;
+    app.emit("agent_event", event)?;
+    logged
+}
+
+/// [`log_and_emit`] for what nobody can send again: a line the disk refuses is
+/// written once there is room.
+async fn hold_and_emit(session_id: &str, event: &AgentEvent, app: &Sink) -> Result<()> {
+    let logged = append_or_hold(session_id, event.clone()).await;
+    app.emit("agent_event", event)?;
+    logged
 }
 
 async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink, tracked: bool) {
@@ -5728,6 +5872,27 @@ async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink,
         _ => false,
     };
 
+    // Ahead of the emit: a client connecting between the two takes the event
+    // from neither its socket nor its read of the log, and a turn's end can run
+    // git below for seconds.
+    if logged(&agent_event.payload) {
+        let mut line = agent_event.clone();
+        // The data: URL a failed archive leaves behind must not reach the
+        // log: it is the whole image as base64, in a log read whole
+        // on every open — the exact cost archiving exists to avoid. Stripped
+        // here rather than in the archiver because the emit below must keep it:
+        // the live transcript draws the picture either way, and only a reload
+        // pays for the failure by showing the row without it.
+        if let AgentEventPayload::ToolCallCompleted { ref mut result, .. } = line.payload {
+            for image in &mut result.images {
+                image.url = None;
+            }
+        }
+        if let Err(err) = append_or_hold(ctx.session_id, line).await {
+            eprintln!("[write err] {err}");
+        }
+    }
+
     if let Err(err) = app.emit("agent_event", &agent_event) {
         eprintln!("[emit err] {err}");
     }
@@ -5773,20 +5938,16 @@ async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink,
                     && *status == TurnStatus::Success
                     && crate::routines::is_run(ctx.session_id).await;
                 if !quiet_run && !waiting {
-                    report(ctx.session_id, report_text(*status, stop_reason.as_deref(), said), app);
+                    report(ctx.session_id, report_text(*status, stop_reason.as_deref(), said), app).await;
                 }
                 if !quiet_run && !waiting && !silent_bot_turn {
                     crate::push::notify(ctx.session_id, &agent_event.payload, said);
                 }
                 let asks = crate::bots::talk::take_asks(ctx.session_id);
-                if !asks.is_empty() {
-                    let text = report_text(*status, stop_reason.as_deref(), said);
-                    let pass = crate::bots::talk::pass_back(ctx.session_id.to_string(), asks, text, app.clone());
-                    tokio::spawn(async move {
-                        if let Err(e) = pass.await {
-                            eprintln!("[bot answer err] {e:#}");
-                        }
-                    });
+                let text = report_text(*status, stop_reason.as_deref(), said);
+                pass_back(ctx.session_id, asks, text.clone(), app).await;
+                if crate::bots::talk::asked(ctx.session_id) {
+                    answer_passed(ctx.session_id, ctx.status.clone(), text, app).await;
                 }
                 ask_name = crate::bots::take_name_ask(ctx.session_id).filter(|_| *status == TurnStatus::Success);
                 // Awaited, not spawned: the queued flush below would start the
@@ -5821,7 +5982,7 @@ async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink,
     // queue is inspected **under the status lock** — the crux. fx has a single
     // prompt id and no injection point, so a turn ending with a prompt queued
     // must hand straight to it, and between this completion and the flush below
-    // sit two awaits (publish, append). A send racing that gap would read no
+    // sits an await (publish). A send racing that gap would read no
     // turn in flight and start a second fx prompt over the one id.
     //
     // A send decides queue-vs-deliver in `queue_if_in_flight`, which takes
@@ -5866,63 +6027,9 @@ async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink,
         crate::auto_continue::schedule(ctx.session_id, &at, app).await;
     }
 
-    // Live-view only, never retained. Deltas are superseded by the
-    // committed event; a usage update is a running counter whose final
-    // value lands on `turn_completed` — and `thinking_tokens` alone fires
-    // dozens of times per turn, which would be most of a session's log.
-    //
-    // A permission request is here for a different reason: it is a question,
-    // and it can only be answered by the child that asked. That child does
-    // not survive a restart, so a persisted request would come back as a
-    // card whose buttons cannot work. Dropping it is what makes the stale
-    // card impossible rather than merely unlikely. Nothing is lost — the
-    // tool call it belongs to is persisted and shows the outcome either way,
-    // and a live card survives re-selection because the frontend keeps a
-    // loaded session in memory rather than re-reading it.
-    //
-    // Questions are dropped on the same reasoning, and the "nothing is lost"
-    // half holds harder there: the `AskUserQuestion` result the harness
-    // writes carries both the questions and the answers, so the transcript
-    // keeps the whole exchange without this line. What outlives the card is
-    // the open question filed here (#1937).
     crate::questions::note_event(ctx.session_id, &agent_event, app);
-    if matches!(
-        agent_event.payload,
-        AgentEventPayload::Delta(_)
-            | AgentEventPayload::UsageUpdate(_)
-            // Transient by the same rule: it says a request is in flight,
-            // and no request survives the process that made it. Persisting
-            // it would also be most of a busy session's log — it fires once
-            // per turn *and* once per tool result, 89 times in one capture.
-            | AgentEventPayload::ModelRequestStarted
-            // A prompt to re-read git and GitHub, true only of the moment.
-            | AgentEventPayload::RepoChanged { .. }
-            | AgentEventPayload::PermissionRequested { .. }
-            | AgentEventPayload::QuestionsAsked { .. }
-            // The decision retiring a withdrawn card. Dropped for the same
-            // reason as the request it retires, and to keep one rule: the
-            // decision `Session::respond_permission` mints is emitted and
-            // never written, so persisting this one would make "was it
-            // answered" true of cancels and false of real answers.
-            | AgentEventPayload::PermissionDecided { .. }
-    ) {
+    if !logged(&agent_event.payload) {
         return;
-    }
-
-    // The data: URL a failed archive leaves behind must not reach the
-    // log: it is the whole image as base64, in a log read whole
-    // on every open — the exact cost archiving exists to avoid. Stripped
-    // here rather than in the archiver because the emit above must keep it:
-    // the live transcript draws the picture either way, and only a reload
-    // pays for the failure by showing the row without it.
-    if let AgentEventPayload::ToolCallCompleted { ref mut result, .. } = agent_event.payload {
-        for image in &mut result.images {
-            image.url = None;
-        }
-    }
-
-    if let Err(err) = append_or_hold(ctx.session_id, agent_event).await {
-        eprintln!("[write err] {err}");
     }
 
     // A new bot's greeting, then Dray's question for the user's name as a
@@ -5931,8 +6038,7 @@ async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink,
         let payload = AgentEventPayload::AssistantText { block: None, text };
         let seq = ctx.flush_seq.fetch_add(1, Relaxed);
         let event = AgentEvent::mint(ctx.session_id.to_string(), ctx.harness, seq, None, None, payload);
-        app.emit("agent_event", &event).ok();
-        if let Err(err) = append_session_event(ctx.session_id, event).await {
+        if let Err(err) = log_and_emit(ctx.session_id, &event, app).await {
             eprintln!("[name ask write err] {err}");
         }
     }
@@ -6557,10 +6663,7 @@ pub(crate) async fn report_session_error(
         },
     );
 
-    if let Err(err) = app.emit("agent_event", &agent_event) {
-        eprintln!("[session error emit err] {err}");
-    }
-    if let Err(err) = append_or_hold(session_id, agent_event).await {
+    if let Err(err) = hold_and_emit(session_id, &agent_event, app).await {
         eprintln!("[session error log err] {err}");
     }
 }
@@ -6577,6 +6680,7 @@ async fn drop_exited(slot: &mut Option<Session>, app: &Sink) {
     }
     if let Some(dead) = slot.take() {
         strand_queue_on_exit(&dead.id, dead.harness, &dead.queued, &dead.seq, app).await;
+        dead.retire(withdraw_all(&dead.pending_permissions), app);
     }
 }
 
@@ -6665,10 +6769,7 @@ async fn log_unsent(session_id: &str, harness: Harness, message: &QueuedMessage,
             reply_to: message.origin.as_ref().and_then(|o| o.reply.clone()),
         },
     );
-    if let Err(err) = app.emit("agent_event", &bubble) {
-        eprintln!("[unsent emit err] {err}");
-    }
-    append_or_hold(session_id, bubble).await
+    hold_and_emit(session_id, &bubble, app).await
 }
 
 #[cfg(test)]
@@ -7005,6 +7106,53 @@ mod tests {
         let log = crate::store::get_home_app_dir().await.unwrap().join("sessions").join(format!("{id}.jsonl"));
         assert!(!std::fs::read_to_string(&log).unwrap().contains("sent from"));
         let _ = std::fs::remove_file(log);
+    }
+
+    /// A client that connects as an event goes out has only the log to read it
+    /// from, so the line must be there before anyone hears of it.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn an_event_is_in_the_log_before_anyone_hears_it() {
+        let mut child = tokio::process::Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let transport = Transport::Lines(Arc::new(Mutex::new(child.stdin.take().unwrap())));
+        let id = format!("log-first-{}", Uuid::now_v7());
+        let log = crate::store::get_home_app_dir().await.unwrap().join("sessions").join(format!("{id}.jsonl"));
+        let missing = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = {
+            let (log, missing) = (log.clone(), missing.clone());
+            Sink::new(move |event, payload| {
+                let read = std::fs::read_to_string(&log).unwrap_or_default();
+                if event == "agent_event" && !read.contains(payload["id"].as_str().unwrap()) {
+                    missing.lock().unwrap().push(payload["payload"]["type"].as_str().unwrap().to_string());
+                }
+            })
+        };
+        let (status, queued, seq) = (Default::default(), Default::default(), Default::default());
+        let cwd = std::env::temp_dir();
+        let ctx = Ingest {
+            session_id: &id,
+            harness: Harness::ClaudeCode,
+            session_cwd: cwd.to_str().unwrap(),
+            status: &status,
+            queued: &queued,
+            flush_seq: &seq,
+            flush_transport: &transport,
+        };
+        let said = AgentEventPayload::AssistantText { block: None, text: "done".into() };
+        let minted = AgentEvent::mint(id.clone(), Harness::ClaudeCode, 9, None, None, said.clone());
+        log_and_emit(&id, &minted, &sink).await.unwrap();
+        for (seq, payload) in [said, closing_turn("end_turn", None)].into_iter().enumerate() {
+            ingest(&ctx, AgentEvent::mint(id.clone(), Harness::ClaudeCode, seq as u64, None, None, payload), &sink).await;
+        }
+        let written = std::fs::read_to_string(&log).unwrap();
+        let _ = std::fs::remove_file(log);
+        assert_eq!(*missing.lock().unwrap(), Vec::<String>::new(), "heard before they were logged");
+        assert_eq!(written.lines().count(), 3, "each is logged once");
     }
 
     #[test]
@@ -8039,5 +8187,68 @@ mod tests {
 
         assert_eq!(tracker.mark_read(false), Some(SessionStatus::Completed));
         assert_eq!(tracker.mark_read(false), None, "already unread");
+    }
+
+    /// Stop with a card up, and an agent that exits with one: the card goes.
+    /// ACP has the client answer it `cancelled`; grok ends the turn without
+    /// waiting and says nothing more, so the card stayed with dead buttons.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn stop_and_an_exit_take_down_an_open_card() {
+        use crate::harness::claude_code::permissions::PendingRequest;
+        let id = format!("card-{}", Uuid::now_v7());
+        let shown = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let sink = {
+            let shown = shown.clone();
+            Sink::new(move |_, event| shown.lock().unwrap().push(event["payload"].clone()))
+        };
+        let mut running = StatusTracker::default();
+        running.on_send();
+        let slot = child_with(manager(), &id, running).await;
+        let raise = |card: &'static str| {
+            let choice = |id: &str, kind: &str| crate::harness::acp::PermissionChoice {
+                option_id: id.into(),
+                name: id.into(),
+                kind: kind.into(),
+            };
+            let (held, _) =
+                crate::harness::acp::pending_for("grok", "c1", "bash", &[choice("y", "allow_once"), choice("n", "reject_once")], 4);
+            (card.to_string(), held)
+        };
+        let question = PendingRequest {
+            tool_use_id: "c2".into(),
+            tool_name: "ask_user_question".into(),
+            input: serde_json::Value::Null,
+            options: HashMap::new(),
+            reply: Reply::Rpc(5),
+        };
+        let (tx, mut wrote) = tokio::sync::mpsc::unbounded_channel();
+        let (pending, status, queued, seq) = {
+            let mut guard = slot.lock().await;
+            let s = guard.as_mut().unwrap();
+            s.harness = Harness::Grok;
+            s.stdin = Transport::Grok(crate::harness::grok::GrokSession::over(crate::harness::codex::rpc::RpcClient::over(tx), "s1"));
+            (s.pending_permissions.clone(), s.status.clone(), s.queued.clone(), s.seq.clone())
+        };
+        let down = || shown.lock().unwrap().iter().filter(|e| e["type"] == "permission_decided").count();
+
+        pending.lock().unwrap().extend([raise("asked"), ("question".to_string(), question)]);
+        manager().interrupt(&id, &sink).await.unwrap();
+        assert!(pending.lock().unwrap().is_empty());
+        assert_eq!(down(), 2, "{shown:?}");
+        let mut replies = Vec::new();
+        while let Ok(crate::harness::rpc::Outbound::Line(line)) = wrote.try_recv() {
+            replies.push(serde_json::from_str::<serde_json::Value>(&line).unwrap());
+        }
+        assert_eq!(replies[0]["method"], "session/cancel");
+        let to = |id: i64| replies.iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("{id} was not answered: {replies:?}"));
+        assert_eq!(to(4)["result"], json!({"outcome": {"outcome": "cancelled"}}));
+        assert!(to(5)["error"].is_object());
+
+        pending.lock().unwrap().extend([raise("as it died")]);
+        settle_dead_child(&id, Harness::Grok, &seq, &status, &queued, "gone", &sink).await;
+        assert!(pending.lock().unwrap().is_empty());
+        assert_eq!(down(), 3, "{shown:?}");
+        *slot.lock().await = None;
     }
 }

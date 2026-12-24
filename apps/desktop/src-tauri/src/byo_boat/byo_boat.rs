@@ -33,6 +33,9 @@ mod e2b;
 mod fakes;
 #[path = "instabox.rs"]
 mod instabox;
+#[cfg(all(test, unix))]
+#[path = "races.rs"]
+mod races;
 #[path = "sandbox.rs"]
 pub mod sandbox;
 
@@ -1646,6 +1649,40 @@ echo copied"#;
 /// Jobs waiting to read the sign-ins sandbox, so only the last one stops it.
 static READING_HOME: PerAccount<std::sync::atomic::AtomicUsize> = PerAccount::new();
 
+/// The logins on sign-ins sandbox `home`, sealed under `key`, for
+/// [`copy_logins`]: woken to read them, and stopped again by the last reader.
+/// `None` where it is gone or holds none.
+async fn read_logins(c: Conn, home: String, key: String) -> Result<Option<String>, String> {
+    let c = &c;
+    let p = c.account;
+    let reading = READING_HOME.of(p);
+    reading.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let _one = OPENING.of(p).lock_owned().await;
+    let read: Result<Option<String>, String> = async {
+        match c.get(&home).await {
+            Ok(sandbox) if sandbox.failed() => return Ok(None),
+            Ok(sandbox) if !sandbox.running() => c.resume(&home).await?,
+            Ok(_) => {}
+            Err(e) if e.not_found() => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        }
+        c.wait_running(&home, START).await?;
+        let files = login_files(&read_home(p).await);
+        let ran = exec(c, &home, &format!("{GH_FILE_SH}\n{LOGINS_OUT_SH}"), json!({ "DRAY_FILES": files, "DRAY_SEAL": key }), 120).await?;
+        let sealed = ran.stdout.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or_default().to_string();
+        // Never the output itself in an error: it is the logins.
+        if ran.exit != 0 || sealed.is_empty() {
+            return Err(format!("Couldn't read the sign-ins on {}.", c.label()));
+        }
+        Ok(Some(sealed).filter(|s| s != "none"))
+    }
+    .await;
+    if reading.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+        rest_home(c, &home).await;
+    }
+    read
+}
+
 /// Copies every login the sign-ins sandbox holds onto sandbox `id`, machine to
 /// machine through this server's own provider calls: read there sealed under
 /// a key minted here, which reaches each sandbox in its environment alone, and
@@ -1656,35 +1693,10 @@ async fn copy_logins(c: &Conn, id: &str) -> Result<bool, String> {
     let p = c.account;
     let Some(home) = read_home(p).await.sandbox else { return Ok(false) };
     let key = mint_token();
-    let reading = READING_HOME.of(p);
-    reading.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let read = {
-        let _one = OPENING.of(p).lock_owned().await;
-        let read: Result<Option<String>, String> = async {
-            match c.get(&home).await {
-                Ok(sandbox) if sandbox.failed() => return Ok(None),
-                Ok(sandbox) if !sandbox.running() => c.resume(&home).await?,
-                Ok(_) => {}
-                Err(e) if e.not_found() => return Ok(None),
-                Err(e) => return Err(e.to_string()),
-            }
-            c.wait_running(&home, START).await?;
-            let files = login_files(&read_home(p).await);
-            let ran = exec(c, &home, &format!("{GH_FILE_SH}\n{LOGINS_OUT_SH}"), json!({ "DRAY_FILES": files, "DRAY_SEAL": key }), 120).await?;
-            let sealed = ran.stdout.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or_default().to_string();
-            // Never the output itself in an error: it is the logins.
-            if ran.exit != 0 || sealed.is_empty() {
-                return Err(format!("Couldn't read the sign-ins on {}.", c.label()));
-            }
-            Ok(Some(sealed).filter(|s| s != "none"))
-        }
-        .await;
-        if reading.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) == 1 {
-            rest_home(c, &home).await;
-        }
-        read
-    };
-    let Some(sealed) = read? else { return Ok(false) };
+    // On a task of its own: a build cancelled here must not leave the sandbox
+    // it woke running, nor its count up, which would keep every later rest off.
+    let read = tokio::spawn(read_logins(c.clone(), home, key.clone()));
+    let Some(sealed) = read.await.map_err(|e| e.to_string())?? else { return Ok(false) };
     for agent in read_home(p).await.signed_in.added.iter().filter_map(|a| agent_of(a).ok()) {
         ensure_installed(c, id, agent, &|_: &str| {}).await?;
     }
@@ -2507,40 +2519,49 @@ pub const BASES_CHANGED: &str = "boat_bases_changed";
 /// Where [`BASES_CHANGED`] goes: this server's clients, set by [`watch`].
 static SINK: std::sync::OnceLock<crate::sink::Sink> = std::sync::OnceLock::new();
 
-/// Edits `repo`'s base in place, making one where there is none.
+/// Edits `repo`'s base in place. One deleted meanwhile stays deleted: a job or
+/// a cancel answering late must not bring its row back.
 async fn edit_base(p: Account, repo: &str, change: impl FnOnce(&mut BoatBase)) -> Result<BoatBase, String> {
     edit_bases(p, |bases| {
-        let at = match bases.iter().position(|b| b.repo.eq_ignore_ascii_case(repo)) {
-            Some(at) => at,
-            None => {
-                bases.push(BoatBase {
-                    repo: repo.to_string(),
-                    status: BaseStatus::Setup,
-                    setup: None,
-                    steps: Vec::new(),
-                    sandbox: None,
-                    snapshot: None,
-                    kept: None,
-                    kept_at: None,
-                    built_at: None,
-                    error: None,
-                    dray: None,
-                    agents: None,
-                    agents_checked_at: None,
-                    job: None,
-                    auto: None,
-                    auto_from: None,
-                    failed_apps: Vec::new(),
-                    cancelled_at: None,
-                    logins_due: false,
-                    size: None,
-                });
-                bases.sort_by(|a, b| a.repo.cmp(&b.repo));
-                bases.iter().position(|b| b.repo.eq_ignore_ascii_case(repo)).unwrap_or_default()
-            }
+        let base = bases.iter_mut().find(|b| b.repo.eq_ignore_ascii_case(repo)).ok_or("That project has no base.")?;
+        change(base);
+        Ok(base.clone())
+    })
+    .await?
+}
+
+/// Saves `repo`'s setup on its base, making one where there is none.
+async fn save_setup(p: Account, repo: &str, setup: BaseSetup) -> Result<BoatBase, String> {
+    edit_bases(p, |bases| {
+        if let Some(base) = bases.iter_mut().find(|b| b.repo.eq_ignore_ascii_case(repo)) {
+            base.setup = Some(setup);
+            return base.clone();
+        }
+        let base = BoatBase {
+            repo: repo.to_string(),
+            status: BaseStatus::Setup,
+            setup: Some(setup),
+            steps: Vec::new(),
+            sandbox: None,
+            snapshot: None,
+            kept: None,
+            kept_at: None,
+            built_at: None,
+            error: None,
+            dray: None,
+            agents: None,
+            agents_checked_at: None,
+            job: None,
+            auto: None,
+            auto_from: None,
+            failed_apps: Vec::new(),
+            cancelled_at: None,
+            logins_due: false,
+            size: None,
         };
-        change(&mut bases[at]);
-        bases[at].clone()
+        bases.push(base.clone());
+        bases.sort_by(|a, b| a.repo.cmp(&b.repo));
+        base
     })
     .await
 }
@@ -2645,7 +2666,7 @@ pub async fn boat_base_save_setup(repo: String, setup: SetupSave, provider: Opti
         apps: setup.apps,
         env: names,
     };
-    edit_base(p, &repo, |b| b.setup = Some(next)).await
+    save_setup(p, &repo, next).await
 }
 
 /// `repo`'s env values, for the setup page's eye. They never leave this
@@ -3083,6 +3104,10 @@ async fn base_sandbox(c: &Conn, repo: &str, base: &BoatBase, current: bool) -> R
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
+        // Where a fork needs its source up, the provider's module wakes it and
+        // stops it again after. A sign-in starting meanwhile waits for that, or
+        // it would lose the sandbox under it.
+        let _one = OPENING.of(p).lock_owned().await;
         c.fork(home, &size).await.map(|id| (id, from_home.clone()))
     } else {
         let image = image(c, &|_: &str| {}).await?;
@@ -4082,16 +4107,25 @@ pub async fn boat_base_cancel(repo: String, provider: Option<String>) -> Result<
     let p = Account::from_arg(provider)?;
     let c = conn(p).await?;
     let key = build_key(p, &repo);
-    builds().retain(|(r, handle)| {
-        let this = r.eq_ignore_ascii_case(&key);
-        if this {
-            handle.abort();
-        }
-        !this
-    });
-    let base = base_of(&read_bases(p).await, &repo).cloned().ok_or("That project has no base.")?;
+    let base = {
+        let _one = STARTING.lock().await;
+        builds().retain(|(r, handle)| {
+            let this = r.eq_ignore_ascii_case(&key);
+            if this {
+                handle.abort();
+            }
+            !this
+        });
+        base_of(&read_bases(p).await, &repo).cloned().ok_or("That project has no base.")?
+    };
     if let Some(id) = &base.sandbox {
         c.delete(id).await?;
+    }
+    // A build started while that ran has the row now: marked as not building,
+    // a delete would leave it running.
+    let _one = STARTING.lock().await;
+    if building_here(p, &repo) {
+        return base_of(&read_bases(p).await, &repo).cloned().ok_or("That project has no base.".into());
     }
     edit_base(p, &repo, |b| {
         b.status = if b.ready() { BaseStatus::Ready } else { BaseStatus::Setup };
@@ -4114,16 +4148,29 @@ fn now_rfc3339() -> String {
 pub async fn boat_base_delete(repo: String, provider: Option<String>) -> Result<(), String> {
     let p = Account::from_arg(provider)?;
     let c = conn(p).await?;
-    let Some(base) = base_of(&read_bases(p).await, &repo).cloned() else { return Ok(()) };
-    if base.status == BaseStatus::Building {
-        boat_base_cancel(repo.clone(), Some(p.id().into())).await?;
-    }
-    if let Some(id) = &base.kept {
-        c.delete(id).await?;
-    }
-    if let Some(name) = &base.snapshot {
-        drop_snapshot(&c, &repo, name).await?;
-    }
+    let _one = loop {
+        let Some(base) = base_of(&read_bases(p).await, &repo).cloned() else { return Ok(()) };
+        if base.status == BaseStatus::Building {
+            let cancelled = boat_base_cancel(repo.clone(), Some(p.id().into())).await;
+            // Another delete can finish under it, which leaves nothing to do.
+            if base_of(&read_bases(p).await, &repo).is_none() {
+                return Ok(());
+            }
+            cancelled?;
+        }
+        if let Some(id) = &base.kept {
+            c.delete(id).await?;
+        }
+        if let Some(name) = &base.snapshot {
+            drop_snapshot(&c, &repo, name).await?;
+        }
+        // Held from here, so no build can start on a row about to go. One that
+        // started since is cancelled first, or its save would bring it back.
+        let one = STARTING.lock().await;
+        if !building_here(p, &repo) {
+            break one;
+        }
+    };
     crate::issues::set_credential(&env_key(p, &repo), None).await?;
     clear_logs(p, &repo).await;
     edit_bases(p, |bases| bases.retain(|b| !b.repo.eq_ignore_ascii_case(&repo))).await
@@ -4174,6 +4221,34 @@ async fn pinned_refusal(c: &Conn, size: &str, e: Refusal) -> String {
     format!("Your {} plan doesn't start {}. It starts {}.", c.label(), spec(size), allowed.join(", "))
 }
 
+/// What a task on `repo` starts from: its base's kept sandbox, else its
+/// snapshot, else neither.
+async fn saved_base(p: Account, repo: &str) -> (Option<String>, Option<String>) {
+    match base_of(&read_bases(p).await, repo).filter(|b| b.ready()) {
+        Some(BoatBase { snapshot: Some(name), .. }) => (None, Some(name.clone())),
+        Some(base) => (base.kept.clone(), None),
+        None => (None, None),
+    }
+}
+
+/// The base saved in place of `was`, which the provider no longer has: a
+/// rebuild ending under a start deletes the one the start read. It records
+/// the new one within moments of that, so a build still running is waited on.
+async fn replaced_base(p: Account, repo: &str, was: &(Option<String>, Option<String>)) -> Option<(Option<String>, Option<String>)> {
+    for _ in 0..10 {
+        let building = building_here(p, repo);
+        let now = saved_base(p, repo).await;
+        if now != *was {
+            return Some(now);
+        }
+        if !building {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    None
+}
+
 async fn start_machine(repo: String, p: Account, size: String, pinned: bool) -> Result<String, String> {
     if !valid_repo(&repo) {
         return Err("That isn't a GitHub repo.".into());
@@ -4182,19 +4257,27 @@ async fn start_machine(repo: String, p: Account, size: String, pinned: bool) -> 
         crate::analytics::sandbox_failed(p.provider.metric(), SandboxJob::Task, phase, reason);
     };
     let c = conn(p).await.inspect_err(|_| failed(SandboxPhase::Start, SandboxFailure::NotConnected))?;
-    let base = base_of(&read_bases(p).await, &repo).filter(|b| b.ready()).cloned();
     let token = mint_token();
-    let kept = base.as_ref().and_then(|b| b.kept.clone()).filter(|_| base.as_ref().is_some_and(|b| b.snapshot.is_none()));
-    let snapshot = base.and_then(|b| b.snapshot);
-    let bare = kept.is_none() && snapshot.is_none();
-    let made = match (&kept, &snapshot) {
-        (Some(kept), _) => fork(&c, kept, &repo, &size).await.map(Begun::made),
-        (None, Some(snapshot)) => begin(&c, Source::Snapshot(snapshot), &format!("{repo} task"), &token, &size, true).await,
-        (None, None) => {
-            let image = image(&c, &|_: &str| {}).await.inspect_err(|e| failed(SandboxPhase::Start, reason_of(e)))?;
-            begin(&c, from_image(p.provider, &image), &format!("{repo} task"), &token, &size, true).await
+    let mut from = saved_base(p, &repo).await;
+    let made = loop {
+        let made = match &from {
+            (Some(kept), _) => fork(&c, kept, &repo, &size).await.map(Begun::made),
+            (None, Some(snapshot)) => begin(&c, Source::Snapshot(snapshot), &format!("{repo} task"), &token, &size, true).await,
+            (None, None) => {
+                let image = image(&c, &|_: &str| {}).await.inspect_err(|e| failed(SandboxPhase::Start, reason_of(e)))?;
+                begin(&c, from_image(p.provider, &image), &format!("{repo} task"), &token, &size, true).await
+            }
+        };
+        if !made.as_ref().is_err_and(Refusal::not_found) {
+            break made;
+        }
+        match replaced_base(p, &repo, &from).await {
+            Some(next) => from = next,
+            None => break made,
         }
     };
+    let (kept, snapshot) = from;
+    let bare = kept.is_none() && snapshot.is_none();
     let refused = async |e: Refusal| match e.code.as_str() {
         "snapshot_data_expired" => expired(p, &repo).await,
         _ if pinned => Box::pin(pinned_refusal(&c, &size, e)).await,
