@@ -1,6 +1,6 @@
 use std::cell::Cell;
 
-use rune::{Key, KeyEvent, Mods, Runtime, TextEdit, Tx, text_input};
+use rune::{Key, KeyEvent, Mods, Runtime, ScrollSpec, TextEdit, Tx, text_input};
 use ui_base::{Action, fixture, offscreen, type_};
 
 use super::*;
@@ -18,7 +18,7 @@ fn resize(app: &mut App, width: f32) {
     facts.size = (width, 800.0);
     facts.reduced_motion = true;
     app.window.set(facts);
-    size_panes(app, &mut Tx::default());
+    size_panes(app, 0.0, &mut Tx::default());
 }
 
 fn width(app: &App) -> f32 {
@@ -114,7 +114,7 @@ impl Part for Rest {
                 let (branch, cwd) = ("main", "dray://box/srv/app");
                 return app.draw(Place::BranchButton { branch, cwd });
             }
-            Place::PagePanel(Page::Issues) => {
+            Place::Detail(Page::Issues) => {
                 PANELS.set(PANELS.get() + 1);
                 return Some(el().key("issue").w_full().h(40.0));
             }
@@ -146,7 +146,7 @@ fn window() -> Runtime<App> {
     ]);
     app.open("idle");
     let mut rt = offscreen(app);
-    rt.poll = Some(|app, _, tx| app.tick(tx));
+    rt.poll = Some(|app, clock, tx| app.frame(clock, tx));
     settle(&mut rt);
     rt
 }
@@ -173,7 +173,7 @@ fn scrolled(rt: &Runtime<App>, key: &str) -> f64 {
 }
 
 #[test]
-fn a_view_and_a_page_keep_their_place_while_another_is_up() {
+fn a_view_keeps_its_place_while_another_is_up() {
     let mut rt = window();
     act(&mut rt, Action::Show(View::Changes));
     rt.wheel(600.0, 400.0, -300.0);
@@ -193,15 +193,6 @@ fn a_view_and_a_page_keep_their_place_while_another_is_up() {
         settle(&mut rt);
         assert_eq!(scrolled(&rt, "Changes idle"), at, "{name}");
     }
-    act(&mut rt, Action::Go(Page::Issues));
-    rt.wheel(600.0, 400.0, -300.0);
-    settle(&mut rt);
-    let at = scrolled(&rt, "Issues");
-    assert_ne!(at, 0.0);
-    act(&mut rt, Action::Open("idle".into()));
-    assert!(!shown(&rt, "Issues"), "hidden, though it is still there");
-    act(&mut rt, Action::Go(Page::Issues));
-    assert_eq!(scrolled(&rt, "Issues"), at);
 }
 
 #[test]
@@ -229,7 +220,7 @@ fn another_task_starts_with_none_of_the_last_ones_views() {
 }
 
 #[test]
-fn a_view_that_reads_on_mounting_goes_when_it_is_left() {
+fn what_reads_on_mounting_goes_when_it_is_left() {
     let mut rt = window();
     act(&mut rt, Action::Show(View::Files));
     act(&mut rt, Action::Go(Page::Pulls));
@@ -352,11 +343,11 @@ fn a_task_come_back_to_has_its_own_panel_width_at_once() {
 fn settings_and_new_bot_lie_over_the_page_they_opened_on() {
     let mut app = app();
     app.open("idle");
-    app.tick(&mut Tx::default());
+    app.frame(0.0, &mut Tx::default());
     app.nav.page = Page::Settings;
-    app.tick(&mut Tx::default());
+    app.frame(0.0, &mut Tx::default());
     app.nav.page = Page::NewBot;
-    app.tick(&mut Tx::default());
+    app.frame(0.0, &mut Tx::default());
     assert_eq!(app.nav.main(), Page::Task);
     assert_eq!(task(&app), Some("idle"));
 }

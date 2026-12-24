@@ -11,7 +11,7 @@ mod titlebar;
 use std::cell::Cell;
 use std::time::Duration;
 
-use rune::{El, KeyEvent, ScrollSpec, Tx, col, el};
+use rune::{El, KeyEvent, Tx, col, el};
 use ui_base::kit::frame::{AppShell, CONTROLS_TRAIL, Panel};
 use ui_base::resize::{Edge, handle};
 use ui_base::store::terminals::NEW_TASK_ROW;
@@ -19,17 +19,11 @@ use ui_base::{App, Page, Part, Place, SIDEBAR_WIDTH, Shortcut, View, over_backdr
 
 pub struct Shell;
 
-/// Where the new task's composer starts, as a share of the window's height. Held
-/// there rather than centred, so nothing above it moves as it grows.
-const CENTERED: f32 = 0.13;
-
 #[derive(Default)]
 struct State {
     /// Whether the last frame had a panel beside a page. Asking draws the panel,
     /// so [`size_panes`] reads what the frame found.
     page_panel: Cell<bool>,
-    /// The pages opened so far.
-    pages: Vec<Page>,
     /// The titlebar row on screen, and the views opened in it.
     row: String,
     views: Vec<View>,
@@ -53,10 +47,9 @@ impl Part for Shell {
         }
     }
 
-    fn tick(&self, app: &mut App, tx: &mut Tx) -> bool {
+    fn frame(&self, clock: f64, app: &mut App, tx: &mut Tx) -> bool {
         remember(app);
-        let copied = branch::expire(app, tx.clock());
-        size_panes(app, tx) | copied
+        size_panes(app, clock, tx) | branch::expire(app, clock)
     }
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
@@ -103,37 +96,26 @@ fn paged(page: Page) -> bool {
     matches!(page, Page::Issues | Page::Pulls)
 }
 
-/// Whether a page or view stays mounted once it is left. A terminal rests its
-/// shell when it goes, and the other two start and stop their reads on mounting,
-/// so hidden they would poll on, or come back stale.
-fn keeps(page: Page, view: View) -> bool {
-    match page {
-        Page::Issues => true,
-        Page::Pulls => false,
-        _ => !matches!(view, View::Terminal | View::Files),
-    }
+/// Whether a view stays mounted once it is left. A terminal rests its shell when
+/// it goes, and Files starts and stops its reads on mounting, so hidden it would
+/// come back stale. The pages are the same: Issues and Pulls poll while mounted.
+fn keeps(view: View) -> bool {
+    !matches!(view, View::Terminal | View::Files)
 }
 
 /// Notes what is up, for [`main_column`] to keep once it is not.
 fn remember(app: &mut App) {
-    let (page, view, row) = (app.nav.main(), view(app), row(app).to_string());
+    let (up, view, row) = (!paged(app.nav.main()), view(app), row(app).to_string());
     let state = app.part_mut::<State>();
     if state.row != row {
         (state.row, state.views) = (row, Vec::new());
     }
-    if !keeps(page, view) {
-        return;
-    }
-    if paged(page) {
-        if !state.pages.contains(&page) {
-            state.pages.push(page);
-        }
-    } else if !state.views.contains(&view) {
+    if up && keeps(view) && !state.views.contains(&view) {
         state.views.push(view);
     }
 }
 
-fn size_panes(app: &mut App, tx: &mut Tx) -> bool {
+fn size_panes(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
     let facts = app.window.get();
     let key = match task(app) {
         Some(id) => format!("ade.rightPanelWidth.{id}"),
@@ -149,7 +131,7 @@ fn size_panes(app: &mut App, tx: &mut Tx) -> bool {
     // The new task has none, so the next task's comes up at its own width.
     let mounted = app.nav.main() != Page::NewTask;
     let on_screen = ((SIDEBAR_WIDTH, sidebar), mounted.then_some((key.as_str(), panel)));
-    let moved = app.panes.tick(&app.prefs, facts, on_screen, tx.clock(), tx);
+    let moved = app.panes.tick(&app.prefs, facts, on_screen, clock, tx);
     if moved {
         // The spring here is the motion; the layout's own would chase it.
         tx.instant();
@@ -168,9 +150,10 @@ fn frame(app: &App) -> El {
     let start = titlebar::row_start(app, sidebar, crumb.is_some());
     let header = titlebar::titlebar(app, sidebar, crumb);
 
-    let welcome = (page == Page::NewTask).then(|| app.draw(Place::Welcome)).flatten();
+    let composing = page == Page::NewTask && view(app) == View::Chat;
+    let welcome = composing.then(|| app.draw(Place::Welcome)).flatten();
     let welcomes = welcome.is_some();
-    let centered = page == Page::NewTask && !welcomes && view(app) == View::Chat;
+    let centered = composing && !welcomes;
     let mut shell = AppShell::new(header, main_column(app, centered, welcome));
     shell.sidebar = sidebar.map(|_| {
         col()
@@ -203,7 +186,7 @@ fn frame(app: &App) -> El {
     }
     let content = match session {
         Some(id) => app.draw(Place::RightPanel(id)),
-        None => app.draw(Place::PagePanel(page)),
+        None => app.draw(Place::Detail(page)),
     };
     let open = match session {
         Some(_) => app.nav.panel.is_some(),
@@ -235,8 +218,8 @@ fn fill() -> El {
     el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
 }
 
-/// The page or view on screen, over every other the reader has been on, which
-/// are hidden and not gone: each keeps its scroll place for the way back.
+/// The page or view on screen, over the row's other views the reader has been
+/// on, hidden and not gone: each keeps its scroll place for the way back.
 fn main_column(app: &App, centered: bool, welcome: Option<El>) -> El {
     let (page, view, row) = (app.nav.main(), view(app), row(app));
     let kept = state(app);
@@ -252,21 +235,16 @@ fn main_column(app: &App, centered: bool, welcome: Option<El>) -> El {
         app.float(|layer| *layer = floated);
         drawn
     };
-    let mut layers = Vec::new();
-    for each in [Page::Issues, Page::Pulls] {
-        if page == each || kept.pages.contains(&each) {
-            let on = page == each;
-            layers.push(layer(format!("page/{each:?}"), on).children(draw(Place::Page(each), on)));
-        }
-    }
-    let chat = welcome.is_some() || !paged(page) && view == View::Chat;
-    // What stands in for the new task's chat, which has no transcript to draw.
-    let stand_in = if centered {
-        Some(("centered", centered_page(app, page)))
+    // A page of its own, or what stands in for the new task's chat, which has no
+    // transcript to draw.
+    let whole = if centered || paged(page) {
+        Some((format!("page/{page:?}"), app.draw(Place::Page(page))))
     } else {
-        welcome.map(|welcome| ("welcome", welcome))
+        welcome.map(|welcome| ("welcome".into(), Some(welcome)))
     };
-    let here = (!paged(page) && stand_in.is_none()).then_some(view);
+    let chat = !centered && !paged(page) && view == View::Chat;
+    let here = whole.is_none().then_some(view);
+    let mut layers = Vec::new();
     let views = kept.views.iter().filter(|_| kept.row == row).copied();
     let views = views.filter(|v| Some(*v) != here && !(row == NEW_TASK_ROW && *v == View::Chat));
     for each in views.chain(here) {
@@ -278,16 +256,14 @@ fn main_column(app: &App, centered: bool, welcome: Option<El>) -> El {
         let on = Some(each) == here;
         layers.push(layer(key, on).children(draw(Place::View(each, row), on)));
     }
-    layers.extend(stand_in.map(|(key, page)| layer(key.into(), true).child(page)));
-    let foot = col().key("composer").w_full();
-    let foot = match task(app) {
-        _ if !chat || centered => None,
-        Some(id) => Some(
-            foot.children(app.draw_all(Place::AboveComposer(Some(id))))
-                .children(app.draw(Place::Composer(Some(id)))),
-        ),
-        None => Some(foot.children(app.draw(Place::Composer(None)))),
-    };
+    layers.extend(whole.map(|(key, page)| layer(key, true).children(page)));
+    let foot = chat.then(|| {
+        col()
+            .key("composer")
+            .w_full()
+            .children(app.draw_all(Place::AboveComposer(task(app))))
+            .children(app.draw(Place::Composer(task(app))))
+    });
     let over = centered.then(|| app.draw(Place::Over(page))).flatten();
     col()
         .w_full()
@@ -305,19 +281,6 @@ fn main_column(app: &App, centered: bool, welcome: Option<El>) -> El {
         )
         .children(foot)
         .children(over.map(|over| fill().key("over").child(over)))
-}
-
-fn centered_page(app: &App, page: Page) -> El {
-    col()
-        .key("scroll")
-        .w_full()
-        .h_full()
-        .min_h(0.0)
-        // Only ever scrolls in a window too short for the composer at its tallest.
-        .scroll(ScrollSpec::default())
-        .child(el().w_full().h(app.window.get().size.1 * CENTERED))
-        .children(app.draw(Place::Page(page)))
-        .children(app.draw_all(Place::Foot(page)))
 }
 
 #[cfg(test)]
