@@ -70,11 +70,16 @@ pub mod diff {
         Color::from_oklab(std::array::from_fn(|i| a[i] * share + b[i] * (1.0 - share)))
     }
 
+    /// What a diff is drawn on, for whoever pads one.
+    pub fn background(look: &Theme) -> Color {
+        Color::srgb(if look.dark { 0x0a0a0a } else { 0xffffff })
+    }
+
     /// `@pierre/diffs`' own colours for the Pierre theme pair, formula by formula from its style sheet.
     pub fn look(look: &Theme) -> DiffLook {
         let dark = look.dark;
         let pick = |light, dark_| Color::srgb(if dark { dark_ } else { light });
-        let (bg, fg) = (pick(0xffffff, 0x0a0a0a), super::plain(look));
+        let (bg, fg) = (background(look), super::plain(look));
         let ink = pick(0x000000, 0xffffff);
         let (add, del, modified) = (
             pick(0x18a46c, 0x07c480),

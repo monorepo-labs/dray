@@ -98,6 +98,8 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// Read a panel tab again: the panel's one Refresh button, and its shortcut.
+    Refresh(PanelTab),
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.
