@@ -290,7 +290,12 @@ fn pull_row(app: &App, row_: &InboxRow, tasks: &[&SessionIndexItem], show_repo: 
         .children(comments)
         .children(counted)
         .children(chip)
-        .child(faces::person(look, &listing.author, 16.0))
+        .child(faces::person_photo(
+            look,
+            &listing.author,
+            16.0,
+            listing.author_avatar.as_deref(),
+        ))
         .child(row().w(56.0).justify_end().child(quiet(age)));
     let e = if picked {
         e.fill(accent).no_focus_ring()
