@@ -9,9 +9,10 @@ use ade_lib::harness::Harness;
 use ade_lib::issues::{self, plugin, IssueQuery, IssueRef, IssueScope};
 use ade_lib::models::{Effort, ModelId};
 use ade_lib::sink::Sink;
+use dray_proto::{IssueCreate, Response, TrackerRequest};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Signed in as `old`, every read waits for `go` in the plugin's own folder of
@@ -55,7 +56,18 @@ const GH: &str = r#"#!/bin/sh
 case "$*" in
   *"api user"*)
     if mkdir "$HOLD/gh" 2>/dev/null; then sleep 2; echo '{"login":"ada"}'; else echo '{"login":"grace"}'; fi ;;
+  *"-X POST"*) cat "$HOLD/gh-says" >&2; exit 1 ;;
   *) echo "gh version 2.90.0" ;;
+esac
+"#;
+
+/// Signed in to gitlab.com, has every project, and fails each write in the
+/// words of `$HOLD/glab-says`.
+const GLAB: &str = r#"#!/bin/sh
+case "$*" in
+  *"auth status"*) printf 'gitlab.com\n  ✓ Logged in to gitlab.com as ada (/x/config.yml)\n' ;;
+  *"-X POST"*) cat "$HOLD/glab-says" >&2; exit 1 ;;
+  *) echo '{"iid":1}' ;;
 esac
 "#;
 
@@ -80,7 +92,7 @@ fn root() -> &'static Path {
         for dir in [&bin, &root.join("hold"), &root.join("project")] {
             std::fs::create_dir_all(dir).unwrap();
         }
-        for (name, script) in [("gh", GH), ("claude", CLAUDE), ("git", GIT)] {
+        for (name, script) in [("gh", GH), ("glab", GLAB), ("claude", CLAUDE), ("git", GIT)] {
             std::fs::write(bin.join(name), script).unwrap();
             std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
         }
@@ -247,4 +259,125 @@ async fn a_send_answers_with_the_links_as_they_are_when_it_ends() {
     let answered = sending.await.unwrap();
     ade_lib::session::manager().stop_all().await;
     assert!(answered.is_empty(), "put back a link that was removed: {answered:?}");
+}
+
+/// What `dray issue new` and `dray issue comment` answer on `tracker`.
+async fn written(tracker: &str, place: &str, issue: &str) -> [String; 2] {
+    let new = IssueCreate { tracker: Some(tracker.into()), title: "Broken login".into(), project: Some(place.into()), ..Default::default() };
+    let comment = TrackerRequest::Comment { issue: issue.into(), body: "Same here".into() };
+    let mut said = Vec::new();
+    for write in [TrackerRequest::Create(new), comment] {
+        match issues::cli::answer(write).await {
+            Response::Error { message } => said.push(message),
+            other => panic!("it went through: {other:?}"),
+        }
+    }
+    said.try_into().unwrap()
+}
+
+fn unsure(who: &str) -> [String; 2] {
+    ["created", "posted"].map(|done| format!("{who} didn't answer, so this may have been {done}. Look there before you try again."))
+}
+
+/// The words are gh 2.106's own, off a server that did each.
+#[tokio::test]
+async fn a_write_github_never_answered_may_have_gone_through() {
+    let says = root().join("hold/gh-says");
+    let url = "Post \"https://api.github.com/repos/o/r/issues\"";
+    for lost in [
+        format!("{url}: EOF"),
+        format!("{url}: read tcp 10.0.0.2:52874->140.82.112.6:443: read: connection reset by peer"),
+        "unexpected EOF".into(),
+        "gh: HTTP 502".into(),
+        "gh: HTTP 504".into(),
+    ] {
+        std::fs::write(&says, &lost).unwrap();
+        assert_eq!(written("github", "o/r", "o/r#1").await, unsure("GitHub"), "{lost}");
+    }
+    for certain in [
+        "gh: Validation Failed (HTTP 422)".into(),
+        format!("{url}: dial tcp 140.82.112.6:443: connect: connection refused"),
+        "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com".into(),
+    ] {
+        std::fs::write(&says, &certain).unwrap();
+        assert_eq!(written("github", "o/r", "o/r#1").await, [certain.clone(), certain]);
+    }
+}
+
+/// glab 1.141's own, wrapped as it wraps them.
+#[tokio::test]
+async fn a_write_gitlab_never_answered_may_have_gone_through() {
+    let says = root().join("hold/glab-says");
+    let boxed = |said: &str| format!("          \n   ERROR  \n          \n  {said}  \n\n");
+    let url = "Post \"https://gitlab.com/api/v4/projects/g%2Fp/issues\"";
+    for lost in [
+        boxed(&format!("{url}: EOF.")),
+        boxed(&format!("{url}: read tcp 10.0.0.2:50154->172.65.251.78:443: read: connection  \n  reset by peer.")),
+        boxed("unexpected EOF."),
+        "glab: HTTP 502".into(),
+    ] {
+        std::fs::write(&says, &lost).unwrap();
+        assert_eq!(written("gitlab", "gitlab.com/g/p", "gitlab.com/g/p#1").await, unsure("GitLab"), "{lost}");
+    }
+    std::fs::write(&says, "glab: Validation Failed (HTTP 422)").unwrap();
+    assert_eq!(written("gitlab", "gitlab.com/g/p", "gitlab.com/g/p#1").await, ["Validation Failed (HTTP 422)"; 2]);
+    let unsent = boxed(&format!("{url}: dial tcp 172.65.251.78:443: connect: connection refused."));
+    std::fs::write(&says, unsent).unwrap();
+    assert!(written("gitlab", "gitlab.com/g/p", "gitlab.com/g/p#1").await.iter().all(|said| said.contains("connection refused")));
+}
+
+/// A Linear that answers every read, and each write as `how` says.
+fn linear(how: &'static Mutex<&'static str>) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for tcp in listener.incoming() {
+            let mut tcp = tcp.unwrap();
+            let mut asked = Vec::new();
+            let mut some = [0; 4096];
+            // One JSON object, whose last byte closes it.
+            while !asked.ends_with(b"}") {
+                let n = tcp.read(&mut some).unwrap();
+                asked.extend_from_slice(&some[..n]);
+            }
+            let asked = String::from_utf8_lossy(&asked).into_owned();
+            let how = *how.lock().unwrap();
+            let write = asked.contains("mutation");
+            let (status, body, cut) = match how {
+                "hangs up" if write => continue,
+                "reads fail" if !write => continue,
+                "cut" if write => ("200 OK", r#"{"data":{"issueCreate":{"succ"#, 90),
+                "gateway" if write => ("504 Gateway Timeout", "<html>", 0),
+                "refuses" if write => ("200 OK", r#"{"data":null,"errors":[{"message":"Title is too long"}]}"#, 0),
+                _ => (
+                    "200 OK",
+                    r#"{"data":{"viewer":{"id":"u","name":"Ada","organization":{"name":"Acme"}},"teams":{"nodes":[{"id":"t","key":"DRA","name":"Dray"}]},"issues":{"nodes":[{"id":"i","identifier":"DRA-1","title":"x","state":{"id":"s","name":"Todo","type":"unstarted"}}]}}}"#,
+                    0,
+                ),
+            };
+            let _ = write!(tcp, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len() + cut);
+        }
+    });
+    url
+}
+
+#[tokio::test]
+async fn a_write_linear_never_answered_may_have_gone_through() {
+    static HOW: Mutex<&str> = Mutex::new("");
+    root();
+    std::env::set_var("DRAY_LINEAR_API", linear(&HOW));
+    issues::connect_linear("lin_api_fake".into()).await.unwrap();
+
+    for lost in ["hangs up", "cut", "gateway"] {
+        *HOW.lock().unwrap() = lost;
+        assert_eq!(written("linear", "DRA", "DRA-1").await, unsure("Linear"), "{lost}");
+    }
+    *HOW.lock().unwrap() = "refuses";
+    assert_eq!(written("linear", "DRA", "DRA-1").await, ["Title is too long"; 2]);
+    // The reads ahead of the write, so nothing was sent.
+    *HOW.lock().unwrap() = "reads fail";
+    assert_eq!(written("linear", "DRA", "DRA-1").await, ["Could not reach Linear."; 2]);
+    std::env::set_var("DRAY_LINEAR_API", "http://127.0.0.1:1");
+    assert_eq!(written("linear", "DRA", "DRA-1").await, ["Could not reach Linear."; 2]);
 }

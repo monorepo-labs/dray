@@ -35,20 +35,42 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 /// The key travels in `Authorization` bare, not as a `Bearer` — that is how
 /// Linear takes a *personal* key, and the OAuth spelling is refused.
 async fn query(key: &str, document: &str, variables: Value) -> Result<Value, IssueUnavailable> {
+    let (status, body) = post(key, document, variables).await.map_err(|e| IssueUnavailable::Offline(e.to_string()))?;
+    read(status, body.unwrap_or_default())
+}
+
+/// [`query`] for a write a second try would do twice: `Offline` only where it
+/// went out and nothing whole came back.
+async fn write(key: &str, document: &str, variables: Value) -> Result<Value, IssueUnavailable> {
+    match post(key, document, variables).await {
+        Err(e) if e.is_connect() => Err(IssueUnavailable::Offline(e.to_string()).unsent("Linear")),
+        Err(e) => Err(IssueUnavailable::Offline(e.to_string())),
+        Ok((status, body)) if matches!(status.as_u16(), 502 | 504) || (status.is_success() && body.is_none()) => {
+            Err(IssueUnavailable::Offline(format!("Linear answered {status} and nothing to read")))
+        }
+        Ok((status, body)) => read(status, body.unwrap_or_default()),
+    }
+}
+
+fn api() -> String {
+    std::env::var("DRAY_LINEAR_API").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| API.into())
+}
+
+/// Sends one document, answering its body where that is whole and JSON.
+async fn post(key: &str, document: &str, variables: Value) -> Result<(reqwest::StatusCode, Option<Value>), reqwest::Error> {
     let response = crate::http()
-        .post(API)
+        .post(api())
         .timeout(TIMEOUT)
         .header("Authorization", key)
         .json(&json!({ "query": document, "variables": variables }))
         .send()
-        .await
-        .map_err(|e| IssueUnavailable::Offline(e.to_string()))?;
+        .await?;
+    Ok((response.status(), response.json().await.ok()))
+}
 
-    let status = response.status();
-    // Read before branching on the status: an error body is where Linear says
-    // *why*, and a 400 with a readable sentence beats "400" on its own.
-    let body: Value = response.json().await.unwrap_or(Value::Null);
-
+/// The status and body are read together: an error body is where Linear says
+/// *why*, and a 400 with a readable sentence beats "400" on its own.
+fn read(status: reqwest::StatusCode, body: Value) -> Result<Value, IssueUnavailable> {
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
         return Err(IssueUnavailable::Unauthorized);
     }
@@ -539,13 +561,13 @@ pub async fn create_issue(key: &str, new: &NewIssue) -> Result<Issue, IssueUnava
         return Err(IssueUnavailable::Other("Linear issues have no type.".into()));
     }
     let priority = new.level()?;
-    let places = query(key, PLACES, json!({})).await?;
+    let places = query(key, PLACES, json!({})).await.map_err(|e| e.unsent("Linear"))?;
     let (team, project) = place(&places, new.team(), new.project()).map_err(IssueUnavailable::Other)?;
     let labels = if new.labels.is_empty() {
         Vec::new()
     } else {
         let any: Vec<Value> = new.labels.iter().map(|l| json!({ "name": { "eqIgnoreCase": l } })).collect();
-        let found = query(key, LABELS, json!({ "filter": { "or": any } })).await?;
+        let found = query(key, LABELS, json!({ "filter": { "or": any } })).await.map_err(|e| e.unsent("Linear"))?;
         label_ids(&found, &new.labels, &team).map_err(IssueUnavailable::Other)?
     };
 
@@ -562,7 +584,7 @@ pub async fn create_issue(key: &str, new: &NewIssue) -> Result<Issue, IssueUnava
         input["labelIds"] = json!(labels);
     }
 
-    let data = query(key, CREATE, json!({ "input": input })).await?;
+    let data = write(key, CREATE, json!({ "input": input })).await?;
     if data.pointer("/issueCreate/success").and_then(Value::as_bool) != Some(true) {
         return Err(IssueUnavailable::Other("Linear refused the issue.".into()));
     }
@@ -573,9 +595,9 @@ pub async fn create_issue(key: &str, new: &NewIssue) -> Result<Issue, IssueUnava
 pub async fn comment_issue(key: &str, identifier: &str, id: Option<&str>, body: &str) -> Result<(), IssueUnavailable> {
     let id = match id.filter(|id| is_stable_id(id)) {
         Some(id) => id.to_string(),
-        None => get_issue(key, identifier, None).await?.issue.id,
+        None => get_issue(key, identifier, None).await.map_err(|e| e.unsent("Linear"))?.issue.id,
     };
-    let data = query(key, COMMENT, json!({ "input": { "issueId": id, "body": body } })).await?;
+    let data = write(key, COMMENT, json!({ "input": { "issueId": id, "body": body } })).await?;
     match data.pointer("/commentCreate/success").and_then(Value::as_bool) {
         Some(true) => Ok(()),
         _ => Err(IssueUnavailable::Other("Linear refused the comment.".into())),

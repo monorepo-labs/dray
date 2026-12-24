@@ -90,11 +90,13 @@ fn unavailable(message: String) -> IssueUnavailable {
     }
 }
 
-/// Posts `body` to `route`, once.
+/// Posts `body` to `route`, once. `Offline` only where nobody knows whether it
+/// landed.
 async fn post(route: &str, body: &Value) -> Result<Value, IssueUnavailable> {
     let dir = neutral_dir().await?;
     let args = ["api", "-X", "POST", route, "--input", "-"];
-    parse(&github::gh_with(&dir, &args, &body.to_string()).await.map_err(unavailable)?)
+    let made = github::gh_with(&dir, &args, &body.to_string()).await;
+    parse(&made.map_err(|e| if github::unanswered(&e) { IssueUnavailable::Offline(e) } else { unavailable(e) })?)
 }
 
 /// The `--json` field that lists an issue's linked pull requests. An older

@@ -1657,9 +1657,34 @@ fn on_machine(session: &SessionSummary) -> String {
 /// One request, one response, connection closed. With `--machine` the request
 /// rides inside `on_machine`, and this machine's server carries it there.
 fn send(request: Request) -> Result<Response, String> {
+    Ok(send_once(request)?)
+}
+
+/// A request with no answer.
+struct Lost {
+    why: String,
+    /// It went out whole, so it may have been carried out.
+    sent: bool,
+}
+
+impl From<String> for Lost {
+    fn from(why: String) -> Lost {
+        Lost { why, sent: false }
+    }
+}
+
+impl From<Lost> for String {
+    fn from(lost: Lost) -> String {
+        lost.why
+    }
+}
+
+/// [`send`], telling a request that may have been carried out from one that
+/// was not.
+fn send_once(request: Request) -> Result<Response, Lost> {
     let endpoint = dray_proto::endpoint().ok_or_else(|| {
         report::noted("no_home");
-        "could not work out where Dray is listening"
+        "could not work out where Dray is listening".to_string()
     })?;
     let request = match MACHINE.get() {
         Some(machine) => Request::OnMachine(OnMachine { machine: machine.clone(), request: Box::new(request) }),
@@ -1746,7 +1771,7 @@ fn served_by_this_user(pipe: &std::fs::File) -> bool {
 }
 
 /// [`send`] to a socket the caller names.
-fn send_to(endpoint: &str, request: Request) -> Result<Response, String> {
+fn send_to(endpoint: &str, request: Request) -> Result<Response, Lost> {
     let answer = exchange(endpoint, request);
     match &answer {
         Ok(Response::Error { .. }) => report::noted("refused"),
@@ -1758,7 +1783,7 @@ fn send_to(endpoint: &str, request: Request) -> Result<Response, String> {
 }
 
 /// One request and its answer over a fresh connection.
-fn exchange(endpoint: &str, request: Request) -> Result<Response, String> {
+fn exchange(endpoint: &str, request: Request) -> Result<Response, Lost> {
     let mut stream = connect(endpoint).map_err(|e| {
         report::noted(match e.kind() {
             ErrorKind::NotFound | ErrorKind::ConnectionRefused => "unreachable",
@@ -1785,16 +1810,17 @@ fn exchange(endpoint: &str, request: Request) -> Result<Response, String> {
     let mut response = String::new();
     BufReader::new(&stream)
         .read_line(&mut response)
-        .map_err(|e| lost("read the response", e))?;
+        .map_err(|e| Lost { why: lost("read the response", e), sent: true })?;
 
     if response.trim().is_empty() {
         report::noted("connection_lost");
-        return Err("Dray closed the connection without answering.".into());
+        return Err(Lost { why: "Dray closed the connection without answering.".into(), sent: true });
     }
 
     serde_json::from_str(&response).map_err(|e| {
         report::noted("protocol");
-        format!("could not parse the response: {e}")
+        // Cut off, it is no answer; whole, it is one this build can't read.
+        Lost { sent: e.is_eof(), why: format!("could not parse the response: {e}") }
     })
 }
 
