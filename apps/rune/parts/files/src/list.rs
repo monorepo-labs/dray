@@ -241,17 +241,17 @@ pub fn list(app: &App, key: &str) -> El {
 /// What the filter found, best first.
 fn found(app: &App, key: &str) -> El {
     let look = app.look();
+    let found_key = format!("found:{key}");
     let list = col()
-        .key("found")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .py(4.0)
         .scroll(ScrollSpec::default());
     let Some(view) = view(app, key).filter(|v| !v.matches.is_empty()) else {
-        return list.child(note_line(app, "No files match."));
+        return look.scroll_box(found_key, list.child(note_line(app, "No files match.")));
     };
-    list.children(view.matches.iter().enumerate().map(|(i, found)| {
+    let rows = view.matches.iter().enumerate().map(|(i, found)| {
         let (hover, press) = (key.to_string(), key.to_string());
         let accent = look.var("--sidebar-accent");
         let name = text(found.name.clone())
@@ -296,7 +296,8 @@ fn found(app: &App, key: &str) -> El {
             }
         })
         .on_press(move |app: &mut App, tx: &mut Tx| pick(app, &press, i, tx))
-    }))
+    });
+    look.scroll_box(found_key, list.children(rows))
 }
 
 /// A bare 14px glyph that lights under the pointer.

@@ -1,0 +1,168 @@
+diff --git a/unix/x11/events/input.rs b/unix/x11/events/input.rs
+index a038bd8004..c6ac82ddd4 100644
+--- a/unix/x11/events/input.rs
++++ b/unix/x11/events/input.rs
+@@ -21,6 +21,7 @@ use super::super::input::{
+ };
+ use super::super::make_window_id;
+ use super::super::window::X11WindowInner;
++use super::super::xim::XimDrainedEvent;
+ use super::X11EventProcessor;
+ 
+ impl X11EventProcessor {
+@@ -34,9 +35,23 @@ impl X11EventProcessor {
+         if !windows.contains_key(&ev.event) {
+             return;
+         }
++        // Moving the caret may have left an answer to an earlier key in libX11's queue, and
++        // `XFilterEvent` would take this key for it and let it past. Read the answers first.
++        self.collect_xim_queue();
+         if self.xim.as_mut().is_some_and(|xim| xim.filter_key_event(ev, pressed)) {
+             return;
+         }
++        // The IM let this key by (it was just turned off, say) with answers still to deliver.
++        if !self.pending_xim_drained.is_empty() {
++            let key = XimDrainedEvent::ReplayedKey {
++                window: ev.event,
++                keycode: u32::from(ev.detail),
++                pressed,
++                state: u16::from(ev.state),
++            };
++            self.pending_xim_drained.push_back((key, self.ime_generation(ev.event)));
++            return;
++        }
+         if ev.detail != 0 && !self.composing_windows.contains(&ev.event) {
+             push_xkb_key_event_with_state(
+                 &mut self.xkb,
+diff --git a/unix/x11/events/mod.rs b/unix/x11/events/mod.rs
+index 5343c947f2..88c0cadd41 100644
+--- a/unix/x11/events/mod.rs
++++ b/unix/x11/events/mod.rs
+@@ -109,7 +109,7 @@ impl X11EventProcessor {
+         }
+     }
+ 
+-    fn ime_generation(&self, window: u32) -> u64 {
++    pub(super) fn ime_generation(&self, window: u32) -> u64 {
+         self.ime_generations.get(&window).copied().unwrap_or(0)
+     }
+ 
+diff --git a/unix/x11/xim/ffi.rs b/unix/x11/xim/ffi.rs
+index 90efdd08d5..1ef0ee904c 100644
+--- a/unix/x11/xim/ffi.rs
++++ b/unix/x11/xim/ffi.rs
+@@ -182,6 +182,26 @@ unsafe impl Send for XlibFfi {}
+ unsafe impl Sync for XlibFfi {}
+ 
+ impl XlibFfi {
++    /// Whether this is libX11 1.8.10 or later, which looks up the oldest commit rather than the
++    /// newest. Nothing it exports says so. A setting that came with the change does.
++    pub(crate) fn commits_oldest_first(&self) -> bool {
++        static NEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++        *NEW.get_or_init(|| {
++            // SAFETY: `dladdr` only fills `at`, whose name is a C string while the library is open.
++            let file = unsafe {
++                let mut at: libc::Dl_info = std::mem::zeroed();
++                let here = self.XFilterEvent as *const c_void;
++                if libc::dladdr(here, &mut at) == 0 || at.dli_fname.is_null() {
++                    return false;
++                }
++                std::ffi::CStr::from_ptr(at.dli_fname).to_owned()
++            };
++            let setting = b"LIBX11_ENABLE_FABRICATED_ORDER";
++            std::fs::read(std::path::Path::new(file.to_string_lossy().as_ref()))
++                .is_ok_and(|lib| lib.windows(setting.len()).any(|w| w == setting))
++        })
++    }
++
+     /// Attempts to load `libX11.so.6` (or `libX11.so`) at runtime via `rune-unix`.
+     pub(crate) fn load() -> Option<Self> {
+         // SAFETY: Opening the standard system X11 shared library.
+diff --git a/unix/x11/xim/mod.rs b/unix/x11/xim/mod.rs
+index 81b6cdddea..20d1187135 100644
+--- a/unix/x11/xim/mod.rs
++++ b/unix/x11/xim/mod.rs
+@@ -706,6 +706,8 @@ impl XimManager {
+     pub(crate) fn drain_xim_events(&mut self) -> Vec<XimDrainedEvent> {
+         self.inner.sync_im_lifecycle();
+         let mut out = Vec::new();
++        // Where the answers now coming off the head of the queue began in `out`.
++        let mut answers: Option<usize> = None;
+         let mut processed = false;
+         // SAFETY: `self.inner.display` is a live `Display*`.
+         while unsafe { (self.inner.xlib.XPending)(self.inner.display) } > 0 {
+@@ -713,18 +715,29 @@ impl XimManager {
+             let mut xev = XEvent::default();
+             // SAFETY: `XPending > 0` guarantees `XNextEvent` reads without blocking.
+             unsafe { (self.inner.xlib.XNextEvent)(self.inner.display, &mut xev) };
+-            // SAFETY: `xev` was populated by `XNextEvent` on `self.inner.display`; passing `0`
+-            // tells Xlib to route against `xev.xany.window`. Every event (including replayed
+-            // `KeyPress`/`KeyRelease` from `XPutBackEvent`) must pass through `XFilterEvent` so
+-            // Xlib clears `IS_FABRICATED`/`fabricated_serial` and queues `XIM_SYNC_REPLY`.
+-            let filtered = unsafe { (self.inner.xlib.XFilterEvent)(&mut xev, 0) != 0 };
+-            if filtered {
+-                self.inner.sync_im_lifecycle();
+-                continue;
+-            }
+             // SAFETY: Reading `xev.type_` is always valid for any `XEvent` union variant.
+             let ty = unsafe { xev.type_ };
+-            if ty == ffi::KeyPress || ty == ffi::KeyRelease {
++            // This display selects no key events, so every key here is an answer libX11 put back.
++            // It puts each at the head, so several read during one wait (`XSetICValues` for the
++            // caret) come off newest first. It also flags that an answer waits, not how many:
++            // `XFilterEvent` knows the first one, and would send the others to the IM again.
++            let is_key = ty == ffi::KeyPress || ty == ffi::KeyRelease;
++            if !is_key && let Some(first) = answers.take() {
++                self.oldest_first(&mut out[first..]);
++            }
++            if !is_key || answers.is_none() {
++                // SAFETY: `xev` was populated by `XNextEvent` on `self.inner.display`; passing `0`
++                // tells Xlib to route against `xev.xany.window`. The first replayed key must pass
++                // through `XFilterEvent` so Xlib clears `IS_FABRICATED`/`fabricated_serial` and
++                // queues `XIM_SYNC_REPLY`.
++                let filtered = unsafe { (self.inner.xlib.XFilterEvent)(&mut xev, 0) != 0 };
++                if filtered {
++                    self.inner.sync_im_lifecycle();
++                    continue;
++                }
++            }
++            if is_key {
++                answers.get_or_insert(out.len());
+                 // SAFETY: `ty` is `KeyPress` or `KeyRelease`, so `xev.key` is active.
+                 let mut key = unsafe { xev.key };
+                 let win = key.window as u32;
+@@ -748,6 +761,9 @@ impl XimManager {
+             }
+             self.inner.sync_im_lifecycle();
+         }
++        if let Some(first) = answers {
++            self.oldest_first(&mut out[first..]);
++        }
+         if processed {
+             // SAFETY: `self.inner.display` is a live `Display*`; flush any queued `XIM_SYNC_REPLY`
+             // or protocol reply packets before the event loop sleeps in `poll()`.
+@@ -757,6 +773,24 @@ impl XimManager {
+     }
+ }
+ 
++impl XimManager {
++    /// Puts a run of answers, read newest first, in the order the IM gave them.
++    fn oldest_first(&self, run: &mut [XimDrainedEvent]) {
++        run.reverse();
++        // From 1.8.10 libX11 hands out committed texts oldest first whichever event asks, so
++        // those were in order already.
++        let mut texts: Vec<_> =
++            run.iter_mut().filter(|e| matches!(e, XimDrainedEvent::Commit(..))).collect();
++        let half = texts.len().div_ceil(2);
++        if texts.len() > 1 && self.inner.xlib.commits_oldest_first() {
++            let (front, back) = texts.split_at_mut(half);
++            for (a, b) in front.iter_mut().zip(back.iter_mut().rev()) {
++                std::mem::swap(*a, *b);
++            }
++        }
++    }
++}
++
+ impl Drop for XimManager {
+     fn drop(&mut self) {
+         self.inner.unregister_instantiate_cb();

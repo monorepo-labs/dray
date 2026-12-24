@@ -91,7 +91,7 @@ fn a_pick_that_names_no_project_stamps_nothing() {
 #[test]
 fn a_removed_project_hands_the_pick_to_the_newest_left() {
     let mut store = store();
-    store.remove_project("/dray");
+    store.remove_project("/dray", Box::new(|_, _| {}));
     let left = json!([project("/web", "2026-01-02T00:00:00.000Z", None)]);
     run(&mut store, |_, cmd, _| {
         if cmd == "remove_project" {
@@ -102,7 +102,7 @@ fn a_removed_project_hands_the_pick_to_the_newest_left() {
     });
     assert_eq!(paths(&store), ["/web"]);
     assert_eq!(store.project.as_deref(), Some("/web"));
-    store.remove_project("/web");
+    store.remove_project("/web", Box::new(|_, _| {}));
     let (_, said) = run(&mut store, |_, _, _| Err("no".into()));
     assert_eq!(said, ["error: no"]);
     assert_eq!(store.project.as_deref(), Some("/web"));

@@ -78,7 +78,7 @@ pub fn pane(app: &App, id: &str, cwd: &str, file: Option<(&ChangeSet, &ChangedFi
         let read = held(app).reads.files.get(&spot);
         let code = drawn(app, spot, read, format!("changes/pane/{id}"), Some(split));
         let at = read.filter(|r| r.loaded.is_some()).map(|r| &r.scroll);
-        scroller(format!("changes/diff/{id}"), at).child(code)
+        scroller(look, format!("changes/diff/{id}"), at, [code])
     };
     frame()
         .child(effect)

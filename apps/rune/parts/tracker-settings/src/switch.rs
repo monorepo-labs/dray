@@ -4,7 +4,7 @@
 
 use rune::{El, Side, Tx, col, icon, row, text};
 use ui_base::icons::{Ink, lucide};
-use ui_base::kit::{At, Button, Entry, Item, Menu, Variant};
+use ui_base::kit::{At, Button, Entry, Item, Menu, Variant, menu_trigger};
 use ui_base::{Action, App, fade, type_};
 use ui_issues::{Issues, OnIssues, account_line, page_tracker, set_issue_tracker, tracker_icon};
 
@@ -35,7 +35,9 @@ pub fn draw(app: &App) -> Option<El> {
         .build(look)
         .px(8.0)
         .ml(-4.0);
-    Some(button.on_press(|app: &mut App| app.open_menu(KEY, At::Key(KEY.into(), Side::Bottom))))
+    Some(menu_trigger(button, |app: &mut App, _| {
+        app.open_menu(KEY, At::Key(KEY.into(), Side::Bottom))
+    }))
 }
 
 fn entry(app: &App, issues: &Issues, tracker: &OnIssues, on: bool) -> Entry<App> {
