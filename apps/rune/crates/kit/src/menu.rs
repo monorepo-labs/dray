@@ -404,7 +404,7 @@ pub fn menus_close_on_blur<S: 'static>(root: El) -> El {
 /// A frame keyed `key` over a window that still answers: it takes focus as it
 /// comes up, and closes on Escape or on a press outside it, which lands on what
 /// it hit. The trigger closes it itself.
-pub(crate) fn passing<S: 'static>(surface: El, key: &str, trigger: String, close: Rc<dyn Fn(&mut S, &mut Tx)>) -> El {
+pub(crate) fn passing<S: 'static>(surface: El, key: &str, trigger: String, close: Act<S>) -> El {
     let (own, inside, escape) = (key.to_owned(), key.to_owned(), close.clone());
     surface
         .on_mount(move |_: &mut S, tx: &mut Tx| tx.focus(own.clone(), tx.focus_visible()))

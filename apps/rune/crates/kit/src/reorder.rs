@@ -319,11 +319,13 @@ pub struct Move<'a> {
 type At<S> = Rc<dyn Fn(&mut S) -> &mut Reorder>;
 type OnMove<S> = Rc<dyn Fn(&mut S, &mut Tx, Move) -> bool>;
 type Click<S> = Rc<dyn Fn(&mut S, &mut Tx, &str)>;
-type Over<S> = Rc<dyn Fn(&mut S, &mut Tx, &str, Option<[f32; 2]>) -> bool>;
+/// Where the pointer is, while it is past the far edge.
+type Past = Option<[f32; 2]>;
+type Over<S> = Rc<dyn Fn(&mut S, &mut Tx, &str, Past) -> bool>;
 
 struct Leave<S> {
     over: Over<S>,
-    drop: Rc<dyn Fn(&mut S, &mut Tx, &str)>,
+    drop: Click<S>,
 }
 
 /// What one list's items do when dragged.
