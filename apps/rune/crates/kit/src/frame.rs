@@ -73,23 +73,30 @@ pub fn window_controls<S: 'static>(look: &Look, maximized: bool) -> Option<El> {
 /// the window's buttons it would run up under them, so there it stays down and
 /// wears one lit tab that stops short of them.
 pub fn tall_sheet(look: &Look, content: El) -> El {
-    let shaped = |corners: [f32; 4]| {
+    // Clipped inside, since a clip takes an element's own shadow with it.
+    let shaped = |corners: [f32; 4], content: El| {
+        let inside = col()
+            .w_full()
+            .h_full()
+            .corners(corners)
+            .clip_corners(corners)
+            .child(content);
         shadows(col(), look.shadow("--shadow-sheet"))
             .grow(1.0)
             .min_h(0.0)
             .w_full()
             .corners(corners)
             .fill(look.sheet())
-            .clip_corners(corners)
+            .child(inside)
     };
     let r = radius::SHEET;
     let column = col().grow(1.0).min_w(0.0).h_full().pr(EDGE).pb(EDGE);
     let Some(trail) = CONTROLS_TRAIL else {
-        return column.pt(EDGE).child(shaped([r; 4]).pt(TITLEBAR - EDGE).child(content));
+        return column.pt(EDGE).child(shaped([r; 4], content.pt(TITLEBAR - EDGE)));
     };
     column
         .pt(TITLEBAR)
-        .child(shaped([0.0, r, r, r]).child(content))
+        .child(shaped([0.0, r, r, r], content))
         .child(page_tab(look).pin(Some(-1.0), Some(2.0 - ROOM), Some(trail - 4.0 - ROOM), None))
 }
 
@@ -134,7 +141,13 @@ fn page_tab(look: &Look) -> El {
     };
     let at = |d: f32| d / R;
     let flare = el()
-        .pin(None, Some(ROOM + TALL - R), Some(ROOM - R), None)
+        // Over light's side line, which has not faded out by the foot as dark's has.
+        .pin(
+            None,
+            Some(ROOM + TALL - R),
+            Some(ROOM - R + if look.dark { 0.0 } else { 1.0 }),
+            None,
+        )
         .size(R, R)
         .radial_gradient(
             [1.0, 0.0],
