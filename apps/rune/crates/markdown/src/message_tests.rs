@@ -15,6 +15,7 @@ struct Hears;
 struct Heard {
     /// What a message is given, for a scene that is only a `fn`.
     source: String,
+    streaming: bool,
     opener: &'static str,
     opened: Vec<String>,
     viewed: Vec<(Vec<Shown>, usize)>,
@@ -48,6 +49,7 @@ fn message(app: &App) -> El {
     let said = Markdown::new("m", heard.source.clone())
         .paths(Paths::Found)
         .whose(whose)
+        .streaming(heard.streaming)
         .on_open(move |app, path, _, _| app.part_mut::<Heard>().opened.push(format!("{who} {path}")))
         .render(app);
     col().w_full().child(said)
@@ -202,4 +204,20 @@ fn a_fold_opens_and_stays_open_out_of_sight() {
     w.update(|_, _| {});
     wait(&mut w);
     assert!(w.find("m/2/copy").is_some());
+}
+
+#[test]
+fn a_growing_block_keeps_its_newest_line_in_view() {
+    let mut w = window("```ts\nline 0\n".into());
+    w.state.part_mut::<Heard>().streaming = true;
+    let mut grow = |to: usize| {
+        let lines: String = (0..to).map(|n| format!("line {n}\n")).collect();
+        w.state.part_mut::<Heard>().source = format!("```ts\n{lines}");
+        w.update(|_, _| {});
+        wait(&mut w);
+        w.scroll_offset_f64("m/1/scroll").map_or(0.0, |(_, y)| y)
+    };
+    assert_eq!(grow(10), 0.0);
+    let (past, further) = (grow(25), grow(40));
+    assert!(past > 0.0 && further > past, "{past} {further}");
 }

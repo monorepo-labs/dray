@@ -48,14 +48,15 @@ impl Draw<'_> {
         let scroll = col().key(format!("{id}/scroll")).w_full();
         let inside = col().padding(PAD).child(text);
         let height = shown.split('\n').count() as f32 * type_::CODE.line_height + 2.0 * PAD;
-        let scroll = if height > TALLEST {
-            // One still being written keeps its newest line in view.
+        let scroll = if height > TALLEST || self.streaming {
+            // One still being written keeps its newest line in view, from before
+            // it has more than fits: Rune holds a list to its end only from then.
             let spec = if self.streaming {
                 ScrollSpec::stick_bottom()
             } else {
                 ScrollSpec::default()
             };
-            let scroll = scroll.h(TALLEST).scroll(spec).scroll_xy().child(inside);
+            let scroll = scroll.h(height.min(TALLEST)).scroll(spec).scroll_xy().child(inside);
             scroll.scroll_bars_xy_styled(bar, bar.horizontal())
         } else {
             scroll.scroll_x().child(inside).scroll_bar_styled(bar.horizontal())

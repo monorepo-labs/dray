@@ -719,8 +719,10 @@ impl<'d, 'a> Flow<'d, 'a> {
         if open {
             blocks.extend(body);
         }
-        let below = self.root_gap();
-        self.push(blocks, 0.0, below);
+        // Its own box, or opening it would move what stands below it along.
+        let (stack, below) = (stack(blocks), self.root_gap());
+        let fold = col().key(id).w_full().children(stack.rows);
+        self.blocks.push(Block::new(fold, stack.top, stack.bottom.max(below)));
     }
 
     fn inline(&mut self, e: &Element, ink: Ink) {
