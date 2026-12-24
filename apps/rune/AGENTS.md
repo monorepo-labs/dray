@@ -1,6 +1,6 @@
 # Working on the Rune app
 
-Dray's desktop app, drawn natively by [Rune](https://github.com/anomalyco/rune). It must look and act exactly like the React app in `apps/desktop`. It owns no server: it attaches to a running `dray-serve`, as the phones do.
+Dray's desktop app, drawn natively by [Rune](https://github.com/anomalyco/rune). It must look and act exactly like the React app in `apps/desktop`. A debug build owns no server: it attaches to a running `dray-serve`, as the phones do. An installed one keeps its own ([packaging](packaging/README.md#the-server)).
 
 You were given one job from [PARTS.md](PARTS.md). Read that section, its notes in `port/`, then this file.
 
