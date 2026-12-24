@@ -83,7 +83,12 @@ Files: `App.css` `hooks/useGlass.ts` `hooks/useTheme.ts` `lib/theme.ts` `lib/zoo
 
 `crates/base` · needs `wire` `store-index` `store-chats` `theme` `kit-controls` · [cases](port/base.md) · 6,946 lines
 
-The registry, the root and what `App.tsx` decides. **The skeleton is here.** Left: the crash screen, jump badges, formatters. `App.tsx`'s own jobs are split among the parts by the table in the notes; each owner takes its rows.
+The registry, the root and what `App.tsx` decides. **Done**: shortcuts and their rebinding, digit rows, jump badges, opening from a notice, the crash screen, formatters. `App.tsx`'s own jobs are split among the parts by the table in the notes; each owner takes its rows.
+
+- **A shortcut reaches the parts before a focused field.** In order: a digit row, `Part::key_first`, then `Part::key`. One nobody claims goes on to the field, so claim only what is on screen. `pressed` is already false where something covers the shell.
+- `Action::Go(Page::NewTask)` is the way to New Task, never `nav.page`: it is what makes a notice still being looked up give way.
+- Left: dates in the system's own locale (they read as en-US). On a Mac a shortcut on ⌥ and an accent key (⌥N, ⌥E) records but does not fire: Rune tells only a focused element of that key.
+- `#2594` brings `App::poll`. Whichever of the two merges second calls it from `App::settle`, or delayed tooltips never end.
 
 Files: `App.tsx` `main.tsx` `components/CrashScreen.tsx` `hooks/useHotkey.ts` `hooks/useShortcuts.ts` `hooks/useLocalStorage.ts` `lib/shortcuts.ts` `lib/digitChords.ts` `lib/platform.ts` `lib/format.ts` `lib/channel.ts` `lib/openPage.ts`
 
@@ -193,6 +198,8 @@ Files: `hooks/useReachableSessions.ts` `hooks/useDrafts.ts` `lib/projectGroups.t
 
 Transcripts: load, page, stream, evict, send, queue, reconnect. **Load, paging, streaming, open cards and reconnect work.** Left: send and queue, eviction, kept copies, forks, early events. Also `rowId`'s hand-over, from a prompt drawn as it is sent to the one the server logs: a turn's key is made in `crates/turns/src/turn.rs` (`Open::new` in `turns()`), which needs a way to be told the older id, or the row remounts.
 
+From `base`: opening a deleted task from anywhere but a notice should go back to the last one; `App::open_notice` says "Session not found." and moves nobody.
+
 Files: `hooks/useSessions.ts` `hooks/useStreamingBlock.ts` `hooks/useChatSession.ts` `hooks/useHoverPrefetch.ts` `hooks/useOlderWrites.ts` `lib/earlyEvents.ts` `lib/provisional.ts` `lib/lostSends.ts` `lib/liveChunks.ts` `lib/olderPages.ts` `lib/olderMedia.ts` `lib/keptTranscripts.ts` `lib/cloudTranscripts.ts`
 
 ### machines
@@ -210,6 +217,8 @@ Files: `lib/servers.ts` `lib/serverCache.ts` `lib/heldAnswers.ts` `lib/heldFlags
 `crates/editor` · needs `text` `kit-controls` · [cases](port/composer.md) · 1,207 lines
 
 The rich text field: chips, paste, undo, IME, history. React fights `contenteditable`; Rune has `TextEdit` with inline boxes. The composer, reply box and issue comments all sit on it.
+
+From `base`: copying a selection over an `@name` chip copies its path (`lib/chipCopy.ts`).
 
 Files: `components/composer/RichInput.tsx` `lib/richDom.ts` `lib/richText.ts` `lib/chipCopy.ts` `lib/composerFocus.ts`
 
@@ -309,6 +318,8 @@ What only the OS does: the native menu, single instance, deep links, dock badge,
 
 It never starts the server or loads it in `launchd`: this app attaches to one. It only stops it, for *Quit and stop sessions*. Left, each waiting on another job: `set_present` to other machines (the wire holds one server), and the server's calls back into the app (`show_session`, `app_selection`), which need the wire to say it is a host.
 
+From `base`: `App::act(Action::OpenNotice(id))` does what `banner::activated` does and also leaves a page the banner was pressed over. After a crash's Reload `Part::window` does not run again, so its state must be handed over in `Part::reloaded`, or the dock badge and the saved window place stop.
+
 Files: `hooks/useDockBadge.ts` `lib/attention.ts` `lib/presence.ts`
 
 ## Wave 2: the screens
@@ -332,6 +343,8 @@ Files: `components/layout/AppShell.tsx` `components/layout/WindowControls.tsx` `
 `parts/sidebar` (`list` `row` `menu`) · needs `store-index` `faces` `prs` · [cases](port/sidebar.md) · 3,815 lines
 
 The task list: rows, stages, rails, menus, search, settled, drafts. **Works bar drafts, subtasks and PR marks.**
+
+From `base`: draw `app.jump_badge(id)` in a row and hide what it covers, and answer `Part::jump_rows` with the order drawn. Take `Part::escape`, which closes drafts, then settled. `App::selected` is the task on screen or under a page.
 
 Files: `components/Sidebar.tsx` `components/LineageRails.tsx`
 
@@ -393,6 +406,8 @@ Files: `components/chat/PermissionRequest.tsx` `components/chat/QuestionRequest.
 
 The composer: send, stop, drafts, the context ring, the toolbar. At launch it puts back the prompts `cloud` kept through a quit: `app.cloud.take_held()`, joined on with `join_draft` (`App.tsx`'s `takeHeld`).
 
+From `base`: a prompt carries `device` and `sentAt`: `ui_base::platform::DEVICE` and `platform::local_now()`.
+
 Files: `components/ChatInput.tsx` `components/composer/SendButton.tsx` `components/composer/ComposerToolbar.tsx` `components/composer/AttachLine.tsx` `components/composer/ContextMeter.tsx` `components/composer/TaskStatus.tsx` `hooks/useDraft.ts` `hooks/useComposerPrefs.ts` `lib/sendLine.ts` `lib/promptSuggestions.ts`
 
 ### attachments
@@ -418,6 +433,8 @@ Files: `components/composer/ModelSelector.tsx` `components/composer/ModelLibrary
 `parts/mentions` · needs `kit-lists` `editor` `text` `issue-data` `prs` · [cases](port/mentions.md) · 998 lines
 
 The composer's `/` `@` `#` `&` menus.
+
+From `base`: the `#` menu takes ⇧Tab and the rest of its own keys in `Part::key_first`, or a shortcut on the same chord has them.
 
 Files: `components/composer/BotMentionMenu.tsx` `components/composer/FileMentionMenu.tsx` `components/composer/IssueMentionMenu.tsx` `components/composer/SessionMentionMenu.tsx` `components/composer/SlashCommandMenu.tsx` `components/composer/MentionRepoPicker.tsx` `components/IssueTrackerChips.tsx` `hooks/useBotMentionRepo.ts` `hooks/useFileSearch.ts` `hooks/useSlashCommands.ts` `hooks/useRecentCommands.ts` `lib/slash.ts`
 
@@ -445,6 +462,8 @@ Files: `components/composer/AttachProjectDialog.tsx` `components/composer/Branch
 
 The notice stack **(one at a time today)**, PR-ready cards, sounds, Boat warnings.
 
+From `base`: open what a notice names with `Action::OpenNotice(id)`, which finds a hidden task's parent. The ready-to-merge card opens the task itself: `app.open_following(id, tx)`.
+
 Files: `components/NoticeStack.tsx` `components/BoatWarnings.tsx` `hooks/useNotices.ts` `hooks/usePrReady.ts` `lib/notify.ts` `lib/sound.ts`
 
 ### composer-notices
@@ -467,6 +486,8 @@ Files: `components/composer/AcpSignInNotice.tsx` `components/composer/AgentMissi
 `parts/tabs` · needs `kit-controls` `icons` · [cases](port/tabs.md) · 1,972 lines
 
 The titlebar row: a task's views, subagent and bot-task tabs, breadcrumbs, ⌘W.
+
+From `base`: answer `Part::digit` for `DigitRow::TabPick`, slot 8 being the last tab. ⌘W reaches `Part::key` before a focused field, so answer true only where it closes something.
 
 Files: `components/layout/ViewTabs.tsx` `lib/taskTabs.ts` `lib/tabOrder.ts`
 
@@ -539,6 +560,8 @@ Files: `components/DocsPanel.tsx` `components/DocEditing.tsx` `hooks/useDocs.ts`
 `parts/terminal` · needs `term` · [cases](port/terminal.md) · 740 lines
 
 Terminal tabs over the server's PTYs: offsets, gaps, acks, sleep. **Done**, on the emulator `app/src/emulator.rs` hands it with `use_engine`. The tabs live in `store.terminals`; the titlebar reads them there and asks with `Action::Terminal`. Left: links forwarded from another machine, and terminals on one, once the app holds more than one connection.
+
+From `base`: `Part::key_first` gives a focused terminal its Ctrl keys, which the app's shortcuts would otherwise take off a Mac.
 
 Files: `components/TerminalPane.tsx` `lib/terminal.ts`
 
@@ -667,6 +690,8 @@ Files: `components/Holiday.tsx` `components/holiday/*` `hooks/useHoliday.ts` `li
 
 The break screen, over every display.
 
+From `base`: answer `Part::cover` with `Cover::Veil` while the screen is up and draw it for `Place::Cover`. Shortcuts run ahead of what has the keyboard, so a `key_layer` no longer holds the shell's back; under a veil only theme, zoom, panel side and Settings answer.
+
 Files: `components/BreakOverlay.tsx` `components/breakScenes.tsx` `lib/breaks.ts`
 
 ### telemetry
@@ -674,6 +699,8 @@ Files: `components/BreakOverlay.tsx` `components/breakScenes.tsx` `lib/breaks.ts
 `parts/telemetry` · needs `base` · [cases](port/desktop.md) · 424 lines
 
 Analytics and error reports. The survey pop-up is PostHog's own web widget: ask before writing one.
+
+From `base`: `Part::focus` is the window coming and going, `Part::crashed` a caught panic. A quit has no hook yet.
 
 Files: `lib/analytics.ts` `lib/surveys.ts` `lib/scriptErrors.ts`
 
@@ -686,6 +713,8 @@ These sit inside, or act on, a wave 2 screen. Start one once its needs are merge
 `parts/splits` · needs `tabs` `transcript` `composer` · [cases](port/tabs.md) · 893 lines
 
 Two chats side by side, dropping one on another, the grid.
+
+From `base`: answer `Part::digit` for `DigitRow::PaneFocus`.
 
 Files: `components/SplitView.tsx` `components/SplitPanes.tsx` `lib/splitPanes.ts` `lib/dragSession.ts`
 
@@ -748,6 +777,8 @@ Files: `components/BotRuns.tsx` `components/RoutinesSection.tsx` `components/Lib
 `parts/settings-spaces` · needs `settings-rows` `store-index` · [cases](port/settings.md) · 937 lines
 
 Shortcuts, Spaces and Projects.
+
+From `base`: the chords are `ui_base`'s. Draw `Shortcut::ALL` by `group()` and `DigitRow::ALL`, and change them with `set_chord`, `clear_chord`, `reset_chord`, `set_digit_mods` and their like: writing `ade.shortcuts` yourself changes no key, since the app reads it once at launch. While a row records, take every key in `Part::key_first` (`Chord::from_press(&Press::of(key, tx))`), and a digit row's held modifiers in `Part::modifiers`. A Mac sends no key for a first ⌥N or ⌥E, so the recorder also reads `Press::accent` from its own `on_physical_input`.
 
 Files: `components/settings/ShortcutsSettings.tsx` `components/settings/SpacesSettings.tsx` `components/settings/ProjectsSettings.tsx`
 
@@ -827,6 +858,8 @@ Files: `components/trackers/ConnectDialog.tsx` `components/trackers/FirstTracker
 
 Settings' Sandboxes tab: accounts, keys, sign-ins.
 
+From `base`: a base fix is a prompt too, so it sends `device` and `sentAt` as the composer does (`ui_base::platform`).
+
 Files: `components/settings/SandboxesSettings.tsx`
 
 ### sandbox-bases
@@ -858,6 +891,8 @@ Files: `components/settings/PluginMarket.tsx` `components/InstallCount.tsx` `lib
 `parts/onboarding` · needs `sign-in` `signin` · [cases](port/onboarding.md) · 1,382 lines
 
 First launch: the welcome, agents, tools, a project.
+
+From `base`: answer `Part::cover` with `Cover::Instead` while it is up. It alone has the keys then, and a dialog it floats while drawing goes over it in the same frame.
 
 Files: `components/onboarding/Onboarding.tsx` `components/onboarding/Welcome.tsx` `components/onboarding/agents.tsx` `components/onboarding/MuteButton.tsx` `components/onboarding/onboarding.css` `components/onboarding/state.ts` `components/onboarding/welcomeSounds.ts`
 
