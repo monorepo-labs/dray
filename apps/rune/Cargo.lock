@@ -2978,6 +2978,9 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-docs",
+ "ui-markdown",
+ "ui-text",
 ]
 
 [[package]]
@@ -5713,6 +5716,16 @@ dependencies = [
  "ui-base",
  "ui-icons",
  "ui-theme",
+]
+
+[[package]]
+name = "ui-docs"
+version = "0.1.0"
+dependencies = [
+ "rune",
+ "serde_json",
+ "ui-base",
+ "ui-text",
 ]
 
 [[package]]
