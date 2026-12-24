@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rune::El;
+use rune::{El, Env, Runtime};
 use serde_json::Value;
 use ui_wire::{Reply, Wire};
 
@@ -37,6 +37,12 @@ pub fn run(scenes: &'static [Scene]) {
     };
     let spec = crate::window::spec(init);
     crate::window::host(rune::AppSpec { scenes, ..spec }).run();
+}
+
+/// The window on `app` with nothing behind it, for a test that presses keys and
+/// reads what is focused.
+pub fn runtime(app: App, size: (f32, f32)) -> Runtime<App> {
+    Runtime::new(app, crate::window::view, size, Env::new(true, 1.0))
 }
 
 impl App {

@@ -32,6 +32,12 @@ dray_core = { package = "dray", path = "../desktop/src-tauri", default-features 
 base64 = "0.23"
 chrono = "0.4"
 env_logger = "0.11"
+# Dates and times in the reader's own format, off the tables browsers use.
+icu_calendar = "~2.3"
+icu_datetime = "~2.3"
+icu_locale_core = "2"
+writeable = "0.6"
+sys-locale = "0.3"
 futures = "0.3"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
 log = "0.4"
