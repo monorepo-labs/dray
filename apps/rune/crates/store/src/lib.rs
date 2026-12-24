@@ -4,6 +4,7 @@
 //!
 //! Holds what several parts share. State only one part reads lives in that part.
 
+pub mod agents;
 pub mod chat;
 pub mod files;
 pub mod fixture;
@@ -16,11 +17,13 @@ use std::collections::{HashMap, HashSet};
 
 use dray_core::bots::{Bot, BotPreview};
 use dray_core::events::{AgentEvent, AgentEventPayload as P, BackgroundTask};
+use dray_core::harness::Harness;
 use dray_core::projects::Project;
 use dray_core::store::{SessionIndexItem, SessionPage, SessionSnapshot, SessionStatus};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+pub use agents::Agent;
 pub use chat::{Chat, Load, Streaming};
 pub use files::OpenFiles;
 pub use terminals::{TermTab, Terminals};
@@ -48,6 +51,7 @@ pub enum Read {
     Projects,
     Bots,
     Previews,
+    Agents,
     Transcript(String),
 }
 
@@ -60,6 +64,10 @@ pub struct Store {
     pub projects: Vec<Project>,
     pub bots: Vec<Bot>,
     pub previews: HashMap<String, BotPreview>,
+    /// `None` until the first answer, when nothing is known to be missing.
+    pub agents: Option<Vec<Agent>>,
+    /// An agent picked for a session's next message, where it is not the session's own.
+    pub picked: HashMap<String, Harness>,
     /// Whether the first list has landed, so an empty one can say so.
     pub listed: bool,
     pub chats: HashMap<String, Chat>,
@@ -250,6 +258,10 @@ impl Store {
         }
     }
 
+    pub fn land_agents(&mut self, reply: Value) {
+        self.agents = read("the agents", reply).or(self.agents.take());
+    }
+
     /// The transcript to draw for `id`, made empty and loading on first ask.
     pub fn open(&mut self, id: &str) -> &mut Chat {
         self.chats.entry(id.to_string()).or_insert_with(|| {
@@ -348,6 +360,7 @@ impl Store {
                 self.tasks.remove(id);
                 self.queued.remove(id);
                 self.secret_asks.remove(id);
+                self.picked.remove(id);
             }
             "queue_changed" => {
                 self.queue(payload);
@@ -355,6 +368,7 @@ impl Store {
                     chat.version += 1;
                 }
             }
+            "acp_agents_changed" => return vec![Read::Agents],
             "projects_changed" => return vec![Read::Projects],
             "bots_changed" | "account_changed" => return vec![Read::Bots],
             _ => return Vec::new(),
@@ -466,7 +480,7 @@ impl Store {
         // The index is written on every change, so the list read after this is the answer.
         self.statuses.clear();
         self.list_version += 1;
-        let mut reads = vec![Read::Sessions, Read::Projects, Read::Bots];
+        let mut reads = vec![Read::Sessions, Read::Projects, Read::Bots, Read::Agents];
         if self.settled.is_some() {
             reads.push(Read::Settled);
         }
@@ -659,7 +673,13 @@ mod tests {
         assert_eq!(store.asks_of("s").filter_map(request_of).collect::<Vec<_>>(), ["new"]);
         assert_eq!(
             reads,
-            [Read::Sessions, Read::Projects, Read::Bots, Read::Transcript("s".into())]
+            [
+                Read::Sessions,
+                Read::Projects,
+                Read::Bots,
+                Read::Agents,
+                Read::Transcript("s".into())
+            ]
         );
     }
 

@@ -133,7 +133,13 @@ Files: `components/AgentIcon.tsx` `components/AppIcon.tsx` `components/DrayIcons
 
 `crates/faces` · needs `theme` · [cases](port/faces.md) · 1,249 lines
 
-Bot faces, people, the working orb. **Flat and still today.** Left: the 3D finish, blinking, looking about, the orb (npm `@yogesharc/thinking-orbs`, patched), photos.
+Bot faces, people, the working orb. **Done.** See them with `./snap faces`.
+
+- **A face**: `Face::new(&bot.id, Some(&avatar)).size(…).mood(…).el(look)`. The id sets where in its breath it starts, so prefer it to `bot_face`. Faces of one bot drawn by one line of code, as in a list of its messages or a picker's shapes, want a `.key(…)` each, or they move as one. `.still()` for a face that says who, `.motion(Motion::Subtle)` for the bot's page. `face_of` picks the mood from what a bot is doing.
+- **An orb**: `Orb::new(OrbState::Searching).size(…).label(…).el(look)`; `orb` is the working one with no label, for beside words.
+- **A person**: `person_photo(look, name, size, url)`, with `avatar_url(email)` for a commit's author. The picture is fetched once it is on screen.
+- **The switchers' dots**: `dot_track`.
+- `set_finish` is the dev build's Faces switch; `sidebar-bots` draws the switch and keeps the pick.
 
 Files: `components/BotFace.css` `components/BotFace.tsx` `components/BotAvatar.tsx` `components/Avatar.tsx` `components/SessionAvatar.tsx` `components/Orb.tsx` `components/DotTrack.tsx` `hooks/useAvatar.ts` `lib/avatar.ts` `lib/botAvatar.ts` `lib/botShapes.ts` `lib/faceFinish.ts`
 
@@ -445,7 +451,14 @@ Files: `components/NoticeStack.tsx` `components/BoatWarnings.tsx` `hooks/useNoti
 
 `parts/composer-notices` · needs `signin` `cloud` · [cases](port/notices.md) · 588 lines
 
-What sits above the composer when it can't send: offline, logged out, agent missing, sandbox asleep.
+What sits above the composer when it can't send: offline, logged out, agent missing, sandbox asleep. **Done.** `choose.rs` holds App.tsx's order. `Away` is what `machines` and `cloud` have to fill; until then offline, asleep and the cloud steps draw only in snapshots. Left for others:
+
+- `faces`: the orb's motion. `icons`: the agent's mark on "Your next message goes to". `signin`: the in-app login.
+- `pickers`: setting `Store.picked`, and looking again for a missing agent when the window comes back (`recheck_agent`), without which "isn't installed" stays up after an install until a reconnect.
+- `composer`: taking `Action::Submit`, honouring `App::send_blocked`, and an error line of its own, where React puts a failed auto-continue toggle; today that is a notice card.
+- `machines`, `cloud`: `set_server_on`, `resume_boat` and `run_server_login` are the app's own commands, which no server answers. "Set up" opens the Cloud tab but not on its project, which wants the org beside `Away.unbuilt`.
+- `new-task`: drawing `Place::AboveComposer(None)`.
+- `store::time`: every time here is written the US way, where React follows the system's locale.
 
 Files: `components/composer/AcpSignInNotice.tsx` `components/composer/AgentMissingNotice.tsx` `components/composer/AutoContinueNotice.tsx` `components/composer/BoatNotice.tsx` `components/composer/CloudNotice.tsx` `components/composer/LoginExpiredNotice.tsx` `components/composer/ServerOfflineNotice.tsx` `lib/auth.ts`
 
