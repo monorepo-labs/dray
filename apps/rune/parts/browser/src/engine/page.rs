@@ -1,6 +1,7 @@
 //! A tab's page in its pane: the live one, or the last frame from before an
 //! agent laid it out at another size.
 
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -135,8 +136,8 @@ impl Engine {
         if !on {
             let next = self.held.remove(&id).and_then(|h| h.next);
             next.into_iter().for_each(|size| self.size(id, size));
-        } else if !self.held.contains_key(&id) {
-            self.held.insert(id, Held::default());
+        } else if let Entry::Vacant(held) = self.held.entry(id) {
+            held.insert(Held::default());
             if self.shown.contains_key(&id) {
                 self.picture(id);
             }
