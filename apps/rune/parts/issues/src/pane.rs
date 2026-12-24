@@ -12,8 +12,9 @@ use ui_issues::data;
 
 use crate::header::{below, segment};
 use crate::issue_start::repo_name;
-use crate::start::{self, Act, Composer, LAST_MODE, Start, model_name, start};
+use crate::start::{self, Act, Composer, LAST_MODE, Start, start};
 use crate::start_ui;
+use ui_base::new_task::model_name;
 
 const BOTS: &str = "issues/composer/bots";
 const PR_BOT: &str = "dray.prStartBot";

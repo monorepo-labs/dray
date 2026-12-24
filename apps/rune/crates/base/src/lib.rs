@@ -12,6 +12,7 @@ pub mod fixture;
 pub mod holiday;
 mod keys;
 mod listener;
+pub mod new_task;
 mod notice;
 mod part;
 mod prefs;
@@ -28,7 +29,7 @@ mod window_controls;
 
 pub use app::{App, Nav, OpenMenu, WindowFacts};
 pub use backdrop::over_backdrop;
-pub use keys::{SHORTCUTS, Shortcut, chord, keycaps, label, pressed};
+pub use keys::{SHORTCUTS, Shortcut, chord, hint, keycaps, label, pressed};
 pub use listener::{Heard, Listener};
 pub use notice::{Notice, NoticeKind, Sound};
 pub use part::{

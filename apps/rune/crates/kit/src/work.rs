@@ -1,9 +1,41 @@
-use rune::{El, LineCap, Shape, TextStyle, canvas, col, el, icon, row, text};
+use std::f32::consts::FRAC_PI_2;
+
+use rune::{Easing, El, LineCap, LoopSpec, Shape, TextStyle, canvas, col, el, icon, row, text};
 use ui_icons::lucide;
 use ui_theme::{fade, type_};
 use ui_turns::todos::{Status, Todo};
 
-use crate::{Look, shimmer};
+use crate::{Button, Look, Size, Variant};
+
+/// [`crate::shimmer`] that wraps, for a todo longer than its line.
+fn wrapping_shimmer(look: &Look, words: &str, font: TextStyle) -> El {
+    // The lit band is 0.6 of the words' width and passes once a second. A window
+    // that wide slides across the muted words while a bright copy inside it slides
+    // back as fast, so the copy never leaves them.
+    const BAND: f32 = 0.6;
+    let (from, to) = (-0.8, 1.2);
+    let slide = |from: f32, to: f32| LoopSpec::slide(1.0, [from, 0.0], [to, 0.0]).easing(Easing::LINEAR);
+    let lit = text(words)
+        .key("lit")
+        .font(font)
+        .wrap()
+        .color(look.c.foreground)
+        .absolute(0.0, 0.0)
+        .w_frac(1.0 / BAND)
+        .looping(slide(-from, -to));
+    let window = el()
+        .key("light")
+        .a11y_hidden()
+        .absolute(0.0, 0.0)
+        .w_frac(BAND)
+        .h_full()
+        .clip_rounded(0.0)
+        .mask_linear(FRAC_PI_2, [(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)])
+        .looping(slide(from / BAND, to / BAND))
+        .child(lit);
+    let words = text(words).font(font).wrap().color(look.c.muted_foreground);
+    col().clip_rounded(0.0).child(words).child(window)
+}
 
 /// A todo's box. Drawn here since Lucide's three would come out three sizes.
 fn todo_mark(look: &Look, status: Status) -> El {
@@ -36,7 +68,7 @@ pub fn todo_list(look: &Look, todos: &[Todo], live: bool) -> El {
             Status::Completed | Status::Pending => fade(c.foreground, 0.9),
         };
         let words = if live && todo.status == Status::InProgress {
-            shimmer(look, &todo.content, font)
+            wrapping_shimmer(look, &todo.content, font)
         } else {
             text(&todo.content).font(font).wrap().color(ink)
         };
@@ -54,6 +86,24 @@ pub fn todo_list(look: &Look, todos: &[Todo], live: bool) -> El {
         .w_full()
         .gap(6.0)
         .children(todos.iter().enumerate().map(line))
+}
+
+/// `RefreshButton`: reads again what its pane shows. Its tooltip is the caller's,
+/// which knows the shortcut.
+pub fn refresh_button(look: &Look, key: &str, loading: bool) -> El {
+    let ink = look.c.muted_foreground;
+    let glyph = icon(&lucide::REFRESH_CW, 12.0).color(fade(ink, 0.6)).group_color(ink);
+    let glyph = if loading {
+        glyph.looping(LoopSpec::rotation(1.0))
+    } else {
+        glyph
+    };
+    Button::new(key)
+        .name("Refresh")
+        .variant(Variant::Ghost)
+        .size(Size::IconSm)
+        .trailing(glyph)
+        .build(look)
 }
 
 /// The 12px chevron after a line that folds: there on hover, and turned down
