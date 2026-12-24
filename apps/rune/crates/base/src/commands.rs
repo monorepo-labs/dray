@@ -23,6 +23,21 @@ pub fn slash_commands<'a>(app: &'a App, harness: Harness, cwd: &str) -> Option<&
     lists.get(&(harness, cwd.to_string())).map(Vec::as_slice)
 }
 
+/// What is known to be published in `cwd`, for a transcript, which asks for none
+/// of its own. A worktree's folder has its project's list until it has one.
+pub fn known_slash_commands<'a>(app: &'a App, harness: Harness, cwd: &str) -> Option<&'a [SlashCommand]> {
+    slash_commands(app, harness, cwd).or_else(|| slash_commands(app, harness, project_of(cwd)?))
+}
+
+/// The project a `claude -w` tree stands in: `<project>/.claude/worktrees/<name>`.
+fn project_of(cwd: &str) -> Option<&str> {
+    let slash = ['/', '\\'];
+    let (rest, name) = cwd.strip_suffix(slash).unwrap_or(cwd).rsplit_once(slash)?;
+    let rest = rest.strip_suffix("worktrees")?.strip_suffix(slash)?;
+    let project = rest.strip_suffix(".claude")?.strip_suffix(slash)?;
+    (!name.is_empty()).then_some(project)
+}
+
 /// Asks for that list, unless it is here or on its way. A failed read says
 /// nothing, since an agent out of reach is not one with no commands, and the next
 /// call asks again: make one as the folder or the agent moves, not every frame.
@@ -45,4 +60,18 @@ pub fn ask_slash_commands(app: &mut App, harness: Harness, cwd: &str) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tree_stands_in_its_project() {
+        assert_eq!(project_of("/p/dray/.claude/worktrees/calm-owl"), Some("/p/dray"));
+        assert_eq!(project_of("/p/dray/.claude/worktrees/calm-owl/"), Some("/p/dray"));
+        assert_eq!(project_of(r"C:\p\dray\.claude\worktrees\calm-owl"), Some(r"C:\p\dray"));
+        assert_eq!(project_of("/p/dray"), None);
+        assert_eq!(project_of("/p/dray/.claude/worktrees/calm-owl/src"), None);
+    }
 }

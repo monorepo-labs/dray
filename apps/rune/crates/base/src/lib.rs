@@ -76,7 +76,7 @@ pub fn stand_in(look: &ui_theme::Theme, name: &str) -> rune::El {
     rune::col().w_full().h_full().min_h(0.0).center().child(note)
 }
 
-pub use commands::{ask_slash_commands, slash_commands};
+pub use commands::{ask_slash_commands, known_slash_commands, slash_commands};
 pub use dray_core;
 pub use rune;
 pub use serde_json::{Value, json};
