@@ -297,7 +297,7 @@ Files: `components/layout/AppShell.tsx` `components/layout/WindowControls.tsx` `
 
 `parts/sidebar` (`list` `row` `menu`) · needs `store-index` `faces` `prs` · [cases](port/sidebar.md) · 3,815 lines
 
-The task list: rows, stages, rails, menus, search, settled, drafts, jump badges. **Works.** Its PR marks wait on `prs` to fill `Store::marks`, and its offline rows on `machines` to fill `Store::machines`.
+The task list: rows, stages, rails, menus, search, settled, drafts, jump badges. **Done.** Its offline rows wait on `machines` to fill `Store::machines`.
 
 Files: `components/Sidebar.tsx` `components/LineageRails.tsx`
 
@@ -563,7 +563,7 @@ Files: `components/composer/DictateControl.tsx` `components/browser/AgentBeam.ts
 
 `parts/sign-in` · needs `kit-controls` `wire` · [cases](port/onboarding.md) · 727 lines
 
-The account gate and its nudge.
+The account gate and its nudge. **Done.** It takes the window through `Part::cover`, over the app or instead of it; onboarding, drawn above it, does the same and sends `Action::Uncovered` when it ends. Ask for the gate with `Action::SignIn`, say a sign-out is the reader's own with `Action::SignedOut`, a task's merged PR with `Action::PrMerged`. A debug build has no gate unless `VITE_DRAY_SIGN_IN=1`. Left to onboarding: the mute button (`Place::MuteButton`).
 
 Files: `components/AccountGate.tsx` `components/SignInGate.tsx` `lib/signInGate.ts` `lib/signInNudge.ts`
 
@@ -571,7 +571,14 @@ Files: `components/AccountGate.tsx` `components/SignInGate.tsx` `lib/signInGate.
 
 `parts/holiday` · needs `theme` · [cases](port/holiday.md) · 2,649 lines
 
-The Christmas scene. Pure drawing, needs nobody; the frost shader is the hard half (`rune` takes WGSL).
+The Christmas scene. **Done, and drawn nowhere yet.** The days and the pref are `ui_base::holiday`; `Holiday mode` in Settings uses `days`, `mode` and `set_mode`, and calls `check` as it opens. It waits on four jobs:
+
+- `shell`: draw `Place::Backdrop(Page::NewTask)` in the sheet, behind the page and clipped to it, and give the card `ui_base::over_backdrop`.
+- `new-task`: draw `Place::Foot(Page::NewTask)` under the composer, in the rest of the column's height.
+- `composer`: draw `Place::OnWordmark` over the 120×40 wordmark, and send `Action::Lies` with where the whole form (wordmark, toolbar and box) and its open list lie, `None` once gone.
+- `settings`: the row above.
+
+`examples/live-holiday.rs` runs it in a window of its own until then; `DRAY_HOLIDAY=moves` or `still` picks the version.
 
 Files: `components/Holiday.tsx` `components/holiday/*` `hooks/useHoliday.ts` `lib/holiday.ts`
 
