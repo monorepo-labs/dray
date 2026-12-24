@@ -20,6 +20,7 @@ pub mod order;
 pub mod picks;
 pub mod place;
 mod provisional;
+pub mod questions;
 mod resync;
 mod seen;
 mod send;
@@ -45,6 +46,7 @@ pub use files::OpenFiles;
 pub use lost::{StartFrom, Started, unreached, words_of};
 pub use picks::{ComposerPrefs, Control, Controls, Pick};
 pub use provisional::is_provisional;
+pub use questions::{OpenQuestion, Questions, card_questions};
 pub use seen::Looking;
 pub use send::images_of;
 pub use servers::LOCAL;
@@ -96,6 +98,8 @@ pub struct Store {
     /// Open permission and question cards, oldest first.
     pub asks: Vec<AgentEvent>,
     pub tasks: HashMap<String, Vec<BackgroundTask>>,
+    /// Asked in a message or through a card, and still unanswered.
+    pub questions: Questions,
     /// The chats waiting for the model to say something, and how much it has
     /// thought meanwhile, in tokens.
     pub working: HashMap<String, u64>,

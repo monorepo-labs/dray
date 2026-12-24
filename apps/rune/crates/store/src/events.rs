@@ -88,6 +88,10 @@ impl Store {
                 self.servers.note(id, server);
                 self.queue_changed(id, queue_of(payload));
             }
+            "questions_changed" => {
+                self.questions.changed(id, &payload["questions"]);
+                self.list_version += 1;
+            }
             "session_serving" => {
                 match read::<Vec<u16>>("a session's ports", payload["ports"].clone()) {
                     Some(ports) if !ports.is_empty() => drop(self.serving.insert(id.into(), ports)),
@@ -335,6 +339,7 @@ impl Store {
         self.unread_working.remove(id);
         self.picked.remove(id);
         self.picks.unsent.remove(id);
+        self.questions.forget(id);
         self.kept.forget(id);
         self.list_version += 1;
         if self.selected.as_deref() == Some(id) {
@@ -374,6 +379,7 @@ impl Store {
                 self.tasks.insert(event.session_id, tasks);
             }
         }
+        self.questions.connected(&state["questions"], ours);
         self.serving.retain(|id, _| !ours(id));
         for of in list("serving") {
             if let (Some(id), Some(ports)) = (of["sessionId"].as_str(), read("ports", of["ports"].clone())) {

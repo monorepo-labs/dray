@@ -8,7 +8,7 @@ use std::time::Duration;
 use dray_core::harness::Harness;
 use dray_core::store::SessionStatus;
 use rune::{App as Host, AppHandle, El, KeyEvent, Tx, el};
-use serde_json::Value;
+use serde_json::{Value, json};
 use ui_cloud::{Cloud, Runner};
 use ui_kit::{At, Layer};
 use ui_store::{Link, Looking, Read, Store, time};
@@ -495,6 +495,12 @@ impl App {
                 app.act(Action::Notice(error_text(&e)), tx);
             }
         });
+    }
+
+    /// Takes a question off every device's "Waiting on you" card.
+    pub fn dismiss_question(&mut self, session: &str, id: &str) {
+        self.store.questions.dismiss(session, id);
+        self.send("dismiss_question", json!({ "sessionId": session, "id": id }));
     }
 
     /// Waits on `work` off the UI thread, then runs `land` on it with what came
