@@ -467,11 +467,22 @@ pub fn bot_of(app: &App, session: &str) -> Option<Party> {
     None
 }
 
-/// Opens a party's chat, as a task row or a bot's line does.
+/// Opens a party's chat: a task beside the bot's chat being read, or in its
+/// place on ⌘-click.
 pub fn open_party(app: &mut App, id: &str, tx: &mut Tx) {
-    let bot = app.store.bots.iter().any(|b| b.id == id);
-    let open = if bot { Action::OpenBot } else { Action::Open };
-    app.act(open(id.into()), tx);
+    let action = to_party(app, id.into(), tx.mods().cmd);
+    app.act(action, tx);
+}
+
+fn to_party(app: &App, id: String, alone: bool) -> Action {
+    if app.store.bots.iter().any(|b| b.id == id) {
+        return Action::OpenBot(id);
+    }
+    let read = app.nav.session.as_deref().and_then(|s| app.store.session(s));
+    match read.and_then(|i| app.store.bot_at(&i.cwd)) {
+        Some(_) => Action::OpenTask { id, alone },
+        None => Action::Open(id),
+    }
 }
 
 /// `MachineMark`: a server glyph saying a task runs elsewhere, on hover where.
@@ -615,5 +626,25 @@ mod tests {
         );
         assert_eq!(openable("http://[::1]:3000/a%20b#c"), "http://[::1]:3000/a%20b#c");
         assert_eq!(openable("nope"), "nope");
+    }
+
+    #[test]
+    fn from_a_bots_chat_a_task_opens_beside_it_or_alone() {
+        let mut app = App::with_parts(&[]);
+        ui_base::fixture::world(&mut app);
+        let mut opens = |read: &str, id: &str, alone| {
+            app.nav.session = Some(read.into());
+            to_party(&app, id.into(), alone)
+        };
+        assert!(matches!(
+            opens("bot-chat", "idle", false),
+            Action::OpenTask { alone: false, .. }
+        ));
+        assert!(matches!(
+            opens("bot-chat", "idle", true),
+            Action::OpenTask { alone: true, .. }
+        ));
+        assert!(matches!(opens("site", "idle", true), Action::Open(id) if id == "idle"));
+        assert!(matches!(opens("site", "bot", false), Action::OpenBot(id) if id == "bot"));
     }
 }
