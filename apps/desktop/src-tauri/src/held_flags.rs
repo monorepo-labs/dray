@@ -11,7 +11,7 @@
 //! held only behind a merge (#1178): a bot task's PR merged through GitHub from
 //! here while its machine slept. The work has landed, so the settle — which
 //! stops the child, and only that server can — waits for the machine, and its
-//! worktree goes with it.
+//! worktree goes with it unless something unsaved is in it.
 
 use crate::{events::now_rfc3339, store};
 use serde::{Deserialize, Serialize};
@@ -35,7 +35,8 @@ pub struct Held {
     pub pinned: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
-    /// Remove the session's worktree once the settle lands, as Merge does.
+    /// Remove the session's worktree once the settle lands, as Merge does,
+    /// where nothing unsaved is in it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub remove_worktree: bool,
     /// The branch the merged PR came from, on a settle the server held for a
@@ -566,6 +567,14 @@ mod flush {
         Some(crate::store::session_branch(&item, observed.as_deref()).as_deref() == Some(head))
     }
 
+    /// Whether the session's worktree holds nothing unsaved. One that does, or
+    /// that its server cannot say of, stays: the merge was a while ago, so the
+    /// app offers the delete once the row lands.
+    async fn spare(reach: Reach<'_>, session_id: &str) -> bool {
+        let Ok(cost) = reach.call("worktree_disposition", json!({ "sessionId": session_id })).await else { return false };
+        serde_json::from_value::<crate::git::WorktreeDisposition>(cost).is_ok_and(|cost| !cost.holds_work())
+    }
+
     /// Writes each held flag to its server, `only` that machine's where given.
     /// A reconnect's flush and the timer's can overlap; each machine's lock
     /// and the re-read under it keep one flag from being written twice.
@@ -628,7 +637,7 @@ mod flush {
                                 // removal is no reason to settle again. The
                                 // app says it failed, as it does for its own.
                                 let mut worktree_error = None;
-                                if held.remove_worktree && !item.is_null() {
+                                if held.remove_worktree && !item.is_null() && spare(reach, &held.session_id).await {
                                     match call("remove_session_worktree", json!({ "sessionId": held.session_id })).await {
                                         Ok(moved) => item = moved,
                                         Err(e) => worktree_error = Some(e),

@@ -8,8 +8,10 @@
 mod app;
 mod appearance;
 mod backdrop;
+mod chats;
 pub mod fixture;
 pub mod holiday;
+mod hover;
 mod keys;
 mod listener;
 mod notice;
@@ -29,7 +31,8 @@ mod window_controls;
 
 pub use app::{App, Nav, OpenMenu, WindowFacts};
 pub use backdrop::over_backdrop;
-pub use keys::{SHORTCUTS, Shortcut, chord, keycaps, label, pressed};
+pub use hover::prefetches;
+pub use keys::{SHORTCUTS, Shortcut, chord, hint, keycaps, label, pressed};
 pub use listener::{Heard, Listener};
 pub use notice::{Notice, NoticeKind, Sound};
 pub use part::{
@@ -63,7 +66,7 @@ pub use ui_store as store;
 pub use ui_theme as theme;
 pub use ui_theme::{fade, mix, over, radius, shell, type_};
 pub use ui_turns as turns;
-pub use ui_wire::{Answer, CANCELLED, Cancel, Reply, Wire, error_text};
+pub use ui_wire::{Answer, CANCELLED, Cancel, Reply, Wire, error_text, unreached};
 
 /// A fresh id. The app names the sessions and forks it starts.
 pub fn new_id() -> String {

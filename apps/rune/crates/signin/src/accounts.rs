@@ -194,6 +194,19 @@ fn write(
 /// form of `id`. The old ones stay up until the new land. Pass no harness as the
 /// form goes, or one opened again keeps the last answer and never asks.
 pub fn want_options(app: &mut App, id: &str, server: &str, harness: Option<Harness>, provider: Option<&str>) {
+    want_options_then(app, id, server, harness, provider, |_| ());
+}
+
+/// [`want_options`], then `then` once they are in, for a form whose pick depends
+/// on them. Never called where nothing new was asked, or something else since.
+pub fn want_options_then(
+    app: &mut App,
+    id: &str,
+    server: &str,
+    harness: Option<Harness>,
+    provider: Option<&str>,
+    then: impl FnOnce(&mut App) + Send + 'static,
+) {
     let ways = app.part_mut::<State>().ways.entry(id.into()).or_default();
     let asked = harness.map(|h| (h, provider.map(str::to_string), server.to_string()));
     if ways.asked == asked {
@@ -213,6 +226,7 @@ pub fn want_options(app: &mut App, id: &str, server: &str, harness: Option<Harne
         let ways = app.part_mut::<State>().ways.get_mut(&id);
         if let Some(ways) = ways.filter(|w| w.asked == asked) {
             ways.options = reply.map(list).unwrap_or_default();
+            then(app);
         }
     });
 }

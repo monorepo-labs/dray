@@ -271,6 +271,11 @@ pub fn asked(session_id: &str) -> bool {
     ASKS.lock().unwrap().get(session_id).is_some_and(|asks| !asks.is_empty())
 }
 
+/// Whether bot `bot_id` asked another here something not answered yet.
+pub fn waits(bot_id: &str) -> bool {
+    ASKS.lock().unwrap().values().flatten().any(|given| given.ask.bot_id.as_deref() == Some(bot_id))
+}
+
 /// Takes `session_id`'s asks `ready` says yes to.
 fn take_where(session_id: &str, mut ready: impl FnMut(&mut Given) -> bool) -> Vec<Ask> {
     let mut asks = ASKS.lock().unwrap();

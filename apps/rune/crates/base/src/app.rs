@@ -10,13 +10,15 @@ use dray_core::store::SessionStatus;
 use rune::{App as Host, AppHandle, El, KeyEvent, Tx, el};
 use serde_json::{Value, json};
 use ui_cloud::{Cloud, Runner};
-use ui_kit::{At, Layer};
-use ui_store::{Link, Load, PAGE_TURNS, Read, Store, time};
+use ui_kit::{At, Copied, Layer, Tip, Tips, cancels_window};
+use ui_store::{Link, Looking, Read, Store, time};
 use ui_theme::{Palette, shell};
 use ui_turns::Transcript;
 use ui_wire::{Cancel, Event, LOCAL, Reply, Signal, Wire, cancellable, error_text};
 
 use crate::appearance::Looks;
+use crate::chats::{News, Timers};
+use crate::hover::Hover;
 use crate::listener::{Heard, Listener};
 use crate::reach::Reach;
 use crate::{Action, Cover, FailedCall, OpenRuns, Page, PanelTab, Part, Place, Prefs, TabFacts, View};
@@ -28,7 +30,16 @@ pub struct Nav {
     /// The task on screen, or the last one that was.
     pub session: Option<String>,
     pub view: View,
+    /// The right panel's tab, or `None` while it is shut. `right-panel` keeps it:
+    /// ask for a change with [`Action::Panel`].
     pub panel: Option<PanelTab>,
+    /// The bot's chat whose tab row the session is open in, where it is a task
+    /// there. One row shares one panel. `tabs` keeps it.
+    pub row: Option<String>,
+    /// The split group on screen. Its panes share one panel. `splits` keeps it.
+    pub group: Option<String>,
+    /// What a panel body pads its end by, to scroll clear of the dots over it.
+    pub panel_foot: f32,
     /// Counts the times a task came on screen. What a row holds only while its
     /// chat is up is kept under this: a row scrolled away unmounts as well.
     pub visit: u64,
@@ -88,6 +99,7 @@ impl Default for WindowFacts {
 }
 
 type View_ = fn(&App) -> El;
+type Later = Box<dyn FnOnce(&mut App, &mut Tx)>;
 
 /// Everything the app holds. One value, changed only in handlers and drawn by the parts.
 pub struct App {
@@ -107,12 +119,23 @@ pub struct App {
     /// Now, in milliseconds. Fixed in a snapshot, so times read the same every run.
     pub now: i64,
     pub(crate) parts: &'static [&'static dyn Part],
+    pub(crate) tips: Tips,
+    /// What `wake_after` was asked to run, and when on [`Tx::clock`].
+    due: Vec<(f64, Later)>,
     held: HashMap<TypeId, Box<dyn Any>>,
     wire: Wire,
     handle: Option<AppHandle<App>>,
     pub(crate) looks: Looks,
     layer: RefCell<Layer>,
-    focused: Option<bool>,
+    pub(crate) focused: Option<bool>,
+    /// What the store was last told is on screen.
+    pub(crate) looked: Looking,
+    pub(crate) hover: Hover,
+    pub(crate) timers: Timers,
+    /// What the store has to say, for the next handler that can pass it on.
+    pub(crate) owed: Vec<News>,
+    /// Transcript reads a leaving pointer may drop, by ticket.
+    pub(crate) reads: HashMap<u64, Cancel>,
     /// What a part hooked the quit with, run once every part has heard of it.
     pub(crate) on_quit: Option<fn(&mut App, &mut Tx)>,
     transcripts: RefCell<HashMap<String, Built>>,
@@ -145,6 +168,8 @@ impl App {
             window: Cell::default(),
             listener: None,
             now: crate::fixture::NOW,
+            tips: Tips::default(),
+            due: Vec::new(),
             parts: &[],
             held: HashMap::new(),
             wire,
@@ -153,6 +178,11 @@ impl App {
             layer: RefCell::default(),
             focused: None,
             on_quit: None,
+            looked: Looking::default(),
+            hover: Hover::default(),
+            timers: Timers::default(),
+            owed: Vec::new(),
+            reads: HashMap::new(),
             transcripts: RefCell::default(),
             stage: None,
         }
@@ -176,6 +206,7 @@ impl App {
         };
         // What lies behind a window is only ever seen through on a Mac.
         app.looks = Looks::new(Palette::coerce(app.prefs.str(Palette::KEY)), cfg!(target_os = "macos"));
+        app.restore_picks();
         let handle = host.handle();
         app.wire = Wire::attach(move |signal| handle.update(move |app, tx| app.signal(signal, tx)));
         let handle = host.handle();
@@ -237,7 +268,15 @@ impl App {
         // apart. `build` puts them among the logged ones by `seq`.
         let open = self.store.asks_of(id).cloned().map(Arc::new);
         let log: Vec<_> = chat.events.iter().cloned().chain(open).collect();
-        let transcript = Rc::new(Transcript::build(&log, live, &tasks));
+        let mut transcript = Transcript::build(&log, live, &tasks);
+        // A prompt the server logged keeps the row it was drawn in as it was
+        // sent. Keyed on its own id it would remount, its pictures blank again.
+        for turn in &mut transcript.turns {
+            if let Some(prompt) = &turn.prompt {
+                turn.key = chat.row_id(prompt).into();
+            }
+        }
+        let transcript = Rc::new(transcript);
         let kept = Built {
             version: chat.version,
             live,
@@ -306,8 +345,64 @@ impl App {
     }
 
     /// Floats something over the window: a menu, a dialog. Called while drawing.
+    /// What `build` floats itself lies over it, so a dialog's tooltips are drawn there.
     pub fn float(&self, build: impl FnOnce(&mut Layer)) {
-        build(&mut self.layer.borrow_mut());
+        let mut layer = self.layer.take();
+        build(&mut layer);
+        layer.extend(self.layer.take());
+        self.layer.replace(layer);
+    }
+
+    /// Hangs a tooltip on `trigger`, whose own key is `key`. Called while drawing.
+    pub fn tip(&self, key: &str, trigger: El, tip: Tip) -> El {
+        let mut layer = self.layer.borrow_mut();
+        tip.build(self.look(), &self.tips, &mut layer, key, trigger, |app: &mut App| {
+            &mut app.tips
+        })
+    }
+
+    /// [`App::after`] on the window's own clock, which a test drives.
+    fn wake_after(&mut self, secs: f64, tx: &mut Tx, f: impl FnOnce(&mut App, &mut Tx) + 'static) {
+        let at = tx.clock() + secs;
+        self.due.push((at, Box::new(f)));
+        tx.wake_at(at);
+    }
+
+    /// Copies `text`, and marks it in the [`Copied`] that `at` finds until the
+    /// check has shown long enough. A failed write is logged and marks nothing.
+    pub fn copy<T: 'static>(text: impl Into<String>, mark: T, tx: &mut Tx, at: fn(&mut App) -> &mut Copied<T>) {
+        tx.copy_then(text.into(), move |app: &mut App, wrote, tx| {
+            if let Err(e) = wrote {
+                return log::error!("failed to copy: {e:?}");
+            }
+            let copied = at(app);
+            let (turn, secs) = (copied.set(mark), copied.secs());
+            app.wake_after(secs, tx, move |app, _| at(app).clear(turn));
+        });
+    }
+
+    /// Runs what is due. Whether anything was, so the window draws again.
+    pub(crate) fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let opened = self.tips.tick(clock);
+        let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.due)
+            .into_iter()
+            .partition(|(at, _)| clock >= *at);
+        self.due = waiting;
+        let ran = !due.is_empty();
+        due.into_iter().for_each(|(_, f)| f(self, tx));
+        ran || opened
+    }
+
+    /// Moves the clock. Rows are redrawn only where one's age would read differently.
+    pub(crate) fn move_clock(&mut self, now: i64) {
+        let was = std::mem::replace(&mut self.now, now);
+        let moved = |stamp: &str| {
+            time::relative(stamp, was) != time::relative(stamp, now)
+                || time::same_day(stamp, was) != time::same_day(stamp, now)
+        };
+        let held = self.store.sessions.iter().chain(self.store.settled.iter().flatten());
+        let moved = held.into_iter().any(|i| moved(&i.modified));
+        self.store.list_version += moved as u64;
     }
 
     /// What this draw floated: menus and dialogs, for whoever draws the window.
@@ -359,8 +454,15 @@ impl App {
                 // A page over a new task has no task under it to come back to,
                 // but one over a bot's first chat goes back to that bot.
                 if page == Page::NewTask {
-                    self.nav.session = None;
                     self.nav.new_bot = None;
+                }
+                if page.is_new() {
+                    // Left named, the task would open again behind the next page.
+                    self.nav.session = None;
+                }
+                // Asked for with no task open, it starts over all the same.
+                if page.is_new() && self.store.selected().is_none() {
+                    self.chats(Store::new_task);
                 }
             }
             Action::Show(view) => self.nav.view = view,
@@ -394,6 +496,7 @@ impl App {
                     Some(None) => {
                         self.nav.page = Page::NewTask;
                         self.nav.session = None;
+                        self.chats(|store| store.new_bot_chat(&id));
                         self.nav.new_bot = Some(id);
                     }
                     None => log::debug!("no bot {id}"),
@@ -435,13 +538,21 @@ impl App {
                 land(self, work(), &mut Tx::default());
                 return cancellable(|_| {}).1;
             };
-            let (done, call) = cancellable(move |reply| handle.update(move |app, tx| land(app, reply, tx)));
+            let (done, call) = cancellable(move |reply| {
+                handle.update(move |app, tx| {
+                    land(app, reply, tx);
+                    app.tell(tx);
+                })
+            });
             std::thread::spawn(move || done(work()));
             return call;
         }
         match self.handle.clone() {
             Some(handle) => self.wire.call_to(server, cmd, args, move |reply| {
-                handle.update(move |app, tx| land(app, reply, tx))
+                handle.update(move |app, tx| {
+                    land(app, reply, tx);
+                    app.tell(tx);
+                })
             }),
             None => {
                 let (send, reply) = std::sync::mpsc::channel();
@@ -481,6 +592,12 @@ impl App {
                 app.act(Action::Notice(error_text(&e)), tx);
             }
         });
+    }
+
+    /// Takes a question off every device's "Waiting on you" card.
+    pub fn dismiss_question(&mut self, session: &str, id: &str) {
+        self.store.questions.dismiss(session, id);
+        self.send("dismiss_question", json!({ "sessionId": session, "id": id }));
     }
 
     /// Waits on `work` off the UI thread, then runs `land` on it with what came
@@ -546,7 +663,7 @@ impl App {
         .unwrap_or(Harness::ClaudeCode)
     }
 
-    /// Selects a session, reads its transcript if it is not held, and clears its unread mark.
+    /// Selects a session, reads its transcript or what it missed, and clears its unread mark.
     pub fn open(&mut self, id: &str) {
         let here = matches!(self.nav.page, Page::Task | Page::Settings) && self.nav.session.as_deref() == Some(id);
         self.nav.visit += u64::from(!here);
@@ -557,29 +674,24 @@ impl App {
             self.nav.view = View::Chat;
             self.nav.session = Some(id.into());
         }
-        self.prefetch(id);
-        self.mark_read(id);
+        // One already selected is read again, and answers what was said of it.
+        let again = self.store.selected() == Some(id);
+        self.chats(|store| {
+            if again {
+                store.select(id);
+            }
+        });
     }
 
     /// Reads `id`'s transcript ahead of its being opened, unless it is held.
     pub fn prefetch(&mut self, id: &str) {
-        let held = self.store.chats.get(id);
-        // One that failed is tried again, or its error would stay for good.
-        if held.is_none_or(|chat| matches!(chat.load, Load::Failed(_))) {
-            let chat = self.store.open(id);
-            chat.load = Load::Loading;
-            chat.version += 1;
-            self.read(Read::Transcript(id.into()));
-        }
+        self.read(Read::Transcript(id.into()));
     }
 
-    /// Clears a finished turn's unread mark, here and on the server.
+    /// Clears a finished turn's unread mark, here and on the server, bar one the
+    /// reader put back by hand.
     pub fn mark_read(&mut self, id: &str) {
-        if self.store.seen(id) {
-            // A lost write costs one stale mark after a restart, so nobody hears of it.
-            let args = json!({ "sessionId": id, "read": true });
-            self.call("mark_session_read", args, |_, _, _| {});
-        }
+        self.chats(|store| store.clear_mark(id));
     }
 
     /// Closes a run's tab. One closed while on screen leaves its session on the chat.
@@ -593,81 +705,8 @@ impl App {
         }
     }
 
-    /// Reads a page further back in `id`, unless one is on its way or there is none.
-    pub fn read_older(&mut self, id: &str) {
-        let Some(chat) = self.store.chats.get_mut(id) else {
-            return;
-        };
-        let Some(before) = chat
-            .older_before
-            .filter(|_| !chat.loading_older && chat.load == Load::Ready)
-        else {
-            return;
-        };
-        chat.loading_older = true;
-        let id = id.to_string();
-        let args = json!({ "sessionId": id, "before": before, "turns": PAGE_TURNS });
-        self.call("get_session_page", args, move |app, reply, _| {
-            app.store.land_older(&id, reply.map_err(|e| error_text(&e)));
-        });
-    }
-
-    /// Makes one of the store's reads and folds the reply back in.
-    pub fn read(&mut self, read: Read) {
-        let (cmd, args) = match &read {
-            Read::Sessions => ("list_session_index_items", json!({ "archived": false })),
-            Read::Settled => ("list_session_index_items", json!({ "archived": true })),
-            Read::Projects => ("list_projects", json!({})),
-            Read::Bots => ("list_bots", json!({})),
-            Read::Previews => {
-                let store = &self.store;
-                let chats: Vec<_> = store
-                    .bots
-                    .iter()
-                    .filter_map(|b| store.bot_session(b))
-                    .map(|s| s.session_id.clone())
-                    .collect();
-                if chats.is_empty() {
-                    return;
-                }
-                ("bot_previews", json!({ "sessionIds": chats }))
-            }
-            Read::Agents => ("agent_availability", json!({})),
-            Read::Transcript(id) => {
-                let bot = self
-                    .store
-                    .session(id)
-                    .is_some_and(|i| self.store.bot_at(&i.cwd).is_some());
-                (
-                    "get_session_by_id",
-                    json!({ "sessionId": id, "turns": ui_store::FIRST_TURNS, "bot": bot }),
-                )
-            }
-        };
-        self.call(cmd, args, move |app, reply, tx| {
-            app.land(read.clone(), reply);
-            let parts = app.parts;
-            parts.iter().for_each(|p| p.landed(&read, app, tx));
-        });
-    }
-
-    fn land(&mut self, read: Read, reply: Reply) {
-        let reply = match (read, reply) {
-            (Read::Transcript(id), reply) => {
-                return self.store.land_transcript(&id, reply.map_err(|e| error_text(&e)));
-            }
-            (read, Err(e)) => return log::warn!("{read:?}: {}", error_text(&e)),
-            (read, Ok(reply)) => (read, reply),
-        };
-        match reply {
-            (Read::Sessions, list) => self.store.land_sessions(list),
-            (Read::Settled, list) => self.store.land_settled(list),
-            (Read::Projects, list) => self.store.land_projects(list),
-            (Read::Bots, list) => self.store.land_bots(list),
-            (Read::Agents, list) => return self.store.land_agents(list),
-            (_, previews) => return self.store.land_previews(previews),
-        }
-        self.read(Read::Previews);
+    pub(crate) fn parts(&self) -> &'static [&'static dyn Part] {
+        self.parts
     }
 
     pub(crate) fn released(&mut self, tx: &mut Tx) {
@@ -678,49 +717,32 @@ impl App {
         let parts = self.parts;
         match signal {
             Signal::Up => {
-                self.store.connected();
+                self.chats(Store::connected);
                 self.cloud.connected();
                 parts.iter().for_each(|p| p.connected(self));
             }
-            Signal::Down(reason) => self.store.dropped(reason),
+            Signal::Down(reason) => self.chats(|store| store.dropped(reason)),
             Signal::Event(Event { server, name, payload }) => {
                 self.cloud.event(&server, &name, &payload);
-                for read in self.store.event(&name, &payload) {
-                    self.read(read);
-                }
+                self.chats(|store| store.event_from(&server, &name, &payload));
                 parts.iter().for_each(|p| p.event(&name, &payload, self, tx));
-                self.see_open();
-                self.see_hidden(&name, &payload);
             }
         }
+        self.tell(tx);
     }
 
     /// The session the reader has in front of them, whatever window is in front.
     /// Issues, Pull requests and Settings cover it and leave it selected.
     pub fn on_screen(&self) -> Option<&str> {
         // Behind the sign-in gate there is no app to look at.
-        let shown = self.nav.page != Page::NewTask && self.cover() != Some(Cover::Instead);
+        let shown = !self.nav.page.is_new() && self.cover() != Some(Cover::Instead);
         self.nav.session.as_deref().filter(|_| shown)
     }
 
-    /// A turn that ends in the chat being read is read already. Reading takes
-    /// looking, so a window behind another reads nothing until it comes back.
+    /// Tells the store what is on screen now. A turn that ended behind another
+    /// window is read on coming back to it.
     pub fn see_open(&mut self) {
-        if !self.window.get().focused {
-            return;
-        }
-        if let Some(id) = self.on_screen().map(str::to_string) {
-            self.mark_read(&id);
-        }
-    }
-
-    /// A hidden session's finish is left to the one that started it. Unread, it
-    /// would hold the badge up with no row to clear it from.
-    fn see_hidden(&mut self, name: &str, payload: &Value) {
-        let id = payload["sessionId"].as_str().unwrap_or_default();
-        if name == "session_status" && self.store.session(id).is_some_and(|i| i.hidden) {
-            self.mark_read(id);
-        }
+        self.chats(|_| ());
     }
 
     pub(crate) fn frame(&mut self, clock: f64, tx: &mut Tx) -> bool {
@@ -752,7 +774,8 @@ impl App {
             // Held back from the app even where the page has no use for it.
             return top.key(key, self, tx) || self.cover() == Some(Cover::Over);
         }
-        parts.iter().any(|p| p.key(key, self, tx)) || self.appearance_key(key, tx)
+        // Taken either way: unhandled, macOS would leave full screen on it.
+        parts.iter().any(|p| p.key(key, self, tx)) || self.appearance_key(key, tx) || cancels_window(key)
     }
 
     pub(crate) fn window_focus(&mut self, focused: bool, tx: &mut Tx) {
@@ -762,6 +785,7 @@ impl App {
             }
             self.window.get_mut().focused = focused;
             self.parts.iter().for_each(|p| p.focus(focused, self, tx));
+            self.chats(|_| ());
             self.heard(Heard::Front(focused), tx);
         }
     }
@@ -781,6 +805,14 @@ impl App {
         })
     }
 
+    /// The right panel's width: a session's own, or the pages' one for `None`.
+    /// Before the window's own limits, which the frame knows.
+    pub fn panel_width(&self, session: Option<&str>) -> f32 {
+        let key = session.map_or("ade.rightPanelWidth".into(), |id| format!("ade.rightPanelWidth.{id}"));
+        let width = self.prefs.f32(&key).unwrap_or(shell::PANEL_DEFAULT);
+        width.max(shell::PANEL_MIN)
+    }
+
     /// The sidebar is up as the strip of icons.
     pub fn rail(&self) -> bool {
         self.sidebar_width() == Some(shell::SIDEBAR_RAIL)
@@ -790,6 +822,8 @@ impl App {
 #[cfg(test)]
 mod tests {
     use dray_core::store::SessionStatus;
+    use serde_json::json;
+    use ui_store::Load;
     use ui_store::fixture::{event_json, session_json};
 
     use super::*;
@@ -820,7 +854,8 @@ mod tests {
         let mut snapshot = session_json("s", "One", AT, json!({ "status": "in_progress" }));
         app.store.land_sessions(json!([snapshot.clone()]));
         snapshot["events"] = events;
-        app.store.land_transcript("s", Ok(snapshot));
+        app.answers(&[("get_session_by_id", snapshot)]);
+        app.chats(|store| store.ensure_loaded("s", true));
     }
 
     fn asks(app: &App) -> Vec<String> {
@@ -958,14 +993,13 @@ mod tests {
             focused,
             ..WindowFacts::default()
         });
-        app.store
-            .event("session_status", &json!({ "sessionId": id, "status": "completed" }));
+        let done = json!({ "sessionId": id, "status": "completed" });
+        app.chats(|store| store.event("session_status", &done));
         (app, id)
     }
 
     fn read(focused: bool, page: Page) -> bool {
-        let (mut app, id) = finished(focused, page);
-        app.see_open();
+        let (app, id) = finished(focused, page);
         app.store.status_of(&id) == SessionStatus::Idle
     }
 
@@ -980,11 +1014,10 @@ mod tests {
     #[test]
     fn a_hidden_finish_never_waits_on_the_reader() {
         let (mut app, id) = finished(false, Page::Task);
-        let status = json!({ "sessionId": id, "status": "completed" });
-        app.see_hidden("session_status", &status);
         assert_eq!(app.store.status_of(&id), SessionStatus::Completed);
         app.store.sessions[0].hidden = true;
-        app.see_hidden("session_status", &status);
+        let done = json!({ "sessionId": id, "status": "completed" });
+        app.chats(|store| store.event("session_status", &done));
         assert_eq!(app.store.status_of(&id), SessionStatus::Idle);
     }
 }

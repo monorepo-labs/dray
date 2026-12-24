@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 
 import { remoteServers, subscribeServers } from "@/lib/servers";
 import { invoke, listen, LOCAL, serverOfPath, serverOfSession, type ServerId } from "@/lib/transport";
-import type { Bot, BotPreview, SessionIndexItem } from "@/types/events";
+import type { Bot, BotPreview, SessionIndexItem, SessionStatus } from "@/types/events";
 
 /// Every server's bots, held once for the app, in the reader's order: by each
 /// bot's `order`, then This Mac's unplaced ones, then each remote's in the
@@ -159,6 +159,36 @@ export async function readPreviews(sessionIds: string[]): Promise<Record<string,
   );
   return Object.assign({}, ...answers);
 }
+
+/// Bots with a turn running, their chat's or a run of one of their routines',
+/// by id: `App` holds the statuses, and what moves a bot is off while one runs.
+let working: ReadonlySet<string> = new Set();
+const workingListeners = new Set<() => void>();
+
+export function noteWorking(
+  items: readonly SessionIndexItem[],
+  statusBySession: Readonly<Record<string, SessionStatus>>,
+): void {
+  const at = new Set(
+    items
+      .filter((i) => !i.archived && (statusBySession[i.sessionId] ?? i.status) === "in_progress")
+      .map((i) => trimmed(i.cwd)),
+  );
+  const next = new Set(bots.filter((b) => at.has(trimmed(b.path))).map((b) => b.id));
+  if (next.size === working.size && [...next].every((id) => working.has(id))) return;
+  working = next;
+  workingListeners.forEach((l) => l());
+}
+
+/// Whether bot `id` has a turn running, so it stays where it is.
+export const useBotWorking = (id: string | undefined): boolean =>
+  useSyncExternalStore(
+    (l) => {
+      workingListeners.add(l);
+      return () => workingListeners.delete(l);
+    },
+    () => !!id && working.has(id),
+  );
 
 /// Keeps each server's list current while `dray bot` changes it from outside
 /// the app. A connect needs nothing here: `readServer` reads every server's
