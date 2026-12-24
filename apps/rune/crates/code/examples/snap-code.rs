@@ -36,6 +36,7 @@ fn main() {
             warm(app);
             app.stage((752.0, 1300.0), |app| pane(app, "split", false));
         }),
+        ("diff-bare", |app| app.stage((420.0, 700.0), |app| bare(app, "edit"))),
         ("split-new-file", |app| {
             app.stage((752.0, 400.0), |app| pane(app, "new-file", true))
         }),
@@ -97,6 +98,16 @@ fn press(_: &mut App, press: Press, _: &mut Tx) {
 fn card(app: &App, name: &str) -> El {
     let view = OPENED.with_borrow(|opened| {
         diff_view("src/diff", &look(app), &sides(name), opened)
+            .on_press(press)
+            .build()
+    });
+    page(app).child(view)
+}
+
+fn bare(app: &App, name: &str) -> El {
+    let view = OPENED.with_borrow(|opened| {
+        diff_view("src/diff", &look(app), &sides(name), opened)
+            .bare()
             .on_press(press)
             .build()
     });

@@ -47,6 +47,8 @@ const FOLD_FONT: TextStyle = TextStyle {
 enum Layout {
     /// One column in a frame, for the transcript.
     Card,
+    /// The card without its frame, for a list that frames its own rows.
+    Bare,
     /// Edge to edge in a pane whose whole job is this diff.
     Pane { split: bool },
 }
@@ -80,6 +82,14 @@ pub fn diff_view<'a, S: 'static>(
 }
 
 impl<S: 'static> DiffView<'_, S> {
+    /// Drops the frame and keeps the card's spacing, as the panel's Changes tab
+    /// draws it. The line above the code is the caller's.
+    #[must_use]
+    pub fn bare(mut self) -> Self {
+        self.layout = Layout::Bare;
+        self
+    }
+
     /// Fills a pane, with no frame: in one wrapped column or, `split`, in two
     /// that scroll sideways together.
     #[must_use]
@@ -109,10 +119,12 @@ impl<S: 'static> DiffView<'_, S> {
 
     fn draw(&self, edit: &Edit, of: u64) -> El {
         let key = &self.key;
-        let pane = self.layout != Layout::Card;
         let split = self.layout == Layout::Pane { split: true };
         let two = split && edit.diff.change == Change::Edited;
-        let (gap, rule) = if pane { (6.0, 1.0) } else { (8.0, 2.0) };
+        let (gap, rule) = match self.layout {
+            Layout::Pane { .. } => (6.0, 1.0),
+            Layout::Card | Layout::Bare => (8.0, 2.0),
+        };
         let drawing = Drawing {
             lines: Lines {
                 look: self.look,
@@ -129,10 +141,9 @@ impl<S: 'static> DiffView<'_, S> {
             gap,
         };
         let rows = rows(&edit.diff, two, self.opened);
-        let outer = if pane {
-            col().w_full().instant_changes()
-        } else {
-            frame(self.look)
+        let outer = match self.layout {
+            Layout::Card => frame(self.look),
+            Layout::Bare | Layout::Pane { .. } => col().w_full().instant_changes(),
         };
         let body = if two {
             let half = |side| {
