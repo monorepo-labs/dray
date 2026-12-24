@@ -212,6 +212,18 @@ fn segments_cut_the_work_at_each_queued_prompt() {
 }
 
 #[test]
+fn only_a_running_turn_holds_a_stretch_open() {
+    let mut log = vec![prompt(0, "go"), call(1, "c1"), queued(2, "and also")];
+    let held = |log: &[Event]| {
+        let t = build(log, true);
+        t.turns[0].segments(&t)[0].running
+    };
+    assert!(held(&log));
+    log.push(completed(3));
+    assert!(!held(&log));
+}
+
+#[test]
 fn segments_discount_the_final_text_on_the_last() {
     let log = [
         prompt(0, "go"),
@@ -348,6 +360,14 @@ fn an_old_turn_is_the_same_when_a_later_one_moves() {
     log.extend([prompt(5, "two"), call(6, "b")]);
     let b = build(&log, false);
     assert_eq!(a.turn_stamp(&a.turns[0]), b.turn_stamp(&b.turns[0]));
+}
+
+#[test]
+fn a_turn_draws_again_when_its_prompt_is_another_event() {
+    let t = build(&log(), true);
+    let mut turn = t.turns[0].clone();
+    turn.prompt = Some(prompt(9, "one"));
+    assert_ne!(t.turn_stamp(&t.turns[0]), t.turn_stamp(&turn));
 }
 
 #[test]

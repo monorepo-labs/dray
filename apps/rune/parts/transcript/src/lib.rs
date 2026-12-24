@@ -14,7 +14,7 @@ use ui_base::dray_core::events::{AgentEventPayload as P, BlockType};
 use ui_base::store::Load;
 use ui_base::theme::Theme;
 use ui_base::{App, Part, Place, View, faces, kit, shell::COLUMN, type_};
-use ui_turns::{Event, Item, Transcript as Turns, draws_failure, relay, tools};
+use ui_turns::{Event, Item, Transcript as Turns, draws_failure, secret_card, tools};
 
 pub struct Transcript;
 
@@ -100,28 +100,25 @@ fn chat(app: &App, id: &str) -> El {
     };
     let rows = rows(app, &turns);
     let count = rows.len();
-    let asks = app.store.asks_of(id).count();
-    let (keys, of) = ((turns.clone(), rows.clone()), id.to_string());
+    // Secrets asked for together share the first one's card.
+    let leads = |a: &&Event| !secret_card(&turns.asks, a).is_empty();
+    let asks: Rc<Vec<Event>> = Rc::new(turns.asks.iter().filter(leads).cloned().collect());
+    let (keys, of) = ((turns.clone(), rows.clone(), asks.clone()), id.to_string());
     let older = id.to_string();
     // The rows, then what is live: the block being written, the wait, the open cards.
     let list = col().key("rows").w_full().growth(GrowthSpec::default()).virtual_rows(
-        count + 1 + asks,
+        count + 1 + asks.len(),
         80.0,
         move |_: &App, i| match keys.1.get(i) {
             Some(row) => Cow::Owned(key(&keys.0, *row)),
             None if i == count => Cow::Borrowed("live"),
-            None => Cow::Owned(format!("ask/{}", i - count)),
+            None => Cow::Owned(format!("ask/{}", keys.2[i - count - 1].id)),
         },
         move |app: &App, i| {
             let drawn = match rows.get(i) {
                 Some(row) => draw(app, &of, &turns, *row),
                 None if i == count => live(app, &of),
-                None => app
-                    .store
-                    .asks_of(&of)
-                    .nth(i - count - 1)
-                    .and_then(|ask| app.draw(Place::Ask(ask)))
-                    .unwrap_or_else(rune::el),
+                None => app.draw(Place::Ask(&asks[i - count - 1])).unwrap_or_else(rune::el),
             };
             column(drawn)
         },
@@ -161,7 +158,7 @@ fn draw(app: &App, session: &str, turns: &Turns, drawn: Row) -> El {
         Row::Work(t, i) => work(app, session, turns, &turns.turns[t].work[i]),
         Row::Card(t, i) => {
             let card = &turns.turns[t].cards[i];
-            app.draw(Place::Row(session, card, None)).unwrap_or_else(rune::el)
+            app.draw(Place::Row(session, card)).unwrap_or_else(rune::el)
         }
         Row::Failed(t) => {
             let why = turns.turns[t].completed.as_ref().and_then(|e| match &e.payload {
@@ -177,10 +174,10 @@ fn draw(app: &App, session: &str, turns: &Turns, drawn: Row) -> El {
 }
 
 fn prompt(look: &Theme, event: &Event) -> El {
-    let P::UserMessage { text: said, from, .. } = &event.payload else {
+    let P::UserMessage { text: said, .. } = &event.payload else {
         return rune::el();
     };
-    let words = text(relay::strip_sender(said, from.as_ref()).to_string())
+    let words = text(said.clone())
         .font(type_::CHAT)
         .color(look.bubble("color").unwrap_or(look.c.foreground))
         .wrap()
@@ -198,11 +195,15 @@ fn prompt(look: &Theme, event: &Event) -> El {
 fn work(app: &App, session: &str, turns: &Turns, item: &Item) -> El {
     let look = app.look();
     let quiet = |s: String| text(s).font(type_::TOOL).color(look.c.muted_foreground).truncate();
+    let pending = item
+        .events()
+        .iter()
+        .any(|e| matches!(&e.payload, P::ToolCallStarted { call_id, .. } if turns.result(call_id).is_none()));
     let event = match item {
         Item::Event(e) => e,
         Item::Group(g) => {
             let drawn = app.draw(Place::Work(session, turns, item));
-            return drawn.unwrap_or_else(|| quiet(tools::group_label(&g.name, g.targets, false)));
+            return drawn.unwrap_or_else(|| quiet(tools::group_label(&g.name, g.targets, pending)));
         }
     };
     match &event.payload {
@@ -220,9 +221,9 @@ fn work(app: &App, session: &str, turns: &Turns, item: &Item) -> El {
             ..
         } => app.draw(Place::Work(session, turns, item)).unwrap_or_else(|| {
             let of = title.clone().or_else(|| tools::summary(name, *tool_type, input));
-            quiet(format!("{} {}", tools::label(name, false), of.unwrap_or_default()))
+            quiet(format!("{} {}", tools::label(name, pending), of.unwrap_or_default()))
         }),
-        _ => app.draw(Place::Row(session, event, None)).unwrap_or_else(rune::el),
+        _ => app.draw(Place::Row(session, event)).unwrap_or_else(rune::el),
     }
 }
 

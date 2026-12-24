@@ -19,6 +19,3 @@ pub use turn::{GROUP_MIN, Item, Segment, ToolGroup, Turn, draws_failure, draws_r
 
 /// One committed event, shared with the store's own copy of the log.
 pub type Event = std::sync::Arc<dray_core::events::AgentEvent>;
-
-/// Turns a transcript's first read holds; older ones are read a page at a time.
-pub const FIRST_TURNS: usize = 8;

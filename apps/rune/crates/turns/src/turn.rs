@@ -120,7 +120,7 @@ impl Turn {
             }
             let rows = items.iter().filter(|i| i.draws()).count();
             (
-                prompt.is_some() && items.iter().any(pending),
+                self.completed.is_none() && prompt.is_some() && items.iter().any(pending),
                 tool_calls,
                 messages,
                 rows,

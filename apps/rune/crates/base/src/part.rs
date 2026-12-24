@@ -65,10 +65,11 @@ pub enum Place<'a> {
     Composer(Option<&'a str>),
     /// One transcript event that is not prose and not a tool call: a merge or
     /// issue card, a secret's row.
-    Row(&'a str, &'a Arc<AgentEvent>, Option<&'a Arc<AgentEvent>>),
+    Row(&'a str, &'a Arc<AgentEvent>),
     /// A tool call or a group of them, in the transcript that holds its results.
     Work(&'a str, &'a Transcript, &'a Item),
-    /// An open permission or question card.
+    /// An open card: a permission, a question, a secret or the vault. Secrets
+    /// asked for together come as the first; `turns::secret_card` has the rest.
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),

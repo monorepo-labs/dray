@@ -336,6 +336,7 @@ impl Transcript {
     pub fn turn_stamp(&self, turn: &Turn) -> u64 {
         let mut h = DefaultHasher::new();
         turn.key.hash(&mut h);
+        turn.prompt.as_ref().map(|e| &e.id).hash(&mut h);
         turn.completed.as_ref().map(|e| &e.id).hash(&mut h);
         turn.final_text.hash(&mut h);
         turn.cards.iter().for_each(|e| e.id.hash(&mut h));
