@@ -138,10 +138,10 @@ pub fn focus(app: &mut App, session: &str, tx: &mut Tx) {
     open(app, session, was, tx);
 }
 
-/// A deleted or settled member leaves its group. Only the live list says so:
-/// before it lands there is nothing to judge by. Answers whether one went.
+/// A deleted or settled member leaves its group. Only this machine's live list
+/// says so: before it lands there is nothing to judge by. Answers whether one went.
 pub fn tidy(app: &mut App) -> bool {
-    if !app.store.listed || app.prefs.get(GROUPS_KEY).is_none() {
+    if !app.store.lists_read.contains(LOCAL) || app.prefs.get(GROUPS_KEY).is_none() {
         return false;
     }
     let live = app.store.sessions.iter().filter(|i| !i.archived);

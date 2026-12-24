@@ -124,6 +124,19 @@ pub fn drop_bodies(app: &mut App, keep: impl Fn(&str, &str) -> bool) {
         .retain(|(key, path), _| keep(key, path));
 }
 
+/// A file's card has gone: its video stops, and is there afresh for a view that
+/// still holds the file.
+pub fn let_go(app: &mut App, key: &str, path: &str) {
+    if view(app, key).is_none() {
+        return forget(app, key, path);
+    }
+    let playing = match body(app, key, path) {
+        Some(Body::Video(v)) if v.started() => v.path().to_string(),
+        _ => return,
+    };
+    video::make(app, key, path, &playing);
+}
+
 /// Lets go of what closed files held, and stops a video that is not in front
 /// nor in a card of its own.
 pub fn prune(app: &mut App, key: &str) {

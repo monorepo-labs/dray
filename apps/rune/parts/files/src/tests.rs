@@ -416,9 +416,12 @@ fn a_file_in_a_card_is_read_and_watched_with_no_view_of_its_own() {
     assert!(frame(&mut app));
     assert_eq!(count(&calls, "watch_docs"), 2);
 
+    assert!(viewer::holds(&app, "working", &at("a.txt")));
     app.part_mut::<ui_splits::Splits>().panes.remove("working", &key);
     frame(&mut app);
     assert_eq!(last(&calls, "watch_docs"), watched(&[]));
+    // Nothing draws it now, and a video would have played on.
+    assert!(!viewer::holds(&app, "working", &at("a.txt")));
 }
 
 #[test]
@@ -452,8 +455,11 @@ fn two_picks_in_cards_each_keep_their_view_and_their_watch() {
     assert!(on_screen(&app).is_empty());
     assert!(!light(&mut app, None));
     assert_eq!(count(&calls, "read_file"), reads);
+    // A server that came back meanwhile holds no watch of theirs.
+    Files.connected(&mut app);
     assert!(light(&mut app, Some("chat".into())));
     assert_eq!((on_screen(&app).len(), count(&calls, "read_file")), (2, reads + 2));
+    assert_eq!(armed(&app, "pick:1"), [at("a.txt")]);
 
     app.part_mut::<ui_splits::Splits>().panes.remove("working", "pick:1");
     leave(&mut app, one);

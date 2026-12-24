@@ -110,7 +110,8 @@ fn window(up: &[&'static str]) -> Runtime<App> {
     ];
     app.answer_with(&every, many);
     app.open("working");
-    (app.nav.page, app.nav.panel) = (Page::Task, Some(PanelTab::Changes));
+    (app.nav.page, app.nav.view) = (Page::Task, View::Changes);
+    app.nav.panel = Some(PanelTab::Changes);
     let mut window = offscreen(app);
     show(&mut window, up);
     window
@@ -329,10 +330,7 @@ fn a_page_over_a_picked_tab_keeps_its_place() {
 #[test]
 fn the_chord_steps_every_diff_view_on_screen() {
     let mut window = window(&["working", PICK]);
-    window.update(|app, _| {
-        app.nav.view = View::Chat;
-        assert!(crate::view::step(app, 1));
-    });
+    window.update(|app, _| assert!(crate::view::step(app, 1)));
     let tabs: Vec<_> = held(&window.state).views.values().map(|v| v.tab()).collect();
     assert_eq!(tabs, [Some(crate::SubTab::Branch); 2]);
     show(&mut window, &[]);
@@ -373,6 +371,38 @@ fn a_card_at_rest_hears_no_chord_and_reads_again_once_lit() {
         assert!(waits(&window), "{id} does not read again");
         window.update(|app, _| assert!(crate::view::step(app, 1)));
     }
+}
+
+#[test]
+fn a_view_left_behind_another_tab_rests_until_it_is_back() {
+    let mut window = window(&["working"]);
+    let waits = |window: &Runtime<App>| {
+        let working = ("working".to_string(), crate::reads::Slot::Working);
+        held(&window.state).reads.ranges[&working].waits()
+    };
+    let turn = |window: &mut Runtime<App>, view| {
+        window.update(move |app, _| app.nav.view = view);
+        settle(window);
+    };
+    turn(&mut window, View::Chat);
+    window.update(|app, _| assert!(!crate::view::step(app, 1)));
+    assert!(!waits(&window));
+
+    // A card of the same view goes, and the one behind the chat is still there.
+    window.update(|app, _| {
+        let panes = &mut app.part_mut::<ui_splits::Splits>().panes;
+        panes.add("working", "chat", "changes", ui_splits::panes::Side::Right);
+    });
+    light(&mut window, true);
+    show(&mut window, &["working", "working"]);
+    assert!(waits(&window));
+    window.update(|app, _| {
+        app.part_mut::<ui_splits::Splits>().panes.remove("working", "changes");
+    });
+    show(&mut window, &["working"]);
+    assert!(!waits(&window), "it reads behind the chat");
+    turn(&mut window, View::Changes);
+    assert!(waits(&window), "it does not read again");
 }
 
 #[test]

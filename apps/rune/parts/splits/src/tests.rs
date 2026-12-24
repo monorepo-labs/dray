@@ -288,6 +288,19 @@ fn a_task_deleted_leaves_its_group() {
 }
 
 #[test]
+fn another_servers_list_judges_no_group() {
+    let mut rt = grid();
+    rt.update(|app, _| {
+        app.store.lists_read = ["vps".to_string()].into();
+        app.store.sessions.clear();
+        app.store.list_version += 1;
+    });
+    settle(&mut rt);
+    let saved = rt.state.prefs.get(GROUPS_KEY).unwrap().to_string();
+    assert!(saved.contains("done"), "{saved}");
+}
+
+#[test]
 fn cards_share_the_width_equally_until_a_gap_is_dragged() {
     let mut rt = cards(&["changes", "file:/a.rs"]);
     let width = |rt: &Runtime<App>, key: &str| rect(rt, key).unwrap()[2];

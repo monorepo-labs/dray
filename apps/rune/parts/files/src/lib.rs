@@ -236,7 +236,8 @@ impl Part for Files {
             return turned;
         }
         let was = std::mem::replace(&mut app.part_mut::<State>().cards, now.clone());
-        for (_, path) in was.iter().filter(|c| !now.contains(c)) {
+        for (row, path) in was.iter().filter(|c| !now.contains(c)) {
+            viewer::let_go(app, row, path);
             want(app, format!("filepane:{path}"), Vec::new());
         }
         for (row, path) in now.iter().filter(|c| !was.contains(c)) {
@@ -460,6 +461,8 @@ fn turn(app: &mut App, tx: &mut Tx) -> bool {
                 }
                 tree::relist(app, key);
                 refresh(app, key);
+                // A server come back to while it was off screen holds no watch of its.
+                watch(app, key);
                 list::focus(app, key, tx);
             }
         }

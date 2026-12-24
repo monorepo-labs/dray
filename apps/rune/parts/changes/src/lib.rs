@@ -114,7 +114,7 @@ fn leaving(app: &App) -> El {
     let session = fx("changes/session", id, |app, _| {
         let on = app.nav.session.clone().unwrap_or_default();
         let state = state(app);
-        state.views.retain(|id, v| *id == on || v.shown);
+        state.views.retain(|id, v| *id == on || v.mounted > 0);
         state.panels.retain(|id, _| *id == on);
         state.derived.keep(|id| id == on || state.views.contains_key(id));
         let views: Vec<_> = state.views.keys().cloned().collect();
