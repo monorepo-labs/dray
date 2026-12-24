@@ -1,15 +1,11 @@
 use std::collections::HashMap;
 
-use base64::Engine;
-use rune::{Color, El, Pixels, SurfaceFit, Tx, el, icon, image};
+use rune::Tx;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use ui_base::{App, error_text, icons::lucide};
+use ui_base::{App, error_text};
 
 use crate::launch::native;
-
-/// Twice an icon's 16 points on a 2x screen, and what the core reads them at.
-const ICON_PX: u32 = 64;
 
 /// Which run of the menu an app belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -32,8 +28,6 @@ pub struct ExternalApp {
     pub icon: Option<String>,
     /// Whether it opens a folder. Some editors take files alone.
     pub folders: bool,
-    #[serde(skip)]
-    pub(crate) picture: Option<Pixels>,
 }
 
 type Then = Box<dyn FnOnce(&mut App, &mut Tx) + Send>;
@@ -71,20 +65,7 @@ pub fn load(app: &mut App, then: impl FnOnce(&mut App, &mut Tx) + Send + 'static
         return waiting.push(Box::new(then));
     }
     held.waiting = Some(vec![Box::new(then)]);
-    // Icons are decoded off the UI thread; one already decoded is kept, or every
-    // opening of the menu would upload the lot again.
-    let had: Vec<_> = held.apps.iter().flatten().cloned().collect();
-    let read = move |list: Value| {
-        let mut list: Vec<ExternalApp> = serde_json::from_value(list).map_err(|e| e.to_string())?;
-        for app in &mut list {
-            let kept = had.iter().find(|a| a.path == app.path && a.icon == app.icon);
-            app.picture = match kept {
-                Some(kept) => kept.picture.clone(),
-                None => app.icon.as_deref().and_then(picture),
-            };
-        }
-        Ok(list)
-    };
+    let read = |list: Value| serde_json::from_value::<Vec<ExternalApp>>(list).map_err(|e| e.to_string());
     if app.handle().is_some() {
         let scan = async move {
             let found = ui_base::dray_core::apps::list_open_apps().await;
@@ -108,32 +89,5 @@ fn land(app: &mut App, list: Result<Vec<ExternalApp>, String>, tx: &mut Tx) {
     }
     for then in held.waiting.take().unwrap_or_default() {
         then(app, tx);
-    }
-}
-
-/// The picture in a `data:` URL, PNG or SVG, small enough to hold for good.
-pub(crate) fn picture(url: &str) -> Option<Pixels> {
-    let (head, body) = url.strip_prefix("data:")?.split_once(',')?;
-    let mime = head.strip_suffix(";base64")?;
-    let bytes = base64::engine::general_purpose::STANDARD.decode(body).ok()?;
-    let decoded = if mime == "image/svg+xml" {
-        image::svg_rgba_with_options(&bytes, &image::SvgRasterOptions::new(ICON_PX))
-    } else {
-        image::raster_rgba_contain(&bytes, ICON_PX, ICON_PX, image::ImageLimits::new())
-    };
-    match decoded {
-        Ok((width, height, rgba)) => Some(Pixels::from_rgba(width, height, rgba)),
-        Err(e) => {
-            log::warn!("an app's icon would not draw: {e}");
-            None
-        }
-    }
-}
-
-/// `AppIcon.tsx`: the app's own icon, or a window glyph in the text's colour where it has none.
-pub fn app_icon(app: &ExternalApp, size: f32, ink: Color) -> El {
-    match &app.picture {
-        Some(picture) => el().size(size, size).pixels_fit(picture, SurfaceFit::Fit).a11y_hidden(),
-        None => icon(&lucide::APP_WINDOW, size).color(ink),
     }
 }

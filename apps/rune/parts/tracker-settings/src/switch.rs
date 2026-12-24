@@ -3,12 +3,10 @@
 //! tracker or ten.
 
 use rune::{El, Side, Tx, col, icon, row, text};
-use ui_base::icons::lucide;
+use ui_base::icons::{Ink, lucide};
 use ui_base::kit::{At, Button, Entry, Item, Menu, Variant};
 use ui_base::{Action, App, fade, type_};
-use ui_issues::{Issues, OnIssues, account_line, page_tracker, set_issue_tracker, tracker_id};
-
-use crate::mark::mark;
+use ui_issues::{Issues, OnIssues, account_line, page_tracker, set_issue_tracker, tracker_icon};
 
 const KEY: &str = "tracker-switch";
 
@@ -30,7 +28,7 @@ pub fn draw(app: &App) -> Option<El> {
     let button = Button::new(KEY)
         .name(format!("Tracker: {name}"))
         .label(name)
-        .leading(mark(app, tracker_id(value), None, |e| e.color(ink)))
+        .leading(tracker_icon(app, value, None, 16.0, ink))
         .trailing(icon(&lucide::CHEVRON_DOWN, 14.0).color(fade(ink, 0.6)))
         .variant(Variant::Ghost)
         .menu_open(open.is_some())
@@ -68,7 +66,7 @@ fn entry(app: &App, issues: &Issues, tracker: &OnIssues, on: bool) -> Entry<App>
         .py(6.0)
         .gap(10.0)
         .items_center()
-        .child(mark(app, tracker_id(id), None, |e| e.color(ink).group_color(lit)))
+        .child(tracker_icon(app, id, None, 16.0, Ink::lit(ink, lit)))
         .child(words)
         .children(on.then(|| check().child(icon(&lucide::CHECK, 16.0).color(ink).group_color(lit))));
     Item::new(name)

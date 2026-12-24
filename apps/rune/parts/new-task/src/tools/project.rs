@@ -9,7 +9,7 @@ use ui_base::{Action, App, Shortcut, fade};
 use super::{LABEL, PROJECT, Trigger, glyph, lit, said, tip, words};
 use crate::groups::{Group, group, in_space, sole_server};
 use crate::paths::{LOCAL, NO_PROJECT_LABEL, attach_remote, basename, display, is_no_project, no_project, server_of};
-use crate::{marks, state};
+use crate::state;
 
 /// The group the picked path is in.
 fn picked(app: &App) -> Option<Group> {
@@ -38,7 +38,7 @@ pub fn trigger(app: &App) -> El {
         .filter(|p| own.is_none() && !is_no_project(p) && server_of(p) != LOCAL)
         .map(|p| format!("-{}", app.cloud.server_name(server_of(p))));
     let mark = if value.is_some() {
-        &marks::FOLDER
+        &lucide::FOLDER_FILLED
     } else {
         &lucide::FOLDER_PLUS
     };

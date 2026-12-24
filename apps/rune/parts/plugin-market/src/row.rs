@@ -1,7 +1,7 @@
 use dray_core::byo_boat::market::PluginListing;
 use rune::image::SurfaceFit;
 use rune::{El, Icon, Tx, el, icon, row, text};
-use ui_base::icons::{dray, lucide};
+use ui_base::icons::{art, dray, lucide};
 use ui_base::kit::{Button, Look, Size, Variant, spinner};
 use ui_base::{Action, App, type_};
 use ui_plugins::count_label;
@@ -13,13 +13,7 @@ use crate::state;
 pub fn listing_icon(app: &App, listing: &PluginListing) -> El {
     let look = app.look();
     let mark = match listing.icon.as_deref().filter(|url| !url.is_empty()) {
-        Some(url) => {
-            let mark = el().size(20.0, 20.0);
-            match ui_plugins::market(app).and_then(|m| m.pictures.icon(url)) {
-                Some(pixels) => mark.pixels_fit(pixels, SurfaceFit::Fit),
-                None => mark,
-            }
-        }
+        Some(url) => art(url).map_or_else(|| el().size(20.0, 20.0), |a| a.el(20.0)),
         None => icon(&dray::PLUGIN, 16.0).color(look.c.foreground),
     };
     icon_tile(look, mark)

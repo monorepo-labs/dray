@@ -1,6 +1,6 @@
 //! The strip's icons and keycaps.
 
-use rune::{Color, El, Icon, icon};
+use rune::{Color, El, icon};
 use ui_base::faces::{Orb, OrbState, session_avatar};
 use ui_base::icons::{dray, hero, lucide};
 use ui_base::kit::shortcut_keys_lit;
@@ -24,12 +24,6 @@ pub enum Mark {
     Face(String),
 }
 
-/// lucide's folder as the project picker fills it.
-static FOLDER_FILLED: Icon = Icon::svg(
-    "lucide-folder-filled",
-    r##"<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></svg>"##,
-);
-
 impl Mark {
     /// Drawn in `ink`, which only the plain marks take.
     pub fn el(&self, app: &App, ink: Color) -> El {
@@ -37,7 +31,7 @@ impl Mark {
         let (glyph, size) = match self {
             Mark::Chat => (&hero::CHAT_BUBBLE_OVAL_LEFT, 16.0),
             Mark::Diff => (&hero::DOCUMENT_PLUS, 16.0),
-            Mark::Folder => (&FOLDER_FILLED, 14.0),
+            Mark::Folder => (&lucide::FOLDER_FILLED, 14.0),
             Mark::Terminal => (&hero::COMMAND_LINE, 16.0),
             Mark::Globe => (&dray::GLOBE_FILLED, 16.0),
             Mark::NewTask => (&dray::NEW_TASK, 16.0),

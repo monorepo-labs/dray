@@ -60,7 +60,6 @@ fn load(app: &mut App) {
             Ok(list) => match serde_json::from_value(list) {
                 Ok(list) => {
                     market.listings = Some(list);
-                    crate::mark::load(app);
                 }
                 Err(e) => log::warn!("plugin_listings: {e}"),
             },

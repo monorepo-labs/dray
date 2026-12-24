@@ -48,7 +48,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 pub use acts::{Flags, Origin};
-pub use agents::Agent;
+pub use agents::{Added, Agent};
 pub use bots::in_order;
 pub use chat::{Chat, Load, Preview, Retry, Streaming};
 pub use effect::{Effect, Errand, GiveBack, Prompt, Ran, Then, nobody};

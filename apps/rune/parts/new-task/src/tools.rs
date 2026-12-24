@@ -5,7 +5,7 @@ mod machine;
 mod project;
 
 use rune::{Cursor, El, Icon, TextStyle, Tx, el, icon, row as hrow, text};
-use ui_base::icons::lucide;
+use ui_base::icons::{Ink, lucide};
 use ui_base::kit::{At, Look, focus_ring, menu_trigger};
 use ui_base::{App, Shortcut, fade, keycaps, radius, type_};
 
@@ -122,10 +122,14 @@ fn control(look: &Look, key: &str, open: bool) -> El {
 
 /// Muted, with the full ink while its button is hovered or its menu is open.
 fn ink(app: &App, key: &str, e: El) -> El {
+    tint(app, key).on(e)
+}
+
+fn tint(app: &App, key: &str) -> Ink {
     let c = &app.look().c;
     match app.menu(key) {
-        Some(_) => e.color(c.foreground),
-        None => e.color(c.muted_foreground).group_color(c.foreground),
+        Some(_) => c.foreground.into(),
+        None => Ink::lit(c.muted_foreground, c.foreground),
     }
 }
 
