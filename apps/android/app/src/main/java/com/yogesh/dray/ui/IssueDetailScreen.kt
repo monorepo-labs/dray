@@ -72,6 +72,7 @@ import com.yogesh.dray.model.issueRepo
 import com.yogesh.dray.model.priorities
 import com.yogesh.dray.model.priorityLabels
 import com.yogesh.dray.net.ConnState
+import com.yogesh.dray.store.startOnce
 import com.yogesh.dray.store.IssueReply
 import com.yogesh.dray.store.Store
 import com.yogesh.dray.store.botChat
@@ -83,7 +84,6 @@ import com.yogesh.dray.wire.jsonOf
 import com.yogesh.dray.wire.parseDate
 import com.yogesh.dray.wire.sentFrom
 import com.yogesh.dray.wire.shortAge
-import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -269,19 +269,21 @@ private fun IssueStartBox(
                     throw e
                 }
             } else {
-                val reply = store.call(p.server, "send_msg", jsonOf(
-                    "sessionId" to UUID.randomUUID().toString().lowercase(),
-                    "prompt" to issuePrompt(issue, body, p.text),
-                    "attachmentPaths" to emptyList<String>(),
-                    "harness" to p.harness, "model" to p.model, "effort" to p.effort,
-                    "permissionMode" to Picks.stanceFor(p.harness, "auto"),
-                    "fast" to p.fast, "cwd" to p.cwd, "branch" to null,
-                    "useWorktree" to p.worktree, "worktreeName" to null, "baseRef" to null,
-                    "isNewSession" to true,
-                    "issueIds" to listOf(issue.identifier),
-                    *sentFrom(),
-                ))
-                decodeOrNull<SessionItem>(reply["snapshot"])?.let { store.created(p.server, it) }
+                store.startOnce("issue ${issue.id}", p.server, p.what) { id ->
+                    val reply = store.call(p.server, "send_msg", jsonOf(
+                        "sessionId" to id,
+                        "prompt" to issuePrompt(issue, body, p.text),
+                        "attachmentPaths" to emptyList<String>(),
+                        "harness" to p.harness, "model" to p.model, "effort" to p.effort,
+                        "permissionMode" to Picks.stanceFor(p.harness, "auto"),
+                        "fast" to p.fast, "cwd" to p.cwd, "branch" to null,
+                        "useWorktree" to p.worktree, "worktreeName" to null, "baseRef" to null,
+                        "isNewSession" to true,
+                        "issueIds" to listOf(issue.identifier),
+                        *sentFrom(),
+                    ))
+                    decodeOrNull<SessionItem>(reply["snapshot"])
+                }
             }
         },
         started = started,

@@ -7,11 +7,14 @@ import com.yogesh.dray.net.ConnState
 import com.yogesh.dray.store.NewTask
 import com.yogesh.dray.store.botSend
 import com.yogesh.dray.store.cancelQueued
+import com.yogesh.dray.store.lostSend
 import com.yogesh.dray.store.mergeTask
+import com.yogesh.dray.store.startOnce
 import com.yogesh.dray.wire.bool
 import com.yogesh.dray.wire.get
 import com.yogesh.dray.wire.jsonOf
 import com.yogesh.dray.wire.str
+import kotlinx.serialization.json.JsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -358,5 +361,264 @@ class SyncTest {
         assertEquals(made, sent.args["sessionId"].str)
         server.answer(sent, jsonOf("queued" to null))
         phone.until("the send ends") { again.isCompleted }
+    }
+
+    private fun said(id: String, words: String) = jsonOf("id" to id, "sessionId" to "s1", "payload" to jsonOf("type" to "user_message", "text" to words))
+    private fun waiting(vararg prompts: Pair<String, String>) = jsonOf("sessionId" to "s1", "queued" to prompts.map { (id, words) -> jsonOf("id" to id, "text" to words) })
+    /** What s1's log holds from here on. */
+    private fun logs(vararg events: JsonObject) { server.says["get_session_by_id"] = { row("s1", more = arrayOf("events" to events.toList())) } }
+    private fun calls(cmd: String) = server.asked.count { it == cmd }
+
+    /** Sends `words` and drops the link before the answer, then waits until it is back. */
+    private fun loseSend(words: String) {
+        server.held += "send_msg"
+        phone.onMain { store.drafts[chat] = words }
+        val dock = phone.screen { assertFalse(store.send(chat, words)) }
+        server.next("send_msg")
+        server.drop()
+        phone.until("the drop fails it") { dock.isCompleted && store.serverState["box"] == ConnState.Connected }
+    }
+
+    @Test fun `the same words sent again after a lost answer go once`() {
+        opened("a")
+        server.held += "send_msg"
+        phone.onMain { store.drafts[chat] = "hi" }
+        val first = phone.screen { store.send(chat, "hi") }
+        server.next("send_msg")
+        // The chat's own catch-up is still out as they are sent again.
+        server.held += "get_session_by_id"
+        server.drop()
+        phone.until("the link back") { first.isCompleted && store.serverState["box"] == ConnState.Connected }
+        val again = phone.screen { assertTrue(store.send(chat, "hi")) }
+        val landed = row("s1", more = arrayOf("events" to listOf(event("a"), said("m1", "hi"))))
+        repeat(2) { server.answer(server.next("get_session_by_id"), landed) }
+        phone.until("the send ends") { again.isCompleted }
+        assertEquals(1, calls("send_msg"))
+        assertNull(store.drafts[chat])
+    }
+
+    @Test fun `a message seen after its send failed leaves the box, and the failure goes`() {
+        opened("a")
+        loseSend("hi")
+        val lost = store.lostSend(chat, "hi")!!
+        assertFalse(lost.landed)
+        server.event("agent_event", said("m1", "hi"))
+        phone.until("it landed") { lost.landed }
+        assertNull(store.drafts[chat])
+    }
+
+    @Test fun `words still on their way to the log are waited for, not sent again`() {
+        opened("a")
+        loseSend("hi")
+        phone.until("the catch-up") { calls("list_projects") > 1 }
+        server.held += "get_session_by_id"
+        val again = phone.screen { assertTrue(store.send(chat, "hi")) }
+        server.answer(server.next("get_session_by_id"), row("s1", more = arrayOf("events" to listOf(event("a")))))
+        Thread.sleep(300)
+        assertEquals(1, calls("send_msg"))
+        server.event("agent_event", said("m1", "hi"))
+        phone.until("the send ends") { again.isCompleted }
+        assertEquals(1, calls("send_msg"))
+        assertNull(store.drafts[chat])
+    }
+
+    @Test fun `a message waiting for the turn is not sent again`() {
+        opened("a")
+        loseSend("hi")
+        server.held -= "send_msg"
+        server.event("queue_changed", waiting("q1" to "hi"))
+        phone.until("an empty box") { store.drafts[chat] == null }
+        phone.onMain { assertNull(store.lostSend(chat, "hi")) }
+        assertEquals(1, calls("send_msg"))
+    }
+
+    @Test fun `words that never arrived go again, though an older message said the same`() {
+        store.lostCalls.messageLandsMs = 0
+        logs(said("old", "hi"))
+        // Sent before its chat was read, so only its log tells the two apart.
+        loseSend("hi")
+        val again = phone.screen { assertTrue(store.send(chat, "hi")) }
+        server.answer(server.next("send_msg"), jsonOf("queued" to null))
+        phone.until("the send ends") { again.isCompleted }
+        assertEquals(2, calls("send_msg"))
+    }
+
+    @Test fun `the same words waiting from before are not the ones sent again`() {
+        opened("a")
+        store.lostCalls.messageLandsMs = 0
+        server.event("queue_changed", waiting("q1" to "yes"))
+        phone.until("the bubble") { store.queued[chat] != null }
+        server.live = jsonOf("queued" to listOf(waiting("q1" to "yes")))
+        loseSend("yes")
+        // The one that waited goes out.
+        server.event("queue_changed", waiting())
+        server.event("agent_event", said("m1", "yes"))
+        phone.until("the message") { "m1" in drawn()!! }
+        assertEquals("yes", store.drafts[chat])
+        logs(event("a"), said("m1", "yes"))
+        val again = phone.screen { assertTrue(store.send(chat, "yes")) }
+        server.answer(server.next("send_msg"), jsonOf("queued" to null))
+        phone.until("the send ends") { again.isCompleted }
+    }
+
+    @Test fun `a message the server refused goes again, though its log holds it`() {
+        opened("a")
+        server.held += "send_msg"
+        phone.onMain { store.drafts[chat] = "hi" }
+        val first = phone.screen { assertFalse(store.send(chat, "hi")) }
+        val sent = server.next("send_msg")
+        server.event("agent_event", said("m1", "hi"))
+        server.refuse(sent, "no agent")
+        phone.until("the refusal") { first.isCompleted }
+        assertEquals("hi", store.drafts[chat])
+        logs(event("a"), said("m1", "hi"))
+        val again = phone.screen { assertTrue(store.send(chat, "hi")) }
+        server.answer(server.next("send_msg"), jsonOf("queued" to null))
+        phone.until("the send ends") { again.isCompleted }
+    }
+
+    /** Takes back `times` prompts of `held` as the link drops, which comes back to `left` and what `log` holds. */
+    private fun loseTakeBack(times: Int, held: List<String>, left: List<String>, vararg log: JsonObject) {
+        opened("a")
+        server.held += "cancel_queued"
+        server.event("queue_changed", queue(*held.toTypedArray()))
+        phone.until("the bubbles") { store.queued[chat]?.size == held.size }
+        phone.onMain { store.drafts[chat] = "typed" }
+        val pages = List(times) { phone.screen { store.cancelQueued(chat) } }
+        repeat(times) { server.next("cancel_queued") }
+        logs(*log)
+        server.live = jsonOf("queued" to listOf(queue(*left.toTypedArray())))
+        val reads = calls("get_session_by_id")
+        server.drop()
+        phone.until("the catch-up") { pages.all { it.isCompleted } && calls("get_session_by_id") > reads && calls("list_projects") > 1 }
+    }
+
+    @Test fun `words taken back as the link drops return`() {
+        loseTakeBack(1, listOf("one", "two"), listOf("one"), event("a"))
+        phone.until("the words") { store.drafts[chat] == "typed\ntwo" }
+    }
+
+    @Test fun `every message taken back as the link drops returns`() {
+        loseTakeBack(2, listOf("one", "two", "three"), listOf("one"), event("a"))
+        phone.until("the words") { store.drafts[chat] == "typed\ntwo\nthree" }
+    }
+
+    @Test fun `a message that went out before it could be taken back stays sent`() {
+        loseTakeBack(1, listOf("one"), emptyList(), event("a"), said("m1", "one"))
+        assertEquals("typed", store.drafts[chat])
+    }
+
+    @Test fun `a take-back that never arrived leaves the message waiting`() {
+        loseTakeBack(1, listOf("one"), listOf("one"), event("a"))
+        assertEquals("typed", store.drafts[chat])
+        assertEquals(listOf("one"), store.queued[chat]?.map { it.id })
+    }
+
+    @Test fun `words left in a bot's box follow its chat to the switched agent`() {
+        rows = listOf(row("s1", cwd = "/bot"))
+        server.says["get_session_by_id"] = { a -> if (a["sessionId"].str == "s1") row("s1", cwd = "/bot") else null }
+        store
+        server.held += "send_msg"
+        phone.onMain { store.drafts[chat] = "hello" }
+        val dock = phone.screen { assertNull(store.botSend(chat, "hello", "codex", "gpt", null, null, null)) }
+        val made = SessionKey("box", server.next("send_msg").args["sessionId"].str!!)
+        server.drop()
+        phone.until("the drop fails it") { dock.isCompleted && store.serverState["box"] == ConnState.Connected }
+        phone.onMain { store.drafts[chat] = "hello\nmore" }
+        val landed = row(made.id, cwd = "/bot", harness = "codex", more = arrayOf("events" to listOf(event("hello"))))
+        server.says["get_session_by_id"] = { landed }
+        server.event("session_created", landed)
+        phone.until("the new chat") { made in store.items }
+        phone.onMain { store.load(made) }
+        phone.until("the words") { store.drafts[made] == "more" }
+        assertNull(store.drafts[chat])
+    }
+
+    @Test fun `a task whose start was lost starts once`() {
+        val task = newTask()
+        server.held += "send_msg"
+        val first = phone.screen { task.start() }
+        val id = server.next("send_msg").args["sessionId"].str!!
+        server.drop()
+        phone.until("the drop fails it") { first.isCompleted && store.serverState["box"] == ConnState.Connected }
+        assertTrue(task.hasText)
+        server.says["get_session_by_id"] = { a -> if (a["sessionId"].str == id) row(id, more = arrayOf("events" to listOf(event("fix it")))) else null }
+        val again = phone.screen { assertEquals(SessionKey("box", id), task.start()) }
+        phone.until("the start ends") { again.isCompleted }
+        assertEquals(1, calls("send_msg"))
+        assertFalse(task.hasText)
+    }
+
+    @Test fun `a start not listed yet is waited for, not made twice`() {
+        val task = newTask()
+        server.held += "send_msg"
+        val first = phone.screen { task.start() }
+        val id = server.next("send_msg").args["sessionId"].str!!
+        server.drop()
+        phone.until("the drop fails it") { first.isCompleted && store.serverState["box"] == ConnState.Connected }
+        var asked = 0
+        server.says["get_session_by_id"] = { a ->
+            if (a["sessionId"].str == id && ++asked > 1) row(id, more = arrayOf("events" to listOf(event("fix it")))) else null
+        }
+        val again = phone.screen { assertEquals(SessionKey("box", id), task.start()) }
+        phone.until("the start ends") { again.isCompleted }
+        assertEquals(1, calls("send_msg"))
+    }
+
+    @Test fun `an agent switch not listed yet is waited for, not made twice`() {
+        rows = listOf(row("s1", cwd = "/bot"))
+        server.says["get_session_by_id"] = { a -> if (a["sessionId"].str == "s1") row("s1", cwd = "/bot") else null }
+        store
+        server.held += "send_msg"
+        val first = phone.screen { store.botSend(chat, "hello", "codex", "gpt", null, null, null) }
+        val made = server.next("send_msg").args["sessionId"].str!!
+        server.drop()
+        phone.until("the drop fails it") { first.isCompleted && store.serverState["box"] == ConnState.Connected }
+        var asked = 0
+        server.says["get_session_by_id"] = { a ->
+            if (a["sessionId"].str == "s1") row("s1", cwd = "/bot")
+            else if (++asked > 1) row(made, cwd = "/bot", harness = "codex", more = arrayOf("events" to listOf(event("hello")))) else null
+        }
+        val again = phone.screen { assertEquals(SessionKey("box", made), store.botSend(chat, "hello", "codex", "gpt", null, null, null)) }
+        phone.until("the send ends") { again.isCompleted }
+        assertEquals(1, calls("send_msg"))
+    }
+
+    @Test fun `a draft whose save was lost is saved once`() {
+        val task = newTask()
+        server.held += "create_draft"
+        val first = phone.screen { task.saveDraft() }
+        val id = server.next("create_draft").args["draft"]["id"].str
+        server.drop()
+        phone.until("the drop fails it") { first.isCompleted && store.serverState["box"] == ConnState.Connected }
+        phone.screen { task.saveDraft() }
+        assertEquals(id, server.next("create_draft").args["draft"]["id"].str)
+    }
+
+    @Test fun `a start from a page asks after the one before it, and opens what that made`() {
+        val ids = mutableListOf<String>()
+        suspend fun start() = store.startOnce("pr 7", "box", "fix it") { id ->
+            ids += id
+            store.call("box", "start_pr_session", jsonOf("sessionId" to id))
+            null
+        }
+        store.lostCalls.startLandsMs = 0
+        server.held += "start_pr_session"
+        val first = phone.screen { runCatching { start() } }
+        server.next("start_pr_session")
+        server.drop()
+        phone.until("the drop fails it") { first.isCompleted && store.serverState["box"] == ConnState.Connected }
+        // Listed, but its agent is still on its way.
+        server.says["get_session_by_id"] = { a -> row(a["sessionId"].str!!, status = "in_progress") }
+        assertEquals("The task is still starting. Try again in a moment.", phone.onMain { runCatching { start() } }.exceptionOrNull()?.message)
+        server.says["get_session_by_id"] = { a -> row(a["sessionId"].str!!, more = arrayOf("events" to listOf(event("fix it")))) }
+        assertEquals(ids.single(), phone.onMain { start() }.id)
+        // Settled, so the same start again is a new one, and so is another after a refusal.
+        val second = phone.screen { assertTrue(runCatching { start() }.isFailure) }
+        server.refuse(server.next("start_pr_session"), "no branch")
+        phone.until("the refusal") { second.isCompleted }
+        server.held -= "start_pr_session"
+        phone.onMain { start() }
+        assertEquals(3, ids.toSet().size)
     }
 }

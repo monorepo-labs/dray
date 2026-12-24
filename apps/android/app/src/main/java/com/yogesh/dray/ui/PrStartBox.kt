@@ -23,10 +23,10 @@ import com.yogesh.dray.model.prMachines
 import com.yogesh.dray.model.prPrompt
 import com.yogesh.dray.model.prRepoSlug
 import com.yogesh.dray.net.ConnState
+import com.yogesh.dray.store.startOnce
 import com.yogesh.dray.wire.SessionItem
 import com.yogesh.dray.wire.decodeOrNull
 import com.yogesh.dray.wire.jsonOf
-import java.util.UUID
 
 // PullDetail.swift's `PrStartBox`: a task for the PR, the reader's own or a bot's, on the PR's own branch.
 
@@ -65,21 +65,22 @@ fun PrStartBox(row: PullRow, pr: PullRequest, text: String, setText: (String) ->
             }
         },
         run = { p ->
-            val item = try {
-                decodeOrNull<SessionItem>(store.call(p.server, "start_pr_session", jsonOf(
-                    "sessionId" to UUID.randomUUID().toString().lowercase(),
-                    "prompt" to prPrompt(pr, p.text),
-                    "harness" to p.harness, "model" to p.model, "effort" to p.effort,
-                    "permissionMode" to "auto", "fast" to p.fast, "cwd" to p.cwd,
-                    "prHead" to mapOf("branch" to row.mark.headRefName, "repo" to row.repo),
-                    "prNumber" to row.mark.number, "bot" to p.bot?.id,
-                ), timeoutMs = 120_000))
+            try {
+                store.startOnce("pr ${row.id}", p.server, p.what, branch = true) { id ->
+                    decodeOrNull<SessionItem>(store.call(p.server, "start_pr_session", jsonOf(
+                        "sessionId" to id,
+                        "prompt" to prPrompt(pr, p.text),
+                        "harness" to p.harness, "model" to p.model, "effort" to p.effort,
+                        "permissionMode" to "auto", "fast" to p.fast, "cwd" to p.cwd,
+                        "prHead" to mapOf("branch" to row.mark.headRefName, "repo" to row.repo),
+                        "prNumber" to row.mark.number, "bot" to p.bot?.id,
+                    ), timeoutMs = 120_000))
+                }
             } catch (e: Exception) {
                 // Asked before anything is made, so nothing is left to tidy up.
                 if (e.message?.contains("unknown command") == true) throw IllegalStateException("This server is older than the pull requests page. Update it, then start the task again.")
                 throw e
             }
-            item?.let { store.created(p.server, it) }
         },
         started = { started() },
     )
