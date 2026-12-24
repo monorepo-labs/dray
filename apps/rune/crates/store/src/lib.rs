@@ -8,6 +8,7 @@ pub mod chat;
 pub mod fixture;
 pub mod order;
 pub mod time;
+pub mod worktree;
 
 use std::collections::{HashMap, HashSet};
 
