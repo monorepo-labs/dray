@@ -883,9 +883,6 @@ Left:
 
 - `turn-rows` and `transcript`: use `ui-talk` in a task's chat, for replies, quotes, tags and pictures. The two scrollers are nearly one, and could be.
 - `bot-cards`: a merge card counts the reader's messages in its own session alone, so one from before an agent switch doesn't fold by itself.
-- `bot-waiting`: `ui_talk::swipe_reply` for its card's rows.
-- `secrets`: its chip in `bits.rs` can be `ui_talk::party_chip`.
-- `tools`: `streaming.rs` is a copy of `ui_turns::streaming`.
 - `mentions`, `composer` and `ui-talk` each read `list_slash_commands` for themselves. One list would do.
 - The jump to a task's reply lands at once; React glides. Rune glides to a row's middle or to the end, not to a place.
 - A swipe can't tell that natural scrolling is off, and over a table or code that has nothing to scroll it does not reply.

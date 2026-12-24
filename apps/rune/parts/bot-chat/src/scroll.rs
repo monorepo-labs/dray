@@ -67,9 +67,9 @@ impl Scroll {
     }
 }
 
-/// The scroller's key. No `/`: Rune reads one as a path.
+/// The scroller's key.
 pub fn key(id: &str) -> String {
-    format!("chat-{id}")
+    ui_base::chat_scroller(id)
 }
 
 /// A chat coming on screen opens at its end, or where the reader left it.

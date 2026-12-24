@@ -8,14 +8,13 @@ use ui_base::dray_core::events::{AgentEventPayload as P, FileEdit, ImageRef, Too
 use ui_base::faces::{Orb, OrbState};
 use ui_base::kit::{self, Look, fold_chevron};
 use ui_base::theme::fade;
-use ui_base::turns::{Event, Item, Run, ToolGroup, Transcript, thin::is_cut, tools};
+use ui_base::turns::{Event, Item, Run, ToolGroup, Transcript, streaming::arriving, thin::is_cut, tools};
 use ui_base::{Action, App, type_};
 use ui_code::{Counts, edit_sides};
 use ui_markdown::{Whose, file_link};
 use ui_pictures::{Picture, Root, Side, image_row};
 
 use crate::call::{Call, Face, Row, basename, read};
-use crate::streaming::arriving;
 use crate::{GAP, State, ask, bodies};
 
 const MONO: TextStyle = type_::CHAT.mono();

@@ -3120,6 +3120,7 @@ dependencies = [
  "ui-base",
  "ui-markdown",
  "ui-prs",
+ "ui-talk",
 ]
 
 [[package]]
@@ -3565,6 +3566,7 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-talk",
  "ui-turns",
  "ui-vault",
  "url",
