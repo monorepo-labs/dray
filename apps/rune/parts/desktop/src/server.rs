@@ -1,12 +1,31 @@
-//! Stopping the server for Quit completely. The app starts none.
+//! Stopping the server, for Quit completely or an update. `part-server` starts
+//! one, and must leave it stopped after that.
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ui_base::dray_core::{serve::PORT_FILE, store};
 
 use crate::rt;
 
+static STOPPED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the reader or an update had the server stopped, so none is to be
+/// started.
+pub fn stopped() -> bool {
+    STOPPED.load(Ordering::Relaxed)
+}
+
+/// Lets one start again, for a stop whose reason fell through: an update that
+/// never ran.
+pub fn resume() {
+    STOPPED.store(false, Ordering::Relaxed);
+}
+
 /// Stops this home's server, by the pid it wrote beside its port. That file
 /// outlives a server that died, when its pid can be some other program's, so
 /// only one still holding `serve.lock` is stopped.
+///
+/// It stays stopped until [`resume`] or the next launch.
 pub fn stop() -> Result<(), String> {
     let home = rt().block_on(store::get_home_app_dir()).map_err(|e| format!("{e:#}"))?;
     let written = std::fs::read_to_string(home.join(PORT_FILE)).map_err(|e| e.to_string())?;
@@ -14,6 +33,7 @@ pub fn stop() -> Result<(), String> {
     if !held(&home.join("serve.lock")) {
         return Ok(());
     }
+    STOPPED.store(true, Ordering::Relaxed);
     // launchd starts a job again when its process dies, so that one is unloaded.
     #[cfg(target_os = "macos")]
     if let Some(job) = launchd::job_running(pid) {
