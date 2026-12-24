@@ -1,12 +1,18 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use dray_core::events::AgentEvent;
-use rune::{El, KeyEvent, Tx};
+use dray_core::harness::Harness;
+use dray_core::issues::{Issue, IssueRef, IssueTracker};
+use dray_core::models::{Effort, ModelId};
+use dray_core::org_link::LinkedOrg;
+use rune::{App as Host, El, KeyEvent, Tx};
 use serde_json::Value;
-use ui_store::TermTab;
-use ui_turns::{Item, Transcript};
+use ui_store::{GiveBack, Prompt, Read, TermTab};
+use ui_turns::{Event, Item, Run, Transcript};
+use ui_wire::Reply;
 
-use crate::App;
+use crate::{App, HostCall, Notice, NoticeKind, Sound, Tab, TabAct, Turn};
 
 /// What the main column shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -22,6 +28,14 @@ pub enum Page {
     Settings,
 }
 
+impl Page {
+    /// Whether it stands where a task would, so none is open behind it. A new
+    /// bot's dialog lies over the new task's page.
+    pub fn is_new(self) -> bool {
+        matches!(self, Page::NewTask | Page::NewBot)
+    }
+}
+
 /// The tabs of a task, in the titlebar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum View {
@@ -31,8 +45,10 @@ pub enum View {
     Changes,
     Files,
     Terminal,
-    /// One subagent's or background task's transcript. Which one, `runs` holds.
+    /// One subagent's or background task's transcript. Which one, [`App::runs`] says.
     Run,
+    /// A bot row's Diff or Files tab, on a session picked at the head of its list.
+    Pick,
 }
 
 /// The right panel's tabs.
@@ -45,6 +61,41 @@ pub enum PanelTab {
     Issue,
     Docs,
     More,
+    Plan,
+}
+
+/// What the panel has to know of a tab before it draws it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TabFacts {
+    /// Drawn after the tab's name.
+    pub count: Option<usize>,
+    /// The panel opens on it where the reader has picked none: an open pull request.
+    pub leads: bool,
+    /// Whether it is reading now. `None` where it has nothing to re-read, which
+    /// draws no Refresh.
+    pub refreshing: Option<bool>,
+}
+
+/// A section of the More tab that another part draws. The todo list and the
+/// attachments are the panel's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum More {
+    /// Subagents and background tasks.
+    Runs,
+    Library,
+    Routines,
+    /// Drawn in place of every section while it is there: a routine's details,
+    /// a library document.
+    Detail,
+}
+
+/// A picture or a recording, by its path on the session's machine, an
+/// `http(s)` address, or a `data:` URL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub src: String,
+    pub name: String,
+    pub video: bool,
 }
 
 /// A spot on screen some part fills. Whoever draws the frame asks for it by
@@ -57,6 +108,8 @@ pub enum Place<'a> {
     Sidebar,
     /// The foot of the sidebar.
     SidebarFoot,
+    /// The space's name in the titlebar, left of the gear. Nothing while no space exists.
+    SpaceSwitcher,
     Page(Page),
     View(View, &'a str),
     /// The panel beside a session's chat, with its tabs. Its body is a [`Place::Panel`].
@@ -72,19 +125,165 @@ pub enum Place<'a> {
     /// An open card: a permission, a question, a secret or the vault. Secrets
     /// asked for together come as the first; `turns::secret_card` has the rest.
     Ask(&'a AgentEvent),
+    /// The branch and directory at the titlebar row's far end, for a session.
+    Branch(&'a str),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// One server's agents and their sign-ins, by its id: the last step of
+    /// installing Dray there.
+    ServerAgents(&'a str),
+    /// A Tailscale control inside a server's row.
+    Tailscale(Tailscale<'a>),
+    /// The panel beside the issues and pull requests pages: its frame.
+    PagePanel(Page),
+    /// What the panel beside a page holds: the picked row's details, or `None` with none picked.
+    Detail(Page),
+    /// One issue's own text, people and comments, for the issues page's panel.
+    Issue(&'a IssueRef),
+    /// The Default size row of a connected sandbox account's card, by account
+    /// id. `None` where its plan has no sizes.
+    SandboxSize(&'a str),
+    /// A connected sandbox account's project bases, under its sign-ins.
+    SandboxBases(&'a str),
+    /// The marketplace's section, at the foot of Settings' Sandboxes tab.
+    PluginMarket,
+    /// The titlebar's button that opens and shuts the panel.
+    PanelToggle,
+    /// The files pinned to a composer, over its text. Takes no room while there
+    /// are none, but the composer draws it always: that is how it says where it sends.
+    Attachments(Tray<'a>),
+    /// "Drop to attach", over the composer's card. The card draws it last.
+    DropToAttach,
+    /// Settings, over the whole window. The frame stays mounted, hidden, behind it.
+    Settings,
+    /// Above Settings' list of tabs: who is signed in.
+    SettingsAccount,
+    /// The Issues page before any tracker is on it.
+    FirstTracker,
+    /// The Issues page's name, which is its tracker, and the menu of the others.
+    TrackerSwitch,
+    More(More, &'a str),
+    /// One run's row, for a list of another part's: a bot's Tasks tab. With when
+    /// it ended, which a finished one shows.
+    RunRow(&'a str, &'a Run, Option<&'a str>),
+    /// A tool call drawn on its own and already open, never as a link to its run.
+    OpenCall(&'a str, &'a Transcript, &'a Event),
+    /// The call being written now: the tool's name, and its arguments so far.
+    LiveCall(&'a str, &'a str),
+    /// A recording played where a message names it: which player, the pictures
+    /// and recordings of that message in page order, and this one's place there.
+    Player(&'a str, &'a [Shown], usize),
+    /// A picture's or a recording's thumbnail, cropped to fill its box.
+    Thumb(&'a Shown),
+    /// The full-window viewer over a set, at one of it. It asks for what comes
+    /// next with [`Action::Viewer`], which whoever drew it takes.
+    Viewer(&'a [Shown], usize),
     /// One terminal of a row on its own, where no session's browser sits beside
     /// it: a sign-in's, in a dialog. Its links leave for the system browser.
     Terminal(&'a str, &'a TermTab),
-    /// The marketplace's section, at the foot of Settings' Sandboxes tab.
-    PluginMarket,
+    /// The new-task composer's agent and model picker on its own, bound to the
+    /// same pick: what New bot starts a chat on.
+    ModelPicker,
+    /// An open markdown file in the Files view, by its files key and path, as
+    /// its draft stands: rendered or in the editor, under what is stale about
+    /// it. `None` where it has no draft, and Files draws the text it read.
+    FileDoc(&'a str, &'a str),
+    /// What sits at the head of a list whose session the reader picks: a bot
+    /// row's Files or Diff tab, by its key. `None` for any other.
+    PickHead(&'a str),
+    /// One pull request drawn whole, for the pull requests page's pane.
+    PullBody(&'a PullBody<'a>),
+    /// A model picker over a pick that is no session's. It answers with
+    /// [`Action::PickStartModel`].
+    StartModel(&'a ModelPick),
+    /// A bot's subagents and background tasks, under its task list.
+    BotRuns(&'a str),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
     ComposerTools(Option<&'a str>),
+    /// The buttons at the foot of the icon rail, over the space and the gear.
+    RailFoot,
+    /// The menu open over a composer, `None` while none is. It places itself
+    /// against its parent, which is the card's own size, and is drawn after it.
+    ComposerMenu(Option<&'a str>),
     /// Over the whole window: notices, dialogs, a picker.
     Overlay,
+    /// The full-window page of a part whose [`Part::cover`] says it is up.
+    Cover,
+    /// The mute button in the titlebar row of a full-window page. Exactly one part answers it.
+    MuteButton,
+    /// Behind a page's contents, on its card, clipped with it and taking no
+    /// click. The card is wrapped in [`crate::over_backdrop`] while there is one.
+    Backdrop(Page),
+    /// The foot of a page, in the room its contents leave above it.
+    Foot(Page),
+    /// Over the new task's wordmark, in its 120 × 40 box.
+    OnWordmark,
+}
+
+/// What a full-window page leaves of the app under it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cover {
+    /// The app stays as it was, out of reach of keys and the pointer.
+    Over,
+    /// The app is not drawn at all.
+    Instead,
+}
+
+/// What `add-server` draws for the Servers tab. See [`Place::Tailscale`].
+#[derive(Clone, Copy)]
+pub enum Tailscale<'a> {
+    /// What it still wants on a server: the server's id, and `need` as `RemoteAccess` carries it.
+    Need(&'a str, &'a Value),
+    /// The Tailscale half of turning Remote on for a server. A press is a [`ServerAsk::PickTailscale`].
+    Choice(&'a str),
+    /// The page's own way to the setup guide.
+    Note,
+}
+
+/// What the Servers tab and the dialogs that add a server ask of each other.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ServerAsk {
+    /// Open Add server, over the orgs a new one can go in.
+    Add(Vec<LinkedOrg>),
+    /// The orgs moved, for an Add server that may be open.
+    Orgs(Vec<LinkedOrg>),
+    /// The Servers tab has gone from the screen, and its dialogs go with it.
+    Leave,
+    /// Ask whether a saved server's host key is right, then connect it. `fix` as `ServerInfo` carries it.
+    Trust { id: String, line: String, fix: Value },
+    /// Put Dray on a saved server that has none.
+    SetUp { id: String, line: String, name: String },
+    /// Remote is to come on over Tailscale, on the server with this id.
+    PickTailscale(String),
+    /// Link a server just added to `org`, once it answers.
+    Link { server: String, org: LinkedOrg },
+}
+
+/// What the attachments need to know of the composer they are drawn in.
+#[derive(Clone, Copy, Debug)]
+pub struct Tray<'a> {
+    /// Its session, or an open draft's key. `None` is a fresh new task.
+    pub key: Option<&'a str>,
+    pub new_task: bool,
+    /// The machine it sends to.
+    pub server: &'a str,
+    /// Whether the picked model can be handed an image at all.
+    pub takes_images: bool,
+}
+
+/// What a composer holds, for the menus over it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Typing {
+    /// The task it writes to, or the new one's for `None`.
+    pub session: Option<String>,
+    pub text: String,
+    /// In bytes, as Rune's editor counts.
+    pub caret: usize,
+    /// Where its agent runs. `None` with no project picked.
+    pub cwd: Option<String>,
+    pub harness: Option<Harness>,
 }
 
 /// Something one part asks of the rest. It is offered to each in registry
@@ -106,13 +305,254 @@ pub enum Action {
     OpenUrl(String),
     /// Put text at the composer's caret.
     Insert(String),
+    /// A composer's text or caret moved, or it came on screen.
+    Typed(Typing),
+    /// A menu's pick: put this whole text in `session`'s composer, and the caret there.
+    Compose {
+        session: Option<String>,
+        text: String,
+        caret: usize,
+    },
+    /// A composer sent this text.
+    Sent {
+        session: Option<String>,
+        text: String,
+    },
+    /// A tab's id, and after a slash what to open it on: `spaces/new`.
     OpenSettings(&'static str),
+    /// Something the reader asked for failed, in a sentence.
     Notice(String),
+    Server(ServerAsk),
+    /// Put a card on the notice stack.
+    Raise(Notice),
+    /// Take a card off it: what it was about, and its kind, or every kind.
+    Retire(String, Option<NoticeKind>),
+    Play(Sound),
+    /// A desktop banner that opens `session` when clicked.
+    Banner {
+        session: String,
+        kind: NoticeKind,
+        title: String,
+        body: String,
+    },
+    /// Settle a task as the reader does: the write, then its sound and the
+    /// offer to delete its worktree.
+    Settle(String),
+    /// Show the sidebar's drafts.
+    OpenDrafts,
+    /// Ask for a key to this sandbox provider, a built-in's id or a plugin's.
+    ConnectSandbox(String),
+    /// A sandbox account's sign-ins, key or upkeep moved: whoever shows it
+    /// reads it again. Offered to every part, so none may take it.
+    SandboxChanged(String),
+    /// Looks for a newer Dray. One the reader asked for says what it found.
+    CheckUpdates {
+        by_hand: bool,
+    },
+    /// Restarts into the update already downloaded.
+    InstallUpdate,
+    /// Open the attach-project dialog on the server the picker shows. `None` is
+    /// this machine.
+    AttachProject(Option<String>),
+    /// Point the new task at the project at this path, as an attach ends, or at
+    /// none where nothing is left.
+    PickProject(Option<String>),
+    /// Uncommitted files are in the way of `branch`: ask what becomes of them, in
+    /// a popover over the element keyed `over`. Open, it is `App::menu` "branch-switch".
+    AskSwitch {
+        branch: String,
+        dirty: u32,
+        over: String,
+    },
+    /// Check `branch` out, shelving the uncommitted files or bringing them along.
+    SwitchBranch {
+        branch: String,
+        stash: bool,
+    },
+    /// Delete a task's worktree and keep the task. `ask` says first what it
+    /// costs. `quiet` is the app's own pass on settling, whose refusal nobody hears.
+    DeleteWorktree {
+        session: String,
+        ask: bool,
+        quiet: bool,
+    },
+    /// Raise the dialog that signs in to a tracker, by its id.
+    ConnectTracker(String),
+    /// `ui-issues` holds a new answer of which trackers there are and who is
+    /// signed in to them.
+    TrackersRead,
+    /// A run pressed in the chat, by its spawning call: its tab, or for a shell
+    /// its row in the panel.
+    OpenRun {
+        session: String,
+        run: String,
+    },
+    /// Look at a message's pictures and recordings over the whole window, from
+    /// the one at `at`. Sent again while they are up, it changes the set and
+    /// stays on the one shown.
+    ViewMedia {
+        items: Vec<Shown>,
+        at: usize,
+    },
+    /// The open viewer moves to that [`Shown::src`], or `None` to shut.
+    Viewer(Option<String>),
+    /// Look at a composer's pictures full size, starting on the one at `at`.
+    /// Closing them gives the composer its caret back.
+    OpenPictures {
+        pictures: Vec<Picture>,
+        at: usize,
+    },
+    /// Put the caret back in the composer on screen.
+    FocusComposer,
+    /// A task from a bot's chat or its Tasks tab, which opens as a tab in the
+    /// bot's row. `alone` (⌘-click) goes to it with a row of its own.
+    OpenTask {
+        id: String,
+        alone: bool,
+    },
+    /// Open a bot's chat, or the empty one a bot starts on.
+    OpenBot(String),
+    EditBot(String),
+    /// Ask whether to delete a bot.
+    DeleteBot(String),
+    /// About to show this project's task: the project filter goes to it, or to
+    /// All where it has no entry. Said before the task opens.
+    Follow(String),
+    /// The click a step through the projects makes.
+    Tick,
+    /// An issue named in a prompt or a card, which the issues page shows.
+    OpenIssue(IssueRef),
+    /// A status or priority the tracker refused. A notice, unless a part draws it better.
+    IssueFailed {
+        identifier: String,
+        why: String,
+    },
+    /// The new browser tab on screen becomes one of [`App::turns`](crate::App::turns).
+    Turn(Turn),
     /// A merge the reader pressed went through.
     Merged,
     Terminal(TermAct),
-    /// Ask for a key to this sandbox provider, a built-in's id or a plugin's.
-    ConnectSandbox(String),
+    /// Puts up the New issue form, on this tracker and place. `None` takes it
+    /// down as leaving the page does, keeping what was typed.
+    NewIssue(Option<(IssueTracker, Option<String>)>),
+    /// The form filed one.
+    IssueFiled(Box<Issue>),
+    /// Show an issue in a chat's Issue tab without linking it: an issue card's press.
+    ShowIssue {
+        session: String,
+        issue: IssueRef,
+    },
+    /// Bring the sign-in gate up over the app (`askSignIn`).
+    SignIn,
+    /// The reader chose Sign out, so the gate it leads to doesn't say they were signed out.
+    SignedOut,
+    /// A task's pull request reads merged (`notePrMerged`).
+    PrMerged,
+    /// A [`Cover`] came down, so what was under it is seen now.
+    Uncovered,
+    /// Put a failed send's words back in the composer they came from.
+    GiveBack(GiveBack),
+    /// A prompt its server took, so a draft of it can go.
+    PromptSent(Prompt),
+    /// Where something a [`Place::Backdrop`] keeps clear of now lies, in window
+    /// points, or `None` once it is gone. Whoever draws it says so from `on_layout_tx`.
+    Lies(Landmark, Option<[f32; 4]>),
+    /// The cursor over a page with a backdrop, in window points; `None` as it leaves.
+    PagePointer(Option<[f32; 2]>),
+    /// The window came on screen, or went off it: hidden, minimised, or covered whole.
+    WindowShown(bool),
+    /// Something done to one of a session's open files, by its files key.
+    File {
+        files: String,
+        path: String,
+        ask: FileAsk,
+    },
+    /// A read of an open file landed; its state is in `store.files`.
+    FileRead {
+        files: String,
+        path: String,
+    },
+    /// A tab of a session's row went, by its key there: what ⌘⇧T brings back.
+    TabClosed {
+        session: String,
+        key: String,
+    },
+    /// The comments now ticked in a [`Place::PullBody`], by key.
+    PickComments(Vec<String>),
+    PickStartModel(ModelPick),
+    /// Read again what that tab of the panel shows, for the session on screen or
+    /// the row a page has open.
+    RefreshPanel(PanelTab),
+    /// The reader asked to quit: the window's close button or ⌘Q. Whoever takes
+    /// it asks them, then calls `confirm_quit` or `dismiss_quit`; where nobody
+    /// does, the app quits.
+    Quit,
+    /// The Mac menu's Check for Updates….
+    CheckForUpdates,
+    /// Send what the composer holds, as Enter would.
+    Submit,
+    /// Start a task in the project at this path, on the machine it last ran on.
+    NewTaskIn(String),
+    /// Put a saved draft back in the new-task composer, by its id.
+    OpenDraft(String),
+    DeleteDraft(String),
+    /// Dictation into the new task started or ended.
+    Dictating(bool),
+    /// [`Picks`](crate::Picks) moved.
+    Picked,
+    /// The new-task composer hands its text over to be sent, as the session of
+    /// this id. Said before the composer clears and before that session opens.
+    Sending(String),
+    /// How that send ended: whether the task exists. Where none does, the page
+    /// comes back by itself, with its text, for a reader who has not moved on.
+    SendEnded(String, bool),
+}
+
+/// Which pull request a [`Place::PullBody`] draws, and what is ticked in it.
+#[derive(Clone, Copy, Debug)]
+pub struct PullBody<'a> {
+    /// A checkout's path, or `github:owner/name`: where its reads are asked.
+    pub cwd: &'a str,
+    pub branch: &'a str,
+    pub number: u64,
+    /// Keys of the ticked comments: a comment's id, or its url and time with a
+    /// NUL between from a server older than ids.
+    pub picked: &'a HashSet<String>,
+    /// What "Select unresolved" ticks.
+    pub unresolved: &'a [String],
+}
+
+/// What a task started away from the composer runs on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelPick {
+    pub harness: Harness,
+    pub model: ModelId,
+    pub effort: Option<Effort>,
+    pub fast: bool,
+}
+
+/// What a page's backdrop keeps clear of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Landmark {
+    /// The new task's form: the wordmark, the toolbar and the box.
+    Composer,
+    /// The list open below the box: files, tasks or commands.
+    ComposerList,
+}
+
+/// A picture as its viewer shows it.
+#[derive(Clone, PartialEq)]
+pub struct Picture {
+    /// A `data:` URL, or a path on This Mac's server.
+    pub src: Arc<str>,
+    pub name: String,
+}
+
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        // Not its source, which can be megabytes of base64.
+        write!(f, "Picture({})", self.name)
+    }
 }
 
 /// What the titlebar asks of a row's terminals. Each names the row first; the
@@ -133,6 +573,19 @@ pub enum TermAct {
     Focus(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileAsk {
+    Activate,
+    /// Back in the row, without switching to it.
+    Reopen,
+    /// A part above `files` that takes this holds the tab open: unsaved edits.
+    Close,
+}
+
+/// The slow half of a command this machine answers itself. It runs on a thread
+/// of its own.
+pub type Work = Box<dyn FnOnce() -> Reply + Send>;
+
 /// One screen or behaviour, in a crate of its own under `parts/`.
 ///
 /// A part is a unit struct. What it remembers goes in a struct it keeps on the
@@ -141,12 +594,70 @@ pub enum TermAct {
 pub trait Part: Sync {
     fn id(&self) -> &'static str;
 
+    /// Whether the composer for `session` may not send while things stand as they do.
+    fn blocks_send(&self, session: Option<&str>, app: &App) -> bool {
+        false
+    }
+
     /// Once, at launch, before the first frame.
     fn init(&self, app: &mut App) {}
+
+    /// Sets the real window up before it opens: menus, what the OS tells it. A
+    /// snapshot never calls this. Rune keeps one of each hook, so say here only
+    /// what no other part does; `focus` is the app's own and reaches them all.
+    fn window(&self, host: Host<App>, app: &mut App) -> Host<App> {
+        host
+    }
+
+    /// Answers a command that never reaches the server, as Tauri's own do in
+    /// the React app. `None` where it is not this part's.
+    fn answer(&self, cmd: &str, args: &Value, app: &mut App) -> Option<Work> {
+        None
+    }
 
     /// Draws `place`, or `None` where it is not this part's. Runs on every
     /// redraw: no I/O, and anything long goes behind `rune::memo`.
     fn draw(&self, place: Place, app: &App) -> Option<El> {
+        None
+    }
+
+    /// Adds what the whole window hears, such as files dropped anywhere on it.
+    fn hears(&self, window: El, app: &App) -> El {
+        window
+    }
+
+    /// What the right panel needs to know of `tab` for `session`, or `None` where
+    /// this part has nothing in it. An empty `session` asks of a page's panel.
+    fn panel_tab(&self, tab: PanelTab, session: &str, app: &App) -> Option<TabFacts> {
+        None
+    }
+
+    /// The tabs of `view` it keeps in a titlebar row, in the order they opened.
+    /// `None` while they load, or where `view` is not its own. Runs on every
+    /// redraw. The browser's row is the session its pages are on, which for a
+    /// bot is its oldest chat; Files' is a files key.
+    fn tabs(&self, view: View, row: &str, app: &App) -> Option<Vec<Tab>> {
+        None
+    }
+
+    /// Acts on a tab of its own; `None` where the key is not. See [`TabAct`].
+    fn tab(&self, row: &str, act: TabAct, app: &mut App, tx: &mut Tx) -> Option<Value> {
+        None
+    }
+
+    /// The `tabs` part's answer to [`App::turns`].
+    fn turns(&self, app: &App) -> Option<Vec<Turn>> {
+        None
+    }
+
+    /// The `tabs` part's answer to [`App::sheet_corner`].
+    fn sheet_corner(&self, app: &App) -> Option<f32> {
+        None
+    }
+
+    /// Whether this part's page has the window. Of several, the last in the
+    /// registry is on top and alone gets the keys.
+    fn cover(&self, app: &App) -> Option<Cover> {
         None
     }
 
@@ -160,8 +671,30 @@ pub trait Part: Sync {
     /// from them may have moved.
     fn pulls_read(&self, app: &mut App, tx: &mut Tx) {}
 
-    /// One event from the server, after the store has folded it in.
+    /// One event from the server, after the store has folded it in, or one this
+    /// machine raised with [`App::emit`].
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}
+
+    /// Before each frame, with the window's clock in seconds, which a snapshot
+    /// steps by hand. For what moves by itself: `tx.wake_after(Duration::ZERO)`
+    /// asks for the next frame, a longer wait for a later one. Also where to act on
+    /// what changed: it runs often, so compare first. Answer true to redraw.
+    fn frame(&self, clock: f64, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
+
+    /// One of the store's own reads landed: a reconnect brings its lists and
+    /// transcripts as replies, which are no event.
+    fn landed(&self, read: &Read, app: &mut App, tx: &mut Tx) {}
+
+    /// The pointer was let go, wherever it was, after what it pressed heard so.
+    fn released(&self, app: &mut App, tx: &mut Tx) {}
+
+    /// A key typed in a composer, before its editor reads it. Answer true to
+    /// claim it, as an open menu does with the arrows and Enter.
+    fn typing_key(&self, session: Option<&str>, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
 
     /// A key no focused field took. Answer true to claim it.
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
@@ -171,5 +704,11 @@ pub trait Part: Sync {
     /// Answer true to take it.
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         false
+    }
+
+    /// The server asks this app something, having been told it may with
+    /// [`App::host`]. Hand back what is not this part's: a call nobody keeps is refused.
+    fn host(&self, call: HostCall, app: &mut App, tx: &mut Tx) -> Option<HostCall> {
+        Some(call)
     }
 }

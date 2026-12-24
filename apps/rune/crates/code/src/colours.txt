@@ -1,0 +1,8529 @@
+theme pierre-light #ffffff #0a0a0a #18a46c #d52c36 #009fff
+theme pierre-dark #0a0a0a #fafafa #07c480 #ff2e3f #009fff
+theme github-light #fff #24292e #28a745 #d73a49 #005cc5
+theme github-dark #24292e #e1e4e8 #34d058 #ea4a5a #79b8ff
+theme vitesse-light #ffffff #393a34 #1e754f #ab5959 #296aa3
+theme vitesse-dark #121212 #dbd7caee #4d9375 #cb7676 #6394bf
+theme one-light #FAFAFA #383A42 - - -
+theme one-dark-pro #282c34 #abb2bf #8cc265 #e05561 #4aa5f0
+theme material-theme-lighter #FAFAFA #90A4AE #91B859 #E5393590 #6182B890
+theme material-theme-palenight #292D3E #babed8 #C3E88D #f0717890 #82AAFF90
+theme rose-pine-dawn #faf4ed #575279 #56949f #797593 #d7827e
+theme rose-pine-moon #232136 #e0def4 #9ccfd8 #908caa #ea9a97
+theme catppuccin-latte #eff1f5 #4c4f69 #40a02b #d20f39 #df8e1d
+theme catppuccin-mocha #1e1e2e #cdd6f4 #a6e3a1 #f38ba8 #f9e2af
+theme min-light #ffffff #24292eff #77cc00 #D32F2F #e0e0e0
+theme nord #2e3440ff #d8dee9ff #a3be8c #bf616a #ebcb8b
+theme night-owl-light #FBFBFB #403f53 #08916a #de3d3b #288ed7
+theme night-owl #011627 #d6deeb #22da6e #EF535090 #a2bffc
+theme gruvbox-light-medium #fbf1c7 #3c3836 #3c3836 #cc241d #d79921
+theme gruvbox-dark-medium #282828 #ebdbb2 #ebdbb2 #cc241d #d79921
+theme tokyo-night #1a1b26 #a9b1d6 #449dab #914c54 #6183bb
+theme solarized-light #FDF6E3 #657B83 #859900 #dc322f #268bd2
+theme solarized-dark #002B36 #839496 #859900 #dc322f #268bd2
+inks #d32a61 #ff678d #d73a49 #f97583 #1e754f #4d9375 #a626a4 #c678dd #39adb5/1 #89ddff/1 #286983 #3e8fb0 #8839ef #cba6f7 #d32f2f #81a1c1 #994cc3/1 #c792ea/1 #9d0006 #fb4934 #7dcfff #859900 #bb9af7 #636363 #999999 #666666 #39adb5 #89ddff #797593 #908caa #7c7f93 #9399b2 #eceff4 #7c6f64 #a89984 #9abdf5 #e53935 #f07178 #d47628 #ffa359 #b07d48 #bd976a #e45649 #e06c75 /1 #d8dee9 #076678 #83a598 #0db9d7 #268bd2 #212121 #737373 #6a737d #a0ada0 #758575dd #a0a1a7/1 #7f848e/1 #676e95/1 #797593/1 #908caa/1 #7c7f93/1 #9399b2/1 #c2c3c5 #616e88 #989fb1/1 #637777/1 #928374/1 #51597d/1 #93a1a1/1 #586e75/1 #9893a5/1 #6e6a86/1 #939dbb/1 #199f43 #5ecc71 #032f62 #9ecbff #b5695977 #c98a7d77 #50a14f #98c379 #ea9d34 #f6c177 #40a02b #a6e3a1 #22863a #111111 #d9f5dd #2aa198 #b56959 #c98a7d #91b859 #c3e88d #a3be8c #c96765 #ecc48d #79740e #b8bb26 #9ece6a #a631be #d568ea #ab5959 #cb7676 #9c3eda #c792ea #994cc3 #af3a03 #fe8019 #586e75/2 #93a1a1/2 #6f42c1 #b392f0 #2e8f82 #5da994 #c18401 #e5c07b #e2931d #ffcb6b #56949f #9ccfd8 #df8e1d/1 #f9e2af/1 #8fbcbb #b57614 #fabd2f #c0caf5 #cb4b16 #e36209 #ffab70 #d7827e/1 #ea9a97/1 #73daca #0184bc #179299 #94e2d5 #0c969b #7fdbca #427b58 #8ec07c #005cc5 #79b8ff #1976d2 #4876d6 #c5e478 #8839ef/1 #cba6f7/1 #9d7cd8/1 #d5901c #ffab16 #986801 #4876d6/1 #82aaff/1 #08c0ef #56b6c2 #0c969b/1 #baebe2/1 #ca1243 #d3423e #dc322f #9893a5 #6e6a86 #ba3c97 #93a1a1 #586e75 #d5512f #ff855e #85e89d #1e66f5 #89b4fa #caece6 #f7768e #de5971 #18a46c #60d199 #d19a66/1 #907aa9/1 #c4a7e7/1 #df8e1d #f9e2af #c5e478/1 #9aa5ce #baebe2 #693acf #9d6afb #59873a #80a665 #4078f2 #61afef #6182b8 #82aaff #d7827e #ea9a97 #1e66f5/1 #89b4fa/1 #88c0d0 #7aa2f7 #998418 #b8a965 #ea76cb #f5c2e7 #aa0982 #f78c6c #1ca1c7 #68cdf2 #2f798a #4c9a91 #d19a66 #f76d47 #fe640b #fab387 #b48ead #8f3f71 #d3869b #ff9e64 #d33682 #ff5370 #ff9cac #bc5454/1 #ff5874/1 #b58900 #bc5454 #ff5874 #111111/1 #faf39f/1 #8839ef/2 #cba6f7/2 #bb9af7/1 #f7768e/2 #e0af68 #8796b0 #b2ccd6 #80cbc4 #ff6363 #ffeb95 #d5a910 #ffd452 #a65e2b #c99076 #b4637a/1 #eb6f92/1 #e64553 #eba0ac #ffcb8b #04a5e5 #89dceb #40a02b/1 #a6e3a1/1 #7fdbca/1 #a3a3a3 #e06c75/1 #e64553/1 #eba0ac/1 #d7dbe0 #d20f39 #f38ba8 #5e81ac/2 #5e81ac #16a994 #61d5c0 #ebcb8b #a626a4/1 #c678dd/1 #9c3eda/1 #286983/1 #3e8fb0/1 #af3a03/1 #fe8019/1 #646e9c/1 #d7dbe0/1 #076678/1 #83a598/1 #e0af68/1 #2b5581 #9d0006/1 #fb4934/1 #859900/1 #0c969bff/1 #7fdbcaff/1 #04a5e5/1 #89dceb/1 #d08770 #9d7cd8 #689d6a #fad430 #aa0982/1 #fad430/1 #fc7b7b #6f42c1/2 #b392f0/2 #999999/2 #666666/2 #268bd2/1 #907aa9 #c4a7e7 #b31d28 #fdaeb7 #ef535090 #b4637a #eb6f92 #bf616a #ef535090/1 #d65d0e #914c54 #4876d6ff #c5e478ff #4876d6ff/1 #c5e478ff/1 #449dab #a2bffc/1 #a2bffc #6ae9f0 #427b58/2 #8ec07c/2 #b31d28/1 #fdaeb7/1 #ffffff #cc241d #b07d48/1 #bd976a/1 #000000 #b16286 #17a5af #64d1db #dbedff #ab5e3f #c4704f #5ca7e4 #b4f9f8 #5f7e97 #41eec6/1 #41a6b5 #665c54 #bdae93 #8fbcbb/2 #6c71c4 #e5c07b/1 #7c6f64/1 #a89984/1 #5ca7e4/1 #ecc48d/1 #c18401/1 #e2931d/1 #ffcb6b/1 #56949f/1 #9ccfd8/1 #5f7e97/1 #b57614/1 #fabd2f/1 #e45649/1 #78ccf0/1 #5a638c/1 #d3423e/1 #ea76cb/1 #f5c2e7/1 #f78c6c/1 #dc8a78 #f5e0dc #5a6aa6 #6872ab #22863a/2 #85e89d/2 #bda437 #e6cc77 #99841877 #b8a96577 #c789d6 #916b53 #f76d47/1 #427b58/1 #8ec07c/1 #79740e/2 #b8bb26/2 #7c6f64/2 #a89984/2 #076678/2 #83a598/2 #005cc5/2 #79b8ff/2 #797593/2 #908caa/2 #82b1ff #89ddff/2 #268bd2/2 #1c6b48/2 #4d9375/2 /2 #af3a03/2 #fe8019/2 #56949f/2 #9ccfd8/2 #9d0006/2 #fb4934/2 #7287fd #b4befe #1976d2/4 #032f62/4 #dbedff/4 #d32f2f/4 #928374/4 #22863a/4 /4 #393a3490/4 #dedcd590/4 #c678dd/4 #e53935/4 #f07178/4 #ff869a #ff869a/4 #8f3f71/4 #d3869b/4 #73daca/4 #61bdf2/2 #7aa2f7/2 #b57614/2 #fabd2f/2 #d4976c #986801/2 #39adb5/2 #eceff4/2 #c0caf5/2 #d33682/2 #e53935/2 #f07178/2 #d20f39/2 #f38ba8/2 #4876d6/2 #c5e478/2 #b56959/2 #c98a7d/2 #ea9d34/2 #f6c177/2 #d32f2f/2 #2aa198/2 #2b5581/2 #005cc5/4 #79b8ff/4 #2b5581/4 #7c6f64/4 #a89984/4 #427b58/4 #8ec07c/4 #90a4ae90 #babed890 #91b859/2 #c3e88d/2 #40a02b/2 #a6e3a1/2 #79740e/4 #b8bb26/4 #91b859/4 #c3e88d/4 #88c0d0/4 #c0cefc #d32a61/1 #ff678d/1 #999999/1 #666666/1 #eceff4/1 #c0caf5/1 #d33682/1 #e53935/1 #f07178/1 #d20f39/1 #f38ba8/1 #1c6b48 #032f62/2 #9ecbff/2 #ffcb8b/1 #ff5370/1 #ff9cac/1 #697098 #2e808f #5d99a9 #697098/1 #91b859/1 #c3e88d/1 #80cbc4/1 #ff9800 #50a14f/1 #6f42c1/4 #b392f0/4 #e5c07b/4 #e2931d/4 #ffcb6b/4 #ff869a/1 #616e88/2 #0c969bff #7fdbcaff #504945 #d5c4a1 #fe640b/1 #fab387/1 #8f3f71/2 #d3869b/2 #1a85d4 #69b1ff #8eace3 #ff9e64/1 #00000001 #88c0d0/2 #57eaf1 #81a1c1/1 #ec5f67 #d8dee9/1 #61afef/1 #6182b8/1 #c2c3c5/1 #636363/1 #ffffff/1 #c96765/1 #cc241d/1 #dc322f/1 #ea9d34/1 #f6c177/1 #b16286/2 #cc241d/2 #6d91de/2 #005cc5/1 #79b8ff/1 #2b5581/1 #8fbcbb/1 #199f43/1 #5ecc71/1 #98c379/1 #5c6370 #9aa5ce/1 #9ecbff/4 #986801/1 #4078f2/1 #85e89d/4 #616e88/4 #4078f2/2 #7287fd/2 #b4befe/2 #a626a4/2 #1e66f5/2 #89b4fa/2 #ff869a/2 #d8dee9/2 #9893a5/2 #6e6a86/2 #82b1ff/1 #78ccf0 #ba3c97/1 #f7768e/1 #de5971/1 #56b6c2/1 #2aa198/1 #79740e/1 #b8bb26/1 #616e88/1 #209fb5 #74c7ec #9aa5ce/2 #747ca1/2 #693acf/1 #9d6afb/1 #b56959/1 #c98a7d/1 #7287fd/1 #b4befe/1 #88c0d0/1 #d5512f/1 #ff855e/1 #51597d/2 #a3be8c/1 #b58900/1 #d08770/1 #989fb1 #637777 #8f3f71/1 #d3869b/1 #cb4b16/1 #39adb5/3 #89ddff/3 #6f42c1/1 #c0caf5/3 #e53935/3 #f07178/3
+c 0 1 2 3 4 5 6 7 8 9 a b c d e f g h i j k l l
+c 2r 2s 2 3 2t 2u 6 7 2v 2w a b c d e f 2x 2w 2y 2z 42 30 31
+c 2r 2s 2 3 2t 2u 6 7 2v 2w a b c d e f 2x 2w 2y 2z m 30 31
+c n n - - o p - - 10 11 - - - - - - - - - - z - -
+c n n - - o p - - q r s t u v - w - - x y z - -
+c n n - - o p - - q r s t u v - w - - x y r - -
+c 2r 2s 32 33 34 35 36 37 38 39 3a 3b 3c 3d 32 3e 2e 6q 3f 3g 3h 3i 3i
+c 12 13 - - 14 15 16 17 - - 18 18 - - - 19 - - 1a 1b 1c 1d 1d
+c 2r 2s 32 33 34 35 3o 37 38 39 3a 3b 3c 3d 32 3e - - 3f 3g 3h 3i 3i
+c n n - - o p - - q r s t u v 1e w - - x y r - -
+c 1f 1f 1g 1g 1h 1i 1j 1k 18 1l 1y 1z 1o 1p 1q 1r 20 1t 1u 1u 1v 1w 1x
+c 1f 1f 1g 1g 1h 1i 1j 1k 18 1l 1m 1n 1o 1p 1q 1r 1s 1t 1u 1u 1v 1w 1x
+c 1f 1f 1g 1g 1h 1i 1j 1k 18 1l 1y 1z 1o 1p 1q 1r 1s 1t 1u 1u 1v 1w 1x
+c 21 22 23 24 2h 2i 27 28 2j 2k 29 2a 2b 2c 2d 2l 2m 2n 2o 2p 2q 2g 2g
+c 21 22 23 24 25 26 27 28 q r 29 2a 2b 2c 2d w 2e 2f x y r 2g 2g
+c 21 22 23 24 2h 2i 27 28 2j 2k 29 2a 2b 2c 2d 2l 46 9f 2o 2p 2q 2g 2g
+c n n - - o p - - q r s t u v - f - - x y r - -
+c 0 1 2 3 4 5 6 7 8 9 a b c d e f g h i j 6a l l
+c 0 1 2 3 4 5 16 7 8 9 a b c d e f g h i j k l l
+c 0 1 2 3 4 5 6 7 8 9 a b c d e f g h i j m l l
+c n n 23 24 o p 27 28 q r s t - - 2d f 3y 2n x y r l l
+c 43 44 3v 3w 14 15 45 37 - - 18 18 - - 3x 19 46 47 1a 1b m 1d 1d
+c - - - - - - - - - - - - - - - - - - - - - - -
+c n n - - o p - - q r a b 3p 3q - w g h x y r - -
+c n n - - o p - - - - - - - - - - - - - - z - -
+c 0 1 - - o p - 7 q r s t u v - f 4d 4d x y k 4e 4e
+c 12 13 - - 14 15 - 17 - - 18 18 - - - 19 18 18 1a 1b 3h 1d 1d
+c n n - - o p - - q r s t u v 1e w 2x 2w x y r - -
+c 12 13 - - 14 15 - 17 - - 18 18 - - - 19 - - 1a 1b 3h 1d 1d
+c 2r 2s 32 33 34 35 36 37 38 39 3a 3b 3c 3d 32 3e - - 3f 3g 3h 3i 3i
+c 12 13 - - 14 15 16 17 - - 18 18 - - - 19 3r 51 1a 1b k 1d 1d
+c 12 13 3j 3k 14 15 - 17 10 11 3l 3m - - - - - - 1a 1b 3n - -
+c 48 48 3v 3w 5g 5h - - 6d 6e 3a 3b 4n 4o 3x 19 3r 6f 2y 2z 5f l l
+c 0 1 2 3 2t 2u 3o 7 q r a b 3p 3q e f 3r 3s 3t 3u r l l
+c n n 2 3 o p 3o - q r a b 3p 3q e f 3r 3s 3t 3u r l l
+c 48 48 2 3 2t 2u 3o 49 q r a b 3p 3q e f 2x 2w i j m l l
+c n n - - o p - - q r 4f 4g 3p 3q - f 2x 3s 1a 1b 4h 4i 4j
+c n n 2 3 2t 2u - - q r a b 3p 3q e f 3r 3s 3t 3u r l l
+c 2r 2s 3v 3w 34 35 3o 37 38 39 3a 3b c d 3x 3e 3y 3z 3f 3g 1c l l
+c 2r 2s 3v 3w 34 35 - 37 38 39 3a 3b c d 3x 3e 3y 3z 3f 3g 1c l l
+c n n - - o p - - q r s t 6r 6s - w - - x y r - -
+c n n - - o p - - q r s t u v - w 2x 2w x y r - -
+c 48 48 2 3 o p 3o 49 q r a b 3p 3q e f 2x 2w 3t 3u r l l
+c n n - - o p - - q r s t u v - w 2x 2w x y z - -
+c 12 13 - - 5g 5h 16 17 10 11 - - - - - 19 g h - - 3n - -
+c 0 1 2 3 2t 2u 3o 7 q r a b 3p 3q e f 2x 2w 3t 3u m l l
+c n n - - o p 3o - q r s t 3p 3q e w 2x 2w x y r - -
+c 5m 5n 3v 3w 4 5 45 5q 5z 60 5a 5b 5s 5t 3x f 61 62 5v 5w 5x 63 63
+c 5m 5n 3v 3w 4 5 45 5q 5z 60 5a 5b 5s 5t 3x f 64 65 5v 5w 5x 63 63
+c 12 13 - - 14 15 - 37 - - 18 18 - - 3x 19 18 18 1a 1b 3h 1d 1d
+c 12 13 - - 14 15 16 17 - - 18 18 - - - 19 4a 4b 1a 1b k 1d 1d
+c 52 53 32 33 54 55 56 57 58 59 5a 5b 5c 5d 32 5e 46 47 3f 3g 5f 1d 1d
+c 12 13 - - 14 15 16 37 - - 18 18 - - 3x 19 - - 1a 1b 3h 1d 1d
+c 43 44 3v 3w 14 15 45 37 - - 18 18 5s 5t 3x 19 3y 59 1a 1b 5x 1d 1d
+c 0 1 - - o p 4c 7 q r s t u v - f 4d 4d x y k 4e 4e
+c 48 48 2 3 2t 2u 3o 49 q r a b 3p 3q e f 2x 2w 3t 3u m l l
+c 4k 4l 2d 4m 4 5 16 17 10 11 3a 3b 4n 4o 2d f 2x 4p 3t 3u 4q 1d 1d
+c 4s 4t 32 33 14 15 45 4u 2v 2w 4v 4w 4x 4y 32 3e 46 4z 3f 3g m 4i 4i
+c 48 48 2 3 o p - 49 q r a b 3p 3q e f 2x 2w 3t 3u r l l
+c 2r 2s 3v 3w 5g 5h 36 37 38 39 3a 3b 5i 5j 3x 3e 5k 5l 3t 3u 4r l l
+c 12 13 - - 14 15 16 37 - - 18 18 - - 3x 19 66 67 1a 1b 3h 1d 1d
+c 12 13 - - 14 15 16 37 - - 18 18 - - 3x 19 66 67 1a 1b k 1d 1d
+c n n - - o p - - q r a b 3p 3q 32 w g h x y r - -
+c n n - - o p - - q r s t u v - w 2e 2f x y z - -
+c n 6w 3j 3k 14 15 - 6x 18 18 4v 4w 6y 6z - 19 18 7g 1a 1b 6c - -
+c n 6w 3j 3k 14 15 - 6x 18 18 4v 4w 6y 6z - 19 - 70 1a 1b 6c - -
+c 2r 2s 2 3 o p 6 7 2v 2w a b c d e f 2x 2w 2y 2z m 30 31
+c 2r 2s 2 3 o p 6 7 2v 2w a b 3p 3q e f 2x 2w 2y 2z m 30 31
+c 12 13 - - 14 15 36 17 - - 18 18 - - - 19 4a 4b 1a 1b k 1d 1d
+c 48 48 2 3 2t 2u 3o 49 q r a b 3p 3q e f 2x 2w 3t 3u r l l
+c 48 48 2 3 o p 3o 49 q r a b 3p 3q e f 2x 2w 3t 3u m l l
+c 5m 5n 3v 3w 5o 5p 45 5q 5r 5l 5a 5b 5s 5t 3x 5u 5k 5l 5v 5w 5x 5y 5y
+c 5m 5n 3v 3w 2t 2u 45 5q q r 5a 5b c d 3x f 61 62 5v 5w 5x 63 63
+c 5m 5n 3v 3w 2t 2u 45 5q q r 5a 5b c d 3x f 46 47 5v 5w 5x 63 63
+c 6i 6j 3v 3w 6k 6l - 5q - - 29 2a - - 3x f 2m 6g 5v 5w 5x - -
+c 4s 4t 32 33 14 15 45 5q 2v 2w 4v 4w 4x 4y 32 3e 46 4z 3f 3g m 4i 4i
+c 2r 2s 32 33 34 35 36 37 38 39 3a 3b 3c 3d 32 - 2e 6q 3f 3g 3h 3i 3i
+c n n - - o p - - q r s t 3p 3q e w 2x 3s x y r - -
+c n n - - - - - - q r - - - - - - 2x 3s - - 4r - -
+c 12 13 - - 14 15 - 17 - - 18 18 - - - 19 18 18 1a 1b k 1d 1d
+c n n 23 24 25 26 27 28 q r 29 2a 2b 2c 2d w - - x y r 2g 2g
+c 0 1 23 24 4 5 27 7 q r s t u v e w 4d 4d x y k 2g 2g
+c 12 13 - - 14 15 - 37 - - 18 18 - - 3x 19 - - 1a 1b 3h 1d 1d
+c 2r 2s 3v 3w 2t 2u 3o 37 38 39 3a 3b 40 41 3x 3e 3y 3z 3f 3g 1c l l
+c 0 1 2 3 4 5 - 7 8 9 a b c d e f g h i j r l l
+c 0 1 2 3 2t 2u 6 7 2v 2w a b c d e f g h 2y 2z 42 30 31
+c n n - - o p - - q r s t 6r 6s - w 2x 2w x y r - -
+c 2r 2s 32 33 34 35 36 37 38 39 3a 3b 3c 3d 32 3e 66 cz 3f 3g 3h 3i 3i
+c n n - - o p - - - - - - 3c 3d - - - - 3f 3g z - -
+c n n 2 3 o p 3o - q r a b 3p 3q e f 3r 3s 3t 3u 6b l l
+c 0 1 2 3 4 5 6 7 8 9 a b c d e f 2x 2w i j m l l
+c 0 1 2 3 2t 2u 6 7 q r a b 68 69 e f 3r 3s 2y 2z r l l
+c 8x 8y 23 8z 90 91 3o 17 2j 2k 29 2a 2b 2c 2d 77 92 92 2y 2z 93 4e 4e
+c 12 13 - - 14 15 - 37 - - 18 18 - - 3x 19 4a 6v 1a 1b 3h 1d 1d
+c 12 13 3v 3w 5g 5h 16 17 - - 3a 3b - - 3x 19 3r 3s 5v 5w k - -
+c 12 13 3j 3k 14 15 16 17 10 11 3l 3m - - - - 18 18 1a 1b 3h - -
+c 4k 4l 2d 4m 4 5 16 17 38 39 3a 3b 4n 4o 2d f 2m 6g 3t 3u 1c 1d 1d
+c 12 13 - - 14 15 - 17 - - 18 18 - - - 19 - 70 1a 1b 3h 1d 1d
+c 12 13 - - 5g 5h 16 17 10 11 - - - - - 19 18 18 - - 3n - -
+c 43 44 3v 3w 14 15 45 37 - - 18 18 5s 5t 3x 19 46 47 1a 1b 1c 1d 1d
+c 43 44 3v 3w 6k 6l 16 37 q r 7b 7c 71 72 3x f 4a 95 2y 2z 4q 1d 1d
+c 43 44 3v 3w 6k 6l 16 37 - - 18 18 71 72 - f 3r 3s 1a 1b 4q 1d 1d
+c n n - - - - - - - - - - - - - - - - - - 50 - -
+c 0 1 2 3 2t 2u 3o 7 q r a b c d e f 3r 3s 3t 3u r l l
+c 4s 4t 32 33 14 15 45 5q 38 39 4v 4w 4x 4y 32 3e 46 4z 2o 2p 2q 4i 4i
+c 48 48 32 33 14 15 45 49 2v 2w 4v 4w 3p 3q 32 3e 46 4z 3f 3g m 4i 4i
+c n n 32 33 o p 45 49 q r 1m 1n u v 32 w 3y 3z x y 6c 4i 4i
+c n n - - o p - - q r s t 3p 3q e w - - x y r - -
+c 12 13 3j 3k 14 15 16 17 - - 18 18 6o 6p 3x 5e 3y 3z 1a 1b 3h - -
+c 75 76 3v 3w 6k 6l 3o 49 - - a b 5i 5j 2d 77 5k 5l 5v 5w r 3i 3i
+c 2r 2s 3v 3w 34 35 3o 37 38 39 3a 3b c d 3x 3e 46 4z 3f 3g 1c l l
+c 12 13 - - 5g 5h - 17 10 11 - - - - - 19 2x 3s - - 3n - -
+c - - - - - - - - - - 29 2a - - 3x 5e - - - - m - -
+c 6i 6j 3v 3w o p 45 5q q r s t u v 3x w 5k 5l x y 50 3i 3i
+c n n - - o p - - q r 4f 4g c d - f 2x 3s 1a 1b 4h 4i 4j
+c n n 2 3 o p 18 79 8 9 1m 1n u v e w 2x 2w 9c 9d 7f 30 31
+c n 6w - - - - - 18 18 18 4v 4w 6y 6z d9 19 3r 3s 1a 1b 6c - -
+c 52 53 3v 3w 5g 5h 3o 49 58 59 6m 6n 5c 5d 32 5e 3y 3z - - 1c 1d 1d
+c 0 1 2 3 4 5 6 7 5r 5l a b c d e f 2x 2w i j r l l
+c 43 44 3v 3w 6k 6l 16 37 - - 18 18 - - - f 3r 3s 1a 1b 4q 1d 1d
+c n n 2 3 o p 6 7 8 9 s t 4x 4y e 73 2x 2w x y r l l
+c 0 1 2 3 4 5 6 7 8 9 a b 4x 4y e f g h 3t 3u m l l
+c 21 22 23 24 2h 2i 27 28 2j 2k 29 2a 2b 2c 2d 3e 2m 2n 2o 2p 2q 2g 2g
+c 0 1 2 3 4 5 6 7 8 9 a b 4x 4y e 73 g h 3t 3u m l l
+c 48 48 2 3 2t 2u 6 49 q r a b 3p 3q e f 2x 2w i j m l l
+c n n - - o p - - q r s t u v - w - - x y z 63 63
+c - - - - - - - - 10 11 - - - - - - - - - - z - -
+c 12 13 3j 3k 14 15 16 17 - - 3l 3m - - - - 3y 3z 1a 1b 3h - -
+c n n - - o p - 17 q r s t u v - w - - x y z - -
+c 4k 4l - - - - - 17 - - - - - - - - - - - - - - -
+c n n - - o p - - q r s t u v 32 w 3y 59 x y z - -
+c 0 1 2 3 2t 2u 6 7 q r a b 3p 3q e f 3r 3s 3t 3u r l l
+c 0 1 2 3 o p 6 7 q r a b 3p 3q e f 2x 2w 3t 3u r l l
+c n n - - o p - - q r s t u v 1e w 3y 59 x y r - -
+c 48 48 3v 3w 5g 5h 3o 49 38 39 3a 3b 3c 3d 3x 3e 3y 3z 3f 3g 1c l l
+c 52 53 - - - - - - 10 11 - - - - 32 - 3y 59 - - 5f - -
+c 0 1 2 3 2t 2u 6 7 q r a b 3p 3q e f 2x 2w 3t 3u m l l
+c 5m 5n 3v 3w 4 5 45 5q q r 5a 5b 71 72 3x f 3y 59 5v 5w 5x 63 63
+c 0 1 2 3 2t 2u 6 7 q r a b 3p 3q e f 2x 2w 3t 3u r l l
+c 12 13 - - 14 15 16 37 - - 18 18 - - 3x 19 3y 3z 1a 1b 3h 1d 1d
+c n n - - o p - - q r s t u v 1e f - - x y r - -
+c 12 13 3j 3k 14 15 16 17 - - 3l 3m - - 32 - 3y 3z 1a 1b 3h - -
+c 12 13 - - 14 15 16 17 - - 18 18 - - 32 19 3y 3z 1a 1b 3h 1d 1d
+c 12 13 - - 14 15 16 17 - - 18 18 - - - 19 3y 3z 1a 1b 3h 1d 1d
+c - - - - - - - - 10 11 - - - - - 74 - - 2y 2z z 63 63
+c 6i 6j 3v 3w 6k 6l 45 5q 10 11 a b 2b 2c 3x 2l 3y 59 5v 5w 3h 3i 3i
+c n 6w 3j 3k 14 15 - 6x 18 18 4v 4w 6y 6z - 19 - 70 1a 1b 6c 63 63
+c n n - - o p - - q r s t u v 1e w - - x y r 63 63
+c n n - - o p - - q r s t u v - w 2e 2f x y z 63 63
+c 75 76 3v 3w 6k 6l 3o 49 - - a b 5i 5j - 77 5k 5l 5v 5w r 3i 3i
+c 0 1 2 3 4 5 6 7 q r a b c d e f 2x 2w i j m l l
+c 21 22 23 24 2h 2i 27 28 2j 2k 29 2a 2b 2c 7k 2l 3y 2n 2o 2p 2q 2g 2g
+c 0 1 2 3 2t 2u 6 7 - - - - - - - f g h i j - 30 31
+c 6i 6j 3v 3w 6k 6l 45 5q - - a b - - - - - - 5v 5w - - -
+c 75 76 3v 3w 6k 6l 3o 49 - - a b 5i 5j 7k 77 5k 5l 5v 5w r 3i 3i
+c - - 32 33 54 55 - - - - - - - - - - - - - - - - -
+c 52 53 2 3 4 5 56 57 5r 5l a b c d e f 3r 3s i j 5f l l
+c n n - - o p 16 17 q r 1m 1n - - - f 3y 3z x y 3h l l
+c 48 48 2 3 2t 2u - 49 q r a b 3p 3q e f 2x 2w 3t 3u m l l
+c n n - - o p 27 17 q r 1m 1n - - 2d f 3y 3z x y 3h l l
+c n n 3j 3k o p - 6x 8 9 1m 1n - - - f - 70 x y r l l
+c 12 13 - - 2h 2i 16 17 - - 18 18 - - 2d 19 3y 3z 1a 1b 3h 1d 1d
+c 2r 2s 2 3 2t 2u 78 79 7a h 7b 7c c d e f 2x 2w 7d 7e 7f 30 31
+c 52 53 32 33 54 55 56 57 58 59 5a 5b 5c 5d 32 5e 7o 7p 3f 3g 5f 1d 1d
+c - - 32 33 54 55 - - 38 39 5a 5b 4x 4y - - - - 3f 3g 3h 3i 3i
+c 43 44 32 33 54 55 - 37 38 39 3a 3b 4x 4y - - - - 3f 3g 1c 3i 3i
+c 2r 2s 32 33 34 35 36 37 38 39 3a 3b 3c 3d 32 - - - 3f 3g 3h 3i 3i
+c 12 13 - - 14 15 16 17 - - 18 18 - - - 19 3y 3z 1a 1b 4q 1d 1d
+c 48 48 2 3 2t 2u 6 7 q r a b 3p 3q e f 2x 2w 3t 3u r l l
+c 43 44 3v 3w 6k 6l 16 37 q r 7b 7c 71 72 3x f 3r 3s 1a 1b 4q 1d 1d
+c 0 1 2 3 2t 2u 6 7 2v 2w a b 3p 3q e f g h 2y 2z 42 30 31
+c 48 48 2 3 2t 2u 6 49 q r a b 3p 3q e f 2x 2w 3t 3u m l l
+c 5m 5n 3v 3w 4 5 45 5q q r 5a 5b 5s 5t 3x f 3y 59 5v 5w 5x 63 63
+c 2r 2s 32 33 34 35 36 37 38 39 3a 3b 3c 3d 32 74 - - 3f 3g 3h 3i 3i
+c - - 32 33 54 55 - - 38 39 5a 5b 4x 4y - 74 - - 3f 3g 3h 3i 3i
+c n n - - o p - - q r s t u v - w - - x y r 63 63
+c n n - - o p - - q r s t u v - f - - x y r 63 63
+c n n 2 3 2t 2u 6 - q r a b 3p 3q e f 3r 3s 3t 3u r l l
+c 4k 4l 2 3 2t 2u 45 17 5r 5l a b c d e f 5k 6h 2o 2p 4q l l
+c 43 44 32 33 54 55 - 37 38 39 5a 5b - - - - - - 3f 3g 3h 3i 3i
+c - - 32 33 54 55 - - 38 39 5a 5b - - - - - - 3f 3g r - -
+c n n 32 33 o p 45 5q q r 1m 1n u v 32 w 3y 3z x y 6c 4i 4i
+c n n - - o p - - q r s t u v 3x w - - x y z - -
+c n n - - o p 6 7 q r s t u v - w 2x 2w x y r - -
+c 4s 4t 32 33 14 15 45 5q 2v 2w 4v 4w 4x 4y 32 3e 46 4z 2y 2z m 4i 4i
+c n n - - o p 6 - q r s t u v 1e w 2x 2w x y r - -
+c 48 48 32 33 14 15 45 49 2v 2w 4v 4w 4x 4y 32 3e 46 4z 3f 3g m 4i 4i
+c 52 53 3v 3w 5g 5h 3o 49 58 59 6m 6n 5c 5d 32 5e 3y 3z i j 1c 1d 1d
+c 4k 4l 2 3 2t 2u 45 17 5r 5l a b 5s 5t e f 5k 6h 2o 2p 4q l l
+c 48 48 2 3 2t 2u - 49 q r a b 3p 3q e f 2x 2w 3t 3u r l l
+c 6i 6j 3v 3w 6k 6l 45 5q - - 29 2a - - 3x f 3r 3s 5v 5w 5x - -
+c 6i 6j 3v 3w 6k 6l 45 5q - - 29 2a - - 3x f 3r 3s 5v 5w 2q - -
+c 48 48 3v 3w 5g 5h 3o 49 38 39 3a 3b 7q 7r 3x 3e 3y 3z 3f 3g 5f l l
+c 6i 6j 3v 3w 6k 6l 3o 5q - - a b - - 3x 5u 5k 6h 5v 5w 50 3i 3i
+c n n 2 3 o p 6 7 8 9 s t c d e f 2x 2w x y 7t l l
+c n n 2 3 o p 6 7 8 9 s t c d e 7s 2x 2w x y 7t l l
+c 0 1 2 3 4 5 6 7 8 9 a b c d e 7s g h i j 7t l l
+c n n - - o p 6 7 q r s t u v - w 2x 2w x y z - -
+c - - - - - - - - - - 29 2a - - 3x 5e - - - - - - -
+c 6i 6j 3v 3w 6k 6l 45 5q - - a b 5s 5t 3x 5e 3y 59 5v 5w 6c 3i 3i
+c - - 32 33 54 55 - - 38 39 - - - - - - - - - - - - -
+c 12 13 3j 3k 14 15 16 17 - - 3l 3m 4n 4o - - 3y 3z 1a 1b 3h - -
+c n 6w 3j 3k 14 15 - 6x 18 18 4v 4w 6y 6z 3x 19 - 70 1a 1b 6c - -
+c n 6w 3j 3k 14 15 - 6x 18 18 4v 4w 2b 2c 3x 19 - 70 1a 1b 6c - -
+c n n 3v 3w o p 45 5q q r s t u v 1e w 3y 59 x y r 3i 3i
+c 52 53 32 33 14 15 56 57 5r 5l 4v 4w 4x 4y 32 3e 7w 7x 3f 3g 7y 4i 4i
+c n n 32 33 o p 56 57 q r 1m 1n u v 32 w 5k 7v x y r 4i 4i
+c 0 1 2 3 4 5 6 7 5r 5l a b c d e f 2x 2w i j m l l
+c 4k 4l 2d 4m 4 5 16 17 38 39 3a 3b 4n 4o 2d f 3r 3s 3t 3u 4q 1d 1d
+c n n 3v 3w 5g 5h - - 38 39 3a 3b 3c 3d 3x 19 3r 6f 7u 7u 5f l l
+c 48 48 2 3 2t 2u - 49 q r a b 3p 3q e f 2x 2w i j m l l
+c - - 3v 3w 6k 6l 45 - - - 29 2a - - 3x f 3r 3s 5v 5w 5x - -
+c 52 53 32 33 54 55 56 57 38 39 3a 3b - - - - - - 3f 3g 3h - -
+c 21 22 - - - - - 28 - - - - - - - - - - - - - - -
+c - - 7z 80 7z 80 - - - - 84 85 - - - - - - - - - 83 83
+c n n 7z 80 81 82 - - q r s t u v - 3e - - x y r 83 83
+c n n 2d 4m 2d 4m 27 28 q r s t u v - w 8f 8g x y r l l
+c n n 86 87 86 87 16 17 q r s t u v - w 88 88 x y r 4e 4e
+c 4k 4l 86 87 86 87 16 17 10 11 89 8a 71 72 - 8b 8c 8c 8d 8d 8e 4e 4e
+c 21 22 2d 4m 2d 4m 27 28 2j 2k 3a 3b 2b 2c - 2l 8h 8i 2o 2p 8j l l
+c 52 53 86 87 o p - 57 q r s t 4n 4o - 3e 8l 8l x y r 83 83
+c 52 53 86 87 86 87 - 57 - - - - 4n 4o - 3e 8k 8k - - - 83 83
+c 52 53 2d 4m o p - 57 q r s t 4n 4o - w 8l 8l x y r 83 83
+c - - 3v 3w 3v 3w - - - - - - - - - - 8k 8k - - - 83 83
+c - - - - - - - - - - - - - - - - - - - - - 83 83
+c 6i 6j 3v 3w 6k 6l 45 5q - - a b - - - 77 3y 59 5v 5w m 3i 3i
+c - - 32 33 54 55 - - 38 39 5a 5b - - - - - - 3f 3g 3h - -
+c n n 2 3 o p 6 7 8 9 s t 4x 4y e w 2x 2w x y r l l
+c 0 1 2 3 2t 2u - 7 q r a b 3p 3q e f 3r 3s 3t 3u r l l
+c 0 1 2 3 o p - 7 q r a b 3p 3q e f 2x 2w 3t 3u r l l
+c 0 1 2 3 2t 2u - 7 q r a b 3p 3q e f 2x 2w 3t 3u m l l
+c 0 1 2 3 2t 2u - 7 q r a b 3p 3q e f 2x 2w 3t 3u r l l
+c n n - - o p - 17 q r s t u v 1e w - - x y r 63 63
+c 0 1 2 3 4 5 6 7 q r a b c d e f g h i j m l l
+c 0 1 2 3 4 5 6 7 q r a b c d e f g h 3t 3u m l l
+c 2r 2s 32 33 34 35 36 37 38 39 3a 3b 3c 3d 32 - - - - - 3h 3i 3i
+c 43 44 2 3 o p - 37 q r a b 3p 3q e f 2x 2w 3t 3u r l l
+c 52 53 32 33 54 55 56 57 58 59 5a 5b 5c 5d 32 5e 46 47 5v 5w 5f 1d 1d
+c 2r 2s 2 3 2t 2u 6 7 2v 2w a b c d e f 2x 2w 3f 3g m 30 31
+c 0 1 2 3 4 5 6 7 q r a b c d e f g h 1a 1b m l l
+c 5m 5n 3v 3w 2t 2u 45 5q q r 5a 5b 71 72 3x f 64 65 5v 5w 5x 63 63
+c 6i 6j 3v 3w 6k 6l 45 5q 10 11 a b 2b 2c 3x 77 64 65 5v 5w 3h 3i 3i
+c 43 44 3v 3w 14 15 16 37 - - 18 18 5s 5t 3x 19 3y 59 1a 1b 5x 1d 1d
+c 21 22 32 33 54 55 27 28 38 39 5a 5b 2b 2c 2d 2l 2m 2n 2o 2p 3h 2g 2g
+c 48 48 2 3 2t 2u - 49 q r a b 3p 3q e f 3r 3s 3t 3u r l l
+c - - - - - - - - - - - - - - - - - - - - 50 - -
+c n n - - o p - - q r 4f 4g 3p 3q - f 2x 8m 1a 1b 4h 4i 4j
+c 4k 4l 2d 4m 4 5 16 17 10 11 3a 3b 4n 4o 2d f 2x 4p 8n 8o 4q 1d 1d
+c - - 3v 3w 6k 6l 45 - - - 29 2a - - 3x f 3r 3s 5v 5w k - -
+c n 6w 3j 3k 14 15 - 6x 18 18 4v 4w 6y 6z - 19 - 70 1a 1b 3h - -
+c n n 32 33 o p 45 - q r 1m 1n 3p 3q e w 3y 3z x y r 4i 4i
+c n n - - - - - - q r s t - - - - 2x 4p - - 4r - -
+c 0 1 2 3 4 5 6 7 8 9 a b c d e f g h i j 1c l l
+c n n 3v 3w 5g 5h - - 38 39 3a 3b 3c 3d 3x 3e 3r 6f 7u 7u 1c l l
+c 4k 4l 3v 3w a3 a4 16 17 q r s t u v e w 3r 3s x y r l l
+c 0 1 3v 3w 5g 5h 3o 7 q r 3a 3b 3c 3d 3x 3e 3y 3z 3f 3g 1c l l
+c - - 3v 3w 5g 5h - - - - 3a 3b - - 3x - - - 5v 5w 3h - -
+c n n 3v 3w o p 45 17 - - s t 71 72 - f 3y 59 x y r 3i 3i
+c 4k 4l 3v 3w 6k 6l 45 17 - - a b 71 72 - 77 3y 59 5v 5w 1c 3i 3i
+c - - 8p 8q 8p 8q 8v 8r 10 11 s t 4n 4o 2d 19 4d 8r ea ea m 4e 4e
+c 4k 4l 2d 4m 4 5 16 17 10 11 3a 3b c d 2d f 2x 4p 8n 8o 4q 1d 1d
+c 12 13 - - 5g 5h 16 17 10 11 - - - - - 5e - - - - 3n - -
+c n n - - o p 3o - q r s t 3p 3q e w - - x y r - -
+c 12 13 - - 5g 5h 16 17 10 11 - - - - - 5e g h - - 3n - -
+c n n 32 33 o p 45 49 q r 1m 1n u v 32 f 3y 3z x y 6c 4i 4i
+c n n - - o p - - q r s t u v 1e w 94 94 x y r - -
+c 12 13 - - 14 15 - 17 - - 18 18 - - - 19 - 70 1a 1b m 1d 1d
+c 12 13 - - 5g 5h 16 17 10 11 - - - - - 5e 18 18 - - 3n - -
+c n n 32 33 o p 56 57 q r 1m 1n u v 32 f 5k 7v x y r 4i 4i
+c 21 22 23 24 25 26 3o 17 q r 29 2a 5i 5j 2d w 2e 2f x y r 4e 4e
+c 75 76 9z a0 a1 a2 3o 49 - - a b 5i 5j 2d 77 5k 5l 5v 5w 3h 3i 3i
+c 21 22 23 24 2h 2i - 28 2j 2k 29 2a - - 2d 2l 2m 2n 2o 2p 2q 2g 2g
+c n n 32 33 o p 45 5q q r 1m 1n u v 32 f 3y 3z x y 6c 4i 4i
+c 0 1 2 3 4 5 16 7 10 11 a b 4n 4o e f 2x 2w i j r l l
+c 0 1 - - - - - 7 2v 2w a b c d e 3e g h 97 98 42 30 31
+c 43 44 - - - - 36 37 2v 2w a b - - e 3e g h 97 98 42 30 31
+c 0 1 2 3 4 5 6 7 5r 5l a b c d e f 2x 2w 3t 3u k l l
+c n n - - o p 36 37 q r s t u v 1e w 2x 2w x y 9 30 31
+c 43 44 - - - - 36 37 2v 2w a b c d e 3e 2x 2w 3f 3g m 30 31
+c n n - - o p 16 - q r s t u v - w - - x y r - -
+c n n - - - - - - - - - - - - - - - - - - - - -
+c 12 13 - - 14 15 16 17 - - 18 18 - - - 19 3y 3z - - 3h 1d 1d
+c n n - - o p - - q r s t u v 32 w 2e 2f x y z - -
+c 12 13 - - 14 15 16 37 - - 18 18 - - 3x 19 3y 3z - - 3h 1d 1d
+c 12 13 - - 14 15 16 37 - - 18 18 - - 3x 19 66 67 - - 3h 1d 1d
+c n n - - o p - - q r s t 5s 5t - w - - x y r - -
+c 12 13 - - 14 15 16 17 - - 18 18 - - - 3e - - 1a 1b 1c 1d 1d
+c 43 44 3v 3w 14 15 45 37 - - 18 18 5s 5t 3x 19 3y 59 1a 1b 1c 1d 1d
+c 0 1 2 3 2t 2u 6 7 q r a b c d e f 3r 3s 3t 3u r l l
+c 12 13 - - 14 15 36 17 - - 18 18 - - - 19 3r 51 1a 1b k 1d 1d
+c 12 13 - - 14 15 - 17 - - 18 18 - - - 19 - 70 1a 1b k 1d 1d
+c n n 2 3 2t 2u 3o - q r a b 3p 3q e f 3r 3s 3t 3u m l l
+c 21 22 23 24 2h 2i 27 28 2j 2k 29 2a 2b 2c 2d 2l 3y 2n 2o 2p 2q 2g 2g
+c 0 1 23 24 4 5 4c 7 q r s t u v e f 4d 4d x y k 2g 2g
+c 12 13 - - 2h 2i - 17 - - 18 18 - - - 19 - 70 1a 1b 3h 1d 1d
+c 6i 6j 2 3 5o 5p 3o 5q q r a b 3p 3q e f 3r 3s 3t 3u r l l
+c n n 23 8z o p 3o 17 q r s t 2b 2c 2d w 92 92 x y 4q 4e 4e
+c n n 3v 3w o p 45 5q q r s t 4x 4y 2d w 3y 59 x y 6c 3i 3i
+c n n 2 3 2t 2u 3o - q r a b 3p 3q e f 3r 3s 3t 3u r l l
+c 0 1 2 3 4 5 6 7 5r 5l a b c d e f 92 92 i j r l l
+c 6i 6j 3v 3w 6k 6l 45 5q 2j 2k a b 9v 9w 2d 77 46 47 5v 5w 6c 3i 3i
+c 43 44 3v 3w 14 15 45 37 - - 18 18 - - 3x 19 3y 59 1a 1b 5x 1d 1d
+c 5m 5n 3v 3w 2t 2u 45 5q q r 5a 5b c d 3x f 64 65 5v 5w 5x 63 63
+c 43 44 3v 3w 6k 6l 16 37 q r 7b 7c 71 72 3x f 3r 95 2y 2z 4q 1d 1d
+c 43 44 3v 3w 5g 5h 16 37 q r 3a 3b 40 41 3x 3e 3y 3z 3f 3g 1c l l
+c 43 44 3v 3w 14 15 16 37 - - 18 18 5s 5t 3x 19 3y 59 1a 1b 1c 1d 1d
+c 12 13 3v 3w 5g 5h 16 17 - - 3a 3b - - 3x - 3r 3s 5v 5w k - -
+c 1f 1f 1g 1g 1h 1i 1j 1k 18 1l 1y 1z 18 18 1q 1r 1s 1t 1u 1u 1v 1w 1x
+c 5m 5n 3v 3w 2t 2u 45 5q q r 5a 5b c d 3x f 3y 59 5v 5w 5x 63 63
+c 2r 2s 2 3 4 5 78 79 7a h 7b 7c c d e 3e 2x 2w 7d 7e 7f 30 31
+c n n 32 33 o p 9g 9b 8 9 1m 1n u v 32 w 94 94 9c 9d 1v 3i 3i
+c 2r 2s 32 33 34 35 9g 9b 9h 9i 9j 9k 3c 3d 32 1r 9l 9l 9m 9n 7f 3i 3i
+c 12 13 - - 14 15 9o 6x 18 18 18 18 6o 6p 1q 19 9p 9p 7h 7i 9q 83 83
+c 5m 5n 3v 3w 4 5 16 5q q r 5a 5b 71 72 3x f 3y 59 5v 5w 5x 63 63
+c n n 23 8z o p 3o 17 q r s t 4n 4o 2d w 92 92 x y 4q 4e 4e
+c 8x 8y 23 8z 90 91 3o 17 2j 2k 29 2a 2b 2c 2d 77 9e 9e 2y 2z 93 4e 4e
+c 52 53 32 33 54 55 56 57 10 11 5a 5b 5c 5d 32 5e 46 47 3f 3g 5f 1d 1d
+c 2r 2s 3v 3w 5g 5h 36 37 38 39 3a 3b 3c 3d 3x 3e 3y 3z - - 1c l l
+c 12 13 - - 2h 2i 16 17 - - 18 18 - - - 19 3r 51 1a 1b k 1d 1d
+c 43 44 3v 3w 14 15 45 37 - - 18 18 - - 3x 19 46 47 1a 1b 5x 1d 1d
+c 4k 4l 3v 3w 5g 5h 16 17 2v 2w 3a 3b 4n 4o e 3e 3r 3s 7u 7u 5f l l
+c 21 22 23 24 2h 2i 27 28 2j 2k 29 2a 2b 2c 2d 2l a5 a5 1a 1b 2q 2g 2g
+c 4k 4l 3v 3w 5g 5h 16 17 5r 5l 3a 3b 4n 4o e 3e 3r 3s 7u 7u k l l
+c 5m 5n 3v 3w 4 5 3o 5q q r 5a 5b 5s 5t 3x f 64 65 5v 5w 5x 63 63
+c 4k 4l 3v 3w 5g 5h 16 17 10 11 3a 3b 4n 4o e 3e 3r 3s 7u 7u m l l
+c 48 48 3v 3w 4 5 3o 49 q r 5a 5b 5s 5t 3x f 64 65 5v 5w 5x 63 63
+c 4k 4l 3v 3w 5g 5h 16 17 38 39 3a 3b 4n 4o e 3e 3r 3s 7u 7u 1c l l
+c 21 22 23 24 2h 2i 27 28 2j 2k 29 2a 2b 2c 2d 2l 2m 2n 1a 1b 2q 2g 2g
+c 12 13 3v 3w 2h 2i 16 17 - - 3l 3m - - 2d 2l 3y 3z 1a 1b 3h 2g 2g
+c 0 1 23 24 4 5 27 7 q r s t u v e w 2m 2n x y k 2g 2g
+c n n 23 24 2h 2i 27 - - - 29 2a 2b 2c - 2l 2m 2n 2o 2p 2q 2g 2g
+c 6i 6j 3v 3w 6k 6l 45 5q - - a b - - - - 3y 59 5v 5w 6c 3i 3i
+c 43 44 - - - - - 37 - - - - - - - - - - - - - - -
+c 52 53 32 33 54 55 56 57 58 59 5a 5b 5c 5d 32 5e 46 47 aa ab 5f 1d 1d
+c 4k 4l - - - - - 17 - - - - - - - - - - 3f 3g - - -
+c n n 23 24 o p 27 28 q r s t u v 1e w 3y 2n x y r 2g 2g
+c 52 53 3v 3w 5g 5h 3o 49 58 59 6m 6n 5c 5d 32 5e 3y 3z 2o 2p 1c 1d 1d
+c 43 44 3v 3w 6k 6l 16 37 - - 18 18 - - 2d f 3r 3s 1a 1b 4q 1d 1d
+c n n - - o p - 37 q r s t u v 1e w - - x y r - -
+c - - - - - - - - - - - - - - - - - - - - 50 63 63
+c - - - - - - - - c9 ca - - - - 7k 3e - - 3t 3u r - -
+c 52 53 az b0 2h 2i 56 57 2j 2k 29 2a aw ax e 5e - - b2 b2 3n 2g 2g
+c 4k 4l ag ah an ao 16 17 38 39 as at 5s 5t 7z 5e 3y ak aq ar bf am am
+c 4k 4l ag ah 81 82 16 17 q r ai aj 5s 5t 7z f 3y ak ac ad bf am am
+c 4k 4l ag ah 81 82 16 17 q r ai aj 71 72 7z f 3y ak ac ad al am am
+c 4k 4l ag ah an ao 16 17 38 39 as at 71 72 7z 5e 3y ak au av al am am
+c 4k 4l ag ah 81 82 16 17 q r ai aj 4x 4y 7z f 3y ak ac ad bg am am
+c 4k 4l ag ah an ao 16 17 38 39 as at 4x 4y 7z 5e 3y ak bh bi bg am am
+c 4k 4l 3j 3k 6k bj - 37 q r s t 3p 3q - w 2e 2f x y r 63 63
+c 21 22 3v 3w - - - 28 2j 2k - - 2b 2c 7k 3e 3y 3z 3t 3u r 2g 2g
+c n n 3v 3w o p - 37 q r s t 2b 2c 7k 3e 3y 3z x y r 2g 2g
+c n n - - o p 45 - q r s t aw ax ay w - - x y r - -
+c n n - - o p 45 - q r s t aw ax ay w - - x y r 63 63
+c 52 53 az b0 2h 2i 56 57 2j 2k 29 2a aw ax b1 5e - - b2 b2 3n 2g 2g
+c 4k 4l - - o p 6 17 q r s t u v b3 w 3r 3s x y r - -
+c 0 1 b4 b4 b5 b6 6 b7 b8 b9 - - 4n 4o b3 b4 ba bb bc bd be - -
+c 21 22 az b0 2h 2i 16 28 2j 2k 29 2a 2b 2c 7k 2l 3y 2n 2o 2p 3n 2g 2g
+c 0 1 b4 b4 b5 b6 6 b7 b8 b9 - - 4n 4o b3 b4 ba bb bc bd be 63 63
+c 4k 4l - - o p 6 17 q r s t u v b3 w 3r 3s x y r 63 63
+c 6i 6j ap ap 81 82 bk 5q bl al ai aj u v 7z bm 3y 3z ac ad bn bo bo
+c 6i 6j ap ap ap ap bk 5q bp bq ap ap br bs 7z ap bt bu aq ar bn bo bo
+c n n az b0 o p 56 57 q r s t 4n 4o b1 w - - c5 c6 r - -
+c n n ag ah 81 82 45 17 q r ai aj aw ax ay w 3y ak ac ad al am am
+c n n ag ah 81 82 16 37 q r ai aj 2b 2c c1 3e 3y 3z ac ad al 2g 2g
+c n n - - o p 45 - q r s t aw ax - w - - x y r 63 63
+c 6i 6j az b0 2h 2i 45 5q 10 11 a b aw ax - 5e 3y 59 5v 5w 3n 3i 3i
+c 6i 6j - - o p 45 5q q r s t aw ax - f 3y 59 x y r - -
+c n n - - o p 45 - q r s t 3p 3q e w - - x y r - -
+c 0 1 b4 b4 b5 b6 6 b7 b8 b9 - - 4n 4o 2d b4 ba bb bc bd be - -
+c 0 1 c2 c3 b5 b6 6 b7 b8 b9 as at 4n 4o b3 cj ba bb bc bd be am am
+c n n ag ah 81 82 bk 37 bl al ai aj 2b 2c c1 99 3y 3z ac ad bn 2g 2g
+c 21 22 ag ah ap ap bk 28 cb cc ap ap cd ce c1 99 bt bu 8n 8o al 2g 2g
+c 52 53 az b0 2h 2i 56 57 2j 2k 29 2a 2b 2c b1 5e - - cf cg 3n 2g 2g
+c 0 1 az b0 b5 b6 6 b7 ch ci 29 2a 4n 4o b3 cj ba bb bc bd be - -
+c 4k 4l az b0 o p 6 17 q r s t u v b3 w 3r 3s c5 c6 r - -
+c - - - - - - - - - - - - - - - - - - - - ck - -
+c - - - - - - - - - - - - - - - - - - - - - 63 63
+c n n c2 c3 o p 56 37 q r s t 2b 2c c4 3e 3y 3z c5 c6 r 2g 2g
+c n n 2d 4m o p 1j ek d0 d1 s t 5i 5j - w d2 d2 x y 9 l l
+c cl cm 18 18 18 18 78 79 cs ct 18 18 cu cv 18 18 g h 18 18 cq cr cr
+c n n - - o p - - 2j 2k s t u v 7k 3e - - x y r - -
+c - - - - - - - - c9 ca - - 6r 6s 7k 3e - - 3t 3u r - -
+c n n - - o p 45 - q r s t 4n 4o - w - - x y r 63 63
+c n n - - o p - - - - - - - - - 3e - - 3t 3u z - -
+c cl cm 18 18 cn co 78 79 8 9 1m 1n u v 18 cp 2x 2w 9c 9d cq cr cr
+c n n - - o p - - q r s t u v - 3e - - x y z - -
+c n n - - o p - - q r s t u v - 3e 2x 2w x y r - -
+c 6i 6j - - o p 45 5q q r s t u v - f 3y 59 x y 5x 63 63
+c 4k 4l 2d 4m 5g 5h 16 17 10 11 3a 3b 4n 4o e f 2e 3s 8n 8o 4q 1d 1d
+c 21 22 23 24 25 26 27 28 q r 29 2a 2b 2c 2d f 2e 2f x y r 2g 2g
+c n n - - o p 45 - q r s t aw ax - w - - x y r - -
+c 6i 6j - - o p 45 5q q r s t u v - f 3y 59 x y 5x - -
+c 12 13 - - 5g 5h 16 17 10 11 - - - - - 3e - - 3t 3u 3n - -
+c 12 13 - - 5g 5h 16 17 10 11 - - - - - 3e g h 3t 3u 3n - -
+c n n 23 24 25 26 27 28 q r 29 2a 2b 2c 2d f - - x y r 2g 2g
+c 12 13 - - 5g 5h - 17 10 11 - - - - - - - - - - 3n - -
+c 4k 4l 2d 4m 5g 5h 16 17 10 11 3a 3b 4n 4o e f 2e 3s 3t 3u 4q 1d 1d
+c 52 53 ag ah an ao 56 57 38 39 as at 5s 5t - 5e 3y ak bh bi 3h am am
+c 52 53 ag ah 81 82 56 57 q r ai aj 5s 5t - w 3y ak ac ad r am am
+c 52 53 ag ah 81 82 56 57 q r ai aj 71 72 - w 3y ak ac ad r am am
+c 21 22 cx cy bv bw 27 28 2j 2k bx by 2b 2c 7k 2l 3y 2n aa ab 2q c0 c0
+c 2r 2s 3v 3w 5g 5h 36 37 38 39 3a 3b 5i 5j 3x 3e 3y 3z - - 1c l l
+c - - 3v 3w cw 5 27 - - - - - - - 7k - 3r 6f 3t 3u - 2g 2g
+c - - - - cw 5 27 - - - - - - - - - - - - - - - -
+c n n 2 3 o p - - q r a b 3p 3q e f 3r 3s 3t 3u r l l
+c 52 53 ag ah 81 82 56 57 q r ai aj 4x 4y - w 3y ak ac ad r am am
+c 52 53 ag ah an ao 27 57 38 39 as at 71 72 7k 5e 3r 6f 8n 8o 3h 2g 2g
+c 12 13 - - 5g 5h 16 17 10 11 - - - - - - g h - - 3n - -
+c 0 1 23 24 4 5 4c 7 q r s t u v e w 4d 4d x y k 2g 2g
+c 2r 2s 32 33 34 35 36 37 38 39 3a 3b 3c 3d 32 - 66 cz 3f 3g 3h 3i 3i
+c n n 2 3 o p - - q r a b 3p 3q e f 3r 3s 3t 3u 6b l l
+c 12 13 - - 5g 5h 16 17 10 11 - - - - - - 18 18 - - 96 - -
+c 12 13 3j 3k 14 15 - 17 10 11 3l 3m 18 18 - - - - 1a 1b 3n - -
+c 2r 2s 3v 3w 2t 2u - 37 38 39 3a 3b 40 41 3x 3e 3y 3z 3f 3g 1c l l
+c 12 13 - - 5g 5h 16 17 10 11 - - - - - - 18 18 - - 3n - -
+c 52 53 ag ah an ao 56 57 38 39 as at 4x 4y - 5e 3y ak bh bi 3h am am
+c 12 13 - - 5g 5h - 17 10 11 - - - - - - - - - - 96 - -
+c 12 13 - - 5g 5h 16 17 10 11 - - - - - - g h - - 96 - -
+c n 6w 3j 3k 14 15 - 6x 18 18 4v 4w - - - 19 - 70 1a 1b 6c - -
+c 4s 4t 32 33 14 15 45 5q 2v 2w 4v 4w 4n 4o 32 3e 46 4z 3f 3g m 4i 4i
+c n n 23 24 25 26 27 28 q r 29 2a 2b 2c 2d w 2e 2f x y r 2g 2g
+c 0 1 23 24 o p 4c 7 q r s t u v 2d f 4d 4d x y k 4e 4e
+c n 6w 3v 3w 2h 2i - 6x 18 18 4v 4w aw ax 2d 19 - 70 1a 1b 6c - -
+c 21 22 23 24 2h 2i 27 28 2j 2k 29 2a 5i 5j 7k 2l 3y 2n 2o 2p 2q 2g 2g
+c n n - - o p - - q r s t u v - w 2e 2f x y r - -
+c n n 23 24 o p 27 28 2j 2k - - 2b 2c 2d 2l - - 2o 2p z 2g 2g
+c n n - - o p 16 17 q r 1m 1n - - - 19 3y 3z x y 3h l l
+c 6i 6j 3v 3w 6k 6l 45 5q 38 39 a b - - - - 3y 59 5v 5w 2q 3i 3i
+c n n - - o p 27 17 q r 1m 1n - - 2d 19 3y 3z x y 3h l l
+c 75 76 9z a0 a1 a2 3o 49 - - a b 5i 5j 2d 77 5k 5l 5v 5w r 3i 3i
+c 52 53 3v 3w 5g 5h 3o 49 58 59 6m 6n 5c 5d 32 5e 3y 3z x y 1c 1d 1d
+c n n 23 24 25 26 3o 17 q r 29 2a 2b 2c 2d w 2e 2f x y r 4e 4e
+c n n 23 24 o p 27 28 q r s t u v 7k w 2e 2f x y r 2g 2g
+c n n - - o p 16 17 q r 1m 1n - - - f 3y 59 x y 3h l l
+c 52 53 3v 3w 5g 5h 3o 49 58 59 6m 6n 5c 5d 32 5e di dj 3f 3g 1c 1d 1d
+c 12 13 3v 3w 5g 5h 16 17 - - 9j 9k - - 3x 19 3y 59 5v 5w 3h 1d 1d
+c 12 13 - - 14 15 16 17 - - 18 18 - - - 19 3y 59 1a 1b 3h 1d 1d
+c 12 13 - - 14 15 16 17 - - 18 18 - - - 19 3y 3z 2y 2z 3h 1d 1d
+c 12 13 - - 14 15 16 17 - - 18 18 - - - 19 3y 59 2y 2z 3h 1d 1d
+c n n 3v 3w o p - - q r s t - - 3x f - - x y r l l
+c 12 13 23 24 o p 4c 7 q r s t u v 2d w 4d 4d x y k - -
+c 12 13 2 3 o p 4c 7 q r s t u v e w 4d 4d x y k l l
+c n n - - o p 27 17 q r 1m 1n - - 2d f 3y 59 x y 3h l l
+c n n 3v 3w o p 16 37 q r 1m 1n - - - f 3r 3s x y r l l
+c n n 3v 3w o p 45 5q q r s t - - 3x f 3y 59 x y r l l
+c 52 53 3v 3w 5g 5h 3o 49 58 59 6m 6n 5c 5d 32 5e 3y 3z 97 98 1c 1d 1d
+c n n - - o p 27 17 q r 1m 1n u v 2d w 3y 59 x y z 1d 1d
+c 12 13 - - 2h 2i 16 17 - - 18 18 - - 2d 19 3y 59 1a 1b 3h 1d 1d
+c 2r 2s 32 33 54 55 36 37 38 39 5a 5b 3c 3d - 3e 2e 6q 3f 3g 3h 3i 3i
+c 21 22 23 24 25 26 27 28 8 9 29 2a 2b 2c 1q w 2e 2f x y 1v 2g 2g
+c - - - - - - - - 10 11 - - - - - - - - - - - - -
+c 52 53 - - - - - 57 58 59 - - 4n 4o 32 5e 3r 6e 1a 1b 5f - -
+c n n - - o p - - q r s t u v 1e w - - x y z - -
+c 48 48 3v 3w 5g 5h 3o 49 38 39 3a 3b 40 41 3x 5e 3y 3z 3f 3g 1c l l
+c 4k 4l 3v 3w 5g 5h 16 17 - - 3a 3b - - 3x - 3y 59 5v 5w 3h - -
+c 52 53 - - - - - - 58 59 - - - - 1e - 3y 59 dk dl 3h - -
+c 52 53 - - - - - - 10 11 - - 6y 6z 1e - 3y 59 dk dl 3h - -
+c 5m 5n 3v 3w 5o 5p 45 5q 5r 5l 5a 5b dm dn 3x 5u 5k 5l 5v 5w 5x 5y 5y
+c n 6w 3j 3k 14 15 45 6x 18 18 4v 4w 6y 6z 1e 19 - 70 1a 1b 6c - -
+c 21 22 23 24 2h 2i 27 28 2j 2k 29 2a 6t 6u 2d 2l 2m 2n 2o 2p 2q 2g 2g
+c 52 53 - - - - - - 10 11 - - - - 1e - 3y 59 dk dl 3h - -
+c 5m 5n 3v 3w 4 5 45 5q q r 5a 5b 5s 5t 3x f 64 65 5v 5w 5x 63 63
+c n n - - o p - - q r s t u v 1e w 2e 2f x y r - -
+c 2r 2s 2 3 2t 2u 6 7 2v 2w a b c d e f 2x 2w i j m 30 31
+c 52 53 32 33 54 55 56 57 58 59 5a 5b 5c 5d 32 5e 46 47 3t 3u 5f 1d 1d
+c 6i 6j - - - - 45 4u 18 18 4v 4w 6y 6z d9 19 3r 3s 1a 1b 6c - -
+c 0 1 2 3 2t 2u 6 7 q r a b c d e f 2x 2w i j m l l
+c 52 53 3v 3w 5g 5h 3o 49 58 59 6m 6n dm dn 32 5e 3y 3z 2y 2z 1c 1d 1d
+c 8x 8y 3v 3w 5g 5h 3o 17 2j 2k 3a 3b 2b 2c 3x 77 92 92 2y 2z 93 4e 4e
+c 6i 6j 2 3 5o 5p - 5q q r a b 3p 3q e f 3r 3s 3t 3u r l l
+c - - - - - - - - - - - - 6y 6z - - - - - - - - -
+c 6i 6j 3v 3w 6k 6l 45 5q 5r 5l a b 5i 5j 3x 77 3y 59 5v 5w m 3i 3i
+c 52 53 - - - - - - 58 59 - - 6y 6z 1e - 3y 59 dk dl 3h - -
+c 6i 6j 3v 3w 6k 6l - 5q - - a b - - - - 3y 59 do dp 5x 3i 3i
+c 6i 6j 3v 3w 6k 6l - 5q 10 11 a b - - 1e - 3y 59 do dp 5x 3i 3i
+c 21 22 23 24 2h 2i 27 28 18 1l 29 2a 2b 2c 1q 2l 2m 2n 2o 2p 1v 2g 2g
+c n n - - o p - - q r s t u v 1e w 3y 59 x y z - -
+c 6i 6j 3v 3w 6k 6l - 5q 58 59 a b - - 1e - 3y 59 do dp 5x 3i 3i
+c 75 76 3v 3w 6k 6l 3o 49 - - a b 5i 5j 1e 77 5k 5l 5v 5w r 3i 3i
+c n n - - o p - - q r s t u v 1e w - - x y r 4e 4e
+c n n - - o p 36 - q r s t u v - w - - x y r - -
+c 2r 2s 32 33 54 55 36 37 38 39 4v 4w 3c 3d 32 99 3y 3z - - m 9a 9a
+c 6i 6j 3v 3w 6k 6l 45 5q 5r 5l a b 5i 5j 3x 77 3y 59 5v 5w 2q 3i 3i
+c 4k 4l 3v 3w 5g 5h 16 17 - - 3a 3b - - 3x - - - 5v 5w 3h - -
+c 43 44 3v 3w 6k 6l 16 37 - - 18 18 cu cv - f 5k ds 1a 1b 4q 1d 1d
+c 52 53 3v 3w 5g 5h 3o 49 58 59 6m 6n 7q 7r 32 5e 3y 3z 3t 3u 1c 1d 1d
+c 43 44 - - - - 45 9b cs ct 4v 4w cu cv d9 f 3r 3s 1a 1b 6c - -
+c - - - - - - 45 - - - - - 6y 6z - - - - 3t 3u - - -
+c n n - - o p 45 - q r s t u v 1e w - - x y z - -
+c dq dr 32 33 54 55 56 57 58 59 5a 5b dm dn 32 7s 46 4z bh bi 5f 1d 1d
+c dq dr 32 33 o p 56 57 q r s t dm dn 32 w 3y 3z ac ad r 1d 1d
+c - - - - - - 45 - - - - - 6o 6p - - - - 3t 3u - - -
+c 43 44 3v 3w 6k 6l 16 37 - - 18 18 cu cv 1e f 5k ds 1a 1b 4q 1d 1d
+c 2r 2s 3v 3w 5g 5h 3o - 38 39 3a 3b dm dn 3x 3e 3y 3z 3f 3g 1c 3i 3i
+c - - - - - - - - - - - - 6y 6z - - - - 3t 3u - - -
+c 6i 6j 3v 3w 6k 6l - 5q - - a b 6y 6z - - 3y 59 do dp 5x 3i 3i
+c - - - - - - - - 10 11 - - 6y 6z - - - - - - - - -
+c 2r 2s 2 3 2t 2u 45 7 2v 2w a b c d e f 2x 2w 2y 2z m 30 31
+c - - - - - - 45 - 10 11 - - 6o 6p - - - - 3t 3u - - -
+c 6i 6j 3v 3w 6k 6l - 5q - - a b 6y 6z - - 3y 59 5v 5w 6c 3i 3i
+c 2r 2s 32 33 34 35 36 37 38 39 3a 3b 3c 3d 32 3e 2m 2n 3f 3g 3h 3i 3i
+c n n 32 33 o p 36 37 q r s t u v 1e w 2m 2n x y r 9a 9a
+c n n - - o p 36 - q r s t u v 1e w - - x y r - -
+c n n - - o p 16 17 q r 1m 1n - - - f 3r 51 x y 3h l l
+c 6i 6j 3v 3w o p 45 5q q r s t u v 3x w 3y 59 x y 5x 63 63
+c 5m 5n 3v 3w 4 5 45 49 q r 5a 5b 71 72 3x f 3r 3s 5v 5w 5x 63 63
+c 48 48 3v 3w 4 5 45 49 q r 5a 5b 71 72 3x f 3r 3s 5v 5w 5x 63 63
+c n n - - o p 16 - q r s t u v 1e w - - x y r - -
+c n n 23 8z o p 3o 17 q r s t u v 2d w 92 92 x y z 4e 4e
+c n n - - o p - - q r s t u v 1e w - - x y r 9a 9a
+c 21 22 23 24 2h 2i 27 - - - 29 2a - - 2d 2l 2m 2n 2o 2p 2q - -
+c 12 13 - - 14 15 16 17 - - 18 18 - - - 19 3r 51 1a 1b 3h 1d 1d
+c 52 53 - - - - - - - - - - - - 32 - 3y 59 - - 5f - -
+c 0 1 2 3 4 5 6 7 8 9 a b c d e f g h 3t 3u m l l
+c 43 44 32 33 34 35 36 37 38 39 3a 3b 3c 3d 32 - - - 3f 3g 3h 3i 3i
+c 0 1 23 24 o p 4c 7 q r s t u v 7k f 4d 4d x y k 4e 4e
+c 21 22 23 24 2h 2i 27 - - - 29 2a - - 7k 2l 3y 2n 2o 2p 2q - -
+c n n 23 8z o p 3o 17 q r s t u v 2d w 92 92 x y 4q 4e 4e
+c 8x 8y 23 8z 2h 2i 3o 17 2j 2k 29 2a 2b 2c 2d 77 92 92 2y 2z 93 4e 4e
+c - - - - - - 45 - - - - - 3c 3d - 74 - - - - - - -
+c n n - - o p 45 - q r s t 3c 3d - 74 - - x y r - -
+c n n - - o p 45 - q r s t u v - 74 - - x y r - -
+c 12 13 - - 14 15 16 17 - - 18 18 6o 6p - 19 3y 3z 1a 1b 3h 1d 1d
+c 2r 2s 32 33 34 35 36 37 38 39 3a 3b c d 32 3e - - 3f 3g 3h 3i 3i
+c 2r 2s 32 33 34 35 36 37 38 39 3a 3b 5c 5d 32 3e - - 3f 3g 3h 3i 3i
+c n n 23 24 o p 27 28 q r s t u v 2d w 2m 2n x y r 2g 2g
+c 75 76 3v 3w 6k 6l 3o 49 - - a b 5i 5j 2d 77 5k 5l 5v 5w 3h 3i 3i
+c 52 53 32 33 54 55 56 57 58 59 5a 5b 5c 5d 32 dv 46 47 3f 3g 5f 1d 1d
+c 6i 6j 3v 3w 6k 6l 45 5q - - a b 5s 5t - - 3y 59 do dp 5x 3i 3i
+c 43 44 3v 3w 6k 6l 16 9b - - 18 18 c d - f 3r 3s 1a 1b 4q 1d 1d
+c - - - - - - - - 38 39 - - - - - - - - - - - - -
+c n n 23 24 o p 27 28 q r s t u v 2d 77 2m 2n x y r 2g 2g
+c - - 32 33 54 55 - - 38 39 5a 5b 5s 5t - - - - 3f 3g 3h - -
+c 48 48 2 3 o p - 49 q r a b 3p 3q e 74 2x 2w 3t 3u r l l
+c - - - - - - - - - - - - 4n 4o - - - - - - - - -
+c n n 3v 3w o p 45 5q q r s t u v 1e w 5k 5l x y r 5y 5y
+c - - 8p 8q 8p 8q 27 8r - - 89 8a - - - 19 2m 8r 8s 8s 5z 4e 4e
+c n n - - o p 16 - q r s t 3p 3q e w - - x y r - -
+c 12 13 3j 3k 14 15 16 17 - - 3l 3m 6o 6p - - 3y 3z 1a 1b 3h - -
+c 12 13 - - 6k 6l 16 - - - - - 6o 6p - - - - - - 2q - -
+c 12 13 3v 3w 6k 6l 45 - - - 29 2a 6o 6p 3x f 3r 3s 5v 5w 5x - -
+c 2r 2s 3v 3w 5g 5h 3o - 38 39 3a 3b 3c 3d 3x 3e 3y 3z 3f 3g 5f l l
+c n 6w 3j 3k 14 15 - 6x 18 18 4v 4w 2b 2c - 19 3y 3z 1a 1b 6c - -
+c - - - - - - - - - - - - - - - - - - - - z - -
+c n 6w 3j 3k 14 15 - 6x 18 18 4v 4w 2b 2c 3x 19 3y 3z 1a 1b 6c - -
+c n n - - o p - - q r s t u v 3x w - - x y r - -
+c 0 1 2 3 4 5 6 7 8 9 a b c d e f g h i j 7t l l
+c - - - - - - - - - - - - - - - - - - - - 5x - -
+c n n 3v 3w o p 4c 17 q r 1m 1n u v 2d cp dy dy x y z 2g 2g
+c 12 13 3j 3k 14 15 16 17 - - 3l 3m 6o 6p 3x 5e 3y 3z 1a 1b 3h - -
+c n n 3v 3w o p 4c 17 q r 1m 1n u v 2d dx dy dy x y r 2g 2g
+c 12 13 3v 3w 2h 2i 16 17 - - 3l 3m 6o 6p 2d dz 3y 3z 1a 1b 3h 2g 2g
+c n n 3v 3w o p 4c - q r 1m 1n u v 1e cp dy dy x y r 2g 2g
+c 0 1 2 3 4 5 6 7 8 9 a b c d e f 4a 6v i j m l l
+c 52 53 32 33 54 55 56 57 58 59 5a 5b 5c 5d 32 5e 46 47 3f 3g m 1d 1d
+c n n 3j 3k o p 4c 17 q r 1m 1n u v 32 dx dy dy x y r 4i 4i
+c 0 1 2 3 4 5 6 7 5r 5l a b c d e f 2x 2w i j k l l
+c 52 53 3v 3w 5g 5h 56 57 58 59 6m 6n 5c 5d 32 5e 3y 3z - - 1c 1d 1d
+c 43 44 3v 3w 5g 5h 3o 37 38 39 3a 3b 3c 3d 3x 3e 3y 3z 3f 3g 1c l l
+c n n 2 3 o p 6 7 q r s t u v e w 2x 2w x y 9 30 31
+c 43 44 3v 3w 6k 6l 16 37 - - 18 18 - - 32 f 3r 3s 1a 1b 4q 1d 1d
+c 52 53 3v 3w 5g 5h - - - - 3a 3b - - 3x - 3y 59 5v 5w 3h - -
+c 52 53 32 33 54 55 56 e0 e1 47 3l 3m 5c 5d 32 5e 46 47 3f 3g 5f 1d 1d
+c 6i 6j 3v 3w 6k 6l 45 5q 2j 2k a b 2b 2c 2d 77 3y 59 5v 5w 6c 3i 3i
+c 12 13 3v 3w 14 15 16 17 - - 18 18 3p 3q - 19 3y 3z 1a 1b 5f 1d 1d
+c 2r 2s 3v 3w 5g 5h 3o - 38 39 3a 3b 3c 3d 3x 3e 3y 3z 3f 3g 1c l l
+c n n - - o p 16 17 q r 1m 1n u v 1e w 3y 3z x y r 1d 1d
+c 12 13 3j 3k 14 15 - 17 10 11 3l 3m 18 18 - - - - 1a 1b 3h - -
+c 12 13 - - 5g 5h - 17 10 11 - - - - - 19 g h - - 3n - -
+c 43 44 3v 3w 14 15 45 37 - - 18 18 5s 5t 3x 19 46 47 1a 1b m 1d 1d
+c 12 13 - - 5g 5h - 17 10 11 - - - - - 19 18 18 - - 3n - -
+c 12 13 - - 14 15 16 37 - - 18 18 - - 3x 19 18 18 1a 1b 3h 1d 1d
+c n n - - o p - - q r s t u v - w 2x 3s x y z - -
+c 5m 5n 3v 3w 2t 2u 45 5q q r 5a 5b 71 72 3x f 61 62 5v 5w 5x 63 63
+c 12 13 - - 14 15 - 17 - - 18 18 - - - 19 18 18 1a 1b m 1d 1d
+c 2r 2s 3v 3w 34 35 - 37 38 39 3a 3b c d 3x 3e 46 4z 3f 3g 1c l l
+c 2r 2s 3v 3w 2t 2u 3o 37 38 39 3a 3b 3c 3d 3x 3e 46 4z 3f 3g 1c l l
+c 2r 2s 3v 3w 2t 2u - 37 38 39 3a 3b 3c 3d 3x 3e 46 4z 3f 3g 1c l l
+c 52 53 32 33 54 55 56 57 - - 3l 3m 5c 5d 32 5e 46 47 3f 3g 5f 1d 1d
+c 12 13 - - 14 15 - 17 - - 18 18 - - - 19 - - 1a 1b k 1d 1d
+c n n 3v 3w o p 45 17 q r s t 71 72 - w 3y 59 x y r 3i 3i
+c 4k 4l 3v 3w 6k 6l 45 17 - - a b 71 72 - 77 3y 59 5v 5w m 3i 3i
+c 5m 5n 3v 3w 2t 2u 45 5q q r 5a 5b 71 72 3x f 3y 59 5v 5w 5x 63 63
+c 2r 2s 3v 3w 2t 2u 3o 37 38 39 3a 3b 3c 3d 3x 3e 3y 3z 3f 3g 1c l l
+c 75 76 3v 3w 6k 6l 3o 49 - - a b 5i 5j 2d 77 7w 9u 5v 5w r 3i 3i
+c 43 44 3v 3w 14 15 45 37 - - 18 18 5s 5t 3x 19 46 47 1a 1b 5x 1d 1d
+c 12 13 - - 14 15 16 37 - - 18 18 3c 3d 3x 19 - - 1a 1b 3h 1d 1d
+c 12 13 - - 14 15 - 17 - - 18 18 18 18 - 19 - - 1a 1b 3h 1d 1d
+c 12 13 - - 5g 5h - 17 10 11 - - - - - 19 - - - - 3n - -
+c 4k 4l 3v 3w 9x 9y 45 17 2j 2k a b 5i 5j 2d 77 46 47 5v 5w m 3i 3i
+c 5m 5n 3v 3w 4 5 3o 5q q r 5a 5b 71 72 3x f 3y 59 5v 5w 5x 63 63
+c n n - - o p 3o - q r s t 3p 3q e w 2x 3s x y r - -
+c 43 44 32 33 34 35 27 37 38 39 3a 3b 3c 3d 32 3e 2e 6q 3f 3g 3h 3i 3i
+c 43 44 3v 3w 2h 2i 45 37 - - 18 18 5s 5t 3x 19 3y 59 1a 1b 5x 1d 1d
+c 48 48 2 3 o p - 49 q r a b 3p 3q e f 2x 2w 3t 3u m l l
+c 43 44 3v 3w 2h 2i 45 37 - - 18 18 - - 3x 19 3y 59 1a 1b 5x 1d 1d
+c 12 13 3v 3w 5g 5h 16 17 - - 3a 3b - - 3x 19 4a 6v 5v 5w k - -
+c 12 13 - - 5g 5h 16 17 10 11 a b - - - 19 - - - - 3n - -
+c n n - - o p - - 10 11 - - 3c 3d - - - - 3f 3g z - -
+c 12 13 - - 5g 5h 16 17 10 11 - - - - - 19 - - - - 3n - -
+c 12 13 - - 5g 5h 16 17 10 11 - - - - - 19 18 18 - - 96 - -
+c 5m 5n 3v 3w 4 5 45 5q q r 5a 5b 71 72 3x f 46 47 5v 5w 5x 63 63
+c 12 13 - - 5g 5h 16 17 10 11 - - - - - 19 g h - - 96 - -
+c 12 13 - - 14 15 16 17 - - 18 18 - - - 19 - - 1a 1b k 1d 1d
+c 75 76 9z a0 a1 a2 3o 49 - - a b 5i 5j 2d 77 7w 9u 5v 5w 3h 3i 3i
+c 8x 8y 23 8z 90 91 3o 17 2j 2k 29 2a - - 2d 77 92 92 2y 2z 93 4e 4e
+c 12 13 - - 2h 2i - 17 - - 18 18 - - - 19 - - 1a 1b 3h 1d 1d
+c 12 13 - - 14 15 16 17 - - 18 18 - - - 19 - - 1a 1b 3h 1d 1d
+c n n 23 24 o p - - - - - - 2b 2c - w - - 2o 2p z - -
+c 8x 8y 23 8z 90 91 3o 17 2j 2k 29 2a - - 2d 77 9e 9e 2y 2z 93 4e 4e
+c 43 44 3v 3w 2h 2i 45 37 - - 18 18 5s 5t 3x 19 3y 59 1a 1b 1c 1d 1d
+c 43 44 3v 3w 14 15 16 37 - - 18 18 5s 5t 3x 19 46 47 1a 1b 1c 1d 1d
+c 43 44 3v 3w 14 15 45 17 - - 18 18 5s 5t 3x 19 3y 59 1a 1b 5x 1d 1d
+c 12 13 - - 2h 2i 16 17 - - 18 18 - - - 19 - - 1a 1b k 1d 1d
+c 2r 2s 2 3 4 5 78 79 7a h 7b 7c c d e f 2x 2w 7d 7e 7f 30 31
+c 6i 6j 3v 3w 6k 6l 45 5q 2j 2k a b - - 2d 77 46 47 5v 5w 6c 3i 3i
+c 2r 2s 32 33 34 35 9g 9b 9h 9i 9j 9k 3c 3d 32 3e 9l 9l 9m 9n 7f 3i 3i
+c 12 13 - - 2h 2i - 17 - - 18 18 - - - 19 18 18 1a 1b 3h 1d 1d
+c 43 44 3v 3w 6k 6l 16 37 q r 7b 7c 71 72 3x f 3r 3s 2y 2z 4q 1d 1d
+c 2r 2s 3v 3w 2t 2u 3o - 38 39 3a 3b 3c 3d 3x 3e 3y 3z 3f 3g 1c l l
+c cl cm 18 18 18 18 78 79 cs ct 1y 1z cu cv e2 1r g h 1u 1u cq cr cr
+c 4k 4l 2d 4m 4 5 16 17 10 11 3a 3b 4n 4o 2d 74 2x 4p 3t 3u 4q 1d 1d
+c n n 32 33 o p 45 5q q r 1m 1n u v 1e w 3y 3z x y r 4i 4i
+c 4k 4l 2d 4m 4 5 16 17 10 11 3a 3b 4n 4o 2d 3e 2x 4p 3t 3u 4q 1d 1d
+c n n 2d 4m o p 16 17 q r s t u v 1e w 2x 4p x y r 1d 1d
+c 6i 6j 3v 3w o p 45 5q q r s t 71 72 - w 3y 59 x y 5x 3i 3i
+c 6i 6j 3v 3w o p 27 5q q r s t 71 72 2d w 3y 59 x y 5x 3i 3i
+c 43 44 3v 3w 6k 6l 16 37 - - 18 18 - - - f 4a 6v 1a 1b 4q 1d 1d
+c n n - - - - - - q r - - - - - - g h - - 4r - -
+c 21 22 23 24 2h 2i 27 28 2j 2k 29 2a 2b 2c 7k fr 3y 2n 2o 2p 2q 2g 2g
+c 4k 4l 2d 4m 5g 5h 16 17 10 11 3a 3b 4n 4o e 3e 2e 3s 3t 3u 4q 1d 1d
+c n n 2 3 o p 6 7 8 9 s t 5i 5j e w 2x 2w x y 9 l l
+c n n 2 3 o p 6 7 8 9 s t 5i 5j e w 2x 2w x y r l l
+c 2r 2s 32 33 34 35 36 37 38 39 3a 3b 4x 4y 32 - - - 3f 3g 3h 3i 3i
+c 12 13 - - 14 15 16 17 - - 18 18 4x 4y - 19 3y 3z 1a 1b 3h 1d 1d
+c - - 32 33 54 55 - - 38 39 - - 5i 5j - - - - - - - - -
+c 1f 1f 1g 1g 1h 1i 1j 1k 18 1l 1m 1n 9s 9t 1q 1r 1s 1t 1u 1u 1v 1w 1x
+c 52 53 32 33 54 55 56 57 38 39 5a 5b 5c 5d 32 5e 46 47 3f 3g 3h 1d 1d
+c 52 53 3v 3w 5g 5h 3o 49 58 59 6m 6n cu cv 32 5e 46 4z 2y 2z 1c 1d 1d
+c 6i 6j 3v 3w 6k 6l 45 5q 2j 2k a b 2b 2c 7k 2l 3y 59 5v 5w 6c 3i 3i
+c n 6w 3v 3w 2h 2i - 6x 18 18 4v 4w 6y 6z 2d 19 - 70 1a 1b 6c l l
+c n 6w 3j 3k 14 15 - 6x 18 18 4v 4w 6y 6z - 19 - 70 1a 1b 6c l l
+c n n 23 24 o p 16 28 q r s t - - 2d f 2m 2n x y r l l
+c n n - - o p - - q r s t u v - w - - 2y 2z r - -
+c n n 23 24 25 26 - - q r 29 2a 2b 2c - w 2e 2f x y r - -
+c n 6w 3v 3w 2h 2i - 6x 18 18 4v 4w 6y 6z 2d 19 - 70 1a 1b 6c 2g 2g
+c n n 2 3 o p - - q r 1m 1n u v e w 3r 3s x y r l l
+c n n 23 24 o p 27 28 q r s t u v 2d w - - x y z 2g 2g
+c n n 23 24 o p 27 28 q r s t u v 1e w 2m 2n x y r 2g 2g
+c 43 44 3v 3w 6k 6l 16 37 - - 18 18 - - 7k f 3r 3s 1a 1b 4q 1d 1d
+lang *
+token attribute.jsx
+*	1l 990
+token attribute
+*	23 508
+token boolean
+*	1c 500
+token comment.doc
+*	c 780
+token comment
+*	c 470
+token constant.builtin
+*	22 303
+token constant
+*	m 216
+token diff.minus
+*	62 867
+token diff.plus
+*	63 943
+token emphasis.strong
+*	47 393
+token emphasis
+*	aj 447
+token function.definition
+*	1f 733
+token function.method
+*	1f 714
+token function
+*	1f 377
+token keyword.control
+*	j 816
+token keyword.declaration
+*	2 342
+token keyword.import
+*	0 547
+token keyword.jsdoc
+*	37 489
+token keyword.operator
+*	j 247
+token keyword
+*	2d 432
+token label
+*	5 314
+token link_text
+*	9t 454
+token link_uri
+*	9w 379
+token namespace
+*	4l 474
+token number
+*	1z 830
+token operator
+*	11 177
+token preproc
+*	3c 194
+token property.json_key
+*	72 592
+token property
+*	w 191
+token punctuation.bracket.html
+*	10 982
+token punctuation.bracket.jsx
+*	10 1000
+token punctuation.bracket
+*	5 229
+token punctuation.delimiter.html
+*	26 827
+token punctuation.delimiter.jsx
+*	1m 1000
+token punctuation.delimiter
+*	9 183
+token punctuation.list_marker
+*	9o 567
+token punctuation.markup
+*	ag 697
+token punctuation.special
+*	k 456
+token selector.class
+*	2w 662
+token selector.id
+*	5p 729
+token selector.pseudo
+*	2y 569
+token string.escape
+*	31 816
+token string.regex
+*	2k 214
+token string.special.symbol
+*	97 253
+token string.special
+*	d 148
+token string
+*	d 507
+token tag.component.jsx
+*	1n 821
+token tag.doctype
+*	36 257
+token tag.jsx
+*	1k 995
+token tag
+*	1k 612
+token text.jsx
+*	2u 1000
+token text.literal
+*	9p 303
+token title
+*	9i 189
+token type.builtin
+*	2 575
+token type.class
+*	1f 669
+token type.jsdoc
+*	8n 566
+token type
+*	8 242
+token variable.jsdoc
+*	8o 915
+token variable.parameter
+*	1t 342
+token variable.special
+*	2t 223
+token variable
+*	m 296
+token 
+*	m 620
+lang astro
+token attribute.jsx
+*	1l 943
+token attribute
+*	23 905
+token boolean
+*	1b 584
+<	{	1c 842
+=	false	1b 667
+>	}	1c 629
+token comment.doc
+*	c 881
+<	;	b 969
+>	property	b 971
+{	.	;	b 969
+}	.	property	b 971
+token comment
+*	a 759
+=	/	b 917
+token constant.builtin
+*	20 173
+-	null	:	20 510
+<	|	2b 667
+=	undefined	21 366
+>	,	34 435
+{	:	property	22 390
+token constant
+*	1h 367
+>	,	7 560
+>	.	2r 710
+>	=	l 914
+{	{	import	7 865
+token function.method
+*	1f 993
+token function
+*	1f 938
+token keyword.control
+*	h 527
+<	}	2i 606
+=	if	2i 966
+=	return	h 959
+token keyword.declaration
+*	1 681
+=	interface	2 968
+=	type	j 924
+token keyword.import
+*	0 991
+token keyword.jsdoc
+*	37 452
+token keyword
+*	2c 369
+=	new	2j 857
+=	typeof	2v 857
+>	(	2d 571
+token number
+*	1z 991
+token operator
+*	z 203
++	!	variable	z 954
++	=	>	1v 521
++	=	variable	16 863
++	>	variable	1v 772
++	?	(	19 747
++	?	function	19 632
++	|	constant.builtin	y 909
+-	=	=	1j 894
+-	?	"	19 732
+-	?	)	19 612
+-	?	constant.builtin	19 842
+-	?	variable	19 742
+-	|	type	y 903
+<	?	z 827
+<	}	10 506
+=	&	z 645
+=	+	1x 737
+=	.	2h 840
+=	<	10 685
+=	=	16 462
+=	>	10 243
+>	;	14 632
+>	=	1j 835
+>	?	z 893
+>	function	16 534
+>	number	1y 447
+>	type	16 652
+{	)	(	1u 897
+{	?	property	z 864
+}	(	{	1v 857
+}	>	(	1u 712
+}	>	<	10 741
+}	variable	:	19 815
+~	"	"	y 609
+~	=	(	1u 712
+~	type	(	2e 609
+token property
+*	u 275
+-	title	,	2q 480
+-	title	.	u 621
+-	title	{	33 421
+<	,	18 474
+<	-	w 931
+<	/	v 952
+<	;	v 623
+=	-	w 931
+=	length	2m 737
+=	padding	w 857
+=	props	1e 816
+>	,	1e 547
+>	-	w 895
+>	[	1e 632
+>	]	1w 526
+{	.	?	1e 652
+{	.	variable	u 472
+{	{	(	18 452
+{	{	,	18 439
+{	{	const	2n 870
+{	{	type	v 949
+}	)	;	1e 789
+}	.	function.method	1p 925
+}	.	property	1o 854
+}	:	"	18 436
+}	:	variable	18 322
+}	?	.	1o 667
+token punctuation.bracket.html
+*	10 996
+token punctuation.bracket.jsx
+*	10 999
+token punctuation.bracket
+*	o 279
++	{	}	17 800
++	}	)	17 545
++	}	;	17 864
+-	{	[	4 842
+-	{	}	p 628
+-	}	>	1i 889
+-	}	{	17 800
+<	(	1r 669
+<	-	1i 943
+<	;	4 773
+<	const	15 959
+<	function	o 743
+<	function.method	o 654
+<	import	4 954
+<	return	3 667
+<	type	4 707
+=	[	o 525
+=	{	p 379
+=	}	p 380
+>	^	1i 927
+>	attribute	1i 918
+>	const	4 704
+>	from	4 990
+>	if	4 606
+>	property	4 641
+>	return	17 651
+>	variable.parameter	1r 982
+{	"	]	3 839
+{	,	property	17 468
+{	=	attribute	1i 989
+{	>	"	p 884
+{	>	tag	1i 857
+{	[	:	o 683
+{	[	type	2g 930
+{	boolean	{	1i 632
+{	if	{	3 842
+{	type	:	2g 712
+}	"	[	3 880
+}	/	/	4 815
+}	;	return	3 800
+}	;	variable	3 696
+}	;	}	3 743
+}	<	tag	1i 914
+}	=	>	1r 976
+}	=	type	15 940
+}	]	;	2g 648
+}	{	return	3 800
+~	(	;	3 762
+~	)	variable	4 769
+~	,	,	4 632
+~	:	]	o 757
+~	>	variable	p 789
+~	[	;	2g 667
+~	variable	=	15 889
+~	variable	variable	1i 512
+token punctuation.delimiter.html
+*	25 992
+token punctuation.delimiter.jsx
+*	1m 997
+token punctuation.delimiter
+*	n 290
++	,	variable	r 652
+-	,	constant	9 640
+-	,	variable	r 627
+-	:	)	19 844
+=	,	r 562
+=	:	19 298
+=	;	g 929
+>	]	9 903
+>	function.method	1q 965
+{	property	,	1a 456
+{	property	-	2z 960
+{	property	;	2z 800
+}	'	string	9 667
+}	.	function.method	1q 870
+}	type	type	9 872
+}	variable	=	r 716
+}	}	from	9 914
+~	property	"	1a 366
+~	type	variable	9 762
+token punctuation.special
+*	c 355
+=	$	29 524
+=	:	y 946
+=	?	x 990
+=	{	29 524
+=	}	29 524
+}	`	}	29 889
+token selector.class
+*	2w 817
+token selector.pseudo
+*	2x 581
+token string.escape
+*	31 842
+token string.regex
+*	10 523
+~	.	.	1k 598
+token string.special
+*	35 364
+token string
+*	d 768
+=	"	e 983
+=	'	e 947
+=	`	28 978
+token tag.component.jsx
+*	1n 978
+token tag.doctype
+*	10 308
+token tag.jsx
+*	1k 963
+token tag
+*	1k 637
+>	{	2o 800
+token text.jsx
+*	2u 919
+token type.builtin
+*	12 635
+<	<	13 644
+{	:	variable.parameter	32 909
+token type.class
+*	1f 486
+token type
+*	7 333
+<	<	24 439
+<	type	7 816
+<	{	7 779
+>	)	2f 364
+>	,	q 683
+>	.	1d 826
+>	;	6 881
+>	<	6 638
+>	=	l 480
+>	[	6 772
+>	{	t 966
+>	|	6 839
+{	,	type.builtin	6 596
+}	}	from	7 937
+token variable.parameter
+*	1s 492
+>	)	1t 604
+token variable.special
+*	2s 615
+token variable
+*	l 172
+-	data	:	1d 483
+-	spec	(	1d 522
+-	strings	:	1d 667
+<	,	l 399
+<	;	2l 718
+<	<	1k 969
+<	const	l 873
+=	document	2l 703
+=	route	2a 523
+=	value	q 456
+>	!	q 560
+>	&	s 680
+>	)	q 512
+>	-	30 380
+>	.	1g 437
+>	:	23 305
+>	;	q 621
+>	?	q 397
+>	[	q 435
+>	as	s 462
+>	from	7 943
+>	variable	30 370
+>	|	s 316
+>	}	s 585
+{	(	=	q 480
+{	(	?	2a 462
+{	,	type	7 571
+{	{	const	l 966
+}	,	property	q 533
+}	?	.	1d 613
+}	}	<	s 959
+}	}	=	l 963
+}	}	from	7 920
+~	!	)	2p 519
+~	!	.	2l 480
+~	&	.	1d 645
+~	(	)	q 577
+~	(	,	q 752
+~	,	,	l 485
+~	,	.	1d 490
+~	.	,	q 571
+~	:	.	1d 445
+~	=	&	q 909
+~	=	.	1d 590
+~	>	.	1d 471
+~	?	:	q 593
+~	[	.	1d 522
+~	[	]	27 486
+~	{	,	7 450
+~	{	.	1g 895
+~	{	?	s 541
+token 
+*	m 533
+lang awk
+token comment
+*	c 981
+token function.definition
+*	1f 870
+token function
+*	39 505
+token keyword.control
+*	j 957
+token keyword.declaration
+*	2 870
+token keyword
+*	3a 727
+token number
+*	1z 966
+token operator
+*	1m 462
+token punctuation.bracket
+*	o 603
+token punctuation.delimiter
+*	m 542
+token string.escape
+*	31 941
+token string.regex
+*	c 468
+token string
+*	e 497
+token variable.parameter
+*	38 957
+token variable.special
+*	3b 727
+token variable
+*	m 986
+token 
+*	m 842
+lang bat
+token comment
+*	c 924
+token function
+*	46 959
+token keyword.control
+*	j 857
+=	errorlevel	4c 880
+=	exist	4c 889
+token keyword.declaration
+*	46 974
+token keyword.operator
+*	4e 571
+token label
+*	m 454
+<	:	4c 959
+<	goto	m 892
+=	:	9 959
+token number
+*	1z 661
+token operator
+*	m 405
+<	=	4e 814
+=	-	m 983
+=	=	4e 637
+=	>	11 927
+=	@	11 980
+>	number	11 468
+{	variable	set	1m 967
+token punctuation.bracket
+*	4 911
+token punctuation.delimiter
+*	m 609
+token string.escape
+*	45 400
+token string
+*	d 493
+=	"	e 989
+token variable.special
+*	4d 265
++	%	=	4d 842
+-	%	variable.special	4d 638
+<	"	4f 667
+<	variable	4g 756
+>	"	4f 704
+>	%	3z 510
+>	=	1t 803
+{	%	%	1t 383
+}	%	"	4h 898
+}	%	=	3z 842
+}	\	string	4f 897
+token variable
+*	m 833
+>	=	3z 943
+{	function	@	4c 880
+token 
+*	m 936
+lang cmake
+token boolean
+*	46 990
+token comment
+*	c 1000
+token constant
+*	m 709
+=	CACHE	46 947
+=	CMAKE_SYSTEM_NAME	49 842
+=	CMAKE_VERSION	3j 842
+=	COMMAND	46 973
+=	COMMENT	46 897
+=	DEPENDS	4b 947
+=	MSVC	49 870
+=	NAMES	46 971
+=	PATH	46 909
+=	PATHS	46 933
+=	PRIVATE	4b 979
+=	PUBLIC	4b 842
+=	STRING	46 919
+=	TARGET	46 897
+=	WIN32	49 889
+=	WORKING_DIRECTORY	4b 914
+token function
+*	m 548
+=	target_link_options	m 870
+>	(	46 835
+token keyword.control
+*	46 998
+token keyword.import
+*	46 957
+token keyword.operator
+*	46 994
+token number
+*	m 983
+token punctuation.bracket
+*	m 1000
+token punctuation.delimiter
+*	m 400
+token string.escape
+*	4a 985
+token string.special
+*	m 869
+token string
+*	47 1000
+token variable
+*	48 606
+<	"	47 886
+<	(	m 815
+<	:	47 848
+<	string	47 968
+=	CMAKE_CROSSCOMPILING	3j 897
+=	CMAKE_SYSTEM_NAME	49 897
+=	CMAKE_SYSTEM_PROCESSOR	49 828
+=	CMAKE_SYSTEM_VERSION	49 870
+>	\	47 870
+>	string	47 959
+{	"	string	48 936
+{	=	string	47 930
+{	variable	"	47 886
+{	variable	:	47 848
+{	variable	string	47 968
+}	.	string	47 927
+}	/	string	47 974
+}	}	"	47 974
+}	}	\	47 870
+}	}	string	47 959
+~	(	)	m 949
+~	(	{	48 927
+~	variable	"	47 974
+token 
+*	m 981
+lang common-lisp
+token comment
+*	c 539
+<	.	c 992
+=	;	b 951
+token constant.builtin
+*	m 706
+>	=	3t 857
+token function
+*	m 974
+=	float	39 984
+token keyword.declaration
+*	m 994
+token keyword
+*	m 911
+=	and	2 961
+token number
+*	1z 569
+<	.	m 976
+=	0f	m 986
+>	)	1z 974
+>	,	m 987
+>	.	m 979
+>	;	m 994
+>	=	1z 927
+>	]	m 998
+>	number	m 934
+>	operator	1z 880
+token operator
+*	m 590
++	*	variable	39 999
++	+	(	39 993
++	=	=	m 986
++	>	=	39 969
+-	+	function	39 995
+-	+	operator	39 965
+-	=	>	39 969
+-	=	variable	39 997
+-	>	>	m 997
+<	!	m 978
+<	*	m 994
+<	+	m 998
+<	.	m 935
+<	=	m 921
+<	@	m 999
+<	type	39 962
+<	variable	39 842
+=	%	m 966
+=	*	39 904
+=	+	39 737
+=	-	m 921
+=	.	m 997
+=	/	3z 722
+=	0	m 878
+=	:	m 909
+=	=	39 709
+=	>	m 940
+=	?	m 987
+=	\	m 984
+=	scope	m 857
+=	|	m 975
+>	,	m 978
+>	-	m 996
+>	<	m 985
+>	=	m 949
+>	@	m 987
+>	operator	m 968
+>	variable	39 831
+{	/	,	3z 977
+{	/	/	m 830
+{	variable	+	39 990
+}	(	function	39 744
+}	/	-	m 884
+}	/	type	3z 989
+}	/	variable	3z 994
+}	type	+	39 992
+~	)	number	39 974
+~	)	type	39 879
+~	/	type	3z 989
+~	/	variable	3z 982
+~	function	(	39 921
+~	function	number	39 989
+~	function	type	39 967
+~	function	variable	39 994
+~	variable	number	39 983
+~	variable	variable	39 995
+token punctuation.bracket
+*	m 774
++	(	#	4 993
++	(	[	4 870
++	)	"	4 909
++	[	"	ew 979
++	]	@	ew 987
+-	)	"	4 813
+-	[	operator	ew 981
+-	]	"	ew 977
+<	:	4 904
+<	^	4 917
+<	comment	4 894
+>	@	4 875
+>	\	m 971
+{	)	"	4 822
+{	[	"	4 842
+{	[	:	4 952
+{	[	operator	4 964
+{	constant.builtin	(	4 930
+{	function	/	m 953
+{	operator	-	4 938
+{	operator	.	4 887
+{	operator	@	4 911
+}	(	"	4 955
+}	(	#	4 962
+}	)	#	m 973
+}	)	(	4 913
+}	)	^	4 902
+}	function	"	4 989
+}	function	+	m 995
+}	function	,	m 996
+}	function	.	m 995
+}	function	=	m 982
+~	"	function	4 941
+~	)	]	4 870
+~	)	^	4 902
+~	)	constant.builtin	4 897
+~	.	function	4 897
+~	]	(	4 914
+~	function	?	4 872
+~	function	]	4 866
+~	function	function	4 846
+token punctuation.special
+*	m 962
+token string.escape
+*	31 991
+token string.special.symbol
+*	m 992
+token string
+*	e 521
+=	"	e 999
+>	.	d 547
+>	\	d 825
+{	.	function	d 989
+token type
+*	m 974
+token variable
+*	m 959
++	float	variable	39 992
+-	char	variable	39 989
+-	float	variable	39 989
+=	pragma	6q 989
+lang cpp
+token boolean
+*	4s 987
+token comment.doc
+*	c 390
++	.	.	c 921
+=	*	b 548
+=	.	a 506
+=	/	b 810
+=	@	4i 932
+}	.	inline	a 925
+}	.	template	a 884
+}	.	type.builtin	a 762
+}	.	typedef	a 952
+}	.	variable	a 857
+token comment
+*	a 813
+=	/	b 923
+{	.	,	b 897
+{	.	;	b 983
+{	.	{	b 966
+{	.	}	b 989
+}	.	number	b 919
+token constant.builtin
+*	3t 930
+token constant
+*	3z 511
+<	(	4n 614
+<	*	3z 617
+<	variable	1t 671
+=	GGML_TYPE_F16	3z 889
+>	)	4n 565
+>	+	4n 830
+>	/	4n 800
+>	;	4n 582
+>	=	3z 822
+{	(	function.method	4n 765
+}	&	)	4m 880
+}	&	variable	3z 769
+}	)	;	3z 667
+~	/	;	3z 615
+token function.method
+*	1f 998
+token function
+*	1f 982
+token keyword.control
+*	j 635
+=	return	h 996
+token keyword.declaration
+*	2d 386
+=	enum	2 857
+=	extern	2 872
+=	namespace	2 970
+=	struct	2 972
+=	template	2 940
+=	typedef	3a 992
+=	using	3a 889
+>	type.class	2 982
+token keyword
+*	2d 726
+<	variable	3a 800
+=	const	2d 998
+=	new	2j 930
+=	private	2 897
+=	protected	2 903
+=	public	2 958
+=	sizeof	3n 889
+>	<	4x 986
+{	,	type	2 738
+{	<	template	2 971
+token namespace
+*	4k 845
+=	Constant	4z 909
+=	Error	4z 857
+=	Object	4z 936
+>	{	4l 967
+token number
+*	1z 824
+=	'	e 930
+=	0	1z 996
+=	1	1z 994
+=	3	1z 968
+~	,	,	4y 859
+token operator
+*	9 229
++	*	>	4o 941
++	*	constant	4o 980
++	+	number	4o 941
++	-	-	3n 889
++	-	number	4o 966
++	<	constant	3s 756
++	<	number	4 661
++	<	variable	3s 693
++	>	)	4 842
++	>	*	4 857
++	>	function	4 741
+-	!	(	3g 957
+-	&	(	4r 927
+-	&	type	4q 676
+-	&	variable	4q 692
+-	*	>	2d 857
+-	*	]	4o 783
+-	*	number	4o 919
+-	+	variable	4o 678
+-	=	<	3s 909
+-	=	>	3s 945
+-	=	property	3o 652
+-	=	variable	3o 857
+-	>	type	4 765
+-	>	variable	3s 729
+<	!	3s 966
+<	&	3g 930
+<	*	3s 814
+<	+	3u 936
+<	,	4r 540
+<	:	4r 690
+<	<	3u 756
+<	=	3s 938
+<	boolean	4 870
+<	operator	50 878
+<	template	4 973
+<	type	4 437
+=	%	4o 939
+=	&	4q 383
+=	*	4o 692
+=	-	9 854
+=	.	3i 923
+=	/	4o 977
+=	<	3s 422
+=	=	3o 578
+=	?	3s 945
+=	|	3g 987
+=	~	1f 698
+>	&	3g 881
+>	+	3u 925
+>	:	4 947
+>	<	3u 971
+>	=	3s 953
+>	class	4 842
+>	static	4 857
+>	struct	4 914
+{	)	variable	4o 722
+{	constant	*	4o 943
+{	constant	variable	3o 968
+{	number	<	4 723
+{	property	.	3s 623
+{	type	typedef	3s 919
+{	type	typename	4 920
+}	number	)	3s 816
+}	number	;	3o 856
+}	number	|	3s 902
+}	type	,	4 595
+~	)	variable	4o 862
+~	:	function	4r 737
+~	constant	)	4q 880
+~	constant	constant	4o 715
+~	type	namespace	4 862
+~	type	type.builtin	4 701
+~	type.builtin	(	3s 845
+~	variable	type	4 703
+token preproc
+*	3c 300
++	)	#	3h 842
+-	if	#	3f 889
+<	(	4n 309
+<	,	4n 323
+=	#	3c 990
+=	(	3h 763
+=	)	3h 763
+=	,	43 981
+=	.	4v 649
+=	/	b 923
+=	0	1z 857
+=	:	43 906
+=	;	4w 788
+=	<	3s 634
+=	>	3s 622
+=	X	42 421
+=	\	45 972
+=	define	3d 969
+=	else	3d 870
+=	endif	3d 986
+=	ifdef	3f 981
+=	ifndef	3f 800
+=	include	3d 996
+=	pragma	3d 897
+=	typename	2 718
+=	undef	3d 945
+>	(	1f 351
+>	,	4n 452
+>	>	4t 356
+>	{	j 320
+{	preproc	#	4j 716
+{	preproc	\	3h 391
+}	:	:	4u 444
+~	preproc	,	4t 488
+token property
+*	u 895
+>	.	1o 937
+token punctuation.bracket
+*	4 982
+token punctuation.delimiter
+*	9 686
+=	;	g 1000
+token string.escape
+*	31 955
+token string
+*	d 625
+=	"	e 998
+=	%	41 976
+=	<	e 991
+=	>	e 991
+token type.builtin
+*	2 996
+token type.class
+*	4m 736
+{	class	>	t 842
+~	class	{	t 842
+token type
+*	4m 533
+<	typedef	4n 976
+<	using	4m 857
+<	variable	1t 640
+=	Foo	3z 552
+=	It	4m 718
+=	Pred	4m 741
+=	const_iterator	4m 857
+=	make_shared	1f 961
+=	point_iterator	4m 800
+>	)	4n 672
+>	-	4n 612
+>	;	4n 767
+>	=	4n 598
+>	variable	4m 843
+}	*	)	4n 720
+}	;	constant	3z 870
+}	<	<	4n 865
+~	:	,	4n 615
+token variable.special
+*	4p 989
+token variable
+*	4n 487
++	const_reference	variable	3z 880
++	key_const_reference	)	4m 848
++	key_const_reference	variable	3z 651
++	node_pointer	,	4m 857
++	size_type	variable	4m 595
++	src0	=	3z 880
++	src1	=	3z 880
+-	__file	*	3z 842
+-	__line	type.builtin	3z 842
+-	dst	*	1t 947
+-	dst	,	3z 800
+-	info	&	1t 903
+-	node_const_pointer	(	4m 759
+-	node_pointer	,	3z 667
+-	size_type	const	4m 903
+<	typename	4m 837
+=	entry_pointer	4m 629
+=	ggml_tensor	4m 960
+=	int32_t	2 977
+=	int64_t	2 995
+=	m_p_head	4n 963
+=	node_pointer	4m 551
+=	null_type	4m 783
+=	size_t	2 982
+=	uint32_t	2 889
+=	uint64_t	2 889
+=	uint8_t	2 951
+>	&	4m 550
+>	,	4n 514
+>	-	3v 861
+>	.	3v 936
+>	;	4n 926
+>	=	4n 785
+>	?	3z 720
+>	[	3v 887
+>	function	4n 757
+{	&	constant	3z 769
+{	&	variable	1t 919
+{	(	]	4m 870
+{	*	(	4n 870
+{	const	type.builtin	1t 624
+{	static	;	4m 737
+{	type.builtin	,	1t 764
+{	variable	(	3z 638
+{	variable	;	4n 940
+{	{	type.class	2 927
+}	&	&	4n 865
+}	&	variable	4m 757
+}	,	&	4n 842
+}	<	number	1f 525
+}	<	type	4k 552
+}	>	:	4m 870
+}	>	=	4n 756
+}	variable	)	3z 685
+~	(	)	4n 754
+~	(	variable	3z 585
+~	*	,	1t 723
+~	,	variable	2 651
+~	;	variable	4m 601
+~	type	)	1t 814
+~	type	,	1t 874
+~	variable	)	3z 698
+~	variable	,	1t 537
+~	{	function	4m 857
+~	{	variable	4m 521
+lang css
+token attribute
+*	54 999
+token comment
+*	c 813
+=	/	b 861
+{	.	;	b 991
+{	.	^	b 971
+{	.	{	b 960
+{	.	}	b 993
+}	.	-	b 976
+}	.	:	b 964
+}	.	@	b 988
+}	.	[	b 897
+}	.	property	b 987
+}	.	selector.class	b 991
+}	.	tag	b 981
+}	.	}	b 952
+~	.	.	c 883
+token constant.builtin
+*	22 472
+-	-	,	5v 842
+<	+	5j 945
+<	keyframes	1t 973
+<	variant	m 889
+=	.	5n 990
+=	/	5n 990
+=	A69F	5j 889
+=	A7FF	5j 889
+=	Arial	5b 870
+=	Consolas	34 914
+=	FE2F	5j 889
+=	Menlo	34 880
+=	Monaco	34 903
+=	U	5j 998
+=	apple	5v 857
+=	background	34 889
+=	black	5a 945
+=	bottom	22 880
+=	currentColor	5v 870
+=	files	5n 981
+=	geist	5n 947
+=	in	5m 545
+=	inter	5n 970
+=	left	22 952
+=	linear	22 889
+=	monospace	5b 962
+=	opacity	34 952
+=	right	22 933
+=	sans	5b 939
+=	screen	5v 880
+=	scroll	m 640
+=	serif	5b 939
+=	srgb	22 842
+=	system	5v 593
+=	to	11 951
+=	transform	34 903
+=	ui	5b 897
+=	white	5a 919
+=	woff2	5n 981
+>	.	5n 691
+>	{	1t 615
+{	constant.builtin	+	5o 911
+{	constant.builtin	,	5b 552
+{	constant.builtin	-	5n 692
+{	constant.builtin	/	5n 990
+{	constant.builtin	keyframes	1t 952
+}	)	{	m 966
+}	,	'	34 756
+}	.	number	34 899
+~	(	)	5i 581
+~	,	)	22 942
+~	-	-	5n 644
+~	-	number	34 603
+~	constant.builtin	,	5m 491
+token function
+*	57 847
+-	calc	:	39 945
+=	calc	39 885
+=	gradient	39 974
+=	linear	39 972
+=	url	39 985
+token keyword.operator
+*	5u 974
+token keyword
+*	j 466
+=	!	5r 966
+=	@	5e 708
+=	important	5r 966
+=	media	5g 984
+>	media	5f 984
+token number
+*	1z 700
++	%	)	58 993
++	%	;	58 955
++	%	number	58 936
+<	(	1z 987
+<	+	5j 966
+<	}	5k 976
+=	%	58 827
+=	+	5j 998
+=	2	1z 987
+=	4px	1z 985
+>	{	5k 984
+{	number	+	5o 992
+{	number	{	5k 949
+{	number	}	5k 976
+}	%	{	5k 984
+~	-	,	5j 996
+token operator
+*	11 789
+-	*	number	59 897
+-	+	)	59 878
+<	%	59 855
+=	-	59 822
+=	/	34 865
+>	)	5s 839
+>	constant.builtin	5j 916
+}	number	)	59 834
+}	{	property	5s 842
+token property
+*	w 894
+-	max	(	5t 968
+-	tab	-	5c 923
+-	user	-	5c 962
+=	motion	m 923
+=	prefers	m 923
+=	reduced	m 923
+=	smoothing	5c 933
+=	webkit	5c 986
+{	-	;	5c 991
+~	;	property	5c 991
+token punctuation.bracket
+*	52 383
++	)	function	52 993
+-	(	selector.pseudo	5h 965
+-	)	selector.class	5h 923
+-	)	tag	5h 955
+<	and	1r 960
+<	media	1r 982
+=	[	53 989
+=	]	53 989
+=	{	4 999
+=	}	4 999
+>	and	1r 943
+{	number	:	1r 922
+~	constant.builtin	{	1r 966
+token punctuation.delimiter
+*	2z 408
++	,	constant.builtin	9 995
++	,	function	9 911
+-	,	%	9 842
+-	,	'	9 977
+-	,	constant.builtin	9 981
+-	,	variable	9 889
+<	]	55 975
+<	selector.id	55 880
+<	selector.pseudo	55 998
+=	,	9 568
+=	:	2z 994
+=	;	g 994
+>	.	55 835
+>	:	55 727
+>	tag	55 998
+{	number	(	9 990
+~	number	#	9 930
+~	number	.	9 889
+~	number	number	9 992
+token selector.class
+*	2w 658
+=	.	51 1000
+token selector.id
+*	5p 736
+=	#	5q 990
+token selector.pseudo
+*	2y 577
+<	-	56 603
+=	-	56 603
+=	after	56 996
+=	before	56 998
+=	checked	2x 880
+=	child	2x 971
+=	disabled	2x 842
+=	first	2x 807
+=	focus	2x 919
+=	hover	2x 983
+=	last	2x 914
+=	nth	2x 897
+=	root	2x 959
+>	(	2x 965
+{	:	(	2x 927
+{	:	:	56 990
+token string.escape
+*	31 923
+token string.special
+*	35 499
+<	.	5d 998
+token string
+*	d 755
+=	"	e 994
+=	'	e 891
+~	.	.	d 997
+token tag
+*	2o 977
+token variable
+*	30 604
++	bg	-	5l 686
++	code	-	5l 643
++	shadow	-	5l 667
+<	/	5l 786
+<	;	5l 878
+<	property	m 880
+=	label	5l 899
+=	pre	5l 622
+=	primary	5l 723
+=	warning	5l 667
+>	)	30 979
+>	:	5l 848
+>	{	m 880
+{	-	/	5l 786
+{	-	;	5l 878
+{	-	property	m 880
+{	{	]	5l 870
+{	{	selector.class	5l 870
+{	{	selector.pseudo	5l 909
+}	:	#	5l 994
+}	:	number	5l 884
+}	variable	:	5l 848
+}	variable	{	m 880
+token 
+*	m 400
+lang csv
+token punctuation.delimiter
+*	m 571
+token string
+*	m 941
+token type
+*	46 857
+lang c
+token boolean
+*	3t 903
+token comment.doc
+*	c 913
+token comment
+*	c 491
++	.	.	c 567
++	.	static	a 903
+=	"	a 640
+=	'	a 539
+=	.	a 546
+=	/	b 890
+=	^	a 741
+=	`	a 621
+=	|	a 919
+>	#	a 734
+>	function	a 800
+>	if	a 675
+>	type	a 828
+>	type.builtin	a 805
+>	variable	a 816
+{	.	)	b 880
+{	.	,	b 984
+{	.	;	b 980
+{	.	^	b 973
+{	.	preproc	b 933
+{	.	}	b 896
+}	.	#	a 723
+}	.	function	a 800
+}	.	if	a 651
+}	.	static	b 745
+}	.	type	a 828
+}	.	type.builtin	a 805
+}	.	variable	a 816
+token constant
+*	1f 222
+-	VALUE	;	m 559
+<	&	3i 757
+<	static	m 958
+<	type.builtin	m 415
+=	NULL	3t 993
+>	(	1f 996
+>	)	3r 520
+>	*	3l 727
+>	,	3r 625
+>	:	3i 970
+>	;	3t 599
+>	]	3l 754
+>	function	m 987
+>	variable	3l 587
+>	|	3i 364
+}	*	function	m 923
+}	;	if	3i 741
+}	variable	=	3i 936
+~	;	variable	3i 960
+~	{	variable	3i 966
+~	}	variable	3i 857
+token function
+*	1f 998
+token keyword.control
+*	j 979
+token keyword.declaration
+*	2d 774
+=	typedef	3a 984
+token keyword
+*	2d 720
+=	sizeof	3n 983
+token number
+*	1z 952
+token operator
+*	3n 330
++	!	type	3g 889
++	&	constant	3n 865
++	&	variable	3n 941
++	+	=	3u 941
++	+	number	3n 974
++	+	variable	3n 824
++	-	-	3n 889
++	-	number	3n 982
++	-	variable	3n 923
++	=	=	3s 991
++	>	>	3u 909
++	|	=	3u 930
+-	&	&	3g 978
+-	+	)	3n 914
+-	-	-	3n 889
+-	<	<	3u 933
+-	=	<	3s 759
+-	=	>	3s 872
+-	=	type	3o 871
+-	=	variable	3o 899
+-	=	|	3u 930
+-	>	>	3u 909
+-	>	variable	3s 777
+<	!	3s 968
+<	+	3u 987
+<	-	3w 601
+<	=	3s 810
+<	type	3n 835
+=	!	3g 578
+=	*	3n 997
+=	+	3u 625
+=	-	3w 509
+=	<	3s 705
+=	=	3o 681
+=	?	3s 939
+=	|	3g 751
+>	&	3g 913
+>	<	3u 933
+>	=	3s 840
+>	|	3g 977
+{	(	if	3g 908
+}	>	variable	3w 613
+~	(	function	3g 972
+~	number	(	3n 903
+token preproc
+*	3c 272
++	)	(	44 690
+-	(	)	3h 897
+<	(	1f 416
+<	,	42 489
+<	-	d 489
+=	!	3g 914
+=	"	e 952
+=	#	3c 997
+=	&	3g 938
+=	(	3h 685
+=	)	3h 685
+=	*	b 840
+=	,	43 884
+=	-	d 489
+=	.	40 514
+=	/	b 985
+=	0	1z 792
+=	1	1z 870
+=	=	3s 511
+=	define	3d 973
+=	defined	3f 861
+=	diagnostic	23 857
+=	else	3f 878
+=	endif	3f 993
+=	if	3f 975
+=	include	3d 996
+=	pragma	3d 919
+=	undef	3d 889
+=	|	3g 727
+>	,	42 512
+>	.	3h 343
+{	*	/	c 919
+{	/	/	a 978
+{	=	preproc	1z 545
+{	preproc	#	1f 531
+}	"	#	d 880
+}	)	(	42 690
+}	)	*	c 632
+}	)	preproc	42 609
+}	*	/	c 919
+~	#	preproc	3f 638
+~	.	=	40 783
+token punctuation.bracket
+*	4 561
++	]	;	4 976
+-	(	,	3m 940
+-	]	[	2d 870
+<	&	4 741
+<	*	4 781
+<	+	4 980
+<	=	4 988
+<	constant	3m 715
+<	for	4 974
+<	function	3m 722
+<	if	4 997
+<	return	4 933
+<	switch	4 889
+<	type	4 759
+<	type.builtin	4 912
+<	while	4 903
+<	|	4 919
+=	{	4 996
+=	}	4 984
+>	)	3m 737
+>	,	3m 681
+>	-	3m 578
+>	;	3m 768
+>	<	3m 943
+>	[	3m 637
+>	number	3m 650
+>	return	4 993
+>	{	4 997
+>	|	3m 699
+{	(	function	3m 745
+{	constant	[	3k 754
+{	constant	type.builtin	4 857
+{	function	!	3m 982
+{	function	*	4 975
+{	function	;	3m 991
+{	function	=	3m 947
+{	function	constant	4 987
+{	function	type	4 951
+{	function	type.builtin	4 978
+{	function	|	3m 857
+{	number	&	4 927
+{	number	=	4 930
+{	sizeof	=	4 769
+{	variable	&	3m 900
+{	variable	*	4 905
+{	variable	,	3m 932
+{	variable	.	3m 736
+{	variable	;	4 936
+{	variable	type.builtin	4 948
+}	(	variable	4 766
+}	)	;	3m 894
+}	;	^	4 897
+}	;	break	4 914
+}	;	constant	3m 895
+}	;	function	3m 954
+}	;	return	3m 897
+}	constant	]	3k 754
+}	variable	)	3m 779
+}	variable	,	3m 925
+}	variable	;	4 952
+}	variable	=	4 982
+~	(	variable	4 868
+~	constant	type	3m 852
+~	function	function	3m 955
+~	variable	+	3m 609
+~	variable	]	2d 762
+~	variable	variable	4 656
+token punctuation.delimiter
+*	g 496
++	,	function	3p 923
++	,	type	9 767
++	,	type.builtin	9 765
++	,	}	9 968
+-	,	}	9 947
+-	.	variable	9 680
+-	:	number	9 690
+<	,	3i 926
+<	default	9 880
+<	preproc	m 923
+<	{	3i 933
+=	,	3p 656
+=	.	9 506
+=	;	g 998
+>	.	9 893
+>	const	9 742
+{	constant	case	9 707
+{	type	(	3p 984
+{	variable	(	3p 925
+{	variable	*	9 667
+{	variable	{	9 884
+}	/	*	9 675
+}	constant	)	3p 976
+}	constant	*	9 812
+}	number	)	3p 989
+}	type	)	3p 788
+}	type	;	3s 800
+}	variable	)	3p 936
+}	variable	;	9 915
+}	variable	[	3p 749
+~	number	-	9 897
+token string.escape
+*	31 993
+token string
+*	e 393
+<	.	d 465
+=	"	e 994
+=	%	41 895
+=	'	e 488
+=	.	3e 622
+=	<	e 979
+=	>	e 979
+>	.	d 460
+{	.	preproc	3e 714
+}	.	#	3e 768
+}	.	typedef	3e 889
+token type.builtin
+*	2 999
+token type
+*	2 303
+-	Qnil	,	3r 857
+<	(	3r 362
+<	=	3i 692
+<	?	3i 667
+<	return	3i 960
+<	static	3q 485
+<	type	m 819
+<	type.builtin	m 561
+<	variable	m 828
+=	A	3i 631
+=	Bar	3l 435
+=	C	3i 419
+=	E	3i 708
+=	G	3l 560
+=	PRIsVALUE	3r 857
+=	ThreadStart	3i 615
+=	Z	3i 737
+=	int32_t	2 973
+=	rbs_constant_id_t	3q 842
+=	rbs_range_t	3q 870
+=	rbs_string_t	3q 842
+=	size_t	2 990
+=	uint64_t	2 952
+=	uint8_t	2 987
+=	uintptr_t	2 960
+>	,	3r 727
+>	;	m 648
+>	=	3i 659
+>	[	3j 877
+>	{	m 959
+{	(	sizeof	3q 444
+{	type.builtin	(	3l 903
+{	type.builtin	,	3l 881
+{	type.builtin	{	3i 889
+}	,	}	3i 903
+~	(	*	3q 471
+~	,	)	3r 485
+~	:	;	3i 870
+~	type.builtin	*	3l 880
+~	type.builtin	type	m 842
+~	{	,	3i 903
+~	}	*	3q 609
+~	}	function	3q 632
+token variable
+*	3i 328
+-	argc	type.builtin	1t 744
+-	char_pos	.	3z 737
+-	data	*	3i 800
+-	g	*	1t 889
+-	i	;	3i 982
+-	start	.	3z 743
+<	!	3i 549
+<	<	3i 722
+<	=	3i 663
+<	constant	1t 587
+<	{	3i 739
+=	i	3i 720
+=	tmp	3x 493
+>	)	3r 532
+>	,	3r 617
+>	-	3v 905
+>	.	3v 973
+>	/	3r 828
+>	;	3i 861
+>	=	3i 781
+>	[	3j 480
+>	type	m 897
+>	{	m 923
+{	(	=	3i 836
+{	.	variable	3z 610
+{	>	-	3z 491
+{	constant	{	3i 966
+{	type	;	3i 939
+{	variable	{	3i 889
+}	,	const	1t 978
+}	,	type	1t 935
+}	,	type.builtin	1t 696
+}	,	}	3i 842
+}	;	static	m 919
+~	(	&	3i 919
+~	(	)	3r 772
+~	(	,	3r 948
+~	(	[	3x 657
+~	*	)	1t 659
+~	*	,	1t 905
+~	,	)	3r 947
+~	,	+	3r 914
+~	,	variable	3l 783
+~	.	!	3z 857
+~	.	)	3y 789
+~	.	,	3y 774
+~	.	;	3z 933
+~	;	[	3j 936
+~	=	[	3j 927
+~	>	!	3z 762
+~	>	&	3z 919
+~	>	)	3y 636
+~	>	,	3y 954
+~	>	;	3z 975
+~	>	=	3z 956
+~	constant	,	1t 829
+~	type	)	1t 958
+~	type	,	1t 899
+~	type	[	3j 964
+~	type.builtin	)	1t 853
+~	type.builtin	[	3j 889
+~	variable	[	3j 762
+~	{	[	3j 914
+token 
+*	45 897
+lang diff
+token attribute
+*	5y 454
+<	(	m 896
+<	,	5y 908
+=	)	m 914
+=	@	5z 997
+=	impl	m 962
+=	{	m 968
+>	(	m 965
+>	)	m 914
+>	w	m 680
+>	{	m 969
+{	attribute	@	m 980
+{	attribute	attribute	m 993
+}	attribute	(	m 885
+}	attribute	attribute	m 641
+}	attribute	{	m 966
+token constant
+*	68 967
+token diff.minus
+*	62 867
+-	/	diff.minus	65 958
+-	a	-	65 909
+~	.	+	65 885
+~	/	.	65 877
+~	/	/	65 972
+token diff.plus
+*	63 943
+token function
+*	67 468
+token keyword
+*	68 936
+token number
+*	68 936
+token punctuation.special
+*	60 522
+-	-	;	61 974
+-	-	}	61 923
+<	-	64 878
+=	-	61 667
+=	.	68 967
+>	-	64 878
+{	+	+	66 915
+}	diff.minus	.	61 928
+~	+	+	66 915
+~	diff.minus	+	66 947
+token variable.parameter
+*	67 489
+token 
+*	m 939
+lang docker
+token comment
+*	c 918
+=	#	b 955
+token function
+*	m 981
+token keyword
+*	4c 977
+token number
+*	m 824
+token operator
+*	m 986
+token punctuation.bracket
+*	m 800
+token punctuation.delimiter
+*	m 667
+token punctuation.special
+*	m 970
+token string.escape
+*	69 571
+token string
+*	d 980
+token variable.parameter
+*	m 985
+token variable
+*	m 959
+token 
+*	m 998
+lang fortran-free-form
+token comment
+*	c 961
+token function.definition
+*	1f 571
+token function
+*	j 400
+token keyword.declaration
+*	j 400
+token keyword.import
+*	j 571
+token keyword
+*	j 286
+token namespace
+*	6a 444
+token number
+*	1z 400
+token operator
+*	11 444
+token punctuation.bracket
+*	5 522
+token punctuation.delimiter
+*	11 308
+token string
+*	d 462
+token type.builtin
+*	2 400
+token variable
+*	3i 533
+lang glsl
+token boolean
+*	3t 930
+token comment
+*	a 843
+=	/	b 880
+token constant
+*	3i 424
+<	*	3i 891
+<	preproc	1f 975
+=	ACC_TYPE	m 667
+>	)	1f 548
+>	=	m 851
+>	]	m 480
+>	{	m 955
+{	(	type.builtin	3v 492
+}	)	;	3i 848
+}	variable	=	40 667
+~	=	)	3i 667
+token function.method
+*	1f 571
+token function
+*	1f 918
+=	defined	3d 979
+token keyword.control
+*	j 982
+token keyword.declaration
+*	2 975
+token keyword
+*	2d 555
+-	out	,	3l 897
+<	precision	m 963
+=	buffer	m 977
+=	highp	m 962
+=	inout	3l 870
+=	layout	1f 989
+=	precision	m 963
+=	require	m 959
+>	buffer	m 975
+token number
+*	1z 909
+=	0x0F0F0F0F	4y 968
+=	0xF	4y 963
+token operator
+*	6c 416
++	+	=	6f 965
++	+	variable	6c 939
++	=	=	6e 976
+-	<	variable	6e 894
+<	!	6e 964
+<	+	6f 985
+<	;	45 702
+<	<	6f 932
+<	=	6e 902
+<	>	6f 887
+<	|	5u 717
+=	!	6e 808
+=	-	6c 989
+=	<	6e 570
+=	=	6d 839
+=	>	6f 914
+=	?	6e 952
+>	+	6f 924
+>	<	6f 958
+>	|	5u 844
+{	variable	=	6c 876
+{	|	)	5u 897
+token preproc
+*	6b 399
+=	define	3d 984
+=	elif	3d 951
+=	else	3d 936
+=	endif	3d 976
+=	extension	m 961
+=	if	3d 960
+=	ifdef	3d 939
+=	include	3d 903
+=	version	m 957
+}	preproc	number	m 957
+}	preproc	type	m 961
+token property
+*	3z 603
++	qh	[	3y 766
+>	)	3y 697
+>	*	3z 828
+>	,	3y 934
+>	.	3v 894
+>	;	3z 992
+>	=	3z 986
+>	]	3y 828
+}	)	{	3z 857
+token punctuation.bracket
+*	4 544
++	)	#	3h 800
++	[	]	2d 978
++	]	)	3m 803
+-	)	)	3m 787
+-	]	[	2d 978
+<	=	4 900
+<	if	4 954
+<	property	3m 566
+<	type.builtin	3m 823
+=	{	4 967
+=	}	4 967
+>	)	3m 716
+>	,	3m 834
+>	:	4 872
+>	;	3m 566
+>	>	3m 563
+>	case	4 963
+>	function	3m 694
+>	uniform	4 914
+>	{	4 953
+{	(	=	4 912
+{	(	if	4 939
+{	(	type.builtin	3m 955
+{	constant	(	3h 736
+{	function	(	3m 905
+{	function	;	3m 967
+{	function	=	3m 939
+{	function	constant	4 857
+{	function	type.builtin	4 992
+{	function	{	3m 880
+{	number	%	4 596
+{	number	,	3m 868
+{	number	[	4 704
+{	variable	(	3m 750
+{	variable	,	3m 933
+}	)	;	3m 894
+}	)	{	4 915
+}	variable	.	3m 648
+}	variable	[	3m 633
+}	variable	]	4 623
+~	,	variable	3h 558
+~	constant	;	4 878
+~	function	constant	3h 751
+~	property	number	4 589
+token punctuation.delimiter
+*	g 498
++	,	constant	9 737
++	,	function	3p 945
++	,	variable	3p 733
++	:	number	6e 923
+-	,	property	3p 934
+-	:	)	6e 897
+=	,	3p 538
+=	.	9 553
+=	:	9 509
+=	;	g 967
+>	out	9 634
+>	require	m 959
+{	constant	(	6g 873
+{	constant	case	9 977
+{	variable	(	3p 748
+{	variable	,	3p 714
+{	variable	[	3p 882
+}	number	)	3p 807
+}	number	.	3p 718
+}	property	&	9 814
+}	property	)	3p 697
+}	property	.	3p 776
+}	property	;	9 975
+}	property	=	9 986
+}	property	>	9 806
+}	property	|	9 909
+}	return	number	9 737
+}	variable	)	3p 905
+}	variable	;	9 815
+~	)	property	9 809
+~	number	(	43 774
+~	number	-	9 737
+~	variable	const	9 877
+token string
+*	d 577
+=	"	e 952
+token type.builtin
+*	2 824
++	vec2	(	1f 973
++	vec3	(	1f 839
++	vec4	(	1f 962
+-	ivec4	=	1f 889
+-	vec3	;	3i 923
+-	vec4	;	3i 873
+}	(	number	1f 835
+token type
+*	m 688
+=	FaTypeK	3i 727
+>	variable	3i 816
+token variable.special
+*	3v 455
+>	.	3v 957
+>	;	3i 889
+>	=	3i 903
+token variable
+*	3i 466
+<	number	m 945
+=	_e6	3r 698
+=	binding	3l 977
+=	data	3i 933
+=	local_size_y	3l 870
+=	local_size_z	3l 870
+=	rope_params	3l 632
+>	,	1t 534
+>	.	3v 984
+>	;	3i 837
+>	[	3j 524
+>	{	m 914
+{	(	if	3i 800
+{	(	layout	3l 989
+{	*	number	3i 667
+{	constant	{	3i 952
+{	type.builtin	;	3i 973
+{	type.builtin	uniform	m 857
+{	type.builtin	{	3i 849
+}	)	;	3r 900
+}	+	=	3i 952
+}	,	const	1t 982
+}	,	type.builtin	1t 900
+}	,	variable	3r 709
+}	;	layout	m 955
+}	[	number	3j 962
+}	]	)	3r 936
+}	]	,	3r 720
+~	(	)	3r 541
+~	(	,	3r 964
+~	(	-	3r 723
+~	(	[	3x 904
+~	,	)	3r 905
+~	,	[	3x 942
+~	;	[	3j 982
+~	=	[	3j 971
+~	type.builtin	)	1t 989
+~	type.builtin	,	1t 937
+~	}	;	m 951
+lang go
+token boolean
+*	1c 960
+token comment
+*	a 738
+=	"	c 819
+=	*	b 938
+=	/	b 942
+=	<	c 809
+token constant.builtin
+*	6o 992
+token constant
+*	6q 573
+<	{	3z 915
+token function.definition
+*	6l 992
+token function.method
+*	6l 992
+token function
+*	6l 997
+token keyword.control
+*	j 998
+token keyword.declaration
+*	6h 810
+=	interface	6n 880
+=	package	6i 968
+=	struct	6n 982
+token keyword.import
+*	0 961
+token namespace
+*	6j 968
+token number
+*	1z 745
+>	constant	4y 967
+{	=	constant	4y 956
+token operator
+*	6k 418
++	&	variable	6c 718
++	*	(	6f 963
++	*	number	6f 880
++	*	variable	6c 941
++	+	"	6f 927
++	+	number	6f 927
++	-	number	6f 955
++	<	variable	4e 866
++	=	=	4e 990
++	=	type.builtin	6k 923
++	=	variable	6k 826
+-	*	number	6f 897
+-	+	"	6f 941
+-	<	<	59 928
+-	=	=	4e 990
+-	=	>	4e 842
+<	!	4e 989
+<	&	5u 873
+<	+	59 772
+<	if	5u 873
+<	|	5u 762
+=	!	4e 837
+=	*	6c 810
+=	+	6f 598
+=	-	6f 662
+=	/	6f 947
+=	<	59 479
+=	>	4e 701
+=	^	59 912
+=	|	59 575
+>	&	5u 762
+>	+	59 936
+>	-	6s 657
+>	|	5u 842
+{	variable	;	4e 643
+{	variable	const	6k 870
+~	variable	=	6k 611
+token property
+*	3z 769
+=	Pointer	6j 957
+=	T	6j 939
+}	{	}	6j 903
+token punctuation.bracket
+*	4 991
+token punctuation.delimiter
+*	5 968
+=	;	g 975
+token string.escape
+*	31 981
+token string
+*	d 455
+=	"	e 999
+=	#	6p 756
+=	%	6p 992
+=	:	d 979
+{	.	import	6r 720
+~	.	\	6p 575
+token type.builtin
+*	6m 943
+=	any	6j 958
+token type
+*	6j 451
+<	type	6j 968
+>	:	u 966
+>	=	6q 645
+>	type.builtin	1t 761
+{	[	function.definition	1t 943
+token variable
+*	3z 735
+<	*	6j 843
+<	=	3z 962
+<	return	3z 982
+<	type.builtin	u 915
+<	var	3z 977
+>	/	3z 940
+>	=	3z 902
+{	(	func	1t 982
+{	(	function.definition	1t 990
+{	*	variable	6j 950
+{	,	type.builtin	1t 902
+{	]	[	6j 889
+{	variable	=	3z 943
+{	{	struct	u 887
+}	)	)	3z 970
+}	:	"	u 962
+}	type.builtin	variable	u 945
+}	type.builtin	}	u 909
+}	{	}	6j 783
+~	(	type	1t 800
+~	,	type	1t 903
+~	,	type.builtin	1t 897
+~	variable	.	6j 906
+token 
+*	59 727
+lang handlebars
+token attribute
+*	23 769
+token comment
+*	c 962
+token function
+*	6x 800
+token keyword.control
+*	70 989
+token keyword
+*	6w 400
+token number
+*	6x 571
+token property
+*	6x 897
+token punctuation.bracket.html
+*	6u 994
+token punctuation.bracket
+*	6t 903
+token punctuation.delimiter.html
+*	6y 769
+token punctuation.delimiter
+*	6x 897
+token punctuation.special
+*	6w 997
+token string
+*	6z 400
+token tag
+*	6v 984
+token variable.parameter
+*	6x 400
+token variable.special
+*	6x 571
+token variable
+*	6x 984
+token 
+*	6t 991
+lang hjson
+token comment
+*	a 860
+token number
+*	1z 992
+token property.json_key
+*	71 999
+token punctuation.bracket
+*	4 999
+token punctuation.delimiter
+*	9 990
+token string
+*	d 626
+=	"	e 998
+lang hlsl
+token attribute
+*	39 971
+token boolean
+*	3t 981
+token comment
+*	a 978
+token constant
+*	m 946
+token function.definition
+*	39 993
+token function.method
+*	39 996
+token function
+*	39 998
+token keyword.control
+*	j 998
+token keyword.declaration
+*	2 866
+=	typedef	46 897
+token keyword
+*	2d 773
+=	register	39 977
+token number
+*	1z 863
+=	0u	m 985
+=	1u	m 988
+=	2u	m 936
+=	3u	m 889
+=	4294967295u	m 966
+=	4u	m 897
+=	5u	m 923
+token operator
+*	m 1000
+token preproc
+*	46 842
+token property
+*	m 998
+token punctuation.bracket
+*	m 1000
+token punctuation.delimiter
+*	m 1000
+token string
+*	d 933
+token type.builtin
+*	2 930
++	int64_t	variable	m 978
++	uint64_t	variable	m 977
+-	uint64_t	(	m 939
+token type
+*	m 851
+=	ByteAddressBuffer	73 857
+=	RWByteAddressBuffer	73 930
+token variable.special
+*	74 894
+token variable
+*	m 1000
+lang html
+token attribute
+*	23 983
+token boolean
+*	1c 667
+token comment
+*	c 477
+=	!	b 978
+=	'	a 711
+=	*	b 937
+=	-	b 831
+=	/	b 749
+=	<	b 775
+=	>	b 775
+=	`	a 597
+token constant.builtin
+*	22 517
+<	,	5b 605
+<	-	5b 564
+=	-	5b 564
+token function.method
+*	1f 984
+token function
+*	1f 747
+token keyword.control
+*	2i 449
+token keyword.declaration
+*	1 719
+=	function	2 880
+token keyword.import
+*	0 444
+token keyword
+*	j 324
+token number
+*	1z 965
+token operator
+*	16 337
++	=	=	1j 903
+<	"	z 632
+<	=	1j 800
+=	>	11 552
+=	|	z 936
+>	number	1x 381
+token property
+*	w 498
++	style	:	7f 640
+<	-	w 949
+>	.	1o 655
+{	.	)	1e 857
+{	.	property	u 791
+{	{	(	7b 783
+{	{	,	7f 946
+}	:	"	79 791
+}	:	boolean	79 667
+}	:	function	7b 629
+}	:	variable	7b 783
+token punctuation.bracket.html
+*	10 980
+token punctuation.bracket
+*	4 735
++	(	variable	3 831
++	)	.	3 954
+<	"	3 774
+<	function.method	3 886
+<	property	3 868
+<	variable	3 800
+=	]	3 741
+>	"	3 817
+}	)	{	1r 857
+}	;	<	o 783
+}	;	variable	3 878
+}	;	}	3 884
+}	{	property	3 848
+~	(	{	1r 857
+token punctuation.delimiter.html
+*	25 999
+token punctuation.delimiter
+*	7a 295
++	,	constant.builtin	9 923
+-	,	constant.builtin	9 914
+=	,	7d 869
+=	;	g 971
+>	#	2z 971
+>	.	55 878
+>	constant.builtin	2z 785
+>	function.method	1q 984
+>	number	2z 961
+{	)	"	n 657
+~	"	"	19 632
+~	property	function	1a 743
+~	property	property	n 632
+~	variable	property	n 819
+token selector.class
+*	2w 739
+=	.	7k 977
+token selector.id
+*	7g 457
+<	#	5p 842
+token selector.pseudo
+*	7c 462
+<	:	2x 737
+=	:	7c 947
+>	{	2x 571
+token string.escape
+*	31 941
+token string.regex
+*	7h 253
+=	/	7h 690
+>	.	7i 260
+token string.special
+*	75 537
+=	#	35 972
+>	;	5d 972
+~	.	.	76 983
+token string
+*	d 630
+=	"	e 994
+=	'	e 995
+=	;	7j 776
+token tag.doctype
+*	36 570
+=	DOCTYPE	78 609
+=	doctype	78 968
+=	html	23 972
+token tag
+*	6v 944
+<	}	2o 972
+=	tt	77 972
+>	{	2o 984
+token type.class
+*	1f 400
+token type
+*	2l 462
+token variable.parameter
+*	2p 526
+token variable.special
+*	2s 737
+token variable
+*	2l 501
+<	var	7e 943
+<	variable	2p 621
+=	m	2p 571
+>	)	2p 839
+{	=	property	2p 783
+token 
+*	6t 1000
+lang ini
+token boolean
+*	5x 648
+=	true	3t 721
+}	property	.	5x 842
+token comment
+*	c 770
+=	#	b 962
+{	.	w	c 968
+token number
+*	5x 800
+token operator
+*	2z 409
+-	=	property	2z 638
+=	:	5x 981
+}	w	#	5x 830
+}	w	-	1m 828
+token property
+*	5x 694
+<	number	7l 835
+=	Pkg	7l 903
+=	hw	7l 945
+=	lcd	7l 870
+{	property	number	7l 959
+}	property	=	7l 981
+~	.	=	7l 901
+~	boolean	.	7l 842
+token punctuation.bracket
+*	5w 774
+token type
+*	5w 632
+token 
+*	5x 759
+-	;	w	c 938
+<	;	c 975
+=	4	c 884
+=	:	c 912
+=	=	2z 963
+=	mode	c 927
+=	nil	c 927
+=	offset	c 927
+=	width	c 927
+>	=	7l 963
+{	*	-	c 962
+{	-	*	c 927
+{	:	property	5x 965
+{	w	;	c 975
+}	*	-	c 927
+}	w	:	c 974
+}	w	=	7l 963
+~	+	w	b 927
+~	-	-	c 765
+~	:	-	c 927
+~	=	-	m 774
+lang javascript
+token boolean
+*	1c 757
+token comment.doc
+*	c 686
+=	'	8j 819
+=	/	b 845
+=	;	8j 769
+=	`	8j 785
+{	.	;	b 936
+{	.	}	b 756
+}	.	const	b 936
+}	.	function	b 969
+token comment
+*	a 762
+=	*	b 781
+=	/	b 892
+{	.	,	b 958
+{	.	;	b 993
+{	.	=	b 897
+{	.	?	b 897
+{	.	^	b 892
+{	.	return	b 897
+{	.	}	b 952
+}	.	type	b 898
+token constant.builtin
+*	8e 538
+=	undefined	8k 776
+}	;	let	20 737
+token constant
+*	7z 344
+<	=	8d 491
+=	R	7z 934
+>	)	8d 701
+>	+	8v 560
+>	,	8d 472
+>	;	8d 483
+>	=	l 975
+~	,	,	7y 815
+token function.method
+*	1f 999
+token function
+*	1f 916
+{	,	}	8s 965
+token keyword.control
+*	h 423
+=	break	j 952
+=	case	2i 957
+=	catch	j 972
+=	continue	j 941
+=	default	i 667
+=	else	2i 978
+=	finally	j 909
+=	for	j 987
+=	if	2i 997
+=	switch	2i 842
+=	throw	j 973
+=	try	j 978
+=	while	j 930
+token keyword.declaration
+*	1 775
+=	class	2 914
+=	function	2 996
+token keyword.import
+*	0 978
+token keyword.jsdoc
+*	37 495
+<	@	8l 980
+token keyword
+*	2j 490
+=	as	2c 909
+=	async	2d 987
+=	delete	x 848
+=	in	80 930
+=	instanceof	80 914
+=	of	80 976
+=	typeof	x 984
+token number
+*	1z 999
+token operator
+*	16 312
++	!	variable	z 990
++	-	number	1x 973
++	=	=	1j 998
++	=	{	16 985
++	>	=	1y 937
++	?	variable	19 901
+-	=	property	16 812
+-	>	=	1u 997
+-	>	>	1x 811
+-	>	property	1y 938
+-	>	variable	1y 932
+-	?	'	19 936
+-	?	?	z 962
+-	?	number	19 897
+-	?	variable	19 872
+<	!	1j 918
+<	(	z 853
+<	+	1x 990
+<	<	1y 959
+<	=	1j 562
+<	>	1y 643
+<	constant	16 739
+<	variable	16 625
+<	|	z 988
+=	!	z 635
+=	&	z 976
+=	*	1x 841
+=	+	1x 997
+=	-	1x 907
+=	.	2h 995
+=	/	1x 880
+=	<	1y 989
+=	=	16 547
+=	?	19 637
+=	|	z 980
+>	=	1j 835
+>	>	1u 966
+>	?	z 962
+>	as	8p 880
+>	number	1x 361
+{	=	!	1j 972
+{	=	=	1j 975
+{	variable	const	16 998
+{	variable.parameter	,	16 842
+token property
+*	u 309
++	exports	=	8g 807
++	length	=	8i 909
+-	size	.	u 667
+<	.	u 475
+=	byteLength	1e 618
+=	length	8i 680
+=	prototype	8i 727
+>	)	u 581
+>	.	1p 502
+>	:	79 652
+>	=	u 707
+>	]	81 553
+{	.	)	u 610
+{	.	constant	8h 593
+{	.	variable	u 483
+{	{	(	79 800
+{	{	=	7b 738
+}	.	property	1o 869
+}	:	(	1f 711
+}	;	const	1e 743
+}	;	if	1e 627
+}	=	(	1f 907
+}	=	function	1f 816
+}	?	.	1o 507
+}	}	`	8u 667
+token punctuation.bracket
+*	3 584
++	(	/	3 827
++	)	^	o 897
++	)	if	3 897
++	{	variable.parameter	5 927
++	}	]	4 897
++	}	}	4 908
+-	(	(	1r 810
+-	(	,	1r 935
+-	)	)	3 926
+-	{	)	4 899
+-	}	)	4 923
+-	}	}	4 901
+<	async	1r 984
+<	const	15 961
+<	function.method	3 930
+<	type.jsdoc	8m 941
+<	variable	3 798
+<	variable.parameter	1r 954
+=	{	4 796
+=	}	4 796
+>	number	3 895
+>	of	15 889
+>	type.jsdoc	8m 941
+>	variable.jsdoc	8m 903
+>	variable.parameter	1r 873
+{	function	/	1r 878
+{	function	function	1r 994
+{	function	get	1r 842
+}	=	>	1r 997
+}	=	await	15 857
+}	variable	>	3 958
+~	"	constant	o 980
+~	(	await	3 930
+~	(	{	1r 969
+~	:	)	1r 842
+~	=	)	1r 974
+~	catch	variable.parameter	3 914
+~	function	"	o 923
+~	}	{	1r 857
+token punctuation.delimiter
+*	g 264
++	,	boolean	9 707
++	,	variable	7d 628
++	.	property	n 885
++	:	case	15 870
++	:	if	5 903
++	;	variable	g 947
+-	,	"	7d 750
+-	,	property	9 596
+-	,	variable	7d 542
+-	,	}	9 469
+-	:	)	19 964
+-	:	property	7a 776
+-	:	variable	19 930
+-	:	}	19 870
+=	,	7d 460
+=	.	1q 564
+=	:	7a 698
+=	;	g 925
+=	?	n 648
+>	)	9 583
+>	[	9 553
+>	async	9 807
+>	number	9 468
+>	variable.parameter	9 837
+{	boolean	,	9 627
+{	constant	,	9 828
+{	constant.builtin	,	9 764
+{	number	,	9 558
+{	type	/	1q 973
+{	variable	await	1q 935
+{	variable.special	return	1q 945
+}	'	<	7d 844
+}	(	variable.parameter	7d 612
+}	.	(	1q 880
+}	[	variable	7d 667
+}	]	)	7d 844
+}	]	;	9 696
+}	constant.builtin	;	19 897
+}	number	*	9 640
+}	number	;	19 842
+}	number	]	9 819
+}	property	:	7d 691
+}	}	from	9 842
+~	'	(	9 594
+~	'	number	r 508
+~	)	boolean	9 866
+~	?	(	1q 880
+~	`	{	9 593
+~	constant	constant	9 667
+~	number	(	9 632
+~	variable	"	7d 590
+~	variable	constant.builtin	9 545
+~	variable	number	9 633
+~	}	"	9 941
+~	}	(	r 718
+token punctuation.special
+*	85 996
+token string.escape
+*	31 757
+token string.regex
+*	7h 173
+=	"	8r 381
+=	(	88 735
+=	)	88 655
+=	*	87 698
+=	+	87 769
+=	-	8c 377
+=	/	7h 945
+=	:	8q 552
+=	?	87 596
+=	[	89 947
+=	\	7i 276
+=	]	89 947
+=	^	8a 514
+=	|	83 977
+>	,	8b 526
+>	;	8b 632
+{	.	(	2k 328
+{	.	,	2k 480
+{	.	=	j 571
+}	.	)	2k 276
+token string
+*	d 591
+-	/	}	84 927
+=	"	e 931
+=	'	e 992
+=	?	f 720
+=	`	28 968
+}	}	,	e 954
+~	.	punctuation.special	84 734
+token type.class
+*	1f 855
+<	class	6 914
+token type.jsdoc
+*	8n 949
+token type
+*	2l 512
+<	const	l 933
+<	instanceof	24 914
+=	Promise	8t 849
+>	!	2p 842
+>	)	2p 667
+>	,	2p 936
+>	from	7y 842
+~	=	;	2p 857
+token variable.jsdoc
+*	8o 848
+token variable.parameter
+*	1t 914
+token variable.special
+*	8f 854
+{	=	variable	2s 897
+token variable
+*	2p 394
+-	props	.	1t 897
+<	/	2p 720
+<	const	l 949
+<	let	7e 987
+<	var	7e 962
+=	exports	8g 865
+>	!	2p 960
+>	&	2p 924
+>	)	2p 886
+>	+	2p 918
+>	,	2p 696
+>	.	2l 978
+>	;	2p 914
+>	?	2p 664
+>	[	2p 987
+>	]	82 828
+>	from	7y 958
+>	instanceof	2p 889
+>	|	2p 955
+{	=	property	2p 630
+{	[	const	l 939
+{	[	variable	82 948
+{	{	(	2p 930
+{	{	const	l 880
+{	{	import	7y 933
+}	=	=	2p 977
+}	?	.	2l 923
+}	]	of	l 880
+}	}	=	l 880
+}	}	from	7y 955
+~	,	=	7e 718
+~	:	}	2p 903
+~	;	=	2p 979
+~	{	=	2p 976
+~	{	}	86 654
+~	}	=	2p 870
+lang java
+token attribute
+*	7x 286
+token boolean
+*	3t 857
+token comment.doc
+*	c 980
+token comment
+*	a 866
+=	/	b 930
+token constant.builtin
+*	3t 880
+token constant
+*	7t 800
+token function.definition
+*	1f 961
+token function.method
+*	1f 982
+token function
+*	1f 870
+token keyword.control
+*	j 979
+token keyword.declaration
+*	2d 923
+token keyword.import
+*	7o 857
+token keyword.operator
+*	j 842
+token namespace
+*	7m 495
+>	.	7n 543
+token number
+*	1z 870
+token operator
+*	1m 377
+=	+	59 717
+=	<	7r 483
+token property
+*	7w 880
+token punctuation.bracket
+*	1r 488
+<	for	5 857
+<	function	7u 870
+<	if	5 936
+=	{	4 964
+=	}	4 964
+token punctuation.delimiter
+*	g 410
+=	,	9 545
+=	.	9 674
+{	namespace	import	7p 857
+~	namespace	type	7p 857
+token string.escape
+*	31 571
+token string
+*	d 554
+=	"	e 971
+token type.builtin
+*	2 883
+token type
+*	7q 570
+<	(	7q 912
+>	.	7v 732
+>	;	7n 857
+>	{	6 632
+token variable.special
+*	4p 769
+token variable
+*	7s 299
+>	)	1t 533
+>	,	1t 552
+>	.	7v 975
+>	;	7s 800
+>	=	7t 772
+~	(	)	7s 743
+lang jsonl
+token number
+*	1z 947
+token property.json_key
+*	72 665
+=	subtype	8w 690
+token punctuation.bracket
+*	4 990
+token punctuation.delimiter
+*	9 997
+token string.escape
+*	31 977
+token string
+*	8x 651
+=	"	e 996
+token 
+*	m 842
+lang json
+token boolean
+*	8z 746
+<	[	91 945
+>	]	91 967
+token comment
+*	a 844
+<	,	b 971
+{	.	,	b 971
+token number
+*	1z 996
+token property.json_key
+*	72 624
+-	/	.	92 960
+-	types	"	8y 779
+<	-	92 708
+<	.	92 773
+<	/	92 843
+<	:	92 839
+=	"	72 1000
+=	-	92 708
+=	.	92 938
+=	/	92 846
+=	:	92 897
+=	@	92 989
+=	Action	8w 993
+=	Get	8w 990
+=	Key	8w 996
+=	Output	8w 990
+=	Put	8w 988
+=	Test	8w 993
+=	assign	90 667
+=	build	92 880
+=	builtIn	8y 949
+=	default	8y 751
+=	dependencies	8w 783
+=	dev	8y 927
+=	devDependencies	8w 897
+=	documentation	8y 951
+=	eslint	92 903
+=	exports	8w 762
+=	filename	92 880
+=	files	8w 889
+=	git	8w 857
+=	homepage	8w 842
+=	idiom	92 880
+=	images	8w 815
+=	info	8w 880
+=	input_token	8y 971
+=	keywords	8w 815
+=	kind	8y 960
+=	license	8w 914
+=	limit_key	8y 971
+=	lint	92 889
+=	main	8w 909
+=	mode	92 990
+=	module	8w 632
+=	name	8y 746
+=	node	92 821
+=	opcode	92 989
+=	operands	92 989
+=	opname	92 989
+=	optional	8y 940
+=	output_token	8y 971
+=	path_in_vcs	8w 857
+=	react	92 916
+=	repository	8w 914
+=	require	8y 737
+=	required	8y 946
+=	result_key	8y 971
+=	rollup	92 897
+=	scripts	8w 909
+=	sha1	92 857
+=	source	8y 772
+=	state	92 867
+=	test	92 865
+=	title	8y 800
+=	typescript	92 842
+=	version	8w 684
+>	-	92 708
+>	/	92 846
+{	property.json_key	@	92 989
+token punctuation.bracket
+*	4 1000
+token punctuation.delimiter
+*	9 1000
+token string.escape
+*	31 1000
+token string
+*	8x 683
+<	{	8x 978
+=	"	e 1000
+=	@	93 727
+lang kotlin
+token attribute
+*	4m 997
+token boolean
+*	1c 993
+token comment.doc
+*	c 993
+token comment
+*	a 1000
+token constant.builtin
+*	6o 998
+token constant
+*	m 995
+token function.definition
+*	1f 998
+token function.method
+*	1f 999
+token function
+*	1f 986
+token keyword.control
+*	j 935
+=	catch	46 991
+token keyword.declaration
+*	46 976
+token keyword.import
+*	46 996
+token keyword.operator
+*	46 995
+token keyword
+*	2d 977
+token label
+*	m 854
+token number
+*	1z 995
+token operator
+*	1m 366
++	!	!	5u 958
++	!	variable	5u 992
++	+	=	1m 982
++	+	function	59 870
++	+	number	59 984
++	+	variable	59 980
++	-	number	59 980
++	-	variable	59 976
++	<	=	4e 945
++	<	number	4e 952
++	=	=	4e 996
++	>	number	4e 966
+-	!	!	5u 958
+-	+	constant	59 927
+-	=	type	1m 960
+-	>	variable	4e 976
+<	!	4e 878
+<	&	5u 993
+<	(	5u 744
+<	-	1u 922
+<	=	4e 923
+<	type	m 935
+<	|	5u 991
+=	!	5u 547
+=	%	59 889
+=	&	5u 996
+=	*	59 909
+=	+	59 734
+=	-	1u 710
+=	.	m 908
+=	/	59 966
+=	:	m 991
+=	<	m 879
+=	>	m 496
+=	?	m 993
+=	|	5u 995
+>	=	4e 725
+{	<	property	4e 880
+{	>	property	4e 947
+{	>	variable	4e 952
+{	type.builtin	<	m 984
+{	type.builtin	>	1m 870
+{	variable	val	1m 999
+}	>	function	1u 980
+}	>	variable	1u 984
+}	type	>	m 990
+}	type.builtin	>	m 979
+~	(	function	5u 954
+~	<	number	4e 933
+~	constant.builtin	>	1u 903
+~	property	constant	4e 615
+~	type.builtin	=	m 974
+token property
+*	6a 572
+<	:	1f 959
+=	Filled	m 927
+=	R	m 933
+=	SDK_INT	m 952
+=	data	2d 880
+=	delivery	m 889
+=	description	m 897
+=	file	m 909
+=	id	m 973
+=	item	m 865
+=	javaClass	m 844
+=	key	m 897
+=	label	m 919
+=	outcome	m 933
+=	payload	m 889
+=	second	m 889
+=	size	m 882
+=	value	2d 945
+>	!	m 947
+>	&	m 930
+>	)	m 971
+>	+	m 878
+>	,	m 981
+>	-	m 987
+>	.	6a 800
+>	<	m 779
+>	=	m 951
+>	>	m 852
+>	?	m 934
+>	[	m 963
+>	]	m 957
+>	else	m 960
+>	if	m 909
+>	import	6a 999
+>	val	m 972
+>	variable	m 969
+>	|	m 903
+>	}	m 834
+{	.	)	m 974
+{	.	]	m 968
+{	.	property	6a 878
+{	.	type	m 993
+}	.	function.method	m 980
+}	function	(	m 933
+}	}	"	96 889
+}	}	val	m 909
+}	}	}	m 932
+token punctuation.bracket
+*	m 996
+token punctuation.delimiter
+*	m 742
+>	*	6a 800
+{	variable	import	6a 999
+{	variable	package	6a 984
+}	property	!	m 976
+}	property	)	m 999
+}	property	,	m 997
+}	property	-	m 987
+}	property	<	m 961
+}	property	=	m 991
+}	property	>	m 974
+}	property	?	m 958
+}	property	[	m 963
+}	property	else	m 960
+}	property	val	m 972
+}	property	variable	m 968
+~	property	property	6a 878
+token punctuation.special
+*	95 978
+token string.escape
+*	31 991
+token string
+*	d 920
+=	\	31 981
+token type.builtin
+*	4m 942
+token type
+*	m 490
+<	(	m 969
+<	,	m 830
+<	:	4m 993
+<	<	4m 993
+<	class	t 991
+<	is	m 980
+<	object	4m 968
+<	out	4m 870
+>	.	m 976
+>	>	4m 992
+~	,	<	4m 919
+~	=	<	1f 978
+token variable.special
+*	4p 876
+>	(	4m 897
+token variable
+*	m 868
+<	,	m 962
+<	=	m 930
+<	import	6a 999
+<	package	6a 984
+<	string	94 962
+=	annotation	2d 919
+=	data	2d 933
+=	open	2d 930
+=	value	2d 982
+>	string	94 947
+{	{	punctuation.special	96 970
+}	"	)	94 939
+}	<	type	1f 982
+}	<	type.builtin	1f 984
+lang log
+token number
+*	3t 857
+token 
+*	6t 894
+lang make
+token comment
+*	c 862
+=	#	b 919
+}	.	variable	c 985
+token function
+*	99 876
+<	(	9c 988
+<	\	98 949
+<	|	98 941
+=	echo	98 974
+=	rm	98 939
+{	@	w	98 958
+~	@	w	98 947
+token keyword.control
+*	j 985
+token keyword.import
+*	j 968
+token keyword
+*	39 717
+=	endef	j 909
+>	variable	j 830
+token number
+*	98 933
+token operator
+*	2z 794
+-	=	w	98 984
+=	&	98 941
+=	;	98 959
+=	>	98 909
+=	@	j 905
+=	|	98 969
+{	:	:	j 903
+{	:	function	j 976
+{	w	-	98 959
+token punctuation.bracket
+*	98 937
+token punctuation.delimiter
+*	2z 672
++	,	punctuation.special	9b 871
+-	:	)	98 885
+<	:	98 892
+>	)	9e 947
+>	variable.special	9b 927
+{	w	-	98 970
+token punctuation.special
+*	k 978
+token string.escape
+*	98 914
+token string
+*	98 997
+token variable.special
+*	3b 506
+<	,	9d 927
+>	)	4h 956
+>	variable.special	4h 900
+{	variable.special	,	9d 927
+{	variable.special	w	3b 949
+token variable
+*	4h 685
+<	#	3z 989
+<	)	3z 966
+<	\	3b 857
+<	define	3z 909
+<	w	3z 995
+=	$$	3b 737
+=	$O	3b 691
+=	MAKE	9d 980
+>	"	3b 914
+>	)	4h 976
+>	+	3z 962
+>	=	3z 999
+{	.	comment	3z 954
+{	:	function	9a 790
+token 
+*	98 777
++	%	,	41 889
++	=	.	4h 933
++	site	-	9a 903
++	static	w	9a 889
+-	=	.	4h 977
+-	do	w	9a 903
+-	install	-	9a 944
+-	install	w	9a 937
+-	rb	-	9a 920
+-	so	-	9a 852
+=	clean	9a 893
+=	default	9a 933
+=	distclean	9a 812
+>	#	98 902
+>	punctuation.special	98 948
+>	variable	98 974
+{	:	PHONY	9a 969
+{	:	function	9a 994
+{	:	variable	4h 991
+{	=	.	4h 977
+{	function	(	84 963
+{	variable	(	4h 991
+}	%	,	84 870
+}	)	function	4h 962
+}	)	variable	4h 813
+}	@	)	4h 903
+}	@	:	4h 903
+}	@	w	4h 903
+~	.	=	4h 952
+~	.	w	98 975
+~	/	=	4h 977
+~	=	:	4h 903
+~	@	)	4h 949
+lang markdown
+token attribute
+*	9f 601
+>	=	6t 918
+token boolean
+*	1c 868
+token comment
+*	a 681
+=	#	9g 914
+=	/	b 870
+token constant.builtin
+*	9g 444
+token constant
+*	9g 634
+token emphasis.strong
+*	9z 504
+=	*	9z 998
+=	/	ab 743
+=	`	aa 988
+~	.	.	a0 524
+token emphasis
+*	aj 535
+=	*	ao 971
+>	w	ao 933
+token function.definition
+*	9g 824
+token function.method
+*	9g 525
+>	(	1f 610
+{	.	type	9g 842
+token function
+*	9g 580
+<	:	9g 870
+>	(	1f 745
+}	(	'	1f 976
+token keyword.control
+*	9g 523
+=	if	2i 629
+>	variable	9g 839
+token keyword.declaration
+*	1 671
+=	let	9g 727
+token keyword.import
+*	0 812
+token keyword.operator
+*	9g 667
+token keyword
+*	9g 432
+token link_text
+*	9t 795
+=	`	ah 977
+{	[	!	ac 866
+token link_uri
+*	9v 494
+=	%	ad 788
+=	=	ad 545
+}	)	#	9x 679
+}	)	*	9x 820
+}	)	]	ad 730
+token namespace
+*	9g 824
+token number
+*	9g 501
+<	variable	9g 870
+=	0	1z 792
+=	1	1z 561
+>	,	1z 737
+>	-	1z 649
+>	.	9g 839
+token operator
+*	9g 609
+>	=	4e 842
+{	variable	const	1m 943
+}	function	(	1m 806
+token property.json_key
+*	72 658
+token property
+*	u 314
+<	{	aw 648
+=	description	as 897
+=	order	as 889
+=	sidebar	as 889
+=	title	as 889
+~	,	:	ax 522
+token punctuation.bracket.html
+*	6t 840
+token punctuation.bracket
+*	9r 200
++	(	)	9g 459
++	[	variable	aq 486
++	{	/	ap 759
+-	)	(	9g 459
+-	)	]	9g 645
+<	!	a1 730
+<	'	an 777
+<	*	9s 973
+<	.	9s 542
+<	[	9s 622
+<	]	9u 556
+<	constant	9g 571
+<	function	an 715
+<	if	an 720
+<	number	an 745
+<	variable	an 436
+<	}	an 593
+=	)	9u 402
+=	{	ap 682
+=	}	ap 682
+>	'	an 766
+>	*	9y 918
+>	-	am 348
+>	:	9g 542
+>	;	an 751
+>	]	ae 613
+>	number	an 824
+>	{	an 585
+{	!	function	9g 842
+{	"	string	9g 452
+{	(	w	9s 483
+{	function	:	9g 870
+{	link_text	#	9s 878
+}	.	-	9y 842
+~	:	link_text	9s 609
+~	function.method	variable	an 735
+~	link_uri	#	9y 723
+~	link_uri	(	9u 571
+~	variable	=	aq 545
+token punctuation.delimiter.html
+*	6t 918
+token punctuation.delimiter
+*	ak 461
++	.	property	n 899
++	:	property	2z 828
+-	:	:	9g 927
+<	"	9 727
+=	,	9 545
+=	;	g 788
+=	`	ak 908
+=	js	al 958
+=	ruby	al 903
+=	rust	al 842
+=	ts	al 870
+>	:	9g 927
+>	boolean	7a 851
+>	function.method	9g 518
+>	punctuation.special	al 667
+>	string	2z 945
+>	type	9g 571
+>	{	9 679
+{	variable	,	9 605
+~	'	'	9g 629
+~	`	function	al 954
+~	property	number	2z 727
+~	variable	function.method	1q 624
+token punctuation.list_marker
+*	9o 999
+token punctuation.markup
+*	5 947
+=	>	ai 962
+token punctuation.special
+*	5 754
+token string.escape
+*	31 542
+token string.special.symbol
+*	9g 914
+token string.special
+*	6t 689
+token string
+*	9g 288
++	'	]	9g 609
+-	"	(	9g 857
+-	'	,	9g 634
+<	[	9g 605
+<	function	9g 923
+<	variable	9g 951
+<	{	f 469
+=	"	9g 566
+=	'	at 529
+=	(	d 691
+=	)	d 691
+=	*	d 762
+=	,	84 718
+=	.	d 408
+=	/	d 368
+=	;	f 773
+=	=	f 421
+=	@	d 800
+=	{	f 481
+=	}	f 481
+>	,	at 647
+>	>	6t 872
+>	`	9g 837
+>	function	9g 878
+>	property	84 909
+>	variable	9g 897
+>	{	f 507
+{	.	(	d 748
+{	.	:	84 436
+{	.	=	6t 496
+{	.	from	d 903
+{	.	variable	9g 943
+{	.	}	f 566
+{	:	property	84 800
+{	=	attribute	6t 918
+{	=	variable	ay 522
+}	.	)	d 727
+}	.	,	d 376
+}	.	;	d 622
+}	.	>	6t 872
+}	.	`	9g 837
+}	.	function	9g 878
+}	.	property	84 894
+}	.	variable	9g 880
+~	}	.	f 632
+token tag
+*	6t 807
+token text.literal
+*	9p 550
+=	;	9g 747
+=	`	9q 993
+token title
+*	9i 352
+<	^	9k 913
+=	#	9j 484
+=	/	a9 732
+=	:	a9 537
+=	[	a2 571
+=	]	a2 571
+=	`	a3 960
+>	*	9n 725
+{	.	]	9m 876
+{	.	^	9l 796
+}	*	[	9i 829
+}	.	*	9m 675
+}	[	!	9l 737
+token type.builtin
+*	9g 690
+token type.class
+*	1f 588
+token type
+*	9g 776
+token variable.parameter
+*	9g 842
+token variable
+*	9g 616
+<	const	l 949
+{	{	import	7 828
+}	.	property	2l 745
+}	}	from	7 762
+token 
+*	6t 521
++	(	#	9f 741
++	(	`	6t 616
++	)	:	9f 575
++	.	[	9f 896
++	.	w	6t 598
++	/	*	6t 811
++	3	.	9f 651
++	:	*	6t 780
++	:	-	6t 761
++	:	punctuation.list_marker	6t 880
++	]	)	a4 783
++	]	:	a6 886
++	]	w	a4 744
++	branch	w	9f 617
++	by	`	9f 621
++	for	`	9f 864
++	from	`	9f 727
++	level	w	6t 696
++	omp	w	9f 632
++	reader	w	9f 632
++	removed	w	9f 632
++	that	`	9f 800
++	to	`	9f 636
++	tool	w	9f 634
++	type	-	6t 720
++	value	w	6t 667
++	via	`	9f 667
+-	#	(	9f 741
+-	)	]	9f 783
+-	:	]	a7 886
+-	:	`	9f 875
+-	[	.	a4 837
+-	[	]	ar 573
+-	]	]	au 842
+-	for	`	9f 629
+-	instead	`	9f 720
+-	it	:	6t 667
+-	later	w	9f 644
+-	method	`	9f 667
+-	route	w	9f 632
+-	when	`	9f 632
+-	with	(	9f 632
+<	%	9f 835
+<	*	9f 739
+<	+	9h 762
+<	.	6t 587
+<	;	9f 610
+<	=	9f 735
+<	@	9h 903
+<	title	6t 973
+<	w	6t 564
+<	{	9f 839
+<	|	af 732
+<	}	a4 828
+=	!	a1 604
+=	#	9h 658
+=	%	9f 795
+=	+	9h 724
+=	;	9f 614
+=	=	9f 789
+=	>	9f 968
+=	@	9h 892
+=	ACP	9f 667
+=	GitHub	9h 567
+=	IRB	9h 691
+=	are	6t 726
+=	as	6t 607
+=	between	9f 612
+=	branches	9f 667
+=	bug	9f 938
+=	carries	6t 638
+=	case	6t 718
+=	compatibility	9f 903
+=	crate	6t 681
+=	custom	9f 609
+=	disk	af 667
+=	do	6t 529
+=	documents	9f 667
+=	doesn	9f 537
+=	draws	6t 762
+=	edit	9f 720
+=	encoding	9f 914
+=	end	6t 651
+=	failure	9f 640
+=	feature	9f 745
+=	field	6t 615
+=	finds	6t 737
+=	from	6t 602
+=	good	9f 667
+=	hand	6t 780
+=	has	6t 644
+=	http	9f 737
+=	if	6t 558
+=	is	6t 681
+=	keeping	9f 632
+=	lists	6t 683
+=	machine	6t 729
+=	matches	6t 640
+=	multiple	9f 632
+=	now	9f 565
+=	on	6t 558
+=	parse	9f 605
+=	performance	9f 703
+=	print	9f 762
+=	process	6t 811
+=	right	6t 638
+=	see	6t 779
+=	short	9f 609
+=	starts	6t 685
+=	support	9f 577
+=	tab	6t 870
+=	table	9f 609
+=	takes	6t 571
+=	test	9f 612
+=	tests	9f 623
+=	the	6t 623
+=	this	6t 702
+=	to	6t 575
+=	word	6t 844
+=	you	6t 622
+=	{	9f 839
+=	}	9f 839
+>	%	9f 880
+>	+	9h 754
+>	,	6t 609
+>	=	9f 781
+>	number	9g 868
+>	punctuation.list_marker	9f 806
+>	variable	9g 571
+>	{	9f 847
+>	|	af 735
+>	}	9f 838
+{	)	]	9f 783
+{	*	/	6t 857
+{	-	.	9f 987
+{	-	:	9f 919
+{	-	^	9f 889
+{	-	title	9f 954
+{	-	|	9 947
+{	.	punctuation.list_marker	9f 960
+{	/	*	6t 857
+{	:	*	9f 857
+{	:	]	a8 959
+{	:	`	9f 946
+{	[	w	a5 549
+{	]	]	av 842
+{	`	"	9f 756
+{	`	text.literal	9f 529
+{	`	title	6t 909
+{	w	#	a4 675
+{	w	%	9f 880
+{	w	*	9f 774
+{	w	+	a4 579
+{	w	;	9f 629
+{	w	@	9h 689
+{	w	]	9f 718
+{	w	title	6t 988
+{	w	w	6t 601
+{	w	{	9f 903
+{	w	|	af 879
+{	|	`	af 975
+{	—	*	9f 898
+}	!	[	au 696
+}	)	*	9f 865
+}	)	:	9f 561
+}	*	[	9f 690
+}	*	`	9f 673
+}	*	w	9f 723
+}	-	`	9f 940
+}	.	*	9f 662
+}	.	-	9f 885
+}	.	[	9f 894
+}	.	^	9f 580
+}	.	punctuation.list_marker	9f 904
+}	.	|	af 936
+}	/	*	6t 857
+}	]	)	9h 783
+}	]	:	a5 937
+}	]	[	9h 779
+}	]	]	9h 842
+}	`	"	9f 783
+}	`	:	9f 849
+}	`	`	6t 877
+}	w	=	9f 758
+}	w	@	9h 966
+}	w	[	6t 645
+}	w	{	9f 924
+}	w	|	af 863
+}	w	}	9f 907
+~	!	w	9h 593
+~	#	)	9f 903
+~	(	`	9f 564
+~	)	-	9f 851
+~	,	-	9f 615
+~	-	:	9h 800
+~	-	`	9f 800
+~	-	w	9f 632
+~	-	|	9 843
+~	.	w	6t 632
+~	/	/	a8 601
+~	:	w	9f 612
+~	[	-	9h 768
+~	[	]	a5 734
+~	[	w	a5 688
+~	w	+	6t 815
+~	w	,	6t 627
+~	w	-	9f 620
+~	w	]	a5 674
+~	|	-	9 888
+lang mdx
+token attribute.jsx
+*	1l 993
+token boolean
+*	1c 933
+token comment
+*	a 495
+=	"	c 593
+=	#	b7 945
+=	*	b 968
+=	/	b 992
+>	function	b7 746
+{	.	variable	b7 930
+}	.	function	b7 746
+token constant.builtin
+*	6o 233
+<	|	bh 435
+token constant
+*	q 610
+=	__PROVIDER_IMPORT__	s 909
+token emphasis.strong
+*	47 612
+=	'	m 939
+=	+	m 842
+=	,	m 903
+=	.	m 970
+=	:	m 941
+=	?	m 857
+=	…	m 959
+token emphasis
+*	m 467
+token function.definition
+*	b7 571
+token function.method
+*	1f 994
+token function
+*	1f 568
+<	punctuation.delimiter	b7 981
+<	variable	b7 959
+>	-	b7 903
+>	variable	b7 991
+token keyword.control
+*	h 730
+}	(	variable	2i 756
+token keyword.declaration
+*	1 811
+<	,	j 857
+=	function	2 943
+token keyword.import
+*	0 996
+token keyword
+*	2d 453
+=	as	2c 897
+=	new	2j 939
+token link_text
+*	m 751
+=	`	47 988
+token link_uri
+*	9w 1000
+token number
+*	1z 738
+<	-	b7 811
+<	variable	b7 897
+token operator
+*	1m 302
++	|	function	b7 842
+-	=	type	1m 857
+-	>	variable	b7 898
+<	type	14 579
+=	!	5u 516
+=	.	be 943
+=	>	1v 337
+=	?	6e 741
+=	|	b8 492
+>	'	4e 657
+>	;	14 923
+>	=	4e 953
+>	>	1v 604
+{	=	)	1v 653
+{	variable	const	1m 990
+{	variable	variable	b7 941
+~	=	{	1v 491
+~	variable	variable	b7 806
+token property.json_key
+*	72 646
+token property
+*	az 309
+-	stream	.	u 759
+<	;	bg 722
+<	string	b0 983
+=	content	bi 701
+=	data	bf 321
+=	input	bf 320
+=	mediaType	bf 585
+=	openai	bl 414
+=	order	b0 967
+=	prompt	bb 773
+=	providerOptions	bb 387
+=	role	bi 831
+=	sidebar	b0 967
+=	title	b0 861
+=	tools	bb 690
+>	)	u 651
+>	,	1e 431
+>	.	1o 411
+>	=	u 571
+>	}	u 386
+{	,	"	bk 696
+{	,	)	bb 667
+{	,	constant	bb 867
+{	,	variable	bb 637
+{	,	}	bb 727
+{	{	(	bb 599
+}	.	function.method	1p 783
+}	:	(	1f 933
+}	:	async	1f 889
+}	:	function	bb 527
+}	:	type.builtin	bg 607
+}	:	variable	bb 568
+token punctuation.bracket.jsx
+*	10 998
+token punctuation.bracket
+*	47 284
++	(	)	o 684
++	(	variable	3 640
++	]	}	o 848
++	}	,	4 807
+-	(	:	1r 957
+-	)	(	o 684
+-	]	'	o 815
+-	]	,	o 978
+-	}	}	4 772
+<	"	4 918
+<	'	o 533
+<	/	47 851
+<	=	1i 707
+<	async	1r 720
+<	boolean	1i 814
+<	const	15 970
+<	function.method	o 719
+<	if	3 831
+<	link_uri	47 996
+<	{	o 876
+<	}	o 568
+=	(	o 372
+=	)	o 372
+=	{	4 561
+=	}	4 561
+>	#	47 968
+>	'	o 749
+>	/	47 734
+>	attribute.jsx	1i 738
+>	link_uri	47 978
+{	(	>	17 870
+{	(	async	15 696
+{	(	function	17 733
+{	)	type	4 909
+{	:	"	4 949
+{	;	)	4 784
+{	]	,	1i 962
+{	function	function	1r 943
+{	function	return	3 889
+{	variable	(	3 639
+{	variable	.	15 842
+{	}	"	4 759
+}	.	function.method	o 881
+}	;	`	o 956
+}	;	return	3 927
+}	<	/	p 737
+}	=	>	1r 947
+}	`	`	4 966
+}	{	const	1r 914
+}	{	return	3 815
+~	'	;	3 645
+~	'	{	3 741
+~	(	,	o 913
+~	(	/	17 762
+~	(	;	3 894
+~	(	property	17 843
+~	)	,	o 720
+~	,	)	17 858
+~	:	{	o 754
+~	=	variable	p 828
+~	comment	)	17 842
+~	property	;	3 491
+~	variable	;	3 735
+~	variable	=	15 923
+token punctuation.delimiter.jsx
+*	1m 993
+token punctuation.delimiter
+*	9 228
++	,	{	9 959
++	.	property	n 773
++	:	property	2z 967
++	;	`	g 986
+-	,	'	9 867
+-	,	)	r 814
+<	punctuation.delimiter	m 996
+<	variable.parameter	b8 703
+=	"	m 991
+=	,	9 697
+=	.	1q 579
+=	:	7a 559
+=	;	g 899
+=	`	47 999
+=	api	m 903
+=	bash	1f 981
+=	chat	m 936
+=	json	1f 800
+=	ts	1f 822
+=	tsx	1f 746
+>	"	m 495
+>	,	m 923
+>	-	m 961
+>	.	m 639
+>	async	1a 774
+>	constant	1a 718
+>	string	2z 992
+{	"	=	m 979
+{	"	property.json_key	9 985
+{	"	punctuation.delimiter	m 933
+{	'	!	r 897
+{	property	string	2z 983
+{	}	'	9 874
+}	.	.	r 870
+}	function	(	1a 771
+}	punctuation.delimiter	=	1f 834
+}	}	)	r 727
+~	.	"	m 952
+~	`	import	1f 973
+~	constant	property	r 800
+~	property	(	1a 667
+~	property	await	1a 880
+~	property	number	2z 591
+~	property	variable	1a 781
+~	property	{	1a 696
+~	}	property	r 820
+token punctuation.list_marker
+*	3j 864
+>	.	47 989
+token punctuation.markup
+*	ag 998
+token punctuation.special
+*	47 689
+=	$	bc 762
+=	:	b8 845
+=	?	6c 947
+=	{	bc 787
+=	}	bc 787
+{	property	,	1a 857
+token string.escape
+*	31 557
+token string.regex
+*	8c 298
+token string
+*	d 566
++	"	-	b7 914
++	"	}	e 677
++	.	-	84 939
+-	"	{	b7 774
+<	,	e 938
+<	:	e 861
+<	=	e 981
+<	[	e 923
+<	variable	b7 983
+=	'	e 950
+=	—	84 880
+=	⌘	84 897
+>	,	e 984
+>	-	84 720
+>	>	e 982
+>	]	e 919
+>	`	b7 941
+>	function	b7 959
+>	property	84 974
+>	punctuation.special	f 653
+>	variable	b7 897
+{	.	variable	b7 982
+{	{	=	28 941
+}	.	`	b7 941
+}	.	function	b7 959
+}	.	property	84 955
+}	.	variable	b7 880
+}	}	attribute.jsx	28 941
+~	{	}	84 769
+token tag.component.jsx
+*	b5 988
+token tag.jsx
+*	1k 954
+token text.jsx
+*	2u 727
+token text.literal
+*	b6 584
+=	`	47 995
+token title
+*	b1 339
+<	-	b3 967
+<	|	b9 596
+=	#	b2 561
+=	(	ba 526
+=	)	ba 526
+=	:	bj 444
+=	`	b4 980
+{	.	|	b9 596
+token type.builtin
+*	12 428
+<	<	13 737
+token type.class
+*	1f 898
+token type
+*	24 383
+>	,	7 776
+>	<	24 762
+>	=	4m 667
+>	[	bd 710
+>	}	7 925
+~	:	.	1d 632
+token variable.parameter
+*	1t 732
+token variable
+*	b7 508
+-	message	{	1g 609
+-	part	(	2a 578
+<	,	7 527
+<	:	1d 561
+<	const	l 767
+<	variable	b7 997
+=	/	b7 974
+=	WEB	b7 889
+=	console	2a 769
+>	)	q 538
+>	}	7 553
+{	{	=	s 667
+{	{	const	l 758
+{	{	import	7 940
+}	)	)	s 640
+}	,	.	1s 632
+}	,	/	q 788
+}	,	property	q 747
+}	.	function.method	1d 611
+}	}	=	l 800
+~	(	,	q 514
+~	,	.	2a 571
+~	.	}	1s 632
+~	:	,	q 659
+token 
+*	m 997
+lang mermaid
+token constant
+*	1f 571
+token keyword.declaration
+*	j 571
+token keyword
+*	j 949
+token operator
+*	m 519
+token property
+*	47 941
+token punctuation.bracket
+*	j 953
+token punctuation.delimiter
+*	47 964
+token string.special
+*	47 970
+token string
+*	47 943
+token type
+*	3j 970
+token variable
+*	3j 936
+lang nginx
+token boolean
+*	3t 727
+token comment
+*	c 997
+token keyword
+*	46 941
+token number
+*	m 776
+token operator
+*	m 985
+token punctuation.bracket
+*	m 989
+token punctuation.delimiter
+*	g 400
+token string
+*	d 965
+token variable
+*	m 286
+token 
+*	m 931
+=	DOCTYPE	46 943
+=	xml	46 943
+lang nix
+token boolean
+*	3t 970
+token comment
+*	c 1000
+token constant.builtin
+*	3t 727
+token function
+*	bm 851
+=	import	39 914
+token keyword.control
+*	3a 909
+token keyword.operator
+*	11 842
+token keyword
+*	3a 986
+token namespace
+*	3t 933
+token number
+*	1z 909
+token operator
+*	11 900
+=	:	5 979
+token property
+*	bn 751
+>	)	bm 889
+>	]	bm 848
+>	variable	bm 839
+>	}	bq 811
+}	.	function	bm 960
+}	property	.	bm 800
+~	-	.	bm 800
+~	.	;	bm 958
+token punctuation.bracket
+*	5 718
+=	[	bs 944
+=	]	bs 944
+token punctuation.delimiter
+*	g 551
+=	,	11 983
+=	.	11 814
+{	variable	;	m 909
+token punctuation.special
+*	bp 992
+token string.escape
+*	31 800
+token string.special
+*	br 970
+token string
+*	d 804
+<	=	bo 992
+<	[	bo 966
+<	function	bo 927
+=	"	bo 828
+>	.	d 880
+>	;	bo 993
+token variable.parameter
+*	38 972
+token variable.special
+*	11 973
+token variable
+*	bm 764
+<	;	bn 930
+>	}	bq 968
+{	{	=	bn 857
+{	{	punctuation.special	bq 975
+token 
+*	1i 769
+lang nushell
+token comment
+*	c 949
+token function
+*	3a 667
+token keyword.control
+*	3a 400
+token keyword.declaration
+*	3a 400
+token keyword.operator
+*	3a 400
+token operator
+*	j 571
+token property
+*	3z 400
+token punctuation.bracket
+*	o 533
+token punctuation.delimiter
+*	9 848
+token punctuation.special
+*	bt 571
+token string
+*	d 676
+token variable.special
+*	3b 400
+token variable
+*	3z 545
+token 
+*	47 706
+lang perl
+token comment.doc
+*	c 739
+=	=	4i 850
+>	#	4i 842
+>	sub	4i 973
+{	.	;	4i 954
+token comment
+*	c 797
+-	#	{	b 886
+-	#	}	b 944
+<	;	b 866
+<	comment.doc	b 842
+{	{	.	c 958
+token constant
+*	m 469
+<	{	97 967
+>	=	bv 922
+token function.definition
+*	1f 991
+token function.method
+*	m 976
+token function
+*	39 515
+<	&	m 532
+<	:	m 921
+<	use	m 987
+=	&	m 941
+=	:	m 986
+=	croak	m 965
+=	defined	39 980
+=	die	j 957
+=	eval	j 945
+=	join	39 914
+=	length	39 949
+=	strict	m 969
+=	warnings	m 957
+>	=	m 909
+}	(	"	m 690
+}	(	)	m 735
+token keyword.control
+*	j 987
+token keyword.declaration
+*	2d 631
+=	package	j 971
+=	sub	2 993
+token keyword.import
+*	j 955
+token keyword.operator
+*	39 586
+=	and	5u 769
+=	not	5u 737
+=	or	5u 930
+=	x	m 667
+token keyword
+*	1f 870
+token namespace
+*	m 697
+<	package	6 971
+}	;	use	6 707
+token number
+*	m 938
+token operator
+*	m 779
++	=	\	m 939
+-	>	=	4e 991
+<	variable	m 984
+>	=	m 940
+>	>	4e 987
+token property
+*	m 984
+token punctuation.bracket
+*	m 966
+token punctuation.delimiter
+*	m 656
+=	-	4e 998
+=	;	m 998
+=	>	4e 998
+{	namespace	package	6 895
+token string.escape
+*	bx 501
+<	"	31 916
+<	string	31 919
+<	variable	31 794
+>	"	31 941
+>	string	31 914
+{	.	"	31 916
+{	.	string	31 933
+{	.	variable	31 794
+}	.	"	31 941
+}	.	string	31 914
+token string.regex
+*	2k 322
++	(	variable	m 581
++	}	.	m 406
+-	)	variable	m 720
+<	~	by 492
+=	!	bz 710
+=	#	b 457
+=	)	2k 498
+=	,	m 474
+=	/	bz 851
+=	;	m 639
+=	<	c0 718
+=	=	m 426
+=	>	4e 377
+=	^	2k 918
+=	{	bz 353
+>	;	j 496
+>	variable	m 365
+{	}	.	j 348
+}	.	;	bz 835
+}	.	variable	m 483
+token string.special.symbol
+*	97 689
+>	=	bv 982
+token string
+*	d 458
++	<	.	c0 948
++	=	.	47 702
+-	'	variable	d 933
+<	(	e 968
+<	.	d 530
+<	=	e 990
+<	function	e 918
+<	variable	d 645
+=	"	e 892
+=	#	47 732
+=	'	e 866
+=	*	47 615
+=	,	47 620
+>	)	e 988
+>	,	e 952
+>	;	e 945
+{	.	>	d 924
+}	.	,	d 798
+}	.	\	d 721
+~	.	variable	d 928
+token type
+*	m 651
+>	}	97 894
+token variable.special
+*	m 519
+=	$1	bu 909
+=	@	3z 897
+=	]	3z 571
+=	__PACKAGE__	3t 897
+>	@	bu 897
+token variable
+*	bu 803
+<	"	bw 929
+<	%	3z 959
+<	@	3z 989
+<	string	bw 870
+=	:	3z 971
+{	:	:	3z 820
+{	:	string	bw 842
+}	"	;	bw 914
+~	'	'	bw 930
+token 
+*	m 985
+lang powershell
+token attribute
+*	cd 919
+token boolean
+*	cc 951
+token comment
+*	c 930
+=	#	b 974
+token constant.builtin
+*	cc 857
+token function.definition
+*	1f 974
+token function.method
+*	m 667
+{	.	variable	c5 848
+token function
+*	c2 825
+<	/	m 925
+=	cargo	m 936
+>	/	m 943
+{	-	-	m 857
+{	function	/	1m 925
+}	-	-	m 915
+}	function	/	1m 943
+token keyword.control
+*	j 996
+token keyword.declaration
+*	2 550
+=	param	j 930
+token keyword.operator
+*	5u 457
+<	variable	4e 545
+=	and	5u 914
+=	eq	4e 923
+=	in	j 889
+=	ne	4e 914
+=	split	11 842
+>	"	4e 605
+>	and	5u 914
+>	eq	4e 923
+>	ne	4e 914
+>	split	11 842
+{	-	variable	4e 655
+{	variable	not	5u 842
+token number
+*	1z 962
+token operator
+*	1m 814
+=	&	11 961
+=	:	m 980
+=	>	11 889
+=	|	11 962
+token property
+*	c6 377
+<	.	m 466
+=	exe	c2 870
+{	.	variable	c5 779
+token punctuation.bracket
+*	4 988
+token punctuation.delimiter
+*	m 256
+<	)	m 836
+<	variable	c5 594
+=	,	11 980
+=	;	g 981
+>	"	11 903
+token punctuation.special
+*	c8 455
+=	$	c9 969
+=	@	3a 977
+token string.escape
+*	31 638
+token string
+*	d 717
+<	.	d 843
+=	"	e 996
+=	'	e 913
+~	.	.	d 989
+token type
+*	2 988
+token variable.parameter
+*	1m 499
+<	-	m 982
+token variable.special
+*	c7 873
+token variable
+*	c1 498
+<	&	c1 872
+<	-	ca 807
+<	=	c1 920
+<	function	c1 901
+<	string	ca 935
+<	variable.parameter	c1 950
+=	$	ca 967
+=	$ErrorActionPreference	cb 943
+=	$LASTEXITCODE	c7 912
+=	(	cf 870
+=	)	cf 870
+=	:	c3 971
+=	@	c1 857
+=	ProgramFiles	cf 930
+=	env	c3 933
+=	x86	cf 870
+=	{	ce 967
+=	}	ce 967
+>	"	ca 546
+>	/	ca 655
+>	\	ca 762
+>	if	c4 683
+{	"	=	ca 947
+{	"	string	c1 983
+{	(	punctuation.special	ca 940
+{	:	string	ca 837
+{	:	variable	c4 528
+{	variable	function	c1 821
+{	{	)	c1 933
+}	.	string	ca 681
+~	"	:	ca 727
+~	:	=	c4 927
+~	:	\	cf 897
+~	{	}	cf 807
+token 
+*	m 955
+lang proto
+token boolean
+*	3t 880
+token comment
+*	a 1000
+token constant
+*	3z 989
+token function.definition
+*	1f 977
+token keyword.declaration
+*	3a 994
+token keyword.import
+*	3a 979
+token keyword
+*	2d 605
+=	map	2 909
+=	oneof	3a 963
+=	option	3a 973
+=	reserved	3a 984
+=	returns	3a 977
+=	stream	3a 909
+=	syntax	3a 961
+=	to	3a 941
+token namespace
+*	47 553
+<	(	cg 914
+token number
+*	1z 1000
+token operator
+*	1m 999
+token property
+*	3z 979
+token punctuation.bracket
+*	m 983
+token punctuation.delimiter
+*	g 961
+token string
+*	d 998
+token type.builtin
+*	2 999
+token type
+*	2 532
+>	)	cg 988
+>	property	2 998
+>	{	cg 998
+token variable
+*	3z 959
+lang python
+token attribute
+*	dl 400
+=	@	dm 933
+token boolean
+*	ct 996
+token comment
+*	c 906
+=	#	b 975
+token constant.builtin
+*	ct 976
+token constant
+*	d5 601
+<	(	d9 749
+<	*	d9 727
+>	(	cj 977
+{	,	constant	d5 901
+}	)	variable	d9 842
+}	,	constant	d5 901
+}	,	number	d9 865
+}	,	variable	d9 816
+}	[	variable	dr 769
+~	=	,	d9 787
+token function.definition
+*	cw 916
+=	__init__	dh 955
+token function.method
+*	cj 990
+token function
+*	cj 533
+=	abs	cz 842
+=	any	cz 909
+=	enumerate	cz 962
+=	getattr	cz 870
+=	input	cz 609
+=	isinstance	cz 951
+=	len	cz 992
+=	max	cz 930
+=	min	cz 889
+=	next	cz 857
+=	open	cz 978
+=	ord	cz 949
+=	print	cz 996
+=	repr	cz 897
+=	round	cz 930
+=	sorted	cz 971
+=	sum	cz 923
+=	zip	cz 914
+{	)	number	cj 923
+{	)	property	cj 696
+}	(	[	cj 820
+}	(	function	cj 832
+}	(	number	cj 809
+token keyword.control
+*	j 971
+=	lambda	2 976
+token keyword.declaration
+*	cv 998
+token keyword.import
+*	0 991
+token keyword.operator
+*	cy 515
+<	"	cy 952
+<	'	cy 957
+<	not	cy 972
+=	in	j 766
+{	variable	and	cy 933
+{	variable	elif	cy 842
+{	variable	if	cy 949
+token number
+*	1z 792
+<	[	cp 831
+=	4	1z 848
+>	)	1z 968
+>	,	1z 987
+{	,	'	2 910
+{	[	)	1z 947
+{	[	]	1z 936
+{	[	variable	cp 995
+}	]	)	cp 834
+}	]	,	cp 896
+}	]	=	cp 845
+~	-	]	cp 839
+token operator
+*	1m 545
++	*	(	59 877
++	*	constant	59 909
++	+	"	59 976
++	+	=	1m 985
++	+	[	59 959
++	+	function	59 973
++	+	number	59 986
++	+	variable	59 989
++	-	number	59 987
++	-	variable	59 986
++	=	=	4e 996
++	=	function	1m 961
++	=	variable	1m 931
++	>	number	4e 966
++	>	variable	4e 919
+-	*	)	59 960
+-	*	number	59 978
+-	*	variable	59 981
+-	-	,	59 889
+-	-	variable	59 969
+-	>	)	4e 954
+-	>	variable	4e 971
+<	!	4e 980
+<	-	9 986
+<	<	4e 960
+<	=	4e 980
+<	>	4e 952
+<	variable.parameter	11 984
+=	!	4e 980
+=	%	59 985
+=	&	4e 880
+=	*	59 757
+=	+	59 821
+=	-	59 578
+=	/	59 991
+=	<	4e 989
+=	|	4e 915
+>	,	11 880
+>	>	9 938
+>	variable.parameter	11 951
+{	(	:	59 857
+{	(	function.definition	11 870
+{	*	,	11 805
+{	*	{	59 965
+{	variable	)	1m 998
+~	,	*	11 805
+token property
+*	ci 526
+=	PIPE	d6 914
+=	STDOUT	d6 842
+=	TestCase	dd 880
+=	pi	cs 720
+>	!	ci 914
+>	)	cs 715
+>	,	cs 723
+>	.	ci 716
+>	:	ci 912
+>	=	ci 989
+>	def	ci 909
+>	import	m 871
+>	variable	ci 909
+}	)	)	cs 877
+}	)	-	du 872
+}	,	variable.parameter	du 903
+}	[	"	ds 667
+}	[	number	co 690
+}	[	variable	ds 651
+token punctuation.bracket
+*	ck 690
++	[	]	bs 704
++	]	*	bs 857
++	]	constant	bs 872
++	]	type	bs 958
++	}	#	9 889
++	}	)	3p 969
++	}	]	9 767
++	}	constant	9 897
++	}	def	9 943
++	}	for	9 918
++	}	variable	9 977
+-	(	)	5 872
+-	(	,	5 814
+-	(	=	5 838
+-	(	in	5 881
+-	(	or	5 923
+-	(	return	5 933
+-	(	{	5 842
+-	)	(	ck 939
+-	[	(	cu 971
+-	[	+	bs 740
+-	[	,	cu 815
+-	[	:	bs 809
+-	[	=	bs 933
+-	[	]	bs 789
+-	[	in	bs 906
+-	[	return	bs 919
+-	[	type	dk 723
+-	]	,	bs 768
+-	]	}	bs 767
+-	{	(	3p 983
+-	{	,	3p 697
+-	{	:	9 781
+-	{	=	9 849
+-	{	[	9 814
+-	{	return	9 923
+-	}	,	9 821
+<	and	5 857
+<	function.definition	1r 997
+<	if	5 842
+<	import	5 842
+<	type.class	dc 977
+<	variable.parameter	1r 994
+<	variable.special	1r 949
+=	)	ck 782
+>	number	ck 747
+{	(	,	5 889
+{	(	=	5 807
+{	(	function.definition	1r 966
+{	[	,	cu 787
+{	constant	(	ck 956
+{	{	=	9 761
+}	,	(	5 810
+}	-	>	1r 992
+}	}	)	3p 696
+~	(	number	3p 837
+~	*	variable	5 880
+~	[	)	cu 911
+~	[	,	bs 701
+~	[	for	bs 971
+~	[	if	bs 870
+~	constant	,	5 866
+token punctuation.delimiter
+*	9 626
++	,	[	cu 720
++	,	boolean	cu 792
++	.	.	dv 774
+-	,	property	cu 772
+-	.	.	dv 774
+<	type.class	4 930
+=	:	9 740
+=	;	m 968
+>	def	4 830
+>	variable.parameter	9 974
+{	"	)	cu 716
+{	"	.	cu 679
+{	"	<	cu 632
+{	"	{	3p 737
+{	)	variable.parameter	4 994
+{	)	variable.special	4 968
+{	boolean	=	cu 732
+{	boolean	while	9 897
+{	constant.builtin	,	cu 800
+{	constant.builtin	>	4 977
+{	number	+	cu 708
+{	type.builtin	>	4 977
+{	variable	:	9 914
+{	variable	lambda	d8 748
+}	"	#	3p 688
+}	)	-	9 927
+}	)	def	cu 732
+}	)	variable	cu 930
+}	)	variable.special	cu 923
+}	]	)	3p 898
+}	constant.builtin	)	cu 894
+}	number	)	cu 729
+}	property	)	3p 827
+}	property	,	3p 821
+}	variable	)	cu 747
+~	)	number	cu 890
+~	)	type.builtin	3p 757
+~	]	number	cu 877
+~	boolean	variable	cu 868
+~	constant	number	cu 865
+~	variable	)	cu 656
+~	}	)	cu 842
+~	}	variable	cu 821
+token punctuation.special
+*	d3 999
+token string.escape
+*	31 910
+token string
+*	d 420
++	"	\	e 831
++	"	{	d 957
++	)	}	ck 868
++	]	}	ck 857
++	{	}	de 952
+-	"	(	e 999
+-	'	(	e 995
+-	:	{	dt 889
+-	{	{	da 564
+-	}	{	de 952
+<	,	e 972
+<	=	e 926
+<	^	ch 919
+<	}	d 714
+=	"	e 796
+=	%	de 758
+=	'	e 860
+=	+	d1 524
+=	-	d 790
+=	@	d7 730
+=	\	d0 513
+=	^	d0 496
+=	`	d7 601
+=	|	11 605
+=	~	d7 696
+>	,	e 926
+>	\	d 648
+>	from	ch 889
+>	import	ch 964
+>	{	d 796
+{	.	(	d 890
+{	.	/	d 983
+{	.	[	cr 615
+{	.	^	ch 919
+{	.	assert	d 968
+{	:	]	ch 909
+{	:	constant.builtin	ch 889
+{	:	type.builtin	ch 936
+{	comment	comment	ch 906
+{	{	string.escape	cn 829
+}	)	,	e 954
+}	.	,	d 930
+}	.	\	d 631
+}	.	from	ch 889
+}	.	function.method	e 983
+}	.	import	ch 964
+}	variable	:	ch 870
+}	{	}	d 920
+}	}	}	d 759
+~	.	)	e 897
+~	string.escape	\	d 914
+~	{	}	cn 439
+~	}	variable	d 837
+token type.builtin
+*	cl 807
++	type	=	cq 919
+=	range	cz 984
+~	>	[	dq 930
+token type.class
+*	6 983
+token type
+*	m 456
+<	,	m 590
+=	Exception	dp 914
+=	OSError	dp 909
+=	RuntimeError	dp 949
+=	ValueError	dp 880
+>	#	m 737
+>	(	cj 788
+>	,	m 684
+>	:	dp 821
+>	[	dj 723
+>	from	m 914
+>	import	m 914
+>	variable	m 870
+{	(	function	cn 889
+{	(	type.class	dd 817
+{	=	property	m 951
+}	)	,	cn 708
+~	:	)	dn 903
+~	:	,	dn 870
+~	:	.	dn 899
+token variable.parameter
+*	cx 998
+token variable.special
+*	dg 620
+>	)	di 964
+>	,	di 885
+{	(	function	do 915
+{	(	function.method	do 884
+{	(	type.builtin	do 914
+token variable
+*	m 564
++	default	=	cq 939
++	h	=	m 870
+-	script	[	d4 698
+<	(	cn 759
+<	lambda	cx 974
+<	not	m 912
+<	return	m 889
+=	_	m 904
+=	__file__	cm 933
+=	__future__	df 909
+=	__name__	df 923
+=	arg	cn 627
+=	args	cn 636
+=	re	m 917
+>	)	cn 882
+>	.	m 714
+>	=	m 690
+>	[	d2 573
+>	variable	m 973
+{	(	)	m 919
+{	(	=	m 787
+{	(	function	cn 872
+{	(	return	m 889
+{	(	type.class	dd 936
+{	:	[	d2 880
+{	[	(	cn 870
+{	[	,	cn 741
+{	[	constant	d2 769
+{	[	property	ds 651
+{	[	variable	d2 630
+{	{	(	cn 762
+}	*	number	cn 766
+}	,	"	cn 667
+}	,	'	cn 843
+}	,	)	cn 656
+}	,	function	cn 824
+}	=	function	m 905
+}	[	'	d2 662
+}	[	:	d2 857
+}	}	)	cn 914
+~	(	.	cn 897
+~	(	=	cq 945
+~	(	[	d4 909
+~	)	[	d2 974
+~	*	/	cn 759
+~	,	+	cn 790
+~	,	.	cn 832
+~	,	=	cq 845
+~	,	[	d4 629
+~	-	*	cn 762
+~	-	[	d4 622
+~	=	,	cn 910
+~	=	[	d2 902
+~	and	[	d2 897
+~	in	[	d2 742
+~	return	[	d2 933
+~	variable	[	d2 897
+token 
+*	db 727
+lang ruby
+token boolean
+*	1c 933
+token comment
+*	c 898
+-	#	}	b 959
+<	)	b 959
+<	^	b 963
+<	end	b 986
+<	function.definition	b 943
+<	string.special.symbol	b 933
+<	type	b 959
+token constant.builtin
+*	3t 977
+token constant
+*	1h 598
+>	.	8t 792
+>	:	8t 857
+token function.definition
+*	1f 995
+token function.method
+*	1f 920
+=	new	4c 980
+token function
+*	4c 353
+=	require_relative	4c 964
+>	"	m 462
+>	(	1f 908
+>	variable	m 894
+token keyword.control
+*	j 973
+token keyword.declaration
+*	j 891
+=	module	e9 957
+token keyword.operator
+*	5u 492
+>	(	j 737
+token number
+*	1z 986
+token operator
+*	1m 478
++	-	variable	59 842
++	=	=	4e 947
++	=	>	2z 769
++	>	(	39 741
+-	=	=	4e 947
+-	>	=	2z 769
+-	>	function.method	4e 842
+-	|	variable	e3 867
+-	|	|	5u 674
+<	function.definition	1f 870
+<	variable.special	1m 852
+=	!	5u 581
+=	&	5u 710
+=	*	59 612
+=	+	59 704
+=	-	59 566
+=	?	4e 848
+=	|	e3 665
+>	=	4e 718
+>	|	5u 674
+{	(	function.method	59 903
+{	variable	end	1m 851
+}	>	(	39 741
+}	|	type	5u 870
+~	type	type	dy 930
+~	|	=	1m 897
+token punctuation.bracket
+*	4 650
+<	>	m 741
+<	constant.builtin	1r 690
+<	function	3m 877
+<	function.definition	1r 968
+=	]	4 912
+=	{	4 960
+>	when	3m 686
+{	=	function.definition	1r 870
+}	do	|	3m 783
+~	variable	#	1r 735
+~	variable	@	1r 667
+~	variable	function	1r 772
+~	variable	variable.special	1r 783
+~	variable	{	m 696
+token punctuation.delimiter
+*	9 718
+=	,	9 887
+>	function.definition	1f 928
+{	type	class	dw 903
+{	type	rescue	e5 842
+}	:	constant	e5 951
+}	type	.	e5 880
+}	type	<	dx 880
+~	:	constant	e5 951
+~	constant	:	e5 857
+token punctuation.special
+*	bp 789
+token string.escape
+*	bx 878
+token string.regex
+*	2k 526
++	/	\	e4 593
+=	(	ed 982
+=	)	ed 982
+=	-	ee 655
+>	,	e4 909
+}	.	,	e4 593
+~	.	\	2k 671
+token string.special.symbol
+*	e0 451
+<	.	e2 829
+=	:	e0 956
+{	,	"	e1 762
+token string
+*	47 439
+<	}	d 604
+=	"	e 953
+=	%	d 759
+=	'	e 483
+=	(	d 795
+=	)	d 805
+=	-	d 640
+=	.	d 643
+=	/	d 782
+=	<	47 679
+=	?	d 681
+=	[	d 912
+=	]	d 918
+=	{	eb 571
+=	}	eb 571
+>	#	d 667
+>	{	eb 571
+{	.	(	d 747
+{	.	,	d 925
+{	.	:	d 649
+{	.	<	d 737
+{	.	=	d 884
+{	.	[	d 980
+{	.	function	d 969
+{	.	function.method	d 848
+{	.	}	d 547
+{	{	.	ec 571
+}	.	#	d 857
+}	.	)	d 691
+}	.	,	d 976
+}	.	\	d 762
+}	.	]	d 954
+}	.	do	d 880
+}	.	end	d 727
+}	.	function	d 949
+}	.	function.method	e 978
+}	.	variable	d 852
+~	.	.	47 523
+token type
+*	8t 533
+<	.	1f 632
+<	<	dd 727
+<	class	dw 964
+<	module	ea 957
+=	Command	dd 632
+>	)	1h 909
+>	,	1h 884
+>	.	8t 953
+>	<	dw 933
+>	=	1h 870
+>	function	1h 557
+>	variable	1h 857
+token variable.special
+*	dz 316
+<	@	e7 753
+<	def	1f 870
+<	variable.special	4d 476
+=	@	dz 750
+=	self	3b 685
+=	super	j 936
+>	#	3z 732
+>	@	4d 835
+{	@	@	3z 928
+~	@	variable.special	4d 928
+token variable
+*	m 610
+<	=	m 992
+>	=	3j 824
+>	|	3z 867
+{	(	=	38 703
+{	(	>	38 889
+{	(	function	e8 897
+{	(	function.definition	38 980
+{	{	#	e6 950
+}	)	@	38 694
+}	)	function	38 830
+}	)	variable.special	38 783
+}	+	=	3j 762
+}	=	=	m 914
+~	*	)	38 632
+~	|	,	3z 902
+~	|	|	3z 964
+token 
+*	m 800
+lang rust
+token attribute
+*	ef 522
+=	#	eg 998
+token boolean
+*	3t 996
+token comment.doc
+*	c 599
+=	!	a 993
+=	/	b 966
+>	use	a 971
+}	.	use	a 951
+token comment
+*	a 741
+=	*	c 918
+=	/	b 838
+{	;	number	c 943
+token constant
+*	eo 859
+~	,	}	8 889
+~	{	,	8 919
+token function.definition
+*	1f 998
+token function.method
+*	1f 1000
+token function
+*	1f 555
+<	:	1f 974
+=	Err	t 995
+=	Ok	t 994
+=	Some	t 998
+=	all	ef 821
+=	allow	ef 870
+=	any	ef 877
+=	not	ef 951
+=	vec	en 983
+>	!	en 964
+}	!	(	en 998
+}	(	&	1f 982
+}	(	)	1f 998
+token keyword.control
+*	j 999
+token keyword.declaration
+*	2 707
+=	fn	3a 994
+=	impl	3a 990
+=	static	2d 945
+>	fn	2d 930
+token keyword.import
+*	3a 818
+=	super	ep 992
+token keyword.operator
+*	3a 997
+token keyword
+*	2d 835
+=	async	3a 987
+=	dyn	3a 941
+=	move	3a 978
+=	unsafe	3a 991
+token label
+*	5 498
+=	_	ek 976
+=	a	ek 984
+=	static	ek 980
+token namespace
+*	4l 964
+token number
+*	1z 782
+=	-	11 985
+=	.	ev 999
+token operator
+*	11 389
++	!	variable	5u 988
++	&	&	5u 992
++	&	constant	11 930
++	+	(	11 842
++	+	=	1m 977
++	+	number	11 984
++	+	type	11 945
++	=	&	1m 943
++	=	(	1m 972
++	=	=	4e 993
++	=	crate	1m 966
++	=	function	1m 927
++	=	namespace	1m 945
++	=	type	1m 940
++	=	variable	1m 891
+-	!	property	4e 889
+-	!	variable	4e 966
+-	&	(	11 999
+-	<	:	14 973
+-	<	<	5u 930
+-	<	variable	4e 926
+-	=	<	4e 949
+-	=	=	4e 993
+-	>	)	14 834
+-	>	=	11 998
+-	>	property	4e 872
+-	>	type	14 997
+-	>	type.builtin	14 981
+<	!	4e 984
+<	&	5u 945
+<	-	11 993
+<	.	11 992
+<	function	en 964
+<	if	5u 935
+<	label	14 988
+<	variable.special	14 928
+<	|	5u 852
+=	&	11 872
+=	*	11 996
+=	<	14 901
+=	=	1m 670
+=	|	5u 996
+>	)	14 932
+>	,	14 996
+>	<	5u 930
+>	=	4e 709
+>	>	11 917
+>	for	14 909
+{	(	!	5u 884
+{	constant	<	14 857
+{	type	type	1m 923
+{	variable	if	4e 825
+{	variable	let	1m 999
+{	variable	mut	1m 994
+}	(	)	14 843
+}	>	,	14 966
+}	number	&	4e 884
+~	)	=	4e 949
+~	>	=	14 720
+~	>	constant	4e 762
+~	>	{	14 899
+~	]	=	4e 811
+~	variable	"	et 837
+token property
+*	m 646
+=	key	eu 857
+=	shift	eu 718
+=	x	eu 694
+}	)	]	ef 848
+~	:	)	3z 827
+~	:	;	eq 866
+token punctuation.bracket
+*	5 940
++	]	#	eh 980
++	]	async	eh 962
++	]	fn	eh 993
++	]	pub	eh 994
++	]	struct	eh 957
++	]	use	eh 980
+<	attribute	eh 998
+>	attribute	eh 998
+}	]	#	eh 976
+}	]	pub	eh 991
+}	]	use	eh 980
+~	type	]	eh 983
+token punctuation.delimiter
+*	11 565
+=	,	5 980
+=	;	5 1000
+token punctuation.special
+*	11 769
+token string.escape
+*	31 517
+<	.	31 850
+=	\	em 980
+~	.	string	31 989
+token string
+*	d 652
++	'	)	el 970
++	'	=	el 889
++	'	\	el 914
++	'	|	el 897
+-	'	(	el 968
+=	"	bo 939
+=	'	el 745
+=	{	er 952
+=	}	er 954
+>	)	bo 911
+>	.	d 762
+~	"	\	d 977
+token type.builtin
+*	ej 681
+=	bool	t 993
+=	str	t 922
+{	(	function.method	4l 939
+token type
+*	8 813
++	Ordering	:	4l 903
++	State	:	4l 880
+-	AppSpec	(	4l 857
+-	Duration	(	4l 951
+<	enum	t 954
+<	mod	es 980
+<	struct	t 990
+=	None	t 996
+=	Win32	4l 842
+{	(	function.method	4l 868
+~	(	{	8 985
+~	type	=	t 923
+token variable.parameter
+*	ei 992
+token variable.special
+*	2t 999
+token variable
+*	3z 946
+=	feature	ef 959
+=	unix	ef 960
+{	(	attribute	ef 995
+{	{	:	eq 958
+token 
+*	11 974
+lang scss
+token comment
+*	c 808
+=	*	b 930
+=	/	b 937
+token constant.builtin
+*	ez 262
++	subsets	)	f4 444
+-	null	,	f2 571
+-	null	=	f7 571
+-	wght	,	f2 462
+<	+	ez 667
+<	and	5l 857
+=	all	22 909
+=	axes	f2 667
+=	cyrillic	ez 444
+=	defaults	f4 571
+=	font	w 909
+=	italic	22 727
+=	latin	ez 545
+=	list	5l 457
+=	map	f9 582
+=	normal	22 828
+=	slnt	f2 667
+=	unicode	w 667
+>	-	22 360
+>	:	f1 984
+>	;	22 738
+>	constant.builtin	22 331
+{	,	'	22 816
+{	constant.builtin	+	f0 667
+{	constant.builtin	,	w 551
+}	)	+	w 857
+}	constant.builtin	,	f0 800
+~	-	)	w 706
+~	-	,	ez 870
+~	:	,	ez 571
+~	=	)	f3 800
+token function
+*	57 744
+<	include	fe 939
+token keyword.operator
+*	fd 291
+=	and	f2 439
+=	if	57 889
+=	or	f3 545
+{	)	variable	f7 857
+token keyword
+*	5e 319
+<	@	j 660
+=	!	3a 842
+=	default	3a 860
+>	function	f6 901
+token number
+*	1z 512
+<	-	ez 923
+<	:	1z 985
+=	+	f0 992
+=	-	f0 923
+token operator
+*	f3 338
+<	)	6s 690
+<	constant.builtin	f0 909
+}	constant.builtin	,	f4 667
+token property
+*	w 916
+token punctuation.bracket
+*	4 558
+<	'	52 923
+<	,	7r 717
+<	:	7r 911
+<	function	52 622
+<	number	7r 649
+>	;	52 590
+{	constant.builtin	=	4 949
+{	function	,	52 947
+{	function	:	52 928
+{	variable	:	1r 857
+}	;	@	1r 667
+~	)	;	52 769
+~	constant.builtin	)	52 588
+token punctuation.delimiter
+*	g 228
++	,	'	9 889
++	,	property	f3 978
++	:	function	2z 932
+-	,	)	9 588
+-	:	constant.builtin	ex 984
+-	:	variable	ex 586
+<	number	e3 781
+=	:	2z 533
+=	;	g 997
+>	)	e3 809
+>	if	f3 857
+{	constant.builtin	=	9 769
+{	property	;	2z 975
+{	variable	(	9 916
+{	variable	{	2z 919
+}	constant.builtin	)	9 719
+}	constant.builtin	+	e3 991
+}	constant.builtin	:	e3 979
+}	variable	)	9 768
+~	'	constant.builtin	m 816
+~	constant.builtin	constant.builtin	9 462
+~	property	variable	f3 870
+~	variable	constant.builtin	9 545
+token punctuation.special
+*	ff 800
+token selector.class
+*	2w 689
+token selector.pseudo
+*	2y 595
+token string
+*	d 378
+<	{	fb 614
+=	"	e 962
+=	#	fa 970
+=	'	e 856
+=	(	f8 787
+=	)	f8 787
+=	,	fc 970
+=	{	fa 970
+=	}	fa 970
+>	}	fb 495
+token tag
+*	2o 880
+token variable
+*	5l 439
++	$src	:	5l 880
+<	;	ey 652
+<	if	5l 870
+=	$subset	5l 909
+=	$unicodeSubset	5l 909
+{	,	)	f9 533
+{	:	constant.builtin	ey 947
+{	:	variable	3j 656
+}	)	;	f9 842
+}	:	constant.builtin	ey 692
+}	:	function	5l 915
+}	:	variable	3j 656
+~	(	)	5l 842
+~	(	,	f9 685
+~	,	,	f9 783
+token 
+*	f5 540
+{	constant.builtin	and	5 857
+lang shellscript
+token comment
+*	c 891
+-	#	.	b 950
+-	#	}	b 939
+<	"	b 983
+<	)	b 914
+<	^	ho 943
+<	fi	b 958
+<	variable	b 976
+=	!	ho 953
+{	.	"	c 983
+token function.definition
+*	1f 960
+token function
+*	hp 592
+<	|	hp 865
+=	cd	hq 974
+=	command	hq 943
+=	echo	hq 996
+=	exec	hq 889
+=	exit	hq 991
+=	printf	hq 986
+=	pwd	hq 880
+=	read	hq 865
+=	set	hq 980
+=	shift	hq 967
+=	test	hq 930
+=	trap	hq 897
+=	true	hq 947
+=	unset	hq 870
+}	"	variable	hp 715
+token keyword.control
+*	j 967
+token keyword.declaration
+*	2d 957
+token number
+*	1z 436
+<	&	11 980
+<	,	47 522
+<	:	47 857
+<	=	47 671
+<	[	m 571
+<	function	1z 977
+>	.	47 507
+>	>	11 935
+>	]	1z 821
+{	-	function	hr 927
+{	variable	-	1z 890
+token operator
+*	11 331
++	!	function	11 949
++	&	&	9 915
+-	&	"	9 866
+-	&	&	9 915
+-	=	"	5u 866
+<	!	5u 958
+<	=	5u 961
+<	[	5u 849
+<	if	11 939
+=	&	9 497
+=	;	g 997
+=	=	1m 788
+>	=	5u 975
+>	number	11 591
+>	~	5u 889
+{	+	variable	6f 884
+{	variable	export	1m 932
+token punctuation.bracket
+*	hv 429
++	)	)	4 904
++	)	if	5 640
+-	(	=	4 969
+-	)	'	5 564
+-	)	)	5 822
+-	)	*	11 979
+<	(	ck 767
+<	+	4 618
+<	function	5 835
+=	(	ck 452
+=	[	hv 939
+=	{	4 917
+=	}	4 887
+>	(	4 696
+>	>	4 696
+>	function	4 523
+>	variable	11 497
+{	(	=	4 909
+{	variable	;	11 984
+{	variable	in	11 909
+~	"	fi	4 737
+~	"	function	4 792
+~	variable	function	11 748
+token punctuation.special
+*	hu 368
++	}	"	hu 804
+<	(	4 771
+=	(	5 470
+=	)	el 947
+=	\	45 909
+>	(	5 552
+>	string.special	el 928
+}	(	function	5 916
+}	(	string.special	el 948
+~	"	(	el 983
+~	=	(	5 989
+token string.escape
+*	31 686
+<	variable	45 764
+>	]	45 800
+token string.special
+*	d 368
+<	(	hp 815
+=	"	e 746
+=	&	i0 571
+=	'	e 908
+=	-	hr 692
+=	<	11 909
+=	>	11 909
+=	|	11 929
+token string
+*	d 772
++	"	\	e 972
++	"	^	e 921
++	"	punctuation.special	e 947
++	"	variable	e 968
++	'	\	e 965
++	'	variable	e 884
+-	"	)	e 975
+-	"	\	e 927
+-	"	variable	e 980
+<	*	e 936
+<	-	e 939
+<	.	d 876
+<	=	e 997
+<	function	e 998
+<	in	e 945
+=	"	e 800
+>	#	e 957
+>	&	e 957
+>	)	e 864
+>	-	e 952
+>	.	d 885
+>	/	e 872
+>	;	e 984
+>	<	e 927
+>	>	e 981
+>	[	e 927
+>	]	e 990
+>	case	e 889
+>	done	e 947
+>	elif	e 880
+>	else	e 906
+>	fi	e 955
+>	for	e 884
+>	function	e 980
+>	function.definition	e 927
+>	if	e 961
+>	local	e 965
+>	number	e 955
+>	|	e 977
+{	variable	-	e 993
+}	variable	/	e 947
+}	variable	=	e 984
+~	.	)	e 968
+~	<	.	hw 943
+token variable
+*	47 346
++	#	*	11 870
++	#	variable	11 923
++	$1	"	hs 971
++	$3	"	hs 889
++	$bin	"	4h 878
++	*	}	11 857
++	1	#	hx 783
++	src	/	47 954
+-	$1	=	ht 880
+-	$2	"	hs 941
+-	*	variable	9d 844
+-	-	'	hr 951
+-	-	.	hr 897
+-	-	:	11 945
+-	-	function	hr 996
+-	-	number	hr 841
+-	1	[	d 857
+-	@	variable	hx 921
+-	features	-	hr 946
+<	!	5u 754
+<	"	4h 606
+<	-	hr 675
+<	/	47 786
+<	;	2k 936
+<	export	3z 938
+<	local	3z 959
+<	string	4h 882
+<	variable	47 579
+<	{	4h 676
+<	|	3z 553
+=	"	e 933
+=	#	11 591
+=	$0	hs 919
+=	$1	hs 787
+=	$GOARCH	4h 923
+=	$HOME	4h 932
+=	$f	4h 842
+=	$i	3z 593
+=	%	11 945
+=	'	e 936
+=	*	11 460
+=	+	m 667
+=	-	hr 673
+=	/	47 854
+=	:	11 985
+=	=	d 741
+=	?	3b 844
+=	@	11 553
+=	A	m 581
+=	[	hz 721
+=	]	hz 721
+=	bash	47 681
+=	cargo	47 947
+=	chrome	47 737
+=	cli	47 876
+=	core	47 857
+=	dev	47 947
+=	env	47 703
+=	grep	47 902
+=	gt	5u 889
+=	mcp	47 947
+=	no	hr 865
+=	not	d 696
+=	test	47 606
+=	v	hr 791
+>	"	4h 552
+>	(	4h 471
+>	)	2k 606
+>	+	3z 370
+>	;	47 754
+>	=	3z 902
+>	>	47 753
+>	?	3b 644
+>	[	4h 651
+>	fi	47 708
+>	function	47 797
+>	in	3z 981
+>	string	4h 914
+>	variable	47 432
+>	}	4h 425
+{	"	#	5u 757
+{	'	"	47 815
+{	'	variable	31 667
+{	(	=	47 880
+{	-	!	5u 881
+{	-	-	hr 862
+{	-	;	2k 964
+{	-	[	5u 985
+{	-	function	hr 992
+{	-	in	2k 857
+{	-	string	4h 848
+{	.	variable	47 836
+{	/	string	4h 899
+{	function	function	47 930
+{	function	variable	47 603
+{	in	"	2k 939
+{	variable	/	47 860
+{	variable	in	47 759
+{	|	variable	2k 862
+}	"	-	4h 847
+}	)	variable	2k 898
+}	*	"	9d 927
+}	.	string	4h 971
+}	.	variable	47 817
+}	/	string	4h 926
+}	/	variable	47 758
+}	:	/	47 831
+}	]	]	m 711
+}	number	]	5u 966
+}	variable	.	47 731
+}	variable	/	47 782
+}	variable	;	47 716
+}	variable	function	47 718
+}	|	|	47 883
+}	}	/	4h 783
+~	"	#	9d 872
+~	"	/	4h 929
+~	"	@	hs 897
+~	%	'	e 842
+~	(	+	hp 821
+~	,	-	47 842
+~	-	variable	hr 857
+~	.	]	m 870
+~	:	-	47 571
+~	=	-	47 444
+~	=	]	m 766
+~	[	variable	5u 916
+~	\	'	31 857
+~	function	"	47 957
+~	function	-	47 715
+~	variable	)	47 723
+~	{	variable	11 800
+token 
+*	47 388
++	*	|	hy 696
+-	*	in	hy 690
+<	-	hy 488
+<	|	hy 640
+=	^	m 941
+>	(	11 927
+>	)	11 428
+>	.	i1 545
+>	=	6f 884
+>	[	m 610
+{	/	variable	i1 815
+{	=	variable	hy 667
+{	number	[	m 571
+}	*	)	2k 880
+}	]	]	11 897
+~	]	)	59 596
+~	function	number	hr 927
+lang sql
+token boolean
+*	m 939
+token comment
+*	c 889
+=	-	b 907
+token constant.builtin
+*	3a 994
+token keyword.control
+*	3a 742
+<	index	1f 762
+token keyword.operator
+*	3a 989
+token keyword
+*	3a 576
+<	)	2d 885
+<	constant.builtin	2d 919
+=	column	m 955
+=	delete	2d 951
+=	drop	3a 903
+=	key	2d 933
+=	set	fg 903
+=	unique	3a 927
+>	(	2d 898
+>	key	2d 933
+>	variable	2d 866
+token number
+*	1z 824
+token operator
+*	4e 870
+token punctuation.bracket
+*	m 996
+token punctuation.delimiter
+*	m 997
+token string
+*	e 548
+<	index	m 941
+=	"	e 867
+=	'	e 983
+{	.	index	1f 941
+{	table	create	m 903
+~	.	.	d 703
+token type.builtin
+*	2 968
+token variable
+*	m 495
+=	add	3a 958
+=	cascade	2d 870
+=	timestamptz	2 959
+>	"	2d 963
+>	variable	2d 765
+lang swift
+token attribute
+*	fj 496
+<	@	2d 989
+token boolean
+*	1c 995
+token comment.doc
+*	c 852
+=	/	b 948
+token comment
+*	a 865
+=	/	b 975
+token constant.builtin
+*	3t 989
+token constant
+*	m 589
+<	(	e8 857
+=	CFURL	e8 720
+token function.definition
+*	1f 997
+token function.method
+*	fh 796
+=	append	39 968
+=	contains	39 963
+=	decode	39 857
+=	filter	39 857
+=	first	39 927
+=	flatMap	39 927
+=	hasPrefix	39 927
+=	init	2 974
+=	load	39 880
+=	map	39 964
+token function
+*	fh 921
+=	init	2 941
+=	print	39 941
+token keyword.control
+*	j 934
+~	(	:	fh 949
+token keyword.declaration
+*	3a 712
+=	class	2 977
+=	enum	2 933
+=	extension	2 966
+=	func	2 997
+=	struct	2 977
+token keyword.import
+*	0 987
+token keyword.operator
+*	11 452
+=	in	j 796
+>	:	fh 973
+token keyword
+*	3a 699
++	static	func	2d 959
+-	where	)	j 842
+<	public	2d 932
+=	final	2d 968
+=	override	2d 941
+=	static	2d 906
+=	throws	2d 983
+>	!	j 889
+>	:	fh 947
+{	private	}	2d 870
+token number
+*	1z 990
+token operator
+*	11 902
++	?	/	b8 914
++	?	@	b8 923
++	?	{	b8 961
+-	?	type	b8 950
+>	var	b8 914
+token preproc
+*	4v 411
+=	else	0 842
+=	endif	0 903
+=	if	0 903
+token property
+*	3y 414
++	count	,	fl 880
+=	arguments	74 640
+=	black	3y 696
+=	buttons	3z 748
+=	count	74 579
+=	environment	3z 868
+=	first	74 667
+=	firstMatch	3z 851
+=	id	3y 701
+=	images	3y 522
+=	infinity	fl 889
+=	isCancelled	m 783
+=	isEmpty	74 803
+=	last	74 800
+=	main	3z 776
+=	processInfo	3z 820
+=	rawValue	74 514
+=	shared	3z 884
+=	staticTexts	3y 515
+=	text	fl 883
+=	url	fl 904
+=	utf8	fl 903
+=	value	74 696
+=	view	74 667
+=	white	3y 930
+=	x	3y 640
+>	)	3y 802
+>	,	3y 697
+>	=	3z 799
+>	let	3z 769
+>	{	m 664
+>	}	3z 735
+{	.	=	3z 647
+{	.	?	3z 425
+{	.	case	3z 879
+{	.	type	3y 563
+{	.	variable	3z 432
+{	.	variable.special	3z 771
+}	)	private	3z 870
+}	)	string	4h 889
+}	.	function.method	3z 634
+}	]	=	3z 756
+token punctuation.bracket
+*	ck 628
++	)	private	ck 951
++	[	]	m 749
++	]	in	m 842
++	]	let	m 744
++	]	variable	m 972
++	{	function	4 985
++	{	guard	4 985
++	{	public	5 927
++	}	)	3m 968
++	}	,	3m 914
++	}	.	4 965
++	}	variable	4 988
++	}	}	4 981
+-	(	=	4 939
+-	)	)	ck 950
+-	)	}	ck 946
+-	[	!	m 933
+-	[	(	e8 969
+-	[	,	e8 884
+-	[	=	m 954
+-	]	]	m 676
+-	{	"	4 897
+-	{	)	4 995
+-	{	=	4 947
+-	{	number	4 935
+-	}	number	4 925
+<	"	ck 865
+<	function.definition	1r 997
+<	variable	ck 756
+=	{	4 867
+=	}	4 867
+>	extension	5 880
+>	public	4 681
+>	throws	1r 982
+>	variable.parameter	1r 978
+>	weak	m 741
+{	(	:	4 903
+{	(	function.definition	1r 992
+{	(	function.method	ck 961
+{	:	[	m 757
+{	:	variable.parameter	4 966
+{	:	where	3m 930
+{	>	-	4 909
+{	?	as	m 696
+{	[	=	m 869
+{	[	?	m 667
+{	type	[	4 803
+{	type	class	5 914
+{	type	extension	5 909
+{	type.builtin	>	4 874
+}	=	[	4 913
+}	[	type.builtin	m 800
+}	]	var	m 909
+}	type	,	4 945
+}	type.builtin	,	4 897
+}	variable	variable.parameter	1r 995
+}	{	variable.special	1r 951
+~	(	{	1r 947
+~	)	"	m 842
+~	,	,	e8 842
+~	:	.	e8 967
+~	:	/	e8 870
+~	:	type	4 884
+~	:	type.builtin	4 929
+~	[	type.builtin	m 651
+~	]	-	1r 923
+~	constant	-	1r 909
+~	type	?	4 762
+~	type	@	5 909
+~	type	case	5 914
+~	type	private	5 945
+~	type.builtin	?	4 774
+~	}	^	5 936
+token punctuation.delimiter
+*	m 412
++	,	[	e8 884
++	,	number	e8 903
++	:	"	3p 880
++	:	type.builtin	m 830
+-	,	property	e8 795
+-	,	type	m 920
+-	,	type.builtin	m 955
+-	,	variable	e8 901
+-	:	"	6e 987
+-	:	)	6e 968
+-	:	]	6e 857
+-	:	constant.builtin	6e 903
+-	:	number	6e 939
+-	:	property	6e 972
+-	:	variable	3p 824
+<	(	e8 981
+<	:	e8 943
+<	=	m 902
+<	as	3p 889
+<	case	m 988
+<	variable.parameter	m 998
+=	,	e8 734
+=	:	3p 598
+>	!	m 885
+>	*	m 842
+>	break	6e 762
+>	if	6e 870
+>	return	6e 876
+>	variable.parameter	m 992
+>	variable.special	e8 711
+{	)	"	m 753
+{	)	]	m 766
+{	[	:	e8 907
+{	number	=	m 800
+{	type	)	m 923
+{	type	=	m 965
+{	type	enum	9 880
+{	type	return	m 857
+{	type	{	m 938
+{	type	}	m 897
+{	type.builtin	[	2z 645
+{	variable	!	m 937
+{	variable	-	e8 683
+{	variable	:	e8 925
+{	variable	=	m 981
+{	variable	guard	m 943
+{	variable	if	m 971
+{	variable	var	m 995
+}	"	"	m 822
+}	"	-	m 857
+}	(	)	m 842
+}	(	type	m 897
+}	[	type	m 828
+}	]	,	e8 842
+}	property	)	e8 885
+}	property	*	e8 762
+}	property	,	e8 795
+}	property	{	m 979
+}	type	)	m 923
+}	type	=	m 967
+}	type	@	m 870
+}	type	let	m 939
+}	type	var	m 870
+}	type	{	9 824
+}	type.builtin	]	2z 857
+}	variable	:	e8 971
+}	{	function	9 903
+~	)	(	m 789
+~	[	]	6e 919
+~	]	let	m 967
+~	property	let	m 870
+~	type	property	e8 640
+~	type	type	9 804
+token punctuation.special
+*	bp 997
+token string.escape
+*	31 988
+token string.regex
+*	fn 596
+token string
+*	d 576
+<	(	e 995
+=	"	e 981
+=	#	e 651
+>	\	d 670
+~	.	.	d 998
+token type.builtin
+*	fi 985
+token type
+*	m 458
++	Task	{	fh 870
+<	(	e8 758
+<	=	m 550
+<	[	m 765
+<	as	m 545
+<	class	t 977
+<	enum	4m 933
+<	extension	4m 783
+<	import	4m 992
+<	struct	4m 977
+<	typealias	4m 897
+<	{	m 649
+=	Any	fp 973
+=	AnyObject	fi 857
+=	Button	fh 889
+=	CommandLine	5v 696
+=	Int32	fi 933
+=	Self	3b 939
+=	SessionKey	m 957
+=	Theme	e8 966
+=	UInt64	fi 971
+=	UTType	e8 640
+=	Unmanaged	fi 923
+>	)	m 873
+>	<	fi 780
+{	:	type	dd 898
+{	:	variable.parameter	m 902
+}	.	function.method	m 631
+}	=	=	fi 762
+}	]	=	m 815
+~	,	{	dd 690
+~	:	.	e8 774
+~	:	@	m 870
+~	<	:	3b 903
+~	<	>	fi 558
+~	{	{	fh 930
+token variable.parameter
+*	38 620
+<	(	fm 835
+<	,	fm 949
+>	variable.parameter	1f 923
+token variable.special
+*	3b 685
+<	.	3a 972
+token variable
+*	m 427
++	_	)	fl 851
++	_	,	fl 857
++	_	in	74 898
++	handle	.	m 923
+-	$0	(	fk 730
+<	!	m 942
+<	*	e8 638
+<	=	m 949
+<	case	fo 930
+<	guard	m 970
+<	if	m 975
+<	let	m 930
+<	var	m 990
+=	$0	fk 628
+=	_	1f 737
+=	iOS	3a 516
+=	open	3a 800
+=	set	2 814
+>	)	e8 778
+>	,	e8 821
+>	.	m 611
+>	/	e8 690
+>	:	fh 834
+>	=	m 957
+>	]	m 735
+>	in	m 767
+>	}	m 807
+{	(	\	e6 955
+{	(	function	e8 628
+{	:	variable	e8 972
+{	let	(	e8 962
+{	{	)	m 922
+}	)	)	e8 871
+}	)	}	e8 922
+}	+	=	m 941
+}	?	number	e8 690
+}	[	number	e8 655
+}	]	)	e8 889
+}	]	,	e8 842
+~	(	-	e8 737
+~	(	.	e8 884
+~	(	?	e8 632
+~	(	as	e8 857
+~	-	.	e8 667
+~	let	)	e8 957
+token 
+*	e8 763
+{	(	attribute	m 870
+lang toml
+token comment
+*	c 935
+=	#	b 984
+token constant
+*	1c 999
+token number
+*	1z 975
+token operator
+*	2z 1000
+token property
+*	3z 684
+<	(	5w 989
+<	[	5w 998
+<	]	3z 997
+=	"	5w 956
+=	'	5w 991
+=	(	5w 989
+=	)	5w 989
+=	,	5w 951
+=	cfg	5w 942
+=	dependencies	5w 994
+=	dev	5w 977
+=	linux	5w 923
+=	not	5w 923
+=	release	5w 945
+=	target_os	5w 979
+=	unknown	5w 903
+=	windows	5w 841
+>	"	5w 973
+>	=	3z 971
+>	]	5w 998
+{	property	[	5w 977
+}	property	]	5w 979
+~	.	.	5w 989
+token punctuation.bracket
+*	5 668
+-	[	=	4 998
+-	]	"	4 997
+<	,	4 960
+=	{	5 997
+{	[	=	4 970
+}	[	property	5 747
+token punctuation.delimiter
+*	9 473
+<	'	m 970
+=	,	9 998
+{	property	-	m 663
+{	property	.	m 989
+{	property	[	m 993
+}	property	=	fq 695
+token string
+*	d 669
+<	=	e 999
+=	"	e 998
+=	'	e 709
+>	.	d 801
+lang tsx
+token attribute.jsx
+*	1l 1000
+token boolean
+*	1c 504
+<	=	1c 583
+>	)	1b 564
+>	,	1b 577
+>	;	1b 622
+{	=	property	1b 737
+}	)	}	1c 857
+token comment.doc
+*	c 823
+=	*	b 904
+=	/	b 967
+token comment
+*	a 676
+=	-	c 963
+=	/	b 759
+{	.	;	b 992
+{	.	{	b 955
+}	.	type	b 718
+}	.	}	b 780
+token constant.builtin
+*	fx 366
+-	null	=	fx 507
+-	undefined	:	g6 727
+<	:	fx 544
+<	return	6o 903
+=	undefined	g6 423
+>	=	g0 842
+>	>	g1 911
+~	|	)	g0 609
+~	|	;	g7 886
+token constant
+*	ft 278
+<	(	g9 698
+<	,	7 784
+<	:	g9 465
+<	=	1h 479
+>	)	g9 510
+>	.	7z 697
+>	=	ft 984
+>	}	1h 535
+{	{	import	7 923
+{	{	punctuation.special	gh 730
+}	}	<	1h 889
+token function.method
+*	1f 998
+token function
+*	1f 997
+token keyword.control
+*	h 605
+<	}	j 685
+=	default	i 933
+=	else	j 949
+=	if	j 993
+=	return	h 996
+token keyword.declaration
+*	1 669
+-	type	;	2 927
+<	,	j 967
+<	import	j 955
+=	const	1 990
+=	function	2 994
+=	interface	2 939
+}	type	=	2 709
+token keyword.import
+*	0 998
+token keyword
+*	2c 257
+=	async	2d 930
+=	extends	2d 897
+=	new	2j 964
+=	typeof	x 961
+=	void	12 642
+}	variable	.	x 737
+token number
+*	1z 995
+token operator
+*	1u 239
++	!	variable	z 751
++	*	variable	1x 923
++	<	number	1y 800
++	=	{	16 977
++	>	number	gi 814
++	?	(	6e 667
+-	*	number	1x 897
+-	<	type	14 621
+-	=	constant.builtin	16 842
+-	=	type	16 888
+-	>	"	14 923
+-	?	"	19 699
+-	|	"	y 596
+-	|	type	y 963
+<	,	2h 709
+<	?	z 692
+<	[	2h 595
+<	type.builtin	y 710
+<	|	z 753
+=	!	z 575
+=	&	5u 692
+=	*	1x 697
+=	+	1x 713
+=	-	1x 871
+=	.	be 524
+=	/	1x 919
+=	<	2e 573
+=	=	16 454
+=	?	6e 360
+>	;	14 768
+>	=	1j 649
+>	>	1u 992
+>	?	z 773
+>	as	ge 857
+>	constant.builtin	y 605
+>	type.builtin	2e 641
+>	typeof	14 772
+>	|	z 690
+{	.	,	2h 741
+{	.	[	2h 595
+{	=	!	1j 740
+{	=	)	1u 990
+{	=	=	1j 649
+{	>	"	y 842
+{	?	property	z 774
+{	]	number	z 894
+{	type	typeof	14 737
+{	variable	const	16 985
+}	type	>	2e 777
+}	variable	:	19 622
+~	constant.builtin	(	2e 932
+~	type	(	2e 784
+~	variable	"	6e 866
+~	variable	<	6e 815
+~	|	constant.builtin	5u 800
+token property
+*	u 183
++	current	=	u 612
++	primary	:	fs 522
+-	height	,	33 488
+-	kind	.	u 718
+-	name	.	u 698
+-	slug	.	81 667
+-	title	,	fs 578
+<	,	fs 337
+<	.	u 383
+<	;	fr 711
+=	ReactNode	6 870
+=	fontSize	33 857
+=	key	u 540
+=	length	2m 720
+=	lineHeight	33 857
+>	!	1e 517
+>	&	u 766
+>	+	1e 553
+>	-	1e 571
+>	.	1o 716
+>	;	1e 727
+>	=	1e 536
+>	as	1e 632
+>	|	1e 821
+>	}	u 742
+{	,	"	fu 448
+{	,	number	fs 503
+{	,	property	33 640
+{	,	variable	fs 455
+{	.	comment	fr 765
+{	.	type	6 581
+{	{	(	fs 478
+{	{	,	fu 632
+{	{	:	fr 881
+{	{	=	fs 566
+{	{	[	fu 779
+{	{	return	gc 762
+{	{	{	33 978
+}	)	;	1e 592
+}	.	function.method	1p 881
+}	:	number	fs 471
+}	:	type.builtin	fr 797
+}	?	.	1p 592
+token punctuation.bracket.jsx
+*	10 1000
+token punctuation.bracket
+*	3 295
++	)	,	3 825
++	)	const	3 960
++	)	return	3 986
++	[	"	o 866
++	]	,	o 804
++	{	"	p 787
++	{	.	p 748
++	}	)	4 708
++	}	,	4 850
++	}	:	5 916
++	}	=	15 970
++	}	]	4 842
++	}	variable	17 800
++	}	{	p 967
++	}	}	fw 840
+-	(	(	1r 975
+-	(	,	1r 979
+-	)	)	3 630
+-	[	?	3 828
+-	[	{	o 903
+-	]	,	o 647
+-	{	(	5 671
+-	{	)	4 858
+-	{	,	4 886
+-	{	{	fw 981
+-	}	type.builtin	4 857
+<	&	o 730
+<	;	4 796
+<	const	15 973
+<	function.method	3 784
+<	if	3 978
+<	import	4 995
+=	)	3 575
+=	{	p 483
+=	}	p 483
+>	]	2g 528
+>	^	4 949
+>	attribute.jsx	p 991
+>	const	4 659
+>	export	4 951
+>	from	4 996
+>	if	4 531
+>	let	4 571
+>	number	o 494
+>	property	4 672
+>	return	4 588
+>	type	4 846
+>	variable.parameter	1r 631
+{	,	)	3 653
+{	:	)	o 776
+{	:	}	4 969
+{	;	constant.builtin	4 857
+{	;	type.builtin	4 930
+{	=	]	o 894
+{	=	attribute.jsx	p 999
+{	=	constant	o 868
+{	[	type	2g 913
+{	[	type.builtin	2g 829
+{	constant	(	3 686
+{	function	)	3 889
+{	function	;	3 954
+{	function	=	3 963
+{	function	function	1r 994
+{	function	return	3 927
+{	function	}	3 783
+{	variable	[	3 851
+}	)	=	1r 926
+}	)	}	o 664
+}	/	>	p 994
+}	:	[	3 762
+}	:	type.builtin	1r 897
+}	;	property	2g 857
+}	=	>	1r 993
+}	]	=	2g 933
+}	function	function	4 775
+}	type	)	3 857
+}	variable	]	3 851
+}	{	const	1r 869
+}	}	<	o 989
+}	}	>	o 633
+}	}	attribute.jsx	o 660
+}	}	const	4 645
+}	}	{	o 623
+~	&	property	4 889
+~	(	{	1r 980
+~	,	]	3 880
+~	,	variable	3 740
+~	:	<	o 878
+~	:	]	3 667
+~	:	variable	3 545
+~	:	{	o 774
+~	=	variable.parameter	1r 914
+~	>	:	o 863
+~	?	<	o 898
+~	[	)	3 642
+~	[	=	2g 933
+~	boolean	}	o 857
+~	function	number	o 655
+~	function	type	3 872
+~	type	]	2g 913
+~	type.builtin	:	1r 909
+~	variable	)	3 672
+~	variable	=	15 808
+~	variable	number	3 825
+~	{	variable	o 640
+~	}	{	1r 924
+token punctuation.delimiter.jsx
+*	1m 999
+token punctuation.delimiter
+*	g 229
++	,	(	9 629
++	,	function	7d 833
++	,	{	9 608
++	.	(	1q 857
++	.	property	n 893
+-	,	)	7d 830
+-	,	]	9 790
+-	,	property	7d 948
+-	,	type	9 862
+-	:	"	6e 671
+-	:	?	y 943
+-	:	`	19 645
+-	:	variable	19 528
+-	:	}	y 937
+<	number	9 582
+=	,	7d 505
+=	;	g 878
+=	?	1q 613
+>	]	9 576
+>	async	9 762
+>	constant	9 678
+>	function.method	1q 992
+>	type	9 809
+>	{	y 527
+{	"	%	7d 842
+{	"	.	9 719
+{	constant	,	9 762
+{	constant	:	7d 571
+{	property	,	7a 440
+{	property	{	7a 492
+}	"	#	1a 800
+}	.	.	7d 904
+}	.	property	n 870
+}	constant.builtin	;	19 870
+}	number	)	7d 791
+}	property	,	n 983
+}	variable	)	7d 647
+}	variable	=	1a 471
+}	}	:	7d 966
+~	'	'	9 720
+~	>	)	9 857
+~	>	<	6e 800
+~	`	property	7d 686
+~	number	variable	7d 698
+~	property	'	gf 844
+~	property	(	y 617
+~	type	"	7d 903
+~	type.builtin	variable.parameter	r 830
+token punctuation.special
+*	y 483
+=	$	29 993
+=	?	x 992
+=	{	29 993
+=	}	29 993
+token string.escape
+*	g8 364
+token string.regex
+*	7h 228
+=	\	gd 476
+{	.	(	2k 381
+token string.special
+*	g4 654
+~	.	.	g5 943
+token string
+*	d 613
++	`	punctuation.special	28 973
+-	)	}	f 821
+-	`	=	28 977
+-	`	}	28 989
+=	"	e 976
+=	&	f 816
+=	'	e 949
+=	;	f 769
+=	=	f 678
+=	`	28 949
+=	{	f 931
+=	}	f 931
+>	{	f 847
+{	.	<	cr 914
+{	.	=	d 948
+{	{	.	f 879
+}	.	const	f 848
+}	.	{	f 879
+~	.	punctuation.special	84 729
+~	}	punctuation.special	84 667
+token tag.component.jsx
+*	1n 999
+token tag.jsx
+*	1k 999
+token text.jsx
+*	2u 1000
+token type.builtin
+*	12 709
+<	<	fz 795
+~	:	,	32 830
+token type.class
+*	1f 679
+<	extends	dd 828
+token type
+*	7 326
+-	React	:	gg 730
+<	(	q 610
+<	:	6 574
+<	const	ft 780
+<	typeof	ga 526
+=	HTMLButtonElement	2f 811
+=	HTMLElement	2f 634
+=	Math	fv 667
+>	.	fv 436
+>	;	6 775
+>	<	6 559
+>	=	t 515
+>	>	2f 720
+>	as	s 757
+>	extends	t 828
+>	from	7 963
+>	{	t 514
+>	|	2f 568
+>	}	7 821
+{	:	variable	2f 835
+{	<	function.method	2f 947
+}	>	(	2f 917
+~	:	=	2f 885
+~	:	}	6 896
+~	typeof	>	gb 737
+token variable.parameter
+*	1t 769
+{	(	=	1s 950
+token variable
+*	s 285
++	e	.	1g 582
++	el	.	fv 815
+-	path	(	q 552
+-	path	=	q 762
+-	server	(	q 480
+-	y	,	1t 667
+<	*	s 615
+<	+	q 367
+<	-	fv 623
+<	=	fv 521
+<	const	ft 849
+<	let	fy 923
+<	}	fv 720
+=	className	s 589
+=	m	fv 667
+=	name	s 545
+=	next	q 343
+=	observer	1g 615
+=	sessionId	q 606
+=	text	q 361
+=	window	fv 571
+>	&	s 838
+>	)	s 578
+>	*	q 308
+>	-	q 723
+>	.	1g 544
+>	;	q 523
+>	[	q 688
+>	]	ft 468
+>	|	s 658
+>	}	s 675
+{	(	(	1t 667
+{	[	(	1t 718
+{	[	,	g3 673
+{	[	const	ft 980
+{	[	variable	27 828
+{	{	const	ft 966
+}	)	,	q 645
+}	)	:	q 632
+}	)	=	1t 746
+}	)	|	q 632
+}	,	property	q 520
+}	:	variable	s 632
+}	;	const	q 821
+}	;	}	s 889
+}	=	(	g2 921
+}	}	:	1t 755
+}	}	=	ft 968
+}	}	from	7 989
+~	!	)	s 835
+~	(	.	1g 643
+~	,	,	7 462
+~	.	,	s 646
+~	:	,	q 431
+~	:	=	q 857
+~	=	)	q 727
+~	=	.	fv 892
+~	>	.	fv 550
+~	?	:	q 564
+~	[	]	g3 515
+~	return	;	s 842
+~	{	,	7 544
+~	{	=	s 734
+~	|	.	fv 800
+lang typescript
+token boolean
+*	1c 704
+token comment.doc
+*	c 803
+=	/	b 858
+{	.	)	b 903
+{	.	;	b 979
+}	.	export	b 982
+}	.	function	b 943
+}	.	property	b 936
+token comment
+*	a 881
+-	/	^	b 927
+<	"	b 897
+<	)	b 941
+<	,	b 923
+<	;	b 985
+<	{	b 962
+<	}	b 982
+{	.	)	b 941
+{	.	,	b 923
+{	.	;	b 985
+{	.	{	b 962
+{	.	}	b 982
+token constant.builtin
+*	2b 290
++	null	;	8e 638
+-	null	=	8e 488
+<	,	20 439
+<	|	2b 772
+=	null	8e 369
+>	,	20 383
+>	}	20 558
+{	=	variable	gp 421
+token constant
+*	l 243
+<	=	8d 327
+=	JSON	gy 811
+=	_	1s 774
+>	)	8d 590
+>	,	8v 422
+>	.	2r 477
+>	=	l 949
+>	}	gj 558
+{	,	constant	7 828
+{	:	property	8v 635
+{	{	import	7 945
+}	[	variable	8v 667
+~	:	.	2r 762
+token function.method
+*	1f 999
+token function
+*	1f 959
+token keyword.control
+*	h 429
+=	continue	j 958
+=	default	i 912
+=	else	2i 954
+=	for	j 980
+=	if	2i 995
+=	return	h 995
+=	throw	j 941
+=	while	j 949
+>	;	j 741
+token keyword.declaration
+*	1 705
+<	,	j 870
+<	as	2d 949
+<	import	j 971
+=	function	2 992
+>	type	2 811
+}	type	=	2 967
+token keyword.import
+*	0 988
+token keyword.jsdoc
+*	h2 481
+=	@	37 925
+token keyword
+*	2j 321
+=	as	2c 974
+=	async	2d 955
+=	declare	2d 972
+=	extends	2d 923
+=	of	80 971
+=	readonly	2d 939
+=	void	12 748
+>	variable	80 619
+token number
+*	1z 999
+token operator
+*	16 232
++	>	,	14 667
++	?	[	19 735
++	?	function	19 710
++	?	variable	19 761
++	|	constant.builtin	y 974
+-	<	)	1y 870
+-	<	property	1y 857
+-	<	variable	1y 978
+-	=	]	16 785
+-	=	type	16 842
+-	=	variable	16 944
+-	>	property	1y 897
+-	>	variable	1y 672
+-	?	"	19 945
+-	?	number	19 903
+-	?	variable	19 883
+-	|	>	y 870
+-	|	}	y 870
+<	!	1j 903
+<	+	1x 976
+<	<	1y 930
+<	?	z 967
+<	constant	16 899
+<	type.class	2e 638
+<	|	z 980
+<	}	16 682
+=	!	z 842
+=	&	z 948
+=	*	1x 974
+=	+	1x 995
+=	-	1x 947
+=	.	2h 995
+=	/	1x 972
+=	>	1v 661
+=	?	19 583
+=	|	y 569
+>	;	14 678
+>	>	1v 911
+>	?	z 946
+>	type.builtin	2e 477
+>	|	z 810
+{	=	!	1j 960
+{	=	)	1v 958
+{	=	=	1j 974
+{	variable.parameter	,	16 923
+}	=	=	1j 991
+}	=	{	2e 898
+}	type	extends	14 842
+}	{	property	16 784
+~	=	=	1j 989
+~	>	number	1x 889
+~	>	variable	1y 816
+~	>	{	16 939
+~	type	type	14 538
+~	type.builtin	(	2e 667
+token property
+*	18 197
++	start	:	gn 465
++	url	)	1e 759
+-	name	,	18 483
+-	name	{	gn 427
+-	path	{	2q 483
+-	status	{	gl 419
+-	text	,	gn 880
+-	type	{	gq 432
+<	.	u 310
+<	;	bg 602
+=	ASSETS	gz 444
+=	CANONICAL_HOST	h0 480
+=	body	u 480
+=	default	gq 842
+=	description	2q 485
+=	height	1e 444
+=	length	2m 565
+=	meta	gk 828
+=	path	2q 241
+=	title	2q 452
+=	value	gn 571
+=	x	1e 372
+>	)	u 430
+>	,	1e 390
+>	.	1p 425
+>	;	u 462
+>	?	bg 433
+>	[	1e 464
+>	]	1w 541
+>	const	1e 593
+{	,	constant	go 580
+{	{	[	go 613
+{	{	return	gn 791
+{	{	|	bg 870
+}	)	variable	1e 528
+}	)	}	8u 667
+}	,	property	u 533
+}	.	property	1o 523
+}	:	(	1f 558
+}	:	[	18 696
+}	:	constant	go 471
+}	:	function	18 741
+}	:	type	bg 524
+}	:	type.builtin	bg 522
+}	:	variable	gn 452
+token punctuation.bracket
+*	3 495
++	)	^	o 930
++	]	)	3 695
++	]	>	2g 762
++	}	=	15 787
++	}	variable	4 914
+-	(	(	1r 873
+-	(	,	1r 910
+-	)	)	3 815
+-	)	number	3 840
+-	)	property	3 847
+-	[	,	3 677
+-	[	}	2g 640
+-	]	}	o 603
+-	{	)	4 897
+-	{	}	4 903
+<	async	1r 939
+<	function.method	3 806
+<	type.jsdoc	8m 897
+=	{	4 762
+=	}	4 762
+>	:	1r 785
+>	=	1r 757
+>	import	o 897
+>	of	15 909
+>	type.builtin	2g 691
+>	type.jsdoc	8m 930
+>	variable.parameter	1r 845
+{	"	;	o 686
+{	,	constant	o 710
+{	:	"	17 930
+{	=	>	17 863
+{	[	type	2g 755
+{	[	type.builtin	2g 649
+{	`	.	o 696
+{	function	default	o 842
+{	function	function	1r 991
+{	number	+	3 766
+{	number	[	3 882
+{	type.builtin	,	2g 727
+{	variable	(	3 899
+{	variable	[	3 886
+}	,	variable.parameter	2g 865
+}	.	number	o 696
+}	/	[	o 732
+}	:	type	1r 949
+}	;	property	2g 842
+}	=	function	15 947
+}	[	"	3 800
+}	]	=	gm 866
+}	]	{	2g 941
+}	}	`	gw 939
+~	"	const	o 824
+~	:	)	1r 842
+~	:	{	o 787
+~	=	"	o 741
+~	=	)	1r 967
+~	>	{	o 816
+~	[	=	gm 866
+~	[	{	2g 941
+~	`	,	o 809
+~	`	.	o 690
+~	const	variable	15 972
+~	function	`	o 784
+~	return	)	1r 897
+~	type	]	2g 755
+~	type	{	1r 811
+~	type.builtin	]	2g 649
+~	variable	:	3 815
+~	}	}	3 753
+token punctuation.delimiter
+*	9 222
++	,	-	7d 696
++	,	constant.builtin	9 829
++	,	function	9 756
++	,	{	9 783
++	.	property	n 848
++	:	constant	19 857
+-	,	"	9 703
+-	,	number	7d 552
+-	:	?	y 857
+-	:	]	19 857
+-	:	`	19 842
+-	:	variable	19 494
+<	?	n 598
+<	variable.parameter	y 871
+=	:	7a 455
+=	;	g 959
+=	?	n 719
+>	function.method	1q 947
+>	void	y 941
+{	]	"	9 689
+{	boolean	:	9 723
+{	constant	const	y 870
+{	number	(	7d 779
+{	number	+	7d 780
+{	property	,	7a 552
+{	variable	const	y 914
+{	}	"	9 812
+}	"	&	r 828
+}	"	.	r 627
+}	.	function.method	1q 880
+}	[	[	7d 649
+}	boolean	)	7d 820
+}	number	)	7d 594
+}	number	]	9 680
+}	property	=	n 988
+}	variable	=	7d 575
+}	variable	[	7d 889
+}	variable	]	7d 599
+~	)	[	y 621
+~	)	{	y 737
+~	]	}	r 667
+~	number	property	9 566
+~	property	'	y 541
+~	property	[	1a 696
+~	property	function	1a 685
+~	}	"	r 930
+~	}	(	r 774
+token punctuation.special
+*	y 490
+=	$	bc 995
+=	?	x 975
+=	{	bc 995
+=	}	bc 995
+token string.escape
+*	31 820
+token string.regex
+*	7h 129
+<	{	87 642
+=	"	gt 553
+=	#	gx 571
+=	&	h3 381
+=	(	88 803
+=	)	88 803
+=	*	87 906
+=	+	87 879
+=	,	87 732
+=	-	8c 439
+=	.	gs 415
+=	/	7h 778
+=	:	8q 390
+=	<	gt 364
+=	=	gt 245
+=	>	gx 302
+=	?	87 479
+=	[	89 824
+=	\	gs 337
+=	]	89 782
+=	^	j 514
+=	`	gt 516
+=	{	87 642
+=	|	83 891
+=	}	87 642
+>	,	8b 805
+>	}	87 642
+}	.	;	j 348
+token string
+*	d 434
++	`	)	28 982
++	`	,	28 974
++	`	punctuation.special	28 980
+-	/	}	84 861
+-	`	(	28 979
+-	`	,	28 958
+-	`	=	28 933
+-	`	}	28 982
+=	"	e 949
+=	#	f 962
+=	'	e 856
+=	.	f 679
+=	<	84 701
+=	=	84 484
+=	>	84 713
+=	?	f 452
+=	^	84 476
+=	`	28 878
+{	.	(	d 888
+{	.	,	d 760
+{	.	=	d 788
+{	.	[	d 913
+{	.	from	d 992
+{	.	variable	84 690
+{	.	|	cr 937
+}	.	)	d 802
+}	.	,	d 922
+}	.	|	cr 817
+~	.	\	84 549
+~	.	punctuation.special	84 651
+~	}	.	84 632
+~	}	punctuation.special	84 646
+token type.builtin
+*	12 700
+{	<	type.class	fz 857
+}	]	=	32 889
+token type.class
+*	1f 898
+token type.jsdoc
+*	h4 976
+token type
+*	6 434
+<	interface	t 842
+<	return	2a 870
+<	type	t 813
+<	{	7 915
+>	.	1d 762
+>	<	6 554
+>	}	7 889
+{	:	constant	2f 919
+{	:	variable	2f 869
+}	>	=	2f 780
+~	,	,	7 945
+~	:	=	2f 923
+token variable.jsdoc
+*	8o 897
+token variable.parameter
+*	1t 702
+{	(	=	1s 917
+}	:	(	1f 914
+~	(	=	1s 752
+token variable.special
+*	h6 635
+token variable
+*	s 216
++	c	,	1s 632
++	h	)	q 889
++	last	.	1d 884
++	request	.	1d 857
++	s	.	1d 667
++	y	,	g3 593
++	y	]	27 558
+-	a	[	g3 444
+-	host	{	h1 480
+-	i	,	1t 533
+-	path	,	s 526
+-	x	+	s 593
+-	x	,	1s 593
+<	(	s 419
+<	*	q 615
+<	-	q 569
+<	/	q 718
+<	=	q 330
+<	[	g3 402
+<	const	l 874
+<	let	fy 963
+=	$	1f 718
+=	args	1t 519
+=	c	q 526
+=	end	s 584
+=	error	q 667
+=	g	1d 870
+=	id	q 392
+=	k	q 490
+=	l	q 434
+=	number	12 533
+=	offset	s 683
+=	rows	q 387
+=	size	s 704
+=	start	s 471
+=	string	12 513
+>	)	s 521
+>	*	q 830
+>	-	q 440
+>	.	2a 592
+>	/	g3 258
+>	;	s 736
+>	]	g3 435
+>	^	gv 513
+{	(	=	q 764
+{	(	>	q 667
+{	,	}	gv 480
+{	[	,	27 476
+{	[	const	l 941
+{	await	=	1d 880
+{	{	const	l 951
+{	{	punctuation.special	gu 415
+{	{	return	s 560
+}	)	:	q 571
+}	)	<	s 870
+}	)	]	g3 667
+}	)	variable	s 640
+}	+	=	s 889
+}	,	.	gr 348
+}	<	=	q 737
+}	=	=	s 610
+}	=	number	fy 797
+}	>	variable	s 870
+}	?	.	2a 839
+}	[	number	q 690
+}	[	variable	s 704
+}	]	.	27 526
+}	]	of	l 870
+}	]	}	g3 737
+}	}	"	h5 706
+}	}	;	s 800
+}	}	=	l 939
+}	}	`	gu 667
+}	}	from	7 986
+~	(	)	s 601
+~	)	+	s 947
+~	)	.	2a 909
+~	*	,	27 686
+~	+	.	1d 612
+~	,	,	7 290
+~	.	,	q 311
+~	:	?	q 593
+~	:	}	s 488
+~	;	=	s 941
+~	=	&	q 743
+~	=	+	q 585
+~	=	.	1d 717
+~	>	+	q 842
+~	?	.	1d 645
+~	?	:	q 519
+~	[	-	g3 560
+~	[	]	g3 621
+~	{	,	7 444
+~	{	=	s 675
+lang viml
+token boolean
+*	1c 400
+token comment
+*	c 969
+token constant.builtin
+*	5 576
+<	<	69 891
+>	>	69 891
+token function.definition
+*	1f 914
+token function
+*	1f 850
+=	endfun	m 927
+>	"	m 885
+>	variable	m 981
+token keyword.control
+*	j 998
+token keyword.declaration
+*	48 798
+=	!	11 955
+=	endfunc	46 870
+=	endfunction	46 967
+=	fun	46 927
+=	func	46 880
+=	function	46 966
+=	var	m 903
+token keyword.import
+*	j 785
+token keyword.operator
+*	j 769
+token keyword
+*	fp 386
+<	)	48 716
+<	comment	48 667
+=	!	11 914
+=	augroup	j 842
+=	autocmd	48 968
+=	call	48 986
+=	silent	3a 889
+>	"	39 620
+>	'	39 839
+>	<	2 881
+>	property	48 983
+token number
+*	1z 871
+=	,	5 943
+token operator
+*	11 864
++	-	=	m 903
++	.	=	m 957
++	.	w	m 972
+-	*	w	m 968
+=	%	m 979
+=	*	m 914
+token property
+*	fp 637
+-	cpo	&	h7 955
+<	let	h7 653
+=	vim	m 889
+{	property	set	m 889
+~	=	property	h7 653
+token punctuation.bracket
+*	5 871
+=	[	m 976
+=	]	m 977
+=	{	m 957
+=	}	m 957
+token punctuation.delimiter
+*	5 993
+token punctuation.special
+*	11 973
+token string.escape
+*	d 621
+token string.regex
+*	2k 914
+token string
+*	d 996
+token variable.parameter
+*	3z 860
+~	(	)	1t 957
+~	,	)	m 878
+token variable.special
+*	h7 853
+token variable
+*	3z 600
+<	&	m 727
+<	-	m 769
+<	:	3z 973
+<	function	m 913
+<	if	m 611
+<	return	m 865
+<	var	m 903
+<	while	m 721
+<	|	m 783
+=	:	3z 982
+=	col	m 957
+=	g	3z 883
+=	ind	m 868
+=	l	3z 975
+=	line	m 771
+=	s	3z 969
+=	w	m 903
+>	!	m 761
+>	%	m 947
+>	,	m 735
+>	-	m 735
+>	>	m 739
+>	\	m 831
+>	else	m 710
+>	endif	m 652
+{	,	variable	m 605
+{	variable	variable	m 923
+}	endif	"	m 800
+}	variable	variable	m 937
+~	(	)	1t 936
+~	(	=	m 897
+~	,	)	m 909
+~	.	.	m 894
+~	=	+	m 897
+~	=	.	m 762
+~	=	let	m 880
+~	elseif	=	m 903
+~	let	=	m 956
+~	{	}	m 842
+token 
+*	m 715
+<	autocmd	fp 964
+=	#	1f 727
+=	(	5 974
+=	)	5 974
+=	,	5 986
+=	0	1z 857
+=	=	11 981
+=	\	11 979
+=	nargs	48 842
+>	#	1f 774
+>	(	1f 881
+>	*	fp 766
+lang wgsl
+token attribute
+*	11 500
+=	compute	6a 971
+=	fragment	6a 978
+=	vertex	6a 961
+>	(	6a 999
+token boolean
+*	1c 952
+token comment.doc
+*	a 992
+token comment
+*	a 1000
+token constant
+*	m 642
+<	,	m 779
+<	:	4m 936
+=	PI	4m 903
+=	TAU	4m 914
+=	WG_SIZE	m 968
+>	+	4m 674
+>	{	4m 815
+token function.definition
+*	1f 997
+token function
+*	1f 999
+token keyword.control
+*	j 999
+token keyword.declaration
+*	2 854
+=	const	j 984
+=	enable	j 933
+=	fn	3a 997
+=	override	3z 889
+token keyword
+*	j 996
+token number
+*	1z 978
+token operator
+*	11 389
++	!	variable	5u 923
++	+	=	1m 987
++	<	=	4e 986
++	=	(	1m 989
++	=	=	4e 991
++	>	=	4e 938
++	>	variable	5 962
+-	<	<	5u 946
+-	=	<	4e 986
+-	=	>	4e 938
+-	=	type.builtin	1m 989
+-	>	>	5u 971
+<	!	4e 985
+<	&	5u 987
+<	)	11 882
+<	-	11 992
+=	!	4e 705
+=	-	11 998
+=	<	5 912
+=	=	1m 859
+=	>	5 753
+=	^	5u 923
+=	|	5u 975
+>	&	5u 986
+>	<	5u 946
+{	(	if	5u 898
+{	=	)	4e 930
+{	=	property	4e 941
+{	number	,	5 966
+{	variable	{	1m 994
+}	=	number	4e 920
+}	>	(	5u 976
+}	>	number	5u 982
+~	=	number	4e 898
+~	property	>	5u 939
+token property
+*	m 995
+token punctuation.bracket
+*	5 1000
+token punctuation.delimiter
+*	5 607
+=	.	11 1000
+=	:	m 999
+token type.builtin
+*	2 851
+=	f16	3z 912
+=	sampler	3z 952
+=	texture_2d	3z 979
+=	texture_storage_2d	3z 857
+>	(	1f 998
+token type
+*	4m 930
+>	(	1f 973
+token variable
+*	3z 991
+token 
+*	m 990
+lang wit
+token attribute
+*	m 990
+token comment.doc
+*	c 941
+=	`	h8 996
+token constant
+*	fo 925
+=	%	m 970
+token function.definition
+*	6q 526
+<	)	1f 967
+<	.	1f 981
+<	import	6q 952
+=	command	6q 766
+=	configuration	6q 842
+=	docs	6q 842
+=	github	1f 800
+=	options	6q 842
+=	package	1f 667
+=	release	1f 800
+>	:	1f 583
+{	function.definition	)	1f 947
+{	function.definition	.	1f 975
+token keyword.declaration
+*	3a 588
+=	interface	2 975
+=	package	2d 880
+=	record	46 987
+=	type	2 842
+=	world	2 889
+token keyword.import
+*	0 811
+=	use	3a 964
+token namespace
+*	6q 801
+<	package	4m 880
+token number
+*	m 728
+<	@	1z 968
+=	12	1z 947
+{	number	@	1z 968
+}	number	;	1z 965
+token operator
+*	11 688
+=	=	m 931
+token property
+*	3j 997
+token punctuation.bracket
+*	5 884
+<	number	m 980
+>	variable	m 989
+token punctuation.delimiter
+*	5 453
+=	.	11 964
+=	:	11 844
+=	;	m 966
+=	@	11 968
+token type.builtin
+*	4m 999
+token type
+*	4m 971
+token variable.parameter
+*	1t 997
+token variable
+*	m 468
+<	use	4l 960
+=	-	6q 632
+>	-	6q 632
+>	.	4l 960
+>	;	6q 972
+{	variable	use	4l 857
+lang xml
+token attribute
+*	23 952
+=	:	ha 996
+token comment
+*	c 876
+=	!	b 987
+=	-	b 922
+=	<	b 987
+=	>	b 987
+token preproc
+*	d 314
+=	"	e 996
+=	-	d 972
+=	.	d 985
+=	<	10 984
+=	=	26 992
+=	>	10 984
+=	?	10 992
+=	xml	h9 984
+>	=	23 992
+>	preproc	e 420
+token punctuation.bracket.html
+*	10 1000
+token punctuation.delimiter.html
+*	26 1000
+token string.special
+*	hd 519
+=	&	hd 983
+=	;	hd 983
+>	.	g5 552
+token string
+*	e 514
+<	=	e 1000
+=	&	he 914
+=	;	he 914
+>	.	d 652
+>	/	e 998
+>	attribute	e 1000
+>	{	d 533
+>	}	d 933
+token tag.doctype
+*	he 353
+<	!	3a 629
+<	.	hg 909
+<	/	hg 960
+=	!	36 914
+=	"	e 620
+=	<	36 914
+=	>	36 914
+>	/	hg 960
+{	tag.doctype	!	hf 914
+{	tag.doctype	.	hg 909
+{	tag.doctype	/	hg 941
+{	tag.doctype	tag.doctype	hg 554
+token tag
+*	1k 919
+=	:	hc 997
+>	:	hb 997
+token text.literal
+*	hh 808
+token 
+*	m 1000
+lang yaml
+token boolean
+*	1c 992
+token comment
+*	c 924
+=	#	b 983
+token constant.builtin
+*	6o 973
+token number
+*	1z 984
+token property
+*	hi 988
+token punctuation.bracket
+*	5 995
+token punctuation.delimiter
+*	2z 749
+=	,	9 988
+=	-	4 992
+=	>	h 933
+=	|	j 990
+token punctuation.special
+*	hn 889
+token string.escape
+*	31 982
+token string
+*	84 500
++	"	,	e 889
++	"	-	e 930
++	"	]	e 914
++	"	^	e 835
++	"	property	e 962
++	(	{	47 909
++	)	{	47 936
+-	"	,	e 880
+-	"	.	47 599
+-	"	:	e 996
+-	"	[	e 909
+-	"	{	47 880
+-	'	:	e 960
+<	,	47 793
+<	:	84 873
+<	>	47 857
+<	[	47 808
+<	|	47 990
+<	}	84 645
+=	"	e 567
+=	#	47 971
+=	%	47 615
+=	(	47 697
+=	)	47 703
+=	*	d 632
+=	+	47 667
+=	,	47 645
+=	;	47 945
+=	<	47 680
+=	=	47 530
+=	>	47 842
+=	?	47 717
+=	@	84 885
+=	[	47 862
+=	\	47 814
+=	]	47 862
+=	^	47 561
+=	`	47 713
+=	|	47 679
+=	~	47 729
+>	,	47 820
+>	]	47 812
+>	property	84 875
+>	{	84 757
+{	-	>	47 889
+{	.	,	d 557
+{	.	-	d 754
+{	.	:	84 868
+{	.	>	47 857
+{	.	[	d 542
+{	.	|	47 990
+{	.	}	47 748
+}	,	property	47 941
+}	.	,	47 602
+}	.	-	84 591
+}	.	]	d 585
+}	.	{	47 576
+~	.	\	d 923
+~	string.escape	.	d 800
+~	}	{	47 762
+token type
+*	hj 237
+<	&	hl 870
+<	*	hm 914
+=	&	hk 870

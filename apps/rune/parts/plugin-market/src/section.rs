@@ -107,15 +107,13 @@ fn server_pick(app: &App) -> Option<El> {
             let item = Item::new(state::server_name(app, id))
                 .on_select(move |app: &mut App, _: &mut Tx| state::pick(app, &to));
             match *id == on {
-                true => item.trailing(icon(&lucide::CHECK, 14.0).color(look.var("--popover-foreground"))),
+                true => item.trail(icon(&lucide::CHECK, 14.0).color(look.var("--popover-foreground"))),
                 false => item,
             }
             .into()
         };
         let entries = options.iter().map(entry).collect();
-        let menu = Menu::new("plugin-market/servers", At::Key(PICK.into(), Side::Bottom), entries)
-            .align_end()
-            .trigger_width(app.part::<State>().map_or(0.0, |s| s.trigger));
+        let menu = Menu::new("plugin-market/servers", At::Key(PICK.into(), Side::Bottom), entries).align_end();
         app.float(|layer| menu.build(look, layer, |app: &mut App, _| app.menu = None));
     }
     let button = Button::new(PICK)
@@ -127,15 +125,12 @@ fn server_pick(app: &App) -> Option<El> {
         .muted()
         .menu_open(open)
         .build(look)
-        .pr(8.0);
-    Some(button.on_press(|app: &mut App, tx: &mut Tx| {
+        .pr(9.0);
+    Some(button.on_press(|app: &mut App, _: &mut Tx| {
         if app.menu(PICK).is_some() {
             app.menu = None;
             return;
         }
-        tx.read_presented(PICK, |app: &mut App, at, _| {
-            app.part_mut::<State>().trigger = at.map_or(0.0, |([_, _, width, _], _)| width);
-            app.open_menu(PICK, At::Key(PICK.into(), Side::Bottom));
-        });
+        app.open_menu(PICK, At::Key(PICK.into(), Side::Bottom));
     }))
 }

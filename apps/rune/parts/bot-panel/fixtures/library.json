@@ -1,0 +1,14 @@
+{
+  "docs": [
+    { "path": "/home/ada/.dray/bots/developer/docs/plan.md", "rel": "plan.md", "title": "December plan", "modified": "2025-12-28T10:00:00Z" },
+    { "path": "/home/ada/.dray/bots/developer/docs/marketing/weekly-review.md", "rel": "marketing/weekly-review.md", "modified": "2025-12-30T10:00:00Z" },
+    { "path": "/home/ada/.dray/bots/developer/docs/notes.txt", "rel": "notes.txt", "modified": "2025-12-20T10:00:00Z" }
+  ],
+  "items": [
+    { "id": "l1", "kind": "link", "target": "http://100.66.247.24:4401/", "added": "2025-12-29T10:00:00Z" },
+    { "id": "l2", "kind": "link", "target": "https://example.com/dash", "title": "Dashboard", "added": "2025-12-27T10:00:00Z" },
+    { "id": "f1", "kind": "file", "target": "/home/ada/shots/chart.png", "added": "2025-12-26T10:00:00Z" },
+    { "id": "f2", "kind": "file", "target": "/home/ada/shots/a very long recording of the whole onboarding from the first launch to the first merged pull request.mp4", "added": "2025-12-25T10:00:00Z" }
+  ],
+  "pinned": ["item:l2", "doc:plan.md"]
+}

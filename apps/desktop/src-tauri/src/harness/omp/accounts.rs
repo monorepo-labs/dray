@@ -17,7 +17,7 @@ use crate::harness::pi::{rpc::PiClient, rpc::HANDSHAKE_TIMEOUT, shutdown};
 /// One row per signed-in provider.
 pub async fn rows() -> Result<Vec<Account>> {
     let (mut child, client) = match super::spawn_probe(None, "sign-ins").await {
-        Err(error) if error.is::<super::NoModel>() => return Ok(Vec::new()),
+        Err(error) if error.downcast_ref::<super::NoModel>().is_some_and(|none| !none.locked) => return Ok(Vec::new()),
         spawned => spawned?,
     };
     let rows = read_rows(&client).await;
@@ -82,7 +82,7 @@ fn row(id: String, name: String, accounts: &[Value]) -> Account {
 
 /// Removes every credential omp stores for `provider`.
 pub async fn sign_out(provider: &str) -> Result<()> {
-    let (mut child, client) = super::spawn_probe(None, "sign-ins").await?;
+    let (mut child, client) = super::spawn_to_sign_out().await?;
     let result = async {
         let listed = client
             .request_within("get_logout_accounts", json!({"providerId": provider}), HANDSHAKE_TIMEOUT)

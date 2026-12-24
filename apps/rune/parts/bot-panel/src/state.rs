@@ -1,0 +1,457 @@
+//! What the panel holds of the bot on screen, and how it is kept current
+//! (`useLibrary.ts`, `useRoutines.ts`, and what `MorePanel.tsx` remembers).
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use rune::TextEdit;
+use ui_base::dray_core::routines::Routine;
+use ui_base::dray_core::store::SessionStatus;
+use ui_base::{App, Page, Value, error_text, json};
+
+pub use crate::library::Group;
+use crate::library::{self, Entry, Library};
+use crate::runs;
+
+/// Both lists are read again this often, which is a reconnect's catch-up.
+const EVERY: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
+pub struct State {
+    /// The bot these lists are of. Empty outside a bot's chat.
+    pub bot: String,
+    session: String,
+    /// A page stands where the panel was, and what it remembered is dropped.
+    away: bool,
+    busy: bool,
+    pub library: Library,
+    pub library_error: Option<String>,
+    pub routines: Vec<Routine>,
+    pub routines_error: Option<String>,
+    pub shelf: Shelf,
+    /// The order the cards were first drawn in, by routine id.
+    rank: Option<HashMap<String, usize>>,
+    /// The routine last opened. Kept over a switch of bot, so coming back finds it.
+    open_routine: Option<String>,
+    pub details: Option<Details>,
+    /// The session and the entry of the doc last opened, kept the same way.
+    open_doc: Option<(String, String)>,
+    reading: Option<Reading>,
+    pub doc_error: Option<String>,
+    /// Docs read so far, by [`doc_store`] key and path.
+    pub docs: HashMap<(String, String), String>,
+}
+
+/// What the Library section remembers while it is drawn.
+#[derive(Default)]
+pub struct Shelf {
+    pub filter: Option<Group>,
+    /// The search box, while it is open.
+    pub query: Option<TextEdit>,
+    /// Rows shown, by chat.
+    pub shown: HashMap<String, usize>,
+}
+
+/// One read of a doc. A new one is due when any of it moves.
+#[derive(Clone, PartialEq)]
+struct Reading {
+    store: String,
+    path: String,
+    at: String,
+    again: u32,
+}
+
+/// A routine being read and edited.
+pub struct Details {
+    pub id: String,
+    pub name: Field,
+    pub prompt: Field,
+    pub saving: bool,
+}
+
+/// A draft that follows the server's text until the reader changes it.
+pub struct Field {
+    pub edit: TextEdit,
+    from: String,
+    /// Typed in, even if it reads as it did again.
+    touched: bool,
+}
+
+impl Field {
+    fn new(text: &str) -> Field {
+        Field {
+            edit: TextEdit::new(text),
+            from: text.into(),
+            touched: false,
+        }
+    }
+
+    fn follow(&mut self, text: &str) {
+        if self.from != text && !self.touched {
+            *self = Field::new(text);
+        }
+    }
+
+    fn note(&mut self) {
+        self.touched |= self.edit.text != self.from;
+    }
+}
+
+/// The key a chat's Library files the doc it has open under (`libraryDocKey`),
+/// so its draft draws no chip in the Docs tab.
+pub fn doc_store(session: &str) -> String {
+    format!("library\n{session}")
+}
+
+pub fn state(app: &App) -> &State {
+    app.part::<State>().expect("made in init")
+}
+
+/// The panel's state, where `session` is a chat of the bot it is of.
+pub fn of<'a>(app: &'a App, session: &str) -> Option<&'a State> {
+    let state = state(app);
+    let bot = bot_of(app, session);
+    (!bot.is_empty() && bot == state.bot).then_some(state)
+}
+
+fn bot_of(app: &App, session: &str) -> String {
+    let item = app.store.session(session);
+    let bot = item.and_then(|i| app.store.bot_at(&i.cwd));
+    bot.map(|b| b.id.clone()).unwrap_or_default()
+}
+
+impl State {
+    /// The routine whose details stand over the tab.
+    pub fn open_routine(&self) -> Option<&Routine> {
+        let id = self.open_routine.as_ref()?;
+        self.routines.iter().find(|r| r.id == *id)
+    }
+
+    /// The doc standing over the tab in `session`.
+    pub fn open_doc(&self, session: &str) -> Option<Entry> {
+        let (of, key) = self.open_doc.as_ref()?;
+        if of != session {
+            return None;
+        }
+        library::entries(&self.library).into_iter().find(|e| e.key == *key)
+    }
+
+    /// The routines as listed: active over paused, as they stood when first
+    /// drawn, or a switch would move its own row out from under the pointer.
+    pub fn ranked(&self) -> Vec<&Routine> {
+        let at = |r: &Routine| {
+            let rank = self.rank.as_ref();
+            rank.and_then(|rank| rank.get(&r.id).copied())
+                .unwrap_or(rank.map_or(0, HashMap::len) + r.paused as usize)
+        };
+        let mut list: Vec<_> = self.routines.iter().collect();
+        list.sort_by_key(|r| at(r));
+        list
+    }
+
+    /// Ranks the cards as they come on screen, forgets the ranking as they
+    /// leave, and keeps an open routine's fields current.
+    fn settle(&mut self) {
+        if self.away {
+            self.open_routine = None;
+            self.open_doc = None;
+        }
+        if let Some(open) = self.open_routine().cloned() {
+            self.rank = None;
+            self.shelf = Shelf::default();
+            match self.details.as_mut().filter(|d| d.id == open.id) {
+                Some(d) => {
+                    d.name.follow(&open.name);
+                    d.prompt.follow(&open.prompt);
+                }
+                None => {
+                    self.details = Some(Details {
+                        name: Field::new(&open.name),
+                        prompt: Field::new(&open.prompt),
+                        id: open.id,
+                        saving: false,
+                    });
+                }
+            }
+            return;
+        }
+        self.details = None;
+        if self.away || self.routines.is_empty() {
+            self.rank = None;
+        } else if self.rank.is_none() {
+            let mut list: Vec<_> = self.routines.iter().collect();
+            list.sort_by_key(|r| r.paused);
+            self.rank = Some(list.iter().enumerate().map(|(i, r)| (r.id.clone(), i)).collect());
+        }
+        if self.away || (self.library.docs.is_empty() && self.library.items.is_empty()) {
+            self.shelf = Shelf::default();
+        }
+    }
+}
+
+/// Starts the minute's tick.
+pub fn start(app: &mut App) {
+    app.part_mut::<State>();
+    let Some(handle) = app.handle() else { return };
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(EVERY);
+            handle.update(|app, _| read_all(app));
+        }
+    });
+}
+
+/// Catches up with the chat on screen. Answers whether anything moved.
+pub fn look(app: &mut App) -> bool {
+    let session = app.nav.session.clone().filter(|_| app.nav.page != Page::NewTask);
+    let session = session.unwrap_or_default();
+    // Settings and the new-bot dialog stand over the panel; these take its place.
+    let away = session.is_empty() || matches!(app.nav.page, Page::Issues | Page::Pulls);
+    let bot = bot_of(app, &session);
+    let entered = runs::enter(app, if away || bot.is_empty() { "" } else { &session });
+    let busy = app.store.status_of(&session) == SessionStatus::InProgress;
+    let state = app.part_mut::<State>();
+    if let Some(d) = &mut state.details {
+        d.name.note();
+        d.prompt.note();
+    }
+    let turned = state.away != away;
+    state.away = away;
+    let ended = state.busy && !busy;
+    state.busy = busy;
+    let moved = state.session != session;
+    state.session = session;
+    let changed = state.bot != bot;
+    if changed {
+        state.bot = bot;
+        state.library = Library::default();
+        state.library_error = None;
+        state.routines.clear();
+        state.routines_error = None;
+        state.settle();
+        read_all(app);
+    } else if ended {
+        // A turn's end is when its docs land.
+        read_library(app);
+    }
+    if turned {
+        app.part_mut::<State>().settle();
+    }
+    if moved || turned {
+        app.part_mut::<State>().reading = None;
+        read_doc(app);
+    }
+    entered || changed || moved || turned
+}
+
+pub fn read_all(app: &mut App) {
+    read_library(app);
+    read_routines(app, |_| {});
+}
+
+pub fn read_library(app: &mut App) {
+    let bot = state(app).bot.clone();
+    if bot.is_empty() {
+        return;
+    }
+    app.call("list_library", json!({ "botId": bot }), move |app, reply, _| {
+        let library = reply.ok().and_then(|v| serde_json::from_value(v).ok());
+        let state = app.part_mut::<State>();
+        // A reply for the bot before must not land in this one's list.
+        if let Some(library) = library
+            && state.bot == bot
+        {
+            state.library = library;
+            state.settle();
+            read_doc(app);
+        }
+    });
+}
+
+/// `then` runs once the list has landed, or failed to.
+pub fn read_routines(app: &mut App, then: impl FnOnce(&mut State) + Send + 'static) {
+    let bot = state(app).bot.clone();
+    if bot.is_empty() {
+        return;
+    }
+    app.call("list_routines", json!({ "botId": bot }), move |app, reply, _| {
+        let routines = reply.ok().and_then(|v| serde_json::from_value(v).ok());
+        let state = app.part_mut::<State>();
+        if state.bot != bot {
+            return;
+        }
+        if let Some(routines) = routines {
+            state.routines = routines;
+        }
+        state.settle();
+        then(state);
+    });
+}
+
+fn failed(what: &str, reply: Result<Value, Value>) -> Option<String> {
+    reply.err().map(|e| format!("{what}: {}", error_text(&e)))
+}
+
+/// Pins or removes, saying why where it fails, then reads the list again.
+fn change_library(app: &mut App, cmd: &str, mut args: Value, what: &'static str) {
+    let bot = state(app).bot.clone();
+    args["botId"] = bot.clone().into();
+    app.call(cmd, args, move |app, reply, _| {
+        let state = app.part_mut::<State>();
+        if state.bot == bot {
+            state.library_error = failed(what, reply);
+            read_library(app);
+        }
+    });
+}
+
+pub fn pin(app: &mut App, key: &str, pinned: bool) {
+    let what = if pinned { "Couldn't pin it" } else { "Couldn't unpin it" };
+    change_library(app, "set_library_pinned", json!({ "key": key, "pinned": pinned }), what);
+}
+
+pub fn remove_item(app: &mut App, id: &str) {
+    change_library(app, "remove_library_item", json!({ "id": id }), "Couldn't remove it");
+}
+
+fn change_routine(
+    app: &mut App,
+    cmd: &str,
+    args: Value,
+    what: &'static str,
+    then: impl FnOnce(&mut State, bool) + Send + 'static,
+) {
+    let bot = state(app).bot.clone();
+    app.call(cmd, args, move |app, reply, _| {
+        let state = app.part_mut::<State>();
+        if state.bot == bot {
+            let ok = reply.is_ok();
+            state.routines_error = failed(what, reply);
+            read_routines(app, move |state| then(state, ok));
+        }
+    });
+}
+
+pub fn pause(app: &mut App, id: &str, paused: bool) {
+    let what = if paused {
+        "Couldn't pause it"
+    } else {
+        "Couldn't resume it"
+    };
+    change_routine(
+        app,
+        "set_routine_paused",
+        json!({ "id": id, "paused": paused }),
+        what,
+        |_, _| {},
+    );
+}
+
+pub fn delete(app: &mut App, id: &str) {
+    change_routine(
+        app,
+        "delete_routine",
+        json!({ "id": id }),
+        "Couldn't delete it",
+        |_, _| {},
+    );
+}
+
+pub fn save(app: &mut App) {
+    let Some(d) = app.part_mut::<State>().details.as_mut().filter(|d| !d.saving) else {
+        return;
+    };
+    d.saving = true;
+    let id = d.id.clone();
+    let args = json!({ "id": id, "name": d.name.edit.text, "prompt": d.prompt.edit.text });
+    change_routine(app, "update_routine", args, "Couldn't save it", move |state, ok| {
+        if let Some(d) = state.details.as_mut().filter(|d| d.id == id) {
+            d.saving = false;
+            if ok {
+                discard(state);
+            }
+        }
+    });
+}
+
+/// Puts the server's own text back in both fields.
+pub fn discard(state: &mut State) {
+    let Some(r) = state.open_routine().cloned() else { return };
+    if let Some(d) = &mut state.details {
+        d.name = Field::new(&r.name);
+        d.prompt = Field::new(&r.prompt);
+    }
+}
+
+pub fn open_routine(app: &mut App, id: Option<&str>) {
+    let state = app.part_mut::<State>();
+    state.open_routine = id.map(Into::into);
+    state.details = None;
+    state.settle();
+}
+
+pub fn open_doc(app: &mut App, session: &str, key: Option<&str>) {
+    let state = app.part_mut::<State>();
+    state.open_doc = key.map(|key| (session.into(), key.into()));
+    state.reading = None;
+    read_doc(app);
+}
+
+/// Reads the open doc again, moved or not.
+pub fn reload_doc(app: &mut App) {
+    if let Some(reading) = &mut app.part_mut::<State>().reading {
+        reading.again += 1;
+    }
+    let again = state(app).reading.clone();
+    if let Some(reading) = again {
+        ask_doc(app, reading);
+    }
+}
+
+/// Reads the open doc where the Library has seen its file move, which keeps
+/// one the bot rewrites current with no watcher of its own.
+fn read_doc(app: &mut App) {
+    let state = app.part_mut::<State>();
+    let session = state.session.clone();
+    let Some(entry) = state.open_doc(&session).filter(|_| state.open_routine().is_none()) else {
+        state.reading = None;
+        return;
+    };
+    let next = Reading {
+        store: doc_store(&session),
+        path: entry.target,
+        at: entry.at,
+        again: state.reading.as_ref().map_or(0, |r| r.again),
+    };
+    if state.reading.as_ref() == Some(&next) {
+        return;
+    }
+    if state.reading.is_none() {
+        state.doc_error = None;
+    }
+    state.reading = Some(next.clone());
+    ask_doc(app, next);
+}
+
+fn ask_doc(app: &mut App, reading: Reading) {
+    app.call("read_doc", json!({ "path": reading.path }), move |app, reply, _| {
+        let state = app.part_mut::<State>();
+        if state.reading.as_ref() != Some(&reading) {
+            return;
+        }
+        match reply {
+            Ok(text) => {
+                let text = text.as_str().unwrap_or_default().to_string();
+                state.doc_error = None;
+                state.docs.insert((reading.store, reading.path), text);
+            }
+            Err(e) => state.doc_error = Some(error_text(&e)),
+        }
+    });
+}
+
+/// Drops what a deleted session's docs held.
+pub fn forget(app: &mut App, session: &str) {
+    let store = doc_store(session);
+    app.part_mut::<State>().docs.retain(|(s, _), _| *s != store);
+}

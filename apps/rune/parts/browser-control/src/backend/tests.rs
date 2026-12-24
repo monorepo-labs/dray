@@ -1,0 +1,715 @@
+use std::sync::mpsc;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use dray_proto::{BrowserAction, Locator};
+
+use super::*;
+use ui_base::pages::Done;
+
+/// A browser that keeps tabs and writes down what it was asked.
+#[derive(Default)]
+struct Fake {
+    tabs: Vec<Tab>,
+    said: Vec<(i32, String)>,
+    /// DevTools calls it was told not to answer.
+    unanswered: Vec<Done>,
+    hang: BTreeSet<i32>,
+    /// Tabs whose document a whole-page picture has moved.
+    moved: BTreeSet<i32>,
+    /// How big a page says it is.
+    size: HashMap<i32, String>,
+    /// How big it was last asked to be.
+    asked: HashMap<i32, String>,
+    /// What befalls a tab at its nth picture from here.
+    trouble: HashMap<i32, (u32, Trouble)>,
+    next: i32,
+}
+
+type Work = Box<dyn FnOnce(&mut Fake) + Send>;
+
+#[derive(Clone, Copy)]
+enum Trouble {
+    /// The engine never answers it.
+    Lost,
+    Refused,
+    /// It is answered, and then the tab has another document.
+    Left,
+}
+
+/// What the verbs did, and a way onto the thread that does it.
+struct World {
+    jobs: mpsc::Sender<Work>,
+    events: Arc<Mutex<Vec<(&'static str, Value)>>>,
+}
+
+/// One for the whole run, as the statics under test are. Every test has a
+/// session of its own.
+static WORLD: LazyLock<World> = LazyLock::new(|| {
+    let home = std::env::temp_dir().join(format!("browser-control-{}", std::process::id()));
+    // SAFETY: the first thing any test here does, before a thread of ours reads it.
+    unsafe { std::env::set_var("DRAY_HOME", &home) };
+    let (jobs, inbox) = mpsc::channel::<Work>();
+    std::thread::spawn(move || {
+        let mut fake = Fake::default();
+        for job in inbox {
+            job(&mut fake);
+            refresh(&fake);
+        }
+    });
+    let events: Arc<Mutex<Vec<_>>> = Arc::default();
+    let raised = events.clone();
+    let poster = Mutex::new(jobs.clone());
+    connect(Ui {
+        post: Box::new(move |job| {
+            let _ = held(&poster).send(Box::new(move |fake| {
+                job(fake);
+            }));
+        }),
+        emit: Box::new(move |event, payload| held(&raised).push((event, payload))),
+    });
+    World { jobs, events }
+});
+
+impl World {
+    /// Runs `f` on the UI thread and waits for it.
+    fn with<R: Send + 'static>(&self, f: impl FnOnce(&mut Fake) -> R + Send + 'static) -> R {
+        let (tx, rx) = mpsc::channel();
+        self.jobs.send(Box::new(move |fake| drop(tx.send(f(fake))))).unwrap();
+        let answer = rx.recv().unwrap();
+        // The refresh comes after the job, so one more has to have run.
+        let (tx, rx) = mpsc::channel();
+        self.jobs.send(Box::new(move |_| tx.send(()).unwrap())).unwrap();
+        rx.recv().unwrap();
+        answer
+    }
+
+    /// A loaded tab, `more` changed.
+    fn tab(&self, session: &str, more: impl FnOnce(&mut Tab) + Send + 'static) -> i32 {
+        let session = session.to_string();
+        self.with(move |fake| {
+            let id = fake.add(&session, "https://a.test/");
+            let tab = fake.tabs.iter_mut().find(|t| t.id == id).unwrap();
+            tab.loading = false;
+            more(tab);
+            id
+        })
+    }
+
+    fn said(&self, id: i32) -> Vec<String> {
+        self.with(move |fake| fake.said.iter().filter(|s| s.0 == id).map(|s| s.1.clone()).collect())
+    }
+
+    fn events(&self, name: &str, session: &str) -> Vec<Value> {
+        held(&self.events)
+            .iter()
+            .filter(|(event, payload)| *event == name && payload["sessionId"] == session)
+            .map(|(_, payload)| payload.clone())
+            .collect()
+    }
+}
+
+impl Fake {
+    fn add(&mut self, session: &str, url: &str) -> i32 {
+        self.next += 1;
+        self.tabs
+            .iter_mut()
+            .filter(|t| t.session == session)
+            .for_each(|t| t.active = false);
+        self.tabs.push(Tab {
+            id: self.next,
+            session: session.into(),
+            url: url.into(),
+            title: "A".into(),
+            loading: true,
+            active: true,
+            ..Tab::default()
+        });
+        self.next
+    }
+
+    fn say(&mut self, id: i32, what: impl Into<String>) {
+        self.said.push((id, what.into()));
+    }
+
+    /// Loading reads true for a moment, as a real page's does.
+    fn load(&mut self, id: i32) {
+        self.tabs
+            .iter_mut()
+            .filter(|t| t.id == id)
+            .for_each(|t| t.loading = true);
+        let jobs = WORLD.jobs.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            let _ = jobs.send(Box::new(move |fake| {
+                for tab in fake.tabs.iter_mut().filter(|t| t.id == id) {
+                    (tab.loading, tab.waking) = (false, false);
+                }
+            }));
+        });
+    }
+}
+
+impl Pages for Fake {
+    fn tabs(&self) -> Vec<Tab> {
+        self.tabs.clone()
+    }
+
+    fn open(&mut self, session: &str, url: &str, tab: Option<i32>) -> Result<(), String> {
+        if url.contains("refused") {
+            return Err("no room for a tab".into());
+        }
+        let id = tab.unwrap_or_else(|| self.add(session, url));
+        for tab in self.tabs.iter_mut().filter(|t| t.id == id) {
+            (tab.url, tab.discarded) = (url.into(), false);
+        }
+        self.say(id, format!("open {url}"));
+        self.load(id);
+        Ok(())
+    }
+
+    fn close(&mut self, id: i32) {
+        self.tabs.retain(|t| t.id != id);
+    }
+
+    fn activate(&mut self, id: i32) {
+        let session = self.tabs.iter().find(|t| t.id == id).unwrap().session.clone();
+        for tab in self.tabs.iter_mut().filter(|t| t.session == session) {
+            tab.active = tab.id == id;
+        }
+    }
+
+    fn nav(&mut self, id: i32, verb: &str) {
+        self.say(id, verb);
+        self.load(id);
+    }
+
+    fn discard(&mut self, id: i32) {
+        self.tabs
+            .iter_mut()
+            .filter(|t| t.id == id)
+            .for_each(|t| t.discarded = true);
+    }
+
+    fn wake(&mut self, id: i32) {
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == id && t.discarded) {
+            (tab.discarded, tab.waking) = (false, true);
+            self.say(id, "wake");
+            self.load(id);
+        }
+    }
+
+    fn zoom(&mut self, id: i32, percent: u32) -> Result<(), String> {
+        self.say(id, format!("zoom {percent}"));
+        Ok(())
+    }
+
+    fn cdp(&mut self, id: i32, method: &str, params: Value, done: Done) {
+        self.say(id, method);
+        if self.hang.contains(&id) {
+            return self.unanswered.push(done);
+        }
+        if method == "Page.captureScreenshot"
+            && let Some((left, trouble)) = self.trouble.get_mut(&id)
+        {
+            *left -= 1;
+            let trouble = *trouble;
+            if *left == 0 {
+                self.trouble.remove(&id);
+                match trouble {
+                    Trouble::Lost => return self.unanswered.push(done),
+                    Trouble::Refused => return done(Err("no".into())),
+                    Trouble::Left => drop(self.moved.remove(&id)),
+                }
+            }
+        }
+        let script = params["expression"].as_str().unwrap_or_default().to_string();
+        let value = |v: Value| Ok(json!({ "result": { "value": v } }));
+        done(match method {
+            "Page.captureScreenshot" => Ok(json!({ "data": TWO_BY_TWO })),
+            "Runtime.evaluate" if script.contains("const close = ") => {
+                self.moved.insert(id);
+                self.say(id, "opened");
+                value(json!(true))
+            }
+            "Runtime.evaluate" if script.contains("mark.close()") => {
+                self.say(id, "closed");
+                value(json!(self.moved.remove(&id)))
+            }
+            "Runtime.evaluate" if script.contains("scrollHeight") && script.contains("across") => {
+                value(json!({ "width": 4, "height": 4, "screen": 2, "across": 2, "down": 2 }))
+            }
+            "Runtime.evaluate" if script.starts_with("[innerWidth") => value(json!(self.size.get(&id))),
+            "Runtime.evaluate" if script.contains("mark.move(") => value(json!(self.moved.contains(&id))),
+            // Where a click finds its element.
+            "Runtime.evaluate" if params["expression"].as_str().unwrap().contains("elementFromPoint") => {
+                Ok(json!({ "result": { "value": { "x": 4, "y": 5 } } }))
+            }
+            _ => Ok(json!({ "result": { "value": true } })),
+        });
+    }
+
+    /// The page only says so later, as a real one does.
+    fn lay_out(&mut self, id: i32, size: Option<Size>) {
+        self.size.entry(id).or_insert_with(|| "pane".into());
+        let asked = size.map_or("pane".into(), |s| format!("{}x{}", s.width, s.height));
+        self.asked.insert(id, asked);
+        let jobs = WORLD.jobs.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(120));
+            // The last size asked for, whichever thread gets here first.
+            let _ = jobs.send(Box::new(move |fake| {
+                fake.size.insert(id, fake.asked[&id].clone());
+            }));
+        });
+        self.say(
+            id,
+            match size {
+                Some(s) => format!("size {}x{}@{}", s.width, s.height, s.scale),
+                None => "size of the pane".into(),
+            },
+        );
+    }
+
+    fn keep_live(&mut self, id: i32, on: bool) {
+        self.say(id, format!("live {on}"));
+    }
+
+    fn hold_frame(&mut self, id: i32, on: bool) {
+        self.say(id, format!("hold {on}"));
+    }
+
+    fn close_session(&mut self, session: &str) {
+        self.tabs.retain(|t| t.session != session);
+    }
+}
+
+/// A PNG of a 2×2 screen.
+const TWO_BY_TWO: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4nGMQAAMGBTAAAAaeASF4FLjKAAAAAElFTkSuQmCC";
+
+fn session() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+async fn verb(session: &str, action: BrowserAction) -> Result<String, String> {
+    let step = BrowserRequest {
+        session_id: session.into(),
+        action,
+    };
+    match run(step).await {
+        Response::Browser { output, .. } => Ok(output),
+        Response::Error { message, .. } => Err(message),
+        other => panic!("not a browser's answer: {other:?}"),
+    }
+}
+
+/// `verb`, on the runtime the app runs them on.
+fn step(session: &str, action: BrowserAction) -> Result<String, String> {
+    LazyLock::force(&WORLD);
+    VERBS.block_on(verb(session, action))
+}
+
+fn target(css: &str) -> Locator {
+    Locator::Target { target: css.into() }
+}
+
+#[test]
+fn open_answers_the_loaded_page_and_marks_its_tab() {
+    let s = session();
+    let url = "https://a.test/one".to_string();
+    assert_eq!(
+        step(&s, BrowserAction::Open { url }),
+        Ok("A — https://a.test/one".into())
+    );
+    let driven = WORLD.events("browser_driven", &s);
+    let tab = tabs_of(&s)[0].id;
+    assert_eq!(
+        (driven[0]["verb"].as_str(), &driven[0]["tab"]),
+        (Some("open"), &json!(tab))
+    );
+    let last = driven.last().unwrap();
+    assert_eq!((&last["verb"], &last["run"]), (&Value::Null, &driven[0]["run"]));
+}
+
+#[test]
+fn an_open_that_fails_says_why() {
+    let url = "https://refused.test".to_string();
+    assert_eq!(
+        step(&session(), BrowserAction::Open { url }),
+        Err("no room for a tab".into())
+    );
+}
+
+#[test]
+fn two_tabs_opened_at_once_are_two() {
+    let s = session();
+    LazyLock::force(&WORLD);
+    let new = |n: u32| BrowserAction::TabNew {
+        url: Some(format!("https://a.test/{n}")),
+    };
+    let (one, two) = VERBS.block_on(async { tokio::join!(verb(&s, new(1)), verb(&s, new(2))) });
+    let (one, two) = (one.unwrap(), two.unwrap());
+    assert!(one.ends_with("/1") && two.ends_with("/2"), "{one} {two}");
+    assert_eq!(tabs_of(&s).len(), 2);
+}
+
+#[test]
+fn a_click_wakes_the_page_first_and_lets_it_go_after() {
+    let s = session();
+    let id = WORLD.tab(&s, |_| {});
+    step(&s, BrowserAction::Click { at: target("a") }).unwrap();
+    let said = WORLD.said(id);
+    let clicks = "Input.dispatchMouseEvent";
+    assert_eq!(
+        said,
+        ["live true", "Runtime.evaluate", clicks, clicks, clicks, "live false"]
+    );
+}
+
+#[test]
+fn a_tab_of_another_task_is_neither_closed_nor_shown() {
+    let (mine, theirs) = (session(), session());
+    WORLD.tab(&mine, |_| {});
+    let id = WORLD.tab(&theirs, |_| {});
+    let refused = format!("no tab {id} in this session; `dray browser tab` lists them");
+    assert_eq!(
+        step(&mine, BrowserAction::TabClose { id: Some(id) }),
+        Err(refused.clone())
+    );
+    assert_eq!(step(&mine, BrowserAction::TabSwitch { id }), Err(refused));
+    assert_eq!(tabs_of(&theirs).len(), 1);
+}
+
+#[test]
+fn a_screenshot_is_taken_behind_the_frame_on_screen() {
+    let s = session();
+    let id = WORLD.tab(&s, |t| t.shown = true);
+    let (width, height) = (390, 844);
+    step(&s, BrowserAction::SetViewport { width, height }).unwrap();
+    let path = step(
+        &s,
+        BrowserAction::Screenshot {
+            path: None,
+            full: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), STANDARD.decode(TWO_BY_TWO).unwrap());
+    // How often it asks whether the page has its new size is no matter.
+    let said = WORLD.said(id).into_iter().filter(|s| s != "Runtime.evaluate");
+    let (live, said): (Vec<_>, Vec<_>) = said.partition(|s| s.starts_with("live"));
+    let want = [
+        "hold true",
+        "size 390x844@1",
+        "Page.captureScreenshot",
+        "size of the pane",
+        "hold false",
+    ];
+    assert_eq!(live, ["live true", "live false"]);
+    assert_eq!(said, want);
+    let shots = WORLD.events("browser_shooting", &s);
+    assert_eq!((&shots[0]["shooting"], &shots[0]["tab"]), (&json!(true), &json!(id)));
+    assert_eq!(
+        (&shots[1]["shooting"], &shots[1]["shot"]),
+        (&json!(false), &shots[0]["shot"])
+    );
+}
+
+#[test]
+fn a_tab_closing_answers_the_verb_waiting_on_it() {
+    let s = session();
+    let id = WORLD.tab(&s, |_| {});
+    WORLD.with(move |fake| fake.hang.insert(id));
+    let js = "1".to_string();
+    let close = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        ask(move |pages| pages.close(id)).await
+    };
+    let (answer, _) = VERBS.block_on(async { tokio::join!(verb(&s, BrowserAction::Eval { js }), close) });
+    assert_eq!(answer, Err("the tab closed before answering".into()));
+}
+
+#[test]
+fn a_verb_wakes_a_discarded_tab_and_its_console_starts_empty() {
+    let s = session();
+    let id = WORLD.tab(&s, |_| {});
+    logged(id, true, "before".into());
+    WORLD.with(move |fake| fake.discard(id));
+    assert!(
+        step(&s, BrowserAction::Tabs)
+            .unwrap()
+            .ends_with("(discarded, reloads when used)")
+    );
+    assert_eq!(step(&s, BrowserAction::Console), Ok("nothing logged".into()));
+    assert_eq!(WORLD.said(id), ["wake"]);
+    logged(id, true, "after".into());
+    logged(id, false, "said".into());
+    assert_eq!(step(&s, BrowserAction::Console), Ok("[error] after\n[log] said".into()));
+}
+
+#[test]
+fn a_page_the_pane_is_waking_is_waited_for() {
+    let s = session();
+    let id = WORLD.tab(&s, |t| (t.loading, t.waking) = (true, true));
+    WORLD.with(move |fake| fake.load(id));
+    step(&s, BrowserAction::Eval { js: "1".into() }).unwrap();
+    assert!(!tab(id).unwrap().waking);
+}
+
+#[test]
+fn a_new_page_takes_back_a_capture_the_old_one_held() {
+    let s = session();
+    let id = WORLD.tab(&s, |_| {});
+    WORLD.with(move |fake| fake.trouble.insert(id, (1, Trouble::Lost)));
+    let gone = async {
+        while pictures(id) < 1 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        navigated(id);
+    };
+    let shot = BrowserAction::Screenshot {
+        path: None,
+        full: false,
+    };
+    let (answer, ()) = VERBS.block_on(async { tokio::join!(verb(&s, shot), gone) });
+    assert_eq!(answer, Err("the page navigated mid-capture".into()));
+}
+
+#[test]
+fn settling_a_task_closes_its_tabs_alone() {
+    let (settled, other) = (session(), session());
+    WORLD.tab(&settled, |_| {});
+    WORLD.tab(&other, |_| {});
+    close_session(&settled);
+    WORLD.with(|_| ());
+    assert_eq!((tabs_of(&settled).len(), tabs_of(&other).len()), (0, 1));
+}
+
+#[test]
+fn zeros_are_no_size() {
+    let unset = json!({ "width": 0, "height": 0, "deviceScaleFactor": 0, "mobile": false });
+    assert_eq!(size_of(&unset), None);
+    let film = json!({ "width": 1440, "height": 900, "deviceScaleFactor": 2, "mobile": false });
+    let size = Size {
+        width: 1440,
+        height: 900,
+        scale: 2.0,
+    };
+    assert_eq!(size_of(&film), Some(size));
+}
+
+#[test]
+fn only_a_quiet_tab_long_unseen_is_discarded() {
+    let start = Instant::now();
+    let later = start + DISCARD_AFTER;
+    let tab = |id: i32| Tab {
+        id,
+        session: "s".into(),
+        ..Tab::default()
+    };
+    let tabs = [
+        tab(1),
+        Tab { shown: true, ..tab(2) },
+        Tab {
+            loading: true,
+            ..tab(3)
+        },
+        Tab { failed: true, ..tab(4) },
+        Tab {
+            discarded: true,
+            ..tab(5)
+        },
+        // A pop-up and its opener, both open.
+        tab(6),
+        Tab {
+            opener: Some(6),
+            ..tab(7)
+        },
+        // One whose opener went is an ordinary tab.
+        Tab {
+            opener: Some(99),
+            ..tab(8)
+        },
+        tab(9),
+    ];
+    let mut seen: HashMap<i32, Instant> = tabs.iter().map(|t| (t.id, start)).collect();
+    seen.insert(9, start + Duration::from_secs(1));
+    let due: Vec<i32> = idle(&tabs, &seen, later).map(|t| t.id).collect();
+    assert_eq!(due, [1, 8]);
+}
+
+#[test]
+fn a_call_the_engine_drops_fails_at_once() {
+    let s = session();
+    let id = WORLD.tab(&s, |_| {});
+    WORLD.with(move |fake| fake.hang.insert(id));
+    let lose = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        ask(move |pages| pages.cdp(id, "lost", Value::Null, Box::new(|_| ()))).await
+    };
+    let drop_them = || WORLD.jobs.send(Box::new(|fake| fake.unanswered.clear())).unwrap();
+    let js = "1".to_string();
+    let (answer, _) = VERBS.block_on(async {
+        tokio::join!(verb(&s, BrowserAction::Eval { js }), async {
+            lose.await.unwrap();
+            drop_them();
+        })
+    });
+    assert_eq!(answer, Err("the tab closed before answering".into()));
+}
+
+#[test]
+fn a_page_still_waking_reads_as_loading() {
+    let s = session();
+    let id = WORLD.tab(&s, |t| t.waking = true);
+    assert!(tab_state(id).unwrap().2);
+}
+
+const WHOLE: BrowserAction = BrowserAction::Screenshot { path: None, full: true };
+
+/// How many pictures the engine was asked for.
+fn pictures(id: i32) -> usize {
+    let said = WORLD.said(id);
+    said.iter().filter(|s| *s == "Page.captureScreenshot").count()
+}
+
+fn is_moved(id: i32) -> bool {
+    WORLD.with(move |fake| fake.moved.contains(&id))
+}
+
+#[test]
+fn a_page_wider_than_the_screen_is_pictured_whole_and_put_back() {
+    let s = session();
+    let id = WORLD.tab(&s, |_| {});
+    let path = step(&s, WHOLE).unwrap();
+    let png = std::fs::read(path).unwrap();
+    // One to settle the size, then two across and two down.
+    assert_eq!((&png[16..24], pictures(id)), (&[0, 0, 0, 4, 0, 0, 0, 4][..], 5));
+    assert!(!is_moved(id));
+}
+
+#[test]
+fn a_whole_page_picture_that_fails_puts_the_page_back() {
+    let s = session();
+    let id = WORLD.tab(&s, |_| {});
+    WORLD.with(move |fake| fake.trouble.insert(id, (3, Trouble::Refused)));
+    assert_eq!(step(&s, WHOLE), Err("no".into()));
+    assert_eq!(pictures(id), 3);
+    assert!(!is_moved(id));
+}
+
+#[test]
+fn a_whole_page_picture_stops_at_a_page_it_did_not_open() {
+    let s = session();
+    let id = WORLD.tab(&s, |_| {});
+    WORLD.with(move |fake| fake.trouble.insert(id, (3, Trouble::Left)));
+    assert_eq!(step(&s, WHOLE), Err("the page navigated mid-capture".into()));
+    assert_eq!(pictures(id), 3);
+}
+
+#[test]
+fn a_navigation_ends_a_whole_page_picture_and_what_it_was_waiting_on() {
+    let s = session();
+    let id = WORLD.tab(&s, |_| {});
+    WORLD.with(move |fake| fake.trouble.insert(id, (2, Trouble::Lost)));
+    let gone = async {
+        while pictures(id) < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        navigated(id);
+    };
+    let (answer, ()) = VERBS.block_on(async { tokio::join!(verb(&s, WHOLE), gone) });
+    assert_eq!(answer, Err("the page navigated mid-capture".into()));
+    let closed = || WORLD.said(id).iter().any(|s| s == "closed");
+    // The verb is answered at once, and the capture ends beside it.
+    for _ in 0..50 {
+        if closed() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(closed() && !is_moved(id));
+    assert_eq!(pictures(id), 2);
+}
+
+#[test]
+fn a_navigation_before_a_picture_starts_still_ends_it() {
+    let s = session();
+    let id = WORLD.tab(&s, |_| {});
+    let shot = full::begin(id);
+    full::stop(id);
+    let answer = VERBS.block_on(full::capture(shot));
+    assert_eq!(answer, Err("the page navigated mid-capture".into()));
+    assert_eq!(pictures(id), 0);
+}
+
+#[test]
+fn a_picture_ending_late_leaves_the_next_one_be() {
+    let s = session();
+    let id = WORLD.tab(&s, |_| {});
+    let old = full::begin(id);
+    let new = full::begin(id);
+    let ended = VERBS.block_on(full::capture(old));
+    assert!(ended.is_err());
+    assert!(VERBS.block_on(full::capture(new)).is_ok());
+}
+
+/// Does `before`, settles a session with a tab and a profile, does `then`, and
+/// answers whether the profile outlives the purge.
+fn keeps_profile(before: impl FnOnce(&str), then: impl FnOnce(&str)) -> bool {
+    let s = session();
+    WORLD.tab(&s, |_| {});
+    let profile = browser_dir().join(&s);
+    std::fs::create_dir_all(&profile).unwrap();
+    before(&s);
+    close_session(&s);
+    then(&s);
+    std::thread::sleep(PURGE_AFTER * 3);
+    profile.exists()
+}
+
+#[test]
+fn a_settled_tasks_profile_goes_unless_it_opened_a_page_again() {
+    assert!(!keeps_profile(|_| {}, |_| {}));
+    let on_its_way = |s: &str| {
+        let session = s.to_string();
+        let open = move |fake: &mut Fake| {
+            std::thread::sleep(Duration::from_millis(50));
+            fake.add(&session, "https://a.test/");
+        };
+        WORLD.jobs.send(Box::new(open)).unwrap();
+    };
+    assert!(!keeps_profile(on_its_way, |_| {}));
+    let again = |s: &str| {
+        let id = WORLD.tab(s, |_| {});
+        WORLD.with(move |fake| fake.close(id));
+    };
+    assert!(keeps_profile(|_| {}, again));
+}
+
+#[test]
+fn a_page_is_laid_out_once_it_says_so() {
+    let s = session();
+    let id = WORLD.tab(&s, |_| {});
+    WORLD.with(move |fake| fake.size.insert(id, "pane".into()));
+    let says = move || WORLD.with(move |fake| fake.size[&id].clone());
+    let lay = |size: Option<Size>| {
+        let (tx, rx) = mpsc::channel();
+        let since = Instant::now();
+        lay_out(id, size, move |_| tx.send(()).unwrap());
+        rx.recv().unwrap();
+        since.elapsed()
+    };
+    let phone = Some(Size {
+        width: 390,
+        height: 844,
+        scale: 1.0,
+    });
+    lay(phone);
+    assert_eq!(says(), "390x844");
+    // Already that size, so nothing to wait for.
+    assert!(lay(phone) < Duration::from_millis(100));
+    lay(None);
+    assert_eq!(says(), "pane");
+}

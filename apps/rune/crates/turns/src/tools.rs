@@ -429,6 +429,14 @@ pub fn argument(input: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The plan in a call that asks to have one approved.
+pub fn plan_asked<'a>(tool: &str, input: &'a Value) -> Option<&'a str> {
+    if !matches!(tool, "exit_plan_mode" | "ExitPlanMode") {
+        return None;
+    }
+    input.get("plan")?.as_str().filter(|plan| !plan.trim().is_empty())
+}
+
 /// Whether a failed call's error is the agent probing (a guessed path, a missing
 /// binary, a refusal), which the row reports without the red.
 pub fn routine_error(text: Option<&str>) -> bool {

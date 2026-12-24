@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use ui_base::{App, Reply, error_text};
 
 use crate::pictures::Pictures;
-use crate::{Installed, LOCAL, after, refresh};
+use crate::{Installed, LOCAL, refresh};
 
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -69,7 +69,7 @@ pub fn load(app: &mut App, server: &str, fresh: bool) {
     let read = market.reads;
     market.reading = Some(read);
     // A call lost to a reconnect would hold every later read, so it is given up on.
-    after(app, READ_TIMEOUT, move |app| {
+    app.after(READ_TIMEOUT, move |app, _| {
         // `String(new Error(…))`, which is how React shows it.
         let late = Err("Error: the server took too long".into());
         app.part_mut::<Market>().land(read, late);

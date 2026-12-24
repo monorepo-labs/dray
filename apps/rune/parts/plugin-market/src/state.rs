@@ -4,7 +4,7 @@ use std::time::Duration;
 use dray_core::byo_boat::market::PluginListing;
 use rune::Tx;
 use ui_base::App;
-use ui_plugins::{LOCAL, after, load};
+use ui_plugins::{LOCAL, load};
 
 /// The server menu's id, and its trigger's key.
 pub const PICK: &str = "plugin-market/server";
@@ -22,8 +22,6 @@ pub struct State {
     pub server: Option<String>,
     pub rows: HashMap<String, Row>,
     pub asking: Option<Asking>,
-    /// How wide the server menu's trigger was as it opened.
-    pub trigger: f32,
     pub copied: bool,
     copies: u64,
     retries: u64,
@@ -149,7 +147,7 @@ fn read(app: &mut App) {
 }
 
 fn retry(app: &App, turn: u64) {
-    after(app, RETRY, move |app| {
+    app.after(RETRY, move |app, _| {
         if !still_missing(app, turn) {
             return;
         }
@@ -176,7 +174,7 @@ pub fn copy(tx: &mut Tx, text: &str) {
         state.copied = true;
         state.copies += 1;
         let turn = state.copies;
-        after(app, COPIED, move |app| {
+        app.after(COPIED, move |app, _| {
             let state = app.part_mut::<State>();
             if state.copies == turn {
                 state.copied = false;

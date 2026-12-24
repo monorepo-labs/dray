@@ -1,4 +1,4 @@
-use rune::{El, Tx, col, row, text};
+use rune::{El, Tx, row, text};
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Dialog, Variant, spinner};
 use ui_base::{App, type_};
@@ -37,31 +37,22 @@ pub fn float(app: &App) {
         .font(type_::medium(type_::UI))
         .color(look.var("--popover-foreground"))
         .wrap();
-    let head = col()
-        .gap(6.0)
-        .child(
-            row()
-                .items_center()
-                .gap(8.0)
-                .child(listing_icon(app, listing))
-                .child(words.shrink()),
-        )
-        .child(
-            row()
-                .items_center()
-                .gap(4.0)
-                .child(
-                    text(by.clone())
-                        .font(type_::UI)
-                        .color(look.c.muted_foreground)
-                        .wrap()
-                        .shrink(),
-                )
-                .child(view),
-        );
-    let mut dialog = Dialog::new("plugin-market/dialog", title).description(by).head(head);
+    let heading = row()
+        .items_center()
+        .gap(8.0)
+        .child(listing_icon(app, listing))
+        .child(words.shrink());
+    let author = text(by.clone())
+        .font(type_::UI)
+        .color(look.c.muted_foreground)
+        .wrap()
+        .shrink();
+    let shown = row().items_center().gap(4.0).child(author).child(view);
+    let mut dialog = Dialog::new("plugin-market/dialog", title)
+        .heading(heading)
+        .described(by, shown);
     if asking.busy {
-        dialog = dialog.held();
+        dialog = dialog.held().no_cross();
     }
     if let Some(e) = asking.error.as_ref().filter(|e| !e.is_empty()) {
         dialog = dialog.child(text(e.clone()).font(type_::UI).color(look.c.destructive).wrap());

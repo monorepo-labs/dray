@@ -21,12 +21,3 @@ pub const LOCAL: &str = "local";
 pub fn market(app: &ui_base::App) -> Option<&Market> {
     app.part::<Market>()
 }
-
-/// Runs `f` on the UI thread after `wait`. Never in a snapshot, which has no clock.
-pub fn after(app: &ui_base::App, wait: std::time::Duration, f: impl FnOnce(&mut ui_base::App) + Send + 'static) {
-    let Some(handle) = app.handle() else { return };
-    std::thread::spawn(move || {
-        std::thread::sleep(wait);
-        handle.update(move |app, _| f(app));
-    });
-}

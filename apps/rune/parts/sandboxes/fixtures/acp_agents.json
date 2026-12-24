@@ -1,0 +1,26 @@
+[
+  {
+    "id": "kiro",
+    "label": "Kiro",
+    "command": "kiro",
+    "args": [
+      "acp"
+    ],
+    "env": {},
+    "version": "1.4.0",
+    "fromRegistry": true,
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgZmlsbD0iY3VycmVudENvbG9yIj48cGF0aCBkPSJNOCAxIDE1IDE0SDFaIi8+PC9zdmc+"
+  },
+  {
+    "id": "my-agent",
+    "label": "My agent",
+    "command": "my-agent",
+    "args": [
+      "acp"
+    ],
+    "env": {},
+    "version": null,
+    "fromRegistry": false,
+    "icon": null
+  }
+]
