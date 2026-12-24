@@ -421,16 +421,21 @@ fn hold_presses(frame: xlib::Window) {
 /// frame. Not to `view` itself: CEF passes focus on from there, after the
 /// press. The server is held throughout, so a closing tab's window cannot go
 /// between the look and the call: this connection has no error trap.
+///
+/// **At least a millisecond after the press, and even where the page already
+/// has focus.** A window manager may ask GTK to take focus for the same press,
+/// and GTK does so late, stamped with the press's own time. X drops a request
+/// older than the last focus change but not one from the same millisecond,
+/// which took the page's focus back one click in twenty.
 unsafe fn focus_tab(display: *mut xlib::Display, frame: xlib::Window, view: xlib::Window) {
+    std::thread::sleep(Duration::from_millis(2));
     xlib::XGrabServer(display);
     if children(display, frame).contains(&view) {
         let page = children(display, view).last().copied().unwrap_or(view);
-        let (mut focus, mut revert) = (0, 0);
-        xlib::XGetInputFocus(display, &mut focus, &mut revert);
         let mut attrs: xlib::XWindowAttributes = std::mem::zeroed();
         let shown = xlib::XGetWindowAttributes(display, page, &mut attrs) != 0
             && attrs.map_state == xlib::IsViewable;
-        if shown && focus != page {
+        if shown {
             xlib::XSetInputFocus(display, page, xlib::RevertToParent, xlib::CurrentTime);
         }
     }
