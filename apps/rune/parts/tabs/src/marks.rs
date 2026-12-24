@@ -1,7 +1,7 @@
 //! The strip's icons and keycaps.
 
 use rune::{Color, El, Icon, icon, row, text};
-use ui_base::faces::{orb, session_avatar};
+use ui_base::faces::{Orb, OrbState, session_avatar};
 use ui_base::icons::{dray, hero, lucide};
 use ui_base::kit::keycap;
 use ui_base::{App, Shortcut, keycaps};
@@ -42,7 +42,14 @@ impl Mark {
             Mark::Globe => (&dray::GLOBE_FILLED, 16.0),
             Mark::NewTask => (&dray::NEW_TASK, 16.0),
             Mark::Server => (&lucide::SERVER, 14.0),
-            Mark::Working | Mark::Gyro => return orb(look, 16.0),
+            Mark::Working | Mark::Gyro => {
+                let state = if *self == Mark::Gyro {
+                    OrbState::Gyro
+                } else {
+                    OrbState::Working
+                };
+                return Orb::new(state).size(16.0).label("Working").el(look);
+            }
             Mark::Face(id) => return session_avatar(look, id),
         };
         icon(glyph, size).color(ink)
