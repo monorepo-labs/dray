@@ -30,8 +30,8 @@ pub struct Item<S: 'static> {
     label: String,
     icon: Option<&'static Icon>,
     icon_size: f32,
-    lead: Option<El>,
-    trail: Option<El>,
+    lead: Option<Box<El>>,
+    trail: Option<Box<El>>,
     hint: Option<String>,
     checked: Option<bool>,
     danger: bool,
@@ -72,13 +72,13 @@ impl<S: 'static> Item<S> {
 
     /// A mark of the caller's own where the icon goes.
     pub fn lead(mut self, mark: El) -> Self {
-        self.lead = Some(mark);
+        self.lead = Some(Box::new(mark));
         self
     }
 
     /// The same at the row's end.
     pub fn trail(mut self, mark: El) -> Self {
-        self.trail = Some(mark);
+        self.trail = Some(Box::new(mark));
         self
     }
 
@@ -137,6 +137,7 @@ pub struct Menu<S: 'static> {
     max_height: Option<f32>,
     align: Align,
     gap: f32,
+    wrap: bool,
     font: TextStyle,
     entries: Vec<Entry<S>>,
     sub: Option<String>,
@@ -157,6 +158,7 @@ impl<S: 'static> Menu<S> {
             max_height: None,
             align: Align::Start,
             gap: 6.0,
+            wrap: false,
             font: TEXT,
             entries,
             sub: None,
@@ -187,6 +189,12 @@ impl<S: 'static> Menu<S> {
         self
     }
 
+    /// Labels too long for a set width take a second line rather than being cut.
+    pub fn wrap(mut self) -> Self {
+        self.wrap = true;
+        self
+    }
+
     /// Rows at the interface's 13px, as the sidebar's menus write `text-ui`.
     pub fn ui_text(mut self) -> Self {
         self.font = type_::UI;
@@ -205,6 +213,7 @@ impl<S: 'static> Menu<S> {
             look,
             font: self.font,
             gap: self.gap,
+            wrap: self.wrap,
             close: close.clone(),
             on_sub: self.on_sub,
         };
@@ -238,6 +247,7 @@ struct Rows<'a, S: 'static> {
     look: &'a Look,
     font: TextStyle,
     gap: f32,
+    wrap: bool,
     close: Act<S>,
     on_sub: Option<Rc<dyn Fn(&mut S, Option<String>)>>,
 }
@@ -309,8 +319,16 @@ impl<S: 'static> Rows<'_, S> {
             .items_center()
             .radius(radius::MD)
             .fill(if open { lit } else { Color::TRANSPARENT })
-            .children(item.lead.or_else(|| item.icon.map(|i| icon(i, item.icon_size).color(ink))))
-            .child(text(item.label.clone()).font(self.font).color(ink).truncate())
+            .children(
+                item.lead
+                    .map(|l| *l)
+                    .or_else(|| item.icon.map(|i| icon(i, item.icon_size).color(ink))),
+            )
+            .child(if self.wrap {
+                text(item.label.clone()).font(self.font).color(ink).wrap().shrink()
+            } else {
+                text(item.label.clone()).font(self.font).color(ink).truncate()
+            })
             .child(crate::grow());
         if let Some(hint) = item.hint {
             e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
@@ -318,7 +336,7 @@ impl<S: 'static> Rows<'_, S> {
         if item.checked == Some(true) {
             e = e.child(icon(&lucide::CHECK, 16.0).color(ink));
         }
-        e = e.children(item.trail);
+        e = e.children(item.trail.map(|t| *t));
         if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
         }
