@@ -14,6 +14,7 @@ mod keys;
 mod new_task;
 mod part;
 mod prefs;
+mod presence;
 mod reach;
 mod runs;
 pub mod sign_in;
@@ -28,7 +29,7 @@ pub use keys::{SHORTCUTS, Shortcut, chord, keycaps, label, pressed};
 pub use new_task::NewTaskBrowser;
 pub use part::{
     Action, Cover, Landmark, ModelPick, More, Page, PanelTab, Part, Picture, Place, PullBody, Shown, TabFacts, TermAct,
-    View,
+    View, Work,
 };
 pub use prefs::Prefs;
 pub use runs::{OpenRuns, RunTab};
