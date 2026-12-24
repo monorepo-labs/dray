@@ -9,7 +9,7 @@ use clap::{Args, Subcommand};
 use dray_proto::{IssueCreate, IssueList, Request, Response, TrackerRequest};
 use serde_json::Value;
 
-use crate::{send, unexpected};
+use crate::{send_once, unexpected};
 
 #[derive(Subcommand)]
 pub enum TrackerCommand {
@@ -245,7 +245,12 @@ fn moved(issue: Value) -> Result<(), String> {
 
 /// Sends one verb, saying which half is old where the server can't read it.
 fn ask(verb: TrackerRequest) -> Result<Value, String> {
-    match send(Request::Tracker(verb))? {
+    let unsure = verb.unanswered();
+    let answer = send_once(Request::Tracker(verb)).map_err(|lost| match unsure {
+        Some(unsure) if lost.sent => unsure.to_string(),
+        _ => lost.why,
+    })?;
+    match answer {
         Response::Tracker { data } => Ok(data),
         Response::Error { message } if message.contains("the app speaks v") => {
             Err(format!("this needs a newer Dray server than this one ({message})"))

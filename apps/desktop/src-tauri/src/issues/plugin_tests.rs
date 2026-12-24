@@ -143,6 +143,22 @@ async fn a_listed_issue_is_tagged_without_asking_again() {
     assert_eq!(f.calls(), before);
 }
 
+/// A plugin that dies mid-write may have sent it. One that failed before the
+/// write, reading its projects, has not, and never says it might.
+#[tokio::test]
+async fn a_write_says_it_may_have_landed_only_once_it_was_sent() {
+    let new = || NewIssue { title: "x".into(), project: Some("Website".into()), ..Default::default() };
+    let drops = fake("fakedrops", "drops");
+    let who = envelope::find_tracker(drops.id).unwrap().label;
+    let said = |done: &str| format!("The {who} plugin answered nothing Dray reads: ConnectionResetError: Connection reset by peer. This may have been {done}. Look in {who} before you try again.");
+    assert_eq!(create(drops.id, new()).await.unwrap_err().message, said("created"));
+    assert_eq!(comment(drops.id, "WEB-1", None, "Same here").await.unwrap_err().message, said("posted"));
+
+    let unreached = fake("fakeunreached", "unreached");
+    let fault: IssueUnavailable = create(unreached.id, new()).await.unwrap_err().into();
+    assert!(matches!(&fault, IssueUnavailable::Other(said) if said.contains("couldn't be reached")), "{fault:?}");
+}
+
 /// The whole point of a process per call: one that hangs costs its own list
 /// alone, and is gone with what it started once Dray gives up on it.
 #[tokio::test]

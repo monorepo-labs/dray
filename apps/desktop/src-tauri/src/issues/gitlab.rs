@@ -148,6 +148,9 @@ async fn no_host(host: Option<&str>) -> IssueUnavailable {
 }
 
 fn failed(host: &str, e: String) -> IssueUnavailable {
+    if e == gitlab::UNANSWERED {
+        return IssueUnavailable::Offline(e);
+    }
     IssueUnavailable::Other(if e.starts_with(gitlab::NO_CLI) {
         not_signed_in(Some(host), false)
     } else if e.starts_with(gitlab::LOGGED_OUT) {

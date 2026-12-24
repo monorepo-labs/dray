@@ -609,7 +609,9 @@ impl<T: Clone> Kept<T> {
 pub enum IssueUnavailable {
     NotConnected,
     Unauthorized,
-    /// The workspace could not be reached — offline, or the API is down.
+    /// The workspace could not be reached — offline, or the API is down. From
+    /// a write that makes something, only that it was sent and nothing came
+    /// back, so it may be there: one never sent is [`unsent`](Self::unsent).
     Offline(String),
     Other(String),
 }
@@ -617,6 +619,14 @@ pub enum IssueUnavailable {
 impl IssueUnavailable {
     pub fn other(e: impl std::fmt::Display) -> Self {
         Self::Other(e.to_string())
+    }
+
+    /// A failure from before a write went out, which no reader need look into.
+    fn unsent(self, who: &str) -> Self {
+        match self {
+            Self::Offline(_) => Self::Other(format!("Could not reach {who}.")),
+            other => other,
+        }
     }
 }
 

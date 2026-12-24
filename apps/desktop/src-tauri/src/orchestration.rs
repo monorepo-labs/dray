@@ -1388,9 +1388,21 @@ pub(crate) mod elsewhere {
         }
     }
 
-    async fn forward_to(saved: &machines::Saved, forward: &Forward) -> Result<Response> {
-        let answer = machines::call(saved, "orchestrate", serde_json::to_value(forward)?).await;
-        forwarded(saved, forward, answer).await
+    pub(crate) async fn forward_to(saved: &machines::Saved, forward: &Forward) -> Result<Response> {
+        let answer = machines::call_once(saved, "orchestrate", serde_json::to_value(forward)?).await;
+        // Never sent again, as `forwarded` would on a machine it wakes.
+        if let (Err(machines::Lost { sent: true, .. }), Some(unsure)) = (&answer, unanswered(&forward.line)) {
+            return Ok(Response::error(unsure));
+        }
+        forwarded(saved, forward, answer.map_err(|lost| lost.why)).await
+    }
+
+    /// What to say of an issue or comment sent as `line` that got no answer.
+    pub(crate) fn unanswered(line: &str) -> Option<&'static str> {
+        match serde_json::from_str::<Envelope>(line).ok()?.request {
+            Request::Tracker(verb) => verb.unanswered(),
+            _ => None,
+        }
     }
 
     /// What `forward` came to on `saved`, whose first `answer` this is.
