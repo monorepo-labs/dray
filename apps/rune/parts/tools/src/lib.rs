@@ -8,6 +8,8 @@ mod bodies;
 mod call;
 mod rows;
 mod streaming;
+#[cfg(test)]
+mod tests;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -39,6 +41,8 @@ struct State {
     edits: HashMap<String, EditsOpen>,
     /// What a row nobody touched has open.
     none: (Opened, EditsOpen),
+    /// Moves with any of the above: part of an open row's `memo` version.
+    touched: u64,
     /// What each edit changed, by event: a diff each, and a row is drawn often.
     counts: RefCell<HashMap<String, Counts>>,
     /// Calls asked for whole and not here yet, and those the next ask takes.
@@ -53,6 +57,7 @@ impl State {
 
     /// A row that shuts forgets what was opened in it.
     fn set_open(&mut self, key: &str, open: bool) {
+        self.touched += 1;
         self.open.insert(key.into(), open);
         if !open {
             self.inside.remove(key);
@@ -65,6 +70,7 @@ impl State {
     }
 
     fn press(&mut self, key: &str, press: Press) {
+        self.touched += 1;
         self.inside.entry(key.into()).or_default().press(press);
     }
 
@@ -73,6 +79,7 @@ impl State {
     }
 
     fn toggle(&mut self, key: &str, edit: &str) {
+        self.touched += 1;
         self.edits.entry(key.into()).or_default().toggle(edit);
     }
 
@@ -142,7 +149,7 @@ impl Part for Tools {
                         P::ToolCallStarted { call_id, .. } => call_id,
                         // An edit no call made has no row to stand under.
                         P::FileEdits { call_id, edits } if call_id.as_deref().is_none_or(str::is_empty) => {
-                            return bodies::file_edits(app, &event.id, edits);
+                            return rows::patch(app, turns.item_stamp(item), &event.id, edits);
                         }
                         _ => return None,
                     };

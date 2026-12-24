@@ -54,7 +54,7 @@ fn wide(look: &Look, key: &str, lines: El) -> El {
     boxed(look, scroller.scroll_bar_styled(look.scroll_bar().horizontal()))
 }
 
-fn code(app: &App) -> CodeLook<'_> {
+pub fn code(app: &App) -> CodeLook<'_> {
     CodeLook::new(app.look(), app.prefs.str(CODE_THEME_KEY))
 }
 

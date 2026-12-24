@@ -1,9 +1,11 @@
 //! The lines of the chat's tool calls: one call, a run of them, a subagent, and
 //! the call still being written.
 
+use std::hash::Hash;
+
 use rune::text::{Link, LinkPaint};
 use rune::{Cursor, El, Span, TextStyle, Tx, col, memo, rich, row, text};
-use ui_base::dray_core::events::{AgentEventPayload as P, ToolType};
+use ui_base::dray_core::events::{AgentEventPayload as P, FileEdit, ToolType};
 use ui_base::faces::{Orb, OrbState};
 use ui_base::kit::{self, Look, fold_chevron};
 use ui_base::theme::fade;
@@ -224,12 +226,24 @@ pub fn call(app: &App, session: &str, turns: &Transcript, event: &Event, within:
         let call = Call::new(event, turns.result(call_id), edits.unwrap_or_default())?;
         Some(one(app, session, event, &call, &key, open, how.bare))
     };
-    if open {
-        return build();
-    }
     let stamp = turns.item_stamp(&Item::Event(event.clone()));
-    Some(memo(id.as_str(), (look.version(), stamp, how.bare), || {
-        build().unwrap_or_else(rune::el)
+    let inside = open.then(|| inside(app, state));
+    let version = (look.version(), stamp, how.bare, inside);
+    Some(memo(id.as_str(), version, || build().unwrap_or_else(rune::el)))
+}
+
+/// What an open row draws from besides its call: the code theme, colours still
+/// being worked out, and what the reader opened.
+fn inside(app: &App, state: &State) -> impl Hash + use<> {
+    (bodies::code(app).version(), ui_code::version(), state.touched)
+}
+
+/// The edits of a patch no call made, which have no row to stand under.
+pub fn patch(app: &App, stamp: u64, key: &str, edits: &[FileEdit]) -> Option<El> {
+    let version = (app.look().version(), stamp, inside(app, app.part::<State>()?));
+    let id = format!("patch:{key}");
+    Some(memo(id, version, || {
+        bodies::file_edits(app, key, edits).unwrap_or_else(rune::el)
     }))
 }
 
@@ -451,6 +465,12 @@ pub fn run(app: &App, session: &str, run: &Run) -> El {
 /// will have, so nothing moves as that takes its place.
 pub fn live(app: &App, name: &str, json: &str) -> El {
     let look = app.look();
+    // Read again only as more arrives: the text is all of a file by its end.
+    let version = (look.version(), name.to_string(), json.len());
+    memo("writing", version, || writing(look, name, json))
+}
+
+fn writing(look: &Look, name: &str, json: &str) -> El {
     let now = arriving(name, json);
     let label = match &now.target {
         Some(_) => tools::label(name, true),

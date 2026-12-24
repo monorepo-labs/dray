@@ -18,6 +18,13 @@ fn decode(raw: &str) -> String {
             text = &text[..at];
         }
     }
+    // Half an emoji, whose other escape has yet to come.
+    if let Some(at) = text.len().checked_sub(6)
+        && let Some(half) = text.get(at..).and_then(|t| t.strip_prefix("\\u"))
+        && matches!(u16::from_str_radix(half, 16), Ok(0xd800..=0xdbff))
+    {
+        text = &text[..at];
+    }
     serde_json::from_str(&format!("\"{text}\"")).unwrap_or_else(|_| text.into())
 }
 
@@ -132,6 +139,10 @@ mod tests {
         assert_eq!(decode(r"caf\u00e"), "caf");
         assert_eq!(decode(r"caf\u00e9"), "café");
         assert_eq!(decode(r"a\\"), r"a\");
+        for cut in [r"a\nb\ud83d", r"a\nb\ud83d\", r"a\nb\ud83d\ude0"] {
+            assert_eq!(decode(cut), "a\nb");
+        }
+        assert_eq!(decode(r"b\ud83d\ude00"), "b😀");
     }
 
     #[test]
