@@ -317,7 +317,7 @@ fn file_body(app: &App, id: &str, cwd: &str, set: &ChangeSet, file: &ChangedFile
             let view = diff_view(app, &spot, "code".into()).whole(true);
             let code = ui_code::diff::dressed(view, look).build(app, &ui_code::diff::kit(look));
             // `--diffs-gap-block`, the library's own 8px over and under the code.
-            col().w_full().py(8.0).fill(ui_code::diff::background(look)).child(code)
+            col().w_full().py(8.0).fill(ui_code::ground(look)).child(code)
         })
     });
     col().w_full().child(effect).child(divider(look)).child(body)

@@ -107,7 +107,7 @@ pub fn pane(app: &App, id: &str, cwd: &str, file: Option<(&ChangeSet, &ChangedFi
                 Some([_, _, _, h]) if h > 0.0 => body.h(h + 12.0).shrink(),
                 _ => body.h_full(),
             }
-            .fill(ui_code::diff::background(look))
+            .fill(ui_code::ground(look))
             .child(code)
         })
     };
