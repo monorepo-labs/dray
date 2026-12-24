@@ -275,3 +275,35 @@ fn an_opened_fold_leaves_the_lines_above_it_in_place() {
     assert!(tallest(&window) > 1900.0 * 22.4);
     assert!(finds(&window, "line_2000 ").is_empty());
 }
+
+/// Rune holds the first row on screen that outlives a change. A pressed fold does
+/// not, and the code after it is not what the reader was on.
+#[test]
+fn a_fold_at_the_top_of_the_screen_opens_downward() {
+    for split in [false, true] {
+        for fold in 0..3 {
+            let (old, new) = one_changed(3000, 1000);
+            let old = old.map(|old| old.replacen("line_2000 ", "was ", 1));
+            let mut window = window(old, new, Some(split), WIDTH);
+            let mut tops: Vec<_> = finds(&window, "unmodified lines").iter().map(|e| e.rect[1]).collect();
+            tops.sort_by(f32::total_cmp);
+            tops.dedup();
+            assert_eq!(tops.len(), 3, "split {split}");
+            to(&mut window, tops[fold]);
+            let offset = |window: &Window| window.scroll_offset_f64(SCROLL).unwrap().1;
+            let (before, tall) = (offset(&window), tallest(&window));
+            OPENED.with_borrow_mut(|opened| opened.press(Press::Fold(fold, Way::All)));
+            window.update(|app, _| app.store.list_version += 1);
+            settle(&mut window);
+            assert!(
+                tallest(&window) > tall + 900.0 * 22.4,
+                "split {split}, fold {fold}: it opened"
+            );
+            let after = offset(&window);
+            assert!(
+                (after - before).abs() < 0.1,
+                "split {split}, fold {fold}: {before} then {after}"
+            );
+        }
+    }
+}

@@ -214,7 +214,8 @@ impl<S: 'static> DiffView<'_, S> {
 
 /// A column of `heights.len()` rows, of which only those near the screen are
 /// built. The heights are exact, so nothing moves as rows come and go and a
-/// remembered offset finds the same line.
+/// remembered offset finds the same line. An opened fold grows downward: Rune
+/// would hold the first row on screen that is still there, the code after it.
 fn tall<S: 'static>(
     heights: Vec<f32>,
     key: impl Fn(usize) -> String + 'static,
@@ -231,6 +232,7 @@ fn tall<S: 'static>(
     col()
         .growth(growth)
         .exact_rows()
+        .no_scroll_anchor()
         .virtual_rows(
             last + 1,
             FONT.line_height,
