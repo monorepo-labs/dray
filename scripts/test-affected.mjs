@@ -29,11 +29,13 @@ const changed = [...new Set([...lines(git("diff", "--name-only", "--no-renames",
 // What is on disk now: an unstaged delete is still in ls-files, a new crate is not yet.
 const present = [...lines(git("ls-files")), ...untracked].filter((f) => existsSync(f));
 
+// apps/rune is an unshipped experiment, and a first build of it takes ten minutes.
 // The island builds for Linux and Windows alone (X11 or Win32), so a Mac skips it.
-const skipped = ["linux", "win32"].includes(process.platform) ? [] : ["apps/island-linux"];
+const skipped = ["apps/rune", ...(["linux", "win32"].includes(process.platform) ? [] : ["apps/island-linux"])];
+const skips = (dir) => skipped.some((s) => dir === s || dir.startsWith(`${s}/`));
 const suites = [
   ...present
-    .filter((f) => f.endsWith("/Cargo.toml") && !skipped.includes(posix.dirname(f)))
+    .filter((f) => f.endsWith("/Cargo.toml") && !skips(posix.dirname(f)))
     .map((f) => ({ kind: "cargo", dir: posix.dirname(f) })),
   ...present
     .filter((f) => /^apps\/[^/]+\/package\.json$/.test(f))

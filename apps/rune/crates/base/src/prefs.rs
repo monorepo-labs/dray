@@ -1,0 +1,56 @@
+use std::path::PathBuf;
+
+use serde_json::{Map, Value};
+
+/// What the app remembers between launches, under the keys the React app keeps
+/// in `localStorage` (`ade.theme`, `ade.sidebarWidth`, …). A file that will not
+/// read or write costs the memory of a choice, never a launch.
+#[derive(Default)]
+pub struct Prefs {
+    path: Option<PathBuf>,
+    held: Map<String, Value>,
+}
+
+impl Prefs {
+    pub fn load(path: PathBuf) -> Prefs {
+        let held = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        Prefs { path: Some(path), held }
+    }
+
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.held.get(key)
+    }
+
+    pub fn str(&self, key: &str) -> Option<&str> {
+        self.held.get(key)?.as_str()
+    }
+
+    pub fn f32(&self, key: &str) -> Option<f32> {
+        self.held.get(key)?.as_f64().map(|n| n as f32)
+    }
+
+    pub fn bool(&self, key: &str) -> Option<bool> {
+        self.held.get(key)?.as_bool()
+    }
+
+    /// `Value::Null` forgets it.
+    pub fn set(&mut self, key: &str, value: impl Into<Value>) {
+        match value.into() {
+            Value::Null => drop(self.held.remove(key)),
+            value => drop(self.held.insert(key.into(), value)),
+        }
+        let Some(path) = &self.path else { return };
+        let write = || {
+            std::fs::create_dir_all(path.parent().unwrap_or(path))?;
+            let next = path.with_extension("tmp");
+            std::fs::write(&next, serde_json::to_vec_pretty(&self.held)?)?;
+            std::fs::rename(&next, path)
+        };
+        if let Err(e) = write() {
+            log::warn!("could not save {}: {e}", path.display());
+        }
+    }
+}

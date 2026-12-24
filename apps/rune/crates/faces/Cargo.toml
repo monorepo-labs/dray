@@ -1,0 +1,13 @@
+[package]
+name = "ui-faces"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+rune.workspace = true
+ui-theme.workspace = true
+ui-icons.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,10 @@
+[package]
+name = "ui-cloud"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -1,0 +1,15 @@
+[package]
+name = "ui-turns"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+dray_core.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+ui-store.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,287 @@
+//! One open transcript: its events, and what is live around them.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use dray_core::events::{AgentEvent, AgentEventPayload as P, BlockType, DeltaEvent};
+use dray_core::store::{SessionPage, SessionSnapshot};
+
+/// Where a transcript's read stands.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Load {
+    #[default]
+    Loading,
+    Ready,
+    Failed(String),
+}
+
+/// The one block being written now. A preview: the committed event replaces it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Streaming {
+    pub index: u32,
+    pub kind: BlockType,
+    /// Prose, or for a tool call the prefix of its JSON arguments.
+    pub text: String,
+}
+
+/// A session's transcript, oldest first.
+///
+/// `version` moves with every change that could redraw it, so a row list keys
+/// its cache on it; `streaming` growing alone moves only `stream_version`.
+#[derive(Clone, Debug, Default)]
+pub struct Chat {
+    pub load: Load,
+    pub events: Vec<Arc<AgentEvent>>,
+    /// Pass to `get_session_page` for the page before these.
+    pub older_before: Option<u64>,
+    pub loading_older: bool,
+    pub streaming: Option<Streaming>,
+    /// The model was asked and has not answered: draws the working row.
+    pub waiting: bool,
+    pub version: u64,
+    pub stream_version: u64,
+    ids: HashSet<String>,
+}
+
+impl Chat {
+    /// A first read, or one after a reconnect. Events are matched by id, never
+    /// `seq`, which a subagent restarts; what arrived live meanwhile stays.
+    pub fn land(&mut self, snapshot: SessionSnapshot) {
+        self.load = Load::Ready;
+        let overlaps = snapshot.events.iter().any(|e| self.ids.contains(&e.id));
+        let held = std::mem::take(&mut self.events);
+        if overlaps {
+            self.events = held;
+            for event in snapshot.events {
+                self.add(event);
+            }
+        } else {
+            // The drop outlasted the tail just read, or this is the first read:
+            // the tail is the transcript, with anything newer after it.
+            self.ids.clear();
+            self.older_before = snapshot.older_before;
+            let last = snapshot
+                .events
+                .iter()
+                .filter(|e| e.subagent.is_none())
+                .map(|e| e.seq)
+                .max();
+            for event in snapshot.events {
+                self.add(event);
+            }
+            for event in held.into_iter().filter(|e| last.is_none_or(|last| e.seq > last)) {
+                if self.ids.insert(event.id.clone()) {
+                    self.events.push(event);
+                }
+            }
+        }
+        self.streaming = None;
+        self.version += 1;
+    }
+
+    pub fn land_older(&mut self, page: SessionPage) {
+        self.loading_older = false;
+        self.older_before = page.older_before;
+        let fresh = page
+            .events
+            .into_iter()
+            .filter(|e| self.ids.insert(e.id.clone()))
+            .map(Arc::new);
+        let older: Vec<_> = fresh.collect();
+        self.events.splice(0..0, older);
+        self.version += 1;
+    }
+
+    /// One live event.
+    pub fn event(&mut self, event: AgentEvent) {
+        let main = event.subagent.is_none();
+        match &event.payload {
+            P::Delta(delta) => {
+                if main {
+                    self.delta(delta);
+                }
+                return;
+            }
+            P::ModelRequestStarted => {
+                self.waiting = main || self.waiting;
+                self.version += 1;
+                return;
+            }
+            P::UsageUpdate(_) | P::RepoChanged { .. } => return,
+            P::AssistantText { block, .. } | P::Reasoning { block, .. } if main => {
+                let of = block.as_ref().map(|b| b.index);
+                if self
+                    .streaming
+                    .as_ref()
+                    .is_some_and(|s| of.is_none() || of == Some(s.index))
+                {
+                    self.streaming = None;
+                }
+            }
+            P::ToolCallStarted { call_id, .. } => {
+                let open = |s: &Streaming| matches!(&s.kind, BlockType::ToolUse { id, .. } if id == call_id);
+                if self.streaming.as_ref().is_some_and(open) {
+                    self.streaming = None;
+                }
+            }
+            P::TurnCompleted { .. } if main => self.stopped(),
+            _ => {}
+        }
+        if self.add(event) {
+            self.version += 1;
+        }
+    }
+
+    /// Nothing is being written any more, whether or not the turn said so.
+    pub fn stopped(&mut self) {
+        self.waiting = false;
+        self.streaming = None;
+        self.version += 1;
+    }
+
+    fn delta(&mut self, delta: &DeltaEvent) {
+        match delta {
+            DeltaEvent::BlockStart { block, block_type } => {
+                self.waiting &= matches!(block_type, BlockType::Thinking);
+                self.streaming = Some(Streaming {
+                    index: block.index,
+                    kind: block_type.clone(),
+                    text: String::new(),
+                });
+                self.version += 1;
+            }
+            DeltaEvent::TextDelta { block, text }
+            | DeltaEvent::InputDelta {
+                block,
+                partial_json: text,
+            } => {
+                let Some(open) = self.streaming.as_mut().filter(|s| s.index == block.index) else {
+                    return;
+                };
+                // Whether the preview draws at all turns on its first text.
+                if open.text.is_empty() {
+                    self.version += 1;
+                }
+                open.text.push_str(text);
+                self.stream_version += 1;
+            }
+            // The committed event retires the preview, or the row blinks out between the two.
+            DeltaEvent::BlockStop { .. } => {}
+        }
+    }
+
+    fn add(&mut self, event: AgentEvent) -> bool {
+        if !self.ids.insert(event.id.clone()) {
+            return false;
+        }
+        // The server lets a reply overtake an event, so one can arrive a step late.
+        let mut at = self.events.len();
+        if event.subagent.is_none() {
+            while at > 0 && self.events[at - 1].subagent.is_none() && self.events[at - 1].seq > event.seq {
+                at -= 1;
+            }
+        }
+        self.events.insert(at, Arc::new(event));
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixture::event;
+    use serde_json::{Value, json};
+
+    fn said(id: &str, seq: u64) -> AgentEvent {
+        event(id, seq, json!({ "type": "assistant_text", "text": id }))
+    }
+
+    fn delta(kind: &str, more: Value) -> AgentEvent {
+        let mut payload = json!({ "type": "delta", "delta": kind, "block": { "messageId": "m", "index": 1 } });
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        event("", 0, payload)
+    }
+
+    fn snapshot(events: Vec<AgentEvent>, older_before: Option<u64>) -> SessionSnapshot {
+        let index_item = crate::fixture::session("s", "s", "2026-01-01T00:00:00Z");
+        SessionSnapshot {
+            index_item,
+            events,
+            older_before,
+            lite: false,
+        }
+    }
+
+    fn ids(chat: &Chat) -> Vec<&str> {
+        chat.events.iter().map(|e| e.id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_reread_after_a_drop_adds_only_what_was_missed() {
+        let mut chat = Chat::default();
+        chat.land(snapshot(vec![said("a", 1), said("b", 2)], Some(9)));
+        chat.event(said("d", 4));
+        chat.land(snapshot(
+            vec![said("b", 2), said("c", 3), said("d", 4), said("e", 5)],
+            Some(40),
+        ));
+        assert_eq!(ids(&chat), ["a", "b", "c", "d", "e"]);
+        assert_eq!(
+            chat.older_before,
+            Some(9),
+            "the older cursor still belongs to the oldest event held"
+        );
+    }
+
+    #[test]
+    fn a_tail_past_everything_held_replaces_it() {
+        let mut chat = Chat::default();
+        chat.land(snapshot(vec![said("a", 1)], None));
+        chat.land(snapshot(vec![said("x", 50), said("y", 51)], Some(40)));
+        assert_eq!(ids(&chat), ["x", "y"]);
+        assert_eq!(chat.older_before, Some(40));
+    }
+
+    #[test]
+    fn an_event_before_the_first_read_survives_it() {
+        let mut chat = Chat::default();
+        chat.event(said("live", 9));
+        chat.land(snapshot(vec![said("a", 1)], None));
+        assert_eq!(ids(&chat), ["a", "live"]);
+    }
+
+    #[test]
+    fn a_reply_that_overtook_an_event_leaves_the_log_in_order() {
+        let mut chat = Chat::default();
+        chat.event(said("a", 1));
+        chat.event(said("c", 3));
+        chat.event(said("b", 2));
+        chat.event(said("b", 2));
+        assert_eq!(ids(&chat), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn a_committed_block_takes_its_preview_with_it() {
+        let mut chat = Chat::default();
+        chat.event(event("m", 1, json!({ "type": "model_request_started" })));
+        assert!(chat.waiting);
+        chat.event(delta("block_start", json!({ "blockType": { "type": "text" } })));
+        chat.event(delta("text_delta", json!({ "text": "hel" })));
+        chat.event(delta("text_delta", json!({ "text": "lo" })));
+        assert_eq!(chat.streaming.as_ref().unwrap().text, "hello");
+        assert!(!chat.waiting);
+        assert!(chat.events.is_empty());
+        chat.event(event(
+            "t",
+            2,
+            json!({
+                "type": "assistant_text", "text": "hello", "block": { "messageId": "m", "index": 1 }
+            }),
+        ));
+        assert!(chat.streaming.is_none());
+        assert_eq!(ids(&chat), ["t"]);
+    }
+}

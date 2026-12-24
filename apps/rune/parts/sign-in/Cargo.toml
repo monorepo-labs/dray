@@ -1,0 +1,13 @@
+[package]
+name = "part-sign-in"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+rune.workspace = true
+serde_json.workspace = true
+ui-base.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,100 @@
+//! The React app's `components/ui`, drawn with Rune.
+//!
+//! Behaviour — focus, keys, dismissal, roles — comes from Rune's own unstyled
+//! primitives (`rune_kit_core::headless`); every size and colour here is
+//! `components/ui`'s. A widget takes the [`Look`] and answers an [`El`]; the
+//! caller chains its own `.on_press(…)`. Anything floating is pushed onto the
+//! window's layer, so it is never clipped by what it hangs off.
+
+mod button;
+mod dialog;
+mod field;
+mod list;
+mod menu;
+mod tabs;
+
+pub use button::{Button, Size, Variant};
+pub use dialog::Dialog;
+pub use field::{input, kbd, spinner, switch};
+pub use list::{divider, empty, group_header, list_row};
+pub use menu::{At, Entry, Item, Menu};
+pub use tabs::{segmented, tab_button};
+
+use rune::{Color, El, HelpLook, Side, el};
+pub use rune_kit_core::headless;
+use ui_theme::{Theme, fade, radius, type_};
+
+/// Floating things over the page, in the order they stack.
+pub type Layer = Vec<El>;
+
+/// The theme every widget is drawn from.
+pub type Look = Theme;
+
+/// Tailwind's `backdrop-blur-xl` is 24px of CSS blur, whose radius is one sigma.
+const POPOVER_BLUR: f32 = 24.0;
+
+/// A popover's surface: the fill, and the blur its veil needs to be read over.
+pub(crate) fn popover_surface(look: &Look, surface: El) -> El {
+    let fill = look.c.popover;
+    let surface = surface.fill(fill);
+    // Flat palettes fill it solid, where a blur would cost a pass and show nothing.
+    if fill.a < 1.0 {
+        surface.backdrop_blur(POPOVER_BLUR)
+    } else {
+        surface
+    }
+}
+
+/// The 3px ring a focused control wears, at half the ring colour.
+pub fn focus_ring(look: &Look, e: El) -> El {
+    e.focus_ring(3.0, 0.0, fade(look.c.ring, 0.5))
+}
+
+/// Tooltips as `tooltip.tsx` draws them. Set on a control with `El::help`.
+pub fn help_look(look: &Look) -> HelpLook {
+    HelpLook::system(look.dark)
+        .fill(look.c.popover)
+        .ink(look.var("--popover-foreground"))
+        .ring(1.0, look.c.border)
+        .radius(radius::MD)
+        .padding(12.0, 6.0)
+        .font(type_::XS)
+        .max_width(Some(320.0))
+        .gap(6.0)
+        .delay(0.0)
+        .on_focus(true)
+        .shadows(SHADOW_XS)
+        .keycaps(look.c.muted, look.c.muted_foreground, type_::medium(type_::XS), false)
+        .keycap_shape(20.0, 4.0, radius::SM, 4.0, 6.0)
+        .side(Side::Top)
+}
+
+const fn drop(y: f32, blur: f32, spread: f32, alpha: f32) -> rune::Shadow {
+    rune::Shadow {
+        x: 0.0,
+        y,
+        blur,
+        spread,
+        color: Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: alpha,
+        },
+        inset: false,
+    }
+}
+
+/// Tailwind's own, for the few places React names them rather than a token.
+pub const SHADOW_XS: [rune::Shadow; 1] = [drop(1.0, 2.0, 0.0, 0.05)];
+pub const SHADOW_MD: [rune::Shadow; 2] = [drop(4.0, 6.0, -1.0, 0.1), drop(2.0, 4.0, -2.0, 0.1)];
+
+/// A CSS `box-shadow` list, as [`Look::shadow`] answers one.
+pub fn shadows(e: El, layers: impl IntoIterator<Item = rune::Shadow>) -> El {
+    layers.into_iter().fold(e, |e, s| e.box_shadow(s))
+}
+
+/// Takes the room left over.
+pub fn grow() -> El {
+    el().grow(1.0)
+}

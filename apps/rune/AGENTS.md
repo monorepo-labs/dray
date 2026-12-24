@@ -1,0 +1,100 @@
+# Working on the Rune app
+
+Dray's desktop app, drawn natively by [Rune](https://github.com/anomalyco/rune). It must look and act exactly like the React app in `apps/desktop`. It owns no server: it attaches to a running `dray-serve`, as the phones do.
+
+You were given one job from [PARTS.md](PARTS.md). Read that section, its notes in `port/`, then this file.
+
+## Layout
+
+```
+app/        the binary: a list of parts, one line each
+crates/     what parts share. base (the App, places, keys), store, wire, theme, kit, icons…
+parts/      one screen or behaviour each: src/, examples/snap-<part>.rs, fixtures/
+port/       what the React app does, screen by screen
+```
+
+- **A part depends on `crates/*`, never on another part.** Two parts meet at a `Place` or an `Action` ([part.rs](crates/base/src/part.rs)).
+- **A part is a unit struct implementing `Part`.** It answers `draw(place, app)` for the places that are its own, and may take events, keys and actions.
+- **What it remembers** is a struct of its own, `Default`, held by `app.part_mut::<Mine>()` and read by `app.part::<Mine>()`.
+- **`draw` does no I/O and changes nothing.** It runs on every redraw. Ask the server from a handler with `app.call(cmd, args, |app, reply, tx| …)` and the same camelCase arguments as React's `invoke`.
+- **Menus and dialogs** go up with `app.float(…)` while drawing. One menu is open at a time: `app.open_menu(id, at)`.
+
+## Adding a part
+
+Every job already has its crate, registered. To add one more: copy a small part's folder, name it `part-<name>`, add one line each to the root `Cargo.toml`, `app/Cargo.toml` and `PARTS` in `app/src/main.rs`, and a section to PARTS.md.
+
+Stay in your own folder. If you need a change in a shared crate, keep it small and additive, put it in its own commit and say so in the PR: another agent may be in there too. A new `Place` or `Action` is one variant, added at the end of its group.
+
+## Matching the React app
+
+The React code is the spec, down to the pixel, the word and the millisecond.
+
+1. **Read the component before drawing it.** Take sizes from its Tailwind classes (1 unit is 4px), colours from the token it names, words from its strings. Don't work from a screenshot alone.
+2. **Colours come from `app.look()`**: `look.c.<token>` or `look.var("--name")`. Never a literal, unless React has one. Check every palette and both modes: `DRAY_UI_THEME=gruvbox DRAY_UI_MODE=light ./snap <part>`.
+3. **Type comes from `ui_theme::type_`**, corners from `radius`, controls from `ui_kit`. If a control isn't there, add it to the kit rather than to your part.
+4. **Every state counts**: empty, loading, failed, offline, very long text, one item, hundreds. The notes list them.
+5. **No Rune or OpenCode look.** Their libraries are welcome; their defaults are not.
+6. **Port the tests** beside the React logic you port, case for case.
+7. **Don't invent.** No new feature, shortcut or wording. If React has a bug, copy it and say so.
+
+The libraries to use, and those not to, are in PARTS.md under *Libraries*. `apps/desktop/DESIGN.md` and the matching file in `apps/desktop/docs/` hold the rules behind the look.
+
+## Seeing it
+
+**One part, no window, no server** (a second or two after an edit):
+
+```bash
+./snap sidebar                 # every scene, to out/sidebar/<scene>.png
+./snap sidebar menu            # one
+./snap sidebar menu --script clicks.json --at 0.5   # Rune's own flags: --tree, --strip, --video…
+```
+
+A scene is a name and a function that puts the app in a state, in `examples/snap-<part>.rs`. `fixture::world(app)` gives sessions, a bot and transcripts; `app.answers(&[("list_projects", json!([…]))])` answers calls. Keep a job's own data in its `fixtures/`. Look at the PNG yourself.
+
+**The whole app on a server of your own**:
+
+```bash
+./scratch start                # builds dray-serve, starts it on ~/.dray-rune, seeds it
+./scratch app
+./scratch stop
+```
+
+Never point it at `~/.dray`: that is this machine's real server, and maybe the one running you. Stop only what you started, by process id. Agents you start for a test run Claude Code on Haiku at low effort.
+
+**Beside React.** The React app runs in a plain browser on the same scratch server, so both draw the same sessions:
+
+```bash
+./scratch react                # prints the address
+dray browser set viewport 1200 800
+dray browser open "<address>"
+dray browser screenshot        # prints a PNG's path
+./snap-compare out/sidebar/live.png <that path> --crop 240:800:0:0
+```
+
+Look at `out/compare.png`: ours left, React's right. A browser has no Tauri, so app-only things (glass, the browser, dictation) need the real app: `pnpm tauri dev` in `apps/desktop`. For one component in an odd state, `apps/desktop/demo/README.md` lists pages that already mount it.
+
+## Before you hand over
+
+```bash
+cargo test -p part-<name>          # and each crate you touched
+cargo clippy -p part-<name>
+cargo fmt                          # never --all: it rewrites apps/desktop too
+node scripts/parts.mjs             # if you moved a file between jobs
+cargo build -p dray-rune           # the whole app still builds
+```
+
+Update your section of PARTS.md. In the PR, put your snapshots beside React's, and list every case from the notes you did not do.
+
+## Rune
+
+- **Its API is searchable** in a clone at our commit: `docs/api-index.md`, then `crates/rune/README.md` and `ARCHITECTURE.md`. Your memory of it is probably wrong; it changes daily.
+- **State changes in handlers, never in `draw`.** A handler gets `(&mut App, &mut Tx)`.
+- **A long list** is `virtual_rows` on an element with `.growth(…)`, alone inside a separate `.scroll(…)` parent. Anything else panics.
+- **Costly rows** go behind `rune::memo(key, version, build)`. The version must cover everything the row reads, `look.version()` included.
+- **Sibling keys must differ**, or Rune renames one and its state moves.
+- **The two pins move together**, by one person, in a PR of its own. Never bump one for your job.
+- **The first build is long** (about 10 minutes, 900MB of git). After that a part rebuilds in a second or two. Use `cargo build -p part-<name>`, not the workspace.
+
+## Style
+
+Comment only what the code can't say: why, never what. A `///` line on every `pub fn`. Short, plain words. Code taken from OpenCode or Rune keeps its notice, in `THIRD-PARTY-LICENSES.md`.

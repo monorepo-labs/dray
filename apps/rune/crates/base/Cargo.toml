@@ -1,0 +1,24 @@
+[package]
+name = "ui-base"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+chrono.workspace = true
+dray_core.workspace = true
+env_logger.workspace = true
+futures.workspace = true
+log.workspace = true
+rune.workspace = true
+serde_json.workspace = true
+ui-faces.workspace = true
+ui-icons.workspace = true
+ui-kit.workspace = true
+ui-store.workspace = true
+ui-theme.workspace = true
+ui-wire.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

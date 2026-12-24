@@ -1,0 +1,44 @@
+//! What every part stands on: the app's state, the interface a part implements,
+//! calls to the server, shortcuts, and the snapshot runner.
+//!
+//! A part depends on this crate and the shared ones under `crates/`, never on
+//! another part. Two parts talk through the [`Store`], through [`Action`]s, and
+//! by drawing each other's [`Place`]s without knowing who fills them.
+
+mod app;
+pub mod fixture;
+mod keys;
+mod part;
+mod prefs;
+pub mod snapshot;
+mod window;
+
+pub use app::{App, Nav, OpenMenu, WindowFacts};
+pub use keys::{SHORTCUTS, Shortcut, chord, keycaps, label, pressed};
+pub use part::{Action, Page, PanelTab, Part, Place, View};
+pub use prefs::Prefs;
+pub use window::run;
+
+/// What a part not written yet draws: its name, quietly, in the middle of its place.
+pub fn stand_in(look: &ui_theme::Theme, name: &str) -> rune::El {
+    let note = rune::text(format!("{name} is not ported yet"))
+        .font(type_::UI)
+        .color(look.c.muted_foreground);
+    rune::col().w_full().h_full().min_h(0.0).center().child(note)
+}
+
+pub use dray_core;
+pub use rune;
+pub use serde_json::{Value, json};
+pub use ui_faces as faces;
+pub use ui_icons as icons;
+pub use ui_kit as kit;
+pub use ui_store as store;
+pub use ui_theme as theme;
+pub use ui_theme::{fade, mix, radius, shell, type_};
+pub use ui_wire::{Reply, Wire, error_text};
+
+/// A fresh id. The app names the sessions and forks it starts.
+pub fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
