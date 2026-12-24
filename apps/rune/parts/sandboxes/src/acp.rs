@@ -306,7 +306,7 @@ fn body(app: &App, a: &AcpSignIn, label: &str) -> El {
                     _ if a.error.is_some() => Mark::Failed,
                     _ => Mark::Running,
                 };
-                body = body.child(step_line(app, mark, says, false));
+                body = body.child(step_line(app, mark, says, false).key(*says));
             }
         }
         None => {
@@ -328,10 +328,12 @@ fn body(app: &App, a: &AcpSignIn, label: &str) -> El {
                         ))
                         .font(type_::UI)
                         .color(c.muted_foreground)
-                        .wrap(),
+                        .wrap()
+                        .key("acp/how"),
                     )
                     .child(
                         col()
+                            .key("acp/terminal")
                             .w_full()
                             .h(360.0)
                             .radius(radius::LG)
@@ -340,7 +342,7 @@ fn body(app: &App, a: &AcpSignIn, label: &str) -> El {
                             .child(pane),
                     )
                 }
-                None => body.child(step_line(app, Mark::Done, "Signed in", false)),
+                None => body.child(step_line(app, Mark::Done, "Signed in", false).key("acp/signed")),
             };
             let saving = a.step == Step::Saving;
             let mut done = Button::new("acp/done").label("Done").size(Size::Sm).disabled(saving);
@@ -351,7 +353,7 @@ fn body(app: &App, a: &AcpSignIn, label: &str) -> El {
                 tx.instant();
                 self::done(app);
             });
-            body = body.child(row().w_full().justify_end().child(done));
+            body = body.child(row().key("acp/end").w_full().justify_end().child(done));
         }
     }
     let Some(error) = &a.error else { return body };
@@ -368,7 +370,7 @@ fn body(app: &App, a: &AcpSignIn, label: &str) -> El {
             tx.instant();
             begin(app);
         });
-    body.child(row().w_full().justify_end().child(again))
+    body.child(row().key("acp/retry").w_full().justify_end().child(again))
 }
 
 #[cfg(test)]

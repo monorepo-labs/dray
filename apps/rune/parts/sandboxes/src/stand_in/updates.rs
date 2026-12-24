@@ -94,7 +94,7 @@ fn update_server(app: &mut App, line: String, id: String) {
 pub fn failure_line(app: &App, spot: &str, failure: &Error, ink: Color) -> El {
     match &failure.too_old {
         Some(id) => update_line(app, spot, id, ink),
-        None => error_text(app, &failure.text),
+        None => error_text(app, &failure.text).key(format!("{spot}/failed")),
     }
 }
 

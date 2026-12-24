@@ -368,10 +368,10 @@ fn body(app: &App, s: &Signing) -> El {
     let mut body = col().w_full().gap(12.0);
     if !s.sent {
         // React keeps an empty form here, and the gap beside it.
-        body = body.child(form(app, s).unwrap_or_else(el));
+        body = body.child(form(app, s).unwrap_or_else(el).key("sign-in/form"));
     }
     if !keyed && progress.is_none() && s.error.is_none() {
-        body = body.child(step_line(app, Mark::Running, "Starting sign-in", false));
+        body = body.child(step_line(app, Mark::Running, "Starting sign-in", false).key("sign-in/step"));
     }
     let at_page = matches!(state, Some(SignInState::Waiting | SignInState::Checking));
     if let Some(p) = progress.filter(|_| !keyed && at_page)
@@ -381,9 +381,9 @@ fn body(app: &App, s: &Signing) -> El {
     }
     if let Some(p) = progress {
         if state == Some(SignInState::Failed) {
-            body = body.child(step_line(app, Mark::Failed, &p.step, false));
+            body = body.child(step_line(app, Mark::Failed, &p.step, false).key("sign-in/step"));
             let said = p.error.as_ref().filter(|e| !e.is_empty());
-            body = body.children(said.map(|e| error_text(app, e)));
+            body = body.children(said.map(|e| error_text(app, e).key("sign-in/said")));
         } else if state != Some(SignInState::Waiting) || !p.paste {
             // A device flow waits on its vendor; a pasted code needs no line saying so.
             let mark = if state == Some(SignInState::Done) {
@@ -391,7 +391,7 @@ fn body(app: &App, s: &Signing) -> El {
             } else {
                 Mark::Running
             };
-            body = body.child(step_line(app, mark, &p.step, at_page));
+            body = body.child(step_line(app, mark, &p.step, at_page).key("sign-in/step"));
         }
     }
     body = body.children(
@@ -408,7 +408,7 @@ fn body(app: &App, s: &Signing) -> El {
             .size(Size::Sm)
             .build(look)
             .on_press(again);
-        body = body.child(row().w_full().justify_end().child(retry));
+        body = body.child(row().key("sign-in/retry").w_full().justify_end().child(retry));
     }
     body
 }
@@ -470,6 +470,7 @@ fn at_the_page(app: &App, s: &Signing, p: &SignInProgress, url: &str) -> Vec<El>
             .on_press(move |_: &mut App, tx: &mut Tx| copy(tx, "code", words.clone()));
         all.push(
             row()
+                .key("sign-in/code-row")
                 .w_full()
                 .gap(8.0)
                 .items_center()
@@ -495,6 +496,7 @@ fn at_the_page(app: &App, s: &Signing, p: &SignInProgress, url: &str) -> Vec<El>
             .on_press(send_code);
         all.push(
             row()
+                .key("sign-in/paste-row")
                 .w_full()
                 .gap(8.0)
                 .items_center()

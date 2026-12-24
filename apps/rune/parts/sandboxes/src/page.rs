@@ -171,22 +171,23 @@ fn provider_row(app: &App, id: &str, title: String, status: Option<Status>) -> C
 fn overview(app: &App, o: &Overview, name: &str, more: bool) -> Vec<El> {
     let look = app.look();
     let ready = o.ready(app);
-    let mut rows = vec![account_row(app, o, name)];
+    let part = |name: &str| format!("sandboxes/{}/{name}", o.id);
+    let mut rows = vec![account_row(app, o, name).key(part("account"))];
     if ready {
         rows.extend(app.draw(Place::SandboxSize(&o.id)));
     }
     if more {
         let others = app.cloud.sandbox_providers().into_iter().filter(|p| p != "boat");
-        rows.extend(others.map(|p| connect_row(app, &p).build(look)));
-        rows.push(prompt_row(app));
+        rows.extend(others.map(|p| connect_row(app, &p).build(look).key(part(&p))));
+        rows.push(prompt_row(app).key(part("prompt")));
     }
-    let mut blocks = vec![card(look, rows)];
+    let mut blocks = vec![card(look, rows).key(part("card"))];
     if ready {
-        blocks.push(sign_ins(app, o));
+        blocks.push(sign_ins(app, o).key(part("sign-ins")));
         blocks.extend(app.draw(Place::SandboxBases(&o.id)));
     }
     let error = o.error.as_ref().map(|e| failure_line(app, &o.id, e, look.c.foreground));
-    blocks.extend(error.map(|line| col().w_full().px(4.0).child(line)));
+    blocks.extend(error.map(|line| col().w_full().px(4.0).child(line).key(part("error"))));
     blocks
 }
 
@@ -270,7 +271,7 @@ fn sign_ins(app: &App, o: &Overview) -> El {
         let row = CardRow::new(agent_label(agent))
             .icon(IconTile::new(marks::agent(app, agent, 16.0)).build(look))
             .detail(signed_in_detail(done));
-        rows.push(row.child(button).build(look));
+        rows.push(row.child(button).build(look).key(wire_name(agent)));
     }
     for agent in &o.acp_agents {
         let done = o.sign_ins.as_ref().and_then(|s| s.acp.get(&agent.id));
@@ -280,7 +281,7 @@ fn sign_ins(app: &App, o: &Overview) -> El {
         let row = CardRow::new(agent.label.clone())
             .icon(IconTile::new(marks::acp_agent(app, agent, 16.0)).build(look))
             .detail(signed_in_detail(done));
-        rows.push(row.child(button).build(look));
+        rows.push(row.child(button).build(look).key(format!("acp:{}", agent.id)));
     }
     let action = row()
         .items_center()

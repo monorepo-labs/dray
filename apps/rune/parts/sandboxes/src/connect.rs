@@ -316,6 +316,7 @@ fn key_form(app: &App, c: &Connect) -> El {
         .child(label("Keep the key on").grow(1.0))
         .child(server_menu(app, c));
     let end = row()
+        .key("connect/end")
         .w_full()
         .justify_end()
         .gap(8.0)
@@ -323,6 +324,7 @@ fn key_form(app: &App, c: &Connect) -> El {
         .children(back)
         .child(go.build(look).on_press(submit));
     col()
+        .key("connect/form")
         .w_full()
         .gap(16.0)
         .child(col().w_full().gap(8.0).child(label("API key")).child(key.w_full()))
