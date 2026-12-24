@@ -316,6 +316,11 @@ mod collect {
         edit(|list| list.push(asked)).await
     }
 
+    /// Whether bot `bot_id` asked one on another machine something not answered yet.
+    pub async fn waits(bot_id: &str) -> bool {
+        load().await.iter().any(|a| a.state == State::Waiting && a.bot_id.as_deref() == Some(bot_id))
+    }
+
     /// Runs for the life of the server. Each tick costs a file read while no
     /// question is out.
     pub async fn run(app: Sink) {
@@ -650,7 +655,7 @@ mod collect {
 }
 
 #[cfg(any(feature = "serve", feature = "desktop"))]
-pub use collect::{mint, run, track};
+pub use collect::{mint, run, track, waits};
 
 #[cfg(test)]
 mod tests {
