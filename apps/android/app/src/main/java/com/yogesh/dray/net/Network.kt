@@ -27,7 +27,7 @@ import kotlin.coroutines.resume
  * and `wake` is true where every server should try again now.
  */
 class Network(context: Context, private val scope: CoroutineScope, private val changed: (online: Boolean, wake: Boolean) -> Unit) {
-    private val cm = context.getSystemService(ConnectivityManager::class.java)
+    private val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private var current: android.net.Network? = cm.activeNetwork
     private var validated: Boolean? = current?.let { cm.getNetworkCapabilities(it)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) }
     private var checking: Job? = null
