@@ -3154,6 +3154,8 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-code",
+ "ui-open-with",
 ]
 
 [[package]]
@@ -5515,6 +5517,7 @@ dependencies = [
  "ui-base",
  "ui-icons",
  "ui-theme",
+ "ui-turns",
 ]
 
 [[package]]
