@@ -496,7 +496,8 @@ pub fn browse(url: &str, tx: &mut Tx) {
 /// Takes a link off a session, which keeps the issue.
 fn unlink(app: &mut App, session: String, key: &str) {
     let args = json!({ "sessionId": session, "key": key });
-    app.call("unlink_issue", args, move |app, reply, tx| {
+    let here = app.store.here();
+    app.call("unlink_issue", args, move |app, reply, _| {
         let left = reply
             .map_err(|e| error_text(&e))
             .and_then(|v| serde_json::from_value::<Vec<IssueRef>>(v).map_err(|e| e.to_string()));
@@ -507,7 +508,7 @@ fn unlink(app: &mut App, session: String, key: &str) {
                 held.filter(|i| i.session_id == session)
                     .for_each(|i| i.issues.clone_from(&left));
             }
-            Err(e) => app.act(Action::Notice(e), tx),
+            Err(e) => app.store.fail(here, e),
         }
     });
 }

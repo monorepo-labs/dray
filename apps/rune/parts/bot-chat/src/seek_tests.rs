@@ -129,3 +129,51 @@ fn the_place_kept_is_a_message_never_the_label_over_it() {
     assert_eq!(row, "e0", "the time over it is at the top");
     assert!(at > 24.0, "{at}");
 }
+
+/// Everything one selection with the words `on`, as Ctrl+A over them takes it.
+fn selected(app: App, on: &str) -> String {
+    let view = |app: &App, _: &mut rune::Cx<App>| crate::view::view(app, "s");
+    let mut rt = Runtime::new(app, view, (600.0, 300.0), Env::new(true, 1.0));
+    let draw = |rt: &mut Runtime<App>| {
+        for _ in 0..4 {
+            rt.frame(1.0 / 60.0);
+        }
+    };
+    draw(&mut rt);
+    let words = rt.elements().into_iter().find(|e| e.text.as_deref() == Some(on));
+    let [x, y, _, h] = words.expect("it is drawn").rect;
+    let (x, y) = (x + 4.0, y + h / 2.0);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    let mods = rune::Mods {
+        cmd: true,
+        ctrl: cfg!(not(target_os = "macos")),
+        ..Default::default()
+    };
+    let key = rune::Key::Command('a');
+    rt.key(rune::KeyEvent { key, mods });
+    draw(&mut rt);
+    rt.selected_text().expect("it is selected")
+}
+
+#[test]
+fn the_chat_is_one_selection_with_who_its_lines_name() {
+    let from = json!({ "type": "user_message", "text": "Ready?",
+        "from": { "sessionId": "ops-chat", "title": "Ops Bot", "botId": "ops" } });
+    let log = [user("Go."), reply("Two are done.\n\nOne is not."), from, user("Fine.")];
+    let all = selected(world(&log, None), "Fine.");
+    let (_, said) = all.split_once("\n\n").expect("the time is first");
+    assert_eq!(
+        said,
+        "Go.\nTwo are done.\n\nOne is not.\n\nMessage from\tOps Bot\nReady?\nFine."
+    );
+}
+
+#[test]
+fn a_selection_copies_the_messages_scrolled_out_of_the_list() {
+    let says: Vec<Value> = (0..60).map(|i| user(&format!("Message {i}"))).collect();
+    let all = selected(world(&says, None), "Message 59");
+    let whole: Vec<String> = (0..60).map(|i| format!("Message {i}")).collect();
+    assert_eq!(all.split_once("\n\n").expect("the time is first").1, whole.join("\n"));
+}

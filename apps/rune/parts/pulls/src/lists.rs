@@ -6,6 +6,7 @@ use ui_base::dray_core::bots::Bot;
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::icons::{hero, lucide};
 use ui_base::kit::{focus_ring, kbd};
+use ui_base::store::one_line;
 use ui_base::theme::Theme;
 use ui_base::{App, Shortcut, faces, keycaps, type_};
 
@@ -21,8 +22,8 @@ pub const FIGURES: TextStyle = TextStyle {
 /// `Bot · title` for a bot's task, else its title alone.
 pub fn task_name(bot: Option<&Bot>, item: &SessionIndexItem) -> String {
     match bot {
-        Some(bot) => format!("{} · {}", bot.name, item.title),
-        None => item.title.clone(),
+        Some(bot) => format!("{} · {}", bot.name, one_line(&item.title)),
+        None => one_line(&item.title),
     }
 }
 

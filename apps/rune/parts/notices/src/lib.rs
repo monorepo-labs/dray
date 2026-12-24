@@ -21,10 +21,11 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use rune::{AppHandle, El, KeyEvent, Tx};
-use serde_json::{Value, json};
-use ui_base::dray_core::store::{SessionIndexItem, SessionStatus};
+use serde_json::Value;
+use ui_base::dray_core::store::SessionStatus;
 use ui_base::servers::flags::WORKTREE_KEPT;
-use ui_base::{Action, App, Notice, NoticeKind, Page, PanelTab, Part, Place, Shortcut, pressed};
+use ui_base::store::Origin;
+use ui_base::{Action, App, Notice, NoticeKind, PanelTab, Part, Place, Shortcut, pressed};
 
 use stack::{ANSWERED_BY_OPENING, Key, Stack, key};
 
@@ -160,8 +161,6 @@ impl Part for Notices {
                 dismiss(app, id, Some(ANSWERED_BY_OPENING));
                 return false;
             }
-            // One failure, wherever it came from: the refused issue write's card.
-            Action::Notice(why) => push(app, Notice::new(why, NoticeKind::IssueFailed, why).detail(""), tx),
             Action::IssueFailed { identifier, why } => {
                 let card = Notice::new(identifier, NoticeKind::IssueFailed, "Could not update");
                 push(app, card.subject(identifier).detail(why), tx);
@@ -291,7 +290,7 @@ fn skip(app: &mut App, of: &Key) {
 /// The worktree card's Delete. "Deleted" is said at once, ahead of git: one
 /// that fails comes back as a card of its own.
 pub fn delete(app: &mut App, session: &str) {
-    worktree::remove(app, session);
+    app.chats(|store| store.remove_worktree(session, Origin::Card));
     let of = (session.to_string(), NoticeKind::Worktree);
     app.part_mut::<State>().stack.mark_acted(of.clone());
     run(app, &of);

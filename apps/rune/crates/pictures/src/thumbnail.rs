@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use rune::{El, Image, MediaInfo, Pixels, Player, PlayerState, SurfaceFit, Thumbnails, Tx, el};
-use ui_base::App;
+use ui_base::{App, json};
 
 use crate::load::{Pictures, background, decoder};
 use crate::{Media, source};
@@ -42,6 +42,8 @@ struct Thumb {
     users: usize,
     /// Set once nothing shows it, which stops the work.
     dropped: Arc<AtomicBool>,
+    /// A picture's bytes, where they are here already.
+    bytes: Option<Arc<[u8]>>,
     /// `None` until it is done; then the still, or nothing where it failed.
     done: Option<Option<Still>>,
 }
@@ -95,7 +97,9 @@ pub(crate) fn still(app: &App, id: &str, media: &Media, side: f32, alone: bool) 
 }
 
 fn ask(app: &mut App, name: &str, media: &Media, side: f32, alone: bool) {
-    let thumbs = &mut app.part_mut::<Pictures>().thumbs;
+    let pictures = app.part_mut::<Pictures>();
+    let bytes = media.picture().and_then(|p| pictures.bytes(&p.key));
+    let thumbs = &mut pictures.thumbs;
     let new = !thumbs.held.contains_key(name);
     let thumb = thumbs.held.entry(name.into()).or_insert_with(|| {
         if !alone {
@@ -107,6 +111,7 @@ fn ask(app: &mut App, name: &str, media: &Media, side: f32, alone: bool) {
             alone,
             users: 0,
             dropped: Arc::default(),
+            bytes,
             done: None,
         }
     });
@@ -142,8 +147,13 @@ fn make_next(app: &mut App) {
 
 fn make(app: &mut App, name: String) {
     let decoder = decoder(app);
-    let thumb = &app.part_mut::<Pictures>().thumbs.held[&name];
+    let thumbs = &mut app.part_mut::<Pictures>().thumbs;
+    let thumb = thumbs.held.get_mut(&name).expect("it was asked for");
     let (media, side, alone) = (thumb.media.clone(), thumb.side, thumb.alone);
+    let held = thumb.bytes.take();
+    // One not Dray's own is the server's to read, as in a chat.
+    let elsewhere = media.picture().filter(|p| p.url.is_none() && held.is_none());
+    let elsewhere = elsewhere.map(|p| p.key.clone());
     let dropped = thumb.dropped.clone();
     let mine = dropped.clone();
     let work = move || {
@@ -160,12 +170,16 @@ fn make(app: &mut App, name: String) {
         };
         match &media {
             Media::Picture(picture) => {
-                let bytes = match &picture.url {
-                    Some(url) => source::read_url(url, GIVE_UP, || dropped.load(Ordering::Relaxed))?,
-                    None => source::read_own(&picture.key)?,
+                let read = || match &picture.url {
+                    Some(url) => source::read_url(url, GIVE_UP, || dropped.load(Ordering::Relaxed)),
+                    None => source::read_own(&picture.key),
                 };
-                let image =
-                    decoder.load_resized_with_limits(bytes, [side, side], SCALE, SurfaceFit::Fill, source::limits());
+                let bytes = held.or_else(|| read().map(Into::into))?;
+                let image = if source::moves(&bytes) {
+                    decoder.load(bytes)
+                } else {
+                    decoder.load_resized_with_limits(bytes, [side, side], SCALE, SurfaceFit::Fill, source::limits())
+                };
                 image.wait().is_ok().then_some(Still::Picture(image))
             }
             Media::Video(path) => {
@@ -190,6 +204,10 @@ fn make(app: &mut App, name: String) {
         if !alone {
             pictures.thumbs.making = false;
         }
+        if let Some(path) = elsewhere.filter(|_| still.is_none()) {
+            read_file(app, name, path, mine);
+            return make_next(app);
+        }
         let paused = match &still {
             Some(Still::Paused(player)) => Some(player.clone()),
             _ => None,
@@ -208,6 +226,31 @@ fn make(app: &mut App, name: String) {
             stop_pulsing(app, player, mine);
         }
         make_next(app);
+    });
+}
+
+/// Has the server read the picture at `path` for still `name`, then makes it next.
+fn read_file(app: &mut App, name: String, path: String, dropped: Arc<AtomicBool>) {
+    app.call("read_file", json!({ "path": path }), move |app, reply, _| {
+        let url = source::picture_reply(&reply).map(String::from);
+        let work = move || url.and_then(|url| source::data_url_bytes(&url));
+        background(app, work, move |app, bytes, _| {
+            let pictures = app.part_mut::<Pictures>();
+            let thumbs = &mut pictures.thumbs;
+            let thumb = thumbs.held.get_mut(&name);
+            let Some(thumb) = thumb.filter(|t| Arc::ptr_eq(&t.dropped, &dropped)) else {
+                return;
+            };
+            match bytes {
+                Some(bytes) => {
+                    thumb.bytes = Some(bytes.into());
+                    thumbs.waiting.push_front(name);
+                }
+                None => thumb.done = Some(None),
+            }
+            pictures.touch();
+            make_next(app);
+        });
     });
 }
 

@@ -170,7 +170,14 @@ fn scroller(session: &str, events: Vec<Event>, results: Rc<Transcript>, foot: Op
     let events = Rc::new(events);
     let (keys, session) = (events.clone(), session.to_string());
     let rows = events.len() + foot.is_some() as usize;
-    let list = col().key("rows").w_full().growth(GrowthSpec::default()).virtual_rows(
+    // One selection, as the transcript's rows are.
+    let list = col()
+        .key("rows")
+        .w_full()
+        .growth(GrowthSpec::default())
+        .selection_group(true)
+        .virtual_selection_skip_eager(true);
+    let list = list.virtual_rows(
         rows,
         80.0,
         move |_: &App, i| keys.get(i).map_or(Cow::Borrowed("foot"), |e| Cow::Owned(e.id.clone())),

@@ -28,7 +28,7 @@ impl Part for Ears {
 
     fn draw(&self, place: Place, _: &App) -> Option<El> {
         match place {
-            Place::Ask(ask) => Some(rune::el().key(format!("drawn/{}", ask.id)).size(100.0, 40.0)),
+            Place::AskBeside(ask) => Some(rune::el().key(format!("drawn/{}", ask.id)).size(100.0, 40.0)),
             _ => None,
         }
     }
@@ -246,67 +246,39 @@ fn a_refused_merge_says_so_and_settles_nothing() {
 }
 
 #[test]
-fn a_tree_that_would_not_go_is_said_and_asked_again() {
-    let (mut app, _) = app(&ready());
-    let asked = answers(&mut app, &[("remove_session_worktree", Err(json!("It has changes")))]);
-    // Taken first: once settled it is in another list.
-    let what = [(); 2].map(|_| row::Settling::of(app.store.session("t").unwrap()));
-    let mut rt = drive(app, tab);
-    let [first, second] = what;
-    rt.update(|app, _| row::set_archived(app, first));
-    let notices = |rt: &Runtime<App>| {
-        let said = |a: &Action| matches!(a, Action::Notice(why) if why == "Worktree cleanup failed: t: It has changes");
-        heard(rt).iter().filter(|a| said(a)).count()
-    };
-    assert_eq!(notices(&rt), 1);
-    rt.update(|app, _| row::set_archived(app, second));
-    assert_eq!((notices(&rt), cmds(&asked).len()), (2, 4));
-}
-
-/// The first removal is still under way when the second settle lands.
-#[test]
-fn a_tree_already_going_is_not_asked_twice() {
-    let (mut app, asked) = app(&ready());
-    for what in [(); 2].map(|_| row::Settling::of(app.store.session("t").unwrap())) {
-        row::set_archived(&mut app, what);
-    }
-    let trees = cmds(&asked).iter().filter(|c| *c == "remove_session_worktree").count();
-    assert_eq!(trees, 1);
-}
-
-#[test]
 fn a_task_merged_elsewhere_offers_settle_on_hover() {
-    let (app, asked) = app(&[("t", json!({}), json!({ "state": "MERGED" }))]);
+    let (app, _) = app(&[("t", json!({}), json!({ "state": "MERGED" }))]);
     let mut rt = drive(app, tab);
     let (x, y) = rt.find("task/t").expect("a row");
     rt.pointer_move(x, y);
     rt.frame(0.0);
     rt.click("task/t/Settle");
-    assert_eq!(cmds(&asked), ["set_session_flags", "remove_session_worktree"]);
+    assert!(settled(&rt));
 }
 
-/// The server says the task moved to the settled list before it answers.
 #[test]
-fn a_task_already_filed_as_settled_still_loses_its_tree() {
-    let (mut app, asked) = app(&ready());
-    let mut item = serde_json::to_value(app.store.session("t")).unwrap();
-    let what = row::Settling::of(app.store.session("t").unwrap());
-    item["archived"] = json!(true);
-    app.store.event("session_changed", &item);
-    assert!(app.store.session("t").is_none());
-    row::set_archived(&mut app, what);
-    assert_eq!(cmds(&asked), ["set_session_flags", "remove_session_worktree"]);
+fn the_menu_settles_a_task() {
+    let (app, _) = app(&[("t", json!({}), json!(null))]);
+    let mut rt = drive(app, tab);
+    pick(&mut rt, "Settle");
+    assert!(settled(&rt));
 }
 
-/// The reader may be looking at the task by the time its merge lands.
+/// The whole app's settle was asked for: its sound, and the worktree after it.
+fn settled(rt: &Runtime<App>) -> bool {
+    matches!(heard(rt).last(), Some(Action::Settle(id)) if id == "t")
+}
+
 #[test]
-fn a_merge_moves_the_reader_nowhere() {
-    let (mut app, _) = app(&ready());
-    // One it can't find at all takes the reader off it.
-    answers(&mut app, &[("get_session_by_id", Err(json!("not read")))]);
-    (app.nav.page, app.nav.session) = (Page::Task, Some("t".into()));
-    row::settle(&mut app, "t");
-    assert_eq!((app.nav.page, app.nav.session.as_deref()), (Page::Task, Some("t")));
+fn a_refused_write_is_said_over_the_composer() {
+    for name in ["Pin", "Detach from bot"] {
+        let (mut app, _) = app(&[("t", json!({}), json!(null))]);
+        let no = Err(json!("disk full"));
+        answers(&mut app, &[("set_session_flags", no.clone()), ("detach_session", no)]);
+        let mut rt = drive(app, tab);
+        pick(&mut rt, name);
+        assert_eq!(rt.state.store.error.as_deref(), Some("disk full"), "{name}");
+    }
 }
 
 #[test]
@@ -315,18 +287,6 @@ fn deleting_the_task_on_screen_leaves_it() {
     (app.nav.page, app.nav.session) = (Page::Task, Some("t".into()));
     menu::delete(&mut app, "t".into());
     assert_eq!((app.nav.page, app.nav.session), (Page::NewTask, None));
-}
-
-#[test]
-fn an_error_is_said_only_where_the_reader_still_is() {
-    let (mut app, _) = app(&ready());
-    let said = |app: &App| app.part::<Heard>().map_or(0, |h| h.0.len());
-    let at = (app.nav.page, app.nav.session.clone());
-    fail_unless_left(&mut app, &at, &json!("no"), &mut Tx::default());
-    assert_eq!(said(&app), 1);
-    app.nav.session = Some("t".into());
-    fail_unless_left(&mut app, &at, &json!("no"), &mut Tx::default());
-    assert_eq!(said(&app), 1);
 }
 
 #[test]
@@ -409,7 +369,6 @@ fn the_menu_flags_a_task() {
             json!({ "pinned": true, "aside": false }),
         ),
         (json!({ "aside": true }), "Bring back", json!({ "aside": false })),
-        (json!({}), "Settle", json!({ "archived": true })),
     ] {
         let (app, asked) = app(&[("t", item, json!(null))]);
         let mut rt = drive(app, tab);
@@ -659,16 +618,16 @@ fn a_task_left_only_serving_shows_its_port_until_its_tasks_move() {
         event_json("t", "bg", 3, moved)
     };
     hear(&mut app, tasks(running.clone()));
-    assert!(crew(&app, BOT)[0].background);
+    assert!(app.store.crew_of(BOT)[0].background);
     let serving = json!({ "sessionId": "t", "ports": [5173, 5174] });
     app.store.event("session_serving", &serving);
-    let row = &crew(&app, BOT)[0];
+    let row = &app.store.crew_of(BOT)[0];
     assert_eq!((&row.serving[..], row.background), (&[5173, 5174][..], false));
     hear(&mut app, tasks(running.clone()));
-    assert!(crew(&app, BOT)[0].serving.is_empty());
+    assert!(app.store.crew_of(BOT)[0].serving.is_empty());
     let live = json!({ "tasks": [tasks(running)], "serving": [{ "sessionId": "t", "ports": [8080] }] });
     app.store.event("live_state", &live);
-    assert_eq!(crew(&app, BOT)[0].serving, [8080]);
+    assert_eq!(app.store.crew_of(BOT)[0].serving, [8080]);
 }
 
 #[test]

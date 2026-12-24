@@ -1,22 +1,26 @@
 //! The sidebar at 56px: the same strip, bots and runs, as icons (`RailTask`,
 //! and the rail half of `Sidebar`).
 
-use rune::{El, LoopSpec, Side, Transition, Tx, col, el, row};
+use rune::{Anim, Curve, Easing, El, LoopSpec, Side, Tx, col, el, row};
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::icons::hero;
-use ui_base::kit::{At, Button, Size, Variant, kbd};
+use ui_base::kit::{At, Button, Size, TRANSITION, Tip, Variant};
+use ui_base::shell::SIDEBAR_RAIL;
+use ui_base::store::one_line;
 use ui_base::store::order::{Row, Stage};
 use ui_base::store::time::same_day;
 use ui_base::theme::Theme;
-use ui_base::{Action, App, DraftRow, Page, Place, Shortcut, fade, keycaps, radius};
+use ui_base::{Action, App, DraftRow, Page, Place, Shortcut, fade, hint, radius};
 
 use crate::list::{limited, scrolled};
 use crate::row::{draft_key, offline, row_key};
 use crate::runs::{Run, settled_shown};
 use crate::scope::Scope;
-use crate::{filter, menu, open_draft, pressable};
+use crate::{filter, keycap, menu, open_draft, pressable};
 
 const DOT: f32 = 8.0;
+/// CSS's own `ease`, for the foot.
+const SLIDE: Anim = Anim::new(Curve::tween(0.2, Easing::cubic(0.25, 0.1, 0.25, 1.0)));
 
 /// Everything under the bots.
 pub fn below(app: &App) -> Vec<El> {
@@ -79,9 +83,14 @@ fn task(app: &App, r: &Row, settled: bool, aside: bool) -> El {
     } else if status == SessionStatus::Completed {
         dot.fill(c.accent_add).label("Unread")
     } else if working {
-        dot.fill(fade(quiet, 0.6)).group_fill(quiet).label("Working")
+        dot.fill(fade(quiet, 0.6))
+            .group_fill(quiet)
+            .group_motion(TRANSITION, TRANSITION)
+            .label("Working")
     } else if !active {
-        dot.fill(fade(quiet, 0.6)).group_fill(quiet)
+        dot.fill(fade(quiet, 0.6))
+            .group_fill(quiet)
+            .group_motion(TRANSITION, TRANSITION)
     } else {
         dot.fill(fade(c.foreground, 0.7))
     };
@@ -98,14 +107,14 @@ fn task(app: &App, r: &Row, settled: bool, aside: bool) -> El {
     };
     let digit = app.jump_digit(&id);
     let mut mark = match &digit {
-        Some(digit) => kbd(look, digit),
+        Some(digit) => keycap(look, digit),
         None => dot,
     };
     if dim < 1.0 && !active && !open {
         mark = mark.group_opacity(dim, 1.0);
     }
     let (press, warm) = (id.clone(), id.clone());
-    slot(app, row_key(&id), &item.title, active, open, mark)
+    slot(app, row_key(&id), &one_line(&item.title), active, open, mark)
         .on_press(move |app: &mut App, tx: &mut Tx| app.act(Action::Open(press.clone()), tx))
         .on_hover_change(move |app: &mut App, on: bool, _: &mut Tx| app.hovers(&warm, on))
         .on_secondary_press(move |app: &mut App, at: rune::PointerPress, _: &mut Tx| {
@@ -122,10 +131,13 @@ fn draft(app: &App, draft: &DraftRow) -> El {
     let dot = el().size(DOT, DOT).radius(DOT / 2.0);
     let dot = match active {
         true => dot.fill(fade(c.foreground, 0.7)),
-        false => dot.fill(fade(c.muted_foreground, 0.6)).group_fill(c.muted_foreground),
+        false => dot
+            .fill(fade(c.muted_foreground, 0.6))
+            .group_fill(c.muted_foreground)
+            .group_motion(TRANSITION, TRANSITION),
     };
     let press = id.clone();
-    slot(app, draft_key(&id), &draft.title, active, open, dot)
+    slot(app, draft_key(&id), &one_line(&draft.title), active, open, dot)
         .on_press(move |app: &mut App, tx: &mut Tx| app.act(Action::OpenDraft(press.clone()), tx))
         .on_secondary_press(move |app: &mut App, at: rune::PointerPress, _: &mut Tx| {
             menu::open(app, menu::draft_id(&id), At::Point(at.x, at.y));
@@ -139,7 +151,7 @@ fn slot(app: &App, key: String, title: &str, active: bool, open: bool, mark: El)
         .key(key)
         .role("button")
         .label(title)
-        .hover_group()
+        .hover_group_pointer()
         .h(32.0)
         .w_full()
         .center()
@@ -156,7 +168,9 @@ fn slot(app: &App, key: String, title: &str, active: bool, open: bool, mark: El)
         } else {
             rune::Color::TRANSPARENT
         };
-        e.fill(rest).hover_fill(fade(accent, 0.5))
+        e.fill(rest)
+            .hover_fill(fade(accent, 0.5))
+            .hover_motion(TRANSITION, TRANSITION)
     };
     pressable(app, e)
 }
@@ -174,9 +188,10 @@ fn shimmer(look: &Theme) -> El {
         .looping(LoopSpec::slide(1.0, [0.0, 0.0], [across, 0.0]).easing(rune::Easing::LINEAR))
 }
 
-/// The cards' buttons, the space and the gear. Slides in as the sidebar folds;
-/// a launch on the rail mounts it in place.
-fn foot(app: &App, scope: &Scope) -> El {
+/// The cards' buttons, the space and the gear. It slides in once the sidebar has
+/// folded and back out over the opening one's foot, so it is there, unseen, for as
+/// long as either runs: nothing in the window's frame may fade in as it mounts.
+pub fn foot(app: &App, scope: &Scope) -> El {
     let look = app.look();
     let gear = Button::new("settings")
         .name("Settings")
@@ -186,18 +201,32 @@ fn foot(app: &App, scope: &Scope) -> El {
         .size(Size::IconSm)
         .muted()
         .build(look)
-        .help("Settings")
-        .help_keys(keycaps(app, Shortcut::Settings))
-        .help_side(Side::Right)
         .on_press(|app: &mut App, tx: &mut Tx| app.act(Action::Go(Page::Settings), tx));
-    col()
+    let caps = hint(app, &[Shortcut::Settings]);
+    let gear = app.tip("settings", gear, Tip::new("Settings").keys(caps).side(Side::Right));
+    let up = app.rail();
+    let cards = up.then(|| app.draw_all(Place::RailFoot));
+    let foot = col()
         .key("rail/foot")
         .items_center()
         .gap(2.0)
         .pb(12.0)
-        .children(app.draw_all(Place::RailFoot))
+        .children(cards.into_iter().flatten())
         .children(filter::rail_spaces(app, scope))
         .child(gear)
         .animated_changes()
-        .transition(Transition::offset(0.0, 12.0).combined(Transition::opacity()))
+        .frame_motion(Anim::INSTANT)
+        .opacity_motion(SLIDE)
+        .offset_motion(SLIDE);
+    if up {
+        return foot;
+    }
+    // On the edge's own clock: a drag's commits land every change at once.
+    let left = app.panes.sidebar.leaving().unwrap_or(0.0);
+    foot.opacity(left)
+        .offset(0.0, 12.0 * (1.0 - left))
+        .inert()
+        .a11y_hidden()
+        .pin(Some(0.0), None, None, Some(0.0))
+        .w(SIDEBAR_RAIL)
 }

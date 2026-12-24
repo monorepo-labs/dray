@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
-use rune::oklch;
+use rune::{Color, color::oklch_wide};
+use ui_theme::css::mix_oklab;
 
 use super::*;
 
@@ -52,7 +53,7 @@ fn takes_a_colours_name_over_its_hue() {
 #[test]
 fn names_no_colour_for_a_bare_hue_and_paints_it_near_the_palettes_lightness() {
     assert_eq!(colour("round", 200.0, None), None);
-    assert_eq!(face("round", 200.0, None).fill(), oklch(0.68, 0.15, 200.0));
+    assert_eq!(face("round", 200.0, None).fill(), oklch_wide(0.68, 0.15, 200.0));
 }
 
 #[test]
@@ -122,4 +123,10 @@ fn holds_every_shape_eye_and_colour_as_they_are_there() {
         assert!(at > after, "{} is out of order", c.name);
         after = at;
     }
+}
+
+#[test]
+fn a_bare_hue_is_mixed_from_the_colour_css_names_and_not_the_nearest_a_screen_has() {
+    let light = mix_oklab(face("round", 200.0, None).fill(), 0.66, Color::WHITE);
+    assert_eq!(light.hex(), "#62cdd3ff");
 }

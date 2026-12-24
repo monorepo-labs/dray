@@ -177,6 +177,7 @@ impl Wrap {
 /// How a text parts from its neighbours when copied together, and what goes before it.
 #[derive(Clone, Copy)]
 pub enum Copying {
+    /// A blank line after it, which a heading has none of.
     Paragraph,
     Line,
     /// A table's cell: a tab between two, a new line after a row.
@@ -235,7 +236,6 @@ impl<'a> Draw<'a> {
         let message = col()
             .key(self.key.to_string())
             .w_full()
-            .selection_group(true)
             .on_unmount(gone)
             .children(stack.rows)
             .children(asks.collect::<Vec<_>>());
@@ -600,7 +600,7 @@ impl<'d, 'a> Flow<'d, 'a> {
         draw.widen(|| run.natural_width(draw.font));
         let e = linked(run.build(draw.font, ink.color, ink.align, draw.look), &draw.whose).w_full();
         let e = match self.copy {
-            Copying::Paragraph => e.copy_breaks(2, 2),
+            Copying::Paragraph => e.copy_breaks(1, 2),
             Copying::Line => e.copy_breaks(1, 1),
             Copying::Cell { first: true } => e.copy_breaks(1, 0),
             Copying::Cell { first: false } => e.copy_breaks(0, 0).copy_prefix("\t"),
@@ -647,7 +647,7 @@ impl<'d, 'a> Flow<'d, 'a> {
                 }
                 let ink = Ink { weight: 600.0, ..ink };
                 let level = e.tag.as_bytes()[1] - b'0';
-                let stack = stack(draw.flow(&e.kids, ink, In::Line, Copying::Paragraph));
+                let stack = stack(draw.flow(&e.kids, ink, In::Line, Copying::Line));
                 let heading = col().w_full().role("heading").level(level.into()).children(stack.rows);
                 self.blocks.push(Block::new(heading, top, bottom));
             }
@@ -791,7 +791,7 @@ impl<'d, 'a> Flow<'d, 'a> {
         let at = e.kids.iter().position(|n| n.is("summary"));
         let own = [Node::Text("Details".into())];
         let head = at.and_then(|i| e.kids[i].el()).map_or(&own[..], |s| &s.kids);
-        let mut flow = Flow::new(draw, In::Other, Copying::Paragraph);
+        let mut flow = Flow::new(draw, In::Other, Copying::Line);
         let side = ink.size * TRIANGLE;
         let mark = crate::file_link::triangle(side, open, ink.color);
         flow.run.bullet((ink.size * TRIANGLE_ROOM, side), mark);
@@ -1208,7 +1208,7 @@ const PULSE: Cycle = Cycle {
 const DISC: f32 = 0.333;
 const DISC_ROOM: f32 = 1.367;
 const TRIANGLE: f32 = 0.667;
-const TRIANGLE_ROOM: f32 = 0.86;
+const TRIANGLE_ROOM: f32 = 1.06;
 
 /// A picture `size` large with a line round it, or its place until it is in.
 fn framed(pixels: Option<&Pixels>, size: (f32, f32), radius: f32, look: &Theme) -> El {

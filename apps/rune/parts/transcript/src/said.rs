@@ -215,11 +215,14 @@ fn bubble(app: &App, id: &str, body: &str, lines: usize, said: &Said, reply_to: 
     let wraps = run.natural_width(type_::CHAT).max(quoted) > max - 24.0;
     let clipped = run.height(type_::CHAT, max - 24.0) > type_::CHAT.line_height * (lines as f32 + 0.5);
     let open = app.part::<State>().is_some_and(|s| s.opened.contains(id));
-    let words = said.opens(run.build(type_::CHAT, ink, Align::Start, look));
-    let words = if open || !clipped {
-        words
+    let words = said.opens(if open || !clipped {
+        run.build(type_::CHAT, ink, Align::Start, look)
     } else {
-        words.max_lines(lines)
+        run.build_clamped(type_::CHAT, ink, (lines, max - 24.0), look)
+    });
+    let words = match own {
+        Some(_) => words.selection_color(ui_markdown::Run::selected_on(ink)),
+        None => words,
     };
     let more = clipped.then(|| {
         let (label, id) = (if open { "Show less" } else { "Show more" }, id.to_string());

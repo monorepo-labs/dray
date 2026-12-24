@@ -81,9 +81,10 @@ fn shut_it_keeps_what_it_showed_and_gives_the_focus_back() {
     let mut tx = Tx::default();
     Viewer::close(&mut app, &mut tx);
     let viewer = state(&app);
+    let kept = &app.part::<Pictures>().unwrap().kept["viewer"];
     assert!(!viewer.open);
     assert_eq!((viewer.at, viewer.items.len()), (1, 2));
-    assert!(viewer.held.is_empty());
+    assert!(kept.is_empty());
     assert!(loaded(&app, "tall.png"), "it is still there to fade out");
 }
 

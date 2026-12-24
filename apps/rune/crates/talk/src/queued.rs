@@ -30,12 +30,13 @@ fn is_picture(path: &str) -> bool {
 }
 
 /// What waits on `session`'s turn, oldest first, with what Esc does under the
-/// newest. `None` where nothing does. Dray's own prompts draw nothing. `column`
-/// is the reading column's width.
+/// newest while the chat is the open one. `None` where nothing does. Dray's own
+/// prompts draw nothing. `column` is the reading column's width.
 pub fn queued(app: &App, session: &str, column: f32, root: Option<&Root>) -> Option<El> {
     let held = app.store.queued.get(session).into_iter().flatten();
     let held: Vec<_> = held.filter(|q| !q.message.hidden).collect();
     let newest = held.len().checked_sub(1)?;
+    let open = app.nav.session.as_deref() == Some(session);
     let look = app.look();
     let widest = column * 0.85;
     let server = app
@@ -68,7 +69,7 @@ pub fn queued(app: &App, session: &str, column: f32, root: Option<&Root>) -> Opt
             .items_end()
             .gap(4.0)
             .child(message.children(sent).children(said))
-            .children((i == newest).then(|| hint(app, session)))
+            .children((i == newest && open).then(|| hint(app, session)))
     });
     Some(col().w_full().items_end().gap(6.0).children(rows))
 }
@@ -156,6 +157,8 @@ fn hint(app: &App, session: &str) -> El {
 
 #[cfg(test)]
 mod tests {
+    use ui_base::{fixture, json, offscreen};
+
     use super::*;
 
     #[test]
@@ -165,6 +168,27 @@ mod tests {
         }
         for path in ["/a/notes.pdf", "/a.png/notes", "png", "a.svg"] {
             assert!(!is_picture(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn the_keys_are_offered_in_the_open_chat_alone() {
+        let mut app = App::bare();
+        fixture::world(&mut app);
+        let row = json!({ "id": "q", "sessionId": "bot-chat", "text": "next", "attachmentPaths": [] });
+        app.store
+            .event("queue_changed", &json!({ "sessionId": "bot-chat", "queued": [row] }));
+        app.stage((600.0, 200.0), |app| {
+            queued(app, "bot-chat", 560.0, None).unwrap_or_else(rune::el)
+        });
+        for (open, offers) in [("bot-chat", true), ("done", false)] {
+            app.nav.session = Some(open.into());
+            let mut window = offscreen(app);
+            window.frame(0.1);
+            let drawn = |words: &str| window.elements().iter().any(|e| e.text.as_deref() == Some(words));
+            assert!(drawn("next"));
+            assert_eq!(drawn("Esc to cancel"), offers, "with {open} open");
+            app = window.state;
         }
     }
 }

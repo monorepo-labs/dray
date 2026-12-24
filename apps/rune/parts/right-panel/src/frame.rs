@@ -160,11 +160,6 @@ fn tab_row(app: &App, tabs: &[PanelTab], active: PanelTab) -> El {
 /// The foot of a bot's panel: dots over the view, one press stepping on.
 fn switcher(app: &App, count: usize, at: usize) -> El {
     let sidebar = app.look().var("--sidebar");
-    let words = if kit::HAS_SWIPE {
-        "or swipe the panel"
-    } else {
-        "Next panel view"
-    };
     let track = row()
         .key("panel/switcher")
         .role("button")
@@ -177,6 +172,11 @@ fn switcher(app: &App, count: usize, at: usize) -> El {
         .no_focus_ring()
         .child(dot_track(app.look(), count, at))
         .on_press(|app: &mut App| step(app, 1));
-    let tip = Tip::empty().keys(hint(app, &PAIR)).words(words);
+    let tip = Tip::empty().keys(hint(app, &PAIR));
+    let tip = if kit::HAS_SWIPE {
+        tip.words("or swipe the panel")
+    } else {
+        tip
+    };
     app.tip("panel/switcher", track, tip.side(Side::Top).delay(0.4))
 }

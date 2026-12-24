@@ -2,8 +2,8 @@
 
 use rune::{Color, Cursor, El, Icon, PointerPress, Side, TextEdit, Tx, col, icon, row, text, text_input};
 use ui_base::icons::{dray, file_icon, hero, lucide};
-use ui_base::kit::{At, Button, Entry as Line, Item, Look, Menu, Size, Variant, focus_ring};
-use ui_base::{Action, App, fade, radius, type_};
+use ui_base::kit::{At, Button, Entry as Line, Item, Look, Menu, Size, Tip, Variant, focus_ring};
+use ui_base::{Action, App, View, fade, radius, type_};
 
 use crate::library::{Entry, Group, Kind, entries, groups_in, is_markdown, narrow};
 use crate::state::{self, State, state};
@@ -131,8 +131,10 @@ fn heading(app: &App, state: &State, shown: &Shown) -> El {
         let open = app.menu(FILTER).is_some();
         let lit = open || shown.filter.is_some();
         let button = tool(FILTER, "Filter", &hero::FUNNEL, lit).menu_open(open);
-        let button = button.build(look).help("Filter");
-        e = e.child(button.on_press(|app: &mut App| app.open_menu(FILTER, At::Key(FILTER.into(), Side::Bottom))));
+        let button = button
+            .build(look)
+            .on_press(|app: &mut App| app.open_menu(FILTER, At::Key(FILTER.into(), Side::Bottom)));
+        e = e.child(app.tip(FILTER, button, Tip::new("Filter")));
     }
     e
 }
@@ -304,6 +306,8 @@ fn open(app: &mut App, session: &str, entry: &Entry, tx: &mut Tx) {
     } else if is_markdown(&entry.target) && !away {
         state::open_doc(app, session, Some(&entry.key));
     } else {
+        // Markdown asked for from the chat opens in the Docs tab instead.
+        app.act(Action::Show(View::Files), tx);
         let file = Action::OpenFile {
             session: session.into(),
             path: entry.target.clone(),

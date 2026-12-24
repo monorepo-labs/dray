@@ -339,6 +339,7 @@ pub struct Menu<S: 'static> {
     max_width: Option<f32>,
     max_height: Option<f32>,
     head: bool,
+    across: bool,
     font: TextStyle,
     entries: Vec<Entry<S>>,
     sub: Option<String>,
@@ -375,6 +376,7 @@ impl<S: 'static> Menu<S> {
             max_width: None,
             max_height: None,
             head: false,
+            across: false,
             font: TEXT,
             entries,
             sub: None,
@@ -443,6 +445,12 @@ impl<S: 'static> Menu<S> {
     /// Rows at the interface's 13px, as the sidebar's menus write `text-ui`.
     pub fn ui_text(mut self) -> Self {
         self.font = type_::UI;
+        self
+    }
+
+    /// Its entries side by side, 2 apart. Up and Down still go from one to the next.
+    pub fn across(mut self) -> Self {
+        self.across = true;
         self
     }
 
@@ -527,6 +535,7 @@ impl<S: 'static> Menu<S> {
             max: self.max_width,
             max_height: self.max_height,
             head: self.head,
+            across: self.across,
         };
         let level = Level {
             key: self.key.clone(),
@@ -700,6 +709,7 @@ struct Size {
     max_height: Option<f32>,
     /// The first entry alone settles the width.
     head: bool,
+    across: bool,
 }
 
 /// One menu of the stack: the first, or one hanging off a row of the last.
@@ -780,7 +790,8 @@ impl<S: 'static> Rows<'_, S> {
             _ => None,
         });
 
-        let mut list = col()
+        let rows = if size.across { row().gap(2.0) } else { col() };
+        let mut list = rows
             .w_full()
             .padding(4.0)
             .scroll(ScrollSpec::default())
@@ -916,8 +927,17 @@ impl<S: 'static> Rows<'_, S> {
             let key = format!("{key}/{n}");
             let e = headless::MenuItem::new(&key, item.label.clone())
                 .visual(e)
-                .build_menu_item(key, false)
+                .build_menu_item(key.clone(), false)
                 .focus_highlight(lit);
+            // The row that asked is gone, and with it the keyboard's place.
+            let e = match n {
+                0 => e.on_mount(move |_: &mut S, tx: &mut Tx| {
+                    if tx.focus_visible() {
+                        tx.focus(key.clone(), true);
+                    }
+                }),
+                _ => e,
+            };
             self.picks(e, item.act, item.keep_open).flex_basis(0.0).grow(1.0)
         });
         let question = text(question).font(self.font).color(c.muted_foreground);

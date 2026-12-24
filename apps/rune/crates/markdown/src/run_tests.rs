@@ -104,3 +104,48 @@ fn the_room_round_inline_code_counts_on_its_own_line() {
         "it wraps where it is drawn wrapping"
     );
 }
+
+/// What is drawn of `said` cut to three lines as wide as `room`.
+fn clamped(said: &str, room: &str) -> String {
+    let font = TextStyle::new(15.0, 400.0);
+    let ink = Ink { keeps: true, ..ink() };
+    let mut run = Run::default();
+    run.push(room, &ink);
+    let width = run.natural_width(font).ceil();
+    let mut run = Run::default();
+    run.push(said, &ink);
+    if let Some(at) = run.clamp_at(font, 3, width) {
+        run.hide(at);
+    }
+    assert_eq!(run.text, said, "a copy has all of it");
+    run.drawn().0
+}
+
+#[test]
+fn a_clamp_cuts_where_the_last_line_wraps() {
+    let room = "some words here …";
+    let four = "some words here extraordinary some words here extraordinary";
+    assert_eq!(clamped(four, room), "some words here extraordinary some words here …");
+    assert_eq!(clamped("one\ntwo\n\nthree", room), "one\ntwo\n…");
+    assert_eq!(clamped("one\ntwo\nthree", room), "one\ntwo\nthree");
+    // A word with no room beside it for the mark gives up its end.
+    let full = clamped("a\nb\nsome words here ii extraordinary", "some words here ii");
+    assert!(
+        full.starts_with("a\nb\nsome words here") && full.ends_with('…'),
+        "{full}"
+    );
+    assert!(!full.contains("ii"), "{full}");
+}
+
+#[test]
+fn a_clamp_never_cuts_a_face_in_two() {
+    let font = TextStyle::new(15.0, 400.0);
+    let mut run = Run {
+        text: "a\nb\n@src/deep/file.rs c\nd".into(),
+        ..Run::default()
+    };
+    run.faces.push((4..21, "@file.rs".into()));
+    let at = run.clamp_at(font, 3, 400.0).expect("a line is left over");
+    run.hide(at);
+    assert_eq!(run.drawn().0, "a\nb\n@file.rs c…");
+}
