@@ -7,13 +7,13 @@ use rune::{Color, Drag, El, Phase, Side, TextStyle, Tx, col, el, icon, oklch, ro
 use ui_base::dray_core::bots::{Bot, BotPreview};
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::icons::hero;
-use ui_base::kit::{At, Item, Menu, kbd, shadows};
+use ui_base::kit::{At, Item, Menu, shadows};
 use ui_base::store::time::relative;
 use ui_base::store::{Read, Store, in_order, server_of_path};
 use ui_base::theme::{Palette, Theme};
 use ui_base::{Action, App, Page, Value, faces, fade, json, radius, type_};
 
-use crate::{State, pressable, state};
+use crate::{State, keycap, lit, pressable, state};
 
 const FACE: f32 = 32.0;
 const ROW: f32 = 44.0;
@@ -279,7 +279,7 @@ fn bot_row(app: &App, bot: &Bot, i: usize) -> El {
     let unread = id.is_some_and(|id| app.store.unread(id));
     let preview = id.and_then(|id| app.store.previews.get(id));
     let active = match nav.main() {
-        Page::Task => id.is_some() && nav.session.as_deref() == id,
+        Page::Task => id.is_some() && lit(app) == id,
         Page::NewTask => nav.new_bot.as_ref() == Some(&bot.id),
         _ => false,
     };
@@ -301,7 +301,7 @@ fn bot_row(app: &App, bot: &Bot, i: usize) -> El {
                 .absolute(0.0, 0.0)
                 .size(FACE, FACE)
                 .center()
-                .child(kbd(look, digit)),
+                .child(keycap(look, digit)),
         );
     }
 
@@ -445,7 +445,7 @@ fn trail(look: &Theme, offline: Option<&str>, when: Option<String>, digit: Optio
         when.map(|when| text(when).font(font).color(fade(c.muted_foreground, 0.7)))
     };
     let Some(digit) = digit else { return mark };
-    let cap = kbd(look, digit).pin(None, Some((type_::UI.line_height - 20.0) / 2.0), Some(0.0), None);
+    let cap = keycap(look, digit).pin(None, Some((type_::UI.line_height - 20.0) / 2.0), Some(0.0), None);
     Some(row().self_stretch().children(mark.map(|m| m.opacity(0.0))).child(cap))
 }
 

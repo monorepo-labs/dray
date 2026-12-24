@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use rune::Tx;
-use serde_json::{Value, json};
+use serde_json::json;
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::store::worktree::{Disposition, worktree_notice};
 use ui_base::store::{Flags, Store};

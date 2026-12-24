@@ -4,7 +4,7 @@
 use rune::{El, LoopSpec, Side, Transition, Tx, col, el, row};
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::icons::hero;
-use ui_base::kit::{At, Button, Size, Variant, kbd};
+use ui_base::kit::{At, Button, Size, Variant};
 use ui_base::store::order::{Row, Stage};
 use ui_base::store::time::same_day;
 use ui_base::theme::Theme;
@@ -14,7 +14,7 @@ use crate::list::{limited, scrolled};
 use crate::row::{draft_key, offline, row_key};
 use crate::runs::{Run, settled_shown};
 use crate::scope::Scope;
-use crate::{filter, menu, open_draft, pressable};
+use crate::{filter, keycap, lit, menu, open_draft, pressable};
 
 const DOT: f32 = 8.0;
 
@@ -66,7 +66,7 @@ fn task(app: &App, r: &Row, settled: bool, aside: bool) -> El {
         status => status,
     };
     let asking = app.store.asking_below(&id);
-    let active = app.nav.main() == Page::Task && app.nav.session.as_ref() == Some(&id);
+    let active = lit(app) == Some(id.as_str());
     let open = app.menu(&menu::id(&id)).is_some();
     // An asking agent has stopped, so it keeps its yellow mark and no shimmer.
     let working = status == SessionStatus::InProgress && !asking;
@@ -97,7 +97,7 @@ fn task(app: &App, r: &Row, settled: bool, aside: bool) -> El {
     };
     let digit = app.jump_digit(&id);
     let mut mark = match &digit {
-        Some(digit) => kbd(look, digit),
+        Some(digit) => keycap(look, digit),
         None => dot,
     };
     if dim < 1.0 && !active && !open {

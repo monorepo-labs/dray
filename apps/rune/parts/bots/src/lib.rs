@@ -2,6 +2,7 @@
 //! (`NewBotDialog.tsx`, and what `App.tsx` does around it).
 
 mod form;
+mod launch;
 mod pick;
 mod server;
 #[cfg(test)]
@@ -31,6 +32,7 @@ pub struct State {
     deleted: Option<String>,
     /// One that moved server, opened once its chat there is listed.
     moved: Option<Bot>,
+    launch: launch::Launch,
     unsent: unsent::Texts,
 }
 
@@ -88,6 +90,10 @@ impl Part for Bots {
     fn put_unsent(&self, session: &str, unsent: &Unsent, app: &mut App, tx: &mut Tx) -> bool {
         unsent::put(app, session, unsent, tx);
         true
+    }
+
+    fn frame(&self, _: f64, app: &mut App, tx: &mut Tx) -> bool {
+        launch::open_first(app, tx)
     }
 }
 

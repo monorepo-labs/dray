@@ -862,6 +862,11 @@ impl App {
         }
     }
 
+    /// How many times the reader has gone to a task or a new one since launch.
+    pub fn moves(&self) -> u64 {
+        self.moves
+    }
+
     /// The selected task, or `None` on the new-task page.
     pub fn selected(&self) -> Option<&str> {
         self.nav.session.as_deref().filter(|_| !self.nav.page.is_new())

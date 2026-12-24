@@ -18,9 +18,9 @@ mod watch;
 
 use std::time::Instant;
 
-use rune::{El, Key, KeyEvent, Mods, Side, TextEdit, Tx, col, icon, row as hrow, text};
+use rune::{Color, El, Key, KeyEvent, Mods, Side, TextEdit, Tx, col, icon, row as hrow, text};
 use ui_base::icons::dray;
-use ui_base::kit::{focus_ring, grow, kbd, list_row};
+use ui_base::kit::{Look, focus_ring, grow, kbd, list_row};
 use ui_base::store::Read;
 use ui_base::{
     Action, App, DraftRow, Page, Part, Place, Reply, Shortcut, Start, Value, fade, json, keycaps, pressed, type_,
@@ -204,6 +204,25 @@ fn state(app: &App) -> &State {
     app.part::<State>().expect("made in init")
 }
 
+/// The session whose row is lit: the bot's chat while one of its tasks is open in
+/// its tab row. The task draws none of its own then, and the chat is one tab away.
+fn lit(app: &App) -> Option<&str> {
+    let shown = app.nav.row.as_ref().or(app.nav.session.as_ref());
+    shown.filter(|_| app.nav.main() == Page::Task).map(String::as_str)
+}
+
+/// The kit's cap on the sidebar's own ground, which a light page draws darker.
+fn keycap(look: &Look, key: &str) -> El {
+    kbd(look, key).fill(keycap_fill(look, 1.0))
+}
+
+fn keycap_fill(look: &Look, dark: f32) -> Color {
+    match look.dark {
+        true => fade(look.c.muted, dark),
+        false => fade(look.c.foreground, 0.13),
+    }
+}
+
 /// The task the reader is on, behind a page over it included. None on the
 /// new-task page, which is on no task.
 fn current(app: &App) -> Option<&str> {
@@ -293,7 +312,7 @@ fn way_in(app: &App, name: &'static str, glyph: &'static rune::Icon, shortcut: O
         .child(icon(glyph, 16.0).color(ink).dim(0.8))
         .child(text(name).font(type_::medium(type_::UI)).color(ink))
         .child(grow())
-        .child(hrow().gap(4.0).children(caps.iter().map(|cap| kbd(look, cap))))
+        .child(hrow().gap(4.0).children(caps.iter().map(|cap| keycap(look, cap))))
 }
 
 /// A focusable list row whose child buttons do not press it.
@@ -425,6 +444,16 @@ mod tests {
         app.nav.session = Some("a".into());
         app.nav.page = Page::Task;
         app
+    }
+
+    #[test]
+    fn a_task_open_in_a_bots_row_lights_the_bot_alone() {
+        let mut app = app();
+        assert_eq!(lit(&app), Some("a"));
+        app.nav.row = Some("bot-chat".into());
+        assert_eq!(lit(&app), Some("bot-chat"));
+        app.nav.page = Page::Issues;
+        assert_eq!(lit(&app), None);
     }
 
     #[test]

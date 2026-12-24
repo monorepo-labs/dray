@@ -10,7 +10,7 @@ mod row;
 mod status;
 mod tasks;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use rune::{El, Tx};
 use serde_json::Value;
@@ -76,7 +76,7 @@ impl Part for BotTasks {
         }
     }
 
-    fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {
+    fn event(&self, _: &str, _: &Value, app: &mut App, tx: &mut Tx) {
         let at = (app.nav.session.clone(), app.store.list_version);
         if app.part::<State>().is_some_and(|s| s.seen != at) {
             keep_up(app, tx);

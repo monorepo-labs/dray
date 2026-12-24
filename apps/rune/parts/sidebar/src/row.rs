@@ -6,15 +6,15 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use rune::{Anim, Curve, Easing, El, Side, Transition, Tx, el, icon, row, text};
 use ui_base::dray_core::store::{SessionIndexItem, SessionStatus};
 use ui_base::icons::{PrMark, checks_running, hero, lucide, subtask_spinner};
-use ui_base::kit::{At, Button, Look, Size, Variant, burst_confetti, kbd};
+use ui_base::kit::{At, Button, Look, Size, Variant, burst_confetti};
 use ui_base::store::order::Row;
 use ui_base::store::time::{relative, same_day};
 use ui_base::theme::over;
-use ui_base::{Action, App, DraftRow, Page, faces, fade, radius, type_};
+use ui_base::{Action, App, DraftRow, faces, fade, radius, type_};
 
 use crate::marks::{pull, running};
 use crate::scope::server_of;
-use crate::{State, menu, open_draft, settle, state};
+use crate::{State, keycap, lit, menu, open_draft, settle, state};
 
 /// Where the first rail runs, how far each level steps in, and how far an elbow
 /// reaches before the title starts, all from the row's left edge.
@@ -116,7 +116,7 @@ pub fn facts(app: &App, r: &Row, working: &HashSet<String>, spot: Spot) -> Facts
         unread: status == SessionStatus::Completed,
         pull: pr.map(|pr| (pr.number, PrMark::of(pr))),
         kids: !spot.settled && working.contains(id),
-        active: app.nav.main() == Page::Task && is(&app.nav.session),
+        active: lit(app) == Some(id.as_str()),
         menu: app.menu(&menu::id(id)).is_some(),
         reached: is(&state.hovered) || is(&state.focused),
         // Nothing refreshes a settled row's mark, and a spinner would claim something did.
@@ -303,7 +303,7 @@ fn trail(look: &Look, f: &Facts, lit: bool, live: bool) -> El {
         row()
             .pin(None, Some(0.0), Some(0.0), Some(0.0))
             .items_center()
-            .child(kbd(look, d))
+            .child(keycap(look, d))
     });
     row()
         .min_h(20.0)

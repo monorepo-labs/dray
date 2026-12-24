@@ -7,7 +7,7 @@ use rune::{
     El, Icon, KeyEvent, Mods, ScrollPos, ScrollSpec, Side, Span, TextEdit, Tx, col, el, icon, row, text, text_input,
 };
 use ui_base::icons::lucide;
-use ui_base::kit::{Button, Size, Variant, grow, kbd};
+use ui_base::kit::{Button, Size, Variant, grow};
 use ui_base::store::Read;
 use ui_base::store::order::Stage;
 use ui_base::{Action, App, DigitRow, Page, Shortcut, chord, fade, keycaps, pressed, radius, type_};
@@ -16,7 +16,7 @@ use crate::marks::working_under;
 use crate::row::{Spot, TITLE, draft, draft_key, facts, offline, row_key, session};
 use crate::runs::{Run, count, drafts_shown, query, runs, settled_shown, step, task_runs, window};
 use crate::scope::{LOCAL, Scope, server_of, sole_server};
-use crate::{State, current, filter, open_draft, state, watch};
+use crate::{State, current, filter, keycap, keycap_fill, open_draft, state, watch};
 
 /// Rows the settled list opens at, and how many more each time its end is near.
 const STEP: usize = 40;
@@ -235,7 +235,7 @@ pub fn search(app: &App) -> Option<El> {
         })
         .on_escape(|app: &mut App, _: &mut Tx| close_search(app));
     // Said only while it would do something.
-    let esc = (state(app).search_focused && !edit.text.is_empty()).then(|| kbd(look, "Esc"));
+    let esc = (state(app).search_focused && !edit.text.is_empty()).then(|| keycap(look, "Esc"));
     let field = row().h(28.0).px(7.0).gap(4.0).items_center().child(field).children(esc);
     Some(col().key("search").px(8.0).instant_changes().child(field))
 }
@@ -488,7 +488,7 @@ fn cap_group(app: &App, caps: &[Vec<String>]) -> El {
             .gap(4.0)
             .center()
             .radius(radius::SM)
-            .fill(fade(c.muted, 0.4))
+            .fill(keycap_fill(app.look(), 0.4))
             .children(keys.iter().map(glyph))
     };
     row().gap(4.0).children(caps.iter().map(cap))
