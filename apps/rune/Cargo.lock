@@ -4688,7 +4688,6 @@ dependencies = [
  "png",
  "rune",
  "ui-base",
- "ui-text",
  "ui-theme",
 ]
 

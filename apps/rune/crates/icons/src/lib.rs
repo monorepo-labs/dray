@@ -12,7 +12,6 @@
 mod agent;
 mod app;
 mod art;
-pub mod brand;
 mod file;
 mod generated;
 mod machine;
@@ -24,7 +23,7 @@ mod tracker;
 pub use agent::{AgentIcon, CLAUDE_RUST, provider_glyph};
 pub use app::app_icon;
 pub use art::{Art, art};
-pub use file::{file_glyph, file_icon};
+pub use file::{file_glyph, file_icon, file_pixels};
 pub use generated::*;
 pub use machine::{Machine, ServerKind, kind_glyph, machine_glyph, machine_mark, machine_named};
 pub use pr::{PrMark, checks_running};

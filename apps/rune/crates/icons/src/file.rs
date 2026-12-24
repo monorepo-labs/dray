@@ -1,7 +1,8 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use rune::{El, Icon, el, icon};
+use rune::{El, Icon, Pixels, el, icon};
 
 /// `name<tab>svg` and `kind key<tab>name`, both sorted, written by `scripts/icons.mjs`.
 const GLYPHS: &str = include_str!("files/glyphs.txt");
@@ -42,6 +43,26 @@ pub fn file_icon(path: &str, dir: bool, size: f32) -> El {
     }
     .shrink_by(0.0)
     .a11y_hidden()
+}
+
+/// [`file_glyph`] as a picture, for a field's chip, which takes no icon.
+pub fn file_pixels(path: &str, dir: bool) -> Option<Pixels> {
+    /// Sharp at 16px on a 3x screen, with room to spare.
+    const SIDE: u32 = 64;
+    thread_local! {
+        static DRAWN: RefCell<HashMap<&'static str, Option<Pixels>>> = RefCell::default();
+    }
+    let glyph = file_glyph(path, dir)?;
+    DRAWN.with_borrow_mut(|drawn| {
+        let draw = || {
+            let svg = glyph
+                .body
+                .replacen("<svg", r#"<svg xmlns="http://www.w3.org/2000/svg""#, 1);
+            let (w, h, rgba) = rune::image::svg_rgba(svg.as_bytes(), SIDE).ok()?;
+            Some(Pixels::from_rgba(w, h, rgba))
+        };
+        drawn.entry(glyph.name).or_insert_with(draw).clone()
+    })
 }
 
 fn glyphs() -> &'static HashMap<&'static str, Icon> {
@@ -112,6 +133,15 @@ mod tests {
             seen += 1;
         }
         assert!(seen > 40, "{seen}");
+    }
+
+    #[test]
+    fn every_glyph_is_a_picture_too() {
+        for (line, dir) in NAMES.lines().map(|l| (&l[1..], l.starts_with('d'))) {
+            let path = line.split('\t').next().unwrap();
+            let (w, h) = file_pixels(path, dir).unwrap_or_else(|| panic!("{path}")).size();
+            assert_eq!(w.max(h), 64, "{path}");
+        }
     }
 
     #[test]
