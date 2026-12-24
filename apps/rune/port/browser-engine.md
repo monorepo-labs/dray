@@ -1,6 +1,14 @@
 # Browser: porting Dray's browser onto OpenCode's crates
 
-Read from code only. Nothing was built or run. Points marked "not tested" need a real run.
+Read from code only, before any of it was built. [The engine's own README](../crates/pages/engine/README.md) says what was built since, and wins where the two differ. What a real run on Linux showed:
+
+- The four gaps are closed by a patch to the engine. The client needed none.
+- `Runtime.evaluate` was not free as said below: the engine wants a verified `contextId`, so ours passes it through.
+- A reply waits behind the page events before it. Whoever drains neither gets nothing.
+- Chromium makes no tab on a profile until it has read it from the disk, so the engine holds a new tab's messages until then.
+- Two tabs in one spot need two element keys, or the second gets no input.
+- Top-level `blob:`, `data:` and `file:` pages are refused by `browser-policy`. Today's browser opens them.
+- On macOS an unset source still downloads from opencode.ai. `ui-pages` stops that.
 
 Path roots used below:
 

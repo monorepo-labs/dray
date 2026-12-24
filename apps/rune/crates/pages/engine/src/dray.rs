@@ -1,0 +1,417 @@
+//! What Dray's build of the engine adds: profiles that last, a few calls of its own, and pop-ups
+//! that keep their opener. The app speaks to all three over the wire as it is, so its client crate
+//! is OpenCode's unmodified: a profile travels as a `Preview` context, a call inside
+//! `Page.getLayoutMetrics`' params, which Chromium itself takes none of.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use cef::rc::Rc as _;
+use cef::{
+    AudioHandler, Browser, BrowserHost, Callback, CefString, Client, CommandHandler,
+    ContextMenuHandler, DialogHandler, DisplayHandler, DownloadHandler, FindHandler, Frame,
+    FrameHandler, ImplBrowser, ImplBrowserHost, ImplCallback, ImplClient, ImplDisplayHandler,
+    ImplFrameHandler, ImplLifeSpanHandler, ImplLoadHandler, ImplNavigationEntry,
+    ImplRenderHandler, ImplRequestHandler, ImplResourceRequestHandler, JsdialogHandler,
+    LifeSpanHandler, LoadHandler, PaintElementType, PermissionHandler, ProcessId, ProcessMessage,
+    Rect, RenderHandler, Request, RequestContext, RequestHandler, ResourceRequestHandler, Response,
+    ReturnValue, RuntimeStyle, WindowInfo, WrapClient, WrapLifeSpanHandler, WrapRenderHandler,
+    WrapRequestHandler, WrapResourceRequestHandler, wrap_client, wrap_life_span_handler,
+    wrap_render_handler, wrap_request_handler, wrap_resource_request_handler,
+};
+use serde_json::Value;
+
+use crate::output::Output;
+use crate::wire::{ContextKind, EngineMsg};
+
+/// `ContextKind::Preview { workspace }` of a lasting profile: this, then its folder's name.
+const PROFILE: &str = "dray-profile:";
+
+static PROFILES: OnceLock<PathBuf> = OnceLock::new();
+
+/// Where the profiles' folders go. Chromium takes a profile only as a direct child of its root.
+pub fn set_root(root: PathBuf) {
+    let _ = PROFILES.set(root);
+}
+
+/// The folder name of a lasting profile's context. One that isn't a plain name is no profile, so
+/// it stays a throwaway preview rather than reaching outside the root.
+pub fn profile(context: &ContextKind) -> Option<&str> {
+    let ContextKind::Preview { workspace, .. } = context else { return None };
+    let name = workspace.trim().strip_prefix(PROFILE)?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    // `Default` is OpenCode's own shared profile, whose cookies stay apart from these.
+    (!name.is_empty() && name.len() <= 100 && name.chars().all(plain) && !name.eq_ignore_ascii_case("default"))
+        .then_some(name)
+}
+
+pub fn is_profile(context: &ContextKind) -> bool {
+    profile(context).is_some()
+}
+
+/// The profile's folder, or None for every other context.
+pub fn cache_path(context: &ContextKind) -> Option<PathBuf> {
+    Some(PROFILES.get()?.join(profile(context)?))
+}
+
+/// The preferences `Default` gets. A preview's stricter ones turn off QUIC and secure DNS too.
+pub fn apply_prefs(ctx: &RequestContext) -> bool {
+    crate::context::disable_non_proxied_udp(ctx);
+    crate::permissions::block_device_permission_guards(ctx);
+    crate::context::lock_chrome_services(ctx)
+}
+
+/// What this build answers to `hello`. Raise it when a call's shape changes.
+pub const VERSION: u32 = 1;
+
+/// The page calls Dray makes that are refused otherwise: a page shown, or shot, at a set size;
+/// `dray browser press`, whose clipboard keys `browser_policy` turns away; and `dray browser eval`,
+/// which means the page itself where the ledger wants a frame's context named.
+pub const PASSED: [&str; 4] = [
+    "Emulation.setDeviceMetricsOverride",
+    "Emulation.clearDeviceMetricsOverride",
+    "Input.dispatchKeyEvent",
+    "Runtime.evaluate",
+];
+
+/// Chromium's own range is wider, and a page at 20% or 500% is already past reading.
+pub const ZOOM_LEVELS: (f64, f64) = (-5.0, 7.0);
+
+/// Dray's call inside a typed one, or None where it is only `Page.getLayoutMetrics`.
+pub fn call(method: &str, params: &Value) -> Option<Value> {
+    (method == "Page.getLayoutMetrics").then(|| params.get("dray").cloned()).flatten()
+}
+
+/// A page's zoom after a call, as a factor.
+pub fn factor(level: f64) -> f64 {
+    1.2f64.powf(level)
+}
+
+wrap_client! {
+    // DevTools' window. Its own, or CEF gives it the page's, whose handlers then run for both.
+    struct DevToolsClient;
+    impl Client {}
+}
+
+/// Opens DevTools in a window of its own.
+pub fn show_dev_tools(host: &BrowserHost) {
+    let info = WindowInfo { runtime_style: RuntimeStyle::ALLOY, ..WindowInfo::default() };
+    // Windows' default style makes a window nobody can see.
+    #[cfg(windows)]
+    let info = info.set_as_popup(Default::default(), "DevTools");
+    host.show_dev_tools(Some(&info), Some(&mut DevToolsClient::new()), None, None);
+}
+
+// Pop-ups. `window.open` has to answer the page at once, with the window that will be the tab, or
+// a sign-in that posts back to its opener has nobody to post to. The app is who makes tabs, so
+// CEF's own pop-up is kept, its first request held, until the app opens a tab for it: that tab's
+// client then takes this one's place, and sees the page from its first event.
+
+/// `ContextKind::Preview { grant }` of a tab opened for a pop-up: this, then its opener's id.
+const POPUP: &str = "dray-popup:";
+
+/// How long a pop-up waits for its tab. The app opens one within a frame or two.
+const UNCLAIMED: Duration = Duration::from_secs(5);
+
+static POPUPS: Mutex<Vec<Popup>> = Mutex::new(Vec::new());
+/// Whether tabs draw through shared textures, which a pop-up has to be made with.
+static SHARED_TEXTURE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_shared_texture(on: bool) {
+    SHARED_TEXTURE.store(on, Ordering::Relaxed);
+}
+
+/// What stands in for a pop-up's tab, shared by every handler its stand-in client hands out.
+#[derive(Default)]
+pub struct Waiting {
+    client: Mutex<Option<Client>>,
+    /// The page's first requests; None once it may load.
+    held: Mutex<Option<Vec<Callback>>>,
+}
+
+pub struct Popup {
+    link: Arc<Waiting>,
+    opener: u64,
+    url: String,
+    born: Instant,
+    /// None until CEF made it, and again once it closed.
+    pub browser: Option<Browser>,
+    closed: bool,
+}
+
+/// The opener's tab id, where the app is opening a tab for a pop-up.
+pub fn opener(context: &ContextKind) -> Option<u64> {
+    let ContextKind::Preview { grant, .. } = context else { return None };
+    is_profile(context).then(|| grant.trim().strip_prefix(POPUP)?.parse().ok()).flatten()
+}
+
+/// Rewrites a pop-up CEF is about to make into one of ours. Its tab is asked for once it exists.
+pub fn adopt(opener: u64, url: String, background: bool, out_tx: Output, window: &mut WindowInfo, client: &mut Option<Client>) {
+    let link = Arc::new(Waiting { client: Mutex::default(), held: Mutex::new(Some(Vec::new())) });
+    *window = WindowInfo::default().set_as_windowless(Default::default());
+    window.shared_texture_enabled = i32::from(SHARED_TEXTURE.load(Ordering::Relaxed));
+    *client = Some(PopupClient::new(link.clone(), opener, url.clone(), background, out_tx));
+    POPUPS.lock().unwrap().push(Popup { link, opener, url, born: Instant::now(), browser: None, closed: false });
+}
+
+/// Takes out the pop-up `opener` is waiting on: the one at `url`, else its oldest.
+pub fn take(opener: u64, url: &str) -> Option<Popup> {
+    let mut popups = POPUPS.lock().unwrap();
+    let waiting = |p: &Popup| p.opener == opener && (p.closed || p.browser.is_some());
+    let at = popups
+        .iter()
+        .position(|p| waiting(p) && p.url == url)
+        .or_else(|| popups.iter().position(waiting))?;
+    Some(popups.remove(at))
+}
+
+/// Drops the pop-ups nobody claimed, answering the browsers still to close.
+pub fn expired(now: Instant) -> Vec<Browser> {
+    let mut popups = POPUPS.lock().unwrap();
+    let mut out = Vec::new();
+    popups.retain_mut(|p| {
+        let keep = now.duration_since(p.born) < UNCLAIMED;
+        if !keep {
+            out.extend(p.browser.take());
+        }
+        keep
+    });
+    out
+}
+
+impl Popup {
+    /// Puts the tab's own client behind the pop-up's.
+    pub fn attach(&self, client: Client) {
+        *self.link.client.lock().unwrap() = Some(client);
+    }
+
+    /// Lets the page load, once its tab is ready to hear about it.
+    pub fn release(&self) {
+        for callback in self.link.held.lock().unwrap().take().unwrap_or_default() {
+            callback.cont();
+        }
+    }
+
+    /// Tells the tab's handlers what they missed. A page with nothing to fetch (`about:blank`, then
+    /// written into by its opener) is already loaded by now.
+    pub fn catch_up(&self, browser: &Browser) {
+        let Some(client) = self.link.client.lock().unwrap().clone() else { return };
+        let mut browser = browser.clone();
+        let Some(host) = browser.host() else { return };
+        host.notify_screen_info_changed();
+        host.was_resized();
+        host.invalidate(PaintElementType::VIEW);
+        let mut frame = browser.main_frame();
+        if let Some(handler) = client.frame_handler() {
+            handler.on_main_frame_changed(Some(&mut browser.clone()), None, frame.as_mut());
+        }
+        if let (Some(display), Some(entry)) = (client.display_handler(), host.visible_navigation_entry()) {
+            let url = CefString::from(&entry.url());
+            if !url.to_string().is_empty() {
+                display.on_address_change(Some(&mut browser.clone()), frame.as_mut(), Some(&url));
+            }
+            let title = CefString::from(&entry.title());
+            if !title.to_string().is_empty() {
+                display.on_title_change(Some(&mut browser.clone()), Some(&title));
+            }
+        }
+        if let Some(load) = client.load_handler() {
+            let (loading, back, forward) = (browser.is_loading(), browser.can_go_back(), browser.can_go_forward());
+            load.on_loading_state_change(Some(&mut browser), loading, back, forward);
+        }
+    }
+}
+
+/// The tab's handler once there is a tab, else `$else`.
+macro_rules! inner {
+    ($self:ident . $get:ident) => {
+        inner!($self.$get, None)
+    };
+    ($self:ident . $get:ident, $else:expr) => {{
+        let client = $self.link.client.lock().unwrap().clone();
+        match client {
+            Some(client) => client.$get(),
+            None => $else,
+        }
+    }};
+}
+
+wrap_client! {
+    struct PopupClient {
+        link: Arc<Waiting>,
+        opener: u64,
+        url: String,
+        background: bool,
+        out_tx: Output,
+    }
+
+    impl Client {
+        fn render_handler(&self) -> Option<RenderHandler> {
+            inner!(self.render_handler, Some(PopupRender::new()))
+        }
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> {
+            inner!(self.life_span_handler, Some(PopupLifeSpan::new(
+                self.link.clone(), self.opener, self.url.clone(), self.background, self.out_tx.clone(),
+            )))
+        }
+        fn request_handler(&self) -> Option<RequestHandler> {
+            inner!(self.request_handler, Some(PopupRequest::new(self.link.clone())))
+        }
+        fn display_handler(&self) -> Option<DisplayHandler> {
+            inner!(self.display_handler)
+        }
+        fn audio_handler(&self) -> Option<AudioHandler> {
+            inner!(self.audio_handler)
+        }
+        fn load_handler(&self) -> Option<LoadHandler> {
+            inner!(self.load_handler)
+        }
+        fn download_handler(&self) -> Option<DownloadHandler> {
+            inner!(self.download_handler)
+        }
+        fn jsdialog_handler(&self) -> Option<JsdialogHandler> {
+            inner!(self.jsdialog_handler)
+        }
+        fn permission_handler(&self) -> Option<PermissionHandler> {
+            inner!(self.permission_handler)
+        }
+        fn dialog_handler(&self) -> Option<DialogHandler> {
+            inner!(self.dialog_handler)
+        }
+        fn find_handler(&self) -> Option<FindHandler> {
+            inner!(self.find_handler)
+        }
+        fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
+            inner!(self.context_menu_handler)
+        }
+        fn frame_handler(&self) -> Option<FrameHandler> {
+            inner!(self.frame_handler)
+        }
+        fn command_handler(&self) -> Option<CommandHandler> {
+            inner!(self.command_handler)
+        }
+        fn on_process_message_received(
+            &self,
+            browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            source_process: ProcessId,
+            message: Option<&mut ProcessMessage>,
+        ) -> ::std::os::raw::c_int {
+            let client = self.link.client.lock().unwrap().clone();
+            client.map_or(0, |c| c.on_process_message_received(browser, frame, source_process, message))
+        }
+    }
+}
+
+wrap_render_handler! {
+    // A size to lay out at until the tab says its own. CEF aborts without a handler.
+    struct PopupRender;
+
+    impl RenderHandler {
+        fn view_rect(&self, _browser: Option<&mut Browser>, rect: Option<&mut Rect>) {
+            if let Some(rect) = rect {
+                *rect = Rect { x: 0, y: 0, width: 800, height: 600 };
+            }
+        }
+    }
+}
+
+wrap_life_span_handler! {
+    struct PopupLifeSpan {
+        link: Arc<Waiting>,
+        opener: u64,
+        url: String,
+        background: bool,
+        out_tx: Output,
+    }
+
+    impl LifeSpanHandler {
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
+            if let Some(p) = POPUPS.lock().unwrap().iter_mut().find(|p| Arc::ptr_eq(&p.link, &self.link)) {
+                p.browser = browser.cloned();
+            }
+            let _ = self.out_tx.send(EngineMsg::PopupOpen {
+                tab_id: self.opener,
+                url: self.url.clone(),
+                background: self.background,
+            });
+        }
+
+        // Kept, so the tab already on its way closes instead of opening the page again.
+        fn on_before_close(&self, _browser: Option<&mut Browser>) {
+            if let Some(p) = POPUPS.lock().unwrap().iter_mut().find(|p| Arc::ptr_eq(&p.link, &self.link)) {
+                p.browser = None;
+                p.closed = true;
+            }
+        }
+    }
+}
+
+wrap_request_handler! {
+    struct PopupRequest {
+        link: Arc<Waiting>,
+    }
+
+    impl RequestHandler {
+        fn resource_request_handler(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+            _is_navigation: ::std::os::raw::c_int,
+            _is_download: ::std::os::raw::c_int,
+            _request_initiator: Option<&CefString>,
+            _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
+        ) -> Option<ResourceRequestHandler> {
+            Some(PopupResource::new(self.link.clone()))
+        }
+    }
+}
+
+wrap_resource_request_handler! {
+    // Holds the page's first request for its tab. It stays that request's handler to the end, so
+    // it keeps the rules a tab's has on where one may lead.
+    struct PopupResource {
+        link: Arc<Waiting>,
+    }
+
+    impl ResourceRequestHandler {
+        fn on_before_resource_load(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            callback: Option<&mut Callback>,
+        ) -> ReturnValue {
+            use cef::ImplRequest;
+            let url = request.map(|r| CefString::from(&r.url()).to_string()).unwrap_or_default();
+            if !browser_policy::subresource_allowed(&url, &[]) {
+                return ReturnValue::CANCEL;
+            }
+            match (self.link.held.lock().unwrap().as_mut(), callback) {
+                (Some(held), Some(callback)) => {
+                    held.push(callback.clone());
+                    ReturnValue::CONTINUE_ASYNC
+                }
+                _ => ReturnValue::CONTINUE,
+            }
+        }
+
+        fn on_resource_redirect(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+            _response: Option<&mut Response>,
+            new_url: Option<&mut CefString>,
+        ) {
+            if let Some(target) = new_url
+                && !browser_policy::subresource_allowed(&target.to_string(), &[])
+            {
+                *target = CefString::from("");
+            }
+        }
+    }
+}

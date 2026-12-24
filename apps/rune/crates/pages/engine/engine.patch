@@ -1,0 +1,517 @@
+diff --git a/packages/desktop/apps/browser-engine/src/cdp_ledger/dispatch.rs b/packages/desktop/apps/browser-engine/src/cdp_ledger/dispatch.rs
+index 3390fe3..ec921c4 100644
+--- a/packages/desktop/apps/browser-engine/src/cdp_ledger/dispatch.rs
++++ b/packages/desktop/apps/browser-engine/src/cdp_ledger/dispatch.rs
+@@ -41,6 +41,26 @@ fn send_cdp_or_reject(
+     true
+ }
+ 
++/// Sends a page call Dray's own list already allowed (`crate::dray`).
++pub(crate) fn send_dray_cdp(
++    tab_id: u64,
++    request_id: u64,
++    t: &crate::engine::ManagedTab,
++    next_cdp_id: &AtomicI32,
++    out_tx: &Output,
++    method: &str,
++    params: Value,
++) {
++    let pending = CdpPending::Raw {
++        request_id,
++        max_bytes: max_cdp_response_bytes(method),
++        typed: Some((Post::None, None)),
++        reach: None,
++        is_tracing_start: false,
++    };
++    send_cdp_or_reject(tab_id, request_id, t, next_cdp_id, out_tx, pending, method, params, None);
++}
++
+ /// Validates and dispatches one `HostMsg::TypedCdpCall`: whole extension tabs are refused,
+ /// `Input.*` routes through the serialized per-tab [`crate::input_guard::InputGuard`],
+ /// `Page.handleJavaScriptDialog` refuses while a user prompt/leave dialog is active, profiling is
+diff --git a/packages/desktop/apps/browser-engine/src/cdp_ledger/mod.rs b/packages/desktop/apps/browser-engine/src/cdp_ledger/mod.rs
+index c590701..40fb258 100644
+--- a/packages/desktop/apps/browser-engine/src/cdp_ledger/mod.rs
++++ b/packages/desktop/apps/browser-engine/src/cdp_ledger/mod.rs
+@@ -16,7 +16,7 @@ use crate::frame_authority::Reach;
+ use crate::output::Output;
+ use crate::wire::EngineMsg;
+ 
+-pub(crate) use dispatch::{handle_site_cookies, handle_typed_cdp_call};
++pub(crate) use dispatch::{handle_site_cookies, handle_typed_cdp_call, send_dray_cdp};
+ pub use observer::TabCdpObserver;
+ pub(crate) use observer::{dispatch_ready_first_load, dispatch_released_url_retry};
+ pub(crate) use scanner::{TopLevelCdp, scan_top_level_cdp};
+@@ -68,7 +68,7 @@ pub(crate) fn granted_origin(
+     t.cdp_ledger.lock().unwrap().granted_origin(reach, &|o| permissions.has_inherited_default_grant(o))
+ }
+ 
+-pub(super) fn send_cdp_reply(out_tx: &Output, tab_id: u64, request_id: u64, ok: bool, result: Value) {
++pub(crate) fn send_cdp_reply(out_tx: &Output, tab_id: u64, request_id: u64, ok: bool, result: Value) {
+     let _ = out_tx.send(EngineMsg::CdpResponse { tab_id, request_id, ok, result });
+ }
+ 
+diff --git a/packages/desktop/apps/browser-engine/src/context/isolated.rs b/packages/desktop/apps/browser-engine/src/context/isolated.rs
+index 63b7c58..68ead36 100644
+--- a/packages/desktop/apps/browser-engine/src/context/isolated.rs
++++ b/packages/desktop/apps/browser-engine/src/context/isolated.rs
+@@ -81,6 +81,8 @@ pub(super) struct ContextEntry {
+     pub(super) proxy: Arc<Mutex<Option<RemoteProxyConfig>>>,
+     /// `(tab_id, generation, url)` loads waiting for `on_request_context_initialized`.
+     pub(super) deferred_loads: Arc<Mutex<Vec<(u64, u64, String)>>>,
++    /// On disk, so its cookies outlive its last tab (`crate::dray`).
++    pub(super) lasting: bool,
+ }
+ 
+ impl ContextEntry {
+@@ -91,7 +93,11 @@ impl ContextEntry {
+         self.ctx.clear_scheme_handler_factories();
+         close_connections(&self.ctx);
+         if let Some(mgr) = self.ctx.cookie_manager(None) {
+-            let _ = mgr.delete_cookies(None, None, None);
++            if self.lasting {
++                let _ = mgr.flush_store(None);
++            } else {
++                let _ = mgr.delete_cookies(None, None, None);
++            }
+         }
+     }
+ 
+@@ -187,6 +193,7 @@ wrap_request_context_handler! {
+         on_initialized: Arc<Mutex<Option<Box<dyn FnOnce(&RequestContext) + Send>>>>,
+         resource_filter: Option<ResourceHook>,
+         pump: Sender<crate::Event>,
++        lasting: bool,
+     }
+ 
+     impl RequestContextHandler {
+@@ -195,6 +202,9 @@ wrap_request_context_handler! {
+             // Preview and artifact contexts (the ones with a resource filter) never print: nobody
+             // need be watching them, and a native print dialog stops the whole engine (#662).
+             let applied = request_context.as_deref().is_some_and(|ctx| {
++                if self.lasting {
++                    return crate::dray::apply_prefs(ctx);
++                }
+                 prefs::apply_context_prefs(ctx, proxy.as_ref(), self.require_proxy)
+                     && (self.resource_filter.is_none() || prefs::set_and_verify_bool_pref(ctx, "printing.enabled", false))
+             });
+@@ -257,6 +267,7 @@ pub(super) fn create_isolated_context(
+     ready_loads: Arc<Mutex<Vec<DeferredOutcome>>>,
+     pump: Sender<crate::Event>,
+     hooks: ContextHooks,
++    cache_path: Option<std::path::PathBuf>,
+ ) -> Result<ContextEntry, &'static str> {
+     let initialized = Arc::new(AtomicBool::new(false));
+     let prefs_ok = Arc::new(AtomicBool::new(false));
+@@ -276,13 +287,14 @@ pub(super) fn create_isolated_context(
+         Arc::new(Mutex::new(hooks.on_initialized)),
+         hooks.resource_filter,
+         pump,
++        cache_path.is_some(),
+     );
+     // Empty `cache_path` + `persist_session_cookies: 0` creates a strictly ephemeral in-memory
+     // storage/cookie/cache/SW partition isolated from `OPENCODE_BROWSER_PROFILE` and extensions.
+     let settings = RequestContextSettings {
+         size: std::mem::size_of::<sys::_cef_request_context_settings_t>(),
+-        cache_path: CefString::default(),
+-        persist_session_cookies: 0,
++        cache_path: cache_path.as_deref().map(|p| CefString::from(p.to_string_lossy().as_ref())).unwrap_or_default(),
++        persist_session_cookies: i32::from(cache_path.is_some()),
+         accept_language_list: CefString::default(),
+         cookieable_schemes_list: CefString::default(),
+         cookieable_schemes_exclude_defaults: i32::from(hooks.exclude_default_cookie_schemes),
+@@ -300,5 +312,6 @@ pub(super) fn create_isolated_context(
+         ready,
+         proxy: proxy_arc,
+         deferred_loads,
++        lasting: cache_path.is_some(),
+     })
+ }
+diff --git a/packages/desktop/apps/browser-engine/src/context/mod.rs b/packages/desktop/apps/browser-engine/src/context/mod.rs
+index 9c3250e..2f95090 100644
+--- a/packages/desktop/apps/browser-engine/src/context/mod.rs
++++ b/packages/desktop/apps/browser-engine/src/context/mod.rs
+@@ -215,6 +215,25 @@ impl ContextPool {
+         g
+     }
+ 
++    /// Whether `kind` is a profile Chromium hasn't read from the disk yet, starting it to.
++    pub fn loads_profile(&mut self, kind: &ContextKind) -> bool {
++        let ContextKind::Preview { workspace, .. } = kind else { return false };
++        if !crate::dray::is_profile(kind) {
++            return false;
++        }
++        let key = ContextKey::Preview { workspace: workspace.trim().to_owned(), grant: String::new() };
++        if !self.entries.contains_key(&key) {
++            let path = crate::dray::cache_path(kind);
++            let hooks = ContextHooks::default();
++            match create_isolated_context(None, false, self.ready_loads.clone(), self.pump.clone(), hooks, path) {
++                Ok(entry) => self.entries.insert(key.clone(), entry),
++                // Opening the tab fails the same way, and says so.
++                Err(_) => return false,
++            };
++        }
++        !self.entries[&key].initialized.load(Ordering::Acquire)
++    }
++
+     /// Resolves (or creates) the partitioned `CefRequestContext` for `kind` with default hooks.
+     pub fn resolve(
+         &mut self,
+@@ -255,6 +274,8 @@ impl ContextPool {
+                 if ws.is_empty() || gr.is_empty() {
+                     return Err(ProxyFatal::new("browser.context.invalid"));
+                 }
++                // One context per profile, whatever a tab on it was granted.
++                let gr = if crate::dray::is_profile(kind) { "" } else { gr };
+                 (ContextKey::Preview { workspace: ws.to_owned(), grant: gr.to_owned() }, None, false)
+             }
+             ContextKind::Artifact { artifact_id } => {
+@@ -298,6 +319,7 @@ impl ContextPool {
+                 self.ready_loads.clone(),
+                 self.pump.clone(),
+                 hooks,
++                crate::dray::cache_path(kind),
+             )
+             .map_err(ProxyFatal::new)?;
+             self.entries.insert(key.clone(), entry);
+@@ -486,7 +508,7 @@ impl ContextPool {
+             ContextKind::Default | ContextKind::Private => None,
+             ContextKind::Preview { workspace, grant } => Some(ContextKey::Preview {
+                 workspace: workspace.trim().to_owned(),
+-                grant: grant.trim().to_owned(),
++                grant: if crate::dray::is_profile(kind) { String::new() } else { grant.trim().to_owned() },
+             }),
+             ContextKind::Artifact { artifact_id } => Some(ContextKey::Artifact(artifact_id.trim().to_owned())),
+             ContextKind::RemoteServer { server_id, .. } => Some(ContextKey::RemoteServer(server_id.trim().to_owned())),
+diff --git a/packages/desktop/apps/browser-engine/src/engine.rs b/packages/desktop/apps/browser-engine/src/engine.rs
+index 0c882b8..ba4f2c0 100644
+--- a/packages/desktop/apps/browser-engine/src/engine.rs
++++ b/packages/desktop/apps/browser-engine/src/engine.rs
+@@ -57,6 +57,8 @@ pub(crate) struct ManagedTab {
+     _cdp_reg: Option<Registration>,
+     cdp_armed: bool,
+     held_buttons: u32,
++    /// Its browser closed by itself, so there is none left to ask (`dray::on_page_closed`).
++    gone: bool,
+     pub(crate) render_mode: lifecycle::TabRenderMode,
+     pub(crate) awake: Arc<AtomicBool>,
+     /// Whether it's currently visible in a desktop pane, to preserve visibility on transport reset.
+@@ -90,6 +92,10 @@ impl ManagedTab {
+     /// onto `ThreadId::UI` via `cef::post_task` so nested modal loops / callbacks never re-enter
+     /// Chromium's non-reentrant `base::ObserverList`.
+     pub(super) fn close_cef(&mut self, defer_on_windows: bool, events: &std::sync::mpsc::Sender<crate::Event>) {
++        if self.gone {
++            drop(self._cdp_reg.take());
++            return;
++        }
+         crate::host_clipboard::fail_all_pending(&self.browser, &self.host_clipboard_writes);
+         let reg = self._cdp_reg.take();
+         let host = self.host.clone();
+@@ -142,6 +148,7 @@ pub struct EngineManager {
+     next_eref: u64,
+     /// Agent commands waiting, in arrival order, for their tab's `WebAuthn.enable` reply.
+     passkey_held: Vec<HostMsg>,
++    held: dray::Held,
+     default_locked: bool, // `context::lock_chrome_services` held on `Default`
+     pub(super) ext_clipboard_write_ids: Arc<Mutex<HashSet<String>>>,
+     pub(super) registered_ext_ids: Arc<Mutex<HashSet<String>>>,
+@@ -197,6 +204,7 @@ impl EngineManager {
+             crate::permissions::scrub_legacy_content_settings(&global);
+             crate::context::disable_non_proxied_udp(&global);
+         }
++        crate::dray::set_root(downloads.profile.clone());
+         // Chrome services official lacks, off on `Default` too; else `Default` tabs are refused (N9).
+         let default_locked = cef::request_context_get_global_context().is_some_and(|g| crate::context::lock_chrome_services(&g));
+         let ext_clipboard_write_ids = Arc::new(Mutex::new(extensions.as_ref().map(|e| e.clipboard_write_ext_ids()).unwrap_or_default()));
+@@ -222,6 +230,7 @@ impl EngineManager {
+             next_cdp_id: Arc::new(AtomicI32::new(100)),
+             next_eref: 1,
+             passkey_held: Vec::new(),
++            held: dray::Held::default(),
+             default_locked,
+             ext_clipboard_write_ids,
+             registered_ext_ids,
+@@ -270,10 +279,17 @@ impl EngineManager {
+         if self.refuse_if_controlled_tab_blocked(&msg) {
+             return true;
+         }
++        // It listens to no page, so it neither arms one nor waits for its passkey gate.
++        if dray::is_own_call(&msg) {
++            return self.handle_msg(msg);
++        }
+         self.prepare_cdp_for_msg(&msg);
+         let Some(msg) = self.wait_for_passkey_refusal(msg) else {
+             return true;
+         };
++        let Some(msg) = self.hold_for_profile(msg) else {
++            return true;
++        };
+         self.handle_msg(msg)
+     }
+ 
+@@ -350,6 +366,7 @@ impl Drop for EngineManager {
+ 
+ pub(crate) use extensions::{Surface, classify_surface};
+ mod dispatch;
++mod dray;
+ mod emulation;
+ mod extensions;
+ mod frames;
+diff --git a/packages/desktop/apps/browser-engine/src/engine/dispatch.rs b/packages/desktop/apps/browser-engine/src/engine/dispatch.rs
+index 23ecb43..272b85a 100644
+--- a/packages/desktop/apps/browser-engine/src/engine/dispatch.rs
++++ b/packages/desktop/apps/browser-engine/src/engine/dispatch.rs
+@@ -339,6 +339,14 @@ impl EngineManager {
+                     }
+                 }
+             }
++            HostMsg::TypedCdpCall { tab_id, request_id, method, params, .. }
++                if crate::dray::call(&method, &params).is_some() =>
++            {
++                self.ensure_tab_unfrozen(tab_id);
++                if let Some(call) = crate::dray::call(&method, &params) {
++                    self.handle_dray_call(tab_id, request_id, call);
++                }
++            }
+             HostMsg::TypedCdpCall { tab_id, request_id, method, params, session_id, frame_id } => {
+                 self.ensure_tab_unfrozen(tab_id);
+                 self.set_user_reclaimed(tab_id, false);
+diff --git a/packages/desktop/apps/browser-engine/src/engine/extensions.rs b/packages/desktop/apps/browser-engine/src/engine/extensions.rs
+index 3b6f7f8..3a0df56 100644
+--- a/packages/desktop/apps/browser-engine/src/engine/extensions.rs
++++ b/packages/desktop/apps/browser-engine/src/engine/extensions.rs
+@@ -564,7 +564,7 @@ impl EngineManager {
+             self.downloads.clone(),
+             null_out.clone(),
+         );
+-        let life_span = TabLifeSpanHandler::new(u64::MAX, false, context_ready.clone(), prompts.clone(), null_out.clone());
++        let life_span = TabLifeSpanHandler::new(u64::MAX, false, context_ready.clone(), prompts.clone(), null_out.clone(), None);
+         let jsdialog = TabDialogHandler::new(
+             u64::MAX,
+             prompt_shared.clone(),
+diff --git a/packages/desktop/apps/browser-engine/src/engine/nav.rs b/packages/desktop/apps/browser-engine/src/engine/nav.rs
+index e327908..3cf1132 100644
+--- a/packages/desktop/apps/browser-engine/src/engine/nav.rs
++++ b/packages/desktop/apps/browser-engine/src/engine/nav.rs
+@@ -269,10 +269,10 @@ impl EngineManager {
+             }
+             let roots = t.file_roots.lock().unwrap().clone();
+             let block_downloads = t.preview.is_some()
+-                || matches!(
++                || (!crate::dray::is_profile(&t.context) && matches!(
+                     t.context,
+                     crate::wire::ContextKind::Preview { .. } | crate::wire::ContextKind::Artifact { .. }
+-                );
++                ));
+             let follow_up = t.menu.execute(
+                 tab_id, t.download_gen, id, action, &t.browser, &t.host, &roots, block_downloads, &self.downloads,
+             );
+diff --git a/packages/desktop/apps/browser-engine/src/engine/open_tab.rs b/packages/desktop/apps/browser-engine/src/engine/open_tab.rs
+index 2007793..d0d7799 100644
+--- a/packages/desktop/apps/browser-engine/src/engine/open_tab.rs
++++ b/packages/desktop/apps/browser-engine/src/engine/open_tab.rs
+@@ -162,8 +162,9 @@ impl EngineManager {
+             if sign_in_defers {
+                 deferred_initial.store(true, Ordering::Release);
+             }
++            // A pop-up is already on its way to its page, which opening it again would restart.
+             let (init, display) = crate::clipboard_gate::first_load_urls(
+-                agent_driven,
++                agent_driven && crate::dray::opener(&effective_context).is_none(),
+                 resolved_ctx.defer_initial_load || sign_in_defers,
+                 is_allowed_ext_url.is_some(),
+                 target_url,
+@@ -273,19 +274,21 @@ impl EngineManager {
+         );
+         let download_gen = self.downloads.alloc_tab_gen();
+         let download_alive = Arc::new(AtomicBool::new(true));
++        let lasting = crate::dray::is_profile(&effective_context);
+         let block_downloads = is_popup
+             || is_preview
+-            || matches!(
++            || (!lasting && matches!(
+                 effective_context,
+                 crate::wire::ContextKind::Preview { .. } | crate::wire::ContextKind::Artifact { .. }
+-            );
++            ));
+         let download = crate::downloads::TabDownloadHandler::new(
+             tab_id, download_gen, download_alive.clone(), block_downloads,
+-            effective_context.is_isolated(), context_ready.clone(), prompts.clone(),
++            effective_context.is_isolated() && !lasting, context_ready.clone(), prompts.clone(),
+             self.downloads.clone(), self.out_tx.clone(),
+         );
+         let life_span = crate::prompts::TabLifeSpanHandler::new(
+             tab_id, is_preview, context_ready.clone(), prompts.clone(), self.out_tx.clone(),
++            lasting.then(|| self.events.clone()),
+         );
+         let jsdialog = crate::prompts::TabDialogHandler::new(
+             tab_id, self.prompt_shared.clone(), prompts.clone(), preview_grant.clone(), self.out_tx.clone(),
+@@ -370,14 +373,21 @@ impl EngineManager {
+         // Tell ExtensionHost what kind of OSR target CEF is about to create synchronously.
+         self.expect_ext_tab_target(isolated, is_preview, is_popup, is_allowed_ext_url.as_deref());
+ 
+-        let Some(browser) = cef::browser_host_create_browser_sync(
++        crate::dray::set_shared_texture(shared_texture);
++        let Ok(popup) = self.take_popup(tab_id, &effective_context, url) else { return };
++        let adopted = popup.as_ref().and_then(|p| {
++            p.attach(client.clone());
++            prompts.set_pending_top_url(Some(url.to_owned()));
++            p.browser.clone()
++        });
++        let Some(browser) = adopted.or_else(|| cef::browser_host_create_browser_sync(
+             Some(&win_info),
+             Some(&mut client),
+             Some(&CefString::from(initial_url.as_str())),
+             Some(&browser_settings),
+             crate::tab_client::browser_extra_info(agent_driven || is_preview, native_host_clipboard).as_mut(),
+             req_ctx.as_mut(),
+-        ) else {
++        )) else {
+             if let Some(req_id) = ext_open_request_id
+                 && let Some((sid, rpc_id, _)) = self.pending_ext_opens.remove(&req_id)
+                 && let Some(ext) = &mut self.extensions
+@@ -413,7 +423,7 @@ impl EngineManager {
+                 selection, clipboard_gate, host_clipboard_writes, input_guard, emulation_scale, internal_picked, pending_clears,
+                 prompts, menu: menu_state, download_gen, prior_download_gens, download_alive,
+                 context: effective_context, last_loading: false, generation: tab_generation,
+-                context_ready, deferred_initial, _cdp_reg: None, cdp_armed: false, held_buttons: 0,
++                context_ready, deferred_initial, _cdp_reg: None, cdp_armed: false, held_buttons: 0, gone: false,
+                 render_mode: lifecycle::TabRenderMode::AwakeBackground, awake,
+                 shown: focused,
+                 frames,
+@@ -434,6 +444,12 @@ impl EngineManager {
+             self.send_color_scheme(&t.host, dark);
+         }
+         self.on_tab_opened(tab_id, focused, is_popup);
++        if let Some(popup) = popup {
++            if let Some(t) = self.tabs.get(&tab_id) {
++                popup.catch_up(&t.browser);
++            }
++            popup.release();
++        }
+         if !had_awake && self.has_awake_tabs() {
+             self.cookies.flush_on_wake(&self.contexts);
+         }
+diff --git a/packages/desktop/apps/browser-engine/src/engine/picks.rs b/packages/desktop/apps/browser-engine/src/engine/picks.rs
+index bd5d0d1..4066474 100644
+--- a/packages/desktop/apps/browser-engine/src/engine/picks.rs
++++ b/packages/desktop/apps/browser-engine/src/engine/picks.rs
+@@ -59,6 +59,8 @@ impl EngineManager {
+                 clears.push(clear);
+             }
+         }
++        self.sweep_popups();
++        self.release_held();
+         self.poll_cookie_mirror();
+         for clear in clears {
+             if let Some(tab) = self.tabs.get(&clear.tab_id) {
+diff --git a/packages/desktop/apps/browser-engine/src/lib.rs b/packages/desktop/apps/browser-engine/src/lib.rs
+index 5aee4d9..fbd8de8 100644
+--- a/packages/desktop/apps/browser-engine/src/lib.rs
++++ b/packages/desktop/apps/browser-engine/src/lib.rs
+@@ -13,6 +13,7 @@ mod d3d_frames;
+ mod downloads;
+ #[cfg(target_os = "linux")]
+ mod dmabuf_frames;
++mod dray;
+ mod engine;
+ mod extensions;
+ #[cfg(target_os = "linux")]
+@@ -136,6 +137,8 @@ pub enum Event {
+     },
+     /// Frame-level navigation signal for `chrome.webNavigation` (main frame + subframes).
+     WebNav(extensions::web_nav::WebNavSignal),
++    /// A profile's page closed: by itself, by its opener, or as its tab did.
++    PageClosed { tab_id: u64, browser_id: i32 },
+     /// Linux: a tab's frames can't come the way they do.
+     #[cfg(target_os = "linux")]
+     FramesFailed(dmabuf_frames::Failure),
+@@ -679,6 +682,10 @@ fn run_browser_inner(
+                     manager.on_tab_meta(tab_id, url, title, loading, audible);
+                     true
+                 }
++                Event::PageClosed { tab_id, browser_id } => {
++                    manager.on_page_closed(tab_id, browser_id);
++                    true
++                }
+                 Event::WebNav(sig) => {
+                     #[cfg(target_os = "macos")]
+                     step_pump_cadence(&mut pump_state, PumpEvent::Activity(Instant::now()));
+diff --git a/packages/desktop/apps/browser-engine/src/permissions.rs b/packages/desktop/apps/browser-engine/src/permissions.rs
+index 6ffc96f..54573ea 100644
+--- a/packages/desktop/apps/browser-engine/src/permissions.rs
++++ b/packages/desktop/apps/browser-engine/src/permissions.rs
+@@ -295,7 +295,8 @@ pub fn context_scope_id(kind: &ContextKind, tab_id: u64) -> Option<String> {
+     match kind {
+         ContextKind::Default => None,
+         ContextKind::Preview { workspace, grant } => {
+-            Some(format!("preview:{}:{}", workspace.trim(), grant.trim()))
++            let grant = if crate::dray::is_profile(kind) { "" } else { grant.trim() };
++            Some(format!("preview:{}:{grant}", workspace.trim()))
+         }
+         ContextKind::Artifact { artifact_id } => Some(format!("artifact:{}", artifact_id.trim())),
+         ContextKind::Private => Some(format!("private:{tab_id}")),
+diff --git a/packages/desktop/apps/browser-engine/src/prompts.rs b/packages/desktop/apps/browser-engine/src/prompts.rs
+index 30a8634..183cd9c 100644
+--- a/packages/desktop/apps/browser-engine/src/prompts.rs
++++ b/packages/desktop/apps/browser-engine/src/prompts.rs
+@@ -15,6 +15,7 @@
+ 
+ use std::collections::{HashMap, HashSet};
+ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
++use std::sync::mpsc::Sender;
+ use std::sync::{Arc, Mutex};
+ 
+ use cef::rc::Rc as _;
+@@ -743,6 +744,8 @@ wrap_life_span_handler! {
+         context_ready: Arc<AtomicBool>,
+         prompts: Arc<TabPrompts>,
+         out_tx: Output,
++        // On a lasting profile's tab, whose pop-ups keep their opener (`crate::dray`).
++        profile: Option<Sender<crate::Event>>,
+     }
+ 
+     impl LifeSpanHandler {
+@@ -756,8 +759,8 @@ wrap_life_span_handler! {
+             target_disposition: WindowOpenDisposition,
+             user_gesture: ::std::os::raw::c_int,
+             _popup_features: Option<&PopupFeatures>,
+-            _window_info: Option<&mut WindowInfo>,
+-            _client: Option<&mut Option<Client>>,
++            window_info: Option<&mut WindowInfo>,
++            client: Option<&mut Option<Client>>,
+             _settings: Option<&mut BrowserSettings>,
+             _extra_info: Option<&mut Option<DictionaryValue>>,
+             _no_javascript_access: Option<&mut ::std::os::raw::c_int>,
+@@ -802,11 +805,16 @@ wrap_life_span_handler! {
+                 }
+                 return 1;
+             }
++            let background =
++                *target_disposition.as_ref() == sys::cef_window_open_disposition_t::CEF_WOD_NEW_BACKGROUND_TAB;
++            // Dray opens what Chromium does: `dray browser click` is no gesture this engine counts.
++            if let (Some(_), Some(window), Some(client)) = (&self.profile, window_info, client) {
++                crate::dray::adopt(self.tab_id, url, background, self.out_tx.clone(), window, client);
++                return 0;
++            }
+             // A gesture opens one pop-up; a page that opens more from the same click gets the
+             // "Pop-up blocked" notice for the rest.
+             if user_gesture != 0 && self.prompts.popup_credit.swap(false, Ordering::AcqRel) {
+-                let background = *target_disposition.as_ref()
+-                    == sys::cef_window_open_disposition_t::CEF_WOD_NEW_BACKGROUND_TAB;
+                 let _ = self.out_tx.send(EngineMsg::PopupOpen {
+                     tab_id: self.tab_id,
+                     url,
+@@ -822,6 +830,12 @@ wrap_life_span_handler! {
+             1
+         }
+ 
++        fn on_before_close(&self, browser: Option<&mut Browser>) {
++            if let (Some(events), Some(browser)) = (&self.profile, browser) {
++                let _ = events.send(crate::Event::PageClosed { tab_id: self.tab_id, browser_id: browser.identifier() });
++            }
++        }
++
+         fn on_before_dev_tools_popup(
+             &self,
+             _browser: Option<&mut Browser>,
