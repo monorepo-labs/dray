@@ -25,6 +25,7 @@ const {
   takeCloudRoute,
   projectRows,
   parseDotenv,
+  typedOverSaved,
   withDetected,
   clock,
   usageBars,
@@ -222,6 +223,43 @@ describe("withDetected", () => {
       { name: "A", value: null },
       { name: "B", value: null, sensitive: true },
     ]);
+  });
+});
+
+describe("typedOverSaved", () => {
+  const web = { name: "web", path: "app-1", enabled: true, build: "make", test: "" };
+  const saved = {
+    branch: "dev",
+    runtime: "Node 22",
+    install: "pnpm install",
+    workspace: "pnpm workspace",
+    apps: [web],
+    env: [
+      { name: "API_KEY", value: null },
+      { name: "PORT", value: null },
+    ],
+  };
+  const blank = { branch: "", runtime: "", install: "", workspace: null, apps: [], env: [] };
+
+  it("keeps everything saved that was not typed, secrets included", () => {
+    expect(typedOverSaved(saved, { ...blank, runtime: "Node 24" })).toEqual({ ...saved, runtime: "Node 24" });
+    expect(typedOverSaved(saved, blank)).toEqual(saved);
+  });
+
+  it("puts a typed variable in place of the saved one, and ahead of the rest", () => {
+    const { env } = typedOverSaved(saved, { ...blank, env: [{ name: "PORT", value: "80" }, { name: "", value: "" }] });
+    expect(env).toEqual([
+      { name: "PORT", value: "80" },
+      { name: "", value: "" },
+      { name: "API_KEY", value: null },
+    ]);
+  });
+
+  it("numbers a new app past a saved one, never over it", () => {
+    const added = (path: string) => ({ name: "", path, enabled: true, build: "b", test: "" });
+    const { apps } = typedOverSaved(saved, { ...blank, apps: [added("app-1"), added("app-2")] });
+    expect(apps[0]).toEqual(web);
+    expect(apps.map((a) => a.path)).toEqual(["app-1", "app-2", "app-3"]);
   });
 });
 

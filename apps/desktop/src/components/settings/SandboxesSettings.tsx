@@ -68,7 +68,7 @@ import { carryAgent } from "@/lib/acpAgents";
 import { githubSlug } from "@/lib/cloud";
 import { newTerminal, type TermTab } from "@/lib/terminal";
 import type { BaseFix } from "@/lib/baseFix";
-import { detectSetup, withDetected, type CloudApp, type EnvEdit, type ProjectSave } from "@/lib/cloudAccount";
+import { detectSetup, typedOverSaved, withDetected, type CloudApp, type EnvEdit, type ProjectSave } from "@/lib/cloudAccount";
 import { keepCaret } from "@/lib/secretKeys";
 import { serverName, useServers } from "@/lib/servers";
 import { olderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
@@ -1741,11 +1741,10 @@ function BasePage({
   const machineName = useServers().find((s) => s.id === server)?.name ?? null;
   const [fixing, setFixing] = useState<string | null>(null);
   const [reading, setReading] = useState<{ step: string; title: string } | null>(null);
-  // The base alone, never the setup being edited: a build's failed apps and
-  // status move under the page.
-  useBasesChanged(server, () => {
-    void api.bases(server).then((all) => setBase(all.find((b) => sameRepo(b.repo, repo)) ?? null), () => {});
-  });
+  // Takes a read of the bases. Set by the effect below, whose first fills the
+  // page: one landing without that lit Save over a blank setup.
+  const land = useRef<(all: BoatBase[]) => void>(() => {});
+  useBasesChanged(server, () => void api.bases(server).then((all) => land.current(all), () => {}));
   const [base, setBase] = useState<BoatBase | null | undefined>(undefined);
   const [setup, setSetup] = useState<ProjectSave>(() => withDetected(null, null).setup);
   const [detected, setDetected] = useState<Set<string>>(new Set());
@@ -1757,38 +1756,59 @@ function BasePage({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const touched = useRef(false);
+  const now = useRef({ setup, openApps });
+  now.current = { setup, openApps };
+  const everFilled = useRef(false);
 
   useEffect(() => {
     let live = true;
+    let filled = false;
+    land.current = (all) => {
+      if (!live) return;
+      const found = all.find((b) => sameRepo(b.repo, repo)) ?? null;
+      setBase(found);
+      // The base alone from here on, never the setup being edited: a build's
+      // failed apps and status move under the page.
+      if (filled) return;
+      filled = true;
+      const first = !everFilled.current;
+      everFilled.current = true;
+      // A first read that failed left its error up.
+      if (first) setError(null);
+      if (found && (found.snapshot || found.kept)) setFrom("current");
+      const saved = found?.setup
+        ? {
+            slug: repo,
+            branch: found.setup.branch,
+            status: "not_set_up" as const,
+            runtime: found.setup.runtime,
+            install: found.setup.install,
+            workspace: found.setup.workspace,
+            apps: found.setup.apps,
+            env: found.setup.env,
+            build: null,
+          }
+        : null;
+      if (first && touched.current) {
+        const { setup: typed, openApps: open } = now.current;
+        const next = typedOverSaved(withDetected(saved, null).setup, typed);
+        // Its apps come last, one perhaps under a new path.
+        const added = next.apps.slice(next.apps.length - typed.apps.length);
+        setSetup(next);
+        setOpenApps(new Set(added.filter((_, i) => open.has(typed.apps[i].path)).map((a) => a.path)));
+      }
+      const apply = (detect: Parameters<typeof withDetected>[1]) => {
+        if (!live || touched.current) return;
+        const next = withDetected(saved, detect);
+        setSetup({ ...next.setup, branch: saved?.branch || next.setup.branch });
+        setDetected(next.detected);
+        setOpenApps(new Set(next.setup.apps.filter((a) => a.enabled).slice(0, 1).map((a) => a.path)));
+      };
+      apply(null);
+      detectSetup(repo, checkout).then(apply, () => {});
+    };
     api.bases(server).then(
-      (all) => {
-        if (!live) return;
-        const found = all.find((b) => sameRepo(b.repo, repo)) ?? null;
-        setBase(found);
-        if (found && (found.snapshot || found.kept)) setFrom("current");
-        const saved = found?.setup
-          ? {
-              slug: repo,
-              branch: found.setup.branch,
-              status: "not_set_up" as const,
-              runtime: found.setup.runtime,
-              install: found.setup.install,
-              workspace: found.setup.workspace,
-              apps: found.setup.apps,
-              env: found.setup.env,
-              build: null,
-            }
-          : null;
-        const apply = (detect: Parameters<typeof withDetected>[1]) => {
-          if (!live || touched.current) return;
-          const next = withDetected(saved, detect);
-          setSetup({ ...next.setup, branch: saved?.branch || next.setup.branch });
-          setDetected(next.detected);
-          setOpenApps(new Set(next.setup.apps.filter((a) => a.enabled).slice(0, 1).map((a) => a.path)));
-        };
-        apply(null);
-        detectSetup(repo, checkout).then(apply, () => {});
-      },
+      (all) => land.current(all),
       (e) => live && setError(e),
     );
     return () => {

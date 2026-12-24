@@ -333,6 +333,31 @@ export function withDetected(
   };
 }
 
+/// What was typed on a setup page before its saved setup was read, over that
+/// setup: a save writes every field, so without the rest it would blank them
+/// and drop their secrets. `typed` rows of env come first, since a row is keyed
+/// by its place and the caret must stay in the one being typed. The apps typed
+/// come last, in their own order.
+export function typedOverSaved(saved: ProjectSave, typed: ProjectSave): ProjectSave {
+  const names = new Set(typed.env.map((e) => e.name));
+  const paths = new Set(saved.apps.map((a) => a.path));
+  const apps = typed.apps.map((app) => {
+    let path = app.path;
+    // A blank page numbers its first app 1, which a saved one may be too.
+    for (let n = saved.apps.length + 1; paths.has(path); n += 1) path = `app-${n}`;
+    paths.add(path);
+    return { ...app, path };
+  });
+  return {
+    branch: typed.branch || saved.branch,
+    runtime: typed.runtime || saved.runtime,
+    install: typed.install || saved.install,
+    workspace: typed.workspace ?? saved.workspace,
+    apps: [...saved.apps, ...apps],
+    env: [...typed.env, ...saved.env.filter((e) => !names.has(e.name))],
+  };
+}
+
 /// `m:ss` for a step's or a build's time, `h:mm:ss` past an hour.
 export function clock(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
