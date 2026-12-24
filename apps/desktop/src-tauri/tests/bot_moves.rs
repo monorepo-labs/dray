@@ -214,8 +214,14 @@ async fn a_move_leaves_one_bot_and_loses_nothing() {
 
     // Moved: the copy is listed only once the old one is gone, whatever is
     // asked for twice.
+    // The rest of a turn the usage limit cut off comes due on the way: it is
+    // the copy's to do, and keeps nothing here.
     let third = id();
+    let soon = (Local::now() + chrono::Duration::milliseconds(200)).to_rfc3339();
+    store::set_continue_at("dev-chat", &soon).await.unwrap();
+    ade_lib::auto_continue::rearm(&s.sink).await;
     let pack = begin_bot_move("dev".into(), third.clone()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(400)).await;
     assert!(keep_bot_move(third.clone()).await.unwrap());
     s.carry("dev", &third, &pack.path).await;
     assert_eq!(s.list("bots.json").iter().filter(|b| b["name"] == "dev").count(), 1, "two of one bot");

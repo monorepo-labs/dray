@@ -5,7 +5,7 @@ import { wakeIfAsleep } from "@/lib/boat";
 import { botSession, refreshBots } from "@/lib/bots";
 import { invokeNewer, isUnknownCommand } from "@/lib/serverUpdate";
 import { invoke, listen, LOCAL, type ServerId } from "@/lib/transport";
-import type { Bot, BotExport, BotLeft, SessionIndexItem } from "@/types/events";
+import type { Attachment, Bot, BotExport, BotLeft, SessionIndexItem } from "@/types/events";
 
 /// Moving a bot between servers, in the steps `bots/transfer.rs` lists. Noted
 /// before the first of them, so a move this app did not see through — it quit,
@@ -22,6 +22,9 @@ const forget = (m: Move) => writeLocalStorage(KEY, noted().filter((n) => n.id !=
 const BEAT = 30_000;
 
 const running = new Map<string, Promise<unknown>>();
+
+/// What was half written to a bot given up, by move, until its copy is listed.
+const lifted = new Map<string, { text: string; attachments: Attachment[] }>();
 
 /// Runs `job` once whatever else this app is doing with `m` is over.
 function alone<T>(m: Move, job: () => Promise<T>): Promise<T> {
@@ -52,10 +55,11 @@ async function end(m: Move): Promise<Bot | null> {
   const left = await drop(m, m.from);
   let made: Bot | null = null;
   if (left) {
+    liftDraft(m);
     await wakeIfAsleep(m.to);
     made = await invoke<Bot>("finish_bot_move", { moveId: m.id }, m.to);
     // Still noted where its link dropped again, so the next connect carries it.
-    await carryDraft(m, made).then(
+    await landDraft(m, made).then(
       () => forget(m),
       () => {},
     );
@@ -126,16 +130,24 @@ async function chatOn(server: ServerId, bot: Bot): Promise<string | undefined> {
   return botSession(items, bot)?.sessionId;
 }
 
-/// Moves what was written to the old chat and not sent into the new one, ahead
-/// of anything already written there.
-async function carryDraft({ chat, to }: Move, bot: Bot) {
-  if (!chat) return;
-  const [text, attachments] = [readDraft(chat), readAttachments(chat)];
-  if (!text && !attachments.length) return;
-  const there = await chatOn(to, bot);
-  if (!there) return;
-  writeDraft(there, [text, readDraft(there)].filter(Boolean).join("\n\n"));
-  restoreAttachments(there, attachments);
+/// Takes what is half written to the old chat, once: a bot kept for its tasks
+/// can be written to again before the copy is listed, and that stays with it.
+function liftDraft({ id, chat }: Move) {
+  if (!chat || lifted.has(id)) return;
+  lifted.set(id, { text: readDraft(chat), attachments: readAttachments(chat) });
   writeDraft(chat, "");
   clearAttachments(chat);
+}
+
+/// Puts it in the new chat, ahead of anything already written there.
+async function landDraft({ id, to }: Move, bot: Bot) {
+  const draft = lifted.get(id);
+  if (draft && (draft.text || draft.attachments.length)) {
+    const there = await chatOn(to, bot);
+    if (there) {
+      writeDraft(there, [draft.text, readDraft(there)].filter(Boolean).join("\n\n"));
+      restoreAttachments(there, draft.attachments);
+    }
+  }
+  lifted.delete(id);
 }

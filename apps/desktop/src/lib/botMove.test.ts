@@ -157,10 +157,12 @@ describe("moving a bot", () => {
     cut = true;
     await expect(go()).rejects.toBe("Dev is still moving: b is not connected");
     expect([where(), open()]).toEqual([[], 1]);
+    // Written to the old bot since, kept for its tasks: that one's to read.
+    writeDraft("old", "for the local one");
     sides.b.down = false;
     connects("b");
     await settled();
     expect(where()).toEqual(["b"]);
-    expect([readDraft("old"), readDraft("there")]).toEqual(["", "half a sent"]);
+    expect([readDraft("old"), readDraft("there")]).toEqual(["for the local one", "half a sent"]);
   });
 });

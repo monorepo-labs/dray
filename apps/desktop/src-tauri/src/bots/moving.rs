@@ -156,9 +156,16 @@ pub(crate) fn waiting(path: &str) -> bool {
     STATE.lock().unwrap().waiting.contains_key(&key(path))
 }
 
-/// Holds something Dray sends the bot at `cwd` itself until it stops moving:
-/// nobody is there to send a refused report again.
+/// Holds something Dray sends the bot at `cwd` itself until it stops moving.
 pub(crate) async fn wait_out(cwd: &str) {
+    while STATE.lock().unwrap().at(cwd).is_some() {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// [`wait_out`] for a report, which keeps the bot here to hear it: nobody is
+/// there to send a refused one again.
+pub(crate) async fn hold_report(cwd: &str) {
     struct Waiting(String);
     impl Drop for Waiting {
         fn drop(&mut self) {
@@ -173,7 +180,5 @@ pub(crate) async fn wait_out(cwd: &str) {
         *state.waiting.entry(key(cwd)).or_default() += 1;
         Waiting(key(cwd))
     };
-    while STATE.lock().unwrap().at(cwd).is_some() {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    wait_out(cwd).await;
 }
