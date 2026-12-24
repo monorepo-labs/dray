@@ -57,7 +57,7 @@ struct State {
     jump: Option<jump::Jump>,
     cards: Cards,
     /// The transcript [`hold_cards`] and [`count_waits`] last saw.
-    counted: Weak<Turns>,
+    counted: std::rc::Weak<Turns>,
     heights: HashMap<String, f32>,
     slides: HashMap<String, live::Slide>,
     waits: HashMap<String, Wait>,
@@ -818,6 +818,20 @@ mod tests {
         assert_eq!(press(Some("secret"), 3.5), 0, "or it would be sent as it is");
         assert_eq!(press(Some("comment/DRA-1"), 4.0), 1);
         assert_eq!(press(Some("choice"), 5.0), 2);
+    }
+
+    /// Or a card up before the chat was opened would leave with no fade.
+    #[test]
+    fn a_card_already_up_is_held_as_its_chat_opens() {
+        let (mut app, _) = running();
+        let asked = json!({
+            "type": "permission_requested", "requestId": "r", "toolUseId": "t1", "toolName": "Bash",
+            "input": { "command": "ls" }, "suggestions": [], "options": [],
+        });
+        app.store.event("agent_event", &event_json("s", "ask", 1, asked));
+        assert!(app.part::<State>().unwrap().cards.of.is_none());
+        Transcript.frame(0.0, &mut app, &mut Tx::default());
+        assert!(app.part::<State>().unwrap().cards.of.is_some());
     }
 
     #[test]

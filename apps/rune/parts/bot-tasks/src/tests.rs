@@ -533,7 +533,10 @@ fn a_newer_ask_moves_the_count_and_not_the_card() {
 #[test]
 fn a_card_not_read_yet_says_so_and_opens_its_task() {
     let (mut app, _) = app(&[("t", json!({}), json!(null))]);
-    app.store.event("agent_event", &ask("t"));
+    // Only the log has a secret's card, and its read is on the way.
+    let secret = json!({ "type": "secret_requested", "requestId": "r", "name": "KEY", "reason": "to test" });
+    app.store.event("agent_event", &event_json("t", "secret", 1, secret));
+    app.store.open("t");
     let mut rt = drive(app, composer);
     assert!(!up(&rt, "t"));
     rt.click("crew/open");
