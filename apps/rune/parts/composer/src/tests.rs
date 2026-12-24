@@ -25,6 +25,8 @@ struct Heard {
     covered: bool,
     marks: bool,
     held: Option<String>,
+    /// Takes every key typed in the box, as dictation and an open menu do.
+    listens: bool,
 }
 
 impl Part for Around {
@@ -40,6 +42,18 @@ impl Part for Around {
             _ => return None,
         };
         Some(rune::el().key(format!("{what}-of-{}", of.unwrap_or("new"))))
+    }
+
+    fn typing_key(&self, _: Option<&str>, _: &KeyEvent, app: &mut App, _: &mut Tx) -> bool {
+        app.part::<Heard>().is_some_and(|h| h.listens)
+    }
+
+    fn key_last(&self, key: &KeyEvent, app: &mut App, _: &mut Tx) -> bool {
+        let bare = key.key == Key::Escape && key.mods == Mods::NONE;
+        if bare {
+            app.part_mut::<Heard>().said.push("escape, and nobody had it".into());
+        }
+        bare
     }
 
     fn blocks_send(&self, _: Option<&str>, app: &App) -> bool {
@@ -236,6 +250,41 @@ fn a_queued_one_leaves_its_row_to_the_queue_and_comes_back_on_escape() {
     // With none waiting it is nobody's, and never the running turn's.
     assert!(!keys::elsewhere(&mut app, &escape, &mut Tx::default()));
     assert!(calls(&asked, "interrupt_session").is_empty());
+}
+
+/// A document's order: the menu or the recording, the queue, then the page behind.
+#[test]
+fn an_escape_the_box_has_no_use_for_goes_on_to_the_page() {
+    let (mut app, asked) = app(Some("working"), |cmd, _| match cmd {
+        "cancel_queued" => Ok(json!({ "id": "q1", "sessionId": "working", "text": "x", "attachmentPaths": [] })),
+        _ => Ok(Value::Null),
+    });
+    let queue = json!({ "sessionId": "working", "queued": [{ "id": "q1", "sessionId": "working", "text": "x", "attachmentPaths": [] }] });
+    app.server_event("queue_changed", queue, &mut Tx::default());
+    let escape = |app: &mut App, mods| {
+        let key = KeyEvent { key: Key::Escape, mods };
+        let taken = keys::typed(app, &key, &mut Tx::default());
+        told(app);
+        (
+            taken,
+            calls(&asked, "cancel_queued").len(),
+            app.part::<Heard>().unwrap().said.len(),
+        )
+    };
+    app.part_mut::<Heard>().listens = true;
+    assert_eq!(escape(&mut app, Mods::NONE), (true, 0, 0));
+    app.part_mut::<Heard>().listens = false;
+    assert_eq!(escape(&mut app, Mods::NONE), (true, 1, 0));
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    assert_eq!(escape(&mut app, shift), (false, 1, 0));
+    assert_eq!(escape(&mut app, Mods::NONE), (true, 1, 1));
+    assert!(
+        calls(&asked, "interrupt_session").is_empty(),
+        "never the running turn's"
+    );
 }
 
 #[test]

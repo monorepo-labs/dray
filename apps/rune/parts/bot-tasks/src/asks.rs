@@ -12,11 +12,11 @@ use ui_base::kit::{Button, Size, Variant, grow};
 use ui_base::store::{Load, Read};
 use ui_base::{Action, App, Page, Place, json, shell, type_};
 
-use crate::{State, crew, state};
+use crate::{State, state};
 
 /// Ids of the sessions under `id` that hold a card, in the order they step.
 fn asking(app: &App, id: &str) -> Vec<String> {
-    let rows = crew(app, id);
+    let rows = app.store.crew_rows(id);
     let asking = rows.iter().filter(|r| r.asking);
     asking.map(|r| r.item.session_id.clone()).collect()
 }
@@ -55,7 +55,8 @@ pub fn follow(app: &mut App, id: &str, tx: &mut Tx) {
     if app.nav.page == Page::Task {
         for id in &asking {
             if app.store.seen(id) {
-                app.send("mark_session_read", json!({ "sessionId": id, "read": true }));
+                let args = json!({ "sessionId": id, "read": true });
+                app.call("mark_session_read", args, |_, _, _| {});
             }
         }
     }
@@ -178,7 +179,7 @@ fn body(app: &App, id: &str) -> Option<El> {
                 names,
                 false,
             )),
-            _ => app.draw(Place::Ask(e)),
+            _ => app.draw(Place::AskBeside(e)),
         });
         return Some(col().key(key).w_full().gap(8.0).px(12.0).pb(12.0).children(drawn));
     }

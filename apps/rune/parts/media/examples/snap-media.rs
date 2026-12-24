@@ -1,5 +1,7 @@
 //! `./snap media`
 
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use rune::{El, col, el, row};
 use ui_base::{Action, App, Place, Shown, fixture, json, snapshot};
 
@@ -29,10 +31,17 @@ fn some(count: usize) -> Vec<Shown> {
         .collect()
 }
 
-/// What `read_file` says of any path: the recording it lets through.
+/// What `read_file` says: a picture's bytes, and of any other path the recording it lets through.
 fn plays(app: &mut App, file: &str) {
     let path = item(file).src;
-    app.answers(&[("read_file", json!({ "kind": "video", "path": path }))]);
+    app.answer_with(&["read_file"], move |_, args| {
+        let asked = args["path"].as_str().unwrap_or_default();
+        if asked.ends_with(".mp4") {
+            return Ok(json!({ "kind": "video", "path": path }));
+        }
+        let body = BASE64_STANDARD.encode(std::fs::read(asked).map_err(|e| e.to_string())?);
+        Ok(json!({ "kind": "image", "dataUrl": format!("data:image/png;base64,{body}") }))
+    });
 }
 
 fn setup(app: &mut App) {

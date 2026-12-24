@@ -7,14 +7,14 @@ use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::faces::{Face, Mood, Orb, OrbState};
 use ui_base::icons::{self, checks_running, hero, lucide, machine_mark};
 use ui_base::kit::{At, Button, Size, Variant, focus_ring, shadows};
-use ui_base::{Action, App, error_text, fade, json, radius, type_};
+use ui_base::{Action, App, fade, radius, type_};
 use ui_prs::{MergeMethod, PrStatus, pr_status, ready_to_merge, tone_ink};
 
 use crate::pr;
 use crate::rails::{indent, rails};
-use crate::{State, crew, menu, merge_via, pr_of, state};
-use ui_base::store::Flags;
+use crate::{State, menu, merge_via, pr_of, state};
 use ui_base::store::crew::CrewRow;
+use ui_base::store::one_line;
 
 /// `text-[12px]`, which keeps the row's own leading.
 const SMALL: TextStyle = TextStyle {
@@ -110,9 +110,9 @@ pub fn task(app: &App, r: &CrewRow, guides: &[bool], opens: bool) -> El {
     });
 
     let label = if r.asking && !sub {
-        format!("{}, waiting for you", r.item.title)
+        format!("{}, waiting for you", one_line(&r.item.title))
     } else {
-        r.item.title.clone()
+        one_line(&r.item.title)
     };
     let half = fade(c.muted, 0.5);
     let mid = if sub { 14.0 } else { 16.0 };
@@ -189,7 +189,7 @@ fn drawn(status: PrStatus) -> bool {
 /// The title, and its two buttons over the tail of it. Room of their own would
 /// push Merge along under the pointer on every hover.
 fn title(app: &App, r: &CrewRow, ink: Color, lit: bool, settles: bool) -> El {
-    let words = text(r.item.title.clone()).font(type_::UI).color(ink).truncate();
+    let words = text(one_line(&r.item.title)).font(type_::UI).color(ink).truncate();
     let bar = row().grow(1.0).min_w(0.0).h_full().items_center();
     let words = if lit {
         // Clear for this far from the end, then 24px of fade.
@@ -235,14 +235,14 @@ fn buttons(app: &App, id: &str, lit: bool, settles: bool) -> El {
             .help("Settle")
             .help_side(Side::Bottom)
             .help_delay(0.6)
-            .on_press(move |app: &mut App| settle(app, &id))
+            .on_press(move |app: &mut App, tx: &mut Tx| app.act(Action::Settle(id.clone()), tx))
     });
     row()
         .gap(2.0)
         .items_center()
         .child(more)
         .children(settle)
-        .pin(None, Some(4.0), Some(0.0), None)
+        .pin(None, Some(0.0), Some(0.0), Some(0.0))
         .layer_opacity(if lit { 1.0 } else { 0.0 })
         .on_focus_within_change(move |app: &mut App, on: bool, tx: &mut Tx| {
             let on = on && tx.focus_visible();
@@ -311,7 +311,7 @@ fn pr_button(app: &App, id: &str, pr: &PrMark, status: PrStatus) -> El {
         // ⌘-click is the system's browser; a click is the task's own.
         if tx.mods().cmd {
             if tx.open_url(&url).is_err() {
-                app.act(Action::Notice(format!("Could not open {url}")), tx);
+                log::warn!("could not open a pull request");
             }
         } else {
             app.act(Action::OpenUrl(url.clone()), tx);
@@ -386,7 +386,9 @@ pub fn watch_merges(app: &mut App, id: &str) {
     if app.machines.servers.list.is_empty() {
         return;
     }
-    let merges = crew(app, id)
+    let merges = app
+        .store
+        .crew_rows(id)
         .iter()
         .filter_map(|r| {
             let pr = pr_of(app, r).filter(|pr| ready_to_merge(*pr) == Some(true))?;
@@ -394,63 +396,4 @@ pub fn watch_merges(app: &mut App, id: &str) {
         })
         .collect();
     ui_prs::watch_merges(app, merges);
-}
-
-/// Settles a task, and drops the worktree nobody else will: a bot's task runs in
-/// a tree the reader never sees.
-pub fn settle(app: &mut App, id: &str) {
-    if let Some(item) = app.store.session(id) {
-        let done = Settling::of(item);
-        set_archived(app, done);
-    }
-}
-
-/// A task as it was when the reader settled it. The server files it among the
-/// settled before it answers, and then it may be on no list held here.
-#[derive(Clone)]
-pub struct Settling {
-    session: String,
-    title: String,
-    /// It has a worktree to drop.
-    treed: bool,
-}
-
-impl Settling {
-    /// What settling `item` will need once its row is gone.
-    pub fn of(item: &SessionIndexItem) -> Settling {
-        Settling {
-            session: item.session_id.clone(),
-            title: item.title.clone(),
-            treed: item.worktree_name.is_some() && !item.worktree_removed,
-        }
-    }
-}
-
-/// Settles it, then drops its worktree where it had one.
-pub fn set_archived(app: &mut App, what: Settling) {
-    let id = what.session.clone();
-    app.chats_then(
-        move |store, then| store.set_flags(&id, Flags::settled(true), then),
-        move |app, settled, _| {
-            if settled && what.treed {
-                drop_worktree(app, what);
-            }
-        },
-    );
-}
-
-fn drop_worktree(app: &mut App, what: Settling) {
-    // A second ask, after the first moved the task out of its tree, is refused
-    // and would read as a failure.
-    if !app.part_mut::<State>().removing.insert(what.session.clone()) {
-        return;
-    }
-    let args = json!({ "sessionId": what.session });
-    app.call("remove_session_worktree", args, move |app, reply, tx| {
-        if let Err(e) = reply {
-            app.part_mut::<State>().removing.remove(&what.session);
-            let said = format!("Worktree cleanup failed: {}: {}", what.title, error_text(&e));
-            app.act(Action::Notice(said), tx);
-        }
-    });
 }

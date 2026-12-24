@@ -147,7 +147,7 @@ fn chromium(look: &Theme, column: El, status: &Chromium, room: f32) -> El {
                 .variant(Variant::Outline)
                 .size(Size::Sm)
                 .build(look)
-                .on_press(|app: &mut App| app.send("chromium_download", json!({}))),
+                .on_press(|app: &mut App| app.call("chromium_download", json!({}), |_, _, _| {})),
         )
     });
     column

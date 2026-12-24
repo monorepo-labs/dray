@@ -7,6 +7,7 @@ use rune::{Anim, Curve, Easing, El, Side, Transition, Tx, el, icon, row, text};
 use ui_base::dray_core::store::{SessionIndexItem, SessionStatus};
 use ui_base::icons::{PrMark, checks_running, hero, lucide, subtask_spinner};
 use ui_base::kit::{At, Button, Look, Size, Variant, burst_confetti};
+use ui_base::store::one_line;
 use ui_base::store::order::Row;
 use ui_base::store::time::{relative, same_day};
 use ui_base::theme::over;
@@ -127,7 +128,7 @@ pub fn facts(app: &App, r: &Row, working: &HashSet<String>, spot: Spot) -> Facts
         aside: !spot.settled && (spot.aside || item.aside),
         faded: offline.is_some() || (spot.settled && !same_day(&item.modified, app.now)),
         digit: app.jump_digit(id),
-        title: item.title.clone(),
+        title: one_line(&item.title),
         id: id.clone(),
         offline,
     }
@@ -412,10 +413,11 @@ pub fn draft(app: &App, draft: &DraftRow) -> El {
     let active = open_draft(app) == Some(id);
     let menu = app.menu(&menu::draft_id(id)).is_some();
     let ink = if active { c.foreground } else { fade(c.foreground, 0.8) };
-    let title = text(draft.title.as_str()).font(type_::UI).color(ink).truncate();
+    let name = one_line(&draft.title);
+    let title = text(name.as_str()).font(type_::UI).color(ink).truncate();
     let when = text(relative(&draft.created, app.now));
     let (press, point) = (id.clone(), id.clone());
-    surface(look, draft_key(id), &draft.title, active, menu)
+    surface(look, draft_key(id), &name, active, menu)
         .pl(8.0)
         .child(row().grow(1.0).min_w(0.0).child(title))
         .child(when.font(type_::UI).color(c.muted_foreground).ml(8.0))
@@ -423,4 +425,27 @@ pub fn draft(app: &App, draft: &DraftRow) -> El {
         .on_secondary_press(move |app: &mut App, at: rune::PointerPress, _: &mut Tx| {
             menu::open(app, menu::draft_id(&point), At::Point(at.x, at.y));
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_title_of_two_lines_is_one_on_its_row() {
+        let mut app = crate::filter::tests::app();
+        let item = app.store.sessions.iter_mut().find(|i| i.session_id == "idle");
+        item.unwrap().title = "Fix the login\nand its test".into();
+        let runs = crate::runs::runs(&app);
+        let mut rows = runs.iter().flat_map(|run| run.rows());
+        let row = rows.find(|r| r.item.session_id == "idle").expect("listed");
+        let spot = Spot {
+            settled: false,
+            aside: false,
+        };
+        assert_eq!(
+            facts(&app, row, &HashSet::new(), spot).title,
+            "Fix the login and its test"
+        );
+    }
 }

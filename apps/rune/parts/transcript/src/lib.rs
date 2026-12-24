@@ -8,6 +8,7 @@
 //! server is away.
 
 mod body;
+mod guess;
 mod jump;
 mod live;
 mod note;
@@ -45,6 +46,8 @@ pub struct Transcript;
 /// What the reader opened, and what was measured or counted along the way.
 #[derive(Default)]
 struct State {
+    /// The visit the folds are of. Left and come back to, a chat starts folded.
+    visit: u64,
     /// Folds by turn and stretch, open or shut.
     folds: HashMap<String, bool>,
     folded: u64,
@@ -118,6 +121,17 @@ impl Part for Transcript {
         app.part_mut::<Issues>();
     }
 
+    fn moved(&self, app: &mut App, _: &mut Tx) {
+        let visit = app.nav.visit;
+        let state = app.part_mut::<State>();
+        if std::mem::replace(&mut state.visit, visit) != visit {
+            state.folds.clear();
+            state.opened.clear();
+            state.folded += 1;
+            ui_markdown::fold_all(app);
+        }
+    }
+
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         match place {
             Place::View(View::Chat, id) => Some(chat(app, id)),
@@ -136,6 +150,9 @@ impl Part for Transcript {
         };
         if pressed(app, Shortcut::ChatBottom, key, tx) {
             scroll::to_end(app, &id, tx);
+            return true;
+        }
+        if ui_base::scroll_chat(&id, key, tx) {
             return true;
         }
         // The chord is the button's: where there is none, it is somebody else's.
@@ -332,7 +349,11 @@ fn draw_tail(app: &App, id: &str, asked: &Turns, tail: Tail) -> Option<El> {
         }
         Tail::Waiting => app.draw(Place::Waiting(id)),
         Tail::Ask(i) => app.draw(Place::Ask(asked.asks.get(i)?)),
-        Tail::Queued => Some(said::waiting(app, id, &said::queued(app, id), true)),
+        Tail::Queued => {
+            // Esc and "Now" are for the open chat, which another pane's is not.
+            let active = app.nav.session.as_deref() == Some(id);
+            Some(said::waiting(app, id, &said::queued(app, id), active))
+        }
         Tail::Tasks => {
             // A bot's tasks have a tab of their own; anyone else's are under More.
             let bot = app
@@ -390,6 +411,7 @@ fn key(turns: &Turns, row: &Row) -> String {
         Row::Card(t, i) => turns.turns[*t].cards[*i].id.clone(),
         Row::Final(t) => format!("{}/final", turns.turns[*t].key),
         Row::Failed(t) => format!("{}/failed", turns.turns[*t].key),
+        Row::Empty(t) => format!("{}/empty", turns.turns[*t].key),
     }
 }
 
@@ -428,13 +450,21 @@ fn chat(app: &App, id: &str) -> El {
     let waiting = RefCell::new(waiting);
     let count = lines.len();
     let keys = (turns.clone(), lines.clone(), tails.clone(), asked.clone());
+    let guessed = (turns.clone(), lines.clone(), column_width(app));
     let of = id.to_string();
     // Rows take their height at once, as a page does: what slides is `live`'s own.
     let growth = GrowthSpec {
         spring: Spring::NONE,
         edge: NO_MASK,
     };
-    let list = col().key("rows").w_full().growth(growth).virtual_rows(
+    // One selection, as a page is. The rows a drag passed are built to be copied.
+    let list = col()
+        .key("rows")
+        .w_full()
+        .growth(growth)
+        .selection_group(true)
+        .virtual_selection_skip_eager(true);
+    let list = list.virtual_rows(
         count + tails.len(),
         80.0,
         move |_: &App, i| match keys.1.get(i) {
@@ -453,6 +483,17 @@ fn chat(app: &App, id: &str) -> El {
             }
         },
     );
+    let guesses = (
+        id,
+        chat.version,
+        app.part::<State>().map(|s| s.folded),
+        guessed.2.to_bits(),
+    );
+    let list = list.virtual_row_estimates_version(guesses);
+    let list = list.virtual_row_estimates(move |_: &App, i| {
+        let (turns, lines, width) = &guessed;
+        guess::height(turns, lines.get(i)?, *width)
+    });
     let (mounted, moved) = (id.to_string(), id.to_string());
     let gutter = app.part::<State>().map_or(0.0, |s| s.scroll.gutter());
     let scroller = watch_scroller(col(), &root(id))
@@ -575,6 +616,7 @@ fn draw(app: &App, session: &str, turns: &Rc<Turns>, line: &Row) -> El {
             })
         }
         Row::Failed(t) => turns.turns[*t].completed.as_ref().map(|e| note::failed(app, e)),
+        Row::Empty(_) => None,
     };
     drawn.unwrap_or_else(rune::el)
 }

@@ -48,13 +48,6 @@ fn main() {
         ("draft-saved", |app| {
             raise(app, &[Notice::new("d1", NoticeKind::DraftSaved, "Saved as draft")])
         }),
-        ("error", |app| {
-            app.use_parts(&[&Notices]);
-            fixture::world(app);
-            let why = "Could not settle the task: the server is offline.";
-            app.act(Action::Notice(why.into()), &mut Tx::default());
-            app.stage((400.0, 200.0), |_| el());
-        }),
         ("boat", |app| sandboxes(app, &[("boat-dray", "12:09:12")])),
         ("boat-urgent", |app| sandboxes(app, &[("boat-dray", "12:01:35")])),
         ("boat-long", |app| {

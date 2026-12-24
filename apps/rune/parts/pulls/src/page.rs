@@ -7,9 +7,9 @@ use rune::{Cursor, El, Key, KeyEvent, LoopSpec, ScrollSpec, Side, Tx, col, el, i
 use ui_base::dray_core::github::PrChecksState;
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::icons::{PrMark, checks_running, dray, lucide};
-use ui_base::kit::{At, Button, Entry, Item, Menu, Size, Variant, focus_ring, group_header, grow};
+use ui_base::kit::{At, Button, Entry, Item, Menu, Size, Tip, Variant, focus_ring, group_header, grow};
 use ui_base::store::time::relative;
-use ui_base::{Action, App, Shortcut, Value, faces, fade, keycaps, type_};
+use ui_base::{Action, App, Shortcut, Value, faces, fade, hint, type_};
 
 use crate::data::{self, Listing};
 use crate::inbox::{
@@ -408,15 +408,14 @@ pub fn refresh_button(app: &App, key: &str, size: f32, loading: bool) -> El {
     } else {
         glyph
     };
-    Button::new(key)
+    let button = Button::new(key)
         .name("Refresh")
         .variant(Variant::Ghost)
         .size(Size::IconSm)
         .trailing(glyph)
-        .build(look)
-        .help("Refresh")
-        .help_side(Side::Left)
-        .help_keys(keycaps(app, Shortcut::PanelRefresh))
+        .build(look);
+    let caps = hint(app, &[Shortcut::PanelRefresh]);
+    app.tip(key, button, Tip::new("Refresh").keys(caps).side(Side::Left))
 }
 
 fn pill(app: &App, key: &str, on: bool) -> El {

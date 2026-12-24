@@ -166,6 +166,15 @@ fn create_makes_the_bot_then_starts_its_chat_and_opens_it() {
 }
 
 #[test]
+fn the_models_are_read_only_once_the_bot_is_made() {
+    let (mut app, calls) = app(&[("create_bot", json!("!offline")), ("list_models", models("haiku"))]);
+    new_bot(&mut app, "Ada");
+    press(&mut app);
+    assert_eq!(error(&app).as_deref(), Some("offline"));
+    assert!(asked(&calls, "list_models").is_empty());
+}
+
+#[test]
 fn a_chat_that_would_not_start_is_tried_again_on_the_same_bot() {
     let (mut app, calls) = app(&[("create_bot", made()), ("start_bot", json!("!claude is not installed"))]);
     new_bot(&mut app, "Ada");
@@ -562,7 +571,8 @@ fn window(app: App) -> (Runtime<App>, impl Fn(&mut Runtime<App>, Key, Mods)) {
     fn view(app: &App, cx: &mut Cx<App>) -> El {
         cx.web_focus();
         float(app);
-        col().w_full().h_full().child(el()).children(app.take_layer())
+        let composer = el().key("composer").size(10.0, 10.0).focusable(true);
+        col().w_full().h_full().child(composer).children(app.take_layer())
     }
     let settle = |rt: &mut Runtime<App>| {
         rt.frame(0.0);
@@ -607,6 +617,24 @@ fn opening_on_the_name_or_a_tab_into_it_selects_it() {
     );
     key(&mut rt, Key::Text("B".into()), Mods::default());
     assert_eq!(name(&rt), "B");
+}
+
+/// The composer of the page under it takes the focus as it arrives.
+#[test]
+fn new_bot_opens_on_the_name_over_a_page_taking_the_focus() {
+    for (asks, name) in [(false, ""), (true, "s")] {
+        let (mut app, _) = app(&[]);
+        app.act(Action::Go(Page::NewBot), &mut Tx::default());
+        let (mut rt, key) = window(app);
+        rt.update(|app, tx| {
+            tx.focus("composer", false);
+            if asks {
+                Bots.frame(0.0, app, tx);
+            }
+        });
+        key(&mut rt, Key::Text("s".into()), Mods::default());
+        assert_eq!(form::form(&rt.state).unwrap().name.text, name);
+    }
 }
 
 fn launched(bots: Value) -> App {

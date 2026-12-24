@@ -69,7 +69,7 @@ pub use typing::{RENEW, Typing};
 pub use work::{fold_chevron, refresh_button, todo_list};
 
 use list::TABULAR;
-use rune::{Anim, Color, Curve, Easing, El, HelpLook, Side, Spring, SpringPair, Transition, el};
+use rune::{Anim, Color, Cursor, Curve, Easing, El, HelpLook, Side, Spring, SpringPair, Transition, el};
 pub use rune_kit_core::headless;
 use ui_theme::{Theme, fade, radius, type_};
 
@@ -104,6 +104,16 @@ pub const ANIMATE: SpringPair = SpringPair::new(Spring::new(0.15, 0.0), Spring::
 pub(crate) const fn css_transition() -> Curve {
     TRANSITION
 }
+
+/// The words of a line that is pressed. A selection dragged past takes them, as a
+/// page's takes a button's, and the pointer stays an arrow over them. The line
+/// wants [`STRAY`] for its `click_slop`.
+pub fn swept(words: El) -> El {
+    words.selectable(true).cursor(Cursor::Default).copy_breaks(2, 1)
+}
+
+/// How far a press on [`swept`] words may stray before it selects them instead.
+pub const STRAY: f32 = 8.0;
 
 /// The 3px ring a focused control wears, at half the ring colour.
 pub fn focus_ring(look: &Look, e: El) -> El {
@@ -163,14 +173,6 @@ pub const SHADOW_XS: [rune::Shadow; 1] = [drop(1.0, 2.0, 0.0, 0.05)];
 pub const SHADOW_SM: [rune::Shadow; 2] = [drop(1.0, 3.0, 0.0, 0.1), drop(1.0, 2.0, -1.0, 0.1)];
 pub const SHADOW_MD: [rune::Shadow; 2] = [drop(4.0, 6.0, -1.0, 0.1), drop(2.0, 4.0, -2.0, 0.1)];
 pub const SHADOW_LG: [rune::Shadow; 2] = [drop(10.0, 15.0, -3.0, 0.1), drop(4.0, 6.0, -4.0, 0.1)];
-
-/// A tooltip of keycaps and no words, for a control whose label already says
-/// what it does. None at all for a shortcut the reader unbound.
-pub fn help_only_keys(e: El, caps: &[String]) -> El {
-    // `help_keys` adds caps to words alone, so they go in as Rune stores them.
-    let text: String = caps.iter().flat_map(|cap| ["\u{1f}", cap]).collect();
-    if text.is_empty() { e } else { e.help(text) }
-}
 
 /// `animate-in` on what React unmounts whole, and so never animates out: `t`
 /// over 150ms of CSS's `ease`.

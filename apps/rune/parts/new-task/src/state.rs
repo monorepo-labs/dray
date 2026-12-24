@@ -10,7 +10,10 @@ use ui_base::dray_core::harness::Harness;
 use ui_base::dray_core::projects::Project;
 use ui_base::store::Pick;
 use ui_base::store::time::now_millis;
-use ui_base::{Action, App, Page, PanelTab, Reply, Start, Value, View, draft_key, error_text, json, new_id};
+use ui_base::{
+    Action, App, Notice, NoticeKind, Page, PanelTab, Reply, Sound, Start, Value, View, draft_key, error_text, json,
+    new_id,
+};
 
 use crate::drafts::{Draft, Drafts, Job, Source};
 use crate::groups;
@@ -729,7 +732,9 @@ fn pump(app: &mut App) {
             if let Some(rest) = now.strip_prefix(draft.prompt()) {
                 write(app, key, rest.into(), tx);
             }
-            app.act(Action::Notice("Saved as draft".into()), tx);
+            let card = Notice::new(draft.id(), NoticeKind::DraftSaved, "Saved as draft");
+            app.act(Action::Raise(card), tx);
+            app.act(Action::Play(Sound::Notification), tx);
         }
         settle(app);
     });

@@ -1,22 +1,14 @@
 //! Settling a task, and the worktree it leaves behind (`App.tsx`'s
 //! `handleSetSessionFlags` and `askAboutWorktree`, `useSessions.ts`'s `removeWorktree`).
 
-use std::collections::HashSet;
-
 use rune::Tx;
 use serde_json::json;
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::store::worktree::{Disposition, worktree_notice};
-use ui_base::store::{Flags, Store};
-use ui_base::{Action, App, Notice, NoticeKind, Page, Sound, error_text};
+use ui_base::store::{Flags, Origin, Store};
+use ui_base::{Action, App, Notice, NoticeKind, Page, Sound};
 
-use crate::{State, gate, push, sound};
-
-/// Worktrees asked for already. Held for good once one is gone: the button that
-/// asks can outlive the tree by a moment, and a second ask would be refused and
-/// read as a cleanup that failed.
-#[derive(Default)]
-struct Removing(HashSet<String>);
+use crate::{gate, push, sound};
 
 /// Settles `session`. Nothing follows a write that did not happen.
 pub fn settle(app: &mut App, session: String) {
@@ -37,7 +29,7 @@ pub fn settle(app: &mut App, session: String) {
         if let Some(item) = was.filter(|i| i.worktree_name.is_some()) {
             // A bot's tree is its own working copy, and never asked about.
             if of_a_bot {
-                remove(app, &session);
+                app.chats(|store| store.remove_worktree(&session, Origin::Asked));
             } else {
                 offer(app, item);
             }
@@ -79,38 +71,7 @@ fn offer(app: &mut App, item: SessionIndexItem) {
     });
 }
 
-/// Starts deleting `session`'s worktree and answers nothing: a refusal comes
-/// back as a card.
-pub fn remove(app: &mut App, session: &str) {
-    if !app.part_mut::<Removing>().0.insert(session.into()) {
-        return;
-    }
-    // Read now: by the time a refusal lands the row may have moved.
-    let title = app.store.session(session).map(|i| i.title.clone()).unwrap_or_default();
-    let id = session.to_string();
-    let args = json!({ "sessionId": id });
-    app.call(
-        "remove_session_worktree",
-        args,
-        move |app: &mut App, reply, tx: &mut Tx| match reply {
-            Ok(updated) => {
-                // One that worked retires the card about the one that didn't.
-                let stack = &mut app.part_mut::<State>().stack;
-                stack.dismiss(&id, Some(&[NoticeKind::WorktreeFailed]));
-                app.chats(|store| store.event("session_changed", &updated));
-                app.store
-                    .event("session_status", &json!({ "sessionId": id, "status": "idle" }));
-            }
-            Err(e) => {
-                app.part_mut::<Removing>().0.remove(&id);
-                failed(app, id, title, error_text(&e), tx);
-            }
-        },
-    );
-}
-
-/// A removal that was refused: `remove`'s own, or a held settle's once its
-/// machine came back.
+/// A held settle's removal that was refused, once its machine came back.
 pub fn failed(app: &mut App, session: String, title: String, why: String, tx: &mut Tx) {
     if !gate::can_announce(app, &session, None) {
         return;

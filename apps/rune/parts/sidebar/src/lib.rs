@@ -18,12 +18,13 @@ mod watch;
 
 use std::time::Instant;
 
-use rune::{Color, El, Key, KeyEvent, Mods, Side, TextEdit, Tx, col, icon, row as hrow, text};
+use rune::{Anim, Color, El, Key, KeyEvent, Mods, Side, TextEdit, Tx, col, icon, row as hrow, text};
 use ui_base::icons::dray;
-use ui_base::kit::{Look, focus_ring, grow, kbd, list_row};
+use ui_base::kit::{Look, Tip, grow, kbd, list_row};
+use ui_base::shell::{SIDEBAR_DEFAULT, SIDEBAR_RAIL};
 use ui_base::store::Read;
 use ui_base::{
-    Action, App, DraftRow, Page, Part, Place, Reply, Shortcut, Start, Value, fade, json, keycaps, pressed, type_,
+    Action, App, DraftRow, Page, Part, Place, Reply, Shortcut, Start, Value, fade, hint, json, keycaps, pressed, type_,
 };
 
 use crate::scope::Scope;
@@ -74,6 +75,9 @@ impl Part for Sidebar {
     fn init(&self, app: &mut App) {
         // A snapshot has no window, and would differ from one checkout to the next.
         let dev = (cfg!(debug_assertions) && app.handle().is_some()).then(list::checkout);
+        if dev.is_some() {
+            list::read_finish(app);
+        }
         app.part_mut::<State>().dev = dev;
     }
 
@@ -275,13 +279,36 @@ fn sidebar(app: &App) -> El {
         column.children(rail::below(app))
     } else {
         column
-            .children(list::header(app))
-            .children(list::search(app))
-            .child(list::list(app))
-            .children(app.draw(Place::SidebarFoot))
-            .children(list::dev_badge(app))
+            .children(list::header(app).map(|e| hides(app, e)))
+            .children(list::search(app).map(|e| hides(app, e)))
+            .child(hides(app, list::list(app)))
+            .children(app.draw(Place::SidebarFoot).map(|e| still(app, e)))
+            .children(list::dev_badge(app).map(|e| hides(app, e)))
+            .children(app.folding().map(|_| rail::foot(app, &Scope::of(app))))
     };
     if HAS_SWIPE { swipeable(column) } else { column }
+}
+
+/// While the sidebar folds or opens, its edge passes over what is under the
+/// bots, which keeps its width, or every row would be laid out again each frame.
+fn still(app: &App, e: El) -> El {
+    match app.folding() {
+        Some(_) => e.w(SIDEBAR_DEFAULT),
+        None => e,
+    }
+}
+
+/// [`still`], for what the rail has none of.
+fn hides(app: &App, e: El) -> El {
+    fades(app, still(app, e))
+}
+
+/// Goes as the sidebar folds, and comes back as it opens.
+fn fades(app: &App, e: El) -> El {
+    match app.folding() {
+        Some(share) => e.opacity(share),
+        None => e,
+    }
 }
 
 /// One of the four rows at the top, drawn as an unselected session row is.
@@ -295,42 +322,51 @@ fn way_in(app: &App, name: &'static str, glyph: &'static rune::Icon, shortcut: O
         fade(look.c.foreground, 0.8)
     };
     let caps = shortcut.map(|s| keycaps(app, s)).unwrap_or_default();
+    // How far the edge is on its way to the rail.
+    let width = app.sidebar_width().unwrap_or(SIDEBAR_DEFAULT);
+    let near = ((SIDEBAR_DEFAULT - width) / (SIDEBAR_DEFAULT - SIDEBAR_RAIL)).clamp(0.0, 1.0);
     let e = list_row(look, format!("way/{name}"), on)
         .label(name)
+        // A button's own edge, which only the keyboard shows.
+        .border(1.0, Color::TRANSPARENT)
+        .focus_border(look.c.ring)
+        .press_offset(0.0, 1.0)
+        .press_motion(Anim::INSTANT, Anim::INSTANT)
+        .pl(7.0 + 5.0 * near)
+        .pr(7.0 - 6.0 * near)
+        // The filled icons sit at 80% beside a label and at full strength alone.
+        .child(icon(glyph, 16.0).color(ink).dim(0.8 + 0.2 * near))
         .on_press(move |app: &mut App, tx: &mut Tx| app.act(Action::Go(page), tx));
-    // The filled icons sit at 80% beside a label and at full strength alone.
     if app.rail() {
-        return e
-            .px(12.0)
-            .child(icon(glyph, 16.0).color(ink))
-            .help(name)
-            .help_keys(caps)
-            .help_side(Side::Right);
+        let caps = shortcut.map(|s| hint(app, &[s])).unwrap_or_default();
+        let tip = Tip::new(name).keys(caps).side(Side::Right);
+        return app.tip(&format!("way/{name}"), e, tip);
     }
-    e.px(6.0)
-        .gap(4.0)
-        .child(icon(glyph, 16.0).color(ink).dim(0.8))
-        .child(text(name).font(type_::medium(type_::UI)).color(ink))
-        .child(grow())
-        .child(hrow().gap(4.0).children(caps.iter().map(|cap| keycap(look, cap))))
+    let words = text(name).font(type_::medium(type_::UI)).color(ink).nowrap();
+    let caps = hrow().gap(4.0).children(caps.iter().map(|cap| keycap(look, cap)));
+    let label = hrow().grow(1.0).min_w(0.0).gap(4.0).items_center();
+    e.gap(4.0)
+        .child(fades(app, label.child(words).child(grow()).child(caps)))
 }
 
 /// A focusable list row whose child buttons do not press it.
 fn pressable(app: &App, e: El) -> El {
-    focus_ring(app.look(), e)
+    e.focus_ring(2.0, 0.0, app.look().var("--sidebar-ring"))
 }
 
 /// Writes a session's flags and folds the answer in. `then` runs once they hold.
 fn set_flags(app: &mut App, id: &str, flags: Value, then: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
-    app.write_flags(id, flags, |app, reply, tx| wrote(app, reply, then, tx));
+    let here = app.store.here();
+    app.write_flags(id, flags, move |app, reply, tx| wrote(app, here, reply, then, tx));
 }
 
 /// A command that answers the session as it now is, or null where nothing was changed.
 fn write(app: &mut App, cmd: &'static str, args: Value, then: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
-    app.call(cmd, args, |app, reply, tx| wrote(app, reply, then, tx));
+    let here = app.store.here();
+    app.call(cmd, args, move |app, reply, tx| wrote(app, here, reply, then, tx));
 }
 
-fn wrote(app: &mut App, reply: Reply, then: impl FnOnce(&mut App, &mut Tx), tx: &mut Tx) {
+fn wrote(app: &mut App, here: u64, reply: Reply, then: impl FnOnce(&mut App, &mut Tx), tx: &mut Tx) {
     match reply {
         Ok(item) => {
             if item["sessionId"].is_string() {
@@ -338,7 +374,7 @@ fn wrote(app: &mut App, reply: Reply, then: impl FnOnce(&mut App, &mut Tx), tx: 
                 then(app, tx);
             }
         }
-        Err(e) => app.act(Action::Notice(ui_base::error_text(&e)), tx),
+        Err(e) => app.store.fail(here, ui_base::error_text(&e)),
     }
 }
 
@@ -496,6 +532,34 @@ mod tests {
         for _ in 0..2 {
             assert!(Sidebar.act(&Action::OpenDrafts, &mut app, &mut Tx::default()));
             assert!(state(&app).drafts_shown && !app.nav.settled);
+        }
+    }
+
+    /// `escape.test.ts`, against the one thing the sidebar does with the key.
+    #[test]
+    fn only_a_bare_escape_leaves_the_drafts() {
+        let mut app = App::with_parts(&[&Sidebar]);
+        app.part_mut::<State>().drafts_shown = true;
+        let shift = Mods {
+            shift: true,
+            ..Mods::NONE
+        };
+        let cmd = Mods {
+            cmd: true,
+            ..Mods::NONE
+        };
+        for (key, mods, taken) in [
+            (Key::Escape, shift, false),
+            (Key::Enter, Mods::NONE, false),
+            (Key::Command('.'), cmd, false),
+            (Key::Escape, Mods::NONE, true),
+            // Nothing is left to leave.
+            (Key::Escape, Mods::NONE, false),
+        ] {
+            let shown = state(&app).drafts_shown;
+            let key = KeyEvent { key, mods };
+            assert_eq!(app.last_key(&key, &mut Tx::default()), taken);
+            assert_eq!(state(&app).drafts_shown, shown && !taken);
         }
     }
 }

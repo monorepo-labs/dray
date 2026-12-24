@@ -175,6 +175,7 @@ struct Ears;
 struct Heard {
     asked: Vec<Action>,
     warmed: Vec<Value>,
+    said: Vec<Action>,
 }
 
 impl ui_base::Part for Ears {
@@ -186,6 +187,9 @@ impl ui_base::Part for Ears {
         let asked = matches!(action, Action::AskSwitch { .. });
         if asked {
             app.part_mut::<Heard>().asked.push(action.clone());
+        }
+        if matches!(action, Action::Raise(_) | Action::Play(_)) {
+            app.part_mut::<Heard>().said.push(action.clone());
         }
         asked
     }
@@ -305,6 +309,17 @@ fn a_draft_is_saved_out_of_the_composer_and_only_its_own_text_leaves() {
     }
     assert!(!of(&app).text.contains_key(&None));
     assert_eq!(start(&app).draft, None);
+}
+
+#[test]
+fn a_saved_draft_is_a_card_of_its_own_with_a_sound() {
+    let mut app = app();
+    typed(&mut app, None, "Fix it");
+    save_draft(&mut app);
+    let id = start(&app).drafts[0].id.clone();
+    let card = Notice::new(id, NoticeKind::DraftSaved, "Saved as draft");
+    let said = &app.part_mut::<Heard>().said;
+    assert_eq!(said, &[Action::Raise(card), Action::Play(Sound::Notification)]);
 }
 
 #[test]

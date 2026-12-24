@@ -13,6 +13,7 @@ ui-base.workspace = true
 ui-carry.workspace = true
 ui-dictation.workspace = true
 ui-issues.workspace = true
+ui-markdown.workspace = true
 ui-pictures.workspace = true
 ui-prs.workspace = true
 ui-term.workspace = true

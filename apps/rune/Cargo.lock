@@ -1020,6 +1020,7 @@ dependencies = [
  "ui-carry",
  "ui-dictation",
  "ui-issues",
+ "ui-markdown",
  "ui-pictures",
  "ui-prs",
  "ui-term",
@@ -3097,6 +3098,7 @@ dependencies = [
  "serde",
  "serde_json",
  "ui-base",
+ "ui-docs",
  "ui-markdown",
 ]
 
@@ -3399,6 +3401,7 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-pictures",
 ]
 
 [[package]]

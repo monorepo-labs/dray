@@ -129,11 +129,14 @@ impl Part for BotChat {
         if (app.nav.page, app.nav.view) != (Page::Task, View::Chat) {
             return false;
         }
-        let Some(id) = on_screen(app).filter(|_| pressed(app, Shortcut::ChatBottom, key, tx)) else {
+        let Some(id) = on_screen(app) else {
             return false;
         };
-        scroll::to_end(app, &id, tx);
-        true
+        if pressed(app, Shortcut::ChatBottom, key, tx) {
+            scroll::to_end(app, &id, tx);
+            return true;
+        }
+        ui_base::scroll_chat(&id, key, tx)
     }
 
     fn event(&self, _: &str, _: &Value, app: &mut App, _: &mut Tx) {

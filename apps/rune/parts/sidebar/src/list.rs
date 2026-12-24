@@ -7,10 +7,11 @@ use rune::{
     El, Icon, KeyEvent, Mods, ScrollPos, ScrollSpec, Side, Span, TextEdit, Tx, col, el, icon, row, text, text_input,
 };
 use ui_base::icons::lucide;
-use ui_base::kit::{Button, Size, Variant, grow};
+use ui_base::kit::{Button, Size, TRANSITION, Variant, grow};
 use ui_base::store::Read;
 use ui_base::store::order::Stage;
-use ui_base::{Action, App, DigitRow, Page, Shortcut, chord, fade, keycaps, pressed, radius, type_};
+use ui_base::theme::ScrollBar;
+use ui_base::{Action, App, DigitRow, Page, Shortcut, chord, faces, fade, keycaps, pressed, radius, type_};
 
 use crate::marks::working_under;
 use crate::row::{Spot, TITLE, draft, draft_key, facts, offline, row_key, session};
@@ -277,8 +278,10 @@ pub fn list(app: &App) -> El {
     let (runs, more) = limited(app);
     let (settled, rows) = (settled_shown(app), count(&runs));
     let mut list = scrolled(app, more);
+    // Put on last: what it answers is the box round the list, not the list.
+    let bar = |list: El| list.scroll_bar_styled(app.look().scroll_bar_overlay());
     if runs.is_empty() {
-        return list.children(empty(app));
+        return bar(list.children(empty(app)));
     }
     let scope = Scope::of(app);
     for (i, run) in runs.iter().enumerate() {
@@ -307,7 +310,7 @@ pub fn list(app: &App) -> El {
     if !drafts_shown(app) && rows > 1 && !more {
         list = list.children(hints(app, settled));
     }
-    list
+    bar(list)
 }
 
 /// What an empty list says. A filtered one is a different fact from an empty
@@ -372,12 +375,17 @@ fn heading(app: &App, scope: &Scope, path: &str) -> El {
     let words = |s: String, share: f32| text(s).font(type_::UI).color(muted(share));
     let hover = fade(c.foreground, 0.75);
     let suffix = server.map(|s| format!("-{s}")).unwrap_or_default();
-    let label = words(format!("{name}{suffix}"), 0.7).group_color(hover);
+    let label = words(format!("{name}{suffix}"), 0.7)
+        .group_color(hover)
+        .group_motion(TRANSITION, TRANSITION);
     // One text, so a long name and its machine are cut as one.
     let tail = Span::new(name.len(), name.len() + suffix.len()).color(muted(0.4));
     let label = label.spans(vec![tail]).truncate().min_w(0.0).shrink();
     let mark = gone.then(|| words("disconnected".into(), 0.6).ml(8.0));
-    let plus = icon(&lucide::PLUS, 14.0).color(hover).group_opacity(0.0, 1.0);
+    let plus = icon(&lucide::PLUS, 14.0)
+        .color(hover)
+        .group_opacity(0.0, 1.0)
+        .group_motion(TRANSITION, TRANSITION);
     let to = path.to_string();
     let e = row()
         .key(format!("heading/{path}"))
@@ -389,7 +397,7 @@ fn heading(app: &App, scope: &Scope, path: &str) -> El {
         .pr(2.0)
         .items_center()
         .cursor(rune::Cursor::Pointer)
-        .hover_group()
+        .hover_group_pointer()
         .opacity(if gone { 0.5 } else { 1.0 })
         .child(label)
         .children(mark)
@@ -660,7 +668,27 @@ fn badge(branch: &str) -> String {
     }
 }
 
-/// Says a dev build is one, and which checkout it runs.
+/// Where a dev build keeps how it paints faces.
+const FINISH: &str = "dray.dev.faceFinish";
+
+/// Paints faces as this build was last told to.
+pub fn read_finish(app: &App) {
+    if app.prefs.str(FINISH) == Some("flat") {
+        faces::set_finish(faces::Finish::Flat);
+    }
+}
+
+fn switch_finish(app: &mut App) {
+    let (next, name) = match faces::finish() {
+        faces::Finish::Gradient => (faces::Finish::Flat, "flat"),
+        faces::Finish::Flat => (faces::Finish::Gradient, "gradient"),
+    };
+    faces::set_finish(next);
+    app.prefs.set(FINISH, name);
+}
+
+/// Says a dev build is one, and which checkout it runs. Beside it, a switch for
+/// the bots' faces, so a look can be judged before anyone picks one.
 pub fn dev_badge(app: &App) -> Option<El> {
     let branch = state(app).dev.as_ref()?;
     let style = rune::TextStyle {
@@ -671,7 +699,30 @@ pub fn dev_badge(app: &App) -> Option<El> {
     let ink = fade(app.look().c.muted_foreground, 0.6);
     let words = text(badge(branch)).font(style).color(ink).truncate();
     let words = words.help(branch.clone()).help_delay(TITLE);
-    Some(row().key("dev").px(14.0).pb(8.0).child(words))
+    let finish = match faces::finish() {
+        faces::Finish::Gradient => "gradient",
+        faces::Finish::Flat => "flat",
+    };
+    let name = format!("Faces: {finish}");
+    let lit = app.look().c.muted_foreground;
+    let faces = text(name.clone()).font(style).color(ink);
+    let faces = row()
+        .key("dev/faces")
+        .role("button")
+        .label(name)
+        .hover_group_pointer()
+        .cursor(rune::Cursor::Pointer)
+        .child(faces.group_color(lit))
+        // `underline-offset-2`, on hover alone.
+        .child(
+            el().h(1.0)
+                .fill(lit)
+                .pin(Some(0.0), None, Some(0.0), Some(-1.0))
+                .group_opacity(0.0, 1.0),
+        )
+        .on_press(|app: &mut App, _: &mut Tx| switch_finish(app));
+    let line = row().key("dev").px(14.0).pb(8.0).gap(8.0).items_center();
+    Some(line.child(words).child(ui_base::kit::outline(app.look(), faces)))
 }
 
 #[cfg(test)]
@@ -883,6 +934,22 @@ mod tests {
         assert!(state(&rt.state).search.is_none());
     }
 
+    #[test]
+    fn the_rows_start_under_the_header_however_tall_the_window() {
+        let draw = |app: &App, _: &mut Cx<App>| crate::sidebar(app);
+        let first = |rows: usize, height: f32| {
+            let mut rt = Runtime::new(app(rows), draw, (240.0, height), Env::new(true, 1.0));
+            rt.frame(0.0);
+            let row = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("row/s0"));
+            row.expect("drawn").rect
+        };
+        let at = first(1, 400.0);
+        assert_eq!((at[0], at[2]), (8.0, 224.0));
+        for (rows, height) in [(1, 1080.0), (39, 400.0), (39, 1080.0)] {
+            assert_eq!(first(rows, height), at, "{rows} rows in {height}");
+        }
+    }
+
     /// Each view's list is an element of its own, and would fade out over the next.
     #[test]
     fn another_view_takes_the_lists_place_at_once() {
@@ -901,5 +968,18 @@ mod tests {
             rt.frame(0.0);
             assert!(!drawn(&rt) && !rt.animating(), "rail {rail}");
         }
+    }
+
+    #[test]
+    fn the_faces_switch_is_kept_for_the_next_run() {
+        let mut app = app(1);
+        switch_finish(&mut app);
+        assert_eq!(app.prefs.str(FINISH), Some("flat"));
+        faces::set_finish(faces::Finish::Gradient);
+        read_finish(&app);
+        assert_eq!(faces::finish(), faces::Finish::Flat);
+        switch_finish(&mut app);
+        assert_eq!(app.prefs.str(FINISH), Some("gradient"));
+        assert_eq!(faces::finish(), faces::Finish::Gradient);
     }
 }

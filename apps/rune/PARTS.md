@@ -188,9 +188,9 @@ Replies and documents. **Done.** `Markdown::new(key, source)` with `.streaming`,
 
 It reads Rune's Markdown parser and builds the same tree of elements React's plugins do, raw HTML included, then draws that itself. `rune-kit-core::markdown` is not used: it has no HTML, no picture inside a link and no cap on a column. Goldens in `fixtures/` come from React's own plugins. Pictures come from `ui-pictures`: `shown` to draw one its own way, `watch` to have it read while the message is on screen. A message that names a video is drawn afresh each frame, since its player is `media`'s.
 
-Later: `<picture>` ignores `<source srcset>`, so a badge with a dark version shows its light one; hundreds of pictures in a message are checked against each other on every draw; widths, folds and film state are never let go.
+Later: `<picture>` ignores `<source srcset>`, so a badge with a dark version shows its light one; hundreds of pictures in a message are checked against each other on every draw; widths and film state are never let go.
 
-Left: `marks.rs` repeats `ui_text::marks`' passes over its own tree, so `marks::mark` there has no caller and one of the two should go; folds a reader turns are remembered until the app quits; a message's pictures are all read and held at full size while it is on the page, as nothing hands it the `Root` of its scroller yet; a long document come back to is drawn whole at once, to keep its place; a web picture opens the viewer, which `media` can't fill yet; a caller can't draw one kind of link itself, which `issue-panel` needs for upload links (`IssuePanel.tsx`'s `components`); formatting left open across blocks is not carried into a raw tag at the message's root.
+Left: `marks.rs` repeats `ui_text::marks`' passes over its own tree, so `marks::mark` there has no caller and one of the two should go; a message's pictures are all read and held at full size while it is on the page, as nothing hands it the `Root` of its scroller yet; a long document come back to is drawn whole at once, to keep its place; a caller can't draw one kind of link itself, which `issue-panel` needs for upload links (`IssuePanel.tsx`'s `components`); formatting left open across blocks is not carried into a raw tag at the message's root.
 
 From `text`: over one run, `find_bare_urls` comes before `find_agent_paths`, as a URL wins a tie. `marks::mark` drops unsafe addresses, not unsafe tags, and its `Element` keeps only `href`, `src` and `alt`: the parser of raw HTML drops the tags and caps the nesting, since a stack overflow ends the app. A table cell is capped at 448px. `open_link::LinkOpen` says "system browser" and which machine printed a link; `Action::OpenUrl` needs both when links are wired.
 
@@ -280,10 +280,7 @@ Files: `components/composer/RichInput.tsx` `lib/richDom.ts` `lib/richText.ts` `l
 
 `crates/pictures` · needs `wire` `kit-controls` · [cases](port/media.md) · 2,087 lines
 
-Loading, caching and sizing pictures from any server, and the rows that show them. **Done.** Rows: `image_row`, `media_row`, `gallery`, `proof_image`. A small list's thumbnail is `small_thumb`; any other picture is `Picture::file` or `Picture::url`. A caller that draws one its own way reads `shown` and keeps it read with `watch`. A row in a chat gives them `Root::chat(session)`, or every picture counts as on screen, and puts `version(app)` in its `memo` version. See them with `./snap pictures`. Waiting on others:
-
-- `media`: read through `shown` here instead of `src/pictures.rs`, which loads an open picture a second time. Keep its percent-encoded `data:` SVGs.
-- `wire`: a file on another machine comes through `read_file`, which stops at 5MB and gives no video. Read it over `/file` in `source.rs` instead.
+Loading, caching and sizing pictures from any server, and the rows that show them. **Done.** Rows: `image_row`, `media_row`, `gallery`, `proof_image`. A small list's thumbnail is `small_thumb`; any other picture is `Picture::file` or `Picture::url`. A caller that draws one its own way reads `shown` and keeps it read with `watch`. A row in a chat gives them `Root::chat(session)`, or every picture counts as on screen, and puts `version(app)` in its `memo` version. See them with `./snap pictures`. Waiting on `wire`: a file on another machine comes through `read_file`, which stops at 5MB and gives no video. Read it over `/file` in `source.rs` instead.
 
 For later: a web picture the viewer names should be its `alt`; refusals are written to disk one by one; what `carry` keeps never expires.
 
@@ -465,7 +462,7 @@ Files: `components/chat/ToolCall.tsx` `components/chat/ToolGroupRow.tsx` `compon
 
 `parts/cards` · needs `kit-controls` `store-chats` · [cases](port/cards.md) · 1,104 lines
 
-Permission and question cards that answer, drawn at `Place::Ask` for the open chat and, for another session's, beside it: cut shorter, taking no caret, second to the keys. The open questions of every session are `app.store.questions` with `card_questions` and `app.dismiss_question`, and their face is `question_glyph` in the kit; `bot-waiting` draws the "Waiting on you" card from them.
+Permission and question cards that answer, drawn at `Place::Ask` for a chat's own, which takes keys only in the focused pane, and at `Place::AskBeside` for a subtask's over its parent's composer: cut shorter, taking no caret, second to the keys. The open questions of every session are `app.store.questions` with `card_questions` and `app.dismiss_question`, and their face is `question_glyph` in the kit; `bot-waiting` draws the "Waiting on you" card from them.
 
 Files: `components/chat/PermissionRequest.tsx` `components/chat/QuestionRequest.tsx` `components/chat/QuestionGlyph.tsx` `components/ui/questionnaire.tsx` `lib/cardKeys.ts` `lib/questionDrafts.ts` `lib/questions.ts`
 
@@ -529,7 +526,7 @@ Files: `components/composer/ProjectSelector.tsx` `components/composer/BranchSele
 
 `parts/attach-project` · needs `kit-controls` · [cases](port/new-task.md) · 712 lines
 
-Attaching or cloning a project, switching branch, removing a worktree. **Done.** Another part asks through an `Action`: `AttachProject(server)`, `AskSwitch { branch, dirty, over }`, `DeleteWorktree { session, ask, quiet }`. The answers come back as `PickProject(path)` and `SwitchBranch { branch, stash }`, which `new-task` takes. The popover is up while `app.menu("branch-switch")` is. Costs and the failure's words are `ui_store::worktree`. Left, each waiting on another job: the terminal button beside `gh`'s command (`open-with`), and the failure's own card (`notices`).
+Attaching or cloning a project, switching branch, removing a worktree. **Done.** Another part asks through an `Action`: `AttachProject(server)`, `AskSwitch { branch, dirty, over }`, `DeleteWorktree { session, ask, quiet }`. The answers come back as `PickProject(path)` and `SwitchBranch { branch, stash }`, which `new-task` takes. The popover is up while `app.menu("branch-switch")` is. Costs and the failure's words are `ui_store::worktree`. Every deletion is `Store::remove_worktree`, and a refusal is a card. Left, waiting on `open-with`: the terminal button beside `gh`'s command.
 
 Also left: the popover closes as a button is pressed, where React keeps it up and the branch picker held until `checkout_branch` answers, so `new-task` holds the picker for the checkout itself. A disabled field only fades, where React fills it too.
 
@@ -541,11 +538,9 @@ Files: `components/composer/AttachProjectDialog.tsx` `components/composer/Branch
 
 The notice stack, when a desktop banner goes up and what its click opens, PR-ready cards, sounds, settling with its worktree offer, Boat warnings (off, as in React). **Done.** `desktop` posts the banners.
 
-Other jobs ask through `Action`: `Raise`, `Retire`, `Play`, `Banner` and `Settle`. A change of `ade.space` is noticed on its own. Until `composer` has an error line, `Action::Notice` is a red card here.
+Other jobs ask through `Action`: `Raise`, `Retire`, `Play`, `Banner` and `Settle`. A change of `ade.space` is noticed on its own. `Action::Notice` is no card: it is the error line over the composer.
 
 From main (#2512): a card acted on carries `done` itself, and a `worktree-failed` card takes the place of the one saying "Deleted". The words are `ui_store::worktree::worktree_notice`.
-
-From `new-task`: "Saved as draft" wants its sound, and a click that opens the draft.
 
 Files: `components/NoticeStack.tsx` `components/BoatWarnings.tsx` `hooks/useNotices.ts` `hooks/usePrReady.ts` `lib/notify.ts` `lib/sound.ts`
 
@@ -557,7 +552,7 @@ What sits above the composer when it can't send: offline, logged out, agent miss
 
 - `faces`: the orb's motion. `signin`: the in-app login.
 - `pickers`: setting `Store.picked`, and looking again for a missing agent when the window comes back (`recheck_agent`), without which "isn't installed" stays up after an install until a reconnect.
-- `composer`: taking `Action::Submit`, honouring `App::send_blocked`, and an error line of its own, where React puts a failed auto-continue toggle; today that is a notice card.
+- `composer`: taking `Action::Submit`, honouring `App::send_blocked`.
 - `cloud`: "Set up" opens the Cloud tab but not on its project, which wants the org beside `Away.unbuilt`.
 - `new-task`: drawing `Place::AboveComposer(None)`.
 
@@ -580,7 +575,7 @@ Files: `components/layout/ViewTabs.tsx` `lib/taskTabs.ts` `lib/tabOrder.ts`
 
 `parts/media` · needs `pictures` · [cases](port/media.md) · 498 lines
 
-The full-screen picture viewer and the video player. **Done.** Others reach it by `Place::Player`, `Place::Thumb` and `Action::ViewMedia`; a message's pictures and recordings go in one list. A composer's tray sends `Action::OpenPictures`, and a list that keeps its own place draws `Place::Viewer` and takes `Action::Viewer`. H.264 and VP9 both play on Linux, through GStreamer. Left: pictures over http, and loading moved to `pictures` once that is in (`src/pictures.rs` stands in for it).
+The full-screen picture viewer and the video player. **Done.** Others reach it by `Place::Player`, `Place::Thumb` and `Action::ViewMedia`; a message's pictures and recordings go in one list. A composer's tray sends `Action::OpenPictures`, and a list that keeps its own place draws `Place::Viewer` and takes `Action::Viewer`. H.264 and VP9 both play on Linux, through GStreamer. Its pictures are `ui-pictures`', so one the chat drew is up at once.
 
 Files: `components/chat/ImageLightbox.tsx` `components/chat/ProofVideo.tsx` `components/chat/VideoPlayer.tsx`
 
@@ -590,7 +585,7 @@ Files: `components/chat/ImageLightbox.tsx` `components/chat/ProofVideo.tsx` `com
 
 Secret request and sign-in cards.
 
-**Done**, the Unlock vault card with them. A card is any `Place::Ask` that names a secret; the lines are `Place::Row`. A decline given while its server is down closes the card and goes once it is back.
+**Done**, the Unlock vault card with them. A card is any `Place::Ask` or `Place::AskBeside` that names a secret; the lines are `Place::Row`. A decline given while its server is down closes the card and goes once it is back.
 
 Files: `components/chat/SecretRequest.tsx` `components/chat/SecretPicker.tsx` `components/chat/SignInRequest.tsx` `components/chat/VaultMachinePicker.tsx` `components/chat/VaultMenu.tsx` `hooks/useSecretParties.ts` `lib/secretPicker.ts` `lib/vaultChoices.ts`
 
@@ -644,7 +639,7 @@ Files: `components/files/FilesView.tsx` `components/files/FileTree.tsx` `compone
 
 A task's documents, read and edited beside the chat, and markdown in the Files view. **Done**, over a stand-in for the rendered page (`markdown`, which brings the panel's links and the section-by-section mount).
 
-`crates/docs` (`ui-docs`) holds the drafts and the editing controls. This part answers the panel (`panel_tab`, `Action::RefreshPanel`) and `files` (`Place::FileDoc`, `Action::FileRead`, and a close it holds while there are edits). Left to call it: `tabs` draws `tab_icon`; `right-panel` and `splits` draw `controls`; `bot-panel` keeps a Library doc under `library_key`.
+`crates/docs` (`ui-docs`) holds the drafts and the editing controls. This part answers the panel (`panel_tab`, `Action::RefreshPanel`) and `files` (`Place::FileDoc`, `Action::FileRead`, and a close it holds while there are edits). `bot-panel` keeps a Library doc under `library_key`. Left to call it: `tabs` draws `tab_icon`; `right-panel` and `splits` draw `controls`.
 
 `Action::OpenFile` does not say who asked, and React does: a chat's link to markdown opens here, and one from the Files tree or a document in it opens in Files. This part tells them apart by the view on screen, so a markdown link pressed in the panel while Files is up opens in Files.
 
@@ -916,7 +911,7 @@ Files: `components/chat/MergeCard.tsx` `components/chat/AutoMergeHint.tsx` `comp
 
 `parts/bot-tasks` · needs `prs` `faces` `store-index` · [cases](port/right-panel.md) · 830 lines
 
-A bot's Tasks tab and the crew beside a chat. **Done.** Rows and cards read `ui_prs` marks, so they stay bare until `pulls` watches the repos. What waits: `right-panel` counts the tab with `counts`, `tabs` takes `Action::OpenTask`, `bot-panel` draws at `Place::BotRuns`, and `store-index` and `notices` take over the settle, fork and delete calls in `row.rs`. See it with `./snap bot-tasks`.
+A bot's Tasks tab and the crew beside a chat. **Done.** Rows and cards read `ui_prs` marks, so they stay bare until `pulls` watches the repos. Settling is `notices`' (`Action::Settle`). What waits: `right-panel` counts the tab with `counts`, `tabs` takes `Action::OpenTask`, and `bot-panel` draws at `Place::BotRuns`. See it with `./snap bot-tasks`.
 
 Files: `components/TasksPanel.tsx` `components/Crew.tsx`
 
@@ -924,7 +919,7 @@ Files: `components/TasksPanel.tsx` `components/Crew.tsx`
 
 `parts/bot-panel` · needs `settings-rows` · [cases](port/bots.md) · 1,152 lines
 
-A bot's routines, runs and library. **Done**, bar editing a Library doc, which waits on `ui-docs`. Its sections draw at `Place::More(Library | Routines | Detail)`, its runs at `Place::BotRuns(session)`, each row being `Place::RunRow`. **right-panel** asks `panel_tab(More)` whether the bot has anything there, and draws `Detail` in place of every section while it answers. Left: a routine saved, closed and reopened before the save lands loses what was typed since; a change from the server between a keystroke and the next frame drops that keystroke (`follow` in `state.rs` trusts `touched`); `live`, `stop` and `stop_all` repeat `parts/runs/src/list.rs`, and `follow` in `lib.rs` the `open_link` of `bot-cards`.
+A bot's routines, runs and library. **Done.** A Library doc is edited through `ui-docs`. Its sections draw at `Place::More(Library | Routines | Detail)`, its runs at `Place::BotRuns(session)`, each row being `Place::RunRow`. **right-panel** asks `panel_tab(More)` whether the bot has anything there, and draws `Detail` in place of every section while it answers. Left: a routine saved, closed and reopened before the save lands loses what was typed since; a change from the server between a keystroke and the next frame drops that keystroke (`follow` in `state.rs` trusts `touched`); `live`, `stop` and `stop_all` repeat `parts/runs/src/list.rs`, and `follow` in `lib.rs` the `open_link` of `bot-cards`.
 
 Files: `components/BotRuns.tsx` `components/RoutinesSection.tsx` `components/LibrarySection.tsx` `hooks/useLibrary.ts` `hooks/useRoutines.ts` `lib/library.ts` `lib/routines.ts`
 

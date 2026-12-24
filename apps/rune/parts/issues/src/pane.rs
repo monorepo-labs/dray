@@ -3,12 +3,12 @@
 
 use dray_core::issues::IssueRef;
 use dray_core::projects::Project;
-use rune::{Cursor, El, Side, TextStyle, Tx, col, el, icon, row, text, text_input};
+use rune::{Cursor, El, TextStyle, Tx, col, el, icon, row, text, text_input};
 use ui_base::agents::effort_label;
 use ui_base::icons::{hero, lucide};
-use ui_base::kit::{Button, Entry, Item, Menu, Size, Variant, menu_trigger, pill_segmented, shadows};
+use ui_base::kit::{Button, Entry, Item, Menu, Size, Tip, Variant, menu_trigger, pill_segmented, shadows};
 use ui_base::store::server_of_path;
-use ui_base::{Action, App, ModelPick, Place, Shortcut, dray_core, fade, keycaps, radius, stand_in, type_};
+use ui_base::{Action, App, ModelPick, Place, Shortcut, dray_core, fade, hint, radius, stand_in, type_};
 use ui_issues::data;
 
 use crate::header::{below, segment};
@@ -75,6 +75,7 @@ fn composer(app: &App, issue: &IssueRef) -> El {
     let note = text_input(&box_.note, type_::UI)
         .key("issue/note")
         .label("Note for the agent")
+        .wrap_anywhere()
         .placeholder("Anything to add? The issue goes with it.", c.muted_foreground)
         .color(c.foreground)
         .w_full()
@@ -288,8 +289,8 @@ fn project_button(app: &App) -> El {
     }
     // The chord steps to the next project, so it is only said where there is one.
     if project_groups(app).len() > 1 {
-        let keys = keycaps(app, Shortcut::ProjectNext);
-        return button.help("Next project").help_keys(keys).help_side(Side::Top);
+        let keys = hint(app, &[Shortcut::ProjectNext]);
+        return app.tip(PROJECT, button, Tip::new("Next project").keys(keys));
     }
     button
 }
@@ -315,7 +316,7 @@ fn worktree_toggle(app: &App) -> El {
         true => label.color(c.foreground),
         false => label.color(c.muted_foreground).group_color(c.foreground),
     };
-    Button::new("issue/worktree")
+    let button = Button::new("issue/worktree")
         .name("Worktree")
         .leading(track)
         .trailing(label)
@@ -327,13 +328,13 @@ fn worktree_toggle(app: &App) -> El {
         .gap(6.0)
         .px(7.0)
         .shrink_by(0.0)
-        .help("Run in a worktree")
-        .help_keys(keycaps(app, Shortcut::WorktreeToggle))
         .on_press(|app: &mut App| {
             if let Some(picks) = &mut composing(app).picks {
                 picks.use_worktree = !picks.use_worktree;
             }
-        })
+        });
+    let caps = hint(app, &[Shortcut::WorktreeToggle]);
+    app.tip("issue/worktree", button, Tip::new("Run in a worktree").keys(caps))
 }
 
 /// Floats whichever of the box's menus is open.

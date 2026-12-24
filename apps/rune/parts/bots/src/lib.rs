@@ -26,6 +26,9 @@ pub struct Bots;
 #[derive(Default)]
 pub struct State {
     pub form: Option<Form>,
+    /// New bot has just opened. The page under it takes the focus as it arrives,
+    /// so the name asks for it after.
+    named: bool,
     /// The bot whose delete is being asked about.
     pub deleting: Option<Bot>,
     /// One just deleted, until the list without it lands.
@@ -93,6 +96,9 @@ impl Part for Bots {
     }
 
     fn frame(&self, _: f64, app: &mut App, tx: &mut Tx) -> bool {
+        if std::mem::take(&mut app.part_mut::<State>().named) {
+            tx.focus_when_shown(view::NAME_TEXT, true);
+        }
         launch::open_first(app, tx)
     }
 }

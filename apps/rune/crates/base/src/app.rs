@@ -608,6 +608,7 @@ impl App {
                 }
             }
             Action::OpenNotice(id) => self.open_notice(&id, tx),
+            Action::Notice(why) => self.store.say(why),
             Action::Show(view) if self.nav.main() == Page::NewTask => {
                 self.set_view(NEW_TASK_ROW, view);
             }
@@ -743,12 +744,14 @@ impl App {
         &self.wire
     }
 
-    /// [`App::call`] for a write whose reply says nothing: a failure is a notice.
+    /// [`App::call`] for a write whose reply says nothing. A failure is said over
+    /// the composer, unless the reader has moved on (`failUnlessLeft`).
     pub fn send(&mut self, cmd: &'static str, args: Value) {
-        self.call(cmd, args, move |app, reply, tx| {
+        let here = self.store.here();
+        self.call(cmd, args, move |app, reply, _| {
             if let Err(e) = reply {
                 log::warn!("{cmd}: {}", error_text(&e));
-                app.act(Action::Notice(error_text(&e)), tx);
+                app.store.fail(here, error_text(&e));
             }
         });
     }
@@ -756,7 +759,12 @@ impl App {
     /// Takes a question off every device's "Waiting on you" card.
     pub fn dismiss_question(&mut self, session: &str, id: &str) {
         self.store.questions.dismiss(session, id);
-        self.send("dismiss_question", json!({ "sessionId": session, "id": id }));
+        let args = json!({ "sessionId": session, "id": id });
+        self.call("dismiss_question", args, |_, reply, _| {
+            if let Err(e) = reply {
+                log::warn!("dismiss_question: {}", error_text(&e));
+            }
+        });
     }
 
     /// Waits on `work` off the UI thread, then runs `land` on it with what came
@@ -829,7 +837,9 @@ impl App {
 
     /// Selects a session, reads its transcript or what it missed, and clears its unread mark.
     pub fn open(&mut self, id: &str) {
-        let here = matches!(self.nav.page, Page::Task | Page::Settings) && self.nav.session.as_deref() == Some(id);
+        // Another pane of the chat on screen is up already.
+        let up = self.nav.session.as_deref() == Some(id) || self.nav.view == View::Chat && self.store.on_screen(id);
+        let here = matches!(self.nav.page, Page::Task | Page::Settings) && up;
         self.nav.visit += u64::from(!here);
         self.moves += 1;
         self.nav.page = Page::Task;
@@ -921,7 +931,7 @@ impl App {
             return;
         }
         match found {
-            Ok(None) => return self.act(Action::Notice("Session not found.".into()), tx),
+            Ok(None) => return self.store.say("Session not found."),
             Ok(Some(item)) => self.act(Action::Follow(item.project_path), tx),
             // Opened anyway: its own read says what is wrong.
             Err(_) => {}
@@ -1135,9 +1145,15 @@ impl App {
         if !self.is_chord(&press) && self.offer_key(key, tx) {
             return true;
         }
-        let parts = self.parts;
         // Taken either way: unhandled, macOS would leave full screen on an Escape.
-        parts.iter().any(|p| p.key_last(key, self, tx)) || cancels_window(key)
+        self.last_key(key, tx) || cancels_window(key)
+    }
+
+    /// Offers a key nothing else had a use for to every part's
+    /// [`key_last`](Part::key_last): for a field that keeps its keys to itself.
+    pub fn last_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
+        let parts = self.parts;
+        parts.iter().any(|p| p.key_last(key, self, tx))
     }
 
     fn offer_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
@@ -1178,7 +1194,13 @@ impl App {
     /// The sidebar is up as the strip of icons. It keeps its rows while it folds,
     /// clipped, and turns into the strip once it lands.
     pub fn rail(&self) -> bool {
-        self.sidebar_width() == Some(shell::SIDEBAR_RAIL)
+        self.folding().is_none() && self.sidebar_width() == Some(shell::SIDEBAR_RAIL)
+    }
+
+    /// While the sidebar folds to that strip or opens out of it: how strongly
+    /// what the strip has no room for is drawn.
+    pub fn folding(&self) -> Option<f32> {
+        self.panes.sidebar.folding()
     }
 
     /// The new task's own view, which is not the last task's: a terminal or the

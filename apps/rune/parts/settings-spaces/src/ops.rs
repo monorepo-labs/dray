@@ -65,12 +65,9 @@ pub fn remove(app: &mut App, name: String) {
 fn retag(app: &mut App, from: String, to: Option<String>) {
     let (old, new) = (from.clone(), to.clone());
     let moved = move |store: &mut Store, then| store.retag_space(&old, new.as_deref(), then);
-    app.chats_then(moved, move |app, went, tx| match went {
-        true => follow(app, &from, to),
-        false => {
-            if let Some(why) = app.store.error.take() {
-                app.act(Action::Notice(why), tx);
-            }
+    app.chats_then(moved, move |app, went, _| {
+        if went {
+            follow(app, &from, to);
         }
     });
 }
@@ -168,12 +165,7 @@ fn land(app: &mut App, path: &str, reply: Reply, tx: &mut Tx) {
 /// its server has answered.
 pub fn move_project(app: &mut App, path: &str, delta: isize, writing: impl Send + 'static) {
     let moved = |store: &mut Store, then| store.move_project(path, delta, then);
-    app.chats_then(moved, move |app, went, tx| {
-        drop(writing);
-        if !went && let Some(why) = app.store.error.take() {
-            app.act(Action::Notice(why), tx);
-        }
-    });
+    app.chats_then(moved, move |_, _, _| drop(writing));
 }
 
 /// The profile a space's tasks open pages in. `None` follows Settings › Browser.
@@ -296,32 +288,15 @@ mod tests {
         assert_eq!(app.store.projects[0].path, SITE);
     }
 
-    struct Said;
-
-    #[derive(Default)]
-    struct Notes(Vec<String>);
-
-    impl ui_base::Part for Said {
-        fn id(&self) -> &'static str {
-            "said"
-        }
-
-        fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
-            let Action::Notice(note) = action else { return false };
-            app.part_mut::<Notes>().0.push(note.clone());
-            true
-        }
-    }
-
     #[test]
     fn a_move_the_server_refuses_is_said() {
-        let mut app = App::with_parts(&[&SettingsSpaces, &Said]);
+        let mut app = App::with_parts(&[&SettingsSpaces]);
         fixture::world(&mut app);
         app.answer_with(&["move_project"], |_, _| Err(json!("no room")));
         let mut rt = ui_base::offscreen(app);
         move_project(&mut rt.state, DRAY, 1, ());
         rt.frame(0.1);
-        assert_eq!(rt.state.part_mut::<Notes>().0, ["no room"]);
+        assert_eq!(rt.state.store.error.as_deref(), Some("no room"));
     }
 
     #[test]

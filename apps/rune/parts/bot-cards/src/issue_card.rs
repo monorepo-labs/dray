@@ -46,6 +46,7 @@ pub fn draw(
             text(tracker_name.unwrap_or(repo).to_string())
                 .font(type_::XS)
                 .color(c.muted_foreground)
+                .selectable(true)
                 .truncate()
                 .shrink(),
         );
@@ -111,12 +112,14 @@ fn tile(app: &App, session: &str, card: &str, repo: &str, issue: &IssueCardRow, 
     // GitHub's own closed purple: its light one is too deep to read on dark.
     let closed = Color::srgb(if look.dark { 0xa371f7 } else { 0x8250df });
     let state = if issue.closed { "closed" } else { "open" };
-    let number = text(name(issue))
+    let number = kit::swept(text(name(issue)))
+        .cursor(Cursor::Pointer)
         .font(type_::UI)
         .font_features([(*b"tnum", 1)])
         .color(if issue.closed { closed } else { c.muted_foreground })
         .label(format!("{}, {state}", name(issue)));
-    let title = text(issue.title.clone())
+    let title = kit::swept(text(issue.title.clone()))
+        .cursor(Cursor::Pointer)
         .font(type_::UI)
         .color(if issue.closed { c.muted_foreground } else { c.foreground })
         .truncate()
@@ -135,6 +138,7 @@ fn tile(app: &App, session: &str, card: &str, repo: &str, issue: &IssueCardRow, 
         .items_center()
         .radius(radius::LG)
         .cursor(Cursor::Pointer)
+        .click_slop(kit::STRAY)
         .child(number)
         .child(title)
         .children(label_dots(look, &issue.labels))
@@ -179,7 +183,12 @@ fn started_mark(look: &Theme) -> El {
         .gap(4.0)
         .items_center()
         .child(icon(&lucide::CHECK, 14.0).color(c.accent_add))
-        .child(text("Started").font(type_::XS).color(c.muted_foreground))
+        .child(
+            text("Started")
+                .font(type_::XS)
+                .color(c.muted_foreground)
+                .selectable(true),
+        )
 }
 
 /// The play button: hands the issue to the agent, whose log then says Started.

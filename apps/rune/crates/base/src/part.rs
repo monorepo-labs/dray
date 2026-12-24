@@ -138,6 +138,8 @@ pub enum Place<'a> {
     /// An open card: a permission, a question, a secret or the vault. Secrets
     /// asked for together come as the first; `turns::secret_card` has the rest.
     Ask(&'a AgentEvent),
+    /// A subtask's open card, over its parent's composer.
+    AskBeside(&'a AgentEvent),
     /// The branch and directory at the titlebar row's far end, for a session.
     Branch(&'a str),
     /// One of Settings' tabs, by its id.
@@ -381,7 +383,8 @@ pub enum Action {
     },
     /// A tab's id, and after a slash what to open it on: `spaces/new`.
     OpenSettings(&'static str),
-    /// Something the reader asked for failed, in a sentence.
+    /// Something the reader asked for failed, in a sentence said over the
+    /// composer. A card of its own is [`Action::Raise`].
     Notice(String),
     /// A split pane's own cross, by its session and the key of the tab it shows.
     ClosePane(String, String),

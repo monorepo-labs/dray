@@ -648,6 +648,12 @@ impl Store {
     }
 }
 
+/// A task's title as it is drawn: one line, where what is stored may hold several,
+/// for a title can be the prompt's own first words.
+pub fn one_line(title: &str) -> String {
+    title.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// The request a permission or question card answers to.
 pub fn request_of(event: &AgentEvent) -> Option<&str> {
     match &event.payload {
@@ -927,5 +933,13 @@ mod tests {
         store.event("agent_event", &live(json!({ "type": "model_request_started" })));
         store.event("session_status", &json!({ "sessionId": "s", "status": "idle" }));
         assert!(!store.working.contains_key("s"), "a stop ends it");
+    }
+
+    #[test]
+    fn a_title_is_drawn_on_one_line_as_a_browser_has_it() {
+        assert_eq!(
+            one_line("Fix the login\n\nand  its test\n"),
+            "Fix the login and its test"
+        );
     }
 }

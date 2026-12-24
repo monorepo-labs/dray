@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use rune::{Align, El, Key, KeyEvent, Side, TextStyle, Tx, col, icon, row, text};
 use ui_base::icons::hero;
-use ui_base::kit::{Entry, Item, Menu, SHADOW_XS, focus_ring, kbd, shadows};
+use ui_base::kit::{Entry, Item, Menu, SHADOW_XS, TRANSITION, kbd, shadows};
 use ui_base::{Action, App, Page, Shortcut, fade, keycaps, radius, type_};
 
 use crate::hover::{self, PROJECTS, SPACES};
@@ -331,6 +331,7 @@ pub fn band(app: &App, scope: &Scope) -> El {
         .font(type_::UI)
         .color(c.muted_foreground)
         .group_color(c.foreground)
+        .group_motion(TRANSITION, TRANSITION)
         .truncate()
         .max_w(160.0);
     let showing = flashing(app, PROJECTS);
@@ -425,6 +426,7 @@ fn initial(app: &App, name: &str) -> El {
         .radius(4.0)
         .fill(c.muted_foreground)
         .group_fill(c.foreground)
+        .group_motion(TRANSITION, TRANSITION)
         .child(text(letter).font(font).color(c.background))
 }
 
@@ -449,7 +451,8 @@ impl RailBand<'_> {
             Some(name) => initial(app, name),
             None => icon(self.all, 16.0)
                 .color(look.c.muted_foreground)
-                .group_color(look.c.foreground),
+                .group_color(look.c.foreground)
+                .group_motion(TRANSITION, TRANSITION),
         };
         let flashing = self.flashing;
         let key = self.key;
@@ -465,6 +468,7 @@ impl RailBand<'_> {
             .radius(radius::MD)
             .cursor(rune::Cursor::Pointer)
             .hover_fill(fade(look.sidebar_selected(), 0.5))
+            .hover_motion(TRANSITION, TRANSITION)
             .child(glyph)
             .child(dots::track(look, self.count, self.at, |e| reveal(e, flashing)))
             .on_press(tap);
@@ -478,7 +482,7 @@ impl RailBand<'_> {
                 hover::over_trigger(app, id, hover::at(key, Side::Right), on)
             });
         }
-        focus_ring(look, band)
+        crate::pressable(app, band)
     }
 }
 

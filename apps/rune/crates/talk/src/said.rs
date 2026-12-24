@@ -225,12 +225,14 @@ fn sender(app: &App, from: &MessageSender, widest: f32) -> El {
         .label(title.clone())
         .hover_group_pointer()
         .cursor(Cursor::Pointer)
+        .click_slop(kit::STRAY)
         .max_w(widest)
         .gap(4.0)
         .items_center()
         .child(face)
         .child(
-            text(title)
+            kit::swept(text(title))
+                .cursor(Cursor::Pointer)
                 .font(type_::UI)
                 .color(look.c.muted_foreground)
                 .group_color(look.c.foreground)
@@ -306,19 +308,19 @@ pub(crate) fn bubble(app: &App, of: Bubble, run: Run, paint: &Paint) -> El {
     let least = ((asks + 0.5).ceil() + 2.0 * PAD).min(of.widest);
     let clipped = height > type_::CHAT.line_height * (of.lines as f32 + 0.5);
     let open = app.part::<Talk>().is_some_and(|t| t.opened.contains(of.id));
-    let words = run.build(type_::CHAT, ink, Align::Start, look);
+    let words = if open || !clipped {
+        run.build(type_::CHAT, ink, Align::Start, look)
+    } else {
+        run.build_clamped(type_::CHAT, ink, (of.lines, of.widest - 2.0 * PAD), look)
+    };
     let words = match of.links {
         Some(links) => words.on_link(move |app: &mut App, id: &str, tx: &mut Tx| links(app, id, tx)),
         None => words,
     };
-    let words = if open || !clipped {
-        words
-    } else {
-        words.max_lines(of.lines)
-    };
     let more = clipped.then(|| {
         let (label, id) = (if open { "Show less" } else { "Show more" }, of.id.to_string());
-        let word = text(label)
+        let word = kit::swept(text(label))
+            .cursor(Cursor::Pointer)
             .font(type_::UI)
             .color(ink)
             .group_opacity(0.7, 1.0)
@@ -330,6 +332,7 @@ pub(crate) fn bubble(app: &App, of: Bubble, run: Run, paint: &Paint) -> El {
             .label(label)
             .expanded(open)
             .cursor(Cursor::Pointer)
+            .click_slop(kit::STRAY)
             .self_start()
             .mt(4.0)
             .hover_group_pointer()

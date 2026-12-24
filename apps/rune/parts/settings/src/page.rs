@@ -3,7 +3,7 @@
 
 use rune::{Color, Cursor, El, ScrollSpec, Side, TextStyle, Tx, col, icon, row, text};
 use ui_base::icons::lucide;
-use ui_base::kit::{Button, Look, Size, Variant, grow, tall_sheet};
+use ui_base::kit::{Button, Look, Size, Tip, Variant, grow, tall_sheet};
 use ui_base::shell::TITLEBAR;
 use ui_base::theme::{Palette, ScrollBar};
 use ui_base::{App, Place, fade, radius, type_, window_controls};
@@ -47,11 +47,10 @@ fn header(app: &App) -> El {
         .variant(Variant::Ghost)
         .size(Size::IconSm)
         .build(look)
-        .help("Back")
-        .help_keys(["Esc"])
-        .help_side(Side::Right)
         .group_opacity(0.8, 1.0)
         .on_press(close);
+    let tip = Tip::new("Back").keys(vec![vec!["Esc".into()]]).side(Side::Right);
+    let back = app.tip("settings/back", back, tip);
     // Around it, since an element's own group does not reach its own opacity.
     let back = row().hover_group_pointer().child(back);
     row()

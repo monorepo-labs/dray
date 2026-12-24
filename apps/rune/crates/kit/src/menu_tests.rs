@@ -582,3 +582,40 @@ fn rows_of_one_label_open_their_own_submenus() {
     click(&mut rt, "m/1/sub/0");
     assert_eq!(rt.state.picked, ["of b"]);
 }
+
+#[test]
+fn a_question_asked_from_the_keyboard_has_the_focus_on_cancel() {
+    let draw = |s: &App, cx: &mut Cx<App>| {
+        cx.web_focus();
+        let look = Look::new(ui_theme::Palette::ALL[0], true, false);
+        let mut layer = Layer::new();
+        let entries = match s.passing {
+            false => vec![
+                pick("Pin").into(),
+                Item::new("Delete")
+                    .keep_open()
+                    .on_select(|s: &mut App, _: &mut Tx| s.passing = true)
+                    .into(),
+            ],
+            true => vec![Entry::Confirm("Sure?".into(), [pick("Cancel"), pick("Yes")])],
+        };
+        Menu::new("m", At::Point(0.0, 0.0), entries).build(&look, &mut layer, |_: &mut App, _| {});
+        col().w_full().h_full().children(layer)
+    };
+    let start = || {
+        let mut rt = Runtime::new(App::default(), draw, (800.0, 480.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt
+    };
+    let mut rt = start();
+    press(&mut rt, Key::Down);
+    press(&mut rt, Key::Down);
+    press(&mut rt, Key::Enter);
+    wait(&mut rt, 0.05);
+    assert_eq!(focused(&rt).as_deref(), Some("m/0/0"));
+    // A press of the mouse lights neither answer.
+    let mut rt = start();
+    click(&mut rt, "m/1");
+    wait(&mut rt, 0.05);
+    assert_ne!(focused(&rt).as_deref(), Some("m/0/0"));
+}

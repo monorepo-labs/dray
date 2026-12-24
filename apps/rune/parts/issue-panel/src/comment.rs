@@ -90,6 +90,7 @@ pub fn draw(app: &App, issue: &IssueName, tracker: IssueTracker) -> El {
     let mut field = text_input(&draft.edit, LINE)
         .key(format!("comment/{key}"))
         .label("Comment")
+        .wrap_anywhere()
         .color(c.foreground)
         .placeholder("Add a comment", c.muted_foreground)
         .w_full()

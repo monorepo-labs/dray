@@ -430,3 +430,154 @@ fn a_quote_of_folded_work_moves_nothing() {
     let bubble = quote.expect("it is drawn whole").rect[2];
     assert!(bubble > 50.0, "{bubble}");
 }
+
+/// Selects everything the words under `text` are one selection with.
+fn select_all(w: &mut Runtime<App>, text: &str) {
+    let all = w.elements();
+    let found = all.iter().find(|e| e.text.as_deref() == Some(text));
+    let [x, y, _, h] = found.expect("it is drawn").rect;
+    let (x, y) = (x + 4.0, y + h / 2.0);
+    w.pointer_move(x, y);
+    w.pointer_down(x, y);
+    w.pointer_up(x, y);
+    wait(w);
+    let mods = rune::Mods {
+        cmd: true,
+        ctrl: cfg!(not(target_os = "macos")),
+        ..Default::default()
+    };
+    let key = rune::Key::Command('a');
+    w.key(rune::KeyEvent { key, mods });
+    wait(w);
+}
+
+#[test]
+fn a_selection_runs_on_from_one_message_into_the_next() {
+    let mut w = window(vec![
+        prompt("Go"),
+        said("# One\n\nTwo.\n\nThree.\n\n- a\n- b"),
+        prompt("And then"),
+        said("Done."),
+    ]);
+    select_all(&mut w, "Done.");
+    let all = w.selected_text().expect("it is selected");
+    assert_eq!(all, "Go\nOne\nTwo.\n\nThree.\n\na\nb\nAnd then\nDone.");
+}
+
+#[test]
+fn what_scrolled_out_of_view_is_copied_with_the_rest() {
+    let mut w = window((0..60).map(|i| prompt(&format!("Turn {i}"))).collect());
+    assert_eq!(top(&w, "Turn 0"), None, "it is not drawn");
+    select_all(&mut w, "Turn 59");
+    let all: Vec<String> = (0..60).map(|i| format!("Turn {i}")).collect();
+    assert_eq!(w.selected_text(), Some(all.join("\n")));
+}
+
+#[test]
+fn a_held_prompt_offers_its_keys_in_the_open_chat_alone() {
+    let mut w = window(vec![prompt("Go")]);
+    let row = json!({ "id": "q", "sessionId": "idle", "text": "next", "attachmentPaths": [] });
+    let changed = json!({ "sessionId": "idle", "queued": [row] });
+    w.update(|app, _| app.chats(|store| store.event("queue_changed", &changed)));
+    wait(&mut w);
+    let hint = "Esc to cancel".to_string();
+    assert!(texts(&w).contains(&hint));
+    // Another pane of the grid is the one in use.
+    w.update(|app, _| app.nav.session = Some("done".into()));
+    wait(&mut w);
+    assert!(texts(&w).contains(&"next".into()) && !texts(&w).contains(&hint));
+}
+
+#[test]
+fn a_long_chat_is_as_long_on_the_way_in_as_once_it_is_read() {
+    let para = "It did not save the mill, and the owners sold the building the year after. ".repeat(6);
+    let turns = (0..40).flat_map(|i| {
+        let done = json!({ "type": "turn_completed", "status": "success", "stopReason": "end_turn",
+            "finalText": null, "usage": null, "durationMs": 1 });
+        [
+            prompt(&format!("Turn {}", i * 3)),
+            said(&format!("{para}\n\n{para}\n\n{para}")),
+            done,
+        ]
+    });
+    let mut w = window(turns.collect());
+    let long = |w: &mut Runtime<App>| {
+        w.update(|_, tx| {
+            let key = crate::scroll::key("idle");
+            tx.read_scroll_offset(key, |app: &mut App, pos, _| {
+                let max = pos.expect("it is drawn").max[1];
+                app.part_mut::<Heard>().0 = vec![max.to_string()];
+            });
+        });
+        wait(w);
+        w.state.part::<Heard>().unwrap().0[0].parse::<f32>().unwrap()
+    };
+    let first = long(&mut w);
+    for _ in 0..80 {
+        w.wheel(400.0, 300.0, 400.0);
+        w.frame(0.1);
+    }
+    let read = long(&mut w);
+    assert!(
+        (first / read - 1.0).abs() < 0.15,
+        "{first} on the way in, {read} once read"
+    );
+}
+
+#[test]
+fn the_arrows_and_space_move_the_chat_after_a_click_in_it() {
+    let mut w = window((0..60).map(|i| prompt(&format!("Turn {i}"))).collect());
+    let press = |w: &mut Runtime<App>, key: rune::Key, shift: bool| {
+        let mods = rune::Mods {
+            shift,
+            ..rune::Mods::default()
+        };
+        w.key(rune::KeyEvent { key, mods });
+        wait(w);
+    };
+    let at = |w: &Runtime<App>| top(w, "Turn 55").expect("it is drawn");
+    let space = || rune::Key::Text(" ".into());
+    let end = at(&w);
+    // Both before a frame, as a held key's come.
+    w.key(rune::KeyEvent {
+        key: rune::Key::Up,
+        mods: rune::Mods::default(),
+    });
+    press(&mut w, rune::Key::Up, false);
+    assert_eq!(at(&w), end + 80.0);
+    assert!(w.state.part::<crate::State>().is_some_and(|s| s.scroll.up));
+    press(&mut w, rune::Key::Down, false);
+    assert_eq!(at(&w), end + 40.0);
+    press(&mut w, space(), true);
+    assert!(top(&w, "Turn 55").is_none_or(|y| y > end + 400.0));
+    press(&mut w, space(), false);
+    press(&mut w, space(), false);
+    assert_eq!(at(&w), end);
+}
+
+#[test]
+fn a_fold_shuts_on_leaving_the_task_and_not_on_leaving_its_chat() {
+    let mut all = vec![prompt("Go")];
+    all.extend((0..4).map(|i| said(&format!("Step {i}."))));
+    all.push(json!({ "type": "turn_completed", "status": "success", "finalText": "Step 3.", "durationMs": 1 }));
+    let mut w = window(all);
+    let open = |w: &Runtime<App>| texts(w).iter().any(|t| t == "Step 1.");
+    assert!(!open(&w));
+    press_label(&mut w, "3 messages");
+    assert!(open(&w));
+    for view in [View::Changes, View::Chat] {
+        w.update(|app, _| app.set_view("idle", view));
+        wait(&mut w);
+    }
+    // The other pane of a split takes the keyboard, and gives it back.
+    for id in ["busy", "idle"] {
+        w.update(|app, _| app.select(id));
+        wait(&mut w);
+    }
+    assert!(open(&w));
+    for id in ["busy", "idle"] {
+        w.update(|app, _| app.open(id));
+        wait(&mut w);
+    }
+    assert!(!open(&w));
+}

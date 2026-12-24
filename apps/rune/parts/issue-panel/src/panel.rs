@@ -11,11 +11,11 @@ use ui_base::dray_core::issues::{
 };
 use ui_base::faces::person_photo;
 use ui_base::icons::lucide;
-use ui_base::kit::{Button, Size, Variant, divider};
+use ui_base::kit::{Button, Size, Tip, Variant, divider};
 use ui_base::rune::{Cursor, El, LoopSpec, Mods, ScrollSpec, Side, TextStyle, Tx, col, el, icon, row, text};
 use ui_base::store::time::relative;
 use ui_base::theme::{Theme, motion::TRANSITION};
-use ui_base::{Action, App, Page, Shortcut, error_text, fade, json, keycaps, type_};
+use ui_base::{Action, App, Page, Shortcut, error_text, fade, hint, json, type_};
 use ui_issues::{
     IssueName, IssueUnavailable, Pane, Plugins, Spot, data, label_chip, label_dot, priority_icon, priority_menu,
     short_identifier, state_icon, status_menu,
@@ -214,7 +214,7 @@ impl Panel<'_> {
                 .error_text(e, IssueTracker::of(&link.identifier)),
         };
         let line = text(said).font(type_::UI).color(look.c.destructive).wrap();
-        row().px(12.0).py(8.0).child(line)
+        row().px(12.0).py(8.0).child(line.grow(1.0).shrink())
     }
 
     fn row(&self, scope: &str, i: usize, link: &IssueRef, detail: Option<&IssueDetail>, loading: bool) -> El {
@@ -359,16 +359,16 @@ impl Panel<'_> {
         if loading {
             glyph = glyph.looping(LoopSpec::rotation(1.0));
         }
-        Button::new("refresh")
+        let button = Button::new("refresh")
             .name("Refresh")
             .leading(glyph)
             .variant(Variant::Ghost)
             .size(Size::IconSm)
             .build(look)
-            .help("Refresh")
-            .help_side(Side::Left)
-            .help_keys(keycaps(self.app, Shortcut::PanelRefresh))
-            .on_press(|app: &mut App, _: &mut Tx| refresh(app))
+            .on_press(|app: &mut App, _: &mut Tx| refresh(app));
+        let caps = hint(self.app, &[Shortcut::PanelRefresh]);
+        let tip = Tip::new("Refresh").keys(caps).side(Side::Left);
+        self.app.tip("refresh", button, tip)
     }
 
     /// Its people, its description, then what has been said on it.
@@ -495,7 +495,8 @@ pub fn browse(url: &str, tx: &mut Tx) {
 /// Takes a link off a session, which keeps the issue.
 fn unlink(app: &mut App, session: String, key: &str) {
     let args = json!({ "sessionId": session, "key": key });
-    app.call("unlink_issue", args, move |app, reply, tx| {
+    let here = app.store.here();
+    app.call("unlink_issue", args, move |app, reply, _| {
         let left = reply
             .map_err(|e| error_text(&e))
             .and_then(|v| serde_json::from_value::<Vec<IssueRef>>(v).map_err(|e| e.to_string()));
@@ -506,7 +507,7 @@ fn unlink(app: &mut App, session: String, key: &str) {
                 held.filter(|i| i.session_id == session)
                     .for_each(|i| i.issues.clone_from(&left));
             }
-            Err(e) => app.act(Action::Notice(e), tx),
+            Err(e) => app.store.fail(here, e),
         }
     });
 }

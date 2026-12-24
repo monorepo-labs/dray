@@ -57,11 +57,10 @@ impl Part for BotPanel {
         state::read_all(app);
     }
 
-    fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
+    fn event(&self, name: &str, _: &Value, app: &mut App, _: &mut Tx) {
         match name {
             "library_changed" => state::read_library(app),
             "routines_changed" => state::read_routines(app, |_| {}),
-            "session_deleted" => state::forget(app, payload["sessionId"].as_str().unwrap_or_default()),
             _ => {}
         }
     }

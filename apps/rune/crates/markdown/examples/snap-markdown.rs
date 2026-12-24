@@ -2,7 +2,7 @@
 
 use rune::col;
 use ui_base::{App, fixture, snapshot};
-use ui_markdown::{Markdown, Menu, Paths, Reading, Whose, ask_link, link_dialog, markdown_doc};
+use ui_markdown::{Markdown, Menu, Paths, Reading, TableMenu, Whose, ask_link, link_dialog, markdown_doc};
 use ui_pictures::supply;
 
 const PROSE: &str = include_str!("../fixtures/scenes/prose.md");
@@ -93,6 +93,7 @@ fn main() {
         ("table", |app| reply!(app, 420.0, TABLE, |md, a| md.session(a, "idle"))),
         ("table-menu", |app| {
             reply!(app, 440.0, TABLE, |md, a| md.session(a, "idle"));
+            app.use_parts(&[&TableMenu]);
             app.part_mut::<Reading>().menu = Some(Menu {
                 id: "m/1".into(),
                 cells: Vec::new(),

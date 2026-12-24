@@ -7,8 +7,8 @@ mod project;
 use rune::{Cursor, El, Icon, TextStyle, Tx, el, icon, row as hrow, text};
 use ui_base::dray_core::projects::Project;
 use ui_base::icons::{Ink, lucide};
-use ui_base::kit::{At, Look, focus_ring, menu_trigger};
-use ui_base::{App, Shortcut, fade, keycaps, radius, type_};
+use ui_base::kit::{At, Look, Tip, focus_ring, menu_trigger};
+use ui_base::{App, Shortcut, fade, hint, radius, type_};
 
 use crate::paths::{attach_remote, is_no_project};
 use crate::state;
@@ -184,8 +184,8 @@ fn aside<S>(look: &Look, words: impl Into<String>) -> ui_base::kit::Entry<S> {
 }
 
 /// What pressing the chord does, over the control it does it to.
-fn tip(app: &App, e: El, says: &str, shortcut: Shortcut) -> El {
-    e.help(says).help_keys(keycaps(app, shortcut))
+fn tip(app: &App, key: &str, e: El, says: &str, shortcut: Shortcut) -> El {
+    app.tip(key, e, Tip::new(says).keys(hint(app, &[shortcut])))
 }
 
 /// Off, the branch picker beside it decides where the task runs. On, that is
@@ -225,5 +225,11 @@ fn worktree(app: &App, on: bool) -> El {
             state::toggle_worktree(app);
             state::settle(app);
         });
-    tip(app, e, "Run in a worktree", Shortcut::WorktreeToggle)
+    tip(
+        app,
+        "new-task/worktree",
+        e,
+        "Run in a worktree",
+        Shortcut::WorktreeToggle,
+    )
 }

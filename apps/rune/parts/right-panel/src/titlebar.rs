@@ -5,8 +5,8 @@ use dray_proto::is_scratch_path;
 use rune::{Cursor, El, Shadow, Side, Tx, row, text};
 use ui_base::dray_core::github::{PrChecksState, PrMark, PrMarkState};
 use ui_base::icons::{self, checks_running, dray};
-use ui_base::kit::{self, Button, Size, Variant, shadows};
-use ui_base::{Action, App, Page, PanelTab, Shortcut, View, keycaps, radius, type_};
+use ui_base::kit::{self, Button, Size, Tip, Variant, shadows};
+use ui_base::{Action, App, Page, PanelTab, Shortcut, View, hint, radius, type_};
 use ui_open_with::{DIR_OPENER, FILE_OPENER, open_in_button};
 
 use crate::{is_open, pick, tabs, toggle};
@@ -46,17 +46,16 @@ fn open_in(app: &App, session: &str) -> Option<El> {
 }
 
 fn toggle_button(app: &App) -> El {
-    Button::new("panel-toggle")
+    let button = Button::new("panel-toggle")
         .name("Toggle panel")
         .icon(&dray::PANEL_RIGHT)
         .icon_size(18.0)
         .variant(Variant::Ghost)
         .size(Size::IconSm)
         .muted()
-        .build(app.look())
-        .help("Toggle Panel")
-        .help_keys(keycaps(app, Shortcut::PanelToggle))
-        .help_side(Side::Left)
+        .build(app.look());
+    let tip = Tip::new("Toggle Panel").keys(hint(app, &[Shortcut::PanelToggle]));
+    app.tip("panel-toggle", button, tip.side(Side::Left))
 }
 
 /// The pull request that stands in for the toggle, merged too. Off the sidebar's
@@ -64,8 +63,11 @@ fn toggle_button(app: &App) -> El {
 /// the panel's own tab.
 pub fn face<'a>(app: &'a App, session: &str) -> Option<&'a PrMark> {
     let item = app.store.session(session)?;
-    let tab = app.panel_tab(PanelTab::Pull, session)?;
-    if tab.count.is_some() || tabs::bot(app, session).is_some() || is_scratch_path(&item.cwd) {
+    // With no tab there is no count, as where GitHub can't be read.
+    let counted = app
+        .panel_tab(PanelTab::Pull, session)
+        .is_some_and(|tab| tab.count.is_some());
+    if counted || tabs::bot(app, session).is_some() || is_scratch_path(&item.cwd) {
         return None;
     }
     // What the tab read is on the branch git reports; the index only remembers one.
@@ -117,12 +119,9 @@ fn pull_button(app: &App, pr: &PrMark) -> El {
         ),
         false => tab,
     };
-    kit::focus_ring(look, tab)
-        .help("Toggle panel")
-        .help_keys(keycaps(app, Shortcut::PanelToggle))
-        .help_side(Side::Bottom)
-        .help_delay(0.7)
-        .on_press(open_pull)
+    let tab = kit::focus_ring(look, tab).on_press(open_pull);
+    let tip = Tip::new("Toggle panel").keys(hint(app, &[Shortcut::PanelToggle]));
+    app.tip("panel-toggle", tab, tip.side(Side::Bottom).delay(0.7))
 }
 
 /// Opens the panel on the pull request, or shuts it.

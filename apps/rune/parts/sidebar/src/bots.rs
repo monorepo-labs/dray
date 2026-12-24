@@ -7,13 +7,13 @@ use rune::{Color, Drag, El, Phase, Side, TextStyle, Tx, col, el, icon, oklch, ro
 use ui_base::dray_core::bots::{Bot, BotPreview};
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::icons::hero;
-use ui_base::kit::{At, Item, Menu, shadows};
+use ui_base::kit::{At, Item, Menu, TRANSITION, shadows};
 use ui_base::store::time::relative;
-use ui_base::store::{Read, Store, in_order, server_of_path};
+use ui_base::store::{Read, Store, in_order, one_line, server_of_path};
 use ui_base::theme::{Palette, Theme};
 use ui_base::{Action, App, Page, Value, faces, fade, json, radius, type_};
 
-use crate::{State, keycap, lit, pressable, state};
+use crate::{State, fades, keycap, lit, pressable, state};
 
 const FACE: f32 = 32.0;
 const ROW: f32 = 44.0;
@@ -168,7 +168,7 @@ fn preview_line(said: &str) -> String {
     let lines: Vec<&str> = plain.lines().map(unmarked).collect();
     // Underscores stay: `parse_args` is a name, and agents bold with `*`.
     let plain = unlinked(&lines.join("\n").replace(['*', '`'], ""));
-    plain.split_whitespace().collect::<Vec<_>>().join(" ")
+    one_line(&plain)
 }
 
 /// A line without the heading and quote marks it opens on: `#908` is a PR.
@@ -325,15 +325,15 @@ fn bot_row(app: &App, bot: &Bot, i: usize) -> El {
     } else {
         let when = chat.map(|s| relative(&s.modified, app.now));
         let trail = trail(look, offline, when, digit.as_deref());
-        e.pl(4.0)
-            .pr(5.0)
-            .gap(8.0)
-            .child(words(look, bot, unread, trail, glimpse(bot, chat.is_some(), preview)))
+        e.pl(4.0).pr(5.0).gap(8.0).child(fades(
+            app,
+            words(look, bot, unread, trail, glimpse(bot, chat.is_some(), preview)),
+        ))
     };
     e = if active || in_hand {
         e.fill(accent)
     } else {
-        e.hover_fill(fade(accent, 0.5))
+        e.hover_fill(fade(accent, 0.5)).hover_motion(TRANSITION, TRANSITION)
     };
     if offline.is_some() {
         e = e.layer_opacity(0.5);

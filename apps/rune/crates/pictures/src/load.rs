@@ -8,7 +8,7 @@
 //! Every step ends in [`settle`]: it plans the budget again and moves each
 //! picture whose tier changed one step on ([`advance`]).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,6 +34,8 @@ pub struct Pictures {
     pub(crate) sizes: Sizes,
     pub(crate) thumbs: Thumbs,
     pub(crate) viewer: Viewer,
+    /// What each viewer keeps read, by its key ([`viewer::keep`]).
+    pub(crate) kept: HashMap<&'static str, HashSet<String>>,
     /// Each scroller's box, by its key.
     pub(crate) roots: HashMap<String, [f32; 4]>,
     copies: HashMap<String, Copy>,
@@ -160,6 +162,12 @@ impl Pictures {
 
     pub(crate) fn touch(&mut self) {
         self.version += 1;
+    }
+
+    /// The bytes behind `key`, where a read of it left them here.
+    pub(crate) fn bytes(&self, key: &str) -> Option<Arc<[u8]>> {
+        let read = self.cache.cached(key).and_then(|c| self.cache.bytes(&c.source));
+        read.or_else(|| self.pics.get(key)?.body.clone())
     }
 
     fn pic(&mut self, key: &str) -> &mut Pic {

@@ -205,7 +205,7 @@ pub fn note(app: &mut App) {
         return;
     };
     if state(app).notes.due(&id, std::time::Instant::now()) {
-        app.send("note_typing", json!({ "sessionId": id }));
+        app.call("note_typing", json!({ "sessionId": id }), |_, _, _| {});
     }
 }
 

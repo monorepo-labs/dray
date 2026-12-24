@@ -2,7 +2,7 @@
 //! shares with it.
 
 use rune::{El, GridTrack, Side, Tx, el, row, text};
-use ui_base::kit::{Entry, Item};
+use ui_base::kit::{Entry, Item, TRANSITION};
 use ui_base::{App, type_};
 
 use crate::dots;
@@ -65,16 +65,17 @@ pub fn switcher(app: &App) -> Option<El> {
             .font(type_::UI)
             .color(look.c.muted_foreground)
             .group_color(look.c.foreground)
+            .group_motion(TRANSITION, TRANSITION)
             .truncate();
         let cell = row().justify_center().min_w(0.0).grid_place(0, 1, 0, 1).child(name);
         if i == at { cell } else { cell.opacity(0.0).a11y_hidden() }
     });
     let grid = el().grid_columns(&[GridTrack::fr(1.0)]).max_w(112.0).children(names);
-    // Out of flow, so the name lines up with what sits beside it.
+    // Out of flow, so the name lines up with what sits beside it. Never `inert`,
+    // whose insides take no part in the band's hover and would stay hidden.
     let track = dots::track(look, scope.spaces.len() + 1, at, |e| reveal(e, false));
     let track = row()
         .justify_center()
-        .inert()
         .pin(Some(0.0), Some(type_::UI.line_height), Some(0.0), None)
         .child(track);
     let menu = has_menu(&scope);
@@ -97,4 +98,32 @@ pub fn switcher(app: &App) -> Option<El> {
     Some(face.on_hover_change(|app: &mut App, on: bool, _: &mut Tx| {
         hover::over_trigger(app, SPACES, hover::at(SPACE_BAND, Side::Bottom), on)
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Cx, Env, Runtime};
+    use ui_base::json;
+
+    use super::*;
+
+    #[test]
+    fn the_dots_show_while_the_pointer_is_on_the_name() {
+        let mut app = crate::filter::tests::app();
+        app.prefs.set("ade.spaces", json!(["Work", "Home"]));
+        let view = |app: &App, _: &mut Cx<App>| row().size(240.0, 60.0).children(switcher(app));
+        let mut rt = Runtime::new(app, view, (240.0, 60.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let dots = |rt: &Runtime<App>| {
+            let track = |e: &rune::ElementInfo| (e.rect[2..] == [36.0, 6.0]).then_some(e.opacity);
+            rt.elements().iter().filter_map(track).reduce(f32::min)
+        };
+        assert_eq!(dots(&rt), Some(0.0));
+        let band = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(SPACE_BAND));
+        let [x, y, w, h] = band.expect("drawn").rect;
+        rt.pointer_move(x + w / 2.0, y + h / 2.0);
+        rt.frame(0.1);
+        rt.frame(1.0);
+        assert_eq!(dots(&rt), Some(1.0));
+    }
 }

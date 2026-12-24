@@ -216,6 +216,28 @@ fn a_second_click_renames_and_saves_what_changed() {
     assert!(rows(&app).rename.is_none());
 }
 
+#[test]
+fn a_title_of_two_lines_is_drawn_on_one_and_left_as_it_is_kept() {
+    let mut app = mixed();
+    let kept = "Fix  the login\nand its test";
+    app.chats(|s| {
+        let item = s.sessions.iter_mut().find(|i| i.session_id == "idle").unwrap();
+        item.title = kept.into();
+    });
+    let labels: Vec<_> = items(&app, &shown(&app)).into_iter().map(|i| i.label).collect();
+    assert!(
+        labels.iter().any(|l| l.ends_with("/ Fix the login and its test")),
+        "{labels:?}"
+    );
+    press(&mut app, "chat");
+    press(&mut app, "chat");
+    assert_eq!(
+        rows(&app).rename.as_ref().expect("it is open").edit.text,
+        "Fix  the loginand its test"
+    );
+    assert!(!rename::finish(&mut app, true), "nothing was typed");
+}
+
 /// `if (!e.metaKey) e.stopPropagation()`, which off a Mac is every chord.
 #[test]
 fn a_title_being_edited_keeps_the_chords_it_is_typed_under() {

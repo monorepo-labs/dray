@@ -95,7 +95,8 @@ impl Store {
         self.selected.iter().chain(beside).cloned().collect()
     }
 
-    pub(crate) fn on_screen(&self, id: &str) -> bool {
+    /// Whether the reader has it in front of them: open, in a pane, or drawn in the open chat.
+    pub fn on_screen(&self, id: &str) -> bool {
         self.selected.as_deref() == Some(id) || self.seen.panes.contains(id) || self.seen.drawn.contains(id)
     }
 

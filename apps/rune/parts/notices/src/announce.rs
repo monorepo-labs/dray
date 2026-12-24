@@ -2,7 +2,8 @@
 
 use rune::Tx;
 use serde_json::{Value, json};
-use ui_base::{App, Notice, NoticeKind, Sound};
+use ui_base::store::crew;
+use ui_base::{App, Notice, NoticeKind, Page, Sound, View};
 
 use crate::{banner, gate, push, sound};
 
@@ -24,12 +25,25 @@ pub fn announce(app: &mut App, session: &str, kind: NoticeKind, label: &'static 
         });
         return false;
     }
-    if app.on_screen() == Some(session) {
+    if app.on_screen() == Some(session) || app.store.on_screen(session) {
         return true;
     }
     sound::unless_viewed(app, session, Sound::Notification);
+    if kind == NoticeKind::Asking && carded(app, session) {
+        return true;
+    }
     push(app, Notice::new(session, kind, label), tx);
     false
+}
+
+/// Whether `session`'s card is drawn over the open chat's composer. Judged off
+/// all its subtasks, since one's mark comes after the very event being told. A
+/// split draws none, so there a subtask's card is announced.
+fn carded(app: &App, session: &str) -> bool {
+    let nav = &app.nav;
+    let drawn = nav.group.is_none() && nav.page == Page::Task && nav.view == View::Chat;
+    let rows = app.on_screen().map_or_else(Vec::new, |open| app.store.crew_rows(open));
+    crew::seen(&rows, drawn).contains(&session)
 }
 
 /// Dray Island where it is up and takes this kind, the desktop banner otherwise.

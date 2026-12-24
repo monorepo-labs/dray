@@ -234,6 +234,40 @@ fn a_hidden_tasks_finish_is_its_parents_to_report_and_read_at_once() {
 }
 
 #[test]
+fn a_task_in_a_pane_beside_the_open_one_is_read_there() {
+    let mut app = app(&[("mark_session_read", Value::Null)]);
+    app.open("done");
+    app.chats(|store| store.set_panes(&["site".into()]));
+    finish(&mut app, "site");
+    agent(&mut app, "site", json!({ "type": "permission_requested" }));
+    assert_eq!((up(&app), said(&mut app)), (vec![], vec![]));
+    assert_eq!(app.store.status_of("site"), SessionStatus::Idle);
+}
+
+#[test]
+fn a_subtasks_ask_is_carded_only_where_the_open_chat_draws_none() {
+    let mut app = app(&[("mark_session_read", Value::Null)]);
+    app.open("working");
+    app.nav.page = Page::Task;
+    agent(&mut app, "child", json!({ "type": "permission_requested" }));
+    // It is over the composer already. The sound still says so.
+    assert_eq!(up(&app), []);
+    for hide in [
+        |app: &mut App| app.nav.page = Page::Issues,
+        |app: &mut App| (app.nav.page, app.nav.view) = (Page::Task, ui_base::View::Browser),
+        |app: &mut App| (app.nav.view, app.nav.group) = (ui_base::View::Chat, Some("split".into())),
+    ] {
+        hide(&mut app);
+        agent(&mut app, "child", json!({ "type": "permission_requested" }));
+        assert_eq!(up(&app), [card("child", Asking)]);
+        dismiss(&mut app, "child", None);
+    }
+    app.nav.group = None;
+    finish(&mut app, "child");
+    assert_eq!(up(&app), [card("child", Completed)]);
+}
+
+#[test]
 fn another_space_is_silent_and_entering_one_drops_its_cards() {
     let mut app = app(&[]);
     let mut work = project(fixture::SITE);
@@ -474,11 +508,16 @@ fn a_refused_removal_is_a_card_and_can_be_tried_again() {
         Notice::new("idle", Worktree, "Delete worktree?").detail("x"),
         &mut tx(),
     );
-    delete(&mut app, "idle");
-    assert_eq!(up(&app), [card("idle", Worktree), card("idle", WorktreeFailed)]);
-    app.answers(&[("remove_session_worktree", settled("idle"))]);
-    delete(&mut app, "idle");
-    assert_eq!(up(&app), [card("idle", Worktree)]);
+    let mut rt = ui_base::offscreen(app);
+    let mut press = |answers: &[(&str, Value)]| {
+        rt.state.answers(answers);
+        delete(&mut rt.state, "idle");
+        rt.frame(0.1);
+        up(&rt.state)
+    };
+    assert_eq!(press(&[]), [card("idle", Worktree), card("idle", WorktreeFailed)]);
+    let gone = [("remove_session_worktree", settled("idle"))];
+    assert_eq!(press(&gone), [card("idle", Worktree)]);
 }
 
 #[test]
