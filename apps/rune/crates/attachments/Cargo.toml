@@ -7,8 +7,11 @@ publish.workspace = true
 [dependencies]
 base64.workspace = true
 dray_core.workspace = true
+image.workspace = true
 log.workspace = true
-rune.workspace = true
+percent-encoding.workspace = true
+# Without it the file dialog only answers with an error.
+rune = { workspace = true, features = ["native-file-dialog"] }
 serde_json.workspace = true
 ui-base.workspace = true
 

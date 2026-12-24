@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use super::*;
-use crate::{add, clear, files, keep_uploading, take_off};
+use crate::{add, clear, files, keep_uploading, stop_uploading, take_off};
 
 type Calls = Arc<Mutex<Vec<Value>>>;
 
@@ -154,6 +154,33 @@ fn sends_nothing_to_a_server_passed_before_the_wait_is_out() {
     dwelt(&mut app, passed + 1, &mut tx);
     let servers: Vec<_> = calls.lock().unwrap().iter().map(|c| c["server"].clone()).collect();
     assert_eq!(servers, ["box"]);
+}
+
+#[test]
+fn a_new_tasks_files_go_a_second_after_it_reached_the_machine() {
+    let (mut app, calls) = answering(vec![ok("/srv/e.png")]);
+    pin(&mut app, None, "/e.png", 10);
+    for (stayed, sent) in [(0, 0), (900, 0), (1000, 1)] {
+        let since = Instant::now() - Duration::from_millis(stayed);
+        app.part_mut::<Uploads>().arrived = Some(("vps".into(), true, since));
+        keep_uploading(&mut app, None, "vps", true, &mut Tx::default());
+        assert_eq!(calls.lock().unwrap().len(), sent, "{stayed}ms");
+    }
+}
+
+#[test]
+fn a_composer_that_left_the_screen_sends_nothing_and_waits_afresh() {
+    let (mut app, calls) = answering(vec![ok("/srv/e.png")]);
+    let mut tx = Tx::default();
+    pin(&mut app, None, "/e.png", 10);
+    keep_uploading(&mut app, None, "vps", true, &mut tx);
+    let turn = app.part_mut::<Uploads>().turns;
+    stop_uploading(&mut app);
+    dwelt(&mut app, turn, &mut tx);
+    drop_uploads(&mut app, "/e.png");
+    assert!(calls.lock().unwrap().is_empty());
+    keep_uploading(&mut app, None, "vps", true, &mut tx);
+    assert!(app.part_mut::<Uploads>().kept.as_ref().unwrap().holding);
 }
 
 #[test]
@@ -344,6 +371,15 @@ fn sends_the_new_contents_once_of_a_file_still_pinned_to_the_same_tray() {
     let sizes: Vec<_> = files(&app, Some("a")).iter().map(|f| f.size).collect();
     assert_eq!(sizes, [9]);
     assert_eq!(disk.lock().unwrap().landed.len(), 2);
+}
+
+#[test]
+fn a_file_pinned_to_the_composer_on_screen_is_sent_once() {
+    let (mut app, disk) = with_disk();
+    put(&disk, "one", 5);
+    keep_uploading(&mut app, Some("a"), "vps", false, &mut Tx::default());
+    attach(&mut app, Some("a"));
+    assert_eq!(disk.lock().unwrap().landed.len(), 1);
 }
 
 #[test]

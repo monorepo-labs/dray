@@ -237,6 +237,13 @@ pub fn keep_uploading(app: &mut App, key: Option<&str>, server: &str, new_task: 
     }
 }
 
+/// The composer [`keep_uploading`] was for left the screen. What is on its way
+/// carries on, nothing more starts, and a new task waits out [`DWELL`] afresh.
+pub fn stop_uploading(app: &mut App) {
+    let up = app.part_mut::<Uploads>();
+    (up.kept, up.arrived) = (None, None);
+}
+
 /// The wait [`keep_uploading`] began as `turn` is out.
 fn dwelt(app: &mut App, turn: u64, tx: &mut Tx) {
     if let Some(kept) = app.part_mut::<Uploads>().kept.as_mut().filter(|k| k.turn == turn) {
