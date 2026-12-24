@@ -12,14 +12,16 @@ mod dialog;
 mod field;
 mod list;
 mod menu;
+mod shimmer;
 mod tabs;
 
 pub use brand::{brand_cards, brand_heading, brand_indent, brand_tiles};
 pub use button::{Button, Size, Variant};
 pub use dialog::Dialog;
 pub use field::{FieldState, input, input_box, kbd, spinner, switch};
-pub use list::{divider, empty, group_header, list_row};
+pub use list::{divider, empty, fold_heading, group_header, list_row, section_heading};
 pub use menu::{At, Entry, Item, Menu};
+pub use shimmer::shimmer;
 pub use tabs::{pill_segmented, segmented, tab_button};
 
 use rune::{Anim, Color, Curve, Easing, El, HelpLook, Side, Transition, el};
@@ -92,19 +94,15 @@ pub const SHADOW_XS: [rune::Shadow; 1] = [drop(1.0, 2.0, 0.0, 0.05)];
 pub const SHADOW_MD: [rune::Shadow; 2] = [drop(4.0, 6.0, -1.0, 0.1), drop(2.0, 4.0, -2.0, 0.1)];
 pub const SHADOW_LG: [rune::Shadow; 2] = [drop(10.0, 15.0, -3.0, 0.1), drop(4.0, 6.0, -4.0, 0.1)];
 
-/// `animate-in` and `animate-out`: `t` over tw-animate's 150ms `ease`.
-pub fn animate(e: El, t: Transition) -> El {
-    e.transition(t).transition_motion(animation(), animation())
-}
+/// `animate-in` and `animate-out`: 150ms each way.
+pub const ANIMATE: rune::SpringPair = rune::SpringPair::new(rune::Spring::new(0.15, 0.0), rune::Spring::new(0.15, 0.0));
 
-/// As [`animate`], for what React unmounts whole and so never animates out.
+/// `animate-in` on what React unmounts whole, and so never animates out: `t`
+/// over 150ms of CSS's `ease`.
 pub fn animate_in(e: El, t: Transition) -> El {
+    let ease = Curve::tween(0.15, Easing::cubic(0.25, 0.1, 0.25, 1.0));
     e.transition(Transition::asymmetric(t, Transition::none()))
-        .transition_motion(animation(), Anim::INSTANT)
-}
-
-fn animation() -> Curve {
-    Curve::tween(0.15, Easing::cubic(0.25, 0.1, 0.25, 1.0))
+        .transition_motion(ease, Anim::INSTANT)
 }
 
 /// A CSS `box-shadow` list, as [`Look::shadow`] answers one.

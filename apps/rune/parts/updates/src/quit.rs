@@ -2,8 +2,8 @@
 //! question that comes only sometimes is one nobody builds a habit around.
 
 use rune::{Color, Tx, row};
-use ui_base::App;
 use ui_base::kit::{Button, Dialog, Size, Variant};
+use ui_base::{App, type_};
 use ui_updates::quit;
 
 /// Floats the question while it is open.
@@ -12,7 +12,12 @@ pub fn dialog(app: &App) {
         return;
     }
     let look = app.look();
-    let button = |key: &str, label: &str| Button::new(key).label(label).size(Size::Sm).ui_text();
+    let button = |key: &str, label: &str| {
+        Button::new(key)
+            .label(label)
+            .size(Size::Sm)
+            .font(type_::medium(type_::UI))
+    };
     // Stopping every session is the rare choice, so it is quiet and across the
     // footer from the other two.
     let completely = button("quit/completely", "Quit completely")

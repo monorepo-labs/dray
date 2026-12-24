@@ -11,6 +11,8 @@ pub enum Variant {
     Secondary,
     Ghost,
     Destructive,
+    /// `AlertDialogAction destructive`: solid red, for the button that does it.
+    Danger,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -25,12 +27,12 @@ pub enum Size {
 }
 
 impl Size {
-    /// Height, side padding with React's 1px border in it, gap, radius, icon and font size.
+    /// Height, side padding, gap, radius, icon and font size.
     const fn metrics(self) -> (f32, f32, f32, f32, f32, f32) {
         match self {
-            Size::Default => (32.0, 11.0, 6.0, radius::LG, 16.0, 14.0),
-            Size::Sm => (28.0, 11.0, 4.0, radius::MD, 14.0, 12.8),
-            Size::Xs => (24.0, 9.0, 4.0, radius::MD, 12.0, 12.0),
+            Size::Default => (32.0, 10.0, 6.0, radius::LG, 16.0, 14.0),
+            Size::Sm => (28.0, 10.0, 4.0, radius::MD, 14.0, 12.8),
+            Size::Xs => (24.0, 8.0, 4.0, radius::MD, 12.0, 12.0),
             Size::Icon => (32.0, 0.0, 0.0, radius::LG, 16.0, 14.0),
             Size::IconSm => (28.0, 0.0, 0.0, radius::MD, 16.0, 14.0),
             Size::IconXs => (24.0, 0.0, 0.0, radius::MD, 12.0, 12.0),
@@ -54,7 +56,7 @@ pub struct Button {
     variant: Variant,
     size: Size,
     icon_size: Option<f32>,
-    ui_text: bool,
+    font: Option<rune::TextStyle>,
     muted: bool,
     ink: Option<Color>,
     hover_ink: Option<Color>,
@@ -75,7 +77,7 @@ impl Button {
             variant: Variant::Default,
             size: Size::Default,
             icon_size: None,
-            ui_text: false,
+            font: None,
             muted: false,
             ink: None,
             hover_ink: None,
@@ -106,9 +108,9 @@ impl Button {
         self
     }
 
-    /// The interface's 13px, where a caller writes `text-ui` over the size's own.
-    pub fn ui_text(mut self) -> Self {
-        self.ui_text = true;
+    /// Where a caller writes `text-ui` or `font-normal` over the size's own type.
+    pub fn font(mut self, font: rune::TextStyle) -> Self {
+        self.font = Some(font);
         self
     }
 
@@ -192,6 +194,7 @@ impl Button {
                 let (rest, over) = if look.dark { (0.2, 0.3) } else { (0.1, 0.2) };
                 (fade(c.destructive, rest), fade(c.destructive, over), c.destructive)
             }
+            Variant::Danger => (c.destructive, fade(c.destructive, 0.9), rune::Color::WHITE),
         };
         let ink = self.ink.unwrap_or(ink);
         // `aria-expanded:`, which is stronger than the hover on chrome.
@@ -223,13 +226,22 @@ impl Button {
             )
             .hover_group_pointer()
             .cursor(Cursor::Pointer);
-        e = if self.size.square() { e.w(height) } else { e.px(pad) };
+        // CSS counts the border every button has as 1px of its padding; here it takes none.
+        e = if self.size.square() {
+            e.w(height)
+        } else {
+            e.px(pad + 1.0)
+        };
         e = match self.variant {
-            Variant::Default => shadows(e, look.shadow("--shadow-button")),
+            Variant::Default | Variant::Danger => shadows(e, look.shadow("--shadow-button")),
             Variant::Secondary => shadows(e, look.shadow("--shadow-surface")),
             Variant::Outline => e.border(1.0, if look.dark { c.input } else { c.border }),
             _ => e,
         };
+        if self.variant != Variant::Outline {
+            // Every button has a border, so focus has one to colour.
+            e = e.border(1.0, clear);
+        }
         let tint = |e: El| {
             if rest_ink == over_ink {
                 e.color(rest_ink)
@@ -247,11 +259,11 @@ impl Button {
         e = e.children(self.leading);
         let name = self.name.or_else(|| self.label.clone());
         if let Some(label) = self.label {
-            let style = rune::TextStyle {
-                size: if self.ui_text { type_::UI.size } else { font },
+            let style = self.font.unwrap_or(rune::TextStyle {
+                size: font,
                 line_height: 20.0,
                 ..type_::medium(type_::UI)
-            };
+            });
             e = e.child(tint(text(label).font(style)));
         }
         e = e.children(self.trailing);
@@ -265,6 +277,12 @@ impl Button {
         if self.disabled {
             e = e.disabled(true).cursor(Cursor::Default).layer_opacity(0.5);
         }
-        focus_ring(look, e)
+        match self.variant {
+            Variant::Danger => e.focus_ring(3.0, 0.0, fade(c.destructive, 0.4)).focus_border(c.ring),
+            Variant::Destructive => e
+                .focus_ring(3.0, 0.0, fade(c.destructive, if look.dark { 0.4 } else { 0.2 }))
+                .focus_border(fade(c.destructive, 0.4)),
+            _ => focus_ring(look, e).focus_border(c.ring),
+        }
     }
 }

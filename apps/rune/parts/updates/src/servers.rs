@@ -2,15 +2,20 @@
 //! (`ServerUpdateDialog.tsx`).
 
 use rune::Tx;
-use ui_base::App;
 use ui_base::kit::{Button, Dialog, Size, Variant, spinner};
+use ui_base::{App, type_};
 use ui_updates::server_update::{self, behind};
 
 /// Floats the question while it is open.
 pub fn dialog(app: &App) {
     let Some(asked) = behind(app) else { return };
     let look = app.look();
-    let button = |key: &str, label: &str| Button::new(key).label(label).size(Size::Sm).ui_text();
+    let button = |key: &str, label: &str| {
+        Button::new(key)
+            .label(label)
+            .size(Size::Sm)
+            .font(type_::medium(type_::UI))
+    };
     let restart = |app: &mut App, tx: &mut Tx| server_update::restart(app, tx);
     let dialog = if asked.failed.is_empty() {
         let title = match asked.servers.len() {

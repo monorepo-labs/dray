@@ -110,7 +110,7 @@ fn restart(app: &App, version: &str, icon_only: bool) -> El {
         .icon(&lucide::ROTATE_CW)
         .variant(Variant::Ghost)
         .size(Size::Sm)
-        .ui_text();
+        .font(type_::medium(type_::UI));
     if icon_only {
         button = button.name(full.clone());
     } else {
