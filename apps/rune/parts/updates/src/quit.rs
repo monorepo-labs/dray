@@ -47,7 +47,7 @@ pub fn dialog(app: &App) {
     let completely = button("quit/completely", "Quit completely")
         .variant(Variant::Ghost)
         .muted()
-        .hover_ink(look.c.destructive)
+        .ink(look.c.destructive)
         .build(look)
         .px(2.0)
         .hover_fill(Color::TRANSPARENT)

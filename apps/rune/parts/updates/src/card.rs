@@ -111,8 +111,8 @@ pub(crate) fn rail(app: &App, release: &Release) -> Option<El> {
         .icon(&hero::SPARKLES)
         .variant(Variant::Ghost)
         .size(Size::IconSm)
-        .ink(look.c.accent_add)
-        .hover_ink(look.c.foreground)
+        .rest_ink(look.c.accent_add)
+        .ink(look.c.foreground)
         .menu_open(open)
         .build(look)
         .on_press(|app: &mut App| match app.menu(RAIL) {
