@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use rune::{Color, El, Icon, Key, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune::{Color, El, Icon, Key, ScrollSpec, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
 use ui_icons::lucide;
 use ui_theme::{fade, radius, type_};
 
@@ -28,6 +28,8 @@ pub struct Item<S: 'static> {
     label: String,
     detail: Option<String>,
     icon: Option<&'static Icon>,
+    leading: Option<Box<El>>,
+    trailing: Option<Box<El>>,
     hint: Option<String>,
     checked: Option<bool>,
     danger: bool,
@@ -43,6 +45,8 @@ impl<S: 'static> Item<S> {
             label: label.into(),
             detail: None,
             icon: None,
+            leading: None,
+            trailing: None,
             hint: None,
             checked: None,
             danger: false,
@@ -55,6 +59,19 @@ impl<S: 'static> Item<S> {
 
     pub fn icon(mut self, icon: &'static Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// Something of the caller's in the icon's place: a mark in its own colours,
+    /// or one drawn at another size.
+    pub fn leading(mut self, e: El) -> Self {
+        self.leading = Some(Box::new(e));
+        self
+    }
+
+    /// Something of the caller's at the row's end.
+    pub fn trailing(mut self, e: El) -> Self {
+        self.trailing = Some(Box::new(e));
         self
     }
 
@@ -117,11 +134,16 @@ pub struct Menu<S: 'static> {
     at: At,
     align: rune::Align,
     width: Option<f32>,
+    min_width: f32,
+    max_height: Option<f32>,
     font: TextStyle,
     entries: Vec<Entry<S>>,
     sub: Option<String>,
     on_sub: Option<Rc<dyn Fn(&mut S, Option<String>)>>,
 }
+
+/// React's `min-w-32`.
+const MIN_WIDTH: f32 = 128.0;
 
 const TEXT: TextStyle = TextStyle {
     line_height: 20.0,
@@ -135,11 +157,25 @@ impl<S: 'static> Menu<S> {
             at,
             align: rune::Align::Start,
             width: None,
+            min_width: MIN_WIDTH,
+            max_height: None,
             font: TEXT,
             entries,
             sub: None,
             on_sub: None,
         }
+    }
+
+    /// `min-w-*`, where the caller sets one and leaves the width to the rows.
+    pub fn min_width(mut self, width: f32) -> Self {
+        self.min_width = width;
+        self
+    }
+
+    /// No taller than this, its rows scrolling.
+    pub fn max_height(mut self, height: f32) -> Self {
+        self.max_height = Some(height);
+        self
     }
 
     pub fn width(mut self, width: f32) -> Self {
@@ -173,7 +209,12 @@ impl<S: 'static> Menu<S> {
             close: close.clone(),
             on_sub: self.on_sub,
         };
-        let (surface, sub) = rows.surface(&self.key, self.entries, self.width, self.sub.as_deref());
+        let (surface, sub) = rows.surface(
+            &self.key,
+            self.entries,
+            (self.width, self.min_width),
+            self.sub.as_deref(),
+        );
 
         layer.push(
             el().key(format!("{}/scrim", self.key))
@@ -185,6 +226,10 @@ impl<S: 'static> Menu<S> {
         // One modal around the menu and its submenu, or a press in the submenu
         // counts as outside and closes both.
         let dismiss = close.clone();
+        let surface = match self.max_height {
+            Some(height) => surface.max_h(height).scroll(ScrollSpec::default()),
+            None => surface,
+        };
         let surface = surface.modal_tx(true, move |s: &mut S, tx: &mut Tx| dismiss(s, tx));
         let surface = match self.at {
             At::Key(anchor, side) => surface
@@ -205,7 +250,13 @@ struct Rows<'a, S: 'static> {
 
 impl<S: 'static> Rows<'_, S> {
     /// The menu, and the submenu open off one of its rows.
-    fn surface(&self, key: &str, entries: Vec<Entry<S>>, width: Option<f32>, open: Option<&str>) -> (El, Option<El>) {
+    fn surface(
+        &self,
+        key: &str,
+        entries: Vec<Entry<S>>,
+        (width, min): (Option<f32>, f32),
+        open: Option<&str>,
+    ) -> (El, Option<El>) {
         let c = &self.look.c;
         let mut list = col()
             .key(key)
@@ -216,7 +267,7 @@ impl<S: 'static> Rows<'_, S> {
             .focusable(true)
             .tab_index(-1)
             .no_focus_ring()
-            .min_w(width.unwrap_or(128.0))
+            .min_w(width.unwrap_or(min))
             .padding(4.0);
         if let Some(width) = width {
             list = list.w(width);
@@ -242,7 +293,7 @@ impl<S: 'static> Rows<'_, S> {
                     let has_sub = !entries.is_empty();
                     let is_open = has_sub && open == Some(item.label.as_str());
                     if is_open {
-                        let (surface, _) = self.surface(&format!("{row_key}/sub"), entries, None, None);
+                        let (surface, _) = self.surface(&format!("{row_key}/sub"), entries, (None, MIN_WIDTH), None);
                         sub = Some(surface.anchored_fit(&row_key, Side::Right, rune::Align::Start, 0.0));
                     }
                     self.row(row_key, item, has_sub, is_open)
@@ -271,6 +322,7 @@ impl<S: 'static> Rows<'_, S> {
         let mut e = row()
             .gap(6.0)
             .items_center()
+            .children(item.leading.map(|e| *e))
             .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
             .child(text(item.label.clone()).font(self.font).color(ink).truncate())
             .child(crate::grow());
@@ -281,6 +333,7 @@ impl<S: 'static> Rows<'_, S> {
             let size = if item.detail.is_some() { 14.0 } else { 16.0 };
             e = e.child(icon(&lucide::CHECK, size).color(ink));
         }
+        e = e.children(item.trailing.map(|e| *e));
         if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
         }

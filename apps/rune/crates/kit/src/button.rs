@@ -49,6 +49,7 @@ pub struct Button {
     label: Option<String>,
     name: Option<String>,
     icon: Option<&'static Icon>,
+    leading: Option<El>,
     trailing: Option<El>,
     variant: Variant,
     size: Size,
@@ -67,6 +68,7 @@ impl Button {
             label: None,
             name: None,
             icon: None,
+            leading: None,
             trailing: None,
             variant: Variant::Default,
             size: Size::Default,
@@ -97,6 +99,12 @@ impl Button {
     /// Where a caller writes `size-*` on the glyph itself.
     pub fn icon_size(mut self, size: f32) -> Self {
         self.icon_size = Some(size);
+        self
+    }
+
+    /// Something before the icon and label: a spinner while it works.
+    pub fn leading(mut self, e: El) -> Self {
+        self.leading = Some(e);
         self
     }
 
@@ -198,6 +206,7 @@ impl Button {
                 e.color(ink)
             }
         };
+        e = e.children(self.leading);
         if let Some(i) = self.icon {
             let i = icon(i, self.icon_size.unwrap_or(glyph));
             e = e.child(match self.icon_ink {
@@ -223,7 +232,7 @@ impl Button {
             None => e.press_offset(0.0, 1.0),
         };
         if self.disabled {
-            e = e.disabled(true).dim(0.5);
+            e = e.disabled(true).layer_opacity(0.5);
         }
         focus_ring(look, e)
     }

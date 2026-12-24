@@ -8,12 +8,14 @@ use crate::{Button, Layer, Look, Size, Variant, headless, popover_surface, shado
 pub struct Dialog {
     key: String,
     title: String,
+    head: Option<El>,
     description: Option<String>,
     body: Vec<El>,
     footer: Vec<El>,
     width: f32,
     alert: bool,
     dismissible: bool,
+    cross: bool,
 }
 
 impl Dialog {
@@ -21,12 +23,14 @@ impl Dialog {
         Dialog {
             key: key.into(),
             title: title.into(),
+            head: None,
             description: None,
             body: Vec::new(),
             footer: Vec::new(),
             width: 400.0,
             alert: false,
             dismissible: true,
+            cross: true,
         }
     }
 
@@ -40,6 +44,12 @@ impl Dialog {
 
     pub fn description(mut self, text: impl Into<String>) -> Self {
         self.description = Some(text.into());
+        self
+    }
+
+    /// Drawn in place of the title's own line, which a screen reader still says.
+    pub fn head(mut self, head: El) -> Self {
+        self.head = Some(head);
         self
     }
 
@@ -62,21 +72,29 @@ impl Dialog {
     /// Neither Escape nor a press outside closes it.
     pub fn held(mut self) -> Self {
         self.dismissible = false;
+        self.cross = false;
+        self
+    }
+
+    /// Neither Escape nor a press outside closes it, but its cross does.
+    pub fn cross_only(mut self) -> Self {
+        self.dismissible = false;
         self
     }
 
     pub fn build<S: 'static>(self, look: &Look, layer: &mut Layer, close: impl Fn(&mut S, &mut Tx) + Clone + 'static) {
         let c = &look.c;
-        let mut head = col().gap(6.0).child(
+        let own = self.head.is_some();
+        let mut head = col().gap(6.0).child(self.head.unwrap_or_else(|| {
             text(self.title.clone())
                 .font(type_::medium(type_::UI))
                 .color(look.var("--popover-foreground"))
-                .wrap(),
-        );
+                .wrap()
+        }));
         if let Some(d) = &self.description {
             head = head.child(text(d.clone()).font(type_::UI).color(c.muted_foreground).wrap());
         }
-        let cross = !self.alert && self.dismissible;
+        let cross = !self.alert && self.cross;
         let mut card = shadows(col(), look.shadow("--shadow-floating"))
             .w_full()
             .max_w(self.width)
@@ -84,7 +102,7 @@ impl Dialog {
             .gap(16.0)
             .radius(radius::XL)
             .border(1.0, c.border)
-            .child(if cross { head.pr(24.0) } else { head })
+            .child(if cross && !own { head.pr(24.0) } else { head })
             .children(self.body);
         if !self.footer.is_empty() {
             card = card.child(row().justify_end().gap(8.0).children(self.footer));
