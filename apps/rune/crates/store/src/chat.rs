@@ -495,7 +495,10 @@ mod tests {
         chat.event(delta("text_delta", json!({ "text": "cut sh" })));
         let over = json!({ "type": "turn_completed", "isError": false, "durationMs": 1 });
         let mut inner = event("sub", 2, over.clone());
-        inner.subagent = Some("t".into());
+        inner.subagent = Some(dray_core::events::Subagent {
+            id: "t".into(),
+            label: None,
+        });
         chat.event(inner);
         assert!(chat.streaming.is_some(), "a subagent's own turn");
         chat.event(event("end", 3, over));
