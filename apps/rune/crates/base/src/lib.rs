@@ -14,6 +14,7 @@ mod chromium;
 mod commands;
 mod crash;
 mod digits;
+mod field_menu;
 pub mod fixture;
 pub mod format;
 mod held;

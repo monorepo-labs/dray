@@ -1,5 +1,5 @@
 use rune::Tx;
-use ui_base::{App, Page, View, fixture};
+use ui_base::{App, Page, View, fixture, json};
 
 use crate::{Composer, Shown, composer};
 
@@ -46,4 +46,37 @@ fn a_composer_that_leaves_takes_its_tray_with_it_unless_settings_hid_it() {
     app.nav.page = Page::Issues;
     crate::tray::leaves(true)(&mut app, &mut Tx::default());
     assert!(app.part::<Composer>().unwrap().0.is_none());
+}
+
+/// As an `<img>` that can't be read has its `alt`.
+#[test]
+fn a_picture_that_is_none_shows_its_name() {
+    let mut app = App::bare();
+    fixture::world(&mut app);
+    let file = |name: &str, bytes: &str| {
+        let preview = format!("data:image/png;base64,{bytes}");
+        let file = json!({ "path": name, "name": name, "size": 1, "mimeType": "image/png", "isImage": true, "preview": preview });
+        serde_json::from_value(file).expect("an attachment")
+    };
+    // The second is one white pixel.
+    let pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC";
+    ui_attachments::restore(
+        &mut app,
+        None,
+        vec![file("bad.png", "bm9uZQ=="), file("good.png", pixel)],
+        &mut Tx::default(),
+    );
+    app.stage((600.0, 200.0), |app| {
+        let tray = ui_base::Tray {
+            key: None,
+            new_task: true,
+            server: ui_base::store::place::LOCAL,
+            takes_images: true,
+        };
+        crate::tray::draw(app, tray)
+    });
+    let mut rt = ui_base::offscreen(app);
+    rt.frame(0.0);
+    let said: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert_eq!(said, ["bad.png"]);
 }

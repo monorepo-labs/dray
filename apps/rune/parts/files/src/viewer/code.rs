@@ -1,15 +1,15 @@
 //! A file's text: numbered, highlighted, one 20px row a line, only the rows
 //! in view built.
 
-use std::cell::RefCell;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use rune::text::{Span, ascii_metrics, content_widths};
 use rune::{Color, El, GrowthSpec, TextStyle, VirtualDocumentCopyRange, col, rich, row, text};
-use rune_kit_core::syntax::SyntaxSession;
 use ui_base::store::files::OpenFile;
 use ui_base::{App, mix, type_};
+use ui_code::{CODE_THEME_KEY, CodeLook, FileColours};
 
 use super::{Body, body, body_mut, put};
 
@@ -17,8 +17,6 @@ const ROW: f32 = 20.0;
 /// Above and below the lines, inside their own background.
 const EDGE: f32 = 8.0;
 const TAB: usize = 2;
-/// `@pierre/diffs` leaves a longer line plain, and so does this.
-const LONG: usize = 1000;
 /// Colouring less than this costs less than a frame.
 const AT_ONCE: usize = 64 * 1024;
 
@@ -34,22 +32,26 @@ pub struct Code {
     /// The widest line, without what stands beside it.
     width: f32,
     ch: f32,
-    colours: Option<RefCell<SyntaxSession>>,
+    colours: Option<FileColours>,
 }
 
 /// One line as it is drawn. Rune fixes a tab at four columns, so a tab is
 /// spaces here and goes back to being one when copied.
 struct Line {
+    /// Its bytes in the file.
+    at: Range<usize>,
     shown: String,
     /// Each tab: where its spaces start, and how many there are.
     tabs: Vec<(usize, usize)>,
 }
 
 impl Line {
-    fn new(raw: &str) -> Line {
+    /// `raw` starts at byte `from`.
+    fn new(raw: &str, from: usize) -> Line {
+        let at = from..from + raw.len();
         if !raw.contains('\t') {
             let (shown, tabs) = (raw.into(), Vec::new());
-            return Line { shown, tabs };
+            return Line { at, shown, tabs };
         }
         let (mut shown, mut tabs, mut column) = (String::new(), Vec::new(), 0);
         for c in raw.chars() {
@@ -63,7 +65,7 @@ impl Line {
                 column += 1;
             }
         }
-        Line { shown, tabs }
+        Line { at, shown, tabs }
     }
 
     /// Where a byte of the file's own line landed.
@@ -97,8 +99,13 @@ impl Line {
 
 impl Code {
     fn new(text: Arc<str>) -> Code {
-        let raw = text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l));
-        let lines: Vec<Line> = raw.map(Line::new).collect();
+        let mut from = 0;
+        let raw = text.split('\n').map(|raw| {
+            let line = Line::new(raw.strip_suffix('\r').unwrap_or(raw), from);
+            from += raw.len() + 1;
+            line
+        });
+        let lines: Vec<Line> = raw.collect();
         let metrics = ascii_metrics(FONT);
         let ch = metrics.map_or(7.8, |(advance, ..)| advance[usize::from(b'0' - b' ')]);
         let fixed = metrics.is_some_and(|(.., fixed)| fixed);
@@ -133,10 +140,9 @@ impl Code {
     }
 }
 
-fn colour(path: &str, text: &str) -> SyntaxSession {
-    let mut session = SyntaxSession::for_path(path, text);
-    session.flush();
-    session
+/// The app's look with the reader's code theme over it.
+fn code_look(app: &App) -> CodeLook<'_> {
+    CodeLook::new(app.look(), app.prefs.str(CODE_THEME_KEY))
 }
 
 /// Lays a file out, and colours it: at once where that is quick, else on
@@ -144,19 +150,19 @@ fn colour(path: &str, text: &str) -> SyntaxSession {
 pub fn make(app: &mut App, key: &str, path: &str, text: Arc<str>) {
     let mut code = Code::new(text.clone());
     let Some(handle) = app.handle().filter(|_| text.len() > AT_ONCE) else {
-        code.colours = Some(RefCell::new(colour(path, &text)));
+        code.colours = Some(FileColours::new(path, &text));
         return put(app, key, path, Body::Code(code));
     };
     put(app, key, path, Body::Code(code));
     let (key, path) = (key.to_string(), path.to_string());
     std::thread::spawn(move || {
-        let colours = colour(&path, &text);
+        let colours = FileColours::new(&path, &text);
         handle.update(move |app, _| {
             // It may have been read again, or closed, since.
             if let Some(Body::Code(code)) = body_mut(app, &key, &path)
                 && Arc::ptr_eq(&code.text, &text)
             {
-                code.colours = Some(RefCell::new(colours));
+                code.colours = Some(colours);
             }
         });
     });
@@ -183,9 +189,8 @@ struct Paint {
 
 /// Every line, in a list the pane scrolls both ways.
 pub fn rows(app: &App, key: &str, file: &OpenFile, code: &Code, pane: f32) -> El {
-    let look = app.look();
-    let ink = ui_code::plain(look);
-    let bg = ui_code::ground(look);
+    let look = code_look(app);
+    let (ink, bg) = (look.plain(), look.ground());
     let gutter = code.gutter();
     let width = (gutter + code.width + 2.0 * code.ch).max(pane);
     let target = file.line.and_then(|l| (l as usize).checked_sub(1));
@@ -193,7 +198,7 @@ pub fn rows(app: &App, key: &str, file: &OpenFile, code: &Code, pane: f32) -> El
         key: key.into(),
         path: file.path.as_str().into(),
         bg,
-        marked: mix(look.c.primary, 0.18, bg),
+        marked: mix(look.app.c.primary, 0.18, bg),
         ink,
         number: mix(ink, 0.65, bg),
         gutter,
@@ -244,7 +249,7 @@ fn line(app: &App, i: usize, paint: &Paint) -> El {
     let Some(it) = code.lines.get(i) else {
         return row().h(ROW);
     };
-    let spans = spans(app, code, it, i);
+    let spans = spans(app, code, it);
     let shown = if spans.is_empty() {
         text(it.shown.clone())
     } else {
@@ -264,14 +269,11 @@ fn line(app: &App, i: usize, paint: &Paint) -> El {
         .child(gutter)
 }
 
-fn spans(app: &App, code: &Code, line: &Line, i: usize) -> Vec<Span> {
-    let Some(colours) = code.colours.as_ref().filter(|_| line.shown.len() <= LONG) else {
+fn spans(app: &App, code: &Code, line: &Line) -> Vec<Span> {
+    let Some(colours) = &code.colours else {
         return Vec::new();
     };
-    let theme = ui_code::syntax(app.look());
-    let Some((_, mut spans)) = colours.borrow_mut().line_spans(i, &theme, 0) else {
-        return Vec::new();
-    };
+    let mut spans = colours.spans(&code_look(app), line.at.clone());
     if !line.tabs.is_empty() {
         for span in &mut spans {
             span.start = line.drawn(span.start as usize) as u32;
@@ -313,7 +315,7 @@ mod tests {
 
     #[test]
     fn a_tab_stops_every_two_columns_and_copies_as_a_tab() {
-        let line = Line::new("\ta\tb\t");
+        let line = Line::new("\ta\tb\t", 0);
         assert_eq!(line.shown, "  a b ");
         assert_eq!(line.drawn(0), 0);
         assert_eq!(line.drawn(1), 2);
@@ -335,6 +337,29 @@ mod tests {
     }
 
     #[test]
+    fn a_line_is_coloured_as_a_diff_of_it_is_in_the_readers_code_theme() {
+        let text = "fn f() {\r\n\tlet a = \"b\";\r\n}";
+        let mut app = App::with_parts(&[&crate::Files]);
+        make(&mut app, "s", "/a.rs", text.into());
+        let ink = |app: &App| {
+            let Some(Body::Code(code)) = body(app, "s", "/a.rs") else {
+                panic!("not laid out")
+            };
+            let line = &code.lines[1];
+            let of = |word: &str| {
+                let at = line.shown.find(word).unwrap() as u32;
+                let spans = spans(app, code, line);
+                let span = spans.iter().find(|s| s.start <= at && at < s.end);
+                span.and_then(|s| s.color)
+            };
+            (of("let"), of("b"))
+        };
+        assert_eq!(ink(&app), (Some(Color::srgb(0xd568ea)), Some(Color::srgb(0x5ecc71))));
+        app.prefs.set(CODE_THEME_KEY, "nord");
+        assert_eq!(ink(&app).0, Some(Color::srgb(0x81a1c1)));
+    }
+
+    #[test]
     fn an_empty_file_is_one_line() {
         assert_eq!(Code::new("".into()).len(), 1);
     }
@@ -342,6 +367,6 @@ mod tests {
     #[test]
     fn a_huge_line_is_kept_whole() {
         let line = "é".repeat(10_000);
-        assert_eq!(Line::new(&line).copy(0, line.len()).unwrap(), line);
+        assert_eq!(Line::new(&line, 0).copy(0, line.len()).unwrap(), line);
     }
 }

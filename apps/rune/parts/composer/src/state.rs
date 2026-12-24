@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use rune::Tx;
 use ui_base::cloud::join_draft;
 use ui_base::dray_core::harness::Harness;
-use ui_base::kit::Typing as Notes;
+use ui_base::kit::{Typing as Notes, in_dialog};
 use ui_base::store::place::is_stand_in;
 use ui_base::{Action, App, Page, Start, Typing, View, ask_slash_commands, composer_field, json, slash_commands};
 use ui_editor::{Editor, Parse};
@@ -35,6 +35,8 @@ pub struct State {
     pub attaching: Option<String>,
     /// The composer's page is up, so coming back to one gives it the caret.
     up: bool,
+    /// It came up and has not had the keyboard yet: a dialog over it had it.
+    owed: bool,
 }
 
 /// The composer on screen. Its undo is its own: kept over a move to another
@@ -102,6 +104,7 @@ pub fn sync(app: &mut App, tx: &mut Tx) -> bool {
     let up = visible(app);
     let was_up = std::mem::replace(&mut state(app).up, up);
     let came_up = up && !was_up;
+    state(app).owed &= up;
     // A page over the whole app leaves its fields where they were, and focused.
     if was_up
         && app.cover().is_some()
@@ -111,9 +114,8 @@ pub fn sync(app: &mut App, tx: &mut Tx) -> bool {
         tx.blur();
     }
     if state(app).shown.as_ref().is_some_and(|s| s.key == key) {
-        if came_up {
-            focus(app, tx);
-        }
+        state(app).owed |= came_up;
+        claim(app, tx);
         return reparse(app);
     }
     show(app, key, tx);
@@ -130,9 +132,8 @@ fn show(app: &mut App, key: Key, tx: &mut Tx) {
         parsed,
     });
     fit::again(app);
-    if visible(app) {
-        focus(app, tx);
-    }
+    state(app).owed = visible(app);
+    claim(app, tx);
     ask_commands(app);
     tell(app, tx);
 }
@@ -143,6 +144,15 @@ pub fn emptied(app: &mut App, key: &Key, tx: &mut Tx) {
     if let Some(editor) = editor(app, key) {
         editor.set("", 0);
         tell(app, tx);
+    }
+}
+
+/// Gives a composer that came up the keyboard, once no dialog has it: New bot
+/// opened from a task brings this page up behind its own name field.
+fn claim(app: &mut App, tx: &mut Tx) {
+    if state(app).owed && !in_dialog(tx) {
+        state(app).owed = false;
+        focus(app, tx);
     }
 }
 

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use rune::growth::edge::NO_MASK;
 use rune::{Anim, Cursor, El, GrowthSpec, Icon, ScrollSource, Span, Spring, TextStyle, Tx, col, icon, memo, rich, row};
-use ui_theme::radius;
+use ui_theme::{ScrollBar, ScrollBarStyle, radius};
 
 use crate::held::{self, Edit, Key};
 use crate::hunks::Change;
@@ -181,6 +181,16 @@ impl<S: 'static> DiffView<'_, S> {
             Layout::Card => frame(self.look),
             Layout::Bare | Layout::Pane { .. } => col().w_full().instant_changes(),
         };
+        // Two sides that read the same draw nothing, as for a file whose mode alone changed.
+        if drawing.rows.is_empty() {
+            return outer;
+        }
+        // It lies in the gap under the code, and shows while the pointer is over the diff.
+        let bar = ScrollBarStyle::native(self.look.inks.context, self.look.inks.context)
+            .webkit_parts(gap, 1.0, 0.0)
+            .horizontal()
+            .hover_target()
+            .inside();
         let body = if two {
             let half = |side| {
                 let other = if side == Side::Old { Side::New } else { Side::Old };
@@ -193,6 +203,7 @@ impl<S: 'static> DiffView<'_, S> {
                             tx.scroll_to_x(to.as_str(), at.offset[0]);
                         }
                     })
+                    .scroll_bar_styled(bar)
             };
             let column = |side| {
                 let rule = if side == Side::Old { (0.0, 1.0) } else { (1.0, 0.0) };
@@ -203,8 +214,12 @@ impl<S: 'static> DiffView<'_, S> {
                 .items_start()
                 .child(column(Side::Old))
                 .child(column(Side::New))
+                .scroll_bar_hover(&self.named("Old"))
+                .scroll_bar_hover(&self.named("New"))
         } else if split {
-            drawing.column(Side::One, drawing.scrolled(Side::One).key(self.named("one")))
+            let one = self.named("one");
+            let lines = drawing.scrolled(Side::One).key(one.clone()).scroll_bar_styled(bar);
+            drawing.column(Side::One, lines).scroll_bar_hover(&one)
         } else {
             drawing.wrapped(width).key(self.named("lines"))
         };

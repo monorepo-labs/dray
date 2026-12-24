@@ -310,11 +310,91 @@ fn coming_back_to_the_end_lets_the_old_pages_go() {
         // Mounting reads where the chat was left, so the reader goes up after it.
         wait(&mut w);
         assert_eq!(turns(&w), 60, "{by}");
-        w.state.part_mut::<crate::State>().scroll.up = up;
+        w.state.part_mut::<crate::State>().scroll.of_mut("idle").up = up;
         w.click(by);
         wait(&mut w);
         assert_eq!(turns(&w), left, "{by}, up: {up}");
     }
+}
+
+/// Two chats of 40 prompts each, "idle" on the left and "done" on the right, both at their end.
+fn side_by_side() -> Runtime<App> {
+    const IDS: [&str; 2] = ["idle", "done"];
+    let mut app = App::with_parts(&[&Transcript, &Hears]);
+    fixture::world(&mut app);
+    for id in IDS {
+        let mut item = serde_json::to_value(app.store.session(id)).expect("an entry");
+        let turn = |n: u64| event_json(id, &format!("{id}{n}"), n, prompt(&format!("{id} {n}")));
+        item["events"] = json!((0..40).map(turn).collect::<Vec<_>>());
+        item["olderBefore"] = Value::Null;
+        app.store.open(id);
+        app.store.land_transcript(id, Ok(item));
+    }
+    app.stage((1200.0, 600.0), |app| {
+        let pane = |id| {
+            let chat = app.draw(Place::View(View::Chat, id)).unwrap_or_else(rune::el);
+            rune::el().key(id).w(600.0).h(600.0).child(chat)
+        };
+        rune::row().children(IDS.map(pane))
+    });
+    let mut w = offscreen(app);
+    wait(&mut w);
+    w
+}
+
+#[test]
+fn chats_side_by_side_scroll_on_their_own() {
+    let mut w = side_by_side();
+    let to_end = |w: &Runtime<App>| {
+        let all = w.elements();
+        let named = |e: &&rune::ElementInfo| e.accessible_name.as_deref() == Some("Scroll to bottom");
+        all.iter().filter(named).map(|e| e.rect[0] < 600.0).collect::<Vec<_>>()
+    };
+    let last = top(&w, "done 39").expect("it opens at its end");
+    w.wheel(300.0, 300.0, 900.0);
+    wait(&mut w);
+    assert_eq!(to_end(&w), [true], "only over the one scrolled up");
+
+    let more = event_json("done", "done40", 40, prompt("done 40"));
+    w.update(|app, _| app.chats(|store| store.event("agent_event", &more)));
+    wait(&mut w);
+    assert_eq!(top(&w, "done 40"), Some(last), "the other keeps to its end");
+    w.wheel(900.0, 300.0, 900.0);
+    wait(&mut w);
+    assert_eq!(to_end(&w), [true, false]);
+    w.wheel(300.0, 300.0, -9000.0);
+    wait(&mut w);
+    assert_eq!(to_end(&w), [false]);
+}
+
+#[test]
+fn a_chat_being_written_keeps_its_end_as_the_one_beside_it_is_scrolled() {
+    let mut w = side_by_side();
+    let hear = |w: &mut Runtime<App>, n: u64, mut delta: Value| {
+        delta["type"] = json!("delta");
+        delta["block"] = json!({ "messageId": "m", "index": 0 });
+        let event = event_json("done", &format!("d{n}"), 40 + n, delta);
+        w.update(|app, _| app.chats(|store| store.event("agent_event", &event)));
+    };
+    hear(
+        &mut w,
+        0,
+        json!({ "delta": "block_start", "blockType": { "type": "text" } }),
+    );
+    w.wheel(300.0, 300.0, 900.0);
+    wait(&mut w);
+    let up = top(&w, "idle 30").expect("scrolled up to it");
+    for n in 1..30 {
+        hear(
+            &mut w,
+            n,
+            json!({ "delta": "text_delta", "text": format!("line {n}\n\n") }),
+        );
+        wait(&mut w);
+        let line = top(&w, &format!("line {n}")).expect("it is drawn");
+        assert!((400.0..600.0).contains(&line), "line {n} is at {line}");
+    }
+    assert_eq!(top(&w, "idle 30"), Some(up), "nor does it pull the other down");
 }
 
 fn said(text: &str) -> Value {
@@ -409,7 +489,7 @@ fn a_quote_goes_to_what_it_answers() {
     assert!(
         w.state
             .part::<crate::State>()
-            .is_some_and(|s| s.jump.is_none() && s.scroll.up)
+            .is_some_and(|s| s.jump.is_none() && s.scroll.of("idle").is_some_and(|s| s.up))
     );
 }
 

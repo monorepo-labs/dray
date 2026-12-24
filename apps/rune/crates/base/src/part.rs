@@ -769,6 +769,11 @@ pub trait Part: Sync {
         None
     }
 
+    /// The `files` part's answer to [`App::files_shown`].
+    fn files_shown(&self, app: &App) -> Option<(String, String)> {
+        None
+    }
+
     /// The `tabs` part's answer to [`App::sheet_corner`].
     fn sheet_corner(&self, app: &App) -> Option<f32> {
         None
