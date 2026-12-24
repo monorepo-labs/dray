@@ -111,6 +111,8 @@ fn request_auth_once() {
 
 #[cfg(target_os = "linux")]
 mod linux {
+    use std::collections::HashMap;
+
     use super::{App, AppHandle, BANNER_MS, Banner};
     use futures::StreamExt;
 
@@ -128,27 +130,14 @@ mod linux {
     /// Silent on purpose: the window plays the app's own clip beside it
     /// (`notify.ts`), where a server's default sound is one every app makes.
     pub async fn notify(banner: Banner, app: AppHandle<App>) -> Result<(), String> {
-        let mut notification = notify_rust::Notification::new();
-        match icon() {
-            Some(path) => notification.icon(path),
-            None => notification.auto_icon(),
-        };
-        notification
-            .appname("Dray")
-            .summary(&banner.title)
-            .body(&banner.body)
-            // The spec's key for a click on the body. GNOME, KDE and dunst
-            // take it there; xfce draws it as a button, hence the label.
-            .action("default", "Open")
-            .hint(notify_rust::Hint::SuppressSound(true))
-            .timeout(notify_rust::Timeout::Milliseconds(BANNER_MS));
+        let conn = zbus::Connection::session().await.map_err(|e| e.to_string())?;
         // Listening before posting, so no click can land between the two. A
         // failed listen still posts: the banner is worth showing unclickable.
-        let signals = listen()
+        let signals = listen(&conn)
             .await
             .inspect_err(|e| log::warn!("could not listen for a banner's click: {e}"))
             .ok();
-        let id = notification.show_async().await.map_err(|e| e.to_string())?.id();
+        let id = post(&conn, &banner).await.map_err(|e| e.to_string())?;
         let Some(signals) = signals else { return Ok(()) };
 
         tokio::spawn(async move {
@@ -156,19 +145,35 @@ mod linux {
             match tokio::time::timeout(wait, clicked(signals, id)).await {
                 Ok(true) => super::activate(&app, banner.session),
                 Ok(false) => {}
-                Err(_) => close(id).await,
+                Err(_) => close(&conn, id).await,
             }
         });
         Ok(())
+    }
+
+    /// Posts by hand rather than through notify-rust, which opens a connection
+    /// of its own and keeps it to itself: dunst sends a click to the connection
+    /// that posted alone, so the one listening has to be the one posting.
+    async fn post(conn: &zbus::Connection, banner: &Banner) -> zbus::Result<u32> {
+        // The spec's key for a click on the body. GNOME, KDE and dunst take it
+        // there; xfce draws it as a button, hence the label.
+        let actions = ["default", "Open"];
+        let hints = HashMap::from([("suppress-sound", zbus::zvariant::Value::from(true))]);
+        let (title, body) = (banner.title.as_str(), banner.body.as_str());
+        let icon = icon().unwrap_or_default();
+        let args = ("Dray", 0u32, icon, title, body, &actions[..], hints, BANNER_MS as i32);
+        conn.call_method(Some(BUS_NAME), PATH, Some(BUS_NAME), "Notify", &args)
+            .await?
+            .body()
+            .deserialize()
     }
 
     /// Every signal the notification server sends, in order. One stream for
     /// both signals, never one each: a click is sent with the close right
     /// behind it, and two streams raced in a `select!` read the close first
     /// about half the time, losing the click.
-    async fn listen() -> zbus::Result<zbus::proxy::SignalStream<'static>> {
-        let conn = zbus::Connection::session().await?;
-        let proxy = zbus::Proxy::new(&conn, BUS_NAME, PATH, BUS_NAME).await?;
+    async fn listen(conn: &zbus::Connection) -> zbus::Result<zbus::proxy::SignalStream<'static>> {
+        let proxy = zbus::Proxy::new(conn, BUS_NAME, PATH, BUS_NAME).await?;
         proxy.receive_all_signals().await
     }
 
@@ -225,10 +230,7 @@ mod linux {
         .as_deref()
     }
 
-    async fn close(id: u32) {
-        let Ok(conn) = zbus::Connection::session().await else {
-            return;
-        };
+    async fn close(conn: &zbus::Connection, id: u32) {
         let _ = conn
             .call_method(Some(BUS_NAME), PATH, Some(BUS_NAME), "CloseNotification", &(id,))
             .await;

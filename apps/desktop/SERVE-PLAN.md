@@ -113,6 +113,50 @@ calling another say it; the desktop and the browser draw them and don't. A
 hello without the field gets them, a server from before it ignores it, and a
 relay passes it on.
 
+**`set_open_chats` has a client sent what only an open chat draws for its open
+chats alone** (#2603):
+
+```text
+→ {"id":2,"cmd":"set_open_chats","args":{"sessions":["<session id>",…]}}
+← {"id":2,"ok":null}
+```
+
+- **What it leaves out**: an `agent_event` whose payload is a `delta`, a
+  `usage_update` or a `model_request_started`, for every chat not named. These
+  are in no log and nothing outside a transcript reads them
+  (`drawn_only_open` in [open_chats.rs](src-tauri/src/open_chats.rs)). Everything
+  else is sent as before, at once and in order: all that is logged, cards,
+  statuses, prompts, turn ends.
+- **The list replaces the last one** and is this connection's own, so two apps on
+  one server each get their own open chats. `[]` is a window showing none. An id
+  the server doesn't hold is ignored; name a server only its own chats.
+- **A client that never says it is sent every chat's**, as before it existed: the
+  phones, the browser, an older app. `"deltas":false` still holds beside it, so a
+  client with both gets no words for any chat.
+- **A chat just named is caught up first**, by ordinary `agent_event`s, at the
+  one point in the stream where its own begin again: the last
+  `model_request_started`, the newest block's `block_start`, **one** delta holding
+  all that block's text so far, the last `usage_update` with `reasoningTokens`,
+  and a `block_stop` where the block has closed. Only what there is of those, in
+  the order a client heard them. Nothing where no turn runs. A `block_start`
+  therefore **replaces** a preview the client still held, never adds to it. The
+  events keep the ids they first had, so don't drop one for an id already seen.
+  The answer to the call may come before or after them.
+- **A chat named already is not caught up again.** A client that threw its copy
+  away names `[]` first, then its list.
+- **A preview can miss its `block_stop`** while its chat is not open. Take it down
+  on the committed event for its block, as always, and on `turn_completed`.
+- **Say it on every connect.** A new socket has heard of none. Its `live_state`
+  goes out first, so what that retires is caught up behind it.
+- **An older server answers `unknown command`** and goes on sending everything;
+  no version moved and the welcome says nothing of it. A relay passes the call on
+  like any other.
+
+The desktop app says it from Rust ([page_batch.rs](src-tauri/src/page_batch.rs))
+off the chats the page has on screen, none while its window is hidden. It is not
+`set_viewing`, which holds a phone's alerts back and lapses once the reader is
+idle: a chat on a second monitor is open and nobody is touching it.
+
 **The version is checked before anything else in the first frame**, and the
 refusal names which side is behind — `update the Dray app` or
 `update dray-serve` — the rule `dray_proto::PROTOCOL_VERSION` already follows.

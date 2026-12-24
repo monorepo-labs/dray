@@ -2,10 +2,12 @@
 
 use std::collections::{HashMap, HashSet};
 
+use dray_core::bots::Bot;
 use dray_core::github::PrMark;
 use dray_core::store::{SessionIndexItem, SessionStatus};
 
 use crate::time::millis;
+use crate::{Store, bots, space};
 
 /// The live readings a row is judged by, over what the index last said.
 #[derive(Clone, Copy)]
@@ -33,6 +35,13 @@ pub struct CrewRow<'a> {
     pub serving: Vec<u16>,
     /// The listed task that started it, where the selected session did not.
     pub parent: Option<&'a str>,
+}
+
+/// A session's unsettled children. Direct ones alone, so each level answers for its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Kids {
+    pub count: usize,
+    pub working: bool,
 }
 
 /// The session `item` hangs under: its parent while `held` has it, else the
@@ -128,6 +137,27 @@ fn state<'a>(item: &'a SessionIndexItem, parent: Option<&'a str>, heard: Heard) 
     }
 }
 
+/// Each session's unsettled children that `only` lets through. A child asking
+/// is not working: it stands still on the reader.
+pub fn kids<'a>(
+    items: &[&'a SessionIndexItem],
+    heard: Heard,
+    only: impl Fn(&SessionIndexItem) -> bool,
+) -> HashMap<&'a str, Kids> {
+    let held = unsettled(items);
+    let mut out: HashMap<&str, Kids> = HashMap::new();
+    for &item in held.values() {
+        let up = tree_parent(item, |p| held.contains_key(p)).filter(|p| *p != item.session_id);
+        let Some(up) = up.filter(|_| item.routine_run.is_none() && only(item)) else {
+            continue;
+        };
+        let at = out.entry(up).or_default();
+        at.count += 1;
+        at.working |= (heard.status)(item) == SessionStatus::InProgress && !(heard.asking)(&item.session_id);
+    }
+    out
+}
+
 /// The pull request a task answers for. A subtask on its parent's branch
 /// shares the parent's, whose row carries it.
 pub fn own_pr<'p>(
@@ -139,6 +169,113 @@ pub fn own_pr<'p>(
     let theirs = row.parent.and_then(held).and_then(&pr_of);
     let shared = theirs.is_some_and(|t| t.url == pr.url && t.number == pr.number);
     (!shared).then_some(pr)
+}
+
+/// The sessions whose cards the crew column would draw: every row, whatever it
+/// is doing. Filtered by asking it would be one step behind the very event
+/// being announced, and raise a notice beside the card. None where the column
+/// is not `drawn`, since a card nobody can see must announce.
+pub fn seen<'a>(rows: &[CrewRow<'a>], drawn: bool) -> Vec<&'a str> {
+    let ids = rows.iter().map(|r| r.item.session_id.as_str());
+    ids.filter(|_| drawn).collect()
+}
+
+pub fn in_sidebar<'a>(
+    items: impl IntoIterator<Item = &'a SessionIndexItem>,
+    bots: &[Bot],
+    all: &[&SessionIndexItem],
+) -> Vec<&'a SessionIndexItem> {
+    let ids: HashSet<&str> = all.iter().map(|i| i.session_id.as_str()).collect();
+    let shown_by_parent = |i: &SessionIndexItem| {
+        let up = tree_parent(i, |p| ids.contains(p));
+        i.hidden && up.is_some_and(|p| ids.contains(p))
+    };
+    let mine = items.into_iter().filter(|i| !shown_by_parent(i));
+    mine.filter(|i| i.archived || bots::at(bots, &i.cwd).is_none())
+        .collect()
+}
+
+/// `asking` with every hidden asker's ancestors added. A hidden session has no
+/// row, so its card would leave its parent looking idle and nobody told.
+pub fn with_hidden_asks<'a>(
+    items: &[&'a SessionIndexItem],
+    asking: impl IntoIterator<Item = &'a str>,
+) -> HashSet<&'a str> {
+    let by_id: Rows = items.iter().map(|i| (i.session_id.as_str(), *i)).collect();
+    let up = |id: &str| {
+        let item = by_id.get(id).filter(|i| i.hidden)?;
+        tree_parent(item, |p| by_id.contains_key(p))
+    };
+    let askers: Vec<&str> = asking.into_iter().collect();
+    let mut out: HashSet<&str> = askers.iter().copied().collect();
+    for id in askers {
+        let mut at = up(id);
+        // One already marked stops the walk, a cycle included.
+        while let Some(parent) = at.filter(|p| out.insert(p)) {
+            at = up(parent);
+        }
+    }
+    out
+}
+
+/// What a notice about a session is saying.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum News {
+    Completed,
+    PrReady,
+    Asking,
+}
+
+/// Whether a session's news is left to the session that started it: a hidden
+/// one's finish and ready PR are its parent's to report. Only the reader can
+/// answer a card.
+pub fn left_to_parent(item: Option<&SessionIndexItem>, news: Option<News>) -> bool {
+    item.is_some_and(|i| i.hidden) && matches!(news, Some(News::Completed | News::PrReady))
+}
+
+/// The hidden sessions `parent` started directly, or adopted: what a settle or
+/// a delete carries on to, since nothing else on screen can reach them.
+pub fn hidden_children<'a>(
+    items: impl IntoIterator<Item = &'a SessionIndexItem>,
+    parent: &str,
+) -> Vec<&'a SessionIndexItem> {
+    let of = |id: &Option<String>| id.as_deref() == Some(parent);
+    let ours =
+        |i: &&SessionIndexItem| i.hidden && (of(&i.parent_session_id) || of(&i.adopted_by)) && i.session_id != parent;
+    items.into_iter().filter(ours).collect()
+}
+
+impl Store {
+    /// What the sidebar lists of the active side.
+    pub fn listed_sessions(&self) -> Vec<&SessionIndexItem> {
+        let all: Vec<_> = self.sessions.iter().collect();
+        in_sidebar(&self.sessions, &self.bots, &all)
+    }
+
+    /// The settled list, by the same rules. `None` until it is read.
+    pub fn listed_settled(&self) -> Option<Vec<&SessionIndexItem>> {
+        let settled = self.settled.as_ref()?;
+        let all: Vec<_> = settled.iter().collect();
+        Some(in_sidebar(settled, &self.bots, &all))
+    }
+
+    /// Hands `f` the live readings a crew's rows are judged by.
+    pub fn heard<T>(&self, f: impl FnOnce(Heard) -> T) -> T {
+        f(Heard {
+            status: &|i| self.status(i),
+            asking: &|id| self.asking(id),
+            tasked: &|id| self.tasks.contains_key(id),
+            serving: &|id| self.serving.get(id).cloned().unwrap_or_default(),
+        })
+    }
+
+    /// Whether a session may be announced with `space` up. Its done and its
+    /// ready pull request are the parent's to report where it is hidden.
+    pub fn may_announce(&self, id: &str, news: Option<News>, space: Option<&str>) -> bool {
+        let item = self.session(id);
+        let path = item.map(|i| i.project_path.as_str());
+        !left_to_parent(item, news) && space::allows(&self.projects, space, path)
+    }
 }
 
 #[cfg(test)]

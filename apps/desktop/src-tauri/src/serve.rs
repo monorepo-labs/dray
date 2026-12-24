@@ -15,6 +15,9 @@
 //! up as a binary frame of raw-deflated JSON — see [`frame_out`]. A server
 //! that never heard of the field ignores it, so no version moves.
 //!
+//! `{"cmd":"set_open_chats","args":{"sessions":["…"]}}` has a client sent what
+//! only an open chat draws for those chats alone — see [`open_chats`].
+//!
 //! The Mac app connects to its own server with `"host":{"browser":…}` in the
 //! hello, which lets the server call back into it — see [`host_call`]:
 //!
@@ -30,6 +33,7 @@ use crate::{
     issues::{self, IssuePriority, IssueQuery, IssueTracker},
     events::ApprovalPolicy,
     models::{Effort, ModelId},
+    open_chats::{drawn_only_open, Tails},
     sink::Sink,
     store,
 };
@@ -39,7 +43,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
@@ -740,7 +744,7 @@ async fn sweep_browser_profiles() {
     if index.is_empty() {
         return;
     }
-    let live: std::collections::HashSet<String> =
+    let live: HashSet<String> =
         index.into_iter().filter(|item| !item.archived).map(|item| item.session_id).collect();
     // Awaited, so nothing is served while the sweep judges against `live`: a
     // session made or unsettled meanwhile would lose a profile it just opened.
@@ -863,14 +867,28 @@ struct Event {
     frame: Utf8Bytes,
     /// A streamed word, which a client that draws none is not sent.
     delta: bool,
+    /// The chat that alone draws it, for a client that said which are open.
+    chat: Option<Arc<str>>,
+    /// No event at all but one client's word on which chats it has open.
+    opened: Option<Arc<Opened>>,
     /// The frame deflated by the first client to ask for it so, for the rest
     /// to send as it is.
     packed: Arc<OnceLock<Message>>,
 }
 
+/// A client's `set_open_chats`, put in the stream of events so it takes effect
+/// at one point in it: what the chats missed goes out there, and every later
+/// event of theirs after it.
+#[derive(Debug)]
+struct Opened {
+    connection: u64,
+    chats: HashSet<String>,
+    missed: Vec<Event>,
+}
+
 impl From<String> for Event {
     fn from(frame: String) -> Self {
-        Self { frame: frame.into(), delta: false, packed: Default::default() }
+        Self { frame: frame.into(), delta: false, chat: None, opened: None, packed: Default::default() }
     }
 }
 
@@ -920,12 +938,33 @@ impl Hub {
         // the two or landing in both.
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         live.note(event, payload);
+        live.tails.note(event, payload);
         crate::stalls::poke(event, payload);
         // No receivers is ordinary — nobody connected, or the app not
         // serving — and the frame would be built for nobody.
         if self.events.receiver_count() > 0 {
-            let _ = self.events.send(Event { delta: is_delta(event, payload), ..event_frame(event, payload).into() });
+            let _ = self.events.send(outgoing_event(event, payload));
         }
+    }
+
+    /// Has `connection` sent what only an open chat draws for `chats` alone,
+    /// `fresh` naming those it did not have open before.
+    fn open_chats(&self, connection: u64, chats: HashSet<String>, fresh: &[String]) {
+        // Under the lock events are sent with, so each is either in what the
+        // chats missed or behind it.
+        let live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        let missed = fresh.iter().flat_map(|id| live.tails.of(id)).map(|e| outgoing_event("agent_event", e)).collect();
+        let opened = Arc::new(Opened { connection, chats, missed });
+        let _ = self.events.send(Event { opened: Some(opened), ..String::new().into() });
+    }
+}
+
+/// An event as it is broadcast, marked for the clients that are not sent it.
+fn outgoing_event(event: &str, payload: &Value) -> Event {
+    Event {
+        delta: is_delta(event, payload),
+        chat: drawn_only_open(event, payload).map(Arc::from),
+        ..event_frame(event, payload).into()
     }
 }
 
@@ -1283,7 +1322,7 @@ fn terminal_watch(call: &Call) -> Option<String> {
 struct Live {
     asks: Vec<Value>,
     tasks: HashMap<String, Value>,
-    running: std::collections::HashSet<String>,
+    running: HashSet<String>,
     queued: HashMap<String, Value>,
     /// Each session's last non-empty `session_serving`, which no event repeats.
     serving: HashMap<String, Value>,
@@ -1293,6 +1332,8 @@ struct Live {
     stalls: std::collections::BTreeMap<String, Value>,
     /// Each session's latest `prompt_suggestion`, until its next turn opens.
     suggestions: HashMap<String, Value>,
+    /// What a client opening a chat is sent, which no snapshot carries.
+    tails: Tails,
 }
 
 impl Live {
@@ -1412,10 +1453,10 @@ impl Live {
 /// here by the stall judge so it sees exactly what a client would.
 #[derive(Default)]
 pub struct LiveFlags {
-    pub asking: std::collections::HashSet<String>,
-    pub tasks: std::collections::HashSet<String>,
-    pub serving: std::collections::HashSet<String>,
-    pub queued: std::collections::HashSet<String>,
+    pub asking: HashSet<String>,
+    pub tasks: HashSet<String>,
+    pub serving: HashSet<String>,
+    pub queued: HashSet<String>,
 }
 
 pub fn live_flags() -> LiveFlags {
@@ -1934,7 +1975,7 @@ async fn servable(path: &str) -> Option<PathBuf> {
 /// `allow_file` stated again. A video is too big to answer inline, so the
 /// viewer streams it through `/file`, and nothing else would let a project
 /// file through. Never shrinks, as the asset scope does not.
-static OPENED_VIDEOS: std::sync::LazyLock<Mutex<std::collections::HashSet<PathBuf>>> =
+static OPENED_VIDEOS: std::sync::LazyLock<Mutex<HashSet<PathBuf>>> =
     std::sync::LazyLock::new(Default::default);
 
 async fn read_file(path: &str) -> Result<files::FileBody, String> {
@@ -2096,17 +2137,34 @@ async fn connection(
     write.send(Message::text(welcome.to_string())).await?;
     write.send(frame_out(snapshot, deflate)).await?;
 
+    let connection = NEXT_CALL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // Replies come back from concurrent tasks, so one writer owns the socket.
     let (replies, mut outgoing) = mpsc::unbounded_channel::<String>();
     let writer = tokio::spawn(async move {
-        loop {
+        // `None` until the client has said, when it is sent every chat's.
+        let mut open: Option<HashSet<String>> = None;
+        'socket: loop {
             let frame: Event = tokio::select! {
                 reply = outgoing.recv() => match reply {
                     Some(reply) => reply.into(),
                     None => break,
                 },
                 event = events.recv() => match event {
+                    Ok(Event { opened: Some(opened), .. }) => {
+                        if opened.connection != connection {
+                            continue;
+                        }
+                        for event in opened.missed.iter().filter(|e| deltas || !e.delta) {
+                            if write.send(event.message(deflate)).await.is_err() {
+                                break 'socket;
+                            }
+                            crate::heap::sent(event.frame.len());
+                        }
+                        open = Some(opened.chats.clone());
+                        continue;
+                    }
                     Ok(event) if event.delta && !deltas => continue,
+                    Ok(Event { chat: Some(chat), .. }) if open.as_ref().is_some_and(|o| !o.contains(&*chat)) => continue,
                     Ok(event) => event,
                     Err(broadcast::error::RecvError::Lagged(n)) => {
                         eprintln!("[serve] client fell {n} events behind; dropping it");
@@ -2149,7 +2207,6 @@ async fn connection(
         write.close().await.ok();
     });
 
-    let connection = NEXT_CALL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // Read before the filter: a remote reader's app reaches this server
     // through the tunnel or a `dray-serve` listener too, neither of them hosts.
     let counts = hello.as_ref().is_some_and(|h| h.counts);
@@ -2166,6 +2223,8 @@ async fn connection(
         tokio::spawn(host_call("reload_servers", Value::Null));
     }
 
+    // As the client last said, for what it opens next.
+    let mut open = None;
     // Cancellable reads in flight on this connection, by the call's id as JSON.
     let running: Arc<Mutex<HashMap<String, tokio::task::AbortHandle>>> = Default::default();
     // Not `?`: a reset must still reach the cleanup below, or a call
@@ -2233,6 +2292,11 @@ async fn connection(
         if call.cmd == "set_viewing" {
             crate::analytics::client_used(client, &call.cmd, &call.args);
             let answer = viewing(connection, call.args);
+            let _ = replies.send(reply(&call.id, answer));
+            continue;
+        }
+        if call.cmd == "set_open_chats" {
+            let answer = open_chats(&hub, connection, &mut open, call.args);
             let _ = replies.send(reply(&call.id, answer));
             continue;
         }
@@ -2317,6 +2381,24 @@ async fn connection(
     drop(replies);
     writer.abort();
     failed.map_or(Ok(()), |e| Err(e.into()))
+}
+
+/// `set_open_chats {sessions}`: the chats this client has on screen, replacing
+/// any it named before. From then on it is sent streamed words, `usage_update`
+/// and `model_request_started` for those alone, and for one just opened first
+/// what it missed. A client that never says it is sent every chat's.
+fn open_chats(hub: &Hub, connection: u64, open: &mut Option<HashSet<String>>, args: Value) -> Answer {
+    #[derive(Deserialize)]
+    struct Args {
+        sessions: HashSet<String>,
+    }
+    let Args { sessions } =
+        serde_json::from_value(args).map_err(|e| Json::text(format!("invalid arguments to set_open_chats: {e}")))?;
+    let fresh: Vec<String> =
+        sessions.iter().filter(|id| !open.as_ref().is_some_and(|o| o.contains(*id))).cloned().collect();
+    hub.open_chats(connection, sessions.clone(), &fresh);
+    *open = Some(sessions);
+    Ok(Json::from(Value::Null))
 }
 
 /// `set_viewing {sessions}`: the chats this client's reader is looking at,
@@ -3538,6 +3620,160 @@ mod tests {
             let frame: Value = serde_json::from_str(&frame_in(ws.next().await.unwrap().unwrap()).unwrap()).unwrap();
             assert_eq!(frame["payload"]["id"], if wanted { "1" } else { "2" }, "{asked:?}");
         }
+    }
+
+    #[cfg(feature = "desktop")]
+    type Client = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>;
+
+    /// A client of `hub`'s past its welcome and snapshot, having said `hello`.
+    #[cfg(feature = "desktop")]
+    async fn client_of(hub: &Hub, hello: Value) -> Client {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let served = hub.clone();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            connection(tcp, Sink::new(|_, _| {}), served, "tok", Path::new("/nonexistent"), false).await.ok();
+        });
+        let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+        let mut first = json!({ "v": PROTOCOL, "token": "tok" });
+        first.as_object_mut().unwrap().extend(hello.as_object().unwrap().clone());
+        ws.send(Message::text(first.to_string())).await.unwrap();
+        for _ in ["welcome", "snapshot"] {
+            ws.next().await.unwrap().unwrap();
+        }
+        ws
+    }
+
+    /// Says which chats are open and reads to the answer, naming the events met
+    /// on the way.
+    #[cfg(feature = "desktop")]
+    async fn opens(ws: &mut Client, chats: &[&str]) -> Vec<String> {
+        let call = json!({ "id": 7, "cmd": "set_open_chats", "args": { "sessions": chats } });
+        ws.send(Message::text(call.to_string())).await.unwrap();
+        let mut met = Vec::new();
+        loop {
+            let frame = heard(ws).await;
+            if frame["id"] == 7 {
+                assert_eq!(frame["ok"], Value::Null, "{frame}");
+                return met;
+            }
+            met.push(named(&frame));
+        }
+    }
+
+    #[cfg(feature = "desktop")]
+    async fn heard(ws: &mut Client) -> Value {
+        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next()).await.expect("a frame");
+        serde_json::from_str(&frame_in(frame.unwrap().unwrap()).unwrap()).unwrap()
+    }
+
+    /// `chat:what`, words by their text.
+    #[cfg(feature = "desktop")]
+    fn named(frame: &Value) -> String {
+        let (event, body) = (&frame["payload"], &frame["payload"]["payload"]);
+        let what = body["text"].as_str().or(body["delta"].as_str()).or(body["type"].as_str()).or(frame["event"].as_str());
+        format!("{}:{}", event["sessionId"].as_str().unwrap_or_default(), what.unwrap())
+    }
+
+    /// Every event up to the status that ends the test's batch.
+    #[cfg(feature = "desktop")]
+    async fn until_done(ws: &mut Client, mut met: Vec<String>) -> Vec<String> {
+        loop {
+            let frame = heard(ws).await;
+            if frame.get("id").is_some() {
+                continue;
+            }
+            if frame["event"] == "done" {
+                return met;
+            }
+            met.push(named(&frame));
+        }
+    }
+
+    #[cfg(feature = "desktop")]
+    fn say(hub: &Hub, chat: &str, payload: Value) {
+        hub.publish("agent_event", &json!({ "id": "e", "sessionId": chat, "subagent": null, "payload": payload }));
+    }
+
+    #[cfg(feature = "desktop")]
+    fn starts(hub: &Hub, chat: &str) {
+        let block = json!({ "messageId": chat, "index": 0 });
+        say(hub, chat, json!({ "type": "delta", "delta": "block_start", "block": block, "blockType": { "type": "text" } }));
+    }
+
+    #[cfg(feature = "desktop")]
+    fn writes(hub: &Hub, chat: &str, text: &str) {
+        let block = json!({ "messageId": chat, "index": 0 });
+        say(hub, chat, json!({ "type": "delta", "delta": "text_delta", "block": block, "text": text }));
+    }
+
+    /// Two clients of one server each get their own open chats' words and
+    /// everything else at once and in order; one that never says gets it all.
+    #[cfg(feature = "desktop")]
+    #[tokio::test]
+    async fn each_client_gets_the_words_of_its_own_open_chats() {
+        let hub = Hub::default();
+        let mut one = client_of(&hub, json!({})).await;
+        let mut two = client_of(&hub, json!({})).await;
+        let mut older = client_of(&hub, json!({})).await;
+        let mut none = client_of(&hub, json!({ "deltas": false })).await;
+        assert!(opens(&mut one, &["a"]).await.is_empty());
+        assert!(opens(&mut two, &["b", "elsewhere"]).await.is_empty());
+        for chat in ["a", "b"] {
+            say(&hub, chat, json!({ "type": "model_request_started" }));
+            starts(&hub, chat);
+            writes(&hub, chat, "hi");
+            say(&hub, chat, json!({ "type": "usage_update", "reasoningTokens": 3 }));
+            say(&hub, chat, json!({ "type": "permission_requested", "requestId": chat }));
+        }
+        hub.publish("session_status", &json!({ "sessionId": "a", "status": "completed" }));
+        hub.publish("done", &Value::Null);
+
+        let a = ["a:model_request_started", "a:block_start", "a:hi", "a:usage_update", "a:permission_requested"];
+        let b = a.map(|e| e.replace("a:", "b:"));
+        let status = "a:session_status";
+        assert_eq!(until_done(&mut one, vec![]).await, [&a[..], &["b:permission_requested", status]].concat());
+        let mut theirs = vec!["a:permission_requested".to_string()];
+        theirs.extend(b.clone());
+        theirs.push(status.into());
+        assert_eq!(until_done(&mut two, vec![]).await, theirs);
+        let mut all: Vec<String> = a.iter().map(|e| e.to_string()).collect();
+        all.extend(b);
+        all.push(status.into());
+        assert_eq!(until_done(&mut older, vec![]).await, all);
+        all.retain(|e| !e.ends_with(":block_start") && !e.ends_with(":hi"));
+        assert_eq!(until_done(&mut none, vec![]).await, all);
+    }
+
+    /// Opened mid-block, a chat gets the block whole and then the rest of it,
+    /// each word once; opened again after a while away, whole again.
+    #[cfg(feature = "desktop")]
+    #[tokio::test]
+    async fn a_chat_opened_mid_block_is_sent_its_text_so_far() {
+        let hub = Hub::default();
+        let mut ws = client_of(&hub, json!({})).await;
+        let met = opens(&mut ws, &[]).await;
+        starts(&hub, "a");
+        writes(&hub, "a", "one ");
+        writes(&hub, "a", "two ");
+        let mut met = [met, opens(&mut ws, &["a"]).await].concat();
+        writes(&hub, "a", "three ");
+        met.extend(opens(&mut ws, &["b"]).await);
+        writes(&hub, "a", "four ");
+        met.extend(opens(&mut ws, &["b", "a"]).await);
+        // Already open, so nothing is said of it twice.
+        met.extend(opens(&mut ws, &["a"]).await);
+        writes(&hub, "a", "five");
+        hub.publish("done", &Value::Null);
+        assert_eq!(until_done(&mut ws, met).await, [
+            "a:block_start", "a:one two ", "a:three ", "a:block_start", "a:one two three four ", "a:five"
+        ]);
+
+        let mut none = client_of(&hub, json!({ "deltas": false })).await;
+        let met = opens(&mut none, &["a"]).await;
+        hub.publish("done", &Value::Null);
+        assert!(until_done(&mut none, met).await.is_empty(), "it draws no words");
     }
 
     #[tokio::test]

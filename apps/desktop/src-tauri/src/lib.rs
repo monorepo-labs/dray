@@ -109,6 +109,8 @@ pub mod launchd;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod serve;
 #[cfg(any(feature = "serve", feature = "desktop"))]
+mod open_chats;
+#[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod heap;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod remote_access;
@@ -145,17 +147,20 @@ pub mod archive;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 #[path = "import/import.rs"]
 pub mod import;
-#[cfg(feature = "desktop")]
+// A client's half of the wire: the app's own, and any other built on the core.
+#[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod boat;
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod cloud;
 #[cfg(feature = "desktop")]
 pub mod file_picker;
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod network;
 #[cfg(feature = "desktop")]
+mod page_batch;
+#[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod presence;
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod servers;
 pub mod scratch;
 pub mod session;
@@ -1652,6 +1657,7 @@ pub fn run() {
             apps::configure_island,
             apps::island_running,
             apps::set_app_selection,
+            page_batch::set_shown_chats,
             apps::idle_seconds,
             apps::machine_name,
             apps::island_done,

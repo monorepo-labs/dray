@@ -19,6 +19,7 @@ import { useCopied } from "@/hooks/useCopied";
 import { useSecretParties } from "@/hooks/useSecretParties";
 import { seededAvatar } from "@/lib/botAvatar";
 import { isModClick } from "@/lib/platform";
+import { keepCaret } from "@/lib/secretKeys";
 import { invoke } from "@/lib/transport";
 import { cn } from "@/lib/utils";
 import type { SecretRequestedPayload } from "@/lib/transcript";
@@ -74,8 +75,9 @@ export default function SignInRequest({
     }
   };
 
-  const onSubmit = (e: FormEvent) => {
+  const onSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    keepCaret(e.currentTarget);
     void send(signIn.paste ? "send" : "done");
   };
 
@@ -142,6 +144,7 @@ export default function SignInRequest({
           <Input
             ref={inputRef}
             type="text"
+            data-secret-field
             name={`dray-signin-${ask.requestId}`}
             aria-label={`Code from ${signIn.service}`}
             placeholder="Paste the code"
@@ -154,7 +157,7 @@ export default function SignInRequest({
             data-lpignore="true"
             data-bwignore
             data-form-type="other"
-            disabled={busy}
+            busy={busy}
             aria-invalid={error !== null || undefined}
             onChange={(e) => setFilled(e.currentTarget.value.trim() !== "")}
           />

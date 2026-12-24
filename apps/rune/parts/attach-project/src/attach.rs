@@ -4,7 +4,8 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use rune::{FileDialogOptions, TextEdit, Tx};
-use ui_base::dray_core::projects::{GithubRepo, Project};
+use ui_base::dray_core::projects::GithubRepo;
+use ui_base::store::place::LOCAL;
 use ui_base::{Action, App, Reply, Value, error_text, json};
 
 use crate::gh;
@@ -238,17 +239,23 @@ pub fn submit(app: &mut App) {
     a.progress.clear();
     a.failure = None;
     let server = a.server.clone();
-    servers::ask(app, &server, "clone_github_repo", json!({ "slug": repo.slug }), cloned);
+    servers::ask(app, &server, "clone_github_repo", json!({ "slug": repo.slug }), {
+        let server = server.clone();
+        move |app, reply, tx| cloned(app, &server, reply, tx)
+    });
 }
 
-fn cloned(app: &mut App, reply: Reply, tx: &mut Tx) {
+fn cloned(app: &mut App, server: &Server, reply: Reply, tx: &mut Tx) {
     edit(app).cloning = None;
-    land(app, reply, tx);
+    land(app, server, reply, tx);
 }
 
 fn add(app: &mut App, server: Server, path: String) {
     edit(app).failure = None;
-    servers::ask(app, &server, "add_project", json!({ "path": path }), land);
+    servers::ask(app, &server, "add_project", json!({ "path": path }), {
+        let server = server.clone();
+        move |app, reply, tx| land(app, &server, reply, tx)
+    });
 }
 
 /// The OS's own folder dialog, which sees this machine alone.
@@ -263,25 +270,17 @@ pub fn choose_folder(tx: &mut Tx) {
 
 /// Every way in ends in the server's whole list, the project just attached
 /// stamped newest. Attaching a known one selects it.
-fn land(app: &mut App, reply: Reply, tx: &mut Tx) {
+fn land(app: &mut App, server: &Server, reply: Reply, tx: &mut Tx) {
     match reply {
         Ok(list) => {
-            app.store.land_projects(list);
-            if let Some(path) = newest(&app.store.projects) {
+            app.store.attached(server.as_deref().unwrap_or(LOCAL), list);
+            if let Some(path) = app.store.project.clone() {
                 app.act(Action::PickProject(Some(path)), tx);
             }
             close(app);
         }
         Err(e) => edit(app).failure = Some(error_text(&e)),
     }
-}
-
-/// `lastSelected`.
-fn newest(projects: &[Project]) -> Option<String> {
-    let last = projects
-        .iter()
-        .reduce(|a, b| if b.last_selected > a.last_selected { b } else { a })?;
-    Some(last.path.clone())
 }
 
 #[cfg(test)]
@@ -296,7 +295,9 @@ mod tests {
     fn app(answers: &[(&str, Value)]) -> App {
         let mut app = bare();
         fixture::world(&mut app);
-        app.answers(answers);
+        let mut answers = answers.to_vec();
+        answers.push(("list_branches", json!({})));
+        app.answers(&answers);
         app
     }
 
@@ -356,7 +357,7 @@ mod tests {
         let mut app = opened(&[("github_repos", repos())]);
         edit(&mut app).cloning = Some("ada/engine".into());
         close(&mut app);
-        cloned(&mut app, Ok(projects()), &mut Tx::default());
+        cloned(&mut app, &None, Ok(projects()), &mut Tx::default());
         assert!(edit(&mut app).cloning.is_none() && state(&app).is_none());
         assert_eq!(app.part_mut::<Heard>().0, [Action::PickProject(Some("/new".into()))]);
     }
@@ -493,12 +494,5 @@ mod tests {
             said("Could not read repositories.")
         );
         assert_eq!(refusal(&json!("Dray is closing")), said("Dray is closing"));
-    }
-
-    #[test]
-    fn the_newest_stamp_is_the_project_an_attach_ends_on() {
-        let list: Vec<Project> = serde_json::from_value(projects()).unwrap();
-        assert_eq!(newest(&list).as_deref(), Some("/new"));
-        assert_eq!(newest(&[]), None);
     }
 }

@@ -168,7 +168,7 @@ mod tests {
             bot["autoMerge"] = auto_merge;
         }
         app.store.land_bots(json!([bot]));
-        app.answers(&[("set_bot_auto_merge", Value::Null)]);
+        app.answers(&[("set_bot_auto_merge", Value::Null), ("list_bots", json!([bot]))]);
         app
     }
 
