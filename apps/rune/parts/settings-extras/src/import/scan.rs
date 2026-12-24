@@ -6,9 +6,6 @@ use std::collections::{BTreeSet, HashMap};
 use serde::Deserialize;
 use ui_base::{Value, error_text, json};
 
-/// The id React gives the machine this app runs on.
-pub const LOCAL: &str = "local";
-
 /// One project holding sessions to bring in.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -276,6 +273,8 @@ impl Found {
 
 #[cfg(test)]
 mod tests {
+    use ui_base::cloud::LOCAL;
+
     use super::*;
 
     fn project(path: &str, agents: &[(&str, usize)]) -> Project {

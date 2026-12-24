@@ -5,12 +5,13 @@ pub mod feed;
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use feed::{Item, Kind, Media, Release, Run, date, for_channel, runs};
 use rune::text::SpanBox;
 use rune::{El, Image, ImageCache, Link, Span, SurfaceFit, TextDecoration, Tx, col, el, icon, memo, rich, row, text};
 use ui_base::kit::{Button, Look, Size, Variant, spinner};
-use ui_base::{App, dray_core, fade, icons::hero, radius, type_};
+use ui_base::{App, Place, Shown, dray_core, fade, icons::hero, radius, type_};
 use ui_settings_rows::{Section, card};
 
 use crate::open_out;
@@ -18,6 +19,12 @@ use crate::rows::body;
 
 /// `www`, as React asks: the apex answers with a redirect.
 const FEED: &str = "https://www.drayhq.com/changelog.json";
+/// How long the feed and one picture may take. The client itself waits for ever.
+const FEED_WAIT: Duration = Duration::from_secs(20);
+const PICTURE_WAIT: Duration = Duration::from_secs(60);
+/// The widest a picture is drawn: Settings' 576px column, less the card's
+/// padding, the dot beside the item and the border.
+const PICTURE: f32 = 576.0 - 32.0 - 15.0 - 2.0;
 
 /// Read once a run. A failure is forgotten, so the next visit asks again.
 #[derive(Default)]
@@ -34,12 +41,10 @@ pub fn load(app: &mut App) {
     let Some(handle) = app.handle() else { return };
     let my = app.part_mut::<Changelog>();
     my.failed = false;
-    my.pictures
-        .retain(|_, p| p.as_ref().is_none_or(|p| p.error().is_none()));
     if my.releases.is_some() || std::mem::replace(&mut my.asking, true) {
         return;
     }
-    fetch(FEED.into(), move |answer| {
+    fetch(FEED.into(), FEED_WAIT, move |answer| {
         let read = answer.and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()));
         handle.update(move |app, _| {
             let my = app.part_mut::<Changelog>();
@@ -55,6 +60,11 @@ pub fn load(app: &mut App) {
     });
 }
 
+/// The page left: its pictures go, and are read again on the next visit.
+pub fn leave(app: &mut App) {
+    app.part_mut::<Changelog>().pictures.clear();
+}
+
 /// A picture reached the screen: fetches it, the first time.
 fn show_picture(app: &mut App, url: &str) {
     let Some(handle) = app.handle() else { return };
@@ -64,9 +74,11 @@ fn show_picture(app: &mut App, url: &str) {
     }
     my.pictures.insert(url.into(), None);
     let url = url.to_string();
-    fetch(url.clone(), move |answer| {
+    fetch(url.clone(), PICTURE_WAIT, move |answer| {
         handle.update(move |app, _| match answer {
-            Ok(bytes) => add_picture(app, &url, bytes),
+            // Not where the page has left since.
+            Ok(bytes) if app.part_mut::<Changelog>().pictures.contains_key(&url) => add_picture(app, &url, bytes),
+            Ok(_) => {}
             // Forgotten, so the next visit asks again.
             Err(e) => {
                 log::warn!("{url}: {e}");
@@ -76,9 +88,9 @@ fn show_picture(app: &mut App, url: &str) {
     });
 }
 
-/// Puts a picture's file in, to be drawn once it is decoded.
+/// Puts a picture's file in, to be drawn once it is decoded, no larger than it is drawn.
 pub fn add_picture(app: &mut App, url: &str, bytes: Vec<u8>) {
-    let handle = app.handle();
+    let (handle, scale) = (app.handle(), app.window.get().scale.max(1.0));
     let my = app.part_mut::<Changelog>();
     let cache = my.cache.get_or_insert_with(|| {
         ImageCache::new(Arc::new(move || {
@@ -87,14 +99,19 @@ pub fn add_picture(app: &mut App, url: &str, bytes: Vec<u8>) {
             }
         }))
     });
-    let picture = cache.load(bytes);
+    let picture = cache.load_resized(bytes, [PICTURE, PICTURE * 8.0], scale, SurfaceFit::Fit);
     my.pictures.insert(url.into(), Some(picture));
 }
 
-fn fetch(url: String, done: impl FnOnce(Result<Vec<u8>, String>) + Send + 'static) {
+fn fetch(url: String, wait: Duration, done: impl FnOnce(Result<Vec<u8>, String>) + Send + 'static) {
     std::thread::spawn(move || {
         let read = async {
-            let reply = dray_core::http().get(&url).send().await?.error_for_status()?;
+            let reply = dray_core::http()
+                .get(&url)
+                .timeout(wait)
+                .send()
+                .await?
+                .error_for_status()?;
             reply.bytes().await
         };
         let answer = tokio::runtime::Builder::new_current_thread()
@@ -136,9 +153,13 @@ pub fn draw(app: &App) -> El {
     let beta = app.prefs.str("ade.updateChannel") == Some("beta");
     let shown = for_channel(releases, beta).filter(|r| !r.sections.is_empty());
     body(shown.map(|r| {
+        // A player's own state is not in the key below.
+        if media(r).any(|m| m.kind == "video") {
+            return release(app, my, r);
+        }
         let ready: Vec<_> = media(r).map(|m| my.ready(&m.url).map(|p| p.size())).collect();
         memo(format!("changelog/{}", r.version), (look.version(), r, ready), || {
-            release(look, my, r)
+            release(app, my, r)
         })
     }))
 }
@@ -156,7 +177,8 @@ impl Changelog {
     }
 }
 
-fn release(look: &Look, my: &Changelog, r: &Release) -> El {
+fn release(app: &App, my: &Changelog, r: &Release) -> El {
+    let look = app.look();
     let c = &look.c;
     let version = text(r.version.as_str())
         .font(type_::medium(type_::UI))
@@ -178,7 +200,7 @@ fn release(look: &Look, my: &Changelog, r: &Release) -> El {
             .role("heading")
             .child(icon(glyph, 14.0).color(ink))
             .child(text(label).font(type_::medium(type_::UI)).color(ink));
-        let items = s.items.iter().map(|i| item(look, my, i));
+        let items = s.items.iter().map(|i| item(app, my, i));
         col()
             .w_full()
             .gap(8.0)
@@ -195,7 +217,8 @@ const LINE: rune::TextStyle = rune::TextStyle {
     ..type_::UI
 };
 
-fn item(look: &Look, my: &Changelog, i: &Item) -> El {
+fn item(app: &App, my: &Changelog, i: &Item) -> El {
+    let look = app.look();
     let c = &look.c;
     // Hung on the first line's own height, so it stays with that line where the text wraps.
     let dot = row()
@@ -206,11 +229,10 @@ fn item(look: &Look, my: &Changelog, i: &Item) -> El {
     let title = title.map(|t| line(look, t, type_::medium(LINE)).color(c.foreground));
     let paragraphs = i.body.split("\n\n").filter(|p| !p.is_empty());
     let words = paragraphs.map(|p| line(look, p, LINE).color(c.muted_foreground));
-    let pictures = i
-        .media
-        .iter()
-        .filter(|m| m.kind != "video")
-        .map(|m| picture(look, my, m));
+    let media = i.media.iter().map(|m| match m.kind.as_str() {
+        "video" => video(app, m),
+        _ => picture(look, my, m),
+    });
     row()
         .w_full()
         .gap(10.0)
@@ -224,7 +246,7 @@ fn item(look: &Look, my: &Changelog, i: &Item) -> El {
                 .gap(6.0)
                 .children(title)
                 .children(words)
-                .children(pictures),
+                .children(media),
         )
 }
 
@@ -270,6 +292,17 @@ fn line(look: &Look, words: &str, font: rune::TextStyle) -> El {
     e.on_link(|_: &mut App, url: &str, tx: &mut Tx| open_out(url, tx))
 }
 
+/// A recording in the media part's player, which asks for it as it is drawn.
+fn video(app: &App, m: &Media) -> El {
+    let shown = Shown {
+        src: m.url.clone(),
+        name: m.alt.clone(),
+        video: true,
+    };
+    let player = app.draw(Place::Player("changelog", &[shown], 0));
+    col().w_full().children(player)
+}
+
 /// A picture, fetched as it nears the screen. Until then it is its border alone.
 fn picture(look: &Look, my: &Changelog, m: &Media) -> El {
     let frame = col()
@@ -297,5 +330,23 @@ fn picture(look: &Look, my: &Changelog, m: &Media) -> El {
                 }
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_is_kept_as_drawn_and_goes_with_the_page() {
+        let mut app = App::bare();
+        let file = include_bytes!("../../fixtures/picture.png");
+        let [own, _] = ImageCache::new(Arc::new(|| {})).load(&file[..]).wait().unwrap();
+        assert!(own as f32 > PICTURE, "the fixture is larger than it is drawn");
+        add_picture(&mut app, "a", file.to_vec());
+        let picture = app.part::<Changelog>().unwrap().pictures["a"].clone().unwrap();
+        assert_eq!(picture.wait().unwrap()[0], PICTURE as u32);
+        leave(&mut app);
+        assert!(app.part::<Changelog>().unwrap().pictures.is_empty());
     }
 }

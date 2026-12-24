@@ -5,11 +5,11 @@
 //! its `ui_breaks`. Once that is in, `Breaks`, `CARDS` and `plain_tile` here are its.
 
 use rune::{Cursor, El, GridTrack, Tx, col, el, row, text};
-use ui_base::kit::{Button, Look, Size, Variant};
+use ui_base::kit::{Button, Look, Size, Variant, segmented_radio};
 use ui_base::{App, Value, icons::dray, icons::lucide, json, radius, type_};
 use ui_settings_rows::{Section, SettingRow, card, note, notes};
 
-use crate::rows::{body, check, segmented_radio, switch_row};
+use crate::rows::{body, check, switch_row};
 
 const KEY: &str = "ade.breakReminder";
 const INTERVALS: [(i64, &str); 4] = [(30, "30 min"), (45, "45 min"), (60, "60 min"), (90, "90 min")];
@@ -98,16 +98,11 @@ pub fn draw(app: &App) -> El {
         Some(preview),
         |app, on, _| change(app, |b| b.on = on),
     );
-    let every = |app: &mut App, minutes, _: &mut Tx| change(app, |b| b.minutes = minutes);
-    let every = segmented_radio(
-        look,
-        "breaks/every",
-        "Remind every",
-        &INTERVALS,
-        breaks.minutes,
-        false,
-        every,
-    );
+    let at = INTERVALS.iter().position(|i| i.0 == breaks.minutes).unwrap_or(2);
+    let labels = INTERVALS.map(|i| i.1);
+    let every = segmented_radio(look, "breaks/every", "Remind every", &labels, at, |i, e| {
+        e.on_press(move |app: &mut App, _: &mut Tx| change(app, |b| b.minutes = INTERVALS[i].0))
+    });
     let every = SettingRow::new("breaks/every/label", "Remind every")
         .icon(&dray::CLOCK)
         .child(every)

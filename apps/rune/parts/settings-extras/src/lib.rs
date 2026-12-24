@@ -30,8 +30,7 @@ impl Part for SettingsExtras {
         };
         Some(match place {
             Place::SettingsTab("import") => coming(import::draw(app), import::arrive, import::leave),
-            Place::SettingsHeader("import") => import::header(app),
-            Place::SettingsTab("changelog") => coming(changelog::draw(app), changelog::load, |_| {}),
+            Place::SettingsTab("changelog") => coming(changelog::draw(app), changelog::load, changelog::leave),
             Place::SettingsTab("island") => coming(island::draw(app), island::arrive, island::leave),
             Place::SettingsTab("labs") => coming(labs::draw(app), labs::arrive, labs::leave),
             Place::SettingsTab("breaks") => breaks::draw(app),

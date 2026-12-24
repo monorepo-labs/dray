@@ -132,9 +132,11 @@ pub fn leave(app: &mut App) {
     my.refused = None;
 }
 
-/// The reader's key, by the name that travels to every island.
+/// The reader's key, by the name that travels to every island. Until one is
+/// picked here it is the one the island has, as at launch.
 fn key(app: &App) -> &str {
-    app.prefs.str(KEY).unwrap_or("control")
+    let picked = app.prefs.str(KEY).or_else(|| pref(app, "island.key"));
+    picked.unwrap_or("control")
 }
 
 /// Hands the key to the island and starts or stops it to match the switch. The
@@ -173,6 +175,20 @@ fn keys(os: Os) -> [(&'static str, &'static str); 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_key_is_the_islands_own_until_one_is_picked_here() {
+        let mut app = App::bare();
+        assert_eq!(key(&app), "control");
+        app.answers(&[
+            ("island_prefs", json!({ "island.key": "option" })),
+            ("configure_island", json!(null)),
+        ]);
+        read(&mut app);
+        assert_eq!(key(&app), "option");
+        set_key(&mut app, "command");
+        assert_eq!(key(&app), "command");
+    }
 
     #[test]
     fn a_read_older_than_a_save_undoes_only_what_was_not_saved() {

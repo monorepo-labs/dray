@@ -174,14 +174,15 @@ fn play_sample(app: &mut App, voice: &'static Voice) {
         return;
     };
     std::thread::spawn(move || {
-        let clip = AudioClip::decode(voice.sample.to_vec());
+        let clip = AudioClip::decode(voice.sample.to_vec()).map_err(|e| e.to_string());
+        // Here too, since it can wait on the sound device.
+        let player = clip.and_then(|clip| AudioClipPlayer::open(clip).map_err(|e| e.to_string()));
         handle.update(move |app, _| {
             let my = app.part_mut::<Labs>();
             if my.sample != mine {
                 return;
             }
-            let player = clip.map_err(|e| e.to_string());
-            match player.and_then(|clip| AudioClipPlayer::open(clip).map_err(|e| e.to_string())) {
+            match player {
                 Ok(player) => {
                     player.play();
                     my.playing = Some(player);

@@ -1,14 +1,19 @@
 //! `./snap settings-extras`: each tab as the settings page frames it, its title
 //! row above and its column 576px wide.
 
+use std::pin::Pin;
+use std::sync::Arc;
+
 use part_settings_extras::changelog::{self, Changelog};
-use part_settings_extras::import::{self, Import, Peer};
+use part_settings_extras::import;
 use part_settings_extras::island::Island;
 use part_settings_extras::labs::{self, Labs};
 use part_settings_extras::{Os, SettingsExtras};
 use rune::{El, TextStyle, col, el, row, text};
+use ui_base::cloud::{Host, Server, ServerStatus};
 use ui_base::kit::At;
 use ui_base::{App, Place, Reply, Value, fixture, json, snapshot};
+use ui_settings_rows::{Heading, with_heading};
 
 const IMPORT: &str = include_str!("../fixtures/import.json");
 const CHANGELOG: &str = include_str!("../fixtures/changelog.json");
@@ -124,7 +129,6 @@ impl ui_base::Part for Held {
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         match place {
             Place::SettingsTab("import") => Some(import::draw(app)),
-            Place::SettingsHeader("import") => Some(import::header(app)),
             _ => None,
         }
     }
@@ -134,13 +138,8 @@ impl ui_base::Part for Held {
 fn hold(app: &mut App) {
     import::arrive(app);
     app.stage((640.0, 760.0), |app| {
-        let held = |place| ui_base::Part::draw(&Held, place, app);
-        frame(
-            app,
-            "Import",
-            held(Place::SettingsHeader("import")),
-            held(Place::SettingsTab("import")),
-        )
+        let (body, heading) = with_heading(|| ui_base::Part::draw(&Held, Place::SettingsTab("import"), app));
+        frame(app, "Import", heading, body)
     });
 }
 
@@ -150,27 +149,43 @@ fn start(app: &mut App, answers: &[(&str, Value)]) {
     app.answers(answers);
 }
 
-/// This machine and two more: one with nothing to import, one needing an update.
+/// The other two machines: one with nothing to import, one needing an update.
+struct Others;
+
+impl Host for Others {
+    fn call(&self, server: &str, cmd: &str, _: Value, done: Box<dyn FnOnce(Reply) + Send>) {
+        done(match (server, cmd) {
+            ("studio", "import_scan") => Ok(json!([])),
+            _ => Err(json!(format!("unknown command {cmd}"))),
+        });
+    }
+
+    fn changed(&self) {}
+
+    fn save(&self, _: &str, _: Value) {}
+
+    fn open_url(&self, _: &str) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+}
+
 fn importing(app: &mut App, more: &[(&str, Value)]) {
     let here: Value = serde_json::from_str(IMPORT).expect("the import fixture");
-    let mut answers = vec![
-        ("import_scan", Ok(here)),
-        ("import_known", Ok(json!({}))),
-        ("studio/import_scan", Ok(json!([]))),
-        ("vps/import_scan", Err(json!("unknown command import_scan"))),
-    ];
-    answers.extend(more.iter().map(|(cmd, v)| (*cmd, Ok(v.clone()))));
-    start(app, &[]);
-    let cmds: Vec<&str> = answers.iter().map(|a| a.0).collect();
-    let answers: std::collections::HashMap<String, Reply> =
-        answers.iter().map(|(cmd, v)| (cmd.to_string(), v.clone())).collect();
-    app.answer_with(&cmds, move |cmd, _| answers[cmd].clone());
-    let peer = |id: &str, name: &str, kind: &str| Peer {
+    let mut answers = vec![("import_scan", here), ("import_known", json!({}))];
+    answers.extend(more.iter().cloned());
+    start(app, &answers);
+    let server = |id: &str, name: &str, kind: &str| Server {
         id: id.into(),
         name: name.into(),
-        kind: Some(kind.into()),
+        kind: kind.into(),
+        status: ServerStatus::Connected,
+        ..Server::default()
     };
-    app.part_mut::<Import>().peers = vec![peer("studio", "Studio", "mac"), peer("vps", "build-box", "linux")];
+    app.cloud.set_host(Arc::new(Others));
+    app.cloud.set_servers(vec![
+        server("studio", "Studio", "mac"),
+        server("vps", "build-box", "linux"),
+    ]);
     app.stage((640.0, 760.0), |app| page(app, "import", "Import"));
 }
 
@@ -197,12 +212,12 @@ fn labs(app: &mut App, state: &str, voice: &str) {
 }
 
 fn page(app: &App, tab: &'static str, title: &str) -> El {
-    let (header, body) = (app.draw(Place::SettingsHeader(tab)), app.draw(Place::SettingsTab(tab)));
-    frame(app, title, header, body)
+    let (body, heading) = with_heading(|| app.draw(Place::SettingsTab(tab)));
+    frame(app, title, heading, body)
 }
 
 /// The settings page's own frame, near enough to judge a tab in: `SettingsTabs`.
-fn frame(app: &App, title: &str, header: Option<El>, body: Option<El>) -> El {
+fn frame(app: &App, title: &str, heading: Heading, body: Option<El>) -> El {
     let look = app.look();
     let font = TextStyle {
         tracking: -0.01 * 18.0,
@@ -215,7 +230,7 @@ fn frame(app: &App, title: &str, header: Option<El>, body: Option<El>) -> El {
         .items_center()
         .child(text(title).font(font).color(look.c.foreground))
         .child(el().grow(1.0))
-        .children(header);
+        .children(heading.actions);
     let column = col().w(576.0).gap(16.0).child(head).children(body);
     col()
         .w_full()

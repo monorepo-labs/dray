@@ -1,5 +1,7 @@
 use rune::{Curve, Easing, El, GridTrack, Side, Tx, col, el, row, text};
-use ui_base::kit::{At, Button, Dialog, Entry, Item, Look, Menu, Size, Variant, grow, switch};
+use ui_base::kit::{
+    At, Button, Dialog, Entry, Item, Look, Menu, Size, Variant, grow, menu_trigger, segmented_radio, switch,
+};
 use ui_base::{App, icons::dray, icons::lucide, radius, type_};
 
 use super::voices::VOICES;
@@ -8,7 +10,7 @@ use super::{
     size,
 };
 use crate::island::{chevron, pref, save};
-use crate::rows::{card_fill, segmented_radio};
+use crate::rows::card_fill;
 use crate::{Os, os};
 
 const VOICES_MENU: &str = "labs/voices";
@@ -156,6 +158,11 @@ fn voice_controls(app: &App, my: &Labs) -> El {
             .build(look)
             .help(name)
     };
+    let open = |app: &mut App, _: &mut Tx| {
+        let voice = picked(app);
+        app.part_mut::<Labs>().shown = Some((voice.accent, voice.gender));
+        app.open_menu(VOICES_MENU, At::Key(VOICES_MENU.into(), Side::Bottom));
+    };
     let trigger = Button::new(VOICES_MENU)
         .label(voice.name)
         .name(format!("Voice: {}", voice.name))
@@ -163,12 +170,8 @@ fn voice_controls(app: &App, my: &Labs) -> El {
         .variant(Variant::Outline)
         .size(Size::Sm)
         .menu_open(app.menu(VOICES_MENU).is_some())
-        .build(look)
-        .on_press(|app: &mut App, _: &mut Tx| {
-            let voice = picked(app);
-            app.part_mut::<Labs>().shown = Some((voice.accent, voice.gender));
-            app.open_menu(VOICES_MENU, At::Key(VOICES_MENU.into(), Side::Bottom));
-        });
+        .build(look);
+    let trigger = menu_trigger(trigger, open);
     voices_menu(app, my);
     let play = tool("labs/play", "Play sample", &dray::PLAY)
         .on_press(|app: &mut App, _: &mut Tx| play_sample(app, picked(app)));
@@ -195,29 +198,33 @@ fn voices_menu(app: &App, my: &Labs) {
     let (accent, gender) = my.shown.unwrap_or((voice.accent, voice.gender));
     let accents = [(Accent::Us, "US"), (Accent::Uk, "UK")];
     let genders = [(Gender::Female, "Female"), (Gender::Male, "Male")];
-    let by_accent = move |app: &mut App, accent, _: &mut Tx| app.part_mut::<Labs>().shown = Some((accent, gender));
-    let by_gender = move |app: &mut App, gender, _: &mut Tx| app.part_mut::<Labs>().shown = Some((accent, gender));
+    // Each segment takes an even share of the rail, and picks one half of the pair.
+    let to = |shown: (Accent, Gender)| {
+        move |segment: El| {
+            let pick = move |app: &mut App, _: &mut Tx| app.part_mut::<Labs>().shown = Some(shown);
+            segment.grow(1.0).center().on_press(pick)
+        }
+    };
+    let filter = |key, name, labels: [&str; 2], at: usize, shown: [(Accent, Gender); 2]| {
+        segmented_radio(look, key, name, &labels, at, |i, e| to(shown[i])(e)).grow(1.0)
+    };
     let filters = row()
         .w_full()
         .padding(4.0)
         .gap(4.0)
-        .child(segmented_radio(
-            look,
+        .child(filter(
             "labs/accent",
             "Accent",
-            &accents,
-            accent,
-            true,
-            by_accent,
+            accents.map(|a| a.1),
+            accents.iter().position(|a| a.0 == accent).unwrap_or(0),
+            accents.map(|a| (a.0, gender)),
         ))
-        .child(segmented_radio(
-            look,
+        .child(filter(
             "labs/gender",
             "Gender",
-            &genders,
-            gender,
-            true,
-            by_gender,
+            genders.map(|g| g.1),
+            genders.iter().position(|g| g.0 == gender).unwrap_or(0),
+            genders.map(|g| (accent, g.0)),
         ));
     let listed = VOICES.iter().filter(|v| (v.accent, v.gender) == (accent, gender));
     let rows = listed.map(|v| -> Entry<App> {

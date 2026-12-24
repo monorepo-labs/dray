@@ -1,10 +1,10 @@
 use rune::{Cursor, El, GridTrack, Side, Tx, col, icon, row, text};
-use ui_base::kit::{At, Button, Entry, Item, Look, Menu, Size, Variant};
+use ui_base::kit::{At, Button, Entry, Item, Look, Menu, Size, Variant, menu_trigger, segmented_radio};
 use ui_base::{App, fade, icons::dray, icons::lucide, island as shared, type_};
 use ui_settings_rows::{Section, SettingRow, card, note, notes};
 
 use super::{key, keys, pictures, pref, recorder, save, set_enabled, set_key};
-use crate::rows::{body, segmented_radio, switch_row};
+use crate::rows::{body, switch_row};
 use crate::{Os, os};
 
 const KEYS_MENU: &str = "island/key";
@@ -28,10 +28,11 @@ pub fn draw(app: &App) -> El {
     // The Linux and Windows island opens on one tap, two opening it listening,
     // and takes its screenshot on Super/Win+Shift+2: neither is a pick there.
     let taps = mac.then(|| {
-        let taps = [("single", "Single tap"), ("double", "Double tap")];
-        let at = if is("island.tap", "double") { "double" } else { "single" };
-        let pick = |app: &mut App, tap: &'static str, _: &mut Tx| save(app, "island.tap", tap);
-        let control = segmented_radio(look, "island/tap", "Open with", &taps, at, false, pick);
+        let at = usize::from(is("island.tap", "double"));
+        let labels = ["Single tap", "Double tap"];
+        let control = segmented_radio(look, "island/tap", "Open with", &labels, at, |i, e| {
+            e.on_press(move |app: &mut App, _: &mut Tx| save(app, "island.tap", ["single", "double"][i]))
+        });
         SettingRow::new("island/tap/label", "Open with")
             .icon(&dray::POINTER)
             .child(control)
@@ -145,10 +146,9 @@ fn shortcut(app: &App) -> El {
         .variant(Variant::Outline)
         .size(Size::Sm)
         .menu_open(open)
-        .build(look)
-        .on_press(|app: &mut App, _: &mut Tx| {
-            app.open_menu(KEYS_MENU, At::Key(KEYS_MENU.into(), Side::Bottom));
-        });
+        .build(look);
+    let show = |app: &mut App, _: &mut Tx| app.open_menu(KEYS_MENU, At::Key(KEYS_MENU.into(), Side::Bottom));
+    let trigger = menu_trigger(trigger, show);
     if let Some(menu) = app.menu(KEYS_MENU) {
         let item = |(value, label): (&'static str, &str)| -> Entry<App> {
             Item::new(label)
@@ -167,7 +167,7 @@ fn shortcut(app: &App) -> El {
     }
     SettingRow::new("island/key/label", "Shortcut")
         .icon(&dray::KEYBOARD)
-        .on_label(|app, _| app.open_menu(KEYS_MENU, At::Key(KEYS_MENU.into(), Side::Bottom)))
+        .on_label(show)
         .child(trigger)
         .build(look)
 }
@@ -206,6 +206,7 @@ fn picture_radio(
             .label(label)
             .description(hint)
             .checked(on)
+            .focus_selected(on)
             .radius(20.0)
             .focus_ring(2.0, 2.0, c.ring)
             .on_press(pick);

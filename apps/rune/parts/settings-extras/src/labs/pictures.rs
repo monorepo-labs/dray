@@ -1,17 +1,17 @@
 use rune::{Beat, Color, El, LoopSpec, Sequence, Shape, ShapeGradient, col, el, row, text};
-use ui_base::faces::{Avatar, Mood, bot_face};
+use ui_base::faces::{Avatar, Face, Mood, Motion};
 use ui_base::kit::Look;
 use ui_base::{radius, type_};
 
 const HEIGHT: f32 = 128.0;
 
-fn face(look: &Look, size: f32, mood: Mood) -> El {
+fn face(size: f32) -> Face {
     let avatar = Avatar {
         shape: "round".into(),
         hue: 250.0,
         colour: Some("blue".into()),
     };
-    bot_face(look, &avatar, size, mood)
+    Face::new("labs", Some(&avatar)).size(size)
 }
 
 /// `--animate-talk`.
@@ -31,7 +31,7 @@ static TALK: [Beat; 9] = [
 pub fn voice(look: &Look) -> El {
     let face = el()
         .key("labs/talk")
-        .child(face(look, 64.0, Mood::Alive(0.8)))
+        .child(face(64.0).mood(Mood::Alive(0.8)).motion(Motion::Full).el(look))
         .looping(LoopSpec::sequence(Sequence::new(&TALK).repeating()));
     row()
         .w_full()
@@ -83,7 +83,7 @@ pub fn bubbles(look: &Look, mac: bool) -> El {
         .w_frac(0.6)
         .gap(6.0)
         .items_start()
-        .child(face(look, 24.0, Mood::Idle))
+        .child(face(24.0).el(look))
         .child(col().grow(1.0).min_w(0.0).gap(4.0).children([1.0, 0.75].map(bubble)));
     let sky = [
         (0.0, Color::srgb(0xf59e0b)),

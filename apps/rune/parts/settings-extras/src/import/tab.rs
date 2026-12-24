@@ -1,18 +1,15 @@
-use rune::{El, Tx, col, row, text};
+use rune::{El, Tx, col, el, row, text};
+use ui_base::cloud::LOCAL;
 use ui_base::kit::{Button, Look, Size, spinner};
 use ui_base::{App, fade, icons::dray, icons::lucide, type_};
-use ui_settings_rows::{CardRow, IconTile, Section, Words, card};
+use ui_settings_rows::{CardRow, IconTile, Section, Words, card, header_action};
 
-use super::scan::{Found, LOCAL, Project, plural, total};
-use super::{Import, Peer, pick_from, pick_onto, run, toggle};
+use super::scan::{Found, Project, plural, total};
+use super::{Import, ids, machines_moved, pick_from, pick_onto, run, toggle};
 use crate::rows::{body, pick_mark, pickable, quiet};
-use crate::{Os, os};
 
 /// The Import button, beside the tab's title.
-pub fn header(app: &App) -> El {
-    let blank = Import::default();
-    let my = app.part::<Import>().unwrap_or(&blank);
-    let look = app.look();
+fn go(look: &Look, my: &Import) -> El {
     let count = my.picked_sessions();
     let label = if count > 1 {
         format!("Import {count}")
@@ -38,21 +35,15 @@ pub fn draw(app: &App) -> El {
     let blank = Import::default();
     let my = app.part::<Import>().unwrap_or(&blank);
     let page = &my.page;
-    let here = Peer {
-        id: LOCAL.into(),
-        // `serverName(LOCAL)`.
-        name: if os(app) == Os::Mac { "This Mac" } else { "This machine" }.into(),
-        kind: None,
-    };
-    let machines: Vec<&Peer> = [&here].into_iter().chain(&my.peers).collect();
-    let counted = machines.iter().all(|m| page.found.contains_key(&m.id));
-    let (from, onto) = my.pair();
+    let ids = ids(&app.cloud);
+    let machines: Vec<_> = ids.iter().map(|id| Machine::of(app, id)).collect();
+    let counted = ids.iter().all(|id| page.found.contains_key(id));
+    let (from, onto) = my.pair(&ids);
+    header_action(go(look, my));
 
     let mut listed = col().w_full().gap(4.0).child(projects(look, my));
-    if !page.missing.is_empty()
-        && let Some(m) = machines.iter().find(|m| m.id == onto)
-    {
-        let line = format!("Not on {}: {}", m.name, page.missing.join(", "));
+    if !page.missing.is_empty() {
+        let line = format!("Not on {}: {}", app.cloud.server_name(&onto), page.missing.join(", "));
         listed = listed.child(quiet(look, line).px(4.0).pt(4.0));
     }
     if let Some(e) = &page.error {
@@ -61,7 +52,7 @@ pub fn draw(app: &App) -> El {
 
     let refreshing = |on: bool| on.then(|| spinner(14.0, look.c.muted_foreground).mr(4.0));
     let list = |side, picked: &str, pick, counts| {
-        let row = |m: &&Peer| machine(look, my, m, side, m.id == picked, pick, counts);
+        let row = |m: &Machine| machine(look, my, m, side, m.id == picked, pick, counts);
         card(look, machines.iter().map(row))
     };
     let section = |title: &str, action: Option<El>, body: El| {
@@ -71,6 +62,11 @@ pub fn draw(app: &App) -> El {
             None => section.build(look),
         }
     };
+    // Another list of machines is another key, so another mount.
+    let watch = el()
+        .key(format!("import/machines/{}", ids.join("\n")))
+        .pin(Some(0.0), None, None, Some(0.0))
+        .on_mount(|app: &mut App, _: &mut Tx| machines_moved(app));
     body([
         section(
             "From",
@@ -80,21 +76,39 @@ pub fn draw(app: &App) -> El {
         section("Projects", refreshing(page.scanning && page.projects.is_some()), listed),
         section("Onto", None, list("onto", &onto, pick_onto as Pick, false)),
     ])
+    .child(watch)
+}
+
+struct Machine<'a> {
+    id: &'a str,
+    name: String,
+    /// Its `ServerKind` as the wire spells it, empty until it has said.
+    kind: String,
+}
+
+impl Machine<'_> {
+    fn of<'a>(app: &App, id: &'a str) -> Machine<'a> {
+        Machine {
+            id,
+            name: app.cloud.server_name(id),
+            kind: app.cloud.server(id).map(|s| s.kind).unwrap_or_default(),
+        }
+    }
 }
 
 type Pick = fn(&mut App, &str);
 
-fn machine(look: &Look, my: &Import, m: &Peer, side: &str, on: bool, pick: Pick, counts: bool) -> El {
-    let glyph = match m.kind.as_deref() {
+fn machine(look: &Look, my: &Import, m: &Machine, side: &str, on: bool, pick: Pick, counts: bool) -> El {
+    let glyph = match m.kind.as_str() {
         _ if m.id == LOCAL => &dray::LAPTOP,
-        Some("mac") => &dray::MAC,
-        Some("linux") => &dray::LINUX,
-        Some("windows") => &dray::WINDOWS,
-        Some("boat") => &dray::BOAT,
-        Some("cloud") => &dray::CLOUD,
+        "mac" => &dray::MAC,
+        "linux" => &dray::LINUX,
+        "windows" => &dray::WINDOWS,
+        "boat" => &dray::BOAT,
+        "cloud" => &dray::CLOUD,
         _ => &dray::SERVERS,
     };
-    let said = counts.then(|| match my.page.found.get(&m.id) {
+    let said = counts.then(|| match my.page.found.get(m.id) {
         None => String::new(),
         Some(Found::Old) => "Needs update".into(),
         Some(Found::Counted { sessions: 0, .. }) => "No sessions".into(),
@@ -108,7 +122,7 @@ fn machine(look: &Look, my: &Import, m: &Peer, side: &str, on: bool, pick: Pick,
         said => quiet(look, said),
     });
     let name = [m.name.as_str(), said.as_deref().unwrap_or_default()].join(" ");
-    let id = m.id.clone();
+    let id = m.id.to_string();
     let inner = {
         let mut line = CardRow::new(m.name.as_str())
             .dim(!on)
