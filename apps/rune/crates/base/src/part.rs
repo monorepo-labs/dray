@@ -50,6 +50,7 @@ pub enum PanelTab {
     Issue,
     Docs,
     More,
+    Plan,
 }
 
 /// What the panel has to know of a tab before it draws it.
@@ -123,6 +124,9 @@ pub enum Place<'a> {
     TabMark(&'a str, &'a str),
     /// What lies along a titlebar tab's top edge, over it: the agent's beam.
     TabEdge(&'a str, &'a str),
+    /// One server's agents and their sign-ins, by its id: the last step of
+    /// installing Dray there.
+    ServerAgents(&'a str),
     /// What the panel beside a page holds: the picked row's details, or `None` with none picked.
     Detail(Page),
     /// One issue's own text, people and comments, for the issues page's panel.
