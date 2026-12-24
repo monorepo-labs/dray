@@ -34,8 +34,6 @@ pub struct Sidebar;
 /// What only the sidebar remembers.
 #[derive(Default)]
 struct State {
-    /// The settled list is asked for in place of the live one.
-    settled: bool,
     drafts_shown: bool,
     search: Option<TextEdit>,
     search_focused: bool,
@@ -125,8 +123,8 @@ impl Part for Sidebar {
             }
             // Neither the settled list nor the drafts have the bots' chats, so opening one leaves both.
             Action::OpenBot(_) => {
-                let state = app.part_mut::<State>();
-                (state.settled, state.drafts_shown) = (false, false);
+                app.nav.settled = false;
+                app.part_mut::<State>().drafts_shown = false;
                 list::left_walk(app, None);
                 watch::follow(app);
             }
@@ -346,8 +344,8 @@ fn settle(app: &mut App, id: &str, settled: bool, tx: &mut Tx) {
     set_flags(app, id, json!({ "archived": false }), move |app, tx| {
         // The search that found it would hide everything but it in the live list.
         list::close_search(app);
-        let state = app.part_mut::<State>();
-        (state.settled, state.drafts_shown) = (false, false);
+        app.nav.settled = false;
+        app.part_mut::<State>().drafts_shown = false;
         watch::follow(app);
         app.act(Action::Open(about), tx);
     });
@@ -367,7 +365,7 @@ pub mod scene {
     }
 
     pub fn settled(app: &mut App) {
-        app.part_mut::<State>().settled = true;
+        app.nav.settled = true;
     }
 
     /// The drafts view over `list`, its first draft open.
@@ -465,10 +463,10 @@ mod tests {
     #[test]
     fn the_saved_as_draft_card_opens_the_drafts_over_the_settled_list() {
         let mut app = app();
-        app.part_mut::<State>().settled = true;
+        app.nav.settled = true;
         for _ in 0..2 {
             assert!(Sidebar.act(&Action::OpenDrafts, &mut app, &mut Tx::default()));
-            assert!(state(&app).drafts_shown && !state(&app).settled);
+            assert!(state(&app).drafts_shown && !app.nav.settled);
         }
     }
 }

@@ -12,6 +12,7 @@ rune-kit-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ui-base.workspace = true
+ui-splits.workspace = true
 ui-code.workspace = true
 ui-markdown.workspace = true
 ui-text.workspace = true
