@@ -54,7 +54,7 @@ pub mod diff {
     use rune_kit_core::diff::{DiffLook, FoldRow};
     use ui_theme::{Theme, type_};
 
-    pub use rune_kit_core::diff::{DiffMode, DiffState, DiffView, FileDiff};
+    pub use rune_kit_core::diff::{DiffLabel, DiffMode, DiffState, DiffView, FileDiff};
 
     /// Two texts of one file as a diff, wrapped and in one column as the transcript wants it.
     pub fn state(path: &str, old: &str, new: &str) -> DiffState {
