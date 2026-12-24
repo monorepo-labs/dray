@@ -25,6 +25,8 @@ pub struct Ink {
     pub lift: f32,
     /// A URL written out, which breaks wherever the line ends.
     pub breaks: bool,
+    /// White space stays as it was written: a prompt's.
+    pub pre: bool,
     pub align: Align,
 }
 
@@ -41,6 +43,7 @@ impl Ink {
             code: false,
             lift: 0.0,
             breaks: false,
+            pre: false,
             align: Align::Start,
         }
     }
@@ -82,11 +85,11 @@ impl Run {
         self.text.len()
     }
 
-    /// Adds `text` with its white space collapsed, as a page's is.
+    /// Adds `text` with its white space collapsed, as a page's is, unless `ink` keeps it.
     pub fn push(&mut self, text: &str, ink: &Ink) {
         let start = self.at();
         for c in text.chars() {
-            if matches!(c, ' ' | '\n' | '\t' | '\r' | '\u{c}') {
+            if !ink.pre && matches!(c, ' ' | '\n' | '\t' | '\r' | '\u{c}') {
                 if std::mem::take(&mut self.inked) {
                     self.text.push(' ');
                 }
@@ -249,6 +252,14 @@ impl Run {
         let slots: Vec<_> = self.slots.iter().map(|s| (s.at.min(text.len()), s.room)).collect();
         let (width, _) = measure_inline_with(&text, &spans, &slots, font, None, RichLayoutOptions::default());
         width + 12.0 * self.boxes.len() as f32
+    }
+
+    /// The height it takes `width` wide.
+    pub fn height(&self, font: TextStyle, width: f32) -> f32 {
+        let (text, spans) = self.drawn();
+        let slots: Vec<_> = self.slots.iter().map(|s| (s.at.min(text.len()), s.room)).collect();
+        let options = RichLayoutOptions::new().wrap_anywhere();
+        measure_inline_with(&text, &spans, &slots, font, Some(width), options).1
     }
 
     /// The text as an element, with whatever its links do still to be said.

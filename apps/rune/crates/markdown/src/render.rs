@@ -98,8 +98,11 @@ pub struct Place {
     pub room: f32,
     /// Somewhere inside a list's item, where a list is indented.
     pub item: bool,
-    /// In a table's cell, whose column asks how wide this would like to be.
+    /// In a table's cell, whose column asks how wide this would like to be, or
+    /// in a message that hugs its words.
     pub column: bool,
+    /// How far in from there it is drawn.
+    pub indent: f32,
 }
 
 /// Something that takes a line of its own, and the room it asks for around it.
@@ -209,8 +212,9 @@ fn is_block(tag: &str) -> bool {
 }
 
 impl<'a> Draw<'a> {
-    /// The whole message, its first and last margins dropped.
-    pub fn root(&self, nodes: &[Node]) -> El {
+    /// The whole message, its first and last margins dropped. With `hug` it
+    /// takes only what its widest line asks for, up to that.
+    pub fn root(&self, nodes: &[Node], hug: Option<f32>) -> El {
         let ink = Ink::new(self.font, self.look.c.foreground);
         let stack = stack(self.flow(nodes, ink, In::Root, Copying::Paragraph));
         // Here and not where each is drawn: one that fails gives its place back
@@ -233,6 +237,10 @@ impl<'a> Draw<'a> {
             .on_unmount(gone)
             .children(stack.rows)
             .children(asks.collect::<Vec<_>>());
+        if let Some(most) = hug {
+            // A hair over, or rounding wraps the last word of the widest line.
+            return message.w((self.widest.get() + 0.5).ceil().min(most));
+        }
         if !self.fits.get() {
             return message;
         }
@@ -284,7 +292,8 @@ impl<'a> Draw<'a> {
     /// else asks, and measuring a text costs as much as laying it out.
     pub fn widen(&self, width: impl FnOnce() -> f32) {
         if self.place.get().column {
-            self.widest.set(self.widest.get().max(width()));
+            let width = width() + self.place.get().indent;
+            self.widest.set(self.widest.get().max(width));
         }
     }
 
@@ -651,6 +660,7 @@ impl<'d, 'a> Flow<'d, 'a> {
                 let place = draw.place.get();
                 let place = Place {
                     room: place.room - 24.0,
+                    indent: place.indent + 24.0,
                     ..place
                 };
                 let stack = stack(draw.within(place, || draw.flow(&e.kids, ink, In::Other, Copying::Paragraph)));
@@ -712,7 +722,8 @@ impl<'d, 'a> Flow<'d, 'a> {
         let inside = Place {
             room,
             item: true,
-            ..self.draw.place.get()
+            indent: place.indent + if place.item { 24.0 } else { 0.0 },
+            ..place
         };
         for node in &e.kids {
             let Some(item) = node.el() else { continue };
