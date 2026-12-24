@@ -6,21 +6,36 @@
 //! by drawing each other's [`Place`]s without knowing who fills them.
 
 mod app;
+mod appearance;
+mod backdrop;
 pub mod fixture;
+pub mod holiday;
 mod keys;
 mod part;
 mod prefs;
+mod presence;
+mod reach;
+mod runs;
+pub mod sign_in;
 pub mod snapshot;
 mod start;
+mod updater;
 mod window;
-pub mod worktree;
+mod window_controls;
 
 pub use app::{App, Nav, OpenMenu, WindowFacts};
+pub use backdrop::over_backdrop;
 pub use keys::{SHORTCUTS, Shortcut, chord, keycaps, label, pressed};
-pub use part::{Action, Page, PanelTab, Part, Place, View};
+pub use part::{
+    Action, Cover, FileAsk, Landmark, ModelPick, More, Page, PanelTab, Part, Picture, Place, PullBody, Shown, TabFacts,
+    TermAct, View, Work,
+};
 pub use prefs::Prefs;
+pub use runs::{OpenRuns, RunTab};
 pub use start::{DraftRow, Picks, Start, draft_key};
-pub use window::run;
+pub use updater::{ManualCheck, UpdateStatus, Updater};
+pub use window::{offscreen, run};
+pub use window_controls::window_controls;
 
 /// What a part not written yet draws: its name, quietly, in the middle of its place.
 pub fn stand_in(look: &ui_theme::Theme, name: &str) -> rune::El {
@@ -33,14 +48,15 @@ pub fn stand_in(look: &ui_theme::Theme, name: &str) -> rune::El {
 pub use dray_core;
 pub use rune;
 pub use serde_json::{Value, json};
+pub use ui_cloud as cloud;
 pub use ui_faces as faces;
 pub use ui_icons as icons;
 pub use ui_kit as kit;
 pub use ui_store as store;
 pub use ui_theme as theme;
-pub use ui_theme::{fade, mix, radius, shell, type_};
+pub use ui_theme::{fade, mix, over, radius, shell, type_};
 pub use ui_turns as turns;
-pub use ui_wire::{Reply, Wire, error_text};
+pub use ui_wire::{Answer, Reply, Wire, error_text};
 
 /// A fresh id. The app names the sessions and forks it starts.
 pub fn new_id() -> String {

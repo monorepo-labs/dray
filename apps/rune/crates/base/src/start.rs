@@ -14,8 +14,6 @@ pub struct Start {
     /// Of `project`. `None` until read, and for a folder that is no repo.
     pub branches: Option<BranchList>,
     pub branch: Option<String>,
-    /// The branch a switch waits on the reader for, the tree having changes.
-    pub pending: Option<String>,
     /// Whether the task gets a worktree of its own.
     pub worktree: bool,
     /// The branch that worktree starts on, `None` for the default one.
@@ -53,9 +51,11 @@ pub fn draft_key(id: &str) -> String {
     format!("draft:{id}")
 }
 
-/// What the composer would send on, already narrowed to what the agent can
-/// honour. Opening a draft writes its picks here and then says
-/// [`Action::Picked`](crate::Action::Picked). No model means nothing is picked yet.
+/// What the reader picked for the composer, as picked: a stance this agent can't
+/// honour is narrowed by whoever sends or warms, so a draft moved to another
+/// agent still holds the one chosen. Opening a draft writes its picks here and
+/// then says [`Action::Picked`](crate::Action::Picked). No model means nothing
+/// is picked yet.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Picks {
     /// As the wire spells it.
