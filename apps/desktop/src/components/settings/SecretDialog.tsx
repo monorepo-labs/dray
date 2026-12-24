@@ -14,6 +14,7 @@ import {
 import { Input, inputClassName } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { passphraseProblem, useVault } from "@/lib/serverVault";
+import { keepCaret } from "@/lib/secretKeys";
 import { invoke, listen, type ServerId } from "@/lib/transport";
 import { cn, MASKED_INPUT_TYPE } from "@/lib/utils";
 
@@ -112,10 +113,11 @@ export function SecretDialog({
   const passReady = !needsPassphrase || passphraseProblem(newPass.passphrase, newPass.repeat) === null;
   const differs = newPass.repeat !== "" && newPass.passphrase !== newPass.repeat;
 
-  const submit = async (e: FormEvent) => {
+  const submit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const value = valueRef.current?.value.trim() ?? "";
     if (!nameOk || !value || busy || !passReady) return;
+    keepCaret(e.currentTarget);
     setBusy(true);
     setError(null);
     try {
@@ -173,6 +175,7 @@ export function SecretDialog({
               // Masked text rather than a password field, so no password
               // manager offers to save it or fill it in.
               type={MASKED_INPUT_TYPE}
+              data-secret-field
               name={`dray-secret-${secret?.name ?? "new"}`}
               placeholder="Paste the value"
               className="[-webkit-text-security:disc]"
@@ -184,7 +187,7 @@ export function SecretDialog({
               data-lpignore="true"
               data-bwignore
               data-form-type="other"
-              disabled={busy}
+              busy={busy}
               onChange={(e) => setFilled(e.currentTarget.value.trim() !== "")}
             />
           </Field>
@@ -199,7 +202,7 @@ export function SecretDialog({
                 <LockedPassphraseInput
                   aria-label="Vault passphrase"
                   value={newPass.passphrase}
-                  disabled={busy}
+                  busy={busy}
                   onChange={(e) => setNewPass({ ...newPass, passphrase: e.currentTarget.value })}
                 />
                 <PassphraseInput
@@ -207,7 +210,7 @@ export function SecretDialog({
                   placeholder="Repeat"
                   className="flex-1"
                   value={newPass.repeat}
-                  disabled={busy}
+                  busy={busy}
                   aria-invalid={differs || undefined}
                   onChange={(e) => setNewPass({ ...newPass, repeat: e.currentTarget.value })}
                 />
