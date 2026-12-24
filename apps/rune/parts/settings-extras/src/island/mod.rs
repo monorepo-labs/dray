@@ -12,12 +12,13 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 pub use tab::{chevron, draw};
-use ui_base::{App, Value, error_text, island as shared, json};
+use ui_base::{App, Value, error_text, json};
 
 use crate::{Os, later};
 
 /// The modifier tapped alone to open the island, and again to dictate.
 const KEY: &str = "ade.islandKey";
+const ENABLED: &str = "ade.islandEnabled";
 
 /// How often the island is asked what its own menu changed.
 const REREAD: Duration = Duration::from_secs(3);
@@ -139,16 +140,21 @@ fn key(app: &App) -> &str {
     picked.unwrap_or("control")
 }
 
+/// The reader's switch, on until they turn it off.
+fn enabled(app: &App) -> bool {
+    app.prefs.bool(ENABLED).unwrap_or(true)
+}
+
 /// Hands the key to the island and starts or stops it to match the switch. The
 /// desktop part does the same at launch.
 fn apply(app: &mut App) {
-    let key = if shared::enabled(app) { key(app) } else { "off" };
+    let key = if enabled(app) { key(app) } else { "off" };
     let args = json!({ "key": key });
     tell(app, "configure_island", args);
 }
 
 fn set_enabled(app: &mut App, on: bool) {
-    app.prefs.set(shared::ENABLED, on);
+    app.prefs.set(ENABLED, on);
     apply(app);
 }
 
@@ -215,9 +221,9 @@ mod tests {
     #[test]
     fn the_switch_and_the_key_are_kept() {
         let mut app = App::bare();
-        assert_eq!((shared::enabled(&app), key(&app)), (true, "control"));
+        assert_eq!((enabled(&app), key(&app)), (true, "control"));
         set_key(&mut app, "option");
         set_enabled(&mut app, false);
-        assert_eq!((shared::enabled(&app), key(&app)), (false, "option"));
+        assert_eq!((enabled(&app), key(&app)), (false, "option"));
     }
 }

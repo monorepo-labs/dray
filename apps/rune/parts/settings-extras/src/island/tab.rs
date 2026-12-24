@@ -1,9 +1,9 @@
 use rune::{Cursor, El, GridTrack, Side, Tx, col, icon, row, text};
 use ui_base::kit::{At, Button, Entry, Item, Look, Menu, Size, Variant, menu_trigger, segmented_radio};
-use ui_base::{App, fade, icons::dray, icons::lucide, island as shared, type_};
+use ui_base::{App, fade, icons::dray, icons::lucide, type_};
 use ui_settings_rows::{Section, SettingRow, card, note, notes};
 
-use super::{key, keys, pictures, pref, recorder, save, set_enabled, set_key};
+use super::{enabled, key, keys, pictures, pref, recorder, save, set_enabled, set_key};
 use crate::rows::{body, switch_row};
 use crate::{Os, os};
 
@@ -13,7 +13,7 @@ const KEYS_MENU: &str = "island/key";
 pub fn draw(app: &App) -> El {
     let look = app.look();
     let mac = os(app) == Os::Mac;
-    let on = shared::enabled(app);
+    let on = enabled(app);
     let is = |name, value| pref(app, name) == Some(value);
 
     let power = switch_row(
