@@ -581,7 +581,7 @@ Files: `components/files/FilesView.tsx` `components/files/FileTree.tsx` `compone
 
 `parts/docs` · needs `markdown` `editor` · [cases](port/docs.md) · 1,071 lines
 
-A task's documents, read and edited beside the chat, and markdown in the Files view. **Done**, over stand-ins for the file icon (`icons`) and the rendered page (`markdown`, which brings the panel's links and the section-by-section mount).
+A task's documents, read and edited beside the chat, and markdown in the Files view. **Done**, over a stand-in for the rendered page (`markdown`, which brings the panel's links and the section-by-section mount).
 
 `crates/docs` (`ui-docs`) holds the drafts and the editing controls. This part answers the panel (`panel_tab`, `Action::RefreshPanel`) and `files` (`Place::FileDoc`, `Action::FileRead`, and a close it holds while there are edits). Left to call it: `tabs` draws `tab_icon`; `right-panel` and `splits` draw `controls`; `bot-panel` keeps a Library doc under `library_key`.
 

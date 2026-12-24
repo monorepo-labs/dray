@@ -1,5 +1,5 @@
 use rune::{El, LoopSpec, ScrollSpec, Side, Tx, col, icon, memo, row, text};
-use ui_base::icons::lucide;
+use ui_base::icons::{file_icon, lucide};
 use ui_base::kit::{Button, Size, Variant};
 use ui_base::theme::ScrollBar;
 use ui_base::{App, Shortcut, fade, keycaps, radius, type_};
@@ -95,7 +95,7 @@ fn chip(app: &App, session: &str, doc: &Doc, active: bool, chord: bool) -> El {
         .gap(6.0)
         .py(4.0)
         .items_center()
-        .child(icon(&lucide::FILE, 14.0).color(ink).group_color(over))
+        .child(file_icon(&doc.path, false, 14.0))
         .child(
             text(doc.name())
                 .font(type_::UI)
