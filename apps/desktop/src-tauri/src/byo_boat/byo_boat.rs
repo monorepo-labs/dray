@@ -33,6 +33,8 @@ mod e2b;
 mod fakes;
 #[path = "instabox.rs"]
 mod instabox;
+#[path = "notes.rs"]
+mod notes;
 #[cfg(all(test, unix))]
 #[path = "races.rs"]
 mod races;
@@ -44,6 +46,7 @@ use crate::harness::Harness;
 use crate::machines::{self, Saved};
 use crate::store;
 use agents::BaseAgents;
+use notes::{Ask, Note, Noted};
 use sandbox::{Account, Begun, Conn, Provider, Ran, Refusal, Snap, Source};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -287,94 +290,154 @@ async fn begin(c: &Conn, from: Source<'_>, name: &str, token: &str, size: &str, 
 }
 
 async fn begin_with(c: &Conn, from: Source<'_>, name: &str, size: &str, files: Vec<(&'static str, String)>) -> Result<(Begun, Loose), Refusal> {
-    let (name, size) = (name.to_string(), size.to_string());
-    let (image, at) = match from {
+    let (image, from) = match from {
         Source::Image(at) => (true, at.to_string()),
         Source::Snapshot(at) => (false, at.to_string()),
     };
-    make(c, move |c, once| {
-        let (name, size, at, files) = (name.clone(), size.clone(), at.clone(), files.clone());
-        async move {
-            let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
-            let from = if image { Source::Image(&at) } else { Source::Snapshot(&at) };
-            c.begin(&once, from, &name, &size, &files).await
-        }
-    })
-    .await
+    let files = files.into_iter().map(|(p, t)| (p.to_string(), t)).collect();
+    make(c, Ask::Create { image, from, name: name.into(), size: size.into(), files }).await
 }
 
-/// A copy of sandbox `source`, its disk and logins with it.
-async fn fork(c: &Conn, source: &str, size: &str) -> Result<(String, Loose), Refusal> {
-    let (source, size) = (source.to_string(), size.to_string());
-    let made = make(c, move |c, once| {
-        let (source, size) = (source.clone(), size.clone());
-        async move { c.fork(&once, &source, &size).await.map(Begun::made) }
-    });
-    made.await.map(|(begun, loose)| (begun.id, loose))
-}
-
-/// [`fork`] of the sign-ins sandbox, each ask holding [`OPENING`]: held by the
-/// caller, a cancel would let go of it with the fork still running.
-async fn fork_home(c: &Conn, home: &str, size: &str) -> Result<(String, Loose), Refusal> {
-    let (home, size) = (home.to_string(), size.to_string());
-    let made = make(c, move |c, once| {
-        let (home, size) = (home.clone(), size.clone());
-        async move {
-            let _one = OPENING.of(c.account).lock_owned().await;
-            c.fork(&once, &home, &size).await.map(Begun::made)
-        }
-    });
-    made.await.map(|(begun, loose)| (begun.id, loose))
+/// A copy of sandbox `source`, its disk and logins with it; `home` where it is
+/// the sign-ins sandbox.
+async fn fork(c: &Conn, source: &str, size: &str, home: bool) -> Result<(String, Loose), Refusal> {
+    let made = make(c, Ask::Fork { source: source.into(), size: size.into(), home }).await;
+    made.map(|(begun, loose)| (begun.id, loose))
 }
 
 /// Makes a sandbox by `ask`, in a task of its own: a caller cancelled
-/// meanwhile can't take back what the provider was already asked for. An
-/// answer that got lost is asked for again under the same key, which answers
-/// the sandbox it made, and one found once nobody waits for it is deleted.
-async fn make<F, R>(c: &Conn, ask: F) -> Result<(Begun, Loose), Refusal>
-where
-    F: Fn(Conn, String) -> R + Send + 'static,
-    R: std::future::Future<Output = Result<Begun, Refusal>> + Send,
-{
+/// meanwhile can't take back what the provider was already asked for. Noted
+/// before it is asked for, so a crash can't lose it either.
+async fn make(c: &Conn, ask: Ask) -> Result<(Begun, Loose), Refusal> {
     let (tell, told) = tokio::sync::oneshot::channel();
     let c = c.clone();
     let who = c.label();
     tokio::spawn(async move {
         let _busy = Busy::start();
-        let once = uuid::Uuid::new_v4().to_string();
-        let mut tell = Some(tell);
-        // How the first ask went missing, which is what the caller is told.
-        let mut missing: Option<Refusal> = None;
-        for asked in 0..LOST_ASKS {
-            let e = match ask(c.clone(), once.clone()).await {
-                Ok(begun) => {
-                    let loose = Loose::sandbox(&c, &begun.id);
-                    if let Some(tell) = tell.take() {
-                        // Refused where nobody listens, and dropped with it.
-                        let _ = tell.send(Ok((begun, loose)));
-                    }
-                    return;
-                }
-                Err(e) => e,
-            };
-            let still_making = e.code == "idempotency_in_progress";
-            if !(e.lost || missing.is_some() && (e.unreached || still_making)) {
-                if let Some(tell) = tell.take() {
-                    let _ = tell.send(Err(e));
-                }
-                return;
+        match Note::new(c.account, Noted::Asked(ask.clone())).await {
+            Ok(note) => ask_for(&c, &ask, note, Some(tell)).await,
+            Err(e) => {
+                eprintln!("[byo {}] couldn't note a new sandbox: {e}", c.account.id());
+                let _ = tell.send(Err(Refusal::new(who, "wasn't asked for a sandbox: Dray couldn't write to its own folder.")));
             }
-            eprintln!("[byo {}] a new sandbox's answer got lost (ask {}): {e}", c.account.id(), asked + 1);
-            let first = missing.get_or_insert(e);
-            if asked >= if still_making { 6 } else { 1 } {
-                if let Some(tell) = tell.take() {
-                    let _ = tell.send(Err(first.clone()));
-                }
-            }
-            tokio::time::sleep(Duration::from_secs(5 << asked.min(6))).await;
         }
     });
     told.await.unwrap_or_else(|_| Err(Refusal::new(who, "didn't make the sandbox.")))
+}
+
+type Tell = tokio::sync::oneshot::Sender<Result<(Begun, Loose), Refusal>>;
+
+/// Asks for a sandbox until its answer comes. One that got lost is asked for
+/// again under the same key, which answers the sandbox it made, and one found
+/// once nobody waits for it is deleted. With no one to `tell`, an earlier
+/// server asked.
+async fn ask_for(c: &Conn, ask: &Ask, note: Note, mut tell: Option<Tell>) {
+    let left = tell.is_none();
+    // How the first ask went missing, which is what the caller is told.
+    let mut missing: Option<Refusal> = None;
+    for asked in 0..LOST_ASKS {
+        let e = match ask.make(c, note.id()).await {
+            Ok(begun) => {
+                note.made(&begun.id).await;
+                let thing = Thing::Sandbox(begun.id.clone());
+                if left {
+                    return let_go(c, thing, note).await;
+                }
+                let loose = Loose::noted(c, thing, Some(note));
+                if let Some(tell) = tell.take() {
+                    // Refused where nobody listens, and dropped with it.
+                    let _ = tell.send(Ok((begun, loose)));
+                }
+                return;
+            }
+            Err(e) => e,
+        };
+        let still_making = e.code == "idempotency_in_progress";
+        if !(left || e.lost || missing.is_some() && (e.unreached || still_making)) {
+            // Refused outright, nothing was made. After an answer lost, it may
+            // have been: the note stays for the minute's pass.
+            if missing.is_none() {
+                note.forget().await;
+            }
+            if let Some(tell) = tell.take() {
+                let _ = tell.send(Err(e));
+            }
+            return;
+        }
+        eprintln!("[byo {}] a new sandbox's answer got lost (ask {}): {e}", c.account.id(), asked + 1);
+        let first = missing.get_or_insert(e);
+        if asked >= if still_making { 6 } else { 1 } {
+            if let Some(tell) = tell.take() {
+                let _ = tell.send(Err(first.clone()));
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(5 << asked.min(6))).await;
+    }
+}
+
+/// Sees to each thing an earlier server, or a task here that gave up, left
+/// noted on `c`'s account: what a file names by now is that file's, and the
+/// rest is deleted.
+async fn settle_notes(c: &Conn) {
+    for (note, row) in notes::left(c.account).await {
+        let c = c.clone();
+        let age = row.age();
+        tokio::spawn(async move {
+            match row.noted {
+                // A plugin has no key to ask again with, and one past its life
+                // would only make another.
+                Noted::Asked(_) if matches!(c.account.provider, Provider::Plugin(_)) || age > notes::KEY_LIFE => {
+                    eprintln!("[byo {}] a sandbox asked for {}s ago can't be looked for any more", c.account.id(), age);
+                    note.forget().await;
+                }
+                Noted::Asked(ask) => ask_for(&c, &ask, note, None).await,
+                Noted::Sandbox(id) => let_go(&c, Thing::Sandbox(id), note).await,
+                Noted::Snapshot(name) => let_go(&c, Thing::Snapshot(name), note).await,
+                Noted::Image => keep_image(&c, note, age).await,
+            }
+        });
+    }
+}
+
+/// Deletes a noted `thing` unless a file names it: a crash between the two
+/// writes leaves both. Not knowing is no reason to delete a base.
+async fn let_go(c: &Conn, thing: Thing, note: Note) {
+    match named(c.account, &thing).await {
+        Ok(true) => note.forget().await,
+        Ok(false) => drop(Loose::noted(c, thing, Some(note))),
+        Err(e) => eprintln!("[byo {}] can't tell whether {thing:?} is in use: {e}", c.account.id()),
+    }
+}
+
+/// Whether a base, the sign-ins or a task machine's row names `thing`.
+async fn named(p: Account, thing: &Thing) -> Result<bool, String> {
+    let said = |e: anyhow::Error| format!("{e:#}");
+    let bases: Vec<BoatBase> = store::read_json(&bases_path(p).await?).await.map_err(said)?;
+    Ok(match thing {
+        Thing::Snapshot(name) => bases.iter().any(|b| b.snapshot.as_ref() == Some(name)),
+        Thing::Sandbox(id) => {
+            let home: Home = store::read_json(&home_path(p).await?).await.map_err(said)?;
+            let rows = machines::try_load().await.map_err(said)?;
+            home.sandbox.as_ref() == Some(id)
+                || bases.iter().any(|b| b.sandbox.as_ref() == Some(id) || b.kept.as_ref() == Some(id))
+                || rows.iter().any(|s| s.byo.as_deref() == Some(p.byo_mark(id).as_str()))
+        }
+    })
+}
+
+/// Dray's own image, its save cut off: kept once it is there, since it was
+/// sealed before and is made only once. One that never comes is forgotten.
+async fn keep_image(c: &Conn, note: Note, age: i64) {
+    let _one = PREPARING.of(c.account).lock_owned().await;
+    let kept = match c.snapshot_state(IMAGE_NAME).await {
+        Ok(Snap::Ready) => edit_home(c.account, |h| h.image = Some(IMAGE_NAME.into())).await.is_ok(),
+        Ok(Snap::Failed(_)) => c.delete_snapshot(IMAGE_NAME).await.is_ok(),
+        Ok(Snap::Missing) => age > 60 * 60,
+        _ => false,
+    };
+    if kept {
+        note.forget().await;
+    }
 }
 
 /// How often a sandbox whose answer got lost is asked for: over an hour, well
@@ -384,10 +447,11 @@ const LOST_ASKS: u32 = 16;
 /// A sandbox or snapshot made on the reader's account that no file here names
 /// yet. Dropped before it is [`Loose::kept`], by a failure or a cancel, it is
 /// deleted, or it would bill the reader with nothing here that knows of it.
-/// [`Busy`] all along, so a restart can't land before either.
+/// [`Busy`] all along, so a restart can't land before either, and noted, so a
+/// crash can.
 #[derive(Debug)]
 #[must_use = "dropped, what it names is deleted"]
-struct Loose(Option<(Conn, Thing, Busy)>);
+struct Loose(Option<(Conn, Thing, Busy, Option<Note>)>);
 
 #[derive(Debug)]
 enum Thing {
@@ -396,23 +460,35 @@ enum Thing {
 }
 
 impl Loose {
-    fn sandbox(c: &Conn, id: &str) -> Loose {
-        Loose(Some((c.clone(), Thing::Sandbox(id.to_string()), Busy::start())))
+    fn noted(c: &Conn, thing: Thing, note: Option<Note>) -> Loose {
+        Loose(Some((c.clone(), thing, Busy::start(), note)))
     }
 
-    fn snapshot(c: &Conn, name: &str) -> Loose {
-        Loose(Some((c.clone(), Thing::Snapshot(name.to_string()), Busy::start())))
+    /// Something already made, noted where that can be written: it goes
+    /// either way.
+    async fn made(c: &Conn, thing: Thing) -> Loose {
+        let busy = Busy::start();
+        let noted = match &thing {
+            Thing::Sandbox(id) => Noted::Sandbox(id.clone()),
+            Thing::Snapshot(name) => Noted::Snapshot(name.clone()),
+        };
+        let note = Note::new(c.account, noted).await.inspect_err(|e| eprintln!("[byo {}] couldn't note {thing:?}: {e}", c.account.id()));
+        Loose(Some((c.clone(), thing, busy, note.ok())))
     }
 
-    /// Something names it now.
+    /// Something names it now. Its note goes after, and one a crash leaves is
+    /// told by that name ([`let_go`]).
     fn kept(mut self) {
-        self.0 = None;
+        let note = self.0.take().and_then(|(.., note)| note);
+        if let (Some(note), Ok(runtime)) = (note, tokio::runtime::Handle::try_current()) {
+            runtime.spawn(note.forget());
+        }
     }
 }
 
 impl Drop for Loose {
     fn drop(&mut self) {
-        let Some((c, thing, busy)) = self.0.take() else { return };
+        let Some((c, thing, busy, note)) = self.0.take() else { return };
         // None as the process exits, when nothing could be sent anyway.
         let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
         runtime.spawn(async move {
@@ -422,11 +498,10 @@ impl Drop for Loose {
             for round in 0..288 {
                 let gone = match &thing {
                     Thing::Sandbox(id) => delete_soon(&c, id).await,
-                    // Twice: a save cut off as it was asked for may land
-                    // after the first.
+                    // For twenty minutes: a save cut off as it was asked for
+                    // may land after the first.
                     Thing::Snapshot(name) => match c.delete_snapshot(name).await {
-                        Ok(()) => round > 0,
-                        Err(e) if e.not_found() => round > 0,
+                        Ok(()) => round >= 4,
                         Err(e) => {
                             eprintln!("[byo {}] could not delete snapshot {name}: {e}", c.account.id());
                             false
@@ -434,6 +509,9 @@ impl Drop for Loose {
                     },
                 };
                 if gone {
+                    if let Some(note) = note {
+                        note.forget().await;
+                    }
                     return;
                 }
                 busy.take();
@@ -1005,8 +1083,9 @@ async fn image(c: &Conn, step: &(impl Fn(&str) + Sync)) -> Result<String, String
         }
     }
     step("Preparing sandbox");
-    prepare_image(c).await?;
+    let note = prepare_image(c).await?;
     edit_home(c.account, |h| h.image = Some(IMAGE_NAME.into())).await?;
+    note.forget().await;
     Ok(IMAGE_NAME.into())
 }
 
@@ -1034,7 +1113,7 @@ fn stock(p: Provider) -> &'static str {
 /// Makes Dray's image in the reader's account: a stock sandbox runs Dray's
 /// own cloud-image.sh detached, ten minutes or more, then is sealed with no
 /// login on it, saved as [`IMAGE_NAME`] and deleted.
-async fn prepare_image(c: &Conn) -> Result<(), String> {
+async fn prepare_image(c: &Conn) -> Result<Note, String> {
     let size = c.account.default_size();
     let (begun, loose) = match begin_with(c, Source::Image(stock(c.account.provider)), "dray-image", size, Vec::new()).await {
         Ok(made) => made,
@@ -1052,8 +1131,10 @@ async fn prepare_image(c: &Conn) -> Result<(), String> {
             return Err("Couldn't ready Dray's image to save.".into());
         }
         c.delete_snapshot(IMAGE_NAME).await?;
+        let note = Note::new(c.account, Noted::Image).await?;
         ask_to_save(c, &id, IMAGE_NAME).await?;
-        saved_snapshot(c, IMAGE_NAME).await
+        saved_snapshot(c, IMAGE_NAME).await?;
+        Ok(note)
     }
     .await;
     if delete_soon(c, &id).await {
@@ -3142,12 +3223,16 @@ async fn start(c: Conn, repo: String, job: BaseJob, work: Work) -> Result<BoatBa
     if fresh {
         clear_logs(p, &repo).await;
     }
+    // One an earlier job left goes now, not on the next minute.
+    let last = match &base.sandbox {
+        Some(id) => Some(Loose::made(&c, Thing::Sandbox(id.clone())).await),
+        None => None,
+    };
     let started = edit_base(p, &repo, |b| {
         b.status = BaseStatus::Building;
         b.job = Some(job);
         b.steps = steps;
-        // One an earlier job left goes now, not on the next minute.
-        drop(b.sandbox.take().map(|id| Loose::sandbox(&c, &id)));
+        b.sandbox.take_if(|id| base.sandbox.as_ref() == Some(id));
         b.error = None;
         b.cancelled_at = None;
         if fresh {
@@ -3158,6 +3243,7 @@ async fn start(c: Conn, repo: String, job: BaseJob, work: Work) -> Result<BoatBa
         }
     })
     .await?;
+    drop(last);
     let track = match &work {
         Work::Build { .. } => Track { job: SandboxJob::Build, phase: SandboxPhase::Sandbox, reason: None },
         Work::Dray { .. } => Track { job: SandboxJob::UpdateDray, phase: SandboxPhase::Sandbox, reason: None },
@@ -3327,7 +3413,7 @@ async fn base_sandbox(c: &Conn, repo: &str, base: &BoatBase, current: bool) -> R
     let name = format!("{repo} base");
     let from_home = format!("From {}", c.label());
     let made = if current && base.kept.is_some() {
-        fork(c, base.kept.as_deref().unwrap_or_default(), &size).await.map(|made| (made, FROM_BASE.to_string()))
+        fork(c, base.kept.as_deref().unwrap_or_default(), &size, false).await.map(|made| (made, FROM_BASE.to_string()))
     } else if current && base.snapshot.is_some() {
         let snapshot = base.snapshot.as_deref().unwrap_or_default();
         create(c, Source::Snapshot(snapshot), &name, &mint_token(), &size, false).await.map(|made| (made, FROM_BASE.to_string()))
@@ -3342,7 +3428,7 @@ async fn base_sandbox(c: &Conn, repo: &str, base: &BoatBase, current: bool) -> R
         // Where a fork needs its source up, the provider's module wakes it and
         // stops it again after. A sign-in starting meanwhile waits for that, or
         // it would lose the sandbox under it.
-        fork_home(c, home, &size).await.map(|made| (made, from_home.clone()))
+        fork(c, home, &size, true).await.map(|made| (made, from_home.clone()))
     } else {
         let image = image(c, &|_: &str| {}).await?;
         create(c, from_image(p.provider, &image), &name, &mint_token(), &size, false).await.map(|made| (made, FROM_IMAGE.to_string()))
@@ -3359,8 +3445,13 @@ async fn base_sandbox(c: &Conn, repo: &str, base: &BoatBase, current: bool) -> R
             return Err(Box::pin(size_refusal(c, &size, e)).await);
         }
     };
-    edit_base(p, repo, |b| drop(b.sandbox.replace(id.clone()).map(|old| Loose::sandbox(c, &old)))).await?;
+    let last = match base_of(&read_bases(p).await, repo).and_then(|b| b.sandbox.clone()) {
+        Some(id) => Some(Loose::made(c, Thing::Sandbox(id)).await),
+        None => None,
+    };
+    edit_base(p, repo, |b| b.sandbox = Some(id.clone())).await?;
     loose.kept();
+    drop(last);
     let awake = Awake::keep(c, &id);
     c.wait_running(&id, START).await?;
     if from == FROM_IMAGE || from == FROM_BASE && !current {
@@ -3879,7 +3970,8 @@ async fn save(c: &Conn, repo: &str, base: &BoatBase, id: &str, awake: Awake) -> 
     let mut loose = None;
     if c.keeps_snapshots().await {
         let name = p.snapshot_name(repo, &snapshot_tag());
-        let saving = Loose::snapshot(c, &name);
+        let note = Note::new(p, Noted::Snapshot(name.clone())).await?;
+        let saving = Loose::noted(c, Thing::Snapshot(name.clone()), Some(note));
         if ask_to_save(c, id, &name).await.inspect_err(|e| because(refusal_reason(e)))? {
             saved_snapshot(c, &name).await?;
             snapshot = Some(name);
@@ -3897,7 +3989,7 @@ async fn save(c: &Conn, repo: &str, base: &BoatBase, id: &str, awake: Awake) -> 
             if !delete_soon(c, id).await {
                 // The row names one: a second is this server's to delete.
                 match old_kept {
-                    Some(_) => drop(Loose::sandbox(c, id)),
+                    Some(_) => drop(Loose::made(c, Thing::Sandbox(id.into())).await),
                     None => old_kept = Some(id.to_string()),
                 }
             }
@@ -3928,14 +4020,19 @@ async fn record_save(
 ) -> Result<(), String> {
     let p = c.account;
     let now = now_rfc3339();
-    let mut old = None;
+    let old = base_of(&read_bases(p).await, repo).and_then(|b| b.snapshot.clone()).filter(|name| snapshot.as_ref() != Some(name));
+    // Before the row stops naming it. A note alone, never a `Loose`: should
+    // the row not be written, the last save is still the base.
+    let note = match &old {
+        Some(name) if *name != p.untagged_name(repo) => Note::new(p, Noted::Snapshot(name.clone())).await.ok(),
+        _ => None,
+    };
     let mut recorded = false;
     edit_base(p, repo, |b| {
         if b.sandbox.as_deref() != Some(id) || b.status != BaseStatus::Building {
             return;
         }
         recorded = true;
-        old = b.snapshot.take();
         b.status = BaseStatus::Ready;
         b.sandbox = left.clone();
         b.kept = snapshot.is_none().then(|| id.to_string());
@@ -3966,6 +4063,9 @@ async fn record_save(
     })
     .await?;
     if !recorded {
+        if let Some(note) = note {
+            note.forget().await;
+        }
         return Err(CANCELLED.into());
     }
     if let Some(loose) = loose {
@@ -3977,10 +4077,12 @@ async fn record_save(
     }
     // The last save goes only once the new one is recorded, so a failed save
     // leaves the base as it was. Failing to delete it costs storage, not the base.
-    if let Some(name) = old.filter(|name| snapshot.as_ref() != Some(name)) {
+    if let Some(name) = old {
         if let Err(e) = drop_snapshot(c, repo, &name).await {
             eprintln!("[byo {}] couldn't delete {repo}'s last base {name}, will try again: {e}", c.account.id());
-            drop(Loose::snapshot(c, &name));
+            drop(Loose::noted(c, Thing::Snapshot(name), note));
+        } else if let Some(note) = note {
+            note.forget().await;
         }
     }
     Ok(())
@@ -4564,7 +4666,7 @@ async fn start_machine(repo: String, p: Account, size: String, pinned: bool) -> 
     let mut from = saved_base(p, &repo).await;
     let made = loop {
         let made = match &from {
-            (Some(kept), _) => fork(&c, kept, &size).await.map(|(id, loose)| (Begun::made(id), loose)),
+            (Some(kept), _) => fork(&c, kept, &size, false).await.map(|(id, loose)| (Begun::made(id), loose)),
             (None, Some(snapshot)) => begin(&c, Source::Snapshot(snapshot), &format!("{repo} task"), &token, &size, true).await,
             (None, None) => {
                 let image = image(&c, &|_: &str| {}).await.inspect_err(|e| failed(SandboxPhase::Start, reason_of(e)))?;
@@ -4689,6 +4791,7 @@ fn holds(set: &'static Held, sandbox: &str) -> bool {
 
 /// One start's or wake's hold on its sandbox, let go however it ends: an
 /// aborted one drops it too. Two holds on one sandbox are two entries.
+#[derive(Debug)]
 struct Hold(&'static Held, String);
 
 impl Hold {
@@ -5481,6 +5584,7 @@ pub async fn watch(sink: crate::sink::Sink) {
     loop {
         every.tick().await;
         for c in conns().await {
+            settle_notes(&c).await;
             tend(&c).await;
             drop_left(&c).await;
             refresh_bases(&c).await;
@@ -5981,9 +6085,19 @@ timeout 5 sh -c 'printf "\r" > "$1"' _ "$p""#));
     /// its docs say its API answers: what one call writes the next reads, a
     /// snapshot and a fork carry the disk, a stopped sandbox wakes, and a
     /// delete is final. One test, since the fakes' addresses are process-wide.
+    #[cfg(unix)]
+    #[test]
+    fn every_provider_answers_the_seam() {
+        races::alone("byo_boat::tests::every_provider_answers_the_seam", seam);
+    }
+
+    #[cfg(not(unix))]
     #[tokio::test]
     async fn every_provider_answers_the_seam() {
-        let fake = fakes::start().await;
+        seam(fakes::start().await).await;
+    }
+
+    async fn seam(fake: fakes::Fake) {
         for (var, prefix) in [
             ("DRAY_BOAT_API", "boat"),
             ("DRAY_INSTABOX_API", "instabox"),
