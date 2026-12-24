@@ -55,8 +55,8 @@ pub fn key(id: &str) -> String {
 }
 
 enum Step {
-    /// The flag asks for the draft to be listed, and answered for, once it lands.
-    Save(Draft, bool),
+    /// A new draft carries the number its caller waits on, and is listed once it lands.
+    Save(Draft, Option<u64>),
     Delete(String),
     Read,
 }
@@ -71,6 +71,7 @@ pub struct Drafts {
     open: Option<String>,
     /// Autosaves waiting out their delay, by the ticket each was given.
     waiting: HashMap<String, u64>,
+    /// Counts autosaves and new drafts, so each is told from the last.
     ticket: u64,
     /// Unsaved edits to a draft the command line took away, kept in case a
     /// start that failed puts it back.
@@ -143,7 +144,7 @@ impl Drafts {
             if self.writes.contains_key(&draft.id) {
                 next.extend(local);
             } else if let Some(back) = self.parked.remove(&draft.id) {
-                self.enqueue(Step::Save(back.clone(), false));
+                self.enqueue(Step::Save(back.clone(), None));
                 next.push(back);
             } else if self.waiting.contains_key(&draft.id) {
                 next.push(local.unwrap_or(draft));
@@ -166,9 +167,14 @@ impl Store {
     /// caller empties the composer on that answer, so a failed write leaves
     /// the text where it was typed.
     pub fn save_draft(&mut self, draft: Draft) -> Vec<Effect> {
-        self.drafts.waiting.remove(&draft.id);
-        self.drafts.enqueue(Step::Save(draft, true));
-        self.next_draft_step()
+        let drafts = &mut self.drafts;
+        drafts.waiting.remove(&draft.id);
+        drafts.ticket += 1;
+        let ticket = drafts.ticket;
+        drafts.enqueue(Step::Save(draft, Some(ticket)));
+        let mut out = vec![Effect::Hold(ticket)];
+        out.extend(self.next_draft_step());
+        out
     }
 
     /// Edits an open draft, written once typing settles. A change to nothing
@@ -198,7 +204,7 @@ impl Store {
                 return Vec::new();
             };
             drafts.listed = drafts.held.clone();
-            drafts.enqueue(Step::Save(draft, false));
+            drafts.enqueue(Step::Save(draft, None));
             store.list_version += 1;
             store.next_draft_step()
         };
@@ -259,16 +265,16 @@ impl Store {
             let mut out = Vec::new();
             let landed = reply.is_ok();
             match step {
-                Step::Save(draft, list) => {
+                Step::Save(draft, ticket) => {
                     drafts.written(&draft.id);
-                    if list {
+                    if let Some(ticket) = ticket {
                         if landed {
                             let mut next = drafts.held.clone();
                             next.retain(|d| d.id != draft.id);
                             next.push(draft);
                             drafts.publish(next);
                         }
-                        out.push(Effect::Done(landed));
+                        out.push(Effect::Release(ticket, landed));
                     }
                 }
                 Step::Delete(id) => drafts.written(&id),

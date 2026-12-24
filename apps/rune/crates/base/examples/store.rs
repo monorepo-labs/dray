@@ -33,7 +33,7 @@ impl Driver {
             Read::Settled => ("list_session_index_items", json!({ "archived": true })),
             Read::Projects => ("list_projects", json!({})),
             Read::Bots => ("list_bots", json!({})),
-            Read::Previews | Read::Transcript(_) => return,
+            Read::Previews | Read::Agents | Read::Transcript(_) => return,
         };
         let (send, asked) = (self.send.clone(), self.store.asked());
         self.wire
@@ -62,7 +62,8 @@ impl Driver {
                 Effect::CleanupFailed { title, reason, .. } => println!("  {title} kept its worktree: {reason}"),
                 Effect::Keep(key, value) => println!("  keep {key} = {value}"),
                 Effect::Anew => {}
-                Effect::Done(landed) => println!("  landed: {landed}"),
+                Effect::Hold(_) => {}
+                Effect::Done(landed) | Effect::Release(_, landed) => println!("  landed: {landed}"),
             }
         }
     }

@@ -70,6 +70,10 @@ pub enum Effect {
     Anew,
     /// Whether the action landed: what to navigate or celebrate on. Said once per action.
     Done(bool),
+    /// Whoever runs this hears nothing until [`Effect::Release`] of the same
+    /// number, which another action may carry: the write waits its turn behind one.
+    Hold(u64),
+    Release(u64, bool),
 }
 
 /// The flags to write. `None` leaves one alone, so a click writes only its own.

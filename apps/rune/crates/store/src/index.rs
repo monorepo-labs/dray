@@ -44,7 +44,8 @@ pub(crate) struct Index {
     pub heard: HashSet<String>,
     /// Marked unread by hand, which looking at it must not undo.
     kept_unread: Option<String>,
-    /// Rows of open transcripts no list held has, a settled one opened from a link.
+    /// Rows no list held has: an open transcript's, a settled one opened from a
+    /// link, and one settled ahead of the settled list.
     pub strays: HashMap<String, SessionIndexItem>,
     /// Worktrees being removed, and for good once one is gone.
     pub removing: HashSet<String>,
@@ -134,7 +135,9 @@ impl Store {
             &mut self.sessions
         };
         let held = std::mem::take(side);
-        rows.extend(held.iter().filter(|i| server_of(&i.cwd) == server && moved(i)).cloned());
+        let strays = index.strays.values().filter(|i| i.archived == settled);
+        let newer = held.iter().chain(strays);
+        rows.extend(newer.filter(|i| server_of(&i.cwd) == server && moved(i)).cloned());
         *side = project::merge(&held, server, rows, |i| &i.cwd);
         for row in side.iter() {
             self.index.strays.remove(&row.session_id);
@@ -239,6 +242,7 @@ impl Store {
         let now = self.status_of(&item.session_id);
         if matches!((now, item.status), (Idle, Completed) | (Completed, Idle)) {
             self.statuses.insert(item.session_id.clone(), item.status);
+            self.unread_working.remove(&item.session_id);
         }
     }
 
@@ -268,7 +272,9 @@ impl Store {
                 Some(held) => *held = item,
                 None => home.push(item),
             },
-            None => self.keep_stray(item),
+            // For the settled list to take up once it is read: a read out now may
+            // have been answered before this.
+            None => drop(self.index.strays.insert(id, item)),
         }
     }
 
@@ -316,6 +322,7 @@ impl Store {
         self.queued.remove(id);
         self.secret_asks.remove(id);
         self.unread_working.remove(id);
+        self.picked.remove(id);
         self.index.strays.remove(id);
         self.index.titles.remove(id);
         self.list_version += 1;

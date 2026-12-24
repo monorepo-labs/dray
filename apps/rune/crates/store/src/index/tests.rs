@@ -293,6 +293,52 @@ fn a_settled_bot_chat_stays_in_the_history() {
 fn a_reconnect_reads_the_drafts_too() {
     let mut store = Store::default();
     let reads = store.event("live_state", &json!({ "asks": [], "tasks": [] }));
-    assert_eq!(reads, [Read::Sessions, Read::Projects, Read::Bots]);
+    assert_eq!(reads, [Read::Sessions, Read::Projects, Read::Bots, Read::Agents]);
     assert!(matches!(&store.outbox()[..], [Effect::Ask(ask)] if ask.cmd == "list_drafts"));
+}
+
+#[test]
+fn a_task_settled_while_the_settled_list_is_read_is_in_it() {
+    let mut store = store(&[row("a", json!({})), row("b", json!({}))]);
+    let asked = store.asked();
+    for id in ["a", "b"] {
+        store.event("session_changed", &row(id, json!({ "archived": true })));
+    }
+    // Answered before either was settled, and with a copy older than the event's.
+    let old = json!([row("b", json!({ "archived": true, "title": "Old" })), row("c", json!({ "archived": true }))]);
+    store.land_rows(LOCAL, true, old, asked);
+    let mut settled: Vec<_> = store.settled.iter().flatten().map(|i| i.title.as_str()).collect();
+    settled.sort();
+    assert_eq!(settled, ["a", "b", "c"]);
+}
+
+#[test]
+fn a_late_read_never_brings_a_deleted_chat_back() {
+    let mut store = store(&[row("a", json!({}))]);
+    let snapshot = || row("a", json!({ "events": [], "olderBefore": null }));
+    store.open("a");
+    store.event("session_deleted", &json!({ "sessionId": "a" }));
+    store.land_transcript("a", Ok(snapshot()));
+    store.land_older("a", Ok(json!({ "events": [], "olderBefore": null })));
+    assert!(store.chats.is_empty() && store.session("a").is_none());
+
+    // One only asked for may be refused, so its chat still loads.
+    let mut store = self::store(&[row("a", json!({}))]);
+    store.open("a");
+    store.delete("a");
+    store.land_transcript("a", Ok(snapshot()));
+    assert_eq!(store.chats["a"].load, crate::Load::Ready);
+}
+
+#[test]
+fn a_hidden_finish_never_waits_on_the_reader() {
+    let mut store = store(&[row("a", json!({})), row("sub", json!({ "hidden": true }))]);
+    for id in ["a", "sub"] {
+        store.event("session_status", &status(id, "completed"));
+    }
+    assert_eq!(store.status_of("a"), SessionStatus::Completed);
+    assert_eq!(store.status_of("sub"), SessionStatus::Idle);
+    let out = store.outbox();
+    let asked = run(&mut store, out, |_, _, _| Ok(Value::Null));
+    assert_eq!(asked, [r#"mark_session_read {"read":true,"sessionId":"sub"}"#]);
 }

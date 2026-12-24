@@ -83,6 +83,8 @@ pub fn run(
                     Effect::CleanupFailed { title, reason, .. } => format!("cleanup of {title}: {reason}"),
                     Effect::Keep(key, value) => format!("keep {key} {value}"),
                     Effect::Done(landed) => format!("done {landed}"),
+                    Effect::Hold(n) => format!("hold {n}"),
+                    Effect::Release(n, landed) => format!("release {n} {landed}"),
                     Effect::Read(read) => format!("read {read:?}"),
                     Effect::Ask(_) | Effect::Later(..) | Effect::Anew => unreachable!(),
                 });

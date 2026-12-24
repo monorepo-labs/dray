@@ -16,10 +16,10 @@ use crate::{Store, read};
 /// Bots as each machine last gave them, so one that drops keeps its own, drawn offline.
 pub(crate) type Kept = HashMap<String, Vec<Bot>>;
 
-/// Placed bots by their place, then the rest as listed.
-pub fn in_order(mut list: Vec<Bot>) -> Vec<Bot> {
-    list.sort_by_key(|b| b.order.unwrap_or(i64::MAX));
-    list
+/// `inOrder`: placed bots by their place, then the rest as listed. Stable, so a
+/// tie or a new bot keeps the place it came in.
+pub fn in_order(bots: &mut [Bot]) {
+    bots.sort_by_key(|b| b.order.unwrap_or(i64::MAX));
 }
 
 /// Every bot's place once `id` sits at `to`.
@@ -220,8 +220,8 @@ impl Store {
     pub fn rebuild_bots(&mut self) {
         let shown = self.servers.iter().filter(|s| s.on).map(|s| s.id.as_str());
         let all = std::iter::once(LOCAL).chain(shown);
-        let bots = all.filter_map(|id| self.kept.get(id)).flatten().cloned();
-        self.bots = in_order(bots.collect());
+        self.bots = all.filter_map(|id| self.kept.get(id)).flatten().cloned().collect();
+        in_order(&mut self.bots);
         self.list_version += 1;
     }
 
@@ -404,12 +404,13 @@ mod tests {
     #[test]
     fn placed_bots_lead_by_place_and_the_rest_keep_their_order() {
         let place = |id, order: Option<i64>| bot(id, id, json!({ "order": order }));
-        let list = in_order(vec![
+        let mut list = vec![
             place("new", None),
             place("b", Some(1)),
             place("old", None),
             place("a", Some(0)),
-        ]);
+        ];
+        in_order(&mut list);
         assert_eq!(
             list.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(),
             ["a", "b", "new", "old"]

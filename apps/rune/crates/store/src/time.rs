@@ -32,6 +32,22 @@ pub fn relative(stamp: &str, now: i64) -> String {
     }
 }
 
+/// A clock time still to come: "3:01 PM", with "tomorrow" or "on Mar 4" once
+/// it is not today. Calendar days, so 1 AM is tomorrow from 11 PM.
+pub fn reset(stamp: &str, now: i64) -> String {
+    let local = |ms| DateTime::from_timestamp_millis(ms).map(|t| t.with_timezone(&Local));
+    let (Ok(at), Some(now)) = (DateTime::parse_from_rfc3339(stamp), local(now)) else {
+        return String::new();
+    };
+    let at = at.with_timezone(&Local);
+    let time = at.format("%-I:%M %p");
+    match (at.date_naive() - now.date_naive()).num_days() {
+        ..=0 => time.to_string(),
+        1 => format!("{time} tomorrow"),
+        _ => format!("{time} on {}", at.format("%b %-d")),
+    }
+}
+
 /// Whether both fall on one local calendar day: 11pm is yesterday by 1am.
 pub fn same_day(stamp: &str, now: i64) -> bool {
     let local = |ms: i64| DateTime::from_timestamp_millis(ms).map(|t| t.with_timezone(&Local).date_naive());
@@ -41,6 +57,24 @@ pub fn same_day(stamp: &str, now: i64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reset_names_the_day_only_past_today() {
+        let local = |s: &str| {
+            let t = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap();
+            t.and_local_timezone(Local).unwrap().fixed_offset()
+        };
+        let now = local("2026-03-04 23:00").timestamp_millis();
+        for (at, want) in [
+            ("2026-03-04 23:30", "11:30 PM"),
+            ("2026-03-04 22:00", "10:00 PM"),
+            ("2026-03-05 01:01", "1:01 AM tomorrow"),
+            ("2026-03-06 12:00", "12:00 PM on Mar 6"),
+        ] {
+            assert_eq!(reset(&local(at).to_rfc3339(), now), want);
+        }
+        assert_eq!(reset("soon", now), "");
+    }
 
     #[test]
     fn relative_steps_through_its_units() {

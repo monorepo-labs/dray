@@ -57,6 +57,7 @@ fn app(more: &[(&str, Result<Value, &str>)]) -> (App, Log) {
     for id in ["a", "b"] {
         app.store.open(id);
     }
+    app.window_focus(true, &mut Tx::default());
     (app, log)
 }
 
@@ -82,16 +83,16 @@ fn a_turn_ending_in_front_of_the_reader_is_read_and_no_other_event_reads_it() {
     status(&mut app, "b", "completed");
     assert!(log.take().is_empty());
 
-    app.focus(false, &mut Tx::default());
+    app.window_focus(false, &mut Tx::default());
     status(&mut app, "a", "completed");
     assert!(log.take().is_empty(), "nobody is looking");
-    app.focus(true, &mut Tx::default());
+    app.window_focus(true, &mut Tx::default());
     assert_eq!(log.take(), ["mark_session_read a"]);
 
     app.nav.page = Page::Settings;
     status(&mut app, "a", "completed");
     assert_eq!(log.take(), ["mark_session_read a"], "settings lie over it");
-    app.nav.page = Page::NewTask;
+    app.act(Action::Go(Page::NewTask), &mut Tx::default());
     status(&mut app, "a", "completed");
     assert!(log.take().is_empty(), "left for the new task");
 }
@@ -107,7 +108,7 @@ fn a_read_mark_that_fails_says_nothing() {
 #[test]
 fn an_error_follows_the_reader_nowhere_but_over_the_pages() {
     let ask = |app: &mut App| {
-        let place = app.place();
+        let place = app.moves;
         move |app: &mut App| {
             app.carry(
                 vec![Effect::FailHere("no".into())],
@@ -132,7 +133,7 @@ fn an_error_follows_the_reader_nowhere_but_over_the_pages() {
     assert!(log.take().is_empty(), "back, but they had left");
 
     let fail = ask(&mut app);
-    app.nav.page = Page::NewTask;
+    app.act(Action::Go(Page::NewTask), &mut Tx::default());
     fail(&mut app);
     assert!(log.take().is_empty());
 }
@@ -149,4 +150,34 @@ fn a_refused_settle_says_why_and_that_it_did_not_land() {
         &mut Tx::default(),
     );
     assert_eq!(log.take(), ["set_session_flags a", "said busy", "landed false"]);
+}
+
+#[test]
+fn a_task_left_for_the_new_task_keeps_its_mark_under_settings() {
+    let (mut app, log) = app(&[("mark_session_read", Ok(Value::Null))]);
+    app.open("a");
+    app.act(Action::Go(Page::NewTask), &mut Tx::default());
+    assert_eq!(app.nav.session, None);
+    app.act(Action::Go(Page::Settings), &mut Tx::default());
+    status(&mut app, "a", "completed");
+    app.see_open();
+    assert!(log.take().is_empty(), "nobody saw it finish");
+}
+
+#[test]
+fn a_draft_save_answers_whoever_asked_behind_another_write() {
+    let (mut app, log) = app(&[("save_draft", Ok(Value::Null))]);
+    let draft = |id: &str| serde_json::from_value(json!({ "id": id, "prompt": id })).expect("a draft");
+    // The first is still out, so the second waits its turn.
+    let first = app.store.save_draft(draft("one"));
+    let second = app.store.save_draft(draft("two"));
+    for (name, save) in [("two", second), ("one", first)] {
+        let heard = log.clone();
+        app.run_then(
+            save,
+            move |_, landed, _| heard.put(format!("{name} {landed}")),
+            &mut Tx::default(),
+        );
+    }
+    assert_eq!(log.take(), ["save_draft ", "one true", "save_draft ", "two true"]);
 }

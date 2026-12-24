@@ -64,11 +64,11 @@ fn a_draft_is_listed_only_once_it_is_on_disk() {
     let mut store = store(&[]);
     let effects = store.save_draft(draft("a", "one"));
     let (_, said) = run(&mut store, effects, |_, _, _| Err("disk full".into()));
-    assert_eq!(said, ["done false", "fail: disk full"]);
+    assert_eq!(said, ["hold 1", "release 1 false", "fail: disk full"]);
     assert!(prompts(&store).is_empty());
     let effects = store.save_draft(draft("a", "one"));
     let (_, said) = run(&mut store, effects, |_, _, _| Ok(Value::Null));
-    assert_eq!(said, ["done true"]);
+    assert_eq!(said, ["hold 2", "release 2 true"]);
     assert_eq!(prompts(&store), [("a", "one")]);
 }
 
@@ -154,4 +154,18 @@ fn a_draft_left_empty_goes_and_one_being_sent_does_not() {
     assert_eq!(only(store.open_draft(Some("a"))).cmd, "delete_draft");
     assert_eq!(prompts(&store), [("a", "one")]);
     assert!(store.open_draft(None).is_empty(), "it has text");
+}
+
+#[test]
+fn each_save_answers_for_itself_whoever_carried_it() {
+    let mut store = store(&[]);
+    let mut first = store.save_draft(draft("a", "one"));
+    let second = store.save_draft(draft("b", "two"));
+    assert!(matches!(second[..], [Effect::Hold(2)]), "waiting its turn");
+    assert!(matches!(first.remove(0), Effect::Hold(1)));
+    let after = only(first).answer(&mut store, Err("disk full".into()));
+    let (calls, said) = run(&mut store, after, |_, _, _| Ok(Value::Null));
+    assert_eq!(calls.len(), 1);
+    assert_eq!(said, ["release 1 false", "fail: disk full", "release 2 true"]);
+    assert_eq!(prompts(&store), [("b", "two")]);
 }
