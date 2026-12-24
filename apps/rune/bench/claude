@@ -11,8 +11,8 @@ use JSON::PP;
 use Time::HiRes qw(time);
 
 my $args = join ' ', @ARGV;
-if ($args =~ /--version/) { print "2.1.330 (Claude Code)\n"; exit }
-if ($args =~ /--help/) { print "Usage: claude [options]\n"; exit }
+if (grep { $_ eq '--version' } @ARGV) { print "2.1.330 (Claude Code)\n"; exit }
+if (grep { $_ eq '--help' } @ARGV) { print "Usage: claude [options]\n"; exit }
 exit 0 unless $args =~ /stream-json/;
 my ($id) = $args =~ /--(?:session-id|resume)[ =](\S+)/;
 $id //= '00000000-0000-4000-8000-000000000000';

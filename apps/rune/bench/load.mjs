@@ -184,6 +184,11 @@ async function connect() {
   const heard = { events: 0, bytes: 0 };
   let next = 0;
   await new Promise((up, down) => {
+    ws.onclose = () => {
+      const gone = new Error("the server closed the connection");
+      down(gone);
+      for (const done of waiting.values()) done(gone);
+    };
     ws.onopen = () => ws.send(JSON.stringify({ v: 1, token }));
     ws.onerror = () => down(new Error("no server"));
     ws.onmessage = ({ data }) => {
@@ -218,7 +223,9 @@ const mark = path.join(root, "set-up");
 async function start() {
   if (!server) throw new Error("name the server: --server <dray|dray-serve>");
   if (serverPid(root)) throw new Error(`already running on ${root}`);
-  if (fs.existsSync(data) && !fs.existsSync(mark)) throw new Error(`${root} is not a home this bench made`);
+  // The window helpers are built into a new home before its first start.
+  const has = fs.existsSync(root) ? fs.readdirSync(root).filter((f) => !["xbench", "macwin"].includes(f)) : [];
+  if (has.length && !fs.existsSync(mark)) throw new Error(`${root} holds other things (${has.slice(0, 3).join(", ")}): name an empty folder`);
   write(mark, "");
   // The bots go whole, so the server makes its own again, whose row the clicks count on.
   for (const old of [path.join(data, "sessions"), path.join(data, "queued"), path.join(data, "bots"), repo]) fs.rmSync(old, { recursive: true, force: true });

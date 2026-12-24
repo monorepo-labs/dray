@@ -206,9 +206,12 @@ function drive([x, y], [px, py, w, h], steps) {
   if (front().idle + 2 < (Date.now() - acted) / 1000 && acted > began) throw new Error("somebody is using the Mac");
   const said = execFileSync(path.join(root, "macwin"), ["drive", x + px, y + py, w, h].map(String), { input: steps.join("\n") + "\n", encoding: "utf8", env: benchEnv(root), maxBuffer: 1 << 26 });
   acted = Date.now();
-  return said.split("\n").filter(Boolean).map((l) => l.split(" ")).map(([t, what, arg]) => ({ t: Number(t), what, arg }))
+  const log = said.split("\n").filter(Boolean).map((l) => l.split(" ")).map(([t, what, arg]) => ({ t: Number(t), what, arg }))
     // A frame is heard of after it is shown, so a key may be printed before it.
     .sort((a, b) => a.t - b.t);
+  const [ours, end] = [log.findLast((e) => e.what === "in"), log.findLast((e) => e.what === "idle")];
+  if (ours && Number(end.arg) + 200 < end.t - ours.t) throw new Error("somebody used the Mac meanwhile: take it again");
+  return log;
 }
 const began = Date.now();
 

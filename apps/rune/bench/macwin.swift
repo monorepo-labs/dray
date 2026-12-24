@@ -180,6 +180,7 @@ case "drive":
         default: fail("no step \(step[0])")
         }
     }
+    say(ms(), "idle \(Int(idle() * 1000))")
     fflush(stdout)
     exit(0)
 case "window":

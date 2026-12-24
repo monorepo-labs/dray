@@ -144,8 +144,12 @@ const spread = (xs) => (xs.length ? { median: ms(at(xs, 0.5)), p95: ms(at(xs, 0.
 /** From an input to the first frame, and to the frame after which the watched part stayed as it ended. */
 function settled(log) {
   const from = log.findLast((e) => e.what === "in").t;
-  const frames = log.filter((e) => e.what === "frame" && e.t >= from);
+  const before = log.findLast((e) => e.what === "frame" && e.t < from)?.arg;
+  const all = log.filter((e) => e.what === "frame" && e.t >= from);
+  // The row under the pointer is drawn first, with the watched part as it was.
+  const frames = all.slice(Math.max(0, all.findIndex((f) => f.arg !== before)));
   const last = frames.at(-1)?.arg;
+  if (last === undefined || last === before) throw new Error("the click changed nothing in the watched part");
   let when;
   for (const f of frames.toReversed()) {
     if (f.arg !== last) break;
