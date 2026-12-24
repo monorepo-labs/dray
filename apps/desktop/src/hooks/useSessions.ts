@@ -914,6 +914,10 @@ const handleSelectBranch = async (target: string) => {
 };
 
 const selectedSession = selectedSessionId ? sessions.find((s) => s.sessionId === selectedSessionId) ?? null : null;
+/// The row a session outside the loaded index was opened from, a settled task's
+/// most often: what the screen draws while its transcript is out, or for good
+/// where its machine can't be reached.
+const [knownRow, setKnownRow] = useState<SessionIndexItem | null>(null);
 
 // Dedupes against the queued array, not the render snapshot: two fast clicks
 // both miss an `existing` check made before their `await`, and would otherwise
@@ -1930,6 +1934,7 @@ const handleSelectSessionIndexItem = async (sessionId: string, known?: SessionIn
   // `known` stands in for a row the index has not heard of yet: a chat just
   // started on another machine lands there a beat after its id comes back,
   // and opened before that the composer kept its own agent and model.
+  if (known) setKnownRow(known);
   const indexItem = sessionIndexItems.find((i) => i.sessionId === sessionId) ?? known;
   if (indexItem) {
     restoreSessionControls(indexItem);
@@ -4612,6 +4617,6 @@ const contextUsage: { used: number; max: number } | null = (() => {
   return used !== null && max !== null ? { used, max } : null;
 })();
 
-return {harness, setHarness, sessions, selectedSessionId, selectedSession, sessionIndexItems: shownIndexItems, statusBySession, unreadWorking, askingSessions, archivedShown, archivedRequested: showArchived, setShowArchived, models, refreshModels, reloadModels, seedFxModels, loadingModels, modelId, effort, fast, setFast, fastNote, permissionMode, projects: orderedProjects, projectPath, branches, branch, useWorktree, worktreeBranch, setWorktreeBranch, refreshBranches, busy, backgroundTasks, liveTaskIds, tasksBySession, servingBySession, contextUsage, error, setError, handleModelChange, setPermissionMode, handleAttachProject, handleSelectProject, handleRemoveProject, setProjectSpace, setProjectRunsOn, moveProject, retagSpace, canAnnounce, handleSelectBranch, pendingBranch: pendingSwitch?.branch ?? null, confirmBranchSwitch, cancelBranchSwitch, setUseWorktree, handleSendMsg, handleInterrupt, handleStopTask, queuedMessages, handleCancelQueued, handleRespondPermission, handleAnswerQuestions, handleSelectSessionIndexItem, handleNewSession, handleNewBotSession, restoreDraftControls, markSessionUnread, setSessionFlags, forkSession, unlinkIssue, detachSession, attachSession, deleteSession, removeWorktree, ensureLoaded, prefetchTranscript, setNeighbours, dropNeighbours, setOnScreen, setCrewSeen, paneState, indexSide, navGen, activeServer, botServer, setBotServer};
+return {harness, setHarness, sessions, selectedSessionId, selectedSession, knownRow, sessionIndexItems: shownIndexItems, statusBySession, unreadWorking, askingSessions, archivedShown, archivedRequested: showArchived, setShowArchived, models, refreshModels, reloadModels, seedFxModels, loadingModels, modelId, effort, fast, setFast, fastNote, permissionMode, projects: orderedProjects, projectPath, branches, branch, useWorktree, worktreeBranch, setWorktreeBranch, refreshBranches, busy, backgroundTasks, liveTaskIds, tasksBySession, servingBySession, contextUsage, error, setError, handleModelChange, setPermissionMode, handleAttachProject, handleSelectProject, handleRemoveProject, setProjectSpace, setProjectRunsOn, moveProject, retagSpace, canAnnounce, handleSelectBranch, pendingBranch: pendingSwitch?.branch ?? null, confirmBranchSwitch, cancelBranchSwitch, setUseWorktree, handleSendMsg, handleInterrupt, handleStopTask, queuedMessages, handleCancelQueued, handleRespondPermission, handleAnswerQuestions, handleSelectSessionIndexItem, handleNewSession, handleNewBotSession, restoreDraftControls, markSessionUnread, setSessionFlags, forkSession, unlinkIssue, detachSession, attachSession, deleteSession, removeWorktree, ensureLoaded, prefetchTranscript, setNeighbours, dropNeighbours, setOnScreen, setCrewSeen, paneState, indexSide, navGen, activeServer, botServer, setBotServer};
 
 }

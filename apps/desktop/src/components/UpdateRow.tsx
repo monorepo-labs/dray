@@ -41,6 +41,7 @@ export default function UpdateRow({
   // Nothing found, and a hand-triggered check waiting on or reporting that.
   // Still nothing at all for the scheduled check, which is the common case and
   // asked no question.
+  const failure = updateFailure(manual);
   if (!status) {
     if (manual === "idle") return null;
     return (
@@ -50,6 +51,8 @@ export default function UpdateRow({
         {manual === "up_to_date" && note(<Check className="size-4 shrink-0" />, "Up to date")}
         {manual === "failed" &&
           note(<TriangleAlert className="size-4 shrink-0" />, "Couldn't check for updates")}
+        {/* The offer a failed install was for can go while the failure stays. */}
+        {failure && note(<TriangleAlert className="size-4 shrink-0" />, failure)}
       </Footer>
     );
   }
@@ -100,13 +103,11 @@ export default function UpdateRow({
     </Button>
   );
 
-  // Over the button, not instead of it: the downloaded update is still held, so
-  // pressing again is the cure for one of the two failures and harmless for the
-  // other.
-  const failure = updateFailure(manual);
-
   return (
     <Footer>
+      {/* Over the button, not instead of it: the downloaded update is still
+          held, so pressing again is the cure for one of the two failures and
+          harmless for the other. */}
       {failure && note(<TriangleAlert className="size-4 shrink-0" />, failure)}
       {blocked || iconOnly ? (
         <Tooltip>

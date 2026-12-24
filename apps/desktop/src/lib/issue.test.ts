@@ -6,6 +6,7 @@ import {
   insertIssue,
   filterIssues,
   groupIssues,
+  bareIssueTag,
   issueSpan,
   issueTag,
   parseIdentifier,
@@ -14,6 +15,19 @@ import {
   trackerOf,
 } from "@/lib/issue";
 import type { Issue, IssueStateKind } from "@/types/events";
+
+describe("bareIssueTag", () => {
+  const at = (text: string) => issueSpan(text, text.length);
+
+  it("holds Return only on a bare # whose list is up and empty", () => {
+    expect(bareIssueTag(at("fix #"), true, 0)).toBe(true);
+    expect(bareIssueTag(at("fix #"), true, 3)).toBe(false);
+    // Escape puts the list away, and Return sends again.
+    expect(bareIssueTag(at("fix #"), false, 0)).toBe(false);
+    expect(bareIssueTag(at("border #ff0000"), true, 0)).toBe(false);
+    expect(bareIssueTag(at("fix it"), true, 0)).toBe(false);
+  });
+});
 
 describe("issueSpan", () => {
   it("opens on a tag the caret is inside", () => {

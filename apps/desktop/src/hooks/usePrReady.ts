@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 
 import { type NoticeKind, pushNotice } from "@/hooks/useNotices";
-import { readyToMerge, readyTransitions, sessionBranch } from "@/lib/pr";
+import { readyToAnnounce, readyTransitions, sessionBranch } from "@/lib/pr";
 import { viewedElsewhere } from "@/lib/presence";
 import { playNotification } from "@/lib/sound";
 import type { PrMark, SessionIndexItem } from "@/types/events";
@@ -61,7 +61,7 @@ export function usePrReady({ sessions, prFor, canAnnounce }: Args) {
     // merge leaves every other open PR in the project reading for a window.
     const observed = sessions.flatMap((session) => {
       const mark = prFor(session.projectPath, sessionBranch(session));
-      return mark ? [[session.sessionId, readyToMerge(mark)] as const] : [];
+      return mark ? [[session.sessionId, readyToAnnounce(mark)] as const] : [];
     });
 
     const { next, became } = readyTransitions(wasReady.current, observed);

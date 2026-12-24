@@ -11,6 +11,7 @@
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -32,6 +33,16 @@ struct Run {
 }
 
 static RUN: Mutex<Option<Run>> = Mutex::new(None);
+
+/// How many times a sign-in was cancelled. One starting, or checking a code,
+/// is out of [`RUN`] where [`cancel`] can't reach it, so it reads this and
+/// ends itself.
+static CANCELS: AtomicU64 = AtomicU64::new(0);
+const CANCELLED: &str = "The sign-in was cancelled.";
+
+fn cancels() -> u64 {
+    CANCELS.load(Ordering::SeqCst)
+}
 
 const URL_WAIT: Duration = Duration::from_secs(30);
 
@@ -294,6 +305,21 @@ fn put(agent: Agent, run: Run) {
     *AGENT.lock().unwrap() = Some(agent);
 }
 
+/// [`put`], unless a cancel found nothing here while `run` was out: looked
+/// for on both sides, as one can land in between.
+fn put_unless_cancelled(agent: Agent, run: Run, since: u64) -> Result<()> {
+    if cancels() != since {
+        end(Some((agent, run)));
+        bail!(CANCELLED);
+    }
+    put(agent, run);
+    if cancels() != since {
+        end(take());
+        bail!(CANCELLED);
+    }
+    Ok(())
+}
+
 /// The `gh` to sign in: never Dray Cloud's shim, which hands a run the
 /// machine's own token and would have `gh` refuse to log in over it.
 async fn real_gh() -> Option<PathBuf> {
@@ -320,11 +346,12 @@ async fn binary(agent: Agent) -> Option<PathBuf> {
 /// type there for a device flow.
 pub async fn start(agent: String) -> Result<LoginStart, String> {
     let agent = Agent::parse(&agent).map_err(|e| e.to_string())?;
+    let since = cancels();
     let bin = binary(agent).await.ok_or_else(|| format!("{} isn't installed here.", agent.label()))?;
-    tokio::task::spawn_blocking(move || start_blocking(agent, &bin)).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))
+    tokio::task::spawn_blocking(move || start_blocking(agent, &bin, since)).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))
 }
 
-fn start_blocking(agent: Agent, bin: &std::path::Path) -> Result<LoginStart> {
+fn start_blocking(agent: Agent, bin: &std::path::Path, since: u64) -> Result<LoginStart> {
     end(take());
     // Wide, so the link is never wrapped across lines.
     let pair = native_pty_system()
@@ -382,8 +409,11 @@ fn start_blocking(agent: Agent, bin: &std::path::Path) -> Result<LoginStart> {
             picked = true;
         }
         if let Some(start) = ready(agent, &raw) {
-            put(agent, run);
-            return Ok(start);
+            return put_unless_cancelled(agent, run, since).map(|()| start);
+        }
+        if cancels() != since {
+            end(Some((agent, run)));
+            bail!(CANCELLED);
         }
         if run.child.try_wait().ok().flatten().is_some() || Instant::now() > deadline {
             let words = last_words(&plain(&raw), None, agent);
@@ -400,10 +430,11 @@ pub async fn finish(code: String) -> Result<(), String> {
     if code.is_empty() || code.len() > 2000 || code.chars().any(char::is_control) {
         return Err("That isn't a sign-in code.".into());
     }
-    tokio::task::spawn_blocking(move || finish_blocking(&code)).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))
+    let since = cancels();
+    tokio::task::spawn_blocking(move || finish_blocking(&code, since)).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))
 }
 
-fn finish_blocking(code: &str) -> Result<()> {
+fn finish_blocking(code: &str, since: u64) -> Result<()> {
     let (agent, mut run) = take().ok_or_else(|| anyhow!("The sign-in ended. Start again."))?;
     if !agent.takes_code() {
         put(agent, run);
@@ -420,6 +451,10 @@ fn finish_blocking(code: &str) -> Result<()> {
 
     let deadline = Instant::now() + CODE_WAIT;
     loop {
+        if cancels() != since {
+            end(Some((agent, run)));
+            bail!(CANCELLED);
+        }
         let text = plain(&run.out.lock().unwrap()[before..]);
         if let Some(words) = refusal(&text) {
             end(Some((agent, run)));
@@ -455,6 +490,7 @@ pub async fn wait() -> Result<bool, String> {
 
 fn wait_blocking() -> Result<bool> {
     let deadline = Instant::now() + POLL;
+    let since = cancels();
     loop {
         let Some((agent, mut run)) = take() else {
             bail!("The sign-in ended. Start again.");
@@ -468,7 +504,7 @@ fn wait_blocking() -> Result<bool> {
             let text = plain(&run.out.lock().unwrap());
             bail!("{}", last_words(&text, None, agent));
         }
-        put(agent, run);
+        put_unless_cancelled(agent, run, since)?;
         if Instant::now() > deadline {
             return Ok(false);
         }
@@ -496,6 +532,7 @@ fn signed_in(agent: Agent) {
 
 /// Ends a sign-in the reader walked away from.
 pub async fn cancel() {
+    CANCELS.fetch_add(1, Ordering::SeqCst);
     let _ = tokio::task::spawn_blocking(|| end(take())).await;
 }
 
@@ -503,16 +540,56 @@ pub async fn cancel() {
 mod tests {
     use super::*;
 
+    /// Closing the sign-in while it starts, or while its code is checked, ends
+    /// the login: both hold it out of [`RUN`], where a cancel found nothing
+    /// and left it running.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cancel_ends_a_login_that_is_starting_or_checking_a_code() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("dray-login-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let login = |name: &str, body: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\necho $$ > {}/{name}.pid\n{body}", dir.display())).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let link = "echo https://claude.com/cai/oauth/authorize?code=true\n";
+        let gone = |name: &str| {
+            let pid = std::fs::read_to_string(dir.join(format!("{name}.pid"))).unwrap();
+            !std::process::Command::new("kill").args(["-0", pid.trim()]).stderr(std::process::Stdio::null()).status().unwrap().success()
+        };
+        let cancelled = async |job: tokio::task::JoinHandle<Result<()>>| {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            cancel().await;
+            let ended = tokio::time::timeout(Duration::from_secs(5), job).await.expect("still running").unwrap();
+            assert_eq!(ended.unwrap_err().to_string(), CANCELLED);
+        };
+
+        let checking = login("checking", &format!("{link}read code\nsleep 60\n"));
+        start_blocking(Agent::Claude, &checking, cancels()).unwrap();
+        let since = cancels();
+        cancelled(tokio::task::spawn_blocking(move || finish_blocking("a-code", since))).await;
+        assert!(gone("checking"));
+
+        let starting = login("starting", "sleep 60\n");
+        let since = cancels();
+        cancelled(tokio::task::spawn_blocking(move || start_blocking(Agent::Claude, &starting, since).map(drop))).await;
+        assert!(gone("starting"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Runs the real `claude auth login` in an empty home: a link comes back,
     /// and a made-up code is refused rather than waited on.
     #[test]
     #[ignore = "runs claude auth login"]
     fn a_made_up_code_is_refused_by_claude() {
         let bin = PathBuf::from(std::env::var("CLAUDE_BIN").unwrap());
-        let start = start_blocking(Agent::Claude, &bin).unwrap();
+        let start = start_blocking(Agent::Claude, &bin, cancels()).unwrap();
         assert!(start.url.contains("oauth/authorize"), "{}", start.url);
         let t = Instant::now();
-        let err = finish_blocking("not-a-real-code#state").unwrap_err().to_string();
+        let err = finish_blocking("not-a-real-code#state", cancels()).unwrap_err().to_string();
         eprintln!("refused in {:?}: {err}", t.elapsed());
     }
 
@@ -548,7 +625,7 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let gh = rt.block_on(real_gh()).expect("gh");
         let started = Instant::now();
-        let start = start_blocking(Agent::Gh, &gh);
+        let start = start_blocking(Agent::Gh, &gh, cancels());
         eprintln!("gh answered after {:?}: {}", started.elapsed(), start.as_ref().map_or_else(|e| format!("{e:#}"), |s| s.url.clone()));
         end(take());
         assert!(start.unwrap().code.is_some());
@@ -561,7 +638,7 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         assert!(rt.block_on(crate::issues::github::account()).is_err(), "start signed out");
         let gh = rt.block_on(real_gh()).expect("gh");
-        let start = start_blocking(Agent::Gh, &gh).unwrap();
+        let start = start_blocking(Agent::Gh, &gh, cancels()).unwrap();
         eprintln!("enter {} at {}", start.code.unwrap(), start.url);
         let deadline = Instant::now() + Duration::from_secs(14 * 60);
         while !wait_blocking().unwrap() {

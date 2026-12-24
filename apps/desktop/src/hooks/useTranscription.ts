@@ -7,7 +7,8 @@ import { useServers } from "@/lib/servers";
 import { playDictationSound } from "@/lib/sound";
 import type { DownloadProgress, ServerInfo, TranscribeOutcome, TranscriptionStatus } from "@/types/events";
 
-/// How far each in-flight download has got, keyed by model id.
+/// How far each in-flight download has got, keyed by model id. One carrying an
+/// `error` is over, and stays until the next try so its row can say why.
 export type Downloads = Record<string, { received: number; total: number; error?: string }>;
 
 /// One machine's transcription, as last read: its status, or why it could not
@@ -53,7 +54,9 @@ export function useTranscriptionSettings(active: boolean) {
       // over SSH, or before Settings last closed — draws its bar too.
       setDownloads((prev) => {
         const mine = { ...(prev[server] ?? {}) };
-        for (const d of status.downloads) mine[d.modelId] ??= { received: d.received, total: d.total };
+        for (const d of status.downloads) {
+          if (!mine[d.modelId] || mine[d.modelId].error) mine[d.modelId] = { received: d.received, total: d.total };
+        }
         for (const id of Object.keys(mine)) {
           if (status.installed.includes(id)) delete mine[id];
         }
@@ -80,7 +83,7 @@ export function useTranscriptionSettings(active: boolean) {
       const server = e.server;
 
       setDownloads((prev) => {
-        // A finished, failed or cancelled download stops being an entry rather
+        // A finished or cancelled download stops being an entry rather
         // than becoming a completed one — the row reads its state from
         // `installed`, and a lingering 100% bar would sit over a model that is
         // already downloaded.
@@ -89,9 +92,10 @@ export function useTranscriptionSettings(active: boolean) {
         // being complete, so its closing event counts as *less* than total and
         // was read here as ordinary progress — putting the row back at 0% and
         // stuck offering Cancel for a task that had already gone.
-        if (error || cancelled || received >= total) return without(prev, server, modelId);
+        if (!error && (cancelled || received >= total)) return without(prev, server, modelId);
 
-        return { ...prev, [server]: { ...(prev[server] ?? {}), [modelId]: { received, total } } };
+        const at = error ? { received, total, error } : { received, total };
+        return { ...prev, [server]: { ...(prev[server] ?? {}), [modelId]: at } };
       });
 
       if (error) console.error(`downloading ${modelId} on ${server} failed`, error);
@@ -117,7 +121,8 @@ export function useTranscriptionSettings(active: boolean) {
         await invoke("download_transcription_model", { modelId }, server);
       } catch (e) {
         console.error("download failed", e);
-        setDownloads((prev) => without(prev, server, modelId));
+        const failed = { received: 0, total: 1, error: String(e) };
+        setDownloads((prev) => ({ ...prev, [server]: { ...(prev[server] ?? {}), [modelId]: failed } }));
       }
 
       await refresh(server);
