@@ -5,6 +5,12 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64 = "0.23"
+dray_core.workspace = true
+rune.workspace = true
+tokio.workspace = true
+ui-base.workspace = true
+ui-text.workspace = true
 
 [lints]
 workspace = true

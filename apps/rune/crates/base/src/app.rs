@@ -29,6 +29,9 @@ pub struct Nav {
     pub session: Option<String>,
     pub view: View,
     pub panel: Option<PanelTab>,
+    /// Counts the times a task came on screen. What a row holds only while its
+    /// chat is up is kept under this: a row scrolled away unmounts as well.
+    pub visit: u64,
     /// Settings is up, on this tab. It covers the window and changes nothing
     /// under it, so closing it goes back to what was there.
     pub settings: Option<&'static str>,
@@ -305,11 +308,6 @@ impl App {
         parts.iter().fold(host, |host, p| p.window(host, self))
     }
 
-    pub(crate) fn tick(&mut self, tx: &mut Tx) -> bool {
-        let parts = self.parts;
-        parts.iter().fold(false, |drew, p| p.tick(self, tx) | drew)
-    }
-
     /// Tells every part something this machine noticed, as an event of the server's.
     pub fn emit(&mut self, name: &str, payload: Value, tx: &mut Tx) {
         let parts = self.parts;
@@ -358,6 +356,7 @@ impl App {
             }
             Action::OpenSettings(tab) => self.nav.settings = Some(tab),
             Action::OpenFile { .. } => self.nav.view = View::Files,
+            Action::ShowIssue { .. } => self.nav.panel = Some(PanelTab::Issue),
             // Told rather than asked: nobody has to care.
             Action::FileRead { .. } | Action::TabClosed { .. } => {}
             Action::Lies(..) | Action::PagePointer(_) | Action::WindowShown(_) => {}
@@ -504,6 +503,8 @@ impl App {
 
     /// Selects a session, reads its transcript if it is not held, and clears its unread mark.
     pub fn open(&mut self, id: &str) {
+        let here = matches!(self.nav.page, Page::Task | Page::Settings) && self.nav.session.as_deref() == Some(id);
+        self.nav.visit += u64::from(!here);
         self.nav.page = Page::Task;
         self.nav.settings = None;
         self.nav.new_bot = None;
@@ -663,6 +664,12 @@ impl App {
         if self.store.seen(id) {
             self.send("mark_session_read", json!({ "sessionId": id, "read": true }));
         }
+    }
+
+    pub(crate) fn frame(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let parts = self.parts;
+        // Not `any`: every part's clock runs, whichever asks for a redraw.
+        parts.iter().fold(false, |redraw, p| p.frame(clock, self, tx) | redraw)
     }
 
     /// Tells every part that pull requests were read again.
