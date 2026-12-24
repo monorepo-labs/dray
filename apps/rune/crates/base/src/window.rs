@@ -1,7 +1,7 @@
 use std::sync::{LazyLock, OnceLock};
 
 use dray_core::store::home_override;
-use rune::{App as Host, AppSpec, Cx, El, FontSmoothing, SystemMaterial, Titlebar, col, el};
+use rune::{App as Host, AppSpec, Cx, El, FontSmoothing, SystemMaterial, Titlebar, WindowPointerKind, col, el};
 use ui_theme::{fade, shell};
 
 use crate::{Action, App, Cover, Part, Place, Prefs, WindowFacts, holiday};
@@ -62,6 +62,12 @@ pub fn run(parts: &'static [&'static dyn Part]) {
     let mut app = App::live(parts, prefs, &host);
     holiday::check(&mut app);
     let host = app.window_hooks(host);
+    let pointer = host.handle();
+    let host = host.on_window_pointer(move |e| {
+        if e.kind() == WindowPointerKind::Up {
+            pointer.update(|app, tx| app.released(tx));
+        }
+    });
     let clock = host.handle();
     std::thread::spawn(move || {
         loop {
@@ -108,6 +114,20 @@ fn draws_in_software(cx: &Cx<App>) -> Option<bool> {
     ANSWER.get().copied()
 }
 
+/// The frame, or Settings over it. The frame is hidden there rather than gone,
+/// so every transcript and draft is where it was left.
+fn page(app: &App) -> El {
+    let frame = app.draw(Place::Frame).unwrap_or_else(el);
+    let settings = app.nav.settings_open().then(|| app.draw(Place::Settings)).flatten();
+    let layer = |key: &str, e: El| col().key(key).w_full().h_full().child(e);
+    let hidden = settings.is_some();
+    col()
+        .w_full()
+        .h_full()
+        .child(layer("app", frame).hidden(hidden))
+        .children(settings.map(|e| layer("settings", e)))
+}
+
 pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
     let zoom = app.zoom() as f32;
     cx.zoom(zoom);
@@ -142,7 +162,7 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         Some(((w, h), draw)) => Some(el().key("stage").size(w, h).child(draw(app))),
         None if cover == Some(Cover::Instead) => None,
         None => {
-            let frame = app.draw(Place::Frame).unwrap_or_else(el);
+            let frame = page(app);
             // The same shape covered or not: a new parent would mount the app
             // afresh, and every list in it would lose its place.
             let frame = el().key("app").w_full().h_full().child(frame);
