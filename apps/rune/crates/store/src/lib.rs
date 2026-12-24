@@ -17,6 +17,7 @@ pub mod project;
 mod project_acts;
 pub mod space;
 pub mod split;
+pub mod terminals;
 pub mod tick;
 pub mod time;
 
@@ -33,7 +34,9 @@ pub use acts::{Ask, Effect, Flags, Origin};
 pub use chat::{Chat, Load, Streaming};
 pub use drafts::{Draft, Drafts};
 pub use index::Server;
+pub use path::LOCAL;
 pub use project_acts::{BranchList, Branches};
+pub use terminals::{TermTab, Terminals};
 
 /// Turns a transcript opens with. React's `FIRST_MOUNT`.
 pub const FIRST_TURNS: u32 = 8;
@@ -91,6 +94,8 @@ pub struct Store {
     pub serving: HashMap<String, Vec<u16>>,
     /// Sessions whose finished turn was still unread when the next one started.
     pub unread_working: HashSet<String>,
+    /// Each row's terminal tabs.
+    pub terminals: Terminals,
     /// Moves with anything the sidebar draws.
     pub list_version: u64,
     statuses: HashMap<String, SessionStatus>,
