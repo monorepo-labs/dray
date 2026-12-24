@@ -1,5 +1,7 @@
 use std::sync::mpsc;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use dray_proto::{BrowserAction, Locator};
 
 use super::*;
@@ -13,10 +15,25 @@ struct Fake {
     /// DevTools calls it was told not to answer.
     unanswered: Vec<Done>,
     hang: BTreeSet<i32>,
+    /// Tabs whose document a whole-page picture has moved.
+    moved: BTreeSet<i32>,
+    /// How big a page says it is.
+    size: HashMap<i32, String>,
+    /// What befalls a tab at its nth picture from here.
+    trouble: HashMap<i32, (u32, Trouble)>,
     next: i32,
 }
 
 type Work = Box<dyn FnOnce(&mut Fake) + Send>;
+
+#[derive(Clone, Copy)]
+enum Trouble {
+    /// The engine never answers it.
+    Lost,
+    Refused,
+    /// It is answered, and then the tab has another document.
+    Left,
+}
 
 /// What the verbs did, and a way onto the thread that does it.
 struct World {
@@ -190,8 +207,38 @@ impl Pages for Fake {
         if self.hang.contains(&id) {
             return self.unanswered.push(done);
         }
+        if method == "Page.captureScreenshot"
+            && let Some((left, trouble)) = self.trouble.get_mut(&id)
+        {
+            *left -= 1;
+            let trouble = *trouble;
+            if *left == 0 {
+                self.trouble.remove(&id);
+                match trouble {
+                    Trouble::Lost => return self.unanswered.push(done),
+                    Trouble::Refused => return done(Err("no".into())),
+                    Trouble::Left => drop(self.moved.remove(&id)),
+                }
+            }
+        }
+        let script = params["expression"].as_str().unwrap_or_default().to_string();
+        let value = |v: Value| Ok(json!({ "result": { "value": v } }));
         done(match method {
-            "Page.captureScreenshot" => Ok(json!({ "data": "aGk=" })),
+            "Page.captureScreenshot" => Ok(json!({ "data": TWO_BY_TWO })),
+            "Runtime.evaluate" if script.contains("const close = ") => {
+                self.moved.insert(id);
+                self.say(id, "opened");
+                value(json!(true))
+            }
+            "Runtime.evaluate" if script.contains("mark.close()") => {
+                self.say(id, "closed");
+                value(json!(self.moved.remove(&id)))
+            }
+            "Runtime.evaluate" if script.contains("scrollHeight") && script.contains("across") => {
+                value(json!({ "width": 4, "height": 4, "screen": 2, "across": 2, "down": 2 }))
+            }
+            "Runtime.evaluate" if script.starts_with("[innerWidth") => value(json!(self.size.get(&id))),
+            "Runtime.evaluate" if script.contains("mark.move(") => value(json!(self.moved.contains(&id))),
             // Where a click finds its element.
             "Runtime.evaluate" if params["expression"].as_str().unwrap().contains("elementFromPoint") => {
                 Ok(json!({ "result": { "value": { "x": 4, "y": 5 } } }))
@@ -200,7 +247,17 @@ impl Pages for Fake {
         });
     }
 
+    /// The page only says so later, as a real one does.
     fn lay_out(&mut self, id: i32, size: Option<Size>) {
+        self.size.entry(id).or_insert_with(|| "pane".into());
+        let jobs = WORLD.jobs.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(120));
+            let said = size.map_or("pane".into(), |s| format!("{}x{}", s.width, s.height));
+            let _ = jobs.send(Box::new(move |fake| {
+                fake.size.insert(id, said);
+            }));
+        });
         self.say(
             id,
             match size {
@@ -222,6 +279,10 @@ impl Pages for Fake {
         self.tabs.retain(|t| t.session != session);
     }
 }
+
+/// A PNG of a 2×2 screen.
+const TWO_BY_TWO: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4nGMQAAMGBTAAAAaeASF4FLjKAAAAAElFTkSuQmCC";
 
 fn session() -> String {
     uuid::Uuid::new_v4().to_string()
@@ -330,8 +391,10 @@ fn a_screenshot_is_taken_behind_the_frame_on_screen() {
         },
     )
     .unwrap();
-    assert_eq!(std::fs::read(path).unwrap(), b"hi");
-    let (live, said): (Vec<_>, Vec<_>) = WORLD.said(id).into_iter().partition(|s| s.starts_with("live"));
+    assert_eq!(std::fs::read(path).unwrap(), STANDARD.decode(TWO_BY_TWO).unwrap());
+    // How often it asks whether the page has its new size is no matter.
+    let said = WORLD.said(id).into_iter().filter(|s| s != "Runtime.evaluate");
+    let (live, said): (Vec<_>, Vec<_>) = said.partition(|s| s.starts_with("live"));
     let want = [
         "hold true",
         "size 390x844@1",
@@ -394,9 +457,11 @@ fn a_page_the_pane_is_waking_is_waited_for() {
 fn a_new_page_takes_back_a_capture_the_old_one_held() {
     let s = session();
     let id = WORLD.tab(&s, |_| {});
-    WORLD.with(move |fake| fake.hang.insert(id));
+    WORLD.with(move |fake| fake.trouble.insert(id, (1, Trouble::Lost)));
     let gone = async {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        while pictures(id) < 1 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         navigated(id);
     };
     let shot = BrowserAction::Screenshot {
@@ -495,4 +560,152 @@ fn a_page_still_waking_reads_as_loading() {
     let s = session();
     let id = WORLD.tab(&s, |t| t.waking = true);
     assert!(tab_state(id).unwrap().2);
+}
+
+const WHOLE: BrowserAction = BrowserAction::Screenshot { path: None, full: true };
+
+/// How many pictures the engine was asked for.
+fn pictures(id: i32) -> usize {
+    let said = WORLD.said(id);
+    said.iter().filter(|s| *s == "Page.captureScreenshot").count()
+}
+
+fn is_moved(id: i32) -> bool {
+    WORLD.with(move |fake| fake.moved.contains(&id))
+}
+
+#[test]
+fn a_page_wider_than_the_screen_is_pictured_whole_and_put_back() {
+    let s = session();
+    let id = WORLD.tab(&s, |_| {});
+    let path = step(&s, WHOLE).unwrap();
+    let png = std::fs::read(path).unwrap();
+    // One to settle the size, then two across and two down.
+    assert_eq!((&png[16..24], pictures(id)), (&[0, 0, 0, 4, 0, 0, 0, 4][..], 5));
+    assert!(!is_moved(id));
+}
+
+#[test]
+fn a_whole_page_picture_that_fails_puts_the_page_back() {
+    let s = session();
+    let id = WORLD.tab(&s, |_| {});
+    WORLD.with(move |fake| fake.trouble.insert(id, (3, Trouble::Refused)));
+    assert_eq!(step(&s, WHOLE), Err("no".into()));
+    assert_eq!(pictures(id), 3);
+    assert!(!is_moved(id));
+}
+
+#[test]
+fn a_whole_page_picture_stops_at_a_page_it_did_not_open() {
+    let s = session();
+    let id = WORLD.tab(&s, |_| {});
+    WORLD.with(move |fake| fake.trouble.insert(id, (3, Trouble::Left)));
+    assert_eq!(step(&s, WHOLE), Err("the page navigated mid-capture".into()));
+    assert_eq!(pictures(id), 3);
+}
+
+#[test]
+fn a_navigation_ends_a_whole_page_picture_and_what_it_was_waiting_on() {
+    let s = session();
+    let id = WORLD.tab(&s, |_| {});
+    WORLD.with(move |fake| fake.trouble.insert(id, (2, Trouble::Lost)));
+    let gone = async {
+        while pictures(id) < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        navigated(id);
+    };
+    let (answer, ()) = VERBS.block_on(async { tokio::join!(verb(&s, WHOLE), gone) });
+    assert_eq!(answer, Err("the page navigated mid-capture".into()));
+    let closed = || WORLD.said(id).iter().any(|s| s == "closed");
+    // The verb is answered at once, and the capture ends beside it.
+    for _ in 0..50 {
+        if closed() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(closed() && !is_moved(id));
+    assert_eq!(pictures(id), 2);
+}
+
+#[test]
+fn a_navigation_before_a_picture_starts_still_ends_it() {
+    let s = session();
+    let id = WORLD.tab(&s, |_| {});
+    let shot = full::begin(id);
+    full::stop(id);
+    let answer = VERBS.block_on(full::capture(shot));
+    assert_eq!(answer, Err("the page navigated mid-capture".into()));
+    assert_eq!(pictures(id), 0);
+}
+
+#[test]
+fn a_picture_ending_late_leaves_the_next_one_be() {
+    let s = session();
+    let id = WORLD.tab(&s, |_| {});
+    let old = full::begin(id);
+    let new = full::begin(id);
+    let ended = VERBS.block_on(full::capture(old));
+    assert!(ended.is_err());
+    assert!(VERBS.block_on(full::capture(new)).is_ok());
+}
+
+/// Does `before`, settles a session with a tab and a profile, does `then`, and
+/// answers whether the profile outlives the purge.
+fn keeps_profile(before: impl FnOnce(&str), then: impl FnOnce(&str)) -> bool {
+    let s = session();
+    WORLD.tab(&s, |_| {});
+    let profile = browser_dir().join(&s);
+    std::fs::create_dir_all(&profile).unwrap();
+    before(&s);
+    close_session(&s);
+    then(&s);
+    std::thread::sleep(PURGE_AFTER * 3);
+    profile.exists()
+}
+
+#[test]
+fn a_settled_tasks_profile_goes_unless_it_opened_a_page_again() {
+    assert!(!keeps_profile(|_| {}, |_| {}));
+    let on_its_way = |s: &str| {
+        let session = s.to_string();
+        let open = move |fake: &mut Fake| {
+            std::thread::sleep(Duration::from_millis(50));
+            fake.add(&session, "https://a.test/");
+        };
+        WORLD.jobs.send(Box::new(open)).unwrap();
+    };
+    assert!(!keeps_profile(on_its_way, |_| {}));
+    let again = |s: &str| {
+        let id = WORLD.tab(s, |_| {});
+        WORLD.with(move |fake| fake.close(id));
+    };
+    assert!(keeps_profile(|_| {}, again));
+}
+
+#[test]
+fn a_page_is_laid_out_once_it_says_so() {
+    let s = session();
+    let id = WORLD.tab(&s, |_| {});
+    WORLD.with(move |fake| fake.size.insert(id, "pane".into()));
+    let says = move || WORLD.with(move |fake| fake.size[&id].clone());
+    let lay = |size: Option<Size>| {
+        let (tx, rx) = mpsc::channel();
+        let since = Instant::now();
+        lay_out(id, size, move |_| tx.send(()).unwrap());
+        rx.recv().unwrap();
+        since.elapsed()
+    };
+    let phone = Some(Size {
+        width: 390,
+        height: 844,
+        scale: 1.0,
+    });
+    lay(phone);
+    assert_eq!(says(), "390x844");
+    // Already that size, so nothing to wait for.
+    assert!(lay(phone) < Duration::from_millis(100));
+    lay(None);
+    assert_eq!(says(), "pane");
 }

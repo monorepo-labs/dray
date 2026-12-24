@@ -48,8 +48,15 @@ static SEEN: LazyLock<Mutex<HashMap<i32, Instant>>> = LazyLock::new(Default::def
 static REVEALED: Mutex<BTreeSet<i32>> = Mutex::new(BTreeSet::new());
 /// Tabs told to stay live, so each is told once.
 static LIVE: Mutex<BTreeSet<i32>> = Mutex::new(BTreeSet::new());
+/// Tabs being laid out, which one asleep never is.
+static LAYING: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+/// The size each tab is laid out at, where it is not the pane's.
+static LAID: LazyLock<Mutex<HashMap<i32, Size>>> = LazyLock::new(Default::default);
 /// The tab each open shot holds a frame of.
 static HELD: LazyLock<Mutex<HashMap<u64, i32>>> = LazyLock::new(Default::default);
+
+/// Settled sessions whose profile is due its second removal, by which settle.
+static PURGES: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
 
 static VERBS: LazyLock<Runtime> = LazyLock::new(|| {
     tokio::runtime::Builder::new_multi_thread()
@@ -67,7 +74,7 @@ const ANSWER: Duration = Duration::from_secs(10);
 const DISCARD_AFTER: Duration = Duration::from_secs(30 * 60);
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
 /// Long enough for Chromium's closing writes to land.
-const PURGE_AFTER: Duration = Duration::from_secs(5);
+const PURGE_AFTER: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 5000 });
 
 fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(|e| e.into_inner())
@@ -134,10 +141,15 @@ pub fn refresh(pages: &dyn Pages) -> bool {
             }
         }
     }
+    // One opened since makes the profile its own again, whether or not it stays.
+    for tab in now.iter().filter(|t| was(t.id).is_none()) {
+        held(&PURGES).remove(&tab.session);
+    }
     let live: BTreeSet<i32> = now.iter().filter(|t| !t.discarded).map(|t| t.id).collect();
     // Before `LIVE`, or `sync_live` could put back a tab only just discarded.
     *held(&TABS) = now;
     held(&LIVE).retain(|id| live.contains(id));
+    held(&LAID).retain(|id, _| live.contains(id));
     true
 }
 
@@ -146,6 +158,7 @@ pub fn refresh(pages: &dyn Pages) -> bool {
 pub fn navigated(tab: i32) {
     let _on = VERBS.enter();
     automation::navigated(tab);
+    full::stop(tab);
 }
 
 /// A page wrote to its console, or threw.
@@ -160,18 +173,29 @@ pub fn close_session(session: &str) {
     automation::drop_recording(session);
     let held_tabs = !tabs_of(session).is_empty();
     let session = session.to_string();
-    let closing = session.clone();
-    post(move |pages| pages.close_session(&closing));
+    post(move |pages| {
+        pages.close_session(&session);
+        // Before the purge is noted, or a tab still on its way in would cancel it.
+        refresh(pages);
+        if held_tabs {
+            purge_later(session);
+        }
+    });
     let _ = relayout();
-    if held_tabs {
-        VERBS.spawn(async move {
-            tokio::time::sleep(PURGE_AFTER).await;
-            // One opened since has made the folder its own again.
-            if tabs_of(&session).is_empty() {
-                automation::delete_profile(&session);
-            }
-        });
-    }
+}
+
+fn purge_later(session: String) {
+    static SETTLES: AtomicU64 = AtomicU64::new(0);
+    let settle = SETTLES.fetch_add(1, Ordering::Relaxed);
+    held(&PURGES).insert(session.clone(), settle);
+    VERBS.spawn(async move {
+        tokio::time::sleep(PURGE_AFTER).await;
+        let due = held(&PURGES).get(&session) == Some(&settle);
+        if due {
+            held(&PURGES).remove(&session);
+            automation::delete_profile(&session);
+        }
+    });
 }
 
 // What `automation.rs` reads.
@@ -274,9 +298,10 @@ fn relayout() -> Result<(), String> {
 fn sync_live() {
     let mut live = held(&LIVE);
     let revealed = held(&REVEALED).clone();
+    let laying = held(&LAYING).clone();
     let tabs: Vec<i32> = held(&TABS).iter().filter(|t| !t.discarded).map(|t| t.id).collect();
     for id in tabs {
-        let want = revealed.contains(&id) || automation::off_pane(id);
+        let want = revealed.contains(&id) || laying.contains(&id) || automation::off_pane(id);
         let changed = if want { live.insert(id) } else { live.remove(&id) };
         if changed {
             post(move |pages| pages.keep_live(id, want));
@@ -346,23 +371,53 @@ fn send_cdp(id: i32, call: i32, mut message: Value) -> Result<(), String> {
     let waiting = Waiting(id, call);
     let done = move |reply: Reply| waiting.answer(reply);
     match method.as_str() {
-        "Emulation.setDeviceMetricsOverride" => {
-            let size = size_of(&params);
-            post(move |pages| {
-                pages.lay_out(id, size);
-                done(Ok(json!({})));
-            });
-        }
-        "Emulation.clearDeviceMetricsOverride" => post(move |pages| {
-            pages.lay_out(id, None);
-            done(Ok(json!({})));
-        }),
+        "Emulation.setDeviceMetricsOverride" => lay_out(id, size_of(&params), done),
+        "Emulation.clearDeviceMetricsOverride" => lay_out(id, None, done),
         "Page.captureScreenshot" if params["captureBeyondViewport"] == true => {
-            VERBS.spawn(async move { done(full::capture(id).await) });
+            let shot = full::begin(id);
+            VERBS.spawn(async move { done(full::capture(shot).await) });
         }
         _ => post(move |pages| pages.cdp(id, &method, params, Box::new(done))),
     }
     Ok(())
+}
+
+/// Lays a page out and answers once it is, as Chromium does its own override. The
+/// size reaches a page with a later frame, and one put to sleep before that, by
+/// another task's verb ending say, would keep the old one.
+fn lay_out(id: i32, size: Option<Size>, done: impl FnOnce(Reply) + Send + 'static) {
+    /// Longer than any frame takes, for a page that stays as it is.
+    const LATEST: Duration = Duration::from_millis(500);
+    let same = {
+        let mut laid = held(&LAID);
+        let before = match size {
+            Some(size) => laid.insert(id, size),
+            None => laid.remove(&id),
+        };
+        before == size
+    };
+    VERBS.spawn(async move {
+        const NOW: &str = "[innerWidth, innerHeight, devicePixelRatio].join()";
+        let read = async || tokio::time::timeout(LATEST, automation::eval(id, NOW)).await.ok()?.ok();
+        held(&LAYING).push(id);
+        sync_live();
+        let before = if same { None } else { read().await };
+        post(move |pages| pages.lay_out(id, size));
+        if before.is_some() {
+            let since = Instant::now();
+            while since.elapsed() < LATEST && read().await == before {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        {
+            let mut laying = held(&LAYING);
+            if let Some(at) = laying.iter().position(|l| *l == id) {
+                laying.swap_remove(at);
+            }
+        }
+        sync_live();
+        done(Ok(json!({})));
+    });
 }
 
 /// A DevTools call the engine has. Dropped unanswered, as when the engine died
