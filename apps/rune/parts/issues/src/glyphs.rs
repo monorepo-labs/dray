@@ -18,9 +18,11 @@ pub fn chip(edge: Color) -> El {
         .border(1.0, edge)
 }
 
-/// Someone's initial, where React puts their picture over it.
+/// Someone's picture, over their initial until it loads.
 pub fn person(look: &Theme, who: &IssuePerson, size: f32) -> El {
-    faces::person(look, &who.name, size).shrink_by(0.0).a11y_hidden()
+    faces::person_photo(look, &who.name, size, who.avatar.as_deref())
+        .shrink_by(0.0)
+        .a11y_hidden()
 }
 
 /// "Today", "Yesterday", then "Mar 4", with the year once it stops being obvious.

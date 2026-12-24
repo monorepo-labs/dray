@@ -16,16 +16,15 @@ use crate::start::{self, Act, Button as Which, act_of};
 
 /// A bot's face as its owner drew it, or the one its id gives it.
 pub fn face(app: &App, bot: &Bot, size: f32) -> El {
-    let own = bot.avatar.as_ref();
-    let avatar = own.map_or_else(
-        || faces::Avatar::seeded(&bot.id),
-        |a| faces::Avatar {
-            shape: a.shape.clone(),
-            hue: a.hue as f32,
-            colour: a.colour.clone(),
-        },
-    );
-    faces::bot_face(app.look(), &avatar, size, faces::Mood::Idle).shrink_by(0.0)
+    let own = bot.avatar.as_ref().map(|a| faces::Avatar {
+        shape: a.shape.clone(),
+        hue: a.hue as f32,
+        colour: a.colour.clone(),
+    });
+    faces::Face::new(&bot.id, own.as_ref())
+        .size(size)
+        .el(app.look())
+        .shrink_by(0.0)
 }
 
 /// Whether a row's buttons must stay up: one is running or saying how it went,
