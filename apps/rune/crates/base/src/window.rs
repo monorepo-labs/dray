@@ -60,6 +60,12 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     cx.no_focus_rescue();
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));
+    // Tab stops at every button, as in the React app. A click focuses one too,
+    // but for WebKit on a Mac, where Return must still reach a waiting card.
+    cx.web_focus();
+    if cfg!(target_os = "macos") {
+        cx.keyboard_focus_only();
+    }
     let over = app.draw_all(Place::Overlay);
     let (body, over) = match app.stage {
         Some(((w, h), draw)) => (el().key("stage").size(w, h).child(draw(app)).children(over), Vec::new()),
