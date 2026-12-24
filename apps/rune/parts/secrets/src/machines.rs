@@ -6,7 +6,7 @@ use ui_base::cloud::boat_asleep;
 use ui_base::dray_core::vault::{Keeper, VaultState};
 use ui_base::icons::dray;
 use ui_base::{App, Reply, Value, error_text, json};
-use ui_vault::{LOCAL, Sealed, passphrase_problem, server_of_session, vault};
+use ui_vault::{LOCAL, Sealed, server_of_session, vault};
 
 /// Its saved secrets sit behind a passphrase nobody has typed yet.
 pub fn passphrase_locked(app: &App, server: &str) -> bool {
@@ -80,9 +80,4 @@ pub fn answer(
             land,
         );
     }
-}
-
-/// Whether a new passphrase and its repeat can be set.
-pub fn passphrase_ready(passphrase: &str, repeat: &str) -> bool {
-    passphrase_problem(passphrase, repeat).is_none()
 }

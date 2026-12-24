@@ -2,16 +2,18 @@
 
 use std::sync::Arc;
 
-use rune::{El, Tx, col, icon, row, text};
+use rune::{El, SecretInput, Tx, col, icon, row, secret_edit_access, text};
 use ui_base::icons::{hero, lucide};
-use ui_base::kit::{Button, Size, Variant};
-use ui_base::{App, fade, json, radius, type_};
-use ui_vault::{LOCAL, machine_label, read_missing, reset_vault, saved_elsewhere, seal_from, server_of_session};
+use ui_base::kit::{Button, FieldState, Size, Variant};
+use ui_base::{App, json, radius, type_};
+use ui_vault::{
+    LOCAL, machine_label, passphrase_input, read_missing, reset_vault, saved_elsewhere, seal_from, server_of_session,
+};
 
 use crate::ask::Ask;
 use crate::bits::{self, Input, Party, PipeIf, SM, pressed, state};
 use crate::choices::{VaultChoice, VaultPlace, vault_choices};
-use crate::machines::{self, passphrase_ready};
+use crate::machines;
 use crate::state::{Answer, Choice, Mode, Single, State, VaultRow, frame_key, mounted, takes_caret, unmounted};
 use crate::{machine_picker, vault_menu};
 
@@ -151,9 +153,9 @@ impl Read {
             !ask.saved_there() && here_unset
         };
         let pass_ready = if save_locked {
-            !card.unlock.text.is_empty()
+            !card.unlock.is_empty()
         } else {
-            !needs_passphrase || passphrase_ready(&card.new_pass.passphrase.text, &card.new_pass.repeat.text)
+            !needs_passphrase || card.new_pass.ready()
         };
         let mode = match () {
             () if card.resetting => Mode::Reset,
@@ -207,7 +209,7 @@ impl Read {
         !card.busy()
             && match self.mode {
                 Mode::Reset => false,
-                Mode::Locked => !card.unlock.text.is_empty(),
+                Mode::Locked => !card.unlock.is_empty(),
                 Mode::Paste => self.pass_ready && !card.value.text.trim().is_empty(),
                 Mode::Saved | Mode::Elsewhere => self.pass_ready,
             }
@@ -227,7 +229,7 @@ fn caret_key(id: &str, mode: Mode) -> Option<String> {
     let at = match mode {
         Mode::Paste => "value",
         Mode::Saved | Mode::Elsewhere => "main",
-        Mode::Locked => "unlock",
+        Mode::Locked => "unlock/text",
         Mode::Reset => return None,
     };
     Some(format!("secret/{id}/{at}"))
@@ -276,6 +278,15 @@ fn shown(app: &mut App, ask: &Ask, mode: Mode, tx: &mut Tx) {
     }
 }
 
+/// The card's chat became the one being read: its paste field takes the caret
+/// again, where a button only does as it comes up.
+pub fn read_again(app: &mut App, ask: &Ask, tx: &mut Tx) {
+    card(app, ask);
+    if Read::of(app, ask, &state(app).singles[&ask.id]).mode == Mode::Paste {
+        shown(app, ask, Mode::Paste, tx);
+    }
+}
+
 fn send(app: &mut App, ask: &Arc<Ask>, answer: Answer, _: &mut Tx) {
     let st = app.part_mut::<State>();
     st.single(&ask.id);
@@ -287,8 +298,8 @@ fn send(app: &mut App, ask: &Arc<Ask>, answer: Answer, _: &mut Tx) {
     let (opens, auto) = (read.opens(), c.auto);
     let passphrase = match answer {
         Answer::Decline => None,
-        _ if opens => Some(c.unlock.text.to_string()),
-        _ if read.needs_passphrase => Some(c.new_pass.passphrase.text.to_string()),
+        _ if opens => Some(c.unlock.expose_secret(str::to_string)),
+        _ if read.needs_passphrase => Some(c.new_pass.passphrase.expose_secret(str::to_string)),
         _ => None,
     };
     let from = read
@@ -415,18 +426,22 @@ fn reset(app: &mut App, ask: &Arc<Ask>) {
     });
 }
 
-/// Binds one of the card's fields, with Return answering the card.
-fn bind(ask: &Arc<Ask>, field: El, edit: impl for<'a> Fn(&'a mut Single) -> &'a mut rune::TextEdit + 'static) -> El {
-    let (of, sends) = (ask.clone(), ask.clone());
-    field
-        .on_edit(move |app: &mut App| edit(card(app, &of)))
-        .on_submit(move |app: &mut App, tx: &mut Tx| {
-            let st = app.part_mut::<State>();
-            st.single(&sends.id);
-            let c = &state(app).singles[&sends.id];
-            let answer = Read::of(app, &sends, c).answer();
-            send(app, &sends, answer, tx);
-        })
+/// Binds one of the card's passphrases, with Return answering the card.
+fn bind(ask: &Arc<Ask>, field: El, edit: impl for<'a> Fn(&'a mut Single) -> &'a mut SecretInput + 'static) -> El {
+    let of = ask.clone();
+    let field = field.on_secret_edit(secret_edit_access(move |app: &mut App| edit(card(app, &of))));
+    answers(ask, field)
+}
+
+fn answers(ask: &Arc<Ask>, field: El) -> El {
+    let ask = ask.clone();
+    field.on_submit(move |app: &mut App, tx: &mut Tx| {
+        let st = app.part_mut::<State>();
+        st.single(&ask.id);
+        let c = &state(app).singles[&ask.id];
+        let answer = Read::of(app, &ask, c).answer();
+        send(app, &ask, answer, tx);
+    })
 }
 
 /// The passphrase that opens a vault, typed again after a wrong one.
@@ -434,7 +449,7 @@ fn unlock_field(app: &App, ask: &Arc<Ask>, c: &Single, placeholder: &str) -> El 
     let of = ask.clone();
     bits::passphrase(
         app.look(),
-        format!("secret/{}/unlock", ask.id),
+        &format!("secret/{}/unlock", ask.id),
         ["Vault passphrase", placeholder],
         &c.unlock,
         c.wrong,
@@ -574,27 +589,31 @@ pub fn new_pass_fields(
     first: impl FnOnce(El) -> El,
     repeat: impl FnOnce(El) -> El,
 ) -> [El; 2] {
-    let differs = !pass.repeat.text.is_empty() && pass.passphrase.text != pass.repeat.text;
+    let state = FieldState {
+        invalid: pass.differs(),
+        disabled,
+        ..FieldState::default()
+    };
+    let again = passphrase_input(
+        app.look(),
+        &format!("{key}/repeat"),
+        &pass.repeat,
+        "Repeat",
+        state,
+        |e| repeat(e.label("Repeat passphrase")),
+    );
     [
         bits::passphrase(
             app.look(),
-            format!("{key}/new"),
+            &format!("{key}/new"),
             ["New vault passphrase", "New passphrase"],
             &pass.passphrase,
             false,
             disabled,
             first,
         ),
-        Input {
-            placeholder: "Repeat",
-            masked: true,
-            disabled,
-            invalid: differs,
-            ..Input::new(format!("{key}/repeat"), "Repeat passphrase", &pass.repeat)
-        }
-        .build(app.look(), repeat, None)
         // Its padding counts on the web, where the first field's wrapper has none.
-        .flex_basis(22.0),
+        again.grow(1.0).shrink().flex_basis(22.0),
     ]
 }
 
@@ -643,25 +662,16 @@ fn reset_rows(app: &App, ask: &Arc<Ask>, read: &Read, c: &Single, key: &str) -> 
         .child(text(count).font(SM).color(quiet));
     let busy = c.busy();
     let said = if c.reset_sending { "Resetting…" } else { "Reset vault" };
-    let white = rune::Color::WHITE;
-    let red = look.c.destructive;
     // Solid red: the vault reset is the one thing a card deletes.
     let button = Button::new(format!("{key}/reset"))
-        .name(said)
         .size(Size::Sm)
-        .variant(Variant::Destructive)
-        .trailing(
-            row()
-                .items_center()
-                .gap(4.0)
-                .child(icon(&hero::TRASH, 16.0).color(white))
-                .child(text(said).font(bits::LABEL).color(white)),
-        )
+        .variant(Variant::Danger)
+        .icon(&hero::TRASH)
+        .icon_size(16.0)
+        .label(said)
         .disabled(busy)
         .build(look)
-        .h(32.0)
-        .fill(red)
-        .hover_fill(fade(red, 0.9));
+        .h(32.0);
     let (of, backs) = (ask.clone(), ask.clone());
     let button = pressed(button, busy, move |app, _| reset(app, &of));
     let back = pressed(
@@ -804,6 +814,7 @@ fn paste_row(app: &App, ask: &Arc<Ask>, read: &Read, c: &Single, key: &str) -> E
         )
     });
     let menu = some.then(|| vault_menu::field_trigger(app, ask, read, busy, key));
+    let of = ask.clone();
     let field = Input {
         placeholder: if some {
             "Paste the value, or pick a saved one"
@@ -820,7 +831,11 @@ fn paste_row(app: &App, ask: &Arc<Ask>, read: &Read, c: &Single, key: &str) -> E
             &c.value,
         )
     }
-    .build(look, |e| bind(ask, e, |c| &mut c.value), menu)
+    .build(
+        look,
+        |e| answers(ask, e.on_edit(move |app: &mut App| &mut card(app, &of).value)),
+        menu,
+    )
     // What the menu hangs off: the field's right edge.
     .key(format!("{key}/field"))
     .focus_within_ring_except(format!("{key}/saved"));

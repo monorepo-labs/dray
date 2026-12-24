@@ -7,15 +7,10 @@ use ui_base::App;
 use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P, SecretOutcome};
 use ui_base::icons::hero;
 use ui_base::type_;
+use ui_turns::draws_secret_answer;
 
 use crate::bits::{Party, bot_of, machine_mark, open_party};
 use crate::machines;
-
-/// `drawsSecretAnswer`: a card a newer one replaced closes silently.
-fn draws(outcome: &SecretOutcome) -> bool {
-    use SecretOutcome as O;
-    matches!(outcome, O::Saved | O::Declined | O::Used | O::SignedIn)
-}
 
 /// The line `event` leaves, an empty element where it leaves none, `None`
 /// where it is no secret's.
@@ -27,7 +22,7 @@ pub fn draw(app: &App, event: &AgentEvent) -> Option<El> {
             sign_in,
             ..
         } => Some(asked(app, event, name, sign_in.as_ref().map(|s| s.service.as_str()))),
-        P::SecretAnswered { outcome, .. } if draws(outcome) => Some(answered(app, event)),
+        P::SecretAnswered { outcome, .. } if draws_secret_answer(outcome) => Some(answered(app, event)),
         P::SecretRequested { .. } | P::SecretAnswered { .. } => Some(rune::el()),
         _ => None,
     }

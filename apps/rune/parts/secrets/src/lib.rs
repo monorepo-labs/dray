@@ -21,11 +21,13 @@ pub mod state;
 mod tests;
 mod vault_menu;
 
+use std::sync::Arc;
+
 use rune::{El, Tx};
-use ui_base::dray_core::events::AgentEventPayload as P;
+use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P};
 use ui_base::{App, Part, Place, Value};
 
-use crate::ask::{Ask, card_asks};
+use crate::ask::card_asks;
 pub use crate::state::State;
 use crate::state::takes_caret;
 
@@ -54,7 +56,7 @@ impl Part for Secrets {
                         takes_caret(app, session),
                     ))
                 }
-                _ => Some(card(app, Ask::of(event)?)),
+                _ => Some(card(app, event)),
             },
             Place::Overlay => state::watch(app),
             Place::Row(_, event) => rows::draw(app, event),
@@ -75,18 +77,32 @@ impl Part for Secrets {
 
 /// `SecretCard`: several names asked together draw as one card with a field
 /// each, a name asked alone as it always has.
-fn card(app: &App, ask: Ask) -> El {
-    let mut asks = card_asks(app, ask);
-    match asks.len() {
+fn card(app: &App, event: &AgentEvent) -> El {
+    let asks = card_asks(app, event);
+    match asks.as_slice() {
         // Drawn with the group's first.
-        0 => rune::el(),
-        1 => {
-            let ask = asks.remove(0);
-            match ask.sign_in.clone() {
-                Some(sign_in) => sign_in::draw(app, ask, &sign_in),
-                None => single::draw(app, ask),
-            }
+        [] => rune::el(),
+        [ask] => match &ask.sign_in {
+            Some(sign_in) => sign_in::draw(app, ask.clone(), sign_in),
+            None => single::draw(app, ask.clone()),
+        },
+        _ => group::draw(app, Arc::new(asks)),
+    }
+}
+
+/// The chat a card was already up in became the one being read, as a pane
+/// beside another does when it is clicked.
+fn read_again(app: &mut App, session: &str, tx: &mut Tx) {
+    let Some(open) = app.transcript(session) else { return };
+    for event in &open.asks {
+        let asks = card_asks(app, event);
+        let up = |id: &str| app.part::<State>().is_some_and(|s| s.is_up(id, asks.len() > 1));
+        match asks.as_slice() {
+            [] => {}
+            [first, ..] if !up(&first.id) => {}
+            [ask] if ask.sign_in.is_some() => sign_in::take_caret(app, ask, tx),
+            [ask] => single::read_again(app, ask, tx),
+            _ => group::take_caret(app, &Arc::new(asks), tx),
         }
-        _ => group::draw(app, asks),
     }
 }

@@ -3,10 +3,9 @@
 use std::sync::{Arc, Mutex};
 
 use rune::{Key, KeyEvent, Mods, Runtime, col};
-use ui_base::dray_core::events::AgentEventPayload as P;
 use ui_base::dray_core::vault::{Keeper, VaultState};
 use ui_base::store::fixture::event_json;
-use ui_base::{App, Page, PanelTab, Place, Reply, Value, View, fixture, json, snapshot};
+use ui_base::{App, Page, PanelTab, Place, Reply, Value, View, fixture, json};
 use ui_vault::LOCAL;
 use ui_vault::fixture::{machine, status, vault_is};
 
@@ -82,13 +81,8 @@ fn stage(
     }
     set(&mut app);
     app.stage((560.0, 900.0), |app| {
-        let events = &app.store.chats[CHAT].events;
-        let open = events.iter().filter(|e| match &e.payload {
-            P::VaultUnlockRequested { request_id, .. } | P::SecretRequested { request_id, .. } => {
-                crate::ask::is_open(app, CHAT, request_id)
-            }
-            _ => false,
-        });
+        let open = app.transcript(CHAT);
+        let open = open.iter().flat_map(|t| &t.asks);
         // Its rows are there only while the chat is what is read, and one can
         // be scrolled away, which the panel stands for here.
         let there = app.nav.page == Page::Task && app.nav.view == View::Chat && app.nav.panel.is_none();
@@ -99,9 +93,12 @@ fn stage(
             .children(open.filter_map(|e| app.draw(Place::Ask(e))))
             .child(rune::el().key("composer").size(100.0, 20.0).focusable(true))
     });
-    let mut rt = snapshot::headless(app, (560.0, 900.0));
-    rt.frame(0.1);
-    Stage { rt, sent }
+    let mut stage = Stage {
+        rt: ui_base::offscreen(app),
+        sent,
+    };
+    stage.settle();
+    stage
 }
 
 fn event(app: &mut App, id: &str, payload: Value) {
@@ -322,11 +319,11 @@ fn down_leaves_the_search_for_the_rows() {
     let mut s = stage(vec![saved()], |_| {}, yes);
     s.press("secret/q/another");
     s.key(Key::Down);
-    assert_eq!(s.focused(), "secret/q/vault/:GITHUB_TOKEN");
+    assert_eq!(s.focused(), "secret/q/vault/2");
     s.key(Key::Down);
-    assert_eq!(s.focused(), "secret/q/vault/:NPM_TOKEN");
+    assert_eq!(s.focused(), "secret/q/vault/4");
     s.key(Key::Down);
-    assert_eq!(s.focused(), "secret/q/vault/:NPM_TOKEN", "the end is the end");
+    assert_eq!(s.focused(), "secret/q/vault/4", "the end is the end");
     s.key(Key::Enter);
     let row = |c: &Choice| matches!(c, Choice::Row(r) if r.name == "NPM_TOKEN");
     assert!(s.state().single("q").chosen.as_ref().is_some_and(row));
@@ -334,6 +331,36 @@ fn down_leaves_the_search_for_the_rows() {
     s.key(Key::Escape);
     assert!(s.rt.state.menu.is_none());
     assert_eq!(s.focused(), "secret/q/another");
+}
+
+#[test]
+fn a_menu_opens_as_the_button_goes_down_and_shuts_with_the_windows_focus() {
+    let mut s = stage(vec![saved()], |_| {}, yes);
+    let (x, y) = s.rt.find("secret/q/another").expect("the arrow");
+    s.rt.pointer_move(x, y);
+    s.rt.pointer_down(x, y);
+    s.settle();
+    assert!(s.there("secret/q/vault/search"));
+    s.rt.pointer_up(x, y);
+    s.settle();
+    assert_eq!(s.focused(), "secret/q/vault/search");
+    s.key(Key::Text("npm".into()));
+    s.rt.window_focus(false);
+    s.settle();
+    assert!(s.rt.state.menu.is_none());
+    assert!(s.state().query.text.is_empty());
+}
+
+#[test]
+fn up_stays_in_the_search_and_letters_are_the_searchs() {
+    let mut s = stage(vec![saved()], |_| {}, yes);
+    s.press("secret/q/another");
+    s.key(Key::Up);
+    assert_eq!(s.focused(), "secret/q/vault/search");
+    s.key(Key::Text("zz".into()));
+    assert_eq!(s.state().query.text, "zz");
+    s.key(Key::Enter);
+    assert!(s.rt.state.menu.is_some(), "nothing matches, so nothing is taken");
 }
 
 #[test]
@@ -377,7 +404,7 @@ fn an_older_machine_cannot_seal_under_another_name() {
         held(server, cmd).or_else(|| refuse(server, cmd))
     });
     s.press("secret/q/saved");
-    s.press("secret/q/vault/vps:GH_TOKEN");
+    s.press("secret/q/vault/2");
     s.press("secret/q/main");
     assert_eq!(
         s.state().single("q").error.as_deref(),
@@ -389,7 +416,7 @@ fn an_older_machine_cannot_seal_under_another_name() {
 fn a_wrong_passphrase_reddens_and_offers_a_reset() {
     let set = |app: &mut App| vault(app, LOCAL, VaultState::Locked);
     let mut s = stage(vec![saved()], set, no("wrong passphrase"));
-    assert_eq!(s.focused(), "secret/q/unlock");
+    assert_eq!(s.focused(), "secret/q/unlock/text");
     s.key(Key::Enter);
     assert!(s.sent("answer_secret_requests").is_empty());
     s.key(Key::Text("nope".into()));
@@ -397,7 +424,7 @@ fn a_wrong_passphrase_reddens_and_offers_a_reset() {
     assert_eq!(s.answer()["passphrase"], "nope");
     assert_eq!(s.state().single("q").error, None);
     assert!(s.state().single("q").wrong && s.there("secret/q/forgot"));
-    s.type_in("secret/q/unlock", "x");
+    s.type_in("secret/q/unlock/text", "x");
     assert!(!s.state().single("q").wrong, "typing takes the red away");
 
     s.state().single("q").wrong = true;
@@ -408,7 +435,7 @@ fn a_wrong_passphrase_reddens_and_offers_a_reset() {
     assert_eq!(s.sent("reset_vault").len(), 1);
     // Nothing saved is left: a paste, and a first passphrase.
     assert_eq!(s.focused(), "secret/q/value");
-    assert!(s.there("secret/q/new") && !s.there("secret/q/saved") && !s.there("secret/q/back"));
+    assert!(s.there("secret/q/new/text") && !s.there("secret/q/saved") && !s.there("secret/q/back"));
 }
 
 #[test]
@@ -419,11 +446,11 @@ fn a_first_passphrase_goes_with_the_value_it_guards() {
         yes,
     );
     s.type_in("secret/q/value", "v");
-    s.type_in("secret/q/new", "correct horse");
-    s.type_in("secret/q/repeat", "correct hors");
+    s.type_in("secret/q/new/text", "correct horse");
+    s.type_in("secret/q/repeat/text", "correct hors");
     s.press("secret/q/share");
     assert!(s.sent("answer_secret_requests").is_empty());
-    s.type_in("secret/q/repeat", "e");
+    s.type_in("secret/q/repeat/text", "e");
     s.key(Key::Enter);
     assert_eq!(s.answer()["passphrase"], "correct horse");
 }
@@ -432,6 +459,29 @@ fn a_first_passphrase_goes_with_the_value_it_guards() {
 fn a_card_beside_another_chat_takes_no_caret() {
     let mut s = stage(vec![ask(json!({}))], |app| app.nav.session = Some("site".into()), yes);
     assert_eq!(s.focused(), "");
+}
+
+#[test]
+fn a_card_up_beside_another_chat_takes_the_caret_once_its_own_is_read() {
+    let beside = |app: &mut App| app.nav.session = Some("site".into());
+    let read = |app: &mut App| app.nav.session = Some(CHAT.into());
+    let code = sign_in(json!({ "paste": true }));
+    for (asks, at) in [
+        (vec![ask(json!({}))], "secret/q/value"),
+        (vec![code], "secret/q/value"),
+        (group(), "secret/one/field"),
+        // A button takes it only as it comes up.
+        (vec![saved()], ""),
+    ] {
+        let mut s = stage(asks, beside, yes);
+        assert_eq!(s.focused(), "");
+        s.go(read);
+        assert_eq!(s.focused(), at);
+        s.press("composer");
+        s.rt.invalidate();
+        s.settle();
+        assert_eq!(s.focused(), "composer", "once each time");
+    }
 }
 
 #[test]

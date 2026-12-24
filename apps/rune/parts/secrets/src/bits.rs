@@ -2,11 +2,14 @@
 
 use std::time::Duration;
 
-use rune::{Color, Cursor, El, Icon, Shadow, Side, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input};
+use rune::{
+    Color, Cursor, El, Icon, SecretInput, Shadow, Side, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input,
+};
 use ui_base::faces::{Avatar, Mood, bot_face};
 use ui_base::icons::{hero, lucide};
-use ui_base::kit::{self, Button, Look, Size, Variant};
+use ui_base::kit::{self, Button, FieldState, Look, Size, Variant};
 use ui_base::{Action, App, fade, radius, type_};
+use ui_vault::passphrase_input;
 
 use crate::state::State;
 
@@ -24,11 +27,7 @@ pub const LABEL: TextStyle = TextStyle {
 
 /// The card's own fill, whose fallback React names where it uses the token.
 pub fn card_fill(look: &Look) -> Color {
-    or(look.var("--permission-card"), look.c.card)
-}
-
-fn or(c: Color, fallback: Color) -> Color {
-    if c == Color::TRANSPARENT { fallback } else { c }
+    look.var_or("--permission-card", look.c.card)
 }
 
 /// A card's box: the form, `corner` round, its content `gap` apart. Paddings
@@ -47,18 +46,8 @@ pub fn shell(look: &Look, corner: f32, gap: f32, top: f32, bottom: f32) -> El {
         .pt(top)
         .pb(bottom)
         .radius(corner)
-        .border(1.0, edge_colour(look))
+        .border(1.0, look.var_or("--card-edge", look.c.border))
         .fill(card_fill(look))
-}
-
-/// `--card-edge` is transparent on some palettes and unset on the rest, which
-/// a colour alone can't tell apart: the ones that set it draw a ring instead.
-fn edge_colour(look: &Look) -> Color {
-    if look.shadow("--shadow-raised-card").is_empty() {
-        look.c.border
-    } else {
-        Color::TRANSPARENT
-    }
 }
 
 /// The card with the line under it.
@@ -395,26 +384,28 @@ impl<'a> Input<'a> {
 /// typed was wrong. `said` is its name, then its placeholder.
 pub fn passphrase(
     look: &Look,
-    key: String,
+    key: &str,
     said: [&str; 2],
-    edit: &TextEdit,
+    edit: &SecretInput,
     wrong: bool,
     disabled: bool,
     wire: impl FnOnce(El) -> El,
 ) -> El {
-    let mark = icon(&hero::EXCLAMATION_CIRCLE, 16.0)
-        .color(look.c.destructive)
-        .pin(None, Some(8.0), Some(10.0), None);
-    Input {
-        placeholder: said[1],
-        masked: true,
-        disabled,
+    let c = &look.c;
+    let state = FieldState {
         invalid: wrong,
-        lead: Some(&hero::LOCK_CLOSED),
-        right: if wrong { 32.0 } else { 10.0 },
-        ..Input::new(key, said[0], edit)
-    }
-    .build(look, wire, wrong.then_some(mark))
+        disabled,
+        ..FieldState::default()
+    };
+    let field = passphrase_input(look, key, edit, said[1], state, |e| wire(e.label(said[0])));
+    let lock = icon(&hero::LOCK_CLOSED, 14.0).color(c.muted_foreground);
+    let mark = wrong.then(|| icon(&hero::EXCLAMATION_CIRCLE, 16.0).color(c.destructive));
+    el().grow(1.0)
+        .shrink()
+        .flex_basis(0.0)
+        .child(field.w_full().pl(33.0).pr(if wrong { 33.0 } else { 11.0 }))
+        .child(lock.pin(Some(10.0), Some(9.0), None, None))
+        .children(mark.map(|m| m.pin(None, Some(8.0), Some(10.0), None)))
 }
 
 /// What went wrong, in the card.

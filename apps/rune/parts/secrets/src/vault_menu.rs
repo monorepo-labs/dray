@@ -3,14 +3,14 @@
 
 use std::sync::Arc;
 
-use rune::{Align, El, Key, KeyEvent, ScrollSpec, Side, Tx, col, icon, row, text, text_input};
+use rune::{El, Key, KeyEvent, Side, Tx, el, icon, row, text, text_input};
 use ui_base::icons::{hero, lucide};
-use ui_base::kit::{self, At, Button, Popup, Size, Variant, popup_row};
+use ui_base::kit::{At, Button, Entry, Item, Menu, Size, Variant, menu_trigger};
 use ui_base::{App, radius, type_};
 use ui_vault::machine_label;
 
 use crate::ask::Ask;
-use crate::bits::{SM, reachable, state};
+use crate::bits::{SM, state};
 use crate::machines;
 use crate::names::{matches, split_likely};
 use crate::single::{Read, choose, trigger_glyphs};
@@ -20,25 +20,14 @@ fn menu_id(ask: &Ask) -> String {
     format!("secret/{}/vault", ask.id)
 }
 
-/// Makes `b` open the menu `id`, by a press or as Down does on a trigger.
-pub fn opens(b: El, id: String, key: String, disabled: bool) -> El {
+/// The trigger `b`, keyed `key`, of the menu `id`, unless it can't be used now.
+pub fn drops(b: El, id: String, key: String, disabled: bool) -> El {
     if disabled {
         return b;
     }
-    let open = move |app: &mut App| {
-        app.part_mut::<State>().query.clear();
+    menu_trigger(b.focusable(true), move |app: &mut App, _: &mut Tx| {
         app.open_menu(id.clone(), At::Key(key.clone(), Side::Bottom));
-    };
-    let by_key = open.clone();
-    reachable(b)
-        .on_press(move |app: &mut App, _: &mut Tx| open(app))
-        .on_key(move |app: &mut App, key: &KeyEvent, _: &mut Tx| {
-            let down = key.key == Key::Down;
-            if down {
-                by_key(app);
-            }
-            down
-        })
+    })
 }
 
 /// The split button's ⌄: the menu from under it and over the card.
@@ -61,7 +50,7 @@ pub fn split_trigger(app: &App, ask: &Arc<Ask>, read: &Read, disabled: bool, key
         .expanded(app.menu(&id).is_some())
         .size(32.0, 32.0)
         .corners([0.0, radius::MD, radius::MD, 0.0]);
-    opens(b, id, key, disabled)
+    drops(b, id, key, disabled)
 }
 
 /// The key and ⌄ inside the paste field. The menu drops from the field itself:
@@ -82,15 +71,13 @@ pub fn field_trigger(app: &App, ask: &Arc<Ask>, read: &Read, disabled: bool, key
         .menu_open(open)
         .disabled(disabled)
         .build(look)
-        .px(6.0);
-    opens(b, id, trigger, disabled).pin(None, Some(4.0), Some(4.0), None)
+        .px(7.0);
+    drops(b, id, trigger, disabled).pin(None, Some(4.0), Some(4.0), None)
 }
 
 fn draw(app: &App, ask: &Arc<Ask>, read: &Read, anchor: String, trigger: String, gap: f32) {
     let look = app.look();
-    let c = &look.c;
-    let ink = look.var("--popover-foreground");
-    let quiet = c.muted_foreground;
+    let quiet = look.c.muted_foreground;
     let st = state(app);
     let id = menu_id(ask);
 
@@ -110,139 +97,134 @@ fn draw(app: &App, ask: &Arc<Ask>, read: &Read, anchor: String, trigger: String,
     let (likely, rest) = split_likely(&ask.name, found, |r| &r.name);
     // Return in the search takes this one, so it reads as chosen while typing.
     let first = likely.iter().chain(&rest).find(|r| !r.locked).cloned();
-    let row_key = |r: &VaultRow| format!("{id}/{}:{}", r.server.as_deref().unwrap_or_default(), r.name);
-    let first_key = first.as_ref().map(row_key);
 
     let line = |r: &VaultRow| {
-        let lit = st.in_search && first.as_ref() == Some(r);
         let current = matches!(&read.choice, Choice::Row(at) if at == r);
-        let on = r.server.as_deref().map(|server| {
-            let mark = if r.locked {
-                icon(&hero::LOCK_CLOSED, 12.0).label("Vault locked")
-            } else {
-                icon(machines::mark(app, server), 14.0)
-            };
-            row()
-                .items_center()
-                .gap(4.0)
-                .child(mark.color(quiet))
-                .child(text(machine_label(app, server)).font(type_::UI).color(quiet))
-        });
-        let body = row()
-            .h(32.0)
-            .w_full()
-            .items_center()
-            .gap(8.0)
-            .px(8.0)
-            .radius(radius::LG)
-            .fill(if lit {
-                look.var("--accent")
-            } else {
-                rune::Color::TRANSPARENT
-            })
-            .child(icon(&hero::KEY, 14.0).color(quiet))
-            .child(
-                text(r.name.clone())
-                    .font(SM.mono())
-                    .color(if r.locked { quiet } else { ink })
-                    .truncate()
-                    .grow(1.0)
-                    .shrink(),
-            )
-            .children(on)
-            .children(current.then(|| icon(&lucide::CHECK, 16.0).color(ink)));
-        let item = popup_row(look, &row_key(r), &r.name, None, r.locked, body);
+        let drawn = secret_row(app, r, current);
         if r.locked {
-            return item;
+            let key = format!("{id}/{}:{}", r.server.as_deref().unwrap_or_default(), r.name);
+            return off(drawn.key(key), "menuitem", &r.name);
         }
         let (of, picked) = (ask.clone(), r.clone());
-        item.on_press(move |app: &mut App, tx: &mut Tx| {
-            close(app);
-            choose(app, &of, picked.clone(), tx);
-        })
+        Item::new(&r.name)
+            .drawn(drawn)
+            .corner(radius::LG)
+            .lit(st.in_search && first.as_ref() == Some(r))
+            .on_select(move |app: &mut App, tx: &mut Tx| choose(app, &of, picked.clone(), tx))
+            .into()
     };
+    let gap_of = |h: f32| Entry::El(el().h(h));
+    let mut rows: Vec<Entry<App>> = Vec::new();
+    if !likely.is_empty() {
+        let label = text("Likely").font(type_::XS).color(quiet);
+        rows.push(Entry::El(label.ml(8.0).mt(4.0).mb(4.0)));
+        rows.extend(likely.iter().map(line));
+    }
+    if !rest.is_empty() {
+        rows.push(gap_of(if likely.is_empty() { 4.0 } else { 8.0 }));
+        rows.extend(rest.iter().map(line));
+    }
+    if first.is_none() && likely.is_empty() && rest.is_empty() {
+        let none = text("No saved secret matches.").font(type_::UI).color(quiet);
+        rows.push(Entry::El(none.ml(8.0).mt(10.0).mb(6.0)));
+    }
+    // The search is the menu's own first.
+    let first_row = rows
+        .iter()
+        .position(|e| matches!(e, Entry::Item(_)))
+        .map(|i| format!("{id}/{}", i + 1));
+    let search = search(app, ask, read.rows.len(), first, first_row);
+    rows.insert(0, Entry::El(search));
 
+    let menu = Menu::new(&id, At::Key(anchor, Side::Bottom), rows)
+        .width(320.0)
+        .max_height(416.0)
+        .align_end()
+        .gap(gap)
+        .first(format!("{id}/search"))
+        .returns_to(trigger);
+    app.float(|layer| menu.build(look, layer, |app: &mut App, _: &mut Tx| close(app)));
+}
+
+/// The search over the rows. Return takes `first`; Down goes to its row.
+fn search(app: &App, ask: &Arc<Ask>, saved: usize, first: Option<VaultRow>, first_row: Option<String>) -> El {
+    let look = app.look();
+    let quiet = look.c.muted_foreground;
     let of = ask.clone();
-    let enter = first.clone();
-    let search = text_input(&st.query, SM)
-        .key(format!("{id}/search"))
+    let field = text_input(&state(app).query, SM)
+        .key(format!("{}/search", menu_id(ask)))
         .single_line()
-        .placeholder(format!("Search {} saved", read.rows.len()), quiet)
+        .spellcheck(false)
+        .placeholder(format!("Search {saved} saved"), quiet)
         .label("Search saved secrets")
-        .color(c.foreground)
+        .color(look.c.foreground)
         .no_focus_ring()
         .grow(1.0)
-        .autofocus()
         .on_edit(|app: &mut App| &mut app.part_mut::<State>().query)
         .on_focus_change(|app: &mut App, on, _: &mut Tx| app.part_mut::<State>().in_search = on)
         .on_input_key(move |_: &mut App, key: &KeyEvent, tx: &mut Tx| {
-            let down = key.key == Key::Down;
-            if let (true, Some(first)) = (down, &first_key) {
-                tx.focus(first.clone(), true);
+            if let (Key::Down, Some(row)) = (&key.key, &first_row) {
+                tx.focus(row.clone(), true);
             }
-            down
+            // The menu would take these for its rows.
+            matches!(key.key, Key::Down | Key::Up)
         })
         .on_submit(move |app: &mut App, tx: &mut Tx| {
-            if let Some(first) = &enter {
+            if let Some(first) = &first {
                 close(app);
                 choose(app, &of, first.clone(), tx);
             }
         });
-    let search = row()
+    row()
         .h(32.0)
         .items_center()
         .gap(8.0)
         .px(8.0)
         .child(icon(&lucide::SEARCH, 14.0).color(quiet))
-        .child(search);
+        .child(field)
+}
 
-    let none = likely.is_empty() && rest.is_empty();
-    let mut list = col()
-        .key(format!("{id}/list"))
-        .scroll(ScrollSpec::default())
-        .max_h(416.0)
-        .min_h(0.0)
-        .shrink()
-        .w_full()
-        .padding(4.0)
-        .child(search);
-    let mut rows = col().role("menu").focus_group().focus_group_wrap(false);
-    if !likely.is_empty() {
-        rows = rows
-            .child(text("Likely").font(type_::XS).color(quiet).ml(8.0).mt(4.0).mb(4.0))
-            .children(likely.iter().map(line));
-    }
-    for (i, r) in rest.iter().enumerate() {
-        let gap = match (i, likely.is_empty()) {
-            (0, true) => 4.0,
-            (0, false) => 8.0,
-            _ => 0.0,
+/// One saved secret, its machine at the end where that is another one.
+fn secret_row(app: &App, r: &VaultRow, current: bool) -> El {
+    let look = app.look();
+    let quiet = look.c.muted_foreground;
+    let ink = look.var("--popover-foreground");
+    let lit = look.var("--accent-foreground");
+    let on = r.server.as_deref().map(|server| {
+        let mark = if r.locked {
+            icon(&hero::LOCK_CLOSED, 12.0).label("Vault locked")
+        } else {
+            icon(machines::mark(app, server), 14.0)
         };
-        rows = rows.child(line(r).mt(gap));
-    }
-    list = list.child(rows);
-    if none {
-        list = list.child(
-            text("No saved secret matches.")
-                .font(type_::UI)
-                .color(quiet)
-                .ml(8.0)
-                .mt(10.0)
-                .mb(6.0),
-        );
-    }
-    app.float(|layer| {
-        Popup {
-            key: id.clone(),
-            anchor,
-            trigger: Some(trigger),
-            align: Align::End,
-            gap,
-        }
-        .build(look, layer, col().w(320.0).child(list), |app: &mut App, _: &mut Tx| {
-            close(app)
-        });
+        let name = text(machine_label(app, server)).font(type_::UI);
+        row()
+            .items_center()
+            .gap(4.0)
+            .child(mark.color(quiet).group_color(lit))
+            .child(name.color(quiet).group_color(lit))
     });
+    let name = text(r.name.clone())
+        .font(SM.mono())
+        .color(if r.locked { quiet } else { ink })
+        .group_color(lit)
+        .truncate()
+        .grow(1.0)
+        .shrink();
+    row()
+        .h(32.0)
+        .w_full()
+        .items_center()
+        .gap(8.0)
+        .px(8.0)
+        .child(icon(&hero::KEY, 14.0).color(quiet).group_color(lit))
+        .child(name)
+        .children(on)
+        .children(current.then(|| icon(&lucide::CHECK, 16.0).color(ink).group_color(lit)))
+}
+
+/// A row on a locked machine: in the list, in full ink, and not to be picked.
+fn off(drawn: El, role: &'static str, name: &str) -> Entry<App> {
+    Entry::El(drawn.role(role).label(name).disabled(true))
 }
 
 fn close(app: &mut App) {
@@ -250,74 +232,49 @@ fn close(app: &mut App) {
     app.part_mut::<State>().query.clear();
 }
 
-/// A menu row naming a machine, `tail` at its end, ticked where it is the pick.
+/// The menu that picks one of a few machines, from under its trigger, whose key is its own.
+pub fn machine_menu(app: &App, key: &str, rows: Vec<Entry<App>>) {
+    let menu = Menu::new(format!("{key}/menu"), At::Key(key.into(), Side::Bottom), rows).min_width(224.0);
+    app.float(|layer| menu.build(app.look(), layer, |app: &mut App, _: &mut Tx| app.menu = None));
+}
+
+/// A machine to pick, ticked where it is the pick. One whose vault is locked
+/// can't seal: it says so with a lock instead.
 pub fn machine_row(
     app: &App,
-    key: &str,
     mark: (&'static rune::Icon, f32),
     name: &str,
     picked: bool,
     locked: bool,
     tail: Option<El>,
-) -> El {
+    pick: impl Fn(&mut App) + 'static,
+) -> Entry<App> {
     let look = app.look();
     let ink = look.var("--popover-foreground");
-    let end = if locked {
-        Some(
-            icon(&hero::LOCK_CLOSED, 14.0)
-                .color(look.c.muted_foreground)
-                .label("Vault locked")
-                .pin(None, Some(7.0), Some(8.0), None),
-        )
-    } else {
-        picked.then(|| {
-            icon(&lucide::CHECK, 16.0)
-                .color(ink)
-                .pin(None, Some(6.0), Some(8.0), None)
-        })
-    };
-    let body = row()
+    let mark = icon(mark.0, mark.1).color(ink);
+    if !locked {
+        let item = Item::new(name)
+            // The 2 past the menu's own gap.
+            .lead(row().pr(2.0).child(mark.group_color(look.var("--accent-foreground"))))
+            .checked(picked)
+            .truncate()
+            .on_select(move |app: &mut App, _: &mut Tx| pick(app));
+        return match tail {
+            Some(tail) => item.trail(tail.ml(2.0)).into(),
+            None => item.into(),
+        };
+    }
+    let quiet = look.c.muted_foreground;
+    let lock = icon(&hero::LOCK_CLOSED, 14.0).color(quiet).label("Vault locked");
+    let said = text(name.to_string()).font(SM).color(quiet).truncate().shrink();
+    let drawn = row()
         .items_center()
         .gap(8.0)
         .py(4.0)
         .pl(6.0)
         .pr(32.0)
-        .radius(radius::MD)
-        .child(icon(mark.0, mark.1).color(ink))
-        .child(
-            text(name.to_string())
-                .font(SM)
-                .color(if locked { look.c.muted_foreground } else { ink })
-                .truncate()
-                .grow(1.0)
-                .shrink(),
-        )
-        .children(tail)
-        .children(end);
-    kit::popup_row(look, key, name, Some(picked), locked, body)
-}
-
-/// A small menu of [`machine_row`]s under `trigger`.
-pub fn machine_menu(app: &App, id: &str, trigger: String, width: f32, rows: Vec<El>) {
-    let look = app.look();
-    app.float(|layer| {
-        Popup {
-            key: id.into(),
-            anchor: trigger,
-            trigger: None,
-            align: Align::Start,
-            gap: 4.0,
-        }
-        .build(
-            look,
-            layer,
-            col()
-                .w(width)
-                .padding(4.0)
-                .focus_group()
-                .focus_group_wrap(false)
-                .children(rows),
-            |app: &mut App, _: &mut Tx| app.menu = None,
-        );
-    });
+        .child(mark)
+        .child(said)
+        .child(lock.pin(None, Some(7.0), Some(8.0), None));
+    off(drawn.checked(picked), "menuitemradio", name)
 }

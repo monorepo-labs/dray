@@ -151,8 +151,7 @@ pub fn draw(app: &App, lead: &str, ask: &Arc<Ask>, group: &Group, machine: &str)
     let of = lead.to_string();
     app.float(|layer| {
         Dialog::new(&key, "Use a saved secret")
-            .description(said)
-            .description_el(described)
+            .described(said, described)
             .gap(12.0)
             .child(col().w_full().gap(12.0).children(search).child(list))
             .build(look, layer, move |app: &mut App, _: &mut Tx| {

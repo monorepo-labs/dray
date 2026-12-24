@@ -304,7 +304,7 @@ fn main() {
         ("secret-locked-wrong", |app| {
             locked_saved(app);
             let c = state(app).single("q");
-            c.unlock.replace_text("not it");
+            c.unlock.replace_str("not it");
             c.wrong = true;
         }),
         ("secret-reset", |app| {
@@ -316,8 +316,8 @@ fn main() {
             alone(app);
             vault(app, LOCAL, VaultState::NoPassphrase);
             let pass = &mut state(app).single("q").new_pass;
-            pass.passphrase.replace_text("correct horse");
-            pass.repeat.replace_text("correct hor");
+            pass.passphrase.replace_str("correct horse");
+            pass.repeat.replace_str("correct hor");
         }),
         ("secret-save-locked", |app| {
             chat(app, TASK, 320.0, vec![ask("GITHUB_TOKEN", json!({}))]);
@@ -400,7 +400,7 @@ fn main() {
             chat(app, TASK, 540.0, group(&R2, json!({})));
             vault(app, LOCAL, VaultState::Locked);
             let g = state(app).group("g-R2_ACCOUNT_ID");
-            g.unlock.replace_text("nope");
+            g.unlock.replace_str("nope");
             g.wrong = true;
         }),
         ("secret-group-bot", |app| {

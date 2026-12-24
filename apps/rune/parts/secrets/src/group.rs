@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use rune::{Color, Cursor, El, Icon, Tx, col, el, icon, row, text};
+use rune::{Color, Cursor, El, Icon, SecretInput, Tx, col, el, icon, row, secret_edit_access, text};
 use ui_base::icons::{dray, hero, lucide};
 use ui_base::kit::{Button, Size, Variant};
 use ui_base::{App, Value, fade, json, radius, type_};
@@ -13,14 +13,14 @@ use ui_vault::{holders, locked, machine_label, read_missing, seal_from, server_o
 use crate::ask::Ask;
 use crate::bits::{self, Input, Party, PipeIf, SM, pressed, reachable, state};
 use crate::choices::VaultPlace;
-use crate::machines::{self, passphrase_ready};
+use crate::machines;
 use crate::picker;
 use crate::single::{Life, VaultPick, machine_of, new_pass_fields, vault_pick};
 use crate::state::{Field, Group, Sharing, State, frame_key, mounted, takes_caret, unmounted};
-use crate::vault_menu::{machine_menu, machine_row, opens};
+use crate::vault_menu::{drops, machine_menu, machine_row};
 use crate::{machine_picker, state::NewPass};
 
-type Asks = Arc<Vec<Arc<Ask>>>;
+pub type Asks = Arc<Vec<Arc<Ask>>>;
 
 /// One row, as it stands.
 struct Row {
@@ -112,9 +112,9 @@ impl Read {
             && ((kept > 0 && vault.no_passphrase)
                 || (machines::unset(app, server) && readers.any(|a| !a.saved_there())));
         let pass_ready = if opens {
-            !g.unlock.text.is_empty()
+            !g.unlock.is_empty()
         } else {
-            !needs_passphrase || passphrase_ready(&g.new_pass.passphrase.text, &g.new_pass.repeat.text)
+            !needs_passphrase || g.new_pass.ready()
         };
         // Declined rows go out with Share, so every row declined leaves nothing to share.
         let ready = !open.is_empty() && pasted.iter().all(|r| r.filled) && pass_ready;
@@ -158,8 +158,8 @@ fn share(app: &mut App, asks: &Asks, declines: bool, tx: &mut Tx) {
     }
     let passphrase = match () {
         () if declines => None,
-        () if read.opens => Some(g.unlock.text.to_string()),
-        () if read.needs_passphrase => Some(g.new_pass.passphrase.text.to_string()),
+        () if read.opens => Some(g.unlock.expose_secret(str::to_string)),
+        () if read.needs_passphrase => Some(g.new_pass.passphrase.expose_secret(str::to_string)),
         () => None,
     };
     let on_task = read.vault.current.place == VaultPlace::Task;
@@ -306,14 +306,25 @@ fn submit(app: &mut App, asks: &Asks, tx: &mut Tx) {
     }
 }
 
-fn bind(asks: &Asks, e: El, edit: impl for<'a> Fn(&'a mut Group) -> &'a mut rune::TextEdit + 'static) -> El {
+fn bind(asks: &Asks, e: El, edit: impl for<'a> Fn(&'a mut Group) -> &'a mut SecretInput + 'static) -> El {
     let (of, sends) = (asks.clone(), asks.clone());
-    e.on_edit(move |app: &mut App| edit(group(app, &of)))
+    e.on_secret_edit(secret_edit_access(move |app: &mut App| edit(group(app, &of))))
         .on_submit(move |app: &mut App, tx: &mut Tx| submit(app, &sends, tx))
 }
 
-pub fn draw(app: &App, asks: Vec<Arc<Ask>>) -> El {
-    let asks: Asks = Arc::new(asks);
+/// Puts the caret in the first paste field. Once, as the card first is in the
+/// chat being read: a field the reader is already in keeps it.
+pub fn take_caret(app: &mut App, asks: &Asks, tx: &mut Tx) {
+    if !takes_caret(app, &asks[0].session) || std::mem::replace(&mut group(app, asks).focused, true) {
+        return;
+    }
+    let lands = |a: &&Arc<Ask>| Row::of(app, a, None).pasting();
+    if let Some(ask) = asks.iter().find(|a| a.closest.is_none()).filter(lands) {
+        tx.focus(input_key(ask), false);
+    }
+}
+
+pub fn draw(app: &App, asks: Asks) -> El {
     let first = asks[0].clone();
     let fresh = Group::default();
     let g = state(app).groups.get(&first.id).unwrap_or(&fresh);
@@ -399,16 +410,7 @@ pub fn draw(app: &App, asks: Vec<Arc<Ask>>) -> El {
         let st = app.part_mut::<State>();
         mounts.iter().for_each(|a| drop(st.singles.remove(&a.id)));
         read_missing(app);
-        // Once, on arrival: a field the reader is already in keeps the caret.
-        let takes = takes_caret(app, &mounts[0].session);
-        let paste = mounts.iter().find(|a| a.closest.is_none());
-        if !takes || std::mem::replace(&mut group(app, &mounts).focused, true) {
-            return;
-        }
-        let lands = |a: &&Arc<Ask>| Row::of(app, a, None).pasting();
-        if let Some(ask) = paste.filter(lands) {
-            tx.focus(input_key(ask), false);
-        }
+        take_caret(app, &mounts, tx);
     })
     .on_unmount(move |app: &mut App, _: &mut Tx| {
         unmounted(app, &leaves.session, &leaves.id, &frame_key(&leaves.id, true));
@@ -434,7 +436,7 @@ fn unlock_field(app: &App, asks: &Asks, g: &Group, busy: bool) -> El {
     let of = asks.clone();
     bits::passphrase(
         app.look(),
-        format!("secret/{}/unlock", asks[0].id),
+        &format!("secret/{}/unlock", asks[0].id),
         ["Vault passphrase"; 2],
         &g.unlock,
         g.wrong,
@@ -688,30 +690,20 @@ fn use_from(app: &App, asks: &Asks, r: &Row, from: &str, key: &str, busy: bool) 
     }
     if app.menu(&key).is_some() {
         let rows = holders.iter().map(|h| {
-            let locked = locked(app, h);
-            let row_key = format!("{key}/{h}");
-            let line = machine_row(
-                app,
-                &row_key,
-                (machines::mark(app, h), 16.0),
-                &machine_label(app, h),
-                h == from,
-                locked,
-                None,
-            );
-            let (of, a, h) = (asks.clone(), r.ask.clone(), h.clone());
-            pressed(line, locked, move |app, _| {
-                app.menu = None;
-                field(app, &of, &a).source = Some(h.clone());
+            let (of, a, to) = (asks.clone(), r.ask.clone(), h.clone());
+            let mark = (machines::mark(app, h), 16.0);
+            let (name, off) = (machine_label(app, h), locked(app, h));
+            machine_row(app, mark, &name, h == from, off, None, move |app| {
+                field(app, &of, &a).source = Some(to.clone());
             })
         });
-        machine_menu(app, &key, key.clone(), 272.0, rows.collect());
+        machine_menu(app, &key, rows.collect());
     }
     let shape = shape
         .label(format!("{name}, or pick another machine"))
         .cursor(Cursor::Pointer)
         .pipe_if(busy, |e| e.disabled(true).dim(0.5));
-    opens(shape, key.clone(), key, busy)
+    drops(shape, key.clone(), key, busy)
 }
 
 /// Shaped like the field it stands in for: what this row sends.

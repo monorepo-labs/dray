@@ -22,6 +22,15 @@ fn card<'a>(app: &'a mut App, ask: &Ask) -> &'a mut SignInCard {
     app.part_mut::<State>().sign_in(&ask.id)
 }
 
+/// Puts the caret in the code field, once each time its chat is come to.
+pub fn take_caret(app: &mut App, ask: &Ask, tx: &mut Tx) {
+    let takes = takes_caret(app, &ask.session) && ask.sign_in.as_ref().is_some_and(|s| s.paste);
+    let visit = Some(app.part_mut::<State>().visit);
+    if std::mem::replace(&mut card(app, ask).focused, visit) != visit && takes {
+        tx.focus(format!("secret/{}/value", ask.id), false);
+    }
+}
+
 fn send(app: &mut App, ask: &Arc<Ask>, answer: SignAnswer) {
     let c = card(app, ask);
     let code = c.code.text.trim().to_string();
@@ -142,8 +151,7 @@ pub fn draw(app: &App, ask: Arc<Ask>, sign_in: &SignIn) -> El {
     });
     // The steps tile sits 4px off the card's foot as off its sides.
     let foot = if sign_in.paste { 4.0 } else { 16.0 };
-    let (mounts, leaves, paste) = (ask.clone(), ask.clone(), sign_in.paste);
-    let value = format!("{key}/value");
+    let (mounts, leaves) = (ask.clone(), ask.clone());
     bits::frame(
         bits::shell(look, 18.0, 18.0, 14.0, foot)
             .child(head)
@@ -154,11 +162,7 @@ pub fn draw(app: &App, ask: Arc<Ask>, sign_in: &SignIn) -> El {
     .key(frame_key(&ask.id, false))
     .on_mount(move |app: &mut App, tx: &mut Tx| {
         mounted(app, &frame_key(&mounts.id, false));
-        let takes = takes_caret(app, &mounts.session) && paste;
-        let visit = Some(app.part_mut::<State>().visit);
-        if std::mem::replace(&mut card(app, &mounts).focused, visit) != visit && takes {
-            tx.focus(value.clone(), false);
-        }
+        take_caret(app, &mounts, tx);
     })
     .on_unmount(move |app: &mut App, _: &mut Tx| {
         unmounted(app, &leaves.session, &leaves.id, &frame_key(&leaves.id, false));

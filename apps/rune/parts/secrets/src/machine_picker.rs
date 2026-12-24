@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use rune::{El, Tx, icon, row, text};
+use rune::{El, icon, row, text};
 use ui_base::App;
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant};
@@ -14,7 +14,7 @@ use crate::bits;
 use crate::choices::{VaultChoice, VaultPlace};
 use crate::machines;
 use crate::single::machine_name;
-use crate::vault_menu::{machine_menu, machine_row, opens};
+use crate::vault_menu::{drops, machine_menu, machine_row};
 
 pub fn draw(
     app: &App,
@@ -43,21 +43,11 @@ pub fn draw(
                 .map(|b| b.face(look, 16.0));
             let (pick, place) = (pick.clone(), c.place);
             let on = c.place == current.place;
-            machine_row(
-                app,
-                &format!("{key}/{place:?}"),
-                (mark(c), 14.0),
-                &c.label,
-                on,
-                false,
-                face,
-            )
-            .on_press(move |app: &mut App, _: &mut Tx| {
-                app.menu = None;
-                pick(app, place);
+            machine_row(app, (mark(c), 14.0), &c.label, on, false, face, move |app| {
+                pick(app, place)
             })
         });
-        machine_menu(app, key, key.into(), 224.0, rows.collect());
+        machine_menu(app, key, rows.collect());
     }
     let ink = look.c.foreground;
     let label = rune::TextStyle {
@@ -82,5 +72,5 @@ pub fn draw(
         .build(look)
         .max_w(192.0)
         .shrink();
-    opens(b, key.into(), key.into(), disabled)
+    drops(b, key.into(), key.into(), disabled)
 }

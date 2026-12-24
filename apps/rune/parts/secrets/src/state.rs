@@ -2,8 +2,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rune::{El, TextEdit, Tx, el};
+use rune::{El, SecretInput, TextEdit, Tx, el};
 use ui_base::{App, Page, View};
+use ui_vault::passphrase_problem;
 
 use crate::ask::{Ask, is_open};
 use crate::choices::VaultPlace;
@@ -44,6 +45,11 @@ impl State {
         self.sign_ins.entry(id.into()).or_default()
     }
 
+    /// Whether the card for `id` is on screen.
+    pub fn is_up(&self, id: &str, group: bool) -> bool {
+        self.mounted.contains(&frame_key(id, group))
+    }
+
     /// Drops what a card held, its typed value with it.
     pub fn forget(&mut self, id: &str) {
         self.singles.remove(id);
@@ -58,19 +64,16 @@ impl State {
     /// holding it, wherever the reader has put it meanwhile.
     fn blur(&mut self, id: &str) {
         if let Some(c) = self.singles.get_mut(id) {
-            let new = &mut c.new_pass;
-            for e in [&mut c.value, &mut c.unlock, &mut new.passphrase, &mut new.repeat] {
-                e.focused = false;
-            }
+            c.value.focused = false;
+            c.unlock.set_focused(false);
+            c.new_pass.blur();
         }
         if let Some(c) = self.sign_ins.get_mut(id) {
             c.code.focused = false;
         }
         if let Some(g) = self.groups.get_mut(id) {
-            let new = &mut g.new_pass;
-            for e in [&mut g.unlock, &mut new.passphrase, &mut new.repeat] {
-                e.focused = false;
-            }
+            g.unlock.set_focused(false);
+            g.new_pass.blur();
             g.fields.values_mut().for_each(|f| f.value.focused = false);
         }
     }
@@ -141,17 +144,26 @@ pub enum Mode {
     Reset,
 }
 
+#[derive(Default)]
 pub struct NewPass {
-    pub passphrase: TextEdit,
-    pub repeat: TextEdit,
+    pub passphrase: SecretInput,
+    pub repeat: SecretInput,
 }
 
-impl Default for NewPass {
-    fn default() -> Self {
-        NewPass {
-            passphrase: masked(),
-            repeat: masked(),
-        }
+impl NewPass {
+    /// Whether it can be set: long enough, and typed the same twice.
+    pub fn ready(&self) -> bool {
+        let problem = |p: &str| self.repeat.expose_secret(|r| passphrase_problem(p, r));
+        self.passphrase.expose_secret(problem).is_none()
+    }
+
+    pub fn differs(&self) -> bool {
+        !self.repeat.is_empty() && !self.passphrase.ct_eq(&self.repeat)
+    }
+
+    fn blur(&mut self) {
+        self.passphrase.set_focused(false);
+        self.repeat.set_focused(false);
     }
 }
 
@@ -169,7 +181,7 @@ pub struct Single {
     /// A vault reset here leaves nothing of this machine's to pick.
     pub was_reset: bool,
     pub new_pass: NewPass,
-    pub unlock: TextEdit,
+    pub unlock: SecretInput,
     pub wrong: bool,
     pub resetting: bool,
     pub place: VaultPlace,
@@ -190,7 +202,7 @@ impl Default for Single {
             back: None,
             was_reset: false,
             new_pass: NewPass::default(),
-            unlock: masked(),
+            unlock: SecretInput::default(),
             wrong: false,
             resetting: false,
             place: VaultPlace::Card,
@@ -249,7 +261,7 @@ pub struct Group {
     pub sending: Option<Sharing>,
     pub error: Option<String>,
     pub new_pass: NewPass,
-    pub unlock: TextEdit,
+    pub unlock: SecretInput,
     pub wrong: bool,
     pub place: VaultPlace,
     /// The caret was put in it once, on arrival.
@@ -266,7 +278,7 @@ impl Default for Group {
             sending: None,
             error: None,
             new_pass: NewPass::default(),
-            unlock: masked(),
+            unlock: SecretInput::default(),
             wrong: false,
             place: VaultPlace::Card,
             focused: false,
@@ -333,11 +345,12 @@ pub fn watch(app: &App) -> Option<El> {
         el().key(format!("secrets/{session}"))
             .absolute(0.0, 0.0)
             .size(0.0, 0.0)
-            .on_mount(move |app: &mut App, _: &mut Tx| {
+            .on_mount(move |app: &mut App, tx: &mut Tx| {
                 let st = app.part_mut::<State>();
                 if st.read.replace(session.clone()).is_some_and(|was| was != session) {
                     st.forget_unseen();
                 }
+                crate::read_again(app, &session, tx);
             })
             .on_unmount(|app: &mut App, _: &mut Tx| app.part_mut::<State>().visit += 1)
     })
