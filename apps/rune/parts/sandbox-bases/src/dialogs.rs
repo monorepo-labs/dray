@@ -5,6 +5,7 @@ use ui_base::cloud::{parse_dotenv, provider_of};
 use ui_base::dray_core::byo_boat::{BaseStatus, BoatBase, BuildStep, StepState};
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{self, Button, Dialog, Look, Size, Variant, grow};
+use ui_base::theme::ScrollBar;
 use ui_base::{App, fade, radius, type_};
 use ui_settings_rows::{IconTile, card};
 use ui_signin::failure::failure_line;
@@ -14,8 +15,10 @@ use crate::rows;
 use crate::state::{self, Bases, Log, Picking};
 use crate::{page, setup};
 
-fn scrolls(e: El, max_h: f32) -> El {
-    e.max_h(max_h).scroll(ScrollSpec::default())
+fn scrolls(look: &Look, e: El, max_h: f32) -> El {
+    e.max_h(max_h)
+        .scroll(ScrollSpec::default())
+        .scroll_bar_styled(look.scroll_bar())
 }
 
 /// A dialog's title with its mark, as `DialogTitle` lays one out.
@@ -74,6 +77,7 @@ pub fn pick_repo(app: &App, id: &str, picking: &Picking, bases: &[BoatBase]) {
         }
         // The rows' focus rings stand 4px out, which the scroll would cut.
         body = body.child(scrolls(
+            look,
             col().key("bases/repos").ml(-4.0).mr(-4.0).px(4.0).children(list),
             320.0,
         ));
@@ -276,7 +280,7 @@ pub fn build(app: &App, id: &str, base: &BoatBase, name: &str, log: Option<&Log>
                 .pb(10.0)
                 .pl(40.0)
                 .child(said);
-            scrolls(body, 160.0).mt(-4.0)
+            scrolls(look, body, 160.0).mt(-4.0)
         });
         list.push(col().w_full().child(line).children(error));
     }
@@ -336,7 +340,12 @@ pub fn step_log(app: &App, log: &Log) {
         dialog = dialog.child(error);
     }
     if let Some(said) = &log.text {
-        let said = if said.is_empty() { "Empty" } else { said };
+        // CSS gives a line break at the end no line of its own.
+        let said = if said.is_empty() {
+            "Empty"
+        } else {
+            said.strip_suffix('\n').unwrap_or(said)
+        };
         let body = text(said.to_string())
             .font(type_::XS)
             .color(ink)
@@ -353,6 +362,7 @@ pub fn step_log(app: &App, log: &Log) {
                 .radius(radius::LG)
                 .fill(c.veil_raised)
                 .scroll(ScrollSpec::stick_bottom())
+                .scroll_bar_styled(look.scroll_bar())
                 .child(body),
         );
     }
@@ -406,6 +416,7 @@ pub fn paste_env(app: &App, edit: &TextEdit) {
         .border(1.0, if edit.focused { c.ring } else { c.input })
         .focus_within_ring(3.0, 0.0, fade(c.ring, 0.5))
         .scroll(ScrollSpec::default())
+        .scroll_bar_styled(look.scroll_bar())
         .child(field);
     let shut = move |app: &mut App| {
         if let Some(open) = pasted(app) {

@@ -7,6 +7,7 @@ use rune::{El, ScrollSpec, Tx, col, icon, row, text};
 use ui_base::dray_core::org_link::LinkedOrg;
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Dialog, Layer, Size, Variant, spinner, switch};
+use ui_base::theme::ScrollBar;
 use ui_base::{App, Place, Reply, Value, error_text, json, radius, stand_in, type_};
 use ui_settings_rows::{Heading, command_chip, with_heading};
 
@@ -518,6 +519,7 @@ fn log(app: &App, setup: &Setup) -> El {
         .key(LOG)
         .max_h(224.0)
         .scroll(ScrollSpec::stick_bottom())
+        .scroll_bar_styled(look.scroll_bar())
         .radius(radius::MD)
         .border(1.0, if look.dark { look.c.input } else { look.c.border })
         .px(8.0)
@@ -541,6 +543,7 @@ fn logins(app: &App, id: &str) -> El {
         .key("server-setup/logins")
         .max_h(app.window.get().size.1 / 2.0)
         .scroll(ScrollSpec::default())
+        .scroll_bar_styled(app.look().scroll_bar())
         .child(rows)
 }
 
