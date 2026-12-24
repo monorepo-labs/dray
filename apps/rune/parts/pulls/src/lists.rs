@@ -19,17 +19,6 @@ pub const FIGURES: TextStyle = TextStyle {
     ..type_::UI
 };
 
-/// A bot's own face, or the one its id makes.
-pub fn avatar(bot: &Bot) -> faces::Avatar {
-    let seeded = || faces::Avatar::seeded(&bot.id);
-    let own = bot.avatar.as_ref();
-    own.map_or_else(seeded, |a| faces::Avatar {
-        shape: a.shape.clone(),
-        hue: a.hue as f32,
-        colour: a.colour.clone(),
-    })
-}
-
 /// `Bot · title` for a bot's task, else its title alone.
 pub fn task_name(bot: Option<&Bot>, item: &SessionIndexItem) -> String {
     match bot {
@@ -91,7 +80,7 @@ pub fn task_chip(app: &App, row_: &InboxRow, tasks: &[&SessionIndexItem]) -> Opt
         None => format!("Open task {}", latest.title),
     };
     let mark = match bot {
-        Some(bot) => faces::bot_face(look, &avatar(bot), 14.0, faces::Mood::Idle),
+        Some(bot) => faces::bot_face(look, &faces::Avatar::of(bot), 14.0, faces::Mood::Idle),
         None => icon(&hero::CHAT_BUBBLE_OVAL_LEFT, 12.0)
             .color(c.muted_foreground)
             .group_color(c.foreground),

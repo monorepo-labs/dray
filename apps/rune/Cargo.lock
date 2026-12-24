@@ -2602,9 +2602,16 @@ dependencies = [
 name = "part-accounts"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "dray",
+ "log",
  "rune",
+ "serde",
  "serde_json",
+ "tokio",
  "ui-base",
+ "ui-settings-rows",
+ "ui-signin",
 ]
 
 [[package]]
@@ -2740,6 +2747,7 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-markdown",
 ]
 
 [[package]]
@@ -2811,9 +2819,12 @@ dependencies = [
 name = "part-dictation-settings"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-settings-rows",
 ]
 
 [[package]]
@@ -2886,9 +2897,13 @@ dependencies = [
 name = "part-issues"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "dray",
+ "log",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-issues",
 ]
 
 [[package]]
@@ -2914,7 +2929,9 @@ dependencies = [
 name = "part-new-task"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
 ]
@@ -2923,9 +2940,12 @@ dependencies = [
 name = "part-notices"
 version = "0.1.0"
 dependencies = [
+ "dray-proto",
+ "log",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-prs",
 ]
 
 [[package]]
@@ -3013,9 +3033,14 @@ dependencies = [
 name = "part-sandboxes"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "futures",
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-settings-rows",
 ]
 
 [[package]]
@@ -3142,6 +3167,8 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-code",
+ "ui-open-with",
 ]
 
 [[package]]
@@ -5481,7 +5508,12 @@ dependencies = [
 name = "ui-icons"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "dray",
+ "log",
+ "png",
  "rune",
+ "ui-base",
  "ui-theme",
 ]
 
@@ -5507,6 +5539,7 @@ dependencies = [
  "ui-base",
  "ui-icons",
  "ui-theme",
+ "ui-turns",
 ]
 
 [[package]]
@@ -5659,11 +5692,17 @@ name = "ui-wire"
 version = "0.1.0"
 dependencies = [
  "dray",
+ "dray-relay",
+ "env_logger",
  "futures",
+ "libc",
  "log",
+ "reqwest",
+ "serde",
  "serde_json",
  "tokio",
  "tokio-tungstenite",
+ "uuid",
 ]
 
 [[package]]

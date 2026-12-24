@@ -62,8 +62,10 @@ pub struct Button {
     icon_ink: Option<Color>,
     disabled: bool,
     open: Option<bool>,
+    shadow: Option<&'static [rune::Shadow]>,
     leading: Option<El>,
     busy: bool,
+    wraps: bool,
 }
 
 impl Button {
@@ -84,8 +86,10 @@ impl Button {
             icon_ink: None,
             disabled: false,
             open: None,
+            shadow: None,
             leading: None,
             busy: false,
+            wraps: false,
         }
     }
 
@@ -172,10 +176,23 @@ impl Button {
         self
     }
 
+    /// Where a caller writes `shadow-*` over the variant's own.
+    pub fn shadow(mut self, shadow: &'static [rune::Shadow]) -> Self {
+        self.shadow = Some(shadow);
+        self
+    }
+
     /// Off without fading (`disabled:opacity-100`), where a write is in flight
     /// and the label says so.
     pub fn busy(mut self, busy: bool) -> Self {
         self.busy = busy;
+        self
+    }
+
+    /// `h-auto min-h-* py-1 whitespace-normal`: taller where its label needs more
+    /// than one line, and never wider than the room it is in.
+    pub fn wraps(mut self) -> Self {
+        self.wraps = true;
         self
     }
 
@@ -223,7 +240,6 @@ impl Button {
         let mut e = row()
             .key(self.key)
             .role("button")
-            .h(height)
             .center()
             .gap(gap)
             .radius(corner)
@@ -234,8 +250,15 @@ impl Button {
             )
             .hover_group_pointer()
             .cursor(Cursor::Pointer);
+        e = if self.wraps {
+            // CSS counts the border every button has as 1px of its padding.
+            e.min_h(height).py(5.0).max_w_full().shrink()
+        } else {
+            e.h(height)
+        };
         e = if self.size.square() { e.w(height) } else { e.px(pad) };
         e = match self.variant {
+            _ if self.shadow.is_some() => shadows(e, self.shadow.into_iter().flatten().copied()),
             Variant::Default | Variant::Danger => shadows(e, look.shadow("--shadow-button")),
             Variant::Secondary => shadows(e, look.shadow("--shadow-surface")),
             Variant::Outline => e.border(1.0, if look.dark { c.input } else { c.border }),
@@ -269,7 +292,16 @@ impl Button {
                 line_height: 20.0,
                 ..type_::medium(type_::UI)
             });
-            e = e.child(tint(text(label).font(style)));
+            let word = tint(text(label).font(style));
+            e = e.child(if self.wraps {
+                // `leading-[1.5]`, which one line hides.
+                let line_height = style.size * 1.5;
+                word.font(rune::TextStyle { line_height, ..style })
+                    .wrap_anywhere()
+                    .shrink()
+            } else {
+                word
+            });
         }
         e = e.children(self.trailing);
         if let Some(name) = name {

@@ -308,6 +308,9 @@ fun SecretCard(key: SessionKey, request: SecretRequest, asker: SecretParty?, mod
                         if (need == VaultNeed.None) share()
                     }
                 } else {
+                    // The title names what was asked for, so another name is said before it is shared.
+                    if (locked && (pick != request.name || closest != request.name))
+                        SavedPick(pick, many = saved.size > 1, enabled = !busy) { picking = true }
                     if (locked) PassphraseField(
                         passphrase, { passphrase = it; wrong = false; error = null }, "Passphrase", Modifier.fillMaxWidth(),
                         label = "Vault passphrase", wrong = wrong, enabled = !busy, done = { send(Answer.Saved) },
@@ -578,27 +581,7 @@ private fun GroupRow(
                         ),
                         keyboardActions = KeyboardActions(onSend = { send() }),
                     )
-                } else {
-                    val many = ask.savedNames.size > 1
-                    // Shaped like the field it stands in for: what this row sends.
-                    Row(
-                        Modifier.fillMaxWidth().height(CONTROL).clip(controlShape).background(fieldFill)
-                            .clickable(enabled = !busy && many, onClick = pick).padding(horizontal = 12.dp)
-                            .semantics { contentDescription = if (many) "Use saved ${field.pick}, or pick another" else "Use saved ${field.pick}" },
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(Icons.Filled.Key, null, Modifier.size(16.dp), tint = Dray.text)
-                        Text(
-                            buildAnnotatedString {
-                                append("Use saved ")
-                                withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) { append(field.pick) }
-                            },
-                            Modifier.weight(1f), style = Dray.Font.subhead, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
-                        if (many) Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(18.dp), tint = Dray.secondary)
-                    }
-                }
+                } else SavedPick(field.pick, many = ask.savedNames.size > 1, enabled = !busy, choose = pick)
             }
             // Use saved keeps nothing new, so it has no lock and its field takes that room.
             if (field.pasting) IconToggle(field.keep || field.auto, "Save to Vault", enabled = !busy && !field.auto, { set { it.copy(keep = !it.keep) } }) { tint ->
@@ -608,6 +591,31 @@ private fun GroupRow(
                 NewBotGlyph(tint, 18.dp)
             }
         }
+    }
+}
+
+/**
+ * Shaped like the field it stands in for: the saved one a card sends, with a ⌄ where there is another to
+ * pick. A long name wraps: cut short, it could hide the `_PROD` that tells it from another.
+ */
+@Composable
+private fun SavedPick(pick: String, many: Boolean, enabled: Boolean, choose: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = CONTROL).clip(controlShape).background(fieldFill)
+            .clickable(enabled = enabled && many, onClick = choose).padding(horizontal = 12.dp, vertical = 8.dp)
+            .semantics { contentDescription = if (many) "Use saved $pick, or pick another" else "Use saved $pick" },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(Icons.Filled.Key, null, Modifier.size(16.dp), tint = Dray.text)
+        Text(
+            buildAnnotatedString {
+                append("Use saved ")
+                withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) { append(pick) }
+            },
+            Modifier.weight(1f), style = Dray.Font.subhead,
+        )
+        if (many) Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(18.dp), tint = Dray.secondary)
     }
 }
 
