@@ -614,8 +614,7 @@ async fn local_address() -> Result<(String, String, bool), String> {
     let port_file = tokio::fs::read_to_string(home.join(crate::serve::PORT_FILE)).await.unwrap_or_default();
     let mut lines = port_file.lines();
     let port: u16 = lines.next().and_then(|p| p.trim().parse().ok()).ok_or_else(|| format!("The server on {} is starting.", crate::ssh::HERE_MID))?;
-    // The stamp is this binary's only where the server runs it too.
-    let stale = cfg!(feature = "desktop") && crate::serve::exe_stamp().is_some_and(|now| lines.next().map(str::trim) != Some(now.as_str()));
+    let stale = crate::serve::exe_stamp().is_some_and(|now| lines.next().map(str::trim) != Some(now.as_str()));
     let token = tokio::fs::read_to_string(home.join("serve-token")).await.map_err(|_| format!("The server on {} is starting.", crate::ssh::HERE_MID))?;
     Ok((format!("ws://127.0.0.1:{port}"), token.trim().to_string(), stale))
 }
@@ -906,7 +905,8 @@ async fn run(id: String) {
             match local_address().await {
                 Ok((url, token, stale)) => match admit_as_host(&url, &token).await {
                     Ok((mut ws, welcome)) => {
-                        if outdated(stale, &welcome) || launchd::reload_pending() {
+                        // Only the app brings this server back once it exits.
+                        if cfg!(feature = "desktop") && (outdated(stale, &welcome) || launchd::reload_pending()) {
                             // The reply has no waiter and is dropped.
                             let restart = json!({ "id": 0, "cmd": "restart_when_idle", "args": {} });
                             let _ = ws.send(Message::text(restart.to_string())).await;
