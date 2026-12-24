@@ -10,6 +10,7 @@ use ui_base::cloud::LOCAL;
 use ui_base::faces::{self, Avatar, Face, Mood};
 use ui_base::icons::{hero, lucide};
 use ui_base::kit::{At, Button, Item, Menu, Size, Variant, spinner};
+use ui_base::store::one_line;
 use ui_base::theme::Theme;
 use ui_base::{Action, App, Chromium, Engine, TerminalPlace, Turn, fade, radius, type_};
 
@@ -147,7 +148,7 @@ fn chromium(look: &Theme, column: El, status: &Chromium, room: f32) -> El {
                 .variant(Variant::Outline)
                 .size(Size::Sm)
                 .build(look)
-                .on_press(|app: &mut App| app.send("chromium_download", json!({}))),
+                .on_press(|app: &mut App| app.call("chromium_download", json!({}), |_, _, _| {})),
         )
     });
     column
@@ -262,7 +263,7 @@ fn where_menu(app: &App, session: &str, key: &str, places: &[TerminalPlace]) {
                 (Some(bot), _) => {
                     Item::new(bot.name.clone()).lead(faces::bot_face(look, &Avatar::of(bot), 16.0, Mood::Idle))
                 }
-                (None, Some(own)) => Item::new(own.title.clone()).lead(faces::session_avatar(look, &own.session_id)),
+                (None, Some(own)) => Item::new(one_line(&own.title)).lead(faces::session_avatar(look, &own.session_id)),
                 (None, None) => Item::new(machine(at)).lead(server()),
             },
             TerminalPlace::Task {
@@ -349,7 +350,12 @@ fn whose(app: &App, look: &Theme, owner: &Owner) -> El {
         .gap(6.0)
         .items_center()
         .child(Face::new(task.session_id.as_str(), None).el(look))
-        .child(ui(task.title.clone(), look.c.foreground).truncate().min_w(0.0).shrink())
+        .child(
+            ui(one_line(&task.title), look.c.foreground)
+                .truncate()
+                .min_w(0.0)
+                .shrink(),
+        )
         .child(push(6.0))
         .children(machine.map(|m| {
             row()

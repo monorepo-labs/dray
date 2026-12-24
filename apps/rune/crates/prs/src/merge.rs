@@ -48,6 +48,8 @@ enum Run {
 pub(crate) struct Controls {
     picks: HashMap<String, MergeMethod>,
     confirming: HashSet<String>,
+    /// The button whose method menu was opened last, and the method it was on.
+    open: Option<(String, MergeMethod)>,
     /// A kept button's outlives it: a merge already sent must not offer its
     /// button again, or lose its error.
     runs: HashMap<String, Run>,
@@ -242,6 +244,41 @@ fn left(app: &mut App, key: &str, kept: bool) {
     app.menu.take_if(|m| m.id == key);
 }
 
+/// What the method menu hangs from.
+fn anchor(key: &str) -> String {
+    format!("{key}/method")
+}
+
+/// Opens the method menu of the button named `key`, `method` ticked.
+pub fn open_methods(app: &mut App, key: &str, method: MergeMethod) {
+    controls(app).open = Some((key.into(), method));
+    app.open_menu(key, At::Key(anchor(key), Side::Bottom));
+}
+
+/// The open method menu. Not from the button, which a chat's virtual list
+/// builds after the window has gathered what floats.
+pub(crate) fn float_methods(app: &App) {
+    let held = app.part::<Prs>().and_then(|prs| prs.controls.open.as_ref());
+    let Some((key, picked)) = held else { return };
+    let Some(open) = app.menu(key) else { return };
+    let item = |method: MergeMethod| {
+        let key = key.clone();
+        Item::new(method.label())
+            .detail(method.detail())
+            .checked(method == *picked)
+            .on_select(move |app: &mut App, _: &mut Tx| {
+                controls(app).picks.insert(key.clone(), method);
+            })
+            .into()
+    };
+    let menu = Menu::new(format!("{key}/menu"), open.at.clone(), METHODS.map(item).into());
+    app.float(|layer| {
+        menu.width(320.0)
+            .align_end()
+            .build(app.look(), layer, |app: &mut App, _| app.menu = None);
+    });
+}
+
 struct Split<'a> {
     app: &'a App,
     key: &'a str,
@@ -301,7 +338,7 @@ impl Split<'_> {
             });
         }
 
-        let anchor = format!("{key}/method");
+        let anchor = anchor(key);
         let open = self.app.menu(key).is_some();
         let mut methods = self
             .green(look, anchor.clone(), self.form.chevron_pad, [0.0, r, r, 0.0])
@@ -310,35 +347,12 @@ impl Split<'_> {
             .child(icon(&lucide::CHEVRON_DOWN, self.form.chevron).color(ink));
         methods = shadows(methods, look.shadow("--accent-merge-seam"));
         if !self.disabled {
-            let (id, at) = (key.to_string(), At::Key(anchor, Side::Bottom));
-            methods = methods.on_press(move |app: &mut App, _: &mut Tx| app.open_menu(id.clone(), at.clone()));
-        }
-        if open && !self.disabled {
-            self.menu(look);
+            let (id, method) = (key.to_string(), self.method);
+            methods = methods.on_press(move |app: &mut App, _: &mut Tx| open_methods(app, &id, method));
         }
         shadows(row().radius(r), look.shadow("--shadow-button"))
             .child(name)
             .child(methods)
-    }
-
-    fn menu(&self, look: &Theme) {
-        let Some(open) = self.app.menu(self.key) else { return };
-        let item = |method: MergeMethod| {
-            let key = self.key.to_string();
-            Item::new(method.label())
-                .detail(method.detail())
-                .checked(method == self.method)
-                .on_select(move |app: &mut App, _: &mut Tx| {
-                    controls(app).picks.insert(key.clone(), method);
-                })
-                .into()
-        };
-        let menu = Menu::new(format!("{}/menu", self.key), open.at.clone(), METHODS.map(item).into());
-        self.app.float(|layer| {
-            menu.width(320.0)
-                .align_end()
-                .build(look, layer, |app: &mut App, _| app.menu = None);
-        });
     }
 
     fn confirm(&self, label: String, on_merge: OnMerge) -> [El; 2] {

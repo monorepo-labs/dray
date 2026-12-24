@@ -1,6 +1,7 @@
 //! A message's pictures and recordings at full size, over the whole window
 //! (`ImageLightbox.tsx`).
 
+use std::collections::HashSet;
 use std::f32::consts::FRAC_PI_2;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -11,8 +12,8 @@ use rune::{
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Layer, Size, Variant, focus_ring, headless, kbd};
 use ui_base::{Action, App, Shown, radius, type_};
+use ui_pictures::{Media, viewed_around};
 
-use crate::pictures::{self, Cut, Drawn};
 use crate::{Spot, State, button, clips, player, pulse, solid, state, thumb};
 
 const PAD: f32 = 40.0;
@@ -31,6 +32,10 @@ const SCROLLER: &str = "viewer/strip";
 
 pub struct Viewer {
     items: Vec<Shown>,
+    /// The same, as `ui_pictures` knows them.
+    media: Vec<Media>,
+    /// Which of the strip's thumbs came near, and so are drawn.
+    near: HashSet<usize>,
     at: usize,
     spot: Spot,
     by: By,
@@ -66,20 +71,14 @@ pub fn open(app: &mut App, items: Vec<Shown>, at: usize, by: By, tx: &mut Tx) {
         return;
     }
     let at = kept.unwrap_or(at).min(items.len() - 1);
-    // Read again, not taken from what is held: agents rewrite `/tmp/shot.png`.
-    for i in near(items.len(), at) {
-        thumb::want(app, "strip", &items[i]);
-    }
-    let spot = Spot::now(app);
-    let state = app.part_mut::<State>();
-    for item in &items {
-        state.pictures.hold(&item.src);
-    }
-    if let Some(old) = state.viewer.replace(Viewer { items, at, spot, by }) {
-        for item in &old.items {
-            state.pictures.release(&item.src);
-        }
-    }
+    app.part_mut::<State>().viewer = Some(Viewer {
+        media: items.iter().map(Media::from).collect(),
+        near: HashSet::new(),
+        spot: Spot::now(app),
+        items,
+        at,
+        by,
+    });
     show(app, at, tx);
 }
 
@@ -90,11 +89,9 @@ fn up(app: &App) -> Option<&Viewer> {
 
 /// Whether `item` was tried and cannot be shown.
 pub fn broken(app: &App, item: &Shown) -> bool {
-    let State { clips, pictures, .. } = state(app);
-    if item.video {
-        clips.broken(&item.src)
-    } else {
-        pictures.broken(&item.src)
+    match Media::from(item).picture() {
+        Some(picture) => ui_pictures::shown(app, &picture.key).failed,
+        None => state(app).clips.broken(&item.src),
     }
 }
 
@@ -112,9 +109,8 @@ fn put_down(app: &mut App) -> Option<By> {
     state.clips.drop_clip(&clip_key(&viewer.items[viewer.at]));
     for item in &viewer.items {
         state.clips.drop_clip(&thumb::clip_key("strip", &item.src));
-        state.pictures.release(&item.src);
     }
-    state.pictures.keep_whole(&[]);
+    ui_pictures::keep(app, "media", &[], None);
     Some(viewer.by)
 }
 
@@ -152,21 +148,20 @@ fn show(app: &mut App, at: usize, tx: &mut Tx) {
     }
     viewer.at = at;
     let items = viewer.items.clone();
-    let around: Vec<_> = around(items.len(), at)
+    let around = viewed_around(items.len(), at);
+    let around: Vec<_> = around
         .into_iter()
-        .filter(|i| !items[*i].video)
-        .map(|i| items[i].src.as_str())
+        .filter_map(|i| viewer.media[i].picture())
+        .cloned()
         .collect();
-    state.pictures.keep_whole(&around);
-    for src in around {
-        pictures::want(app, Cut::Whole, src);
-    }
+    let on = viewer.media[at].picture().map(|p| p.key.clone());
+    ui_pictures::keep(app, "media", &around, on.as_deref());
     // Here as well as on mount: one left and come back to within a frame never mounts.
     if items[at].video {
         clips::mount(app, &clip_key(&items[at]), &items[at].src);
     }
     for i in near(items.len(), at) {
-        want(app, &items[i]);
+        want(app, i);
     }
     centre(app, tx);
 }
@@ -181,12 +176,15 @@ fn pick(app: &mut App, at: usize, tx: &mut Tx) {
     }
 }
 
-/// Loads a thumb of the strip, unless it is here.
-fn want(app: &mut App, item: &Shown) {
-    if !item.video {
-        pictures::want(app, Cut::Thumb, &item.src);
-    } else if state(app).clips.get(&thumb::clip_key("strip", &item.src)).is_none() {
-        thumb::want(app, "strip", item);
+/// Loads thumb `i` of the strip, unless it is here.
+fn want(app: &mut App, i: usize) {
+    let state = app.part_mut::<State>();
+    let Some(viewer) = &mut state.viewer else { return };
+    viewer.near.insert(i);
+    let item = &viewer.items[i];
+    let (key, src) = (thumb::clip_key("strip", &item.src), item.src.clone());
+    if item.video && state.clips.get(&key).is_none() {
+        clips::mount(app, &key, &src);
     }
 }
 
@@ -195,14 +193,6 @@ fn centre(app: &mut App, tx: &mut Tx) {
     if let Some(viewer) = &state(app).viewer {
         tx.scroll_to_x(SCROLLER, viewer.at as f32 * STRIDE);
     }
-}
-
-/// The item shown and one step to each side, wrapping: what stays loaded whole.
-fn around(count: usize, at: usize) -> Vec<usize> {
-    let mut all = vec![at, step(count, at, true), step(count, at, false)];
-    all.sort_unstable();
-    all.dedup();
-    all
 }
 
 fn near(count: usize, at: usize) -> std::ops::Range<usize> {
@@ -249,9 +239,8 @@ fn clip_key(item: &Shown) -> String {
 }
 
 pub fn draw(app: &App, layer: &mut Layer) {
-    let Some(Viewer { items, at, .. }) = up(app) else {
-        return;
-    };
+    let Some(viewer) = up(app) else { return };
+    let Viewer { items, media, at, .. } = viewer;
     let (item, look) = (&items[*at], app.look());
     let (width, height) = app.window.get().size;
     let many = items.len() > 1;
@@ -292,7 +281,7 @@ pub fn draw(app: &App, layer: &mut Layer) {
                 .grow(1.0)
                 .min_h(0.0)
                 .center()
-                .child(shown(app, item, area, (width, height))),
+                .child(shown(app, item, &media[*at], area, (width, height))),
         );
     if many {
         page = page
@@ -306,7 +295,7 @@ pub fn draw(app: &App, layer: &mut Layer) {
                     .on_press(step_by(true))
                     .pin(None, Some(side), Some(16.0), None),
             )
-            .child(foot_of(app, items, *at, area.0));
+            .child(foot_of(app, viewer, area.0));
     }
     let page = page.child(
         solid(row())
@@ -335,23 +324,19 @@ fn quick(t: Transition) -> Transition {
 }
 
 /// The item itself, whole.
-fn shown(app: &App, item: &Shown, area: (f32, f32), window: (f32, f32)) -> El {
-    if item.video {
+fn shown(app: &App, item: &Shown, media: &Media, area: (f32, f32), window: (f32, f32)) -> El {
+    let Some(picture) = media.picture() else {
         let room = (window.0 * 0.8, window.1 * 0.75);
         let key = clip_key(item);
         return col()
             .items_center()
             .max_w_full()
             .child(player::viewed(app, &key, item, room));
-    }
-    let pictures = &state(app).pictures;
-    // Its thumbnail stands in at full size while it is read, so opening it never blinks.
-    let drawn = match pictures.get(Cut::Whole, &item.src) {
-        Drawn::Pending => pictures.get(Cut::Thumb, &item.src),
-        drawn => drawn,
     };
-    match drawn {
-        Drawn::Pending => {
+    let drawn = ui_pictures::shown(app, &picture.key);
+    let image = drawn.image.and_then(|image| Some((image, image.intrinsic_size()?)));
+    match image {
+        None if !drawn.failed => {
             let side = window.0.min(window.1) * 0.6;
             solid(pulse())
                 .size(side, side)
@@ -360,14 +345,14 @@ fn shown(app: &App, item: &Shown, area: (f32, f32), window: (f32, f32)) -> El {
                 .fill(Color::WHITE.alpha(0.1))
         }
         // What an `<img>` that cannot load says in its place.
-        Drawn::Failed => solid(text(item.name.clone()))
+        None => solid(text(item.name.clone()))
             .font(rune::TextStyle {
                 size: 16.0,
                 ..type_::CHAT
             })
             .color(app.look().c.foreground)
             .transition(Transition::none()),
-        Drawn::Ready(image, [w, h]) => {
+        Some((image, [w, h])) => {
             let (w, h) = player::fit((w, h), (area.0 * 0.8, area.1 * 0.8));
             solid(el())
                 .size(w, h)
@@ -381,9 +366,24 @@ fn shown(app: &App, item: &Shown, area: (f32, f32), window: (f32, f32)) -> El {
     }
 }
 
+/// One of the strip's thumbs, a pulsing box standing in until it comes.
+fn still(app: &App, viewer: &Viewer, i: usize) -> El {
+    let (item, media) = (&viewer.items[i], &viewer.media[i]);
+    if item.video {
+        return thumb::film(app, "strip", item, radius::MD);
+    }
+    let made = viewer
+        .near
+        .contains(&i)
+        .then(|| ui_pictures::small_thumb(app, &format!("strip/{i}"), media, THUMB));
+    let waits = made.as_ref().is_none_or(|(_, done)| !done);
+    el().children(made.map(|(still, _)| still.radius(radius::MD)))
+        .children(waits.then(|| thumb::waiting(app, radius::MD).absolute(0.0, 0.0)))
+}
+
 /// The strip of thumbnails, and the line under it.
-fn foot_of(app: &App, items: &[Shown], at: usize, room: f32) -> El {
-    let look = app.look();
+fn foot_of(app: &App, viewer: &Viewer, room: f32) -> El {
+    let (look, items, at) = (app.look(), &viewer.items, viewer.at);
     let thumbs = row()
         .gap(STRIDE - THUMB)
         .items_center()
@@ -398,12 +398,9 @@ fn foot_of(app: &App, items: &[Shown], at: usize, room: f32) -> El {
                 .size(THUMB, THUMB)
                 .radius(radius::MD)
                 .hover_group_pointer()
-                .on_visible({
-                    let item = item.clone();
-                    move |app: &mut App, on, _: &mut Tx| {
-                        if on {
-                            want(app, &item);
-                        }
+                .on_visible(move |app: &mut App, on, _: &mut Tx| {
+                    if on {
+                        want(app, i);
                     }
                 })
                 .child(
@@ -411,7 +408,7 @@ fn foot_of(app: &App, items: &[Shown], at: usize, room: f32) -> El {
                         .h_full()
                         .group_opacity(rest, over)
                         .group_motion(fade, fade)
-                        .child(thumb::thumb(app, "strip", item, radius::MD)),
+                        .child(still(app, viewer, i)),
                 )
                 .on_press(move |app: &mut App, tx: &mut Tx| pick(app, i, tx));
             if here {
@@ -490,13 +487,5 @@ mod tests {
         assert_eq!(step(3, 0, false), 2);
         assert_eq!(step(3, 1, true), 2);
         assert_eq!(step(1, 0, true), 0);
-    }
-
-    #[test]
-    fn the_ones_a_step_away_stay_loaded() {
-        assert_eq!(around(12, 0), [0, 1, 11]);
-        assert_eq!(around(12, 6), [5, 6, 7]);
-        assert_eq!(around(2, 1), [0, 1]);
-        assert_eq!(around(1, 0), [0]);
     }
 }

@@ -10,7 +10,8 @@ use ui_base::dray_core::events::ReplyRef;
 use ui_base::dray_core::questions::OpenQuestion;
 use ui_base::faces::{Face, face_of};
 use ui_base::icons::{self, hero, lucide};
-use ui_base::kit::{Button, Look, Size, TRANSITION, Variant, kbd, question_glyph};
+use ui_base::kit::{self, Button, Look, Size, TRANSITION, Variant, kbd, question_glyph};
+use ui_base::store::one_line;
 use ui_base::store::place::server_of;
 use ui_base::store::questions::card_questions;
 use ui_base::{Action, App, chat_scroller, fade, is_mod, prefetches, radius, type_};
@@ -113,7 +114,7 @@ pub fn count(look: &Look, n: usize) -> Option<El> {
         ..type_::UI
     };
     let ink = fade(look.c.muted_foreground, 0.6);
-    (n > 1).then(|| text(n.to_string()).font(font).color(ink).ml(6.0))
+    (n > 1).then(|| text(n.to_string()).font(font).color(ink).selectable(true).ml(6.0))
 }
 
 /// "Show N more", or "Show less" once they are.
@@ -153,6 +154,7 @@ pub fn draw(app: &App, chat: &str) -> Option<El> {
             reply::sync(app, tx);
         });
     let name = text("Waiting on you").font(type_::UI).color(look.c.muted_foreground);
+    let name = name.selectable(true);
     let head = row()
         .w_full()
         .items_center()
@@ -208,6 +210,11 @@ fn on_hover(app: &App, id: &str, lit: f32, e: El) -> El {
     e.group_opacity(if within { lit } else { 0.0 }, lit)
 }
 
+/// A row's words, under the hand the row wears.
+pub fn swept(words: El) -> El {
+    kit::swept(words).cursor(Cursor::Pointer)
+}
+
 /// `text-[11px] text-muted-foreground/70`, which keeps the row's own leading.
 fn age(look: &Look, at: &str, now: i64) -> El {
     let font = TextStyle {
@@ -215,7 +222,7 @@ fn age(look: &Look, at: &str, now: i64) -> El {
         features: TNUM,
         ..type_::UI
     };
-    text(compact_age(at, now))
+    swept(text(compact_age(at, now)))
         .font(font)
         .color(fade(look.c.muted_foreground, 0.7))
 }
@@ -237,6 +244,7 @@ fn line(app: &App, chat: &str, id: &str, label: &str, inside: Vec<El>, reply: Re
         .py(6.0)
         .radius(radius::LG)
         .cursor(Cursor::Pointer)
+        .click_slop(kit::STRAY)
         .hover_group()
         .hover_fill(soft(look))
         .hover_motion(Anim::INSTANT, Anim::INSTANT)
@@ -300,7 +308,7 @@ pub fn toggle(app: &mut App, id: &str, tx: &mut Tx) {
 fn question(app: &App, chat: &str, q: &OpenQuestion) -> El {
     let look = app.look();
     let expanded = state(app).card.is_open(&q.id);
-    let words = text(q.text.clone())
+    let words = swept(text(q.text.clone()))
         .font(type_::UI)
         .color(look.c.foreground)
         .grow(1.0)
@@ -352,7 +360,7 @@ fn question(app: &App, chat: &str, q: &OpenQuestion) -> El {
 
 /// What an agent wrote, at the chat's size whatever the card's own is.
 pub fn said(chat: &str, key: String, text: &str, app: &App) -> Markdown {
-    Markdown::new(key, text).session(app, chat).paths(Paths::Found)
+    Markdown::new(key, text).session(app, chat).paths(Paths::Found).joined()
 }
 
 /// One task: face, title, pull request and time, and what it needs under them.
@@ -389,7 +397,7 @@ fn task(app: &App, chat: &str, stall: &Stall) -> El {
                     .color(ink)
                     .label(glyph.label()),
             )
-            .child(text(format!("#{}", pr.number)).font(small).color(ink))
+            .child(swept(text(format!("#{}", pr.number))).font(small).color(ink))
             .help(says)
             .help_delay(TITLE_DELAY)
     });
@@ -439,7 +447,7 @@ fn task(app: &App, chat: &str, stall: &Stall) -> El {
         }
         None => age(look, &item.modified, state(app).now),
     };
-    let title = text(item.title.clone())
+    let title = swept(text(one_line(&item.title)))
         .font(type_::UI)
         .color(c.foreground)
         .shrink()
@@ -453,7 +461,7 @@ fn task(app: &App, chat: &str, stall: &Stall) -> El {
         .child(row().grow(1.0).justify_end().child(actions))
         .child(end);
     let second = need.map(|need| {
-        text(need.to_string())
+        swept(text(need.to_string()))
             .font(type_::UI)
             .color(fade(c.foreground, 0.7))
             .truncate()

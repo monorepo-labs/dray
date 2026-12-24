@@ -8,10 +8,10 @@ use std::collections::{HashMap, HashSet};
 use rune::{El, ScrollPos, ScrollSource, Transition, Tx, row};
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::icons::lucide;
-use ui_base::kit::{Button, SHADOW_SM, Size, Variant};
+use ui_base::kit::{Button, SHADOW_SM, Size, Tip, Variant};
 use ui_base::store::is_provisional;
 use ui_base::theme::SCROLL_BAR;
-use ui_base::{App, Shortcut, keycaps, shell::COLUMN};
+use ui_base::{App, Shortcut, hint, shell::COLUMN};
 
 use crate::State;
 use crate::chat::{Cursor, cursor, drop_read, read_further};
@@ -230,8 +230,8 @@ pub fn button(app: &App, id: &str) -> Option<El> {
         return None;
     }
     let look = app.look();
-    let of = id.to_string();
-    let button = Button::new("to-end")
+    let (of, name) = (id.to_string(), format!("to-end/{id}"));
+    let button = Button::new(name.as_str())
         .name("Scroll to bottom")
         .icon(&lucide::ARROW_DOWN)
         .variant(Variant::Secondary)
@@ -241,16 +241,15 @@ pub fn button(app: &App, id: &str) -> Option<El> {
         .radius(14.0)
         .border(1.0, look.c.border)
         .wheel_scrolls(key(id))
-        .help("Scroll to bottom")
-        .help_keys(keycaps(app, Shortcut::ChatBottom))
         .on_press(move |app: &mut App, tx: &mut Tx| to_end(app, &of, tx));
+    let tip = Tip::new("Scroll to bottom").keys(hint(app, &[Shortcut::ChatBottom]));
     Some(
         row()
             .key("to-end-row")
             .transition(Transition::none())
             .pin(Some(0.0), None, Some(0.0), Some(16.0))
             .justify_center()
-            .child(button),
+            .child(app.tip(&name, button, tip)),
     )
 }
 

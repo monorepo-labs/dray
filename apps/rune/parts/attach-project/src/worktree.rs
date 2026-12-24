@@ -4,20 +4,15 @@
 //! which can be slow over a large tree. The press closes the dialog, and only a
 //! refusal comes back, as a notice.
 
-use std::collections::HashSet;
-
 use rune::{Span, Tx, text};
 use ui_base::kit::{Button, Dialog, Size, Variant};
+use ui_base::store::Origin;
 use ui_base::store::worktree::{Disposition, worktree_cost};
-use ui_base::{Action, App, error_text, json, type_};
+use ui_base::{App, json, type_};
 
 #[derive(Default)]
 pub struct Worktrees {
     pub prompt: Option<Prompt>,
-    /// Being deleted, or already gone. Held for good on success: the row keeps
-    /// its button until the write lands, and a second press would be refused as
-    /// a failure of something that worked.
-    removing: HashSet<String>,
 }
 
 pub struct Prompt {
@@ -38,7 +33,7 @@ pub fn ask(app: &mut App, session: &str) {
             let read = reply.ok().and_then(|r| serde_json::from_value::<Disposition>(r).ok());
             let disposition = read.unwrap_or(Disposition::UNCHECKED);
             if !disposition.exists {
-                return remove(app, &session, false);
+                return app.chats(|store| store.remove_worktree(&session, Origin::Asked));
             }
             let name = app.store.session(&session).and_then(|s| s.worktree_name.clone());
             app.part_mut::<Worktrees>().prompt = Some(Prompt {
@@ -46,29 +41,6 @@ pub fn ask(app: &mut App, session: &str) {
                 name: name.unwrap_or_default(),
                 disposition,
             });
-        },
-    );
-}
-
-/// Starts the deletion and returns. The relocated row and a refusal arrive on
-/// their own, the refusal unsaid where `quiet`.
-pub fn remove(app: &mut App, session: &str, quiet: bool) {
-    if !app.part_mut::<Worktrees>().removing.insert(session.into()) {
-        return;
-    }
-    let id = session.to_string();
-    app.call(
-        "remove_session_worktree",
-        json!({ "sessionId": session }),
-        move |app, reply, tx| match reply {
-            Ok(updated) => app.chats(|store| store.event("session_changed", &updated)),
-            Err(e) => {
-                app.part_mut::<Worktrees>().removing.remove(&id);
-                if !quiet {
-                    let said = format!("Worktree cleanup failed: {}", error_text(&e));
-                    app.act(Action::Notice(said), tx);
-                }
-            }
         },
     );
 }
@@ -139,7 +111,7 @@ pub fn float(app: &App) {
             // Red whether or not anything is lost, since a directory goes either way.
             button("delete", go, Variant::Danger).on_press(move |app: &mut App, tx: &mut Tx| {
                 close(app, tx);
-                remove(app, &session, false);
+                app.chats(|store| store.remove_worktree(&session, Origin::Asked));
             }),
         ]);
     app.float(|layer| dialog.build(look, layer, close));
@@ -149,7 +121,7 @@ pub fn float(app: &App) {
 mod tests {
     use super::*;
     use crate::testing::{Heard, app};
-    use ui_base::{Value, fixture};
+    use ui_base::{Action, Value, fixture};
 
     fn asked(answers: &[(&str, Value)]) -> App {
         let mut app = app();
@@ -201,29 +173,20 @@ mod tests {
         assert_eq!(app.store.session("done").unwrap().cwd, "/moved");
     }
 
-    #[test]
-    fn a_refusal_is_a_notice_and_can_be_tried_again() {
-        let mut app = asked(&[]);
-        press(&mut app, false, false);
-        press(&mut app, false, false);
-        assert_eq!(app.part_mut::<Heard>().0.len(), 2);
+    /// The cards `presses` raise, each refused.
+    fn cards(presses: &[bool]) -> usize {
+        let mut rt = ui_base::offscreen(asked(&[]));
+        for quiet in presses {
+            press(&mut rt.state, false, *quiet);
+            rt.frame(0.1);
+        }
+        let heard = &rt.state.part_mut::<Heard>().0;
+        heard.iter().filter(|a| matches!(a, Action::Raise(_))).count()
     }
 
     #[test]
-    fn a_pass_of_the_apps_own_is_refused_in_silence() {
-        let mut app = asked(&[]);
-        press(&mut app, false, true);
-        assert!(app.part_mut::<Heard>().0.is_empty());
-    }
-
-    #[test]
-    fn a_second_press_after_it_worked_is_not_sent() {
-        let mut app = asked(&[]);
-        let item = moved(&mut app);
-        app.answers(&[("remove_session_worktree", item)]);
-        press(&mut app, false, false);
-        app.answers(&[]);
-        press(&mut app, false, false);
-        assert!(app.part_mut::<Heard>().0.is_empty());
+    fn a_refusal_is_a_card_unless_the_app_asked_and_can_be_tried_again() {
+        assert_eq!(cards(&[false, false]), 2);
+        assert_eq!(cards(&[true]), 0);
     }
 }

@@ -32,6 +32,7 @@ pub fn welcome(app: &App, bot: &Bot) -> El {
         .padding(24.0)
         .gap(16.0)
         .items_start()
+        .selection_group(true)
         .children(bubbles);
     let scroller = row()
         .key(format!("welcome-{}", bot.id))

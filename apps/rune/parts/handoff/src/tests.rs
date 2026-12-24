@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use rune::{Cx, El, Env, Key, KeyEvent, Mods, Runtime, Tx, col};
+use ui_base::store::Load;
 use ui_base::{Action, App, Page, Part, Place, Report, fixture, json};
 
 use crate::Handoff;
@@ -47,7 +48,13 @@ fn on(session: &str) -> (App, Asked) {
     });
     app.nav.page = Page::Task;
     app.nav.session = Some(session.into());
+    let all: Vec<_> = app.store.sessions.iter().map(|i| i.session_id.clone()).collect();
+    all.iter().for_each(|id| load(&mut app, id, Load::Ready));
     (app, asked)
+}
+
+fn load(app: &mut App, session: &str, load: Load) {
+    app.store.chats.entry(session.into()).or_default().load = load;
 }
 
 fn look(app: &mut App) {
@@ -88,6 +95,18 @@ fn git_is_read_on_arriving_and_as_a_turn_ends_and_at_no_other_time() {
     look(&mut app);
     assert_eq!(count(&asked), 0);
     app.nav.page = Page::Task;
+    look(&mut app);
+    assert_eq!(count(&asked), 1);
+}
+
+#[test]
+fn a_chat_that_reads_only_once_its_server_is_back_has_git_read_then() {
+    let (mut app, asked) = on("idle");
+    load(&mut app, "idle", Load::Failed("lost the connection".into()));
+    look(&mut app);
+    assert_eq!(count(&asked), 0);
+    load(&mut app, "idle", Load::Ready);
+    look(&mut app);
     look(&mut app);
     assert_eq!(count(&asked), 1);
 }

@@ -62,6 +62,11 @@ fn without_links(text: &str) -> String {
     out + &text[at..]
 }
 
+/// `said` as HTML lays it out: its line breaks and runs of spaces are one space.
+pub fn one_line(said: &str) -> String {
+    said.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// The first line worth showing of a collapsed comment. A line that is nothing
 /// but links is skipped, since it names the author the row already names, bar
 /// where the whole body is links.
@@ -120,6 +125,14 @@ mod tests {
     #[test]
     fn leaves_an_ordinary_comment_untouched() {
         assert_eq!(strip_bot_markers("Looks good to me."), "Looks good to me.");
+    }
+
+    #[test]
+    fn an_error_of_two_lines_reads_as_one() {
+        assert_eq!(
+            one_line("error connecting\ncheck your internet \n"),
+            "error connecting check your internet"
+        );
     }
 
     #[test]

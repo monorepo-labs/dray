@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use rune::Tx;
 use ui_base::cloud::{LOCAL, server_of_path};
 use ui_base::dray_core::store::SessionIndexItem;
+use ui_base::store::one_line;
 use ui_base::store::place::{is_scratch, split};
 use ui_base::store::space;
 use ui_base::store::split::{EMPTY_VIEW, GROUPS_KEY, Split, close_pane, drop_label, group_of, open_beside, prune};
@@ -89,34 +90,18 @@ pub fn label(app: &App, on: &Target, dropped: &str) -> Option<&'static str> {
     drop_label(&here(app), &on.session, dropped, on.region)
 }
 
-/// Whether a pane of the grid on screen shows it.
-fn drawn(app: &App, session: &str) -> bool {
-    shown(app).is_some_and(|g| g.holds(session))
-}
-
-/// Selects a task. One already `drawn` has not come on screen, so what was held
-/// for this visit stays.
-fn open(app: &mut App, session: &str, drawn: bool, tx: &mut Tx) {
-    let visit = app.nav.visit;
-    app.act(Action::Open(session.into()), tx);
-    if drawn {
-        app.nav.visit = visit;
-    }
-}
-
 /// Lets `dropped` go on a pane. The one dropped is the one just opened, so it
 /// takes the focus; a drop refused opens nothing.
 pub fn drop_on(app: &mut App, on: &Target, dropped: &str, tx: &mut Tx) {
     if label(app, on, dropped).is_none() {
         return;
     }
-    let was = drawn(app, dropped);
     if on.session != EMPTY_VIEW {
         let space = app.space().map(String::from);
         let next = open_beside(&saved(app), &on.session, dropped, on.region, space.as_deref());
         save(app, &next);
     }
-    open(app, dropped, was, tx);
+    focus(app, dropped, tx);
 }
 
 /// Takes a pane out of its group. The focused one hands the focus to the next
@@ -124,18 +109,16 @@ pub fn drop_on(app: &mut App, on: &Target, dropped: &str, tx: &mut Tx) {
 pub fn close(app: &mut App, session: &str, tx: &mut Tx) {
     let grid = active(app).filter(|_| app.nav.session.as_deref() == Some(session));
     let next = grid.and_then(|g| g.members().find(|id| *id != session).map(String::from));
-    let was = next.as_ref().is_some_and(|next| drawn(app, next));
     save(app, &close_pane(&saved(app), session));
     tx.instant();
     if let Some(next) = next {
-        open(app, &next, was, tx);
+        focus(app, &next, tx);
     }
 }
 
 /// Makes a pane the one the composer, the panel and the titlebar serve.
 pub fn focus(app: &mut App, session: &str, tx: &mut Tx) {
-    let was = drawn(app, session);
-    open(app, session, was, tx);
+    app.act(Action::Open(session.into()), tx);
 }
 
 /// A deleted or settled member leaves its group. Only this machine's live list
@@ -171,11 +154,12 @@ pub fn composer_target(app: &App) -> Option<String> {
     let selected = app.store.session(app.nav.session.as_deref()?)?;
     let other = |i: &SessionIndexItem| i.project_path != selected.project_path;
     let spans = grid.members().filter_map(|id| app.store.session(id)).any(other);
+    let title = one_line(&selected.title);
     // A bot's chat is titled with the bot's name, so naming its project says it twice.
     let named = match app.store.bot_at(&selected.cwd) {
-        _ if !spans => selected.title.clone(),
+        _ if !spans => title,
         Some(bot) => bot.name.clone(),
-        None => format!("{} / {}", project_title(&selected.project_path), selected.title),
+        None => format!("{} / {}", project_title(&selected.project_path), title),
     };
     let server = server_of_path(&selected.project_path);
     Some(match server {

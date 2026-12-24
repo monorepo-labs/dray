@@ -96,7 +96,7 @@ impl Orb {
                 drawing = dash(
                     std::mem::take(&mut drawing),
                     [[x, y]; 2],
-                    2.0 * r,
+                    2.0 * inked(r, clock::scale()),
                     ui_theme::fade(ink, a),
                 );
             });
@@ -118,6 +118,17 @@ impl Orb {
             None => orb.a11y_hidden(),
         }
     }
+}
+
+/// The radius to draw a dot of radius `r` at for it to lay down its own area of ink.
+/// Rune fades an edge over a whole pixel, half of it outside, which on a dot this
+/// small adds a quarter to the orb.
+fn inked(r: f32, scale: f32) -> f32 {
+    let area = (r * scale).powi(2);
+    let whole = (area - 1.0 / 12.0).max(0.0).sqrt();
+    // Under half a pixel the fade meets itself in the middle.
+    let drawn = if whole < 0.5 { (3.0 * area).cbrt() - 0.5 } else { whole };
+    drawn / scale
 }
 
 /// Every orb of one look and speed, on one clock so they stay in step.

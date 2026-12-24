@@ -68,3 +68,25 @@ fn draws_as_many_dots_every_frame() {
         assert_eq!(seen.len(), 1, "{state:?} drew {seen:?}");
     }
 }
+
+/// What Rune paints of a dot: full inside, and an edge fading over the pixel about its rim.
+fn painted(r: f32) -> f32 {
+    let steps = 4000;
+    let to = r + 0.5;
+    let ring = |i: usize| {
+        let d = to * (i as f32 + 0.5) / steps as f32;
+        std::f32::consts::TAU * d * (r + 0.5 - d).clamp(0.0, 1.0) * to / steps as f32
+    };
+    (0..steps).map(ring).sum()
+}
+
+#[test]
+fn a_dot_lays_down_its_own_area_of_ink_at_any_scale() {
+    for scale in [1.0f32, 1.25, 2.0, 3.0] {
+        for r in [0.45f32, 0.6, 1.0, 1.8] {
+            let area = std::f32::consts::PI * (r * scale).powi(2);
+            let ours = painted(inked(r, scale) * scale);
+            assert!((ours - area).abs() < 0.01 * area, "{r} at {scale}: {ours} for {area}");
+        }
+    }
+}

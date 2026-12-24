@@ -44,7 +44,7 @@ impl Part for Secrets {
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         match place {
-            Place::Ask(event) => match &event.payload {
+            Place::Ask(event) | Place::AskBeside(event) => match &event.payload {
                 P::VaultUnlockRequested { request_id, names } => {
                     let session = &event.session_id;
                     let key = format!("vault/{request_id}");

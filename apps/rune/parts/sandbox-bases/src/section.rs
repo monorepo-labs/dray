@@ -67,6 +67,7 @@ pub fn draw(app: &App, id: &str) -> El {
     let of = id.to_string();
     let follow = row()
         .key(format!("bases/{id}/on/{}", state::shape(app, id)))
+        .absolute(0.0, 0.0)
         .on_mount(move |app: &mut App, _: &mut Tx| state::moved(app, &of));
 
     if let Some(picking) = &account.picking {
@@ -229,7 +230,13 @@ fn base_row(app: &App, id: &str, account: &Account, repo: &str, locked: bool, pr
 fn detail(app: &App, id: &str, account: &Account, base: &BoatBase, auto: Option<AutoRebuild>) -> Option<El> {
     let look = app.look();
     let c = &look.c;
-    let word = |s: &str| text(s.to_string()).font(type_::XS).color(c.muted_foreground);
+    let word = |s: &str| {
+        text(s.to_string())
+            .font(type_::XS)
+            .color(c.muted_foreground)
+            .wrap()
+            .shrink()
+    };
     let building = base.status == BaseStatus::Building;
     // A cancel puts the base back as it was, so the row says it happened.
     let cancelled = !building && base.status != BaseStatus::Failed && base.cancelled_at.is_some();
@@ -274,12 +281,13 @@ fn detail(app: &App, id: &str, account: &Account, base: &BoatBase, auto: Option<
             };
             line = line
                 .child(word("·"))
-                .child(text(said).font(type_::XS).color(c.destructive));
+                .child(text(said).font(type_::XS).color(c.destructive).wrap().shrink());
         }
     }
     if let Some(auto) = auto {
         let mark = icon(&lucide::REPEAT, 12.0)
             .color(c.muted_foreground)
+            .shrink_by(0.0)
             .label("Auto rebuild");
         line = line.child(word("·")).child(mark).child(word(&auto_label(auto)));
     }

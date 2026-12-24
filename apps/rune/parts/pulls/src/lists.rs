@@ -6,8 +6,9 @@ use ui_base::dray_core::bots::Bot;
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::icons::{hero, lucide};
 use ui_base::kit::{focus_ring, kbd};
+use ui_base::store::one_line;
 use ui_base::theme::Theme;
-use ui_base::{Action, App, Shortcut, faces, keycaps, type_};
+use ui_base::{App, Shortcut, faces, keycaps, type_};
 
 use crate::inbox::InboxRow;
 use crate::{State, data, page, reads, state};
@@ -21,8 +22,8 @@ pub const FIGURES: TextStyle = TextStyle {
 /// `Bot · title` for a bot's task, else its title alone.
 pub fn task_name(bot: Option<&Bot>, item: &SessionIndexItem) -> String {
     match bot {
-        Some(bot) => format!("{} · {}", bot.name, item.title),
-        None => item.title.clone(),
+        Some(bot) => format!("{} · {}", bot.name, one_line(&item.title)),
+        None => one_line(&item.title),
     }
 }
 
@@ -81,13 +82,13 @@ pub fn task_chip(app: &App, row_: &InboxRow, tasks: &[&SessionIndexItem]) -> Opt
         .hover_group()
         .child(mark)
         .children(count);
-    let (id, own) = (latest.session_id.clone(), row_.clone());
+    let (open, own) = (data::opening(app, latest), row_.clone());
     Some(
         focus_ring(look, chip).on_press(move |app: &mut App, tx: &mut rune::Tx| {
             if several {
                 page::toggle(app, &own);
             } else {
-                app.act(Action::Open(id.clone()), tx);
+                app.act(open.clone(), tx);
             }
         }),
     )
@@ -120,12 +121,13 @@ pub fn search(app: &App) -> El {
         })
         .on_input_change(|app: &mut App, _| typed(app))
         .on_input_key(|app: &mut App, key, _| {
-            let clears = key.key == rune::Key::Escape && !state(app).query_text().is_empty();
-            if clears {
+            let escape = key.key == rune::Key::Escape;
+            if escape && !state(app).query_text().is_empty() {
                 app.part_mut::<State>().field = Some(focused_blank());
                 typed(app);
             }
-            clears
+            // With nothing to clear too, or the caret would leave the field.
+            escape
         });
     let caps = if edit.focused {
         let esc = (!edit.text.is_empty()).then(|| "Esc".to_string());

@@ -35,7 +35,8 @@ pub use inline_mark::{inline_button, inline_link, inline_mark};
 pub use link_dialog::{ask_link, link_dialog};
 pub use render::{OpenFile, Whose, file_id, follow, open_url, url_id};
 pub use run::{Ink, Run, Underline};
-pub use state::{Menu, Reading};
+pub use state::{Menu, Reading, fold_all};
+pub use table::TableMenu;
 pub use tree::Paths;
 
 /// A text to draw as Markdown.
@@ -48,6 +49,8 @@ pub struct Markdown {
     color: Option<Color>,
     width: f32,
     hugs: bool,
+    joined: bool,
+    plain_links: bool,
     whose: Whose,
 }
 
@@ -63,6 +66,8 @@ impl Markdown {
             color: None,
             width: shell::COLUMN,
             hugs: false,
+            joined: false,
+            plain_links: false,
             whose: Whose::default(),
         }
     }
@@ -128,9 +133,22 @@ impl Markdown {
         self
     }
 
+    /// Its words are part of the selection of what is round it, as a chat's are,
+    /// and no selection of their own.
+    pub fn joined(mut self) -> Self {
+        self.joined = true;
+        self
+    }
+
+    /// Its links look like the words round them, as a page's do where it gives them
+    /// no style of its own.
+    pub fn plain_links(mut self) -> Self {
+        self.plain_links = true;
+        self
+    }
+
     /// Draws it, with its folds, copies and pictures as the app holds them.
     pub fn render(mut self, app: &App) -> El {
-        table::float_menu(app, &self.key);
         self.whose.open = self.whose.open.map(|open| state::opens_with(&self.key, open));
         self.draw(app.look(), Some(app))
     }
@@ -149,6 +167,7 @@ impl Markdown {
                 font: self.font,
                 color: self.color.unwrap_or(look.c.foreground),
                 streaming: self.streaming,
+                plain_links: self.plain_links,
                 whose: self.whose.clone(),
                 place: Cell::new(render::Place {
                     room: match reading.filter(|_| !self.hugs) {
@@ -171,6 +190,7 @@ impl Markdown {
             };
             draw.gather(&nodes);
             draw.root(&nodes, self.hugs.then_some(self.width))
+                .selection_group(!self.joined)
         };
         // A recording plays, and its player is drawn new each frame.
         if self.paths != Paths::Off && app.is_some() && names_video(&self.source) {
@@ -186,7 +206,15 @@ impl Markdown {
     fn version(&self, look: &Theme, reading: Option<&Reading>) -> u64 {
         let mut hash = std::hash::DefaultHasher::new();
         self.source.hash(&mut hash);
-        (self.streaming, self.hugs, self.paths, look.version()).hash(&mut hash);
+        (
+            self.streaming,
+            self.hugs,
+            self.joined,
+            self.plain_links,
+            self.paths,
+            look.version(),
+        )
+            .hash(&mut hash);
         (
             self.font.size.to_bits(),
             self.font.line_height.to_bits(),

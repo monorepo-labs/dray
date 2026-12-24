@@ -237,7 +237,7 @@ fn picker(app: &App, of: Of) -> Option<El> {
     // On No project the chord does nothing and the hint still shows, as in React.
     Some(
         match next_checkout(&c.rows[..c.held], &c.current.path, |s| state::offered(app, s)) {
-            Some(_) => tip(app, e, "Next server", Shortcut::ServerNext),
+            Some(_) => tip(app, key, e, "Next server", Shortcut::ServerNext),
             None => e,
         },
     )

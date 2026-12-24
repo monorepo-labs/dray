@@ -18,7 +18,7 @@ use ui_base::rune::{
     Cursor, El, FileDialogOptions, Image, ImageCache, ImageLimits, LoopSpec, Tx, col, el, icon, probe_raster, row, text,
 };
 use ui_base::theme::Theme;
-use ui_base::{Action, App, Shown, fade, json, radius, type_};
+use ui_base::{Action, App, Notice, NoticeKind, Shown, fade, json, radius, type_};
 
 use crate::uploads::{self, Upload};
 
@@ -274,9 +274,13 @@ fn format_bytes(n: u64) -> String {
 
 /// A description with its uploads drawn in place.
 pub fn description(app: &App, key: &str, source: &str) -> El {
+    // `ui-markdown` can't hand an upload's link to its caller, so Rune's own
+    // draws a description that names one.
+    let Some(read) = uploads::read(source) else {
+        return ui_markdown::Markdown::new(key, source).plain_links().render(app);
+    };
     let look = app.look();
-    let read = uploads::read(source);
-    let doc = Markdown::new(read.as_ref().map_or(source, |r| r.text.as_str()))
+    let doc = Markdown::new(read.text.as_str())
         .key(key)
         .selectable(true)
         .on_link_tx(|app: &mut App, url, tx| app.act(Action::OpenUrl(url.into()), tx));
@@ -286,9 +290,6 @@ pub fn description(app: &App, key: &str, source: &str) -> El {
         .image_margin(16.0, 4.0)
         .link(look.c.foreground)
         .link_underline(fade(look.c.foreground, 0.0));
-    let Some(read) = read else {
-        return doc.render(&style);
-    };
     // Named by its address too: a place given another is another card, which
     // reads the new one and lets go of the old.
     let card = |n: usize, upload: &Upload| draw(app, &format!("{key}/upload/{n}/{}", upload.url), upload);
@@ -451,7 +452,8 @@ fn save(name: &str, data_url: Arc<str>, tx: &mut Tx) {
 }
 
 fn not_saved(app: &mut App, why: &str, tx: &mut Tx) {
-    app.act(Action::Notice(format!("Could not save the file. {why}")), tx);
+    let card = Notice::new("asset", NoticeKind::IssueFailed, "Could not save the file");
+    app.act(Action::Raise(card.detail(why)), tx);
 }
 
 #[cfg(test)]
