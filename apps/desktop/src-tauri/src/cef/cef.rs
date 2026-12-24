@@ -1492,7 +1492,7 @@ wrap_jsdialog_handler! {
             _callback: Option<&mut JsdialogCallback>,
             _suppress_message: Option<&mut ::std::os::raw::c_int>,
         ) -> ::std::os::raw::c_int {
-            x11::own_next_dialog();
+            x11::own_question();
             0
         }
 
@@ -1503,7 +1503,7 @@ wrap_jsdialog_handler! {
             _is_reload: ::std::os::raw::c_int,
             _callback: Option<&mut JsdialogCallback>,
         ) -> ::std::os::raw::c_int {
-            x11::own_next_dialog();
+            x11::own_question();
             0
         }
     }
