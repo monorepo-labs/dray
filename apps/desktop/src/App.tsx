@@ -267,6 +267,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { crewRows, crewSeen, inSidebar, kidsByParent, ownPr, withHiddenAsks, type CrewRow } from "@/lib/crew";
 import type { Stall } from "@/lib/stalled";
+import { useActiveSide } from "@/hooks/useActiveSide";
 import { useStalledTasks } from "@/hooks/useStalledTasks";
 import { useLibrary } from "@/hooks/useLibrary";
 import { useRoutines } from "@/hooks/useRoutines";
@@ -803,13 +804,17 @@ function App() {
   const [pickLit, setPickLit] = useState<Record<string, string>>({});
   const pickSeen = useRef(new Map<string, SessionIndexItem>());
   const bots = useBots();
+  // What a bot's chat reads its tasks off: the sidebar's own list turns to the
+  // settled side with it, where none of them are. Held from the press on, since
+  // another machine's settled rows can land before the list says it turned.
+  const activeItems = useActiveSide(sessionIndexItems, archivedShown || archivedRequested);
   /// A bot's current chat session: its newest, since an agent switch starts one.
   const chatOfBot = useCallback(
     (id: string) => {
       const bot = bots.find((b) => b.id === id);
-      return bot && botSession(sessionIndexItems, bot)?.sessionId;
+      return bot && botSession(activeItems, bot)?.sessionId;
     },
-    [bots, sessionIndexItems],
+    [bots, activeItems],
   );
   // Whether the issues page is what the main column is showing. Not a session
   // and not a per-session tab, so it is neither in `viewTabs` nor in the
@@ -1361,10 +1366,10 @@ function App() {
   // selected session not on the index yet is the newest, just started.
   const earlierIds = useMemo(() => {
     if (!selectedBot) return [];
-    const chat = botChat(sessionIndexItems, selectedBot).map((i) => i.sessionId);
+    const chat = botChat(activeItems, selectedBot).map((i) => i.sessionId);
     const at = chat.indexOf(selectedSessionId ?? "");
     return at >= 0 ? chat.slice(0, at) : chat;
-  }, [selectedBot, sessionIndexItems, selectedSessionId]);
+  }, [selectedBot, activeItems, selectedSessionId]);
 
   // Every session the selected one started, at any depth. The crew column
   // draws only the ones holding a card, and only while one is; a bot's Tasks
@@ -1372,8 +1377,8 @@ function App() {
   // session, not the space's: a bot hands work to whichever project it likes,
   // in any space.
   const crew = useMemo(
-    () => crewRows(sessionIndexItems, selectedSessionId, { statusBySession, askingSessions, tasksBySession, servingBySession }, earlierIds),
-    [sessionIndexItems, selectedSessionId, statusBySession, askingSessions, tasksBySession, servingBySession, earlierIds],
+    () => crewRows(activeItems, selectedSessionId, { statusBySession, askingSessions, tasksBySession, servingBySession }, earlierIds),
+    [activeItems, selectedSessionId, statusBySession, askingSessions, tasksBySession, servingBySession, earlierIds],
   );
   const crewAsks = useMemo(() => crew.filter((r) => r.asking), [crew]);
   // A task's own subtasks, carded above its composer. Not in a bot's chat,
@@ -1492,21 +1497,17 @@ function App() {
   // Every server's list is first read with its projects, in `readServer`.
   useEffect(() => listenForBots(), []);
   useEffect(() => watchBotMoves(), []);
-  useEffect(() => noteWorking(sessionIndexItems, statusBySession), [bots, sessionIndexItems, statusBySession]);
+  useEffect(() => noteWorking(activeItems, statusBySession), [bots, activeItems, statusBySession]);
   const searchedSessions = useMemo(
     () => filterSessions(inSidebar(visibleSessions, bots, sessionIndexItems), search),
     [visibleSessions, bots, sessionIndexItems, search],
   );
   // Off every session held, not the space-filtered list: a bot is no project and
   // belongs to no space, so filtering would hide its chat and open a new one.
-  // The settled side holds no active chat, so while it is loaded the bots' rows
-  // keep the active side as last seen; `openBot` switches back before opening one.
-  const activeSide = useRef<SessionIndexItem[]>([]);
-  if (!archivedShown) activeSide.current = sessionIndexItems;
-  const botItems = archivedShown ? activeSide.current : sessionIndexItems;
+  // `openBot` switches back from the settled side before opening one.
   const botChats = useMemo(
-    () => botEntries(bots, botItems).flatMap((b) => (b.session ? [b.session] : [])),
-    [bots, botItems],
+    () => botEntries(bots, activeItems).flatMap((b) => (b.session ? [b.session] : [])),
+    [bots, activeItems],
   );
   // Each chat's inbox line, read off the end of its log rather than loading the
   // transcript. Read again whenever a chat's status or last activity moves.
@@ -1522,8 +1523,8 @@ function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [previewKey]);
   const botList = useMemo(
-    () => botEntries(bots, botItems, botPreviews),
-    [bots, botItems, botPreviews],
+    () => botEntries(bots, activeItems, botPreviews),
+    [bots, activeItems, botPreviews],
   );
   const [newBotOpen, setNewBotOpen] = useState(false);
   const [botToDelete, setBotToDelete] = useState<Bot | null>(null);
@@ -1657,13 +1658,13 @@ function App() {
     [allServers],
   );
   const botRepoKey = useMemo(() => {
-    const tasks = sessionIndexItems.filter((i) => !i.archived && i.parentSessionId && i.parentSessionId !== i.sessionId);
+    const tasks = activeItems.filter((i) => !i.archived && i.parentSessionId && i.parentSessionId !== i.sessionId);
     const offline = tasks.flatMap((i) => {
       const repo = offlineRepo(i);
       return repo ? [slugKey(repo)] : [];
     });
     return [...new Set([...tasks.map((i) => i.projectPath), ...offline])].join("\n");
-  }, [sessionIndexItems, offlineRepo]);
+  }, [activeItems, offlineRepo]);
   // The pull requests page's repos, read only while it is up: the projects in
   // scope first, so a PR two keys share is read through a checkout here, then
   // every bot task's repo, which the space check spares as the sidebar does
@@ -1694,7 +1695,7 @@ function App() {
     (key) => !serverConnected(serverOfPath(key)),
     (key) => {
       const remote = projects.find((p) => p.path === key)?.remote;
-      const task = sessionIndexItems.find((i) => i.projectPath === key && offlineRepo(i));
+      const task = activeItems.find((i) => i.projectPath === key && offlineRepo(i));
       return (
         knownSlug(key) ??
         (remote?.startsWith("github.com/") ? remote : undefined) ??
@@ -1737,7 +1738,7 @@ function App() {
   usePrReady({ sessions: visibleSessions, prFor: prMarks.prFor, canAnnounce });
   // The same marks, turned into a merge card in the chat that started a task,
   // so landing it never waits on an agent remembering to post one.
-  useAutoMergeCards({ items: sessionIndexItems, bots, prFor: prMarks.prFor, readAt: prMarks.readAt, statusBySession });
+  useAutoMergeCards({ items: activeItems, bots, prFor: prMarks.prFor, readAt: prMarks.readAt, statusBySession });
   // A task's PR merged, from the app, a bot or GitHub: one of the two things
   // the sign-in nudge waits on.
   useEffect(() => {
@@ -1749,7 +1750,7 @@ function App() {
   // and a banner per bot when new ones land while the window is away.
   // A task whose machine is down reads its repo's marks from here: its own
   // key's are a relaunch away from gone, and stale until then.
-  const itemsById = useMemo(() => new Map(sessionIndexItems.map((i) => [i.sessionId, i])), [sessionIndexItems]);
+  const itemsById = useMemo(() => new Map(activeItems.map((i) => [i.sessionId, i])), [activeItems]);
   const taskPr = useCallback(
     (row: CrewRow): PrMark | undefined => {
       const prOf = (item: SessionIndexItem) => {
@@ -1772,7 +1773,7 @@ function App() {
   const taskCount = useMemo(() => taskCounts(crew, taskPr), [crew, taskPr]);
   const stalled = useStalledTasks({
     bots,
-    items: sessionIndexItems,
+    items: activeItems,
     statusBySession,
     askingSessions,
     tasksBySession,
@@ -2303,7 +2304,7 @@ function App() {
   // Every session browses in its own browser, a bot's tasks included. A bot
   // chat is the exception only in name: an agent switch makes it several
   // sessions, and its pages live on the oldest, as the server routes them.
-  const browserOf = (id: string) => botBrowser(bots, sessionIndexItems, id) ?? id;
+  const browserOf = (id: string) => botBrowser(bots, activeItems, id) ?? id;
   const browserSession = selectedSessionId ? browserOf(selectedSessionId) : null;
   const browserTabs = useBrowserTabs(browserSession);
   const blankTabs = useBlankTabs(browserSession ?? "");
@@ -2407,7 +2408,7 @@ function App() {
   // The bot chat whose row the titlebar draws, and the task lit in it.
   const strip = stripOf(taskTabs, selectedSessionId, selectedBot?.id ?? null, taskTabVia, chatOfBot);
   const stripOwner = strip && strip.owner !== selectedSessionId
-    ? sessionIndexItems.find((i) => i.sessionId === strip.owner)
+    ? activeItems.find((i) => i.sessionId === strip.owner)
     : undefined;
 
   // What a bot row's Diff and Files picks choose from: the bot's tasks as the
@@ -2418,22 +2419,22 @@ function App() {
     () =>
       strip && stripBot
         ? crewRows(
-            sessionIndexItems,
+            activeItems,
             strip.owner,
             { statusBySession, askingSessions },
-            botChat(sessionIndexItems, stripBot)
+            botChat(activeItems, stripBot)
               .map((i) => i.sessionId)
               .filter((id) => id !== strip.owner),
           )
             .map((r) => r.item)
             .sort((a, b) => Date.parse(b.modified) - Date.parse(a.modified))
         : [],
-    [strip?.owner, stripBot, sessionIndexItems, statusBySession, askingSessions],
+    [strip?.owner, stripBot, activeItems, statusBySession, askingSessions],
   );
   // A bot's browser is where its tasks' links open, so its new tab lists
   // their servers too; anyone else's lists its own alone.
   const indexItemOf = (id: string) => sessionIndexItems.find((i) => i.sessionId === id);
-  const tasksIn = (browserFor: string) => (botBrowser(bots, sessionIndexItems, browserFor) ? botTasks : undefined);
+  const tasksIn = (browserFor: string) => (botBrowser(bots, activeItems, browserFor) ? botTasks : undefined);
   // The index lists one side of the sidebar, so a task settled under a pick
   // leaves it while its folder may still be there to show. Each target's
   // entry is kept as last seen, and the lit one is asked for again on every
@@ -3100,7 +3101,7 @@ function App() {
       // then the reader may be on another session whose pane must stay put.
       const sessionId = selectedSessionId;
       const row = rowOf(sessionId);
-      const browser = row === sessionId ? browserSession : (botBrowser(bots, sessionIndexItems, row) ?? row);
+      const browser = row === sessionId ? browserSession : (botBrowser(bots, activeItems, row) ?? row);
       const gen = navGen.current;
       // Forwarded off the clicked session's machine, which a bot's task need
       // not share with the bot.
