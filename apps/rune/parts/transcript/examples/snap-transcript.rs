@@ -46,6 +46,11 @@ fn open(app: &mut App, payloads: Vec<Value>, running: bool) {
     });
 }
 
+fn queue(app: &mut App, queued: Value) {
+    let changed = json!({ "sessionId": "idle", "queued": queued });
+    app.chats(|store| store.event("queue_changed", &changed));
+}
+
 fn live(app: &mut App, payload: Value) {
     let id = format!("live{}", app.now);
     app.now += 1;
@@ -258,8 +263,8 @@ fn main() {
                 { "taskId": "b", "taskType": "local_bash", "description": "tail" },
             ] }),
             );
-            app.store.queued.insert(
-                "idle".into(),
+            queue(
+                app,
                 json!([
                     { "id": "q1", "sessionId": "idle", "text": "Then the composer", "attachmentPaths": ["/tmp/a.png", "/tmp/notes.pdf", "/tmp/b.jpg"] },
                     { "id": "q2", "sessionId": "idle", "text": LONG, "attachmentPaths": [] },
@@ -273,8 +278,8 @@ fn main() {
                 .iter_mut()
                 .for_each(|s| s.harness = ui_base::dray_core::harness::Harness::Fx);
             live(app, json!({ "type": "model_request_started" }));
-            app.store.queued.insert(
-                "idle".into(),
+            queue(
+                app,
                 json!([{ "id": "q", "sessionId": "idle", "text": "Then the composer", "attachmentPaths": [] }]),
             );
         }),
