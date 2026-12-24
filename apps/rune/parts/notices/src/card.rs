@@ -80,11 +80,6 @@ pub fn drained(bar: El) -> El {
         .inert()
 }
 
-/// `xs`, with the 1px border every React button carries, which the kit leaves out.
-pub fn xs(button: Button, look: &Look) -> El {
-    button.size(Size::Xs).build(look).px(8.0 + EDGE)
-}
-
 /// Every card up, oldest on top. `None` with none.
 pub fn stack(app: &App, stack: &Stack) -> Option<El> {
     if stack.cards().is_empty() {
@@ -172,7 +167,10 @@ fn buttons(app: &App, notice: &Notice, is_next: bool, done: bool) -> El {
     let skip_it = (worktree && !done).then(|| {
         let of = of.clone();
         let button = Button::new("skip").label("Skip").variant(Variant::Ghost).muted();
-        let button = xs(button, look).on_press(move |app: &mut App| skip(app, &of));
+        let button = button
+            .size(Size::Xs)
+            .build(look)
+            .on_press(move |app: &mut App| skip(app, &of));
         keyed(button, Shortcut::NoticeTake)
     });
 
@@ -183,10 +181,9 @@ fn buttons(app: &App, notice: &Notice, is_next: bool, done: bool) -> El {
         main.label(action(notice.kind))
     };
     if worktree {
-        let red = look.c.destructive;
-        main = main.paint(red, fade(red, 0.9), Color::WHITE);
+        main = main.variant(Variant::Danger);
     }
-    let main = xs(main, look);
+    let main = main.size(Size::Xs).build(look);
     let notice = notice.clone();
     let main = if done {
         main.inert()

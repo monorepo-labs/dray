@@ -88,6 +88,12 @@ impl Part for Notices {
                 }
             }
             "servers_changed" => boat::servers_changed(app, payload),
+            // A banner's click, which has already brought the window forward.
+            "notification_activated" => {
+                if let Some(session) = payload.as_str() {
+                    open_notice(app, session.into(), tx);
+                }
+            }
             _ => {}
         }
         boat::auto_extend(app);
@@ -97,6 +103,10 @@ impl Part for Notices {
         let asking = cards.filter(|n| n.kind == NoticeKind::Asking && app.store.asking(&n.about));
         let asking = asking.map(|n| n.about.clone()).collect();
         app.part_mut::<State>().asking = asking;
+    }
+
+    fn pulls_read(&self, app: &mut App, tx: &mut Tx) {
+        pr_ready::read(app, tx);
     }
 
     /// Coming back to a window that finished a turn while it was behind reads it.
@@ -147,8 +157,6 @@ impl Part for Notices {
                 body,
             } => banner::post(app, session, *kind, title, body),
             Action::Settle(id) => worktree::settle(app, id.clone()),
-            Action::RemoveWorktree(id) => worktree::remove(app, id, true),
-            Action::PrsRead(observed) => pr_ready::read(app, observed, tx),
             Action::SpaceChanged => drop_other_spaces(app),
             _ => return false,
         }
@@ -263,7 +271,7 @@ fn skip(app: &mut App, of: &Key) {
 /// The worktree card's Delete. "Deleted" is said at once, ahead of git: one
 /// that fails comes back as a card of its own.
 pub fn delete(app: &mut App, session: &str) {
-    worktree::remove(app, session, true);
+    worktree::remove(app, session);
     let of = (session.to_string(), NoticeKind::Worktree);
     app.part_mut::<State>().stack.mark_acted(of.clone());
     run(app, &of);
@@ -297,20 +305,7 @@ fn open_notice(app: &mut App, session: String, tx: &mut Tx) {
         let under = app.on_screen().is_some();
         app.nav.page = if under { Page::Task } else { Page::NewTask };
     }
-    let state = app.part_mut::<State>();
-    state.opening += 1;
-    let mine = state.opening;
-    let at = |app: &App| {
-        let space = gate::active_space(app).map(str::to_string);
-        (app.on_screen().map(str::to_string), space)
-    };
-    let was = at(app);
-    // A move made during the lookups wins, a second card pressed included.
-    let go = move |app: &mut App, id: String, tx: &mut Tx| {
-        if app.part_mut::<State>().opening == mine && at(app) == was {
-            app.act(Action::Open(id), tx);
-        }
-    };
+    let go = following(app);
     find(app, session.clone(), tx, move |app, item, tx| {
         let up = item
             .filter(|i| i.hidden)
@@ -322,6 +317,24 @@ fn open_notice(app: &mut App, session: String, tx: &mut Tx) {
             }),
         }
     });
+}
+
+/// Opens what a card or a banner led to, once its lookups have answered. A move
+/// made meanwhile wins, a second card pressed included.
+fn following(app: &mut App) -> impl FnOnce(&mut App, String, &mut Tx) + Send + 'static {
+    let state = app.part_mut::<State>();
+    state.opening += 1;
+    let mine = state.opening;
+    let at = |app: &App| {
+        let space = gate::active_space(app).map(str::to_string);
+        (app.on_screen().map(str::to_string), space)
+    };
+    let was = at(app);
+    move |app, id, tx| {
+        if app.part_mut::<State>().opening == mine && at(app) == was {
+            app.act(Action::Open(id), tx);
+        }
+    }
 }
 
 /// A session's entry, from the store or else the server, since a card can name

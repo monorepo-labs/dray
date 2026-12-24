@@ -4,8 +4,32 @@ use super::*;
 use ui_base::store::fixture::project;
 use ui_base::{Sound, fixture};
 
+/// The tidying asked of `attach-project`.
+struct Tidies;
+
+#[derive(Default)]
+struct Heard(Vec<String>);
+
+impl Part for Tidies {
+    fn id(&self) -> &'static str {
+        "tidies"
+    }
+
+    fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
+        if let Action::DeleteWorktree {
+            session,
+            ask: false,
+            quiet: true,
+        } = action
+        {
+            app.part_mut::<Heard>().0.push(session.clone());
+        }
+        false
+    }
+}
+
 fn app(answers: &[(&str, Value)]) -> App {
-    let mut app = App::with_parts(&[&Notices]);
+    let mut app = App::with_parts(&[&Notices, &Tidies]);
     app.answers(answers);
     fixture::world(&mut app);
     app
@@ -267,6 +291,41 @@ fn taking_a_hidden_tasks_card_opens_the_parent_it_is_drawn_beside() {
     assert_eq!(app.on_screen(), Some("child"));
 }
 
+/// A click on a banner about `id`, and what it leaves on screen.
+fn click(app: &mut App, id: &str) -> Option<String> {
+    app.emit("notification_activated", json!(id), &mut tx());
+    app.on_screen().map(str::to_string)
+}
+
+#[test]
+fn a_banners_click_opens_its_session_or_where_a_hidden_one_is_drawn() {
+    let mut app = app(&[]);
+    assert_eq!(click(&mut app, "idle").as_deref(), Some("idle"));
+    let at = app.store.sessions.iter().position(|i| i.session_id == "child").unwrap();
+    app.store.sessions[at].hidden = true;
+    assert_eq!(click(&mut app, "child").as_deref(), Some("working"));
+    // Its parent settled or was deleted, and another session took it in.
+    app.store.sessions[at].adopted_by = Some("site".into());
+    assert_eq!(click(&mut app, "child").as_deref(), Some("site"));
+
+    // One no list holds is asked for.
+    let child = app.store.sessions.remove(at);
+    app.answers(&[("session_index_item", json!(child))]);
+    app.open("idle");
+    assert_eq!(click(&mut app, "child").as_deref(), Some("site"));
+}
+
+#[test]
+fn the_later_of_two_clicks_wins() {
+    let mut app = app(&[]);
+    let slow = following(&mut app);
+    let last = following(&mut app);
+    slow(&mut app, "idle".into(), &mut tx());
+    assert_eq!(app.on_screen(), None, "its lookup answered last");
+    last(&mut app, "site".into(), &mut tx());
+    assert_eq!(app.on_screen(), Some("site"));
+}
+
 #[test]
 fn taking_a_card_closes_the_page_over_the_task() {
     let mut app = app(&[]);
@@ -288,6 +347,24 @@ fn a_worktree_or_failure_card_goes_nowhere() {
         take(&mut app, &notice, &mut tx());
         assert_eq!((up(&app), app.on_screen()), (vec![], None));
     }
+}
+
+/// Reads one mark for "idle"'s branch, as the sidebar's poll does.
+fn marks(app: &mut App, state: &str) {
+    app.store
+        .sessions
+        .iter_mut()
+        .find(|i| i.session_id == "idle")
+        .unwrap()
+        .branch = Some("fix".into());
+    let mark = json!({
+        "number": 7, "url": "https://github.com/acme/dray/pull/7", "headRefName": "fix", "isDraft": false,
+        "state": "OPEN", "checksState": "CLEAR", "mergeable": "MERGEABLE", "mergeStateStatus": state,
+        "reviewDecision": null,
+    });
+    app.answers(&[("pr_marks", json!([mark]))]);
+    // What is held is fresh, so each read is asked for outright.
+    ui_prs::refresh_repos(app, vec![fixture::DRAY.into()]);
 }
 
 /// A session of `world`'s with a tree of its own.
@@ -356,8 +433,9 @@ fn a_tree_already_gone_is_tidied_without_a_word() {
     ]);
     with_tree(&mut app, "idle");
     app.act(Action::Settle("idle".into()), &mut tx());
-    // The removal failed, having no answer here, and nobody asked for it.
     assert_eq!(up(&app), []);
+    let heard = &app.part_mut::<Heard>().0;
+    assert_eq!(heard, &["idle"], "attach-project's to do, in silence");
 }
 
 #[test]
@@ -371,7 +449,7 @@ fn a_refused_removal_is_a_card_and_can_be_tried_again() {
     delete(&mut app, "idle");
     assert_eq!(up(&app), [card("idle", Worktree), card("idle", WorktreeFailed)]);
     app.answers(&[("remove_session_worktree", settled("idle"))]);
-    app.act(Action::RemoveWorktree("idle".into()), &mut tx());
+    delete(&mut app, "idle");
     assert_eq!(up(&app), [card("idle", Worktree)]);
 }
 
@@ -387,9 +465,16 @@ fn a_draft_card_opens_the_sidebar() {
 fn a_pull_request_turning_green_is_a_card_even_on_screen() {
     let mut app = app(&[]);
     app.open("idle");
-    let read = |ready| Action::PrsRead(vec![("idle".into(), ready)]);
-    app.act(read(Some(false)), &mut tx());
-    app.act(read(Some(true)), &mut tx());
+    marks(&mut app, "BLOCKED");
+    assert_eq!(up(&app), []);
+    // Narrowed to another project, the sidebar shows no row, and it is forgotten.
+    app.prefs.set("ade.projectFilter", fixture::SITE);
+    marks(&mut app, "CLEAN");
+    app.prefs.set("ade.projectFilter", fixture::DRAY);
+    marks(&mut app, "CLEAN");
+    assert_eq!(up(&app), []);
+    marks(&mut app, "BLOCKED");
+    marks(&mut app, "CLEAN");
     assert_eq!(up(&app), [card("idle", Pr)]);
     assert_eq!(said(&mut app), ["Notification"]);
     app.act(Action::Open("idle".into()), &mut tx());

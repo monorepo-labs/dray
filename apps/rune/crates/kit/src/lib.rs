@@ -7,22 +7,45 @@
 //! window's layer, so it is never clipped by what it hangs off.
 
 mod alert;
+mod brand;
+mod bullets;
 mod button;
+mod chip;
+mod confetti;
 mod dialog;
 mod field;
 mod list;
 mod menu;
+mod pick;
+mod picker;
+mod rail;
+mod reorder;
+mod search;
+mod shimmer;
 mod tabs;
+mod typing;
 
 pub use alert::alert;
+pub use brand::{brand_cards, brand_heading, brand_indent, brand_tiles};
+pub use bullets::continue_list;
 pub use button::{Button, Size, Variant};
+pub use chip::{ChipTask, opens_menu, task_chip, task_chip_menu};
+pub use confetti::{Paper, burst_confetti, confetti_layer};
 pub use dialog::Dialog;
 pub use field::{FieldState, input, input_box, kbd, spinner, switch};
-pub use list::{divider, empty, group_header, list_row};
-pub use menu::{At, Entry, Item, Menu};
-pub use tabs::{segmented, tab_button};
+pub use list::{Folds, ListGroup, divider, empty, fold_heading, group_header, list_row, section_heading};
+pub use menu::{At, Entry, Item, Menu, menu_trigger, menus_close_on_blur};
+pub use pick::{PickOption, Repo, RepoMenu, pick_target, pick_target_menu};
+pub use picker::{Picker, PickerGroup, PickerRow, dotted, step};
+pub use rail::{rail_pop, rail_trigger};
+pub use reorder::{Axis, Drags, Move, Reorder};
+pub use search::{Debounced, SEARCH_DEBOUNCE, debounce, page_search, select_page_search};
+pub use shimmer::shimmer;
+pub use tabs::{pill_segmented, segmented, tab_button};
+pub use typing::{RENEW, Typing};
 
-use rune::{Color, El, HelpLook, Side, el};
+use list::TABULAR;
+use rune::{Color, Curve, Easing, El, HelpLook, Side, el};
 pub use rune_kit_core::headless;
 use ui_theme::{Theme, fade, radius, type_};
 
@@ -45,6 +68,11 @@ pub(crate) fn popover_surface(look: &Look, surface: El) -> El {
     } else {
         surface
     }
+}
+
+/// What `transition-colors` and `transition-transform` run on.
+pub(crate) const fn css_transition() -> Curve {
+    Curve::tween(0.15, Easing::cubic(0.4, 0.0, 0.2, 1.0))
 }
 
 /// The 3px ring a focused control wears, at half the ring colour.
@@ -99,6 +127,9 @@ pub fn help_only_keys(e: El, caps: &[String]) -> El {
     let text: String = caps.iter().flat_map(|cap| ["\u{1f}", cap]).collect();
     if text.is_empty() { e } else { e.help(text) }
 }
+
+/// `animate-in` and `animate-out`: 150ms each way.
+pub const ANIMATE: rune::SpringPair = rune::SpringPair::new(rune::Spring::new(0.15, 0.0), rune::Spring::new(0.15, 0.0));
 
 /// A CSS `box-shadow` list, as [`Look::shadow`] answers one.
 pub fn shadows(e: El, layers: impl IntoIterator<Item = rune::Shadow>) -> El {

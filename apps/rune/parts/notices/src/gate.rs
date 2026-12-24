@@ -4,14 +4,11 @@
 //! here until the store has them.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
-use rune::Tx;
-use serde_json::{Value, json};
+use serde_json::Value;
 use ui_base::dray_core::projects::Project;
 use ui_base::dray_core::store::SessionIndexItem;
-use ui_base::{App, NoticeKind};
+use ui_base::{App, Cover, NoticeKind};
 
 /// The space in force. A stored name nobody has any more reads as none.
 pub fn active_space(app: &App) -> Option<&str> {
@@ -40,11 +37,32 @@ pub fn allowed_in_space(projects: &[Project], space: Option<&str>, path: Option<
 
 /// The project an attach pick names (`lib/attachPick.ts`), `None` for any other path.
 fn attach_remote(path: &str) -> Option<&str> {
-    let shown = match path.strip_prefix("dray://") {
-        Some(rest) => &rest[rest.find('/')?..],
-        None => path,
+    shown_path(path).strip_prefix("/:attach/")
+}
+
+/// A path without the machine it is on.
+fn shown_path(path: &str) -> &str {
+    let Some(rest) = path.strip_prefix("dray://") else {
+        return path;
     };
-    shown.strip_prefix("/:attach/")
+    rest.find('/').map_or("", |at| &rest[at..])
+}
+
+/// Whether the sidebar lists `path`'s tasks: in the space, and in the project
+/// it is narrowed to, whichever machine's checkout (`App.tsx`'s `visibleSessions`).
+pub fn listed(app: &App, path: &str) -> bool {
+    let projects = &app.store.projects;
+    let key = |path: &str| {
+        // Every scratch folder, on every machine, is the one "No project".
+        if dray_proto::is_scratch_path(path) || shown_path(path) == "/:no-project" {
+            return String::new();
+        }
+        let project = projects.iter().find(|p| p.path == path);
+        let remote = project.and_then(|p| p.remote.clone());
+        remote.unwrap_or_else(|| attach_remote(path).unwrap_or(path).to_string())
+    };
+    let only = app.prefs.str("ade.projectFilter").filter(|p| !p.is_empty());
+    allowed_in_space(projects, active_space(app), Some(path)) && only.is_none_or(|only| key(only) == key(path))
 }
 
 /// A hidden session's done and ready-to-merge are its parent's to report.
@@ -67,41 +85,16 @@ pub fn can_announce(app: &App, session: &str, kind: Option<NoticeKind>) -> bool 
         app.store.chats.contains_key(session).then_some(path.as_str())
     };
     let path = item.map(|i| i.project_path.as_str()).or_else(left);
-    !left_to_parent(item, kind) && allowed_in_space(&app.store.projects, active_space(app), path)
-}
-
-/// An answer slower than this is no answer: an alert lost to a slow link is
-/// worse than one the phone also shows.
-const ASK: Duration = Duration::from_millis(1_500);
-
-/// Runs `then` unless another client, the reader's phone say, has this chat on
-/// screen. Anything but a quick yes is no, an older server's refusal included.
-pub fn unless_viewed(app: &mut App, session: &str, then: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
-    let once = Arc::new(Mutex::new(Some(then)));
-    let take = |once: &Mutex<Option<_>>| once.lock().unwrap_or_else(PoisonError::into_inner).take();
-    let late = once.clone();
-    app.call(
-        "viewed_elsewhere",
-        json!({ "sessionId": session }),
-        move |app, reply, tx| {
-            if let Some(then) = take(&once)
-                && reply != Ok(Value::Bool(true))
-            {
-                then(app, tx);
-            }
-        },
-    );
-    if let Some(handle) = app.handle() {
-        std::thread::spawn(move || {
-            std::thread::sleep(ASK);
-            handle.update_if(move |app, tx| take(&late).map(|then| then(app, tx)).is_some());
-        });
-    }
+    // Behind the sign-in gate React has no app mounted to say anything.
+    app.cover() != Some(Cover::Instead)
+        && !left_to_parent(item, kind)
+        && allowed_in_space(&app.store.projects, active_space(app), path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use ui_base::store::fixture;
 
     fn project(path: &str, space: Option<&str>) -> Project {

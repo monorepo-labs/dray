@@ -13,7 +13,7 @@ use ui_base::kit::{At, Button, Look, Size, Variant, alert};
 use ui_base::store::time;
 use ui_base::{App, error_text, fade, type_};
 
-use crate::card::{EDGE, IN_FROM_BELOW, drained, entering, lifted, xs};
+use crate::card::{EDGE, IN_FROM_BELOW, drained, entering, lifted};
 
 /// Off while readers find them noisy; `true` brings the cards back.
 pub const STOP_WARNINGS: bool = false;
@@ -408,7 +408,10 @@ fn stepper(look: &Look, form: &Extend, server: &str) -> El {
     let press = Button::new("extend")
         .label(if form.busy { "Extending…" } else { "Extend" })
         .disabled(form.busy);
-    let press = xs(press, look).on_press(move |app: &mut App| extend(app, &id));
+    let press = press
+        .size(Size::Xs)
+        .build(look)
+        .on_press(move |app: &mut App| extend(app, &id));
     row()
         .items_center()
         .gap(2.0)
@@ -428,8 +431,14 @@ fn offer(app: &App) -> El {
         .color(look.var("--popover-foreground"))
         .wrap();
     let no = Button::new("no").label("Not now").variant(Variant::Ghost).muted();
-    let no = xs(no, look).on_press(|app: &mut App| answer_offer(app, json!({ "offered": true })));
-    let yes = xs(Button::new("yes").label("Turn on"), look)
+    let no = no
+        .size(Size::Xs)
+        .build(look)
+        .on_press(|app: &mut App| answer_offer(app, json!({ "offered": true })));
+    let yes = Button::new("yes")
+        .label("Turn on")
+        .size(Size::Xs)
+        .build(look)
         .on_press(|app: &mut App| answer_offer(app, json!({ "auto": true, "offered": true })));
     frame(app, "boat/offer".into())
         .child(question)

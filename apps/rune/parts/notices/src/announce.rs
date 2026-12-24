@@ -17,13 +17,17 @@ pub fn announce(app: &mut App, session: &str, kind: NoticeKind, label: &'static 
     if !app.window.get().focused {
         let title = item.map(|i| i.title.clone()).unwrap_or_default();
         let id = session.to_string();
-        gate::unless_viewed(app, session, move |app, _| raise_away(app, id, kind, label, title));
+        app.viewed_elsewhere(session, move |app, held, _| {
+            if !held {
+                raise_away(app, id, kind, label, title);
+            }
+        });
         return false;
     }
     if app.on_screen() == Some(session) {
         return true;
     }
-    gate::unless_viewed(app, session, |app, _| sound::play(app, Sound::Notification));
+    sound::unless_viewed(app, session, Sound::Notification);
     push(app, Notice::new(session, kind, label), tx);
     false
 }

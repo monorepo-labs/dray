@@ -67,6 +67,15 @@ pub fn play(app: &mut App, sound: Sound) {
     }
 }
 
+/// [`play`], unless the reader has this chat open somewhere else, a phone say.
+pub fn unless_viewed(app: &mut App, session: &str, sound: Sound) {
+    app.viewed_elsewhere(session, move |app, held, _| {
+        if !held {
+            play(app, sound);
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

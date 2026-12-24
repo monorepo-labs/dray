@@ -7,10 +7,10 @@ publish.workspace = true
 [dependencies]
 dray-proto = { path = "../../../../crates/dray-proto" }
 log.workspace = true
-rune-notify.workspace = true
 rune.workspace = true
 serde_json.workspace = true
 ui-base.workspace = true
+ui-prs.workspace = true
 
 [lints]
 workspace = true

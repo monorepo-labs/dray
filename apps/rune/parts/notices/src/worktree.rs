@@ -7,6 +7,7 @@ use rune::Tx;
 use serde_json::{Value, json};
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::store::Store;
+use ui_base::store::worktree::{Disposition, worktree_notice};
 use ui_base::{Action, App, Notice, NoticeKind, Page, Sound, error_text};
 
 use crate::{State, gate, push, sound};
@@ -38,7 +39,7 @@ pub fn settle(app: &mut App, session: String) {
         if let Some(item) = was.filter(|i| i.worktree_name.is_some()) {
             // A bot's tree is its own working copy, and never asked about.
             if of_a_bot {
-                remove(app, &session, true);
+                remove(app, &session);
             } else {
                 offer(app, item);
             }
@@ -55,28 +56,34 @@ pub fn settle(app: &mut App, session: String) {
 fn offer(app: &mut App, item: SessionIndexItem) {
     let args = json!({ "sessionId": item.session_id });
     app.call("worktree_disposition", args, move |app, reply, tx| {
-        let Ok(tree) = reply else { return };
+        let tree = reply.ok().and_then(|r| serde_json::from_value::<Disposition>(r).ok());
+        let Some(tree) = tree else { return };
         let id = &item.session_id;
-        if tree["exists"] != true {
+        if !tree.exists {
             // Gone by hand already, so there is nothing to ask. The reader
             // asked for nothing either, and hears nothing of a failure.
-            return remove(app, id, false);
+            let session = id.clone();
+            let tidy = Action::DeleteWorktree {
+                session,
+                ask: false,
+                quiet: true,
+            };
+            return app.act(tidy, tx);
         }
         // The reader may have moved to another space since.
         if !gate::can_announce(app, id, None) {
             return;
         }
-        let count = |key: &str| tree[key].as_u64().unwrap_or(0);
         let card = Notice::new(id, NoticeKind::Worktree, "Delete worktree?")
             .subject(&item.title)
-            .detail(notice_detail(count("changedFiles"), count("unpushedCommits")));
+            .detail(worktree_notice(&tree));
         push(app, card, tx);
     });
 }
 
 /// Starts deleting `session`'s worktree and answers nothing: a refusal comes
-/// back as a card, where the reader `asked` for it.
-pub fn remove(app: &mut App, session: &str, asked: bool) {
+/// back as a card.
+pub fn remove(app: &mut App, session: &str) {
     if !app.part_mut::<Removing>().0.insert(session.into()) {
         return;
     }
@@ -98,7 +105,7 @@ pub fn remove(app: &mut App, session: &str, asked: bool) {
             }
             Err(e) => {
                 app.part_mut::<Removing>().0.remove(&id);
-                if asked && gate::can_announce(app, &id, None) {
+                if gate::can_announce(app, &id, None) {
                     let card = Notice::new(id, NoticeKind::WorktreeFailed, "Worktree cleanup failed")
                         .subject(title)
                         .detail(error_text(&e));
@@ -125,29 +132,6 @@ fn in_bot_tree(store: &Store, session: &str) -> bool {
     false
 }
 
-/// What deleting a worktree would take, in the order it would be missed
-/// (`lib/worktree.ts`). `None` for a tree holding nothing.
-fn cost(changed_files: u64, unpushed_commits: u64) -> Option<String> {
-    let count = |n: u64, one: &str, many: &str, more: &str| {
-        (n > 0).then(|| format!("{n} {}{more}", if n == 1 { one } else { many }))
-    };
-    let parts = [
-        count(changed_files, "uncommitted file", "uncommitted files", ""),
-        count(unpushed_commits, "commit", "commits", " on no other branch"),
-    ];
-    let parts: Vec<_> = parts.into_iter().flatten().collect();
-    (!parts.is_empty()).then(|| parts.join(" and "))
-}
-
-/// The line under "Delete worktree?".
-fn notice_detail(changed_files: u64, unpushed_commits: u64) -> String {
-    match cost(changed_files, unpushed_commits) {
-        Some(cost) => format!("{cost} would go with it. The chat stays either way."),
-        None => "Nothing unsaved is in it, and the chat stays either way.".into(),
-    }
-}
-
-/// `worktree.test.ts`, case for case.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,40 +164,5 @@ mod tests {
         assert!(!held("other"));
         // Its parent is settled, so only the adoption leads back.
         assert!(held("sub"));
-    }
-
-    #[test]
-    fn says_nothing_about_a_tree_holding_nothing() {
-        assert_eq!(cost(0, 0), None);
-    }
-
-    #[test]
-    fn counts_each_kind_on_its_own_and_joins_them() {
-        assert_eq!(cost(2, 0).unwrap(), "2 uncommitted files");
-        assert_eq!(cost(0, 3).unwrap(), "3 commits on no other branch");
-        assert_eq!(
-            cost(2, 3).unwrap(),
-            "2 uncommitted files and 3 commits on no other branch"
-        );
-    }
-
-    #[test]
-    fn reads_as_english_at_one_of_each() {
-        assert_eq!(
-            cost(1, 1).unwrap(),
-            "1 uncommitted file and 1 commit on no other branch"
-        );
-    }
-
-    #[test]
-    fn promises_the_chat_survives_whether_or_not_anything_is_lost() {
-        assert!(notice_detail(0, 0).contains("the chat stays"));
-        assert!(notice_detail(1, 0).contains("The chat stays"));
-    }
-
-    #[test]
-    fn names_what_goes_only_when_something_would() {
-        assert!(notice_detail(0, 0).contains("Nothing unsaved"));
-        assert!(notice_detail(2, 1).contains("2 uncommitted files and 1 commit on no other branch"));
     }
 }

@@ -1,13 +1,52 @@
-//! Attaching or cloning a project, switching branch, removing a worktree.
+//! Attaching or cloning a project, switching branch over uncommitted files,
+//! deleting a task's worktree.
 //!
-//! A stand-in. PARTS.md, "attach-project", says what goes here.
+//! Three dialogs other parts open by [`Action`]: the new task's pickers, the
+//! issues page, the settled task's own bar.
 
-use ui_base::Part;
+pub mod attach;
+mod attach_view;
+mod branch;
+pub mod gh;
+pub mod servers;
+#[cfg(test)]
+mod testing;
+pub mod worktree;
+
+use rune::{El, Tx};
+use serde_json::Value;
+use ui_base::{Action, App, Part, Place};
 
 pub struct AttachProject;
 
 impl Part for AttachProject {
     fn id(&self) -> &'static str {
         "attach-project"
+    }
+
+    fn draw(&self, place: Place, app: &App) -> Option<El> {
+        if matches!(place, Place::Overlay) {
+            attach_view::float(app);
+            branch::float(app);
+            worktree::float(app);
+        }
+        None
+    }
+
+    fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
+        if name == "clone_progress" {
+            attach::progress(app, payload);
+        }
+    }
+
+    fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
+        match action {
+            Action::AttachProject(server) => attach::open(app, server.clone()),
+            Action::AskSwitch { branch, dirty, over } => branch::ask(app, branch, *dirty, over),
+            Action::DeleteWorktree { session, ask: true, .. } => worktree::ask(app, session),
+            Action::DeleteWorktree { session, quiet, .. } => worktree::remove(app, session, *quiet),
+            _ => return false,
+        }
+        true
     }
 }
