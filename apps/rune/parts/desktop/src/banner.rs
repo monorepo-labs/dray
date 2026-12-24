@@ -1,12 +1,8 @@
 //! Desktop banners that click back into the session they came from
 //! (`notifications.rs`).
 
-use rune::{AppHandle, Tx};
-use serde_json::{Value, json};
-use ui_base::dray_core::store::SessionIndexItem;
-use ui_base::{Action, App, Nav};
-
-use crate::State;
+use rune::AppHandle;
+use ui_base::App;
 
 /// How long a banner stays up, and so how long its click is waited on.
 const BANNER_MS: u32 = 60_000;
@@ -83,54 +79,12 @@ fn bundled(exe: &std::path::Path) -> bool {
 }
 
 /// Brings the window forward and says which session was asked for. The system
-/// raises the app on its own, but nothing about being in front selects one.
+/// raises the app on its own, but nothing about being in front selects one:
+/// `notices` opens it.
 #[cfg(unix)]
 fn activate(app: &AppHandle<App>, session: String) {
     app.open();
-    app.update(move |app, tx| app.emit("notification_activated", json!(session), tx));
-}
-
-/// Opens what a banner was about. A hidden session draws its cards beside its
-/// parent, so that opens in its place, or where it was adopted, if either is there.
-pub fn activated(app: &mut App, id: &str, tx: &mut Tx) {
-    let clicks = &mut app.part_mut::<State>().clicks;
-    *clicks += 1;
-    let from = (*clicks, app.nav.clone());
-    let id = id.to_string();
-    find(app, id.clone(), tx, move |app, item, tx| {
-        let up = item
-            .filter(|i| i.hidden)
-            .and_then(|i| i.adopted_by.or(i.parent_session_id));
-        let Some(up) = up else {
-            return arrive(app, &from, id, tx);
-        };
-        find(app, up, tx, move |app, parent, tx| {
-            arrive(app, &from, parent.map_or(id, |p| p.session_id), tx);
-        });
-    });
-}
-
-/// The reader's own move since the click wins, and so does a later click.
-fn arrive(app: &mut App, from: &(u64, Nav), id: String, tx: &mut Tx) {
-    if app.part_mut::<State>().clicks == from.0 && app.nav == from.1 {
-        app.act(Action::Open(id), tx);
-    }
-}
-
-/// A session's index entry, off the lists or from the server.
-fn find(
-    app: &mut App,
-    id: String,
-    tx: &mut Tx,
-    land: impl FnOnce(&mut App, Option<SessionIndexItem>, &mut Tx) + Send + 'static,
-) {
-    if let Some(item) = app.store.session(&id).cloned() {
-        return land(app, Some(item), tx);
-    }
-    app.call("session_index_item", json!({ "sessionId": id }), |app, reply, tx| {
-        let item = reply.ok().and_then(|v: Value| serde_json::from_value(v).ok());
-        land(app, item, tx);
-    });
+    app.update(move |app, tx| app.emit("notification_activated", session.into(), tx));
 }
 
 /// A banner with no name set is silent, and `""` is the system's default. A
@@ -284,78 +238,11 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Desktop;
-    use ui_base::fixture;
 
     #[test]
     fn only_a_question_stands_out() {
         assert_eq!(sound_for("asking"), "Ping");
         assert_eq!(sound_for("completed"), "");
-    }
-
-    /// What a click on a banner for `id` opens.
-    fn opens(app: &mut App, id: &str) -> Option<String> {
-        app.emit("notification_activated", json!(id), &mut Tx::default());
-        app.nav.session.clone()
-    }
-
-    fn world() -> App {
-        let mut app = App::with_parts(&[&Desktop]);
-        fixture::world(&mut app);
-        app
-    }
-
-    fn child_of(app: &App, up: &str) -> SessionIndexItem {
-        let mut child = app.store.sessions[0].clone();
-        (child.session_id, child.hidden) = ("hidden-child".into(), true);
-        (child.parent_session_id, child.adopted_by) = (Some(up.into()), None);
-        child
-    }
-
-    #[test]
-    fn a_click_opens_its_session() {
-        let mut app = world();
-        let id = app.store.sessions[0].session_id.clone();
-        assert_eq!(opens(&mut app, &id), Some(id));
-        assert_eq!(app.nav.page, ui_base::Page::Task);
-    }
-
-    #[test]
-    fn a_hidden_session_opens_its_parent_or_where_it_was_adopted() {
-        let mut app = world();
-        let (up, adopter) = (
-            app.store.sessions[0].session_id.clone(),
-            app.store.sessions[1].session_id.clone(),
-        );
-        let child = child_of(&app, &up);
-        app.store.sessions.push(child);
-        assert_eq!(opens(&mut app, "hidden-child"), Some(up));
-
-        app.store.sessions.last_mut().unwrap().adopted_by = Some(adopter.clone());
-        assert_eq!(opens(&mut app, "hidden-child"), Some(adopter));
-
-        app.store.sessions.last_mut().unwrap().adopted_by = Some("deleted".into());
-        assert_eq!(
-            opens(&mut app, "hidden-child"),
-            Some("hidden-child".into()),
-            "nowhere better to go"
-        );
-    }
-
-    #[test]
-    fn the_later_of_two_clicks_wins() {
-        let mut app = world();
-        let (first, second) = (
-            app.store.sessions[0].session_id.clone(),
-            app.store.sessions[1].session_id.clone(),
-        );
-        let nav = app.nav.clone();
-        app.part_mut::<State>().clicks = 2;
-        // The first one's lookup answers last.
-        arrive(&mut app, &(1, nav.clone()), first, &mut Tx::default());
-        assert_eq!(app.nav, nav);
-        arrive(&mut app, &(2, nav), second.clone(), &mut Tx::default());
-        assert_eq!(app.nav.session, Some(second));
     }
 
     #[test]
@@ -364,14 +251,5 @@ mod tests {
         assert!(is("/Applications/Dray.app/Contents/MacOS/dray-rune"));
         assert!(!is("/src/rune/target/release/dray-rune"));
         assert!(!is("/src/My.app/target/release/dray-rune"));
-    }
-
-    #[test]
-    fn a_session_the_lists_lack_is_asked_for() {
-        let mut app = world();
-        let up = app.store.sessions[0].session_id.clone();
-        let child = child_of(&app, &up);
-        app.answers(&[("session_index_item", json!(child))]);
-        assert_eq!(opens(&mut app, "hidden-child"), Some(up));
     }
 }

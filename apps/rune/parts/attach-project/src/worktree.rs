@@ -27,16 +27,16 @@ pub struct Prompt {
 }
 
 /// Reads what the deletion would cost, then asks. A tree already gone is tidied
-/// up without a question, and one that can't be read keeps its button to try again.
+/// up without a question. One that can't be read is asked about too: a press is
+/// owed an answer.
 pub fn ask(app: &mut App, session: &str) {
     let session = session.to_string();
     app.call(
         "worktree_disposition",
         json!({ "sessionId": session }),
         move |app, reply, _| {
-            let Some(disposition) = reply.ok().and_then(|r| serde_json::from_value::<Disposition>(r).ok()) else {
-                return;
-            };
+            let read = reply.ok().and_then(|r| serde_json::from_value::<Disposition>(r).ok());
+            let disposition = read.unwrap_or(Disposition::UNCHECKED);
             if !disposition.exists {
                 return remove(app, &session, false);
             }
@@ -83,8 +83,17 @@ pub fn float(app: &App) {
     };
     let look = app.look();
     let c = &look.c;
-    let cost = worktree_cost(&prompt.disposition);
-    let (lead, tail) = match &cost {
+    let of = &prompt.disposition;
+    let unchecked = "Couldn't check for unsaved work.";
+    let warned = match of.is_unchecked() {
+        true => Some(unchecked.to_string()),
+        false => worktree_cost(of),
+    };
+    let (lead, tail) = match &warned {
+        Some(_) if of.is_unchecked() => (
+            format!("{unchecked} Deletes "),
+            " and its branch. The task and everything it said stay.",
+        ),
         Some(cost) => (
             format!("{cost} will be deleted with "),
             " and its branch. The task and everything it said stay.",
@@ -100,8 +109,8 @@ pub fn float(app: &App) {
             .weight(500.0)
             .color(c.foreground),
     ];
-    if let Some(cost) = &cost {
-        spans.push(Span::new(0, cost.len()).color(c.destructive));
+    if let Some(warned) = &warned {
+        spans.push(Span::new(0, warned.len()).color(c.destructive));
     }
     let shown = text(said.clone())
         .font(type_::UI)
@@ -118,7 +127,7 @@ pub fn float(app: &App) {
             .build(look)
     };
     let session = prompt.session.clone();
-    let go = if cost.is_some() {
+    let go = if of.holds_work() {
         "Delete anyway"
     } else {
         "Delete worktree"
@@ -176,9 +185,10 @@ mod tests {
     }
 
     #[test]
-    fn one_that_cannot_be_read_says_nothing() {
-        let mut app = asked(&[]);
-        assert!(!prompted(&app) && app.part_mut::<Heard>().0.is_empty());
+    fn one_that_cannot_be_read_is_asked_about_as_unchecked() {
+        let app = asked(&[]);
+        let prompt = app.part::<Worktrees>().unwrap().prompt.as_ref().unwrap();
+        assert_eq!(prompt.disposition, Disposition::UNCHECKED);
     }
 
     #[test]

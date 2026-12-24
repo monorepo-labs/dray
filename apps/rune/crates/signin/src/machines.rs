@@ -24,8 +24,8 @@ pub struct Machines {
     pub name: fn(&App, &str) -> String,
     /// Asleep as a send reads it (`asleepById`).
     pub asleep: fn(&App, &str) -> bool,
-    /// Wakes one to look at it (`resumeToLook`).
-    pub wake: fn(&mut App, &str, Land),
+    /// Wakes one to look at it (`resumeToLook`), told whether only briefly.
+    pub wake: fn(&mut App, &str, bool, Land),
     pub call: fn(&mut App, &str, &str, Value, Land),
     pub release: fn(&App, &str) -> Release,
     /// Asks one to update itself: `restarting`, or `current`.
@@ -41,7 +41,7 @@ impl Default for Machines {
                 other => other.into(),
             },
             asleep: |_, _| false,
-            wake: |app, _, land| land(app, Ok(Value::Null), &mut Tx::default()),
+            wake: |app, _, _, land| land(app, Ok(Value::Null), &mut Tx::default()),
             call: |app, server, cmd, args, land| match server {
                 LOCAL => app.call(cmd, args, land),
                 _ => land(app, away(), &mut Tx::default()),

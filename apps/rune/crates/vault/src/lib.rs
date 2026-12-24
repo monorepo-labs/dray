@@ -10,6 +10,7 @@ mod machines;
 mod names;
 mod status;
 mod unlock;
+mod wait;
 
 use std::collections::{HashMap, HashSet};
 
@@ -24,6 +25,7 @@ pub use status::{
     MIN_PASSPHRASE, change_vault_passphrase, lock_vault, locked, passphrase_problem, reset_vault, unlock_vault, vault,
 };
 pub use unlock::{passphrase_input, unlock_card, unlock_form};
+pub use wait::{note_wait, too_many_tries, vault_wait};
 
 /// Listens for what every server says of its vault.
 pub struct Vaults;
@@ -37,6 +39,9 @@ struct State {
     reading: HashSet<String>,
     /// The unlock forms on screen, by the key their caller drew them under.
     forms: HashMap<String, unlock::Form>,
+    /// Vaults taking no passphrase for now.
+    waits: HashMap<String, wait::Wait>,
+    counting: bool,
 }
 
 impl Part for Vaults {
