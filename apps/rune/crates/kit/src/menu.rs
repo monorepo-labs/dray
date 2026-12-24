@@ -26,6 +26,7 @@ pub enum Entry<S: 'static> {
 
 pub struct Item<S: 'static> {
     label: String,
+    content: Option<Box<El>>,
     icon: Option<&'static Icon>,
     hint: Option<String>,
     checked: Option<bool>,
@@ -40,6 +41,7 @@ impl<S: 'static> Item<S> {
     pub fn new(label: impl Into<String>) -> Item<S> {
         Item {
             label: label.into(),
+            content: None,
             icon: None,
             hint: None,
             checked: None,
@@ -49,6 +51,12 @@ impl<S: 'static> Item<S> {
             sub: Vec::new(),
             keep_open: false,
         }
+    }
+
+    /// Drawn in place of the icon and label, which stays the row's name.
+    pub fn content(mut self, content: El) -> Self {
+        self.content = Some(Box::new(content));
+        self
     }
 
     pub fn icon(mut self, icon: &'static Icon) -> Self {
@@ -107,6 +115,7 @@ impl<S: 'static> From<Item<S>> for Entry<S> {
 pub struct Menu<S: 'static> {
     key: String,
     at: At,
+    align: rune::Align,
     width: Option<f32>,
     font: TextStyle,
     entries: Vec<Entry<S>>,
@@ -124,12 +133,19 @@ impl<S: 'static> Menu<S> {
         Menu {
             key: key.into(),
             at,
+            align: rune::Align::Start,
             width: None,
             font: TEXT,
             entries,
             sub: None,
             on_sub: None,
         }
+    }
+
+    /// Lines its end edge up with the trigger's (`align="end"`).
+    pub fn align_end(mut self) -> Self {
+        self.align = rune::Align::End;
+        self
     }
 
     pub fn width(mut self, width: f32) -> Self {
@@ -173,7 +189,7 @@ impl<S: 'static> Menu<S> {
         let surface = match self.at {
             At::Key(anchor, side) => surface
                 .focus_return(&anchor)
-                .anchored_fit(anchor, side, rune::Align::Start, 4.0),
+                .anchored_fit(anchor, side, self.align, 4.0),
             At::Point(x, y) => surface.anchored_rect_fit([x, y, 0.0, 0.0], Side::Bottom, rune::Align::Start, 0.0),
         };
         layer.push(surface.children(sub));
@@ -200,6 +216,11 @@ impl<S: 'static> Rows<'_, S> {
         if let Some(width) = width {
             list = list.w(width);
         }
+        // Radix starts on the first row that can be picked, checked or not. The
+        // highlight shows once a key has been used.
+        let first = entries
+            .iter()
+            .position(|entry| matches!(entry, Entry::Item(item) if !item.disabled));
         let mut sub = None;
         for (i, entry) in entries.into_iter().enumerate() {
             list = list.child(match entry {
@@ -224,7 +245,8 @@ impl<S: 'static> Rows<'_, S> {
                         let (surface, _) = self.surface(&format!("{row_key}/sub"), entries, None, None);
                         sub = Some(surface.anchored_fit(&row_key, Side::Right, rune::Align::Start, 0.0));
                     }
-                    self.row(row_key, item, has_sub, is_open)
+                    let row = self.row(row_key, item, has_sub, is_open);
+                    if first == Some(i) { row.autofocus() } else { row }
                 }
             });
         }
@@ -254,13 +276,23 @@ impl<S: 'static> Rows<'_, S> {
             .radius(radius::MD)
             .fill(if open { lit } else { Color::TRANSPARENT })
             .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
-            .child(text(item.label.clone()).font(self.font).color(ink).truncate())
-            .child(crate::grow());
+            .child(match item.content {
+                Some(content) => row().grow(1.0).shrink().child(*content),
+                None => row()
+                    .grow(1.0)
+                    .shrink()
+                    .child(text(item.label.clone()).font(self.font).color(ink).truncate()),
+            });
         if let Some(hint) = item.hint {
             e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
         }
-        if item.checked == Some(true) {
-            e = e.child(icon(&lucide::CHECK, 16.0).color(ink));
+        // `pr-8`, picked or not, so the check never moves the words.
+        if let Some(on) = item.checked {
+            let check = row()
+                .pin(None, Some(0.0), Some(8.0), Some(0.0))
+                .items_center()
+                .child(icon(&lucide::CHECK, 16.0).color(ink));
+            e = e.pr(32.0).children(on.then_some(check));
         }
         if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
