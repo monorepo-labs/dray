@@ -95,9 +95,9 @@ pub fn sole_server(checkouts: &[Project]) -> Option<&str> {
 }
 
 /// The project launch reopens: the last picked.
-pub fn last_selected(projects: &[Project]) -> Option<&Project> {
+pub fn last_selected<'a>(projects: impl IntoIterator<Item = &'a Project>) -> Option<&'a Project> {
     projects
-        .iter()
+        .into_iter()
         .reduce(|best, p| if p.last_selected > best.last_selected { p } else { best })
 }
 

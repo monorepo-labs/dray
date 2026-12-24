@@ -68,6 +68,13 @@ impl Part for SettingsSpaces {
         servers::read(app);
     }
 
+    fn frame(&self, _: f64, app: &mut App, _: &mut Tx) -> bool {
+        if app.nav.settings == Some("projects") {
+            servers::follow(app);
+        }
+        false
+    }
+
     fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
         servers::event(name, payload, app);
     }

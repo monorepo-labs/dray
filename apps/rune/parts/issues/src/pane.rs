@@ -232,10 +232,10 @@ fn picker(app: &App, key: &'static str, name: &str, words: El) -> El {
 
 /// The composer's model picker on this pick, or, while no part draws one, its words alone.
 fn model(app: &App, pick: &ModelPick) -> El {
-    if let Some(picker) = app.draw(Place::StartModel(pick)) {
+    if let Some(picker) = app.draw(Place::StartModel(pick, &start(app).composer.server)) {
         return picker;
     }
-    let known = start(app).models.get(&pick.harness);
+    let known = start(app).models_of(pick.harness);
     let known = known.and_then(|all| all.iter().find(|m| m.id == pick.model));
     let label = match (known, model_name(&pick.model)) {
         (Some(model), _) => model.label.clone(),
@@ -370,7 +370,7 @@ fn project_rows(app: &App) -> Vec<Entry<App>> {
         let on = group.iter().any(|p| Some(p.path.as_str()) == place);
         let last = group.iter().max_by(|a, b| a.last_selected.cmp(&b.last_selected));
         let path = last.unwrap_or(&group[0]).path.clone();
-        let pick = move |app: &mut App, _: &mut Tx| composing(app).place = Some(path.clone());
+        let pick = move |app: &mut App, _: &mut Tx| start::pick_place(app, path.clone());
         Item::new(&group[0].name).checked(on).on_select(pick).into()
     };
     let mut rows: Vec<Entry<App>> = project_groups(app).iter().map(row).collect();
