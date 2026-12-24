@@ -48,9 +48,12 @@ pub fn forget_moved(scheme: &str) {
     }
 }
 
-/// Whether `entry` opens `scheme` with another file than this one.
+/// Whether Rune wrote `entry`, to open `scheme` with another file than this
+/// one. A launcher the reader made is theirs.
 fn is_moved(entry: &str, scheme: &str, file: &Path) -> bool {
-    entry.contains(&format!("x-scheme-handler/{scheme}")) && !entry.contains(&*file.to_string_lossy())
+    entry.lines().any(|line| line == "X-Rune-Managed=true")
+        && entry.contains(&format!("x-scheme-handler/{scheme}"))
+        && !entry.contains(&*file.to_string_lossy())
 }
 
 /// The environment changes that take back what AppRun added, for what the app
@@ -120,7 +123,8 @@ mod tests {
 
     #[test]
     fn knows_its_own_entry_from_before_it_moved() {
-        let entry = "[Desktop Entry]\nExec=\"/old/Dray.AppImage\" %u\nMimeType=x-scheme-handler/dray;\n";
+        let entry =
+            "[Desktop Entry]\nExec=\"/old/Dray.AppImage\" %u\nMimeType=x-scheme-handler/dray;\nX-Rune-Managed=true\n";
         assert!(is_moved(entry, "dray", "/new/Dray.AppImage".as_ref()));
         assert!(!is_moved(entry, "dray", "/old/Dray.AppImage".as_ref()));
         assert!(!is_moved(
@@ -128,6 +132,8 @@ mod tests {
             "dray",
             "/new/Dray.AppImage".as_ref()
         ));
+        let by_hand = entry.replace("X-Rune-Managed=true\n", "");
+        assert!(!is_moved(&by_hand, "dray", "/new/Dray.AppImage".as_ref()));
         assert!(!is_moved("", "dray", "/new/Dray.AppImage".as_ref()), "never written");
     }
 }

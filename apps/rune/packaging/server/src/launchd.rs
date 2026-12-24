@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use part_desktop::server::plist_home;
 use ui_base::dray_core::serve::SERVER_LOG;
 
 const LABEL: &str = "com.yogesh.dray.server";
@@ -43,19 +44,6 @@ fn plist(exe: &str, log: &str, env: &[(&str, String)]) -> String {
     )
 }
 
-/// The `DRAY_HOME` a plist names, resolved: none, and one naming `~/.dray`,
-/// are one home.
-fn home_dir(plist: &str) -> Option<PathBuf> {
-    let named = plist
-        .split_once("<key>DRAY_HOME</key><string>")
-        .and_then(|(_, rest)| rest.split_once("</string>"));
-    let home = match named {
-        Some((home, _)) => PathBuf::from(home),
-        None => std::env::home_dir()?.join(".dray"),
-    };
-    Some(std::fs::canonicalize(&home).unwrap_or(home))
-}
-
 /// What to do about the job, given the one loaded and the file on disk.
 #[derive(Debug, PartialEq)]
 enum Step {
@@ -70,7 +58,7 @@ fn step(loaded: bool, on_disk: Option<&str>, wanted: &str) -> Step {
     match on_disk {
         Some(on_disk) if loaded && on_disk == wanted => Step::Nothing,
         // One on another home moves at once: the app could never reach it to ask.
-        Some(on_disk) if loaded && home_dir(on_disk) == home_dir(wanted) => Step::Later,
+        Some(on_disk) if loaded && plist_home(on_disk) == plist_home(wanted) => Step::Later,
         _ => Step::Now,
     }
 }
@@ -180,10 +168,10 @@ mod tests {
         assert!(homed.contains(
             "<dict><key>DRAY_HOME</key><string>/h</string><key>DRAY_NO_ANALYTICS</key><string>1</string></dict>"
         ));
-        assert_eq!(home_dir(&homed), Some("/h".into()));
+        assert_eq!(plist_home(&homed), Some("/h".into()));
         assert_eq!(
-            home_dir(&text),
-            home_dir(&job(
+            plist_home(&text),
+            plist_home(&job(
                 "/x/dray",
                 &std::env::home_dir().unwrap().join(".dray").to_string_lossy()
             ))

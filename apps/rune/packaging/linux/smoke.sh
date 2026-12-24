@@ -20,6 +20,8 @@ if [ "${1:-}" != --inside ]; then
   exec timeout 600 docker run --rm --init "${fuse[@]}" "${old[@]}" -v "$out:/out:ro" -v "$out/smoke/$case:/shots" \
     -v "$(realpath "$0"):/smoke.sh:ro" -e OWNER="$(id -u):$(id -g)" ubuntu:22.04 bash /smoke.sh --inside "$case"
 fi
+# Run on a real machine, the rest would install on it and stop its server.
+[ -f /.dockerenv ] || { echo "--inside is for the container" >&2; exit 1; }
 
 case=$2
 export DEBIAN_FRONTEND=noninteractive DRAY_NO_ANALYTICS=1 DISPLAY=:99

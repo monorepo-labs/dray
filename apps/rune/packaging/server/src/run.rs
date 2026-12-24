@@ -12,8 +12,6 @@ use std::time::Duration;
 use ui_base::dray_core::session;
 use ui_base::dray_core::{analytics, heap, install_tls, platform, serve, store};
 
-use crate::rt;
-
 /// Past this the log starts over: whoever opened it only ever appends.
 const LOG_LIMIT: u64 = 10 << 20;
 
@@ -33,7 +31,9 @@ pub fn run() -> ! {
     install_tls();
     #[cfg(windows)]
     platform::hidden_console();
-    let failed = rt().block_on(async {
+    // One of its own, a worker for each core: `rt` is the app's, with one.
+    let rt = tokio::runtime::Runtime::new().expect("a runtime starts");
+    let failed = rt.block_on(async {
         analytics::install_panic_hook();
         if let Ok(home) = store::get_home_app_dir().await {
             trim(&home.join(serve::SERVER_LOG));

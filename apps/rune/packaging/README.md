@@ -84,6 +84,10 @@ The core knows an app's own server from a `dray-serve` by its `desktop` feature,
 6. Signing in to an agent goes the way of a machine with no browser: a code to type.
 7. It updates this machine's agents by itself, where today the app does.
 8. `tunnel-url`, the address of Remote access, is left behind when it stops.
+9. Starting a Dray Cloud task from the CLI or a bot fails, saying to open Dray, though it is open.
+10. Dray Island on a Mac shows no other machine's tasks, and no Boat alerts.
+
+4, 9 and 10 are one cause: `serve::run` lets no client be the app or the island. Don't cure it by turning its `hosts` on. Remote access can front that same listener, so a client from outside could then claim to be either, and the island is given other machines' tokens. `run_mac` keeps a second listener for this machine alone.
 
 ## What `updates` needs
 
