@@ -65,5 +65,5 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 - What's New on an onboarding run is not held back until onboarding says it is one.
 - The page's scroll bar overlays the page where React's takes 8px.
 - A focused button shows its ring; Continue's arrow slides on hover alone.
-- Nothing calls `star::note_merge` until the PR panel does, nor `updater::check(app, true)` until the Mac menu and Settings do.
+- Nothing calls `updater::check(app, true)` until the Mac menu and Settings do.
 - Dock > Quit asks on a Mac, where React's quits unasked (its own known issue): Rune can't tell the two apart.

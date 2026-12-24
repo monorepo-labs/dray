@@ -55,6 +55,14 @@ impl Part for Updates {
         }
     }
 
+    fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
+        if *action == Action::Merged {
+            ui_updates::star::note_merge(app);
+        }
+        // Others may count the same merge.
+        false
+    }
+
     fn quit(&self, app: &mut App, tx: &mut Tx) -> bool {
         tx.animated();
         quitting::requested(app)

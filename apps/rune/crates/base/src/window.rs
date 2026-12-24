@@ -21,13 +21,17 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
 
 /// Opens the window on `parts` and runs until it closes.
 pub fn run(parts: &'static [&'static dyn Part]) {
-    let host = Host::new(spec(App::bare)).app_id("dray-rune").titlebar(
-        // Dray draws its own three buttons off a Mac, as the React app does.
-        Titlebar::new(shell::TITLEBAR)
-            .traffic_lights(9.0, 12.0)
-            .controls(cfg!(target_os = "macos"))
-            .own_frame(true),
-    );
+    let host = Host::new(spec(App::bare))
+        .app_id("dray-rune")
+        .tab_visits_controls(true)
+        .titlebar(
+            // Dray draws its own three buttons off a Mac, as the React app does.
+            Titlebar::new(shell::TITLEBAR)
+                .traffic_lights(9.0, 12.0)
+                .controls(cfg!(target_os = "macos"))
+                .own_frame(true),
+        )
+        .on_focus(|app, on, tx| app.focus(on, tx));
     let prefs = Prefs::load(
         home_override()
             .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".dray"))
@@ -46,7 +50,6 @@ pub fn run(parts: &'static [&'static dyn Part]) {
         }
     });
     host.with_state(app)
-        .on_focus(|app, focused, tx| app.focus(focused, tx))
         .on_close_request(|app, tx| match app.holds_quit(tx) {
             true => CloseResponse::Defer,
             false => CloseResponse::Close,
@@ -74,10 +77,14 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     // A focused field that goes takes its focus with it, as in a browser. Rune
     // would pass it to the next control, and the rest of a passphrase with it.
     cx.no_focus_rescue();
-    // Tab reaches every control and Return presses it, as in a webview.
-    cx.web_focus();
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));
+    // Tab stops at every button, as in the React app. A click focuses one too,
+    // but for WebKit on a Mac, where Return must still reach a waiting card.
+    cx.web_focus();
+    if cfg!(target_os = "macos") {
+        cx.keyboard_focus_only();
+    }
     let over = app.draw_all(Place::Overlay);
     let (body, over) = match app.stage {
         Some(((w, h), draw)) => (el().key("stage").size(w, h).child(draw(app)).children(over), Vec::new()),

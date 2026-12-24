@@ -110,6 +110,7 @@ pub(crate) fn rail(app: &App, release: &Release) -> Option<El> {
         .variant(Variant::Ghost)
         .size(Size::IconSm)
         .ink(look.c.accent_add)
+        .hover_ink(look.c.foreground)
         .menu_open(app.menu(RAIL).is_some())
         .build(look)
         .help(heading(release))

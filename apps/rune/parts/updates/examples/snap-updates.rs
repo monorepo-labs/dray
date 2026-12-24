@@ -3,11 +3,11 @@
 use part_updates::star::Phase;
 use rune::{El, Tx, el};
 use serde_json::{Value, from_value};
-use ui_base::{App, fixture, json, snapshot};
+use ui_base::{Action, App, fixture, json, snapshot};
 use ui_updates::changelog::{Announcement, Highlight, Item};
+use ui_updates::quit;
 use ui_updates::server_update::{self, Failure, LOCAL, Server};
 use ui_updates::updater::{self, ManualCheck, UpdateStatus, Updater};
-use ui_updates::{quit, star};
 
 const WINDOW: (f32, f32) = (1200.0, 800.0);
 
@@ -128,7 +128,7 @@ fn asked_for_a_star(app: &mut App) {
         ("star_dray", json!(null)),
         ("track_feature", json!(null)),
     ]);
-    star::note_merge(app);
+    app.act(Action::Merged, &mut Tx::default());
 }
 
 fn main() {
