@@ -2,12 +2,12 @@
 //! thought, a notice, a failure, and what the agent is doing now (`EventRow.tsx`).
 
 use chrono::{DateTime, Local};
-use rune::{Cursor, El, TextStyle, col, icon, memo, row, text};
+use rune::{Cursor, El, TextStyle, col, memo, row, text};
 use ui_base::dray_core::events::AgentEventPayload as P;
-use ui_base::icons::lucide;
+use ui_base::faces::{Orb, OrbState};
 use ui_base::store::{Chat, time};
 use ui_base::theme::{Theme, fade};
-use ui_base::{Action, App, PanelTab, faces, kit, type_};
+use ui_base::{Action, App, PanelTab, kit, type_};
 use ui_turns::Event;
 
 use crate::State;
@@ -59,19 +59,6 @@ fn truncate(s: &str, max: usize) -> String {
     format!("{}…", kept.collect::<String>())
 }
 
-/// The chevron a fold shows on hover, and keeps while it is open.
-pub fn chevron(look: &Theme, open: bool) -> El {
-    let (turn, rest) = if open {
-        (std::f32::consts::FRAC_PI_2, 1.0)
-    } else {
-        (0.0, 0.0)
-    };
-    icon(&lucide::CHEVRON_RIGHT, 12.0)
-        .color(look.c.muted_foreground)
-        .rotate(turn)
-        .group_opacity(rest, 1.0)
-}
-
 /// The line a stretch of work folds behind.
 pub fn fold(app: &App, key: &str, label: &str, open: bool) -> El {
     let look = app.look();
@@ -92,7 +79,7 @@ pub fn fold(app: &App, key: &str, label: &str, open: bool) -> El {
         .gap(8.0)
         .items_center()
         .child(words)
-        .child(chevron(look, open))
+        .child(kit::fold_chevron(look, open))
         .on_press(move |app: &mut App| app.part_mut::<State>().fold(&of, !open));
     kit::focus_ring(look, e)
 }
@@ -110,7 +97,8 @@ pub fn thought(app: &App, id: &str, said: &str, encrypted: bool, streaming: bool
     let word = |s: &'static str| text(s).font(type_::CHAT).color(c.muted_foreground);
     let head = row().key("head").self_start().gap(6.0).items_center();
     let head = if streaming {
-        head.child(faces::orb(look, 20.0)).child(word("Thinking"))
+        head.child(Orb::new(OrbState::Reasoning).el(look))
+            .child(word("Thinking"))
     } else {
         head.child(word("Thought"))
     };
@@ -122,7 +110,7 @@ pub fn thought(app: &App, id: &str, said: &str, encrypted: bool, streaming: bool
             .expanded(open)
             .hover_group()
             .cursor(Cursor::Default)
-            .child(chevron(look, open))
+            .child(kit::fold_chevron(look, open))
             .on_press(move |app: &mut App| app.part_mut::<State>().toggle(&of));
         kit::focus_ring(look, head)
     } else {
@@ -258,12 +246,12 @@ pub fn reply(app: &App, key: String, said: &str) -> El {
 }
 
 /// The turning mark beside a lit word.
-fn orb_line(look: &Theme, label: &str) -> El {
+fn orb_line(look: &Theme, state: OrbState, label: &str) -> El {
     row()
         .w_full()
         .gap(8.0)
         .items_center()
-        .child(faces::orb(look, 20.0))
+        .child(Orb::new(state).el(look))
         .child(kit::shimmer(look, label, type_::CHAT))
 }
 
@@ -286,11 +274,11 @@ pub fn working(app: &App, id: &str, before: u64, tokens: u64) -> El {
             })
             .color(fade(look.c.muted_foreground, 0.6))
     });
-    orb_line(look, word).children(count)
+    orb_line(look, OrbState::Working, word).children(count)
 }
 
 pub fn compacting(app: &App) -> El {
-    orb_line(app.look(), "Compacting context")
+    orb_line(app.look(), OrbState::Compacting, "Compacting context")
 }
 
 /// Whether a compaction runs: the last word on one is that it started.
@@ -341,14 +329,14 @@ pub fn retrying(chat: &Chat) -> Option<String> {
 }
 
 pub fn retry(app: &App, label: &str) -> El {
-    orb_line(app.look(), label)
+    orb_line(app.look(), OrbState::Retrying, label)
 }
 
 /// What still runs behind the chat. A press shows it in the panel, under `tab`.
 pub fn tasks(app: &App, count: usize, tab: PanelTab) -> El {
     let look = app.look();
     let s = if count == 1 { "" } else { "s" };
-    let e = orb_line(look, &format!("{count} Background Task{s}"))
+    let e = orb_line(look, OrbState::Background, &format!("{count} Background Task{s}"))
         .key("tasks")
         .role("button")
         .label(format!("Show {count} background task{s} in the subagent panel"))

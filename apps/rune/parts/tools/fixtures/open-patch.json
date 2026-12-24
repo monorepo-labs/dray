@@ -1,0 +1,23 @@
+[
+ {
+  "t": 0.2,
+  "type": "click",
+  "key": "e5"
+ },
+ {
+  "t": 0.3,
+  "type": "click",
+  "key": "e1"
+ },
+ {
+  "t": 0.4,
+  "type": "click",
+  "key": "/home/ada/dray/src/a.ts-Update/button"
+ },
+ {
+  "t": 1.0,
+  "type": "move",
+  "x": 5,
+  "y": 5
+ }
+]
