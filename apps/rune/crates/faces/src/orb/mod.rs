@@ -35,6 +35,11 @@ pub enum OrbState {
 /// About 22 frames a second: at 16 points it reads the same as 60.
 const GAP: f64 = 0.045;
 
+/// How strong a dot too faint to see is drawn: no eye or 8-bit screen can tell, and Rune
+/// would leave out a weaker one. While an orb keeps its number of dots Rune swaps those
+/// alone; when the number changes it goes over every element in the window.
+const FAINT: f32 = 0.001;
+
 /// An orb to draw.
 pub struct Orb {
     state: OrbState,
@@ -157,17 +162,16 @@ impl Orbs {
         })
     }
 
-    /// Each dot as it is painted: where, how big and how strong.
+    /// Each dot as it is painted: where, how big and how strong. Always as many.
     fn dots(&self, size: f32, mut dot: impl FnMut(f32, f32, f32, f32)) {
         let mut kept = self.dots.borrow_mut();
         let dots = kept
             .entry(size.to_bits())
             .or_insert_with(|| Dots::new(self.state, size as f64));
         dots.at(self.t.get(), |d| {
-            if d.a >= 0.005 {
-                // Smaller than this renders as a grey haze.
-                dot(d.x as f32, d.y as f32, d.r.max(0.45) as f32, d.a.min(1.0) as f32);
-            }
+            let a = if d.a < 0.005 { FAINT } else { d.a.min(1.0) as f32 };
+            // Smaller than this renders as a grey haze.
+            dot(d.x as f32, d.y as f32, d.r.max(0.45) as f32, a);
         });
     }
 }

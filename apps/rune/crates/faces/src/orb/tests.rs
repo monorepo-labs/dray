@@ -48,3 +48,23 @@ fn draws_the_librarys_dots() {
         }
     }
 }
+
+/// Rune swaps a shape alone only while it keeps its number of parts.
+#[test]
+fn draws_as_many_dots_every_frame() {
+    use OrbState::*;
+    for state in [
+        Working, Gyro, Blink, Searching, Lighthouse, Background, Waiting, Retrying, Reasoning, Compacting,
+    ] {
+        let orbs = Orbs::of(state, 1.0);
+        let seen: std::collections::HashSet<_> = (0..90)
+            .map(|frame| {
+                orbs.t.set(frame as f64 * 45.0);
+                let mut seen = 0;
+                orbs.dots(16.0, |_, _, r, a| seen += (r > 0.0 && a > 0.0005) as usize);
+                seen
+            })
+            .collect();
+        assert_eq!(seen.len(), 1, "{state:?} drew {seen:?}");
+    }
+}
