@@ -66,8 +66,8 @@ pub struct App {
     pub menu: Option<OpenMenu>,
     pub runs: OpenRuns,
     pub window: Cell<WindowFacts>,
-    /// The new task was the last composer on screen, read once a frame.
-    pub(crate) on_new_task: Cell<bool>,
+    /// The page now up was opened from the new task's.
+    over_new_task: bool,
     /// Now, in milliseconds. Fixed in a snapshot, so times read the same every run.
     pub now: i64,
     parts: &'static [&'static dyn Part],
@@ -103,7 +103,7 @@ impl App {
             menu: None,
             runs: OpenRuns::default(),
             window: Cell::default(),
-            on_new_task: Cell::default(),
+            over_new_task: false,
             now: crate::fixture::NOW,
             parts: &[],
             held: HashMap::new(),
@@ -315,7 +315,7 @@ impl App {
         }
         match action {
             Action::Open(id) => self.open(&id),
-            Action::Go(page) => self.nav.page = page,
+            Action::Go(page) => self.go(page),
             Action::Show(view) => self.nav.view = view,
             Action::Panel(tab) => self.nav.panel = tab,
             Action::OpenUrl(url) => {
@@ -323,7 +323,7 @@ impl App {
                     log::warn!("could not open a link: {e:?}");
                 }
             }
-            Action::OpenSettings(_) => self.nav.page = Page::Settings,
+            Action::OpenSettings(_) => self.go(Page::Settings),
             Action::OpenFile { .. } => self.nav.view = View::Files,
             Action::Lies(..) | Action::PagePointer(_) | Action::WindowShown(_) => {}
             Action::Quit => tx.quit(),
@@ -403,6 +403,14 @@ impl App {
     /// `None` in a snapshot.
     pub fn handle(&self) -> Option<AppHandle<App>> {
         self.handle.clone()
+    }
+
+    /// Turns to `page`, noting whose composer it covers.
+    fn go(&mut self, page: Page) {
+        if matches!(self.nav.page, Page::Task | Page::NewTask) {
+            self.over_new_task = self.nav.page == Page::NewTask;
+        }
+        self.nav.page = page;
     }
 
     /// Selects a session, reads its transcript if it is not held, and clears its unread mark.
@@ -568,7 +576,7 @@ impl App {
         let new_task = match self.nav.page {
             Page::NewTask => true,
             Page::Task => false,
-            _ => self.on_new_task.get(),
+            _ => self.over_new_task,
         };
         self.nav.session.as_deref().filter(|_| !new_task)
     }
@@ -633,6 +641,21 @@ mod tests {
     fn asks(app: &App) -> Vec<String> {
         let transcript = app.transcript("s").expect("an open chat");
         transcript.asks.iter().map(|a| a.id.clone()).collect()
+    }
+
+    #[test]
+    fn a_page_over_the_new_task_keeps_its_composer() {
+        let mut app = App::bare();
+        app.nav.session = Some("a".into());
+        let mut over = |under: Page| {
+            app.nav.page = under;
+            for page in [Action::Go(Page::Issues), Action::OpenSettings("general")] {
+                app.act(page, &mut Tx::default());
+            }
+            app.composer().map(str::to_string)
+        };
+        assert_eq!(over(Page::Task).as_deref(), Some("a"));
+        assert_eq!(over(Page::NewTask), None);
     }
 
     #[test]
