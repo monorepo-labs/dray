@@ -1,4 +1,4 @@
-use rune::{Cursor, El, Icon, icon, row, text};
+use rune::{Color, Cursor, El, Icon, icon, row, text};
 use ui_theme::{fade, mix, radius, type_};
 
 use crate::{Look, focus_ring, shadows};
@@ -49,11 +49,14 @@ pub struct Button {
     label: Option<String>,
     name: Option<String>,
     icon: Option<&'static Icon>,
+    leading: Option<El>,
     trailing: Option<El>,
     variant: Variant,
     size: Size,
     icon_size: Option<f32>,
     muted: bool,
+    ink: Option<Color>,
+    icon_ink: Option<Color>,
     disabled: bool,
     open: Option<bool>,
 }
@@ -65,11 +68,14 @@ impl Button {
             label: None,
             name: None,
             icon: None,
+            leading: None,
             trailing: None,
             variant: Variant::Default,
             size: Size::Default,
             icon_size: None,
             muted: false,
+            ink: None,
+            icon_ink: None,
             disabled: false,
             open: None,
         }
@@ -96,6 +102,12 @@ impl Button {
         self
     }
 
+    /// Drawn ahead of the label: a spinner, or a mark that isn't one of the app's icons.
+    pub fn leading(mut self, e: El) -> Self {
+        self.leading = Some(e);
+        self
+    }
+
     pub fn trailing(mut self, e: El) -> Self {
         self.trailing = Some(e);
         self
@@ -117,12 +129,24 @@ impl Button {
         self
     }
 
+    /// `text-*`, in place of the variant's own ink, at rest and on hover.
+    pub fn ink(mut self, ink: Color) -> Self {
+        self.ink = Some(ink);
+        self
+    }
+
+    /// `[&_svg]:text-*`: the glyph's own colour, which hover leaves alone.
+    pub fn icon_ink(mut self, ink: Color) -> Self {
+        self.icon_ink = Some(ink);
+        self
+    }
+
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
-    /// A menu's trigger: holds the hover fill while open, and does not dip when pressed.
+    /// A menu's trigger: filled and in full ink while open, and does not dip when pressed.
     pub fn menu_open(mut self, open: bool) -> Self {
         self.open = Some(open);
         self
@@ -132,7 +156,7 @@ impl Button {
         let c = &look.c;
         let (height, pad, gap, corner, glyph, font) = self.size.metrics();
         let soft = look.fill_soft();
-        let clear = rune::Color::TRANSPARENT;
+        let clear = Color::TRANSPARENT;
         let (fill, hover, ink) = match self.variant {
             Variant::Default => (
                 c.button_primary,
@@ -153,8 +177,20 @@ impl Button {
                 (fade(c.destructive, rest), fade(c.destructive, over), c.destructive)
             }
         };
-        let rest_ink = if self.muted { c.muted_foreground } else { ink };
-        let held = self.open == Some(true);
+        let ink = self.ink.unwrap_or(ink);
+        // `aria-expanded:`, which is stronger than the hover on chrome.
+        let held = (self.open == Some(true)).then_some(match self.variant {
+            // `dark:bg-input/30` outranks it.
+            Variant::Outline if look.dark => fill,
+            Variant::Ghost | Variant::Outline => soft,
+            Variant::Secondary => c.secondary,
+            _ => hover,
+        });
+        let rest_ink = if self.muted && held.is_none() {
+            c.muted_foreground
+        } else {
+            ink
+        };
 
         let mut e = row()
             .key(self.key)
@@ -163,8 +199,11 @@ impl Button {
             .center()
             .gap(gap)
             .radius(corner)
-            .fill(if held { hover } else { fill })
-            .hover_fill(hover)
+            .fill(held.unwrap_or(fill))
+            .hover_fill(
+                held.filter(|_| !(look.dark && matches!(self.variant, Variant::Outline)))
+                    .unwrap_or(hover),
+            )
             .hover_group()
             .cursor(Cursor::Pointer);
         e = if self.size.square() { e.w(height) } else { e.px(pad) };
@@ -182,8 +221,13 @@ impl Button {
             }
         };
         if let Some(i) = self.icon {
-            e = e.child(tint(icon(i, self.icon_size.unwrap_or(glyph))));
+            let i = icon(i, self.icon_size.unwrap_or(glyph));
+            e = e.child(match self.icon_ink {
+                Some(own) => i.color(own),
+                None => tint(i),
+            });
         }
+        e = e.children(self.leading);
         let name = self.name.or_else(|| self.label.clone());
         if let Some(label) = self.label {
             let style = rune::TextStyle {
