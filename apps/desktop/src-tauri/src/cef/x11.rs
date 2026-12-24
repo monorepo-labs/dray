@@ -244,19 +244,14 @@ unsafe fn is_within(display: *mut xlib::Display, mut window: xlib::Window, ances
     false
 }
 
-/// Hands focus back to the main window before a tab's window that holds it
-/// is hidden or destroyed. Focus left in an unmapped window reverts to its
-/// parent's parent at best, and at worst to nothing, where no chord reaches
-/// the webview until a click — the same trap `refocus_webview` closes on
-/// the Mac. GTK keeps its own focus widget, the webview, under the toplevel,
-/// so focusing the toplevel is enough.
+/// Hands focus back to the app before a tab's window that holds it is hidden
+/// or destroyed. Focus left in an unmapped window reverts to its parent's
+/// parent at best, and at worst to nothing, where no chord reaches the
+/// webview until a click — the same trap `refocus_webview` closes on the Mac.
 pub(super) fn refocus_webview(view: usize) {
-    if !holds_focus(view) {
-        return;
+    if holds_focus(view) {
+        focus_app();
     }
-    with_display(|h| unsafe {
-        xlib::XSetInputFocus(h.display, h.window, xlib::RevertToParent, xlib::CurrentTime);
-    });
 }
 
 /// Calls `on_press` on the main thread after every left, middle or right
@@ -454,11 +449,28 @@ unsafe fn children(display: *mut xlib::Display, window: xlib::Window) -> Vec<xli
     found
 }
 
-/// Gives X's input focus to the main window, from wherever it is.
+/// Gives the app the keyboard, from wherever it is.
+///
+/// Through GTK's focus window, never the main window itself. X sends keys to
+/// the window under the pointer when that one is inside the focused window,
+/// and the page is inside the main window: typing in the address bar with the
+/// pointer over the page went to the page (#2694).
 pub(super) fn focus_app() {
     with_display(|h| unsafe {
-        xlib::XSetInputFocus(h.display, h.window, xlib::RevertToParent, xlib::CurrentTime);
+        let target = gtk_focus_window(h).unwrap_or(h.window);
+        xlib::XSetInputFocus(h.display, target, xlib::RevertToParent, xlib::CurrentTime);
     });
+}
+
+/// The window GTK takes its keys through: a 1x1 child it keeps just outside
+/// the main window's corner. GDK has no call that names it.
+unsafe fn gtk_focus_window(h: &Host) -> Option<xlib::Window> {
+    children(h.display, h.window).into_iter().find(|&w| {
+        let mut attrs: xlib::XWindowAttributes = std::mem::zeroed();
+        xlib::XGetWindowAttributes(h.display, w, &mut attrs) != 0
+            && (attrs.x, attrs.y, attrs.width, attrs.height) == (-1, -1, 1, 1)
+            && attrs.map_state == xlib::IsViewable
+    })
 }
 
 /// Ties a page's question to the main window and centres it on the page, once
