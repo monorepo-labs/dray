@@ -12,13 +12,17 @@ mod field;
 mod list;
 mod menu;
 mod tabs;
+mod tick;
+mod work;
 
 pub use button::{Button, Size, Variant};
 pub use dialog::Dialog;
-pub use field::{FieldState, input, input_box, kbd, spinner, switch};
+pub use field::{FOLD, FieldState, input, input_box, kbd, kbd_group, spinner, switch};
 pub use list::{divider, empty, group_header, list_row};
 pub use menu::{At, Entry, Item, Menu};
 pub use tabs::{segmented, tab_button};
+pub use tick::swipe_tick;
+pub use work::{refresh_button, shimmer, todo_list};
 
 use rune::{Color, El, HelpLook, Side, el};
 pub use rune_kit_core::headless;

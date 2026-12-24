@@ -1,4 +1,5 @@
-use rune::{El, LineCap, Path, Shape, TextEdit, TextStyle, canvas, el, row, text, text_input};
+use rune::{El, LineCap, Path, Shape, TextEdit, TextStyle, canvas, el, icon, row, text, text_input};
+use ui_icons::lucide;
 use ui_theme::{fade, radius, type_};
 
 use crate::{Look, focus_ring};
@@ -106,6 +107,45 @@ pub fn kbd(look: &Look, label: &str) -> El {
                 .font(type_::medium(type_::XS))
                 .color(look.c.muted_foreground),
         )
+}
+
+/// Joins the keys of a folded cap: `[` and `]` on one.
+pub const FOLD: char = '\u{2009}';
+
+/// `ShortcutKeys.tsx`: runs of caps in a row, a cap holding several keys drawn
+/// with each apart, an arrow as its icon.
+pub fn kbd_group(look: &Look, runs: &[Vec<String>]) -> El {
+    let ink = look.c.muted_foreground;
+    let font = type_::medium(type_::XS);
+    let part = |key: &str| {
+        let arrow = match key {
+            "←" => &lucide::ARROW_LEFT,
+            "↑" => &lucide::ARROW_UP,
+            "→" => &lucide::ARROW_RIGHT,
+            "↓" => &lucide::ARROW_DOWN,
+            _ => return text(key).font(font).color(ink),
+        };
+        icon(arrow, 12.0).color(ink)
+    };
+    let cap = |cap: &String| {
+        row()
+            .h(20.0)
+            .min_w(20.0)
+            .px(4.0)
+            .gap(4.0)
+            .center()
+            .radius(radius::SM)
+            .fill(look.c.muted)
+            .children(cap.split(FOLD).map(part))
+    };
+    let mut caps = Vec::new();
+    for (i, run) in runs.iter().enumerate() {
+        if i > 0 {
+            caps.push(text("/").font(type_::UI).color(ink));
+        }
+        caps.extend(run.iter().map(cap));
+    }
+    row().gap(4.0).items_center().children(caps)
 }
 
 /// `spinner.tsx`: a 15% arc on a faint ring, once round in 0.4s.
