@@ -939,6 +939,33 @@ mod transcripts {
     }
 
     #[test]
+    fn a_chat_nobody_reads_draws_nothing_for_what_only_it_would_show() {
+        let mut app = App::bare();
+        let said = |app: &mut App, session: &str, payload: Value| {
+            let event = Event {
+                server: ui_wire::LOCAL.into(),
+                name: "agent_event".into(),
+                payload: event_json(session, "e", 1, payload),
+            };
+            app.signal(Signal::Event(event), &mut Tx::default())
+        };
+        let word = || json!({ "type": "assistant_text", "text": "hi" });
+        let done = || json!({ "type": "turn_completed", "isError": false });
+        open(&mut app, json!([]));
+        app.nav.session = Some("s".into());
+        assert!(said(&mut app, "s", word()), "it is in front");
+        app.nav.session = Some("other".into());
+        assert!(!said(&mut app, "s", word()));
+        assert_eq!(app.store.chats["s"].events.len(), 1, "it is taken in all the same");
+        assert!(said(&mut app, "s", done()), "a row may say so");
+        // Beside the chat in front, as a split pane is.
+        app.transcript("s");
+        assert!(said(&mut app, "s", word()));
+        app.view_starts();
+        assert!(!said(&mut app, "s", word()));
+    }
+
+    #[test]
     fn a_reconnect_that_swaps_the_cards_draws_the_new_ones() {
         let mut app = App::bare();
         open(&mut app, json!([]));

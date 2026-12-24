@@ -195,6 +195,7 @@ pub(crate) fn size(app: &App, cx: &mut Cx<App>) {
 }
 
 pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
+    app.view_starts();
     size(app, cx);
     app.window.set(WindowFacts {
         size: app.stage.map_or_else(|| cx.window_size(), |(size, _)| size),
