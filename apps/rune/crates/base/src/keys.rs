@@ -581,23 +581,10 @@ pub fn keycaps(app: &App, shortcut: Shortcut) -> Vec<String> {
     chord(app, shortcut).map(|c| c.caps()).unwrap_or_default()
 }
 
-/// Joins keys folded into one cap. `ShortcutKeys` splits on it again, so `[]`
-/// does not read as one rectangle.
-pub const FOLD: &str = "\u{2009}";
-
-/// One row of caps for several chords: the keys fold into one cap where they
-/// share their modifiers (`⌘ Shift ↑↓`), and each is drawn whole where they don't.
-pub fn format_chords(chords: &[Chord]) -> Vec<Vec<String>> {
-    let Some(first) = chords.first() else {
-        return Vec::new();
-    };
-    let mods = first.modifier_labels();
-    if chords.iter().any(|c| c.modifier_labels() != mods) {
-        return chords.iter().map(Chord::caps).collect();
-    }
-    let keys: Vec<_> = chords.iter().map(Chord::key_label).collect();
-    let mods = mods.into_iter().map(str::to_string);
-    vec![mods.chain([keys.join(FOLD)]).collect()]
+/// `ShortcutKeys`: one hint for these, folded where they share modifiers.
+/// Empty where none is bound. For [`ui_kit::Tip::keys`] and [`ui_kit::shortcut_keys`].
+pub fn hint(app: &App, shortcuts: &[Shortcut]) -> ui_kit::Caps {
+    ui_kit::fold(&shortcuts.iter().map(|s| keycaps(app, *s)).collect::<Vec<_>>())
 }
 
 #[cfg(test)]

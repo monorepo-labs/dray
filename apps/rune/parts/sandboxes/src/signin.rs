@@ -358,7 +358,7 @@ pub fn draw(app: &App) {
         .heading(titled(app, marks::agent(app, s.agent, 16.0), title))
         .child(body(app, s));
     if s.checking() {
-        dialog = dialog.held();
+        dialog = dialog.held().no_cross();
     }
     app.float(|layer| dialog.build(look, layer, close));
 }

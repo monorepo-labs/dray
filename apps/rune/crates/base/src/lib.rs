@@ -33,9 +33,7 @@ mod window_controls;
 pub use app::{App, Nav, OpenMenu, WindowFacts};
 pub use backdrop::over_backdrop;
 pub use digits::{DigitRow, Mods, digit_slot};
-pub use keys::{
-    Chord, FOLD, Press, SHARED_CHORDS, Shortcut, ShortcutGroup, chord, format_chords, keycaps, label, pressed,
-};
+pub use keys::{Chord, Press, SHARED_CHORDS, Shortcut, ShortcutGroup, chord, hint, keycaps, label, pressed};
 pub use listener::{Heard, Listener};
 pub use notice::{Notice, NoticeKind, Sound};
 pub use part::{

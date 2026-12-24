@@ -276,7 +276,7 @@ pub fn float(app: &App) {
         .on_press(close);
     frame = frame.footer([cancel, main]);
     if busy {
-        frame = frame.held();
+        frame = frame.held().no_cross();
     }
     app.float(|layer| frame.build(look, layer, close));
 }

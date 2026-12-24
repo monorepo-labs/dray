@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use rune::{El, Key, KeyEvent, PhysicalInput, Side, TextEdit, Tx, col, el, icon, row, text};
 use ui_base::icons::lucide;
-use ui_base::kit::{Button, Size, Variant, input};
+use ui_base::kit::{Button, Size, Variant, digit_caps, input};
 use ui_base::{
     Action, App, Chord, DigitRow, Mods, Press, Shortcut, ShortcutGroup, chord, digit_slot, keycaps, label, radius,
     type_,
@@ -363,8 +363,8 @@ fn digit_row(app: &App, digits: DigitRow) -> El {
     let caps = if recording {
         prompt(app, "Hold modifiers, then let go…")
     } else {
-        let last = if digits.slots() == 10 { "1–0" } else { "1–9" };
-        let caps: Vec<_> = mods.caps().into_iter().chain([last]).map(str::to_string).collect();
+        let held: Vec<_> = mods.caps().into_iter().map(str::to_string).collect();
+        let caps = digit_caps(&held, digits.slots() as u8, None).concat();
         rows::keycaps(look, &caps)
     };
     let says = if recording {

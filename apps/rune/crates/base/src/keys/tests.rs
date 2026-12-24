@@ -1,4 +1,10 @@
 use super::*;
+
+const FOLD: &str = "\u{2009}";
+
+fn format_chords(chords: &[Chord]) -> ui_kit::Caps {
+    ui_kit::fold(&chords.iter().map(Chord::caps).collect::<Vec<_>>())
+}
 use crate::Prefs;
 
 const META: &str = if MAC { "⌘" } else { "Ctrl" };
