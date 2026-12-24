@@ -336,6 +336,10 @@ impl Store {
                 let Some(status) = read::<SessionStatus>("a status", payload["status"].clone()) else {
                     return Vec::new();
                 };
+                if status == SessionStatus::InProgress && self.kept_unread.as_deref() == Some(id) {
+                    // What it finishes with is news of its own.
+                    self.kept_unread = None;
+                }
                 if status == SessionStatus::InProgress && self.status_of(id) == SessionStatus::Completed {
                     self.unread_working.insert(id.into());
                 }

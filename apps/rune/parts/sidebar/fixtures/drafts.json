@@ -1,20 +1,20 @@
 [
  {
   "id": "d1",
-  "prompt": "Make the updater retry\nwith backoff",
-  "projectPath": "/home/ada/dray",
+  "title": "Make the updater retry",
+  "project": "/home/ada/dray",
   "created": "2026-01-01T11:30:00Z"
  },
  {
   "id": "d2",
-  "prompt": "Write up why the relay is blind, and what it can still see of a session that passes through it",
-  "projectPath": "/home/ada/dray",
+  "title": "Write up why the relay is blind, and what it can still see of a session that passes through it",
+  "project": "/home/ada/dray",
   "created": "2025-12-31T09:00:00Z"
  },
  {
   "id": "d3",
-  "prompt": "",
-  "projectPath": "/home/ada/site",
+  "title": "Empty draft",
+  "project": "/home/ada/site",
   "created": "2025-12-20T09:00:00Z"
  }
 ]

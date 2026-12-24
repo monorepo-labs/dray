@@ -4,14 +4,13 @@
 
 use std::collections::HashSet;
 
-use ui_base::App;
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::store::order::{Group, Live, Row, Stage, live_groups, rows};
+use ui_base::{App, DraftRow};
 
-use crate::drafts::Draft;
 use crate::marks::{pull, standing};
 use crate::scope::Scope;
-use crate::state;
+use crate::{drafts, state};
 
 pub enum Run<'a> {
     /// Tasks opened side by side, by the group's number.
@@ -19,7 +18,7 @@ pub enum Run<'a> {
     Pinned(Vec<Row<'a>>),
     Stage(Stage, Vec<Row<'a>>),
     Project(String, Vec<Row<'a>>),
-    Drafts(String, Vec<&'a Draft>),
+    Drafts(String, Vec<&'a DraftRow>),
 }
 
 impl<'a> Run<'a> {
@@ -30,7 +29,7 @@ impl<'a> Run<'a> {
         }
     }
 
-    pub fn drafts(&self) -> &[&'a Draft] {
+    pub fn drafts(&self) -> &[&'a DraftRow] {
         match self {
             Run::Drafts(_, drafts) => drafts,
             _ => &[],
@@ -164,11 +163,11 @@ pub fn task_runs(app: &App) -> Vec<Run<'_>> {
     live_runs(&items, &splits(app), &live)
 }
 
-/// The drafts the filter and the search leave. A draft's whole text is searched.
-fn shown_drafts(app: &App) -> Vec<&Draft> {
+/// The drafts the filter and the search leave.
+fn shown_drafts(app: &App) -> Vec<&DraftRow> {
     let (scope, query) = (Scope::of(app), query(app));
-    let mut drafts: Vec<&Draft> = state(app).drafts.list.iter().collect();
-    drafts.retain(|d| scope.shows(&d.project) && matches(&d.prompt, query));
+    let mut drafts: Vec<&DraftRow> = drafts(app).iter().collect();
+    drafts.retain(|d| scope.shows(project_of(d)) && matches(&d.title, query));
     drafts
 }
 
@@ -222,13 +221,17 @@ fn project_runs<'a>(items: &[&'a SessionIndexItem], scope: &Scope) -> Vec<Run<'a
     runs.into_iter().map(|(path, rows)| Run::Project(path, rows)).collect()
 }
 
+fn project_of(draft: &DraftRow) -> &str {
+    draft.project.as_deref().unwrap_or_default()
+}
+
 /// One run of drafts per project, newest first, in the project list's order.
-fn place_drafts<'a>(drafts: &[&'a Draft], scope: &Scope) -> Vec<Run<'a>> {
+fn place_drafts<'a>(drafts: &[&'a DraftRow], scope: &Scope) -> Vec<Run<'a>> {
     let mut newest = drafts.to_vec();
     newest.sort_by(|a, b| b.created.cmp(&a.created));
-    let mut runs: Vec<(String, Vec<&'a Draft>)> = Vec::new();
+    let mut runs: Vec<(String, Vec<&'a DraftRow>)> = Vec::new();
     for draft in newest {
-        let path = scope.lead_path(&draft.project);
+        let path = scope.lead_path(project_of(draft));
         match runs.iter_mut().find(|(p, _)| *p == path) {
             Some((_, run)) => run.push(draft),
             None => runs.push((path, vec![draft])),
@@ -392,10 +395,10 @@ mod tests {
     /// `placeDrafts`, as the drafts view asks it: with no tasks among them.
     #[test]
     fn drafts_go_under_their_project_newest_first_and_an_unattached_one_last() {
-        let draft = |id: &str, path: &str, created: &str| Draft {
+        let draft = |id: &str, path: &str, created: &str| DraftRow {
             id: id.into(),
-            prompt: String::new(),
-            project: path.into(),
+            title: String::new(),
+            project: Some(path.into()),
             created: created.into(),
         };
         let drafts = [

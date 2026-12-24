@@ -8,9 +8,8 @@ use ui_base::kit::{At, Button, Size, Variant, kbd};
 use ui_base::store::order::{Row, Stage};
 use ui_base::store::time::same_day;
 use ui_base::theme::Theme;
-use ui_base::{Action, App, Page, Place, Shortcut, fade, keycaps, radius};
+use ui_base::{Action, App, DraftRow, Page, Place, Shortcut, fade, keycaps, radius};
 
-use crate::drafts::Draft;
 use crate::list::{limited, scrolled};
 use crate::row::{draft_key, offline, row_key};
 use crate::runs::{Run, settled_shown};
@@ -118,7 +117,7 @@ fn task(app: &App, r: &Row, settled: bool, aside: bool) -> El {
 }
 
 /// A saved task (`RailDraft`): nothing has run, so its dot has no state to say.
-fn draft(app: &App, draft: &Draft) -> El {
+fn draft(app: &App, draft: &DraftRow) -> El {
     let c = &app.look().c;
     let id = draft.id.clone();
     let active = open_draft(app) == Some(&id);
@@ -129,7 +128,7 @@ fn draft(app: &App, draft: &Draft) -> El {
         false => dot.fill(fade(c.muted_foreground, 0.6)).group_fill(c.muted_foreground),
     };
     let press = id.clone();
-    slot(app, draft_key(&id), draft.title(), active, open, dot)
+    slot(app, draft_key(&id), &draft.title, active, open, dot)
         .on_press(move |app: &mut App, tx: &mut Tx| app.act(Action::OpenDraft(press.clone()), tx))
         .on_secondary_press(move |app: &mut App, at: rune::PointerPress, _: &mut Tx| {
             menu::open(app, menu::draft_id(&id), At::Point(at.x, at.y));

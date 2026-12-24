@@ -439,8 +439,8 @@ fn trail(look: &Theme, offline: Option<&str>, when: Option<String>, digit: Optio
                 .self_center()
                 .child(glyph)
                 .role("img")
-                .label(why.clone())
-                .help(why.clone()),
+                .label(why)
+                .help(why),
         )
     } else {
         let font = TextStyle {

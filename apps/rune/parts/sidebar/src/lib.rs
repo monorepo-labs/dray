@@ -3,7 +3,6 @@
 
 mod bots;
 mod dots;
-mod drafts;
 mod filter;
 mod hover;
 mod jump;
@@ -24,7 +23,7 @@ use rune::{El, Key, KeyEvent, Mods, Side, TextEdit, Tx, col, icon, row as hrow, 
 use ui_base::icons::dray;
 use ui_base::kit::{focus_ring, grow, kbd, list_row};
 use ui_base::store::Read;
-use ui_base::{Action, App, Page, Part, Place, Shortcut, Value, fade, json, keycaps, pressed, type_};
+use ui_base::{Action, App, DraftRow, Page, Part, Place, Shortcut, Start, Value, fade, json, keycaps, pressed, type_};
 
 use crate::scope::Scope;
 use crate::swipe::{HAS_SWIPE, swipeable};
@@ -37,9 +36,6 @@ struct State {
     /// The settled list is asked for in place of the live one.
     settled: bool,
     drafts_shown: bool,
-    drafts: drafts::Drafts,
-    /// The draft in the new-task composer, while that page is up.
-    open_draft: Option<String>,
     search: Option<TextEdit>,
     search_focused: bool,
     /// An empty search lost the focus and shuts as the mouse button comes up:
@@ -95,16 +91,11 @@ impl Part for Sidebar {
         }
     }
 
-    fn connected(&self, app: &mut App) {
-        drafts::reload(app);
-    }
-
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {
         let id = payload["sessionId"].as_str().unwrap_or_default();
         match name {
             // The stream moves none of what follows, and never stops.
             "agent_event" => return,
-            "drafts_changed" => drafts::reload(app),
             "session_deleted" => forget(app, id),
             "session_changed" if payload["archived"] == true => filter::forget(app, id),
             _ => {}
@@ -126,26 +117,18 @@ impl Part for Sidebar {
                 app.act(Action::Go(Page::NewTask), tx);
                 return true;
             }
-            Action::Open(id) => {
-                drafts::leave(app);
-                list::reveal(app, id, tx);
-            }
+            Action::Open(id) => list::reveal(app, id, tx),
             // Neither the settled list nor the drafts have the bots' chats, so opening one leaves both.
             Action::OpenBot(_) => {
-                drafts::leave(app);
                 let state = app.part_mut::<State>();
                 (state.settled, state.drafts_shown) = (false, false);
                 watch::follow(app);
             }
-            Action::OpenDraft(id) => {
-                if state(app).open_draft.as_ref() != Some(id) {
-                    drafts::leave(app);
-                }
-                app.part_mut::<State>().open_draft = Some(id.clone());
-                tx.scroll_into_view(row::draft_key(id));
+            Action::OpenDraft(id) => tx.scroll_into_view(row::draft_key(id)),
+            Action::OpenDrafts => {
+                list::show_drafts(app, true, tx);
+                return true;
             }
-            // Issues and Pull requests go over the composer, and its draft is still there after.
-            Action::Go(Page::NewTask | Page::NewBot) | Action::NewTaskIn(_) => drafts::leave(app),
             Action::Go(Page::Task) => list::show_open(app, tx),
             _ => {}
         }
@@ -218,12 +201,15 @@ fn current(app: &App) -> Option<&str> {
     app.nav.session.as_deref().filter(|_| on)
 }
 
+/// Tasks saved and not started, which the new-task page holds.
+fn drafts(app: &App) -> &[DraftRow] {
+    app.part::<Start>().map_or(&[], |s| &s.drafts)
+}
+
 /// The draft in the composer, while the composer is what is up.
 fn open_draft(app: &App) -> Option<&str> {
-    state(app)
-        .open_draft
-        .as_deref()
-        .filter(|_| app.nav.page == Page::NewTask)
+    let start = app.part::<Start>().filter(|_| app.nav.page == Page::NewTask)?;
+    start.draft.as_deref()
 }
 
 fn sidebar(app: &App) -> El {
@@ -350,20 +336,16 @@ fn settle(app: &mut App, id: &str, settled: bool, tx: &mut Tx) {
         return app.act(Action::Notice(why), tx);
     }
     let about = id.to_string();
-    set_flags(app, id, json!({ "archived": settled }), move |app, tx| {
-        if settled {
-            filter::forget(app, &about);
-        }
-        if !settled {
-            // The search that found it would hide everything but it in the live list.
-            list::close_search(app);
-            let state = app.part_mut::<State>();
-            (state.settled, state.drafts_shown) = (false, false);
-            watch::follow(app);
-            app.act(Action::Open(about), tx);
-        } else if current(app) == Some(&about) {
-            app.act(Action::Go(Page::NewTask), tx);
-        }
+    if settled {
+        return app.act(Action::Settle(about), tx);
+    }
+    set_flags(app, id, json!({ "archived": false }), move |app, tx| {
+        // The search that found it would hide everything but it in the live list.
+        list::close_search(app);
+        let state = app.part_mut::<State>();
+        (state.settled, state.drafts_shown) = (false, false);
+        watch::follow(app);
+        app.act(Action::Open(about), tx);
     });
 }
 
@@ -386,10 +368,21 @@ pub mod scene {
 
     /// The drafts view over `list`, its first draft open.
     pub fn drafts(app: &mut App, list: &Value) {
-        let state = app.part_mut::<State>();
-        state.drafts.land(list);
-        state.drafts_shown = true;
-        state.open_draft = state.drafts.list.first().map(|d| d.id.clone());
+        let drafts: Vec<_> = list.as_array().into_iter().flatten().map(draft_row).collect();
+        let start = app.part_mut::<Start>();
+        start.draft = drafts.first().map(|d| d.id.clone());
+        start.drafts = drafts;
+        app.part_mut::<State>().drafts_shown = true;
+    }
+
+    fn draft_row(draft: &Value) -> DraftRow {
+        let text = |key: &str| draft[key].as_str().map(String::from);
+        DraftRow {
+            id: text("id").unwrap_or_default(),
+            title: text("title").unwrap_or_default(),
+            project: text("project"),
+            created: text("created").unwrap_or_default(),
+        }
     }
 
     /// The pointer on a row.
@@ -417,7 +410,6 @@ pub mod scene {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::drafts::Draft;
     use ui_base::store::Machine;
     use ui_base::store::fixture::session;
 
@@ -432,16 +424,6 @@ mod tests {
         app.nav.session = Some("a".into());
         app.nav.page = Page::Task;
         app
-    }
-
-    fn land(app: &mut App, drafts: &[(&str, &str)]) {
-        let one = |(id, prompt): &(&str, &str)| Draft {
-            id: id.to_string(),
-            prompt: prompt.to_string(),
-            project: "/p".into(),
-            created: String::new(),
-        };
-        app.part_mut::<State>().drafts.list = drafts.iter().map(one).collect();
     }
 
     #[test]
@@ -474,36 +456,20 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_emptied_goes_when_it_is_left_and_one_with_words_stays() {
-        let mut app = app();
-        land(&mut app, &[("empty", "  "), ("kept", "Fix it")]);
-        for id in ["empty", "kept"] {
-            app.part_mut::<State>().open_draft = Some(id.into());
-            drafts::leave(&mut app);
-        }
-        let left: Vec<&str> = state(&app).drafts.list.iter().map(|d| d.id.as_str()).collect();
-        assert_eq!(left, ["kept"]);
-    }
-
-    #[test]
     fn a_bots_chat_is_in_neither_the_drafts_nor_the_settled_list() {
         let mut app = app();
-        land(&mut app, &[("kept", "Fix it")]);
-        let state_of = app.part_mut::<State>();
-        (state_of.drafts_shown, state_of.open_draft) = (true, Some("kept".into()));
+        app.part_mut::<State>().drafts_shown = true;
         Sidebar.act(&Action::OpenBot("b".into()), &mut app, &mut Tx::default());
-        assert!(!state(&app).drafts_shown && state(&app).open_draft.is_none());
+        assert!(!state(&app).drafts_shown);
     }
 
     #[test]
-    fn issues_over_a_draft_keep_it_open() {
-        let tx = &mut Tx::default();
+    fn the_saved_as_draft_card_opens_the_drafts_over_the_settled_list() {
         let mut app = app();
-        land(&mut app, &[("kept", "Fix it")]);
-        app.part_mut::<State>().open_draft = Some("kept".into());
-        Sidebar.act(&Action::Go(Page::Issues), &mut app, tx);
-        assert!(state(&app).open_draft.is_some());
-        Sidebar.act(&Action::Go(Page::NewTask), &mut app, tx);
-        assert!(state(&app).open_draft.is_none());
+        app.part_mut::<State>().settled = true;
+        for _ in 0..2 {
+            assert!(Sidebar.act(&Action::OpenDrafts, &mut app, &mut Tx::default()));
+            assert!(state(&app).drafts_shown && !state(&app).settled);
+        }
     }
 }

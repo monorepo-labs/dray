@@ -10,9 +10,8 @@ use ui_base::kit::{At, Button, Look, Size, Variant, burst_confetti, kbd};
 use ui_base::store::order::Row;
 use ui_base::store::time::{relative, same_day};
 use ui_base::theme::over;
-use ui_base::{Action, App, Page, faces, fade, radius, type_};
+use ui_base::{Action, App, DraftRow, Page, faces, fade, radius, type_};
 
-use crate::drafts::Draft;
 use crate::marks::{Pull, pull, running};
 use crate::scope::server_of;
 use crate::{State, menu, open_draft, settle, state};
@@ -433,17 +432,17 @@ fn rails(look: &Look, f: &Facts) -> Vec<El> {
 
 /// A saved task: its first line and when it was written. Nothing has run, so
 /// there is no mark and nothing to press but the row.
-pub fn draft(app: &App, draft: &Draft) -> El {
+pub fn draft(app: &App, draft: &DraftRow) -> El {
     let look = app.look();
     let c = &look.c;
     let id = &draft.id;
     let active = open_draft(app) == Some(id);
     let menu = app.menu(&menu::draft_id(id)).is_some();
     let ink = if active { c.foreground } else { fade(c.foreground, 0.8) };
-    let title = text(draft.title()).font(type_::UI).color(ink).truncate();
+    let title = text(draft.title.as_str()).font(type_::UI).color(ink).truncate();
     let when = text(relative(&draft.created, app.now));
     let (press, point) = (id.clone(), id.clone());
-    surface(look, draft_key(id), draft.title(), active, menu)
+    surface(look, draft_key(id), &draft.title, active, menu)
         .pl(8.0)
         .child(row().grow(1.0).min_w(0.0).child(title))
         .child(when.font(type_::UI).color(c.muted_foreground).ml(8.0))

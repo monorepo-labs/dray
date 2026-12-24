@@ -152,7 +152,8 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         reduced_motion: cx.system_reduced_motion(),
         software: draws_in_software(cx),
         scale: cx.env().scale,
-        focused: cx.window_focused(),
+        // As `App::window_focus` was last told: Rune's own says no until the first focus.
+        focused: app.window.get().focused,
     });
     ui_faces::reduce_motion(cx.is_reduced_motion());
     // A focused field that goes takes its focus with it, as in a browser. Rune
@@ -264,6 +265,30 @@ mod tests {
         rt.update(|app, _| app.nav.page = Page::Settings);
         rt.frame(0.0);
         assert_eq!(focused(&rt), None);
+    }
+
+    #[test]
+    fn tab_reaches_a_button_and_return_presses_it() {
+        let mut app = App::bare();
+        app.stage = Some(((200.0, 100.0), |_| {
+            let button = el().key("go").size(80.0, 30.0).role("button");
+            button.on_press(|app: &mut App| app.nav.page = Page::Settings)
+        }));
+        let mut rt = Runtime::new(app, view, (200.0, 100.0), Env::new(true, 1.0));
+        let press = |rt: &mut Runtime<App>, key| {
+            let mods = Default::default();
+            rt.key(rune::KeyEvent { key, mods });
+            rt.frame(0.0);
+        };
+        rt.frame(0.0);
+        press(&mut rt, rune::Key::Tab);
+        assert!(
+            rt.elements()
+                .into_iter()
+                .any(|e| e.focused && e.key.as_deref() == Some("go"))
+        );
+        press(&mut rt, rune::Key::Enter);
+        assert!(rt.state.nav.page == Page::Settings);
     }
 
     struct Lists;

@@ -11,13 +11,13 @@ use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant, grow, kbd};
 use ui_base::store::Read;
 use ui_base::store::order::Stage;
-use ui_base::{Action, App, Shortcut, chord, fade, keycaps, radius, type_};
+use ui_base::{Action, App, Page, Shortcut, chord, fade, keycaps, radius, type_};
 
 use crate::marks::working_under;
 use crate::row::{Spot, TITLE, draft, draft_key, facts, offline, row_key, session};
 use crate::runs::{Run, count, drafts_shown, query, runs, settled_shown, step, task_runs, window};
 use crate::scope::{LOCAL, Scope, server_of, sole_server};
-use crate::{State, current, drafts, filter, jump, open_draft, state, watch};
+use crate::{State, current, filter, jump, open_draft, state, watch};
 
 /// Rows the settled list opens at, and how many more each time its end is near.
 const STEP: usize = 40;
@@ -116,7 +116,7 @@ fn toggle_settled(app: &mut App, tx: &mut Tx) {
     let state = app.part_mut::<State>();
     if std::mem::take(&mut state.drafts_shown) {
         state.settled = true;
-        drafts::leave(app);
+        leave_draft(app, tx);
     } else {
         state.settled = !state.settled;
     }
@@ -128,15 +128,28 @@ fn toggle_settled(app: &mut App, tx: &mut Tx) {
 }
 
 fn toggle_drafts(app: &mut App, tx: &mut Tx) {
+    let show = !state(app).drafts_shown;
+    show_drafts(app, show, tx);
+}
+
+/// Puts the drafts up in place of the tasks, or takes them down.
+pub fn show_drafts(app: &mut App, show: bool, tx: &mut Tx) {
     let state = app.part_mut::<State>();
-    state.drafts_shown = !state.drafts_shown;
-    if state.drafts_shown {
+    state.drafts_shown = show;
+    if show {
         state.settled = false;
     } else {
-        drafts::leave(app);
+        leave_draft(app, tx);
     }
     watch::follow(app);
     show_open(app, tx);
+}
+
+/// The composer goes back to a new task, once the draft in it has no row on screen.
+fn leave_draft(app: &mut App, tx: &mut Tx) {
+    if open_draft(app).is_some() {
+        app.act(Action::Go(Page::NewTask), tx);
+    }
 }
 
 /// Brings the row the reader is on into sight, once the list or the page over it has changed.
@@ -394,7 +407,7 @@ fn hints(app: &App, settled: bool) -> Vec<El> {
         let words = text(s).font(type_::UI).color(ink).wrap();
         col().grow(1.0).min_w(0.0).child(words)
     };
-    let selected = app.nav.page == ui_base::Page::Task && app.nav.session.is_some();
+    let selected = app.nav.page == Page::Task && app.nav.session.is_some();
     // With nothing selected both arrows land on the newest, so there is one to offer.
     let both = [Shortcut::SessionPrev, Shortcut::SessionNext];
     let steps = if selected { &both[..] } else { &both[1..] };
@@ -493,8 +506,7 @@ pub fn walk(app: &mut App, delta: isize, tx: &mut Tx) {
     if drafts_shown(app) {
         let runs = runs(app);
         let ids: Vec<String> = runs.iter().flat_map(Run::drafts).map(|d| d.id.clone()).collect();
-        let on = state(app).open_draft.as_ref();
-        let at = ids.iter().position(|id| on == Some(id));
+        let at = ids.iter().position(|id| open_draft(app) == Some(id));
         if let Some(next) = step(at, ids.len(), delta) {
             app.act(Action::OpenDraft(ids[next].clone()), tx);
         }
@@ -676,10 +688,8 @@ mod tests {
         let mut app = app(1);
         toggle_drafts(&mut app, &mut Tx::default());
         assert!(drafts_shown(&app) && !state(&app).settled);
-        app.part_mut::<State>().open_draft = Some("d".into());
         toggle_settled(&mut app, &mut Tx::default());
         assert!(!drafts_shown(&app) && settled_shown(&app));
-        assert_eq!(state(&app).open_draft, None);
         assert!(back(&mut app, &mut Tx::default()));
         assert!(!state(&app).settled);
         toggle_drafts(&mut app, &mut Tx::default());
@@ -701,12 +711,10 @@ mod tests {
         let mut app = App::with_parts(&[&crate::Sidebar]);
         app.answers(&[("get_session_by_id", json!(null)), ("mark_session_read", json!(null))]);
         app.store.sessions = vec![ui_base::store::fixture::session("a", "One", "2026-01-01T00:00:00Z")];
-        app.act(Action::Go(ui_base::Page::NewTask), &mut Tx::default());
+        app.act(Action::Go(Page::NewTask), &mut Tx::default());
         app.part_mut::<State>().drafts_shown = true;
-        app.part_mut::<State>().open_draft = Some("d".into());
         walk_runs(&mut app, 1, &mut Tx::default());
         assert_eq!(app.nav.session.as_deref(), Some("a"));
-        assert_eq!(state(&app).open_draft, None);
         assert!(drafts_shown(&app), "the view stays, as in React");
     }
 

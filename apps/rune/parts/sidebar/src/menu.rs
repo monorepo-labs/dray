@@ -13,7 +13,7 @@ use ui_base::{Action, App, Page, faces, json, type_};
 
 use crate::runs::{Run, items, runs, settled_shown};
 use crate::scope::server_of;
-use crate::{State, drafts, forget, set_flags, settle, state, write};
+use crate::{State, forget, set_flags, settle, state, write};
 
 pub fn id(session: &str) -> String {
     format!("session/{session}")
@@ -84,8 +84,8 @@ fn delete(menu: &str) -> Entry<App> {
 
 fn confirm(menu: &str) -> Vec<Entry<App>> {
     let about = menu.to_string();
-    let gone = move |app: &mut App, _: &mut Tx| match about.split_once('/') {
-        Some(("draft", id)) => drafts::delete(app, id),
+    let gone = move |app: &mut App, tx: &mut Tx| match about.split_once('/') {
+        Some(("draft", id)) => app.act(Action::DeleteDraft(id.into()), tx),
         Some((_, id)) => delete_session(app, id),
         None => {}
     };
