@@ -98,6 +98,28 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+
+    /// Start the next task in this project, or in none where nothing is left.
+    PickProject(Option<String>),
+    /// Open the dialog that attaches or clones a project.
+    AttachProject,
+    /// The answer to [`Start::pending`](crate::Start): stash, bring the
+    /// changes along, or `None` to stay on this branch.
+    SwitchBranch(Option<bool>),
+    OpenDraft(String),
+    DeleteDraft(String),
+    /// The text of a composer moved. Keyed as [`Start::composer_key`](crate::Start::composer_key) is.
+    Typed(Option<String>, String),
+    /// Put this text in that composer, in place of what it holds.
+    Write(Option<String>, String),
+    /// Dictation into the new task started or ended.
+    Dictating(bool),
+    /// [`Picks`](crate::Picks) moved.
+    Picked,
+    /// The new-task composer handed its text over to be sent.
+    Sending,
+    /// How that send ended: whether the task exists.
+    Sent(bool),
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.

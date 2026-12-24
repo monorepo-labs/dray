@@ -11,12 +11,15 @@ mod keys;
 mod part;
 mod prefs;
 pub mod snapshot;
+mod start;
 mod window;
+pub mod worktree;
 
 pub use app::{App, Nav, OpenMenu, WindowFacts};
 pub use keys::{SHORTCUTS, Shortcut, chord, keycaps, label, pressed};
 pub use part::{Action, Page, PanelTab, Part, Place, View};
 pub use prefs::Prefs;
+pub use start::{DraftRow, Picks, Start, draft_key};
 pub use window::run;
 
 /// What a part not written yet draws: its name, quietly, in the middle of its place.
