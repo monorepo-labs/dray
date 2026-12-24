@@ -105,3 +105,20 @@ fn keeps_its_pace_in_a_window_that_draws_at_every_refresh() {
     });
     assert_eq!(moves.count(), 40);
 }
+
+/// One frame out of step must not hurry it for good.
+#[test]
+fn a_frame_between_leaves_its_pace_alone() {
+    let orbs = Orbs::of(OrbState::Working, 1.0);
+    let from = clock::now() + 1.0;
+    let mut wakes = vec![from, from + 0.02];
+    let mut moves = 0;
+    while let Some(at) = wakes.iter().copied().filter(|at| *at < from + 2.0).reduce(f64::min) {
+        wakes.retain(|w| *w != at);
+        let was = orbs.last.get();
+        orbs.seen.paint();
+        wakes.extend(orbs.tick(at));
+        moves += usize::from(orbs.last.get() != was);
+    }
+    assert!((39..=41).contains(&moves), "{moves}");
+}
