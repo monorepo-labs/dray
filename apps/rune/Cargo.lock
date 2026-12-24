@@ -2474,6 +2474,7 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-markdown",
 ]
 
 [[package]]
@@ -4720,6 +4721,7 @@ version = "0.1.0"
 dependencies = [
  "rune",
  "rune-kit-core",
+ "ui-base",
  "ui-icons",
  "ui-theme",
 ]
