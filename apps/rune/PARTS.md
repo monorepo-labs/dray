@@ -55,6 +55,7 @@ One job owns the file and its line count. The others take what is named here.
 | `components/SettingsPage.tsx` | `settings` | `settings-extras`: Island, Labs, Breaks. |
 | `components/settings/SandboxesSettings.tsx` | `sandboxes` | `sandbox-bases`: base rows, setup, build and log. |
 | `components/settings/ServersSettings.tsx` | `servers` | `add-server`: the add and host-key dialogs. |
+| `hooks/useTranscription.ts` | `dictation` | `dictation-settings`: `useTranscriptionSettings`, all but the recorder. |
 | `components/layout/ViewTabs.tsx` | `tabs` | `splits`: group tabs and dragging one out. |
 | `components/chat/EventRow.tsx` | `turn-rows` | `secrets`: `SecretAsked` and `SecretAnswer`. |
 | `App.css` | `theme` | `tabs`, `shell`, `markdown`: their own rules in it. |
@@ -370,7 +371,6 @@ Bot rows, the project filter, the space switcher, the 56px rail, swiping through
 - `store-index`: `Action::Tick`, the filter's sound, plays nothing. `app.jumps`, the digits shown while the jump chord is held, is never filled.
 - `machines`: fill `store.offline`, and give a server's name where labels show its id.
 - `faces`: `dots.rs` is a stand-in for `DotTrack`.
-- `notices`: a change of space also dismisses the notices outside it (`App.tsx`'s `changeSpace`), and only `notices` knows them. Its #2548 adds `Action::SpaceChanged` for this: once in, `filter::change_space` sends it.
 - Once `shell`'s #2544 is in, the rail reads its width off `app.panes.sidebar`.
 - Anything that opens a task from outside the sidebar sends `Action::Follow` first, so the filter and space come along.
 - A card that sits on the rail draws at `Place::RailFoot`.
@@ -384,7 +384,13 @@ Files: `lib/swipe.ts`
 
 `parts/transcript` (`lib`) · needs `turns` `markdown` · [cases](port/transcript.md) · 1,256 lines
 
-The scroller: following the end, jump to it, spots kept per chat, older pages, the skeleton. **Live, paged and virtual today.**
+The scroller: following the end, jump to it, spots kept per chat, older pages, the skeleton. **Done**, but for what waits on other jobs:
+
+- `composer`: a send goes back to the end, wherever the reader was.
+- `store-chats`: letting older pages go once back at the end; events held for a chat still under its skeleton; the skeleton of a sleeping machine.
+- `bot-chat`: jumping to a message and lighting it, "Waiting on you" at the foot.
+- `markdown`: a double click on inline code takes the whole of it.
+- `pictures`: keeping the place as a picture above it loads.
 
 Files: `components/Chat.tsx` `components/chat/TranscriptSkeleton.tsx`
 
@@ -392,12 +398,11 @@ Files: `components/Chat.tsx` `components/chat/TranscriptSkeleton.tsx`
 
 `parts/transcript` (`rows` `live` `note` `said`) · needs `turns` `markdown` `code` · [cases](port/transcript.md) · 2,050 lines
 
-One turn: prompt, reply, thinking, the live window with its 300ms slide, footers, queued prompts, the indicators. **Done**, but for what waits on other jobs. Three draw their own: secret lines (`secrets`), the orb's shapes (`faces`), the row of a call still being written (`tools`). The rest is still this job's to wire, once the crate it needs has landed:
+One turn: prompt, reply, thinking, the live window with its 300ms slide, footers, queued prompts, the indicators. **Done**, but for what waits on other jobs. Secret lines draw their own (`secrets`). The rest is still this job's to wire, once the crate it needs has landed:
 
 - `text`: marks, tags, paths and links in a bubble, sent and queued.
 - `pictures`: the pictures on a prompt, sent and queued, and the media row under a closed fold.
 - `composer`: a prompt still uploading, dimmed, with "Uploading N%".
-- `tools`: a file edit that no call made, standing alone.
 - `bot-chat`: the Reply button on hover, reply quotes and reactions.
 
 Files: `components/chat/TurnBlock.tsx` `components/chat/EventRow.tsx` `components/chat/UserMessage.tsx` `components/chat/AssistantMessage.tsx` `components/chat/Reasoning.tsx` `components/chat/ClampedBody.tsx` `components/chat/ApiRetryIndicator.tsx` `components/chat/WorkingIndicator.tsx` `components/chat/BackgroundTasksIndicator.tsx` `components/chat/QueuedMessages.tsx` `lib/pluginBrand.ts`
@@ -406,7 +411,10 @@ Files: `components/chat/TurnBlock.tsx` `components/chat/EventRow.tsx` `component
 
 `parts/tools` · needs `turns` `code` · [cases](port/tools.md) · 1,326 lines
 
-Tool calls: one row each, grouped runs, what each expands to, the call still being written.
+Tool calls: one row each, grouped runs, what each expands to, the call still being written. **Done**, but for what waits on other jobs:
+
+- `pictures`: the pictures a call came back with. They are the word "image" till then.
+- `markdown`: `file_link` for a path in a row. Rows have their own till then.
 
 Files: `components/chat/ToolCall.tsx` `components/chat/ToolGroupRow.tsx` `components/chat/StreamingToolCall.tsx` `components/chat/SubagentRow.tsx` `components/chat/TodoList.tsx` `lib/streaming.ts` `lib/todos.ts`
 
@@ -478,7 +486,9 @@ Files: `components/composer/AttachProjectDialog.tsx` `components/composer/Branch
 
 `parts/notices` · needs `kit-controls` `prs` · [cases](port/notices.md) · 1,051 lines
 
-The notice stack **(one at a time today)**, PR-ready cards, sounds, Boat warnings.
+The notice stack, when a desktop banner goes up and what its click opens, PR-ready cards, sounds, settling with its worktree offer, Boat warnings (off, as in React). **Done.** `desktop` posts the banners.
+
+Other jobs ask through `Action`: `Raise`, `Retire`, `Play`, `Banner` and `Settle`. A change of `ade.space` is noticed on its own. Until `composer` has an error line, `Action::Notice` is a red card here.
 
 From `new-task`: "Saved as draft" wants its sound, and a click that opens the draft.
 
@@ -816,7 +826,9 @@ Files: `components/settings/ChangelogSettings.tsx` `components/settings/ImportSe
 
 `parts/dictation-settings` · needs `settings-rows` · [cases](port/dictation.md) · 554 lines
 
-Settings' Transcription tab: models, microphone, language.
+Settings' Transcription tab: models, where they run, the microphone. **Done**, with `useTranscriptionSettings` from `hooks/useTranscription.ts` in `state.rs`.
+
+What a live server leaves out, all for `dictation`: a `dray-serve` refuses `select_transcription_device`, `set_transcription_mute` and `set_transcribe_on`, and always answers `devices: []`, so the tab says "No microphone was found." on a machine that has one. Tauri's app answers all four itself. A second server waits on `machines`.
 
 Files: `components/settings/TranscriptionSettings.tsx`
 
@@ -880,7 +892,7 @@ Files: `components/trackers/ConnectDialog.tsx` `components/trackers/FirstTracker
 
 `parts/sandboxes` · needs `settings-rows` `cloud` `signin` · [cases](port/sandboxes.md) · 2,069 lines
 
-Settings' Sandboxes tab: accounts, keys, sign-ins.
+Settings' Sandboxes tab: accounts, keys, sign-ins. **Done**: `./snap sandboxes`. `sandbox-bases` draws `Place::SandboxSize` and `Place::SandboxBases` in each account's block, `plugin-market` draws `Place::PluginMarket` at the foot, and both hear or send `Action::SandboxChanged` and `Action::ConnectSandbox`. Two stand-ins to swap out: `stand_in/` for `crates/signin`'s method form and update lines, and `marks.rs` for `icons`' marks.
 
 Files: `components/settings/SandboxesSettings.tsx`
 

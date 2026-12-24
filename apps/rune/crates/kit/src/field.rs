@@ -1,4 +1,4 @@
-use rune::{El, LineCap, Path, Shape, TextEdit, TextStyle, canvas, el, icon, row, text, text_input};
+use rune::{Curve, Easing, El, LineCap, Path, Shape, TextEdit, TextStyle, canvas, el, icon, row, text, text_input};
 use ui_icons::lucide;
 use ui_theme::{fade, radius, type_};
 
@@ -88,7 +88,11 @@ pub fn switch(look: &Look, key: &str, name: &str, on: bool) -> El {
                 .size(14.0, 14.0)
                 .radius(7.0)
                 .fill(c.background)
-                .offset(if on { 12.0 } else { 0.0 }, 0.0),
+                .offset(if on { 12.0 } else { 0.0 }, 0.0)
+                // `transition-transform`, and it slides on a page that holds
+                // its own changes still.
+                .animated_changes()
+                .offset_motion(Curve::tween(0.15, Easing::cubic(0.4, 0.0, 0.2, 1.0))),
         );
     focus_ring(look, track)
 }
