@@ -75,6 +75,7 @@ pub fn party_chip(
         .hover_fill(wash)
         .hover_motion(kit::TRANSITION, kit::TRANSITION)
         .cursor(Cursor::Pointer)
+        .click_slop(kit::STRAY)
         .shrink()
         .gap(6.0)
         .items_center()
@@ -84,7 +85,8 @@ pub fn party_chip(
         .radius(12.0)
         .child(row().shrink_by(0.0).children(faces))
         .child(
-            text(title)
+            kit::swept(text(title))
+                .cursor(Cursor::Pointer)
                 .font(type_::UI)
                 .color(look.c.muted_foreground)
                 .group_color(ink)

@@ -369,7 +369,7 @@ pub fn draw(app: &App) {
 
     let mut dialog = Dialog::new("new-issue", "New issue").heading(body).width(576.0);
     if form.busy {
-        dialog = dialog.held();
+        dialog = dialog.held().no_cross();
     }
     app.float(|layer: &mut Layer| {
         dialog.build(look, layer, |app: &mut App, _: &mut Tx| forms(app).close(false));
@@ -465,6 +465,7 @@ fn words(look: &Theme, form: &Form) -> El {
     let body = text_input(&form.body, BODY)
         .key("new-issue/body")
         .label("Description")
+        .wrap_anywhere()
         .placeholder("Description", c.muted_foreground)
         .min_h(128.0)
         .max_h(320.0)

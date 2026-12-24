@@ -105,6 +105,13 @@ impl App {
         self.parts().iter().find_map(|p| p.turns(self)).unwrap_or_default()
     }
 
+    /// The session the sidebar lights: the one selected, or the bot's chat where
+    /// one of its tasks is open as a tab in its row.
+    pub fn row_owner(&self) -> Option<String> {
+        let own = self.parts().iter().find_map(|p| p.row_owner(self));
+        own.or_else(|| self.nav.session.clone())
+    }
+
     /// The view `row` is on, whether or not it is the one on screen.
     pub fn view_of(&self, row: &str) -> View {
         if self.nav.page != Page::NewTask && self.nav.session.as_deref() == Some(row) {

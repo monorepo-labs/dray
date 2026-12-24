@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use rune::{Cursor, El, Key, KeyEvent, Phase, Tx, el};
+use rune::{Cursor, Easing, El, Key, KeyEvent, Phase, Tx, el};
 
 use crate::{App, Prefs};
 
@@ -22,6 +22,13 @@ const STEP_PX: f32 = 16.0;
 /// A target moving further than this in a frame jumped rather than moved, and
 /// is chased from rest rather than matched.
 const JUMP_PX: f32 = 24.0;
+/// How long what the rail has no room for takes to go, and to come back.
+const RAIL_OUT_S: f32 = 0.1;
+const RAIL_IN_S: f32 = 0.3;
+/// How long the rail's own foot takes to go.
+const FOOT_OUT_S: f32 = 0.2;
+/// CSS's own `ease`.
+const EASE: Easing = Easing::cubic(0.25, 0.1, 0.25, 1.0);
 /// The handle straddles the edge: a 4px strip was too thin to find.
 const HANDLE: f32 = 10.0;
 
@@ -132,6 +139,8 @@ struct Spring {
     prev: f64,
     chased: f64,
     snap: Snap,
+    /// When that snap began: one turned about begins again.
+    began: f64,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -244,6 +253,25 @@ impl Resizable {
         self.spring.map(|s| s.snap)
     }
 
+    /// How strongly what the rail has no room for is drawn, while a snap onto or
+    /// off it runs. `None` at rest, where it is whole or gone.
+    pub fn folding(&self) -> Option<f32> {
+        let spring = self.spring?;
+        let age = (spring.prev - spring.began) as f32;
+        match spring.snap {
+            Snap::ToRail => Some(1.0 - Easing::cubic(0.4, 0.0, 0.2, 1.0).eval((age / RAIL_OUT_S).min(1.0))),
+            Snap::FromRail => Some(EASE.eval((age / RAIL_IN_S).min(1.0))),
+            Snap::Detent => None,
+        }
+    }
+
+    /// How strongly the rail's foot is still drawn as the pane opens out.
+    pub fn leaving(&self) -> Option<f32> {
+        let spring = self.spring.filter(|s| s.snap == Snap::FromRail)?;
+        let age = (spring.prev - spring.began) as f32;
+        Some(1.0 - EASE.eval((age / FOOT_OUT_S).min(1.0)))
+    }
+
     pub fn dragging(&self) -> bool {
         self.press.is_some()
     }
@@ -277,7 +305,7 @@ impl Resizable {
                 self.spring = None;
             } else if let Some(spring) = &mut self.spring {
                 if a != b && (a == Zone::Rail || b == Zone::Rail) {
-                    spring.snap = snap;
+                    (spring.snap, spring.began) = (snap, now);
                 }
             } else if a != b || (a == Zone::Detent && self.drag.is_none()) {
                 self.spring = Some(Spring {
@@ -286,6 +314,7 @@ impl Resizable {
                     prev: now,
                     chased: width as f64,
                     snap,
+                    began: now,
                 });
                 return true;
             }

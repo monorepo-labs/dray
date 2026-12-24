@@ -61,7 +61,7 @@ struct Blob {
 /// What a file's content cannot change without moving. The change time catches
 /// a rewrite that puts the modified time back, where the OS has one.
 #[derive(Clone, PartialEq)]
-struct Stamp {
+pub(crate) struct Stamp {
     len: u64,
     modified: Option<SystemTime>,
     #[cfg(unix)]
@@ -71,7 +71,7 @@ struct Stamp {
 }
 
 impl Stamp {
-    fn read(path: &Path) -> Option<Self> {
+    pub(crate) fn read(path: &Path) -> Option<Self> {
         let meta = std::fs::symlink_metadata(path).ok()?;
         #[cfg(unix)]
         let inode = {

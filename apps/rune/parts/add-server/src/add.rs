@@ -499,7 +499,8 @@ fn orgs(app: &App, add: &Add, picked: &LinkedOrg) -> El {
                 .preserve_focus_on_press(true)
                 .on_press(move |app: &mut App| pick_org(app, &id))
         })
-        .self_start();
+        .self_start()
+        .max_w_full();
     }
     let name = text(picked.name.clone())
         .font(rune::TextStyle {

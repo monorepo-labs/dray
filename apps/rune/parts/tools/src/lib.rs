@@ -12,7 +12,7 @@ mod tests;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use rune::El;
+use rune::{El, Tx};
 use ui_base::dray_core::events::AgentEventPayload as P;
 use ui_base::turns::Item;
 use ui_base::{App, Part, Place};
@@ -28,12 +28,16 @@ pub struct Tools;
 /// What the reader opened.
 #[derive(Default)]
 struct State {
+    /// The visit all this is of. Left and come back to, a chat starts folded.
+    visit: u64,
     /// Rows by what the reader last did to them. Not one they never touched.
     open: HashMap<String, bool>,
     /// The folds and long lines opened in each row's code.
     inside: HashMap<String, Opened>,
     /// Which of a patch's files are open, by row.
     edits: HashMap<String, EditsOpen>,
+    /// How wide the boxes are that have a word longer than their lines.
+    short: HashMap<String, f32>,
     /// What a row nobody touched has open.
     none: (Opened, EditsOpen),
     /// Moves with any of the above: part of an open row's `memo` version.
@@ -45,6 +49,29 @@ struct State {
 impl State {
     fn is_open(&self, key: &str, unless: bool) -> bool {
         self.open.get(key).copied().unwrap_or(unless)
+    }
+
+    /// Shuts every row again.
+    fn fold_all(&mut self) {
+        self.touched += 1;
+        self.open.clear();
+        self.inside.clear();
+        self.edits.clear();
+        self.short.clear();
+    }
+
+    /// Box `key` has a word too long for it, at this width, or none. True where
+    /// that is news.
+    fn fit(&mut self, key: &str, short: Option<f32>) -> bool {
+        if self.short.get(key).copied() == short {
+            return false;
+        }
+        match short {
+            Some(wide) => drop(self.short.insert(key.into(), wide)),
+            None => drop(self.short.remove(key)),
+        }
+        self.touched += 1;
+        true
     }
 
     /// A row that shuts forgets what was opened in it.
@@ -97,6 +124,14 @@ impl Part for Tools {
 
     fn init(&self, app: &mut App) {
         app.part_mut::<State>();
+    }
+
+    fn moved(&self, app: &mut App, _: &mut Tx) {
+        let visit = app.nav.visit;
+        let state = app.part_mut::<State>();
+        if std::mem::replace(&mut state.visit, visit) != visit {
+            state.fold_all();
+        }
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {

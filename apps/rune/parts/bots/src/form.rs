@@ -6,6 +6,7 @@ use ui_base::cloud::{Cancel, Error, LOCAL, SignInAgent, server_of_path};
 use ui_base::dray_core::bots::{Bot, BotAvatar};
 use ui_base::dray_core::events::ApprovalPolicy;
 use ui_base::dray_core::session::Harness;
+use ui_base::store::Controls;
 use ui_base::{Action, App, ModelPick, Page, faces};
 use ui_signin::dialog;
 
@@ -84,6 +85,7 @@ pub fn change(app: &mut App, f: impl FnOnce(&mut Form)) {
 pub fn open_new(app: &mut App, tx: &mut Tx) {
     app.act(Action::Go(Page::NewTask), tx);
     open(app, Form::new(None, ApprovalPolicy::Auto));
+    app.part_mut::<State>().named = true;
 }
 
 /// Opens Edit bot where the reader is: it never touches the shared picker.
@@ -108,7 +110,8 @@ pub fn close(app: &mut App) {
 
 pub fn shut(app: &mut App) {
     app.menu = None;
-    app.part_mut::<State>().form = None;
+    let state = app.part_mut::<State>();
+    (state.form, state.named) = (None, false);
 }
 
 /// What the reader had set when they pressed the button. The fields stay live
@@ -117,7 +120,9 @@ struct Asked {
     name: String,
     avatar: BotAvatar,
     stance: ApprovalPolicy,
-    pick: ModelPick,
+    controls: Controls,
+    /// The server picked, whose models the chat's is held to.
+    server: String,
 }
 
 /// The agent the stance menu is for: the composer's, or an edited bot's chat's.
@@ -184,7 +189,7 @@ pub fn verb(app: &App, form: &Form) -> String {
 }
 
 /// Saves, moves or makes the bot, whichever the dialog is for.
-pub fn submit(app: &mut App, _: &mut Tx) {
+pub fn submit(app: &mut App, tx: &mut Tx) {
     let Some(form) = form(app).filter(|f| can_submit(app, f)) else {
         return;
     };
@@ -196,15 +201,14 @@ pub fn submit(app: &mut App, _: &mut Tx) {
     app.menu = None;
     change(app, |f| f.busy = true);
     let Some(bot) = editing else {
-        return usable_pick(app, &server, move |app, pick, tx| {
-            let asked = Asked {
-                name,
-                avatar,
-                stance,
-                pick,
-            };
-            create(app, asked, tx);
-        });
+        let asked = Asked {
+            name,
+            avatar,
+            stance,
+            controls: app.store.controls.clone(),
+            server,
+        };
+        return create(app, asked, tx);
     };
     let saved = move |app: &mut App, saved: Result<Bot, Error>, tx: &mut Tx| match (saved, to) {
         (Ok(bot), Some(to)) => relocate(app, bot, harness, to, tx),
@@ -300,10 +304,18 @@ fn make(app: &mut App, on: String, asked: Asked) {
     });
 }
 
-/// Starts the bot's chat, the bot speaking first, and opens it.
+/// Starts the bot's chat, the bot speaking first, and opens it. The models are
+/// read here and not before the bot is made, or a server that is down would be
+/// waited on twice before it is said.
 fn start(app: &mut App, bot: Bot, asked: Asked) {
-    let pick = asked.pick;
-    let stance = stance_for(app, pick.harness, asked.stance);
+    let stance = asked.stance;
+    usable_pick(app, asked.controls, &asked.server, move |app, pick, _| {
+        start_on(app, bot, pick, stance);
+    });
+}
+
+fn start_on(app: &mut App, bot: Bot, pick: ModelPick, stance: ApprovalPolicy) {
+    let stance = stance_for(app, pick.harness, stance);
     let args = json!({
         "id": bot.id, "harness": pick.harness, "model": pick.model, "effort": pick.effort,
         "fast": pick.fast, "permissionMode": stance,

@@ -1,9 +1,13 @@
 //! The viewer and the player, pressed as a reader would.
 
-use rune::{Key, KeyEvent, Mods, Runtime, Tx, col, el};
-use ui_base::{Action, App, Page, Part, Picture, Place, Shown, fixture, json, offscreen};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::pictures::{Cut, Drawn};
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
+use rune::{Key, KeyEvent, Mods, Runtime, Tx, col, el};
+use ui_base::{Action, App, Page, Part, Picture, Place, Shown, Value, fixture, json, offscreen};
+
 use crate::{Media, State};
 
 const DEMO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../desktop/demo");
@@ -29,7 +33,16 @@ fn three() -> Vec<Shown> {
 fn setup(app: &mut App) {
     app.use_parts(&[&Media]);
     fixture::world(app);
-    app.answers(&[("read_file", json!({ "kind": "video", "path": item(CLIP).src }))]);
+    app.answer_with(&["read_file"], |_, args| Ok(file(args["path"].as_str().unwrap())));
+}
+
+/// What `read_file` says of a demo's recording or picture.
+fn file(path: &str) -> Value {
+    if path.ends_with(".mp4") {
+        return json!({ "kind": "video", "path": path });
+    }
+    let body = BASE64_STANDARD.encode(std::fs::read(path).unwrap());
+    json!({ "kind": "image", "dataUrl": format!("data:image/png;base64,{body}") })
 }
 
 /// A button that opens three on the first, and one that opens a lone picture.
@@ -380,8 +393,7 @@ fn tall_png(high: u32) -> Vec<u8> {
 
 #[test]
 fn a_page_taller_than_rune_draws_is_scaled_to_fit() {
-    use base64::Engine;
-    let png = base64::prelude::BASE64_STANDARD.encode(tall_png(12_000));
+    let png = BASE64_STANDARD.encode(tall_png(12_000));
     let mut w = window(openers);
     let page = Shown {
         src: format!("data:image/png;base64,{png}"),
@@ -389,12 +401,64 @@ fn a_page_taller_than_rune_draws_is_scaled_to_fit() {
         video: false,
     };
     show(&mut w, vec![page.clone()], 0);
-    let pictures = &w.state.part::<State>().unwrap().pictures;
-    let Drawn::Ready(image, size) = pictures.get(Cut::Whole, &page.src) else {
-        panic!("not drawn")
+    // 80% of the room, in its own shape.
+    let [_, _, wide, tall] = drawn(&w, &page).unwrap();
+    assert_eq!((tall, wide.round()), (576.0, 0.0));
+}
+
+/// Where the viewer drew `item`, once it had it.
+fn drawn(window: &Window, item: &Shown) -> Option<[f32; 4]> {
+    let key = format!("whole/{}", item.src);
+    let all = window.elements().into_iter();
+    all.filter(|e| e.key.as_ref() == Some(&key)).map(|e| e.rect).next()
+}
+
+#[test]
+fn it_draws_what_the_message_read_without_reading_it_again() {
+    let mut w = window(openers);
+    let read = Arc::new(AtomicUsize::new(0));
+    let count = read.clone();
+    w.state.answer_with(&["read_file"], move |_, args| {
+        count.fetch_add(1, Ordering::Relaxed);
+        Ok(file(args["path"].as_str().unwrap()))
+    });
+    let shot = item("product-shot/bot-view.png");
+    w.update(|app, _| {
+        app.stage((1200.0, 800.0), |_| {
+            let picture = ui_pictures::Picture::file(item("product-shot/bot-view.png").src);
+            ui_pictures::watch("p", None, &picture)
+        });
+    });
+    wait(&mut w);
+    let before = read.load(Ordering::Relaxed);
+    assert!(before > 0, "the message read it");
+    w.update(|app, tx| {
+        let items = vec![shot.clone()];
+        app.act(Action::ViewMedia { items, at: 0 }, tx);
+    });
+    w.frame(1.0 / 60.0);
+    assert!(drawn(&w, &shot).is_some(), "in its first frame");
+    wait(&mut w);
+    assert_eq!(read.load(Ordering::Relaxed), before);
+}
+
+#[test]
+fn a_picture_on_the_web_opens_and_steps() {
+    let mut w = window(openers);
+    let web = |name: &str| Shown {
+        src: format!("https://example.com/{name}.png"),
+        name: "image".into(),
+        video: false,
     };
-    assert_eq!(image.size().unwrap()[1], 8192);
-    assert_eq!(size, [8.0, 12_000.0], "its own size, for the layout");
+    let set = [web("a"), web("b")];
+    let bytes = std::fs::read(item("product-shot/bot-view.png").src).unwrap();
+    for item in &set {
+        ui_pictures::supply(&mut w.state, &item.src, &bytes);
+    }
+    show(&mut w, set.to_vec(), 0);
+    assert!(drawn(&w, &set[0]).is_some());
+    press(&mut w, Key::Right);
+    assert!(drawn(&w, &set[1]).is_some());
 }
 
 #[test]

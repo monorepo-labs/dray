@@ -49,6 +49,8 @@ pub fn body(app: &App) -> El {
         .w_full()
         .min_w(0.0)
         .gap(16.0)
+        // React swaps a row's controls and lines with nothing between.
+        .instant_changes()
         .children(cards)
         .child(foot(app))
         // After the notes: "End-to-end encrypted" is true of servers, not of these.
@@ -484,7 +486,7 @@ fn rename_field(look: &Look, server: &ServerInfo, name: &rune::TextEdit) -> El {
                 page_mut(app).renaming.as_mut().map(|(_, name)| name)
             }))
             .on_submit(|app: &mut App, _: &mut Tx| state::commit_rename(app))
-            .on_key(|app: &mut App, key: &KeyEvent, _: &mut Tx| {
+            .on_input_key(|app: &mut App, key: &KeyEvent, _: &mut Tx| {
                 let out = key.key == Key::Escape;
                 if out {
                     page_mut(app).renaming = None;

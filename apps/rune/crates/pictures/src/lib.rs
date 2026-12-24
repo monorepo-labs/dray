@@ -28,4 +28,4 @@ pub use size::{Size, header_size};
 pub use source::{Media, Picture};
 pub use thumbnail::small_thumb;
 pub use ui_text::borrowed::{MediaKind, media_kind};
-pub use viewer::{MediaSet, PictureViewer, Viewer};
+pub use viewer::{MediaSet, PictureViewer, Viewer, keep};

@@ -46,6 +46,8 @@ pub enum Row {
     /// What a folded turn ends on.
     Final(usize),
     Failed(usize),
+    /// A turn that draws nothing, which keeps its place between its neighbours.
+    Empty(usize),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -107,6 +109,9 @@ pub fn lines(transcript: &Transcript, open: &HashMap<String, bool>) -> Vec<Line>
             next_card: 0,
         };
         rows.build(transcript, open);
+        if rows.out.is_empty() {
+            rows.out.push(Row::Empty(t));
+        }
         lines.extend(rows.out.into_iter().map(|row| Line { row, gap: GAP }));
         if let Some(first) = lines.get_mut(from) {
             first.gap = if from == 0 { 0.0 } else { TURN_GAP };
@@ -217,9 +222,10 @@ impl TurnRows<'_> {
                 live: true,
             });
         }
-        if open {
+        if open && !drawn.is_empty() {
             items.for_each(|i| self.work(i));
-        } else if !drawn.is_empty() {
+        } else {
+            // There before its first row is, as in React, so the gap over it is too.
             self.out.push(Row::Live {
                 turn: self.t,
                 stretch: s,
@@ -291,6 +297,7 @@ mod tests {
                 Row::Card(..) => "card".into(),
                 Row::Final(_) => "final".into(),
                 Row::Failed(_) => "failed".into(),
+                Row::Empty(_) => "empty".into(),
             })
             .collect()
     }
@@ -374,6 +381,27 @@ mod tests {
         );
         let gaps: Vec<f32> = lines(&t, &HashMap::new()).iter().map(|l| l.gap).collect();
         assert_eq!(gaps, [0.0, GAP, TURN_GAP, GAP]);
+    }
+
+    #[test]
+    fn a_turn_keeps_its_gaps_with_nothing_to_draw() {
+        // Stopped before a word, twice: Dray's own prompt draws nothing either.
+        let own = json!({ "type": "user_message", "text": "Say hello", "kickoff": true });
+        let all = vec![
+            asked("a"),
+            said("b"),
+            done(),
+            own.clone(),
+            done(),
+            own,
+            done(),
+            asked("c"),
+        ];
+        let t = built(all, true);
+        let rows = lines(&t, &HashMap::new());
+        assert_eq!(shape(&t, &[]), ["prompt", "row", "empty", "empty", "prompt", "live 0"]);
+        let gaps: Vec<f32> = rows.iter().map(|l| l.gap).collect();
+        assert_eq!(gaps, [0.0, GAP, TURN_GAP, TURN_GAP, TURN_GAP, GAP]);
     }
 
     #[test]

@@ -86,7 +86,8 @@ pub fn learned(app: &App, key: &str, session: &str, commit: &str, file: &Learned
     let held = app.part::<State>().and_then(|s| s.lessons.get(key));
     let open = held.is_some_and(|l| l.open);
     let args = json!({ "sessionId": session, "commit": commit, "path": file.path });
-    let summary = text(file.summary.clone())
+    let summary = kit::swept(text(file.summary.clone()))
+        .cursor(Cursor::Pointer)
         .font(type_::UI)
         .color(fade(c.foreground, 0.8))
         .group_color(c.foreground)
@@ -100,7 +101,8 @@ pub fn learned(app: &App, key: &str, session: &str, commit: &str, file: &Learned
     } else {
         summary
     };
-    let kind = text(lesson_kind(file)).font(type_::UI).color(c.muted_foreground);
+    let kind = kit::swept(text(lesson_kind(file))).cursor(Cursor::Pointer);
+    let kind = kind.font(type_::UI).color(c.muted_foreground);
     let (of, asks) = (key.to_string(), args.clone());
     let head = row()
         .key("head")
@@ -109,6 +111,7 @@ pub fn learned(app: &App, key: &str, session: &str, commit: &str, file: &Learned
         .expanded(open)
         .hover_group_pointer()
         .cursor(Cursor::Pointer)
+        .click_slop(kit::STRAY)
         .max_w_full()
         .gap(8.0)
         .items_center()
@@ -130,7 +133,10 @@ pub fn learned(app: &App, key: &str, session: &str, commit: &str, file: &Learned
             .clip_rounded(radius::LG)
             .child(diff);
         let foot = if undone {
-            text("Undone").font(SMALL).color(fade(c.muted_foreground, 0.7))
+            text("Undone")
+                .font(SMALL)
+                .color(fade(c.muted_foreground, 0.7))
+                .selectable(true)
         } else {
             let (of, asks) = (key.to_string(), args.clone());
             Button::new("undo")

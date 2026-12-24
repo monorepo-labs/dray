@@ -16,11 +16,6 @@ use crate::State;
 /// A thought still being written shows this much of itself.
 const PREVIEW: usize = 280;
 
-const ITALIC: TextStyle = TextStyle {
-    italic: true,
-    ..type_::CHAT
-};
-
 /// "940", "12k", "1.5M".
 fn compact(n: u64) -> String {
     let short = |n: f64, unit: &str| {
@@ -64,7 +59,7 @@ fn truncate(s: &str, max: usize) -> String {
 pub fn fold(app: &App, key: &str, label: &str, open: bool) -> El {
     let look = app.look();
     let of = key.to_string();
-    let words = text(label.to_string())
+    let words = kit::swept(text(label.to_string()))
         .font(TextStyle {
             features: "'tnum' 1",
             ..type_::CHAT
@@ -75,7 +70,8 @@ pub fn fold(app: &App, key: &str, label: &str, open: bool) -> El {
         .role("button")
         .label(label.to_string())
         .expanded(open)
-        .hover_group()
+        .hover_group_pointer()
+        .click_slop(kit::STRAY)
         .w_full()
         .gap(8.0)
         .items_center()
@@ -95,7 +91,7 @@ pub fn thought(app: &App, id: &str, said: &str, encrypted: bool, streaming: bool
     let c = &look.c;
     let open = app.part::<State>().is_some_and(|s| s.opened.contains(id));
     let long = !streaming || said.encode_utf16().count() > PREVIEW;
-    let word = |s: &'static str| text(s).font(type_::CHAT).color(c.muted_foreground);
+    let word = |s: &'static str| kit::swept(text(s)).font(type_::CHAT).color(c.muted_foreground);
     let head = row().key("head").self_start().gap(6.0).items_center();
     let head = if streaming {
         head.child(Orb::new(OrbState::Reasoning).el(look))
@@ -109,8 +105,9 @@ pub fn thought(app: &App, id: &str, said: &str, encrypted: bool, streaming: bool
             .role("button")
             .label(if streaming { "Thinking" } else { "Thought" })
             .expanded(open)
-            .hover_group()
+            .hover_group_pointer()
             .cursor(Cursor::Default)
+            .click_slop(kit::STRAY)
             .child(kit::fold_chevron(look, open))
             .on_press(move |app: &mut App| app.part_mut::<State>().toggle(&of));
         kit::focus_ring(look, head)
@@ -124,7 +121,8 @@ pub fn thought(app: &App, id: &str, said: &str, encrypted: bool, streaming: bool
     };
     let body = shown.map(|s| {
         text(s)
-            .font(ITALIC)
+            // React asks for italics here and draws none: Geist has none loaded.
+            .font(type_::CHAT)
             .color(c.muted_foreground)
             .wrap_anywhere()
             .selectable(true)
@@ -208,12 +206,14 @@ pub fn line(app: &App, event: &Event) -> Option<El> {
             .zip(*post_tokens)
             .and_then(|(pre, post)| pre.checked_sub(post));
         let saved = saved.filter(|n| *n > 0).map(|n| {
-            text(format!("Saved {} tokens", compact(n)))
+            kit::swept(text(format!("Saved {} tokens", compact(n))))
                 .font(type_::CHAT)
                 .color(c.muted_foreground)
                 .truncate()
         });
-        let head = text("Compacted").font(type_::CHAT).color(fade(c.foreground, 0.8));
+        let head = kit::swept(text("Compacted"))
+            .font(type_::CHAT)
+            .color(fade(c.foreground, 0.8));
         return Some(row().w_full().gap(8.0).items_center().child(head).children(saved));
     }
     let Note { words, red, wraps } = note(&event.payload, app.now)?;
@@ -245,6 +245,7 @@ pub fn reply(app: &App, session: &str, key: String, said: &str, streaming: bool)
         .paths(Paths::Found)
         .session(app, session)
         .streaming(streaming)
+        .joined()
         .render(app)
 }
 

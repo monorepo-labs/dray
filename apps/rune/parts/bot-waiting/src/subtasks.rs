@@ -4,9 +4,11 @@
 
 use rune::{Anim, Cursor, El, Tx, col, row, text};
 use ui_base::faces::{Orb, OrbState};
+use ui_base::kit;
+use ui_base::store::one_line;
 use ui_base::{Action, App, is_mod, prefetches, radius, shell, type_};
 
-use crate::card::{ROWS_SHOWN, card, count, more, soft};
+use crate::card::{ROWS_SHOWN, card, count, more, soft, swept};
 use crate::watch::{crew_of, state, state_mut};
 
 #[derive(Default)]
@@ -34,7 +36,7 @@ pub fn follow(app: &mut App) {
     let rows = own
         .map(|r| Subtask {
             id: r.item.session_id.clone(),
-            title: r.item.title.clone(),
+            title: one_line(&r.item.title),
             working: r.busy && !r.asking,
         })
         .collect();
@@ -57,7 +59,12 @@ pub fn draw(app: &App, id: &str) -> Option<El> {
         .h(24.0)
         .items_center()
         .pl(8.0)
-        .child(text("Subtasks").font(type_::UI).color(look.c.muted_foreground))
+        .child(
+            text("Subtasks")
+                .font(type_::UI)
+                .color(look.c.muted_foreground)
+                .selectable(true),
+        )
         .children(count(look, total));
     let rows = held.rows.iter().take(if capped { ROWS_SHOWN } else { total });
     let more = (total > ROWS_SHOWN).then(|| {
@@ -97,12 +104,13 @@ fn subtask(app: &App, task: &Subtask) -> El {
         .py(6.0)
         .radius(radius::LG)
         .cursor(Cursor::Pointer)
+        .click_slop(kit::STRAY)
         .hover_fill(soft(look))
         .hover_motion(Anim::INSTANT, Anim::INSTANT)
         .focus_ring(2.0, 0.0, look.c.ring)
         .child(row().size(24.0, 24.0).center().child(orb.size(24.0).el(look)))
         .child(
-            text(task.title.clone())
+            swept(text(task.title.clone()))
                 .font(type_::UI)
                 .color(look.c.foreground)
                 .grow(1.0)

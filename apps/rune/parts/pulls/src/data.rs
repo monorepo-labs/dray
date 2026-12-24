@@ -10,7 +10,7 @@ use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::new_task::{Machines, repo_machines};
 use ui_base::servers::kept::kept_repo;
 use ui_base::store::{LOCAL, server_of_path};
-use ui_base::{App, Value};
+use ui_base::{Action, App, Value};
 
 use crate::inbox::{
     self, Checkout, InboxRow, People, PrSearch, PullsError, Reads, failed_read_repo, inbox_rows, pulls_reads,
@@ -165,7 +165,8 @@ pub struct Listing {
     pub picked: Option<InboxRow>,
     pub loaded: bool,
     pub has_repos: bool,
-    pub missing: Option<Unavailable>,
+    /// With the checkout that says so, or nothing for a search's.
+    pub missing: Option<(Unavailable, String)>,
     pub errors: Vec<PullsError>,
     pub offline: Vec<String>,
     pub loading: bool,
@@ -199,13 +200,14 @@ pub fn listing(app: &App) -> Listing {
     let missing = if !rows.is_empty() {
         None
     } else if search {
-        state.search_error.clone().filter(Unavailable::cli_missing)
+        let error = state.search_error.clone().filter(Unavailable::cli_missing);
+        error.map(|e| (e, String::new()))
     } else {
         plan.keys
             .iter()
-            .filter_map(error_for)
-            .find(|e| e.cli_missing())
-            .cloned()
+            .filter_map(|key| Some((error_for(key)?, key)))
+            .find(|(e, _)| e.cli_missing())
+            .map(|(e, key)| (e.clone(), key.clone()))
     };
     let errors = if search {
         search_errors(state.search_error.as_ref(), answer(app))
@@ -308,6 +310,15 @@ pub fn sessions_in<'a>(
 ) -> Vec<&'a SessionIndexItem> {
     let own = by.get(&row.mark.head_ref_name).into_iter().flatten().copied();
     sessions_for_pr(row, own, |key| repo_of(app, key))
+}
+
+/// Opens a task: a bot's as a tab in that bot's row, any other on its own.
+pub fn opening(app: &App, item: &SessionIndexItem) -> Action {
+    let id = item.session_id.clone();
+    match bot_of(app, item) {
+        Some(_) => Action::OpenTask { id, alone: false },
+        None => Action::Open(id),
+    }
 }
 
 /// The bot a session is a task of, however many tasks deep.

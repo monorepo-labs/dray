@@ -7,6 +7,7 @@
 
 use part_handoff::Handoff;
 use ui_base::rune::{El, ScrollSpec, col, row, text};
+use ui_base::store::Load;
 use ui_base::{App, Page, Part, Place, Value, fixture, json, radius, snapshot, type_};
 
 /// Holds every send, as an agent's update does.
@@ -33,6 +34,7 @@ fn stage(app: &mut App, parts: &'static [&'static dyn Part], config: Value) {
     )]);
     app.nav.page = Page::Task;
     app.nav.session = Some("idle".into());
+    app.store.chats.entry("idle".into()).or_default().load = Load::Ready;
 }
 
 /// The row over a card, in `demo/handoff-buttons.html`'s own box.

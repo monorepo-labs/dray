@@ -38,13 +38,15 @@ pub fn dot_track(look: &Theme, count: usize, active: usize) -> El {
         .children(dots)
         .offset((WIDTH - DOT) / 2.0 - active as f32 * PITCH, 0.0)
         .offset_motion(SLIDE);
+    // Not `mask_fade_x`, which draws nothing faded the first time it comes up.
+    let ends = WIDTH * 0.3;
     track.w(WIDTH).child(
         row()
             .key("track")
             .size(WIDTH, HEIGHT)
             .items_center()
             .clip_x()
-            .mask_fade_x(0.3, 0.3)
+            .clip_fade_x_linear(ends, ends)
             .child(slid),
     )
 }

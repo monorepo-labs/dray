@@ -38,10 +38,25 @@ fn reads_the_size_and_bytes_out_of_a_base64_data_url() {
 }
 
 #[test]
-fn answers_nothing_for_a_data_url_that_is_not_base64() {
-    assert_eq!(data_url_size("data:image/svg+xml,<svg/>"), None);
-    assert_eq!(data_url_bytes("data:image/svg+xml,<svg/>"), None);
+fn a_data_url_that_is_not_base64_gives_its_bytes_and_no_size() {
+    let svg = "data:image/svg+xml;utf8,<svg a='%23b'/>50%";
+    assert_eq!(data_url_size(svg), None);
+    assert_eq!(data_url_bytes(svg), Some(b"<svg a='#b'/>50%".to_vec()));
+    assert_eq!(data_url_bytes("data:image/png;base64,***"), None);
+    assert_eq!(data_url_bytes("data:image/png"), None);
     assert_eq!(data_url_size("https://x/y.png"), None);
+}
+
+#[test]
+fn what_a_viewer_is_given_comes_back_as_the_same_picture() {
+    for media in [
+        Media::Picture(Picture::file("/tmp/a.png")),
+        Media::Picture(Picture::url(PNG)),
+        Media::Picture(Picture::url("https://x/y.png")),
+        Media::Video("/tmp/a.mp4".into()),
+    ] {
+        assert_eq!(Media::from(&media.shown()), media);
+    }
 }
 
 /// A JPEG's frame header can sit past its metadata.

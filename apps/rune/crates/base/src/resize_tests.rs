@@ -346,3 +346,51 @@ fn a_moved_key_reads_that_keys_width() {
     pane.read(&prefs, "w.b");
     assert_eq!(pane.stored, 600.0);
 }
+
+/// The share drawn of what the rail has no room for, at each of these ages of a snap.
+fn faded<const N: usize>(pane: &mut Resizable, at: f64, ages: [f64; N]) -> [Option<f32>; N] {
+    ages.map(|age| {
+        pane.tick(at + age, false);
+        pane.folding()
+    })
+}
+
+#[test]
+fn what_the_rail_drops_goes_in_a_tenth_and_comes_back_in_three() {
+    let mut pane = sidebar();
+    assert_eq!(pane.folding(), None);
+    pane.step(&Key::Left);
+    let [start, half, gone] = faded(&mut pane, 1.0, [0.0, 0.05, 0.1]);
+    assert_eq!((start, gone), (Some(1.0), Some(0.0)));
+    assert!(half.is_some_and(|share| share > 0.1 && share < 0.4));
+    settle(&mut pane, 1.1);
+    assert_eq!(pane.folding(), None);
+    pane.step(&Key::Right);
+    let [start, soon, later] = faded(&mut pane, 5.0, [0.0, 0.05, 0.15]);
+    assert_eq!(start, Some(0.0));
+    assert!(soon < later && later < Some(1.0));
+    settle(&mut pane, 5.2);
+    assert_eq!(pane.folding(), None);
+}
+
+#[test]
+fn a_fold_turned_about_comes_back_from_nothing() {
+    let mut pane = sidebar();
+    pane.step(&Key::Left);
+    faded(&mut pane, 1.0, [0.0, 0.02, 0.04, 0.06]);
+    pane.step(&Key::Right);
+    pane.tick(1.08, false);
+    assert_eq!((pane.snap(), pane.folding()), (Some(Snap::FromRail), Some(0.0)));
+    assert_eq!(pane.leaving(), Some(1.0), "the rail's foot goes as the rest comes");
+    pane.tick(1.28, false);
+    assert_eq!(pane.leaving(), Some(0.0));
+}
+
+#[test]
+fn the_default_letting_go_fades_nothing() {
+    let mut pane = sidebar();
+    pane.press();
+    pane.pull(80.0);
+    pane.tick(0.2, false);
+    assert_eq!((pane.snap(), pane.folding()), (Some(Snap::Detent), None));
+}

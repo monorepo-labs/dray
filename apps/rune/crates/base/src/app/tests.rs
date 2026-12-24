@@ -144,7 +144,6 @@ impl Part for Probe {
     fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
         match action {
             Action::Follow(project) => log(app, format!("follow {project}")),
-            Action::Notice(said) => log(app, said.clone()),
             _ => return false,
         }
         true
@@ -455,6 +454,14 @@ mod field_menu {
         assert!(!up(&rt));
         press(&mut rt, "c", "a", Code::KeyA);
         assert!(all_picked(&mut rt));
+    }
+
+    #[test]
+    fn it_goes_with_its_page() {
+        let mut rt = open(Set::default());
+        rt.update(|app, tx| app.act(Action::Go(Page::Issues), tx));
+        rt.frame(0.1);
+        assert!(!up(&rt));
     }
 
     #[test]
@@ -891,6 +898,7 @@ mod going {
         rt.state.answers(&[("session_index_item", Value::Null)]);
         act(&mut rt, Action::OpenNotice("deleted".into()));
         assert_eq!(rt.state.selected(), Some("idle"));
+        assert_eq!(rt.state.store.error.as_deref(), Some("Session not found."));
     }
 
     #[test]

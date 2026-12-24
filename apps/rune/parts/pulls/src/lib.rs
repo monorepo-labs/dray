@@ -232,7 +232,7 @@ impl Part for Pulls {
             page::toggle_pane(app);
         } else if is(Shortcut::PanelRefresh) {
             match data::listing(app).picked {
-                Some(_) => reads::pull(app, true),
+                Some(_) => app.act(Action::RefreshPanel(PanelTab::Pull), tx),
                 None => reads::refresh(app),
             }
         } else if is(Shortcut::IssuesSearch) {
@@ -247,6 +247,10 @@ impl Part for Pulls {
         match action {
             Action::PickComments(keys) => {
                 app.part_mut::<State>().pane.ticked = keys.iter().cloned().collect();
+            }
+            Action::PullWritten => {
+                reads::written(app);
+                return false;
             }
             // Answered false: the pull request's own part reads its body again.
             Action::RefreshPanel(PanelTab::Pull) if app.nav.page == Page::Pulls => {

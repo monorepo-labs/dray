@@ -23,7 +23,7 @@ impl Part for Card {
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<rune::El> {
-        matches!(place, Place::Ask(_)).then(|| stand_in(app.look(), "A card waiting for an answer"))
+        matches!(place, Place::AskBeside(_)).then(|| stand_in(app.look(), "A card waiting for an answer"))
     }
 }
 

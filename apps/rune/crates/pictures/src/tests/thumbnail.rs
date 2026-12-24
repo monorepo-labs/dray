@@ -2,7 +2,7 @@ use rune::{Env, Runtime, row};
 
 use super::*;
 use crate::Picture;
-use crate::load::tests::{fixture, frames};
+use crate::load::tests::{fixture, frames, reply};
 
 fn list(names: &'static [&'static str]) -> App {
     let mut app = App::bare();
@@ -18,6 +18,7 @@ fn view(app: &App, _: &mut rune::Cx<App>) -> El {
     row().children(names.iter().enumerate().map(|(i, name)| {
         let media = match name.ends_with(".mp4") {
             true => Media::Video(fixture(name)),
+            false if name.starts_with('/') => Media::Picture(Picture::file(*name)),
             false => Media::Picture(Picture::file(fixture(name))),
         };
         small_thumb(app, &i.to_string(), &media, 24.0).0
@@ -70,4 +71,13 @@ fn a_still_goes_with_the_last_row_showing_it() {
     crate::load::tests::on_screen(&mut rt, |app| app.part_mut::<Names>().0 = &[]);
     frames(&mut rt, 30);
     assert_eq!(stills(&rt).len(), 0);
+}
+
+#[test]
+fn a_still_of_a_file_elsewhere_is_read_by_the_server() {
+    let mut app = list(&["/tmp/shot.png"]);
+    app.answers(&[("read_file", reply("wide.png"))]);
+    let mut rt = Runtime::new(app, view, (200.0, 100.0), Env::new(true, 1.0));
+    frames(&mut rt, 3);
+    assert_eq!(stills(&rt), [Some(true)]);
 }

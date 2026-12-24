@@ -1,11 +1,9 @@
-//! A picture's or a recording's thumbnail (`Thumb` in `ImageLightbox.tsx`).
+//! A recording's thumbnail, and what stands in for any (`Thumb` in `ImageLightbox.tsx`).
 
 use rune::{Color, El, Icon, SurfaceFit, Transition, el, icon};
 use ui_base::{App, Shown};
 
-use crate::pictures::{self, Cut, Drawn};
-use crate::{clips, film};
-use crate::{pulse, state};
+use crate::{film, pulse, state};
 
 /// Lucide's play and pause with `fill-current`, which the generated set leaves hollow.
 pub static PLAY: Icon = Icon::svg(
@@ -27,28 +25,13 @@ pub fn clip_key(of: &str, src: &str) -> String {
     format!("{of}/{src}")
 }
 
-/// Starts reading what [`thumb`] draws.
-pub fn want(app: &mut App, of: &str, item: &Shown) {
-    if item.video {
-        clips::mount(app, &clip_key(of, &item.src), &item.src);
-    } else {
-        pictures::read(app, Cut::Thumb, &item.src);
-    }
+/// The pulsing box that stands in until one arrives.
+pub fn waiting(app: &App, corner: f32) -> El {
+    pulse().w_full().h_full().radius(corner).fill(app.look().c.muted)
 }
 
-/// Fills its box, cropped, a pulsing box standing in until it arrives. One that
-/// never will stops pulsing.
-pub fn thumb(app: &App, of: &str, item: &Shown, corner: f32) -> El {
-    let size = |e: El| e.w_full().h_full().radius(corner);
-    let fill = || size(el()).transition(Transition::none());
-    let waiting = || size(pulse()).fill(app.look().c.muted);
-    if !item.video {
-        return match state(app).pictures.get(Cut::Thumb, &item.src) {
-            Drawn::Pending => waiting(),
-            Drawn::Failed => fill(),
-            Drawn::Ready(image, _) => fill().pixels_fit(image.pixels(), SurfaceFit::Fill),
-        };
-    }
+/// A recording's still, filling its box, cropped. One that never comes stops pulsing.
+pub fn film(app: &App, of: &str, item: &Shown, corner: f32) -> El {
     let (clips, key) = (&state(app).clips, clip_key(of, &item.src));
     let player = clips.player(&key);
     let ready = clips.broken(&item.src) || player.is_some_and(|p| p.natural_size().is_some());
@@ -58,7 +41,10 @@ pub fn thumb(app: &App, of: &str, item: &Shown, corner: f32) -> El {
         .radius(12.0)
         .center()
         .child(icon(&PLAY, 12.0).color(Color::WHITE).offset(1.0, 0.0));
-    let tile = if ready { fill() } else { waiting() };
+    let tile = match ready {
+        true => el().w_full().h_full().radius(corner).transition(Transition::none()),
+        false => waiting(app, corner),
+    };
     tile.children(frame).child(
         el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .center()

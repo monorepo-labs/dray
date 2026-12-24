@@ -29,7 +29,8 @@ pub fn bubble(app: &App, session: Option<&str>, key: &str, said: &str, widest: f
         .paths(Paths::Found)
         .width(widest - 2.0 * PAD)
         .hug()
-        .streaming(streaming);
+        .streaming(streaming)
+        .joined();
     let words = match session {
         Some(id) => words.session(app, id),
         None => words,

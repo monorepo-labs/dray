@@ -7,7 +7,7 @@ use std::rc::Rc;
 use rune::{Align, Color, El, Side, TextStyle, Transition, Tx, icon, row, text};
 use ui_base::dray_core::events::AgentEventPayload as P;
 use ui_base::icons::lucide;
-use ui_base::kit::{self, At, Entry, Look, Menu};
+use ui_base::kit::{self, At, Entry, Item, Look, Menu};
 use ui_base::theme::{Palette, mix};
 use ui_base::turns::Event;
 use ui_base::{App, radius};
@@ -130,8 +130,9 @@ pub fn react_button(app: &App, id: &str, current: Option<&str>, react: React) ->
     if let Some(open) = open {
         let at = At::Key(key.clone(), Side::Bottom);
         debug_assert!(matches!(open.at, At::Key(..)));
-        let entries = vec![Entry::El(set(look, &key, current, react))];
-        let menu = Menu::new(key.clone(), at, entries).auto_width().min_width(0.0);
+        // Its own key, or the focus it takes as it opens goes to the button.
+        let menu = Menu::new(format!("{key}/set"), at, set(current, react)).across();
+        let menu = menu.auto_width().min_width(0.0);
         let menu = menu.align(Align::Start).modal(false).no_focus_return();
         app.float(|layer| menu.build(look, layer, |app: &mut App, _: &mut Tx| app.menu = None));
     }
@@ -144,38 +145,28 @@ pub fn react_button(app: &App, id: &str, current: Option<&str>, react: React) ->
     })
 }
 
-/// The whole set in one row.
-fn set(look: &Look, key: &str, current: Option<&str>, react: React) -> El {
+/// The whole set.
+fn set(current: Option<&str>, react: React) -> Vec<Entry<App>> {
     const GLYPH: TextStyle = TextStyle::new(18.0, 400.0).lh(18.0);
-    let accent = look.var("--accent");
     let items = REACTIONS.iter().map(|(emoji, label)| {
         let (react, picked) = (react.clone(), current == Some(emoji));
-        let e = row()
-            .key(format!("{key}/{label}"))
-            .role("menuitem")
-            .label(*label)
-            .size(32.0, 32.0)
-            .center()
-            .radius(radius::MD)
-            .cursor(rune::Cursor::Pointer)
-            .hover_fill(accent)
-            .focus_fill(accent)
-            .child(text(*emoji).font(GLYPH))
-            .on_press(move |app: &mut App, tx: &mut Tx| {
-                app.menu = None;
-                if !picked {
-                    react(app, emoji, tx);
-                }
-            });
-        if picked { e.fill(accent) } else { e }
+        let drawn = row().size(32.0, 32.0).center().child(text(*emoji).font(GLYPH));
+        let item = Item::new(*label).drawn(drawn).lit(picked).pointer();
+        let item = item.on_select(move |app: &mut App, tx: &mut Tx| {
+            if !picked {
+                react(app, emoji, tx);
+            }
+        });
+        item.into()
     });
-    row().gap(2.0).focus_group().children(items)
+    items.collect()
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
+    use rune::{Cx, Env, Key, KeyEvent, Mods, Runtime, col};
     use serde_json::json;
     use ui_base::store::fixture::event_json;
 
@@ -202,5 +193,33 @@ mod tests {
     #[test]
     fn an_emoji_from_a_later_server_names_itself() {
         assert_eq!((label("🎉"), label("🦀")), ("Celebrating", "🦀"));
+    }
+
+    #[test]
+    fn opened_by_the_pointer_the_arrows_pick_an_emoji() {
+        fn view(app: &App, cx: &mut Cx<App>) -> El {
+            cx.web_focus();
+            let react: React = Rc::new(|app, emoji, _| *app.part_mut::<String>() += emoji);
+            let button = react_button(app, "m", None, react);
+            col().w_full().h_full().child(button).children(app.take_layer())
+        }
+        let mut rt = Runtime::new(App::bare(), view, (400.0, 300.0), Env::new(true, 1.0));
+        let wait = |rt: &mut Runtime<App>| {
+            for _ in 0..20 {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        wait(&mut rt);
+        rt.pointer_move(14.0, 14.0);
+        rt.pointer_down(14.0, 14.0);
+        rt.pointer_up(14.0, 14.0);
+        wait(&mut rt);
+        for key in [Key::Down, Key::Down, Key::Left, Key::Enter] {
+            let mods = Mods::default();
+            rt.key(KeyEvent { key, mods });
+            wait(&mut rt);
+        }
+        assert_eq!(rt.state.part::<String>().map(String::as_str), Some("👎"));
+        assert!(rt.state.menu.is_none());
     }
 }

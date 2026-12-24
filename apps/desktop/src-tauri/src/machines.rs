@@ -48,7 +48,7 @@ const PARK: Duration = Duration::from_secs(5);
 /// How long a kept connection is trusted without asking the machine first.
 const TRUSTED: Duration = Duration::from_secs(1);
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
     pub id: String,
     pub name: String,
@@ -173,33 +173,72 @@ pub async fn try_load() -> anyhow::Result<Vec<Saved>> {
     store::read_json(&path().await?).await
 }
 
-/// The Mac app's list, `gone` being one it just removed. Its server writes the
-/// task machines, so those are kept as the file has them: the app's copy may be
-/// from before one started, finished or moved.
-pub async fn save(list: Vec<Saved>, gone: Option<&str>) -> Result<(), String> {
+/// An app's save: `merge` is given the file as it is now, or `None` where there
+/// is none to read, and answers the list to write. Held under the lock from
+/// that read on, so nobody's write lands in between. Answers what the file holds.
+pub async fn save(merge: impl FnOnce(Option<Vec<Saved>>) -> Vec<Saved>) -> Result<Vec<Saved>, String> {
     let guard = writing().await;
-    let list = match try_load().await {
-        Ok(file) => merged(list, file, gone),
-        Err(_) => list,
+    // A missing file reads as an empty list, which would say every server was
+    // removed by somebody else.
+    let there = match path().await {
+        Ok(path) => tokio::fs::try_exists(path).await.unwrap_or(false),
+        Err(_) => false,
     };
-    write(&list, guard).await
+    let file = if there { try_load().await.ok() } else { None };
+    let list = merge(file.clone());
+    if file.as_ref() != Some(&list) {
+        write(&list, guard).await?;
+    }
+    Ok(list)
 }
 
-/// [`save`]'s list. The app's word on a task machine is whether it is on, once
-/// it has seen it finished.
-fn merged(list: Vec<Saved>, file: Vec<Saved>, gone: Option<&str>) -> Vec<Saved> {
-    let mut tasks: Vec<Saved> = file.into_iter().filter(|s| s.byo.is_some() && Some(s.id.as_str()) != gone).collect();
+/// An app's list `mine` put on the `file`'s. `base` is the file as that app
+/// last knew it, so a difference from it is the app's own edit, and all the
+/// rest is what the file says: another app on this home (#2643) and the Mac's
+/// server, which makes the task machines, both write it too.
+pub fn merged(base: &[Saved], mine: &[Saved], file: &[Saved]) -> Vec<Saved> {
+    fn of<'a>(list: &'a [Saved], id: &str) -> Option<&'a Saved> {
+        list.iter().find(|s| s.id == id)
+    }
     let mut out = Vec::new();
-    for mine in list {
-        if mine.byo.is_none() {
-            out.push(mine);
-        } else if let Some(at) = tasks.iter().position(|s| s.id == mine.id) {
-            let theirs = tasks.remove(at);
-            let off = if mine.unfinished_byo() { theirs.off } else { mine.off };
-            out.push(Saved { url: theirs.url, off, ..mine });
+    for theirs in file {
+        match (of(base, &theirs.id), of(mine, &theirs.id)) {
+            (base, Some(mine)) => out.push(edited(base.unwrap_or(theirs), mine, theirs)),
+            (None, None) => out.push(theirs.clone()),
+            // Removed in this app.
+            (Some(_), None) => {}
         }
     }
-    out.extend(tasks);
+    let added = mine.iter().filter(|s| of(base, &s.id).is_none() && of(file, &s.id).is_none());
+    // Every app lists the account's Cloud machines for itself, so another one
+    // may have given this machine its row first.
+    let twice = |s: &Saved| s.cloud.is_some() && file.iter().any(|f| f.cloud == s.cloud);
+    out.extend(added.filter(|s| !twice(s)).cloned());
+    out
+}
+
+/// `theirs` with each field that `mine` moved off `base`.
+fn edited(base: &Saved, mine: &Saved, theirs: &Saved) -> Saved {
+    let fields = |s: &Saved| match serde_json::to_value(s) {
+        Ok(Value::Object(fields)) => fields,
+        _ => Default::default(),
+    };
+    let (base, ours, mut out) = (fields(base), fields(mine), fields(theirs));
+    for key in base.keys().chain(ours.keys()).filter(|key| base.get(*key) != ours.get(*key)) {
+        match ours.get(key) {
+            Some(value) => out.insert(key.clone(), value.clone()),
+            None => out.remove(key),
+        };
+    }
+    let mut out = serde_json::from_value(Value::Object(out)).unwrap_or_else(|_| mine.clone());
+    // The server moves a task machine, and the app's word on one is whether it
+    // is on, once it has seen it finished.
+    if mine.byo.is_some() {
+        out.url = theirs.url.clone();
+        if mine.unfinished_byo() {
+            out.off = theirs.off;
+        }
+    }
     out
 }
 
@@ -1675,5 +1714,67 @@ mod tests {
         let fix = ssh::Fix::TrustHost { host: "box".into(), key_type: "ED25519".into(), fingerprint: "SHA256:x".into() };
         let said = explain(ssh::Failure { message: "Never met box.".into(), fix: Some(fix), permanent: true }, "ssh -p 2222 me@box");
         assert!(said.contains("run `ssh -p 2222 me@box` once"), "{said}");
+    }
+
+    /// A server added by its address.
+    fn server(id: &str, name: &str) -> Saved {
+        serde_json::from_value(json!({ "id": id, "name": name, "url": format!("ws://{id}") })).unwrap()
+    }
+
+    fn ids(list: &[Saved]) -> Vec<&str> {
+        list.iter().map(|s| s.id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_save_keeps_what_another_app_added_and_leaves_out_what_it_removed() {
+        let base = [server("both", "Both"), server("theirs-gone", "T"), server("mine-gone", "M")];
+        let mine = [server("both", "Both"), server("theirs-gone", "T"), server("mine-new", "N")];
+        let file = [server("both", "Both"), server("mine-gone", "M"), server("theirs-new", "W")];
+        assert_eq!(ids(&merged(&base, &mine, &file)), ["both", "theirs-new", "mine-new"]);
+        // An edit made here to one the other removed does not bring it back.
+        let mine = [server("theirs-gone", "Renamed")];
+        assert!(merged(&base[1..2], &mine, &[]).is_empty());
+    }
+
+    #[test]
+    fn two_apps_edits_to_one_server_both_stay() {
+        let base = server("box", "Box");
+        let mine = Saved { name: "Mine".into(), ..base.clone() };
+        let mut theirs = Saved { beta: true, off: true, ..base.clone() };
+        theirs.unknown.insert("newer".into(), json!(1));
+        let both = merged(&[base.clone()], &[mine], &[theirs.clone()]);
+        assert_eq!(both, [Saved { name: "Mine".into(), ..theirs.clone() }]);
+        // Nothing moved here: the row is the file's.
+        assert_eq!(merged(&[base.clone()], &[base.clone()], &[theirs.clone()]), [theirs]);
+        // A field taken off here goes, one put on there stays.
+        let ignoring = Saved { ignored: Some("1.0".into()), ..base.clone() };
+        let there = Saved { os: Some("linux".into()), ..ignoring.clone() };
+        let out = merged(&[ignoring], &[base], &[there]);
+        assert_eq!((out[0].ignored.as_deref(), out[0].os.as_deref()), (None, Some("linux")));
+    }
+
+    #[test]
+    fn a_task_machine_is_as_its_server_wrote_it_bar_the_switch() {
+        let started = Saved { byo: Some("boat:1".into()), url: String::new(), off: true, ..server("t", "boat-1") };
+        let done = Saved { url: "ws://there".into(), off: false, ..started.clone() };
+        let one = |base: &Saved, mine: &Saved, file: &Saved| merged(&[base.clone()], &[mine.clone()], &[file.clone()]).remove(0);
+        assert_eq!(one(&started, &started, &done), done);
+        // Not seen finished, so the app's switch says nothing of it.
+        assert_eq!(one(&done, &started, &done), done);
+        let off = Saved { off: true, ..done.clone() };
+        let moved = Saved { url: "ws://elsewhere".into(), ..done.clone() };
+        assert_eq!(one(&done, &off, &moved), Saved { off: true, ..moved.clone() });
+        let old = Saved { url: "ws://old".into(), ..done.clone() };
+        assert_eq!(one(&done, &old, &moved), moved);
+        // One made since the app last read is kept, one gone since stays gone.
+        assert_eq!(merged(&[], &[], &[done.clone()]), [done.clone()]);
+        assert!(merged(&[done.clone()], &[done], &[]).is_empty());
+    }
+
+    #[test]
+    fn two_apps_listing_one_cloud_machine_give_it_one_row() {
+        let cloud = |id: &str| Saved { cloud: Some("sandbox".into()), ..server(id, "cloud-sandbox") };
+        assert_eq!(ids(&merged(&[], &[cloud("mine")], &[cloud("theirs")])), ["theirs"]);
+        assert_eq!(ids(&merged(&[], &[cloud("mine"), server("box", "Box")], &[])), ["mine", "box"]);
     }
 }
