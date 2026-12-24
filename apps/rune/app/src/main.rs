@@ -5,6 +5,8 @@ use ui_base::Part;
 /// Every part, one line each. Where two answer the same place the first wins,
 /// so what decides for a case (a bot's chat) sits above what draws the rest.
 static PARTS: &[&dyn Part] = &[
+    &ui_prs::PrData,
+    &ui_vault::Vaults,
     &part_shell::Shell,
     &part_tabs::Tabs,
     &part_splits::Splits,

@@ -131,6 +131,8 @@ pub enum Action {
     },
     /// The new browser tab on screen becomes one of [`App::turns`](crate::App::turns).
     Turn(Turn),
+    /// A merge the reader pressed went through.
+    Merged,
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.
@@ -152,6 +154,13 @@ pub trait Part: Sync {
 
     /// The link came up, first time or again.
     fn connected(&self, app: &mut App) {}
+
+    /// The window came to the front, or left it. Polls rest while it is away.
+    fn focus(&self, focused: bool, app: &mut App, tx: &mut Tx) {}
+
+    /// Pull requests were read again, or one was merged: what a part works out
+    /// from them may have moved.
+    fn pulls_read(&self, app: &mut App, tx: &mut Tx) {}
 
     /// One event from the server, after the store has folded it in.
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}

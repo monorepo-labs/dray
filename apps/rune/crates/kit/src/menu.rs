@@ -26,6 +26,7 @@ pub enum Entry<S: 'static> {
 
 pub struct Item<S: 'static> {
     label: String,
+    detail: Option<String>,
     icon: Option<&'static Icon>,
     lead: Option<El>,
     hint: Option<String>,
@@ -43,6 +44,7 @@ impl<S: 'static> Item<S> {
     pub fn new(label: impl Into<String>) -> Item<S> {
         Item {
             label: label.into(),
+            detail: None,
             icon: None,
             lead: None,
             hint: None,
@@ -78,6 +80,12 @@ impl<S: 'static> Item<S> {
     /// Cuts a label past `width` with an ellipsis.
     pub fn label_max(mut self, width: f32) -> Self {
         self.label_max = Some(width);
+        self
+    }
+
+    /// What picking it does, on lines of its own under the label.
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
         self
     }
 
@@ -134,6 +142,7 @@ impl<S: 'static> From<Item<S>> for Entry<S> {
 pub struct Menu<S: 'static> {
     key: String,
     at: At,
+    align: rune::Align,
     width: Option<f32>,
     min_width: f32,
     font: TextStyle,
@@ -153,6 +162,7 @@ impl<S: 'static> Menu<S> {
         Menu {
             key: key.into(),
             at,
+            align: rune::Align::Start,
             width: None,
             min_width: 128.0,
             font: TEXT,
@@ -171,6 +181,12 @@ impl<S: 'static> Menu<S> {
     /// The least it and its submenus take, sized by their rows past that.
     pub fn min_width(mut self, width: f32) -> Self {
         self.min_width = width;
+        self
+    }
+
+    /// Lines its far edge up with the trigger's, for one at the end of a row.
+    pub fn align_end(mut self) -> Self {
+        self.align = rune::Align::End;
         self
     }
 
@@ -219,7 +235,7 @@ impl<S: 'static> Menu<S> {
                 true => surface.focus_return(&anchor),
                 false => surface,
             }
-            .anchored_fit(anchor, side, rune::Align::Start, 4.0),
+            .anchored_fit(anchor, side, self.align, 4.0),
             At::Point(x, y) => surface.anchored_rect_fit([x, y, 0.0, 0.0], Side::Bottom, rune::Align::Start, 0.0),
         };
         layer.push(surface.children(sub));
@@ -304,14 +320,10 @@ impl<S: 'static> Rows<'_, S> {
         let first = format!("{key}/sub/0");
         let up = key.rsplit_once("/sub/").map(|(up, _)| up.to_string());
         let label = text(item.label.clone()).font(self.font).color(ink).truncate();
+        let rest = if open { lit } else { Color::TRANSPARENT };
         let mut e = row()
-            .px(6.0)
-            .py(4.0)
             .gap(6.0)
             .items_center()
-            .radius(radius::MD)
-            .fill(if open { lit } else { Color::TRANSPARENT })
-            .hover_group()
             .children(item.lead)
             .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
             .child(match item.label_max {
@@ -326,11 +338,21 @@ impl<S: 'static> Rows<'_, S> {
             e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
         }
         if item.checked == Some(true) {
-            e = e.child(icon(&lucide::CHECK, 16.0).color(ink));
+            let size = if item.detail.is_some() { 14.0 } else { 16.0 };
+            e = e.child(icon(&lucide::CHECK, size).color(ink));
         }
         if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
         }
+        if let Some(detail) = item.detail {
+            let detail = text(detail)
+                .font(type_::UI)
+                .color(c.muted_foreground)
+                .group_color(self.look.var("--accent-foreground"))
+                .wrap();
+            e = col().child(e).child(detail);
+        }
+        let e = e.px(6.0).py(4.0).radius(radius::MD).fill(rest).hover_group();
         let mut wired = headless::MenuItem::new(&key, item.label.clone())
             .disabled(item.disabled)
             .visual(e);
