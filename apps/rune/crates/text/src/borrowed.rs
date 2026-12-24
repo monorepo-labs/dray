@@ -40,7 +40,7 @@ pub fn media_kind(path: &str) -> Option<MediaKind> {
 }
 
 /// Punctuation an issue tag can open behind, the set the server's `issue_tags` trims.
-pub const OPENERS: &str = "([\"'";
+pub const OPENERS: [char; 4] = ['(', '[', '"', '\''];
 
 /// `DRA-53`, `owner/repo#12` or `jira:WEB-12` at the head of `text`, spelled as
 /// the server's `parse_identifier` does. `installed` says whether an id names a
@@ -72,7 +72,8 @@ fn gitlab_host_lowered(repo: &str) -> String {
     repo.to_string()
 }
 
-fn parse_plugin_address(text: &str, installed: &dyn Fn(&str) -> bool) -> Option<String> {
+/// `jira:WEB-12` at the head of `text`, where that plugin is installed.
+pub fn parse_plugin_address(text: &str, installed: &dyn Fn(&str) -> bool) -> Option<String> {
     static ADDRESS: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^([A-Za-z][A-Za-z0-9]{1,31}):([A-Za-z0-9_.-]+)").expect("a tracker address"));
     let m = ADDRESS.captures(text)?;
