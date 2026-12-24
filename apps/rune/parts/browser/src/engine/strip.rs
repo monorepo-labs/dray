@@ -99,7 +99,9 @@ impl Tab {
         self.page = Some(page);
         self.waking = true;
         self.loading = true;
-        self.held_error = self.error.take();
+        // Said of the page before, or of a Chromium that was not there yet.
+        self.error = None;
+        self.held_error = None;
         self.committed = false;
     }
 

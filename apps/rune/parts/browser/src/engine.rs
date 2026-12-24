@@ -19,6 +19,7 @@ mod page;
 #[rustfmt::skip]
 #[path = "../../../../desktop/src-tauri/src/browser/profiles.rs"]
 mod profiles;
+mod purge;
 mod strip;
 
 use std::any::Any;
@@ -28,7 +29,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use rune::{AppHandle, Tx, Waker};
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
+use rune::{AppHandle, ClipboardContent, ClipboardImage, Tx, Waker};
 use serde_json::{Value, json};
 use ui_base::dray_core::store::home_override;
 use ui_base::pages::{Done, Lent, Said, Size};
@@ -51,9 +54,6 @@ const BG_PREFIX: &str = "__dray_bg__";
 const ROOM: Room = (900.0, 640.0, 1.0);
 /// How often to look again while something is on its way.
 const LOOK: Duration = Duration::from_secs(1);
-/// How long after a profile's last page closed its folder can go: Chromium
-/// writes into it as they close.
-const PURGE_AFTER: Duration = Duration::from_secs(5);
 
 /// Width and height in window points, and device pixels to each.
 type Room = (f32, f32, f32);
@@ -107,6 +107,7 @@ pub struct Engine {
     focus: Option<Focus>,
     /// When the timer for the next question to come alive runs out.
     prompt: Option<Instant>,
+    purges: purge::Purges,
 }
 
 /// The engine while Chromium is on its way.
@@ -161,7 +162,9 @@ pub fn start(app: &mut App) {
             tabs.restore(&session, strip);
         }
     }
-    let engine = Engine {
+    // Before a page can open on one.
+    let left = purge::left();
+    let mut engine = Engine {
         pages,
         handle,
         due,
@@ -180,7 +183,9 @@ pub fn start(app: &mut App) {
         held: HashMap::new(),
         focus: None,
         prompt: None,
+        purges: purge::Purges::default(),
     };
+    left.iter().for_each(|folder| engine.purge(folder));
     engine.soon();
     app.part_mut::<Kept>().0 = Some(Box::new(engine));
 }
@@ -220,6 +225,7 @@ pub fn frame(app: &App) {
 /// Takes in what the engine said, and tells the app what moved. Answers whether
 /// anything on screen did.
 fn look(app: &mut App, tx: &mut Tx) -> bool {
+    let covered = app.menu.is_some();
     let Some(engine) = find_mut(app) else { return false };
     engine.due.store(false, Ordering::Release);
     engine.poll();
@@ -243,6 +249,10 @@ fn look(app: &mut App, tx: &mut Tx) -> bool {
     let profiles = std::mem::take(&mut engine.profiles_moved).then(|| json!(profiles::read()));
     engine.tick();
     let asked = engine.asked();
+    engine.pages.host().sync_hovered_cursor(tx, covered, |page| {
+        let tab = engine.tabs.of_page(page);
+        tab.is_some_and(|id| engine.shown.contains_key(&id) && !asked.contains_key(&id.into()))
+    });
     let menu = engine.menu();
     let focus = engine.focus.take();
     engine.copies(tx);
@@ -328,20 +338,16 @@ pub fn reply(app: &mut App, tab: i64, say: impl FnOnce(&mut BrowserHost, u64) ->
     }
 }
 
-/// Whether what a page copies goes through the app's own clipboard.
-pub fn keeps_clipboard(app: &App) -> bool {
-    find(app).is_some_and(|e| e.pages.host().uses_host_clipboard())
-}
-
 /// Opens a link of a tab's page in a new one, behind it.
 pub fn open_beside(app: &mut App, session: &str, tab: i64, url: &str) {
     let Some(engine) = find_mut(app) else { return };
-    let opener = i32::try_from(tab).ok();
+    // A split pane's tab need not be the active one.
+    let (opener, active) = (i32::try_from(tab).ok(), engine.tabs.active(session));
     match engine.make(session, url) {
         Ok(page) => {
             engine.add(session.into(), page, url.into(), opener);
-            if let Some(opener) = opener {
-                engine.tabs.activate(opener);
+            if let Some(active) = active {
+                engine.tabs.activate(active);
             }
         }
         Err(e) => log::warn!("could not open {url}: {e}"),
@@ -439,6 +445,7 @@ impl Engine {
 
     /// A tab for a page just made, which its session shows at once.
     fn add(&mut self, session: String, page: u64, url: String, opener: Option<i32>) -> i32 {
+        self.spare(&session);
         let id = self.tabs.add(Tab {
             session,
             page: Some(page),
@@ -529,12 +536,20 @@ impl Engine {
                 }
             }
             "Runtime.exceptionThrown" => {
-                let thrown = &params["exceptionDetails"]["exception"]["description"];
-                let text = thrown.as_str().unwrap_or("uncaught exception").into();
+                let text = thrown(&params["exceptionDetails"]);
                 self.said.push(Said::Logged {
                     tab: id,
                     error: true,
                     text,
+                });
+            }
+            // What Chromium says itself: a failed request, a refusal by CORS or a CSP.
+            "Log.entryAdded" => {
+                let entry = &params["entry"];
+                self.said.push(Said::Logged {
+                    tab: id,
+                    error: entry["level"] == "error",
+                    text: entry["text"].as_str().unwrap_or_default().into(),
                 });
             }
             _ => log::trace!("browser tab {id}, page {page}: {method}"),
@@ -556,6 +571,17 @@ impl Engine {
                     host.confirm_clipboard_write(tab, token, done.is_ok());
                 }
             });
+        }
+        let copied: Vec<_> = host.drain_copied_images().collect();
+        for png in copied {
+            let image = png.and_then(|png| {
+                let bytes = BASE64_STANDARD.decode(png).map_err(|e| e.to_string())?;
+                ClipboardImage::from_png(bytes).ok_or_else(|| "not a PNG".into())
+            });
+            match image {
+                Ok(image) => tx.copy_rich(ClipboardContent::default().with_image(image)),
+                Err(e) => log::warn!("could not copy the image: {e}"),
+            }
         }
         // The React app downloads nothing either.
         while let Some(save) = host.pop_download_save_request() {
@@ -592,6 +618,7 @@ impl Engine {
             session: tab.session.clone(),
             back: tab.can_go_back,
             forward: tab.can_go_forward,
+            ours: self.pages.host().uses_host_clipboard(),
             of,
         };
         Some((asked, at))
@@ -649,6 +676,7 @@ impl Engine {
                 return Err(why);
             }
         };
+        self.spare(&session);
         self.tabs.change(id, |t| t.woke(page));
         self.fit(id);
         self.show();
@@ -716,15 +744,19 @@ impl Engine {
             }
         }
     }
+}
 
-    /// Takes a profile's folder off the disk once nothing writes into it.
-    fn purge(&self, folder: String) {
-        self.later(PURGE_AFTER, move |engine| {
-            if let Err(e) = engine.pages.delete_profile(&folder) {
-                log::warn!("browser profile {folder}: {e}");
-            }
-        });
-    }
+/// What an uncaught exception says. Anything can be thrown, and only an object
+/// comes described.
+fn thrown(details: &Value) -> String {
+    let exception = &details["exception"];
+    let said = match (&exception["description"], &exception["value"]) {
+        (Value::String(said), _) | (_, Value::String(said)) => Some(said.clone()),
+        (_, Value::Null) => None,
+        (_, value) => Some(value.to_string()),
+    };
+    let said = said.or_else(|| details["text"].as_str().map(String::from));
+    said.unwrap_or_else(|| "uncaught exception".into())
 }
 
 /// Why no page can open (`chromium.rs`).
@@ -737,5 +769,26 @@ fn not_ready(status: &Chromium) -> String {
         }
         Chromium::Absent => "Chromium isn't downloaded. Download it from Settings › Integrations.".into(),
         Chromium::Ready { .. } => "Chromium could not start".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn anything_thrown_says_what_it_is() {
+        let said = |exception| thrown(&json!({ "text": "Uncaught (in promise)", "exception": exception }));
+        assert_eq!(
+            said(json!({ "description": "Error: no\n    at a.js:1" })),
+            "Error: no\n    at a.js:1"
+        );
+        assert_eq!(
+            said(json!({ "type": "string", "value": "token expired" })),
+            "token expired"
+        );
+        assert_eq!(said(json!({ "type": "number", "value": 7, "description": "7" })), "7");
+        assert_eq!(said(json!({ "type": "undefined" })), "Uncaught (in promise)");
+        assert_eq!(thrown(&json!({})), "uncaught exception");
     }
 }

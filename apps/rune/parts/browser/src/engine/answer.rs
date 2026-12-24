@@ -104,7 +104,7 @@ fn delete(app: &mut App, id: &str) -> Reply {
     changed(app, profiles::delete(id))?;
     let folder = profiles::profile_dir(id);
     history::forget(&folder);
-    find(app).into_iter().for_each(|e| e.purge(folder.clone()));
+    find_mut(app).into_iter().for_each(|e| e.purge(&folder));
     Ok(Value::Null)
 }
 
@@ -248,7 +248,7 @@ impl Engine {
         // Told, or an unsettled task's picker still shows the pick it lost.
         self.profiles_moved |= profiles::forget(session).is_some();
         if uuid::Uuid::parse_str(session).is_ok() && browser_dir().join(session).exists() {
-            self.purge(session.into());
+            self.purge(session);
         }
         self.soon();
     }

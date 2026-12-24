@@ -18,6 +18,8 @@ pub struct Asked {
     pub session: String,
     pub back: bool,
     pub forward: bool,
+    /// Whether the app keeps the clipboard, which Chromium then can't see into.
+    pub ours: bool,
     pub of: PageContextMenu,
 }
 
@@ -54,6 +56,7 @@ fn run(app: &mut App, asked: &Asked, command: Option<Command>) {
 /// The commands a page's menu offers, in the groups Chromium parts them by.
 fn rows(asked: &Asked) -> Vec<Vec<(&'static str, bool, Pick)>> {
     let of = &asked.of;
+    let paste = of.can_paste || asked.ours;
     let selected = !of.selection_text.is_empty();
     let mut groups = Vec::new();
     if of.link_url.is_some() {
@@ -69,8 +72,8 @@ fn rows(asked: &Asked) -> Vec<Vec<(&'static str, bool, Pick)>> {
         groups.push(vec![
             ("Cut", of.can_cut, Pick::Cut),
             ("Copy", of.can_copy, Pick::Copy),
-            ("Paste", of.can_paste, Pick::Paste(Command::Paste)),
-            ("Paste as plain text", of.can_paste, Pick::Paste(Command::PastePlain)),
+            ("Paste", paste, Pick::Paste(Command::Paste)),
+            ("Paste as plain text", paste, Pick::Paste(Command::PastePlain)),
             ("Select all", of.can_select_all, Pick::Do(Command::SelectAll)),
         ]);
     } else if selected {
@@ -100,7 +103,7 @@ fn pick(app: &mut App, pick: &Pick, tx: &mut Tx) {
     app.menu = None;
     let Some(asked) = web(app).page_menu.take() else { return };
     // Where Chromium's own clipboard is not the window's, the text goes by ours.
-    let ours = engine::keeps_clipboard(app);
+    let ours = asked.ours;
     let command = match pick {
         Pick::OpenLink => {
             let link = asked.of.link_url.as_deref().unwrap_or_default();
@@ -153,16 +156,19 @@ pub fn float(app: &App) {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn said(change: impl FnOnce(&mut PageContextMenu)) -> Vec<&'static str> {
-        let mut of = PageContextMenu::default();
+        let mut of = serde_json::from_value(json!({ "id": 1, "x": 0, "y": 0 })).unwrap();
         change(&mut of);
         let asked = Asked {
             tab: 1,
             session: "s".into(),
             back: true,
             forward: false,
+            ours: false,
             of,
         };
         let on = rows(&asked).into_iter().flatten();

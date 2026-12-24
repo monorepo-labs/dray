@@ -37,8 +37,11 @@ pub fn view(app: &App, session: &str, tab: i64) -> Option<El> {
     let id = i32::try_from(tab).ok()?;
     let engine_ = find(app)?;
     let tab = engine_.tabs.get(id).filter(|t| t.session == session)?;
-    let covered = engine_.held.get(&id).filter(|h| h.asked.is_none());
-    let page = match (covered, tab.page) {
+    let held = engine_.held.get(&id);
+    // Drawn, the page would take this pane's size from the agent that set another.
+    let waits = held.is_some_and(|h| h.asked.is_some()) && engine_.laid.contains_key(&id);
+    let covered = held.filter(|h| h.asked.is_none());
+    let page = match (covered, tab.page.filter(|_| !waits)) {
         (Some(held), _) => {
             let still = held.still.as_ref();
             still.map(|still| el().w_full().h_full().pixels_fit(still, SurfaceFit::Fit))
@@ -174,8 +177,10 @@ impl Engine {
         let Some(held) = self.held.get_mut(&id) else { return };
         held.asked = None;
         held.still = still.or(held.still.take());
-        if let Some(size) = held.next.take() {
-            self.size(id, size);
+        match held.next.take() {
+            Some(size) => self.size(id, size),
+            // Drawn until now, it may have taken the pane's size back.
+            None => self.fit(id),
         }
         self.soon();
     }
