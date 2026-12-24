@@ -1,4 +1,4 @@
-use rune::{Key, KeyEvent, Mods, Runtime, col, el};
+use rune::{Key, KeyEvent, Mods, PhysicalKeyCode as Code, Runtime, col, el};
 use ui_base::json;
 use ui_base::store::split::GROUPS_KEY;
 use ui_base::{Typing, fixture, offscreen};
@@ -124,6 +124,10 @@ fn chord(key: Key, mods: Mods) -> KeyEvent {
     KeyEvent { key, mods }
 }
 
+fn press_digit(rt: &mut Runtime<App>, digit: char, code: Code) {
+    rt.key_with(chord(Key::Command(digit), accel(true)), code, None);
+}
+
 fn accel(alt: bool) -> Mods {
     Mods {
         cmd: true,
@@ -218,10 +222,10 @@ fn a_side_drop_previews_the_whole_column() {
 fn digits_focus_a_pane_and_close_takes_the_focused_one() {
     let mut rt = grid();
     // By rows: idle, site, done.
-    rt.key(chord(Key::Command('2'), accel(true)));
+    press_digit(&mut rt, '2', Code::Digit2);
     settle(&mut rt);
     assert_eq!(selected(&rt), "site");
-    rt.key(chord(Key::Command('7'), accel(true)));
+    press_digit(&mut rt, '7', Code::Digit7);
     assert_eq!(selected(&rt), "site");
     rt.key(chord(Key::Command('w'), accel(false)));
     settle(&mut rt);
@@ -230,19 +234,20 @@ fn digits_focus_a_pane_and_close_takes_the_focused_one() {
 }
 
 #[test]
-fn a_digit_row_unbound_or_rebound_is_kept() {
-    let mut app = app();
-    app.prefs.set("ade.digitChords", json!({ "pane.focus": null }));
-    assert_eq!(keys::caps(&app, 1), None);
-    app.prefs.set(
-        "ade.digitChords",
-        json!({ "pane.focus": { "alt": true, "shift": true } }),
-    );
-    let caps = keys::caps(&app, 3).unwrap().concat();
-    assert_eq!(
-        caps,
-        [if cfg!(target_os = "macos") { "⌥" } else { "Alt" }, "Shift", "3"]
-    );
+fn a_rebound_digit_row_is_kept() {
+    let mut rt = grid();
+    let mods = ui_base::Mods {
+        alt: true,
+        shift: true,
+        ..Default::default()
+    };
+    rt.state.set_digit_mods(DigitRow::PaneFocus, Some(mods));
+    let alt = if cfg!(target_os = "macos") { "⌥" } else { "Alt" };
+    assert_eq!(keys::caps(&rt.state, 3).concat(), [alt, "Shift", "3"]);
+    // The old chord reaches nothing.
+    press_digit(&mut rt, '2', Code::Digit2);
+    settle(&mut rt);
+    assert_eq!(selected(&rt), "idle");
 }
 
 #[test]

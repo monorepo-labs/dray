@@ -158,10 +158,10 @@ impl Pane<'_> {
                 .child(icon(&dray::GIT_BRANCH, 14.0).color(muted).shrink_by(0.0))
                 .child(text(branch).font(type_::UI).color(muted).truncate())
         });
-        // The whole chord, not a bare digit: any of them may be rebound or unbound.
+        // The whole chord, not a bare digit: any of them may be rebound.
         let caps = state(app).held && !self.focused && self.number <= 9;
         let end = if caps {
-            keys::caps(app, self.number as u8).and_then(|caps| shortcut_keys(look, &caps))
+            shortcut_keys(look, &keys::caps(app, self.number as u8))
         } else {
             Some(self.close(app))
         };

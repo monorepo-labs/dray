@@ -15,7 +15,7 @@ mod zone;
 use std::cell::Cell;
 
 use rune::{Anim, El, KeyEvent, Mods, Transition, Tx, row};
-use ui_base::{Action, App, CHAT_MIN, Page, Part, Place, Value, View};
+use ui_base::{Action, App, CHAT_MIN, DigitRow, Page, Part, Place, Value, View};
 use ui_splits::{groups, panes, session};
 
 pub struct Splits;
@@ -128,6 +128,10 @@ impl Part for Splits {
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         keys::key(key, app, tx)
+    }
+
+    fn digit(&self, row: DigitRow, slot: usize, app: &mut App, tx: &mut Tx) -> bool {
+        row == DigitRow::PaneFocus && keys::focus(slot, app, tx)
     }
 
     fn modifiers(&self, held: Mods, app: &mut App) {
