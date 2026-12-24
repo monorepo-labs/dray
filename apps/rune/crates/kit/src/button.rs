@@ -56,6 +56,7 @@ pub struct Button {
     muted: bool,
     disabled: bool,
     open: Option<bool>,
+    shadow: Option<&'static [rune::Shadow]>,
 }
 
 impl Button {
@@ -72,6 +73,7 @@ impl Button {
             muted: false,
             disabled: false,
             open: None,
+            shadow: None,
         }
     }
 
@@ -128,6 +130,12 @@ impl Button {
         self
     }
 
+    /// Where a caller writes `shadow-*` over the variant's own.
+    pub fn shadow(mut self, shadow: &'static [rune::Shadow]) -> Self {
+        self.shadow = Some(shadow);
+        self
+    }
+
     pub fn build(self, look: &Look) -> El {
         let c = &look.c;
         let (height, pad, gap, corner, glyph, font) = self.size.metrics();
@@ -169,6 +177,7 @@ impl Button {
             .cursor(Cursor::Pointer);
         e = if self.size.square() { e.w(height) } else { e.px(pad) };
         e = match self.variant {
+            _ if self.shadow.is_some() => shadows(e, self.shadow.into_iter().flatten().copied()),
             Variant::Default => shadows(e, look.shadow("--shadow-button")),
             Variant::Secondary => shadows(e, look.shadow("--shadow-surface")),
             Variant::Outline => e.border(1.0, if look.dark { c.input } else { c.border }),
