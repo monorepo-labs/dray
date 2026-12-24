@@ -1019,6 +1019,7 @@ dependencies = [
  "rune",
  "rune-update",
  "ui-base",
+ "ui-carry",
  "ui-dictation",
  "ui-issues",
  "ui-pictures",
@@ -3328,10 +3329,8 @@ dependencies = [
 name = "part-first-run"
 version = "0.1.0"
 dependencies = [
- "leveldb-ro",
  "log",
  "rune",
- "rusqlite",
  "serde",
  "serde_json",
  "ui-base",
@@ -6225,6 +6224,20 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+]
+
+[[package]]
+name = "ui-carry"
+version = "0.1.0"
+dependencies = [
+ "leveldb-ro",
+ "log",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "ui-base",
+ "ui-theme",
 ]
 
 [[package]]

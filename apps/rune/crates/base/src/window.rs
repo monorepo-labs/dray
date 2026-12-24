@@ -77,12 +77,17 @@ pub(crate) fn headless(app: App, size: (f32, f32), env: Env) -> Runtime<App> {
 }
 
 /// Where this app keeps files of its own.
-pub(crate) fn home() -> PathBuf {
+pub fn home() -> PathBuf {
     home_override().unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".dray"))
 }
 
 /// Opens the window on `parts` and runs until it closes.
 pub fn run(parts: &'static [&'static dyn Part]) {
+    run_with(parts, |_| {});
+}
+
+/// [`run`], with `ready` over the preferences before anything has read one.
+pub fn run_with(parts: &'static [&'static dyn Part], ready: impl FnOnce(&mut Prefs)) {
     let host = host(spec(App::bare))
         .app_id("dray-rune")
         .transparent(cfg!(target_os = "macos"))
@@ -95,7 +100,8 @@ pub fn run(parts: &'static [&'static dyn Part]) {
                 .own_frame(true),
         )
         .on_quit(|app, _| app.quit());
-    let prefs = Prefs::load(home().join("rune-ui.json"));
+    let mut prefs = Prefs::load(home().join("rune-ui.json"));
+    ready(&mut prefs);
     let mut app = App::live(parts, prefs, host.handle(), 0);
     let mut host = app.window_hooks(host);
     // Rune keeps one of these, and a part may have hooked it already.

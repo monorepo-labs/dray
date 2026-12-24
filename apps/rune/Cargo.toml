@@ -69,6 +69,7 @@ ui-turns = { path = "crates/turns" }
 ui-updates = { path = "crates/updates" }
 ui-code = { path = "crates/code" }
 ui-breaks = { path = "crates/breaks" }
+ui-carry = { path = "crates/carry" }
 ui-cloud = { path = "crates/cloud" }
 ui-dictation = { path = "crates/dictation" }
 ui-docs = { path = "crates/docs" }

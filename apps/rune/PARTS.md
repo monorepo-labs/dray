@@ -15,8 +15,8 @@ Every screen and behaviour of the React app (`apps/desktop/src`), cut into jobs 
 |---|---|---|
 | Wave 1 | 26 | 42,503 |
 | Wave 2 | 38 | 50,124 |
-| Wave 3 | 23 | 22,151 |
-| All | 87 | 115,228 in 536 files |
+| Wave 3 | 24 | 22,151 |
+| All | 88 | 115,228 in 536 files |
 
 <!-- /totals -->
 
@@ -1067,12 +1067,20 @@ Files: `components/onboarding/Onboarding.tsx` `components/onboarding/Welcome.tsx
 
 First launch, the second half: a bot, importing sessions, a first task. **Done.** `./snap first-run` draws every step. It is a `Place::Cover` while `onboarding::bot_due`, never while the sign-in gate stands instead of the app, and everything in it moves on the frame's own clock (`tween.rs`), so a scene can stop at any moment.
 
-Also here, both in a release build alone:
+Also here, in a release build alone:
 
 - `cli.rs` installs the bundled `dray` at launch. It is a copy of the Tauri app's `cli.rs`, which the core keeps behind its `desktop` feature. `packaging` puts `dray-cli` beside the app's binary.
-- `carry.rs` reads React's "already onboarded" mark out of its web view's `localStorage`, so a reader of today's app is not welcomed again. No other setting is carried over.
 
 Files: `components/onboarding/BotSteps.tsx` `components/onboarding/FirstTask.tsx` `components/onboarding/ImportStep.tsx` `lib/readerName.ts`
+
+### carry-settings
+
+`crates/carry` · needs `first-run` · [cases](port/carry.md) · 0 lines
+
+A reader who moves from today's app finds their settings as they left them. **Done**, tried on Linux alone: macOS and Windows want one launch each before release. `ui_carry::over` runs once, before the app reads a preference, and [port/carry.md](port/carry.md) says what comes over, what stays and why.
+
+- The names are React's, so a setting added there needs one line in `forms.rs`. A test reads `apps/desktop/src` and fails until it has one.
+- Try it with a debug build: `DRAY_CARRY_FROM=<a home folder> ./scratch app`. A debug build carries nothing otherwise.
 
 ### packaging
 

@@ -63,7 +63,7 @@ The packages are built so the reader's next update is this app. Nothing is moved
 1. **The files.** The same id and names replace the old app where it is: `/Applications/Dray.app`, the `dray` package, the AppImage's own file, `%LOCALAPPDATA%\Dray`. On Windows the NSIS installer writes over the old folder, so an unused `dray-helper.exe` stays in it, past an uninstall too.
 2. **The server.** One home has one server, held by `serve.lock`. The old app's is still running, from the old binary. The new app attaches to it, sees by `serve-port` that it was started from another build, and asks it to `restart_when_idle`. It ends once no turn runs, so no agent is cut off, and the new app starts its own.
 3. **The Mac's launchd job** is the same label, file and text to the byte (a test holds them equal), so launchd starts the new binary by itself. Windows' `Run` key likewise.
-4. **What does not come along** is what React kept in its web view: the first-run marks do (`first-run`'s `carry.rs`), and other settings held only there start at their defaults.
+4. **Settings** kept in the old app's web view come over on the first launch, from a copy ([port/carry.md](../port/carry.md)). The old app's own are left as they are.
 5. **Going back** is installing the old app over this one, on the same folder. After an AppImage, stop this app's server first (Quit completely): the old app takes it for a `dray-serve` and leaves it running.
 
 Running both at once on one home (this `.dmg` opened from Downloads, say) is safe: they share the one server, and each asks for its own build at most once a launch, so they cannot take turns restarting it.
@@ -111,6 +111,5 @@ For the job that fills in `ui_updates::updater`:
 1. **Replace or sit beside.** Built to replace, as above. Sitting beside means another name, id, scheme owner and launchd label, with two apps on one `~/.dray`.
 2. **Which update feed.** Today's feed and minisign key, which every installed Dray already trusts, or `rune-update`'s own (Ed25519, `.tar.zst`), which would need a key, a feed and a last Tauri release that moves people over. Built for today's.
 3. **How it first reaches people.** On `beta.json` alone, or to everyone. A beta has no MSI, so those readers would wait for stable.
-4. **Settings from the web view.** Let them start at their defaults, or have the last Tauri release write them to a file this app reads.
-5. **Oldest macOS.** Kept at 11.0, today's. OpenCode ships the same Rune at 12.0; nobody has opened it on 11.
-6. **Windows signing.** Unsigned today, so SmartScreen warns.
+4. **Oldest macOS.** Kept at 11.0, today's. OpenCode ships the same Rune at 12.0; nobody has opened it on 11.
+5. **Windows signing.** Unsigned today, so SmartScreen warns.
