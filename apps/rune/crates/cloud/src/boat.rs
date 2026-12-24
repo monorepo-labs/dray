@@ -142,9 +142,7 @@ impl Cloud {
     }
 
     pub fn set_boat_prefs(&self, change: impl FnOnce(&mut BoatPrefs)) {
-        let mut prefs = self.boat_prefs();
-        change(&mut prefs);
-        self.save(PREFS, prefs);
+        self.edit(PREFS, change);
         self.changed();
     }
 
@@ -153,22 +151,19 @@ impl Cloud {
     /// [`Cloud::let_go`] takes.
     pub fn hold_through_resume(&self, key: Option<&str>, message: &str) -> String {
         let id = uuid::Uuid::new_v4().to_string();
-        let mut held = self.held_through_resume();
-        held.push(HeldPrompt {
+        let held = HeldPrompt {
             id: id.clone(),
             key: key.map(str::to_string),
             message: message.into(),
-        });
-        self.save(HELD, held);
+        };
+        self.edit(HELD, |all: &mut Vec<HeldPrompt>| all.push(held));
         self.changed();
         id
     }
 
     /// The send reached its server, or failed: its prompt needs no keeping.
     pub fn let_go(&self, id: &str) {
-        let mut held = self.held_through_resume();
-        held.retain(|h| h.id != id);
-        self.save(HELD, held);
+        self.edit(HELD, |all: &mut Vec<HeldPrompt>| all.retain(|h| h.id != id));
         self.changed();
     }
 
@@ -181,11 +176,12 @@ impl Cloud {
     /// ([`join_draft`]). Never sent on its own: nothing says how long ago that
     /// was, or whether it reached the server.
     pub fn take_held(&self) -> Vec<HeldPrompt> {
-        let held = self.held_through_resume();
-        if !held.is_empty() {
-            self.save(HELD, Vec::<HeldPrompt>::new());
-            self.changed();
+        if self.held_through_resume().is_empty() {
+            return Vec::new();
         }
+        let mut held = Vec::new();
+        self.edit(HELD, |all| held = std::mem::take(all));
+        self.changed();
         held
     }
 

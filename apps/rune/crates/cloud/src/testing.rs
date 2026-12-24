@@ -98,8 +98,9 @@ impl Host for Fake {
         self.keep(key, value);
     }
 
-    fn open_url(&self, url: &str) {
+    fn open_url(&self, url: &str) -> BoxFuture<'static, Result<(), String>> {
         self.0.lock().unwrap().opened.push(url.into());
+        futures::future::ready(Ok(())).boxed()
     }
 }
 

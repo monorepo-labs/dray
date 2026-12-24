@@ -67,7 +67,8 @@ pub struct DetectedSetup {
 pub fn parse_dotenv(text: &str) -> Vec<EnvEdit> {
     let mut out: Vec<EnvEdit> = Vec::new();
     for raw in text.lines() {
-        let line = raw.trim();
+        // A file saved with a byte order mark opens on one, which is no name.
+        let line = raw.trim().trim_start_matches('\u{feff}').trim_start();
         let line = match line.strip_prefix("export") {
             Some(rest) if rest.starts_with(char::is_whitespace) => rest.trim_start(),
             _ => line,
@@ -218,7 +219,7 @@ mod tests {
 
     #[test]
     fn a_dotenv_keeps_what_only_looks_like_a_comment_or_a_quote() {
-        let text = "A=x#y\r\n#B=1\nC=\"\nD='it\"\nE=\n1F=x\nexported=1\nexport\tG=2";
+        let text = "\u{feff}A=x#y\r\n#B=1\nC=\"\nD='it\"\nE=\n1F=x\nexported=1\nexport\tG=2";
         assert_eq!(
             parse_dotenv(text),
             [

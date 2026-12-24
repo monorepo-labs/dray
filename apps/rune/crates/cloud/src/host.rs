@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use futures::FutureExt;
 use futures::channel::oneshot;
+use futures::future::BoxFuture;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use ui_wire::{Reply, error_text};
@@ -14,19 +15,20 @@ use crate::Cloud;
 
 /// What the store needs of the app around it.
 pub trait Host: Send + Sync {
-    /// Sends `cmd` to `server`, as React's `invoke(cmd, args, server)` does:
-    /// paths in the reply are qualified with the server they are on. `done` may
+    /// Sends `cmd` to `server`, as React's `invoke(cmd, args, server)` does: a
+    /// `dray://<server>` path in `args` is sent as that server spells it, and
+    /// one in the reply comes back qualified. `done` may
     /// run on any thread, or before this returns.
     fn call(&self, server: &str, cmd: &str, args: Value, done: Box<dyn FnOnce(Reply) + Send>);
 
     /// Something the store holds moved: draw again.
     fn changed(&self);
 
-    /// Keeps a pick for the next launch.
+    /// Keeps a pick for the next launch. It must not call the store back.
     fn save(&self, key: &str, value: Value);
 
-    /// Opens a page in the reader's own browser.
-    fn open_url(&self, url: &str);
+    /// Opens a page in the reader's own browser, or says why it could not.
+    fn open_url(&self, url: &str) -> BoxFuture<'static, Result<(), String>>;
 }
 
 /// A call or a step that failed, as its one line.

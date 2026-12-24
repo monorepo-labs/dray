@@ -10,7 +10,7 @@ use std::time::Duration;
 use dray_core::bots::Bot;
 use dray_core::harness::Harness;
 use futures::FutureExt;
-use futures::future::{BoxFuture, join};
+use futures::future::{BoxFuture, join, try_join};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -257,7 +257,7 @@ impl Cloud {
         let cloud = self.clone();
         async move {
             if let Some(url) = checkout.await?.url {
-                cloud.host().open_url(&url);
+                cloud.host().open_url(&url).await.map_err(Error::new)?;
             }
             let deadline = Instant::now() + CHECKOUT_WAIT;
             while Instant::now() < deadline && !cancel.cancelled() {
@@ -287,7 +287,7 @@ impl Cloud {
         let cloud = self.clone();
         async move {
             if let Some(url) = made.await?.url {
-                cloud.host().open_url(&url);
+                cloud.host().open_url(&url).await.map_err(Error::new)?;
             }
             Ok(())
         }
@@ -355,9 +355,9 @@ impl Cloud {
             if failed {
                 return cloud.kept_sign_ins(&server).unwrap_or(read);
             }
-            let mut kept: BTreeMap<String, MachineSignIns> = cloud.saved(KEPT).unwrap_or_default();
-            kept.insert(server, read.clone());
-            cloud.save(KEPT, kept);
+            cloud.edit(KEPT, |kept: &mut BTreeMap<String, MachineSignIns>| {
+                kept.insert(server, read.clone());
+            });
             read
         }
         .boxed()
@@ -368,11 +368,10 @@ impl Cloud {
     /// and otherwise stays for them with its routines paused.
     pub fn move_bot(&self, bot: &str, from: &str, to: &str) -> Answer<(Bot, BotLeft)> {
         // Both ends do work, so a sleeping cloud machine on either is woken first.
-        let woken = join(self.wake_if_asleep(from), self.wake_if_asleep(to));
+        let woken = try_join(self.wake_if_asleep(from), self.wake_if_asleep(to));
         let (cloud, bot, from, to) = (self.clone(), bot.to_string(), from.to_string(), to.to_string());
         async move {
-            let (a, b) = woken.await;
-            a.and(b)?;
+            woken.await?;
             let packed: Exported = cloud.invoke_newer(&from, "export_bot", json!({ "id": bot })).await?;
             let forget = |server: &str, path: &str| cloud.tell(server, "drop_bot_export", json!({ "path": path }));
             let args = json!({ "from": from, "to": to, "path": packed.path });

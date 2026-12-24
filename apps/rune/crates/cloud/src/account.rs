@@ -345,9 +345,12 @@ pub fn clock(ms: f64) -> String {
     }
 }
 
-/// "$19.50".
+/// "$19.50". Half a cent rounds up, as a browser's `toFixed` has it.
 pub fn dollars(cents: f64) -> String {
-    format!("${:.2}", cents / 100.0)
+    let dollars = cents / 100.0;
+    // Only an odd eighth sits exactly between two cents.
+    let tie = (dollars * 8.0) % 2.0 == 1.0;
+    format!("${:.2}", if tie { dollars + 0.001 } else { dollars })
 }
 
 /// The plan's price as the Plan row says it: "$20 a month".
@@ -721,6 +724,8 @@ mod tests {
         assert_eq!(clock(3_725_000.0), "1:02:05");
         assert_eq!(price(2000.0), "$20 a month");
         assert_eq!(price(1950.0), "$19.50 a month");
+        let sums = [12.5, 37.5, 10.5, 1950.0].map(dollars);
+        assert_eq!(sums, ["$0.13", "$0.38", "$0.10", "$19.50"]);
         let now = millis("2026-01-10T12:00:00Z").unwrap();
         let ages = [
             "2026-01-10T11:59:30Z",

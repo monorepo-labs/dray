@@ -120,8 +120,24 @@ impl Cloud {
 
     /// Keeps `value` under `key`, here and in the host's file.
     fn save(&self, key: &str, value: impl Serialize) {
+        self.keep(&mut self.state(), key, value);
+    }
+
+    /// Changes one saved value in place, so two threads never lose each other's.
+    fn edit<T: DeserializeOwned + Serialize + Default>(&self, key: &str, change: impl FnOnce(&mut T)) {
+        let mut state = self.state();
+        let mut value = state
+            .saved
+            .get(key)
+            .and_then(|v| serde_json::from_value(v.clone()).ok());
+        change(value.get_or_insert_default());
+        self.keep(&mut state, key, value);
+    }
+
+    /// The host is told under the lock, so its file takes them in the same order.
+    fn keep(&self, state: &mut State, key: &str, value: impl Serialize) {
         let value = serde_json::to_value(value).unwrap_or_default();
-        self.state().saved.insert(key.into(), value.clone());
+        state.saved.insert(key.into(), value.clone());
         self.host().save(key, value);
     }
 

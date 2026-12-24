@@ -138,7 +138,7 @@ pub(crate) struct Sandboxes {
     wanted: bool,
     /// The servers last asked, so a list that moved nothing asks no one.
     asked: Vec<String>,
-    /// This Mac answered for its own keys at least once.
+    /// This Mac has once said which accounts it holds, or that it is too old to.
     local_answered: bool,
     /// The servers have been asked once, so a page can tell none from not yet.
     read: bool,
@@ -205,11 +205,12 @@ impl Cloud {
     }
 
     /// This Mac's server came up. This app owns none and may open long before
-    /// there is one, so whatever its first try missed is asked for again.
+    /// there is one, so what it has not answered yet is asked for again: after a
+    /// find still running too, since that one's first calls may have given up.
     pub fn connected(&self) {
         let missed = {
             let s = &self.state().sandboxes;
-            s.wanted && s.read && !s.local_answered
+            s.wanted && !s.local_answered
         };
         if missed {
             drop(self.refresh_sandboxes());
@@ -260,27 +261,29 @@ impl Cloud {
             .collect()
     }
 
-    /// The accounts one server holds keys for, or `None` where it answered for
-    /// none of them. A server from before several accounts is asked for each
-    /// provider's one, as before.
-    async fn accounts_on(&self, server: &str) -> Option<Vec<SandboxAccount>> {
+    /// The accounts one server holds keys for. A server from before several
+    /// accounts is asked for each provider's one, as before.
+    async fn accounts_on(&self, server: &str) -> Vec<SandboxAccount> {
         if server == LOCAL || !self.server_older_than(server, since::SANDBOX_ACCOUNTS) {
             let found = self.invoke_newer::<Vec<SandboxAccount>>(server, "sandbox_accounts", json!({}));
-            if let Ok(mut found) = found.await {
+            let found = found.await;
+            if server == LOCAL && found.as_ref().map_or_else(|e| e.too_old.is_some(), |_| true) {
+                self.state().sandboxes.local_answered = true;
+            }
+            if let Ok(mut found) = found {
                 found.retain(|a| is_sandbox_id(&a.id));
-                return Some(found);
+                return found;
             }
         }
         let reads = PROVIDERS.map(|p| self.call_for::<BoatAccount>(p, "boat_account", json!({}), server));
         let read = join_all(reads).await;
-        let answered = read.iter().any(Result::is_ok);
         let of = |(p, account): (&str, Result<BoatAccount, Error>)| SandboxAccount {
             id: p.into(),
             provider: p.into(),
             account: account.unwrap_or_default(),
         };
         let held = PROVIDERS.into_iter().zip(read).map(of);
-        answered.then(|| held.filter(|a| a.account.connected).collect())
+        held.filter(|a| a.account.connected).collect()
     }
 
     /// Finds every connected account again, after a connect, a remove or a
@@ -327,8 +330,6 @@ impl Cloud {
             .iter()
             .map(|server| self.invoke::<Vec<SandboxPlugin>>(server, "sandbox_plugins", json!({})));
         let (held, installed) = futures::join!(accounts, join_all(plugins));
-        let local_answered = held.first().is_some_and(Option::is_some);
-        let held: Vec<_> = held.into_iter().map(Option::unwrap_or_default).collect();
 
         let mut by_id: BTreeMap<String, InstalledPlugin> = BTreeMap::new();
         for (server, plugins) in candidates.iter().zip(installed) {
@@ -377,7 +378,6 @@ impl Cloud {
             sandboxes.held_on = held_on;
             sandboxes.list = list.clone();
             sandboxes.read = true;
-            sandboxes.local_answered |= local_answered;
         }
         self.changed();
         for s in list.iter() {
@@ -572,16 +572,18 @@ impl Cloud {
         if self.sandbox_picked(key).as_deref() == id {
             return;
         }
-        let (mut picks, mut others) = (self.boat_picks(), self.other_picks());
-        picks.retain(|k| k != key);
-        others.remove(key);
-        match id {
-            Some("boat") => picks.push(key.into()),
-            Some(id) => drop(others.insert(key.into(), id.into())),
-            None => {}
-        }
-        self.save(PICKS, picks);
-        self.save(OTHER_PICKS, others);
+        self.edit(PICKS, |picks: &mut Vec<String>| {
+            picks.retain(|k| k != key);
+            if id == Some("boat") {
+                picks.push(key.into());
+            }
+        });
+        self.edit(OTHER_PICKS, |others: &mut BTreeMap<String, String>| {
+            others.remove(key);
+            if let Some(id) = id.filter(|id| *id != "boat") {
+                others.insert(key.into(), id.into());
+            }
+        });
         self.changed();
     }
 
@@ -948,6 +950,7 @@ mod tests {
     async fn this_mac_is_asked_again_only_where_it_never_answered() {
         let fake = Fake::new();
         let cloud = fake.cloud();
+        fake.on("sandbox_accounts", |_, _| Err("no Dray server is running".into()));
         cloud.connected();
         assert!(fake.calls("sandbox_accounts").is_empty(), "nobody wanted them");
         cloud.want_sandboxes();
@@ -960,6 +963,26 @@ mod tests {
             assert_eq!(fake.calls("sandbox_accounts").len(), 2);
         }
         assert_eq!(ids(&cloud.sandboxes()), ["boat"]);
+    }
+
+    #[tokio::test]
+    async fn this_mac_coming_up_during_the_first_find_is_asked_once_that_ends() {
+        let fake = Fake::new();
+        let cloud = fake.cloud();
+        fake.hold("sandbox_accounts");
+        cloud.want_sandboxes();
+        settle().await;
+        cloud.connected();
+        // The first call gave up, and the ones after it found the server there.
+        fake.on("boat_account", |_, _| Ok(json!({ "connected": true })));
+        fake.answer("sandbox_accounts", Err("no Dray server is running".into()));
+        settle().await;
+        fake.answer("sandbox_accounts", Ok(accounts(&["boat", "boat-1a2b3c4d"])));
+        settle().await;
+        assert_eq!(ids(&cloud.sandboxes()), ["boat", "boat-1a2b3c4d"]);
+        cloud.connected();
+        settle().await;
+        assert_eq!(fake.calls("sandbox_accounts").len(), 2);
     }
 
     #[tokio::test]

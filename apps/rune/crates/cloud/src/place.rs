@@ -94,7 +94,8 @@ pub struct Placed {
 /// A placement under way, which several may wait on.
 pub type Placement = Shared<BoxFuture<'static, Result<Placed, Error>>>;
 
-/// Told each step a placement comes to, on some other thread.
+/// Told each step a placement comes to, on some other thread. It must not start,
+/// take or drop a warm machine: one's steps are told under its lock, in order.
 pub type OnStep = Arc<dyn Fn(PlaceStep) + Send + Sync>;
 
 /// What placement reaches, apart so a test can stand in for the machine.
@@ -245,12 +246,12 @@ impl Cloud {
         if self.cloud_picked(key) == on {
             return;
         }
-        let mut picks = self.cloud_picks();
-        match on {
-            true => picks.push(key.into()),
-            false => picks.retain(|k| k != key),
-        }
-        self.save(PICKS, picks);
+        self.edit(PICKS, |picks: &mut Vec<String>| {
+            picks.retain(|k| k != key);
+            if on {
+                picks.push(key.into());
+            }
+        });
         self.changed();
     }
 

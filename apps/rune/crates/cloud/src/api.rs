@@ -19,15 +19,17 @@ pub type Answer<T> = BoxFuture<'static, Result<T, Error>>;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SignInState {
-    /// Making the sandbox ready and starting the login.
-    #[default]
-    Working,
     /// On the reader, at the login's page.
     Waiting,
     /// A pasted code on its way to the login.
     Checking,
     Done,
     Failed,
+    /// Making the sandbox ready and starting the login, or a step this build
+    /// cannot spell.
+    #[default]
+    #[serde(other)]
+    Working,
 }
 
 /// One sign-in as its dialog draws it.
@@ -141,7 +143,16 @@ impl SandboxApi {
     }
 
     pub fn bases(&self, server: &str) -> Answer<Vec<BoatBase>> {
-        self.call(server, "boat_bases", json!({}))
+        let read = self.call::<Vec<Value>>(server, "boat_bases", json!({}));
+        // One a newer server describes in words this build lacks costs its own
+        // row, never the list.
+        let row = |base| {
+            serde_json::from_value(base)
+                .inspect_err(|e| log::warn!("could not read a base: {e}"))
+                .ok()
+        };
+        read.map(move |r| r.map(|rows| rows.into_iter().filter_map(row).collect()))
+            .boxed()
     }
 
     pub fn save_setup(&self, server: &str, repo: &str, setup: &ProjectSave) -> Answer<BoatBase> {
@@ -377,7 +388,10 @@ mod tests {
         let cloud = fake.cloud();
         cloud.set_servers(vec![server("old", json!({ "name": "Old", "release": "0.29.0" }))]);
         fake.on("boat_bases", |_, _| {
-            Ok(json!([{ "repo": "o/app", "status": "building" }]))
+            Ok(json!([
+                { "repo": "o/new", "status": "building", "job": "teleport" },
+                { "repo": "o/app", "status": "building" },
+            ]))
         });
         fake.on("boat_disconnect", |_, _| Ok(Value::Null));
         fake.on("latest_dray", |_, args| Ok(json!(format!("beta {}", args["beta"]))));

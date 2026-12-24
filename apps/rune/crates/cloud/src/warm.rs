@@ -142,12 +142,9 @@ impl Cloud {
         let noun = format!("{} machine", self.sandbox_label(&target.provider));
         let heard = now.clone();
         let on_step: OnStep = Arc::new(move |step| {
-            let on_step = {
-                let mut now = lock(&heard);
-                now.step = step;
-                now.on_step.clone()
-            };
-            on_step(step);
+            let mut now = lock(&heard);
+            now.step = step;
+            (now.on_step)(step);
         });
         let placed = place_task(Some(&target.remote), &*io, on_step, &noun, None).await;
         match &placed {
@@ -205,14 +202,12 @@ impl Cloud {
     /// it from now on.
     pub fn take_boat_warm(&self, target: &BoatTarget, on_step: OnStep) -> Option<Placement> {
         let held = self.state().warm.held.take_if(|h| h.target == *target)?;
-        let at = {
-            let mut now = lock(&held.now);
-            now.on_step = on_step.clone();
-            now.done.is_none().then_some(now.step)
-        };
-        if let Some(step) = at {
-            on_step(step);
+        let mut now = lock(&held.now);
+        now.on_step = on_step;
+        if now.done.is_none() {
+            (now.on_step)(now.step);
         }
+        drop(now);
         Some(held.placed)
     }
 
