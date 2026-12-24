@@ -104,6 +104,7 @@ fn two(older: [Option<u64>; 2]) -> App {
 #[test]
 fn reads_back_from_the_oldest_session_drawn() {
     let mut app = two([Some(7), Some(9)]);
+    app.replies(&[("get_session_page", ui_base::snapshot::WAITING)]);
     assert_eq!(chat(&app, "new").items.len(), 1, "the earlier one stays undrawn");
     assert_eq!(cursor(&app, "new"), Some(("new".into(), Some(9))));
     assert_eq!(read_further(&mut app, "new", None), Further::Asked);
