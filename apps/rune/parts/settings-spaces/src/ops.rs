@@ -217,6 +217,7 @@ mod tests {
         let mut app = world(&[("retag_space", list(&[(DRAY, Some("Job"))]))]);
         app.prefs.set(DECLARED, names(&["Work", "Side"]));
         app.prefs.set(ACTIVE, "Work");
+        app.prefs.set("ade.projectFilter", DRAY);
         app.prefs.set(
             SPLITS,
             json!([{ "id": "a", "space": "Work" }, { "id": "b", "space": null }]),
@@ -224,6 +225,7 @@ mod tests {
         rename(&mut app, "Work".into(), "Job".into());
         assert_eq!(spaces(&app), ["Job", "Side"]);
         assert_eq!(app.prefs.str(ACTIVE), Some("Job"));
+        assert_eq!(app.prefs.str("ade.projectFilter"), Some(DRAY));
         let groups = app.prefs.get(SPLITS).unwrap();
         assert_eq!(
             (&groups[0]["space"], &groups[1]["space"]),

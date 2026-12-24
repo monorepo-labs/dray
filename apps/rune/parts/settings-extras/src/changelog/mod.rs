@@ -163,10 +163,14 @@ pub fn draw(app: &App) -> El {
         if media(r).any(|m| m.kind == "video") {
             return release(app, my, r);
         }
-        let ready: Vec<_> = media(r).map(|m| my.ready(&m.url).map(|p| p.size())).collect();
-        memo(format!("changelog/{}", r.version), (look.version(), r, ready), || {
-            release(app, my, r)
-        })
+        let pictures: Vec<_> = media(r)
+            .map(|m| (my.ready(&m.url).map(|p| p.size()), my.is_lost(&m.url)))
+            .collect();
+        memo(
+            format!("changelog/{}", r.version),
+            (look.version(), r, pictures),
+            || release(app, my, r),
+        )
     }))
 }
 
@@ -180,6 +184,12 @@ impl Changelog {
             .get(url)?
             .as_ref()
             .filter(|p| p.is_ready() && p.error().is_none())
+    }
+
+    /// Whether it never came, or is no picture.
+    fn is_lost(&self, url: &str) -> bool {
+        let broken = |p: &Image| p.error().is_some();
+        self.lost.contains(url) || self.pictures.get(url).and_then(Option::as_ref).is_some_and(broken)
     }
 }
 
@@ -328,12 +338,7 @@ fn picture(look: &Look, my: &Changelog, m: &Media) -> El {
                 .clip_rounded(radius::LG - 1.0)
                 .pixels_fit(p.pixels(), SurfaceFit::Fit),
         ),
-        None if my.lost.contains(&m.url) => frame.child(
-            text(m.alt.clone())
-                .font(type_::UI)
-                .color(look.c.muted_foreground)
-                .wrap(),
-        ),
+        None if my.is_lost(&m.url) => frame.child(text(m.alt.clone()).font(LINE).color(look.c.muted_foreground).wrap()),
         None => {
             let url = m.url.clone();
             frame.h(2.0).on_visible(move |app: &mut App, on: bool, _: &mut Tx| {
@@ -360,5 +365,34 @@ mod tests {
         assert_eq!(picture.wait().unwrap()[0], PICTURE as u32);
         leave(&mut app);
         assert!(app.part::<Changelog>().unwrap().pictures.is_empty());
+    }
+
+    const URL: &str = "https://example.com/picture.png";
+
+    /// Whether the picture's words are on the page, once `lose` has run on a page already drawn.
+    fn says_its_words(lose: impl FnOnce(&mut App)) -> bool {
+        let mut app = App::bare();
+        let feed = include_str!("../../fixtures/changelog.json");
+        app.part_mut::<Changelog>().releases = serde_json::from_str(feed).unwrap();
+        app.stage((640.0, 1200.0), draw);
+        let mut rt = ui_base::snapshot::runtime(app, (640.0, 1200.0));
+        let said = |rt: &rune::Runtime<App>| rt.elements().iter().any(|e| e.text.as_deref() == Some("A picture"));
+        rt.frame(0.0);
+        assert!(!said(&rt));
+        rt.update(|app, _| lose(app));
+        rt.frame(0.1);
+        said(&rt)
+    }
+
+    #[test]
+    fn a_picture_that_never_came_or_is_none_says_its_words() {
+        assert!(says_its_words(|app| {
+            app.part_mut::<Changelog>().lost.insert(URL.into());
+        }));
+        assert!(says_its_words(|app| {
+            add_picture(app, URL, b"<html>".to_vec());
+            let picture = app.part::<Changelog>().unwrap().pictures[URL].clone().unwrap();
+            assert!(picture.wait().is_err());
+        }));
     }
 }

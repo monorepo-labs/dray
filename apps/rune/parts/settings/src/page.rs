@@ -100,8 +100,11 @@ fn scroller(app: &App, bar: usize, key: &str, inner: El) -> El {
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
         .child(col().w_full().pr(room).child(inner))
-        .on_scroll_offset_state(move |app: &mut App, pos: ScrollPos, _: &mut Tx| {
-            app.part_mut::<State>().bars[bar] = pos.max[1] > 0.5;
+        .on_scroll_offset_state(move |app: &mut App, pos: ScrollPos, tx: &mut Tx| {
+            let overflows = pos.max[1] > 0.5;
+            if std::mem::replace(&mut app.part_mut::<State>().bars[bar], overflows) == overflows {
+                tx.live_only();
+            }
         })
         .scroll_bar_styled(app.look().scroll_bar())
 }
