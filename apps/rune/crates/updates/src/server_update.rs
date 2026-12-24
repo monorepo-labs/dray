@@ -95,13 +95,7 @@ pub fn update_all(app: &mut App) {
     asked.answers = vec![None; asked.servers.len()];
     for (i, server) in asked.servers.clone().into_iter().enumerate() {
         app.wait(app.cloud.update_server(&server), move |app, reply, tx| {
-            let Some(behind) = app.part_mut::<Servers>().behind.as_mut().filter(|b| b.updating) else {
-                return;
-            };
-            behind.answers[i] = Some(reply);
-            if behind.answers.iter().all(Option::is_some) {
-                settle(app, tx);
-            }
+            answered(app, round, i, reply, tx);
         });
     }
     app.after(SERVER_WAIT, move |app, tx| {
@@ -110,6 +104,22 @@ pub fn update_all(app: &mut App) {
             restart(app, tx);
         }
     });
+}
+
+/// The `i`th server of `round` answered. One slower than the deadline can answer
+/// into a later round, whose servers are others.
+fn answered(app: &mut App, round: u64, i: usize, reply: Result<String, Error>, tx: &mut Tx) {
+    let held = app.part_mut::<Servers>();
+    if held.round != round {
+        return;
+    }
+    let Some(behind) = held.behind.as_mut().filter(|b| b.updating) else {
+        return;
+    };
+    behind.answers[i] = Some(reply);
+    if behind.answers.iter().all(Option::is_some) {
+        settle(app, tx);
+    }
 }
 
 fn settle(app: &mut App, tx: &mut Tx) {
@@ -182,5 +192,25 @@ mod tests {
         update_all(&mut app);
         assert_eq!(behind(&app), None);
         assert_eq!(updater::state(&app).manual, ManualCheck::InstallFailed);
+    }
+
+    #[test]
+    fn an_answer_later_than_the_deadline_counts_for_no_later_round() {
+        let mut app = App::bare();
+        *app.part_mut::<Servers>() = Servers {
+            behind: Some(Behind {
+                servers: vec!["ci".into()],
+                updating: true,
+                answers: vec![None],
+                ..Behind::default()
+            }),
+            round: 2,
+        };
+        let tx = &mut Tx::default();
+        answered(&mut app, 1, 0, Ok("restarting".into()), tx);
+        answered(&mut app, 1, 1, Ok("restarting".into()), tx);
+        assert_eq!(behind(&app).unwrap().answers, [None]);
+        answered(&mut app, 2, 0, Ok("restarting".into()), tx);
+        assert_eq!(behind(&app), None);
     }
 }

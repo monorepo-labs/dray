@@ -63,7 +63,10 @@ async fn save(kept: &Kept) {
 /// that is where the card sends the reader.
 async fn star_api(method: &str) -> Result<(), String> {
     let gh = binpath::gh().await.ok_or("gh is not installed")?;
-    let call = tokio::process::Command::new(gh)
+    let mut command = tokio::process::Command::new(gh);
+    #[cfg(windows)]
+    command.creation_flags(dray_core::platform::CREATE_NO_WINDOW);
+    let call = command
         .args(["api", "--hostname", "github.com", "-X", method])
         .arg(format!("user/starred/{REPO}"))
         .env("GH_PROMPT_DISABLED", "1")

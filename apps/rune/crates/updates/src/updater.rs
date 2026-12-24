@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use dray_core::releases;
+use dray_core::releases::{self, Releases};
 use dray_core::store::SessionStatus;
 use rune::Tx;
 use serde_json::{Value, json};
@@ -164,15 +164,24 @@ pub fn check(app: &mut App, by_hand: bool) {
     });
 }
 
-/// An error where a newer release is out: this build can't fetch it, and "Up to
-/// date" would be untrue.
 async fn newest(channel: Channel) -> Reply {
     let (releases, failed) = releases::read().await;
-    match (releases.newest(channel == Channel::Beta, true), failed) {
-        (None, Some(e)) => Err(e.into()),
-        (Some(out), _) if compare_versions(&out.to_string(), &APP_VERSION).is_gt() => {
-            Err(format!("Dray {out} is out, and this build can't update itself").into())
-        }
+    judge(&releases, failed, channel, &APP_VERSION)
+}
+
+/// An error where a newer release than `running` is out: this build can't fetch
+/// it, and "Up to date" would be untrue. So would it be with the channel's own
+/// releases unread, whatever the other's say.
+fn judge(releases: &Releases, failed: Option<String>, channel: Channel, running: &str) -> Reply {
+    let beta = channel == Channel::Beta;
+    let own = if beta { &releases.app_beta } else { &releases.app_stable };
+    if let Some(out) = releases.newest(beta, true)
+        && compare_versions(&out.to_string(), running).is_gt()
+    {
+        return Err(format!("Dray {out} is out, and this build can't update itself").into());
+    }
+    match failed {
+        Some(e) if own.is_none() => Err(e.into()),
         _ => Ok(Value::Null),
     }
 }
@@ -303,5 +312,20 @@ mod tests {
         assert!(!blocked(&app));
         ui_base::fixture::world(&mut app);
         assert!(blocked(&app));
+    }
+
+    #[test]
+    fn a_channel_that_could_not_be_read_is_never_up_to_date() {
+        let judged = |tags: &[&str], failed: bool, channel| {
+            let failed = failed.then(|| "beta.json: 503".to_string());
+            let releases = Releases::from_tags(tags.iter().copied());
+            judge(&releases, failed, channel, "0.54.0-beta.1")
+        };
+        assert!(judged(&["v0.53.0"], true, Channel::Beta).is_err());
+        assert!(judged(&["v0.53.0"], true, Channel::Stable).is_ok());
+        assert!(judged(&["v0.53.0", "v0.54.0-beta.1"], true, Channel::Beta).is_ok());
+        assert!(judged(&["v0.53.0", "v0.54.0-beta.2"], false, Channel::Beta).is_err());
+        let newer = judged(&["v0.54.0"], true, Channel::Beta).unwrap_err();
+        assert!(error_text(&newer).contains("0.54.0 is out"));
     }
 }
