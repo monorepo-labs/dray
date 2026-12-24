@@ -42,7 +42,7 @@ pub fn start(app: &App, pane: &Pane) -> El {
     if let Some(status) = w.chromium.as_ref().filter(|c| **c != Chromium::Ready) {
         return page(
             format!("chromium/{session}"),
-            chromium(look, column.gap(12.0).children(cards), status),
+            chromium(look, column.gap(12.0).children(cards), status, w.download),
         );
     }
     let owners = calls::owners(app, session);
@@ -118,15 +118,18 @@ fn ui(words: impl Into<String>, ink: Color) -> El {
 }
 
 /// Chromium is fetched after install, and this is where the reader watches it land.
-fn chromium(look: &Theme, column: El, status: &Chromium) -> El {
+fn chromium(look: &Theme, column: El, status: &Chromium, room: f32) -> El {
     let bar = matches!(status, Chromium::Downloading { .. }).then(|| {
         let share = status.percent().min(100) as f32 / 100.0;
+        let ease = Curve::tween(0.3, Easing::cubic(0.4, 0.0, 0.2, 1.0));
         row()
             .h(4.0)
             .radius(2.0)
             .clip_rounded(2.0)
             .fill(fade(look.c.foreground, 0.2))
-            .child(el().h(4.0).w_frac(share).fill(look.c.primary))
+            .on_layout(|app: &mut App, [_, _, width, _]: [f32; 4]| web(app).download = width)
+            // Up only once its room is known, so it doesn't grow from nothing.
+            .children((room > 0.0).then(|| el().h(4.0).animated_width(room * share, ease).fill(look.c.primary)))
     });
     let label = match status {
         Chromium::Failed { .. } => "Retry",
@@ -436,13 +439,14 @@ fn server(look: &Theme, w: &Web, browser: &str, owner: &Owner, s: &LocalServer) 
 fn share(look: &Theme, w: &Web, browser: &str, owner: &Owner, port: u16) -> El {
     let key = format!("{}:{port}", owner.session);
     let id = format!("share/{key}");
-    let making = w.sharing.as_ref().filter(|(at, _)| *at == key);
+    let busy = w.sharing.get(browser);
+    let making = busy.filter(|(at, _)| *at == key);
     let label = match making {
         None => "Get shareable link",
         Some((_, true)) => "Getting a certificate…",
         Some(_) => "Creating link…",
     };
-    let out = making.is_some() || w.sharing.is_none() && w.over.as_ref() == Some(&id);
+    let out = making.is_some() || busy.is_none() && w.over.as_ref() == Some(&id);
     let width = w.labels.get(label).copied().unwrap_or_default();
     // React slides a max-width of 160 over 200ms, which has passed the label's
     // own width in the first third on the way out.
@@ -471,7 +475,7 @@ fn share(look: &Theme, w: &Web, browser: &str, owner: &Owner, port: u16) -> El {
         .name("Get shareable link")
         .variant(Variant::Ghost)
         .size(Size::Sm)
-        .disabled(w.sharing.is_some())
+        .disabled(busy.is_some())
         .build(look)
         .px(7.0)
         .gap(0.0)

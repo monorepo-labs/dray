@@ -77,7 +77,8 @@ fn commit(app: &mut App) {
         match reply {
             Ok(_) => leave(app),
             // Held open on a refusal, a taken name, so the typing is not lost.
-            Err(e) => naming(app).error = Some(error_text(&e)),
+            Err(e) if naming(app).of.is_some() => naming(app).error = Some(error_text(&e)),
+            Err(_) => {}
         }
     });
 }
@@ -138,11 +139,15 @@ pub fn tab(app: &App) -> El {
     let profiles = Section::new("Profiles")
         .action(add)
         .child(card(look, new.into_iter().chain(rows)));
+    // What was being typed or asked goes with the tab.
+    let visit =
+        crate::start::unseen("profiles/visit").on_unmount(|app: &mut App, _: &mut Tx| *naming(app) = Naming::default());
     // Settings lays a tab out with its own gap between sections.
     col()
         .gap(24.0)
         .child(card(look, [per_task]))
         .child(profiles.build(look))
+        .child(visit)
 }
 
 fn name(look: &Theme, words: &str) -> El {

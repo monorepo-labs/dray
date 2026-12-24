@@ -176,7 +176,7 @@ fn main() {
             );
             page(app, json!({}));
             size(app, "custom-1", 600, 480);
-            web(app).sizes.deleting = true;
+            web(app).sizes.deleting = Some(format!("size/{ID}/custom-1"));
         }),
         ("device-responsive", |app| {
             page(app, json!({}));

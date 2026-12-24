@@ -7,6 +7,8 @@ mod calls;
 mod chrome;
 mod device;
 mod marks;
+#[cfg(test)]
+mod pane_tests;
 pub mod settings;
 mod start;
 mod stopped;
@@ -63,12 +65,23 @@ impl Part for Browser {
     }
 
     fn connected(&self, app: &mut App) {
-        app.call("browser_profiles", json!({}), |app, reply, _| {
-            web(app).profiles = reply.ok().and_then(|p| Deserialize::deserialize(&p).ok());
+        // An answer an event overtook is older than what it would replace.
+        let seen = web(app).heard;
+        app.call("browser_profiles", json!({}), move |app, reply, _| {
+            let read = reply.ok().and_then(|p| Deserialize::deserialize(&p).ok());
+            if read.is_some() && web(app).heard.0 == seen.0 {
+                web(app).profiles = read;
+            }
         });
-        app.call("chromium_status", json!({}), |app, reply, _| {
-            web(app).chromium = reply.ok().and_then(|s| Deserialize::deserialize(&s).ok());
+        app.call("chromium_status", json!({}), move |app, reply, _| {
+            let read = reply.ok().and_then(|s| Deserialize::deserialize(&s).ok());
+            if read.is_some() && web(app).heard.1 == seen.1 {
+                web(app).chromium = read;
+            }
         });
+        if let Some(browser) = calls::row_browser(app) {
+            calls::fetch_tabs(app, &browser);
+        }
     }
 
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {
@@ -92,8 +105,18 @@ impl Part for Browser {
                 web(app).record(session, tab, now);
                 calls::tick(app);
             }
-            "browser_profiles" => web(app).profiles = Deserialize::deserialize(payload).ok(),
-            "chromium_status" => web(app).chromium = Deserialize::deserialize(payload).ok(),
+            "browser_profiles" => {
+                web(app).heard.0 += 1;
+                web(app).profiles = Deserialize::deserialize(payload).ok();
+            }
+            "chromium_status" => {
+                web(app).heard.1 += 1;
+                web(app).chromium = Deserialize::deserialize(payload).ok();
+                // A read that failed as the engine started is asked again.
+                if let Some(browser) = calls::row_browser(app) {
+                    calls::fetch_tabs(app, &browser);
+                }
+            }
             "session_deleted" => web(app).forget(session),
             _ => {}
         }
@@ -102,6 +125,9 @@ impl Part for Browser {
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         let is = |app: &App, s, tx: &Tx| pressed(app, s, key, tx);
         if is(app, Shortcut::BrowserNewTab, tx) {
+            if app.nav.page == Page::NewTask {
+                app.part_mut::<NewTaskBrowser>();
+            }
             let Some(browser) = calls::row_browser(app) else {
                 return false;
             };
@@ -350,6 +376,7 @@ fn pane(app: &App, pane: &Pane) -> El {
         .child(chrome::chrome(app, pane, tab))
         .children(bar)
         .child(device::measured(stage.children(notice), pane))
+        .children(main.then(|| calls::typing(w, &pane.session)))
         .child(start::unseen(format!("fetch/{of}")).on_mount(move |app: &mut App, _| calls::fetch_tabs(app, &of)))
 }
 

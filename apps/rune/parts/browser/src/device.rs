@@ -1,7 +1,7 @@
 //! Laying the page out at a device's size: the menu, the bar under the toolbar,
 //! and the frame a fixed size is drawn in.
 
-use rune::{Color, El, Shadow, TextEdit, TextStyle, row, text, text_input};
+use rune::{Color, El, Key, Shadow, TextEdit, TextStyle, row, text, text_input};
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Entry, Item, Size, Variant};
 use ui_base::theme::Theme;
@@ -52,28 +52,31 @@ pub fn entries(app: &App, session: &str, viewport: Option<&Viewport>, responsive
             .on_select(move |app: &mut App, _| resize(app, &plain, None))
             .into(),
     ];
-    let fluid = of.clone();
+    // The one in use keeps a size typed or turned since.
+    let (fluid, same) = (of.clone(), value == RESPONSIVE);
     rows.push(
         Item::new("Responsive")
             .checked(value == RESPONSIVE)
             .on_select(move |app: &mut App, _| {
-                web(app).set_responsive(&fluid);
-                refill(app, &fluid);
+                if !same {
+                    web(app).set_responsive(&fluid);
+                    refill(app, &fluid);
+                }
             })
             .into(),
     );
     let row = |d: Device| {
-        let of = of.clone();
+        let (of, same) = (of.clone(), value == d.id);
         let viewport = Viewport {
             preset: d.id.clone(),
             width: d.width,
             height: d.height,
         };
-        Entry::from(
-            Item::new(d.label)
-                .checked(value == d.id)
-                .on_select(move |app: &mut App, _| resize(app, &of, Some(viewport.clone()))),
-        )
+        Entry::from(Item::new(d.label).checked(same).on_select(move |app: &mut App, _| {
+            if !same {
+                resize(app, &of, Some(viewport.clone()));
+            }
+        }))
     };
     rows.extend(presets().map(&row));
     let saved = calls::devices(app);
@@ -97,7 +100,6 @@ fn refill(app: &mut App, session: &str) {
     if w.sizes.of != session {
         w.sizes.of = session.into();
         w.sizes.name = TextEdit::default();
-        w.sizes.deleting = false;
     }
     w.sizes.width = TextEdit::new(width.to_string());
     w.sizes.height = TextEdit::new(height.to_string());
@@ -222,6 +224,17 @@ fn save_bar(look: &Theme, w: &Web, session: &str) -> El {
                     commit(app, &blur);
                 }
             })
+            .on_input_key(move |app: &mut App, key, _| {
+                let by = match key.key {
+                    Key::Up => 1.0,
+                    Key::Down => -1.0,
+                    _ => return key.key == Key::Escape,
+                };
+                let edit = pick(web(app));
+                let typed = edit.text.trim().parse::<f64>().unwrap_or(0.0);
+                *edit = TextEdit::new((typed + by).to_string());
+                true
+            })
             .on_submit(move |app: &mut App, _| commit(app, &enter));
         boxed(look, format!("size/{session}/{name}"), 64.0, input)
     };
@@ -235,6 +248,7 @@ fn save_bar(look: &Theme, w: &Web, session: &str) -> El {
         .grow(1.0)
         .no_focus_ring()
         .on_edit(|app: &mut App| &mut web(app).sizes.name)
+        .on_input_key(|_: &mut App, key, _| key.key == Key::Escape)
         .on_submit(move |app: &mut App, _| save(app, &enter));
     bar_row(look, format!("size/{session}"))
         .on_mount(move |app: &mut App, _| refill(app, &mounted))
@@ -273,8 +287,10 @@ fn size_bar(app: &App, look: &Theme, w: &Web, session: &str, v: &Viewport) -> El
     let ink = look.c.foreground;
     let key = |name: &str| format!("size/{session}/{name}");
     // Keyed on the device too, so a delete question never carries to another.
-    let bar = bar_row(look, format!("size/{session}/{}", v.preset));
-    if let Some(own) = own.as_ref().filter(|_| w.sizes.deleting) {
+    let bar_key = format!("size/{session}/{}", v.preset);
+    let bar =
+        bar_row(look, bar_key.clone()).on_unmount(|app: &mut App, _: &mut rune::Tx| web(app).sizes.deleting = None);
+    if let Some(own) = own.as_ref().filter(|_| w.sizes.deleting.as_ref() == Some(&bar_key)) {
         let id = own.id.clone();
         let red = look.c.destructive;
         let delete = small(look, key("delete-yes"), "Delete", red).hover_fill(fade(red, 0.1));
@@ -284,7 +300,7 @@ fn size_bar(app: &App, look: &Theme, w: &Web, session: &str, v: &Viewport) -> El
             .child(crate::start::push(6.0))
             .child(delete.on_press(move |app: &mut App| calls::remove_device(app, &id)))
             .child(
-                small(look, key("delete-no"), "Cancel", ink).on_press(|app: &mut App| web(app).sizes.deleting = false),
+                small(look, key("delete-no"), "Cancel", ink).on_press(|app: &mut App| web(app).sizes.deleting = None),
             );
     }
     let label = presets()
@@ -322,7 +338,7 @@ fn size_bar(app: &App, look: &Theme, w: &Web, session: &str, v: &Viewport) -> El
             )
             .help("Delete this size")
             .on_press(move |app: &mut App, tx: &mut rune::Tx| {
-                web(app).sizes.deleting = true;
+                web(app).sizes.deleting = Some(bar_key.clone());
                 tx.focus_when_shown(cancel.clone(), false);
             })
         }))

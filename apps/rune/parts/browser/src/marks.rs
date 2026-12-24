@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use base64::Engine;
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use rune::{
     Anim, Color, Curve, Easing, El, ElementShader, Icon as Glyph, LoopSpec, Pixels, ShaderSpec, Side, SurfaceFit,
     Transition, col, el, icon, row, text,
@@ -15,7 +16,7 @@ use ui_base::icons::{dray, lucide};
 use ui_base::theme::Theme;
 use ui_base::{App, faces, fade, type_};
 
-use crate::calls::web;
+use crate::calls::{self, web};
 use crate::web::{Icon, OWN, Web};
 
 /// The four blocks of Dray's mark, `public/assets/icon-square-frame.svg`.
@@ -37,7 +38,7 @@ const ICON_BYTES: usize = 1 << 20;
 
 /// `data:,` is how a page says it has no icon.
 fn no_icon(url: &str) -> bool {
-    let empty = |rest: &str| rest.find(',') == Some(rest.len() - 1);
+    let empty = |rest: &str| rest.find(',').is_some_and(|at| at + 1 == rest.len());
     url.is_empty() || url.strip_prefix("data:").is_some_and(empty)
 }
 
@@ -53,15 +54,24 @@ pub fn favicon(app: &App, url: &str, failed: bool, ink: Color) -> El {
     }
 }
 
+/// How long an icon that failed is left before it is tried again.
+const ICON_AGAIN: i64 = 10_000;
+
 /// Fetches the icons named that are not held or on their way.
 pub fn want_icons<'a>(app: &mut App, urls: impl IntoIterator<Item = &'a str>) {
     for url in urls {
-        if no_icon(url) || web(app).icons.contains_key(url) {
+        let now = calls::now(app);
+        let done = match web(app).icons.get(url) {
+            None => false,
+            Some(Icon::Broken(at)) => now - at < ICON_AGAIN,
+            Some(_) => true,
+        };
+        if no_icon(url) || done {
             continue;
         }
         // Inline, so it is here already: no blink of the fallback before it.
         if let Some(data) = url.strip_prefix("data:") {
-            let icon = data_url(data).map_or(Icon::Broken, |bytes| fetcher().block_on(decoded(bytes)));
+            let icon = data_url(data).map_or(Icon::Broken(now), |bytes| fetcher().block_on(decoded(bytes, now)));
             web(app).icons.insert(url.into(), icon);
             continue;
         }
@@ -70,8 +80,8 @@ pub fn want_icons<'a>(app: &mut App, urls: impl IntoIterator<Item = &'a str>) {
         let url = url.to_string();
         fetcher().spawn(async move {
             let icon = match fetch(&url).await {
-                Some(bytes) => decoded(bytes).await,
-                None => Icon::Broken,
+                Some(bytes) => decoded(bytes, now).await,
+                None => Icon::Broken(now),
             };
             handle.update(move |app, _| drop(web(app).icons.insert(url, icon)));
         });
@@ -109,9 +119,19 @@ async fn fetch(url: &str) -> Option<Vec<u8>> {
 /// What follows `data:`, base64 or percent-encoded.
 fn data_url(data: &str) -> Option<Vec<u8>> {
     let (kind, body) = data.split_once(',')?;
-    if kind.ends_with(";base64") {
-        return base64::engine::general_purpose::STANDARD.decode(body.trim()).ok();
+    let plain = unescaped(body);
+    if !kind.ends_with(";base64") {
+        return Some(plain);
     }
+    // As a browser reads it: escaped or not, padded or not.
+    let lenient = GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent);
+    let packed: Vec<u8> = plain.into_iter().filter(|b| !b.is_ascii_whitespace()).collect();
+    GeneralPurpose::new(&base64::alphabet::STANDARD, lenient)
+        .decode(packed)
+        .ok()
+}
+
+fn unescaped(body: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(body.len());
     let mut rest = body.as_bytes();
     while let Some((&byte, tail)) = rest.split_first() {
@@ -120,10 +140,10 @@ fn data_url(data: &str) -> Option<Vec<u8>> {
         out.push(coded.unwrap_or(byte));
         rest = if coded.is_some() { &tail[2..] } else { tail };
     }
-    Some(out)
+    out
 }
 
-async fn decoded(bytes: Vec<u8>) -> Icon {
+async fn decoded(bytes: Vec<u8>, now: i64) -> Icon {
     let svg = std::str::from_utf8(&bytes).is_ok_and(|s| s.contains("<svg"));
     let drawn = if svg {
         drawn_svg(&bytes, ICON_PX)
@@ -133,7 +153,7 @@ async fn decoded(bytes: Vec<u8>) -> Icon {
     };
     match drawn {
         Some((w, h, rgba)) if w > 0 && h > 0 => Icon::Ready(Pixels::from_rgba(w, h, rgba)),
-        _ => Icon::Broken,
+        _ => Icon::Broken(now),
     }
 }
 
@@ -303,6 +323,8 @@ mod tests {
         for none in ["", "data:,", "data:image/png,"] {
             assert!(no_icon(none), "{none}");
         }
+        // Nothing at all after the colon is broken rather than none.
+        assert!(!no_icon("data:"));
         for some in [
             "data:image/png;base64,AA==",
             "https://a.dev/i.png",
@@ -321,6 +343,13 @@ mod tests {
         );
         assert_eq!(data_url("text/plain,50%").as_deref(), Some(&b"50%"[..]));
         assert_eq!(data_url("nothing"), None);
+        // Escaped, broken across lines or unpadded, as browsers take it.
+        for loose in ["aGk%3D", "aGk", "aG\nk="] {
+            assert_eq!(
+                data_url(&format!("image/png;base64,{loose}")).as_deref(),
+                Some(&b"hi"[..])
+            );
+        }
     }
 
     /// boring-avatars run over the same seeds.
@@ -373,7 +402,7 @@ mod tests {
     fn a_marble_draws() {
         let (w, h, rgba) = drawn_svg(marble("default").as_bytes(), 96).expect("it draws");
         assert_eq!((w, h), (96, 96));
-        let mut inks: Vec<_> = rgba.chunks_exact(4).collect();
+        let mut inks: Vec<_> = rgba.as_chunks::<4>().0.iter().collect();
         inks.sort();
         inks.dedup();
         assert!(inks.len() > 100, "blurred, not flat: {}", inks.len());

@@ -251,7 +251,7 @@ fn address(app: &App, look: &Theme, w: &Web, pane: &Pane, over_page: bool) -> El
         false => look.c.raised,
     };
     let own = || pane.clone();
-    let (bound, typed, pressed, focus, sent, wide) = (own(), own(), own(), own(), own(), own());
+    let (bound, typed, pressed, down, focus, sent, wide) = (own(), own(), own(), own(), own(), own(), own());
     let input = text_input(edit, type_::UI.mono())
         .key(address_key(pane))
         .single_line()
@@ -270,8 +270,9 @@ fn address(app: &App, look: &Theme, w: &Web, pane: &Pane, over_page: bool) -> El
             web(app).set_draft(&typed, Some(now));
         })
         .on_input_key(move |app: &mut App, key, _| {
+            // Escape has nothing to close, and Rune's own would drop what is typed.
             if count == 0 {
-                return false;
+                return key.key == Key::Escape;
             }
             let f = field(app, &pressed);
             match key.key {
@@ -281,6 +282,15 @@ fn address(app: &App, look: &Theme, w: &Web, pane: &Pane, over_page: bool) -> El
                 _ => return false,
             }
             true
+        })
+        // A press that brings the focus takes the whole address. Left to Rune, it
+        // would put the caret down after the focus had selected it.
+        .on_input_press(move |app: &mut App, _, tx: &mut rune::Tx| {
+            let fresh = !field(app, &down).focused;
+            if fresh {
+                tx.focus(address_key(&down), false);
+            }
+            fresh
         })
         .on_focus_change(move |app: &mut App, on, _| {
             let f = field(app, &focus);
@@ -423,12 +433,13 @@ fn profile_menu(app: &App, look: &Theme, w: &Web, session: &str) -> Option<El> {
     let id = format!("browser/{session}/profile");
     float_menu(app, &id, || {
         let item = |id: &str, name: &str| {
-            let (session, pick) = (session.to_string(), id.to_string());
-            Entry::Item(
-                Item::new(name)
-                    .checked(id == value)
-                    .on_select(move |app: &mut App, _| calls::pick_profile(app, &session, &pick)),
-            )
+            let (session, pick, same) = (session.to_string(), id.to_string(), id == value);
+            Entry::Item(Item::new(name).checked(id == value).on_select(move |app: &mut App, _| {
+                // Picked again it would become the task's own pick, over its space's.
+                if !same {
+                    calls::pick_profile(app, &session, &pick);
+                }
+            }))
         };
         let named = state.profiles.iter().map(|p| item(&p.id, &p.name));
         named.chain([item(OWN, "This task")]).collect()

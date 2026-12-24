@@ -246,7 +246,7 @@ pub struct Sizes {
     pub width: TextEdit,
     pub height: TextEdit,
     pub name: TextEdit,
-    pub deleting: bool,
+    pub deleting: Option<String>,
     /// The page's room, which responsive mode shows and keeps.
     pub room: (u32, u32),
 }
@@ -263,7 +263,8 @@ pub enum Ask {
 pub enum Icon {
     Loading,
     Ready(Pixels),
-    Broken,
+    /// And when, for another go.
+    Broken(i64),
 }
 
 #[derive(Default)]
@@ -307,7 +308,7 @@ pub struct Web {
     pub last_poll: u64,
     pub recent: HashMap<String, Vec<Visit>>,
     /// The `session:port` being shared, and whether it waits on a certificate.
-    pub sharing: Option<(String, bool)>,
+    pub sharing: HashMap<String, (String, bool)>,
     pub copied: Option<String>,
     /// The start page's row or button under the pointer.
     pub over: Option<String>,
@@ -318,6 +319,12 @@ pub struct Web {
     pub returned: HashSet<i64>,
     /// The session to show the Browser view of, once the page a link opened is there.
     pub wanted: Option<String>,
+    /// How wide the download's bar has to fill.
+    pub download: f32,
+    /// How many times the profiles and Chromium's state have been told, not asked for.
+    pub heard: (u32, u32),
+    /// Whether the browser last on screen was a new tab.
+    pub typing: bool,
     /// When the timer already running fires, for the marks that run out.
     pub alarm: Option<i64>,
     /// Whether a recording's clock is being drawn again each second.
@@ -696,9 +703,7 @@ impl Web {
     /// responsive mode, which is a pick of its own.
     pub fn set_viewport(&mut self, session: &str, viewport: Option<Viewport>) {
         self.responsive.remove(session);
-        let before = self.viewports.remove(session);
-        // A delete question never carries over to another size.
-        self.sizes.deleting &= before.map(|v| v.preset) == viewport.as_ref().map(|v| v.preset.clone());
+        self.viewports.remove(session);
         if let Some(v) = viewport {
             self.viewports.insert(session.into(), v);
         }

@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use rune::Tx;
+use rune::{El, Tx};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use ui_base::store::time::now_millis;
@@ -259,28 +259,45 @@ pub fn focus_address(app: &App, session: &str, tx: &mut Tx) {
     }
 }
 
+/// Gives the address the keyboard as a new tab comes on screen, by whatever
+/// route. From one new tab to another it stays where it is.
+pub fn typing(w: &Web, session: &str) -> El {
+    let (on, of) = (w.blanks(session).active.is_some(), session.to_string());
+    crate::start::unseen(format!("typing/{on}")).on_mount(move |app: &mut App, tx: &mut Tx| {
+        if std::mem::replace(&mut web(app).typing, on) != on {
+            focus_address(app, &of, tx);
+        }
+    })
+}
+
 /// ⌘W: a blank on screen is dropped, a page is closed.
 pub fn close_shown(app: &mut App, session: &str, tx: &mut Tx) {
     if let Some(id) = web(app).blanks(session).active {
-        return close_blank(app, session, id, true, tx);
+        // The New task page's row keeps nothing to bring back.
+        let remember = app.nav.page == Page::Task;
+        return close_blank(app, session, id, remember, tx);
     }
     if let Some(id) = web(app).active(session).map(|t| t.id) {
         close_page(app, session, id, tx);
     }
 }
 
-/// The last tab gone takes the browser off screen, back to the chat or the
-/// new task. With tabs left, the row moves to the one beside it.
+/// The last page gone takes the browser off screen, to a new tab still in the
+/// row, else back to the chat or the new task. Which tab sat beside the page is
+/// the row's to know.
 pub fn leave_if_empty(app: &mut App, session: &str, tx: &mut Tx) {
     if on_screen(app).is_none_or(|p| p.session != session) {
         return;
     }
     let w = web(app);
-    if w.blanks(session).active.is_some() || w.tabs.get(session).is_none_or(|t| !t.is_empty()) {
+    let reading = w.fetched.contains(session);
+    if w.blanks(session).active.is_some() || w.tabs.get(session).map_or(reading, |t| !t.is_empty()) {
         return;
     }
     if app.nav.page == Page::NewTask {
         app.part_mut::<NewTaskBrowser>().lit = false;
+    } else if let Some(&last) = web(app).blanks(session).ids.last() {
+        pick_blank(app, session, last, tx);
     } else {
         app.act(Action::Show(View::Chat), tx);
     }
@@ -352,7 +369,8 @@ pub fn open_link(app: &mut App, url: &str, tx: &mut Tx) {
             Ok(url) => url,
             // A failed forward has no tab to report in, and the address as
             // written would open this machine's own port.
-            Err(e) => return app.act(Action::Notice(e), tx),
+            Err(e) if on_task(app, &session) => return app.act(Action::Notice(e), tx),
+            Err(e) => return log::warn!("could not reach a link: {e}"),
         };
         let shown = url.clone();
         let browser = pane.session.clone();
@@ -369,13 +387,17 @@ pub fn open_link(app: &mut App, url: &str, tx: &mut Tx) {
     reach(app, Some(&owner), url, land, tx);
 }
 
+fn on_task(app: &App, session: &str) -> bool {
+    app.nav.page == Page::Task && app.nav.session.as_deref() == Some(session)
+}
+
 /// Shows the Browser view a link asked for, once its page is there to light. A
 /// reader who has moved on to another task is left where they are.
 pub fn show_wanted(app: &mut App, tx: &mut Tx) {
     let Some(session) = web(app).wanted.clone() else {
         return;
     };
-    if app.nav.page != Page::Task || app.nav.session.as_deref() != Some(&session) {
+    if !on_task(app, &session) {
         web(app).wanted = None;
         return;
     }
@@ -417,15 +439,16 @@ pub fn owners(app: &App, browser: &str) -> Vec<Owner> {
     [own].into_iter().chain(tasks).collect()
 }
 
-/// A bot's tasks, theirs included, newest first. Empty for a task's own browser.
+/// A bot's tasks, theirs included, newest first (`crewRows`): settled ones and
+/// routines' runs left out. Empty for a task's own browser.
 pub fn tasks_of(app: &App, browser: &str) -> Vec<String> {
     let store = &app.store;
     let Some(bot) = store.session(browser).and_then(|s| store.bot_at(&s.cwd)) else {
         return Vec::new();
     };
-    let mut up: Vec<&str> = store
-        .sessions
-        .iter()
+    let live = || store.sessions.iter().filter(|i| !i.archived && i.routine_run.is_none());
+    let held = |id: &String| store.session(id).is_some_and(|i| !i.archived);
+    let mut up: Vec<&str> = live()
         .filter(|i| store.bot_at(&i.cwd).is_some_and(|b| b.id == bot.id))
         .map(|i| i.session_id.as_str())
         .collect();
@@ -433,12 +456,11 @@ pub fn tasks_of(app: &App, browser: &str) -> Vec<String> {
     let mut at = 0;
     while at < up.len() {
         let parent = up[at];
-        for i in &store.sessions {
-            let child = [&i.parent_session_id, &i.adopted_by]
-                .into_iter()
-                .flatten()
-                .any(|p| p == parent);
-            if child && !i.archived && !up.contains(&i.session_id.as_str()) {
+        for i in live() {
+            // Its parent while that is live, else whoever adopted it.
+            let own = i.parent_session_id.as_ref();
+            let under = own.filter(|p| held(p)).or(i.adopted_by.as_ref()).or(own);
+            if under.is_some_and(|p| p == parent) && !up.contains(&i.session_id.as_str()) {
                 up.push(&i.session_id);
             }
         }
@@ -549,16 +571,17 @@ pub fn open_server(app: &mut App, session: &str, port: u16, browser: &str, tx: &
 /// a failed open does, in `browser`.
 pub fn share(app: &mut App, session: &str, port: u16, browser: &str) {
     let w = web(app);
-    if w.sharing.is_some() {
+    if w.sharing.contains_key(browser) {
         return;
     }
     let key = format!("{session}:{port}");
     w.errors.remove(browser);
-    w.sharing = Some((key.clone(), false));
+    w.sharing.insert(browser.into(), (key.clone(), false));
     let args = json!({ "sessionId": session, "port": port });
+    let of = browser.to_string();
     app.call("share_ready", args.clone(), move |app, reply, _| {
         // A new link waits on its own certificate, a wait of its own.
-        if let Some((at, waits)) = &mut web(app).sharing
+        if let Some((at, waits)) = web(app).sharing.get_mut(&of)
             && *at == key
         {
             *waits = reply == Ok(Value::Bool(false));
@@ -566,7 +589,7 @@ pub fn share(app: &mut App, session: &str, port: u16, browser: &str) {
     });
     let browser = browser.to_string();
     app.call("share_port", args, move |app, reply, _| {
-        web(app).sharing = None;
+        web(app).sharing.remove(&browser);
         if let Err(e) = reply {
             web(app).errors.insert(browser.clone(), error_text(&e));
         }
@@ -726,7 +749,10 @@ pub fn ask_restart(app: &mut App, browser: &str, tab: i64, task: &str, port: u16
             Ok(_) => Ask::Sent,
             Err(e) => Ask::Failed(error_text(&e)),
         };
-        web(app).asked.insert(at, now);
+        // Gone with the page the reader asked from.
+        if let Some(asked) = web(app).asked.get_mut(&at) {
+            *asked = now;
+        }
     });
 }
 
