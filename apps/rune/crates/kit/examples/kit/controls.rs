@@ -130,6 +130,7 @@ fn fields(app: &App) -> El {
         )
         .child(row().gap(12.0).children([
             field("disabled", |i| i.disabled(true)),
+            field("busy", |i| i.busy(true)),
             field("invalid", |i| i.invalid(true)),
             secret,
             field("code", |i| i.center()),

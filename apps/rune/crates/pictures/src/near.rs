@@ -5,6 +5,7 @@
 //! Rune holds the first row in view where it is by itself, and with
 //! `El::scroll_anchor` what is inside a tall row too, so nothing here does.
 
+use dray_core::events::AgentEvent;
 use rune::{El, Tx};
 use ui_base::App;
 
@@ -24,6 +25,17 @@ pub struct Root(pub(crate) String);
 impl Root {
     pub fn new(key: impl Into<String>) -> Root {
         Root(key.into())
+    }
+
+    /// The scroller `session`'s chat is read in, for a row that isn't the chat's own.
+    pub fn chat(session: &str) -> Root {
+        Root(format!("chat-{session}"))
+    }
+
+    /// What a row for `event` of `session` is read in. `None` for a subagent's:
+    /// its tab shows with the chat hidden, and has no scroller to watch.
+    pub fn of(session: &str, event: &AgentEvent) -> Option<Root> {
+        event.subagent.is_none().then(|| Root::chat(session))
     }
 }
 

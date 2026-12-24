@@ -3006,6 +3006,7 @@ dependencies = [
  "ui-base",
  "ui-settings-rows",
  "ui-signin",
+ "ui-vault",
 ]
 
 [[package]]
@@ -3018,6 +3019,7 @@ dependencies = [
  "serde_json",
  "ui-base",
  "ui-settings-rows",
+ "ui-vault",
 ]
 
 [[package]]
@@ -3077,7 +3079,6 @@ dependencies = [
 name = "part-bot-panel"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "log",
  "part-runs",
  "rune",
@@ -3433,6 +3434,7 @@ dependencies = [
  "ui-icons",
  "ui-signin",
  "ui-store",
+ "ui-vault",
 ]
 
 [[package]]
@@ -3522,6 +3524,7 @@ dependencies = [
  "ui-base",
  "ui-plugins",
  "ui-settings-rows",
+ "ui-vault",
 ]
 
 [[package]]
@@ -3536,6 +3539,7 @@ dependencies = [
  "ui-base",
  "ui-plugins",
  "ui-settings-rows",
+ "ui-vault",
 ]
 
 [[package]]
@@ -3689,7 +3693,8 @@ dependencies = [
  "serde_json",
  "ui-base",
  "ui-code",
- "ui-open-with",
+ "ui-markdown",
+ "ui-pictures",
 ]
 
 [[package]]
@@ -3703,6 +3708,7 @@ dependencies = [
  "serde_json",
  "ui-base",
  "ui-issues",
+ "ui-vault",
 ]
 
 [[package]]
@@ -3712,8 +3718,12 @@ dependencies = [
  "chrono",
  "rune",
  "serde_json",
+ "ui-attachments",
  "ui-base",
+ "ui-issues",
  "ui-markdown",
+ "ui-pictures",
+ "ui-text",
  "ui-turns",
 ]
 
@@ -6129,6 +6139,7 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-pictures",
  "ui-text",
 ]
 
@@ -6154,6 +6165,7 @@ dependencies = [
  "ui-theme",
  "ui-turns",
  "ui-wire",
+ "unicode-segmentation",
  "uuid",
 ]
 
@@ -6353,6 +6365,7 @@ dependencies = [
  "base64",
  "dray",
  "rune",
+ "serde_json",
  "tokio",
  "ui-base",
  "ui-text",
@@ -6402,6 +6415,7 @@ dependencies = [
  "serde",
  "serde_json",
  "ui-base",
+ "ui-vault",
 ]
 
 [[package]]

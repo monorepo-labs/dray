@@ -7,7 +7,7 @@ pub mod island;
 pub mod labs;
 mod rows;
 
-use rune::{El, Tx};
+use rune::{El, KeyEvent, Tx};
 use ui_base::{App, Part, Place};
 
 pub struct SettingsExtras;
@@ -19,6 +19,11 @@ impl Part for SettingsExtras {
 
     fn focus(&self, focused: bool, app: &mut App, _: &mut Tx) {
         island::window_focus(app, focused);
+    }
+
+    /// The screenshot key being recorded, ahead of the shortcuts it may be one of.
+    fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        island::record_key(app, key, tx)
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {

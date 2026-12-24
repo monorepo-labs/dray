@@ -9,6 +9,21 @@ pub struct FieldState {
     pub focused: bool,
     pub invalid: bool,
     pub disabled: bool,
+    /// Drawn as `disabled` is, but still in reach. See [`busy_field`].
+    pub busy: bool,
+}
+
+/// `input.tsx`'s `busy`: holds a field while what it says is sent. It is read-only,
+/// since a disabled field drops focus. A web field shows no caret then.
+pub fn busy_field(field: El, busy: bool) -> El {
+    if !busy {
+        return field;
+    }
+    field
+        .read_only(true)
+        .busy(true)
+        .caret_color(Color::TRANSPARENT)
+        .cursor(Cursor::NotAllowed)
 }
 
 /// `inputClassName`: the box alone, for a caller whose field is not a plain [`input`].
@@ -20,7 +35,7 @@ pub fn input_box(look: &Look, key: &str, state: FieldState, field: El) -> El {
         _ if state.focused => (c.ring, fade(c.ring, 0.5)),
         _ => (c.input, fade(c.ring, 0.5)),
     };
-    let fill = match (look.dark, state.disabled) {
+    let fill = match (look.dark, state.disabled || state.busy) {
         (true, false) => fade(c.input, 0.3),
         (true, true) => fade(c.input, 0.8),
         (false, false) => Color::TRANSPARENT,
@@ -44,7 +59,11 @@ pub fn input_box(look: &Look, key: &str, state: FieldState, field: El) -> El {
     } else {
         e.focus_within_ring(3.0, 0.0, ring)
     };
-    if state.disabled { e.inert().opacity(0.5) } else { e }
+    match (state.disabled, state.busy) {
+        (true, _) => e.inert().opacity(0.5),
+        (_, true) => e.cursor(Cursor::NotAllowed).opacity(0.5),
+        _ => e,
+    }
 }
 
 /// `input.tsx`: a single-line field.
@@ -63,6 +82,7 @@ pub struct Input<'a> {
     plain: bool,
     invalid: bool,
     disabled: bool,
+    busy: bool,
     read_only: bool,
     secure: bool,
 }
@@ -86,6 +106,7 @@ impl<'a> Input<'a> {
             plain: false,
             invalid: false,
             disabled: false,
+            busy: false,
             read_only: false,
             secure: false,
         }
@@ -115,7 +136,7 @@ impl<'a> Input<'a> {
         self
     }
 
-    /// `bg-*`. Only light mode shows it: the faint fills of dark and disabled outrank a class.
+    /// `bg-*`. Only light mode shows it, a busy field's too: the faint fills of dark and disabled outrank a class.
     pub fn fill(mut self, fill: Color) -> Self {
         self.fill = Some(fill);
         self
@@ -142,6 +163,12 @@ impl<'a> Input<'a> {
     /// Half as strong, and out of reach.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Drawn as disabled is while what it says is sent, and keeps focus.
+    pub fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
         self
     }
 
@@ -178,7 +205,7 @@ impl<'a> Input<'a> {
         if self.secure {
             field = field.secure();
         }
-        let field = wire(field);
+        let field = busy_field(wire(field), self.busy);
         if self.plain {
             return row().key(self.key).items_center().child(field);
         }
@@ -187,6 +214,7 @@ impl<'a> Input<'a> {
             focused: self.edit.focused,
             invalid: self.invalid,
             disabled: self.disabled,
+            busy: self.busy,
         };
         let e = input_box(look, &self.key, state, field)
             .h(self.height)

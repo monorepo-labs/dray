@@ -4,20 +4,19 @@ use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
 use rune::{
-    ChordMod, El, Icon, KeyEvent, Mods, ScrollPos, ScrollSpec, Side, Span, TextEdit, Tx, col, el, icon, row, text,
-    text_input,
+    El, Icon, KeyEvent, Mods, ScrollPos, ScrollSpec, Side, Span, TextEdit, Tx, col, el, icon, row, text, text_input,
 };
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant, grow, kbd};
 use ui_base::store::Read;
 use ui_base::store::order::Stage;
-use ui_base::{Action, App, Page, Shortcut, chord, fade, keycaps, pressed, radius, type_};
+use ui_base::{Action, App, DigitRow, Page, Shortcut, chord, fade, keycaps, pressed, radius, type_};
 
 use crate::marks::working_under;
 use crate::row::{Spot, TITLE, draft, draft_key, facts, offline, row_key, session};
 use crate::runs::{Run, count, drafts_shown, query, runs, settled_shown, step, task_runs, window};
 use crate::scope::{LOCAL, Scope, server_of, sole_server};
-use crate::{State, current, filter, jump, open_draft, state, watch};
+use crate::{State, current, filter, open_draft, state, watch};
 
 /// Rows the settled list opens at, and how many more each time its end is near.
 const STEP: usize = 40;
@@ -416,12 +415,13 @@ fn hints(app: &App, settled: bool) -> Vec<El> {
     // With nothing selected both arrows land on the newest, so there is one to offer.
     let both = [Shortcut::SessionPrev, Shortcut::SessionNext];
     let steps = if selected { &both[..] } else { &both[1..] };
-    let digits = jump::caps(app);
+    let digits = app.digit_mods(DigitRow::SessionJump).caps();
+    let digits = digits.into_iter().chain(["1–0"]).map(|cap| vec![cap.to_string()]);
     let mut out = vec![
         line()
             .child(caps(app, steps))
             .child(grow())
-            .child(cap_group(app, &digits.into_iter().map(|c| vec![c]).collect::<Vec<_>>())),
+            .child(cap_group(app, &digits.collect::<Vec<_>>())),
     ];
     if settled {
         return out;
@@ -591,7 +591,7 @@ pub fn left_walk(app: &mut App, to: Option<&str>) {
 fn chord_held(app: &App, held: Mods) -> bool {
     [Shortcut::SessionPrev, Shortcut::SessionNext].into_iter().any(|s| {
         chord(app, s).is_some_and(|c| {
-            let own = [c.has(ChordMod::Primary), c.has(ChordMod::Shift), c.has(ChordMod::Alt)];
+            let own = [c.meta, c.shift, c.alt];
             own.contains(&true) && own == [held.cmd, held.shift, held.alt]
         })
     })
@@ -679,6 +679,7 @@ pub fn dev_badge(app: &App) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use rune::{Cx, Env, Runtime};
+    use ui_base::fixture;
 
     use super::*;
     use ui_base::json;
@@ -808,6 +809,16 @@ mod tests {
         }
         app.open("a");
         assert!(!app.store.unread("a"));
+    }
+
+    #[test]
+    fn the_digits_count_the_bots_then_only_what_the_filter_shows() {
+        let mut app = crate::filter::tests::app();
+        let all = ordered(&app);
+        assert_eq!(all[0], "bot-chat");
+        app.prefs.set(crate::scope::FILTER, fixture::DRAY);
+        let shown = ordered(&app);
+        assert!(shown.len() < all.len() && !shown.contains(&"site".to_string()));
     }
 
     /// The search field over a control that takes the focus from it.

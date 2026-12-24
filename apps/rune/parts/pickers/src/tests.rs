@@ -144,7 +144,7 @@ fn letter(c: &str) -> KeyEvent {
 
 fn press(app: &mut App, key: &KeyEvent) -> bool {
     let mut tx = Tx::default();
-    Pickers.key_first(key, app, &mut tx) || Pickers.key(key, app, &mut tx)
+    Pickers.key(key, app, &mut tx)
 }
 
 fn back_tab() -> KeyEvent {

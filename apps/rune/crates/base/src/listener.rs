@@ -36,9 +36,4 @@ impl App {
 
 pub(crate) fn hearing(host: Host<App>) -> Host<App> {
     host.on_ime(|app, ime, tx| app.heard(Heard::Ime(ime), tx))
-        .on_modifiers(|app, mods, tx| {
-            app.modifiers(mods);
-            app.hover_mods(crate::hover::is_mod(mods));
-            app.heard(Heard::Mods(mods), tx);
-        })
 }
