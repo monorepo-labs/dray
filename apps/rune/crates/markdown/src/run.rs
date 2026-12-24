@@ -25,6 +25,8 @@ pub struct Ink {
     pub lift: f32,
     /// A URL written out, which breaks wherever the line ends.
     pub breaks: bool,
+    /// White space stays as it was typed (`whitespace-pre-wrap`).
+    pub keeps: bool,
     pub align: Align,
 }
 
@@ -41,6 +43,7 @@ impl Ink {
             code: false,
             lift: 0.0,
             breaks: false,
+            keeps: false,
             align: Align::Start,
         }
     }
@@ -82,11 +85,11 @@ impl Run {
         self.text.len()
     }
 
-    /// Adds `text` with its white space collapsed, as a page's is.
+    /// Adds `text`, its white space collapsed as a page's is unless `ink` keeps it.
     pub fn push(&mut self, text: &str, ink: &Ink) {
         let start = self.at();
         for c in text.chars() {
-            if matches!(c, ' ' | '\n' | '\t' | '\r' | '\u{c}') {
+            if !ink.keeps && matches!(c, ' ' | '\n' | '\t' | '\r' | '\u{c}') {
                 if std::mem::take(&mut self.inked) {
                     self.text.push(' ');
                 }
@@ -173,6 +176,13 @@ impl Run {
         self.uncopied.into_iter().fold(text, |e, range| e.uncopied(range))
     }
 
+    /// Underlines everything since `start` in `color`.
+    pub fn underline(&mut self, start: usize, color: Color) {
+        // CSS counts its 2px from the baseline, Rune from the font's own line.
+        let line = TextDecoration::underline(start..self.at()).color(color).offset(0.5);
+        self.lines.push(line);
+    }
+
     /// Makes everything since `start` pressable, and underlines it as `line` says.
     pub fn link(&mut self, start: usize, id: String, help: Option<String>, line: Underline) {
         let range = start..self.at();
@@ -184,11 +194,7 @@ impl Run {
             link = link.help(help);
         }
         match line {
-            Underline::Always(color) => {
-                // CSS counts its 2px from the baseline, Rune from the font's own line.
-                self.lines
-                    .push(TextDecoration::underline(range).color(color).offset(0.5));
-            }
+            Underline::Always(color) => self.underline(start, color),
             Underline::OnHover(color) => link = link.hover(LinkPaint::new().underline(color)),
             Underline::Never => {}
         }
@@ -249,6 +255,14 @@ impl Run {
         let slots: Vec<_> = self.slots.iter().map(|s| (s.at.min(text.len()), s.room)).collect();
         let (width, _) = measure_inline_with(&text, &spans, &slots, font, None, RichLayoutOptions::default());
         width + 12.0 * self.boxes.len() as f32
+    }
+
+    /// How tall it is, wrapped at `width`.
+    pub fn height(&self, font: TextStyle, width: f32) -> f32 {
+        let (text, spans) = self.drawn();
+        let slots: Vec<_> = self.slots.iter().map(|s| (self.faced(s.at), s.room)).collect();
+        let options = RichLayoutOptions::default().wrap_anywhere();
+        measure_inline_with(&text, &spans, &slots, font, Some(width), options).1
     }
 
     /// The text as an element, with whatever its links do still to be said.
