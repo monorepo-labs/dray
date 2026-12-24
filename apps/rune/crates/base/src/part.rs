@@ -460,12 +460,6 @@ pub trait Part: Sync {
         host
     }
 
-    /// Something changed, before the frame that shows it. Answer true to draw
-    /// what you changed. It runs often: compare, then act.
-    fn tick(&self, app: &mut App, tx: &mut Tx) -> bool {
-        false
-    }
-
     /// Answers a command that never reaches the server, as Tauri's own do in
     /// the React app. `None` where it is not this part's.
     fn answer(&self, cmd: &str, args: &Value, app: &mut App) -> Option<Work> {
@@ -508,6 +502,14 @@ pub trait Part: Sync {
     /// One event from the server, after the store has folded it in, or one this
     /// machine raised with [`App::emit`].
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}
+
+    /// Before each frame, with the window's clock in seconds, which a snapshot
+    /// steps by hand. For what moves by itself: `tx.wake_after(Duration::ZERO)`
+    /// asks for the next frame, a longer wait for a later one. Also where to act on
+    /// what changed: it runs often, so compare first. Answer true to redraw.
+    fn frame(&self, clock: f64, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
 
     /// One of the store's own reads landed: a reconnect brings its lists and
     /// transcripts as replies, which are no event.

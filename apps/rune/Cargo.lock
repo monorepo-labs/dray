@@ -2707,9 +2707,11 @@ dependencies = [
 name = "part-breaks"
 version = "0.1.0"
 dependencies = [
+ "dray",
+ "libc",
  "rune",
- "serde_json",
  "ui-base",
+ "ui-breaks",
 ]
 
 [[package]]
@@ -5410,6 +5412,15 @@ dependencies = [
  "ui-turns",
  "ui-wire",
  "uuid",
+]
+
+[[package]]
+name = "ui-breaks"
+version = "0.1.0"
+dependencies = [
+ "rune",
+ "serde_json",
+ "ui-base",
 ]
 
 [[package]]
