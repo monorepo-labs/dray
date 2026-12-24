@@ -20,6 +20,7 @@ mod picker;
 mod rail;
 mod reorder;
 mod search;
+mod shimmer;
 mod tabs;
 mod typing;
 
@@ -30,13 +31,14 @@ pub use chip::{ChipTask, opens_menu, task_chip, task_chip_menu};
 pub use confetti::{Paper, burst_confetti, confetti_layer};
 pub use dialog::Dialog;
 pub use field::{FieldState, input, input_box, kbd, spinner, switch};
-pub use list::{Folds, ListGroup, divider, empty, group_header, list_row};
+pub use list::{Folds, ListGroup, divider, empty, fold_heading, group_header, list_row, section_heading};
 pub use menu::{At, Entry, Item, Menu, menu_trigger, menus_close_on_blur};
 pub use pick::{PickOption, Repo, RepoMenu, pick_target, pick_target_menu};
 pub use picker::{Picker, PickerGroup, PickerRow, step};
 pub use rail::{rail_pop, rail_trigger};
 pub use reorder::{Axis, Drags, Move, Reorder};
 pub use search::{Debounced, SEARCH_DEBOUNCE, debounce, page_search, select_page_search};
+pub use shimmer::shimmer;
 pub use tabs::{pill_segmented, segmented, tab_button};
 pub use typing::{RENEW, Typing};
 

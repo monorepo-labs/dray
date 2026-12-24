@@ -467,7 +467,7 @@ Files: `components/RightPanel.tsx` `components/MorePanel.tsx` `components/PlanPa
 
 `parts/runs` · needs `turns` · [cases](port/right-panel.md) · 506 lines
 
-Subagents and background tasks: the list, one run read in a tab, stop and stop all.
+Subagents and background tasks: the list, one run read in a tab, stop and stop all. **Done.** Which are open is `app.runs`: its `tabs(session)` and `lit(session)` are for the titlebar, `app.close_run` for their ✕. The chat opens one with `Action::OpenRun`, More draws the list as `Place::More(More::Runs, id)`, and a bot's Tasks tab draws rows as `Place::RunRow` under `kit::fold_heading`. A tab's prompts and replies ask `Place::Work` and are drawn plainly until something answers.
 
 Files: `components/SubagentPanel.tsx` `components/SubagentView.tsx`
 
