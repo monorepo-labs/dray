@@ -227,7 +227,7 @@ Files: `components/AgentSignIn.tsx` `components/settings/SignInMethod.tsx` `hook
 
 `crates/vault` · needs `kit-controls` `wire` · [cases](port/secrets.md) · 400 lines
 
-The vault's state on each server and its unlock form.
+The vault's state on each server and its unlock form. **Done.** `Vaults` is a part that listens; `unlock_card` and `unlock_form` are drawn by whoever holds the place (`secrets`, `bot-tasks`, `servers`). Two stand-ins: `src/machines.rs` until `machines` lands, and `seal_from` does not wake a stopped sandbox until `cloud` does.
 
 Files: `components/chat/VaultUnlock.tsx` `lib/serverSecrets.ts` `lib/serverVault.ts`
 
