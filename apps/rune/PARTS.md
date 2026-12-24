@@ -601,7 +601,9 @@ Files: `components/SubagentPanel.tsx` `components/SubagentView.tsx`
 
 `parts/changes` · needs `code` `prs` · [cases](port/changes.md) · 1,760 lines
 
-The Diff view and the panel's changes. Its diffs are `ui_code::diff_view(…).pane(split)`.
+The Diff view and the panel's changes. **Done**. Its diffs are `ui_code::diff_view`: `.pane(split)` in the view, `.bare()` in the panel, whose list frames its own rows. A bot row's Diff tab is the view keyed `pick:<tab>:<session>`, led by `Place::PickHead`. React hides these screens and here one that is left is gone, so each remembers its scroll. The panel reads only while `nav.panel` is Changes, and the store finds the turns above the held ones (`watch_writes`, `older_writes`).
+
+For `splits`: ⌘⇧←/→ goes to the Diff views on screen first, so Files or a doc beside one never steps, where React steps every view up.
 
 Files: `components/ChangesPanel.tsx` `components/changes/ChangesView.tsx` `components/changes/CommitMessage.tsx` `components/changes/DiffPane.tsx` `components/changes/FileList.tsx` `components/changes/HistoryList.tsx` `components/changes/Note.tsx` `hooks/useChanges.ts` `hooks/useRepo.ts` `lib/changes.ts` `lib/commit.ts`
 
