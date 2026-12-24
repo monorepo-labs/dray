@@ -346,12 +346,12 @@ pub fn page(app: &App) -> Option<El> {
 pub fn hold(app: &mut App, step: Step) {
     go(app, step);
     advance(app, 9.0);
-    flow(app).held = true;
 }
 
-/// Moves a held flow `secs` on.
+/// Moves the flow `secs` on, and keeps it there.
 pub fn advance(app: &mut App, secs: f64) {
     let it = flow(app);
+    it.held = true;
     // The frame it all sets off on, then the one asked for.
     let now = it.clock;
     it.tick(now, false);
