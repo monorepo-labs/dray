@@ -14,7 +14,7 @@ use std::time::Duration;
 use serde::Serialize;
 use ts_rs::TS;
 
-use crate::agent_updates::{check_agent_updates, update_agent, AgentUpdate};
+use crate::agent_updates::{check_agent_updates, run_update, AgentUpdate};
 use crate::harness::Harness;
 
 /// Late enough that a server just installed has heard the app's switch, which
@@ -74,7 +74,7 @@ fn lock<T>(held: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// `harness` kept from starting a turn while its files are overwritten.
-struct Hold(Harness);
+pub(crate) struct Hold(Harness);
 
 impl Hold {
     /// `None` while a turn runs. Held before the look, so a send landing in
@@ -103,6 +103,21 @@ pub async fn wait_out_update(harness: Harness) {
     while lock(&HELD).contains(&harness) {
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
+}
+
+/// Holds sends to `harness` for an update asked for outside a round,
+/// once no turn runs on it. The app holds its own Send meanwhile, but a phone,
+/// a bot or a routine sends too. Nothing for one that installs beside.
+pub(crate) async fn hold_sends(harness: Harness) -> Option<(tokio::sync::MutexGuard<'static, ()>, Hold)> {
+    while overwrites_in_place(harness) {
+        let turn = TURN.lock().await;
+        if let Some(hold) = Hold::take(harness).await {
+            return Some((turn, hold));
+        }
+        drop(turn);
+        tokio::time::sleep(IDLE_POLL).await;
+    }
+    None
 }
 
 /// Checks and updates this server's agents every six hours, for its life.
@@ -164,7 +179,7 @@ fn answer(update: &AgentUpdate, outcome: AgentOutcome, error: Option<String>) ->
 
 async fn attempt(update: &AgentUpdate) -> AgentRun {
     lock(&TRIED).insert(update.harness, update.latest.clone());
-    match update_agent(update.harness).await {
+    match run_update(update.harness).await {
         Ok(None) => answer(update, AgentOutcome::Updated, None),
         Ok(Some(_)) => answer(update, AgentOutcome::Failed, Some("the version did not change".into())),
         Err(e) => answer(update, AgentOutcome::Failed, Some(e)),

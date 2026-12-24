@@ -102,6 +102,11 @@ pub struct AppSettings {
     /// and tells every server on each connect; on until it has.
     #[serde(default = "enabled_by_default")]
     pub auto_update_agents: bool,
+    /// Fields a newer build wrote, carried back untouched: `SessionIndexItem`'s
+    /// own `unknown` bargain, since this file is rewritten whole too.
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub unknown: serde_json::Map<String, serde_json::Value>,
 }
 
 /// The transcription picks. Model and device mean "not chosen" when absent.
@@ -129,6 +134,11 @@ pub struct TranscriptionSettings {
     /// `None` is this machine, and so is an id no server answers to any more.
     #[serde(default)]
     pub server: Option<String>,
+    /// Fields a newer build wrote, carried back untouched: `SessionIndexItem`'s
+    /// own `unknown` bargain, since this file is rewritten whole too.
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub unknown: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Default for TranscriptionSettings {
@@ -138,6 +148,7 @@ impl Default for TranscriptionSettings {
             device: None,
             mute_while_recording: enabled_by_default(),
             server: None,
+            unknown: Default::default(),
         }
     }
 }
@@ -163,6 +174,7 @@ impl Default for AppSettings {
             sandbox_sizes: Default::default(),
             prompt_suggestions: enabled_by_default(),
             auto_update_agents: enabled_by_default(),
+            unknown: Default::default(),
         }
     }
 }
@@ -319,6 +331,23 @@ mod tests {
         assert!(read_from(&dir).await.is_err());
     }
 
+    /// After going back a version, or while the last one's server finishes a
+    /// turn: this build rewrites the file and must not reset what it can't name.
+    #[tokio::test]
+    async fn a_rewrite_keeps_what_a_newer_build_wrote() {
+        let dir = tempdir();
+        std::fs::write(path_in(&dir), r#"{"fromLater":{"on":false},"transcription":{"voice":"alfie"}}"#).unwrap();
+
+        let mut settings = read_from(&dir).await.unwrap();
+        settings.remote_access = true;
+        write_to(&dir, &settings).await.unwrap();
+
+        let written: serde_json::Value = serde_json::from_slice(&std::fs::read(path_in(&dir)).unwrap()).unwrap();
+        assert_eq!(written["fromLater"], serde_json::json!({ "on": false }));
+        assert_eq!(written["transcription"]["voice"], "alfie");
+        assert_eq!(written["remoteAccess"], true);
+    }
+
     #[tokio::test]
     async fn round_trips() {
         let dir = tempdir();
@@ -337,6 +366,7 @@ mod tests {
             sandbox_sizes: [("agent37".to_string(), "4cpu-16gb".to_string())].into(),
             prompt_suggestions: false,
             auto_update_agents: false,
+            unknown: Default::default(),
         };
 
         write_to(&dir, &off).await.unwrap();

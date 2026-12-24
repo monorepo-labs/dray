@@ -18,7 +18,7 @@
 //! it on connect.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -247,13 +247,21 @@ async fn read_legacy() -> Vec<(String, String)> {
 /// does not scrub a disk block or a snapshot already taken of it.
 async fn migrate() -> Result<()> {
     let legacy = read_legacy().await;
-    let root = dir(None).await?;
+    dir(Some("vault")).await?;
+    migrate_in(&dir(None).await?, legacy, vault::seal).await
+}
+
+async fn migrate_in(root: &Path, legacy: Vec<(String, String)>, seal: impl Fn(&str, &[u8]) -> Result<Vec<u8>>) -> Result<()> {
+    let saved_at = |path: PathBuf| async move { tokio::fs::metadata(path).await.ok()?.modified().ok() };
     for (name, value) in legacy {
-        // A secret saved since in the vault is newer than its plain copy.
-        if !sealed_path(&name).await?.exists() {
-            write_saved(&name, &value).await?;
+        let (plain, sealed) = (root.join("saved").join(&name), root.join("vault").join(&name));
+        // The newer copy wins: the vault's where it was saved since, the plain
+        // one where the reader went back to an older build and saved it there.
+        let sealed_at = saved_at(sealed.clone()).await;
+        if sealed_at.is_none() || saved_at(plain.clone()).await > sealed_at {
+            write_private(sealed, seal(&name, value.as_bytes())?).await?;
         }
-        tokio::fs::remove_file(root.join("saved").join(&name)).await?;
+        tokio::fs::remove_file(plain).await?;
     }
     let _ = tokio::fs::remove_dir(root.join("saved")).await;
     Ok(())
@@ -2538,6 +2546,33 @@ async fn answer_relayed(chat: &str, mut cards: Vec<Answered>, passphrase: Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn moving_plain_secrets_into_the_vault_keeps_the_newer_value() {
+        let root = std::env::temp_dir().join(format!("dray-migrate-{}", uuid::Uuid::now_v7()));
+        let seal = |_: &str, value: &[u8]| Ok([b"sealed ", value].concat());
+        let put = |path: &str, text: &str, secs: u64| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            std::fs::File::options().write(true).open(&path).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs)).unwrap();
+        };
+        // Saved here, then again after going back to a build without the vault.
+        put("vault/AGAIN", "sealed old", 100);
+        put("saved/AGAIN", "new", 200);
+        put("saved/SINCE", "old", 100);
+        put("vault/SINCE", "sealed new", 200);
+        put("saved/ONLY", "one", 100);
+        let legacy = [("AGAIN", "new"), ("SINCE", "old"), ("ONLY", "one")].map(|(n, v)| (n.to_string(), v.to_string()));
+        migrate_in(&root, legacy.into(), seal).await.unwrap();
+
+        let vault = |name: &str| std::fs::read_to_string(root.join("vault").join(name)).unwrap();
+        assert_eq!(vault("AGAIN"), "sealed new");
+        assert_eq!(vault("SINCE"), "sealed new");
+        assert_eq!(vault("ONLY"), "sealed one");
+        assert!(!root.join("saved").exists(), "no plain copy is left");
+        std::fs::remove_dir_all(&root).ok();
+    }
 
     #[test]
     #[cfg(any(feature = "serve", feature = "desktop"))]
