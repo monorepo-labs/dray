@@ -106,10 +106,9 @@ impl Part for NewTask {
                 state::sending(app, send);
                 return true;
             }
-            Action::SendEnded(send, made) => {
-                state::sent(app, send, *made, tx);
-                return true;
-            }
+            // Heard, never taken: the composer has its own half to do.
+            Action::PromptSent(prompt) => state::sent(app, prompt.id.as_deref(), true, tx),
+            Action::GiveBack(back) => state::sent(app, back.prompt.id.as_deref(), false, tx),
             Action::PickProject(path) => {
                 state::select(app, path.clone());
                 state::settle(app);
