@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use rune::{El, ScrollPos, ScrollSpec, Tx, col, memo, text};
 use ui_base::store::files::{FileState, OpenFile};
+use ui_base::store::place::{qualify, server_of};
 use ui_base::theme::ScrollBar;
 use ui_base::{Action, App, Page, View, shell, type_};
 use ui_docs::{Doc, Mode, files_key};
@@ -21,7 +22,9 @@ const MAX_DOC: usize = 1 << 20;
 /// Where the file in front is scrolled to, by files key, with the file and mode
 /// that was. Rune forgets it with the box, and React only hides the view.
 #[derive(Clone, Default)]
-struct Kept(Rc<RefCell<HashMap<String, (String, [f32; 2])>>>);
+struct Kept(Rc<RefCell<Spots>>);
+
+type Spots = HashMap<String, (String, [f32; 2])>;
 
 pub fn init(app: &mut App) {
     app.part_mut::<Kept>();
@@ -130,7 +133,7 @@ pub fn follow(files: &str, path: &str, url: &str) -> Option<Action> {
     };
     let folder = path.rsplit_once('/').map_or("", |(dir, _)| dir);
     let path = match to.path.starts_with('/') {
-        true => normalize_path(&to.path),
+        true => qualify(&normalize_path(&to.path), server_of(path)),
         false => normalize_path(&format!("{folder}/{}", to.path)),
     };
     Some(Action::OpenFile {

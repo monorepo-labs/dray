@@ -336,5 +336,10 @@ mod in_files {
         assert_eq!(to("/etc/hosts"), "/etc/hosts");
         assert_eq!(to("https://drayhq.com"), "https://drayhq.com");
         assert_eq!(to("#top"), "None");
+
+        let remote = file::follow(S, "dray://vps/r/A.md", "/r/B.md");
+        assert!(matches!(remote, Some(Action::OpenFile { path, .. }) if path == "dray://vps/r/B.md"));
+        let beside = file::follow(S, "dray://vps/r/A.md", "../B.md");
+        assert!(matches!(beside, Some(Action::OpenFile { path, .. }) if path == "dray://vps/B.md"));
     }
 }

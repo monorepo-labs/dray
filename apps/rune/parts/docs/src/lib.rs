@@ -9,6 +9,7 @@ mod panel;
 
 use rune::{El, KeyEvent, Tx, el, row};
 use serde_json::Value;
+use ui_base::store::place::qualify;
 use ui_base::{Action, App, FileAsk, Page, PanelTab, Part, Place, Shortcut, TabFacts, View, pressed};
 use ui_docs::{Body, Mode, files_key};
 use ui_text::markdown::is_markdown_path;
@@ -98,7 +99,9 @@ impl Part for Docs {
         match action {
             // A link ending in a slash names a folder, which `files` opens.
             Action::OpenFile { session, path, .. } if is_markdown_path(path) && !file::in_files(app, session) => {
-                ui_docs::open_doc(app, session, path, tx);
+                // An agent names its own machine's paths.
+                let path = qualify(path, app.store.server_of(session));
+                ui_docs::open_doc(app, session, &path, tx);
                 true
             }
             Action::RefreshPanel(PanelTab::Docs) => {
