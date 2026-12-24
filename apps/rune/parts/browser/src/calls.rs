@@ -2,8 +2,8 @@
 //! session's server (dev servers, sharing), and of the rest of the app.
 //!
 //! The engine answers the same commands, and raises the same events, as the
-//! Tauri app's does. Until it lands they fail as an unknown command, and a link
-//! goes to the system's browser.
+//! Tauri app's does. A build without one refuses them, and a link goes to the
+//! system's browser.
 
 use std::cmp::Reverse;
 use std::rc::Rc;

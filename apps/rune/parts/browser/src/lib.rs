@@ -10,6 +10,7 @@ mod engine;
 mod hosting;
 mod icons;
 mod marks;
+mod page_menu;
 #[cfg(test)]
 mod pane_tests;
 pub mod prompts;
@@ -60,7 +61,10 @@ impl Part for Browser {
             Place::WebPage(session, tab) => engine::view(app, session, tab),
             Place::Page(Page::NewTask) => Some(pane(app, &main(calls::new_task_browser(app)?))),
             Place::SettingsTab("browser") => Some(settings::tab(app)),
-            Place::Overlay => Some(watchers(app)),
+            Place::Overlay => {
+                page_menu::float(app);
+                Some(watchers(app))
+            }
             _ => None,
         }
     }
@@ -166,6 +170,7 @@ impl Part for Browser {
 
     fn frame(&self, _: f64, app: &mut App, _: &mut Tx) -> bool {
         engine::frame(app);
+        page_menu::tidy(app);
         false
     }
 

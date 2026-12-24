@@ -33,11 +33,11 @@ use serde_json::{Value, json};
 use ui_base::dray_core::store::home_override;
 use ui_base::pages::{Done, Lent, Said, Size};
 use ui_base::{App, Chromium};
-use ui_pages::browser_pane::BrowserHost;
+use ui_pages::browser_pane::{BrowserHost, PageContextMenu};
 use ui_pages::{Event, Pages};
 
 use crate::calls::web;
-use crate::prompts;
+use crate::{page_menu, prompts};
 use strip::{Seen, Tab, TabInfo, Tabs};
 
 pub use answer::{answer, close_session};
@@ -243,6 +243,7 @@ fn look(app: &mut App, tx: &mut Tx) -> bool {
     let profiles = std::mem::take(&mut engine.profiles_moved).then(|| json!(profiles::read()));
     engine.tick();
     let asked = engine.asked();
+    let menu = engine.menu();
     let focus = engine.focus.take();
     engine.copies(tx);
     if came {
@@ -260,6 +261,10 @@ fn look(app: &mut App, tx: &mut Tx) -> bool {
         app.emit("browser_profiles", profiles, tx);
     }
     moved |= prompts::told(app, asked, tx);
+    if let Some((asked, at)) = menu {
+        page_menu::open(app, asked, at);
+        moved = true;
+    }
     if came && let Some(engine) = app.part_mut::<Kept>().0.take() {
         app.lend_browser(engine, tx);
     }
@@ -320,6 +325,26 @@ pub fn reply(app: &mut App, tab: i64, say: impl FnOnce(&mut BrowserHost, u64) ->
             engine.focus = Some(Focus::Page(id));
         }
         engine.soon();
+    }
+}
+
+/// Whether what a page copies goes through the app's own clipboard.
+pub fn keeps_clipboard(app: &App) -> bool {
+    find(app).is_some_and(|e| e.pages.host().uses_host_clipboard())
+}
+
+/// Opens a link of a tab's page in a new one, behind it.
+pub fn open_beside(app: &mut App, session: &str, tab: i64, url: &str) {
+    let Some(engine) = find_mut(app) else { return };
+    let opener = i32::try_from(tab).ok();
+    match engine.make(session, url) {
+        Ok(page) => {
+            engine.add(session.into(), page, url.into(), opener);
+            if let Some(opener) = opener {
+                engine.tabs.activate(opener);
+            }
+        }
+        Err(e) => log::warn!("could not open {url}: {e}"),
     }
 }
 
@@ -537,6 +562,39 @@ impl Engine {
             host.answer_download_save(save.tab_id, save.id, None);
         }
         host.drain_app_links().for_each(drop);
+    }
+
+    /// The menu a page on screen just asked for, and where in the window. Any
+    /// other is let go of.
+    fn menu(&mut self) -> Option<(page_menu::Asked, (f32, f32))> {
+        let host = self.pages.host_mut();
+        let mut asked: Vec<_> = host.drain_context_menus().collect();
+        let last = asked.pop();
+        for (page, of) in asked {
+            host.run_context_menu_action(page, of.id, None);
+        }
+        let (page, of) = last?;
+        let id = of.id;
+        let menu = self.placed(page, of);
+        if menu.is_none() {
+            self.pages.host_mut().run_context_menu_action(page, id, None);
+        }
+        menu
+    }
+
+    fn placed(&self, page: u64, of: PageContextMenu) -> Option<(page_menu::Asked, (f32, f32))> {
+        let tab = self.tabs.get(self.tabs.of_page(page)?)?;
+        let drawn = self.pages.tab(page).filter(|_| self.shown.contains_key(&tab.id))?;
+        let ((x, y), zoom) = (drawn.surface_origin, drawn.view_zoom.max(0.01));
+        let at = (x + of.x as f32 / zoom, y + of.y as f32 / zoom);
+        let asked = page_menu::Asked {
+            tab: tab.id.into(),
+            session: tab.session.clone(),
+            back: tab.can_go_back,
+            forward: tab.can_go_forward,
+            of,
+        };
+        Some((asked, at))
     }
 
     /// What each page is asking, by its tab.

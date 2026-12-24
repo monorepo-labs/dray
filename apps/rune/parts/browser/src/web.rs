@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use crate::address::{Visit, host_of, loopback, matching};
 use crate::icons::Icons;
+use crate::page_menu;
 use crate::prompts::Prompts;
 
 /// One page, as `browser_tabs` carries it.
@@ -316,6 +317,7 @@ pub struct Web {
     pub wanted: Option<String>,
     /// What each tab's page is asking the reader.
     pub prompts: Prompts,
+    pub page_menu: Option<page_menu::Asked>,
     /// Where a field's keys go once its question is gone.
     pub nowhere: TextEdit,
     /// How wide the download's bar has to fill.

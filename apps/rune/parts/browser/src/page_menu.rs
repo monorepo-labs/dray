@@ -1,0 +1,188 @@
+//! A page's right-click menu, which Chromium draws itself in the React app and
+//! leaves to us here. Its rows and their words are Chromium's.
+
+use rune::Tx;
+use ui_base::App;
+use ui_base::kit::{At, Entry, Item, Menu};
+use ui_pages::browser_pane::{BrowserHost, ContextMenuCommand as Command, PageContextMenu};
+
+use crate::calls::web;
+use crate::engine;
+use crate::web::Web;
+
+const KEY: &str = "browser/page-menu";
+
+/// One a page asked for, which its engine holds open until it is answered.
+pub struct Asked {
+    pub tab: i64,
+    pub session: String,
+    pub back: bool,
+    pub forward: bool,
+    pub of: PageContextMenu,
+}
+
+/// Puts a page's menu up at a point in the window.
+pub fn open(app: &mut App, asked: Asked, (x, y): (f32, f32)) {
+    dismiss(app);
+    web(app).page_menu = Some(asked);
+    app.open_menu(KEY, At::Point(x, y));
+}
+
+/// Lets go of a menu that was closed with nothing picked, or the page would
+/// wait on it.
+pub fn tidy(app: &mut App) {
+    if app.menu(KEY).is_none() && app.part::<Web>().is_some_and(|w| w.page_menu.is_some()) {
+        dismiss(app);
+    }
+}
+
+fn dismiss(app: &mut App) {
+    if let Some(asked) = web(app).page_menu.take() {
+        run(app, &asked, None);
+    }
+}
+
+fn run(app: &mut App, asked: &Asked, command: Option<Command>) {
+    let id = asked.of.id;
+    let say = move |host: &mut BrowserHost, page| {
+        host.run_context_menu_action(page, id, command);
+        true
+    };
+    engine::reply(app, asked.tab, say, None);
+}
+
+/// The commands a page's menu offers, in the groups Chromium parts them by.
+fn rows(asked: &Asked) -> Vec<Vec<(&'static str, bool, Pick)>> {
+    let of = &asked.of;
+    let selected = !of.selection_text.is_empty();
+    let mut groups = Vec::new();
+    if of.link_url.is_some() {
+        groups.push(vec![
+            ("Open link in new tab", true, Pick::OpenLink),
+            ("Copy link address", true, Pick::CopyLink),
+        ]);
+    }
+    if of.is_image && of.has_image_contents {
+        groups.push(vec![("Copy image", true, Pick::Do(Command::CopyImage))]);
+    }
+    if of.is_editable {
+        groups.push(vec![
+            ("Cut", of.can_cut, Pick::Cut),
+            ("Copy", of.can_copy, Pick::Copy),
+            ("Paste", of.can_paste, Pick::Paste(Command::Paste)),
+            ("Paste as plain text", of.can_paste, Pick::Paste(Command::PastePlain)),
+            ("Select all", of.can_select_all, Pick::Do(Command::SelectAll)),
+        ]);
+    } else if selected {
+        groups.push(vec![("Copy", true, Pick::Copy)]);
+    }
+    if groups.is_empty() {
+        groups.push(vec![
+            ("Back", asked.back, Pick::Do(Command::Back)),
+            ("Forward", asked.forward, Pick::Do(Command::Forward)),
+            ("Reload", true, Pick::Do(Command::Reload)),
+        ]);
+    }
+    groups
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Pick {
+    OpenLink,
+    CopyLink,
+    Cut,
+    Copy,
+    Paste(Command),
+    Do(Command),
+}
+
+fn pick(app: &mut App, pick: &Pick, tx: &mut Tx) {
+    app.menu = None;
+    let Some(asked) = web(app).page_menu.take() else { return };
+    // Where Chromium's own clipboard is not the window's, the text goes by ours.
+    let ours = engine::keeps_clipboard(app);
+    let command = match pick {
+        Pick::OpenLink => {
+            let link = asked.of.link_url.as_deref().unwrap_or_default();
+            engine::open_beside(app, &asked.session, asked.tab, link);
+            None
+        }
+        Pick::CopyLink => {
+            tx.copy(asked.of.link_url.clone().unwrap_or_default());
+            None
+        }
+        Pick::Cut => Some(if ours { Command::CutToHost } else { Command::Cut }),
+        Pick::Copy => Some(if ours { Command::CopyToHost } else { Command::Copy }),
+        Pick::Paste(_) if ours => {
+            let tab = asked.tab;
+            tx.read_clipboard(move |app: &mut App, held, _| {
+                let text = held.text().to_string();
+                let say = move |host: &mut BrowserHost, page| {
+                    host.paste_host_clipboard(page, &text);
+                    true
+                };
+                engine::reply(app, tab, say, None);
+            });
+            None
+        }
+        Pick::Paste(command) | Pick::Do(command) => Some(command.clone()),
+    };
+    run(app, &asked, command);
+}
+
+/// Floats the menu while it is open.
+pub fn float(app: &App) {
+    let asked = app.part::<Web>().and_then(|w| w.page_menu.as_ref());
+    let Some((open, asked)) = app.menu(KEY).zip(asked) else {
+        return;
+    };
+    let mut entries: Vec<Entry<App>> = Vec::new();
+    for group in rows(asked) {
+        if !entries.is_empty() {
+            entries.push(Entry::Separator);
+        }
+        entries.extend(group.into_iter().map(|(label, on, to)| {
+            let item = Item::new(label).disabled(!on);
+            item.on_select(move |app: &mut App, tx: &mut Tx| pick(app, &to, tx))
+                .into()
+        }));
+    }
+    let menu = Menu::new(KEY, open.at.clone(), entries).ui_text();
+    app.float(|layer| menu.build(app.look(), layer, |app: &mut App, _| app.menu = None));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(change: impl FnOnce(&mut PageContextMenu)) -> Vec<&'static str> {
+        let mut of = PageContextMenu::default();
+        change(&mut of);
+        let asked = Asked {
+            tab: 1,
+            session: "s".into(),
+            back: true,
+            forward: false,
+            of,
+        };
+        let on = rows(&asked).into_iter().flatten();
+        on.filter(|(_, on, _)| *on).map(|(label, ..)| label).collect()
+    }
+
+    #[test]
+    fn offers_what_is_under_the_pointer() {
+        assert_eq!(said(|_| ()), ["Back", "Reload"]);
+        assert_eq!(said(|m| m.selection_text = "words".into()), ["Copy"]);
+        let link = said(|m| {
+            m.link_url = Some("https://acme.dev/".into());
+            m.selection_text = "words".into();
+        });
+        assert_eq!(link, ["Open link in new tab", "Copy link address", "Copy"]);
+        let field = said(|m| {
+            m.is_editable = true;
+            m.can_paste = true;
+            m.can_select_all = true;
+        });
+        assert_eq!(field, ["Paste", "Paste as plain text", "Select all"]);
+    }
+}
