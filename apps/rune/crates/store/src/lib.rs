@@ -66,6 +66,8 @@ pub struct Store {
     /// Sessions waiting on a secret or the vault. Their cards are in the log,
     /// so only who is waiting is kept.
     secret_asks: HashMap<String, HashSet<String>>,
+    /// Chats opened so far.
+    opened: u64,
 }
 
 impl Store {
@@ -187,7 +189,12 @@ impl Store {
 
     /// The transcript to draw for `id`, made empty and loading on first ask.
     pub fn open(&mut self, id: &str) -> &mut Chat {
-        self.chats.entry(id.to_string()).or_default()
+        self.chats.entry(id.to_string()).or_insert_with(|| {
+            self.opened += 1;
+            // High enough apart that a chat let go and opened again never comes
+            // back to a version its last copy was drawn at.
+            Chat::at(self.opened << 32)
+        })
     }
 
     pub fn land_transcript(&mut self, id: &str, reply: Result<Value, String>) {

@@ -69,6 +69,12 @@ static PARTS: &[&dyn Part] = &[
 ];
 
 fn main() {
+    // Unset, the home is `~/.dray`: this machine's real server, and maybe the
+    // one running whoever built this.
+    if cfg!(debug_assertions) && std::env::var_os("DRAY_HOME").is_none_or(|v| v.is_empty()) {
+        eprintln!("a debug build needs DRAY_HOME: run ./scratch app");
+        std::process::exit(1);
+    }
     if !part_desktop::start() {
         return;
     }
