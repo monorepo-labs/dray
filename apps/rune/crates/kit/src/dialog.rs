@@ -2,7 +2,7 @@ use rune::{Color, El, Transition, Tx, col, row, text};
 use ui_icons::lucide;
 use ui_theme::{radius, type_};
 
-use crate::{Button, Layer, Look, Size, Variant, headless, popover_surface, shadows};
+use crate::{Button, Layer, Look, SHADOW_LG, Size, Variant, headless, popover_surface, shadows};
 
 /// `dialog.tsx` and `alert-dialog.tsx`.
 pub struct Dialog {
@@ -14,6 +14,7 @@ pub struct Dialog {
     width: f32,
     alert: bool,
     dismissible: bool,
+    cross: bool,
 }
 
 impl Dialog {
@@ -27,6 +28,7 @@ impl Dialog {
             width: 400.0,
             alert: false,
             dismissible: true,
+            cross: true,
         }
     }
 
@@ -59,6 +61,12 @@ impl Dialog {
         self
     }
 
+    /// `showClose={false}`: no cross, for one whose own Cancel closes it.
+    pub fn no_cross(mut self) -> Self {
+        self.cross = false;
+        self
+    }
+
     /// Neither Escape nor a press outside closes it.
     pub fn held(mut self) -> Self {
         self.dismissible = false;
@@ -76,11 +84,12 @@ impl Dialog {
         if let Some(d) = &self.description {
             head = head.child(text(d.clone()).font(type_::UI).color(c.muted_foreground).wrap());
         }
-        let cross = !self.alert && self.dismissible;
-        let mut card = shadows(col(), look.shadow("--shadow-floating"))
+        let cross = self.cross && !self.alert && self.dismissible;
+        let mut card = shadows(col(), SHADOW_LG)
             .w_full()
             .max_w(self.width)
-            .padding(20.0)
+            // `p-5` and the border, which CSS counts as 1px more.
+            .padding(21.0)
             .gap(16.0)
             .radius(radius::XL)
             .border(1.0, c.border)
@@ -100,8 +109,8 @@ impl Dialog {
                 .muted()
                 .build(look)
                 .on_press(move |s: &mut S, tx: &mut Tx| close(s, tx));
-            // The glyph's own corner sits 20px in, so its 24px button starts 4 further out.
-            card = card.child(button.pin(None, Some(16.0), Some(16.0), None));
+            // The glyph's own corner sits 21px in, so its 24px button starts 4 further out.
+            card = card.child(button.pin(None, Some(17.0), Some(17.0), None));
         }
         let role = if self.alert { "alertdialog" } else { "dialog" };
         headless::Dialog::new(self.key)

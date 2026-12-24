@@ -25,12 +25,12 @@ pub enum Size {
 }
 
 impl Size {
-    /// Height, side padding, gap, radius, icon and font size.
+    /// Height, side padding with React's clear 1px border in it, gap, radius, icon and font size.
     const fn metrics(self) -> (f32, f32, f32, f32, f32, f32) {
         match self {
-            Size::Default => (32.0, 10.0, 6.0, radius::LG, 16.0, 14.0),
-            Size::Sm => (28.0, 10.0, 4.0, radius::MD, 14.0, 12.8),
-            Size::Xs => (24.0, 8.0, 4.0, radius::MD, 12.0, 12.0),
+            Size::Default => (32.0, 11.0, 6.0, radius::LG, 16.0, 14.0),
+            Size::Sm => (28.0, 11.0, 4.0, radius::MD, 14.0, 12.8),
+            Size::Xs => (24.0, 9.0, 4.0, radius::MD, 12.0, 12.0),
             Size::Icon => (32.0, 0.0, 0.0, radius::LG, 16.0, 14.0),
             Size::IconSm => (28.0, 0.0, 0.0, radius::MD, 16.0, 14.0),
             Size::IconXs => (24.0, 0.0, 0.0, radius::MD, 12.0, 12.0),
@@ -154,7 +154,13 @@ impl Button {
             }
         };
         let rest_ink = if self.muted { c.muted_foreground } else { ink };
-        let held = self.open == Some(true);
+        // `aria-expanded:bg-*`, which only a ghost, or an outline in light, takes.
+        let held = match self.variant {
+            Variant::Ghost => soft,
+            Variant::Outline if !look.dark => soft,
+            _ => fill,
+        };
+        let fill = if self.open == Some(true) { held } else { fill };
 
         let mut e = row()
             .key(self.key)
@@ -163,7 +169,7 @@ impl Button {
             .center()
             .gap(gap)
             .radius(corner)
-            .fill(if held { hover } else { fill })
+            .fill(fill)
             .hover_fill(hover)
             .hover_group()
             .cursor(Cursor::Pointer);
@@ -202,7 +208,8 @@ impl Button {
             None => e.press_offset(0.0, 1.0),
         };
         if self.disabled {
-            e = e.disabled(true).dim(0.5);
+            // No ring: Rune would draw it for whatever around the button has the focus.
+            return e.disabled(true).opacity(0.5).cursor(Cursor::Default);
         }
         focus_ring(look, e)
     }

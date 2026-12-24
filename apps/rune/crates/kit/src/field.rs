@@ -53,6 +53,9 @@ pub fn input_box(look: &Look, key: &str, state: FieldState, field: El) -> El {
     };
     let mut e = row()
         .key(key)
+        // All of it is the input in React, so a press on its padding is the field's.
+        .role("textbox")
+        .cursor(rune::Cursor::Text)
         .h(32.0)
         // `px-2.5` and the border, which Rune draws over the padding.
         .px(11.0)

@@ -28,6 +28,8 @@ pub struct Item<S: 'static> {
     label: String,
     detail: Option<String>,
     icon: Option<&'static Icon>,
+    icon_size: f32,
+    mark: Option<&'static Icon>,
     hint: Option<String>,
     checked: Option<bool>,
     danger: bool,
@@ -43,6 +45,8 @@ impl<S: 'static> Item<S> {
             label: label.into(),
             detail: None,
             icon: None,
+            icon_size: 16.0,
+            mark: None,
             hint: None,
             checked: None,
             danger: false,
@@ -55,6 +59,18 @@ impl<S: 'static> Item<S> {
 
     pub fn icon(mut self, icon: &'static Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// Where a caller writes `size-*` on the glyph itself.
+    pub fn icon_size(mut self, size: f32) -> Self {
+        self.icon_size = size;
+        self
+    }
+
+    /// A quiet glyph at the row's end, before the tick's own room.
+    pub fn mark(mut self, icon: &'static Icon) -> Self {
+        self.mark = Some(icon);
         self
     }
 
@@ -263,18 +279,29 @@ impl<S: 'static> Rows<'_, S> {
             false => self.look.var("--accent"),
         };
         let rest = if open { lit } else { Color::TRANSPARENT };
+        // `pr-8`, ticked or not. One with a detail is a plain item in React, its tick in the line.
+        let end = (item.checked.is_some() && item.detail.is_none()).then_some(32.0);
         let mut e = row()
             .gap(6.0)
             .items_center()
-            .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
+            .children(item.icon.map(|i| icon(i, item.icon_size).color(ink)))
             .child(text(item.label.clone()).font(self.font).color(ink).truncate())
             .child(crate::grow());
         if let Some(hint) = item.hint {
             e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
         }
+        if let Some(mark) = item.mark {
+            e = e.child(icon(mark, 16.0).color(c.muted_foreground));
+        }
         if item.checked == Some(true) {
             let size = if item.detail.is_some() { 14.0 } else { 16.0 };
-            e = e.child(icon(&lucide::CHECK, size).color(ink));
+            let tick = icon(&lucide::CHECK, size).color(ink);
+            // `right-2`, in the room a radio or checkbox row keeps for it.
+            let top = (self.font.line_height + 8.0 - 16.0) / 2.0;
+            e = e.child(match end {
+                Some(_) => tick.pin(None, Some(top), Some(8.0), None),
+                None => tick,
+            });
         }
         if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
@@ -287,7 +314,7 @@ impl<S: 'static> Rows<'_, S> {
                 .wrap();
             e = col().hover_group().child(e).child(detail);
         }
-        let e = e.px(6.0).py(4.0).radius(radius::MD).fill(rest);
+        let e = e.pl(6.0).pr(end.unwrap_or(6.0)).py(4.0).radius(radius::MD).fill(rest);
         let mut wired = headless::MenuItem::new(&key, item.label.clone())
             .disabled(item.disabled)
             .visual(e);
