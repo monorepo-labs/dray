@@ -5,18 +5,22 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use dray_core::bots::Bot;
 use dray_core::harness::Harness;
+use dray_core::issues::IssueRef;
 use dray_core::store::SessionStatus;
 use rune::{App as Host, AppHandle, El, KeyEvent, Tx, el};
 use serde_json::{Value, json};
 use ui_cloud::{Cloud, Runner};
 use ui_kit::{At, Copied, Layer, Tip, Tips, cancels_window};
-use ui_store::{Link, Load, PAGE_TURNS, Read, Store, time};
+use ui_store::{Link, Looking, Read, Store, time};
 use ui_theme::{Palette, shell};
 use ui_turns::Transcript;
 use ui_wire::{Cancel, Event, LOCAL, Reply, Signal, Wire, cancellable, error_text};
 
 use crate::appearance::Looks;
+use crate::chats::{News, Timers};
+use crate::hover::Hover;
 use crate::listener::{Heard, Listener};
 use crate::reach::Reach;
 use crate::{Action, Cover, OpenRuns, Page, PanelTab, Part, Place, Prefs, TabFacts, View};
@@ -64,6 +68,15 @@ pub struct OpenMenu {
     pub sub: Option<String>,
 }
 
+/// An issue a chat's card opened. It joins the session's links in the Issue
+/// tab, and is not one of them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CardIssue {
+    pub issue: IssueRef,
+    /// Moves with every press, which opens the row even where it was folded.
+    pub click: u64,
+}
+
 /// What the window says of itself, read once a frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowFacts {
@@ -77,7 +90,8 @@ pub struct WindowFacts {
     pub software: Option<bool>,
     /// Device pixels to a point.
     pub scale: f32,
-    /// It is the front window. Taken to be until the system says otherwise.
+    /// It is the front window. Taken to be until the system says otherwise. What
+    /// polls stops while it is not.
     pub focused: bool,
 }
 
@@ -103,10 +117,14 @@ type Later = Box<dyn FnOnce(&mut App, &mut Tx)>;
 pub struct App {
     pub store: Store,
     pub nav: Nav,
+    /// The view each row was left on. The one on screen is `nav.view`: read either through [`App::view_of`].
+    pub views: HashMap<String, View>,
     pub prefs: Prefs,
     /// Which machine a task runs on, shared by whatever starts or draws one.
     pub cloud: Cloud,
     pub menu: Option<OpenMenu>,
+    /// By session. With the links on its index entry, what its Issue tab holds.
+    pub card_issues: HashMap<String, CardIssue>,
     pub runs: OpenRuns,
     /// Sessions wearing a jump digit while the chord is held, in digit order.
     pub jumps: Vec<String>,
@@ -125,7 +143,15 @@ pub struct App {
     handle: Option<AppHandle<App>>,
     pub(crate) looks: Looks,
     layer: RefCell<Layer>,
-    focused: Option<bool>,
+    pub(crate) focused: Option<bool>,
+    /// What the store was last told is on screen.
+    pub(crate) looked: Looking,
+    pub(crate) hover: Hover,
+    pub(crate) timers: Timers,
+    /// What the store has to say, for the next handler that can pass it on.
+    pub(crate) owed: Vec<News>,
+    /// Transcript reads a leaving pointer may drop, by ticket.
+    pub(crate) reads: HashMap<u64, Cancel>,
     transcripts: RefCell<HashMap<String, Built>>,
     /// A snapshot's own view, in place of the whole window.
     pub(crate) stage: Option<((f32, f32), View_)>,
@@ -148,8 +174,10 @@ impl App {
             cloud: Reach::cloud(&wire, None, Runner::Still, &Prefs::default()),
             store: Store::default(),
             nav: Nav::default(),
+            views: HashMap::new(),
             prefs: Prefs::default(),
             menu: None,
+            card_issues: HashMap::new(),
             runs: OpenRuns::default(),
             jumps: Vec::new(),
             unfolded: false,
@@ -165,6 +193,11 @@ impl App {
             looks: Looks::new(Palette::Default, false),
             layer: RefCell::default(),
             focused: None,
+            looked: Looking::default(),
+            hover: Hover::default(),
+            timers: Timers::default(),
+            owed: Vec::new(),
+            reads: HashMap::new(),
             transcripts: RefCell::default(),
             stage: None,
         }
@@ -188,6 +221,7 @@ impl App {
         };
         // What lies behind a window is only ever seen through on a Mac.
         app.looks = Looks::new(Palette::coerce(app.prefs.str(Palette::KEY)), cfg!(target_os = "macos"));
+        app.restore_picks();
         let handle = host.handle();
         app.wire = Wire::attach(move |signal| handle.update(move |app, tx| app.signal(signal, tx)));
         app.cloud = Reach::cloud(&app.wire, app.handle.clone(), Runner::live(), &app.prefs);
@@ -195,6 +229,12 @@ impl App {
         ui_icons::on_picture(move || handle.update(|_, _| {}));
         app.init_parts();
         app
+    }
+
+    pub(crate) fn quit(&mut self) {
+        for part in self.parts {
+            part.quit(self);
+        }
     }
 
     fn init_parts(&mut self) {
@@ -207,6 +247,10 @@ impl App {
     pub fn fixture_wire(&mut self, wire: Wire) {
         self.cloud.set_host(Reach::host(&wire, None));
         self.wire = wire;
+    }
+
+    pub(crate) fn parts(&self) -> &'static [&'static dyn Part] {
+        self.parts
     }
 
     /// The part's own state, made with `Default` the first time.
@@ -244,7 +288,15 @@ impl App {
         // apart. `build` puts them among the logged ones by `seq`.
         let open = self.store.asks_of(id).cloned().map(Arc::new);
         let log: Vec<_> = chat.events.iter().cloned().chain(open).collect();
-        let transcript = Rc::new(Transcript::build(&log, live, &tasks));
+        let mut transcript = Transcript::build(&log, live, &tasks);
+        // A prompt the server logged keeps the row it was drawn in as it was
+        // sent. Keyed on its own id it would remount, its pictures blank again.
+        for turn in &mut transcript.turns {
+            if let Some(prompt) = &turn.prompt {
+                turn.key = chat.row_id(prompt).into();
+            }
+        }
+        let transcript = Rc::new(transcript);
         let kept = Built {
             version: chat.version,
             live,
@@ -422,8 +474,15 @@ impl App {
                 // A page over a new task has no task under it to come back to,
                 // but one over a bot's first chat goes back to that bot.
                 if page == Page::NewTask {
-                    self.nav.session = None;
                     self.nav.new_bot = None;
+                }
+                if page.is_new() {
+                    // Left named, the task would open again behind the next page.
+                    self.leave_session();
+                }
+                // Asked for with no task open, it starts over all the same.
+                if page.is_new() && self.store.selected().is_none() {
+                    self.chats(Store::new_task);
                 }
             }
             Action::Show(view) => self.nav.view = view,
@@ -456,7 +515,8 @@ impl App {
                     Some(Some(chat)) => self.open(&chat),
                     Some(None) => {
                         self.nav.page = Page::NewTask;
-                        self.nav.session = None;
+                        self.leave_session();
+                        self.chats(|store| store.new_bot_chat(&id));
                         self.nav.new_bot = Some(id);
                     }
                     None => log::debug!("no bot {id}"),
@@ -465,6 +525,13 @@ impl App {
             Action::Typed(_) | Action::Sent { .. } => {}
             action => log::debug!("nobody took {action:?}"),
         }
+    }
+
+    /// Offers a key typed in `session`'s composer to every part, before its
+    /// editor reads it. True where one claimed it.
+    pub fn typing_key(&mut self, session: Option<&str>, key: &KeyEvent, tx: &mut Tx) -> bool {
+        let parts = self.parts;
+        parts.iter().any(|p| p.typing_key(session, key, self, tx))
     }
 
     /// Sends `cmd` with camelCase `args`, as React's `invoke` does. `land` runs
@@ -490,13 +557,21 @@ impl App {
                 land(self, work(), &mut Tx::default());
                 return cancellable(|_| {}).1;
             };
-            let (done, call) = cancellable(move |reply| handle.update(move |app, tx| land(app, reply, tx)));
+            let (done, call) = cancellable(move |reply| {
+                handle.update(move |app, tx| {
+                    land(app, reply, tx);
+                    app.tell(tx);
+                })
+            });
             std::thread::spawn(move || done(work()));
             return call;
         }
         match self.handle.clone() {
             Some(handle) => self.wire.call_to(server, cmd, args, move |reply| {
-                handle.update(move |app, tx| land(app, reply, tx))
+                handle.update(move |app, tx| {
+                    land(app, reply, tx);
+                    app.tell(tx);
+                })
             }),
             None => {
                 let (send, reply) = std::sync::mpsc::channel();
@@ -597,7 +672,7 @@ impl App {
         .unwrap_or(Harness::ClaudeCode)
     }
 
-    /// Selects a session, reads its transcript if it is not held, and clears its unread mark.
+    /// Selects a session, reads its transcript or what it missed, and clears its unread mark.
     pub fn open(&mut self, id: &str) {
         let here = matches!(self.nav.page, Page::Task | Page::Settings) && self.nav.session.as_deref() == Some(id);
         self.nav.visit += u64::from(!here);
@@ -605,32 +680,36 @@ impl App {
         self.nav.settings = None;
         self.nav.new_bot = None;
         if self.nav.session.as_deref() != Some(id) {
-            self.nav.view = View::Chat;
+            self.leave_session();
+            self.nav.view = self.view_of(id);
             self.nav.session = Some(id.into());
         }
-        self.prefetch(id);
-        self.mark_read(id);
+        // One already selected is read again, and answers what was said of it.
+        let again = self.store.selected() == Some(id);
+        self.chats(|store| {
+            if again {
+                store.select(id);
+            }
+        });
+    }
+
+    /// Takes the session off screen, keeping the view it goes back to.
+    pub(crate) fn leave_session(&mut self) {
+        let view = std::mem::take(&mut self.nav.view);
+        if let Some(left) = self.nav.session.take() {
+            self.views.insert(left, view);
+        }
     }
 
     /// Reads `id`'s transcript ahead of its being opened, unless it is held.
     pub fn prefetch(&mut self, id: &str) {
-        let held = self.store.chats.get(id);
-        // One that failed is tried again, or its error would stay for good.
-        if held.is_none_or(|chat| matches!(chat.load, Load::Failed(_))) {
-            let chat = self.store.open(id);
-            chat.load = Load::Loading;
-            chat.version += 1;
-            self.read(Read::Transcript(id.into()));
-        }
+        self.read(Read::Transcript(id.into()));
     }
 
-    /// Clears a finished turn's unread mark, here and on the server.
+    /// Clears a finished turn's unread mark, here and on the server, bar one the
+    /// reader put back by hand.
     pub fn mark_read(&mut self, id: &str) {
-        if self.store.seen(id) {
-            // A lost write costs one stale mark after a restart, so nobody hears of it.
-            let args = json!({ "sessionId": id, "read": true });
-            self.call("mark_session_read", args, |_, _, _| {});
-        }
+        self.chats(|store| store.clear_mark(id));
     }
 
     /// Closes a run's tab. One closed while on screen leaves its session on the chat.
@@ -644,83 +723,6 @@ impl App {
         }
     }
 
-    /// Reads a page further back in `id`, unless one is on its way or there is none.
-    pub fn read_older(&mut self, id: &str) {
-        let Some(chat) = self.store.chats.get_mut(id) else {
-            return;
-        };
-        let Some(before) = chat
-            .older_before
-            .filter(|_| !chat.loading_older && chat.load == Load::Ready)
-        else {
-            return;
-        };
-        chat.loading_older = true;
-        let id = id.to_string();
-        let args = json!({ "sessionId": id, "before": before, "turns": PAGE_TURNS });
-        self.call("get_session_page", args, move |app, reply, _| {
-            app.store.land_older(&id, reply.map_err(|e| error_text(&e)));
-        });
-    }
-
-    /// Makes one of the store's reads and folds the reply back in.
-    pub fn read(&mut self, read: Read) {
-        let (cmd, args) = match &read {
-            Read::Sessions => ("list_session_index_items", json!({ "archived": false })),
-            Read::Settled => ("list_session_index_items", json!({ "archived": true })),
-            Read::Projects => ("list_projects", json!({})),
-            Read::Bots => ("list_bots", json!({})),
-            Read::Previews => {
-                let store = &self.store;
-                let chats: Vec<_> = store
-                    .bots
-                    .iter()
-                    .filter_map(|b| store.bot_session(b))
-                    .map(|s| s.session_id.clone())
-                    .collect();
-                if chats.is_empty() {
-                    return;
-                }
-                ("bot_previews", json!({ "sessionIds": chats }))
-            }
-            Read::Agents => ("agent_availability", json!({})),
-            Read::Transcript(id) => {
-                let bot = self
-                    .store
-                    .session(id)
-                    .is_some_and(|i| self.store.bot_at(&i.cwd).is_some());
-                (
-                    "get_session_by_id",
-                    json!({ "sessionId": id, "turns": ui_store::FIRST_TURNS, "bot": bot }),
-                )
-            }
-        };
-        self.call(cmd, args, move |app, reply, tx| {
-            app.land(read.clone(), reply);
-            let parts = app.parts;
-            parts.iter().for_each(|p| p.landed(&read, app, tx));
-        });
-    }
-
-    fn land(&mut self, read: Read, reply: Reply) {
-        let reply = match (read, reply) {
-            (Read::Transcript(id), reply) => {
-                return self.store.land_transcript(&id, reply.map_err(|e| error_text(&e)));
-            }
-            (read, Err(e)) => return log::warn!("{read:?}: {}", error_text(&e)),
-            (read, Ok(reply)) => (read, reply),
-        };
-        match reply {
-            (Read::Sessions, list) => self.store.land_sessions(list),
-            (Read::Settled, list) => self.store.land_settled(list),
-            (Read::Projects, list) => self.store.land_projects(list),
-            (Read::Bots, list) => self.store.land_bots(list),
-            (Read::Agents, list) => return self.store.land_agents(list),
-            (_, previews) => return self.store.land_previews(previews),
-        }
-        self.read(Read::Previews);
-    }
-
     pub(crate) fn released(&mut self, tx: &mut Tx) {
         self.parts.iter().for_each(|p| p.released(self, tx));
     }
@@ -729,49 +731,32 @@ impl App {
         let parts = self.parts;
         match signal {
             Signal::Up => {
-                self.store.connected();
+                self.chats(Store::connected);
                 self.cloud.connected();
                 parts.iter().for_each(|p| p.connected(self));
             }
-            Signal::Down(reason) => self.store.dropped(reason),
+            Signal::Down(reason) => self.chats(|store| store.dropped(reason)),
             Signal::Event(Event { server, name, payload }) => {
                 self.cloud.event(&server, &name, &payload);
-                for read in self.store.event(&name, &payload) {
-                    self.read(read);
-                }
+                self.chats(|store| store.event_from(&server, &name, &payload));
                 parts.iter().for_each(|p| p.event(&name, &payload, self, tx));
-                self.see_open();
-                self.see_hidden(&name, &payload);
             }
         }
+        self.tell(tx);
     }
 
     /// The session the reader has in front of them, whatever window is in front.
     /// Issues, Pull requests and Settings cover it and leave it selected.
     pub fn on_screen(&self) -> Option<&str> {
         // Behind the sign-in gate there is no app to look at.
-        let shown = self.nav.page != Page::NewTask && self.cover() != Some(Cover::Instead);
+        let shown = !self.nav.page.is_new() && self.cover() != Some(Cover::Instead);
         self.nav.session.as_deref().filter(|_| shown)
     }
 
-    /// A turn that ends in the chat being read is read already. Reading takes
-    /// looking, so a window behind another reads nothing until it comes back.
+    /// Tells the store what is on screen now. A turn that ended behind another
+    /// window is read on coming back to it.
     pub fn see_open(&mut self) {
-        if !self.window.get().focused {
-            return;
-        }
-        if let Some(id) = self.on_screen().map(str::to_string) {
-            self.mark_read(&id);
-        }
-    }
-
-    /// A hidden session's finish is left to the one that started it. Unread, it
-    /// would hold the badge up with no row to clear it from.
-    fn see_hidden(&mut self, name: &str, payload: &Value) {
-        let id = payload["sessionId"].as_str().unwrap_or_default();
-        if name == "session_status" && self.store.session(id).is_some_and(|i| i.hidden) {
-            self.mark_read(id);
-        }
+        self.chats(|_| ());
     }
 
     pub(crate) fn frame(&mut self, clock: f64, tx: &mut Tx) -> bool {
@@ -803,12 +788,21 @@ impl App {
             }
             self.window.get_mut().focused = focused;
             self.parts.iter().for_each(|p| p.focus(focused, self, tx));
+            self.chats(|_| ());
             self.heard(Heard::Front(focused), tx);
         }
     }
 
     pub fn connected(&self) -> bool {
         self.store.link == Link::Up
+    }
+
+    /// The bot whose greeting stands where the New task page would (`welcomeBot`).
+    /// One with nothing to say is written to from that page instead.
+    pub fn welcome_bot(&self) -> Option<&Bot> {
+        let id = self.nav.new_bot.as_ref()?;
+        let greets = |b: &&Bot| !b.greeting.is_empty() || b.welcome.as_ref().is_some_and(|w| !w.is_empty());
+        self.store.bots.iter().find(|b| b.id == *id).filter(greets)
     }
 
     /// The sidebar's width, or `None` while it is shut.
@@ -839,6 +833,8 @@ impl App {
 #[cfg(test)]
 mod tests {
     use dray_core::store::SessionStatus;
+    use serde_json::json;
+    use ui_store::Load;
     use ui_store::fixture::{event_json, session_json};
 
     use super::*;
@@ -868,7 +864,8 @@ mod tests {
         let mut snapshot = session_json("s", "One", AT, json!({ "status": "in_progress" }));
         app.store.land_sessions(json!([snapshot.clone()]));
         snapshot["events"] = events;
-        app.store.land_transcript("s", Ok(snapshot));
+        app.answers(&[("get_session_by_id", snapshot)]);
+        app.chats(|store| store.ensure_loaded("s", true));
     }
 
     fn asks(app: &App) -> Vec<String> {
@@ -924,6 +921,9 @@ mod tests {
         app.store.land_bots(json!([bot]));
         app.act(Action::OpenBot("b".into()), &mut tx);
         assert_eq!((app.nav.page, app.nav.session.as_deref()), (Page::NewTask, None));
+        assert!(app.welcome_bot().is_none(), "it has nothing to say");
+        app.store.bots[0].greeting = vec!["Hi!".into()];
+        assert!(app.welcome_bot().is_some());
         app.act(Action::Go(Page::Issues), &mut tx);
         assert_eq!(app.nav.new_bot.as_deref(), Some("b"), "Issues is a page over it");
         app.act(Action::Go(Page::NewTask), &mut tx);
@@ -962,14 +962,13 @@ mod tests {
             focused,
             ..WindowFacts::default()
         });
-        app.store
-            .event("session_status", &json!({ "sessionId": id, "status": "completed" }));
+        let done = json!({ "sessionId": id, "status": "completed" });
+        app.chats(|store| store.event("session_status", &done));
         (app, id)
     }
 
     fn read(focused: bool, page: Page) -> bool {
-        let (mut app, id) = finished(focused, page);
-        app.see_open();
+        let (app, id) = finished(focused, page);
         app.store.status_of(&id) == SessionStatus::Idle
     }
 
@@ -984,11 +983,10 @@ mod tests {
     #[test]
     fn a_hidden_finish_never_waits_on_the_reader() {
         let (mut app, id) = finished(false, Page::Task);
-        let status = json!({ "sessionId": id, "status": "completed" });
-        app.see_hidden("session_status", &status);
         assert_eq!(app.store.status_of(&id), SessionStatus::Completed);
         app.store.sessions[0].hidden = true;
-        app.see_hidden("session_status", &status);
+        let done = json!({ "sessionId": id, "status": "completed" });
+        app.chats(|store| store.event("session_status", &done));
         assert_eq!(app.store.status_of(&id), SessionStatus::Idle);
     }
 }

@@ -255,12 +255,14 @@ fn another_space_is_silent_and_entering_one_drops_its_cards() {
 fn coming_back_to_the_window_reads_what_finished_in_it() {
     let mut app = app(&[("mark_session_read", Value::Null)]);
     app.open("done");
-    app.store
-        .event("session_status", &json!({ "sessionId": "done", "status": "completed" }));
+    app.window.get_mut().focused = false;
+    let ended = json!({ "sessionId": "done", "status": "completed" });
+    app.chats(|store| store.event("session_status", &ended));
     push(&mut app, Notice::new("done", Completed, "Done"), &mut tx());
     push(&mut app, Notice::new("done", Pr, "Ready to merge"), &mut tx());
     Notices.focus(false, &mut app, &mut tx());
     assert_eq!(up(&app).len(), 2);
+    app.window.get_mut().focused = true;
     Notices.focus(true, &mut app, &mut tx());
     assert_eq!(up(&app), [card("done", Pr)]);
 }
@@ -455,7 +457,10 @@ fn a_bots_task_is_never_asked_about() {
 fn a_tree_already_gone_is_tidied_without_a_word() {
     let mut app = app(&[
         ("set_session_flags", settled("idle")),
-        ("worktree_disposition", json!({ "exists": false })),
+        (
+            "worktree_disposition",
+            json!({ "exists": false, "changedFiles": 0, "unpushedCommits": 0 }),
+        ),
     ]);
     with_tree(&mut app, "idle");
     app.act(Action::Settle("idle".into()), &mut tx());

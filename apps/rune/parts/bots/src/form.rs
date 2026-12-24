@@ -310,9 +310,7 @@ fn start(app: &mut App, bot: Bot, asked: Asked, tx: &mut Tx) {
         Ok(chat) => {
             shut(app);
             // Its own event may still be on the way, and opening needs the entry.
-            for read in app.store.event("session_created", &chat) {
-                app.read(read);
-            }
+            app.chats(|store| store.event("session_created", &chat));
             if let Some(id) = chat["sessionId"].as_str() {
                 app.act(Action::Open(id.into()), tx);
             }

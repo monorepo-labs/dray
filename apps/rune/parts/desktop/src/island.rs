@@ -31,6 +31,14 @@ pub fn launch(app: &App) {
     });
 }
 
+/// Settings' picks, and the key a launch would hand over with none picked here,
+/// which Settings shows and sends back with its switch.
+pub fn prefs_and_key() -> std::collections::HashMap<String, String> {
+    let mut all = prefs();
+    all.insert("island.key".into(), launch_key(None, saved_key));
+    all
+}
+
 fn launch_key(picked: Option<String>, saved: impl FnOnce() -> Option<String>) -> String {
     let known = |key: &String| matches!(key.as_str(), "control" | "option" | "command");
     picked.or_else(saved).filter(known).unwrap_or_else(|| "control".into())

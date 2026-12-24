@@ -112,12 +112,15 @@ impl Part for Desktop {
         "desktop"
     }
 
+    fn quit(&self, app: &mut App) {
+        place::save(app);
+    }
+
     fn window(&self, host: Host<App>, app: &mut App) -> Host<App> {
         let window = app.part_mut::<State>().window.clone();
         let host = host
             .on_ready(move |handle| drop(window.set(handle.clone())))
             .on_quit_request_with_reason(|app, reason: QuitReason, tx| quit::asked(app, reason, tx))
-            .on_quit(|app, _| place::save(app))
             .on_open_url(|app, _, _| linked(app));
         let host = if cfg!(target_os = "macos") { menus(host) } else { host };
         #[cfg(target_os = "linux")]
@@ -193,7 +196,7 @@ impl Part for Desktop {
                 let (id, rows) = (text("sessionId"), args["rows"].clone());
                 work(move || island::done(id, note, (!rows.is_null()).then_some(rows)))
             }
-            "island_prefs" => work(|| Ok(island::prefs())),
+            "island_prefs" => work(|| Ok(island::prefs_and_key())),
             "set_island_pref" => {
                 let (name, value) = (text("name"), text("value"));
                 work(move || island::set_pref(name, value))

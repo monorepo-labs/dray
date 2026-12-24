@@ -187,9 +187,11 @@ pub struct Button {
     size: Size,
     icon_size: Option<f32>,
     font: Option<TextStyle>,
+    label_max: Option<f32>,
     muted: bool,
     ink: Option<Color>,
     rest_ink: Option<Color>,
+    accent: Option<Color>,
     icon_ink: Option<Color>,
     spinning: bool,
     busy: bool,
@@ -216,9 +218,11 @@ impl Button {
             size: Size::Default,
             icon_size: None,
             font: None,
+            label_max: None,
             muted: false,
             ink: None,
             rest_ink: None,
+            accent: None,
             icon_ink: None,
             spinning: false,
             busy: false,
@@ -303,6 +307,12 @@ impl Button {
         self
     }
 
+    /// The most the label is wide, where a longer one ends in "…".
+    pub fn label_max(mut self, width: f32) -> Self {
+        self.label_max = Some(width);
+        self
+    }
+
     /// Anything else after the label: a count, a spinner.
     pub fn trailing(mut self, e: El) -> Self {
         self.trailing = Some(e);
@@ -336,6 +346,12 @@ impl Button {
     /// `text-*` at rest alone, where hovering brings [`Button::ink`].
     pub fn rest_ink(mut self, ink: Color) -> Self {
         self.rest_ink = Some(ink);
+        self
+    }
+
+    /// `bg-*/15 text-*`: a tint of `accent`, stronger under the pointer.
+    pub fn accent(mut self, accent: Color) -> Self {
+        self.accent = Some(accent);
         self
     }
 
@@ -386,7 +402,10 @@ impl Button {
     /// Draws it. Chain `.on_press(…)` on what this answers.
     pub fn build(self, look: &Look) -> El {
         let m = self.size.metrics();
-        let paint = self.variant.paint(look, self.open == Some(true));
+        let mut paint = self.variant.paint(look, self.open == Some(true));
+        if let Some(accent) = self.accent {
+            (paint.fill, paint.hover, paint.ink) = (fade(accent, 0.15), fade(accent, 0.25), accent);
+        }
         let pad = |inset| BORDER + if inset { m.pad_icon } else { m.pad };
 
         let mut e = row()
@@ -460,7 +479,10 @@ impl Button {
                 line_height: m.line,
                 ..type_::medium(type_::UI)
             });
-            let word = tint(text(label).font(style));
+            let mut word = tint(text(label).font(style));
+            if let Some(width) = self.label_max {
+                word = word.max_w(width).truncate();
+            }
             e = e.child(if self.wraps {
                 // `leading-[1.5]`, which one line hides.
                 let line_height = style.size * 1.5;
@@ -485,7 +507,7 @@ impl Button {
             return e.disabled(true).inert();
         }
         if self.disabled {
-            return e.disabled(true).inert().opacity(0.5);
+            return e.disabled(true).inert().layer_opacity(0.5);
         }
         e.cursor(Cursor::Pointer).hover_motion(TRANSITION, TRANSITION)
     }

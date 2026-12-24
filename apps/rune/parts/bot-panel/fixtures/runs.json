@@ -1,0 +1,16 @@
+[
+  {"payload": {"type": "user_message", "text": "Port the bot panel, and keep the dev server up."}},
+  {"payload": {"type": "tool_call_started", "callId": "c1", "name": "Agent", "toolType": "other", "input": {"description": "Audit the checkout flow", "prompt": "Read the checkout flow."}, "rawInput": null, "title": null}},
+  {"by": "c1", "payload": {"type": "subagent_started", "agentId": "a1", "label": "general-purpose", "description": "Audit the checkout flow", "prompt": null}},
+  {"by": "c1", "payload": {"type": "subagent_completed", "agentId": "a1", "status": "completed", "summary": null, "usage": null}},
+  {"payload": {"type": "tool_call_started", "callId": "b1", "name": "Bash", "toolType": "other", "input": {"command": "pnpm dev --port 5188", "description": "Start the dev server", "run_in_background": true}, "rawInput": null, "title": null}},
+  {"by": "b1", "payload": {"type": "subagent_started", "agentId": "s1", "label": "local_bash", "description": "Start the dev server", "prompt": null}},
+  {"payload": {"type": "tool_call_started", "callId": "b2", "name": "Monitor", "toolType": "other", "input": {"command": "until gh pr checks 2522 --json state --jq '.[].state' | grep -qv PENDING; do\n  sleep 30\ndone", "description": "Wait for the checks on #2522 to finish before the merge"}, "rawInput": null, "title": null}},
+  {"by": "b2", "payload": {"type": "subagent_started", "agentId": "s2", "label": "local_bash", "description": "Wait for the checks on #2522 to finish before the merge", "prompt": null}},
+  {"payload": {"type": "tool_call_started", "callId": "c2", "name": "Agent", "toolType": "other", "input": {"description": "Port the library section", "prompt": "Port LibrarySection.tsx."}, "rawInput": null, "title": null}},
+  {"by": "c2", "payload": {"type": "subagent_started", "agentId": "a2", "label": "general-purpose", "description": "Port the library section", "prompt": null}},
+  {"by": "c2", "payload": {"type": "subagent_progress", "agentId": "a2", "description": "Reading LibrarySection.tsx", "lastTool": "Read", "usage": null}},
+  {"payload": {"type": "tool_call_started", "callId": "c3", "name": "Agent", "toolType": "other", "input": {"description": "Compare every state of the port with the React app and list what is missing", "prompt": "Compare.", "model": "claude-haiku-5-5", "effort": "low"}, "rawInput": null, "title": null}},
+  {"by": "c3", "payload": {"type": "subagent_started", "agentId": "a3", "label": "Explore", "description": "Compare every state of the port with the React app and list what is missing", "prompt": null}},
+  {"payload": {"type": "background_tasks_changed", "tasks": [{"taskId": "a2", "taskType": "local_agent", "description": "Port the library section"}, {"taskId": "a3", "taskType": "local_agent", "description": "Compare every state"}, {"taskId": "s1", "taskType": "local_bash", "description": "Start the dev server"}, {"taskId": "s2", "taskType": "local_bash", "description": "Wait for the checks"}]}}
+]

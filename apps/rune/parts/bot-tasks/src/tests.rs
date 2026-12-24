@@ -85,6 +85,7 @@ fn answers(app: &mut App, over: &[(&str, Reply)]) -> Asked {
         ("delete_session", json!(null)),
         ("detach_session", json!(null)),
         ("fork_session", json!(null)),
+        ("get_session_by_id", json!(null)),
     ];
     let mut replies: HashMap<String, Reply> = ok.map(|(cmd, v)| (cmd.to_string(), Ok(v))).into();
     replies.extend(over.iter().map(|(cmd, r)| (cmd.to_string(), r.clone())));
@@ -476,6 +477,18 @@ fn up(rt: &Runtime<App>, id: &str) -> bool {
 }
 
 #[test]
+fn a_task_heard_writing_still_has_its_secret_read() {
+    let (mut app, asked) = app(&[("a", json!({}), json!(null))]);
+    let block = json!({ "messageId": "m", "index": 0 });
+    let writing = json!({ "type": "delta", "delta": "block_start", "block": block, "blockType": { "type": "text" } });
+    hear(&mut app, event_json("a", "", 0, writing));
+    let secret = json!({ "type": "secret_requested", "requestId": "r", "name": "KEY", "reason": "to test" });
+    hear(&mut app, event_json("a", "secret", 1, secret));
+    let reads = |cmd: &str| asked.lock().unwrap().iter().filter(|(c, _)| c == cmd).count();
+    assert_eq!(reads("get_session_by_id"), 1);
+}
+
+#[test]
 fn one_card_is_up_at_a_time_and_the_arrows_go_round() {
     let mut rt = drive(waiting(&["a", "b", "c"]), composer);
     let mut seen = Vec::new();
@@ -603,7 +616,7 @@ fn a_task_left_only_serving_shows_its_port_until_its_tasks_move() {
     let serving = json!({ "sessionId": "t", "ports": [5173, 5174] });
     BotTasks.event("session_serving", &serving, &mut app, &mut Tx::default());
     let row = &crew(&app, BOT)[0];
-    assert_eq!((row.serving, row.background), (&[5173, 5174][..], false));
+    assert_eq!((&row.serving[..], row.background), (&[5173, 5174][..], false));
     hear(&mut app, tasks(running));
     assert!(crew(&app, BOT)[0].serving.is_empty());
     let live = json!({ "serving": [{ "sessionId": "t", "ports": [8080] }] });
