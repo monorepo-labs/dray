@@ -282,6 +282,7 @@ fn account_row(
         let (of, provider) = (harness.unwrap_or_default().to_string(), account.provider.clone());
         let question = text("Sign out?").font(type_::UI).color(look.c.muted_foreground);
         let ask = CancelOrConfirm::new(format!("account/{id}/out"), "Sign out")
+            .gap(4.0)
             .busy(busy)
             .child(question);
         let sign_out = move |app: &mut App, _: &mut Tx| {
