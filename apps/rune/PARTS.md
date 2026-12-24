@@ -197,7 +197,7 @@ Left: `marks.rs` repeats `ui_text::marks`' passes over its own tree, so `marks::
 
 From `text`: over one run, `find_bare_urls` comes before `find_agent_paths`, as a URL wins a tie. `marks::mark` drops unsafe addresses, not unsafe tags, and its `Element` keeps only `href`, `src` and `alt`: the parser of raw HTML drops the tags and caps the nesting, since a stack overflow ends the app. A table cell is capped at 448px. `open_link::LinkOpen` says "system browser" and which machine printed a link; `Action::OpenUrl` needs both when links are wired.
 
-From `issue-panel`: measured in React, blocks stand 16px apart with nothing above the first (`paragraph_margin(0, 16)`), a list's numbers sit in the text at its left edge in the text's colour, each item is 32.75px, and inline code is padded 6px and 22px tall. Rune reads `\[…\]` as math, which React does not. Any image with `.images()` set is never memoised.
+From `issue-panel`: measured in React, blocks stand 16px apart with nothing above the first (`paragraph_margin(0, 16)`), a list's numbers sit in the text at its left edge in the text's colour, each item is 32.75px, and inline code is padded 6px and 22px tall. Rune reads `\[…\]` as math, which React does not. Any image with `.images()` set is never memoised. None of that is `ui-markdown`'s, which descriptions now use.
 
 Files: `components/chat/Markdown.tsx` `components/chat/MarkdownTable.tsx` `components/chat/LinkDialog.tsx` `components/chat/InlineMark.tsx` `components/chat/FileLink.tsx` `components/MarkdownDoc.tsx`
 
@@ -667,7 +667,7 @@ The browser's own chrome: tabs, address bar, start page, device bar, Settings' t
 - **`src/engine.rs` answers those calls**, as Tauri does in the React app: `browser_*` and `chromium_*` through `Part::answer`, and the same events back. `strip.rs` is every session's tabs, `page.rs` a tab's page in its pane, `lend.rs` what agents drive it through. `history.rs` and `profiles.rs` are the Tauri app's own, compiled in by path. Everything is under `<Dray's home>/pages`, beside the Tauri app's `browser` and never in it.
 - The engine is held on the app until Chromium is ready, then lent to `browser-control`. `engine::find` has it either way.
 - `src/prompts.rs` draws `alert`, `confirm`, `prompt`, "Leave site?", a site's password and its permissions over the page alone. Chromium draws these in the React app and this engine draws none. An answer counts once the question was up for half a second. While an agent's verb runs, a dialog is accepted and the rest turned down, or the verb would never end.
-- `src/page_menu.rs` is the page's right-click menu, for the same reason. Unlike Chromium's it has no Undo, Redo, Print or View page source.
+- `src/page_menu.rs` is the page's right-click menu, for the same reason. Undo, Redo, Print… and View page source are our engine's (`menu` in its `src/dray.rs`), so another engine's menu goes without.
 - `src/engine/purge.rs` deletes the folders of sessions: 5 seconds after a settle, and at launch those of no active session, once `store.lists_read` has every server. `machines` must fill `servers.remotes` before the first list lands, or a task on a machine nobody named yet loses its own profile.
 - The engine opens http(s) without a password in the address, and `about:blank`. `refused` in `engine.rs` says so for the rest, ahead of the client, which would only drop them.
 - `src/icons.rs` loads a page's icon as it comes on screen, off the UI thread, and keeps 128.
@@ -738,7 +738,7 @@ Files: `components/IssuesView.tsx` `components/IssueStart.tsx` `lib/issueStart.t
 
 `parts/issue-panel` · needs `issue-data` `markdown` · [cases](port/issues.md) · 1,136 lines
 
-One issue: body, comments, files, filing a new one. **Done.** Its data is `ui_issues`': `Spot::Task` for a session's tab, `Spot::Page` for the issues page's pick, which that page sets with `pick_issue`. A Linear upload in a description is rewritten to an image of its own scheme (`src/uploads.rs`), since Rune's markdown swaps images and not links. So a description that names one is still drawn by Rune's, in `src/style.rs`'s measures, until `ui-markdown` can hand one kind of link to its caller; every other description, and comments, are `ui-markdown`'s. A description's links are drawn plain, as React's are (`plain_links`). A file's download asks where to save it.
+One issue: body, comments, files, filing a new one. **Done.** Its data is `ui_issues`': `Spot::Task` for a session's tab, `Spot::Page` for the issues page's pick, which that page sets with `pick_issue`. A Linear upload in a description is drawn by `src/asset.rs`, which `ui-markdown` hands the pictures and links to (`swapping`). A description's other links and pictures are drawn plain, as React's are (`plain`); a comment's are a chat's. A file's download asks where to save it.
 
 Files: `components/IssuePanel.tsx` `components/IssueAsset.tsx` `components/trackers/CommentBox.tsx` `components/trackers/NewIssueDialog.tsx` `lib/newIssue.ts`
 

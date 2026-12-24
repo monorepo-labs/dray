@@ -5,12 +5,10 @@
 //! included: asking again on every redraw would be a request a frame. Only a new
 //! generation, which Refresh and a new sign-in each start, asks again.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use base64::Engine;
-use rune_kit_core::markdown::Markdown;
 use serde::Deserialize;
 use ui_base::icons::lucide;
 use ui_base::kit::focus_ring;
@@ -19,8 +17,7 @@ use ui_base::rune::{
 };
 use ui_base::theme::Theme;
 use ui_base::{Action, App, Notice, NoticeKind, Shown, fade, json, radius, type_};
-
-use crate::uploads::{self, Upload};
+use ui_markdown::Named;
 
 /// What is kept of every upload read, the least recently shown going first: its
 /// `data:` addresses, as React weighs them, and its pixels, which are many times
@@ -33,11 +30,6 @@ const WIDEST: f32 = 1024.0;
 const SCALE: f32 = 2.0;
 /// The longest side Rune draws, in pixels.
 const LONGEST: f32 = 8192.0;
-
-thread_local! {
-    /// What each upload stands on: the markdown gives way only to an image that is ready.
-    static DOT: Image = ImageCache::new(Arc::new(|| {})).rgba(1, 1, vec![0; 4]);
-}
 
 /// `fetch_issue_asset`'s answer.
 #[derive(Deserialize)]
@@ -274,49 +266,56 @@ fn format_bytes(n: u64) -> String {
 
 /// A description with its uploads drawn in place.
 pub fn description(app: &App, key: &str, source: &str) -> El {
-    // `ui-markdown` can't hand an upload's link to its caller, so Rune's own
-    // draws a description that names one.
-    let Some(read) = uploads::read(source) else {
-        return ui_markdown::Markdown::new(key, source).plain_links().render(app);
-    };
-    let look = app.look();
-    let doc = Markdown::new(read.text.as_str())
-        .key(key)
-        .selectable(true)
-        .on_link_tx(|app: &mut App, url, tx| app.act(Action::OpenUrl(url.into()), tx));
-    // An issue's own link renderer leaves off the look a link has elsewhere.
-    let style = crate::style::style(look)
-        .paragraph_margin(0.0, 16.0)
-        .image_margin(16.0, 4.0)
-        .link(look.c.foreground)
-        .link_underline(fade(look.c.foreground, 0.0));
-    // Named by its address too: a place given another is another card, which
-    // reads the new one and lets go of the old.
-    let card = |n: usize, upload: &Upload| draw(app, &format!("{key}/upload/{n}/{}", upload.url), upload);
-    let drawn: Vec<_> = read
-        .found
-        .iter()
-        .enumerate()
-        .map(|(n, upload)| RefCell::new(Some(card(n, upload))))
-        .collect();
-    doc.images(|src| uploads::index_of(src).map(|_| DOT.with(Image::clone)))
-        .image_frame(move |plain, frame| {
-            uploads::index_of(frame.src)
-                .and_then(|n| drawn.get(n)?.take())
-                .unwrap_or(plain)
-        })
-        .render(&style)
+    let doc = ui_markdown::Markdown::new(key, source).plain();
+    let doc = if names_host(source) { doc.swapping(upload) } else { doc };
+    doc.render(app)
 }
 
-fn draw(app: &App, key: &str, upload: &Upload) -> El {
+const HOST: &str = "uploads.linear.app";
+
+/// Whether `source` could name an upload. One that can't is not drawn anew each time.
+fn names_host(source: &str) -> bool {
+    let host = HOST.as_bytes();
+    let mut spans = source.as_bytes().windows(host.len());
+    spans.any(|w| w.eq_ignore_ascii_case(host))
+}
+
+/// Whether `url` is one of Linear's uploads. By the whole host, as Rust's
+/// `is_upload` has it: `uploads.linear.app.evil.test` passes a prefix test.
+fn is_upload(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default().to_ascii_lowercase();
+    let port = if scheme.eq_ignore_ascii_case("https") {
+        ":443"
+    } else {
+        ":80"
+    };
+    host.strip_suffix(port).unwrap_or(&host) == HOST
+}
+
+/// The card for an upload, and how wide it would like to be.
+fn upload(app: &App, key: String, of: Named) -> Option<(El, f32)> {
+    if !is_upload(of.url) {
+        return None;
+    }
+    // Named by its address too: a place given another is another card, which
+    // reads the new one and lets go of the old.
+    Some(draw(app, &format!("{key}/{}", of.url), of))
+}
+
+fn draw(app: &App, key: &str, upload: Named) -> (El, f32) {
     let look = app.look();
     let now = generation(app);
     let (asset, loading) = app
         .part::<Assets>()
-        .map_or((None, true), |assets| assets.at(&upload.url, now));
+        .map_or((None, true), |assets| assets.at(upload.url, now));
     let picture = asset
         .as_ref()
         .and_then(|a| Some((a.picture.as_ref()?, a.data_url.clone())));
+    let mut wide = 240.0;
     let shown = if upload.picture && loading {
         el().w_full()
             .h(96.0)
@@ -324,32 +323,30 @@ fn draw(app: &App, key: &str, upload: &Upload) -> El {
             .fill(fade(look.c.muted, 0.5))
             .looping(LoopSpec::opacity(2.0, 0.0, 0.5, 1.0))
     } else if let Some((picture, src)) = picture.filter(|_| upload.picture) {
-        image(look, upload, picture, src)
+        wide = picture.width + 2.0;
+        image(look, &upload, picture, src)
     } else {
-        let name = match upload.name.as_str() {
-            "" => "Image",
-            name => name,
-        };
-        // In a paragraph, whose margin below is a paragraph's and not a picture's.
-        col().w_full().mb(12.0).child(file(look, name, asset, loading))
+        let name = if upload.name.is_empty() { "Image" } else { upload.name };
+        file(look, name, asset, loading)
     };
-    let (url, seen, gone) = (upload.url.clone(), upload.url.clone(), upload.url.clone());
+    let [url, seen, gone] = [(); 3].map(|()| upload.url.to_string());
     let read = el()
         .key(format!("{key}/{now}"))
         .size(0.0, 0.0)
         .on_mount(move |app: &mut App, _: &mut Tx| load(app, url.clone()));
-    col()
+    let card = col()
         .key(key)
         .w_full()
         .on_mount(move |app: &mut App, _: &mut Tx| app.part_mut::<Assets>().hold(&seen))
         .on_unmount(move |app: &mut App, _: &mut Tx| app.part_mut::<Assets>().release(&gone))
         .child(shown)
-        .child(read)
+        .child(read);
+    (card, wide)
 }
 
 /// The picture at its own size, up to the pane's width. A press opens it over the window.
-fn image(look: &Theme, upload: &Upload, picture: &Picture, src: Arc<str>) -> El {
-    let name = if upload.name.is_empty() { "Image" } else { &upload.name };
+fn image(look: &Theme, upload: &Named, picture: &Picture, src: Arc<str>) -> El {
+    let name = if upload.name.is_empty() { "Image" } else { upload.name };
     let opened = name.to_string();
     let shown = el()
         .key("picture")
@@ -544,6 +541,23 @@ mod tests {
         }
         write(&mut pane, "Nothing.".into());
         assert!(pane.state.part::<Assets>().unwrap().shown.is_empty());
+    }
+
+    #[test]
+    fn only_linears_own_host_counts() {
+        for url in ["https://uploads.linear.app/a", "HTTPS://Uploads.Linear.App:443/a"] {
+            assert!(is_upload(url) && names_host(url), "{url}");
+        }
+        for other in [
+            "https://uploads.linear.app.evil.test/a",
+            "https://evil.test/uploads.linear.app",
+            "https://uploads.linear.app@evil.test/a",
+            "https://uploads.linear.app:8443/a",
+            "/uploads.linear.app/a",
+        ] {
+            assert!(!is_upload(other), "{other}");
+        }
+        assert!(!names_host("https://x.test/a.png"));
     }
 
     #[test]

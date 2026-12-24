@@ -26,6 +26,7 @@ impl Theme {
     /// beside it. The bar takes its width from the content while there is more
     /// to scroll to, as CSS lays it out. `key` names the viewport, and must name
     /// no other in the window. Goes on last: what comes back is the box round it.
+    /// It takes the viewport's `on_scroll_offset_state`, so a handler already there is lost.
     #[track_caller]
     pub fn scroll_box(&self, key: impl Into<String>, viewport: El) -> El {
         let key = key.into();

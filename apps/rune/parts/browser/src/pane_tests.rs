@@ -437,6 +437,7 @@ fn back(id: &str) -> GiveBack {
         prompt: prompt(id),
         to: None,
         append: false,
+        taken: false,
     }
 }
 

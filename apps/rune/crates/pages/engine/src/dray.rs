@@ -13,7 +13,7 @@ use cef::{
     AudioHandler, Browser, BrowserHost, Callback, CefString, Client, CommandHandler,
     ContextMenuHandler, DialogHandler, DisplayHandler, DownloadHandler, FindHandler, Frame,
     FrameHandler, ImplBrowser, ImplBrowserHost, ImplCallback, ImplClient, ImplDisplayHandler,
-    ImplFrameHandler, ImplLifeSpanHandler, ImplLoadHandler, ImplNavigationEntry,
+    ImplFrame, ImplFrameHandler, ImplLifeSpanHandler, ImplLoadHandler, ImplNavigationEntry,
     ImplRenderHandler, ImplRequestHandler, ImplResourceRequestHandler, JsdialogHandler,
     LifeSpanHandler, LoadHandler, PaintElementType, PermissionHandler, ProcessId, ProcessMessage,
     Rect, RenderHandler, Request, RequestContext, RequestHandler, ResourceRequestHandler, Response,
@@ -21,10 +21,12 @@ use cef::{
     WrapRequestHandler, WrapResourceRequestHandler, wrap_client, wrap_life_span_handler,
     wrap_render_handler, wrap_request_handler, wrap_resource_request_handler,
 };
+#[cfg(target_os = "linux")]
+use cef::{CefStringVisitor, ImplCefStringVisitor, WrapCefStringVisitor, wrap_string_visitor};
 use serde_json::Value;
 
 use crate::output::Output;
-use crate::wire::{ContextKind, EngineMsg};
+use crate::wire::{ContextKind, EngineMsg, ExtensionMenuGroup, ExtensionMenuItem, ExtensionMenuItemKind};
 
 /// `ContextKind::Preview { workspace }` of a lasting profile: this, then its folder's name.
 const PROFILE: &str = "dray-profile:";
@@ -112,6 +114,90 @@ pub fn show_dev_tools(host: &BrowserHost) {
     #[cfg(windows)]
     let info = info.set_as_popup(Default::default(), "DevTools");
     host.show_dev_tools(Some(&info), Some(&mut DevToolsClient::new()), None, None);
+}
+
+/// The group of a page's menu that holds what the client has no command for. It travels as an
+/// extension's, whose picked item comes back by its id.
+pub const MENU: &str = "dray-menu";
+
+/// What Chromium's own menu offers and [`run_menu`] does, as `edit` flags say it can be.
+pub fn menu(edit: u32) -> ExtensionMenuGroup {
+    use cef::sys::cef_context_menu_edit_state_flags_t as Can;
+    let item = |id: &str, enabled| ExtensionMenuItem {
+        id: id.into(),
+        title: String::new(),
+        kind: ExtensionMenuItemKind::Normal,
+        checked: false,
+        enabled,
+        children: Vec::new(),
+    };
+    ExtensionMenuGroup {
+        ext_id: MENU.into(),
+        title: String::new(),
+        items: vec![
+            item("undo", edit & Can::CM_EDITFLAG_CAN_UNDO.0 as u32 != 0),
+            item("redo", edit & Can::CM_EDITFLAG_CAN_REDO.0 as u32 != 0),
+            item("print", true),
+            item("source", true),
+        ],
+    }
+}
+
+/// Does what a picked item of [`menu`] says.
+pub fn run_menu(id: &str, browser: &Browser, host: &BrowserHost) {
+    let field = || browser.focused_frame().or_else(|| browser.main_frame());
+    match id {
+        "undo" => field().iter().for_each(ImplFrame::undo),
+        "redo" => field().iter().for_each(ImplFrame::redo),
+        "print" => host.print(),
+        "source" => browser.main_frame().iter().for_each(show_source),
+        _ => {}
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn show_source(page: &Frame) {
+    page.view_source();
+}
+
+/// As `view_source` does it, but for the wait: CEF's stops every page until `xdg-open` is done,
+/// which can be when the editor is closed.
+#[cfg(target_os = "linux")]
+fn show_source(page: &Frame) {
+    page.source(Some(&mut ShowSource::new()));
+}
+
+#[cfg(target_os = "linux")]
+wrap_string_visitor! {
+    struct ShowSource;
+
+    impl CefStringVisitor {
+        fn visit(&self, source: Option<&CefString>) {
+            let source = source.map(CefString::to_string).unwrap_or_default();
+            std::thread::spawn(move || {
+                if let Err(error) = open_text(&source) {
+                    eprintln!("page source not shown: {error}");
+                }
+            });
+        }
+    }
+}
+
+/// Opens `text` in the system's text editor, from a file only this user can read.
+#[cfg(target_os = "linux")]
+fn open_text(text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    static OPENED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let nth = OPENED.fetch_add(1, Ordering::Relaxed);
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let name = format!("page-source-{}-{nth}.txt", since.unwrap_or_default().as_nanos());
+    let path = std::env::temp_dir().join(name);
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
+    file.write_all(text.as_bytes())?;
+    drop(file);
+    std::process::Command::new("xdg-open").arg(&path).status().map(drop)
 }
 
 // Pop-ups. `window.open` has to answer the page at once, with the window that will be the tab, or

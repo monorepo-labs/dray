@@ -122,6 +122,15 @@ impl Tips {
         self.due = None;
     }
 
+    /// Shuts what is up for an Escape, which is then spent. Whether any was.
+    pub fn escape(&mut self, clock: f64) -> bool {
+        let up = self.up();
+        if up {
+            self.change(clock, Tips::close);
+        }
+        up
+    }
+
     /// Opens a delayed one whose time has come. Whether it did.
     pub fn tick(&mut self, clock: f64) -> bool {
         let up = self.due.is_some_and(|due| clock >= due);
@@ -407,6 +416,17 @@ mod tests {
         tips.hover("a", true, None);
         assert!(!tips.is_open("a"), "a menu shut over a still pointer");
         assert!(tips.moved("a", None) && tips.is_open("a"));
+    }
+
+    #[test]
+    fn an_escape_is_spent_only_on_one_that_is_up() {
+        let mut tips = over("a");
+        assert!(tips.escape(0.0) && !tips.is_open("a"));
+        assert!(!tips.escape(0.0), "nothing is left to shut");
+        let mut waits = Tips::default();
+        waits.hover("a", true, Some(1.0));
+        assert!(!waits.escape(0.0));
+        assert!(waits.tick(1.0) && waits.is_open("a"), "one still to open is left alone");
     }
 
     #[test]
