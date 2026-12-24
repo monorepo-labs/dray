@@ -115,6 +115,11 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// The files pinned to a composer, over its text. Takes no room while there
+    /// are none, but the composer draws it always: that is how it says where it sends.
+    Attachments(Tray<'a>),
+    /// "Drop to attach", over the composer's card. The card draws it last.
+    DropToAttach,
     /// Settings, over the whole window. The frame stays mounted, hidden, behind it.
     Settings,
     /// Above Settings' list of tabs: who is signed in.
@@ -182,6 +187,18 @@ pub enum Cover {
     Over,
     /// The app is not drawn at all.
     Instead,
+}
+
+/// What the attachments need to know of the composer they are drawn in.
+#[derive(Clone, Copy, Debug)]
+pub struct Tray<'a> {
+    /// Its session, or an open draft's key. `None` is a fresh new task.
+    pub key: Option<&'a str>,
+    pub new_task: bool,
+    /// The machine it sends to.
+    pub server: &'a str,
+    /// Whether the picked model can be handed an image at all.
+    pub takes_images: bool,
 }
 
 /// Something one part asks of the rest. It is offered to each in registry
@@ -294,6 +311,11 @@ pub enum Action {
     /// A merge the reader pressed went through.
     Merged,
     Terminal(TermAct),
+    /// Show an issue in a chat's Issue tab without linking it: an issue card's press.
+    ShowIssue {
+        session: String,
+        issue: IssueRef,
+    },
     /// Bring the sign-in gate up over the app (`askSignIn`).
     SignIn,
     /// The reader chose Sign out, so the gate it leads to doesn't say they were signed out.
@@ -458,6 +480,11 @@ pub trait Part: Sync {
     /// redraw: no I/O, and anything long goes behind `rune::memo`.
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         None
+    }
+
+    /// Adds what the whole window hears, such as files dropped anywhere on it.
+    fn hears(&self, window: El, app: &App) -> El {
+        window
     }
 
     /// What the right panel needs to know of `tab` for `session`, or `None` where
