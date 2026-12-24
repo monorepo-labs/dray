@@ -3,10 +3,11 @@
 
 use rune::{El, Icon, Side, TextStyle, Tx, col, icon, row, text};
 use ui_base::dray_core::projects::Project;
-use ui_base::icons::{Ink, ServerKind, dray, kind_glyph, lucide, sandbox_icon};
+use ui_base::icons::{Ink, ServerKind, dray, kind_glyph, lucide};
 use ui_base::kit::{At, Button, Entry, Item, Size, Variant, spinner};
 use ui_base::{App, type_};
 
+use ui_plugins::sandbox_icon;
 use ui_settings_rows::{CardRow, IconTile, card};
 
 use crate::servers::{self, Stage};
@@ -158,7 +159,7 @@ fn mark(app: &App, choice: &Choice, size: f32, ink: rune::Color, lit: rune::Colo
     let ink = Ink::lit(ink, lit);
     match &choice.mark {
         Mark::Machine(glyph) => ink.on(icon(glyph, size)),
-        Mark::Sandbox(id) => sandbox_icon(app.look(), id, &choice.label, None, size, ink),
+        Mark::Sandbox(id) => sandbox_icon(app, id, &choice.label, size, ink),
     }
 }
 

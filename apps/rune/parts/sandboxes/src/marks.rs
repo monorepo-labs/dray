@@ -3,8 +3,9 @@
 use rune::{El, Icon, icon, row, text};
 use ui_base::cloud::{LOCAL, SignInAgent, provider_of};
 use ui_base::dray_core::harness::Harness;
-use ui_base::icons::{AgentIcon, ServerKind, dray, kind_glyph, sandbox_icon};
+use ui_base::icons::{AgentIcon, ServerKind, dray, kind_glyph};
 use ui_base::{App, type_};
+use ui_plugins::sandbox_icon;
 
 use crate::agents::AcpAgent;
 
@@ -37,9 +38,9 @@ pub fn acp_agent(app: &App, agent: &AcpAgent, size: f32) -> El {
 
 /// A sandbox provider's mark, by its id or an account's.
 pub fn sandbox(app: &App, id: &str, size: f32) -> El {
-    let (look, provider) = (app.look(), provider_of(id));
+    let provider = provider_of(id);
     let name = app.cloud.provider_label(provider);
-    sandbox_icon(look, provider, &name, None, size, look.c.foreground)
+    sandbox_icon(app, provider, &name, size, app.look().c.foreground)
 }
 
 /// A machine's, by what it runs. The laptop is this one.

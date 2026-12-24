@@ -191,7 +191,8 @@ pub fn build(app: &App, id: &str, base: &BoatBase, name: &str, log: Option<&Log>
     let failed = base.status == BaseStatus::Failed;
     let provider = provider_of(id);
     let label = state::label(app, id);
-    let mark = |size, ink| rows::provider_icon(look, provider, &label, size, ink);
+    let provider_name = app.cloud.provider_label(provider);
+    let mark = |size, ink| ui_plugins::sandbox_icon(app, provider, &provider_name, size, ink);
 
     let badge = row()
         .h(20.0)

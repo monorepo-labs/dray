@@ -139,7 +139,7 @@ Files: `components/ui/context-menu.tsx` `components/ui/dropdown-menu.tsx` `compo
 
 `crates/icons` · needs `theme` · [cases](port/icons.md) · 1,405 lines
 
-Every glyph, file icon and mark. **Done.** `scripts/icons.mjs` generates the drawings from React's own components; the marks take what they stand for and answer a glyph or an `El`: `AgentIcon`, `PrMark`, `kind_glyph`, `machine_mark`, `sandbox_icon`, `tracker_icon`, `file_icon` (`file_pixels` for a chip in the editor), `app_icon`, `subtask_spinner`. What a server says of a plugin, a machine or an added agent is the caller's to pass in: a tracker's mark with its plugin's picture is `ui_issues::tracker_icon(app, …)`. A menu's row that turns its marks with it passes `Ink::lit(rest, lit)` for a colour. `./snap icons` draws them all. Issue status and priority marks are `issue-data`'s.
+Every glyph, file icon and mark. **Done.** `scripts/icons.mjs` generates the drawings from React's own components; the marks take what they stand for and answer a glyph or an `El`: `AgentIcon`, `PrMark`, `kind_glyph`, `machine_mark`, `sandbox_icon`, `tracker_icon`, `file_icon` (`file_pixels` for a chip in the editor), `app_icon`, `subtask_spinner`. What a server says of a plugin, a machine or an added agent is the caller's to pass in: a tracker's mark with its plugin's picture is `ui_issues::tracker_icon(app, …)`, a sandbox's `ui_plugins::sandbox_icon(app, …)`. A menu's row that turns its marks with it passes `Ink::lit(rest, lit)` for a colour. `./snap icons` draws them all. Issue status and priority marks are `issue-data`'s.
 
 Files: `components/AgentIcon.tsx` `components/AppIcon.tsx` `components/DrayIcons.tsx` `components/FileIcon.tsx` `components/GitHubIcon.tsx` `components/GitLabIcon.tsx` `components/LinearIcon.tsx` `components/TrackerIcon.tsx` `components/MachineIcon.tsx` `components/MachineMark.tsx` `components/SandboxIcon.tsx` `components/SubtaskIcons.tsx` `components/PrStateIcon.tsx` `components/icons/*` `components/settings/ServerIcons.tsx` `lib/fileIcon.ts`
 
@@ -985,7 +985,7 @@ Files: `components/trackers/ConnectDialog.tsx` `components/trackers/FirstTracker
 
 `parts/sandboxes` · needs `settings-rows` `cloud` `signin` · [cases](port/sandboxes.md) · 2,069 lines
 
-Settings' Sandboxes tab: accounts, keys, sign-ins. **Done**: `./snap sandboxes`. `sandbox-bases` draws `Place::SandboxSize` and `Place::SandboxBases` in each account's block, `plugin-market` draws `Place::PluginMarket` at the foot, and both hear or send `Action::SandboxChanged` and `Action::ConnectSandbox`. One stand-in to swap out: `stand_in/`, for `crates/signin`'s method form and update lines. A plugin provider's own picture waits on `crates/plugins` (`plugin-market`), here, in `new-task` and in `settings-spaces`: each passes `sandbox_icon` no picture.
+Settings' Sandboxes tab: accounts, keys, sign-ins. **Done**: `./snap sandboxes`. `sandbox-bases` draws `Place::SandboxSize` and `Place::SandboxBases` in each account's block, `plugin-market` draws `Place::PluginMarket` at the foot, and both hear or send `Action::SandboxChanged` and `Action::ConnectSandbox`. One stand-in to swap out: `stand_in/`, for `crates/signin`'s method form and update lines.
 
 Files: `components/settings/SandboxesSettings.tsx`
 

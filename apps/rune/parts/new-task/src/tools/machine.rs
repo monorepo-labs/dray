@@ -8,9 +8,10 @@
 use rune::{El, Icon, Tx, icon, row, text};
 use ui_base::cloud::{BoatSize, ConnectedSandbox, github_slug};
 use ui_base::dray_core::projects::Project;
-use ui_base::icons::{Ink, dray, lucide, sandbox_icon};
+use ui_base::icons::{Ink, dray, lucide};
 use ui_base::kit::{Entry, Item, Menu, grow};
 use ui_base::{App, Shortcut, type_};
+use ui_plugins::sandbox_icon;
 
 use super::{LABEL, MACHINE, Trigger, drawn, glyph, ink, lit, said, tint, tip, words};
 use crate::groups::{checkouts_of, in_space, key, next_checkout, sole_server};
@@ -136,7 +137,7 @@ fn mark(server: &str) -> &'static Icon {
 fn sandbox_mark(app: &App, account: &ConnectedSandbox, ink: Ink) -> El {
     let provider = account.provider.as_str();
     let name = app.cloud.provider_label(provider);
-    sandbox_icon(app.look(), provider, &name, None, 14.0, ink)
+    sandbox_icon(app, provider, &name, 14.0, ink)
 }
 
 pub fn trigger(app: &App) -> Option<El> {
