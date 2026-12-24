@@ -149,8 +149,14 @@ async fn path() -> anyhow::Result<std::path::PathBuf> {
     Ok(store::get_home_app_dir().await?.join("servers.json"))
 }
 
-/// Serializes `servers.json` rewrites, like every other whole-file write here.
-static SAVE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Serializes `servers.json` rewrites, like every other whole-file write here,
+/// and against the Mac app's own process or its server's. Held from the read a
+/// write is based on.
+async fn writing() -> (tokio::sync::MutexGuard<'static, ()>, Option<std::fs::File>) {
+    static SAVE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let one = SAVE.lock().await;
+    (one, store::lock_across_processes("servers.json").await)
+}
 
 /// The saved list, read fresh: the Mac app may have changed it since.
 pub async fn load() -> Vec<Saved> {
@@ -165,9 +171,34 @@ pub async fn try_load() -> anyhow::Result<Vec<Saved>> {
     store::read_json(&path().await?).await
 }
 
-pub async fn save(list: &[Saved]) -> Result<(), String> {
-    let _guard = SAVE.lock().await;
-    write(list).await
+/// The Mac app's list, `gone` being one it just removed. Its server writes the
+/// task machines, so those are kept as the file has them: the app's copy may be
+/// from before one started, finished or moved.
+pub async fn save(list: Vec<Saved>, gone: Option<&str>) -> Result<(), String> {
+    let _guard = writing().await;
+    let list = match try_load().await {
+        Ok(file) => merged(list, file, gone),
+        Err(_) => list,
+    };
+    write(&list).await
+}
+
+/// [`save`]'s list. The app's word on a task machine is whether it is on, once
+/// it has seen it finished.
+fn merged(list: Vec<Saved>, file: Vec<Saved>, gone: Option<&str>) -> Vec<Saved> {
+    let mut tasks: Vec<Saved> = file.into_iter().filter(|s| s.byo.is_some() && Some(s.id.as_str()) != gone).collect();
+    let mut out = Vec::new();
+    for mine in list {
+        if mine.byo.is_none() {
+            out.push(mine);
+        } else if let Some(at) = tasks.iter().position(|s| s.id == mine.id) {
+            let theirs = tasks.remove(at);
+            let off = if mine.unfinished_byo() { theirs.off } else { mine.off };
+            out.push(Saved { url: theirs.url, off, ..mine });
+        }
+    }
+    out.extend(tasks);
+    out
 }
 
 /// What every client hears after this server rewrites `servers.json` itself.
@@ -539,7 +570,12 @@ fn kept(id: &str) -> Option<(String, String)> {
 async fn reach(saved: &Saved) -> Result<(String, String), String> {
     let token = crate::issues::credential(&credential_name(&saved.id)).await.unwrap_or_default();
     let Some(target) = &saved.ssh else {
-        return Ok((saved.url.clone(), token));
+        // Read again: a wake may have moved it since the caller read its row.
+        let now = match saved.byo {
+            Some(_) => load().await.into_iter().find(|s| s.id == saved.id && !s.url.is_empty()),
+            None => None,
+        };
+        return Ok((now.map_or_else(|| saved.url.clone(), |s| s.url), token));
     };
     let opening = opening(&saved.id);
     let _opening = opening.lock().await;
@@ -1103,7 +1139,7 @@ pub async fn add(name: String, address: String, token: Option<String>) -> Result
             (saved, token)
         }
     };
-    let _guard = SAVE.lock().await;
+    let _guard = writing().await;
     let mut list = load().await;
     let same = |s: &Saved| match &saved.ssh {
         Some(target) => s.ssh.as_ref() == Some(target),
@@ -1152,7 +1188,7 @@ pub async fn add_byo(mark: &str, provider: &str, url: &str, token: &str) -> Resu
 /// row all the same, so a start that fails or is cut off leaves something
 /// `byo_boat::watch` finds and deletes rather than a sandbox billing forever.
 pub async fn add_unfinished_byo(mark: &str, provider: &str, token: &str) -> Result<Saved, String> {
-    let _guard = SAVE.lock().await;
+    let _guard = writing().await;
     let mut list = load().await;
     let saved = Saved {
         id: uuid::Uuid::new_v4().simple().to_string()[..8].to_string(),
@@ -1182,7 +1218,7 @@ pub async fn add_unfinished_byo(mark: &str, provider: &str, token: &str) -> Resu
 /// server has answered there.
 pub async fn finish_byo(id: &str, url: &str) -> Result<Saved, String> {
     let url = normalize(url)?;
-    let _guard = SAVE.lock().await;
+    let _guard = writing().await;
     let mut list = load().await;
     let at = list.iter().position(|s| s.id == id).ok_or("The task machine was removed while it started.")?;
     list[at].url = url;
@@ -1191,9 +1227,22 @@ pub async fn finish_byo(id: &str, url: &str) -> Result<Saved, String> {
     Ok(list.swap_remove(at))
 }
 
+/// Saves the address a wake brought task machine `mark` back at, where it moved.
+pub async fn move_byo(mark: &str, url: &str) -> Result<(), String> {
+    let url = normalize(url)?;
+    let _guard = writing().await;
+    let mut list = load().await;
+    let Some(at) = list.iter().position(|s| s.byo.as_deref() == Some(mark)) else { return Ok(()) };
+    if list[at].unfinished_byo() || list[at].url == url {
+        return Ok(());
+    }
+    list[at].url = url;
+    write(&list).await
+}
+
 /// Takes the token and any open login with it.
 pub async fn remove(name: &str) -> Result<Row, String> {
-    let _guard = SAVE.lock().await;
+    let _guard = writing().await;
     let mut list = load().await;
     let saved = find(&list, name)?;
     list.retain(|s| s.id != saved.id);
@@ -1238,7 +1287,7 @@ fn unfinished_in(cache: &Value) -> Vec<String> {
 /// An empty name puts back the default, its host.
 pub async fn rename(name: &str, new_name: &str) -> Result<Row, String> {
     let saved = {
-        let _guard = SAVE.lock().await;
+        let _guard = writing().await;
         let mut list = load().await;
         let id = find(&list, name)?.id;
         let at = list.iter().position(|s| s.id == id).expect("found above");
@@ -1256,7 +1305,7 @@ pub async fn rename(name: &str, new_name: &str) -> Result<Row, String> {
 /// answers whether it answers now.
 pub async fn set_on(name: &str, on: bool) -> Result<Row, String> {
     let saved = {
-        let _guard = SAVE.lock().await;
+        let _guard = writing().await;
         let mut list = load().await;
         let id = find(&list, name)?.id;
         let at = list.iter().position(|s| s.id == id).expect("found above");

@@ -352,6 +352,12 @@ pub async fn config_dir() -> Result<PathBuf> {
     Ok(shared)
 }
 
+/// Whether this server is the only one writing [`config_dir`]'s files: every
+/// dev build shares one, so none of those is.
+pub async fn owns_config() -> bool {
+    !crate::is_dev() || get_home_app_dir().await.is_ok_and(|home| home != dev_home())
+}
+
 /// The `<name>` of a path under `.claude/worktrees/<name>/`, the innermost
 /// where worktrees nest.
 fn worktree_name(dir: &str) -> Option<&str> {

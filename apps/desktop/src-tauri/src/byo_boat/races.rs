@@ -152,7 +152,7 @@ fn a_cancel_answering_late_leaves_the_next_build_alone() {
         let cancel = tokio::spawn(boat_base_cancel(REPO.into(), None));
         deletes.reached().await;
         // The next build, as `start` records one.
-        edit_base(c.account, REPO, |b| b.sandbox = None).await.unwrap();
+        edit_base(c.account, REPO, |b| (b.status, b.sandbox) = (BaseStatus::Building, None)).await.unwrap();
         let build = tokio::spawn(std::future::pending::<()>());
         builds().push((build_key(c.account, REPO), build.abort_handle()));
         deletes.release();
@@ -160,5 +160,57 @@ fn a_cancel_answering_late_leaves_the_next_build_alone() {
         assert_eq!(read_bases(c.account).await[0].status, BaseStatus::Building);
         boat_base_delete(REPO.into(), None).await.unwrap();
         assert!(build.await.unwrap_err().is_cancelled(), "a delete left the build to save the base again");
+    });
+}
+
+#[test]
+fn a_sandbox_nothing_names_yet_holds_off_a_restart() {
+    alone("a_sandbox_nothing_names_yet_holds_off_a_restart", |fake| async move {
+        let c = on(Provider::Boat);
+        let base = fake.sandbox("boat", "stopped");
+        let (made, loose) = fork(&c, &base, "default").await.unwrap();
+        // Long enough for the ask's own task to end.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(busy(), "a restart now would leave {made} with nothing naming it");
+        let deletes = fake.hold(&format!("DELETE /boat/sandboxes/{made}"));
+        drop(loose);
+        assert!(busy(), "a restart now would come before the delete");
+        deletes.reached().await;
+        assert!(busy());
+        deletes.release();
+        soon("the delete ends", async || !busy()).await;
+        assert!(!fake.boxes().contains_key(&made));
+
+        let (_, loose) = fork(&c, &base, "default").await.unwrap();
+        loose.kept();
+        soon("one a file names lets go", async || !busy()).await;
+    });
+}
+
+#[test]
+fn an_update_cut_off_leaves_the_next_jobs_sandbox_alone() {
+    alone("an_update_cut_off_leaves_the_next_jobs_sandbox_alone", |fake| async move {
+        let c = on(Provider::Boat);
+        let (left, next) = (fake.sandbox("boat", "running"), fake.sandbox("boat", "running"));
+        saved(c.account, |b| {
+            (b.status, b.job, b.sandbox) = (BaseStatus::Building, Some(BaseJob::UpdateAgents), Some(left.clone()));
+        })
+        .await;
+        let path = bases_path(c.account).await.unwrap();
+        // One thread, so the cleanup it leaves behind runs only once the next
+        // job has named its own sandbox.
+        let (was, now) = (left.clone(), next.clone());
+        tokio::task::spawn_blocking(move || {
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+                drop_cut_off_agents(&c).await;
+                std::fs::write(&path, std::fs::read_to_string(&path).unwrap().replace(&was, &now)).unwrap();
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            });
+        })
+        .await
+        .unwrap();
+        assert!(fake.boxes().contains_key(&next), "the next job's sandbox was deleted under it");
+        assert!(!fake.boxes().contains_key(&left), "the one left is still billing");
+        assert_eq!(read_bases(Account::first(Provider::Boat)).await[0].sandbox.as_deref(), Some(next.as_str()));
     });
 }

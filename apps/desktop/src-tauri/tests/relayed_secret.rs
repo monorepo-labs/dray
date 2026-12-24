@@ -115,7 +115,7 @@ async fn an_answered_ask_is_not_carded_again_from_an_older_read() {
 
     let machine = Arc::new(TaskMachine::default());
     let url = machine.clone().serve().await;
-    machines::save(&[serde_json::from_value(json!({ "id": "m1", "name": "vps", "url": url })).unwrap()]).await.unwrap();
+    machines::save(vec![serde_json::from_value(json!({ "id": "m1", "name": "vps", "url": url })).unwrap()], None).await.unwrap();
     std::fs::write(root.join("remote-tasks.json"), json!([{ "machine": "m1", "child": TASK, "parent": CHAT }]).to_string()).unwrap();
     let chat = json!({
         "sessionId": CHAT, "harness": "claude_code", "cwd": root, "projectPath": root, "branch": null, "worktreeName": null,

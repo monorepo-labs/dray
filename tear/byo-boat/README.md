@@ -22,6 +22,11 @@ cd tear/byo-boat
 - `start-outage-<provider>`: the same with the provider unreachable from
   call N on. `--plant-bug` drops the row a start leaves.
 
+A cut stops the start alone: what the app does in tasks of their own, such as
+taking back a sandbox whose create was cut off, goes on, and is waited for. A
+wake saves the address the provider answers, so the world keeps pointing each
+finished row back at the stand-in.
+
 Not driven: a start that succeeds. Once the sandbox runs, the start waits for
 dray-serve at the provider's public `wss://` name. That name is never local,
 so the start can't finish against the fake. `machines-*` begin from the row
