@@ -120,8 +120,6 @@ impl Part for Desktop {
             .on_ready(move |handle| drop(window.set(handle.clone())))
             .on_quit_request_with_reason(|app, reason: QuitReason, tx| quit::asked(app, reason, tx))
             .on_quit(|app, _| place::save(app))
-            .on_focus(focused)
-            .on_visibility(|app, on, tx| app.emit("window_covered", json!(!on), tx))
             .on_open_url(|app, _, _| linked(app));
         let host = if cfg!(target_os = "macos") { menus(host) } else { host };
         #[cfg(target_os = "linux")]
@@ -146,6 +144,10 @@ impl Part for Desktop {
 
     fn connected(&self, app: &mut App) {
         viewing::reconnected(app);
+    }
+
+    fn focus(&self, on: bool, app: &mut App, tx: &mut Tx) {
+        focused(app, on, tx);
     }
 
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {

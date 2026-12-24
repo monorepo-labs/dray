@@ -84,6 +84,12 @@ node scripts/parts.mjs             # if you moved a file between jobs
 cargo build -p dray-rune           # the whole app still builds
 ```
 
+Then search the other `rune` PRs' "Needs" for your job's name, and cover what they ask of you. Needs for a job already merged go to the integrators.
+
+```bash
+gh pr list --label rune --state all --limit 100 --json number,title,body
+```
+
 Update your section of PARTS.md, then open the PR, with the label from the start:
 
 ```bash

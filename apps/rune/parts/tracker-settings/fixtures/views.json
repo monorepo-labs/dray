@@ -1,0 +1,26 @@
+{
+  "linear": { "tracker": "linear", "userId": "u1", "userName": "Maya Kowalski", "orgName": "Acme" },
+  "github": { "tracker": "github", "userId": "maya-k", "userName": "Maya Kowalski", "orgName": "" },
+  "gitlab": { "tracker": "gitlab", "userId": "maya.k", "userName": "Maya Kowalski", "orgName": "" },
+  "jira": {
+    "id": "jira", "name": "Jira", "icon": null, "listed": null,
+    "maker": { "author": "monorepo-labs", "source": "https://github.com/monorepo-labs/dray-plugins" },
+    "account": null,
+    "fields": [
+      { "id": "site", "label": "Site", "secret": false, "optional": false, "url": null },
+      { "id": "token", "label": "API token", "secret": true, "optional": false, "url": "https://acme.example/tokens" }
+    ],
+    "scopes": ["assigned", "all"], "commands": ["create", "comment", "priority"]
+  },
+  "trello": {
+    "id": "trello", "name": "Trello", "icon": null, "listed": "1111111111111111111111111111111111111111",
+    "maker": { "author": "monorepo-labs", "source": "https://github.com/monorepo-labs/dray-plugins" },
+    "account": null,
+    "fields": [
+      { "id": "apiKey", "label": "API key", "secret": false, "optional": false, "url": "https://acme.example/key" },
+      { "id": "token", "label": "Token", "secret": true, "optional": false, "url": "https://acme.example/allow?key={apiKey}" },
+      { "id": "board", "label": "Board", "secret": false, "optional": true, "url": null }
+    ],
+    "scopes": ["assigned", "all"], "commands": ["create", "comment"]
+  }
+}
