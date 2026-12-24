@@ -5,11 +5,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use rune::{Cursor, El, Side, col, el, memo, row, text};
+use ui_base::icons::file_icon;
 use ui_base::kit::{divider, focus_ring};
 use ui_base::theme::Theme;
 use ui_base::{App, Page, Place, Shortcut, View, faces, fade, keycaps, radius, store::time, type_};
 
-use crate::bits::{centred, file_icon, scroller, size};
+use crate::bits::{centred, scroller, size};
 use crate::changes::split_path;
 use crate::commit::{SubTab, commit_base, default_sub_tab};
 use crate::data::{ChangeSet, ChangedFile, Commit};
@@ -542,7 +543,7 @@ fn file_row(app: &App, id: &str, file: &ChangedFile, selected: Option<&str>, tab
             .cursor(Cursor::Pointer)
             .help(file.path.clone())
             .help_delay(0.5)
-            .child(file_icon(look, &file.path))
+            .child(file_icon(&file.path, false, 16.0))
             .child(path)
             .child(size(look, file));
         let e = if on {

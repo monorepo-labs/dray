@@ -7,13 +7,13 @@ use std::f32::consts::FRAC_PI_2;
 use std::rc::Rc;
 
 use rune::{Cursor, El, col, el, icon, memo, row, text};
-use ui_base::icons::lucide;
+use ui_base::icons::{file_icon, lucide};
 use ui_base::kit::{Button, Size, Variant, divider, focus_ring};
 use ui_base::{Action, App, View, fade, type_};
 use ui_code::{CODE_THEME_KEY, CodeLook, diff_view};
 use ui_prs::counts;
 
-use crate::bits::{centred, file_icon, inks, note, ruled, scroller, size};
+use crate::bits::{centred, inks, note, ruled, scroller, size};
 use crate::changes::{Range, change_range, last_tool_result, split_path, writing_turns};
 use crate::data::{ChangeSet, ChangedFile, unreadable_text};
 use crate::reads::{self, FileRead, FileWant, Slot, Spot, Want};
@@ -188,7 +188,11 @@ fn nothing(app: &App) -> El {
     let words = row()
         .items_center()
         .gap(8.0)
-        .child(icon(&lucide::GIT_COMPARE, 16.0).color(look.c.muted_foreground))
+        .child(
+            icon(&lucide::GIT_COMPARE, 16.0)
+                .icon_stroke_scale(0.75)
+                .color(look.c.muted_foreground),
+        )
         .child(
             text("No files changed this turn.")
                 .font(type_::UI)
@@ -276,7 +280,7 @@ fn file_head(app: &App, id: &str, file: &ChangedFile, open: bool) -> El {
         .px(12.0)
         .py(10.0)
         .child(chevron)
-        .child(file_icon(look, &file.path))
+        .child(file_icon(&file.path, false, 16.0))
         .child(path.truncate().grow(1.0).flex_basis(0.0).min_w(0.0))
         .child(size(look, file))
         .role("button")

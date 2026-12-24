@@ -6,7 +6,7 @@ use std::rc::Rc;
 use rune::{Cursor, El, Icon, ScrollSpec, Side, Span, TextStyle, Tx, col, icon, rich, row, text};
 use ui_base::kit::{divider, focus_ring, shadows};
 use ui_base::theme::Theme;
-use ui_base::{App, icons::lucide, radius, type_};
+use ui_base::{App, radius, type_};
 use ui_prs::counts;
 
 /// Text in several inks on one line.
@@ -56,26 +56,10 @@ pub fn centred(look: &Theme, words: impl Into<String>, error: bool, pad: f32) ->
     )
 }
 
-/// The glyph of a file's type. `icons` has not brought the Material set over
-/// yet, so every file wears the plain sheet.
-pub fn file_icon(look: &Theme, _path: &str) -> El {
-    icon(&lucide::FILE, 16.0).color(look.c.muted_foreground).shrink_by(0.0)
-}
-
 /// A column under a rule of its own, as `border-b` draws it.
 pub fn ruled(look: &Theme, e: El) -> El {
     col().w_full().shrink_by(0.0).child(e).child(divider(look))
 }
-
-// React draws the toggle's icons at 1.5, and `lucide` holds the usual 2.
-pub static COLUMNS: Icon = Icon::svg(
-    "changes-columns-2",
-    r##"<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M12 3v18"></path></svg>"##,
-);
-pub static ROWS: Icon = Icon::svg(
-    "changes-rows-3",
-    r##"<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M21 9H3"></path><path d="M21 15H3"></path></svg>"##,
-);
 
 /// `IconToggle.tsx`: both choices side by side, the one in force raised out of the well.
 pub fn icon_toggle(
@@ -99,7 +83,7 @@ pub fn icon_toggle(
             .hover_group()
             .help(*label)
             .help_side(Side::Left);
-        let glyph = icon(glyph, 14.0);
+        let glyph = icon(glyph, 14.0).icon_stroke_scale(0.75);
         e = if on {
             shadows(e.fill(c.thumb), look.shadow("--shadow-button")).child(glyph.color(c.foreground))
         } else {

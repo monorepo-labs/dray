@@ -1,9 +1,10 @@
 //! The selected file's diff, filling the Diff view (`components/changes/DiffPane.tsx`).
 
 use rune::{El, col, row, text};
+use ui_base::icons::{file_icon, lucide};
 use ui_base::{App, type_};
 
-use crate::bits::{COLUMNS, ROWS, centred, file_icon, icon_toggle, note, ruled, scroller, size};
+use crate::bits::{centred, icon_toggle, note, ruled, scroller, size};
 use crate::changes::split_path;
 use crate::data::{ChangeSet, ChangedFile, Unreadable, unreadable_text};
 use crate::panel::drawn;
@@ -54,7 +55,7 @@ pub fn pane(app: &App, id: &str, cwd: &str, file: Option<(&ChangeSet, &ChangedFi
     let toggle = icon_toggle(
         look,
         "changes/style",
-        &[(&COLUMNS, "Split view"), (&ROWS, "Unified view")],
+        &[(&lucide::COLUMNS2, "Split view"), (&lucide::ROWS3, "Unified view")],
         !split as usize,
         |i, e| {
             let style = ["split", "unified"][i];
@@ -67,7 +68,7 @@ pub fn pane(app: &App, id: &str, cwd: &str, file: Option<(&ChangeSet, &ChangedFi
         .items_center()
         .gap(8.0)
         .px(12.0)
-        .child(file_icon(look, &file.path))
+        .child(file_icon(&file.path, false, 16.0))
         .child(path)
         .child(size(look, file))
         .child(toggle);
