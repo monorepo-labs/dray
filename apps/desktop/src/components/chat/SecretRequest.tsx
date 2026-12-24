@@ -83,6 +83,7 @@ export default function SecretRequest({
   const server = serverOfSession(sessionId);
   const inputRef = useRef<HTMLInputElement>(null);
   const mainRef = useRef<HTMLButtonElement>(null);
+  const passRef = useRef<HTMLInputElement>(null);
   const [filled, setFilled] = useState(false);
   const [keep, setKeep] = useState(true);
   const [auto, setAuto] = useState(false);
@@ -120,7 +121,7 @@ export default function SecretRequest({
     setBack(null);
     setWrong(false);
     setError(null);
-    requestAnimationFrame(() => mainRef.current?.focus());
+    requestAnimationFrame(() => (mainRef.current ?? passRef.current)?.focus());
   };
   const [newPass, setNewPass] = useState({ passphrase: "", repeat: "" });
   const [unlockPass, setUnlockPass] = useState("");
@@ -132,6 +133,8 @@ export default function SecretRequest({
   // The saved one sits behind a locked passphrase vault: the task's, or this machine's.
   const lockedThere = task?.savedThere ? !!task.locked : here?.state === "locked" && here.keeper === "passphrase";
   const locked = !pasting && !fromElsewhere && lockedThere;
+  // The title names what was asked for, so another name is said before it is shared.
+  const saysPick = locked && (pick !== name || closest !== name);
   // Forgot passphrase resets the vault the card can reach: this machine's.
   const resettable = !task?.savedThere;
   // A copy from another machine is kept only where Auto asks for it, and a
@@ -335,9 +338,19 @@ export default function SecretRequest({
                 {sending === "reset" ? "Resetting…" : "Reset vault"}
               </Button>
             </div>
-          ) : locked ? (
+          ) : saysPick ? (
+            rows.length > 1 ? (
+              <VaultMenu {...menu}>
+                <SavedPick pick={pick} many disabled={busy} />
+              </VaultMenu>
+            ) : (
+              <SavedPick pick={pick} />
+            )
+          ) : null}
+          {locked && !resetting ? (
             <div className="flex min-w-0 items-center gap-2">
               <IconField
+                ref={passRef}
                 icon={<LockClosedIcon />}
                 invalid={wrong || wait > 0}
                 aria-label="Vault passphrase"
@@ -544,6 +557,30 @@ function PickAnother(props: Omit<ComponentProps<typeof VaultMenu>, "children">) 
         <ChevronDown />
       </Button>
     </VaultMenu>
+  );
+}
+
+/// Shaped like the field it stands in for: the saved one a card sends, with a ⌄
+/// where there is another to pick. A long name wraps: cut short, it could hide
+/// the `_PROD` that tells it from another.
+function SavedPick({ pick, many = false, disabled, className, ...props }: ComponentProps<"button"> & { pick: string; many?: boolean }) {
+  return (
+    <button
+      type="button"
+      aria-label={many ? `Use saved ${pick}, or pick another` : undefined}
+      {...props}
+      disabled={disabled || !many}
+      className={cn(
+        inputClassName,
+        "flex h-auto min-h-8 items-center gap-1.5 text-left text-sm disabled:pointer-events-auto disabled:cursor-default disabled:bg-transparent disabled:opacity-100 dark:disabled:bg-input/30",
+        many && "cursor-pointer",
+        className,
+      )}
+    >
+      <KeyIcon className="size-4 shrink-0" aria-hidden />
+      <span className="min-w-0 flex-1 wrap-anywhere">Use saved {pick}</span>
+      {many && <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
+    </button>
   );
 }
 
@@ -1061,23 +1098,7 @@ export function SecretGroupRequest({
     }
     return (
       <div className="flex min-w-0 flex-1 items-center gap-2">
-        {/* Shaped like the field it stands in for: what this one sends. */}
-        <button
-          type="button"
-          id={id}
-          disabled={busy || saved.length < 2}
-          aria-label={saved.length > 1 ? `Use saved ${field.pick}, or pick another` : undefined}
-          onClick={() => setPicking(ask)}
-          className={cn(
-            inputClassName,
-            "flex flex-1 items-center gap-1.5 text-left text-sm disabled:pointer-events-auto disabled:cursor-default disabled:bg-transparent disabled:opacity-100 dark:disabled:bg-input/30",
-            saved.length > 1 && "cursor-pointer",
-          )}
-        >
-          <KeyIcon className="size-4 shrink-0" aria-hidden />
-          <span className="min-w-0 flex-1 truncate">Use saved {field.pick}</span>
-          {saved.length > 1 && <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
-        </button>
+        <SavedPick id={id} pick={field.pick} many={saved.length > 1} disabled={busy} className="flex-1" onClick={() => setPicking(ask)} />
         <Button
           type="button"
           variant="ghost"
