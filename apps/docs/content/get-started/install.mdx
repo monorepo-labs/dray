@@ -55,7 +55,7 @@ Both update themselves, like the Mac app. A `.deb` asks for your password once p
 
 ### On Windows (beta)
 
-Download [`Dray_x64-setup.exe`](https://downloads.drayhq.com/Dray_x64-setup.exe), run it and follow the prompts. The app installs under your user account and appears in the Start menu. Stable releases also offer an MSI, [`Dray_x64.msi`](https://downloads.drayhq.com/Dray_x64.msi), for machines managed per machine. drayhq.com/download has no Windows button yet, so use these links.
+On [drayhq.com/download](https://www.drayhq.com/download), click **Download for Windows**. You get [`Dray_x64-setup.exe`](https://downloads.drayhq.com/Dray_x64-setup.exe). Run it and follow the prompts. The app installs under your user account and appears in the Start menu. Stable releases also offer an MSI, [`Dray_x64.msi`](https://downloads.drayhq.com/Dray_x64.msi), for machines managed per machine.
 
 Both update themselves, like the Mac app. See [Updates](/get-started/updates).
 
@@ -75,21 +75,21 @@ The first time you open Dray, it walks you through setup before you sign in. On 
     A card for each agent, and one for the GitHub CLI. Each reads **Checking…** for a moment, then what it needs:
 
     - **Ready**: installed and signed in.
-    - **Install**: not on this machine. Click it and Dray runs the vendor's own installer in the background, then starts the agent's sign-in. For the GitHub CLI it uses Homebrew; without Homebrew it opens GitHub's install page.
-    - **Sign in**: installed but signed out. Click it and the agent's login opens in a terminal window. The card reads **Finish signing in** until it lands.
-    - **Install by hand**: the install failed. Hover for the reason. Click to run the same installer in a terminal window, where you can watch it and answer what it asks; for the GitHub CLI it opens GitHub's install page.
+    - **Install**: not on this machine. Click it and Dray runs the vendor's own installer in the background, then starts the agent's sign-in. For the GitHub CLI on a Mac it uses Homebrew; without Homebrew it opens GitHub's install page.
+    - **Sign in**: installed but signed out. Click it and the agent's login opens in a terminal window. Claude Code, Codex, pi and omp first ask whether to use a login or an API key. On Linux and Windows, GitHub's sign-in opens in Dray. The card reads **Finish signing in** until it lands.
+    - **Install by hand**: the install failed. Hover for the reason. Click to run the same installer in a terminal window, where you can watch it and answer what it asks; for the GitHub CLI on a Mac it opens GitHub's install page.
 
     One agent is enough, but the GitHub CLI is needed too. There is no skip: once at least one agent and GitHub read **Ready**, the next screen opens by itself.
-  </Step>
-  <Step title="Meet Dray Bot">
-    What [Dray Bot](/using-dray/bots) does, in four tiles. Click **Continue** or press `Enter`.
   </Step>
   <Step title="Sign in">
     Pick GitHub, Google or email. See [Sign in](#sign-in) below.
   </Step>
+  <Step title="Make your bot">
+    Pick a face, a colour and a name for [Dray Bot](/using-dray/bots). With more than one agent ready, pick the one it runs on. If Dray finds sessions from your other agents, it offers to import them. Then pick what the bot should start on, or press `Esc` for **Not now**.
+  </Step>
 </Steps>
 
-Once you are signed in, Dray opens on Dray Bot's chat. [Your first session](/get-started/first-session) walks through the rest.
+Dray then opens on Dray Bot's chat. [Your first session](/get-started/first-session) walks through the rest.
 
 Setup shows once. If you quit before signing in, Dray reopens on the sign-in page. If this machine was ever signed in, setup is skipped.
 
@@ -113,7 +113,6 @@ Dray asks you to sign in to a Dray account before you use it. Signing in happens
 
 There is no code to copy and nothing to approve: the browser can only hand the sign-in back to the Dray on your machine.
 
-- **Email** may be greyed out, with "Coming in the next few days" under it. Email sign-in is off until it opens on drayhq.com; use GitHub or Google until then.
 - **Skip for now.** Signing in is optional. **Skip for now**, under the cards, opens Dray without an account, and Dray stays open on later launches. Sign in any time from the top of Settings. After a few days of use and your first merged pull request, Dray asks you to sign in to keep using it. If drayhq.com can't be reached then, **Skip for now** still lets you in, and Dray asks again later. If Dray can't reach drayhq.com, the sign-in page says "Check your connection, or skip for now." and Skip for now is a fourth card. A machine signed in before keeps its sign-in offline.
 - **Signed out elsewhere.** If your sign-in is ended on drayhq.com, the sign-in page comes back within a minute or two: "Sign in again. Your agents are still running." Your account settings on drayhq.com list every signed-in app under **Devices**, with **Sign out** for each and **Sign out everywhere**.
 - **Every 90 days.** A sign-in lasts 90 days, then Dray asks you to sign in again the same way.
@@ -124,7 +123,7 @@ Signing in is for Dray itself. Each agent keeps its own login; see [Install an a
 
 ## Install an agent
 
-After first launch, Dray installs no agent for you. It stores no agent login either: each agent keeps its own, exactly as it does in your terminal. If an agent already works in your terminal, it works in Dray.
+After first launch, Dray installs none of these agents for you. Each one keeps its own login, exactly as it does in your terminal. If an agent already works in your terminal, it works in Dray.
 
 You pick the agent in the composer's model picker. An agent that is not installed has a small red dot on its mark. Pick it anyway and the composer tells you:
 
@@ -148,12 +147,12 @@ These are the commands Dray offers, and the ones first launch runs:
 | OpenCode | `curl -fsSL https://opencode.ai/v2/install \| bash` |
 | Antigravity | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` |
 
-On Windows, Dray offers each vendor's PowerShell installer instead, such as `irm https://claude.ai/install.ps1 | iex` for Claude Code or `irm https://omp.sh/install.ps1 | iex` for omp. fx and OpenCode publish none, so there Dray only links their install page.
+On Windows, Dray offers each vendor's PowerShell installer instead, such as `irm https://claude.ai/install.ps1 | iex` for Claude Code or `irm https://omp.sh/install.ps1 | iex` for omp. OpenCode publishes none, so Dray offers a command of its own. fx does not run on Windows.
 
 Then sign in to the agent. [Agents](/using-dray/agents#signing-in) says how, and Settings → [Agents](/settings/accounts) shows who each agent runs as.
 
 :::note
-Dray looks for each agent once and remembers the answer. If you install an agent while Dray is running, it still reads as missing. Quit with **Quit completely** (see below) and open Dray again, so the background process looks again.
+If you install an agent while Dray is running, come back to Dray or open the model picker. Dray looks again, and the red dot goes.
 :::
 
 ## Dray keeps running after you quit
@@ -180,4 +179,4 @@ You can see how far it has got in Settings → Integrations → **Browser**, and
 
 - The Linux and Windows apps are betas. If something breaks, [open an issue](https://github.com/monorepo-labs/dray/issues/new).
 - Dray can also run on a Linux server that you drive from the app: see [Connect a server](/server).
-- Dray installs an agent only during first launch, and only one that is not on the machine at all. It never signs you in to an agent for you: each agent uses its own login, subscription or key.
+- Dray installs one of these agents only during first launch, and only one that is not on the machine at all. It never signs you in to an agent for you: each agent uses its own login, subscription or key.

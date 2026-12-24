@@ -5,7 +5,7 @@ sidebar:
   order: 3
 ---
 
-Dray checks for a new version when it starts and every six hours after that. When it finds one, it downloads it in the background. You choose when to restart onto it.
+Dray checks for a new version when it starts, every hour after that, and when you come back to its window after a while. When it finds one, it downloads it in the background. You choose when to restart onto it.
 
 ## Install an update
 
@@ -13,7 +13,7 @@ When an update has downloaded, the bottom of the sidebar shows **Restart to upda
 
 With the sidebar folded to its icon rail, the row is a restart icon at the bottom of the rail; hover it for "Restart to update to v…". The download's progress and the answer to a check show there as icons too, with the words in their tooltips. See [the sidebar](/using-dray/sessions#the-sidebar).
 
-While any session is mid-turn, the button waits. It is dimmed, and hovering it says "Waiting for the running turn to finish." Restarting would cut those turns off, so it is not offered until they end.
+While a session on this machine is mid-turn, the button waits. It is dimmed, and hovering it says "Waiting for the turn running on this machine to finish." Restarting would cut those turns off, so it is not offered until they end.
 
 On Linux, a `.deb` install asks for your password once, the same prompt the system's own updater shows. An AppImage replaces its own file and asks nothing.
 
@@ -34,7 +34,7 @@ The answer shows for a few seconds: "Up to date", the download's progress, or "C
 
 There are two channels. Stable is the default. Beta gets new versions early, before they are fully tested.
 
-To switch, open Settings → About → **Beta updates**, click **Turn on** (or **Turn off**), then **Confirm**. Dray checks the new channel straight away.
+To switch, open Settings → About, click the **Beta updates** switch, then **Confirm**. Dray checks the new channel straight away.
 
 - On beta you still get every stable release, since a stable release is newer than the betas before it.
 - Leaving beta does not move you back to an older version. You stay on the beta you have until a stable release passes it.
@@ -55,13 +55,13 @@ The full changelog is in Settings → **Changelog**, newest first. Settings → 
 
 ## The `dray` CLI updates with the app
 
-The [`dray` command line](/cli) ships inside the app, on a Mac and on Linux. Each time Dray starts, it puts its copy in `~/.local/bin` if the one there differs, so the CLI always matches the app. There is nothing to update by hand: on a machine with the app, `dray update` only says "The Dray app keeps this CLI up to date. Update the app to update it."
+The [`dray` command line](/cli) ships inside the app, on a Mac, Linux and Windows. Each time Dray starts, it puts its copy in `~/.local/bin` if the one there differs, so the CLI always matches the app. There is nothing to update by hand: on a machine with the app, `dray update` only says "The Dray app keeps this CLI up to date. Update the app to update it."
 
 A server you added updates on its own channel. See [Connect a server](/server).
 
 ## Your agents
 
-Each agent CLI has its own version, apart from Dray's. When an agent you use has a newer version out, the new-task composer shows a line under it, like "Codex update available", with an **Update** button. That runs the agent's own updater.
+Each agent CLI has its own version, apart from Dray's. Dray updates the agents you use on its own, by running each agent's own updater. To do it yourself, turn off **Update agents automatically** in Settings → Agents. The new-task composer then shows a line when a newer version is out, like "Codex update available", with an **Update** button.
 
 For pi, omp, fx and OpenCode, the update waits while one of their sessions is mid-turn. If an update fails, the line shows why and offers **Run in Terminal**.
 

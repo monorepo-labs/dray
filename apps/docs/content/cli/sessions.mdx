@@ -18,9 +18,10 @@ Run from inside a Dray session, every command knows which session is calling. A 
 | [`rename`, `stop`, `settle`, `unsettle`, `set-aside`, `unset-aside`](#rename-stop-settle) | The sidebar's buttons. |
 | [`attach`, `detach`](#attach-and-detach) | Hand a task to a bot, or take it back. |
 | [`merge-card`](#merge-card) | Post a card for a task's pull request. |
-| [`issue-card`](#issue-card) | Post a card of GitHub issues. |
+| [`issue-card`](#issue-card) | Post a card of issues. |
 | [`need`](#need-line) | Say what a bot's task needs from you. |
 | [`react`](#reaction) | React to your newest message, as a bot. |
+| `message` | Print one message from a chat, by the id a reply names it with. `--session <id>` reads another chat's. |
 
 ## Start a session
 
@@ -36,6 +37,7 @@ Write the prompt for someone who has not read your conversation. The new session
 |---|---|---|
 | `--project <path>` | The repo to run in. With `--no-worktree`, any folder. With `--machine boat` or another sandbox, also a GitHub repo, like `owner/repo`. See [In a sandbox](#in-a-sandbox). | The git repo you are in, then the calling session's project. |
 | `--no-worktree` | Run in the project folder as it is, with no worktree or branch. See [Worktree or not](#worktree-or-not). | Off. |
+| `--no-project` | Run in a fresh scratch folder, with no project, repo or worktree. For research, planning and questions that belong to no repo. Cannot go with `--project`, `--base` or `--no-worktree`. | Off. |
 | `--model <alias>` | A model the agent knows, like `opus`, `sonnet`, `fable` or `haiku` on Claude Code, or a `provider/model` id on pi. | The calling session's model, if the agent is the same. Otherwise the agent's own default. |
 | `--effort <level>` | `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. | The calling session's effort, if the agent is the same. Otherwise the model's default. |
 | `--harness <name>` | Which agent runs it: `claude_code`, `codex`, `pi`, `omp`, `fx`, `grok`, `opencode` or `antigravity`, or `acp:<id>` for an [ACP agent](/using-dray/agents#add-an-acp-agent) added on that machine in Settings, like `acp:goose`. | The calling session's agent, else Claude Code. |
@@ -43,6 +45,7 @@ Write the prompt for someone who has not read your conversation. The new session
 | `--title <title>` | The session's title. | One generated from the prompt. |
 | `--issue <ID>` | An issue this work is against, like `DRA-53` or `owner/repo#12`. Repeat for several. | None. |
 | `--fast` | Run at the agent's faster tier, which uses more of your plan. | The calling session's setting, if the agent is the same. |
+| `--permission-mode <mode>` | `auto`, `manual` (ask every time), `plan` or `bypassPermissions`. Never looser than the calling session's own: a looser one is lowered, and `dray` says so. | The calling session's, else Auto. From a bot or its task, Auto. |
 | `--hidden` | Keep the session out of the sidebar. Its permission and question cards show in the calling session. Needs a calling session. | Off. |
 | `--size <spec>` | With `--machine boat`, or another sandbox provider: the sandbox's size, like `8cpu-16gb`. See [In a sandbox](#in-a-sandbox). | The provider's default, `4cpu-8gb`. |
 
@@ -93,11 +96,11 @@ Either way, only committed work is there. Changes not yet committed are not in t
 
 ### What a new session inherits
 
-From the calling session it takes the agent, the model, the effort, fast mode and the permission mode. Each of these but the permission mode can be overridden with a flag.
+From the calling session it takes the agent, the model, the effort, fast mode and the permission mode. Each can be overridden with a flag.
 
 The model, effort and fast mode only carry over when the new session uses the same agent. A Codex session started from a Claude Code one takes Codex's own defaults, since the two have different models and their effort levels do not match.
 
-There is no flag for the permission mode. A new session runs under the caller's, or the app's default with no caller. See [Orchestration](/cli/orchestration#permission-prompts).
+A new session runs under the caller's permission mode, or Auto with no caller. A bot's tasks start on Auto whatever the bot's chat is on. `--permission-mode` picks another, never looser than the caller's. See [Orchestration](/cli/orchestration#permission-prompts).
 
 The new session inherits no conversation. Put everything it needs in the prompt.
 
@@ -188,7 +191,7 @@ dray session attach <task-id> --bot "Ops"
 dray session detach <task-id>
 ```
 
-`attach` is the sidebar's **Attach to bot**. The task leaves the sidebar for the bot's Tasks tab, the bot gets a note saying where the task stands, and from then on the task reports to the bot after every turn. `--bot` takes the bot's name or id. The bot must be on the same machine as the task and have a chat already. A settled task, a bot's own chat, and a task already under a bot are refused.
+`attach` is the sidebar's **Attach to bot**. The task leaves the sidebar for the bot's Tasks tab, the bot gets a note saying where the task stands, and from then on the task reports to the bot after every turn. `--bot` takes the bot's name or id. The bot must have a chat already. The task can be on this machine or on one the bot's machine reaches. A settled task, a bot's own chat, and a task already under a bot are refused.
 
 `detach` is **Detach from parent**, or **Detach from bot** for a bot's task. The task stops nesting under the session that started it, shows in the sidebar even if it ran hidden, and reports to nobody.
 
@@ -213,9 +216,10 @@ In a bot's chat, Merge also settles the task and deletes its worktree. In any ot
 ```bash
 dray session issue-card monorepo-labs/dray 12
 dray session issue-card monorepo-labs/dray 12 15 '#18'
+dray session issue-card jira WEB-12 WEB-15
 ```
 
-Run from inside a session, this posts a card of GitHub issues in that session's chat: each issue's number, title and labels, in the order given, 20 at most. A closed issue's number shows in purple. Click an issue to open it on the Issues page. **Work on it** on an open issue sends the agent a message naming it, so it starts on it.
+Run from inside a session, this posts a card of issues in that session's chat. Name a GitHub repo, a GitLab project like `group/subgroup/project`, or a [tracker plugin](/plugins/issue-trackers) by its id with its own keys. The card shows each issue's number, title and labels, in the order given, 20 at most. A closed issue's number shows in purple. Click an issue to open it on the Issues page. **Work on it** on an open issue sends the agent a message naming it, so it starts on it.
 
 Bots post a card whenever they show you GitHub issues.
 
@@ -272,7 +276,7 @@ dray --machine boat session new "Build and test the app" --size 8cpu-16gb
 dray --machine boat session new --project owner/repo "Fix the flaky login test"
 ```
 
-`--machine boat` starts the task in a fresh sandbox on your own Boat account, from the project's base where it has one, and clones the repo there. `instabox`, `agent37` and `e2b` do the same on those providers.
+`--machine boat` starts the task in a fresh sandbox on your own Boat account, from the project's base where it has one, and clones the repo there. `instabox`, `agent37` and `e2b` do the same on those providers, and a [sandbox plugin](/plugins/sandboxes)'s id does on its own.
 
 The repo is the project's GitHub remote. `--project` can also name the repo itself, so you need no checkout on the machine you start from: `owner/repo`, `github.com/owner/repo` or `https://github.com/owner/repo`, with or without `.git`. Without a sandbox machine, `--project` is always a folder. `--size` picks the sandbox's size by spec; without it the task gets the provider's default, `4cpu-8gb`:
 
@@ -287,8 +291,8 @@ A size the provider does not have, or your plan does not start, is refused with 
 
 ## Limits
 
-- No flag sets the permission mode or the worktree name.
+- No flag sets the worktree name.
 - `--fast` can only turn fast mode on. Leaving it off inherits the caller's setting.
 - `--base` sees committed work only. Changes not yet committed are not in the new worktree.
 - A model that has no faster tier runs at its normal speed with `--fast`, and nothing says so.
-- You cannot read a session's transcript from here.
+- You cannot read a session's transcript from here, only one message by its id.

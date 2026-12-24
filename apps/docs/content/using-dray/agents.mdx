@@ -9,7 +9,7 @@ Dray does not have a model of its own. It runs a coding agent CLI that you insta
 
 You pick the agent in the composer's model picker, in the row of marks at its top. `⌘⇧A` steps to the next one; you can change it in Settings → Shortcuts. On a running session the row moves the task to another agent at your next message: see [Switch to another agent](/using-dray/composer#switch-to-another-agent). To hide an agent you don't use, switch it off in [Settings → Agents](/settings/accounts).
 
-Dray stores no agent login. Each agent keeps its own, exactly as in your terminal: if an agent works there, it works in Dray. Install commands are in [Install Dray](/get-started/install#install-an-agent).
+Each agent keeps its own login, exactly as in your terminal: if an agent works there, it works in Dray. The one exception is an Anthropic API key you paste for Claude Code, which Dray keeps in its Vault. Install commands are in [Install Dray](/get-started/install#install-an-agent).
 
 ## What each one supports
 
@@ -17,14 +17,14 @@ Dray stores no agent login. Each agent keeps its own, exactly as in your termina
 |---|---|---|---|---|---|---|---|---|
 | Models | Fable, Opus, Sonnet, Haiku | Read from Codex | Read from pi | Read from omp, per provider | Read from fx, per provider | Read from Grok Build | Read from OpenCode, per provider | Read from Antigravity |
 | Effort levels | Low to Max | Low to Max, plus Ultra on some models | pi's levels for each model | omp's levels for each model | The levels each model takes | Low to Extra High | The levels each model takes | The levels each model takes |
-| Fast mode | Opus 5.5 and Opus 5 | Models that offer it | No | No | Models that offer it | Grok 4.7 | No | No |
+| Fast mode | Models that offer it, like Opus 5.5 | Models that offer it | No | No | Models that offer it | Grok 4.7 | No | No |
 | Permission modes | Ask every time, Plan, Auto, Bypass permissions | Ask every time, Auto, Bypass permissions | None | Ask every time, Plan, Auto, Bypass permissions | Ask every time, Auto, Bypass permissions | Ask every time, Auto, Bypass permissions | Ask every time, Plan, Auto, Bypass permissions | Ask every time, Plan, Auto, Bypass permissions |
 | Slash commands | Claude Code's commands and skills | Skills | pi's commands | omp's commands and skills | Skills | Grok Build's commands and skills | OpenCode's commands and skills | Antigravity's commands and skills |
 | Images in prompts | Yes | Yes, if the model takes them | Yes, if the model takes them | Yes, if the model takes them | No | Yes, from Grok Build 1.0.70 | Yes, if the model takes them | Yes |
 | Fork a session | Yes | Yes | Yes | Yes | Yes | Yes | In place only | Yes |
 | Worktrees | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
 | Change during a turn | Model, permission mode, fast mode | Nothing | Model, effort | Model, effort | Model, effort, permission mode, fast mode, for the next turn | Model, effort, fast mode | Model, effort | Model, effort |
-| A prompt sent during a turn | Joins the running turn | Joins the running turn | Joins at the next tool call | Joins at the next tool call | Waits for the turn to end | Joins at the next step | Waits for the turn to end | Joins the running turn |
+| A prompt sent during a turn | Joins the running turn | Joins the running turn | Joins at the next tool call | Joins at the next tool call | Waits for the turn to end | Joins at the next step | Joins the running turn | Joins the running turn |
 
 What the rows mean:
 
@@ -38,13 +38,13 @@ Models, effort, fast mode and permission modes are covered in [The composer](/us
 
 | Agent | Sign in from a terminal | Other ways, in Settings → Agents |
 |---|---|---|
-| Claude Code | `claude auth login` | Claude subscription, or an Anthropic Console account (billed per token) |
+| Claude Code | `claude auth login` | Claude subscription, an Anthropic Console account (billed per token), or paste an Anthropic API key |
 | Codex | `codex login` | ChatGPT subscription, or paste an OpenAI API key |
 | pi | `pi auth login <provider>`, or run `pi`, type `/login` and pick a provider | Sign in to a provider, paste a provider's API key, or **Add an account** |
 | omp | `omp login`, then pick a provider | Sign in to a provider, paste a provider's API key, or **Add an account** |
 | fx | `fx login`, or `fx login vercel`, `fx login codex`, `fx login grok` | Vercel account, or an AI Gateway key |
 | Grok Build | `grok login`, or `grok login --device-auth` with no browser | Grok account, or Device code |
-| OpenCode | `opencode auth login`, then pick a provider | Sign in to a provider |
+| OpenCode | `opencode auth login`, then pick a provider | Sign in to a provider, paste a provider's API key, or **Add an account** |
 | Antigravity | `agy`, then **Google OAuth** | Google account |
 
 If a turn fails because the agent is logged out, the composer says so, like "Codex isn't logged in", and offers **Log in**, which runs the login in Terminal, and **Copy command**. [Settings → Agents](/settings/accounts) shows who each agent runs as.
@@ -53,7 +53,7 @@ If a turn fails because the agent is logged out, the composer says so, like "Cod
 
 Anthropic's agent, and the one Dray supports most fully.
 
-- **Models.** Fable 5.1, Opus 5.5, Sonnet 5.5 and Haiku 5.5 follow the latest model of their family, so a session moves up when Claude Code does. Fable 5 and Opus 5 are pinned, for when you want that exact generation. A new session starts on Opus 5.5.
+- **Models.** Fable 5.2, Opus 5.5, Sonnet 5.5 and Haiku 5.5 follow the latest model of their family, so a session moves up when Claude Code does. Fable 5 and Opus 5 are pinned, for when you want that exact generation. A new session starts on Opus 5.5.
 - **Effort** is locked during a turn. A change applies from your next message.
 - **Slash commands.** Type `/` for Claude Code's built-in commands, your own and the project's, plugin commands and skills. `/clear`, `/fast`, `/model` and `/rename` are hidden, because Dray has its own controls for them and would not follow their effect. Typed by hand they still run, so avoid them.
 - **MCP servers** come from Claude Code's own configuration, the same as in your terminal. Dray adds none. It does let the agent run `dray` itself without a permission card, so it can [start and message other sessions](/cli).
@@ -89,7 +89,7 @@ Limits:
 
 An open-source agent from [pi.dev](https://pi.dev) that works with many model providers.
 
-- **Models** are whatever your signed-in providers serve, grouped by provider in the picker and read fresh every couple of minutes. A provider that a pi extension adds counts too: its models are listed and run like any other. The shortlist starts empty, so the picker first says "No models shortlisted yet": choose **Shortlist models** and star the ones you want. Until you pick one, pi uses its own default.
+- **Models** are whatever your signed-in providers serve, grouped by provider in the picker and read fresh every couple of minutes. A provider that a pi extension adds counts too: its models are listed and run like any other. The shortlist starts empty, so the picker first says "No models shortlisted yet": choose **Shortlist models** and switch on the ones you want. Until you pick one, pi uses its own default.
 - **Effort** is pi's thinking levels for each model. Off and Minimal are not offered.
 - **Permissions.** pi has none of its own and runs what the model asks for, so there is no permission picker. A pi extension that gates tools can still ask, and its questions show as cards.
 - **Images** are sent. If the model takes text only, the composer warns you that the provider may refuse it.
@@ -99,7 +99,7 @@ An open-source agent from [pi.dev](https://pi.dev) that works with many model pr
 
 oh-my-pi, an open-source fork of pi from [omp.sh](https://omp.sh). Like pi, it works with many model providers.
 
-- **Models** are whatever your signed-in providers serve, grouped by provider in the picker and read fresh every couple of minutes. The shortlist starts empty: choose **Shortlist models** and star the ones you want. Until you pick one, omp uses its own default.
+- **Models** are whatever your signed-in providers serve, grouped by provider in the picker and read fresh every couple of minutes. The shortlist starts empty: choose **Shortlist models** and switch on the ones you want. Until you pick one, omp uses its own default.
 - **Effort** is the levels omp lists for each model.
 - **Permission modes** are omp's own approval modes, set when Dray starts it, so a change restarts omp behind the session and waits for the turn to end. **Ask every time** asks before every tool. **Auto** lets reads through and asks before anything that changes files or runs a command. **Plan** gives omp only tools that read, search, keep its to-do list and ask you questions. **Bypass permissions** asks nothing.
 - **A prompt sent during a turn** joins at the next tool call, as on pi. A shell command running at that moment moves to the background, and omp reports its result in a turn of its own.
@@ -117,7 +117,7 @@ Limits:
 
 Vercel's agent, from [fx.sh](https://fx.sh). It runs models through one of three providers: the Vercel AI Gateway, a Codex subscription or a Grok subscription. A Codex login elsewhere on your Mac does not count for fx.
 
-- **Providers.** In the model picker, the three marks after fx's are the providers. Click one and the list changes to its models. It works on a running session too, moving it at your next message, but not during a turn. It also changes fx's default provider in your terminal.
+- **Providers.** With fx picked, the last three marks in the model picker's row are the providers. Click one and the list changes to its models. It works on a running session too, moving it at your next message, but not during a turn. It also changes fx's default provider in your terminal.
 - **Fast mode** is a switch on the models that offer it, and it can change on a running session. On the AI Gateway the separate "fast" model ids are hidden; the switch is how you reach them.
 - **Effort** is per model. If fx refuses a level, the turn still runs without it and the transcript says which levels the model takes.
 - **Prompts sent during a turn** wait and go together as one turn when it ends, each in its own bubble. **Now** under the last one, or `⌘⏎`, stops the turn and sends them at once. `Esc` takes the newest back into the composer.
@@ -133,7 +133,6 @@ Limits:
 - The provider and the permission mode are fx's global settings, shared with your terminal.
 - fx shortens what a tool returns, so a long result shows only its start.
 - A subagent fx starts has no stop button, and stopping the turn does not stop it. It runs until it finishes or the agent stops it, or until you settle or delete the session.
-- Dray adds its own instructions to the first prompt of each new fx session. They are not shown in the transcript.
 
 ## Grok Build
 
@@ -163,9 +162,9 @@ The open source agent from [opencode.ai](https://opencode.ai). It runs models fr
 - **Models** are whatever OpenCode lists, grouped by provider in the picker and read fresh every couple of minutes. The shortlist starts empty: open **Shortlist models** in the picker and switch on the ones you use. Dray passes no model unless you pick one, so OpenCode's own default stands.
 - **Effort** is the levels each model offers. A model with none has no effort control. Switching model keeps your level where the new model offers it.
 - **Permission modes.** Dray sets OpenCode's permission rules when it starts the agent. **Ask every time** asks before edits, shell commands and web requests. **Auto** lets edits in the project through and asks for the rest. **Plan** runs OpenCode's `plan` agent, which edits nothing but its own plan files and asks before shell commands and web requests. **Bypass permissions** asks nothing. Every mode but Bypass permissions also asks before the agent works outside the project, reads a `.env` file, or makes the same tool call three times in a row. These rules replace your own `permission` settings for the same things, and a change of mode restarts the agent behind the session.
-- **Subagents** show in the chat and the side panel's **More** tab. Click one to read its report in a tab of its own. OpenCode does not pass a subagent's permission questions on, so a subagent is refused whatever would have asked, under every mode but **Bypass permissions**. Under **Ask every time** and **Plan** that means no subagent edits files, your own agents included. It works without those tools and says so in its report.
+- **Subagents** show in the chat and the side panel's **More** tab. Click one to read its report in a tab of its own. A subagent asks for permission on a card, as the main agent does. Under **Plan** no subagent edits files. On OpenCode 1 a subagent can't ask, so it is refused whatever would have, under every mode but **Bypass permissions**.
 - **Fork here** works. **Fork in new worktree** is refused: OpenCode keeps a session in the folder it started in, so the fork would run in this checkout.
-- **A prompt sent during a turn** waits for the turn to end, like fx. **Now** under it, or `⌘⏎`, stops the turn and sends it.
+- **A prompt sent during a turn** joins the running turn. On OpenCode 1 it waits for the turn to end, like fx; **Now** under it, or `⌘⏎`, stops the turn and sends it.
 - **Slash commands.** `/` lists OpenCode's commands and skills. The first time in a folder takes a few seconds while Dray asks OpenCode.
 - **MCP servers and instructions** are OpenCode's own: it reads your config, `AGENTS.md` and `~/.claude/skills`. Dray adds its own instructions as one more instruction file.
 - **Session titles** come from OpenCode, once the first turn ends.
@@ -178,7 +177,7 @@ Limits:
 
 Google's coding agent, through its CLI, `agy`. Sign in once by running `agy` in a terminal and picking **Google OAuth**. A new Google account may first have to be verified in the browser; until it is, every turn ends with "Verification Required" and the composer offers **Log in**.
 
-- **Models** are whatever `agy models` lists for your plan. Each model's thinking levels are its **Effort** levels, Low to Extra; Antigravity starts on High.
+- **Models** are whatever `agy models` lists for your plan. Each model's thinking levels are its **Effort** levels, Low to Extra High; Antigravity starts on High.
 - **Permission modes** are Antigravity's own. **Ask every time** asks before shell commands and lets edits inside the project through. **Auto** asks only before what Antigravity judges irreversible. **Plan** is its plan mode. **Bypass permissions** starts it with `--dangerously-skip-permissions`, so a move onto it or off it restarts the agent behind the session.
 - **A prompt sent during a turn** joins the running turn: Antigravity takes it into the work under way.
 - **Questions.** When Antigravity asks you something, it writes the question and its options in the chat and ends the turn. Answer in the composer.
