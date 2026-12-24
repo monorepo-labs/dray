@@ -10,6 +10,8 @@ use ui_base::Part;
 /// so what decides for a case (a bot's chat) sits above what draws the rest.
 /// Pages that take the whole window stack the other way: the last is on top.
 static PARTS: &[&dyn Part] = &[
+    // Before the rest, so a panic while one of them starts up is reported.
+    &part_telemetry::Telemetry,
     // Before Settings: a recording holds the microphone open, so it has the first
     // claim on Escape, and takes it only then.
     &part_dictation::Dictation,
@@ -79,7 +81,6 @@ static PARTS: &[&dyn Part] = &[
     &part_onboarding::Onboarding,
     &part_first_run::FirstRun,
     &part_notices::Notices,
-    &part_telemetry::Telemetry,
     &part_desktop::Desktop,
     // Last, so a break covers whatever is open, bar the quit question.
     &part_breaks::Breaks,

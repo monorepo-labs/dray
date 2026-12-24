@@ -182,8 +182,10 @@ impl Part for Browser {
                 }
                 return false;
             }
-            Action::SendEnded(id, false) => {
-                calls::give_back(app, id);
+            Action::GiveBack(back) => {
+                if let Some(id) = &back.prompt.id {
+                    calls::give_back(app, id);
+                }
                 return false;
             }
             _ => return false,

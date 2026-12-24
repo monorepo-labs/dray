@@ -42,7 +42,7 @@ use serde_json::{Value, json};
 
 pub use agents::Agent;
 pub use chat::{Chat, Load, Preview, Retry, Streaming};
-pub use effect::{Effect, GiveBack, Prompt};
+pub use effect::{Effect, Errand, GiveBack, Prompt, Ran};
 pub use files::OpenFiles;
 pub use lost::{StartFrom, Started, unreached, words_of};
 pub use picks::{ComposerPrefs, Control, Controls, Pick};

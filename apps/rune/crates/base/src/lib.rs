@@ -24,12 +24,15 @@ mod part;
 mod prefs;
 mod presence;
 mod reach;
+mod reply;
+mod report;
 pub mod resize;
 mod runs;
 pub mod sign_in;
 pub mod snapshot;
 mod start;
 mod tab;
+mod taggable;
 pub mod to_task;
 mod updater;
 mod window;
@@ -45,14 +48,17 @@ pub use listener::{Heard, Listener};
 pub use new_task_browser::NewTaskBrowser;
 pub use notice::{Notice, NoticeKind, Sound};
 pub use part::{
-    Action, Cover, FileAsk, Landmark, ModelPick, More, Page, PanelTab, Part, Picture, Place, PullBody, ServerAsk,
-    Shown, TabFacts, Tailscale, TermAct, Tray, Typing, View, Work,
+    Action, Cover, FailedCall, FileAsk, Landmark, ModelPick, More, Page, PanelTab, Part, Picture, Place, PullBody,
+    ServerAsk, Shown, TabFacts, Tailscale, TermAct, Tray, Typing, View, Work,
 };
 pub use prefs::Prefs;
+pub use reply::{reply, set_reply, take_reply};
+pub use report::{BrowserTarget, Detail, Outcome, Report, onboarding_failure};
 pub use resize::{CHAT_MIN, Panes};
 pub use runs::{OpenRuns, RunTab};
-pub use start::{DraftRow, Picks, Start, draft_key};
+pub use start::{DraftRow, Start, draft_key};
 pub use tab::{NEW_TASK_ROW, Tab, TabAct, TerminalPlace, Turn};
+pub use taggable::taggable;
 pub use updater::{ManualCheck, UpdateStatus, Updater};
 pub use window::{offscreen, run};
 pub use window_controls::window_controls;

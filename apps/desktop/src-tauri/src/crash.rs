@@ -23,8 +23,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-const FILE: &str = "app-running.json";
-const LOCK: &str = "app.lock";
+/// The file names of the app called `name`: its marker, then its lock.
+fn names(name: &str) -> (String, String) {
+    (format!("{name}-running.json"), format!("{name}.lock"))
+}
 
 /// Panics kept for the next launch at most. A run panicking in a loop on one
 /// line keeps one; this caps a run panicking all over.
@@ -114,22 +116,22 @@ fn write(path: &Path, marker: &Marker) {
 }
 
 /// Takes the marker an earlier run left, removing it so it reports once.
-/// Only ever called holding [`LOCK`], so that run is over.
+/// Only ever called holding the lock, so that run is over.
 fn take_left(path: &Path) -> Option<Marker> {
     let bytes = std::fs::read(path).ok()?;
     std::fs::remove_file(path).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
-/// Takes [`LOCK`] for the life of this process, or `false` where another app
+/// Takes `lock` for the life of this process, or `false` where another app
 /// on this home holds it. The kernel lets go when the process ends, however it
 /// ends.
-fn hold_lock(home: &Path) -> bool {
+fn hold_lock(lock: &Path) -> bool {
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(home.join(LOCK));
+        .open(lock);
     match file {
         Ok(file) if file.try_lock().is_ok() => {
             std::mem::forget(file);
@@ -145,17 +147,19 @@ fn hold_lock(home: &Path) -> bool {
 
 /// Starts this run's marker and reports the one a crashed run left. Called
 /// once the app is up, after single-instance has sent any second launch away,
-/// so a second instance never claims the first one's marker.
-pub async fn arm() {
+/// so a second instance never claims the first one's marker. `name` starts its
+/// file names, so the Rune app beside this one on the same home reads its own.
+pub async fn arm(name: &str) {
     let home = match crate::store::get_home_app_dir().await {
         Ok(home) => home,
         Err(e) => return eprintln!("[crash marker err] {e:#}"),
     };
-    // Another app on this home is running and owns the marker.
-    if !hold_lock(&home) {
+    let (file, lock) = names(name);
+    // Another app of this name is running on this home and owns the marker.
+    if !hold_lock(&home.join(lock)) {
         return;
     }
-    let path = home.join(FILE);
+    let path = home.join(file);
     let left = {
         let mut armed = MARKER.lock().unwrap_or_else(|e| e.into_inner());
         if QUIT.load(Ordering::SeqCst) {
@@ -325,10 +329,16 @@ mod tests {
     fn the_lock_admits_one_app_and_a_marker_is_taken_once() {
         let dir = std::env::temp_dir().join(format!("dray-crash-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(FILE);
+        let (file, lock) = names("app");
+        let path = dir.join(file);
 
-        assert!(hold_lock(&dir));
-        assert!(!hold_lock(&dir));
+        assert!(hold_lock(&dir.join(&lock)));
+        assert!(!hold_lock(&dir.join(&lock)));
+        // Another app on the same home is neither kept out nor read as this one.
+        let (other_file, other_lock) = names("rune");
+        assert!(hold_lock(&dir.join(other_lock)));
+        write(&dir.join(other_file), &marker());
+        assert!(take_left(&path).is_none());
 
         write(&path, &marker());
         assert_eq!(take_left(&path).unwrap().version, "1.2.3");
@@ -377,7 +387,7 @@ mod tests {
     fn a_report_landing_after_a_clean_quit_settles_its_panic() {
         let dir = std::env::temp_dir().join(format!("dray-crash-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(FILE);
+        let path = dir.join(names("app").0);
         let mut fresh = marker();
         fresh.panicked = false;
         *MARKER.lock().unwrap() = Some((path.clone(), fresh));

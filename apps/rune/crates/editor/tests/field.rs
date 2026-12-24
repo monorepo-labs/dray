@@ -889,3 +889,24 @@ mod handing_over {
         assert!(!command('v', Mods { alt: true, ..CMD }));
     }
 }
+
+/// A slow frame, and the keys that came in while it drew.
+#[test]
+fn keys_that_share_a_frame_land_in_order() {
+    let words = "Look at @src/lib/a.ts and tell me";
+    for run in 1..8 {
+        let mut app = App::on("");
+        let keys: Vec<char> = words.chars().collect();
+        for burst in keys.chunks(run) {
+            for c in burst {
+                let mods = Mods::default();
+                app.0.key(KeyEvent {
+                    key: Key::Text(c.to_string()),
+                    mods,
+                });
+            }
+            app.frame();
+        }
+        assert_eq!(app.0.state.editor.value(), words, "{run} keys to a frame");
+    }
+}

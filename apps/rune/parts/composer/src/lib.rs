@@ -1,11 +1,21 @@
-//! The composer: the box a prompt is typed in, and its toolbar.
-//!
-//! A stand-in that draws the empty box. PARTS.md, "composer", says what goes here.
+//! The composer: the box a prompt is typed in, its toolbar, and sending
+//! (`ChatInput.tsx`, and what `App.tsx` and `useSessions.ts` do around it).
 
-use rune::{El, col, row, text};
-use ui_base::icons::lucide;
-use ui_base::kit::{Button, Size, Variant, grow, shadows};
-use ui_base::{App, Part, Place, radius, shell::COLUMN, type_};
+mod attach_line;
+mod context;
+mod errands;
+mod fit;
+mod keys;
+mod parse;
+mod send;
+mod state;
+mod suggest;
+mod view;
+
+pub use ui_attachments::MAX_UPLOAD_BYTES;
+
+use rune::{El, KeyEvent, Tx};
+use ui_base::{Action, App, Part, Place, Value};
 
 pub struct Composer;
 
@@ -15,54 +25,68 @@ impl Part for Composer {
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
-        let Place::Composer(session) = place else { return None };
-        let look = app.look();
-        let prompt = if session.is_some() {
-            "Send a message…"
-        } else {
-            "Describe a task…"
-        };
-        let send = Button::new("composer/send")
-            .name("Send")
-            .icon(&lucide::ARROW_UP)
-            .size(Size::IconSm)
-            .disabled(true)
-            .build(look);
-        let attach = Button::new("composer/attach")
-            .name("Attach files")
-            .icon(&lucide::PAPERCLIP)
-            .size(Size::IconSm)
-            .variant(Variant::Ghost)
-            .muted()
-            .build(look);
-        let tools = row()
-            .items_center()
-            .gap(4.0)
-            .child(attach)
-            .children(app.draw_all(Place::ComposerTools(session)))
-            .child(grow())
-            .child(send);
-        let card = shadows(col(), look.shadow("--shadow-surface"))
-            .w_full()
-            .padding(8.0)
-            .gap(24.0)
-            .radius(radius::XL)
-            .border(1.0, look.c.border)
-            .fill(look.c.composer)
-            .child(
-                row()
-                    .px(6.0)
-                    .pt(4.0)
-                    .child(text(prompt).font(type_::PROMPT).color(look.c.muted_foreground)),
-            )
-            .child(tools);
-        Some(
-            row()
-                .w_full()
-                .justify_center()
-                .px(16.0)
-                .pb(16.0)
-                .child(row().w_full().max_w(COLUMN).child(card)),
-        )
+        match place {
+            Place::Composer(session) => Some(view::draw(app, session)),
+            Place::Overlay => {
+                attach_line::float(app);
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn init(&self, app: &mut App) {
+        state::hold_back(app);
+    }
+
+    fn connected(&self, app: &mut App) {
+        suggest::connected(app);
+    }
+
+    fn focus(&self, focused: bool, app: &mut App, _: &mut Tx) {
+        if let Some(shown) = &mut state::state(app).shown {
+            shown.editor.window_focused(focused);
+        }
+    }
+
+    fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
+        suggest::event(app, name, payload);
+    }
+
+    fn frame(&self, _: f64, app: &mut App, tx: &mut Tx) -> bool {
+        attach_line::follow(app, tx);
+        state::sync(app, tx)
+    }
+
+    fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        keys::elsewhere(app, key, tx)
+    }
+
+    fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
+        match action {
+            // Heard, never taken: the new-task page and the menus follow it too.
+            Action::Compose { session, text, caret } => {
+                state::composed(app, session, text, *caret, tx);
+                return false;
+            }
+            Action::Insert(text) => state::insert(app, text, tx),
+            Action::AppendDraft { composer, text } => state::append(app, composer, text, tx),
+            Action::ReplaceInDraft { composer, old, new } => state::replace(app, composer, old, new, tx),
+            Action::ComposerError(error) => app.store.error = error.clone(),
+            Action::FocusComposer => state::focus(app, tx),
+            Action::Submit => drop(send::submit(app, tx)),
+            Action::SendPrompt(text) => send::prompt(app, text.clone(), tx),
+            // Heard, as the new-task page has its own half to do.
+            Action::GiveBack(back) => {
+                errands::let_go(app, &back.prompt);
+                send::back(app, back, tx);
+                return false;
+            }
+            _ => return errands::heard(app, action, tx),
+        }
+        true
     }
 }
+
+#[cfg(test)]
+mod tests;

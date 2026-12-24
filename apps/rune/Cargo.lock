@@ -3218,7 +3218,13 @@ version = "0.1.0"
 dependencies = [
  "rune",
  "serde_json",
+ "ui-attachments",
  "ui-base",
+ "ui-editor",
+ "ui-issues",
+ "ui-prs",
+ "ui-signin",
+ "ui-text",
 ]
 
 [[package]]
@@ -3271,6 +3277,7 @@ dependencies = [
  "serde_json",
  "ui-base",
  "ui-settings-rows",
+ "ui-wire",
 ]
 
 [[package]]
@@ -3379,7 +3386,6 @@ name = "part-mentions"
 version = "0.1.0"
 dependencies = [
  "dray",
- "dray-proto",
  "log",
  "rune",
  "serde",
@@ -3642,8 +3648,12 @@ dependencies = [
 name = "part-telemetry"
 version = "0.1.0"
 dependencies = [
+ "dray",
+ "log",
+ "regex",
  "rune",
  "serde_json",
+ "tokio",
  "ui-base",
 ]
 
@@ -6116,6 +6126,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "dray",
+ "dray-proto",
  "env_logger",
  "futures",
  "log",

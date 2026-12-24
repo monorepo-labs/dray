@@ -1,6 +1,8 @@
 use super::*;
 use crate::NewTask;
 use ui_base::cloud::{Server, ServerStatus};
+use ui_base::dray_core::events::ApprovalPolicy;
+use ui_base::store::{GiveBack, Prompt};
 use ui_base::{fixture, store};
 
 const DRAY: &str = fixture::DRAY;
@@ -9,6 +11,12 @@ const REMOTE: &str = "github.com/ada/dray";
 
 fn project(path: &str, last: &str, remote: Option<&str>) -> Value {
     json!({ "path": path, "name": "p", "space": null, "lastSelected": last, "remote": remote })
+}
+fn model(id: &str) -> Value {
+    json!({
+        "id": id, "label": id, "efforts": ["low", "high"], "defaultEffort": "high", "arg": id,
+        "supportsImages": true, "supportsFast": true,
+    })
 }
 fn branches(current: &str, dirty: u32) -> Value {
     json!({ "current": current, "branches": ["main", "next"], "remoteBranches": [], "defaultBase": "origin/main", "dirty": dirty })
@@ -35,6 +43,7 @@ fn app_with(branches_: Value, more: &[(&str, Value)]) -> App {
         ("boat_sizes", json!({ "sizes": [], "picked": "" })),
         ("prewarm_session", Value::Null),
         ("drop_prewarm", Value::Null),
+        ("list_models", json!([model("opus"), model("gpt"), model("haiku")])),
         ("set_last_selected_project", Value::Null),
     ];
     answers.retain(|(cmd, _)| !more.iter().any(|(c, _)| c == cmd));
@@ -48,6 +57,19 @@ fn app() -> App {
 }
 fn act(app: &mut App, action: Action) {
     app.act(action, &mut Tx::default());
+}
+/// How a send ends, as the store tells it: moved back already where the reader
+/// is still on the task that was never made.
+fn ended(app: &mut App, id: &str, made: bool) {
+    let prompt = Prompt {
+        id: Some(id.into()),
+        ..Prompt::default()
+    };
+    if made {
+        return act(app, Action::PromptSent(prompt));
+    }
+    let (to, append) = (None, false);
+    act(app, Action::GiveBack(GiveBack { prompt, to, append }));
 }
 fn typed(app: &mut App, key: Option<&str>, text: &str) {
     let typing = ui_base::Typing {
@@ -207,7 +229,10 @@ fn the_worktree_switch_is_remembered() {
     act(&mut app, Action::Open("idle".into()));
     act(&mut app, Action::Go(Page::NewTask));
     assert!(start(&app).worktree);
-    assert_eq!(app.prefs.get(PREFS), Some(&json!({ "useWorktree": true })));
+    assert_eq!(app.prefs.get(PREFS).unwrap()["useWorktree"], true);
+    // A pick saves every default, and must not put the old one back.
+    app.chats(|s| s.set_fast(true));
+    assert_eq!(app.prefs.get(PREFS).unwrap()["useWorktree"], true);
 }
 
 #[test]
@@ -234,10 +259,11 @@ fn the_chords_step_projects_and_the_machines_that_are_up() {
 #[test]
 fn a_draft_is_saved_out_of_the_composer_and_only_its_own_text_leaves() {
     let mut app = app();
-    app.prefs.set(
-        PREFS,
-        json!({ "harness": "codex", "modelByHarness": { "codex": "gpt" }, "useWorktree": true }),
-    );
+    app.chats(|s| {
+        s.set_harness(Harness::Codex);
+        s.set_model(serde_json::from_value(json!("gpt")).unwrap(), None);
+        s.set_use_worktree(true);
+    });
     act(&mut app, Action::Go(Page::NewTask));
     pick_base(&mut app, Some("next".into()));
     act(&mut app, Action::Picked);
@@ -300,7 +326,7 @@ fn an_open_draft_brings_its_picks_and_saves_itself() {
     assert_eq!(now.project.as_deref(), Some(SITE));
     assert_eq!((now.worktree, now.base.as_deref()), (true, Some("next")));
     assert_eq!(now.composer_key().as_deref(), Some("draft:d"));
-    let picks = app.part::<Picks>().unwrap();
+    let picks = app.store.pick();
     assert_eq!((picks.model.as_str(), picks.fast), ("gpt", true));
     // Opening it changed nothing worth writing.
     assert_eq!(of(&app).drafts.due(), None);
@@ -352,13 +378,13 @@ fn a_sent_draft_goes_and_a_failed_send_puts_it_back() {
     };
     let mut made = app_with(branches("main", 0), &listed);
     send(&mut made);
-    act(&mut made, Action::SendEnded("s".into(), true));
+    ended(&mut made, "s", true);
     assert!(drafts(&made).is_empty());
     assert_eq!(made.nav.session.as_deref(), Some("s"));
 
     let mut failed = app_with(branches("main", 0), &listed);
     send(&mut failed);
-    act(&mut failed, Action::SendEnded("s".into(), false));
+    ended(&mut failed, "s", false);
     assert_eq!((failed.nav.page, failed.nav.session.as_deref()), (Page::NewTask, None));
     assert_eq!(start(&failed).draft.as_deref(), Some("d"));
     assert_eq!(start(&failed).base.as_deref(), Some("next"));
@@ -380,7 +406,7 @@ fn a_sent_draft_goes_and_a_failed_send_puts_it_back() {
             Some(s) if s == "s" => (Page::NewTask, None),
             session => (app.nav.page, session),
         };
-        act(&mut app, Action::SendEnded("s".into(), false));
+        ended(&mut app, "s", false);
         assert_eq!((app.nav.page, app.nav.session.clone()), on);
         assert_eq!(start(&app).draft, None);
         assert_eq!(drafts(&app), ["Plan it"]);
@@ -397,7 +423,7 @@ fn a_plain_task_that_failed_to_start_gives_its_words_back() {
     };
     let mut app = app();
     send(&mut app);
-    act(&mut app, Action::SendEnded("s".into(), false));
+    ended(&mut app, "s", false);
     assert_eq!(app.nav.page, Page::NewTask);
     assert_eq!(of(&app).text[&None], "Fix it");
 
@@ -407,14 +433,14 @@ fn a_plain_task_that_failed_to_start_gives_its_words_back() {
     act(&mut app, Action::Open("idle".into()));
     act(&mut app, Action::Go(Page::NewTask));
     typed(&mut app, None, "Another");
-    act(&mut app, Action::SendEnded("s".into(), false));
+    ended(&mut app, "s", false);
     assert_eq!(of(&app).text[&None], "Another\n\nFix it");
 
     // Gone back for another once it had come up, which React forgets too.
     send(&mut app);
     act(&mut app, Action::Go(Page::NewTask));
     typed(&mut app, None, "Another");
-    act(&mut app, Action::SendEnded("s".into(), false));
+    ended(&mut app, "s", false);
     assert_eq!(of(&app).text[&None], "Another");
 }
 
@@ -428,12 +454,12 @@ fn two_sends_out_at_once_each_settle_their_own_draft() {
     act(&mut app, Action::Sending("2".into()));
     // A plain new task's own send names no draft.
     act(&mut app, Action::Sending("3".into()));
-    act(&mut app, Action::SendEnded("3".into(), true));
+    ended(&mut app, "3", true);
     assert_eq!(drafts(&app), ["First", "Second"]);
-    act(&mut app, Action::SendEnded("2".into(), true));
+    ended(&mut app, "2", true);
     assert_eq!(drafts(&app), ["First"]);
     // The reader moved on from this one.
-    act(&mut app, Action::SendEnded("1".into(), false));
+    ended(&mut app, "1", false);
     assert_eq!(drafts(&app), ["First"]);
     assert_eq!(start(&app).draft, None);
 }
@@ -510,7 +536,7 @@ fn only_a_new_task_in_a_real_project_warms_and_a_worktree_only_off_the_default_b
     let mut app = app();
     let warm = to_warm(&app).unwrap();
     assert_eq!((warm.cwd.as_str(), warm.worktree), (DRAY, false));
-    assert_eq!(warm.picks.model, "opus");
+    assert_eq!(warm.picks.model.as_str(), "opus");
     toggle_worktree(&mut app);
     assert!(to_warm(&app).unwrap().worktree);
     pick_base(&mut app, Some("next".into()));
@@ -613,7 +639,7 @@ fn a_bot_with_no_chat_opens_on_its_folder_and_the_pick_it_was_made_with() {
     assert_eq!(app.nav.new_bot.as_deref(), Some("new"));
     assert!(tick(&mut app));
     assert_eq!(start(&app).project.as_ref(), Some(&path));
-    let picks = app.part::<Picks>().unwrap();
+    let picks = app.store.pick();
     assert_eq!((picks.model.as_str(), picks.fast), ("gpt", false));
     assert!(!tick(&mut app));
 
@@ -621,10 +647,21 @@ fn a_bot_with_no_chat_opens_on_its_folder_and_the_pick_it_was_made_with() {
     act(&mut app, Action::Sending("s".into()));
     act(&mut app, Action::Open("s".into()));
     tick(&mut app);
-    act(&mut app, Action::SendEnded("s".into(), false));
+    ended(&mut app, "s", false);
     assert_eq!(app.nav.new_bot.as_deref(), Some("new"));
     assert!(!tick(&mut app));
     assert_eq!(start(&app).project.as_ref(), Some(&path));
+
+    // The store has put the reader back itself by now, with what went wrong.
+    act(&mut app, Action::Sending("s2".into()));
+    act(&mut app, Action::Open("s2".into()));
+    tick(&mut app);
+    app.nav.session = None;
+    (app.nav.page, app.nav.new_bot) = (Page::NewTask, Some("new".into()));
+    app.store.error = Some("no agent".into());
+    ended(&mut app, "s2", false);
+    tick(&mut app);
+    assert_eq!(app.store.error.as_deref(), Some("no agent"));
 
     act(&mut app, Action::Go(Page::NewTask));
     assert_eq!(start(&app).project.as_deref(), Some(DRAY));
@@ -634,12 +671,10 @@ fn a_bot_with_no_chat_opens_on_its_folder_and_the_pick_it_was_made_with() {
 #[test]
 fn a_draft_keeps_the_stance_picked_and_only_the_agent_warmed_is_narrowed() {
     let mut app = app();
-    *app.part_mut::<Picks>() = Picks {
-        harness: json!("pi"),
-        model: "pi".into(),
-        permission_mode: ApprovalPolicy::Plan,
-        ..Picks::default()
-    };
+    app.chats(|s| {
+        s.set_harness(Harness::Pi);
+        s.set_permission_mode(ApprovalPolicy::Plan);
+    });
     act(&mut app, Action::Picked);
     let warm = to_warm(&app).unwrap().picks.permission_mode;
     assert_eq!(warm, ApprovalPolicy::BypassPermissions);
@@ -648,7 +683,7 @@ fn a_draft_keeps_the_stance_picked_and_only_the_agent_warmed_is_narrowed() {
     let id = start(&app).drafts[0].id.clone();
     assert_eq!(of(&app).drafts.get(&id).unwrap().0["permissionMode"], "plan");
     act(&mut app, Action::OpenDraft(id.clone()));
-    app.part_mut::<Picks>().harness = json!("claude_code");
+    app.chats(|s| s.set_harness(Harness::ClaudeCode));
     act(&mut app, Action::Picked);
     assert_eq!(of(&app).drafts.get(&id).unwrap().0["permissionMode"], "plan");
     assert_eq!(to_warm(&app).unwrap().picks.permission_mode, ApprovalPolicy::Plan);
