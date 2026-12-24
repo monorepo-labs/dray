@@ -27,7 +27,10 @@ pub enum Entry<S: 'static> {
 pub struct Item<S: 'static> {
     label: String,
     icon: Option<&'static Icon>,
+    mark: Option<El>,
+    max_label: Option<f32>,
     hint: Option<String>,
+    note: Option<String>,
     checked: Option<bool>,
     danger: bool,
     disabled: bool,
@@ -41,7 +44,10 @@ impl<S: 'static> Item<S> {
         Item {
             label: label.into(),
             icon: None,
+            mark: None,
+            max_label: None,
             hint: None,
+            note: None,
             checked: None,
             danger: false,
             disabled: false,
@@ -53,6 +59,24 @@ impl<S: 'static> Item<S> {
 
     pub fn icon(mut self, icon: &'static Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// A face or a favicon, in the icon's place.
+    pub fn mark(mut self, mark: El) -> Self {
+        self.mark = Some(mark);
+        self
+    }
+
+    /// Cuts the label short past this width.
+    pub fn max_label(mut self, width: f32) -> Self {
+        self.max_label = Some(width);
+        self
+    }
+
+    /// A quiet word at the row's end, at the label's own size.
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
         self
     }
 
@@ -107,6 +131,8 @@ impl<S: 'static> From<Item<S>> for Entry<S> {
 pub struct Menu<S: 'static> {
     key: String,
     at: At,
+    align: rune::Align,
+    min_width: f32,
     width: Option<f32>,
     font: TextStyle,
     entries: Vec<Entry<S>>,
@@ -124,6 +150,8 @@ impl<S: 'static> Menu<S> {
         Menu {
             key: key.into(),
             at,
+            align: rune::Align::Start,
+            min_width: 128.0,
             width: None,
             font: TEXT,
             entries,
@@ -134,6 +162,18 @@ impl<S: 'static> Menu<S> {
 
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
+        self
+    }
+
+    /// `min-w-*`, for a menu as wide as its rows.
+    pub fn min_width(mut self, width: f32) -> Self {
+        self.min_width = width;
+        self
+    }
+
+    /// Lines its far edge up with its trigger's, as `align="end"` does.
+    pub fn align_end(mut self) -> Self {
+        self.align = rune::Align::End;
         self
     }
 
@@ -156,6 +196,7 @@ impl<S: 'static> Menu<S> {
             font: self.font,
             close: close.clone(),
             on_sub: self.on_sub,
+            min_width: self.min_width,
         };
         let (surface, sub) = rows.surface(&self.key, self.entries, self.width, self.sub.as_deref());
 
@@ -173,7 +214,7 @@ impl<S: 'static> Menu<S> {
         let surface = match self.at {
             At::Key(anchor, side) => surface
                 .focus_return(&anchor)
-                .anchored_fit(anchor, side, rune::Align::Start, 4.0),
+                .anchored_fit(anchor, side, self.align, 4.0),
             At::Point(x, y) => surface.anchored_rect_fit([x, y, 0.0, 0.0], Side::Bottom, rune::Align::Start, 0.0),
         };
         layer.push(surface.children(sub));
@@ -185,6 +226,7 @@ struct Rows<'a, S: 'static> {
     font: TextStyle,
     close: Act<S>,
     on_sub: Option<Rc<dyn Fn(&mut S, Option<String>)>>,
+    min_width: f32,
 }
 
 impl<S: 'static> Rows<'_, S> {
@@ -195,7 +237,7 @@ impl<S: 'static> Rows<'_, S> {
             .key(key)
             .role("menu")
             .focus_group()
-            .min_w(width.unwrap_or(128.0))
+            .min_w(width.unwrap_or(self.min_width))
             .padding(4.0);
         if let Some(width) = width {
             list = list.w(width);
@@ -246,6 +288,10 @@ impl<S: 'static> Rows<'_, S> {
             true => fade(c.destructive, if self.look.dark { 0.2 } else { 0.1 }),
             false => self.look.var("--accent"),
         };
+        let mut label = text(item.label.clone()).font(self.font).color(ink).truncate();
+        if let Some(width) = item.max_label {
+            label = label.max_w(width);
+        }
         let mut e = row()
             .px(6.0)
             .py(4.0)
@@ -254,13 +300,19 @@ impl<S: 'static> Rows<'_, S> {
             .radius(radius::MD)
             .fill(if open { lit } else { Color::TRANSPARENT })
             .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
-            .child(text(item.label.clone()).font(self.font).color(ink).truncate())
+            .children(item.mark)
+            .child(label)
             .child(crate::grow());
+        if let Some(note) = item.note {
+            e = e.child(text(note).font(self.font).color(c.muted_foreground).ml(10.0));
+        }
         if let Some(hint) = item.hint {
             e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
         }
-        if item.checked == Some(true) {
-            e = e.child(icon(&lucide::CHECK, 16.0).color(ink));
+        if let Some(on) = item.checked {
+            // The mark's room is kept in every row, lit or not.
+            let mark = icon(&lucide::CHECK, 16.0).color(ink).opacity(on as u8 as f32);
+            e = e.pr(8.0).child(mark.ml(2.0));
         }
         if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
