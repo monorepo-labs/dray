@@ -47,6 +47,15 @@ pub enum PanelTab {
     More,
 }
 
+/// A picture or a recording, by its path on the session's machine, an
+/// `http(s)` address, or a `data:` URL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub src: String,
+    pub name: String,
+    pub video: bool,
+}
+
 /// A spot on screen some part fills. Whoever draws the frame asks for it by
 /// name, so a part can be written, or be missing, without its neighbours knowing.
 #[derive(Clone, Copy)]
@@ -74,6 +83,12 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// A recording played where a message names it: which player, the pictures
+    /// and recordings of that message in page order, and this one's place there.
+    Player(&'a str, &'a [Shown], usize),
+    /// The full-window viewer over a set, at one of it. It asks for what comes
+    /// next with [`Action::Viewer`], which whoever drew it takes.
+    Viewer(&'a [Shown], usize),
     /// One terminal of a row on its own, where no session's browser sits beside
     /// it: a sign-in's, in a dialog. Its links leave for the system browser.
     Terminal(&'a str, &'a TermTab),
@@ -126,6 +141,8 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// The open viewer moves to that [`Shown::src`], or `None` to shut.
+    Viewer(Option<String>),
     /// A merge the reader pressed went through.
     Merged,
     Terminal(TermAct),
