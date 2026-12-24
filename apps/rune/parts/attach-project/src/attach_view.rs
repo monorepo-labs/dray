@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use rune::{Color, El, GrowthSpec, ScrollSpec, Span, TextStyle, Tx, col, el, icon, row, text};
 use ui_base::dray_core::projects::GithubRepo;
-use ui_base::icons::{FOLDER_FILLED, lucide};
+use ui_base::icons::lucide;
 use ui_base::kit::{self, At, Button, Dialog, Entry, Item, Menu, Size, Variant, spinner};
 use ui_base::{App, fade, radius, type_};
 
@@ -313,7 +313,7 @@ fn footer(app: &App, a: &Attach, place: &str) -> El {
         line = line.child(field.grow(1.0).mr(4.0).dim(if held { 0.5 } else { 1.0 }));
     } else if local {
         let folder = ghost("attach/folder", "Select folder")
-            .icon(&FOLDER_FILLED)
+            .icon(&lucide::FOLDER_FILLED)
             .icon_size(14.0);
         line = line.child(press(folder.build(look), |_, tx| attach::choose_folder(tx)));
     }

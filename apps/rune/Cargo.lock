@@ -3380,6 +3380,7 @@ dependencies = [
  "serde",
  "serde_json",
  "ui-base",
+ "ui-issues",
  "ui-prs",
  "ui-text",
 ]
@@ -3393,6 +3394,7 @@ dependencies = [
  "serde",
  "serde_json",
  "ui-base",
+ "ui-plugins",
 ]
 
 [[package]]
@@ -3498,6 +3500,7 @@ dependencies = [
  "serde",
  "serde_json",
  "ui-base",
+ "ui-plugins",
  "ui-settings-rows",
 ]
 
@@ -3505,13 +3508,13 @@ dependencies = [
 name = "part-sandboxes"
 version = "0.1.0"
 dependencies = [
- "base64",
  "futures",
  "log",
  "rune",
  "serde",
  "serde_json",
  "ui-base",
+ "ui-plugins",
  "ui-settings-rows",
 ]
 
@@ -3578,6 +3581,7 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-plugins",
  "ui-settings-rows",
 ]
 
@@ -3672,7 +3676,6 @@ dependencies = [
 name = "part-tracker-settings"
 version = "0.1.0"
 dependencies = [
- "base64",
  "dray",
  "log",
  "rune",
@@ -6304,7 +6307,6 @@ dependencies = [
 name = "ui-open-with"
 version = "0.1.0"
 dependencies = [
- "base64",
  "log",
  "rune",
  "serde",
@@ -6340,7 +6342,6 @@ dependencies = [
 name = "ui-plugins"
 version = "0.1.0"
 dependencies = [
- "base64",
  "dray",
  "log",
  "rune",

@@ -1,8 +1,8 @@
 use dray_core::harness::Harness;
 use rune::{Color, El, Icon, row, text};
-use ui_theme::{fade, type_};
+use ui_theme::type_;
 
-use crate::{art, logo, named};
+use crate::{Ink, art, logo, named};
 
 /// Claude's own rust: a brand's colour, so no palette moves it.
 pub const CLAUDE_RUST: u32 = 0xd97757;
@@ -45,7 +45,8 @@ impl<'a> AgentIcon<'a> {
     }
 
     /// Draws it `size` square.
-    pub fn el(self, size: f32, ink: Color) -> El {
+    pub fn el(self, size: f32, ink: impl Into<Ink>) -> El {
+        let ink = ink.into();
         let (glyph, ink, label) = match self.harness {
             Harness::Acp(id) => return added(self.label.unwrap_or(id), self.icon, size, ink),
             Harness::Codex => (&logo::OPEN_AI, ink, "OpenAI"),
@@ -58,7 +59,7 @@ impl<'a> AgentIcon<'a> {
             Harness::Antigravity if self.brand => (&logo::ANTIGRAVITY_BRAND, ink, "Antigravity"),
             Harness::Antigravity => (&logo::ANTIGRAVITY, ink, "Antigravity"),
             Harness::ClaudeCode | Harness::Other(_) if self.brand => {
-                (&logo::CLAUDE, Color::srgb(CLAUDE_RUST), "Claude")
+                (&logo::CLAUDE, ink.at(Color::srgb(CLAUDE_RUST)), "Claude")
             }
             Harness::ClaudeCode | Harness::Other(_) => (&logo::CLAUDE, ink, "Claude"),
         };
@@ -68,7 +69,7 @@ impl<'a> AgentIcon<'a> {
 
 /// An added agent: its registry icon as a stencil in the text's colour, else
 /// its first letter on a tile, so two of them still read apart.
-fn added(label: &str, picture: Option<&str>, size: f32, ink: Color) -> El {
+fn added(label: &str, picture: Option<&str>, size: f32, ink: Ink) -> El {
     let slot = row().size(size, size).center().shrink_by(0.0).role("img").label(label);
     // An empty one is as good as none, as React's truthiness has it.
     let Some(url) = picture.filter(|url| !url.is_empty()) else {
@@ -77,10 +78,9 @@ fn added(label: &str, picture: Option<&str>, size: f32, ink: Color) -> El {
             line_height: 9.0,
             ..type_::semibold(rune::TextStyle::new(9.0, 400.0))
         };
-        return slot
-            .radius(4.0)
-            .fill(fade(ink, 0.15))
-            .child(text(letter).font(font).color(ink).a11y_hidden());
+        return ink
+            .fill(slot.radius(4.0), 0.15)
+            .child(ink.on(text(letter).font(font)).a11y_hidden());
     };
     match art(url) {
         Some(art) => slot.child(art.stencil(size, ink)),
