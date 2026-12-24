@@ -170,7 +170,7 @@ fn prepare(app: &mut App, id: &str) {
             }
         }
     };
-    (machines.wake)(app, &server, Box::new(woken));
+    (machines.wake)(app, &server, false, Box::new(woken));
 }
 
 fn preparing<'a>(app: &'a mut App, id: &str, run: u64) -> Option<&'a mut SignIn> {
