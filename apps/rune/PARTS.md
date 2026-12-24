@@ -443,7 +443,8 @@ Files: `lib/swipe.ts`
 The scroller: following the end, jump to it, spots kept per chat, older pages, the skeleton. **Done**, but for what waits on other jobs:
 
 - `machines`: the skeleton breathes while a remote server is connecting. It stands still till the store says which are.
-- `bot-chat`: jumping to a message and lighting it, and "Waiting on you" after what a bot's chat has waiting. A task's draws it over its open cards.
+
+`jump` goes to the message a quote answers and lights it, reading back to one above what is held. "Waiting on you" is drawn over a task's open cards.
 
 Files: `components/Chat.tsx` `components/chat/TranscriptSkeleton.tsx`
 
@@ -451,9 +452,9 @@ Files: `components/Chat.tsx` `components/chat/TranscriptSkeleton.tsx`
 
 `parts/transcript` (`rows` `live` `note` `said`) · needs `turns` `markdown` `code` · [cases](port/transcript.md) · 2,050 lines
 
-One turn: prompt, reply, thinking, the live window with its 300ms slide, footers, queued prompts, the indicators. **Done**, but for what waits on other jobs. Secret lines draw their own (`secrets`). `body.rs` colours what a prompt names and says what each opens; a bot's tag is pressed in a bot's own chat alone.
+One turn: prompt, reply, thinking, the live window with its 300ms slide, footers, queued prompts, the indicators. **Done.** Secret lines draw their own (`secrets`). `body.rs` colours what a prompt names and says what each opens; a bot's tag is pressed in a bot's own chat alone.
 
-- `bot-chat`: the Reply button on hover, reply quotes and reactions.
+A message is replied to from beside it or with a swipe, and a prompt that answers one carries its quote, all `ui-talk`'s. Reactions are a bot's chat's alone.
 
 Files: `components/chat/TurnBlock.tsx` `components/chat/EventRow.tsx` `components/chat/UserMessage.tsx` `components/chat/AssistantMessage.tsx` `components/chat/Reasoning.tsx` `components/chat/ClampedBody.tsx` `components/chat/ApiRetryIndicator.tsx` `components/chat/WorkingIndicator.tsx` `components/chat/BackgroundTasksIndicator.tsx` `components/chat/QueuedMessages.tsx` `lib/pluginBrand.ts`
 
@@ -882,7 +883,7 @@ It draws `Place::Waiting` after the waiting prompts. `Action::LightTask(task)` j
 
 Left:
 
-- `turn-rows` and `transcript`: use `ui-talk` in a task's chat, for replies, quotes, tags and pictures. The two scrollers are nearly one, and could be.
+- `transcript` takes replies, quotes and the jump from `ui-talk`, and still draws the reader's bubble itself: `body` and `ui-talk`'s `said` are nearly one, as are the two scrollers.
 - `bot-cards`: a merge card counts the reader's messages in its own session alone, so one from before an agent switch doesn't fold by itself.
 - `mentions`, `composer` and `ui-talk` each read `list_slash_commands` for themselves. One list would do.
 - The jump to a task's reply lands at once; React glides. Rune glides to a row's middle or to the end, not to a place.
@@ -899,7 +900,9 @@ Files: `components/chat/BotTranscript.tsx` `components/chat/BotWelcome.tsx` `com
 
 From `bot-chat`: draw `Place::Waiting` after a bot chat's waiting prompts. `transcript` draws it over a task chat's open cards.
 
-Waiting on others: `bot-chat` has the swipe that replies (`useSwipeReply`), for the card's rows to share from a crate; `machines` brings what is held for one that is down (`server_card` takes it) and `store.offline`.
+A row is replied to with a swipe, `ui-talk`'s.
+
+Waiting on others: `machines` brings what is held for one that is down (`server_card` takes it) and `store.offline`.
 
 `App::settle_merged` is what follows a merge, for every Merge that settles its task: it asks before unsaved work goes with the worktree. `attach-project` holds one such question, so of two merges close together only the second is asked about.
 

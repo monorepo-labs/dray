@@ -22,7 +22,7 @@ pub use lit::{light, lit};
 pub use party::{Party, party_chip};
 pub use queued::queued;
 pub use reactions::{REACTIONS, React, react_button, reaction_badge, reader_reactions};
-pub use reply::{Reply, reply_beside, reply_button, reply_quote, reply_strip, set_reply};
+pub use reply::{Reply, quote_width, reply_beside, reply_button, reply_quote, reply_strip, set_reply};
 pub use said::{Jump, Said, said};
 pub use swipe::swipe_reply;
 

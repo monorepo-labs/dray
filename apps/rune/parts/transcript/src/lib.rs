@@ -4,10 +4,11 @@
 //! `rows` decides which lines there are, `live` is the window over a running
 //! turn, `said` the reader's own words and `note` everything else. Tool calls
 //! are the `tools` part's, cards the `cards` part's.
-//! `scroll` keeps the reader's place, and `skeleton` stands in for a chat whose
+//! `scroll` keeps the reader's place, `jump` goes to what a reply answers, and `skeleton` stands in for a chat whose
 //! server is away.
 
 mod body;
+mod jump;
 mod live;
 mod note;
 #[cfg(test)]
@@ -27,7 +28,7 @@ use std::time::Duration;
 use rune::growth::edge::NO_MASK;
 use rune::{El, GrowthSpec, Key, KeyEvent, ScrollSpec, Spring, Transition, Tx, col, row, text};
 use serde_json::Value;
-use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P, BlockType};
+use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P, BlockType, ReplyRef};
 use ui_base::dray_core::harness::Harness;
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::store::{Chat, Link, Load, is_provisional};
@@ -50,6 +51,7 @@ struct State {
     /// Thoughts and long prompts shown whole, by event.
     opened: HashSet<String>,
     scroll: scroll::Scroll,
+    jump: Option<jump::Jump>,
     cards: Cards,
     heights: HashMap<String, f32>,
     slides: HashMap<String, live::Slide>,
@@ -174,7 +176,7 @@ impl Part for Transcript {
         if let Some(sent) = sent {
             scroll::sent(app, &id, sent, tx);
         }
-        false
+        jump::go_on(app, &id, tx)
     }
 }
 
@@ -564,7 +566,13 @@ fn draw(app: &App, session: &str, turns: &Rc<Turns>, line: &Row) -> El {
         Row::Final(t) => {
             let turn = &turns.turns[*t];
             let said = turn.final_text.as_deref();
-            said.map(|said| note::reply(app, session, format!("{}/final", turn.key), said, false))
+            said.map(|said| {
+                let drawn = note::reply(app, session, format!("{}/final", turn.key), said, false);
+                match jump::last_said(turn) {
+                    Some(event) => replyable(app, session, &event.id, said, drawn),
+                    None => drawn,
+                }
+            })
         }
         Row::Failed(t) => turns.turns[*t].completed.as_ref().map(|e| note::failed(app, e)),
     };
@@ -607,11 +615,38 @@ fn work(app: &App, session: &str, turns: &Turns, item: &Item) -> El {
     drawn.unwrap_or_else(rune::el)
 }
 
+/// The message `event`, drawn as `body`, with what replies to it. A settled
+/// chat takes no reply.
+fn replyable(app: &App, session: &str, event: &str, said: &str, body: El) -> El {
+    let open = app.store.session(session).is_some_and(|s| !s.archived);
+    let reply = open.then(|| {
+        let (session, event, said) = (session.to_string(), event.to_string(), said.to_string());
+        Rc::new(move |app: &mut App, tx: &mut Tx| {
+            let to = ReplyRef {
+                event_id: Some(event.clone()),
+                text: said.clone(),
+                question_id: None,
+                task_id: None,
+                need: None,
+            };
+            ui_talk::set_reply(app, &session, to, tx);
+        }) as ui_talk::Reply
+    });
+    let pane = app.part::<State>().map_or(0.0, |s| s.scroll.width);
+    ui_talk::reply_beside(app, event, &scroll::key(session), pane, body, reply)
+}
+
 /// A prompt, a reply, a thought or a notice. `None` for anything else.
 fn words(app: &App, session: &str, event: &Event) -> Option<El> {
     match &event.payload {
         P::UserMessage { .. } => Some(said::prompt(app, session, event)),
-        P::AssistantText { text, .. } => Some(note::reply(app, session, event.id.clone(), text, false)),
+        P::AssistantText { text, .. } => {
+            let drawn = note::reply(app, session, event.id.clone(), text, false);
+            Some(match &event.subagent {
+                Some(_) => drawn,
+                None => replyable(app, session, &event.id, text, drawn),
+            })
+        }
         P::Reasoning { text, encrypted, .. } => {
             let thought = note::thought(app, &event.id, text, *encrypted, false);
             Some(thought.unwrap_or_else(rune::el))

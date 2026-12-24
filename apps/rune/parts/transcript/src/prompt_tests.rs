@@ -316,3 +316,117 @@ fn coming_back_to_the_end_lets_the_old_pages_go() {
         assert_eq!(turns(&w), left, "{by}, up: {up}");
     }
 }
+
+fn said(text: &str) -> Value {
+    json!({ "type": "assistant_text", "text": text })
+}
+
+/// A prompt answering the message `event`.
+fn answer(text: &str, event: &str, quote: &str) -> Value {
+    json!({ "type": "user_message", "text": text, "replyTo": { "eventId": event, "text": quote } })
+}
+
+/// How many messages offer a reply.
+fn replies(w: &Runtime<App>) -> usize {
+    let all = w.elements();
+    let named = |e: &&rune::ElementInfo| e.accessible_name.as_deref() == Some("Reply");
+    all.iter().filter(named).count()
+}
+
+fn press_label(w: &mut Runtime<App>, label: &str) {
+    w.click_by_role("button", label);
+    wait(w);
+}
+
+/// Presses the only Reply there is, from beside the message: seen as the pointer
+/// gets there, and through the gap before it.
+fn press_reply(w: &mut Runtime<App>) {
+    let shown = |w: &Runtime<App>| {
+        let all = w.elements();
+        let e = all.iter().find(|e| e.accessible_name.as_deref() == Some("Reply"));
+        let e = e.expect("it is drawn");
+        ([e.rect[0], e.rect[1] + 14.0], e.opacity * e.layer_opacity)
+    };
+    let ([x, y], at_rest) = shown(w);
+    assert_eq!(at_rest, 0.0);
+    for x in [x + 14.0, x - 4.0, x - 200.0, x - 4.0] {
+        w.pointer_move(x, y);
+        wait(w);
+        assert_eq!(shown(w).1, 1.0, "with the pointer at {x}");
+    }
+    press_label(w, "Reply");
+}
+
+#[test]
+fn a_message_is_replied_to_from_beside_it() {
+    let mut w = window(vec![prompt("Go"), said("On it.")]);
+    assert_eq!(replies(&w), 1);
+    press_reply(&mut w);
+    let to = ui_base::reply(&w.state, "idle").expect("it is in the composer");
+    assert_eq!((to.event_id.as_deref(), to.text.as_str()), (Some("e1"), "On it."));
+
+    let mut settled = serde_json::to_value(w.state.store.session("idle")).expect("an entry");
+    settled["archived"] = json!(true);
+    w.update(|app, _| app.chats(|store| store.event("session_changed", &settled)));
+    wait(&mut w);
+    assert_eq!(replies(&w), 0, "nothing can be sent there");
+}
+
+#[test]
+fn a_folded_turns_last_words_carry_their_own_message() {
+    let mut all = vec![prompt("Go")];
+    all.extend((0..4).map(|i| said(&format!("Step {i}."))));
+    all.push(json!({ "type": "turn_completed", "status": "success", "finalText": "Step 3.", "durationMs": 1 }));
+    let mut w = window(all);
+    assert_eq!(replies(&w), 1);
+    press_reply(&mut w);
+    let to = ui_base::reply(&w.state, "idle").expect("it is in the composer");
+    assert_eq!(to.event_id.as_deref(), Some("e4"));
+}
+
+#[test]
+fn a_quote_goes_to_what_it_answers() {
+    let long = |from: usize, to: usize| (from..to).map(|i| prompt(&format!("Turn {i}"))).collect::<Vec<_>>();
+    let mut held = long(30, 60);
+    held.push(answer("Turn 60", "e5", "The old one"));
+    held.push(answer("Turn 61", "e58", "Turn 58"));
+    let mut w = window(held);
+    let older = json!({ "events": events(long(0, 30)), "olderBefore": null });
+    w.update(|app, _| {
+        app.answers(&[("get_session_page", older)]);
+        app.store.chats.get_mut("idle").expect("it is open").older_before = Some(30);
+    });
+    wait(&mut w);
+    let view = |w: &Runtime<App>| top(w, "Turn 5").filter(|y| (0.0..700.0).contains(y));
+    assert_eq!(view(&w), None);
+    // One further back than what is held is read back to.
+    press_label(&mut w, "The old one");
+    for _ in 0..10 {
+        wait(&mut w);
+    }
+    assert_eq!(w.state.store.chats["idle"].events.len(), 62);
+    assert!(view(&w).is_some(), "it is in view");
+    assert!(
+        w.state
+            .part::<crate::State>()
+            .is_some_and(|s| s.jump.is_none() && s.scroll.up)
+    );
+}
+
+#[test]
+fn a_quote_of_folded_work_moves_nothing() {
+    let mut all = vec![prompt("Go")];
+    all.extend((0..4).map(|i| said(&format!("Step {i}."))));
+    all.push(json!({ "type": "turn_completed", "status": "success", "finalText": "Step 3.", "durationMs": 1 }));
+    all.push(answer("Why?", "e2", "Step 1."));
+    all.push(json!({ "type": "user_message", "text": "Hm", "replyTo": { "text": "A question", "questionId": "q" } }));
+    let mut w = window(all);
+    let before = top(&w, "Why?");
+    press_label(&mut w, "Step 1.");
+    assert_eq!(top(&w, "Why?"), before);
+    assert!(w.state.part::<crate::State>().is_some_and(|s| s.jump.is_none()));
+    let all = w.elements();
+    let quote = all.iter().find(|e| e.text.as_deref() == Some("A question"));
+    let bubble = quote.expect("it is drawn whole").rect[2];
+    assert!(bubble > 50.0, "{bubble}");
+}
