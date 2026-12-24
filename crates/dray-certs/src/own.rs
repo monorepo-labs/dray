@@ -39,9 +39,17 @@ where
         }
     }
     let mut wait = RETRY_MIN;
+    // A certificate the disk refused, served all the same. Judged off the disk
+    // alone it read as missing, and the next was ordered at once, without end.
+    let mut unsaved: Option<String> = None;
     loop {
-        let on_disk = std::fs::read_to_string(&cert_path).ok();
-        let fresh = on_disk.as_deref().and_then(|c| freshness(c, name)).unwrap_or(false);
+        if let Some(chain) = &unsaved {
+            if write_private(&cert_path, chain.as_bytes()).is_ok() {
+                unsaved = None;
+            }
+        }
+        let held = unsaved.clone().or_else(|| std::fs::read_to_string(&cert_path).ok());
+        let fresh = held.as_deref().and_then(|c| freshness(c, name)).unwrap_or(false);
         if fresh {
             wait = RETRY_MIN;
             tokio::time::sleep(CHECK).await;
@@ -54,10 +62,11 @@ where
         };
         match issued {
             Ok(chain) => {
+                install(slot, name, &chain, &key);
                 if let Err(e) = write_private(&cert_path, chain.as_bytes()) {
                     log!("own.save_failed", reason = e);
+                    unsaved = Some(chain);
                 }
-                install(slot, name, &chain, &key);
                 wait = RETRY_MIN;
             }
             Err(_) => {
@@ -230,6 +239,32 @@ mod tests {
         let key = load_key(&dir.join("own-key.pem")).unwrap();
         std::fs::write(dir.join("own-cert.pem"), ca.cert("other.localhost", &key)).unwrap();
         assert!(run(&dir, &ca).await.read().unwrap().is_some());
+        assert_eq!(ca.2.load(Ordering::Relaxed), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A full or read-only disk: the certificate is served, not ordered again.
+    #[tokio::test(start_paused = true)]
+    async fn one_the_disk_refuses_is_ordered_once() {
+        let (dir, ca) = (scratch("unsaved"), Ca::new(60));
+        let key = load_key(&dir.join("own-key.pem")).unwrap();
+        // A directory where the certificate goes, which no write replaces.
+        std::fs::create_dir(dir.join("own-cert.pem")).unwrap();
+        let slot = Slot::default();
+        let issue = |_| {
+            // Bounded, or an endless loop of orders never lets the test end.
+            let order = ca.2.fetch_add(1, Ordering::Relaxed);
+            let chain = ca.cert("own.localhost", &key);
+            async move {
+                if order > 20 {
+                    std::future::pending::<()>().await;
+                }
+                Ok(chain)
+            }
+        };
+        let day = Duration::from_secs(24 * 60 * 60);
+        let _ = tokio::time::timeout(day, keep("own.localhost", &dir, "own", &slot, issue)).await;
+        assert!(slot.read().unwrap().is_some());
         assert_eq!(ca.2.load(Ordering::Relaxed), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }

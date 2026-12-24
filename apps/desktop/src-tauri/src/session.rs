@@ -3106,8 +3106,7 @@ impl SessionManager {
         };
         note_reaction(session_id, &payload);
         let event = AgentEvent::mint(session_id.to_string(), harness, seq, None, None, payload);
-        app.emit("agent_event", &event)?;
-        append_session_event(session_id, event.clone()).await?;
+        log_and_emit(session_id, &event, app).await?;
         Ok(event)
     }
 
@@ -3896,11 +3895,9 @@ impl Session {
                     head: baseline,
                 },
             );
-            if let Err(err) = app.emit("agent_event", &closed) {
-                eprintln!("[emit err] {err}");
-            }
+            let logged = log_and_emit(&self.id, &closed, app).await;
             next = self.status.lock().await.on_event(&closed.payload).or(next);
-            append_session_event(&self.id, closed).await?;
+            logged?;
         }
 
         if let Some(next) = next {
@@ -5085,8 +5082,7 @@ async fn deliver_prompt(
             None,
             AgentEventPayload::AssistantText { block: None, text },
         );
-        app.emit("agent_event", &event)?;
-        append_session_event(session_id, event).await?;
+        log_and_emit(session_id, &event, app).await?;
     }
     let seq = seq.fetch_add(1, Relaxed);
     let dray = crate::bots::take_dray_prompt(session_id, prompt);
@@ -5129,10 +5125,8 @@ async fn deliver_prompt(
         }
     }
 
-    app.emit("agent_event", &agent_event)?;
-
     let event_id = agent_event.id.clone();
-    append_session_event(session_id, agent_event).await?;
+    log_and_emit(session_id, &agent_event, app).await?;
     if typed {
         crate::questions::after_user_message(session_id, harness, &event_id, &text, reply.as_ref(), app);
     }
@@ -5497,8 +5491,7 @@ async fn after_bot_turn(ctx: &Ingest<'_>, turn: crate::bots::learn::Turn, app: &
     if let Some(payload) = turn.learned() {
         let seq = ctx.flush_seq.fetch_add(1, Relaxed);
         let event = AgentEvent::mint(ctx.session_id.to_string(), ctx.harness, seq, None, None, payload);
-        app.emit("agent_event", &event).ok();
-        if let Err(err) = append_session_event(ctx.session_id, event).await {
+        if let Err(err) = log_and_emit(ctx.session_id, &event, app).await {
             eprintln!("[learned write err] {err}");
         }
     }
@@ -5523,6 +5516,59 @@ fn report_text(status: TurnStatus, stop_reason: Option<&str>, final_text: Option
         }
         None => "(the turn ended without a message)".to_string(),
     }
+}
+
+/// Whether an event is written to the session's log.
+///
+/// What is not is live-view only. Deltas are superseded by the
+/// committed event; a usage update is a running counter whose final
+/// value lands on `turn_completed` — and `thinking_tokens` alone fires
+/// dozens of times per turn, which would be most of a session's log.
+///
+/// A permission request is left out for a different reason: it is a question,
+/// and it can only be answered by the child that asked. That child does
+/// not survive a restart, so a persisted request would come back as a
+/// card whose buttons cannot work. Dropping it is what makes the stale
+/// card impossible rather than merely unlikely. Nothing is lost — the
+/// tool call it belongs to is persisted and shows the outcome either way,
+/// and a live card survives re-selection because the frontend keeps a
+/// loaded session in memory rather than re-reading it.
+///
+/// Questions are dropped on the same reasoning, and the "nothing is lost"
+/// half holds harder there: the `AskUserQuestion` result the harness
+/// writes carries both the questions and the answers, so the transcript
+/// keeps the whole exchange without this line. What outlives the card is
+/// the open question filed by `note_event` (#1937).
+fn logged(payload: &AgentEventPayload) -> bool {
+    !matches!(
+        payload,
+        AgentEventPayload::Delta(_)
+            | AgentEventPayload::UsageUpdate(_)
+            // Transient by the same rule: it says a request is in flight,
+            // and no request survives the process that made it. Persisting
+            // it would also be most of a busy session's log — it fires once
+            // per turn *and* once per tool result, 89 times in one capture.
+            | AgentEventPayload::ModelRequestStarted
+            // A prompt to re-read git and GitHub, true only of the moment.
+            | AgentEventPayload::RepoChanged { .. }
+            | AgentEventPayload::PermissionRequested { .. }
+            | AgentEventPayload::QuestionsAsked { .. }
+            // The decision retiring a withdrawn card. Dropped for the same
+            // reason as the request it retires, and to keep one rule: the
+            // decision `Session::respond_permission` mints is emitted and
+            // never written, so persisting this one would make "was it
+            // answered" true of cancels and false of real answers.
+            | AgentEventPayload::PermissionDecided { .. }
+    )
+}
+
+/// Writes an event Dray minted to the session's log, then sends it out. In that
+/// order for [`ingest_event`]'s reason: a client connecting between the two
+/// would take it from neither. One the disk refuses is still sent.
+async fn log_and_emit(session_id: &str, event: &AgentEvent, app: &Sink) -> Result<()> {
+    let logged = append_session_event(session_id, event.clone()).await;
+    app.emit("agent_event", event)?;
+    logged
 }
 
 async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink, tracked: bool) {
@@ -5602,6 +5648,27 @@ async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink,
         }
         _ => false,
     };
+
+    // Ahead of the emit: a client connecting between the two takes the event
+    // from neither its socket nor its read of the log, and a turn's end can run
+    // git below for seconds.
+    if logged(&agent_event.payload) {
+        let mut line = agent_event.clone();
+        // The data: URL a failed archive leaves behind must not reach the
+        // log: it is the whole image as base64, in a log read whole
+        // on every open — the exact cost archiving exists to avoid. Stripped
+        // here rather than in the archiver because the emit below must keep it:
+        // the live transcript draws the picture either way, and only a reload
+        // pays for the failure by showing the row without it.
+        if let AgentEventPayload::ToolCallCompleted { ref mut result, .. } = line.payload {
+            for image in &mut result.images {
+                image.url = None;
+            }
+        }
+        if let Err(err) = append_session_event(ctx.session_id, line).await {
+            eprintln!("[write err] {err}");
+        }
+    }
 
     if let Err(err) = app.emit("agent_event", &agent_event) {
         eprintln!("[emit err] {err}");
@@ -5696,7 +5763,7 @@ async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink,
     // queue is inspected **under the status lock** — the crux. fx has a single
     // prompt id and no injection point, so a turn ending with a prompt queued
     // must hand straight to it, and between this completion and the flush below
-    // sit two awaits (publish, append). A send racing that gap would read no
+    // sits an await (publish). A send racing that gap would read no
     // turn in flight and start a second fx prompt over the one id.
     //
     // A send decides queue-vs-deliver in `queue_if_in_flight`, which takes
@@ -5741,63 +5808,9 @@ async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink,
         crate::auto_continue::schedule(ctx.session_id, &at, app).await;
     }
 
-    // Live-view only, never retained. Deltas are superseded by the
-    // committed event; a usage update is a running counter whose final
-    // value lands on `turn_completed` — and `thinking_tokens` alone fires
-    // dozens of times per turn, which would be most of a session's log.
-    //
-    // A permission request is here for a different reason: it is a question,
-    // and it can only be answered by the child that asked. That child does
-    // not survive a restart, so a persisted request would come back as a
-    // card whose buttons cannot work. Dropping it is what makes the stale
-    // card impossible rather than merely unlikely. Nothing is lost — the
-    // tool call it belongs to is persisted and shows the outcome either way,
-    // and a live card survives re-selection because the frontend keeps a
-    // loaded session in memory rather than re-reading it.
-    //
-    // Questions are dropped on the same reasoning, and the "nothing is lost"
-    // half holds harder there: the `AskUserQuestion` result the harness
-    // writes carries both the questions and the answers, so the transcript
-    // keeps the whole exchange without this line. What outlives the card is
-    // the open question filed here (#1937).
     crate::questions::note_event(ctx.session_id, &agent_event, app);
-    if matches!(
-        agent_event.payload,
-        AgentEventPayload::Delta(_)
-            | AgentEventPayload::UsageUpdate(_)
-            // Transient by the same rule: it says a request is in flight,
-            // and no request survives the process that made it. Persisting
-            // it would also be most of a busy session's log — it fires once
-            // per turn *and* once per tool result, 89 times in one capture.
-            | AgentEventPayload::ModelRequestStarted
-            // A prompt to re-read git and GitHub, true only of the moment.
-            | AgentEventPayload::RepoChanged { .. }
-            | AgentEventPayload::PermissionRequested { .. }
-            | AgentEventPayload::QuestionsAsked { .. }
-            // The decision retiring a withdrawn card. Dropped for the same
-            // reason as the request it retires, and to keep one rule: the
-            // decision `Session::respond_permission` mints is emitted and
-            // never written, so persisting this one would make "was it
-            // answered" true of cancels and false of real answers.
-            | AgentEventPayload::PermissionDecided { .. }
-    ) {
+    if !logged(&agent_event.payload) {
         return;
-    }
-
-    // The data: URL a failed archive leaves behind must not reach the
-    // log: it is the whole image as base64, in a log read whole
-    // on every open — the exact cost archiving exists to avoid. Stripped
-    // here rather than in the archiver because the emit above must keep it:
-    // the live transcript draws the picture either way, and only a reload
-    // pays for the failure by showing the row without it.
-    if let AgentEventPayload::ToolCallCompleted { ref mut result, .. } = agent_event.payload {
-        for image in &mut result.images {
-            image.url = None;
-        }
-    }
-
-    if let Err(err) = append_session_event(ctx.session_id, agent_event).await {
-        eprintln!("[write err] {err}");
     }
 
     // A new bot's greeting, then Dray's question for the user's name as a
@@ -5806,8 +5819,7 @@ async fn ingest_event(ctx: &Ingest<'_>, mut agent_event: AgentEvent, app: &Sink,
         let payload = AgentEventPayload::AssistantText { block: None, text };
         let seq = ctx.flush_seq.fetch_add(1, Relaxed);
         let event = AgentEvent::mint(ctx.session_id.to_string(), ctx.harness, seq, None, None, payload);
-        app.emit("agent_event", &event).ok();
-        if let Err(err) = append_session_event(ctx.session_id, event).await {
+        if let Err(err) = log_and_emit(ctx.session_id, &event, app).await {
             eprintln!("[name ask write err] {err}");
         }
     }
@@ -6414,10 +6426,7 @@ pub(crate) async fn report_session_error(
         },
     );
 
-    if let Err(err) = app.emit("agent_event", &agent_event) {
-        eprintln!("[session error emit err] {err}");
-    }
-    if let Err(err) = append_session_event(session_id, agent_event).await {
+    if let Err(err) = log_and_emit(session_id, &agent_event, app).await {
         eprintln!("[session error log err] {err}");
     }
 }
@@ -6504,10 +6513,7 @@ pub async fn strand_queue_on_exit(
                 reply_to: message.origin.as_ref().and_then(|o| o.reply.clone()),
             },
         );
-        if let Err(err) = app.emit("agent_event", &bubble) {
-            eprintln!("[fx strand emit err] {err}");
-        }
-        if let Err(err) = append_session_event(session_id, bubble).await {
+        if let Err(err) = log_and_emit(session_id, &bubble, app).await {
             eprintln!("[fx strand log err] {err}");
         }
         report_send_failure(
@@ -6856,6 +6862,53 @@ mod tests {
         let log = crate::store::get_home_app_dir().await.unwrap().join("sessions").join(format!("{id}.jsonl"));
         assert!(!std::fs::read_to_string(&log).unwrap().contains("sent from"));
         let _ = std::fs::remove_file(log);
+    }
+
+    /// A client that connects as an event goes out has only the log to read it
+    /// from, so the line must be there before anyone hears of it.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn an_event_is_in_the_log_before_anyone_hears_it() {
+        let mut child = tokio::process::Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let transport = Transport::Lines(Arc::new(Mutex::new(child.stdin.take().unwrap())));
+        let id = format!("log-first-{}", Uuid::now_v7());
+        let log = crate::store::get_home_app_dir().await.unwrap().join("sessions").join(format!("{id}.jsonl"));
+        let missing = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = {
+            let (log, missing) = (log.clone(), missing.clone());
+            Sink::new(move |event, payload| {
+                let read = std::fs::read_to_string(&log).unwrap_or_default();
+                if event == "agent_event" && !read.contains(payload["id"].as_str().unwrap()) {
+                    missing.lock().unwrap().push(payload["payload"]["type"].as_str().unwrap().to_string());
+                }
+            })
+        };
+        let (status, queued, seq) = (Default::default(), Default::default(), Default::default());
+        let cwd = std::env::temp_dir();
+        let ctx = Ingest {
+            session_id: &id,
+            harness: Harness::ClaudeCode,
+            session_cwd: cwd.to_str().unwrap(),
+            status: &status,
+            queued: &queued,
+            flush_seq: &seq,
+            flush_transport: &transport,
+        };
+        let said = AgentEventPayload::AssistantText { block: None, text: "done".into() };
+        let minted = AgentEvent::mint(id.clone(), Harness::ClaudeCode, 9, None, None, said.clone());
+        log_and_emit(&id, &minted, &sink).await.unwrap();
+        for (seq, payload) in [said, closing_turn("end_turn", None)].into_iter().enumerate() {
+            ingest(&ctx, AgentEvent::mint(id.clone(), Harness::ClaudeCode, seq as u64, None, None, payload), &sink).await;
+        }
+        let written = std::fs::read_to_string(&log).unwrap();
+        let _ = std::fs::remove_file(log);
+        assert_eq!(*missing.lock().unwrap(), Vec::<String>::new(), "heard before they were logged");
+        assert_eq!(written.lines().count(), 3, "each is logged once");
     }
 
     #[test]

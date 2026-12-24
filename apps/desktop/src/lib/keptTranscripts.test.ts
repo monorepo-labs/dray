@@ -13,6 +13,12 @@ describe("kept transcripts", () => {
     expect(takeTranscript("a")).toBeNull();
   });
 
+  it("leaves out a prompt still pending, whose real one lands meanwhile", () => {
+    const events = [{ id: "a" }, { id: "provisional:1" }];
+    keepTranscript({ sessionId: "p", events } as unknown as SessionSnapshot);
+    expect(takeTranscript("p")?.events.map((e) => e.id)).toEqual(["a"]);
+  });
+
   it("drops the least recently kept past the budget", () => {
     const budget = size(snap("a")) * 2;
     keepTranscript(snap("a"), budget);
