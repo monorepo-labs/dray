@@ -263,10 +263,10 @@ fn where_menu(app: &App, session: &str, key: &str, places: &[TerminalPlace]) {
                         },
                         None => Avatar::seeded(&bot.id),
                     };
-                    Item::new(bot.name.clone()).mark(faces::bot_face(look, &avatar, 16.0, Mood::Idle))
+                    Item::new(bot.name.clone()).lead(faces::bot_face(look, &avatar, 16.0, Mood::Idle))
                 }
-                (None, Some(own)) => Item::new(own.title.clone()).mark(face(look, &own.session_id, 16.0, false)),
-                (None, None) => Item::new(machine.clone()).mark(server()),
+                (None, Some(own)) => Item::new(own.title.clone()).lead(face(look, &own.session_id, 16.0, false)),
+                (None, None) => Item::new(machine.clone()).lead(server()),
             },
             TerminalPlace::Task {
                 session,
@@ -274,18 +274,19 @@ fn where_menu(app: &App, session: &str, key: &str, places: &[TerminalPlace]) {
                 working,
                 machine,
             } => {
-                let item = Item::new(title.clone()).mark(face(look, session, 16.0, *working));
+                let item = Item::new(title.clone()).lead(face(look, session, 16.0, *working));
                 match machine {
                     Some(machine) => item.note(machine.clone()),
                     None => item,
                 }
             }
-            TerminalPlace::Machine { machine } => Item::new(machine.clone()).mark(server()),
+            TerminalPlace::Machine { machine } => Item::new(machine.clone()).lead(server()),
         };
         item.max_label(128.0).on_select(turn).into()
     });
     let menu = Menu::new(key, open.at.clone(), entries.collect())
         .align_end()
+        .auto_width()
         .min_width(160.0);
     app.float(|layer| menu.build(look, layer, |app: &mut App, _| app.menu = None));
 }

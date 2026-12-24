@@ -11,6 +11,8 @@ pub enum Variant {
     Secondary,
     Ghost,
     Destructive,
+    /// `AlertDialogAction destructive`: solid red, for the button that does it.
+    Danger,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -49,17 +51,18 @@ pub struct Button {
     label: Option<String>,
     name: Option<String>,
     icon: Option<&'static Icon>,
-    leading: Option<El>,
     trailing: Option<El>,
     variant: Variant,
     size: Size,
     icon_size: Option<f32>,
-    ui_text: bool,
+    font: Option<rune::TextStyle>,
     muted: bool,
     ink: Option<Color>,
     icon_ink: Option<Color>,
     disabled: bool,
     open: Option<bool>,
+    leading: Option<El>,
+    busy: bool,
 }
 
 impl Button {
@@ -69,17 +72,18 @@ impl Button {
             label: None,
             name: None,
             icon: None,
-            leading: None,
             trailing: None,
             variant: Variant::Default,
             size: Size::Default,
             icon_size: None,
-            ui_text: false,
+            font: None,
             muted: false,
             ink: None,
             icon_ink: None,
             disabled: false,
             open: None,
+            leading: None,
+            busy: false,
         }
     }
 
@@ -104,7 +108,13 @@ impl Button {
         self
     }
 
-    /// A spinner or a face, where the icon goes.
+    /// Where a caller writes `text-ui` or `font-normal` over the size's own type.
+    pub fn font(mut self, font: rune::TextStyle) -> Self {
+        self.font = Some(font);
+        self
+    }
+
+    /// Drawn ahead of the label: a spinner, or a mark that isn't one of the app's icons.
     pub fn leading(mut self, e: El) -> Self {
         self.leading = Some(e);
         self
@@ -122,12 +132,6 @@ impl Button {
 
     pub fn size(mut self, size: Size) -> Self {
         self.size = size;
-        self
-    }
-
-    /// Where a caller writes `text-ui` on the button.
-    pub fn ui_text(mut self) -> Self {
-        self.ui_text = true;
         self
     }
 
@@ -154,9 +158,16 @@ impl Button {
         self
     }
 
-    /// A menu's trigger: holds the hover fill while open, and does not dip when pressed.
+    /// A menu's trigger: filled and in full ink while open, and does not dip when pressed.
     pub fn menu_open(mut self, open: bool) -> Self {
         self.open = Some(open);
+        self
+    }
+
+    /// Off without fading (`disabled:opacity-100`), where a write is in flight
+    /// and the label says so.
+    pub fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
         self
     }
 
@@ -179,15 +190,27 @@ impl Button {
                 look.var("--secondary-foreground"),
             ),
             Variant::Ghost if look.dark => (clear, fade(c.muted, 0.5), c.foreground),
-            Variant::Ghost => (clear, soft, c.foreground),
+            Variant::Ghost => (clear, look.fill_ghost(), c.foreground),
             Variant::Destructive => {
                 let (rest, over) = if look.dark { (0.2, 0.3) } else { (0.1, 0.2) };
                 (fade(c.destructive, rest), fade(c.destructive, over), c.destructive)
             }
+            Variant::Danger => (c.destructive, fade(c.destructive, 0.9), rune::Color::WHITE),
         };
         let ink = self.ink.unwrap_or(ink);
-        let rest_ink = if self.muted { c.muted_foreground } else { ink };
-        let held = self.open == Some(true);
+        // `aria-expanded:`, which is stronger than the hover on chrome.
+        let held = (self.open == Some(true)).then_some(match self.variant {
+            // `dark:bg-input/30` outranks it.
+            Variant::Outline if look.dark => fill,
+            Variant::Ghost | Variant::Outline => soft,
+            Variant::Secondary => c.secondary,
+            _ => hover,
+        });
+        let rest_ink = if self.muted && held.is_none() {
+            c.muted_foreground
+        } else {
+            ink
+        };
 
         let mut e = row()
             .key(self.key)
@@ -196,17 +219,29 @@ impl Button {
             .center()
             .gap(gap)
             .radius(corner)
-            .fill(if held { hover } else { fill })
-            .hover_fill(hover)
-            .hover_group()
+            .fill(held.unwrap_or(fill))
+            .hover_fill(
+                held.filter(|_| !(look.dark && matches!(self.variant, Variant::Outline)))
+                    .unwrap_or(hover),
+            )
+            .hover_group_pointer()
             .cursor(Cursor::Pointer);
-        e = if self.size.square() { e.w(height) } else { e.px(pad) };
+        // CSS counts the border every button has as 1px of its padding; here it takes none.
+        e = if self.size.square() {
+            e.w(height)
+        } else {
+            e.px(pad + 1.0)
+        };
         e = match self.variant {
-            Variant::Default => shadows(e, look.shadow("--shadow-button")),
+            Variant::Default | Variant::Danger => shadows(e, look.shadow("--shadow-button")),
             Variant::Secondary => shadows(e, look.shadow("--shadow-surface")),
             Variant::Outline => e.border(1.0, if look.dark { c.input } else { c.border }),
             _ => e,
         };
+        if self.variant != Variant::Outline {
+            // Every button has a border, so focus has one to colour.
+            e = e.border(1.0, clear);
+        }
         let tint = |e: El| {
             if self.muted {
                 e.color(rest_ink).group_color(ink)
@@ -224,13 +259,11 @@ impl Button {
         e = e.children(self.leading);
         let name = self.name.or_else(|| self.label.clone());
         if let Some(label) = self.label {
-            let ui = type_::medium(type_::UI);
-            let sized = rune::TextStyle {
+            let style = self.font.unwrap_or(rune::TextStyle {
                 size: font,
                 line_height: 20.0,
-                ..ui
-            };
-            let style = if self.ui_text { ui } else { sized };
+                ..type_::medium(type_::UI)
+            });
             e = e.child(tint(text(label).font(style)));
         }
         e = e.children(self.trailing);
@@ -241,9 +274,17 @@ impl Button {
             Some(open) => e.expanded(open),
             None => e.press_offset(0.0, 1.0),
         };
-        if self.disabled {
-            e = e.disabled(true).dim(0.5);
+        if self.busy {
+            e = e.disabled(true);
+        } else if self.disabled {
+            e = e.disabled(true).opacity(0.5);
         }
-        focus_ring(look, e)
+        match self.variant {
+            Variant::Danger => e.focus_ring(3.0, 0.0, fade(c.destructive, 0.4)).focus_border(c.ring),
+            Variant::Destructive => e
+                .focus_ring(3.0, 0.0, fade(c.destructive, if look.dark { 0.4 } else { 0.2 }))
+                .focus_border(fade(c.destructive, 0.4)),
+            _ => focus_ring(look, e).focus_border(c.ring),
+        }
     }
 }

@@ -420,7 +420,7 @@ fn picker(look: &Theme, key: &str, name: &str, tip: String, on: bool, disabled: 
 
 fn float_menu(app: &App, id: &str, entries: impl FnOnce() -> Vec<Entry<App>>) {
     let Some(open) = app.menu(id) else { return };
-    let menu = Menu::new(id, open.at.clone(), entries()).ui_text();
+    let menu = Menu::new(id, open.at.clone(), entries()).ui_text().auto_width();
     app.float(|layer| menu.build(app.look(), layer, |app: &mut App, _| app.menu = None));
 }
 

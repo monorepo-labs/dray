@@ -219,7 +219,7 @@ fn field(app: &App, look: &Theme, n: &Naming, state: &Profiles) -> El {
     let cancel = Button::new(format!("{FIELD}/cancel"))
         .label("Cancel")
         .variant(Variant::Ghost)
-        .ui_text()
+        .font(type_::medium(type_::UI))
         .build(look)
         .on_press(|app: &mut App| leave(app));
     let label = match (new, n.creating) {
@@ -229,7 +229,7 @@ fn field(app: &App, look: &Theme, n: &Naming, state: &Profiles) -> El {
     };
     let done = Button::new(format!("{FIELD}/done"))
         .label(label)
-        .ui_text()
+        .font(type_::medium(type_::UI))
         .disabled(n.edit.text.trim().is_empty())
         .build(look)
         .on_press(|app: &mut App| commit(app));
@@ -269,9 +269,8 @@ fn copy_from(app: &App, look: &Theme, n: &Naming, state: &Profiles) -> El {
         let empty = Item::new("Empty").checked(source.is_none()).on_select(pick(""));
         let rows = state.profiles.iter().map(|p| {
             Item::new(p.name.clone())
-                .mark(marks::profile(&p.id, 14.0, look.c.foreground))
-                // What a menu 256 wide leaves a name.
-                .max_label(190.0)
+                .lead(marks::profile(&p.id, 14.0, look.c.foreground))
+                .truncate()
                 .checked(n.from == p.id)
                 .on_select(pick(&p.id))
                 .into()
@@ -283,7 +282,9 @@ fn copy_from(app: &App, look: &Theme, n: &Naming, state: &Profiles) -> El {
         let menu = Menu::new(COPY_FROM, open.at.clone(), entries)
             .ui_text()
             .align_end()
-            .min_width(160.0);
+            .auto_width()
+            .min_width(160.0)
+            .max_width(256.0);
         app.float(|layer| menu.build(look, layer, |app: &mut App, _| app.menu = None));
     }
     let mark = match source {
