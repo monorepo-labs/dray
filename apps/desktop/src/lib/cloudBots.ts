@@ -2,13 +2,12 @@ import type { BuiltinHarness } from "@/lib/acpAgents";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { useEffect, useSyncExternalStore } from "react";
 
-import { wakeIfAsleep } from "@/lib/boat";
 import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
 import { channel } from "@/lib/channel";
 import { invokeNewer } from "@/lib/serverUpdate";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
 import { agentLabel } from "@/lib/model";
-import type { AgentAccounts, Bot, BotExport, BotLeft, Harness, IntegrationsView } from "@/types/events";
+import type { AgentAccounts, Harness, IntegrationsView } from "@/types/events";
 
 /// Cloud for bots (#1862): one Dray-hosted machine all the reader's cloud bots
 /// share, on a $12 monthly plan bought from the app. Read from the site's
@@ -158,30 +157,4 @@ export async function signedIn(server: ServerId): Promise<SignIns> {
   if (failed) return keptSignIns(server) ?? read;
   writeLocalStorage(KEPT, { ...readLocalStorage<Record<string, SignIns>>(KEPT, {}), [server]: read });
   return read;
-}
-
-/// Moves `bot` from its server to `to`: packed there, carried by this app,
-/// made anew on `to`. The old one is deleted where it has no unsettled task,
-/// and otherwise stays for them with its routines paused.
-export async function moveBot(bot: Bot, from: ServerId, to: ServerId): Promise<{ bot: Bot; left: BotLeft }> {
-  // Both ends do work, so a sleeping cloud machine on either is woken first.
-  await Promise.all([wakeIfAsleep(from), wakeIfAsleep(to)]);
-  const packed = await invokeNewer<BotExport>("export_bot", { id: bot.id }, from);
-  let landed: string;
-  try {
-    landed = await invoke<string>("carry_bot", { from, to, path: packed.path }, LOCAL);
-  } catch (e) {
-    void invoke("drop_bot_export", { path: packed.path }, from).catch(() => {});
-    throw e;
-  }
-  let made: Bot;
-  try {
-    made = await invokeNewer<Bot>("import_bot", { path: landed }, to);
-  } catch (e) {
-    void invoke("drop_bot_export", { path: landed }, to).catch(() => {});
-    void invoke("drop_bot_export", { path: packed.path }, from).catch(() => {});
-    throw e;
-  }
-  const left = await invokeNewer<BotLeft>("leave_bot", { id: bot.id, export: packed.path }, from);
-  return { bot: made, left };
 }
