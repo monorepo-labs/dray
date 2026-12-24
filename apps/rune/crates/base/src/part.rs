@@ -223,6 +223,10 @@ pub enum Place<'a> {
     AgentUpdate,
     /// The assistants connected to the account, last on Settings' servers tab.
     Assistants,
+    /// What a tab dragged out into a card of its own shows, by its row's session
+    /// and its key there: one open file (`file:<path>`), or a bot's pick
+    /// (`pick:<id>`) whether or not it is the one lit.
+    TabBody(&'a str, &'a str),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
