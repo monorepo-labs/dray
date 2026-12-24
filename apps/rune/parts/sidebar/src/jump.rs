@@ -127,7 +127,7 @@ pub fn modifiers(app: &mut App, held: Mods) {
     let starts = held.starts(state(app).jump.held, bound(app));
     app.part_mut::<State>().jump.held = held;
     hide(app);
-    if !starts {
+    if !starts || app.nav.settings_open() {
         return;
     }
     let hold = state(app).jump.hold;
@@ -158,7 +158,9 @@ pub fn key(app: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
     // A digit opens the row wearing it, even if the list has moved underneath.
     let shown = Some(app.jumps.clone()).filter(|ids| !ids.is_empty());
     hide(app);
-    let Some(slot) = claimed else { return false };
+    let Some(slot) = claimed.filter(|_| !app.nav.settings_open()) else {
+        return false;
+    };
     if let Some(id) = shown.unwrap_or_else(|| first(app)).get(slot) {
         list::go(app, id, tx);
     }
@@ -167,6 +169,8 @@ pub fn key(app: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use rune::{Env, Runtime, el};
+
     use super::*;
     use ui_base::json;
 
@@ -252,5 +256,27 @@ mod tests {
         assert!(app.jump_digit("s0").is_some(), "the modifier's own key ends no hold");
         modifiers(&mut app, Mods::default());
         assert_eq!(app.jump_digit("s0"), None);
+    }
+
+    #[test]
+    fn a_digit_leaves_settings_alone() {
+        let mut app = App::with_parts(&[&crate::Sidebar]);
+        app.replies(&[("get_session_by_id", ui_base::snapshot::WAITING)]);
+        app.store.sessions = vec![ui_base::store::fixture::session("a", "One", "2026-01-01T00:00:00Z")];
+        app.nav.settings = Some("general");
+        let mut rt = Runtime::new(app, |_, _| el(), (100.0, 100.0), Env::new(true, 1.0));
+        rt.on_key = Some(key);
+        rt.frame(0.0);
+        let mut press = || {
+            let alt = KeyEvent {
+                key: Key::Text("1".into()),
+                mods: Mods::ALT,
+            };
+            rt.key_with(alt, PhysicalKeyCode::Digit1, Some('1'));
+            rt.frame(0.0);
+            (rt.state.nav.session.clone(), rt.state.nav.settings.take().is_some())
+        };
+        assert_eq!(press(), (None, true));
+        assert_eq!(press().0.as_deref(), Some("a"));
     }
 }
