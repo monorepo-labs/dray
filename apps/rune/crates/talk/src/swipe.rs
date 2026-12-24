@@ -84,10 +84,13 @@ fn wheel(app: &mut App, id: &str, scroller: &str, e: WheelEvent, tx: &mut Tx) ->
     (true, fires)
 }
 
+/// What a swipe runs once it has gone far enough.
+pub type OnSwipe = Rc<dyn Fn(&mut App, &mut Tx)>;
+
 /// `e`, the message `id`, sliding off a reply icon held at its rest edge while
 /// it is swiped. Past a distance `reply` runs and it springs back. `scroller`
 /// is the key of the chat it scrolls in.
-pub fn swipe_reply(app: &App, id: &str, scroller: &str, e: El, reply: Rc<dyn Fn(&mut App, &mut Tx)>) -> El {
+pub fn swipe_reply(app: &App, id: &str, scroller: &str, e: El, reply: OnSwipe) -> El {
     let (of, scroller) = (id.to_string(), scroller.to_string());
     let e = e.on_wheel(move |app: &mut App, ev: WheelEvent, tx: &mut Tx| {
         let (ours, fires) = wheel(app, &of, &scroller, ev, tx);

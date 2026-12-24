@@ -288,8 +288,10 @@ pub(crate) struct Bubble<'a> {
     pub raised: bool,
     /// What it answers, and the width that asks for.
     pub quote: Option<(El, f32)>,
-    pub links: Option<Rc<dyn Fn(&mut App, &str, &mut Tx)>>,
+    pub links: Option<OnLink>,
 }
+
+type OnLink = Rc<dyn Fn(&mut App, &str, &mut Tx)>;
 
 /// The bubble, its words cut to so many lines until the reader opens it.
 pub(crate) fn bubble(app: &App, of: Bubble, run: Run, paint: &Paint) -> El {
