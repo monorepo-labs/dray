@@ -1,0 +1,27 @@
+[
+  {
+    "type": "issue_card",
+    "repo": "acme/web",
+    "issues": [
+      { "number": 138, "title": "Login button does nothing on Safari", "url": "https://github.com/acme/web/issues/138", "labels": [{ "name": "bug", "color": "#d73a4a" }] },
+      { "number": 140, "title": "Add dark mode to the settings page", "url": "https://github.com/acme/web/issues/140", "labels": [{ "name": "enhancement", "color": "#a2eeef" }, { "name": "design", "color": "#5319e7" }, { "name": "good first issue", "color": "#7057ff" }] },
+      { "number": 142, "title": "Crash when the upload is over 10 MB", "url": "https://github.com/acme/web/issues/142", "labels": [{ "name": "bug", "color": "#d73a4a" }, { "name": "help wanted", "color": "#008672" }] },
+      { "number": 129, "title": "Document the deploy script", "url": "https://github.com/acme/web/issues/129", "closed": true, "labels": [{ "name": "documentation", "color": "#0075ca" }] }
+    ]
+  },
+  {
+    "type": "issue_card",
+    "repo": "acme/platform/api",
+    "issues": [
+      { "number": 57, "title": "Rate limit the export endpoint", "url": "https://gitlab.com/acme/platform/api/-/issues/57", "labels": [{ "name": "backend", "color": "#428bca" }] }
+    ]
+  },
+  {
+    "type": "issue_card",
+    "repo": "jira",
+    "trackerName": "Jira",
+    "issues": [
+      { "number": 1, "identifier": "jira:WEB-12", "title": "Search forgets its filters when the page is left and come back to, on every browser we ship to", "url": "https://acme.atlassian.net/browse/WEB-12", "labels": [] }
+    ]
+  }
+]

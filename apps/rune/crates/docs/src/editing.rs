@@ -1,6 +1,7 @@
-use rune::{El, KeyEvent, ScrollSpec, Tx, col, el, row, text, text_input};
+use rune::{El, KeyEvent, LoopSpec, ScrollSpec, Span, Tx, col, el, icon, row, text, text_input};
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Dialog, Size, Variant, icon_toggle};
+use ui_base::theme::ScrollBar;
 use ui_base::{App, Shortcut, pressed, type_};
 
 use crate::{Doc, Mode, edit, file_name, find, reload_doc, save_doc, save_if_dirty, set_mode};
@@ -11,14 +12,17 @@ pub fn save_button(app: &App, store: &str, doc: &Doc) -> Option<El> {
         return None;
     }
     let (store, path) = (store.to_string(), doc.path.clone());
-    let button = Button::new("doc/save")
+    let mut button = Button::new("doc/save")
         .label("Save")
         .variant(Variant::Outline)
         .size(Size::Sm)
-        .busy(doc.saving())
-        .build(app.look())
-        .on_press(move |app: &mut App, _: &mut Tx| save_doc(app, &store, &path, false));
-    Some(button)
+        .busy(doc.saving());
+    if doc.saving() {
+        let spinner = icon(&lucide::LOADER2, 14.0).color(app.look().c.foreground);
+        button = button.leading(spinner.looping(LoopSpec::rotation(1.0)));
+    }
+    let save = move |app: &mut App, _: &mut Tx| save_doc(app, &store, &path, false);
+    Some(button.build(app.look()).on_press(save))
 }
 
 /// Read or Edit, per doc.
@@ -148,7 +152,8 @@ pub fn editor(app: &App, store: &str, doc: &Doc, pad: (f32, f32)) -> Option<El> 
         .scroll(ScrollSpec::default())
         .w_full()
         .h_full()
-        .min_h(0.0);
+        .min_h(0.0)
+        .scroll_bar_styled(app.look().scroll_bar());
     Some(scroll.child(field))
 }
 
@@ -162,26 +167,28 @@ pub fn discard_confirm(
     let look = app.look();
     let name = file_name(path);
     let words = format!("{name} has unsaved edits. Closing it here discards them. The file on disk is untouched.");
-    let keep = Button::new("doc/keep")
-        .label("Keep editing")
-        .variant(Variant::Outline)
-        .size(Size::Sm)
-        .build(look)
-        .focusable(true)
-        .press_on_return()
-        .autofocus()
-        .on_press(close.clone());
-    let discard = Button::new("doc/discard-edits")
-        .label("Discard edits")
-        .variant(Variant::Danger)
-        .size(Size::Sm)
-        .build(look)
-        .focusable(true)
-        .press_on_return()
-        .on_press(confirm);
+    let shown = text(words.clone())
+        .font(type_::UI)
+        .color(look.c.muted_foreground)
+        .spans([Span::new(0, name.len()).weight(500.0).color(look.c.foreground)])
+        .wrap();
+    let button = |key: &str, label: &str, variant| {
+        Button::new(key)
+            .label(label)
+            .variant(variant)
+            .size(Size::Sm)
+            .font(type_::medium(type_::UI))
+            .build(look)
+            .focusable(true)
+            .press_on_return()
+    };
     let dialog = Dialog::alert("doc/confirm", "Close without saving?")
-        .description(words)
-        .strong(0..name.len())
-        .footer([keep, discard]);
+        .described(words, shown)
+        .footer([
+            button("doc/keep", "Keep editing", Variant::Outline)
+                .autofocus()
+                .on_press(close.clone()),
+            button("doc/discard-edits", "Discard edits", Variant::Danger).on_press(confirm),
+        ]);
     app.float(|layer| dialog.build(look, layer, close));
 }

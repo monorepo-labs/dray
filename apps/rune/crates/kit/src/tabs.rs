@@ -75,6 +75,53 @@ pub fn segmented(look: &Look, key: &str, labels: &[&str], at: usize, pick: impl 
         .children(labels.iter().enumerate().map(segment))
 }
 
+/// `Segmented.tsx`: a round track of equal halves, for a row of pills. Each is
+/// its spoken name and what it draws; `pick` wires its press.
+pub fn pill_segmented(
+    look: &Look,
+    key: &str,
+    name: &str,
+    options: Vec<(String, El)>,
+    at: usize,
+    pick: impl Fn(usize, El) -> El,
+) -> El {
+    let c = &look.c;
+    let segment = |(i, (label, content)): (usize, (String, El))| {
+        let on = i == at;
+        let thumb = shadows(el(), look.shadow("--shadow-button"))
+            .key(format!("{key}/thumb"))
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .radius(radius::XXL)
+            .fill(c.thumb)
+            .matched_in_place();
+        let cell = row()
+            .key(format!("{key}/{i}"))
+            .role("button")
+            .label(label)
+            .a11y_selected(on)
+            .px(8.0)
+            .py(4.0)
+            .center()
+            .radius(radius::XXL)
+            .cursor(Cursor::Pointer)
+            .hover_group()
+            .children(on.then_some(thumb))
+            .child(content);
+        pick(i, focus_ring(look, cell))
+    };
+    row()
+        .key(key)
+        .role("group")
+        .label(name)
+        .equal_columns(options.len())
+        .padding(2.0)
+        .radius(radius::XXL)
+        .fill(c.well)
+        .children(options.into_iter().enumerate().map(segment))
+}
+
 /// `IconToggle.tsx`: glyphs side by side in a well, the chosen one raised.
 /// `pick` wires each one's own press.
 pub fn icon_toggle(
