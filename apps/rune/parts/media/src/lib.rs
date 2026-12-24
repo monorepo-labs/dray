@@ -14,7 +14,7 @@ mod thumb;
 mod viewer;
 
 use rune::{El, KeyEvent, LoopSpec, Transition, Tx, Waker, el};
-use ui_base::{Action, App, MediaItem, Part, Place};
+use ui_base::{Action, App, MediaItem, Page, Part, Place};
 
 pub struct Media;
 
@@ -71,8 +71,17 @@ fn tile(app: &App, item: &MediaItem) -> El {
         .w_full()
         .h_full()
         .child(thumb::thumb(app, "thumb", item, 0.0))
-        .on_mount(move |app: &mut App, _: &mut Tx| thumb::want(app, "thumb", &wanted))
-        .on_unmount(move |app: &mut App, _: &mut Tx| app.part_mut::<State>().clips.hide(&gone))
+        .on_mount({
+            let wanted = wanted.clone();
+            move |app: &mut App, _: &mut Tx| {
+                app.part_mut::<State>().pictures.hold(&wanted.src);
+                thumb::want(app, "thumb", &wanted);
+            }
+        })
+        .on_unmount(move |app: &mut App, _: &mut Tx| {
+            app.part_mut::<State>().pictures.release(&wanted.src);
+            clips::hide(app, &gone);
+        })
 }
 
 fn state(app: &App) -> &State {
@@ -94,9 +103,34 @@ fn button(e: El) -> El {
     e.role("button").focusable(true).press_on_return()
 }
 
-/// Tailwind's `animate-pulse`.
+/// Tailwind's `animate-pulse`, which starts whole.
 fn pulse() -> El {
-    let ease = rune::Easing::cubic(0.4, 0.0, 0.6, 1.0);
     el().transition(Transition::none())
-        .looping(LoopSpec::opacity(2.0, 0.0, 0.5, 1.0).easing(ease))
+        .looping(LoopSpec::opacity(2.0, 0.0, 1.0, 0.5))
+}
+
+/// Takes the presses that land on it, so they don't close the viewer behind it.
+fn solid(e: El) -> El {
+    e.on_background_press(|_: &mut App| {})
+}
+
+/// The chat something was put up in, which it goes with.
+#[derive(Clone, PartialEq)]
+struct Spot {
+    page: Page,
+    session: Option<String>,
+}
+
+impl Spot {
+    fn now(app: &App) -> Spot {
+        Spot {
+            page: app.nav.page,
+            session: app.nav.session.clone(),
+        }
+    }
+
+    /// Settings hides the page behind it; any other takes its place.
+    fn still(&self, app: &App) -> bool {
+        self.session == app.nav.session && (self.page == app.nav.page || app.nav.page == Page::Settings)
+    }
 }

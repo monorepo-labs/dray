@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
-use rune::{Image, ImageCache};
+use rune::{Image, ImageCache, ImageLimits, probe_raster};
 use ui_base::{App, json};
 
 use crate::State;
@@ -19,6 +19,8 @@ const THUMB: f32 = 160.0;
 /// How large a drawing with no size of its own is rasterized.
 const WHOLE: f32 = 1024.0;
 const SCALE: f32 = 2.0;
+/// The longest side Rune draws, in pixels.
+const LONGEST: f32 = 8192.0;
 /// Small pictures kept, at under half a megabyte each.
 const KEPT: usize = 200;
 
@@ -32,29 +34,67 @@ pub enum Cut {
 pub struct Pictures {
     cache: Option<ImageCache>,
     held: HashMap<(Cut, String), Held>,
+    /// How many places each is drawn in. One on screen is never let go.
+    shown: HashMap<String, usize>,
 }
 
 enum Held {
     Asking,
     Failed,
-    Image(Image),
+    /// With its own size, which one scaled down no longer tells.
+    Image(Image, Option<[f32; 2]>),
 }
 
 /// What there is to draw.
 pub enum Drawn<'a> {
     Pending,
     Failed,
-    Ready(&'a Image),
+    /// The picture and its own size, before any scaling.
+    Ready(&'a Image, [f32; 2]),
 }
 
 impl Pictures {
     pub fn get(&self, cut: Cut, src: &str) -> Drawn<'_> {
         match self.held.get(&(cut, src.to_string())) {
-            Some(Held::Image(i)) if i.error().is_some() => Drawn::Failed,
-            Some(Held::Image(i)) if i.is_ready() => Drawn::Ready(i),
+            Some(Held::Image(i, _)) if i.error().is_some() => Drawn::Failed,
+            Some(Held::Image(i, size)) if i.is_ready() => {
+                Drawn::Ready(i, size.or(i.intrinsic_size()).unwrap_or([1.0; 2]))
+            }
             Some(Held::Failed) => Drawn::Failed,
             _ => Drawn::Pending,
         }
+    }
+
+    /// Whether `src` was read and is no picture.
+    pub fn broken(&self, src: &str) -> bool {
+        [Cut::Thumb, Cut::Whole]
+            .iter()
+            .any(|cut| matches!(self.get(*cut, src), Drawn::Failed))
+    }
+
+    /// `src` is drawn somewhere, until [`Pictures::release`].
+    pub fn hold(&mut self, src: &str) {
+        *self.shown.entry(src.into()).or_default() += 1;
+    }
+
+    pub fn release(&mut self, src: &str) {
+        if let Some(count) = self.shown.get_mut(src) {
+            *count -= 1;
+            if *count == 0 {
+                self.shown.remove(src);
+            }
+        }
+    }
+
+    /// Makes room for another thumbnail.
+    fn trim(&mut self) {
+        let small = |cut: Cut| cut == Cut::Thumb;
+        if self.held.keys().filter(|(cut, _)| small(*cut)).count() < KEPT {
+            return;
+        }
+        let shown = &self.shown;
+        self.held
+            .retain(|(cut, src), h| !small(*cut) || shown.contains_key(src) || matches!(h, Held::Asking));
     }
 
     /// Lets go of every whole picture but these.
@@ -71,12 +111,10 @@ pub fn read(app: &mut App, cut: Cut, src: &str) {
     let key = (cut, src.to_string());
     match pictures.held.get(&key) {
         Some(Held::Asking) => return,
-        Some(Held::Image(_)) => {}
+        Some(Held::Image(..)) => {}
         _ => {
-            if cut == Cut::Thumb && pictures.held.keys().filter(|(c, _)| *c == Cut::Thumb).count() >= KEPT {
-                pictures
-                    .held
-                    .retain(|(c, _), h| *c == Cut::Whole || matches!(h, Held::Asking));
+            if cut == Cut::Thumb {
+                pictures.trim();
             }
             pictures.held.insert(key.clone(), Held::Asking);
         }
@@ -130,24 +168,70 @@ fn land(app: &mut App, key: (Cut, String), bytes: Option<(String, Vec<u8>)>) {
         None => Held::Failed,
         Some((mime, bytes)) => {
             let bytes: Arc<[u8]> = bytes.into();
+            let size = probe_raster(&bytes, limits()).ok();
+            let size = size.map(|i| i.upright_size.unwrap_or(i.encoded_size).map(|px| px as f32));
             let image = match key.0 {
-                Cut::Thumb => cache.load_scaled(bytes, THUMB, SCALE),
+                Cut::Thumb if moves(&bytes) => cache.load(bytes),
+                Cut::Thumb => cache.load_scaled_with_limits(bytes, THUMB, SCALE, limits()),
+                Cut::Whole if size.is_some_and(huge) => cache.load_scaled_with_limits(bytes, LONGEST, 1.0, limits()),
                 Cut::Whole => cache.load_mime(bytes, &mime, WHOLE, SCALE),
             };
             if still {
                 let _ = image.wait();
             }
-            Held::Image(image)
+            Held::Image(image, size)
         }
     };
     pictures.held.insert(key, held);
 }
 
+/// Rune draws at most [`LONGEST`] a side. A whole page's screenshot can be
+/// taller, so it is read under looser limits and scaled down to that.
+fn limits() -> ImageLimits {
+    ImageLimits::new()
+        .with_max_source_side(u32::from(u16::MAX))
+        .with_max_source_pixels(200_000_000)
+        .with_max_source_alloc(800_000_000)
+}
+
+fn huge([w, h]: [f32; 2]) -> bool {
+    w.max(h) > LONGEST || w * h > LONGEST * LONGEST
+}
+
+/// Whether it is an animation, whose thumbnail plays too.
+fn moves(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(64)];
+    head.starts_with(b"GIF8") || (head.starts_with(b"RIFF") && head.windows(4).any(|w| w == b"ANIM"))
+}
+
 /// The type and bytes of a `data:` URL, past its scheme.
 fn decode(url: &str) -> Option<(String, Vec<u8>)> {
     let (head, body) = url.split_once(',')?;
-    let mime = head.strip_suffix(";base64")?;
-    Some((mime.into(), BASE64_STANDARD.decode(body).ok()?))
+    let (mime, bytes) = match head.strip_suffix(";base64") {
+        Some(mime) => (mime, BASE64_STANDARD.decode(body).ok()?),
+        None => (head, unescape(body)),
+    };
+    Some((mime.split(';').next()?.into(), bytes))
+}
+
+/// Undoes a URL's `%41`.
+fn unescape(body: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(body.len());
+    let mut rest = body.as_bytes();
+    while let [first, after @ ..] = rest {
+        let code = after.get(..2).and_then(|hex| std::str::from_utf8(hex).ok());
+        match code.and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
+            Some(byte) if *first == b'%' => {
+                bytes.push(byte);
+                rest = &after[2..];
+            }
+            _ => {
+                bytes.push(*first);
+                rest = after;
+            }
+        }
+    }
+    bytes
 }
 
 #[cfg(test)]
@@ -162,5 +246,9 @@ mod tests {
         );
         assert_eq!(decode("image/png;base64,***"), None);
         assert_eq!(decode("image/png"), None);
+        assert_eq!(
+            decode("image/svg+xml;utf8,<svg a='%23b'/>50%"),
+            Some(("image/svg+xml".into(), b"<svg a='#b'/>50%".to_vec()))
+        );
     }
 }

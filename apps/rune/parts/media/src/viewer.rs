@@ -4,15 +4,15 @@
 use std::f32::consts::FRAC_PI_2;
 
 use rune::{
-    Color, Current, Cursor, Curve, Easing, El, Icon, Key, KeyEvent, Shadow, Spring, SpringPair, SurfaceFit, Transition,
-    Tx, col, el, icon, row, text,
+    Color, Current, Curve, Easing, El, Icon, Key, KeyEvent, Shadow, Spring, SpringPair, SurfaceFit, Transition, Tx,
+    col, el, icon, row, text,
 };
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Layer, Size, Variant, focus_ring, headless, kbd};
 use ui_base::{App, MediaItem, radius, type_};
 
 use crate::pictures::{self, Cut, Drawn};
-use crate::{State, button, player, pulse, state, thumb};
+use crate::{Spot, State, button, clips, player, pulse, solid, state, thumb};
 
 const PAD: f32 = 40.0;
 const THUMB: f32 = 48.0;
@@ -31,6 +31,7 @@ const SCROLLER: &str = "viewer/strip";
 pub struct Viewer {
     items: Vec<MediaItem>,
     at: usize,
+    spot: Spot,
 }
 
 impl Viewer {
@@ -40,16 +41,48 @@ impl Viewer {
     }
 }
 
-/// Puts `items` up, or changes them while they are up.
+/// Puts `items` up. Where they are up already the set changes round the item
+/// shown, which a picture that loads late must not move.
 pub fn open(app: &mut App, items: Vec<MediaItem>, at: usize, tx: &mut Tx) {
-    if items.is_empty() {
-        return close(app, tx);
+    let shown = up(app).map(|v| v.items[v.at].clone());
+    let kept = shown.and_then(|shown| items.iter().position(|i| *i == shown));
+    if kept.is_none() {
+        close(app, tx);
     }
+    if items.is_empty() {
+        return;
+    }
+    let at = kept.unwrap_or(at).min(items.len() - 1);
+    // Read again, not taken from what is held: agents rewrite `/tmp/shot.png`.
     for i in near(items.len(), at) {
         thumb::want(app, "strip", &items[i]);
     }
-    app.part_mut::<State>().viewer = Some(Viewer { items, at: 0 });
+    let spot = Spot::now(app);
+    let state = app.part_mut::<State>();
+    for item in &items {
+        state.pictures.hold(&item.src);
+    }
+    if let Some(old) = state.viewer.replace(Viewer { items, at, spot }) {
+        for item in &old.items {
+            state.pictures.release(&item.src);
+        }
+    }
     show(app, at, tx);
+}
+
+/// The viewer, in the chat it was opened in.
+fn up(app: &App) -> Option<&Viewer> {
+    state(app).viewer.as_ref().filter(|v| v.spot.still(app))
+}
+
+/// Whether `item` was tried and cannot be shown.
+pub fn broken(app: &App, item: &MediaItem) -> bool {
+    let State { clips, pictures, .. } = state(app);
+    if item.video {
+        clips.broken(&item.src)
+    } else {
+        pictures.broken(&item.src)
+    }
 }
 
 fn close(app: &mut App, _: &mut Tx) {
@@ -58,6 +91,7 @@ fn close(app: &mut App, _: &mut Tx) {
     state.clips.drop_clip(&clip_key(&viewer.items[viewer.at]));
     for item in &viewer.items {
         state.clips.drop_clip(&thumb::clip_key("strip", &item.src));
+        state.pictures.release(&item.src);
     }
     state.pictures.keep_whole(&[]);
 }
@@ -68,8 +102,9 @@ fn show(app: &mut App, at: usize, tx: &mut Tx) {
     let Some(viewer) = &mut state.viewer else { return };
     let at = at.min(viewer.items.len() - 1);
     // Stepping away stops a recording rather than carrying its place to the next.
-    if at != viewer.at {
-        state.clips.drop_clip(&clip_key(&viewer.items[viewer.at]));
+    let (from, to) = (&viewer.items[viewer.at], &viewer.items[at]);
+    if from.src != to.src {
+        state.clips.drop_clip(&clip_key(from));
     }
     viewer.at = at;
     let items = viewer.items.clone();
@@ -82,14 +117,23 @@ fn show(app: &mut App, at: usize, tx: &mut Tx) {
     for src in around {
         pictures::want(app, Cut::Whole, src);
     }
+    // Here as well as on mount: one left and come back to within a frame never mounts.
+    if items[at].video {
+        clips::mount(app, &clip_key(&items[at]), &items[at].src);
+    }
     for i in near(items.len(), at) {
-        if !items[i].video {
-            pictures::want(app, Cut::Thumb, &items[i].src);
-        } else if state_of(app, &items[i]).is_none() {
-            thumb::want(app, "strip", &items[i]);
-        }
+        want(app, &items[i]);
     }
     centre(app, tx);
+}
+
+/// Loads a thumb of the strip, unless it is here.
+fn want(app: &mut App, item: &MediaItem) {
+    if !item.video {
+        pictures::want(app, Cut::Thumb, &item.src);
+    } else if state(app).clips.get(&thumb::clip_key("strip", &item.src)).is_none() {
+        thumb::want(app, "strip", item);
+    }
 }
 
 /// Scrolls the strip so the item shown is in its middle.
@@ -97,10 +141,6 @@ fn centre(app: &mut App, tx: &mut Tx) {
     if let Some(viewer) = &state(app).viewer {
         tx.scroll_to_x(SCROLLER, viewer.at as f32 * STRIDE);
     }
-}
-
-fn state_of<'a>(app: &'a App, item: &MediaItem) -> Option<&'a crate::clips::Clip> {
-    state(app).clips.get(&thumb::clip_key("strip", &item.src))
 }
 
 /// The item shown and one step to each side, wrapping: what stays loaded whole.
@@ -155,7 +195,7 @@ fn clip_key(item: &MediaItem) -> String {
 }
 
 pub fn draw(app: &App, layer: &mut Layer) {
-    let Some(Viewer { items, at }) = &state(app).viewer else {
+    let Some(Viewer { items, at, .. }) = up(app) else {
         return;
     };
     let (item, look) = (&items[*at], app.look());
@@ -185,6 +225,12 @@ pub fn draw(app: &App, layer: &mut Layer) {
         .gap(16.0)
         .items_center()
         .transition(quick(Transition::scale(0.95)))
+        // Gone with its chat, rather than waiting for the reader to come back to it.
+        .on_unmount(|app: &mut App, tx: &mut Tx| {
+            if up(app).is_none() {
+                close(app, tx);
+            }
+        })
         .child(
             shut(el())
                 .key("room")
@@ -209,7 +255,7 @@ pub fn draw(app: &App, layer: &mut Layer) {
             .child(foot_of(app, items, *at, area.0));
     }
     let page = page.child(
-        row()
+        solid(row())
             .items_center()
             .gap(8.0)
             .child(kbd(look, "Esc"))
@@ -239,44 +285,44 @@ fn shown(app: &App, item: &MediaItem, area: (f32, f32), window: (f32, f32)) -> E
     if item.video {
         let room = (window.0 * 0.8, window.1 * 0.75);
         let key = clip_key(item);
-        // Nothing, as in a message, where the file holds no video.
-        if player::refused(app, &key) {
-            return el();
-        }
         return col()
             .items_center()
             .max_w_full()
             .child(player::viewed(app, &key, item, room));
     }
-    match state(app).pictures.get(Cut::Whole, &item.src) {
+    let pictures = &state(app).pictures;
+    // Its thumbnail stands in at full size while it is read, so opening it never blinks.
+    let drawn = match pictures.get(Cut::Whole, &item.src) {
+        Drawn::Pending => pictures.get(Cut::Thumb, &item.src),
+        drawn => drawn,
+    };
+    match drawn {
         Drawn::Pending => {
             let side = window.0.min(window.1) * 0.6;
-            pulse()
+            solid(pulse())
                 .size(side, side)
                 .max_h(area.1)
                 .radius(radius::LG)
                 .fill(Color::WHITE.alpha(0.1))
         }
         // What an `<img>` that cannot load says in its place.
-        Drawn::Failed => text(item.name.clone())
+        Drawn::Failed => solid(text(item.name.clone()))
             .font(rune::TextStyle {
                 size: 16.0,
                 ..type_::CHAT
             })
             .color(app.look().c.foreground)
             .transition(Transition::none()),
-        Drawn::Ready(image) => {
-            let [w, h] = image.intrinsic_size().unwrap_or([1.0; 2]);
+        Drawn::Ready(image, [w, h]) => {
             let (w, h) = player::fit((w, h), (area.0 * 0.8, area.1 * 0.8));
-            el().size(w, h)
+            solid(el())
+                .size(w, h)
                 .key(format!("whole/{}", item.src))
                 .role("img")
                 .label(item.name.clone())
                 .radius(radius::LG)
                 .pixels_fit(image.pixels(), SurfaceFit::Fit)
                 .transition(Transition::none())
-                // Taken here, so a press on the picture does not close the viewer.
-                .on_background_press(|_: &mut App| {})
         }
     }
 }
@@ -297,8 +343,15 @@ fn foot_of(app: &App, items: &[MediaItem], at: usize, room: f32) -> El {
                 .label(format!("Show {kind} {}", i + 1))
                 .size(THUMB, THUMB)
                 .radius(radius::MD)
-                .cursor(Cursor::Pointer)
-                .hover_group()
+                .hover_group_pointer()
+                .on_visible({
+                    let item = item.clone();
+                    move |app: &mut App, on, _: &mut Tx| {
+                        if on {
+                            want(app, &item);
+                        }
+                    }
+                })
                 .child(
                     el().w_full()
                         .h_full()
@@ -347,11 +400,10 @@ fn foot_of(app: &App, items: &[MediaItem], at: usize, room: f32) -> El {
             .child(icon(i, 12.0).color(look.c.muted_foreground))
     };
     let word = |s: &'static str| text(s).font(type_::UI).color(look.c.muted_foreground);
-    col()
+    solid(col())
         .key("foot")
         .items_center()
         .gap(8.0)
-        .on_background_press(|_: &mut App| {})
         .child(
             row()
                 .padding(6.0)

@@ -39,30 +39,27 @@ pub fn want(app: &mut App, of: &str, item: &MediaItem) {
 /// Fills its box, cropped, a pulsing box standing in until it arrives. One that
 /// never will stops pulsing.
 pub fn thumb(app: &App, of: &str, item: &MediaItem, corner: f32) -> El {
-    let fill = || el().w_full().h_full().radius(corner).transition(Transition::none());
-    let waiting = || pulse().w_full().h_full().radius(corner).fill(app.look().c.muted);
+    let size = |e: El| e.w_full().h_full().radius(corner);
+    let fill = || size(el()).transition(Transition::none());
+    let waiting = || size(pulse()).fill(app.look().c.muted);
     if !item.video {
         return match state(app).pictures.get(Cut::Thumb, &item.src) {
             Drawn::Pending => waiting(),
             Drawn::Failed => fill(),
-            Drawn::Ready(image) => fill().pixels_fit(image.pixels(), SurfaceFit::Fill),
+            Drawn::Ready(image, _) => fill().pixels_fit(image.pixels(), SurfaceFit::Fill),
         };
     }
-    let clips = &state(app).clips;
-    let picture = match clips.get(&clip_key(of, &item.src)) {
-        Some(clips::Clip::Asking) | None => waiting(),
-        Some(_) => match clips.player(&clip_key(of, &item.src)) {
-            Some(player) if player.natural_size().is_none() => waiting().video(player, SurfaceFit::Fill),
-            Some(player) => fill().video(player, SurfaceFit::Fill),
-            None => fill(),
-        },
-    };
+    let (clips, key) = (&state(app).clips, clip_key(of, &item.src));
+    let player = clips.player(&key);
+    let ready = clips.broken(&item.src) || player.is_some_and(|p| p.natural_size().is_some());
+    let frame = player.map(|p| el().w_full().h_full().radius(corner).video(p, SurfaceFit::Fill));
     let mark = backing(el())
         .size(24.0, 24.0)
         .radius(12.0)
         .center()
         .child(icon(&PLAY, 12.0).color(Color::WHITE).offset(1.0, 0.0));
-    fill().child(picture).child(
+    let tile = if ready { fill() } else { waiting() };
+    tile.children(frame).child(
         el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .center()
             .child(mark),

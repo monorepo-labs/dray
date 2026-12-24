@@ -8,9 +8,9 @@ use ui_base::icons::lucide;
 use ui_base::kit::{Layer, focus_ring, headless};
 use ui_base::{Action, App, MediaItem, radius, type_};
 
-use crate::clips::{self, Clip};
+use crate::clips;
 use crate::thumb::{PAUSE, PLAY, backing};
-use crate::{State, button, state};
+use crate::{Spot, State, button, solid, state, viewer};
 
 /// `max-h-96`.
 const TALLEST: f32 = 384.0;
@@ -22,6 +22,7 @@ const RESTS: Duration = Duration::from_secs(3);
 /// The recording filling the screen.
 pub struct Full {
     key: String,
+    spot: Spot,
     /// The window filled the screen before, so it stays that way after.
     was: bool,
     moved: Instant,
@@ -62,7 +63,7 @@ fn mounted(key: &str, src: &str, player: Option<El>) -> El {
         .w_full()
         .children(player)
         .on_mount(move |app: &mut App, _: &mut Tx| clips::mount(app, &mount, &src))
-        .on_unmount(move |app: &mut App, _: &mut Tx| app.part_mut::<State>().clips.hide(&gone))
+        .on_unmount(move |app: &mut App, _: &mut Tx| clips::hide(app, &gone))
 }
 
 /// The most of `of` that fits in `room`, never larger than itself.
@@ -90,7 +91,6 @@ fn boxed(app: &App, key: &str, name: &str, room: (f32, f32), expand: Expand) -> 
             .size(48.0, 48.0)
             .radius(24.0)
             .center()
-            .cursor(Cursor::Pointer)
             .child(icon(&PLAY, 20.0).color(Color::WHITE).offset(1.0, 0.0))
             .on_press(toggle(key))
     });
@@ -98,7 +98,7 @@ fn boxed(app: &App, key: &str, name: &str, room: (f32, f32), expand: Expand) -> 
         col()
             .key("video")
             .label(name)
-            .hover_group()
+            .hover_group_pointer()
             .mt(6.0)
             // The border lies outside the picture, as CSS adds it.
             .w(w + 2.0)
@@ -132,7 +132,6 @@ fn bar(app: &App, key: &str, held: bool, expand: Expand) -> El {
         button(focus_ring(look, el()))
             .key(name)
             .label(name)
-            .cursor(Cursor::Pointer)
             .child(icon(i, 16.0).color(Color::WHITE))
     };
     let (word, sign) = if playing { ("Pause", &PAUSE) } else { ("Play", &PLAY) };
@@ -147,7 +146,8 @@ fn bar(app: &App, key: &str, held: bool, expand: Expand) -> El {
     };
     let fade = Curve::tween(0.15, Easing::cubic(0.4, 0.0, 0.2, 1.0));
     let rest = if held { 1.0 } else { 0.0 };
-    backing(row())
+    // A press on it is not one on the picture under it.
+    solid(backing(row()))
         .key("bar")
         .items_center()
         .gap(8.0)
@@ -156,8 +156,6 @@ fn bar(app: &App, key: &str, held: bool, expand: Expand) -> El {
         .radius(radius::LG)
         .group_opacity(rest, 1.0)
         .group_motion(fade, fade)
-        // A press on it is not one on the picture under it.
-        .on_background_press(|_: &mut App| {})
         .child(glyph(word, sign).on_press(toggle(key)))
         .child(seek(key, time, duration))
         .child(
@@ -178,7 +176,7 @@ fn seek(key: &str, time: f64, duration: f64) -> El {
     } else {
         0.0
     };
-    let track = |fill: Color| el().h(4.0).radius(2.0).fill(fill);
+    let track = |fill: Color| el().h(4.0).radius(2.0).fill(fill).border(1.0, Color::srgb(0x858585));
     // The knob's centre runs from half a knob in to half a knob short.
     let line = row()
         .items_center()
@@ -186,11 +184,7 @@ fn seek(key: &str, time: f64, duration: f64) -> El {
         .w_full()
         .child(track(Color::WHITE).grow(at.max(0.0001)))
         .child(el().size(KNOB, KNOB).radius(KNOB / 2.0).fill(Color::WHITE))
-        .child(
-            track(Color::srgb(0x3b3b3b))
-                .border(1.0, Color::srgb(0x858585))
-                .grow((1.0 - at).max(0.0001)),
-        );
+        .child(track(Color::srgb(0x3b3b3b)).grow((1.0 - at).max(0.0001)));
     let (moved, of) = (key.to_string(), key.to_string());
     headless::slider::Slider::new_f64("seek", time.min(duration))
         .range_f64(0.0..=duration.max(0.01))
@@ -216,25 +210,27 @@ fn seek(key: &str, time: f64, duration: f64) -> El {
 fn press(app: &mut App, tx: &mut Tx, key: &str, expand: &Expand) {
     match expand {
         Expand::Screen => {
-            let was = app.window.get().full_screen;
+            let (was, spot) = (app.window.get().full_screen, Spot::now(app));
             tx.set_full_screen(true);
             app.part_mut::<State>().full = Some(Full {
                 key: key.into(),
+                spot,
                 was,
                 moved: Instant::now(),
             });
         }
         Expand::Viewer(items, at) => {
+            // What turned out not to load is not one of the set.
+            let good = |item: &MediaItem| !viewer::broken(app, item);
+            let at = items[..*at].iter().filter(|i| good(i)).count();
+            let items: Vec<_> = items.iter().filter(|i| good(i)).cloned().collect();
+            if items.len() < 2 {
+                return press(app, tx, key, &Expand::Screen);
+            }
             if let Some(player) = app.part_mut::<State>().clips.player(key) {
                 player.pause();
             }
-            app.act(
-                Action::ViewMedia {
-                    items: items.clone(),
-                    at: *at,
-                },
-                tx,
-            );
+            app.act(Action::ViewMedia { items, at }, tx);
         }
         Expand::Leave => leave(app, tx),
     }
@@ -251,7 +247,9 @@ fn leave(app: &mut App, tx: &mut Tx) {
 /// The recording over the whole screen. A browser draws its own controls there;
 /// these are Dray's, gone once the pointer rests.
 pub fn full(app: &App, layer: &mut Layer) {
-    let Some(full) = &state(app).full else { return };
+    let Some(full) = state(app).full.as_ref().filter(|f| f.spot.still(app)) else {
+        return;
+    };
     let Some(player) = state(app).clips.player(&full.key) else {
         return;
     };
@@ -279,6 +277,7 @@ pub fn full(app: &App, layer: &mut Layer) {
                 .full_screen
                 .then(|| el().key("on-screen").on_unmount(leave)),
         )
+        .on_unmount(leave)
         .on_pointer_move_local(|app: &mut App, _, _: &mut Tx| {
             if let Some(full) = &mut app.part_mut::<State>().full {
                 full.moved = Instant::now();
@@ -292,15 +291,6 @@ pub fn full(app: &App, layer: &mut Layer) {
         .content(stage)
         .on_close_tx(leave)
         .build(layer);
-}
-
-/// Whether `clip` was looked for and is not a recording.
-pub fn refused(app: &App, key: &str) -> bool {
-    match state(app).clips.get(key) {
-        Some(Clip::Refused) => true,
-        Some(Clip::Ready(_)) => state(app).clips.player(key).is_none(),
-        _ => false,
-    }
 }
 
 fn clock(seconds: f64) -> String {

@@ -1,8 +1,9 @@
 //! The viewer and the player, pressed as a reader would.
 
 use rune::{Key, KeyEvent, Mods, Runtime, Tx, col, el};
-use ui_base::{Action, App, MediaItem, Place, fixture, json, snapshot};
+use ui_base::{Action, App, MediaItem, Page, Place, fixture, json, snapshot};
 
+use crate::pictures::{Cut, Drawn};
 use crate::{Media, State};
 
 const DEMO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../desktop/demo");
@@ -61,6 +62,11 @@ fn beside(app: &mut App) {
     app.stage((720.0, 460.0), |app| {
         col().children(app.draw(Place::Player("m", &three(), 1)))
     });
+}
+
+fn show(window: &mut Window, items: Vec<MediaItem>, at: usize) {
+    window.update(|app, tx| app.act(Action::ViewMedia { items, at }, tx));
+    wait(window);
 }
 
 type Window = Runtime<App>;
@@ -146,7 +152,7 @@ fn only_the_backdrop_closes_it() {
         wait(w);
     };
     click(&mut w, "three");
-    for (x, y) in [(600.0, 340.0), (600.0, 750.0), (520.0, 700.0)] {
+    for (x, y) in [(600.0, 340.0), (600.0, 750.0), (520.0, 700.0), (1134.0, 30.0)] {
         press_at(&mut w, x, y);
         assert!(at(&w).is_some(), "{x}, {y}");
     }
@@ -219,6 +225,162 @@ fn one_beside_others_opens_the_viewer_on_itself() {
     assert_eq!(at(&w), Some(1));
     assert_eq!(plays(&w, &inline()), Some(false), "paused behind it");
     assert!(w.state.part::<State>().unwrap().full.is_none());
+}
+
+#[test]
+fn leaving_the_chat_stops_its_recordings() {
+    let mut w = snapshot::window(|app| {
+        alone(app);
+        app.stage((720.0, 460.0), |app| {
+            let here = app.nav.session.as_deref() != Some("other");
+            col().children(here.then(|| app.draw(Place::Player("m", &[item(CLIP)], 0))).flatten())
+        });
+    });
+    wait(&mut w);
+    click(&mut w, "play");
+    w.update(|app, _| app.nav.session = Some("other".into()));
+    wait(&mut w);
+    assert_eq!(plays(&w, &inline()), None);
+}
+
+#[test]
+fn the_viewer_goes_with_its_chat() {
+    let mut w = snapshot::window(openers);
+    click(&mut w, "three");
+    click(&mut w, "thumb/1");
+    click(&mut w, "play");
+    w.update(|app, _| app.nav.page = Page::Settings);
+    wait(&mut w);
+    assert_eq!(at(&w), Some(1), "Settings only covers the chat");
+    w.update(|app, _| app.nav.session = Some("other".into()));
+    wait(&mut w);
+    assert_eq!(at(&w), None);
+    assert!(w.find("Close").is_none());
+    assert_eq!(plays(&w, &viewed()), None);
+}
+
+#[test]
+fn the_same_recording_twice_stays_up() {
+    let mut w = snapshot::window(openers);
+    show(
+        &mut w,
+        vec![item(CLIP), item(CLIP), item("product-shot/bot-view.png")],
+        0,
+    );
+    press(&mut w, Key::Right);
+    assert_eq!(at(&w), Some(1));
+    assert_eq!(plays(&w, &viewed()), Some(false));
+}
+
+#[test]
+fn a_set_that_grows_stays_on_the_item_shown() {
+    let mut w = snapshot::window(openers);
+    show(&mut w, three(), 1);
+    click(&mut w, "play");
+    let mut more = three();
+    more.insert(0, item("product-shot/task-view.png"));
+    show(&mut w, more, 0);
+    assert_eq!(at(&w), Some(2));
+    assert_eq!(plays(&w, &viewed()), Some(true), "and plays on");
+    show(&mut w, vec![item("product-shot/task-view.png")], 0);
+    assert_eq!(plays(&w, &viewed()), None, "its item is gone");
+}
+
+#[test]
+fn what_cannot_load_is_not_one_of_the_set() {
+    let mut w = snapshot::window(|app| {
+        setup(app);
+        let good = item(CLIP).src;
+        app.answer_with(&["read_file"], move |_, args| {
+            if args["path"] == good.as_str() {
+                Ok(json!({ "kind": "video", "path": good }))
+            } else {
+                Err("no such file".into())
+            }
+        });
+        app.stage((720.0, 460.0), |app| {
+            let items = [item("gone.mp4"), item(CLIP)];
+            col().children((0..2).filter_map(|i| app.draw(Place::Player("m", &items, i))))
+        });
+    });
+    wait(&mut w);
+    click(&mut w, "Full screen");
+    assert_eq!(at(&w), None);
+    assert!(w.state.part::<State>().unwrap().full.is_some());
+}
+
+#[test]
+fn a_recording_written_late_plays_on_the_next_look() {
+    let mut w = snapshot::window(|app| {
+        alone(app);
+        app.answers(&[]);
+    });
+    wait(&mut w);
+    assert_eq!(plays(&w, &inline()), None);
+    let clip = json!({ "kind": "video", "path": item(CLIP).src });
+    w.state.answers(&[("read_file", clip)]);
+    crate::clips::mount(&mut w.state, &inline(), &item(CLIP).src);
+    wait(&mut w);
+    assert_eq!(plays(&w, &inline()), Some(false));
+}
+
+/// A white PNG, `high` pixels tall, in stored blocks.
+fn tall_png(high: u32) -> Vec<u8> {
+    let crc = |bytes: &[u8]| {
+        !bytes.iter().fold(!0u32, |c, b| {
+            (0..8).fold(c ^ u32::from(*b), |c, _| {
+                if c & 1 == 1 { c >> 1 ^ 0xedb8_8320 } else { c >> 1 }
+            })
+        })
+    };
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut chunk = |name: &[u8], data: &[u8]| {
+        let body = [name, data].concat();
+        png.extend(u32::try_from(data.len()).unwrap().to_be_bytes());
+        png.extend(&body);
+        png.extend(crc(&body).to_be_bytes());
+    };
+    let head = [&8u32.to_be_bytes()[..], &high.to_be_bytes(), &[8, 0, 0, 0, 0]].concat();
+    chunk(b"IHDR", &head);
+    let rows: Vec<u8> = (0..high)
+        .flat_map(|_| [0, 255, 255, 255, 255, 255, 255, 255, 255])
+        .collect();
+    let mut data = vec![0x78, 0x01];
+    let last = rows.len().div_ceil(65535) - 1;
+    for (i, block) in rows.chunks(65535).enumerate() {
+        let size = u16::try_from(block.len()).unwrap();
+        data.push(u8::from(i == last));
+        data.extend(size.to_le_bytes());
+        data.extend((!size).to_le_bytes());
+        data.extend(block);
+    }
+    let (a, b) = rows.iter().fold((1u32, 0u32), |(a, b), x| {
+        let a = (a + u32::from(*x)) % 65521;
+        (a, (a + b) % 65521)
+    });
+    data.extend((b << 16 | a).to_be_bytes());
+    chunk(b"IDAT", &data);
+    chunk(b"IEND", &[]);
+    png
+}
+
+#[test]
+fn a_page_taller_than_rune_draws_is_scaled_to_fit() {
+    use base64::Engine;
+    let png = base64::prelude::BASE64_STANDARD.encode(tall_png(12_000));
+    let mut w = snapshot::window(openers);
+    let page = MediaItem {
+        src: format!("data:image/png;base64,{png}"),
+        name: "page.png".into(),
+        video: false,
+    };
+    show(&mut w, vec![page.clone()], 0);
+    let pictures = &w.state.part::<State>().unwrap().pictures;
+    let Drawn::Ready(image, size) = pictures.get(Cut::Whole, &page.src) else {
+        panic!("not drawn")
+    };
+    assert_eq!(image.size().unwrap()[1], 8192);
+    assert_eq!(size, [8.0, 12_000.0], "its own size, for the layout");
 }
 
 #[test]

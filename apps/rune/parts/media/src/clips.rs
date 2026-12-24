@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use rune::{MediaSource, Player, PlayerState};
-use ui_base::{App, Page, json};
+use ui_base::{App, json};
 
-use crate::State;
+use crate::{Spot, State, state};
 
 /// How often the bar's time moves, as WebKit's `timeupdate` does.
 const TICK: Duration = Duration::from_millis(250);
@@ -31,8 +31,9 @@ struct Held {
     drawn: u64,
     /// Whether it is there now. A list lets go of the rows scrolled away.
     shown: bool,
+    src: String,
     /// The chat it is in. React drops a chat's players when another opens.
-    session: Option<String>,
+    spot: Spot,
     /// Played or sought. Until then a player tells its poster's time, which is not quite 0.
     begun: bool,
     /// Its length in seconds, kept because GStreamer can forget it on the first seek.
@@ -55,9 +56,15 @@ impl Clips {
     /// The player under `key`, unless its file turned out to hold no video.
     pub fn player(&self, key: &str) -> Option<&Player> {
         match self.get(key)? {
-            Clip::Ready(player) if !matches!(player.state(), PlayerState::Failed(_)) => Some(player),
+            clip if broken(clip) => None,
+            Clip::Ready(player) => Some(player),
             _ => None,
         }
+    }
+
+    /// Whether `src` was tried and is no recording this reader can watch.
+    pub fn broken(&self, src: &str) -> bool {
+        self.held.values().any(|h| h.src == src && broken(&h.clip))
     }
 
     /// Where it is and how long it is, in seconds.
@@ -85,13 +92,6 @@ impl Clips {
         self.held.remove(key);
     }
 
-    /// It left the screen, and may be let go to make room.
-    pub fn hide(&mut self, key: &str) {
-        if let Some(held) = self.held.get_mut(key) {
-            held.shown = false;
-        }
-    }
-
     fn put(&mut self, key: &str, clip: Clip) {
         if let Some(held) = self.held.get_mut(key) {
             held.clip = clip;
@@ -111,6 +111,14 @@ impl Clips {
             };
             self.held.remove(&key);
         }
+    }
+}
+
+fn broken(clip: &Clip) -> bool {
+    match clip {
+        Clip::Asking => false,
+        Clip::Refused => true,
+        Clip::Ready(player) => matches!(player.state(), PlayerState::Failed(_)),
     }
 }
 
@@ -137,14 +145,14 @@ fn is_url(src: &str) -> bool {
 /// Loads `src` for the player under `key`, which has just come on screen. A
 /// recording plays straight away; `read_file` answers for any other path.
 pub fn mount(app: &mut App, key: &str, src: &str) {
-    let session = app.nav.session.clone();
+    let spot = Spot::now(app);
     let clips = &mut app.part_mut::<State>().clips;
     clips.drawn += 1;
     let drawn = clips.drawn;
     if let Some(held) = clips.held.get_mut(key) {
         held.drawn = drawn;
         held.shown = true;
-        if !matches!(held.clip, Clip::Refused) {
+        if !broken(&held.clip) {
             return;
         }
     }
@@ -152,7 +160,8 @@ pub fn mount(app: &mut App, key: &str, src: &str) {
         clip: Clip::Asking,
         drawn,
         shown: true,
-        session,
+        src: src.into(),
+        spot,
         begun: false,
         length: 0.0,
     };
@@ -189,6 +198,17 @@ pub fn source(path: &str) -> MediaSource {
         path.into()
     } else {
         MediaSource::File(PathBuf::from(path))
+    }
+}
+
+/// It left the screen: with its chat for good, by scrolling only until it is wanted again.
+pub fn hide(app: &mut App, key: &str) {
+    let here = state(app).clips.held.get(key).is_none_or(|h| h.spot.still(app));
+    let held = &mut app.part_mut::<State>().clips.held;
+    if !here {
+        held.remove(key);
+    } else if let Some(held) = held.get_mut(key) {
+        held.shown = false;
     }
 }
 
@@ -250,11 +270,17 @@ fn watch(app: &mut App) {
 
 /// Stops what the reader has left behind, and says whether anything still plays.
 fn tick(app: &mut App) -> bool {
-    // Settings hides the chat behind it; the other pages take its place.
-    let shown = matches!(app.nav.page, Page::Task | Page::Settings);
-    let session = app.nav.session.clone();
+    let gone: Vec<_> = state(app)
+        .clips
+        .held
+        .iter()
+        .filter(|(_, h)| !h.spot.still(app))
+        .map(|(key, _)| key.clone())
+        .collect();
     let clips = &mut app.part_mut::<State>().clips;
-    clips.held.retain(|_, h| shown && h.session == session);
+    for key in gone {
+        clips.held.remove(&key);
+    }
     clips.ticking = clips
         .held
         .values()
