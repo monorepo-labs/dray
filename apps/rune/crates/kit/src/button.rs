@@ -53,6 +53,7 @@ pub struct Button {
     variant: Variant,
     size: Size,
     icon_size: Option<f32>,
+    ui_text: bool,
     muted: bool,
     disabled: bool,
     open: Option<bool>,
@@ -69,6 +70,7 @@ impl Button {
             variant: Variant::Default,
             size: Size::Default,
             icon_size: None,
+            ui_text: false,
             muted: false,
             disabled: false,
             open: None,
@@ -108,6 +110,12 @@ impl Button {
 
     pub fn size(mut self, size: Size) -> Self {
         self.size = size;
+        self
+    }
+
+    /// Where a caller writes `text-ui` over the size's own.
+    pub fn ui_text(mut self) -> Self {
+        self.ui_text = true;
         self
     }
 
@@ -187,7 +195,7 @@ impl Button {
         let name = self.name.or_else(|| self.label.clone());
         if let Some(label) = self.label {
             let style = rune::TextStyle {
-                size: font,
+                size: if self.ui_text { type_::UI.size } else { font },
                 line_height: 20.0,
                 ..type_::medium(type_::UI)
             };
@@ -202,7 +210,7 @@ impl Button {
             None => e.press_offset(0.0, 1.0),
         };
         if self.disabled {
-            e = e.disabled(true).dim(0.5);
+            e = e.disabled(true).layer_opacity(0.5);
         }
         focus_ring(look, e)
     }

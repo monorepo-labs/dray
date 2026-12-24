@@ -30,6 +30,8 @@ pub struct Item<S: 'static> {
     hint: Option<String>,
     checked: Option<bool>,
     danger: bool,
+    red_ink: bool,
+    quiet_icon: bool,
     disabled: bool,
     act: Option<Act<S>>,
     sub: Vec<Entry<S>>,
@@ -44,6 +46,8 @@ impl<S: 'static> Item<S> {
             hint: None,
             checked: None,
             danger: false,
+            red_ink: false,
+            quiet_icon: false,
             disabled: false,
             act: None,
             sub: Vec::new(),
@@ -69,6 +73,18 @@ impl<S: 'static> Item<S> {
 
     pub fn danger(mut self) -> Self {
         self.danger = true;
+        self
+    }
+
+    /// `text-destructive` on an ordinary item: red until it is lit, then like any other.
+    pub fn danger_ink(mut self) -> Self {
+        self.red_ink = true;
+        self
+    }
+
+    /// Where a caller writes `text-muted-foreground` on the glyph, which it keeps until lit.
+    pub fn quiet_icon(mut self) -> Self {
+        self.quiet_icon = true;
         self
     }
 
@@ -109,6 +125,9 @@ pub struct Menu<S: 'static> {
     at: At,
     width: Option<f32>,
     font: TextStyle,
+    glyph: f32,
+    align: rune::Align,
+    focus_back: bool,
     entries: Vec<Entry<S>>,
     sub: Option<String>,
     on_sub: Option<Rc<dyn Fn(&mut S, Option<String>)>>,
@@ -126,6 +145,9 @@ impl<S: 'static> Menu<S> {
             at,
             width: None,
             font: TEXT,
+            glyph: 16.0,
+            align: rune::Align::Start,
+            focus_back: true,
             entries,
             sub: None,
             on_sub: None,
@@ -143,6 +165,24 @@ impl<S: 'static> Menu<S> {
         self
     }
 
+    /// A right-click's menu, whose glyphs `context-menu.tsx` draws at 14px.
+    pub fn context(mut self) -> Self {
+        self.glyph = 14.0;
+        self
+    }
+
+    /// `align="end"`: its far edge on the trigger's.
+    pub fn align_end(mut self) -> Self {
+        self.align = rune::Align::End;
+        self
+    }
+
+    /// Where React prevents `onCloseAutoFocus`: focus stays off the trigger once it shuts.
+    pub fn leave_focus(mut self) -> Self {
+        self.focus_back = false;
+        self
+    }
+
     pub fn submenus(mut self, open: Option<String>, on_sub: impl Fn(&mut S, Option<String>) + 'static) -> Self {
         self.sub = open;
         self.on_sub = Some(Rc::new(on_sub));
@@ -154,6 +194,7 @@ impl<S: 'static> Menu<S> {
         let rows = Rows {
             look,
             font: self.font,
+            glyph: self.glyph,
             close: close.clone(),
             on_sub: self.on_sub,
         };
@@ -171,9 +212,14 @@ impl<S: 'static> Menu<S> {
         let dismiss = close.clone();
         let surface = surface.modal_tx(true, move |s: &mut S, tx: &mut Tx| dismiss(s, tx));
         let surface = match self.at {
-            At::Key(anchor, side) => surface
-                .focus_return(&anchor)
-                .anchored_fit(anchor, side, rune::Align::Start, 4.0),
+            At::Key(anchor, side) => {
+                let surface = if self.focus_back {
+                    surface.focus_return(&anchor)
+                } else {
+                    surface
+                };
+                surface.anchored_fit(anchor, side, self.align, 4.0)
+            }
             At::Point(x, y) => surface.anchored_rect_fit([x, y, 0.0, 0.0], Side::Bottom, rune::Align::Start, 0.0),
         };
         layer.push(surface.children(sub));
@@ -183,6 +229,7 @@ impl<S: 'static> Menu<S> {
 struct Rows<'a, S: 'static> {
     look: &'a Look,
     font: TextStyle,
+    glyph: f32,
     close: Act<S>,
     on_sub: Option<Rc<dyn Fn(&mut S, Option<String>)>>,
 }
@@ -237,11 +284,16 @@ impl<S: 'static> Rows<'_, S> {
 
     fn row(&self, key: String, item: Item<S>, has_sub: bool, open: bool) -> El {
         let c = &self.look.c;
-        let ink = if item.danger {
+        let ink = if item.danger || item.red_ink {
             c.destructive
         } else {
             self.look.var("--popover-foreground")
         };
+        let lit_ink = match item.danger {
+            true => ink,
+            false => self.look.var("--accent-foreground"),
+        };
+        let glyph_ink = if item.quiet_icon { c.muted_foreground } else { ink };
         let lit = match item.danger {
             true => fade(c.destructive, if self.look.dark { 0.2 } else { 0.1 }),
             false => self.look.var("--accent"),
@@ -252,9 +304,19 @@ impl<S: 'static> Rows<'_, S> {
             .gap(6.0)
             .items_center()
             .radius(radius::MD)
+            .hover_group()
             .fill(if open { lit } else { Color::TRANSPARENT })
-            .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
-            .child(text(item.label.clone()).font(self.font).color(ink).truncate())
+            .children(
+                item.icon
+                    .map(|i| icon(i, self.glyph).color(glyph_ink).group_color(lit_ink)),
+            )
+            .child(
+                text(item.label.clone())
+                    .font(self.font)
+                    .color(ink)
+                    .group_color(lit_ink)
+                    .truncate(),
+            )
             .child(crate::grow());
         if let Some(hint) = item.hint {
             e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
