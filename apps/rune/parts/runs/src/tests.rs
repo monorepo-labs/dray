@@ -205,9 +205,9 @@ fn an_fx_child_reads_from_what_fx_saved_and_never_the_parents_log() {
     assert_eq!(Conversation::of(run, None, Some(&saved)).events.len(), 2);
 }
 
-/// What a press on `on` and Ctrl+A select, with `place` on screen.
-fn all_of(mut app: App, on: &str, place: fn() -> Place<'static>) -> Option<String> {
-    app.stage((800.0, 600.0), move |app| app.draw(place()).unwrap_or_else(rune::el));
+/// What a press on `on` and Ctrl+A select, with `shown` on screen.
+fn all_of(mut app: App, on: &str, shown: fn(&App) -> rune::El) -> Option<String> {
+    app.stage((800.0, 600.0), shown);
     let mut rt = ui_base::offscreen(app);
     (0..5).for_each(|_| drop(rt.frame(0.1)));
     let words = rt.elements().into_iter().find(|e| e.text.as_deref() == Some(on));
@@ -237,11 +237,11 @@ fn a_runs_talk_is_one_selection_in_its_tab_and_in_the_panel() {
     };
     let mut tab = ran();
     press(&mut tab, "working", "a");
-    let said = all_of(tab, "Two.", || Place::View(View::Run, "working"));
+    let said = all_of(tab, "Two.", |app| view::draw(app, "working"));
     assert_eq!(said.as_deref(), Some("Search the repo\nOne.\n\nTwo."));
 
     let mut panel = ran();
     panel.runs.expanded = Some("a".into());
-    let said = all_of(panel, "Two.", || Place::More(More::Runs, "working"));
+    let said = all_of(panel, "Two.", |app| list::draw(app, "working").expect("a section"));
     assert_eq!(said.as_deref(), Some("Search the repo\nOne.\n\nTwo."));
 }
