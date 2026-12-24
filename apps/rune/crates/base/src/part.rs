@@ -119,6 +119,8 @@ pub enum Place<'a> {
     /// One server's agents and their sign-ins, by its id: the last step of
     /// installing Dray there.
     ServerAgents(&'a str),
+    /// The panel beside the issues and pull requests pages: its frame.
+    PagePanel(Page),
     /// What the panel beside a page holds: the picked row's details, or `None` with none picked.
     Detail(Page),
     /// One issue's own text, people and comments, for the issues page's panel.
@@ -130,6 +132,8 @@ pub enum Place<'a> {
     SandboxBases(&'a str),
     /// The marketplace's section, at the foot of Settings' Sandboxes tab.
     PluginMarket,
+    /// The titlebar's button that opens and shuts the panel.
+    PanelToggle,
     /// The files pinned to a composer, over its text. Takes no room while there
     /// are none, but the composer draws it always: that is how it says where it sends.
     Attachments(Tray<'a>),

@@ -21,7 +21,7 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
         poll: Some(|app, clock, tx| {
             // What faces and orbs move on. It changes no state, so no view is rebuilt.
             ui_faces::tick(clock, tx);
-            app.frame(clock, tx)
+            app.frame(clock, tx) | app.poll(clock, tx)
         }),
         ..AppSpec::new("Dray", (1200.0, 800.0), init, view)
     }
@@ -47,6 +47,7 @@ pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
 pub fn offscreen(app: App) -> rune::Runtime<App> {
     let mut window = rune::Runtime::new(app, view, (1200.0, 800.0), rune::Env::default());
     window.on_key = Some(|app, key, tx| app.key(key, tx));
+    window.poll = Some(|app, clock, tx| app.poll(clock, tx));
     window
 }
 
@@ -80,12 +81,9 @@ pub fn run(parts: &'static [&'static dyn Part]) {
     let clock = host.handle();
     std::thread::spawn(move || {
         loop {
-            // `useClock.ts`'s own beat.
+            // `useClock`: well inside a minute, the finest thing a row's time says.
             std::thread::sleep(std::time::Duration::from_secs(10));
-            clock.update(|app, _| {
-                app.now = ui_store::time::now_millis();
-                app.store.list_version += 1;
-            });
+            clock.update(|app, _| app.move_clock(ui_store::time::now_millis()));
         }
     });
     // Long code is coloured off this thread, and nothing else would draw it once done.
@@ -171,6 +169,7 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
     if cfg!(target_os = "macos") {
         cx.keyboard_focus_only();
     }
+    cx.press_on_space_release();
     let cover = app.cover();
     let body = match app.stage {
         Some(((w, h), draw)) => Some(el().key("stage").size(w, h).child(draw(app))),
@@ -289,6 +288,98 @@ mod tests {
         );
         press(&mut rt, rune::Key::Enter);
         assert!(rt.state.nav.page == Page::Settings);
+    }
+
+    #[derive(Default)]
+    struct Marks(ui_kit::Copied<u8>);
+
+    fn copying(app: &App) -> El {
+        let slow = el().key("slow").size(80.0, 30.0).role("button");
+        let tip = ui_kit::Tip::new("After a while").side(rune::Side::Bottom).delay(0.5);
+        col()
+            .child(app.tip("slow", slow, tip))
+            .child(
+                el().key("copy")
+                    .size(80.0, 30.0)
+                    .on_press(|_: &mut App, tx: &mut rune::Tx| {
+                        App::copy("the text", 7, tx, |app| &mut app.part_mut::<Marks>().0)
+                    }),
+            )
+    }
+
+    fn running() -> Runtime<App> {
+        let mut app = App::bare();
+        app.stage = Some(((400.0, 300.0), copying));
+        let mut rt = Runtime::new(app, view, (400.0, 300.0), Env::new(true, 1.0));
+        rt.poll = Some(|app, clock, tx| app.poll(clock, tx));
+        rt.frame(0.0);
+        rt
+    }
+
+    #[test]
+    fn a_copy_is_marked_once_written_and_for_a_while() {
+        let mut rt = running();
+        let marked = |rt: &mut Runtime<App>| rt.state.part_mut::<Marks>().0.is(&7);
+        let write = |rt: &mut Runtime<App>, answer| {
+            rt.click("copy");
+            rt.frame(0.0);
+            let write = rt.take_copy_request().unwrap();
+            assert_eq!(write.content().text(), "the text");
+            assert!(!marked(rt), "not before it is written");
+            rt.complete_copy(write.id().unwrap(), answer);
+            rt.frame(0.0);
+            marked(rt)
+        };
+        assert!(!write(&mut rt, Err(rune::CopyError::Failed("no".into()))));
+        assert!(write(&mut rt, Ok(())));
+        rt.frame(1.5);
+        assert!(rt.state.part_mut::<Marks>().0.is(&7));
+        rt.frame(0.2);
+        assert!(!rt.state.part_mut::<Marks>().0.is(&7));
+    }
+
+    #[test]
+    fn a_tooltip_with_a_delay_waits_for_it() {
+        let mut rt = running();
+        let (x, y) = rt.find("slow").unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(0.0);
+        rt.frame(0.4);
+        assert!(rt.find("slow/tip").is_none());
+        rt.frame(0.2);
+        rt.frame(0.0);
+        assert!(rt.find("slow/tip").is_some());
+    }
+
+    fn floating(app: &App) -> El {
+        app.float(|layer| {
+            let button = |key: &'static str| el().key(key).size(80.0, 30.0).role("button");
+            let inner = app.tip("inner", button("inner"), ui_kit::Tip::new("Inside"));
+            ui_kit::Dialog::new("ask", "Which?").child(inner).build(
+                app.look(),
+                layer,
+                |_: &mut App, _: &mut rune::Tx| {},
+            );
+        });
+        el()
+    }
+
+    #[test]
+    fn a_tooltip_inside_a_dialog_lies_over_it() {
+        let mut app = App::bare();
+        app.stage = Some(((400.0, 300.0), floating));
+        let mut rt = Runtime::new(app, view, (400.0, 300.0), Env::new(true, 1.0));
+        (0..20).for_each(|_| {
+            rt.frame(0.02);
+        });
+        let (x, y) = rt.find("inner").unwrap();
+        rt.pointer_move(x, y);
+        (0..20).for_each(|_| {
+            rt.frame(0.02);
+        });
+        let keys: Vec<_> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+        let at = |key: &str| keys.iter().position(|k| k == key);
+        assert!(at("inner/tip") > at("inner"), "{keys:?}");
     }
 
     struct Lists;
