@@ -48,7 +48,7 @@ impl Part for PrData {
         read_login(app, LOCAL);
     }
 
-    fn focused(&self, on: bool, app: &mut App, _: &mut Tx) {
+    fn focus(&self, on: bool, app: &mut App, _: &mut Tx) {
         with(app, |prs, now| {
             prs.marks.focus(on, now);
             prs.panels.focus(on, now);

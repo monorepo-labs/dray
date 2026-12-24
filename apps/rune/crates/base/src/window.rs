@@ -30,7 +30,7 @@ pub fn run(parts: &'static [&'static dyn Part]) {
                 .controls(cfg!(target_os = "macos"))
                 .own_frame(true),
         )
-        .on_focus(|app, on, tx| app.focused(on, tx));
+        .on_focus(|app, on, tx| app.focus(on, tx));
     let prefs = Prefs::load(
         home_override()
             .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".dray"))

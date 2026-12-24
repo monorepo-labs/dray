@@ -127,7 +127,7 @@ pub trait Part: Sync {
     fn connected(&self, app: &mut App) {}
 
     /// The window came to the front, or left it. Polls rest while it is away.
-    fn focused(&self, on: bool, app: &mut App, tx: &mut Tx) {}
+    fn focus(&self, focused: bool, app: &mut App, tx: &mut Tx) {}
 
     /// Pull requests were read again, or one was merged: what a part works out
     /// from them may have moved.
