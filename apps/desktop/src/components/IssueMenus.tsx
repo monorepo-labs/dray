@@ -22,13 +22,9 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Kbd } from "@/components/ui/kbd";
 import { updateIssue } from "@/hooks/useIssues";
+import type { IssueName } from "@/lib/issue";
 
 import type { IssuePriority, IssueState } from "@/types/events";
-
-/// What a menu needs to name the issue it writes to. Satisfied by both `Issue`
-/// and `IssueDetail`, which is what lets one component serve a list row and an
-/// opened body without knowing which it has.
-type Target = { identifier: string; id: string };
 
 /// One row of a menu. The two menus differ only in what fills this, which is
 /// why the keyboard rule below is written once.
@@ -167,7 +163,7 @@ export function StatusMenu({
   state,
   states,
 }: {
-  issue: Target;
+  issue: IssueName;
   /// Where the issue is now, which is what the trigger draws and what the menu
   /// checks against.
   state: IssueState;
@@ -196,7 +192,7 @@ export function StatusMenu({
 
 /// Linear's five levels. Fixed, unlike status — the levels are the tracker's own
 /// and no workspace renames them, so this needs nothing read for it.
-export function PriorityMenu({ issue, priority }: { issue: Target; priority: IssuePriority }) {
+export function PriorityMenu({ issue, priority }: { issue: IssueName; priority: IssuePriority }) {
   return (
     <GlyphMenu
       label={PRIORITY_LABEL[priority]}

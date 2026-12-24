@@ -362,6 +362,11 @@ pub async fn runnable_model_spec(harness: Harness, model: &ModelId) -> Result<Op
     Ok(spec)
 }
 
+/// Every issue `session_id` is linked to, for a send to answer with.
+async fn links_now(session_id: &str) -> Vec<IssueRef> {
+    get_session_index_item(session_id).await.ok().flatten().map(|item| item.issues).unwrap_or_default()
+}
+
 /// Refuses a send to an existing session off its row, read under the
 /// session's lock. A move that landed after the caller read the row leaves
 /// picks belonging to the agent the task just left. A settle holds the same
@@ -2366,19 +2371,12 @@ impl SessionManager {
         // on a boundary to appear. Failures are logged and dropped — the link
         // is a record, and losing one must not cost the send.
         //
-        // What each write answered with is kept, because that is what goes back
-        // to the frontend: re-tagging *replaces* an entry rather than appending
-        // one, so the list as written is not something the caller could work out
-        // from `issues` alone. A session nothing was tagged on answers with the
-        // links it already had, so every path can report the same fact.
-        let mut linked = indexed
-            .as_ref()
-            .map(|item| item.issues.clone())
-            .unwrap_or_default();
+        // What goes back to the frontend is read as the send ends
+        // ([`links_now`]), never kept from here: a resume can take seconds, and
+        // a link removed or added in them would be undone on screen.
         for issue in linked_issues {
-            match link_session_issue(session_id, issue.clone()).await {
-                Ok(next) => linked = next,
-                Err(e) => eprintln!("[issue link err] {e:#}"),
+            if let Err(e) = link_session_issue(session_id, issue.clone()).await {
+                eprintln!("[issue link err] {e:#}");
             }
         }
 
@@ -2464,7 +2462,7 @@ impl SessionManager {
                 if s.stdin.steers() {
                     s.steer(prompt, attachment_paths, issues, from, origin, app).await?;
                     return Ok(SendOutcome {
-                        issues: linked,
+                        issues: links_now(session_id).await,
                         ..Default::default()
                     });
                 }
@@ -2498,7 +2496,7 @@ impl SessionManager {
                         return Ok(SendOutcome {
                             snapshot: None,
                             queued: Some(queued),
-                            issues: linked,
+                            issues: links_now(session_id).await,
                         });
                     }
                     // The turn ended under the read, so this send opens the next
@@ -2515,7 +2513,7 @@ impl SessionManager {
                         s.queue_and_flush(prompt, attachment_paths, issues, from, origin, app)
                             .await;
                         return Ok(SendOutcome {
-                            issues: linked,
+                            issues: links_now(session_id).await,
                             ..Default::default()
                         });
                     }
@@ -2531,7 +2529,7 @@ impl SessionManager {
                         return Ok(SendOutcome {
                             snapshot: None,
                             queued: Some(queued),
-                            issues: linked,
+                            issues: links_now(session_id).await,
                         });
                     }
                 }
@@ -2547,7 +2545,7 @@ impl SessionManager {
             s.send_msg(prompt, attachment_paths, issues, baseline, from, origin, app)
                 .await?;
             return Ok(SendOutcome {
-                issues: linked,
+                issues: links_now(session_id).await,
                 ..Default::default()
             });
         }
@@ -2670,7 +2668,7 @@ impl SessionManager {
         }
         *slot_guard = Some(session);
         Ok(SendOutcome {
-            issues: linked,
+            issues: links_now(session_id).await,
             ..Default::default()
         })
     }
