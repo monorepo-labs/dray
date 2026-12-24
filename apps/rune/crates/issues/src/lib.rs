@@ -202,18 +202,8 @@ impl Part for IssueData {
 
     fn event(&self, name: &str, _: &Value, app: &mut App, _: &mut Tx) {
         if name == "plugins_changed" {
-            trackers_moved(app);
+            trackers_moved(app, |_, _| {});
         }
-    }
-
-    /// What Settings' Issues tab changed, which it reads for itself.
-    fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
-        match action {
-            Action::TrackersMoved { .. } => trackers_moved(app),
-            Action::TrackerPicked(_) => drive(app, |_| {}),
-            _ => {}
-        }
-        false
     }
 }
 
@@ -369,9 +359,10 @@ pub fn read_trackers(app: &mut App) {
     drive(app, |flow| flow.read_trackers());
 }
 
-/// The app has installed or removed a tracker plugin.
-pub fn trackers_moved(app: &mut App) {
-    drive(app, |flow| flow.trackers_moved());
+/// The app has installed or removed a tracker plugin. `done` runs once what is
+/// installed was read again, whether or not that worked.
+pub fn trackers_moved(app: &mut App, done: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
+    drive(app, |flow| flow.trackers_moved(told(move |app, (), tx| done(app, tx))));
 }
 
 /// Signs in to Linear or a plugin with what its fields ask for.

@@ -245,6 +245,9 @@ pub enum Action {
     TrackersMoved {
         off: Option<String>,
     },
+    /// `ui-issues` holds a new answer of which trackers there are and who is
+    /// signed in to them.
+    TrackersRead,
     /// A run pressed in the chat, by its spawning call: its tab, or for a shell
     /// its row in the panel.
     OpenRun {
