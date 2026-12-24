@@ -7,6 +7,7 @@ use ui_base::Part;
 static PARTS: &[&dyn Part] = &[
     // Before the rest, so a panic while one of them starts up is reported.
     &part_telemetry::Telemetry,
+    &ui_vault::Vaults,
     &part_shell::Shell,
     &part_tabs::Tabs,
     &part_splits::Splits,
