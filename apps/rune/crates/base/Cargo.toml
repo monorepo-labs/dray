@@ -18,6 +18,7 @@ ui-icons.workspace = true
 ui-kit.workspace = true
 ui-store.workspace = true
 ui-theme.workspace = true
+ui-turns.workspace = true
 ui-wire.workspace = true
 uuid.workspace = true
 
