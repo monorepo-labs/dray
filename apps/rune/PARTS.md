@@ -213,6 +213,8 @@ Files: `components/changes/Counts.tsx` `hooks/usePrDetail.ts` `hooks/usePrMarks.
 
 Issue data: trackers, tags, search, states, colours. Five screens draw it.
 
+From `tracker-settings`: `parts/tracker-settings/src/data.rs` holds the trackers already read, with `useIntegrations`'s race rules and their tests. Move it here; a write or read refused for a signed-out tracker must fill its `refused`.
+
 Files: `components/IssueLabelChip.tsx` `components/IssueMenus.tsx` `hooks/useIssues.ts` `hooks/useIssueSearch.ts` `hooks/useIntegrations.ts` `lib/issue.ts` `lib/issueColor.ts` `lib/issuePages.ts` `lib/issueServer.ts` `lib/issueTracker.ts` `lib/refusedTrackers.ts` `lib/trackerPlugins.ts`
 
 ### settings-rows
@@ -517,6 +519,8 @@ Files: `components/PrPanel.tsx`
 
 The issues page, and starting a task from an issue.
 
+From `tracker-settings`: draw `Place::FirstTracker` before any tracker is on the page and `Place::TrackerSwitch` as its name. Take `Action::TrackerPicked(id)`, and `Action::TrackersMoved`, after which nothing read before stands. Raise the sign-in with `Action::ConnectTracker(id)`.
+
 Files: `components/IssuesView.tsx` `components/IssueStart.tsx` `lib/issueStart.ts`
 
 ### issue-panel
@@ -726,7 +730,9 @@ Files: `components/settings/ServerSetupDialog.tsx` `components/settings/Tailscal
 
 `parts/tracker-settings` · needs `settings-rows` `issue-data` · [cases](port/issues.md) · 654 lines
 
-Connecting Linear, GitHub, GitLab and plugins.
+Connecting Linear, GitHub, GitLab and plugins. **Done.** It answers `SettingsTab("integrations")` with its two lists only: `settings` draws that tab's other cards above them. The dialog goes up from `Action::ConnectTracker(id)`, on any page.
+
+Four stand-ins to swap: `src/rows.rs` (the settings card and rows) for `settings-rows`; `src/data.rs` (`useIntegrations`, the trackers half of `issueTracker.ts` and `trackerPlugins.ts`, `refusedTrackers.ts`) for `issue-data`; `src/market.rs`'s listings, install and remove for `plugin-market`, which must share them through a crate; `src/mark.rs` (`TrackerIcon`) for `icons`.
 
 Files: `components/trackers/ConnectDialog.tsx` `components/trackers/FirstTracker.tsx` `components/trackers/TrackerOffers.tsx` `components/trackers/TrackerSettings.tsx` `components/trackers/TrackerSwitch.tsx` `lib/trackerOffers.ts`
 
