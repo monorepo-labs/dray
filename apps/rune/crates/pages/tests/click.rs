@@ -14,7 +14,15 @@ struct Window {
 fn view(w: &Window, cx: &mut Cx<Window>) -> El {
     cx.web_focus();
     cx.keyboard_focus_only();
-    w.pages.view(KEY, w.tab, 1.0, 1.0, |w: &mut Window| &mut w.pages, |w| w.pages.host_mut(), |_, _| {})
+    w.pages.view(
+        KEY,
+        w.tab,
+        1.0,
+        1.0,
+        |w: &mut Window| &mut w.pages,
+        |w| w.pages.host_mut(),
+        |_, _| {},
+    )
 }
 
 #[test]
@@ -22,7 +30,9 @@ fn a_click_gives_the_page_the_keyboard() {
     let root = std::env::temp_dir().join(format!("ui-pages-click-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     let mut pages = Pages::new(&root);
-    let tab = pages.restore("profile-default", "https://example.com", "Example", None).unwrap();
+    let tab = pages
+        .restore("profile-default", "https://example.com", "Example", None)
+        .unwrap();
     let page = format!("{KEY}-{tab}-page");
     let mut rt = Runtime::new(Window { pages, tab }, view, (300.0, 200.0), Env::new(true, 1.0));
     rt.frame(0.0);
