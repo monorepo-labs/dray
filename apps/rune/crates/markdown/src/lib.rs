@@ -48,6 +48,7 @@ pub struct Markdown {
     color: Option<Color>,
     width: f32,
     hugs: bool,
+    plain_links: bool,
     whose: Whose,
 }
 
@@ -63,6 +64,7 @@ impl Markdown {
             color: None,
             width: shell::COLUMN,
             hugs: false,
+            plain_links: false,
             whose: Whose::default(),
         }
     }
@@ -128,6 +130,13 @@ impl Markdown {
         self
     }
 
+    /// Its links look like the words round them, as a page's do where it gives them
+    /// no style of its own.
+    pub fn plain_links(mut self) -> Self {
+        self.plain_links = true;
+        self
+    }
+
     /// Draws it, with its folds, copies and pictures as the app holds them.
     pub fn render(mut self, app: &App) -> El {
         table::float_menu(app, &self.key);
@@ -149,6 +158,7 @@ impl Markdown {
                 font: self.font,
                 color: self.color.unwrap_or(look.c.foreground),
                 streaming: self.streaming,
+                plain_links: self.plain_links,
                 whose: self.whose.clone(),
                 place: Cell::new(render::Place {
                     room: match reading.filter(|_| !self.hugs) {
@@ -186,7 +196,7 @@ impl Markdown {
     fn version(&self, look: &Theme, reading: Option<&Reading>) -> u64 {
         let mut hash = std::hash::DefaultHasher::new();
         self.source.hash(&mut hash);
-        (self.streaming, self.hugs, self.paths, look.version()).hash(&mut hash);
+        (self.streaming, self.hugs, self.plain_links, self.paths, look.version()).hash(&mut hash);
         (
             self.font.size.to_bits(),
             self.font.line_height.to_bits(),

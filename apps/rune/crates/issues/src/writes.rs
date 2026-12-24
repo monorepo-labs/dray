@@ -291,7 +291,7 @@ impl Plugins {
                 }
                 IssueUnavailable::NotConnected => format!("{name} isn't connected."),
                 // `Offline` carries its own sentence, naming the tracker.
-                IssueUnavailable::Offline(said) | IssueUnavailable::Other(said) => said.clone(),
+                IssueUnavailable::Offline(said) | IssueUnavailable::Other(said) => one_line(said),
             };
         }
         let cli = match tracker {
@@ -311,7 +311,7 @@ impl Plugins {
                 format!("Not signed in to {name}. Run `{cli} auth login`.")
             }
             (IssueUnavailable::NotConnected, None) => "No issue tracker connected.".into(),
-            (IssueUnavailable::Other(said), _) => said.clone(),
+            (IssueUnavailable::Other(said), _) => one_line(said),
         }
     }
 
@@ -324,4 +324,9 @@ impl Plugins {
         };
         format!("{} no longer accepts the saved {what}.", self.name(tracker))
     }
+}
+
+/// `said` as HTML lays it out: its line breaks and runs of spaces are one space.
+fn one_line(said: &str) -> String {
+    said.split_whitespace().collect::<Vec<_>>().join(" ")
 }

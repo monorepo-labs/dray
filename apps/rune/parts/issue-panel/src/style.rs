@@ -1,5 +1,5 @@
-//! A description's measures and colours, set on Rune's own Markdown: `ui-markdown`
-//! has no way yet to draw an upload in a link's place.
+//! The measures and colours of a description that names an upload, set on Rune's own
+//! Markdown: `ui-markdown` has no way yet to draw an upload in a link's place.
 
 use rune::TextStyle;
 use rune_kit_core::markdown::MarkdownStyle;

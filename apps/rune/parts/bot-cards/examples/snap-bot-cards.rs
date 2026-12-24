@@ -2,12 +2,11 @@
 
 use part_bot_cards::{BotCards, Pose, pose};
 use ui_base::dray_core::events::BackgroundTask;
-use ui_base::kit::At;
-use ui_base::rune::{El, Side, col};
+use ui_base::rune::{El, col};
 use ui_base::store::fixture::event_json;
 use ui_base::turns::Event;
 use ui_base::{App, Place, Value, fixture, json, snapshot};
-use ui_prs::PrData;
+use ui_prs::{MergeMethod, PrData};
 
 const CHAT: &str = "bot-chat";
 const MARKS: &str = include_str!("../fixtures/pr_marks.json");
@@ -123,7 +122,7 @@ fn main() {
         ("method", |app| {
             ready(app);
             app.stage((620.0, 260.0), cards);
-            app.open_menu("merge/e0", At::Key("merge/e0/method".into(), Side::Bottom));
+            ui_prs::open_methods(app, "merge/e0", MergeMethod::Squash);
         }),
         ("auto-merge-on", |app| {
             ready(app);

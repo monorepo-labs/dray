@@ -162,7 +162,7 @@ fn content(app: &App, tab: &'static Tab) -> El {
             .color(look.c.foreground)
             .role("heading")
             .grow(1.0)
-            .min_w(0.0);
+            .shrink_by(0.0);
         row()
             .h(32.0)
             .w_full()

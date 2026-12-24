@@ -107,7 +107,9 @@ impl PrMark {
 /// dashed ring, once round in 3s. Turns under reduced motion too, as React's does.
 pub fn checks_running(look: &Theme, size: f32) -> El {
     named(&lucide::CIRCLE_DASHED, size, look.c.accent_command, "Checks running")
-        .icon_stroke_scale(0.75)
+        // React's is 0.75. A turning glyph is smoothed, which costs a line this
+        // thin its ink, so it is a little wider here.
+        .icon_stroke_scale(0.9)
         .looping(LoopSpec::rotation(3.0).essential(true))
 }
 
