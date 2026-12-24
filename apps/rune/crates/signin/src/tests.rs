@@ -673,9 +673,21 @@ fn the_word_key_focuses_its_field() {
     rt.click("sign-in/t/choice/method/api_key");
     settle(&mut rt);
     assert_ne!(focused(&rt), "sign-in/t/choice/key/text");
-    rt.click("sign-in/t/choice/key/label");
+    rt.click("sign-in/t/choice/key/text/label");
     settle(&mut rt);
     assert_eq!(focused(&rt), "sign-in/t/choice/key/text");
+}
+
+#[test]
+fn the_word_provider_goes_to_its_menu_and_down_opens_it() {
+    let mut rt = drawn(told(SignInAgent::Codex));
+    rt.click("sign-in/t/choice/method/api_key");
+    settle(&mut rt);
+    rt.click("sign-in/t/choice/provider/label");
+    settle(&mut rt);
+    assert_eq!(focused(&rt), "sign-in/t/choice/provider");
+    hit(&mut rt, Key::Down);
+    assert!(rt.find_by_role("menuitem", "OpenAI").is_ok());
 }
 
 #[test]
@@ -845,4 +857,25 @@ fn another_agents_form_starts_with_no_ways_in() {
     answer(&mut app, "agent_auth_options", ways());
     accounts::want_options(&mut app, "tab", LOCAL, Some(Harness::ClaudeCode), None);
     assert!(accounts::options(&app, "tab").is_empty());
+}
+
+#[test]
+fn a_form_hears_of_its_ways_in_only_while_it_wants_them() {
+    #[derive(Default)]
+    struct Heard(Vec<usize>);
+    let mut app = app();
+    let want = |app: &mut App, provider| {
+        accounts::want_options_then(app, "tab", LOCAL, Some(Harness::Pi), Some(provider), |app| {
+            let many = accounts::options(app, "tab").len();
+            app.part_mut::<Heard>().0.push(many);
+        });
+    };
+    want(&mut app, "openai");
+    want(&mut app, "xai");
+    let late = take("agent_auth_options");
+    answer(&mut app, "agent_auth_options", Ok(json!([{ "id": "oauth" }])));
+    (late.land)(&mut app, Ok(json!([])), &mut Tx::default());
+    want(&mut app, "xai");
+    assert_eq!(waiting(), [""; 0]);
+    assert_eq!(app.part_mut::<Heard>().0, [1]);
 }
