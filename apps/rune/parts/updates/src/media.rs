@@ -4,9 +4,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rune::{El, Image, ImageCache, Player, SurfaceFit, el};
+use rune::{El, GpuBudget, Image, ImageCache, Player, SurfaceFit, el};
 use ui_base::App;
 use ui_updates::changelog::{Announcement, Media, MediaKind};
+
+/// Room for a page of pictures, off-screen ones included.
+const PICTURE_BYTES: u64 = 128 << 20;
 
 #[derive(Default)]
 struct Held {
@@ -76,6 +79,12 @@ fn land(app: &mut App, url: String, bytes: Vec<u8>) {
         return;
     }
     let handle = app.handle();
+    // Without one, a big picture scrolled off the page is let go of and never
+    // comes back.
+    ImageCache::set_gpu_budget(Some(GpuBudget {
+        resident: PICTURE_BYTES,
+        volatile: 0,
+    }));
     let held = app.part_mut::<Held>();
     let images = held.images.get_or_insert_with(|| match handle.clone() {
         Some(handle) => ImageCache::new(Arc::new(move || handle.update(|_, _| {}))),
