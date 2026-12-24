@@ -882,7 +882,7 @@ Files: `components/trackers/ConnectDialog.tsx` `components/trackers/FirstTracker
 
 `parts/sandboxes` · needs `settings-rows` `cloud` `signin` · [cases](port/sandboxes.md) · 2,069 lines
 
-Settings' Sandboxes tab: accounts, keys, sign-ins.
+Settings' Sandboxes tab: accounts, keys, sign-ins. **Done**: `./snap sandboxes`. `sandbox-bases` draws `Place::SandboxSize` and `Place::SandboxBases` in each account's block, `plugin-market` draws `Place::PluginMarket` at the foot, and both hear or send `Action::SandboxChanged` and `Action::ConnectSandbox`. Two stand-ins to swap out: `stand_in/` for `crates/signin`'s method form and update lines, and `marks.rs` for `icons`' marks.
 
 Files: `components/settings/SandboxesSettings.tsx`
 

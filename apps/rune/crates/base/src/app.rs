@@ -359,7 +359,7 @@ impl App {
             Action::ShowIssue { .. } => self.nav.panel = Some(PanelTab::Issue),
             // Told rather than asked: nobody has to care.
             Action::FileRead { .. } | Action::TabClosed { .. } => {}
-            Action::Lies(..) | Action::PagePointer(_) | Action::WindowShown(_) => {}
+            Action::Lies(..) | Action::PagePointer(_) | Action::WindowShown(_) | Action::SandboxChanged(_) => {}
             Action::Quit => tx.quit(),
             Action::OpenBot(id) => {
                 let bot = self.store.bots.iter().find(|b| b.id == id);
