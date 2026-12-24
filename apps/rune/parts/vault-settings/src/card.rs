@@ -6,9 +6,10 @@ use ui_base::dray_core::vault::{Keeper, VaultState};
 use ui_base::icons::{dray, hero, lucide};
 use ui_base::kit::{Button, Entry, FieldState, Item, Menu, Size, Variant};
 use ui_base::{App, fade, type_};
+use ui_settings_rows::{CardRow, IconTile, IconToggle, card as settings_card};
 use ui_vault::{locked, machine_name, reachable, vault};
 
-use crate::rows::{self, CardRow, LOCK, LOCK_DASHED, LOCK_OPEN};
+use crate::rows::{self, LOCK, LOCK_DASHED, LOCK_OPEN};
 use crate::state::{self, Card, Mode, State};
 use crate::vaults::{Secret, lock_tip, machine_icon};
 
@@ -56,27 +57,36 @@ pub fn draw(app: &App, state: &State, server: &str) -> El {
     let listed = card.secrets.as_deref().unwrap_or_default();
     let locked = locked(app, server);
 
-    let mut head = CardRow::new(machine_name(app, server));
-    head.icon = Some(rows::icon_tile(look, machine_icon(app, server)));
-    head.detail = detail(app, card);
-    head.controls = controls(app, server, card);
-    if !card.values.is_empty() {
-        head.pad_bottom = 12.0;
-        head.below.push(form(app, server, card));
+    let mut head = CardRow::new(machine_name(app, server))
+        .icon(IconTile::new(machine_icon(app, server)).build(look))
+        .child(controls(app, server, card));
+    if let Some(line) = detail(app, card) {
+        head = head.detail(line);
+    }
+    let open = !card.values.is_empty();
+    if open {
+        head = head.below(form(app, server, card));
     }
     if let Some(error) = &card.error {
-        head.below.push(rows::problem(look, error).role("alert"));
+        head = head.below(rows::problem(look, error).role("alert"));
     }
+    let head = head.build(look).key(format!("vault/{server}/row"));
 
-    let mut parts = vec![head.build(look, &format!("vault/{server}/row"))];
+    let mut parts = vec![if open { head.pb(12.0) } else { head }];
     if !listed.is_empty() {
         let rows = listed.iter().map(|s| secret_row(app, card, server, s, locked));
         parts.push(rune::col().w_full().py(4.0).children(rows));
     }
     let (shown, gone) = (server.to_string(), server.to_string());
-    rows::card(look, &format!("vault/{server}"), parts)
+    settings_card(look, parts)
+        .key(format!("vault/{server}"))
         .on_mount(move |app: &mut App, _: &mut Tx| state::card_shown(app, &shown))
         .on_unmount(move |app: &mut App, _: &mut Tx| state::card_gone(app, &gone))
+}
+
+/// A row's controls, 12 apart rather than [`CardRow`]'s own 8.
+fn apart(controls: Vec<El>) -> El {
+    row().items_center().gap(12.0).children(controls)
 }
 
 fn detail(app: &App, card: &Card) -> Option<El> {
@@ -92,7 +102,7 @@ fn detail(app: &App, card: &Card) -> Option<El> {
     Some(rows::detail(words, ink))
 }
 
-fn controls(app: &App, server: &str, card: &Card) -> Vec<El> {
+fn controls(app: &App, server: &str, card: &Card) -> El {
     let look = app.look();
     let vault = vault(app, server).map(|v| v.state);
     let mut out: Vec<El> = vault.map(|v| lock_state(app, v)).into_iter().collect();
@@ -107,24 +117,31 @@ fn controls(app: &App, server: &str, card: &Card) -> Vec<El> {
             move |app, tx| state::open(app, &keep, Mode::Idle, tx),
             move |app, _| state::reset(app, &go),
         ));
-        return out;
+        return apart(out);
     }
     let small = |key: &str| Button::new(format!("vault/{server}/{key}")).size(Size::Sm);
     let to = server.to_string();
     if !card.values.is_empty() {
         let cancel = small("cancel").label("Cancel").variant(Variant::Ghost).muted();
-        out.push(press(cancel.build(look), move |app, tx| {
-            state::open(app, &to, Mode::Idle, tx)
-        }));
+        out.push(
+            cancel
+                .build(look)
+                .on_press(move |app: &mut App, tx: &mut Tx| state::open(app, &to, Mode::Idle, tx)),
+        );
     } else if vault == Some(VaultState::Locked) {
         let unlock = small("unlock").label("Unlock").icon(&LOCK_OPEN);
         let unlock = unlock.variant(Variant::Outline).disabled(card.busy);
-        out.push(press(unlock.build(look), move |app, tx| state::unlock(app, &to, tx)));
+        out.push(
+            unlock
+                .build(look)
+                .on_press(move |app: &mut App, tx: &mut Tx| state::unlock(app, &to, tx)),
+        );
     } else if vault == Some(VaultState::NoPassphrase) {
         let set = small("set").label("Set passphrase").variant(Variant::Outline);
-        out.push(press(set.build(look), move |app, tx| {
-            state::open(app, &to, Mode::Set, tx)
-        }));
+        out.push(
+            set.build(look)
+                .on_press(move |app: &mut App, tx: &mut Tx| state::open(app, &to, Mode::Set, tx)),
+        );
     }
     let count = card.secrets.as_ref().map_or(0, Vec::len);
     out.push(more(
@@ -133,12 +150,7 @@ fn controls(app: &App, server: &str, card: &Card) -> Vec<El> {
         format!("{} options", machine_name(app, server)),
         can(app, server, count) == (false, false),
     ));
-    out
-}
-
-/// Wires a button. Return presses it too, as it does in a browser.
-fn press(button: El, act: impl Fn(&mut App, &mut Tx) + 'static) -> El {
-    button.press_on_return().on_press(act)
+    apart(out)
 }
 
 /// The dots that open menu `id`. The button is keyed after it.
@@ -151,7 +163,7 @@ fn more(app: &App, id: String, name: String, disabled: bool) -> El {
         .size(Size::IconSm)
         .menu_open(app.menu(&id).is_some())
         .disabled(disabled);
-    rows::opens_menu(button.build(app.look()), &id, trigger, 0)
+    rows::opens_menu(button.build(app.look()), &id, trigger)
 }
 
 /// The vault's state as a glyph: open, shut, or a dashed lock for a vault with
@@ -207,12 +219,10 @@ fn form(app: &App, server: &str, card: &Card) -> El {
     if card.mode == Mode::Unlock {
         send = send.icon(&LOCK_OPEN);
     }
-    row()
-        .w_full()
-        .items_center()
-        .gap(8.0)
-        .children(fields)
-        .child(press(send.build(look), move |app, _| state::submit(app, &to)))
+    row().w_full().items_center().gap(8.0).children(fields).child(
+        send.build(look)
+            .on_press(move |app: &mut App, _: &mut Tx| state::submit(app, &to)),
+    )
 }
 
 /// A question asked in the row itself: Keep, then the destructive verb.
@@ -237,8 +247,8 @@ fn keep_or_confirm(
         .items_center()
         .gap(8.0)
         .child(text(question).font(type_::UI).color(look.c.muted_foreground))
-        .child(press(keep.build(look), on_keep))
-        .child(press(confirm.build(look), on_confirm))
+        .child(keep.build(look).on_press(on_keep))
+        .child(confirm.build(look).on_press(on_confirm))
 }
 
 fn secret_row(app: &App, card: &Card, server: &str, secret: &Secret, locked: bool) -> El {
@@ -246,11 +256,7 @@ fn secret_row(app: &App, card: &Card, server: &str, secret: &Secret, locked: boo
     let c = &look.c;
     let name = &secret.name;
     let row = card.rows.get(name).cloned().unwrap_or_default();
-    let mut line = CardRow::new(name);
-    line.dim = locked;
-    // 48 and the title's own 4 put the name under the machine's.
-    line.pad_left = 48.0;
-    line.detail = Some(match &row.error {
+    let line = match &row.error {
         Some(error) => rows::detail(error, c.destructive),
         None => {
             let ink = if locked {
@@ -260,12 +266,13 @@ fn secret_row(app: &App, card: &Card, server: &str, secret: &Secret, locked: boo
             };
             rows::detail(format!("Saved {}", when(&secret.modified)), ink)
         }
-    });
+    };
+    let mut out = Vec::new();
     // A locked vault still lists its names, with nothing to do to them.
     if !locked && row.deleting {
         let (at, to) = (server.to_string(), server.to_string());
         let (kept, gone) = (name.clone(), name.clone());
-        line.controls.push(keep_or_confirm(
+        out.push(keep_or_confirm(
             app,
             "Delete secret?",
             "Delete",
@@ -276,29 +283,39 @@ fn secret_row(app: &App, card: &Card, server: &str, secret: &Secret, locked: boo
         ));
     } else if !locked {
         let (to, of, on) = (server.to_string(), name.clone(), !secret.always);
-        let auto = rows::icon_toggle(
-            look,
-            format!("vault/{server}/{name}/auto"),
-            &dray::NEW_BOT,
-            "Agents use it without asking",
-            secret.always,
+        let key = format!("vault/{server}/{name}/auto");
+        let auto = IconToggle::new(key, &dray::NEW_BOT, "Agents use it without asking", secret.always);
+        out.push(
+            auto.small()
+                .build(look)
+                .on_press(move |app: &mut App, _: &mut Tx| state::set_auto(app, &to, &of, on)),
         );
-        line.controls
-            .push(auto.on_press(move |app: &mut App, _: &mut Tx| state::set_auto(app, &to, &of, on)));
-        line.controls.push(more(
+        out.push(more(
             app,
             format!("{SECRET_MENU}{server}/{name}"),
             format!("{name} options"),
             false,
         ));
     }
-    line.build(look, &format!("vault/{server}/{name}"))
+    CardRow::new(name.as_str())
+        .detail(line)
+        .dim(locked)
+        .child(apart(out))
+        .build(look)
+        .key(format!("vault/{server}/{name}"))
+        // 48 and the title's own 4 put the name under the machine's.
+        .pl(48.0)
 }
 
 /// Draws whichever of the cards' menus is open.
 pub fn float_menu(app: &App, state: &State) {
     let Some(open) = app.menu.as_ref() else { return };
-    let small = |label: &str, i| Item::new(label).icon(i).icon_size(14.0);
+    let c = &app.look().c;
+    let small = |label: &str, i| Item::new(label).lead(icon(i, 14.0).color(app.look().var("--popover-foreground")));
+    let danger = |label: &str| {
+        let bin = icon(&lucide::TRASH2, 14.0).color(c.destructive);
+        Item::new(label).lead(bin).danger()
+    };
     let mut entries: Vec<Entry<App>> = Vec::new();
     let width;
     if let Some(server) = open.id.strip_prefix(VAULT_MENU) {
@@ -328,8 +345,7 @@ pub fn float_menu(app: &App, state: &State) {
         if can_reset {
             let reset = server.to_string();
             entries.push(
-                small("Reset vault", &lucide::TRASH2)
-                    .danger()
+                danger("Reset vault")
                     .on_select(move |app: &mut App, tx: &mut Tx| state::open(app, &reset, Mode::Reset, tx))
                     .into(),
             );
@@ -348,8 +364,7 @@ pub fn float_menu(app: &App, state: &State) {
                 .into(),
         );
         entries.push(
-            small("Delete", &lucide::TRASH2)
-                .danger()
+            danger("Delete")
                 .on_select(move |app: &mut App, tx: &mut Tx| state::ask_delete(app, &to, &of, true, tx))
                 .into(),
         );

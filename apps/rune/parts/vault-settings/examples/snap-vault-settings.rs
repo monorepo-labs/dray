@@ -8,6 +8,7 @@ use rune::{El, SecretInput, Side, TextEdit, col, row, text};
 use serde_json::from_value;
 use ui_base::kit::At;
 use ui_base::{App, Place, Reply, Value, json, snapshot, type_};
+use ui_settings_rows::with_heading;
 use ui_vault::{LOCAL, Machines, fixture, hear};
 
 const REMOTE: &str = "remotebox";
@@ -54,6 +55,7 @@ fn answer(cmd: &str, args: &Value) -> Reply {
 }
 
 fn page(app: &App) -> El {
+    let (tab, heading) = with_heading(|| app.draw(Place::SettingsTab("secrets")));
     let title = text("Vault").color(app.look().c.foreground).font(rune::TextStyle {
         line_height: 28.0,
         tracking: -0.18,
@@ -65,12 +67,8 @@ fn page(app: &App) -> El {
         .items_center()
         .child(title)
         .child(ui_base::kit::grow())
-        .children(app.draw(Place::SettingsHeader("secrets")));
-    let column = col()
-        .w(576.0)
-        .gap(16.0)
-        .child(head)
-        .children(app.draw(Place::SettingsTab("secrets")));
+        .children(heading.actions);
+    let column = col().w(576.0).gap(16.0).child(head).children(tab);
     col()
         .w_full()
         .h_full()

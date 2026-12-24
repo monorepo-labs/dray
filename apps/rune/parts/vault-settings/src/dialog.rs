@@ -130,10 +130,9 @@ pub fn float(app: &App, adding: &Adding) {
             .child(
                 cancel
                     .build(look)
-                    .press_on_return()
                     .on_press(|app: &mut App, _: &mut Tx| state::close_dialog(app)),
             )
-            .child(save.build(look).press_on_return().on_press(submit)),
+            .child(save.build(look).on_press(submit)),
     );
 
     let title = if replacing { "Replace secret" } else { "Add secret" };
@@ -182,9 +181,7 @@ fn auto(app: &App, adding: &Adding) -> El {
             adding.auto = !adding.auto;
         }
     };
-    let mut track = switch(look, "secret/auto", words, adding.auto)
-        .animated_changes()
-        .press_on_return();
+    let mut track = switch(look, "secret/auto", words, adding.auto).animated_changes();
     let mut label = text(words).font(type_::UI).color(look.c.muted_foreground);
     if adding.busy {
         track = track.disabled(true).opacity(0.5).no_focus_ring();
@@ -222,13 +219,7 @@ fn picker(app: &App, adding: &Adding) -> El {
     if adding.busy {
         return e.cursor(Cursor::Default).disabled(true);
     }
-    let first = reachable(app).position(|server| !locked(app, server)).unwrap_or(0);
-    rows::opens_menu(
-        focus_ring(look, e.cursor(Cursor::Pointer)),
-        MACHINES,
-        PICKER.into(),
-        first,
-    )
+    rows::opens_menu(focus_ring(look, e.cursor(Cursor::Pointer)), MACHINES, PICKER.into())
 }
 
 /// Every machine, a locked one shown with its lock and out of reach, since it
@@ -239,6 +230,7 @@ fn machine_menu(app: &App, adding: &Adding, at: At, layer: &mut Vec<El>) {
         let id = server.to_string();
         let mut item = Item::new(machine_name(app, server))
             .icon(machine_icon(app, server))
+            .truncate()
             .checked(server == adding.server)
             .disabled(locked)
             .on_select(move |app: &mut App, _: &mut Tx| {
@@ -247,7 +239,7 @@ fn machine_menu(app: &App, adding: &Adding, at: At, layer: &mut Vec<El>) {
                 }
             });
         if locked {
-            item = item.mark(&LOCK);
+            item = item.trail(icon(&LOCK, 16.0).color(app.look().c.muted_foreground));
         }
         item.into()
     });

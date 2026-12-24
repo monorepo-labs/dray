@@ -18,6 +18,7 @@ use rune::{El, Tx, col};
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant};
 use ui_base::{App, Part, Place, Value};
+use ui_settings_rows::header_action;
 use ui_vault::{LOCAL, reachable};
 
 pub struct VaultSettings;
@@ -37,7 +38,6 @@ impl Part for VaultSettings {
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         let state = app.part::<State>()?;
         match place {
-            Place::SettingsHeader(TAB) => Some(add_secret(app)),
             Place::SettingsTab(TAB) => Some(tab(app, state)),
             _ => None,
         }
@@ -56,11 +56,11 @@ fn add_secret(app: &App) -> El {
         .size(Size::Sm)
         .disabled(state::first_savable(app).is_none())
         .build(app.look())
-        .press_on_return()
         .on_press(|app: &mut App, _: &mut Tx| open_dialog(app, None, None))
 }
 
 fn tab(app: &App, state: &State) -> El {
+    header_action(add_secret(app));
     card::float_menu(app, state);
     if let Some(adding) = &state.dialog {
         dialog::float(app, adding);
