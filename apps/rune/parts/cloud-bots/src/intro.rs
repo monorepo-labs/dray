@@ -124,6 +124,8 @@ fn panel(look: &Look, mark: (&'static Icon, Color), name: &str, state: [El; 2], 
         .wrap();
     let bubble = col()
         .max_w(184.0)
+        .shrink()
+        .min_w(0.0)
         .px(12.0)
         .py(8.0)
         .radius(14.0)
@@ -158,6 +160,7 @@ fn table(look: &Look, here: &str) -> El {
     let column = |glyph: &'static Icon, name: &str, ink| {
         row()
             .w(COLUMN)
+            .shrink_by(0.0)
             .gap(6.0)
             .items_center()
             .child(icon(glyph, 14.0).color(ink))
@@ -179,7 +182,15 @@ fn table(look: &Look, here: &str) -> El {
 
 fn compare(look: &Look, label: &str, here: &str, cloud: &str) -> El {
     let c = &look.c;
-    let cell = |mark: El, words: El| row().w(COLUMN).gap(6.0).items_center().child(mark).child(words);
+    let cell = |mark: El, words: El| {
+        row()
+            .w(COLUMN)
+            .shrink_by(0.0)
+            .gap(6.0)
+            .items_center()
+            .child(mark)
+            .child(words)
+    };
     let ring = el().size(14.0, 14.0).radius(7.0).border(2.0, fade(c.foreground, 0.15));
     let check = row()
         .size(14.0, 14.0)
@@ -191,7 +202,15 @@ fn compare(look: &Look, label: &str, here: &str, cloud: &str) -> El {
         .grow(1.0)
         .px(16.0)
         .items_center()
-        .child(text(label).font(type_::UI).color(c.foreground).grow(1.0))
+        .child(
+            text(label)
+                .font(type_::UI)
+                .color(c.foreground)
+                .wrap()
+                .flex_basis(0.0)
+                .grow(1.0)
+                .min_w(0.0),
+        )
         .child(cell(ring, text(here).font(type_::UI).color(c.muted_foreground)))
         .child(cell(
             check,

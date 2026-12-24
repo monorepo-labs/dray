@@ -3,7 +3,6 @@
 //! it, and `parts/media` draws it.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use rune::{El, Tx};
@@ -99,8 +98,6 @@ pub struct Viewer {
     at: usize,
     open: bool,
     opener: String,
-    /// The pictures it keeps loaded, by their keys.
-    held: HashSet<String>,
 }
 
 /// Puts the viewer a picture opened over the window.
@@ -200,22 +197,26 @@ fn hold(app: &mut App) {
     let viewer = &app.part_mut::<Pictures>().viewer;
     let want = viewer.wanted();
     let on = viewer.items.get(viewer.at).map(|item| item.media.path().to_string());
-    let copy = |key: &str| format!("viewer/{key}");
-    for picture in &want {
+    keep(app, "viewer", &want, on.as_deref());
+}
+
+/// Keeps `pictures` read for `who`, and lets go of what it kept before: the one
+/// on show is `on`, and the rest are what it steps to next. None is read again,
+/// since a viewer shows what is on the page.
+pub fn keep(app: &mut App, who: &'static str, pictures: &[Picture], on: Option<&str>) {
+    let copy = |key: &str| format!("{who}/{key}");
+    for picture in pictures {
         let key = &picture.key;
-        let view = if on.as_ref() == Some(key) {
-            View::Visible
-        } else {
-            View::Viewing
-        };
-        if app.part_mut::<Pictures>().viewer.held.insert(key.clone()) {
+        let view = if on == Some(key) { View::Visible } else { View::Viewing };
+        let kept = app.part_mut::<Pictures>().kept.entry(who).or_default();
+        if kept.insert(key.clone()) {
             load::hold(app, picture, &copy(key), None, view, false);
         } else {
             load::see(app, &copy(key), view);
         }
     }
-    let held = &mut app.part_mut::<Pictures>().viewer.held;
-    let left: Vec<_> = held.extract_if(|key| !want.iter().any(|p| p.key == *key)).collect();
+    let kept = app.part_mut::<Pictures>().kept.entry(who).or_default();
+    let left: Vec<_> = kept.extract_if(|key| !pictures.iter().any(|p| p.key == *key)).collect();
     for key in left {
         load::unmount(app, &copy(&key));
     }

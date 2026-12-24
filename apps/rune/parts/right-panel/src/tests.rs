@@ -462,6 +462,16 @@ fn a_document_in_front_puts_its_save_and_its_mode_in_the_titlebar() {
 }
 
 #[test]
+fn a_pull_request_the_panel_cannot_read_still_stands_in() {
+    let mut app = App::with_parts(&[&RightPanel, &ui_prs::PrData]);
+    fixture::world(&mut app);
+    marked(&mut app, json!({}));
+    open(&mut app, "idle", &[], None);
+    assert!(app.panel_tab(PanelTab::Pull, "idle").is_none());
+    assert_eq!(titlebar::face(&app, "idle").unwrap().number, 7);
+}
+
+#[test]
 fn a_block_that_takes_its_own_wheel_scrolls_and_leaves_the_tab_alone() {
     use rune::GesturePhase::{Began, Moved};
     use rune::{Cx, Env, Runtime, ScrollSpec, col, el, row};

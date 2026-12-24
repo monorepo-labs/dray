@@ -368,6 +368,12 @@ fn a_draft_put_in_scrolls_to_its_caret_on_request() {
 }
 
 #[test]
+fn a_word_longer_than_the_line_breaks_onto_the_next() {
+    let width = App::on(&"abcdefghij".repeat(12)).measure().width;
+    assert!(width <= 400.0, "it runs {width} wide");
+}
+
+#[test]
 fn escape_does_not_take_the_focus() {
     let mut app = App::on("see @src/a.ts");
     app.typed("x");

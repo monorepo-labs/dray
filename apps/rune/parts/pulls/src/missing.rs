@@ -5,6 +5,7 @@ use rune::{Align, ColorSpan, Cursor, El, col, icon, row, text};
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant, focus_ring};
 use ui_base::{Action, App, json, radius, type_};
+use ui_open_with::{TERMINAL_OPENER, open_in_button};
 
 use crate::prs::{GH_LINUX_PAGE, Unavailable, cli_fix_command};
 use crate::{reads, state};
@@ -31,7 +32,7 @@ fn os() -> &'static str {
 }
 
 /// The whole page, in place of the list no row can be drawn for.
-pub fn missing(app: &App, error: &Unavailable, loading: bool) -> El {
+pub fn missing(app: &App, error: &Unavailable, cwd: &str, loading: bool) -> El {
     let look = app.look();
     let c = &look.c;
     let own = &state(app).missing;
@@ -56,6 +57,7 @@ pub fn missing(app: &App, error: &Unavailable, loading: bool) -> El {
             .h(24.0)
             .on_press(|app: &mut App, tx: &mut rune::Tx| app.act(Action::OpenUrl(GH_LINUX_PAGE.into()), tx))
     });
+    let terminal = open_in_button(app, "pulls/missing", cwd, &TERMINAL_OPENER, None);
     let busy = own.checking || loading;
     let kind = error.clone();
     let look_again = small("pulls/recheck", if busy { "Looking…" } else { "Recheck" })
@@ -84,7 +86,14 @@ pub fn missing(app: &App, error: &Unavailable, loading: bool) -> El {
         .padding(24.0)
         .child(note(lead))
         .children(command.map(|command| chip(app, command)))
-        .child(row().gap(6.0).items_center().children(guide).child(look_again))
+        .child(
+            row()
+                .gap(6.0)
+                .items_center()
+                .children(guide)
+                .children(terminal)
+                .child(look_again),
+        )
         .children(still)
 }
 

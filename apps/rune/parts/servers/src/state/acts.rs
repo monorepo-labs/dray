@@ -26,12 +26,12 @@ pub fn commit_rename(app: &mut App) {
     }
 }
 
-pub fn ask_remove(app: &mut App, id: &str, tx: &mut Tx) {
+pub fn ask_remove(app: &mut App, id: &str, _: &mut Tx) {
     let page = page_mut(app);
     page.unfinished.remove(id);
     page.drop_remote_asks(id);
     page.confirming = Some(Confirm::Remove(id.into()));
-    focus(app, tx, format!("{}/cancel", ask_key(id)));
+    focus_from_menu(app, format!("{}/cancel", ask_key(id)));
     let server = id.to_string();
     let land = here(app, move |app, reply, _| {
         let titles = reply.ok().and_then(|r| read(&r)).unwrap_or_default();
@@ -40,12 +40,12 @@ pub fn ask_remove(app: &mut App, id: &str, tx: &mut Tx) {
     app.call("server_unfinished", json!({ "id": id }), land);
 }
 
-pub fn ask_unlink(app: &mut App, id: &str, tx: &mut Tx) {
+pub fn ask_unlink(app: &mut App, id: &str, _: &mut Tx) {
     let page = page_mut(app);
     page.renaming = None;
     page.drop_remote_asks(id);
     page.confirming = Some(Confirm::Unlink(id.into()));
-    focus(app, tx, format!("{}/cancel", ask_key(id)));
+    focus_from_menu(app, format!("{}/cancel", ask_key(id)));
 }
 
 /// The question a row is asking.

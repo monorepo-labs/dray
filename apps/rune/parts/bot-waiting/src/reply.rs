@@ -103,7 +103,8 @@ pub fn draw(app: &App, chat: &str, stall: &Stall) -> El {
         }
         Some(None) => text("Nothing from the bot about this task yet.")
             .font(type_::UI)
-            .color(look.c.muted_foreground),
+            .color(look.c.muted_foreground)
+            .selectable(true),
         Some(Some(words)) => said(chat, format!("waiting/{}/reply-text", stall.id()), words, app).render(app),
     }
 }

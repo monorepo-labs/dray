@@ -26,7 +26,7 @@ mod work;
 pub use detail::{DetailRead, Picked};
 pub use draw::{counts, tone_ink};
 pub use marks::{Mentions, Watch};
-pub use merge::{forget_merge, merge_button, merge_control, merge_done};
+pub use merge::{forget_merge, merge_button, merge_control, merge_done, open_methods};
 pub use merge_access::MergeVia;
 pub use panel::{PanelRead, PrActing, PrAction};
 pub use paths::{LOCAL, qualify, server_of_path, split_path};

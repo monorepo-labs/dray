@@ -74,6 +74,11 @@ pub fn leave(app: &mut App) -> bool {
     finish(app, lit)
 }
 
+/// A browser's one-line field drops the breaks of what it is given.
+fn unbroken(title: &str) -> String {
+    title.replace(['\r', '\n'], "")
+}
+
 /// Opens the field on `row`'s title, the caret at its end: a rename is usually
 /// an edit, and one stray key would otherwise erase the lot.
 pub fn start(app: &mut App, row: &str, tx: &mut Tx) -> bool {
@@ -83,8 +88,9 @@ pub fn start(app: &mut App, row: &str, tx: &mut Tx) -> bool {
     let Some(item) = item_of(app, row).filter(|i| app.store.bot_at(&i.cwd).is_none()) else {
         return false;
     };
-    let mut edit = TextEdit::new(item.title.clone());
-    edit.set_caret(item.title.len());
+    let title = unbroken(&item.title);
+    let mut edit = TextEdit::new(title.clone());
+    edit.set_caret(title.len());
     app.part_mut::<Rows>().rename = Some(Rename { row: row.into(), edit });
     tx.focus(FIELD, false);
     true
@@ -96,7 +102,7 @@ pub fn finish(app: &mut App, save: bool) -> bool {
         return false;
     };
     let title = rename.edit.text.trim().to_string();
-    let same = item_of(app, &rename.row).is_none_or(|i| i.title == title);
+    let same = item_of(app, &rename.row).is_none_or(|i| unbroken(&i.title) == title);
     if !save || title.is_empty() || same {
         return false;
     }
