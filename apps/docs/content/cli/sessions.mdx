@@ -100,7 +100,7 @@ From the calling session it takes the agent, the model, the effort, fast mode an
 
 The model, effort and fast mode only carry over when the new session uses the same agent. A Codex session started from a Claude Code one takes Codex's own defaults, since the two have different models and their effort levels do not match.
 
-A new session runs under the caller's permission mode, or Auto with no caller. A bot's tasks start on Auto whatever the bot's chat is on. `--permission-mode` picks another, never looser than the caller's, or than Auto for a bot. See [Orchestration](/cli/orchestration#permission-prompts).
+A new session runs under the caller's permission mode, or Auto with no caller. A bot's tasks start on Auto whatever the bot's chat is on. `--permission-mode` picks another, never looser than the caller's. A bot can always pick Auto, however strict its own chat is. See [Orchestration](/cli/orchestration#permission-prompts).
 
 The new session inherits no conversation. Put everything it needs in the prompt.
 
