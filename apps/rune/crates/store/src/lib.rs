@@ -311,6 +311,7 @@ impl Store {
 
     pub fn dropped(&mut self, reason: String) {
         self.link = Link::Down(reason);
+        self.unreached(LOCAL);
         self.list_version += 1;
     }
 

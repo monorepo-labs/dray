@@ -153,9 +153,10 @@ Bot faces, people, the working orb. **Done.** See them with `./snap faces`.
 - **An orb**: `Orb::new(OrbState::Searching).size(…).label(…).el(look)`; `orb` is the working one with no label, for beside words.
 - **A person**: `person_photo(look, name, size, url)`, with `avatar_url(email)` for a commit's author. The picture is fetched once it is on screen.
 - **The switchers' dots**: `dot_track`.
+- They rest while the window is off screen: `hide`, which `base` calls.
 - `set_finish` is the dev build's Faces switch; `sidebar-bots` draws the switch and keeps the pick.
 
-Files: `components/BotFace.css` `components/BotFace.tsx` `components/BotAvatar.tsx` `components/Avatar.tsx` `components/SessionAvatar.tsx` `components/Orb.tsx` `components/DotTrack.tsx` `hooks/useAvatar.ts` `lib/avatar.ts` `lib/botAvatar.ts` `lib/botShapes.ts` `lib/faceFinish.ts`
+Files: `components/BotFace.css` `components/BotFace.tsx` `components/BotAvatar.tsx` `components/Avatar.tsx` `components/SessionAvatar.tsx` `components/Orb.tsx` `components/DotTrack.tsx` `hooks/useAvatar.ts` `lib/avatar.ts` `lib/botAvatar.ts` `lib/botShapes.ts` `lib/faceFinish.ts` `lib/covered.ts`
 
 ### turns
 
@@ -233,6 +234,7 @@ Transcripts: load, page, stream, evict, send, queue, fork, reconnect and read ma
 
 - **Change the store through `App::chats(|store| …)`**, never on `app.store`: it does no I/O, and what a change asks for (an `Effect`) is carried out there.
 - `load_older` and `drop_older` page a transcript, `load_older_media` its gallery, `respond_permission`, `answer_questions` and `interrupt` are for cards, `send`, `cancel_queued` and `fork` for the composer, `set_model` and its kin for the pickers, `restore_draft` and `new_bot_chat` for the new task.
+- **What is on screen goes to each server** (`set_open_chats`, `apps/desktop/SERVE-PLAN.md`), on every connect and change, so it sends no words of the rest. A server is one `live_state` came from.
 - Wrap a session's row in `ui_base::prefetches`, which reads it after a 100ms rest.
 - A new task is `Action::Go(Page::NewTask)`, which clears the last one's error and controls. Go there before `new_bot_chat`, not after.
 - Parts hear `Action::GiveBack` and `PromptSent` (composer). What a task says without being asked is `notices`'. `store.error` goes over the composer.
@@ -598,7 +600,7 @@ Secret request and sign-in cards.
 
 **Done**, the Unlock vault card with them. A card is any `Place::Ask` that names a secret; the lines are `Place::Row`. Waiting on others: `machines` for the servers themselves (`ui_vault::Machines` and `app.cloud.set_servers`) and for holding a decline while a server is down.
 
-Files: `components/chat/SecretRequest.tsx` `components/chat/SecretPicker.tsx` `components/chat/SignInRequest.tsx` `components/chat/VaultMachinePicker.tsx` `components/chat/VaultMenu.tsx` `hooks/useSecretParties.ts` `lib/secretPicker.ts` `lib/vaultChoices.ts`
+Files: `components/chat/SecretRequest.tsx` `components/chat/SecretPicker.tsx` `components/chat/SignInRequest.tsx` `components/chat/VaultMachinePicker.tsx` `components/chat/VaultMenu.tsx` `hooks/useSecretParties.ts` `lib/secretPicker.ts` `lib/vaultChoices.ts` `lib/secretKeys.ts`
 
 ### right-panel
 

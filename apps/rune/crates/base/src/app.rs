@@ -159,6 +159,8 @@ pub struct App {
     pub(crate) looks: Looks,
     layer: RefCell<Layer>,
     pub(crate) focused: Option<bool>,
+    /// The window is off screen: hidden, minimised, or covered whole.
+    pub(crate) hidden: bool,
     /// What the store was last told is on screen.
     pub(crate) looked: Looking,
     pub(crate) hover: Hover,
@@ -219,6 +221,7 @@ impl App {
             looks: Looks::new(Palette::Default, false),
             layer: RefCell::default(),
             focused: None,
+            hidden: false,
             looked: Looking::default(),
             hover: Hover::default(),
             timers: Timers::default(),

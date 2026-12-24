@@ -204,7 +204,9 @@ impl Chat {
     }
 
     /// A committed block takes its preview down. It comes a line before
-    /// `block_stop`, so waiting for that drew both.
+    /// `block_stop`, so waiting for that drew both. So does the turn's end: a
+    /// server leaves out the `block_stop` of a block cut short while the chat is
+    /// not open, and the next turn would draw it.
     pub(crate) fn supersede(&mut self, event: &AgentEvent) {
         let retires = |open: &Streaming| match &event.payload {
             P::AssistantText { block, .. } | P::Reasoning { block, .. } => {
@@ -213,6 +215,7 @@ impl Chat {
             P::ToolCallStarted { call_id, .. } => {
                 matches!(&open.kind, BlockType::ToolUse { id, .. } if id == call_id)
             }
+            P::TurnCompleted { .. } => event.subagent.is_none(),
             _ => false,
         };
         if self.streaming.as_ref().is_some_and(retires) {
@@ -483,6 +486,30 @@ mod tests {
             chat.event(delta("text_delta", json!({ "text": text })));
         }
         chat
+    }
+
+    #[test]
+    fn a_turns_end_takes_down_a_block_that_never_said_it_closed() {
+        let mut chat = Chat::default();
+        chat.event(delta("block_start", json!({ "blockType": { "type": "text" } })));
+        chat.event(delta("text_delta", json!({ "text": "cut sh" })));
+        let over = json!({ "type": "turn_completed", "isError": false, "durationMs": 1 });
+        let mut inner = event("sub", 2, over.clone());
+        inner.subagent = Some("t".into());
+        chat.event(inner);
+        assert!(chat.streaming.is_some(), "a subagent's own turn");
+        chat.event(event("end", 3, over));
+        assert!(chat.streaming.is_none());
+    }
+
+    #[test]
+    fn a_block_opened_again_replaces_the_copy_held() {
+        let mut chat = Chat::default();
+        for text in ["half", "half and the rest"] {
+            chat.event(delta("block_start", json!({ "blockType": { "type": "text" } })));
+            chat.event(delta("text_delta", json!({ "text": text })));
+        }
+        assert_eq!(chat.streaming.unwrap().text, "half and the rest");
     }
 
     #[test]

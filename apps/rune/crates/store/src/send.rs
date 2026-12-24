@@ -939,7 +939,11 @@ mod tests {
 
     fn look(store: &mut Store, session: Option<&str>) {
         let session = session.map(str::to_string);
-        store.look(Looking { session, away: false }, 1);
+        let at = Looking {
+            session,
+            ..Looking::default()
+        };
+        store.look(at, 1);
     }
 
     /// A store on the open task `s`, up and quiet.

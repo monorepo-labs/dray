@@ -727,7 +727,7 @@ mod tests {
     fn at(session: Option<&str>) -> Looking {
         Looking {
             session: session.map(str::to_string),
-            away: false,
+            ..Looking::default()
         }
     }
 
