@@ -729,7 +729,7 @@ Files: `components/TasksPanel.tsx` `components/Crew.tsx`
 
 `parts/bot-panel` · needs `settings-rows` · [cases](port/bots.md) · 1,152 lines
 
-A bot's routines, runs and library.
+A bot's routines, runs and library. **Done**, bar editing a Library doc, which waits on `ui-docs`. Its sections draw at `Place::More(Library | Routines | Detail)`, its runs at `Place::BotRuns(session)`, each row being `Place::RunRow`. **right-panel** asks `panel_tab(More)` whether the bot has anything there, and draws `Detail` in place of every section while it answers.
 
 Files: `components/BotRuns.tsx` `components/RoutinesSection.tsx` `components/LibrarySection.tsx` `hooks/useLibrary.ts` `hooks/useRoutines.ts` `lib/library.ts` `lib/routines.ts`
 

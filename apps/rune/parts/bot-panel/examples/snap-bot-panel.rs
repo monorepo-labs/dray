@@ -51,12 +51,11 @@ fn open(app: &mut App, library: Value, routines: Value, height: f32) {
 }
 
 fn open_with(app: &mut App, height: f32, answers: &[(&str, Value)]) {
-    app.use_parts(&[&part_bot_panel::BotPanel]);
+    app.use_parts(&[&part_bot_panel::BotPanel, &part_runs::Runs]);
     fixture::world(app);
-    app.nav.panel_foot = 30.0;
     app.answers(answers);
     app.act(Action::Open(CHAT.into()), &mut Tx::default());
-    app.settle(&mut Tx::default());
+    state::look(app);
     app.stage((512.0, height), panel);
 }
 
@@ -145,7 +144,7 @@ const OLD: &[&str] = &[
 
 /// The chat with `events` in its log, over what its older logs answer.
 fn runs(app: &mut App, events: Vec<Value>, older: Value) {
-    app.use_parts(&[&part_bot_panel::BotPanel]);
+    app.use_parts(&[&part_bot_panel::BotPanel, &part_runs::Runs]);
     fixture::world(app);
     let mut chat = serde_json::to_value(app.store.session(CHAT)).expect("an entry");
     chat["events"] = events.into();
@@ -165,7 +164,7 @@ fn runs(app: &mut App, events: Vec<Value>, older: Value) {
         app.store.event("agent_event", event);
     }
     app.act(Action::Open(CHAT.into()), &mut Tx::default());
-    app.settle(&mut Tx::default());
+    state::look(app);
     app.stage((512.0, 420.0), |app| {
         let runs = app.draw(Place::BotRuns(CHAT));
         col().w_full().h_full().fill(app.look().sheet()).children(runs)
@@ -254,7 +253,7 @@ fn main() {
         }),
         ("runs-shell", |app| {
             busy(app);
-            app.part_mut::<Runs>().selected = Some("b2".into());
+            app.runs.expanded = Some("b2".into());
         }),
         ("runs-one", |app| {
             let one = fixture_log()
@@ -273,7 +272,7 @@ fn main() {
             } });
             runs(app, log("fx", vec![spawn, started]), page(&[], false));
             app.store.tasks.insert(CHAT.into(), vec![held("f1")]);
-            app.part_mut::<Runs>().selected = Some("f1".into());
+            app.runs.expanded = Some("f1".into());
         }),
         // A session from before fx's children were read from its database.
         ("runs-own", |app| {
@@ -289,7 +288,7 @@ fn main() {
             } });
             runs(app, log("fx", vec![spawn, started, said]), page(&[], false));
             app.store.tasks.insert(CHAT.into(), vec![held("f1")]);
-            app.part_mut::<Runs>().selected = Some("f1".into());
+            app.runs.expanded = Some("f1".into());
         }),
         ("empty", |app| open(app, none(), json!([]), 120.0)),
     ]);

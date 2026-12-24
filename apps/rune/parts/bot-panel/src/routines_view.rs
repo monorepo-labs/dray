@@ -8,7 +8,7 @@ use ui_base::{App, fade, radius, type_};
 
 use crate::routines::{next_run, schedule};
 use crate::state::{self, State};
-use crate::{doc, error};
+use crate::{FOOT, doc, error};
 
 pub fn section(app: &App, session: &str) -> Option<El> {
     let state = state::of(app, session)?;
@@ -102,8 +102,7 @@ pub fn float(app: &App) {
         .on_select(move |app: &mut App, _: &mut Tx| state::delete(app, &id));
     let menu = Menu::new(open.id.clone(), open.at.clone(), vec![delete.into()])
         .width(176.0)
-        .ui_text()
-        .context();
+        .ui_text();
     app.float(|layer| menu.build(app.look(), layer, |app: &mut App, _| app.menu = None));
 }
 
@@ -183,7 +182,7 @@ pub fn details(app: &App, session: &str) -> Option<El> {
             .grow(1.0)
             .min_h(0.0)
             .scroll(ScrollSpec::default())
-            .pb(app.nav.panel_foot)
+            .pb(FOOT)
             .child(bar)
             .child(body),
     )

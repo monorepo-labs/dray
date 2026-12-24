@@ -7,7 +7,7 @@ use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant, spinner};
 use ui_base::{App, type_};
 
-use crate::{error, state};
+use crate::{FOOT, error, state};
 
 /// A bar's own Back, at the left of whatever stands over the tab.
 pub fn back(app: &App, key: &str) -> El {
@@ -63,7 +63,7 @@ pub fn page(app: &App, session: &str) -> Option<El> {
                 // The pane's own inset and the document's inside it.
                 .px(12.0 + 12.0)
                 .pt(4.0 + 8.0)
-                .pb(8.0 + 12.0 + app.nav.panel_foot)
+                .pb(8.0 + 12.0 + FOOT)
                 .child(ui_markdown::reply(look, key, text.as_str(), false))
         }
         (None, Some(e)) => col().px(12.0).pt(4.0).child(error(look, e)),

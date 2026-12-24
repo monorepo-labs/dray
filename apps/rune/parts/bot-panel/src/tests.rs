@@ -3,7 +3,7 @@
 use rune::{TextEdit, Tx};
 use ui_base::dray_core::store::SubagentList;
 use ui_base::store::fixture::event_json;
-use ui_base::{Action, App, Page, PanelTab, Value, fixture, json};
+use ui_base::{Action, App, Page, Value, fixture, json};
 
 use crate::runs::{self, Runs};
 use crate::state::{self, State};
@@ -43,7 +43,7 @@ fn app(answers: &[(&str, Value)]) -> App {
 
 fn open(app: &mut App, id: &str) {
     app.act(Action::Open(id.into()), &mut Tx::default());
-    app.settle(&mut Tx::default());
+    state::look(app);
 }
 
 fn ids(app: &App) -> Vec<String> {
@@ -186,12 +186,12 @@ fn a_logged_run_is_going_only_while_its_child_holds_the_task() {
     open(&mut app, CHAT);
     hold(&mut app, &["task-held"]);
     let s = runs::sections(&app, CHAT);
-    let ids = |l: &[runs::Listed]| l.iter().map(|l| l.run.id.clone()).collect::<Vec<_>>();
+    let ids = |l: &[ui_base::turns::Run]| l.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
     assert_eq!(ids(&s.running), ["held"]);
     assert_eq!(ids(&s.finished), ["lost", "over"]);
-    assert!(s.more && s.running[0].logged);
+    assert!(s.more);
     // One the log never closed is stamped with its start.
-    assert_eq!(s.finished[0].run.last_at.as_deref(), Some("2025-12-30T10:00:00Z"));
+    assert_eq!(s.finished[0].last_at.as_deref(), Some("2025-12-30T10:00:00Z"));
 }
 
 #[test]
@@ -204,12 +204,12 @@ fn a_loaded_run_is_listed_once_and_shells_only_while_they_run() {
     hold(&mut app, &["task-agent", "task-shell"]);
     let s = runs::sections(&app, CHAT);
     assert_eq!((s.running.len(), s.finished.len(), s.shells.len()), (1, 1, 1));
-    assert!(!s.running[0].logged && s.finished[0].logged);
+    assert_eq!((s.running[0].id.as_str(), s.finished[0].id.as_str()), ("agent", "old"));
     hold(&mut app, &[]);
     file(&mut app, 901, Some("shell"), ended("shell"));
     assert!(runs::sections(&app, CHAT).shells.is_empty());
     // The one the reader has open stays.
-    app.part_mut::<Runs>().selected = Some("shell".into());
+    app.runs.expanded = Some("shell".into());
     assert_eq!(runs::sections(&app, CHAT).shells.len(), 1);
 }
 
@@ -242,25 +242,6 @@ fn a_later_page_drops_what_is_listed_and_a_failed_one_keeps_the_cursor() {
     app.answers(&[("list_subagents", page(&[("b", None), ("c", None)], false))]);
     runs::more(&mut app);
     assert_eq!(older(&app), (vec!["a".into(), "b".into(), "c".into()], false));
-}
-
-#[test]
-fn a_shell_opened_from_the_chat_expands_in_the_tasks_tab() {
-    let mut app = app(&[("list_subagents", page(&[], false))]);
-    open(&mut app, CHAT);
-    app.store.land_transcript(CHAT, Ok(chat(&app)));
-    spawn(&mut app, 1, "agent", "Agent");
-    spawn(&mut app, 3, "shell", "Bash");
-    let run = |run: &str| Action::OpenRun {
-        session: CHAT.into(),
-        run: run.into(),
-    };
-    // A subagent has a tab, which is the runs part's.
-    app.act(run("agent"), &mut Tx::default());
-    assert_eq!(app.part::<Runs>().expect("held").selected, None);
-    app.act(run("shell"), &mut Tx::default());
-    assert_eq!(app.part::<Runs>().expect("held").selected.as_deref(), Some("shell"));
-    assert_eq!(app.nav.panel, Some(PanelTab::Tasks));
 }
 
 #[test]
@@ -308,7 +289,6 @@ fn a_page_in_the_panels_place_drops_what_it_remembered() {
         open(&mut app, CHAT);
         state::open_routine(&mut app, Some("a"));
         app.part_mut::<Runs>().open = true;
-        app.part_mut::<Runs>().selected = Some("r".into());
         app.nav.page = page;
         state::look(&mut app);
         app.nav.page = Page::Task;
@@ -319,6 +299,5 @@ fn a_page_in_the_panels_place_drops_what_it_remembered() {
         assert_eq!(state.routines.len(), 1, "{page:?}");
         let runs = app.part::<Runs>().expect("held");
         assert_eq!(runs.open, kept, "{page:?}");
-        assert_eq!(runs.selected.as_deref(), Some("r"), "{page:?}");
     }
 }

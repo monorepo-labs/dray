@@ -26,23 +26,15 @@ pub struct Runs {
     /// What the logs have so far, and where the next page starts.
     pub older: Option<SubagentList>,
     pub loading: bool,
-    /// The run whose row is expanded.
-    pub selected: Option<String>,
 }
 
-/// One row: a run of the loaded chat, or one the logs alone still hold.
-pub struct Listed {
-    pub run: Run,
-    /// Read off the log alone, so there are no events here to open.
-    pub logged: bool,
-}
-
-/// What the two sections list.
+/// What the two sections list: runs of the loaded chat, and those the logs
+/// alone still hold.
 #[derive(Default)]
 pub struct Sections {
-    pub running: Vec<Listed>,
-    pub finished: Vec<Listed>,
-    pub shells: Vec<Listed>,
+    pub running: Vec<Run>,
+    pub finished: Vec<Run>,
+    pub shells: Vec<Run>,
     /// More finished runs wait in the logs.
     pub more: bool,
 }
@@ -68,31 +60,29 @@ pub fn sections(app: &App, session: &str) -> Sections {
         return Sections::default();
     };
     let transcript = app.transcript(session).unwrap_or_default();
-    split(&transcript, state, &tasks(app, session))
+    split(&transcript, state, &tasks(app, session), app.runs.expanded.as_deref())
 }
 
-fn split(transcript: &Transcript, state: &Runs, live: &HashSet<String>) -> Sections {
+fn split(transcript: &Transcript, state: &Runs, live: &HashSet<String>, expanded: Option<&str>) -> Sections {
     let loaded: Vec<&Run> = transcript.runs().collect();
     let held: HashSet<&str> = loaded.iter().map(|r| r.id.as_str()).collect();
-    let here = |run: &Run| Listed {
-        run: run.clone(),
-        logged: false,
-    };
     let older = state.older.iter().flat_map(|o| &o.runs);
-    let agents = loaded.iter().filter(|r| !r.is_shell()).map(|r| here(r)).chain(
-        older.filter(|s| !held.contains(s.id.as_str())).map(|s| Listed {
-            run: from_log(s, live),
-            logged: true,
-        }),
-    );
-    let (finished, running) = agents.partition(|l| l.run.done);
+    let older = older
+        .filter(|s| !held.contains(s.id.as_str()))
+        .map(|s| from_log(s, live));
+    let agents = loaded
+        .iter()
+        .filter(|r| !r.is_shell())
+        .map(|r| (*r).clone())
+        .chain(older);
+    let (finished, running) = agents.partition(|r| r.done);
     let shells = loaded
         .iter()
-        .filter(|r| r.is_shell() && (!r.done || state.selected.as_ref() == Some(&r.id)));
+        .filter(|r| r.is_shell() && (!r.done || expanded == Some(&r.id)));
     Sections {
         running,
         finished,
-        shells: shells.map(|r| here(r)).collect(),
+        shells: shells.map(|r| (*r).clone()).collect(),
         more: state.older.as_ref().is_some_and(|o| o.next.is_some()),
     }
 }
@@ -134,14 +124,7 @@ fn from_log(s: &SubagentSummary, live: &HashSet<String>) -> Run {
 fn earlier(app: &App, session: &str) -> Vec<String> {
     let bot = app.store.session(session).and_then(|i| app.store.bot_at(&i.cwd));
     let Some(bot) = bot else { return Vec::new() };
-    let at = |path: &str| path.trim_end_matches('/').to_string();
-    let home = at(&bot.path);
-    let mut chat: Vec<_> = app
-        .store
-        .sessions
-        .iter()
-        .filter(|i| !i.archived && i.routine_run.is_none() && at(&i.cwd) == home)
-        .collect();
+    let mut chat: Vec<_> = app.store.bot_chat(bot).collect();
     chat.sort_by_key(|i| millis(&i.created));
     let here = chat.iter().position(|i| i.session_id == session).unwrap_or(chat.len());
     chat[..here].iter().rev().map(|i| i.session_id.clone()).collect()
@@ -157,7 +140,6 @@ pub fn enter(app: &mut App, session: &str) -> bool {
     *state = Runs {
         session: session.into(),
         visit: state.visit + 1,
-        selected: state.selected.take(),
         ..Runs::default()
     };
     if !session.is_empty() {

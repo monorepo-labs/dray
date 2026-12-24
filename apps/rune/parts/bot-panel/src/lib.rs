@@ -17,7 +17,7 @@ mod tests;
 
 use rune::{El, TextStyle, Tx, text};
 use ui_base::kit::Look;
-use ui_base::{Action, App, More, PanelTab, Part, Place, TabFacts, Value, fade, type_};
+use ui_base::{App, More, PanelTab, Part, Place, TabFacts, Value, fade, type_};
 
 pub struct BotPanel;
 
@@ -67,17 +67,13 @@ impl Part for BotPanel {
     }
 
     /// Any change may be the one that lists the bot, opens its chat or ends its turn.
-    fn settled(&self, app: &mut App, _: &mut Tx) -> bool {
+    fn tick(&self, app: &mut App, _: &mut Tx) -> bool {
         state::look(app)
     }
-
-    fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
-        match action {
-            Action::OpenRun { session, run } => runs_view::show(app, session, run, tx),
-            _ => false,
-        }
-    }
 }
+
+/// `--panel-foot`: the room a bot's pane keeps for the band its views switch on.
+const FOOT: f32 = 30.0;
 
 /// Why the last change to a section failed, under its heading.
 fn error(look: &Look, said: &str) -> El {

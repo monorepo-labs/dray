@@ -349,16 +349,14 @@ pub fn float(app: &App) {
             .width(160.0)
             .align_end()
             // Focus back on the button would draw its tooltip, as if a filter were still being picked.
-            .leave_focus()
+            .no_focus_return()
     } else {
         let key = open.id.strip_prefix("library/menu/");
         let all = entries(&state.library);
         let Some(entry) = key.and_then(|key| all.into_iter().find(|e| e.key == key)) else {
             return;
         };
-        Menu::new(open.id.clone(), open.at.clone(), entry_menu(entry))
-            .width(176.0)
-            .context()
+        Menu::new(open.id.clone(), open.at.clone(), entry_menu(entry)).width(176.0)
     };
     let menu = menu.ui_text();
     app.float(|layer| menu.build(app.look(), layer, |app: &mut App, _| app.menu = None));
