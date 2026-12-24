@@ -2,6 +2,7 @@
 
 use rune::{El, Key, KeyEvent, Mods, Runtime, col};
 use serde_json::json;
+use ui_base::store::place::attach_pick;
 use ui_base::{
     Action, App, Engine, NewTaskBrowser, Page, Part, Place, Start, TabAsk, TurnSlot, View, fixture, offscreen,
 };
@@ -268,10 +269,19 @@ fn the_new_task_pages_browser_is_filed_under_the_picked_projects_space() {
     window.update(|app, _| {
         app.part_mut::<NewTaskBrowser>();
         app.store.projects[0].space = Some("Client".into());
+        app.store.projects[0].remote = Some("github.com/acme/web".into());
         app.part_mut::<Start>().project = Some(path);
     });
     settle(&mut window);
     assert_eq!(own(&window.state).as_deref(), Some("Client"));
+    let pick = attach_pick("github.com/acme/web", "devbox");
+    window.update(|app, _| app.part_mut::<Start>().project = Some(pick));
+    settle(&mut window);
+    assert_eq!(
+        own(&window.state).as_deref(),
+        Some("Client"),
+        "a machine without it yet"
+    );
     window.update(|app, _| app.part_mut::<Start>().project = None);
     settle(&mut window);
     assert_eq!(own(&window.state), None);
@@ -295,8 +305,20 @@ fn a_task_sent_from_the_page_takes_its_tabs_and_a_failed_send_brings_them_back()
     assert!(own(&window).0 != id && !own(&window).1);
     say(&mut window, Action::SendEnded(id.clone(), true));
     assert_ne!(own(&window).0, id, "the task has it now");
+    window.update(|app, _| app.answers(&[("session_index_item", json!({ "sessionId": "made" }))]));
     say(&mut window, Action::SendEnded(id.clone(), false));
-    assert_eq!(own(&window).0, id);
+    settle(&mut window);
+    assert_ne!(own(&window).0, id, "its row was written before it failed");
+    window.update(|app, _| app.answers(&[("session_index_item", json!(null))]));
+    let light = |window: &mut Runtime<App>| window.update(|app, _| app.part_mut::<NewTaskBrowser>().lit = true);
+    light(&mut window);
+    say(&mut window, Action::SendEnded(id.clone(), false));
+    settle(&mut window);
+    assert_eq!(own(&window), (id, true), "its new tab is still open");
+    light(&mut window);
+    say(&mut window, Action::SendEnded("bare".into(), false));
+    settle(&mut window);
+    assert_eq!(own(&window), ("bare".into(), false), "nothing to show over the text");
 }
 
 fn new_tab(window: &mut Runtime<App>) {

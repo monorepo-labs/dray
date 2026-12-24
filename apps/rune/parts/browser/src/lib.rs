@@ -177,7 +177,7 @@ impl Part for Browser {
                 return false;
             }
             Action::SendEnded(id, false) => {
-                app.part_mut::<NewTaskBrowser>().give_back(id.clone());
+                calls::give_back(app, id);
                 return false;
             }
             _ => return false,

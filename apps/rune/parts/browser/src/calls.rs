@@ -12,8 +12,10 @@ use std::time::Duration;
 use rune::{El, Tx};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use ui_base::dray_core::projects::Project;
 use ui_base::store::Store;
 use ui_base::store::crew::{self, Heard};
+use ui_base::store::place::attach_remote;
 use ui_base::store::time::{millis, now_millis};
 use ui_base::{Action, App, NewTaskBrowser, Page, Start, View, error_text};
 
@@ -655,7 +657,11 @@ pub fn unshare(app: &mut App, session: &str, port: u16, browser: &str) {
 /// counts as the task it will become.
 pub fn file_spaces(app: &mut App) {
     let of = |path: &str| {
-        let project = app.store.projects.iter().find(|p| p.space.is_some() && p.path == path);
+        // A machine without the project yet is picked by a stand-in path, which
+        // names it by its remote.
+        let remote = attach_remote(path);
+        let same = |p: &&Project| p.path == path || remote.is_some_and(|r| r == p.remote.as_ref().unwrap_or(&p.path));
+        let project = app.store.projects.iter().filter(|p| p.space.is_some()).find(same);
         project.and_then(|p| p.space.clone())
     };
     let sessions = app
@@ -673,6 +679,25 @@ pub fn file_spaces(app: &mut App) {
         let spaces = json!({ "spaces": web(app).spaces });
         app.call("browser_session_spaces", spaces, quiet);
     }
+}
+
+/// Puts the New task page's browser back under the id of a send that failed,
+/// unless the task's row was written first: a retry under that id would list
+/// the task twice.
+pub fn give_back(app: &mut App, id: &str) {
+    let id = id.to_string();
+    let args = json!({ "sessionId": id });
+    app.call("session_index_item", args, move |app, reply, _| {
+        if reply != Ok(Value::Null) {
+            return;
+        }
+        let w = web(app);
+        let empty = w.pages(&id).is_empty() && w.blanks(&id).active.is_none();
+        let own = app.part_mut::<NewTaskBrowser>();
+        own.give_back(id);
+        // One lit under the id in between would cover the text put back.
+        own.lit &= !empty;
+    });
 }
 
 /// Lets go of the marks on tabs the agent is done with, and wakes for the next.
