@@ -219,13 +219,18 @@ fn project_name(app: &App, path: &str) -> String {
     known.unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path).to_string())
 }
 
+/// What the chords and the digits walk: the bots' chats, then the list as drawn.
+pub fn ordered(app: &App) -> Vec<String> {
+    let bots = if state(app).settled { &[] } else { &app.store.bots[..] };
+    let chats = bots.iter().filter_map(|b| app.store.bot_session(b));
+    let groups = groups(app);
+    let rows = groups.iter().flat_map(|g| g.rows()).map(|r| r.item);
+    chats.chain(rows).map(|i| i.session_id.clone()).collect()
+}
+
 /// Selects the row `step` away from the selected one, or the first.
 pub fn walk(app: &mut App, step: isize, tx: &mut Tx) {
-    let ids: Vec<String> = groups(app)
-        .iter()
-        .flat_map(|g| g.rows())
-        .map(|r| r.item.session_id.clone())
-        .collect();
+    let ids = ordered(app);
     let at = ids.iter().position(|id| app.nav.session.as_ref() == Some(id));
     let next = match at {
         Some(at) => at.checked_add_signed(step),
@@ -240,8 +245,19 @@ pub fn walk(app: &mut App, step: isize, tx: &mut Tx) {
 #[cfg(test)]
 mod tests {
     use rune::{Cx, Env, Runtime};
+    use ui_base::fixture;
 
     use super::*;
+
+    #[test]
+    fn the_digits_count_the_bots_then_only_what_the_filter_shows() {
+        let mut app = crate::filter::tests::app();
+        let all = ordered(&app);
+        assert_eq!(all[0], "bot-chat");
+        app.prefs.set(crate::scope::FILTER, fixture::DRAY);
+        let shown = ordered(&app);
+        assert!(shown.len() < all.len() && !shown.contains(&"site".to_string()));
+    }
 
     /// The search field over a control that takes the focus from it.
     fn window() -> Runtime<App> {

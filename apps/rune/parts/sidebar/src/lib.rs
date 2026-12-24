@@ -96,6 +96,10 @@ impl Part for Sidebar {
         true
     }
 
+    fn jump_rows(&self, app: &App) -> Option<Vec<String>> {
+        Some(list::ordered(app))
+    }
+
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {
         if name == "session_changed" && payload["archived"] == true {
             filter::forget(app, payload["sessionId"].as_str().unwrap_or_default());
