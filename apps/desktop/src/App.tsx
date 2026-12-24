@@ -230,7 +230,7 @@ import { draftKey, useDrafts } from "@/hooks/useDrafts";
 import { sameIssueRef, setIssueOpener, trackerOf } from "@/lib/issue";
 import { isPluginTracker, trackerPlugin } from "@/lib/trackerPlugins";
 import { setCardIssueOpener } from "@/lib/issueCard";
-import { issuePrompt, issueRepo, lastTaskPicks, projectForIssue, tasksForIssue, usablePicks, type IssuePicks } from "@/lib/issueStart";
+import { issuePrompt, issueRemote, issueRepo, issueSlug, lastTaskPicks, projectForIssue, tasksForIssue, usablePicks, type IssuePicks } from "@/lib/issueStart";
 import { baseFixPrompt, type BaseFix } from "@/lib/baseFix";
 import { readIssueTracker, setIssueRepo, setIssueTracker } from "@/lib/issueTracker";
 import { authFailedTurn } from "@/lib/auth";
@@ -3463,14 +3463,14 @@ function App() {
     setSettingsOpen(true);
   };
 
-  /// Where a task for a GitHub `issue` can run: its repo's checkouts, then a
+  /// Where a task for a GitHub or GitLab `issue` can run: its repo's checkouts, then a
   /// clone stand-in on each machine with none. Null for a Linear issue, which
   /// names no repository, so the reader picks a project.
   const issueMachines = (issue: IssueRef): PrMachines | null => {
-    const repo = issueRepo(issue);
-    if (!repo) return null;
+    const remote = issueRemote(issue);
+    if (!remote) return null;
     return repoMachines(
-      `github.com/${repo}`.toLowerCase(),
+      remote,
       () => false,
       (real, clones) => projectForIssue(real, issue)?.path ?? clones[0]?.path ?? "",
     );
@@ -3494,10 +3494,11 @@ function App() {
         : machines.initial
       : where;
     if (!pick) throw new Error("Pick a project for this issue first.");
-    const repo = issueRepo(issue);
+    const slug = issueSlug(issue);
+    const remote = issueRemote(issue);
     const made =
-      machines?.clones.includes(pick) && repo
-        ? await makeCheckout({ kind: "clone", slug: repo, server: serverOfPath(pick) }, `github.com/${repo}`.toLowerCase(), onCloning)
+      machines?.clones.includes(pick) && slug && remote
+        ? await makeCheckout({ kind: "clone", slug, server: serverOfPath(pick) }, remote, onCloning)
         : { path: pick };
     if ("error" in made) throw new Error(made.error);
     const body = await readIssueDetail(issue).then((d) => d.description, () => null);

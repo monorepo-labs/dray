@@ -54,6 +54,8 @@ pub enum No {
     Site,
 }
 
+pub const SITE_AWAY: &str = "Can't reach drayhq.com to check this account's access. Try again in a minute.";
+
 struct Held {
     answer: Result<Arc<Session>, No>,
     at: Instant,
@@ -66,6 +68,8 @@ pub struct Site {
     held: Mutex<HashMap<[u8; 32], Held>>,
     room: tokio::sync::Semaphore,
     keys: jwt::Keys,
+    /// [`FRESH`], shorter in tests.
+    pub fresh: Duration,
 }
 
 impl Site {
@@ -77,6 +81,7 @@ impl Site {
             held: Mutex::default(),
             room: tokio::sync::Semaphore::new(AT_ONCE),
             keys: jwt::Keys::new(),
+            fresh: FRESH,
         }
     }
 
@@ -91,7 +96,7 @@ impl Site {
         let last = {
             let held = self.held.lock().unwrap_or_else(|e| e.into_inner());
             match held.get(&key) {
-                Some(h) if h.at.elapsed() < if h.answer.is_ok() { FRESH } else { REFUSED } => return h.answer.clone(),
+                Some(h) if h.at.elapsed() < if h.answer.is_ok() { self.fresh } else { REFUSED } => return h.answer.clone(),
                 Some(Held { answer: Ok(session), at }) if at.elapsed() + MARGIN < Duration::from_secs(session.permit_for) => {
                     Some(session.clone())
                 }

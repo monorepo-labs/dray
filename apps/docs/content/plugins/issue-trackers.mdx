@@ -121,7 +121,7 @@ Dray runs the program once per command, in the plugin's folder, writes one line 
 | `no_access` | The sign-in works but isn't allowed to do this. |
 | `not_found` | No such issue, or project. Many trackers answer the same for one you can't see. |
 | `rate_limited` | The tracker said to slow down. Add `"retryAfter": <seconds>` where it says how long: Dray asks nothing until then. |
-| `unreachable` | The tracker couldn't be reached, or is down (a 5xx). |
+| `unreachable` | The tracker couldn't be reached, or is down (a 5xx). On a `create` or a `comment`, Dray tells the reader it may have gone through. |
 | `plan_required` | The reader's plan doesn't include it. |
 | `invalid` | The tracker refused what was sent, such as a required field missing. Say which. |
 | `unsupported` | A command, or a request, it can't do. **Answer this for any command you don't know**, so the plugin keeps working with a newer Dray. |

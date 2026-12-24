@@ -141,7 +141,7 @@ pub async fn find(id: &str) -> Result<AcpAgent> {
         .await
         .into_iter()
         .find(|a| a.id == id)
-        .with_context(|| format!("{id} isn't added on this machine. Add it in Settings › Accounts"))
+        .with_context(|| format!("{id} isn't added on this machine. Add it in Settings › Agents"))
 }
 
 /// Rewrites the list under the cross-process lock: the app and its server

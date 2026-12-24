@@ -56,7 +56,8 @@ pub struct NewBot {
     #[arg(long, alias = "color")]
     colour: Option<String>,
     /// Which agent its first chat runs on: claude_code, codex, pi, omp, fx,
-    /// grok, opencode or antigravity. With no --harness, --model or --effort
+    /// grok, opencode, antigravity, or acp:<id> for one added in Settings.
+    /// With no --harness, --model or --effort
     /// the first message's sender decides; with one, the others come from the
     /// calling session.
     #[arg(long)]

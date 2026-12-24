@@ -50,6 +50,10 @@ if mode == "dropped" and cmd != "whoami":
     refuse("bad_key", "The token " + auth["token"] + " was revoked.")
 if mode == "limited" and cmd != "whoami":
     refuse("rate_limited", "Slow down.", retryAfter=40)
+if mode == "drops" and cmd in ("create", "comment"):
+    raise ConnectionResetError("Connection reset by peer")
+if mode == "unreached" and cmd == "filters":
+    refuse("unreachable", "It couldn't be reached.")
 if auth["token"] != TOKEN:
     refuse("bad_key", "That token isn't one. A token reads fake-token.")
 

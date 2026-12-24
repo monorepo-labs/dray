@@ -10,6 +10,7 @@ import { sendMail } from "./mail";
 import { mcpPlugins, prepareMcpRequest } from "./mcp-oauth";
 import { drayTables } from "./schema";
 import { slugify, slugProblem, usernameFrom, usernameProblem } from "./slug";
+import { startAfresh } from "./start-afresh";
 
 function checkSlug(slug: string | undefined) {
   const problem = slug === undefined ? null : slugProblem(slug);
@@ -54,12 +55,26 @@ const lastMethod = lastLoginMethod({
     ctx.path === "/email-otp/verify-email" || ctx.path === "/sign-in/email-otp" ? "email" : null,
 });
 
+/// What `/login` is told when a GitHub's email isn't verified there.
+export const GITHUB_UNVERIFIED = "github_email_unverified";
+
+/// The steps that prove an address with an emailed code.
+const BY_CODE = new Set(["/sign-in/email-otp", "/email-otp/verify-email", "/email-otp/reset-password"]);
+/// The password sent along with a sign-up's code, by request: the step itself
+/// is only handed the email and the code.
+const sentAlong = new WeakMap<Request, string>();
+
 /// Better Auth for drayhq.com: GitHub, Google, and email with a password
 /// whose address is proved by an emailed code; orgs and their members.
 /// `nextCookies` lets a server action that signs in or out set its cookie.
 export const auth = betterAuth({
   database: pool,
   user: {
+    validateUserInfo: ({ user, source }) => {
+      // A GitHub already on an account keeps signing in to it.
+      if (source.action === "sign-in" || source.oauth?.providerId !== "github") return;
+      if (!user.emailVerified) return { error: GITHUB_UNVERIFIED };
+    },
     additionalFields: {
       // Written only by `setUsername`, which checks the format and reports a
       // taken one; `input: false` keeps `updateUser` from going around it.
@@ -100,6 +115,8 @@ export const auth = betterAuth({
     before: createAuthMiddleware(async (ctx) => {
       const prepared = prepareMcpRequest(ctx);
       if (prepared) return { context: { ...ctx, ...prepared } };
+      if (ctx.path === "/email-otp/verify-email" && ctx.request && isPassword(ctx.body?.password))
+        sentAlong.set(ctx.request, ctx.body.password);
       // The page trims the name too; this holds for a sign-up posted straight here.
       if (ctx.path !== "/sign-up/email") return;
       const name = typeof ctx.body?.name === "string" ? ctx.body.name.trim() : "";
@@ -113,6 +130,17 @@ export const auth = betterAuth({
         after: async (user) => {
           await createPersonalOrg(user);
           await assignUsername(user);
+        },
+      },
+      update: {
+        // Runs once the code has checked out, as the address turns verified.
+        before: async (data, ctx) => {
+          if (!data.emailVerified || !ctx || !BY_CODE.has(ctx.path)) return;
+          const password = ctx.request && sentAlong.get(ctx.request);
+          await startAfresh(ctx.body.email, {
+            keepPassword: ctx.path === "/email-otp/reset-password",
+            passwordHash: password && (await ctx.context.password.hash(password)),
+          });
         },
       },
     },
@@ -143,6 +171,11 @@ export const auth = betterAuth({
     nextCookies(),
   ],
 });
+
+/// Within Better Auth's own limits.
+function isPassword(value: unknown): value is string {
+  return typeof value === "string" && value.length >= 8 && value.length <= 128;
+}
 
 /// Refuses to delete an org Dodo still bills, or one holding money records
 /// (#1814): its plan, credit and period rows restrict the delete, and a

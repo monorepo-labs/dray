@@ -6,7 +6,7 @@ import { AccountChooser } from "@/components/account/AccountChooser";
 import { type Method, SignInMethods } from "@/components/account/SignInMethods";
 import { Heading, Label } from "@/components/account/SignInParts";
 import { SignInShell } from "@/components/account/SignInShell";
-import { auth, emailSignIn, LAST_METHOD_COOKIE } from "@/lib/auth";
+import { auth, emailSignIn, GITHUB_UNVERIFIED, LAST_METHOD_COOKIE } from "@/lib/auth";
 import { MCP_ORIGIN } from "@/lib/mcp-oauth";
 import { safeNext } from "@/lib/safe-next";
 
@@ -17,6 +17,7 @@ export const metadata: Metadata = { title: "Sign in - Dray" };
 function problemFor(error: string | string[] | undefined): string | null {
   if (typeof error !== "string") return null;
   if (error === "access_denied") return "Sign-in was cancelled";
+  if (error === GITHUB_UNVERIFIED) return "Verify your email on GitHub first";
   if (/state|restart|expired/i.test(error)) return "That sign-in expired";
   return "Sign-in didn't work";
 }

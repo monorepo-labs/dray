@@ -1936,7 +1936,8 @@ pub async fn drop_cloud_machine(id: String) -> Result<(), String> {
     let byo = conns().iter().find(|c| c.saved.id == id).and_then(|c| c.saved.byo.clone());
     if let Some(sandbox) = byo {
         crate::byo_boat::delete(&sandbox).await?;
-        crate::analytics::track("feature_used", json!({ "feature": "byo_boat_machine_dropped" }));
+        let provider = crate::byo_boat::sandbox::Provider::of_byo(&sandbox).0.metric();
+        crate::analytics::track("feature_used", json!({ "feature": "byo_boat_machine_dropped", "provider": provider }));
         return forget_cloud_machine(Some(id), sandbox).await;
     }
     let sandbox = conns()

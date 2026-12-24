@@ -55,7 +55,7 @@ async fn run(request: TrackerRequest) -> Result<Value, String> {
             }
             let identifier = named(&issue).await?;
             let tracker = IssueTracker::of(&identifier);
-            super::comment_issue(identifier.clone(), None, body).await.map_err(|e| said(tracker, e))?;
+            super::comment_issue(identifier.clone(), None, body).await.map_err(|e| unmade(tracker, e, "posted"))?;
             Ok(json!({ "identifier": identifier }))
         }
         TrackerRequest::Update { issue, status, priority } => {
@@ -138,6 +138,15 @@ fn said(tracker: IssueTracker, e: IssueUnavailable) -> String {
         },
         IssueUnavailable::Unauthorized => format!("{who} no longer accepts the saved sign-in. Connect it again."),
         IssueUnavailable::Offline(detail) | IssueUnavailable::Other(detail) => detail,
+    }
+}
+
+/// [`said`] for a write a second try would do twice. `unanswered` in the app's
+/// newIssue.ts says the same.
+fn unmade(tracker: IssueTracker, e: IssueUnavailable, done: &str) -> String {
+    match e {
+        IssueUnavailable::Offline(_) => format!("{} didn't answer, so this may have been {done}. Look there before you try again.", name(tracker)),
+        e => said(tracker, e),
     }
 }
 
@@ -242,7 +251,7 @@ where
 async fn create(new: IssueCreate) -> Result<Value, String> {
     let tracker = pick(new.tracker.as_deref()).await?;
     let new = NewIssue { title: new.title, body: new.body, team: None, project: new.project, kind: new.kind, priority: new.priority, labels: new.labels };
-    super::create_issue(tracker, new).await.map(|i| data(&i)).map_err(|e| said(tracker, e))
+    super::create_issue(tracker, new).await.map(|i| data(&i)).map_err(|e| unmade(tracker, e, "created"))
 }
 
 #[cfg(test)]
