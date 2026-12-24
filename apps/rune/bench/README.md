@@ -52,41 +52,38 @@ Needs Node 22+, Rust, pnpm and Xcode's command line tools. From the repo's root,
 # 1. This app
 (cd apps/rune && cargo build --release --workspace --locked)
 
-# 2. The React app, from main, in a worktree of its own
-git fetch origin main && git worktree add --detach ../dray-react origin/main
-cd ../dray-react && pnpm install
-sed -i '' -e 's/crate::is_dev() || cfg!(not(target_os = "macos"))/true/' \
-          -e 's/"com.yogesh.dray.server"/"com.yogesh.dray.bench.server"/' apps/desktop/src-tauri/src/launchd.rs
-git diff --stat                      # launchd.rs, 2 lines. Anything else: stop
+# 2. The React app, from main, as plain files
+git fetch origin main && mkdir bench-react && git archive origin/main | tar -x -C bench-react
+cd bench-react && patch -p1 < ../apps/rune/bench/react-mac.patch      # 3 files. Anything it refuses: stop
+pnpm install
 (cd apps/desktop && pnpm tauri build --no-bundle --config '{"identifier":"com.yogesh.dray.bench"}')
-cd -
+# A name of its own: WebKit keeps an unbundled app's page storage under it, and "dray" is a dev build's
+cp apps/desktop/src-tauri/target/release/dray apps/desktop/src-tauri/target/release/dray-react
+cd ..
 
 # 3. The load: 80 tasks at work, on a home of its own
 cd apps/rune
-REACT=../../../dray-react/apps/desktop/src-tauri/target/release/dray
+mkdir -p ~/.dray-bench && swiftc -O bench/macwin.swift -o ~/.dray-bench/macwin
+REACT=../../bench-react/apps/desktop/src-tauri/target/release/dray-react
 RUNE=target/release/dray-rune
 node bench/load.mjs start --server $REACT --busy 80
 node bench/load.mjs rate             # about 440 events a second. Write it down
 ```
 
-The first line makes the app's server its own child, as it is on Linux; the load's server is already up, so none starts.
+[`react-mac.patch`](react-mac.patch) makes the app's server its own child, as it is on Linux (the load's is already up, so none starts), and seeds the page's flags: no first-run pages, no snow, and no update of this Mac's own agents. `benchEnv` in [procs.mjs](procs.mjs) does the rest: both apps configure Dray Island at every launch, which is one process for the whole Mac, so the commands that reach it are stubs, and the vault's key stays out of the Keychain.
 
-Plug the Mac in, run `caffeinate -d` in another terminal, quit Safari and whatever else is busy, and wait for `uptime` below 2. Then for `$REACT`, and again for `$RUNE`, three times each and turn about:
+Plug the Mac in, run `caffeinate -d` in another terminal, quit whatever is busy, and wait for `uptime` below 2. The terminal needs Accessibility. Then, turn about, three times each, with hands off the Mac:
 
 ```bash
-node bench/mac.mjs open $REACT       # the first time, click past the welcome and skip signing in
-# Click "Bench Bot" in the sidebar. Leave the window its opening size, in front, and wait 10 s
-node bench/mac.mjs cost front
-# Cover it whole with another app's window that shows nothing moving, wait 5 s
-node bench/mac.mjs cost covered
-# Uncover it, Cmd+M, wait 5 s
-node bench/mac.mjs cost minimised
-node bench/mac.mjs close
+node bench/mac.mjs watch --minutes 60 &   # who is in front, to ~/.dray-bench/front.log
+node bench/mac.mjs round $REACT      # opens it on the bot's chat: front, covered, minimised, close
+node bench/mac.mjs round $RUNE
 ```
 
-Then, once each, with the bot's chat open and in front, `node bench/mac.mjs soak` (15 minutes). For idle: `node bench/load.mjs stop`, then `start` without `--busy`, open "Open task 1" and `cost idle`. Finish with `node bench/load.mjs stop` and `git worktree remove --force ../dray-react`.
+Each reading lands in `~/.dray-bench/mac.jsonl`. One taken while the keyboard or pointer was used, or while something was building, says `dropped` and is taken again.
 
-- `cpu` is % of one core and `mb` is what Activity Monitor shows, over the app and, for React, its WebKit processes, which `open` picks out as the ones that came up with it. Drawing also costs `WindowServer`, which neither number holds.
+Then, once each: `open`, `place bot`, and `soak` (15 minutes). For idle: `node bench/load.mjs stop`, then `start` without `--busy`, and `open`, `place open1`, `cost idle`. Finish with `node bench/load.mjs stop` and `rm -r bench-react`.
+
+- `cpu` is % of one core and `mb` is what Activity Monitor shows, over the app and, for React, its WebKit processes, which `open` picks out as the ones that came up with it. Drawing also costs `WindowServer`, given apart as `windowServer`, and `others` is what the rest of the Mac spent meanwhile.
 - Memory here is `phys_footprint`, not Linux's PSS: compare the two apps on one machine, never one app across two.
-- React's flags can't be seeded on a Mac. If it draws snow (24 December on), turn Holiday mode off in Settings first; this app has it off.
 - **Not measured on a Mac:** launch, key to letter, and frame times. `run.mjs` and `xbench` need X11.

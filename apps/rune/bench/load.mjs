@@ -18,6 +18,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { benchEnv } from "./procs.mjs";
+
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
 const option = (name, or) => {
@@ -147,7 +149,11 @@ function seed() {
 async function settle() {
   const { version } = JSON.parse(fs.readFileSync(path.join(HERE, "../../desktop/src-tauri/tauri.conf.json"), "utf8"));
   const flags = { "dray.signInSkipped": "1", "dray.onboarded": "1" };
-  json(path.join(data, "rune-ui.json"), { ...flags, "ade.changelogSeen": version, "dray.holidayMode": false });
+  const mac = process.platform === "darwin";
+  // On a Mac either app's very first window is full screen. One frame for both, in physical pixels.
+  const frame = { x: 240, y: 100, width: 2400, height: 1600, maximized: false, fullscreen: false };
+  json(path.join(data, "rune-ui.json"), { ...flags, "ade.changelogSeen": version, "dray.holidayMode": false, "ade.autoUpdateAgents": false, ...(mac && { window: { ...frame, scale: 2 } }) });
+  if (mac) json(path.join(home, "Library/Application Support/com.yogesh.dray.bench/.window-state.json"), { main: { ...frame, prev_x: 0, prev_y: 0, visible: true, decorated: true } });
   Object.assign(flags, { "ade.changelogSeen": JSON.stringify(version), "dray.holidayMode": "false" });
   if (process.platform !== "linux") return;
   // Where WebKitGTK keeps the page's `localStorage`: text as UTF-16.
@@ -209,8 +215,7 @@ async function start() {
   }
   fs.rmSync(path.join(data, "serve-port"), { force: true });
   const log = fs.openSync(path.join(root, "server.log"), "a");
-  const env = { ...process.env, HOME: home, DRAY_HOME: data, DRAY_NO_ANALYTICS: "1", PATH: `${HERE}:${process.env.PATH}` };
-  for (const name of ["DRAY_SESSION_ID", "DRAY_ENDPOINT", "CLAUDE_CODE_OAUTH_TOKEN"]) delete env[name];
+  const env = benchEnv(root);
   const app = !path.basename(server).startsWith("dray-serve");
   const child = spawn(path.resolve(server), app ? ["--serve"] : ["--port", "0"], { env, detached: true, stdio: ["ignore", log, log] });
   fs.writeFileSync(pidFile, String(child.pid));
