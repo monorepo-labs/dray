@@ -59,7 +59,7 @@ pub use provisional::is_provisional;
 pub use questions::{OpenQuestion, Questions, card_questions};
 pub use seen::Looking;
 pub use send::images_of;
-pub use servers::LOCAL;
+pub use servers::{LOCAL, server_of as server_of_path};
 pub use terminals::{TermTab, Terminals};
 
 use servers::{Servers, server_of};
@@ -91,6 +91,8 @@ pub enum Read {
 
 #[derive(Default)]
 pub struct Store {
+    /// The other servers that keep a row's terminals apart by number.
+    pub numbering: HashSet<String>,
     pub link: Link,
     /// The active list. The settled one is read only once it is looked at.
     pub sessions: Vec<SessionIndexItem>,
@@ -150,7 +152,6 @@ pub struct Store {
     /// says why. This Mac is never in it: a call to it waits.
     pub offline: HashMap<String, String>,
     /// What the reader calls every other machine, by the id its paths carry.
-    /// The `machines` job fills it.
     pub machines: HashMap<String, String>,
     /// This machine has no network at all.
     pub no_network: bool,
@@ -317,12 +318,19 @@ impl Store {
         self.list_version += 1;
     }
 
-    /// Asks for one of the lists again.
+    /// Asks for one of the lists again, of every server that can answer now. The
+    /// rest are asked as they connect.
     pub fn read(&mut self, read: Read) {
-        self.read_from(LOCAL, read);
+        if let Read::Transcript(_) = read {
+            return self.read_from(LOCAL, read);
+        }
+        for server in self.servers.answering() {
+            self.read_from(&server, read.clone());
+        }
     }
 
-    pub(crate) fn read_from(&mut self, server: &str, read: Read) {
+    /// The same of `server` alone. A transcript is on its session's own.
+    pub fn read_from(&mut self, server: &str, read: Read) {
         let (cmd, args) = match &read {
             Read::Sessions => ("list_session_index_items", json!({ "archived": false })),
             Read::Settled => ("list_session_index_items", json!({ "archived": true })),
@@ -343,14 +351,21 @@ impl Store {
         };
         let (from, at) = (server.to_string(), self.clock);
         self.call_server(server.into(), cmd, args, move |store, reply| {
-            store.land_read(&from, &read, at, reply);
-            store.ask(Effect::Landed(read));
+            // Taken off the list, or turned off, while the read was out.
+            if !store.servers.shown(&from) {
+                return;
+            }
+            let ok = store.land_read(&from, &read, at, reply);
+            store.ask(Effect::Landed { from, read, ok });
         });
     }
 
-    fn land_read(&mut self, from: &str, read: &Read, at: u64, reply: effect::Reply) {
+    /// Whether there was an answer to land.
+    fn land_read(&mut self, from: &str, read: &Read, at: u64, reply: effect::Reply) -> bool {
         let list = match reply {
             Ok(list) => list,
+            // A server from before there were bots.
+            Err(e) if *read == Read::Bots && e.contains("unknown command") => json!([]),
             Err(e) => {
                 log::warn!("{read:?}: {e}");
                 // An offline machine has a notice of its own. Projects held from
@@ -366,7 +381,7 @@ impl Store {
                 if from == LOCAL && bare {
                     self.say(e);
                 }
-                return;
+                return false;
             }
         };
         match read {
@@ -379,10 +394,13 @@ impl Store {
                 }
             }
             Read::Bots => self.land_bots_of(from, list),
-            Read::Agents => return self.land_agents_of(from, list),
-            Read::Previews | Read::Transcript(_) => return self.land_previews(list),
+            Read::Agents => self.land_agents_of(from, list),
+            Read::Previews | Read::Transcript(_) => self.land_previews(list),
         }
-        self.read_from(from, Read::Previews);
+        if !matches!(read, Read::Agents | Read::Previews | Read::Transcript(_)) {
+            self.read_from(from, Read::Previews);
+        }
+        true
     }
 
     pub fn land_sessions(&mut self, reply: Value) {
@@ -397,7 +415,7 @@ impl Store {
     /// events leave a server on separate queues, so a row that moved here since
     /// stays: taken whole, the read brought a settled one back.
     fn land_list(&mut self, server: &str, settled: bool, reply: Value, at: u64) {
-        let Some(mut rows) = read::<Vec<SessionIndexItem>>("the session list", reply) else {
+        let Some(mut rows) = rows::<SessionIndexItem>("the session list", reply) else {
             return;
         };
         for row in &mut rows {
@@ -418,6 +436,9 @@ impl Store {
             }
         }
         rows.retain(|i| !self.moved_since(&i.session_id, at));
+        // Another machine's share waits for this one's, or the side would open
+        // on half of it.
+        let early = settled && server != LOCAL && self.settled.is_none();
         let held = match settled {
             true => self
                 .settled
@@ -426,12 +447,14 @@ impl Store {
             false => std::mem::take(&mut self.sessions),
         };
         let stays = |i: &SessionIndexItem| server_of(&i.cwd) != server || self.moved_since(&i.session_id, at);
-        rows.extend(held.into_iter().filter(stays));
+        let held = held.into_iter().filter(stays);
+        let rows = beside(server, rows, held);
         match settled {
+            true if early => self.put_away = rows,
             true => self.settled = Some(rows),
             false => {
                 self.sessions = rows;
-                self.listed = true;
+                self.listed |= server == LOCAL;
             }
         }
         self.list_version += 1;
@@ -486,7 +509,8 @@ impl Store {
         self.read_from(server, Read::Agents);
     }
 
-    fn land_agents_of(&mut self, server: &str, reply: Value) {
+    /// What `server` said of the agents it can run.
+    pub fn land_agents_of(&mut self, server: &str, reply: Value) {
         self.note_acp_agents(server, &reply);
         let Some(agents) = read("the agents", reply) else {
             return;
@@ -495,6 +519,16 @@ impl Store {
             LOCAL => self.agents = Some(agents),
             _ => drop(self.other_agents.insert(server.into(), agents)),
         }
+    }
+
+    /// `server`'s rows on one side, those of a settled side not read yet too.
+    pub fn rows_of(&self, server: &str, settled: bool) -> Vec<SessionIndexItem> {
+        let side = match settled {
+            true => self.settled.as_ref().unwrap_or(&self.put_away),
+            false => &self.sessions,
+        };
+        let mine = side.iter().filter(|i| server_of(&i.cwd) == server);
+        mine.cloned().collect()
     }
 
     /// The reader has seen it: a finished turn's mark comes off at once, ahead
@@ -580,6 +614,23 @@ impl Store {
         }
     }
 
+    /// A session's entry, on either side, the settled one read or not.
+    pub fn anywhere(&self, id: &str) -> Option<&SessionIndexItem> {
+        let away = || self.put_away.iter().find(|i| i.session_id == id);
+        self.listed_item(id).or_else(away)
+    }
+
+    /// Changes how a session's entry is drawn, moving it to the list that says.
+    pub fn redraw(&mut self, id: &str, change: impl Fn(&mut SessionIndexItem)) {
+        let Some(item) = self.anywhere(id) else { return };
+        let mut next = item.clone();
+        change(&mut next);
+        match next.archived == item.archived {
+            true => self.patch(id, change),
+            false => self.place(next),
+        }
+    }
+
     /// Changes a session's entry everywhere it is held.
     pub(crate) fn patch(&mut self, id: &str, change: impl Fn(&mut SessionIndexItem)) {
         let open = self.chats.get_mut(id).and_then(|c| c.item.as_mut());
@@ -599,6 +650,22 @@ pub fn request_of(event: &AgentEvent) -> Option<&str> {
         P::PermissionRequested { request_id, .. } | P::QuestionsAsked { request_id, .. } => Some(request_id),
         _ => None,
     }
+}
+
+/// `server`'s fresh `rows` with the others' `held`. This machine's stay first.
+fn beside<T>(server: &str, rows: Vec<T>, held: impl Iterator<Item = T>) -> Vec<T> {
+    if server == LOCAL {
+        rows.into_iter().chain(held).collect()
+    } else {
+        held.chain(rows).collect()
+    }
+}
+
+/// A list without the entries this build can't read: one row from a newer
+/// server never costs the rest.
+pub(crate) fn rows<T: DeserializeOwned>(what: &str, reply: Value) -> Option<Vec<T>> {
+    let list = read::<Vec<Value>>(what, reply)?;
+    Some(list.into_iter().filter_map(|row| read(what, row)).collect())
 }
 
 pub(crate) fn read<T: DeserializeOwned>(what: &str, value: Value) -> Option<T> {

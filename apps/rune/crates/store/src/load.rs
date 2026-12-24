@@ -186,7 +186,11 @@ impl Store {
 
     fn land_tail(&mut self, id: &str, ticket: u64, touch: bool, at: u64, reply: Reply) {
         self.fold_tail(id, ticket, touch, at, reply);
-        self.ask(crate::Effect::Landed(crate::Read::Transcript(id.into())));
+        self.ask(crate::Effect::Landed {
+            from: self.servers.of(id).into(),
+            read: crate::Read::Transcript(id.into()),
+            ok: true,
+        });
     }
 
     fn fold_tail(&mut self, id: &str, ticket: u64, touch: bool, at: u64, reply: Reply) {

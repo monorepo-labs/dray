@@ -161,7 +161,7 @@ pub fn run(
             Effect::Remember(key, value) => told.push(format!("remember {key} {value}")),
             Effect::Done(_, went) => told.push(format!("done {went}")),
             Effect::CleanupFailed { title, why, .. } => told.push(format!("cleanup of {title}: {why}")),
-            Effect::Landed(_)
+            Effect::Landed { .. }
             | Effect::Cancel(_)
             | Effect::GiveBack(_)
             | Effect::Sent(_)

@@ -29,7 +29,7 @@ pub(crate) struct Seen {
     kept_unread: Option<String>,
     hidden: bool,
     /// The open chats each connected server was last told of, `None` until it is.
-    told: HashMap<ServerId, Option<Vec<String>>>,
+    pub(crate) told: HashMap<ServerId, Option<Vec<String>>>,
 }
 
 impl Store {
