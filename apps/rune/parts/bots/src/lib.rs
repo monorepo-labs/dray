@@ -1,11 +1,40 @@
-//! Making and editing a bot.
-//!
-//! A stand-in. PARTS.md, "bots", says what goes here.
+//! Making a bot, editing one, and asking before one is deleted
+//! (`NewBotDialog.tsx`, and what `App.tsx` does around it).
 
-use rune::El;
-use ui_base::{App, Page, Part, Place, stand_in};
+mod form;
+mod pick;
+mod server;
+mod stance;
+#[cfg(test)]
+mod tests;
+mod view;
+
+use rune::{El, Tx, el};
+use serde_json::{Value, json};
+use ui_base::cloud::server_of_path;
+use ui_base::dray_core::bots::Bot;
+use ui_base::store::Read;
+use ui_base::{Action, App, Page, Part, Place, error_text};
+
+pub use form::{Form, SignIn};
+pub use server::{CLOUD, said};
 
 pub struct Bots;
+
+/// What the dialogs hold. Public for the snapshots, which put it in odd states.
+#[derive(Default)]
+pub struct State {
+    pub form: Option<Form>,
+    /// The bot whose delete is being asked about.
+    pub deleting: Option<Bot>,
+    /// One just deleted, until the list without it lands.
+    deleted: Option<String>,
+    /// One that moved server, opened once its chat there is listed.
+    moved: Option<Bot>,
+    /// Whether Cloud is offered. Nothing in the app turns it on until `machines`
+    /// is in: its checkout takes real money, and no bot could be made there yet.
+    pub cloud: bool,
+}
 
 impl Part for Bots {
     fn id(&self) -> &'static str {
@@ -13,6 +42,88 @@ impl Part for Bots {
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
-        matches!(place, Place::Page(Page::NewBot)).then(|| stand_in(app.look(), "New bot"))
+        match place {
+            // The dialog is up over the new-task page, which is a place of its own.
+            Place::Page(Page::NewBot) => app.draw(Place::Page(Page::NewTask)),
+            Place::Overlay => {
+                view::float(app);
+                // The sidebar's row sets the page, and only a handler can open the form.
+                (app.nav.page == Page::NewBot).then(|| el().key("bot-form/ask").on_mount(form::open_new))
+            }
+            _ => None,
+        }
+    }
+
+    fn event(&self, _name: &str, _payload: &Value, app: &mut App, tx: &mut Tx) {
+        after_delete(app, tx);
+        open_moved(app, tx);
+    }
+
+    fn landed(&self, _read: &Read, app: &mut App, tx: &mut Tx) {
+        after_delete(app, tx);
+        open_moved(app, tx);
+    }
+
+    fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
+        let bot = |id: &str| app.store.bots.iter().find(|b| b.id == id).cloned();
+        match action {
+            Action::Go(Page::NewBot) => form::open_new(app, tx),
+            Action::EditBot(id) => {
+                if let Some(bot) = bot(id) {
+                    form::open_edit(app, bot);
+                }
+            }
+            Action::DeleteBot(id) => {
+                let bot = bot(id);
+                app.part_mut::<State>().deleting = bot;
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+/// Deletes the bot being asked about. The server settles its open chat itself.
+fn delete(app: &mut App, tx: &mut Tx) {
+    let Some(bot) = app.part_mut::<State>().deleting.take() else {
+        return;
+    };
+    let at = server_of_path(&bot.path).to_string();
+    let args = json!({ "id": bot.id });
+    server::call(app, &at.clone(), "delete_bot", args, tx, move |app, reply, tx| {
+        if let Err(e) = reply {
+            app.act(Action::Notice(error_text(&e)), tx);
+        }
+        server::refresh_bots(app, &at, tx, |app, tx| {
+            app.part_mut::<State>().deleted = Some(bot.id);
+            after_delete(app, tx);
+        });
+    });
+}
+
+/// After a delete, the first bot left, else the new-task page. Once the list
+/// without it has landed, so the bot opened is one still here.
+fn after_delete(app: &mut App, tx: &mut Tx) {
+    let deleted = app.part::<State>().and_then(|s| s.deleted.as_ref());
+    if !deleted.is_some_and(|id| app.store.bots.iter().all(|b| b.id != *id)) {
+        return;
+    }
+    app.part_mut::<State>().deleted = None;
+    let next = match app.store.bots.first() {
+        Some(first) => Action::OpenBot(first.id.clone()),
+        None => Action::Go(Page::NewTask),
+    };
+    app.act(next, tx);
+}
+
+/// Opens a moved bot once its chat is listed on the new server, so the reader
+/// lands on that rather than on an empty composer.
+fn open_moved(app: &mut App, tx: &mut Tx) {
+    let moved = app.part::<State>().and_then(|s| s.moved.as_ref());
+    let here = moved.and_then(|m| app.store.bots.iter().find(|b| b.id == m.id));
+    let listed = here.filter(|b| app.store.bot_session(b).is_some());
+    if let Some(id) = listed.map(|b| b.id.clone()) {
+        app.part_mut::<State>().moved = None;
+        app.act(Action::OpenBot(id), tx);
     }
 }
