@@ -22,9 +22,12 @@
 //! Main thread only, like every GTK call.
 
 use super::APP;
+use gtk::glib;
 use gtk::prelude::*;
-use std::os::raw::{c_int, c_uint, c_ulong};
+use std::ffi::CStr;
+use std::os::raw::{c_int, c_uchar, c_uint, c_ulong};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use tauri::Manager;
 use x11::xlib;
 
@@ -393,4 +396,62 @@ pub(super) fn focus_app() {
     with_display(|h| unsafe {
         xlib::XSetInputFocus(h.display, h.window, xlib::RevertToParent, xlib::CurrentTime);
     });
+}
+
+/// Ties the question a page is about to ask to the main window, once CEF has
+/// opened it. CEF gives that window no owner, so the window manager takes it
+/// for another app's: a click on Dray raised Dray over it, and a page waiting
+/// on "Leave site?" hung with nothing to answer. Nothing reports the window,
+/// so it is the one of ours that was not there before.
+pub(super) fn own_next_dialog() {
+    let before = toplevels();
+    let mut tries = 100;
+    glib::timeout_add_local(Duration::from_millis(50), move || {
+        tries -= 1;
+        let Some(dialog) = toplevels().into_iter().find(|w| !before.contains(w)) else {
+            return if tries > 0 { glib::ControlFlow::Continue } else { glib::ControlFlow::Break };
+        };
+        with_display(|h| unsafe {
+            xlib::XSetTransientForHint(h.display, dialog, h.window);
+        });
+        glib::ControlFlow::Break
+    });
+}
+
+/// This process's own windows, as the window manager lists them.
+fn toplevels() -> Vec<xlib::Window> {
+    with_display(|h| unsafe {
+        let mut windows = longs(h.display, xlib::XDefaultRootWindow(h.display), c"_NET_CLIENT_LIST");
+        windows.retain(|&w| longs(h.display, w, c"_NET_WM_PID").first() == Some(&(std::process::id() as c_ulong)));
+        windows
+    })
+    .unwrap_or_default()
+}
+
+/// A window's 32-bit property, empty where it has none.
+unsafe fn longs(display: *mut xlib::Display, window: xlib::Window, name: &CStr) -> Vec<c_ulong> {
+    let atom = xlib::XInternAtom(display, name.as_ptr(), xlib::False);
+    let (mut kind, mut format, mut count, mut left) = (0, 0, 0, 0);
+    let mut data: *mut c_uchar = std::ptr::null_mut();
+    let read = xlib::XGetWindowProperty(
+        display,
+        window,
+        atom,
+        0,
+        4096,
+        xlib::False,
+        xlib::AnyPropertyType as c_ulong,
+        &mut kind,
+        &mut format,
+        &mut count,
+        &mut left,
+        &mut data,
+    );
+    if read != xlib::Success as c_int || data.is_null() {
+        return Vec::new();
+    }
+    // Xlib hands 32-bit items over as C longs, 64 bits here.
+    let out = if format == 32 { std::slice::from_raw_parts(data.cast(), count as usize).to_vec() } else { Vec::new() };
+    xlib::XFree(data.cast());
+    out
 }
