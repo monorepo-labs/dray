@@ -9,15 +9,19 @@
 mod button;
 mod dialog;
 mod field;
+mod frame;
 mod list;
 mod menu;
+mod radio;
 mod tabs;
 
 pub use button::{Button, Size, Variant};
 pub use dialog::Dialog;
 pub use field::{input, kbd, spinner, switch};
+pub use frame::{CONTROLS_TRAIL, tall_sheet, window_controls};
 pub use list::{divider, empty, group_header, list_row};
 pub use menu::{At, Entry, Item, Menu};
+pub use radio::segmented_radio;
 pub use tabs::{segmented, tab_button};
 
 use rune::{Color, El, HelpLook, Side, el};
@@ -86,6 +90,7 @@ const fn drop(y: f32, blur: f32, spread: f32, alpha: f32) -> rune::Shadow {
 }
 
 /// Tailwind's own, for the few places React names them rather than a token.
+pub const SHADOW_2XS: [rune::Shadow; 1] = [drop(1.0, 0.0, 0.0, 0.05)];
 pub const SHADOW_XS: [rune::Shadow; 1] = [drop(1.0, 2.0, 0.0, 0.05)];
 pub const SHADOW_MD: [rune::Shadow; 2] = [drop(4.0, 6.0, -1.0, 0.1), drop(2.0, 4.0, -2.0, 0.1)];
 

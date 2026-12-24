@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use rune::{Color, El, Icon, Key, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune::{Align, Color, El, Icon, Key, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
 use ui_icons::lucide;
 use ui_theme::{fade, radius, type_};
 
@@ -22,12 +22,16 @@ pub enum Entry<S: 'static> {
     Item(Item<S>),
     Label(String),
     Separator,
+    /// An inset dotted rule, between two kinds of answer in one list.
+    Dotted,
 }
 
 pub struct Item<S: 'static> {
     label: String,
     icon: Option<&'static Icon>,
+    leading: Option<El>,
     hint: Option<String>,
+    trailing: Option<El>,
     checked: Option<bool>,
     danger: bool,
     disabled: bool,
@@ -41,7 +45,9 @@ impl<S: 'static> Item<S> {
         Item {
             label: label.into(),
             icon: None,
+            leading: None,
             hint: None,
+            trailing: None,
             checked: None,
             danger: false,
             disabled: false,
@@ -53,6 +59,18 @@ impl<S: 'static> Item<S> {
 
     pub fn icon(mut self, icon: &'static Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// What stands where the icon does, for one that is a picture.
+    pub fn leading(mut self, e: El) -> Self {
+        self.leading = Some(e);
+        self
+    }
+
+    /// Last on the row, for a mark `checked` does not draw.
+    pub fn trailing(mut self, e: El) -> Self {
+        self.trailing = Some(e);
         self
     }
 
@@ -107,12 +125,17 @@ impl<S: 'static> From<Item<S>> for Entry<S> {
 pub struct Menu<S: 'static> {
     key: String,
     at: At,
+    align: Align,
     width: Option<f32>,
+    least: f32,
     font: TextStyle,
     entries: Vec<Entry<S>>,
     sub: Option<String>,
     on_sub: Option<Rc<dyn Fn(&mut S, Option<String>)>>,
 }
+
+/// `min-w-32`.
+const LEAST: f32 = 128.0;
 
 const TEXT: TextStyle = TextStyle {
     line_height: 20.0,
@@ -124,7 +147,9 @@ impl<S: 'static> Menu<S> {
         Menu {
             key: key.into(),
             at,
+            align: Align::Start,
             width: None,
+            least: LEAST,
             font: TEXT,
             entries,
             sub: None,
@@ -134,6 +159,18 @@ impl<S: 'static> Menu<S> {
 
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
+        self
+    }
+
+    /// As wide as its longest row, with no least width.
+    pub fn hug(mut self) -> Self {
+        self.least = 0.0;
+        self
+    }
+
+    /// Lined up with the end of what it hangs off, not the start.
+    pub fn align_end(mut self) -> Self {
+        self.align = Align::End;
         self
     }
 
@@ -157,7 +194,7 @@ impl<S: 'static> Menu<S> {
             close: close.clone(),
             on_sub: self.on_sub,
         };
-        let (surface, sub) = rows.surface(&self.key, self.entries, self.width, self.sub.as_deref());
+        let (surface, sub) = rows.surface(&self.key, self.entries, self.width, self.least, self.sub.as_deref());
 
         layer.push(
             el().key(format!("{}/scrim", self.key))
@@ -173,7 +210,7 @@ impl<S: 'static> Menu<S> {
         let surface = match self.at {
             At::Key(anchor, side) => surface
                 .focus_return(&anchor)
-                .anchored_fit(anchor, side, rune::Align::Start, 4.0),
+                .anchored_fit(anchor, side, self.align, 4.0),
             At::Point(x, y) => surface.anchored_rect_fit([x, y, 0.0, 0.0], Side::Bottom, rune::Align::Start, 0.0),
         };
         layer.push(surface.children(sub));
@@ -189,17 +226,26 @@ struct Rows<'a, S: 'static> {
 
 impl<S: 'static> Rows<'_, S> {
     /// The menu, and the submenu open off one of its rows.
-    fn surface(&self, key: &str, entries: Vec<Entry<S>>, width: Option<f32>, open: Option<&str>) -> (El, Option<El>) {
+    fn surface(
+        &self,
+        key: &str,
+        entries: Vec<Entry<S>>,
+        width: Option<f32>,
+        least: f32,
+        open: Option<&str>,
+    ) -> (El, Option<El>) {
         let c = &self.look.c;
         let mut list = col()
             .key(key)
             .role("menu")
             .focus_group()
-            .min_w(width.unwrap_or(128.0))
+            .min_w(width.unwrap_or(least))
             .padding(4.0);
         if let Some(width) = width {
             list = list.w(width);
         }
+        // Named, or the menu keeps the focus itself and the arrows never reach a row.
+        let first = entries.iter().position(|e| matches!(e, Entry::Item(i) if !i.disabled));
         let mut sub = None;
         for (i, entry) in entries.into_iter().enumerate() {
             list = list.child(match entry {
@@ -211,6 +257,15 @@ impl<S: 'static> Rows<'_, S> {
                     .mb(4.0)
                     .fill(c.border)
                     .role("separator"),
+                Entry::Dotted => el()
+                    .h(1.0)
+                    .ml(8.0)
+                    .mr(8.0)
+                    .mt(4.0)
+                    .mb(4.0)
+                    .border_sides([1.0, 0.0, 0.0, 0.0], fade(c.border, 0.8))
+                    .border_dash(1.0, 1.0)
+                    .role("separator"),
                 Entry::Label(label) => row()
                     .px(6.0)
                     .py(4.0)
@@ -221,10 +276,11 @@ impl<S: 'static> Rows<'_, S> {
                     let has_sub = !entries.is_empty();
                     let is_open = has_sub && open == Some(item.label.as_str());
                     if is_open {
-                        let (surface, _) = self.surface(&format!("{row_key}/sub"), entries, None, None);
+                        let (surface, _) = self.surface(&format!("{row_key}/sub"), entries, None, LEAST, None);
                         sub = Some(surface.anchored_fit(&row_key, Side::Right, rune::Align::Start, 0.0));
                     }
-                    self.row(row_key, item, has_sub, is_open)
+                    let row = self.row(row_key, item, has_sub, is_open);
+                    if Some(i) == first { row.autofocus() } else { row }
                 }
             });
         }
@@ -254,6 +310,7 @@ impl<S: 'static> Rows<'_, S> {
             .radius(radius::MD)
             .fill(if open { lit } else { Color::TRANSPARENT })
             .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
+            .children(item.leading)
             .child(text(item.label.clone()).font(self.font).color(ink).truncate())
             .child(crate::grow());
         if let Some(hint) = item.hint {
@@ -265,6 +322,7 @@ impl<S: 'static> Rows<'_, S> {
         if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
         }
+        e = e.children(item.trailing);
         let mut wired = headless::MenuItem::new(&key, item.label.clone())
             .disabled(item.disabled)
             .visual(e);
