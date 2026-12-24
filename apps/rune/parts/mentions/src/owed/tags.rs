@@ -8,6 +8,8 @@ use std::collections::{HashMap, HashSet};
 use dray_core::issues::parse_identifier;
 use dray_core::store::SessionIndexItem;
 
+use super::runs::{Runs, is_id, plain};
+
 /// The token the caret is in, whole, and what follows its mark.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Span {
@@ -71,18 +73,18 @@ fn quoted_span(text: &str, caret: usize) -> Option<Span> {
     None
 }
 
-/// Where the quoted mention opening at `at` ends, past its closing quote.
-fn quoted_end(text: &str, at: usize) -> Option<usize> {
-    let inner = &text[at + 2..];
-    let mut escaped = false;
-    for (i, c) in inner.char_indices() {
-        match c {
-            '\n' => return None,
-            '"' if !escaped => return (i > 0).then_some(at + 2 + i + 1),
-            _ => escaped = c == '\\',
+/// Where the quoted mention opening at `at` ends, past its closing quote. An escaped
+/// quote is the last resort for one: a path may end in a backslash.
+pub(super) fn quoted_end(text: &str, at: usize) -> Option<usize> {
+    let inner = text[at + 2..].split('\n').next().filter(|i| !i.starts_with('"'))?;
+    let mut last = None;
+    for (i, _) in inner.match_indices('"').filter(|(i, _)| *i > 0) {
+        last = Some(at + 2 + i + 1);
+        if !inner[..i].ends_with('\\') {
+            break;
         }
     }
-    None
+    last
 }
 
 /// `path` as a mention, quoted where a bare one would stop short of its end.
@@ -119,13 +121,7 @@ fn without_ids(text: &str) -> String {
     while let Some(at) = rest.find(" (") {
         let (before, tail) = rest.split_at(at);
         out.push_str(before);
-        let id = tail.get(2..38).filter(|_| tail[38..].starts_with(')'));
-        let is_id = id.is_some_and(|id| {
-            id.char_indices().all(|(i, c)| match i {
-                8 | 13 | 18 | 23 => c == '-',
-                _ => c.is_ascii_hexdigit(),
-            })
-        });
+        let is_id = is_id(&tail[2..]);
         let taken = if is_id { 39 } else { 2 };
         if !is_id {
             out.push_str(&tail[..2]);
@@ -178,7 +174,7 @@ pub fn ambiguous_titles<'a>(sessions: &[&'a SessionIndexItem]) -> HashSet<&'a st
         .collect()
 }
 
-const OPENERS: &[char] = &['(', '[', '"', '\''];
+pub(super) const OPENERS: &[char] = &['(', '[', '"', '\''];
 
 pub fn issue_span(text: &str, caret: usize) -> Option<Span> {
     marked(text, caret, '#', OPENERS)
@@ -253,31 +249,42 @@ pub fn remember_title(identifier: &str, title: &str) {
 /// The issue tags in `text`, each with the title this app wrote after it.
 pub fn issue_tags(text: &str) -> Vec<Tag> {
     let mut tags = Vec::new();
-    let mut from = 0;
-    while let Some(at) = text[from..].find(|c: char| !c.is_whitespace()).map(|i| from + i) {
-        let end = text[at..].find(char::is_whitespace).map_or(text.len(), |i| at + i);
-        from = end;
-        let token = text[at..end].trim_start_matches(OPENERS);
-        let start = end - token.len();
-        let Some(length) = token.strip_prefix('#').and_then(parse_identifier).map(|id| id.len()) else {
-            continue;
-        };
-        let stop = start + 1 + length;
-        let identifier = &text[start + 1..stop];
-        let title = TITLES.with_borrow(|t| t.get(identifier).cloned());
-        let titled = title.and_then(|title| {
-            let rest = text[stop..].strip_prefix(' ')?.strip_prefix(title.as_str())?;
-            let ends = !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-            ends.then(|| text.len() - rest.len())
-        });
-        from = titled.unwrap_or(end);
-        tags.push(Tag {
-            identifier: identifier.to_lowercase(),
-            start,
-            end: titled.unwrap_or(stop),
-        });
+    let mut runs = Runs::default();
+    let mut at = 0;
+    while let Some(c) = text[at..].chars().next() {
+        if let Some(end) = runs.end(text, at) {
+            at = end;
+        } else if let Some(tag) = tag_at(text, at) {
+            at = tag.end;
+            tags.push(tag);
+        } else {
+            at += c.len_utf8();
+        }
     }
     tags
+}
+
+fn tag_at(text: &str, start: usize) -> Option<Tag> {
+    let token = text[start..].strip_prefix('#')?;
+    let opens = text[..start].trim_end_matches(OPENERS);
+    if opens.chars().next_back().is_some_and(|c| !c.is_whitespace()) {
+        return None;
+    }
+    let token = token.split(char::is_whitespace).next()?;
+    let stop = start + 1 + parse_identifier(token)?.len();
+    let identifier = &text[start + 1..stop];
+    let title = TITLES.with_borrow(|t| t.get(identifier).cloned());
+    let titled = title.and_then(|title| {
+        let rest = text[stop..].strip_prefix(' ')?.strip_prefix(title.as_str())?;
+        let ends = !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        let end = text.len() - rest.len();
+        (ends && plain(text, stop + 1..end)).then_some(end)
+    });
+    Some(Tag {
+        identifier: identifier.to_lowercase(),
+        start,
+        end: titled.unwrap_or(stop),
+    })
 }
 
 #[cfg(test)]

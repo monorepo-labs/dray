@@ -20,6 +20,7 @@ mod rows;
 mod tests;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use rune::{El, KeyEvent, Live, Tx};
@@ -36,8 +37,9 @@ pub(crate) type Composer = Option<String>;
 /// Everything this part remembers.
 #[derive(Default)]
 pub(crate) struct Held {
+    /// The composer last typed in, alone: another coming on starts afresh, as
+    /// React's one composer does when it changes task.
     composers: HashMap<Composer, Typed>,
-    /// The composer last typed in. Another coming on starts with nothing dismissed.
     last: Option<Composer>,
     pub commands: listing::Commands,
     pub issues: Cache,
@@ -93,6 +95,12 @@ impl Held {
     }
 }
 
+/// A number for one read, so an answer to an older one is known for it.
+pub(crate) fn round() -> u64 {
+    static ROUND: AtomicU64 = AtomicU64::new(1);
+    ROUND.fetch_add(1, Ordering::Relaxed)
+}
+
 /// Runs `f` after `wait`, or now where nothing keeps time, as in a snapshot.
 pub(crate) fn later(app: &mut App, wait: Duration, f: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
     match app.handle() {
@@ -112,7 +120,9 @@ impl Part for Mentions {
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
-        let Place::ComposerMenu(session) = place else { return None };
+        let Place::ComposerMenu(session) = place else {
+            return None;
+        };
         rows::draw(app, &session.map(String::from))
     }
 

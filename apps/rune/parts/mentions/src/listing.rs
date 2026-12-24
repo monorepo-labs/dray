@@ -8,15 +8,15 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use dray_core::harness::Harness;
-use ui_text::slash::SlashCommand;
 use rune::Tx;
 use serde::Deserialize;
 use ui_base::{App, Page, Typing, Value, error_text, json};
+use ui_text::slash::SlashCommand;
 
 use crate::menu::{self, Token};
 use crate::owed::issues::{self, Query};
 use crate::owed::{prs, tags, trackers};
-use crate::{Composer, Held, later, repo_menu};
+use crate::{Composer, Held, later, repo_menu, round};
 
 const FILES: usize = 25;
 /// Between keystrokes, once there is a list to look at.
@@ -65,8 +65,9 @@ pub fn set_lists_prs(app: &mut App, prs: bool, tx: &mut Tx) {
         return;
     }
     app.prefs.set(KIND, if prs { "prs" } else { "issues" });
-    let held = app.part_mut::<Held>();
-    held.composers.values_mut().for_each(|t| t.active = 0);
+    if let Some(at) = app.part_mut::<Held>().last.clone() {
+        menu::set_active(app, &at, 0, tx);
+    }
     sync_all(app, tx);
 }
 
@@ -81,15 +82,17 @@ pub fn typed(app: &mut App, typing: Typing, tx: &mut Tx) {
     let at = typing.session.clone();
     let token = menu::token(&typing.text, typing.caret);
     let held = app.part_mut::<Held>();
-    let switched = held.last.as_ref() != Some(&at);
-    held.last = Some(at.clone());
+    if held.last.as_ref() != Some(&at) {
+        held.composers.clear();
+        held.last = Some(at.clone());
+    }
 
     let typed = held.typed(&at);
     let slash = |t: &Option<Token>| match t {
         Some(Token::Slash(span)) => Some(span.start),
         _ => None,
     };
-    if switched || token.is_none() || slash(&token) != slash(&typed.token) {
+    if token.is_none() || slash(&token) != slash(&typed.token) {
         typed.dismissed = false;
     }
     let query = |t: &Option<Token>| t.as_ref().map(|t| (std::mem::discriminant(t), t.query().to_string()));
@@ -204,8 +207,8 @@ fn search_files(app: &mut App, at: &Composer, asked: Option<(String, String)>) {
         return;
     }
     files.asked = asked.clone();
-    files.round += 1;
-    let round = files.round;
+    let round = round();
+    files.round = round;
     let Some((cwd, query)) = asked else {
         files.rows.clear();
         files.showing = false;
@@ -246,7 +249,9 @@ fn land_files(app: &mut App, at: &Composer, round: u64, reply: ui_base::Reply) {
 /// The repository a `#` lists: the folder's own, or a bot's pick, since its
 /// folder has no remote. `None` while it is being asked for.
 pub fn repo(app: &mut App, typing: &Typing) -> Option<Option<String>> {
-    let Some(cwd) = typing.cwd.clone() else { return Some(None) };
+    let Some(cwd) = typing.cwd.clone() else {
+        return Some(None);
+    };
     if bots_folder(app, typing).is_some() {
         return repo_menu::picked(app, &cwd);
     }
@@ -269,7 +274,7 @@ pub fn repo(app: &mut App, typing: &Typing) -> Option<Option<String>> {
 /// Reads which repositories there are each time a bot's `#` opens.
 fn ask_bot_repos(app: &mut App, at: &Composer, folder: &str, open: bool) {
     let asked = &mut app.part_mut::<Held>().typed(at).asked_repos;
-    if asked.as_deref() == Some(folder).filter(|_| open) {
+    if asked.as_deref() == open.then_some(folder) {
         return;
     }
     *asked = open.then(|| folder.to_string());
@@ -280,7 +285,10 @@ fn ask_bot_repos(app: &mut App, at: &Composer, folder: &str, open: bool) {
     app.call("list_issue_filters", args, |app, reply, tx| {
         let ids = |filters: Value| -> Vec<String> {
             let teams = filters["teams"].as_array().cloned().unwrap_or_default();
-            teams.iter().filter_map(|t| t["id"].as_str().map(String::from)).collect()
+            teams
+                .iter()
+                .filter_map(|t| t["id"].as_str().map(String::from))
+                .collect()
         };
         let held = app.part_mut::<Held>();
         match reply {
@@ -296,17 +304,21 @@ fn watch_prs(app: &mut App, at: &Composer, slug: Option<String>) {
     if watching.as_ref().map(|(slug, _)| slug) == slug.as_ref() {
         return;
     }
-    // A number of its own, so a poll left over from an earlier look at the same
-    // repository ends rather than running beside this one.
-    static ROUND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let round = ROUND.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // A poll left over from an earlier look at the same repository ends rather
+    // than running beside this one.
+    let round = round();
     *watching = slug.clone().map(|slug| (slug, round));
     let Some(slug) = slug else { return };
     let at = at.clone();
-    let wanted = move |app: &App| {
-        let typed = app.part::<Held>().and_then(|h| h.at(&at));
-        let ours = typed.and_then(|t| t.watching.as_ref()).is_some_and(|(_, r)| *r == round);
-        ours && on_screen(app, &at)
+    let wanted = move |app: &mut App| {
+        let seen = on_screen(app, &at);
+        let watching = &mut app.part_mut::<Held>().typed(&at).watching;
+        let ours = watching.as_ref().is_some_and(|(_, r)| *r == round);
+        if ours && !seen {
+            // Coming back starts another.
+            *watching = None;
+        }
+        ours && seen
     };
     prs::watch(app, slug, wanted);
 }

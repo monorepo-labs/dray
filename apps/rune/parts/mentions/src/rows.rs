@@ -4,7 +4,7 @@ use dray_core::store::SessionIndexItem;
 use rune::{Color, El, PointerEvent, TextStyle, Tx, icon, row, text};
 use ui_base::faces::{Avatar, Mood, bot_face};
 use ui_base::icons::lucide;
-use ui_base::kit::{grow, kbd};
+use ui_base::kit::kbd;
 use ui_base::theme::Theme;
 use ui_base::{App, Shortcut, fade, keycaps, type_};
 
@@ -36,14 +36,23 @@ pub fn draw<'a>(app: &'a App, at: &Composer) -> Option<El> {
     let one = |rows| vec![Group { label: None, rows }];
     let (label, groups) = match rows {
         Rows::Commands(groups) => {
-            let group = |g: ui_text::slash::CommandGroup| Group {
-                label: g.label,
-                rows: g.items.into_iter().map(|c| boxed(move |ink| command(look, c, ink))).collect(),
-            };
-            ("Slash commands", groups.into_iter().map(group).collect())
+            fn group<'a>(look: &'a Theme, g: ui_text::slash::CommandGroup<'a>) -> Group<'a> {
+                let row = |c| boxed(move |ink| command(look, c, ink));
+                Group {
+                    label: g.label,
+                    rows: g.items.into_iter().map(row).collect(),
+                }
+            }
+            ("Slash commands", groups.into_iter().map(|g| group(look, g)).collect())
         }
-        Rows::Files(rows) => ("Files", one(rows.iter().map(|f| boxed(move |ink| file(look, f, ink))).collect())),
-        Rows::Bots(rows) => ("Bots", one(rows.into_iter().map(|b| boxed(move |ink| bot(look, b, ink))).collect())),
+        Rows::Files(rows) => (
+            "Files",
+            one(rows.iter().map(|f| boxed(move |ink| file(look, f, ink))).collect()),
+        ),
+        Rows::Bots(rows) => (
+            "Bots",
+            one(rows.into_iter().map(|b| boxed(move |ink| bot(look, b, ink))).collect()),
+        ),
         Rows::Tasks { rows, faces } => {
             let twins = ambiguous_titles(&rows);
             let task = |s: &'a SessionIndexItem| {
@@ -69,7 +78,16 @@ pub fn draw<'a>(app: &'a App, at: &Composer) -> Option<El> {
             let row = |(pr, id): (&'a dray_core::github::PrMark, String)| {
                 let title = pr.listing.as_ref().map_or("", |l| &l.title);
                 let trailing = check(&id).into_iter().collect();
-                boxed(move |ink| numbered(look, icons::pull(look, pr), &format!("#{}", pr.number), title, trailing, ink))
+                boxed(move |ink| {
+                    numbered(
+                        look,
+                        icons::pull(look, pr),
+                        &format!("#{}", pr.number),
+                        title,
+                        trailing,
+                        ink,
+                    )
+                })
             };
             ("Pull requests", one(rows.into_iter().map(row).collect()))
         }
@@ -132,10 +150,7 @@ fn command(look: &Theme, c: &ui_text::slash::SlashCommand, ink: Color) -> Vec<El
 }
 
 fn file(look: &Theme, f: &listing::FileRow, ink: Color) -> Vec<El> {
-    let mut row = vec![
-        icons::file(look, &f.path),
-        text(f.name.clone()).font(MEDIUM).color(ink),
-    ];
+    let mut row = vec![icons::file(look, &f.path), text(f.name.clone()).font(MEDIUM).color(ink)];
     row.extend((!f.dir.is_empty()).then(|| muted(look, &f.dir)));
     row
 }
@@ -163,9 +178,15 @@ fn branch_of(s: &SessionIndexItem) -> Option<&String> {
 fn task(look: &Theme, s: &SessionIndexItem, faces: bool, branch: Option<&String>, ink: Color) -> Vec<El> {
     let face = || bot_face(look, &Avatar::seeded(&s.session_id), 16.0, Mood::Idle);
     let mut row: Vec<El> = faces.then(face).into_iter().collect();
-    row.push(text(s.title.clone()).font(type_::UI).color(ink).truncate().shrink());
+    row.push(
+        text(s.title.clone())
+            .font(type_::UI)
+            .color(ink)
+            .truncate()
+            .shrink()
+            .grow(1.0),
+    );
     if let Some(branch) = branch {
-        row.push(grow());
         let branch = text(branch.clone()).font(type_::UI);
         row.push(branch.color(look.c.muted_foreground));
     }
@@ -177,8 +198,7 @@ fn numbered(look: &Theme, mark: El, number: &str, title: &str, trailing: Vec<El>
     vec![
         mark,
         text(number.to_string()).font(TABULAR).color(ink),
-        muted(look, title),
-        grow(),
+        muted(look, title).grow(1.0),
         row().gap(8.0).items_center().children(trailing),
     ]
 }
@@ -234,7 +254,10 @@ fn chips(app: &App, key: &str) -> Option<El> {
     }
     let on = trackers.effective(trackers::pick(app));
     let at = ids.iter().position(|id| *id == on).unwrap_or_default();
-    let options = ids.iter().map(|id| (trackers.name(id), icons::tracker(trackers, id))).collect();
+    let options = ids
+        .iter()
+        .map(|id| (trackers.name(id), icons::tracker(trackers, id)))
+        .collect();
     Some(segmented(app.look(), key, "Tracker", options, at, |i, e| {
         let id = ids[i].clone();
         e.on_press(move |app: &mut App, tx: &mut Tx| {

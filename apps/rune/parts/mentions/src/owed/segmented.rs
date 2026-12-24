@@ -48,7 +48,14 @@ pub fn segmented(
             .radius(PILL)
             .hover_group()
             .children(on.then(thumb))
-            .child(content.color(if on { c.foreground } else { c.muted_foreground }).group_color(c.foreground));
+            .child(
+                // A plugin's initial takes the room of the mark it stands for.
+                row().min_w(14.0).center().child(
+                    content
+                        .color(if on { c.foreground } else { c.muted_foreground })
+                        .group_color(c.foreground),
+                ),
+            );
         pick(i, cell)
     };
     row()

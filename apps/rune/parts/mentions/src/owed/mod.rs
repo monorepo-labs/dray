@@ -5,6 +5,7 @@ pub mod icons;
 pub mod issues;
 pub mod picker;
 pub mod prs;
+pub mod runs;
 pub mod segmented;
 pub mod tags;
 pub mod trackers;

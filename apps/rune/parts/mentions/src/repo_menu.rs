@@ -148,7 +148,7 @@ fn float(app: &App, at: &Composer, folder: &str, repos: &[String], picked: Optio
             .radius(radius::MD)
             .hover_group()
             .hover_fill(look.var("--accent"))
-            .child(inked(text(repo.clone()).font(TEXT_SM).shrink()))
+            .child(inked(text(repo.clone()).font(TEXT_SM).wrap().shrink()))
             .children(on.then(|| {
                 row()
                     .pin(None, Some(0.0), Some(8.0), Some(0.0))
@@ -168,16 +168,17 @@ fn float(app: &App, at: &Composer, folder: &str, repos: &[String], picked: Optio
         .focusable(false)
         .preserve_focus_on_press(true)
         .child(
-            row()
-                .px(6.0)
-                .py(4.0)
-                .child(text("Repository").font(type_::medium(type_::XS)).color(c.muted_foreground)),
+            row().px(6.0).py(4.0).child(
+                text("Repository")
+                    .font(type_::medium(type_::XS))
+                    .color(c.muted_foreground),
+            ),
         )
         .children(repos.iter().enumerate().map(option))
         .radius(radius::LG)
-        .border(1.0, fade(c.foreground, 0.1))
+        .outline(1.0, 0.0, fade(c.foreground, 0.1))
         .fill(c.popover)
-        .transition(Transition::none());
+        .transition(Transition::opacity());
     let list = match c.popover.a < 1.0 {
         true => list.backdrop_blur(24.0),
         false => list,

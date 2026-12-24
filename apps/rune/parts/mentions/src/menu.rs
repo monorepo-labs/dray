@@ -189,28 +189,55 @@ fn pulls<'a>(app: &'a App, typing: &Typing, query: &str) -> Listed<'a> {
 fn tasks<'a>(app: &'a App, typing: &Typing) -> Vec<&'a SessionIndexItem> {
     let store = &app.store;
     if let Some(folder) = listing::bots_folder(app, typing) {
-        return crew(&store.sessions, folder)
-            .into_iter()
-            .filter(|s| !s.aside)
-            .collect();
+        return crew(&store.sessions, folder).into_iter().filter(|s| !s.aside).collect();
     }
     let own = typing.session.as_deref().and_then(|id| store.session(id));
     let project = own.map(|s| s.project_path.as_str()).or(typing.cwd.as_deref());
-    let space = app.prefs.str("ade.space");
-    let in_space = |path: &str| {
-        let filed = |space: &str| {
-            let mut all = store.projects.iter();
-            all.any(|p| same_path(&p.path, path) && p.space.as_deref() == Some(space))
-        };
-        space.is_none_or(|space| dray_proto::is_scratch_path(path) || filed(space))
-    };
-    let mut rows: Vec<_> = store
-        .sessions
-        .iter()
-        .filter(|s| project.is_none_or(|p| same_path(&s.project_path, p)) && in_space(&s.project_path))
-        .collect();
-    rows.sort_by_key(|s| std::cmp::Reverse(millis(&s.modified)));
-    rows
+    let project = project.map(|path| project_key(app, path));
+    let space = active_space(app);
+    let sessions = store.sessions.iter();
+    sessions
+        .filter(|s| {
+            let path = &s.project_path;
+            let ours = project.is_none_or(|p| p == project_key(app, path));
+            ours && space.is_none_or(|space| projectless(path) || space_of(app, path) == Some(space))
+        })
+        .collect()
+}
+
+/// A task's scratch folder, or a new task's pick of no project.
+fn projectless(path: &str) -> bool {
+    dray_proto::is_scratch_path(path) || path.ends_with("/:no-project")
+}
+
+/// What groups the checkouts of one repository. Every folder of no project is
+/// one project between them.
+fn project_key<'a>(app: &'a App, path: &'a str) -> &'a str {
+    if projectless(path) {
+        return "";
+    }
+    let project = app.store.projects.iter().find(|p| same_path(&p.path, path));
+    project.map_or(path, |p| p.remote.as_deref().unwrap_or(&p.path))
+}
+
+/// The space `path`'s project is filed in: its own, or a sibling checkout's.
+fn space_of<'a>(app: &'a App, path: &str) -> Option<&'a str> {
+    let projects = &app.store.projects;
+    let own = projects.iter().find(|p| same_path(&p.path, path))?;
+    let key = project_key(app, path);
+    let mut siblings = projects.iter().filter(|p| project_key(app, &p.path) == key);
+    own.space
+        .as_deref()
+        .or_else(|| siblings.find_map(|p| p.space.as_deref()))
+}
+
+/// The space being looked at. One since removed is every project.
+fn active_space(app: &App) -> Option<&str> {
+    let stored = app.prefs.str("ade.space").filter(|s| !s.is_empty())?;
+    let declared = app.prefs.get("ade.spaces").and_then(|s| s.as_array());
+    let named = declared.is_some_and(|all| all.iter().any(|s| s.as_str() == Some(stored)));
+    let filed = || app.store.projects.iter().any(|p| p.space.as_deref() == Some(stored));
+    (named || filed()).then_some(stored)
 }
 
 /// Everything a bot's chat started, at any depth: each under its parent, newest
@@ -224,12 +251,17 @@ fn crew<'a>(sessions: &'a [SessionIndexItem], folder: &str) -> Vec<&'a SessionIn
     let mut kids: HashMap<&str, Vec<&SessionIndexItem>> = HashMap::new();
     for s in sessions.iter().filter(|s| !s.archived && s.routine_run.is_none()) {
         let parent = s.parent_session_id.as_deref();
-        let parent = parent.filter(|p| live.contains(p)).or(s.adopted_by.as_deref()).or(parent);
+        let parent = parent
+            .filter(|p| live.contains(p))
+            .or(s.adopted_by.as_deref())
+            .or(parent);
         if let Some(parent) = parent {
             kids.entry(parent).or_default().push(s);
         }
     }
-    let chats = sessions.iter().filter(|s| s.routine_run.is_none() && same_path(&s.cwd, folder));
+    let chats = sessions
+        .iter()
+        .filter(|s| s.routine_run.is_none() && same_path(&s.cwd, folder));
     let chats: Vec<_> = chats.map(|s| s.session_id.as_str()).collect();
     // Also what keeps a loop in the index from hanging the walk.
     let mut seen: HashSet<&str> = chats.iter().copied().collect();
@@ -261,7 +293,9 @@ pub fn tagged(app: &App, at: &Composer) -> HashSet<String> {
         _ => None,
     });
     let tags = typed.into_iter().flat_map(|t| &t.tags);
-    tags.filter(|t| Some(t.start) != own).map(|t| t.identifier.clone()).collect()
+    tags.filter(|t| Some(t.start) != own)
+        .map(|t| t.identifier.clone())
+        .collect()
 }
 
 /// Lights row `index`, and scrolls the menu, and nothing around it, to show it.

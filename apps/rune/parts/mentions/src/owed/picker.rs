@@ -69,11 +69,11 @@ impl Picker<'_> {
         let list = match (rows, self.loading) {
             (0, true) => list.child(skeleton(look)),
             (0, false) => list.child(
-                row()
-                    .h(ROW)
-                    .px(8.0)
-                    .items_center()
-                    .child(text(self.note.unwrap_or_default()).font(type_::UI).color(c.muted_foreground)),
+                row().h(ROW).px(8.0).items_center().child(
+                    text(self.note.unwrap_or_default())
+                        .font(type_::UI)
+                        .color(c.muted_foreground),
+                ),
             ),
             _ => {
                 let mut index = 0;
@@ -84,15 +84,15 @@ impl Picker<'_> {
                         section = section.mt(8.0);
                     }
                     if after_label {
-                        section = section.pt(8.0).child(dotted(look));
+                        // Its own pixel, and the padding below it.
+                        section = section.pt(9.0).child(dotted(look));
                     }
                     after_label = group.label.is_some();
                     let label = group.label.map(|label| {
-                        row().px(8.0).pb(2.0).child(
-                            text(label)
-                                .font(type_::UI)
-                                .color(fade(c.muted_foreground, 0.5)),
-                        )
+                        row()
+                            .px(8.0)
+                            .pb(2.0)
+                            .child(text(label).font(type_::UI).color(fade(c.muted_foreground, 0.5)))
                     });
                     section.children(label).children(group.rows.into_iter().map(|content| {
                         let i = index;
@@ -117,7 +117,6 @@ impl Picker<'_> {
         let menu = col()
             .key(format!("{}/menu", self.key))
             .w_full()
-            .raise()
             .preserve_focus_on_press(true)
             .transition(Transition::none())
             .instant_changes()
@@ -143,7 +142,8 @@ impl Picker<'_> {
         let look = self.look;
         let c = &look.c;
         let faint = fade(c.muted_foreground, 0.5);
-        let word = |word: &str| text(word).font(type_::UI).color(faint).ml(2.0);
+        // React groups them in a `<kbd>`, which the browser sets in mono.
+        let word = |word: &str| text(word).font(type_::UI.mono()).color(faint).ml(2.0);
         let keys = |caps: Vec<El>, name: &str| row().gap(4.0).items_center().children(caps).child(word(name));
         let command = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" };
         let hint = row()
@@ -173,12 +173,15 @@ fn frame(look: &Theme, body: El) -> El {
         .radius(radius::XL)
         .clip_rounded(radius::XL)
         .border(1.0, c.hairline_strong)
+        .border_layout()
         .fill(c.picker);
     let surface = match c.picker.a < 1.0 {
         true => surface.backdrop_blur(BLUR),
         false => surface,
     };
-    shadows(surface, SHADOW_MD)
+    // Apart from the surface, whose clip would cut its own shadow off.
+    let shadow = col().w_full().radius(radius::XL).shadow_outside();
+    shadows(shadow, SHADOW_MD).child(surface)
 }
 
 fn option(look: &Theme, key: String, active: bool, bare: bool) -> El {

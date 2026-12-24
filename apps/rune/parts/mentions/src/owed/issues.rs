@@ -8,7 +8,7 @@ use dray_core::issues::Issue;
 use serde::Deserialize;
 use ui_base::{App, json};
 
-use crate::{Composer, Held, later};
+use crate::{Composer, Held, later, round};
 
 const LIMIT: usize = 25;
 /// Issues a page asks for, which the issues page shares a cache with.
@@ -64,8 +64,8 @@ pub fn search(app: &mut App, at: &Composer, query: Option<Asked>) {
         search.showing = false;
     }
     search.asked = query.clone();
-    search.round += 1;
-    let round = search.round;
+    let round = round();
+    search.round = round;
     let query = match query {
         Some(Ok(query)) if query.tracker != "github" || query.repo.is_some() => query,
         other => {
@@ -162,5 +162,31 @@ impl Search {
             Some(Ok(query)) if !self.loading && self.rows.is_empty() => Some(empty_note(query)),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filters_on_the_identifier_and_the_title_in_any_case() {
+        let issue = |id: &str, title: &str| -> Issue {
+            let state = json!({ "id": "s", "name": "Todo", "kind": "unstarted", "color": "" });
+            let issue = json!({
+                "tracker": "linear", "id": id, "identifier": id, "title": title, "url": "", "priority": "none",
+                "state": state, "assignee": null, "labels": [], "team": null, "project": null, "updatedAt": "",
+            });
+            serde_json::from_value(issue).unwrap()
+        };
+        let rows = [
+            issue("DRA-53", "Add issue tracker integration"),
+            issue("DRA-9", "Worktree cleanup"),
+        ];
+        let found = |q| -> Vec<_> { filter(&rows, q).into_iter().map(|i| i.identifier).collect() };
+        assert_eq!(found("dra-5"), ["DRA-53"]);
+        assert_eq!(found("cleanup"), ["DRA-9"]);
+        assert_eq!(found("  "), ["DRA-53", "DRA-9"]);
+        assert!(found("zzz").is_empty());
     }
 }

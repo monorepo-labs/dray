@@ -28,8 +28,14 @@ fn kind_colour(kind: Kind) -> u32 {
 }
 
 fn parse_hex(colour: &str) -> Option<u32> {
-    let digits = colour.trim().strip_prefix('#').filter(|d| d.len() == 6)?;
-    u32::from_str_radix(digits, 16).ok()
+    let digits = colour.trim().strip_prefix('#')?;
+    let value = u32::from_str_radix(digits, 16).ok()?;
+    let nibble = |i: u32| (value >> (4 * i) & 15) * 17;
+    match digits.len() {
+        6 => Some(value),
+        3 => Some(nibble(2) << 16 | nibble(1) << 8 | nibble(0)),
+        _ => None,
+    }
 }
 
 /// Past this a colour is lost on a white page.
@@ -105,7 +111,10 @@ pub fn priority(look: &Theme, priority: IssuePriority) -> El {
             ("No priority", [1.5, 6.5, 11.5].into_iter().fold(Shape::new(), dash))
         }
     };
-    canvas(shape.view_box(16.0, 16.0)).size(16.0, 16.0).role("img").label(name)
+    canvas(shape.view_box(16.0, 16.0))
+        .size(16.0, 16.0)
+        .role("img")
+        .label(name)
 }
 
 /// An open pull request's mark: red while its checks fail.
@@ -116,7 +125,11 @@ pub fn pull(look: &Theme, pr: &PrMark) -> El {
         false => (&lucide::GIT_PULL_REQUEST, c.accent_add, "Open"),
     };
     let failing = pr.checks_state == PrChecksState::Failing;
-    let name = if failing { format!("{name}, checks failing") } else { name.into() };
+    let name = if failing {
+        format!("{name}, checks failing")
+    } else {
+        name.into()
+    };
     icon(glyph, 14.0)
         .color(if failing { c.destructive } else { ink })
         .role("img")
@@ -131,7 +144,7 @@ pub fn tracker(trackers: &Integrations, id: &str) -> El {
         "gitlab" => &dray::GIT_LAB,
         _ => {
             let initial = trackers.name(id).chars().next().map(|c| c.to_uppercase().to_string());
-            return text(initial.unwrap_or_default()).font(type_::medium(type_::XS)).w(14.0).center();
+            return text(initial.unwrap_or_default()).font(type_::medium(type_::XS));
         }
     };
     icon(glyph, 14.0)
@@ -158,6 +171,7 @@ mod tests {
     #[test]
     fn a_colour_no_tracker_should_send_falls_back() {
         assert_eq!(parse_hex("#5E6AD2"), Some(0x5e6ad2));
+        assert_eq!(parse_hex("#0f0"), Some(0x00ff00));
         assert_eq!(parse_hex("red"), None);
         assert_eq!(parse_hex(""), None);
     }

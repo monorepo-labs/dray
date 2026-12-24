@@ -1,77 +1,14 @@
 //! `./snap mentions`
-//!
-//! `Composer` here is the least a composer has to do for the menus to work, and
-//! what the real one is to copy.
 
-use rune::{El, KeyEvent, TextEdit, Tx, col, el, row, text, text_input};
-use ui_base::kit::shadows;
+use part_mentions::Mentions;
+use rune::{El, col, el, row, text};
 use ui_base::shell::COLUMN;
 use ui_base::store::fixture::session_json;
-use ui_base::{Action, App, Part, Place, Typing, Value, fixture, json, radius, snapshot, type_};
+use ui_base::{App, Part, Place, Value, fixture, json, snapshot, type_};
 
-use dray_core::harness::Harness;
-
-struct Composer;
-
-#[derive(Default)]
-struct Held {
-    edit: TextEdit,
-    typing: Typing,
-}
-
-impl Composer {
-    /// Everything an edit, a caret move or a new session has to say.
-    fn tell(app: &mut App, tx: &mut Tx) {
-        let held = app.part_mut::<Held>();
-        held.typing.text = held.edit.text.clone();
-        held.typing.caret = held.edit.focus.min(held.edit.anchor);
-        let typing = held.typing.clone();
-        app.act(Action::Typed(typing), tx);
-    }
-}
-
-impl Part for Composer {
-    fn id(&self) -> &'static str {
-        "composer"
-    }
-
-    fn draw(&self, place: Place, app: &App) -> Option<El> {
-        let Place::Composer(session) = place else { return None };
-        let look = app.look();
-        let held = app.part::<Held>()?;
-        let own = session.map(String::from);
-        let input = text_input(&held.edit, type_::PROMPT)
-            .key("composer/text")
-            .label("Prompt")
-            .w_full()
-            .min_h(48.0)
-            .no_focus_ring()
-            .on_edit(|app: &mut App| &mut app.part_mut::<Held>().edit)
-            .on_input_change(|app: &mut App, tx: &mut Tx| Composer::tell(app, tx))
-            .on_input_selection(|app: &mut App, tx: &mut Tx| Composer::tell(app, tx))
-            .on_input_key(move |app: &mut App, key: &KeyEvent, tx: &mut Tx| app.typing_key(own.as_deref(), key, tx));
-        let card = col().w_full().px(12.0).py(12.0).radius(radius::XXL).child(input);
-        // An empty new task's card has no surface.
-        let card = match session {
-            Some(_) => shadows(card, look.shadow("--shadow-composer")).fill(look.c.composer),
-            None => card,
-        };
-        // The menu's parent is the card's own size.
-        let anchor = col().w_full().children(app.draw(Place::ComposerMenu(session))).child(card);
-        Some(anchor)
-    }
-
-    fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
-        let Action::Compose { text, caret, .. } = action else {
-            return false;
-        };
-        let held = app.part_mut::<Held>();
-        held.edit = TextEdit::new(text.clone());
-        held.edit.set_caret(*caret);
-        Composer::tell(app, tx);
-        true
-    }
-}
+#[path = "../fixtures/composer.rs"]
+mod composer;
+use composer::Composer;
 
 const BOT: &str = "/home/ada/.dray/bots/developer";
 
@@ -117,7 +54,9 @@ fn answers() -> Vec<(&'static str, Value)> {
                 file("src/components/composer/PickerMenu.tsx"),
                 file("src/components/composer/SlashCommandMenu.tsx"),
                 file("src/lib/slash.ts"),
-                file("src-tauri/src/harness/claude_code/fixtures/a/folder/deep/enough/that/its/path/has/to/be/cut/short/parser.rs"),
+                file(
+                    "src-tauri/src/harness/claude_code/fixtures/a/folder/deep/enough/that/its/path/has/to/be/cut/short/parser.rs"
+                ),
                 file("package.json"),
                 file("src/App.tsx"),
                 file("src/main.tsx"),
@@ -127,12 +66,24 @@ fn answers() -> Vec<(&'static str, Value)> {
         (
             "list_slash_commands",
             json!([
-                command("compact", "<optional instructions>", "Clear the conversation history but keep a summary in context"),
+                command(
+                    "compact",
+                    "<optional instructions>",
+                    "Clear the conversation history but keep a summary in context"
+                ),
                 command("context", "", "Show how much of the context window is in use"),
                 command("review", "[pr]", "Review a pull request"),
                 command("init", "", "Write a CLAUDE.md for this codebase"),
-                command("caveman-commit", "", "Write a Conventional Commits message compressed to intent only. (user)"),
-                command("greploop", "", "Improve a pull request until its review is clean. (project)"),
+                command(
+                    "caveman-commit",
+                    "",
+                    "Write a Conventional Commits message compressed to intent only. (user)"
+                ),
+                command(
+                    "greploop",
+                    "",
+                    "Improve a pull request until its review is clean. (project)"
+                ),
                 command("vercel:deploy", "[prod]", "(vercel) Deploy this project"),
             ]),
         ),
@@ -166,7 +117,13 @@ fn answers() -> Vec<(&'static str, Value)> {
             "pr_marks",
             json!([
                 pr(1349, "Pull requests page", "2026-01-01T11:00:00Z", false, "CLEAR"),
-                pr(1290, "Fix the sidebar jumping when a pull request merges", "2026-01-01T10:00:00Z", false, "FAILING"),
+                pr(
+                    1290,
+                    "Fix the sidebar jumping when a pull request merges",
+                    "2026-01-01T10:00:00Z",
+                    false,
+                    "FAILING"
+                ),
                 pr(1312, "Port the settings page", "2026-01-01T09:00:00Z", true, "RUNNING"),
             ]),
         ),
@@ -174,36 +131,14 @@ fn answers() -> Vec<(&'static str, Value)> {
 }
 
 fn world(app: &mut App) {
-    app.use_parts(&[&part_mentions::Mentions, &Composer]);
+    app.use_parts(&[&Mentions, &Composer]);
     app.answers(&answers());
     fixture::world(app);
 }
 
-/// Types `prompt` into a composer, its caret where the `|` is, or at the end.
 fn type_in(app: &mut App, session: Option<&str>, cwd: &str, prompt: &str) {
-    let caret = prompt.find('|').unwrap_or(prompt.len());
-    let text = prompt.replacen('|', "", 1);
-    let (page, own) = match session {
-        Some(id) => (ui_base::Page::Task, Some(id.to_string())),
-        None => (ui_base::Page::NewTask, None),
-    };
-    app.nav.page = page;
-    app.nav.session = own.clone();
-    for part in [&part_mentions::Mentions as &dyn Part] {
-        part.connected(app);
-    }
-    app.part_mut::<Held>().typing = Typing {
-        session: own.clone(),
-        cwd: Some(cwd.into()),
-        harness: Some(Harness::ClaudeCode),
-        ..Typing::default()
-    };
-    let compose = Action::Compose {
-        session: own,
-        text,
-        caret,
-    };
-    app.act(compose, &mut Tx::default());
+    Mentions.connected(app);
+    composer::type_in(app, session, cwd, prompt);
     app.stage((COLUMN + 48.0, 460.0), stage);
 }
 
@@ -211,7 +146,11 @@ fn stage(app: &App) -> El {
     let session = app.nav.session.as_deref();
     let composer = app.draw(Place::Composer(session)).unwrap_or_else(el);
     let prose = "The transcript goes on behind the menu, which is what its own surface has to hide. ";
-    let behind = text(prose.repeat(14)).font(type_::CHAT).wrap().w_full();
+    let behind = text(prose.repeat(14))
+        .font(type_::CHAT)
+        .color(app.look().c.foreground)
+        .wrap()
+        .w_full();
     let page = col().w_full().h_full().padding(24.0).fill(app.look().sheet());
     match session {
         Some(_) => page
@@ -235,7 +174,8 @@ fn main() {
     snapshot::run(&[
         ("slash", |app| {
             world(app);
-            app.prefs.set("ade.recentCommands", json!(["review", "caveman-commit", "compact"]));
+            app.prefs
+                .set("ade.recentCommands", json!(["review", "caveman-commit", "compact"]));
             type_in(app, Some("idle"), fixture::DRAY, "/");
         }),
         ("slash-search", |app| task(app, "/co")),
@@ -282,7 +222,9 @@ fn main() {
                 let more = json!({ "projectPath": fixture::DRAY, "cwd": fixture::DRAY, "branch": branch });
                 serde_json::from_value(session_json(id, "Fix the flaky login test", at, more)).unwrap()
             };
-            app.store.sessions.push(twin("twin", "2026-01-01T11:45:00Z", "worktree-quiet-river"));
+            app.store
+                .sessions
+                .push(twin("twin", "2026-01-01T11:45:00Z", "worktree-quiet-river"));
             app.store.sessions.push(twin("twin-2", "2026-01-01T11:20:00Z", "main"));
             type_in(app, Some("idle"), fixture::DRAY, "Ask &");
         }),

@@ -22,6 +22,9 @@ pub struct Integrations {
     off: Vec<String>,
     on: Vec<String>,
     pub plugins: Vec<Plugin>,
+    /// Whether this is the server's answer yet.
+    #[serde(skip)]
+    landed: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -50,6 +53,10 @@ impl Integrations {
 
     /// The pick where it is signed in, else the first that is.
     pub fn effective(&self, pick: &str) -> String {
+        // Kept until the plugins are read, or a launch would flip away and back.
+        let built_in = matches!(pick, "linear" | "github" | "gitlab");
+        let gone = self.landed && !built_in && self.plugin(pick).is_none();
+        let pick = if gone { "linear" } else { pick };
         let connected = self.connected();
         let first = connected.first().copied().unwrap_or(pick);
         if connected.contains(&pick) { pick } else { first }.into()
@@ -69,7 +76,10 @@ impl Integrations {
     }
 
     pub fn has_priority(&self, id: &str) -> bool {
-        id == "linear" || self.plugin(id).is_some_and(|p| p.commands.iter().any(|c| c == "priority"))
+        id == "linear"
+            || self
+                .plugin(id)
+                .is_some_and(|p| p.commands.iter().any(|c| c == "priority"))
     }
 
     /// Whose issues a bare `#` lists.
@@ -109,7 +119,8 @@ pub fn read(app: &mut App) {
     app.call("get_integrations", json!({}), |app, reply, tx| {
         let Ok(reply) = reply else { return };
         match serde_json::from_value::<Integrations>(reply) {
-            Ok(next) => {
+            Ok(mut next) => {
+                next.landed = true;
                 let again = next.gitlab_reading && app.handle().is_some();
                 app.part_mut::<Held>().trackers = next;
                 listing::sync_all(app, tx);
@@ -153,9 +164,7 @@ mod tests {
 
     #[test]
     fn a_plugin_is_connected_only_with_an_account() {
-        let plugin = |id: &str, account: Value| {
-            json!({ "id": id, "name": id, "account": account, "scopes": ["created"], "commands": ["priority"] })
-        };
+        let plugin = |id: &str, account: Value| json!({ "id": id, "name": id, "account": account, "scopes": ["created"], "commands": ["priority"] });
         let held = of(json!({ "plugins": [plugin("jira", account("jira")), plugin("plane", Value::Null)] }));
         assert_eq!(held.connected(), ["jira"]);
         assert_eq!(held.effective("linear"), "jira");
