@@ -128,7 +128,7 @@ impl Part for RightPanel {
         true
     }
 
-    fn settled(&self, app: &mut App, _: &mut Tx) -> bool {
+    fn tick(&self, app: &mut App, _: &mut Tx) -> bool {
         let before = app.nav.clone();
         settle(app);
         app.nav != before

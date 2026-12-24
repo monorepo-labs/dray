@@ -23,6 +23,10 @@ pub mod type_ {
     /// Tailwind's `text-xs` and `text-[11px]`, for times, badges and keycaps.
     pub const XS: TextStyle = style(12.0, 16.0 / 12.0);
     pub const TINY: TextStyle = style(11.0, 1.4);
+    /// Tailwind's own `text-sm`, `text-base` and `text-lg`, where a component still names one.
+    pub const SM: TextStyle = style(14.0, 20.0 / 14.0);
+    pub const BASE: TextStyle = style(16.0, 1.5);
+    pub const LG: TextStyle = style(18.0, 28.0 / 18.0);
 
     pub const fn medium(s: TextStyle) -> TextStyle {
         TextStyle { weight: 500.0, ..s }
@@ -48,12 +52,16 @@ pub mod radius {
 pub mod shell {
     /// `--titlebar-h`.
     pub const TITLEBAR: f32 = 36.0;
+    /// `--traffic-lights-w`: what a Mac's window buttons take of the titlebar's left.
+    pub const TRAFFIC_LIGHTS: f32 = 78.0;
     /// The frame's strip right of and below the sheet, and left of it while the sidebar is shut.
     pub const EDGE: f32 = 8.0;
     /// Between the sheet and a panel beside it.
     pub const GAP: f32 = 6.0;
     pub const SIDEBAR_MIN: f32 = 240.0;
     pub const SIDEBAR_DEFAULT: f32 = 240.0;
+    /// The sidebar as icons alone.
+    pub const SIDEBAR_RAIL: f32 = 56.0;
     pub const PANEL_MIN: f32 = 320.0;
     pub const PANEL_DEFAULT: f32 = 512.0;
     /// The transcript's and the composer's column.

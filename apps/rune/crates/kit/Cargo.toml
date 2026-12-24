@@ -12,5 +12,9 @@ ui-icons.workspace = true
 ui-turns.workspace = true
 log.workspace = true
 
+[dev-dependencies]
+# For its snapshot runner alone: `examples/snap-kit.rs`.
+ui-base.workspace = true
+
 [lints]
 workspace = true

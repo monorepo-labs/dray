@@ -7,8 +7,8 @@ use ui_turns::todos::{Status, Todo};
 
 use crate::{Button, Look, Size, Variant};
 
-/// Words with a light passing over them, for what is happening now (`.shimmer-text`).
-pub fn shimmer(look: &Look, words: &str, font: TextStyle) -> El {
+/// [`crate::shimmer`] that wraps, for a todo longer than its line.
+fn wrapping_shimmer(look: &Look, words: &str, font: TextStyle) -> El {
     // The lit band is 0.6 of the words' width and passes once a second. A window
     // that wide slides across the muted words while a bright copy inside it slides
     // back as fast, so the copy never leaves them.
@@ -68,7 +68,7 @@ pub fn todo_list(look: &Look, todos: &[Todo], live: bool) -> El {
             Status::Completed | Status::Pending => fade(c.foreground, 0.9),
         };
         let words = if live && todo.status == Status::InProgress {
-            shimmer(look, &todo.content, font)
+            wrapping_shimmer(look, &todo.content, font)
         } else {
             text(&todo.content).font(font).wrap().color(ink)
         };
