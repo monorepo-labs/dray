@@ -4,6 +4,7 @@ use ui_base::Part;
 
 /// Every part, one line each. Where two answer the same place the first wins,
 /// so what decides for a case (a bot's chat) sits above what draws the rest.
+/// Pages that take the whole window stack the other way: the last is on top.
 static PARTS: &[&dyn Part] = &[
     &part_shell::Shell,
     &part_tabs::Tabs,
@@ -57,11 +58,11 @@ static PARTS: &[&dyn Part] = &[
     &part_plugin_market::PluginMarket,
     &part_updates::Updates,
     &part_holiday::Holiday,
+    &part_sign_in::SignIn,
     &part_onboarding::Onboarding,
     &part_first_run::FirstRun,
     &part_notices::Notices,
     &part_breaks::Breaks,
-    &part_sign_in::SignIn,
     &part_telemetry::Telemetry,
     &part_desktop::Desktop,
 ];

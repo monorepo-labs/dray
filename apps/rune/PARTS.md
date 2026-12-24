@@ -553,7 +553,7 @@ Files: `components/composer/DictateControl.tsx` `components/browser/AgentBeam.ts
 
 `parts/sign-in` · needs `kit-controls` `wire` · [cases](port/onboarding.md) · 727 lines
 
-The account gate and its nudge.
+The account gate and its nudge. **Done.** It takes the window through `Part::cover`, over the app or instead of it; onboarding, drawn above it, does the same and sends `Action::Uncovered` when it ends. Ask for the gate with `Action::SignIn`, say a sign-out is the reader's own with `Action::SignedOut`, a task's merged PR with `Action::PrMerged`. A debug build has no gate unless `VITE_DRAY_SIGN_IN=1`. Left to onboarding: the mute button (`Place::MuteButton`).
 
 Files: `components/AccountGate.tsx` `components/SignInGate.tsx` `lib/signInGate.ts` `lib/signInNudge.ts`
 
