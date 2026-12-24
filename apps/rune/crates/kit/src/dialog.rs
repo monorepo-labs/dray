@@ -14,6 +14,7 @@ pub struct Dialog {
     width: f32,
     alert: bool,
     dismissible: bool,
+    cross: bool,
 }
 
 impl Dialog {
@@ -27,6 +28,7 @@ impl Dialog {
             width: 400.0,
             alert: false,
             dismissible: true,
+            cross: true,
         }
     }
 
@@ -59,6 +61,12 @@ impl Dialog {
         self
     }
 
+    /// `showClose={false}`: its own buttons leave, though Escape and a press outside still do.
+    pub fn no_cross(mut self) -> Self {
+        self.cross = false;
+        self
+    }
+
     /// Neither Escape nor a press outside closes it.
     pub fn held(mut self) -> Self {
         self.dismissible = false;
@@ -76,7 +84,7 @@ impl Dialog {
         if let Some(d) = &self.description {
             head = head.child(text(d.clone()).font(type_::UI).color(c.muted_foreground).wrap());
         }
-        let cross = !self.alert && self.dismissible;
+        let cross = self.cross && !self.alert && self.dismissible;
         let mut card = shadows(col(), look.shadow("--shadow-floating"))
             .w_full()
             .max_w(self.width)

@@ -28,6 +28,8 @@ pub struct Item<S: 'static> {
     label: String,
     detail: Option<String>,
     icon: Option<&'static Icon>,
+    lead: Option<Box<El>>,
+    trail: Option<Box<El>>,
     hint: Option<String>,
     checked: Option<bool>,
     danger: bool,
@@ -43,6 +45,8 @@ impl<S: 'static> Item<S> {
             label: label.into(),
             detail: None,
             icon: None,
+            lead: None,
+            trail: None,
             hint: None,
             checked: None,
             danger: false,
@@ -55,6 +59,18 @@ impl<S: 'static> Item<S> {
 
     pub fn icon(mut self, icon: &'static Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// A mark that is not one of the icons, in the icon's place.
+    pub fn lead(mut self, mark: El) -> Self {
+        self.lead = Some(Box::new(mark));
+        self
+    }
+
+    /// A mark at the row's end: a check at another size.
+    pub fn trail(mut self, mark: El) -> Self {
+        self.trail = Some(Box::new(mark));
         self
     }
 
@@ -272,6 +288,7 @@ impl<S: 'static> Rows<'_, S> {
             .gap(6.0)
             .items_center()
             .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
+            .children(item.lead.map(|l| *l))
             .child(text(item.label.clone()).font(self.font).color(ink).truncate())
             .child(crate::grow());
         if let Some(hint) = item.hint {
@@ -281,6 +298,7 @@ impl<S: 'static> Rows<'_, S> {
             let size = if item.detail.is_some() { 14.0 } else { 16.0 };
             e = e.child(icon(&lucide::CHECK, size).color(ink));
         }
+        e = e.children(item.trail.map(|t| *t));
         if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
         }
