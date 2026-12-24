@@ -7,7 +7,7 @@ use dray_core::models::{Effort, ModelId};
 use rune::{El, KeyEvent, Tx};
 use serde_json::Value;
 use ui_store::TermTab;
-use ui_turns::{Item, Transcript};
+use ui_turns::{Event, Item, Run, Transcript};
 
 use crate::App;
 
@@ -34,7 +34,7 @@ pub enum View {
     Changes,
     Files,
     Terminal,
-    /// One subagent's or background task's transcript. Which one, `runs` holds.
+    /// One subagent's or background task's transcript. Which one, [`App::runs`] says.
     Run,
 }
 
@@ -48,6 +48,28 @@ pub enum PanelTab {
     Issue,
     Docs,
     More,
+}
+
+/// A section of the More tab that another part draws. The todo list and the
+/// attachments are the panel's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum More {
+    /// Subagents and background tasks.
+    Runs,
+    Library,
+    Routines,
+    /// Drawn in place of every section while it is there: a routine's details,
+    /// a library document.
+    Detail,
+}
+
+/// A picture or a recording, by its path on the session's machine, an
+/// `http(s)` address, or a `data:` URL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub src: String,
+    pub name: String,
+    pub video: bool,
 }
 
 /// A spot on screen some part fills. Whoever draws the frame asks for it by
@@ -81,6 +103,20 @@ pub enum Place<'a> {
     FirstTracker,
     /// The Issues page's name, which is its tracker, and the menu of the others.
     TrackerSwitch,
+    More(More, &'a str),
+    /// One run's row, for a list of another part's: a bot's Tasks tab. With when
+    /// it ended, which a finished one shows.
+    RunRow(&'a str, &'a Run, Option<&'a str>),
+    /// A tool call drawn on its own and already open, never as a link to its run.
+    OpenCall(&'a str, &'a Transcript, &'a Event),
+    /// A recording played where a message names it: which player, the pictures
+    /// and recordings of that message in page order, and this one's place there.
+    Player(&'a str, &'a [Shown], usize),
+    /// A picture's or a recording's thumbnail, cropped to fill its box.
+    Thumb(&'a Shown),
+    /// The full-window viewer over a set, at one of it. It asks for what comes
+    /// next with [`Action::Viewer`], which whoever drew it takes.
+    Viewer(&'a [Shown], usize),
     /// One terminal of a row on its own, where no session's browser sits beside
     /// it: a sign-in's, in a dialog. Its links leave for the system browser.
     Terminal(&'a str, &'a TermTab),
@@ -138,6 +174,30 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// Open the attach-project dialog on the server the picker shows. `None` is
+    /// this machine.
+    AttachProject(Option<String>),
+    /// Point the new task at the project at this path, as an attach ends.
+    PickProject(String),
+    /// Uncommitted files are in the way of `branch`: ask what becomes of them, in
+    /// a popover over the element keyed `over`. Open, it is `App::menu` "branch-switch".
+    AskSwitch {
+        branch: String,
+        dirty: u32,
+        over: String,
+    },
+    /// Check `branch` out, shelving the uncommitted files or bringing them along.
+    SwitchBranch {
+        branch: String,
+        stash: bool,
+    },
+    /// Delete a task's worktree and keep the task. `ask` says first what it
+    /// costs. `quiet` is the app's own pass on settling, whose refusal nobody hears.
+    DeleteWorktree {
+        session: String,
+        ask: bool,
+        quiet: bool,
+    },
     /// Raise the dialog that signs in to a tracker, by its id.
     ConnectTracker(String),
     /// The Issues page is to read another tracker: `ade.issueTracker`, already set.
@@ -147,6 +207,29 @@ pub enum Action {
     TrackersMoved {
         off: Option<String>,
     },
+    /// A run pressed in the chat, by its spawning call: its tab, or for a shell
+    /// its row in the panel.
+    OpenRun {
+        session: String,
+        run: String,
+    },
+    /// Look at a message's pictures and recordings over the whole window, from
+    /// the one at `at`. Sent again while they are up, it changes the set and
+    /// stays on the one shown.
+    ViewMedia {
+        items: Vec<Shown>,
+        at: usize,
+    },
+    /// The open viewer moves to that [`Shown::src`], or `None` to shut.
+    Viewer(Option<String>),
+    /// Look at a composer's pictures full size, starting on the one at `at`.
+    /// Closing them gives the composer its caret back.
+    OpenPictures {
+        pictures: Vec<Picture>,
+        at: usize,
+    },
+    /// Put the caret back in the composer on screen.
+    FocusComposer,
     /// A merge the reader pressed went through.
     Merged,
     Terminal(TermAct),
@@ -200,6 +283,21 @@ pub enum Landmark {
     Composer,
     /// The list open below the box: files, tasks or commands.
     ComposerList,
+}
+
+/// A picture as its viewer shows it.
+#[derive(Clone, PartialEq)]
+pub struct Picture {
+    /// A `data:` URL, or a path on This Mac's server.
+    pub src: Arc<str>,
+    pub name: String,
+}
+
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        // Not its source, which can be megabytes of base64.
+        write!(f, "Picture({})", self.name)
+    }
 }
 
 /// What the titlebar asks of a row's terminals. Each names the row first; the

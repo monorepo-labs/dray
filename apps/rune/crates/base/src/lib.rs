@@ -15,6 +15,7 @@ mod listener;
 mod part;
 mod prefs;
 mod reach;
+mod runs;
 pub mod sign_in;
 pub mod snapshot;
 mod window;
@@ -24,8 +25,11 @@ pub use app::{App, Nav, OpenMenu, WindowFacts};
 pub use backdrop::over_backdrop;
 pub use keys::{SHORTCUTS, Shortcut, chord, keycaps, label, pressed};
 pub use listener::{Heard, Listener};
-pub use part::{Action, Cover, Landmark, ModelPick, Page, PanelTab, Part, Place, PullBody, TermAct, View};
+pub use part::{
+    Action, Cover, Landmark, ModelPick, More, Page, PanelTab, Part, Picture, Place, PullBody, Shown, TermAct, View,
+};
 pub use prefs::Prefs;
+pub use runs::{OpenRuns, RunTab};
 pub use window::{offscreen, run};
 pub use window_controls::window_controls;
 
