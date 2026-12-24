@@ -45,13 +45,14 @@ impl MediaSet {
         self.0.borrow().len() - 1
     }
 
-    /// What the message holds so far, less what turned out to be missing, for
-    /// [`Place::Player`]. A player among others opens the viewer rather than
-    /// going full screen.
-    pub fn shown(&self, app: &App) -> Vec<Shown> {
-        let items = self.0.borrow();
-        let whole = items.iter().filter(|item| !item.broken(app));
-        whole.map(|item| item.media.shown()).collect()
+    /// What the message holds, less what turned out to be missing, and where the
+    /// one at `place` sits among it, for [`Place::Player`]. Ask once every one is
+    /// added: a player among others opens the viewer rather than going full screen.
+    pub fn shown(&self, app: &App, place: usize) -> Option<(Vec<Shown>, usize)> {
+        let on = self.0.borrow().get(place)?.copy.clone();
+        let (items, at) = self.whole(app, &on);
+        let found = items.get(at).is_some_and(|item| item.copy == on);
+        found.then(|| (items.iter().map(|item| item.media.shown()).collect(), at))
     }
 
     /// Opens the viewer on the one at `place`, leaving out those with nothing to

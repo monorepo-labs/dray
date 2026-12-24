@@ -131,7 +131,7 @@ fn a_picture_not_drawn_yet_is_in_its_messages_viewer() {
             col()
                 .child(one(0))
                 .child(one(1))
-                .child(el().key("probe").size(1.0, set.shown(app).len() as f32)),
+                .child(el().key("probe").size(1.0, set.shown(app, 0).map_or(0, |(items, _)| items.len()) as f32)),
         ))
     };
     let mut rt = Runtime::new(app, view, (600.0, 900.0), Env::new(true, 1.0));

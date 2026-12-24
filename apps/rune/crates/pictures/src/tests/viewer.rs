@@ -103,7 +103,9 @@ fn a_messages_viewer_leaves_out_a_picture_that_is_missing() {
         View::Visible,
         false,
     );
-    assert_eq!(set.shown(&app).len(), 2);
+    // The place a player is given counts only what is in its list.
+    let place = |at| set.shown(&app, at).map(|(items, at)| (items.len(), at));
+    assert_eq!((place(0), place(1), place(2)), (Some((2, 0)), None, Some((2, 1))));
     set.open(&mut app, 1, "open/b");
     assert!(!app.part::<Pictures>().unwrap().viewer.open);
     set.open(&mut app, 2, "open/c");
