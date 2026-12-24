@@ -15,6 +15,12 @@ pub static LAPTOP: Icon = Icon::svg(
     r#"<svg viewBox="0 0 24 24" fill="currentColor"><path fill-rule="evenodd" d="M5 8h14a3 3 0 0 1 3 3v3a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3v-3a3 3 0 0 1 3-3Zm1 3.5a1 1 0 1 0 0 2a1 1 0 1 0 0-2Z"/><rect x="6" y="18.5" width="12" height="1.5" rx="0.75"/></svg>"#,
 );
 
+/// `ServerFilledIcon.tsx`, its lights cut out by the path: Rune draws no `<mask>`.
+pub static SERVER: Icon = Icon::svg(
+    "new-task-server",
+    r#"<svg viewBox="0 0 24 24" fill="currentColor"><path fill-rule="evenodd" d="M3.5 2h17a2.5 2.5 0 0 1 2.5 2.5v3.5a2.5 2.5 0 0 1-2.5 2.5h-17A2.5 2.5 0 0 1 1 8v-3.5A2.5 2.5 0 0 1 3.5 2ZM6 4.75a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3ZM3.5 12.5h17a2.5 2.5 0 0 1 2.5 2.5v3.5a2.5 2.5 0 0 1-2.5 2.5h-17A2.5 2.5 0 0 1 1 18.5v-3.5A2.5 2.5 0 0 1 3.5 12.5ZM6 15.25a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3Z"/></svg>"#,
+);
+
 // `SandboxIcon.tsx`'s. Each is a shape and what is drawn on it in the card's
 // colour, apart, since an icon here takes one ink.
 pub static CUBE: Icon = Icon::svg(

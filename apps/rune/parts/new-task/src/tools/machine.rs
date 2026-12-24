@@ -11,8 +11,8 @@ use ui_base::icons::{dray, lucide};
 use ui_base::kit::{Entry, Item, Menu, grow};
 use ui_base::{App, Shortcut, type_};
 
-use super::{LABEL, MACHINE, Trigger, below, glyph, ink, said, tip, words};
-use crate::groups::{checkouts_of, key, last_used, sole_server};
+use super::{LABEL, MACHINE, Trigger, below, glyph, ink, lit, said, tip, words};
+use crate::groups::{checkouts_of, key, last_used, next_checkout, sole_server};
 use crate::machines::{self, Account, Machines, Size};
 use crate::marks;
 use crate::paths::{
@@ -103,13 +103,13 @@ impl Choices {
     /// A checkout among the others: its machine, its folder where that machine
     /// holds two, and the folder alone where every one is here, unless a
     /// sandbox beside them makes this machine a choice to name.
-    fn label(&self, m: &Machines, checkout: &Project, folder: impl Fn(&str) -> String) -> String {
+    fn label(&self, m: &Machines, among: &[Project], checkout: &Project, folder: impl Fn(&str) -> String) -> String {
         let server = server_of(&checkout.path);
         let path = folder(display(&checkout.path));
-        if sole_server(&self.rows) == Some(LOCAL) && self.accounts.is_empty() && !self.stranded {
+        if sole_server(among) == Some(LOCAL) && self.accounts.is_empty() {
             return path;
         }
-        let here = self.rows.iter().filter(|p| server_of(&p.path) == server);
+        let here = among.iter().filter(|p| server_of(&p.path) == server);
         match here.count() {
             2.. => format!("{} · {path}", m.name(server)),
             _ => m.name(server).into(),
@@ -121,7 +121,7 @@ fn mark(server: &str) -> &'static Icon {
     if server == LOCAL {
         &marks::LAPTOP
     } else {
-        &dray::SERVER_FILLED
+        &marks::SERVER
     }
 }
 
@@ -169,7 +169,10 @@ pub fn trigger(app: &App) -> Option<El> {
             (glyph, sized(app, &name, size), name)
         }
         None => {
-            let name = c.label(m, &c.current, |path| basename(path).into());
+            // A task's own machine is no row, but it is among its project's.
+            let mut among = c.rows.clone();
+            among.extend(c.stranded.then(|| c.current.clone()));
+            let name = c.label(m, &among, &c.current, |path| basename(path).into());
             (
                 glyph(app, MACHINE, mark(server)),
                 words(app, MACHINE, name.clone()),
@@ -193,14 +196,16 @@ pub fn trigger(app: &App) -> Option<El> {
         app.open_menu(MACHINE, below(MACHINE));
         let accounts = choices(app).map_or(Vec::new(), |c| c.accounts);
         for account in accounts {
-            machines::refresh_sizes(app, &account.id, state::follow);
+            machines::refresh_sizes(app, &account.id, state::settle);
         }
     });
-    // The chord's own gate, so the hint never names a key that does nothing.
-    Some(match state::next_server(app) {
-        Some(_) => tip(app, e, "Next server", Shortcut::ServerNext),
-        None => e,
-    })
+    // On No project the chord does nothing and the hint still shows, as in React.
+    Some(
+        match next_checkout(&c.rows[..c.held], &c.current.path, |s| m.offered(s)) {
+            Some(_) => tip(app, e, "Next server", Shortcut::ServerNext),
+            None => e,
+        },
+    )
 }
 
 /// A machine picked at a size, short: its vCPUs and GB beside their icons.
@@ -232,14 +237,14 @@ pub fn menu(app: &App) {
         let server = server_of(&checkout.path);
         let up = m.connected(server);
         let missing = attach_remote(&checkout.path).is_some();
-        let label = c.label(m, checkout, |path| path.into());
+        let label = c.label(m, &c.rows, checkout, |path| path.into());
         let aside = match (up, missing) {
             (false, _) => Some(said(look, "disconnected").dim(0.7)),
-            (true, true) => Some(text("Project not here yet").font(type_::UI).color(quiet)),
+            (true, true) => Some(lit(look, text("Project not here yet").font(type_::UI).color(quiet))),
             _ => None,
         };
         let mut content = line()
-            .child(icon(mark(server), 14.0).color(quiet))
+            .child(lit(look, icon(mark(server), 14.0).color(quiet)))
             .child(said(look, label.clone()).truncate());
         if let Some(aside) = aside {
             content = content.child(grow()).child(row().pl(4.0).child(aside));
@@ -257,7 +262,7 @@ pub fn menu(app: &App) {
                 .tight()
                 .checked(c.on.is_none() && checkout.path == c.current.path)
                 .disabled(!up)
-                .on_select(move |app: &mut App, tx: &mut Tx| choose(app, None, Some(path.clone()), tx))
+                .on_select(move |app: &mut App, _: &mut Tx| choose(app, None, Some(path.clone())))
                 .into(),
         );
     }
@@ -265,7 +270,7 @@ pub fn menu(app: &App) {
         let label = m.account_label(account);
         let picked = c.on.as_ref().is_some_and(|on| on.id == account.id);
         let content = line()
-            .child(sandbox_mark(app, account, |e| e.color(quiet)))
+            .child(sandbox_mark(app, account, |e| lit(look, e.color(quiet))))
             .child(said(look, label.clone()).truncate());
         let sizes = m.sizes.get(&account.id).filter(|s| !s.sizes.is_empty());
         let (id, whole) = (account.id.clone(), account.id.clone());
@@ -273,7 +278,7 @@ pub fn menu(app: &App) {
             .content(content)
             .tight()
             .checked(picked)
-            .on_select(move |app: &mut App, tx: &mut Tx| choose(app, Some(whole.clone()), None, tx));
+            .on_select(move |app: &mut App, _: &mut Tx| choose(app, Some(whole.clone()), None));
         if let Some(sizes) = sizes {
             let rows = sizes.sizes.iter().map(|size| {
                 let at = picked && size.id == sizes.picked;
@@ -292,9 +297,9 @@ pub fn menu(app: &App) {
                 let (id, size) = (id.clone(), size.id.clone());
                 Item::new(&size)
                     .content(content)
-                    .on_select(move |app: &mut App, tx: &mut Tx| {
-                        machines::set_size(app, &id, &size, state::follow);
-                        choose(app, Some(id.clone()), None, tx);
+                    .on_select(move |app: &mut App, _: &mut Tx| {
+                        machines::set_size(app, &id, &size, state::settle);
+                        choose(app, Some(id.clone()), None);
                     })
                     .into()
             });
@@ -315,7 +320,7 @@ pub fn menu(app: &App) {
 
 /// A checkout, or a sandbox account. Each is one answer to where the task runs,
 /// so picking one drops the other.
-fn choose(app: &mut App, account: Option<String>, path: Option<String>, tx: &mut Tx) {
+fn choose(app: &mut App, account: Option<String>, path: Option<String>) {
     let Some(c) = choices(app) else { return };
     machines::pick(&mut app.prefs, key(&c.current), account.as_deref());
     // A sandbox clones a real checkout's remote, which a pick still on a
@@ -326,5 +331,5 @@ fn choose(app: &mut App, account: Option<String>, path: Option<String>, tx: &mut
     if let Some(path) = path.or(real.filter(|_| stuck)) {
         state::select(app, Some(path));
     }
-    state::settle(app, tx);
+    state::settle(app);
 }

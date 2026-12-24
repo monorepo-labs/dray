@@ -194,6 +194,12 @@ fn main() {
             begin(app, two(), list(3, &[]));
             open(app, "new-task/branch");
         }),
+        ("branches-many", |app| {
+            let names: Vec<String> = (0..60).map(|n| format!("{}-{n}", MANY[1])).collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            begin(app, two(), list(0, &names));
+            open(app, "new-task/branch");
+        }),
         ("bases", |app| {
             begin(app, two(), list(0, &[]));
             worktree(app);

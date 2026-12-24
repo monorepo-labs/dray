@@ -182,11 +182,11 @@ fn a_draft_is_saved_out_of_the_composer_and_only_its_own_text_leaves() {
     pick_base(&mut app, Some("next".into()));
     act(&mut app, Action::Picked);
     typed(&mut app, None, "  ");
-    assert!(save_draft(&mut app, &mut Tx::default()));
+    assert!(save_draft(&mut app));
     assert!(drafts(&app).is_empty());
 
     typed(&mut app, None, "Fix it\nsoon");
-    save_draft(&mut app, &mut Tx::default());
+    save_draft(&mut app);
     assert_eq!(drafts(&app), ["Fix it"]);
     let id = start(&app).drafts[0].id.clone();
     let saved = of(&app).drafts.get(&id).unwrap().0.clone();
@@ -210,7 +210,7 @@ fn a_draft_that_did_not_reach_the_disk_leaves_the_text_where_it_was() {
     let mut app = app();
     app.answers(&[]);
     typed(&mut app, None, "Fix it");
-    save_draft(&mut app, &mut Tx::default());
+    save_draft(&mut app);
     assert!(drafts(&app).is_empty());
     assert_eq!(of(&app).text[&None], "Fix it");
 }
@@ -220,7 +220,7 @@ fn a_draft_out_of_a_session_is_a_new_task_on_its_settings() {
     let mut app = app();
     act(&mut app, Action::Open("site".into()));
     typed(&mut app, Some("site"), "And then this");
-    assert!(save_draft(&mut app, &mut Tx::default()));
+    assert!(save_draft(&mut app));
     let id = start(&app).drafts[0].id.clone();
     let saved = &of(&app).drafts.get(&id).unwrap().0;
     assert_eq!(saved["projectPath"], SITE);
@@ -228,7 +228,7 @@ fn a_draft_out_of_a_session_is_a_new_task_on_its_settings() {
     assert_eq!(saved["base"], Value::Null);
     assert_eq!(saved["useWorktree"], false);
     app.nav.view = View::Files;
-    assert!(!save_draft(&mut app, &mut Tx::default()));
+    assert!(!save_draft(&mut app));
 }
 
 #[test]
@@ -245,13 +245,18 @@ fn an_open_draft_brings_its_picks_and_saves_itself() {
     // Opening it changed nothing worth writing.
     assert_eq!(of(&app).drafts.due(), None);
 
+    let held = |app: &App| of(app).drafts.get("d").unwrap().prompt().to_string();
     typed(&mut app, Some("draft:d"), "Plan it all");
-    assert_eq!(drafts(&app), ["Plan it all"]);
-    assert!(of(&app).drafts.due().is_some());
+    assert_eq!(held(&app), "Plan it all");
+    let due = of(&app).drafts.due().unwrap();
     typed(&mut app, None, "the other composer's");
+    assert_eq!(held(&app), "Plan it all");
+    // Its row takes the new title once typing settles.
+    assert_eq!(drafts(&app), ["Plan it"]);
+    wake(&mut app, due);
     assert_eq!(drafts(&app), ["Plan it all"]);
 
-    save_draft(&mut app, &mut Tx::default());
+    save_draft(&mut app);
     assert!(start(&app).nudged);
     assert_eq!(drafts(&app).len(), 1);
 }
@@ -275,7 +280,7 @@ fn a_sent_draft_goes_and_a_failed_send_puts_it_back() {
     let listed = [("list_drafts", json!([draft("d", "Plan it")]))];
     let send = |app: &mut App| {
         act(app, Action::OpenDraft("d".into()));
-        act(app, Action::Sending);
+        act(app, Action::Sending("s".into()));
         assert_eq!(start(app).draft, None);
         // The composer clears, which is not an edit to the draft.
         typed(app, Some("draft:d"), "");
@@ -283,21 +288,99 @@ fn a_sent_draft_goes_and_a_failed_send_puts_it_back() {
     };
     let mut made = app_with(branches("main", 0), &listed);
     send(&mut made);
-    act(&mut made, Action::Sent(true));
+    act(&mut made, Action::Sent("s".into(), true));
     assert!(drafts(&made).is_empty());
 
     let mut failed = app_with(branches("main", 0), &listed);
     send(&mut failed);
-    act(&mut failed, Action::Sent(false));
+    act(&mut failed, Action::Sent("s".into(), false));
     assert_eq!(start(&failed).draft.as_deref(), Some("d"));
     assert_eq!(of(&failed).text[&Some("draft:d".into())], "Plan it");
 
     let mut left = app_with(branches("main", 0), &listed);
     send(&mut left);
     act(&mut left, Action::Open("idle".into()));
-    act(&mut left, Action::Sent(false));
+    act(&mut left, Action::Sent("s".into(), false));
     assert_eq!(start(&left).draft, None);
     assert_eq!(drafts(&left), ["Plan it"]);
+}
+
+#[test]
+fn two_sends_out_at_once_each_settle_their_own_draft() {
+    let listed = [("list_drafts", json!([draft("a", "First"), draft("b", "Second")]))];
+    let mut app = app_with(branches("main", 0), &listed);
+    act(&mut app, Action::OpenDraft("a".into()));
+    act(&mut app, Action::Sending("1".into()));
+    act(&mut app, Action::OpenDraft("b".into()));
+    act(&mut app, Action::Sending("2".into()));
+    // A plain new task's own send names no draft.
+    act(&mut app, Action::Sending("3".into()));
+    act(&mut app, Action::Sent("3".into(), true));
+    assert_eq!(drafts(&app), ["First", "Second"]);
+    act(&mut app, Action::Sent("2".into(), true));
+    assert_eq!(drafts(&app), ["First"]);
+    // The reader moved on from this one.
+    act(&mut app, Action::Sent("1".into(), false));
+    assert_eq!(drafts(&app), ["First"]);
+    assert_eq!(start(&app).draft, None);
+}
+
+#[test]
+fn opening_the_open_draft_again_keeps_it_however_empty() {
+    let mut app = app_with(branches("main", 0), &[("list_drafts", json!([draft("d", "Plan it")]))]);
+    act(&mut app, Action::OpenDraft("d".into()));
+    typed(&mut app, Some("draft:d"), "");
+    act(&mut app, Action::OpenDraft("d".into()));
+    assert_eq!(start(&app).draft.as_deref(), Some("d"));
+    act(&mut app, Action::DeleteDraft("d".into()));
+    assert!(drafts(&app).is_empty());
+    assert_eq!(start(&app).draft, None);
+}
+
+#[test]
+fn a_deleted_draft_takes_its_text_along() {
+    let mut app = app_with(branches("main", 0), &[("list_drafts", json!([draft("d", "Plan it")]))]);
+    act(&mut app, Action::OpenDraft("d".into()));
+    act(&mut app, Action::Open("idle".into()));
+    assert!(of(&app).text.contains_key(&Some("draft:d".into())));
+    act(&mut app, Action::DeleteDraft("d".into()));
+    assert!(!of(&app).text.contains_key(&Some("draft:d".into())));
+}
+
+#[test]
+fn a_bots_folder_is_picked_without_a_stamp_and_has_no_pickers() {
+    let mut app = app();
+    let bot = app.store.bots[0].path.clone();
+    act(&mut app, Action::PickProject(Some(bot.clone())));
+    assert_eq!(start(&app).project.as_ref(), Some(&bot));
+    assert_eq!(store_last(&app), DRAY);
+    assert!(crate::tools::row(&app).is_none());
+    assert_eq!(to_warm(&app), None);
+}
+
+#[test]
+fn projects_an_import_attached_never_move_the_pick() {
+    let mut app = app_with(branches("main", 0), &[("list_projects", json!([]))]);
+    let project = json!([project(DRAY, "2026-01-02", None)]);
+    app.answers(&[("list_projects", project), ("list_branches", branches("main", 0))]);
+    event(&mut app, "projects_changed");
+    assert_eq!(app.store.projects.len(), 1);
+    assert_eq!(start(&app).project, None);
+    connected(&mut app);
+    assert_eq!(start(&app).project.as_deref(), Some(DRAY));
+}
+
+#[test]
+fn a_switch_answered_after_the_project_changed_leaves_the_new_one_alone() {
+    let next = ("checkout_branch", branches("next", 0));
+    let mut app = app_with(branches("main", 0), &[next]);
+    act(&mut app, Action::PickProject(Some(SITE.into())));
+    for dirty in [0, 2] {
+        let reply = Ok(branches("main", dirty));
+        switch_read(&mut app, DRAY.into(), "next".into(), reply, &mut Tx::default());
+        assert_eq!(start(&app).branch.as_deref(), Some("main"));
+        assert_eq!(start(&app).pending, None);
+    }
 }
 
 #[test]
@@ -305,7 +388,7 @@ fn an_open_draft_the_cli_took_away_closes() {
     let mut app = app_with(branches("main", 0), &[("list_drafts", json!([draft("d", "Plan it")]))]);
     act(&mut app, Action::OpenDraft("d".into()));
     app.answers(&[("list_drafts", json!([]))]);
-    event(&mut app, "drafts_changed", &mut Tx::default());
+    event(&mut app, "drafts_changed");
     assert_eq!(start(&app).draft, None);
     assert!(drafts(&app).is_empty());
 }

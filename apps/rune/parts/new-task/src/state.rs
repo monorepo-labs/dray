@@ -11,7 +11,7 @@ use ui_base::{Action, App, Page, PanelTab, Picks, Reply, Start, Value, View, dra
 use crate::drafts::{Draft, Drafts, Job, Source};
 use crate::groups;
 use crate::machines::{self, Machines};
-use crate::paths::{attach_remote, github_slug, is_no_project, is_projectless, is_stand_in, no_project, server_of};
+use crate::paths::{attach_remote, github_slug, is_projectless, is_stand_in, no_project, server_of};
 use crate::prewarm::{Ask, Machine, Prewarm, Warm};
 
 const PREFS: &str = "ade.composerPrefs";
@@ -32,8 +32,9 @@ pub struct State {
     /// The worktree branch picked, held with its project so it never follows
     /// the reader to another.
     base: (Option<String>, Option<String>),
-    /// The draft whose send is out.
-    sending: Option<Sending>,
+    /// The sends out from a draft, by the id each named. Two can be: placing a
+    /// machine or cloning takes minutes.
+    sending: HashMap<String, Sending>,
     /// Moves with every way of leaving the composer, so a failed send puts its
     /// text back only where the reader still is.
     moves: u64,
@@ -72,47 +73,43 @@ pub fn init(app: &mut App) {
 
 /// The link came up: everything a server holds is read again.
 pub fn connected(app: &mut App) {
-    read_projects(app);
-    machines::refresh(app, follow);
+    read_projects(app, true);
+    machines::refresh(app, settle);
     state(app).drafts.reload();
     pump(app);
 }
 
-/// Read here as well as by the store, whose own read says nothing when it lands.
-fn read_projects(app: &mut App) {
-    app.call("list_projects", json!({}), |app, reply, tx| match reply {
-        Ok(list) => {
+/// Read here as well as by the store, whose own read says nothing when it lands,
+/// and raises what went wrong. `pick` lands on the last project where none is
+/// picked; an import attaching some never moves the composer.
+fn read_projects(app: &mut App, pick: bool) {
+    app.call("list_projects", json!({}), move |app, reply, _| {
+        if let Ok(list) = reply {
             app.store.land_projects(list);
-            if start(app).project.is_none() {
+            if pick && start(app).project.is_none() {
                 let last = groups::last_selected(&app.store.projects).map(|p| p.path.clone());
                 point_at(app, last);
             }
-            settle(app, tx);
+            settle(app);
         }
-        Err(e) => say(app, &e, tx),
     });
 }
 
-/// [`settle`] from a reply that brings no [`Tx`].
-pub fn follow(app: &mut App) {
-    settle(app, &mut Tx::default());
-}
-
-pub fn event(app: &mut App, name: &str, tx: &mut Tx) {
+pub fn event(app: &mut App, name: &str) {
     match name {
-        "projects_changed" => read_projects(app),
+        "projects_changed" => read_projects(app, false),
         "drafts_changed" => {
             state(app).drafts.reload();
-            settle(app, tx);
+            settle(app);
         }
-        "plugins_changed" => machines::refresh(app, follow),
+        "plugins_changed" => machines::refresh(app, settle),
         _ => {}
     }
 }
 
 /// Brings what follows from the rest back in step: React's effects. Runs after
 /// anything that could move them.
-pub fn settle(app: &mut App, tx: &mut Tx) {
+pub fn settle(app: &mut App) {
     match app.nav.page {
         Page::NewTask => state(app).composing = true,
         Page::Task => state(app).composing = false,
@@ -134,13 +131,13 @@ pub fn settle(app: &mut App, tx: &mut Tx) {
             None => begun(app).draft = None,
         }
     }
-    let rows = of(app).drafts.list().iter().map(Draft::row).collect();
+    let rows = of(app).drafts.rows().to_vec();
     begun(app).drafts = rows;
     let next = to_warm(app);
     let asks = state(app).warm.set_picks(next, now_millis());
     warm(app, asks);
     pump(app);
-    arm(app, tx);
+    arm(app);
 }
 
 /// Whether the picked project was detached, here or by another client. A bot's
@@ -170,6 +167,8 @@ fn sandbox_of(app: &App) -> Option<String> {
 pub fn select(app: &mut App, path: Option<String>) {
     let path = match path {
         Some(path) if is_projectless(&path) => return point_at(app, Some(no_project(server_of(&path)))),
+        // A bot's first chat runs in its folder, which is no project to come back to.
+        Some(path) if app.store.bot_at(&path).is_some() => return point_at(app, Some(path)),
         path => path,
     };
     point_at(app, path.clone());
@@ -214,7 +213,7 @@ fn read_branches(app: &mut App) {
                 say(app, &e, tx);
             }
         }
-        settle(app, tx);
+        settle(app);
     });
 }
 
@@ -244,40 +243,49 @@ pub fn select_branch(app: &mut App, target: String) {
     let Some(cwd) = held.project.clone().filter(|_| current != Some(&target)) else {
         return;
     };
-    app.call(
-        "list_branches",
-        json!({ "cwd": cwd }),
-        move |app, reply, tx| match branch_list(reply) {
-            Ok(list) => {
-                let dirty = list.dirty > 0;
+    app.call("list_branches", json!({ "cwd": cwd }), move |app, reply, tx| {
+        switch_read(app, cwd, target, reply, tx)
+    });
+}
+
+fn switch_read(app: &mut App, cwd: String, target: String, reply: Reply, tx: &mut Tx) {
+    match branch_list(reply) {
+        Ok(list) => {
+            let dirty = list.dirty > 0;
+            let here = start(app).project.as_ref() == Some(&cwd);
+            if here {
                 begun(app).branches = Some(list);
-                if dirty {
-                    begun(app).pending = Some(target);
-                } else {
-                    checkout(app, target, false);
-                }
             }
-            Err(e) => say(app, &e, tx),
-        },
-    );
+            // The reader may have moved to another project meanwhile: the
+            // pick is still for this repo, and there is nowhere left to ask.
+            match dirty {
+                true if here => begun(app).pending = Some(target),
+                true => {}
+                false => checkout(app, cwd, target, false),
+            }
+        }
+        Err(e) => say(app, &e, tx),
+    }
 }
 
 /// The reader's answer to a switch that waited on them. `None` stays here.
 pub fn switch(app: &mut App, stash: Option<bool>) {
-    match (start(app).pending.clone(), stash) {
-        (Some(target), Some(stash)) => checkout(app, target, stash),
+    let held = start(app);
+    match (held.project.clone(), held.pending.clone(), stash) {
+        (Some(cwd), Some(target), Some(stash)) => checkout(app, cwd, target, stash),
         _ => begun(app).pending = None,
     }
 }
 
-fn checkout(app: &mut App, target: String, stash: bool) {
-    let Some(cwd) = start(app).project.clone().filter(|p| !is_stand_in(p)) else {
+fn checkout(app: &mut App, cwd: String, target: String, stash: bool) {
+    if is_stand_in(&cwd) {
         return;
-    };
+    }
     let args = json!({ "cwd": cwd, "branch": target, "stash": stash });
-    app.call("checkout_branch", args, |app, reply, tx| {
+    app.call("checkout_branch", args, move |app, reply, tx| {
         match branch_list(reply) {
-            Ok(list) => take_branches(app, list),
+            Ok(list) if start(app).project.as_ref() == Some(&cwd) => take_branches(app, list),
+            Ok(_) => {}
             // Git refuses rather than clobbering, and its message names the files in the way.
             Err(e) => say(app, &e, tx),
         }
@@ -358,11 +366,11 @@ pub fn next_server(app: &App) -> Option<String> {
     groups::next_checkout(&checkouts, path, |s| m.offered(s)).map(|p| p.path.clone())
 }
 
-/// Whether a worktree is a choice here: there is a project to fork, and no
-/// machine that always makes one.
+/// Whether the chord flips the worktree switch. On No project it does with
+/// nothing on screen to show it, as in React.
 pub fn offers_worktree(app: &App) -> bool {
     let start = start(app);
-    start.project.as_deref().is_some_and(|p| !is_no_project(p)) && start.sandbox.is_none()
+    start.project.is_some() && start.sandbox.is_none()
 }
 
 /// Every way of leaving the new-task composer or starting it afresh: the draft
@@ -392,14 +400,14 @@ fn close_draft(app: &mut App) {
 }
 
 /// A new task, whichever draft was open.
-pub fn compose(app: &mut App, tx: &mut Tx) {
+pub fn compose(app: &mut App) {
     reset(app);
     state(app).composing = true;
-    settle(app, tx);
+    settle(app);
 }
 
 /// A session is taking the column.
-pub fn leave(app: &mut App, tx: &mut Tx) {
+pub fn leave(app: &mut App) {
     reset(app);
     let state = state(app);
     state.composing = false;
@@ -407,7 +415,7 @@ pub fn leave(app: &mut App, tx: &mut Tx) {
     asks.extend(state.warm.set_picks(None, now_millis()));
     warm(app, asks);
     pump(app);
-    arm(app, tx);
+    arm(app);
 }
 
 /// The new-task composer, carrying a draft's text and picks.
@@ -415,6 +423,10 @@ pub fn open_draft(app: &mut App, id: &str, tx: &mut Tx) {
     let Some(draft) = of(app).drafts.get(id).cloned() else {
         return;
     };
+    // Opening the one already open is not leaving it, however empty.
+    if start(app).draft.as_deref() == Some(id) {
+        begun(app).draft = None;
+    }
     reset(app);
     *app.part_mut::<Picks>() = Picks {
         harness: draft.0["harness"].clone(),
@@ -431,16 +443,17 @@ pub fn open_draft(app: &mut App, id: &str, tx: &mut Tx) {
     app.act(Action::Write(Some(draft_key(id)), draft.prompt().into()), tx);
     begun(app).draft = Some(id.into());
     app.nav.page = Page::NewTask;
-    settle(app, tx);
+    settle(app);
 }
 
 pub fn delete_draft(app: &mut App, id: &str, tx: &mut Tx) {
+    app.act(Action::Write(Some(draft_key(id)), String::new()), tx);
     state(app).drafts.remove(id);
-    settle(app, tx);
+    settle(app);
 }
 
 /// The reader typed in, or something wrote to, the composer `key` names.
-pub fn heard(app: &mut App, key: &Option<String>, text: &str, by_hand: bool, tx: &mut Tx) {
+pub fn heard(app: &mut App, key: &Option<String>, text: &str, by_hand: bool) {
     // Emptied is the same as absent, so a long run holds only composers with text.
     if text.is_empty() {
         state(app).text.remove(key);
@@ -452,25 +465,25 @@ pub fn heard(app: &mut App, key: &Option<String>, text: &str, by_hand: bool, tx:
         let id = open.unwrap_or_default();
         state(app).drafts.update(&id, &json!({ "prompt": text }), now_millis());
     }
-    settle(app, tx);
+    settle(app);
     if by_hand && *key == start(app).composer_key() && of(app).composing {
         let asks = state(app).warm.typed(now_millis());
         warm(app, asks);
-        arm(app, tx);
+        arm(app);
     }
 }
 
-pub fn dictating(app: &mut App, on: bool, tx: &mut Tx) {
-    settle(app, tx);
+pub fn dictating(app: &mut App, on: bool) {
+    settle(app);
     let asks = state(app).warm.dictating(on, now_millis());
     warm(app, asks);
-    arm(app, tx);
+    arm(app);
 }
 
 /// ⌘S on any composer: its text and picks become a draft, and the composer
 /// empties for the next task. From a session the draft is a new task on that
 /// session's settings, started from the default branch and never its work.
-pub fn save_draft(app: &mut App, tx: &mut Tx) -> bool {
+pub fn save_draft(app: &mut App) -> bool {
     let nav = &app.nav;
     let session = match nav.page {
         Page::NewTask => None,
@@ -483,7 +496,7 @@ pub fn save_draft(app: &mut App, tx: &mut Tx) -> bool {
     if session.is_none() && start(app).draft.is_some() {
         begun(app).nudged = true;
         state(app).nudged_until = Some(now_millis() + NUDGE_MS);
-        arm(app, tx);
+        arm(app);
         return true;
     }
     let prompt = of(app).text.get(&session).cloned().unwrap_or_default();
@@ -525,7 +538,7 @@ pub fn save_draft(app: &mut App, tx: &mut Tx) -> bool {
 
 /// The composer handed its text over. An open draft closes first: the composer
 /// clears straight after, and that clear would be saved as the draft's prompt.
-pub fn sending(app: &mut App, tx: &mut Tx) {
+pub fn sending(app: &mut App, send: &str) {
     if start(app).sandbox.is_some() {
         state(app).warm.took_machine();
     }
@@ -536,19 +549,20 @@ pub fn sending(app: &mut App, tx: &mut Tx) {
             .map(|d| d.prompt().to_string())
             .unwrap_or_default();
         let moves = of(app).moves;
-        state(app).sending = Some(Sending {
+        let sending = Sending {
             draft: id,
             prompt,
             moves,
-        });
-        settle(app, tx);
+        };
+        state(app).sending.insert(send.into(), sending);
+        settle(app);
     }
 }
 
 /// How it ended. The draft goes once the task exists, and comes back open if
 /// none was made and the reader has not moved on.
-pub fn sent(app: &mut App, made: bool, tx: &mut Tx) {
-    let Some(sending) = state(app).sending.take() else {
+pub fn sent(app: &mut App, send: &str, made: bool, tx: &mut Tx) {
+    let Some(sending) = state(app).sending.remove(send) else {
         return;
     };
     let key = Some(draft_key(&sending.draft));
@@ -559,7 +573,7 @@ pub fn sent(app: &mut App, made: bool, tx: &mut Tx) {
         app.act(Action::Write(key, sending.prompt), tx);
         begun(app).draft = Some(sending.draft);
     }
-    settle(app, tx);
+    settle(app);
 }
 
 fn autosave_picks(app: &mut App, id: &str) {
@@ -593,7 +607,7 @@ fn pump(app: &mut App) {
             }
             app.act(Action::Notice("Saved as draft".into()), tx);
         }
-        settle(app, tx);
+        settle(app);
     });
 }
 
@@ -646,7 +660,7 @@ fn warm(app: &mut App, asks: Vec<Ask>) {
 }
 
 /// Has [`wake`] run when the next thing is due.
-fn arm(app: &mut App, _: &mut Tx) {
+fn arm(app: &mut App) {
     let state = state(app);
     let due = [state.warm.due(), state.drafts.due(), state.nudged_until];
     let Some(at) = due.into_iter().flatten().min() else {
@@ -660,11 +674,11 @@ fn arm(app: &mut App, _: &mut Tx) {
     std::thread::spawn(move || {
         let wait = (at - now_millis()).max(0) as u64;
         std::thread::sleep(std::time::Duration::from_millis(wait));
-        handle.update(move |app, tx| wake(app, at, tx));
+        handle.update(move |app, _| wake(app, at));
     });
 }
 
-fn wake(app: &mut App, at: i64, tx: &mut Tx) {
+fn wake(app: &mut App, at: i64) {
     let now = now_millis().max(at);
     let state = state(app);
     if state.armed == Some(at) {
@@ -678,7 +692,7 @@ fn wake(app: &mut App, at: i64, tx: &mut Tx) {
     }
     warm(app, asks);
     pump(app);
-    arm(app, tx);
+    arm(app);
 }
 
 /// What the composer would send on. Until the pickers have said, the open
@@ -698,8 +712,12 @@ fn picks(app: &App) -> Picks {
         };
     }
     let harness = pref(app, "harness").as_str().unwrap_or("claude_code");
+    // `DEFAULT_MODEL_FOR` in `lib/model.ts`. The rest open on their own settings.
     let seeded = match harness {
         "claude_code" => "opus",
+        "codex" => "gpt-6.2-sol",
+        "grok" => "grok-4.7",
+        "antigravity" => "gemini-4-hydrogen",
         _ => "",
     };
     let model = pref(app, "modelByHarness")[harness].as_str().unwrap_or(seeded);

@@ -78,12 +78,12 @@ pub fn menu(app: &App) {
     let mut entries: Vec<Entry<App>> = vec![
         Item::new(NO_PROJECT_LABEL)
             .checked(none)
-            .on_select(|app: &mut App, tx: &mut Tx| {
+            .on_select(|app: &mut App, _: &mut Tx| {
                 // Stays on the machine already picked, where it can still send.
                 let server = state::start(app).project.as_deref().map_or(LOCAL, server_of);
                 let offered = state::of(app).machines.offered(server);
                 let server = if offered { server } else { LOCAL }.to_string();
-                pick(app, Some(no_project(&server)), tx);
+                pick(app, Some(no_project(&server)));
             })
             .into(),
     ];
@@ -96,7 +96,7 @@ pub fn menu(app: &App) {
         let mut line = row().items_center().child(said(look, label.clone()).truncate());
         if !up {
             let down = said(look, "disconnected").dim(0.7);
-            line = line.child(ui_base::kit::grow()).child(row().pl(12.0).child(down));
+            line = line.child(ui_base::kit::grow()).child(row().pl(18.0).child(down));
         }
         // Two projects can share a folder's name, so the path is a hover away.
         if let [only] = group.checkouts.as_slice() {
@@ -110,9 +110,9 @@ pub fn menu(app: &App) {
                 .content(line)
                 .checked(own.as_ref() == Some(&group.key))
                 .disabled(!up)
-                .on_select(move |app: &mut App, tx: &mut Tx| {
+                .on_select(move |app: &mut App, _: &mut Tx| {
                     let path = state::last_used(app, &group);
-                    pick(app, path, tx);
+                    pick(app, path);
                 })
                 .into(),
         );
@@ -131,7 +131,7 @@ pub fn menu(app: &App) {
 
 const PROJECT_MENU: &str = "new-task/project-menu";
 
-fn pick(app: &mut App, path: Option<String>, tx: &mut Tx) {
+fn pick(app: &mut App, path: Option<String>) {
     state::select(app, path);
-    state::settle(app, tx);
+    state::settle(app);
 }

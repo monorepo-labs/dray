@@ -37,7 +37,7 @@ impl Part for NewTask {
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         match place {
             Place::Page(Page::NewTask) => Some(page(app)),
-            Place::ComposerTools(None) => Some(tools::row(app)),
+            Place::ComposerTools(None) => tools::row(app),
             Place::Overlay => {
                 tools::float(app);
                 None
@@ -50,13 +50,13 @@ impl Part for NewTask {
         state::connected(app);
     }
 
-    fn event(&self, name: &str, _: &Value, app: &mut App, tx: &mut Tx) {
-        state::event(app, name, tx);
+    fn event(&self, name: &str, _: &Value, app: &mut App, _: &mut Tx) {
+        state::event(app, name);
     }
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         if pressed(app, Shortcut::ComposerDraft, key, tx) {
-            return state::save_draft(app, tx);
+            return state::save_draft(app);
         }
         if app.nav.page != Page::NewTask {
             return false;
@@ -77,7 +77,7 @@ impl Part for NewTask {
             false
         };
         if took {
-            state::settle(app, tx);
+            state::settle(app);
         }
         took
     }
@@ -85,29 +85,29 @@ impl Part for NewTask {
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         match action {
             // The rest of the app moves the page; this only tidies up behind it.
-            Action::Open(_) => state::leave(app, tx),
-            Action::Go(Page::NewTask) => state::compose(app, tx),
-            Action::Picked => state::settle(app, tx),
-            Action::Write(key, text) => state::heard(app, key, text, false, tx),
+            Action::Open(_) => state::leave(app),
+            Action::Go(Page::NewTask) => state::compose(app),
+            Action::Picked => state::settle(app),
+            Action::Write(key, text) => state::heard(app, key, text, false),
             Action::Typed(key, text) => {
-                state::heard(app, key, text, true, tx);
+                state::heard(app, key, text, true);
                 return true;
             }
             Action::Dictating(on) => {
-                state::dictating(app, *on, tx);
+                state::dictating(app, *on);
                 return true;
             }
-            Action::Sending => {
-                state::sending(app, tx);
+            Action::Sending(send) => {
+                state::sending(app, send);
                 return true;
             }
-            Action::Sent(made) => {
-                state::sent(app, *made, tx);
+            Action::Sent(send, made) => {
+                state::sent(app, send, *made, tx);
                 return true;
             }
             Action::PickProject(path) => {
                 state::select(app, path.clone());
-                state::settle(app, tx);
+                state::settle(app);
                 return true;
             }
             Action::SwitchBranch(how) => {

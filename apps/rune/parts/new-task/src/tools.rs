@@ -23,8 +23,12 @@ const TITLE_DELAY: f64 = 0.5;
 /// A toolbar label: 13px, medium.
 const LABEL: TextStyle = type_::medium(type_::UI);
 
-pub fn row(app: &App) -> El {
+/// `None` in a bot's first chat, which runs in its own folder.
+pub fn row(app: &App) -> Option<El> {
     let start = state::start(app);
+    if start.project.as_deref().is_some_and(|p| app.store.bot_at(p).is_some()) {
+        return None;
+    }
     let mut bar = hrow()
         .key("new-task/tools")
         .min_w(0.0)
@@ -34,7 +38,7 @@ pub fn row(app: &App) -> El {
         .children(machine::trigger(app));
     // The rest describe a repo, so they wait for one.
     let Some(path) = start.project.as_deref().filter(|p| !is_no_project(p)) else {
-        return bar;
+        return Some(bar);
     };
     // A sandbox always runs the task in a worktree.
     if start.sandbox.is_none() {
@@ -42,13 +46,13 @@ pub fn row(app: &App) -> El {
     }
     // A machine without the project yet has no branches to offer.
     if attach_remote(path).is_some() {
-        return bar;
+        return Some(bar);
     }
-    bar.children(match (&start.sandbox, start.worktree) {
+    Some(bar.children(match (&start.sandbox, start.worktree) {
         (Some(_), _) => branch::fixed(app),
         (None, true) => branch::base_trigger(app),
         (None, false) => branch::trigger(app),
-    })
+    }))
 }
 
 /// The menu that is open, if it is one of these.
@@ -89,10 +93,11 @@ impl Trigger<'_> {
 }
 
 fn hover(look: &Look) -> rune::Color {
-    if look.dark {
-        fade(look.c.muted, 0.5)
-    } else {
-        look.fill_soft()
+    let soft = look.var("--fill-soft");
+    match look.dark {
+        true => fade(look.c.muted, 0.5),
+        false if soft.a > 0.0 => soft,
+        false => fade(look.c.muted, 0.7),
     }
 }
 
@@ -101,11 +106,12 @@ fn control(look: &Look, key: &str, open: bool) -> El {
         .key(key)
         .h(28.0)
         .shrink()
-        .px(6.0)
+        // `px-1.5` inside a button's own clear border.
+        .px(7.0)
         .gap(6.0)
         .items_center()
         .radius(radius::MD);
-    let e = if open { e.fill(hover(look)) } else { e };
+    let e = if open { e.fill(look.fill_soft()) } else { e };
     focus_ring(look, e)
 }
 
@@ -128,9 +134,13 @@ fn words(app: &App, key: &str, words: impl Into<String>) -> El {
 
 /// What a menu's own row says, in the menu's ink.
 fn said(look: &Look, words: impl Into<String>) -> El {
-    text(words.into())
-        .font(type_::UI)
-        .color(look.var("--popover-foreground"))
+    let words = text(words.into()).font(type_::UI);
+    lit(look, words.color(look.var("--popover-foreground")))
+}
+
+/// Everything in the highlighted row takes its ink, however quiet at rest.
+fn lit(look: &Look, e: El) -> El {
+    e.group_color(look.var("--accent-foreground"))
 }
 
 /// Under the trigger, lined up with its left edge.
@@ -176,9 +186,9 @@ fn worktree(app: &App, on: bool) -> El {
         .cursor(Cursor::Pointer)
         .child(track)
         .child(label)
-        .on_press(|app: &mut App, tx: &mut rune::Tx| {
+        .on_press(|app: &mut App| {
             state::toggle_worktree(app);
-            state::settle(app, tx);
+            state::settle(app);
         });
     tip(app, e, "Run in a worktree", Shortcut::WorktreeToggle)
 }

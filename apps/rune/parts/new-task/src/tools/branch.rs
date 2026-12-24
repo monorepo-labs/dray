@@ -6,7 +6,7 @@ use ui_base::icons::dray;
 use ui_base::kit::{Entry, Item, Menu, grow};
 use ui_base::{App, fade, radius, type_};
 
-use super::{BASE, BRANCH, Trigger, below, glyph, said, words};
+use super::{BASE, BRANCH, Trigger, below, glyph, lit, said, words};
 use crate::branches::options;
 use crate::state::{self, State};
 
@@ -69,7 +69,8 @@ pub fn menu(app: &App) {
         );
     }
     let menu = Menu::new("new-task/branch-menu", open.at.clone(), entries)
-        .width_from(176.0)
+        // As wide as its trigger in React, which is never past this.
+        .width(176.0)
         .ui_text();
     app.float(|layer| menu.build(app.look(), layer, |app: &mut App, _| app.menu = None));
 }
@@ -122,8 +123,8 @@ pub fn base_menu(app: &App) {
             .help_side(rune::Side::Right)
             .help_delay(0.4);
         let aside = aside.map(|a| {
-            let word = text(a.to_string()).font(type_::UI).color(fade(quiet, 0.6));
-            row().pl(12.0).child(word)
+            let word = lit(look, text(a.to_string()).font(type_::UI).color(fade(quiet, 0.6)));
+            row().pl(18.0).child(word)
         });
         let line = row().items_center().child(words);
         match aside {
@@ -135,9 +136,9 @@ pub fn base_menu(app: &App) {
         Item::new(name)
             .content(line(name, aside))
             .checked(start.base == picked)
-            .on_select(move |app: &mut App, tx: &mut Tx| {
+            .on_select(move |app: &mut App, _: &mut Tx| {
                 state::pick_base(app, picked.clone());
-                state::settle(app, tx);
+                state::settle(app);
             })
             .into()
     };

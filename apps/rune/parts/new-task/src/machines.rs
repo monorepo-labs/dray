@@ -75,6 +75,10 @@ pub struct Machines {
     /// An installed plugin's name, by its id.
     pub plugins: HashMap<String, String>,
     pub sizes: HashMap<String, Sizes>,
+    /// Replies the read that is out still owes.
+    owed: u8,
+    /// Asked for again while it was, by something its answer can't know of.
+    again: bool,
 }
 
 impl Machines {
@@ -152,7 +156,21 @@ pub fn picked(prefs: &Prefs, key: &str) -> Option<String> {
     if boat.is_some_and(|keys| keys.iter().any(|k| k == key)) {
         return Some("boat".into());
     }
-    Some(prefs.get(OTHER_PICKS)?.get(key)?.as_str()?.into())
+    let other = prefs.get(OTHER_PICKS)?.get(key)?.as_str()?;
+    is_account_id(other).then(|| other.into())
+}
+
+/// A provider's own id, or one of its other accounts': `boat`, `boat-1a2b3c4d`.
+/// The reserved words are what a machine pick already means.
+fn is_account_id(id: &str) -> bool {
+    const RESERVED: [&str; 7] = ["cloud", "here", "local", "plugin", "sandbox", "this", "none"];
+    let (provider, slot) = id.split_once('-').map_or((id, None), |(p, s)| (p, Some(s)));
+    let low = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    (2..=32).contains(&provider.len())
+        && provider.as_bytes()[0].is_ascii_lowercase()
+        && provider.bytes().all(low)
+        && slot.is_none_or(|s| s.len() == 8 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        && !RESERVED.contains(&provider)
 }
 
 /// Picks account `id` for them, or none.
@@ -193,19 +211,27 @@ fn rank(account: &Account) -> (usize, bool, String) {
 }
 
 /// Asks for every account and its sizes again. A server from before either
-/// command has none.
+/// command has none. One read at a time: each checks its keys over the network,
+/// so an older one could land last and take a new account away.
 pub fn refresh(app: &mut App, then: fn(&mut App)) {
-    app.call("sandbox_plugins", json!({}), |app, reply, _| {
+    let held = state(app);
+    if held.owed > 0 {
+        held.again = true;
+        return;
+    }
+    held.owed = 2;
+    app.call("sandbox_plugins", json!({}), move |app, reply, _| {
         let named = |p: &Value| Some((p["id"].as_str()?.to_string(), p["name"].as_str()?.to_string()));
         let plugins = reply
             .ok()
             .and_then(|r| r.as_array().map(|list| list.iter().filter_map(named).collect()));
         state(app).plugins = plugins.unwrap_or_default();
+        read(app, then);
     });
     app.call("sandbox_accounts", json!({}), move |app, reply, _| {
         let accounts = reply.ok().and_then(|r| serde_json::from_value::<Vec<Account>>(r).ok());
         let mut accounts = accounts.unwrap_or_default();
-        accounts.retain(|a| a.account.connected);
+        accounts.retain(|a| a.account.connected && is_account_id(&a.id));
         accounts.sort_by_key(rank);
         let ids: Vec<String> = accounts.iter().map(|a| a.id.clone()).collect();
         state(app).accounts = accounts;
@@ -213,7 +239,17 @@ pub fn refresh(app: &mut App, then: fn(&mut App)) {
             refresh_sizes(app, &id, then);
         }
         then(app);
+        read(app, then);
     });
+}
+
+/// One of a read's replies landed.
+fn read(app: &mut App, then: fn(&mut App)) {
+    let held = state(app);
+    held.owed -= 1;
+    if held.owed == 0 && std::mem::take(&mut held.again) {
+        refresh(app, then);
+    }
 }
 
 /// Reads account `id`'s sizes again. One that can't be read keeps the last.
@@ -283,6 +319,8 @@ mod tests {
         assert_eq!(m.account_label(&m.accounts[0]), "Boat · Acme");
         assert_eq!(m.account_label(&m.accounts[2]), "Boat · Acme 2");
         assert_eq!(m.account_label(&m.accounts[3]), "Boat · ada");
+        m.accounts[3].account.login = None;
+        assert_eq!(m.account_label(&m.accounts[3]), "Boat · Boat");
     }
 
     #[test]
@@ -298,6 +336,47 @@ mod tests {
         assert_eq!(prefs.get(BOAT_PICKS), Some(&json!([])));
         pick(&mut prefs, "p", None);
         assert_eq!(picked(&prefs, "p"), None);
+    }
+
+    #[test]
+    fn a_second_accounts_pick_is_kept_apart_from_boats_first() {
+        let mut prefs = Prefs::default();
+        pick(&mut prefs, "q", Some("boat-1a2b3c4d"));
+        assert_eq!(picked(&prefs, "q").as_deref(), Some("boat-1a2b3c4d"));
+        assert_eq!(prefs.get(BOAT_PICKS), Some(&json!([])));
+        prefs.set(OTHER_PICKS, json!({ "q": "cloud" }));
+        assert_eq!(picked(&prefs, "q"), None);
+    }
+
+    #[test]
+    fn an_account_id_is_its_providers_with_a_slot_past_the_first() {
+        for id in [
+            "boat",
+            "boat-1a2b3c4d",
+            "cubicle",
+            "cubicle-0000beef",
+            "agent37-0000beef",
+        ] {
+            assert!(is_account_id(id), "{id}");
+        }
+        for id in ["boat-1A2B3C4D", "cloud", "my-box", "", "b", "7up"] {
+            assert!(!is_account_id(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_read_asked_for_while_one_is_out_runs_after_it() {
+        let mut app = App::with_parts(&[&crate::NewTask]);
+        let new = json!([{ "id": "instabox", "provider": "instabox", "account": { "connected": true } }]);
+        app.answers(&[("sandbox_accounts", new), ("sandbox_plugins", json!([]))]);
+        state(&mut app).owed = 2;
+        refresh(&mut app, |_| {});
+        refresh(&mut app, |_| {});
+        read(&mut app, |_| {});
+        assert!(state(&mut app).accounts.is_empty());
+        read(&mut app, |_| {});
+        assert_eq!(state(&mut app).accounts[0].id, "instabox");
+        assert_eq!((state(&mut app).owed, state(&mut app).again), (0, false));
     }
 
     #[test]

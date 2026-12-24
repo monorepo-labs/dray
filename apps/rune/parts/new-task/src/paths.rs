@@ -50,13 +50,10 @@ pub fn qualify(path: &str, server: &str) -> String {
     format!("{SCHEME}{server}{slash}{path}")
 }
 
+/// Reads `/` alone, as `lib/format.ts` does, so a Windows path stays whole.
 pub fn basename(path: &str) -> &str {
-    let trimmed = path.trim_end_matches(['/', '\\']);
-    trimmed
-        .rsplit(['/', '\\'])
-        .next()
-        .filter(|n| !n.is_empty())
-        .unwrap_or(path)
+    let name = path.trim_end_matches('/').rsplit('/').next();
+    name.filter(|n| !n.is_empty()).unwrap_or(path)
 }
 
 /// The No project pick on `server`.
@@ -168,7 +165,7 @@ mod tests {
     #[test]
     fn names_a_folder_and_a_github_repo() {
         assert_eq!(basename("/code/dray/"), "dray");
-        assert_eq!(basename("C:\\code\\dray"), "dray");
+        assert_eq!(basename("C:\\code\\dray"), "C:\\code\\dray");
         assert_eq!(basename("/"), "/");
         assert_eq!(github_slug(Some("github.com/a/dray")), Some("a/dray"));
         assert_eq!(github_slug(Some("ssh.github.com/a/dray")), Some("a/dray"));

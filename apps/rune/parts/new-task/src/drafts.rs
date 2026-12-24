@@ -111,6 +111,9 @@ impl Job {
 #[derive(Default)]
 pub struct Drafts {
     list: Vec<Draft>,
+    /// What the sidebar lists. Behind `list` while typing settles, so a title
+    /// doesn't change under every keystroke.
+    rows: Vec<DraftRow>,
     /// Edits waiting out the typing, and when each is due.
     waiting: HashMap<String, i64>,
     queue: VecDeque<Job>,
@@ -122,8 +125,12 @@ pub struct Drafts {
 }
 
 impl Drafts {
-    pub fn list(&self) -> &[Draft] {
-        &self.list
+    pub fn rows(&self) -> &[DraftRow] {
+        &self.rows
+    }
+
+    fn publish(&mut self) {
+        self.rows = self.list.iter().map(Draft::row).collect();
     }
 
     pub fn get(&self, id: &str) -> Option<&Draft> {
@@ -157,6 +164,7 @@ impl Drafts {
     pub fn remove(&mut self, id: &str) {
         self.waiting.remove(id);
         self.list.retain(|d| d.id() != id);
+        self.publish();
         self.queue.push_back(Job::Delete(id.into()));
     }
 
@@ -182,6 +190,7 @@ impl Drafts {
         for id in settled {
             self.waiting.remove(&id);
             if let Some(draft) = self.get(&id).cloned() {
+                self.publish();
                 self.queue.push_back(Job::Save { draft, from: None });
             }
         }
@@ -206,6 +215,7 @@ impl Drafts {
             Job::Save { draft, from: Some(_) } => {
                 self.list.retain(|d| d.id() != draft.id());
                 self.list.push(draft.clone());
+                self.publish();
             }
             _ => {}
         }
@@ -249,6 +259,7 @@ impl Drafts {
             }
         }
         self.list = list;
+        self.publish();
     }
 }
 
@@ -266,7 +277,7 @@ mod tests {
         }
     }
     fn prompts(drafts: &Drafts) -> Vec<&str> {
-        drafts.list().iter().map(Draft::prompt).collect()
+        drafts.list.iter().map(Draft::prompt).collect()
     }
     /// Makes every call due, the server answering a read with `file`.
     fn run(drafts: &mut Drafts, file: &[Draft]) -> Vec<&'static str> {
@@ -290,9 +301,9 @@ mod tests {
         let mut d = Drafts::default();
         d.save(draft("a", "one"), Source(None));
         assert!(d.next().is_some());
-        assert!(d.list().is_empty());
+        assert!(d.rows().is_empty());
         assert!(d.land(Err(())).is_none());
-        assert!(d.list().is_empty());
+        assert!(d.rows().is_empty());
 
         d.save(draft("a", "one"), Source(None));
         d.next();
@@ -362,7 +373,7 @@ mod tests {
         d.update("a", &json!({ "prompt": "edited" }), 0);
         d.reload();
         run(&mut d, &[]);
-        assert!(d.list().is_empty());
+        assert!(d.rows().is_empty());
         assert_eq!(d.due(), None);
 
         d.reload();
