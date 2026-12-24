@@ -343,7 +343,7 @@ pub fn draw(app: &App) {
     let title = format!("{} on {on}", agent_label(s.agent));
     let mut dialog = Dialog::new("sign-in", title.clone())
         .width(400.0)
-        .head(titled(app, marks::agent(app, s.agent, 16.0), title))
+        .heading(titled(app, marks::agent(app, s.agent, 16.0), title))
         .child(body(app, s));
     if s.checking() {
         dialog = dialog.held();

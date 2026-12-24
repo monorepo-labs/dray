@@ -76,11 +76,12 @@ fn header(app: &App) -> El {
         let mut entries = vec![prompt_item(app), Entry::Separator];
         entries.extend(app.cloud.sandbox_providers().into_iter().map(|p| {
             Item::new(label(app, &p))
-                .leading(marks::sandbox(app, &p, 14.0).color(ink).mr(2.0))
+                .lead(marks::sandbox(app, &p, 14.0).color(ink).mr(2.0))
                 .on_select(move |app: &mut App, _: &mut Tx| connect::add(app, &p))
                 .into()
         }));
         let menu = Menu::new(ADD, open.at.clone(), entries)
+            .auto_width()
             .min_width(176.0)
             .align_end()
             .ui_text();
@@ -112,12 +113,12 @@ fn prompt_item(app: &App) -> Entry<App> {
         .child(icon(mark, 14.0).color(quiet))
         .child(text(says).font(type_::UI).color(quiet));
     Item::new("Plug in any sandbox")
-        .leading(
+        .lead(
             icon(&lucide::PLUG, 14.0)
                 .color(look.var("--popover-foreground"))
                 .mr(2.0),
         )
-        .trailing(end)
+        .trail(end)
         .keep_open()
         .on_select(|_: &mut App, tx: &mut Tx| copy(tx, "prompt-item", prompts::SANDBOX_PLUGIN.into()))
         .into()
@@ -360,7 +361,7 @@ fn add_agent(app: &App, o: &Overview, added: &[SignInAgent]) -> Option<El> {
         let items = agents.into_iter().map(|agent| {
             let id = o.id.clone();
             Item::new(agent_label(agent))
-                .leading(marks::agent(app, agent, 16.0).mr(2.0))
+                .lead(marks::agent(app, agent, 16.0).mr(2.0))
                 .on_select(move |app: &mut App, _: &mut Tx| signin::open(app, &id, agent))
                 .into()
         });

@@ -280,7 +280,7 @@ pub fn draw(app: &App) {
     let title = format!("{} on {label}", a.agent.label);
     let mut dialog = Dialog::new("acp-sign-in", title.clone())
         .width(720.0)
-        .head(titled(app, marks::acp_agent(app, &a.agent, 16.0), title))
+        .heading(titled(app, marks::acp_agent(app, &a.agent, 16.0), title))
         .child(body(app, a, &label));
     if a.step == Step::Saving {
         dialog = dialog.held();

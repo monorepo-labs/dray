@@ -167,7 +167,7 @@ fn provider(app: &App, choices: &Choices, pick: &Pick, at: fn(&mut App) -> Optio
             let mut item = Item::new(p.label.clone());
             if Some(&p.id) == pick.provider.as_ref() {
                 // 6px from the label, as a menu's plain glyph is, but 14px itself.
-                item = item.leading(
+                item = item.lead(
                     icon(&lucide::CHECK, 14.0)
                         .color(look.var("--popover-foreground"))
                         .mr(-2.0),

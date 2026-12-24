@@ -200,10 +200,10 @@ pub fn draw(app: &App) {
     let dialog = match c.step {
         Step::Choose => Dialog::new("connect/choose", title.clone())
             .width(400.0)
-            .head(choose(app, c, title, label)),
+            .heading(choose(app, c, title, label)),
         Step::Key => Dialog::new("connect/key", title.clone())
             .width(440.0)
-            .head(titled(app, mark, title))
+            .heading(titled(app, mark, title))
             .child(key_form(app, c)),
     };
     app.float(|layer| {
@@ -334,8 +334,8 @@ fn server_menu(app: &App, c: &Connect) -> El {
             .then(|| text("Needs update").font(type_::XS).color(look.c.muted_foreground));
         let check = (id == c.on).then(|| icon(&lucide::CHECK, 14.0).color(ink));
         Item::new(app.cloud.server_name(&id))
-            .leading(icon(marks::server(app, &id), 14.0).color(ink).mr(2.0))
-            .trailing(row().items_center().gap(8.0).children(old).children(check))
+            .lead(icon(marks::server(app, &id), 14.0).color(ink).mr(2.0))
+            .trail(row().items_center().gap(8.0).children(old).children(check))
             .on_select(move |app: &mut App, _: &mut Tx| {
                 change(app, |c| {
                     c.on = id.clone();
