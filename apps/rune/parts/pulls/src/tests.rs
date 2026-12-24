@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use ui_base::rune::{TextEdit, Tx};
+use ui_base::snapshot::WAITING;
 use ui_base::store::fixture::session_json;
 use ui_base::{Action, App, Page, PanelTab, Part, Place, Reply, Value, Wire, fixture, json, offscreen};
 
@@ -337,6 +338,61 @@ fn a_filter_flipped_back_asks_for_its_checkouts_again() {
     let first = calls(&asked, "repo_checkouts");
     assert!(!first.is_empty());
     assert_eq!(calls(&again, "repo_checkouts"), first);
+}
+
+/// All, over two checkouts of one repo read a minute ago.
+fn two_checkouts() -> (App, String) {
+    let (mut app, _) = on_all(Ok(json!([mark(json!({}))])));
+    let mut second = app.store.projects[0].clone();
+    second.path = "/home/ada/dray-two".into();
+    app.store.projects.push(second.clone());
+    reads::sync(&mut app);
+    app.now += 60_000;
+    (app, second.path)
+}
+
+/// `pr_marks` from here on, by checkout. `WAITING` leaves one unanswered.
+fn answer_marks(app: &mut App, reply: impl Fn(&str) -> Reply + Send + Sync + 'static) -> Asked {
+    let asked = Asked::default();
+    let log = asked.clone();
+    app.answer_with(&["pr_marks"], move |cmd, args| {
+        log.lock().expect("one thread").push((cmd.into(), args.clone()));
+        reply(args["cwd"].as_str().expect("a checkout"))
+    });
+    asked
+}
+
+#[test]
+fn a_repo_being_read_is_not_asked_of_its_other_checkout() {
+    let (mut app, second) = two_checkouts();
+    assert!(reads::mark_due(&app, &second).is_some_and(|at| at <= app.now));
+    let asked = answer_marks(&mut app, |_| WAITING);
+    reads::returned(&mut app);
+    assert_eq!(calls(&asked, "pr_marks").len(), 1);
+    assert_eq!(reads::mark_due(&app, fixture::DRAY), None);
+    assert_eq!(reads::mark_due(&app, &second), None);
+    reads::returned(&mut app);
+    assert_eq!(calls(&asked, "pr_marks").len(), 1);
+}
+
+#[test]
+fn a_failed_checkout_says_so_only_once_the_other_failed_too() {
+    let failed = || Err(json!({ "kind": "other", "detail": "no gh here" }));
+    let errors = |last: Reply| {
+        let (mut app, _) = two_checkouts();
+        let tries = Mutex::new(0);
+        let asked = answer_marks(&mut app, move |_| {
+            let mut tries = tries.lock().expect("one thread");
+            *tries += 1;
+            if *tries == 1 { failed() } else { last.clone() }
+        });
+        reads::returned(&mut app);
+        assert_eq!(calls(&asked, "pr_marks").len(), 2);
+        data::listing(&app).errors.len()
+    };
+    assert_eq!(errors(WAITING), 0);
+    assert_eq!(errors(Ok(json!([mark(json!({}))]))), 0);
+    assert_eq!(errors(failed()), 2);
 }
 
 #[test]

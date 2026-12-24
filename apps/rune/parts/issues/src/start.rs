@@ -338,6 +338,23 @@ pub fn pick_model(app: &mut App, pick: ModelPick) {
     read_models(app, harness);
 }
 
+/// A machine or a checkout came or went, and with it where the composer's task
+/// would run.
+pub fn models_moved(app: &mut App) {
+    let Some(issue) = ui_issues::data(app).picked().cloned() else {
+        return;
+    };
+    let server = place(app, &issue).map_or(LOCAL.into(), |p| server_of_path(&p).to_string());
+    let composer = &mut app.part_mut::<Start>().composer;
+    let Some(harness) = composer.picks.as_ref().map(|p| p.on.harness) else {
+        return;
+    };
+    if composer.server != server {
+        composer.server = server;
+        read_models(app, harness);
+    }
+}
+
 /// The composer's project, whose machine may run other models.
 pub fn pick_place(app: &mut App, path: String) {
     let composer = &mut app.part_mut::<Start>().composer;

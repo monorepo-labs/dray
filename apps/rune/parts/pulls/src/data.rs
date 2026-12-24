@@ -195,7 +195,7 @@ pub fn listing(app: &App) -> Listing {
         };
         again.cloned().or_else(|| held.then(|| picked.clone()))
     });
-    let error_for = |key: &String| state.marks.get(key).and_then(|m| m.error.as_ref());
+    let error_for = |key: &String| state.marks.get(key).and_then(|m| m.failed());
     let missing = if !rows.is_empty() {
         None
     } else if search {

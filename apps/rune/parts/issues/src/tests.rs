@@ -434,6 +434,28 @@ fn a_task_starts_on_the_machine_picked() {
 }
 
 #[test]
+fn a_picked_machine_that_drops_hands_the_models_back() {
+    use ui_base::servers::fixture::server as machine;
+    let (mut window, server) = launch("github");
+    window.update(|app, tx| {
+        app.machines.servers.list = vec![machine("vps", json!({}))];
+        app.answer_elsewhere(|_, _, _| Ok(json!([])));
+        app.act(Action::OpenIssue(issue("ada/site#12")), tx);
+        app.act(Action::PickStartMachine("dray://vps/~/dray/site".into()), tx);
+    });
+    let on = |w: &Runtime<App>| crate::start::start(&w.state).composer.server.clone();
+    assert_eq!(on(&window), "vps");
+    let reads = server.times("list_models");
+    let down = json!([ui_base::servers::fixture::server_json(
+        "vps",
+        json!({ "status": "disconnected" })
+    )]);
+    window.update(|app, tx| app.server_event("servers_changed", down, tx));
+    assert_eq!(on(&window), "local");
+    assert_eq!(server.times("list_models"), reads + 1);
+}
+
+#[test]
 fn an_issue_goes_to_the_bots_own_server() {
     let (mut window, server) = launch("github");
     let told = Arc::<Mutex<Vec<(String, String)>>>::default();
