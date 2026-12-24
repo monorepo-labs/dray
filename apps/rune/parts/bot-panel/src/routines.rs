@@ -1,7 +1,7 @@
 //! What a routine's row says of when it runs (`lib/routines.ts`).
 
-use chrono::{DateTime, Local};
 use ui_base::dray_core::routines::Routine;
+use ui_base::format::reset_time;
 use ui_base::store::time::millis;
 
 /// "Paused", "Next in 34m", "Next 9:00 AM tomorrow", or "Due now" for one the
@@ -22,25 +22,7 @@ pub fn next_run(routine: &Routine, now: i64) -> String {
     match (at - now + 30_000).div_euclid(60_000) {
         ..=0 => "Due now".into(),
         min @ ..60 => format!("Next in {min}m"),
-        _ => format!("Next {}", reset(next, now)),
-    }
-}
-
-/// A coming time (`resetTime`): "9:00 AM", "9:00 AM tomorrow", "9:00 AM on Mar 4".
-fn reset(stamp: &str, now: i64) -> String {
-    let Ok(at) = DateTime::parse_from_rfc3339(stamp) else {
-        return String::new();
-    };
-    let at = at.with_timezone(&Local);
-    let time = at.format("%-I:%M %p");
-    let Some(today) = DateTime::from_timestamp_millis(now) else {
-        return time.to_string();
-    };
-    // Calendar days, not hours: 11pm to 1am is two hours and still "tomorrow".
-    match (at.date_naive() - today.with_timezone(&Local).date_naive()).num_days() {
-        ..=0 => time.to_string(),
-        1 => format!("{time} tomorrow"),
-        _ => format!("{time} on {}", at.format("%b %-d")),
+        _ => format!("Next {}", reset_time(next, now)),
     }
 }
 
@@ -74,21 +56,9 @@ pub fn schedule(routine: &Routine) -> String {
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
     use ui_base::{Value, json};
 
     use super::*;
-
-    #[test]
-    fn reset_names_the_day_once_it_is_not_today() {
-        let at = |day, hour| Local.with_ymd_and_hms(2026, 3, day, hour, 5, 0).unwrap();
-        let now = at(4, 23).timestamp_millis();
-        let read = |day, hour| reset(&at(day, hour).to_rfc3339(), now);
-        assert_eq!(read(4, 23), "11:05 PM");
-        assert_eq!(read(5, 1), "1:05 AM tomorrow");
-        assert_eq!(read(6, 9), "9:05 AM on Mar 6");
-        assert_eq!(reset("soon", now), "");
-    }
 
     const NOW: &str = "2026-11-13T12:00:00Z";
 

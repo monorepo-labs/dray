@@ -9,10 +9,9 @@ use ui_base::{App, Page, Shortcut, Start, pressed, shortlist};
 use crate::binding::{Binding, For};
 use crate::updates;
 
-/// The model's chord, which is heard ahead of what has focus: ⇧Tab there would
-/// walk back a control. A menu open over the composer has it first, and a
+/// The model's chord. A menu open over the composer has it first, and a
 /// terminal's program keeps its own.
-pub fn first(key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+pub fn model(key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
     let shell = tx.focused().is_some_and(|f| f.starts_with("terminal/"));
     if shell || !pressed(app, Shortcut::ModelNext, key, tx) {
         return false;

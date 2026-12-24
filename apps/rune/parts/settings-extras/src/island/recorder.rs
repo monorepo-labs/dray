@@ -23,7 +23,7 @@ fn record(app: &mut App, tx: &mut Tx) {
 }
 
 /// Takes one key while recording. Always claims it, or Escape would leave Settings.
-fn take(app: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
+pub fn take(app: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
     if !app.part_mut::<Island>().recording {
         return false;
     }

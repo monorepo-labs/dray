@@ -309,6 +309,46 @@ mod in_files {
     }
 
     #[test]
+    fn save_writes_the_file_being_typed_in_over_the_docs_tab() {
+        let mut app = viewing("one");
+        app.nav.view = View::Chat;
+        open(&mut app, "/A.md");
+        app.nav.view = View::Files;
+        let files = files_key(S);
+        for (store, path) in [(files.as_str(), PATH), (S, "/A.md")] {
+            ui_docs::set_mode(&mut app, store, path, Mode::Edit);
+            ui_docs::edit(&mut app, store, path).expect("read").replace_text("mine");
+        }
+        app.stage((600.0, 400.0), |app| {
+            let file = app.draw(Place::FileDoc(S, PATH)).expect("a draft");
+            rune::col().w_full().h_full().child(file)
+        });
+        let mut rt = ui_base::snapshot::runtime(app, (600.0, 400.0));
+        rt.frame(0.0);
+        let save = |rt: &mut rune::Runtime<App>| {
+            let mods = Mods {
+                cmd: true,
+                ctrl: !cfg!(target_os = "macos"),
+                ..Mods::default()
+            };
+            rt.key(KeyEvent {
+                key: Key::Command('s'),
+                mods,
+            });
+            rt.frame(0.1);
+            let dirty = |store: &str, path| find(&rt.state, store, path).expect("open").dirty();
+            (dirty(&files, PATH), dirty(S, "/A.md"))
+        };
+        let field = format!("doc/text/{files}/{PATH}");
+        rt.update(move |_, tx| tx.focus(field, true));
+        rt.frame(0.1);
+        assert_eq!(save(&mut rt), (false, true), "the caret's own file");
+        rt.update(|_, tx| tx.blur());
+        rt.frame(0.1);
+        assert_eq!(save(&mut rt), (false, false), "then the tab's");
+    }
+
+    #[test]
     fn its_tree_and_its_documents_links_stay_there() {
         let mut app = viewing("one");
         open(&mut app, "/r/OTHER.md");

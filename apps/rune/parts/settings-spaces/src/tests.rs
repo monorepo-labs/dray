@@ -1,8 +1,8 @@
 //! The three tabs driven as a reader drives them: by pointer and by key.
 
-use rune::{Cx, El, Env, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode as Code, Runtime, col};
+use rune::{El, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode as Code, Runtime, col};
 use ui_base::store::fixture::project;
-use ui_base::{App, Part, Place, Shortcut, chord, json, label};
+use ui_base::{App, Place, Shortcut, chord, json, keycaps, label, snapshot};
 
 use crate::{SettingsSpaces, ops, state};
 
@@ -14,10 +14,7 @@ const ACCEL: Mods = Mods {
 #[derive(Default)]
 struct Tab(&'static str);
 
-fn view(app: &App, cx: &mut Cx<App>) -> El {
-    // As the app's own view sets them.
-    cx.web_focus();
-    cx.no_focus_rescue();
+fn view(app: &App) -> El {
     let tab = app.part::<Tab>().unwrap().0;
     col()
         .w(576.0)
@@ -31,7 +28,10 @@ fn open(tab: &'static str) -> Runtime<App> {
         .land_projects(json!(["/a/one", "/a/two", "/a/three"].map(project)));
     app.answers(&[("retag_space", json!(app.store.projects))]);
     app.part_mut::<Tab>().0 = tab;
-    let mut rt = Runtime::new(app, view, (576.0, 2400.0), Env::new(true, 1.0));
+    app.nav.settings = Some(tab);
+    let size = (576.0, 2400.0);
+    app.stage(size, view);
+    let mut rt = snapshot::runtime(app, size);
     rest(&mut rt);
     rt
 }
@@ -69,6 +69,18 @@ fn press(rt: &mut Runtime<App>, key: Key, mods: Mods) {
     rest(rt);
 }
 
+fn hold(rt: &mut Runtime<App>, key: Code, pressed: bool, mods: Mods) {
+    rt.physical_input(PhysicalInput::Key {
+        key,
+        mods,
+        pressed,
+        repeat: false,
+        text: None,
+        consumed_mods: Mods::NONE,
+    });
+    rest(rt);
+}
+
 fn write(rt: &mut Runtime<App>, words: &str) {
     for c in words.chars() {
         press(rt, Key::Text(c.into()), Mods::NONE);
@@ -95,7 +107,7 @@ fn a_chord_pressed_on_a_recording_row_is_the_binding() {
     assert!(recording(&rt), "still listening");
     press(&mut rt, Key::Command('y'), ACCEL);
     assert!(!recording(&rt));
-    assert_eq!(chord(&rt.state, Shortcut::ThemeNext), rune::Chord::parse("mod+y").ok());
+    assert_eq!(keycaps(&rt.state, Shortcut::ThemeNext).last().unwrap(), "Y");
 }
 
 #[test]
@@ -130,34 +142,55 @@ fn another_row_or_a_click_away_ends_a_recording() {
 #[test]
 fn a_digit_row_is_set_by_the_modifiers_held() {
     let mut rt = open("shortcuts");
-    rt.set_modifier_keys(true);
-    rt.on_key = Some(|app, key, tx| SettingsSpaces.key(key, app, tx));
     tap(&mut rt, "shortcut/session.jump");
     let held = Mods {
         shift: true,
         ..Mods::ALT
     };
-    for (key, pressed, mods) in [
-        (Code::AltLeft, true, Mods::ALT),
-        (Code::ShiftLeft, true, held),
-        (Code::ShiftLeft, false, Mods::ALT),
-        (Code::AltLeft, false, Mods::NONE),
-    ] {
-        rt.physical_input(PhysicalInput::Key {
-            key,
-            mods,
-            pressed,
-            repeat: false,
-            text: None,
-            consumed_mods: Mods::NONE,
-        });
-        rest(&mut rt);
-    }
+    hold(&mut rt, Code::AltLeft, true, Mods::ALT);
+    hold(&mut rt, Code::ShiftLeft, true, held);
+    hold(&mut rt, Code::ShiftLeft, false, Mods::ALT);
+    hold(&mut rt, Code::AltLeft, false, Mods::NONE);
     assert!(!recording(&rt));
     assert_eq!(
         rt.state.prefs.get("ade.digitChords"),
         Some(json!({ "session.jump": { "meta": false, "ctrl": false, "alt": true, "shift": true } })).as_ref()
     );
+}
+
+#[test]
+fn leaving_the_window_with_modifiers_down_binds_nothing() {
+    let mut rt = open("shortcuts");
+    tap(&mut rt, "shortcut/session.jump");
+    let held = Mods {
+        shift: true,
+        ..Mods::ALT
+    };
+    hold(&mut rt, Code::AltLeft, true, Mods::ALT);
+    hold(&mut rt, Code::ShiftLeft, true, held);
+    // As every platform reports it: the modifiers first, then the focus.
+    rt.physical_input(PhysicalInput::Modifiers(Mods::NONE));
+    rt.window_focus(false);
+    rest(&mut rt);
+    assert!(!recording(&rt));
+    assert_eq!(rt.state.prefs.get("ade.digitChords"), None);
+}
+
+#[test]
+fn a_recording_row_keeps_the_apps_own_chords_from_the_app() {
+    let mut rt = open("shortcuts");
+    let before = rt.state.look().palette;
+    let theme = |rt: &mut Runtime<App>| {
+        let mods = Mods { alt: true, ..ACCEL };
+        press(rt, Key::Command('t'), mods);
+    };
+    tap(&mut rt, "shortcut/zoom.in");
+    theme(&mut rt);
+    assert!(rt.state.look().palette == before);
+    assert!(says(&rt, &format!("Already used by {}.", label(Shortcut::ThemeNext))));
+    press(&mut rt, Key::Escape, Mods::NONE);
+    theme(&mut rt);
+    assert!(rt.state.look().palette != before);
 }
 
 #[test]
