@@ -2550,6 +2550,7 @@ dependencies = [
  "serde_json",
  "ui-base",
  "ui-code",
+ "ui-prs",
 ]
 
 [[package]]

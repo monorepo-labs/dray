@@ -14,7 +14,7 @@ use crate::changes::split_path;
 use crate::commit::{SubTab, commit_base, default_sub_tab};
 use crate::data::{ChangeSet, ChangedFile, Commit};
 use crate::panel::{spoken, write_revision};
-use crate::reads::{self, HeadRead, LIVE_REFRESH_GAP, LogKind, LogRead, RangeRead, Slot, Timer, Want, after};
+use crate::reads::{self, HeadRead, LIVE_REFRESH_GAP, LogKind, LogRead, RangeRead, Slot, Want};
 use crate::{Pose, Turns, busy, fx, held, pane, state};
 
 /// Two lines of the interface's type, which a closed commit message is cut to.
@@ -42,10 +42,10 @@ pub struct ViewState {
     clipped: Option<String>,
     /// Where the reader left the list.
     scroll: Rc<Cell<f32>>,
-    /// A bot row's tab, by the screen's name and not a session's.
-    picked: bool,
+    /// The session on screen as this one was drawn.
+    row: Option<String>,
     ticks: u64,
-    ticker: Timer,
+    ticker: u64,
 }
 
 impl ViewState {
@@ -73,6 +73,21 @@ impl ViewState {
     }
 }
 
+/// Lets go of the picks a page covered and nothing shows again.
+pub fn uncovered(app: &mut App) {
+    let left = |(id, v): (&String, &ViewState)| (is_pick(id) && !v.shown).then(|| id.clone());
+    let left: Vec<_> = state(app).views.iter().filter_map(left).collect();
+    for id in left {
+        forget(app, &id);
+    }
+}
+
+fn forget(app: &mut App, id: &str) {
+    let state = state(app);
+    state.views.remove(id);
+    state.reads.keep(|of| of != id);
+}
+
 fn mine<'a>(app: &'a mut App, id: &str) -> &'a mut ViewState {
     state(app).views.entry(id.into()).or_default()
 }
@@ -81,14 +96,14 @@ fn mine<'a>(app: &'a mut App, id: &str) -> &'a mut ViewState {
 /// finishing here: its transcript is not held.
 fn tick(app: &mut App, id: &str) {
     let next = state(app).reads.next();
+    mine(app, id).ticker = next;
     let of = id.to_string();
-    let ticker = after(app, next, LIVE_REFRESH_GAP, move |app, _| {
-        if let Some(view) = state(app).views.get_mut(&of).filter(|v| v.ticker.is(next)) {
+    app.after(LIVE_REFRESH_GAP, move |app, _| {
+        if let Some(view) = state(app).views.get_mut(&of).filter(|v| v.ticker == next) {
             view.ticks += 1;
             tick(app, &of);
         }
     });
-    mine(app, id).ticker = ticker;
 }
 
 /// Everything a draw works out from the reads, by reference.
@@ -138,25 +153,26 @@ fn derived(working: Option<&RangeRead>, branch: Option<&LogRead>) -> SubTab {
     )
 }
 
-/// ⌘⇧← and ⌘⇧→, only while the view is the one on screen.
+/// ⌘⇧← and ⌘⇧→, in every Diff view on screen: a split can hold one beside another.
 pub fn step(app: &mut App, by: isize) -> bool {
     if app.nav.page != Page::Task {
         return false;
     }
-    let id = match app.nav.view {
-        View::Changes => app.nav.session.clone(),
-        _ => {
-            let mut views = held(app).views.iter();
-            views.find(|(_, v)| v.shown && v.picked).map(|(id, _)| id.clone())
-        }
-    };
-    let Some(id) = id else { return false };
-    let at = now(app, &id).tab;
-    // Past either end nothing is picked, so the default can still settle.
-    if at.step(by) != at {
-        pick(app, &id, at.step(by));
+    let shown = held(app).views.iter().filter(|(_, v)| v.shown);
+    let mut ids: Vec<_> = shown.map(|(id, _)| id.clone()).collect();
+    if let Some(id) = app.nav.session.clone().filter(|_| app.nav.view == View::Changes)
+        && !ids.contains(&id)
+    {
+        ids.push(id);
     }
-    true
+    for id in &ids {
+        let at = now(app, id).tab;
+        // Past either end nothing is picked, so the default can still settle.
+        if at.step(by) != at {
+            pick(app, id, at.step(by));
+        }
+    }
+    !ids.is_empty()
 }
 
 fn pick(app: &mut App, id: &str, tab: SubTab) {
@@ -182,15 +198,27 @@ fn picked<'a>(set: Option<&'a Rc<ChangeSet>>, path: Option<&String>) -> Option<(
     Some((&**set, named.or(set.files.first())?))
 }
 
-/// `session`'s Diff view, or a bot row's `tab` on it, led by the tab's picker.
-pub fn view(app: &App, session: &str, tab: Option<&str>) -> El {
+/// Whether this is a bot row's tab on a session it picked, and not a session's own view.
+pub fn is_pick(id: &str) -> bool {
+    id.starts_with("pick:")
+}
+
+/// The session a view is about: itself, or a pick's `pick:<tab>:<session>`.
+fn session_of(id: &str) -> &str {
+    if is_pick(id) {
+        id.rsplit(':').next().unwrap_or(id)
+    } else {
+        id
+    }
+}
+
+/// A Diff view: a session's own, or a bot row's pick, led by its picker.
+pub fn view(app: &App, id: &str) -> El {
     let look = app.look();
-    // Another tab, or the same one on another task, opens fresh.
-    let id = tab.map_or(session.into(), |tab| format!("{tab}:{session}"));
-    let id = id.as_str();
-    let picker = tab.and_then(|tab| app.draw(Place::PickTarget(tab)));
+    let session = session_of(id);
+    let picker = app.draw(Place::PickHead(id));
     let cwd = app.store.session(session).map(|i| i.cwd.clone()).unwrap_or_default();
-    let effects = effects(app, id, session, tab.is_some(), &cwd);
+    let effects = effects(app, id, session, &cwd);
     let now = now(app, id);
     let working = now.working.and_then(|w| w.changes.as_ref());
     if now.head.is_some_and(|h| h.settled && h.tree.is_none()) && working.is_none() {
@@ -279,7 +307,8 @@ fn rule(look: &Theme) -> El {
 const NO_BRANCH: &str = "This branch has no commits of its own yet.";
 
 /// The reads, each asked again when what it was asked with moves.
-fn effects(app: &App, id: &str, session: &str, picked: bool, cwd: &str) -> El {
+fn effects(app: &App, id: &str, session: &str, cwd: &str) -> El {
+    let picked = is_pick(id);
     let now = now(app, id);
     let busy = busy(app, session);
     let (ended, ticks) = held(app).views.get(id).map_or((0, 0), |v| (v.turns.ended, v.ticks));
@@ -326,21 +355,25 @@ fn effects(app: &App, id: &str, session: &str, picked: bool, cwd: &str) -> El {
     el().key(format!("changes/view/{id}"))
         .absolute(0.0, 0.0)
         .on_mount(move |app: &mut App, _| {
+            let row = app.nav.session.clone();
             let view = mine(app, &up);
-            (view.shown, view.picked) = (true, picked);
+            (view.shown, view.row) = (true, row);
         })
         .on_unmount(move |app: &mut App, _| {
-            mine(app, &down).shown = false;
+            let row = app.nav.session.clone();
+            let covered = app.nav.page != Page::Task;
+            let view = mine(app, &down);
+            (view.shown, view.ticker) = (false, 0);
+            let covered = covered && view.row == row;
             state(app).reads.hide(&down, &[Slot::Working, Slot::Commit]);
-            // React unmounts a pick where it hides a session's own view.
-            if picked {
-                state(app).views.remove(&down);
-                state(app).reads.keep(|id| id != down);
+            // React hides a pick under a page, and unmounts it for another tab.
+            if picked && !covered {
+                forget(app, &down);
             }
         })
         .children(picked.then(|| {
             fx("tick", busy, move |app, _| {
-                mine(app, &beat).ticker = Timer::default();
+                mine(app, &beat).ticker = 0;
                 if busy {
                     tick(app, &beat);
                 }

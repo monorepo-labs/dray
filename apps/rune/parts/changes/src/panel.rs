@@ -11,8 +11,9 @@ use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant, divider, focus_ring};
 use ui_base::{Action, App, View, fade, type_};
 use ui_code::diff::{DiffLabel, DiffView};
+use ui_prs::counts;
 
-use crate::bits::{COMPARE, centred, counts, file_icon, inks, note, ruled, scroller, size};
+use crate::bits::{centred, file_icon, inks, note, ruled, scroller, size};
 use crate::changes::{Range, change_range, last_tool_result, split_path, writing_turns};
 use crate::data::{ChangeSet, ChangedFile, unreadable_text};
 use crate::reads::{self, FileRead, FileWant, Slot, Spot, Want};
@@ -187,7 +188,7 @@ fn nothing(app: &App) -> El {
     let words = row()
         .items_center()
         .gap(8.0)
-        .child(icon(&COMPARE, 16.0).color(look.c.muted_foreground))
+        .child(icon(&lucide::GIT_COMPARE, 16.0).color(look.c.muted_foreground))
         .child(
             text("No files changed this turn.")
                 .font(type_::UI)

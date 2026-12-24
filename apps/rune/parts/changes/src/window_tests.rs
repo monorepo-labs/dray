@@ -1,8 +1,8 @@
 //! What only a window shows: what is drawn again, and where a list is left.
 
-use rune::{El, Runtime};
+use rune::{El, Runtime, WheelEvent};
 use ui_base::store::fixture::event_json;
-use ui_base::{App, PanelTab, Part, Place, Reply, Value, View, fixture, json, offscreen};
+use ui_base::{App, Page, PanelTab, Part, Place, Reply, Value, View, fixture, json, offscreen};
 
 use crate::reads::Spot;
 use crate::{Changes, held, state};
@@ -25,23 +25,22 @@ impl Part for Stage {
                 let screens = up.iter().filter_map(|name| {
                     app.draw(match *name {
                         "panel" => Place::Panel(PanelTab::Changes, "working"),
-                        "pick" => Place::Picked {
-                            view: View::Changes,
-                            tab: "tab",
-                            store: "",
-                            session: "working",
-                        },
                         id => Place::View(View::Changes, id),
                     })
                 });
                 let boxes = screens.map(|s| rune::col().grow(1.0).flex_basis(0.0).min_w(0.0).h_full().child(s));
                 Some(rune::row().w_full().h_full().children(boxes))
             }
-            Place::PickTarget(tab) => Some(rune::text(format!("picker of {tab}"))),
+            Place::PickHead(PICK) => Some(rune::text("picker")),
             _ => None,
         }
     }
 }
+
+/// The pane's scroll.
+const CODE: &str = "changes/diff/working/scroll";
+/// A bot row's tab on the same session.
+const PICK: &str = "pick:tab:working";
 
 /// Sixty files of two hundred lines, every one new.
 fn many(cmd: &str, args: &Value) -> Reply {
@@ -80,7 +79,7 @@ fn window(up: &[&'static str]) -> Runtime<App> {
     app.store.open("working");
     let prompt = json!({ "type": "user_message", "text": "Go", "baseline": "tree" });
     app.store.event("agent_event", &event_json("working", "p", 1, prompt));
-    app.nav.session = Some("working".into());
+    (app.nav.page, app.nav.session) = (Page::Task, Some("working".into()));
     let mut window = offscreen(app);
     show(&mut window, up);
     window
@@ -111,7 +110,7 @@ fn at(window: &Runtime<App>, key: &str) -> f64 {
 #[test]
 fn the_diff_view_comes_back_where_it_was_left() {
     let mut window = window(&["working"]);
-    let (list, code) = ("changes/working/working", "changes/diff/working/scroll");
+    let (list, code) = ("changes/working/working", CODE);
     window.wheel(100.0, 300.0, -400.0);
     window.wheel(800.0, 300.0, -900.0);
     settle(&mut window);
@@ -168,8 +167,8 @@ fn an_open_file_is_drawn_again_only_when_it_moved() {
 
 #[test]
 fn a_picked_tab_is_its_own_screen_and_opens_fresh() {
-    let mut window = window(&["working", "pick"]);
-    assert_eq!(says(&window, "picker of tab"), 1);
+    let mut window = window(&["working", PICK]);
+    assert_eq!(says(&window, "picker"), 1);
     // Both list the files and both draw the first one's lines.
     assert_eq!(says(&window, "file_03.rs"), 2);
     let views = |w: &Runtime<App>| {
@@ -177,8 +176,63 @@ fn a_picked_tab_is_its_own_screen_and_opens_fresh() {
         all.sort();
         all
     };
-    assert_eq!(views(&window), ["tab:working", "working"]);
+    assert_eq!(views(&window), [PICK, "working"]);
     show(&mut window, &["working"]);
     assert_eq!(views(&window), ["working"]);
     assert!(held(&window.state).reads.files.keys().all(|(id, _)| id == "working"));
+}
+
+#[test]
+fn a_redraw_leaves_a_scroll_alone() {
+    let mut window = window(&["working"]);
+    for (x, key) in [(100.0, "changes/working/working"), (800.0, CODE)] {
+        let mut notch = WheelEvent::new(0.0, -400.0).at(x, 300.0);
+        (notch.notch, notch.precise) = (true, false);
+        window.wheel_event(notch);
+        for _ in 0..3 {
+            window.frame(0.016);
+        }
+        let begun = at(&window, key);
+        assert!(begun > 0.0 && begun < 390.0, "{key} is mid-glide: {begun}");
+        for _ in 0..30 {
+            window.update(|app, _| app.store.list_version += 1);
+            window.frame(0.016);
+        }
+        assert!((at(&window, key) - 400.0).abs() < 1.0, "{key}: {}", at(&window, key));
+    }
+}
+
+#[test]
+fn a_page_over_a_picked_tab_keeps_its_place() {
+    let mut window = window(&[PICK]);
+    window.wheel(100.0, 300.0, -400.0);
+    settle(&mut window);
+    let list = format!("changes/working/{PICK}");
+    let left = at(&window, &list);
+    assert!(left > 100.0);
+    let mut turn = |page, up: &[&'static str]| {
+        window.update(move |app, _| app.nav.page = page);
+        show(&mut window, up);
+        let kept = held(&window.state).views.contains_key(PICK);
+        (kept, at(&window, &list))
+    };
+    assert!(turn(Page::Pulls, &[]).0);
+    let (_, back) = turn(Page::Task, &[PICK]);
+    assert!((back - left).abs() < 1.0, "{back} {left}");
+    // Another tab of the row is lit as the page goes.
+    assert!(turn(Page::Pulls, &[]).0);
+    assert!(!turn(Page::Task, &[]).0);
+}
+
+#[test]
+fn the_chord_steps_every_diff_view_on_screen() {
+    let mut window = window(&["working", PICK]);
+    window.update(|app, _| {
+        app.nav.view = View::Chat;
+        assert!(crate::view::step(app, 1));
+    });
+    let tabs: Vec<_> = held(&window.state).views.values().map(|v| v.tab()).collect();
+    assert_eq!(tabs, [Some(crate::SubTab::Branch); 2]);
+    show(&mut window, &[]);
+    window.update(|app, _| assert!(!crate::view::step(app, 1)));
 }

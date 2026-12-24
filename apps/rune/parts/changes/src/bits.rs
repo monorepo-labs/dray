@@ -7,6 +7,7 @@ use rune::{Cursor, El, Icon, ScrollSpec, Side, Span, TextStyle, Tx, col, icon, r
 use ui_base::kit::{divider, focus_ring, shadows};
 use ui_base::theme::Theme;
 use ui_base::{App, icons::lucide, radius, type_};
+use ui_prs::counts;
 
 const MONO: TextStyle = type_::UI.mono();
 
@@ -20,23 +21,6 @@ pub fn inks(parts: &[(&str, rune::Color)], font: TextStyle) -> El {
         spans.push(Span::new(from, all.len()).color(*ink));
     }
     rich(all, spans).font(font)
-}
-
-/// `Counts.tsx`: git's own figures, a zero left out. U+2212 matches the plus's
-/// weight and width.
-pub fn counts(look: &Theme, added: u32, removed: u32) -> El {
-    let (plus, minus) = (format!("+{added}"), format!("−{removed}"));
-    let mut parts = Vec::new();
-    if added > 0 {
-        parts.push((plus.as_str(), look.c.accent_add));
-    }
-    if added > 0 && removed > 0 {
-        parts.push((" ", look.c.foreground));
-    }
-    if removed > 0 {
-        parts.push((minus.as_str(), look.c.destructive));
-    }
-    inks(&parts, MONO).truncate().shrink_by(0.0)
 }
 
 /// Its counts, or that it has none.
@@ -85,7 +69,7 @@ pub fn ruled(look: &Theme, e: El) -> El {
     col().w_full().shrink_by(0.0).child(e).child(divider(look))
 }
 
-/// Lucide's at the 1.5 stroke these three ask for.
+// React draws the toggle's icons at 1.5, and `lucide` holds the usual 2.
 pub static COLUMNS: Icon = Icon::svg(
     "changes-columns-2",
     r##"<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M12 3v18"></path></svg>"##,
@@ -93,10 +77,6 @@ pub static COLUMNS: Icon = Icon::svg(
 pub static ROWS: Icon = Icon::svg(
     "changes-rows-3",
     r##"<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"></rect><path d="M21 9H3"></path><path d="M21 15H3"></path></svg>"##,
-);
-pub static COMPARE: Icon = Icon::svg(
-    "changes-git-compare",
-    r##"<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"></circle><circle cx="6" cy="6" r="3"></circle><path d="M13 6h3a2 2 0 0 1 2 2v7"></path><path d="M11 18H8a2 2 0 0 1-2-2V9"></path></svg>"##,
 );
 
 /// `IconToggle.tsx`: both choices side by side, the one in force raised out of the well.
@@ -140,11 +120,12 @@ pub fn icon_toggle(
         .children(options.iter().enumerate().map(button))
 }
 
-/// A list that scrolls, back where `at` says the reader left it.
+/// A list that scrolls, back where `at` says the reader left it. React hides a
+/// screen and its scroll with it; here one that is left is gone.
 pub fn scroller(key: String, at: Option<&Rc<Cell<f32>>>) -> El {
     let at = at.cloned().unwrap_or_default();
-    let list = back_to(col(), key.clone(), at.get());
-    list.key(key)
+    back_to(col(), key.clone(), at.get())
+        .key(key)
         .scroll(ScrollSpec::default())
         .on_scroll_offset(move |to| at.set(to.offset[1]))
         .w_full()
@@ -152,11 +133,13 @@ pub fn scroller(key: String, at: Option<&Rc<Cell<f32>>>) -> El {
         .min_h(0.0)
 }
 
-/// Scrolls what `key` names to `y` as `e` comes on screen. React hides a screen
-/// and its scroll with it; here one that is left is gone.
+/// Scrolls what `key` names to `y` as `e` comes on screen. Rune runs this the
+/// first time it meets the handler and not the element, so it is always there:
+/// one added once `y` had moved would cut the scroll that moved it.
 pub fn back_to(e: El, key: String, y: f32) -> El {
-    if y <= 0.0 {
-        return e;
-    }
-    e.on_mount(move |_: &mut App, tx: &mut Tx| tx.scroll_to_instant(key.clone(), 0.0, y))
+    e.on_mount(move |_: &mut App, tx: &mut Tx| {
+        if y > 0.0 {
+            tx.scroll_to_instant(key.clone(), 0.0, y);
+        }
+    })
 }

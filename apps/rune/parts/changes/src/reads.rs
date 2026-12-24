@@ -7,10 +7,8 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use rune::Tx;
 use serde::de::DeserializeOwned;
 use ui_base::dray_core::store::SessionPage;
 use ui_base::{App, Reply, error_text, json};
@@ -99,7 +97,7 @@ pub struct RangeRead {
     /// The key and revision last read for. While they stand, nothing that could
     /// move the answer has happened.
     read_for: Option<(String, String)>,
-    timer: Timer,
+    timer: u64,
 }
 
 impl RangeRead {
@@ -158,7 +156,7 @@ struct Polled {
     cwd: String,
     started: bool,
     issued: u64,
-    timer: Timer,
+    timer: u64,
 }
 
 /// One file as a diff wants it.
@@ -220,7 +218,6 @@ struct Older {
     key: String,
     live: u64,
     tries: u32,
-    timer: Timer,
 }
 
 /// Where a file's diff is drawn: the session, and the panel row's path or
@@ -283,17 +280,17 @@ impl Reads {
         for slot in slots {
             if let Some(r) = self.ranges.get_mut(&(id.into(), *slot)) {
                 r.read_for = None;
-                r.timer = Timer::default();
+                r.timer = 0;
             }
         }
         if slots.contains(&Slot::Working) {
             for kind in [LogKind::Branch, LogKind::History] {
                 if let Some(log) = self.logs.get_mut(&(id.into(), kind)) {
-                    log.polled.timer = Timer::default();
+                    log.polled.timer = 0;
                 }
             }
             if let Some(head) = self.heads.get_mut(id) {
-                head.polled.timer = Timer::default();
+                head.polled.timer = 0;
             }
         }
         if slots.contains(&Slot::Panel) {
@@ -332,42 +329,6 @@ fn parse<T: DeserializeOwned>(reply: Reply) -> Result<T, String> {
         .and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string()))
 }
 
-/// A wait under way. Dropping it ends the wait, as `clearTimeout` does, so
-/// whoever holds one never has two.
-#[derive(Default)]
-pub struct Timer {
-    id: u64,
-    _waiting: Option<Sender<()>>,
-}
-
-impl Timer {
-    /// One that fired just before it was dropped still lands: this tells it.
-    pub fn is(&self, id: u64) -> bool {
-        self.id == id
-    }
-}
-
-/// Runs `f` once `wait` is over, unless what this answers is dropped first. A
-/// snapshot has no clock, so there it never does.
-pub fn after(app: &App, id: u64, wait: Duration, f: impl FnOnce(&mut App, &mut Tx) + Send + 'static) -> Timer {
-    let waiting = app.handle().map(|handle| {
-        wait_out(wait, move || {
-            handle.update(f);
-        })
-    });
-    Timer { id, _waiting: waiting }
-}
-
-pub fn wait_out(wait: Duration, f: impl FnOnce() + Send + 'static) -> Sender<()> {
-    let (waiting, dropped) = mpsc::channel();
-    std::thread::spawn(move || {
-        if dropped.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
-            f();
-        }
-    });
-    waiting
-}
-
 /// How long a live range waits before its next read.
 pub fn wait_for(busy: bool, since_last: Option<Duration>) -> Duration {
     match since_last {
@@ -399,7 +360,7 @@ pub fn sync_range(app: &mut App, id: &str, slot: Slot, want: Want) {
         r.in_flight = false;
         r.issued = 0;
     }
-    r.timer = Timer::default();
+    r.timer = timer;
     r.want = want;
     let Some(key) = key.filter(|_| r.want.active) else {
         r.read_for = None;
@@ -415,20 +376,16 @@ pub fn sync_range(app: &mut App, id: &str, slot: Slot, want: Want) {
         return;
     }
     let wait = wait_for(r.want.busy, r.last_read.map(|at| at.elapsed()));
-    let at = (id.to_string(), slot);
-    let of = at.clone();
-    let waiting = after(app, timer, wait, move |app, _| {
+    let of = (id.to_string(), slot);
+    app.after(wait, move |app, _| {
         let Some(r) = state(app).reads.ranges.get_mut(&of) else {
             return;
         };
-        if r.timer.is(timer) {
+        if r.timer == timer {
             r.read_for = Some(mark);
             read_range(app, &of.0, slot);
         }
     });
-    if let Some(r) = state(app).reads.ranges.get_mut(&at) {
-        r.timer = waiting;
-    }
 }
 
 /// Reads a range now, whatever the debounce says: the refresh button.
@@ -558,8 +515,8 @@ fn build(file: &mut FileRead, path: &str, made: u64) {
 
 /// Whether this is the first read of its directory, which waits for nothing:
 /// there is nothing on screen to keep.
-fn first(polled: &mut Polled) -> bool {
-    polled.timer = Timer::default();
+fn first(polled: &mut Polled, timer: u64) -> bool {
+    polled.timer = timer;
     !std::mem::replace(&mut polled.started, true)
 }
 
@@ -575,19 +532,16 @@ pub fn sync_head(app: &mut App, id: &str, cwd: &str) {
         *head = HeadRead::default();
         head.polled.cwd = cwd.into();
     }
-    if first(&mut head.polled) {
+    if first(&mut head.polled, timer) {
         return read_head(app, id);
     }
     let of = id.to_string();
-    let waiting = after(app, timer, REFRESH_DEBOUNCE, move |app, _| {
+    app.after(REFRESH_DEBOUNCE, move |app, _| {
         let head = state(app).reads.heads.get(&of);
-        if head.is_some_and(|h| h.polled.timer.is(timer)) {
+        if head.is_some_and(|h| h.polled.timer == timer) {
             read_head(app, &of);
         }
     });
-    if let Some(head) = state(app).reads.heads.get_mut(id) {
-        head.polled.timer = waiting;
-    }
 }
 
 fn read_head(app: &mut App, id: &str) {
@@ -616,23 +570,19 @@ pub fn sync_log(app: &mut App, id: &str, kind: LogKind, cwd: &str, active: bool)
         log.polled.cwd = cwd.into();
     }
     if cwd.is_empty() || !active {
-        log.polled.timer = Timer::default();
+        log.polled.timer = 0;
         return;
     }
-    if first(&mut log.polled) {
+    if first(&mut log.polled, timer) {
         return read_log(app, id, kind);
     }
-    let at = (id.to_string(), kind);
-    let of = at.clone();
-    let waiting = after(app, timer, REFRESH_DEBOUNCE, move |app, _| {
+    let of = (id.to_string(), kind);
+    app.after(REFRESH_DEBOUNCE, move |app, _| {
         let log = state(app).reads.logs.get(&of);
-        if log.is_some_and(|l| l.polled.timer.is(timer)) {
+        if log.is_some_and(|l| l.polled.timer == timer) {
             read_log(app, &of.0, kind);
         }
     });
-    if let Some(log) = state(app).reads.logs.get_mut(&at) {
-        log.polled.timer = waiting;
-    }
 }
 
 fn read_log(app: &mut App, id: &str, kind: LogKind) {
@@ -715,11 +665,7 @@ pub fn sync_older(app: &mut App, id: &str, before: Option<u64>, need: usize) {
         return;
     }
     let live = reads.next();
-    let older = Older {
-        key,
-        live,
-        ..Older::default()
-    };
+    let older = Older { key, live, tries: 0 };
     reads.older.insert(id.into(), older);
     read_older(
         app,
@@ -756,9 +702,9 @@ fn read_older(app: &mut App, id: String, live: u64, from: u64, mut hunt: Hunt) {
                 log::warn!("reading back for the changes panel: {e}");
                 let wait = OLDER_RETRY_MAX.min(Duration::from_secs(1 << older.tries.min(5)));
                 older.tries += 1;
-                let (need, of) = (hunt.need, id.clone());
-                let waiting = after(app, live, wait, move |app, _| {
-                    let still = state(app).reads.older.get(&of).is_some_and(|o| o.live == live);
+                let need = hunt.need;
+                app.after(wait, move |app, _| {
+                    let still = state(app).reads.older.get(&id).is_some_and(|o| o.live == live);
                     if still {
                         let hunt = Hunt {
                             before: from,
@@ -766,12 +712,9 @@ fn read_older(app: &mut App, id: String, live: u64, from: u64, mut hunt: Hunt) {
                             pages: 0,
                             ranges: Vec::new(),
                         };
-                        read_older(app, of, live, from, hunt);
+                        read_older(app, id, live, from, hunt);
                     }
                 });
-                if let Some(older) = state(app).reads.older.get_mut(&id) {
-                    older.timer = waiting;
-                }
                 return;
             }
         };

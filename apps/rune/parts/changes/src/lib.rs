@@ -22,7 +22,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use rune::{El, KeyEvent, Tx, el};
 use ui_base::dray_core::store::SessionStatus;
-use ui_base::{Action, App, PanelTab, Part, Place, Shortcut, TabFacts, View, pressed};
+use ui_base::{Action, App, Page, PanelTab, Part, Place, Shortcut, TabFacts, View, pressed};
 
 pub use crate::commit::SubTab;
 use crate::reads::{Reads, Slot};
@@ -59,13 +59,7 @@ impl Part for Changes {
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         match place {
-            Place::View(View::Changes, id) => Some(view::view(app, id, None)),
-            Place::Picked {
-                view: View::Changes,
-                tab,
-                session,
-                ..
-            } => Some(view::view(app, session, Some(tab))),
+            Place::View(View::Changes, id) => Some(view::view(app, id)),
             Place::Panel(PanelTab::Changes, id) => Some(panel::panel(app, id)),
             Place::Overlay => Some(leaving(app)),
             _ => None,
@@ -108,7 +102,13 @@ impl Part for Changes {
 /// component that held them. What was read stays in the caches.
 fn leaving(app: &App) -> El {
     let id = app.nav.session.clone().unwrap_or_default();
-    fx("changes/session", id, |app, _| {
+    let on_task = app.nav.page == Page::Task;
+    let page = fx("changes/page", on_task, move |app, _| {
+        if on_task {
+            view::uncovered(app);
+        }
+    });
+    let session = fx("changes/session", id, |app, _| {
         let on = app.nav.session.clone().unwrap_or_default();
         let state = state(app);
         state.views.retain(|id, v| *id == on || v.shown);
@@ -116,7 +116,8 @@ fn leaving(app: &App) -> El {
         state.derived.keep(|id| id == on || state.views.contains_key(id));
         let views: Vec<_> = state.views.keys().cloned().collect();
         state.reads.keep(|id| id == on || views.iter().any(|v| v == id));
-    })
+    });
+    el().absolute(0.0, 0.0).child(page).child(session)
 }
 
 /// An effect: runs `f` when it is first drawn, and again whenever `deps` move.

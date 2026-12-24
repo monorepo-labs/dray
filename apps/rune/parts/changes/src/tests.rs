@@ -353,17 +353,3 @@ fn switching_the_style_reads_nothing_again() {
     assert_eq!(mode(&mut app), DiffMode::Split);
     assert_eq!(calls(), 2);
 }
-
-#[test]
-fn a_wait_that_is_let_go_ends_there_and_never_lands() {
-    let (say, heard) = std::sync::mpsc::channel();
-    let kept = say.clone();
-    let long = wait_out(Duration::from_secs(60), move || say.send("dropped").unwrap());
-    let _short = wait_out(Duration::from_millis(5), move || kept.send("kept").unwrap());
-    drop(long);
-    let secs = Duration::from_secs(5);
-    assert_eq!(heard.recv_timeout(secs), Ok("kept"));
-    // Every sender is gone, so the long wait's thread is too.
-    let ended = heard.recv_timeout(secs);
-    assert_eq!(ended, Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
-}
