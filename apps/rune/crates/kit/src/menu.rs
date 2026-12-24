@@ -4,7 +4,7 @@ use rune::{Color, El, Icon, Key, Side, TextStyle, Transition, Tx, col, el, icon,
 use ui_icons::lucide;
 use ui_theme::{fade, radius, type_};
 
-use crate::{Layer, Look, SHADOW_MD, headless, popover_surface, shadows};
+use crate::{Layer, Look, SHADOW_LG, SHADOW_MD, headless, popover_surface, shadows};
 
 type Act<S> = Rc<dyn Fn(&mut S, &mut Tx)>;
 
@@ -152,6 +152,9 @@ pub struct Menu<S: 'static> {
     on_sub: Option<Rc<dyn Fn(&mut S, Option<String>)>>,
 }
 
+/// What a submenu's key adds to the key of the row it hangs off.
+const SUB: &str = "/sub";
+
 const TEXT: TextStyle = TextStyle {
     line_height: 20.0,
     ..TextStyle::new(14.0, 400.0)
@@ -267,14 +270,15 @@ impl<S: 'static> Rows<'_, S> {
                     let has_sub = !entries.is_empty();
                     let is_open = has_sub && open == Some(item.label.as_str());
                     if is_open {
-                        let (surface, _) = self.surface(&format!("{row_key}/sub"), entries, None, None);
+                        let (surface, _) = self.surface(&format!("{row_key}{SUB}"), entries, None, None);
                         sub = Some(surface.anchored_fit(&row_key, Side::Right, rune::Align::Start, 0.0));
                     }
                     self.row(row_key, item, has_sub, is_open)
                 }
             });
         }
-        let surface = shadows(popover_surface(self.look, list), SHADOW_MD)
+        let shadow = if key.ends_with(SUB) { SHADOW_LG } else { SHADOW_MD };
+        let surface = shadows(popover_surface(self.look, list), shadow)
             .radius(radius::LG)
             .border(1.0, fade(c.foreground, 0.1))
             .transition(Transition::opacity());
@@ -334,6 +338,8 @@ impl<S: 'static> Rows<'_, S> {
         if has_sub {
             wired = wired.expanded(open);
         }
+        let own = key.clone();
+        let parent = own.rsplit_once(SUB).map(|(parent, _)| parent);
         let mut e = wired
             .build_menu_item(key, item.checked == Some(true))
             .focus_highlight(lit);
@@ -341,20 +347,38 @@ impl<S: 'static> Rows<'_, S> {
             return e.dim(0.5);
         }
         if let Some(on_sub) = self.on_sub.clone() {
+            // The row a submenu's own row hangs under. The pointer on one of
+            // those keeps the submenu, where on any other row it changes it.
+            let parent = parent.map(String::from);
             let name = has_sub.then(|| item.label.clone());
-            let (hover, keys) = (on_sub.clone(), name.clone());
-            e = e.on_hover_change(move |s: &mut S, on: bool, _: &mut Tx| {
-                if on {
-                    hover(s, name.clone());
-                }
-            });
-            e = e.on_key(move |s: &mut S, key: &rune::KeyEvent, _: &mut Tx| match key.key {
-                Key::Right if keys.is_some() => {
-                    on_sub(s, keys.clone());
+            let first = format!("{own}{SUB}/0");
+            if parent.is_none() {
+                let (on_sub, name) = (on_sub.clone(), name.clone());
+                e = e.on_hover_change(move |s: &mut S, on: bool, _: &mut Tx| {
+                    if on {
+                        on_sub(s, name.clone());
+                    }
+                });
+            }
+            if has_sub {
+                let (on_sub, name, first) = (on_sub.clone(), name.clone(), first.clone());
+                e = e.on_press(move |s: &mut S, tx: &mut Tx| {
+                    on_sub(s, name.clone());
+                    // Return and Space go in, as Right does. A click leaves the focus here.
+                    if tx.focus_visible() {
+                        tx.focus_when_shown(first.clone(), true);
+                    }
+                });
+            }
+            e = e.on_key(move |s: &mut S, key: &rune::KeyEvent, tx: &mut Tx| match key.key {
+                Key::Right if name.is_some() => {
+                    on_sub(s, name.clone());
+                    tx.focus_when_shown(first.clone(), true);
                     true
                 }
-                Key::Left => {
+                Key::Left if parent.is_some() => {
                     on_sub(s, None);
+                    tx.focus(parent.clone().unwrap_or_default(), true);
                     true
                 }
                 _ => false,
