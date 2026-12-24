@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import com.yogesh.dray.model.ListRow
+import com.yogesh.dray.model.Picks
 import com.yogesh.dray.model.SessionKey
 import com.yogesh.dray.store.attach
 import com.yogesh.dray.store.attachTargets
@@ -87,7 +88,7 @@ fun RowMenu(
             MenuPage.Fork -> {
                 Back("Fork") { page = MenuPage.Main }
                 // Two because they differ in where the copy runs, not what it copies.
-                MenuAction("Fork in new worktree") { act { store.fork(key, worktree = true)?.let(opened) } }
+                if (Picks.forksIntoWorktree(item.harness)) MenuAction("Fork in new worktree") { act { store.fork(key, worktree = true)?.let(opened) } }
                 MenuAction("Fork here") { act { store.fork(key, worktree = false)?.let(opened) } }
             }
             MenuPage.Attach -> {

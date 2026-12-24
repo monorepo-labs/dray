@@ -189,6 +189,11 @@ class LogicTest {
     }
 
     @Test
+    fun openCodeAndAddedAgentsForkInPlaceOnly() {
+        assertEquals(listOf(true, true, false, false), listOf("claude_code", "codex", "opencode", "acp:kiro").map(Picks::forksIntoWorktree))
+    }
+
+    @Test
     fun relayedPromptsNameTheSenderInsteadOfTheHeader() {
         val text = "[message from the Dray session \"Fix\" (abc) on mac]\n\nhello"
         assertEquals("hello", stripSender(text, "Fix", "abc"))
