@@ -2347,9 +2347,14 @@ dependencies = [
 name = "part-holiday"
 version = "0.1.0"
 dependencies = [
+ "futures",
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-kit",
+ "ui-theme",
 ]
 
 [[package]]
@@ -2450,7 +2455,10 @@ dependencies = [
 name = "part-pulls"
 version = "0.1.0"
 dependencies = [
+ "log",
+ "regex",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
 ]
@@ -2471,6 +2479,7 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-markdown",
 ]
 
 [[package]]
@@ -2615,7 +2624,10 @@ dependencies = [
 name = "part-tracker-settings"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
 ]
@@ -4648,6 +4660,7 @@ dependencies = [
  "log",
  "rune",
  "serde_json",
+ "ui-cloud",
  "ui-faces",
  "ui-icons",
  "ui-kit",
@@ -4661,6 +4674,17 @@ dependencies = [
 [[package]]
 name = "ui-cloud"
 version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dray",
+ "futures",
+ "log",
+ "serde",
+ "serde_json",
+ "tokio",
+ "ui-wire",
+ "uuid",
+]
 
 [[package]]
 name = "ui-code"
@@ -4797,6 +4821,8 @@ version = "0.1.0"
 dependencies = [
  "log",
  "rune",
+ "rune-kit-core",
+ "ui-base",
 ]
 
 [[package]]

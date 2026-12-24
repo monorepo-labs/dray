@@ -200,7 +200,7 @@ pub fn bots_menu(app: &App, open: &OpenMenu, send: impl Fn(&mut App, &str, &mut 
     let others = app.store.bots.iter().filter(|b| Some(&b.id) != last);
     let row = |bot: &Bot| {
         let (id, send) = (bot.id.clone(), send.clone());
-        let item = Item::new(&bot.name).mark(face(app, bot, 16.0));
+        let item = Item::new(&bot.name).lead(face(app, bot, 16.0));
         Entry::Item(item.on_select(move |app: &mut App, tx| send(app, &id, tx)))
     };
     let mut entries = vec![Entry::Label("Send to".into())];

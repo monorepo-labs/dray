@@ -127,8 +127,7 @@ pub fn spinner(size: f32, ink: rune::Color) -> El {
         .size(size, size)
     };
     el().size(size, size)
-        .role("status")
-        .label("Loading")
+        .a11y_hidden()
         .child(arc(1.0, fade(ink, 0.2)))
         .child(arc(0.15, ink).looping(rune::LoopSpec::rotation(0.4)))
 }

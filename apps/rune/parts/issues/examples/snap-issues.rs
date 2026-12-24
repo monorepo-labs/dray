@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ui_base::rune::Tx;
 use ui_base::snapshot::Scene;
-use ui_base::{Action, App, Page, Part, Place, Reply, Value, fixture, json, kit::At, rune, snapshot};
+use ui_base::{Action, App, Page, Part, Place, Reply, Value, fixture, json, kit::At, rune, snapshot, type_};
 
 const ISSUES: &str = include_str!("../fixtures/issues.json");
 const PAGE: (f32, f32) = (900.0, 640.0);
@@ -19,6 +19,32 @@ fn data() -> Value {
 
 fn always(v: Value) -> Answer {
     Arc::new(move |_| Ok(v.clone()))
+}
+
+/// Says where another part's own drawing goes: `tracker-settings`' two.
+struct Neighbours;
+
+impl Part for Neighbours {
+    fn id(&self) -> &'static str {
+        "neighbours"
+    }
+
+    fn draw(&self, place: Place, app: &App) -> Option<rune::El> {
+        let name = match place {
+            Place::TrackerSwitch => {
+                let id = ui_issues::page_tracker(app)?.id;
+                ui_issues::data(app).plugins().name(id)
+            }
+            Place::FirstTracker => "The first tracker",
+            _ => return None,
+        };
+        let font = type_::medium(rune::TextStyle {
+            size: 14.0,
+            line_height: 20.0,
+            ..type_::UI
+        });
+        Some(rune::text(name).font(font).color(app.look().c.foreground).py(6.0))
+    }
 }
 
 /// Linear's rows as a plugin would answer them, whose identifiers carry its name.
@@ -36,7 +62,7 @@ fn jira(linear: &Value) -> Value {
 
 /// The world with the fixture's issues in it, reading the trackers `on`.
 fn open(app: &mut App, on: &str, tracker: &str, change: impl FnOnce(&mut HashMap<String, Answer>)) {
-    app.use_parts(&[&ui_issues::IssueData, &part_issues::Issues]);
+    app.use_parts(&[&ui_issues::IssueData, &part_issues::Issues, &Neighbours]);
     fixture::world(app);
     let all = data();
     for item in &mut app.store.sessions {

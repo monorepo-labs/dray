@@ -69,6 +69,62 @@ pub fn group_header_marked(
         }))
 }
 
+/// The title over one of the panel's lists, its count beside it. The caller
+/// adds whatever sits at its far end.
+pub fn section_heading(look: &Look, title: &str, count: Option<String>) -> El {
+    heading(title, count, |e| e.color(look.c.muted_foreground), None)
+}
+
+/// A [`section_heading`] with a list folded under it: `of` names what it folds.
+/// The whole row toggles it, and its chevron is the button.
+pub fn fold_heading<S: 'static>(
+    look: &Look,
+    title: &str,
+    count: Option<String>,
+    of: &str,
+    open: bool,
+    toggle: impl Fn(&mut S) + Clone + 'static,
+) -> El {
+    let c = &look.c;
+    let lit = |e: El| e.color(c.muted_foreground).group_color(c.foreground);
+    let turned = if open { std::f32::consts::FRAC_PI_2 } else { 0.0 };
+    let chevron = row()
+        .key("fold")
+        .role("button")
+        .label(format!("{} {of}", if open { "Hide" } else { "Show" }))
+        .expanded(open)
+        .child(lit(icon(&lucide::CHEVRON_RIGHT, 14.0)).rotate(turned));
+    let press = toggle.clone();
+    let chevron = focus_ring(look, chevron.radius(radius::SM)).on_press(move |s: &mut S| press(s));
+    heading(title, count, lit, Some(chevron))
+        .hover_group_pointer()
+        .focusable(false)
+        .on_press(move |s: &mut S| toggle(s))
+}
+
+fn heading(title: &str, count: Option<String>, ink: impl Fn(El) -> El, chevron: Option<El>) -> El {
+    let count = count.map(|n| {
+        ink(text(n).font(rune::TextStyle {
+            features: "'tnum' 1",
+            ..type_::UI
+        }))
+    });
+    let words = row()
+        .gap(6.0)
+        .items_center()
+        .child(ink(text(title).font(type_::UI)))
+        .children(count)
+        .children(chevron);
+    row()
+        .key(title)
+        .w_full()
+        .items_center()
+        .px(12.0)
+        .pt(16.0)
+        .pb(8.0)
+        .child(words)
+}
+
 pub fn divider(look: &Look) -> El {
     el().h(1.0).w_full().fill(look.c.border)
 }

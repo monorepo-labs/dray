@@ -85,6 +85,10 @@ impl Part for Issues {
         let here = app.nav.page == Page::Issues;
         match action {
             Action::OpenIssue(issue) => open(app, issue, tx),
+            Action::IssueFiled(issue) => {
+                ui_issues::set_issue_tracker(app, issue.tracker);
+                page::pick(app, Some(issue.to_ref()), tx);
+            }
             Action::TrackerPicked(id) => ui_issues::set_issue_tracker(app, ui_issues::tracker_of_id(id)),
             // `ui-issues`' part hears of a plugin itself; this is an account's.
             Action::TrackersMoved { .. } => ui_issues::trackers_moved(app),

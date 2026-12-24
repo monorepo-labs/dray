@@ -9,7 +9,7 @@ use rune::{El, GrowthSpec, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, c
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant, divider, empty, group_header_marked, kbd, spinner};
 use ui_base::store::Read;
-use ui_base::{Action, App, PanelTab, Place, Shortcut, dray_core, keycaps, stand_in, type_};
+use ui_base::{Action, App, PanelTab, Place, Shortcut, dray_core, keycaps, type_};
 use ui_issues::{
     GROUPS, ISSUE_PAGE, IssueQuery, IssueUnavailable, Page, Row, data, is_plugin, is_settled, open_or_closed,
     page_tracker, state_icon, tracker_id,
@@ -114,7 +114,10 @@ pub fn page(app: &App) -> El {
                 app.read(Read::Settled);
             }
         })
-        .on_unmount(|app: &mut App, _: &mut Tx| ui_issues::show_page(app, false));
+        .on_unmount(|app: &mut App, tx: &mut Tx| {
+            ui_issues::show_page(app, false);
+            app.act(Action::NewIssue(None), tx);
+        });
     let all = data(app);
     // Nothing until it is known what is connected: a first screen drawn for a
     // frame at launch reads as having lost the reader's trackers.
@@ -126,14 +129,13 @@ pub fn page(app: &App) -> El {
         return shell.children(failed);
     }
     let Some(here) = page_tracker(app) else {
-        let first = app.draw(Place::FirstTracker);
-        return shell.child(first.unwrap_or_else(|| stand_in(app.look(), "Connecting a tracker")));
+        return shell.children(app.draw(Place::FirstTracker));
     };
     header::menus(app);
     if here.account.is_none() && !here.reading {
         let said = format!("{} is signed out.", all.plugins().name(here.id));
         let bar = row().shrink_by(0.0).items_center().px(12.0).pt(12.0);
-        return shell.child(bar.child(header::switch(app, here.id))).child(notice(
+        return shell.child(bar.children(header::switch(app))).child(notice(
             app,
             &said,
             None,

@@ -1,8 +1,10 @@
-use dray_core::store::home_override;
-use rune::{App as Host, AppSpec, Cx, El, Titlebar, col, el};
-use ui_theme::shell;
+use std::sync::{LazyLock, OnceLock};
 
-use crate::{App, Cover, Part, Place, Prefs, WindowFacts};
+use dray_core::store::home_override;
+use rune::{App as Host, AppSpec, Cx, El, FontSmoothing, SystemMaterial, Titlebar, col, el};
+use ui_theme::{fade, shell};
+
+use crate::{Action, App, Cover, Part, Place, Prefs, WindowFacts, holiday};
 
 pub(crate) const FONTS: &[&[u8]] = &[
     include_bytes!("../assets/Geist-Variable.ttf"),
@@ -19,6 +21,17 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
     }
 }
 
+/// An app whose text is drawn as the page's is: `-webkit-font-smoothing: antialiased`,
+/// which means something on a Mac alone. Elsewhere Rune already draws as Chromium does.
+pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
+    let host = Host::new(spec);
+    if cfg!(target_os = "macos") {
+        host.font_smoothing(FontSmoothing::Off)
+    } else {
+        host
+    }
+}
+
 /// The whole window with nothing on screen, for tests: `click`, `key`, `frame` and
 /// `window_focus` reach the app as they would in a real one.
 pub fn offscreen(app: App) -> rune::Runtime<App> {
@@ -29,8 +42,9 @@ pub fn offscreen(app: App) -> rune::Runtime<App> {
 
 /// Opens the window on `parts` and runs until it closes.
 pub fn run(parts: &'static [&'static dyn Part]) {
-    let host = Host::new(spec(App::bare))
+    let host = host(spec(App::bare))
         .app_id("dray-rune")
+        .transparent(cfg!(target_os = "macos"))
         .tab_visits_controls(true)
         .titlebar(
             // Dray draws its own three buttons off a Mac, as the React app does.
@@ -44,7 +58,8 @@ pub fn run(parts: &'static [&'static dyn Part]) {
             .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".dray"))
             .join("rune-ui.json"),
     );
-    let app = App::live(parts, prefs, &host);
+    let mut app = App::live(parts, prefs, &host);
+    holiday::check(&mut app);
     let clock = host.handle();
     std::thread::spawn(move || {
         loop {
@@ -56,21 +71,62 @@ pub fn run(parts: &'static [&'static dyn Part]) {
             });
         }
     });
-    host.with_state(app).run();
+    let chrome = app.chrome();
+    host.color_scheme(chrome)
+        .on_visibility(|app, shown, tx| {
+            holiday::check(app);
+            app.act(Action::WindowShown(shown), tx);
+        })
+        .with_state(app)
+        .run();
 }
 
-fn view(app: &App, cx: &mut Cx<App>) -> El {
+/// Whether no GPU draws this window, answered once a run and `None` until then:
+/// Rune paints the first frames on the CPU while the GPU gets ready. A Linux
+/// machine without one still has a software driver that calls itself a GPU, so
+/// there the machine itself is asked.
+fn draws_in_software(cx: &Cx<App>) -> Option<bool> {
+    static ANSWER: OnceLock<bool> = OnceLock::new();
+    static NO_DEVICE: LazyLock<bool> = LazyLock::new(|| {
+        cfg!(target_os = "linux")
+            && !std::fs::read_dir("/dev/dri").is_ok_and(|nodes| {
+                nodes
+                    .flatten()
+                    .any(|node| node.file_name().to_string_lossy().starts_with("renderD"))
+            })
+    });
+    if ANSWER.get().is_none() {
+        let answer = if *NO_DEVICE {
+            Some(true)
+        } else {
+            cx.render_tier().map(|tier| tier.is_software())
+        };
+        answer.map(|is| ANSWER.set(is));
+    }
+    ANSWER.get().copied()
+}
+
+pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
+    let zoom = app.zoom() as f32;
+    cx.zoom(zoom);
+    cx.titlebar_height(shell::TITLEBAR * zoom);
     app.window.set(WindowFacts {
         size: app.stage.map_or_else(|| cx.window_size(), |(size, _)| size),
         maximized: cx.is_maximized(),
         full_screen: cx.is_full_screen(),
         system_dark: cx.system_dark(),
+        reduced_motion: cx.system_reduced_motion(),
+        software: draws_in_software(cx),
+        scale: cx.env().scale,
+        focused: cx.window_focused(),
     });
     // A focused field that goes takes its focus with it, as in a browser. Rune
     // would pass it to the next control, and the rest of a passphrase with it.
     cx.no_focus_rescue();
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));
+    // `* { outline-ring/50 }`, for whatever sets no ring of its own.
+    cx.focus_ring(3.0, 0.0, fade(look.c.ring, 0.5));
     // Tab stops at every button, as in the React app. A click focuses one too,
     // but for WebKit on a Mac, where Return must still reach a waiting card.
     cx.web_focus();
@@ -99,17 +155,40 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         }
     };
     let layer = app.take_layer();
-    let window = col()
-        .key("window")
+    let chrome = app.chrome();
+    // Mounting under a new name is what runs it again when the choice changes.
+    let dress = el()
+        .key(format!("chrome/{chrome:?}"))
+        .absolute(0.0, 0.0)
+        .size(0.0, 0.0)
+        .on_mount(move |_: &mut App, tx| tx.set_color_scheme(chrome));
+    // Behind the page and not round it, so losing it in full screen moves nothing
+    // else in the tree. A material also stands in for its own element's fill.
+    let material = look.glass.then(|| {
+        el().key("material")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .system_material(SystemMaterial::Sidebar)
+    });
+    let page = col()
+        .key("page")
         .w_full()
         .h_full()
-        .fill(look.frame())
-        .color(look.c.foreground)
-        .on_window_focus(|app: &mut App, focused, tx| app.window_focus(focused, tx));
-    if cover.is_none() || app.stage.is_some() {
-        return window.children(body).children(over).children(layer);
-    }
-    window.children(body).children(app.draw_covers())
+        .fill(look.window())
+        .color(look.c.foreground);
+    let page = if cover.is_none() || app.stage.is_some() {
+        page.children(body).children(over).children(layer)
+    } else {
+        page.children(body).children(app.draw_covers())
+    };
+    el().key("window")
+        .w_full()
+        .h_full()
+        .on_window_focus(|app: &mut App, focused, tx| app.window_focus(focused, tx))
+        .children(material)
+        .child(dress)
+        .child(page)
 }
 
 #[cfg(test)]

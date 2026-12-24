@@ -3,19 +3,30 @@
 
 use std::sync::{Arc, Mutex};
 
-use rune::{El, Key, KeyEvent, Mods, Runtime};
-use ui_base::{Action, App, Page, Part, Place, Reply, Value, fixture, json, offscreen};
+use dray_core::issues::{Issue, IssueTracker};
+use rune::{El, Key, KeyEvent, Mods, Runtime, Tx};
+use ui_base::{Action, App, Page, Part, Place, Reply, Value, dray_core, fixture, json, offscreen};
 use ui_issues::data;
 
-use crate::page::state;
+use crate::page::{ask, state};
 use crate::{Issues, is_pull};
 
-/// Stands in for the shell: the page, with its details beside it.
+/// Stands in for the shell: the page, with its details beside it. It keeps
+/// what the form was last asked for.
 struct Shell;
+
+#[derive(Default)]
+struct Form(Option<(IssueTracker, Option<String>)>);
 
 impl Part for Shell {
     fn id(&self) -> &'static str {
         "shell"
+    }
+
+    fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
+        let Action::NewIssue(on) = action else { return false };
+        app.part_mut::<Form>().0 = on.clone();
+        true
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
@@ -211,6 +222,27 @@ fn escape_drops_the_search_and_keeps_the_caret() {
     assert_eq!(asked(&window), None);
     types(&mut window, "x");
     assert_eq!(asked(&window).as_deref(), Some("x"), "the caret stayed");
+}
+
+#[test]
+fn the_form_opens_on_the_list_and_what_it_files_is_picked() {
+    let (mut window, _) = launch("github");
+    window.update(|app, _| ask(app, |q| q.team_id = Some("monorepo-labs/dray".into())));
+    window.frame(0.0);
+    click(&mut window, "issues/new");
+    let form = |w: &Runtime<App>| w.state.part::<Form>().and_then(|f| f.0.clone());
+    let place = Some("monorepo-labs/dray".to_string());
+    assert_eq!(form(&window), Some((IssueTracker::Github, place)));
+    let filed: Value = serde_json::from_str(include_str!("../fixtures/issues.json")).unwrap();
+    let filed: Issue = serde_json::from_value(filed["rows"]["linear"]["open"][0].clone()).unwrap();
+    window.update(|app, tx| app.act(Action::IssueFiled(Box::new(filed)), tx));
+    window.frame(0.0);
+    assert_eq!(picked(&window), Some("DRA-173"));
+    let page = data(&window.state).page().unwrap();
+    assert_eq!(page.tracker(), IssueTracker::Linear);
+    window.update(|app, tx| app.act(Action::Go(Page::NewTask), tx));
+    window.frame(0.0);
+    assert_eq!(form(&window), None, "leaving the page takes the form down");
 }
 
 #[test]

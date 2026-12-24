@@ -7,9 +7,7 @@ use rune::{Cursor, El, Icon, LoopSpec, Side, icon, row, text};
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{At, Button, Entry, Item, Menu, Size, Variant, focus_ring, pill_segmented};
 use ui_base::{Action, App, Place, Shortcut, dray_core, fade, keycaps, theme::Theme, type_};
-use ui_issues::{
-    IssueGroup, IssueQuery, Offered, Page, data, is_plugin, label_dot, open_or_closed, scope_label, tracker_id,
-};
+use ui_issues::{IssueGroup, IssueQuery, Offered, Page, data, is_plugin, label_dot, open_or_closed, scope_label};
 
 use crate::page::{LG, NEW, State, ask, state};
 
@@ -43,7 +41,7 @@ pub fn header(app: &App, page: &Page) -> El {
         .px(12.0)
         .pt(12.0)
         .on_layout_tx(|app: &mut App, [_, _, w, _], _| app.part_mut::<State>().header_width = w)
-        .child(switch(app, query.tracker));
+        .children(switch(app));
     if scopes.len() > 1 {
         for (scope, name) in scopes {
             let on = query.scope == scope;
@@ -151,26 +149,13 @@ fn new_button(app: &App) -> El {
         } else {
             query.team_id
         };
-        let tracker = tracker_id(query.tracker).to_string();
-        app.act(Action::NewIssue { tracker, place }, tx);
+        app.act(Action::NewIssue(Some((query.tracker, place))), tx);
     })
 }
 
-/// The page's name is the tracker on it, and the way to another. Its name
-/// alone while no part draws the menu.
-pub fn switch(app: &App, tracker: IssueTracker) -> El {
-    let name = || {
-        let font = rune::TextStyle {
-            size: 14.0,
-            line_height: 20.0,
-            ..type_::medium(type_::UI)
-        };
-        text(data(app).plugins().name(tracker))
-            .font(font)
-            .color(app.look().c.foreground)
-            .py(6.0)
-    };
-    app.draw(Place::TrackerSwitch).unwrap_or_else(name).shrink_by(0.0)
+/// The page's name is the tracker on it, and the way to another.
+pub fn switch(app: &App) -> Option<El> {
+    Some(app.draw(Place::TrackerSwitch)?.shrink_by(0.0))
 }
 
 fn repo_button(app: &App, page: &Page) -> Option<El> {
