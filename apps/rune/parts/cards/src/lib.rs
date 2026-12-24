@@ -79,7 +79,7 @@ impl Part for Cards {
         app.part_mut::<State>();
     }
 
-    fn tick(&self, app: &mut App, _: &mut Tx) -> bool {
+    fn frame(&self, _: f64, app: &mut App, _: &mut Tx) -> bool {
         let chat = app.nav.session.clone();
         let state = app.part_mut::<State>();
         let moved = state.chat != chat;

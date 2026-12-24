@@ -155,7 +155,7 @@ impl Desk {
     fn open(&mut self, session: &'static str) -> &mut Self {
         self.window.update(move |app, tx| {
             app.open(session);
-            Cards.tick(app, tx);
+            Cards.frame(0.0, app, tx);
         });
         self.wait();
         self
