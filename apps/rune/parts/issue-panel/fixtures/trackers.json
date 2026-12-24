@@ -22,7 +22,7 @@
    {
     "id": "jira",
     "name": "Jira",
-    "icon": null,
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PGNpcmNsZSBjeD0iOCIgY3k9IjgiIHI9IjciIGZpbGw9ImhzbCgwIDcwJSA2MCUpIi8+PC9zdmc+",
     "listed": null,
     "maker": null,
     "account": {

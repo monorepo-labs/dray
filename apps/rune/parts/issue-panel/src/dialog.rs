@@ -1,14 +1,14 @@
 //! Files an issue on any tracker that takes one (`NewIssueDialog.tsx`).
 
 use ui_base::dray_core::issues::{Issue, IssueLabel, IssuePriority, IssueTracker};
-use ui_base::icons::{dray, lucide};
+use ui_base::icons::{Ink, lucide};
 use ui_base::kit::{At, Button, Dialog, Item, Layer, Menu, Size, Variant, menu_trigger, spinner};
 use ui_base::rune::{El, Icon, Key, KeyEvent, Side, TextEdit, TextStyle, Tx, col, icon, row, text, text_input};
 use ui_base::theme::Theme;
 use ui_base::{Action, App, json, type_};
 use ui_issues::{
     IssueFilters, IssueGroup, IssueUnavailable, PRIORITIES, Plugins, as_unavailable, label_dot, priority_icon,
-    priority_label,
+    priority_label, tracker_icon,
 };
 
 use crate::new_issue::{Draft, place_for, places_of, remember_place, to_new_issue, tracker_page, unanswered};
@@ -164,23 +164,6 @@ fn filing(app: &App) -> Vec<IssueTracker> {
     rows.filter(|r| r.account.is_some() && data.plugins().can_create(r.id))
         .map(|r| r.id)
         .collect()
-}
-
-/// A tracker's logo. A plugin's is its first letter until `icons` has
-/// `TrackerIcon`, as React draws one that ships no picture.
-fn tracker_mark(look: &Theme, plugins: &Plugins, tracker: IssueTracker) -> El {
-    const SIZE: f32 = 14.0;
-    let logo = match tracker {
-        IssueTracker::Linear => &dray::LINEAR,
-        IssueTracker::Github => &dray::GIT_HUB,
-        IssueTracker::Gitlab => &dray::GIT_LAB,
-        IssueTracker::Plugin(_) => {
-            let initial: String = plugins.name(tracker).chars().take(1).collect();
-            let letter = text(initial.to_uppercase()).font(type_::medium(type_::XS));
-            return row().size(SIZE, SIZE).center().child(letter.color(look.c.foreground));
-        }
-    };
-    icon(logo, SIZE).color(look.c.foreground)
 }
 
 /// Puts the form up, on what was being written or on a blank one.
@@ -399,11 +382,12 @@ pub fn draw(app: &App) {
 /// Which tracker, and which of its places.
 fn where_to(app: &App, form: &Form, plugins: &Plugins, menus: &mut Vec<Menu<App>>) -> El {
     let look = app.look();
+    let lit = Ink::lit(look.var("--popover-foreground"), look.var("--accent-foreground"));
     let now = form.draft.tracker;
     let tracker = Pick {
         app,
         name: "Tracker",
-        mark: Some(tracker_mark(look, plugins, now)),
+        mark: Some(tracker_icon(app, now, None, 14.0, look.c.foreground)),
         icon: None,
         label: plugins.name(now).into(),
         unset: false,
@@ -413,7 +397,7 @@ fn where_to(app: &App, form: &Form, plugins: &Plugins, menus: &mut Vec<Menu<App>
     let tracker = tracker.draw(menus, || {
         let rows = filing(app).into_iter().map(|id| {
             let row = option(plugins.name(id), id == now, move |app| move_to(app, id));
-            row.lead(tracker_mark(look, plugins, id))
+            row.lead(tracker_icon(app, id, None, 14.0, lit))
         });
         rows.collect()
     });

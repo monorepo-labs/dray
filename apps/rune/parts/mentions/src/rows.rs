@@ -3,17 +3,18 @@
 use dray_core::store::SessionIndexItem;
 use rune::{Color, El, PointerEvent, TextStyle, Tx, icon, row, text};
 use ui_base::faces::{Avatar, Mood, bot_face};
-use ui_base::icons::lucide;
+use ui_base::icons::{Ink, PrMark, file_icon, lucide, tracker_icon};
 use ui_base::kit::kbd;
 use ui_base::theme::Theme;
 use ui_base::{App, Shortcut, fade, keycaps, type_};
+use ui_issues::{priority_icon, state_icon, tracker_of_id};
 use ui_text::session_tag::ambiguous_titles;
 
 use crate::menu::{self, Menu, Rows};
 use crate::owed::picker::{Group, Picker, Row};
 use crate::owed::segmented::segmented;
 use crate::owed::tags::short_identifier;
-use crate::owed::{icons, trackers};
+use crate::owed::trackers;
 use crate::{Composer, Held, listing, repo_menu};
 
 const MEDIUM: TextStyle = type_::medium(type_::UI);
@@ -67,9 +68,9 @@ pub fn draw<'a>(app: &'a App, at: &Composer) -> Option<El> {
             let trackers = &app.part::<Held>()?.trackers;
             let row = |i: &'a dray_core::issues::Issue| {
                 let priority = trackers.has_priority(trackers::id_of(&i.tracker));
-                let priority = priority.then(|| icons::priority(look, i.priority));
+                let priority = priority.then(|| priority_icon(look, i.priority));
                 let trailing = priority.into_iter().chain(check(&i.identifier)).collect();
-                let mark = icons::issue_state(look, &i.state);
+                let mark = state_icon(look, i.state.kind, Some(&i.state.color), Some(&i.state.name));
                 boxed(move |ink| numbered(look, mark, short_identifier(&i.identifier), &i.title, trailing, ink))
             };
             ("Issues", one(rows.iter().map(row).collect()))
@@ -82,7 +83,7 @@ pub fn draw<'a>(app: &'a App, at: &Composer) -> Option<El> {
                 boxed(move |ink| {
                     numbered(
                         look,
-                        icons::pull(look, pr),
+                        PrMark::of(pr).icon(look, 14.0, 2.0),
                         &format!("#{}", pr.number),
                         title,
                         trailing,
@@ -151,7 +152,10 @@ fn command(look: &Theme, c: &ui_text::slash::SlashCommand, ink: Color) -> Vec<El
 }
 
 fn file(look: &Theme, f: &listing::FileRow, ink: Color) -> Vec<El> {
-    let mut row = vec![icons::file(look, &f.path), text(f.name.clone()).font(MEDIUM).color(ink)];
+    let mut row = vec![
+        file_icon(&f.path, false, 14.0),
+        text(f.name.clone()).font(MEDIUM).color(ink),
+    ];
     row.extend((!f.dir.is_empty()).then(|| muted(look, &f.dir)));
     row
 }
@@ -255,9 +259,17 @@ fn chips(app: &App, key: &str) -> Option<El> {
     }
     let on = trackers.effective(trackers::pick(app));
     let at = ids.iter().position(|id| *id == on).unwrap_or_default();
+    let c = &app.look().c;
     let options = ids
         .iter()
-        .map(|id| (trackers.name(id), icons::tracker(trackers, id)))
+        .enumerate()
+        .map(|(i, id)| {
+            let quiet = if i == at { c.foreground } else { c.muted_foreground };
+            let picture = trackers.plugin(id).and_then(|p| p.icon.as_deref());
+            let (name, ink) = (trackers.name(id), Ink::lit(quiet, c.foreground));
+            let mark = tracker_icon(tracker_of_id(id), Some(&name), picture, 14.0, ink);
+            (name, mark)
+        })
         .collect();
     Some(segmented(app.look(), key, "Tracker", options, at, |i, e| {
         let id = ids[i].clone();

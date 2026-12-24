@@ -40,7 +40,7 @@ use dray_core::store::{SessionIndexItem, SessionStatus};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-pub use agents::Agent;
+pub use agents::{Added, Agent};
 pub use chat::{Chat, Load, Preview, Retry, Streaming};
 pub use effect::{Effect, Errand, GiveBack, Prompt, Ran};
 pub use files::OpenFiles;

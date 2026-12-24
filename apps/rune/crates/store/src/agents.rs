@@ -25,6 +25,15 @@ pub struct Agent {
     pub acp: Option<Acp>,
 }
 
+/// What a server says of an agent added to it, whichever server that is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Added {
+    pub label: Option<String>,
+    /// The registry's icon as a `data:` URL.
+    pub icon: Option<String>,
+    pub(crate) stances: Option<Vec<ApprovalPolicy>>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Acp {

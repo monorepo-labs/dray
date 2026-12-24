@@ -1,9 +1,9 @@
 use rune::{El, Side, TextStyle, Tx, el, icon, row, text};
 use serde_json::json;
-use ui_base::icons::{dray, lucide};
+use ui_base::icons::{app_icon, dray, lucide};
 use ui_base::kit::{self, At, Button, Entry, Item, Menu, Size, Variant, spinner};
 use ui_base::{App, Chromium, Engine, error_text, fade, type_};
-use ui_open_with::{Kind, OPEN_FILE_KEY, app_icon, file_opener_choices, pick_file_opener};
+use ui_open_with::{Kind, OPEN_FILE_KEY, file_opener_choices, pick_file_opener};
 use ui_settings_rows::{CancelOrConfirm, SettingRow, card as rows_card};
 
 use crate::{State, state};
@@ -48,7 +48,7 @@ fn open_files_row(app: &App) -> El {
     let face = row()
         .items_center()
         .gap(6.0)
-        .children(pick.map(|a| app_icon(a, 16.0, ink)))
+        .children(pick.map(|a| app_icon(a.icon.as_deref(), 16.0, ink)))
         .child(text(name).font(VALUE).color(ink));
     let face = row()
         .items_center()
@@ -81,7 +81,7 @@ fn open_files_row(app: &App) -> El {
             last = Some(a.kind);
             let path = a.path.clone();
             let mut item = Item::new(a.name.as_str())
-                .lead(app_icon(a, 16.0, ink))
+                .lead(app_icon(a.icon.as_deref(), 16.0, ink))
                 .pointer()
                 .on_select(move |app: &mut App, _| app.prefs.set(OPEN_FILE_KEY, path.as_str()));
             if pick.is_some_and(|p| p.path == a.path) {

@@ -125,12 +125,19 @@ fn set_up(app: &mut App) {
             ]),
         ),
         ("sandbox_plugins", json!([{ "id": "cubicle", "name": "Cubicle" }])),
+        (
+            "plugin_listings",
+            json!([{ "name": "cubicle", "kind": "sandbox", "title": "Cubicle", "description": "", "author": "", "repo": "", "commit": "", "version": "", "icon": CUBICLE }]),
+        ),
         ("boat_account", json!({ "connected": true })),
         ("update_server", json!("restarting")),
         ("move_project", json!([])),
     ]);
     SettingsSpaces.connected(app);
 }
+
+/// The picture its marketplace listing has.
+const CUBICLE: &str = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PGNpcmNsZSBjeD0iOCIgY3k9IjgiIHI9IjciIGZpbGw9ImhzbCgyODAgNzAlIDYwJSkiLz48L3N2Zz4=";
 
 fn servers() -> Value {
     json!([
