@@ -475,3 +475,34 @@ fn a_long_label_wraps_in_a_menu_of_a_set_width() {
     assert_eq!(rect(&rt, "m/0")[3], 28.0);
     assert_eq!(rect(&rt, "m/1")[3], 48.0);
 }
+
+#[test]
+fn a_menu_with_a_search_starts_there_and_can_give_focus_to_another_than_its_anchor() {
+    let draw = |s: &App, cx: &mut Cx<App>| {
+        cx.web_focus();
+        let look = Look::new(ui_theme::Palette::ALL[0], true, false);
+        let mut layer = Layer::new();
+        if s.open {
+            let search = el().key("search").size(80.0, 24.0).focusable(true);
+            let entries = vec![Entry::El(search), pick("One").into()];
+            Menu::new("m", At::Key("box".into(), Side::Bottom), entries)
+                .first("search")
+                .returns_to("more")
+                .build(&look, &mut layer, |s: &mut App, _| s.open = false);
+        }
+        let more = el().key("more").size(24.0, 24.0).role("button").focusable(true);
+        let more = menu_trigger(more, |s: &mut App, _: &mut Tx| s.open = true);
+        let holds = col().key("box").size(200.0, 40.0).child(more);
+        col().w_full().h_full().child(holds).children(layer)
+    };
+    let mut rt = Runtime::new(App::default(), draw, (800.0, 480.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    click(&mut rt, "more");
+    assert_eq!(focused(&rt).as_deref(), Some("search"));
+    assert_eq!(rect(&rt, "m")[1], 44.0, "it hangs off the box");
+    press(&mut rt, Key::Escape);
+    assert!(!rt.state.open);
+    assert_eq!(focused(&rt).as_deref(), Some("more"));
+    press(&mut rt, Key::Down);
+    assert_eq!(focused(&rt).as_deref(), Some("search"), "by the keys too");
+}

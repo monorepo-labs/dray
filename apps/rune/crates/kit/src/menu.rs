@@ -47,6 +47,8 @@ enum Tick {
 pub struct Item<S: 'static> {
     label: String,
     drawn: Option<Box<El>>,
+    corner: f32,
+    lit: bool,
     detail: Option<String>,
     icon: Option<&'static Icon>,
     lead: Option<El>,
@@ -74,6 +76,8 @@ impl<S: 'static> Item<S> {
         Item {
             label: label.into(),
             drawn: None,
+            corner: radius::MD,
+            lit: false,
             detail: None,
             icon: None,
             lead: None,
@@ -99,6 +103,18 @@ impl<S: 'static> Item<S> {
     /// The whole row as the caller draws it, padding included. The label goes on naming it.
     pub fn drawn(mut self, e: El) -> Self {
         self.drawn = Some(Box::new(e));
+        self
+    }
+
+    /// How round its lit fill is, where that isn't the row's own 8.
+    pub fn corner(mut self, corner: f32) -> Self {
+        self.corner = corner;
+        self
+    }
+
+    /// Lit without the pointer or the keys on it: what Return in the menu's search takes.
+    pub fn lit(mut self, lit: bool) -> Self {
+        self.lit = lit;
         self
     }
 
@@ -266,6 +282,8 @@ pub struct Menu<S: 'static> {
     on_sub: Option<OnSub<S>>,
     modal: bool,
     returns: bool,
+    returns_to: Option<String>,
+    first: Option<String>,
     rested: bool,
     on_hover: Option<Hover<S>>,
 }
@@ -301,6 +319,8 @@ impl<S: 'static> Menu<S> {
             on_sub: None,
             modal: true,
             returns: true,
+            returns_to: None,
+            first: None,
             rested: false,
             on_hover: None,
         }
@@ -370,6 +390,18 @@ impl<S: 'static> Menu<S> {
         self
     }
 
+    /// What takes focus back as it closes, where that isn't what it hangs off.
+    pub fn returns_to(mut self, key: impl Into<String>) -> Self {
+        self.returns_to = Some(key.into());
+        self
+    }
+
+    /// What takes focus as a modal menu opens, by the mouse as by the keys: its search.
+    pub fn first(mut self, key: impl Into<String>) -> Self {
+        self.first = Some(key.into());
+        self
+    }
+
     /// Opened by resting on its trigger, so it takes no focus and blocks nothing.
     pub fn rested(mut self, rested: bool) -> Self {
         self.rested = rested;
@@ -423,6 +455,7 @@ impl<S: 'static> Menu<S> {
             parent: None,
         };
         let first = first_item(&self.entries).map(|i| format!("{}/{i}", self.key));
+        let search = self.first;
         let surface = rows.surface(&level, self.entries, size, self.sub.as_deref(), &SHADOW_MD);
 
         let blurred = close.clone();
@@ -446,9 +479,10 @@ impl<S: 'static> Menu<S> {
             // `web_focus` puts the focus on the menu itself, however it was opened.
             surface
                 .on_mount(
-                    move |_: &mut S, tx: &mut Tx| match first.clone().filter(|_| tx.focus_visible()) {
-                        Some(first) => tx.focus(first, true),
-                        None => tx.live_only(),
+                    move |_: &mut S, tx: &mut Tx| match (&search, first.clone().filter(|_| tx.focus_visible())) {
+                        (Some(search), _) => tx.focus(search.clone(), tx.focus_visible()),
+                        (None, Some(first)) => tx.focus(first, true),
+                        (None, None) => tx.live_only(),
                     },
                 )
                 .modal_tx(true, move |s: &mut S, tx: &mut Tx| close(s, tx))
@@ -463,7 +497,7 @@ impl<S: 'static> Menu<S> {
         layer.push(match self.at {
             At::Key(anchor, side) => {
                 let surface = if returns {
-                    surface.focus_return(&anchor)
+                    surface.focus_return(self.returns_to.as_ref().unwrap_or(&anchor))
                 } else {
                     // Closing hands focus back to what had it before all the same.
                     let trigger = anchor.clone();
@@ -962,9 +996,9 @@ impl<S: 'static> Rows<'_, S> {
         // A drawn row brings its own padding.
         let e = item.drawn.map_or_else(|| e.py(4.0), |drawn| *drawn);
         let e = e
-            .radius(radius::MD)
+            .radius(item.corner)
             .hover_group()
-            .fill(if open { lit } else { Color::TRANSPARENT });
+            .fill(if open || item.lit { lit } else { Color::TRANSPARENT });
 
         let mut wired = headless::MenuItem::new(&key, item.label.clone())
             .disabled(item.disabled)
