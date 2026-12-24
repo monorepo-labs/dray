@@ -4,6 +4,7 @@ use dray_core::store::home_override;
 use rune::{App as Host, AppSpec, Cx, El, FontSmoothing, SystemMaterial, Titlebar, WindowPointerKind, col, el};
 use ui_theme::{fade, shell};
 
+use crate::listener::hearing;
 use crate::{Action, App, Cover, Part, Place, Prefs, WindowFacts, holiday};
 
 pub(crate) const FONTS: &[&[u8]] = &[
@@ -29,7 +30,7 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
 /// An app whose text is drawn as the page's is: `-webkit-font-smoothing: antialiased`,
 /// which means something on a Mac alone. Elsewhere Rune already draws as Chromium does.
 pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
-    let host = Host::new(spec);
+    let host = hearing(Host::new(spec));
     if cfg!(target_os = "macos") {
         host.font_smoothing(FontSmoothing::Off)
     } else {
@@ -80,6 +81,9 @@ pub fn run(parts: &'static [&'static dyn Part]) {
             clock.update(|app, _| app.move_clock(ui_store::time::now_millis()));
         }
     });
+    // Long code is coloured off this thread, and nothing else would draw it once done.
+    let wake = host.handle();
+    ui_code::on_ready(move || wake.update(|_, _| {}));
     let chrome = app.chrome();
     host.color_scheme(chrome)
         .on_visibility(|app, shown, tx| {
