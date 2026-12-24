@@ -10,7 +10,7 @@ use ui_base::kit::{At, Item, Look, Menu, Variant, spinner};
 use ui_base::{Action, App, icons, type_};
 
 use crate::agents::{MORE, more_on};
-use crate::marks::{mark, menu_mark};
+use crate::marks::mark;
 use crate::rows::{button, failure, sized};
 use crate::state::{self, Body, CloudTab, Page, Signs};
 use crate::words::{hours_of, short_date, usd};
@@ -247,7 +247,7 @@ pub fn add_agent(app: &App, agents: Vec<SignInAgent>, label: &str, variant: Vari
                 .lead(
                     row()
                         .pr(2.0)
-                        .child(menu_mark(agent, 16.0, ink, look.var("--accent-foreground"))),
+                        .child(mark(agent, 16.0, ink).group_color(look.var("--accent-foreground"))),
                 )
                 .on_select(move |app: &mut App, _| state::sign_in(app, agent))
                 .into()
