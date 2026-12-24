@@ -35,6 +35,8 @@ struct State {
     /// Who was waiting on the reader as of the last event.
     asking: HashSet<String>,
     deleted: HashSet<String>,
+    /// The space the cards up belong to.
+    space: Option<String>,
     /// Counts cards and banners followed, so the last one pressed wins.
     opening: u64,
 }
@@ -47,6 +49,18 @@ struct Said(Vec<String>);
 impl Part for Notices {
     fn id(&self) -> &'static str {
         "notices"
+    }
+
+    /// Entering a space takes down the cards of every other.
+    fn tick(&self, app: &mut App, _: &mut Tx) -> bool {
+        let space = gate::active_space(app);
+        if app.part::<State>().is_none_or(|s| s.space.as_deref() == space) {
+            return false;
+        }
+        let space = space.map(str::to_string);
+        app.part_mut::<State>().space = space;
+        drop_other_spaces(app);
+        true
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
@@ -119,7 +133,7 @@ impl Part for Notices {
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         // React suspends the app's own chords while Settings is up.
-        if app.nav.page == Page::Settings {
+        if app.nav.settings_open() {
             return false;
         }
         // Read once, so one press answers one card.
@@ -145,6 +159,10 @@ impl Part for Notices {
             }
             // One failure, wherever it came from: the refused issue write's card.
             Action::Notice(why) => push(app, Notice::new(why, NoticeKind::IssueFailed, why).detail(""), tx),
+            Action::IssueFailed { identifier, why } => {
+                let card = Notice::new(identifier, NoticeKind::IssueFailed, "Could not update");
+                push(app, card.subject(identifier).detail(why), tx);
+            }
             Action::Raise(notice) => push(app, notice.clone(), tx),
             Action::Retire(about, kind) => {
                 dismiss(app, about, kind.as_ref().map(std::slice::from_ref));
@@ -157,7 +175,6 @@ impl Part for Notices {
                 body,
             } => banner::post(app, session, *kind, title, body),
             Action::Settle(id) => worktree::settle(app, id.clone()),
-            Action::SpaceChanged => drop_other_spaces(app),
             _ => return false,
         }
         true
@@ -285,7 +302,8 @@ fn take(app: &mut App, notice: &Notice, tx: &mut Tx) {
     match notice.kind {
         // The pane too: the transcript says nothing about the pull request.
         NoticeKind::Pr => {
-            app.act(Action::Open(about), tx);
+            let path = app.store.session(&about).map(|i| i.project_path.clone());
+            show(app, (about, path), tx);
             app.act(Action::Panel(Some(PanelTab::Pull)), tx);
         }
         NoticeKind::DraftSaved => {
@@ -301,40 +319,55 @@ fn take(app: &mut App, notice: &Notice, tx: &mut Tx) {
 /// beside its parent, so it opens the parent, where that still exists.
 fn open_notice(app: &mut App, session: String, tx: &mut Tx) {
     // The page over the task goes at once, whatever the lookups find.
+    app.nav.settings = None;
     if matches!(app.nav.page, Page::Issues | Page::Pulls | Page::Settings) {
-        let under = app.on_screen().is_some();
+        let under = app.nav.session.is_some();
         app.nav.page = if under { Page::Task } else { Page::NewTask };
     }
     let go = following(app);
     find(app, session.clone(), tx, move |app, item, tx| {
+        let own = (session, item.as_ref().map(|i| i.project_path.clone()));
         let up = item
             .filter(|i| i.hidden)
             .and_then(|i| i.adopted_by.or(i.parent_session_id));
         match up {
-            None => go(app, session, tx),
+            None => go(app, own, tx),
             Some(up) => find(app, up, tx, move |app, parent, tx| {
-                go(app, parent.map_or(session, |p| p.session_id), tx);
+                go(app, parent.map_or(own, |p| (p.session_id, Some(p.project_path))), tx);
             }),
         }
     });
 }
 
+/// A session to show, and its project where that is known.
+type Led = (String, Option<String>);
+
 /// Opens what a card or a banner led to, once its lookups have answered. A move
 /// made meanwhile wins, a second card pressed included.
-fn following(app: &mut App) -> impl FnOnce(&mut App, String, &mut Tx) + Send + 'static {
+fn following(app: &mut App) -> impl FnOnce(&mut App, Led, &mut Tx) + Send + 'static {
     let state = app.part_mut::<State>();
     state.opening += 1;
     let mine = state.opening;
     let at = |app: &App| {
         let space = gate::active_space(app).map(str::to_string);
-        (app.on_screen().map(str::to_string), space)
+        let filter = app.prefs.str("ade.projectFilter").map(str::to_string);
+        (app.on_screen().map(str::to_string), space, filter)
     };
     let was = at(app);
-    move |app, id, tx| {
+    move |app, led, tx| {
         if app.part_mut::<State>().opening == mine && at(app) == was {
-            app.act(Action::Open(id), tx);
+            show(app, led, tx);
         }
     }
+}
+
+/// Opens a session of any project, and takes the sidebar's filter to it, or no
+/// row there would be lit.
+fn show(app: &mut App, (session, path): Led, tx: &mut Tx) {
+    if let Some(path) = path {
+        app.act(Action::Follow(path), tx);
+    }
+    app.act(Action::Open(session), tx);
 }
 
 /// A session's entry, from the store or else the server, since a card can name

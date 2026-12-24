@@ -417,7 +417,7 @@ fn close_index(text: &str, mark: &str, from: usize) -> Option<usize> {
 /// The inline mark opening at byte `at`, which must open a word: `snake_case`
 /// and `2 * 3 * 4` are ordinary things to type.
 fn inline_at(text: &str, at: usize, exhausted: &mut Exhausted) -> Option<Segment> {
-    if !char_before(text, at).is_none_or(|c| is_space(c) || OPENERS.contains(c)) {
+    if !char_before(text, at).is_none_or(|c| is_space(c) || OPENERS.contains(&c)) {
         return None;
     }
     let spent = |exhausted: &Exhausted, mark: &str| exhausted.get(mark).is_some_and(|reached| at < *reached);
@@ -560,7 +560,7 @@ fn run_at(text: &str, at: usize, known: &Known, exhausted: &mut Exhausted) -> Op
     let opens_word = at == 0 || space_before(text, at);
     match opener {
         b if b.is_ascii_alphanumeric() => {
-            let behind = opens_word || char_before(text, at).is_some_and(|c| OPENERS.contains(c));
+            let behind = opens_word || char_before(text, at).is_some_and(|c| OPENERS.contains(&c));
             if behind { url_at(text, at) } else { None }
         }
         // Whitespace alone goes before one, and only the list says it is one.
@@ -588,7 +588,7 @@ fn run_at(text: &str, at: usize, known: &Known, exhausted: &mut Exhausted) -> Op
         b'#' => {
             // Brackets may open the word for a tag, since the server links those
             // too, but only where they open it themselves: not `call(#DRA-53)`.
-            let before = text[..at].trim_end_matches(|c| OPENERS.contains(c));
+            let before = text[..at].trim_end_matches(|c| OPENERS.contains(&c));
             if !before.is_empty() && !before.ends_with(is_space) {
                 return None;
             }

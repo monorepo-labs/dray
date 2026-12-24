@@ -4,11 +4,11 @@ use super::*;
 use ui_base::store::fixture::project;
 use ui_base::{Sound, fixture};
 
-/// The tidying asked of `attach-project`.
+/// What is asked of other parts: the tidying, and the sidebar's filter to follow.
 struct Tidies;
 
 #[derive(Default)]
-struct Heard(Vec<String>);
+struct Heard(Vec<String>, Vec<String>);
 
 impl Part for Tidies {
     fn id(&self) -> &'static str {
@@ -16,13 +16,15 @@ impl Part for Tidies {
     }
 
     fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
-        if let Action::DeleteWorktree {
-            session,
-            ask: false,
-            quiet: true,
-        } = action
-        {
-            app.part_mut::<Heard>().0.push(session.clone());
+        let heard = app.part_mut::<Heard>();
+        match action {
+            Action::DeleteWorktree {
+                session,
+                ask: false,
+                quiet: true,
+            } => heard.0.push(session.clone()),
+            Action::Follow(path) => heard.1.push(path.clone()),
+            _ => {}
         }
         false
     }
@@ -241,7 +243,7 @@ fn another_space_is_silent_and_entering_one_drops_its_cards() {
         push(&mut app, Notice::new(about, kind, "x"), &mut tx());
     }
     app.prefs.set("ade.space", "Work");
-    app.act(Action::SpaceChanged, &mut tx());
+    assert!(Notices.tick(&mut app, &mut tx()) && !Notices.tick(&mut app, &mut tx()));
     assert_eq!(up(&app), [card("site", Completed)]);
     finish(&mut app, "working");
     assert_eq!(up(&app), [card("site", Completed)]);
@@ -320,9 +322,9 @@ fn the_later_of_two_clicks_wins() {
     let mut app = app(&[]);
     let slow = following(&mut app);
     let last = following(&mut app);
-    slow(&mut app, "idle".into(), &mut tx());
+    slow(&mut app, ("idle".into(), None), &mut tx());
     assert_eq!(app.on_screen(), None, "its lookup answered last");
-    last(&mut app, "site".into(), &mut tx());
+    last(&mut app, ("site".into(), None), &mut tx());
     assert_eq!(app.on_screen(), Some("site"));
 }
 
@@ -336,6 +338,30 @@ fn taking_a_card_closes_the_page_over_the_task() {
     assert_eq!((up(&app), said(&mut app)), (vec![], vec![]));
     take(&mut app, &Notice::new("idle", Completed, "Done"), &mut tx());
     assert_eq!((app.nav.page, app.on_screen()), (Page::Task, Some("idle")));
+}
+
+#[test]
+fn a_card_takes_the_project_filter_to_its_task() {
+    let mut app = app(&[]);
+    app.act(Action::OpenSettings("about"), &mut tx());
+    take(&mut app, &Notice::new("site", Completed, "Done"), &mut tx());
+    assert!(!app.nav.settings_open());
+    take(&mut app, &Notice::new("idle", Pr, "Ready to merge"), &mut tx());
+    assert_eq!(app.nav.panel, Some(PanelTab::Pull));
+    assert_eq!(app.part_mut::<Heard>().1, [fixture::SITE, fixture::DRAY]);
+}
+
+#[test]
+fn a_refused_issue_write_is_one_card_with_the_trackers_words() {
+    let mut app = app(&[]);
+    for why in ["No access", "The key was refused"] {
+        let (identifier, why) = ("ENG-7".into(), why.into());
+        app.act(Action::IssueFailed { identifier, why }, &mut tx());
+    }
+    assert_eq!(up(&app), [card("ENG-7", IssueFailed)]);
+    let held = &app.part::<State>().unwrap().stack.cards()[0].notice;
+    assert_eq!(held.subject.as_deref(), Some("ENG-7"));
+    assert_eq!(held.detail.as_deref(), Some("The key was refused"));
 }
 
 #[test]
