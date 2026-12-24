@@ -11,7 +11,7 @@ What the Tauri app's bundle does here. Paths are under `apps/desktop/src-tauri` 
 - `dray://` on all three. No file associations.
 - Linux: `.deb` and AppImage, x86_64 and arm64, on glibc 2.35. An installed `.deb` updates by `dpkg -i`, so a new Depends is a broken update.
 - The AppImage opens without FUSE 2, and nothing it starts inherits its mount or its environment.
-- Mac: universal, 11.0 up, hardened runtime, microphone and speech and folder strings, the microphone entitlement.
+- Mac: universal, 11.0 up, hardened runtime, the usage strings, the microphone entitlement.
 - Windows: NSIS for this user alone, MSI on stable releases, no VC++ runtime asked for. The uninstaller takes the login key away.
 - `--serve` runs the server from the app's own binary with no window, no Dock icon and no console.
 - Mac: launchd's `com.yogesh.dray.server`, written at every launch. A changed job waits for an idle server, except one on another `DRAY_HOME`.

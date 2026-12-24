@@ -36,7 +36,7 @@ There are no file associations: today's app has none. What today's bundle has an
 
 **Mac and Windows** go through Tauri's own bundler, which takes any binary and a config. Same `.app` layout, `.dmg`, installer, upgrade code, uninstaller and update archives as today, and the same variables for signing. `rune bundle` was the other choice: it packs one binary, writes no Depends and signs with `--deep`.
 
-The usage strings (microphone, folders, speech) and entitlements are the Tauri app's own files, by path. `disable-library-validation` is there for a Chromium loaded into the app, which this one never does; try without it on a Mac.
+The usage strings (microphone, Bluetooth, camera, location) and entitlements are the Tauri app's own files, by path. `disable-library-validation` is there for a Chromium loaded into the app, which this one never does; try without it on a Mac.
 
 **Build-time variables**, the ones a release passes: `POSTHOG_KEY`, `POSTHOG_HOST`, and for the browser `OPENCODE_BROWSER_ENGINE_SOURCE`, `OPENCODE_BROWSER_ENGINE_TRUST`, `OPENCODE_BROWSER_CEF_TRUST`. Each script says which are unset. `DRAY_CLI_VERSION` must stay unset.
 

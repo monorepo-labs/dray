@@ -43,6 +43,8 @@ server() { sed -n 3p "$home/serve-port" 2>/dev/null; }
 serving() { [ -n "$(server)" ] && kill -0 "$(server)"; }
 another() { serving && [ "$(server)" != "$1" ]; }
 stamp() { sed -n 2p "$home/serve-port"; }
+# Whether dray:// links open the AppImage $1.
+claims() { grep -qsF "$1" "$HOME/.local/share/applications/$(xdg-mime query default x-scheme-handler/dray)"; }
 gone() { ! kill -0 "$1" 2>/dev/null; }
 
 # Opens $2… and has it drawn, with a server beside it.
@@ -110,6 +112,12 @@ case "$case" in
     behaves
     [ "$(grep -c '\.mount_' /proc/mounts)" = 1 ] || fail "the app's mount outlived it: $(grep '\.mount_' /proc/mounts)"
     ok "the app's own mount went with it"
+    claims "$image" || fail "it does not open dray:// links"
+    mkdir /root/moved && mv "$image" /root/moved/ && image=/root/moved/Dray.AppImage
+    kill "$(server)"
+    opens moved "$image"
+    within 10 claims "$image" || fail "moved, it no longer opens dray:// links"
+    ok "claims dray:// links, and again from another folder"
     ;;
   upgrade)
     apt-get install -y -qq --no-install-recommends /old.deb >/dev/null 2>&1 || fail "the old one did not install"
