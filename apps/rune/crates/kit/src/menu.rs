@@ -27,6 +27,7 @@ pub enum Entry<S: 'static> {
 pub struct Item<S: 'static> {
     label: String,
     icon: Option<&'static Icon>,
+    mark: Option<Box<El>>,
     hint: Option<String>,
     checked: Option<bool>,
     danger: bool,
@@ -41,6 +42,7 @@ impl<S: 'static> Item<S> {
         Item {
             label: label.into(),
             icon: None,
+            mark: None,
             hint: None,
             checked: None,
             danger: false,
@@ -53,6 +55,12 @@ impl<S: 'static> Item<S> {
 
     pub fn icon(mut self, icon: &'static Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// A drawn mark where the icon goes: a bot's face, 16 points square.
+    pub fn mark(mut self, mark: El) -> Self {
+        self.mark = Some(Box::new(mark));
         self
     }
 
@@ -107,6 +115,7 @@ impl<S: 'static> From<Item<S>> for Entry<S> {
 pub struct Menu<S: 'static> {
     key: String,
     at: At,
+    align: rune::Align,
     width: Option<f32>,
     font: TextStyle,
     entries: Vec<Entry<S>>,
@@ -124,6 +133,7 @@ impl<S: 'static> Menu<S> {
         Menu {
             key: key.into(),
             at,
+            align: rune::Align::Start,
             width: None,
             font: TEXT,
             entries,
@@ -134,6 +144,12 @@ impl<S: 'static> Menu<S> {
 
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
+        self
+    }
+
+    /// Its right edge under the trigger's, for a trigger at the end of a row.
+    pub fn align_end(mut self) -> Self {
+        self.align = rune::Align::End;
         self
     }
 
@@ -173,7 +189,7 @@ impl<S: 'static> Menu<S> {
         let surface = match self.at {
             At::Key(anchor, side) => surface
                 .focus_return(&anchor)
-                .anchored_fit(anchor, side, rune::Align::Start, 4.0),
+                .anchored_fit(anchor, side, self.align, 4.0),
             At::Point(x, y) => surface.anchored_rect_fit([x, y, 0.0, 0.0], Side::Bottom, rune::Align::Start, 0.0),
         };
         layer.push(surface.children(sub));
@@ -254,6 +270,7 @@ impl<S: 'static> Rows<'_, S> {
             .radius(radius::MD)
             .fill(if open { lit } else { Color::TRANSPARENT })
             .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
+            .children(item.mark.map(|m| *m))
             .child(text(item.label.clone()).font(self.font).color(ink).truncate())
             .child(crate::grow());
         if let Some(hint) = item.hint {
