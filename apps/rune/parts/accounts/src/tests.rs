@@ -487,6 +487,12 @@ fn agents_are_asked_in_the_tasks_folder_or_the_projects() {
     state::open(&mut app, None);
     assert_eq!(take(&mut app, "agent_accounts").args["cwd"], "/new");
     state::state(&mut app).tab = None;
+    // A folder on another machine is no place to ask this one in.
+    app.store
+        .land_projects(json!([project("dray://box/far", "2026-01-03T00:00:00Z")]));
+    state::open(&mut app, None);
+    assert_eq!(take(&mut app, "agent_accounts").args["cwd"], "");
+    state::state(&mut app).tab = None;
     // Another server is asked in its own home.
     state::open(&mut app, Some("box"));
     assert_eq!(take(&mut app, "agent_accounts").args["cwd"], "");

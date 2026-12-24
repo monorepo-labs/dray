@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use dray_core::harness::Harness;
 use rune::{TextEdit, Tx};
+use ui_base::store::place::server_of;
 use ui_base::{App, json};
 use ui_signin::accounts::{self, Accounts};
 use ui_signin::{Account, AccountState, AgentAccounts, AuthOption};
@@ -287,7 +288,8 @@ pub fn open(app: &mut App, only: Option<&str>) {
     let cwd = session
         .map(|s| s.cwd.clone())
         .or_else(|| picked.map(|p| p.path.clone()));
-    let cwd = cwd.filter(|_| only.is_none());
+    // A folder on another machine would send the question there, as this one's.
+    let cwd = cwd.filter(|cwd| only.is_none() && server_of(cwd) == LOCAL);
     end(app);
     let visit = state(app).next();
     state(app).merge_refused.clear();
