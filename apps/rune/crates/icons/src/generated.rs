@@ -787,7 +787,7 @@ pub mod dray {
     );
     pub static PANEL_RIGHT: Icon = Icon::svg(
         "dray-panel-right",
-        r##"<svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><clipPath id="_R_0_"><rect x="3" y="5" width="18" height="14" rx="2.5"></rect></clipPath><rect x="3" y="5" width="6.5" height="14" fill="currentColor" stroke="none" clip-path="url(#_R_0_)"></rect><rect x="3" y="5" width="18" height="14" rx="2.5"></rect></svg>"##,
+        r##"<svg fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor"><g transform="matrix(-1 0 0 1 24 0)"><clipPath id="_R_0_"><rect x="3" y="5" width="18" height="14" rx="2.5"></rect></clipPath><rect x="3" y="5" width="6.5" height="14" fill="currentColor" stroke="none" clip-path="url(#_R_0_)"></rect><rect x="3" y="5" width="18" height="14" rx="2.5"></rect></g></svg>"##,
     );
     pub static PANEL_SIDE: Icon = Icon::svg(
         "dray-panel-side",
