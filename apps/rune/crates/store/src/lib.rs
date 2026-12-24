@@ -113,6 +113,9 @@ pub struct Store {
     pub picked: HashMap<String, Harness>,
     /// Whether the first list has landed, so an empty one can say so.
     pub listed: bool,
+    /// The servers whose active list has been read. A row an event brought, or a
+    /// read that failed, does not count.
+    pub lists_read: HashSet<String>,
     /// The transcripts opened, or being read. One only written to is not here:
     /// parts take its being here to mean somebody asked for it.
     pub chats: HashMap<String, Chat>,
@@ -432,6 +435,7 @@ impl Store {
             false => {
                 self.sessions = rows;
                 self.listed = true;
+                self.lists_read.insert(server.into());
             }
         }
         self.list_version += 1;

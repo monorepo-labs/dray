@@ -55,9 +55,6 @@ static LAID: LazyLock<Mutex<HashMap<i32, Size>>> = LazyLock::new(Default::defaul
 /// The tab each open shot holds a frame of.
 static HELD: LazyLock<Mutex<HashMap<u64, i32>>> = LazyLock::new(Default::default);
 
-/// Settled sessions whose profile is due its second removal, by which settle.
-static PURGES: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
-
 static VERBS: LazyLock<Runtime> = LazyLock::new(|| {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -73,8 +70,6 @@ const ANSWER: Duration = Duration::from_secs(10);
 /// app: one tab on a page failing against a dead server reached 5.7GB in 20h.
 const DISCARD_AFTER: Duration = Duration::from_secs(30 * 60);
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
-/// Long enough for Chromium's closing writes to land.
-const PURGE_AFTER: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 5000 });
 
 fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(|e| e.into_inner())
@@ -141,10 +136,6 @@ pub fn refresh(pages: &dyn Pages) -> bool {
             }
         }
     }
-    // One opened since makes the profile its own again, whether or not it stays.
-    for tab in now.iter().filter(|t| was(t.id).is_none()) {
-        held(&PURGES).remove(&tab.session);
-    }
     let live: BTreeSet<i32> = now.iter().filter(|t| !t.discarded).map(|t| t.id).collect();
     // Before `LIVE`, or `sync_live` could put back a tab only just discarded.
     *held(&TABS) = now;
@@ -166,36 +157,16 @@ pub fn logged(tab: i32, error: bool, text: String) {
     automation::log(tab, error, text);
 }
 
-/// Closes what a session holds, for its settle or delete. Its own profile is
-/// removed again once its pages are gone: the server did that already, but
-/// Chromium writes into the folder as they close, and brings it back.
+/// Closes what a session holds, for its settle or delete. Its profile's folder
+/// is the lender's to delete.
 pub fn close_session(session: &str) {
     automation::drop_recording(session);
-    let held_tabs = !tabs_of(session).is_empty();
     let session = session.to_string();
     post(move |pages| {
         pages.close_session(&session);
-        // Before the purge is noted, or a tab still on its way in would cancel it.
         refresh(pages);
-        if held_tabs {
-            purge_later(session);
-        }
     });
     let _ = relayout();
-}
-
-fn purge_later(session: String) {
-    static SETTLES: AtomicU64 = AtomicU64::new(0);
-    let settle = SETTLES.fetch_add(1, Ordering::Relaxed);
-    held(&PURGES).insert(session.clone(), settle);
-    VERBS.spawn(async move {
-        tokio::time::sleep(PURGE_AFTER).await;
-        let due = held(&PURGES).get(&session) == Some(&settle);
-        if due {
-            held(&PURGES).remove(&session);
-            automation::delete_profile(&session);
-        }
-    });
 }
 
 // What `automation.rs` reads.

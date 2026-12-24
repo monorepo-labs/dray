@@ -375,7 +375,9 @@ Files: `lib/terminalEngine.ts`
 
 The browser engine. **Done, bar publishing.** `Pages` wires OpenCode's `browser-pane` to their engine with [our changes](crates/pages/engine/README.md): profiles that last, a page at a set size, DevTools, pop-ups that keep their opener. The index and signing are still to do, and until then a build has no browser unless pointed at a local engine. `cargo run -p ui-pages --example page` opens one. Notes: [browser-engine](port/browser-engine.md).
 
-Left: **`Pages::poll` throws page events away**, and `browser-control` (#2584) needs navigations and console lines from them: hand them out as an `Event`, never by draining `host_mut()` beside it, which loses what lands between. A page that asks for a permission or a password hangs until `browser` draws the question. On a Mac `engine/build.sh` gives `install-local.sh` an empty `CEF_PATH`, which fetches a Chromium with no H.264. Mac and Windows were never run.
+What a page says of itself (`Page` and `Runtime` events) comes out of `Pages::poll` as `Event::Said`. `quit` ends the engine with the app.
+
+Left: on a Mac `engine/build.sh` gives `install-local.sh` an empty `CEF_PATH`, which fetches a Chromium with no H.264. Mac and Windows were never run.
 
 Files: `lib/chromium.ts`
 
@@ -666,20 +668,25 @@ Files: `components/TerminalPane.tsx` `lib/terminal.ts`
 
 `parts/browser` · needs `pages` · [cases](port/browser.md) · 3,432 lines
 
-The browser's own chrome: tabs, address bar, start page, device bar, Settings' tab. **Drawn whole**, against the same `browser_*` calls and events as React. Nothing answers those yet, so ⌘T and Settings' tab stay hidden (`ui_base::Engine::here`, true once `chromium_status` is answered) and a link goes to the system browser.
+The browser's own chrome: tabs, address bar, start page, device bar, Settings' tab, and what a page asks of the reader. **Done**, on the engine of `pages`. A build with no engine has no browser: `chromium_status` stays unanswered, so `ui_base::Engine::here` is false, ⌘T, both + menus and Settings' tab leave it out, and a link goes to the system browser.
 
 - `src/calls.rs` is every call and `src/web.rs` what is remembered: tabs, blanks, sizes, shares.
+- **`src/engine.rs` answers those calls**, as Tauri does in the React app: `browser_*` and `chromium_*` through `Part::answer`, and the same events back. `strip.rs` is every session's tabs, `page.rs` a tab's page in its pane, `lend.rs` what agents drive it through. `history.rs` and `profiles.rs` are the Tauri app's own, compiled in by path. Everything is under `<Dray's home>/pages`, beside the Tauri app's `browser` and never in it.
+- The engine is held on the app until Chromium is ready, then lent to `browser-control`. `engine::find` has it either way.
+- `src/prompts.rs` draws `alert`, `confirm`, `prompt`, "Leave site?", a site's password and its permissions over the page alone. Chromium draws these in the React app and this engine draws none. An answer counts once the question was up for half a second. While an agent's verb runs, a dialog is accepted and the rest turned down, or the verb would never end.
+- `src/page_menu.rs` is the page's right-click menu, for the same reason.
+- `src/engine/purge.rs` deletes the folders of sessions: 5 seconds after a settle, and at launch those of no active session, once `store.lists_read` has every server. `machines` must fill `servers.remotes` before the first list lands, or a task on a machine nobody named yet loses its own profile.
+- The engine opens http(s) without a password in the address, and `about:blank`. `refused` in `engine.rs` says so for the rest, ahead of the client, which would only drop them.
+- `src/hosting.rs` answers what a server asks of the app that lent it a browser: its machine list, `show_session` and `selected_session`.
 - `src/icons.rs` loads a page's icon as it comes on screen, off the UI thread, and keeps 128.
 - Its tabs reach the titlebar through `Part::tabs` and `Part::tab`; the row owns their order, ⌘W, ⌘⇧T and the Duplicate menu. A new tab's cards are `app.turns()`, pressed as `Action::Turn`.
-- `Browser` sits above `Tabs` in `PARTS`, so it can keep ⌘T from the row while there is no engine. The + menus leave Browser out then too.
-- The engine draws at `Place::WebPage(browser, tab)`, laid out at the size that place is given. It is composited, so nothing hides or freezes a page under a menu as React must.
+- `Browser` sits above `Tabs` in `PARTS`, so it can keep ⌘T from the row while there is no engine.
+- A page is composited, laid out at the size its place is given, so nothing hides or freezes it under a menu or a break as React must.
 - `NewTaskBrowser` (`crates/base`) is the New task page's browser. The task sent from there takes its id on `Sending`, and its tabs with it; a failed send gives it back.
-- Left, in a second PR: `pages` behind the calls, with page dialogs, permission and password prompts and `flush` before a profile is copied; `ui_base::pages::Pages` lent to `browser-control`, which sweeps idle tabs.
-- For that PR: refuse `chromium_status` where there is no engine to fetch, or Retry shows and does nothing; keep history (200, http and https only) and the saved tabs, which `Pages` does not; `Pages`' tab ids are `u64` and these are `i64`.
+- **Try it** on an engine built with `crates/pages/engine/build.sh`: set `OPENCODE_BROWSER_ENGINE_SOURCE=file://…/index.json` and `OPENCODE_BROWSER_ENGINE_TRUST=local`, which debug builds read as they run.
+- Left: `start_cloud_machine`, `drop_cloud_machine`, `extend_boat` (`cloud`, `machines`) and the Island's dictation (`dictation`) are refused while the app hosts. A permission lasts as long as the site is visited: there is no page yet to take a longer one back.
 - Later: `Action::OpenUrl` cannot ask for the system browser; `watchers` looks up a bot's chat every frame; a tab icon's whole address is hashed on each draw; visits are kept per session for good.
 - Stand-in: `Web.machines` is empty until `machines` fills it.
-
-Hide the page while `ui_breaks::is_due(app)`.
 
 Files: `components/browser/*` `components/settings/BrowserSettings.tsx` `lib/browser.ts` `lib/history.ts` `lib/newTaskBrowser.ts`
 
@@ -687,15 +694,15 @@ Files: `components/browser/*` `components/settings/BrowserSettings.tsx` `lib/bro
 
 `parts/browser-control` · needs `pages` `wire` · [cases](port/browser.md) · 0 lines
 
-What agents drive: the `dray browser` verbs, screenshots, recording. **Written, and waiting for `browser`'s tabs.** The verbs are the Tauri app's own `automation.rs`, compiled in by path and never copied, over [`Pages`](crates/base/src/pages.rs): what it asks of the browser, in 13 calls.
+What agents drive: the `dray browser` verbs, screenshots, recording. **Done**, on the tabs `browser` lends. The verbs are the Tauri app's own `automation.rs`, compiled in by path and never copied, over [`Pages`](crates/base/src/pages.rs): what it asks of the browser, in 13 calls.
 
-- **To switch it on**, `browser` implements `Pages` over its strip and `ui-pages`, and calls `app.lend_browser` once the engine can run here. That offers the server our browser. A server that has a host asks it more than that, and what no part keeps is an error rather than the server's own answer. So these must be answered first, in `Part::host`: `request`, `reload_servers`, `start_cloud_machine`, `drop_cloud_machine`, `extend_boat`, `show_session`, `selected_session`, `island_links` and dictation's. Only `dray --serve` asks its app: a `dray-serve`, which `./scratch` runs, ignores the offer. Until then the hello offers none and the server uses headless Chromium.
+- **`browser` lends its tabs** with `app.lend_browser` once Chromium is ready, which offers the server our browser. A server that has a host asks it more than that, and what no part keeps is an error rather than the server's own answer. `browser`'s `hosting.rs` has `request`, `reload_servers`, `show_session`, `selected_session` and `island_links`. Still nobody's: `start_cloud_machine`, `drop_cloud_machine`, `extend_boat` and dictation's. Only `dray --serve` asks its app: a `dray-serve`, which `./scratch` runs, ignores the offer and uses headless Chromium.
 - **What the engine did by itself** goes to `app.browser_said`: a tab changed, a new document, a console line. The verbs wait on these.
 - **The pane listens for** `browser_driven`, `browser_shooting` and `browser_recording` in `Part::event`, shaped as React's are. A shot asks `Pages` to hold the frame on screen, so there is no still to draw and nothing to acknowledge.
 - **It discards idle tabs too**, since only it knows which are driven or filmed. The pane must not.
 - **Try it on a real page** with [`examples/drive.rs`](parts/browser-control/examples/drive.rs), a small `Pages` over OpenCode's engine.
 - **Only `lend_browser` offers to host**: `App::host` counts once a run, so a part that offers first, for its own questions, keeps the browser from ever being offered. `machines` and `dictation` need a way to add to the offer.
-- Left: in `screenshot --full`, an open `<dialog>` or popover hangs off the screen and not the page, so it shows in every screenful. `console` and `errors` lack what Chromium says itself, a CSP refusal or a CORS block, until `browser` turns on `Log.enable`. No test runs the capture's JavaScript; `drive.rs` does, by hand.
+- Left: in `screenshot --full`, an open `<dialog>` or popover hangs off the screen and not the page, so it shows in every screenful. No test runs the capture's JavaScript; `drive.rs` does, by hand.
 
 Files: none
 
@@ -864,11 +871,25 @@ Files: `components/composer/HandoffRow.tsx` `components/composer/handoffIcons.ts
 
 ### bot-chat
 
-`parts/bot-chat` · needs `transcript` `turn-rows` `faces` · [cases](port/bot-chat.md) · 1,881 lines
+`parts/bot-chat`, `crates/talk` · needs `transcript` `turn-rows` `faces` · [cases](port/bot-chat.md) · 1,881 lines
 
-What a bot's chat adds: bubbles, reactions, replies, senders, the welcome.
+A bot's chat, as a messenger: bubbles over every session the chat has been held in, reactions, replies, the lines naming who was messaged, what the bot learned, and its welcome. **Done.** It takes `Place::View(View::Chat, …)` for a bot's session, and leaves one its server never answered for to the transcript's skeleton.
 
-From `shell`: answer `Place::Welcome` for a bot whose empty chat opens on a greeting. The new task then draws as a chat under way: this, and the composer below it.
+What a message can carry is `ui-talk`'s, for `transcript` to share: `said` (the reader's bubble), `queued`, `reply_beside`, `reply_quote`, `reply_strip`, `react_button`, `reaction_badge`, `party_chip`, `swipe_reply` and `lit`. Call `ask_commands` as a chat comes on screen, and `fold_all` when it is left and come back to.
+
+It draws `Place::Waiting` after the waiting prompts. `Action::LightTask(task)` jumps to the bot's reply about a task.
+
+Left:
+
+- `turn-rows` and `transcript`: use `ui-talk` in a task's chat, for replies, quotes, tags and pictures. The two scrollers are nearly one, and could be.
+- `bot-cards`: a merge card counts the reader's messages in its own session alone, so one from before an agent switch doesn't fold by itself.
+- `bot-waiting`: `ui_talk::swipe_reply` for its card's rows.
+- `secrets`: its chip in `bits.rs` can be `ui_talk::party_chip`.
+- `tools`: `streaming.rs` is a copy of `ui_turns::streaming`.
+- `mentions`, `composer` and `ui-talk` each read `list_slash_commands` for themselves. One list would do.
+- The jump to a task's reply lands at once; React glides. Rune glides to a row's middle or to the end, not to a place.
+- A swipe can't tell that natural scrolling is off, and over a table or code that has nothing to scroll it does not reply.
+- Dates are in English alone.
 
 Files: `components/chat/BotTranscript.tsx` `components/chat/BotWelcome.tsx` `components/chat/PartyChip.tsx` `components/chat/Reactions.tsx` `components/chat/Replies.tsx` `lib/botTranscript.ts` `lib/reactions.ts` `lib/replyTarget.ts` `lib/swipeReply.ts` `lib/emojiInk.ts`
 

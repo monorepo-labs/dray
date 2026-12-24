@@ -4,7 +4,7 @@
 //! What the page doesn't take is named on top, as the app would get it.
 
 use rune::{AppSpec, Color, Cx, El, KeyEvent, Tx, Waker, col, el, row, text};
-use ui_pages::{Event, Pages, SHARED_PROFILE, describe_chromium, goes_to_app, profile_folder};
+use ui_pages::{Event, Pages, SHARED_PROFILE, goes_to_app, profile_folder};
 
 struct Window {
     pages: Pages,
@@ -53,7 +53,7 @@ fn poll(w: &mut Window, _: f64, tx: &mut Tx) -> bool {
                 w.tabs.retain(|t| *t != tab);
                 show(w, w.shown);
             }
-            Event::Answered { .. } => {}
+            Event::Answered { .. } | Event::Said { .. } => {}
         }
     }
     if w.tabs.is_empty() {
@@ -92,7 +92,7 @@ fn view(w: &Window, _: &mut Cx<Window>) -> El {
             |w| w.pages.host_mut(),
             |_, _| {},
         ),
-        None => el().child(text(describe_chromium(w.pages.chromium())).color(Color::WHITE)),
+        None => el().child(text(w.pages.chromium().describe()).color(Color::WHITE)),
     };
     col()
         .key("window")

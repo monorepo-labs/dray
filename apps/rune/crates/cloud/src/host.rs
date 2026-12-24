@@ -27,6 +27,12 @@ pub trait Host: Send + Sync {
     /// Keeps a pick for the next launch. It must not call the store back.
     fn save(&self, key: &str, value: Value);
 
+    /// [`Host::save`], answered once it is in the file, or with why it is not.
+    fn save_now(&self, key: &str, value: Value) -> BoxFuture<'static, Result<(), String>> {
+        self.save(key, value);
+        futures::future::ready(Ok(())).boxed()
+    }
+
     /// Opens a page in the reader's own browser, or says why it could not.
     fn open_url(&self, url: &str) -> BoxFuture<'static, Result<(), String>>;
 

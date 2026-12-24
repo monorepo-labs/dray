@@ -50,6 +50,18 @@ impl Host for Reach {
         }
     }
 
+    fn save_now(&self, key: &str, value: Value) -> BoxFuture<'static, Result<(), String>> {
+        let Some(handle) = &self.handle else {
+            return ready(Ok(())).boxed();
+        };
+        let (send, saved) = oneshot::channel();
+        let key = key.to_string();
+        handle.update(move |app, _| drop(send.send(app.prefs.try_set(&key, value).map_err(|e| e.to_string()))));
+        saved
+            .map(|r| r.unwrap_or_else(|_| Err("Dray is closing".into())))
+            .boxed()
+    }
+
     fn open_url(&self, url: &str) -> BoxFuture<'static, Result<(), String>> {
         let Some(handle) = &self.handle else {
             return ready(Ok(())).boxed();

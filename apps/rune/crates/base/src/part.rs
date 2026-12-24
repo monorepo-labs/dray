@@ -582,6 +582,9 @@ pub enum Action {
     SendPrompt(String),
     /// Count something. It goes unanswered, and a failure is never said.
     Report(Report),
+    /// A task picked in a bot's "Waiting on you": light the bot's reply to its
+    /// last report in the chat on screen, or open the task where there is none.
+    LightTask(String),
 }
 
 /// A call the server refused, or that never reached it.
@@ -783,6 +786,13 @@ pub trait Part: Sync {
     /// `stopPropagation`), and for a terminal, whose shell has Ctrl+W. Answer
     /// true to claim it. Everything else is [`Part::key`].
     fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
+
+    /// Whether what has the keyboard keeps this key from every shortcut, a digit
+    /// row's included: a web page, which has ⇧Tab and ⌘+ of its own. It goes on
+    /// to what is focused.
+    fn keeps_key(&self, key: &KeyEvent, tx: &Tx) -> bool {
         false
     }
 

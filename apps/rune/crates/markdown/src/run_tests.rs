@@ -28,12 +28,22 @@ fn a_marker_takes_no_space_after_it() {
     let mut run = Run::default();
     run.bullet((10.0, 10.0), el());
     run.push("\n one", &ink());
-    assert_eq!(run.text, "one");
+    assert_eq!(run.text, "\u{2060}one");
 
     let mut run = Run::default();
     run.mark("1.\u{a0}", &ink());
     run.push("\n one", &ink());
     assert_eq!(run.text, "1.\u{a0}one");
+}
+
+#[test]
+fn a_marker_stands_before_the_room_of_code_that_follows() {
+    let mut run = Run::default();
+    run.bullet((10.0, 10.0), el());
+    let start = run.at();
+    run.push("code", &ink());
+    run.boxed(start, SpanBox::new().pad(4.0));
+    assert!(run.boxes[0].0.start > run.slots[0].at);
 }
 
 #[test]
