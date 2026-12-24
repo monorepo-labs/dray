@@ -15,7 +15,8 @@ pub struct RowTab {
     pub closable: bool,
 }
 
-/// What the row asks of a tab that is another part's.
+/// What the row asks of a tab that is another part's. A `Pick` of the key
+/// `blank:new` opens a new browser tab, as the row's + menu does.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TabAsk {
     Pick,
