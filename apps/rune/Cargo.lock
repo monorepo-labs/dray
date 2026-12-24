@@ -2426,9 +2426,12 @@ dependencies = [
 name = "part-plugin-market"
 version = "0.1.0"
 dependencies = [
+ "dray",
+ "log",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-plugins",
 ]
 
 [[package]]
@@ -4722,6 +4725,20 @@ version = "0.1.0"
 [[package]]
 name = "ui-pictures"
 version = "0.1.0"
+
+[[package]]
+name = "ui-plugins"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "dray",
+ "log",
+ "rune",
+ "serde",
+ "serde_json",
+ "tokio",
+ "ui-base",
+]
 
 [[package]]
 name = "ui-prs"
