@@ -12,6 +12,7 @@ rune.workspace = true
 serde_json.workspace = true
 ui-base.workspace = true
 ui-markdown.workspace = true
+ui-open-with.workspace = true
 ui-prs.workspace = true
 
 [lints]

@@ -235,6 +235,8 @@ fn env_row(look: &Look, page: &Page, var: &EnvRow) -> El {
             .items_center()
             .hover_group()
             .cursor(Cursor::Pointer)
+            // A press on it is a button's, not the field's.
+            .preserve_focus_on_press(true)
             .child(icon(glyph, 14.0).color(c.muted_foreground).group_color(c.foreground))
             .on_press(move |app: &mut App| page::reveal(app, &of));
         value = value.pr(33.0).child(eye.pin(None, Some(0.0), Some(8.0), None));

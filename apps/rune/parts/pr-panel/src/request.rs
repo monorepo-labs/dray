@@ -8,7 +8,7 @@ use ui_base::store::time::relative;
 use ui_base::{App, faces, fade, kit, radius, type_};
 
 use ui_prs::{
-    PrAction, PrCheck, PullRequest, ReviewerState, merge_button, merge_readiness, merge_request_project,
+    PrAction, PrCheck, PullRequest, ReviewerState, merge_button, merge_readiness, merge_request_project, one_line,
     strip_bot_markers, summarize_checks, tone_ink,
 };
 
@@ -222,7 +222,7 @@ impl Pane<'_> {
                     "" => "Could not read the description.",
                     said => said,
                 };
-                Some(line(said.into()).color(c.destructive).wrap())
+                Some(line(one_line(said)).color(c.destructive).wrap())
             }
             (None, None) => read.loading.then(|| line("Reading the description…".into())),
         };

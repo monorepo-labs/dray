@@ -155,6 +155,12 @@ pub fn send_to_bot(
     };
     let bot = last.id.clone();
     let mut button = button.build(app, move |app, tx| send(app, &bot, tx)).max_w(176.0);
+    // `bg-clip-padding` round a clear border: the fill stops a point short of its box.
+    let clipped = |e: El| match variant {
+        Variant::Default => e.border(1.0, look.c.composer),
+        _ => e,
+    };
+    button = clipped(button);
     let r = radius::MD;
     if several {
         button = button.corners([r, 0.0, 0.0, r]);
@@ -180,6 +186,7 @@ pub fn send_to_bot(
             .shrink_by(0.0)
             .corners([0.0, r, r, 0.0])
             .help("Send to another bot");
+        let e = clipped(e);
         // Its arrows are its own, or ↑ here would step the list.
         menu_trigger(e, move |app: &mut App, _: &mut Tx| below(app, &id))
             .chain_on_key(|_: &mut App, key: &KeyEvent, _: &mut Tx| key.key == Key::Up)

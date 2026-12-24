@@ -59,7 +59,7 @@ pub fn trigger(app: &App) -> El {
     .opens(app, |_| {});
     // The chord steps to the next project, so it says nothing where there is none.
     if group(&in_space(app)).len() > 1 {
-        tip(app, e, "Next project", Shortcut::ProjectNext)
+        tip(app, PROJECT, e, "Next project", Shortcut::ProjectNext)
     } else {
         e
     }

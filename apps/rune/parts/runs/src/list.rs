@@ -318,6 +318,7 @@ fn body(app: &App, session: &str, run: &Run) -> El {
         _ => None,
     };
     let events = run.events.iter().filter(|e| ui_base::turns::draws_row(e));
-    body.children(first)
+    body.selection_group(true)
+        .children(first)
         .children(events.map(|e| event::draw(app, session, &transcript, e).key(e.id.as_str())))
 }

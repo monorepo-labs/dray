@@ -294,7 +294,10 @@ fn qr_popover(app: &App, page: &PageState, id: &str, address: &str) {
         .on_unmount(move |app: &mut App, _: &mut Tx| {
             page_mut(app).qr.take_if(|qr| qr.server == own);
         })
-        .anchored_fit(menu, Side::Right, Align::Start, 8.0);
+        // Radix slides it along its button's edge, up to the window's own.
+        .anchored_fit(menu, Side::Right, Align::Start, 8.0)
+        .anchored_flip_align(false)
+        .anchored_margin(0.0);
     app.float(|layer| layer.push(surface));
 }
 

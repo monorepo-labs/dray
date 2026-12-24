@@ -533,6 +533,12 @@ fn focus(app: &mut App, tx: &Tx, key: impl Into<String>) {
     page_mut(app).focus = Some((key.into(), tx.by_keys()));
 }
 
+/// [`focus`] for what a menu's item opens. A web menu focuses its items under
+/// the pointer, so what takes the focus from one draws its ring either way.
+fn focus_from_menu(app: &mut App, key: impl Into<String>) {
+    page_mut(app).focus = Some((key.into(), true));
+}
+
 /// Hands `key` the focus asked for it, if it is the one.
 pub fn take_focus(app: &mut App, key: &str, tx: &mut Tx) {
     if let Some((_, ring)) = page_mut(app).focus.take_if(|(k, _)| k == key) {

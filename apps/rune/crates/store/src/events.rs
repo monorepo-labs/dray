@@ -65,7 +65,10 @@ impl Store {
                     // `session_status`, which would announce this one.
                     let mark = [SessionStatus::Idle, SessionStatus::Completed];
                     let (id, status) = (item.session_id.clone(), item.status);
-                    let moves = mark.contains(&self.status_of(&id)) && mark.contains(&status);
+                    let now = self.status_of(&id);
+                    // One that says the same leaves no word of its own, or it
+                    // would stand over the next row's.
+                    let moves = now != status && mark.contains(&now) && mark.contains(&status);
                     self.apply(item);
                     if moves {
                         self.set_status(&id, status);

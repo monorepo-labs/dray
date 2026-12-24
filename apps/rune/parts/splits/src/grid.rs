@@ -6,6 +6,7 @@ use rune::{Anim, Curve, Easing, El, Tx, col, el, icon, row, text};
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{Button, Size, Tip, Variant, shortcut_keys};
+use ui_base::store::one_line;
 use ui_base::store::split::{Region, Split};
 use ui_base::theme::{Palette, fade};
 use ui_base::{App, Shortcut, hint, type_};
@@ -132,7 +133,7 @@ impl Pane<'_> {
         let look = app.look();
         let (item, muted) = (self.item, look.c.muted_foreground);
         let words = |s: String, ink| text(s).font(type_::UI).color(ink).nowrap();
-        let title = text(item.title.clone())
+        let title = text(one_line(&item.title))
             .font(if self.focused {
                 type_::medium(type_::UI)
             } else {
@@ -194,7 +195,7 @@ impl Pane<'_> {
                 .fill(if soft { fade(accent, 0.6) } else { accent })
                 .child(still(mark).fill(look.c.primary));
         }
-        session::grip(header, item.session_id.clone(), item.title.clone())
+        session::grip(header, item.session_id.clone(), one_line(&item.title))
     }
 
     fn close(&self, app: &App) -> El {

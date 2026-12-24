@@ -168,7 +168,12 @@ fn a_press_in_a_pane_focuses_it_ahead_of_what_it_lands_on() {
     press(&mut rt, "Chat site/button");
     assert_eq!(selected(&rt), "site");
     assert_eq!(rt.state.nav.visit, visit, "it was on screen all along");
+    // As the sidebar opens one, of the grid and then from outside it.
+    rt.update(|app, tx| app.act(Action::Open("idle".into()), tx));
+    assert_eq!(rt.state.nav.visit, visit, "so was that one");
     assert_eq!(columns(&rt).len(), 2);
+    rt.update(|app, tx| app.act(Action::Open("nobody-knows".into()), tx));
+    assert_eq!(rt.state.nav.visit, visit + 1);
 }
 
 #[test]

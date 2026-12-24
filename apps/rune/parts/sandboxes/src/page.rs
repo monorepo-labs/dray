@@ -112,11 +112,11 @@ fn prompt_item(app: &App) -> Entry<App> {
         .gap(4.0)
         // React's 16px, and what its 8px row gap has over the kit's 6.
         .pl(18.0)
-        .child(icon(mark, 14.0).color(quiet).group_color(lit))
+        .child(icon(mark, 16.0).color(quiet).group_color(lit))
         .child(text(says).font(type_::UI).color(quiet).group_color(lit));
     Item::new("Plug in any sandbox")
         .lead(
-            icon(&lucide::PLUG, 14.0)
+            icon(&lucide::PLUG, 16.0)
                 .color(look.var("--popover-foreground"))
                 .mr(2.0),
         )

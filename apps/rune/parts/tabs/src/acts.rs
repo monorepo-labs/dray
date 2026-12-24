@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use rune::Tx;
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::kit::At;
+use ui_base::store::bots::owner;
 use ui_base::{Action, App, TabAct, TerminalPlace, Turn, Value, View, json, new_id};
 
 use crate::files::FILE;
@@ -515,10 +516,14 @@ pub fn hover(app: &mut App, key: &str, on: bool, tx: &mut Tx) {
 /// of this bot, goes to it alone.
 pub fn open_task(app: &mut App, id: &str, alone: bool, tx: &mut Tx) {
     let row = row(app);
-    let Some(bot) = row.as_ref().and_then(Row::bot).filter(|_| !alone) else {
+    let bot = match &row {
+        Some(row) => row.bot().map(str::to_string),
+        // From a page there is no row yet, so it is the row of the task's own bot.
+        None => owner_of(app, id),
+    };
+    let Some(bot) = bot.filter(|_| !alone) else {
         return open_alone(app, id, tx);
     };
-    let bot = bot.to_string();
     let lit = row.is_some_and(|r| r.lit_task().is_some());
     let known = bot_tasks(app, &bot).into_iter().find(|t| t.session_id == id);
     let listed = || app.store.sessions.iter().find(|i| lit && i.session_id == id);
@@ -536,6 +541,13 @@ pub fn open_task(app: &mut App, id: &str, alone: bool, tx: &mut Tx) {
         Some(task) => climb(app, bot, task.clone(), task, 0, tx),
         None => open_alone(app, &id, tx),
     });
+}
+
+/// The bot whose task `id` is, settled ones and parents counted.
+fn owner_of(app: &App, id: &str) -> Option<String> {
+    let store = &app.store;
+    let all: Vec<_> = store.sessions.iter().chain(store.settled.iter().flatten()).collect();
+    Some(owner(&store.bots, &all, id)?.id.clone())
 }
 
 fn open_alone(app: &mut App, id: &str, tx: &mut Tx) {

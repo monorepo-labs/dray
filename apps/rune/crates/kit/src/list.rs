@@ -22,6 +22,7 @@ pub fn list_row(look: &Look, key: impl rune::IntoMemoKey, active: bool) -> El {
         e.fill(accent)
     } else {
         e.hover_fill(fade(accent, 0.5))
+            .hover_motion(css_transition(), css_transition())
     };
     focus_ring(look, e.role("button"))
 }

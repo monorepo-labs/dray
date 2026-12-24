@@ -73,6 +73,11 @@ pub struct Growing {
     pub timed: bool,
 }
 
+/// The message holding the block `id`.
+fn message_of(id: &str) -> &str {
+    id.rsplit_once('/').map_or(id, |(message, _)| message)
+}
+
 impl Reading {
     /// Whether the fold `id`, open by default or not, is open now.
     pub fn is_open(&self, id: &str, by_default: bool) -> bool {
@@ -81,8 +86,7 @@ impl Reading {
 
     /// Has the message holding the block `id` drawn again.
     pub fn touch(&mut self, id: &str) {
-        let message = id.rsplit_once('/').map_or(id, |(message, _)| message);
-        self.touch_message(message);
+        self.touch_message(message_of(id));
     }
 
     pub fn touch_message(&mut self, key: &str) {
@@ -119,8 +123,10 @@ impl Reading {
     /// stay. Those of one still arriving go, as the next one takes its key.
     pub fn forget(&mut self, key: &str, live: bool) {
         if live {
-            let within = |id: &String| id.rsplit_once('/').is_some_and(|(message, _)| message == key);
-            self.turned.retain(|id| !within(id));
+            self.turned.retain(|id| message_of(id) != key);
+        }
+        if self.menu.as_ref().is_some_and(|m| message_of(&m.id) == key) {
+            self.menu = None;
         }
         OPENERS.with_borrow_mut(|all| all.remove(key));
         self.changes.remove(key);
@@ -136,6 +142,14 @@ impl Reading {
 
     pub fn is_copied(&self, id: &str) -> bool {
         self.copied.as_ref().is_some_and(|(copied, ..)| copied == id)
+    }
+}
+
+/// Has every fold stand as its text has it, as in a chat left and come back to.
+pub fn fold_all(app: &mut App) {
+    let reading = app.part_mut::<Reading>();
+    for id in std::mem::take(&mut reading.turned) {
+        reading.touch(&id);
     }
 }
 

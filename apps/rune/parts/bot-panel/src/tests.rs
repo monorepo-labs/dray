@@ -301,3 +301,59 @@ fn a_page_in_the_panels_place_drops_what_it_remembered() {
         assert_eq!(runs.open, kept, "{page:?}");
     }
 }
+
+fn notes(added: &str) -> Value {
+    json!({ "docs": [], "pinned": [], "items": [{ "id": "a", "kind": "file", "target": "/x/a.md", "added": added }] })
+}
+
+/// `LibraryDoc` keeps its text in the docs store.
+#[test]
+fn a_library_doc_keeps_a_draft_over_a_later_read_and_says_the_file_moved() {
+    let answers = |added: &str, text: &str| {
+        [
+            ("list_routines", json!([])),
+            ("list_library", notes(added)),
+            ("read_doc", text.into()),
+        ]
+    };
+    let mut app = app(&answers("2025-12-01T00:00:00Z", "one"));
+    open(&mut app, CHAT);
+    state::open_doc(&mut app, CHAT, Some("item:a"));
+    let store = ui_docs::library_key(CHAT);
+    let doc = |app: &App| ui_docs::find(app, &store, "/x/a.md").cloned().expect("read");
+    assert_eq!(doc(&app).ready().unwrap().draft(), "one");
+    *ui_docs::edit(&mut app, &store, "/x/a.md").unwrap() = TextEdit::new("mine");
+    // The bot writes it, and the Library sees it move.
+    app.answers(&answers("2025-12-02T00:00:00Z", "two"));
+    state::read_library(&mut app);
+    assert_eq!(doc(&app).ready().unwrap().draft(), "mine");
+    assert!(doc(&app).stale());
+    assert!(ui_docs::docs(&app, CHAT).is_empty(), "no chip in the Docs tab");
+}
+
+#[test]
+fn markdown_opened_with_the_chord_goes_to_files() {
+    let mut app = app(&[
+        ("list_routines", json!([])),
+        ("list_library", notes("2025-12-01T00:00:00Z")),
+    ]);
+    open(&mut app, CHAT);
+    app.nav.page = Page::Task;
+    let mut rt = ui_base::rune::Runtime::new(
+        app,
+        |app: &App, _: &mut ui_base::rune::Cx<App>| {
+            ui_base::rune::col().children(crate::library_view::section(app, CHAT))
+        },
+        (400.0, 400.0),
+        ui_base::rune::Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    let cmd = ui_base::rune::Mods {
+        cmd: true,
+        ..Default::default()
+    };
+    rt.physical_input(ui_base::rune::PhysicalInput::Modifiers(cmd));
+    rt.click("library/item:a");
+    assert_eq!(rt.state.nav.view, ui_base::View::Files);
+    assert!(state::state(&rt.state).open_doc(CHAT).is_none());
+}
