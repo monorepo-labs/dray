@@ -110,7 +110,7 @@ fn begin(app: &mut App) {
     s.sent = false;
     s.progress = None;
     s.error = None;
-    s.code = TextEdit::new("");
+    s.code.clear();
     let keyed = s.pick.method.is_some();
     s.ending = keyed;
     if keyed {

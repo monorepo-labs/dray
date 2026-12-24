@@ -113,7 +113,10 @@ pub fn secret_field(key: &str, field: El) -> El {
             false
         })
         .on_unmount(move |app: &mut App, _: &mut Tx| {
-            if let Some(recent) = app.part_mut::<Guard>().recent(&gone) {
+            let guard = app.part_mut::<Guard>();
+            // An open dialog keeps the window from hearing the press that set this.
+            guard.kept = false;
+            if let Some(recent) = guard.recent(&gone) {
                 (recent.focused, recent.gone) = (false, true);
             }
         })
@@ -127,13 +130,16 @@ pub fn secret_form(app: &App, form: El, fields: &[String]) -> El {
     if !recent.is_some_and(|r| r.focused && fields.contains(&r.key)) {
         return form;
     }
+    let on_form = |p: &PointerEvent| (0.0..=p.w).contains(&p.x) && (0.0..=p.h).contains(&p.y);
     form.keeps_text_selection()
         // Rune blurs on a press that lands on nothing, as a card's blank fill is
         // until it hears one. This hears it and takes no Tab stop, as `on_press` would.
         .on_double_press(|_: &mut App, _: &mut Tx| ())
-        .on_any_press(|app: &mut App, _: PointerButton, p: PointerEvent, tx: &mut Tx| {
-            if (0.0..=p.w).contains(&p.x) && (0.0..=p.h).contains(&p.y) {
-                app.part_mut::<Guard>().kept = true;
+        .on_any_press(move |app: &mut App, _: PointerButton, p: PointerEvent, tx: &mut Tx| {
+            let guard = app.part_mut::<Guard>();
+            guard.kept = on_form(&p);
+            if !guard.kept {
+                guard.typing = None;
             }
             tx.live_only();
         })
@@ -182,7 +188,7 @@ pub(crate) fn hears(window: El) -> El {
 
 #[cfg(test)]
 mod tests {
-    use rune::Mods;
+    use rune::{Mods, Runtime, TextEdit, TextStyle, col, el, text_input};
 
     use super::*;
 
@@ -274,6 +280,86 @@ mod tests {
         assert_eq!(after_key(typed, &palette, Where::Gone, now), (None, false));
         assert_eq!(after_key(typed, &text("b"), Where::Elsewhere, now), (None, false));
         assert!(!after_key(None, &text("b"), Where::Gone, now).1);
+    }
+
+    #[derive(Default)]
+    struct Page {
+        open: bool,
+        secret: TextEdit,
+        message: TextEdit,
+    }
+
+    /// A composer under a dialog that asks for a secret.
+    fn page(app: &App) -> El {
+        let blank = Page::default();
+        let mine = app.part::<Page>().unwrap_or(&blank);
+        let style = TextStyle::new(14.0, 400.0);
+        let composer = text_input(&mine.message, style)
+            .key("composer")
+            .size(200.0, 30.0)
+            .on_edit(|app: &mut App| &mut app.part_mut::<Page>().message);
+        let dialog = mine.open.then(|| {
+            let field = text_input(&mine.secret, style)
+                .key("secret")
+                .size(200.0, 30.0)
+                .on_edit(|app: &mut App| &mut app.part_mut::<Page>().secret);
+            let save = el().key("save").size(60.0, 20.0).on_press(|_: &mut App, _: &mut Tx| ());
+            let form = col().child(secret_field("secret", field)).child(save);
+            col()
+                .absolute(0.0, 100.0)
+                .size(300.0, 150.0)
+                .modal(true, |_: &mut App| ())
+                .child(secret_form(app, form, &["secret".into()]))
+                .child(el().key("cross").size(20.0, 20.0).on_press(|_: &mut App, _: &mut Tx| ()))
+        });
+        hears(col().size(400.0, 300.0).child(composer).children(dialog))
+    }
+
+    fn click(rt: &mut Runtime<App>, key: &str) {
+        rt.click(key);
+        rt.frame(0.1);
+        rt.frame(0.1);
+    }
+
+    fn typed_in_dialog() -> Runtime<App> {
+        let mut app = App::with_parts(&[]);
+        app.part_mut::<Page>().open = true;
+        app.stage((400.0, 300.0), page);
+        let mut rt = ui_base::offscreen(app);
+        rt.frame(0.1);
+        click(&mut rt, "secret");
+        assert!(!dropped(&mut rt));
+        rt
+    }
+
+    fn dropped(rt: &mut Runtime<App>) -> bool {
+        let mut dropped = false;
+        rt.update(|app, tx| dropped = ends_with_field(app, &text("a"), tx));
+        dropped
+    }
+
+    fn close(rt: &mut Runtime<App>) {
+        rt.update(|app, _| app.part_mut::<Page>().open = false);
+        rt.frame(0.1);
+        rt.frame(0.1);
+    }
+
+    #[test]
+    fn a_message_starts_at_once_after_a_dialogs_own_button_closed_it() {
+        let mut rt = typed_in_dialog();
+        click(&mut rt, "save");
+        close(&mut rt);
+        assert!(dropped(&mut rt), "still typing the secret");
+        click(&mut rt, "composer");
+        assert!(!dropped(&mut rt), "a press on the composer ends it");
+    }
+
+    #[test]
+    fn a_press_off_the_form_inside_a_dialog_ends_typing() {
+        let mut rt = typed_in_dialog();
+        click(&mut rt, "cross");
+        close(&mut rt);
+        assert!(!dropped(&mut rt));
     }
 
     #[test]

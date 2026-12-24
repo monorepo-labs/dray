@@ -945,3 +945,19 @@ fn a_press_on_the_dialog_leaves_the_caret_in_the_code() {
     settle(&mut rt);
     assert_eq!(focused(&rt), "sign-in/t/code/text");
 }
+
+#[test]
+fn a_refused_code_leaves_the_caret_for_the_next_one() {
+    let mut rt = pasting();
+    let field = "sign-in/t/code/text";
+    rt.click(field);
+    settle(&mut rt);
+    hit(&mut rt, Key::Text("old".into()));
+    hit(&mut rt, Key::Enter);
+    land(&mut rt, "agent_login_finish", Err(json!("Wrong code")));
+    assert_eq!(focused(&rt), field, "while the fresh link loads");
+    let reply = json!({ "url": "https://claude.ai/oauth", "code": null });
+    land(&mut rt, "agent_login_start", Ok(reply));
+    hit(&mut rt, Key::Text("new".into()));
+    rt.update(|app, _| assert_eq!(dialog::dialog(app, "t").unwrap().code.text, "new"));
+}

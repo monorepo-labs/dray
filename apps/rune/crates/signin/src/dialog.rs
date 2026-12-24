@@ -234,7 +234,8 @@ fn start_login(app: &mut App, id: &str) {
     it.login = Some(run);
     it.done = false;
     it.start = None;
-    it.code = TextEdit::new("");
+    // In place, so the field keeps its focus.
+    it.code.clear();
     it.error = None;
     let (id, server) = (id.to_string(), it.server.clone());
     ask_login(app, &server.clone(), agent, move |app, started, tx| {
@@ -345,7 +346,7 @@ pub(crate) fn submit(app: &mut App, id: &str) {
             it.error = Some(refused.clone());
             // Claude takes one code per link: a fresh link for the next try.
             it.start = None;
-            it.code = TextEdit::new("");
+            it.code.clear();
             let Some(agent) = agent else { return };
             ask_login(app, &server, agent, move |app, started, _| {
                 let error = match started {
