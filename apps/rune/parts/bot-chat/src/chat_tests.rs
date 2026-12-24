@@ -1,0 +1,80 @@
+use std::sync::Arc;
+
+use ui_base::store::fixture::event_json;
+use ui_base::{Value, json};
+
+use super::*;
+
+fn event(n: u64, at: &str, payload: Value) -> Event {
+    let mut e = event_json("s", &format!("e{n}"), n, payload);
+    e["ts"] = format!("2026-01-01T{at}:00Z").into();
+    Arc::new(serde_json::from_value(e).expect("an event"))
+}
+
+fn user(n: u64, at: &str) -> Event {
+    event(n, at, json!({ "type": "user_message", "text": "Go." }))
+}
+
+fn reply(n: u64, at: &str) -> Event {
+    event(n, at, json!({ "type": "assistant_text", "text": "Done." }))
+}
+
+/// Each line by its kind and the event under it, a tight one with a `^`.
+fn drawn(events: &[Event], new_from: Option<&str>) -> Vec<String> {
+    let of = lines(&items(events), new_from, |e| e.id.clone());
+    let name = |line: &Line| match line {
+        Line::New => "new".into(),
+        Line::Time { row, .. } => format!("time {row}"),
+        Line::Row { key, tight, .. } => format!("{}{key}", if *tight { "^" } else { "" }),
+    };
+    of.iter().map(name).collect()
+}
+
+#[test]
+fn a_reply_stacks_on_the_one_before_it_unless_the_time_comes_between() {
+    let events = [
+        user(0, "10:00"),
+        reply(1, "10:01"),
+        reply(2, "10:02"),
+        reply(3, "10:30"),
+        user(4, "10:31"),
+        reply(5, "10:31"),
+    ];
+    let want = ["time e0", "e0", "e1", "^e2", "time e3", "e3", "e4", "e5"];
+    assert_eq!(drawn(&events, None), want);
+}
+
+#[test]
+fn new_stands_over_the_time() {
+    let events = [user(0, "10:00"), reply(1, "10:30")];
+    assert_eq!(drawn(&events, Some("e1")), ["time e0", "e0", "new", "time e1", "e1"]);
+}
+
+#[test]
+fn a_tasks_own_messages_are_left_out() {
+    let report = json!({ "type": "user_message", "text": "Done.",
+        "from": { "sessionId": "t", "title": "Docs" } });
+    let events = [user(0, "10:00"), event(1, "10:01", report), reply(2, "10:02")];
+    assert_eq!(drawn(&events, None), ["time e0", "e0", "e2"]);
+}
+
+/// A bot's chat after its card and the reader's yes: the card is a row, the
+/// approval none.
+#[test]
+fn is_a_card_in_a_bots_chat_and_its_approval_no_row() {
+    let card = json!({ "type": "issue_card", "tracker": "github", "repo": "acme/site",
+        "issues": [{ "number": 142, "title": "Docs search", "url": "https://github.com/acme/site/issues/142", "labels": [], "state": "open" }] });
+    let approved = json!({ "type": "issue_approved", "cardId": "e1", "number": 142 });
+    let read = |n, p| {
+        let e = event_json("s", &format!("e{n}"), n, p);
+        serde_json::from_value(e).map(Arc::new)
+    };
+    let events: Vec<Event> = vec![
+        user(0, "10:00"),
+        read(1, card).expect("a card"),
+        read(2, approved).expect("an approval"),
+    ];
+    let items = items(&events);
+    assert_eq!(items.iter().map(Item::key).collect::<Vec<_>>(), ["e0", "e1"]);
+    assert!(matches!(items[1], Item::Card(_)));
+}
