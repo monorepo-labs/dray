@@ -863,7 +863,7 @@ Files: `components/settings/AccountsSettings.tsx` `components/settings/AcpAgents
 
 The Dray account card and the assistants connected to it. **Done.** `settings` draws the card over its tabs; the assistants wait on `servers` to draw `Place::Assistants` under its notes.
 
-A stand-in to swap out as `machines` lands: the link read in `account.rs`.
+A stand-in to swap out as `machines` lands: the link read in `account.rs`. Left: use `kit::Copied` with `App::copy`, `App::after`, and `Button::cancel` and `action` in place of its own; its Google mark is also in `sign-in`, and `initials` in `settings`.
 
 Files: `components/settings/AccountCard.tsx` `components/settings/AssistantsSettings.tsx` `hooks/useAssistants.ts` `lib/assistants.ts`
 
