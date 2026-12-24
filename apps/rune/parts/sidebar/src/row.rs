@@ -205,6 +205,12 @@ fn draw(look: &Look, f: Facts) -> El {
         .frame_motion(Anim::INSTANT)
         .child(body);
 
+    // A settled task is in no grid.
+    let e = if f.archived {
+        e
+    } else {
+        ui_splits::session::grip(e, f.id.clone(), f.title.clone())
+    };
     let (press, hover, focus, point) = (f.id.clone(), f.id.clone(), f.id.clone(), f.id);
     e.on_press(move |app: &mut App, tx: &mut Tx| app.act(Action::Open(press.clone()), tx))
         .on_hover_change(move |app: &mut App, on: bool, _: &mut Tx| {

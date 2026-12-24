@@ -3006,6 +3006,7 @@ dependencies = [
  "ui-base",
  "ui-settings-rows",
  "ui-signin",
+ "ui-vault",
 ]
 
 [[package]]
@@ -3018,6 +3019,7 @@ dependencies = [
  "serde_json",
  "ui-base",
  "ui-settings-rows",
+ "ui-vault",
 ]
 
 [[package]]
@@ -3216,6 +3218,7 @@ dependencies = [
  "ui-issues",
  "ui-prs",
  "ui-signin",
+ "ui-splits",
  "ui-text",
 ]
 
@@ -3297,6 +3300,7 @@ dependencies = [
  "ui-base",
  "ui-code",
  "ui-markdown",
+ "ui-splits",
  "ui-text",
 ]
 
@@ -3427,6 +3431,7 @@ dependencies = [
  "ui-icons",
  "ui-signin",
  "ui-store",
+ "ui-vault",
 ]
 
 [[package]]
@@ -3516,6 +3521,7 @@ dependencies = [
  "ui-base",
  "ui-plugins",
  "ui-settings-rows",
+ "ui-vault",
 ]
 
 [[package]]
@@ -3620,6 +3626,7 @@ dependencies = [
  "serde_json",
  "ui-base",
  "ui-prs",
+ "ui-splits",
 ]
 
 [[package]]
@@ -3659,6 +3666,7 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-splits",
 ]
 
 [[package]]

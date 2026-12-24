@@ -835,3 +835,56 @@ fn a_scratch_folder_reads_as_no_project() {
     );
     assert_eq!(project_title("C:\\code\\dray"), "dray");
 }
+
+/// `mixed`, its Diff split out beside the chat.
+fn grouped() -> App {
+    let mut app = mixed();
+    let panes = &mut app.part_mut::<ui_splits::Splits>().panes;
+    panes.add("idle", "chat", "changes", ui_splits::panes::Side::Right);
+    acts::tick(&mut app, &mut tx());
+    app
+}
+
+#[test]
+fn a_split_group_is_one_tab_that_only_a_member_closes() {
+    let whole = drawn(&mixed());
+    let mut app = grouped();
+    let left: Vec<String> = whole.iter().filter(|k| *k != "changes").cloned().collect();
+    assert_eq!(drawn(&app), left);
+    let held = items(&app, &shown(&app)).swap_remove(0);
+    let members: Vec<_> = held.group.unwrap().into_iter().map(|m| m.key).collect();
+    assert_eq!(members, ["chat", "changes"]);
+    // As a middle click would.
+    close(&mut app, "chat");
+    assert_eq!(drawn(&app), left);
+    // The chat has no cross; Diff's takes it off the row.
+    assert!(!acts::close_member(&mut app, "chat", &mut tx()));
+    assert!(acts::close_member(&mut app, "changes", &mut tx()));
+    assert_eq!(drawn(&app), left);
+    assert!(items(&app, &shown(&app)).iter().all(|i| i.group.is_none()));
+}
+
+#[test]
+fn a_member_reached_some_other_way_leaves_its_group() {
+    let mut app = grouped();
+    app.nav.view = View::Changes;
+    acts::tick(&mut app, &mut tx());
+    assert!(drawn(&app).contains(&"changes".to_string()));
+    assert_eq!(lit(&app).as_deref(), Some("changes"));
+}
+
+#[test]
+fn a_hint_does_not_outlive_the_tab_it_was_for() {
+    let mut app = grouped();
+    let panes = &mut app.part_mut::<ui_splits::Splits>().panes;
+    let (row, key) = ("idle".into(), "page:gone".into());
+    let side = ui_splits::panes::Side::Right;
+    panes.hint = Some(ui_splits::panes::Hint {
+        row,
+        key,
+        label: None,
+        side,
+    });
+    assert!(!acts::held_over(&mut app, "page:gone", None));
+    assert_eq!(ui_splits::of(&app).unwrap().panes.hint, None);
+}

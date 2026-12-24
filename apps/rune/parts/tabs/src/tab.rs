@@ -193,6 +193,8 @@ pub fn tab(app: &App, row_id: &str, item: Item, wiring: Wiring, pose: Pose) -> E
         .filter(|_| item.closes && !item.fixed);
     let rest = if item.active { ink.text } else { look.c.muted_foreground };
 
+    let members = item.group.clone();
+    let grouped = members.is_some();
     let label = match renaming(app, row_id).filter(|_| item.renames && item.active) {
         Some(field) => Some(field),
         None => fits(width, 40.0).then(|| {
@@ -241,9 +243,13 @@ pub fn tab(app: &App, row_id: &str, item: Item, wiring: Wiring, pose: Pose) -> E
         Icon::Theirs(el) => el,
     };
     let mut e = still(row())
-        .key(id)
+        .key(id.clone())
         .role("tab")
-        .label(item.label.clone())
+        .label(
+            members
+                .as_ref()
+                .map_or_else(|| item.label.clone(), |m| ui_splits::tab::name(m)),
+        )
         .a11y_selected(item.active)
         .h(HEIGHT)
         .self_end()
@@ -263,6 +269,17 @@ pub fn tab(app: &App, row_id: &str, item: Item, wiring: Wiring, pose: Pose) -> E
             .flex_basis(BASIS)
             .shrink()
             .min_w(if item.active { BASIS } else { 24.0 });
+    }
+    if let Some(members) = &members {
+        let [basis, least] = ui_splits::tab::widths(members.len(), item.active);
+        e = e
+            .flex_basis(basis)
+            .shrink()
+            .min_w(least)
+            .gap(0.0)
+            .pl(1.0)
+            .pr(1.0)
+            .hover_group_shared(id.clone());
     }
     e = if item.active {
         let edge = edge(look);
@@ -285,12 +302,25 @@ pub fn tab(app: &App, row_id: &str, item: Item, wiring: Wiring, pose: Pose) -> E
                 .radius(CURVE - 2.0)
                 .fill(if pose.held { pill } else { Color::TRANSPARENT })
                 .group_fill(pill)
+                // A group keeps the outline that says its members travel together.
+                .border(if grouped { 1.0 } else { 0.0 }, look.c.hairline_strong)
                 .inert(),
         )
     };
     let over = item
         .overlay
         .map(|o| still(el()).absolute(0.0, 0.0).w_full().h_full().inert().child(o));
+    if let Some(members) = members {
+        let look = ui_splits::tab::Look {
+            tab: id,
+            rest,
+            hover: ink.text,
+            muted: ink.muted,
+        };
+        let close = |app: &mut App, key: &str, tx: &mut Tx| drop(acts::close_member(app, key, tx));
+        let e = e.child(ui_splits::tab::members(app, row_id, &key, members, look, close));
+        return wire(reached(app.look(), e), row_id, key, item.active, wiring);
+    }
     let e = e
         .children(over)
         .child(mark)
