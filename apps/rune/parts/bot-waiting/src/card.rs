@@ -55,11 +55,16 @@ impl Card {
     }
 }
 
+/// The one chat on screen. A split draws no card, so what was open in it is let go.
+pub fn chat(app: &App) -> Option<String> {
+    app.nav.session.clone().filter(|_| app.nav.group.is_none())
+}
+
 /// Keeps up with the chat on screen: a card left behind is forgotten, and the
 /// open row's reply is read for as long as that row is drawn.
 pub fn sync(app: &mut App, tx: &mut Tx) {
-    if state(app).card.of != app.nav.session {
-        let of = app.nav.session.clone();
+    let of = chat(app);
+    if state(app).card.of != of {
         state_mut(app).card = Card { of, ..Card::default() };
     }
     reply::sync(app, tx);

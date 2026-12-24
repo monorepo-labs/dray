@@ -4,6 +4,7 @@ use ui_base::dray_core::stalls::STALL_MS;
 use ui_base::store::fixture::session_json;
 
 use super::*;
+use crate::BotWaiting;
 use crate::testing::{BOT, MOVED, World, heard, merged};
 
 fn need(text: &str) -> Value {
@@ -216,6 +217,18 @@ fn a_server_that_judges_is_drawn_and_left_to_nudge_its_own() {
     world.event(
         "live_state",
         &json!({ "stalls": [card(&[stall("b", json!({}))], &["a", "b", "old", "quiet"])] }),
+    );
+    assert_eq!(drawn(&world), ["b"]);
+    // Another machine's word says nothing of this one's bots.
+    let tx = &mut rune::Tx::default();
+    ui_base::Part::event_from(&BotWaiting, "studio", "live_state", &json!({}), &mut world.app, tx);
+    ui_base::Part::event_from(
+        &BotWaiting,
+        "studio",
+        "bot_stalls_changed",
+        &card(&[], &[]),
+        &mut world.app,
+        tx,
     );
     assert_eq!(drawn(&world), ["b"]);
     // Gone from the card the moment it moves, a pass ahead of the server.

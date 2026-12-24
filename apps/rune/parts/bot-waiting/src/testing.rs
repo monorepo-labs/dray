@@ -201,6 +201,8 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
 pub fn drive(mut world: World) -> Runtime<App> {
     world.look();
     let mut rt = Runtime::new(world.app, view, (760.0, 700.0), Env::new(true, 1.0));
+    // The app's own tick, which passes on what the store has to say.
+    rt.poll = ui_base::offscreen(App::with_parts(&[])).poll;
     rt.frame(0.0);
     rt
 }

@@ -9,7 +9,7 @@ use rune::{El, Tx, col, el, text};
 use ui_base::theme::motion::pulse;
 use ui_base::{Action, App, Value, fade, json, type_};
 
-use crate::card::{drawn, offline, said};
+use crate::card::{self, drawn, offline, said};
 use crate::stalled::Stall;
 use crate::watch::{state, state_mut};
 
@@ -28,7 +28,7 @@ pub struct Read {
 
 /// Starts the read for a row just opened, and drops it once that row is not drawn.
 pub fn sync(app: &mut App, _: &mut Tx) {
-    let Some(chat) = app.nav.session.clone() else {
+    let Some(chat) = card::chat(app) else {
         state_mut(app).card.read = None;
         return;
     };

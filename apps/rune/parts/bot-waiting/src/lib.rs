@@ -17,7 +17,6 @@ use std::time::Duration;
 
 use rune::{El, Tx};
 use ui_base::store::Read;
-use ui_base::store::place::{LOCAL, server_of};
 use ui_base::store::time::now_millis;
 use ui_base::{App, Part, Place, Value};
 
@@ -60,15 +59,12 @@ impl Part for BotWaiting {
         });
     }
 
-    fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {
+    fn event_from(&self, server: &str, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {
         match name {
-            // One server for now: whose event it is, `machines` will say.
-            "live_state" => state_mut(app).cards.connected(LOCAL, payload),
+            "live_state" => state_mut(app).cards.connected(server, payload),
             "bot_stalls_changed" => {
                 if let Some(card) = server_stalls::card(payload) {
-                    let bot = app.store.bots.iter().find(|b| b.id == card.bot_id);
-                    let server = bot.map_or(LOCAL, |b| server_of(&b.path)).to_string();
-                    state_mut(app).cards.changed(&server, card);
+                    state_mut(app).cards.changed(server, card);
                 }
             }
             _ => {}

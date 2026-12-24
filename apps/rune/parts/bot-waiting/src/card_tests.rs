@@ -266,6 +266,18 @@ fn past_five_rows_the_rest_wait_behind_show_more() {
     assert_eq!(rows(&rt), 5);
 }
 
+/// Or an answer with nothing in it would open the task, and leave the split.
+#[test]
+fn a_row_left_open_behind_a_split_is_let_go() {
+    let mut rt = drive(two());
+    click(&mut rt, "waiting/plan");
+    assert!(state(&rt.state).card.read.is_some());
+    rt.state.nav.group = Some("split".into());
+    crate::watch::look(&mut rt.state, &mut Tx::default());
+    assert_eq!(open(&rt), None);
+    assert!(state(&rt.state).card.read.is_none());
+}
+
 #[test]
 fn another_chat_and_a_split_draw_no_card() {
     let mut world = two();
@@ -296,7 +308,9 @@ fn landing(more: Value) -> World {
     let own = json!({ "worktreeName": "ship", "cwd": "/home/ada/dray/.claude/worktrees/ship" });
     let mut world = World::new(&[("ship", merged(own, more), json!({ "headRefName": "b-ship" }))]);
     world.answers("merge_pr", Ok(Value::Null));
-    world.answers("set_session_flags", Ok(json!({ "sessionId": "ship" })));
+    let settled = json!({ "archived": true, "parentSessionId": BOT });
+    let row = ui_base::store::fixture::session_json("ship", "Ship", "2026-01-01T11:00:00Z", settled);
+    world.answers("set_session_flags", Ok(row));
     world.answers(
         "worktree_disposition",
         Ok(json!({ "exists": true, "changedFiles": 0, "unpushedCommits": 0, "unchecked": false })),

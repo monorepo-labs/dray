@@ -1,13 +1,12 @@
-//! A row's Merge: lands the pull request, settles its task and tidies the
-//! worktree away (`mergeRow` and `mergeVia` in `App.tsx`).
+//! A row's Merge: lands the pull request and settles its task (`mergeRow` and
+//! `mergeVia` in `App.tsx`).
 
 use std::collections::BTreeSet;
 
-use rune::{El, Tx};
+use rune::El;
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::store::place::server_of;
-use ui_base::store::worktree::Disposition;
-use ui_base::{Action, App, Value, error_text, json};
+use ui_base::{Action, App, error_text, json};
 use ui_prs::{MergeMethod, MergeVia, PrMark, merge_control, merge_done};
 
 use crate::stalled::{Kind, Stall, Via};
@@ -110,49 +109,13 @@ fn land(app: &mut App, what: Landing, method: MergeMethod) {
         if answer.is_err() || what.busy || what.down.is_some() {
             return merge_done(app, &what.run, answer);
         }
-        settle(app, what);
-    });
-}
-
-fn settle(app: &mut App, what: Landing) {
-    let args = json!({ "sessionId": what.item.session_id, "archived": true });
-    let at = app.nav.visit;
-    app.call("set_session_flags", args, move |app, reply, tx| {
-        merge_done(app, &what.run, Ok(()));
-        match reply {
-            // It names no session any more, so nothing was settled.
-            Ok(Value::Null) => {}
-            Ok(_) if what.item.worktree_name.is_some() && !what.item.worktree_removed => {
-                tidy(app, what.item.session_id);
-            }
-            Ok(_) => {}
-            // `failUnlessLeft`: said only while the reader is still where they pressed.
-            Err(e) if at == app.nav.visit => {
-                app.act(Action::Notice(error_text(&e)), tx);
-            }
-            Err(e) => log::warn!("could not settle a merged task: {}", error_text(&e)),
-        }
-    });
-}
-
-/// Deletes a merged task's tree without a word, bar where unsaved work would go
-/// with it, or nobody can say.
-fn tidy(app: &mut App, session: String) {
-    let args = json!({ "sessionId": session });
-    app.call("worktree_disposition", args, move |app, reply, tx: &mut Tx| {
-        let tree = reply.ok().and_then(|r| serde_json::from_value::<Disposition>(r).ok());
-        let tree = tree.unwrap_or(Disposition::UNCHECKED);
-        let delete = Action::DeleteWorktree {
-            session,
-            ask: tree.exists && tree.holds_work(),
-            quiet: false,
-        };
-        app.act(delete, tx);
+        app.settle_merged(&what.item, move |app| merge_done(app, &what.run, Ok(())));
     });
 }
 
 #[cfg(test)]
 mod tests {
+    use ui_base::Value;
     use ui_base::store::place::LOCAL;
 
     use super::*;

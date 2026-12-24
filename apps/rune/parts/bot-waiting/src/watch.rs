@@ -76,6 +76,7 @@ struct Basis {
     cards: u64,
     now: i64,
     offline: BTreeSet<String>,
+    /// The chat on screen, none in a split.
     session: Option<String>,
 }
 
@@ -150,7 +151,7 @@ pub fn look(app: &mut App, tx: &mut Tx) -> bool {
         cards: held.cards.version,
         now: held.now,
         offline: app.store.offline.keys().cloned().collect(),
-        session: app.nav.session.clone(),
+        session: card::chat(app),
     };
     if held.seen.as_ref() == Some(&basis) {
         return false;
