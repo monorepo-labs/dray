@@ -143,7 +143,6 @@ impl App {
                     self.owed.push(News::Act(Box::new(notice)));
                 }
                 Effect::CleanupFailed { .. } => {}
-                Effect::Dropped(prompt) => self.owed.push(News::Act(Box::new(Action::PromptDropped(prompt)))),
                 Effect::NotPlaced(why) => self.owed.push(News::Act(Box::new(Action::NotPlaced(why)))),
                 Effect::Errand(id, errand) => self.owed.push(News::Act(Box::new(Action::Errand(id, errand)))),
             }

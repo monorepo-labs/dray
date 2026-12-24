@@ -535,8 +535,6 @@ pub enum Action {
     GiveBack(GiveBack),
     /// A prompt its server took, so a draft of it can go.
     PromptSent(Prompt),
-    /// One that failed with nowhere to give its words back.
-    PromptDropped(Prompt),
     /// Where something a [`Place::Backdrop`] keeps clear of now lies, in window
     /// points, or `None` once it is gone. Whoever draws it says so from `on_layout_tx`.
     Lies(Landmark, Option<[f32; 4]>),

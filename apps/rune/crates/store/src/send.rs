@@ -322,7 +322,13 @@ impl Store {
     }
 
     fn give_back(&mut self, prompt: Prompt, to: Option<String>, append: bool) {
-        self.ask(Effect::GiveBack(GiveBack { prompt, to, append }));
+        let taken = false;
+        self.ask(Effect::GiveBack(GiveBack {
+            prompt,
+            to,
+            append,
+            taken,
+        }));
     }
 
     /// Draws the send and takes its place in line.
@@ -554,7 +560,7 @@ impl Store {
         if let Some(why) = why {
             self.fail(sending.here, why);
         }
-        if stayed || sending.prompt.id.is_some() {
+        if sending.prompt.id.is_some() {
             if !stayed {
                 // Only the page that sent it hears. Its composer has moved on.
                 sending.prompt.attachments.clear();
@@ -562,7 +568,10 @@ impl Store {
             let to = sending.prompt.session.clone().filter(|_| stayed);
             self.give_back(sending.prompt, to, !stayed);
         } else {
-            self.ask(Effect::Dropped(sending.prompt));
+            // To its own chat wherever the reader is now, and under what they typed
+            // there since. React drops the words in both cases.
+            let to = sending.prompt.session.clone();
+            self.give_back(sending.prompt, to, true);
         }
         self.leave(&id, !sending.starts);
     }
@@ -786,7 +795,12 @@ impl Store {
                 attachments: row.map(|q| q.attachments).unwrap_or_default(),
                 ..Prompt::default()
             };
-            store.give_back(prompt, Some(session), true);
+            store.ask(Effect::GiveBack(GiveBack {
+                prompt,
+                to: Some(session),
+                append: true,
+                taken: true,
+            }));
         });
     }
 
@@ -1090,7 +1104,7 @@ mod tests {
         assert_eq!(ids(&store, "s"), "a");
         assert!(!store.busy("s"));
         assert_eq!(store.error.as_deref(), Some("This task is settled."));
-        assert_eq!(given_back(&mut store), [(Some("s".into()), "go".into(), false)]);
+        assert_eq!(given_back(&mut store), [(Some("s".into()), "go".into(), true)]);
 
         store.send(says(Some("s"), "again"));
         let send = the(&mut store, "send_msg");
@@ -1102,7 +1116,8 @@ mod tests {
         send.fails(&mut store, "no");
         assert!(store.busy("s"), "a turn it did not start is still running");
         assert_eq!(store.error, None, "said only to a reader still there");
-        assert_eq!(given_back(&mut store), []);
+        let own = (Some("s".into()), "again".into(), true);
+        assert_eq!(given_back(&mut store), [own], "and waits in the chat it was typed in");
     }
 
     #[test]
@@ -1128,7 +1143,7 @@ mod tests {
         assert_eq!(store.selected(), None);
         assert!(!store.chats.contains_key(&id));
         let back = given_back(&mut store);
-        assert_eq!(back[0], (None, "make it\nblue".into(), false));
+        assert_eq!(back[0], (None, "make it\nblue".into(), true));
         assert_eq!(
             back[1],
             (None, "and round".into(), true),
@@ -1280,7 +1295,7 @@ mod tests {
         assert!(matches!(errand(&mut store), Errand::Wake { prompt, .. } if prompt.text == "two"));
         ran(&mut store, Err(Some("It would not wake.".into())));
         assert_eq!(store.error.as_deref(), Some("It would not wake."));
-        assert_eq!(given_back(&mut store), [(Some("s".into()), "two".into(), false)]);
+        assert_eq!(given_back(&mut store), [(Some("s".into()), "two".into(), true)]);
     }
 
     /// Its draft goes back on the list whoever is looking.

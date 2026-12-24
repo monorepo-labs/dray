@@ -122,7 +122,7 @@ pub fn back(app: &mut App, back: &GiveBack, tx: &mut Tx) {
     let words = match () {
         _ if page_has_it => None,
         _ if there.is_empty() => Some(prompt.text.clone()),
-        // One taken off the queue goes under what was typed since.
+        // One of a chat's own goes under what was typed there since.
         _ if back.append && back.to.is_some() => Some(format!("{there}\n{}", prompt.text)),
         _ if back.append => Some(join_draft(&there, &prompt.text)),
         _ => None,
@@ -140,7 +140,7 @@ pub fn back(app: &mut App, back: &GiveBack, tx: &mut Tx) {
     {
         set_reply(app, id, of.clone());
     }
-    if back.append && back.to.is_some() && state::current(app) == Some(key) {
+    if back.taken && state::current(app) == Some(key) {
         state::focus(app, tx);
     }
 }

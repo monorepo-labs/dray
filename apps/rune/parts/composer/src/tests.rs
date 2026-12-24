@@ -405,7 +405,12 @@ fn back(session: Option<&str>, text: &str, to: Option<&str>, append: bool) -> Gi
         ..Prompt::default()
     };
     let to = to.map(String::from);
-    GiveBack { prompt, to, append }
+    GiveBack {
+        prompt,
+        to,
+        append,
+        taken: false,
+    }
 }
 
 fn pinned(app: &App, key: Option<&str>) -> Vec<String> {
@@ -427,6 +432,31 @@ fn what_comes_back_never_writes_over_what_was_typed_since() {
     assert_eq!(text(&app, &None), "half a thought\n\nb");
     assert_eq!(pinned(&app, None), ["b"]);
     assert_eq!(here(&app), "typed since");
+}
+
+#[test]
+fn a_follow_up_that_failed_waits_in_its_own_chat_wherever_the_reader_went() {
+    let (mut app, _) = app(Some("idle"), |cmd, _| match cmd {
+        "send_msg" => Err(json!("lost the connection to This Mac")),
+        _ => Ok(Value::Null),
+    });
+    ui_attachments::restore(&mut app, Some("idle"), vec![shot("plan")], &mut Tx::default());
+    write(&mut app, "go on");
+    assert!(send::submit(&mut app, &mut Tx::default()));
+    assert_eq!((here(&app), pinned(&app, Some("idle"))), ("", vec![]));
+    write(&mut app, "typed since");
+    app.store.open("done").load = Load::Ready;
+    app.nav.session = Some("done".into());
+    app.chats(|_| ());
+    state::sync(&mut app, &mut Tx::default());
+    told(&mut app);
+    assert_eq!(
+        (here(&app), error(&app)),
+        ("", None),
+        "the task gone to is left as it was"
+    );
+    assert_eq!(text(&app, &idle()), "typed since\ngo on");
+    assert_eq!(pinned(&app, Some("idle")), ["plan"]);
 }
 
 #[test]
