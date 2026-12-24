@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rune::{App as Host, El};
+use rune::El;
 use serde_json::Value;
 use ui_wire::{Reply, Wire};
 
@@ -33,7 +33,7 @@ pub fn run(scenes: &'static [Scene]) {
         app
     };
     let spec = crate::window::spec(init);
-    Host::new(rune::AppSpec { scenes, ..spec }).run();
+    crate::window::host(rune::AppSpec { scenes, ..spec }).run();
 }
 
 impl App {
@@ -59,15 +59,15 @@ impl App {
 
     /// What the server answers each command with. One missing fails, naming itself.
     pub fn answers(&mut self, answers: &[(&str, Value)]) {
-        let ok: Vec<_> = answers.iter().map(|(cmd, v)| (*cmd, Ok(v.clone()))).collect();
-        self.replies(&ok);
+        let own: Vec<_> = answers.iter().map(|(cmd, v)| (*cmd, Reply::Ok(v.clone()))).collect();
+        self.replies(&own);
     }
 
-    /// `answers`, where some of them are the server's refusal.
+    /// [`App::answers`] where some of them are refusals.
     pub fn replies(&mut self, replies: &[(&str, Reply)]) {
-        let answer = |r: &Reply| {
-            let r = r.clone();
-            Arc::new(move |_: &Value| r.clone()) as ui_wire::Answer
+        let answer = |reply: &Reply| {
+            let reply = reply.clone();
+            Arc::new(move |_: &Value| reply.clone()) as ui_wire::Answer
         };
         let map: HashMap<_, _> = replies.iter().map(|(cmd, r)| (cmd.to_string(), answer(r))).collect();
         self.fixture_wire(Wire::fixture(map));

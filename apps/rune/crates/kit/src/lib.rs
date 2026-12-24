@@ -20,7 +20,7 @@ pub use dialog::Dialog;
 pub use field::{FieldState, input, input_box, kbd, spinner, switch};
 pub use list::{divider, empty, group_header, list_row};
 pub use menu::{At, Entry, Item, Menu};
-pub use tabs::{segmented, tab_button};
+pub use tabs::{pill_segmented, segmented, tab_button};
 
 use rune::{Anim, Color, Curve, Easing, El, HelpLook, Side, Transition, el};
 pub use rune_kit_core::headless;

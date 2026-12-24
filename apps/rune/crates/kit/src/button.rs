@@ -112,7 +112,7 @@ impl Button {
         self
     }
 
-    /// What stands where the icon would, as a spinner does while it works.
+    /// Drawn ahead of the label: a spinner, or a mark that isn't one of the app's icons.
     pub fn leading(mut self, e: El) -> Self {
         self.leading = Some(e);
         self
@@ -162,7 +162,7 @@ impl Button {
         self
     }
 
-    /// A menu's trigger: holds the hover fill while open, and does not dip when pressed.
+    /// A menu's trigger: filled and in full ink while open, and does not dip when pressed.
     pub fn menu_open(mut self, open: bool) -> Self {
         self.open = Some(open);
         self
@@ -194,9 +194,20 @@ impl Button {
             }
         };
         let ink = self.ink.unwrap_or(ink);
-        let rest_ink = if self.muted { c.muted_foreground } else { ink };
+        // `aria-expanded:`, which is stronger than the hover on chrome.
+        let held = (self.open == Some(true)).then_some(match self.variant {
+            // `dark:bg-input/30` outranks it.
+            Variant::Outline if look.dark => fill,
+            Variant::Ghost | Variant::Outline => soft,
+            Variant::Secondary => c.secondary,
+            _ => hover,
+        });
+        let rest_ink = if self.muted && held.is_none() {
+            c.muted_foreground
+        } else {
+            ink
+        };
         let over_ink = self.hover_ink.unwrap_or(ink);
-        let held = self.open == Some(true);
 
         let mut e = row()
             .key(self.key)
@@ -205,8 +216,11 @@ impl Button {
             .center()
             .gap(gap)
             .radius(corner)
-            .fill(if held { hover } else { fill })
-            .hover_fill(hover)
+            .fill(held.unwrap_or(fill))
+            .hover_fill(
+                held.filter(|_| !(look.dark && matches!(self.variant, Variant::Outline)))
+                    .unwrap_or(hover),
+            )
             .hover_group_pointer()
             .cursor(Cursor::Pointer);
         e = if self.size.square() { e.w(height) } else { e.px(pad) };
