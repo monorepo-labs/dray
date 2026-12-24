@@ -115,6 +115,7 @@ export default function SecretRequest({
   const toPaste = () => {
     if (choice !== "paste") setBack(choice);
     setChosen("paste");
+    requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
   };
   const choose = (row: VaultRow) => {
     setChosen(row);
