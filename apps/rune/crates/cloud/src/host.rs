@@ -27,6 +27,12 @@ pub trait Host: Send + Sync {
     /// Keeps a pick for the next launch. It must not call the store back.
     fn save(&self, key: &str, value: Value);
 
+    /// [`Host::save`], answered once it is in the file, or with why it is not.
+    fn save_now(&self, key: &str, value: Value) -> BoxFuture<'static, Result<(), String>> {
+        self.save(key, value);
+        futures::future::ready(Ok(())).boxed()
+    }
+
     /// Opens a page in the reader's own browser, or says why it could not.
     fn open_url(&self, url: &str) -> BoxFuture<'static, Result<(), String>>;
 
@@ -83,7 +89,8 @@ impl Runner {
             tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(1)
                 .thread_name("cloud")
-                .enable_time()
+                // Not the clock alone: a part may wait on a program or a file.
+                .enable_all()
                 .build()
                 .expect("could not start the cloud store's runtime")
         });

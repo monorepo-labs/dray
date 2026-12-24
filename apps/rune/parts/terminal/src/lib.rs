@@ -90,6 +90,20 @@ impl Part for Terminal {
         }
     }
 
+    /// A shortcut goes to the parts ahead of what has the keyboard, and the
+    /// shell's own Ctrl keys are shortcuts off a Mac. The emulator has them first.
+    fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        let pane = tx
+            .focused()
+            .and_then(|f| f.strip_prefix("terminal/"))
+            .map(str::to_string);
+        let Some(pane) = pane else { return false };
+        with(app, tx, |core, _| {
+            core.claimed(None, true);
+        });
+        typed(app, &pane, key, tx)
+    }
+
     /// Off a Mac, Ctrl+W inside the terminal is the shell's delete-word: the
     /// emulator takes it, and this sees the chord only from outside.
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
@@ -267,7 +281,7 @@ fn pane(app: &App, row: &str, tab: &TermTab, outside: bool) -> El {
     let screen = held.map(|p| p.engine.draw(&colours, p.focused));
 
     let own = || key.clone();
-    let (mounted, gone, sized, typed, focused) = (own(), own(), own(), own(), own());
+    let (mounted, gone, sized, here, focused) = (own(), own(), own(), own(), own());
     let row = row.to_string();
     let show = move |app: &mut App, tx: &mut Tx| {
         let mut id = None;
@@ -327,11 +341,14 @@ fn pane(app: &App, row: &str, tab: &TermTab, outside: bool) -> El {
                 pane.focused = on;
             }
         })
-        .on_key(move |app: &mut App, key, tx| {
-            let pane = app.part_mut::<State>().panes.get_mut(&typed);
-            pane.is_some_and(|p| p.engine.key(key, tx))
-        })
+        .on_key(move |app: &mut App, key, tx| typed(app, &here, key, tx))
         .child(grid)
+}
+
+/// Hands a key to `pane`'s emulator. False for one it has no use for.
+fn typed(app: &mut App, pane: &str, key: &KeyEvent, tx: &mut Tx) -> bool {
+    let pane = app.part_mut::<State>().panes.get_mut(pane);
+    pane.is_some_and(|p| p.engine.key(key, tx))
 }
 
 fn held_id(app: &mut App, key: &str) -> Option<Id> {
@@ -366,3 +383,6 @@ fn held_text(key: &KeyEvent) -> Option<String> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests;

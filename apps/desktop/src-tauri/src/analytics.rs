@@ -1000,7 +1000,12 @@ pub fn turn_completed(session_id: &str, harness: Harness) {
 /// restart mid-day loses none. Two files, since the app and its server share
 /// a home on a Mac and only the server runs turns, only the app collects.
 const LOCAL_TURNS: &str = "turns-daily.json";
-const REMOTE_TURNS: &str = "turns-daily-remote.json";
+/// The Rune app has one of its own: it may share a home with the installed
+/// app, and each rewrites its file whole, so one between them would lose counts.
+const REMOTE_TURNS: &str = match cfg!(feature = "desktop") {
+    true => "turns-daily-remote.json",
+    false => "turns-daily-remote-rune.json",
+};
 
 static DAILY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 

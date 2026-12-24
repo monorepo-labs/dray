@@ -1,5 +1,6 @@
 //! The cards pressed and typed in, against a wire that keeps what was sent.
 
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use rune::{Key, KeyEvent, Mods, Runtime, col};
@@ -20,6 +21,10 @@ struct Call {
 }
 
 type Sent = Arc<Mutex<Vec<Call>>>;
+
+/// The chat as it was, still drawn.
+#[derive(Default)]
+struct Held(Option<Rc<ui_turns::Transcript>>);
 
 struct Stage {
     rt: Runtime<App>,
@@ -75,16 +80,20 @@ fn stage(
     set(&mut app);
     app.stage((560.0, 900.0), |app| {
         let open = app.transcript(CHAT);
+        // The transcript holds the last card a moment after it is answered.
+        let held = app.part::<Held>().and_then(|h| h.0.clone());
+        let open = held.or(open);
         let open = open.iter().flat_map(|t| &t.asks);
         // Its rows are there only while the chat is what is read, and one can
         // be scrolled away, which the panel stands for here.
         let there = app.nav.page == Page::Task && app.nav.view == View::Chat && app.nav.panel.is_none();
         let open = open.filter(|_| there);
-        col()
+        let page = col()
             .w(560.0)
             .padding(24.0)
             .children(open.filter_map(|e| app.draw(Place::Ask(e))))
-            .child(rune::el().key("composer").size(100.0, 20.0).focusable(true))
+            .child(rune::el().key("composer").size(100.0, 20.0).focusable(true));
+        ui_vault::Vaults.hears(page, app)
     });
     let mut stage = Stage {
         rt: ui_base::offscreen(app),
@@ -104,6 +113,13 @@ impl Stage {
         self.settle();
     }
 
+    fn press_at(&mut self, x: f32, y: f32) {
+        self.rt.pointer_move(x, y);
+        self.rt.pointer_down(x, y);
+        self.rt.pointer_up(x, y);
+        self.settle();
+    }
+
     fn settle(&mut self) {
         for _ in 0..3 {
             self.rt.frame(0.2);
@@ -111,11 +127,20 @@ impl Stage {
     }
 
     fn key(&mut self, key: Key) {
-        self.rt.key(KeyEvent {
-            key,
-            mods: Mods::default(),
-        });
+        let mods = Mods::default();
+        let key = KeyEvent { key, mods };
+        if !self.dropped(&key) {
+            self.rt.key(key);
+        }
         self.settle();
+    }
+
+    /// The vault hears each key first, as the window has it.
+    fn dropped(&mut self, key: &KeyEvent) -> bool {
+        let mut dropped = false;
+        self.rt
+            .update(|app, tx| dropped = ui_vault::Vaults.key_first(key, app, tx));
+        dropped
     }
 
     fn type_in(&mut self, key: &str, text: &str) {
@@ -921,15 +946,144 @@ fn a_stopped_sandbox_wakes_for_a_value_and_not_for_a_decline() {
     assert!(s.sent("answer_secret_requests").is_empty());
 }
 
+/// An answer that never comes back, so the card stays on its try.
+fn sending(s: &mut Stage) {
+    s.go(|app| app.part_mut::<State>().single("q").sending = Some(Answer::Saved));
+}
+
 #[test]
-fn a_passphrase_on_its_way_hands_its_caret_to_nothing() {
+fn a_passphrase_on_its_way_keeps_its_caret_and_takes_no_typing() {
     // Typed again meanwhile, it would show in whatever took the caret.
     let mut s = stage(vec![saved()], locks, yes);
+    s.key(Key::Text("half".into()));
+    sending(&mut s);
     assert_eq!(s.focused(), "secret/q/unlock/text");
-    s.go(|app| app.part_mut::<State>().single("q").sending = Some(Answer::Saved));
-    assert_eq!(s.focused(), "");
+    s.key(Key::Text("more".into()));
+    s.key(Key::Enter);
+    let held = s.state().single("q").unlock.expose_secret(|p| p == "half");
+    assert!(held, "nothing typed goes in");
+    assert!(s.sent("answer_secret_requests").is_empty());
     let mut s = stage(group(), locks, yes);
     s.press("secret/one/unlock/text");
     s.go(|app| app.part_mut::<State>().group("one").sending = Some(Sharing::Share));
-    assert_eq!(s.focused(), "");
+    assert_eq!(s.focused(), "secret/one/unlock/text");
+}
+
+#[test]
+fn a_try_from_the_button_hands_the_caret_back() {
+    let set = |app: &mut App| vault(app, LOCAL, VaultState::Locked);
+    let mut s = stage(vec![saved()], set, no("wrong passphrase"));
+    s.key(Key::Text("nope".into()));
+    s.press("composer");
+    s.press("secret/q/open");
+    assert_eq!(s.answer()["passphrase"], "nope");
+    assert_eq!(s.focused(), "secret/q/unlock/text");
+    s.key(Key::Text("again".into()));
+    assert!(!s.state().single("q").wrong, "typed over at once");
+}
+
+#[test]
+fn a_press_on_the_card_leaves_the_caret_where_it_is() {
+    let mut s = stage(vec![ask(json!({}))], |_| {}, yes);
+    s.type_in("secret/q/value", "tok");
+    let (x, field) = s.rt.find("secret/q/value").unwrap();
+    let (_, top) = s.rt.find("secret/q/decline").unwrap();
+    // Beside its title, in its words, and in the air above the field.
+    for y in [top, (top + field) / 2.0, field - 22.0] {
+        s.press_at(x, y);
+        assert_eq!(s.focused(), "secret/q/value", "a press at {y}");
+    }
+    s.press("composer");
+    assert_eq!(s.focused(), "composer", "off the card it moves");
+}
+
+#[test]
+fn a_press_on_another_of_its_fields_still_moves_the_caret() {
+    let set = |app: &mut App| vault(app, LOCAL, VaultState::NoPassphrase);
+    let mut s = stage(vec![ask(json!({}))], set, yes);
+    s.press("secret/q/value");
+    s.press("secret/q/new/text");
+    assert_eq!(s.focused(), "secret/q/new/text");
+    s.press("secret/q/value");
+    assert_eq!(s.focused(), "secret/q/value");
+}
+
+#[test]
+fn a_card_held_a_moment_after_its_answer_keeps_the_caret() {
+    let mut s = stage(vec![ask(json!({}))], |_| {}, yes);
+    s.type_in("secret/q/value", "half a tok");
+    s.go(|app| app.part_mut::<Held>().0 = app.transcript(CHAT));
+    answered(&mut s);
+    assert_eq!(s.focused(), "secret/q/value");
+    s.key(Key::Text("en".into()));
+    s.go(|app| app.part_mut::<Held>().0 = None);
+    assert!(!s.there("secret/q/value"));
+    let rest = KeyEvent {
+        key: Key::Text("!".into()),
+        mods: Mods::default(),
+    };
+    assert!(s.dropped(&rest));
+    assert!(s.state().singles.is_empty(), "what it held goes with it");
+}
+
+/// The card is answered from another device while its field is typed in.
+fn closed(s: &mut Stage) {
+    answered(s);
+    assert!(!s.there("secret/q/value"), "the card is gone");
+}
+
+fn answered(s: &mut Stage) {
+    let done = event_json(
+        CHAT,
+        "done",
+        70,
+        json!({ "type": "secret_answered", "requestId": "q", "name": "GITHUB_TOKEN", "outcome": "shared" }),
+    );
+    s.go(move |app| {
+        app.store.event("agent_event", &done);
+        crate::Secrets.event("agent_event", &done, app, &mut rune::Tx::default());
+    });
+}
+
+#[test]
+fn the_rest_of_a_secret_goes_nowhere_once_its_card_closes() {
+    let text = |t: &str| KeyEvent {
+        key: Key::Text(t.into()),
+        mods: Mods::default(),
+    };
+    let mut s = stage(vec![ask(json!({}))], |_| {}, yes);
+    s.type_in("secret/q/value", "half a tok");
+    closed(&mut s);
+    assert!(s.dropped(&text("e")) && s.dropped(&text("n")));
+    // A press is the reader moving on.
+    s.press("composer");
+    assert!(!s.dropped(&text("h")));
+
+    // Pressed in but never typed in, it holds nothing back.
+    let mut s = stage(vec![ask(json!({}))], |_| {}, yes);
+    s.press("secret/q/value");
+    closed(&mut s);
+    assert!(!s.dropped(&text("h")));
+}
+
+#[test]
+fn a_field_being_sent_keeps_its_keys() {
+    let mut s = stage(vec![ask(json!({}))], |_| {}, yes);
+    s.type_in("secret/q/value", "a-token");
+    s.key(Key::Enter);
+    assert!(s.state().single("q").busy(), "sending until the answer comes back");
+    assert_eq!(s.focused(), "secret/q/value");
+    let paste = KeyEvent {
+        key: Key::Command('v'),
+        mods: Mods {
+            cmd: true,
+            ..Mods::default()
+        },
+    };
+    assert!(s.dropped(&paste));
+    let palette = KeyEvent {
+        key: Key::Command('k'),
+        ..paste
+    };
+    assert!(!s.dropped(&palette), "a shortcut is still one");
 }

@@ -5,7 +5,6 @@ mod bots;
 mod dots;
 mod filter;
 mod hover;
-mod jump;
 mod list;
 mod marks;
 mod menu;
@@ -55,7 +54,6 @@ struct State {
     stepped: Option<String>,
     /// The step chords' modifiers read the rows either side, and no step has followed.
     ready: bool,
-    jump: jump::Jump,
     /// The checkout a dev build runs from. `None` in a release.
     dev: Option<String>,
     /// The repos whose marks are being read.
@@ -67,7 +65,7 @@ struct State {
     /// That drag was let go, so the press it ends in opens nothing.
     dropped: bool,
     /// The bots' order is on its way to their servers.
-    placing: bool,
+    placing: usize,
 }
 
 impl Part for Sidebar {
@@ -146,11 +144,10 @@ impl Part for Sidebar {
 
     fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         list::other_key(app, key, tx);
-        jump::key(app, key, tx)
+        false
     }
 
     fn modifiers(&self, held: Mods, app: &mut App) {
-        jump::modifiers(app, held);
         list::arm(app, held);
     }
 
@@ -184,6 +181,11 @@ impl Part for Sidebar {
             return false;
         }
         true
+    }
+
+    fn jump_rows(&self, app: &App) -> Option<Vec<String>> {
+        let drafts = runs::drafts_shown(app);
+        Some(if drafts { Vec::new() } else { list::ordered(app) })
     }
 
     /// Last, so a dialog, a field or a panel has the first claim on Escape.
@@ -337,16 +339,6 @@ fn forget(app: &mut App, id: &str) {
 
 /// Takes a task off the live list, or puts it back and opens it.
 fn settle(app: &mut App, id: &str, settled: bool, tx: &mut Tx) {
-    let cwd = app.store.session(id).map(|s| s.cwd.clone()).unwrap_or_default();
-    if settled && row::offline(app, &cwd).is_some() {
-        let server = scope::server_of(&cwd);
-        let name = app.store.machines.get(server).map_or(server, String::as_str);
-        let why = format!(
-            "{name} isn't connected, so this task can't be settled there. \
-             To clear its tasks from here, remove {name} in Settings → Servers."
-        );
-        return app.act(Action::Notice(why), tx);
-    }
     let about = id.to_string();
     if settled {
         return app.act(Action::Settle(about), tx);
@@ -404,7 +396,7 @@ pub mod scene {
 
     /// The jump modifier held.
     pub fn badges(app: &mut App) {
-        jump::show(app);
+        app.show_jump();
     }
 
     /// Delete pressed once on menu `id`.

@@ -36,8 +36,6 @@ struct State {
     focused: Option<String>,
     /// Delete was pressed once, on this task's menu.
     armed: Option<String>,
-    /// The ports a task left only serving is on, as the server judged it.
-    serving: HashMap<String, Vec<u16>>,
     /// The task whose card is up, held by id: a newer one moves the count and
     /// never the card.
     picked: Option<String>,
@@ -79,7 +77,6 @@ impl Part for BotTasks {
     }
 
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {
-        note_serving(&mut app.part_mut::<State>().serving, name, payload);
         let at = (app.nav.session.clone(), app.store.list_version);
         if app.part::<State>().is_some_and(|s| s.seen != at) {
             keep_up(app, tx);
@@ -168,12 +165,11 @@ fn crew<'a>(app: &'a App, id: &'a str) -> Vec<CrewRow<'a>> {
         .map(|i| i.session_id.as_str())
         .take_while(|i| *i != id)
         .collect();
-    let serving = &state(app).serving;
     let heard = Heard {
         status: &|i| store.status(i),
         asking: &|id| store.asking(id),
         tasked: &|id| store.tasks.get(id).is_some_and(|t| !t.is_empty()),
-        serving: &|id| serving.get(id).cloned().unwrap_or_default(),
+        serving: &|id| store.serving.get(id).cloned().unwrap_or_default(),
     };
     let items: Vec<_> = store.sessions.iter().collect();
     crew::rows(&items, id, &earlier, heard)
@@ -205,35 +201,6 @@ fn merge_via(app: &App, id: &str, pr: &PrMark) -> Option<MergeVia> {
 /// and the rest: the bot composer's status line.
 pub fn counts(app: &App, id: &str) -> Counts {
     groups::counts(&crew(app, id), |row| pr_of(app, row))
-}
-
-/// The server's verdict on who is left only serving. A task set that moves
-/// voids it, here as there.
-fn note_serving(held: &mut HashMap<String, Vec<u16>>, name: &str, payload: &Value) {
-    let mut note = |p: &Value| {
-        let Some(id) = p["sessionId"].as_str() else { return };
-        let ports = p["ports"].as_array().into_iter().flatten();
-        let ports: Vec<u16> = ports.filter_map(|p| p.as_u64()?.try_into().ok()).collect();
-        if ports.is_empty() {
-            held.remove(id);
-        } else {
-            held.insert(id.into(), ports);
-        }
-    };
-    match name {
-        "session_serving" => note(payload),
-        "agent_event" if payload["payload"]["type"] == "background_tasks_changed" => {
-            note(&serde_json::json!({ "sessionId": payload["sessionId"] }));
-        }
-        "session_deleted" => note(payload),
-        "live_state" => {
-            held.clear();
-            for serving in payload["serving"].as_array().into_iter().flatten() {
-                note_serving(held, "session_serving", serving);
-            }
-        }
-        _ => {}
-    }
 }
 
 #[cfg(test)]

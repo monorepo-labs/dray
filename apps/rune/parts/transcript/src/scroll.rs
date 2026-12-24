@@ -2,8 +2,10 @@
 //! place of a reader who left it, and reads further back as they near the top.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use rune::{El, ScrollPos, ScrollSource, Transition, Tx, row};
+use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P};
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, SHADOW_SM, Size, Variant};
@@ -15,6 +17,9 @@ use crate::State;
 /// How close to the end counts as being at it, for the pin and the button alike.
 const AT_END: f32 = 40.0;
 
+/// How many turns a chat back at its end keeps.
+const WINDOW_TURNS: usize = 24;
+
 /// Where a chat was left: the row at the top of the view, and how far its top
 /// sat below the edge.
 type Spot = (String, f32);
@@ -24,7 +29,7 @@ pub struct Scroll {
     /// One per chat left scrolled up. One followed at its end has none.
     spots: HashMap<String, Spot>,
     /// The chat on screen is away from its end.
-    up: bool,
+    pub up: bool,
     /// The chat is shorter than its pane. Rare, so the bar keeps its room till told.
     fits: bool,
     /// How far it could scroll, in what height, as last heard.
@@ -33,6 +38,8 @@ pub struct Scroll {
     pub width: f32,
     /// The row drawn for the newest prompt sent from here.
     sent: String,
+    /// A glide of ours runs till then, and its frames are not the reader's.
+    gliding: f64,
 }
 
 impl Scroll {
@@ -50,9 +57,9 @@ impl Scroll {
     }
 }
 
-/// The scroller's key. No `/`: Rune reads one as a path.
+/// The scroller's key.
 pub fn key(id: &str) -> String {
-    format!("chat-{id}")
+    ui_base::chat_scroller(id)
 }
 
 /// A chat coming on screen opens at its end, or where the reader left it.
@@ -60,10 +67,20 @@ pub fn shown(app: &mut App, id: &str, tx: &mut Tx) {
     let scroll = &mut app.part_mut::<State>().scroll;
     let spot = scroll.spots.get(id);
     scroll.up = spot.is_some();
-    scroll.range = [0.0; 2];
+    (scroll.range, scroll.gliding) = ([0.0; 2], 0.0);
     if let Some((row, at)) = spot {
         tx.scroll_key_to(row.clone(), *at);
     }
+}
+
+/// The longest a glide is taken to last.
+const GLIDE: f64 = 1.5;
+
+/// Lets go of the end for a jump up the chat, which would otherwise be pulled
+/// back to it as the rows it mounts take their height.
+pub fn leave_end(app: &mut App, id: &str, tx: &mut Tx) {
+    app.part_mut::<State>().scroll.gliding = tx.clock() + GLIDE;
+    tx.release_stick_bottom(key(id));
 }
 
 /// What a move of the view asks for.
@@ -105,11 +122,19 @@ pub fn moved(app: &mut App, id: &str, pos: ScrollPos, tx: &mut Tx) {
         ScrollSource::Direct | ScrollSource::Momentum | ScrollSource::EdgeReturn
     );
     let scroll = &mut app.part_mut::<State>().scroll;
-    match scroll.heard(at, max, height, by_hand) {
+    let was_up = scroll.up;
+    if by_hand {
+        scroll.gliding = 0.0;
+    }
+    match scroll.heard(at, max, height, by_hand || tx.clock() < scroll.gliding) {
         Moved::Pin => return tx.scroll_to_bottom_instant(key(id)),
         Moved::Redraw => {}
         Moved::Nothing => tx.live_only(),
     }
+    if was_up && !scroll.up {
+        let_go(app, id);
+    }
+    let scroll = &mut app.part_mut::<State>().scroll;
     if scroll.up {
         let id = id.to_string();
         tx.read_anchor(format!("{}/rows", key(&id)), move |app: &mut App, spot, tx| {
@@ -126,11 +151,33 @@ pub fn moved(app: &mut App, id: &str, pos: ScrollPos, tx: &mut Tx) {
     }
 }
 
+/// Drops the pages read above the last turns, for a chat back at its end: read
+/// back whole and left, it holds its tail again.
+fn let_go(app: &mut App, id: &str) {
+    let chat = app.store.chats.get(id);
+    let Some(from) = chat.and_then(|c| last_turns(&c.events, WINDOW_TURNS)) else {
+        return;
+    };
+    app.chats(|store| store.drop_older(id, Some(&from)));
+}
+
+/// The prompt opening the oldest of the last `turns` turns (`lastTurns`), or
+/// `None` with fewer held. A queued one opens none: it lands inside a turn.
+fn last_turns(events: &[Arc<AgentEvent>], turns: usize) -> Option<String> {
+    let opens =
+        |e: &&Arc<AgentEvent>| e.subagent.is_none() && matches!(e.payload, P::UserMessage { queued: false, .. });
+    let opening = events.iter().skip(1).rev().filter(opens).nth(turns - 1);
+    opening.map(|e| e.id.clone())
+}
+
 /// Back to the end, and following it again. At once while a turn runs: what
 /// lands meanwhile would cut a glide short of it.
 pub fn to_end(app: &mut App, id: &str, tx: &mut Tx) {
+    app.part_mut::<State>().scroll.gliding = 0.0;
     if app.store.status_of(id) == SessionStatus::InProgress {
-        app.part_mut::<State>().scroll.up = false;
+        if std::mem::take(&mut app.part_mut::<State>().scroll.up) {
+            let_go(app, id);
+        }
         tx.scroll_to_bottom_instant(key(id));
     } else {
         tx.scroll_to_bottom(key(id));
@@ -142,9 +189,12 @@ pub fn to_end(app: &mut App, id: &str, tx: &mut Tx) {
 pub fn sent(app: &mut App, id: &str, row: String, tx: &mut Tx) {
     let scroll = &mut app.part_mut::<State>().scroll;
     if scroll.sent != row {
-        scroll.sent = row;
-        scroll.up = false;
+        (scroll.sent, scroll.gliding) = (row, 0.0);
         scroll.spots.remove(id);
+        // One already at the end holds only what fills the pane.
+        if std::mem::take(&mut scroll.up) {
+            let_go(app, id);
+        }
         tx.scroll_to_bottom_instant(key(id));
     }
 }
@@ -181,7 +231,38 @@ pub fn button(app: &App, id: &str) -> Option<El> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    fn said(id: &str, queued: bool, inside: bool) -> Arc<AgentEvent> {
+        let mut event = json!({
+            "id": id, "seq": 0, "sessionId": "s", "harness": "claude_code", "ts": "2026-01-01T00:00:00Z",
+            "payload": { "type": "user_message", "text": id, "images": [], "queued": queued },
+        });
+        if inside {
+            event["subagent"] = json!({ "id": "a", "label": null });
+        }
+        Arc::new(serde_json::from_value(event).unwrap())
+    }
+
+    #[test]
+    fn the_last_turns_are_counted_by_the_prompts_opening_them() {
+        let events = [
+            said("a", false, false),
+            said("b", false, false),
+            said("held", true, false),
+            said("c", false, false),
+            said("in", false, true),
+        ];
+        assert_eq!(last_turns(&events, 1).as_deref(), Some("c"));
+        assert_eq!(
+            last_turns(&events, 2).as_deref(),
+            Some("b"),
+            "a queued prompt cuts nothing"
+        );
+        assert_eq!(last_turns(&events, 3), None, "nothing stands above the first");
+    }
 
     #[test]
     fn a_reader_near_the_end_is_kept_at_it() {

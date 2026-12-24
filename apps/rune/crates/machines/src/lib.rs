@@ -22,6 +22,6 @@ mod watches;
 
 pub use dray_core::servers::{BoatPhase, BoatStatus, LOCAL, ServerInfo, ServerKind, ServerStatus};
 pub use dray_core::ssh::{Fix, Stage};
-pub use host::{Host, MACHINES_READ, Machines, SERVER_CONNECTED, heard, start};
+pub use host::{Host, MACHINES_READ, Machines, SERVER_CONNECTED, heard, local_up, start};
 pub use net::{Failure, Net};
 pub use watches::watch_docs;

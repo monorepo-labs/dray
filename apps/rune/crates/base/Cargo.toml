@@ -24,6 +24,7 @@ ui-store.workspace = true
 ui-theme.workspace = true
 ui-turns.workspace = true
 ui-wire.workspace = true
+unicode-segmentation = "1"
 uuid.workspace = true
 
 [lints]

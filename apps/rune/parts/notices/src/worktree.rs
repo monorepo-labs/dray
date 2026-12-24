@@ -6,8 +6,8 @@ use std::collections::HashSet;
 use rune::Tx;
 use serde_json::{Value, json};
 use ui_base::dray_core::store::SessionIndexItem;
-use ui_base::store::Store;
 use ui_base::store::worktree::{Disposition, worktree_notice};
+use ui_base::store::{Flags, Store};
 use ui_base::{Action, App, Notice, NoticeKind, Page, Sound, error_text};
 
 use crate::{State, gate, push, sound};
@@ -23,13 +23,11 @@ pub fn settle(app: &mut App, session: String) {
     let was = app.store.session(&session).cloned();
     let of_a_bot = in_bot_tree(&app.store, &session);
     let was_open = app.on_screen() == Some(&session);
-    let args = json!({ "sessionId": session, "archived": true });
-    app.call("set_session_flags", args, move |app, reply, tx| {
-        match reply {
-            Err(e) => return app.act(Action::Notice(error_text(&e)), tx),
-            // The server knows no such session.
-            Ok(Value::Null) => return,
-            Ok(updated) => app.chats(|store| store.event("session_changed", &updated)),
+    let id = session.clone();
+    let settle = move |store: &mut Store, then| store.set_flags(&id, Flags::settled(true), then);
+    app.chats_then(settle, move |app, settled, tx| {
+        if !settled {
+            return;
         }
         sound::play(app, Sound::Celebration);
         if let Some(item) = &was {

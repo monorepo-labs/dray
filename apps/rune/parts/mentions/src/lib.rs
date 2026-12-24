@@ -40,7 +40,6 @@ pub(crate) struct Held {
     /// React's one composer does when it changes task.
     composers: HashMap<Composer, Typed>,
     last: Option<Composer>,
-    pub commands: listing::Commands,
     pub issues: Cache,
     pub trackers: Integrations,
     /// Each folder's GitHub repository, `None` where it has none.
@@ -141,6 +140,10 @@ impl Part for Mentions {
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         keys::escape(app, key, tx)
+    }
+
+    fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        keys::first(app, key, tx)
     }
 
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {

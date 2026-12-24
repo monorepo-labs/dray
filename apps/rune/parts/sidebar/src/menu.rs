@@ -94,15 +94,15 @@ fn confirm(menu: &str) -> Vec<Entry<App>> {
 }
 
 fn delete_session(app: &mut App, id: &str) {
-    let gone = json!({ "sessionId": id });
     let about = id.to_string();
-    app.call("delete_session", gone.clone(), move |app, reply, tx| match reply {
-        Ok(_) => {
-            app.chats(|store| store.event("session_deleted", &gone));
-            forget(app, &about);
-        }
-        Err(e) => app.act(Action::Notice(ui_base::error_text(&e)), tx),
-    });
+    app.chats_then(
+        |store, then| store.delete(id, then),
+        move |app, went, _| {
+            if went {
+                forget(app, &about);
+            }
+        },
+    );
 }
 
 /// What the row offers, worked out from where it is drawn and what it is doing.
@@ -238,8 +238,8 @@ fn targets<'a>(store: &'a Store, item: &SessionIndexItem) -> Vec<Target<'a>> {
 /// One bot is a pick already made, so it is named on the item itself.
 fn attach(app: &App, id: &str, targets: Vec<Target>) -> Option<Entry<App>> {
     let act = |bot: &Bot| {
-        let args = json!({ "sessionId": id, "bot": bot.id });
-        move |app: &mut App, _: &mut Tx| write(app, "attach_session", args.clone(), |_, _| {})
+        let (id, bot) = (id.to_string(), bot.clone());
+        move |app: &mut App, _: &mut Tx| app.chats(|store| store.attach(&id, &bot))
     };
     match &targets[..] {
         [] => None,

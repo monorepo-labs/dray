@@ -1,6 +1,6 @@
 //! The connections themselves: the core's `servers`, run on threads of their own.
 
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::time::Duration;
 
 use crate::asked;
@@ -29,7 +29,17 @@ impl Net {
     /// Connects to every remote on `DRAY_HOME`'s list and gives `wire` the way
     /// to them. What they say comes out of the wire like This Mac's own, and so
     /// does what changes about the connections.
+    ///
+    /// Again, for an app that reloads: the connections stay, and each opens
+    /// afresh, so its server says over to the new `wire` what it holds.
     pub fn start(wire: &Wire) -> Net {
+        static STARTED: OnceLock<(Net, Arc<Mutex<Wire>>)> = OnceLock::new();
+        if let Some((net, told)) = STARTED.get() {
+            *told.lock().unwrap_or_else(PoisonError::into_inner) = wire.clone();
+            net.answer_for(wire);
+            net.runtime.spawn(async { core::reconnect_servers() });
+            return net.clone();
+        }
         dray_core::install_tls();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -41,16 +51,12 @@ impl Net {
             runtime: Arc::new(runtime),
             listed: false,
         };
-        wire.reach(Arc::new(net.clone()));
-        for cmd in ANSWERED_HERE {
-            let runtime = net.runtime.handle().clone();
-            wire.answer(cmd, move |args, done| {
-                runtime.spawn(async move { done(answer(cmd, args).await) });
-            });
-        }
-        let to = wire.clone();
+        net.answer_for(wire);
+        let told = Arc::new(Mutex::new(wire.clone()));
+        let hears = told.clone();
         let spare = net.runtime.handle().clone();
         let sink = Sink::new(move |name, mut payload| {
+            let to = hears.lock().unwrap_or_else(PoisonError::into_inner).clone();
             if name != "server_event" {
                 return to.deliver(LOCAL, name, payload);
             }
@@ -75,7 +81,24 @@ impl Net {
             let _ = send.send(());
         });
         net.listed = read.recv_timeout(READ).is_ok();
+        // By a reload the list has long been read.
+        let again = Net {
+            listed: true,
+            ..net.clone()
+        };
+        let _ = STARTED.set((again, told));
         net
+    }
+
+    /// Has `wire` reach the other servers, and ask about them, through this.
+    fn answer_for(&self, wire: &Wire) {
+        wire.reach(Arc::new(self.clone()));
+        for cmd in ANSWERED_HERE {
+            let runtime = self.runtime.handle().clone();
+            wire.answer(cmd, move |args, done| {
+                runtime.spawn(async move { done(answer(cmd, args).await) });
+            });
+        }
     }
 
     /// Every saved server as this started, connected or not. `None` where they

@@ -1,6 +1,7 @@
 //! `./snap browser`
 
 use part_browser::Browser;
+use part_browser::prompts::{Ask, Asked, DialogKind, Form, Open, PermissionKind};
 use part_browser::settings::{COPY_FROM, Naming};
 use part_browser::web::{Field, Pane, Viewport, Web};
 use rune::{El, Side, TextEdit, TextStyle, Tx, col, el, row, text};
@@ -255,6 +256,53 @@ fn main() {
             );
             app.now += 3 * 60_000;
         }),
+        ("ask-alert", |app| {
+            ask(app, said(DialogKind::Alert, "Your changes were saved.", false))
+        }),
+        ("ask-confirm-again", |app| {
+            ask(
+                app,
+                said(DialogKind::Confirm, "Delete “Launch plan”? You can't undo this.", true),
+            );
+            web(app).prompts.get_mut(&1).expect("the question").form.stop = true;
+        }),
+        ("ask-prompt", |app| {
+            ask(app, said(DialogKind::Prompt, "Name this board", false));
+            let form = &mut web(app).prompts.get_mut(&1).expect("the question").form;
+            form.text = TextEdit::new("Launch plan");
+            form.text.focused = true;
+        }),
+        ("ask-long", |app| {
+            let line = "This page has a great deal to say before it lets anybody go on.\n";
+            ask(app, said(DialogKind::Confirm, &line.repeat(14), false));
+        }),
+        ("ask-leave", |app| ask(app, said(DialogKind::Leave, "", false))),
+        ("ask-password", |app| ask(app, password(false))),
+        ("ask-password-again", |app| {
+            ask(app, password(true));
+            let form = &mut web(app).prompts.get_mut(&1).expect("the question").form;
+            form.user = TextEdit::new("ada");
+            form.password = TextEdit::new("hunter2");
+        }),
+        ("ask-camera", |app| {
+            ask(
+                app,
+                Ask::Permission {
+                    origin: "http://localhost:3000".into(),
+                    kinds: vec![PermissionKind::Camera, PermissionKind::Microphone],
+                },
+            );
+        }),
+        ("ask-narrow", |app| {
+            ask(
+                app,
+                Ask::Permission {
+                    origin: "https://meet.staging.acme-internal.dev".into(),
+                    kinds: vec![PermissionKind::ClipboardRead],
+                },
+            );
+            app.stage((360.0, 480.0), |app| sheet(app, Place::View(View::Browser, ID)));
+        }),
         ("closed-pane", |app| {
             page(app, json!({}));
             app.stage((420.0, 640.0), |app| sheet(app, Place::WebPane(ID, 9)));
@@ -313,6 +361,32 @@ fn main() {
             n.confirming = Some("p-7f3a".into());
         }),
     ]);
+}
+
+/// The page with a question of its own.
+fn ask(app: &mut App, ask: Ask) {
+    page(app, json!({}));
+    let asked = Asked { id: 1, ask, live: true };
+    let form = Form::default();
+    web(app).prompts.insert(1, Open { asked, form });
+}
+
+fn said(kind: DialogKind, message: &str, repeat: bool) -> Ask {
+    Ask::Dialog {
+        kind,
+        origin: "http://localhost:3000".into(),
+        message: message.into(),
+        given: String::new(),
+        repeat,
+    }
+}
+
+fn password(again: bool) -> Ask {
+    Ask::Password {
+        host: "staging.acme.dev".into(),
+        realm: "Acme staging".into(),
+        again,
+    }
 }
 
 fn settings(app: &mut App) {

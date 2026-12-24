@@ -2,7 +2,7 @@
 
 use super::*;
 use ui_base::store::fixture::project;
-use ui_base::{Sound, fixture};
+use ui_base::{Page, Sound, fixture, json};
 
 /// What is asked of other parts: the tidying, and the sidebar's filter to follow.
 struct Tidies;
@@ -317,17 +317,6 @@ fn a_banners_click_opens_its_session_or_where_a_hidden_one_is_drawn() {
     app.answers(&[("session_index_item", json!(child))]);
     app.open("idle");
     assert_eq!(click(&mut app, "child").as_deref(), Some("site"));
-}
-
-#[test]
-fn the_later_of_two_clicks_wins() {
-    let mut app = app(&[]);
-    let slow = following(&mut app);
-    let last = following(&mut app);
-    slow(&mut app, ("idle".into(), None), &mut tx());
-    assert_eq!(app.on_screen(), None, "its lookup answered last");
-    last(&mut app, ("site".into(), None), &mut tx());
-    assert_eq!(app.on_screen(), Some("site"));
 }
 
 #[test]

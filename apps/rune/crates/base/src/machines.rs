@@ -87,8 +87,9 @@ impl App {
     pub(crate) fn start_machines(&mut self) {
         let remembered = self.prefs.get(ui_machines::links::REMEMBERED).cloned();
         self.machines.links.recall(remembered.as_ref());
-        if let Some(saved) = self.net.as_ref().and_then(Net::saved) {
-            self.name_servers(saved);
+        match self.net.as_ref().map(Net::saved) {
+            Some(Some(saved)) => self.name_servers(saved),
+            unread => self.store.servers.unsure = unread.is_some(),
         }
         ui_machines::start(self);
         kept::load(self, |app| {
@@ -101,11 +102,11 @@ impl App {
     fn name_servers(&mut self, saved: Vec<ServerInfo>) {
         let servers = &mut self.machines.servers;
         (servers.list, servers.listed) = (saved, true);
-        self.listed();
+        self.servers_listed();
     }
 
     /// The list of servers moved: whoever keeps a copy of it is told.
-    fn listed(&mut self) {
+    fn servers_listed(&mut self) {
         self.list_servers();
         self.show_kept();
         let list = &self.machines.servers.list;
@@ -129,7 +130,7 @@ impl App {
         }
         ui_machines::heard(self, server, name, &mut payload);
         if listing {
-            self.listed();
+            self.servers_listed();
         }
         if server == LOCAL && ["network_changed", "local_server_changed", "held_flags_changed"].contains(&name) {
             self.store.list_version += 1;

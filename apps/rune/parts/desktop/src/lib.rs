@@ -138,6 +138,17 @@ impl Part for Desktop {
         viewing::watch(place::restore(host, app), app)
     }
 
+    /// The window is the one it was, and nothing says these again.
+    fn reloaded(&self, before: &mut App, app: &mut App) {
+        let was = std::mem::take(before.part_mut::<State>());
+        *app.part_mut::<State>() = State {
+            window: was.window,
+            attention: was.attention,
+            place: was.place,
+            ..State::default()
+        };
+    }
+
     fn frame(&self, _: f64, app: &mut App, _: &mut Tx) -> bool {
         attention::count(app);
         viewing::show(app);

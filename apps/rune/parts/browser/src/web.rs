@@ -16,6 +16,8 @@ use serde_json::Value;
 
 use crate::address::{Visit, host_of, loopback, matching};
 use crate::icons::Icons;
+use crate::page_menu;
+use crate::prompts::Prompts;
 
 /// One page, as `browser_tabs` carries it.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -304,6 +306,11 @@ pub struct Web {
     pub asked: HashMap<(String, i64), Ask>,
     /// The session to show the Browser view of, once the page a link opened is there.
     pub wanted: Option<String>,
+    /// What each tab's page is asking the reader.
+    pub prompts: Prompts,
+    pub page_menu: Option<page_menu::Asked>,
+    /// Where a field's keys go once its question is gone.
+    pub nowhere: TextEdit,
     /// How wide the download's bar has to fill.
     pub download: f32,
     /// How many times the profiles have been told, not asked for.
@@ -550,6 +557,12 @@ impl Web {
         self.recording.get(session).copied()
     }
 
+    /// Every tab being recorded, as the engine numbers them.
+    pub fn recorded_tabs(&self) -> Vec<i32> {
+        let tabs = self.recording.values().map(|(tab, _)| *tab);
+        tabs.filter_map(|tab| i32::try_from(tab).ok()).collect()
+    }
+
     pub fn recording_any(&self) -> bool {
         !self.recording.is_empty()
     }
@@ -595,6 +608,11 @@ impl Web {
     /// The sentence for a tab the agent is driving.
     pub fn driven(&self, tab: i64) -> Option<&str> {
         self.driven.get(&tab).map(|d| d.doing.as_str())
+    }
+
+    /// Whether a verb runs on the tab now. [`Self::driven`] outlasts it.
+    pub fn driving(&self, tab: i64) -> bool {
+        self.driven.get(&tab).is_some_and(|d| !d.runs.is_empty())
     }
 
     /// Lets go of the marks whose time is up, and says when the next one's is.

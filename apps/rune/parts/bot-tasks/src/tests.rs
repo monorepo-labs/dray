@@ -249,14 +249,17 @@ fn a_refused_merge_says_so_and_settles_nothing() {
 fn a_tree_that_would_not_go_is_said_and_asked_again() {
     let (mut app, _) = app(&ready());
     let asked = answers(&mut app, &[("remove_session_worktree", Err(json!("It has changes")))]);
+    // Taken first: once settled it is in another list.
+    let what = [(); 2].map(|_| row::Settling::of(app.store.session("t").unwrap()));
     let mut rt = drive(app, tab);
-    rt.update(|app, _| row::settle(app, "t"));
+    let [first, second] = what;
+    rt.update(|app, _| row::set_archived(app, first));
     let notices = |rt: &Runtime<App>| {
         let said = |a: &Action| matches!(a, Action::Notice(why) if why == "Worktree cleanup failed: t: It has changes");
         heard(rt).iter().filter(|a| said(a)).count()
     };
     assert_eq!(notices(&rt), 1);
-    rt.update(|app, _| row::settle(app, "t"));
+    rt.update(|app, _| row::set_archived(app, second));
     assert_eq!((notices(&rt), cmds(&asked).len()), (2, 4));
 }
 
@@ -264,8 +267,9 @@ fn a_tree_that_would_not_go_is_said_and_asked_again() {
 #[test]
 fn a_tree_already_going_is_not_asked_twice() {
     let (mut app, asked) = app(&ready());
-    row::settle(&mut app, "t");
-    row::settle(&mut app, "t");
+    for what in [(); 2].map(|_| row::Settling::of(app.store.session("t").unwrap())) {
+        row::set_archived(&mut app, what);
+    }
     let trees = cmds(&asked).iter().filter(|c| *c == "remove_session_worktree").count();
     assert_eq!(trees, 1);
 }
@@ -298,6 +302,8 @@ fn a_task_already_filed_as_settled_still_loses_its_tree() {
 #[test]
 fn a_merge_moves_the_reader_nowhere() {
     let (mut app, _) = app(&ready());
+    // One it can't find at all takes the reader off it.
+    answers(&mut app, &[("get_session_by_id", Err(json!("not read")))]);
     (app.nav.page, app.nav.session) = (Page::Task, Some("t".into()));
     row::settle(&mut app, "t");
     assert_eq!((app.nav.page, app.nav.session.as_deref()), (Page::Task, Some("t")));
@@ -410,7 +416,8 @@ fn the_menu_flags_a_task() {
         pick(&mut rt, name);
         let mut want = want;
         want["sessionId"] = json!("t");
-        let sent = asked.lock().unwrap()[0].clone();
+        let mut sent = asked.lock().unwrap()[0].clone();
+        sent.1.as_object_mut().unwrap().retain(|_, v| !v.is_null());
         assert_eq!(sent, ("set_session_flags".into(), want), "{name}");
         assert!(rt.state.menu.is_none());
     }
@@ -654,13 +661,13 @@ fn a_task_left_only_serving_shows_its_port_until_its_tasks_move() {
     hear(&mut app, tasks(running.clone()));
     assert!(crew(&app, BOT)[0].background);
     let serving = json!({ "sessionId": "t", "ports": [5173, 5174] });
-    BotTasks.event("session_serving", &serving, &mut app, &mut Tx::default());
+    app.store.event("session_serving", &serving);
     let row = &crew(&app, BOT)[0];
     assert_eq!((&row.serving[..], row.background), (&[5173, 5174][..], false));
-    hear(&mut app, tasks(running));
+    hear(&mut app, tasks(running.clone()));
     assert!(crew(&app, BOT)[0].serving.is_empty());
-    let live = json!({ "serving": [{ "sessionId": "t", "ports": [8080] }] });
-    BotTasks.event("live_state", &live, &mut app, &mut Tx::default());
+    let live = json!({ "tasks": [tasks(running)], "serving": [{ "sessionId": "t", "ports": [8080] }] });
+    app.store.event("live_state", &live);
     assert_eq!(crew(&app, BOT)[0].serving, [8080]);
 }
 

@@ -2,12 +2,14 @@ use std::path::PathBuf;
 use std::sync::{LazyLock, OnceLock};
 
 use dray_core::store::home_override;
-use rune::{App as Host, AppSpec, Cx, El, FontSmoothing, SystemMaterial, Titlebar, Tx, WindowPointerKind, col, el};
+use rune::{
+    App as Host, AppSpec, Cx, El, Env, FontSmoothing, Runtime, SystemMaterial, Titlebar, Tx, WindowPointerKind, col, el,
+};
 use ui_store::Store;
 use ui_theme::{fade, shell};
 
-use crate::listener::hearing;
-use crate::{Action, App, Cover, Part, Place, Prefs, WindowFacts, holiday};
+use crate::listener::{Heard, hearing};
+use crate::{Action, App, Cover, Part, Place, Prefs, WindowFacts, crash, holiday};
 
 pub(crate) const FONTS: &[&[u8]] = &[
     include_bytes!("../assets/Geist-Variable.ttf"),
@@ -33,9 +35,21 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
 /// It hears keys ahead of whatever has focus.
 pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
     let host = hearing(Host::new(spec))
-        // Recording a digit row listens for modifiers held on their own.
-        .modifier_keys()
-        .on_key_capture(|app, key, tx| app.key_first(key, tx));
+        .on_key_capture(|app, key, tx| app.capture(key, tx))
+        .on_modifiers(|app, held, tx| {
+            app.hover_mods(crate::hover::is_mod(held));
+            app.heard(Heard::Mods(held), tx);
+            app.modifiers(held, tx);
+        })
+        .capture_panic_location(true)
+        .recover_panics_with(|app, _, cx| {
+            if app.crashed {
+                crash::screen(app, cx)
+            } else {
+                view(app, cx)
+            }
+        })
+        .on_panic(crash::caught);
     if cfg!(target_os = "macos") {
         host.font_smoothing(FontSmoothing::Off)
     } else {
@@ -47,15 +61,18 @@ pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
 fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
     // What faces and orbs move on. It changes no state, so no view is rebuilt.
     ui_faces::tick(clock, tx);
-    app.tick_chats(clock, tx) | app.frame(clock, tx) | app.poll(clock, tx)
+    app.tick_chats(clock, tx) | app.settle(clock, tx)
 }
 
 /// The whole window with nothing on screen, for tests: `click`, `key`, `frame` and
 /// `window_focus` reach the app as they would in a real one.
-pub fn offscreen(app: App) -> rune::Runtime<App> {
-    let mut window = rune::Runtime::new(app, view, OPENING, rune::Env::default());
-    window.on_key = Some(|app, key, tx| app.key(key, tx));
-    window.poll = Some(poll);
+pub fn offscreen(app: App) -> Runtime<App> {
+    headless(app, OPENING, Env::default())
+}
+
+pub(crate) fn headless(app: App, size: (f32, f32), env: Env) -> Runtime<App> {
+    let mut window = host(spec(App::bare)).headless_runtime(size, env);
+    window.state = app;
     window
 }
 
@@ -79,8 +96,7 @@ pub fn run(parts: &'static [&'static dyn Part]) {
         )
         .on_quit(|app, _| app.quit());
     let prefs = Prefs::load(home().join("rune-ui.json"));
-    let mut app = App::live(parts, prefs, &host);
-    holiday::check(&mut app);
+    let mut app = App::live(parts, prefs, host.handle(), 0);
     let mut host = app.window_hooks(host);
     // Rune keeps one of these, and a part may have hooked it already.
     let mut ready = host.on_ready.take();
@@ -165,10 +181,15 @@ fn page(app: &App) -> El {
         .children(settings.map(|e| layer("settings", e)))
 }
 
-pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
+/// Draws at the reader's zoom.
+pub(crate) fn size(app: &App, cx: &mut Cx<App>) {
     let zoom = app.zoom() as f32;
     cx.zoom(zoom);
     cx.titlebar_height(shell::TITLEBAR * zoom);
+}
+
+pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
+    size(app, cx);
     app.window.set(WindowFacts {
         size: app.stage.map_or_else(|| cx.window_size(), |(size, _)| size),
         maximized: cx.is_maximized(),
@@ -211,11 +232,16 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
     };
     // After the body, so what a part floats from here lands over what the screen
     // floats. Under a page none of it can be seen or pressed, so it is not drawn.
-    let over = if cover.is_none() {
+    // Under a veil it stays, or a dialog left open would start over once it lifts.
+    let floats = cover <= Some(Cover::Veil);
+    let mut over = if floats {
         app.draw_all(Place::Overlay)
     } else {
         Vec::new()
     };
+    if cover.is_none() {
+        over.extend(app.draw_all(Place::Top));
+    }
     let (body, over) = match app.stage {
         Some(_) => (body.map(|stage| stage.children(over)), Vec::new()),
         None => (body, over),
@@ -247,9 +273,16 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
     let page = if cover.is_none() || app.stage.is_some() {
         page.children(body).children(over).children(layer).child(confetti)
     } else {
+        // Taken again: what the page floats was put up while it was being drawn.
         let covers = app.draw_covers();
-        // What a page floats, a dialog of onboarding's, lies over it.
-        page.children(body).children(covers).children(app.take_layer())
+        let under = floats.then_some(layer).into_iter().flatten();
+        let top = if floats { app.draw_all(Place::Top) } else { Vec::new() };
+        page.children(body)
+            .children(over)
+            .children(under)
+            .children(covers)
+            .children(top)
+            .children(app.take_layer())
     };
     let window = el()
         .key("window")
@@ -267,8 +300,6 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
 
 #[cfg(test)]
 mod tests {
-    use rune::{Env, Runtime};
-
     use super::*;
     use crate::Page;
 
@@ -449,16 +480,12 @@ mod tests {
         static PARTS: &[&dyn Part] = &[&Hears("app", false), &Hears("page", true)];
         let mut rt = offscreen(App::with_parts(PARTS));
         for page in [Page::NewTask, Page::Settings] {
-            rt.update(move |app, tx| {
-                app.nav.page = page;
-                app.key_first(
-                    &rune::KeyEvent {
-                        key: rune::Key::Escape,
-                        mods: Default::default(),
-                    },
-                    tx,
-                );
+            rt.update(move |app, _| app.nav.page = page);
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Escape,
+                mods: Default::default(),
             });
+            rt.frame(0.0);
         }
         assert_eq!(*HEARD.lock().unwrap(), ["app", "page", "page"]);
     }

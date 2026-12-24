@@ -7,6 +7,7 @@ use ui_base::kit::{At, Entry, Item, Menu};
 use ui_base::{Action, App, Page, Value, json};
 
 use crate::{State, row, state};
+use ui_base::store::Store;
 use ui_base::store::crew::CrewRow;
 
 pub fn id(session: &str) -> String {
@@ -160,10 +161,11 @@ fn fork(app: &mut App, id: &str, worktree: bool) {
 }
 
 pub fn delete(app: &mut App, id: String) {
-    let args = json!({ "sessionId": id });
-    crate::ask(app, "delete_session", args, move |app, _, tx| {
+    let gone = id.clone();
+    let delete = move |store: &mut Store, then| store.delete(&gone, then);
+    app.chats_then(delete, move |app, went, tx| {
         // The reader may have opened it while it was going.
-        if app.nav.session.as_ref() == Some(&id) {
+        if went && app.nav.session.as_ref() == Some(&id) {
             app.nav.session = None;
             app.act(Action::Go(Page::NewTask), tx);
         }

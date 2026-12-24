@@ -8,6 +8,7 @@ use ui_base::kit::{self, At, Button, Item, Look, Menu, Size, Variant, grow};
 use ui_base::{App, fade, radius, type_};
 use ui_settings_rows::{CardRow, card, own_title};
 use ui_signin::failure::failure_line;
+use ui_vault::secret_field;
 
 use crate::dialogs;
 use crate::model;
@@ -212,9 +213,15 @@ fn env_row(look: &Look, page: &Page, var: &EnvRow) -> El {
     let masked = if var.saved && !visible { MASK } else { "" };
     let said = if named.is_empty() { "Value" } else { named }.to_string();
     let value = kit::input(look, &format!("bases/env/{id}/value"), &var.value, masked, |e| {
-        e.label(said)
+        let field = e
+            .label(said)
             .on_edit_opt(move |app: &mut App| Some(&mut bases(app).page.as_mut()?.var(id)?.value))
-            .on_input_change(on_page(move |p| p.typed_var(id)))
+            .on_input_change(on_page(move |p| p.typed_var(id)));
+        if var.saved && !visible {
+            secret_field(&format!("bases/env/{id}/value/text"), field)
+        } else {
+            field
+        }
     });
     let mut value = on_card(look, value).grow(1.0).min_w(0.0);
     if var.saved {

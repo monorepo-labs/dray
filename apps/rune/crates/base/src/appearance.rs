@@ -130,7 +130,7 @@ mod tests {
             key: Key::Command(c),
             mods,
         };
-        assert!(app.key(&key, &mut Tx::default()), "nobody took {c}");
+        assert!(app.capture(&key, &mut Tx::default()), "nobody took {c}");
     }
 
     #[test]
