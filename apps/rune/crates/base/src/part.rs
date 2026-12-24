@@ -6,6 +6,7 @@ use dray_core::harness::Harness;
 use dray_core::issues::{Issue, IssueRef, IssueTracker};
 use dray_core::models::{Effort, ModelId};
 use dray_core::org_link::LinkedOrg;
+use dray_core::projects::Project;
 use dray_core::store::SessionIndexItem;
 use rune::{App as Host, El, KeyEvent, Mods, Tx};
 use serde_json::Value;
@@ -208,6 +209,10 @@ pub enum Place<'a> {
     /// A model picker over a pick that is no session's, on the server its task
     /// would run on. It answers with [`Action::PickStartModel`].
     StartModel(&'a ModelPick, &'a str),
+    /// A machine picker over a repo's `checkouts`, for a task that is not the
+    /// new-task page's, and the one it would run in. Nothing where there is no
+    /// choice to name. It answers with [`Action::PickStartMachine`].
+    StartMachine(&'a [Project], &'a str),
     /// A bot's subagents and background tasks, under its task list.
     BotRuns(&'a str),
     /// The agent, model, effort and speed a composer sends on, right after its `+`.
@@ -535,6 +540,8 @@ pub enum Action {
     /// The comments now ticked in a [`Place::PullBody`], by key.
     PickComments(Vec<String>),
     PickStartModel(ModelPick),
+    /// The checkout picked in a [`Place::StartMachine`], by its path.
+    PickStartMachine(String),
     /// Read again what that tab of the panel shows, for the session on screen or
     /// the row a page has open.
     RefreshPanel(PanelTab),
