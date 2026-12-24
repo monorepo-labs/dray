@@ -311,11 +311,12 @@ fn connect(app: &mut App, job: Job) {
     });
 }
 
-/// The link is back, and the row this waits on may have come up without it.
+/// The link is back. The rows heard before it dropped say nothing now, and the
+/// one this waits on may have come up without it.
 pub fn reconnected(app: &mut App) {
     let state = app.part_mut::<State>();
+    state.servers = None;
     if matches!(&state.setup, Some(s) if matches!(s.step, Step::Connecting(Some(_)))) {
-        state.servers = None;
         follow(app);
     }
 }

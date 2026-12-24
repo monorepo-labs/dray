@@ -4,7 +4,7 @@
 
 use rune::{col, text};
 use ui_base::kit::{Button, Dialog, Layer, Variant};
-use ui_base::{App, error_text, json, radius, type_};
+use ui_base::{App, Reply, error_text, json, radius, type_};
 use ui_settings_rows::command_chip;
 
 use crate::wire::HostKey;
@@ -23,8 +23,8 @@ pub enum Then {
 }
 
 pub struct Trust {
-    /// Which question this is, so a late refusal is not put on the next.
-    run: u64,
+    /// Which question this is, so a late answer is not taken for the next one's.
+    pub run: u64,
     pub line: String,
     pub key: HostKey,
     pub then: Then,
@@ -54,29 +54,33 @@ pub fn trust(app: &mut App) {
     let args = json!({ "line": trust.line, "fingerprint": trust.key.fingerprint });
     let (run, then) = (trust.run, trust.then.clone());
     app.call("trust_host_key", args, move |app, reply, _| {
-        let trust = &mut app.part_mut::<State>().trust;
-        match reply {
-            Err(e) => {
-                if let Some(trust) = trust.as_mut().filter(|t| t.run == run) {
-                    trust.busy = false;
-                    trust.error = Some(error_text(&e));
-                }
-            }
-            // Cancelled while it was saving, it goes on all the same, as React's does:
-            // the key is filed by then.
-            Ok(_) => {
-                *trust = None;
-                match then {
-                    Then::Add(attempt) => add::run(app, attempt),
-                    Then::Connect(id) => app.call("set_server_on", json!({ "id": id, "on": true }), |_, reply, _| {
-                        if let Err(e) = reply {
-                            log::warn!("set_server_on: {}", error_text(&e));
-                        }
-                    }),
-                }
-            }
-        }
+        answered(app, run, then, reply)
     });
+}
+
+/// Cancelled while the key was saving, it goes on all the same, as React's
+/// does: the key is filed by then. Another question may be up, and it stays.
+pub fn answered(app: &mut App, run: u64, then: Then, reply: Reply) {
+    let trust = &mut app.part_mut::<State>().trust;
+    let own = trust.as_mut().filter(|t| t.run == run);
+    if let Err(e) = reply {
+        if let Some(trust) = own {
+            trust.busy = false;
+            trust.error = Some(error_text(&e));
+        }
+        return;
+    }
+    if own.is_some() {
+        *trust = None;
+    }
+    match then {
+        Then::Add(attempt) => add::run(app, attempt),
+        Then::Connect(id) => app.call("set_server_on", json!({ "id": id, "on": true }), |_, reply, _| {
+            if let Err(e) = reply {
+                log::warn!("set_server_on: {}", error_text(&e));
+            }
+        }),
+    }
 }
 
 pub fn view(app: &App, layer: &mut Layer) {

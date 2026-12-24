@@ -8,7 +8,7 @@ use ui_settings_rows::{header_action, header_lead};
 
 use crate::host_key::Then;
 use crate::setup::{Connect, Step};
-use crate::{AddServer, State, add, scene, setup};
+use crate::{AddServer, State, add, host_key, scene, setup};
 
 const LINE: &str = "ssh root@203.0.113.7";
 
@@ -414,6 +414,40 @@ fn an_install_connects_and_ends_on_the_logins() {
 }
 
 #[test]
+fn a_late_answer_about_one_key_leaves_the_next_question_up() {
+    let mut app = app(&[]);
+    let calls = scene::replies(&mut app, &[("set_server_on", Ok(Value::Null))]);
+    let fix = trust_host().unwrap_err()["fix"].clone();
+    let about = |id: &str| ServerAsk::Trust {
+        id: id.into(),
+        line: LINE.into(),
+        fix: fix.clone(),
+    };
+    ask(&mut app, about("a"));
+    let first = app.part_mut::<State>().trust.take().unwrap();
+    ask(&mut app, about("b"));
+    host_key::answered(&mut app, first.run, first.then, Ok(Value::Null));
+    assert_eq!(sent(&calls, "set_server_on"), [json!({ "id": "a", "on": true })]);
+    let next = app.part_mut::<State>().trust.as_ref().expect("the second question");
+    assert!(matches!(&next.then, Then::Connect(id) if id == "b"));
+}
+
+#[test]
+fn rows_heard_before_the_link_dropped_are_read_again() {
+    let mut app = app(&[
+        ("survey_server", survey(true, true, None)),
+        ("install_on_server", Ok(Value::Null)),
+        ("set_server_on", Ok(Value::Null)),
+        ("list_servers", Ok(up("connecting"))),
+    ]);
+    scene::hears(&mut app, "servers_changed", up("connected"));
+    AddServer.connected(&mut app);
+    ask(&mut app, set_up());
+    scene::install(&mut app);
+    assert_eq!(step(&mut app), Step::Connecting(Some("vps1".into())));
+}
+
+#[test]
 fn a_server_already_up_is_not_waited_on() {
     let mut app = app(&[
         ("survey_server", survey(true, true, None)),
@@ -536,6 +570,27 @@ fn a_press_and_the_guide_go_with_the_need_they_were_for() {
     needs(&mut rt, None);
     needs(&mut rt, Some(start));
     assert!(rt.state.part_mut::<State>().presses.is_empty());
+}
+
+#[test]
+fn a_pasted_connect_line_fills_both_fields_and_return_adds_it() {
+    let mut app = app(&[]);
+    let calls = scene::replies(&mut app, &[("add_server", Err(json!("no")))]);
+    ask(&mut app, ServerAsk::Add(vec![]));
+    app.stage((600.0, 600.0), |_| el());
+    let mut rt = ui_base::offscreen(app);
+    wait(&mut rt);
+    click(&mut rt, "add-server/other");
+    let token = "0a".repeat(32);
+    rt.paste(format!("wss://m7q2 {token}"));
+    wait(&mut rt);
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    wait(&mut rt);
+    let args = json!({ "url": "wss://m7q2", "token": token, "name": null });
+    assert_eq!(sent(&calls, "add_server"), [args]);
 }
 
 /// Stands for the accounts job, one agent's form up or not.

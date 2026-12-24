@@ -370,8 +370,9 @@ fn split(app: &mut App) {
     let (url, Some(token)) = split_connect_line(&add.url.text) else {
         return;
     };
-    let (url, token) = (TextEdit::new(url), TextEdit::new(token));
-    add.url = url;
+    let (url, token) = (url.to_string(), TextEdit::new(token));
+    // In place, or the caret leaves the field and Return adds nothing.
+    add.url.amend_text(url);
     add.token = token;
 }
 
