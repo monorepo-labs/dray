@@ -1,8 +1,8 @@
-use rune::{El, Side, TextStyle, Tx, icon, row, text};
+use rune::{El, Side, TextStyle, Tx, el, icon, row, text};
 use serde_json::json;
 use ui_base::icons::{dray, lucide};
-use ui_base::kit::{At, Button, Entry, Item, Menu, Size, Variant, spinner};
-use ui_base::{App, error_text, type_};
+use ui_base::kit::{self, At, Button, Entry, Item, Menu, Size, Variant, spinner};
+use ui_base::{App, error_text, fade, type_};
 use ui_open_with::{Kind, OPEN_FILE_KEY, app_icon, file_opener_choices, pick_file_opener};
 use ui_settings_rows::{CancelOrConfirm, SettingRow, card as rows_card};
 
@@ -83,23 +83,25 @@ fn open_files_row(app: &App) -> El {
         let mut last = None;
         for a in &choices {
             if last.is_some_and(|kind| kind != a.kind) {
-                entries.push(Entry::Dotted);
+                let rule = kit::dotted(fade(look.c.border, 0.8));
+                entries.push(Entry::El(el().mx(8.0).my(4.0).role("separator").child(rule)));
             }
             last = Some(a.kind);
             let path = a.path.clone();
             let mut item = Item::new(a.name.as_str())
-                .leading(app_icon(a, 16.0, ink))
+                .lead(app_icon(a, 16.0, ink))
                 .pointer()
                 .on_select(move |app: &mut App, _| app.prefs.set(OPEN_FILE_KEY, path.as_str()));
             if pick.is_some_and(|p| p.path == a.path) {
-                item = item.trailing(icon(&lucide::CHECK, 14.0).color(look.var("--popover-foreground")));
+                item = item.trail(icon(&lucide::CHECK, 14.0).color(look.var("--popover-foreground")));
             }
             entries.push(item.into());
         }
         app.float(|layer| {
             Menu::new(format!("{MENU}/menu"), open.at.clone(), entries)
                 .align_end()
-                .hug()
+                .auto_width()
+                .min_width(0.0)
                 .build(look, layer, |app, _| app.menu = None)
         });
     }

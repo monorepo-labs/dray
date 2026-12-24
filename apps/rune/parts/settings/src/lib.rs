@@ -116,6 +116,8 @@ fn pick(app: &mut App, route: &'static str) {
     if app.nav.settings.replace(route) == Some(route) {
         return;
     }
+    // One left open under the page would float over it.
+    app.menu = None;
     let state = app.part_mut::<State>();
     state.channel = None;
     state.analytics = None;

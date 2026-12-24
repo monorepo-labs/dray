@@ -16,6 +16,9 @@ use crate::{App, Part};
 /// A name, and what puts the app in the state to draw.
 pub type Scene = (&'static str, fn(&mut App));
 
+/// A reply that never lands, for what the wait for one looks like.
+pub const WAITING: Reply = Err(Value::Null);
+
 /// Runs Rune's snapshot tool over `scenes`. `DRAY_UI_MODE=light` and
 /// `DRAY_UI_THEME=gruvbox` draw them in another look.
 pub fn run(scenes: &'static [Scene]) {
@@ -59,11 +62,17 @@ impl App {
 
     /// What the server answers each command with. One missing fails, naming itself.
     pub fn answers(&mut self, answers: &[(&str, Value)]) {
-        let answer = |v: &Value| {
-            let v = v.clone();
-            Arc::new(move |_: &Value| Reply::Ok(v.clone())) as ui_wire::Answer
+        let own: Vec<_> = answers.iter().map(|(cmd, v)| (*cmd, Reply::Ok(v.clone()))).collect();
+        self.replies(&own);
+    }
+
+    /// [`App::answers`] where some are refusals, or [`WAITING`] for good.
+    pub fn replies(&mut self, replies: &[(&str, Reply)]) {
+        let answer = |reply: &Reply| {
+            let reply = reply.clone();
+            Arc::new(move |_: &Value| reply.clone()) as ui_wire::Answer
         };
-        let map: HashMap<_, _> = answers.iter().map(|(cmd, v)| (cmd.to_string(), answer(v))).collect();
+        let map: HashMap<_, _> = replies.iter().map(|(cmd, r)| (cmd.to_string(), answer(r))).collect();
         self.fixture_wire(Wire::fixture(map));
     }
 

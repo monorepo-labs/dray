@@ -132,20 +132,23 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         reduced_motion: cx.system_reduced_motion(),
         software: draws_in_software(cx),
         scale: cx.env().scale,
+        focused: cx.window_focused(),
     });
     // A focused field that goes takes its focus with it, as in a browser. Rune
     // would pass it to the next control, and the rest of a passphrase with it.
     cx.no_focus_rescue();
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));
+    // `* { outline-ring/50 }`, for whatever sets no ring of its own.
+    cx.focus_ring(3.0, 0.0, fade(look.c.ring, 0.5));
+    // Enter presses a focused control, as it does any `<button>`.
+    cx.press_on_return();
     // Tab stops at every button, as in the React app. A click focuses one too,
     // but for WebKit on a Mac, where Return must still reach a waiting card.
     cx.web_focus();
     if cfg!(target_os = "macos") {
         cx.keyboard_focus_only();
     }
-    // `* { outline-ring/50 }`, for whatever sets no ring of its own.
-    cx.focus_ring(3.0, 0.0, fade(look.c.ring, 0.5));
     let cover = app.cover();
     // Under a page nothing that floats can be seen or pressed, so it is not drawn.
     let over = if cover.is_none() {
@@ -189,21 +192,21 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         .w_full()
         .h_full()
         .fill(look.window())
-        .color(look.c.foreground)
-        .children(body);
+        .color(look.c.foreground);
+    let confetti = ui_kit::confetti_layer(cx.is_reduced_motion());
     let page = if cover.is_none() || app.stage.is_some() {
-        page.children(over).children(layer)
+        page.children(body).children(over).children(layer).child(confetti)
     } else {
-        page.children(app.draw_covers())
+        page.children(body).children(app.draw_covers())
     };
-    el().key("window")
+    let window = el()
+        .key("window")
         .w_full()
         .h_full()
         .children(material)
         .child(dress)
-        .child(page)
-        // Only the outermost element hears it.
-        .on_window_focus(|app: &mut App, focused, tx| app.window_focus(focused, tx))
+        .child(page);
+    ui_kit::menus_close_on_blur(window, App::window_focus)
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{Button, Look, Size, Variant, spinner, switch};
+use ui_base::store::LOCAL;
 use ui_base::{Action, App, ManualCheck, UpdateStatus, Updater, error_text, radius, type_};
 use ui_settings_rows::{CancelOrConfirm, IconTile, LinkRow, Section, SettingRow, card, note, notes};
 
@@ -146,7 +147,8 @@ fn updates_row(app: &App) -> El {
 fn turn_running(app: &App) -> bool {
     let store = &app.store;
     let held = store.sessions.iter().chain(store.settled.iter().flatten());
-    held.into_iter().any(|i| store.status(i) == SessionStatus::InProgress)
+    held.into_iter()
+        .any(|i| store.status(i) == SessionStatus::InProgress && store.server_of(&i.session_id) == LOCAL)
 }
 
 /// The switch only asks: the app starts fetching another build on its own once it moves.

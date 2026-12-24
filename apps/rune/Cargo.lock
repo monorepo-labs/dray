@@ -2378,6 +2378,7 @@ dependencies = [
 name = "part-media"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "rune",
  "serde_json",
  "ui-base",
@@ -2441,16 +2442,24 @@ dependencies = [
 name = "part-pr-panel"
 version = "0.1.0"
 dependencies = [
+ "dray",
+ "dray-proto",
+ "log",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-markdown",
+ "ui-prs",
 ]
 
 [[package]]
 name = "part-pulls"
 version = "0.1.0"
 dependencies = [
+ "log",
+ "regex",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
 ]
@@ -2471,6 +2480,7 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-markdown",
 ]
 
 [[package]]
@@ -2619,7 +2629,10 @@ dependencies = [
 name = "part-tracker-settings"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
 ]
@@ -4653,6 +4666,7 @@ dependencies = [
  "rune",
  "serde",
  "serde_json",
+ "ui-cloud",
  "ui-faces",
  "ui-icons",
  "ui-kit",
@@ -4666,6 +4680,17 @@ dependencies = [
 [[package]]
 name = "ui-cloud"
 version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dray",
+ "futures",
+ "log",
+ "serde",
+ "serde_json",
+ "tokio",
+ "ui-wire",
+ "uuid",
+]
 
 [[package]]
 name = "ui-code"
@@ -4707,6 +4732,7 @@ version = "0.1.0"
 dependencies = [
  "rune",
  "rune-kit-core",
+ "ui-base",
  "ui-icons",
  "ui-theme",
 ]

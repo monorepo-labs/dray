@@ -3,7 +3,7 @@ use std::time::Duration;
 use rune::{Cursor, El, HasPopup, Key, KeyEvent, Side, Tx, el, icon, row, text};
 use ui_base::icons::lucide;
 use ui_base::kit::{self, At, Entry, Item, Menu};
-use ui_base::{App, radius, type_};
+use ui_base::{App, fade, radius, type_};
 
 use crate::apps::OpenWith;
 use crate::launch::{native, open_with};
@@ -165,7 +165,7 @@ fn split(
         let menu = Menu::new(menu, shown.at.clone(), entries)
             .width(176.0)
             .align_end()
-            .drop_focus();
+            .no_focus_return();
         app.float(|layer| menu.build(look, layer, |app: &mut App, _| app.menu = None));
     }
 
@@ -180,20 +180,24 @@ fn split(
 
 fn entries(app: &App, choices: Vec<&ExternalApp>, pick: &ExternalApp, opener: &'static Opener) -> Vec<Entry<App>> {
     let ink = app.look().var("--popover-foreground");
+    let rule = fade(app.look().c.border, 0.8);
     let mut entries = Vec::new();
     let mut last = None;
     for choice in choices {
         if last.is_some_and(|kind| kind != choice.kind) {
-            entries.push(Entry::Dotted);
+            entries.push(Entry::El(
+                el().mx(8.0).my(4.0).role("separator").child(kit::dotted(rule)),
+            ));
         }
         last = Some(choice.kind);
         let path = choice.path.clone();
         let mut item = Item::new(&choice.name)
-            .leading(app_icon(choice, 16.0, ink))
+            .lead(app_icon(choice, 16.0, ink))
+            .truncate()
             .pointer()
             .on_select(move |app: &mut App, _| app.prefs.set(opener.key, path.as_str()));
         if choice.path == pick.path {
-            item = item.trailing(icon(&lucide::CHECK, 14.0).color(ink));
+            item = item.trail(icon(&lucide::CHECK, 14.0).color(ink));
         }
         entries.push(item.into());
     }
