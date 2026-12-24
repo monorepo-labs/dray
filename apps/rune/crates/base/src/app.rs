@@ -339,6 +339,8 @@ impl App {
             }
             Action::OpenSettings(tab) => self.nav.settings = Some(tab),
             Action::OpenFile { .. } => self.nav.view = View::Files,
+            // Told rather than asked: nobody has to care.
+            Action::FileRead { .. } | Action::TabClosed { .. } => {}
             Action::Lies(..) | Action::PagePointer(_) | Action::WindowShown(_) => {}
             Action::Quit => tx.quit(),
             action => log::debug!("nobody took {action:?}"),

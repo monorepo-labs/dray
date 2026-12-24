@@ -45,6 +45,11 @@ pub fn plain(look: &Theme) -> Color {
     Color::srgb(if look.dark { 0xfafafa } else { 0x0a0a0a })
 }
 
+/// What code sits on: the theme's own ground, which is not the app's.
+pub fn ground(look: &Theme) -> Color {
+    Color::srgb(if look.dark { 0x0a0a0a } else { 0xffffff })
+}
+
 /// A diff's rows: Rune's `DiffView`, the one OpenCode's `opencode-code-view`
 /// wraps. Used directly because that crate fixes a line at 24px where Dray's is
 /// 20, and `Pal` carries colours but no sizes.
@@ -74,7 +79,7 @@ pub mod diff {
     pub fn look(look: &Theme) -> DiffLook {
         let dark = look.dark;
         let pick = |light, dark_| Color::srgb(if dark { dark_ } else { light });
-        let (bg, fg) = (pick(0xffffff, 0x0a0a0a), super::plain(look));
+        let (bg, fg) = (super::ground(look), super::plain(look));
         let ink = pick(0x000000, 0xffffff);
         let (add, del, modified) = (
             pick(0x18a46c, 0x07c480),
