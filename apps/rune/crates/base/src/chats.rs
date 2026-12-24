@@ -11,7 +11,7 @@ use ui_store::servers::LOCAL;
 use ui_store::{Effect, Looking, Read, Store, time};
 use ui_wire::{Cancel, Reply, error_text};
 
-use crate::{Action, App, Cover, Page, View};
+use crate::{Action, App, Cover, Page};
 
 const WAKE: WakeKey = WakeKey::new(0x6368_6174);
 
@@ -140,7 +140,8 @@ impl App {
         }
         if self.nav.session != to {
             self.nav.visit += u64::from(to.is_some());
-            self.nav.view = View::Chat;
+            self.leave_session();
+            self.nav.view = to.as_deref().map(|id| self.view_of(id)).unwrap_or_default();
             self.nav.session = to;
         }
     }
