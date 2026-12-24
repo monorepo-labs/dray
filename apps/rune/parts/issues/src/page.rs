@@ -222,11 +222,13 @@ fn search(app: &App, tracker: IssueTracker) -> El {
         .on_edit(|app: &mut App| &mut app.part_mut::<State>().search)
         .on_input_change(move |app: &mut App, _| typed(app))
         // Drops the query and keeps the caret: a second search ready to be typed.
-        .on_input_key(move |app: &mut App, key, _| {
+        .on_input_key(move |app: &mut App, key, tx| {
             let escape = key.key == Key::Escape;
             if escape && !state(app).search.text.is_empty() {
                 clear(&mut app.part_mut::<State>().search);
                 typed(app);
+            } else if escape {
+                app.last_key(key, tx);
             }
             // Taken over an empty field too, or Rune blurs it.
             escape
