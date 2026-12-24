@@ -34,7 +34,9 @@ pub use confetti::{Paper, burst_confetti, confetti_layer};
 pub use dialog::Dialog;
 pub use field::{FieldState, input, input_box, kbd, spinner, switch};
 pub use frame::{CONTROLS_TRAIL, tall_sheet};
-pub use list::{Folds, ListGroup, divider, empty, fold_heading, group_header, list_row, section_heading};
+pub use list::{
+    Folds, ListGroup, divider, empty, fold_heading, group_header, group_header_marked, list_row, section_heading,
+};
 pub use menu::{At, Entry, Item, Menu, menu_trigger, menus_close_on_blur};
 pub use pick::{PickOption, Repo, RepoMenu, pick_target, pick_target_menu};
 pub use picker::{Picker, PickerGroup, PickerRow, dotted, step};

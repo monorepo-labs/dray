@@ -837,6 +837,7 @@ dependencies = [
  "rune",
  "ui-base",
  "ui-issues",
+ "ui-pictures",
  "ui-prs",
  "ui-term",
  "ui-vault",
@@ -2707,9 +2708,11 @@ dependencies = [
 name = "part-breaks"
 version = "0.1.0"
 dependencies = [
+ "dray",
+ "libc",
  "rune",
- "serde_json",
  "ui-base",
+ "ui-breaks",
 ]
 
 [[package]]
@@ -2883,9 +2886,13 @@ dependencies = [
 name = "part-issues"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "dray",
+ "log",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-issues",
 ]
 
 [[package]]
@@ -3059,9 +3066,11 @@ dependencies = [
 name = "part-settings-spaces"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-settings-rows",
 ]
 
 [[package]]
@@ -5413,6 +5422,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ui-breaks"
+version = "0.1.0"
+dependencies = [
+ "rune",
+ "serde_json",
+ "ui-base",
+]
+
+[[package]]
 name = "ui-cloud"
 version = "0.1.0"
 dependencies = [
@@ -5525,6 +5543,14 @@ version = "0.1.0"
 [[package]]
 name = "ui-pictures"
 version = "0.1.0"
+dependencies = [
+ "base64",
+ "dray",
+ "rune",
+ "tokio",
+ "ui-base",
+ "ui-text",
+]
 
 [[package]]
 name = "ui-prs"
