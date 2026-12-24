@@ -7,6 +7,7 @@
 //! window's layer, so it is never clipped by what it hangs off.
 
 mod alert;
+mod brand;
 mod button;
 mod copied;
 mod dialog;
@@ -19,6 +20,7 @@ mod tabs;
 mod tooltip;
 
 pub use alert::Alert;
+pub use brand::{brand_cards, brand_heading, brand_indent, brand_tiles};
 pub use button::{Button, Size, Variant};
 pub use copied::Copied;
 pub use dialog::Dialog;

@@ -10,14 +10,17 @@ pub mod fixture;
 mod keys;
 mod part;
 mod prefs;
+pub mod sign_in;
 pub mod snapshot;
 mod window;
+mod window_controls;
 
 pub use app::{App, Nav, OpenMenu, WindowFacts};
 pub use keys::{SHORTCUTS, Shortcut, chord, hint, keycaps, label, pressed};
-pub use part::{Action, Page, PanelTab, Part, Place, View};
+pub use part::{Action, Cover, Page, PanelTab, Part, Place, TermAct, View};
 pub use prefs::Prefs;
-pub use window::run;
+pub use window::{offscreen, run};
+pub use window_controls::window_controls;
 
 /// What a part not written yet draws: its name, quietly, in the middle of its place.
 pub fn stand_in(look: &ui_theme::Theme, name: &str) -> rune::El {
