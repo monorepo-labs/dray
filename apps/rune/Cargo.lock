@@ -4925,8 +4925,13 @@ version = "0.1.0"
 name = "ui-faces"
 version = "0.1.0"
 dependencies = [
+ "dray",
+ "log",
  "rune",
- "ui-icons",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "ui-base",
  "ui-theme",
 ]
 
