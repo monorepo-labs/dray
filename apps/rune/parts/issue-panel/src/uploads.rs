@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
-use rune_markdown::{Event, Options, Parser, Tag, TagEnd};
+use rune_markdown::{Event, LinkType, Options, Parser, Tag, TagEnd};
 
 /// An upload named in a description.
 #[derive(Clone, Debug, PartialEq)]
@@ -96,24 +96,36 @@ fn rewrite(source: &str) -> Rewritten {
         found: Vec::new(),
     };
     let mut done = 0;
-    while let Some((event, range)) = events.next() {
+    while let Some((event, mut range)) = events.next() {
         let Event::Start(tag @ (Tag::Image { .. } | Tag::Link { .. })) = event else {
             continue;
         };
         let picture = matches!(tag, Tag::Image { .. });
+        let written = &source[range.clone()];
+        let bare = matches!(
+            &tag,
+            Tag::Link {
+                link_type: LinkType::Autolink,
+                ..
+            }
+        ) && !written.starts_with('<');
         let (Tag::Image { dest_url, .. } | Tag::Link { dest_url, .. }) = tag else {
             continue;
         };
         if !is_upload(&dest_url) {
             continue;
         }
-        let url = dest_url.into_owned();
+        let mut url = dest_url.into_owned();
         let label = label(&mut events, picture);
+        if bare {
+            url = less_its_tail(written).into();
+            range.end = range.start + url.len();
+        }
         // A file is named by its text, which holds its name, or by its address
         // where that is more than text.
         let name = match picture {
             true => label.said,
-            false if label.marked || label.said.is_empty() => url.clone(),
+            false if bare || label.marked || label.said.is_empty() => url.clone(),
             false => label.said,
         };
         let n = read.found.len();
@@ -124,6 +136,21 @@ fn rewrite(source: &str) -> Rewritten {
     }
     read.text.push_str(&source[done..]);
     read
+}
+
+/// A bare address less the punctuation a sentence puts after one. Rune's reader
+/// leaves a quote and a semicolon on, where GitHub's rule takes them off.
+fn less_its_tail(url: &str) -> &str {
+    let count = |c: char| url.matches(c).count();
+    let mut unopened = count(')').saturating_sub(count('('));
+    let past = |c: char| match c {
+        ')' if unopened > 0 => {
+            unopened -= 1;
+            true
+        }
+        c => matches!(c, '?' | '!' | '.' | ',' | ':' | '*' | '_' | '~' | '\'' | '"' | ';'),
+    };
+    url.trim_end_matches(past)
 }
 
 struct Label {
@@ -256,6 +283,22 @@ mod tests {
         assert_eq!(one(&format!("<{PNG}>")).name, PNG);
         assert_eq!(one(&format!("[{PNG}]({PNG})")).name, PNG);
         assert_eq!(one(&format!("[the log][1]\n\n[1]: {PNG}")).name, "the log");
+    }
+
+    #[test]
+    fn a_sentences_punctuation_is_not_the_addresss() {
+        for (before, after) in [
+            ("\"see ", "\" yesterday"),
+            ("'see ", "'."),
+            ("(", ".)"),
+            ("See ", "; then"),
+            ("**", "**"),
+        ] {
+            let read = rewrite(&format!("{before}{PNG}{after}"));
+            assert_eq!(read.text, format!("{before}![0](dray-upload:0){after}"));
+            assert_eq!((read.found[0].url.as_str(), read.found[0].name.as_str()), (PNG, PNG));
+        }
+        assert_eq!(one(&format!("{PNG}?a=(b)")).url, format!("{PNG}?a=(b)"));
     }
 
     #[test]

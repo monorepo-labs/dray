@@ -22,8 +22,11 @@ use ui_markdown::markdown::Markdown;
 
 use crate::uploads::{self, Upload};
 
-/// Held to a byte budget, the least recently shown going first.
+/// What is kept of every upload read, the least recently shown going first: its
+/// `data:` addresses, as React weighs them, and its pixels, which are many times
+/// that. Under one budget a third screenshot would push out the first.
 const BUDGET: usize = 32 * 1024 * 1024;
+const PIXELS: usize = 96 * 1024 * 1024;
 /// The widest a pane draws a picture sharp, in points, and the pixels to each.
 /// A screenshot is decoded to that and no larger: whole, one can be 27MB.
 const WIDEST: f32 = 1024.0;
@@ -53,9 +56,10 @@ pub struct Asset {
 }
 
 impl Asset {
-    /// Its `data:` address, which is what React weighs, and its pixels.
-    fn size(&self) -> usize {
-        self.data_url.len() + self.picture.as_ref().map_or(0, |p| p.image.decoded_bytes())
+    /// The bytes of its address, and of its pixels.
+    fn weight(&self) -> [usize; 2] {
+        let pixels = self.picture.as_ref().map_or(0, |p| p.image.decoded_bytes());
+        [self.data_url.len(), pixels]
     }
 }
 
@@ -128,14 +132,20 @@ impl Assets {
     }
 
     fn trim(&mut self) {
-        let size = |c: &Cached| 1 + c.asset.as_ref().map_or(0, |a| a.size());
-        let mut total: usize = self.cache.values().map(size).sum();
-        while total > BUDGET {
+        loop {
+            let held = self.cache.values().filter_map(|c| c.asset.as_ref());
+            let [addresses, pixels] = held.fold([0, 0], |[a, p], asset| {
+                let [address, of] = asset.weight();
+                [a + address, p + of]
+            });
+            if addresses <= BUDGET && pixels <= PIXELS {
+                return;
+            }
             let idle = self.cache.iter().filter(|(url, _)| !self.shown.contains_key(*url));
             let Some(oldest) = idle.min_by_key(|(_, c)| c.used).map(|(url, _)| url.clone()) else {
                 return;
             };
-            total -= self.cache.remove(&oldest).map_or(0, |c| size(&c));
+            self.cache.remove(&oldest);
         }
     }
 
@@ -461,9 +471,9 @@ mod tests {
         })
     }
 
-    /// One whose address is short and whose pixels are just over a third of the budget.
+    /// One whose address is short and whose pixels are just over a third of theirs.
     fn heavy() -> Option<Asset> {
-        let side = (BUDGET as f32 / 3.0 / 4.0).sqrt() as u32 + 1;
+        let side = (PIXELS as f32 / 3.0 / 4.0).sqrt() as u32 + 1;
         let image = ImageCache::new(Arc::new(|| {})).rgba(side, side, vec![0; (side * side * 4) as usize]);
         image.wait().unwrap();
         let picture = Some(Picture { image, width: 1.0 });
@@ -608,6 +618,30 @@ mod tests {
         assert_eq!(assets.cache.len(), 2);
         assets.land("e", 0, 0, heavy());
         assert!(!assets.cache.contains_key("a"));
+    }
+
+    /// React would hold these for as long, and shows them at once on coming back.
+    #[test]
+    fn an_issues_screenshots_are_still_there_on_coming_back() {
+        let mut assets = Assets::default();
+        let urls = ["a", "b", "c", "d"];
+        for url in urls {
+            assets.hold(url);
+            let picture = picture(png(3456, 1944));
+            assets.land(url, 0, 0, asset().map(|a| Asset { picture, ..a }));
+        }
+        urls.map(|url| assets.release(url));
+        assert_eq!(assets.cache.len(), 4);
+    }
+
+    #[test]
+    fn addresses_are_held_to_their_own_budget() {
+        let mut assets = Assets::default();
+        for url in ["a", "b", "c", "d"] {
+            let data_url = "x".repeat(BUDGET / 3 + 1).into();
+            assets.land(url, 0, 0, asset().map(|a| Asset { data_url, ..a }));
+        }
+        assert_eq!(assets.cache.len(), 2);
     }
 
     #[test]
