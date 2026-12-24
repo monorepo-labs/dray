@@ -48,7 +48,7 @@ pub fn run(parts: &'static [&'static dyn Part]) {
     host.with_state(app).run();
 }
 
-fn view(app: &App, cx: &mut Cx<App>) -> El {
+pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
     app.window.set(WindowFacts {
         size: cx.window_size(),
         maximized: cx.is_maximized(),
@@ -58,6 +58,8 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     // A focused field that goes takes its focus with it, as in a browser. Rune
     // would pass it to the next control, and the rest of a passphrase with it.
     cx.no_focus_rescue();
+    // Every button is a Tab stop, and Return presses the focused one.
+    cx.web_focus();
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));
     let over = app.draw_all(Place::Overlay);
