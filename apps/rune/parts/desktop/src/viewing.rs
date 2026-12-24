@@ -10,7 +10,7 @@ use std::time::Duration;
 use rune::App as Host;
 use serde_json::json;
 use ui_base::dray_core::apps::set_app_selection;
-use ui_base::{App, Page, error_text, store::time::now_millis};
+use ui_base::{App, error_text, store::time::now_millis};
 
 use crate::State;
 
@@ -99,16 +99,10 @@ pub fn watch(host: Host<App>, app: &mut App) -> Host<App> {
     host.on_window_key(move |_| key()).on_window_pointer(move |_| pointer())
 }
 
-/// The chat selected, which stays so under Settings and the issues and pulls pages.
-pub fn selected(app: &App) -> Option<&str> {
-    let none = matches!(app.nav.page, Page::NewTask | Page::NewBot);
-    app.nav.session.as_deref().filter(|_| !none)
-}
-
 /// Says what is on screen, where that moved: to the servers, and to the core,
 /// for the island to open on.
 pub fn show(app: &mut App) {
-    let shown: Vec<String> = selected(app).map(str::to_string).into_iter().collect();
+    let shown: Vec<String> = app.on_screen().map(str::to_string).into_iter().collect();
     if app.part_mut::<State>().viewing.shown != shown {
         set_app_selection(shown.first().cloned());
         app.part_mut::<State>().viewing.shown = shown;
@@ -152,7 +146,7 @@ pub fn report(app: &mut App) {
 mod tests {
     use super::*;
     use crate::Desktop;
-    use ui_base::fixture;
+    use ui_base::{Page, fixture};
 
     fn server_of(id: &str) -> String {
         if id.starts_with("vps-") { "vps" } else { "local" }.into()
@@ -202,10 +196,10 @@ mod tests {
         let mut app = App::with_parts(&[&Desktop]);
         fixture::world(&mut app);
         app.open("idle");
-        assert_eq!(selected(&app), Some("idle"));
+        assert_eq!(app.on_screen(), Some("idle"));
         app.nav.page = Page::Settings;
-        assert_eq!(selected(&app), Some("idle"));
+        assert_eq!(app.on_screen(), Some("idle"));
         app.nav.page = Page::NewTask;
-        assert_eq!(selected(&app), None);
+        assert_eq!(app.on_screen(), None);
     }
 }
