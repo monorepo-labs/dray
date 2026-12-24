@@ -51,11 +51,11 @@ export default function ConnectDialog({
   const plugin = offer && trackerPlugin(offer.id);
   const fields = !offer ? null : offer.id === "linear" ? LINEAR : (plugin?.fields ?? null);
   const busy = adding || integrations.busy;
-  // The plugin's fields arrive while the dialog is already open, and every
-  // field drops its focus while it is off.
+  // The plugin's fields arrive while the dialog is already open. A field that
+  // kept focus through a check keeps it.
   const step = !offer ? null : isCli(offer.id) ? "cli" : fields ? "form" : "add";
   useEffect(() => {
-    if (!busy) focusEmpty(body.current);
+    if (!busy && !body.current?.querySelector("[data-slot=input]:focus")) focusEmpty(body.current);
   }, [step, busy]);
   if (!offer) return null;
 

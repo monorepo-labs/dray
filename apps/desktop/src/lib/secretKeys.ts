@@ -57,8 +57,8 @@ const secretField = (el: EventTarget | null) =>
 /// Puts the caret back in `form`'s secret field where a press on its button
 /// took it: that button is disabled for the try, and focus would go nowhere.
 export function keepCaret(form: HTMLElement) {
-  const at = secretField(document.activeElement);
-  if (at && form.contains(at)) return;
+  const at = document.activeElement;
+  if (isTextField(at) && form.contains(at)) return;
   const field = recent && form.contains(recent) ? recent : [...form.querySelectorAll<HTMLInputElement>(SECRET_FIELD)].pop();
   field?.focus({ preventScroll: true });
 }
