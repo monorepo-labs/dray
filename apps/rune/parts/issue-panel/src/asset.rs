@@ -18,7 +18,6 @@ use ui_base::theme::Theme;
 use ui_base::{Action, App, Shown, fade, json, radius, type_};
 use ui_markdown::markdown::Markdown;
 
-use crate::data::Issues;
 use crate::uploads::{self, Upload};
 
 /// Held to a byte budget, the least recently shown going first.
@@ -121,7 +120,7 @@ impl Assets {
 }
 
 fn generation(app: &App) -> u64 {
-    app.part::<Issues>().map_or(0, Issues::generation)
+    ui_issues::data(app).generation()
 }
 
 /// The bytes behind a `data:` address.

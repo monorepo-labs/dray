@@ -1,27 +1,8 @@
 //! What the New issue form holds, and what each tracker needs of it (`lib/newIssue.ts`).
 
-use serde::Deserialize;
-use ui_base::dray_core::issues::{IssueLabel, IssuePriority, IssueTracker};
-use ui_base::{App, Prefs, Value, json};
-
-use crate::data::{Trackers, Unavailable, id_of, open_or_closed};
-
-/// A project, a repository or a team: whatever a tracker files an issue under.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct Group {
-    pub id: String,
-    pub name: String,
-}
-
-/// `list_issue_filters`' answer, as far as the form asks.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Filters {
-    pub teams: Vec<Group>,
-    pub projects: Vec<Group>,
-    pub labels: Vec<IssueLabel>,
-    pub issue_types: Vec<IssueLabel>,
-}
+use ui_base::dray_core::issues::{IssuePriority, IssueTracker};
+use ui_base::{App, Prefs, json};
+use ui_issues::{IssueFilters, IssueGroup, IssueUnavailable, NewIssue, Plugins, open_or_closed, tracker_id};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Draft {
@@ -57,7 +38,11 @@ const PLACES_KEY: &str = "ade.newIssuePlace";
 
 /// Where the last issue filed on `tracker` went, which the next one starts on.
 fn read_place(prefs: &Prefs, tracker: IssueTracker) -> Option<String> {
-    prefs.get(PLACES_KEY)?.get(id_of(tracker))?.as_str().map(str::to_string)
+    prefs
+        .get(PLACES_KEY)?
+        .get(tracker_id(tracker))?
+        .as_str()
+        .map(str::to_string)
 }
 
 pub fn remember_place(app: &mut App, tracker: IssueTracker, place: &str) {
@@ -67,12 +52,12 @@ pub fn remember_place(app: &mut App, tracker: IssueTracker, place: &str) {
         .filter(|v| v.is_object())
         .cloned()
         .unwrap_or(json!({}));
-    places[id_of(tracker)] = place.into();
+    places[tracker_id(tracker)] = place.into();
     app.prefs.set(PLACES_KEY, places);
 }
 
 /// What `tracker` files an issue under, and what to call one.
-pub fn places_of(tracker: IssueTracker, filters: Option<&Filters>) -> (&'static str, &[Group]) {
+pub fn places_of(tracker: IssueTracker, filters: Option<&IssueFilters>) -> (&'static str, &[IssueGroup]) {
     let teams = filters.map_or(&[][..], |f| &f.teams);
     match tracker {
         IssueTracker::Linear => ("team", teams),
@@ -83,26 +68,36 @@ pub fn places_of(tracker: IssueTracker, filters: Option<&Filters>) -> (&'static 
 }
 
 /// Where a draft goes: its own pick, else the only place there is.
-pub fn place_for(draft: &Draft, places: &[Group]) -> Option<String> {
+pub fn place_for(draft: &Draft, places: &[IssueGroup]) -> Option<String> {
     let picked = places.iter().find(|p| Some(&p.id) == draft.place.as_ref());
     let only = places.first().filter(|_| places.len() == 1);
     picked.or(only).map(|p| p.id.clone())
 }
 
 /// The draft as `create_issue` takes it.
-pub fn to_new_issue(draft: &Draft, place: Option<&str>) -> Value {
+pub fn to_new_issue(draft: &Draft, place: Option<&str>) -> NewIssue {
     let in_team = draft.tracker == IssueTracker::Linear || open_or_closed(draft.tracker);
-    let body = Some(draft.body.trim()).filter(|b| !b.is_empty());
-    let priority = Some(draft.priority).filter(|p| *p != IssuePriority::None);
-    json!({
-        "title": draft.title.trim(),
-        "body": body,
-        "team": place.filter(|_| in_team),
-        "project": place.filter(|_| !in_team),
-        "type": draft.kind,
-        "priority": priority,
-        "labels": draft.labels,
-    })
+    let named = |on: bool| place.filter(|_| on).map(str::to_string);
+    NewIssue {
+        title: draft.title.trim().into(),
+        body: Some(draft.body.trim().to_string()).filter(|b| !b.is_empty()),
+        team: named(in_team),
+        project: named(!in_team),
+        kind: draft.kind.clone(),
+        priority: priority_id(draft.priority).map(str::to_string),
+        labels: draft.labels.clone(),
+    }
+}
+
+/// A priority as the server spells it, or `None` for none.
+fn priority_id(priority: IssuePriority) -> Option<&'static str> {
+    match priority {
+        IssuePriority::Urgent => Some("urgent"),
+        IssuePriority::High => Some("high"),
+        IssuePriority::Medium => Some("medium"),
+        IssuePriority::Low => Some("low"),
+        IssuePriority::None => None,
+    }
 }
 
 /// Dray's own connection going down with a call still out, in the words of
@@ -115,13 +110,13 @@ fn dropped(detail: &str) -> bool {
 }
 
 /// A write no answer came back for may have landed, so sending it again can make a second one.
-pub fn unanswered(trackers: &Trackers, error: &Unavailable, tracker: IssueTracker, verb: &str) -> Option<String> {
-    let name = trackers.name(tracker);
+pub fn unanswered(plugins: &Plugins, error: &IssueUnavailable, tracker: IssueTracker, verb: &str) -> Option<String> {
+    let name = plugins.name(tracker);
     match error {
-        Unavailable::Other(detail) if dropped(detail) => Some(format!(
+        IssueUnavailable::Other(detail) if dropped(detail) => Some(format!(
             "No answer came back, so this may have been {verb}. Look in {name} before you try again."
         )),
-        Unavailable::Offline(_) => Some(format!(
+        IssueUnavailable::Offline(_) => Some(format!(
             "{name} didn't answer, so this may have been {verb}. Look there before you try again."
         )),
         _ => None,
@@ -165,28 +160,28 @@ mod tests {
         }
     }
 
-    fn group(id: &str, name: &str) -> Group {
-        Group {
+    fn group(id: &str, name: &str) -> IssueGroup {
+        IssueGroup {
             id: id.into(),
             name: name.into(),
         }
     }
 
-    fn web() -> Group {
+    fn web() -> IssueGroup {
         group("WEB", "Website")
     }
 
-    fn app() -> Group {
+    fn app() -> IssueGroup {
         group("APP", "App")
     }
 
-    fn other(detail: &str) -> Unavailable {
-        Unavailable::Other(detail.into())
+    fn other(detail: &str) -> IssueUnavailable {
+        IssueUnavailable::Other(detail.into())
     }
 
     #[test]
     fn goes_in_a_team_a_repository_or_a_plugins_project() {
-        let made = to_new_issue(&draft(), Some("WEB"));
+        let made = json!(to_new_issue(&draft(), Some("WEB")));
         let want = json!({
             "title": "Fix it", "body": null, "team": null, "project": "WEB",
             "type": "Bug", "priority": null, "labels": ["ui"],
@@ -198,16 +193,16 @@ mod tests {
             priority: IssuePriority::High,
             ..draft()
         };
-        let made = to_new_issue(&on_github, Some("acme/web"));
+        let made = json!(to_new_issue(&on_github, Some("acme/web")));
         assert_eq!(
             (&made["team"], &made["project"], &made["priority"]),
-            (&json!("acme/web"), &Value::Null, &json!("high"))
+            (&json!("acme/web"), &json!(null), &json!("high"))
         );
 
-        let filters = Filters {
+        let filters = IssueFilters {
             teams: vec![app()],
             projects: vec![web()],
-            ..Filters::default()
+            ..IssueFilters::default()
         };
         assert_eq!(places_of(JIRA, Some(&filters)), ("project", &[web()][..]));
         assert_eq!(
@@ -230,10 +225,10 @@ mod tests {
 
     #[test]
     fn warns_of_a_second_one_only_where_no_answer_came() {
-        let trackers = Trackers::default();
-        let said = |e| unanswered(&trackers, &e, IssueTracker::Github, "created");
+        let plugins = Plugins::default();
+        let said = |e| unanswered(&plugins, &e, IssueTracker::Github, "created");
         assert_eq!(
-            said(Unavailable::Offline(String::new())).as_deref(),
+            said(IssueUnavailable::Offline(String::new())).as_deref(),
             Some("GitHub didn't answer, so this may have been created. Look there before you try again.")
         );
         assert_eq!(said(other("no")), None);
@@ -241,8 +236,8 @@ mod tests {
 
     #[test]
     fn warns_of_one_where_drays_own_connection_went_down_with_it() {
-        let trackers = Trackers::default();
-        let said = |detail| unanswered(&trackers, &other(detail), IssueTracker::Github, "posted");
+        let plugins = Plugins::default();
+        let said = |detail| unanswered(&plugins, &other(detail), IssueTracker::Github, "posted");
         for detail in [
             "lost the connection to box",
             "the connection closed before the server answered",

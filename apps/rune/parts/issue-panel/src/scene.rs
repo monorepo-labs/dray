@@ -26,9 +26,3 @@ pub fn filing(app: &mut App, busy: bool, failed: Option<&str>) {
         form.failed = failed.map(str::to_string);
     }
 }
-
-/// The panel's read, still out.
-pub fn reading(app: &mut App, session: &str) {
-    let links = app.store.session(session).map(|i| i.issues.clone()).unwrap_or_default();
-    app.part_mut::<crate::data::Issues>().hold(&links);
-}

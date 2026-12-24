@@ -7,13 +7,12 @@
 //! | `asset`, `uploads` | `IssueAsset.tsx` |
 //! | `comment` | `trackers/CommentBox.tsx` |
 //! | `dialog`, `new_issue` | `trackers/NewIssueDialog.tsx`, `lib/newIssue.ts` |
-//! | `data`, `marks` | stand-ins for `ui-issues` |
+//!
+//! What an issue holds, and its marks and menus, are `ui_issues`'.
 
 mod asset;
 mod comment;
-mod data;
 mod dialog;
-mod marks;
 mod new_issue;
 mod panel;
 #[doc(hidden)]
@@ -52,21 +51,12 @@ impl Part for IssuePanel {
         })
     }
 
-    fn connected(&self, app: &mut App) {
-        data::read_trackers(app);
-    }
-
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         match action {
             Action::ShowIssue { session, issue } => panel::show(app, session, issue, tx),
             Action::NewIssue(Some((tracker, place))) => dialog::open(app, *tracker, place.clone()),
             Action::NewIssue(None) => dialog::drop_form(app),
-            Action::RefreshPanel(PanelTab::Issue) => data::refresh(app),
-            // Every part that reads issues lets go of them.
-            Action::TrackersMoved { .. } => {
-                data::trackers_moved(app);
-                return false;
-            }
+            Action::RefreshPanel(PanelTab::Issue) => panel::refresh(app),
             _ => return false,
         }
         true

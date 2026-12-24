@@ -1,24 +1,24 @@
 //! Files an issue on any tracker that takes one (`NewIssueDialog.tsx`).
 
 use ui_base::dray_core::issues::{Issue, IssueLabel, IssuePriority, IssueTracker};
-use ui_base::icons::lucide;
+use ui_base::icons::{dray, lucide};
 use ui_base::kit::{At, Button, Dialog, Item, Layer, Menu, Size, Variant, menu_trigger, spinner};
 use ui_base::rune::{El, Icon, Key, KeyEvent, Side, TextEdit, TextStyle, Tx, col, icon, row, text, text_input};
 use ui_base::theme::Theme;
 use ui_base::{Action, App, json, type_};
-
-use crate::data::{self, Issues, Trackers, Unavailable};
-use crate::marks;
-use crate::new_issue::{
-    Draft, Filters, Group, place_for, places_of, remember_place, to_new_issue, tracker_page, unanswered,
+use ui_issues::{
+    IssueFilters, IssueGroup, IssueUnavailable, PRIORITIES, Plugins, as_unavailable, label_dot, priority_icon,
+    priority_label,
 };
+
+use crate::new_issue::{Draft, place_for, places_of, remember_place, to_new_issue, tracker_page, unanswered};
 use crate::panel::browse;
 
 /// The places on a tracker, and the labels and types of the one it was asked about.
 struct Held {
     tracker: IssueTracker,
     place: Option<String>,
-    filters: Filters,
+    filters: IssueFilters,
 }
 
 pub struct Form {
@@ -119,14 +119,14 @@ impl Forms {
 }
 
 impl Form {
-    fn filters(&self) -> Option<&Filters> {
+    fn filters(&self) -> Option<&IssueFilters> {
         let held = self.held.as_ref().filter(|h| h.tracker == self.draft.tracker)?;
         Some(&held.filters)
     }
 
     /// The labels and types on offer, once they are this place's own. Another's
     /// stay off until its read lands.
-    fn own(&self) -> Option<&Filters> {
+    fn own(&self) -> Option<&IssueFilters> {
         let held = self.held.as_ref()?;
         self.filters().filter(|_| held.place == self.repo())
     }
@@ -139,7 +139,7 @@ impl Form {
             .filter(|_| self.draft.tracker != IssueTracker::Linear)
     }
 
-    fn places(&self) -> (&'static str, &[Group]) {
+    fn places(&self) -> (&'static str, &[IssueGroup]) {
         places_of(self.draft.tracker, self.filters())
     }
 
@@ -157,9 +157,35 @@ fn forms(app: &mut App) -> &mut Forms {
     app.part_mut()
 }
 
+/// The trackers on the Issues page that an issue can be filed on.
+fn filing(app: &App) -> Vec<IssueTracker> {
+    let data = ui_issues::data(app);
+    let rows = data.trackers().on_issues().into_iter();
+    rows.filter(|r| r.account.is_some() && data.plugins().can_create(r.id))
+        .map(|r| r.id)
+        .collect()
+}
+
+/// A tracker's logo. A plugin's is its first letter until `icons` has
+/// `TrackerIcon`, as React draws one that ships no picture.
+fn tracker_mark(look: &Theme, plugins: &Plugins, tracker: IssueTracker) -> El {
+    const SIZE: f32 = 14.0;
+    let logo = match tracker {
+        IssueTracker::Linear => &dray::LINEAR,
+        IssueTracker::Github => &dray::GIT_HUB,
+        IssueTracker::Gitlab => &dray::GIT_LAB,
+        IssueTracker::Plugin(_) => {
+            let initial: String = plugins.name(tracker).chars().take(1).collect();
+            let letter = text(initial.to_uppercase()).font(type_::medium(type_::XS));
+            return row().size(SIZE, SIZE).center().child(letter.color(look.c.foreground));
+        }
+    };
+    icon(logo, SIZE).color(look.c.foreground)
+}
+
 /// Puts the form up, on what was being written or on a blank one.
 pub fn open(app: &mut App, tracker: IssueTracker, place: Option<String>) {
-    let trackers = marks::trackers(app).filing();
+    let trackers = filing(app);
     let prefs = std::mem::take(&mut app.prefs);
     forms(app).open(&trackers, (tracker, place), |t, p| Draft::blank(&prefs, t, p));
     app.prefs = prefs;
@@ -188,10 +214,13 @@ fn read_filters(app: &mut App) {
 fn ask_filters(app: &mut App, of: (u64, u64), tracker: IssueTracker, repo: Option<String>) {
     let args = json!({ "tracker": tracker, "repo": repo });
     app.call("list_issue_filters", args, move |app, reply, _| {
-        let read = reply
-            .map_err(|e| Unavailable::read(&e))
-            .and_then(|v| serde_json::from_value::<Filters>(v).map_err(|e| Unavailable::Other(e.to_string())));
-        let why = read.as_ref().err().map(|e| marks::trackers(app).error_text(e, tracker));
+        let read = reply.map_err(|e| as_unavailable(&e)).and_then(|v| {
+            serde_json::from_value::<IssueFilters>(v).map_err(|e| IssueUnavailable::Other(e.to_string()))
+        });
+        let why = read
+            .as_ref()
+            .err()
+            .map(|e| ui_issues::data(app).plugins().error_text(e, tracker));
         let Some(form) = forms(app).open.as_mut().filter(|f| (f.serial, f.turn) == of) else {
             return;
         };
@@ -226,7 +255,7 @@ fn submit(app: &mut App) {
         return;
     };
     let (tracker, issue) = (draft.tracker, to_new_issue(&draft, at.as_deref()));
-    let done = move |app: &mut App, made: Result<Option<Issue>, Unavailable>, tx: &mut Tx| match made {
+    let done = move |app: &mut App, made: Result<Option<Issue>, IssueUnavailable>, tx: &mut Tx| match made {
         Ok(issue) => {
             if let Some(at) = &at {
                 remember_place(app, draft.tracker, at);
@@ -237,13 +266,13 @@ fn submit(app: &mut App) {
             }
         }
         Err(e) => {
-            let trackers = marks::trackers(app);
-            let why = unanswered(trackers, &e, draft.tracker, "created");
-            let why = why.unwrap_or_else(|| trackers.error_text(&e, draft.tracker));
+            let plugins = ui_issues::data(app).plugins();
+            let why = unanswered(plugins, &e, draft.tracker, "created");
+            let why = why.unwrap_or_else(|| plugins.error_text(&e, draft.tracker));
             forms(app).fail(serial, draft, why);
         }
     };
-    data::create(app, tracker, issue, Box::new(done));
+    ui_issues::create_issue(app, tracker, &issue, done);
 }
 
 /// A pill of the form: what is picked, and a menu of what could be.
@@ -332,7 +361,7 @@ pub fn draw(app: &App) {
         return;
     };
     let look = app.look();
-    let trackers = marks::trackers(app);
+    let plugins = ui_issues::data(app).plugins();
     let mut menus = Vec::new();
     let body = col()
         .w_full()
@@ -344,10 +373,10 @@ pub fn draw(app: &App) {
             }
             send
         })
-        .child(where_to(app, form, trackers, &mut menus))
+        .child(where_to(app, form, plugins, &mut menus))
         .child(words(look, form))
-        .children(pills(app, form, trackers, &mut menus))
-        .children(problem(app, form, trackers))
+        .children(pills(app, form, plugins, &mut menus))
+        .children(problem(app, form, plugins))
         .child(buttons(look, form));
 
     let mut dialog = Dialog::new("new-issue", "New issue").heading(body).width(576.0);
@@ -363,23 +392,23 @@ pub fn draw(app: &App) {
 }
 
 /// Which tracker, and which of its places.
-fn where_to(app: &App, form: &Form, trackers: &Trackers, menus: &mut Vec<Menu<App>>) -> El {
+fn where_to(app: &App, form: &Form, plugins: &Plugins, menus: &mut Vec<Menu<App>>) -> El {
     let look = app.look();
     let now = form.draft.tracker;
     let tracker = Pick {
         app,
         name: "Tracker",
-        mark: Some(marks::tracker(look, trackers, now, 14.0)),
+        mark: Some(tracker_mark(look, plugins, now)),
         icon: None,
-        label: trackers.name(now).into(),
+        label: plugins.name(now).into(),
         unset: false,
         disabled: form.busy,
         many: false,
     };
     let tracker = tracker.draw(menus, || {
-        let rows = trackers.filing().into_iter().map(|id| {
-            let row = option(trackers.name(id), id == now, move |app| move_to(app, id));
-            row.lead(marks::tracker(look, trackers, id, 14.0))
+        let rows = filing(app).into_iter().map(|id| {
+            let row = option(plugins.name(id), id == now, move |app| move_to(app, id));
+            row.lead(tracker_mark(look, plugins, id))
         });
         rows.collect()
     });
@@ -473,7 +502,7 @@ fn typed(app: &mut App) {
 }
 
 /// What else it can say, where the tracker and the place have it.
-fn pills(app: &App, form: &Form, trackers: &Trackers, menus: &mut Vec<Menu<App>>) -> Option<El> {
+fn pills(app: &App, form: &Form, plugins: &Plugins, menus: &mut Vec<Menu<App>>) -> Option<El> {
     let look = app.look();
     let draft = &form.draft;
     let pill = |name, label: Option<String>| Pick {
@@ -486,7 +515,7 @@ fn pills(app: &App, form: &Form, trackers: &Trackers, menus: &mut Vec<Menu<App>>
         disabled: form.busy,
         many: false,
     };
-    let offered = |own: fn(&Filters) -> &Vec<IssueLabel>| form.own().map(own).filter(|l| !l.is_empty());
+    let offered = |own: fn(&IssueFilters) -> &Vec<IssueLabel>| form.own().map(own).filter(|l| !l.is_empty());
 
     let kind = offered(|f| &f.issue_types).map(|types| {
         let mut pill = pill("Type", draft.kind.clone());
@@ -496,7 +525,7 @@ fn pills(app: &App, form: &Form, trackers: &Trackers, menus: &mut Vec<Menu<App>>
                     name: String::new(),
                     color: String::new(),
                 };
-                pill.mark = Some(marks::dot(look, types.iter().find(|t| t.name == *on).unwrap_or(&none)));
+                pill.mark = Some(label_dot(look, types.iter().find(|t| t.name == *on).unwrap_or(&none)));
             }
             None => pill.icon = Some(&lucide::SHAPES),
         }
@@ -509,23 +538,27 @@ fn pills(app: &App, form: &Form, trackers: &Trackers, menus: &mut Vec<Menu<App>>
                     let kind = (!on).then(|| name.clone());
                     set(app, |d| d.kind = kind);
                 });
-                row.lead(marks::dot(look, t))
+                row.lead(label_dot(look, t))
             });
             rows.collect()
         })
     });
 
-    let priority = trackers.has_priority(draft.tracker).then(|| {
+    let priority = plugins.has_priority(draft.tracker).then(|| {
         let now = draft.priority;
-        let named = (now != IssuePriority::None).then(|| marks::priority_label(now).to_string());
+        let named = (now != IssuePriority::None).then(|| priority_label(now).to_string());
         let mut pill = pill("Priority", named);
-        pill.mark = Some(marks::priority(look, now));
+        pill.mark = Some(priority_icon(look, now));
         pill.draw(menus, || {
-            let rows = marks::PRIORITIES.into_iter().map(|to| {
-                let row = option(marks::priority_label(to), to == now, move |app| {
+            let rows = PRIORITIES.into_iter().map(|to| {
+                let row = option(priority_label(to), to == now, move |app| {
                     set(app, |d| d.priority = to);
                 });
-                row.lead(marks::row_priority(look, to))
+                row.lead(match to {
+                    // Its colour is what it says, so it keeps it on a lit row.
+                    IssuePriority::Urgent => priority_icon(look, to),
+                    _ => priority_icon(look, to).group_color(look.var("--accent-foreground")),
+                })
             });
             rows.collect()
         })
@@ -547,7 +580,7 @@ fn pills(app: &App, form: &Form, trackers: &Trackers, menus: &mut Vec<Menu<App>>
                         false => d.labels.push(name),
                     });
                 });
-                row.lead(marks::dot(look, l))
+                row.lead(label_dot(look, l))
             });
             rows.collect()
         })
@@ -558,14 +591,14 @@ fn pills(app: &App, form: &Form, trackers: &Trackers, menus: &mut Vec<Menu<App>>
 }
 
 /// Why it was not filed, and the way to file it by hand.
-fn problem(app: &App, form: &Form, trackers: &Trackers) -> Option<El> {
+fn problem(app: &App, form: &Form, plugins: &Plugins) -> Option<El> {
     let look = app.look();
     let said = form.failed.as_ref().or(form.unread.as_ref())?;
     let tracker = form.draft.tracker;
-    let held = app.part::<Issues>().and_then(|d| d.url_on(tracker));
+    let held = ui_issues::data(app).held_url(tracker);
     let site = tracker_page(tracker, form.at().as_deref(), held).map(|url| {
         Button::new("new-issue/site")
-            .label(format!("Open {}", trackers.name(tracker)))
+            .label(format!("Open {}", plugins.name(tracker)))
             .variant(Variant::Outline)
             .size(Size::Sm)
             .trailing(icon(&lucide::EXTERNAL_LINK, 14.0).color(look.c.foreground))
@@ -618,12 +651,12 @@ mod tests {
         form.held = Some(Held {
             tracker: IssueTracker::Linear,
             place: None,
-            filters: Filters {
-                teams: vec![Group {
+            filters: IssueFilters {
+                teams: vec![IssueGroup {
                     id: "t".into(),
                     name: "Team".into(),
                 }],
-                ..Filters::default()
+                ..IssueFilters::default()
             },
         });
     }

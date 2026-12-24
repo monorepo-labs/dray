@@ -9,23 +9,28 @@ use std::collections::HashMap;
 use ui_base::dray_core::issues::{
     IssueComment, IssueDetail, IssuePerson, IssuePriority, IssueRef, IssueStateKind, IssueTracker,
 };
-use ui_base::faces::person;
+use ui_base::faces::person_photo;
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant, divider};
 use ui_base::rune::{Cursor, El, LoopSpec, Mods, ScrollSpec, Side, TextStyle, Tx, col, el, icon, row, text};
 use ui_base::store::time::relative;
 use ui_base::theme::{Theme, motion::TRANSITION};
-use ui_base::{Action, App, Shortcut, error_text, fade, json, keycaps, type_};
+use ui_base::{Action, App, Page, Shortcut, error_text, fade, json, keycaps, type_};
+use ui_issues::{
+    IssueName, IssueUnavailable, Pane, Plugins, Spot, data, label_chip, label_dot, priority_icon, priority_menu,
+    short_identifier, state_icon, status_menu,
+};
 use ui_markdown::markdown::Markdown;
 
-use crate::data::{self, Issues, Name, Unavailable, short_identifier};
-use crate::{asset, comment, marks};
+use crate::{asset, comment};
 
 /// Which rows are shut, and the panel they are shut in: another session's, or
 /// one a card has just opened, starts over.
 #[derive(Default)]
 pub struct Rows {
     scope: String,
+    /// The reader last put up, whose going away stops the reads.
+    reader: String,
     shut: HashMap<String, bool>,
 }
 
@@ -44,27 +49,48 @@ struct Panel<'a> {
 
 /// What a card's pick leads: its own link where there is one, which keeps that
 /// row's Unlink, then the rest. Answers the pick's identifier where it is no link.
-fn arrange(links: &[IssueRef], picked: Option<&IssueRef>) -> (Vec<IssueRef>, Option<String>) {
+fn arrange(plugins: &Plugins, links: &[IssueRef], picked: Option<&IssueRef>) -> (Vec<IssueRef>, Option<String>) {
     let Some(picked) = picked else {
         return (links.to_vec(), None);
     };
-    let linked = links.iter().find(|l| data::same_issue(l, picked));
-    let rest = links.iter().filter(|l| !data::same_issue(l, picked));
+    // A nested GitLab project's issue may have been saved without its host, so
+    // only the address can say the two spellings are one.
+    let same = |l: &IssueRef| {
+        (!l.url.is_empty() && l.url == picked.url) || plugins.same_issue(&l.identifier, &picked.identifier)
+    };
+    let linked = links.iter().find(|l| same(l));
+    let rest = links.iter().filter(|l| !same(l));
     let rows = std::iter::once(linked.unwrap_or(picked)).chain(rest).cloned();
     (rows.collect(), linked.is_none().then(|| picked.identifier.clone()))
+}
+
+fn names(links: &[IssueRef]) -> impl Iterator<Item = &String> {
+    links.iter().map(|l| &l.identifier)
+}
+
+/// The read behind `links`, once it has begun.
+fn pane_of<'a>(app: &'a App, spot: Spot, links: &[IssueRef]) -> Option<&'a Pane> {
+    let pane = data(app).pane(spot);
+    names(pane.issues()).eq(names(links)).then_some(pane)
 }
 
 /// Whether the session's issues are being read, or `None` where it has none.
 /// With no session, the issue a page has beside it.
 pub fn reading(app: &App, id: &str) -> Option<bool> {
-    let data = app.part::<Issues>();
-    let links = if id.is_empty() {
-        data?.shown.clone()
-    } else {
-        let own = app.store.session(id).map_or(&[][..], |i| &i.issues);
-        arrange(own, app.card_issues.get(id).map(|p| &p.issue)).0
-    };
-    (!links.is_empty()).then(|| data.is_some_and(|d| d.loading(&links)))
+    if id.is_empty() {
+        let pane = data(app).pane(Spot::Page);
+        return (!pane.issues().is_empty()).then(|| pane.loading());
+    }
+    let own = app.store.session(id).map_or(&[][..], |i| &i.issues);
+    let picked = app.card_issues.get(id).map(|p| &p.issue);
+    let links = arrange(data(app).plugins(), own, picked).0;
+    (!links.is_empty()).then(|| pane_of(app, Spot::Task, &links).is_some_and(Pane::loading))
+}
+
+/// Refresh, in whichever pane is up.
+pub fn refresh(app: &mut App) {
+    let on_page = app.nav.page == Page::Issues;
+    ui_issues::refresh_pane(app, if on_page { Spot::Page } else { Spot::Task });
 }
 
 /// A session's Issue tab.
@@ -72,7 +98,7 @@ pub fn session(app: &App, id: &str) -> El {
     let item = app.store.session(id);
     let links = item.map_or(&[][..], |i| &i.issues);
     let picked = app.card_issues.get(id);
-    let (links, loose) = arrange(links, picked.map(|p| &p.issue));
+    let (links, loose) = arrange(data(app).plugins(), links, picked.map(|p| &p.issue));
     let click = picked.map_or(0, |p| p.click);
     let panel = Panel {
         app,
@@ -108,15 +134,22 @@ impl Panel<'_> {
         if self.links.is_empty() {
             return col().px(12.0).py(16.0).child(note(look, "No issue on this session."));
         }
-        let none = Issues::default();
-        let issues = self.app.part::<Issues>().unwrap_or(&none);
-        let loading = issues.loading(&self.links);
+        let pane = pane_of(self.app, self.spot(), &self.links);
+        // Before its first read, what is held already is what shows.
+        let detail = |id: &str| match pane {
+            Some(pane) => pane.detail(id),
+            None => data(self.app).held_detail(id),
+        };
+        let loading = pane.is_none_or(Pane::loading);
         // Beside the rows it failed to update: they stay, with what they last held.
-        let failed = issues.unavailable(&self.links).map(|e| self.failure(issues, e));
+        let failed = pane.and_then(Pane::unavailable).map(|e| {
+            let unread = self.links.iter().find(|l| detail(&l.identifier).is_none());
+            self.failure(unread.unwrap_or(&self.links[0]), e)
+        });
         let last = self.links.len() - 1;
         let rows = self.links.iter().enumerate().flat_map(|(i, link)| {
-            let detail = issues.detail(&link.identifier);
-            let row = self.row(&scope, i, link, detail.as_deref(), loading);
+            let detail = detail(&link.identifier).map(|d| &**d);
+            let row = self.row(&scope, i, link, detail, loading);
             [Some(row), (i < last).then(|| divider(look))]
         });
         col()
@@ -127,19 +160,30 @@ impl Panel<'_> {
             .pt(2.0)
             .scroll(ScrollSpec::default())
             .instant_changes()
-            .child(self.reader(&scope, issues.generation()))
+            .child(self.reader(&scope))
             .children(failed)
             .children(rows.flatten())
     }
 
-    /// Reads the issues when this set of them first shows, and again whenever
-    /// what was read is let go of.
-    fn reader(&self, scope: &str, generation: u64) -> El {
+    fn spot(&self) -> Spot {
+        match self.session {
+            Some(_) => Spot::Task,
+            None => Spot::Page,
+        }
+    }
+
+    /// Says what is on screen while it is, so nothing hidden is read. The
+    /// issues page says it for its own pick.
+    fn reader(&self, scope: &str) -> El {
         let (scope, links) = (scope.to_string(), self.links.clone());
-        el().key(format!("read/{scope}/{}/{generation}", data::set_key(&links)))
+        let key = names(&links).fold(format!("read/{scope}"), |key, id| format!("{key}/{id}"));
+        let gone = key.clone();
+        let reads = self.session.is_some();
+        el().key(key.clone())
             .size(0.0, 0.0)
             .on_mount(move |app: &mut App, _: &mut Tx| {
                 let rows = app.part_mut::<Rows>();
+                rows.reader.clone_from(&key);
                 if rows.scope != scope {
                     rows.scope.clone_from(&scope);
                     rows.shut.clear();
@@ -148,19 +192,26 @@ impl Panel<'_> {
                 for (i, link) in links.iter().enumerate() {
                     rows.shut.entry(row_key(link)).or_insert(i > 0);
                 }
-                data::read(app, &links);
+                if reads {
+                    ui_issues::show_task_issues(app, links.clone(), true);
+                }
+            })
+            .on_unmount(move |app: &mut App, _: &mut Tx| {
+                // The next one may have come up already.
+                if reads && app.part_mut::<Rows>().reader == gone {
+                    let shown = data(app).pane(Spot::Task).issues().to_vec();
+                    ui_issues::show_task_issues(app, shown, false);
+                }
             })
     }
 
-    fn failure(&self, issues: &Issues, e: &Unavailable) -> El {
+    fn failure(&self, link: &IssueRef, e: &IssueUnavailable) -> El {
         let look = self.app.look();
         let said = match e {
-            Unavailable::NotConnected => "Connect a tracker on the Issues page to see this issue.".into(),
-            _ => {
-                let unread = |l: &&IssueRef| issues.detail(&l.identifier).is_none();
-                let link = self.links.iter().find(unread).unwrap_or(&self.links[0]);
-                issues.trackers.error_text(e, IssueTracker::of(&link.identifier))
-            }
+            IssueUnavailable::NotConnected => "Connect a tracker on the Issues page to see this issue.".into(),
+            _ => data(self.app)
+                .plugins()
+                .error_text(e, IssueTracker::of(&link.identifier)),
         };
         let line = text(said).font(type_::UI).color(look.c.destructive).wrap();
         row().px(12.0).py(8.0).child(line)
@@ -177,19 +228,19 @@ impl Panel<'_> {
         let open = !folds || !shut;
 
         let tracker = IssueTracker::of(&link.identifier);
-        let trackers = marks::trackers(self.app);
+        let plugins = data(self.app).plugins();
         // A slot only where the tracker has priorities, or a glyph on every row
         // would say the work is unranked where nobody was asked.
-        let priority = trackers.has_priority(tracker).then(|| match detail {
-            Some(d) => marks::priority_menu(self.app, &Name::of(link, d), d.issue.priority),
+        let priority = plugins.has_priority(tracker).then(|| match detail {
+            Some(d) => priority_menu(self.app, &key, &name_of(link, d), d.issue.priority),
             // Waits for the read: a menu opened on a guess has nothing to write with.
-            None => marks::priority(look, IssuePriority::None),
+            None => priority_icon(look, IssuePriority::None),
         });
         let status = match detail {
-            Some(d) => marks::status_menu(self.app, &Name::of(link, d), &d.issue.state, &d.states),
+            Some(d) => status_menu(self.app, &key, &name_of(link, d), &d.issue.state, &d.states),
             None => {
                 let said = if loading { "Loading" } else { "Unknown" };
-                marks::state(look, IssueStateKind::Other, "", Some(said))
+                state_icon(look, IssueStateKind::Other, None, Some(said))
             }
         };
         let number = TextStyle {
@@ -301,7 +352,7 @@ impl Panel<'_> {
     fn refresh_button(&self) -> El {
         let look = self.app.look();
         let c = &look.c;
-        let loading = self.app.part::<Issues>().is_some_and(|d| d.loading(&self.links));
+        let loading = pane_of(self.app, self.spot(), &self.links).is_some_and(Pane::loading);
         let mut glyph = icon(&lucide::REFRESH_CW, 12.0)
             .color(fade(c.muted_foreground, 0.6))
             .group_color(c.muted_foreground);
@@ -317,7 +368,7 @@ impl Panel<'_> {
             .help("Refresh")
             .help_side(Side::Left)
             .help_keys(keycaps(self.app, Shortcut::PanelRefresh))
-            .on_press(|app: &mut App, _: &mut Tx| data::refresh(app))
+            .on_press(|app: &mut App, _: &mut Tx| refresh(app))
     }
 
     /// Its people, its description, then what has been said on it.
@@ -336,15 +387,15 @@ impl Panel<'_> {
         let chips = row()
             .flex_wrap()
             .gap(4.0)
-            .children(labels.iter().map(|l| marks::chip(look, l)));
+            .children(labels.iter().map(|l| label_chip(look, l, type_::UI, look.c.foreground)));
         let description = match detail.description.as_deref().filter(|d| !d.is_empty()) {
             Some(source) => asset::description(self.app, &format!("issue/{key}"), source),
             None => note(look, "No description."),
         };
-        let commenting = marks::trackers(self.app).can_comment(tracker);
+        let commenting = data(self.app).plugins().can_comment(tracker);
         let said = (!detail.comments.is_empty() || commenting).then(|| {
             let comments = detail.comments.iter().enumerate();
-            let boxed = commenting.then(|| comment::draw(self.app, &Name::of(link, detail), tracker));
+            let boxed = commenting.then(|| comment::draw(self.app, &name_of(link, detail), tracker));
             col()
                 .w_full()
                 .gap(12.0)
@@ -376,7 +427,7 @@ impl Panel<'_> {
                 .child(mark)
                 .child(line(said).wrap().shrink())
         };
-        let who = |p: &IssuePerson, said: String| with(person(look, &p.name, 16.0), said);
+        let who = |p: &IssuePerson, said: String| with(avatar(look, p), said);
         let updated = relative(&issue.updated_at, self.app.now);
         row()
             .flex_wrap()
@@ -388,7 +439,7 @@ impl Panel<'_> {
                 issue
                     .issue_type
                     .as_ref()
-                    .map(|t| with(marks::dot(look, t), t.name.clone())),
+                    .map(|t| with(label_dot(look, t), t.name.clone())),
             )
             .children(issue.project.clone().filter(|p| !p.is_empty()).map(line))
             .children((!issue.updated_at.is_empty()).then(|| line(format!("Updated {updated}"))))
@@ -401,7 +452,7 @@ impl Panel<'_> {
         let head = row()
             .items_center()
             .gap(6.0)
-            .child(person(look, &comment.author.name, 16.0))
+            .child(avatar(look, &comment.author))
             .child(line(comment.author.name.clone(), c.foreground))
             .child(line(relative(&comment.created_at, self.app.now), c.muted_foreground));
         let body = Markdown::new(comment.body.clone())
@@ -415,6 +466,20 @@ impl Panel<'_> {
             .gap(4.0)
             .child(head)
             .child(body)
+    }
+}
+
+fn avatar(look: &Theme, person: &IssuePerson) -> El {
+    person_photo(look, &person.name, 16.0, person.avatar.as_deref())
+}
+
+/// What a write names. The identifier is the *link's*, which its body is kept
+/// under, and the id the *detail's*, the tracker's own: the two spellings part
+/// after a team move.
+fn name_of(link: &IssueRef, detail: &IssueDetail) -> IssueName {
+    IssueName {
+        identifier: link.identifier.clone(),
+        ..IssueName::from(&detail.issue)
     }
 }
 
@@ -496,16 +561,22 @@ mod tests {
             let rows: Vec<_> = rows.into_iter().map(|r| format!("{}{}", r.identifier, r.id)).collect();
             (rows.join(" "), loose)
         };
-        assert_eq!(named(arrange(&links, None)), ("DRA-11 DRA-22".into(), None));
+        assert_eq!(
+            named(arrange(&Plugins::default(), &links, None)),
+            ("DRA-11 DRA-22".into(), None)
+        );
         let picked = link("", "dra-2", "");
-        assert_eq!(named(arrange(&links, Some(&picked))), ("DRA-22 DRA-11".into(), None));
+        assert_eq!(
+            named(arrange(&Plugins::default(), &links, Some(&picked))),
+            ("DRA-22 DRA-11".into(), None)
+        );
         let loose = link("", "acme/web#3", "u3");
         assert_eq!(
-            named(arrange(&links, Some(&loose))),
+            named(arrange(&Plugins::default(), &links, Some(&loose))),
             ("acme/web#3 DRA-11 DRA-22".into(), Some("acme/web#3".into()))
         );
         // The same address is the same issue, however it was spelled.
         let moved = link("", "ENG-9", "u1");
-        assert_eq!(named(arrange(&links, Some(&moved))).1, None);
+        assert_eq!(named(arrange(&Plugins::default(), &links, Some(&moved))).1, None);
     }
 }

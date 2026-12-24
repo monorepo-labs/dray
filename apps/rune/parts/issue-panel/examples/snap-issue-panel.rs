@@ -5,7 +5,7 @@ use part_issue_panel::{IssuePanel, scene};
 use ui_base::dray_core::issues::{IssueRef, IssueTracker};
 use ui_base::kit::At;
 use ui_base::rune::{self, Side, Tx, col, el};
-use ui_base::{Action, App, PanelTab, Part, Place, Value, fixture, json, snapshot};
+use ui_base::{Action, App, PanelTab, Place, Value, fixture, json, snapshot};
 
 const PANE: (f32, f32) = (420.0, 800.0);
 const WINDOW: (f32, f32) = (1200.0, 800.0);
@@ -32,7 +32,7 @@ fn link(detail: &Value) -> Value {
 
 /// The world with `links` on one session, and every read answered with `detail`.
 fn start(app: &mut App, links: &[Value], detail: Option<&Value>) {
-    app.use_parts(&[&IssuePanel]);
+    app.use_parts(&[&IssuePanel, &ui_issues::IssueData]);
     fixture::world(app);
     let png = base64::engine::general_purpose::STANDARD.encode(include_bytes!("../fixtures/shot.png"));
     let mut answers = vec![
@@ -45,7 +45,7 @@ fn start(app: &mut App, links: &[Value], detail: Option<&Value>) {
     ];
     answers.extend(detail.map(|d| ("get_issue", d.clone())));
     app.answers(&answers);
-    IssuePanel.connected(app);
+    ui_issues::read_trackers(app);
     link_to(app, "working", links);
 }
 
@@ -127,7 +127,7 @@ fn main() {
         ("github", short),
         ("reading", |app| {
             start(app, &others(), None);
-            scene::reading(app, "working");
+            app.replies(&[("get_issue", snapshot::WAITING)]);
             pane(app);
         }),
         ("unread", |app| {
@@ -138,19 +138,16 @@ fn main() {
             start(app, &[], None);
             pane(app);
         }),
-        ("status-menu", |app| with_menu(app, "issue-status/DRA-53")),
+        ("status-menu", |app| with_menu(app, "issue/u53/status")),
         ("long-menu", |app| {
             let mut detail = issue("full");
             let states = (1..=40).map(|n| json!({ "id": format!("n{n}"), "name": format!("State {n}"), "kind": "started", "color": "#f2c94c" }));
             detail["states"] = states.collect();
             start(app, &[link(&detail)], Some(&detail));
             pane(app);
-            app.open_menu(
-                "issue-status/DRA-53",
-                At::Key("issue-status/DRA-53".into(), Side::Bottom),
-            );
+            app.open_menu("issue/u53/status", At::Key("issue/u53/status".into(), Side::Bottom));
         }),
-        ("priority-menu", |app| with_menu(app, "issue-priority/DRA-53")),
+        ("priority-menu", |app| with_menu(app, "issue/u53/priority")),
         ("comment-written", |app| {
             short(app);
             scene::comment(

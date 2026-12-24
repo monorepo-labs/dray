@@ -6,9 +6,9 @@ use ui_base::dray_core::issues::IssueTracker;
 use ui_base::kit::{Button, Size, spinner};
 use ui_base::rune::{El, Key, KeyEvent, TextEdit, TextStyle, Tx, col, row, text, text_input};
 use ui_base::{App, radius, type_};
+use ui_issues::{IssueName, IssueUnavailable, Plugins};
 
-use crate::data::{self, Name, Trackers, Unavailable};
-use crate::{marks, new_issue};
+use crate::new_issue;
 
 #[derive(Default)]
 pub struct Draft {
@@ -44,29 +44,29 @@ impl Comments {
         Some(body)
     }
 
-    fn land(&mut self, key: &str, trackers: &Trackers, tracker: IssueTracker, answer: Result<(), Unavailable>) {
+    fn land(&mut self, key: &str, plugins: &Plugins, tracker: IssueTracker, answer: Result<(), IssueUnavailable>) {
         let Err(e) = answer else {
             self.0.remove(key);
             return;
         };
-        let why = new_issue::unanswered(trackers, &e, tracker, "posted");
+        let why = new_issue::unanswered(plugins, &e, tracker, "posted");
         let draft = self.at(key);
         draft.posting = false;
-        draft.failed = Some(why.unwrap_or_else(|| trackers.error_text(&e, tracker)));
+        draft.failed = Some(why.unwrap_or_else(|| plugins.error_text(&e, tracker)));
     }
 }
 
 /// Posts what is written on `issue`.
-fn post(app: &mut App, issue: &Name, tracker: IssueTracker) {
+fn post(app: &mut App, issue: &IssueName, tracker: IssueTracker) {
     let key = issue.key();
     let Some(body) = app.part_mut::<Comments>().begin(&key) else {
         return;
     };
     let done = move |app: &mut App, answer, _: &mut Tx| {
-        let trackers = marks::trackers(app).clone();
-        app.part_mut::<Comments>().land(&key, &trackers, tracker, answer);
+        let plugins = ui_issues::data(app).plugins().clone();
+        app.part_mut::<Comments>().land(&key, &plugins, tracker, answer);
     };
-    data::comment(app, issue.clone(), &body, Box::new(done));
+    ui_issues::comment_issue(app, issue.clone(), &body, done);
 }
 
 const LINE: TextStyle = TextStyle {
@@ -74,7 +74,7 @@ const LINE: TextStyle = TextStyle {
     ..type_::UI
 };
 
-pub fn draw(app: &App, issue: &Name, tracker: IssueTracker) -> El {
+pub fn draw(app: &App, issue: &IssueName, tracker: IssueTracker) -> El {
     let look = app.look();
     let c = &look.c;
     let key = issue.key();
@@ -140,8 +140,8 @@ mod tests {
 
     const JIRA: IssueTracker = IssueTracker::Plugin("jira");
 
-    fn land(drafts: &mut Comments, key: &str, answer: Result<(), Unavailable>) {
-        drafts.land(key, &Trackers::default(), JIRA, answer);
+    fn land(drafts: &mut Comments, key: &str, answer: Result<(), IssueUnavailable>) {
+        drafts.land(key, &Plugins::default(), JIRA, answer);
     }
 
     /// Writes "Hello" on `key` and posts it, its answer still out.
@@ -166,7 +166,7 @@ mod tests {
     #[test]
     fn a_comment_that_failed_while_the_reader_was_away_keeps_its_text_and_says_why() {
         let mut drafts = post("jira:A-2");
-        land(&mut drafts, "jira:A-2", Err(Unavailable::Other("No.".into())));
+        land(&mut drafts, "jira:A-2", Err(IssueUnavailable::Other("No.".into())));
         assert_eq!(drafts.text("jira:A-2"), " Hello ");
         let draft = drafts.at("jira:A-2");
         assert_eq!((draft.posting, draft.failed.as_deref()), (false, Some("No.")));
