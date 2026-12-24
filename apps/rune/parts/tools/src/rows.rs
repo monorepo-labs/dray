@@ -8,11 +8,11 @@ use ui_base::kit::{self, Look, fold_chevron};
 use ui_base::theme::fade;
 use ui_base::turns::{Event, Item, Run, ToolGroup, Transcript, thin::is_cut, tools};
 use ui_base::{Action, App, faces, type_};
-use ui_code::{Changes, edit_sides};
+use ui_code::{Counts, edit_sides};
 
 use crate::call::{Call, Face, Row, basename, read};
 use crate::streaming::arriving;
-use crate::{GAP, State, Viewer, ask, bodies};
+use crate::{GAP, State, ask, bodies};
 
 const MONO: TextStyle = type_::CHAT.mono();
 
@@ -33,7 +33,7 @@ fn mono(words: &str, ink: rune::Color) -> El {
 }
 
 /// `+3 -1`. A side with no lines is left out.
-fn counts(look: &Look, changes: Changes) -> El {
+fn counts(look: &Look, changes: Counts) -> El {
     let side = |sign: char, n: usize| match n {
         0 => String::new(),
         n => format!("{sign}{n}"),
@@ -237,26 +237,19 @@ fn one(app: &App, session: &str, event: &Event, call: &Call, key: &str, open: bo
     let state = app.part::<State>().expect("made in init");
     let row_ = read(call, bare, |sides| state.count(&event.id, sides));
     let head = head(look, session, &row_, open);
-    let viewer = Viewer::of(event, call);
     let id = call.id.to_string();
     let head = if row_.opens {
         let said = [row_.label.as_deref(), row_.summary.as_deref()];
         let (of, session, cut) = (key.to_string(), session.to_string(), call.cut());
-        let (viewer, id) = (viewer.clone(), id.clone());
+        let id = id.clone();
         let head = head
             .role("button")
             .label(said.into_iter().flatten().collect::<Vec<_>>().join(" "))
             .expanded(open)
             .cursor(Cursor::Default)
             .on_press(move |app: &mut App, tx: &mut Tx| {
-                let state = app.part_mut::<State>();
-                state.set_open(&of, !open);
-                if open {
-                    state.drop_viewer(&of);
-                    return;
-                }
-                state.load(&of, viewer.as_ref());
-                if cut {
+                app.part_mut::<State>().set_open(&of, !open);
+                if cut && !open {
                     ask(app, &session, [id.clone()], tx);
                 }
             });
@@ -278,17 +271,6 @@ fn one(app: &App, session: &str, event: &Event, call: &Call, key: &str, open: bo
         .children((row_.images > 0).then(|| bodies::pictures(look, row_.images)))
         .children(row_.todos.as_ref().map(|t| kit::todo_list(look, t, false)))
         .children(bodies);
-    // Open with nothing to draw it from yet: opened as it came on screen, or cut until now.
-    let drawn = match viewer.filter(|_| open && !state.has_viewer(key)) {
-        Some(viewer) => {
-            let of = key.to_string();
-            let load = rune::el().key("load").absolute(0.0, 0.0);
-            drawn.child(load.on_mount(move |app: &mut App, _: &mut Tx| {
-                app.part_mut::<State>().load(&of, Some(&viewer));
-            }))
-        }
-        None => drawn,
-    };
     if !call.wants_whole(open) {
         return drawn;
     }
@@ -312,8 +294,8 @@ fn cut_edits(group: &ToolGroup) -> Vec<String> {
 
 /// What every edit in the group changed. `None` while any is not all there: a
 /// sum over fragments is a wrong figure.
-fn total(state: &State, group: &ToolGroup) -> Option<Changes> {
-    let mut all = None;
+fn total(state: &State, group: &ToolGroup) -> Option<Counts> {
+    let mut all = Counts::default();
     for event in &group.calls {
         let P::ToolCallStarted {
             tool_type: ToolType::FileEdit,
@@ -328,10 +310,12 @@ fn total(state: &State, group: &ToolGroup) -> Option<Changes> {
             return None;
         }
         if let Some(sides) = edit_sides(input) {
-            all = Some(all.unwrap_or_default() + state.count(&event.id, &sides));
+            let one = state.count(&event.id, &sides);
+            all.added += one.added;
+            all.removed += one.removed;
         }
     }
-    all.filter(|n: &Changes| n.added + n.removed > 0)
+    (all.added + all.removed > 0).then_some(all)
 }
 
 /// A run of calls to one tool, behind one line (`ToolGroupRow.tsx`).
@@ -374,7 +358,7 @@ fn group_head(
     session: &str,
     turns: &Transcript,
     group: &ToolGroup,
-    changes: Option<Changes>,
+    changes: Option<Counts>,
     open: bool,
 ) -> El {
     let c = &look.c;
@@ -472,7 +456,7 @@ pub fn live(app: &App, name: &str, json: &str) -> El {
         None => tools::streaming_label(name),
     };
     let added = now.added.filter(|n| *n > 0);
-    let changes = added.map(|added| Changes { added, removed: 0 });
+    let changes = added.map(|added| Counts { added, removed: 0 });
     row()
         .w_full()
         .gap(8.0)

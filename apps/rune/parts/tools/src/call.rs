@@ -7,7 +7,7 @@ use ui_base::Value;
 use ui_base::dray_core::events::{AgentEventPayload as P, FileEdit, ToolResult, ToolType};
 use ui_base::turns::todos::{Todo, is_todo_call, todo_list};
 use ui_base::turns::{Event, thin::is_cut, tools};
-use ui_code::{Changes, ReadRange, Sides, count_unified, edit_sides, read_range};
+use ui_code::{Counts, ReadRange, Sides, count_unified_changes, edit_sides, read_range};
 
 /// In the header already. `timeout` and `backend` are dials on the call and say
 /// nothing of what it does; `location` and `request` are fx's.
@@ -104,7 +104,7 @@ impl<'a> Call<'a> {
 
     /// What an edit's diff compares. Not for one still being written, whose
     /// arguments don't parse yet.
-    pub fn sides(&self) -> Option<Sides<'a>> {
+    pub fn sides(&self) -> Option<Sides> {
         if self.kind != ToolType::FileEdit || self.raw.is_some() || self.cut() {
             return None;
         }
@@ -116,7 +116,7 @@ impl<'a> Call<'a> {
     }
 
     /// The part of a file a read asked for.
-    pub fn range(&self) -> Option<ReadRange<'a>> {
+    pub fn range(&self) -> Option<ReadRange> {
         self.reads().then(|| read_range(self.input, self.output())).flatten()
     }
 
@@ -143,9 +143,9 @@ pub enum Face<'a> {
 /// One block under an open row, top to bottom.
 #[derive(Debug)]
 pub enum Body<'a> {
-    Diff,
+    Diff(Sides),
     Edits(&'a [FileEdit]),
-    Code,
+    Code(ReadRange),
     /// A sentence somebody wrote, so no box.
     Prose(String),
     Command(String),
@@ -167,7 +167,7 @@ pub struct Row<'a> {
     pub summary: Option<Cow<'a, str>>,
     pub face: Face<'a>,
     pub help: Option<String>,
-    pub changes: Option<Changes>,
+    pub changes: Option<Counts>,
     pub pending: bool,
     /// Failed, in a way worth the red.
     pub alarming: bool,
@@ -204,7 +204,7 @@ pub fn basename(path: &str) -> &str {
 
 /// `count` is how an edit is measured, so a caller can keep the answer. `bare`
 /// drops the label, for a row in a group.
-pub fn read<'a>(call: &Call<'a>, bare: bool, count: impl Fn(&Sides) -> Changes) -> Row<'a> {
+pub fn read<'a>(call: &Call<'a>, bare: bool, count: impl Fn(&Sides) -> Counts) -> Row<'a> {
     let Call {
         name,
         kind,
@@ -237,7 +237,7 @@ pub fn read<'a>(call: &Call<'a>, bare: bool, count: impl Fn(&Sides) -> Changes) 
     let sides = call.sides();
     let changes = match &sides {
         Some(sides) => Some(count(sides)),
-        None => (!edits.is_empty()).then(|| count_unified(edits.iter().map(|e| e.unified_diff.as_deref()))),
+        None => (!edits.is_empty()).then(|| count_unified_changes(edits.iter().map(|e| e.unified_diff.as_deref()))),
     };
     let target = raw.is_none().then(|| tools::file_target(kind, input)).flatten();
     let range = call.range();
@@ -295,9 +295,9 @@ pub fn read<'a>(call: &Call<'a>, bare: bool, count: impl Fn(&Sides) -> Changes) 
     };
 
     let mut body = Vec::new();
-    body.extend(sides.is_some().then_some(Body::Diff));
+    body.extend(sides.map(Body::Diff));
     body.extend((!edits.is_empty()).then_some(Body::Edits(edits)));
-    body.extend(range.is_some().then_some(Body::Code));
+    body.extend(range.map(Body::Code));
     body.extend(skill.map(Body::Prose));
     // The header may cut it, and it has to be readable somewhere.
     let command = summary.as_deref().filter(|_| kind == ToolType::Shell);
@@ -375,9 +375,9 @@ mod tests {
 
     fn kind_of(body: &Body) -> &'static str {
         match body {
-            Body::Diff => "diff",
+            Body::Diff(_) => "diff",
             Body::Edits(_) => "edits",
-            Body::Code => "code",
+            Body::Code(_) => "code",
             Body::Prose(_) => "prose",
             Body::Command(_) => "command",
             Body::Fields(_) => "fields",
@@ -530,7 +530,7 @@ mod tests {
         let event = started("apply_patch", "file_edit", json!({}), json!({ "title": "b.ts" }));
         let result = result("Done", false);
         let row = read(&Call::new(&event, Some(&result), &edits).unwrap(), false, count_changes);
-        assert_eq!(row.changes, Some(Changes { added: 1, removed: 1 }));
+        assert_eq!(row.changes, Some(Counts { added: 1, removed: 1 }));
         assert_eq!(kind_of(&row.body[0]), "edits");
     }
 

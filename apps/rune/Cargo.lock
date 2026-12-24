@@ -2669,9 +2669,16 @@ dependencies = [
 name = "part-files"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "log",
  "rune",
+ "rune-kit-core",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-code",
+ "ui-markdown",
+ "ui-text",
 ]
 
 [[package]]
@@ -5079,6 +5086,7 @@ dependencies = [
  "serde",
  "serde_json",
  "ui-cloud",
+ "ui-code",
  "ui-faces",
  "ui-icons",
  "ui-kit",
@@ -5108,10 +5116,13 @@ dependencies = [
 name = "ui-code"
 version = "0.1.0"
 dependencies = [
- "regex",
+ "log",
  "rune",
+ "rune-highlights",
  "rune-kit-core",
  "serde_json",
+ "ui-base",
+ "ui-icons",
  "ui-theme",
 ]
 

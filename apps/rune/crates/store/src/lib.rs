@@ -5,6 +5,7 @@
 //! Holds what several parts share. State only one part reads lives in that part.
 
 pub mod chat;
+pub mod files;
 pub mod fixture;
 pub mod order;
 pub mod terminals;
@@ -22,6 +23,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 pub use chat::{Chat, Load, Streaming};
+pub use files::OpenFiles;
 pub use terminals::{TermTab, Terminals};
 
 /// The server on this computer, and what every id with no other server is on.
@@ -70,6 +72,8 @@ pub struct Store {
     pub working: HashMap<String, u64>,
     /// Prompts typed mid-turn, as `queue_changed` carries them.
     pub queued: HashMap<String, Value>,
+    /// The Files view's tabs. Written by the `files` part alone.
+    pub files: OpenFiles,
     /// Each row's terminal tabs.
     pub terminals: Terminals,
     /// Moves with anything the sidebar draws.

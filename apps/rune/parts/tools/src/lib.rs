@@ -14,10 +14,9 @@ use std::collections::{HashMap, HashSet};
 
 use rune::{El, Tx};
 use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P};
-use ui_base::turns::{Event, Item};
+use ui_base::turns::Item;
 use ui_base::{App, Part, Place, json};
-use ui_code::diff::{self, DiffState};
-use ui_code::{Changes, Lines, ReadRange, Sides, count_changes, edit_sides};
+use ui_code::{Counts, EditsOpen, Opened, Press, Sides, count_changes};
 
 use rows::How;
 
@@ -28,20 +27,22 @@ const BATCH: f64 = 0.016;
 
 pub struct Tools;
 
-/// What the reader opened, and what that takes to draw.
+/// What the reader opened.
 #[derive(Default)]
 struct State {
     /// Rows by what the reader last did to them. Not one they never touched.
     open: HashMap<String, bool>,
-    diffs: HashMap<String, DiffState>,
-    codes: HashMap<String, Lines>,
+    /// The folds and long lines opened in each row's code.
+    inside: HashMap<String, Opened>,
+    /// Which of a patch's files are open, by row.
+    edits: HashMap<String, EditsOpen>,
+    /// What a row nobody touched has open.
+    none: (Opened, EditsOpen),
     /// What each edit changed, by event: a diff each, and a row is drawn often.
-    counts: RefCell<HashMap<String, Changes>>,
+    counts: RefCell<HashMap<String, Counts>>,
     /// Calls asked for whole and not here yet, and those the next ask takes.
     asked: HashSet<(String, String)>,
     batch: Vec<(String, String)>,
-    /// What a diff's view reads for the frame it outlives its state by.
-    none: DiffState,
 }
 
 impl State {
@@ -49,78 +50,38 @@ impl State {
         self.open.get(key).copied().unwrap_or(unless)
     }
 
+    /// A row that shuts forgets what was opened in it.
     fn set_open(&mut self, key: &str, open: bool) {
         self.open.insert(key.into(), open);
+        if !open {
+            self.inside.remove(key);
+            self.edits.remove(key);
+        }
     }
 
-    fn diff(&self, key: &str) -> &DiffState {
-        self.diffs.get(key).unwrap_or(&self.none)
+    fn opened(&self, key: &str) -> &Opened {
+        self.inside.get(key).unwrap_or(&self.none.0)
     }
 
-    fn diff_mut(&mut self, key: &str) -> &mut DiffState {
-        self.diffs.get_mut(key).unwrap_or(&mut self.none)
+    fn press(&mut self, key: &str, press: Press) {
+        self.inside.entry(key.into()).or_default().press(press);
     }
 
-    fn count(&self, event: &str, sides: &Sides) -> Changes {
+    fn edits(&self, key: &str) -> &EditsOpen {
+        self.edits.get(key).unwrap_or(&self.none.1)
+    }
+
+    fn toggle(&mut self, key: &str, edit: &str) {
+        self.edits.entry(key.into()).or_default().toggle(edit);
+    }
+
+    fn count(&self, event: &str, sides: &Sides) -> Counts {
         if let Some(known) = self.counts.borrow().get(event) {
             return *known;
         }
         let changes = count_changes(sides);
         self.counts.borrow_mut().insert(event.into(), changes);
         changes
-    }
-
-    fn has_viewer(&self, key: &str) -> bool {
-        self.diffs.contains_key(key) || self.codes.contains_key(key)
-    }
-
-    fn drop_viewer(&mut self, key: &str) {
-        self.diffs.remove(key);
-        self.codes.remove(key);
-    }
-
-    fn load(&mut self, key: &str, viewer: Option<&Viewer>) {
-        match viewer {
-            Some(Viewer::Edit(event)) => {
-                let P::ToolCallStarted { input, .. } = &event.payload else {
-                    return;
-                };
-                if let Some(sides) = edit_sides(input) {
-                    self.diffs.insert(key.into(), diff::of(&sides));
-                }
-            }
-            Some(Viewer::Read { path, text, start }) => {
-                let range = ReadRange {
-                    path,
-                    text: text.as_str().into(),
-                    start: *start,
-                };
-                self.codes.insert(key.into(), Lines::new(&range));
-            }
-            None => {}
-        }
-    }
-}
-
-/// What an open row's code is made from. Held by the row, which may be in a
-/// transcript this part can't look up again.
-#[derive(Clone)]
-enum Viewer {
-    Edit(Event),
-    Read { path: String, text: String, start: u32 },
-}
-
-impl Viewer {
-    fn of(event: &Event, call: &call::Call) -> Option<Viewer> {
-        if call.sides().is_some() {
-            return Some(Viewer::Edit(event.clone()));
-        }
-        let ReadRange { path, text, start } = call.range()?;
-        Some(Viewer::Read {
-            path: path.into(),
-            text: text.into(),
-            start,
-        })
     }
 }
 
