@@ -2,7 +2,7 @@ use rune::{Color, El, Transition, Tx, col, row, text};
 use ui_icons::lucide;
 use ui_theme::{radius, type_};
 
-use crate::{Button, Layer, Look, SHADOW_LG, Size, Variant, headless, popover_surface, shadows};
+use crate::{Button, Layer, Look, SHADOW_LG, Size, Variant, animate, headless, popover_surface, shadows};
 
 /// `dialog.tsx` and `alert-dialog.tsx`.
 pub struct Dialog {
@@ -112,13 +112,9 @@ impl Dialog {
             .description(self.description.unwrap_or_default())
             .click_outside(self.dismissible && !self.alert)
             .close_disabled(!self.dismissible)
-            .scrim(
-                rune::el()
-                    .fill(Color::BLACK.alpha(0.5))
-                    .transition(Transition::opacity()),
-            )
+            .scrim(animate(rune::el().fill(Color::BLACK.alpha(0.5)), Transition::opacity()))
             .layer_box(col().padding(16.0).center())
-            .content(popover_surface(look, card).transition(Transition::scale(0.95)))
+            .content(animate(popover_surface(look, card), Transition::scale(0.95)))
             .on_close_tx(close)
             .build(layer);
     }

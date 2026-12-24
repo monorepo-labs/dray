@@ -198,7 +198,7 @@ impl Button {
             .radius(corner)
             .fill(if held { hover } else { fill })
             .hover_fill(hover)
-            .hover_group()
+            .hover_group_pointer()
             .cursor(Cursor::Pointer);
         e = if self.size.square() { e.w(height) } else { e.px(pad) };
         e = match self.variant {
@@ -236,7 +236,7 @@ impl Button {
             None => e.press_offset(0.0, 1.0),
         };
         if self.disabled {
-            e = e.disabled(true).layer_opacity(0.5);
+            e = e.disabled(true).cursor(Cursor::Default).layer_opacity(0.5);
         }
         focus_ring(look, e)
     }
