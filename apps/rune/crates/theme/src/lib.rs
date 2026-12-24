@@ -5,57 +5,29 @@
 //! needs no port. Nothing in this workspace writes a colour literal.
 
 pub mod css;
+pub mod motion;
+mod palette;
 mod scale;
+mod scroll;
+mod swatches;
+pub mod zoom;
 
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use rune::color::{srgb_decode, srgb_encode};
 use rune::{Color, Shadow};
 
+use css::Node;
 pub use css::Sheet;
+pub use palette::*;
 pub use scale::*;
+pub use scroll::*;
+pub use swatches::swatches;
 
 const APP_CSS: &str = include_str!("../../../../desktop/src/App.css");
-
-/// A palette, by the id the app stores (`lib/theme.ts`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Palette {
-    #[default]
-    Default,
-    Catppuccin,
-    Cobalt2,
-    OneDarkPro,
-    Gruvbox,
-}
-
-impl Palette {
-    pub const ALL: [Palette; 5] = [
-        Self::Default,
-        Self::Catppuccin,
-        Self::Cobalt2,
-        Self::OneDarkPro,
-        Self::Gruvbox,
-    ];
-
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::Default => "default",
-            Self::Catppuccin => "catppuccin",
-            Self::Cobalt2 => "cobalt2",
-            Self::OneDarkPro => "one-dark-pro",
-            Self::Gruvbox => "gruvbox",
-        }
-    }
-
-    pub fn from_id(id: &str) -> Option<Palette> {
-        Self::ALL.into_iter().find(|p| p.id() == id)
-    }
-
-    /// The other two are drawn dark whatever mode is stored.
-    pub const fn has_light(self) -> bool {
-        matches!(self, Self::Default | Self::Catppuccin | Self::Gruvbox)
-    }
-}
 
 macro_rules! tokens {
     ($($field:ident = $var:literal),* $(,)?) => {
@@ -123,34 +95,57 @@ tokens! {
 pub struct Theme {
     pub palette: Palette,
     pub dark: bool,
-    /// A Mac window with the system's material behind it. Always false
-    /// elsewhere: `useGlass` keeps Linux and Windows flat in every palette.
+    /// A Mac window with the system's material behind it, where raised surfaces
+    /// are veils ([`is_glass`]). No palette keeps it in full screen today, so
+    /// glass always has that material to lie on.
     pub glass: bool,
     pub c: Tokens,
-    sheet: std::rc::Rc<Sheet>,
+    sheet: Rc<Sheet>,
+    /// The reader's message bubble, which has a fill, an ink and tags of its own.
+    bubble: Rc<Sheet>,
 }
 
 impl Theme {
+    /// Resolved once for each look and kept, so asking again costs nothing.
     pub fn new(palette: Palette, dark: bool, glass: bool) -> Theme {
+        thread_local! {
+            static KNOWN: RefCell<HashMap<u64, Theme>> = RefCell::default();
+        }
         let dark = dark || !palette.has_light();
-        let sheet = Sheet::resolve(parsed(), palette.id(), dark, glass);
-        Theme {
+        let key = version(palette, dark, glass);
+        KNOWN.with_borrow_mut(|known| {
+            known
+                .entry(key)
+                .or_insert_with(|| Theme::read(palette, dark, glass))
+                .clone()
+        })
+    }
+
+    fn read(palette: Palette, dark: bool, glass: bool) -> Theme {
+        let sheet = Sheet::resolve(parsed(), &document(palette, dark, glass));
+        let mut theme = Theme {
             palette,
             dark,
             glass,
             c: Tokens::read(&sheet),
-            sheet: std::rc::Rc::new(sheet),
-        }
+            bubble: Rc::new(sheet.clone()),
+            sheet: Rc::new(sheet),
+        };
+        theme.bubble = Rc::new(theme.element("user-bubble", &[]));
+        theme
     }
 
     /// Changes whenever anything drawn from the theme does: a `memo` version.
     pub fn version(&self) -> u64 {
-        self.palette as u64 * 4 + self.dark as u64 * 2 + self.glass as u64
+        version(self.palette, self.dark, self.glass)
     }
 
     /// Any other custom property, by name. Transparent where App.css has none.
     pub fn var(&self, name: &str) -> Color {
-        self.sheet.color(name).unwrap_or(Color::TRANSPARENT)
+        self.sheet.color(name).unwrap_or_else(|| {
+            report_unknown(name);
+            Color::TRANSPARENT
+        })
     }
 
     /// `var(--name, fallback)`: for a property only some palettes set.
@@ -163,10 +158,28 @@ impl Theme {
         self.sheet.shadow(name)
     }
 
-    /// A property as set inside the reader's own message bubble, which carries
-    /// its own fill, ink and tag colours.
+    /// What App.css sets on an element of its own there: `bot-bubble` and the like.
+    pub fn element(&self, class: &'static str, attrs: &[(&'static str, &'static str)]) -> Sheet {
+        let node = Node {
+            tag: "div",
+            classes: vec![class],
+            attrs: attrs.to_vec(),
+        };
+        self.sheet
+            .inside(parsed(), &document(self.palette, self.dark, self.glass), node)
+    }
+
+    /// A property as set inside the reader's own message bubble: `background`,
+    /// `color` or a custom one. `None` where the palette leaves it to the caller.
     pub fn bubble(&self, property: &str) -> Option<Color> {
-        self.sheet.scoped(".user-bubble", property)
+        read_on(&self.bubble, property)
+    }
+
+    /// [`Theme::bubble`] for a message that runs a branded plugin's own command.
+    pub fn branded_bubble(&self, brand: &str, property: &str) -> Option<Color> {
+        let mut bubble = self.element("user-bubble", &[("data-brand", "")]);
+        bubble.set("--brand", brand);
+        read_on(&bubble, property)
     }
 
     /// The current row's fill in the sidebar: `--sidebar-accent`, bar light
@@ -192,31 +205,96 @@ impl Theme {
         soft.unwrap_or_else(|| fade(self.c.muted, 0.7))
     }
 
-    /// What the window is cleared to. On glass the material shows through it.
+    /// The page behind everything. On glass it lets some of the material through.
     pub fn backdrop(&self) -> Color {
-        self.sheet.color("--backdrop-top").unwrap_or(self.c.background)
+        let page = self.sheet.color("--backdrop-top").unwrap_or(self.c.background);
+        match self.sheet.number("--vibrancy-alpha").filter(|_| self.glass) {
+            Some(share) => fade(page, share),
+            None => page,
+        }
     }
 
     /// The frame round the sheet: titlebar, sidebar and the window's edges.
     pub fn frame(&self) -> Color {
-        over(self.var("--surface-frame"), self.backdrop())
+        over(self.c.frame, self.backdrop())
     }
 
-    /// The rounded card everything else is drawn on. Its veil lies on the
-    /// backdrop, not on the frame, so it is mixed here rather than stacked.
+    /// What the whole window is filled with. Flat, that is the frame, and sheets
+    /// lie on top. Glass cannot be un-darkened by what lies on it, so there it is
+    /// the bare page and the frame lays its own [`Theme::frame_scrim`].
+    pub fn window(&self) -> Color {
+        if self.glass { self.backdrop() } else { self.frame() }
+    }
+
+    /// What the frame's own pieces, and never the sheets', lay on [`Theme::window`].
+    pub fn frame_scrim(&self) -> Color {
+        if self.glass { self.c.frame } else { Color::TRANSPARENT }
+    }
+
+    /// The rounded card everything else is drawn on, as laid on [`Theme::window`].
+    /// Flat, its veil lies on the page and not on the frame, so it is mixed here.
     pub fn sheet(&self) -> Color {
-        over(self.var("--surface-sheet"), self.backdrop())
+        if self.glass {
+            return self.c.sheet;
+        }
+        over(self.c.sheet, self.backdrop())
     }
 }
 
-/// `top` laid over an opaque `under`, in sRGB as a browser composites.
+/// Says once that App.css sets no such property anywhere, or a rename there would
+/// only show as something missing. One that a palette leaves unset is no mistake.
+fn report_unknown(name: &str) {
+    thread_local! {
+        static SEEN: RefCell<HashSet<String>> = RefCell::default();
+    }
+    let new = SEEN.with_borrow_mut(|seen| !seen.contains(name) && seen.insert(name.into()));
+    if new && !APP_CSS.contains(&format!("{name}:")) {
+        log::error!("App.css has no property {name}");
+    }
+}
+
+const fn version(palette: Palette, dark: bool, glass: bool) -> u64 {
+    palette as u64 * 4 + dark as u64 * 2 + glass as u64
+}
+
+fn read_on(element: &Sheet, property: &str) -> Option<Color> {
+    if property.starts_with("--") {
+        element.color(property)
+    } else {
+        element.own_color(property)
+    }
+}
+
+/// The page's `<html>` and `<body>`, marked as `theme.ts` and `useGlass` mark them.
+fn document(palette: Palette, dark: bool, glass: bool) -> [Node; 2] {
+    let mode = if dark { "dark" } else { "light" };
+    let mut html = Node {
+        tag: "html",
+        classes: if dark { vec!["dark"] } else { Vec::new() },
+        attrs: vec![("data-theme", palette.id()), ("data-mode", mode)],
+    };
+    if glass {
+        html.attrs.extend([("data-transparency", ""), ("data-vibrancy", "")]);
+    }
+    let body = Node {
+        tag: "body",
+        ..Node::default()
+    };
+    [html, body]
+}
+
+/// `top` laid over `under`, in sRGB as a browser composites.
 pub fn over(top: Color, under: Color) -> Color {
-    let mix = |t: f32, u: f32| srgb_decode(srgb_encode(t) * top.a + srgb_encode(u) * (1.0 - top.a));
+    let a = top.a + under.a * (1.0 - top.a);
+    if a == 0.0 {
+        return Color::TRANSPARENT;
+    }
+    let mix = |t: f32, u: f32| srgb_decode((srgb_encode(t) * top.a + srgb_encode(u) * under.a * (1.0 - top.a)) / a);
     Color {
         r: mix(top.r, under.r),
         g: mix(top.g, under.g),
         b: mix(top.b, under.b),
-        a: 1.0,
+        a,
     }
 }
 
@@ -283,6 +361,7 @@ mod tests {
     #[test]
     fn a_dark_only_palette_ignores_light() {
         assert!(Theme::new(Palette::Cobalt2, false, false).dark);
+        assert!(!Theme::new(Palette::Gruvbox, false, false).dark);
     }
 
     #[test]
@@ -296,6 +375,126 @@ mod tests {
             t.bubble("--accent-command").map(hex),
             Some(hex(css::oklch(0.85, 0.19, 75., 1.)))
         );
+    }
+
+    /// Light on a light page is the one place a palette leaves the bubble alone.
+    #[test]
+    fn every_other_dark_palettes_bubble_is_its_break_card() {
+        for palette in Palette::ALL.into_iter().filter(|p| *p != Palette::Default) {
+            let t = Theme::new(palette, true, false);
+            assert_eq!(t.bubble("background"), Some(t.var("--break-card")), "{palette:?}");
+            assert_eq!(t.bubble("color"), Some(t.var("--break-ink")), "{palette:?}");
+            let tag = t.bubble("--accent-mention").map(hex);
+            assert_eq!(tag, Some(hex(css::oklch(0.38, 0.16, 255., 1.))), "{palette:?}");
+        }
+        for palette in [Palette::Catppuccin, Palette::Gruvbox] {
+            let t = Theme::new(palette, false, false);
+            assert_eq!(t.bubble("background"), None);
+            assert_eq!(t.bubble("--accent-mention"), Some(t.c.accent_mention));
+        }
+    }
+
+    #[test]
+    fn a_branded_bubble_wears_the_brand_in_every_look() {
+        let brand = Color::srgb(0x3fe0a0);
+        for palette in Palette::ALL {
+            for dark in [true, false] {
+                let t = Theme::new(palette, dark, false);
+                let on = |p| t.branded_bubble("#3fe0a0", p);
+                let ink = Some(mix(brand, 0.2, Color::BLACK));
+                assert_eq!(on("background"), Some(brand), "{palette:?} dark={dark}");
+                assert_eq!(on("color"), ink, "{palette:?} dark={dark}");
+                assert_eq!(on("--accent-command"), ink, "{palette:?} dark={dark}");
+                assert_eq!(on("--accent-issue"), Some(t.c.accent_issue));
+            }
+        }
+    }
+
+    #[test]
+    fn only_dray_light_greys_the_bots_bubble() {
+        let bot = |p, dark| {
+            Theme::new(p, dark, false)
+                .element("bot-bubble", &[])
+                .own_color("background")
+        };
+        assert_eq!(bot(Palette::Default, false), Some(Color::srgb(0xefefef)));
+        assert_eq!(bot(Palette::Default, true), None);
+        assert_eq!(bot(Palette::Gruvbox, false), None);
+    }
+
+    #[test]
+    fn glass_swaps_the_raised_surfaces_for_veils() {
+        for palette in Palette::ALL {
+            for dark in [true, false] {
+                let (t, flat) = (Theme::new(palette, dark, true), Theme::new(palette, dark, false));
+                assert_eq!(t.c.card, t.var("--veil-card"));
+                assert_eq!(t.c.popover, t.var("--veil-float"));
+                assert_eq!(t.c.picker, t.var("--veil-panel"));
+                assert_eq!(t.c.raised, t.var("--veil-raised"));
+                assert_eq!(t.c.muted, t.var("--veil-strong"));
+                assert_eq!(t.var("--sidebar-accent"), t.var("--veil-selected"));
+                assert!(flat.c.card.a == 1.0 && flat.c.popover.a == 1.0 && flat.c.muted.a == 1.0);
+                // An alias resolves where it is declared, above the element glass changes.
+                assert_eq!(t.var("--accent"), flat.c.muted);
+                assert_eq!(t.c.secondary, flat.c.secondary);
+            }
+        }
+    }
+
+    #[test]
+    fn dray_lights_composer_is_white_on_glass_too() {
+        assert_eq!(Theme::new(Palette::Default, false, false).c.composer, Color::WHITE);
+        assert_eq!(Theme::new(Palette::Default, false, true).c.composer, Color::WHITE);
+        let t = Theme::new(Palette::Gruvbox, false, true);
+        assert_eq!(t.c.composer, t.var("--veil-float"));
+    }
+
+    #[test]
+    fn glass_lets_each_palettes_own_share_of_the_desktop_through() {
+        let alpha = |p, dark| Theme::new(p, dark, true).backdrop().a;
+        assert_eq!(alpha(Palette::Gruvbox, true), 0.8);
+        assert_eq!(alpha(Palette::Gruvbox, false), 0.6);
+        assert_eq!(Theme::new(Palette::Gruvbox, true, false).backdrop().a, 1.0);
+        // The frame's scrim closes some of it, and the sheets add nothing in dark.
+        let t = Theme::new(Palette::Gruvbox, true, true);
+        assert!((t.frame().a - (0.8 + 0.2 * 0.22)).abs() < 1e-5);
+        assert_eq!((t.window(), t.sheet()), (t.backdrop(), Color::TRANSPARENT));
+        assert_eq!(t.frame_scrim(), t.c.frame);
+    }
+
+    #[test]
+    fn a_light_sheet_is_opaque_on_glass() {
+        for palette in [Palette::Default, Palette::Catppuccin, Palette::Gruvbox] {
+            let t = Theme::new(palette, false, true);
+            assert_eq!((t.sheet().a, t.frame().a), (1.0, 1.0), "{palette:?}");
+        }
+    }
+
+    /// `scale.rs` states them, since a style is a `const`. This holds it to App.css.
+    #[test]
+    fn the_scale_is_the_stylesheets() {
+        let sheet = &Theme::new(Palette::Default, true, false).sheet;
+        let near = |name: &str, ours: f32| {
+            let theirs = sheet.number(name).unwrap_or(f32::NAN);
+            assert!((theirs - ours).abs() < 1e-3, "{name}: {theirs}, not {ours}");
+        };
+        for (name, style) in [
+            ("chat", type_::CHAT),
+            ("code", type_::CODE),
+            ("tool", type_::TOOL),
+            ("ui", type_::UI),
+            ("prompt", type_::PROMPT),
+        ] {
+            near(&format!("--text-{name}"), style.size);
+            near(&format!("--text-{name}--line-height"), style.line_height / style.size);
+        }
+        near("--radius-sm", radius::SM);
+        near("--radius-md", radius::MD);
+        near("--radius-lg", radius::LG);
+        near("--radius-xl", radius::XL);
+        near("--radius-2xl", radius::XXL);
+        assert!(APP_CSS.contains(&format!("--titlebar-h: {}px", shell::TITLEBAR)));
+        assert!(APP_CSS.contains(&format!("--traffic-lights-w: {}px", shell::TRAFFIC_LIGHTS)));
     }
 
     #[test]

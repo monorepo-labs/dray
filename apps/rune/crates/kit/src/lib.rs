@@ -6,6 +6,7 @@
 //! caller chains its own `.on_press(…)`. Anything floating is pushed onto the
 //! window's layer, so it is never clipped by what it hangs off.
 
+mod brand;
 mod button;
 mod dialog;
 mod field;
@@ -13,12 +14,13 @@ mod list;
 mod menu;
 mod tabs;
 
+pub use brand::{brand_cards, brand_heading, brand_indent, brand_tiles};
 pub use button::{Button, Size, Variant};
 pub use dialog::Dialog;
 pub use field::{FieldState, input, input_box, kbd, spinner, switch};
 pub use list::{divider, empty, group_header, list_row};
 pub use menu::{At, Entry, Item, Menu};
-pub use tabs::{segmented, tab_button};
+pub use tabs::{pill_segmented, segmented, tab_button};
 
 use rune::{Color, El, HelpLook, Side, el};
 pub use rune_kit_core::headless;
@@ -88,6 +90,10 @@ const fn drop(y: f32, blur: f32, spread: f32, alpha: f32) -> rune::Shadow {
 /// Tailwind's own, for the few places React names them rather than a token.
 pub const SHADOW_XS: [rune::Shadow; 1] = [drop(1.0, 2.0, 0.0, 0.05)];
 pub const SHADOW_MD: [rune::Shadow; 2] = [drop(4.0, 6.0, -1.0, 0.1), drop(2.0, 4.0, -2.0, 0.1)];
+pub const SHADOW_LG: [rune::Shadow; 2] = [drop(10.0, 15.0, -3.0, 0.1), drop(4.0, 6.0, -4.0, 0.1)];
+
+/// `animate-in` and `animate-out`: 150ms each way.
+pub const ANIMATE: rune::SpringPair = rune::SpringPair::new(rune::Spring::new(0.15, 0.0), rune::Spring::new(0.15, 0.0));
 
 /// A CSS `box-shadow` list, as [`Look::shadow`] answers one.
 pub fn shadows(e: El, layers: impl IntoIterator<Item = rune::Shadow>) -> El {

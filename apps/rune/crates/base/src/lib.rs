@@ -6,18 +6,26 @@
 //! by drawing each other's [`Place`]s without knowing who fills them.
 
 mod app;
+mod appearance;
+mod backdrop;
 pub mod fixture;
+pub mod holiday;
 mod keys;
 mod part;
 mod prefs;
+mod reach;
+pub mod sign_in;
 pub mod snapshot;
 mod window;
+mod window_controls;
 
 pub use app::{App, Nav, OpenMenu, WindowFacts};
+pub use backdrop::over_backdrop;
 pub use keys::{SHORTCUTS, Shortcut, chord, keycaps, label, pressed};
-pub use part::{Action, Page, PanelTab, Part, Place, PullBody, TabFacts, TermAct, View};
+pub use part::{Action, Cover, Landmark, ModelPick, Page, PanelTab, Part, Place, PullBody, TabFacts, TermAct, View};
 pub use prefs::Prefs;
-pub use window::run;
+pub use window::{offscreen, run};
+pub use window_controls::window_controls;
 
 /// What a part not written yet draws: its name, quietly, in the middle of its place.
 pub fn stand_in(look: &ui_theme::Theme, name: &str) -> rune::El {
@@ -30,6 +38,7 @@ pub fn stand_in(look: &ui_theme::Theme, name: &str) -> rune::El {
 pub use dray_core;
 pub use rune;
 pub use serde_json::{Value, json};
+pub use ui_cloud as cloud;
 pub use ui_faces as faces;
 pub use ui_icons as icons;
 pub use ui_kit as kit;
