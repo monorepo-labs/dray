@@ -546,7 +546,8 @@ fn foot(app: &App, page: &Page) -> Option<El> {
 /// itself or the list, so the search box, menus and the pane keep their own.
 pub fn step(app: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
     let mods = tx.mods();
-    if app.menu.is_some() || mods.shift || mods.cmd || mods.alt || mods.ctrl {
+    // Settings lies over the page and has the keys.
+    if app.nav.settings_open() || app.menu.is_some() || mods.shift || mods.cmd || mods.alt || mods.ctrl {
         return false;
     }
     let focused = tx.focused().map(str::to_string);

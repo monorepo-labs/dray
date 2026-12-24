@@ -90,7 +90,12 @@ fn composer(app: &App, issue: &IssueRef) -> El {
         .pt(12.0)
         .pb(4.0)
         .child(note);
-    let card = shadows(col(), look.shadow("--shadow-composer"))
+    // Most light palettes set no composer shadow of their own.
+    let mut lift = look.shadow("--shadow-composer");
+    if lift.is_empty() {
+        lift = look.shadow("--shadow-surface");
+    }
+    let card = shadows(col(), lift)
         .radius(radius::SHEET)
         .border(1.0, c.edge_surface)
         .fill(c.composer)

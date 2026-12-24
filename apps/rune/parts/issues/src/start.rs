@@ -12,7 +12,7 @@ use dray_core::projects::Project;
 use dray_core::store::{SessionIndexItem, SessionStatus};
 use rune::{TextEdit, Tx};
 use ui_base::store::time::now_millis;
-use ui_base::{App, ModelPick, Value, dray_core, error_text, json, new_id};
+use ui_base::{Action, App, ModelPick, Value, dray_core, error_text, json, new_id};
 use ui_issues::{IssueName, data, tracker_id};
 
 use crate::issue_start::{issue_prompt, issue_remote, issue_slug, project_for, tasks_for};
@@ -201,6 +201,15 @@ pub fn tasks<'a>(app: &'a App, issue: &IssueRef) -> Vec<&'a SessionIndexItem> {
     let mut tasks = tasks_for(data(app).plugins(), all, issue);
     tasks.retain(|t| store.bot_at(&t.cwd).is_none());
     tasks
+}
+
+/// Opens a task: a bot's as a tab in that bot's row, any other on its own.
+pub fn opening(app: &App, task: &SessionIndexItem) -> Action {
+    let id = task.session_id.clone();
+    match bot_of(app, task) {
+        Some(_) => Action::OpenTask { id, alone: false },
+        None => Action::Open(id),
+    }
 }
 
 /// The bot a task is one of, up through whoever started it.

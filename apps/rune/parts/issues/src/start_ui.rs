@@ -7,7 +7,7 @@ use dray_core::store::SessionIndexItem;
 use rune::{Color, Cursor, El, Key, KeyEvent, Tx, icon, row, text};
 use ui_base::icons::{hero, lucide};
 use ui_base::kit::{self, Button, ChipTask, Entry, Item, Menu, Size, Variant, menu_trigger, spinner};
-use ui_base::{Action, App, OpenMenu, dray_core, faces, fade, radius, type_};
+use ui_base::{App, OpenMenu, dray_core, faces, fade, radius, type_};
 
 use crate::header::{below, chevron};
 use crate::issue_start::repo_name;
@@ -234,12 +234,12 @@ pub fn task_chip(app: &App, issue: &IssueRef, row_key: &str) -> Option<El> {
         bot: start::bot_of(app, task).map(|bot| (bot.name.clone(), face(app, bot, 14.0))),
     });
     let e = kit::task_chip(app.look(), &format!("{row_key}/tasks"), latest, tasks.len())?;
-    let (id, of) = (tasks[0].session_id.clone(), issue.clone());
+    let (opening, of) = (start::opening(app, tasks[0]), issue.clone());
     Some(e.on_press(move |app: &mut App, tx: &mut Tx| {
         if many {
             page::pick(app, Some(of.clone()), tx);
         } else {
-            app.act(Action::Open(id.clone()), tx);
+            app.act(opening.clone(), tx);
         }
     }))
 }
@@ -262,6 +262,7 @@ pub fn tasks(app: &App, issue: &IssueRef) -> Option<El> {
             c.foreground
         };
         let id = task.session_id.clone();
+        let opening = start::opening(app, task);
         let title = text(&task.title).font(type_::UI).color(ink).truncate();
         let mark = row().size(16.0, 16.0).shrink_by(0.0).center();
         row()
@@ -282,7 +283,7 @@ pub fn tasks(app: &App, issue: &IssueRef) -> Option<El> {
             .child(title.grow(1.0).flex_basis(0.0).min_w(0.0))
             .child(quiet(start::status_of(app, task)).shrink_by(0.0))
             .child(icon(&lucide::CHEVRON_RIGHT, 12.0).color(fade(c.muted_foreground, 0.6)))
-            .on_press(move |app: &mut App, tx: &mut Tx| app.act(Action::Open(id.clone()), tx))
+            .on_press(move |app: &mut App, tx: &mut Tx| app.act(opening.clone(), tx))
     };
     let list = rune::col()
         .key("issue/tasks")
