@@ -6,6 +6,7 @@
 
 pub mod agents;
 pub mod chat;
+pub mod crew;
 pub mod files;
 pub mod fixture;
 pub mod order;
