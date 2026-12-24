@@ -13,7 +13,7 @@ mod uploads;
 pub use dray_core::attachments::{Attachment, MAX_UPLOAD_BYTES};
 pub use paste::paste;
 pub use picker::{Pick, pick_paths};
-pub use sent::{Claim, ClaimKind, Guess, Reading, ask_sent_files, mention_guesses, sent_file_claims, sent_files};
+pub use sent::{Guess, Reading, ask_sent_files, mention_guesses, sent_file_claims, sent_files};
 pub use tray::{Pinned, add, clear, files, pick, pinned, restore, take_off};
 pub use uploads::{
     DWELL, Upload, forget, halfway, keep_uploading, original_of, progress_event, send_progress, stop_uploading,

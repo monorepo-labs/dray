@@ -1,15 +1,27 @@
-//! `sentFiles.test.ts`. Where React's cases also run the bare mention rule of
-//! `highlight.ts`, only what this file claims is checked: that rule is `text`'s.
+//! `sentFiles.test.ts`, case for case.
+
+use ui_text::highlight::{Known, highlight_segments, with_paths};
 
 use super::*;
 
 const CLIP: &str = "/up/0192/CleanShot 2026-12-23 at 13.54.58.mp4";
 
-/// The files claimed, with `disk` the only files there are.
-fn files<'a>(text: &'a str, disk: &[&str]) -> Vec<(ClaimKind, &'a str)> {
+/// The files drawn, with `disk` the only files there are.
+fn files(text: &str, disk: &[&str]) -> Vec<(Kind, String)> {
     let guesses = mention_guesses(text, Some("/repo"));
     let claims = sent_file_claims(text, &guesses, |path| disk.contains(&path));
-    claims.into_iter().map(|c| (c.kind, &text[c.range])).collect()
+    let known = Known {
+        claims: &claims,
+        ..Known::default()
+    };
+    let drawn = with_paths(highlight_segments(text, &known));
+    assert_eq!(drawn.iter().map(|s| s.text.as_str()).collect::<String>(), text);
+    let kept = drawn.into_iter().filter(|s| matches!(s.kind, Mention | Path));
+    kept.map(|s| (s.kind, s.text)).collect()
+}
+
+fn mention(text: impl Into<String>) -> (Kind, String) {
+    (Mention, text.into())
 }
 
 fn paths(text: &str) -> Vec<String> {
@@ -17,18 +29,15 @@ fn paths(text: &str) -> Vec<String> {
     guesses.into_iter().flat_map(|g| g.readings).map(|r| r.path).collect()
 }
 
-use ClaimKind::{Mention, Path};
+use Kind::{Mention, Path};
 
 #[test]
 fn an_old_mention_reads_to_the_end_of_its_name_where_the_file_exists() {
     let at = format!("@{CLIP}");
-    assert_eq!(
-        files(&format!("watch this\n@{CLIP}"), &[CLIP]),
-        [(Mention, at.as_str())]
-    );
+    assert_eq!(files(&format!("watch this\n@{CLIP}"), &[CLIP]), [mention(&at)]);
     assert_eq!(
         files(&format!("@{CLIP} @/up/b c.txt"), &[CLIP, "/up/b c.txt"]),
-        [(Mention, at.as_str()), (Mention, "@/up/b c.txt")]
+        [mention(&at), mention("@/up/b c.txt")]
     );
 }
 
@@ -44,19 +53,19 @@ fn an_old_mention_takes_any_name_a_disk_holds() {
     ];
     for name in names {
         let (text, path) = (format!("@/up/{name}"), format!("/up/{name}"));
-        assert_eq!(files(&text, &[&path]), [(Mention, text.as_str())]);
+        assert_eq!(files(&text, &[&path]), [mention(&text)]);
     }
 }
 
 #[test]
-fn an_old_mention_claims_nothing_where_the_file_is_gone() {
-    assert_eq!(files(&format!("@{CLIP}"), &[]), []);
+fn an_old_mention_stays_as_it_was_where_the_file_is_gone() {
+    assert_eq!(files(&format!("@{CLIP}"), &[]), [mention("@/up/0192/CleanShot")]);
 }
 
 #[test]
 fn an_old_mention_keeps_the_words_after_a_picked_file_as_words() {
     let found = files("fix @docs/my file.md please", &["/repo/docs/my file.md"]);
-    assert_eq!(found, [(Mention, "@docs/my file.md")]);
+    assert_eq!(found, [mention("@docs/my file.md")]);
 }
 
 #[test]
@@ -69,15 +78,6 @@ fn an_ordinary_sentence_asks_nothing() {
 }
 
 #[test]
-fn a_quoted_mention_ends_where_claude_code_ends_it() {
-    assert!(quoted("@\"my file.ts\" now.md"));
-    assert!(quoted(r#"@"a \"b\".txt" now"#));
-    assert!(quoted(r#"@"a\" b.md"#), "an escaped quote closes one nothing else does");
-    assert!(!quoted("@\"\" b.md"));
-    assert!(!quoted("@\"open\nb.md\""));
-}
-
-#[test]
 fn a_long_line_costs_a_bounded_number_of_lookups() {
     let line = format!("@/a{}", " b.md".repeat(100));
     assert_eq!(paths(&line).len(), MAX_READINGS);
@@ -87,7 +87,8 @@ fn a_long_line_costs_a_bounded_number_of_lookups() {
 fn a_file_named_in_prose_is_the_whole_line() {
     let hashed = "/up/take #2 *final* [x].mp4";
     let text = format!("look\n@/up/a.txt\nAttached file: {hashed}\nAttached file: {CLIP}");
-    assert_eq!(files(&text, &[]), [(Path, hashed), (Path, CLIP)]);
+    let named = |path: &str| (Path, path.to_string());
+    assert_eq!(files(&text, &[]), [mention("@/up/a.txt"), named(hashed), named(CLIP)]);
 }
 
 #[test]

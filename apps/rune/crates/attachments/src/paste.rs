@@ -2,6 +2,7 @@
 //! (`src-tauri/src/attachments.rs`, `RichInput.tsx`).
 
 use std::collections::VecDeque;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -65,7 +66,8 @@ fn want(content: &ClipboardContent) -> Option<Want> {
     if let Some(list) = FILE_LISTS.into_iter().find(|t| offered(t)) {
         return Some(Want::List(list));
     }
-    if !content.text().is_empty() {
+    // Text offered is text, even none of it.
+    if !content.text().is_empty() || content.offered_types().iter().any(|t| is_text(t)) {
         return None;
     }
     if let Some(image) = content.image() {
@@ -80,6 +82,10 @@ fn want(content: &ClipboardContent) -> Option<Want> {
             .cloned()
     };
     known.or_else(other).map(Want::Image)
+}
+
+fn is_text(kind: &str) -> bool {
+    matches!(kind, "UTF8_STRING" | "STRING" | "TEXT" | "COMPOUND_TEXT") || kind.starts_with("text/plain")
 }
 
 /// Offers a paste to the tray, ahead of the editor: `false` where it is text
@@ -142,12 +148,16 @@ fn land(app: &mut App, key: Option<String>, want: Option<Want>, words: String, a
 }
 
 /// Runs `work` where the window doesn't wait on it. A snapshot has no window to hold up.
-fn off_thread<T: Send + 'static>(
+///
+/// A `work` that panics, as a decoder may on a bad image, lands nothing: unheard
+/// of, it would hold up every paste after it.
+fn off_thread<T: Default + Send + 'static>(
     app: &mut App,
     tx: &mut Tx,
     work: impl FnOnce() -> T + Send + 'static,
     land: impl FnOnce(&mut App, T, &mut Tx) + Send + 'static,
 ) {
+    let work = move || catch_unwind(AssertUnwindSafe(work)).unwrap_or_default();
     match app.handle() {
         Some(handle) => drop(std::thread::spawn(move || {
             let done = work();

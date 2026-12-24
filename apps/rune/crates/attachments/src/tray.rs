@@ -40,21 +40,25 @@ pub fn files(app: &App, key: Option<&str>) -> Vec<Attachment> {
     pinned(app, key).iter().map(|p| p.file.clone()).collect()
 }
 
-/// Sets a tray and starts no upload: a caller that forgets some next would have
-/// each sent twice.
-fn put(app: &mut App, key: Option<&str>, next: Vec<Pinned>) {
+/// Changes a tray where it lies, since a picture's preview can be megabytes.
+/// Starts no upload: a caller that forgets some next would have each sent twice.
+fn edit<T>(app: &mut App, key: Option<&str>, change: impl FnOnce(&mut Vec<Pinned>) -> T) -> T {
     let held = &mut app.part_mut::<Trays>().held;
     let key = key.map(str::to_string);
-    if next.is_empty() {
+    let tray = held.entry(key.clone()).or_default();
+    let changed = change(tray);
+    if tray.is_empty() {
         held.remove(&key);
-    } else {
-        held.insert(key, next);
     }
+    changed
 }
 
-fn write(app: &mut App, key: Option<&str>, next: Vec<Pinned>, tx: &mut Tx) {
-    put(app, key, next);
-    uploads::start_kept(app, tx);
+fn described(app: &mut App, files: Vec<Attachment>) -> Vec<Pinned> {
+    let mut pin = |file| Pinned {
+        picture: picture(app, &file),
+        file,
+    };
+    files.into_iter().map(&mut pin).collect()
 }
 
 /// Has the server describe each path and pins the ones that can be attached,
@@ -90,25 +94,21 @@ pub fn add(
             }
         };
         let key = key.as_deref();
-        // Read now rather than before the call, or a drop landing during it would be lost.
-        let mut next = pinned(app, key).to_vec();
         if !found.is_empty() {
             let read: Vec<String> = found.iter().map(|f| f.path.clone()).collect();
-            for file in found {
-                let fresh = Pinned {
-                    picture: picture(app, &file),
-                    file,
-                };
-                match next.iter_mut().find(|p| p.file.path == fresh.file.path) {
-                    Some(held) => *held = fresh,
-                    None => next.push(fresh),
+            let fresh = described(app, found);
+            edit(app, key, |tray| {
+                for file in fresh {
+                    match tray.iter_mut().find(|p| p.file.path == file.file.path) {
+                        Some(held) => *held = file,
+                        None => tray.push(file),
+                    }
                 }
-            }
-            put(app, key, next.clone());
-            // After the write, so the upload that restarts carries the size just read.
+            });
+            // After the edit, so the upload that restarts carries the size just read.
             uploads::forget(app, &read, tx);
         }
-        let any = next.iter().any(|p| paths.contains(&p.file.path));
+        let any = pinned(app, key).iter().any(|p| paths.contains(&p.file.path));
         done(app, any, tx);
     });
 }
@@ -128,33 +128,30 @@ pub fn pick(key: Option<&str>, tx: &mut Tx) {
 
 /// Takes one file off its tray, and its upload with it.
 pub fn take_off(app: &mut App, key: Option<&str>, path: &str, tx: &mut Tx) {
-    let mut next = pinned(app, key).to_vec();
-    next.retain(|p| p.file.path != path);
-    put(app, key, next);
+    edit(app, key, |tray| tray.retain(|p| p.file.path != path));
     uploads::forget(app, &[path.to_string()], tx);
 }
 
 /// Empties a tray, as a send does. Its uploads stay for the send to use.
 pub fn clear(app: &mut App, key: Option<&str>, tx: &mut Tx) {
-    write(app, key, Vec::new(), tx);
+    edit(app, key, Vec::clear);
+    uploads::start_kept(app, tx);
 }
 
 /// Pins files already described, which a cancelled or failed prompt hands back.
 /// Added after what is there now, since that is the reader's too.
 pub fn restore(app: &mut App, key: Option<&str>, files: Vec<Attachment>, tx: &mut Tx) {
-    let mut next = pinned(app, key).to_vec();
-    let before = next.len();
-    for file in files {
-        if !next.iter().any(|p| p.file.path == file.path) {
-            next.push(Pinned {
-                picture: picture(app, &file),
-                file,
-            });
+    let held = |app: &App, path: &str| pinned(app, key).iter().any(|p| p.file.path == path);
+    let new = files.into_iter().filter(|f| !held(app, &f.path)).collect();
+    let new = described(app, new);
+    edit(app, key, |tray| {
+        for file in new {
+            if !tray.iter().any(|p| p.file.path == file.file.path) {
+                tray.push(file);
+            }
         }
-    }
-    if next.len() > before {
-        write(app, key, next, tx);
-    }
+    });
+    uploads::start_kept(app, tx);
 }
 
 fn cache(app: &mut App) -> &ImageCache {

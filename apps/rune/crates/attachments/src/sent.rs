@@ -7,11 +7,14 @@
 //! only the disk says which of its readings is the file.
 
 use std::collections::{HashMap, HashSet};
-use std::ops::Range;
 
 use rune::Tx;
 use ui_base::store::place::split;
 use ui_base::{App, json};
+use ui_text::file_path::absolute_path;
+use ui_text::highlight::{FileClaim, Kind, Segment};
+use ui_text::is_space;
+use ui_text::mention::quoted_mention_at;
 
 use crate::call_on;
 
@@ -21,22 +24,6 @@ const NAMED: &str = "Attached file: ";
 /// The most readings tried for one mention, so a long line costs a bounded
 /// number of lookups.
 const MAX_READINGS: usize = 40;
-
-/// How a [`Claim`] is drawn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ClaimKind {
-    /// A path in prose.
-    Path,
-    /// A mention, whose run keeps its `@`.
-    Mention,
-}
-
-/// A run of a message known to be one file, whatever its name holds.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Claim {
-    pub range: Range<usize>,
-    pub kind: ClaimKind,
-}
 
 /// One way to read a mention: where it would end, and the file that would be.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,23 +40,6 @@ pub struct Guess {
     pub readings: Vec<Reading>,
 }
 
-/// JavaScript's `\s`, which is Unicode's whitespace but for these two.
-fn space(c: char) -> bool {
-    c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
-}
-
-/// Whether a quoted mention, `@"my file.ts"`, opens `text`. A `\"` is a quote
-/// inside the name, unless no other closes it.
-fn quoted(text: &str) -> bool {
-    let line = text.split('\n').next().unwrap_or_default();
-    let Some(name) = line.strip_prefix("@\"") else {
-        return false;
-    };
-    let mut quotes = name.match_indices('"').map(|(at, _)| at);
-    let plain = quotes.clone().find(|at| !name[..*at].ends_with('\\'));
-    plain.or_else(|| quotes.next()).is_some_and(|at| at > 0)
-}
-
 /// Whether `run` ends in an extension that opens with a letter.
 fn extension(run: &str) -> bool {
     let Some((_, ext)) = run.rsplit_once('.') else {
@@ -80,18 +50,6 @@ fn extension(run: &str) -> bool {
         && ext.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-fn absolute(raw: &str, cwd: Option<&str>) -> Option<String> {
-    if raw.starts_with('/') {
-        return Some(raw.into());
-    }
-    let cwd = cwd.filter(|c| !c.is_empty() && !raw.is_empty())?;
-    Some(format!(
-        "{}/{}",
-        cwd.trim_end_matches('/'),
-        raw.strip_prefix("./").unwrap_or(raw)
-    ))
-}
-
 /// Every bare mention that may run on past its first space, and the absolute
 /// paths it could be naming. A relative one ends at an extension, or every
 /// sentence behind a mention would be asked about.
@@ -99,25 +57,25 @@ pub fn mention_guesses(text: &str, cwd: Option<&str>) -> Vec<Guess> {
     let mut guesses = Vec::new();
     let mut before = None;
     for (start, c) in text.char_indices() {
-        let opens = c == '@' && before.is_none_or(space) && text[start + 1..].starts_with(|c| !space(c));
+        let opens = c == '@' && before.is_none_or(is_space) && text[start + 1..].starts_with(|c| !is_space(c));
         before = Some(c);
-        if !opens || quoted(&text[start..]) {
+        if !opens || quoted_mention_at(text, start).is_some() {
             continue;
         }
         let line = text[start..]
             .split('\n')
             .next()
             .unwrap_or_default()
-            .trim_end_matches(space);
-        let gaps = line.char_indices().filter(|(_, c)| space(*c)).map(|(at, _)| at);
+            .trim_end_matches(is_space);
+        let gaps = line.char_indices().filter(|(_, c)| is_space(*c)).map(|(at, _)| at);
         let ends = gaps
             .chain([line.len()])
-            .filter(|end| line[..*end].ends_with(|c| !space(c)))
-            .filter(|end| line[..*end].contains(space));
+            .filter(|end| line[..*end].ends_with(|c| !is_space(c)))
+            .filter(|end| line[..*end].contains(is_space));
         let mut readings: Vec<Reading> = ends
             .filter(|end| extension(&line[..*end]) || (*end == line.len() && line.starts_with("@/")))
             .filter_map(|end| {
-                let path = absolute(&line[1..end], cwd)?;
+                let path = absolute_path(&line[1..end], cwd)?;
                 Some(Reading { end: start + end, path })
             })
             .take(MAX_READINGS)
@@ -131,7 +89,7 @@ pub fn mention_guesses(text: &str, cwd: Option<&str>) -> Vec<Guess> {
 }
 
 /// The runs of `text` that are one file each, given which guessed paths exist.
-pub fn sent_file_claims(text: &str, guesses: &[Guess], exists: impl Fn(&str) -> bool) -> Vec<Claim> {
+pub fn sent_file_claims(text: &str, guesses: &[Guess], exists: impl Fn(&str) -> bool) -> Vec<FileClaim> {
     let mut found = Vec::new();
     let mut at = 0;
     for line in text.split(['\n', '\r', '\u{2028}', '\u{2029}']) {
@@ -140,9 +98,11 @@ pub fn sent_file_claims(text: &str, guesses: &[Guess], exists: impl Fn(&str) -> 
             .strip_prefix(NAMED)
             .is_some_and(|path| path.len() > 1 && path.starts_with('/'))
         {
-            found.push(Claim {
-                range: at + NAMED.len()..at + line.len(),
-                kind: ClaimKind::Path,
+            let mut segment = Segment::new(Kind::Path, &line[NAMED.len()..]);
+            segment.inner = Some(segment.text.clone());
+            found.push(FileClaim {
+                start: at + NAMED.len(),
+                segment,
             });
         }
         at += line.len();
@@ -150,18 +110,18 @@ pub fn sent_file_claims(text: &str, guesses: &[Guess], exists: impl Fn(&str) -> 
     }
     for guess in guesses {
         if let Some(real) = guess.readings.iter().find(|r| exists(&r.path)) {
-            found.push(Claim {
-                range: guess.start..real.end,
-                kind: ClaimKind::Mention,
+            found.push(FileClaim {
+                start: guess.start,
+                segment: Segment::new(Kind::Mention, &text[guess.start..real.end]),
             });
         }
     }
-    found.sort_by_key(|c| c.range.start);
+    found.sort_by_key(|c| c.start);
     let mut end = 0;
     found.retain(|c| {
-        let clear = c.range.start >= end;
+        let clear = c.start >= end;
         if clear {
-            end = c.range.end;
+            end = c.start + c.segment.text.len();
         }
         clear
     });
@@ -209,7 +169,7 @@ pub fn ask_sent_files(app: &mut App, text: &str, cwd: Option<&str>, server: &str
 
 /// The files `text` names that only its line or the disk can bound, as far as
 /// [`ask_sent_files`] has heard.
-pub fn sent_files(app: &App, text: &str, cwd: Option<&str>, server: &str) -> Vec<Claim> {
+pub fn sent_files(app: &App, text: &str, cwd: Option<&str>, server: &str) -> Vec<FileClaim> {
     let guesses = mention_guesses(text, cwd);
     let (key, _) = question(&guesses, server);
     let real = app.part::<Asked>().and_then(|a| a.real.get(&key));

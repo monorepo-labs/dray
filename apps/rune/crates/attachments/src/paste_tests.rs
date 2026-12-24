@@ -25,6 +25,8 @@ fn a_linux_paste_takes_files_then_text_then_an_image() {
 
     let text = ClipboardContent::new("words").with_offered_types(vec!["image/png".into()]);
     assert_eq!(want(&text), None);
+    assert_eq!(want(&offers("text/plain;charset=utf-8 image/png")), None);
+    assert_eq!(want(&offers("UTF8_STRING image/png")), None);
     let png = to_png(&bmp()).unwrap();
     let pixels = offers("text/html image/png image/bmp").with_image(ClipboardImage::from_png(png.clone()).unwrap());
     assert_eq!(want(&pixels), Some(Want::Png(png)));
@@ -151,4 +153,25 @@ fn text_waits_for_the_paste_before_it() {
         &mut tx,
         says(&said)
     ));
+}
+
+#[test]
+fn an_image_that_breaks_its_decoder_leaves_the_next_paste_working() {
+    let (mut app, mut tx) = (machine(), Tx::default());
+    let said = Said::default();
+    app.part_mut::<Pastes>().landing = true;
+    assert!(paste(
+        &mut app,
+        None,
+        &ClipboardContent::new("words"),
+        &mut tx,
+        says(&said)
+    ));
+    let broken = || -> Vec<String> { panic!("a bad image") };
+    off_thread(&mut app, &mut tx, broken, |app, paths, tx| {
+        assert!(paths.is_empty());
+        next(app, tx);
+    });
+    assert_eq!(*said.lock().unwrap(), ["words"]);
+    assert!(!app.part_mut::<Pastes>().landing);
 }
