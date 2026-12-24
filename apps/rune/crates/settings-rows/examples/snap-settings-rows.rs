@@ -323,6 +323,7 @@ fn reorder(app: &App) -> El {
         }
         let name = text(name.clone())
             .font(type_::medium(type_::UI))
+            .color(look.c.foreground)
             .truncate()
             .grow(1.0)
             .min_w(0.0)
@@ -378,7 +379,7 @@ fn heading(app: &App) -> El {
                 .gap(8.0)
                 .items_center()
                 .children(h.leads)
-                .child(text("Agents").font(style).grow(1.0))
+                .child(text("Agents").font(style).color(look.c.foreground).grow(1.0))
                 .children(h.actions)
         })
     };

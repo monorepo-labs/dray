@@ -33,7 +33,7 @@ use rune::{Color, El, text};
 use ui_base::kit::Look;
 use ui_base::type_;
 
-/// Words in a component's own type, or an element the caller has styled itself.
+/// Words in a component's own type, or an element the caller has styled itself, colour included.
 pub enum Words {
     Text(String),
     El(El),
