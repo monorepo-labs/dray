@@ -38,6 +38,8 @@ pub struct WindowFacts {
     pub maximized: bool,
     pub full_screen: bool,
     pub system_dark: bool,
+    /// The system has it frontmost. What polls stops while it is not.
+    pub focused: bool,
 }
 
 type View_ = fn(&App) -> El;
@@ -188,7 +190,12 @@ impl App {
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::OpenFile { .. } => self.nav.view = View::Files,
-            Action::Insert(_) | Action::Notice(_) => log::debug!("nobody took {action:?}"),
+            Action::Insert(_)
+            | Action::Notice(_)
+            | Action::Tab(..)
+            | Action::TabClosed(..)
+            | Action::TurnTab(..)
+            | Action::ClosePane(..) => log::debug!("nobody took {action:?}"),
         }
     }
 

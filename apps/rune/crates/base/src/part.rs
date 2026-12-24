@@ -4,7 +4,7 @@ use dray_core::events::AgentEvent;
 use rune::{El, KeyEvent, Tx};
 use serde_json::Value;
 
-use crate::App;
+use crate::{App, ParkedPage, RowTab, TabAsk};
 
 /// What the main column shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -69,6 +69,14 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// The web page itself: a session's browser and the tab's id. The engine draws it.
+    WebPage(&'a str, i64),
+    /// A split pane that is one browser tab: its session's browser, and the tab.
+    WebPane(&'a str, i64),
+    /// A titlebar tab's icon, by the key its [`RowTab`] carries.
+    TabMark(&'a str, &'a str),
+    /// What lies along a titlebar tab's top edge, over it: the agent's beam.
+    TabEdge(&'a str, &'a str),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
@@ -98,6 +106,15 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// What the titlebar row asks of a tab: a session, the tab's key, and what.
+    Tab(String, String, TabAsk),
+    /// A tab went. The row keeps it for ⌘⇧T, with the page where it held one.
+    TabClosed(String, String, Option<ParkedPage>),
+    /// Turn the blank tab on screen into another view, in its own slot of the
+    /// row. The place is a terminal's, by its index in [`TurnSlot`](crate::TurnSlot).
+    TurnTab(String, View, Option<usize>),
+    /// A split pane's own cross, by its session and the key of the tab it shows.
+    ClosePane(String, String),
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.
@@ -115,6 +132,11 @@ pub trait Part: Sync {
     /// redraw: no I/O, and anything long goes behind `rune::memo`.
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         None
+    }
+
+    /// The tabs this part puts in a session's titlebar row, in its own order.
+    fn tabs(&self, session: &str, app: &App) -> Vec<RowTab> {
+        Vec::new()
     }
 
     /// The link came up, first time or again.

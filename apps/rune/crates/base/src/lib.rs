@@ -8,15 +8,19 @@
 mod app;
 pub mod fixture;
 mod keys;
+mod new_task;
 mod part;
 mod prefs;
 pub mod snapshot;
+mod tabs;
 mod window;
 
 pub use app::{App, Nav, OpenMenu, WindowFacts};
 pub use keys::{SHORTCUTS, Shortcut, chord, keycaps, label, pressed};
+pub use new_task::NewTaskBrowser;
 pub use part::{Action, Page, PanelTab, Part, Place, View};
 pub use prefs::Prefs;
+pub use tabs::{ParkedPage, RowTab, TabAsk, TerminalPlace, TurnSlot};
 pub use window::run;
 
 /// What a part not written yet draws: its name, quietly, in the middle of its place.
