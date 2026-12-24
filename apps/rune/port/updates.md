@@ -31,7 +31,7 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 - Install failure lines sit above the button and stay: "Couldn't install the update." or "Update installed. Quit and open Dray again." Chosen by the error's `stage`, not its text.
 - Settings row is one button whose label is the state. Beta switch does not move until Confirm.
 - Restart with servers behind asks "N servers have an update too": "App only" or "Update app and servers" (focused by default). Waits at most 120s; failures list per server with "Restart anyway".
-- `ServerUpdateLine`: "<Server> needs an update" with Update on remote servers only; "Updating…"; tick and "is up to date" once reconnected on a new release; "No newer release yet".
+- `ServerUpdateLine` (in `ui-signin`): "<Server> needs an update" with Update on remote servers only; "Updating…"; tick and "is up to date" once reconnected on a new release; "No newer release yet".
 - A server that says no release (This Mac, dev) is never called old. `unknown command` becomes this line.
 - What's New: once per launch, never on an onboarding run. Highlights get the full page, else the newest unseen `notify` release gets the card.
 - Seen (`ade.changelogSeen`) is written on dismiss, not on show. A fresh install (empty storage) records its own version at startup so nothing shows.
@@ -48,7 +48,6 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 - `update-row-states`: checking, up to date, downloading 42%, ready, blocked, install failed.
 - `update-row-rail`.
 - `servers-behind-dialog` and its failed form.
-- `server-update-line`.
 - `whats-new-card`.
 - `whats-new-page` with one required and three features.
 - `quit-dialog`.
@@ -59,7 +58,6 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 **Not done in Rune.**
 - Downloading and installing: no Rune release feed yet (see PARTS.md). Every state of the row is drawn and reached through `updater::report`.
 - `servers_behind` and `update_server` have no answer until the machines job feeds `app.cloud` its server list. The calls go out under React's names.
-- Pictures and videos load through a small loader of the part's own (`media.rs`), until the pictures job's takes over.
 - What's New on an onboarding run is not held back until onboarding says it is one.
 - The page's scroll bar overlays the page where React's takes 8px.
 - A focused button shows its ring; Continue's arrow slides on hover alone.

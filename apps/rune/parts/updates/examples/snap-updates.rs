@@ -1,9 +1,10 @@
 //! `./snap updates`
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use part_updates::star::Phase;
 use rune::{El, Side, Tx, el};
 use serde_json::{Value, from_value};
-use ui_base::cloud::{Error, LOCAL, Server, ServerStatus};
+use ui_base::cloud::{Server, ServerStatus};
 use ui_base::kit::At;
 use ui_base::{Action, App, ManualCheck, Place, UpdateStatus, Updater, fixture, json, snapshot};
 use ui_updates::changelog::{Announcement, Highlight, Item};
@@ -16,15 +17,16 @@ fn feed() -> Value {
     serde_json::from_str(include_str!("../fixtures/changelog.json")).expect("the fixture is JSON")
 }
 
-/// Points an item's pictures at the site's own, in this checkout.
+/// Puts the site's own pictures, from this checkout, in place of their addresses.
 fn item(value: &Value) -> Item {
     let mut item: Item = from_value(value.clone()).expect("an item");
     for media in &mut item.media {
-        media.url = format!(
-            "{}/../../../web/public/changelog/{}",
-            env!("CARGO_MANIFEST_DIR"),
-            media.url
-        );
+        let site = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../web/public/changelog");
+        // One the part draws live is known by its name.
+        if media.url != "bot-faces.png" {
+            let bytes = std::fs::read(format!("{site}/{}", media.url)).expect("the site's picture");
+            media.url = format!("data:image/png;base64,{}", STANDARD.encode(bytes));
+        }
     }
     item
 }
@@ -40,9 +42,11 @@ fn rows(app: &mut App, rail: bool) {
         on_the_rail(app);
     }
     let width = if rail { 56.0 } else { 240.0 };
-    app.stage((width, 44.0), |app| {
-        el().w_full().children(app.draw(Place::SidebarFoot))
-    });
+    app.stage((width, 44.0), foot);
+}
+
+fn foot(app: &App) -> El {
+    el().w_full().children(app.draw(Place::SidebarFoot))
 }
 
 fn on_the_rail(app: &mut App) {
@@ -72,22 +76,6 @@ fn servers(app: &mut App, behind: &[&str]) {
     });
     app.cloud.set_servers(list.into());
     server_update::request_install(app);
-}
-
-fn lines(app: &App) -> El {
-    let too_old = |id: &str| server_update::failure_line(app, &app.cloud.too_old(id), None);
-    let refused = Error {
-        text: "Boat refused the key".into(),
-        too_old: None,
-    };
-    rune::col()
-        .w_full()
-        .padding(12.0)
-        .gap(8.0)
-        .child(too_old("vps"))
-        .child(too_old("ci"))
-        .child(too_old(LOCAL))
-        .child(server_update::failure_line(app, &refused, None))
 }
 
 fn card(app: &mut App) {
@@ -168,13 +156,13 @@ fn main() {
             rows(app, false);
             ready(app);
             updater::install(app, &mut Tx::default());
-            app.stage((240.0, 72.0), full_foot);
+            app.stage((240.0, 72.0), foot);
         }),
         ("update-row-relaunch-failed", |app| {
             rows(app, false);
             ready(app);
             app.part_mut::<Updater>().manual = ManualCheck::RelaunchFailed;
-            app.stage((240.0, 92.0), full_foot);
+            app.stage((240.0, 92.0), foot);
         }),
         ("update-row-rail", |app| {
             rows(app, true);
@@ -191,19 +179,14 @@ fn main() {
             app.replies(&[("update_server", Err(json!("The download failed: 503")))]);
             server_update::update_all(app);
         }),
-        ("server-update-line", |app| {
-            servers(app, &[]);
-            app.answers(&[("update_server", json!("restarting"))]);
-            app.stage((360.0, 180.0), lines);
-        }),
         ("whats-new-card", card),
         ("whats-new-rail", |app| {
             card(app);
             on_the_rail(app);
             app.stage((360.0, 380.0), |app| {
-                let foot = rune::col().w(56.0).items_center().pb(12.0);
-                let foot = foot.children(app.draw_all(Place::RailFoot));
-                el().child(foot.pin(Some(0.0), None, None, Some(0.0)))
+                let rail = rune::col().w(56.0).items_center().pb(12.0);
+                let rail = rail.children(app.draw_all(Place::RailFoot));
+                el().child(rail.pin(Some(0.0), None, None, Some(0.0)))
             });
             app.open_menu("whats-new", At::Key("whats-new/rail".into(), Side::Right));
         }),

@@ -3174,11 +3174,12 @@ dependencies = [
 name = "part-updates"
 version = "0.1.0"
 dependencies = [
- "dray",
+ "base64",
  "log",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-pictures",
  "ui-updates",
 ]
 

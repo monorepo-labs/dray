@@ -36,7 +36,7 @@ pub(crate) fn host(
 }
 
 /// Runs `work` off the UI thread and `land` back on it. Nothing in a snapshot.
-pub fn run_async<T: Send + 'static>(
+pub(crate) fn run_async<T: Send + 'static>(
     app: &App,
     work: impl Future<Output = T> + Send + 'static,
     land: impl FnOnce(&mut App, T, &mut Tx) + Send + 'static,

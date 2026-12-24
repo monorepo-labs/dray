@@ -80,11 +80,9 @@ impl Part for Updates {
     }
 }
 
-/// Puts What's New up, and starts its pictures.
+/// Puts What's New up, and starts its videos.
 pub fn announce(app: &mut App, found: Announcement, tx: &mut Tx) {
-    for url in media::wanted(&found) {
-        media::load(app, url);
-    }
+    media::play(app, &found);
     tx.animated();
     app.part_mut::<WhatsNew>().0 = Some(found);
 }
@@ -95,7 +93,7 @@ fn close_whats_new(app: &mut App) {
         changelog::mark_seen(app, shown.seen());
     }
     app.menu = app.menu.take().filter(|m| m.id != card::RAIL);
-    media::forget(app);
+    media::stop(app);
 }
 
 fn view_changelog(app: &mut App, tx: &mut Tx) {
