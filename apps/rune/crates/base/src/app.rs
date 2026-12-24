@@ -290,7 +290,13 @@ impl App {
         }
         match action {
             Action::Open(id) => self.open(&id),
-            Action::Go(page) => self.nav.page = page,
+            Action::Go(page) => {
+                self.nav.page = page;
+                // Asked for with no task open, it starts over all the same.
+                if page == Page::NewTask && self.store.selected().is_none() {
+                    self.chats(Store::new_task);
+                }
+            }
             Action::Show(view) => self.nav.view = view,
             Action::Panel(tab) => self.nav.panel = tab,
             Action::OpenUrl(url) => {

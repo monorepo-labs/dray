@@ -29,6 +29,10 @@ impl App {
     /// Changes the store and carries out what that asks for. Every change goes
     /// through here: left on the store, a call it wants waits for the next one.
     pub fn chats<R>(&mut self, change: impl FnOnce(&mut Store) -> R) -> R {
+        if self.nav.page == Page::NewTask {
+            // Left named, the task would open again behind the next page.
+            self.nav.session = None;
+        }
         self.looked = self.looking();
         let now = if self.handle().is_some() {
             time::now_millis()

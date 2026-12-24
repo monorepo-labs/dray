@@ -6,7 +6,7 @@ use std::sync::Arc;
 use dray_core::events::{AgentEvent, AgentEventPayload as P, BlockType, DeltaEvent, ImageRef};
 use dray_core::store::{SessionIndexItem, SessionPage, SessionSnapshot};
 
-use crate::provisional::{Events, Handover, retire};
+use crate::provisional::{Events, Handover, is_provisional, retire};
 use crate::resync::{merge_events, merge_missed};
 
 /// Where a transcript's read stands.
@@ -186,7 +186,8 @@ impl Chat {
                     self.events.pop();
                 }
             }
-            P::UserMessage { .. } => {
+            // A second send's own row answers nothing for the first's.
+            P::UserMessage { .. } if !is_provisional(&event) => {
                 if let Some(row) = retire(&mut self.events, &event) {
                     self.handover.take_over(&row, &event);
                 }
@@ -548,6 +549,47 @@ mod tests {
             context(vec![compacted("c", json!(20), false)]),
             None,
             "nothing said how large it is"
+        );
+    }
+
+    #[test]
+    fn a_second_send_leaves_the_first_ones_row_up() {
+        let own = |id: &str| {
+            let id = format!("{}{id}", crate::provisional::provisional_id());
+            event(&id, 5, json!({ "type": "user_message", "text": "go" }))
+        };
+        let mut chat = Chat::default();
+        chat.event(own("a"));
+        chat.event(own("b"));
+        assert_eq!(chat.events.len(), 2);
+        chat.event(event("real", 5, json!({ "type": "user_message", "text": "go" })));
+        assert_eq!(chat.events.len(), 2, "one real prompt takes one row");
+    }
+
+    #[test]
+    fn a_word_on_fast_mode_stands_until_a_turn_that_says_nothing() {
+        const REFUSED: &str = "Fast mode disabled · usage credits exhausted";
+        let note = |kinds: &str| {
+            let mut chat = Chat::default();
+            for (at, kind) in kinds.split(' ').enumerate() {
+                let payload = match kind {
+                    "notice" => json!({ "type": "fast_mode_notice", "text": REFUSED }),
+                    "turn" => json!({ "type": "turn_started" }),
+                    "compacted" => json!({ "type": "context_compacted", "postTokens": 1318, "aborted": false }),
+                    _ => json!({ "type": "assistant_text", "text": "hi" }),
+                };
+                chat.event(event(&at.to_string(), at as u64, payload));
+            }
+            chat.fast_note().map(str::to_string)
+        };
+        assert_eq!(note("turn text"), None);
+        assert_eq!(note("turn notice text").as_deref(), Some(REFUSED));
+        assert_eq!(note("turn notice text turn text"), None);
+        assert_eq!(note("turn notice turn notice").as_deref(), Some(REFUSED));
+        assert_eq!(
+            note("turn notice compacted turn text"),
+            None,
+            "a compaction opens a fresh turn"
         );
     }
 }

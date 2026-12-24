@@ -106,7 +106,9 @@ impl Default for Controls {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Unsent {
     harness: Option<Harness>,
-    model: Option<(ModelId, Option<Effort>)>,
+    model: Option<ModelId>,
+    /// Apart from the model: moving agent picks one and no level.
+    effort: Option<Option<Effort>>,
     efforts: Option<Efforts>,
     permission_mode: Option<ApprovalPolicy>,
     fast: Option<bool>,
@@ -129,6 +131,9 @@ pub(crate) struct Picks {
     fx_picks: HashMap<String, ModelId>,
     /// The model a bot with no chat yet opened on, which its agent may not list.
     bot_model: Option<(Harness, ModelId)>,
+    /// The stances each server says its added agents can honour. Ids are picked
+    /// per machine, and one agent's modes differ by version.
+    acp: Vec<(ServerId, HashMap<Harness, Vec<ApprovalPolicy>>)>,
 }
 
 impl Store {
@@ -194,7 +199,7 @@ impl Store {
         match self.selected.clone() {
             Some(id) => self.unsent(&id, |p| {
                 p.harness = Some(harness);
-                p.model = Some((model, None));
+                p.model = Some(model);
             }),
             None => self.remember(|p| p.harness = harness),
         }
@@ -232,7 +237,7 @@ impl Store {
         };
         let efforts = self.controls.efforts.clone();
         self.unsent(&id, |p| {
-            p.model = Some((model, level));
+            (p.model, p.effort) = (Some(model), Some(level));
             p.efforts = Some(efforts);
         });
     }
@@ -305,11 +310,10 @@ impl Store {
     /// session was looked at last.
     pub(crate) fn default_controls(&mut self) {
         self.picks.bot_model = None;
-        self.project = self
-            .project
-            .take()
-            .filter(|p| self.keeps_project(p))
-            .or_else(|| self.last_project());
+        // No project at all is a pick too: a space may hold none.
+        if self.project.as_deref().is_some_and(|p| !self.keeps_project(p)) {
+            self.project = self.last_project();
+        }
         let prefs = self.picks.prefs.clone();
         let remembered = self.remembered_model(prefs.harness);
         let server = self.active_server();
@@ -353,9 +357,8 @@ impl Store {
         let mut pick = Pick::of(item);
         let unsent = self.picks.unsent.get(&item.session_id).cloned().unwrap_or_default();
         pick.harness = unsent.harness.unwrap_or(pick.harness);
-        if let Some((model, effort)) = unsent.model {
-            (pick.model, pick.effort) = (model, effort);
-        }
+        pick.model = unsent.model.unwrap_or(pick.model);
+        pick.effort = unsent.effort.unwrap_or(pick.effort);
         pick.permission_mode = unsent.permission_mode.unwrap_or(pick.permission_mode);
         pick.fast = unsent.fast.unwrap_or(pick.fast);
         self.restore_pick(pick, unsent.efforts);
@@ -392,11 +395,14 @@ impl Store {
     }
 
     /// The empty composer aimed at a bot with no chat yet, on the pick it was
-    /// made with. Off fast mode, as the server starts it.
+    /// made with. Off fast mode, as the server starts it. Going to the new-task
+    /// page after this would aim it back at a project.
     pub fn new_bot_chat(&mut self, bot: &str) {
         let Some(bot) = self.bots.iter().find(|b| b.id == bot).cloned() else {
             return;
         };
+        self.new_task();
+        self.ask(Effect::Select(None));
         self.project = Some(bot.path);
         if let Some(first) = bot.first_pick {
             let (harness, model) = (first.harness, first.model);
@@ -418,7 +424,8 @@ impl Store {
         let id = &item.session_id;
         *self.picks.moves.entry(id.clone()).or_default() += 1;
         if let Some(pick) = self.picks.unsent.get_mut(id) {
-            (pick.harness, pick.model, pick.efforts) = (None, None, None);
+            (pick.harness, pick.model) = (None, None);
+            (pick.effort, pick.efforts) = (None, None);
         }
         if self.selected.as_deref() == Some(id) {
             self.restore_controls(item);
@@ -498,6 +505,42 @@ impl Store {
             usable_model(&list, current, harness)
         };
         self.picks.models.insert((server, harness), list);
+    }
+
+    /// Takes in what a server's `agent_availability` says its added agents can
+    /// honour, in place of its last word.
+    pub fn note_acp_agents(&mut self, server: &str, answer: &Value) {
+        let stances = |agent: &Value| {
+            let harness = serde_json::from_value(agent["harness"].clone()).ok()?;
+            let modes = serde_json::from_value(agent["acp"]["stances"].clone()).ok()?;
+            Some((harness, modes))
+        };
+        let said = answer.as_array().into_iter().flatten().filter_map(stances).collect();
+        match self.picks.acp.iter_mut().find(|(id, _)| id == server) {
+            Some((_, held)) => *held = said,
+            None => self.picks.acp.push((server.into(), said)),
+        }
+    }
+
+    /// The stance a task really runs on, given the one picked: what its agent
+    /// can't honour falls to what the agent does instead, never to a wish on record.
+    pub fn stance_for(&self, harness: Harness, mode: ApprovalPolicy, starts: bool, server: &str) -> ApprovalPolicy {
+        if !matches!(harness, Harness::Acp(_)) {
+            return stance_for(harness, mode, starts);
+        }
+        // A machine a task was just carried to has said nothing yet, so any will do.
+        let said = &self.picks.acp;
+        let own = said
+            .iter()
+            .find(|(id, _)| id == server)
+            .and_then(|(_, a)| a.get(&harness));
+        let modes = own.or_else(|| said.iter().find_map(|(_, a)| a.get(&harness)));
+        // Until its modes are known, Dray asks for every card or answers each itself.
+        let ungated = mode == ApprovalPolicy::BypassPermissions;
+        match modes.map_or(ungated, |m| m.contains(&mode)) {
+            true => mode,
+            false => ApprovalPolicy::Manual,
+        }
     }
 
     /// Drops what the agents cached and reads again: a provider signed in to
@@ -599,9 +642,8 @@ fn fast_for(harness: Harness, list: &[Model], model: &ModelId) -> bool {
     offers && model.map_or(harness == Fx, |m| m.supports_fast)
 }
 
-/// The stance a task really runs on, given the one picked: what its agent can't
-/// honour falls to what the agent does instead, never to a wish on record.
-pub(crate) fn stance_for(harness: Harness, mode: ApprovalPolicy, starts: bool) -> ApprovalPolicy {
+/// [`Store::stance_for`] for the agents Dray knows itself.
+fn stance_for(harness: Harness, mode: ApprovalPolicy, starts: bool) -> ApprovalPolicy {
     use ApprovalPolicy::*;
     match (harness, mode) {
         // A task moved here from a read-only one must not come out able to write.
@@ -610,7 +652,6 @@ pub(crate) fn stance_for(harness: Harness, mode: ApprovalPolicy, starts: bool) -
         (Harness::Codex | Harness::Fx | Harness::Grok, Plan) => Manual,
         (Harness::Codex | Harness::Fx | Harness::OpenCode | Harness::Antigravity, DontAsk) => Auto,
         (Harness::Omp | Harness::Grok, DontAsk) => BypassPermissions,
-        (Harness::Acp(_), Plan | Auto | DontAsk) => Manual,
         _ => mode,
     }
 }
@@ -724,12 +765,240 @@ mod tests {
     #[test]
     fn a_stance_an_agent_lacks_falls_to_what_it_does() {
         use ApprovalPolicy::*;
-        assert_eq!(stance_for(Harness::ClaudeCode, Plan, true), Plan);
-        assert_eq!(stance_for(Harness::Codex, Plan, true), Manual);
-        assert_eq!(stance_for(Harness::Codex, DontAsk, true), Auto);
-        assert_eq!(stance_for(Harness::Pi, Plan, true), BypassPermissions);
-        assert_eq!(stance_for(Harness::Pi, Plan, false), Plan);
-        assert_eq!(stance_for(Harness::Grok, DontAsk, true), BypassPermissions);
-        assert_eq!(stance_for(Harness::Acp("x"), Auto, true), Manual);
+        use Harness::*;
+        let all = [Plan, Manual, Auto, DontAsk, BypassPermissions];
+        let runs = |harness, starts| all.map(|mode| stance_for(harness, mode, starts));
+        assert_eq!(runs(ClaudeCode, true), all);
+        for harness in [Codex, Fx] {
+            assert_eq!(runs(harness, true), [Manual, Manual, Auto, Auto, BypassPermissions]);
+        }
+        let grok = [Manual, Manual, Auto, BypassPermissions, BypassPermissions];
+        assert_eq!(runs(Grok, true), grok, "never wider than the plan it inherited");
+        for harness in [OpenCode, Antigravity] {
+            assert_eq!(runs(harness, true), [Plan, Manual, Auto, Auto, BypassPermissions]);
+        }
+        assert_eq!(
+            runs(Omp, true),
+            [Plan, Manual, Auto, BypassPermissions, BypassPermissions]
+        );
+        assert_eq!(runs(Pi, true), [BypassPermissions; 5]);
+        assert_eq!(
+            stance_for(Pi, Plan, false),
+            Plan,
+            "one moved here from a read-only task"
+        );
+        assert_eq!(stance_for(Pi, Auto, false), BypassPermissions);
+        assert_eq!(stance_for(Codex, Plan, false), Manual);
+    }
+
+    #[test]
+    fn moving_agent_inside_a_task_leaves_its_level_alone() {
+        let mut store = store();
+        store.look(at(Some("s")), 1);
+        store.set_harness(Harness::Codex);
+        store.look(at(None), 2);
+        store.look(at(Some("s")), 3);
+        assert_eq!(store.controls.harness, Harness::Codex);
+        assert_eq!(store.effort(), Some(Effort::Low), "the level the task runs on");
+    }
+
+    #[test]
+    fn an_open_tasks_model_outlives_a_read_that_leaves_it_out() {
+        let partial = || models(&[("gpt", &[], false)]);
+        let land = |store: &mut Store| store.land_models(LOCAL.into(), Harness::Omp, partial());
+        let mut store = store();
+        let more = json!({ "harness": "omp", "model": "flash" });
+        store.land_sessions(json!([session_json("o", "O", "2026-01-01T00:00:00Z", more)]));
+        store.look(at(Some("o")), 1);
+        land(&mut store);
+        assert_eq!(store.controls.model.as_str(), "flash");
+        store.set_model(ModelId::new("opus"), None);
+        land(&mut store);
+        assert!(store.controls.model.is_unset(), "a pick that is not the task's own");
+    }
+
+    #[test]
+    fn each_agent_opens_on_the_model_last_used_with_it() {
+        let mut store = store();
+        store.set_model(ModelId::new("haiku"), None);
+        store.set_harness(Harness::Codex);
+        assert_eq!(store.controls.model, default_model(Harness::Codex));
+        store.set_harness(Harness::ClaudeCode);
+        assert_eq!(store.controls.model.as_str(), "haiku");
+    }
+
+    #[test]
+    fn an_unset_model_gives_way_only_where_the_agent_has_a_default() {
+        let list = models(&[("fable", &[], false), ("opus", &[], false)]);
+        let usable = |harness| usable_model(&list, ModelId::default(), harness).to_string();
+        assert_eq!(usable(Harness::ClaudeCode), "opus");
+        assert_eq!(usable(Harness::Pi), "");
+    }
+
+    /// Models of one fx provider.
+    fn served(provider: &str, ids: &[&str]) -> Vec<Model> {
+        let mut list = models(&ids.iter().map(|id| (*id, &[][..], false)).collect::<Vec<_>>());
+        list.iter_mut().for_each(|m| m.provider = provider.into());
+        list
+    }
+
+    fn fx_picks(of: &[(&str, &str)]) -> HashMap<String, ModelId> {
+        of.iter().map(|(p, id)| (p.to_string(), ModelId::new(*id))).collect()
+    }
+
+    #[test]
+    fn an_fx_pick_falls_to_its_providers_last_and_never_to_the_lists_first() {
+        let list = served("gateway", &["fable", "gpt"]);
+        let usable = |list: &[Model], picked, picks| usable_fx_model(list, ModelId::new(picked), &picks).to_string();
+        assert_eq!(usable(&list, "gpt", fx_picks(&[])), "gpt");
+        assert_eq!(usable(&list, "sol", fx_picks(&[("gateway", "fable")])), "fable");
+        assert_eq!(
+            usable(&list, "sol", fx_picks(&[("gateway", "grok")])),
+            "",
+            "no longer served"
+        );
+        assert_eq!(usable(&list, "sol", fx_picks(&[])), "");
+        assert_eq!(
+            usable(&[], "sol", fx_picks(&[("gateway", "x")])),
+            "sol",
+            "nothing read yet"
+        );
+    }
+
+    /// On fx's codex provider, gateway's list seen before.
+    fn on_fx() -> Store {
+        let mut store = Store::default();
+        store.set_harness(Harness::Fx);
+        for (provider, id) in [("gateway", "fable"), ("codex", "sol")] {
+            store.land_models(LOCAL.into(), Harness::Fx, served(provider, &[id]));
+        }
+        store
+    }
+
+    #[test]
+    fn an_fx_task_draws_its_own_providers_models_whichever_is_current() {
+        let mut store = on_fx();
+        let shown = |store: &mut Store, model: &str| {
+            store.controls.model = ModelId::new(model);
+            store.models()[0].id.to_string()
+        };
+        assert_eq!(shown(&mut store, "fable"), "fable");
+        assert_eq!(shown(&mut store, "sol"), "sol");
+        assert_eq!(shown(&mut store, "nobody"), "sol");
+        assert_eq!(shown(&mut store, ""), "sol");
+    }
+
+    #[test]
+    fn an_fx_list_landing_repairs_only_a_pick_no_provider_names() {
+        let mut store = on_fx();
+        store.picks.fx_picks = fx_picks(&[("codex", "sol")]);
+        for (picked, left) in [("fable", "fable"), ("", "sol"), ("stale", "sol")] {
+            store.controls.model = ModelId::new(picked);
+            store.land_models(LOCAL.into(), Harness::Fx, served("codex", &["sol"]));
+            assert_eq!(store.controls.model.as_str(), left, "{picked:?}");
+        }
+    }
+
+    #[test]
+    fn moving_fx_provider_leaves_the_old_ones_model_even_with_nothing_cached() {
+        let mut store = on_fx();
+        store.picks.fx_picks = fx_picks(&[("gateway", "fable"), ("grok", "grok-5")]);
+        for (provider, picked) in [("gateway", "fable"), ("grok", "grok-5"), ("new", "")] {
+            store.controls.model = ModelId::new("sol");
+            store.seed_fx_models(provider);
+            assert_eq!(store.controls.model.as_str(), picked, "{provider}");
+        }
+    }
+
+    #[test]
+    fn a_level_the_model_lacks_falls_to_its_own_default_then_its_top() {
+        let usable = |efforts: &[&str], default: Option<Effort>, picked| {
+            let mut model = models(&[("m", efforts, false)]).remove(0);
+            model.default_effort = default;
+            usable_effort(&model, Some(picked))
+        };
+        let all = ["low", "medium", "high", "xhigh", "max"];
+        assert_eq!(usable(&all, None, Effort::High), Some(Effort::High));
+        assert_eq!(usable(&all, None, Effort::Ultra), Some(Effort::High));
+        assert_eq!(usable(&["low", "medium"], None, Effort::Ultra), Some(Effort::Medium));
+        assert_eq!(usable(&all, Some(Effort::Low), Effort::Ultra), Some(Effort::Low));
+        assert_eq!(usable(&[], None, Effort::High), None);
+    }
+
+    #[test]
+    fn fast_goes_out_only_where_the_model_has_it() {
+        let list = models(&[("opus", &[], true), ("haiku", &[], false)]);
+        let fast = |harness, list: &[Model], id| fast_for(harness, list, &ModelId::new(id));
+        assert!(fast(Harness::ClaudeCode, &list, "opus"));
+        assert!(!fast(Harness::ClaudeCode, &list, "haiku"));
+        assert!(!fast(Harness::Pi, &list, "opus"));
+        assert!(!fast(Harness::ClaudeCode, &[], "opus"), "nothing read yet");
+        assert!(fast(Harness::Fx, &[], ""), "fx picks for itself, fast mode and all");
+        assert!(!fast(Harness::Codex, &[], ""));
+    }
+
+    #[test]
+    fn an_added_agent_runs_only_the_stances_its_server_named() {
+        use ApprovalPolicy::*;
+        let agent = Harness::Acp("x");
+        let said = |stances: Value| json!([{ "harness": "claude_code", "acp": null }, { "harness": "acp:x", "acp": { "stances": stances } }]);
+        let mut store = Store::default();
+        for (mode, runs) in [
+            (Auto, Manual),
+            (Plan, Manual),
+            (Manual, Manual),
+            (BypassPermissions, BypassPermissions),
+        ] {
+            assert_eq!(store.stance_for(agent, mode, true, LOCAL), runs, "nothing said yet");
+        }
+        store.note_acp_agents("box", &said(json!(["manual", "auto"])));
+        assert_eq!(
+            store.stance_for(agent, Auto, true, LOCAL),
+            Auto,
+            "another machine's word"
+        );
+        assert_eq!(store.stance_for(agent, BypassPermissions, true, LOCAL), Manual);
+        store.note_acp_agents(LOCAL, &said(json!(["manual", "plan"])));
+        assert_eq!(
+            store.stance_for(agent, Auto, true, LOCAL),
+            Manual,
+            "its own comes first"
+        );
+        assert_eq!(store.stance_for(agent, Plan, true, LOCAL), Plan);
+        store.note_acp_agents(LOCAL, &json!([]));
+        assert_eq!(store.stance_for(agent, Auto, true, LOCAL), Auto);
+    }
+
+    #[test]
+    fn no_project_stays_picked_until_the_list_is_read_again() {
+        let project = |path: &str, at: &str| json!({ "path": path, "name": "p", "space": null, "lastSelected": at });
+        let list = json!([project("/old", "1"), project("/new", "2")]);
+        let mut store = Store::default();
+        store.land_projects(list.clone());
+        assert_eq!(store.project.as_deref(), Some("/new"));
+        store.project = None;
+        store.new_task();
+        store.event("projects_changed", &list);
+        assert_eq!(store.project, None);
+        store.project = Some("/detached".into());
+        store.new_task();
+        assert_eq!(store.project.as_deref(), Some("/new"));
+    }
+
+    #[test]
+    fn a_bot_with_no_chat_yet_opens_on_an_empty_composer_aimed_at_it() {
+        let mut store = store();
+        let first = json!({ "harness": "claude_code", "model": "haiku", "effort": "low" });
+        store.land_bots(json!([{
+            "id": "b", "name": "Bot", "path": "/bots/b", "created": "2026-01-01T00:00:00Z", "firstPick": first,
+        }]));
+        store.look(at(Some("s")), 1);
+        store.error = Some("left behind".into());
+        store.take_effects();
+        store.new_bot_chat("b");
+        assert_eq!((store.selected(), store.error.as_deref()), (None, None));
+        assert_eq!(store.project.as_deref(), Some("/bots/b"));
+        assert_eq!(store.controls.model.as_str(), "haiku");
+        assert!(store.take_effects().iter().any(|e| matches!(e, Effect::Select(None))));
     }
 }

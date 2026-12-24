@@ -64,6 +64,24 @@ pub fn unreached(error: &str) -> bool {
     .any(|sign| error.contains(sign))
 }
 
+/// Whether being offline is all an error says: the words a call to a server out
+/// of reach fails with, and the network stack's under them.
+pub(crate) fn offline_explains(error: &str) -> bool {
+    let error = error.to_lowercase();
+    [
+        "lost the connection to",
+        "is not connected",
+        "could not reach",
+        "error sending request",
+        "dns error",
+        "failed to lookup address",
+        "network is unreachable",
+        "error connecting to",
+    ]
+    .iter()
+    .any(|sign| error.contains(sign))
+}
+
 impl Lost {
     pub(crate) fn sending(&mut self, session: &str, words: &str, held: HashSet<String>, queued: &[QueuedMessage]) {
         let queued = queued.iter().map(|q| (q.id.clone(), q.text.clone())).collect();
@@ -407,5 +425,27 @@ mod tests {
         lose(&mut store);
         store.dropped("gone".into());
         assert!(store.unsure_start(StartFrom::Issue, "w").is_none());
+    }
+
+    #[test]
+    fn being_offline_explains_a_server_out_of_reach_and_nothing_else() {
+        let mut store = Store::default();
+        store.say("could not reach ws://vps: IO error");
+        assert!(store.error.is_some(), "there is a network");
+        store.event("network_changed", &json!(true));
+        assert_eq!(store.error, None, "the offline line says it");
+        for why in ["Lost the connection to vps", "vps is not connected", "dns error: no"] {
+            store.say(why);
+            assert_eq!(store.error, None, "{why}");
+        }
+        store.say("Attach a project first.");
+        assert!(store.error.is_some());
+        store.event("network_changed", &json!(true));
+        assert!(store.error.is_some());
+        store.connected();
+        let asked = Asked::all(&mut store).into_iter().find(|a| a.cmd == "network_offline");
+        asked.unwrap().answers(&mut store, false.into());
+        store.say(LOST);
+        assert_eq!(store.error.as_deref(), Some(LOST));
     }
 }

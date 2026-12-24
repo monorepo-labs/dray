@@ -81,7 +81,8 @@ impl Store {
 
     /// The reader opened a session. The app has put it on screen already.
     pub fn select(&mut self, id: &str) {
-        let back = self.selected.replace(id.into()).filter(|was| was != id);
+        let again = self.selected.as_deref() == Some(id);
+        let back = self.selected.replace(id.into()).filter(|_| !again);
         self.look_away(back.as_deref());
         self.loads.viewed.insert(id.into(), self.now);
         self.moves += 1;
@@ -93,7 +94,9 @@ impl Store {
         if self.loaded(id) {
             return self.refresh_held(id);
         }
-        self.loads.back = back;
+        if !again {
+            self.loads.back = back;
+        }
         self.open(id).load = Load::Loading;
         self.load_tail(id, true, false);
     }
@@ -197,7 +200,7 @@ impl Store {
                 let server = self.servers.of(id);
                 let says = self.selected.as_deref() == Some(id) && (server == LOCAL || self.servers.reaches(server));
                 if says {
-                    self.error = Some(e.clone());
+                    self.say(e.clone());
                 }
                 if let Some(chat) = self.chats.get_mut(id) {
                     chat.load = Load::Failed(e);
@@ -984,5 +987,17 @@ mod tests {
             session_json("s", "Settled", "2026-01-01T00:00:00Z", json!({ "archived": true })),
         );
         assert!(store.session("s").unwrap().archived);
+    }
+
+    #[test]
+    fn opening_the_same_one_twice_still_knows_the_way_back() {
+        let mut store = Store::default();
+        holding(&mut store, "a", vec![said("a", "a", 1)], None);
+        look(&mut store, Some("a"), 1);
+        store.take_effects();
+        look(&mut store, Some("gone"), 2);
+        store.select("gone");
+        Asked::next(&mut store).answers(&mut store, Value::Null);
+        assert_eq!(store.selected(), Some("a"));
     }
 }

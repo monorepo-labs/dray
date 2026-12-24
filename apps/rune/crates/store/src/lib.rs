@@ -100,6 +100,8 @@ pub struct Store {
     pub space: Option<String>,
     /// The reader's last action that failed, said over the composer.
     pub error: Option<String>,
+    /// This machine has no network.
+    pub offline: bool,
     /// Each row's terminal tabs.
     pub terminals: Terminals,
     /// Moves with anything the sidebar draws.
@@ -223,6 +225,11 @@ impl Store {
         self.link = Link::Up;
         self.list_version += 1;
         self.sync_models();
+        self.call_server(LOCAL.into(), "network_offline", json!({}), |store, reply| {
+            if let Ok(Value::Bool(offline)) = reply {
+                store.set_offline(offline);
+            }
+        });
     }
 
     pub fn dropped(&mut self, reason: String) {
@@ -259,14 +266,17 @@ impl Store {
                     log::warn!("{read:?}: {e}");
                     // An offline machine has a notice of its own.
                     if from == LOCAL && matches!(read, Read::Sessions | Read::Settled) {
-                        store.error = Some(e);
+                        store.say(e);
                     }
                     return;
                 }
             };
             match read {
                 Read::Sessions | Read::Settled => store.land_list(&from, read == Read::Settled, list, at),
-                Read::Projects => store.land_projects_of(&from, list),
+                Read::Projects => {
+                    store.land_projects_of(&from, list);
+                    store.aim();
+                }
                 Read::Bots => store.land_bots_of(&from, list),
                 Read::Previews => return store.land_previews(list),
             }
@@ -324,21 +334,27 @@ impl Store {
             }
         }
         self.list_version += 1;
+        self.sync_waits();
         self.keep_cloud_chats();
     }
 
     pub fn land_projects(&mut self, reply: Value) {
         self.land_projects_of(LOCAL, reply);
+        self.aim();
+    }
+
+    /// A launch whose first read beat the server to it picked no project. A
+    /// change to the list is not one: the reader may have picked none.
+    fn aim(&mut self) {
+        if self.project.is_none() {
+            self.project = self.last_project();
+        }
     }
 
     fn land_projects_of(&mut self, server: &str, reply: Value) {
         if let Some(projects) = read::<Vec<Project>>("the projects", reply) {
             self.projects.retain(|p| server_of(&p.path) != server);
             self.projects.extend(projects);
-            // A launch whose first read beat the server to it picked nothing.
-            if server == LOCAL && self.project.is_none() {
-                self.project = self.last_project();
-            }
             self.list_version += 1;
         }
     }
@@ -418,6 +434,7 @@ impl Store {
             None => home.push(item),
         }
         self.list_version += 1;
+        self.sync_wait(&id);
         if settled {
             self.evict(Some(&id));
         }
@@ -593,5 +610,17 @@ mod tests {
         );
         store.event("nobody knows", &Value::Null);
         assert_eq!(ids(&store.sessions), ["s", "t"]);
+    }
+
+    #[test]
+    fn a_rename_reaches_the_open_chat_and_leaves_what_its_composer_picked() {
+        let mut store = store();
+        crate::fixture::holding(&mut store, "t", Vec::new(), None);
+        store.patch("t", |i| i.model = dray_core::models::ModelId::new("haiku"));
+        let more = json!({ "model": "opus", "pinned": true });
+        store.event("session_changed", &session_json("t", "Renamed", AT, more));
+        let open = store.chats["t"].item.as_ref().unwrap();
+        assert_eq!((open.title.as_str(), open.pinned), ("Renamed", true));
+        assert_eq!(open.model.as_str(), "haiku");
     }
 }

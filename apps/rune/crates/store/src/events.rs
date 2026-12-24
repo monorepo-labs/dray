@@ -87,6 +87,7 @@ impl Store {
             }
             "issues_changed" => self.issues_changed(id, payload["issues"].clone()),
             "models_changed" => self.load_models(),
+            "network_changed" if server == LOCAL => self.set_offline(payload == true),
             "projects_changed" => self.land_projects_of(server, payload.clone()),
             "bots_changed" | "account_changed" => self.read_from(server, Read::Bots),
             _ => {}
@@ -200,6 +201,14 @@ impl Store {
         let tokens = self.working.get(id).copied().filter(|_| self.busy(id));
         if let Some(chat) = self.chats.get_mut(id) {
             chat.wait(tokens);
+        }
+    }
+
+    /// [`Store::sync_wait`] for every transcript, where a list or a reconnect may
+    /// have ended turns no event told of.
+    pub(crate) fn sync_waits(&mut self) {
+        for id in self.chats.keys().cloned().collect::<Vec<_>>() {
+            self.sync_wait(&id);
         }
     }
 
@@ -377,6 +386,7 @@ impl Store {
             chat.version += 1;
         }
         self.list_version += 1;
+        self.sync_waits();
         for id in waited.iter().filter(|id| !self.asking(id)).cloned().collect::<Vec<_>>() {
             self.dismiss(&id, Dismissed::Asking);
         }

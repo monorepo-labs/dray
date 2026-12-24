@@ -185,7 +185,8 @@ impl Store {
         }
         // Finished in front of the reader, it is read the moment it is.
         if status == SessionStatus::Completed && self.announce(id, Kind::Completed, "Done") {
-            return self.mark_read(id, true);
+            self.mark_read(id, true);
+            return self.keep_cloud(id);
         }
         if status == SessionStatus::InProgress && was == SessionStatus::Completed {
             self.unread_working.insert(id.into());
@@ -283,12 +284,25 @@ impl Store {
     /// in every space, and one on a machine still to be given its project where
     /// that project's checkouts do.
     fn in_space(&self, project: &str, space: &str) -> bool {
-        let of = |p: &Project| {
+        let of = |p: &&Project| {
             let remote = place::attach_remote(project);
             p.path == project || remote.is_some() && p.remote.as_deref() == remote
         };
-        let mut filed = self.projects.iter().filter(|p| p.space.as_deref() == Some(space));
-        place::is_scratch(project) || filed.any(of)
+        let mut checkouts = self.projects.iter().filter(of);
+        place::is_scratch(project) || checkouts.any(|p| self.space_of(p) == Some(space))
+    }
+
+    /// A space is filed per checkout, so a copy attached after the filing has
+    /// none and takes the project's.
+    fn space_of<'a>(&'a self, project: &'a Project) -> Option<&'a str> {
+        fn key(p: &Project) -> &str {
+            p.remote.as_deref().unwrap_or(&p.path)
+        }
+        fn own(p: &Project) -> Option<&str> {
+            p.space.as_deref().filter(|s| !s.is_empty())
+        }
+        let kin = self.projects.iter().filter(|p| key(p) == key(project));
+        own(project).or_else(|| kin.filter_map(own).next())
     }
 }
 
@@ -455,6 +469,7 @@ mod tests {
         let project = |path: &str, space: Value, remote: Value| json!({ "path": path, "name": path, "space": space, "remote": remote, "lastSelected": "" });
         store.land_projects(json!([
             project("/repo", json!("work"), json!("github.com/a/b")),
+            project("dray://box/repo", Value::Null, json!("github.com/a/b")),
             project("/x", Value::Null, Value::Null),
         ]));
         store.space = Some("home".into());
@@ -464,6 +479,10 @@ mod tests {
         assert!(!store.may_announce("kid", Kind::Asking));
         assert!(!store.may_announce("nobody", Kind::Asking));
         assert!(store.in_space("dray://box/:attach/github.com/a/b", "work"));
+        assert!(
+            store.in_space("dray://box/repo", "work"),
+            "a copy filed nowhere takes the project's"
+        );
         assert!(
             store.in_space("/h/scratch/2026-01-02-fix-0a1b2c", "home"),
             "no project is in every space"

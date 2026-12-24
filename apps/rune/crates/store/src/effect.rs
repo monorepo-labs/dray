@@ -174,7 +174,24 @@ impl Store {
     /// Says a failure over the composer, unless the reader has moved since `here`.
     pub(crate) fn fail(&mut self, here: u64, why: impl Into<String>) {
         if here == self.moves {
-            self.error = Some(why.into());
+            self.say(why);
+        }
+    }
+
+    /// Says a failure over the composer wherever the reader is now. One that
+    /// being offline explains is left to the offline line.
+    pub fn say(&mut self, why: impl Into<String>) {
+        let why = why.into();
+        if !self.offline || !crate::lost::offline_explains(&why) {
+            self.error = Some(why);
+        }
+    }
+
+    /// Whether this machine has a network, as its probe last found.
+    pub(crate) fn set_offline(&mut self, offline: bool) {
+        self.offline = offline;
+        if offline && self.error.as_deref().is_some_and(crate::lost::offline_explains) {
+            self.error = None;
         }
     }
 

@@ -17,9 +17,8 @@ use ui_turns::queue::{self, Queued};
 
 use crate::effect::{Effect, GiveBack, Prompt};
 use crate::lost::{Landed, Lost, StartFrom, words_of};
-use crate::picks::stance_for;
 use crate::provisional::{Events, next_main_seq, provisional_id};
-use crate::servers::{qualify, server_of};
+use crate::servers::{qualify, server_of, split_path};
 use crate::{FIRST_TURNS, Store, place, time};
 
 /// Queued ids remembered per session past their row, well over any queue a
@@ -137,7 +136,7 @@ impl Store {
             harness,
             model: self.controls.model.clone(),
             effort: self.effort(),
-            stance: stance_for(harness, self.controls.permission_mode, starts),
+            stance: self.stance_for(harness, self.controls.permission_mode, starts, server_of(&cwd)),
             fast: self.fast(),
             worktree: starts && prompt.use_worktree && self.bot_at(&cwd).is_none(),
             words,
@@ -197,10 +196,15 @@ impl Store {
                     (sending.project, sending.placed, sending.worktree) = (sending.cwd.clone(), true, false);
                     store.begin(sending);
                 }
-                Err(e) if e.contains("unknown command") => {
-                    store.refused(sending, "Update this server to start a task with no project.".into());
+                Err(e) => {
+                    let why = match e.contains("unknown command") {
+                        true => "Update this server to start a task with no project.".into(),
+                        false => e,
+                    };
+                    // Said wherever the reader is: no task stands to show it.
+                    store.refused(sending, why.clone());
+                    store.say(why);
                 }
-                Err(e) => store.refused(sending, e),
             });
         }
         if place::attach_remote(&sending.cwd).is_none() {
@@ -232,7 +236,7 @@ impl Store {
             match made {
                 Ok(path) => {
                     if store.project.as_deref() == Some(&sending.cwd) {
-                        store.project = Some(path.clone());
+                        store.pick_clone(&path);
                     }
                     // The worktree pick stands: only a scratch folder has no use for one.
                     (sending.cwd, sending.project, sending.placed) = (path.clone(), path, true);
@@ -241,6 +245,23 @@ impl Store {
                 Err(e) => store.refused(sending, e),
             }
         });
+    }
+
+    /// The pick moves onto the clone its machine just made, as the newest one.
+    fn pick_clone(&mut self, path: &str) {
+        self.project = Some(path.into());
+        let now = time::rfc3339(self.now);
+        if let Some(clone) = self.projects.iter_mut().find(|p| p.path == path) {
+            clone.last_selected = now;
+        }
+        let (server, theirs) = split_path(path);
+        // Lost, it costs one stale pick at the next launch.
+        self.call_server(
+            server.into(),
+            "set_last_selected_project",
+            json!({ "path": theirs }),
+            |_, _| {},
+        );
     }
 
     /// Refused before there was a task: the words go back where they were typed,
@@ -485,7 +506,9 @@ impl Store {
     /// Lets go of the busy state drawn at Enter, unless the server says a turn
     /// is running: this prompt did not start that one.
     fn release(&mut self, id: &str) {
-        if self.server_statuses.get(id) != Some(&SessionStatus::InProgress) {
+        let said = self.server_statuses.get(id).copied();
+        let said = said.or_else(|| self.listed_item(id).map(|i| i.status));
+        if said != Some(SessionStatus::InProgress) {
             self.working.remove(id);
             self.set_status(id, SessionStatus::Idle);
         }
@@ -553,7 +576,7 @@ impl Store {
                 self.moves += 1;
                 self.restore_controls(&item);
             }
-            Err(e) => self.error = Some(e.to_string()),
+            Err(e) => self.say(e.to_string()),
         }
     }
 
@@ -689,7 +712,12 @@ impl Store {
 
     pub(crate) fn server_name(&self, server: &str) -> String {
         let remote = self.servers.remotes.get(server);
-        remote.map_or_else(|| "This Mac".into(), |r| r.name.clone())
+        let ours = if cfg!(target_os = "macos") {
+            "This Mac"
+        } else {
+            "This machine"
+        };
+        remote.map_or_else(|| ours.into(), |r| r.name.clone())
     }
 
     pub(crate) fn issues_changed(&mut self, id: &str, issues: Value) {
@@ -1067,7 +1095,13 @@ mod tests {
             (store.cloning.as_ref(), store.project.as_deref()),
             (None, Some("/src/b"))
         );
-        let send = the(&mut store, "send_msg");
+        let mut calls = Asked::all(&mut store);
+        let pick = calls.remove(0);
+        assert_eq!(
+            (pick.cmd, &pick.args["path"]),
+            ("set_last_selected_project", &json!("/src/b"))
+        );
+        let send = calls.remove(0);
         assert_eq!(
             (&send.args["cwd"], &send.args["useWorktree"]),
             (&json!("/src/b"), &json!(true))
@@ -1296,5 +1330,45 @@ mod tests {
                 .iter()
                 .all(|e| !matches!(e, Effect::Announce(_) | Effect::Call { .. }))
         );
+    }
+
+    #[test]
+    fn a_turn_that_ended_during_a_drop_takes_its_working_row_with_it() {
+        let mut store = open();
+        store.send(says(Some("s"), "go"));
+        assert!(store.chats["s"].waiting);
+        store.event("live_state", &json!({}));
+        let list = json!([session_json("s", "s", AT, json!({ "status": "completed" }))]);
+        the(&mut store, "list_session_index_items").answers(&mut store, list);
+        assert!(!store.chats["s"].waiting && !store.busy("s"));
+    }
+
+    #[test]
+    fn a_failed_send_leaves_a_turn_the_list_says_is_running() {
+        for (listed, busy) in [("in_progress", true), ("idle", false)] {
+            let mut store = open();
+            store.land_sessions(json!([session_json("s", "s", AT, json!({ "status": listed }))]));
+            store.take_effects();
+            store.send(says(Some("s"), "go"));
+            the(&mut store, "send_msg").fails(&mut store, "no");
+            assert_eq!(store.busy("s"), busy, "{listed}");
+        }
+    }
+
+    #[test]
+    fn a_folder_that_could_not_be_made_is_said_to_a_reader_who_moved_on() {
+        let mut store = open();
+        look(&mut store, None);
+        store.project = Some("/:no-project".into());
+        store.take_effects();
+        store.send(says(None, "go"));
+        let folder = the(&mut store, "new_scratch_dir");
+        look(&mut store, Some("s"));
+        folder.fails(&mut store, "unknown command: new_scratch_dir");
+        assert_eq!(
+            store.error.as_deref(),
+            Some("Update this server to start a task with no project.")
+        );
+        assert_eq!(given_back(&mut store), [(None, "go".into(), true)]);
     }
 }

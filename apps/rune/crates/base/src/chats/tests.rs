@@ -210,3 +210,32 @@ fn a_cloud_copy_reads_back_and_a_name_that_is_no_file_is_refused() {
     }
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn a_task_left_for_a_new_one_stays_shut_behind_the_next_page() {
+    let (mut rt, _) = start(&[]);
+    rt.state.open("idle");
+    for page in [Page::NewTask, Page::Settings] {
+        rt.state.act(Action::Go(page), &mut Tx::default());
+        rt.frame(0.1);
+        assert_eq!(rt.state.store.selected(), None, "{page:?}");
+    }
+}
+
+#[test]
+fn settings_lie_over_the_open_task() {
+    let (mut rt, _) = start(&[]);
+    rt.state.open("idle");
+    rt.state.act(Action::Go(Page::Settings), &mut Tx::default());
+    rt.frame(0.1);
+    assert_eq!(rt.state.store.selected(), Some("idle"));
+}
+
+#[test]
+fn a_new_task_asked_for_on_the_new_task_page_starts_over() {
+    let (mut rt, _) = start(&[]);
+    rt.state.act(Action::Go(Page::NewTask), &mut Tx::default());
+    rt.state.store.error = Some("left behind".into());
+    rt.state.act(Action::Go(Page::NewTask), &mut Tx::default());
+    assert_eq!(rt.state.store.error, None);
+}
