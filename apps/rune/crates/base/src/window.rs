@@ -28,6 +28,9 @@ pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
         .on_focus(|app, focused, tx| app.focus(focused, tx))
         .capture_panic_location(true)
         .recover_panics_with(|app, _, cx| {
+            if !app.crashed {
+                return view(app, cx);
+            }
             cx.help_look(ui_kit::help_look(app.look()));
             crash::screen(app)
         })
@@ -48,7 +51,7 @@ pub fn run(parts: &'static [&'static dyn Part]) {
             .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".dray"))
             .join("rune-ui.json"),
     );
-    let app = App::live(parts, prefs, host.handle());
+    let app = App::live(parts, prefs, host.handle(), 0);
     let clock = host.handle();
     std::thread::spawn(move || {
         loop {

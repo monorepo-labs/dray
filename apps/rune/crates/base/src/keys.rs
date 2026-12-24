@@ -371,7 +371,7 @@ impl Shortcut {
 
     /// Only this system's own accelerator: the other spelling is a text field's.
     const fn platform_only(self) -> bool {
-        matches!(self, Self::Dictate | Self::PullsOpen)
+        matches!(self, Self::Dictate | Self::PullsOpen | Self::AgentUpdate)
     }
 
     /// Given up while a text field has focus, which selects to the line's end with it.

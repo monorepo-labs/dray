@@ -72,8 +72,13 @@ pub struct App {
     under_settings: Page,
     /// The selection the parts were last told of.
     told: Option<String>,
-    /// Counts notices opened, so of two still being looked up the later one wins.
-    notices: u64,
+    /// Counts the reader's moves from one task to another, notices included, so
+    /// one still being looked up gives way to whatever came after it.
+    moves: u64,
+    /// Counts reloads, so an answer to a call made before one is dropped.
+    life: u64,
+    /// Drawing failed, and only the crash screen is up.
+    pub(crate) crashed: bool,
     transcripts: RefCell<HashMap<String, Built>>,
     /// A snapshot's own view, in place of the whole window.
     pub(crate) stage: Option<((f32, f32), View_)>,
@@ -109,7 +114,9 @@ impl App {
             jump: Jump::default(),
             under_settings: Page::default(),
             told: None,
-            notices: 0,
+            moves: 0,
+            life: 0,
+            crashed: false,
             transcripts: RefCell::default(),
             stage: None,
         }
@@ -135,13 +142,14 @@ impl App {
     }
 
     /// The app itself, attached to the server in `DRAY_HOME`.
-    pub(crate) fn live(parts: &'static [&'static dyn Part], prefs: Prefs, handle: AppHandle<App>) -> App {
+    pub(crate) fn live(parts: &'static [&'static dyn Part], prefs: Prefs, handle: AppHandle<App>, life: u64) -> App {
         let mut app = App {
+            life,
             handle: Some(handle.clone()),
             now: time::now_millis(),
             ..App::saved(parts, prefs)
         };
-        app.wire = Wire::attach(move |signal| handle.update(move |app, tx| app.signal(signal, tx)));
+        app.wire = Wire::attach(move |signal| handle.update(move |app, tx| app.of(life, |app| app.signal(signal, tx))));
         app.init_parts();
         app
     }
@@ -152,15 +160,25 @@ impl App {
         let (parts, focused, window) = (self.parts, self.focused, self.window.get());
         let prefs = std::mem::take(&mut self.prefs);
         *self = match self.handle.clone() {
-            Some(handle) => App::live(parts, prefs, handle),
+            Some(handle) => App::live(parts, prefs, handle, self.life + 1),
             None => {
-                let mut app = App::saved(parts, prefs);
+                let mut app = App {
+                    life: self.life + 1,
+                    ..App::saved(parts, prefs)
+                };
                 app.init_parts();
                 app
             }
         };
         self.focused = focused;
         self.window.set(window);
+    }
+
+    /// Runs `f` unless the app has been reloaded since `life`.
+    fn of(&mut self, life: u64, f: impl FnOnce(&mut App)) {
+        if self.life == life {
+            f(self);
+        }
     }
 
     pub(crate) fn parts(&self) -> &'static [&'static dyn Part] {
@@ -277,7 +295,10 @@ impl App {
                     log::warn!("could not open a link: {e:?}");
                 }
             }
-            Action::OpenSettings(_) => self.nav.page = Page::Settings,
+            Action::OpenSettings(_) => {
+                self.note_under_settings();
+                self.nav.page = Page::Settings;
+            }
             Action::OpenNotice(id) => self.open_notice(&id, tx),
             Action::OpenFile { .. } => self.nav.view = View::Files,
             Action::Insert(_) | Action::Notice(_) => log::debug!("nobody took {action:?}"),
@@ -289,8 +310,9 @@ impl App {
     pub fn call(&mut self, cmd: &str, args: Value, land: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static) {
         match self.handle.clone() {
             Some(handle) => {
+                let life = self.life;
                 self.wire.call(cmd, args, move |reply| {
-                    handle.update(move |app, tx| land(app, reply, tx))
+                    handle.update(move |app, tx| app.of(life, |app| land(app, reply, tx)))
                 });
             }
             None => {
@@ -321,6 +343,7 @@ impl App {
 
     /// Selects a session, reads its transcript if it is not held, and clears its unread mark.
     pub fn open(&mut self, id: &str) {
+        self.moves += 1;
         self.nav.page = Page::Task;
         if self.nav.session.as_deref() != Some(id) {
             self.nav.view = View::Chat;
@@ -338,6 +361,13 @@ impl App {
     /// The selected task, or `None` on the new-task page.
     pub fn selected(&self) -> Option<&str> {
         self.nav.session.as_deref().filter(|_| self.nav.page != Page::NewTask)
+    }
+
+    /// Notes the page on screen as the one Settings would close to.
+    fn note_under_settings(&mut self) {
+        if self.nav.page != Page::Settings {
+            self.under_settings = self.nav.page;
+        }
     }
 
     /// Closes Settings, back to whatever they cover.
@@ -358,45 +388,67 @@ impl App {
                 Page::NewTask
             };
         }
-        self.notices += 1;
-        let asked = Asked {
-            id: id.into(),
-            notice: self.notices,
-            nav: self.nav.clone(),
-            filter: self.project_filter(),
-        };
-        self.index_item(id, tx, move |app, item, tx| {
+        self.moves += 1;
+        let since = self.place();
+        let id = id.to_string();
+        self.index_item(&id.clone(), tx, move |app, found, tx| {
+            let item = found.as_ref().ok().and_then(Option::as_ref);
             // A bot's sub-task whose parent is gone opens where it was adopted.
-            let up = item.as_ref().filter(|i| i.hidden);
+            let up = item.filter(|i| i.hidden);
             let up = up.and_then(|i| i.adopted_by.clone().or(i.parent_session_id.clone()));
-            match up {
-                Some(up) => app.index_item(&up, tx, move |app, parent, tx| asked.land(app, parent.or(item), tx)),
-                None => asked.land(app, item, tx),
-            }
+            let gone = matches!(found, Ok(None));
+            let Some(up) = up else {
+                return app.land_notice(since, id, gone, tx);
+            };
+            app.index_item(&up, tx, move |app, parent, tx| {
+                let parent = parent.ok().flatten().map(|p| p.session_id);
+                app.land_notice(since, parent.unwrap_or(id), false, tx);
+            });
         });
     }
 
-    fn project_filter(&self) -> Option<String> {
-        self.prefs.str("ade.projectFilter").map(str::to_string)
+    fn land_notice(&mut self, since: Since, id: String, gone: bool, tx: &mut Tx) {
+        if self.place() != since {
+            return;
+        }
+        if gone {
+            return self.act(Action::Notice("Session not found.".into()), tx);
+        }
+        self.open_following(&id, tx);
+    }
+
+    /// Opens a session named outside the list, hidden or not, and has the project
+    /// filter follow it there. What the ready-to-merge card does.
+    pub fn open_following(&mut self, id: &str, tx: &mut Tx) {
+        self.act(Action::Open(id.into()), tx);
+        let since = self.place();
+        self.index_item(id, tx, move |app, found, tx| {
+            let Some(item) = found.ok().flatten().filter(|_| app.place() == since) else {
+                return;
+            };
+            let parts = app.parts;
+            parts.iter().for_each(|p| p.followed(&item.project_path, app, tx));
+        });
+    }
+
+    /// What must not have changed for a notice's answer to still be wanted.
+    fn place(&self) -> Since {
+        (self.moves, self.prefs.str("ade.projectFilter").map(str::to_string))
     }
 
     /// A session's index entry, off the server where the lists held here have
-    /// none: a notice can name a settled one.
-    fn index_item(
-        &mut self,
-        id: &str,
-        tx: &mut Tx,
-        land: impl FnOnce(&mut App, Option<SessionIndexItem>, &mut Tx) + Send + 'static,
-    ) {
+    /// none: a notice can name a settled one. `Ok(None)` for one that is gone,
+    /// an error where the server could not say.
+    fn index_item(&mut self, id: &str, tx: &mut Tx, land: impl FnOnce(&mut App, Found, &mut Tx) + Send + 'static) {
         if let Some(item) = self.store.session(id).cloned() {
-            return land(self, Some(item), tx);
+            return land(self, Ok(Some(item)), tx);
         }
         self.call(
             "session_index_item",
             json!({ "sessionId": id }),
             move |app, reply, tx| {
-                let item = reply.ok().and_then(|item| serde_json::from_value(item).ok());
-                land(app, item, tx);
+                let found = reply.and_then(|item| serde_json::from_value(item).map_err(|e| json!(e.to_string())));
+                land(app, found, tx);
             },
         );
     }
@@ -405,12 +457,13 @@ impl App {
     /// True where that changed anything.
     pub(crate) fn settle(&mut self, clock: f64, tx: &mut Tx) -> bool {
         let numbered = self.tick_jump(clock);
-        if self.nav.page != Page::Settings {
-            self.under_settings = self.nav.page;
-        }
+        self.note_under_settings();
         // The page is set in many places, and each of them means no selection.
         let deselected = self.nav.page == Page::NewTask && self.nav.session.take().is_some();
         let moved = self.told != self.nav.session;
+        if deselected {
+            self.moves += 1;
+        }
         if moved {
             self.told = self.nav.session.clone();
             let parts = self.parts;
@@ -534,20 +587,19 @@ impl App {
     /// A key going down, before any field has it. Shortcuts are read here, since
     /// a text field would keep ⌘⇧↑ for its own.
     pub(crate) fn capture(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.hold() == Some(Hold::All) {
+        if self.crashed || self.hold() == Some(Hold::All) {
             return false;
         }
-        let parts = self.parts;
-        if parts.iter().any(|p| p.key_first(key, self, tx)) {
-            return true;
-        }
         let press = Press::of(key, tx);
-        self.digit(&press, tx) || (self.is_chord(&press) && self.offer(key, tx))
+        let parts = self.parts;
+        self.digit(&press, tx)
+            || parts.iter().any(|p| p.key_first(key, self, tx))
+            || (self.is_chord(&press) && self.offer(key, tx))
     }
 
     /// A key nothing focused took. A shortcut was offered on the way down.
     pub(crate) fn key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.hold() == Some(Hold::All) {
+        if self.crashed || self.hold() == Some(Hold::All) {
             return false;
         }
         let press = Press::of(key, tx);
@@ -610,31 +662,9 @@ impl App {
     }
 }
 
-/// A notice being looked up, and where the reader was when they pressed it.
-struct Asked {
-    id: String,
-    notice: u64,
-    nav: Nav,
-    filter: Option<String>,
-}
-
-impl Asked {
-    /// Opens `item`, unless the reader has gone somewhere else meanwhile.
-    fn land(self, app: &mut App, item: Option<SessionIndexItem>, tx: &mut Tx) {
-        if app.notices != self.notice || app.nav != self.nav || app.project_filter() != self.filter {
-            return;
-        }
-        let (id, project) = match item {
-            Some(item) => (item.session_id, Some(item.project_path)),
-            None => (self.id, None),
-        };
-        app.act(Action::Open(id), tx);
-        if let Some(project) = project {
-            let parts = app.parts;
-            parts.iter().for_each(|p| p.followed(&project, app, tx));
-        }
-    }
-}
+/// The reader's moves so far, and the project filter.
+type Since = (u64, Option<String>);
+type Found = Result<Option<SessionIndexItem>, Value>;
 
 /// The palette in light and in dark. Glass is the Mac window's alone, and not wired yet.
 fn looks(palette: Palette) -> [Theme; 2] {

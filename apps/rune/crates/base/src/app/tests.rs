@@ -125,6 +125,10 @@ impl Part for Probe {
 }
 
 fn start(set: Set) -> Runtime<App> {
+    started(set).0
+}
+
+fn started(set: Set) -> (Runtime<App>, AppHandle<App>) {
     let init = || {
         let mut app = App::with_parts(&[&Probe]);
         fixture::world(&mut app);
@@ -134,11 +138,13 @@ fn start(set: Set) -> Runtime<App> {
         fonts: &[],
         ..crate::window::spec(init)
     };
-    let mut rt = crate::window::host(spec).headless_runtime((800.0, 600.0), Env::default());
+    let host = crate::window::host(spec);
+    let handle = host.handle();
+    let mut rt = host.headless_runtime((800.0, 600.0), Env::default());
     *rt.state.part_mut::<Set>() = set;
     rt.frame(0.0);
     rt.state.part_mut::<Log>().0.clear();
-    rt
+    (rt, handle)
 }
 
 fn said(rt: &mut Runtime<App>) -> Vec<String> {
@@ -248,6 +254,9 @@ mod keys {
         });
         press(&mut rt, "s", "Tab", Code::Tab);
         assert!(said(&mut rt).is_empty());
+        // The digits are read ahead of it.
+        press(&mut rt, "c", "1", Code::Digit1);
+        assert_eq!(said(&mut rt), ["tab.pick 0"]);
     }
 
     #[test]
@@ -446,6 +455,10 @@ mod crash {
         rt.frame(0.01);
         rt.frame(0.01);
         assert!(said(&mut rt).contains(&"crashed".into()));
+        // No shortcut acts on an app that is not there.
+        press(&mut rt, "ca", "l", Code::KeyL);
+        press(&mut rt, "a", "1", Code::Digit1);
+        assert_eq!(said(&mut rt), Vec::<String>::new());
         click(&mut rt, "crash/reload");
         rt.frame(0.01);
         assert!(rt.panic_report().is_none());
@@ -454,6 +467,27 @@ mod crash {
         assert_eq!(rt.state.selected(), None);
         assert_eq!(rt.state.prefs.str("ade.mode"), Some("light"));
         assert_eq!(said(&mut rt), ["init"]);
+    }
+
+    #[test]
+    fn one_that_keeps_failing_never_costs_the_window() {
+        let (mut rt, handle) = started(Set::default());
+        rt.state.handle = Some(handle);
+        for _ in 0..4 {
+            click(&mut rt, "bad");
+            assert_eq!(rt.find("crash/reload"), None);
+            rt.frame(0.01);
+            assert!(rt.panic_report().is_none());
+        }
+        assert_eq!(said(&mut rt), ["crashed"; 4]);
+    }
+
+    #[test]
+    fn an_answer_from_before_a_reload_is_dropped() {
+        let mut app = App::with_parts(&[&Probe]);
+        let life = app.life;
+        app.reload();
+        app.of(life, |_| panic!("it asked for this before the reload"));
     }
 
     #[test]
@@ -534,28 +568,54 @@ mod going {
     }
 
     #[test]
-    fn a_notice_looked_up_too_late_moves_nobody() {
+    fn one_that_is_gone_moves_nobody() {
         let mut rt = start(Set::default());
-        let asked = |app: &App| Asked {
-            id: "site".into(),
-            notice: app.notices,
-            nav: app.nav.clone(),
-            filter: app.project_filter(),
-        };
-        let late = asked(&rt.state);
         rt.state.open("idle");
-        late.land(&mut rt.state, None, &mut Tx::default());
+        rt.state.answers(&[("session_index_item", Value::Null)]);
+        act(&mut rt, Action::OpenNotice("deleted".into()));
+        assert_eq!(rt.state.selected(), Some("idle"));
+    }
+
+    #[test]
+    fn one_the_server_cannot_answer_for_opens_anyway() {
+        let mut rt = start(Set::default());
+        act(&mut rt, Action::OpenNotice("elsewhere".into()));
+        assert_eq!(rt.state.selected(), Some("elsewhere"));
+    }
+
+    #[test]
+    fn a_notice_gives_way_to_any_later_move() {
+        let mut rt = start(Set::default());
+        rt.state.open("idle");
+        let land = |app: &mut App, since| app.land_notice(since, "site".into(), false, &mut Tx::default());
+
+        // Away and back again is still a move.
+        let since = rt.state.place();
+        rt.state.open("done");
+        rt.state.open("idle");
+        land(&mut rt.state, since);
         assert_eq!(rt.state.selected(), Some("idle"));
 
-        let earlier = asked(&rt.state);
-        rt.state.notices += 1;
-        earlier.land(&mut rt.state, None, &mut Tx::default());
-        assert_eq!(rt.state.selected(), Some("idle"));
-
-        let filtered = asked(&rt.state);
+        let since = rt.state.place();
         rt.state.prefs.set("ade.projectFilter", fixture::DRAY);
-        filtered.land(&mut rt.state, None, &mut Tx::default());
+        land(&mut rt.state, since);
         assert_eq!(rt.state.selected(), Some("idle"));
+
+        // Opening a panel or a page is not one.
+        let since = rt.state.place();
+        rt.state.nav.panel = Some(PanelTab::Changes);
+        rt.state.nav.page = Page::Pulls;
+        land(&mut rt.state, since);
+        assert_eq!(rt.state.selected(), Some("site"));
+    }
+
+    #[test]
+    fn a_hidden_session_can_be_opened_itself() {
+        let mut rt = start(Set::default());
+        hide(&mut rt, "review", json!({ "parentSessionId": "working" }));
+        rt.state.open_following("review", &mut Tx::default());
+        assert_eq!(rt.state.selected(), Some("review"));
+        assert!(said(&mut rt).contains(&format!("followed {}", fixture::DRAY)));
     }
 
     #[test]

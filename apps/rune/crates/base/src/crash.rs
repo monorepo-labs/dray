@@ -36,7 +36,15 @@ pub(crate) fn caught(app: &mut App, report: &PanicReport, tx: &mut Tx) {
     log::error!("caught a panic: {}", report.details());
     let parts = app.parts();
     parts.iter().for_each(|p| p.crashed(report, app));
-    if report.phase() != PanicPhase::View {
+    // Rune asks for the changed state at every frame, so failing there twice is
+    // failing for good, like a view.
+    let stuck = report.phase() == PanicPhase::Poll && report.is_repeat();
+    if report.phase() == PanicPhase::View || stuck {
+        app.crashed = true;
+    } else if !report.is_repeat() {
         tx.recover_panic();
+    } else if let Some(handle) = app.handle() {
+        // Rune will not recover twice in five seconds from here, but will from outside.
+        handle.update(|_, tx| tx.recover_panic());
     }
 }
