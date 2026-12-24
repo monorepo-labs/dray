@@ -242,3 +242,23 @@ fn a_chat_shows_what_it_is_doing() {
     assert_eq!(face_of(false, false, true), Mood::Alive(0.0));
     assert_eq!(face_of(false, false, false), Mood::Idle);
 }
+
+#[test]
+fn a_still_face_and_a_moving_one_of_the_same_bot_keep_apart() {
+    let mut rt = window(|app| {
+        let working = Face::new("a", None).mood(Mood::Working).el(&look());
+        let mention = Face::new("a", None).still().el(&look());
+        let same = |key: &str| Face::new("b", None).mood(app.mood).key(key).el(&look());
+        vec![working, mention, same("1"), same("2")]
+    });
+    run(&mut rt, 0.5);
+    let faces = || FACES.with_borrow(|all| all.values().filter_map(Weak::upgrade).collect::<Vec<_>>());
+    assert_eq!(faces().len(), 4);
+    for (y, follows) in [(8.0, 1), (24.0, 0)] {
+        rt.pointer_move(8.0, y);
+        run(&mut rt, 1.0);
+        let now: Vec<Now> = faces().iter().map(|a| a.at(rt.clock())).collect();
+        assert_eq!(now.iter().filter(|n| n.typing == 1.0).count(), 1);
+        assert_eq!(now.iter().filter(|n| n.look.is_some()).count(), follows, "over {y}");
+    }
+}

@@ -3,10 +3,11 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rune::{El, ImageCache, Pixels, SurfaceFit, el, row, text};
 use sha2::{Digest, Sha256};
@@ -16,8 +17,6 @@ use ui_theme::{Theme, type_};
 const SIZE: u32 = 48;
 /// Far past any 48-pixel picture: whatever is this long is not one.
 const MOST: u64 = 2 << 20;
-/// How long a picture the network lost waits before it is asked for again.
-const AGAIN: Duration = Duration::from_secs(60);
 
 /// The account in `12345+login@users.noreply.github.com`, the address GitHub hands out.
 fn github_account(email: &str) -> Option<&str> {
@@ -43,16 +42,16 @@ pub fn avatar_url(email: &str) -> Option<String> {
     Some(format!("https://gravatar.com/avatar/{hash}?s={SIZE}&d=404"))
 }
 
-/// A picture asked for once and kept while the app runs. Empty until it lands.
+/// A picture asked for when first seen, and kept while the app runs. Empty until it lands.
+#[derive(Default)]
 struct Photo {
     pixels: Pixels,
-    asked: Instant,
-    /// The network failed, which is not an answer.
-    lost: Arc<AtomicBool>,
+    /// Asked for, and not lost on the way.
+    asked: Arc<AtomicBool>,
 }
 
 thread_local! {
-    static PHOTOS: RefCell<HashMap<String, Photo>> = RefCell::default();
+    static PHOTOS: RefCell<HashMap<String, Rc<Photo>>> = RefCell::default();
 }
 
 enum Answer {
@@ -75,7 +74,7 @@ async fn get(url: &str) -> Result<Answer, Box<dyn std::error::Error + Send + Syn
     Ok(Answer::Picture(reply.bytes().await?.into()))
 }
 
-fn load(url: String, into: Pixels, lost: Arc<AtomicBool>) {
+fn load(url: String, into: Pixels, asked: Arc<AtomicBool>) {
     static LOADER: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
     let loader = LOADER.get_or_init(|| {
         let built = tokio::runtime::Builder::new_multi_thread()
@@ -92,7 +91,7 @@ fn load(url: String, into: Pixels, lost: Arc<AtomicBool>) {
             Ok(Answer::Nothing) => return,
             Err(e) => {
                 log::info!("a picture did not load: {e}");
-                return lost.store(true, Ordering::Relaxed);
+                return asked.store(false, Ordering::Relaxed);
             }
         };
         // Decoding blocks, and one bad picture must not hold up the rest.
@@ -110,35 +109,35 @@ fn show(bytes: Vec<u8>, into: &Pixels) {
     }
 }
 
-fn photo(url: &str) -> Pixels {
-    PHOTOS.with_borrow_mut(|kept| {
-        if let Some(photo) = kept.get(url)
-            && !(photo.lost.load(Ordering::Relaxed) && photo.asked.elapsed() > AGAIN)
-        {
-            return photo.pixels.clone();
-        }
-        let photo = Photo {
-            pixels: Pixels::new(),
-            asked: Instant::now(),
-            lost: Arc::default(),
-        };
-        load(url.to_string(), photo.pixels.clone(), photo.lost.clone());
-        let pixels = photo.pixels.clone();
-        kept.insert(url.to_string(), photo);
-        pixels
-    })
+fn photo(url: &str) -> Rc<Photo> {
+    PHOTOS.with_borrow_mut(|kept| kept.entry(url.to_string()).or_default().clone())
 }
 
-fn disc(look: &Theme, name: &str, size: f32) -> El {
+impl Photo {
+    /// Fetches it, once. One the network lost is asked for again when next seen.
+    fn ask(&self, url: &str) {
+        if !self.asked.swap(true, Ordering::Relaxed) {
+            load(url.to_string(), self.pixels.clone(), self.asked.clone());
+        }
+    }
+}
+
+/// A person with no picture: their initial on a quiet disc.
+pub fn person(look: &Theme, name: &str, size: f32) -> El {
+    // 9px on the usual 16, as every size but one has it.
+    person_lettered(look, name, size, (size * 9.0 / 16.0).round())
+}
+
+/// A person whose initial is not of the usual size for the disc.
+pub fn person_lettered(look: &Theme, name: &str, size: f32, letter: f32) -> El {
     let initial = name.chars().next().map(|c| c.to_uppercase().to_string());
-    // 9px on the usual 16, whatever text sits around it.
-    let em = (size * 9.0 / 16.0).round();
     let style = rune::TextStyle {
-        size: em,
-        line_height: em * 1.5,
+        size: letter,
+        line_height: letter * 1.5,
         ..type_::TINY
     };
     row()
+        .a11y_hidden()
         .size(size, size)
         .center()
         .radius(size / 2.0)
@@ -150,19 +149,25 @@ fn disc(look: &Theme, name: &str, size: f32) -> El {
         )
 }
 
-/// A person with no picture: their initial on a quiet disc.
-pub fn person(look: &Theme, name: &str, size: f32) -> El {
-    disc(look, name, size)
-}
-
 /// A person: their initial, and the picture at `url` over it once it loads. One that
 /// never does leaves the initial.
 pub fn person_photo(look: &Theme, name: &str, size: f32, url: Option<&str>) -> El {
-    let disc = disc(look, name, size);
-    match url {
-        Some(url) => disc.child(over(&photo(url), size)),
-        None => disc,
-    }
+    pictured(person(look, name, size), size, url)
+}
+
+/// Puts the picture at `url` over a [`person_lettered`] of `size`.
+pub fn pictured(person: El, size: f32, url: Option<&str>) -> El {
+    let Some(url) = url else { return person };
+    let photo = photo(url);
+    // Its own key, so another person in its place is seen afresh.
+    let picture = over(&photo.pixels, size).key(format!("photo/{url}"));
+    let url = url.to_string();
+    person.child(picture.on_visible_any(move |on, tx| {
+        if on {
+            photo.ask(&url);
+        }
+        tx.live_only();
+    }))
 }
 
 fn over(picture: &Pixels, size: f32) -> El {

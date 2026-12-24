@@ -131,6 +131,7 @@ pub struct Fade {
 }
 
 impl Fade {
+    /// At rest, on or off.
     pub fn settled(on: bool) -> Fade {
         let to = f32::from(u8::from(on));
         Fade {
@@ -140,6 +141,7 @@ impl Fade {
         }
     }
 
+    /// Starts toward on or off from wherever it is.
     pub fn turn(&mut self, on: bool, now: f64) {
         let to = f32::from(u8::from(on));
         if to != self.to {
@@ -155,10 +157,12 @@ impl Fade {
         0.3 * (self.to - self.from).abs() as f64
     }
 
+    /// Whether it is still on its way.
     pub fn moving(&self, now: f64) -> bool {
         now - self.since < self.length()
     }
 
+    /// How far on it is, `0.0` to `1.0`.
     pub fn at(&self, now: f64) -> f32 {
         if !self.moving(now) {
             return self.to;

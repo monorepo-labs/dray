@@ -45,6 +45,7 @@ pub struct Orb {
 }
 
 impl Orb {
+    /// An orb of this look.
     pub fn new(state: OrbState) -> Orb {
         Orb {
             state,
@@ -55,10 +56,12 @@ impl Orb {
         }
     }
 
+    /// How wide and high, in points: 20 unless said.
     pub fn size(self, size: f32) -> Orb {
         Orb { size, ..self }
     }
 
+    /// How many times its own speed.
     pub fn speed(self, speed: f32) -> Orb {
         Orb { speed, ..self }
     }
@@ -76,6 +79,7 @@ impl Orb {
         Orb { ink: Some(ink), ..self }
     }
 
+    /// The orb as an element.
     pub fn el(self, look: &Theme) -> El {
         let size = self.size;
         let ink = self.ink.unwrap_or(look.c.foreground);
@@ -96,7 +100,7 @@ impl Orb {
         let orb = el()
             .key(format!("orb/{:?}/{size}", self.state))
             .size(size, size)
-            .child(paper.size(size, size))
+            .child(paper.size(size, size).a11y_hidden())
             .on_visible_any(move |on, tx| {
                 if on {
                     orbs.seen.paint();
@@ -106,7 +110,7 @@ impl Orb {
             });
         match self.label {
             Some(label) => orb.role("image").label(label),
-            None => orb,
+            None => orb.a11y_hidden(),
         }
     }
 }

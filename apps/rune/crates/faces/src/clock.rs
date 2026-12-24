@@ -83,10 +83,12 @@ impl Default for Seen {
 }
 
 impl Seen {
+    /// It was drawn, so it is on screen.
     pub fn paint(&self) {
         self.painted.set(true);
     }
 
+    /// It asked to be drawn.
     pub fn ask(&self, now: f64) {
         self.painted.set(false);
         self.asked.set(now);

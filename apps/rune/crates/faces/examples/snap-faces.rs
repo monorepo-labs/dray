@@ -1,4 +1,5 @@
-//! `./snap faces`
+//! `./snap faces`. The pointer rests on a face's corner in `follow` with
+//! `--script crates/faces/fixtures/corner.json --at 1`.
 
 use ui_base::faces::{self, Avatar, COLOURS, Face, Finish, Mood, Orb, OrbState, SHAPES};
 use ui_base::rune::{El, col, el, row};

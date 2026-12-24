@@ -110,8 +110,16 @@ fn holds_every_shape_eye_and_colour_as_they_are_there() {
         );
         assert!(SHAPES_TS.contains(&eyes), "{eyes}");
     }
+    assert_eq!(SHAPES_TS.matches(", centre: ").count(), SHAPES.len());
     assert_eq!(AVATAR_TS.matches("fill: \"#").count(), COLOURS.len());
+    let mut after = 0;
     for c in &COLOURS {
-        assert!(AVATAR_TS.contains(&format!("fill: \"#{:06x}\"", c.fill)), "{}", c.name);
+        let line = format!(
+            "{{ name: \"{}\", label: \"{}\", hue: {}, fill: \"#{:06x}\" }}",
+            c.name, c.label, c.hue, c.fill
+        );
+        let at = AVATAR_TS.find(&line).unwrap_or_else(|| panic!("{line}"));
+        assert!(at > after, "{} is out of order", c.name);
+        after = at;
     }
 }

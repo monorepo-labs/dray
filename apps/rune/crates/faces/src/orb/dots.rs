@@ -206,6 +206,7 @@ pub struct Dots {
 }
 
 impl Dots {
+    /// The dots of one look at one size.
     pub fn new(state: OrbState, size: f64) -> Dots {
         let count = (size * 4.0).round().max(8.0);
         let points = match state {

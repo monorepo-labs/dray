@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::panic::Location;
 use std::rc::{Rc, Weak};
 
 use rune::{Color, El, LineCap, Live, LiveRev, Shape as Drawing, canvas_with_live, el};
@@ -62,11 +63,13 @@ pub struct Face {
     rare: bool,
     finish: Option<Finish>,
     key: String,
+    drawn_at: &'static Location<'static>,
 }
 
 impl Face {
     /// The face `avatar` picks, or without one the face `seed` gives. The seed is the
     /// bot's id, and sets where in its breath the face starts.
+    #[track_caller]
     pub fn new(seed: impl Into<String>, avatar: Option<&Avatar>) -> Face {
         let seed = seed.into();
         Face {
@@ -79,21 +82,26 @@ impl Face {
             rare: false,
             finish: None,
             key: String::new(),
+            drawn_at: Location::caller(),
         }
     }
 
+    /// How wide and high, in points: 16 unless said.
     pub fn size(self, size: f32) -> Face {
         Face { size, ..self }
     }
 
+    /// What it is doing: idle unless said.
     pub fn mood(self, mood: Mood) -> Face {
         Face { mood, ..self }
     }
 
+    /// How much it moves.
     pub fn motion(self, motion: Motion) -> Face {
         Face { motion, ..self }
     }
 
+    /// Never moves: a face that says who, not what they are doing.
     pub fn still(self) -> Face {
         self.motion(Motion::Still)
     }
@@ -113,6 +121,7 @@ impl Face {
         Face { rare: true, ..self }
     }
 
+    /// Painted this way, whatever [`crate::set_finish`] says.
     pub fn finish(self, finish: Finish) -> Face {
         Face {
             finish: Some(finish),
@@ -120,8 +129,8 @@ impl Face {
         }
     }
 
-    /// Tells apart two of the same face at the same size on one screen. Without it they
-    /// move as one, the pointer over either turning both.
+    /// Tells apart faces of one seed and size drawn by the same line of code, as in a list
+    /// of one bot's messages or a picker's shapes. Without it they move as one.
     pub fn key(self, key: impl Into<String>) -> Face {
         Face {
             key: key.into(),
@@ -143,9 +152,10 @@ impl Face {
         Some(Pace::new(subtle, pace, self.rare))
     }
 
+    /// The face as an element.
     pub fn el(self, look: &Theme) -> El {
         let size = self.size;
-        let name = format!("face/{}/{}/{size}", self.seed, self.key);
+        let name = format!("face/{}/{}/{size}/{}", self.seed, self.key, self.drawn_at);
         let pace = self.pace();
         let alive = Alive::named(&name, &self, pace);
         let finish = self.finish.unwrap_or_else(paint::finish);
@@ -166,6 +176,7 @@ impl Face {
         let shown = alive.clone();
         let holder = el()
             .key(name)
+            .a11y_hidden()
             .size(size, size)
             .child(figure)
             .on_visible_any(move |on, tx| {
@@ -207,7 +218,6 @@ struct Alive {
 
 #[derive(Clone, Copy)]
 struct State {
-    shape: &'static Shape,
     /// None for a face that never moves.
     pace: Option<Pace>,
     mood: Mood,
@@ -252,7 +262,6 @@ impl Alive {
                 scale: Live::new(1.0),
                 seen: Seen::default(),
                 state: RefCell::new(State {
-                    shape: face.avatar.shape(),
                     pace,
                     mood: face.mood,
                     phase: phase(&face.seed),
@@ -285,7 +294,6 @@ impl Alive {
         let now = clock::now();
         let mut s = self.state.borrow_mut();
         let was = (s.mood, s.pace.is_some());
-        s.shape = face.avatar.shape();
         s.pace = pace;
         s.clock = face.clock;
         s.mood = face.mood;
@@ -389,24 +397,23 @@ impl Mover for Alive {
     }
 }
 
-/// How finely an eye's caps turn, and how many bands its sides fall in.
-const TURN: usize = 6;
+/// How many bands an eye's sides fall in.
 const SIDE: usize = 8;
 
 /// A pill, or a circle where it is as wide as it is high, from the top down: at each
 /// height, half its width there. Its very tips are cut flat, for a sliver comes out
-/// darker than it should.
-fn pill([_, y, w, h]: [f32; 4]) -> impl Iterator<Item = (f32, f32)> {
+/// darker than it should. `turn` is how finely its caps turn.
+fn pill([_, y, w, h]: [f32; 4], turn: usize) -> impl Iterator<Item = (f32, f32)> {
     let r = w.min(h) / 2.0;
     let cap = move |i: usize| {
-        let (sin, cos) = ((i + 1) as f32 / (TURN + 1) as f32 * std::f32::consts::FRAC_PI_2).sin_cos();
+        let (sin, cos) = ((i + 1) as f32 / (turn + 1) as f32 * std::f32::consts::FRAC_PI_2).sin_cos();
         // Half way between the cut and the tip, so the pill keeps its height.
         (r * sin, r - r * if i == 0 { (1.0 + cos) / 2.0 } else { cos })
     };
-    let top = (0..=TURN).map(move |i| (y + cap(i).1, cap(i).0));
+    let top = (0..=turn).map(move |i| (y + cap(i).1, cap(i).0));
     let sides = if h - 2.0 * r > 0.01 { SIDE } else { 1 };
     let side = (1..sides).map(move |i| (y + r + (h - 2.0 * r) * i as f32 / sides as f32, r));
-    let foot = (0..=TURN).rev().map(move |i| (y + h - cap(i).1, cap(i).0));
+    let foot = (0..=turn).rev().map(move |i| (y + h - cap(i).1, cap(i).0));
     top.chain(side).chain(foot)
 }
 
@@ -441,7 +448,9 @@ fn fill(drawing: Drawing, rect: [f32; 4], m: Affine, ink: Ink, opacity: f32) -> 
     // In bands, for Rune cuts a long thin polygon into slivers whose edges come out
     // ragged, and a band can carry its own share of the glow.
     let (mut points, mut inks) = (Vec::new(), Vec::new());
-    for (above, below) in pill(rect).zip(pill(rect).skip(1)) {
+    // A big face shows the corners a small one hides.
+    let turn = ((w * m[0].hypot(m[1])) as usize).clamp(6, 24);
+    for (above, below) in pill(rect, turn).zip(pill(rect, turn).skip(1)) {
         if below.0 - above.0 < 1e-4 {
             continue;
         }

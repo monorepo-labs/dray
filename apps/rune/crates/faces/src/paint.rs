@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt::Write;
 
+use rune::color::{srgb_decode, srgb_encode};
 use rune::shape::Gradient;
 use rune::{Color, El, Pixels, Shape as Drawing, SvgRasterOptions, canvas, svg_rgba_with_options};
 use ui_theme::{Theme, css::mix_oklab, fade};
@@ -52,6 +53,16 @@ fn mix(colour: Color, other: Color, share: f32) -> Color {
 
 fn is(avatar: &Avatar, name: &str) -> bool {
     avatar.colour().is_some_and(|c| c.name == name)
+}
+
+fn blend_srgb(a: Color, b: Color, t: f32) -> Color {
+    let at = |a, b| srgb_decode(srgb_encode(a) * (1.0 - t) + srgb_encode(b) * t);
+    Color {
+        r: at(a.r, b.r),
+        g: at(a.g, b.g),
+        b: at(a.b, b.b),
+        a: 1.0,
+    }
 }
 
 /// A glossy body's stops, top left first. White shades to a light grey, or it would
@@ -157,7 +168,8 @@ pub(crate) fn body(avatar: &Avatar, dark: bool, finish: Finish, px: u32) -> Pixe
     })
 }
 
-/// A picker's swatch, in the finish the faces have: a disc `size` points across.
+/// A picker's swatch, in the finish the faces have: a disc `size` points across. White
+/// is the light one in dark mode too, as it is in the React app.
 pub fn swatch(look: &Theme, colour: &Colour, size: f32) -> El {
     let avatar = Avatar::default().with_colour(colour);
     let disc = [0.0, 0.0, size, size];
@@ -167,10 +179,10 @@ pub fn swatch(look: &Theme, colour: &Colour, size: f32) -> El {
         }
         Finish::Flat => Drawing::new().rounded_rect(disc, size / 2.0, Color::srgb(colour.fill)),
         Finish::Gradient => {
-            let [light, mid, deep] = gloss(&avatar, look.dark);
+            let [light, mid, deep] = gloss(&avatar, false);
             // CSS blends mixed colours in oklab and plain ones as they are written.
             let blend = |a: Color, b: Color, t: f32| match colour.name {
-                "white" => ui_theme::mix(a, 1.0 - t, b),
+                "white" => blend_srgb(a, b, t),
                 _ => mix(a, b, t),
             };
             // Rune blends stops in linear light, so close ones keep to the CSS curve.
