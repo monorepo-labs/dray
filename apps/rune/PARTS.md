@@ -927,9 +927,9 @@ Files: `components/settings/AccountCard.tsx` `components/settings/AssistantsSett
 
 `parts/vault-settings` · needs `settings-rows` `vault` · [cases](port/secrets.md) · 774 lines
 
-Settings' Vault tab.
+Settings' Vault tab. **Done.** It answers `SettingsTab("secrets")` and puts Add secret beside the title with `header_action`. The vault itself is `crates/vault`'s.
 
-From main (#2504): after too many wrong passphrases a vault waits. Draw `ui_vault::too_many_tries(vault_wait(app, server))` as the error of Unlock and Change passphrase, keep their button off meanwhile, and pass each refusal through `note_wait` first.
+Left: `machines` must fill `ui_vault::Machines`, `Machine::boat` included, and pass each server's events to `part_vault_settings::hear` as well as `ui_vault::hear`.
 
 Files: `components/settings/SecretDialog.tsx` `components/settings/SecretsSettings.tsx`
 
