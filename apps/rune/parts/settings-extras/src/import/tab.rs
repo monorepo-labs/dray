@@ -1,7 +1,9 @@
 use rune::{El, Tx, col, el, row, text};
 use ui_base::cloud::LOCAL;
+use ui_base::dray_core::harness::Harness;
+use ui_base::icons::{AgentIcon, ServerKind, dray, kind_glyph, lucide};
 use ui_base::kit::{Button, Look, Size, spinner};
-use ui_base::{App, fade, icons::dray, icons::lucide, type_};
+use ui_base::{App, fade, type_};
 use ui_settings_rows::{CardRow, IconTile, Section, Words, card, header_action};
 
 use super::scan::{Found, Project, plural, total};
@@ -99,14 +101,9 @@ impl Machine<'_> {
 type Pick = fn(&mut App, &str);
 
 fn machine(look: &Look, my: &Import, m: &Machine, side: &str, on: bool, pick: Pick, counts: bool) -> El {
-    let glyph = match m.kind.as_str() {
-        _ if m.id == LOCAL => &dray::LAPTOP,
-        "mac" => &dray::MAC,
-        "linux" => &dray::LINUX,
-        "windows" => &dray::WINDOWS,
-        "boat" => &dray::BOAT,
-        "cloud" => &dray::CLOUD,
-        _ => &dray::SERVERS,
+    let glyph = match m.id {
+        LOCAL => &dray::LAPTOP,
+        _ => kind_glyph(Some(ServerKind::from_wire(&m.kind))),
     };
     let said = counts.then(|| match my.page.found.get(m.id) {
         None => String::new(),
@@ -197,23 +194,9 @@ fn agent_label(harness: &str) -> &str {
     }
 }
 
-/// An agent's first letter on a tile, as React marks one with no logo. The
-/// `icons` job owes the logos themselves.
+/// An added agent's mark keeps its own size, being no `svg` in React.
 fn agent_mark(look: &Look, harness: &str) -> El {
-    let ink = look.c.muted_foreground;
-    let first = agent_label(harness)
-        .chars()
-        .next()
-        .unwrap_or('?')
-        .to_uppercase()
-        .to_string();
-    row().size(14.0, 14.0).center().radius(4.0).fill(fade(ink, 0.15)).child(
-        text(first)
-            .font(rune::TextStyle {
-                size: 9.0,
-                line_height: 9.0,
-                ..type_::semibold(type_::TINY)
-            })
-            .color(ink),
-    )
+    let harness = Harness::from_wire_name(harness).unwrap_or(Harness::ClaudeCode);
+    let size = if matches!(harness, Harness::Acp(_)) { 16.0 } else { 14.0 };
+    AgentIcon::new(harness).el(size, look.c.muted_foreground)
 }
