@@ -116,7 +116,8 @@ pub fn facts(app: &App, r: &Row, working: &HashSet<String>, spot: Spot) -> Facts
         unread: status == SessionStatus::Completed,
         pull: pr.map(|pr| (pr.number, PrMark::of(pr))),
         kids: !spot.settled && working.contains(id),
-        active: app.nav.main() == Page::Task && is(&app.nav.session),
+        // Not for a task open as a tab in its bot's row, where the bot is lit.
+        active: app.nav.main() == Page::Task && is(&app.nav.session) && is(&app.row_owner()),
         menu: app.menu(&menu::id(id)).is_some(),
         reached: is(&state.hovered) || is(&state.focused),
         // Nothing refreshes a settled row's mark, and a spinner would claim something did.

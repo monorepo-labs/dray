@@ -191,6 +191,19 @@ pub fn changed(app: &mut App, project: Option<&str>) {
     }
 }
 
+/// The picked pull request was written to: whichever list is up is read again.
+pub fn written(app: &mut App) {
+    if !held(app).open {
+        return;
+    }
+    if data::people(app) == People::All {
+        let key = held(app).picked.as_ref().map(|p| p.key.clone());
+        return changed(app, key.as_deref());
+    }
+    search(app, true);
+    arm(app);
+}
+
 /// What the page's own refresh reads: the list, whatever its age.
 pub fn refresh(app: &mut App) {
     if data::people(app) == People::All {

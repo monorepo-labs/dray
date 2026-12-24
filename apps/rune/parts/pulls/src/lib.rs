@@ -20,9 +20,10 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use rune::{El, KeyEvent, TextEdit, Tx};
+use rune::{El, KeyEvent, ScrollPos, TextEdit, Tx};
 use ui_base::dray_core::models::Model;
 use ui_base::store::Read;
+use ui_base::theme::SCROLL_BAR;
 use ui_base::{Action, App, ModelPick, Page, PanelTab, Part, Place, Shortcut, Value, pressed};
 
 use inbox::{InboxRow, PrSearch, Section};
@@ -69,6 +70,10 @@ struct State {
     width: Option<f32>,
     /// How far down the list is, and where it goes back to as the page returns.
     scrolled: Rc<Cell<f32>>,
+    /// Whether the list, and what is typed in the start box, are too tall for
+    /// their boxes: then a bar takes its room from them.
+    overflows: bool,
+    words_overflow: bool,
     back_to: Option<f32>,
 
     picked: Option<InboxRow>,
@@ -108,6 +113,26 @@ struct Pane {
     picks: Option<ModelPick>,
     seeded: Option<String>,
     touched: bool,
+}
+
+impl State {
+    /// What the list's bar takes from its rows.
+    fn gutter(&self) -> f32 {
+        gutter(self.overflows)
+    }
+}
+
+fn gutter(overflows: bool) -> f32 {
+    if overflows { SCROLL_BAR } else { 0.0 }
+}
+
+/// Notes in `held` whether a box that said `at` overflows.
+fn overflowed(held: &mut bool, at: ScrollPos, tx: &mut Tx) {
+    let over = at.max[1] > 0.5;
+    if *held == over {
+        tx.live_only();
+    }
+    *held = over;
 }
 
 fn state(app: &App) -> &State {
@@ -232,7 +257,7 @@ impl Part for Pulls {
             page::toggle_pane(app);
         } else if is(Shortcut::PanelRefresh) {
             match data::listing(app).picked {
-                Some(_) => reads::pull(app, true),
+                Some(_) => app.act(Action::RefreshPanel(PanelTab::Pull), tx),
                 None => reads::refresh(app),
             }
         } else if is(Shortcut::IssuesSearch) {
@@ -247,6 +272,10 @@ impl Part for Pulls {
         match action {
             Action::PickComments(keys) => {
                 app.part_mut::<State>().pane.ticked = keys.iter().cloned().collect();
+            }
+            Action::PullWritten => {
+                reads::written(app);
+                return false;
             }
             // Answered false: the pull request's own part reads its body again.
             Action::RefreshPanel(PanelTab::Pull) if app.nav.page == Page::Pulls => {

@@ -12,9 +12,9 @@ use dray_core::store::{SessionIndexItem, SessionStatus};
 use dray_proto::is_scratch_path;
 use rune::{El, ScrollSpec, Tx, col, el, text};
 use serde_json::Value;
-use ui_base::theme::Theme;
+use ui_base::theme::{SCROLL_BAR, Theme};
 use ui_base::{Action, App, Page, PanelTab, Part, Place, PullBody, TabFacts, type_};
-use ui_prs::{PanelRead, Picked, PrUnavailable, session_branch};
+use ui_prs::{PanelRead, Picked, PrUnavailable, one_line, session_branch};
 
 use state::{Branch, Panel, Seat, SeatState};
 
@@ -148,17 +148,18 @@ fn on_page(app: &App, pull: &PullBody) -> El {
     } else {
         &[]
     };
-    // Described again when it moves, and at no cost when it has not.
-    let describe = held.iter().find(|pr| pr.number == pull.number).map(|pr| {
-        let picked = Picked {
-            cwd: pull.cwd.into(),
-            number: pull.number,
-            url: pr.url.clone(),
-            updated_at: pr.updated_at.clone(),
-        };
-        el().key(format!("describe/{}/{}", picked.url, picked.updated_at))
-            .on_mount(move |app: &mut App, _: &mut Tx| ui_prs::pick_detail(app, Some(picked.clone())))
-    });
+    // Asked from the list's row, ahead of the pull request's own read. Described
+    // again when it moves, and at no cost when it has not.
+    let read = held.iter().find(|pr| pr.number == pull.number);
+    let picked = Picked {
+        cwd: pull.cwd.into(),
+        number: pull.number,
+        url: pull.url.into(),
+        updated_at: read.map_or(pull.updated_at, |pr| &pr.updated_at).into(),
+    };
+    let describe = el()
+        .key(format!("describe/{}/{}", picked.url, picked.updated_at))
+        .on_mount(move |app: &mut App, _: &mut Tx| ui_prs::pick_detail(app, Some(picked.clone())));
     let name = format!("{}#{}", pull.cwd, pull.number);
     let (aimed, left) = (on.clone(), name.clone());
     col()
@@ -167,7 +168,7 @@ fn on_page(app: &App, pull: &PullBody) -> El {
         .grow(1.0)
         .min_h(0.0)
         .child(seated(app, Seat::Page, Some(on), Some(pull)))
-        .children(describe)
+        .child(describe)
         .on_mount(move |app: &mut App, _: &mut Tx| state::open_pull(app, &name, aimed.clone()))
         .on_unmount(move |app: &mut App, _: &mut Tx| state::close_pull(app, &left))
 }
@@ -229,26 +230,30 @@ impl Pane<'_> {
         if prs.is_empty() {
             return match self.read.error {
                 Some(e) if e.cli_missing() => self.missing(e, &on.0),
-                Some(e) => self.empty(text(sentence(e)).color(c.destructive)),
+                Some(e) => self.empty(text(one_line(sentence(e))).color(c.destructive)),
                 None if self.read.loading => self.empty(self.muted("Looking for a pull request…")),
                 None => self.empty(self.names("No pull request for ", &on.1, ".")),
             };
         }
         let error = self.read.error.map(|e| {
-            let line = text(sentence(e)).font(type_::UI).color(c.destructive);
+            let line = text(one_line(sentence(e))).font(type_::UI).color(c.destructive);
             el().px(12.0).py(8.0).child(line.wrap().shrink())
         });
         let rows = prs
             .iter()
             .enumerate()
             .map(|(i, pr)| self.request(pr, prs.len() > 1, i + 1 == prs.len()));
-        col()
+        let seat = self.seat;
+        let rows = col()
             .key("rows")
             .w_full()
             .grow(1.0)
             .min_h(0.0)
+            .pr(if self.state.overflows { SCROLL_BAR } else { 0.0 })
             .scroll(ScrollSpec::default())
-            .child(col().w_full().pt(2.0).children(error).children(rows))
+            .on_scroll_offset_state(move |app: &mut App, at, tx| state::scrolled(app, seat, at, tx))
+            .child(col().w_full().pt(2.0).children(error).children(rows));
+        self.look.scroll_bar().fill_viewport(rows)
     }
 
     /// One quiet sentence in the middle.
