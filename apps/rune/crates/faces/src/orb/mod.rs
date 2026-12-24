@@ -240,4 +240,4 @@ impl Mover for Orbs {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

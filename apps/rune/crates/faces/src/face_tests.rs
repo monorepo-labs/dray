@@ -4,6 +4,7 @@ use rune::{Cx, Env, Runtime, col};
 use ui_theme::Palette;
 
 use super::*;
+use crate::orb::tests::moved;
 use crate::{Orb, OrbState, hide, reduce_motion, tick};
 
 /// What a test's window shows, and what it saw.
@@ -238,7 +239,12 @@ fn off_screen_it_all_but_rests() {
 fn an_orb_draws_20_times_a_second() {
     let mut rt = window(|_| vec![Orb::new(OrbState::Working).el(&look())]);
     run(&mut rt, 0.5);
-    let drawn = run(&mut rt, 2.0);
+    let drawn = (0..120).filter(|_| {
+        let was = moved(OrbState::Working);
+        run(&mut rt, 1.0 / 60.0);
+        moved(OrbState::Working) != was
+    });
+    let drawn = drawn.count();
     assert!((39..=41).contains(&drawn), "{drawn}");
 }
 

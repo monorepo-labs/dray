@@ -3,6 +3,12 @@ use serde_json::Value;
 use super::dots::Dots;
 use super::*;
 
+/// When the one orb of this look on screen last moved.
+pub(crate) fn moved(state: OrbState) -> f64 {
+    let all = LOOKS.with_borrow(|all| all.get(&(state, 1f32.to_bits())).and_then(Weak::upgrade));
+    all.unwrap().last.get()
+}
+
 /// The npm library's own frames, from `fixtures/orbs.mjs`.
 #[test]
 fn draws_the_librarys_dots() {
