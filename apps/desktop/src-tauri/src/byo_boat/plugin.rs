@@ -256,7 +256,12 @@ async fn root() -> Result<PathBuf, String> {
 
 /// Reads every plugin in once per process; later calls return at once.
 pub async fn ensure_loaded() {
-    LOADED.get_or_init(|| async { reload().await }).await;
+    LOADED
+        .get_or_init(|| async {
+            clear_replaced().await;
+            reload().await
+        })
+        .await;
 }
 
 /// Reads every plugin folder again. One that fails to load is skipped and
@@ -444,7 +449,7 @@ pub async fn add(source: &str) -> Result<SandboxPlugin, String> {
     let source = source.trim();
     let root = root().await?;
     tokio::fs::create_dir_all(&root).await.map_err(|e| e.to_string())?;
-    let staging = root.join(format!(".adding-{}", uuid::Uuid::new_v4().simple()));
+    let staging = root.join(format!("{ADDING}{}", uuid::Uuid::new_v4().simple()));
     let listing = match market_source(source) {
         Some((name, commit)) => {
             let l = super::market::listing(name).await.map_err(|e| format!("Couldn't add the plugin: {e}."))?;
@@ -482,12 +487,18 @@ pub async fn add(source: &str) -> Result<SandboxPlugin, String> {
         }
         let at = root.join(&manifest.id);
         let from = staging.clone();
-        tokio::task::spawn_blocking(move || swap_in(&from, &at)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
-        Ok(manifest.id)
+        let kept = tokio::task::spawn_blocking(move || swap_in(&from, &at)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+        Ok((manifest.id, kept))
     }
     .await;
-    let _ = tokio::fs::remove_dir_all(&staging).await;
-    let id = installed.map_err(|e| format!("Couldn't add the plugin: {e}."))?;
+    let kept = matches!(installed, Ok((_, true)));
+    tokio::spawn(async move {
+        if kept {
+            tokio::time::sleep(REPLACED_KEPT).await;
+        }
+        let _ = tokio::fs::remove_dir_all(&staging).await;
+    });
+    let (id, _) = installed.map_err(|e| format!("Couldn't add the plugin: {e}."))?;
     reload().await;
     let added = find_any(&id).ok_or_else(|| "The plugin was copied but didn't load.".to_string())?;
     // Its kind alone: `check` takes only known kinds, and the id is the
@@ -496,10 +507,29 @@ pub async fn add(source: &str) -> Result<SandboxPlugin, String> {
     Ok(SandboxPlugin::from(added))
 }
 
+/// What a version's folder is named while it is fetched, and again once it is
+/// replaced, for as long as it is kept.
+const ADDING: &str = ".adding-";
+/// Longer than any call: one that began on the old version ends on it.
+const REPLACED_KEPT: Duration = Duration::from_secs(15 * 60);
+
 /// Moves `from` to `at`, what was there aside until it has. Deleting that
 /// first loses the plugin when a call still running writes to its cache: the
 /// folder comes back, and nothing can be renamed onto it.
-fn swap_in(from: &Path, at: &Path) -> std::io::Result<()> {
+///
+/// Answers whether the old version is now at `from`, kept for the calls that
+/// began on it: a program that has only just started still looks for its own
+/// files by path, so it needs a folder there throughout.
+fn swap_in(from: &Path, at: &Path) -> std::io::Result<bool> {
+    // A call already out can still write to the cache folder it was given.
+    for kept in std::fs::read_dir(at.join(CACHE)).into_iter().flatten().flatten() {
+        if kept.path().is_dir() {
+            let _ = std::fs::create_dir_all(from.join(CACHE).join(kept.file_name()));
+        }
+    }
+    if exchange(from, at).is_ok() {
+        return Ok(true);
+    }
     let aside = at.with_file_name(format!(".old-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir(&aside)?;
     let mut moved = Ok(());
@@ -523,7 +553,38 @@ fn swap_in(from: &Path, at: &Path) -> std::io::Result<()> {
         std::fs::rename(&first, at)?;
     }
     discard(&aside);
-    moved
+    moved.map(|()| false)
+}
+
+/// Trades two folders' places in one step.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn exchange(a: &Path, b: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let [a, b] = [a, b].map(|p| std::ffi::CString::new(p.as_os_str().as_bytes()));
+    let (a, b) = (a?, b?);
+    #[cfg(target_os = "linux")]
+    let done = unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, a.as_ptr(), libc::AT_FDCWD, b.as_ptr(), libc::RENAME_EXCHANGE) == 0 };
+    #[cfg(target_os = "macos")]
+    let done = unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) == 0 };
+    if done { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn exchange(_: &Path, _: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+/// Deletes what a server that has since stopped had fetched or replaced, bar
+/// one another server may be fetching now.
+async fn clear_replaced() {
+    let Ok(root) = root().await else { return };
+    let Ok(mut dir) = tokio::fs::read_dir(&root).await else { return };
+    while let Ok(Some(entry)) = dir.next_entry().await {
+        let age = entry.metadata().await.ok().and_then(|m| m.modified().ok()?.elapsed().ok());
+        if entry.file_name().to_string_lossy().starts_with(ADDING) && age.is_some_and(|a| a > REPLACED_KEPT) {
+            let _ = tokio::fs::remove_dir_all(entry.path()).await;
+        }
+    }
 }
 
 /// Deletes a folder moved aside. Again, since a call's write already on its way
@@ -1009,6 +1070,44 @@ pub mod tests {
             scopes: vec![],
             icon: None,
         }
+    }
+
+    /// A folder holding `id`'s plugin, whose program answers `says`.
+    fn written(root: &Path, id: &str, says: &str) -> PathBuf {
+        let at = root.join(id);
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join(MANIFEST), json!({ "protocol": PROTOCOL, "id": id, "name": id, "image": "stock", "run": ["bash", "plugin.sh"], "sizes": [{ "id": "small", "vcpu": 2, "memoryGb": 4 }] }).to_string()).unwrap();
+        std::fs::write(at.join("plugin.sh"), format!("echo {says}")).unwrap();
+        at
+    }
+
+    /// A program finds its own files by path a moment after it starts, so the
+    /// path has to hold one version or the other throughout.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_plugins_folder_is_there_all_through_an_update() {
+        let root = std::env::temp_dir().join(format!("dray-plugins-{}", uuid::Uuid::new_v4().simple()));
+        let at = written(&root, "fakesteady", "old");
+        std::fs::create_dir_all(at.join(CACHE).join("mine")).unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let looking = std::thread::spawn({
+            let (stop, at) = (stop.clone(), at.clone());
+            move || {
+                let mut gone = 0;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    gone += usize::from(std::fs::metadata(at.join("plugin.sh")).is_err()) + usize::from(std::fs::metadata(at.join(CACHE).join("mine")).is_err());
+                }
+                gone
+            }
+        });
+        for n in 0..300 {
+            let new = written(&root.join(format!("staged{n}")), "fakesteady", "new");
+            assert!(swap_in(&new, &at).unwrap());
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let gone = looking.join().unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(gone, 0);
     }
 
     #[test]

@@ -3399,7 +3399,7 @@ async fn scope_of(list: &ListSessions) -> Result<Option<String>> {
 /// rather than deleted unseen.
 async fn remove_draft(id: &str, app: &Sink) -> Result<Response> {
     let draft = find_draft(id).await?;
-    drafts::take(id).await?.with_context(|| format!("no draft {id}"))?;
+    drafts::delete_draft(id.to_owned()).await.map_err(|e| e.0)?;
     app.emit(DRAFTS_CHANGED, ()).ok();
     Ok(Response::Draft { draft: summarize_draft(draft), warning: None })
 }
@@ -3429,7 +3429,12 @@ async fn start_draft(start: StartDraft, caller: Option<&Caller>, app: &Sink) -> 
     app.emit(DRAFTS_CHANGED, ()).ok();
     let owes = caller.is_some_and(|c| c.bot_tree);
     let started = start_session(&draft, start.parent_session_id.as_deref(), hidden, owes, app).await;
-    let Err(error) = started else { return started };
+    let Err(error) = started else {
+        if let Err(e) = drafts::started(&draft.id).await {
+            eprintln!("[draft remove err] {e:#}");
+        }
+        return started;
+    };
     // The prompt rides the error where the draft cannot go back, so the task
     // survives in the caller's output even with the file unwritable.
     if let Err(lost) = drafts::restore(held).await {
