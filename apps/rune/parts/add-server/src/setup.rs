@@ -548,7 +548,10 @@ fn logins(app: &App, id: &str) -> El {
 /// counts as the dialog opens, and these come steps later.
 fn focused(key: &str, button: El) -> El {
     let key = format!("server-setup/{key}");
-    button.on_mount(move |_: &mut App, tx: &mut Tx| tx.focus(key.clone(), true))
+    button.on_mount(move |_: &mut App, tx: &mut Tx| {
+        let ring = tx.focus_visible();
+        tx.focus(key.clone(), ring);
+    })
 }
 
 fn foot(app: &App, setup: &Setup, error: Option<&str>, heading: Heading) -> El {
