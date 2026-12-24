@@ -188,7 +188,13 @@ impl App {
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::OpenFile { .. } => self.nav.view = View::Files,
-            Action::Insert(_) | Action::Notice(_) => log::debug!("nobody took {action:?}"),
+            Action::Insert(_)
+            | Action::Notice(_)
+            | Action::AttachProject(_)
+            | Action::PickProject(_)
+            | Action::AskSwitch { .. }
+            | Action::SwitchBranch { .. }
+            | Action::DeleteWorktree { .. } => log::debug!("nobody took {action:?}"),
         }
     }
 

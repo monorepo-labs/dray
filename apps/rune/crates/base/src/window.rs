@@ -55,6 +55,8 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         full_screen: cx.is_full_screen(),
         system_dark: cx.system_dark(),
     });
+    // Buttons take Tab, clicks and Return as a page's do; AppKit's take none of them.
+    cx.web_focus();
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));
     let over = app.draw_all(Place::Overlay);
