@@ -12,8 +12,9 @@ use browser_pane::{
 use rune::dirs::AppDirs;
 use rune::{El, KeyEvent, Tx, Waker, el};
 use serde_json::{Value, json};
+use ui_base::Chromium;
 
-use crate::chromium::{Chromium, broken, from_engine};
+use crate::chromium::{broken, from_engine};
 use crate::keys::{self, BrowserKey};
 
 /// The profile every task shares unless it says otherwise.
@@ -67,6 +68,8 @@ pub enum Event {
     Closed { tab: u64 },
     /// The reply to [`Pages::cdp`], under the id it gave.
     Answered { call: u64, reply: Result<Value, String> },
+    /// What a page said of itself: Chromium's own `Page` and `Runtime` events.
+    Said { tab: u64, method: String, params: Value },
 }
 
 struct Tab {
@@ -74,6 +77,8 @@ struct Tab {
     opener: Option<u64>,
     /// Its first page has loaded. Chromium keeps zoom by site, so one asked before is lost.
     up: bool,
+    /// Asked to say what it does. A page is told once, and a new engine's again.
+    listened: bool,
 }
 
 struct Call {
@@ -102,6 +107,8 @@ pub struct Pages {
     on_disk: Option<(String, u64)>,
     seen: Option<EngineStatus>,
     looked: Option<Instant>,
+    /// What the client draws moved since [`Pages::changed`] last said.
+    changed: bool,
 }
 
 /// The folder of a profile, or of a task's own (`profile` is then the session's id).
@@ -115,7 +122,7 @@ pub fn profile_folder(profile: &str, own: bool) -> String {
 
 /// Whether this build, or a debug run's environment, names an engine of its own. Unset, the client
 /// would fetch OpenCode's from opencode.ai: a program that isn't ours, from a server that isn't.
-fn has_source() -> bool {
+pub fn has_source() -> bool {
     const VAR: &str = "OPENCODE_BROWSER_ENGINE_SOURCE";
     option_env!("OPENCODE_BROWSER_ENGINE_SOURCE").is_some_and(|s| !s.is_empty())
         || cfg!(debug_assertions) && std::env::var_os(VAR).is_some()
@@ -161,6 +168,7 @@ impl Pages {
             on_disk: None,
             seen: None,
             looked: None,
+            changed: false,
         };
         pages.read_status();
         pages
@@ -213,6 +221,29 @@ impl Pages {
         self.host.set_waker(waker);
     }
 
+    /// Wakes for what the engine says alone, leaving [`Pages::set_waker`] the
+    /// paints: most of what is said changes nothing on screen.
+    pub fn set_message_waker(&mut self, waker: Waker) {
+        self.host.set_message_waker(waker);
+    }
+
+    /// Takes the engine off the disk, where no page runs in it.
+    pub fn remove(&mut self) -> Result<(), String> {
+        if self.chromium.busy() {
+            return Err("Chromium is still downloading".into());
+        }
+        if self.host.has_live_sidecar() || self.host.status() == EngineStatus::Connecting {
+            return Err("Chromium is in use. Quit and reopen Dray, then remove it.".into());
+        }
+        if let Some(dir) = installer::installed().and_then(|found| version_dir(&found)) {
+            std::fs::remove_dir_all(dir).map_err(|e| format!("could not remove Chromium: {e}"))?;
+        }
+        self.on_disk = None;
+        self.seen = None;
+        self.read_status();
+        Ok(())
+    }
+
     /// Whether pages can open, starting again an engine that crashed.
     fn check(&mut self) -> Result<(), String> {
         if !has_source() {
@@ -225,7 +256,7 @@ impl Pages {
             return Err(why);
         }
         if !matches!(self.chromium, Chromium::Ready { .. }) {
-            return Err(crate::describe_chromium(&self.chromium));
+            return Err(self.chromium.describe());
         }
         // The app before a move may still have held them at launch.
         if !self.profiles.exists() && ours_to_name() {
@@ -252,6 +283,7 @@ impl Pages {
                 profile,
                 opener,
                 up: false,
+                listened: false,
             },
         );
         tab
@@ -279,6 +311,7 @@ impl Pages {
                 profile: folder.to_string(),
                 opener: None,
                 up: false,
+                listened: false,
             },
         );
         Ok(tab)
@@ -483,11 +516,17 @@ impl Pages {
 
     /// Takes in what the engine said. Call it when the waker fires, and once a frame.
     pub fn poll(&mut self) -> Vec<Event> {
-        self.host.poll();
-        // Nothing here follows page events, and a reply waits behind the ones before it.
-        self.host.clear_cdp_events();
+        self.changed |= self.host.poll_slice() & BrowserHost::POLL_UI_CHANGED != 0;
         self.read_status();
         let mut events = Vec::new();
+        // First: a reply waits behind the events before it.
+        while let Some(said) = self.host.pop_cdp_event() {
+            events.push(Event::Said {
+                tab: said.tab_id,
+                method: said.method,
+                params: said.params,
+            });
+        }
         let popups: Vec<_> = self.host.drain_popup_opens().collect();
         for popup in popups {
             let opener = popup.opener_tab_id;
@@ -519,11 +558,41 @@ impl Pages {
             let page = self.host.tab(*id).filter(|t| t.has_engine_tab());
             tab.up = page.is_some_and(|t| tab.up || t.engine_confirmed() && !t.loading);
         }
+        self.listen();
         for (tab, call) in std::mem::take(&mut self.early) {
             self.quietly(tab, call);
         }
         self.answers(&mut events);
         events
+    }
+
+    /// Whether a poll since the last ask moved something drawn outside the page's own
+    /// pixels: a tab's state, a prompt, the pointer.
+    pub fn changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
+    }
+
+    fn listen(&mut self) {
+        let mut new = Vec::new();
+        for (id, tab) in &mut self.open {
+            let live = self
+                .host
+                .tab(*id)
+                .is_some_and(|t| t.has_engine_tab() && t.engine_confirmed());
+            if live && !tab.listened {
+                new.push(*id);
+            }
+            tab.listened = live;
+        }
+        for (tab, domain) in new
+            .into_iter()
+            .flat_map(|id| [(id, "Page.enable"), (id, "Runtime.enable")])
+        {
+            match self.host.send_typed_cdp(tab, domain, json!({}), None) {
+                Ok(call) => self.expect(call, tab, false),
+                Err(why) => log::warn!("browser tab {tab}: {why}"),
+            }
+        }
     }
 
     fn answers(&mut self, events: &mut Vec<Event>) {
@@ -777,11 +846,15 @@ fn on_disk() -> Option<(String, u64)> {
         .version
         .map(|v| v.cef.map(|n| n.to_string()).join("."))
         .unwrap_or_else(|| "local".into());
-    let dir = found
-        .bin
-        .ancestors()
-        .find(|p| found.version.is_some_and(|v| p.ends_with(v.to_string())));
-    Some((version, dir_size(dir.or(found.bin.parent())?)))
+    let dir = version_dir(&found);
+    Some((version, dir_size(dir.as_deref().or(found.bin.parent())?)))
+}
+
+/// The folder of the version installed. `None` for one named by hand, which is not ours.
+fn version_dir(found: &installer::Installed) -> Option<PathBuf> {
+    let version = found.version?.to_string();
+    let dir = found.bin.ancestors().find(|p| p.ends_with(&version))?;
+    Some(dir.to_path_buf())
 }
 
 fn dir_size(dir: &Path) -> u64 {

@@ -193,14 +193,14 @@ fn a_real_engine() {
         r.until("install", |r| {
             let now = std::mem::discriminant(r.pages.chromium());
             if !seen.contains(&now) {
-                eprintln!("{}", ui_pages::describe_chromium(r.pages.chromium()));
+                eprintln!("{}", r.pages.chromium().describe());
                 seen.push(now);
             }
             matches!(r.pages.chromium(), Chromium::Ready { .. }).then_some(())
         });
         assert!(seen.len() >= 2, "a download shows before it is ready");
     }
-    eprintln!("{}", ui_pages::describe_chromium(r.pages.chromium()));
+    eprintln!("{}", r.pages.chromium().describe());
 
     eprintln!("-- a screenshot at a set size");
     let a = r.open("profile-default", "/one");
