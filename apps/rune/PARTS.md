@@ -91,7 +91,11 @@ Files: `App.tsx` `main.tsx` `components/CrashScreen.tsx` `hooks/useHotkey.ts` `h
 
 `crates/wire` · needs nothing · [cases](port/wire.md) · 796 lines
 
-The connection to This Mac's server. **Works**: attach, call, events, reconnect with resync. Left: `$/cancel`, files over `/file`, the restart of an older server.
+The one door to every server. **Done**: attach, call and reconnect; routing by server, path or session, with paths qualified both ways; dropping a read; files over each server's `/file`, This Mac's too, which refuses all but attachments, recordings and a video `read_file` opened; uploads; asking an old server to restart; whether this machine is offline; the resync and keep folds. `cargo run -p ui-wire --example wire-log` shows it on a scratch server.
+
+What others plug in: `machines` gives it the other servers (`Wire::reach`, `Wire::deliver`); a part answers the app commands it owns (`Wire::answer`), and one takes the server's own calls, `dray browser` first (`Wire::host`); `telemetry` hears failed calls (`Wire::on_failure`). `store-chats` and `store-index` fold with `ui_wire::resync` and `ui_wire::keep`; until then the store has a shorter version of its own.
+
+On Windows nothing notices going offline mid-run yet: the watch there is a remote call failing, `network::suspect`, which nothing calls until `machines` does.
 
 Files: `lib/transport.ts` `lib/network.ts` `lib/resync.ts` `lib/keep.ts`
 
@@ -200,6 +204,8 @@ Files: `hooks/useSessions.ts` `hooks/useStreamingBlock.ts` `hooks/useChatSession
 `crates/machines` · needs `wire` · [cases](port/wire.md) · 975 lines
 
 More than one server at once: remote over SSH, token, relay; qualified ids; offline copies. React's side is small because `src-tauri/src/servers.rs` does the work **inside the Tauri app**; it must move out from behind the core's `desktop` feature. That edits `apps/desktop`, so ask first. Keep its refusal to send a passphrase over plain `ws://`.
+
+From `wire`: call `ui_wire::network::suspect` when a remote call fails, and give a part the server its event came from, which `App` drops after `cloud`.
 
 From `vault`: replace its stand-in, `crates/vault/src/machines.rs`, and hand each remote server's events to `ui_vault::hear`, marking the server connected first.
 
