@@ -101,6 +101,11 @@ pub fn run_with(parts: &'static [&'static dyn Part], ready: impl FnOnce(&mut Pre
                 .own_frame(true),
         )
         .on_quit(|app, _| app.quit());
+    // For the bench alone: how many finished frames may queue for the screen.
+    let host = match std::env::var("DRAY_FRAMES_AHEAD").ok().and_then(|n| n.parse().ok()) {
+        Some(n) => host.frame_latency(n),
+        None => host,
+    };
     let mut prefs = Prefs::load(home().join("rune-ui.json"));
     ready(&mut prefs);
     let mut app = App::live(parts, prefs, host.handle(), 0);
