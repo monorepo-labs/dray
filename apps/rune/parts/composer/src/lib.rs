@@ -3,12 +3,10 @@
 
 mod attach_line;
 mod context;
+mod errands;
 mod fit;
 mod keys;
-mod line;
-mod lost;
 mod parse;
-mod picks;
 mod send;
 mod state;
 mod suggest;
@@ -74,11 +72,17 @@ impl Part for Composer {
             Action::Insert(text) => state::insert(app, text, tx),
             Action::AppendDraft { composer, text } => state::append(app, composer, text, tx),
             Action::ReplaceInDraft { composer, old, new } => state::replace(app, composer, old, new, tx),
-            Action::ComposerError(error) => state::state(app).error = error.clone(),
+            Action::ComposerError(error) => app.store.error = error.clone(),
             Action::FocusComposer => state::focus(app, tx),
             Action::Submit => drop(send::submit(app, tx)),
-            Action::SendPrompt(text) => drop(send::prompt(app, text.clone(), tx)),
-            _ => return false,
+            Action::SendPrompt(text) => send::prompt(app, text.clone(), tx),
+            // Heard, as the new-task page has its own half to do.
+            Action::GiveBack(back) => {
+                errands::let_go(app, &back.prompt);
+                send::back(app, back, tx);
+                return false;
+            }
+            _ => return errands::heard(app, action, tx),
         }
         true
     }

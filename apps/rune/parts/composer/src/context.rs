@@ -4,7 +4,6 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use rune::{El, LineCap, Path, Shape, canvas, row};
-use ui_base::dray_core::events::AgentEventPayload as P;
 use ui_base::{App, fade};
 
 /// Where the ring starts being a warning: minutes from compacting, which costs a
@@ -14,49 +13,11 @@ const TIGHT: f64 = 0.8;
 /// 3 of the ring's 24 units, in points: a path's width does not scale with its box.
 const STROKE: f32 = 3.0 * 14.0 / 24.0;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Usage {
-    pub used: u64,
-    pub max: u64,
-}
-
-/// Read back out of the session's own events, newest first. The two halves come
-/// from separate ones: a compaction says what it kept, not how large the window is.
-pub fn usage(app: &App, session: &str) -> Option<Usage> {
-    let events = &app.store.chats.get(session)?.events;
-    // `Some(None)` once a compaction has settled it with no figure.
-    let mut used: Option<Option<u64>> = None;
-    let mut max = None;
-    for event in events.iter().rev() {
-        match &event.payload {
-            P::ContextCompacted {
-                post_tokens, aborted, ..
-            } if !aborted => {
-                used.get_or_insert(*post_tokens);
-            }
-            P::TurnCompleted { usage: Some(usage), .. } => {
-                if let Some(window) = &usage.context_window {
-                    used.get_or_insert(Some(window.used_tokens));
-                    max.get_or_insert(window.max_tokens);
-                }
-            }
-            _ => {}
-        }
-        if used.is_some() && max.is_some() {
-            break;
-        }
-    }
-    Some(Usage {
-        used: used??,
-        max: max?,
-    })
-}
-
-pub fn ring(app: &App, of: Usage) -> El {
+pub fn ring(app: &App, (used, max): (u64, u64)) -> El {
     let look = app.look();
     // Past the window on paper, an arc would wrap back to looking empty.
-    let full = if of.max > 0 {
-        (of.used as f64 / of.max as f64).min(1.0)
+    let full = if max > 0 {
+        (used as f64 / max as f64).min(1.0)
     } else {
         0.0
     };
@@ -83,7 +44,7 @@ pub fn ring(app: &App, of: Usage) -> El {
         .items_center()
         .px(6.0)
         .child(canvas(shape).size(14.0, 14.0))
-        .help(format!("{} / {} · {percent}% used", compact(of.used), compact(of.max)))
+        .help(format!("{} / {} · {percent}% used", compact(used), compact(max)))
 }
 
 /// `compactTokens`: 41102 as `41.1k`.

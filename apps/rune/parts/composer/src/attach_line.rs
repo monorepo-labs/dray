@@ -71,7 +71,7 @@ pub fn draw(app: &App, key: &Key) -> Option<El> {
         let ink = if strong { ink } else { fade(ink, 0.6) };
         move |words: String| line.child(text(words).font(type_::UI).color(ink).min_w(0.0).shrink().truncate())
     };
-    if ui_prs::cloning(app) == Some(pick) {
+    if app.store.cloning.as_deref() == Some(pick) {
         let line = line(false)(format!("Adding {name} to {machine}…"));
         return Some(
             row()

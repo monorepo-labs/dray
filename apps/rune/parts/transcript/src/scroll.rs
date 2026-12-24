@@ -31,8 +31,8 @@ pub struct Scroll {
     range: [f32; 2],
     /// The pane's width, 0 before its first layout.
     pub width: f32,
-    /// The chat last on screen, and how many prompts had been sent from here.
-    sent: (String, u64),
+    /// The row drawn for the newest prompt sent from here.
+    sent: String,
 }
 
 impl Scroll {
@@ -139,10 +139,10 @@ pub fn to_end(app: &mut App, id: &str, tx: &mut Tx) {
 
 /// A prompt sent from here brings the view to it, wherever the reader had left
 /// it. The real one replacing its row, or a refusal taking it back, does not.
-pub fn sent(app: &mut App, id: &str, sent: u64, tx: &mut Tx) {
+pub fn sent(app: &mut App, id: &str, row: String, tx: &mut Tx) {
     let scroll = &mut app.part_mut::<State>().scroll;
-    let (was, before) = std::mem::replace(&mut scroll.sent, (id.to_string(), sent));
-    if was == id && sent > before {
+    if scroll.sent != row {
+        scroll.sent = row;
         scroll.up = false;
         scroll.spots.remove(id);
         tx.scroll_to_bottom_instant(key(id));

@@ -6,7 +6,6 @@ use std::rc::Rc;
 
 use rune::Tx;
 use ui_base::cloud::join_draft;
-use ui_base::dray_core::attachments::Attachment;
 use ui_base::dray_core::harness::Harness;
 use ui_base::dray_core::harness::claude_code::commands::SlashCommand;
 use ui_base::kit::Typing as Notes;
@@ -15,7 +14,7 @@ use ui_base::{Action, App, Page, Start, Typing, View, json};
 use ui_editor::{Editor, Parse};
 use ui_text::slash::inline_names;
 
-use crate::{fit, parse, picks};
+use crate::{fit, parse};
 
 /// Whose composer: a session's id, an open draft's key, or the new task's own
 /// for `None`.
@@ -27,16 +26,11 @@ pub struct State {
     /// a draft is what the reader was in the middle of saying.
     texts: HashMap<Key, String>,
     pub shown: Option<Shown>,
-    /// What went wrong with the last send, stop or take-back, over the box.
-    pub error: Option<String>,
-    /// Moves as the reader goes elsewhere, so what a slow send comes back to
-    /// can tell whether they are still where they made it.
-    pub moves: u64,
     notes: Notes,
     commands: HashMap<(Harness, String), Rc<Vec<SlashCommand>>>,
     asked: HashSet<(Harness, String)>,
-    /// What each prompt waiting on a turn was sent with, for one taken back.
-    pub queued_files: HashMap<String, Vec<Attachment>>,
+    /// Prompts kept on disk while a machine wakes, by the send they are of.
+    pub held: HashMap<String, String>,
     /// The row the text and the controls share, and the controls.
     pub row: f32,
     pub controls: f32,
@@ -108,13 +102,7 @@ fn hold(app: &mut App, key: &Key, text: &str) {
 /// with its draft, the caret after it, and the keyboard. Whether anything moved.
 pub fn sync(app: &mut App, tx: &mut Tx) -> bool {
     let Some(key) = current(app) else {
-        let state = state(app);
-        let left = state.shown.take().is_some();
-        if left {
-            state.moves += 1;
-            state.error = None;
-        }
-        return left;
+        return state(app).shown.take().is_some();
     };
     let up = visible(app);
     let came_up = std::mem::replace(&mut state(app).up, up) != up && up;
@@ -125,9 +113,6 @@ pub fn sync(app: &mut App, tx: &mut Tx) -> bool {
         return reparse(app);
     }
     show(app, key, tx);
-    let state = state(app);
-    state.moves += 1;
-    state.error = None;
     true
 }
 
@@ -146,15 +131,6 @@ fn show(app: &mut App, key: Key, tx: &mut Tx) {
     }
     ask_commands(app);
     tell(app, tx);
-}
-
-/// [`sync`] at once, for a send that moved the page itself: no move of the
-/// reader's, and the error it may bring back stays.
-pub fn arrive(app: &mut App, tx: &mut Tx) {
-    let shown = state(app).shown.as_ref().map(|s| s.key.clone());
-    if let Some(key) = current(app).filter(|key| shown.as_ref() != Some(key)) {
-        show(app, key, tx);
-    }
 }
 
 /// Clears a composer that was sent from, on screen or not.
@@ -315,12 +291,6 @@ pub fn hold_back(app: &mut App) {
     }
 }
 
-/// Words joined onto the new task's draft, for a reader who has gone elsewhere.
-pub fn words_back(app: &mut App, words: &str, tx: &mut Tx) {
-    let next = join_draft(text(app, &None), words);
-    write(app, &None, next, tx);
-}
-
 /// Where a composer's agent runs, or the new task's pick, which may stand for
 /// no project or for a machine without it.
 pub fn aimed(app: &App, key: &Key) -> Option<String> {
@@ -339,7 +309,7 @@ pub fn cwd(app: &App, key: &Key) -> Option<String> {
 pub fn harness(app: &App, key: &Key) -> Harness {
     match key.as_deref().filter(|id| app.store.session(id).is_some()) {
         Some(id) => app.harness(Some(id)),
-        None => picks::harness(app),
+        None => app.store.controls.harness,
     }
 }
 

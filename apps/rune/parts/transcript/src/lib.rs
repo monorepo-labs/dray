@@ -26,7 +26,7 @@ use serde_json::Value;
 use ui_base::dray_core::events::{AgentEventPayload as P, BlockType};
 use ui_base::dray_core::harness::Harness;
 use ui_base::dray_core::store::SessionStatus;
-use ui_base::store::{Chat, Link, Load};
+use ui_base::store::{Chat, Link, Load, is_provisional};
 use ui_base::{App, Page, PanelTab, Part, Place, Shortcut, View, kit, pressed, shell::COLUMN, type_};
 use ui_turns::{Event, Item, Transcript as Turns, secret_card, tools};
 
@@ -136,8 +136,11 @@ impl Part for Transcript {
         let Some(id) = app.nav.session.clone() else {
             return false;
         };
-        let sent = app.store.chats.get(&id).map_or(0, |c| c.sent);
-        scroll::sent(app, &id, sent, tx);
+        let events = app.store.chats.get(&id).map(|c| c.events.iter());
+        let sent = events.and_then(|mut e| e.rfind(|e| is_provisional(e)).map(|e| e.id.clone()));
+        if let Some(sent) = sent {
+            scroll::sent(app, &id, sent, tx);
+        }
         false
     }
 }

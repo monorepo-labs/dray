@@ -97,7 +97,7 @@ fn wordmark(app: &App) -> El {
 
 fn error(app: &App) -> Option<El> {
     let look = app.look();
-    let error = state::of(app)?.error.clone()?;
+    let error = app.store.error.clone()?;
     let close = row()
         .key("composer/dismiss-error")
         .role("button")
@@ -109,7 +109,7 @@ fn error(app: &App) -> Option<El> {
         .cursor(Cursor::Pointer)
         .hover_group()
         .child(icon(&lucide::X, 14.0).color(look.c.destructive).group_opacity(0.7, 1.0))
-        .on_press(|app: &mut App, _: &mut Tx| state::state(app).error = None);
+        .on_press(|app: &mut App, _: &mut Tx| app.store.error = None);
     let words = text(error)
         .font(type_::UI)
         .color(look.c.destructive)
@@ -319,7 +319,7 @@ fn send_button(app: &App, session: Option<&str>, key: &Key) -> El {
             .cursor(Cursor::Pointer)
             .press_offset(0.0, 1.0)
             .on_press(move |app: &mut App, tx: &mut Tx| match state::current(app).flatten() {
-                Some(id) if stopping => send::stop(app, id),
+                Some(id) if stopping => app.chats(|store| store.interrupt(&id)),
                 _ => drop(send::submit(app, tx)),
             })
     };
@@ -373,7 +373,12 @@ fn toolbar(app: &App, session: Option<&str>) -> El {
     }
     let end = match session {
         Some(id) if bot => app.draw(Place::TaskStatus(id)),
-        Some(id) => context::usage(app, id).map(|usage| context::ring(app, usage)),
+        Some(id) => app
+            .store
+            .chats
+            .get(id)
+            .and_then(|c| c.context())
+            .map(|of| context::ring(app, of)),
         None => None,
     };
     bar.child(grow()).children(end.map(|e| e.shrink_by(0.0)))

@@ -70,16 +70,11 @@ fn newline(app: &mut App, of: &Of, tx: &mut Tx) {
 /// Takes back the newest prompt still waiting on a turn. Dictation and an open
 /// menu have had the key by now.
 fn escape(app: &mut App, key: &KeyEvent) -> bool {
-    let waits = |id: &String| {
-        app.store
-            .queued
-            .get(id)
-            .is_some_and(|q| q.as_array().is_some_and(|q| !q.is_empty()))
-    };
+    let waits = |id: &String| app.store.queued.get(id).is_some_and(|q| !q.is_empty());
     let id = current(app).flatten().filter(waits);
     match id.filter(|_| key.mods == Mods::NONE) {
         Some(id) => {
-            send::take_back(app, id);
+            app.chats(|store| store.cancel_queued(&id));
             true
         }
         None => false,

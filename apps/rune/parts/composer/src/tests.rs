@@ -5,14 +5,13 @@ use std::sync::{Arc, Mutex};
 use rune::{Key, KeyEvent, Mods, Tx};
 use ui_base::dray_core::attachments::Attachment;
 use ui_base::dray_core::events::AgentEventPayload as P;
-use ui_base::dray_core::harness::Harness;
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::store::fixture::event_json;
-use ui_base::store::{Load, Store};
+use ui_base::store::{Errand, GiveBack, Load, Prompt, Ran, Store};
 use ui_base::{Action, App, Page, Part, Place, Reply, Start, Value, fixture, json, snapshot};
 
 use crate::state::{self, state, text};
-use crate::{Composer, context, fit, keys, send};
+use crate::{Composer, errands, fit, keys, send};
 
 /// Stands where the new-task page and the notices do, and keeps what it heard.
 struct Around;
@@ -42,17 +41,15 @@ impl Part for Around {
         let said = &mut app.part_mut::<Heard>().said;
         match action {
             Action::Sending(_) => said.push(format!("sending, with {typed:?} in the box")),
-            Action::SendEnded(_, true) => said.push("made".into()),
-            Action::SendEnded(_, false) => {
+            Action::PromptSent(Prompt { id: Some(_), .. }) => said.push("made".into()),
+            Action::GiveBack(GiveBack { prompt, .. }) if prompt.id.is_some() => {
                 said.push("not made".into());
                 // As the page does, for a reader still on it.
-                app.nav.page = Page::NewTask;
-                app.nav.session = None;
-                state::write(app, &None, "Fix the login".into(), tx);
+                state::write(app, &None, prompt.text.clone(), tx);
             }
-            _ => return false,
+            _ => {}
         }
-        true
+        false
     }
 }
 
@@ -82,12 +79,19 @@ fn app(session: Option<&str>, with: impl Fn(&str, &Value) -> Reply + Send + Sync
     fixture::world(&mut app);
     app.nav.session = session.map(String::from);
     app.nav.page = if session.is_some() { Page::Task } else { Page::NewTask };
-    app.part_mut::<Start>().project = Some(fixture::DRAY.into());
+    start_in(&mut app, Some(fixture::DRAY));
     if let Some(id) = session {
         app.store.open(id).load = Load::Ready;
     }
+    app.chats(|_| ());
     state::sync(&mut app, &mut Tx::default());
     (app, asked)
+}
+
+/// As the new-task page points both at one project.
+fn start_in(app: &mut App, project: Option<&str>) {
+    app.part_mut::<Start>().project = project.map(String::from);
+    app.store.project = project.map(String::from);
 }
 
 fn sent(_: &str, _: &Value) -> Reply {
@@ -100,7 +104,14 @@ fn write(app: &mut App, said: &str) {
 }
 
 fn submit(app: &mut App) -> bool {
-    send::submit(app, &mut Tx::default())
+    let went = send::submit(app, &mut Tx::default());
+    told(app);
+    went
+}
+
+/// What the store has to say is passed on after an event or a frame.
+fn told(app: &mut App) {
+    app.server_event("nothing", Value::Null, &mut Tx::default());
 }
 
 fn calls(asked: &Asked, cmd: &str) -> Vec<Value> {
@@ -122,7 +133,7 @@ fn here(app: &App) -> &str {
 }
 
 fn error(app: &App) -> Option<&str> {
-    state::of(app)?.error.as_deref()
+    app.store.error.as_deref()
 }
 
 fn idle() -> Option<String> {
@@ -176,34 +187,23 @@ fn a_refused_one_comes_back_with_its_reason() {
     assert_eq!(error(&app), Some("claude: not logged in"));
     assert_eq!(prompts(&app.store, "idle"), [""; 0]);
     assert_eq!(app.store.status_of("idle"), SessionStatus::Idle);
-    // It is the reader's last action alone that is reported.
-    app.nav.session = Some("done".into());
-    state::sync(&mut app, &mut Tx::default());
-    assert_eq!(error(&app), None);
-}
-
-#[test]
-fn a_turn_the_server_runs_goes_on_past_a_refused_send() {
-    let (mut app, _) = app(Some("working"), |cmd, _| match cmd {
-        "send_msg" => Err(json!("no")),
-        _ => Ok(Value::Null),
-    });
-    write(&mut app, "And the docs");
-    submit(&mut app);
-    assert_eq!(app.store.status_of("working"), SessionStatus::InProgress);
 }
 
 #[test]
 fn a_queued_one_leaves_its_row_to_the_queue_and_comes_back_on_escape() {
     let (mut app, asked) = app(Some("working"), |cmd, _| match cmd {
-        "send_msg" => Ok(json!({ "snapshot": null, "queued": { "id": "q1", "text": "And the docs" }, "issues": [] })),
-        "cancel_queued" => Ok(json!({ "id": "q1", "text": "And the docs" })),
+        "send_msg" => Ok(
+            json!({ "snapshot": null, "queued": { "id": "q1", "sessionId": "working", "text": "And the docs", "attachmentPaths": [] }, "issues": [] }),
+        ),
+        "cancel_queued" => {
+            Ok(json!({ "id": "q1", "sessionId": "working", "text": "And the docs", "attachmentPaths": [] }))
+        }
         _ => Ok(Value::Null),
     });
     write(&mut app, "And the docs");
     submit(&mut app);
     assert_eq!(prompts(&app.store, "working"), [""; 0]);
-    let queue = json!({ "sessionId": "working", "queued": [{ "id": "q1", "text": "And the docs" }] });
+    let queue = json!({ "sessionId": "working", "queued": [{ "id": "q1", "sessionId": "working", "text": "And the docs", "attachmentPaths": [] }] });
     app.server_event("queue_changed", queue, &mut Tx::default());
 
     write(&mut app, "typed since");
@@ -212,6 +212,7 @@ fn a_queued_one_leaves_its_row_to_the_queue_and_comes_back_on_escape() {
         mods: Mods::NONE,
     };
     assert!(keys::elsewhere(&mut app, &escape, &mut Tx::default()));
+    told(&mut app);
     assert_eq!(here(&app), "typed since\nAnd the docs");
     assert!(!app.store.queued.contains_key("working"));
     assert_eq!(calls(&asked, "cancel_queued").len(), 1);
@@ -267,7 +268,7 @@ fn a_new_task_that_fails_leaves_no_row_and_goes_back_to_its_page() {
 #[test]
 fn a_new_task_needs_a_project() {
     let (mut app, asked) = app(None, sent);
-    app.part_mut::<Start>().project = None;
+    start_in(&mut app, None);
     write(&mut app, "Fix the login");
     assert!(!submit(&mut app));
     assert_eq!(error(&app), Some("Attach a project first."));
@@ -282,7 +283,7 @@ fn no_project_runs_in_a_folder_of_its_own() {
         "send_msg" => sent(cmd, &Value::Null),
         _ => Ok(Value::Null),
     });
-    app.part_mut::<Start>().project = Some("/:no-project".into());
+    start_in(&mut app, Some("/:no-project"));
     app.part_mut::<Start>().worktree = true;
     write(&mut app, "Compare three databases");
     submit(&mut app);
@@ -294,77 +295,6 @@ fn no_project_runs_in_a_folder_of_its_own() {
     assert_eq!(args["cwd"], "/home/ada/.dray/scratch/x");
     assert_eq!(args["useWorktree"], false);
     assert_eq!(app.part::<Heard>().unwrap().said.last().unwrap(), "made");
-}
-
-#[test]
-fn sends_to_one_session_go_one_at_a_time() {
-    let (mut app, asked) = app(Some("idle"), |cmd, _| match cmd {
-        "send_msg" => snapshot::WAITING,
-        _ => Ok(Value::Null),
-    });
-    for said in ["one", "two"] {
-        write(&mut app, said);
-        submit(&mut app);
-    }
-    assert_eq!(prompts(&app.store, "idle"), ["one", "two"]);
-    assert_eq!(calls(&asked, "send_msg").len(), 1);
-}
-
-#[test]
-fn the_same_words_after_a_lost_answer_ask_first() {
-    let landed = Arc::new(Mutex::new(false));
-    let there = landed.clone();
-    let (mut app, asked) = app(Some("idle"), move |cmd, _| match cmd {
-        "send_msg" => Err(json!("lost the connection to vps")),
-        "get_session_by_id" => {
-            let said =
-                json!({ "type": "user_message", "text": "Now the docs", "images": [], "issues": [], "queued": false });
-            let events = if *there.lock().unwrap() {
-                vec![event_json("idle", "real", 0, said)]
-            } else {
-                Vec::new()
-            };
-            Ok(json!({ "events": events }))
-        }
-        _ => Ok(Value::Null),
-    });
-    write(&mut app, "Now the docs");
-    submit(&mut app);
-    assert_eq!(here(&app), "Now the docs");
-    assert!(calls(&asked, "get_session_by_id").is_empty());
-    // It never landed, so it goes again.
-    submit(&mut app);
-    assert_eq!(calls(&asked, "send_msg").len(), 2);
-    // This time it had.
-    *landed.lock().unwrap() = true;
-    submit(&mut app);
-    assert_eq!(calls(&asked, "send_msg").len(), 2);
-    assert_eq!((here(&app), error(&app)), ("", None));
-}
-
-#[test]
-fn another_agent_takes_a_task_over_ahead_of_the_send() {
-    let (mut app, asked) = app(Some("idle"), |cmd, _| match cmd {
-        "switch_agent" => Err(json!("unknown command switch_agent")),
-        _ => sent(cmd, &Value::Null),
-    });
-    app.store.picked.insert("idle".into(), Harness::Codex);
-    write(&mut app, "Carry on");
-    submit(&mut app);
-    assert_eq!(calls(&asked, "switch_agent")[0]["harness"], "codex");
-    assert!(calls(&asked, "send_msg").is_empty());
-    assert!(error(&app).unwrap().ends_with("needs an update"));
-
-    app.store.picked.insert("working".into(), Harness::Codex);
-    app.nav.session = Some("working".into());
-    state::sync(&mut app, &mut Tx::default());
-    write(&mut app, "Carry on");
-    assert!(!submit(&mut app));
-    assert_eq!(
-        error(&app),
-        Some("Wait for this turn to finish before switching to Codex.")
-    );
-    assert_eq!(here(&app), "Carry on");
 }
 
 #[test]
@@ -428,29 +358,86 @@ fn the_controls_drop_under_a_text_that_wraps_and_come_back_with_room_to_spare() 
     assert!(!fit::stacked(&app));
 }
 
+fn shot(name: &str) -> Attachment {
+    let shot = json!({ "path": format!("/{name}"), "name": name, "isImage": true, "size": 1, "mimeType": "image/png", "preview": null });
+    serde_json::from_value(shot).unwrap()
+}
+
+fn back(session: Option<&str>, text: &str, to: Option<&str>, append: bool) -> GiveBack {
+    let prompt = Prompt {
+        session: session.map(String::from),
+        text: text.into(),
+        attachments: vec![shot(text)],
+        ..Prompt::default()
+    };
+    let to = to.map(String::from);
+    GiveBack { prompt, to, append }
+}
+
+fn pinned(app: &App, key: Option<&str>) -> Vec<String> {
+    ui_attachments::files(app, key).into_iter().map(|f| f.name).collect()
+}
+
 #[test]
-fn context_is_read_off_the_newest_turn_and_the_newest_compaction() {
+fn what_comes_back_never_writes_over_what_was_typed_since() {
     let (mut app, _) = app(Some("idle"), sent);
-    let say = |app: &mut App, id: &str, seq, payload| {
-        app.server_event("agent_event", event_json("idle", id, seq, payload), &mut Tx::default());
+    let tx = &mut Tx::default();
+    write(&mut app, "typed since");
+    app.act(Action::GiveBack(back(Some("idle"), "a", Some("idle"), false)), tx);
+    assert_eq!(here(&app), "typed since", "only an empty box takes the words");
+    assert_eq!(pinned(&app, Some("idle")), ["a"], "and the files come back either way");
+
+    // One queued behind a start that failed goes to the new task's box.
+    state::write(&mut app, &None, "half a thought".into(), tx);
+    app.act(Action::GiveBack(back(Some("gone"), "b", None, true)), tx);
+    assert_eq!(text(&app, &None), "half a thought\n\nb");
+    assert_eq!(pinned(&app, None), ["b"]);
+    assert_eq!(here(&app), "typed since");
+}
+
+#[test]
+fn a_draft_that_would_not_start_gets_its_files_back() {
+    let (mut app, _) = app(None, sent);
+    let mut of = back(None, "a", None, false);
+    (of.prompt.id, of.prompt.draft) = (Some("new".into()), Some("d1".into()));
+    app.act(Action::GiveBack(of), &mut Tx::default());
+    assert_eq!(pinned(&app, Some("draft:d1")), ["a"]);
+    assert_eq!(pinned(&app, None), [""; 0]);
+}
+
+#[test]
+fn a_refused_reply_is_a_reply_again() {
+    let (mut app, _) = app(Some("idle"), sent);
+    let mut of = back(Some("idle"), "a", Some("idle"), false);
+    let to = json!({ "eventId": "e1", "text": "the words", "role": "assistant" });
+    of.prompt.reply_to = serde_json::from_value(to).ok();
+    assert!(of.prompt.reply_to.is_some());
+    app.act(Action::GiveBack(of), &mut Tx::default());
+    assert!(ui_base::reply(&app, "idle").is_some());
+}
+
+#[test]
+fn a_prompt_with_no_files_for_a_machine_that_is_up_goes_at_once() {
+    let (mut app, _) = app(Some("idle"), sent);
+    let errand = Errand::Wake {
+        session: "idle".into(),
+        server: "box".into(),
+        row: "row".into(),
+        prompt: Prompt::default(),
     };
-    let turn = |used| {
-        json!({ "type": "turn_completed", "status": "success", "usage": {
-            "inputTokens": 0, "outputTokens": 0, "cacheReadTokens": 0, "cacheCreationTokens": 0,
-            "contextWindow": { "usedTokens": used, "maxTokens": 200_000 },
-        } })
-    };
-    assert_eq!(context::usage(&app, "idle"), None);
-    say(&mut app, "a", 1, turn(41_102));
-    let read = context::usage(&app, "idle").unwrap();
-    assert_eq!((read.used, read.max), (41_102, 200_000));
-    say(
-        &mut app,
-        "b",
-        2,
-        json!({ "type": "context_compacted", "trigger": "auto", "preTokens": 41_102, "postTokens": 9_000 }),
-    );
-    assert_eq!(context::usage(&app, "idle").unwrap().used, 9_000);
+    app.act(Action::Errand(7, errand), &mut Tx::default());
+    // Nobody waits on it here, and an answer nobody waits on is no harm.
+    app.chats(|store| store.ran(7, Ok(Ran::Done)));
+    assert!(app.cloud.held_through_resume().is_empty());
+}
+
+#[test]
+fn a_clone_that_fails_has_the_clouds_own_notice() {
+    let (mut app, _) = app(None, sent);
+    app.act(Action::NotPlaced("no disk".into()), &mut Tx::default());
+    assert_eq!(app.cloud.cloud_failure().unwrap().message, "no disk");
+    assert_eq!(error(&app), None);
+    errands::let_go(&mut app, &Prompt::default());
 }
 
 /// The window, to press real keys in.

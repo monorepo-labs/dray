@@ -148,10 +148,9 @@ fn main() {
         }),
         ("settled", |app| {
             task(app, "idle");
-            app.store.amend("idle", |i| {
-                i.archived = true;
-                i.worktree_name = Some("calm-owl".into());
-            });
+            let i = app.store.sessions.iter_mut().find(|i| i.session_id == "idle");
+            let i = i.expect("the world's own");
+            (i.archived, i.worktree_name) = (true, Some("calm-owl".into()));
         }),
         ("draft", |app| {
             new_task(app);
