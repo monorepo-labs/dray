@@ -29,7 +29,14 @@ const LABEL_WIDTH: f32 = 80.0;
 
 /// A labelled control. `centred` lines the two up; a tall one starts level instead.
 pub fn field(app: &App, label: &str, wide: bool, centred: bool, control: El) -> El {
-    let name = text(label).font(type_::UI).color(app.look().c.muted_foreground);
+    laid_out(name(app, label), wide, centred, control)
+}
+
+fn name(app: &App, label: &str) -> El {
+    text(label).font(type_::UI).color(app.look().c.muted_foreground)
+}
+
+fn laid_out(name: El, wide: bool, centred: bool, control: El) -> El {
     if !wide {
         return col().w_full().gap(6.0).child(name).child(control.w_full());
     }
@@ -134,7 +141,7 @@ pub fn method_choice(
     }
     let look = app.look();
     let c = &look.c;
-    let rows = options.iter().map(|option| {
+    let rows = options.iter().enumerate().map(|(i, option)| {
         let on = Some(option.id.as_str()) == value;
         let dot = el().size(12.0, 12.0).radius(6.0).mt(4.0);
         let dot = if on {
@@ -174,6 +181,8 @@ pub fn method_choice(
         } else {
             line.hover_fill(fade(c.muted, 0.5))
         };
+        // The first thing in a dialog has the keyboard as it opens.
+        let line = if i == 0 { line.autofocus() } else { line };
         focus_ring(look, line)
     });
     let group = col()
@@ -200,6 +209,7 @@ pub fn key_field(
     submit: Act,
 ) -> El {
     let text_key = format!("{key}/text");
+    let label_for = text_key.clone();
     let input = kit::input(app.look(), key, edit, placeholder, |field| {
         let field = field
             .label("API key")
@@ -213,7 +223,12 @@ pub fn key_field(
     });
     // As the picker's: stacked, the box is its line and its padding.
     let input = if wide { input } else { input.h(28.0) };
-    field(app, "Key", wide, true, input)
+    // A `<label>`: its word focuses the field too.
+    let name = name(app, "Key")
+        .key(format!("{key}/label"))
+        .role("none")
+        .on_press(move |_: &mut App, tx: &mut Tx| tx.focus(label_for.clone(), false));
+    laid_out(name, wide, true, input)
 }
 
 /// One sign-in's pick between the agent's own login and an API key, with the

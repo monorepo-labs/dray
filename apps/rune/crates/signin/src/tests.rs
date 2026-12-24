@@ -3,9 +3,9 @@
 
 use std::cell::RefCell;
 
-use rune::{TextEdit, Tx};
+use rune::{Key, KeyEvent, Mods, Runtime, TextEdit, Tx};
 use ui_base::dray_core::harness::Harness;
-use ui_base::{App, Reply, Value, dray_core, json};
+use ui_base::{App, Reply, Value, dray_core, json, kit, snapshot};
 
 use crate::accounts::{self, shown};
 use crate::dialog::{self, is_open};
@@ -561,4 +561,288 @@ fn a_forms_ways_in_follow_its_provider() {
     assert!(accounts::options(&app, "tab").is_empty());
     accounts::want_options(&mut app, "tab", LOCAL, None, None);
     assert_eq!(waiting(), [""; 0]);
+}
+
+// The dialog, drawn and driven.
+
+fn drawn(app: App) -> Runtime<App> {
+    let mut app = app;
+    app.stage((900.0, 700.0), |app| {
+        dialog::float(app, "t");
+        rune::el()
+    });
+    let mut rt = snapshot::runtime(app, (900.0, 700.0));
+    settle(&mut rt);
+    rt
+}
+
+/// Long enough for the card to have faded in or out.
+fn settle(rt: &mut Runtime<App>) {
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn hit(rt: &mut Runtime<App>, key: Key) {
+    rt.key(KeyEvent {
+        key,
+        mods: Mods::default(),
+    });
+    settle(rt);
+}
+
+fn focused(rt: &Runtime<App>) -> String {
+    let held = rt.elements().into_iter().find(|e| e.focused && !e.exiting);
+    held.and_then(|e| e.key).unwrap_or_default()
+}
+
+fn land(rt: &mut Runtime<App>, cmd: &str, reply: Reply) -> Value {
+    let asked = take(cmd);
+    rt.update(|app, tx| (asked.land)(app, reply, tx));
+    settle(rt);
+    asked.args
+}
+
+/// The dialog of an agent that takes a key, its choices known as it opens.
+fn told(agent: SignInAgent) -> App {
+    let mut app = app();
+    want_choices(&mut app, agent.harness().unwrap());
+    answer(&mut app, "agent_sign_in_choices", choices_reply());
+    sign_in(&mut app, agent);
+    app
+}
+
+#[test]
+fn the_keyboard_starts_on_cancel_where_there_is_no_method() {
+    let mut app = app();
+    sign_in(&mut app, SignInAgent::Gh);
+    let mut rt = drawn(app);
+    assert_eq!(focused(&rt), "sign-in/t/cancel");
+    assert!(
+        rt.find_by_role("button", "Sign in").is_err(),
+        "a device flow has nothing to send"
+    );
+    hit(&mut rt, Key::Enter);
+    assert_eq!(CLOSED.take(), [(false, None)]);
+    assert!(!is_open(&rt.state, "t"));
+}
+
+#[test]
+fn a_key_is_picked_and_saved_from_the_keyboard() {
+    let mut rt = drawn(told(SignInAgent::Codex));
+    assert_eq!(focused(&rt), "sign-in/t/choice/method/oauth");
+    hit(&mut rt, Key::Tab);
+    assert_eq!(focused(&rt), "sign-in/t/choice/method/api_key");
+    hit(&mut rt, Key::Enter);
+    assert_eq!(focused(&rt), "sign-in/t/choice/key/text", "the key takes the keyboard");
+    rt.update(|app, _| dialog::dialog(app, "t").unwrap().pick.key = TextEdit::new("sk"));
+    settle(&mut rt);
+    assert!(rt.find_by_role("button", "Save").unwrap().disabled, "no provider yet");
+
+    rt.click("sign-in/t/choice/provider");
+    settle(&mut rt);
+    rt.click_by_role("menuitem", "OpenAI");
+    settle(&mut rt);
+    assert!(!rt.find_by_role("button", "Save").unwrap().disabled);
+    rt.click("sign-in/t/choice/key/text");
+    ASKED.take();
+    hit(&mut rt, Key::Enter);
+    let args = land(&mut rt, "add_agent_account", Ok(Value::Null));
+    assert_eq!(
+        args,
+        json!({ "harness": "codex", "provider": "openai", "auth": "api_key", "key": "sk" })
+    );
+    assert_eq!(CLOSED.take(), [(true, None)]);
+}
+
+#[test]
+fn picking_the_login_back_holds_no_method() {
+    let mut rt = drawn(told(SignInAgent::Codex));
+    for (id, keyed) in [("api_key", true), ("oauth", false)] {
+        rt.click(&format!("sign-in/t/choice/method/{id}"));
+        settle(&mut rt);
+        rt.update(|app, _| assert_eq!(dialog::dialog(app, "t").unwrap().pick.method.is_some(), keyed));
+    }
+}
+
+#[test]
+fn the_word_key_focuses_its_field() {
+    let mut rt = drawn(told(SignInAgent::Codex));
+    rt.click("sign-in/t/choice/method/api_key");
+    settle(&mut rt);
+    rt.click("sign-in/t/choice/method/api_key");
+    settle(&mut rt);
+    assert_ne!(focused(&rt), "sign-in/t/choice/key/text");
+    rt.click("sign-in/t/choice/key/label");
+    settle(&mut rt);
+    assert_eq!(focused(&rt), "sign-in/t/choice/key/text");
+}
+
+#[test]
+fn one_click_takes_the_whole_device_code() {
+    let mut app = app();
+    sign_in(&mut app, SignInAgent::Gh);
+    answer(
+        &mut app,
+        "agent_login_start",
+        Ok(json!({ "url": "x", "code": "2F14-494A" })),
+    );
+    let mut rt = drawn(app);
+    rt.click("sign-in/t/copy/code");
+    settle(&mut rt);
+    assert_eq!(rt.selected_text().as_deref(), Some("2F14-494A"));
+}
+
+#[test]
+fn a_menu_left_open_closes_with_its_dialog() {
+    let mut app = app();
+    sign_in(&mut app, SignInAgent::Gh);
+    app.open_menu(
+        "sign-in/t/choice/provider",
+        kit::At::Key("x".into(), rune::Side::Bottom),
+    );
+    dialog::close(&mut app, "t", true, &mut Tx::default());
+    assert!(app.menu.is_none());
+}
+
+#[test]
+fn a_machine_still_waking_starts_nothing_for_a_key() {
+    thread_local!(static WAKE: RefCell<Option<Land>> = const { RefCell::new(None) });
+    let mut app = app();
+    let machines = app.part_mut::<Machines>();
+    machines.asleep = |_, _| true;
+    machines.wake = |_, _, land| drop(WAKE.replace(Some(land)));
+    sign_in(&mut app, SignInAgent::Codex);
+    answer(&mut app, "agent_sign_in_choices", choices_reply());
+    dialog::pick(&mut app, "t", |pick| {
+        pick.method = key_method();
+        pick.provider = Some("openai".into());
+        pick.key = TextEdit::new("sk");
+    });
+    dialog::submit(&mut app, "t");
+    assert_eq!(waiting(), [""; 0], "not before the machine is up");
+    WAKE.take().unwrap()(&mut app, Ok(Value::Null), &mut Tx::default());
+    assert_eq!(waiting(), [""; 0], "and no login for a key");
+    dialog::submit(&mut app, "t");
+    take("add_agent_account");
+}
+
+// The update line.
+
+thread_local! {
+    static RELEASE: RefCell<Release> = RefCell::new(Release::default());
+    static UPDATE: RefCell<Option<Land>> = const { RefCell::new(None) };
+}
+
+fn release(version: &str) {
+    RELEASE.set(Release {
+        connected: true,
+        restarting: false,
+        version: Some(version.into()),
+    });
+}
+
+/// A dialog on `server`, which is too old to sign in from here.
+fn too_old(server: &str) -> Runtime<App> {
+    release("1");
+    let mut app = app();
+    let machines = app.part_mut::<Machines>();
+    machines.release = |_, _| RELEASE.with_borrow(Release::clone);
+    machines.update = |_, _, land| drop(UPDATE.replace(Some(land)));
+    dialog::open(&mut app, "t", server, SignInAgent::Gh, |_, _, _, _| ());
+    answer(&mut app, "agent_login_start", Err(json!("unknown command")));
+    drawn(app)
+}
+
+fn says(rt: &Runtime<App>, words: &str) -> bool {
+    rt.elements()
+        .iter()
+        .any(|e| !e.exiting && e.text.as_deref() == Some(words))
+}
+
+fn answer_update(rt: &mut Runtime<App>, reply: Reply) {
+    let land = UPDATE.take().expect("an update asked for");
+    rt.update(|app, tx| land(app, reply, tx));
+    settle(rt);
+}
+
+#[test]
+fn an_old_server_updates_and_the_sign_in_starts_again() {
+    let mut rt = too_old("vps");
+    assert!(says(&rt, "vps needs an update"));
+    rt.click_by_role("button", "Update");
+    settle(&mut rt);
+    answer_update(&mut rt, Ok(json!("restarting")));
+    assert!(rt.find_by_role("button", "Updating…").unwrap().disabled);
+    ASKED.take();
+    release("2");
+    rt.update(|_, _| ());
+    settle(&mut rt);
+    assert_eq!(waiting(), ["agent_login_cancel", "agent_login_start"]);
+
+    // Still too old: it asks again rather than going round by itself.
+    land(&mut rt, "agent_login_start", Err(json!("unknown command")));
+    assert!(says(&rt, "vps needs an update"));
+    assert_eq!(waiting(), ["agent_login_cancel"]);
+    assert!(rt.find_by_role("button", "Update").is_ok());
+}
+
+#[test]
+fn an_update_with_nothing_newer_or_refused_says_so() {
+    let mut rt = too_old("vps");
+    for (reply, words) in [
+        (Ok(json!("current")), "No newer release yet"),
+        (Err(json!("Read-only disk")), "Read-only disk"),
+    ] {
+        rt.click_by_role("button", "Update");
+        settle(&mut rt);
+        assert!(rt.find_by_role("button", "Updating…").is_ok());
+        answer_update(&mut rt, reply);
+        assert!(says(&rt, words));
+        assert!(!rt.find_by_role("button", "Update").unwrap().disabled);
+    }
+}
+
+#[test]
+fn an_update_left_running_is_not_the_next_servers() {
+    let mut rt = too_old("vps");
+    rt.click_by_role("button", "Update");
+    settle(&mut rt);
+    rt.click("sign-in/t/cancel");
+    settle(&mut rt);
+    ASKED.take();
+    release("2");
+    rt.update(|app, _| dialog::open(app, "t", "other", SignInAgent::Gh, |_, _, _, _| ()));
+    land(&mut rt, "agent_login_start", Err(json!("unknown command")));
+    answer_update(&mut rt, Ok(json!("current")));
+    assert!(says(&rt, "other needs an update"));
+    assert!(!says(&rt, "No newer release yet"));
+    assert_eq!(waiting(), [""; 0], "nothing started unasked");
+}
+
+#[test]
+fn this_mac_is_offered_no_update() {
+    let rt = too_old(LOCAL);
+    assert!(rt.find_by_role("button", "Update").is_err());
+}
+
+#[test]
+fn a_refresh_says_when_it_has_been_answered() {
+    let mut app = app();
+    accounts::open(&mut app, "tab", LOCAL, "/x");
+    answer(&mut app, "agent_accounts", Ok(json!([])));
+    accounts::refresh_then(&mut app, "tab", |app, _| app.nav.session = Some("read".into()));
+    assert_eq!(app.nav.session, None);
+    answer(&mut app, "agent_accounts", Err(json!("no")));
+    assert_eq!(app.nav.session.as_deref(), Some("read"));
+}
+
+#[test]
+fn another_agents_form_starts_with_no_ways_in() {
+    let mut app = app();
+    let ways = || Ok(json!([{ "id": "api_key", "label": "API key", "needsKey": true }]));
+    accounts::want_options(&mut app, "tab", LOCAL, Some(Harness::Pi), None);
+    answer(&mut app, "agent_auth_options", ways());
+    accounts::want_options(&mut app, "tab", LOCAL, Some(Harness::ClaudeCode), None);
+    assert!(accounts::options(&app, "tab").is_empty());
 }

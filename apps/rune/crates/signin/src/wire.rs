@@ -81,8 +81,9 @@ pub struct AgentAccounts {
     pub error: Option<String>,
 }
 
-/// A started login: its page, and the code to type there for a device flow.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+/// A started login: its page, and the code to type there for a device flow. No
+/// `Debug`, since either signs in whoever holds it.
+#[derive(Clone, Default, PartialEq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LoginStart {
     pub url: String,
@@ -99,6 +100,7 @@ pub(crate) fn list<T: DeserializeOwned>(reply: Value) -> Vec<T> {
 
 pub(crate) fn read<T: DeserializeOwned>(value: Value) -> Option<T> {
     serde_json::from_value(value)
-        .inspect_err(|e| log::warn!("sign-in: unread reply: {e}"))
+        // Never the error: it can quote the reply, and one of these is a sign-in link.
+        .inspect_err(|_| log::warn!("sign-in: unread {}", std::any::type_name::<T>()))
         .ok()
 }

@@ -64,7 +64,8 @@ pub fn failure_line(
     match failure? {
         Failure::Said(said) if said.is_empty() => None,
         Failure::Said(said) => Some(
-            text(said.clone())
+            // On one line, as HTML folds a newline.
+            text(said.split_whitespace().collect::<Vec<_>>().join(" "))
                 .key(key.to_string())
                 .font(type_::UI)
                 .color(app.look().c.destructive)
@@ -122,7 +123,7 @@ pub fn update_line(app: &App, key: &str, server: &str, updated: impl Fn(&mut App
         .key(key.to_string())
         .w_full()
         .gap(4.0)
-        .on_mount(move |app: &mut App, _: &mut Tx| drop(app.part_mut::<Updates>().0.remove(&forget)))
+        .on_unmount(move |app: &mut App, _: &mut Tx| drop(app.part_mut::<Updates>().0.remove(&forget)))
         .child(line)
         .children(update.said.map(|said| {
             text(said)
@@ -149,11 +150,11 @@ fn ask(app: &mut App, key: &str, server: &str) {
             Ok(_) => return,
             Err(e) => error_text(&e),
         };
-        let update = Update {
-            from: None,
-            said: Some(said),
-        };
-        app.part_mut::<Updates>().0.insert(key, update);
+        // Gone with its line, if the dialog has closed since.
+        if let Some(update) = app.part_mut::<Updates>().0.get_mut(&key) {
+            update.from = None;
+            update.said = Some(said);
+        }
     };
     (machines.update)(app, server, Box::new(land));
 }

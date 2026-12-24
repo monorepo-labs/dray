@@ -75,6 +75,10 @@ fn next_run(app: &mut App) -> u64 {
 }
 
 /// Opens `id`'s dialog on `agent`'s sign-in on `server`. [`float`] draws it.
+///
+/// As in React, a dialog kept mounted opens again with its last Copy tick, and
+/// with the "Installing" line of an install it was closed on. A screen that
+/// mounts one only while signing in calls [`forget`] in `on_close`.
 pub fn open(
     app: &mut App,
     id: &str,
@@ -120,10 +124,13 @@ pub(crate) fn close(app: &mut App, id: &str, signed_in: bool, tx: &mut Tx) {
     end_login(app, id);
     let Some(it) = dialog(app, id) else { return };
     let failure = it.error.clone().filter(|_| !signed_in);
+    let on_close = it.on_close.clone();
     it.agent = None;
     it.pick = KeyPick::default();
     it.preparing = None;
-    if let Some(on_close) = it.on_close.clone() {
+    let menus = format!("sign-in/{id}/");
+    app.menu.take_if(|menu| menu.id.starts_with(&menus));
+    if let Some(on_close) = on_close {
         on_close(app, signed_in, failure, tx);
     }
 }
@@ -406,8 +413,6 @@ pub fn float(app: &App, id: &str) {
     let mine = id.to_string();
     let at: PickAt = Rc::new(move |app| dialog(app, &mine).map(|it| &mut it.pick));
     let methods = sign_in_choice(app, &key("choice"), &choices, &it.pick, at, changed, send.clone());
-    // What Radix lands on: the first thing that can be used as it opens.
-    let to_cancel = methods.is_none();
     let mut form = col().w_full().gap(12.0).children(methods);
 
     if let Some(code) = it.start.as_ref().and_then(|s| s.code.as_ref())
@@ -462,10 +467,11 @@ pub fn float(app: &App, id: &str) {
         .label("Cancel")
         .variant(Variant::Outline)
         .build(look)
+        // The keyboard starts here where there is no method to pick: nothing
+        // before it can be used yet.
+        .autofocus()
         .on_press(move |app: &mut App, tx: &mut Tx| close(app, &shut, false, tx));
-    foot = foot
-        .child(grow())
-        .child(if to_cancel { cancel.autofocus() } else { cancel });
+    foot = foot.child(grow()).child(cancel);
     let send_button = if keyed {
         Some(("Save", !it.ready || !it.pick.ready(&choices)))
     } else {
@@ -506,6 +512,15 @@ fn device_code(app: &App, id: &str, key: &str, code: &str, copied: bool) -> El {
                 it.copied = true;
             }
         });
+    let words = format!("{key}/code");
+    let shown = text(code.to_string())
+        .key(words.clone())
+        .font(style)
+        .selectable(true)
+        // `select-all`: one click takes the whole code.
+        .role("none")
+        .on_press(move |_: &mut App, tx: &mut Tx| tx.select_all_text(words.clone()))
+        .grow(1.0);
     row()
         .w_full()
         .gap(8.0)
@@ -514,7 +529,7 @@ fn device_code(app: &App, id: &str, key: &str, code: &str, copied: bool) -> El {
         .items_center()
         .radius(radius::MD)
         .fill(ui_base::fade(look.c.foreground, 0.05))
-        .child(text(code.to_string()).font(style).selectable(true).grow(1.0))
+        .child(shown)
         .child(button)
 }
 

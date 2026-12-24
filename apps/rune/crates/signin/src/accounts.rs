@@ -89,8 +89,13 @@ pub fn shown<'a>(app: &'a App, id: &str) -> Option<&'a Accounts> {
 
 /// Reads them again: Refresh, the window coming back, the form's back arrow.
 pub fn refresh(app: &mut App, id: &str) {
+    refresh_then(app, id, |_, _| ());
+}
+
+/// [`refresh`], then `then` once it has been answered, well or not.
+pub fn refresh_then(app: &mut App, id: &str, then: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
     if let Some(asked) = asked(app, id) {
-        load(app, id, asked, |_, _| ());
+        load(app, id, asked, then);
     }
 }
 
@@ -182,16 +187,20 @@ fn write(
 }
 
 /// Asks for the ways into `harness`, or into one of its providers, for the
-/// form of `id`. The old ones stay up until the new land.
+/// form of `id`. The old ones stay up until the new land. Pass no harness as the
+/// form goes, or one opened again keeps the last answer and never asks.
 pub fn want_options(app: &mut App, id: &str, server: &str, harness: Option<Harness>, provider: Option<&str>) {
     let ways = app.part_mut::<State>().ways.entry(id.into()).or_default();
     let asked = harness.map(|h| (h, provider.map(str::to_string), server.to_string()));
     if ways.asked == asked {
         return;
     }
+    let form = |asked: &Option<(Harness, _, _)>| asked.as_ref().map(|(harness, ..)| *harness);
+    if form(&ways.asked) != form(&asked) {
+        ways.options.clear();
+    }
     ways.asked = asked.clone();
     let Some((harness, provider, server)) = asked.clone() else {
-        ways.options.clear();
         return;
     };
     let id = id.to_string();
