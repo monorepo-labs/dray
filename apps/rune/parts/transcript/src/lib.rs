@@ -7,8 +7,11 @@
 //! `scroll` keeps the reader's place, and `skeleton` stands in for a chat whose
 //! server is away.
 
+mod body;
 mod live;
 mod note;
+#[cfg(test)]
+mod prompt_tests;
 mod rows;
 mod said;
 mod scroll;
@@ -26,8 +29,11 @@ use serde_json::Value;
 use ui_base::dray_core::events::{AgentEventPayload as P, BlockType};
 use ui_base::dray_core::harness::Harness;
 use ui_base::dray_core::store::SessionStatus;
-use ui_base::store::{Chat, Link, Load, is_provisional};
+use ui_base::store::{Chat, LOCAL, Link, Load, is_provisional};
 use ui_base::{App, Page, PanelTab, Part, Place, Shortcut, View, kit, pressed, shell::COLUMN, type_};
+use ui_issues::Issues;
+use ui_pictures::{Media, Picture, Root, media_row, watch_scroller};
+use ui_turns::media::segment_media;
 use ui_turns::{Event, Item, Transcript as Turns, secret_card, tools};
 
 use rows::{GAP, Line, Row, TURN_GAP, fold_key};
@@ -48,6 +54,8 @@ struct State {
     slides: HashMap<String, live::Slide>,
     waits: HashMap<String, Wait>,
     lines: RefCell<Option<Lines>>,
+    /// What each fold on screen hides, for the transcript it was read in.
+    media: RefCell<(Option<Rc<Turns>>, HashMap<String, Vec<Media>>)>,
 }
 
 /// How long an answered card holds its place. The next one is an event of its
@@ -94,6 +102,7 @@ impl Part for Transcript {
 
     fn init(&self, app: &mut App) {
         app.part_mut::<State>();
+        app.part_mut::<Issues>();
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
@@ -127,7 +136,10 @@ impl Part for Transcript {
         true
     }
 
-    fn event(&self, _: &str, _: &Value, app: &mut App, _: &mut Tx) {
+    fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
+        if name == "agent_event" && payload["payload"]["type"] == "user_message" {
+            keep_pictures(app, payload);
+        }
         hold_cards(app);
         count_waits(app);
     }
@@ -142,6 +154,31 @@ impl Part for Transcript {
             scroll::sent(app, &id, sent, tx);
         }
         false
+    }
+}
+
+/// Has the pictures of a prompt just sent go on drawing from what the composer
+/// held, while their copies are read.
+fn keep_pictures(app: &mut App, event: &Value) {
+    let Some(session) = event["sessionId"].as_str() else {
+        return;
+    };
+    let Some(chat) = app.store.chats.get(session) else {
+        return;
+    };
+    let server = app.store.server_of(session);
+    let images = event["payload"]["images"].as_array().into_iter().flatten();
+    let held: Vec<_> = images
+        .filter_map(|i| i["path"].as_str())
+        .filter_map(|path| {
+            Some((
+                Picture::url(chat.carried_preview(path)?),
+                Picture::file(path).on(server),
+            ))
+        })
+        .collect();
+    for (from, copy) in held {
+        ui_pictures::carry(app, &from, &copy.key);
     }
 }
 
@@ -328,6 +365,14 @@ fn key(turns: &Turns, row: &Row) -> String {
     }
 }
 
+/// Whether the chat's own server can't be asked. A cloud machine is neither up
+/// nor down: a send wakes it.
+fn away(app: &App, id: &str) -> bool {
+    let servers = &app.store.servers;
+    let server = servers.of(id);
+    server != LOCAL && !servers.reaches(server) && !servers.is_cloud(server)
+}
+
 fn chat(app: &App, id: &str) -> El {
     let look = app.look();
     let blank = || col().w_full().h_full().center();
@@ -337,7 +382,10 @@ fn chat(app: &App, id: &str) -> El {
     match &chat.load {
         Load::Ready => {}
         // Read again once the link is back.
-        _ if app.store.link != Link::Up => return skeleton::skeleton(look, false),
+        _ if app.store.link != Link::Up => {
+            return skeleton::skeleton(look, matches!(app.store.link, Link::Down(_)));
+        }
+        _ if away(app, id) => return skeleton::skeleton(look, true),
         Load::Loading => return blank(),
         Load::Failed(why) => return blank().child(kit::empty(look, why.clone())),
     }
@@ -373,7 +421,7 @@ fn chat(app: &App, id: &str) -> El {
     );
     let (mounted, moved) = (id.to_string(), id.to_string());
     let gutter = app.part::<State>().map_or(0.0, |s| s.scroll.gutter());
-    let scroller = col()
+    let scroller = watch_scroller(col(), &root(id))
         .key(scroll::key(id))
         .scroll(ScrollSpec::stick_bottom())
         .w_full()
@@ -386,13 +434,6 @@ fn chat(app: &App, id: &str) -> El {
             scroll::shown(app, &mounted, tx);
             hold_cards(app);
         })
-        .on_layout_tx(|app: &mut App, [_, _, w, _], tx: &mut Tx| {
-            let scroll = &mut app.part_mut::<State>().scroll;
-            if scroll.width == w {
-                tx.live_only();
-            }
-            scroll.width = w;
-        })
         .on_scroll_offset_state(move |app: &mut App, pos, tx| scroll::moved(app, &moved, pos, tx));
     col()
         .key(format!("pane-{id}"))
@@ -403,8 +444,21 @@ fn chat(app: &App, id: &str) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
+        // Here and not on the scroller, whose own watch is for its pictures.
+        .on_layout_tx(|app: &mut App, [_, _, w, _], tx: &mut Tx| {
+            let scroll = &mut app.part_mut::<State>().scroll;
+            if scroll.width == w {
+                tx.live_only();
+            }
+            scroll.width = w;
+        })
         .child(look.scroll_bar().fill_viewport(scroller))
         .children(scroll::button(app, id))
+}
+
+/// The scroller `session`'s pictures are read near the view of.
+fn root(session: &str) -> Root {
+    Root::chat(session)
 }
 
 /// The reading column's width in the pane as it is now.
@@ -423,15 +477,42 @@ fn column(gap: f32, e: El) -> El {
         .child(col().w_full().max_w(COLUMN - 48.0).child(e))
 }
 
-fn draw(app: &App, session: &str, turns: &Turns, line: &Row) -> El {
+/// The pictures and recordings a shut fold hides. `None` for none.
+fn lifted(app: &App, session: &str, turns: &Rc<Turns>, turn: usize, stretch: usize) -> Option<El> {
+    let of = &turns.turns[turn];
+    let key = fold_key(of, stretch);
+    let mut held = app.part::<State>()?.media.borrow_mut();
+    if held.0.as_ref().is_none_or(|t| !Rc::ptr_eq(t, turns)) {
+        *held = (Some(turns.clone()), HashMap::new());
+    }
+    let media = held.1.entry(key.clone()).or_insert_with(|| {
+        let segments = of.segments(turns);
+        let items = segments.get(stretch).map_or(&[][..], |s| s.items);
+        let server = app.store.server_of(session);
+        let made = segment_media(items, of.final_text.as_deref(), turns);
+        made.iter().filter_map(Media::of).map(|m| m.on(server)).collect()
+    });
+    media_row(app, &format!("{key}/media"), Some(&root(session)), media)
+}
+
+fn draw(app: &App, session: &str, turns: &Rc<Turns>, line: &Row) -> El {
     let drawn = match line {
-        Row::Prompt(t) => turns.turns[*t].prompt.as_ref().map(|e| said::prompt(app, e)),
+        Row::Prompt(t) => turns.turns[*t].prompt.as_ref().map(|e| said::prompt(app, session, e)),
         Row::Fold {
             turn,
             stretch,
             label,
             open,
-        } => Some(note::fold(app, &fold_key(&turns.turns[*turn], *stretch), label, *open)),
+            live,
+        } => {
+            let key = fold_key(&turns.turns[*turn], *stretch);
+            let fold = note::fold(app, &key, label, *open);
+            let lifted = (!open && !live).then(|| lifted(app, session, turns, *turn, *stretch));
+            Some(match lifted.flatten() {
+                Some(media) => col().w_full().gap(GAP).child(fold).child(media),
+                None => fold,
+            })
+        }
         Row::Work(t, i) => Some(work(app, session, turns, &turns.turns[*t].work[*i])),
         Row::Live { turn, stretch, items } => {
             let turn = &turns.turns[*turn];
@@ -493,7 +574,7 @@ fn work(app: &App, session: &str, turns: &Turns, item: &Item) -> El {
 /// A prompt, a reply, a thought or a notice. `None` for anything else.
 fn words(app: &App, session: &str, event: &Event) -> Option<El> {
     match &event.payload {
-        P::UserMessage { .. } => Some(said::prompt(app, event)),
+        P::UserMessage { .. } => Some(said::prompt(app, session, event)),
         P::AssistantText { text, .. } => Some(note::reply(app, session, event.id.clone(), text, false)),
         P::Reasoning { text, encrypted, .. } => {
             let thought = note::thought(app, &event.id, text, *encrypted, false);
