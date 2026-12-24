@@ -34,7 +34,7 @@ pub use field::{FieldState, input, input_box, kbd, spinner, switch};
 pub use list::{Folds, ListGroup, divider, empty, fold_heading, group_header, list_row, section_heading};
 pub use menu::{At, Entry, Item, Menu, menu_trigger, menus_close_on_blur};
 pub use pick::{PickOption, Repo, RepoMenu, pick_target, pick_target_menu};
-pub use picker::{Picker, PickerGroup, PickerRow, step};
+pub use picker::{Picker, PickerGroup, PickerRow, dotted, step};
 pub use rail::{rail_pop, rail_trigger};
 pub use reorder::{Axis, Drags, Move, Reorder};
 pub use search::{Debounced, SEARCH_DEBOUNCE, debounce, page_search, select_page_search};

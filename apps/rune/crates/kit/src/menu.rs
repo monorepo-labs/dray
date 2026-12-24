@@ -3,8 +3,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use rune::{
-    Align, Color, Curve, Easing, El, HasPopup, Icon, Key, ScrollSpec, Shadow, Side, TextStyle, Transition, Tx, Vec2,
-    col, el, icon, row, text,
+    Align, Color, Cursor, Curve, Easing, El, HasPopup, Icon, Key, ScrollSpec, Shadow, Side, TextStyle, Transition, Tx,
+    Vec2, col, el, icon, row, text,
 };
 use ui_icons::lucide;
 use ui_theme::{fade, radius, type_};
@@ -55,6 +55,7 @@ pub struct Item<S: 'static> {
     danger: bool,
     disabled: bool,
     truncate: bool,
+    pointer: bool,
     act: Option<Act<S>>,
     sub: Vec<Entry<S>>,
     sub_size: Size,
@@ -77,6 +78,7 @@ impl<S: 'static> Item<S> {
             danger: false,
             disabled: false,
             truncate: false,
+            pointer: false,
             act: None,
             sub: Vec::new(),
             sub_size: Size::default(),
@@ -157,6 +159,12 @@ impl<S: 'static> Item<S> {
     /// Cuts a long label with "…" where it would otherwise wrap.
     pub fn truncate(mut self) -> Self {
         self.truncate = true;
+        self
+    }
+
+    /// The hand over the row, where React writes `cursor-pointer` on it.
+    pub fn pointer(mut self) -> Self {
+        self.pointer = true;
         self
     }
 
@@ -827,6 +835,9 @@ impl<S: 'static> Rows<'_, S> {
             wired = wired.expanded(open);
         }
         let mut e = wired.build_menu_item(key.clone(), false).focus_highlight(lit);
+        if item.pointer {
+            e = e.cursor(Cursor::Pointer);
+        }
         if let Some(on_sub) = &self.on_sub {
             let own = (has_sub && !item.disabled).then(|| level.to(&item.label));
             e = hovered(e, level, &key, own.clone().filter(|_| !open), open_sub, on_sub.clone());

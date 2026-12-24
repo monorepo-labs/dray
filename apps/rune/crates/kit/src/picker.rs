@@ -366,7 +366,7 @@ fn enter(look: &Look) -> El {
 
 /// A 1px dotted rule. Only a whole border can be dashed, so this is the top edge
 /// of one, the rest cut off.
-fn dotted(color: Color) -> El {
+pub fn dotted(color: Color) -> El {
     el().h(1.0).w_full().clip_rounded(0.0).child(
         // Half a point out, where React's dots start.
         el().pin(Some(-2.5), Some(0.0), Some(-2.5), None)
