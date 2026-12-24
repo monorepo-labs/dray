@@ -77,6 +77,10 @@ pub enum Place<'a> {
     /// One terminal of a row on its own, where no session's browser sits beside
     /// it: a sign-in's, in a dialog. Its links leave for the system browser.
     Terminal(&'a str, &'a TermTab),
+    /// Above Settings' list of tabs: who is signed in.
+    SettingsAccount,
+    /// The assistants connected to the account, last on Settings' servers tab.
+    Assistants,
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
