@@ -200,10 +200,29 @@ mod in_files {
     use super::*;
 
     const PATH: &str = "/r/NOTES.md";
+    const PICK: &str = "pick:1:working";
+
+    /// What the `files` part says is on the main sheet.
+    struct Front;
+
+    impl Part for Front {
+        fn id(&self) -> &'static str {
+            "files"
+        }
+
+        fn files_shown(&self, app: &App) -> Option<(String, String)> {
+            let key = match app.nav.view {
+                View::Files => S,
+                View::Pick => PICK,
+                _ => return None,
+            };
+            Some((key.into(), "/r".into()))
+        }
+    }
 
     /// A task whose Files view has [`PATH`] in front, read as `text`.
     fn viewing(text: &str) -> App {
-        let mut app = App::with_parts(&[&Docs]);
+        let mut app = App::with_parts(&[&Docs, &Front]);
         app.answers(&[
             ("save_doc", json!("saved")),
             ("read_doc", json!("one")),
@@ -306,6 +325,54 @@ mod in_files {
         app.nav.panel = None;
         assert!(press(&mut app, Key::Command('s'), false));
         assert!(!dirty(&app));
+    }
+
+    #[test]
+    fn save_writes_the_file_of_a_pick_lit_in_a_bots_row() {
+        let mut app = viewing("one");
+        app.store.files.open(PICK, PATH, None);
+        ui_docs::sync_doc(&mut app, &files_key(PICK), PATH, "one");
+        let mine = ui_docs::edit(&mut app, &files_key(PICK), PATH);
+        mine.expect("read").replace_text("mine");
+        app.nav.view = View::Pick;
+        assert!(press(&mut app, Key::Command('s'), false));
+        assert!(!find(&app, &files_key(PICK), PATH).expect("open").dirty());
+    }
+
+    /// React's box goes with its file, and is only hidden with the view.
+    #[test]
+    fn a_document_starts_at_its_top_unless_only_the_view_was_left() {
+        let long = "line\n\n".repeat(200);
+        let mut app = viewing(&long);
+        app.store.files.open(S, "/r/main.rs", None);
+        app.store.files.activate(S, PATH);
+        app.stage((600.0, 400.0), |app| {
+            let path = app.store.files.of(S).current().map(|f| f.path.clone());
+            let up = app.nav.view == View::Files;
+            let page = path.filter(|_| up).and_then(|path| file::draw(app, S, &path));
+            rune::col().w_full().h_full().children(page).children(file::front(app))
+        });
+        let mut rt = ui_base::snapshot::runtime(app, (600.0, 400.0));
+        let settle = |rt: &mut rune::Runtime<App>| (0..5).for_each(|_| drop(rt.frame(0.1)));
+        // How far up the page is drawn.
+        let at = |rt: &rune::Runtime<App>| {
+            let of = |e: &rune::ElementInfo| e.key.as_deref() == Some("sheet");
+            rt.elements().iter().find(|e| of(e)).map(|e| e.rect[1])
+        };
+        settle(&mut rt);
+        rt.wheel(300.0, 200.0, -300.0);
+        settle(&mut rt);
+        assert_eq!(at(&rt), Some(-300.0));
+        rt.update(|app, _| app.nav.view = View::Chat);
+        settle(&mut rt);
+        rt.update(|app, _| app.nav.view = View::Files);
+        settle(&mut rt);
+        assert_eq!(at(&rt), Some(-300.0), "the view was left and is back");
+        rt.update(|app, _| app.store.files.activate(S, "/r/main.rs"));
+        settle(&mut rt);
+        rt.update(|app, _| app.store.files.activate(S, PATH));
+        settle(&mut rt);
+        assert_eq!(at(&rt), Some(0.0), "another file was in front");
     }
 
     #[test]

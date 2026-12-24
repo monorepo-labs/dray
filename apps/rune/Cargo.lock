@@ -3313,7 +3313,6 @@ dependencies = [
  "base64",
  "log",
  "rune",
- "rune-kit-core",
  "serde",
  "serde_json",
  "ui-base",
@@ -3516,6 +3515,7 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-docs",
  "ui-markdown",
  "ui-open-with",
  "ui-prs",
@@ -3689,6 +3689,7 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-docs",
  "ui-splits",
 ]
 

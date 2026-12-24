@@ -14,7 +14,11 @@ pub fn tabs(app: &App, files: &str) -> Vec<Tab> {
     let held = app.store.files.of(files);
     let labels = tab_labels(held.open.iter().map(|f| f.path.as_str()));
     let tab = |(file, label): (&ui_base::store::files::OpenFile, String)| {
-        let mark = file_icon(&file.path, file.is_folder(), 14.0);
+        let mut mark = file_icon(&file.path, file.is_folder(), 14.0);
+        // A pick's tabs go without, as in React.
+        if !files.starts_with("pick:") {
+            mark = ui_docs::tab_icon(app, &ui_docs::files_key(files), &file.path, mark);
+        }
         Tab {
             active: held.active.as_ref() == Some(&file.path),
             ..Tab::new(format!("{FILE}{}", file.path), mark, label)
