@@ -561,11 +561,16 @@ async fn probe(harness: Harness, cwd: &str) -> anyhow::Result<Vec<Account>> {
     }
 }
 
+/// A row whose sign-in is kept in a keyring that wants its password first.
+const KEYRING_LOCKED: &str = "The keyring is locked, so its sign-in can't be read";
+
 /// What a CLI said, on whichever stream it chose to say it.
 struct Said {
     ok: bool,
     out: String,
     err: String,
+    /// The keyring wants its password, so the CLI was not let ask it.
+    keyring_locked: bool,
 }
 
 impl From<std::process::Output> for Said {
@@ -574,6 +579,7 @@ impl From<std::process::Output> for Said {
             ok: output.status.success(),
             out: String::from_utf8_lossy(&output.stdout).trim().to_string(),
             err: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            keyring_locked: false,
         }
     }
 }
@@ -599,6 +605,18 @@ impl Said {
 /// reader of stdout alone gets a correct yes/no from Codex and no identity at
 /// all, which is the half of the row worth having.
 async fn run(harness: Harness, args: &[&str], cwd: &str) -> anyhow::Result<Said> {
+    finish(harness, command(harness, args, cwd).await).await
+}
+
+/// [`run`], for a question alone: off a keyring that would ask for a password.
+/// Signing out goes through `run`, since that prompt is the reader's to answer.
+async fn look(harness: Harness, args: &[&str], cwd: &str) -> anyhow::Result<Said> {
+    let mut command = command(harness, args, cwd).await;
+    let keyring_locked = crate::keyring::keep_quiet(&mut command).await == crate::keyring::Keyring::Locked;
+    Ok(Said { keyring_locked, ..finish(harness, command).await? })
+}
+
+async fn command(harness: Harness, args: &[&str], cwd: &str) -> tokio::process::Command {
     if harness == Harness::OpenCode {
         crate::harness::opencode::service::touch();
     }
@@ -618,7 +636,10 @@ async fn run(harness: Harness, args: &[&str], cwd: &str) -> anyhow::Result<Said>
     if !cwd.is_empty() && Path::new(cwd).is_dir() {
         command.current_dir(cwd);
     }
+    command
+}
 
+async fn finish(harness: Harness, mut command: tokio::process::Command) -> anyhow::Result<Said> {
     let output = tokio::time::timeout(PROBE_TIMEOUT, command.output())
         .await
         .map_err(|_| anyhow::anyhow!("{} took too long to answer", harness.label()))?
@@ -697,12 +718,14 @@ async fn claude(cwd: &str) -> anyhow::Result<Vec<Account>> {
 /// will saving a key change", and the row says it before the reader finds out
 /// by being billed differently.
 async fn codex(cwd: &str) -> anyhow::Result<Vec<Account>> {
-    let said = run(Harness::Codex, &["login", "status"], cwd).await?;
+    let said = look(Harness::Codex, &["login", "status"], cwd).await?;
     // **stderr first**, measured: `codex login status` leaves stdout empty and
     // writes "Logged in using ChatGPT" to stderr. stdout is kept as the
     // fallback rather than dropped, since a CLI moving its own output back to
     // the ordinary stream should cost nothing.
     let text = if said.err.is_empty() { said.out } else { said.err };
+    // Its login is in the keyring only where its config says so.
+    let text = if said.keyring_locked && !said.ok && text.contains("keyring") { KEYRING_LOCKED.to_string() } else { text };
     let state = codex_state(said.ok, &text);
     let signed_in = state == AccountState::LoggedIn;
 
@@ -1759,11 +1782,14 @@ async fn antigravity(cwd: &str) -> anyhow::Result<Vec<Account>> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => return Err(err.into()),
     };
-    let (signed_in, email) = match &token {
+    let mut unread = false;
+    let (signed_in, detail) = match &token {
         Some(token) => (true, token.id_token_email.clone()),
         None => {
-            let said = run(Harness::Antigravity, &["login", "--status"], cwd).await?;
-            (said.ok, said.ok.then(|| agy_signed_in_as(&said.out)).flatten())
+            let said = look(Harness::Antigravity, &["login", "--status"], cwd).await?;
+            unread = said.keyring_locked && !said.ok;
+            let said_who = said.ok.then(|| agy_signed_in_as(&said.out)).flatten();
+            (said.ok, if unread { Some(KEYRING_LOCKED.to_string()) } else { said_who })
         }
     };
     Ok(vec![Account {
@@ -1771,10 +1797,12 @@ async fn antigravity(cwd: &str) -> anyhow::Result<Vec<Account>> {
         label: "Google".to_string(),
         state: if signed_in {
             AccountState::LoggedIn
+        } else if unread {
+            AccountState::Unknown
         } else {
             AccountState::LoggedOut
         },
-        detail: email,
+        detail,
         auth_type: token.and_then(|t| match t.auth_method.as_deref() {
             Some("consumer") => Some("Google account".to_string()),
             Some(other) if !other.is_empty() => Some(other.to_string()),
