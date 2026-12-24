@@ -57,6 +57,9 @@ pub struct Nav {
     pub settings: Option<&'static str>,
     /// On the new-task page: the bot whose first message it writes.
     pub new_bot: Option<String>,
+    /// The sidebar is asked for the settled list in place of the live one.
+    /// `sidebar` keeps it.
+    pub settled: bool,
 }
 
 impl Nav {

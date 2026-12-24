@@ -20,7 +20,7 @@ fn wanted(app: &App) -> Watch {
     let spawned = |i: &&SessionIndexItem| i.parent_session_id.as_ref().is_some_and(|p| *p != i.session_id);
     let background = distinct(live.clone().filter(spawned).map(|i| i.project_path.as_str()));
     let shown = live.map(|i| i.project_path.as_str());
-    let shown = shown.filter(|p| !state(app).settled && scope.shows(p));
+    let shown = shown.filter(|p| !app.nav.settled && scope.shows(p));
     Watch {
         paths: distinct(shown.chain(background.iter().map(String::as_str))),
         background,
@@ -105,14 +105,14 @@ mod tests {
         app.prefs.set("ade.space", json!("Work"));
         assert_eq!(wanted(&app).paths, ["/work", "/bot"]);
         assert_eq!(wanted(&app).background, ["/bot"]);
-        app.part_mut::<State>().settled = true;
+        app.nav.settled = true;
         assert_eq!(wanted(&app).paths, ["/bot"]);
     }
 
     #[test]
     fn coming_back_from_the_settled_list_reads_the_live_ones_again() {
         let (mut app, read) = app();
-        app.part_mut::<State>().settled = true;
+        app.nav.settled = true;
         follow(&mut app);
         assert_eq!(read(), ["/bot"]);
         crate::settle(&mut app, "a", false, &mut Tx::default());
