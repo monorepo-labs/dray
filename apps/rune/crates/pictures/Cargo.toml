@@ -12,5 +12,8 @@ tokio.workspace = true
 ui-base.workspace = true
 ui-text.workspace = true
 
+[dev-dependencies]
+serde_json.workspace = true
+
 [lints]
 workspace = true

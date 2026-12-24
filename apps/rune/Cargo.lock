@@ -3701,7 +3701,8 @@ dependencies = [
  "serde_json",
  "ui-base",
  "ui-code",
- "ui-open-with",
+ "ui-markdown",
+ "ui-pictures",
 ]
 
 [[package]]
@@ -3725,8 +3726,12 @@ dependencies = [
  "chrono",
  "rune",
  "serde_json",
+ "ui-attachments",
  "ui-base",
+ "ui-issues",
  "ui-markdown",
+ "ui-pictures",
+ "ui-text",
  "ui-turns",
 ]
 
@@ -6142,6 +6147,7 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-pictures",
  "ui-text",
 ]
 
@@ -6367,6 +6373,7 @@ dependencies = [
  "base64",
  "dray",
  "rune",
+ "serde_json",
  "tokio",
  "ui-base",
  "ui-text",

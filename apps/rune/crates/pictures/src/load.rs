@@ -366,14 +366,18 @@ pub fn supply(app: &mut App, url: &str, bytes: &[u8]) {
 /// Lets the picture just sent, now archived at `path`, draw from what the
 /// composer already drew it from, so sending it blanks nothing.
 pub fn carry(app: &mut App, from: &Picture, path: &str) {
+    if let Some(image) = shown(app, &from.key).image.cloned() {
+        lend(app, path, image);
+    }
+}
+
+/// Has the picture `key` draw as `image`, decoded elsewhere, until its own is.
+pub fn lend(app: &mut App, key: &str, image: Image) {
     /// Each can be megabytes, and only a row just sent gains from one.
     const CARRIED_MAX: usize = 12;
     let pictures = app.part_mut::<Pictures>();
-    let Some((_, image)) = pictures.pics.get(&from.key).and_then(|p| p.image.clone()) else {
-        return;
-    };
-    pictures.carried.retain(|(p, _)| p != path);
-    pictures.carried.push_back((path.into(), image));
+    pictures.carried.retain(|(k, _)| k != key);
+    pictures.carried.push_back((key.into(), image));
     if pictures.carried.len() > CARRIED_MAX {
         pictures.carried.pop_front();
     }

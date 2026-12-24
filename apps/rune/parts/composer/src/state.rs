@@ -2,15 +2,13 @@
 //! and the effects of `ChatInput.tsx` that follow the selection).
 
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 
 use rune::Tx;
 use ui_base::cloud::join_draft;
 use ui_base::dray_core::harness::Harness;
-use ui_base::dray_core::harness::claude_code::commands::SlashCommand;
 use ui_base::kit::Typing as Notes;
 use ui_base::store::place::is_stand_in;
-use ui_base::{Action, App, Page, Start, Typing, View, composer_field, json};
+use ui_base::{Action, App, Page, Start, Typing, View, ask_slash_commands, composer_field, json, slash_commands};
 use ui_editor::{Editor, Parse};
 use ui_text::slash::inline_names;
 
@@ -27,8 +25,6 @@ pub struct State {
     texts: HashMap<Key, String>,
     pub shown: Option<Shown>,
     notes: Notes,
-    commands: HashMap<(Harness, String), Rc<Vec<SlashCommand>>>,
-    asked: HashSet<(Harness, String)>,
     /// The row the text and the controls share, and the controls.
     pub row: f32,
     pub controls: f32,
@@ -325,32 +321,16 @@ pub fn harness(app: &App, key: &Key) -> Harness {
 /// The commands a `/` past the start of the text may name: Claude Code's alone.
 pub fn commands(app: &App, key: &Key) -> HashSet<String> {
     let harness = harness(app, key);
-    let held = cwd(app, key).and_then(|cwd| of(app)?.commands.get(&(harness, cwd)));
+    let held = cwd(app, key).and_then(|cwd| slash_commands(app, harness, &cwd));
     held.map_or_else(HashSet::new, |all| inline_names(all, Some(harness)))
 }
 
 fn ask_commands(app: &mut App) {
     let Some(key) = current(app) else { return };
     let harness = harness(app, &key);
-    let Some(cwd) = cwd(app, &key).filter(|_| harness == Harness::ClaudeCode) else {
-        return;
-    };
-    if !state(app).asked.insert((harness, cwd.clone())) {
-        return;
+    if let Some(cwd) = cwd(app, &key).filter(|_| harness == Harness::ClaudeCode) {
+        ask_slash_commands(app, harness, &cwd);
     }
-    let args = json!({ "cwd": cwd, "harness": harness });
-    app.call("list_slash_commands", args, move |app, reply, _| {
-        let state = state(app);
-        match reply
-            .ok()
-            .and_then(|r| serde_json::from_value::<Vec<SlashCommand>>(r).ok())
-        {
-            Some(all) => drop(state.commands.insert((harness, cwd), Rc::new(all))),
-            // Asked again the next time this folder comes up.
-            None => drop(state.asked.remove(&(harness, cwd))),
-        }
-        reparse(app);
-    });
 }
 
 /// A parser for a box drawn before [`sync`] has made one, as in a snapshot.

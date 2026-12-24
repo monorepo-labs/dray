@@ -4,13 +4,12 @@
 //! works those out and starts a read only where they moved, so it can be called
 //! after anything.
 
-use std::collections::HashMap;
 use std::time::Duration;
 
 use dray_core::harness::Harness;
 use rune::Tx;
 use serde::Deserialize;
-use ui_base::{App, Page, Start, Typing, Value, error_text, json};
+use ui_base::{App, Page, Start, Typing, Value, ask_slash_commands, error_text, json, slash_commands};
 use ui_text::slash::SlashCommand;
 
 use crate::menu::{self, Token};
@@ -26,11 +25,6 @@ const FILES_DEBOUNCE: Duration = Duration::from_millis(60);
 const KIND: &str = "ade.mentionKind";
 
 pub type CommandsKey = (Harness, String);
-
-/// What each agent publishes in each folder. A failed read is not kept, and
-/// leaves its menu shut.
-#[derive(Default)]
-pub struct Commands(HashMap<CommandsKey, Vec<SlashCommand>>);
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct FileRow {
@@ -50,10 +44,9 @@ pub struct Files {
 
 /// What `session`'s agent publishes, once it has answered.
 pub fn commands<'a>(app: &'a App, at: &Composer) -> Option<(&'a [SlashCommand], Option<Harness>)> {
-    let held = app.part::<Held>()?;
-    let typing = &held.at(at)?.typing;
-    let key = (typing.harness?, typing.cwd.clone()?);
-    Some((held.commands.0.get(&key)?, typing.harness))
+    let typing = &app.part::<Held>()?.at(at)?.typing;
+    let list = slash_commands(app, typing.harness?, typing.cwd.as_deref()?)?;
+    Some((list, typing.harness))
 }
 
 /// Whether the `#` menu lists pull requests. One choice for the whole app.
@@ -130,17 +123,9 @@ fn probe(app: &mut App, at: &Composer) {
         return;
     }
     typed.asked_commands = key.clone();
-    let Some(key) = key.filter(|k| !held.commands.0.contains_key(k)) else {
-        return;
-    };
-    let args = json!({ "cwd": key.1, "harness": key.0 });
-    app.call("list_slash_commands", args, move |app, reply, _| {
-        match reply.map(serde_json::from_value) {
-            Ok(Ok(list)) => drop(app.part_mut::<Held>().commands.0.insert(key, list)),
-            Ok(Err(e)) => log::warn!("the slash commands: {e}"),
-            Err(e) => log::warn!("could not list slash commands: {}", error_text(&e)),
-        }
-    });
+    if let Some((harness, cwd)) = key {
+        ask_slash_commands(app, harness, &cwd);
+    }
 }
 
 /// Has the server index the folder before the first `@`.
