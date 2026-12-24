@@ -282,6 +282,7 @@ private struct ServerCard: View {
     var body: some View {
         let connected = store.serverState[server.id] == .connected
         let update = connected && Releases.shared.newer(store.connection(server.id)?.welcome) != nil
+        let locked = store.vaultLocked(server.id)
         HStack(spacing: Theme.Space.m) {
             Tile { ServerGlyph().fill(connected ? Theme.text : Theme.secondary, style: FillStyle(eoFill: true)).frame(width: 20, height: 20) }
             VStack(alignment: .leading, spacing: 2) {
@@ -289,8 +290,8 @@ private struct ServerCard: View {
                 HStack(spacing: 6) {
                     StatusDot(server: server.id, size: 7)
                     (Text("\(store.stateLabel(server.id)) · ").foregroundStyle(Theme.secondary)
-                        + Text(update ? "Update available" : place)
-                        .foregroundStyle(update ? Theme.accent : Theme.tertiary))
+                        + Text(locked ? "Vault locked" : update ? "Update available" : place)
+                        .foregroundStyle(locked || update ? Theme.accent : Theme.tertiary))
                         .font(Theme.Font.footnote)
                         .lineLimit(1)
                 }
@@ -399,6 +400,7 @@ struct ServerDetail: View {
                                 .padding(.horizontal, Theme.Space.xs)
                         }
                         statusCard
+                        VaultLockedCard(server: id)
                     } else {
                         VStack(alignment: .leading, spacing: Theme.Space.s) {
                             onRow(server)
@@ -409,6 +411,7 @@ struct ServerDetail: View {
                                 .padding(.horizontal, Theme.Space.xs)
                         }
                         statusCard
+                        VaultLockedCard(server: id)
                         VStack(alignment: .leading, spacing: Theme.Space.s) {
                             RowGroup(fill: Theme.card, radius: Theme.Radius.group) {
                                 FieldRow(label: "Name", text: $name, prompt: server.name)

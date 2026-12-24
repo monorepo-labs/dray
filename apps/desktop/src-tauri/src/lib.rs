@@ -417,8 +417,16 @@ async fn send_msg(
             // error, and may retry under the same id.
             if is_new_session && from_draft == Some(true) {
                 manager().undo_start(session_id).await;
+                return Err(e.into());
             }
-            return Err(e.into());
+            if !e.is::<session::KeptInChat>() {
+                return Err(e.into());
+            }
+            let kept = session::kept_outcome(session_id, is_new_session).await?;
+            if let Some(snap) = &kept.snapshot {
+                sink.emit(orchestration::SESSION_CREATED, &snap.index_item).ok();
+            }
+            return Ok(kept);
         }
     };
     if !analytics::client_counts() {
@@ -516,7 +524,11 @@ async fn start_pr_session(
             None,
             &sink,
         )
-        .await?;
+        .await;
+    let outcome = match outcome {
+        Err(e) if e.is::<session::KeptInChat>() => session::kept_outcome(&session_id, true).await?,
+        sent => sent?,
+    };
     let Some(item) = outcome.snapshot.map(|s| s.index_item) else {
         fail!("the session started but returned no index entry");
     };

@@ -24,7 +24,6 @@ the paths below, which are Copyright 2026 Yogesh Dhakal, all rights reserved:
   apps/brand-video/
   apps/desktop/src-tauri/icons/  app icons
   apps/desktop/public/assets/    logo and mark
-  apps/gpui/assets/icons/dray-logo.svg
   apps/docs/public/logo.svg
   apps/docs/public/icon.png
   apps/ios/Dray/Assets.xcassets/AppIcon.appiconset/

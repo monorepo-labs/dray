@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { IS_WINDOWS, MACHINE } from "@/lib/platform";
-import { cliFixCommand } from "@/lib/pr";
+import { openPage } from "@/lib/openPage";
+import { IS_LINUX, IS_WINDOWS, MACHINE } from "@/lib/platform";
+import { cliFixCommand, GH_LINUX_PAGE } from "@/lib/pr";
 import { invoke, LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
 import { cloudServer, serverName, useServers } from "@/lib/servers";
 import { asleepById, resumeToLook } from "@/lib/boat";
@@ -501,6 +502,8 @@ function MissingAgent({ agent, server }: { agent: AgentAccounts; server: ServerI
   );
 }
 
+const ghCommand = cliFixCommand("no_cli", true, undefined, IS_WINDOWS ? "windows" : IS_LINUX ? "linux" : "mac");
+
 /// Which account each agent runs as, and how to change it.
 ///
 /// **Reported before a turn needs it, which is the whole point.** The same
@@ -860,7 +863,15 @@ export default function AccountsSettings({
               <p className="min-w-0 flex-1 truncate text-ui text-muted-foreground">
                 {server === LOCAL ? "The GitHub CLI is not installed." : "The GitHub CLI is not installed on this server."}
               </p>
-              {server === LOCAL && <CommandChip command={cliFixCommand("no_cli", true, undefined, IS_WINDOWS ? "windows" : "mac")} />}
+              {server === LOCAL &&
+                (ghCommand ? (
+                  <CommandChip command={ghCommand} />
+                ) : (
+                  <Button variant="ghost" size="sm" onClick={() => openPage(GH_LINUX_PAGE)}>
+                    <ExternalLink className="size-3.5" />
+                    Guide
+                  </Button>
+                ))}
             </div>
           ) : null}
           {github.error && <p className="p-2 pl-13 text-xs text-destructive">{github.error}</p>}
