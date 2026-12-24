@@ -287,7 +287,7 @@ impl<S: 'static> Rows<'_, S> {
             .radius(radius::MD)
             .fill(if open { lit } else { Color::TRANSPARENT });
         if let Some(content) = item.content {
-            e = e.child(content.grow(1.0).shrink());
+            e = e.hover_group().child(content.grow(1.0).shrink());
         } else {
             e = e
                 .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
