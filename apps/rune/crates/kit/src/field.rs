@@ -97,13 +97,18 @@ pub fn switch(look: &Look, key: &str, name: &str, on: bool) -> El {
 /// characters sit high in a cap and thin out. Keys folded into one cap come
 /// joined by a thin space.
 pub fn kbd(look: &Look, label: &str) -> El {
+    keycap(look, label, look.c.muted_foreground)
+}
+
+/// [`kbd`] whose label turns `lit` with the hover group it sits in, as a menu's lit row does.
+pub(crate) fn keycap(look: &Look, label: &str, lit: rune::Color) -> El {
     let ink = look.c.muted_foreground;
     let key = |key: &str| match key {
-        "\u{2190}" => icon(&lucide::ARROW_LEFT, 12.0).color(ink),
-        "\u{2191}" => icon(&lucide::ARROW_UP, 12.0).color(ink),
-        "\u{2192}" => icon(&lucide::ARROW_RIGHT, 12.0).color(ink),
-        "\u{2193}" => icon(&lucide::ARROW_DOWN, 12.0).color(ink),
-        _ => text(key).font(type_::medium(type_::XS)).color(ink),
+        "\u{2190}" => icon(&lucide::ARROW_LEFT, 12.0).color(ink).group_color(lit),
+        "\u{2191}" => icon(&lucide::ARROW_UP, 12.0).color(ink).group_color(lit),
+        "\u{2192}" => icon(&lucide::ARROW_RIGHT, 12.0).color(ink).group_color(lit),
+        "\u{2193}" => icon(&lucide::ARROW_DOWN, 12.0).color(ink).group_color(lit),
+        _ => text(key).font(type_::medium(type_::XS)).color(ink).group_color(lit),
     };
     row()
         .h(20.0)

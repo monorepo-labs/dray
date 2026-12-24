@@ -10,6 +10,7 @@ use ui_base::Part;
 static PARTS: &[&dyn Part] = &[
     // First at the keys: Escape shuts Settings before anything under it hears one.
     &part_settings::Settings,
+    &ui_issues::IssueData,
     &ui_pictures::PictureViewer,
     &ui_prs::PrData,
     &ui_vault::Vaults,
@@ -69,9 +70,10 @@ static PARTS: &[&dyn Part] = &[
     &part_onboarding::Onboarding,
     &part_first_run::FirstRun,
     &part_notices::Notices,
-    &part_breaks::Breaks,
     &part_telemetry::Telemetry,
     &part_desktop::Desktop,
+    // Last, so a break covers whatever is open.
+    &part_breaks::Breaks,
 ];
 
 fn main() {
