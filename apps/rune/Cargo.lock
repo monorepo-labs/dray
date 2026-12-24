@@ -999,6 +999,7 @@ dependencies = [
  "part-sandbox-bases",
  "part-sandboxes",
  "part-secrets",
+ "part-server",
  "part-servers",
  "part-settings",
  "part-settings-extras",
@@ -1016,6 +1017,7 @@ dependencies = [
  "part-updates",
  "part-vault-settings",
  "rune",
+ "rune-update",
  "ui-base",
  "ui-carry",
  "ui-dictation",
@@ -3315,7 +3317,6 @@ dependencies = [
  "base64",
  "log",
  "rune",
- "rune-kit-core",
  "serde",
  "serde_json",
  "ui-base",
@@ -3519,6 +3520,7 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-docs",
  "ui-markdown",
  "ui-open-with",
  "ui-prs",
@@ -3577,6 +3579,19 @@ dependencies = [
  "ui-turns",
  "ui-vault",
  "url",
+]
+
+[[package]]
+name = "part-server"
+version = "0.1.0"
+dependencies = [
+ "dray-proto",
+ "libc",
+ "log",
+ "part-desktop",
+ "serde_json",
+ "tokio",
+ "ui-base",
 ]
 
 [[package]]
@@ -3663,6 +3678,7 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-prs",
 ]
 
 [[package]]
@@ -3692,6 +3708,7 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-docs",
  "ui-splits",
 ]
 
@@ -5095,11 +5112,10 @@ source = "git+https://github.com/anomalyco/rune?rev=591bc516d500b169855c176a50ea
 [[package]]
 name = "rune-window"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=591bc516d500b169855c176a50eab40f38c11dec#591bc516d500b169855c176a50eab40f38c11dec"
 dependencies = [
- "js-sys",
  "libc",
  "raw-window-handle",
+ "rune",
  "rune-alloc",
  "rune-core",
  "rune-objc",
@@ -5108,8 +5124,6 @@ dependencies = [
  "rune-win32",
  "rune-x11",
  "rune-xkb",
- "wasm-bindgen",
- "web-sys",
 ]
 
 [[package]]

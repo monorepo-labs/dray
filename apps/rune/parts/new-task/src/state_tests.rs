@@ -175,12 +175,17 @@ struct Ears;
 struct Heard {
     asked: Vec<Action>,
     warmed: Vec<Value>,
-    said: Vec<Action>,
+    told: Vec<Action>,
 }
 
 impl ui_base::Part for Ears {
     fn id(&self) -> &'static str {
         "ears"
+    }
+
+    /// A composer taller than the window it is tested in.
+    fn draw(&self, place: ui_base::Place, _: &App) -> Option<rune::El> {
+        matches!(place, ui_base::Place::Composer(None)).then(|| rune::el().key("composer").w_full().h(500.0))
     }
 
     fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
@@ -189,7 +194,7 @@ impl ui_base::Part for Ears {
             app.part_mut::<Heard>().asked.push(action.clone());
         }
         if matches!(action, Action::Raise(_) | Action::Play(_)) {
-            app.part_mut::<Heard>().said.push(action.clone());
+            app.part_mut::<Heard>().told.push(action.clone());
         }
         asked
     }
@@ -309,17 +314,9 @@ fn a_draft_is_saved_out_of_the_composer_and_only_its_own_text_leaves() {
     }
     assert!(!of(&app).text.contains_key(&None));
     assert_eq!(start(&app).draft, None);
-}
-
-#[test]
-fn a_saved_draft_is_a_card_of_its_own_with_a_sound() {
-    let mut app = app();
-    typed(&mut app, None, "Fix it");
-    save_draft(&mut app);
-    let id = start(&app).drafts[0].id.clone();
     let card = Notice::new(id, NoticeKind::DraftSaved, "Saved as draft");
-    let said = &app.part_mut::<Heard>().said;
-    assert_eq!(said, &[Action::Raise(card), Action::Play(Sound::Notification)]);
+    let told = std::mem::take(&mut app.part_mut::<Heard>().told);
+    assert_eq!(told, [Action::Raise(card), Action::Play(Sound::Notification)]);
 }
 
 #[test]
@@ -742,4 +739,103 @@ fn a_new_task_in_a_project_leaves_the_task_for_its_last_machine() {
     act(&mut app, Action::NewTaskIn(SITE.into()));
     assert_eq!((app.nav.page, app.nav.session.as_deref()), (Page::NewTask, None));
     assert_eq!(picked(&app), Some(SITE));
+}
+
+const LONG: &str = "worktree-a-branch-with-a-name-far-too-long-for-any-menu-to-show-on-one-line";
+
+/// The toolbar in a window, over a repo with these branches.
+fn window(branches: &[&str], worktree: bool, size: (f32, f32)) -> rune::Runtime<App> {
+    let held = json!({ "current": "main", "branches": branches, "remoteBranches": [], "defaultBase": "origin/main", "dirty": 0 });
+    let mut app = app_with(held, &[]);
+    if worktree != start(&app).worktree {
+        toggle_worktree(&mut app);
+    }
+    app.stage(size, |app| {
+        let stance = rune::el().key("stance").size(60.0, 28.0).shrink_by(0.0);
+        rune::col()
+            .w_full()
+            .h_full()
+            .child(rune::row().w_full().children(crate::tools::row(app)).child(stance))
+    });
+    let mut rt = ui_base::snapshot::headless(app);
+    rt.frame(0.0);
+    rt.frame(0.1);
+    rt
+}
+fn at(rt: &rune::Runtime<App>, key: &str) -> [f32; 4] {
+    let found = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting);
+    found.unwrap_or_else(|| panic!("no {key}")).target
+}
+fn open_at(rt: &mut rune::Runtime<App>, key: &str) {
+    let [x, y, w, h] = at(rt, key);
+    rt.pointer_move(x + w / 2.0, y + h / 2.0);
+    rt.pointer_down(x + w / 2.0, y + h / 2.0);
+    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    for _ in 0..3 {
+        rt.frame(0.1);
+    }
+}
+
+#[test]
+fn a_narrow_toolbar_cuts_the_branch_then_the_project_and_keeps_what_follows_in_reach() {
+    let width = |rt: &rune::Runtime<App>, key| at(rt, key)[2];
+    for worktree in [false, true] {
+        let branch = ["new-task/branch", "new-task/base"][usize::from(worktree)];
+        let wide = window(&["main", "next"], worktree, (800.0, 100.0));
+        let project = width(&wide, "new-task/project");
+        let [x, _, w, _] = at(&wide, "stance");
+        let missing = width(&wide, branch) - 28.0;
+
+        let tight = window(&["main", "next"], worktree, (x + w - missing, 100.0));
+        assert!((width(&tight, "new-task/project") - project).abs() < 0.5);
+        assert!((width(&tight, branch) - 28.0).abs() < 0.5);
+
+        let end = x + w - missing - 20.0;
+        let tighter = window(&["main", "next"], worktree, (end, 100.0));
+        let [x, _, w, _] = at(&tighter, "stance");
+        assert!(x + w <= end + 0.5, "ends at {}", x + w);
+        assert!((width(&tighter, "new-task/project") - (project - 20.0)).abs() < 0.5);
+    }
+}
+
+#[test]
+fn a_long_branch_name_stays_on_one_line_of_the_menu() {
+    let mut rt = window(&["main", LONG], false, (800.0, 600.0));
+    open_at(&mut rt, "new-task/branch");
+    let height = |key| at(&rt, key)[3];
+    assert_eq!(height("new-task/branch-menu/1"), height("new-task/branch-menu/0"));
+}
+
+#[test]
+fn under_the_branch_filter_the_row_pointed_at_lights() {
+    let many: Vec<String> = (0..10).map(|i| format!("b{i}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let mut rt = window(&many, true, (800.0, 600.0));
+    open_at(&mut rt, "new-task/base");
+    let on = |rt: &rune::Runtime<App>| rt.elements().into_iter().find(|e| e.focused)?.key;
+    assert_eq!(on(&rt).as_deref(), Some("new-task/base-filter"));
+    let [x, y, w, h] = at(&rt, "new-task/base-menu/3");
+    rt.pointer_move(x + w / 2.0, y + h / 2.0);
+    rt.frame(0.1);
+    assert_eq!(on(&rt).as_deref(), Some("new-task/base-menu/3"));
+}
+
+#[test]
+fn a_page_taller_than_the_window_shows_its_scroll_bar() {
+    let width = |high| {
+        let mut app = app();
+        app.stage((600.0, high), |app| {
+            ui_base::Part::draw(&NewTask, ui_base::Place::Page(Page::NewTask), app).expect("a page")
+        });
+        let mut rt = ui_base::offscreen(app);
+        for i in 0..3 {
+            rt.frame(f64::from(i) / 60.0);
+        }
+        let composer = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("composer"));
+        composer.expect("drawn").rect[2]
+    };
+    assert_eq!([width(780.0), width(300.0)], [600.0, 592.0]);
 }

@@ -34,11 +34,14 @@ pub fn note_use_day(prefs: &mut Prefs, now: i64) {
     }
 }
 
+/// Whether a task's PR has ever read merged.
+pub fn pr_merged(prefs: &Prefs) -> bool {
+    is_set(prefs, PR_MERGED)
+}
+
 /// Notes that a task's PR merged.
 pub fn note_pr_merged(prefs: &mut Prefs) {
-    if !is_set(prefs, PR_MERGED) {
-        prefs.set(PR_MERGED, "1");
-    }
+    prefs.set(PR_MERGED, "1");
 }
 
 /// Whether sign-in is required: already, or due now, which records it.

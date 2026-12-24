@@ -161,7 +161,7 @@ fn merge_via(app: &App, id: &str, pr: &PrMark) -> Option<MergeVia> {
 /// How many of a chat's tasks are working, ready to merge, waiting on checks
 /// and the rest: the bot composer's status line.
 pub fn counts(app: &App, id: &str) -> Counts {
-    groups::counts(&app.store.crew_rows(id), |row| pr_of(app, row))
+    groups::counts(&app.store.crew_of(id), |row| pr_of(app, row))
 }
 
 #[cfg(test)]

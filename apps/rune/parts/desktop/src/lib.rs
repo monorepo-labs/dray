@@ -13,19 +13,19 @@ use ui_base::servers::{LOCAL, SERVER_CONNECTED};
 use ui_base::{Action, App, Part, Work};
 
 #[cfg(target_os = "linux")]
-mod appimage;
+pub mod appimage;
 mod attention;
 mod banner;
 mod idle;
 mod island;
 mod place;
 mod quit;
-mod server;
+pub mod server;
 mod viewing;
 
-/// The one macOS and D-Bus know this app by. Not the shipped app's own, which
-/// may be running beside it.
-const APP_ID: &str = "com.yogesh.dray.rune";
+/// The one macOS, D-Bus and Windows' banners know this app by: the shipped
+/// app's own, which it is installed over.
+const APP_ID: &str = "com.yogesh.dray";
 
 pub struct Desktop;
 
@@ -106,6 +106,7 @@ fn menus(host: Host<App>) -> Host<App> {
             Ok(key) => full.menu("View").key_equivalent(key),
             Err(_) => full.menu("View"),
         })
+        .menu_item(MenuItem::new("Zoom", |_: &mut App, tx: &mut Tx| tx.toggle_maximized()).menu("Window"))
 }
 
 impl Part for Desktop {
@@ -127,6 +128,7 @@ impl Part for Desktop {
         #[cfg(target_os = "linux")]
         if !cfg!(debug_assertions) && appimage::running() {
             // Never installed, so it names itself the scheme's handler.
+            appimage::forget_moved("dray");
             let claimed = host.handle().register_url_scheme("dray");
             std::thread::spawn(move || {
                 if let Err(e) = rt().block_on(claimed) {

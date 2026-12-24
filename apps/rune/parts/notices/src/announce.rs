@@ -25,25 +25,25 @@ pub fn announce(app: &mut App, session: &str, kind: NoticeKind, label: &'static 
         });
         return false;
     }
-    if app.on_screen() == Some(session) || app.store.on_screen(session) {
+    if app.on_screen().is_some() && app.store.on_screen(session) {
         return true;
     }
     sound::unless_viewed(app, session, Sound::Notification);
-    if kind == NoticeKind::Asking && carded(app, session) {
+    if kind == NoticeKind::Asking && on_a_card(app, session) {
         return true;
     }
     push(app, Notice::new(session, kind, label), tx);
     false
 }
 
-/// Whether `session`'s card is drawn over the open chat's composer. Judged off
-/// all its subtasks, since one's mark comes after the very event being told. A
-/// split draws none, so there a subtask's card is announced.
-fn carded(app: &App, session: &str) -> bool {
+/// Whether the open chat has it on a card above its composer, which a notice
+/// would double. A split has no such cards, and a page over the chat hides them.
+fn on_a_card(app: &App, session: &str) -> bool {
     let nav = &app.nav;
-    let drawn = nav.group.is_none() && nav.page == Page::Task && nav.view == View::Chat;
-    let rows = app.on_screen().map_or_else(Vec::new, |open| app.store.crew_rows(open));
-    crew::seen(&rows, drawn).contains(&session)
+    let bare = nav.page == Page::Task && !nav.settings_open();
+    let drawn = bare && nav.view == View::Chat && nav.group.is_none();
+    let Some(chat) = app.on_screen() else { return false };
+    crew::seen(&app.store.crew_of(chat), drawn).contains(&session)
 }
 
 /// Dray Island where it is up and takes this kind, the desktop banner otherwise.

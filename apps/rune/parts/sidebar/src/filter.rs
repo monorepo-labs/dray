@@ -682,6 +682,16 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn leaving_a_space_shows_every_project() {
+        let mut app = app();
+        app.prefs.set("ade.space", "Work");
+        app.prefs.set(scope::FILTER, DRAY);
+        app.act(ui_base::Action::LeaveSpace, &mut Tx::default());
+        let scope = Scope::of(&app);
+        assert_eq!((scope.space, scope.filter), (None, None));
+    }
+
+    #[test]
     fn a_run_of_steps_records_only_the_filter_it_left() {
         let mut app = app();
         app.open("idle");

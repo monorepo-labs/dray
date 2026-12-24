@@ -5,7 +5,7 @@
 //! goes as a path, so it gets a path's own row: the type's glyph and the name.
 //! Both are the same height, so a mixed tray still reads as one row.
 
-use rune::{Cursor, Curve, Easing, El, SurfaceFit, Tx, col, el, icon, row, text};
+use rune::{Cursor, Curve, Easing, El, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
 use ui_attachments::{Attachment, Pinned, Upload, keep_uploading, pinned, stop_uploading, take_off, upload_of};
 use ui_base::icons::{file_icon, lucide};
 use ui_base::store::place::LOCAL;
@@ -15,6 +15,11 @@ use crate::{Composer, Shown};
 
 const TILE: f32 = 56.0;
 const EDGE: f32 = 1.0;
+/// The page's own type, which nothing sets on the tile's button.
+const ALT: TextStyle = TextStyle {
+    size: 16.0,
+    ..type_::CHAT
+};
 /// Tailwind's own transition.
 const FADE: Curve = Curve::tween(0.15, Easing::cubic(0.4, 0.0, 0.2, 1.0));
 
@@ -101,18 +106,25 @@ fn tile(app: &App, of: Tray, pin: &Pinned) -> El {
 
     let face = if file.preview.is_some() {
         let inner = TILE - 2.0 * EDGE;
-        let photo = pin.picture.as_ref().map(|p| {
-            el().size(inner, inner)
-                .radius(radius::LG - EDGE)
-                .pixels_fit(p.pixels(), SurfaceFit::Fill)
-        });
+        let photo = match &pin.picture {
+            Some(p) if p.error().is_none() => el().pixels_fit(p.pixels(), SurfaceFit::Fill),
+            // One that is no picture has its name, as an `<img>` falls back to its `alt`.
+            _ => col()
+                .items_start()
+                .child(icon(&lucide::IMAGE, 16.0).color(c.muted_foreground))
+                .child(text(file.name.clone()).font(ALT).color(c.foreground).nowrap()),
+        };
+        let photo = photo
+            .size(inner, inner)
+            .radius(radius::LG - EDGE)
+            .clip_rounded(radius::LG - EDGE);
         let (key, path) = (of.key.map(str::to_string), id.clone());
         let button = frame(row().w(TILE).center())
             .key(format!("open/{id}"))
             .role("button")
             .label(format!("Open {}", file.name))
             .cursor(Cursor::ZoomIn)
-            .children(photo)
+            .child(photo)
             .on_press(move |app: &mut App, tx: &mut Tx| view(app, key.as_deref(), &path, tx));
         // The browser's own outline, astride the button's square edge.
         button.focus_ring(2.0, -1.0, fade(c.ring, 0.5)).focus_ring_radius(2.0)

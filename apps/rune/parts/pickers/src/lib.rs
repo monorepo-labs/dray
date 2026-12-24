@@ -13,9 +13,10 @@ mod stance;
 mod tests;
 mod updates;
 
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use rune::{El, KeyEvent, Tx};
+use rune::{El, KeyEvent, TextEdit, Tx};
 use serde_json::Value;
 use ui_base::agents::{agent_off, enabled_agents};
 use ui_base::dray_core::harness::Harness;
@@ -33,6 +34,8 @@ pub struct Pickers;
 pub struct State {
     /// The shortlist's dialog, while it is up.
     pub library: Option<Library>,
+    /// What each picker's shortlist was last searched for, by its menu's id.
+    searched: HashMap<&'static str, TextEdit>,
     pub updates: Updates,
     provider: provider::Switch,
     start: StartList,

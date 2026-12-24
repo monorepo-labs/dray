@@ -53,7 +53,7 @@ pub fn tab_icon(app: &App, store: &str, path: &str, icon: El) -> El {
     };
     let c = &app.look().c;
     let dot = dot(app, doc, c.foreground)
-        .pin(Some(-2.0), None, Some(-2.0), None)
+        .pin(None, Some(-2.0), Some(-2.0), None)
         .outline(2.0, 0.0, c.background);
     row().child(icon).child(dot)
 }

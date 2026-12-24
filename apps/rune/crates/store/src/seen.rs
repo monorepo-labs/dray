@@ -90,7 +90,7 @@ impl Store {
     }
 
     /// Every session on screen, the open one first.
-    pub(crate) fn shown(&self) -> Vec<String> {
+    pub fn shown(&self) -> Vec<String> {
         let beside = self.seen.panes.union(&self.seen.drawn);
         self.selected.iter().chain(beside).cloned().collect()
     }
@@ -298,7 +298,12 @@ mod tests {
     /// What each server was told is open since the last look, `server: chats`.
     fn named(store: &mut Store) -> Vec<String> {
         let calls = store.take_effects().into_iter().filter_map(|e| match e {
-            Effect::Call { server, cmd, args, .. } if cmd == "set_open_chats" => Some((server, args)),
+            Effect::Call {
+                server,
+                cmd: "set_open_chats",
+                args,
+                ..
+            } => Some((server, args)),
             _ => None,
         });
         let mut said: Vec<_> = calls

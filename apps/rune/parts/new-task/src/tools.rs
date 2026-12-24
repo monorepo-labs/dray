@@ -29,6 +29,9 @@ pub fn row(app: &App) -> Option<El> {
     }
     let mut bar = hrow()
         .key("new-task/tools")
+        // What stands after this must stay in reach, so the branch gives way,
+        // and then the names before it.
+        .shrink()
         .min_w(0.0)
         .items_center()
         .gap(2.0)
@@ -99,7 +102,7 @@ impl Trigger<'_> {
         if self.disabled {
             return e.disabled(true);
         }
-        e.hover_group().hover_fill(hover(look)).cursor(Cursor::Pointer)
+        e.hover_group_pointer().hover_fill(hover(look)).cursor(Cursor::Pointer)
     }
 }
 
@@ -117,13 +120,14 @@ fn control(look: &Look, key: &str, open: bool) -> El {
         .key(key)
         .h(28.0)
         .shrink()
+        .border(1.0, rune::Color::TRANSPARENT)
         // `px-1.5` inside a button's own clear border.
         .px(7.0)
         .gap(6.0)
         .items_center()
         .radius(radius::MD);
     let e = if open { e.fill(look.fill_soft()) } else { e };
-    focus_ring(look, e)
+    focus_ring(look, e).focus_border(look.c.ring)
 }
 
 /// Muted, with the full ink while its button is hovered or its menu is open.
@@ -215,7 +219,8 @@ fn worktree(app: &App, on: bool) -> El {
         .role("switch")
         .label("Worktree")
         .checked(on)
-        .hover_group()
+        .shrink_by(0.0)
+        .hover_group_pointer()
         .hover_fill(hover(look))
         .press_offset(0.0, 1.0)
         .cursor(Cursor::Pointer)

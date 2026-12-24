@@ -349,11 +349,9 @@ pub struct Menu<S: 'static> {
     returns_to: Option<String>,
     first: Option<String>,
     rested: bool,
+    over_field: bool,
     on_hover: Option<Hover<S>>,
 }
-
-/// Seconds before a row's `title` shows, about a browser's own.
-const TITLE_DELAY: f64 = 0.7;
 
 pub(crate) const TEXT: TextStyle = TextStyle {
     line_height: 20.0,
@@ -388,6 +386,7 @@ impl<S: 'static> Menu<S> {
             returns_to: None,
             first: None,
             rested: false,
+            over_field: false,
             on_hover: None,
         }
     }
@@ -486,6 +485,13 @@ impl<S: 'static> Menu<S> {
         self
     }
 
+    /// Over a text field, which keeps the focus and its selection while a row is
+    /// pressed. The caller shuts it, and lights the row the keys are on.
+    pub fn over_field(mut self) -> Self {
+        self.over_field = true;
+        self.rested(true)
+    }
+
     /// Hears the pointer come onto the menu and leave it.
     pub fn on_hover(mut self, on_hover: impl Fn(&mut S, bool, &mut Tx) + 'static) -> Self {
         self.on_hover = Some(Rc::new(on_hover));
@@ -512,6 +518,7 @@ impl<S: 'static> Menu<S> {
             close: close.clone(),
             on_sub: self.on_sub,
             rested: self.rested,
+            over_field: self.over_field,
             search: self.first.clone(),
         };
         let trigger = match &self.at {
@@ -765,6 +772,7 @@ struct Rows<'a, S: 'static> {
     close: Act<S>,
     on_sub: Option<OnSub<S>>,
     rested: bool,
+    over_field: bool,
     /// Its search holds the focus, which Rune lets no hovered row take.
     search: Option<String>,
 }
@@ -874,7 +882,11 @@ impl<S: 'static> Rows<'_, S> {
             std::iter::once(ring(self.look)).chain(shadow.iter().copied()),
         );
         let frame = self.pick_by_digit(frame, digits);
-        self.watch(frame, level, open_sub).child(list).children(sub)
+        let list = self.look.scroll_box(format!("{key}/list"), list);
+        self.watch(frame, level, open_sub)
+            .preserve_focus_on_press(self.over_field)
+            .child(list)
+            .children(sub)
     }
 
     fn pick_by_digit(&self, frame: El, digits: Vec<(String, Act<S>)>) -> El {
@@ -1147,11 +1159,14 @@ impl<S: 'static> Rows<'_, S> {
             e = e.cursor(Cursor::Pointer);
         }
         if let Some(title) = item.title {
-            e = e.help(title).help_delay(TITLE_DELAY);
+            e = crate::title(e, title);
         }
         if self.rested {
             // Rune lights no row while a text field holds the caret, as it may here.
             e = e.hover_fill(lit);
+        }
+        if self.over_field {
+            e = e.focusable(false);
         }
         if let Some(search) = self.search.clone().filter(|_| !item.disabled) {
             e = pointed(e, level.key.clone(), key.clone(), search);

@@ -272,6 +272,25 @@ fn a_message_folds_again_once_its_commit_is_left() {
 }
 
 #[test]
+fn branch_and_history_are_one_list_that_keeps_its_place() {
+    let mut app = app();
+    app.nav.session = Some("s".into());
+    app.nav.page = ui_base::Page::Task;
+    app.nav.view = ui_base::View::Changes;
+    let pose = crate::Pose {
+        tab: Some(SubTab::History),
+        ..crate::Pose::default()
+    };
+    crate::pose(&mut app, "s", pose);
+    let at = |app: &mut App| state(app).views["s"].scrolled();
+    at(&mut app).set(120.0);
+    crate::view::step(&mut app, -1);
+    assert_eq!(at(&mut app).get(), 120.0);
+    crate::view::step(&mut app, -1);
+    assert_eq!(at(&mut app).get(), 0.0);
+}
+
+#[test]
 fn a_file_that_leaves_the_list_is_let_go_and_the_panes_stays() {
     let mut app = app();
     for path in [Some("a.rs"), Some("b.rs"), None] {

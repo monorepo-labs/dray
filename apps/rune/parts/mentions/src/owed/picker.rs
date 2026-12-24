@@ -124,11 +124,9 @@ impl Picker<'_> {
         match bare {
             // The card's own padding already stands between them there, and
             // with no edge to see it reads as a gap.
-            true => menu
-                .pin_frac(Some(0.0), Some(1.0), None, None)
-                .offset(0.0, -GAP)
-                .child(boxed)
-                .children(hint),
+            // Under the box rather than hung off it, so the page grows with the
+            // list and scrolls to it in a short window.
+            true => menu.mt(-GAP).child(boxed).children(hint),
             false => menu
                 .pin_frac(Some(0.0), None, None, Some(1.0))
                 .offset(0.0, -GAP)

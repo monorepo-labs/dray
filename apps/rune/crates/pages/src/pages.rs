@@ -10,7 +10,7 @@ use browser_pane::{
     set_page_zoom_resolver,
 };
 use rune::dirs::AppDirs;
-use rune::{El, KeyEvent, Tx, Waker, el};
+use rune::{El, KeyEvent, Mods, Tx, Waker, el};
 use serde_json::{Value, json};
 use ui_base::Chromium;
 
@@ -109,6 +109,8 @@ pub struct Pages {
     looked: Option<Instant>,
     /// What the client draws moved since [`Pages::changed`] last said.
     changed: bool,
+    /// The modifiers held, as last told.
+    held: Mods,
 }
 
 /// The folder of a profile, or of a task's own (`profile` is then the session's id).
@@ -169,6 +171,7 @@ impl Pages {
             seen: None,
             looked: None,
             changed: false,
+            held: Mods::default(),
         };
         pages.read_status();
         pages
@@ -526,6 +529,12 @@ impl Pages {
     /// Takes in what the engine said. Call it when the waker fires, and once a frame.
     pub fn poll(&mut self) -> Vec<Event> {
         self.changed |= self.host.poll_slice() & BrowserHost::POLL_UI_CHANGED != 0;
+        // Known only once the engine said what it can do.
+        self.host.set_shell_shortcut(if self.host.uses_host_clipboard() {
+            keys::leaves_page_bar_clipboard
+        } else {
+            keys::leaves_page
+        });
         self.read_status();
         let mut events = Vec::new();
         // First: a reply waits behind the events before it.
@@ -579,6 +588,29 @@ impl Pages {
     /// pixels: a tab's state, a prompt, the pointer.
     pub fn changed(&mut self) -> bool {
         std::mem::take(&mut self.changed)
+    }
+
+    /// The modifiers held have changed. A page with the keyboard, drawn by [`Pages::view`] under
+    /// `key`, hears each as a key.
+    pub fn hold(&mut self, key: &str, held: Mods) {
+        let before = std::mem::replace(&mut self.held, held);
+        let on = |id: &u64| self.host.focused_surface_tab_id(&surface(key, *id)) == Some(*id);
+        if let Some(tab) = self.open.keys().copied().find(on) {
+            for press in keys::modifier_presses(before, held) {
+                self.press(tab, press);
+            }
+        }
+    }
+
+    /// A key event for a page. One not up yet, or waiting on an answer, never hears it.
+    fn press(&mut self, tab: u64, params: Value) {
+        let asks = self.host.tab(tab).is_some_and(|t| t.prompts.has_blocking_modal());
+        if self.live(tab).is_ok() && !asks {
+            self.quietly(
+                tab,
+                json!({ "op": "cdp", "method": "Input.dispatchKeyEvent", "params": params }),
+            );
+        }
     }
 
     fn listen(&mut self) {
@@ -724,12 +756,26 @@ impl Pages {
     ) -> El {
         let page = self
             .host
-            .surface_el(format!("{key}-{tab}-page"), tab, tab, scale, zoom, host, pressed);
+            .surface_el(surface(key, tab), tab, tab, scale, zoom, host, pressed)
+            .no_focus_ring();
         // The tab is in the key, or Rune takes the next tab's element for this one's and keeps its input.
-        el().key(format!("{key}-{tab}")).w_full().h_full().child(page).on_key(
-            move |s: &mut S, ev: &KeyEvent, _: &mut Tx| {
+        let edit = move |s: &mut S, ev: &KeyEvent, down: bool, tx: &mut Tx| {
+            let press = keys::edit_press(ev, down);
+            let edits = press.is_some();
+            if let Some(press) = press {
+                pages(s).press(tab, press);
+                tx.live_only();
+            }
+            edits
+        };
+        el().key(format!("{key}-{tab}"))
+            .w_full()
+            .h_full()
+            .child(page)
+            .on_key_up(move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| edit(s, ev, false, tx))
+            .on_key(move |s: &mut S, ev: &KeyEvent, tx: &mut Tx| {
                 let Some(key) = crate::browser_key(ev) else {
-                    return false;
+                    return edit(s, ev, true, tx);
                 };
                 let pages = pages(s);
                 match key {
@@ -739,9 +785,13 @@ impl Pages {
                     BrowserKey::DevTools => pages.dev_tools(tab),
                 }
                 true
-            },
-        )
+            })
     }
+}
+
+/// The key of the element that takes a page's keys.
+fn surface(key: &str, tab: u64) -> String {
+    format!("{key}-{tab}-page")
 }
 
 /// How many of the client's presets a zoom is from 100%.

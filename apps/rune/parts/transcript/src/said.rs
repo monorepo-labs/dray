@@ -40,8 +40,8 @@ fn body(said: &str, from: Option<&MessageSender>) -> String {
 }
 
 /// The most a bubble takes: 85% of the reading column.
-fn widest(app: &App) -> f32 {
-    crate::column_width(app) * 0.85
+fn widest(app: &App, session: &str) -> f32 {
+    crate::column_width(app, session) * 0.85
 }
 
 /// A sent prompt.
@@ -104,7 +104,7 @@ pub fn prompt(app: &App, session: &str, event: &Event) -> El {
         .items_end()
         .gap(6.0)
         .opacity(faint)
-        .children(from.as_ref().map(|from| sender(app, &event.id, from)))
+        .children(from.as_ref().map(|from| sender(app, session, &event.id, from)))
         .children(sent(app, Root::of(session, event).as_ref(), &event.id, &pictures))
         .children(bubble)
         .children((0..missing).map(|_| lost(app)))
@@ -155,7 +155,7 @@ pub fn face(app: &App, bot: &Bot) -> El {
 }
 
 /// Who a relayed message came from: a press opens their chat.
-fn sender(app: &App, id: &str, from: &MessageSender) -> El {
+fn sender(app: &App, session: &str, id: &str, from: &MessageSender) -> El {
     let look = app.look();
     let bot = from
         .bot_id
@@ -169,7 +169,7 @@ fn sender(app: &App, id: &str, from: &MessageSender) -> El {
         Some(machine) => format!("{} on {machine}", from.title),
         None => from.title.clone(),
     };
-    let session = from.session_id.clone();
+    let theirs = from.session_id.clone();
     let name = text(title.clone())
         .font(type_::UI)
         .color(look.c.muted_foreground)
@@ -181,13 +181,13 @@ fn sender(app: &App, id: &str, from: &MessageSender) -> El {
         .label(title)
         .hover_group_pointer()
         .cursor(Cursor::Pointer)
-        .max_w(widest(app))
+        .max_w(widest(app, session))
         .gap(4.0)
         .items_center()
         .child(face)
         .child(name)
         .on_press(move |app: &mut App, tx: &mut Tx| {
-            let id = session.clone();
+            let id = theirs.clone();
             app.act(Action::OpenTask { id, alone: false }, tx)
         });
     kit::focus_ring(look, e)
@@ -205,7 +205,7 @@ fn bubble(app: &App, id: &str, body: &str, lines: usize, said: &Said, reply_to: 
     let own = on("background");
     let fill = own.unwrap_or(look.c.card);
     let ink = on("color").unwrap_or(look.var("--card-foreground"));
-    let max = widest(app);
+    let max = widest(app, said.session);
     let run = said.run(app, &said.segments(app, body), ink, |name| {
         on(name).unwrap_or(look.var(name))
     });

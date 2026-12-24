@@ -54,36 +54,51 @@ fn run(app: &mut App, asked: &Asked, command: Option<Command>) {
 }
 
 /// The commands a page's menu offers, in the groups Chromium parts them by.
-fn rows(asked: &Asked) -> Vec<Vec<(&'static str, bool, Pick)>> {
+fn rows(asked: &Asked) -> Vec<Vec<(String, bool, Pick)>> {
+    let row = |label: &str, on, pick| (label.to_string(), on, pick);
     let of = &asked.of;
     let paste = of.can_paste || asked.ours;
     let selected = !of.selection_text.is_empty();
     let mut groups = Vec::new();
     if of.link_url.is_some() {
         groups.push(vec![
-            ("Open link in new tab", true, Pick::OpenLink),
-            ("Copy link address", true, Pick::CopyLink),
+            row("Open link in new tab", true, Pick::OpenLink),
+            row("Copy link address", true, Pick::CopyLink),
         ]);
     }
     if of.is_image && of.has_image_contents {
-        groups.push(vec![("Copy image", true, Pick::Do(Command::CopyImage))]);
+        groups.push(vec![row("Copy image", true, Pick::Do(Command::CopyImage))]);
     }
     if of.is_editable {
         groups.push(vec![
-            ("Cut", of.can_cut, Pick::Cut),
-            ("Copy", of.can_copy, Pick::Copy),
-            ("Paste", paste, Pick::Paste(Command::Paste)),
-            ("Paste as plain text", paste, Pick::Paste(Command::PastePlain)),
-            ("Select all", of.can_select_all, Pick::Do(Command::SelectAll)),
+            row("Cut", of.can_cut, Pick::Cut),
+            row("Copy", of.can_copy, Pick::Copy),
+            row("Paste", paste, Pick::Paste(Command::Paste)),
+            row("Paste as plain text", paste, Pick::Paste(Command::PastePlain)),
         ]);
+        groups.push(vec![row("Select all", of.can_select_all, Pick::Do(Command::SelectAll))]);
+        if let Some(word) = of.misspelled_word.clone().filter(|w| !w.is_empty()) {
+            let replaces = |word: &String| {
+                let to = Command::ReplaceMisspelling { word: word.clone() };
+                row(word, true, Pick::Do(to))
+            };
+            let learn = Command::AddToDictionary { word };
+            let mut last = vec![row("Add to dictionary", true, Pick::Do(learn))];
+            if of.suggestions.is_empty() {
+                last.insert(0, row("No spelling suggestions", false, Pick::Do(Command::Reload)));
+            } else {
+                groups.push(of.suggestions.iter().map(replaces).collect());
+            }
+            groups.push(last);
+        }
     } else if selected {
-        groups.push(vec![("Copy", true, Pick::Copy)]);
+        groups.push(vec![row("Copy", true, Pick::Copy)]);
     }
     if groups.is_empty() {
         groups.push(vec![
-            ("Back", asked.back, Pick::Do(Command::Back)),
-            ("Forward", asked.forward, Pick::Do(Command::Forward)),
-            ("Reload", true, Pick::Do(Command::Reload)),
+            row("Back", asked.back, Pick::Do(Command::Back)),
+            row("Forward", asked.forward, Pick::Do(Command::Forward)),
+            row("Reload", true, Pick::Do(Command::Reload)),
         ]);
     }
     groups
@@ -160,7 +175,7 @@ mod tests {
 
     use super::*;
 
-    fn said(change: impl FnOnce(&mut PageContextMenu)) -> Vec<&'static str> {
+    fn said(change: impl FnOnce(&mut PageContextMenu)) -> Vec<String> {
         let mut of = serde_json::from_value(json!({ "id": 1, "x": 0, "y": 0 })).unwrap();
         change(&mut of);
         let asked = Asked {
@@ -190,5 +205,11 @@ mod tests {
             m.can_select_all = true;
         });
         assert_eq!(field, ["Paste", "Paste as plain text", "Select all"]);
+        let misspelled = said(|m| {
+            m.is_editable = true;
+            m.misspelled_word = Some("mispeling".into());
+            m.suggestions = vec!["misspelling".into(), "dispelling".into()];
+        });
+        assert_eq!(misspelled, ["misspelling", "dispelling", "Add to dictionary"]);
     }
 }

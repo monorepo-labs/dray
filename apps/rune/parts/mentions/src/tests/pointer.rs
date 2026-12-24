@@ -235,6 +235,37 @@ fn an_open_drafts_issue_menu_has_the_same_keys() {
 }
 
 #[test]
+fn a_new_tasks_page_grows_with_its_list_and_a_bots_first_chat_opens_it_above() {
+    let mut w = window("draft:d", world::DRAY, "fix #", &[]);
+    w.rt.update(|app, _| {
+        app.nav.page = Page::NewTask;
+        app.part_mut::<Start>().draft = Some("d".into());
+        app.stage((800.0, 600.0), |app| {
+            let composer = app.draw(Place::Composer(app.nav.session.as_deref()));
+            rune::col()
+                .w_full()
+                .h_full()
+                .justify_center()
+                .child(rune::col().key("page").children(composer))
+        });
+    });
+    w.draw();
+    let list = menu::list_key(&at("draft:d"));
+    let foot = |w: &Window, key: &str| w.rect(key).map(|[_, y, _, h]| y + h).expect("drawn");
+    assert!(foot(&w, "page") >= foot(&w, &list), "the list is part of the page");
+
+    w.rt.update(|app, _| {
+        let mut bot = app.store.bots[0].clone();
+        bot.greeting = vec!["Hi".into()];
+        app.nav.new_bot = Some(bot.id.clone());
+        app.store.bots[0] = bot;
+    });
+    w.draw();
+    let field = w.rect(&composer_field(Some("draft:d"))).expect("drawn");
+    assert!(foot(&w, &list) < field[1], "over the composer");
+}
+
+#[test]
 fn a_bots_repository_menu_opens_picks_and_shuts_before_the_list() {
     let mut w = window("bot-chat", BOT, "merge #", &[]);
     let shift = Mods {

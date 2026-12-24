@@ -52,7 +52,7 @@ pub fn start(app: &App, pane: &Pane) -> El {
     let recent = (!recent.is_empty()).then(|| {
         let heading = heading(look, "Recently visited".into());
         let rows = recent.iter().take(RECENT).map(|v| visited(app, look, pane, v));
-        col().gap(2.0).child(heading).children(rows)
+        col().key("recent").gap(2.0).child(heading).children(rows)
     });
     let hint = text("Search or enter a URL above, or open a link from the chat.")
         .font(type_::UI)
@@ -175,7 +175,7 @@ fn turn_cards(app: &App, session: &str) -> Option<El> {
         .chain(terminal)
         .map(|turn| card(app, session, turn, &places))
         .collect();
-    (!cards.is_empty()).then(|| row().gap(8.0).items_stretch().children(cards))
+    (!cards.is_empty()).then(|| row().key("turns").gap(8.0).items_stretch().children(cards))
 }
 
 /// The tab row's own marks, so a card and the tab it turns into match.

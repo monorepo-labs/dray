@@ -15,6 +15,7 @@ mod tabs;
 use rune::{El, Key, KeyEvent, Pixels, Tx};
 use serde::Deserialize;
 use serde_json::Value;
+use ui_base::servers::LOCAL;
 use ui_base::{Action, App, Page, Part, Place, Shortcut, holiday, pressed};
 
 use tabs::tab_of;
@@ -32,6 +33,8 @@ struct State {
     removing: bool,
     remove_error: Option<String>,
     avatar: Option<Pixels>,
+    /// Whether the list of tabs and the page overflow. The bar takes its room only then.
+    bars: [bool; 2],
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
@@ -60,8 +63,9 @@ impl Part for Settings {
         }
     }
 
-    fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
-        if name == "prompt_suggestions_changed" {
+    fn event_from(&self, server: &str, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
+        // Every other server keeps its own copy of the switch.
+        if name == "prompt_suggestions_changed" && server == LOCAL {
             app.part_mut::<State>().suggestions = payload.as_bool();
         }
     }

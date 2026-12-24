@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use rune::{
-    ClipboardContent, Color, El, Key, KeyEvent, PillStyle, ScrollSpec, Span, TextHighlight, TextStyle, Tx, col, row,
-    text, text_input,
+    ClipboardContent, Color, El, Key, KeyEvent, KeyPlatform, Mods, PillStyle, ScrollSpec, Span, TextHighlight,
+    TextStyle, Tx, col, row, text, text_input,
 };
 use ui_icons::file_pixels;
 use ui_text::highlight::split_mention;
@@ -165,14 +165,14 @@ impl<'a, S: 'static> Field<'a, S> {
                 .a11y_hidden()
                 .inert()
         });
-        col()
-            .key(format!("{}/scroll", self.key))
+        let text = col()
             .w_full()
             .shrink()
             .max_h(self.rows * line)
             .scroll_margin(py)
             .scroll(ScrollSpec { stick_bottom: false })
-            .child(col().w_full().child(input).children(hint))
+            .child(col().w_full().child(input).children(hint));
+        look.scroll_box(format!("{}/scroll", self.key), text)
     }
 
     /// The text, its colours and its chips.
@@ -237,6 +237,8 @@ impl<'a, S: 'static> Field<'a, S> {
             .return_inserts_newline(true)
             .spans(spans)
             .no_wrap_ranges(faces)
+            // `break-words`: a word wider than the box goes on over the next line.
+            .wrap_anywhere()
             .pill_style(style)
             // A folder's chip has no face, and what stands in for one is not text.
             .pill_copy_text(|id| (id.starts_with('@') && split_mention(id).1.is_empty()).then(String::new))
@@ -267,7 +269,7 @@ impl<'a, S: 'static> Field<'a, S> {
             })
         };
         let (on_key, on_paste, on_files) = (self.on_key.clone(), self.on_paste.clone(), self.on_files.clone());
-        let key = self.key.clone();
+        let (key, name) = (self.key.clone(), self.key.clone());
 
         field
             .on_edit_opt(move |s: &mut S| edit(s).map(|e| &mut e.edit))
@@ -281,6 +283,13 @@ impl<'a, S: 'static> Field<'a, S> {
                     return true;
                 }
                 if on_key.as_ref().is_some_and(|f| f(s, ev, tx)) {
+                    return true;
+                }
+                if (keyed.access)(s).is_some_and(|e| word_key(e, ev)) {
+                    keyed.after(s, tx, Editor::edited);
+                    if let Some(editor) = (keyed.access)(s) {
+                        editor.reveal(&name, tx);
+                    }
                     return true;
                 }
                 if ev.key == Key::Escape
@@ -340,6 +349,38 @@ fn undo_key(ev: &KeyEvent) -> Option<bool> {
         _ => false,
     };
     z.then_some(!ev.mods.shift)
+}
+
+/// A move or a delete by a word where Linux's pages differ from Rune: forward it
+/// ends with the word and not at the next, as on a Mac, and back over spaces it
+/// takes the chip before them too.
+fn word_key(editor: &mut Editor, ev: &KeyEvent) -> bool {
+    if !cfg!(target_os = "linux") || !ev.mods.ctrl || ev.mods.alt || ev.mods.logo || editor.composing() {
+        return false;
+    }
+    let edit = &mut editor.edit;
+    match ev.key {
+        Key::Right | Key::Delete => {
+            let mods = Mods {
+                alt: true,
+                shift: ev.mods.shift,
+                ..Mods::NONE
+            };
+            let key = ev.key.clone();
+            edit.key_in_on(&KeyEvent { key, mods }, None, KeyPlatform::Mac);
+        }
+        Key::Left | Key::Backspace => {
+            let before = edit.text[..edit.focus].trim_end_matches(' ').len();
+            let chip = before < edit.focus && edit.pills().any(|(face, _)| face.end == before);
+            if !chip || (ev.key == Key::Backspace && edit.range().0 < edit.range().1) {
+                return false;
+            }
+            edit.key(ev, None);
+            edit.key(ev, None);
+        }
+        _ => return false,
+    }
+    true
 }
 
 /// Runs `act` and answers whether the draft changed, and whether the caret moved.

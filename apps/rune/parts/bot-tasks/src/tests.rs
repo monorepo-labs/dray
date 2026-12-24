@@ -618,16 +618,16 @@ fn a_task_left_only_serving_shows_its_port_until_its_tasks_move() {
         event_json("t", "bg", 3, moved)
     };
     hear(&mut app, tasks(running.clone()));
-    assert!(app.store.crew_rows(BOT)[0].background);
+    assert!(app.store.crew_of(BOT)[0].background);
     let serving = json!({ "sessionId": "t", "ports": [5173, 5174] });
     app.store.event("session_serving", &serving);
-    let row = &app.store.crew_rows(BOT)[0];
+    let row = &app.store.crew_of(BOT)[0];
     assert_eq!((&row.serving[..], row.background), (&[5173, 5174][..], false));
     hear(&mut app, tasks(running.clone()));
-    assert!(app.store.crew_rows(BOT)[0].serving.is_empty());
+    assert!(app.store.crew_of(BOT)[0].serving.is_empty());
     let live = json!({ "tasks": [tasks(running)], "serving": [{ "sessionId": "t", "ports": [8080] }] });
     app.store.event("live_state", &live);
-    assert_eq!(app.store.crew_rows(BOT)[0].serving, [8080]);
+    assert_eq!(app.store.crew_of(BOT)[0].serving, [8080]);
 }
 
 #[test]

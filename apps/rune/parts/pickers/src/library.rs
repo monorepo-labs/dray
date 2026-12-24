@@ -6,7 +6,7 @@ use rune::{El, LoopSpec, ScrollSpec, Side, TextEdit, Tx, col, icon, row, text};
 use ui_base::dray_core::harness::Harness;
 use ui_base::dray_core::models::Model;
 use ui_base::icons::lucide;
-use ui_base::kit::{At, Button, Dialog, Input, Size, Variant, switch};
+use ui_base::kit::{At, Button, Dialog, Input, Size, Variant, outline, switch, title};
 use ui_base::{App, radius, shortlist, type_};
 
 use crate::State;
@@ -26,6 +26,21 @@ impl Library {
     pub fn new(of: &'static str) -> Library {
         let query = TextEdit::new("");
         Library { of, query }
+    }
+
+    /// Puts it up on the search it was last left on.
+    pub fn open(app: &mut App, of: &'static str) {
+        let state = app.part_mut::<State>();
+        let mut library = Library::new(of);
+        library.query = state.searched.remove(of).unwrap_or(library.query);
+        state.library = Some(library);
+    }
+
+    fn close(app: &mut App) {
+        let state = app.part_mut::<State>();
+        if let Some(shut) = state.library.take() {
+            state.searched.insert(shut.of, shut.query);
+        }
     }
 }
 
@@ -53,7 +68,7 @@ pub fn float(app: &App, of: &For, bound: &Binding) {
             .child(search(app, of, bound, &library.query))
             .child(list(app, bound, &library.query.text))
             .build(look, layer, move |app: &mut App, _: &mut Tx| {
-                app.part_mut::<State>().library = None;
+                Library::close(app);
                 // Back in the menu, where what was just switched on waits.
                 app.open_menu(id, At::Key(id.into(), Side::Bottom));
             });
@@ -76,14 +91,15 @@ fn search(app: &App, of: &For, bound: &Binding, query: &TextEdit) -> El {
         .size(Size::IconXs)
         .build(look)
         .size(24.0, 24.0)
-        .help("Refresh")
         .on_press(move |app: &mut App, _: &mut Tx| of.refresh(app));
+    let refresh = title(refresh, "Refresh");
     let field = Input::new("model-library/search", query, "Search models")
         .font(type_::UI)
         .plain();
     let field = field.build(look, |field| {
         field
             .autofocus()
+            .select_all_on_focus(true)
             .on_edit_opt(|app: &mut App| Some(&mut app.part_mut::<State>().library.as_mut()?.query))
     });
     row()
@@ -158,9 +174,8 @@ fn line(app: &App, harness: Harness, model: &Model, on: bool) -> El {
         .justify_between()
         .radius(radius::MD)
         .hover_fill(look.var("--accent"))
-        .hover_group()
+        .hover_group_pointer()
         .child(label)
         .child(track.shrink_by(0.0));
-    ui_base::kit::focus_ring(look, line)
-        .on_press(move |app: &mut App, _: &mut Tx| shortlist::toggle_star(app, harness, &id))
+    outline(look, line).on_press(move |app: &mut App, _: &mut Tx| shortlist::toggle_star(app, harness, &id))
 }

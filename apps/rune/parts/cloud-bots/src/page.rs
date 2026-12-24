@@ -6,7 +6,7 @@ use rune::{El, Side, col, el, icon, row, text};
 use ui_base::cloud::{
     BotsHours, BotsPlan, CloudBots, CloudBotsState, SIGN_IN_AGENTS, Server, ServerStatus, SignInAgent,
 };
-use ui_base::kit::{At, Item, Look, Menu, Variant, spinner};
+use ui_base::kit::{At, Item, Look, Menu, Variant, menu_trigger, spinner};
 use ui_base::{Action, App, icons, type_};
 
 use crate::agents::{MORE, more_on};
@@ -151,8 +151,10 @@ fn hours_section(app: &App, account: &CloudBots, error: Option<&String>) -> El {
         .trailing(icon(&glyphs::CHEVRON_DOWN, 14.0).color(c.button_primary_foreground))
         .disabled(!account.payments)
         .menu_open(app.menu(HOURS_MENU).is_some())
-        .build(look)
-        .on_press(|app: &mut App| app.open_menu(HOURS_MENU, At::Key("cloud/buy-hours".into(), Side::Bottom)));
+        .build(look);
+    let buy = menu_trigger(buy, |app: &mut App, _| {
+        app.open_menu(HOURS_MENU, At::Key("cloud/buy-hours".into(), Side::Bottom))
+    });
     if let Some(open) = app.menu(HOURS_MENU) {
         let item = |&dollars: &f64| {
             let hours = hours_of(dollars * 100.0 / account.cents_per_hour);
@@ -256,7 +258,8 @@ pub fn add_agent(app: &App, agents: Vec<SignInAgent>, label: &str, variant: Vari
         .leading(icon(&lucide::PLUS, 14.0).color(look.c.foreground))
         .disabled(disabled)
         .menu_open(app.menu(ADD_MENU).is_some())
-        .build(look)
-        .on_press(|app: &mut App| app.open_menu(ADD_MENU, At::Key("cloud/add-agent-button".into(), Side::Bottom)));
-    Some(add)
+        .build(look);
+    Some(menu_trigger(add, |app: &mut App, _| {
+        app.open_menu(ADD_MENU, At::Key("cloud/add-agent-button".into(), Side::Bottom))
+    }))
 }

@@ -732,8 +732,8 @@ fn pump(app: &mut App) {
             if let Some(rest) = now.strip_prefix(draft.prompt()) {
                 write(app, key, rest.into(), tx);
             }
-            let card = Notice::new(draft.id(), NoticeKind::DraftSaved, "Saved as draft");
-            app.act(Action::Raise(card), tx);
+            let notice = Notice::new(draft.id(), NoticeKind::DraftSaved, "Saved as draft");
+            app.act(Action::Raise(notice), tx);
             app.act(Action::Play(Sound::Notification), tx);
         }
         settle(app);

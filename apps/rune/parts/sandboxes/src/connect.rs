@@ -6,7 +6,7 @@ use rune::{El, Side, TextEdit, TextStyle, Tx, col, icon, row, text};
 use ui_base::cloud::{Error, LOCAL, ServerStatus, provider_of, since};
 use ui_base::icons::lucide;
 use ui_base::kit::{At, Button, Dialog, Item, Menu, Size, Variant, input, menu_trigger, spinner};
-use ui_base::{Action, App, radius, type_};
+use ui_base::{App, radius, type_};
 use ui_vault::{secret_field, secret_form};
 
 use crate::marks::{self, titled};
@@ -240,7 +240,10 @@ fn choose(app: &App, c: &Connect, title: String, label: String) -> El {
         .autofocus()
         .on_press(move |app: &mut App, tx: &mut Tx| {
             if let Some(page) = &page {
-                app.act(Action::OpenUrl(page.clone()), tx);
+                // The system's browser, where the reader is signed in.
+                if let Err(e) = tx.open_url(page) {
+                    log::warn!("could not open the key page: {e:?}");
+                }
             }
             to_key(app, tx);
         });

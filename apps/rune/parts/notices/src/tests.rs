@@ -92,6 +92,32 @@ fn a_turn_ending_off_screen_is_a_card_and_a_sound() {
 }
 
 #[test]
+fn a_turn_ending_in_a_split_pane_says_nothing() {
+    let mut app = app(&[("mark_session_read", Value::Null)]);
+    app.open("idle");
+    app.store.set_panes(&["idle".into(), "working".into()]);
+    finish(&mut app, "working");
+    assert_eq!(up(&app), []);
+    assert_eq!(said(&mut app), [""; 0]);
+}
+
+#[test]
+fn an_ask_on_a_card_in_the_open_chat_is_a_sound_alone() {
+    let ask = |of: &str| {
+        let mut app = app(&[]);
+        app.open(of);
+        announce::announce(&mut app, "child", Asking, "Approval needed", &mut tx());
+        (up(&app).len(), said(&mut app))
+    };
+    assert_eq!(
+        ask("working"),
+        (0, vec!["Notification".to_string()]),
+        "its parent's chat"
+    );
+    assert_eq!(ask("idle"), (1, vec!["Notification".to_string()]));
+}
+
+#[test]
 fn a_turn_ending_in_front_of_the_reader_is_read_and_says_nothing() {
     let mut app = app(&[("mark_session_read", Value::Null)]);
     app.open("working");
@@ -254,7 +280,8 @@ fn a_subtasks_ask_is_carded_only_where_the_open_chat_draws_none() {
     assert_eq!(up(&app), []);
     for hide in [
         |app: &mut App| app.nav.page = Page::Issues,
-        |app: &mut App| (app.nav.page, app.nav.view) = (Page::Task, ui_base::View::Browser),
+        |app: &mut App| (app.nav.page, app.nav.settings) = (Page::Task, Some(Default::default())),
+        |app: &mut App| (app.nav.settings, app.nav.view) = (None, ui_base::View::Browser),
         |app: &mut App| (app.nav.view, app.nav.group) = (ui_base::View::Chat, Some("split".into())),
     ] {
         hide(&mut app);

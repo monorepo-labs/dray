@@ -1,16 +1,16 @@
 //! The page's frame: the list of tabs on the frame where the sidebar stands,
 //! and the picked tab's cards on the sheet beside it.
 
-use rune::{Color, Cursor, El, ScrollSpec, Side, TextStyle, Tx, col, icon, row, text};
+use rune::{Color, Cursor, El, ScrollPos, ScrollSpec, Side, TextStyle, Tx, col, icon, row, text};
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Look, Size, Tip, Variant, grow, tall_sheet};
 use ui_base::shell::TITLEBAR;
-use ui_base::theme::{Palette, ScrollBar};
+use ui_base::theme::{Palette, SCROLL_BAR, ScrollBar};
 use ui_base::{App, Place, fade, radius, type_, window_controls};
 use ui_settings_rows::with_heading;
 
 use crate::tabs::{Tab, tab_of, tabs};
-use crate::{about, appearance, close, composer, integrations, pick};
+use crate::{State, about, appearance, close, composer, integrations, pick, state};
 
 /// `w-60`, whatever width the sidebar under it has.
 const LIST: f32 = 240.0;
@@ -85,15 +85,27 @@ fn list(app: &App, at: &'static Tab) -> El {
         .px(8.0)
         .children(app.draw(Place::SettingsAccount))
         .child(list);
-    let scroll = col()
-        .key("settings/list")
+    let scroll = scroller(app, 0, "settings/list", inner);
+    col().w(LIST).h_full().pt(TITLEBAR).child(scroll)
+}
+
+/// `overflow-y-auto`: a browser's bar takes its width from what overflows.
+fn scroller(app: &App, bar: usize, key: &str, inner: El) -> El {
+    let room = if state(app).bars[bar] { SCROLL_BAR } else { 0.0 };
+    col()
+        .key(key)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
-        .child(inner)
-        .scroll_bar_styled(app.look().scroll_bar());
-    col().w(LIST).h_full().pt(TITLEBAR).child(scroll)
+        .child(col().w_full().pr(room).child(inner))
+        .on_scroll_offset_state(move |app: &mut App, pos: ScrollPos, tx: &mut Tx| {
+            let overflows = pos.max[1] > 0.5;
+            if std::mem::replace(&mut app.part_mut::<State>().bars[bar], overflows) == overflows {
+                tx.live_only();
+            }
+        })
+        .scroll_bar_styled(app.look().scroll_bar())
 }
 
 fn tab_key(tab: &Tab) -> String {
@@ -174,14 +186,8 @@ fn content(app: &App, tab: &'static Tab) -> El {
         .gap(16.0)
         .children(title)
         .child(body.children(cards));
-    col()
-        .key("settings/scroll")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec { stick_bottom: false })
-        .child(col().w_full().items_center().child(column))
-        .scroll_bar_styled(look.scroll_bar())
+    let column = col().w_full().items_center().child(column);
+    scroller(app, 1, "settings/scroll", column)
 }
 
 /// What a tab shows. Composer and Integrations lead with rows of this part's,

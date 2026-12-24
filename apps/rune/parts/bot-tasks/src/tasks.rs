@@ -15,7 +15,7 @@ const FOOT: f32 = 30.0;
 
 pub fn panel(app: &App, id: &str) -> El {
     let look = app.look();
-    let rows = app.store.crew_rows(id);
+    let rows = app.store.crew_of(id);
     let scroller = col().w_full().grow(1.0).min_h(0.0).pb(FOOT);
     let scrolls = |e| app.scrolls(format!("tasks/{id}"), 0.0, e);
     let under = app.draw(Place::BotRuns(id));

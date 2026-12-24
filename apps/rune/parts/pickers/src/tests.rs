@@ -591,3 +591,90 @@ fn a_start_box_lists_what_its_own_machine_runs() {
     let bound = crate::Binding::of(&app, &here);
     assert_eq!((bound.models.len(), bound.loading), (0, true));
 }
+
+/// The new task's picker in a window, its menu opened by the mouse.
+fn picking() -> rune::Runtime<App> {
+    let (mut app, _) = app(None, usual);
+    app.stage((900.0, 600.0), |app| {
+        let bar = app.draw(Place::ComposerModel(None)).expect("a picker");
+        col().w_full().h_full().child(bar)
+    });
+    let mut rt = snapshot::headless(app);
+    rt.frame(0.0);
+    click(&mut rt, "composer/model");
+    rt
+}
+
+fn click(rt: &mut rune::Runtime<App>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} is on screen"));
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..3 {
+        rt.frame(0.1);
+    }
+}
+
+fn tap(rt: &mut rune::Runtime<App>, key: Key) {
+    rt.key(KeyEvent { key, mods: Mods::NONE });
+    rt.frame(0.1);
+}
+
+#[test]
+fn the_arrows_walk_the_models_after_an_agent_is_pressed() {
+    let mut rt = picking();
+    click(&mut rt, "composer/model/agent/codex");
+    assert_eq!(on(&rt.state).0, Codex);
+    tap(&mut rt, Key::Down);
+    assert_eq!(on(&rt.state).0, Codex, "the marks are the mouse's");
+    let lit = focus(&rt).expect("a row");
+    assert!(lit.starts_with("composer/model/menu/"), "{lit}");
+}
+
+#[test]
+fn the_shortlist_opens_on_the_search_it_was_left_on_selected() {
+    let mut rt = picking();
+    let search = |rt: &rune::Runtime<App>| {
+        let library = rt.state.part::<State>().unwrap().library.as_ref();
+        library.expect("the shortlist").query.text.to_string()
+    };
+    let open = |rt: &mut rune::Runtime<App>, of| {
+        rt.update(move |app, _| {
+            app.menu = None;
+            Library::open(app, of);
+        });
+        rt.frame(0.1);
+        rt.frame(0.1);
+    };
+    open(&mut rt, "composer/model");
+    tap(&mut rt, Key::Text("o".into()));
+    tap(&mut rt, Key::Text("p".into()));
+    tap(&mut rt, Key::Escape);
+    open(&mut rt, "bot-form/model");
+    assert_eq!(search(&rt), "", "another picker has its own");
+    open(&mut rt, "composer/model");
+    assert_eq!(search(&rt), "op");
+    tap(&mut rt, Key::Text("x".into()));
+    assert_eq!(search(&rt), "x");
+}
+
+#[test]
+fn a_long_failure_is_cut_short_before_its_button() {
+    let (mut app, _) = app(None, usual);
+    app.prefs.set("ade.autoUpdateAgents", false);
+    let updates = &mut app.part_mut::<State>().updates;
+    updates.known = vec![behind(ClaudeCode, "2")];
+    updates.failed.insert(ClaudeCode, "no such host, ".repeat(20));
+    app.stage((400.0, 100.0), |app| {
+        let line = app.draw(Place::AgentUpdate).expect("a failure");
+        rune::row().w_full().child(el().size(80.0, 20.0)).child(line)
+    });
+    let mut rt = snapshot::headless(app);
+    rt.frame(0.0);
+    let found = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("agent-update"));
+    let [x, _, w, _] = found.expect("its button").target;
+    assert!(x + w <= 400.0, "ends at {}", x + w);
+}

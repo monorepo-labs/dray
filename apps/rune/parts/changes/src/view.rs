@@ -70,6 +70,11 @@ impl ViewState {
         self.message.is_some()
     }
 
+    #[cfg(test)]
+    pub fn scrolled(&self) -> Rc<Cell<f32>> {
+        self.scroll.clone()
+    }
+
     pub fn pose(&mut self, pose: Pose, cwd: String) {
         self.cwd = cwd;
         let file = pose.file.map(str::to_string);
@@ -223,9 +228,13 @@ pub fn step(app: &mut App, by: isize) -> bool {
 }
 
 fn pick(app: &mut App, id: &str, tab: SubTab) {
+    let was = now(app, id).tab;
     let view = mine(app, id);
     view.pick = Some(tab);
-    view.scroll = Rc::default();
+    // Branch and History are one list in React, which keeps its place between them.
+    if was != tab && [was, tab].contains(&SubTab::Uncommitted) {
+        view.scroll = Rc::default();
+    }
     fold(app, id);
 }
 
@@ -300,8 +309,8 @@ pub fn view(app: &App, id: &str) -> El {
     let list = match now.tab {
         SubTab::Uncommitted => match working {
             Some(set) if !set.files.is_empty() => {
-                let rows = scroller(format!("changes/working/{id}"), Some(&view.scroll));
-                rows.children(set.files.iter().map(|f| file_row(app, id, f, selected, now.tab)))
+                let rows = set.files.iter().map(|f| file_row(app, id, f, selected, now.tab));
+                scroller(look, format!("changes/working/{id}"), Some(&view.scroll), rows)
             }
             Some(_) => said(look, "No uncommitted changes.", false),
             None => said(look, "Reading the working tree…", false),
@@ -677,8 +686,8 @@ fn history(
         focus_ring(look, e).on_press(move |app: &mut App| reads::load_more(app, &id, kind))
     });
     let at = held(app).views.get(id).map(|v| &v.scroll);
-    let list = scroller(format!("{}/{id}", kind.name()), at);
-    list.children(error).children(rows).children(more)
+    let list = error.into_iter().chain(rows).chain(more);
+    scroller(look, format!("{}/{id}", kind.name()), at, list)
 }
 
 fn commit_row(app: &App, id: &str, commit: &Commit, on: bool, kind: LogKind) -> El {
@@ -827,7 +836,8 @@ fn message(app: &App, id: &str, view: &ViewState, commit: &Commit) -> El {
         let e = focus_ring(look, e).on_press(move |app: &mut App| {
             mine(app, &id).message = (!open).then(|| sha.clone());
         });
-        row().pt(4.0).child(e)
+        // An inline button in a block of the page's own 16px text, whose line is 24px tall.
+        row().h(24.0).items_start().pt(4.0).child(e)
     });
     let all = col()
         .key(format!("changes/message/{}", commit.sha))

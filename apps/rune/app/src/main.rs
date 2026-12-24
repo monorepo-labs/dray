@@ -85,6 +85,7 @@ static PARTS: &[&dyn Part] = &[
     &part_onboarding::Onboarding,
     &part_notices::Notices,
     &part_desktop::Desktop,
+    &part_server::Server,
     // Last, so a break covers whatever is open, bar the quit question.
     &part_breaks::Breaks,
     &part_updates::QuitQuestion,
@@ -97,6 +98,13 @@ fn main() {
         eprintln!("a debug build needs DRAY_HOME: run ./scratch app");
         std::process::exit(1);
     }
+    // Ahead of all that is the window's: a server has none.
+    if part_server::asked() {
+        part_server::run();
+    }
+    // Or each git and gh the app runs opens a console window of its own.
+    #[cfg(windows)]
+    ui_base::dray_core::platform::hidden_console();
     // It sets a variable, so before anything starts a thread.
     #[cfg(target_os = "linux")]
     ui_dictation::engine::audio::adopt_pulse_server();

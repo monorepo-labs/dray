@@ -6,7 +6,7 @@ use rune::{Cursor, El, Shadow, Side, Tx, row, text};
 use ui_base::dray_core::github::{PrChecksState, PrMark, PrMarkState};
 use ui_base::icons::{self, checks_running, dray};
 use ui_base::kit::{self, Button, Size, Tip, Variant, shadows};
-use ui_base::{Action, App, Page, PanelTab, Shortcut, View, hint, radius, type_};
+use ui_base::{Action, App, Page, PanelTab, Shortcut, hint, radius, type_};
 use ui_open_with::{DIR_OPENER, FILE_OPENER, open_in_button};
 
 use crate::{is_open, pick, tabs, toggle};
@@ -21,7 +21,7 @@ pub fn end(app: &App) -> Option<El> {
                 Some(pr) => pull_button(app, pr),
                 None => toggle_button(app).on_press(|app: &mut App| toggle(app)),
             };
-            let end = row().gap(8.0).items_center().children(open_in(app, session));
+            let end = row().gap(8.0).items_center().children(actions(app));
             Some(end.child(button))
         }
         Page::Issues | Page::Pulls if app.nav.panel.is_some() => {
@@ -32,17 +32,20 @@ pub fn end(app: &App) -> Option<El> {
     }
 }
 
-/// Over the Files view alone: the file on screen, or the task's folder where
-/// none is open.
-fn open_in(app: &App, session: &str) -> Option<El> {
-    if app.nav.view != View::Files {
-        return None;
-    }
-    if let Some(file) = app.store.files.of(session).current() {
-        return open_in_button(app, "titlebar", &file.path, &FILE_OPENER, file.line);
-    }
-    let cwd = &app.store.session(session)?.cwd;
-    open_in_button(app, "titlebar", cwd, &DIR_OPENER, None)
+/// `PanelActions`: Save and Read/Edit for the file on screen where it is a
+/// document, and Open in, on the folder where no file is open.
+fn actions(app: &App) -> Vec<El> {
+    let Some((files, cwd)) = app.files_shown() else {
+        return Vec::new();
+    };
+    let Some(file) = app.store.files.of(&files).current() else {
+        return open_in_button(app, "titlebar", &cwd, &DIR_OPENER, None)
+            .into_iter()
+            .collect();
+    };
+    let mut all = ui_docs::controls(app, &ui_docs::files_key(&files), &file.path);
+    all.extend(open_in_button(app, "titlebar", &file.path, &FILE_OPENER, file.line));
+    all
 }
 
 fn toggle_button(app: &App) -> El {
@@ -70,9 +73,7 @@ pub fn face<'a>(app: &'a App, session: &str) -> Option<&'a PrMark> {
     if counted || tabs::bot(app, session).is_some() || is_scratch_path(&item.cwd) {
         return None;
     }
-    // What the tab read is on the branch git reports; the index only remembers one.
-    let read = ui_prs::prs(app, ui_prs::TASK_VIEW).prs.first();
-    let branch = ui_prs::session_branch(item, read.map(|pr| pr.head_ref_name.as_str()));
+    let branch = ui_prs::branch_here(app, item);
     ui_prs::pr_for(app, &item.project_path, branch.as_deref())
 }
 

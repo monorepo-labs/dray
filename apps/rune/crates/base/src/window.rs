@@ -9,7 +9,7 @@ use ui_store::Store;
 use ui_theme::{fade, shell};
 
 use crate::listener::{Heard, hearing};
-use crate::{Action, App, Cover, Part, Place, Prefs, WindowFacts, crash, holiday};
+use crate::{Action, App, Cover, Part, Place, Prefs, WindowFacts, crash, field_menu, holiday};
 
 pub(crate) const FONTS: &[&[u8]] = &[
     include_bytes!("../assets/Geist-Variable.ttf"),
@@ -36,6 +36,7 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
 pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
     let host = hearing(Host::new(spec))
         .on_key_capture(|app, key, tx| app.capture(key, tx))
+        .on_field_menu(field_menu::open)
         .on_modifiers(|app, held, tx| {
             app.hover_mods(crate::hover::is_mod(held));
             app.heard(Heard::Mods(held), tx);
@@ -274,7 +275,12 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         .w_full()
         .h_full()
         .fill(look.window())
-        .color(look.c.foreground);
+        .color(look.c.foreground)
+        // Before Rune would have it only take the focus out of a field. On a page a
+        // field keeps its focus, and the window hears the key.
+        .on_escape(|app: &mut App, tx: &mut Tx| {
+            app.key(&rune::Key::Escape.into(), tx);
+        });
     let confetti = ui_kit::confetti_layer(cx.is_reduced_motion());
     let page = if cover.is_none() || app.stage.is_some() {
         page.children(body).children(over).children(layer).child(confetti)
@@ -290,6 +296,7 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
             .children(top)
             .children(app.take_layer())
     };
+    let page = page.children(field_menu::draw(app));
     let window = el()
         .key("window")
         .w_full()

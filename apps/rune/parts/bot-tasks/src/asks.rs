@@ -16,7 +16,7 @@ use crate::{State, state};
 
 /// Ids of the sessions under `id` that hold a card, in the order they step.
 fn asking(app: &App, id: &str) -> Vec<String> {
-    let rows = app.store.crew_rows(id);
+    let rows = app.store.crew_of(id);
     let asking = rows.iter().filter(|r| r.asking);
     asking.map(|r| r.item.session_id.clone()).collect()
 }

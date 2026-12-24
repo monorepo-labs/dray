@@ -388,7 +388,7 @@ pub fn watch_merges(app: &mut App, id: &str) {
     }
     let merges = app
         .store
-        .crew_rows(id)
+        .crew_of(id)
         .iter()
         .filter_map(|r| {
             let pr = pr_of(app, r).filter(|pr| ready_to_merge(*pr) == Some(true))?;

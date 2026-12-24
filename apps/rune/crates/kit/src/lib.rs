@@ -151,6 +151,19 @@ pub fn help_look(look: &Look) -> HelpLook {
         .side(Side::Top)
 }
 
+/// How long a pointer rests before the browser shows a `title`.
+const TITLE_DELAY: f64 = 0.7;
+
+/// What React writes in `title=`: [`El::help`] for a resting pointer alone. On
+/// the control itself, the keyboard reaching it would open one too.
+pub fn title(e: El, words: impl Into<String>) -> El {
+    let over = el()
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .help(words)
+        .help_delay(TITLE_DELAY);
+    e.child(over)
+}
+
 const fn drop(y: f32, blur: f32, spread: f32, alpha: f32) -> rune::Shadow {
     rune::Shadow {
         x: 0.0,
