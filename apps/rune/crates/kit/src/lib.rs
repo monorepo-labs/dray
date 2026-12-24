@@ -11,13 +11,15 @@ mod dialog;
 mod field;
 mod list;
 mod menu;
+mod shimmer;
 mod tabs;
 
 pub use button::{Button, Size, Variant};
 pub use dialog::Dialog;
 pub use field::{FieldState, input, input_box, kbd, spinner, switch};
-pub use list::{divider, empty, group_header, list_row};
+pub use list::{divider, empty, fold_heading, group_header, list_row, section_heading};
 pub use menu::{At, Entry, Item, Menu};
+pub use shimmer::shimmer;
 pub use tabs::{segmented, tab_button};
 
 use rune::{Color, El, HelpLook, Side, el};
