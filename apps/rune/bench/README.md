@@ -40,7 +40,19 @@ One app at a time, back to back, and nothing else running: `uptime` below 1 befo
 Chromium costs more than either app, so there are two sets, never mixed:
 
 1. **No page open in either app.** Every number above. The scripts look for Chromium's own helper processes (`--type=renderer` and the like) in the app before and after each reading, and stop if there is one. Those of other programs are counted and said, not added.
-2. **The same page open in both**, [`page.html`](page.html), every Chromium process added to its app's numbers. `--browser` asks for this set, and fails if the app has no page open. **Not run yet**: it waits for this app's browser engine ([#2625](https://github.com/monorepo-labs/dray/pull/2625)), and needs the React app built with `--features cef`.
+2. **The same page open in both**, [`page.html`](page.html), every Chromium process added to its app's numbers. `--browser` on `load`, `idle` or `soak` opens it in front with Ctrl+T, counts it, and closes it after. It fails if no Chromium came up.
+
+Each app needs its browser built in for the second set. Use those builds for the first set too, so one binary gives both:
+
+```bash
+crates/pages/engine/build.sh ~/dray-engine                         # this app's Chromium
+export OPENCODE_BROWSER_ENGINE_SOURCE=file://$HOME/dray-engine/index.json
+export OPENCODE_BROWSER_ENGINE_TRUST=sha256:$(sha256sum ~/dray-engine/*.zst | cut -d' ' -f1)
+cargo build --release --workspace                                  # it is baked in here
+(cd <a worktree of main>/apps/desktop && pnpm tauri build --no-bundle --features cef)
+```
+
+Both fetch their Chromium the first time they run on a home, so open each once and wait before measuring.
 
 ## Mac
 
@@ -50,7 +62,7 @@ Needs Node 22+, Rust, pnpm and Xcode's command line tools. From the repo's root,
 
 ```bash
 # 1. This app
-(cd apps/rune && cargo build --release --workspace --locked)
+(cd apps/rune && cargo build --release --workspace)
 
 # 2. The React app, from main, in a worktree of its own
 git fetch origin main && git worktree add --detach ../dray-react origin/main

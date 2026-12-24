@@ -3,13 +3,15 @@
 // how soon it is usable, and how its frames come while somebody uses it. The
 // React app and this one are driven by the same clicks at the same places.
 //
-//   node bench/run.mjs <app binary> <scene>… [--home DIR] [--runs 3] [--json FILE]
+//   node bench/run.mjs <app binary> <scene>… [--home DIR] [--runs 3] [--json FILE] [--browser]
 //
 // Scenes: load (front, covered, minimised), idle, start, cold, chat, switch,
-// type, scroll, diff, soak. See bench/README.md for what each needs and means.
+// type, scroll, diff, soak. `--browser` opens page.html beside load, idle and
+// soak and counts its Chromium. See bench/README.md for what each needs and means.
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,6 +29,7 @@ const runs = Number(option("--runs", 3));
 const out = option("--json");
 const secs = Number(option("--secs", 12));
 const minutes = Number(option("--minutes", 15));
+const browser = argv.includes("--browser") && !!argv.splice(argv.indexOf("--browser"), 1);
 const [binary, ...wanted] = argv;
 const XBENCH = process.env.XBENCH ?? path.join(root, "xbench");
 /** The window, and the size of its frame's inside: the same for both apps. */
@@ -46,7 +49,7 @@ const pss = (pids) => pids.reduce((sum, p) => sum + Number(/^Pss:\s+(\d+)/m.exec
 
 /** CPU over `seconds` as % of one core, in all and on the thread that draws, and PSS in MB. */
 async function cost(app, seconds = secs) {
-  checkBrowser(app.pid, root, false);
+  checkBrowser(app.pid, root, browser);
   const pids = tree(app.pid);
   const main = pids.find((p) => read(`/proc/${p}/comm`).startsWith("WebKitWebProc")) ?? app.pid;
   const all = () => pids.reduce((sum, p) => sum + ticks(`/proc/${p}/stat`), 0);
@@ -54,7 +57,7 @@ async function cost(app, seconds = secs) {
   const [t, a, m] = [performance.now(), all(), one()];
   await sleep(seconds * 1000);
   // One that started midway was in only part of the numbers.
-  checkBrowser(app.pid, root, false);
+  checkBrowser(app.pid, root, browser);
   const over = (n) => +((n / HZ / ((performance.now() - t) / 1000)) * 100).toFixed(1);
   return { cpu: over(all() - a), main: over(one() - m), mb: Math.round(pss(pids)) };
 }
@@ -92,6 +95,8 @@ async function place(app) {
 }
 
 async function close(app) {
+  // A tab outlives the app, and the next run opens its own.
+  if (browser) drive(app, ["key ctrl+w", "sleep 1500"]);
   const pids = tree(app.pid);
   try { process.kill(app.pid, "SIGTERM"); } catch {}
   for (let n = 0; n < 50 && pids.some((p) => fs.existsSync(`/proc/${p}`)); n++) await sleep(100);
@@ -142,8 +147,12 @@ async function ready(first) {
   await sleep(3000);
   await place(app);
   if (first) drive(app, [click(first), "sleep 2500"]);
+  if (browser) drive(app, ["key ctrl+t", "sleep 2500", "type 30 localhost", "key shift+colon", `type 30 ${PORT}`, "key Return", "sleep 6000"]);
   return app;
 }
+
+const PORT = 4199;
+if (browser) http.createServer((_, res) => res.end(fs.readFileSync(path.join(HERE, "page.html")))).listen(PORT, "127.0.0.1").unref();
 
 /** A plain window over the whole screen. */
 async function cover() {
