@@ -21,13 +21,16 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
 
 /// Opens the window on `parts` and runs until it closes.
 pub fn run(parts: &'static [&'static dyn Part]) {
-    let host = Host::new(spec(App::bare)).app_id("dray-rune").titlebar(
-        // Dray draws its own three buttons off a Mac, as the React app does.
-        Titlebar::new(shell::TITLEBAR)
-            .traffic_lights(9.0, 12.0)
-            .controls(cfg!(target_os = "macos"))
-            .own_frame(true),
-    );
+    let host = Host::new(spec(App::bare))
+        .app_id("dray-rune")
+        .tab_visits_controls(true)
+        .titlebar(
+            // Dray draws its own three buttons off a Mac, as the React app does.
+            Titlebar::new(shell::TITLEBAR)
+                .traffic_lights(9.0, 12.0)
+                .controls(cfg!(target_os = "macos"))
+                .own_frame(true),
+        );
     let prefs = Prefs::load(
         home_override()
             .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".dray"))
@@ -48,6 +51,20 @@ pub fn run(parts: &'static [&'static dyn Part]) {
     host.with_state(app).run();
 }
 
+/// The frame, or Settings over it. The frame is hidden there rather than gone,
+/// so every transcript and draft is where it was left.
+fn page(app: &App) -> El {
+    let frame = app.draw(Place::Frame).unwrap_or_else(el);
+    let settings = app.nav.settings_open().then(|| app.draw(Place::Settings)).flatten();
+    let layer = |key: &str, e: El| col().key(key).w_full().h_full().child(e);
+    let hidden = settings.is_some();
+    col()
+        .w_full()
+        .h_full()
+        .child(layer("app", frame).hidden(hidden))
+        .children(settings.map(|e| layer("settings", e)))
+}
+
 fn view(app: &App, cx: &mut Cx<App>) -> El {
     app.window.set(WindowFacts {
         size: cx.window_size(),
@@ -57,10 +74,12 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     });
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));
+    // Buttons, tabs and radios take Tab and the arrows, as they do in the React app.
+    cx.web_focus();
     let over = app.draw_all(Place::Overlay);
     let (body, over) = match app.stage {
         Some(((w, h), draw)) => (el().key("stage").size(w, h).child(draw(app)).children(over), Vec::new()),
-        None => (app.draw(Place::Frame).unwrap_or_else(el), over),
+        None => (page(app), over),
     };
     col()
         .key("window")

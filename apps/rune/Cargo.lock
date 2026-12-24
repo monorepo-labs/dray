@@ -2506,7 +2506,11 @@ dependencies = [
 name = "part-settings"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "chrono",
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
 ]
@@ -4637,6 +4641,7 @@ dependencies = [
  "futures",
  "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-faces",
  "ui-icons",

@@ -69,6 +69,14 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// Settings, over the whole window. The frame stays mounted, hidden, behind it.
+    Settings,
+    /// What a Settings tab puts beside its title, at the row's far end.
+    SettingsHeader(&'a str),
+    /// A heading a Settings tab draws in place of the page's own title.
+    SettingsTitle(&'a str),
+    /// Above Settings' list of tabs: who is signed in.
+    SettingsAccount,
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
@@ -96,8 +104,15 @@ pub enum Action {
     OpenUrl(String),
     /// Put text at the composer's caret.
     Insert(String),
+    /// A tab's id, and after a slash what to open it on: `spaces/new`.
     OpenSettings(&'static str),
     Notice(String),
+    /// Looks for a newer Dray. One the reader asked for says what it found.
+    CheckUpdates {
+        by_hand: bool,
+    },
+    /// Restarts into the update already downloaded.
+    InstallUpdate,
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.
