@@ -77,6 +77,7 @@ function pids(app) {
   const own = checkBrowser(app.pid, root, browser);
   const alive = new Set(processes().map((p) => p.pid));
   if (!alive.has(app.pid)) throw new Error("the app is not running");
+  if (app.page.some((p) => !alive.has(p))) throw new Error("a process of its page has gone, and a new one is not counted: open the app again");
   return [...new Set([...tree(app.pid).map((p) => p.pid), ...app.page, ...own])].filter((p) => alive.has(p));
 }
 
@@ -233,6 +234,7 @@ const APART = 150;
 async function feel() {
   const binary = fs.realpathSync(arg);
   if (binary.includes(".app/") || fs.readFileSync(binary).includes(REAL_JOB)) throw new Error("not this build: see open()");
+  if (!serverPid(root)) throw new Error("start the load first: bench/load.mjs start");
   const name = path.basename(binary);
   const frame = [120, 40, 1200, 800];
   const logFile = path.join(root, `${name}.log`);

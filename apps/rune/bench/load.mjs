@@ -4,11 +4,13 @@
 // scripted `claude` (bench/claude) behind every task. No model is called.
 //
 //   node bench/load.mjs start --server <dray|dray-serve> [--home DIR] [--busy 80]
-//   node bench/load.mjs busy 80            set that many hidden tasks working
+//   node bench/load.mjs busy 80            set the first so many hidden tasks working
 //   node bench/load.mjs send stream "stream 30 60"
 //   node bench/load.mjs rate               events a second, over 5 s
 //   node bench/load.mjs stop
 //
+// Every start puts the chats back as they were seeded, or each run would type into
+// a longer one than the last.
 // The home defaults to ~/.dray-bench. Its `home/` is the HOME of the server and
 // of the apps, so nothing of the reader's own is read or written.
 
@@ -147,7 +149,11 @@ function seed() {
 
 /** Both apps past the welcome, sign-in and what's new, and no snow in late December. */
 async function settle() {
-  const { version } = JSON.parse(fs.readFileSync(path.join(HERE, "../../desktop/src-tauri/tauri.conf.json"), "utf8"));
+  const versionIn = (dir) => JSON.parse(fs.readFileSync(path.join(dir, "tauri.conf.json"), "utf8")).version;
+  const version = versionIn(path.join(HERE, "../../desktop/src-tauri"));
+  // The React app comes from a checkout of its own: <src-tauri>/target/release/dray.
+  let theirs = version;
+  try { theirs = versionIn(path.resolve(path.dirname(server), "../..")); } catch {}
   const flags = { "dray.signInSkipped": "1", "dray.onboarded": "1" };
   const mac = process.platform === "darwin";
   // The server's own copy, which it goes by until an app connects.
@@ -156,7 +162,7 @@ async function settle() {
   const frame = { x: 240, y: 100, width: 2400, height: 1600, maximized: false, fullscreen: false };
   json(path.join(data, "rune-ui.json"), { ...flags, "ade.changelogSeen": version, "dray.holidayMode": false, "ade.autoUpdateAgents": false, ...(mac && { window: { ...frame, scale: 2 } }) });
   if (mac) json(path.join(home, "Library/Application Support/com.yogesh.dray.bench/.window-state.json"), { main: { ...frame, prev_x: 0, prev_y: 0, visible: true, decorated: true } });
-  Object.assign(flags, { "ade.changelogSeen": JSON.stringify(version), "dray.holidayMode": "false", "ade.autoUpdateAgents": "false" });
+  Object.assign(flags, { "ade.changelogSeen": JSON.stringify(theirs), "dray.holidayMode": "false", "ade.autoUpdateAgents": "false" });
   if (process.platform !== "linux") return;
   // Where WebKitGTK keeps the page's `localStorage`: text as UTF-16.
   const { DatabaseSync } = await import("node:sqlite");
@@ -206,17 +212,18 @@ const send = (wire, sessionId, prompt, cwd = repo) =>
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const portFile = path.join(data, "serve-port");
-/** Written last, so a start that failed while setting up sets up again. */
-const setUp = path.join(root, "set-up");
+/** Says the home is the bench's own, whose chats a start may delete. */
+const mark = path.join(root, "set-up");
 
 async function start() {
   if (!server) throw new Error("name the server: --server <dray|dray-serve>");
   if (serverPid(root)) throw new Error(`already running on ${root}`);
-  if (!fs.existsSync(path.join(data, "sessions", "index.json"))) seed();
-  if (!fs.existsSync(setUp)) {
-    await settle();
-    write(setUp, "");
-  }
+  if (fs.existsSync(data) && !fs.existsSync(mark)) throw new Error(`${root} is not a home this bench made`);
+  write(mark, "");
+  // The bots go whole, so the server makes its own again, whose row the clicks count on.
+  for (const old of [path.join(data, "sessions"), path.join(data, "queued"), path.join(data, "bots"), repo]) fs.rmSync(old, { recursive: true, force: true });
+  seed();
+  await settle();
   fs.rmSync(portFile, { force: true });
   const log = fs.openSync(path.join(root, "server.log"), "a");
   const env = benchEnv(root);
@@ -233,6 +240,7 @@ async function start() {
 }
 
 async function work(count) {
+  if (!(count <= TASKS)) throw new Error(`there are ${TASKS} hidden tasks`);
   const wire = await connect();
   for (let n = 0; n < count; n += 8) await Promise.all(Array.from({ length: Math.min(8, count - n) }, (_, k) => send(wire, task(n + k), "Keep working.")));
   wire.close();

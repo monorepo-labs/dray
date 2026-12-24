@@ -15,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { benchEnv, checkBrowser, tree as treeOf } from "./procs.mjs";
+import { benchEnv, checkBrowser, serverPid, tree as treeOf } from "./procs.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -80,6 +80,7 @@ function windowOf(pids) {
 }
 
 async function open() {
+  if (!serverPid(root)) throw new Error("start the load first: bench/load.mjs start");
   const env = benchEnv(root);
   delete env.WAYLAND_DISPLAY;
   const log = fs.openSync(path.join(root, `${path.basename(binary)}.log`), "a");
@@ -257,15 +258,15 @@ const scenes = {
     await close(app);
     return { first: ms(first), done: ms(done) };
   },
-  /** Ten tasks one after another, then again now they are held. */
+  /** Ten tasks one after another, then the last six again: both apps hold eight. */
   async switch() {
     const app = await ready("bot");
-    const pass = () => {
+    const pass = (from) => {
       const all = [];
-      for (let n = 1; n <= 10; n++) all.push(settled(drive(app, [watch("chat"), "sleep 100", click(`open${n}`), "sleep 1100"])).done ?? NaN);
+      for (let n = from; n <= 10; n++) all.push(settled(drive(app, [watch("chat"), "sleep 100", click(`open${n}`), "sleep 1100"])).done ?? NaN);
       return spread(all.filter(Number.isFinite));
     };
-    const row = { fresh: pass(), again: pass() };
+    const row = { fresh: pass(1), again: pass(5) };
     await close(app);
     return row;
   },

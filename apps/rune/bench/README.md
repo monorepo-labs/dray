@@ -28,7 +28,7 @@ Quit your own Dray first: only one can run at a time, and the bench's would hand
 | `idle` | no busy | CPU and memory with nothing running |
 | `start`, `cold` | no busy | Launch to the sidebar's final pixels. `cold` empties the disk cache first (needs sudo) |
 | `chat` | no busy | A click on a chat of 3,960 events, to its final pixels |
-| `switch` | no busy | Ten chats of 216 events, each opened for the first time, then again |
+| `switch` | no busy | Ten chats of 216 events, each opened for the first time, then the last six again, still held in memory |
 | `type` | no busy | A key every 150 ms while a reply streams at 30 pieces a second: key to its letter |
 | `scroll`, `diff` | no busy | 250 wheel notches, 16 ms apart, over the long chat and a diff of 12 files of 700 lines |
 
