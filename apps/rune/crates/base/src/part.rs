@@ -257,13 +257,9 @@ pub enum Action {
     },
     /// Raise the dialog that signs in to a tracker, by its id.
     ConnectTracker(String),
-    /// The Issues page is to read another tracker: `ade.issueTracker`, already set.
-    TrackerPicked(String),
-    /// What the trackers answer may have changed, so nothing read before stands.
-    /// `off` is one just taken off Issues.
-    TrackersMoved {
-        off: Option<String>,
-    },
+    /// `ui-issues` holds a new answer of which trackers there are and who is
+    /// signed in to them.
+    TrackersRead,
     /// A run pressed in the chat, by its spawning call: its tab, or for a shell
     /// its row in the panel.
     OpenRun {
