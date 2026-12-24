@@ -4,6 +4,8 @@
 //! It draws what it is given and knows nothing of the app, so Settings can be
 //! the same frame round another list.
 
+use std::cell::Cell;
+
 use rune::{Anim, Color, Curve, Easing, El, LineCap, Live, Path, Shadow, Shape, ShapeGradient, col, el, row};
 use ui_theme::radius::SHEET;
 use ui_theme::shell::{EDGE, GAP, TITLEBAR};
@@ -25,12 +27,21 @@ pub const TAB_RADIUS: f32 = 10.0;
 /// How far a tall sheet's contents sit below its top, to keep their place.
 const RISE: f32 = TITLEBAR - EDGE;
 
-thread_local!(static SPLIT_HOST: Live<[f32; 4]> = Live::new([0.0; 4]));
+thread_local! {
+    static SPLIT_HOST: Live<[f32; 4]> = Live::new([0.0; 4]);
+    static LEFT_RESTS: Cell<bool> = const { Cell::new(false) };
+}
 
 /// Where the main card and the split cards beside it were last drawn, together,
 /// in window points: what a tab let go over them is measured against.
 pub fn split_host() -> [f32; 4] {
     SPLIT_HOST.with(Live::get)
+}
+
+/// Said while drawing the cards left of the main one where every one of them is
+/// hidden: the frame can't see that, and would take the main card for a middle one.
+pub fn left_rests() {
+    LEFT_RESTS.set(true);
 }
 
 /// Rising to a page is quick; settling into a task is a little slower.
@@ -431,10 +442,11 @@ impl AppShell {
         let trail = self.trail.filter(|_| self.tall);
         let tall = self.tall && lead.is_none() && trail.is_none();
         let [before, after] = self.beside;
-        let split = !before.is_empty() || !after.is_empty();
+        let before_shown = !LEFT_RESTS.take() && !before.is_empty();
+        let split = before_shown || !after.is_empty();
         let shown = self.panel.as_ref().filter(|p| p.open);
         let (left, right) = (shown.is_some_and(|p| p.left), shown.is_some_and(|p| !p.left));
-        let leftmost = !left && before.is_empty();
+        let leftmost = !left && !before_shown;
         let main_width = width - if open { sidebar } else { EDGE } - EDGE - shown.map_or(0.0, |p| p.width + GAP);
         // The leftmost card wears the page's tab, notched round whatever of the
         // header's ends it reaches. The lead is the window's; the card is 8px in.
