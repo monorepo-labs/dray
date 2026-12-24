@@ -9,12 +9,12 @@ use dray_core::harness::Harness;
 use dray_core::store::SessionStatus;
 use rune::{App as Host, AppHandle, El, KeyEvent, Tx, el};
 use serde_json::{Value, json};
-use ui_cloud::{Cloud, LOCAL, Runner};
+use ui_cloud::{Cloud, Runner};
 use ui_kit::{At, Layer};
 use ui_store::{Link, Load, PAGE_TURNS, Read, Store, time};
 use ui_theme::{Palette, shell};
 use ui_turns::Transcript;
-use ui_wire::{Reply, Signal, Wire, error_text};
+use ui_wire::{Cancel, Event, LOCAL, Reply, Signal, Wire, cancellable, error_text};
 
 use crate::appearance::Looks;
 use crate::listener::{Heard, Listener};
@@ -29,6 +29,9 @@ pub struct Nav {
     pub session: Option<String>,
     pub view: View,
     pub panel: Option<PanelTab>,
+    /// Counts the times a task came on screen. What a row holds only while its
+    /// chat is up is kept under this: a row scrolled away unmounts as well.
+    pub visit: u64,
     /// Settings is up, on this tab. It covers the window and changes nothing
     /// under it, so closing it goes back to what was there.
     pub settings: Option<&'static str>,
@@ -53,7 +56,7 @@ pub struct OpenMenu {
 }
 
 /// What the window says of itself, read once a frame.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowFacts {
     pub size: (f32, f32),
     pub maximized: bool,
@@ -65,7 +68,23 @@ pub struct WindowFacts {
     pub software: Option<bool>,
     /// Device pixels to a point.
     pub scale: f32,
+    /// It is the front window. Taken to be until the system says otherwise.
     pub focused: bool,
+}
+
+impl Default for WindowFacts {
+    fn default() -> Self {
+        WindowFacts {
+            size: (0.0, 0.0),
+            maximized: false,
+            full_screen: false,
+            system_dark: false,
+            reduced_motion: false,
+            software: None,
+            scale: 0.0,
+            focused: true,
+        }
+    }
 }
 
 type View_ = fn(&App) -> El;
@@ -305,11 +324,6 @@ impl App {
         parts.iter().fold(host, |host, p| p.window(host, self))
     }
 
-    pub(crate) fn tick(&mut self, tx: &mut Tx) -> bool {
-        let parts = self.parts;
-        parts.iter().fold(false, |drew, p| p.tick(self, tx) | drew)
-    }
-
     /// Tells every part something this machine noticed, as an event of the server's.
     pub fn emit(&mut self, name: &str, payload: Value, tx: &mut Tx) {
         let parts = self.parts;
@@ -358,6 +372,7 @@ impl App {
             }
             Action::OpenSettings(tab) => self.nav.settings = Some(tab),
             Action::OpenFile { .. } => self.nav.view = View::Files,
+            Action::ShowIssue { .. } => self.nav.panel = Some(PanelTab::Issue),
             // Told rather than asked: nobody has to care.
             Action::FileRead { .. } | Action::TabClosed { .. } => {}
             Action::Lies(..) | Action::PagePointer(_) | Action::WindowShown(_) => {}
@@ -374,41 +389,60 @@ impl App {
                     None => log::debug!("no bot {id}"),
                 }
             }
+            Action::Typed(_) | Action::Sent { .. } => {}
             action => log::debug!("nobody took {action:?}"),
         }
     }
 
     /// Sends `cmd` with camelCase `args`, as React's `invoke` does. `land` runs
     /// on the UI thread with the reply; a snapshot's runs before this returns.
-    /// A command some part answers itself never reaches the server.
     pub fn call(&mut self, cmd: &str, args: Value, land: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static) {
+        self.call_to(None, cmd, args, land);
+    }
+
+    /// [`App::call`] to a server by name, where its arguments don't say which.
+    /// What it returns drops the call, which then lands as `ui_wire::CANCELLED`.
+    /// A command some part answers itself never reaches This Mac's server.
+    pub fn call_to(
+        &mut self,
+        server: Option<&str>,
+        cmd: &str,
+        args: Value,
+        land: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static,
+    ) -> Cancel {
         let parts = self.parts;
-        if let Some(work) = parts.iter().find_map(|p| p.answer(cmd, &args, self)) {
-            match self.handle.clone() {
-                Some(handle) => drop(std::thread::spawn(move || {
-                    let reply = work();
-                    handle.update(move |app, tx| land(app, reply, tx));
-                })),
-                None => land(self, work(), &mut Tx::default()),
-            }
-            return;
+        let here = server.is_none_or(|server| server == LOCAL);
+        if here && let Some(work) = parts.iter().find_map(|p| p.answer(cmd, &args, self)) {
+            let Some(handle) = self.handle.clone() else {
+                land(self, work(), &mut Tx::default());
+                return cancellable(|_| {}).1;
+            };
+            let (done, call) = cancellable(move |reply| handle.update(move |app, tx| land(app, reply, tx)));
+            std::thread::spawn(move || done(work()));
+            return call;
         }
         match self.handle.clone() {
-            Some(handle) => {
-                self.wire.call(cmd, args, move |reply| {
-                    handle.update(move |app, tx| land(app, reply, tx))
-                });
-            }
+            Some(handle) => self.wire.call_to(server, cmd, args, move |reply| {
+                handle.update(move |app, tx| land(app, reply, tx))
+            }),
             None => {
                 let (send, reply) = std::sync::mpsc::channel();
-                self.wire.call(cmd, args, move |reply| drop(send.send(reply)));
+                let call = self
+                    .wire
+                    .call_to(server, cmd, args, move |reply| drop(send.send(reply)));
                 if let Ok(reply) = reply.try_recv()
                     && reply != crate::snapshot::WAITING
                 {
                     land(self, reply, &mut Tx::default());
                 }
+                call
             }
         }
+    }
+
+    /// The connection itself: files, the network, which server a session is on.
+    pub fn wire(&self) -> &Wire {
+        &self.wire
     }
 
     /// [`App::call`] for a write whose reply says nothing: a failure is a notice.
@@ -486,6 +520,8 @@ impl App {
 
     /// Selects a session, reads its transcript if it is not held, and clears its unread mark.
     pub fn open(&mut self, id: &str) {
+        let here = matches!(self.nav.page, Page::Task | Page::Settings) && self.nav.session.as_deref() == Some(id);
+        self.nav.visit += u64::from(!here);
         self.nav.page = Page::Task;
         self.nav.settings = None;
         self.nav.new_bot = None;
@@ -494,7 +530,7 @@ impl App {
             self.nav.session = Some(id.into());
         }
         self.prefetch(id);
-        self.mark_seen(id);
+        self.mark_read(id);
     }
 
     /// Reads `id`'s transcript ahead of its being opened, unless it is held.
@@ -506,6 +542,15 @@ impl App {
             chat.load = Load::Loading;
             chat.version += 1;
             self.read(Read::Transcript(id.into()));
+        }
+    }
+
+    /// Clears a finished turn's unread mark, here and on the server.
+    pub fn mark_read(&mut self, id: &str) {
+        if self.store.seen(id) {
+            // A lost write costs one stale mark after a restart, so nobody hears of it.
+            let args = json!({ "sessionId": id, "read": true });
+            self.call("mark_session_read", args, |_, _, _| {});
         }
     }
 
@@ -610,8 +655,8 @@ impl App {
                 parts.iter().for_each(|p| p.connected(self));
             }
             Signal::Down(reason) => self.store.dropped(reason),
-            Signal::Event { name, payload } => {
-                self.cloud.event(LOCAL, &name, &payload);
+            Signal::Event(Event { server, name, payload }) => {
+                self.cloud.event(&server, &name, &payload);
                 for read in self.store.event(&name, &payload) {
                     self.read(read);
                 }
@@ -622,13 +667,22 @@ impl App {
         }
     }
 
-    /// A turn that ends in the chat being read is read already. Nobody reads a
-    /// window they are away from, so coming back to it asks again.
+    /// The session the reader has in front of them, whatever window is in front.
+    /// Issues, Pull requests and Settings cover it and leave it selected.
+    pub fn on_screen(&self) -> Option<&str> {
+        // Behind the sign-in gate there is no app to look at.
+        let shown = self.nav.page != Page::NewTask && self.cover() != Some(Cover::Instead);
+        self.nav.session.as_deref().filter(|_| shown)
+    }
+
+    /// A turn that ends in the chat being read is read already. Reading takes
+    /// looking, so a window behind another reads nothing until it comes back.
     pub fn see_open(&mut self) {
-        let shown = !matches!(self.nav.page, Page::NewTask | Page::NewBot) && self.cover() != Some(Cover::Instead);
-        let Some(id) = self.nav.session.clone() else { return };
-        if shown && self.window.get().focused {
-            self.mark_seen(&id);
+        if !self.window.get().focused {
+            return;
+        }
+        if let Some(id) = self.on_screen().map(str::to_string) {
+            self.mark_read(&id);
         }
     }
 
@@ -637,14 +691,14 @@ impl App {
     fn see_hidden(&mut self, name: &str, payload: &Value) {
         let id = payload["sessionId"].as_str().unwrap_or_default();
         if name == "session_status" && self.store.session(id).is_some_and(|i| i.hidden) {
-            self.mark_seen(id);
+            self.mark_read(id);
         }
     }
 
-    fn mark_seen(&mut self, id: &str) {
-        if self.store.seen(id) {
-            self.send("mark_session_read", json!({ "sessionId": id, "read": true }));
-        }
+    pub(crate) fn frame(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let parts = self.parts;
+        // Not `any`: every part's clock runs, whichever asks for a redraw.
+        parts.iter().fold(false, |redraw, p| p.frame(clock, self, tx) | redraw)
     }
 
     /// Tells every part that pull requests were read again.
@@ -732,6 +786,18 @@ mod tests {
     fn asks(app: &App) -> Vec<String> {
         let transcript = app.transcript("s").expect("an open chat");
         transcript.asks.iter().map(|a| a.id.clone()).collect()
+    }
+
+    #[test]
+    fn a_page_over_a_task_leaves_it_on_screen_and_a_new_task_does_not() {
+        let mut app = App::bare();
+        app.open("s");
+        app.act(Action::Go(Page::Issues), &mut Tx::default());
+        assert_eq!(app.on_screen(), Some("s"));
+        app.act(Action::Go(Page::NewTask), &mut Tx::default());
+        assert_eq!(app.on_screen(), None);
+        app.act(Action::Go(Page::Issues), &mut Tx::default());
+        assert_eq!(app.on_screen(), None);
     }
 
     #[test]

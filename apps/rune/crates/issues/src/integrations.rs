@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use dray_core::issues::IssueTracker;
 use serde_json::{Value, json};
-use ui_base::error_text;
+use ui_base::{Action, error_text};
 
 use crate::flow::{Flow, Then};
 use crate::issue::tracker_of;
@@ -83,14 +83,15 @@ impl Flow<'_> {
         });
     }
 
-    /// Draws an answer. The plugins go in with it, so whatever it draws can
-    /// already ask one its name.
+    /// Draws an answer, and says so to parts that hold something by it. The
+    /// plugins go in with it, so whatever it draws can already ask one its name.
     pub(crate) fn set_view(&mut self, view: IntegrationsView) {
         self.data.plugins.0 = Some(view.plugins.clone());
         let reading = view.gitlab_reading;
         let mine = self.data.tick();
         let trackers = &mut self.data.trackers;
         (trackers.view, trackers.failed, trackers.drawn_at) = (Some(view), None, mine);
+        self.tell(|app, tx| app.act(Action::TrackersRead, tx));
         if reading {
             self.wait(GITLAB_AGAIN, move |flow| {
                 if flow.data.trackers.drawn_at == mine {
@@ -102,6 +103,10 @@ impl Flow<'_> {
 
     /// Reads what is connected.
     pub fn read_trackers(&mut self) {
+        self.read_trackers_then(Box::new(|_, ()| {}));
+    }
+
+    fn read_trackers_then(&mut self, done: Then<()>) {
         let at = self.data.trackers.writes;
         self.data.trackers.reads += 1;
         let mine = self.data.trackers.reads;
@@ -120,6 +125,7 @@ impl Flow<'_> {
                     }
                 }
             }
+            done(flow, ());
         };
         self.get_integrations(Box::new(move |flow, view| match view {
             // Before it is drawn, or a reader of GitHub issues met the first screen.
@@ -135,9 +141,9 @@ impl Flow<'_> {
     }
 
     /// A tracker plugin came or went behind the app.
-    pub fn trackers_moved(&mut self) {
+    pub fn trackers_moved(&mut self, done: Then<()>) {
         self.data.forget();
-        self.read_trackers();
+        self.read_trackers_then(done);
     }
 
     /// Asks again whether a tracker's CLI is there and signed in, after the

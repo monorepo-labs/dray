@@ -445,7 +445,21 @@ fn a_filed_issue_has_every_list_read_again() {
     let call = bench.next("create_issue");
     assert_eq!(call.args["tracker"], "linear");
     bench.ok(call, json!(issue(2)));
-    assert_eq!(made.try_recv().unwrap().unwrap().identifier, "DRA-2");
+    assert_eq!(made.try_recv().unwrap().unwrap().unwrap().identifier, "DRA-2");
     bench.listed(&[issue(1), issue(2)]);
     assert_eq!(bench.names(), ["DRA-1", "DRA-2"]);
+}
+
+/// Not among React's, which hands on whatever came back.
+#[test]
+fn an_issue_filed_with_an_answer_nobody_can_read_was_still_filed() {
+    let mut bench = Bench::page("linear");
+    bench.listed(&[issue(1)]);
+    let (send, made) = channel();
+    let new = NewIssue::default();
+    bench.act(|flow| flow.create_issue(IssueTracker::Linear, &new, Box::new(move |_, r| drop(send.send(r)))));
+    let call = bench.next("create_issue");
+    bench.ok(call, json!({ "id": 7 }));
+    assert_eq!(made.try_recv().unwrap(), Ok(None));
+    bench.listed(&[issue(1), issue(2)]);
 }

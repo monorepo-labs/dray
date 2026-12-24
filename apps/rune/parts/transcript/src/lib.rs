@@ -1,39 +1,91 @@
 //! The chat: what was asked, what was said, and what is being said now
-//! (`components/chat/Transcript.tsx`).
+//! (`components/chat/Transcript.tsx`, `TurnBlock.tsx`).
 //!
-//! A flat first version: every row, in order, paged and stuck to the bottom.
-//! Folds, bubbles' own marks, thoughts, queued prompts and the waiting
-//! words are still to do (PARTS.md, "transcript").
+//! `rows` decides which lines there are, `live` is the window over a running
+//! turn, `said` the reader's own words and `note` everything else. Tool calls
+//! are the `tools` part's, cards the `cards` part's.
+//! `scroll` keeps the reader's place, and `skeleton` stands in for a chat whose
+//! server is away.
+
+mod live;
+mod note;
+mod rows;
+mod said;
+mod scroll;
+mod skeleton;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::Duration;
 
-use rune::{El, GrowthSpec, ScrollSpec, col, memo, row, text};
+use rune::growth::edge::NO_MASK;
+use rune::{El, GrowthSpec, KeyEvent, ScrollSpec, Spring, Transition, Tx, col, row, text};
+use serde_json::Value;
 use ui_base::dray_core::events::{AgentEventPayload as P, BlockType};
-use ui_base::store::Load;
-use ui_base::theme::Theme;
-use ui_base::{App, Part, Place, View, faces, kit, shell::COLUMN, type_};
-use ui_turns::{Event, Item, Transcript as Turns, draws_failure, secret_card, tools};
+use ui_base::dray_core::harness::Harness;
+use ui_base::dray_core::store::SessionStatus;
+use ui_base::store::{Chat, Link, Load};
+use ui_base::{App, Page, PanelTab, Part, Place, Shortcut, View, kit, pressed, shell::COLUMN, type_};
+use ui_turns::{Event, Item, Transcript as Turns, secret_card, tools};
+
+use rows::{GAP, Line, Row, TURN_GAP, fold_key};
 
 pub struct Transcript;
 
-/// One line of the list: where to find it in the transcript.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Row {
-    Prompt(usize),
-    Work(usize, usize),
-    Card(usize, usize),
-    Failed(usize),
-}
-
-/// The list last worked out, for the transcript it came from.
+/// What the reader opened, and what was measured or counted along the way.
 #[derive(Default)]
 struct State {
-    rows: RefCell<Option<Rows>>,
+    /// Folds by turn and stretch, open or shut.
+    folds: HashMap<String, bool>,
+    folded: u64,
+    /// Thoughts and long prompts shown whole, by event.
+    opened: HashSet<String>,
+    scroll: scroll::Scroll,
+    cards: Cards,
+    heights: HashMap<String, f32>,
+    slides: HashMap<String, live::Slide>,
+    waits: HashMap<String, Wait>,
+    lines: RefCell<Option<Lines>>,
 }
 
-type Rows = (Rc<Turns>, Rc<Vec<Row>>);
+/// How long an answered card holds its place. The next one is an event of its
+/// own, so taking this one away at once drops the chat a card's height and lifts
+/// it straight back.
+const CARD_EXIT: Duration = Duration::from_millis(500);
+
+/// The cards last open in the chat on screen, and which exit is under way.
+#[derive(Default)]
+struct Cards {
+    of: Option<(String, Rc<Turns>)>,
+    leaving: bool,
+    exits: u64,
+}
+
+/// The list last worked out, for the transcript and the folds it came from.
+type Lines = (Rc<Turns>, u64, Rc<Vec<Line>>);
+
+/// The working line of one chat: whether it was up when last looked at, and how
+/// many came before it, which picks its word.
+#[derive(Clone, Copy, Default)]
+struct Wait {
+    up: bool,
+    before: u64,
+}
+
+impl State {
+    fn fold(&mut self, key: &str, open: bool) {
+        self.folds.insert(key.into(), open);
+        self.folded += 1;
+    }
+
+    fn toggle(&mut self, id: &str) {
+        if !self.opened.remove(id) {
+            self.opened.insert(id.into());
+        }
+    }
+}
 
 impl Part for Transcript {
     fn id(&self) -> &'static str {
@@ -45,56 +97,218 @@ impl Part for Transcript {
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
-        let Place::View(View::Chat, id) = place else {
-            return None;
+        match place {
+            Place::View(View::Chat, id) => Some(chat(app, id)),
+            // One of a run's own, in its transcript.
+            Place::Work(_, _, Item::Event(event)) => words(app, event),
+            _ => None,
+        }
+    }
+
+    fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        if (app.nav.page, app.nav.view) != (Page::Task, View::Chat) {
+            return false;
+        }
+        let Some(id) = app.nav.session.clone() else {
+            return false;
         };
-        Some(chat(app, id))
+        if pressed(app, Shortcut::ChatBottom, key, tx) {
+            scroll::to_end(app, &id, tx);
+            return true;
+        }
+        // The chord is the button's: where there is none, it is somebody else's.
+        if !pressed(app, Shortcut::QueueSend, key, tx)
+            || !said::sends_now(app, &id)
+            || said::queued(app, &id).is_empty()
+        {
+            return false;
+        }
+        said::send_now(app, &id);
+        true
+    }
+
+    fn event(&self, _: &str, _: &Value, app: &mut App, _: &mut Tx) {
+        hold_cards(app);
+        count_waits(app);
     }
 }
 
-/// Every row the transcript draws, unfolded.
-fn rows(app: &App, turns: &Rc<Turns>) -> Rc<Vec<Row>> {
-    let mut held = app.part::<State>().expect("made in init").rows.borrow_mut();
-    if let Some((of, rows)) = &*held
-        && Rc::ptr_eq(of, turns)
-    {
-        return rows.clone();
-    }
-    let rows = Rc::new(listed(turns));
-    *held = Some((turns.clone(), rows.clone()));
-    rows
+/// Counts the waits of the chat on screen as each ends, so the next draws a
+/// word of its own and none changes its word midway.
+fn count_waits(app: &mut App) {
+    let Some(id) = app.nav.session.clone() else { return };
+    let (Some(turns), Some(chat)) = (app.transcript(&id), app.store.chats.get(&id)) else {
+        return;
+    };
+    let up = tails(app, &id, chat, &turns, &asked(app, &id, &turns)).contains(&Tail::Working);
+    let wait = app.part_mut::<State>().waits.entry(id).or_default();
+    wait.before += u64::from(wait.up && !up);
+    wait.up = up;
 }
 
-/// A card keeps its place against queued prompts: it draws ahead of the first
-/// one typed after it.
-fn listed(turns: &Turns) -> Vec<Row> {
-    let mut rows = Vec::new();
-    for (t, turn) in turns.turns.iter().enumerate() {
-        rows.extend(turn.prompt.as_ref().map(|_| Row::Prompt(t)));
-        let mut cards = (0..turn.cards.len()).peekable();
-        for (i, item) in turn.work.iter().enumerate().filter(|(_, i)| i.draws()) {
-            if item.is_prompt() {
-                let typed = item.events()[0].seq;
-                while let Some(c) = cards.next_if(|c| turn.cards[*c].seq < typed) {
-                    rows.push(Row::Card(t, c));
-                }
+/// Keeps the open cards of the chat on screen, for a beat after the last is answered.
+fn hold_cards(app: &mut App) {
+    let Some(id) = app.nav.session.clone() else { return };
+    let Some(turns) = app.transcript(&id) else { return };
+    let cards = &mut app.part_mut::<State>().cards;
+    if !turns.asks.is_empty() {
+        cards.of = Some((id, turns));
+        cards.leaving = false;
+    } else if cards.of.as_ref().is_some_and(|(of, _)| *of != id) {
+        cards.of = None;
+    } else if cards.of.is_some() && !cards.leaving {
+        cards.leaving = true;
+        cards.exits += 1;
+        let exit = cards.exits;
+        app.after(CARD_EXIT, move |app, _| {
+            let cards = &mut app.part_mut::<State>().cards;
+            if cards.leaving && cards.exits == exit {
+                cards.of = None;
             }
-            rows.push(Row::Work(t, i));
-        }
-        rows.extend(cards.map(|c| Row::Card(t, c)));
-        if turn.completed.as_ref().is_some_and(draws_failure) {
-            rows.push(Row::Failed(t));
-        }
+        });
     }
-    rows
 }
 
-fn key(turns: &Turns, row: Row) -> String {
+/// The transcript whose cards are drawn: this one, or the one just answered.
+fn asked(app: &App, id: &str, turns: &Rc<Turns>) -> Rc<Turns> {
+    let held = app.part::<State>().and_then(|s| s.cards.of.as_ref());
+    match held {
+        Some((of, held)) if of == id && turns.asks.is_empty() => held.clone(),
+        _ => turns.clone(),
+    }
+}
+
+/// What follows the turns, top to bottom.
+#[derive(Clone, Copy, PartialEq)]
+enum Tail {
+    Preview,
+    Working,
+    Ask(usize),
+    Queued,
+    Tasks,
+    Compacting,
+    Retry,
+}
+
+impl Tail {
+    fn gap(self) -> f32 {
+        // The first two sit where the event they stand for will.
+        if matches!(self, Tail::Preview | Tail::Working) {
+            GAP
+        } else {
+            TURN_GAP
+        }
+    }
+
+    fn key(self, asked: &Turns) -> Cow<'static, str> {
+        match self {
+            Tail::Preview => "tail/preview".into(),
+            Tail::Working => "tail/working".into(),
+            Tail::Ask(i) => format!("tail/ask/{}", asked.asks[i].id).into(),
+            Tail::Queued => "tail/queued".into(),
+            Tail::Tasks => "tail/tasks".into(),
+            Tail::Compacting => "tail/compacting".into(),
+            Tail::Retry => "tail/retry".into(),
+        }
+    }
+}
+
+fn tails(app: &App, id: &str, chat: &Chat, turns: &Turns, asked: &Turns) -> Vec<Tail> {
+    let busy = app.store.status_of(id) == SessionStatus::InProgress;
+    let running = turns.turns.last().is_some_and(|t| t.completed.is_none());
+    // Secrets asked for together share the first one's card.
+    let asks = asked.asks.iter().enumerate();
+    let asks: Vec<usize> = asks
+        .filter(|(_, a)| !secret_card(&asked.asks, a).is_empty())
+        .map(|(i, _)| i)
+        .collect();
+    let compacting = busy && note::is_compacting(&chat.events);
+    let retrying = busy && note::retrying(chat).is_some();
+    let preview = chat.streaming.as_ref().is_some_and(|s| match &s.kind {
+        BlockType::ToolUse { name, .. } => !name.is_empty(),
+        _ => !s.text.trim().is_empty(),
+    });
+    // fx says it is working for as long as it writes.
+    let rides = app.store.session(id).is_some_and(|s| s.harness == Harness::Fx);
+    let waits = app.store.working.contains_key(id);
+    let working = busy && waits && !compacting && !retrying && asks.is_empty() && running && (!preview || rides);
+    let mut tails = Vec::new();
+    let mut add = |shown: bool, tail| tails.extend(shown.then_some(tail));
+    add(preview && running, Tail::Preview);
+    add(working, Tail::Working);
+    asks.into_iter().for_each(|i| add(true, Tail::Ask(i)));
+    add(!said::queued(app, id).is_empty(), Tail::Queued);
+    add(app.store.tasks.get(id).is_some_and(|t| !t.is_empty()), Tail::Tasks);
+    add(compacting, Tail::Compacting);
+    add(retrying, Tail::Retry);
+    tails
+}
+
+fn draw_tail(app: &App, id: &str, asked: &Turns, tail: Tail) -> Option<El> {
+    let chat = app.store.chats.get(id)?;
+    let state = app.part::<State>()?;
+    match tail {
+        Tail::Preview => preview(app, id, chat),
+        Tail::Working => {
+            let before = state.waits.get(id).map_or(0, |w| w.before);
+            let tokens = app.store.working.get(id).copied().unwrap_or(0);
+            Some(note::working(app, id, before, tokens))
+        }
+        Tail::Ask(i) => app.draw(Place::Ask(asked.asks.get(i)?)),
+        Tail::Queued => Some(said::waiting(app, id, &said::queued(app, id))),
+        Tail::Tasks => {
+            // A bot's tasks have a tab of their own; anyone else's are under More.
+            let bot = app
+                .store
+                .session(id)
+                .is_some_and(|s| app.store.bot_at(&s.cwd).is_some());
+            let tab = if bot { PanelTab::Tasks } else { PanelTab::More };
+            Some(note::tasks(app, app.store.tasks.get(id)?.len(), tab))
+        }
+        Tail::Compacting => Some(note::compacting(app)),
+        Tail::Retry => Some(note::retry(app, &note::retrying(chat)?)),
+    }
+}
+
+/// The block being written now.
+fn preview(app: &App, id: &str, chat: &Chat) -> Option<El> {
+    let block = chat.streaming.as_ref()?;
+    let key = format!("live/{id}");
+    match &block.kind {
+        BlockType::Text => Some(ui_markdown::reply(app.look(), key, block.text.clone(), true)),
+        BlockType::Thinking => {
+            // By block, or one the reader opened would open every one after it.
+            let key = format!("{key}/{}/{}", block.block.message_id, block.block.index);
+            note::thought(app, &key, &block.text, false, true)
+        }
+        BlockType::ToolUse { name, .. } => app.draw(Place::LiveCall(name, &block.text)),
+    }
+}
+
+/// Every line, worked out again only when the transcript or a fold moved.
+fn lines(app: &App, turns: &Rc<Turns>) -> Rc<Vec<Line>> {
+    let state = app.part::<State>().expect("made in init");
+    let mut held = state.lines.borrow_mut();
+    if let Some((of, folded, lines)) = &*held
+        && Rc::ptr_eq(of, turns)
+        && *folded == state.folded
+    {
+        return lines.clone();
+    }
+    let lines = Rc::new(rows::lines(turns, &state.folds));
+    *held = Some((turns.clone(), state.folded, lines.clone()));
+    lines
+}
+
+fn key(turns: &Turns, row: &Row) -> String {
     match row {
-        Row::Prompt(t) => turns.turns[t].key.clone(),
-        Row::Work(t, i) => turns.turns[t].work[i].key().into(),
-        Row::Card(t, i) => turns.turns[t].cards[i].id.clone(),
-        Row::Failed(t) => format!("{}/failed", turns.turns[t].key),
+        Row::Prompt(t) => format!("{}/prompt", turns.turns[*t].key),
+        Row::Fold { turn, stretch, .. } => format!("{}/fold", fold_key(&turns.turns[*turn], *stretch)),
+        Row::Live { turn, stretch, .. } => format!("{}/live", fold_key(&turns.turns[*turn], *stretch)),
+        Row::Work(t, i) => turns.turns[*t].work[*i].key().into(),
+        Row::Card(t, i) => turns.turns[*t].cards[*i].id.clone(),
+        Row::Final(t) => format!("{}/final", turns.turns[*t].key),
+        Row::Failed(t) => format!("{}/failed", turns.turns[*t].key),
     }
 }
 
@@ -105,110 +319,131 @@ fn chat(app: &App, id: &str) -> El {
         return blank();
     };
     match &chat.load {
-        Load::Loading => return blank().child(kit::spinner(16.0, look.c.muted_foreground)),
-        Load::Failed(why) => return blank().child(kit::empty(look, why.clone())),
         Load::Ready => {}
+        // Read again once the link is back.
+        _ if app.store.link != Link::Up => return skeleton::skeleton(look, false),
+        Load::Loading => return blank(),
+        Load::Failed(why) => return blank().child(kit::empty(look, why.clone())),
     }
     let Some(turns) = app.transcript(id) else {
         return blank();
     };
-    let rows = rows(app, &turns);
-    let count = rows.len();
-    // Secrets asked for together share the first one's card.
-    let leads = |a: &&Event| !secret_card(&turns.asks, a).is_empty();
-    let asks: Rc<Vec<Event>> = Rc::new(turns.asks.iter().filter(leads).cloned().collect());
-    let (keys, of) = ((turns.clone(), rows.clone(), asks.clone()), id.to_string());
-    let older = id.to_string();
-    // The rows, then what is live: the block being written, the wait, the open cards.
-    let list = col().key("rows").w_full().growth(GrowthSpec::default()).virtual_rows(
-        count + 1 + asks.len(),
+    let lines = lines(app, &turns);
+    let asked = asked(app, id, &turns);
+    let tails = Rc::new(tails(app, id, chat, &turns, &asked));
+    let count = lines.len();
+    let keys = (turns.clone(), lines.clone(), tails.clone(), asked.clone());
+    let of = id.to_string();
+    // Rows take their height at once, as a page does: what slides is `live`'s own.
+    let growth = GrowthSpec {
+        spring: Spring::NONE,
+        edge: NO_MASK,
+    };
+    let list = col().key("rows").w_full().growth(growth).virtual_rows(
+        count + tails.len(),
         80.0,
         move |_: &App, i| match keys.1.get(i) {
-            Some(row) => Cow::Owned(key(&keys.0, *row)),
-            None if i == count => Cow::Borrowed("live"),
-            None => Cow::Owned(format!("ask/{}", keys.2[i - count - 1].id)),
+            Some(line) => Cow::Owned(key(&keys.0, &line.row)),
+            None => keys.2[i - count].key(&keys.3),
         },
-        move |app: &App, i| {
-            let drawn = match rows.get(i) {
-                Some(row) => draw(app, &of, &turns, *row),
-                None if i == count => live(app, &of),
-                None => app.draw(Place::Ask(&asks[i - count - 1])).unwrap_or_else(rune::el),
-            };
-            column(drawn)
+        move |app: &App, i| match lines.get(i) {
+            Some(line) => column(line.gap, draw(app, &of, &turns, &line.row)),
+            None => {
+                let tail = tails[i - count];
+                let drawn = draw_tail(app, &of, &asked, tail).unwrap_or_else(rune::el);
+                column(if i == 0 { 0.0 } else { tail.gap() }, drawn)
+            }
         },
     );
-    col()
-        .key(format!("chat/{id}"))
+    let (mounted, moved) = (id.to_string(), id.to_string());
+    let gutter = app.part::<State>().map_or(0.0, |s| s.scroll.gutter());
+    let scroller = col()
+        .key(scroll::key(id))
         .scroll(ScrollSpec::stick_bottom())
         .w_full()
         .h_full()
         .min_h(0.0)
-        .py(18.0)
+        .py(24.0)
+        .pr(gutter)
         .child(list)
-        .on_near_top(800.0, move |app: &mut App, near| {
-            if near {
-                app.read_older(&older);
-            }
+        .on_mount(move |app: &mut App, tx: &mut Tx| {
+            scroll::shown(app, &mounted, tx);
+            hold_cards(app);
         })
+        .on_layout_tx(|app: &mut App, [_, _, w, _], tx: &mut Tx| {
+            let scroll = &mut app.part_mut::<State>().scroll;
+            if scroll.width == w {
+                tx.live_only();
+            }
+            scroll.width = w;
+        })
+        .on_scroll_offset_state(move |app: &mut App, pos, tx| scroll::moved(app, &moved, pos, tx));
+    col()
+        .key(format!("pane-{id}"))
+        // Rune eases what appears, goes or moves. A page does none of it: not for
+        // a row, not for another chat. What does move here asks to.
+        .transition(Transition::none())
+        .instant_changes()
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(look.scroll_bar().fill_viewport(scroller))
+        .children(scroll::button(app, id))
 }
 
-/// One row, centred in the reading column with half the gap on each side of it.
-fn column(e: El) -> El {
+/// The reading column's width in the pane as it is now.
+fn column_width(app: &App) -> f32 {
+    app.part::<State>().map_or(COLUMN - 48.0, |s| s.scroll.column())
+}
+
+/// One row, centred in the reading column under its gap.
+fn column(gap: f32, e: El) -> El {
     row()
         .w_full()
         .justify_center()
         .px(24.0)
-        .py(6.0)
-        .child(col().w_full().max_w(COLUMN).child(e))
+        .pt(gap)
+        .transition(Transition::none())
+        .child(col().w_full().max_w(COLUMN - 48.0).child(e))
 }
 
-fn draw(app: &App, session: &str, turns: &Turns, drawn: Row) -> El {
-    let look = app.look();
-    match drawn {
-        Row::Prompt(t) => turns.turns[t]
-            .prompt
-            .as_ref()
-            .map_or_else(rune::el, |e| prompt(look, e)),
-        Row::Work(t, i) => work(app, session, turns, &turns.turns[t].work[i]),
-        Row::Card(t, i) => {
-            let card = &turns.turns[t].cards[i];
-            app.draw(Place::Row(session, card)).unwrap_or_else(rune::el)
+fn draw(app: &App, session: &str, turns: &Turns, line: &Row) -> El {
+    let drawn = match line {
+        Row::Prompt(t) => turns.turns[*t].prompt.as_ref().map(|e| said::prompt(app, e)),
+        Row::Fold {
+            turn,
+            stretch,
+            label,
+            open,
+        } => Some(note::fold(app, &fold_key(&turns.turns[*turn], *stretch), label, *open)),
+        Row::Work(t, i) => Some(work(app, session, turns, &turns.turns[*t].work[*i])),
+        Row::Live { turn, stretch, items } => {
+            let turn = &turns.turns[*turn];
+            let of = |item: &Item| work(app, session, turns, item);
+            Some(live::live(
+                app,
+                &turn.work[items.clone()],
+                &fold_key(turn, *stretch),
+                of,
+            ))
         }
-        Row::Failed(t) => {
-            let why = turns.turns[t].completed.as_ref().and_then(|e| match &e.payload {
-                P::TurnCompleted { final_text, .. } => final_text.clone().filter(|t| !t.trim().is_empty()),
-                _ => None,
-            });
-            text(why.unwrap_or_else(|| "Turn failed".into()))
-                .font(type_::UI)
-                .color(look.c.destructive)
-                .wrap()
+        Row::Card(t, i) => app.draw(Place::Row(session, &turns.turns[*t].cards[*i])),
+        Row::Final(t) => {
+            let turn = &turns.turns[*t];
+            let said = turn.final_text.as_deref();
+            said.map(|said| note::reply(app, format!("{}/final", turn.key), said))
         }
-    }
-}
-
-fn prompt(look: &Theme, event: &Event) -> El {
-    let P::UserMessage { text: said, .. } = &event.payload else {
-        return rune::el();
+        Row::Failed(t) => turns.turns[*t].completed.as_ref().map(|e| note::failed(app, e)),
     };
-    let words = text(said.clone())
-        .font(type_::CHAT)
-        .color(look.bubble("color").unwrap_or(look.c.foreground))
-        .wrap()
-        .selectable(true);
-    let bubble = kit::shadows(col(), look.shadow("--shadow-surface"))
-        .max_w(COLUMN * 0.85)
-        .px(12.0)
-        .py(8.0)
-        .radius(12.0)
-        .fill(look.bubble("background").unwrap_or(look.c.card))
-        .child(words);
-    row().w_full().justify_end().child(bubble)
+    drawn.unwrap_or_else(rune::el)
 }
 
+/// One item of a turn's work.
 fn work(app: &App, session: &str, turns: &Turns, item: &Item) -> El {
-    let look = app.look();
-    let quiet = |s: String| text(s).font(type_::TOOL).color(look.c.muted_foreground).truncate();
+    let quiet = |s: String| {
+        let c = app.look().c.muted_foreground;
+        text(s).font(type_::CHAT).color(c).truncate()
+    };
     let pending = item
         .events()
         .iter()
@@ -220,80 +455,99 @@ fn work(app: &App, session: &str, turns: &Turns, item: &Item) -> El {
             return drawn.unwrap_or_else(|| quiet(tools::group_label(&g.name, g.targets, pending)));
         }
     };
-    match &event.payload {
-        P::UserMessage { .. } => prompt(look, event),
-        // A committed reply never changes, so its Markdown is laid out once.
-        P::AssistantText { text, .. } => memo(event.id.as_str(), look.version(), || {
-            ui_markdown::reply(look, event.id.clone(), text.clone(), false)
-        }),
-        P::Reasoning { .. } => quiet("Thought".into()).font(type_::UI),
+    let drawn = match &event.payload {
         P::ToolCallStarted {
             name,
             tool_type,
             input,
             title,
             ..
-        } => app.draw(Place::Work(session, turns, item)).unwrap_or_else(|| {
+        } => app.draw(Place::Work(session, turns, item)).or_else(|| {
             let of = title.clone().or_else(|| tools::summary(name, *tool_type, input));
-            quiet(format!("{} {}", tools::label(name, pending), of.unwrap_or_default()))
+            let words = format!("{} {}", tools::label(name, pending), of.unwrap_or_default());
+            Some(quiet(words))
         }),
-        _ => app.draw(Place::Row(session, event)).unwrap_or_else(rune::el),
-    }
-}
-
-/// The block being written now, or that the agent is thinking.
-fn live(app: &App, id: &str) -> El {
-    let look = app.look();
-    let Some(chat) = app.store.chats.get(id) else {
-        return rune::el();
+        _ => words(app, event)
+            .or_else(|| app.draw(Place::Work(session, turns, item)))
+            .or_else(|| app.draw(Place::Row(session, event))),
     };
-    match &chat.streaming {
-        Some(s) if matches!(s.kind, BlockType::Text) => {
-            ui_markdown::reply(look, format!("live/{id}"), s.text.clone(), true)
-        }
-        Some(_) => working(app),
-        None if chat.waiting => working(app),
-        None => rune::el(),
-    }
+    drawn.unwrap_or_else(rune::el)
 }
 
-fn working(app: &App) -> El {
-    let look = app.look();
-    let word = text("Working").font(type_::UI).color(look.c.muted_foreground);
-    row().gap(8.0).items_center().child(faces::orb(look, 20.0)).child(word)
+/// A prompt, a reply, a thought or a notice. `None` for anything else.
+fn words(app: &App, event: &Event) -> Option<El> {
+    match &event.payload {
+        P::UserMessage { .. } => Some(said::prompt(app, event)),
+        P::AssistantText { text, .. } => Some(note::reply(app, event.id.clone(), text)),
+        P::Reasoning { text, encrypted, .. } => {
+            let thought = note::thought(app, &event.id, text, *encrypted, false);
+            Some(thought.unwrap_or_else(rune::el))
+        }
+        _ => note::line(app, event),
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
     use serde_json::json;
-    use ui_base::store::fixture::event_json;
+    use ui_base::store::fixture::{event_json, session_json};
 
     use super::*;
 
-    fn read(event: serde_json::Value) -> Event {
-        std::sync::Arc::new(serde_json::from_value(event).expect("an event"))
+    /// A chat whose turn runs, and what the server says next.
+    fn running() -> (App, impl FnMut(&mut App, &str, Value)) {
+        let mut app = App::bare();
+        let at = "2026-01-01T00:00:00Z";
+        app.store.land_sessions(json!([session_json(
+            "s",
+            "One",
+            at,
+            json!({ "status": "in_progress" })
+        )]));
+        let mut item = session_json("s", "One", at, json!({ "status": "in_progress" }));
+        item["events"] = json!([]);
+        item["olderBefore"] = Value::Null;
+        app.store.open("s");
+        app.store.land_transcript("s", Ok(item));
+        app.nav.session = Some("s".into());
+        app.part_mut::<State>();
+        let mut seq = 0;
+        let hear = move |app: &mut App, kind: &str, more: Value| {
+            seq += 1;
+            let mut payload = json!({ "type": kind });
+            payload
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            app.store
+                .event("agent_event", &event_json("s", &format!("e{seq}"), seq, payload));
+            count_waits(app);
+        };
+        (app, hear)
+    }
+
+    fn block(kind: &str) -> Value {
+        json!({ "delta": "block_start", "block": { "messageId": "m", "index": 0 }, "blockType": { "type": kind } })
     }
 
     #[test]
-    fn a_card_draws_ahead_of_the_prompts_queued_after_it() {
-        let log = [
-            json!({ "type": "user_message", "text": "go" }),
-            json!({ "type": "secret_requested", "requestId": "r", "name": "TOKEN", "reason": "to push" }),
-            json!({ "type": "secret_answered", "requestId": "r", "name": "TOKEN", "outcome": "saved" }),
-            json!({ "type": "user_message", "text": "and this", "queued": true }),
-            json!({ "type": "assistant_text", "text": "Done." }),
-        ];
-        let log = log.into_iter().enumerate();
-        let log: Vec<Event> = log
-            .map(|(i, p)| read(event_json("s", &format!("e{i}"), i as u64, p)))
-            .collect();
-        let turns = Turns::build(&log, true, &HashSet::new());
-        assert_eq!(turns.turns[0].cards.len(), 1);
-        assert_eq!(
-            listed(&turns),
-            [Row::Prompt(0), Row::Card(0, 0), Row::Work(0, 1), Row::Work(0, 2)]
+    fn a_wait_keeps_its_word_and_the_next_draws_another() {
+        let (mut app, mut hear) = running();
+        let before = |app: &App| app.part::<State>().unwrap().waits["s"].before;
+        hear(&mut app, "user_message", json!({ "text": "go" }));
+        hear(&mut app, "turn_started", json!({}));
+        hear(&mut app, "model_request_started", json!({}));
+        hear(&mut app, "background_tasks_changed", json!({ "tasks": [] }));
+        hear(&mut app, "delta", block("thinking"));
+        assert!(app.part::<State>().unwrap().waits["s"].up);
+        assert_eq!(before(&app), 0, "one wait all along");
+        hear(&mut app, "delta", block("text"));
+        hear(
+            &mut app,
+            "assistant_text",
+            json!({ "text": "Hi.", "block": { "messageId": "m", "index": 0 } }),
         );
+        hear(&mut app, "model_request_started", json!({}));
+        assert_eq!(before(&app), 1);
     }
 }

@@ -6,8 +6,8 @@ use rune::{El, Side, Tx, col, icon, row, text};
 use ui_base::icons::lucide;
 use ui_base::kit::{At, Button, Entry, Item, Menu, Variant};
 use ui_base::{Action, App, fade, type_};
+use ui_issues::{Issues, OnIssues, account_line, page_tracker, set_issue_tracker, tracker_id};
 
-use crate::data::{self, OnIssues, Trackers, account_line, on_page, read_pick};
 use crate::mark::mark;
 
 const KEY: &str = "tracker-switch";
@@ -15,22 +15,22 @@ const KEY: &str = "tracker-switch";
 /// `None` while no tracker is on the page, whose place is the first screen's.
 pub fn draw(app: &App) -> Option<El> {
     let look = app.look();
-    let trackers = app.part::<Trackers>()?;
-    let rows = trackers.on_issues();
-    let value = &on_page(&read_pick(&app.prefs, trackers.view.as_ref()), &rows)?.id;
+    let issues = ui_issues::data(app);
+    let value = page_tracker(app)?.id;
     let open = app.menu(KEY);
     if let Some(open) = open {
-        let mut entries: Vec<Entry<App>> = rows.iter().map(|r| entry(app, trackers, r, r.id == *value)).collect();
+        let rows = issues.trackers().on_issues();
+        let mut entries: Vec<Entry<App>> = rows.iter().map(|r| entry(app, issues, r, r.id == value)).collect();
         entries.push(add(app).into());
         let menu = Menu::new(KEY, open.at.clone(), entries).width(288.0);
         app.float(|layer| menu.build(look, layer, |app: &mut App, _| app.menu = None));
     }
-    let name = trackers.name(value);
+    let name = issues.plugins().name(value);
     let ink = look.c.foreground;
     let button = Button::new(KEY)
         .name(format!("Tracker: {name}"))
         .label(name)
-        .leading(mark(app, value, None, |e| e.color(ink)))
+        .leading(mark(app, tracker_id(value), None, |e| e.color(ink)))
         .trailing(icon(&lucide::CHEVRON_DOWN, 14.0).color(fade(ink, 0.6)))
         .variant(Variant::Ghost)
         .menu_open(open.is_some())
@@ -40,13 +40,13 @@ pub fn draw(app: &App) -> Option<El> {
     Some(button.on_press(|app: &mut App| app.open_menu(KEY, At::Key(KEY.into(), Side::Bottom))))
 }
 
-fn entry(app: &App, trackers: &Trackers, tracker: &OnIssues, on: bool) -> Entry<App> {
+fn entry(app: &App, issues: &Issues, tracker: &OnIssues, on: bool) -> Entry<App> {
     let look = app.look();
     let (ink, lit) = (look.var("--popover-foreground"), look.var("--accent-foreground"));
-    let id = tracker.id.clone();
-    let name = trackers.name(&id);
+    let id = tracker.id;
+    let name = issues.plugins().name(id);
     let small = |words: String, ink| text(words).font(type_::XS).color(ink).group_color(lit);
-    let signed_out = (tracker.account.is_none() && !tracker.reading) || trackers.refused.contains(&id);
+    let signed_out = (tracker.account.is_none() && !tracker.reading) || issues.is_refused(id);
     let line = if signed_out {
         Some(small("Signed out. Connect it again".into(), look.c.destructive))
     } else {
@@ -57,13 +57,7 @@ fn entry(app: &App, trackers: &Trackers, tracker: &OnIssues, on: bool) -> Entry<
         .grow(1.0)
         .shrink()
         .min_w(0.0)
-        .child(
-            text(name.clone())
-                .font(type_::UI)
-                .color(ink)
-                .group_color(lit)
-                .truncate(),
-        )
+        .child(text(name).font(type_::UI).color(ink).group_color(lit).truncate())
         .children(line);
     let check = || row().pin(None, Some(0.0), Some(8.0), Some(0.0)).items_center();
     let drawn = row()
@@ -74,13 +68,13 @@ fn entry(app: &App, trackers: &Trackers, tracker: &OnIssues, on: bool) -> Entry<
         .py(6.0)
         .gap(10.0)
         .items_center()
-        .child(mark(app, &id, None, |e| e.color(ink).group_color(lit)))
+        .child(mark(app, tracker_id(id), None, |e| e.color(ink).group_color(lit)))
         .child(words)
         .children(on.then(|| check().child(icon(&lucide::CHECK, 16.0).color(ink).group_color(lit))));
     Item::new(name)
         .checked(on)
         .drawn(drawn)
-        .on_select(move |app: &mut App, tx: &mut Tx| data::pick(app, &id, tx))
+        .on_select(move |app: &mut App, _: &mut Tx| set_issue_tracker(app, id))
         .into()
 }
 
