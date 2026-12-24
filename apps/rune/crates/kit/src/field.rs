@@ -1,4 +1,5 @@
-use rune::{El, LineCap, Path, Shape, TextEdit, TextStyle, canvas, el, row, text, text_input};
+use rune::{El, LineCap, Path, Shape, TextEdit, TextStyle, canvas, el, icon, row, text, text_input};
+use ui_icons::lucide;
 use ui_theme::{fade, radius, type_};
 
 use crate::{Look, focus_ring};
@@ -95,20 +96,32 @@ pub fn switch(look: &Look, key: &str, name: &str, on: bool) -> El {
     focus_ring(look, track)
 }
 
-/// `kbd.tsx`: one keycap.
+/// `kbd.tsx`: one keycap. Arrows are icons, as `ShortcutKeys` draws them: the
+/// characters sit high in a cap and thin out. Keys folded into one cap come
+/// joined by a thin space.
 pub fn kbd(look: &Look, label: &str) -> El {
+    keycap(look, label, look.c.muted_foreground)
+}
+
+/// [`kbd`] whose label turns `lit` with the hover group it sits in, as a menu's lit row does.
+pub(crate) fn keycap(look: &Look, label: &str, lit: rune::Color) -> El {
+    let ink = look.c.muted_foreground;
+    let key = |key: &str| match key {
+        "\u{2190}" => icon(&lucide::ARROW_LEFT, 12.0).color(ink).group_color(lit),
+        "\u{2191}" => icon(&lucide::ARROW_UP, 12.0).color(ink).group_color(lit),
+        "\u{2192}" => icon(&lucide::ARROW_RIGHT, 12.0).color(ink).group_color(lit),
+        "\u{2193}" => icon(&lucide::ARROW_DOWN, 12.0).color(ink).group_color(lit),
+        _ => text(key).font(type_::medium(type_::XS)).color(ink).group_color(lit),
+    };
     row()
         .h(20.0)
         .min_w(20.0)
         .px(4.0)
+        .gap(4.0)
         .center()
         .radius(radius::SM)
         .fill(look.c.muted)
-        .child(
-            text(label)
-                .font(type_::medium(type_::XS))
-                .color(look.c.muted_foreground),
-        )
+        .children(label.split('\u{2009}').map(key))
 }
 
 /// `spinner.tsx`: a 15% arc on a faint ring, once round in 0.4s.
@@ -124,8 +137,7 @@ pub fn spinner(size: f32, ink: rune::Color) -> El {
         .size(size, size)
     };
     el().size(size, size)
-        .role("status")
-        .label("Loading")
+        .a11y_hidden()
         .child(arc(1.0, fade(ink, 0.2)))
         .child(arc(0.15, ink).looping(rune::LoopSpec::rotation(0.4)))
 }
