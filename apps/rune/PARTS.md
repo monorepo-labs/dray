@@ -13,10 +13,10 @@ Every screen and behaviour of the React app (`apps/desktop/src`), cut into jobs 
 
 | | Jobs | React lines |
 |---|---|---|
-| Wave 1 | 26 | 42,439 |
-| Wave 2 | 38 | 49,731 |
-| Wave 3 | 22 | 22,107 |
-| All | 86 | 114,579 in 532 files |
+| Wave 1 | 26 | 42,525 |
+| Wave 2 | 38 | 49,961 |
+| Wave 3 | 22 | 22,120 |
+| All | 86 | 114,908 in 534 files |
 
 <!-- /totals -->
 
@@ -81,7 +81,7 @@ Files: `App.css` `hooks/useGlass.ts` `hooks/useTheme.ts` `lib/theme.ts` `lib/zoo
 
 ### base
 
-`crates/base` · needs `wire` `store-index` `store-chats` `theme` `kit-controls` · [cases](port/base.md) · 6,946 lines
+`crates/base` · needs `wire` `store-index` `store-chats` `theme` `kit-controls` · [cases](port/base.md) · 6,971 lines
 
 The registry, the root and what `App.tsx` decides. **The skeleton is here.** Left: the crash screen, jump badges, formatters. `App.tsx`'s own jobs are split among the parts by the table in the notes; each owner takes its rows.
 
@@ -181,7 +181,7 @@ Files: `components/chat/CodeView.tsx` `components/chat/DiffView.tsx` `components
 
 ### store-index
 
-`crates/store` (`lib` `order`, new `space` `drafts` `crew`) · needs `wire` · [cases](port/store.md) · 1,412 lines
+`crates/store` (`lib` `order`, new `space` `drafts` `crew`) · needs `wire` · [cases](port/store.md) · 1,442 lines
 
 Sessions, projects, bots, spaces, drafts, crews: the lists and their order. **Sessions, projects, bots and their order work.** Also the index half of `useSessions.ts`: flags, rename, delete, fork, settle.
 
@@ -270,15 +270,15 @@ Files: `components/AgentSignIn.tsx` `components/settings/SignInMethod.tsx` `comp
 
 ### vault
 
-`crates/vault` · needs `kit-controls` `wire` · [cases](port/secrets.md) · 400 lines
+`crates/vault` · needs `kit-controls` `wire` · [cases](port/secrets.md) · 459 lines
 
 The vault's state on each server and its unlock form. **Done.** `Vaults` is a part that listens; `unlock_card` and `unlock_form` are drawn by whoever holds the place (`secrets`, `bot-tasks`, `servers`). Two stand-ins: `src/machines.rs` until `machines` lands, and `seal_from` does not wake a stopped sandbox until `cloud` does.
 
-Files: `components/chat/VaultUnlock.tsx` `lib/serverSecrets.ts` `lib/serverVault.ts`
+Files: `components/chat/VaultUnlock.tsx` `lib/serverSecrets.ts` `lib/serverVault.ts` `lib/vaultWait.ts`
 
 ### cloud
 
-`crates/cloud` · needs `wire` · [cases](port/sandboxes.md) · 1,824 lines
+`crates/cloud` · needs `wire` · [cases](port/sandboxes.md) · 1,796 lines
 
 Which machine a task runs on: Dray Cloud, Boat and the other providers. Data only. **Done**, as `app.cloud`: a view reads it, a handler asks it, `app.wait(…)` hands back what a call answers. Left, and not here: `machines` must feed it the server list (`set_servers`) and answer the app-only commands; `servers.rs` is a stand-in until then.
 
@@ -448,7 +448,7 @@ Files: `components/composer/ProjectSelector.tsx` `components/composer/BranchSele
 
 ### attach-project
 
-`parts/attach-project` · needs `kit-controls` · [cases](port/new-task.md) · 674 lines
+`parts/attach-project` · needs `kit-controls` · [cases](port/new-task.md) · 712 lines
 
 Attaching or cloning a project, switching branch, removing a worktree. **Done.** Another part asks through an `Action`: `AttachProject(server)`, `AskSwitch { branch, dirty, over }`, `DeleteWorktree { session, ask, quiet }`. The answers come back as `PickProject(path)` and `SwitchBranch { branch, stash }`, which `new-task` takes. The popover is up while `app.menu("branch-switch")` is. Costs and the failure's words are `ui_store::worktree`. Left, each waiting on another job: servers in the attach dialog (`machines` fills `servers::Remotes`), the terminal button beside `gh`'s command (`open-with`), and the failure's own card (`notices`).
 
@@ -458,9 +458,11 @@ Files: `components/composer/AttachProjectDialog.tsx` `components/composer/Branch
 
 ### notices
 
-`parts/notices` · needs `kit-controls` `prs` · [cases](port/notices.md) · 1,051 lines
+`parts/notices` · needs `kit-controls` `prs` · [cases](port/notices.md) · 1,049 lines
 
 The notice stack **(one at a time today)**, PR-ready cards, sounds, Boat warnings.
+
+From main (#2512): a card acted on carries `done` itself, and a `worktree-failed` card takes the place of the one saying "Deleted". The words are `ui_store::worktree::worktree_notice`.
 
 Files: `components/NoticeStack.tsx` `components/BoatWarnings.tsx` `hooks/useNotices.ts` `hooks/usePrReady.ts` `lib/notify.ts` `lib/sound.ts`
 
@@ -497,11 +499,13 @@ Files: `components/chat/ImageLightbox.tsx` `components/chat/ProofVideo.tsx` `com
 
 ### secrets
 
-`parts/secrets` · needs `vault` `signin` · [cases](port/secrets.md) · 2,001 lines
+`parts/secrets` · needs `vault` `signin` · [cases](port/secrets.md) · 2,041 lines
 
 Secret request and sign-in cards.
 
 Draw the vault's card with `ui_vault::unlock_card`, and call `ui_vault::read_missing` when a card that offers "Use from another machine" opens.
+
+From main (#2516, #2504): the locked card names the saved secret it would use, and a machine's vault may be waiting (`ui_vault::note_wait`).
 
 Files: `components/chat/SecretRequest.tsx` `components/chat/SecretPicker.tsx` `components/chat/SignInRequest.tsx` `components/chat/VaultMachinePicker.tsx` `components/chat/VaultMenu.tsx` `hooks/useSecretParties.ts` `lib/secretPicker.ts` `lib/vaultChoices.ts`
 
@@ -634,13 +638,15 @@ Files: `components/SettingsPage.tsx` `components/ThemeSwatches.tsx`
 
 ### bots
 
-`parts/bots` · needs `faces` `pickers` · [cases](port/bots.md) · 381 lines
+`parts/bots` · needs `faces` `pickers` · [cases](port/bots.md) · 535 lines
 
 Making and editing a bot.
 
 The new bot dialog calls `ui_signin::dialog::forget` in `on_close`, since React mounts a fresh one each time.
 
-Files: `components/NewBotDialog.tsx`
+From main (#2503): moving a bot is `lib/botMove.ts` now, by new commands. `Cloud::move_bot` in `crates/cloud/src/bots.rs` still sends `export_bot`, which the server refuses: replace it. A bot with a turn running can't be moved (`useBotWorking`).
+
+Files: `lib/botMove.ts` `components/NewBotDialog.tsx`
 
 ### updates
 
@@ -818,9 +824,11 @@ Files: `components/settings/AccountCard.tsx` `components/settings/AssistantsSett
 
 ### vault-settings
 
-`parts/vault-settings` · needs `settings-rows` `vault` · [cases](port/secrets.md) · 762 lines
+`parts/vault-settings` · needs `settings-rows` `vault` · [cases](port/secrets.md) · 774 lines
 
 Settings' Vault tab.
+
+From main (#2504): after too many wrong passphrases a vault waits. Draw `ui_vault::too_many_tries(vault_wait(app, server))` as the error of Unlock and Change passphrase, keep their button off meanwhile, and pass each refusal through `note_wait` first.
 
 Files: `components/settings/SecretDialog.tsx` `components/settings/SecretsSettings.tsx`
 
@@ -870,7 +878,7 @@ Files: `components/settings/CloudSettings.tsx`
 
 ### cloud-bots
 
-`parts/cloud-bots` · needs `settings-rows` `cloud` `signin` · [cases](port/sandboxes.md) · 780 lines
+`parts/cloud-bots` · needs `settings-rows` `cloud` `signin` · [cases](port/sandboxes.md) · 781 lines
 
 Settings' Dray Cloud tab: bots that live there.
 
