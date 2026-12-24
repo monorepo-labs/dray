@@ -55,6 +55,7 @@ One job owns the file and its line count. The others take what is named here.
 | `components/SettingsPage.tsx` | `settings` | `settings-extras`: Island, Labs, Breaks. |
 | `components/settings/SandboxesSettings.tsx` | `sandboxes` | `sandbox-bases`: base rows, setup, build and log. |
 | `components/settings/ServersSettings.tsx` | `servers` | `add-server`: the add and host-key dialogs. |
+| `hooks/useTranscription.ts` | `dictation` | `dictation-settings`: `useTranscriptionSettings`, all but the recorder. |
 | `components/layout/ViewTabs.tsx` | `tabs` | `splits`: group tabs and dragging one out. |
 | `components/chat/EventRow.tsx` | `turn-rows` | `secrets`: `SecretAsked` and `SecretAnswer`. |
 | `App.css` | `theme` | `tabs`, `shell`, `markdown`: their own rules in it. |
@@ -819,7 +820,9 @@ Files: `components/settings/ChangelogSettings.tsx` `components/settings/ImportSe
 
 `parts/dictation-settings` · needs `settings-rows` · [cases](port/dictation.md) · 554 lines
 
-Settings' Transcription tab: models, microphone, language.
+Settings' Transcription tab: models, where they run, the microphone. **Done**, with `useTranscriptionSettings` from `hooks/useTranscription.ts` in `state.rs`.
+
+What a live server leaves out, all for `dictation`: a `dray-serve` refuses `select_transcription_device`, `set_transcription_mute` and `set_transcribe_on`, and always answers `devices: []`, so the tab says "No microphone was found." on a machine that has one. Tauri's app answers all four itself. A second server waits on `machines`.
 
 Files: `components/settings/TranscriptionSettings.tsx`
 
@@ -881,7 +884,7 @@ Files: `components/trackers/ConnectDialog.tsx` `components/trackers/FirstTracker
 
 `parts/sandboxes` · needs `settings-rows` `cloud` `signin` · [cases](port/sandboxes.md) · 2,069 lines
 
-Settings' Sandboxes tab: accounts, keys, sign-ins.
+Settings' Sandboxes tab: accounts, keys, sign-ins. **Done**: `./snap sandboxes`. `sandbox-bases` draws `Place::SandboxSize` and `Place::SandboxBases` in each account's block, `plugin-market` draws `Place::PluginMarket` at the foot, and both hear or send `Action::SandboxChanged` and `Action::ConnectSandbox`. Two stand-ins to swap out: `stand_in/` for `crates/signin`'s method form and update lines, and `marks.rs` for `icons`' marks.
 
 Files: `components/settings/SandboxesSettings.tsx`
 

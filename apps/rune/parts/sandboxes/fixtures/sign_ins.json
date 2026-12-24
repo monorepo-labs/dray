@@ -1,0 +1,13 @@
+{
+  "claude": { "who": "ada@acme.dev", "plan": "max", "method": null, "at": "2025-12-30T09:12:00Z" },
+  "codex": { "who": "ada@acme.dev", "plan": "prolite", "method": null, "at": "2025-12-30T09:14:00Z" },
+  "github": { "who": "ada", "plan": null, "method": null, "at": "2025-12-30T09:15:00Z" },
+  "grok": null,
+  "fx": null,
+  "pi": { "who": null, "plan": null, "method": "OpenAI API key", "at": "2025-12-31T10:00:00Z" },
+  "omp": null,
+  "opencode": null,
+  "antigravity": { "who": null, "plan": null, "method": null, "at": "2025-12-31T10:00:00Z" },
+  "added": ["pi", "opencode", "antigravity"],
+  "acp": { "kiro": { "who": null, "plan": null, "method": null, "at": "2025-12-31T10:00:00Z" } }
+}
