@@ -204,6 +204,8 @@ impl App {
         app.looks = Looks::new(app.look().palette, cfg!(target_os = "macos"));
         app.wire = Wire::attach(move |signal| handle.update(move |app, tx| app.of(life, |app| app.signal(signal, tx))));
         app.cloud = Reach::cloud(&app.wire, app.handle.clone(), Runner::live(), &app.prefs);
+        let handle = host.handle();
+        ui_icons::on_picture(move || handle.update(|_, _| {}));
         app.init_parts();
         crate::holiday::check(&mut app);
         app
@@ -518,6 +520,12 @@ impl App {
                 app.act(Action::Notice(error_text(&e)), tx);
             }
         });
+    }
+
+    /// Takes a question off every device's "Waiting on you" card.
+    pub fn dismiss_question(&mut self, session: &str, id: &str) {
+        self.store.questions.dismiss(session, id);
+        self.send("dismiss_question", json!({ "sessionId": session, "id": id }));
     }
 
     /// Waits on `work` off the UI thread, then runs `land` on it with what came
