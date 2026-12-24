@@ -224,19 +224,22 @@ impl Flow<'_> {
     }
 
     /// Files an issue. Every list is read again: which of them it belongs to is
-    /// the tracker's to say.
+    /// the tracker's to say. `None` is one filed whose answer can't be read:
+    /// called a failure, it would be filed twice.
     pub fn create_issue(
         &mut self,
         tracker: IssueTracker,
         issue: &NewIssue,
-        done: Then<Result<Issue, IssueUnavailable>>,
+        done: Then<Result<Option<Issue>, IssueUnavailable>>,
     ) {
         let args = json!({ "tracker": tracker_id(tracker), "issue": issue });
         self.call_issues("create_issue", args, move |flow, reply| {
-            let made = reply.map_err(|e| as_unavailable(&e)).and_then(read);
-            if made.is_ok() {
+            let made = reply.map_err(|e| as_unavailable(&e)).map(|answer| {
                 flow.data.forget();
-            }
+                let made = read(answer);
+                made.inspect_err(|e| log::warn!("filed an issue, and its answer can't be read: {e:?}"))
+                    .ok()
+            });
             done(flow, made);
         });
     }
