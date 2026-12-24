@@ -239,6 +239,15 @@ impl Theme {
         }
         over(self.c.sheet, self.backdrop())
     }
+
+    /// The lit tab's fill: the sheet's, and opaque on glass too, since nothing
+    /// laid on the frame's scrim lifts it back off.
+    pub fn tab(&self) -> Color {
+        if self.glass {
+            return over(self.c.sheet, self.c.background);
+        }
+        self.sheet()
+    }
 }
 
 /// Says once that App.css sets no such property anywhere, or a rename there would

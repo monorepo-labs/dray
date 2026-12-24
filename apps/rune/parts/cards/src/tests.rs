@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use rune::{Key, KeyEvent, Mods, Runtime, Tx, col};
 use ui_base::dray_core::events::AgentEvent;
 use ui_base::store::fixture::event_json;
-use ui_base::{App, Page, Part, Place, Value, fixture, json, kit, offscreen};
+use ui_base::{App, Page, Part, Place, Value, View, fixture, json, kit, offscreen};
 
 use crate::Cards;
 
@@ -58,6 +58,11 @@ fn two() -> Value {
 
 impl Desk {
     fn new(cards: &[(&str, Value)]) -> Desk {
+        Desk::staged(cards, |_| {})
+    }
+
+    /// `change` has the last word on the app before its first frame.
+    fn staged(cards: &[(&str, Value)], change: impl FnOnce(&mut App)) -> Desk {
         let mut app = App::bare();
         app.use_parts(&[&Cards]);
         fixture::world(&mut app);
@@ -79,6 +84,7 @@ impl Desk {
         );
         app.nav.page = Page::Task;
         app.open("asking");
+        change(&mut app);
         app.part_mut::<Over>();
         app.stage((768.0, 760.0), |app| {
             let open = app.nav.session.as_ref();
@@ -259,6 +265,15 @@ fn a_question_takes_the_caret_and_is_answered_by_keys_alone() {
     assert!(desk.shows("Checks?"));
     desk.press(digit(1)).press(digit(3)).press(Key::Enter);
     assert_eq!(desk.answers(), json!({ "Which?": "npm", "Checks?": "Types, Lint" }));
+}
+
+#[test]
+fn a_question_met_behind_another_view_takes_the_caret_on_the_way_back() {
+    let mut desk = Desk::staged(&[("asking", two())], |app| app.nav.view = View::Browser);
+    assert_eq!(desk.focused(), None);
+    desk.window.update(|app, _| app.nav.view = View::Chat);
+    desk.wait();
+    assert_eq!(desk.focused().as_deref(), Some("q:0:choice-0"));
 }
 
 #[test]

@@ -4,12 +4,11 @@
 
 use rune::{El, ScrollSpec, col, row, text};
 use ui_base::icons::lucide;
-use ui_base::kit::{Button, Look, Size, Variant, spinner};
+use ui_base::kit::{Button, Size, Variant, spinner};
 use ui_base::{App, type_};
-use ui_markdown::markdown::Markdown;
-use ui_text::marks::web_link;
+use ui_markdown::{Paths, Whose, markdown_doc};
 
-use crate::{error, follow, state};
+use crate::{error, state};
 
 /// A bar's own Back, at the left of whatever stands over the tab.
 pub fn back(app: &App, key: &str) -> El {
@@ -62,26 +61,13 @@ pub fn page(app: &App, session: &str) -> Option<El> {
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
-                // The pane's own inset and the document's inside it.
-                .px(12.0 + 12.0)
-                .pt(4.0 + 8.0)
-                .pb(8.0 + 12.0 + app.nav.panel_foot)
-                .child(document(look, key, text))
+                .px(12.0)
+                .pt(4.0)
+                .pb(12.0 + app.nav.panel_foot)
+                .child(markdown_doc(app, &key, text, Paths::Off, &Whose::default()))
         }
         (None, Some(e)) => col().px(12.0).pt(4.0).child(error(look, e)),
         (None, None) => row().px(12.0).pt(4.0).child(spinner(16.0, c.muted_foreground)),
     };
     Some(col().key("doc").grow(1.0).min_h(0.0).child(bar).child(body))
-}
-
-fn document(look: &Look, key: String, text: &str) -> El {
-    Markdown::new(text)
-        .key(key)
-        .selectable(true)
-        .on_link_tx(|app: &mut App, url, tx| {
-            if let Some(url) = web_link(url) {
-                follow(app, &url, tx);
-            }
-        })
-        .render(&ui_markdown::style(look))
 }

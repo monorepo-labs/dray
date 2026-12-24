@@ -6,7 +6,7 @@
 #   ./snap sidebar menu --script clicks.json --at 0.5   any of Rune's own flags
 #   ./snap base                    a shared crate with scenes of its own
 #
-# DRAY_UI_MODE=light and DRAY_UI_THEME=gruvbox draw another look, into
+# DRAY_UI_MODE=light, DRAY_UI_THEME=gruvbox and DRAY_UI_GLASS=1 draw another look, into
 # out/sidebar/light/ and so on.
 set -e
 cd "$(dirname "$0")"
@@ -23,7 +23,7 @@ crop="--crop stage"
 cargo build -q -p "$crate" --example "snap-$part"
 target=$(cargo metadata -q --format-version 1 --no-deps | sed 's/.*"target_directory":"\([^"]*\)".*/\1/')
 bin="$target/debug/examples/snap-$part"
-look=$(echo "$DRAY_UI_THEME $DRAY_UI_MODE" | xargs | tr ' ' '-')
+look=$(echo "$DRAY_UI_THEME $DRAY_UI_MODE ${DRAY_UI_GLASS:+glass}" | xargs | tr ' ' '-')
 out="out/$part${look:+/$look}"
 mkdir -p "$out"
 case "$1" in

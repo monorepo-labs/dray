@@ -378,7 +378,8 @@ pub fn view(app: &App, layer: &mut Layer) {
 
     let mut dialog = Dialog::new("server-setup", setup.title())
         .description(setup.about())
-        .held();
+        .held()
+        .no_cross();
     let mut heading = Heading::default();
     match &setup.step {
         Step::Picking(survey) if setup.linux() => dialog = dialog.child(picks(app, setup, survey)),

@@ -7,7 +7,7 @@ use rune::{El, Tx, WakeKey};
 use serde_json::{Value, json};
 
 use crate::platform::MAC;
-use crate::{App, Press, Shortcut, ShortcutGroup, chord};
+use crate::{Action, App, Page, Press, Shortcut, ShortcutGroup, chord};
 
 /// A modifier set. Raw flags rather than a [`crate::Chord`]: those read ⌃ as ⌘
 /// on a Mac, so ⌃ alone could not be spelled there at all.
@@ -268,7 +268,9 @@ impl App {
     }
 
     /// The held modifiers moved. The window losing focus says none are.
-    pub(crate) fn modifiers(&mut self, held: Mods, tx: &mut Tx) {
+    pub(crate) fn modifiers(&mut self, held: rune::Mods, tx: &mut Tx) {
+        let said = held;
+        let held = Mods::of(held);
         let before = std::mem::replace(&mut self.jump.held, held);
         // Letting go of one that leaves exactly the jump's set is no new hold.
         if self.covered() || held != self.digit_mods(DigitRow::SessionJump) || !held.covers(before) {
@@ -278,7 +280,13 @@ impl App {
             tx.wake_after_key(WAKE, HOLD);
         }
         let parts = self.parts;
-        parts.iter().for_each(|p| p.modifiers(held, self, tx));
+        // Under a full-window page the app reads none as held.
+        let said = if self.cover().is_some() {
+            rune::Mods::default()
+        } else {
+            said
+        };
+        parts.iter().for_each(|p| p.modifiers(said, self));
     }
 
     /// Puts the numbers up once the hold is long enough. True where it did.
@@ -316,7 +324,13 @@ impl App {
             let rows = if shown.is_empty() { self.jump_rows() } else { shown };
             self.hide_jump(tx);
             if let Some(id) = rows.get(slot) {
-                self.act(crate::Action::Open(id.clone()), tx);
+                // The task the reader is on only loses the page over it: opened
+                // again, it would lose an unread mark they just put there.
+                let to = match self.selected() == Some(id) {
+                    true => Action::Go(Page::Task),
+                    false => Action::Open(id.clone()),
+                };
+                self.act(to, tx);
             }
             return true;
         }

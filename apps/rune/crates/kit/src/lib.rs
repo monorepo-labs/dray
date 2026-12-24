@@ -7,6 +7,7 @@
 //! window's layer, so it is never clipped by what it hangs off.
 
 mod alert;
+mod beam;
 mod brand;
 mod bullets;
 mod button;
@@ -16,7 +17,7 @@ mod copied;
 mod dialog;
 mod escape;
 mod field;
-mod frame;
+pub mod frame;
 mod keys;
 mod list;
 mod menu;
@@ -36,6 +37,7 @@ mod typing;
 mod work;
 
 pub use alert::{Alert, alert};
+pub use beam::{Voice, agent_beam, voice_beam};
 pub use brand::{brand_cards, brand_heading, brand_indent, brand_tiles};
 pub use bullets::continue_list;
 pub use button::{Button, Size, Variant};

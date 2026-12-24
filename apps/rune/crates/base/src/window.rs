@@ -9,12 +9,15 @@ use ui_store::Store;
 use ui_theme::{fade, shell};
 
 use crate::listener::{Heard, hearing};
-use crate::{Action, App, Cover, Mods, Part, Place, Prefs, WindowFacts, crash, holiday};
+use crate::{Action, App, Cover, Part, Place, Prefs, WindowFacts, crash, holiday};
 
 pub(crate) const FONTS: &[&[u8]] = &[
     include_bytes!("../assets/Geist-Variable.ttf"),
     include_bytes!("../assets/GeistMono-Variable.ttf"),
 ];
+
+/// The size the window opens at.
+pub(crate) const OPENING: (f32, f32) = (1200.0, 800.0);
 
 pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
     AppSpec {
@@ -23,19 +26,20 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
         families: ("Geist", "Geist Mono"),
         on_key: Some(|app, key, tx| app.key(key, tx)),
         poll: Some(poll),
-        ..AppSpec::new("Dray", (1200.0, 800.0), init, view)
+        ..AppSpec::new("Dray", OPENING, init, view)
     }
 }
 
 /// An app whose text is drawn as the page's is: `-webkit-font-smoothing: antialiased`,
 /// which means something on a Mac alone. Elsewhere Rune already draws as Chromium does.
+/// It hears keys ahead of whatever has focus.
 pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
     let host = hearing(Host::new(spec))
         .on_key_capture(|app, key, tx| app.capture(key, tx))
         .on_modifiers(|app, held, tx| {
             app.hover_mods(crate::hover::is_mod(held));
             app.heard(Heard::Mods(held), tx);
-            app.modifiers(Mods::of(held), tx);
+            app.modifiers(held, tx);
         })
         .capture_panic_location(true)
         .recover_panics_with(|app, _, cx| {
@@ -63,7 +67,7 @@ fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
 /// The whole window with nothing on screen, for tests: `click`, `key`, `frame` and
 /// `window_focus` reach the app as they would in a real one.
 pub fn offscreen(app: App) -> Runtime<App> {
-    headless(app, (1200.0, 800.0), Env::default())
+    headless(app, OPENING, Env::default())
 }
 
 pub(crate) fn headless(app: App, size: (f32, f32), env: Env) -> Runtime<App> {
@@ -89,7 +93,8 @@ pub fn run(parts: &'static [&'static dyn Part]) {
                 .traffic_lights(9.0, 12.0)
                 .controls(cfg!(target_os = "macos"))
                 .own_frame(true),
-        );
+        )
+        .on_quit(|app, _| app.quit());
     let prefs = Prefs::load(home().join("rune-ui.json"));
     let mut app = App::live(parts, prefs, host.handle(), 0);
     let host = app.window_hooks(host);
@@ -442,6 +447,37 @@ mod tests {
         fn cover(&self, app: &App) -> Option<Cover> {
             (app.nav.page == Page::Settings).then_some(Cover::Over)
         }
+    }
+
+    static HEARD: std::sync::Mutex<Vec<&str>> = std::sync::Mutex::new(Vec::new());
+
+    struct Hears(&'static str, bool);
+    impl Part for Hears {
+        fn id(&self) -> &'static str {
+            self.0
+        }
+        fn cover(&self, app: &App) -> Option<Cover> {
+            (self.1 && app.nav.page == Page::Settings).then_some(Cover::Over)
+        }
+        fn key_first(&self, _: &rune::KeyEvent, _: &mut App, _: &mut rune::Tx) -> bool {
+            HEARD.lock().unwrap().push(self.0);
+            false
+        }
+    }
+
+    #[test]
+    fn only_a_cover_hears_keys_first() {
+        static PARTS: &[&dyn Part] = &[&Hears("app", false), &Hears("page", true)];
+        let mut rt = offscreen(App::with_parts(PARTS));
+        for page in [Page::NewTask, Page::Settings] {
+            rt.update(move |app, _| app.nav.page = page);
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Escape,
+                mods: Default::default(),
+            });
+            rt.frame(0.0);
+        }
+        assert_eq!(*HEARD.lock().unwrap(), ["app", "page", "page"]);
     }
 
     #[test]

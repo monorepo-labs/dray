@@ -74,8 +74,8 @@ impl Part for SettingsSpaces {
         shortcuts::key_first(app, key, tx)
     }
 
-    fn modifiers(&self, held: Mods, app: &mut App, _: &mut Tx) {
-        shortcuts::modifiers(app, held);
+    fn modifiers(&self, held: rune::Mods, app: &mut App) {
+        shortcuts::modifiers(app, Mods::of(held));
     }
 }
 

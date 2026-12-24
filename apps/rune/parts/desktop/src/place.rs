@@ -161,6 +161,13 @@ mod tests {
     }
 
     #[test]
+    fn it_is_kept_as_the_app_quits() {
+        let mut app = App::bare();
+        ui_base::Part::quit(&crate::Desktop, &mut app);
+        assert!(app.prefs.get(KEY).is_some());
+    }
+
+    #[test]
     fn a_minimized_one_does_too_and_opens_on_screen() {
         let mut placed = Placed::default();
         placed.moved(&at(100, 1200));

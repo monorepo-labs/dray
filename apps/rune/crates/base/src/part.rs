@@ -6,13 +6,13 @@ use dray_core::harness::Harness;
 use dray_core::issues::{Issue, IssueRef, IssueTracker};
 use dray_core::models::{Effort, ModelId};
 use dray_core::org_link::LinkedOrg;
-use rune::{App as Host, El, KeyEvent, PanicReport, Tx};
+use rune::{App as Host, El, KeyEvent, Mods, PanicReport, Tx};
 use serde_json::Value;
 use ui_store::{GiveBack, Prompt, Read, TermTab};
 use ui_turns::{Event, Item, Run, Transcript};
 use ui_wire::Reply;
 
-use crate::{App, DigitRow, Mods, Notice, NoticeKind, Sound, Tab, TabAct, Turn};
+use crate::{App, DigitRow, HostCall, Notice, NoticeKind, Sound, Tab, TabAct, Turn};
 
 /// What the main column shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -129,6 +129,15 @@ pub enum Place<'a> {
     Branch(&'a str),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// Over a page that starts in the upper middle, and it alone, out to its card's edge: where a drag would drop.
+    Over(Page),
+    /// What a bot's empty chat opens on. The new task then draws as a chat already
+    /// under way, this in the transcript's place and the composer below it.
+    Welcome,
+    /// The web page itself: a session's browser and the tab's id. The engine draws it.
+    WebPage(&'a str, i64),
+    /// A split pane that is one browser tab: its session's browser, and the tab.
+    WebPane(&'a str, i64),
     /// One server's agents and their sign-ins, by its id: the last step of
     /// installing Dray there.
     ServerAgents(&'a str),
@@ -147,7 +156,7 @@ pub enum Place<'a> {
     SandboxBases(&'a str),
     /// The marketplace's section, at the foot of Settings' Sandboxes tab.
     PluginMarket,
-    /// The titlebar's button that opens and shuts the panel.
+    /// The titlebar's right end, before the window's buttons: what opens and shuts the panel.
     PanelToggle,
     /// The files pinned to a composer, over its text. Takes no room while there
     /// are none, but the composer draws it always: that is how it says where it sends.
@@ -198,12 +207,23 @@ pub enum Place<'a> {
     StartModel(&'a ModelPick),
     /// A bot's subagents and background tasks, under its task list.
     BotRuns(&'a str),
+    /// The assistants connected to the account, last on Settings' servers tab.
+    Assistants,
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
+    /// Split cards beside a task's own, left of it for `true`.
+    SplitCards(&'a str, bool),
     ComposerTools(Option<&'a str>),
+    /// Left of Send, on Send's side of the composer: the microphone.
+    ComposerSend(Option<&'a str>),
+    /// Laid over the composer's card, under what is in it, on a new task's too.
+    ComposerGlow(Option<&'a str>),
     /// The buttons at the foot of the icon rail, over the space and the gear.
     RailFoot,
+    /// The menu open over a composer, `None` while none is. It places itself
+    /// against its parent, which is the card's own size, and is drawn after it.
+    ComposerMenu(Option<&'a str>),
     /// Over the whole window: notices, dialogs, a picker.
     Overlay,
     /// Over everything, a break's screen included: the question a quit asks.
@@ -324,6 +344,8 @@ pub enum Action {
     OpenSettings(&'static str),
     /// Something the reader asked for failed, in a sentence.
     Notice(String),
+    /// A split pane's own cross, by its session and the key of the tab it shows.
+    ClosePane(String, String),
     Server(ServerAsk),
     /// Put a card on the notice stack.
     Raise(Notice),
@@ -406,6 +428,20 @@ pub enum Action {
     },
     /// Put the caret back in the composer on screen.
     FocusComposer,
+    /// Add text to the end of a composer's draft, a space between, whether or
+    /// not it is on screen. `None` is the new task's.
+    AppendDraft {
+        composer: Option<String>,
+        text: String,
+    },
+    /// Put `new` where `old` last stands in the draft, or at its end if it is gone.
+    ReplaceInDraft {
+        composer: Option<String>,
+        old: String,
+        new: String,
+    },
+    /// The composer's own error line. `None` clears it.
+    ComposerError(Option<String>),
     /// A task from a bot's chat or its Tasks tab, which opens as a tab in the
     /// bot's row. `alone` (⌘-click) goes to it with a row of its own.
     OpenTask {
@@ -679,6 +715,23 @@ pub trait Part: Sync {
     /// machine raised with [`App::emit`].
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}
 
+    /// Any key, before the shortcuts and before whatever has the keyboard: for a
+    /// menu or a recorder that takes a chord as its own (React's
+    /// `stopPropagation`), and for a terminal, whose shell has Ctrl+W. Answer
+    /// true to claim it. Everything else is [`Part::key`].
+    fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
+
+    /// The modifiers held have changed. None are, once the window loses focus.
+    fn modifiers(&self, held: Mods, app: &mut App) {}
+
+    /// A key nothing else took, every part and the app's own included: what a
+    /// bare Escape falls back to.
+    fn key_last(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
+
     /// Before each frame, with the window's clock in seconds, which a snapshot
     /// steps by hand. For what moves by itself: `tx.wake_after(Duration::ZERO)`
     /// asks for the next frame, a longer wait for a later one. Also where to act on
@@ -694,6 +747,12 @@ pub trait Part: Sync {
     /// The pointer was let go, wherever it was, after what it pressed heard so.
     fn released(&self, app: &mut App, tx: &mut Tx) {}
 
+    /// A key typed in a composer, before its editor reads it. Answer true to
+    /// claim it, as an open menu does with the arrows and Enter.
+    fn typing_key(&self, session: Option<&str>, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
+
     /// A shortcut, which reaches the parts ahead of a focused field, or any
     /// other key no focused element took. Answer true to claim it. One left
     /// alone goes on to the field, so answer true only for what is on screen.
@@ -701,24 +760,9 @@ pub trait Part: Sync {
         false
     }
 
-    /// Any key, before the shortcuts and before whatever has the keyboard: for a
-    /// menu or a recorder that takes a chord as its own (React's
-    /// `stopPropagation`), and for a terminal, whose shell has Ctrl+W.
-    fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
-        false
-    }
-
     /// A digit pressed under `row`'s modifiers, from 0. Never
     /// [`DigitRow::SessionJump`], which the app answers.
     fn digit(&self, row: DigitRow, slot: usize, app: &mut App, tx: &mut Tx) -> bool {
-        false
-    }
-
-    /// The held modifiers moved. None are once the window loses focus.
-    fn modifiers(&self, held: Mods, app: &mut App, tx: &mut Tx) {}
-
-    /// An Escape nothing on screen answered. Answer true to take it.
-    fn escape(&self, app: &mut App, tx: &mut Tx) -> bool {
         false
     }
 
@@ -740,8 +784,18 @@ pub trait Part: Sync {
     /// called again.
     fn reloaded(&self, before: &mut App, app: &mut App) {}
 
+    /// The app is about to end: put back what would outlive it. Blocks the quit.
+    /// Not `on_quit` in [`Part::window`], which would take every other part's away.
+    fn quit(&self, app: &mut App) {}
+
     /// Answer true to take it.
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         false
+    }
+
+    /// The server asks this app something, having been told it may with
+    /// [`App::host`]. Hand back what is not this part's: a call nobody keeps is refused.
+    fn host(&self, call: HostCall, app: &mut App, tx: &mut Tx) -> Option<HostCall> {
+        Some(call)
     }
 }

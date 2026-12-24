@@ -113,8 +113,10 @@ impl Part for Probe {
         true
     }
 
-    fn escape(&self, app: &mut App, _: &mut Tx) -> bool {
-        log(app, "escape");
+    fn key_last(&self, key: &KeyEvent, app: &mut App, _: &mut Tx) -> bool {
+        if key.key == Key::Escape && key.mods == rune::Mods::NONE {
+            log(app, "last");
+        }
         true
     }
 
@@ -338,7 +340,7 @@ mod keys {
         let mut rt = start(Set::default());
         press(&mut rt, "", "Escape", Code::Escape);
         press(&mut rt, "s", "Escape", Code::Escape);
-        assert_eq!(said(&mut rt), ["key Escape", "escape", "key Escape"]);
+        assert_eq!(said(&mut rt), ["key Escape", "last", "key Escape"]);
     }
 }
 
@@ -938,6 +940,11 @@ mod transcripts {
         app.store.land_bots(json!([bot]));
         app.act(Action::OpenBot("b".into()), &mut tx);
         assert_eq!((app.nav.page, app.nav.session.as_deref()), (Page::NewTask, None));
+        assert!(app.welcome_bot().is_none(), "it has nothing to say");
+        app.store.bots[0].greeting = vec!["Hi!".into()];
+        assert!(app.welcome_bot().is_some());
+        app.set_view(NEW_TASK_ROW, View::Browser);
+        assert_eq!(app.new_task_view(), View::Chat, "a greeting's page has no tabs");
         app.act(Action::Go(Page::Issues), &mut tx);
         assert_eq!(app.nav.new_bot.as_deref(), Some("b"), "Issues is a page over it");
         app.act(Action::Go(Page::NewTask), &mut tx);

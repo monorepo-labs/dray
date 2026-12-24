@@ -175,6 +175,8 @@ fn on_page(app: &App, pull: &PullBody) -> El {
 /// The panel in its seat, polling its branch while it is on screen. The page
 /// draws one `pull` of the branch's.
 fn seated(app: &App, seat: Seat, on: Option<Branch>, pull: Option<&PullBody>) -> El {
+    // The window keeps a shut panel, and its other tabs, mounted and hidden.
+    let shown = seat == Seat::Page || app.nav.panel == Some(PanelTab::Pull);
     let (cwd, branch) = on.clone().unwrap_or_default();
     let fresh = SeatState::default();
     let held = app.part::<Panel>().map(|p| p.seat(seat)).filter(|s| s.on == on);
@@ -192,8 +194,12 @@ fn seated(app: &App, seat: Seat, on: Option<Branch>, pull: Option<&PullBody>) ->
         .grow(1.0)
         .min_h(0.0)
         .child(pane.draw(on.as_ref()))
-        .on_mount(move |app: &mut App, _: &mut Tx| state::seen(app, seat, true))
-        .on_unmount(move |app: &mut App, _: &mut Tx| state::seen(app, seat, false))
+        .children(shown.then(|| {
+            el().key("seen")
+                .size(0.0, 0.0)
+                .on_mount(move |app: &mut App, _: &mut Tx| state::seen(app, seat, true))
+                .on_unmount(move |app: &mut App, _: &mut Tx| state::seen(app, seat, false))
+        }))
 }
 
 /// One drawing of the panel: where it sits, and what it has read.
