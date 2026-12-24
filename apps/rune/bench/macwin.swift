@@ -2,6 +2,7 @@
 //   swiftc -O bench/macwin.swift -o ~/.dray-bench/macwin
 import AppKit
 import ApplicationServices
+import ScreenCaptureKit
 
 let args = CommandLine.arguments
 func num(_ at: Int) -> Double { args.count > at ? Double(args[at]) ?? 0 : 0 }
@@ -43,14 +44,152 @@ func element(_ pid: pid_t) -> AXUIElement {
 /// Seconds since a key or the pointer was touched: a click of this tool's counts as well.
 let idle = { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!) }
 
+/// Milliseconds on the clock frames are stamped with.
+func ms(_ ticks: UInt64 = mach_absolute_time()) -> Double {
+    var base = mach_timebase_info_data_t()
+    mach_timebase_info(&base)
+    return Double(ticks) * Double(base.numer) / Double(base.denom) / 1e6
+}
+let printing = NSLock()
+func say(_ t: Double, _ what: String) { printing.withLock { print(String(format: "%.2f ", t) + what) } }
+
+/// Every new frame of one part of the screen: when it was shown, and which picture it is.
+final class Watch: NSObject, SCStreamOutput {
+    var stream: SCStream?
+    var kept = Data()
+    var picture: UInt64 = 0
+
+    /// Whether anyone could see this frame from the one kept: a colour moved by more than 2 of 255.
+    /// Rune settles its last pixels by one step, half a second after they look the same.
+    func seen(_ base: UnsafeMutableRawPointer, _ row: Int, _ wide: Int, _ high: Int) -> Bool {
+        kept.withUnsafeBytes { old in
+            for y in 0..<high where memcmp(base + y * row, old.baseAddress! + y * row, wide * 64) != 0 {
+                for x in 0..<wide {
+                    let a = (base + y * row + x * 64).loadUnaligned(as: SIMD64<UInt8>.self)
+                    let b = (old.baseAddress! + y * row + x * 64).loadUnaligned(as: SIMD64<UInt8>.self)
+                    let apart = pointwiseMax(a, b) &- pointwiseMin(a, b)
+                    if any(apart .> 2) { return true }
+                }
+            }
+            return false
+        }
+    }
+
+    func start(_ part: CGRect) async throws {
+        let all = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let config = SCStreamConfiguration()
+        config.sourceRect = part
+        (config.width, config.height) = (Int(part.width) * 2, Int(part.height) * 2)
+        config.minimumFrameInterval = CMTime(value: 1, timescale: 120)
+        config.queueDepth = 8
+        config.showsCursor = false
+        config.pixelFormat = kCVPixelFormatType_32BGRA
+        let made = SCStream(filter: SCContentFilter(display: all.displays[0], excludingWindows: []), configuration: config, delegate: nil)
+        try made.addStreamOutput(self, type: .screen, sampleHandlerQueue: DispatchQueue(label: "frames"))
+        try await made.startCapture()
+        stream = made
+    }
+    func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard let info = (CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
+              info[.status] as? Int == SCFrameStatus.complete.rawValue, let shown = info[.displayTime] as? UInt64,
+              let image = buffer.imageBuffer else { return }
+        CVPixelBufferLockBaseAddress(image, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+        let (row, wide, high) = (CVPixelBufferGetBytesPerRow(image), CVPixelBufferGetWidth(image) * 4 / 64, CVPixelBufferGetHeight(image))
+        let base = CVPixelBufferGetBaseAddress(image)!
+        if kept.count != row * high || seen(base, row, wide, high) {
+            kept = Data(bytes: base, count: row * high)
+            picture = 14_695_981_039_346_656_037
+            for y in 0..<high {
+                let line = (base + y * row).assumingMemoryBound(to: UInt64.self)
+                for x in 0..<wide * 8 { picture = (picture ^ line[x]) &* 1_099_511_628_211 }
+            }
+        }
+        say(ms(shown), "frame \(picture)")
+    }
+}
+
+let KEYS: [Character: CGKeyCode] = ["a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45, "m": 46, " ": 49]
+
 switch args.count > 1 ? args[1] : "" {
 case "front":
     let pid = frontPid()
     let name = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "?"
     print("{\"pid\":\(pid),\"name\":\"\(name)\",\"idle\":\(Int(idle()))}")
+case "drive":
+    // Watches x y width height of the screen while it takes steps from stdin, all on one clock.
+    let watch = Watch()
+    let part = CGRect(x: num(2), y: num(3), width: num(4), height: num(5))
+    let ready = DispatchSemaphore(value: 0)
+    Task {
+        do { try await watch.start(part) } catch { fail("cannot watch the screen: \(error)") }
+        ready.signal()
+    }
+    ready.wait()
+    usleep(500_000)
+    let source = CGEventSource(stateID: .privateState)
+    while let line = readLine() {
+        let step = line.split(separator: " ", maxSplits: 3).map(String.init)
+        switch step[0] {
+        case "sleep": usleep(UInt32(step[1])! * 1000)
+        case "launch":
+            let child = Process()
+            child.executableURL = URL(fileURLWithPath: step[1])
+            let log = FileHandle(forWritingAtPath: step[2])!
+            log.seekToEndOfFile()
+            (child.standardInput, child.standardOutput, child.standardError) = (FileHandle.nullDevice, log, log)
+            say(ms(), "in")
+            try! child.run()
+            say(ms(), "pid \(child.processIdentifier)")
+        case "click":
+            let pid = pid_t(step[1])!
+            guard let w = window(pid), w.shown else { fail("no window on screen") }
+            let at = CGPoint(x: w.frame.minX + Double(step[2])!, y: w.frame.minY + Double(step[3])!)
+            guard frontPid() == pid, owner(at) == pid else { fail("not in front: nothing clicked") }
+            for kind in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+                if kind == .leftMouseUp { say(ms(), "in") }
+                CGEvent(mouseEventSource: source, mouseType: kind, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cgSessionEventTap)
+                usleep(30_000)
+            }
+        case "type":
+            // To the one process, so no key can reach an app the reader brings forward.
+            let pid = pid_t(step[1])!
+            for c in step[3] {
+                guard frontPid() == pid else { fail("not in front: typing stopped") }
+                let due = ms() + Double(step[2])!
+                for down in [true, false] {
+                    let key = CGEvent(keyboardEventSource: source, virtualKey: KEYS[c]!, keyDown: down)!
+                    var u = Array(String(c).utf16)
+                    key.keyboardSetUnicodeString(stringLength: u.count, unicodeString: &u)
+                    if down { say(ms(), "in") }
+                    key.postToPid(pid)
+                }
+                usleep(UInt32(max(0, due - ms()) * 1000))
+            }
+        case "clear":
+            // Command A, delete: what was typed is kept as a draft otherwise.
+            for (key, flags) in [(CGKeyCode(0), CGEventFlags.maskCommand), (51, [])] {
+                for down in [true, false] {
+                    let event = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: down)!
+                    event.flags = flags
+                    event.postToPid(pid_t(step[1])!)
+                }
+                usleep(100_000)
+            }
+        default: fail("no step \(step[0])")
+        }
+    }
+    fflush(stdout)
+    exit(0)
 case "window":
     guard let w = window(pid_t(num(2))) else { fail("no window") }
     print("{\"id\":\(w.id),\"x\":\(w.frame.minX),\"y\":\(w.frame.minY),\"width\":\(w.frame.width),\"height\":\(w.frame.height),\"shown\":\(w.shown)}")
+case "shot":
+    let shot = Process()
+    shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    shot.arguments = ["-x", "-o", "-l", String(window(pid_t(num(2)))!.id), args[3]]
+    try! shot.run()
+    shot.waitUntilExit()
 case "spent":
     // Instructions and nanojoules since each process began, summed: unlike time, neither hangs on which core ran it.
     var (instructions, energy) = (UInt64(0), UInt64(0))
@@ -100,5 +239,5 @@ case "cover":
     DispatchQueue.main.asyncAfter(deadline: .now() + num(2)) { exit(0) }
     app.run()
 default:
-    fail("one of: front, window, frame, spent, activate, click, minimise, restore, cover")
+    fail("one of: front, drive, window, frame, spent, activate, click, minimise, restore, cover")
 }

@@ -88,5 +88,6 @@ Then, once each: `open`, `place bot`, and `soak` (15 minutes). For idle: `node b
 
 - `cpu` is % of one core and `mb` is what Activity Monitor shows, over the app and, for React, its WebKit processes, which `open` picks out as the ones that came up with it. Drawing also costs `WindowServer`, given apart as `windowServer`, and `others` is what the rest of the Mac spent meanwhile.
 - Memory here is `phys_footprint`, not Linux's PSS: compare the two apps on one machine, never one app across two.
-- **Not measured on a Mac:** launch, key to letter, and frame times. `run.mjs` and `xbench` need X11.
+- `feel <binary>` times what a hand feels, off the screen's own frames, five times each, turn about, with nothing busy: launch to the sidebar's last change, a click on the 3,960-event "Long chat" to its last change, and a key every 70 ms while a reply streams. Lands in `~/.dray-bench/feel.jsonl`. One 60 Hz frame (17 ms) is as fine as it gets. Changes of 2/255 in colour or less are ignored: Rune's last one was 1/255, half a second after the chat was readable.
+- **Not measured on a Mac:** a launch with the disk cache emptied, which needs `sudo purge`, and frame times. `run.mjs` and `xbench` need X11.
 - Readings from an M1 MacBook Pro are in [results/](results/m1-2026-12-24).
