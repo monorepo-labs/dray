@@ -313,6 +313,8 @@ Each needs only wave 1. Where a needed crate is still thin, use what is there an
 
 The window's frame. **Works.** Left: resizing by the handle, full screen, narrow windows, page sheets, the branch button.
 
+From `settings`: the gear should `act(Action::OpenSettings("servers"))` instead of setting `nav.page`, or closing Settings forgets the page under it. `ui_kit::tall_sheet` draws a page's sheet. `sheet()` clips itself, and a clip takes an element's own shadow: clip inside it, or its ring never shows.
+
 The pull requests page draws its pane beside its list, 512 wide by default, until the shell gives a page a sheet of its own and the titlebar its toggle.
 
 Files: `components/layout/AppShell.tsx` `components/layout/WindowControls.tsx` `components/layout/BranchButton.tsx` `components/ResizeHandle.tsx` `hooks/useFullscreen.ts` `lib/resize.ts`
@@ -576,6 +578,8 @@ Files: `components/IssuePanel.tsx` `components/IssueAsset.tsx` `components/track
 
 The Settings page's frame, and Appearance, Composer and About.
 
+**Done.** A tab's part answers `Place::SettingsTab(id)`, and puts controls beside the title with `ui_settings_rows::header_action`. Settings covers the window, so `Settings` is first in `PARTS` and only `APP_WIDE` chords work under it. It hears Escape before any other part does, so a tab that wants Escape (a chord being recorded, a name field) takes it on its own element, not in `Part::key`. The Browser row shows once `browser` answers `chromium_status`.
+
 Files: `components/SettingsPage.tsx` `components/ThemeSwatches.tsx`
 
 ### bots
@@ -591,6 +595,8 @@ Files: `components/NewBotDialog.tsx`
 `parts/updates` · needs `kit-controls` `markdown` · [cases](port/updates.md) · 1,560 lines
 
 The app's and servers' updates, What's New, the star card, the quit dialog. Installing an update has no answer in Rune yet: `rune-update` exists and is unread.
+
+From `settings`: About draws what `app.part::<Updater>()` holds. Fill it, and take `Action::CheckUpdates` and `Action::InstallUpdate`.
 
 Files: `components/UpdateRow.tsx` `components/ServerUpdateDialog.tsx` `components/ServerUpdateLine.tsx` `components/WhatsNewCard.tsx` `components/WhatsNewPage.tsx` `components/BotFacesArt.tsx` `components/Stripes.tsx` `components/QuitDialog.tsx` `components/StarCard.tsx` `components/changelogText.tsx` `hooks/useUpdater.ts` `hooks/useQuitAtOnce.ts` `hooks/useStarPrompt.ts` `lib/changelog.ts`
 
@@ -614,12 +620,11 @@ Files: `components/AccountGate.tsx` `components/SignInGate.tsx` `lib/signInGate.
 
 `parts/holiday` · needs `theme` · [cases](port/holiday.md) · 2,649 lines
 
-The Christmas scene. **Done, and drawn nowhere yet.** The days and the pref are `ui_base::holiday`; `Holiday mode` in Settings uses `days`, `mode` and `set_mode`, and calls `check` as it opens. It waits on four jobs:
+The Christmas scene. **Done, and drawn nowhere yet.** The days and the pref are `ui_base::holiday`, which `Holiday mode` in Settings sets. It waits on three jobs:
 
 - `shell`: draw `Place::Backdrop(Page::NewTask)` in the sheet, behind the page and clipped to it, and give the card `ui_base::over_backdrop`.
 - `new-task`: draw `Place::Foot(Page::NewTask)` under the composer, in the rest of the column's height.
 - `composer`: draw `Place::OnWordmark` over the 120×40 wordmark, and send `Action::Lies` with where the whole form (wordmark, toolbar and box) and its open list lie, `None` once gone.
-- `settings`: the row above.
 
 `examples/live-holiday.rs` runs it in a window of its own until then; `DRAY_HOLIDAY=moves` or `still` picks the version.
 
@@ -658,6 +663,8 @@ Files: `components/SplitView.tsx` `components/SplitPanes.tsx` `lib/splitPanes.ts
 `parts/handoff` · needs `composer` `prs` · [cases](port/handoff.md) · 749 lines
 
 The row of next steps above the composer, and its settings.
+
+From `settings`: answer `Place::SettingsTab("composer")`; it draws under Composer's own rows.
 
 Files: `components/composer/HandoffRow.tsx` `components/composer/handoffIcons.ts` `components/settings/HandoffSettings.tsx` `hooks/useHandoffConfig.ts` `hooks/useWorkStatus.ts` `lib/handoff.ts`
 
@@ -739,6 +746,8 @@ Files: `components/settings/AccountsSettings.tsx` `components/settings/AcpAgents
 
 The Dray account card and the assistants connected to it.
 
+From `settings`: answer `Place::SettingsAccount`, above the list of tabs.
+
 Files: `components/settings/AccountCard.tsx` `components/settings/AssistantsSettings.tsx` `hooks/useAssistants.ts` `lib/assistants.ts`
 
 ### vault-settings
@@ -772,6 +781,8 @@ Files: `components/settings/ServerSetupDialog.tsx` `components/settings/Tailscal
 Connecting Linear, GitHub, GitLab and plugins. **Done.** It answers `SettingsTab("integrations")` with its two lists only: `settings` draws that tab's other cards above them. The dialog goes up from `Action::ConnectTracker(id)`, on any page.
 
 Four stand-ins to swap: `src/rows.rs` (the settings card and rows) for `settings-rows`; `src/data.rs` (`useIntegrations`, the trackers half of `issueTracker.ts` and `trackerPlugins.ts`, `refusedTrackers.ts`) for `issue-data`; `src/market.rs`'s listings, install and remove for `plugin-market`, which must share them through a crate; `src/mark.rs` (`TrackerIcon`) for `icons`.
+
+From `settings`: answer `Place::SettingsTab("integrations")`; it draws under "Open files with" and Browser.
 
 Files: `components/trackers/ConnectDialog.tsx` `components/trackers/FirstTracker.tsx` `components/trackers/TrackerOffers.tsx` `components/trackers/TrackerSettings.tsx` `components/trackers/TrackerSwitch.tsx` `lib/trackerOffers.ts`
 

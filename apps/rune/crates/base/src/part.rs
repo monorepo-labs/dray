@@ -112,6 +112,10 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// Settings, over the whole window. The frame stays mounted, hidden, behind it.
+    Settings,
+    /// Above Settings' list of tabs: who is signed in.
+    SettingsAccount,
     /// The Issues page before any tracker is on it.
     FirstTracker,
     /// The Issues page's name, which is its tracker, and the menu of the others.
@@ -185,8 +189,15 @@ pub enum Action {
     OpenUrl(String),
     /// Put text at the composer's caret.
     Insert(String),
+    /// A tab's id, and after a slash what to open it on: `spaces/new`.
     OpenSettings(&'static str),
     Notice(String),
+    /// Looks for a newer Dray. One the reader asked for says what it found.
+    CheckUpdates {
+        by_hand: bool,
+    },
+    /// Restarts into the update already downloaded.
+    InstallUpdate,
     /// Open the attach-project dialog on the server the picker shows. `None` is
     /// this machine.
     AttachProject(Option<String>),

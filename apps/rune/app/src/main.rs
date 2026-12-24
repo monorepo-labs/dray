@@ -8,6 +8,8 @@ use ui_base::Part;
 /// so what decides for a case (a bot's chat) sits above what draws the rest.
 /// Pages that take the whole window stack the other way: the last is on top.
 static PARTS: &[&dyn Part] = &[
+    // First at the keys: Escape shuts Settings before anything under it hears one.
+    &part_settings::Settings,
     &ui_prs::PrData,
     &ui_vault::Vaults,
     &part_shell::Shell,
@@ -46,7 +48,6 @@ static PARTS: &[&dyn Part] = &[
     &part_browser::Browser,
     &part_browser_control::BrowserControl,
     &part_bots::Bots,
-    &part_settings::Settings,
     &part_settings_spaces::SettingsSpaces,
     &part_settings_extras::SettingsExtras,
     &part_dictation_settings::DictationSettings,

@@ -18,6 +18,7 @@ mod reach;
 mod runs;
 pub mod sign_in;
 pub mod snapshot;
+mod updater;
 mod window;
 mod window_controls;
 
@@ -30,6 +31,7 @@ pub use part::{
 };
 pub use prefs::Prefs;
 pub use runs::{OpenRuns, RunTab};
+pub use updater::{ManualCheck, UpdateStatus, Updater};
 pub use window::{offscreen, run};
 pub use window_controls::window_controls;
 
