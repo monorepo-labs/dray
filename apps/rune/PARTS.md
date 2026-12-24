@@ -279,7 +279,15 @@ Each needs only wave 1. Where a needed crate is still thin, use what is there an
 
 `parts/shell` · needs `kit-controls` · [cases](port/shell.md) · 1,023 lines
 
-The window's frame. **Works.** Left: resizing by the handle, full screen, narrow windows, page sheets, the branch button.
+The window's frame. **Done.** What other jobs hang on it:
+
+- The frame itself is `ui_kit::frame` and draggable widths are `ui_base::resize`, for Settings, splits and Files to draw with too.
+- `tabs`: answer `Crumb`, set `app.sheet_corner` to 0 while the first tab is lit on the sheet's edge, draw tabs with `lit_tab`, put `BranchButton` at the row's end.
+- `right-panel`: answer `TitlebarEnd` with the panel's toggle, and `RightPanel` even while it is shut.
+- `splits`: set `panes.share` and `panes.chat_floor`, answer `SplitCards`. `Over(NewTask)` is where a drop on the new task shows.
+- `settings`: it has the whole window, the frame hidden under it. Draw `WindowButtons`, and go back to `nav.under`.
+- `bots`: `Page::NewBot` lies over the page it opened on. `Welcome` is Dray Bot's empty chat.
+- `holiday`: `Behind(NewTask)` and `Foot(NewTask)`.
 
 Files: `components/layout/AppShell.tsx` `components/layout/WindowControls.tsx` `components/layout/BranchButton.tsx` `components/ResizeHandle.tsx` `hooks/useFullscreen.ts` `lib/resize.ts`
 
