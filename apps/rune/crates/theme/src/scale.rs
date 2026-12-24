@@ -48,6 +48,8 @@ pub mod radius {
 pub mod shell {
     /// `--titlebar-h`.
     pub const TITLEBAR: f32 = 36.0;
+    /// `--traffic-lights-w`: what a Mac's window buttons take of the titlebar's left.
+    pub const TRAFFIC_LIGHTS: f32 = 78.0;
     /// The frame's strip right of and below the sheet, and left of it while the sidebar is shut.
     pub const EDGE: f32 = 8.0;
     /// Between the sheet and a panel beside it.

@@ -1,6 +1,7 @@
-//! Just enough CSS to read App.css's custom properties: which blocks apply to a
-//! palette and mode, `var()`, `oklch()`, `#hex`, `color-mix()` and one-product
-//! `calc()`. Anything else a value holds resolves to nothing, not to a guess.
+//! Just enough CSS to read App.css's custom properties: which blocks apply to an
+//! element, layers and weight and inheritance included, then `var()`, `oklch()`,
+//! `#hex`, `color-mix()` and one-product `calc()`. Anything else a value or a
+//! selector holds resolves to nothing, not to a guess.
 
 use std::collections::HashMap;
 
@@ -10,9 +11,19 @@ use rune::{Color, Shadow};
 pub struct Rules(Vec<Rule>);
 
 struct Rule {
-    /// Enclosing selectors, outermost first.
-    path: Vec<String>,
+    layer: Layer,
+    /// Every selector the block answers to, its nesting written out.
+    selectors: Vec<String>,
     decls: Vec<(String, String)>,
+}
+
+/// Later beats earlier whatever the selectors weigh; what is in no layer beats them all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Layer {
+    Theme,
+    Base,
+    Utilities,
+    None,
 }
 
 impl Rules {
@@ -31,12 +42,7 @@ impl Rules {
             }
             match ch {
                 '{' => {
-                    let mut path = open.last().map(|&i| rules[i].path.clone()).unwrap_or_default();
-                    path.push(squeeze(&buf));
-                    rules.push(Rule {
-                        path,
-                        decls: Vec::new(),
-                    });
+                    rules.push(nest(open.last().map(|&i| &rules[i]), &squeeze(&buf)));
                     open.push(rules.len() - 1);
                     buf.clear();
                 }
@@ -55,6 +61,45 @@ impl Rules {
         Rules(rules)
     }
 }
+
+/// An empty block headed `head` inside `parent`. One no element can match (a
+/// keyframe, a media query) gets no selectors.
+fn nest(parent: Option<&Rule>, head: &str) -> Rule {
+    let layer = parent.map_or(Layer::None, |p| p.layer);
+    let outer = parent.map_or(&[][..], |p| &p.selectors);
+    let (layer, selectors) = match head {
+        "@layer base" => (Layer::Base, Vec::new()),
+        "@layer utilities" => (Layer::Utilities, Vec::new()),
+        "@theme inline" => (Layer::Theme, vec!["body".to_string()]),
+        _ if head.starts_with('@') || parent.is_some_and(|p| p.selectors == [NOTHING]) => {
+            (layer, vec![NOTHING.to_string()])
+        }
+        _ => {
+            let own = split_top(head, ',');
+            let nested = |o: &String| {
+                let inside = |s: &&str| match s.contains('&') {
+                    true => s.replace('&', o),
+                    false => format!("{o} {s}"),
+                };
+                own.iter().map(inside).collect::<Vec<_>>()
+            };
+            let selectors = if outer.is_empty() {
+                own.iter().map(|s| s.to_string()).collect()
+            } else {
+                outer.iter().flat_map(nested).collect()
+            };
+            (layer, selectors)
+        }
+    };
+    Rule {
+        layer,
+        selectors,
+        decls: Vec::new(),
+    }
+}
+
+/// Stands for a selector that never matches.
+const NOTHING: &str = "::none";
 
 fn declare(rules: &mut [Rule], open: &[usize], decl: &str) {
     let (Some(&i), Some((name, value))) = (open.last(), decl.split_once(':')) else {
@@ -78,92 +123,166 @@ fn squeeze(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The custom properties as one palette and mode sees them.
-pub struct Sheet {
-    root: HashMap<String, String>,
-    /// Declarations inside a nested selector, e.g. `.user-bubble`.
-    scoped: HashMap<(String, String), String>,
+/// An element, as far as a selector can tell one from another.
+#[derive(Clone, Debug, Default)]
+pub struct Node {
+    pub tag: &'static str,
+    pub classes: Vec<&'static str>,
+    pub attrs: Vec<(&'static str, &'static str)>,
 }
 
-/// How strongly a document-level selector matches, or `None` where it doesn't.
-fn specificity(selector: &str, palette: &str, dark: bool, glass: bool) -> Option<u32> {
-    if selector == ":root" {
-        return Some(1);
-    }
-    let mut rest = selector;
-    let mut strength = 0;
-    while !rest.is_empty() {
-        let inner = rest.strip_prefix('[')?;
-        let (attr, tail) = inner.split_once(']')?;
-        let mode = if dark { "dark" } else { "light" };
-        let hit = match attr.split_once('=') {
-            Some(("data-theme", v)) => v.trim_matches('"') == palette,
-            Some(("data-mode", v)) => v.trim_matches('"') == mode,
-            None => attr == "data-transparency" && glass,
-            _ => false,
-        };
-        if !hit {
-            return None;
+/// How strongly a selector matches: classes, attributes and pseudo-classes, then tags.
+type Weight = (u32, u32);
+
+/// `compound` (`html[data-x]:not([data-y])`) against one element.
+fn compound(mut rest: &str, node: &Node) -> Option<Weight> {
+    let mut weight = (0, 0);
+    while let Some(first) = rest.chars().next() {
+        let tail = &rest[1..];
+        if first == '[' {
+            let (attr, after) = tail.split_once(']')?;
+            let (name, want) = match attr.split_once('=') {
+                Some((name, value)) => (name, Some(value.trim_matches('"'))),
+                None => (attr, None),
+            };
+            let (_, has) = node.attrs.iter().find(|(n, _)| *n == name)?;
+            if want.is_some_and(|w| w != *has) {
+                return None;
+            }
+            weight.0 += 1;
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix(":not(") {
+            let (inner, after) = after.split_once(')')?;
+            if compound(inner, node).is_some() {
+                return None;
+            }
+            // `:not()` weighs what is in it, matched or not, and only ever holds one here.
+            weight.0 += 1;
+            rest = after;
+        } else {
+            let from = usize::from(!first.is_alphabetic());
+            let end = rest[from..].find(['[', ':', '.']).map_or(rest.len(), |i| from + i);
+            let (word, after) = rest.split_at(end);
+            let hit = match first {
+                '.' => node.classes.contains(&&word[1..]),
+                ':' => word == ":root" && node.tag == "html",
+                _ => word == node.tag,
+            };
+            if !hit {
+                return None;
+            }
+            if first.is_alphabetic() {
+                weight.1 += 1;
+            } else {
+                weight.0 += 1;
+            }
+            rest = after;
         }
-        strength += 1;
-        rest = tail;
     }
-    Some(strength)
+    Some(weight)
+}
+
+/// `selector` against the last of `line`, an element under its ancestors.
+fn matches(selector: &str, line: &[Node]) -> Option<Weight> {
+    let mut parts = split_top(selector, ' ').into_iter().rev();
+    let (node, mut above) = line.split_last()?;
+    let mut weight = compound(parts.next()?, node)?;
+    for part in parts {
+        let more = loop {
+            let (node, rest) = above.split_last()?;
+            above = rest;
+            if let Some(more) = compound(part, node) {
+                break more;
+            }
+        };
+        weight = (weight.0 + more.0, weight.1 + more.1);
+    }
+    Some(weight)
+}
+
+type Props = HashMap<String, String>;
+
+/// What the stylesheet sets on an element and on each of its ancestors.
+///
+/// Kept apart because an alias resolves where it is declared: `--accent` is
+/// `--muted` on `<html>`, so glass swapping `--muted` on `<body>` leaves it alone.
+#[derive(Clone)]
+pub struct Sheet {
+    levels: Vec<Props>,
 }
 
 impl Sheet {
-    pub fn resolve(rules: &Rules, palette: &str, dark: bool, glass: bool) -> Sheet {
-        let mut matched: Vec<(u32, &Rule)> = rules
-            .0
-            .iter()
-            .filter_map(|r| {
-                let best = r.path[0]
-                    .split(", ")
-                    .filter_map(|s| specificity(s, palette, dark, glass))
-                    .max()?;
-                Some((best, r))
-            })
-            .collect();
-        // Stable, so equal strength falls back to source order as CSS does.
-        matched.sort_by_key(|(strength, _)| *strength);
-        let mut sheet = Sheet {
-            root: HashMap::new(),
-            scoped: HashMap::new(),
-        };
-        for (_, rule) in matched {
-            for (name, value) in &rule.decls {
-                match rule.path.get(1) {
-                    None => drop(sheet.root.insert(name.clone(), value.clone())),
-                    Some(scope) => {
-                        drop(sheet.scoped.insert((scope.clone(), name.clone()), value.clone()));
-                    }
-                }
-            }
-        }
+    /// The properties of the last of `line`, inheriting from the rest.
+    pub fn resolve(rules: &Rules, line: &[Node]) -> Sheet {
+        let levels = (1..=line.len()).map(|n| cascade(rules, &line[..n])).collect();
+        Sheet { levels }
+    }
+
+    /// The same for `node` inside this sheet's own element, whose line is `line`.
+    pub fn inside(&self, rules: &Rules, line: &[Node], node: Node) -> Sheet {
+        let mut line = line.to_vec();
+        line.push(node);
+        let mut sheet = self.clone();
+        sheet.levels.push(cascade(rules, &line));
         sheet
     }
 
+    /// Sets a property on the element itself, as an inline style does.
+    pub fn set(&mut self, name: &str, value: &str) {
+        if let Some(own) = self.levels.last_mut() {
+            own.insert(name.into(), value.into());
+        }
+    }
+
+    /// The nearest declaration of `name` at or above `level`, and where it was made.
+    fn find(&self, name: &str, level: usize) -> Option<(&str, usize)> {
+        let at = (0..=level).rev().find(|&l| self.levels[l].contains_key(name))?;
+        Some((&self.levels[at][name], at))
+    }
+
+    fn own(&self) -> usize {
+        self.levels.len() - 1
+    }
+
+    /// The text of a custom property, wherever it is inherited from.
+    pub fn text(&self, name: &str) -> Option<&str> {
+        self.find(name, self.own()).map(|(value, _)| value)
+    }
+
+    /// A property set on the element itself, not inherited: its `background`.
+    pub fn own_color(&self, name: &str) -> Option<Color> {
+        self.eval_color(self.levels[self.own()].get(name)?, self.own(), 0)
+    }
+
+    /// The value of a custom property that is a colour.
     pub fn color(&self, name: &str) -> Option<Color> {
-        self.eval_color(self.root.get(name)?, 0)
+        let (value, level) = self.find(name, self.own())?;
+        self.eval_color(value, level, 0)
     }
 
-    pub fn scoped(&self, scope: &str, name: &str) -> Option<Color> {
-        self.eval_color(self.scoped.get(&(scope.to_string(), name.to_string()))?, 0)
+    /// A custom property that is a number, a percentage or a length, in points.
+    pub fn number(&self, name: &str) -> Option<f32> {
+        let (value, level) = self.find(name, self.own())?;
+        length(value).or_else(|| self.eval_number(value, level))
     }
 
+    /// A `box-shadow` property as its layers, first on top. Empty for `none`.
     pub fn shadow(&self, name: &str) -> Vec<Shadow> {
-        self.root.get(name).map(|v| self.eval_shadow(v, 0)).unwrap_or_default()
+        let found = self.find(name, self.own());
+        found
+            .map(|(value, level)| self.eval_shadow(value, level, 0))
+            .unwrap_or_default()
     }
 
-    fn eval_shadow(&self, value: &str, depth: u32) -> Vec<Shadow> {
+    fn eval_shadow(&self, value: &str, level: usize, depth: u32) -> Vec<Shadow> {
         if depth > 8 {
             return Vec::new();
         }
         let mut out = Vec::new();
         for one in split_top(value, ',') {
-            if let Some(name) = var_name(one) {
-                if let Some(v) = self.root.get(name) {
-                    out.extend(self.eval_shadow(v, depth + 1));
+            if let Some(name) = call(one, "var") {
+                if let Some((v, level)) = self.find(name.trim(), level) {
+                    out.extend(self.eval_shadow(v, level, depth + 1));
                 }
                 continue;
             }
@@ -176,7 +295,7 @@ impl Sheet {
                 } else if let Some(px) = length(word) {
                     lengths.push(px);
                 } else {
-                    color = self.eval_color(word, depth + 1);
+                    color = self.eval_color(word, level, depth + 1);
                 }
             }
             let (Some(color), &[x, y, ..]) = (color, lengths.as_slice()) else {
@@ -195,42 +314,37 @@ impl Sheet {
         out
     }
 
-    fn eval_color(&self, value: &str, depth: u32) -> Option<Color> {
+    fn eval_color(&self, value: &str, level: usize, depth: u32) -> Option<Color> {
         // A cycle in the stylesheet would recurse for ever; no real chain is this long.
         if depth > 12 {
             return None;
         }
         let value = value.trim();
-        if value == "transparent" {
-            return Some(Color::TRANSPARENT);
-        }
-        if value == "black" {
-            return Some(Color::BLACK);
-        }
-        if value == "white" {
-            return Some(Color::WHITE);
-        }
-        if value.starts_with('#') {
-            return rune::hex(value);
+        match value {
+            "transparent" => return Some(Color::TRANSPARENT),
+            "black" => return Some(Color::BLACK),
+            "white" => return Some(Color::WHITE),
+            _ if value.starts_with('#') => return rune::hex(value),
+            _ => {}
         }
         if let Some(args) = call(value, "var") {
             let (name, fallback) = match args.split_once(',') {
                 Some((n, f)) => (n.trim(), Some(f)),
                 None => (args.trim(), None),
             };
-            return match self.root.get(name) {
-                Some(v) => self.eval_color(v, depth + 1),
-                None => self.eval_color(fallback?, depth + 1),
+            return match self.find(name, level) {
+                Some((v, level)) => self.eval_color(v, level, depth + 1),
+                None => self.eval_color(fallback?, level, depth + 1),
             };
         }
         if let Some(args) = call(value, "oklch") {
             let (parts, alpha) = match args.split_once('/') {
-                Some((p, a)) => (p, self.number(a.trim())?),
+                Some((p, a)) => (p, self.eval_number(a.trim(), level)?),
                 None => (args, 1.0),
             };
             let n: Vec<f32> = split_top(parts, ' ')
                 .into_iter()
-                .map(|p| self.number(p))
+                .map(|p| self.eval_number(p, level))
                 .collect::<Option<_>>()?;
             let [l, c, h] = n[..] else { return None };
             return Some(oklch(l, c, h, alpha));
@@ -238,8 +352,8 @@ impl Sheet {
         if let Some(args) = call(value, "color-mix") {
             let parts = split_top(args, ',');
             let [space, a, b] = parts[..] else { return None };
-            let (a, pa) = self.mix_arm(a, depth)?;
-            let (b, pb) = self.mix_arm(b, depth)?;
+            let (a, pa) = self.mix_arm(a, level, depth)?;
+            let (b, pb) = self.mix_arm(b, level, depth)?;
             let p = pa.or(pb.map(|p| 1.0 - p)).unwrap_or(0.5);
             return Some(if space.contains("srgb") {
                 mix_srgb(a, p, b)
@@ -250,35 +364,49 @@ impl Sheet {
         None
     }
 
-    fn mix_arm(&self, arm: &str, depth: u32) -> Option<(Color, Option<f32>)> {
+    fn mix_arm(&self, arm: &str, level: usize, depth: u32) -> Option<(Color, Option<f32>)> {
         let mut color = None;
         let mut share = None;
         for word in split_top(arm, ' ') {
-            match word.strip_suffix('%').and_then(|p| p.parse::<f32>().ok()) {
-                Some(p) => share = Some(p / 100.0),
-                None => color = self.eval_color(word, depth + 1),
+            match self.eval_color(word, level, depth + 1) {
+                Some(c) => color = Some(c),
+                None => share = self.eval_number(word, level),
             }
         }
         Some((color?, share))
     }
 
-    fn number(&self, word: &str) -> Option<f32> {
+    fn eval_number(&self, word: &str, level: usize) -> Option<f32> {
         if let Some(p) = word.strip_suffix('%') {
             return p.parse::<f32>().ok().map(|p| p / 100.0);
         }
-        if let Some(name) = var_name(word) {
-            return self.number(self.root.get(name)?);
+        if let Some(name) = call(word, "var") {
+            let (value, level) = self.find(name.trim(), level)?;
+            return self.eval_number(value, level);
         }
         if let Some(product) = call(word, "calc") {
             let (a, b) = product.split_once('*')?;
-            return Some(self.number(a.trim())? * self.number(b.trim())?);
+            return Some(self.eval_number(a.trim(), level)? * self.eval_number(b.trim(), level)?);
         }
-        word.parse().ok()
+        word.parse().ok().or_else(|| length(word))
     }
 }
 
-fn var_name(word: &str) -> Option<&str> {
-    call(word.trim(), "var").filter(|a| !a.contains(',')).map(str::trim)
+/// What `rules` set on the last of `line`, the strongest last.
+fn cascade(rules: &Rules, line: &[Node]) -> Props {
+    let mut hits: Vec<(Layer, Weight, &Rule)> = rules
+        .0
+        .iter()
+        .filter(|r| !r.decls.is_empty())
+        .filter_map(|r| {
+            let best = r.selectors.iter().filter_map(|s| matches(s, line)).max()?;
+            Some((r.layer, best, r))
+        })
+        .collect();
+    // Stable, so equal strength falls back to source order as CSS does.
+    hits.sort_by_key(|&(layer, weight, _)| (layer, weight));
+    let decls = hits.into_iter().flat_map(|(.., r)| &r.decls);
+    decls.map(|(name, value)| (name.clone(), value.clone())).collect()
 }
 
 /// The arguments of `value` where the whole of it is one call to `name`.

@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 rune.workspace = true
+rune-kit-core.workspace = true
 log.workspace = true
 
 [lints]
