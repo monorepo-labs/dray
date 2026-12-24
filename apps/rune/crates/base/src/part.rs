@@ -228,6 +228,9 @@ pub enum Place<'a> {
     /// and its key there: one open file (`file:<path>`), or a bot's pick
     /// (`pick:<id>`) whether or not it is the one lit.
     TabBody(&'a str, &'a str),
+    /// "Waiting on you", at the foot of a session's transcript: after a bot
+    /// chat's waiting prompts, and before the open cards of either.
+    Waiting(&'a str),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
