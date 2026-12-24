@@ -3,7 +3,7 @@ use ui_base::cloud::LOCAL;
 use ui_base::dray_core::harness::Harness;
 use ui_base::icons::{AgentIcon, ServerKind, dray, kind_glyph, lucide};
 use ui_base::kit::{Button, Look, Size, spinner};
-use ui_base::{App, fade, type_};
+use ui_base::{App, type_};
 use ui_settings_rows::{CardRow, IconTile, Section, Words, card, header_action};
 
 use super::scan::{Found, Project, plural, total};
@@ -43,7 +43,7 @@ pub fn draw(app: &App) -> El {
     let (from, onto) = my.pair(&ids);
     header_action(go(look, my));
 
-    let mut listed = col().w_full().gap(4.0).child(projects(look, my));
+    let mut listed = col().w_full().gap(4.0).child(projects(app, my));
     if !page.missing.is_empty() {
         let line = format!("Not on {}: {}", app.cloud.server_name(&onto), page.missing.join(", "));
         listed = listed.child(quiet(look, line).px(4.0).pt(4.0));
@@ -141,22 +141,24 @@ fn machine(look: &Look, my: &Import, m: &Machine, side: &str, on: bool, pick: Pi
     )
 }
 
-fn projects(look: &Look, my: &Import) -> El {
+fn projects(app: &App, my: &Import) -> El {
+    let look = app.look();
     let folder = || IconTile::new(&dray::FOLDER).dim(true).build(look);
     let alone = |title: Words| card(look, [CardRow::new(title).dim(true).icon(folder()).build(look)]);
     match my.page.projects.as_deref() {
         None => alone(row().child(spinner(14.0, look.c.muted_foreground)).into()),
         Some([]) => alone("No sessions to import".into()),
-        Some(list) => card(look, list.iter().map(|p| project(look, my, p))),
+        Some(list) => card(look, list.iter().map(|p| project(app, my, p))),
     }
 }
 
-fn project(look: &Look, my: &Import, p: &Project) -> El {
+fn project(app: &App, my: &Import, p: &Project) -> El {
+    let look = app.look();
     let on = my.page.picked.contains(&p.path);
-    let agents = p
-        .agents
-        .iter()
-        .map(|a| agent_mark(look, &a.harness).help(format!("{} · {}", agent_label(&a.harness), a.count)));
+    let agents = p.agents.iter().map(|a| {
+        let (mark, label) = agent(app, &a.harness);
+        mark.help(format!("{label} · {}", a.count))
+    });
     let ink = if on { look.c.foreground } else { look.c.muted_foreground };
     let title = text(p.name.as_str())
         .font(type_::medium(type_::UI))
@@ -194,9 +196,17 @@ fn agent_label(harness: &str) -> &str {
     }
 }
 
-/// An added agent's mark keeps its own size, being no `svg` in React.
-fn agent_mark(look: &Look, harness: &str) -> El {
-    let harness = Harness::from_wire_name(harness).unwrap_or(Harness::ClaudeCode);
-    let size = if matches!(harness, Harness::Acp(_)) { 16.0 } else { 14.0 };
-    AgentIcon::new(harness).el(size, look.c.muted_foreground)
+/// An agent's mark and what it is called. An added one's are what this machine
+/// says of it, and its mark keeps its own size, being no `svg` in React.
+fn agent(app: &App, harness: &str) -> (El, String) {
+    let ink = app.look().c.muted_foreground;
+    let Some(on @ Harness::Acp(id)) = Harness::from_wire_name(harness) else {
+        let on = Harness::from_wire_name(harness).unwrap_or(Harness::ClaudeCode);
+        return (AgentIcon::new(on).el(14.0, ink), agent_label(harness).into());
+    };
+    let known = app.store.agents.iter().flatten().find(|a| a.harness == on);
+    let label = known.map_or(id, |a| &a.label);
+    let picture = known.and_then(|a| a.acp.as_ref()?.icon.as_deref());
+    let mark = AgentIcon::new(on).added(Some(label), picture).el(16.0, ink);
+    (mark, label.into())
 }
