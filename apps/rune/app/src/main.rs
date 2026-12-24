@@ -7,6 +7,7 @@ use ui_base::Part;
 static PARTS: &[&dyn Part] = &[
     // First at the keys: Escape shuts Settings before anything under it hears one.
     &part_settings::Settings,
+    &ui_vault::Vaults,
     &part_shell::Shell,
     &part_tabs::Tabs,
     &part_splits::Splits,
