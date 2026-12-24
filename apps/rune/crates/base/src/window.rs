@@ -1,5 +1,5 @@
 use dray_core::store::home_override;
-use rune::{App as Host, AppSpec, CloseResponse, Cx, El, QuitResponse, Titlebar, col, el};
+use rune::{App as Host, AppSpec, CloseResponse, Cx, El, QuitReason, QuitResponse, Titlebar, col, el};
 use ui_theme::shell;
 
 use crate::{App, Part, Place, Prefs, WindowFacts};
@@ -51,9 +51,14 @@ pub fn run(parts: &'static [&'static dyn Part]) {
             true => CloseResponse::Defer,
             false => CloseResponse::Close,
         })
-        .on_quit_request(|app, tx| match app.holds_quit(tx) {
-            true => QuitResponse::Defer,
-            false => QuitResponse::Quit,
+        .on_quit_request_with_reason(|app, reason, tx| {
+            // Holding one of these would call off a logout or a shutdown.
+            let asks = !matches!(reason, QuitReason::SessionEnd | QuitReason::Update);
+            if asks && app.holds_quit(tx) {
+                QuitResponse::Defer
+            } else {
+                QuitResponse::Quit
+            }
         })
         .run();
 }
@@ -69,6 +74,8 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     // A focused field that goes takes its focus with it, as in a browser. Rune
     // would pass it to the next control, and the rest of a passphrase with it.
     cx.no_focus_rescue();
+    // Tab reaches every control and Return presses it, as in a webview.
+    cx.web_focus();
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));
     let over = app.draw_all(Place::Overlay);
