@@ -12,6 +12,9 @@ use dray_core::projects::Project;
 use dray_core::store::{SessionIndexItem, SessionStatus};
 use rune::{TextEdit, Tx};
 use ui_base::new_task::{TaskPicks, last_task_picks, models_of, new_task_args, usable_pick};
+use ui_base::servers::LOCAL;
+use ui_base::store::place::qualify;
+use ui_base::store::server_of_path;
 use ui_base::store::time::now_millis;
 use ui_base::{Action, App, ModelPick, Value, dray_core, error_text, json, new_id};
 use ui_issues::{IssueName, data, tracker_id};
@@ -43,6 +46,8 @@ pub struct Composer {
     pub note: TextEdit,
     pub picks: Option<TaskPicks>,
     pub place: Option<String>,
+    /// The server that is on, whose models the pick is from.
+    pub server: String,
     pub starting: bool,
     /// The repository its start is cloning, and git's own line, empty before its first.
     pub cloning: Option<(String, String)>,
@@ -68,8 +73,15 @@ pub struct Start {
     sent: Option<Sent>,
     /// Counts connections, to tell a refusal from a link that dropped.
     links: u64,
-    /// What each agent can run, for the pickers.
-    pub models: HashMap<Harness, Vec<Model>>,
+    /// What each agent can run on each server, for the pickers.
+    pub models: HashMap<(String, Harness), Vec<Model>>,
+}
+
+impl Start {
+    /// What `harness` can run where the composer's task would start.
+    pub fn models_of(&self, harness: Harness) -> Option<&Vec<Model>> {
+        self.models.get(&(self.composer.server.clone(), harness))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -94,24 +106,31 @@ pub struct Machines {
 pub fn machines_for(app: &App, issue: &IssueRef) -> Option<Machines> {
     let remote = issue_remote(issue)?;
     let projects = &app.store.projects;
-    let mut places: Vec<Project> = projects
+    let servers = &app.machines.servers;
+    // A task's own machine is never picked, its checkout being that task's.
+    let real = projects
         .iter()
-        .filter(|p| p.remote.as_ref() == Some(&remote))
-        .cloned()
+        .filter(|p| p.remote.as_ref() == Some(&remote) && !servers.cloud(server_of_path(&p.path)));
+    let mut places: Vec<Project> = real.cloned().collect();
+    let checkout = project_for(&places, issue).map(|p| p.path.clone());
+    let up = servers.list.iter().map(|s| s.id.as_str());
+    let up = up.filter(|id| servers.connected(id) && !servers.cloud(id));
+    let without: Vec<&str> = std::iter::once(LOCAL)
+        .chain(up)
+        .filter(|id| !places.iter().any(|p| server_of_path(&p.path) == *id))
         .collect();
-    if places.is_empty() {
-        let name = remote.rsplit('/').next().unwrap_or(&remote);
-        let stand_in = json!({ "path": format!("{CLONE}{name}"), "name": name, "remote": remote, "lastSelected": "" });
+    let name = remote.rsplit('/').next().unwrap_or(&remote);
+    for server in without {
+        let path = qualify(&format!("{CLONE}{name}"), server);
+        let stand_in = json!({ "path": path, "name": name, "remote": remote, "lastSelected": "" });
         places.extend(serde_json::from_value(stand_in));
     }
-    let initial = project_for(projects, issue)
-        .or(places.first())
-        .map(|p| p.path.clone())?;
+    let initial = checkout.or(places.iter().find(|p| is_clone(&p.path)).map(|p| p.path.clone()))?;
     Some(Machines { places, initial })
 }
 
 pub fn is_clone(path: &str) -> bool {
-    path.starts_with(CLONE)
+    path.contains(CLONE)
 }
 
 /// The bot Send to bot names: the last one anything here was sent to.
@@ -248,7 +267,14 @@ fn send_to_bot(app: &mut App, issue: IssueRef, bot: &str, note: &str, done: Done
         "title": issue.title, "url": issue.url,
     });
     let args = json!({ "botId": bot, "issue": issue, "note": note });
-    app.call("send_issue_to_bot", args, move |app, reply, tx| {
+    // Its own machine's, which the arguments don't name.
+    let server = app
+        .store
+        .bots
+        .iter()
+        .find(|b| b.id == bot)
+        .map(|b| server_of_path(&b.path).to_string());
+    app.call_to(server.as_deref(), "send_issue_to_bot", args, move |app, reply, tx| {
         let said = |e: Value| match error_text(&e) {
             old if old.contains("unknown command") => {
                 let machine = if cfg!(target_os = "macos") { "Mac" } else { "machine" };
@@ -268,11 +294,13 @@ pub fn compose(app: &mut App, issue: &IssueRef) {
     let picks = last_task_picks(app);
     let harness = picks.on.harness;
     shut(app);
+    let server = place(app, issue).map_or(LOCAL.into(), |p| server_of_path(&p).to_string());
     let state = app.part_mut::<Start>();
+    state.composer.server = server.clone();
     state.composer.identifier = issue.identifier.clone();
     state.composer.picks = Some(picks);
     // An old list may lack the model last picked, and would put another in its place.
-    state.models.remove(&harness);
+    state.models.remove(&(server, harness));
     read_models(app, harness);
 }
 
@@ -294,19 +322,26 @@ fn opened(app: &mut App, id: u64) -> Option<&mut Composer> {
 
 /// What `harness` can run, and the composer's pick mended against it.
 fn read_models(app: &mut App, harness: Harness) {
-    app.call("list_models", json!({ "harness": harness }), move |app, reply, _| {
-        let models = models_of(reply.ok());
-        if !models.is_empty() {
-            let state = app.part_mut::<Start>();
-            state.models.insert(harness, models);
-            mend(state);
-        }
-    });
+    let server = start(app).composer.server.clone();
+    app.call_to(
+        Some(&server.clone()),
+        "list_models",
+        json!({ "harness": harness }),
+        move |app, reply, _| {
+            let models = models_of(reply.ok());
+            if !models.is_empty() {
+                let state = app.part_mut::<Start>();
+                state.models.insert((server, harness), models);
+                mend(state);
+            }
+        },
+    );
 }
 
 fn mend(state: &mut Start) {
+    let server = state.composer.server.clone();
     let Some(picks) = &mut state.composer.picks else { return };
-    if let Some(models) = state.models.get(&picks.on.harness) {
+    if let Some(models) = state.models.get(&(server, picks.on.harness)) {
         picks.on = usable_pick(picks.on.clone(), models);
     }
 }
@@ -320,6 +355,16 @@ pub fn pick_model(app: &mut App, pick: ModelPick) {
     // The picker keeps its own list, and Refresh there may have found a model
     // this one lacks.
     read_models(app, harness);
+}
+
+/// The composer's project, whose machine may run other models.
+pub fn pick_place(app: &mut App, path: String) {
+    let composer = &mut app.part_mut::<Start>().composer;
+    composer.server = server_of_path(&path).into();
+    composer.place = Some(path);
+    if let Some(harness) = composer.picks.as_ref().map(|p| p.on.harness) {
+        read_models(app, harness);
+    }
 }
 
 /// Where the composer's task would run.
@@ -408,30 +453,36 @@ fn begin(app: &mut App, run: Run, place: Option<String>, tx: &mut Tx) {
         composer.cloning = Some((slug.clone(), String::new()));
     }
     let before: Vec<String> = app.store.projects.iter().map(|p| p.path.clone()).collect();
-    app.call("clone_github_repo", json!({ "slug": slug }), move |app, reply, tx| {
-        if let Some(composer) = shows.and_then(|id| opened(app, id)) {
-            composer.cloning = None;
-        }
-        let list = match reply {
-            Ok(list) => list,
-            Err(e) => {
-                let why = format!("Could not clone {slug} into ~/dray: {}", error_text(&e));
-                return (run.done)(app, Err(why), tx);
+    let on = server_of_path(&place).to_string();
+    app.call_to(
+        Some(&on.clone()),
+        "clone_github_repo",
+        json!({ "slug": slug }),
+        move |app, reply, tx| {
+            if let Some(composer) = shows.and_then(|id| opened(app, id)) {
+                composer.cloning = None;
             }
-        };
-        app.store.land_projects(list);
-        // Never by folder name: two checkouts can share one.
-        let ours = |p: &&Project| p.remote.as_ref() == Some(&remote);
-        let made = app.store.projects.iter().filter(ours);
-        let new = made.clone().find(|p| !before.contains(&p.path));
-        match new.or(made.clone().next()).map(|p| p.path.clone()) {
-            Some(path) => in_checkout(app, run, path),
-            None => {
-                let why = "The checkout was made but is not in the project list.";
-                (run.done)(app, Err(why.into()), tx);
+            let list = match reply {
+                Ok(list) => list,
+                Err(e) => {
+                    let why = format!("Could not clone {slug} into ~/dray: {}", error_text(&e));
+                    return (run.done)(app, Err(why), tx);
+                }
+            };
+            app.land_projects(&on, list);
+            // Never by folder name: two checkouts can share one.
+            let ours = |p: &&Project| p.remote.as_ref() == Some(&remote) && server_of_path(&p.path) == on;
+            let made = app.store.projects.iter().filter(ours);
+            let new = made.clone().find(|p| !before.contains(&p.path));
+            match new.or(made.clone().next()).map(|p| p.path.clone()) {
+                Some(path) => in_checkout(app, run, path),
+                None => {
+                    let why = "The checkout was made but is not in the project list.";
+                    (run.done)(app, Err(why.into()), tx);
+                }
             }
-        }
-    });
+        },
+    );
 }
 
 struct Run {
@@ -449,15 +500,22 @@ fn in_checkout(app: &mut App, run: Run, path: String) {
     ui_issues::read_issue_detail(app, name, move |app, detail, _| {
         let body = detail.ok().and_then(|d| d.description.clone());
         let harness = run.picks.on.harness;
-        app.call("list_models", json!({ "harness": harness }), move |app, reply, tx| {
-            let on = usable_pick(run.picks.on.clone(), &models_of(reply.ok()));
-            let (issue, agent) = (&run.issue, harness.wire_name());
-            let words = [tracker_id(issue.tracker), &issue.identifier, &path, &agent, &run.note].join("|");
-            let prompt = issue_prompt(issue, body.as_deref(), &run.note);
-            let mut args = new_task_args(&run.picks, &on, &path, prompt);
-            args["issueIds"] = json!([issue.identifier]);
-            start_once(app, words, args, run.done, tx);
-        });
+        // Mended against the models of the machine it runs on.
+        let server = server_of_path(&path).to_string();
+        app.call_to(
+            Some(&server),
+            "list_models",
+            json!({ "harness": harness }),
+            move |app, reply, tx| {
+                let on = usable_pick(run.picks.on.clone(), &models_of(reply.ok()));
+                let (issue, agent) = (&run.issue, harness.wire_name());
+                let words = [tracker_id(issue.tracker), &issue.identifier, &path, &agent, &run.note].join("|");
+                let prompt = issue_prompt(issue, body.as_deref(), &run.note);
+                let mut args = new_task_args(&run.picks, &on, &path, prompt);
+                args["issueIds"] = json!([issue.identifier]);
+                start_once(app, words, args, run.done, tx);
+            },
+        );
     });
 }
 

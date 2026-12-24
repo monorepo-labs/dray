@@ -1,56 +1,31 @@
-//! What these tabs know beyond the store: the machines, the sandbox providers,
-//! and the browser's profiles. Here until `ui-machines` and the browser have them.
+//! What these tabs know beyond the store: the sandbox providers, who holds a key
+//! for one, and the browser's profiles. Here until the browser has those.
 
 use std::collections::{BTreeSet, HashMap};
 
 use rune::Tx;
 use serde_json::{Value, json};
+use ui_base::cloud::since;
+use ui_base::servers::{LOCAL, ServerInfo, ServerStatus};
 use ui_base::{App, error_text};
 
 use crate::space::split_path;
 use crate::{State, state};
 
-/// This machine's own id. No path names it.
-pub const LOCAL: &str = "local";
 /// A task's own fresh browser profile, which is no profile anyone made.
 pub const OWN_PROFILE: &str = "task";
-/// The release bot tasks on another machine first shipped in.
-const BOT_TASKS: &str = "0.24.0";
-/// The built-in providers, in the order every list draws them.
-const PROVIDERS: [(&str, &str); 4] = [
-    ("boat", "Boat"),
-    ("instabox", "Instabox"),
-    ("agent37", "Agent37"),
-    ("e2b", "E2B"),
-];
-
 #[derive(Default)]
 pub struct Known {
-    pub machines: Vec<Machine>,
-    /// Installed sandbox plugins, id and name.
-    plugins: Vec<(String, String)>,
     /// The providers each server holds a key for.
     keys: HashMap<String, BTreeSet<String>>,
-    /// What this round of asking has answered so far, and which round it is.
-    answers: Vec<(String, bool)>,
+    /// What this round of asking has found and has left to hear, and which it is.
+    found: HashMap<String, BTreeSet<String>>,
+    left: usize,
     asked: usize,
+    /// The servers and providers that round was about.
+    about: (BTreeSet<String>, Vec<String>),
     /// `None` where there is no browser to have any.
     pub profiles: Option<Profiles>,
-}
-
-/// One machine of the reader's list.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Machine {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub release: Option<String>,
-    pub connected: bool,
-    pub restarting: bool,
-    /// A task's or a bot's own machine, or one reached through another.
-    pub hidden: bool,
-    /// A task's machine is one of many, and goes by what made it.
-    made_by: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -87,97 +62,84 @@ impl Profiles {
     }
 }
 
-fn machines(v: &Value) -> Vec<Machine> {
-    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
-    let on = |v: &Value| v.as_bool().unwrap_or(false);
-    let read = |s: &Value| Machine {
-        id: text(&s["id"]),
-        name: text(&s["name"]),
-        kind: text(&s["kind"]),
-        release: s["release"].as_str().map(Into::into),
-        connected: s["status"] == "connected",
-        restarting: on(&s["restarting"]),
-        hidden: on(&s["cloud"]) || s["via"].is_string(),
-        made_by: (on(&s["cloud"]) && s["cloudBot"].as_str().is_none_or(str::is_empty)).then(|| {
-            let boat = if s["kind"] == "boat" { "boat" } else { "" };
-            s["provider"].as_str().unwrap_or(boat).to_string()
-        }),
-    };
-    v.as_array().into_iter().flatten().map(read).collect()
-}
-
 fn known(app: &mut App) -> &mut Known {
     &mut app.part_mut::<State>().known
 }
 
-/// Reads all of it. A server that knows a command not answers nothing to draw.
+/// Reads all of it. A server that doesn't know a command answers nothing to draw.
 pub fn read(app: &mut App) {
-    app.call("list_servers", json!({}), |app, reply, _| {
-        if let Ok(list) = reply {
-            known(app).machines = machines(&list);
-        }
-    });
     app.call("browser_profiles", json!({}), |app, reply, _| {
         known(app).profiles = reply.ok().and_then(|v| Profiles::read(&v));
     });
-    read_plugins(app);
+    app.cloud.want_sandboxes();
 }
 
 /// Folds in a change the server tells of.
 pub fn event(name: &str, payload: &Value, app: &mut App) {
-    match name {
-        "servers_changed" => known(app).machines = machines(payload),
-        "browser_profiles" => known(app).profiles = Profiles::read(payload),
-        "plugins_changed" => read_plugins(app),
-        _ => {}
+    if name == "browser_profiles" {
+        known(app).profiles = Profiles::read(payload);
     }
 }
 
-fn read_plugins(app: &mut App) {
-    app.call("sandbox_plugins", json!({}), |app, reply, _| {
-        let list = reply.unwrap_or_default();
-        let named = |p: &Value| Some((p["id"].as_str()?.to_string(), p["name"].as_str()?.to_string()));
-        let mut plugins: Vec<_> = list.as_array().into_iter().flatten().filter_map(named).collect();
-        plugins.sort();
-        known(app).plugins = plugins;
-        read_accounts(app);
-    });
-}
-
-/// Asks this server which providers it holds a key for: the ones a bot here
-/// can start a task on. All of them land together, once the last has answered.
+/// Asks each project's own server which providers it holds a key for: the ones
+/// its bots can start a task on. All of them land together, once the last has
+/// answered.
 pub fn read_accounts(app: &mut App) {
-    let all = providers(app);
+    let (servers, all) = asked_about(app);
+    known(app).about = (servers.clone(), all.clone());
+    let mut asks = Vec::new();
+    for server in servers {
+        // An older server takes no `provider` and answers for Boat alone.
+        let old = app.cloud.server_older_than(&server, since::SANDBOXES);
+        let ids = all.iter().cloned();
+        asks.extend(ids.filter(|id| id == "boat" || !old).map(|id| (server.clone(), id)));
+    }
     let round = known(app);
     round.asked += 1;
-    let (asked, count) = (round.asked, all.len());
-    round.answers.clear();
-    for (id, _) in all {
-        // An older server takes no `provider` and knows Boat alone.
+    round.found.clear();
+    round.left = asks.len();
+    let asked = round.asked;
+    for (server, id) in asks {
         let args = if id == "boat" {
             json!({})
         } else {
             json!({ "provider": id })
         };
-        app.call("boat_account", args, move |app, reply, _| {
-            let held = reply.is_ok_and(|a| a["connected"] == true);
+        let from = server.clone();
+        app.call_to(Some(&server), "boat_account", args, move |app, reply, _| {
             let known = known(app);
             if known.asked != asked {
                 return;
             }
-            known.answers.push((id, held));
-            if known.answers.len() == count {
-                let held = std::mem::take(&mut known.answers).into_iter().filter(|a| a.1);
-                known.keys.insert(LOCAL.into(), held.map(|a| a.0).collect());
+            if reply.is_ok_and(|a| a["connected"] == true) {
+                known.found.entry(from).or_default().insert(id);
+            }
+            known.left -= 1;
+            if known.left == 0 {
+                known.keys = std::mem::take(&mut known.found);
             }
         });
     }
 }
 
+/// The servers the projects are on, and the providers one could hold a key for.
+fn asked_about(app: &App) -> (BTreeSet<String>, Vec<String>) {
+    let on = |path: &str| of(path).unwrap_or(LOCAL).to_string();
+    let servers = app.store.projects.iter().map(|p| on(&p.path)).collect();
+    (servers, app.cloud.sandbox_providers())
+}
+
+/// Asks again where a project or a plugin came or went while the tab is up.
+pub fn follow(app: &mut App) {
+    if state(app).known.about != asked_about(app) {
+        read_accounts(app);
+    }
+}
+
 /// Every provider a server here can connect: the built-in ones, then plugins.
 pub fn providers(app: &App) -> Vec<(String, String)> {
-    let built_in = PROVIDERS.iter().map(|(id, name)| (id.to_string(), name.to_string()));
-    built_in.chain(state(app).known.plugins.iter().cloned()).collect()
+    let ids = app.cloud.sandbox_providers().into_iter();
+    ids.map(|id| (id.clone(), app.cloud.provider_label(&id))).collect()
 }
 
 /// Whether `server`, or this machine for `None`, holds a key for `provider`.
@@ -186,45 +148,19 @@ pub fn holds(app: &App, server: Option<&str>, provider: &str) -> bool {
     keys.is_some_and(|k| k.contains(provider))
 }
 
-pub fn machine<'a>(app: &'a App, id: &str) -> Option<&'a Machine> {
-    state(app).known.machines.iter().find(|m| m.id == id)
+pub fn machine<'a>(app: &'a App, id: &str) -> Option<&'a ServerInfo> {
+    app.machines.servers.get(id)
 }
 
-/// Whether `id` can be asked anything right now.
-pub fn connected(app: &App, id: &str) -> bool {
-    machine(app, id).is_some_and(|m| m.connected)
+/// The machines a project here can send its bots' tasks to: never a task's or
+/// a bot's own, nor one reached through another.
+pub fn pickable(app: &App) -> impl Iterator<Item = &ServerInfo> {
+    app.machines.servers.list.iter().filter(|m| !m.cloud && m.via.is_none())
 }
 
-/// What copy calls the machine the app runs on.
-pub fn here() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "This Mac"
-    } else {
-        "This machine"
-    }
-}
-
-/// A server's name, or its id where the list has none.
+/// What the reader calls a server.
 pub fn name(app: &App, id: &str) -> String {
-    if id == LOCAL {
-        return here().into();
-    }
-    let Some(machine) = machine(app, id) else {
-        return id.into();
-    };
-    match machine.made_by.as_deref() {
-        None => machine.name.clone(),
-        Some("") => "Cloud".into(),
-        Some(provider) => {
-            let named = providers(app).into_iter().find(|(id, _)| id == provider);
-            named.map_or_else(|| provider.into(), |(_, name)| name)
-        }
-    }
-}
-
-/// Whether `id` is a machine of the reader's that cannot be asked right now.
-pub fn cut_off(app: &App, id: &str) -> bool {
-    machine(app, id).is_some_and(|m| !m.connected)
+    app.machines.servers.name(id)
 }
 
 /// The server a project is on, `None` for this one.
@@ -235,20 +171,7 @@ pub fn of(path: &str) -> Option<&str> {
 /// Whether a machine says it runs a release from before bot tasks. One that
 /// has said none never does.
 pub fn too_old(app: &App, id: &str) -> bool {
-    let shown = machine(app, id).filter(|m| !m.hidden && m.id != LOCAL);
-    let release = shown.and_then(|m| m.release.as_deref());
-    release.is_some_and(|r| older(r, BOT_TASKS))
-}
-
-/// `compareVersions` for a floor that is always a full release: a beta of the
-/// same version comes before it.
-fn older(release: &str, floor: &str) -> bool {
-    let numbers = |v: &str| -> Vec<u32> { v.split('.').map(|n| n.parse().unwrap_or(0)).collect() };
-    let (core, beta) = release
-        .split_once('-')
-        .map_or((release, false), |(core, _)| (core, true));
-    let (have, want) = (numbers(core), numbers(floor));
-    have < want || (have == want && beta)
+    pickable(app).any(|m| m.id == id) && app.cloud.server_older_than(id, since::BOT_TASKS)
 }
 
 /// Where a machine's update stands, from the press on.
@@ -278,7 +201,7 @@ pub fn stage(app: &App, at: &str, id: &str) -> Stage {
         return Stage::Behind;
     };
     match machine(app, id) {
-        Some(m) if m.connected && !m.restarting && m.release != *from => Stage::Done,
+        Some(m) if m.status == ServerStatus::Connected && !m.restarting && m.release != *from => Stage::Done,
         _ => Stage::Updating,
     }
 }
@@ -316,41 +239,43 @@ pub fn update(app: &mut App, at: &str, id: &str) {
 mod tests {
     use super::*;
     use crate::SettingsSpaces;
+    use ui_base::servers::fixture::server_json;
 
     fn app(answers: &[(&str, Value)]) -> App {
         let mut app = App::with_parts(&[&SettingsSpaces]);
-        app.answers(answers);
+        let cmds: Vec<&str> = answers.iter().map(|(cmd, _)| *cmd).collect();
+        let all: HashMap<_, _> = answers.iter().map(|(cmd, v)| (cmd.to_string(), v.clone())).collect();
+        app.answer_everywhere(&cmds, move |cmd, _| Ok(all[cmd].clone()));
         app
     }
 
-    fn mini(release: &str, more: Value) -> Value {
-        let mut m = json!({ "id": "mini", "name": "Mini", "kind": "mac", "status": "connected", "release": release });
-        m.as_object_mut()
-            .unwrap()
-            .extend(more.as_object().cloned().unwrap_or_default());
-        json!([m])
+    fn mini(app: &mut App, release: Value, restarting: bool) {
+        let more = json!({ "name": "Mini", "release": release, "restarting": restarting });
+        listed(app, json!([server_json("mini", more)]));
+    }
+
+    fn listed(app: &mut App, servers: Value) {
+        app.heard_from(LOCAL, "servers_changed", servers, &mut Tx::default());
     }
 
     #[test]
     fn an_older_release_reads_older_and_a_beta_before_its_own() {
+        let mut app = app(&[]);
         for (release, is) in [
             ("0.23.9", true),
             ("0.24.0-beta.2", true),
             ("0.24.0", false),
             ("1.0.0-beta.1", false),
         ] {
-            assert_eq!(older(release, BOT_TASKS), is, "{release}");
+            mini(&mut app, json!(release), false);
+            assert_eq!(too_old(&app, "mini"), is, "{release}");
         }
     }
 
     #[test]
     fn a_machine_that_named_no_release_is_never_behind() {
         let mut app = app(&[]);
-        event(
-            "servers_changed",
-            &json!([{ "id": "mini", "name": "Mini", "release": null }]),
-            &mut app,
-        );
+        mini(&mut app, Value::Null, false);
         assert!(!too_old(&app, "mini"));
         assert!(!too_old(&app, "gone"));
     }
@@ -358,52 +283,60 @@ mod tests {
     #[test]
     fn an_update_is_done_once_another_release_is_back_up() {
         let mut app = app(&[("update_server", json!("restarting"))]);
-        event("servers_changed", &mini("0.20.0", json!({})), &mut app);
+        mini(&mut app, json!("0.20.0"), false);
         assert_eq!(stage(&app, "row", "mini"), Stage::Behind);
         update(&mut app, "row", "mini");
         assert_eq!(stage(&app, "row", "mini"), Stage::Updating);
-        event(
-            "servers_changed",
-            &mini("0.30.0", json!({ "restarting": true })),
-            &mut app,
-        );
+        mini(&mut app, json!("0.30.0"), true);
         assert_eq!(stage(&app, "row", "mini"), Stage::Updating);
-        event("servers_changed", &mini("0.30.0", json!({})), &mut app);
+        mini(&mut app, json!("0.30.0"), false);
         assert_eq!(stage(&app, "row", "mini"), Stage::Done);
     }
 
     #[test]
     fn an_update_shows_on_the_row_that_asked_and_no_other() {
         let mut app = app(&[("update_server", json!("restarting"))]);
-        event("servers_changed", &mini("0.20.0", json!({})), &mut app);
+        mini(&mut app, json!("0.20.0"), false);
         update(&mut app, "row", "mini");
         assert_eq!(stage(&app, "other", "mini"), Stage::Behind);
     }
 
     #[test]
-    fn a_tasks_own_machine_goes_by_what_made_it_and_is_never_behind() {
+    fn a_tasks_own_machine_is_never_behind_nor_picked() {
         let mut app = app(&[]);
-        let cloud = |id: &str, more: Value| {
-            let mut s = json!({ "id": id, "name": "a1b2", "cloud": true, "release": "0.1.0", "status": "connected" });
-            s.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let old = |id: &str, more: Value| {
+            let mut s = server_json(id, more);
+            s["release"] = json!("0.1.0");
             s
         };
         let machines = json!([
-            cloud("a", json!({ "kind": "boat" })),
-            cloud("b", json!({ "kind": "ssh" })),
-            cloud("c", json!({ "provider": "e2b" })),
-            cloud("d", json!({ "kind": "boat", "cloudBot": "Ops" })),
+            old("task", json!({ "cloud": true, "kind": "boat" })),
+            old("far", json!({ "via": "mini", "viaMachine": "a" })),
+            old("mini", json!({})),
         ]);
-        event("servers_changed", &machines, &mut app);
-        let names = ["a", "b", "c", "d"].map(|id| name(&app, id));
-        assert_eq!(names, ["Boat", "Cloud", "E2B", "a1b2"]);
-        assert!(!too_old(&app, "a"));
+        listed(&mut app, machines);
+        assert_eq!(
+            ["task", "far", "mini"].map(|id| too_old(&app, id)),
+            [false, false, true]
+        );
+        assert_eq!(pickable(&app).map(|m| m.id.as_str()).collect::<Vec<_>>(), ["mini"]);
+    }
+
+    #[test]
+    fn a_project_elsewhere_reads_the_keys_its_own_server_holds() {
+        let mut app = app(&[("boat_account", json!({ "connected": true }))]);
+        listed(&mut app, json!([server_json("mini", json!({ "release": "0.29.0" }))]));
+        app.store.projects = vec![ui_base::store::fixture::project("dray://mini/dray")];
+        read_accounts(&mut app);
+        assert!(holds(&app, Some("mini"), "boat"));
+        assert!(!holds(&app, Some("mini"), "e2b"), "too old for any but Boat");
+        assert!(!holds(&app, None, "boat"), "no project here to ask for");
     }
 
     #[test]
     fn a_channel_with_nothing_newer_says_so() {
         let mut app = app(&[("update_server", json!("current"))]);
-        event("servers_changed", &mini("0.20.0", json!({})), &mut app);
+        mini(&mut app, json!("0.20.0"), false);
         update(&mut app, "row", "mini");
         assert_eq!(stage(&app, "row", "mini"), Stage::Behind);
         let said = state(&app).updates[&pressed("row", "mini")].said.as_deref();
@@ -416,7 +349,9 @@ mod tests {
             ("sandbox_plugins", json!([{ "id": "cubicle", "name": "Cubicle" }])),
             ("boat_account", json!({ "connected": true })),
         ]);
+        app.store.projects = vec![ui_base::store::fixture::project("/dray")];
         read(&mut app);
+        follow(&mut app);
         let ids: Vec<_> = providers(&app).into_iter().map(|p| p.0).collect();
         assert_eq!(ids, ["boat", "instabox", "agent37", "e2b", "cubicle"]);
         assert!(holds(&app, None, "cubicle"));

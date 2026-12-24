@@ -9,6 +9,7 @@ use rune::{App as Host, Chord, KeyEvent, MenuItem, QuitReason, Tx, WindowHandle}
 use serde::Serialize;
 use serde_json::{Value, json};
 use ui_base::dray_core::{self, apps};
+use ui_base::servers::{LOCAL, SERVER_CONNECTED};
 use ui_base::{Action, App, Part, Work};
 
 #[cfg(target_os = "linux")]
@@ -155,12 +156,19 @@ impl Part for Desktop {
         false
     }
 
-    fn connected(&self, app: &mut App) {
-        viewing::reconnected(app);
-    }
-
     fn focus(&self, on: bool, app: &mut App, tx: &mut Tx) {
         focused(app, on, tx);
+    }
+
+    fn event(&self, name: &str, _: &Value, app: &mut App, _: &mut Tx) {
+        let server = app.machines.from().to_string();
+        if name == SERVER_CONNECTED && server != LOCAL {
+            viewing::reconnected(app, &server);
+        }
+    }
+
+    fn connected(&self, app: &mut App) {
+        viewing::reconnected(app, LOCAL);
     }
 
     /// The React app's menu has no Close, so ⌘W never shuts its window. Rune's

@@ -2,11 +2,12 @@
 
 use dray_core::issues::{Issue, IssueScope, IssueState};
 use rune::{Cursor, El, Key, KeyEvent, TextStyle, Tx, icon, row, text};
+use ui_base::format::calendar_day;
 use ui_base::icons::lucide;
 use ui_base::{App, dray_core, fade, type_};
 use ui_issues::{IssueName, IssueQuery, Row, data, is_plugin, label_chip, label_dot, open_or_closed, short_identifier};
 
-use crate::glyphs::{self, calendar_day, chip};
+use crate::glyphs::{self, chip};
 use crate::page::{self, LG, MD, SM, Side, State, XXL, XXXL, row_key, state};
 use crate::start_ui;
 

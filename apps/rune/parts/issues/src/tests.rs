@@ -369,6 +369,35 @@ fn a_task_starts_in_the_issues_own_checkout() {
 }
 
 #[test]
+fn every_machine_up_without_a_checkout_offers_a_clone() {
+    use ui_base::servers::fixture::server;
+    let mut app = App::bare();
+    app.machines.servers.list = vec![
+        server("vps", json!({})),
+        server("off", json!({ "status": "disconnected" })),
+        server("task", json!({ "cloud": true })),
+    ];
+    let at = |path: &str| {
+        let mut p = ui_base::store::fixture::project(path);
+        p.remote = Some("github.com/ada/engine".into());
+        p
+    };
+    let offered = |app: &App| {
+        let m = crate::start::machines_for(app, &issue("ada/engine#7")).unwrap();
+        (m.places.into_iter().map(|p| p.path).collect::<Vec<_>>(), m.initial)
+    };
+    app.store.projects = vec![at("dray://off/engine"), at("dray://task/engine")];
+    let (places, initial) = offered(&app);
+    assert_eq!(
+        places,
+        ["dray://off/engine", "/~/dray/engine", "dray://vps/~/dray/engine"]
+    );
+    assert_eq!(initial, "dray://off/engine");
+    app.store.projects.remove(0);
+    assert_eq!(offered(&app).1, "/~/dray/engine");
+}
+
+#[test]
 fn one_with_no_checkout_is_cloned_first() {
     let (mut window, server) = launch("github");
     window.update(|app, tx| crate::start::quick_start(app, issue("ada/engine#7"), tx));

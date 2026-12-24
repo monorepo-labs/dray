@@ -102,6 +102,18 @@ fn opens_on_the_project_last_picked_and_its_branch() {
 }
 
 #[test]
+fn never_opens_on_another_machines_project_however_lately_picked() {
+    let mut app = app();
+    let there = json!([project("dray://box/api", "2027-01-01", None)]);
+    app.store
+        .projects
+        .extend(serde_json::from_value::<Vec<_>>(there).unwrap());
+    app.store.project = None;
+    connected(&mut app);
+    assert_eq!(app.store.project.as_deref(), Some(DRAY));
+}
+
+#[test]
 fn picking_a_project_stamps_it_newest_and_a_stand_in_reads_no_branches() {
     let mut app = app();
     act(&mut app, Action::PickProject(Some(SITE.into())));

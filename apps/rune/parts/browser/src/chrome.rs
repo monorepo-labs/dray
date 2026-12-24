@@ -64,7 +64,7 @@ pub fn chrome(app: &App, pane: &Pane, tab: Option<&Tab>) -> El {
     let plain = app.look();
     let none = Web::default();
     let w = app.part::<Web>().unwrap_or(&none);
-    let colour = tab.and_then(|t| w.colour(t, &pane.session));
+    let colour = tab.and_then(|t| w.colour(t));
     let look = &colour.map_or_else(|| plain.clone(), |c| tint(plain, c));
     let key = |name: &str| format!("{}/{name}", pane.key());
     let loading = tab.is_some_and(|t| t.loading);

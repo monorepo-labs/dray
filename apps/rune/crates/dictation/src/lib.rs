@@ -1,7 +1,7 @@
 //! Dictation, under the composer's microphone (`parts/dictation`).
 //!
 //! [`recorder`] is `useRecorder`. [`engine`] is the microphone and the model, in this process: a server has no
-//! microphone, so these commands never go to one.
+//! microphone, so these commands never go to one. [`away`] hands a recording to the server "Transcribe on" names.
 #![allow(unexpected_cfgs)]
 
 // `engine` compiles the desktop's files, which name these from their own crate's root.
@@ -12,6 +12,7 @@ pub mod async_runtime {
     pub use crate::engine::spawn;
 }
 
+mod away;
 pub mod engine;
 mod level;
 pub mod recorder;

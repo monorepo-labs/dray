@@ -19,7 +19,7 @@ use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant};
 use ui_base::{App, Part, Place, Value};
 use ui_settings_rows::header_action;
-use ui_vault::{LOCAL, reachable};
+use ui_vault::reachable;
 
 pub struct VaultSettings;
 
@@ -44,7 +44,8 @@ impl Part for VaultSettings {
     }
 
     fn event(&self, name: &str, _: &Value, app: &mut App, _: &mut Tx) {
-        hear(app, LOCAL, name);
+        let from = app.machines.from().to_string();
+        hear(app, &from, name);
     }
 
     fn frame(&self, _: f64, app: &mut App, _: &mut Tx) -> bool {

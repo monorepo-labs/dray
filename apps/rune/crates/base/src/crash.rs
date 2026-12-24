@@ -28,6 +28,8 @@ pub(crate) fn screen(app: &App, cx: &mut Cx<App>) -> El {
         .center()
         .gap(12.0)
         .fill(look.c.background)
+        // Kept for the reload alone: the parts are not told, since one of them is broken.
+        .on_window_focus(|app: &mut App, focused, _: &mut Tx| app.window.get_mut().focused = focused)
         .child(said)
         .child(reload)
 }

@@ -144,7 +144,7 @@ pub fn saved_elsewhere(app: &App, here: &str, with_here: bool) -> Vec<SavedElsew
 /// machine the value is for, under the `name` the card asked for, and hands
 /// `land` what to answer the card with. The value never reaches this app.
 ///
-/// A stopped sandbox has to wake first, which waits on `crates/cloud`.
+/// A stopped sandbox wakes first.
 pub fn seal_from(
     app: &mut App,
     session: &str,
@@ -154,29 +154,35 @@ pub fn seal_from(
     saved: &str,
     land: impl FnOnce(&mut App, Result<Sealed, String>, &mut Tx) + Send + 'static,
 ) {
-    let to = server_of_session(app, session).to_string();
+    let to = server_of_session(app, session);
     let args = json!({ "sessionId": session, "requestId": request });
     let (request_id, from) = (request.to_string(), from.to_string());
     let (name, saved) = (name.to_string(), saved.to_string());
-    machines::call(app, &to, "secret_delivery_key", args, move |app, reply, tx| {
-        let key = match reply {
-            Ok(key) => key,
-            Err(e) => return land(app, Err(error_text(&e)), tx),
-        };
-        let args = json!({ "name": saved, "publicKey": key, "asked": name });
-        let at = from.clone();
-        machines::call(app, &at, "seal_secret_for", args, move |app, reply, tx| {
-            let machine = machine_label(app, &from);
-            let sealed = match reply {
-                Ok(sealed) => Ok(Sealed {
-                    request_id,
-                    sealed,
-                    machine,
-                }),
-                // The keeping machine says "that machine"; the reader knows it by name.
-                Err(e) => Err(error_text(&e).replacen("that machine", &machine, 1)),
+    let awake = app.cloud.wake_if_asleep(&to);
+    app.wait(awake, move |app, awake, tx| {
+        if let Err(e) = awake {
+            return land(app, Err(e.text), tx);
+        }
+        machines::call(app, &to, "secret_delivery_key", args, move |app, reply, tx| {
+            let key = match reply {
+                Ok(key) => key,
+                Err(e) => return land(app, Err(error_text(&e)), tx),
             };
-            land(app, sealed, tx);
+            let args = json!({ "name": saved, "publicKey": key, "asked": name });
+            let at = from.clone();
+            machines::call(app, &at, "seal_secret_for", args, move |app, reply, tx| {
+                let machine = machine_label(app, &from);
+                let sealed = match reply {
+                    Ok(sealed) => Ok(Sealed {
+                        request_id,
+                        sealed,
+                        machine,
+                    }),
+                    // The keeping machine says "that machine"; the reader knows it by name.
+                    Err(e) => Err(error_text(&e).replacen("that machine", &machine, 1)),
+                };
+                land(app, sealed, tx);
+            });
         });
     });
 }

@@ -189,7 +189,9 @@ fn main() {
                     effort: None,
                     fast: false,
                 };
-                let bar = row().w_full().children(app.draw(Place::StartModel(&pick)));
+                let bar = row()
+                    .w_full()
+                    .children(app.draw(Place::StartModel(&pick, ui_base::servers::LOCAL)));
                 col().w_full().h_full().padding(16.0).child(bar)
             });
         }),

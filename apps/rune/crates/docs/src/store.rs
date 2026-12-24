@@ -3,6 +3,7 @@ use std::collections::HashMap;
 
 use rune::{TextEdit, Tx};
 use serde_json::{Value, json};
+use ui_base::servers::watch_docs;
 use ui_base::{Action, App, Page, PanelTab, Reply, error_text};
 
 use crate::editing::field_key;
@@ -154,15 +155,8 @@ struct Docs {
     synced: HashMap<(String, String), String>,
     /// A Files tab whose close waits on the reader: its files key and path.
     closing: Option<(String, String)>,
-    watch: Watch,
-}
-
-/// `watch_docs` replaces the whole set, so one is out at a time and the newest set follows it.
-#[derive(Default)]
-struct Watch {
-    want: Vec<String>,
-    armed: Vec<String>,
-    out: bool,
+    /// The docs watched for changes now.
+    watched: Vec<String>,
 }
 
 impl Docs {
@@ -538,31 +532,16 @@ pub fn session(app: &App) -> Option<&str> {
     app.nav.session.as_deref().filter(|_| !none)
 }
 
-/// Has the server watch the open docs of the session on screen, and only those.
+/// Has each server watch its own of the open docs of the session on screen, and
+/// only those. `ui_machines` arms one again that comes back.
 pub fn watch(app: &mut App) {
-    let want = session(app).map_or(Vec::new(), |id| docs(app, id).iter().map(|d| d.path.clone()).collect());
-    app.part_mut::<Docs>().watch.want = want;
-    send_watch(app);
-}
-
-/// The server forgets what a client watched when it goes.
-pub fn rewatch(app: &mut App) {
-    app.part_mut::<Docs>().watch.armed.clear();
-    send_watch(app);
-}
-
-fn send_watch(app: &mut App) {
-    let watch = &mut app.part_mut::<Docs>().watch;
-    if watch.out || watch.want == watch.armed {
+    let want: Vec<String> =
+        session(app).map_or(Vec::new(), |id| docs(app, id).iter().map(|d| d.path.clone()).collect());
+    let watched = &mut app.part_mut::<Docs>().watched;
+    if *watched == want {
         return;
     }
-    watch.out = true;
-    watch.armed = watch.want.clone();
+    watched.clone_from(&want);
     // Scoped, since the Files view holds a set of its own.
-    let args = json!({ "scope": "docs", "paths": watch.want });
-    // Best effort: a failed one leaves the Refresh button.
-    app.call("watch_docs", args, |app, _, _| {
-        app.part_mut::<Docs>().watch.out = false;
-        send_watch(app);
-    });
+    watch_docs(app, "docs", want);
 }

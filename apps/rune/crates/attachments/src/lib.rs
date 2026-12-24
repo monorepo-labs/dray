@@ -19,23 +19,3 @@ pub use uploads::{
     DWELL, Upload, forget, halfway, keep_uploading, original_of, progress_event, send_progress, stop_uploading,
     stop_waiting, upload, upload_all, upload_of, wait_for,
 };
-
-use rune::Tx;
-use ui_base::{App, Reply, Value, store::place::LOCAL};
-
-/// `App::call` to one machine. The app reaches This Mac's server alone today,
-/// and asking it about another machine's file would answer for the wrong disk.
-fn call_on(
-    app: &mut App,
-    server: &str,
-    cmd: &str,
-    args: Value,
-    tx: &mut Tx,
-    land: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static,
-) {
-    if server == LOCAL {
-        app.call(cmd, args, land);
-    } else {
-        land(app, Err("the server is not connected".into()), tx);
-    }
-}

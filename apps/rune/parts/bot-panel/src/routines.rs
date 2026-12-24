@@ -93,8 +93,9 @@ mod tests {
 
     #[test]
     fn gives_a_clock_time_past_the_hour() {
-        let said = next(json!({ "nextRun": "2026-11-13T15:00:00Z" }));
-        assert!(said.starts_with("Next ") && said.contains('M'), "{said}");
+        let at = "2026-11-13T15:00:00Z";
+        let said = next(json!({ "nextRun": at }));
+        assert_eq!(said, format!("Next {}", reset_time(at, millis(NOW))));
     }
 
     #[test]

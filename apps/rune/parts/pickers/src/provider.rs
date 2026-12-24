@@ -85,7 +85,7 @@ pub fn pick(app: &mut App, of: &For, id: &str, tx: &mut Tx) {
     switch.due = tx.clock() + STALL;
     switch.queue.push_back((server, id.into(), of.clone()));
     tx.wake_at(switch.due);
-    if !matches!(of, For::Start(_)) {
+    if !matches!(of, For::Start(..)) {
         app.chats(|store| store.seed_fx_models(id));
     }
     next(app);

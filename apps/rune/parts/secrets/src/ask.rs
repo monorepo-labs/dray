@@ -10,6 +10,7 @@ use ui_turns::secret_card;
 #[derive(Clone, Debug)]
 pub struct Ask {
     pub session: String,
+    pub seq: u64,
     pub id: String,
     pub name: String,
     pub label: Option<String>,
@@ -44,6 +45,7 @@ impl Ask {
         };
         Some(Ask {
             session: event.session_id.clone(),
+            seq: event.seq,
             id: request_id.clone(),
             name: name.clone(),
             label: label.clone(),

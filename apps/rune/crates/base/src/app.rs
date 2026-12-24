@@ -13,6 +13,7 @@ use rune::{App as Host, AppHandle, El, KeyEvent, Tx, el};
 use serde_json::{Value, json};
 use ui_cloud::{Cloud, Runner, Unsent};
 use ui_kit::{At, Copied, Layer, Tip, Tips, cancels_window};
+use ui_machines::{Machines, Net};
 use ui_store::terminals::NEW_TASK_ROW;
 use ui_store::{Link, Looking, Read, Store, project, space, time};
 use ui_theme::{Palette, shell};
@@ -25,6 +26,7 @@ use crate::digits::Jump;
 use crate::hover::Hover;
 use crate::keys::Bound;
 use crate::listener::{Heard, Listener};
+use crate::machines::Saving;
 use crate::reach::Reach;
 use crate::{
     Action, Cover, FailedCall, OpenRuns, Page, PanelTab, Panes, Part, Place, Prefs, Press, Report, TabFacts, View,
@@ -133,6 +135,8 @@ type Later = Box<dyn FnOnce(&mut App, &mut Tx)>;
 /// Everything the app holds. One value, changed only in handlers and drawn by the parts.
 pub struct App {
     pub store: Store,
+    /// Every server the app talks to, and what it holds for each.
+    pub machines: Machines,
     pub nav: Nav,
     /// The view each row was left on. The one on screen is `nav.view`: read either through [`App::view_of`].
     pub views: HashMap<String, View>,
@@ -159,6 +163,11 @@ pub struct App {
     due: Vec<(f64, Later)>,
     held: HashMap<TypeId, Box<dyn Any>>,
     wire: Wire,
+    /// The way to other machines. `None` in a snapshot.
+    pub(crate) net: Option<Net>,
+    pub(crate) saving: Saving,
+    /// What held flags are drawn over, by session.
+    pub(crate) under: HashMap<String, crate::held::Under>,
     handle: Option<AppHandle<App>>,
     pub(crate) looks: Looks,
     layer: RefCell<Layer>,
@@ -211,6 +220,7 @@ impl App {
         App {
             cloud: Reach::cloud(&wire, None, Runner::Still, &Prefs::default()),
             store: Store::default(),
+            machines: Machines::default(),
             nav: Nav::default(),
             views: HashMap::new(),
             prefs: Prefs::default(),
@@ -232,6 +242,9 @@ impl App {
             parts: &[],
             held: HashMap::new(),
             wire,
+            net: None,
+            saving: Saving::default(),
+            under: HashMap::new(),
             handle: None,
             looks: Looks::new(Palette::Default, false),
             layer: RefCell::default(),
@@ -288,12 +301,14 @@ impl App {
         let (pictures, signals, failures) = (handle.clone(), handle.clone(), handle);
         app.wire =
             Wire::attach(move |signal| signals.update(move |app, tx| app.of(life, |app| app.signal(signal, tx))));
+        app.net = Some(Net::start(&app.wire));
         app.wire.on_failure(move |cmd, args, server, error| {
             let (cmd, args, server, error) = (cmd.to_string(), args.clone(), server.to_string(), error.clone());
             failures.update(move |app, _| app.of(life, |app| app.call_failed(&cmd, &args, &server, &error)));
         });
         app.cloud = Reach::cloud(&app.wire, app.handle.clone(), Runner::live(), &app.prefs);
         ui_icons::on_picture(move || pictures.update(|_, _| {}));
+        app.start_machines();
         app.init_parts();
         crate::holiday::check(&mut app);
         app
@@ -553,6 +568,7 @@ impl App {
 
     /// Tells every part something this machine noticed, as an event of the server's.
     pub fn emit(&mut self, name: &str, payload: Value, tx: &mut Tx) {
+        self.machines.raised_here();
         let parts = self.parts;
         parts.iter().for_each(|p| p.event_from(LOCAL, name, &payload, self, tx));
     }
@@ -978,6 +994,17 @@ impl App {
         }
     }
 
+    /// Runs `f` once the handler running now is done; at once in a snapshot.
+    pub(crate) fn soon(&mut self, f: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
+        match self.handle.clone() {
+            Some(handle) => handle.update(move |app, tx| {
+                f(app, tx);
+                app.tell(tx);
+            }),
+            None => f(self, &mut Tx::default()),
+        }
+    }
+
     pub(crate) fn released(&mut self, tx: &mut Tx) {
         self.parts.iter().for_each(|p| p.released(self, tx));
     }
@@ -989,15 +1016,10 @@ impl App {
                 self.chats(Store::connected);
                 self.cloud.connected();
                 parts.iter().for_each(|p| p.connected(self));
+                ui_machines::local_up(self);
             }
             Signal::Down(reason) => self.chats(|store| store.dropped(reason)),
-            Signal::Event(Event { server, name, payload }) => {
-                self.cloud.event(&server, &name, &payload);
-                self.chats(|store| store.event_from(&server, &name, &payload));
-                parts
-                    .iter()
-                    .for_each(|p| p.event_from(&server, &name, &payload, self, tx));
-            }
+            Signal::Event(Event { server, name, payload }) => self.heard_from(&server, &name, payload, tx),
         }
         self.tell(tx);
     }
@@ -1062,6 +1084,7 @@ impl App {
     pub fn pulls_read(&mut self, tx: &mut Tx) {
         let parts = self.parts;
         parts.iter().for_each(|p| p.pulls_read(self, tx));
+        self.save_kept();
     }
 
     /// A key going down, before any field has it. Shortcuts are read here, since
@@ -1086,18 +1109,19 @@ impl App {
 
     /// A key nothing focused took. A shortcut was offered on the way down.
     pub(crate) fn key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
+        // Taken even with no app to act on it: unhandled, macOS would leave full
+        // screen on the one and shut the window on the other.
+        let systems = |tx: &Tx| {
+            let close = || rune::Chord::parse("mod+w").is_ok_and(|w| w.matches_tx(key, tx));
+            cancels_window(key) || (cfg!(target_os = "macos") && close())
+        };
         if self.crashed {
-            return false;
+            return systems(tx);
         }
         if let Some(top) = self.top_cover() {
             // Held back from the app even where the page has no use for it. A
             // veil has the window's keyboard, so what reaches here is the system's.
-            return top.key(key, self, tx)
-                || self.cover() == Some(Cover::Over)
-                // Taken even with no app behind: unhandled, macOS would leave
-                // full screen on the one and shut the window on the other.
-                || cancels_window(key)
-                || (cfg!(target_os = "macos") && rune::Chord::parse("mod+w").is_ok_and(|w| w.matches_tx(key, tx)));
+            return top.key(key, self, tx) || self.cover() == Some(Cover::Over) || systems(tx);
         }
         let press = Press::of(key, tx);
         if !self.is_chord(&press) && self.offer_key(key, tx) {

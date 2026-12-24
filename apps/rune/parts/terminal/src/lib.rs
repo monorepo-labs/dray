@@ -15,8 +15,9 @@ use std::time::{Duration, Instant};
 
 use rune::{El, Key, KeyEvent, Tx, col, el};
 use serde_json::Value;
+use ui_base::servers::SERVER_CONNECTED;
+use ui_base::store::Store;
 use ui_base::store::terminals::{NEW_TASK_ROW, TermTab};
-use ui_base::store::{LOCAL, Store};
 use ui_base::{Action, App, Page, Part, Place, Shortcut, TermAct, View, error_text, pressed, radius};
 
 use crate::core::{Core, Id, Out, Shell, Then};
@@ -72,21 +73,19 @@ impl Part for Terminal {
         }
     }
 
-    fn connected(&self, app: &mut App) {
-        with(app, &mut Tx::default(), |core, _| core.connected(LOCAL));
-    }
-
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {
+        let from = app.machines.from().to_string();
         // Settled or deleted from anywhere, the CLI included.
         let gone = name == "session_deleted" || name == "session_changed" && payload["archived"] == true;
         if gone && let Some(id) = payload["sessionId"].as_str() {
             with(app, tx, |core, store| {
-                let own = store.server_of(id).to_string();
-                core.close_elsewhere(&mut store.terminals, id, &own);
+                core.close_elsewhere(&mut store.terminals, id, &from);
             });
+        } else if name == SERVER_CONNECTED {
+            with(app, tx, |core, _| core.connected(&from));
         } else if name.starts_with("terminal_") {
             with(app, tx, |core, store| {
-                core.event(&mut store.terminals, LOCAL, name, payload)
+                core.event(&mut store.terminals, &from, name, payload)
             });
         }
     }
@@ -174,11 +173,9 @@ fn carry_out(app: &mut App, tx: &mut Tx, out: Out) {
             args,
             then,
         } => {
-            if server != LOCAL {
-                let why = Value::from(format!("{server} isn't connected"));
-                return answered(app, tx, then, Err(why));
-            }
-            app.call(cmd, args, move |app, reply, tx| answered(app, tx, then, reply));
+            app.call_to(Some(&server), cmd, args, move |app, reply, tx| {
+                answered(app, tx, then, reply)
+            });
         }
         Out::After(ms, timer) => {
             let Some(handle) = app.handle() else { return };

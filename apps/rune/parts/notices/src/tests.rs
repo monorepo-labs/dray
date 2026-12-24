@@ -459,6 +459,14 @@ fn a_tree_already_gone_is_tidied_without_a_word() {
 }
 
 #[test]
+fn a_held_settle_that_kept_its_worktree_says_so() {
+    let mut app = app(&[]);
+    let told = json!({ "sessionId": "idle", "title": "Fix", "error": "It has changes." });
+    Notices.event(WORKTREE_KEPT, &told, &mut app, &mut tx());
+    assert_eq!(up(&app), [card("idle", WorktreeFailed)]);
+}
+
+#[test]
 fn a_refused_removal_is_a_card_and_can_be_tried_again() {
     let mut app = app(&[]);
     push(

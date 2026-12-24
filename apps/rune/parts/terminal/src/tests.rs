@@ -1,4 +1,5 @@
 use rune::{Key, Mods, Runtime};
+use ui_base::servers::LOCAL;
 use ui_base::store::TermTab;
 use ui_base::{Page, fixture, json, offscreen};
 

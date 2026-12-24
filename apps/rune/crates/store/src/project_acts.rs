@@ -8,14 +8,26 @@ use serde_json::{Value, json};
 
 use crate::effect::{Effect, Reply, Then};
 use crate::servers::{LOCAL, server_of};
-use crate::{Store, place, project, read, time};
+use crate::{Store, place, project, rows, time};
 
 impl Store {
     /// One server's projects, in the place of the ones it last gave.
     pub fn land_projects_of(&mut self, server: &str, reply: Value) {
-        if let Some(fresh) = read::<Vec<Project>>("the projects", reply) {
+        if let Some(fresh) = rows::<Project>("the projects", reply) {
             self.set_projects_of(server, fresh);
         }
+    }
+
+    /// Every server's projects as they gave them, before the reader's order and
+    /// the space one borrows from its sibling.
+    pub fn given_projects(&self) -> &[Project] {
+        &self.raw_projects
+    }
+
+    /// All of them at once: a server's kept ones standing in, or one's gone.
+    pub fn set_projects(&mut self, given: Vec<Project>) {
+        self.raw_projects = given;
+        self.arrange_projects();
     }
 
     pub(crate) fn set_projects_of(&mut self, server: &str, fresh: Vec<Project>) {

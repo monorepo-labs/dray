@@ -174,7 +174,7 @@ impl Store {
     /// ignores `n`, so a second tab there joined the first one's shell and its
     /// close ended it. This computer's server is this build's own.
     pub fn numbers_terminals(&self, server: &str) -> bool {
-        server == LOCAL
+        server == LOCAL || self.numbering.contains(server)
     }
 
     /// The tab a key stands for in `row`; `None` for a key that is no terminal's.

@@ -4,9 +4,11 @@
 use rune::{El, TextStyle, Tx, row, text};
 use ui_base::dray_core::store::{SessionIndexItem, SessionStatus};
 use ui_base::kit::{Button, Size, Variant};
+use ui_base::servers::LOCAL;
+use ui_base::store::server_of_path;
 use ui_base::to_task::fix_conflicts_prompt;
 use ui_base::{App, error_text, json, type_};
-use ui_prs::{MergeMethod, PrMark, merge_control, merge_done, session_branch};
+use ui_prs::{MergeMethod, MergeVia, PrMark, merge_control, merge_done, session_branch};
 
 use crate::card::Card;
 use crate::{State, state, visit};
@@ -67,7 +69,41 @@ fn find_task(
     );
 }
 
+/// The merge the chat's machine would run for a card whose task's own is down.
+/// `None` where that one is up, and nobody else's `gh` is involved.
+pub fn via(app: &App, card: &Card) -> Option<MergeVia> {
+    let servers = &app.machines.servers;
+    let on = match app.store.session(&card.task) {
+        Some(task) => server_of_path(&task.cwd).to_string(),
+        None => app.wire().server_of_session(&card.task),
+    };
+    if !servers.shown_offline(&on) {
+        return None;
+    }
+    let here = MergeVia::here(&on, servers.name(&on), ui_prs::pr_repo_slug(&card.url)?);
+    Some(match server_of_path(&card.repo) {
+        LOCAL => here,
+        chat => MergeVia {
+            via: chat.into(),
+            via_name: servers.name(chat),
+            ..here
+        },
+    })
+}
+
+/// Asks the machine that would merge once more first: its `gh` may have signed
+/// in as someone else since the button was drawn.
 fn start(app: &mut App, card: Card, method: MergeMethod, settle: bool, tx: &mut Tx) {
+    let Some(via) = via(app, &card) else {
+        return confirmed(app, card, method, settle, tx);
+    };
+    ui_prs::confirm_merge(app, via, move |app, answer, tx| match answer {
+        Ok(()) => confirmed(app, card, method, settle, tx),
+        Err(why) => merge_done(app, &key(&card.id), Err(why)),
+    });
+}
+
+fn confirmed(app: &mut App, card: Card, method: MergeMethod, settle: bool, tx: &mut Tx) {
     if !settle {
         return merge_pr(app, card, method, None);
     }
@@ -167,6 +203,7 @@ fn ask(app: &mut App, card: Card, compact: bool, tx: &mut Tx) {
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    use ui_base::servers::{ServerStatus, fixture::server};
     use ui_base::store::fixture::session_json;
     use ui_base::{Action, Part, Value};
     use ui_prs::PrData;
@@ -203,7 +240,8 @@ mod tests {
             repo: "/repo".into(),
             branch: "b".into(),
             number: 7,
-            url: "u".into(),
+            url: "https://github.com/o/r/pull/7".into(),
+            beside: false,
         }
     }
 
@@ -214,6 +252,8 @@ mod tests {
         let log = calls.clone();
         let cmds = [
             "merge_pr",
+            "merge_access",
+            "hold_session_settle",
             "set_session_flags",
             "worktree_disposition",
             "send_msg",
@@ -223,6 +263,7 @@ mod tests {
             log.lock().unwrap().push((cmd.into(), args.clone()));
             match cmd {
                 _ if cmd == refuses => Err(json!("No.")),
+                "merge_access" => Ok(json!({ "login": "ada", "canMerge": true })),
                 "set_session_flags" => {
                     let more = json!({ "archived": true });
                     Ok(session_json("task", "Fix", "2026-01-01T00:00:00Z", more))
@@ -298,6 +339,34 @@ mod tests {
         assert_eq!(merged(task(json!({})), true, "merge_pr"), ["merge_pr"]);
         let all = ["merge_pr", "set_session_flags"];
         assert_eq!(merged(task(json!({})), true, "set_session_flags"), all);
+    }
+
+    #[test]
+    fn a_task_whose_machine_is_down_merges_through_the_chats_and_settles_later() {
+        let there = json!({ "cwd": "dray://box/repo", "projectPath": "dray://box/repo" });
+        let (mut app, calls) = app(task(there), "");
+        app.machines.servers.list = vec![server("box", json!({ "status": "disconnected" }))];
+        app.wire().note_session("task", "box");
+        let through = |repo: &str| Card {
+            repo: repo.into(),
+            ..card()
+        };
+        let here = via(&app, &through("github:o/r")).expect("another machine's merge");
+        assert_eq!((here.via.as_str(), here.slug.as_str()), (LOCAL, "o/r"));
+        let chat = via(&app, &through("dray://mini/github:o/r")).expect("the chat's merge");
+        assert_eq!(chat.via, "mini");
+        start(
+            &mut app,
+            through("github:o/r"),
+            MergeMethod::Squash,
+            true,
+            &mut Tx::default(),
+        );
+        let cmds: Vec<_> = calls.lock().unwrap().iter().map(|(cmd, _)| cmd.clone()).collect();
+        assert_eq!(cmds, ["merge_access", "merge_pr", "hold_session_settle"]);
+
+        app.machines.servers.list[0].status = ServerStatus::Connected;
+        assert!(via(&app, &through("github:o/r")).is_none());
     }
 
     fn fix(app: &App) -> &'static str {

@@ -7,9 +7,10 @@ use part_vault_settings::{Adding, Card, Mode, Row, Secret, State, open_dialog};
 use rune::{El, SecretInput, Side, TextEdit, col, row, text};
 use serde_json::from_value;
 use ui_base::kit::At;
+use ui_base::servers::fixture::server;
 use ui_base::{App, Place, Reply, Value, json, snapshot, type_};
 use ui_settings_rows::with_heading;
-use ui_vault::{LOCAL, Machines, fixture, hear};
+use ui_vault::{LOCAL, fixture, hear};
 
 const REMOTE: &str = "remotebox";
 const BOAT: &str = "boat-dray";
@@ -41,15 +42,10 @@ fn vault(server: &str) -> Value {
 }
 
 /// Every machine's half of the wire.
-fn answer(cmd: &str, args: &Value) -> Reply {
-    let (server, cmd) = match cmd {
-        "server_invoke" => (args["server"].as_str(), args["cmd"].as_str()),
-        _ => (Some(LOCAL), Some(cmd)),
-    };
-    let server = server.unwrap_or_default();
+fn answer(server: &str, cmd: &str) -> Reply {
     match cmd {
-        Some("list_secrets") => Ok(saved(server)),
-        Some("vault_status") => Ok(vault(server)),
+        "list_secrets" => Ok(saved(server)),
+        "vault_status" => Ok(vault(server)),
         _ => Ok(Value::Null),
     }
 }
@@ -79,7 +75,8 @@ fn page(app: &App) -> El {
 
 fn alone(app: &mut App) {
     app.use_parts(&[&part_vault_settings::VaultSettings]);
-    app.answer_with(&["list_secrets", "vault_status", "server_invoke"], answer);
+    app.answer_with(&["list_secrets", "vault_status"], |cmd, _| answer(LOCAL, cmd));
+    app.answer_elsewhere(|server, cmd, _| answer(server, cmd));
     app.stage((1200.0, 800.0), page);
 }
 
@@ -88,7 +85,10 @@ fn setup(app: &mut App) {
     for server in [REMOTE, BOAT] {
         fixture::machine(app, server, server, server);
     }
-    app.part_mut::<Machines>().servers[1].boat = true;
+    app.machines.servers.list[1] = server(
+        BOAT,
+        json!({ "boat": { "phase": "running", "stopsAt": null, "warning": false, "note": null } }),
+    );
     for server in [LOCAL, REMOTE, BOAT] {
         set(app, server, vault(server));
         card(app, server).secrets = from_value(saved(server)).ok();

@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::place::{LOCAL, server_of};
 use crate::time::millis;
-use crate::{Store, read};
+use crate::{Store, read, rows};
 
 /// Bots as each machine last gave them, so one that drops keeps its own, drawn offline.
 pub(crate) type Lists = HashMap<String, Vec<Bot>>;
@@ -210,7 +210,7 @@ impl Store {
 
     /// One machine's bots, in the place of the ones it last gave.
     pub fn land_bots_of(&mut self, server: &str, reply: Value) {
-        if let Some(bots) = read("the bots", reply) {
+        if let Some(bots) = rows("the bots", reply) {
             self.bot_lists.insert(server.into(), bots);
             self.rebuild_bots();
         }
@@ -222,6 +222,14 @@ impl Store {
         if server == LOCAL || why.contains("unknown command") {
             self.bot_lists.insert(server.into(), Vec::new());
             self.rebuild_bots();
+        }
+    }
+
+    /// `kept` for a server that is down, unless it already gave some.
+    pub fn stand_in_bots(&mut self, server: &str, kept: &[Bot]) {
+        let given = self.bot_lists.entry(server.into()).or_default();
+        if given.is_empty() {
+            given.extend_from_slice(kept);
         }
     }
 

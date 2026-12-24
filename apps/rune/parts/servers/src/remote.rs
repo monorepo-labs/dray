@@ -6,8 +6,9 @@ use ui_base::icons::dray;
 use ui_base::kit::{Button, Dialog, Look, SHADOW_MD, Size, Variant, popover_surface, shadows, spinner};
 use ui_base::{App, Place, Tailscale, fade, radius, type_};
 
+use ui_base::servers::orgs::{mask_address, same_host};
+
 use crate::model::Remote;
-use crate::orgs::{mask_address, same_host};
 use crate::rows::{self, auto_focus, copy_icon, glyph_button, line, toggle_chip, word_button, wrong};
 use crate::state::{
     self, PageState, Way, close_qr, copy, copy_token, flip_sharing, open_qr, page, page_mut, pick, pick_cancel,

@@ -73,6 +73,12 @@ impl Store {
                     }
                 }
             }
+            // A flag held for its server landed: the row, and no news of its read mark.
+            "session_landed" => {
+                if let Some(item) = item("a session") {
+                    self.place(item);
+                }
+            }
             "session_model_changed" => {
                 if let Some(item) = item("a session's model") {
                     self.follow_model(&item);
