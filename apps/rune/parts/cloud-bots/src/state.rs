@@ -26,9 +26,9 @@ pub const BOT_NAME: &str = "Cloud Bot";
 pub struct CloudTab {
     /// The server list has been told since this connection's own read of it.
     heard: bool,
-    /// The server has no word for the list, so whether a bot lives on Cloud
-    /// can't be told, nor the machine started.
-    unlisted: bool,
+    /// The server list has landed. Until it has, whether a bot lives on Cloud
+    /// can't be told, and `dray-serve` alone has no word for it.
+    listed: bool,
     /// The bots on each server but this one. `machines` is to own these.
     pub bots: HashMap<String, Vec<Bot>>,
     /// What the page was last brought in line with.
@@ -238,14 +238,9 @@ pub fn read_machines(app: &mut App) {
 
 /// That read's answer.
 pub(crate) fn land_first(app: &mut App, reply: Reply) {
-    let tab = app.part_mut::<CloudTab>();
     match reply {
-        _ if tab.heard => {}
+        _ if app.part_mut::<CloudTab>().heard => {}
         Ok(list) => land_machines(app, list),
-        Err(e) if error_text(&e).contains("unknown command") => {
-            tab.unlisted = true;
-            settle(app, false);
-        }
         Err(e) => log::warn!("list_servers: {}", error_text(&e)),
     }
 }
@@ -267,7 +262,7 @@ pub fn land_machines(app: &mut App, list: Value) {
         .map(|s| s.id.clone())
         .collect();
     app.cloud.set_servers(servers);
-    app.part_mut::<CloudTab>().unlisted = false;
+    app.part_mut::<CloudTab>().listed = true;
     for id in came_up {
         read_bots(app, &id, |_, _| {});
     }
@@ -335,7 +330,7 @@ pub fn settle(app: &mut App, machines_moved: bool) {
     if !planned {
         page.hours_error = None;
     }
-    let wants_setup = planned && !tab.unlisted && (!has_bot || page.adding);
+    let wants_setup = planned && tab.listed && (!has_bot || page.adding);
     let swapped = match (&page.body, wants_setup) {
         (Body::Setup(_), true) | (Body::Machine(_), false) => false,
         (was, setup) => {
@@ -377,7 +372,7 @@ pub fn settle(app: &mut App, machines_moved: bool) {
             }
         }
     }
-    if (swapped && app.menu(ADD_MENU).is_some()) || (!planned && app.menu(HOURS_MENU).is_some()) {
+    if (moved_on && app.menu(ADD_MENU).is_some()) || (!planned && app.menu(HOURS_MENU).is_some()) {
         app.menu = None;
     }
     if moved_on {
@@ -424,6 +419,11 @@ fn read_signs(app: &mut App) {
             && let Some(signs) = tab.signs_mut()
         {
             signs.all = Some(all);
+            // Step 1 is done, and its menu's button gone with it.
+            let done = tab.setup_mut().is_some_and(|s| s.agent().is_some());
+            if done && app.menu(ADD_MENU).is_some() {
+                app.menu = None;
+            }
             keep_step_3(app);
         }
     });

@@ -406,14 +406,31 @@ fn a_list_told_during_the_read_is_kept_and_the_next_connection_reads_again() {
     assert!(up(&app));
 }
 
-/// `dray-serve` alone: a paid reader sees the plan, not steps that can't work.
+/// `dray-serve` alone, or a list still to come: a paid reader sees the plan,
+/// not steps that can't work, and nothing is started for them.
 #[test]
-fn a_server_that_lists_no_machines_is_asked_for_none() {
-    let (mut app, world) = World::open(&[("list_servers", || Err("unknown command list_servers".into()))]);
-    assert!(on_machine(&app));
-    assert_eq!(world.count("start_cloud_machine"), 0);
-    state::hear_machines(&mut app, machine("connected"));
-    setup(&app);
+fn with_no_server_list_there_are_no_steps_and_no_machine_is_started() {
+    let unknown: Over = &[("list_servers", || Err("unknown command list_servers".into()))];
+    for over in [unknown, &[("list_servers", refused)]] {
+        let (mut app, world) = World::open(over);
+        assert!(on_machine(&app));
+        assert_eq!(world.count("start_cloud_machine"), 0);
+        state::hear_machines(&mut app, machine("connected"));
+        setup(&app);
+    }
+}
+
+#[test]
+fn step_1s_menu_goes_once_an_agent_is_signed_in() {
+    let (mut app, _) = World::open(&[("m1:agent_accounts", || Ok(json!([])))]);
+    assert!(setup(&app).agent().is_none());
+    app.open_menu(ADD_MENU, At::Key(ADD_MENU.into(), Side::Bottom));
+    app.answer_with(&["agent_accounts", "get_integrations"], |cmd, _| {
+        usual(&format!("m1:{cmd}"))
+    });
+    state::signed_in(&mut app, true);
+    assert!(setup(&app).agent().is_some());
+    assert!(app.menu.is_none());
 }
 
 #[test]
