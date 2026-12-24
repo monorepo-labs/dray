@@ -33,6 +33,8 @@ struct State {
     removing: bool,
     remove_error: Option<String>,
     avatar: Option<Pixels>,
+    /// Whether the list of tabs and the page overflow. The bar takes its room only then.
+    bars: [bool; 2],
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]

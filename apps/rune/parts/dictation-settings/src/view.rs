@@ -508,7 +508,7 @@ impl ModelRow<'_> {
                 })
                 .label(languages)
         } else {
-            quiet(languages).wrap()
+            quiet(languages).wrap().max_w_full()
         };
         row()
             .flex_wrap()

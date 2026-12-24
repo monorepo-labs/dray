@@ -118,6 +118,7 @@ Button, dialog, alert, input, switch, tooltip, key caps, segmented control. **Do
 - **Colour does not inherit** in Rune: a child handed to a `Tip`, an `Alert` or a `Segment` brings its own ink.
 - **An alert's buttons** are `Button::cancel` and `Button::action`; a dialog opens on its field, else its first button.
 - **A button at work** is `.spinning(busy).disabled(busy)`. `.busy(true)` in place of `disabled` keeps it at full strength.
+- **Escape in a field** reaches the window and leaves the focus there, as in a browser. A field that wants it takes it in `on_input_key`.
 - **What floats from a dialog**, a tooltip or a menu, is drawn inside its `app.float(…)`, so it lies over it.
 - **Hands**: only what React gives `cursor-pointer` shows one. Tabs, segments and icon toggles don't.
 - `escape.ts`'s fallback and `focus.ts` are `base`'s, as `Part::key_last` and `Part::focus`. `keyFocus.ts` is Rune's own `hover_group`.
@@ -222,10 +223,9 @@ Sessions, projects, bots, spaces, crews: the lists and their order. Also the ind
 Can wait:
 
 - `new-task` has its own `groups.rs` and `paths.rs`, which are `store::project`, `space` and `place`.
-- Written more than once: a worktree's removal in `attach-project`; path helpers in `cloud/src/servers.rs`, `text/src/borrowed.rs`, `pulls/src/data.rs` and `settings-spaces/src/space.rs`.
+- Written more than once: a worktree's removal in `attach-project`; path helpers in `cloud/src/servers.rs`, `text/src/borrowed.rs`, `pulls/src/data.rs` and `settings-spaces/src/space.rs`; filing a project on every machine in `settings-spaces/src/ops.rs`, as `store.set_project_space`.
 - The sidebar and `bot-tasks` send their own commands. `store.set_flags` and `store.delete` also reach a task's hidden children, and `store.move_bot` puts a refused move back without a read.
 - The sidebar's `scope.rs` and parts of `runs.rs` are `store::project`, `space` and `split`; its bot badge is `store::bots::badge`.
-- `settings-spaces` files, renames and removes on this machine alone. `store.set_project_space`, `retag_space` and `remove_project` ask every machine.
 
 For the shortcuts: `order::units` is the order ⌘⇧↑/↓ walks, one run to a step.
 
@@ -384,7 +384,7 @@ Files: `lib/chromium.ts`
 
 What only the OS does: the native menu, single instance, deep links, dock badge, banners, idle, window place, quitting, telling the server which chat is on screen. **Works.** The notes list all 111 app-only commands with their owners. It hears the window through `Part::window` and answers its commands through `Part::answer`; copy that for yours.
 
-It only stops the server, for *Quit and stop sessions*; `packaging` starts it. Left: the server's calls back into the app (`show_session`, `app_selection`), which need the wire to say it is a host.
+It only stops the server, for *Quit and stop sessions*; `packaging` starts it. Left: the server's calls back into the app (`show_session`, `app_selection`), which need the wire to say it is a host. A window place carried over from today's Mac app is read at the scale of the display it was on; that wants a look on a Mac with two.
 
 To settle before Rune ships: a `dray-serve` built by `release-cli.yml` has no analytics key, so what `telemetry` sends through one is lost. The app's own server has it.
 
@@ -750,7 +750,9 @@ Files: `components/IssuePanel.tsx` `components/IssueAsset.tsx` `components/track
 
 The Settings page's frame, and Appearance, Composer and About.
 
-**Done.** A tab's part answers `Place::SettingsTab(id)`, and puts controls beside the title with `ui_settings_rows::header_action`. Settings covers the window, so `Settings` is first in `PARTS` and only `APP_WIDE` chords work under it. It hears Escape before any other part does, so a tab that wants Escape (a chord being recorded, a name field) takes it on its own element, not in `Part::key`. The Browser row shows once `browser` answers `chromium_status`.
+**Done.** A tab's part answers `Place::SettingsTab(id)`, and puts controls beside the title with `ui_settings_rows::header_action`. Settings covers the window, so `Settings` is first in `PARTS` and only `APP_WIDE` chords work under it. It hears Escape before any other part does, so a tab that wants Escape (a chord being recorded, a name field) takes it on its own element, not in `Part::key`. The Browser row shows once `browser` answers `chromium_status`. What overflows gives its scroll bar 8px, as in a browser.
+
+Left, from the sweep beside React: a dialog's buttons don't stack in a window under 640 wide, and its fields stay 14px there, where React's go 16; `cloud-bots` says "This Mac is not connected" on Linux too.
 
 Files: `components/SettingsPage.tsx` `components/ThemeSwatches.tsx`
 
@@ -796,7 +798,7 @@ Files: `components/composer/DictateControl.tsx` `components/browser/AgentBeam.ts
 
 `parts/sign-in` · needs `kit-controls` `wire` · [cases](port/onboarding.md) · 727 lines
 
-The account gate and its nudge. **Done.** It takes the window through `Part::cover`, over the app or instead of it; onboarding, drawn above it, does the same and sends `Action::Uncovered` when it ends. Ask for the gate with `Action::SignIn`, say a sign-out is the reader's own with `Action::SignedOut`, a task's merged PR with `Action::PrMerged`. A debug build has no gate unless `VITE_DRAY_SIGN_IN=1`. Left to onboarding: the mute button (`Place::MuteButton`).
+The account gate and its nudge. **Done.** It takes the window through `Part::cover`, over the app or instead of it; onboarding, drawn above it, does the same and sends `Action::Uncovered` when it ends. Ask for the gate with `Action::SignIn`, say a sign-out is the reader's own with `Action::SignedOut`; it hears of a task's merged PR through `Part::pulls_read`. A debug build has no gate unless `VITE_DRAY_SIGN_IN=1`. Left to onboarding: the mute button (`Place::MuteButton`).
 
 Files: `components/AccountGate.tsx` `components/SignInGate.tsx` `lib/signInGate.ts` `lib/signInNudge.ts`
 
