@@ -1,6 +1,5 @@
 //! Settings' Dray Cloud tab: bots that live there.
 
-mod account;
 mod agents;
 mod glyphs;
 mod intro;
@@ -11,11 +10,11 @@ mod rows;
 mod setup;
 mod signin;
 pub mod state;
+mod words;
 
 #[cfg(test)]
 mod tests;
 
-pub use agents::CLAUDE;
 use rune::{El, Tx};
 use ui_base::{App, Part, Place, Value};
 
@@ -32,6 +31,10 @@ impl Part for CloudBots {
 
     fn connected(&self, app: &mut App) {
         state::read_machines(app);
+    }
+
+    fn tick(&self, app: &mut App, _: &mut Tx) -> bool {
+        state::catch_up(app)
     }
 
     fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {

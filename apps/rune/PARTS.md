@@ -203,7 +203,7 @@ More than one server at once: remote over SSH, token, relay; qualified ids; offl
 
 From `vault`: replace its stand-in, `crates/vault/src/machines.rs`, and hand each remote server's events to `ui_vault::hear`, marking the server connected first.
 
-From `cloud-bots`: replace `parts/cloud-bots/src/machines.rs`. `start_cloud_machine`, `carry_bot`, `resume_boat`, `list_servers` and `server_invoke` are the Tauri app's own commands, so `dray-serve` refuses them until they move. Bring each server's kept bots with the list (`serverCache`), or a machine asleep at launch reads as having none and the page wakes it, and read a remote's bots again on its `bots_changed` and `account_changed`.
+From `cloud-bots`: until this lands nobody can start a Cloud machine here, so Subscribe and Buy hours only raise a notice. Undo that: in `intro.rs` press `state::subscribe`, in `page.rs` have Buy hours open `HOURS_MENU` as Add agent opens its own, then drop `state::not_yet` and its test. `start_cloud_machine`, `carry_bot`, `resume_boat`, `list_servers` and `server_invoke` are the Tauri app's own commands, so `dray-serve` refuses them until they move. Replace `parts/cloud-bots/src/machines.rs` and feed `app.cloud.set_servers` in place of `state::land_machines`. Bring each server's kept bots with the list (`serverCache`), or a machine asleep at launch reads as having none and the page wakes it, and read a remote's bots again on its `bots_changed` and `account_changed`.
 
 Files: `lib/servers.ts` `lib/serverCache.ts` `lib/heldAnswers.ts` `lib/heldFlags.ts` `lib/serverOrgs.ts` `hooks/useServerOrgs.ts` `hooks/useOrgLink.ts`
 
@@ -841,7 +841,7 @@ Files: `components/settings/CloudSettings.tsx`
 
 `parts/cloud-bots` · needs `settings-rows` `cloud` `signin` · [cases](port/sandboxes.md) · 780 lines
 
-Settings' Dray Cloud tab: bots that live there. **Done.** Its stand-ins, each a file to swap for the real crate: `account.rs` and `agents.rs` (`cloud`, `pickers`), `machines.rs` (`machines`), `marks.rs` (`icons`), `signin.rs` (`signin`).
+Settings' Dray Cloud tab: bots that live there. **Done**, on `app.cloud`, bar buying: Subscribe and Buy hours only say so until `machines` can start what they sell. Its stand-ins, each a file to swap for the real crate: `machines.rs` (`machines`), `agents.rs` (`pickers`), `marks.rs` (`icons`), `signin.rs` (`signin`).
 
 Files: `components/settings/CloudBotsIntro.tsx` `components/settings/CloudBotsSettings.tsx` `components/settings/CloudBotsSetup.tsx`
 

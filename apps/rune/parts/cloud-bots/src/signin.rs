@@ -4,14 +4,14 @@
 //! closes as that dialog does and signs nobody in. Its real one goes in here.
 
 use rune::text;
+use ui_base::cloud::Server;
 use ui_base::kit::{Button, Dialog, Variant};
 use ui_base::{App, type_};
 
-use crate::machines::Machine;
 use crate::state::{self, Signs};
 
 /// The dialog, while a sign-in is open.
-pub fn draw(app: &App, machine: Option<&Machine>, signs: Option<&Signs>) {
+pub fn draw(app: &App, machine: Option<&Server>, signs: Option<&Signs>) {
     let Some((agent, _)) = signs.and_then(|s| s.open).zip(machine) else {
         return;
     };
@@ -25,7 +25,7 @@ pub fn draw(app: &App, machine: Option<&Machine>, signs: Option<&Signs>) {
         .build(look)
         .on_press(|app: &mut App| state::signed_in(app, false));
     app.float(|layer| {
-        Dialog::new("cloud/sign-in-dialog", format!("Sign in to {}", agent.label))
+        Dialog::new("cloud/sign-in-dialog", format!("Sign in to {}", agent.label()))
             .child(note)
             .footer([cancel])
             .build(look, layer, |app: &mut App, _| state::signed_in(app, false));

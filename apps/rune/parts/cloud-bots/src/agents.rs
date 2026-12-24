@@ -1,97 +1,49 @@
-//! The agents a cloud machine can sign in, as `lib/cloudBots.ts`, `lib/model.ts`
-//! and `lib/permission.ts` list them. The pickers and the `cloud` crate will
-//! want the same table; take theirs once one of them has it.
+//! What a cloud machine's agents start on, as `lib/model.ts` and
+//! `lib/permission.ts` have it. The pickers will want the same table; take
+//! theirs once they have it.
 
-use crate::machines::Machine;
-use crate::marks;
+use ui_base::cloud::{Server, SignInAgent, older_than, since};
 
-/// A sign-in on a machine: an agent's own login, or GitHub's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SignIn {
-    /// What the server calls it: `claude`, where the harness is `claude_code`.
-    pub id: &'static str,
-    pub label: &'static str,
-    /// The agent behind it, `None` for GitHub.
-    pub agent: Option<Agent>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Agent {
-    pub harness: &'static str,
-    /// What its first chat runs on. Empty where its own settings choose.
-    pub model: &'static str,
-    /// The stance a chat asked for on Auto gets.
-    pub stance: &'static str,
-}
-
-const fn agent(
-    id: &'static str,
-    harness: &'static str,
-    label: &'static str,
-    model: &'static str,
-    stance: &'static str,
-) -> SignIn {
-    let agent = Some(Agent { harness, model, stance });
-    SignIn { id, label, agent }
-}
-
-pub const CLAUDE: SignIn = agent("claude", "claude_code", "Claude Code", "opus", "auto");
-pub const CODEX: SignIn = agent("codex", "codex", "Codex", "gpt-6.2-sol", "auto");
-pub const GITHUB: SignIn = SignIn {
-    id: "gh",
-    label: "GitHub",
-    agent: None,
-};
-
-/// Every agent past those two, in the picker's order: what Add agent offers.
-pub const MORE: [SignIn; 6] = [
-    // pi has no stance but Bypass.
-    agent("pi", "pi", "pi", "", "bypassPermissions"),
-    agent("omp", "omp", "omp", "", "auto"),
-    agent("fx", "fx", "fx", "", "auto"),
-    agent("grok", "grok", "Grok Build", "grok-4.7", "auto"),
-    agent("opencode", "opencode", "OpenCode", "", "auto"),
-    agent("antigravity", "antigravity", "Antigravity", "gemini-4-hydrogen", "auto"),
+/// Every agent past Claude Code and Codex, in the picker's order: what Add
+/// agent offers.
+pub const MORE: [SignInAgent; 6] = [
+    SignInAgent::Pi,
+    SignInAgent::Omp,
+    SignInAgent::Fx,
+    SignInAgent::Grok,
+    SignInAgent::Opencode,
+    SignInAgent::Antigravity,
 ];
 
 /// The agents, in the picker's order.
-pub fn all() -> impl Iterator<Item = SignIn> {
-    [CLAUDE, CODEX].into_iter().chain(MORE)
+pub fn all() -> impl Iterator<Item = SignInAgent> {
+    [SignInAgent::Claude, SignInAgent::Codex].into_iter().chain(MORE)
 }
 
-impl SignIn {
-    /// Its mark, in its brand's colours, `size` points square.
-    pub fn mark(&self, size: f32, ink: rune::Color) -> rune::El {
-        marks::mark(self.id, size, ink)
+/// What Add agent offers on `machine`. One older than omp's release refuses it
+/// as no agent, which reads as a failure, not an update to take.
+pub fn more_on(machine: Option<&Server>) -> Vec<SignInAgent> {
+    let old = older_than(machine, since::OMP);
+    MORE.into_iter().filter(|a| !(old && *a == SignInAgent::Omp)).collect()
+}
+
+/// What an agent's first chat runs on. Empty where its own settings choose.
+pub fn default_model(agent: SignInAgent) -> &'static str {
+    match agent {
+        SignInAgent::Claude => "opus",
+        SignInAgent::Codex => "gpt-6.2-sol",
+        SignInAgent::Grok => "grok-4.7",
+        SignInAgent::Antigravity => "gemini-4-hydrogen",
+        _ => "",
     }
+}
 
-    /// [`SignIn::mark`] in a menu, where a lit row draws every part of it in `lit`.
-    pub fn menu_mark(&self, size: f32, ink: rune::Color, lit: rune::Color) -> rune::El {
-        marks::menu_mark(self.id, size, ink, lit)
+/// The stance a chat asked for on Auto gets. pi has none but Bypass.
+pub fn stance(agent: SignInAgent) -> &'static str {
+    match agent {
+        SignInAgent::Pi => "bypassPermissions",
+        _ => "auto",
     }
-}
-
-/// omp's sign-in shipped in this CLI release (`SINCE.omp`). An older server
-/// refuses it as no agent, which reads as a failure, not an update to take.
-const OMP_SINCE: &str = "0.35.0";
-
-/// What Add agent offers on `machine`.
-pub fn more_on(machine: Option<&Machine>) -> Vec<SignIn> {
-    // A machine that has said no release, as a dev build doesn't, is never older.
-    let release = machine.and_then(|m| m.release.as_deref());
-    let old = release.is_some_and(|r| older(r, OMP_SINCE));
-    MORE.into_iter().filter(|a| !(old && a.id == "omp")).collect()
-}
-
-/// Whether release `a` came before `b` (`compareVersions`). A pre-release
-/// comes before the release it leads to.
-fn older(a: &str, b: &str) -> bool {
-    let parts = |v: &str| {
-        let (core, pre) = v.split_once('-').map_or((v, None), |(c, p)| (c, Some(p)));
-        let mut n = core.split('.').map(|n| n.parse::<u32>().unwrap_or(0));
-        ([(); 3].map(|()| n.next().unwrap_or(0)), pre.is_none())
-    };
-    parts(a) < parts(b)
 }
 
 /// The model a new chat starts on: the agent's default where the machine
@@ -107,22 +59,21 @@ pub fn usable_model(models: &[String], default: &str) -> String {
 mod tests {
     use super::*;
 
-    fn on(release: Option<&str>) -> Vec<&'static str> {
-        let machine = Machine {
-            release: release.map(Into::into),
-            ..Machine::default()
-        };
-        more_on(Some(&machine)).iter().map(|a| a.id).collect()
-    }
-
     #[test]
     fn omp_is_offered_only_where_the_server_can_sign_it_in() {
-        assert!(!on(Some("0.34.9")).contains(&"omp"));
-        assert!(!on(Some("0.35.0-beta.1")).contains(&"omp"));
-        assert!(on(Some("0.35.0")).contains(&"omp"));
-        assert!(on(Some("0.100.0")).contains(&"omp"));
-        assert!(on(None).contains(&"omp"));
-        assert_eq!(more_on(None).len(), 6);
+        let on = |release: Option<&str>| {
+            let machine = Server {
+                id: "m1".into(),
+                release: release.map(Into::into),
+                ..Server::default()
+            };
+            more_on(Some(&machine)).contains(&SignInAgent::Omp)
+        };
+        assert!(!on(Some("0.34.9")));
+        assert!(!on(Some("0.35.0-beta.1")));
+        assert!(on(Some("0.35.0")));
+        assert!(on(None));
+        assert_eq!(more_on(None), MORE);
     }
 
     #[test]

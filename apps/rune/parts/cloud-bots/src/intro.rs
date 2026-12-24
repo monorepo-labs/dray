@@ -3,22 +3,23 @@
 //! is shut, and the plan.
 
 use rune::{Color, El, Icon, col, el, icon, row, text};
+use ui_base::cloud::{CloudBots, LOCAL};
 use ui_base::kit::{Look, Variant, spinner};
 use ui_base::{App, faces, fade, icons, radius, type_};
 
-use crate::account::{Account, usd};
-use crate::machines::HERE;
 use crate::rows::{button, hairline, sized};
 use crate::state;
+use crate::words::usd;
 use icons::{dray, lucide};
 use ui_settings_rows::{CardRow, IconTile, card};
 
-pub fn draw(app: &App, account: &Account, waiting: bool) -> Vec<El> {
+pub fn draw(app: &App, account: &CloudBots, waiting: bool) -> Vec<El> {
     let look = app.look();
-    vec![story(look), table(look), offer(look, account, waiting)]
+    let here = app.cloud.server_name(LOCAL);
+    vec![story(look, &here), table(look, &here), offer(look, account, waiting)]
 }
 
-fn story(look: &Look) -> El {
+fn story(look: &Look, here: &str) -> El {
     let c = &look.c;
     let muted = c.muted_foreground;
     let machine = if cfg!(target_os = "macos") { "Mac" } else { "computer" };
@@ -55,7 +56,7 @@ fn story(look: &Look) -> El {
     let reply = row()
         .items_start()
         .gap(8.0)
-        .child(faces::bot_face(look, &face, 24.0, faces::Mood::Idle))
+        .child(faces::Face::new("Developer", Some(&face)).size(24.0).still().el(look))
         .child(said);
 
     let title = rune::TextStyle {
@@ -63,7 +64,7 @@ fn story(look: &Look) -> El {
         ..sized(20.0, 28.0, 500.0)
     };
     let why = format!(
-        "On {HERE} a bot sleeps with your laptop. On Cloud it is always on, so you can reach it from your phone any time and its routines run on schedule."
+        "On {here} a bot sleeps with your laptop. On Cloud it is always on, so you can reach it from your phone any time and its routines run on schedule."
     );
     let words = col()
         .px(8.0)
@@ -84,7 +85,7 @@ fn story(look: &Look) -> El {
         .child(
             row()
                 .gap(12.0)
-                .child(panel(look, (&dray::LAPTOP, muted), HERE, asleep, waiting))
+                .child(panel(look, (&dray::LAPTOP, muted), here, asleep, waiting))
                 .child(panel(look, (&dray::CLOUD, c.foreground), "Cloud", awake, reply)),
         )
         .child(words)
@@ -152,7 +153,7 @@ fn panel(look: &Look, mark: (&'static Icon, Color), name: &str, state: [El; 2], 
 
 const COLUMN: f32 = 160.0;
 
-fn table(look: &Look) -> El {
+fn table(look: &Look, here: &str) -> El {
     let c = &look.c;
     let column = |glyph: &'static Icon, name: &str, ink| {
         row()
@@ -167,7 +168,7 @@ fn table(look: &Look) -> El {
         .px(16.0)
         .items_center()
         .child(ui_base::kit::grow())
-        .child(column(&dray::LAPTOP, HERE, c.muted_foreground))
+        .child(column(&dray::LAPTOP, here, c.muted_foreground))
         .child(column(&dray::CLOUD, "Cloud", c.foreground));
     card(look, [])
         .child(head)
@@ -199,7 +200,7 @@ fn compare(look: &Look, label: &str, here: &str, cloud: &str) -> El {
     col().h(44.0).child(el().h(1.0).w_full().fill(c.background)).child(line)
 }
 
-fn offer(look: &Look, account: &Account, waiting: bool) -> El {
+fn offer(look: &Look, account: &CloudBots, waiting: bool) -> El {
     let c = &look.c;
     let price = format!("{} a month + tax", usd(account.price_cents));
     let title = row()
@@ -228,6 +229,6 @@ fn offer(look: &Look, account: &Account, waiting: bool) -> El {
     let row = CardRow::new(title)
         .icon(IconTile::new(&dray::CLOUD).build(look))
         .detail(specs)
-        .child(subscribe.build(look).on_press(|app: &mut App| state::subscribe(app)));
+        .child(subscribe.build(look).on_press(state::not_yet));
     card(look, [row.build(look)])
 }

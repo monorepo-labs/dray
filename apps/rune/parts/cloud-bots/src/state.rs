@@ -4,36 +4,56 @@
 use std::collections::HashMap;
 
 use rune::Tx;
+use ui_base::cloud::{Cancel, CloudBotsState, Error, LOCAL, MachineSignIns, Server, ServerStatus, SignInAgent};
 use ui_base::dray_core::bots::Bot;
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::store::time;
 use ui_base::{Action, App, Value, json};
 
-use crate::account::{self, Account, Land, SignIns};
-use crate::agents::{self, Agent, SignIn};
-use crate::machines::{Machine, call_on};
+use crate::agents;
+use crate::machines::call_on;
 use crate::page::{ADD_MENU, HOURS_MENU};
 
 const GH_SKIPPED: &str = "dray.cloudSetup.ghSkipped";
 /// What a bot made here is called.
 pub const BOT_NAME: &str = "Cloud Bot";
 
+/// What the tab holds beside `app.cloud`, where the plan, the server list and
+/// the sign-ins last read are.
 #[derive(Default)]
-pub struct Cloud {
-    /// The account and the last read's failure outlive the page, so opening it
-    /// again draws at once.
-    pub account: Option<Account>,
-    pub error: Option<String>,
-    /// Who the machine's other servers are, and the bots on each. `machines`
-    /// is to own both.
-    pub machines: Vec<Machine>,
-    /// The server list has been told since launch, so a read of it is older news.
+pub struct CloudTab {
+    /// The server list has been told since this connection's own read of it.
     heard: bool,
+    /// The bots on each server but this one. `machines` is to own these.
     pub bots: HashMap<String, Vec<Bot>>,
+    /// What the page was last brought in line with.
+    seen: Seen,
     /// The page, while it is on screen.
     pub page: Option<Page>,
     /// Counts openings, and each time the steps go up.
     visits: u64,
+}
+
+/// What `app.cloud` said when last looked at.
+#[derive(Default)]
+struct Seen {
+    account: CloudBotsState,
+    servers: Vec<Server>,
+}
+
+impl Seen {
+    fn now(app: &App) -> Seen {
+        Seen {
+            account: app.cloud.cloud_bots(),
+            servers: app.cloud.servers(),
+        }
+    }
+
+    fn same_account(&self, other: &Seen) -> bool {
+        // Each read makes a new one, so one held twice is one read.
+        let held = |s: &Seen| s.account.bots.as_ref().map(std::sync::Arc::as_ptr);
+        held(self) == held(other) && self.account.error == other.account.error
+    }
 }
 
 /// Everything that goes when the page does.
@@ -71,8 +91,14 @@ pub enum Body {
 pub struct Signs {
     /// The machine and whether it was up when last looked at.
     at: Option<(Option<String>, bool)>,
-    pub who: Option<SignIns>,
-    pub open: Option<SignIn>,
+    pub all: Option<MachineSignIns>,
+    pub open: Option<SignInAgent>,
+}
+
+impl Signs {
+    pub fn who(&self, agent: SignInAgent) -> Option<&str> {
+        self.all.as_ref()?.get(&agent).map(String::as_str)
+    }
 }
 
 #[derive(Default)]
@@ -87,33 +113,31 @@ pub struct Setup {
     pub add: Flow,
 }
 
-impl Cloud {
-    /// The machine the reader's cloud bots share.
-    pub fn machine(&self) -> Option<&Machine> {
-        self.machines.iter().find(|m| m.cloud_bot)
-    }
+/// The machine the reader's cloud bots share.
+pub fn machine(app: &App) -> Option<Server> {
+    app.cloud.servers().into_iter().find(|s| s.cloud_bot)
+}
 
-    pub fn machine_by_id(&self, id: &str) -> Option<&Machine> {
-        self.machines.iter().find(|m| m.id == id)
-    }
+fn up(server: &Server) -> bool {
+    server.status == ServerStatus::Connected
+}
 
-    fn has_bot(&self) -> bool {
-        self.machine()
-            .is_some_and(|m| m.on && self.bots.get(&m.id).is_some_and(|b| !b.is_empty()))
-    }
+/// Whether the account's last read failed for want of a Dray sign-in.
+pub fn signed_out(error: Option<&str>) -> bool {
+    error.is_some_and(|e| e.contains("signed_out"))
+}
 
-    pub fn signed_out(&self) -> bool {
-        self.error.as_ref().is_some_and(|e| e.contains("signed_out"))
-    }
-
+impl Page {
     pub fn signs(&self) -> Option<&Signs> {
-        match &self.page.as_ref()?.body {
+        match &self.body {
             Body::Unread => None,
             Body::Setup(s) => Some(&s.signs),
             Body::Machine(s) => Some(s),
         }
     }
+}
 
+impl CloudTab {
     fn signs_mut(&mut self) -> Option<&mut Signs> {
         match &mut self.page.as_mut()?.body {
             Body::Unread => None,
@@ -150,15 +174,13 @@ impl Cloud {
 impl Setup {
     /// The first agent signed in there, in the picker's order: what a new
     /// bot's chat runs on.
-    pub fn agent(&self) -> Option<SignIn> {
-        let who = self.signs.who.as_ref()?;
-        agents::all().find(|a| who.who(a.id).is_some())
+    pub fn agent(&self) -> Option<SignInAgent> {
+        agents::all().find(|a| self.signs.who(*a).is_some())
     }
 
     /// Whether the two sign-ins before step 3 are done with.
     pub fn can_add(&self, github_skipped: bool) -> bool {
-        let github = self.signs.who.as_ref().and_then(|w| w.who(agents::GITHUB.id));
-        self.agent().is_some() && (github.is_some() || github_skipped)
+        self.agent().is_some() && (self.signs.who(SignInAgent::Gh).is_some() || github_skipped)
     }
 }
 
@@ -169,23 +191,27 @@ pub fn github_skipped(app: &App) -> bool {
 
 /// The page came on screen. A scene may have set one up already, and keeps it.
 pub fn opened(app: &mut App) {
-    let cloud = app.part_mut::<Cloud>();
-    if cloud.page.is_some() {
+    let tab = app.part_mut::<CloudTab>();
+    if tab.page.is_some() {
         return;
     }
-    cloud.visits += 1;
-    cloud.page = Some(Page {
-        visit: cloud.visits,
+    tab.visits += 1;
+    tab.page = Some(Page {
+        visit: tab.visits,
         ..Page::default()
     });
     settle(app, false);
-    read_machines(app);
-    account::refresh(app, |_, _, _| {});
+    refresh(app);
+}
+
+/// Reads the account again. A failed read keeps what was last read.
+pub fn refresh(app: &mut App) {
+    app.wait(app.cloud.refresh_cloud_bots(), |app, _, _| settle(app, false));
 }
 
 /// The page went, and everything on it but the account.
 pub fn closed(app: &mut App) {
-    app.part_mut::<Cloud>().page = None;
+    app.part_mut::<CloudTab>().page = None;
     drop_menus(app);
 }
 
@@ -197,37 +223,39 @@ fn drop_menus(app: &mut App) {
     }
 }
 
-/// Reads the server list, for a client that keeps one.
+/// Reads the server list as a connection opens. Told of a newer one before the
+/// answer lands, it keeps that.
 pub fn read_machines(app: &mut App) {
-    call_on(app, None, "list_servers", json!({}), |app, reply, _| {
-        // A server with no word for it holds no others.
-        if let Ok(list) = reply
-            && !app.part_mut::<Cloud>().heard
-        {
-            land_machines(app, list);
-        }
-    });
+    app.part_mut::<CloudTab>().heard = false;
+    app.call("list_servers", json!({}), |app, reply, _| land_first(app, reply.ok()));
+}
+
+/// That read's answer. `None` is a server with no word for it: it holds no others.
+pub(crate) fn land_first(app: &mut App, list: Option<Value>) {
+    if let Some(list) = list
+        && !app.part_mut::<CloudTab>().heard
+    {
+        land_machines(app, list);
+    }
 }
 
 /// The server list as told, whenever it moves.
 pub fn hear_machines(app: &mut App, list: Value) {
-    app.part_mut::<Cloud>().heard = true;
+    app.part_mut::<CloudTab>().heard = true;
     land_machines(app, list);
 }
 
 pub fn land_machines(app: &mut App, list: Value) {
-    let Ok(machines) = serde_json::from_value::<Vec<Machine>>(list) else {
+    let Ok(servers) = serde_json::from_value::<Vec<Server>>(list) else {
         return log::warn!("could not read the server list");
     };
-    let cloud = app.part_mut::<Cloud>();
-    let was = std::mem::replace(&mut cloud.machines, machines);
-    let up = |list: &[Machine], id: &str| list.iter().any(|m| m.id == id && m.connected());
-    let came_up: Vec<String> = cloud
-        .machines
+    let was = app.cloud.servers();
+    let came_up: Vec<String> = servers
         .iter()
-        .filter(|m| m.connected() && !up(&was, &m.id))
-        .map(|m| m.id.clone())
+        .filter(|s| up(s) && !was.iter().any(|w| w.id == s.id && up(w)))
+        .map(|s| s.id.clone())
         .collect();
+    app.cloud.set_servers(servers);
     for id in came_up {
         read_bots(app, &id, |_, _| {});
     }
@@ -237,33 +265,54 @@ pub fn land_machines(app: &mut App, list: Value) {
 /// Reads the bots on `server` again. One that can't be reached keeps what it last said.
 pub fn read_bots(app: &mut App, server: &str, then: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
     let id = server.to_string();
-    call_on(app, Some(server), "list_bots", json!({}), move |app, reply, tx| {
+    call_on(app, server, "list_bots", json!({}), move |app, reply, tx| {
         let bots = match reply {
             Ok(list) => serde_json::from_value(list).ok(),
             // From before bots: it has none to list.
             Err(e) => e.contains("unknown command").then(Vec::new),
         };
         if let Some(bots) = bots {
-            app.part_mut::<Cloud>().bots.insert(id, bots);
+            app.part_mut::<CloudTab>().bots.insert(id, bots);
             settle(app, false);
         }
         then(app, tx);
     });
 }
 
+/// Settles the page where `app.cloud` moved under it: another part may read the
+/// account or land the server list too. Answers whether it did.
+pub fn catch_up(app: &mut App) -> bool {
+    let Some(tab) = app.part::<CloudTab>().filter(|t| t.page.is_some()) else {
+        return false;
+    };
+    let now = Seen::now(app);
+    let moved = now.servers != tab.seen.servers;
+    if !moved && now.same_account(&tab.seen) {
+        return false;
+    }
+    settle(app, moved);
+    true
+}
+
 /// Brings the page in line with what it is drawn from, as React's effects do:
 /// which half shows, the machine's start, the sign-ins' next read.
 /// `machines_moved` says a new server list landed, whatever it says.
 pub fn settle(app: &mut App, machines_moved: bool) {
-    let cloud = app.part_mut::<Cloud>();
-    let machine = cloud.machine().cloned();
-    let id = machine.as_ref().map(|m| m.id.clone());
-    let up = machine.as_ref().is_some_and(Machine::connected);
-    let (has_bot, signed_out) = (cloud.has_bot(), cloud.signed_out());
-    let shown = cloud.account.as_ref().filter(|_| !signed_out).map(|a| a.plan.is_some());
-    cloud.visits += 1;
-    let made = cloud.visits;
-    let Some(page) = &mut cloud.page else { return };
+    let seen = Seen::now(app);
+    let machine = seen.servers.iter().find(|s| s.cloud_bot);
+    let id = machine.map(|m| m.id.clone());
+    let up = machine.is_some_and(up);
+    let on = machine.filter(|m| m.on).map(|m| m.id.clone());
+    let shown = match signed_out(seen.account.error.as_deref()) {
+        true => None,
+        false => seen.account.bots.as_ref().map(|b| b.plan.is_some()),
+    };
+    let tab = app.part_mut::<CloudTab>();
+    tab.seen = seen;
+    let has_bot = on.is_some_and(|id| tab.bots.get(&id).is_some_and(|b| !b.is_empty()));
+    tab.visits += 1;
+    let made = tab.visits;
+    let Some(page) = &mut tab.page else { return };
 
     let Some(planned) = shown else {
         page.body = Body::Unread;
@@ -322,9 +371,8 @@ pub fn settle(app: &mut App, machines_moved: bool) {
 /// Step 3 starts over once it goes back to waiting, as its row does in React.
 fn keep_step_3(app: &mut App) {
     let skipped = github_skipped(app);
-    let cloud = app.part_mut::<Cloud>();
-    let machine = cloud.machine().is_some();
-    if let Some(setup) = cloud.setup_mut()
+    let machine = machine(app).is_some();
+    if let Some(setup) = app.part_mut::<CloudTab>().setup_mut()
         && !(machine && setup.can_add(skipped))
     {
         setup.picked = None;
@@ -335,38 +383,29 @@ fn keep_step_3(app: &mut App) {
 /// Reads who is signed in on the machine. Asleep, it answers nothing, so the
 /// rows keep what it last said: looking never wakes it.
 fn read_signs(app: &mut App) {
-    let cloud = app.part_mut::<Cloud>();
-    let visit = cloud.visit_now();
-    let Some((id, up)) = cloud.machine().map(|m| (m.id.clone(), m.connected())) else {
-        return;
-    };
-    let steps = cloud.steps_now();
-    let setup = steps.is_some();
-    let kept = account::kept_sign_ins(app, &id);
-    let first = |app: &mut App, who| {
-        if let Some(signs) = app.part_mut::<Cloud>().signs_mut() {
-            signs.who = who;
-        }
-    };
-    if !up {
-        if !setup {
-            first(app, kept);
-        }
-        return;
-    }
+    let Some(server) = machine(app) else { return };
+    let kept = app.cloud.kept_sign_ins(&server.id);
+    let tab = app.part_mut::<CloudTab>();
+    let visit = tab.visit_now();
+    let steps = tab.steps_now();
     // The steps wait for the machine's own word; its rows start from the last.
-    let unread = app.part_mut::<Cloud>().signs().is_some_and(|s| s.who.is_none());
-    if !setup && unread {
-        first(app, kept);
+    if steps.is_none()
+        && let Some(signs) = tab.signs_mut()
+        && (!up(&server) || signs.all.is_none())
+    {
+        signs.all = kept;
     }
-    account::sign_ins(app, &id, move |app, who, _| {
-        let cloud = app.part_mut::<Cloud>();
+    if !up(&server) {
+        return;
+    }
+    app.wait(app.cloud.signed_in(&server.id), move |app, all, _| {
+        let tab = app.part_mut::<CloudTab>();
         // One half's read must not land in the other: they start apart.
-        if cloud.visit(visit).is_some()
-            && cloud.steps_now() == steps
-            && let Some(signs) = cloud.signs_mut()
+        if tab.visit(visit).is_some()
+            && tab.steps_now() == steps
+            && let Some(signs) = tab.signs_mut()
         {
-            signs.who = Some(who);
+            signs.all = Some(all);
             keep_step_3(app);
         }
     });
@@ -374,42 +413,42 @@ fn read_signs(app: &mut App) {
 
 /// Starts the machine, or wakes it. Retry's press too.
 pub fn start_machine(app: &mut App) {
-    let cloud = app.part_mut::<Cloud>();
-    let visit = cloud.visit_now();
-    let steps = cloud.steps_now();
-    let Some(setup) = cloud.setup_mut() else { return };
+    let tab = app.part_mut::<CloudTab>();
+    let visit = tab.visit_now();
+    let steps = tab.steps_now();
+    let Some(setup) = tab.setup_mut() else { return };
     setup.asked = true;
     setup.start = Flow {
         busy: true,
         error: None,
     };
-    account::start_machine(app, move |app, started, _| {
-        let cloud = app.part_mut::<Cloud>();
-        if cloud.visit(visit).is_none() || cloud.steps_now() != steps {
+    app.wait(app.cloud.start_bot_machine(), move |app, started, _| {
+        let tab = app.part_mut::<CloudTab>();
+        if tab.visit(visit).is_none() || tab.steps_now() != steps {
             return;
         }
-        if let Some(setup) = cloud.setup_mut() {
+        if let Some(setup) = tab.setup_mut() {
             // Answered once connected: a later pause, which every idle bot
             // machine takes, is woken again the next time it is seen down.
             setup.asked = started.is_err();
             setup.start = Flow {
                 busy: false,
-                error: started.err(),
+                error: started.err().map(|e| e.text),
             };
         }
     });
 }
 
 /// Opens `agent`'s sign-in on the machine.
-pub fn sign_in(app: &mut App, agent: SignIn) {
-    if let Some(signs) = app.part_mut::<Cloud>().signs_mut() {
+pub fn sign_in(app: &mut App, agent: SignInAgent) {
+    if let Some(signs) = app.part_mut::<CloudTab>().signs_mut() {
         signs.open = Some(agent);
     }
 }
 
 /// Its dialog closed. `done` where somebody signed in.
 pub fn signed_in(app: &mut App, done: bool) {
-    if let Some(signs) = app.part_mut::<Cloud>().signs_mut() {
+    if let Some(signs) = app.part_mut::<CloudTab>().signs_mut() {
         signs.open = None;
     }
     if done {
@@ -422,58 +461,62 @@ pub fn skip_github(app: &mut App) {
 }
 
 pub fn pick(app: &mut App, bot: Option<String>) {
-    if let Some(setup) = app.part_mut::<Cloud>().setup_mut() {
+    if let Some(setup) = app.part_mut::<CloudTab>().setup_mut() {
         setup.picked = bot;
     }
 }
 
+/// What Subscribe and Buy hours do until `machines` lands: this app can't start
+/// the machine, so nobody may pay for one here. [`subscribe`] and the hours menu,
+/// with [`buy_hours`] behind it, are theirs again then.
+pub fn not_yet(app: &mut App, tx: &mut Tx) {
+    let note = "Can't buy this here yet\nThis app can't start Cloud machines yet, so nothing was opened or charged.";
+    app.act(Action::Notice(note.into()), tx);
+}
+
+/// Opens the plan's checkout and follows it. It goes on past the page closing:
+/// the reader is in their browser.
 pub fn subscribe(app: &mut App) {
-    let cloud = app.part_mut::<Cloud>();
-    let visit = cloud.visit_now();
-    let Some(page) = &mut cloud.page else { return };
+    let tab = app.part_mut::<CloudTab>();
+    let visit = tab.visit_now();
+    let Some(page) = &mut tab.page else { return };
     page.plan = Flow {
         busy: true,
         error: None,
     };
-    account::subscribe(app, move |app, done, _| {
-        if let Some(page) = app.part_mut::<Cloud>().visit(visit) {
+    app.wait(app.cloud.subscribe(Cancel::default()), move |app, done, _| {
+        if let Some(page) = app.part_mut::<CloudTab>().visit(visit) {
             page.plan = Flow {
                 busy: false,
-                error: done.err(),
+                error: done.err().map(|e| e.text),
             };
         }
+        settle(app, false);
     });
 }
 
 pub fn manage(app: &mut App) {
-    let visit = app.part_mut::<Cloud>().visit_now();
-    account::manage(app, move |app, done, _| {
+    let visit = app.part_mut::<CloudTab>().visit_now();
+    app.wait(app.cloud.manage_bots(), move |app, done, _| {
         // As React leaves it: a failure stays until Subscribe clears it.
-        if let (Some(page), Err(e)) = (app.part_mut::<Cloud>().visit(visit), done) {
-            page.plan.error = Some(e);
+        if let (Some(page), Err(e)) = (app.part_mut::<CloudTab>().visit(visit), done) {
+            page.plan.error = Some(e.text);
         }
     });
 }
 
-pub fn buy_hours(app: &mut App, dollars: u64) {
-    let visit = app.part_mut::<Cloud>().visit_now();
-    account::buy_hours(app, dollars, move |app, done, _| {
-        if let (Some(page), Err(e)) = (app.part_mut::<Cloud>().visit(visit), done) {
-            page.hours_error = Some(e);
+pub fn buy_hours(app: &mut App, dollars: f64) {
+    let visit = app.part_mut::<CloudTab>().visit_now();
+    app.wait(app.cloud.buy_hours(dollars), move |app, done, _| {
+        if let (Some(page), Err(e)) = (app.part_mut::<CloudTab>().visit(visit), done) {
+            page.hours_error = Some(e.text);
         }
     });
-}
-
-/// This machine's bots by the reader's own order, then the rest as listed (`inOrder`).
-pub fn bots_here(app: &App) -> Vec<&Bot> {
-    let mut bots: Vec<&Bot> = app.store.bots.iter().collect();
-    bots.sort_by_key(|b| b.order.unwrap_or(i64::MAX));
-    bots
 }
 
 /// This machine's bot picked to move, if it is still here.
 pub fn picked(app: &App) -> Option<&Bot> {
-    let Body::Setup(setup) = &app.part::<Cloud>()?.page.as_ref()?.body else {
+    let Body::Setup(setup) = &app.part::<CloudTab>()?.page.as_ref()?.body else {
         return None;
     };
     let picked = setup.picked.as_ref()?;
@@ -486,28 +529,24 @@ pub fn add_label(app: &App) -> String {
 }
 
 /// Makes Cloud Bot on the machine, or moves the picked bot there, and opens its chat.
-pub fn add_bot(app: &mut App, tx: &mut Tx) {
+pub fn add_bot(app: &mut App) {
     let bot = picked(app).cloned();
-    let cloud = app.part_mut::<Cloud>();
-    let visit = cloud.visit_now();
-    let Some(to) = cloud.machine().map(|m| m.id.clone()) else {
-        return;
-    };
-    let Some(page) = &mut cloud.page else { return };
+    let Some(to) = machine(app).map(|m| m.id) else { return };
+    let tab = app.part_mut::<CloudTab>();
+    let visit = tab.visit_now();
+    let Some(page) = &mut tab.page else { return };
     let Body::Setup(setup) = &mut page.body else { return };
-    let Some(agent) = setup.agent().and_then(|a| a.agent) else {
-        return;
-    };
+    let Some(agent) = setup.agent() else { return };
     page.adding = true;
     setup.add = Flow {
         busy: true,
         error: None,
     };
-    let done = move |app: &mut App, chat: Land<Value>, tx: &mut Tx| {
+    let done = move |app: &mut App, chat: Result<Value, String>, tx: &mut Tx| {
         // The chat opens even where the reader has left the page, as React's does.
         let opened = chat.map(|chat| open_chat(app, chat, tx));
-        let cloud = app.part_mut::<Cloud>();
-        if let Some(page) = cloud.visit(visit) {
+        let tab = app.part_mut::<CloudTab>();
+        if let Some(page) = tab.visit(visit) {
             page.adding = false;
             if let Body::Setup(setup) = &mut page.body
                 && setup.add.busy
@@ -521,7 +560,7 @@ pub fn add_bot(app: &mut App, tx: &mut Tx) {
         settle(app, false);
     };
     match bot {
-        Some(bot) => move_here(app, bot, to, agent, tx, done),
+        Some(bot) => move_here(app, bot, to, agent, done),
         None => create_here(app, to, agent, done),
     }
 }
@@ -537,14 +576,14 @@ fn open_chat(app: &mut App, chat: Value, tx: &mut Tx) {
 fn create_here(
     app: &mut App,
     to: String,
-    agent: Agent,
-    done: impl FnOnce(&mut App, Land<Value>, &mut Tx) + Send + 'static,
+    agent: SignInAgent,
+    done: impl FnOnce(&mut App, Result<Value, String>, &mut Tx) + Send + 'static,
 ) {
     // `DEFAULT_AVATAR`: white, over the hue a build with no colour names draws.
     let avatar = json!({ "shape": "round", "hue": 250, "colour": "white" });
     let args = json!({ "name": BOT_NAME, "avatar": avatar });
     let server = to.clone();
-    call_on(app, Some(&server), "create_bot", args, move |app, made, tx| {
+    call_on(app, &server, "create_bot", args, move |app, made, tx| {
         let id = match made {
             Ok(bot) => bot["id"].as_str().unwrap_or_default().to_string(),
             Err(e) => return done(app, Err(e), tx),
@@ -559,15 +598,13 @@ fn move_here(
     app: &mut App,
     bot: Bot,
     to: String,
-    agent: Agent,
-    tx: &mut Tx,
-    done: impl FnOnce(&mut App, Land<Value>, &mut Tx) + Send + 'static,
+    agent: SignInAgent,
+    done: impl FnOnce(&mut App, Result<Value, String>, &mut Tx) + Send + 'static,
 ) {
-    let server = to.clone();
-    account::move_bot(app, &bot, &server, tx, move |app, moved, tx| {
+    app.wait(app.cloud.move_bot(&bot.id, LOCAL, &to), move |app, moved, tx| {
         let moved = match moved {
-            Ok(bot) => bot,
-            Err(e) => return done(app, Err(e), tx),
+            Ok((bot, _)) => bot,
+            Err(Error { text, .. }) => return done(app, Err(text), tx),
         };
         app.read(ui_base::store::Read::Bots);
         let server = to.clone();
@@ -578,7 +615,7 @@ fn move_here(
             let server = to.clone();
             call_on(
                 app,
-                Some(&server),
+                &server,
                 "list_session_index_items",
                 args,
                 move |app, items, tx| match items.map(|items| chat_of(&items, &moved)) {
@@ -610,12 +647,12 @@ fn start_chat(
     app: &mut App,
     to: String,
     bot: String,
-    agent: Agent,
-    done: impl FnOnce(&mut App, Land<Value>, &mut Tx) + Send + 'static,
+    agent: SignInAgent,
+    done: impl FnOnce(&mut App, Result<Value, String>, &mut Tx) + Send + 'static,
 ) {
-    let args = json!({ "harness": agent.harness });
+    let args = json!({ "harness": agent.harness() });
     let server = to.clone();
-    call_on(app, Some(&server), "list_models", args, move |app, models, _| {
+    call_on(app, &server, "list_models", args, move |app, models, _| {
         let models = models.unwrap_or_default();
         let ids: Vec<String> = models
             .as_array()
@@ -625,12 +662,12 @@ fn start_chat(
             .collect();
         let args = json!({
             "id": bot,
-            "harness": agent.harness,
-            "model": agents::usable_model(&ids, agent.model),
+            "harness": agent.harness(),
+            "model": agents::usable_model(&ids, agents::default_model(agent)),
             "effort": null,
             "fast": false,
-            "permissionMode": agent.stance,
+            "permissionMode": agents::stance(agent),
         });
-        call_on(app, Some(&to), "start_bot", args, done);
+        call_on(app, &to, "start_bot", args, done);
     });
 }

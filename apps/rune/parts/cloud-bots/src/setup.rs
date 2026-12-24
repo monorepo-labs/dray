@@ -4,24 +4,25 @@
 //! chat opens.
 
 use rune::{Color, Cursor, El, GridTrack, col, el, icon, row, text};
+use ui_base::cloud::{Server, ServerStatus, SignInAgent};
 use ui_base::dray_core::bots::Bot;
 use ui_base::kit::{Look, Variant, focus_ring, shadows, spinner};
 use ui_base::{App, faces, fade, icons, radius, type_};
 
-use crate::agents::{CLAUDE, CODEX, GITHUB, SignIn, more_on};
+use crate::agents::more_on;
 use crate::glyphs;
-use crate::machines::Machine;
+use crate::marks::mark;
 use crate::page::{SPECS, add_agent};
 use crate::rows::{button, failed, failure};
 use crate::state::{self, BOT_NAME, Setup};
 use icons::dray;
 use ui_settings_rows::{CardRow, IconTile, Section, Status, card};
 
-pub fn draw(app: &App, machine: Option<&Machine>, setup: &Setup) -> El {
+pub fn draw(app: &App, machine: Option<&Server>, setup: &Setup) -> El {
     let look = app.look();
-    let ready = machine.is_some_and(Machine::connected);
+    let ready = machine.is_some_and(|m| m.status == ServerStatus::Connected);
     let agent = setup.agent();
-    let github = setup.signs.who.as_ref().and_then(|w| w.who(GITHUB.id));
+    let github = setup.signs.who(SignInAgent::Gh);
     let skipped = state::github_skipped(app);
     let last = match setup.can_add(skipped) && machine.is_some() {
         true => add_bot(app, setup),
@@ -62,20 +63,15 @@ fn machine_row(look: &Look, ready: bool, setup: &Setup) -> El {
     row.children(end).build(look)
 }
 
-fn agent_row(app: &App, machine: Option<&Machine>, ready: bool, setup: &Setup, agent: Option<SignIn>) -> El {
+fn agent_row(app: &App, machine: Option<&Server>, ready: bool, setup: &Setup, agent: Option<SignInAgent>) -> El {
     let look = app.look();
     let c = &look.c;
     let state = if agent.is_some() { Step::Done } else { Step::Active };
     let row = CardRow::new("Sign in to an agent").icon(step(look, 1, state));
     if let Some(agent) = agent {
-        let who = setup
-            .signs
-            .who
-            .as_ref()
-            .and_then(|w| w.who(agent.id))
-            .unwrap_or_default();
-        let line = row_of(4.0).w_full().child(agent.mark(12.0, c.muted_foreground)).child(
-            text(format!("{} · {who}", agent.label))
+        let who = setup.signs.who(agent).unwrap_or_default();
+        let line = row_of(4.0).w_full().child(mark(agent, 12.0, c.muted_foreground)).child(
+            text(format!("{} · {who}", agent.label()))
                 .font(type_::XS)
                 .color(c.muted_foreground)
                 .wrap()
@@ -83,15 +79,19 @@ fn agent_row(app: &App, machine: Option<&Machine>, ready: bool, setup: &Setup, a
         );
         return row.detail(line).build(look);
     }
-    let held = !ready || setup.signs.who.is_none();
-    let sign_in = |agent: SignIn| {
-        button(&format!("cloud/sign-in/{}", agent.id), agent.label, Variant::Outline)
-            .leading(agent.mark(14.0, c.foreground))
-            .disabled(held)
-            .build(look)
-            .on_press(move |app: &mut App| state::sign_in(app, agent))
+    let held = !ready || setup.signs.all.is_none();
+    let sign_in = |agent: SignInAgent| {
+        button(
+            &format!("cloud/sign-in/{}", agent.label()),
+            agent.label(),
+            Variant::Outline,
+        )
+        .leading(mark(agent, 14.0, c.foreground))
+        .disabled(held)
+        .build(look)
+        .on_press(move |app: &mut App| state::sign_in(app, agent))
     };
-    row.children([sign_in(CLAUDE), sign_in(CODEX)])
+    row.children([sign_in(SignInAgent::Claude), sign_in(SignInAgent::Codex)])
         .children(add_agent(app, more_on(machine), "More", Variant::Secondary, held))
         .build(look)
 }
@@ -105,13 +105,13 @@ fn github_row(look: &Look, agent: bool, who: Option<&str>, skipped: bool) -> El 
     };
     let line = who.or(skipped.then_some("Skipped"));
     let quiet = |key, label| button(key, label, Variant::Ghost).muted().build(look);
-    let sign_in = |b: El| b.on_press(|app: &mut App| state::sign_in(app, GITHUB));
+    let sign_in = |b: El| b.on_press(|app: &mut App| state::sign_in(app, SignInAgent::Gh));
     let end = match (agent && who.is_none(), skipped) {
         (false, _) => Vec::new(),
-        (true, true) => vec![sign_in(quiet("cloud/sign-in/gh", "Sign in"))],
+        (true, true) => vec![sign_in(quiet("cloud/sign-in/GitHub", "Sign in"))],
         (true, false) => {
-            let loud = button("cloud/sign-in/gh", "Sign in", Variant::Outline)
-                .leading(GITHUB.mark(14.0, look.c.foreground))
+            let loud = button("cloud/sign-in/GitHub", "Sign in", Variant::Outline)
+                .leading(mark(SignInAgent::Gh, 14.0, look.c.foreground))
                 .build(look);
             vec![
                 quiet("cloud/skip", "Skip").on_press(|app: &mut App| state::skip_github(app)),
@@ -191,7 +191,7 @@ fn add_bot(app: &App, setup: &Setup) -> El {
         .border_dash(4.5, 3.35)
         .child(icon(&glyphs::PLUS, 12.0).color(c.muted_foreground));
     let mut tiles = vec![choice(look, None, picked.is_none(), BOT_NAME, plus)];
-    tiles.extend(state::bots_here(app).into_iter().map(|b| {
+    tiles.extend(app.store.bots.iter().map(|b| {
         let on = picked == Some(b.id.as_str());
         choice(look, Some(&b.id), on, &b.name, face(look, b))
     }));
@@ -206,9 +206,7 @@ fn add_bot(app: &App, setup: &Setup) -> El {
     if setup.add.busy {
         go = go.leading(spinner(14.0, c.button_primary_foreground));
     }
-    let go = go
-        .build(look)
-        .on_press(|app: &mut App, tx: &mut rune::Tx| state::add_bot(app, tx));
+    let go = go.build(look).on_press(|app: &mut App| state::add_bot(app));
     let row = CardRow::new("Add a bot")
         .icon(step(look, 3, Step::Active))
         .child(go)
@@ -226,8 +224,7 @@ fn face(look: &Look, bot: &Bot) -> El {
         hue: a.hue as f32,
         colour: a.colour.clone(),
     });
-    let avatar = own.unwrap_or_else(|| faces::Avatar::seeded(&bot.id));
-    faces::bot_face(look, &avatar, 24.0, faces::Mood::Idle)
+    faces::Face::new(&bot.id, own.as_ref()).size(24.0).still().el(look)
 }
 
 /// One bot to pick: `None` is the new one.

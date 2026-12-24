@@ -1,7 +1,8 @@
 //! `./snap cloud-bots`
 
-use part_cloud_bots::state::{self, Body, Cloud, Page, Setup};
+use part_cloud_bots::state::{self, Body, CloudTab, Page, Setup};
 use rune::{Side, col};
+use ui_base::cloud::SignInAgent;
 use ui_base::kit::At;
 use ui_base::{App, Place, Reply, Value, fixture, json, snapshot};
 
@@ -68,14 +69,21 @@ impl Site {
         app.use_parts(&[&part_cloud_bots::CloudBots]);
         fixture::world(app);
         app.store.land_bots(self.here.clone());
-        let cmds = ["cloud_api", "list_servers", "server_invoke", "start_cloud_machine"];
+        let cmds = [
+            "cloud_api",
+            "list_servers",
+            "server_invoke",
+            "start_cloud_machine",
+            "agent_accounts",
+            "get_integrations",
+        ];
         app.answer_with(&cmds, move |cmd, args| match cmd {
             "cloud_api" => self.account.clone(),
             "list_servers" => Ok(self.machines.clone()),
             "start_cloud_machine" => Err("Couldn't reach Dray Cloud: connection refused".into()),
+            "agent_accounts" => Ok(self.accounts.clone()),
+            "get_integrations" => Ok(self.trackers.clone()),
             _ => match args["cmd"].as_str().unwrap_or_default() {
-                "agent_accounts" => Ok(self.accounts.clone()),
-                "get_integrations" => Ok(self.trackers.clone()),
                 "list_bots" => Ok(self.cloud_bots.clone()),
                 "create_bot" => Err("No space left on device".into()),
                 other => Err(format!("no fixture for `{other}`").into()),
@@ -90,12 +98,13 @@ impl Site {
                 .fill(app.look().sheet())
                 .children(app.draw(Place::SettingsTab("cloud")))
         });
+        state::read_machines(app);
         state::opened(app);
     }
 }
 
 fn page(app: &mut App) -> &mut Page {
-    app.part_mut::<Cloud>().page.as_mut().expect("an open page")
+    app.part_mut::<CloudTab>().page.as_mut().expect("an open page")
 }
 
 fn steps(app: &mut App) -> &mut Setup {
@@ -170,22 +179,19 @@ fn main() {
             ));
         }),
         ("asleep", |app| {
-            let kept = json!({ "m1": { "claude": "ada@acme.com · Max", "gh": "ada", "grok": "ada@x.ai" } });
-            Site::new().asleep().open(app);
-            app.part_mut::<Cloud>().bots.insert("m1".into(), app_bot());
-            app.prefs.set("dray.cloudSignIns", kept);
-            state::closed(app);
-            state::opened(app);
+            // Read while up, then off to sleep: the rows keep what it said.
+            Site::new().open(app);
+            state::land_machines(app, Site::new().asleep().machines);
         }),
         ("asleep-unknown", |app| {
             Site::new().asleep().open(app);
-            app.part_mut::<Cloud>().bots.insert("m1".into(), app_bot());
+            app.part_mut::<CloudTab>().bots.insert("m1".into(), app_bot());
             state::settle(app, true);
         }),
         ("reading", |app| {
             Site::new().open(app);
             if let Body::Machine(signs) = &mut page(app).body {
-                signs.who = None;
+                signs.all = None;
             }
         }),
         ("hours-menu", |app| {
@@ -241,11 +247,11 @@ fn main() {
         }),
         ("step-failed", |app| {
             Site::setup().open(app);
-            state::add_bot(app, &mut rune::Tx::default());
+            state::add_bot(app);
         }),
         ("sign-in", |app| {
             Site::new().open(app);
-            state::sign_in(app, part_cloud_bots::CLAUDE);
+            state::sign_in(app, SignInAgent::Claude);
         }),
     ]);
 }

@@ -2,36 +2,37 @@
 //! `icons` is to carry these for every part; this copy goes when it does.
 
 use rune::{Color, El, Icon, el, icon};
+use ui_base::cloud::SignInAgent;
 use ui_base::icons::dray;
 
 /// Brand constants, not theme colours: no palette may move them.
 const CLAUDE_RUST: u32 = 0xd97757;
 const OMP_ORANGE: u32 = 0xf97316;
 
-/// The mark of sign-in `id`, `size` points square, in `ink` where its brand has no colour.
-pub fn mark(id: &str, size: f32, ink: Color) -> El {
-    draw(id, ink, |i, ink| icon(i, size).color(ink), size)
+/// `agent`'s mark, `size` points square, in `ink` where its brand has no colour.
+pub fn mark(agent: SignInAgent, size: f32, ink: Color) -> El {
+    draw(agent, ink, |i, ink| icon(i, size).color(ink), size)
 }
 
 /// [`mark`] that turns `lit` with the menu row it leads.
-pub fn menu_mark(id: &str, size: f32, ink: Color, lit: Color) -> El {
-    draw(id, ink, |i, ink| icon(i, size).color(ink).group_color(lit), size)
+pub fn menu_mark(agent: SignInAgent, size: f32, ink: Color, lit: Color) -> El {
+    draw(agent, ink, |i, ink| icon(i, size).color(ink).group_color(lit), size)
 }
 
-fn draw(id: &str, ink: Color, one: impl Fn(&'static Icon, Color) -> El, size: f32) -> El {
-    match id {
-        "claude" => one(&CLAUDE, Color::srgb(CLAUDE_RUST)),
-        "codex" => one(&CODEX, ink),
-        "pi" => one(&PI, ink),
-        "omp" => el()
+fn draw(agent: SignInAgent, ink: Color, one: impl Fn(&'static Icon, Color) -> El, size: f32) -> El {
+    match agent {
+        SignInAgent::Claude => one(&CLAUDE, Color::srgb(CLAUDE_RUST)),
+        SignInAgent::Codex => one(&CODEX, ink),
+        SignInAgent::Pi => one(&PI, ink),
+        SignInAgent::Omp => el()
             .size(size, size)
             .child(one(&OMP, ink))
             .child(one(&OMP_PLUG, Color::srgb(OMP_ORANGE)).absolute(0.0, 0.0)),
-        "fx" => one(&FX, ink),
-        "grok" => one(&GROK, ink),
-        "opencode" => one(&OPENCODE, ink),
-        "antigravity" => one(&ANTIGRAVITY, ink),
-        _ => one(&dray::GIT_HUB, ink),
+        SignInAgent::Fx => one(&FX, ink),
+        SignInAgent::Grok => one(&GROK, ink),
+        SignInAgent::Opencode => one(&OPENCODE, ink),
+        SignInAgent::Antigravity => one(&ANTIGRAVITY, ink),
+        SignInAgent::Gh => one(&dray::GIT_HUB, ink),
     }
 }
 
