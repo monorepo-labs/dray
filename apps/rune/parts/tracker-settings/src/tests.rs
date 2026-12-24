@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use rune::{Key, KeyEvent, Mods, Runtime};
-use ui_base::{App, Page, Part, Place, Prefs, Reply, Value, json};
+use ui_base::{App, Part, Place, Prefs, Reply, Value, json};
 
 use crate::data::*;
 use crate::market::*;
