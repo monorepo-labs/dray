@@ -324,15 +324,14 @@ impl App {
         app.store.order_projects(app.prefs.list(project::ORDER_KEY));
         let (pictures, signals, failures) = (handle.clone(), handle.clone(), handle);
         let batch = Batch::new(move |all| {
-            signals.update_if(move |app, tx| {
-                let mut seen = false;
-                app.of(life, |app| {
-                    seen = all
-                        .into_iter()
-                        .fold(false, |seen, signal| app.signal(signal, tx) | seen);
+            // Each on its own: one that panics must not cost the rest.
+            for signal in all {
+                signals.update_if(move |app, tx| {
+                    let mut seen = false;
+                    app.of(life, |app| seen = app.signal(signal, tx));
+                    seen
                 });
-                seen
-            });
+            }
         });
         app.batch = Some(batch.clone());
         app.wire = Wire::attach(move |signal| batch.hear(signal));
