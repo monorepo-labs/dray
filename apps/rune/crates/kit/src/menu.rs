@@ -1,6 +1,8 @@
 use std::rc::Rc;
 
-use rune::{Color, El, Icon, Key, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune::{
+    Align, Color, Cursor, El, Icon, Key, ScrollSpec, Side, TextStyle, Transition, Tx, col, el, icon, row, text,
+};
 use ui_icons::lucide;
 use ui_theme::{fade, radius, type_};
 
@@ -22,7 +24,7 @@ pub enum Entry<S: 'static> {
     Item(Item<S>),
     Label(String),
     Separator,
-    /// An inset dotted rule, between two kinds of answer in one list.
+    /// `PickerMenu`'s quiet rule between runs of a kind: inset and dotted.
     Dotted,
 }
 
@@ -30,9 +32,10 @@ pub struct Item<S: 'static> {
     label: String,
     detail: Option<String>,
     icon: Option<&'static Icon>,
-    leading: Option<El>,
+    leading: Option<Box<El>>,
+    trailing: Option<Box<El>>,
+    pointer: bool,
     hint: Option<String>,
-    trailing: Option<El>,
     checked: Option<bool>,
     danger: bool,
     disabled: bool,
@@ -48,8 +51,9 @@ impl<S: 'static> Item<S> {
             detail: None,
             icon: None,
             leading: None,
-            hint: None,
             trailing: None,
+            pointer: false,
+            hint: None,
             checked: None,
             danger: false,
             disabled: false,
@@ -64,21 +68,27 @@ impl<S: 'static> Item<S> {
         self
     }
 
-    /// What stands where the icon does, for one that is a picture.
-    pub fn leading(mut self, e: El) -> Self {
-        self.leading = Some(e);
-        self
-    }
-
-    /// Last on the row, for a mark `checked` does not draw.
-    pub fn trailing(mut self, e: El) -> Self {
-        self.trailing = Some(e);
-        self
-    }
-
     /// What picking it does, on lines of its own under the label.
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
+        self
+    }
+
+    /// Something of the caller's in the icon's place, such as an app's own picture.
+    pub fn leading(mut self, e: El) -> Self {
+        self.leading = Some(Box::new(e));
+        self
+    }
+
+    /// Something of the caller's at the row's end. The label takes all the room before it.
+    pub fn trailing(mut self, e: El) -> Self {
+        self.trailing = Some(Box::new(e));
+        self
+    }
+
+    /// The hand over the row, where React writes `cursor-pointer` on it.
+    pub fn pointer(mut self) -> Self {
+        self.pointer = true;
         self
     }
 
@@ -133,9 +143,10 @@ impl<S: 'static> From<Item<S>> for Entry<S> {
 pub struct Menu<S: 'static> {
     key: String,
     at: At,
-    align: rune::Align,
+    align: Align,
     width: Option<f32>,
     least: f32,
+    focus_return: bool,
     font: TextStyle,
     entries: Vec<Entry<S>>,
     sub: Option<String>,
@@ -155,9 +166,10 @@ impl<S: 'static> Menu<S> {
         Menu {
             key: key.into(),
             at,
-            align: rune::Align::Start,
+            align: Align::Start,
             width: None,
             least: LEAST,
+            focus_return: true,
             font: TEXT,
             entries,
             sub: None,
@@ -176,9 +188,15 @@ impl<S: 'static> Menu<S> {
         self
     }
 
-    /// Lines its far edge up with the trigger's, for one at the end of a row.
+    /// `align="end"`: the menu's far edge meets its trigger's.
     pub fn align_end(mut self) -> Self {
-        self.align = rune::Align::End;
+        self.align = Align::End;
+        self
+    }
+
+    /// Leaves focus nowhere when it closes, as a prevented `onCloseAutoFocus` does.
+    pub fn drop_focus(mut self) -> Self {
+        self.focus_return = false;
         self
     }
 
@@ -216,10 +234,16 @@ impl<S: 'static> Menu<S> {
         let dismiss = close.clone();
         let surface = surface.modal_tx(true, move |s: &mut S, tx: &mut Tx| dismiss(s, tx));
         let surface = match self.at {
-            At::Key(anchor, side) => surface
-                .focus_return(&anchor)
-                .anchored_fit(anchor, side, self.align, 4.0),
-            At::Point(x, y) => surface.anchored_rect_fit([x, y, 0.0, 0.0], Side::Bottom, rune::Align::Start, 0.0),
+            At::Key(anchor, side) => {
+                let surface = if self.focus_return {
+                    surface.focus_return(&anchor)
+                } else {
+                    // Once it is gone, since closing hands focus back to what had it before.
+                    surface.on_unmount(|_: &mut S, tx: &mut Tx| tx.blur())
+                };
+                surface.anchored_fit(anchor, side, self.align, 4.0)
+            }
+            At::Point(x, y) => surface.anchored_rect_fit([x, y, 0.0, 0.0], Side::Bottom, self.align, 0.0),
         };
         layer.push(surface.children(sub));
     }
@@ -248,7 +272,9 @@ impl<S: 'static> Rows<'_, S> {
             .role("menu")
             .focus_group()
             .min_w(width.unwrap_or(least))
-            .padding(4.0);
+            .padding(4.0)
+            // Only where the window is shorter than the list, which `anchored_fit` then caps.
+            .scroll(ScrollSpec::default());
         if let Some(width) = width {
             list = list.w(width);
         }
@@ -265,15 +291,7 @@ impl<S: 'static> Rows<'_, S> {
                     .mb(4.0)
                     .fill(c.border)
                     .role("separator"),
-                Entry::Dotted => el()
-                    .h(1.0)
-                    .ml(8.0)
-                    .mr(8.0)
-                    .mt(4.0)
-                    .mb(4.0)
-                    .border_sides([1.0, 0.0, 0.0, 0.0], fade(c.border, 0.8))
-                    .border_dash(1.0, 1.0)
-                    .role("separator"),
+                Entry::Dotted => dotted_rule(fade(c.border, 0.8)),
                 Entry::Label(label) => row()
                     .px(6.0)
                     .py(4.0)
@@ -285,7 +303,7 @@ impl<S: 'static> Rows<'_, S> {
                     let is_open = has_sub && open == Some(item.label.as_str());
                     if is_open {
                         let (surface, _) = self.surface(&format!("{row_key}/sub"), entries, None, LEAST, None);
-                        sub = Some(surface.anchored_fit(&row_key, Side::Right, rune::Align::Start, 0.0));
+                        sub = Some(surface.anchored_fit(&row_key, Side::Right, Align::Start, 0.0));
                     }
                     let row = self.row(row_key, item, has_sub, is_open);
                     if Some(i) == first { row.autofocus() } else { row }
@@ -314,10 +332,13 @@ impl<S: 'static> Rows<'_, S> {
         let mut e = row()
             .gap(6.0)
             .items_center()
-            .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
-            .children(item.leading)
-            .child(text(item.label.clone()).font(self.font).color(ink).truncate())
-            .child(crate::grow());
+            .children(item.leading.map(|e| *e))
+            .children(item.icon.map(|i| icon(i, 16.0).color(ink)));
+        let label = text(item.label.clone()).font(self.font).color(ink).truncate();
+        e = match item.trailing {
+            Some(trailing) => e.child(label.grow(1.0)).child(*trailing),
+            None => e.child(label).child(crate::grow()),
+        };
         if let Some(hint) = item.hint {
             e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
         }
@@ -328,7 +349,6 @@ impl<S: 'static> Rows<'_, S> {
         if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
         }
-        e = e.children(item.trailing);
         if let Some(detail) = item.detail {
             let detail = text(detail)
                 .font(type_::UI)
@@ -350,6 +370,9 @@ impl<S: 'static> Rows<'_, S> {
         let mut e = wired
             .build_menu_item(key, item.checked == Some(true))
             .focus_highlight(lit);
+        if item.pointer {
+            e = e.cursor(Cursor::Pointer);
+        }
         if item.disabled {
             return e.dim(0.5);
         }
@@ -386,4 +409,23 @@ impl<S: 'static> Rows<'_, S> {
             }
         })
     }
+}
+
+/// `border-t border-dotted`, clear of the menu's edges.
+fn dotted_rule(ink: Color) -> El {
+    rune::canvas_with(move |[w, _], _| {
+        let mut dots = rune::Shape::new();
+        let mut x = 0.0;
+        while x < w {
+            dots = dots.rounded_rect([x, 0.0, 1.0, 1.0], 0.5, ink);
+            x += 2.0;
+        }
+        dots
+    })
+    .h(1.0)
+    .ml(8.0)
+    .mr(8.0)
+    .mt(4.0)
+    .mb(4.0)
+    .role("separator")
 }
