@@ -5,11 +5,14 @@ use std::time::Duration;
 
 use rune::{TextEdit, Tx};
 use serde_json::{Value, json};
+use ui_base::cloud::{
+    BoatHome, BoatSizes, agents_behind, auto_to_utc, dray_behind, offers_home_agents, provider_of, since,
+};
 use ui_base::dray_core::byo_boat::{AutoRebuild, BoatBase, SignIns};
 use ui_base::dray_core::projects::GithubRepo;
 use ui_base::{Action, App, error_text};
 
-use crate::model::{self, Home, Sizes, dray_behind, has_base, same_repo};
+use crate::model::{has_base, older_than, same_repo};
 use crate::page::Page;
 
 #[derive(Default)]
@@ -20,9 +23,7 @@ pub struct Bases {
     pub page: Option<Page>,
     /// The base whose build dialog is up: its account and repo.
     pub watching: Option<(String, String)>,
-    /// What each installed plugin calls itself, by its id.
-    pub plugins: HashMap<String, String>,
-    /// Numbers each reading timer and log. Here and not on an account, which
+    /// Numbers each reading timer, log and page. Here and not on an account, which
     /// comes and goes with its section, so an old one never matches a new.
     count: u64,
 }
@@ -34,10 +35,10 @@ pub struct Account {
     pub release: Option<String>,
     pub signed: Option<SignIns>,
     pub bases: Vec<BoatBase>,
-    pub home: Option<Home>,
+    pub home: Option<BoatHome>,
     /// The newest Dray on the app's channel, which a base's is measured by.
     pub latest: Option<String>,
-    pub sizes: Option<Sizes>,
+    pub sizes: Option<BoatSizes>,
     /// The base whose agents were just checked and are all current.
     pub current: Option<String>,
     pub error: Option<Fail>,
@@ -76,20 +77,10 @@ pub struct Log {
 }
 
 impl Bases {
-    fn next(&mut self) -> u64 {
+    /// A number no other timer, log or page has.
+    pub fn number(&mut self) -> u64 {
         self.count += 1;
         self.count
-    }
-    pub fn plugin(&self, provider: &str) -> Option<&str> {
-        self.plugins.get(provider).map(String::as_str)
-    }
-
-    /// A provider's name, a plugin's id standing in until its name is read.
-    pub fn label<'a>(&'a self, account: &'a str) -> &'a str {
-        let provider = model::provider_of(account);
-        model::provider_label(provider)
-            .or_else(|| self.plugin(provider))
-            .unwrap_or(provider)
     }
 }
 
@@ -99,11 +90,11 @@ impl Account {
     }
 
     pub fn upkeep(&self) -> bool {
-        !model::older_than(self.release.as_deref(), model::BOAT_UPKEEP)
+        !older_than(self.release.as_deref(), since::BOAT_UPKEEP)
     }
 
     pub fn agent_upkeep(&self) -> bool {
-        !model::older_than(self.release.as_deref(), model::AGENT_UPKEEP)
+        !older_than(self.release.as_deref(), since::AGENT_UPKEEP)
     }
 
     pub fn dray_behind(&self, base: &BoatBase) -> bool {
@@ -116,7 +107,7 @@ impl Account {
         self.upkeep()
             && has_base(base)
             && base.status != BaseStatus::Building
-            && (self.dray_behind(base) || model::agents_behind(base))
+            && (self.dray_behind(base) || agents_behind(base.agents.as_ref()))
     }
 
     fn home_behind(&self) -> bool {
@@ -135,6 +126,11 @@ impl Account {
         }
         self.bases.iter().any(|b| b.auto.is_some()).then_some(30_000)
     }
+}
+
+/// What an account's provider is called, a plugin's id standing in until its name is read.
+pub fn label(app: &App, account: &str) -> String {
+    app.cloud.provider_label(provider_of(account))
 }
 
 pub fn bases(app: &mut App) -> &mut Bases {
@@ -198,7 +194,23 @@ pub fn later(app: &App, ms: u64, f: impl FnOnce(&mut App, &mut Tx) + Send + 'sta
 /// The section came on screen.
 pub fn mounted(app: &mut App, id: &str) {
     bases(app).accounts.entry(id.into()).or_default();
+    // Names a plugin's provider, and lets the composer's sizes be read again.
+    app.cloud.want_sandboxes();
     // Where the server's list of machines says its release, that goes on `release`.
+    read_all(app, id);
+}
+
+/// The link is back: what was read while it was down came to nothing, and the
+/// timer that would have read it again stopped with it.
+pub fn reconnected(app: &mut App) {
+    let ids: Vec<String> = bases(app).accounts.keys().cloned().collect();
+    for id in ids {
+        read_all(app, &id);
+    }
+    crate::page::reread(app);
+}
+
+fn read_all(app: &mut App, id: &str) {
     read(app, id);
     let of = id.to_string();
     let beta = app.prefs.str("ade.updateChannel") == Some("beta");
@@ -206,20 +218,6 @@ pub fn mounted(app: &mut App, id: &str) {
         if let Some(a) = account(app, &of) {
             a.latest = reply.ok().and_then(|v| v.as_str().map(str::to_string));
         }
-    });
-    read_plugins(app, id);
-}
-
-fn read_plugins(app: &mut App, id: &str) {
-    if model::provider_label(model::provider_of(id)).is_some() {
-        return;
-    }
-    app.call("sandbox_plugins", json!({}), |app, reply, _| {
-        let list = reply.ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
-        bases(app).plugins = list
-            .iter()
-            .filter_map(|p| Some((p["id"].as_str()?.into(), p["name"].as_str()?.into())))
-            .collect();
     });
 }
 
@@ -291,7 +289,7 @@ pub fn shows_build(base: &BoatBase) -> bool {
 /// Keeps the reading timer at the pace the bases now ask for.
 fn follow(app: &mut App, id: &str) {
     let held = bases(app);
-    let turn = held.next();
+    let turn = held.number();
     let Some(a) = held.accounts.get_mut(id) else { return };
     let pace = a.pace();
     if a.every == pace {
@@ -406,7 +404,7 @@ pub fn update_all(app: &mut App, id: &str) {
         .map(|b| b.repo.clone())
         .collect();
     let home = a.home_behind().then(|| a.latest.clone()).flatten();
-    let agents = model::offers_home_agents(a.home.as_ref());
+    let agents = offers_home_agents(a.home.as_ref());
     for repo in behind {
         update_base(app, id, &repo);
     }
@@ -449,7 +447,7 @@ pub fn update_agents(app: &mut App, id: &str, repo: &str) {
 
 /// `local` is the reader's own day and time, `None` for off.
 pub fn set_auto(app: &mut App, id: &str, repo: &str, local: Option<AutoRebuild>) {
-    let auto = local.map(|a| model::auto_to_utc(a, now(app).with_timezone(&chrono::Local)));
+    let auto = local.map(auto_to_utc);
     let Some(a) = account(app, id) else { return };
     for base in a.bases.iter_mut().filter(|b| same_repo(&b.repo, repo)) {
         base.auto = auto;
@@ -476,15 +474,17 @@ pub fn set_size(app: &mut App, id: &str, size: &str) {
         "boat_set_size",
         json!({ "size": size }),
         move |app, reply, _| {
-            if let (Err(e), Some(a)) = (reply, account(app, &of)) {
-                a.error = Some(e);
+            if let Err(e) = reply {
+                if let Some(a) = account(app, &of) {
+                    a.error = Some(e);
+                }
+                return;
             }
+            // The composer's machine menu reads its own copy.
+            let sizes = app.cloud.refresh_boat_sizes(&of);
+            app.wait(sizes, |_, (), _| {});
         },
     );
-}
-
-pub fn now(app: &App) -> chrono::DateTime<chrono::Utc> {
-    chrono::DateTime::from_timestamp_millis(app.now).unwrap_or_default()
 }
 
 fn channel(app: &App) -> &'static str {
@@ -530,7 +530,7 @@ pub fn close_log(app: &mut App) {
 /// Opens `step`'s whole output over whatever asked.
 pub fn read_log(app: &mut App, id: &str, repo: &str, step: &str, title: String) {
     let held = bases(app);
-    let of = held.next();
+    let of = held.number();
     let log = Some(Log {
         title,
         text: None,

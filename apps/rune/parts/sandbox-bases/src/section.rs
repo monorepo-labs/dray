@@ -1,13 +1,14 @@
 //! An account's Project bases, and its Default size.
 
 use rune::{Cursor, El, Side, Tx, col, icon, row, text};
+use ui_base::cloud::{BoatSize, DAYS, auto_label, auto_to_local, clock_time, github_slug};
 use ui_base::dray_core::byo_boat::{AutoRebuild, BaseJob, BaseStatus, BoatBase, Every};
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{self, At, Button, Entry, Item, Look, Menu, Size, Variant};
 use ui_base::{App, radius, type_};
 use ui_settings_rows::{CardRow, IconTile, Section, card};
 
-use crate::model::{self, AUTO_START, DAYS, clock_time, has_base, same_repo};
+use crate::model::{self, AUTO_START, has_base, same_repo};
 use crate::rows::{self, CHEVRON_DOWN};
 use crate::state::{self, Account, Bases};
 use crate::{dialogs, page};
@@ -117,7 +118,7 @@ fn project_name(app: &App, repo: &str) -> String {
         .store
         .projects
         .iter()
-        .find(|p| model::github_slug(p.remote.as_deref()).is_some_and(|slug| same_repo(slug, repo)));
+        .find(|p| github_slug(p.remote.as_deref()).is_some_and(|slug| same_repo(slug, repo)));
     here.map_or_else(|| model::repo_name(repo).into(), |p| p.name.clone())
 }
 
@@ -136,7 +137,7 @@ fn update_chip(look: &Look, key: String, label: &str) -> El {
         .size(Size::Sm)
         .accent(look.c.accent_mention)
         .build(look)
-        .pl(8.0)
+        .pl(9.0)
 }
 
 fn short_date(at: &str) -> String {
@@ -156,9 +157,7 @@ fn base_row(app: &App, id: &str, account: &Account, repo: &str, locked: bool, pr
     // Kept through a job on a built base: a save drops the old snapshot before
     // the new one lands, so `ready` blinks off mid-save.
     let built = ready || (building && base.is_some_and(|b| b.built_at.is_some()));
-    let auto = base
-        .and_then(|b| b.auto)
-        .map(|a| model::auto_to_local(a, state::now(app), &chrono::Local));
+    let auto = base.and_then(|b| b.auto).map(auto_to_local);
     let to = |act: fn(&mut App, &str, &str)| {
         let (id, repo) = (id.to_string(), repo.to_string());
         move |app: &mut App| act(app, &id, &repo)
@@ -273,7 +272,7 @@ fn detail(app: &App, id: &str, account: &Account, base: &BoatBase, auto: Option<
         let mark = icon(&lucide::REPEAT, 12.0)
             .color(c.muted_foreground)
             .label("Auto rebuild");
-        line = line.child(word("·")).child(mark).child(word(&model::auto_label(auto)));
+        line = line.child(word("·")).child(mark).child(word(&auto_label(auto)));
     }
     Some(line)
 }
@@ -337,7 +336,7 @@ fn auto_menu(look: &Look, id: &str, repo: &str, auto: Option<AutoRebuild>) -> It
     let from = auto.unwrap_or(AUTO_START);
     let often = |label: &str, pick: Option<Every>| -> Entry<App> {
         Item::new(label)
-            .radio(every == pick)
+            .checked(every == pick)
             .keep_open()
             .on_select(set(pick.map(|every| AutoRebuild { every, ..from })))
             .into()
@@ -353,13 +352,13 @@ fn auto_menu(look: &Look, id: &str, repo: &str, auto: Option<AutoRebuild>) -> It
             let day = |(i, name): (usize, &&str)| -> Entry<App> {
                 let next = AutoRebuild { day: i as u8, ..auto };
                 Item::new(*name)
-                    .radio(i == usize::from(auto.day))
+                    .checked(i == usize::from(auto.day))
                     .on_select(set(Some(next)))
                     .into()
             };
             entries.push(
                 Item::new("Day")
-                    .trailing(value(DAYS[usize::from(auto.day).min(6)]))
+                    .mark(value(DAYS[usize::from(auto.day).min(6)]))
                     .submenu(DAYS.iter().enumerate().map(day).collect())
                     .into(),
             );
@@ -367,15 +366,15 @@ fn auto_menu(look: &Look, id: &str, repo: &str, auto: Option<AutoRebuild>) -> It
         let hour = |h: u16| -> Entry<App> {
             let minute = h * 60;
             Item::new(clock_time(minute))
-                .radio(minute == auto.minute)
+                .checked(minute == auto.minute)
                 .on_select(set(Some(AutoRebuild { minute, ..auto })))
                 .into()
         };
         entries.push(
             Item::new("At")
-                .trailing(value(&clock_time(auto.minute)))
+                .mark(value(&clock_time(auto.minute)))
                 .submenu((0..24).map(hour).collect())
-                .sub_size(None, Some(320.0))
+                .submenu_max_height(320.0)
                 .into(),
         );
     }
@@ -385,9 +384,9 @@ fn auto_menu(look: &Look, id: &str, repo: &str, auto: Option<AutoRebuild>) -> It
         Some(Every::Weekly) => "Weekly",
     };
     Item::new("Auto rebuild")
-        .trailing(value(now))
+        .mark(value(now))
         .submenu(entries)
-        .sub_size(Some(168.0), None)
+        .submenu_width(168.0)
 }
 
 /// `MachineSizeRow`, as the account's Default size.
@@ -410,7 +409,7 @@ pub fn size_row(app: &App, id: &str) -> Option<El> {
         b = b.label(name.clone());
     }
     if let Some(open) = open {
-        let entry = |s: &model::Size| -> Entry<App> {
+        let entry = |s: &BoatSize| -> Entry<App> {
             let (of, size) = (id.to_string(), s.id.clone());
             let ink = if s.id == sizes.picked {
                 look.var("--popover-foreground")
@@ -418,8 +417,7 @@ pub fn size_row(app: &App, id: &str) -> Option<El> {
                 rune::Color::TRANSPARENT
             };
             Item::new(s.name.clone())
-                .disabled(s.allowed == Some(false))
-                .trailing(icon(&dray::CHECK, 14.0).color(ink))
+                .trail(icon(&dray::CHECK, 14.0).color(ink))
                 .on_select(move |app: &mut App, _: &mut Tx| state::set_size(app, &of, &size))
                 .into()
         };

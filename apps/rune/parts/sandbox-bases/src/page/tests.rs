@@ -12,7 +12,7 @@ fn saved() -> BaseSetup {
     .unwrap()
 }
 
-fn found() -> Detected {
+fn found() -> DetectedSetup {
     serde_json::from_value(json!({
         "runtime": "node 22", "install": "npm ci", "workspace": "pnpm",
         "apps": [{ "name": "web", "path": "apps/web", "build": "x", "test": "pnpm test" }],
@@ -22,7 +22,7 @@ fn found() -> Detected {
 }
 
 fn page() -> Page {
-    let mut page = Page::new("boat", "acme/web", None);
+    let mut page = Page::new(1, "boat", "acme/web", None);
     page.fill(Some(&saved()), Some(&found()));
     page
 }
@@ -31,6 +31,7 @@ fn var(name: &str, value: &str) -> EnvEdit {
     EnvEdit {
         name: name.into(),
         value: Some(value.into()),
+        ..EnvEdit::default()
     }
 }
 
@@ -42,14 +43,14 @@ fn fills_the_gaps_and_opens_the_first_app_that_is_on() {
     assert_eq!(page.open, HashSet::from(["apps/web".to_string()]));
     assert_eq!(
         page.detected,
-        HashSet::from(["runtime".to_string(), "apps/web:test".to_string()])
+        BTreeSet::from(["runtime".to_string(), "apps/web:test".to_string()])
     );
     assert!(page.env[0].saved && !page.env[1].saved);
 }
 
 #[test]
 fn detection_never_overwrites_an_edit() {
-    let mut page = Page::new("boat", "acme/web", None);
+    let mut page = Page::new(1, "boat", "acme/web", None);
     page.fill(Some(&saved()), None);
     page.install = TextEdit::new("make");
     page.typed(Field::Install);
@@ -65,7 +66,7 @@ fn typing_in_a_field_takes_its_detected_mark() {
     page.field(Field::Test(id)).unwrap().text = "make test".into();
     page.typed(Field::Test(id));
     assert_eq!(page.apps[1].app.test, "make test");
-    assert_eq!(page.detected, HashSet::from(["runtime".to_string()]));
+    assert_eq!(page.detected, BTreeSet::from(["runtime".to_string()]));
 }
 
 #[test]
@@ -138,7 +139,7 @@ fn nothing_saves_before_the_base_is_read() {
 
 #[test]
 fn a_shown_value_and_its_row_outlive_detection() {
-    let mut page = Page::new("boat", "acme/web", None);
+    let mut page = Page::new(1, "boat", "acme/web", None);
     page.fill(Some(&saved()), None);
     page.revealed = Some(serde_json::from_value(json!({ "DATABASE_URL": "pg" })).unwrap());
     page.toggle_shown("DATABASE_URL");

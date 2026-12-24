@@ -2,16 +2,17 @@
 //! install, and each app's build and test.
 
 use rune::{Cursor, El, Side, TextStyle, Tx, col, icon, row, text};
+use ui_base::cloud::{EnvEdit, parse_dotenv};
 use ui_base::icons::lucide;
 use ui_base::kit::{self, At, Button, Item, Look, Menu, Size, Variant, grow};
 use ui_base::{App, fade, radius, type_};
-use ui_settings_rows::{CardRow, card};
+use ui_settings_rows::{CardRow, card, own_title};
 
 use crate::dialogs;
-use crate::model::{self, EnvEdit};
+use crate::model;
 use crate::page::{self, AppRow, EnvRow, Field, Page};
 use crate::rows::{self, CHEVRON_DOWN, CHEVRON_LEFT, CHEVRON_UP, SPARK};
-use crate::state::{self, Bases, bases};
+use crate::state::{self, Bases, bases, label};
 
 const MASK: &str = "••••••••••••••••";
 
@@ -41,10 +42,11 @@ pub fn draw(app: &App) -> Option<El> {
     if let Some(log) = &page.log {
         dialogs::step_log(app, log);
     }
-    let of = page.repo.clone();
+    own_title(true);
+    let opened = page.opened;
     // Left by any other way than its own buttons, it goes, as the tab's state does.
     let gone = move |app: &mut App, _: &mut Tx| {
-        if page::page_mut(app, &of).is_some() {
+        if page::page_mut(app, opened).is_some() {
             let held = bases(app);
             held.page = None;
             held.watching = None;
@@ -52,11 +54,11 @@ pub fn draw(app: &App) -> Option<El> {
     };
     Some(
         col()
-            .key(format!("bases/page/{}", page.repo))
+            .key(format!("bases/page/{opened}"))
             .w_full()
             .gap(16.0)
             .on_unmount(gone)
-            .child(header(look, page, held.label(&page.account)))
+            .child(header(look, page, &label(app, &page.account)))
             .children(
                 page.error
                     .as_ref()
@@ -158,6 +160,7 @@ fn environment(look: &Look, page: &Page) -> El {
         let blank = EnvEdit {
             name: String::new(),
             value: Some(String::new()),
+            ..EnvEdit::default()
         };
         let made = bases(app).page.as_mut().and_then(|p| p.add_env(vec![blank]));
         if let Some(id) = made {
@@ -183,7 +186,7 @@ fn environment(look: &Look, page: &Page) -> El {
 pub fn add_pasted(app: &mut App) {
     let Some(page) = &mut bases(app).page else { return };
     if let Some(edit) = page.pasting.take() {
-        page.add_env(model::parse_dotenv(&edit.text));
+        page.add_env(parse_dotenv(&edit.text));
     }
 }
 
@@ -326,7 +329,7 @@ fn commands(app: &App, page: &Page) -> El {
         let entry = |current: bool| {
             let item = Item::new(word(current)).on_select(on_page(move |p| p.current = current));
             if page.current == current {
-                item.trailing(icon(&lucide::CHECK, 14.0).color(ink)).into()
+                item.trail(icon(&lucide::CHECK, 14.0).color(ink)).into()
             } else {
                 item.into()
             }

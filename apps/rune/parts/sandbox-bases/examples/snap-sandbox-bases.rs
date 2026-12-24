@@ -112,14 +112,14 @@ fn main() {
             world(app);
             menu(app, "acme/dray/menu", "acme/dray/more");
             if let Some(open) = &mut app.menu {
-                open.sub = Some("Auto rebuild\u{1f}At".into());
+                open.sub = Some("Auto rebuild\nAt".into());
             }
         }),
         ("weekly", |app| {
             with(app, |all| all["boat_bases"][0]["auto"]["every"] = json!("weekly"));
             menu(app, "acme/dray/menu", "acme/dray/more");
             if let Some(open) = &mut app.menu {
-                open.sub = Some("Auto rebuild\u{1f}Day".into());
+                open.sub = Some("Auto rebuild\nDay".into());
             }
         }),
         ("old-server", |app| {

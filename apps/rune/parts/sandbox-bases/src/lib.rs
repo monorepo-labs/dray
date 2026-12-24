@@ -35,6 +35,10 @@ impl Part for SandboxBases {
         }
     }
 
+    fn connected(&self, app: &mut App) {
+        state::reconnected(app);
+    }
+
     fn event(&self, name: &str, _: &Value, app: &mut App, _: &mut Tx) {
         if name == "boat_bases_changed" {
             state::changed(app);

@@ -1,17 +1,21 @@
 //! The setup page's own state: a base's setup as it is being edited.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use rune::{Live, TextEdit, Tx};
 use serde_json::{Value, json};
-use ui_base::dray_core::byo_boat::{BaseApp, BaseSetup, BoatBase};
+use ui_base::cloud::{CloudApp, DetectedSetup, EnvEdit, github_slug};
+use ui_base::dray_core::byo_boat::{BaseSetup, BoatBase};
 use ui_base::dray_core::projects::Project;
 use ui_base::{Action, App};
 
-use crate::model::{self, BaseFix, Detected, EnvEdit, Values, has_base, same_repo};
+use crate::model::{self, BaseFix, has_base, same_repo};
 use crate::state::{Fail, Log, bases, call, parsed, watch};
 
 pub struct Page {
+    /// Which opening of the page this is. Every account lists the same repos, so
+    /// a reply is matched on this and never on the repo.
+    pub opened: u64,
     pub account: String,
     pub repo: String,
     /// The reader's own checkout, by its name.
@@ -25,8 +29,8 @@ pub struct Page {
     pub apps: Vec<AppRow>,
     pub env: Vec<EnvRow>,
     /// The fields still holding what was read off the checkout.
-    pub detected: HashSet<String>,
-    revealed: Option<Values>,
+    pub detected: BTreeSet<String>,
+    revealed: Option<BTreeMap<String, String>>,
     pub shown: HashSet<String>,
     pub open: HashSet<String>,
     /// Build over the base there is, rather than from nothing.
@@ -46,7 +50,7 @@ pub struct Page {
 
 pub struct AppRow {
     pub id: u64,
-    pub app: BaseApp,
+    pub app: CloudApp,
     /// The name being typed, taken when the field is left.
     pub name: TextEdit,
     pub build: TextEdit,
@@ -71,8 +75,9 @@ pub enum Field {
 }
 
 impl Page {
-    pub fn new(account: &str, repo: &str, checkout: Option<String>) -> Page {
+    pub fn new(opened: u64, account: &str, repo: &str, checkout: Option<String>) -> Page {
         Page {
+            opened,
             account: account.into(),
             repo: repo.into(),
             checkout,
@@ -83,7 +88,7 @@ impl Page {
             workspace: None,
             apps: Vec::new(),
             env: Vec::new(),
-            detected: HashSet::new(),
+            detected: BTreeSet::new(),
             revealed: None,
             shown: HashSet::new(),
             open: HashSet::new(),
@@ -141,7 +146,7 @@ impl Page {
 
     /// Fills the page from what is saved and what was detected, unless the
     /// reader has begun to edit it.
-    fn fill(&mut self, saved: Option<&BaseSetup>, found: Option<&Detected>) {
+    fn fill(&mut self, saved: Option<&BaseSetup>, found: Option<&DetectedSetup>) {
         if self.touched {
             return;
         }
@@ -185,7 +190,7 @@ impl Page {
         }
     }
 
-    fn push_app(&mut self, app: BaseApp) {
+    fn push_app(&mut self, app: CloudApp) {
         let row = AppRow {
             id: self.id(),
             name: TextEdit::default(),
@@ -237,10 +242,10 @@ impl Page {
         self.touched = true;
         let path = format!("app-{}", self.apps.len() + 1);
         self.open.insert(path.clone());
-        self.push_app(BaseApp {
+        self.push_app(CloudApp {
             path,
             enabled: true,
-            ..BaseApp::default()
+            ..CloudApp::default()
         });
         self.next
     }
@@ -325,7 +330,7 @@ impl Page {
             .filter(|v| !v.name.text.trim().is_empty())
             .map(|v| json!({ "name": v.name.text.trim(), "value": (!v.saved).then_some(&v.value.text) }))
             .collect();
-        let apps: Vec<&BaseApp> = self.apps.iter().map(|a| &a.app).collect();
+        let apps: Vec<&CloudApp> = self.apps.iter().map(|a| &a.app).collect();
         json!({
             "branch": self.branch.trim(),
             "runtime": self.runtime.text,
@@ -338,12 +343,12 @@ impl Page {
 }
 
 /// The page, while it is still the one that asked.
-pub fn page_mut<'a>(app: &'a mut App, repo: &str) -> Option<&'a mut Page> {
-    bases(app).page.as_mut().filter(|p| p.repo == repo)
+pub fn page_mut(app: &mut App, opened: u64) -> Option<&mut Page> {
+    bases(app).page.as_mut().filter(|p| p.opened == opened)
 }
 
 fn checkout<'a>(app: &'a App, repo: &str) -> Option<&'a Project> {
-    let of = |p: &&Project| model::github_slug(p.remote.as_deref()).is_some_and(|slug| same_repo(slug, repo));
+    let of = |p: &&Project| github_slug(p.remote.as_deref()).is_some_and(|slug| same_repo(slug, repo));
     app.store.projects.iter().find(of)
 }
 
@@ -356,29 +361,38 @@ fn base_of(list: Value, repo: &str) -> Result<Option<BoatBase>, Fail> {
     found.map_err(|e| Fail::Said(e.to_string()))
 }
 
-/// Opens `repo`'s setup: what is saved, then what its checkout or GitHub says in the gaps.
+/// Opens `repo`'s setup.
 pub fn open(app: &mut App, account: &str, repo: &str) {
-    let here = checkout(app, repo).map(|p| (p.name.clone(), p.path.clone()));
-    let name = here.as_ref().map(|(name, _)| name.clone());
-    bases(app).page = Some(Page::new(account, repo, name));
-    let of = repo.to_string();
-    call(app, account, "boat_bases", json!({}), move |app, reply, _| {
-        let Some(page) = page_mut(app, &of) else { return };
+    let name = checkout(app, repo).map(|p| p.name.clone());
+    let held = bases(app);
+    let opened = held.number();
+    held.page = Some(Page::new(opened, account, repo, name));
+    load(app);
+}
+
+/// Fills the page: what is saved, then what its checkout or GitHub says in the gaps.
+fn load(app: &mut App) {
+    let Some(page) = &bases(app).page else { return };
+    let (account, of, opened) = (page.account.clone(), page.repo.clone(), page.opened);
+    let here = checkout(app, &of).map(|p| p.path.clone());
+    call(app, &account, "boat_bases", json!({}), move |app, reply, _| {
+        let Some(page) = page_mut(app, opened) else { return };
         let found = match reply.and_then(|list| base_of(list, &of)) {
             Ok(found) => found,
             Err(e) => return page.error = Some(e),
         };
+        page.error = None;
         page.current = found.as_ref().is_some_and(has_base);
         let saved = found.as_ref().and_then(|b| b.setup.clone());
         page.fill(saved.as_ref(), None);
         page.base = Some(found);
         let (cmd, args) = match here {
-            Some((_, path)) => ("detect_cloud_setup", json!({ "path": path })),
+            Some(path) => ("detect_cloud_setup", json!({ "path": path })),
             None => ("detect_cloud_setup_github", json!({ "repo": of })),
         };
         app.call(cmd, args, move |app, reply, _| {
-            let found: Option<Detected> = parsed(reply.map_err(|_| Fail::TooOld));
-            if let (Some(page), Some(found)) = (page_mut(app, &of), found) {
+            let found: Option<DetectedSetup> = parsed(reply.map_err(|_| Fail::TooOld));
+            if let (Some(page), Some(found)) = (page_mut(app, opened), found) {
                 page.fill(saved.as_ref(), Some(&found));
             }
         });
@@ -386,13 +400,21 @@ pub fn open(app: &mut App, account: &str, repo: &str) {
 }
 
 /// The base alone, never the setup being edited: a build's failed apps and
-/// status move under the page.
+/// status move under the page. One whose first read failed is filled now: with
+/// the base alone, Save would write its blank fields over the saved setup. So
+/// would a page typed on since, which stays as it is.
 pub fn reread(app: &mut App) {
     let Some(page) = &bases(app).page else { return };
-    let (account, of) = (page.account.clone(), page.repo.clone());
+    if page.base.is_none() {
+        if !page.touched {
+            load(app);
+        }
+        return;
+    }
+    let (account, of, opened) = (page.account.clone(), page.repo.clone(), page.opened);
     call(app, &account, "boat_bases", json!({}), move |app, reply, _| {
         let found = reply.and_then(|list| base_of(list, &of));
-        if let (Some(page), Ok(found)) = (page_mut(app, &of), found) {
+        if let (Some(page), Ok(found)) = (page_mut(app, opened), found) {
             page.base = Some(found);
         }
     });
@@ -407,10 +429,10 @@ pub fn reveal(app: &mut App, name: &str) {
     if page.revealed.is_some() {
         return page.toggle_shown(name);
     }
-    let (account, of, name) = (page.account.clone(), page.repo.clone(), name.to_string());
-    let args = json!({ "repo": of });
+    let (account, opened, name) = (page.account.clone(), page.opened, name.to_string());
+    let args = json!({ "repo": page.repo });
     call(app, &account, "boat_base_reveal", args, move |app, reply, _| {
-        if let Some(page) = page_mut(app, &of) {
+        if let Some(page) = page_mut(app, opened) {
             page.revealed = Some(parsed(reply).unwrap_or_default());
             page.toggle_shown(&name);
         }
@@ -426,9 +448,12 @@ pub fn save(app: &mut App, build: bool) {
     page.busy = true;
     page.error = None;
     let (account, repo, current) = (page.account.clone(), page.repo.clone(), page.current);
+    let opened = page.opened;
     let args = json!({ "repo": repo, "setup": page.setup() });
-    let ended = |app: &mut App, repo: &str, reply: &Result<Value, Fail>| {
-        let Some(page) = page_mut(app, repo) else { return false };
+    let ended = move |app: &mut App, reply: &Result<Value, Fail>| {
+        let Some(page) = page_mut(app, opened) else {
+            return false;
+        };
         page.busy = false;
         page.error = reply.as_ref().err().cloned();
         reply.is_ok()
@@ -436,7 +461,7 @@ pub fn save(app: &mut App, build: bool) {
     let of = account.clone();
     call(app, &account, "boat_base_save_setup", args, move |app, reply, _| {
         if !build || reply.is_err() {
-            if ended(app, &repo, &reply) {
+            if ended(app, &reply) {
                 close(app);
             }
             return;
@@ -445,7 +470,7 @@ pub fn save(app: &mut App, build: bool) {
         let account = of.clone();
         call(app, &of, "boat_base_build", args, move |app, reply, _| {
             let built = reply.is_ok();
-            if ended(app, &repo, &reply) {
+            if ended(app, &reply) {
                 close(app);
                 watch(app, &account, &repo);
             } else if built && bases(app).accounts.contains_key(&account) {
@@ -468,7 +493,7 @@ pub fn fix(app: &mut App, id: u64, tx: &mut Tx) {
     };
     page.fixing = Some(row.path.clone());
     page.error = None;
-    let repo = page.repo.clone();
+    let (repo, opened) = (page.repo.clone(), page.opened);
     let prompt = model::base_fix_prompt(&BaseFix {
         repo: &repo,
         app: (&row.name, &row.path, &row.build),
@@ -480,7 +505,7 @@ pub fn fix(app: &mut App, id: u64, tx: &mut Tx) {
     let remote = format!("github.com/{repo}").to_lowercase();
     let held = |p: &&Project| p.remote.as_deref().is_some_and(|r| r.to_lowercase() == remote);
     if let Some(cwd) = app.store.projects.iter().find(held).map(|p| p.path.clone()) {
-        page_mut(app, &repo).into_iter().for_each(|p| p.fixing = None);
+        page_mut(app, opened).into_iter().for_each(|p| p.fixing = None);
         return app.act(Action::StartTask { cwd, prompt }, tx);
     }
     let had: HashSet<String> = app.store.projects.iter().map(|p| p.path.clone()).collect();
@@ -500,7 +525,7 @@ pub fn fix(app: &mut App, id: u64, tx: &mut Tx) {
                 ui_base::error_text(&e)
             )),
         };
-        if let Some(page) = page_mut(app, &repo) {
+        if let Some(page) = page_mut(app, opened) {
             page.fixing = None;
             page.error = made.as_ref().err().map(|e| Fail::Said(format!("Error: {e}")));
         }

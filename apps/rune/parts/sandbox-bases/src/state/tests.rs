@@ -10,6 +10,10 @@ fn base(repo: &str, more: Value) -> Value {
     v
 }
 
+fn setup(install: &str, env: &str) -> Value {
+    json!({ "branch": "main", "runtime": "", "install": install, "apps": [], "env": [env] })
+}
+
 fn app(list: Value) -> App {
     let mut app = App::bare();
     app.use_parts(&[&SandboxBases]);
@@ -92,4 +96,101 @@ fn building_closes_the_page_and_shows_the_build() {
     page::save(&mut app, true);
     assert!(bases(&mut app).page.is_none());
     assert_eq!(bases(&mut app).watching, Some(("boat".into(), "acme/web".into())));
+}
+
+#[test]
+fn a_link_back_reads_an_open_section_again_and_its_timer_goes_on() {
+    let mut app = app(auto());
+    app.answers(&[("boat_bases", Value::Null)]);
+    bases(&mut app).accounts.get_mut("boat").unwrap().bases.clear();
+    follow(&mut app, "boat");
+    assert_eq!(bases(&mut app).accounts["boat"].every, None);
+    answer(&mut app, auto());
+    reconnected(&mut app);
+    let account = &bases(&mut app).accounts["boat"];
+    assert_eq!((account.bases.len(), account.every), (1, Some(30_000)));
+}
+
+fn unread(app: &mut App) {
+    answer(app, json!([base("acme/web", json!({ "job": "polish" }))]));
+    page::open(app, "boat", "acme/web");
+    assert!(bases(app).page.as_ref().unwrap().held());
+    answer(app, json!([base("acme/web", json!({ "setup": setup("make", "KEY") }))]));
+}
+
+#[test]
+fn a_page_whose_first_read_failed_is_filled_before_it_can_be_saved() {
+    let mut app = app(json!([]));
+    unread(&mut app);
+    reconnected(&mut app);
+    let page = bases(&mut app).page.as_ref().unwrap();
+    assert_eq!(page.install.text, "make");
+    assert!(!page.held() && page.error.is_none());
+}
+
+#[test]
+fn one_typed_on_before_that_read_stays_held() {
+    let mut app = app(json!([]));
+    unread(&mut app);
+    let page = bases(&mut app).page.as_mut().unwrap();
+    page.install = TextEdit::new("npm ci");
+    page.typed(page::Field::Install);
+    changed(&mut app);
+    let page = bases(&mut app).page.as_ref().unwrap();
+    assert!(page.held() && page.install.text == "npm ci");
+}
+
+/// While Boat is being asked `cmd`, the reader goes back and opens the same repo on E2B.
+struct Late(&'static str);
+
+impl ui_base::Part for Late {
+    fn id(&self) -> &'static str {
+        "late"
+    }
+
+    fn answer(&self, cmd: &str, args: &Value, app: &mut App) -> Option<ui_base::Work> {
+        let e2b = args["provider"] == "e2b";
+        let name = if e2b { "E2B_ONLY" } else { "BOAT_ONLY" };
+        if cmd == self.0 && !e2b {
+            page::close(app);
+            page::open(app, "e2b", "acme/web");
+        }
+        let reply = match cmd {
+            "boat_bases" => json!([base("acme/web", json!({ "setup": setup("make", name) }))]),
+            "boat_base_reveal" => json!({ name: "secret" }),
+            "boat_base_save_setup" => json!(null),
+            _ => return None,
+        };
+        Some(Box::new(move || Ok(reply)))
+    }
+}
+
+/// The page left up once Boat's reply to `cmd` lands after E2B's page opened.
+fn overtaken(late: &'static [&'static dyn ui_base::Part], act: impl FnOnce(&mut App)) -> App {
+    let mut app = App::bare();
+    app.use_parts(late);
+    page::open(&mut app, "boat", "acme/web");
+    act(&mut app);
+    let page = bases(&mut app).page.as_ref().expect("E2B's page stays up");
+    let names: Vec<_> = page.env.iter().map(|v| v.name.text.as_str()).collect();
+    assert_eq!((page.account.as_str(), names), ("e2b", vec!["E2B_ONLY"]));
+    app
+}
+
+#[test]
+fn a_late_setup_never_fills_another_accounts_page_on_the_same_repo() {
+    overtaken(&[&Late("boat_bases")], |_| {});
+}
+
+#[test]
+fn a_late_reveal_shows_nothing_on_another_accounts_page() {
+    let mut app = overtaken(&[&Late("boat_base_reveal")], |app| page::reveal(app, "BOAT_ONLY"));
+    assert!(bases(&mut app).page.as_ref().unwrap().shown.is_empty());
+    page::reveal(&mut app, "E2B_ONLY");
+    assert_eq!(bases(&mut app).page.as_ref().unwrap().env[0].value.text, "secret");
+}
+
+#[test]
+fn a_late_save_never_closes_another_accounts_page() {
+    overtaken(&[&Late("boat_base_save_setup")], |app| page::save(app, false));
 }

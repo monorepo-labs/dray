@@ -1,25 +1,14 @@
-use std::cmp::Ordering;
-
-use chrono::FixedOffset;
 use serde_json::json;
+use ui_base::cloud::{EnvEdit, since};
 
 use super::*;
-
-fn base(agents: serde_json::Value) -> BoatBase {
-    serde_json::from_value(json!({ "repo": "acme/web", "status": "ready", "agents": agents })).unwrap()
-}
-
-fn home(more: serde_json::Value) -> Home {
-    let mut v = json!({ "dray": null, "exists": true, "updating": false, "error": null });
-    v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-    serde_json::from_value(v).unwrap()
-}
 
 fn env(rows: &[(&str, Option<&str>)]) -> Vec<EnvEdit> {
     rows.iter()
         .map(|(name, value)| EnvEdit {
             name: name.to_string(),
             value: value.map(str::to_string),
+            ..EnvEdit::default()
         })
         .collect()
 }
@@ -34,151 +23,19 @@ fn app(name: &str, path: &str, enabled: bool, build: &str, test: &str) -> BaseAp
     }
 }
 
-fn found(v: serde_json::Value) -> Detected {
+fn found(v: serde_json::Value) -> DetectedSetup {
     serde_json::from_value(v).unwrap()
-}
-
-// changelog.test.ts, compareVersions
-#[test]
-fn versions_order_by_number_prerelease_below_its_release() {
-    assert_eq!(compare_versions("0.27.0", "0.26.9"), Ordering::Greater);
-    assert_eq!(compare_versions("0.10.0", "0.9.0"), Ordering::Greater);
-    assert_eq!(compare_versions("0.27.0-beta.1", "0.27.0"), Ordering::Less);
-    assert_eq!(compare_versions("0.27.0-beta.10", "0.27.0-beta.2"), Ordering::Greater);
-    assert_eq!(compare_versions("0.27.0", "0.27.0"), Ordering::Equal);
 }
 
 // serverUpdate.test.ts, olderThan
 #[test]
 fn a_server_that_says_no_release_is_never_old() {
-    assert!(older_than(Some("0.26.0"), BOAT_UPKEEP));
-    assert!(!older_than(Some("0.27.0"), BOAT_UPKEEP));
-    assert!(older_than(Some("0.35.3"), AGENT_UPKEEP));
-    assert!(!older_than(Some("0.28.0-beta.1"), BOAT_UPKEEP));
-    assert!(older_than(Some("0.27.0-beta.2"), BOAT_UPKEEP));
-    assert!(!older_than(None, AGENT_UPKEEP));
-}
-
-// byoBoat.test.ts, agentsBehind
-#[test]
-fn agents_behind_follows_the_servers_last_check() {
-    let on = |behind: &[&str]| base(json!({ "on": { "codex": "0.170.0" }, "behind": behind }));
-    assert!(agents_behind(&on(&["codex"])));
-    assert!(!agents_behind(&on(&[])));
-    assert!(!agents_behind(&base(serde_json::Value::Null)));
-}
-
-// byoBoat.test.ts, offersHomeAgents
-#[test]
-fn home_agents_are_offered_where_one_was_never_read() {
-    assert!(offers_home_agents(Some(&home(json!({ "agents": null })))));
-    assert!(offers_home_agents(Some(&home(
-        json!({ "agents": { "on": {}, "behind": ["codex"] } })
-    ))));
-    assert!(!offers_home_agents(Some(&home(
-        json!({ "agents": { "on": { "codex": "0.179.0" }, "behind": [] } })
-    ))));
-}
-
-#[test]
-fn home_agents_are_not_offered_where_there_is_none_one_updates_or_the_server_is_older() {
-    assert!(!offers_home_agents(Some(&home(
-        json!({ "exists": false, "agents": null })
-    ))));
-    assert!(!offers_home_agents(Some(&home(
-        json!({ "updating": true, "agents": null })
-    ))));
-    assert!(!offers_home_agents(Some(&home(json!({})))));
-    assert!(!offers_home_agents(None));
-}
-
-// byoBoat.test.ts, drayBehind
-#[test]
-fn dray_is_behind_only_below_the_newest_release() {
-    assert!(dray_behind(Some("0.26.0"), Some("0.27.0")));
-    assert!(!dray_behind(Some("0.27.0"), Some("0.27.0")));
-    assert!(!dray_behind(Some("0.28.0-beta.1"), Some("0.27.0")));
-    assert!(dray_behind(None, Some("0.27.0")), "one that never said");
-    assert!(!dray_behind(Some("0.1.0"), None), "releases unread");
-}
-
-// byoBoat.test.ts, auto rebuild schedule
-#[test]
-fn a_kathmandu_monday_is_sunday_in_utc_and_reads_back() {
-    let zone = FixedOffset::east_opt(5 * 3600 + 45 * 60).unwrap();
-    // A Wednesday.
-    let now = "2026-12-09T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
-    let local = AutoRebuild {
-        every: Every::Weekly,
-        day: 0,
-        minute: 3 * 60,
-    };
-    let utc = auto_to_utc(local, now.with_timezone(&zone));
-    assert_eq!(
-        utc,
-        AutoRebuild {
-            every: Every::Weekly,
-            day: 6,
-            minute: 21 * 60 + 15
-        }
-    );
-    assert_eq!(auto_to_local(utc, now, &zone), local);
-}
-
-#[test]
-fn a_daily_time_keeps_across_zones() {
-    let zone = FixedOffset::west_opt(8 * 3600).unwrap();
-    let now = "2026-12-09T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
-    let local = AutoRebuild {
-        every: Every::Daily,
-        day: 0,
-        minute: 22 * 60,
-    };
-    let back = auto_to_local(auto_to_utc(local, now.with_timezone(&zone)), now, &zone);
-    assert_eq!(back.minute, 22 * 60);
-}
-
-#[test]
-fn a_schedule_reads_as_a_row_says_it() {
-    let auto = |every, day, minute| auto_label(AutoRebuild { every, day, minute });
-    assert_eq!(auto(Every::Daily, 2, 3 * 60), "Daily 03:00");
-    assert_eq!(auto(Every::Weekly, 0, 21 * 60 + 15), "Mon 21:15");
-}
-
-// byoBoat.test.ts, sandbox accounts
-#[test]
-fn an_accounts_id_names_its_provider() {
-    assert_eq!(provider_of("boat"), "boat");
-    assert_eq!(provider_of("agent37-0000beef"), "agent37");
-    assert_eq!(provider_of("cubicle-0000beef"), "cubicle");
-    assert_eq!(provider_label("e2b"), Some("E2B"));
-    assert_eq!(provider_label("cubicle"), None);
-}
-
-// cloud.test.ts, githubSlug
-#[test]
-fn a_slug_is_a_github_remotes_alone() {
-    assert_eq!(github_slug(Some("github.com/octocat/app")), Some("octocat/app"));
-    assert_eq!(github_slug(Some("gitlab.com/octocat/app")), None);
-    assert_eq!(github_slug(None), None);
-    assert_eq!(github_slug(Some("ssh.github.com/octocat/app")), Some("octocat/app"));
-    assert_eq!(github_slug(Some("www.github.com/octocat/app")), Some("octocat/app"));
-    assert_eq!(github_slug(Some("notgithub.com/octocat/app")), None);
-}
-
-// cloudAccount.test.ts, parseDotenv
-#[test]
-fn a_dotenv_reads_keys_quotes_exports_and_comments() {
-    let text =
-        "# db\nDATABASE_URL=\"postgres://a b\"\nexport KEY='v=1'\nPLAIN=x # note\nBAD LINE\n=nothing\nKEY=later\n";
-    assert_eq!(
-        parse_dotenv(text),
-        env(&[
-            ("DATABASE_URL", Some("postgres://a b")),
-            ("KEY", Some("later")),
-            ("PLAIN", Some("x"))
-        ])
-    );
+    assert!(older_than(Some("0.26.0"), since::BOAT_UPKEEP));
+    assert!(!older_than(Some("0.27.0"), since::BOAT_UPKEEP));
+    assert!(older_than(Some("0.35.3"), since::AGENT_UPKEEP));
+    assert!(!older_than(Some("0.28.0-beta.1"), since::BOAT_UPKEEP));
+    assert!(older_than(Some("0.27.0-beta.2"), since::BOAT_UPKEEP));
+    assert!(!older_than(None, since::AGENT_UPKEEP));
 }
 
 // cloudAccount.test.ts, withDetected
@@ -211,10 +68,10 @@ fn detection_fills_what_nothing_saved_and_marks_it() {
             app("web", "apps/web", false, "mine", "pnpm --filter web test"),
             app("api", "apps/api", true, "pnpm --filter api build", ""),
         ]
+        .map(app_of)
     );
     assert_eq!(setup.env, env(&[("A", None)]));
-    let mut marks: Vec<_> = marks.into_iter().collect();
-    marks.sort();
+    let marks: Vec<_> = marks.into_iter().collect();
     assert_eq!(marks, ["apps/api:build", "apps/web:test", "install"]);
 }
 

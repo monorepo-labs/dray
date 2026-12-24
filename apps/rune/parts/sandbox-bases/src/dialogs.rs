@@ -1,13 +1,14 @@
 //! The dialogs over the page: a repo to set up, a build, a step's log, a pasted `.env`.
 
 use rune::{Cursor, El, ScrollSpec, TextEdit, Tx, col, el, icon, row, text, text_input};
+use ui_base::cloud::{parse_dotenv, provider_of};
 use ui_base::dray_core::byo_boat::{BaseStatus, BoatBase, BuildStep, StepState};
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{self, Button, Dialog, Look, Size, Variant, grow};
 use ui_base::{App, fade, radius, type_};
 use ui_settings_rows::{IconTile, card};
 
-use crate::model::{self, has_base, same_repo};
+use crate::model::{has_base, same_repo};
 use crate::rows;
 use crate::state::{self, Bases, Log, Picking};
 use crate::{page, setup};
@@ -87,7 +88,7 @@ pub fn pick_repo(app: &App, id: &str, picking: &Picking, bases: &[BoatBase]) {
     let mark = icon(&dray::GIT_HUB, 16.0).color(ink);
     app.float(|layer| {
         Dialog::new("bases/repo-dialog", "Base from GitHub")
-            .head(title(look, Some(mark), "Base from GitHub"))
+            .heading(title(look, Some(mark), "Base from GitHub"))
             .width(440.0)
             .child(body)
             .build(look, layer, move |app: &mut App, _: &mut Tx| {
@@ -188,8 +189,8 @@ pub fn build(app: &App, id: &str, base: &BoatBase, name: &str, log: Option<&Log>
     let c = &look.c;
     let ink = look.var("--popover-foreground");
     let failed = base.status == BaseStatus::Failed;
-    let provider = model::provider_of(id);
-    let label = app.part::<Bases>().map_or(provider, |b| b.label(id)).to_string();
+    let provider = provider_of(id);
+    let label = state::label(app, id);
     let mark = |size, ink| rows::provider_icon(look, provider, &label, size, ink);
 
     let badge = row()
@@ -279,7 +280,7 @@ pub fn build(app: &App, id: &str, base: &BoatBase, name: &str, log: Option<&Log>
         held.accounts.values_mut().for_each(|a| a.log = None);
     };
     let mut dialog = Dialog::new("bases/build-dialog", titled)
-        .head(if failed { head.pr(32.0) } else { head })
+        .heading(if failed { head.pr(32.0) } else { head })
         .width(480.0)
         .child(card(look, list).fill(c.veil_raised));
     let own = base.error.as_deref().filter(|e| !e.is_empty() && !errors.contains(e));
@@ -301,7 +302,7 @@ pub fn build(app: &App, id: &str, base: &BoatBase, name: &str, log: Option<&Log>
         let away = button("away", "Run in background")
             .icon(&lucide::MINIMIZE2)
             .build(look)
-            .pl(8.0);
+            .pl(9.0);
         dialog.no_cross().footer([
             cancel.on_press(move |app: &mut App| state::cancel(app, &of, &repo)),
             away.on_press(leave),
@@ -319,7 +320,7 @@ pub fn step_log(app: &App, log: &Log) {
     let c = &look.c;
     let ink = look.var("--popover-foreground");
     let mut dialog = Dialog::new("bases/log-dialog", log.title.clone())
-        .head(title(look, None, &log.title).pr(32.0))
+        .heading(title(look, None, &log.title).pr(32.0))
         .width(720.0);
     if log.text.is_none() && log.error.is_none() {
         dialog = dialog.child(rows::step_line(look, "Reading log"));
@@ -374,7 +375,7 @@ pub fn step_log(app: &App, log: &Log) {
 pub fn paste_env(app: &App, edit: &TextEdit) {
     let look = app.look();
     let c = &look.c;
-    let found = model::parse_dotenv(&edit.text).len();
+    let found = parse_dotenv(&edit.text).len();
     fn pasted(app: &mut App) -> Option<&mut Option<TextEdit>> {
         app.part_mut::<Bases>().page.as_mut().map(|p| &mut p.pasting)
     }
