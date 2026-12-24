@@ -9,6 +9,7 @@
 mod code_view;
 mod diff_view;
 mod fence;
+mod file_colours;
 mod file_edits;
 mod held;
 mod highlight;
@@ -26,6 +27,7 @@ mod words;
 pub use code_view::code_view;
 pub use diff_view::{DiffView, diff_view};
 pub use fence::{FenceCode, Fences, highlight_fence};
+pub use file_colours::FileColours;
 pub use file_edits::{EditsOpen, FileEdit, file_edits};
 pub use held::{on_ready, version};
 pub use lines::Press;

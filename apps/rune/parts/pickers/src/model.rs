@@ -15,7 +15,7 @@ use ui_base::{App, Shortcut, fade, hint, radius, shortlist, type_};
 
 use crate::binding::{Binding, For, read_start};
 use crate::library::Library;
-use crate::{State, provider, recheck};
+use crate::{provider, recheck};
 
 const SLIDE: Curve = Curve::tween(0.15, Easing::cubic(0.0, 0.0, 0.2, 1.0));
 /// The menu's least width, inside its padding.
@@ -291,8 +291,8 @@ fn agent_button(app: &App, of: &For, bound: &Binding, agent: Harness) -> El {
         })
         .checked(on)
         .size(24.0, 24.0)
-        .tab_index(-1)
-        .no_focus_ring()
+        // The menu keeps the keys: its arrows walk the models, not the marks.
+        .focusable(false)
         .hover_group_pointer()
         .child(fades(face.children(missing.then_some(dot)), on));
     // A move stops the child running the turn, so a busy task's waits.
@@ -414,6 +414,6 @@ fn shortlist_row(look: &Look, of: &For) -> Item<App> {
         .muted()
         .pointer()
         .on_select(move |app: &mut App, _: &mut Tx| {
-            app.part_mut::<State>().library = Some(Library::new(id));
+            Library::open(app, id);
         })
 }

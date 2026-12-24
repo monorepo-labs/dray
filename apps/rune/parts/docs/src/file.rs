@@ -8,7 +8,6 @@ use std::rc::Rc;
 use rune::{El, ScrollPos, ScrollSpec, Tx, col, text};
 use ui_base::store::files::{FileState, OpenFile};
 use ui_base::store::place::{qualify, server_of};
-use ui_base::theme::ScrollBar;
 use ui_base::{Action, App, Page, View, shell, type_};
 use ui_docs::{Doc, Mode, files_key};
 use ui_markdown::{Paths, Whose, markdown_doc};
@@ -63,7 +62,7 @@ pub fn draw(app: &App, files: &str, path: &str) -> Option<El> {
                     .w_full()
                     .grow(1.0)
                     .min_h(0.0)
-                    .child(keep_place(app, files, at, shown).scroll_bar_styled(app.look().scroll_bar())),
+                    .child(keep_place(app, files, at, shown)),
             ),
     )
 }
@@ -115,7 +114,15 @@ fn page(app: &App, files: &str, doc: &Doc) -> Option<El> {
         .scroll(ScrollSpec::default())
         .items_center()
         // On the document's own 12 by 8.
-        .child(col().w_full().max_w(shell::COLUMN).px(20.0).py(16.0).child(page));
+        .child(
+            col()
+                .key("sheet")
+                .w_full()
+                .max_w(shell::COLUMN)
+                .px(20.0)
+                .py(16.0)
+                .child(page),
+        );
     Some(sheet)
 }
 
@@ -131,23 +138,28 @@ pub fn opened(files: &str, path: &str, to: &str, line: Option<u32>) -> Action {
 /// Has a scroller come back where the reader left it, and start at its top as
 /// another file or another mode.
 fn keep_place(app: &App, files: &str, at: String, scroller: El) -> El {
-    let Some(kept) = app.part::<Kept>().cloned() else {
-        return scroller;
-    };
+    let look = app.look();
     let key = format!("doc/scroll/{files}/{at}");
+    let Some(kept) = app.part::<Kept>().cloned() else {
+        return look.scroll_box(key, scroller);
+    };
     let (files, back, onto) = (files.to_string(), kept.clone(), key.clone());
     let (of, was) = (files.clone(), at.clone());
-    scroller
-        .key(key)
+    let scroller = scroller
         .on_scroll_offset(move |pos: ScrollPos| {
             kept.0.borrow_mut().insert(of.clone(), (was.clone(), pos.offset));
         })
         .on_mount(move |_: &mut App, tx: &mut Tx| {
             let held = back.0.borrow().get(&files).cloned();
-            if let Some((_, [x, y])) = held.filter(|(was, _)| *was == at) {
-                tx.scroll_to_instant(onto.clone(), x, y);
+            match held {
+                Some((was, [x, y])) if was == at => tx.scroll_to_instant(onto.clone(), x, y),
+                // Read and Edit are two boxes, and the other one's place is gone.
+                _ => {
+                    back.0.borrow_mut().remove(&files);
+                }
             }
-        })
+        });
+    look.scroll_box(key, scroller)
 }
 
 /// A read landed. The draft takes it by its own rules, and a clean draft of a
@@ -168,11 +180,34 @@ pub fn read(app: &mut App, files: &str, path: &str) {
     }
 }
 
-/// The markdown file the Files view has in front, by its files key.
+/// The markdown file in front on the main sheet, by its files key.
 pub fn shown(app: &App) -> Option<(String, String)> {
-    let files = app.nav.session.as_deref().filter(|id| in_files(app, id))?;
-    let path = &app.store.files.of(files).current()?.path;
-    is_markdown_path(path).then(|| (files.into(), path.clone()))
+    let (files, _) = app.files_shown()?;
+    let path = app.store.files.of(&files).current()?.path.clone();
+    is_markdown_path(&path).then_some((files, path))
+}
+
+/// Forgets where `files` was scrolled to in a document that is no longer in
+/// front: React's goes with it, and coming back to one starts at its top.
+fn moved_on(app: &App, files: &str, path: Option<&str>) {
+    let Some(Kept(kept)) = app.part::<Kept>() else { return };
+    let end = path.map(|path| format!("\n{path}"));
+    let same = |at: &str| end.as_ref().is_some_and(|end| at.ends_with(end));
+    if kept.borrow().get(files).is_some_and(|(at, _)| !same(at)) {
+        kept.borrow_mut().remove(files);
+    }
+}
+
+/// A box that draws nothing, mounted as another file comes to the front.
+pub fn front(app: &App) -> Option<El> {
+    let (files, _) = app.files_shown()?;
+    let path = app.store.files.of(&files).current().map(|f| f.path.clone());
+    let key = format!("docs/front/{files}\n{}", path.as_deref().unwrap_or_default());
+    Some(
+        rune::el()
+            .key(key)
+            .on_mount(move |app: &mut App, _: &mut Tx| moved_on(app, &files, path.as_deref())),
+    )
 }
 
 /// Whether a file asked for by `key` belongs to the Files view, whatever it is:

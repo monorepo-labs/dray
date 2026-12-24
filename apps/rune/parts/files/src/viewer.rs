@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use base64::Engine;
-use rune::{Cursor, El, ImageCache, Pixels, ScrollSpec, SurfaceFit, Tx, col, el, row, text};
+use rune::{Cursor, El, ImageCache, Pixels, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, row, text};
 use ui_base::icons::file_icon;
 use ui_base::store::files::{DirEntry, FileBody, FileState, OpenFile};
 use ui_base::{Action, App, Place, fade, shell, type_};
@@ -24,6 +24,11 @@ use video::Video;
 /// The most the docs commands take. Past it markdown draws as source, since
 /// rendering a few MiB in one pass freezes the window.
 const MAX_DOC: usize = 1 << 20;
+/// `text-code` in the page's own face, which a picture's alternative text is in.
+const ALT: TextStyle = TextStyle {
+    family: type_::UI.family,
+    ..type_::CODE
+};
 /// What a picture keeps round it.
 const INSET: f32 = 24.0;
 
@@ -283,7 +288,6 @@ fn shown(app: &App, key: &str, file: &OpenFile, pane_id: String, front: bool) ->
         }
     }
     let pane = col()
-        .key(pane_id.clone())
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -298,7 +302,7 @@ fn shown(app: &App, key: &str, file: &OpenFile, pane_id: String, front: bool) ->
     let pane = if front { followed(app, key, pane) } else { pane };
     let width = state(app).shown.pane.get(&pane_id).copied().unwrap_or(0.0);
     let body = body(app, key, &file.path);
-    pane.child(match &file.state {
+    let pane = pane.child(match &file.state {
         FileState::Loading => note(app, "Loading…", false),
         FileState::Error(e) => note(app, e, true),
         FileState::Ready(FileBody::Dir { entries }) => listing(app, key, &file.path, entries),
@@ -311,7 +315,8 @@ fn shown(app: &App, key: &str, file: &OpenFile, pane_id: String, front: bool) ->
             },
             None => el(),
         },
-    })
+    });
+    app.look().scroll_box(pane_id, pane)
 }
 
 /// A picture at its own size, or the pane's width where that is less, on a
@@ -324,7 +329,7 @@ fn picture(app: &App, path: &str, image: &rune::Image, pane: f32) -> El {
         .pixels_tile(&checkers(app.look().c.muted), [16.0, 16.0]);
     if image.error().is_some() {
         // What the browser writes in place of one it cannot draw.
-        return board.child(text(path).font(type_::CODE).selectable(true).wrap());
+        return board.child(text(path).font(ALT).selectable(true).wrap());
     }
     let Some([w, h]) = image.intrinsic_size().filter(|[w, _]| *w > 0.0) else {
         return board;
@@ -414,14 +419,13 @@ fn document(app: &App, key: &str, path: &str, source: &str) -> El {
     };
     let page = markdown_doc(app, &format!("doc:{path}"), source, Paths::Written, &whose);
     let sheet = col()
-        .key(page_key(path))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .items_center()
         .child(col().w_full().max_w(shell::COLUMN).px(20.0).py(16.0).child(page));
-    followed(app, key, sheet)
+    app.look().scroll_box(page_key(path), followed(app, key, sheet))
 }
 
 /// Opens a document's link among the files under `key`, by the path the tree

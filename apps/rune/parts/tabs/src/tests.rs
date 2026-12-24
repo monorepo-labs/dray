@@ -394,6 +394,36 @@ fn a_bots_diff_opens_on_its_newest_task_and_files_on_its_own_folder() {
 }
 
 #[test]
+fn an_unsaved_file_has_its_dot_on_its_tab() {
+    let mut app = on("idle");
+    app.store.files.open("idle", "/a.md", None);
+    let store = ui_docs::files_key("idle");
+    ui_docs::sync_doc(&mut app, &store, "/a.md", "one");
+    let dot = |app: App| {
+        let view = |app: &App, _: &mut rune::Cx<App>| {
+            let tab = crate::files::tabs(app, "idle").remove(0);
+            col().size(40.0, 40.0).items_start().child(tab.icon)
+        };
+        let mut rt = rune::Runtime::new(app, view, (40.0, 40.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+        let dot = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.label.as_deref() == Some("Unsaved"));
+        (dot.map(|e| e.rect), rt.state)
+    };
+    let (clean, mut app) = dot(app);
+    assert_eq!(clean, None);
+    let draft = ui_docs::edit(&mut app, &store, "/a.md");
+    draft.expect("read").replace_text("two");
+    assert_eq!(
+        dot(app).0,
+        Some([10.0, -2.0, 6.0, 6.0]),
+        "on the icon's top right corner"
+    );
+}
+
+#[test]
 fn a_picks_files_are_tabs_of_the_row_and_reopen_only_while_it_shows_them() {
     let mut app = bot();
     let key = acts::add_view(&mut app, PickKind::Files, &mut tx()).unwrap();

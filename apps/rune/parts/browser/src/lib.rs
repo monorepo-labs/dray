@@ -18,7 +18,7 @@ mod start;
 mod stopped;
 pub mod web;
 
-use rune::{Color, El, KeyEvent, Tx, col, el, row, text};
+use rune::{Color, El, KeyEvent, Mods, Tx, col, el, row, text};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use ui_base::store::Read;
@@ -182,6 +182,10 @@ impl Part for Browser {
 
     fn keeps_key(&self, key: &KeyEvent, tx: &Tx) -> bool {
         engine::has_keys(tx) && !ui_pages::goes_to_app(key)
+    }
+
+    fn modifiers(&self, held: Mods, app: &mut App) {
+        engine::hold(app, held);
     }
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {

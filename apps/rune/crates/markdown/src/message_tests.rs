@@ -23,6 +23,7 @@ struct Heard {
     /// The late screenshot is on the disk.
     taken: Arc<AtomicBool>,
     opener: &'static str,
+    field: rune::TextEdit,
     opened: Vec<String>,
     viewed: Vec<(Vec<Shown>, usize)>,
 }
@@ -116,6 +117,28 @@ fn a_link_opens_with_the_newest_opener() {
     press(&mut w);
     let heard = w.state.part::<Heard>().unwrap();
     assert_eq!(heard.opened, ["first /repo/a.rs", "second /repo/a.rs"]);
+}
+
+#[test]
+fn a_link_takes_the_caret_out_of_the_field_it_was_in() {
+    let mut w = window("See [it](/repo/a.rs).".into());
+    w.state.stage((700.0, 500.0), |app| {
+        let heard = app.part::<Heard>().unwrap();
+        let field = rune::text_input(&heard.field, ui_base::type_::UI);
+        let field = field
+            .key("field")
+            .on_edit(|app: &mut App| &mut app.part_mut::<Heard>().field);
+        col().w_full().child(field).child(message(app))
+    });
+    w.update(|_, _| {});
+    wait(&mut w);
+    w.update(|_, tx| tx.focus("field", false));
+    wait(&mut w);
+    let typing = |w: &Runtime<App>| w.elements().iter().any(|e| e.focused);
+    assert!(typing(&w));
+    w.click("file:0:/repo/a.rs");
+    wait(&mut w);
+    assert!(!typing(&w));
 }
 
 #[test]

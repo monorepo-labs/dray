@@ -145,11 +145,11 @@ fn page(app: &App) -> El {
     // As tall as the page, so what stands at its foot has the room the composer
     // leaves, and taller where the composer needs it.
     let column = col().w_full().min_h_frac(1.0).child(composer);
-    col()
-        .key("new-task")
+    let page = col()
         .w_full()
         .h_full()
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .child(column.children(app.draw(Place::Foot(Page::NewTask))))
+        .child(column.children(app.draw(Place::Foot(Page::NewTask))));
+    app.look().scroll_box("new-task", page)
 }

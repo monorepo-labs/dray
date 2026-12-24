@@ -11,6 +11,7 @@ app/        the binary: a list of parts, one line each
 crates/     what parts share. base (the App, places, keys), store, wire, theme, kit, icons…
 parts/      one screen or behaviour each: src/, examples/snap-<part>.rs, fixtures/
 port/       what the React app does, screen by screen
+patches/    our fixes to Rune, applied as it builds
 ```
 
 - **A part depends on `crates/*`, never on another part.** Two parts meet at a `Place` or an `Action` ([part.rs](crates/base/src/part.rs)).
@@ -106,7 +107,7 @@ The `rune` label keeps Greptile off it; Claude reviews it instead. In the PR, pu
 - **A long list** is `virtual_rows` on an element with `.growth(…)`, alone inside a separate `.scroll(…)` parent. Anything else panics.
 - **Costly rows** go behind `rune::memo(key, version, build)`. The version must cover everything the row reads, `look.version()` included.
 - **Sibling keys must differ**, or Rune renames one and its state moves.
-- **Rune's pins move together**, `rune-markdown`'s included, by one person, in a PR of its own. Never bump one for your job.
+- **Rune's pins move together**, `rune-markdown`'s included, by one person, in a PR of its own. Never bump one for your job. Our fix to Rune goes with them: [patches/rune-window](patches/rune-window/README.md) says how.
 - **What must happen as the app ends** goes in `Part::quit`. Never `on_quit` in `Part::window`: Rune keeps only one, and yours would take every other part's away.
 - **Building on Linux needs `libasound2-dev`**, for dictation's `cpal`: `sudo apt install libasound2-dev`.
 - **The first build is long** (about 10 minutes, 900MB of git), and the terminal's emulator adds 5 to 25 once per machine: it fetches Zig and Ghostty's source and keeps the result in `~/.cache/seer/ghostty-vt`. `GHOSTTY_VT_LIB` names a library already built. After that a part rebuilds in a second or two.

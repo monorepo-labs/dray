@@ -100,8 +100,9 @@ pub fn draw<'a>(app: &'a App, at: &Composer) -> Option<El> {
         label,
         groups,
         active,
-        // An open draft has a key of its own, on the same page.
-        bare: app.nav.page.is_new(),
+        // An open draft has a key of its own, on the same page. A bot that speaks
+        // first has a chat there, its composer at the foot.
+        bare: app.nav.page.is_new() && app.welcome_bot().is_none(),
         loading,
         note,
         header: issue.then(|| header(app, at)),
