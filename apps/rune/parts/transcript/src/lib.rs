@@ -4,19 +4,21 @@
 //! `rows` decides which lines there are, `live` is the window over a running
 //! turn, `said` the reader's own words and `note` everything else. Tool calls
 //! are the `tools` part's, cards the `cards` part's.
-//!
-//! The scroller is still a simple one: places kept per chat, the jump button
-//! and the skeleton are to do (PARTS.md, "transcript").
+//! `scroll` keeps the reader's place, and `skeleton` stands in for a chat whose
+//! server is away.
 
 mod live;
 mod note;
 mod rows;
 mod said;
+mod scroll;
+mod skeleton;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::Duration;
 
 use rune::growth::edge::NO_MASK;
 use rune::{El, GrowthSpec, KeyEvent, ScrollSpec, Spring, Transition, Tx, col, row, text};
@@ -24,9 +26,9 @@ use serde_json::Value;
 use ui_base::dray_core::events::{AgentEventPayload as P, BlockType};
 use ui_base::dray_core::harness::Harness;
 use ui_base::dray_core::store::SessionStatus;
-use ui_base::store::{Chat, Load};
+use ui_base::store::{Chat, Link, Load};
 use ui_base::{App, Page, PanelTab, Part, Place, Shortcut, View, kit, pressed, shell::COLUMN, type_};
-use ui_turns::{Item, Transcript as Turns, secret_card, tools};
+use ui_turns::{Event, Item, Transcript as Turns, secret_card, tools};
 
 use rows::{GAP, Line, Row, TURN_GAP, fold_key};
 
@@ -40,12 +42,25 @@ struct State {
     folded: u64,
     /// Thoughts and long prompts shown whole, by event.
     opened: HashSet<String>,
-    /// The chat pane's width, 0 before its first layout.
-    width: f32,
+    scroll: scroll::Scroll,
+    cards: Cards,
     heights: HashMap<String, f32>,
     slides: HashMap<String, live::Slide>,
     waits: HashMap<String, Wait>,
     lines: RefCell<Option<Lines>>,
+}
+
+/// How long an answered card holds its place. The next one is an event of its
+/// own, so taking this one away at once drops the chat a card's height and lifts
+/// it straight back.
+const CARD_EXIT: Duration = Duration::from_millis(500);
+
+/// The cards last open in the chat on screen, and which exit is under way.
+#[derive(Default)]
+struct Cards {
+    of: Option<(String, Rc<Turns>)>,
+    leaving: bool,
+    exits: u64,
 }
 
 /// The list last worked out, for the transcript and the folds it came from.
@@ -82,21 +97,30 @@ impl Part for Transcript {
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
-        let Place::View(View::Chat, id) = place else {
-            return None;
-        };
-        Some(chat(app, id))
+        match place {
+            Place::View(View::Chat, id) => Some(chat(app, id)),
+            // One of a run's own, in its transcript.
+            Place::Work(_, _, Item::Event(event)) => words(app, event),
+            _ => None,
+        }
     }
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
-        if (app.nav.page, app.nav.view) != (Page::Task, View::Chat) || !pressed(app, Shortcut::QueueSend, key, tx) {
+        if (app.nav.page, app.nav.view) != (Page::Task, View::Chat) {
             return false;
         }
         let Some(id) = app.nav.session.clone() else {
             return false;
         };
+        if pressed(app, Shortcut::ChatBottom, key, tx) {
+            scroll::to_end(app, &id, tx);
+            return true;
+        }
         // The chord is the button's: where there is none, it is somebody else's.
-        if !said::sends_now(app, &id) || said::queued(app, &id).is_empty() {
+        if !pressed(app, Shortcut::QueueSend, key, tx)
+            || !said::sends_now(app, &id)
+            || said::queued(app, &id).is_empty()
+        {
             return false;
         }
         said::send_now(app, &id);
@@ -104,6 +128,7 @@ impl Part for Transcript {
     }
 
     fn event(&self, _: &str, _: &Value, app: &mut App, _: &mut Tx) {
+        hold_cards(app);
         count_waits(app);
     }
 }
@@ -115,10 +140,42 @@ fn count_waits(app: &mut App) {
     let (Some(turns), Some(chat)) = (app.transcript(&id), app.store.chats.get(&id)) else {
         return;
     };
-    let up = tails(app, &id, chat, &turns).contains(&Tail::Working);
+    let up = tails(app, &id, chat, &turns, &asked(app, &id, &turns)).contains(&Tail::Working);
     let wait = app.part_mut::<State>().waits.entry(id).or_default();
     wait.before += u64::from(wait.up && !up);
     wait.up = up;
+}
+
+/// Keeps the open cards of the chat on screen, for a beat after the last is answered.
+fn hold_cards(app: &mut App) {
+    let Some(id) = app.nav.session.clone() else { return };
+    let Some(turns) = app.transcript(&id) else { return };
+    let cards = &mut app.part_mut::<State>().cards;
+    if !turns.asks.is_empty() {
+        cards.of = Some((id, turns));
+        cards.leaving = false;
+    } else if cards.of.as_ref().is_some_and(|(of, _)| *of != id) {
+        cards.of = None;
+    } else if cards.of.is_some() && !cards.leaving {
+        cards.leaving = true;
+        cards.exits += 1;
+        let exit = cards.exits;
+        app.after(CARD_EXIT, move |app, _| {
+            let cards = &mut app.part_mut::<State>().cards;
+            if cards.leaving && cards.exits == exit {
+                cards.of = None;
+            }
+        });
+    }
+}
+
+/// The transcript whose cards are drawn: this one, or the one just answered.
+fn asked(app: &App, id: &str, turns: &Rc<Turns>) -> Rc<Turns> {
+    let held = app.part::<State>().and_then(|s| s.cards.of.as_ref());
+    match held {
+        Some((of, held)) if of == id && turns.asks.is_empty() => held.clone(),
+        _ => turns.clone(),
+    }
 }
 
 /// What follows the turns, top to bottom.
@@ -143,11 +200,11 @@ impl Tail {
         }
     }
 
-    fn key(self, turns: &Turns) -> Cow<'static, str> {
+    fn key(self, asked: &Turns) -> Cow<'static, str> {
         match self {
             Tail::Preview => "tail/preview".into(),
             Tail::Working => "tail/working".into(),
-            Tail::Ask(i) => format!("tail/ask/{}", turns.asks[i].id).into(),
+            Tail::Ask(i) => format!("tail/ask/{}", asked.asks[i].id).into(),
             Tail::Queued => "tail/queued".into(),
             Tail::Tasks => "tail/tasks".into(),
             Tail::Compacting => "tail/compacting".into(),
@@ -156,13 +213,13 @@ impl Tail {
     }
 }
 
-fn tails(app: &App, id: &str, chat: &Chat, turns: &Turns) -> Vec<Tail> {
+fn tails(app: &App, id: &str, chat: &Chat, turns: &Turns, asked: &Turns) -> Vec<Tail> {
     let busy = app.store.status_of(id) == SessionStatus::InProgress;
     let running = turns.turns.last().is_some_and(|t| t.completed.is_none());
     // Secrets asked for together share the first one's card.
-    let asks = turns.asks.iter().enumerate();
+    let asks = asked.asks.iter().enumerate();
     let asks: Vec<usize> = asks
-        .filter(|(_, a)| !secret_card(&turns.asks, a).is_empty())
+        .filter(|(_, a)| !secret_card(&asked.asks, a).is_empty())
         .map(|(i, _)| i)
         .collect();
     let compacting = busy && note::is_compacting(&chat.events);
@@ -187,7 +244,7 @@ fn tails(app: &App, id: &str, chat: &Chat, turns: &Turns) -> Vec<Tail> {
     tails
 }
 
-fn draw_tail(app: &App, id: &str, turns: &Turns, tail: Tail) -> Option<El> {
+fn draw_tail(app: &App, id: &str, asked: &Turns, tail: Tail) -> Option<El> {
     let chat = app.store.chats.get(id)?;
     let state = app.part::<State>()?;
     match tail {
@@ -197,7 +254,7 @@ fn draw_tail(app: &App, id: &str, turns: &Turns, tail: Tail) -> Option<El> {
             let tokens = app.store.working.get(id).copied().unwrap_or(0);
             Some(note::working(app, id, before, tokens))
         }
-        Tail::Ask(i) => app.draw(Place::Ask(turns.asks.get(i)?)),
+        Tail::Ask(i) => app.draw(Place::Ask(asked.asks.get(i)?)),
         Tail::Queued => Some(said::waiting(app, id, &said::queued(app, id))),
         Tail::Tasks => {
             // A bot's tasks have a tab of their own; anyone else's are under More.
@@ -224,7 +281,7 @@ fn preview(app: &App, id: &str, chat: &Chat) -> Option<El> {
             let key = format!("{key}/{}/{}", block.block.message_id, block.block.index);
             note::thought(app, &key, &block.text, false, true)
         }
-        BlockType::ToolUse { name, .. } => Some(kit::shimmer(app.look(), &tools::streaming_label(name), type_::CHAT)),
+        BlockType::ToolUse { name, .. } => app.draw(Place::LiveCall(name, &block.text)),
     }
 }
 
@@ -262,21 +319,21 @@ fn chat(app: &App, id: &str) -> El {
         return blank();
     };
     match &chat.load {
-        Load::Loading => return blank().child(kit::spinner(16.0, look.c.muted_foreground)),
-        Load::Failed(why) => return blank().child(kit::empty(look, why.clone())),
         Load::Ready => {}
+        // Read again once the link is back.
+        _ if app.store.link != Link::Up => return skeleton::skeleton(look, false),
+        Load::Loading => return blank(),
+        Load::Failed(why) => return blank().child(kit::empty(look, why.clone())),
     }
     let Some(turns) = app.transcript(id) else {
         return blank();
     };
     let lines = lines(app, &turns);
-    let tails = Rc::new(tails(app, id, chat, &turns));
+    let asked = asked(app, id, &turns);
+    let tails = Rc::new(tails(app, id, chat, &turns, &asked));
     let count = lines.len();
-    let (keys, of, older) = (
-        (turns.clone(), lines.clone(), tails.clone()),
-        id.to_string(),
-        id.to_string(),
-    );
+    let keys = (turns.clone(), lines.clone(), tails.clone(), asked.clone());
+    let of = id.to_string();
     // Rows take their height at once, as a page does: what slides is `live`'s own.
     let growth = GrowthSpec {
         spring: Spring::NONE,
@@ -287,45 +344,56 @@ fn chat(app: &App, id: &str) -> El {
         80.0,
         move |_: &App, i| match keys.1.get(i) {
             Some(line) => Cow::Owned(key(&keys.0, &line.row)),
-            None => keys.2[i - count].key(&keys.0),
+            None => keys.2[i - count].key(&keys.3),
         },
         move |app: &App, i| match lines.get(i) {
             Some(line) => column(line.gap, draw(app, &of, &turns, &line.row)),
             None => {
                 let tail = tails[i - count];
-                let drawn = draw_tail(app, &of, &turns, tail).unwrap_or_else(rune::el);
+                let drawn = draw_tail(app, &of, &asked, tail).unwrap_or_else(rune::el);
                 column(if i == 0 { 0.0 } else { tail.gap() }, drawn)
             }
         },
     );
-    col()
-        .key(format!("chat/{id}"))
+    let (mounted, moved) = (id.to_string(), id.to_string());
+    let gutter = app.part::<State>().map_or(0.0, |s| s.scroll.gutter());
+    let scroller = col()
+        .key(scroll::key(id))
         .scroll(ScrollSpec::stick_bottom())
         .w_full()
         .h_full()
         .min_h(0.0)
         .py(24.0)
+        .pr(gutter)
         .child(list)
+        .on_mount(move |app: &mut App, tx: &mut Tx| {
+            scroll::shown(app, &mounted, tx);
+            hold_cards(app);
+        })
         .on_layout_tx(|app: &mut App, [_, _, w, _], tx: &mut Tx| {
-            let state = app.part_mut::<State>();
-            if state.width == w {
+            let scroll = &mut app.part_mut::<State>().scroll;
+            if scroll.width == w {
                 tx.live_only();
             }
-            state.width = w;
+            scroll.width = w;
         })
-        .on_near_top(800.0, move |app: &mut App, near| {
-            if near {
-                app.read_older(&older);
-            }
-        })
+        .on_scroll_offset_state(move |app: &mut App, pos, tx| scroll::moved(app, &moved, pos, tx));
+    col()
+        .key(format!("pane-{id}"))
+        // Rune eases what appears, goes or moves. A page does none of it: not for
+        // a row, not for another chat. What does move here asks to.
+        .transition(Transition::none())
+        .instant_changes()
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(look.scroll_bar().fill_viewport(scroller))
+        .children(scroll::button(app, id))
 }
 
 /// The reading column's width in the pane as it is now.
 fn column_width(app: &App) -> f32 {
-    match app.part::<State>().map_or(0.0, |s| s.width) {
-        w if w > 0.0 => (w - 48.0).min(COLUMN - 48.0),
-        _ => COLUMN - 48.0,
-    }
+    app.part::<State>().map_or(COLUMN - 48.0, |s| s.scroll.column())
 }
 
 /// One row, centred in the reading column under its gap.
@@ -388,9 +456,6 @@ fn work(app: &App, session: &str, turns: &Turns, item: &Item) -> El {
         }
     };
     let drawn = match &event.payload {
-        P::UserMessage { .. } => Some(said::prompt(app, event)),
-        P::AssistantText { text, .. } => Some(note::reply(app, event.id.clone(), text)),
-        P::Reasoning { text, encrypted, .. } => note::thought(app, &event.id, text, *encrypted, false),
         P::ToolCallStarted {
             name,
             tool_type,
@@ -402,9 +467,24 @@ fn work(app: &App, session: &str, turns: &Turns, item: &Item) -> El {
             let words = format!("{} {}", tools::label(name, pending), of.unwrap_or_default());
             Some(quiet(words))
         }),
-        _ => note::line(app, event).or_else(|| app.draw(Place::Row(session, event))),
+        _ => words(app, event)
+            .or_else(|| app.draw(Place::Work(session, turns, item)))
+            .or_else(|| app.draw(Place::Row(session, event))),
     };
     drawn.unwrap_or_else(rune::el)
+}
+
+/// A prompt, a reply, a thought or a notice. `None` for anything else.
+fn words(app: &App, event: &Event) -> Option<El> {
+    match &event.payload {
+        P::UserMessage { .. } => Some(said::prompt(app, event)),
+        P::AssistantText { text, .. } => Some(note::reply(app, event.id.clone(), text)),
+        P::Reasoning { text, encrypted, .. } => {
+            let thought = note::thought(app, &event.id, text, *encrypted, false);
+            Some(thought.unwrap_or_else(rune::el))
+        }
+        _ => note::line(app, event),
+    }
 }
 
 #[cfg(test)]

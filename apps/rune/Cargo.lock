@@ -2921,7 +2921,9 @@ dependencies = [
 name = "part-new-task"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
 ]
@@ -3149,6 +3151,8 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-code",
+ "ui-open-with",
 ]
 
 [[package]]
@@ -5510,6 +5514,7 @@ dependencies = [
  "ui-base",
  "ui-icons",
  "ui-theme",
+ "ui-turns",
 ]
 
 [[package]]
@@ -5662,11 +5667,17 @@ name = "ui-wire"
 version = "0.1.0"
 dependencies = [
  "dray",
+ "dray-relay",
+ "env_logger",
  "futures",
+ "libc",
  "log",
+ "reqwest",
+ "serde",
  "serde_json",
  "tokio",
  "tokio-tungstenite",
+ "uuid",
 ]
 
 [[package]]
