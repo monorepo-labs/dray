@@ -69,6 +69,10 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// The Issues page before any tracker is on it.
+    FirstTracker,
+    /// The Issues page's name, which is its tracker, and the menu of the others.
+    TrackerSwitch,
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
@@ -98,6 +102,15 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// Raise the dialog that signs in to a tracker, by its id.
+    ConnectTracker(String),
+    /// The Issues page is to read another tracker: `ade.issueTracker`, already set.
+    TrackerPicked(String),
+    /// What the trackers answer may have changed, so nothing read before stands.
+    /// `off` is one just taken off Issues.
+    TrackersMoved {
+        off: Option<String>,
+    },
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.

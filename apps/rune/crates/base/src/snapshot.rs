@@ -36,6 +36,14 @@ pub fn run(scenes: &'static [Scene]) {
     Host::new(rune::AppSpec { scenes, ..spec }).run();
 }
 
+/// The app in a window of its own that no screen shows, for a test to press.
+pub fn runtime(app: App) -> rune::Runtime<App> {
+    let size = (1200.0, 800.0);
+    Host::new(crate::window::spec(App::bare))
+        .with_state(app)
+        .headless_runtime(size, rune::Env::new(true, 1.0))
+}
+
 impl App {
     /// Draws `view` alone, `size` points, where the window would be. The PNG is cut to it.
     pub fn stage(&mut self, size: (f32, f32), view: fn(&App) -> El) {
@@ -59,5 +67,10 @@ impl App {
         };
         let map: HashMap<_, _> = answers.iter().map(|(cmd, v)| (cmd.to_string(), answer(v))).collect();
         self.fixture_wire(Wire::fixture(map));
+    }
+
+    /// [`App::answers`] for a server that reads what it is sent, or refuses it.
+    pub fn answers_from(&mut self, answers: HashMap<String, ui_wire::Answer>) {
+        self.fixture_wire(Wire::fixture(answers));
     }
 }

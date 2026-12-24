@@ -36,7 +36,7 @@ pub use ui_kit as kit;
 pub use ui_store as store;
 pub use ui_theme as theme;
 pub use ui_theme::{fade, mix, radius, shell, type_};
-pub use ui_wire::{Reply, Wire, error_text};
+pub use ui_wire::{Answer, Reply, Wire, error_text};
 
 /// A fresh id. The app names the sessions and forks it starts.
 pub fn new_id() -> String {
