@@ -268,7 +268,8 @@ impl App {
         build(&mut self.layer.borrow_mut());
     }
 
-    pub(crate) fn take_layer(&self) -> Layer {
+    /// What this draw floated: menus and dialogs, for whoever draws the window.
+    pub fn take_layer(&self) -> Layer {
         self.layer.take()
     }
 
@@ -314,7 +315,7 @@ impl App {
             return;
         }
         match action {
-            Action::Open(id) => self.open(&id),
+            Action::Open(id) | Action::OpenTask { id, .. } => self.open(&id),
             Action::Go(page) => {
                 self.nav.page = page;
                 self.nav.settings = None;
@@ -484,7 +485,11 @@ impl App {
                 )
             }
         };
-        self.call(cmd, args, move |app, reply, _| app.land(read, reply));
+        self.call(cmd, args, move |app, reply, tx| {
+            app.land(read.clone(), reply);
+            let parts = app.parts;
+            parts.iter().for_each(|p| p.landed(&read, app, tx));
+        });
     }
 
     fn land(&mut self, read: Read, reply: Reply) {
