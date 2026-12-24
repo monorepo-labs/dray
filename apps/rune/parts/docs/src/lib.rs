@@ -46,10 +46,6 @@ impl Part for Docs {
         })
     }
 
-    fn connected(&self, app: &mut App) {
-        ui_docs::rewatch(app);
-    }
-
     fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
         match name {
             "doc_changed" => {
