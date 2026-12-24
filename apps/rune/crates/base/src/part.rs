@@ -98,6 +98,15 @@ pub struct Shown {
     pub video: bool,
 }
 
+/// The key of the prompt's box for `session`, `None` being the new task's: what
+/// `Tx::focused` says while the reader is in it.
+pub fn composer_field(session: Option<&str>) -> String {
+    format!("composer-{}", session.unwrap_or("new"))
+}
+
+/// The key of the form a waiting question is answered in.
+pub const QUESTION_FORM: &str = "question-form";
+
 /// A spot on screen some part fills. Whoever draws the frame asks for it by
 /// name, so a part can be written, or be missing, without its neighbours knowing.
 #[derive(Clone, Copy)]

@@ -140,7 +140,11 @@ impl Part for Mentions {
     }
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
-        keys::escape(app, key, tx) || keys::kind(app, key, tx)
+        keys::escape(app, key, tx)
+    }
+
+    fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        keys::first(app, key, tx)
     }
 
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {

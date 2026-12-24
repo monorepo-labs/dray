@@ -1,7 +1,7 @@
 //! The keys an open menu takes from the composer.
 
 use rune::{Key, KeyEvent, Mods, Tx};
-use ui_base::{App, Shortcut, pressed};
+use ui_base::{App, Shortcut, composer_field, pressed};
 
 use crate::menu::{self, Token};
 use crate::{Composer, Held, listing};
@@ -14,7 +14,6 @@ pub fn typing(app: &mut App, at: &Composer, key: &KeyEvent, tx: &mut Tx) -> bool
     }
     let Some(open) = menu::open(app, at) else { return false };
     let (len, active) = (open.rows.len(), open.active);
-    let issue = lists_issues(app, at);
     if len == 0 {
         return false;
     }
@@ -25,7 +24,6 @@ pub fn typing(app: &mut App, at: &Composer, key: &KeyEvent, tx: &mut Tx) -> bool
         Key::Up => menu::set_active(app, at, (active + len - 1) % len, tx),
         Key::Tab => menu::pick(app, at, active, false, tx),
         Key::Enter if !command && !mods.alt => menu::pick(app, at, active, false, tx),
-        Key::Enter if issue && command && !mods.alt => menu::pick(app, at, active, true, tx),
         _ => return false,
     }
     true
@@ -43,16 +41,34 @@ fn open_at(app: &App) -> Option<Composer> {
     (listing::on_screen(app, &last) && menu::open(app, &last).is_some()).then_some(last)
 }
 
-/// The chord between issues and pull requests in an open `#` menu, with rows or
-/// without: an empty list is where the other one is wanted. Heard ahead of the
-/// composer, as every shortcut is, and of the pickers, whose model it moves elsewhere.
-pub fn kind(app: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
-    let on = pressed(app, Shortcut::MentionKind, key, tx) && open_at(app).is_some_and(|at| lists_issues(app, &at));
-    if on {
+/// A key ahead of the shortcuts, while the prompt has the focus. Elsewhere it is
+/// what it always is, the menu left open or not.
+pub fn first(app: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
+    open_at(app)
+        .is_some_and(|at| tx.focused() == Some(composer_field(at.as_deref()).as_str()) && in_issues(app, &at, key, tx))
+}
+
+/// What an open `#` menu takes from the shortcuts: ⇧Tab is the next model too,
+/// and ⌘⏎ sends the queue.
+pub fn in_issues(app: &mut App, at: &Composer, key: &KeyEvent, tx: &mut Tx) -> bool {
+    if !lists_issues(app, at) {
+        return false;
+    }
+    // With rows or without: an empty list is where the other one is wanted.
+    if pressed(app, Shortcut::MentionKind, key, tx) {
         let prs = listing::lists_prs(app);
         listing::set_lists_prs(app, !prs, tx);
+        return true;
     }
-    on
+    let mods = key.mods;
+    let open = menu::open(app, at).filter(|open| open.rows.len() > 0);
+    match open.map(|open| open.active) {
+        Some(active) if key.key == Key::Enter && (mods.cmd || mods.ctrl) && !mods.alt => {
+            menu::pick(app, at, active, true, tx);
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Escape shuts the menu and nothing else: not the text, nor a running turn.

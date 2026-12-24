@@ -54,7 +54,7 @@ pub use new_task_browser::NewTaskBrowser;
 pub use notice::{Notice, NoticeKind, Sound};
 pub use part::{
     Action, Cover, FailedCall, FileAsk, Landmark, ModelPick, More, Page, PanelTab, Part, Picture, Place, PullBody,
-    ServerAsk, Shown, TabFacts, Tailscale, TermAct, Tray, Typing, View, Work,
+    QUESTION_FORM, ServerAsk, Shown, TabFacts, Tailscale, TermAct, Tray, Typing, View, Work, composer_field,
 };
 pub use prefs::Prefs;
 pub use reply::{reply, set_reply, take_reply};

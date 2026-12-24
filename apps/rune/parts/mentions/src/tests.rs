@@ -98,8 +98,8 @@ fn press(app: &mut App, key: Key) -> bool {
 fn press_with(app: &mut App, key: Key, mods: Mods) -> bool {
     let session = app.nav.session.clone();
     let (key, tx) = (KeyEvent { key, mods }, &mut Tx::default());
-    // As the window has it: a chord goes to the parts first.
-    Mentions.key(&key, app, tx) || app.typing_key(session.as_deref(), &key, tx)
+    // As the window has it, the prompt focused.
+    keys::in_issues(app, &session, &key, tx) || app.typing_key(session.as_deref(), &key, tx)
 }
 
 fn escape(app: &mut App) -> bool {
