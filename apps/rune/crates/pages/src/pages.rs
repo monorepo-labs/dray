@@ -593,7 +593,7 @@ impl Pages {
         }
         for (tab, domain) in new
             .into_iter()
-            .flat_map(|id| [(id, "Page.enable"), (id, "Runtime.enable")])
+            .flat_map(|id| ["Page.enable", "Runtime.enable", "Log.enable"].map(|domain| (id, domain)))
         {
             match self.host.send_typed_cdp(tab, domain, json!({}), None) {
                 Ok(call) => self.expect(call, tab, false),
