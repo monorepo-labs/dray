@@ -9,6 +9,8 @@ use std::ops::Range;
 use ui_base::dray_core::events::AgentEventPayload as P;
 use ui_turns::{Event, Item, Segment, Transcript, Turn, draws_failure};
 
+use crate::jump::last_said;
+
 /// Rows a finished turn needs before it folds: under this, a click would show
 /// less than the line it stood behind.
 const COLLAPSE_MIN: usize = 3;
@@ -221,6 +223,15 @@ impl TurnRows<'_> {
         }
         if open || seg.running {
             items.for_each(|i| self.work(i));
+        } else {
+            // The turn's own last message is drawn under the fold already.
+            let last = last_said(self.turn).filter(|_| self.turn.final_text.is_some());
+            for i in items {
+                let Item::Event(e) = &self.turn.work[i] else { continue };
+                if (self.held)(&e.id) && last.is_none_or(|last| last.id != e.id) {
+                    self.work(i);
+                }
+            }
         }
         if let Some(prompt) = seg.prompt {
             self.cards_before(prompt.seq);
@@ -356,10 +367,22 @@ mod tests {
         assert_eq!(held(&t, &none, &[]), ["prompt", "3 tool calls", "live 8"]);
         assert_eq!(held(&t, &none, &[&at]), ["prompt", "2 tool calls", "live 7", "row"]);
         all.extend((10..12).flat_map(call));
-        let t = built(all, true);
+        let t = built(all.clone(), true);
         assert_eq!(
             held(&t, &none, &[&at]),
             ["prompt", "2 tool calls", "live 7", "row", "live 2"]
+        );
+        let mut over = all.clone();
+        over.extend([said("Done."), done()]);
+        over.last_mut().expect("just added")["finalText"] = json!("Done.");
+        let folded = built(over, false);
+        assert_eq!(
+            held(&folded, &none, &[]),
+            ["prompt", "9 tool calls · 1 message", "final"]
+        );
+        assert_eq!(
+            held(&folded, &none, &[&at]),
+            ["prompt", "9 tool calls · 1 message", "row", "final"]
         );
         let keys = lines(&t, &none, &|id| id == at)
             .into_iter()

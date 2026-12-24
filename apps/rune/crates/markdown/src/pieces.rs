@@ -192,9 +192,10 @@ fn cut(run: &Run, from: usize, to: usize, font: TextStyle, width: f32) -> Option
 }
 
 /// Has a selection inside `e` copy a paragraph set in pieces as one. Rune puts a
-/// new line between any two texts.
+/// new line between any two texts, and in rich text a paragraph: such a copy is
+/// plain.
 pub fn copies_whole(e: El) -> El {
-    e.selection_copy(joined)
+    e.selection_copy(joined).selection_copy_html(|_| None)
 }
 
 fn joined(selection: &TextSelection) -> Option<String> {

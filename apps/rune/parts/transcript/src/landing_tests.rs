@@ -113,6 +113,8 @@ fn a_selection_stays_as_a_reply_lands() {
     held(&t, "with another written");
     t.land("m2", "Another");
     held(&t, "with another landed");
+    t.done("Another");
+    held(&t, "under the fold of its turn");
 }
 
 #[test]
@@ -140,6 +142,17 @@ fn a_reply_goes_back_to_its_window_once_let_go() {
     t.call(1);
     assert!(t.w.find(NAME).is_none());
     assert!(t.w.find(&id).is_some());
+}
+
+#[test]
+fn a_message_of_no_block_takes_no_name() {
+    let mut t = Talking::new();
+    t.write("m1", SAID);
+    let all = t.select(NAME);
+    let printed = t.hear(json!({ "type": "assistant_text", "text": "Printed.", "block": null }));
+    assert!(t.w.find(&printed).is_some());
+    t.land("m1", SAID);
+    assert_eq!(t.w.selected_text(), Some(all));
 }
 
 #[test]

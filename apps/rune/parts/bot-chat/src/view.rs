@@ -75,8 +75,7 @@ pub fn view(app: &App, id: &str) -> El {
         count + tails.len(),
         60.0,
         move |app: &App, i| match keys.0.lines.get(i) {
-            Some(Line::Row { key, .. }) => Cow::Owned(named(app, key).unwrap_or(key).to_string()),
-            Some(line) => Cow::Owned(line.key()),
+            Some(line) => Cow::Owned(row_key(app, line)),
             None => keys.1[i - count].key(),
         },
         move |app: &App, i| {
@@ -149,6 +148,14 @@ pub fn view(app: &App, id: &str) -> El {
         .min_h(0.0)
         .child(look.scroll_bar().fill_viewport(scroller))
         .children(scroll::button(app, id))
+}
+
+/// What the row of `line` is called.
+pub fn row_key(app: &App, line: &Line) -> String {
+    match line {
+        Line::Row { key, .. } => named(app, key).unwrap_or(key).to_string(),
+        _ => line.key(),
+    }
 }
 
 /// The name the message `event` keeps from when it was written.

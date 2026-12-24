@@ -462,8 +462,9 @@ impl Run {
     fn breaks_off(&mut self) -> bool {
         let ends = self.text.ends_with('\n');
         if ends {
-            self.text.pop();
-            let end = self.at();
+            // Not `pop`: what was said about the new line would reach into the mark.
+            let end = self.at() - 1;
+            self.split_off(end);
             self.text.push(JOINER);
             self.uncopied.push(end..self.at());
         }

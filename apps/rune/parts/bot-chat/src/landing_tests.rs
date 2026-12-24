@@ -97,3 +97,25 @@ fn a_selection_stays_as_a_reply_lands() {
     t.hear(json!({ "type": "user_message", "text": "And" }));
     assert!(t.w.find(NAME).is_none() && t.w.find(&id).is_some());
 }
+
+#[test]
+fn a_reply_that_kept_its_name_is_jumped_to() {
+    let mut t = Talking::new();
+    t.write("m1", SAID);
+    t.w.update(|_, tx: &mut Tx| tx.select_all_text(NAME));
+    t.w.frame(0.1);
+    let id = t.land("m1", SAID);
+    for _ in 0..12 {
+        t.land("m2", "One line.\n\nAnother.\n\nA third.");
+    }
+    let top = |t: &Talking| {
+        let row = t.w.elements().into_iter().find(|e| e.key.as_deref() == Some(NAME));
+        row.map(|e| e.rect[1])
+    };
+    assert!(top(&t).is_none_or(|y| y < 0.0), "{:?}", top(&t));
+    t.w.update(move |app, tx| crate::seek::start(app, "s", crate::seek::For::Message(id), tx));
+    for _ in 0..10 {
+        t.w.frame(0.1);
+    }
+    assert!(top(&t).is_some_and(|y| y > 0.0), "{:?}", top(&t));
+}

@@ -13,6 +13,7 @@ use crate::State;
 use crate::chat::{Chat, Cursor, Further, Line, chat, cursor, read_further};
 use crate::items::{Item, Row, task_context};
 use crate::scroll;
+use crate::view::row_key;
 
 /// Turns a page while it hunts. Each lands as one redraw of the chat, which
 /// costs more than the read, so a long way back is taken in few of them.
@@ -83,8 +84,8 @@ pub fn context(chat: &Chat, task: &str) -> Option<Range<usize>> {
     Some(first - labels..last + 1)
 }
 
-/// The key of the line that draws `event`.
-fn drawn(chat: &Chat, event: &str) -> Option<String> {
+/// The line that draws `event`.
+fn drawn<'a>(chat: &'a Chat, event: &str) -> Option<&'a Line> {
     let is = |item: &Item| {
         let message = match item {
             // One to another bot draws a line in place of its words.
@@ -93,14 +94,8 @@ fn drawn(chat: &Chat, event: &str) -> Option<String> {
         };
         message && item.key() == event
     };
-    chat.lines.iter().find_map(|line| match line {
-        Line::Row {
-            key,
-            row: Row::One(item),
-            ..
-        } if is(item) => Some(key.clone()),
-        _ => None,
-    })
+    let shows = |line: &&Line| matches!(line, Line::Row { row: Row::One(item), .. } if is(item));
+    chat.lines.iter().find(shows)
 }
 
 /// Takes the hunt a step on, if there is one. True where the screen changed.
@@ -116,7 +111,8 @@ pub fn go_on(app: &mut App, session: &str, tx: &mut Tx) -> bool {
     let chat = chat(app, session);
     match &what {
         For::Message(event) => {
-            if let Some(key) = drawn(&chat, event) {
+            if let Some(line) = drawn(&chat, event) {
+                let key = row_key(app, line);
                 app.part_mut::<State>().seek.hunt = None;
                 scroll::leave_end(app, session, tx);
                 tx.scroll_center_in(scroll::key(session), key);
@@ -134,7 +130,7 @@ pub fn go_on(app: &mut App, session: &str, tx: &mut Tx) -> bool {
                 app.part_mut::<State>().seek.hunt = None;
                 scroll::leave_end(app, session, tx);
                 let gap = if lines.start == 0 { 0.0 } else { crate::view::GAP };
-                tx.scroll_key_to(chat.lines[lines.start].key(), JUMP_PAD + BAND[1] - gap);
+                tx.scroll_key_to(row_key(app, &chat.lines[lines.start]), JUMP_PAD + BAND[1] - gap);
                 light(app, task);
                 return true;
             }

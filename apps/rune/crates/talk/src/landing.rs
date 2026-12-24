@@ -59,6 +59,9 @@ impl Landing {
         if payload["type"] == "assistant_text"
             && event["subagent"].is_null()
             && let Some(id) = event["id"].as_str()
+            // Another's, such as a command's, comes in the middle of one.
+            && let Some(block) = self.writing.get(session)
+            && payload["block"]["index"] == block.index
             && let Some(block) = self.writing.remove(session)
         {
             let name = writing(session, &block);

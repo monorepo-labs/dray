@@ -112,8 +112,8 @@ fn words(n: usize) -> String {
     (0..n).map(line).collect()
 }
 
-/// What Ctrl+C puts on the clipboard.
-fn copy(w: &mut Runtime<App>) -> String {
+/// What Ctrl+C puts on the clipboard, and whether as rich text too.
+fn copy(w: &mut Runtime<App>) -> (String, bool) {
     let mods = rune::Mods {
         cmd: true,
         ctrl: cfg!(not(target_os = "macos")),
@@ -125,7 +125,8 @@ fn copy(w: &mut Runtime<App>) -> String {
     });
     w.frame(0.1);
     let copied = w.take_copy_request().expect("something is copied");
-    copied.content().text().trim_end().to_string()
+    let copied = copied.content();
+    (copied.text().trim_end().to_string(), copied.html().is_some())
 }
 
 /// Selects everything in the message.
@@ -150,14 +151,21 @@ fn a_copy_of_a_cut_paragraph_reads_as_one() {
     assert!(w.find("m/t/0/1").is_some(), "it is cut");
     let plain = words(400).replace('`', "").replace("**", "").replace('\n', " ");
     select(&mut w);
-    assert_eq!(copy(&mut w), plain.trim_end());
+    assert_eq!(copy(&mut w), (plain.trim_end().into(), false));
 
     // Its author's own line ends stay.
     let lines = words(400).replace('\n', "  \n");
     let mut w = window(lines, false);
     let plain = words(400).replace('`', "").replace("**", "");
     select(&mut w);
-    assert_eq!(copy(&mut w), plain.trim_end());
+    assert_eq!(copy(&mut w), (plain.trim_end().into(), false));
+}
+
+#[test]
+fn a_copy_of_a_whole_paragraph_is_rich() {
+    let mut w = window("One **bold** word".into(), false);
+    select(&mut w);
+    assert_eq!(copy(&mut w), ("One bold word".into(), true));
 }
 
 #[test]
