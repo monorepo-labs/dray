@@ -48,3 +48,76 @@ pub fn event_json(session: &str, id: &str, seq: u64, payload: Value) -> Value {
         "ts": "2026-01-01T00:00:00Z", "turnId": null, "subagent": null, "payload": payload,
     })
 }
+
+/// One call the store made, for a test to answer.
+#[cfg(test)]
+pub struct Asked {
+    pub cmd: &'static str,
+    pub args: Value,
+    land: crate::effect::Land,
+}
+
+#[cfg(test)]
+impl Asked {
+    /// The calls made since the last look, everything else asked for let go.
+    pub fn all(store: &mut crate::Store) -> Vec<Asked> {
+        let calls = store.take_effects().into_iter().filter_map(|effect| match effect {
+            crate::effect::Effect::Call { cmd, args, land, .. } => Some(Asked { cmd, args, land }),
+            _ => None,
+        });
+        calls.collect()
+    }
+
+    /// The only call made.
+    pub fn next(store: &mut crate::Store) -> Asked {
+        let mut calls = Asked::all(store);
+        let names: Vec<_> = calls.iter().map(|c| c.cmd).collect();
+        assert_eq!(calls.len(), 1, "one call, not {names:?}");
+        calls.remove(0)
+    }
+
+    /// Lets what was put off come round, everything else asked for let go.
+    pub fn tick(store: &mut crate::Store) {
+        for effect in store.take_effects() {
+            if let crate::effect::Effect::Later(_, tick) = effect {
+                tick(store);
+            }
+        }
+    }
+
+    pub fn answers(self, store: &mut crate::Store, reply: Value) {
+        (self.land)(store, Ok(reply));
+    }
+
+    pub fn fails(self, store: &mut crate::Store, why: &str) {
+        (self.land)(store, Err(why.into()));
+    }
+}
+
+/// A session's tail as a read answers it.
+#[cfg(test)]
+pub fn tail(id: &str, events: Vec<Value>, before: Option<u64>) -> Value {
+    let mut tail = session_json(id, id, "2026-01-01T00:00:00Z", Value::Null);
+    (tail["events"], tail["olderBefore"]) = (events.into(), before.into());
+    tail
+}
+
+/// Loads a session holding these events through an ordinary read.
+#[cfg(test)]
+pub fn holding(store: &mut crate::Store, id: &str, events: Vec<Value>, before: Option<u64>) {
+    store.ensure_loaded(id, true);
+    Asked::next(store).answers(store, tail(id, events, before));
+}
+
+/// Assistant text whose words are its id.
+#[cfg(test)]
+pub fn said(session: &str, id: &str, seq: u64) -> Value {
+    event_json(session, id, seq, json!({ "type": "assistant_text", "text": id }))
+}
+
+/// The ids a session's transcript holds, in order.
+#[cfg(test)]
+pub fn ids(store: &crate::Store, session: &str) -> String {
+    let events = store.chats[session].events.iter();
+    events.map(|e| e.id.as_str()).collect::<Vec<_>>().join(" ")
+}

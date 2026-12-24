@@ -29,7 +29,7 @@ pub fn settle(app: &mut App, session: String) {
             Err(e) => return app.act(Action::Notice(error_text(&e)), tx),
             // The server knows no such session.
             Ok(Value::Null) => return,
-            Ok(updated) => drop(app.store.event("session_changed", &updated)),
+            Ok(updated) => app.chats(|store| store.event("session_changed", &updated)),
         }
         sound::play(app, Sound::Celebration);
         if let Some(item) = &was {
@@ -99,7 +99,7 @@ pub fn remove(app: &mut App, session: &str) {
                 // One that worked retires the card about the one that didn't.
                 let stack = &mut app.part_mut::<State>().stack;
                 stack.dismiss(&id, Some(&[NoticeKind::WorktreeFailed]));
-                app.store.event("session_changed", &updated);
+                app.chats(|store| store.event("session_changed", &updated));
                 app.store
                     .event("session_status", &json!({ "sessionId": id, "status": "idle" }));
             }

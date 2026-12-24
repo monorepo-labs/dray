@@ -7,7 +7,7 @@ use dray_core::issues::{Issue, IssueRef, IssueTracker};
 use dray_core::models::{Effort, ModelId};
 use rune::{App as Host, El, KeyEvent, Tx};
 use serde_json::Value;
-use ui_store::{Read, TermTab};
+use ui_store::{GiveBack, Prompt, Read, TermTab};
 use ui_turns::{Event, Item, Run, Transcript};
 use ui_wire::Reply;
 
@@ -25,6 +25,14 @@ pub enum Page {
     Pulls,
     NewBot,
     Settings,
+}
+
+impl Page {
+    /// Whether it stands where a task would, so none is open behind it. A new
+    /// bot's dialog lies over the new task's page.
+    pub fn is_new(self) -> bool {
+        matches!(self, Page::NewTask | Page::NewBot)
+    }
 }
 
 /// The tabs of a task, in the titlebar.
@@ -401,6 +409,10 @@ pub enum Action {
     PrMerged,
     /// A [`Cover`] came down, so what was under it is seen now.
     Uncovered,
+    /// Put a failed send's words back in the composer they came from.
+    GiveBack(GiveBack),
+    /// A prompt its server took, so a draft of it can go.
+    PromptSent(Prompt),
     /// Where something a [`Place::Backdrop`] keeps clear of now lies, in window
     /// points, or `None` once it is gone. Whoever draws it says so from `on_layout_tx`.
     Lies(Landmark, Option<[f32; 4]>),

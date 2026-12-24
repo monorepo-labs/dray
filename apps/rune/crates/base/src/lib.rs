@@ -8,8 +8,10 @@
 mod app;
 mod appearance;
 mod backdrop;
+mod chats;
 pub mod fixture;
 pub mod holiday;
+mod hover;
 mod keys;
 mod listener;
 pub mod new_task;
@@ -29,6 +31,7 @@ mod window_controls;
 
 pub use app::{App, Nav, OpenMenu, WindowFacts};
 pub use backdrop::over_backdrop;
+pub use hover::prefetches;
 pub use keys::{SHORTCUTS, Shortcut, chord, hint, keycaps, label, pressed};
 pub use listener::{Heard, Listener};
 pub use notice::{Notice, NoticeKind, Sound};
