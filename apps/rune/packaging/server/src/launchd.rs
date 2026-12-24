@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use part_desktop::server::plist_home;
 use ui_base::dray_core::serve::SERVER_LOG;
 
-const LABEL: &str = "com.yogesh.dray.server";
+const LABEL: &str = "com.yogesh.dray.bench.server";
 
 fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")

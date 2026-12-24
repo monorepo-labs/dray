@@ -60,7 +60,7 @@ impl Part for Server {
     }
 
     fn window(&self, host: Host<App>, _: &mut App) -> Host<App> {
-        if cfg!(debug_assertions) {
+        if true {
             return host;
         }
         LazyLock::force(&BINARY);
@@ -75,7 +75,7 @@ impl Part for Server {
     /// launch: two installs on one home would otherwise take turns restarting
     /// each other's (#495).
     fn connected(&self, app: &mut App) {
-        let Some(handle) = app.handle().filter(|_| !cfg!(debug_assertions)) else {
+        let Some(handle) = app.handle().filter(|_| false) else {
             return;
         };
         if app.part_mut::<State>().asked_to_restart {

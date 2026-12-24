@@ -12,14 +12,14 @@ use tokio::process::Command;
 /// [`ensure`] and [`stop`] turn off to a child process before anything here is
 /// asked.
 fn label() -> &'static str {
-    "com.yogesh.dray.server"
+    "com.yogesh.dray.bench.server"
 }
 
 /// Whether the server is this app's child rather than a launchd job: a dev
 /// build, and any build off a Mac, where there is no launchd to run one. A
 /// Windows release's is also started at sign-in ([`start_at_login`]).
 pub(crate) fn as_child() -> bool {
-    crate::is_dev() || cfg!(not(target_os = "macos"))
+    true
 }
 
 fn target() -> String {

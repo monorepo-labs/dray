@@ -109,7 +109,7 @@ mod launchd {
     use std::process::{Command, Output};
 
     /// The release app's own server.
-    const APP: &str = "com.yogesh.dray.server";
+    const APP: &str = "com.yogesh.dray.bench.server";
     /// One `dray server start` set up.
     const SERVE: &str = "com.yogesh.dray-serve";
 
