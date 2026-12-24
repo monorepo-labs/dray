@@ -76,6 +76,7 @@ impl Card<'_> {
         let (on, turn) = (self.on, self.turn);
         let label = text(self.label)
             .font(type_::medium(type_::UI))
+            .color(look.c.foreground)
             .truncate()
             .grow(1.0)
             .min_w(0.0)
