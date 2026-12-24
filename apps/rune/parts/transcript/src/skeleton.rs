@@ -1,9 +1,9 @@
 //! The shape of a chat its server has not answered for yet
 //! (`TranscriptSkeleton.tsx`).
 
-use rune::{El, LoopSpec, col, el, row};
+use rune::{El, col, el, row};
 use ui_base::kit::{Look, shadows};
-use ui_base::theme::fade;
+use ui_base::theme::{fade, motion};
 use ui_base::{radius, shell::COLUMN};
 
 /// A prompt's width, a tool row's, and an answer's lines.
@@ -50,10 +50,6 @@ pub fn skeleton(look: &Look, still: bool) -> El {
         .mask_fade_y(0.45, 0.0)
         .a11y_hidden()
         .children(TURNS.map(turn));
-    let turns = if still {
-        turns
-    } else {
-        turns.looping(LoopSpec::opacity(2.0, 0.0, 0.5, 1.0))
-    };
+    let turns = if still { turns } else { motion::pulse(turns) };
     row().w_full().h_full().justify_center().clip_y().child(turns)
 }

@@ -6,8 +6,9 @@ use std::collections::HashMap;
 use rune::{El, ScrollPos, ScrollSource, Transition, Tx, row};
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::icons::lucide;
-use ui_base::kit::{Button, SCROLL_BAR, SHADOW_SM, Size, Variant};
-use ui_base::{App, Shortcut, keycaps, label, shell::COLUMN};
+use ui_base::kit::{Button, SHADOW_SM, Size, Variant};
+use ui_base::theme::SCROLL_BAR;
+use ui_base::{App, Shortcut, keycaps, shell::COLUMN};
 
 use crate::State;
 
@@ -151,7 +152,7 @@ pub fn button(app: &App, id: &str) -> Option<El> {
         .radius(14.0)
         .border(1.0, look.c.border)
         .wheel_scrolls(key(id))
-        .help(label(Shortcut::ChatBottom))
+        .help("Scroll to bottom")
         .help_keys(keycaps(app, Shortcut::ChatBottom))
         .on_press(move |app: &mut App, tx: &mut Tx| to_end(app, &of, tx));
     Some(

@@ -27,7 +27,7 @@ use ui_base::dray_core::harness::Harness;
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::store::{Chat, Link, Load};
 use ui_base::{App, Page, PanelTab, Part, Place, Shortcut, View, kit, pressed, shell::COLUMN, type_};
-use ui_turns::{Item, Transcript as Turns, secret_card, tools};
+use ui_turns::{Event, Item, Transcript as Turns, secret_card, tools};
 
 use rows::{GAP, Line, Row, TURN_GAP, fold_key};
 
@@ -96,10 +96,12 @@ impl Part for Transcript {
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
-        let Place::View(View::Chat, id) = place else {
-            return None;
-        };
-        Some(chat(app, id))
+        match place {
+            Place::View(View::Chat, id) => Some(chat(app, id)),
+            // One of a run's own, in its transcript.
+            Place::Work(_, _, Item::Event(event)) => words(app, event),
+            _ => None,
+        }
     }
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
@@ -384,7 +386,7 @@ fn chat(app: &App, id: &str) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
-        .child(kit::scroll_bar(look, scroller))
+        .child(look.scroll_bar().fill_viewport(scroller))
         .children(scroll::button(app, id))
 }
 
@@ -453,9 +455,6 @@ fn work(app: &App, session: &str, turns: &Turns, item: &Item) -> El {
         }
     };
     let drawn = match &event.payload {
-        P::UserMessage { .. } => Some(said::prompt(app, event)),
-        P::AssistantText { text, .. } => Some(note::reply(app, event.id.clone(), text)),
-        P::Reasoning { text, encrypted, .. } => note::thought(app, &event.id, text, *encrypted, false),
         P::ToolCallStarted {
             name,
             tool_type,
@@ -467,9 +466,22 @@ fn work(app: &App, session: &str, turns: &Turns, item: &Item) -> El {
             let words = format!("{} {}", tools::label(name, pending), of.unwrap_or_default());
             Some(quiet(words))
         }),
-        _ => note::line(app, event).or_else(|| app.draw(Place::Row(session, event))),
+        _ => words(app, event).or_else(|| app.draw(Place::Row(session, event))),
     };
     drawn.unwrap_or_else(rune::el)
+}
+
+/// A prompt, a reply, a thought or a notice. `None` for anything else.
+fn words(app: &App, event: &Event) -> Option<El> {
+    match &event.payload {
+        P::UserMessage { .. } => Some(said::prompt(app, event)),
+        P::AssistantText { text, .. } => Some(note::reply(app, event.id.clone(), text)),
+        P::Reasoning { text, encrypted, .. } => {
+            let thought = note::thought(app, &event.id, text, *encrypted, false);
+            Some(thought.unwrap_or_else(rune::el))
+        }
+        _ => note::line(app, event),
+    }
 }
 
 #[cfg(test)]
