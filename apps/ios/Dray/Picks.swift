@@ -159,6 +159,12 @@ enum Picks {
         return model?.supportsFast ?? (harness == "fx")
     }
 
+    /// `forksIntoWorktree`: OpenCode and added agents keep a conversation in the
+    /// folder it started in, so the server refuses the fork.
+    static func forksIntoWorktree(_ harness: String) -> Bool {
+        harness != "opencode" && !harness.hasPrefix("acp:")
+    }
+
     /// `usableModel`: a pick this list cannot run falls to the harness's
     /// default, never to the head of the list.
     static func usableModel(_ models: [Model], _ picked: String, _ harness: String) -> String {

@@ -93,6 +93,7 @@ impl Host for StartHost {
 
     fn act(&self, run: &mut Run, a: Act, _ctx: &HostCtx) -> Result<Reply, Failure> {
         let e = env();
+        let began = std::time::Instant::now();
         let t = &mut run.t;
         t.before = t.snap.clone();
         let reply = block_on(async {
@@ -119,7 +120,15 @@ impl Host for StartHost {
                 }
             });
         }
-        t.snap = block_on(t.observe());
+        t.snap = block_on(async {
+            // A create cut off is asked for again and taken back by a task of
+            // its own, which outlives the cut here: a box it is deleting is no
+            // orphan, nor is its retry the next act's.
+            while !run.bug && byo_boat::busy() && began.elapsed() < Duration::from_secs(9) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            t.observe().await
+        });
         run.last = Some((a, reply.clone()));
         Ok(reply)
     }

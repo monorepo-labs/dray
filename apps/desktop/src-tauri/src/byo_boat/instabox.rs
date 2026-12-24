@@ -30,12 +30,16 @@ fn api_base() -> String {
 }
 
 async fn call(key: &str, method: Method, path: &str, body: Option<Value>, wait: Duration) -> Result<Value, Refusal> {
-    let idempotency = uuid::Uuid::new_v4().to_string();
+    call_once(key, &uuid::Uuid::new_v4().to_string(), method, path, body, wait).await
+}
+
+/// [`call`], which Instabox does once however often it is asked with one `once`.
+async fn call_once(key: &str, once: &str, method: Method, path: &str, body: Option<Value>, wait: Duration) -> Result<Value, Refusal> {
     // Instabox refuses a delete whose confirm header does not name what goes.
     let target = path.split('?').next().unwrap_or_default().rsplit('/').next().unwrap_or_default().to_string();
     let mut headers = vec![("X-API-Key", key)];
     if method != Method::GET {
-        headers.push(("Idempotency-Key", idempotency.as_str()));
+        headers.push(("Idempotency-Key", once));
     }
     if method == Method::DELETE {
         headers.push(("X-Confirm-Delete", target.as_str()));
@@ -128,8 +132,8 @@ async fn snapshot_of(key: &str, name: &str) -> Result<Option<(String, Option<(u6
 }
 
 /// Instabox takes no files at create: [`super`] writes them once it runs.
-pub async fn create(key: &str, from: Source<'_>, name: &str, size: &str, files: &[(&str, &str)]) -> Result<String, Refusal> {
-    let begun = begin(key, from, name, size, files).await?;
+pub async fn create(key: &str, once: &str, from: Source<'_>, name: &str, size: &str, files: &[(&str, &str)]) -> Result<String, Refusal> {
+    let begun = begin(key, once, from, name, size, files).await?;
     finish(key, begun).await
 }
 
@@ -145,7 +149,7 @@ pub struct Begun {
 
 /// The create's request alone. The machine exists once this answers, so a
 /// caller can keep track of it before [`finish`] waits for it to be made.
-pub async fn begin(key: &str, from: Source<'_>, _name: &str, size: &str, _files: &[(&str, &str)]) -> Result<Begun, Refusal> {
+pub async fn begin(key: &str, once: &str, from: Source<'_>, _name: &str, size: &str, _files: &[(&str, &str)]) -> Result<Begun, Refusal> {
     let (vcpus, mem) = spec(size).ok_or_else(|| Refusal::new(WHO, "isn't asked for that size."))?;
     let mut body = json!({
         "metadata": { "dray": "byo" },
@@ -170,7 +174,7 @@ pub async fn begin(key: &str, from: Source<'_>, _name: &str, size: &str, _files:
         body["vcpus"] = json!(vcpus);
         body["memMiB"] = json!(mem);
     }
-    let op = call(key, Method::POST, "/v1/machines", Some(body), Duration::from_secs(60)).await?;
+    let op = call_once(key, once, Method::POST, "/v1/machines", Some(body), Duration::from_secs(60)).await?;
     let id = op.get("machineId").and_then(Value::as_str).unwrap_or_default().to_string();
     let resize = resize.then_some((vcpus, mem));
     if id.is_empty() {
@@ -295,7 +299,7 @@ pub async fn put_file(key: &str, id: &str, path: &str, text: &str) -> Result<Ran
 /// A fork carries its source's disk and, given its own metadata, none of
 /// the source's labels. A suspended source can't be forked (409), so one is
 /// started for it and suspended again.
-pub async fn fork(key: &str, source: &str, size: &str) -> Result<String, Refusal> {
+pub async fn fork(key: &str, once: &str, source: &str, size: &str) -> Result<String, Refusal> {
     let (vcpus, mem) = spec(size).ok_or_else(|| Refusal::new(WHO, "isn't asked for that size."))?;
     let stopped = get(key, source).await?.stopped();
     if stopped {
@@ -303,8 +307,19 @@ pub async fn fork(key: &str, source: &str, size: &str) -> Result<String, Refusal
         settled(key, started).await?;
     }
     let body = json!({ "metadata": { "dray": "byo" }, "vcpus": vcpus, "memMiB": mem, "autoSuspendAfterSeconds": AWAKE_TTL });
-    let forked = match call(key, Method::POST, &format!("/v1/machines/{source}/fork"), Some(body), Duration::from_secs(60)).await {
-        Ok(op) => settled(key, op).await,
+    let forked = match call_once(key, once, Method::POST, &format!("/v1/machines/{source}/fork"), Some(body), Duration::from_secs(60)).await {
+        Ok(op) => {
+            let id = op.get("machineId").and_then(Value::as_str).unwrap_or_default().to_string();
+            match settled(key, op).await {
+                // The fork is made: asked again, it answers the same one.
+                Err(e) if e.unreached => Err(Refusal { lost: true, ..e }),
+                Err(e) => {
+                    let _ = delete(key, &id).await;
+                    Err(e)
+                }
+                done => done,
+            }
+        }
         Err(e) => Err(e),
     };
     // Refused while the fork's own work on the source finishes, so tried for
