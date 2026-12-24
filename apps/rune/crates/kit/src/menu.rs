@@ -28,6 +28,7 @@ pub struct Item<S: 'static> {
     label: String,
     icon: Option<&'static Icon>,
     hint: Option<String>,
+    trailing: Option<El>,
     checked: Option<bool>,
     danger: bool,
     disabled: bool,
@@ -42,6 +43,7 @@ impl<S: 'static> Item<S> {
             label: label.into(),
             icon: None,
             hint: None,
+            trailing: None,
             checked: None,
             danger: false,
             disabled: false,
@@ -59,6 +61,12 @@ impl<S: 'static> Item<S> {
     /// The shortcut, or any quiet word at the row's end.
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
+        self
+    }
+
+    /// Last on the row, for a mark `checked` does not draw.
+    pub fn trailing(mut self, e: El) -> Self {
+        self.trailing = Some(e);
         self
     }
 
@@ -109,6 +117,8 @@ pub struct Menu<S: 'static> {
     at: At,
     width: Option<f32>,
     font: TextStyle,
+    align: rune::Align,
+    wrap: bool,
     entries: Vec<Entry<S>>,
     sub: Option<String>,
     on_sub: Option<Rc<dyn Fn(&mut S, Option<String>)>>,
@@ -126,6 +136,8 @@ impl<S: 'static> Menu<S> {
             at,
             width: None,
             font: TEXT,
+            align: rune::Align::Start,
+            wrap: false,
             entries,
             sub: None,
             on_sub: None,
@@ -143,6 +155,19 @@ impl<S: 'static> Menu<S> {
         self
     }
 
+    /// `align="end"`: the menu's far edge meets its trigger's.
+    pub fn align_end(mut self) -> Self {
+        self.align = rune::Align::End;
+        self
+    }
+
+    /// As wide as its trigger, 128px at least, a longer label going on to the next line.
+    pub fn trigger_width(mut self, trigger: f32) -> Self {
+        self.width = Some(trigger.max(128.0));
+        self.wrap = true;
+        self
+    }
+
     pub fn submenus(mut self, open: Option<String>, on_sub: impl Fn(&mut S, Option<String>) + 'static) -> Self {
         self.sub = open;
         self.on_sub = Some(Rc::new(on_sub));
@@ -154,6 +179,7 @@ impl<S: 'static> Menu<S> {
         let rows = Rows {
             look,
             font: self.font,
+            wrap: self.wrap,
             close: close.clone(),
             on_sub: self.on_sub,
         };
@@ -173,7 +199,7 @@ impl<S: 'static> Menu<S> {
         let surface = match self.at {
             At::Key(anchor, side) => surface
                 .focus_return(&anchor)
-                .anchored_fit(anchor, side, rune::Align::Start, 4.0),
+                .anchored_fit(anchor, side, self.align, 4.0),
             At::Point(x, y) => surface.anchored_rect_fit([x, y, 0.0, 0.0], Side::Bottom, rune::Align::Start, 0.0),
         };
         layer.push(surface.children(sub));
@@ -183,6 +209,7 @@ impl<S: 'static> Menu<S> {
 struct Rows<'a, S: 'static> {
     look: &'a Look,
     font: TextStyle,
+    wrap: bool,
     close: Act<S>,
     on_sub: Option<Rc<dyn Fn(&mut S, Option<String>)>>,
 }
@@ -246,6 +273,7 @@ impl<S: 'static> Rows<'_, S> {
             true => fade(c.destructive, if self.look.dark { 0.2 } else { 0.1 }),
             false => self.look.var("--accent"),
         };
+        let label = text(item.label.clone()).font(self.font).color(ink);
         let mut e = row()
             .px(6.0)
             .py(4.0)
@@ -254,8 +282,10 @@ impl<S: 'static> Rows<'_, S> {
             .radius(radius::MD)
             .fill(if open { lit } else { Color::TRANSPARENT })
             .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
-            .child(text(item.label.clone()).font(self.font).color(ink).truncate())
-            .child(crate::grow());
+            .children(match self.wrap {
+                true => vec![label.wrap().grow(1.0).shrink()],
+                false => vec![label.truncate(), crate::grow()],
+            });
         if let Some(hint) = item.hint {
             e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
         }
@@ -265,6 +295,7 @@ impl<S: 'static> Rows<'_, S> {
         if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
         }
+        e = e.children(item.trailing);
         let mut wired = headless::MenuItem::new(&key, item.label.clone())
             .disabled(item.disabled)
             .visual(e);

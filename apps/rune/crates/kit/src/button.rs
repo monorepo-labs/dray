@@ -49,6 +49,7 @@ pub struct Button {
     label: Option<String>,
     name: Option<String>,
     icon: Option<&'static Icon>,
+    leading: Option<El>,
     trailing: Option<El>,
     variant: Variant,
     size: Size,
@@ -65,6 +66,7 @@ impl Button {
             label: None,
             name: None,
             icon: None,
+            leading: None,
             trailing: None,
             variant: Variant::Default,
             size: Size::Default,
@@ -93,6 +95,12 @@ impl Button {
     /// Where a caller writes `size-*` on the glyph itself.
     pub fn icon_size(mut self, size: f32) -> Self {
         self.icon_size = Some(size);
+        self
+    }
+
+    /// Ahead of the label, for what is no icon: the spinner of work under way.
+    pub fn leading(mut self, e: El) -> Self {
+        self.leading = Some(e);
         self
     }
 
@@ -153,8 +161,8 @@ impl Button {
                 (fade(c.destructive, rest), fade(c.destructive, over), c.destructive)
             }
         };
-        let rest_ink = if self.muted { c.muted_foreground } else { ink };
         let held = self.open == Some(true);
+        let rest_ink = if self.muted && !held { c.muted_foreground } else { ink };
 
         let mut e = row()
             .key(self.key)
@@ -163,7 +171,12 @@ impl Button {
             .center()
             .gap(gap)
             .radius(corner)
-            .fill(if held { hover } else { fill })
+            .fill(if held && !(look.dark && self.variant == Variant::Outline) {
+                hover
+            } else {
+                // `dark:bg-input/30` outranks `aria-expanded:` on an outline.
+                fill
+            })
             .hover_fill(hover)
             .hover_group()
             .cursor(Cursor::Pointer);
@@ -184,6 +197,7 @@ impl Button {
         if let Some(i) = self.icon {
             e = e.child(tint(icon(i, self.icon_size.unwrap_or(glyph))));
         }
+        e = e.children(self.leading);
         let name = self.name.or_else(|| self.label.clone());
         if let Some(label) = self.label {
             let style = rune::TextStyle {

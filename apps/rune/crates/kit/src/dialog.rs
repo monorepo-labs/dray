@@ -9,6 +9,7 @@ pub struct Dialog {
     key: String,
     title: String,
     description: Option<String>,
+    head: Option<El>,
     body: Vec<El>,
     footer: Vec<El>,
     width: f32,
@@ -22,6 +23,7 @@ impl Dialog {
             key: key.into(),
             title: title.into(),
             description: None,
+            head: None,
             body: Vec::new(),
             footer: Vec::new(),
             width: 400.0,
@@ -40,6 +42,13 @@ impl Dialog {
 
     pub fn description(mut self, text: impl Into<String>) -> Self {
         self.description = Some(text.into());
+        self
+    }
+
+    /// Drawn in place of the title and description, for one that holds a mark or
+    /// a button. Both are still what a screen reader says.
+    pub fn head(mut self, head: El) -> Self {
+        self.head = Some(head);
         self
     }
 
@@ -77,6 +86,12 @@ impl Dialog {
             head = head.child(text(d.clone()).font(type_::UI).color(c.muted_foreground).wrap());
         }
         let cross = !self.alert && self.dismissible;
+        // One of the caller's own keeps its width as the cross comes and goes.
+        let head = match self.head {
+            Some(own) => own,
+            None if cross => head.pr(24.0),
+            None => head,
+        };
         let mut card = shadows(col(), look.shadow("--shadow-floating"))
             .w_full()
             .max_w(self.width)
@@ -84,7 +99,7 @@ impl Dialog {
             .gap(16.0)
             .radius(radius::XL)
             .border(1.0, c.border)
-            .child(if cross { head.pr(24.0) } else { head })
+            .child(head)
             .children(self.body);
         if !self.footer.is_empty() {
             card = card.child(row().justify_end().gap(8.0).children(self.footer));
