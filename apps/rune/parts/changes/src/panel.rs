@@ -10,7 +10,7 @@ use rune::{Cursor, El, ScrollSpec, col, el, icon, memo, row, text};
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant, divider, focus_ring};
 use ui_base::{Action, App, View, fade, type_};
-use ui_code::diff::DiffView;
+use ui_code::diff::{DiffLabel, DiffView};
 
 use crate::bits::{COMPARE, centred, counts, file_icon, inks, note, ruled, size};
 use crate::changes::{Range, change_range, last_tool_result, split_path, writing_turns};
@@ -23,6 +23,11 @@ pub struct PanelState {
     /// The rows the reader opened, by path, so a refresh leaves them open.
     open: HashSet<String>,
     turns: Turns,
+}
+
+/// The files `set` lists, each with a row of its own.
+fn paths(set: &ChangeSet) -> Vec<String> {
+    set.files.iter().map(|f| f.path.clone()).collect()
 }
 
 impl PanelState {
@@ -41,6 +46,12 @@ struct Facts {
 /// [`Facts`] by session, for the version of the transcript they came from.
 #[derive(Default)]
 pub struct Derived(RefCell<HashMap<String, (u64, Rc<Facts>)>>);
+
+impl Derived {
+    pub fn keep(&self, keep: impl Fn(&str) -> bool) {
+        self.0.borrow_mut().retain(|id, _| keep(id));
+    }
+}
 
 fn facts(app: &App, id: &str) -> Rc<Facts> {
     let chat = app.store.chats.get(id);
@@ -140,6 +151,18 @@ pub fn panel(app: &App, id: &str) -> El {
     };
 
     let changes = shown.and_then(|r| r.changes.as_ref());
+    // A row that leaves the list forgets it was open.
+    let rows = changes.map(|set| {
+        let (id, paths) = (id.to_string(), paths(set));
+        fx("rows", &paths.clone(), move |app, _| {
+            let state = state(app);
+            if let Some(panel) = state.panels.get_mut(&id) {
+                panel.open.retain(|p| paths.contains(p));
+            }
+            state.reads.keep_files(&id, &paths);
+        })
+    });
+    let effects = effects.children(rows);
     let error = shown.and_then(|r| r.error.as_ref());
     let body = match (changes, error) {
         // A directory that is no repository records no snapshot.
@@ -204,7 +227,7 @@ fn list(app: &App, id: &str, cwd: &str, set: &Rc<ChangeSet>) -> El {
     let rows = set.files.iter().map(|file| {
         let open = !file.binary && open.is_some_and(|o| o.contains(&file.path));
         let head = memo(
-            "head",
+            format!("changes/head/{}", file.path),
             (
                 look.version(),
                 id,
@@ -221,8 +244,8 @@ fn list(app: &App, id: &str, cwd: &str, set: &Rc<ChangeSet>) -> El {
             .w_full()
             .shrink_by(0.0)
             .child(head)
-            .children(open.then(|| file_body(app, id, cwd, set, file)))
-            .child(divider(look))
+            .children(open.then(|| file_body(app, id, cwd, set, file).key("body")))
+            .child(divider(look).key("rule"))
     });
     let rows = col()
         .key("changes/files")
@@ -250,7 +273,6 @@ fn file_head(app: &App, id: &str, file: &ChangedFile, open: bool) -> El {
         type_::UI,
     );
     let e = row()
-        .key("head")
         .w_full()
         .items_center()
         .gap(8.0)
@@ -259,14 +281,14 @@ fn file_head(app: &App, id: &str, file: &ChangedFile, open: bool) -> El {
         .child(chevron)
         .child(file_icon(look, &file.path))
         .child(path.truncate().grow(1.0).flex_basis(0.0).min_w(0.0))
-        .child(size(look, file));
+        .child(size(look, file))
+        .role("button")
+        .label(spoken(file, &[dir, name].concat()));
     if file.binary {
         return e;
     }
     let spot: Spot = (id.into(), Some(file.path.clone()));
     focus_ring(look, e)
-        .role("button")
-        .label(file.path.clone())
         .expanded(open)
         .cursor(Cursor::Pointer)
         .hover_fill(fade(look.var("--sidebar-accent"), 0.5))
@@ -292,10 +314,16 @@ fn file_body(app: &App, id: &str, cwd: &str, set: &ChangeSet, file: &ChangedFile
         move |app, _| reads::sync_file(app, of.clone(), want.clone())
     });
     let body = drawn(app, read, "Loading…").unwrap_or_else(|| {
-        let view = diff_view(&spot, format!("diff/{}", file.path)).whole(true);
-        let code = ui_code::diff::dressed(view, look).build(app, &ui_code::diff::kit(look));
-        // `--diffs-gap-block`, the library's own 8px over and under the code.
-        col().w_full().py(8.0).fill(ui_code::diff::background(look)).child(code)
+        let draws = &held(app).draws;
+        draws.set(draws.get() + 1);
+        // Never reused itself. It is here to name the lines' own memos apart,
+        // since every open diff calls its first line the same.
+        memo(format!("changes/diff/{}", file.path), draws.get(), || {
+            let view = diff_view(app, &spot, "code".into()).whole(true);
+            let code = ui_code::diff::dressed(view, look).build(app, &ui_code::diff::kit(look));
+            // `--diffs-gap-block`, the library's own 8px over and under the code.
+            col().w_full().py(8.0).fill(ui_code::diff::background(look)).child(code)
+        })
     });
     col().w_full().child(effect).child(divider(look)).child(body)
 }
@@ -317,8 +345,9 @@ pub fn drawn(app: &App, read: Option<&reads::FileRead>, loading: &str) -> Option
 }
 
 /// The diff at `spot`.
-pub fn diff_view(spot: &Spot, key: String) -> DiffView<App> {
+pub fn diff_view(app: &App, spot: &Spot, key: String) -> DiffView<App> {
     let (get, set) = (spot.clone(), spot.clone());
+    let made = held(app).reads.files.get(spot).map_or(0, |f| f.made);
     DiffView::new(
         move |app: &App| {
             let all = held(app);
@@ -332,4 +361,26 @@ pub fn diff_view(spot: &Spot, key: String) -> DiffView<App> {
         },
     )
     .key(key)
+    // The view keeps its drawn lines by number and by each diff's own count of
+    // edits, so one file's line 1 would stand in for the next one's. Its labels
+    // are the one thing hashed with them that a caller sets, and this label
+    // belongs to a fold row Dray does not use.
+    .labels(move |label| matches!(label, DiffLabel::UnchangedLinesBefore { .. }).then(|| made.to_string()))
+}
+
+/// What a file's row says aloud: all it shows, as a button names itself.
+pub fn spoken(file: &ChangedFile, path: &str) -> String {
+    let mut words = path.to_string();
+    if let Some(old) = &file.old_path {
+        words += &format!(" ← {}", split_path(old).1);
+    }
+    if file.binary {
+        return words + " binary";
+    }
+    for (sign, n) in [('+', file.added), ('−', file.removed)] {
+        if n > 0 {
+            words += &format!(" {sign}{n}");
+        }
+    }
+    words
 }

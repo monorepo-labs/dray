@@ -80,7 +80,7 @@ pub fn pane(app: &App, id: &str, cwd: &str, file: Option<(&ChangeSet, &ChangedFi
         note(look, unreadable_text(Unreadable::Binary), false)
     } else {
         drawn(app, held(app).reads.files.get(&spot), "Loading…").unwrap_or_else(|| {
-            let view = ui_code::diff::dressed(diff_view(&spot, "changes/diff".into()), look);
+            let view = ui_code::diff::dressed(diff_view(app, &spot, "changes/diff".into()), look);
             let code = view.build(app, &ui_code::diff::kit(look));
             // `--diffs-gap-block`, dialled down here so the code meets the header.
             // As tall as the code and no taller, so the page shows under a short one.

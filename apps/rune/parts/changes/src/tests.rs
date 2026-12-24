@@ -278,3 +278,58 @@ fn the_chord_steps_the_row_only_while_the_view_is_up() {
     assert!(crate::view::step(&mut app, 1));
     assert_eq!(state(&mut app).views["s"].tab(), Some(SubTab::History));
 }
+
+#[test]
+fn a_chord_that_moves_nothing_leaves_the_tab_to_the_default() {
+    let mut app = app();
+    app.nav.session = Some("s".into());
+    app.nav.page = ui_base::Page::Task;
+    app.nav.view = ui_base::View::Changes;
+    assert!(crate::view::step(&mut app, -1));
+    assert!(state(&mut app).views.get("s").is_none_or(|v| v.tab().is_none()));
+}
+
+#[test]
+fn a_message_folds_again_once_its_commit_is_left() {
+    let mut app = app();
+    app.nav.session = Some("s".into());
+    app.nav.page = ui_base::Page::Task;
+    app.nav.view = ui_base::View::Changes;
+    let pose = crate::Pose {
+        tab: Some(SubTab::History),
+        commit: Some(git("log_commits", &json!({ "skip": 0 })).unwrap()[0].clone()),
+        message: true,
+        ..crate::Pose::default()
+    };
+    crate::pose(&mut app, "s", pose);
+    assert!(state(&mut app).views["s"].unfolded());
+    crate::view::step(&mut app, -1);
+    assert!(!state(&mut app).views["s"].unfolded());
+}
+
+#[test]
+fn no_two_diffs_are_marked_alike() {
+    let mut app = app();
+    let made = |app: &mut App, path: &str| {
+        let spot: Spot = ("s".into(), None);
+        sync_file(app, spot.clone(), file(path));
+        state(app).reads.files[&spot].made
+    };
+    let (a, b, again) = (made(&mut app, "a.rs"), made(&mut app, "b.rs"), made(&mut app, "a.rs"));
+    assert!(a != b && b != again && a != again);
+    // A redraw of the same one keeps its mark, and so its lines.
+    assert_eq!(made(&mut app, "a.rs"), again);
+}
+
+#[test]
+fn a_file_that_leaves_the_list_is_let_go_and_the_panes_stays() {
+    let mut app = app();
+    for path in [Some("a.rs"), Some("b.rs"), None] {
+        sync_file(&mut app, ("s".into(), path.map(Into::into)), file("a.rs"));
+    }
+    let reads = &mut state(&mut app).reads;
+    reads.keep_files("s", &["b.rs".into()]);
+    let mut left: Vec<_> = reads.files.keys().map(|(_, p)| p.clone()).collect();
+    left.sort();
+    assert_eq!(left, [None, Some("b.rs".into())]);
+}

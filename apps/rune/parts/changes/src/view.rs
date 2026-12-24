@@ -12,7 +12,7 @@ use crate::bits::{centred, file_icon, size};
 use crate::changes::split_path;
 use crate::commit::{SubTab, commit_base, default_sub_tab};
 use crate::data::{ChangeSet, ChangedFile, Commit};
-use crate::panel::write_revision;
+use crate::panel::{spoken, write_revision};
 use crate::reads::{self, HeadRead, LogKind, LogRead, RangeRead, Slot, Want};
 use crate::{Pose, Turns, busy, fx, held, pane, state};
 
@@ -45,6 +45,11 @@ impl ViewState {
     #[cfg(test)]
     pub fn tab(&self) -> Option<SubTab> {
         self.pick
+    }
+
+    #[cfg(test)]
+    pub fn unfolded(&self) -> bool {
+        self.message.is_some()
     }
 
     pub fn pose(&mut self, pose: Pose, cwd: String) {
@@ -120,9 +125,26 @@ pub fn step(app: &mut App, by: isize) -> bool {
     if app.nav.page != Page::Task || app.nav.view != View::Changes {
         return false;
     }
-    let next = now(app, &id).tab.step(by);
-    mine(app, &id).pick = Some(next);
+    let at = now(app, &id).tab;
+    // Past either end nothing is picked, so the default can still settle.
+    if at.step(by) != at {
+        pick(app, &id, at.step(by));
+    }
     true
+}
+
+fn pick(app: &mut App, id: &str, tab: SubTab) {
+    mine(app, id).pick = Some(tab);
+    fold(app, id);
+}
+
+/// A message unfolds for as long as its commit stays the open one.
+fn fold(app: &mut App, id: &str) {
+    let open = now(app, id).open.map(|c| c.sha.clone());
+    let view = mine(app, id);
+    if view.message != open {
+        view.message = None;
+    }
 }
 
 /// The file picked, or the first: with a pane of its own, opening one hides nothing.
@@ -295,7 +317,10 @@ fn tabs(app: &App, id: &str, at: SubTab, uncommitted: usize) -> El {
         let mut e = row()
             .key(format!("changes/tab/{}", tab.label()))
             .role("button")
-            .label(tab.label())
+            .label(match tab {
+                SubTab::Uncommitted if uncommitted > 0 => format!("{} {uncommitted}", tab.label()),
+                _ => tab.label().into(),
+            })
             .a11y_selected(on)
             .px(8.0)
             .py(4.0)
@@ -314,9 +339,11 @@ fn tabs(app: &App, id: &str, at: SubTab, uncommitted: usize) -> El {
         // Only the caps: the name is on the button. The same ones on each, since
         // they name the chord and not the way to it from here.
         focus_ring(look, e.children(count))
+            // Rune draws caps only after words, and these have none.
+            .help("\u{200b}")
             .help_keys(caps.iter().map(String::as_str))
             .help_side(Side::Bottom)
-            .on_press(move |app: &mut App| mine(app, &id).pick = Some(tab))
+            .on_press(move |app: &mut App| pick(app, &id, tab))
     };
     let row = row()
         .h(35.0)
@@ -400,7 +427,7 @@ fn file_row(app: &App, id: &str, file: &ChangedFile, selected: Option<&str>, tab
             );
         let e = row()
             .role("button")
-            .label(file.path.clone())
+            .label(spoken(file, &[name, " ", dir.trim_end_matches('/')].concat()))
             .a11y_selected(on)
             .w_full()
             .shrink_by(0.0)
@@ -519,8 +546,16 @@ fn commit_row(app: &App, id: &str, commit: &Commit, on: bool, kind: LogKind) -> 
     let look = app.look();
     let when = time::relative(&commit.authored_at, app.now);
     memo(
-        "commit",
-        (look.version(), id, on, &when, &commit.subject, &commit.author),
+        format!("changes/commit/{}", commit.sha),
+        (
+            look.version(),
+            id,
+            kind as u8,
+            on,
+            &when,
+            &commit.subject,
+            &commit.author,
+        ),
         || {
             let (muted, ink) = (look.c.muted_foreground, look.var("--sidebar-foreground"));
             let accent = look.var("--sidebar-accent");
@@ -540,7 +575,7 @@ fn commit_row(app: &App, id: &str, commit: &Commit, on: bool, kind: LogKind) -> 
                 .child(quiet(&when));
             let e = col()
                 .role("button")
-                .label(commit.subject.clone())
+                .label(format!("{} {} · {when}", commit.subject, commit.author))
                 .expanded(on)
                 .w_full()
                 .gap(2.0)
@@ -569,6 +604,7 @@ fn commit_row(app: &App, id: &str, commit: &Commit, on: bool, kind: LogKind) -> 
                         view.commit_path = None;
                     }
                 }
+                fold(app, &id);
             })
         },
     )
@@ -587,6 +623,7 @@ fn message(app: &App, id: &str, view: &ViewState, commit: &Commit) -> El {
             text(commit.subject.clone())
                 .font(type_::UI)
                 .color(look.var("--sidebar-foreground"))
+                .selectable(true)
                 .wrap()
                 .grow(1.0)
                 .flex_basis(0.0)
@@ -595,6 +632,7 @@ fn message(app: &App, id: &str, view: &ViewState, commit: &Commit) -> El {
         .child(
             text(commit.sha.chars().take(7).collect::<String>())
                 .font(type_::UI.mono())
+                .selectable(true)
                 .color(c.muted_foreground),
         );
     let body = (!commit.body.is_empty()).then(|| {
@@ -605,7 +643,8 @@ fn message(app: &App, id: &str, view: &ViewState, commit: &Commit) -> El {
                 .wrap()
                 .w_full()
         };
-        let shown = if open { words() } else { words().max_lines(CLAMP) };
+        let shown = words().selectable(true);
+        let shown = if open { shown } else { shown.max_lines(CLAMP) };
         // The whole of it, laid out and never seen, is what says whether two
         // lines hold it at this width. Only while shut: open, it has no answer.
         let (id, sha) = (id.to_string(), commit.sha.clone());

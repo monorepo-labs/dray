@@ -36,6 +36,8 @@ struct State {
     panels: HashMap<String, panel::PanelState>,
     derived: panel::Derived,
     blank: ui_code::diff::DiffState,
+    /// Diffs drawn so far.
+    draws: std::cell::Cell<u64>,
 }
 
 fn state(app: &mut App) -> &mut State {
@@ -65,6 +67,10 @@ impl Part for Changes {
     }
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        // In a text field the same chord selects to the start of the line.
+        if tx.text_focused() {
+            return false;
+        }
         let is = |s| pressed(app, s, key, tx);
         let step = is(Shortcut::SubtabNext) as isize - is(Shortcut::SubtabPrev) as isize;
         step != 0 && view::step(app, step)
@@ -90,6 +96,7 @@ fn leaving(app: &App) -> El {
         let state = state(app);
         state.views.retain(|id, v| *id == on || v.shown);
         state.panels.retain(|id, _| *id == on);
+        state.derived.keep(|id| id == on || state.views.contains_key(id));
         let views: Vec<_> = state.views.keys().cloned().collect();
         state.reads.keep(|id| id == on || views.iter().any(|v| v == id));
     })

@@ -196,6 +196,8 @@ pub struct FileRead {
     pub versions: Option<Rc<FileVersions>>,
     pub error: Option<String>,
     pub diff: Option<DiffState>,
+    /// Tells this diff from every other one drawn: see `panel::diff_view`.
+    pub made: u64,
     issued: u64,
 }
 
@@ -283,6 +285,12 @@ impl Reads {
         if slots.contains(&Slot::Panel) {
             self.older.remove(id);
         }
+    }
+
+    /// Lets go of the panel's files that its list no longer has.
+    pub fn keep_files(&mut self, id: &str, paths: &[String]) {
+        self.files
+            .retain(|(of, path), _| of != id || path.as_ref().is_none_or(|p| paths.contains(p)));
     }
 
     /// Lets go of every session but those `keep` answers for.
@@ -416,7 +424,7 @@ pub fn read_range(app: &mut App, id: &str, slot: Slot) {
 pub fn sync_file(app: &mut App, spot: Spot, want: FileWant) {
     let key = want.key();
     let reads = &mut state(app).reads;
-    let token = reads.next();
+    let (token, made) = (reads.next(), reads.next());
     let held = find(&reads.versions, &key);
     let file = reads.files.entry(spot.clone()).or_default();
     if file.key != key {
@@ -432,7 +440,7 @@ pub fn sync_file(app: &mut App, spot: Spot, want: FileWant) {
     }
     if held.is_some() || file.versions.is_some() {
         file.versions = held.or(file.versions.take());
-        return build(file, &want);
+        return build(file, &want, made);
     }
     let args = json!({
         "cwd": want.cwd, "base": want.base, "head": want.head,
@@ -440,6 +448,7 @@ pub fn sync_file(app: &mut App, spot: Spot, want: FileWant) {
     });
     app.call("file_change", args, move |app, reply, _| {
         let reads = &mut state(app).reads;
+        let made = reads.next();
         let landed = parse::<FileVersions>(reply).map(Rc::new);
         if let Ok(versions) = &landed {
             reads.remember_versions(key, versions.clone());
@@ -450,7 +459,7 @@ pub fn sync_file(app: &mut App, spot: Spot, want: FileWant) {
         match landed {
             Ok(versions) => {
                 file.versions = Some(versions);
-                build(file, &want);
+                build(file, &want, made);
             }
             Err(e) => file.error = Some(e),
         }
@@ -465,11 +474,14 @@ pub fn close_file(app: &mut App, spot: &Spot) {
     }
 }
 
-fn build(file: &mut FileRead, want: &FileWant) {
+fn build(file: &mut FileRead, want: &FileWant, made: u64) {
     let Some(versions) = file.versions.clone().filter(|v| v.unreadable.is_none()) else {
         return;
     };
     let side = |text: &Option<String>| text.clone().unwrap_or_default();
+    if file.diff.is_none() {
+        file.made = made;
+    }
     let diff = file
         .diff
         .get_or_insert_with(|| diff::state(&want.path, &side(&versions.old_text), &side(&versions.new_text)));
