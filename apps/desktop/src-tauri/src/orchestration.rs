@@ -1264,6 +1264,14 @@ pub(crate) mod elsewhere {
         status.get("branch")?.as_str().map(str::to_string)
     }
 
+    /// What deleting `session_id`'s worktree on machine `id` would cost, or
+    /// `None` where it does not say.
+    pub async fn worktree_cost(id: &str, session_id: &str) -> Option<crate::git::WorktreeDisposition> {
+        let saved = machines::on(id).await.ok()?;
+        let cost = machines::call(&saved, "worktree_disposition", json!({ "sessionId": session_id }));
+        serde_json::from_value(tokio::time::timeout(machines::SWEEP, cost).await.ok()?.ok()?).ok()
+    }
+
     /// The open pull request on `branch` of `project` on machine `id`: number
     /// and URL, read through that machine's own `gh` and checkout.
     pub async fn open_pr(id: &str, project: &str, branch: &str) -> Result<Option<(u64, String)>> {
@@ -2589,8 +2597,9 @@ async fn attach_brief(item: &SessionIndexItem, working: bool) -> Result<String> 
 }
 
 /// Settles task `id` once the reader merged its PR on `head`, here or on the
-/// machine holding it, and deletes its worktree: the merge landed the work, so
-/// what the tree still holds is leftover. A task moved off `head` holds work
+/// machine holding it, and deletes its worktree where nothing unsaved is in it.
+/// Nobody can be asked from here, so a tree that holds some, or that git cannot
+/// read, stays with the settled task. A task moved off `head` holds work
 /// the merge did not land and is left be; a task mid-turn is refused by the
 /// settle itself. A task whose machine does not answer is left for the bot,
 /// since its branch cannot be read.
@@ -2628,10 +2637,20 @@ pub async fn settle_merged(id: &str, head: &str, app: &Sink) -> Result<()> {
     if row.archived || branch.as_deref() != Some(head) {
         return Ok(());
     }
+    let spare = owns_worktree(&row) && {
+        let cost = match &machine {
+            None => crate::session::worktree_cost(&row).await.ok(),
+            #[cfg(any(feature = "serve", feature = "desktop"))]
+            Some(machine) => elsewhere::worktree_cost(machine, id).await,
+            #[cfg(not(any(feature = "serve", feature = "desktop")))]
+            Some(_) => None,
+        };
+        cost.is_some_and(|cost| !cost.holds_work())
+    };
     let settle = dray_proto::SettleSession {
         session_id: id.to_string(),
         settled: true,
-        delete_worktree: row.worktree_name.is_some() && !row.worktree_removed,
+        delete_worktree: spare,
         from_session_id: None,
     };
     let response = match machine {

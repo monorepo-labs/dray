@@ -249,12 +249,17 @@ async fn git_count(cwd: &str, args: &[&str]) -> Option<u32> {
 /// change, as in [`is_clean`]: neither `claude -w` nor Dray writes an ignore
 /// rule for them, so a repo without one read one file dirty for good.
 async fn dirty_count(cwd: &str) -> u32 {
-    count_dirty(cwd, &[]).await
+    count_dirty(cwd, &[]).await.unwrap_or(0)
 }
 
-async fn count_dirty(cwd: &str, flags: &[&str]) -> u32 {
+async fn count_dirty(cwd: &str, flags: &[&str]) -> Option<u32> {
+    status(cwd, flags).await.map(|s| count_changes(&s))
+}
+
+/// `git status --porcelain` with `flags`, over everything but our own worktrees.
+async fn status(cwd: &str, flags: &[&str]) -> Option<String> {
     let args = [&["status", "--porcelain"], flags, &["--", ":/", ":(exclude,top).claude/worktrees"]].concat();
-    git(cwd, &args).await.map_or(0, |s| count_changes(&s))
+    git(cwd, &args).await
 }
 
 /// Local branches, the current one, and whether the tree is dirty.
@@ -1596,7 +1601,7 @@ pub async fn work_status(cwd: &str) -> WorkStatus {
 
 /// What removing this worktree would cost, read once so the dialog and the
 /// removal agree about what is in the way.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeDisposition {
@@ -1605,8 +1610,13 @@ pub struct WorktreeDisposition {
     /// straight to relocating the session, so a half-dead tree tidies itself
     /// up rather than asking a question about a directory nobody can see.
     pub exists: bool,
-    /// `git status --porcelain` lines: modified, staged, and untracked alike.
+    /// Files the removal takes that no commit holds: `git status --porcelain`
+    /// lines, plus `ignored_files`. Never 0 while `unchecked`: the phones and
+    /// older apps read these two counts alone, and delete on a pair of zeros.
     pub changed_files: u32,
+    /// How many of `changed_files` git ignores. Counted by [`ignored_files`].
+    #[serde(default)]
+    pub ignored_files: u32,
     /// Commits **only this branch holds** — reachable from its HEAD and from
     /// no other branch, remote or tag. That is the question the reader is
     /// actually asking, since a commit some other ref also holds survives the
@@ -1620,7 +1630,16 @@ pub struct WorktreeDisposition {
     /// A squash-merged PR still counts, since its commits are genuinely on no
     /// other ref whatever landed on `main`. The CLI's own exit prompt has the
     /// same blind spot; it over-warns, which is the safe direction.
+    ///
+    /// `submodule_commits` are in here too.
     pub unpushed_commits: u32,
+    /// How many of `unpushed_commits` sit in a submodule, whose repository is
+    /// the worktree's own and goes with it.
+    #[serde(default)]
+    pub submodule_commits: u32,
+    /// Git could not say what the tree holds, so the counts mean nothing.
+    #[serde(default)]
+    pub unchecked: bool,
     /// The reason string on git's own lock, when one is held by a **live**
     /// process. `None` covers both the unlocked tree and the far commoner
     /// case of a lock left behind by a session that has since exited.
@@ -1700,9 +1719,27 @@ fn is_managed_worktree(project_path: &Path, worktree_path: &Path) -> bool {
         && worktree_path.file_name().is_some()
 }
 
-/// How many commits `rev` holds that no remote, tag or branch but `branch` does.
-/// Zero where git cannot say. A detached HEAD has no branch to leave out.
-async fn commits_only_on(cwd: &str, rev: &str, branch: Option<&str>) -> u32 {
+impl WorktreeDisposition {
+    /// Whether deleting the tree takes anything, or might.
+    pub fn holds_work(&self) -> bool {
+        self.exists && (self.unchecked || self.changed_files > 0 || self.unpushed_commits > 0)
+    }
+
+    /// Adds another tree that goes with this one.
+    pub fn add(&mut self, tree: WorktreeDisposition) {
+        self.exists |= tree.exists;
+        self.changed_files += tree.changed_files;
+        self.ignored_files += tree.ignored_files;
+        self.unpushed_commits += tree.unpushed_commits;
+        self.submodule_commits += tree.submodule_commits;
+        self.unchecked |= tree.unchecked;
+        self.locked_by = self.locked_by.take().or(tree.locked_by);
+    }
+}
+
+/// How many commits `rev` holds that no remote, tag or branch but `branch` does,
+/// or `None` where git cannot say. A detached HEAD has no branch to leave out.
+async fn commits_only_on(cwd: &str, rev: &str, branch: Option<&str>) -> Option<u32> {
     // `--exclude` applies to the *next* ref-enumerating option only, so this
     // drops the one branch from `--branches` while `--remotes` and `--tags`
     // stay whole — which is what lets a pushed branch read as safe. The glob is
@@ -1711,44 +1748,138 @@ async fn commits_only_on(cwd: &str, rev: &str, branch: Option<&str>) -> u32 {
     let exclude = branch.map(|b| format!("--exclude={b}"));
     let mut args = vec!["rev-list", "--count", rev, "--not"];
     args.extend(exclude.as_deref());
-    // `--` or a file named `HEAD` in the tree makes the rev ambiguous, git
-    // dies, and the count reads zero: nothing at risk.
+    // `--` or a file named `HEAD` in the tree makes the rev ambiguous and git
+    // dies.
     args.extend(["--branches", "--remotes", "--tags", "--"]);
-    git_count(cwd, &args).await.unwrap_or(0)
+    match (git_count(cwd, &args).await, branch) {
+        (None, Some(branch)) if never_was(cwd, branch).await => Some(0),
+        (counted, _) => counted,
+    }
+}
+
+/// Whether `branch` is simply not there: renamed, deleted, or without a commit
+/// yet. Git skips a damaged one the same way, but that one still has its reflog.
+async fn never_was(cwd: &str, branch: &str) -> bool {
+    let name = format!("refs/heads/{branch}");
+    git(cwd, &["for-each-ref", "--format=%(refname)", &name]).await.is_some_and(|found| found.trim().is_empty())
+        && git(cwd, &["reflog", "exists", &name]).await.is_none()
 }
 
 /// Reads a worktree's state without changing anything.
 ///
-/// Infallible like [`work_status`]: every question here has an honest answer
-/// for a directory that is missing or isn't a repo, and none of them is
-/// something the reader could act on as an error.
+/// Infallible: a directory that is missing has an honest answer, and one git
+/// cannot read answers `unchecked`, never a count.
 pub async fn worktree_disposition(worktree_path: &str, project_path: &str) -> WorktreeDisposition {
-    if !Path::new(worktree_path).is_dir() {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    let gone = match fs::metadata(worktree_path).await {
+        Ok(found) => !found.is_dir(),
+        Err(e) => matches!(e.kind(), NotFound | NotADirectory),
+    };
+    if gone {
         return WorktreeDisposition::default();
     }
 
+    let mut cost = count_unsaved(worktree_path, project_path)
+        .await
+        .unwrap_or(WorktreeDisposition { changed_files: 1, unchecked: true, ..Default::default() });
+    cost.exists = true;
+    cost.locked_by = live_lock(worktree_path, project_path).await;
+    cost
+}
+
+/// What the tree holds that nothing else does, or `None` where git cannot say.
+async fn count_unsaved(worktree_path: &str, project_path: &str) -> Option<WorktreeDisposition> {
+    // A tree that lost its `.git` file sits inside the project's own checkout,
+    // which git would answer for instead.
+    let top = git_line(worktree_path, &["rev-parse", "--show-toplevel"]).await?;
+    if fs::canonicalize(top).await.ok()? != fs::canonicalize(worktree_path).await.ok()? {
+        return None;
+    }
+
     // `status.showUntrackedFiles=no` hides new files the removal deletes, and
-    // `all` counts more than the default does.
-    let (shown, normal) =
-        tokio::join!(dirty_count(worktree_path), count_dirty(worktree_path, &["--untracked-files=normal"]));
-    let changed_files = shown.max(normal);
+    // `all` counts more than the default does. A submodule can hide its own
+    // changes the same way.
+    let flags = ["--ignore-submodules=none", "--untracked-files=normal"];
+    let (shown, normal) = tokio::join!(count_dirty(worktree_path, &flags[..1]), count_dirty(worktree_path, &flags));
+    let changed = shown?.max(normal?);
+    let mut ignored_files = ignored_files(Path::new(worktree_path), Path::new(project_path)).await?;
 
     let current = current_branch(worktree_path).await;
-    let mut unpushed_commits = commits_only_on(worktree_path, "HEAD", current.as_deref()).await;
+    let mut commits = commits_only_on(worktree_path, "HEAD", current.as_deref()).await?;
     // The removal deletes the tree's own branch, which a switch to another one
     // or a rebase stopped partway leaves behind with the commits still on it.
     // Never counted twice: the count above leaves out whatever this branch holds.
     let own = Path::new(worktree_path).file_name().and_then(|n| n.to_str()).map(worktree_branch);
     if let Some(own) = own.filter(|own| current.as_ref() != Some(own)) {
-        unpushed_commits += commits_only_on(worktree_path, &format!("refs/heads/{own}"), Some(&own)).await;
+        commits += commits_only_on(worktree_path, &format!("refs/heads/{own}"), Some(&own)).await?;
     }
 
-    WorktreeDisposition {
-        exists: true,
-        changed_files,
-        unpushed_commits,
-        locked_by: live_lock(worktree_path, project_path).await,
+    let mut submodule_commits = 0;
+    for sub in submodules(Path::new(worktree_path)).await? {
+        let at = Path::new(worktree_path).join(&sub);
+        ignored_files += self::ignored_files(&at, &Path::new(project_path).join(&sub)).await?;
+        let at = at.to_str()?;
+        submodule_commits +=
+            git_count(at, &["rev-list", "--count", "HEAD", "--branches", "--not", "--remotes", "--tags", "--"]).await?;
+        submodule_commits += count_changes(&git(at, &["stash", "list"]).await?);
     }
+
+    Some(WorktreeDisposition {
+        changed_files: changed + ignored_files,
+        ignored_files,
+        unpushed_commits: commits + submodule_commits,
+        submodule_commits,
+        ..Default::default()
+    })
+}
+
+/// Ignored files in `tree` worth naming before it goes, or `None` where git
+/// cannot say. One rule stands for "not build output or installed packages":
+/// a file counts unless a folder it sits in is ignored whole, as `node_modules`
+/// and `target` are. A copy `project` holds too, such as the `.env` Claude Code
+/// carries into a new worktree, is not lost with the tree, nor is what a link
+/// points at.
+async fn ignored_files(tree: &Path, project: &Path) -> Option<u32> {
+    let flags = ["-z", "--no-renames", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=all"];
+    let raw = status(tree.to_str()?, &flags).await?;
+    let mut count = 0;
+    for path in raw.split('\0').filter_map(|l| l.strip_prefix("!! ")).filter(|p| !p.ends_with('/')) {
+        let ours = tree.join(path);
+        let link = fs::symlink_metadata(&ours).await.is_ok_and(|m| m.is_symlink());
+        if !link && !same_file(&ours, &project.join(path)).await {
+            count += 1;
+        }
+    }
+    Some(count)
+}
+
+/// Whether both files are there with the same contents.
+async fn same_file(a: &Path, b: &Path) -> bool {
+    let (Ok(one), Ok(two)) = tokio::join!(fs::metadata(a), fs::metadata(b)) else { return false };
+    if one.len() != two.len() || !two.is_file() {
+        return false;
+    }
+    matches!(tokio::join!(fs::read(a), fs::read(b)), (Ok(one), Ok(two)) if one == two)
+}
+
+/// Every submodule checked out under `tree`, nested ones too, as paths from it.
+/// Read off the index: `git submodule foreach` refuses one `.gitmodules` lacks.
+async fn submodules(tree: &Path) -> Option<Vec<PathBuf>> {
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut next = Some(PathBuf::new());
+    let mut read = 0;
+    while let Some(at) = next {
+        let raw = git(tree.join(&at).to_str()?, &["ls-files", "--stage", "-z"]).await?;
+        for (_, path) in raw.split('\0').filter(|e| e.starts_with("160000 ")).filter_map(|e| e.split_once('\t')) {
+            let sub = at.join(path);
+            if !found.contains(&sub) && tree.join(&sub).join(".git").exists() {
+                found.push(sub);
+            }
+        }
+        next = found.get(read).cloned();
+        read += 1;
+    }
+    Some(found)
 }
 
 /// The reason on a worktree's lock, where the process that took it is still
@@ -3446,6 +3577,137 @@ pub(crate) mod tests {
         assert_eq!(worktree_disposition(path.to_str().unwrap(), at).await.changed_files, 2, "beside a change git shows");
 
         fs::remove_dir_all(&dir).await.ok();
+    }
+
+    /// An ignored file counts unless a folder it sits in is ignored whole, the
+    /// project holds the same one, or it is a link.
+    #[tokio::test]
+    async fn counts_ignored_files_but_not_ignored_folders() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        fs::write(dir.join(".gitignore"), ".env*\nnode_modules\n/target/\n").await.unwrap();
+        run(at, &["add", "-A"]).await.unwrap();
+        run(at, &["commit", "-qm", "ignore"]).await.unwrap();
+        let path = scratch_worktree(&dir, "ignored", None).await;
+        let tree = path.to_str().unwrap();
+        for folder in ["node_modules/pkg", "target/debug", "web/node_modules"] {
+            fs::create_dir_all(path.join(folder)).await.unwrap();
+            fs::write(path.join(folder).join(".env"), "x\n").await.unwrap();
+        }
+        let ignored = |cost: WorktreeDisposition| (cost.ignored_files, cost.changed_files);
+        assert_eq!(ignored(worktree_disposition(tree, at).await), (0, 0), "packages and build output");
+
+        fs::write(path.join(".env"), "KEY=1\n").await.unwrap();
+        assert_eq!(ignored(worktree_disposition(tree, at).await), (1, 1));
+        fs::write(path.join("web/.env.local"), "KEY=2\n").await.unwrap();
+        fs::write(path.join("new.txt"), "x\n").await.unwrap();
+        assert_eq!(ignored(worktree_disposition(tree, at).await), (2, 3), "in a folder of nothing else, beside a new file");
+
+        fs::write(dir.join(".env"), "KEY=1\n").await.unwrap();
+        assert_eq!(ignored(worktree_disposition(tree, at).await), (1, 2), "the project holds the same one");
+        fs::write(dir.join(".env"), "KEY=9\n").await.unwrap();
+        assert_eq!(ignored(worktree_disposition(tree, at).await), (2, 3), "the project's differs");
+
+        #[cfg(unix)]
+        {
+            fs::remove_file(path.join(".env")).await.unwrap();
+            std::os::unix::fs::symlink(dir.join(".env"), path.join(".env")).unwrap();
+            assert_eq!(ignored(worktree_disposition(tree, at).await), (1, 2), "a link");
+        }
+
+        fs::remove_dir_all(&dir).await.ok();
+    }
+
+    /// A worktree's submodules are clones of its own, so what only they hold
+    /// goes with it.
+    #[tokio::test]
+    async fn counts_what_only_a_submodule_holds() {
+        let inner = scratch_repo().await;
+        let lib_repo = scratch_repo().await;
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        let add = |from: &PathBuf, to| {
+            ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", from.to_str().unwrap(), to].map(str::to_string)
+        };
+        for (repo, from, to) in [(&lib_repo, &inner, "deep"), (&dir, &lib_repo, "lib")] {
+            let repo = repo.to_str().unwrap();
+            run(repo, &add(from, to).each_ref().map(|a| a.as_str())).await.unwrap();
+            run(repo, &["commit", "-qm", "submodule"]).await.unwrap();
+        }
+        let path = scratch_worktree(&dir, "subs", None).await;
+        let tree = path.to_str().unwrap();
+        assert!(!worktree_disposition(tree, at).await.holds_work(), "not checked out");
+        run(tree, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--init", "--recursive"]).await.unwrap();
+        assert!(!worktree_disposition(tree, at).await.holds_work(), "just checked out");
+
+        let commits = |cost: WorktreeDisposition| (cost.submodule_commits, cost.unpushed_commits);
+        for (sub, held) in [("lib", 1), ("lib/deep", 2)] {
+            let sub = path.join(sub);
+            let sub = sub.to_str().unwrap();
+            run(sub, &["config", "user.email", "t@example.com"]).await.unwrap();
+            run(sub, &["config", "user.name", "Test"]).await.unwrap();
+            run(sub, &["commit", "-q", "--allow-empty", "-m", "only here"]).await.unwrap();
+            assert_eq!(commits(worktree_disposition(tree, at).await), (held, held));
+        }
+        let lib = path.join("lib");
+        let lib = lib.to_str().unwrap();
+        run(lib, &["update-ref", "refs/remotes/origin/pushed", "HEAD"]).await.unwrap();
+        assert_eq!(commits(worktree_disposition(tree, at).await), (1, 1), "a pushed one is safe");
+
+        fs::write(path.join("lib/keep.txt"), "stashed\n").await.unwrap();
+        run(lib, &["stash", "-q"]).await.unwrap();
+        assert_eq!(commits(worktree_disposition(tree, at).await), (2, 2), "its stash is its own");
+
+        fs::write(path.join("lib/.git"), "gitdir: /nowhere\n").await.unwrap();
+        assert!(worktree_disposition(tree, at).await.unchecked, "a submodule git cannot read");
+
+        for dir in [&dir, &lib_repo, &inner] {
+            fs::remove_dir_all(dir).await.ok();
+        }
+    }
+
+    /// A tree git cannot read is never a tree holding nothing, not even to a
+    /// phone that reads the two counts alone.
+    #[tokio::test]
+    async fn a_tree_git_cannot_read_is_unchecked() {
+        let dir = scratch_repo().await;
+        let at = dir.to_str().unwrap();
+        for (name, git_file) in [("lost", None), ("astray", Some("gitdir: /nowhere\n"))] {
+            let path = scratch_worktree(&dir, name, None).await;
+            assert!(!worktree_disposition(path.to_str().unwrap(), at).await.holds_work());
+            match git_file {
+                Some(text) => fs::write(path.join(".git"), text).await.unwrap(),
+                None => fs::remove_file(path.join(".git")).await.unwrap(),
+            }
+            let cost = worktree_disposition(path.to_str().unwrap(), at).await;
+            assert!(cost.exists && cost.unchecked && cost.holds_work(), "{name}: {cost:?}");
+            assert_ne!(cost.changed_files, 0, "{name}");
+        }
+
+        let path = scratch_worktree(&dir, "gone", None).await;
+        run(path.to_str().unwrap(), &["branch", "-qm", "renamed"]).await.unwrap();
+        assert!(!worktree_disposition(path.to_str().unwrap(), at).await.unchecked, "a renamed branch is no damage");
+        run(path.to_str().unwrap(), &["switch", "-q", "--orphan", "empty"]).await.unwrap();
+        assert!(!worktree_disposition(path.to_str().unwrap(), at).await.unchecked, "nor one with no commit yet");
+
+        // Last: git refuses every count in a repo with a damaged branch.
+        let path = scratch_worktree(&dir, "damaged", None).await;
+        run(path.to_str().unwrap(), &["switch", "-qc", "other"]).await.unwrap();
+        fs::write(dir.join(".git/refs/heads/worktree-damaged"), "\0\0\0").await.unwrap();
+        assert!(worktree_disposition(path.to_str().unwrap(), at).await.unchecked, "a damaged branch");
+
+        fs::remove_dir_all(&dir).await.ok();
+    }
+
+    /// Another machine's answer: one from before these counts reads as it was,
+    /// and one naming no count is refused rather than read as zero.
+    #[test]
+    fn an_older_servers_cost_still_reads() {
+        let read = |raw: &str| serde_json::from_str::<WorktreeDisposition>(raw);
+        let cost = |files| read(&format!(r#"{{"exists":true,"changedFiles":{files},"unpushedCommits":0,"lockedBy":null}}"#));
+        assert!(!cost("0").unwrap().holds_work());
+        assert!(cost("2").unwrap().holds_work());
+        read(r#"{"exists":true,"changedFiles":0}"#).unwrap_err();
     }
 
     #[tokio::test]

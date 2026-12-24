@@ -1,3 +1,5 @@
+import { useState } from "react";
+
 import {
   AlertDialog,
   AlertDialogAction,
@@ -8,7 +10,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { worktreeCost } from "@/lib/worktree";
+import { holdsWork, worktreeCost } from "@/lib/worktree";
 import type { WorktreeDisposition } from "@/types/events";
 
 export type WorktreePrompt = {
@@ -19,7 +21,8 @@ export type WorktreePrompt = {
 
 /// Confirms a deletion the reader asked for.
 ///
-/// Only the settled bar's own button opens this. Settling raises a notice
+/// The settled bar's own button opens this, and so does a merge that would
+/// delete a tree holding unsaved work. Settling raises a notice
 /// instead, and the split is the difference between the two moments: there the
 /// reader was settling a task and is being *offered* something, so the safe
 /// answer has to be the one that costs no clicks; here they pressed "Delete
@@ -50,7 +53,7 @@ export type WorktreePrompt = {
 /// a `worktree-failed` card, because by then the reader has been told it worked
 /// and has to be told otherwise.
 export default function WorktreeDialog({
-  prompt,
+  prompt: asked,
   onConfirm,
   onClose,
 }: {
@@ -62,15 +65,24 @@ export default function WorktreeDialog({
   // Held for the fade: Radix keeps `Content` mounted while it closes, and the
   // prompt is already null by then — without this the text swaps to the empty
   // state for the frame the eye is still on.
+  const [last, setLast] = useState(asked);
+  if (asked && asked !== last) setLast(asked);
+  const prompt = asked ?? last;
   const cost = prompt && worktreeCost(prompt.disposition);
 
   return (
-    <AlertDialog open={prompt !== null} onOpenChange={(next) => !next && onClose()}>
+    <AlertDialog open={asked !== null} onOpenChange={(next) => !next && onClose()}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>Delete this worktree?</AlertDialogTitle>
           <AlertDialogDescription>
-            {cost ? (
+            {prompt?.disposition.unchecked ? (
+              <>
+                <span className="text-destructive">Couldn't check for unsaved work.</span> Deletes{" "}
+                <span className="font-medium text-foreground">{prompt.worktreeName}</span> and its
+                branch. The task and everything it said stay.
+              </>
+            ) : cost ? (
               <>
                 <span className="text-destructive">{cost}</span> will be deleted with{" "}
                 <span className="font-medium text-foreground">{prompt?.worktreeName}</span> and its
@@ -98,7 +110,7 @@ export default function WorktreeDialog({
             // up for the git work and is now exactly what is wanted.
             onClick={() => prompt && onConfirm(prompt.sessionId)}
           >
-            {cost ? "Delete anyway" : "Delete worktree"}
+            {prompt && holdsWork(prompt.disposition) ? "Delete anyway" : "Delete worktree"}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

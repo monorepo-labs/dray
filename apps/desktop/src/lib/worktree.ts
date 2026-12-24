@@ -1,5 +1,20 @@
 import type { WorktreeDisposition } from "@/types/events";
 
+/// Whether deleting the tree takes anything, or git couldn't say.
+export const holdsWork = (disposition: WorktreeDisposition) =>
+  !!disposition.unchecked || worktreeCost(disposition) !== null;
+
+/// What a tree whose server never answered is drawn as.
+export const UNCHECKED: WorktreeDisposition = {
+  exists: true,
+  changedFiles: 1,
+  ignoredFiles: 0,
+  unpushedCommits: 0,
+  submoduleCommits: 0,
+  unchecked: true,
+  lockedBy: null,
+};
+
 /// Names what deleting a worktree would take, in the order it would be missed.
 ///
 /// `null` for a tree holding nothing — which is also the signal that no warning
@@ -11,22 +26,26 @@ import type { WorktreeDisposition } from "@/types/events";
 /// cannot describe it differently. Commits are named "on no other branch"
 /// rather than "unpushed": the count is of commits no other ref holds, so a
 /// pushed *or* locally-merged branch reads as costing nothing.
+///
+/// Means nothing on an `unchecked` tree, whose counts are not real. A server
+/// from before ignored files and submodules were counted sends neither.
 export function worktreeCost({
   changedFiles,
+  ignoredFiles = 0,
   unpushedCommits,
+  submoduleCommits = 0,
 }: WorktreeDisposition): string | null {
-  const parts: string[] = [];
+  const counted = (n: number, one: string, rest = "") => (n > 0 ? [`${n} ${one}${n === 1 ? "" : "s"}${rest}`] : []);
+  const parts = [
+    ...counted(changedFiles - ignoredFiles, "uncommitted file"),
+    ...counted(ignoredFiles, "ignored file"),
+    ...counted(unpushedCommits - submoduleCommits, "commit", " on no other branch"),
+    ...counted(submoduleCommits, "commit", " only in a submodule"),
+  ];
+  const last = parts.pop();
 
-  if (changedFiles > 0) {
-    parts.push(`${changedFiles} uncommitted ${changedFiles === 1 ? "file" : "files"}`);
-  }
-  if (unpushedCommits > 0) {
-    parts.push(
-      `${unpushedCommits} ${unpushedCommits === 1 ? "commit" : "commits"} on no other branch`,
-    );
-  }
-
-  return parts.length > 0 ? parts.join(" and ") : null;
+  if (!last) return null;
+  return parts.length > 0 ? `${parts.join(", ")} and ${last}` : last;
 }
 
 /// The line under "Delete worktree?" on the notice.
@@ -39,6 +58,7 @@ export function worktreeCost({
 /// reader is deciding in fifteen seconds and "some changes" is not a decision
 /// they can make.
 export function worktreeNoticeDetail(disposition: WorktreeDisposition): string {
+  if (disposition.unchecked) return "Couldn't check for unsaved work. The chat stays either way.";
   const cost = worktreeCost(disposition);
 
   return cost

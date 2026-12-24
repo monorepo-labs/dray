@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { worktreeCost, worktreeNoticeDetail } from "@/lib/worktree";
+import { holdsWork, UNCHECKED, worktreeCost, worktreeNoticeDetail } from "@/lib/worktree";
 
-const tree = (changedFiles: number, unpushedCommits: number) => ({
+const tree = (changedFiles: number, unpushedCommits: number, ignoredFiles = 0, submoduleCommits = 0) => ({
   exists: true,
   changedFiles,
+  ignoredFiles,
   unpushedCommits,
+  submoduleCommits,
+  unchecked: false,
   lockedBy: null,
 });
 
@@ -24,6 +27,29 @@ describe("worktreeCost", () => {
 
   it("reads as English at one of each", () => {
     expect(worktreeCost(tree(1, 1))).toBe("1 uncommitted file and 1 commit on no other branch");
+  });
+});
+
+describe("what git keeps to itself", () => {
+  it("names ignored files and submodule commits apart from the rest", () => {
+    expect(worktreeCost(tree(1, 0, 1))).toBe("1 ignored file");
+    expect(worktreeCost(tree(0, 2, 0, 2))).toBe("2 commits only in a submodule");
+    expect(worktreeCost(tree(3, 3, 2, 1))).toBe(
+      "1 uncommitted file, 2 ignored files, 2 commits on no other branch and 1 commit only in a submodule",
+    );
+  });
+
+  // A remote server from before these counts sends neither.
+  it("reads an older server's counts as they were", () => {
+    const { ignoredFiles: _, submoduleCommits: __, unchecked: ___, ...older } = tree(2, 1);
+    expect(worktreeCost(older as ReturnType<typeof tree>)).toBe("2 uncommitted files and 1 commit on no other branch");
+    expect(holdsWork(older as ReturnType<typeof tree>)).toBe(true);
+  });
+
+  it("never calls a tree git couldn't read empty", () => {
+    expect(holdsWork(tree(0, 0))).toBe(false);
+    expect(holdsWork({ ...tree(0, 0), unchecked: true })).toBe(true);
+    expect(worktreeNoticeDetail(UNCHECKED)).toBe("Couldn't check for unsaved work. The chat stays either way.");
   });
 });
 

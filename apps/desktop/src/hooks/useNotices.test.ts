@@ -4,6 +4,7 @@ import {
   ANSWERED_BY_OPENING,
   dismissNotice,
   getNotices,
+  markNoticeDone,
   noticeKey,
   pushNotice,
   type Notice,
@@ -48,6 +49,19 @@ describe("the notice stack", () => {
 
     dismissNotice("a", "completed");
     expect(keys()).toEqual(["a:pr"]);
+  });
+
+  // The card says "Deleted" before git has answered, so a refusal takes it away.
+  it("never leaves Deleted beside a refused delete", () => {
+    pushNotice(notice("a", "worktree"));
+    pushNotice(notice("b", "worktree"));
+    markNoticeDone("a", "worktree");
+    pushNotice(notice("a", "worktree-failed"));
+    expect(keys()).toEqual(["b:worktree", "a:worktree-failed"]);
+    expect(getNotices().some((n) => n.done)).toBe(false);
+
+    pushNotice(notice("a", "worktree"));
+    expect(getNotices().find((n) => n.sessionId === "a" && n.kind === "worktree")?.done).toBeUndefined();
   });
 
   it("dismisses every kind when none is named", () => {

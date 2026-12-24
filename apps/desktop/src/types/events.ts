@@ -4068,9 +4068,15 @@ export type WorktreeDisposition = {
  */
 exists: boolean, 
 /**
- * `git status --porcelain` lines: modified, staged, and untracked alike.
+ * Files the removal takes that no commit holds: `git status --porcelain`
+ * lines, plus `ignored_files`. Never 0 while `unchecked`: the phones and
+ * older apps read these two counts alone, and delete on a pair of zeros.
  */
 changedFiles: number, 
+/**
+ * How many of `changed_files` git ignores. Counted by [`ignored_files`].
+ */
+ignoredFiles: number, 
 /**
  * Commits **only this branch holds** — reachable from its HEAD and from
  * no other branch, remote or tag. That is the question the reader is
@@ -4085,8 +4091,19 @@ changedFiles: number,
  * A squash-merged PR still counts, since its commits are genuinely on no
  * other ref whatever landed on `main`. The CLI's own exit prompt has the
  * same blind spot; it over-warns, which is the safe direction.
+ *
+ * `submodule_commits` are in here too.
  */
 unpushedCommits: number, 
+/**
+ * How many of `unpushed_commits` sit in a submodule, whose repository is
+ * the worktree's own and goes with it.
+ */
+submoduleCommits: number, 
+/**
+ * Git could not say what the tree holds, so the counts mean nothing.
+ */
+unchecked: boolean, 
 /**
  * The reason string on git's own lock, when one is held by a **live**
  * process. `None` covers both the unlocked tree and the far commoner

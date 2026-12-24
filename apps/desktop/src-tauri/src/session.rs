@@ -1070,11 +1070,7 @@ pub async fn worktree_cost(item: &SessionIndexItem) -> Result<git::WorktreeDispo
     }
     for (item, name) in going.iter().filter_map(|i| Some((i, i.worktree_name.as_deref()?))) {
         let path = worktree_path(&item.project_path, name);
-        let tree = git::worktree_disposition(&path, &item.project_path).await;
-        cost.exists |= tree.exists;
-        cost.changed_files += tree.changed_files;
-        cost.unpushed_commits += tree.unpushed_commits;
-        cost.locked_by = cost.locked_by.or(tree.locked_by);
+        cost.add(git::worktree_disposition(&path, &item.project_path).await);
     }
     Ok(cost)
 }
