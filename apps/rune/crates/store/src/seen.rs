@@ -70,7 +70,7 @@ impl Store {
     /// one draws of the rest. A chat just named is caught up by the server. One
     /// from before the command refuses it, and goes on sending everything.
     fn name_open(&mut self) {
-        let open = if self.seen.hidden { Vec::new() } else { self.shown() };
+        let open = self.watched();
         let news: Vec<_> = { self.seen.told.iter() }
             .filter_map(|(server, told)| {
                 let its = open.iter().filter(|id| self.servers.of(id) == server);
@@ -82,6 +82,11 @@ impl Store {
             self.seen.told.insert(server.clone(), Some(its.clone()));
             self.call_server(server, "set_open_chats", json!({ "sessions": its }), |_, _| {});
         }
+    }
+
+    /// [`Store::shown`], and none while the window is out of sight.
+    pub fn watched(&self) -> Vec<String> {
+        if self.seen.hidden { Vec::new() } else { self.shown() }
     }
 
     /// The task that is open.
