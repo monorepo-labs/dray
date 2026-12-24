@@ -7,6 +7,7 @@
 pub mod chat;
 pub mod fixture;
 pub mod order;
+pub mod projects;
 pub mod time;
 
 use std::collections::{HashMap, HashSet};
@@ -73,6 +74,8 @@ pub struct Store {
     pub marks: HashMap<String, HashMap<String, PrMark>>,
     /// Every other machine, by the id its paths carry. The `machines` job fills it.
     pub machines: HashMap<String, Machine>,
+    /// The task the reader marked unread by hand. It stays so under their eyes, until opened again.
+    pub kept_unread: Option<String>,
     /// Moves with anything the sidebar draws.
     pub list_version: u64,
     statuses: HashMap<String, SessionStatus>,
@@ -301,6 +304,13 @@ impl Store {
             self.list_version += 1;
         }
         unread
+    }
+
+    /// Puts the unread mark back, ahead of the server's answer.
+    pub fn mark_unread(&mut self, id: &str) {
+        self.kept_unread = Some(id.into());
+        self.statuses.insert(id.into(), SessionStatus::Completed);
+        self.list_version += 1;
     }
 
     fn agent_event(&mut self, event: AgentEvent) {
