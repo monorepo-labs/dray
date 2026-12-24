@@ -255,13 +255,9 @@ pub enum Action {
     },
     /// Raise the dialog that signs in to a tracker, by its id.
     ConnectTracker(String),
-    /// The Issues page is to read another tracker: `ade.issueTracker`, already set.
-    TrackerPicked(String),
-    /// What the trackers answer may have changed, so nothing read before stands.
-    /// `off` is one just taken off Issues.
-    TrackersMoved {
-        off: Option<String>,
-    },
+    /// `ui-issues` holds a new answer of which trackers there are and who is
+    /// signed in to them.
+    TrackersRead,
     /// A run pressed in the chat, by its spawning call: its tab, or for a shell
     /// its row in the panel.
     OpenRun {
@@ -311,6 +307,11 @@ pub enum Action {
     /// A merge the reader pressed went through.
     Merged,
     Terminal(TermAct),
+    /// Show an issue in a chat's Issue tab without linking it: an issue card's press.
+    ShowIssue {
+        session: String,
+        issue: IssueRef,
+    },
     /// Bring the sign-in gate up over the app (`askSignIn`).
     SignIn,
     /// The reader chose Sign out, so the gate it leads to doesn't say they were signed out.

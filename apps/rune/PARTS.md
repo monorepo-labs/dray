@@ -229,7 +229,7 @@ Files: `components/chat/ImageGallery.tsx` `components/chat/ImageRow.tsx` `compon
 
 `crates/prs` · needs `wire` `store-index` `store-chats` · [cases](port/pulls.md) · 2,082 lines
 
-Pull request data: marks, status, checks, readiness, polling, and the merge button with its counts. Six screens draw it. **Done.** The part is `ui_prs::PrData`, asked through functions in `ui_prs`: `watch` says which checkouts are on screen, `pr_for` answers a row's mark, `show_prs` and `prs` run a panel, `merge_button` and `merge_control` draw the two buttons. `draw` only reads; every ask goes out from a handler. Waiting on others: `wire` names a server per call, `pulls` calls `watch`, and whoever holds the other machines calls `server_back`.
+Pull request data: marks, status, checks, readiness, polling, and the merge button with its counts. Six screens draw it. **Done.** The part is `ui_prs::PrData`, asked through functions in `ui_prs`: `watch` says which checkouts are on screen, `watch_as` the same for one of several screens, `pr_for` answers a row's mark, `show_prs` and `prs` run a panel, `merge_button` and `merge_control` draw the two buttons. `draw` only reads; every ask goes out from a handler. Waiting on others: `wire` names a server per call, `pulls` calls `watch`, and whoever holds the other machines calls `server_back`.
 
 Files: `components/changes/Counts.tsx` `hooks/usePrDetail.ts` `hooks/usePrMarks.ts` `hooks/usePullRequest.ts` `lib/pr.ts` `lib/prSync.ts` `lib/mergeAccess.ts` `lib/repoAccess.ts`
 
@@ -239,9 +239,7 @@ Files: `components/changes/Counts.tsx` `hooks/usePrDetail.ts` `hooks/usePrMarks.
 
 Issue data: trackers, tags, search, states, colours. Five screens draw it. **Done.** `ui_issues::data(app)` is what a view reads; the functions beside it change it from a handler and ask the server. Say what is on screen with `show_page`, `show_task_issues` and `search`, again whenever that moves, and the reads follow. `status_menu`, `priority_menu`, `label_chip` and `state_icon` draw. Tag offsets are bytes, not UTF-16.
 
-From `tracker-settings`: its `src/data.rs` still reads the trackers for itself, and tells this crate with `TrackersMoved` and `TrackerPicked`. Swap it for `ui_issues`: a read needs a callback there ("Adding…" holds until a plugin's fields arrive), and one refused for a signed-out tracker must fill `refused`. Until then both ask to carry GitHub over, once, and the later answer may miss it.
-
-Left: `create_issue` calls an answer it can't read a failure, though the issue was filed; React takes any answer.
+Every answer of who is signed in to what is told with `Action::TrackersRead`, for a part that holds something by it. Whoever adds or removes a plugin calls `ui_issues::trackers_moved`.
 
 Files: `components/IssueLabelChip.tsx` `components/IssueMenus.tsx` `components/IssueStateIcon.tsx` `hooks/useIssues.ts` `hooks/useIssueSearch.ts` `hooks/useIntegrations.ts` `lib/issue.ts` `lib/issueColor.ts` `lib/issuePages.ts` `lib/issueServer.ts` `lib/issueTracker.ts` `lib/refusedTrackers.ts` `lib/trackerPlugins.ts`
 
@@ -595,7 +593,7 @@ Files: `components/PrPanel.tsx`
 
 The issues page, and starting a task from an issue.
 
-From `tracker-settings`: draw `Place::FirstTracker` before any tracker is on the page and `Place::TrackerSwitch` as its name. Take `Action::TrackerPicked(id)`, and `Action::TrackersMoved`, after which nothing read before stands. Raise the sign-in with `Action::ConnectTracker(id)`.
+From `tracker-settings`: draw `Place::FirstTracker` before any tracker is on the page and `Place::TrackerSwitch` as its name. Raise the sign-in with `Action::ConnectTracker(id)`.
 
 Files: `components/IssuesView.tsx` `components/IssueStart.tsx` `lib/issueStart.ts`
 
@@ -723,7 +721,11 @@ Files: `components/chat/BotReply.tsx` `components/chat/Subtasks.tsx` `components
 
 `parts/bot-cards` · needs `prs` `issue-data` `turns` · [cases](port/bot-chat.md) · 918 lines
 
-Merge and issue cards posted in a bot's chat.
+Merge and issue cards posted in a bot's chat, and the loop that posts a merge card once a task's pull request is ready. **Done**, for one server. What a button says to a task's own agent is `ui_base::to_task`, for `bot-tasks` and `sandbox-bases` to share: `App::send_to_task`, `fix_conflicts_prompt`, `base_fix_prompt`, `fix_asks`.
+
+Waiting on others: `tabs` takes `Action::OpenTask`, which opens the task alone until then; `issue-panel` takes `Action::ShowIssue`, which only shows its tab; `icons` has a plugin tracker's mark; `bot-waiting` calls `record_fix_ask` and `prune_fix_asks`, as `useStalledTasks` does; `machines` brings "Can't merge from here", repositories on another server and a settle held for one that is down.
+
+Left: a merge from a card and one from the Tasks tab each tidy the worktree on their own (`removingWorktrees` in React is one set for both), so doing both at once can report a cleanup that worked as failed; the pull request's state icon and `checks_running` are drawn here, in `pulls` and in `bot-tasks`, and belong in `ui_prs`; scrolling a card away drops an open Confirm and a picked method.
 
 Files: `components/chat/MergeCard.tsx` `components/chat/AutoMergeHint.tsx` `components/chat/IssueCard.tsx` `hooks/useAutoMergeCards.ts` `hooks/useFixAsks.ts` `lib/mergeCard.ts` `lib/autoMergeCard.ts` `lib/autoMergeHint.ts` `lib/issueCard.ts` `lib/sendToTask.ts` `lib/baseFix.ts` `lib/fixConflicts.ts`
 
@@ -815,7 +817,7 @@ Files: `components/settings/ServerSetupDialog.tsx` `components/settings/Tailscal
 
 Connecting Linear, GitHub, GitLab and plugins. **Done.** It answers `SettingsTab("integrations")` with its two lists only: `settings` draws that tab's other cards above them. The dialog goes up from `Action::ConnectTracker(id)`, on any page.
 
-Four stand-ins to swap: `src/rows.rs` (the settings card and rows) for `settings-rows`; `src/data.rs` (`useIntegrations`, the trackers half of `issueTracker.ts` and `trackerPlugins.ts`, `refusedTrackers.ts`) for `issue-data`; `src/market.rs`'s listings, install and remove for `plugin-market`, which must share them through a crate; `src/mark.rs` (`TrackerIcon`) for `icons`.
+Three stand-ins to swap: `src/rows.rs` (the settings card and rows) for `settings-rows`; `src/market.rs`'s listings, install and remove for `plugin-market`, which must share them through a crate; `src/mark.rs` (`TrackerIcon`) for `icons`.
 
 From `settings`: answer `Place::SettingsTab("integrations")`; it draws under "Open files with" and Browser.
 
