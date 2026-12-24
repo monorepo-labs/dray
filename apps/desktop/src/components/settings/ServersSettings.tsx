@@ -681,9 +681,10 @@ function SwitchConfirm({
 /// it is not answering.
 function RemoteLine({ server, connected }: { server: ServerId; connected: boolean }) {
   const [remote] = useRemoteAccess(server, connected);
-  if (!connected || !remote?.on) return null;
+  if (!connected || !remote) return null;
+  // Said while off too: a refused turn-on leaves it off.
   if (remote.error) return <span className="text-destructive">{remote.error}</span>;
-  if (remote.address) return null;
+  if (!remote.on || remote.address) return null;
   // What Tailscale still wants is drawn under the row, by `TailnetNeed`.
   if (remote.tailscale && remote.need) return null;
   return (

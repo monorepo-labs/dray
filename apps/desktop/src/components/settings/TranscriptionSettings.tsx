@@ -68,7 +68,7 @@ function ScoreBar({ label, icon, value }: { label: string; icon: ReactNode; valu
 /// Downloaded models are selectable and deletable; the rest offer a download.
 /// The three states are exclusive by construction — a model cannot be
 /// downloading and installed — which is what keeps the row to a single button.
-function ModelRow({
+export function ModelRow({
   model,
   installed,
   selected,
@@ -86,7 +86,7 @@ function ModelRow({
   installed: boolean;
   selected: boolean;
   recommended: boolean;
-  progress?: { received: number; total: number };
+  progress?: { received: number; total: number; error?: string };
   /// The bin has been pressed and the row is waiting to be told twice.
   confirming: boolean;
   onSelect: () => void;
@@ -96,7 +96,7 @@ function ModelRow({
   onDelete: () => void;
   onKeepIt: () => void;
 }) {
-  const downloading = progress !== undefined;
+  const downloading = progress !== undefined && !progress.error;
   const percent = progress ? Math.round((progress.received / progress.total) * 100) : 0;
 
   // Only a downloaded model can be picked, so only then is the row a control.
@@ -117,7 +117,8 @@ function ModelRow({
       onKeyDown={
         pickable
           ? (e) => {
-              if (e.key !== "Enter" && e.key !== " ") return;
+              // A key pressed on a button in the row is that button's.
+              if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
               e.preventDefault();
               onSelect();
             }
@@ -175,6 +176,7 @@ function ModelRow({
             <span>{formatSize(model.sizeBytes)}</span>
           </p>
         )}
+        {progress?.error && <p className="text-xs break-words text-destructive">{progress.error}</p>}
       </div>
 
       {/* Every button here sits inside the row's own click target, so the

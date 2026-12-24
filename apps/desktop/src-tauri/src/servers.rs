@@ -842,7 +842,7 @@ pub async fn start(sink: Sink) {
         let mut list = conns();
         let this_mac = Saved {
             id: LOCAL.into(),
-            name: "This Mac".into(),
+            name: crate::ssh::HERE.into(),
             url: String::new(),
             ssh: None,
             off: false,

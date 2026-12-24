@@ -95,7 +95,7 @@ export default function ThemeSwatches({
 /// Selection follows focus because every group here is cheap to try — trying one
 /// *is* seeing it, which is the case the pattern exists for.
 export function useRovingGroup(count: number, index: number, onPick: (next: number) => void) {
-  const refs = useRef<(HTMLButtonElement | null)[]>([]);
+  const refs = useRef<(HTMLElement | null)[]>([]);
 
   const move = (next: number) => {
     onPick(next);
