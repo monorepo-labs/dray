@@ -8,9 +8,6 @@ use ui_base::kit::At;
 use ui_base::theme::Theme;
 use ui_base::{App, Place, Value, json, snapshot};
 
-const PICTURE: &[u8] = include_bytes!("../fixtures/picture.png");
-const PICTURE_URL: &str = "https://example.com/ada.png";
-
 fn answers() -> Vec<(&'static str, Value)> {
     let held = include_str!("../fixtures/assistants.json");
     vec![
@@ -131,21 +128,6 @@ fn main() {
         ("card-menu-email", |app| {
             as_user(app, json!({ "providers": null }));
             app.open_menu("account/menu", At::Key("account/trigger".into(), Side::Bottom));
-        }),
-        ("card-picture", |app| {
-            as_user(app, json!({ "image": PICTURE_URL }));
-            app.stage((240.0, 220.0), |app| {
-                let look: &Theme = app.look();
-                col()
-                    .w_full()
-                    .h_full()
-                    .px(8.0)
-                    .fill(look.frame())
-                    .children(app.draw(Place::SettingsAccount))
-                    .child(rune::el().on_mount(|app: &mut App, _| {
-                        account::land_picture(app, PICTURE_URL, account::decode(PICTURE));
-                    }))
-            });
         }),
         ("card-long", |app| {
             as_user(

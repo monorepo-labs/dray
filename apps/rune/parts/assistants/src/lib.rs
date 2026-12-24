@@ -15,9 +15,6 @@ use std::time::Duration;
 use rune::{El, Tx};
 use ui_base::{App, Part, Place, Value};
 
-/// A small button's side padding with its 1px border, which the kit leaves out.
-const PAD: f32 = 11.0;
-
 pub struct Assistants;
 
 impl Part for Assistants {

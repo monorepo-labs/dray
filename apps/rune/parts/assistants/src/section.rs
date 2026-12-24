@@ -7,13 +7,13 @@ use std::time::Duration;
 
 use rune::{El, Side, Tx, col, el, icon, row, text};
 use ui_base::icons::{dray, lucide};
-use ui_base::kit::{At, Button, Dialog, Entry, Item, Menu, Size, Variant};
+use ui_base::kit::{At, Button, Dialog, Entry, Item, Menu, Size, Variant, menu_trigger};
 use ui_base::{App, error_text, json, radius, type_};
 use ui_settings_rows::{CancelOrConfirm, CardRow, IconTile, Section, card, prompts};
 
 use crate::model::{Assistant, AssistantServer, Assistants, Reach, mark_of, reach_said, server_label, used_said};
 use crate::roster::{Change, Roster, Ticket};
-use crate::{PAD, account, later, marks};
+use crate::{account, later, marks};
 
 /// How long a copy button says so.
 const COPIED: Duration = Duration::from_millis(1600);
@@ -210,7 +210,6 @@ fn list(app: &App, who: &str, found: &Assistants) -> El {
         .size(Size::Sm)
         .build(look)
         .pl(9.0)
-        .pr(PAD)
         .on_press(|app: &mut App| app.part_mut::<State>().connecting = true);
     let mut lines: Vec<El> = found
         .assistants
@@ -264,7 +263,6 @@ fn sign_out_button(app: &App, id: &str) -> El {
         .variant(Variant::Ghost)
         .size(Size::Sm)
         .build(app.look())
-        .px(PAD)
         .on_press(move |app: &mut App, tx: &mut Tx| {
             app.part_mut::<State>().asking.insert(ask.clone());
             CancelOrConfirm::focus(tx, &focus);
@@ -293,8 +291,7 @@ fn reach_button(app: &App, assistant: &Assistant, servers: &[AssistantServer]) -
     if open {
         reach_menu(app, &key, assistant, servers);
     }
-    let menu = key.clone();
-    Button::new(key)
+    let trigger = Button::new(key.clone())
         .label(reach_said(&assistant.servers, servers))
         .name(format!("Servers for {}", assistant.name))
         .trailing(icon(&lucide::CHEVRON_DOWN, 14.0).color(look.var("--secondary-foreground")))
@@ -302,9 +299,14 @@ fn reach_button(app: &App, assistant: &Assistant, servers: &[AssistantServer]) -
         .size(Size::Sm)
         .menu_open(open)
         .build(look)
-        .pl(PAD)
-        .pr(9.0)
-        .on_press(move |app: &mut App| app.open_menu(menu.clone(), At::Key(menu.clone(), Side::Bottom)))
+        .pr(9.0);
+    menu_trigger(trigger, move |app: &mut App, _: &mut Tx| {
+        if app.menu(&key).is_some() {
+            app.menu = None;
+        } else {
+            app.open_menu(key.clone(), At::Key(key.clone(), Side::Bottom));
+        }
+    })
 }
 
 /// Several are picked in one visit, so a pick leaves the menu open.
@@ -339,14 +341,17 @@ fn reach_menu(app: &App, key: &str, assistant: &Assistant, servers: &[AssistantS
                 next.push(server.id.clone());
             }
             let item = pick(server_label(server, servers), Some(Reach::Only(next)));
-            entries.push(item.ticked(on).into());
+            entries.push(item.checkbox(on).into());
         }
         if !servers.is_empty() {
             entries.push(Entry::Separator);
         }
+        let glyph = icon(&lucide::EXTERNAL_LINK, 14.0)
+            .color(look.c.muted_foreground)
+            .group_color(look.var("--accent-foreground"));
         let missing = Item::new("Don't see a server?")
             .muted()
-            .trailing(&lucide::EXTERNAL_LINK)
+            .trail(glyph)
             .on_select(|_: &mut App, tx: &mut Tx| {
                 if let Err(e) = tx.open_url(prompts::SERVERS_FOR_ASSISTANTS_URL) {
                     log::error!("could not open the docs: {e:?}");
@@ -354,10 +359,19 @@ fn reach_menu(app: &App, key: &str, assistant: &Assistant, servers: &[AssistantS
             });
         entries.push(missing.into());
     }
-    let menu = Menu::new(key, At::Key(key.into(), Side::Bottom), entries)
+    let menu = Menu::new(format!("{key}/menu"), At::Key(key.into(), Side::Bottom), entries)
+        .auto_width()
         .min_width(240.0)
-        .align_end();
-    app.float(|layer| menu.build(look, layer, |app: &mut App, _| app.menu = None));
+        .align_end()
+        .modal(false);
+    let own = key.to_string();
+    // A press on another row's button may have opened that one's menu by now.
+    let close = move |app: &mut App, _: &mut Tx| {
+        if app.menu(&own).is_some() {
+            app.menu = None;
+        }
+    };
+    app.float(|layer| menu.build(look, layer, close));
 }
 
 fn connect_dialog(app: &App, url: &str) {
@@ -405,7 +419,6 @@ fn connect_dialog(app: &App, url: &str) {
         .variant(Variant::Secondary)
         .size(Size::Sm)
         .build(look)
-        .px(PAD)
         .on_press(|_: &mut App, tx: &mut Tx| copy(tx, prompts::CONNECT_ASSISTANT, Copied::Prompt));
     let address = col().w_full().gap(8.0).child(quiet("Custom connector")).child(field);
     app.float(|layer| {

@@ -3,25 +3,23 @@
 
 use std::time::Duration;
 
-use rune::{Cursor, El, ImageCache, Side, SurfaceFit, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Cursor, El, Side, TextStyle, Tx, col, el, icon, row, text};
 use serde::Deserialize;
+use ui_base::faces::pictured;
 use ui_base::icons::{dray, lucide};
-use ui_base::kit::{At, Button, Dialog, Entry, Item, Menu, Size, Variant, focus_ring};
+use ui_base::kit::{At, Button, Dialog, Entry, Item, Menu, Size, Variant, focus_ring, menu_trigger};
 use ui_base::sign_in::gates_sign_in;
 use ui_base::theme::Theme;
 use ui_base::{Action, App, error_text, fade, json, radius, type_};
 
-use crate::{PAD, later, marks, section};
+use crate::{later, marks, section};
 
 /// The servers' own recheck interval with drayhq.com.
 const RECHECK: Duration = Duration::from_secs(60);
-const PICTURE_WAIT: Duration = Duration::from_secs(30);
 const MENU: &str = "account/menu";
 const TRIGGER: &str = "account/trigger";
 /// What copy calls the machine the app runs on.
 const MACHINE: &str = if cfg!(target_os = "macos") { "Mac" } else { "machine" };
-/// The sidebar's 240 less the 8 either side of the card.
-const CARD_WIDTH: f32 = 224.0;
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct User {
@@ -42,15 +40,6 @@ struct Account {
 }
 
 #[derive(Default)]
-enum Picture {
-    #[default]
-    Loading,
-    Ready(rune::Image),
-    /// Drawn as the initials.
-    Failed,
-}
-
-#[derive(Default)]
 pub struct State {
     /// How many of this part's places are on screen. Nothing is read while none is.
     shown: u32,
@@ -59,7 +48,6 @@ pub struct State {
     /// `None` until the server answers, and for one too old to know the command.
     account: Option<Account>,
     linked: bool,
-    picture: Option<(String, Picture)>,
     /// "Sign out of Dray?" is up.
     pub asking: bool,
 }
@@ -80,8 +68,6 @@ pub fn show(app: &mut App) {
         state.visit += 1;
         state.account = None;
         state.linked = false;
-        // One that could not be had is tried again.
-        state.picture.take_if(|(_, picture)| matches!(picture, Picture::Failed));
         read(app, false);
         recheck(app);
     } else if state.account.is_none() {
@@ -145,7 +131,6 @@ fn read_account(app: &mut App, keep: bool) {
                 app.part_mut::<State>().account = None;
             }
         }
-        fetch_picture(app);
         section::follow_account(app);
     });
 }
@@ -162,51 +147,6 @@ fn read_link(app: &mut App, keep: bool) {
             Err(_) => app.part_mut::<State>().linked = false,
         }
     });
-}
-
-/// Reads the account's picture, once per address.
-fn fetch_picture(app: &mut App) {
-    let url = user(app).and_then(|u| u.image.clone()).filter(|url| !url.is_empty());
-    let state = app.part_mut::<State>();
-    if state.picture.as_ref().map(|(held, _)| held) == url.as_ref() {
-        return;
-    }
-    state.picture = url.clone().map(|url| (url, Picture::Loading));
-    let (Some(url), Some(handle)) = (url, app.handle()) else {
-        return;
-    };
-    std::thread::spawn(move || {
-        let bytes = download(&url);
-        if let Err(e) = &bytes {
-            log::debug!("the account's picture: {e}");
-        }
-        let image = bytes.ok().and_then(|bytes| decode(&bytes));
-        handle.update(move |app, _| land_picture(app, &url, image));
-    });
-}
-
-fn download(url: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    runtime.block_on(async {
-        let request = ui_base::dray_core::http().get(url).timeout(PICTURE_WAIT);
-        let reply = request.send().await?.error_for_status()?;
-        Ok(reply.bytes().await?.to_vec())
-    })
-}
-
-/// A picture's bytes as an image, off the UI thread: it waits for the decoder.
-pub fn decode(bytes: &[u8]) -> Option<rune::Image> {
-    let image = ImageCache::new(std::sync::Arc::new(|| {})).load(bytes);
-    image.wait().is_ok().then_some(image)
-}
-
-/// `None` where it could not be had.
-pub fn land_picture(app: &mut App, url: &str, image: Option<rune::Image>) {
-    if let Some((held, picture)) = &mut app.part_mut::<State>().picture
-        && held == url
-    {
-        *picture = image.map_or(Picture::Failed, Picture::Ready);
-    }
 }
 
 /// The card, or the Sign in row signed out. Empty, and out of its column's
@@ -287,32 +227,35 @@ fn signed_in(app: &App, user: &User) -> El {
         ask(app);
     }
     let email = user.email.as_deref().filter(|e| !e.is_empty());
-    line(look, TRIGGER, open)
+    let trigger = line(look, TRIGGER, open)
         .expanded(open)
-        .child(avatar(app, user, 28.0))
+        .child(avatar(look, user, 28.0))
         .child(names(look, &user.name, email))
-        .child(icon(&lucide::CHEVRONS_UP_DOWN, 14.0).color(look.c.muted_foreground))
-        .on_press(|app: &mut App| app.open_menu(MENU, At::Key(TRIGGER.into(), Side::Bottom)))
+        .child(icon(&lucide::CHEVRONS_UP_DOWN, 14.0).color(look.c.muted_foreground));
+    menu_trigger(trigger, |app: &mut App, _| {
+        app.open_menu(MENU, At::Key(TRIGGER.into(), Side::Bottom))
+    })
 }
 
-/// The account's picture, or its initials where there is none or it fails to load.
-fn avatar(app: &App, user: &User, size: f32) -> El {
-    let look = app.look();
-    let disc = row().size(size, size).radius(size / 2.0).a11y_hidden();
-    match state(app).picture.as_ref().map(|(_, picture)| picture) {
-        Some(Picture::Ready(image)) => disc.pixels_fit(image.pixels(), SurfaceFit::Fill),
-        Some(Picture::Loading) => disc,
-        // Geist's ascent less its descent is its cap height, so a line box
-        // centred on the disc centres the capitals.
-        Some(Picture::Failed) | None => disc.center().fill(look.c.muted_foreground).child(
-            text(initials(&user.name))
-                .font(TextStyle {
-                    line_height: size,
-                    ..type_::medium(TextStyle::new(size * 0.4, 400.0))
-                })
-                .color(look.c.background),
-        ),
-    }
+/// The account's picture, over its initials until it loads or where it never does.
+fn avatar(look: &Theme, user: &User, size: f32) -> El {
+    // Geist's ascent less its descent is its cap height, so a line box centred
+    // on the disc centres the capitals.
+    let letters = text(initials(&user.name))
+        .font(TextStyle {
+            line_height: size,
+            ..type_::medium(TextStyle::new(size * 0.4, 400.0))
+        })
+        .color(look.c.background);
+    let disc = row()
+        .size(size, size)
+        .center()
+        .radius(size / 2.0)
+        .a11y_hidden()
+        .fill(look.c.muted_foreground)
+        .child(letters);
+    let url = user.image.as_deref().filter(|url| !url.is_empty());
+    pictured(disc, size, url)
 }
 
 /// First and last name's.
@@ -361,7 +304,7 @@ fn menu(app: &App, user: &User) {
         .child(row().gap(4.0).items_center().children(glyphs))
         .child(said);
     let entries = vec![
-        Entry::Note(how),
+        Entry::El(how.px(6.0).py(4.0)),
         Entry::Separator,
         Item::new("Sign out…")
             .on_select(|app: &mut App, _: &mut Tx| app.part_mut::<State>().asking = true)
@@ -369,7 +312,6 @@ fn menu(app: &App, user: &User) {
     ];
     app.float(|layer| {
         Menu::new(MENU, At::Key(TRIGGER.into(), Side::Bottom), entries)
-            .width(CARD_WIDTH)
             .build(look, layer, |app: &mut App, _| app.menu = None);
     });
 }
@@ -385,15 +327,14 @@ fn ask(app: &App) {
             .label(label)
             .variant(variant)
             .size(Size::Sm)
-            .text_size(type_::UI.size)
+            .font(type_::medium(type_::UI))
             .build(look)
-            .px(PAD)
     };
     let shut = |app: &mut App, _: &mut Tx| app.part_mut::<State>().asking = false;
     let cancel = button("account/keep", "Cancel", Variant::Outline)
         .autofocus()
         .on_press(shut);
-    let sign_out = button("account/sign-out", "Sign out", Variant::DestructiveSolid).on_press(sign_out);
+    let sign_out = button("account/sign-out", "Sign out", Variant::Danger).on_press(sign_out);
     app.float(|layer| {
         Dialog::alert("account/ask", "Sign out of Dray?")
             .description(said)

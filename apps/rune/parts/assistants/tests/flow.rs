@@ -124,12 +124,12 @@ fn several_ticks_in_one_visit_each_reach_the_server() {
     let mut w = Window::open();
     w.click("assistant/a1/servers");
     // Any already, so only the two radios are there.
-    assert!(!w.shows("assistant/a1/servers/3"));
-    w.click("assistant/a1/servers/1");
+    assert!(!w.shows("assistant/a1/servers/menu/3"));
+    w.click("assistant/a1/servers/menu/1");
     assert_eq!(w.log(), [set("a1", json!(["s1", "s2", "s3"]))]);
-    w.click("assistant/a1/servers/3");
-    w.click("assistant/a1/servers/4");
-    w.click("assistant/a1/servers/3");
+    w.click("assistant/a1/servers/menu/3");
+    w.click("assistant/a1/servers/menu/4");
+    w.click("assistant/a1/servers/menu/3");
     assert_eq!(
         w.log(),
         [
@@ -139,13 +139,13 @@ fn several_ticks_in_one_visit_each_reach_the_server() {
         ]
     );
     // Picked again, it changes nothing.
-    w.click("assistant/a1/servers/1");
+    w.click("assistant/a1/servers/menu/1");
     assert_eq!(w.log(), []);
-    w.click("assistant/a1/servers/0");
+    w.click("assistant/a1/servers/menu/0");
     assert_eq!(w.log(), [set("a1", json!("any"))]);
     w.rt.key(KeyEvent::from(Key::Escape));
     w.settle();
-    assert!(!w.shows("assistant/a1/servers/0"));
+    assert!(!w.shows("assistant/a1/servers/menu/0"));
 }
 
 #[test]
@@ -178,7 +178,7 @@ fn a_page_left_with_a_menu_open_comes_back_without_it() {
     w.rt.update(|app, _| app.stage((800.0, 700.0), |app| col().children(app.draw(Place::Assistants))));
     w.settle();
     assert!(w.shows("assistant/a2/sign-out"));
-    assert!(!w.shows("assistant/a1/servers/0"));
+    assert!(!w.shows("assistant/a1/servers/menu/0"));
 }
 
 #[test]
@@ -261,7 +261,7 @@ fn a_menu_opened_by_keys_lights_its_first_row_and_by_the_pointer_none() {
     w.rt.update(|_, tx| tx.focus("assistant/a2/servers", true));
     w.settle();
     w.enter();
-    assert!(w.shows("assistant/a2/servers/0"));
+    assert!(w.shows("assistant/a2/servers/menu/0"));
     w.enter();
     assert_eq!(w.log(), [set("a2", json!("any"))]);
     w.rt.key(KeyEvent::from(Key::Escape));
@@ -287,7 +287,7 @@ fn a_row_that_went_away_comes_back_without_its_question_or_menu() {
     read(&mut w, Err(json!("not_found")));
     assert!(!w.shows("assistant/a1"));
     read(&mut w, Ok(held));
-    assert!(w.shows("assistant/a2/sign-out") && !w.shows("assistant/a1/servers/0"));
+    assert!(w.shows("assistant/a2/sign-out") && !w.shows("assistant/a1/servers/menu/0"));
 }
 
 #[test]
@@ -308,9 +308,29 @@ fn a_long_list_of_servers_scrolls_inside_the_window() {
     w.settle();
     w.click("assistant/a1/servers");
     // "Don't see a server?", under all of them.
-    let last = |w: &Window| w.rt.find("assistant/a1/servers/64").map(|(_, y)| y);
+    let last = |w: &Window| w.rt.find("assistant/a1/servers/menu/64").map(|(_, y)| y);
     assert!(last(&w).is_none_or(|y| y > 800.0));
     w.rt.key(KeyEvent::from(Key::End));
     w.settle();
     assert!(last(&w).is_some_and(|y| y < 800.0));
+}
+
+#[test]
+fn one_press_moves_from_one_servers_menu_to_another_and_a_second_closes_it() {
+    let mut w = Window::open();
+    w.click("assistant/a1/servers");
+    w.click("assistant/a2/servers");
+    assert!(!w.shows("assistant/a1/servers/menu/0"));
+    assert!(w.shows("assistant/a2/servers/menu/0"));
+    // And back up the list, where the other row's button is drawn first.
+    w.click("assistant/a1/servers");
+    assert!(w.shows("assistant/a1/servers/menu/0"));
+    assert!(!w.shows("assistant/a2/servers/menu/0"));
+    w.click("assistant/a1/servers");
+    assert!(!w.shows("assistant/a1/servers/menu/0"));
+    // A press anywhere else closes it and still does what it is for.
+    w.click("assistant/a1/servers");
+    w.click("assistant/a2/sign-out");
+    assert!(!w.shows("assistant/a1/servers/menu/0"));
+    assert!(w.shows("assistant/a2/ask/confirm"));
 }
