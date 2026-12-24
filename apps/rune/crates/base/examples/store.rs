@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use ui_store::order::{Live, live_groups, settled_groups};
 use ui_store::{Ask, Draft, Effect, Flags, Origin, Read, Store, time};
-use ui_wire::{Reply, Signal, Wire, error_text};
+use ui_wire::{Event, Reply, Signal, Wire, error_text};
 
 enum Heard {
     Signal(Signal),
@@ -74,7 +74,7 @@ impl Driver {
             match heard {
                 Heard::Signal(Signal::Up) => self.store.connected(),
                 Heard::Signal(Signal::Down(why)) => self.store.dropped(why),
-                Heard::Signal(Signal::Event { name, payload }) => {
+                Heard::Signal(Signal::Event(Event { name, payload, .. })) => {
                     println!("  ← {name}");
                     for read in self.store.event(&name, &payload) {
                         self.read(read);

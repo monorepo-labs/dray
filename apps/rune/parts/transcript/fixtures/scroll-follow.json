@@ -1,0 +1,9 @@
+[ {"t":0.2,"type":"move","x":600,"y":500},
+  {"t":0.3,"type":"click","key":"ask"},
+  {"t":0.6,"type":"click","key":"answer"},
+  {"t":0.9,"type":"click","key":"again"},
+  {"t":1.3,"type":"wheel","dy":20},
+  {"t":1.5,"type":"click","key":"say"},
+  {"t":2.0,"type":"wheel","dy":60},
+  {"t":2.3,"type":"click","key":"say"},
+  {"t":2.6,"type":"key","name":"Down","ctrl":true} ]

@@ -63,8 +63,7 @@ fn app(more: &[(&str, Result<Value, &str>)]) -> (App, Log) {
 
 fn status(app: &mut App, id: &str, status: &str) {
     let payload = json!({ "sessionId": id, "status": status, "modified": null });
-    let name = "session_status".to_string();
-    app.signal(Signal::Event { name, payload }, &mut Tx::default());
+    app.server_event("session_status", payload, &mut Tx::default());
 }
 
 #[test]
@@ -77,8 +76,7 @@ fn a_turn_ending_in_front_of_the_reader_is_read_and_no_other_event_reads_it() {
     // Marked unread from a phone, then another task moves.
     let at = "2026-01-01T00:00:00Z";
     let payload = session_json("a", "a", at, json!({ "status": "completed" }));
-    let name = "session_changed".to_string();
-    app.signal(Signal::Event { name, payload }, &mut Tx::default());
+    app.server_event("session_changed", payload, &mut Tx::default());
     status(&mut app, "b", "in_progress");
     status(&mut app, "b", "completed");
     assert!(log.take().is_empty());

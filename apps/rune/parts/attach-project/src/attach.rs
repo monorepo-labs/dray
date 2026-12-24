@@ -276,7 +276,7 @@ fn land(app: &mut App, server: &Server, reply: Reply, tx: &mut Tx) {
             let picked = app.store.attached(server.as_deref().unwrap_or(LOCAL), list);
             app.run(picked, tx);
             if let Some(path) = app.store.project.clone() {
-                app.act(Action::PickProject(path), tx);
+                app.act(Action::PickProject(Some(path)), tx);
             }
             close(app);
         }
@@ -360,7 +360,7 @@ mod tests {
         close(&mut app);
         cloned(&mut app, &None, Ok(projects()), &mut Tx::default());
         assert!(edit(&mut app).cloning.is_none() && state(&app).is_none());
-        assert_eq!(app.part_mut::<Heard>().0, [Action::PickProject("/new".into())]);
+        assert_eq!(app.part_mut::<Heard>().0, [Action::PickProject(Some("/new".into()))]);
     }
 
     #[test]
@@ -397,7 +397,7 @@ mod tests {
         submit(&mut app);
         assert!(state(&app).is_none());
         assert_eq!(app.store.projects.len(), 2);
-        assert_eq!(app.part_mut::<Heard>().0, [Action::PickProject("/new".into())]);
+        assert_eq!(app.part_mut::<Heard>().0, [Action::PickProject(Some("/new".into()))]);
     }
 
     #[test]
@@ -407,7 +407,7 @@ mod tests {
         submit(&mut app);
         assert!(state(&app).is_none());
         assert_eq!(edit(&mut app).cloning, None);
-        assert_eq!(app.part_mut::<Heard>().0, [Action::PickProject("/new".into())]);
+        assert_eq!(app.part_mut::<Heard>().0, [Action::PickProject(Some("/new".into()))]);
     }
 
     #[test]

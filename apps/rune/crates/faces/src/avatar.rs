@@ -1,6 +1,7 @@
 //! What a bot saved as its face, and the shape and colour it draws as
 //! (`lib/botAvatar.ts`).
 
+use dray_core::bots::{Bot, BotAvatar};
 use rune::{Color, oklch};
 
 use crate::{COLOURS, SHAPES};
@@ -41,6 +42,26 @@ impl Default for Avatar {
     }
 }
 
+impl From<&BotAvatar> for Avatar {
+    fn from(saved: &BotAvatar) -> Avatar {
+        Avatar {
+            shape: saved.shape.clone(),
+            hue: saved.hue as f32,
+            colour: saved.colour.clone(),
+        }
+    }
+}
+
+impl From<Avatar> for BotAvatar {
+    fn from(face: Avatar) -> BotAvatar {
+        BotAvatar {
+            shape: face.shape,
+            hue: face.hue.into(),
+            colour: face.colour,
+        }
+    }
+}
+
 /// Shapes no longer drawn, and the one a bot saved with them now takes.
 const RETIRED: [(&str, &str); 2] = [("organic", "round"), ("sun", "nub")];
 
@@ -55,6 +76,12 @@ pub(crate) fn hash(seed: &str) -> u32 {
 }
 
 impl Avatar {
+    /// A bot's own face, or the one its id makes.
+    pub fn of(bot: &Bot) -> Avatar {
+        let own = bot.avatar.as_ref().map(Avatar::from);
+        own.unwrap_or_else(|| Avatar::seeded(&bot.id))
+    }
+
     /// The face of something with no pick of its own. The same on every client.
     pub fn seeded(seed: &str) -> Avatar {
         // Mixed before use: ids that differ only at the end move the low bits alone.
