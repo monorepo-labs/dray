@@ -630,19 +630,110 @@ fn outdated(stamp_moved: bool, met: &Welcome) -> bool {
 }
 
 /// Held while the connections and `servers.json` are brought in line, either
-/// way: a save going out from a list a reload was about to correct put a
-/// machine its server had just removed back in the file.
+/// way, so a save and a reload never compare with each other's half.
 static FILE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// `servers.json` as this app last read or wrote it. What a connection differs
+/// in from here is an edit of this app's own, still to be saved.
+static SEEN: Mutex<Vec<Saved>> = Mutex::new(Vec::new());
+
+/// Puts what changed here on `servers.json` as it is now, which another app on
+/// this home may have written since (#2643), and takes its changes in.
 async fn save() -> Result<(), String> {
     let _one = FILE.lock().await;
-    save_without(None).await
+    let mut taken = Taken::default();
+    let written = crate::machines::save(|file| {
+        taken = match file {
+            Some(file) => take(file),
+            None => Taken { list: own_rows(&conns()), ..Taken::default() },
+        };
+        taken.list.clone()
+    })
+    .await;
+    if let Ok(list) = &written {
+        *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = list.clone();
+    }
+    if !taken.dropped.is_empty() {
+        retry_twins(&mut conns());
+    }
+    taken.forget().await;
+    written.map(drop)
 }
 
-/// [`save`] with [`FILE`] held, `gone` being a machine just removed.
-async fn save_without(gone: Option<&str>) -> Result<(), String> {
-    let list: Vec<Saved> = conns().iter().filter(|c| c.saved.id != LOCAL && c.via.is_none()).map(|c| c.saved.clone()).collect();
-    crate::machines::save(list, gone).await
+/// The rows of `servers.json` among the connections.
+fn own_rows(list: &[Conn]) -> Vec<Saved> {
+    list.iter().filter(|c| c.saved.id != LOCAL && c.via.is_none()).map(|c| c.saved.clone()).collect()
+}
+
+/// What [`take`] made of the file.
+#[derive(Default)]
+struct Taken {
+    /// The file with this app's edits on it.
+    list: Vec<Saved>,
+    /// Connections dropped, whose kept rows go too.
+    dropped: Vec<String>,
+    /// Those of them another app gave a row of its own, so whose token nobody
+    /// else forgets.
+    doubled: Vec<String>,
+}
+
+impl Taken {
+    async fn forget(self) {
+        for id in self.doubled {
+            let _ = crate::issues::set_credential(&credential_name(&id), None).await;
+        }
+        for id in self.dropped {
+            forget_cache(&id).await;
+        }
+        announce();
+    }
+}
+
+/// Brings the connections in line with `file`, keeping the edits made here that
+/// it has not been given yet.
+fn take(file: Vec<Saved>) -> Taken {
+    let mut list = conns();
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let saved = crate::machines::merged(&seen, &own_rows(&list), &file);
+    let (mut dropped, mut doubled) = (Vec::new(), Vec::new());
+    list.retain_mut(|conn| {
+        let id = &conn.saved.id;
+        let kept = id == LOCAL || conn.via.is_some() || saved.iter().any(|s| s.id == *id);
+        if !kept {
+            if let Some(task) = conn.task.take() {
+                task.abort();
+            }
+            dropped.push(id.clone());
+            if !seen.iter().any(|s| s.id == *id) {
+                doubled.push(id.clone());
+            }
+        }
+        kept
+    });
+    for saved in &saved {
+        match list.iter_mut().find(|c| c.saved.id == saved.id) {
+            Some(conn) => {
+                let moved = conn.saved.url != saved.url || conn.saved.ssh != saved.ssh || conn.saved.off != saved.off;
+                conn.saved = saved.clone();
+                if moved {
+                    conn.restart();
+                }
+            }
+            None => list.push(Conn::new(saved.clone())),
+        }
+    }
+    dropped.extend(prune(&mut list));
+    *seen = file;
+    Taken { list: saved, dropped, doubled }
+}
+
+/// Has every twin try again: a server gone since may have been what it stood
+/// aside for.
+fn retry_twins(list: &mut [Conn]) {
+    for conn in list.iter_mut().filter(|c| c.twin) {
+        conn.twin = false;
+        conn.restart();
+    }
 }
 
 /// Brings the connections in line with `servers.json`, which the Mac's server
@@ -659,42 +750,9 @@ pub async fn reload() {
             return;
         }
     };
-    let mut dropped = Vec::new();
-    {
-        let mut list = conns();
-        list.retain_mut(|conn| {
-            let kept = conn.saved.id == LOCAL || conn.via.is_some() || saved.iter().any(|s| s.id == conn.saved.id);
-            if !kept {
-                if let Some(task) = conn.task.take() {
-                    task.abort();
-                }
-                dropped.push(conn.saved.id.clone());
-            }
-            kept
-        });
-        for saved in saved {
-            match list.iter_mut().find(|c| c.saved.id == saved.id) {
-                Some(conn) => {
-                    let moved = conn.saved.url != saved.url || conn.saved.ssh != saved.ssh || conn.saved.off != saved.off;
-                    conn.saved = saved;
-                    if moved {
-                        conn.restart();
-                    }
-                }
-                None => list.push(Conn::new(saved)),
-            }
-        }
-        dropped.extend(prune(&mut list));
-        // A server removed since may have been what a twin stood aside for.
-        for conn in list.iter_mut().filter(|c| c.twin) {
-            conn.twin = false;
-            conn.restart();
-        }
-    }
-    for id in dropped {
-        forget_cache(&id).await;
-    }
-    announce();
+    let taken = take(saved);
+    retry_twins(&mut conns());
+    taken.forget().await;
 }
 
 /// Drops the relayed machines whose parent left the list or was turned off,
@@ -798,6 +856,7 @@ pub async fn start(sink: Sink) {
             unknown: Default::default(),
         };
         list.push(Conn::new(this_mac));
+        SEEN.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&saved);
         list.extend(saved.into_iter().map(Conn::new));
     }
     let relayed = relayed_at_start().await;
@@ -1758,14 +1817,21 @@ async fn sync_cloud_soon() {
 /// Called under [`CLOUD_SYNC`].
 async fn apply_listing(listing: cloud::Listing) {
     CLOUD_GENERATION.fetch_add(1, Ordering::SeqCst);
-    let known: HashMap<String, String> =
-        conns().iter().filter_map(|c| Some((c.saved.cloud.clone()?, c.saved.id.clone()))).collect();
     // Every machine listed keeps its row, but a new one the provider has given
     // no address yet gets none until it has one. A row already here keeps its
     // last address while its task is archived with no machine under it.
     let dropped = CLOUD_DROPPED.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let listed: Vec<String> =
         listing.machines.iter().map(|m| m.id.clone()).filter(|id| !dropped.contains(id)).collect();
+    let rows = || -> HashMap<String, String> {
+        conns().iter().filter_map(|c| Some((c.saved.cloud.clone()?, c.saved.id.clone()))).collect()
+    };
+    let mut known = rows();
+    // One about to get a row may have one already, from another app on this home.
+    if listing.machines.iter().any(|m| m.url.is_some() && listed.contains(&m.id) && !known.contains_key(&m.id)) {
+        reload().await;
+        known = rows();
+    }
     let urls: HashMap<String, String> = conns().iter().map(|c| (c.saved.id.clone(), c.saved.url.clone())).collect();
     let machines: Vec<(cloud::Machine, String, String)> = listing
         .machines
@@ -2446,7 +2512,6 @@ fn refuse_taken(list: &[Conn], name: &str, except: Option<&str>) -> Result<(), S
 /// app stops listening.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn remove_server(id: String) -> Result<(), String> {
-    let one = FILE.lock().await;
     let (removed, relayed) = {
         let mut list = conns();
         let at = list.iter().position(|c| c.saved.id == id && c.via.is_none());
@@ -2459,8 +2524,7 @@ pub async fn remove_server(id: String) -> Result<(), String> {
     if let Some(task) = conn.task {
         task.abort();
     }
-    save_without(Some(&id)).await?;
-    drop(one);
+    save().await?;
     crate::issues::set_credential(&credential_name(&id), None).await?;
     for gone in std::iter::once(id.clone()).chain(relayed) {
         forget_cache(&gone).await;
@@ -4514,5 +4578,98 @@ mod tests {
         set_server_on(added.id.clone(), true).await.unwrap();
         next_event(&mut rx, |e, p| e == "servers_changed" && p[0]["status"] == "connected").await;
         remove_server(added.id).await.unwrap();
+    }
+
+    /// One of the two apps of the test below, in a process of its own.
+    #[tokio::test]
+    #[ignore = "run by two_apps_writing_at_once_lose_nothing"]
+    async fn one_of_two_apps() {
+        let (Ok(me), Ok(home)) = (std::env::var("DRAY_TEST_APP"), std::env::var("DRAY_HOME")) else { return };
+        let home = std::path::PathBuf::from(home);
+        let wait = |name: String| {
+            let mark = home.join(name);
+            async move {
+                for _ in 0..3000 {
+                    if mark.exists() {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                panic!("{} never came", mark.display());
+            }
+        };
+        let saved = crate::machines::load().await;
+        *SEEN.lock().unwrap() = saved.clone();
+        conns().extend(saved.into_iter().map(Conn::new));
+        std::fs::write(home.join(format!("ready-{me}")), "").unwrap();
+        wait("go".into()).await;
+        for i in 0..25 {
+            conns().push(Conn::new(test_row(&format!("{me}-new-{i}"))));
+            save().await.unwrap();
+            conns().retain(|c| c.saved.id != format!("{me}-old-{i}"));
+            save().await.unwrap();
+            {
+                let mut list = conns();
+                let shared = list.iter_mut().find(|c| c.saved.id == "shared").unwrap();
+                match me.as_str() {
+                    "a" => shared.saved.name = format!("name-{i}"),
+                    _ => shared.saved.ignored = Some(format!("1.0.{i}")),
+                }
+            }
+            save().await.unwrap();
+        }
+        std::fs::write(home.join(format!("done-{me}")), "").unwrap();
+        wait(format!("done-{}", if me == "a" { "b" } else { "a" })).await;
+        save().await.unwrap();
+        let mut mine = own_rows(&conns());
+        let mut file = crate::machines::try_load().await.unwrap();
+        mine.sort_by(|a, b| a.id.cmp(&b.id));
+        file.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_eq!(mine, file, "the app shows what the file says");
+    }
+
+    /// Off, so nothing is dialed.
+    fn test_row(id: &str) -> Saved {
+        serde_json::from_value(json!({ "id": id, "name": id, "url": format!("ws://{id}"), "off": true })).unwrap()
+    }
+
+    #[test]
+    fn two_apps_writing_at_once_lose_nothing() {
+        let home = std::env::temp_dir().join(format!("dray-two-apps-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&home).unwrap();
+        let old = ["a", "b"].iter().flat_map(|app| (0..25).map(move |i| test_row(&format!("{app}-old-{i}"))));
+        let start: Vec<Saved> = std::iter::once(test_row("shared")).chain(old).collect();
+        std::fs::write(home.join("servers.json"), serde_json::to_string(&start).unwrap()).unwrap();
+        let apps = ["a", "b"].map(|app| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["servers::tests::one_of_two_apps", "--exact", "--ignored", "--nocapture"])
+                .env("DRAY_HOME", &home)
+                .env("DRAY_TEST_APP", app)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        });
+        let ready = || ["ready-a", "ready-b"].iter().all(|mark| home.join(mark).exists());
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while !ready() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::fs::write(home.join("go"), "").unwrap();
+        for app in apps {
+            let out = app.wait_with_output().unwrap();
+            let said = [out.stdout, out.stderr].map(|o| String::from_utf8_lossy(&o).into_owned()).concat();
+            assert!(out.status.success() && said.contains("1 passed"), "{said}");
+        }
+        let list: Vec<Saved> = serde_json::from_str(&std::fs::read_to_string(home.join("servers.json")).unwrap()).unwrap();
+        let mut ids: Vec<&str> = list.iter().map(|s| s.id.as_str()).collect();
+        ids.sort();
+        let new = ["a", "b"].iter().flat_map(|app| (0..25).map(move |i| format!("{app}-new-{i}")));
+        let mut want: Vec<String> = std::iter::once("shared".to_string()).chain(new).collect();
+        want.sort();
+        assert_eq!(ids, want);
+        let shared = list.iter().find(|s| s.id == "shared").unwrap();
+        assert_eq!((shared.name.as_str(), shared.ignored.as_deref()), ("name-24", Some("1.0.24")));
+        std::fs::remove_dir_all(home).ok();
     }
 }
