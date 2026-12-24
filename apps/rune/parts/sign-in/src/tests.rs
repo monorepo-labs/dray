@@ -4,12 +4,13 @@
 use std::sync::{Arc, Mutex};
 
 use rune::{Key, KeyEvent, Mods, Runtime};
-use ui_base::{Action, App, Cover, Page, Part, Place, Shortcut, Value, json, offscreen, pressed};
+use ui_base::{Action, App, Cover, Page, Part, Place, Report, Shortcut, Value, json, offscreen, pressed};
 
 use crate::gate::{self, Gate, View};
 use crate::{SignIn, nudge};
 
-/// Stands in for the app: draws a frame, and counts the keys that reach it.
+/// Stands in for the app: draws a frame, counts the keys that reach it, and
+/// sends what is counted, as `telemetry` does.
 struct Under;
 
 #[derive(Default)]
@@ -29,6 +30,20 @@ impl Part for Under {
                 .label("App")
                 .on_press(|app: &mut App| app.nav.page = Page::Settings)
         })
+    }
+
+    fn act(&self, action: &Action, app: &mut App, _: &mut rune::Tx) -> bool {
+        let (step, reason) = match action {
+            Action::Report(Report::GateShown(reason)) => ("shown", reason),
+            Action::Report(Report::GateSkipped(reason)) => ("skipped", reason),
+            _ => return false,
+        };
+        app.call(
+            "track_sign_in_gate",
+            json!({ "step": step, "reason": reason }),
+            |_, _, _| {},
+        );
+        true
     }
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut rune::Tx) -> bool {

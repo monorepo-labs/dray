@@ -2,7 +2,7 @@
 
 What the React app does here. Paths are under `apps/desktop/src` unless they say otherwise, sizes are CSS px, "cmd" is the platform's modifier. Where this and the code disagree, the code is right.
 
-**What it is.** The things that belong to the operating system or run app-wide: break reminders, dock badge, Dray Island settings, analytics, surveys and error reporting. This section also lists what only the Tauri side does today and Rune must replace.
+**What it is.** The things that belong to the operating system or run app-wide: break reminders, dock badge, Dray Island settings, analytics and error reporting. This section also lists what only the Tauri side does today and Rune must replace.
 
 **Commands and events.**
 - App-only, this part: `idle_seconds` (app), `set_window_urgent` (app), `configure_island` (app), `island_running` (app), `set_app_selection` (app), `island_done` (app), `island_prefs` (app), `set_island_pref` (app), `island_voice_model` (app), `download_island_voice_model` (app), `delete_island_voice_model` (app), `machine_name` (app).
@@ -32,7 +32,6 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 - Capture shortcut defaults to Cmd+Shift+2, or "none". Refusals: "That key can't be a shortcut.", "Hold ⌘, ⌃ or ⌥.", "macOS keeps ⌘ Shift 3, 4 and 5 for screenshots."
 - Island voice model states: missing, downloading, ready, failed.
 - Script errors are sent once per distinct failure per run, frames from the app bundle only, at most 8, and no message text.
-- Surveys start only when `analytics_identity` answers, and restart when the analytics switch changes.
 - Notifications: unfocused goes to Dray Island if running, else a desktop banner; focused but not on screen gets an in-app notice; on screen gets nothing; PR-ready cards never raise a banner.
 - Banner lasts 60s; only clicking the body activates (unminimize, show, focus, open the session). Mac sound "Ping" for asking. Linux banners are silent and the app plays its own sound. Permission is asked once.
 - Window: 1200x800, minimum 720x480, hidden title over content, traffic lights at x9 y20, transparent with sidebar vibrancy that follows focus (Mac). Linux and Windows remove the menu and decorations.
@@ -93,4 +92,4 @@ The command-to-file mapping is from grep and the module layout; I did not open e
 - `dock-badge-count` (a unit test more than a picture).
 - `island-settings-rows`.
 
-**Hard in a native toolkit.** Vibrancy, traffic-light placement, Mac notifications (need a signed bundle; none in dev), dock badge, global idle time, the SVG stick figures and 3D card tilt. Surveys use the posthog-js SDK, which draws its own popup; there is no native equivalent, so surveys need a decision (rebuild the popup on PostHog's API, or drop them).
+**Hard in a native toolkit.** Vibrancy, traffic-light placement, Mac notifications (need a signed bundle; none in dev), dock badge, global idle time, the SVG stick figures and 3D card tilt.

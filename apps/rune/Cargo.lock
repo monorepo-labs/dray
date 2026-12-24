@@ -3632,8 +3632,12 @@ dependencies = [
 name = "part-telemetry"
 version = "0.1.0"
 dependencies = [
+ "dray",
+ "log",
+ "regex",
  "rune",
  "serde_json",
+ "tokio",
  "ui-base",
 ]
 
