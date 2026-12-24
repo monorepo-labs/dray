@@ -219,7 +219,7 @@ Can wait:
 
 - `new-task` has its own `groups.rs` and `paths.rs`, which are `store::project`, `space` and `place`.
 - Written more than once: a worktree's removal in `attach-project`; path helpers in `cloud/src/servers.rs`, `text/src/borrowed.rs`, `pulls/src/data.rs` and `settings-spaces/src/space.rs`.
-- The sidebar sends its own commands. `store.set_flags` and `store.delete` also reach a task's hidden children, and `store.move_bot` puts a refused move back without a read.
+- The sidebar and `bot-tasks` send their own commands. `store.set_flags` and `store.delete` also reach a task's hidden children, and `store.move_bot` puts a refused move back without a read.
 - The sidebar's `scope.rs` and parts of `runs.rs` are `store::project`, `space` and `split`; its bot badge is `store::bots::badge`.
 - `settings-spaces` files, renames and removes on this machine alone. `store.set_project_space`, `retag_space` and `remove_project` ask every machine.
 

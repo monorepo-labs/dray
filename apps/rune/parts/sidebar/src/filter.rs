@@ -8,7 +8,7 @@ use std::time::Duration;
 use rune::{Align, El, Key, KeyEvent, Side, TextStyle, Tx, col, icon, row, text};
 use ui_base::icons::hero;
 use ui_base::kit::{Entry, Item, Menu, SHADOW_XS, focus_ring, kbd, shadows};
-use ui_base::{Action, App, Page, Shortcut, fade, json, keycaps, radius, type_};
+use ui_base::{Action, App, Page, Shortcut, fade, keycaps, radius, type_};
 
 use crate::hover::{self, PROJECTS, SPACES};
 use crate::scope::{self, Scope};
@@ -595,7 +595,7 @@ fn hint(app: &App) -> El {
 pub(crate) mod tests {
     use super::*;
     use ui_base::store::Read;
-    use ui_base::{Part, Place, fixture};
+    use ui_base::{Part, Place, fixture, json};
 
     const DRAY: &str = fixture::DRAY;
     const SITE: &str = fixture::SITE;
