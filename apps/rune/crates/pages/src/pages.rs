@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use browser_pane::{
@@ -38,6 +39,12 @@ const ANSWER_WAIT: Duration = Duration::from_secs(30);
 const HELLO_WAIT: Duration = Duration::from_secs(3);
 /// How often to look for an engine the quiet download may have put there.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+/// What a deleted profile is renamed to until it is gone. No profile's own name has a dot.
+const DISCARDED: &str = ".discarded-";
+/// Twenty seconds of trying: an engine lives fifteen past its last tab.
+const DELETE_TRIES: u32 = 40;
+const DELETE_AGAIN: Duration = Duration::from_millis(500);
 
 /// The client's zoom steps either side of 100%, which Ctrl+wheel and a pinch still go by.
 const PRESETS_UP: [f64; 9] = [1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 5.0];
@@ -139,6 +146,7 @@ impl Pages {
         host.set_shell_shortcut(keys::leaves_page);
         let profiles = host.engine_profile_dir().unwrap_or_else(|| root.join("profiles"));
         follow(&profiles);
+        sweep(&profiles);
         let mut pages = Pages {
             host,
             profiles,
@@ -157,7 +165,8 @@ impl Pages {
     }
 
     /// OpenCode's own host, for what needs no help from here: find, prompts, downloads, menus.
-    /// Open, close and wake tabs through [`Pages`], which keeps their profiles.
+    /// Open, close, wake and navigate tabs through [`Pages`], which keeps their profiles and lets
+    /// no build without an engine of ours reach for OpenCode's.
     pub fn host(&self) -> &BrowserHost {
         &self.host
     }
@@ -291,12 +300,14 @@ impl Pages {
 
     /// Puts a sleeping tab's page back, afresh.
     pub fn wake(&mut self, tab: u64) -> Result<(), String> {
-        self.check()?;
-        if !self.open.contains_key(&tab) {
-            return Err(NO_TAB.into());
-        }
+        self.ready_for(tab)?;
         self.host.wake_tab(tab, false);
         Ok(())
+    }
+
+    fn ready_for(&mut self, tab: u64) -> Result<(), String> {
+        self.check()?;
+        self.open.contains_key(&tab).then_some(()).ok_or_else(|| NO_TAB.into())
     }
 
     /// Whether a tab's page can go without the reader missing it: not one loading, one that
@@ -322,9 +333,11 @@ impl Pages {
         self.host.set_visible_tabs(tabs);
     }
 
-    /// Goes to `url` in a tab.
-    pub fn navigate(&mut self, tab: u64, url: &str) {
+    /// Goes to `url` in a tab, waking one that sleeps.
+    pub fn navigate(&mut self, tab: u64, url: &str) -> Result<(), String> {
+        self.ready_for(tab)?;
         self.host.navigate_with_policy(tab, url, false);
+        Ok(())
     }
 
     /// Reloads, or with `hard` fetches everything again.
@@ -451,8 +464,8 @@ impl Pages {
         self.open.values().any(|t| t.profile == folder)
     }
 
-    /// Deletes a profile's data. Its tabs must be closed, and a moment past: Chromium still writes
-    /// into the folder as they go.
+    /// Deletes a profile's data: gone from here at once, and from the disk a little later. Its tabs
+    /// must be closed, and a moment past: Chromium still writes into the folder as they go.
     pub fn delete_profile(&self, folder: &str) -> Result<(), String> {
         let dir = self
             .profile_dir(folder)
@@ -460,7 +473,7 @@ impl Pages {
         if self.in_use(folder) {
             return Err("a tab is open on that profile".into());
         }
-        match std::fs::remove_dir_all(dir) {
+        match discard(&dir) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
             _ => Ok(()),
         }
@@ -662,20 +675,17 @@ fn presets(zoom: f64) -> i32 {
 /// none: the client names the folder after the app's path, so an app that moved would find itself
 /// signed out. An engine still running keeps its own, up to 15s after its app quit.
 fn follow(mine: &Path) {
-    if mine.exists() {
+    // Named by `OPENCODE_BROWSER_PROFILE` instead, it says nothing of the folders beside it.
+    if mine.exists() || !is_apps_folder(mine) {
         return;
     }
-    let Some((dir, name)) = mine.parent().zip(mine.file_name().and_then(|n| n.to_str())) else {
+    let Some(Ok(entries)) = mine.parent().map(std::fs::read_dir) else {
         return;
     };
-    let Some(stem) = name.rfind('-').map(|at| &name[..=at]) else {
-        return;
-    };
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
     let last = entries
         .flatten()
-        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with(stem)))
         .map(|e| e.path())
+        .filter(|p| is_apps_folder(p))
         .max_by_key(|p| used(p));
     let Some(last) = last else { return };
     // The engine holds this lock for its life.
@@ -683,6 +693,59 @@ fn follow(mine: &Path) {
     if !held && let Err(why) = std::fs::rename(&last, mine) {
         log::warn!("browser profiles stay in {}: {why}", last.display());
     }
+}
+
+/// Whether a folder is one the client names after an app: `browser-profile-` and its path's tag.
+/// `-throwaway` and `-isolated-downloads` ones sit beside it.
+fn is_apps_folder(dir: &Path) -> bool {
+    let tag = dir
+        .file_name()
+        .and_then(|n| n.to_str()?.strip_prefix("browser-profile-"));
+    tag.is_some_and(|t| t.len() == 8 && t.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Takes a folder out of its name at once and deletes it on a thread, since a profile runs to
+/// hundreds of megabytes. One made again under that name meanwhile is a new folder.
+fn discard(dir: &Path) -> std::io::Result<()> {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    let nth = COUNT.fetch_add(1, Ordering::Relaxed);
+    let gone = dir.with_file_name(format!("{DISCARDED}{name}-{}-{nth}", now.as_nanos()));
+    std::fs::rename(dir, &gone)?;
+    delete(gone);
+    Ok(())
+}
+
+/// Finishes the deletes a quit cut short.
+fn sweep(profiles: &Path) {
+    let Ok(entries) = std::fs::read_dir(profiles) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(DISCARDED) {
+            delete(entry.path());
+        }
+    }
+}
+
+/// Deletes a folder on a thread, trying again for as long as an engine may still write into it. One
+/// that outlasts that is swept at the next launch.
+fn delete(dir: PathBuf) {
+    std::thread::spawn(move || {
+        for _ in 0..DELETE_TRIES {
+            match std::fs::remove_dir_all(&dir) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => std::thread::sleep(DELETE_AGAIN),
+                _ => return,
+            }
+        }
+        log::warn!(
+            "a deleted browser profile stays in {} until the next launch",
+            dir.display()
+        );
+    });
 }
 
 /// When a profile folder was last used: Chromium writes `Local State` as it runs.
@@ -765,11 +828,35 @@ mod tests {
         );
     }
 
+    /// A folder of a test's own, deleted when it ends.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Folder {
+            let dir = std::env::temp_dir().join(format!("ui-pages-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Folder(dir)
+        }
+
+        fn with(&self, path: &str) -> PathBuf {
+            let dir = self.0.join(path);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn a_moved_app_keeps_its_profiles() {
-        let root = std::env::temp_dir().join(format!("ui-pages-follow-{}", std::process::id()));
-        let (old, new) = (root.join("browser-profile-aa"), root.join("browser-profile-bb"));
-        std::fs::create_dir_all(old.join("profile-default")).unwrap();
+        let root = Folder::new("follow");
+        let old = root.with("browser-profile-aaaaaaaa");
+        let new = root.0.join("browser-profile-bbbbbbbb");
+        root.with("browser-profile-aaaaaaaa/profile-default");
 
         let lock = std::fs::File::create(old.join("engine.lock")).unwrap();
         lock.lock().unwrap();
@@ -784,14 +871,69 @@ mod tests {
         std::fs::create_dir_all(&old).unwrap();
         let state = std::fs::File::create(new.join("Local State")).unwrap();
         state.set_modified(SystemTime::now() + Duration::from_secs(60)).unwrap();
-        let third = root.join("browser-profile-cc");
+        let third = root.0.join("browser-profile-cccccccc");
         follow(&third);
         assert!(third.join("profile-default").exists() && old.exists() && !new.exists());
 
         // One's own are never swapped.
         follow(&third);
         assert!(old.exists());
-        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_folder_that_is_no_apps_is_left_alone() {
+        let root = Folder::new("strangers");
+        let strangers = [
+            "browser-profile-aaaaaaaa-throwaway",
+            "browser-profile-aaaaaaaa-isolated-downloads",
+            "browser-profile-readers1",
+            "browser-profile",
+            "my-photos",
+        ];
+        strangers.iter().for_each(|name| drop(root.with(name)));
+        follow(&root.0.join("browser-profile-bbbbbbbb"));
+        // As `OPENCODE_BROWSER_PROFILE` may name it.
+        root.with("browser-profile-aaaaaaaa");
+        follow(&root.0.join("my-browser"));
+        assert!(strangers.iter().all(|name| root.0.join(name).exists()));
+        assert!(root.0.join("browser-profile-aaaaaaaa").exists());
+    }
+
+    #[test]
+    fn a_deleted_profile_goes_at_once_and_its_leftovers_too() {
+        let root = Folder::new("discard");
+        let gone = |what: &str| {
+            let start = Instant::now();
+            while std::fs::read_dir(&root.0).unwrap().count() > 1 {
+                assert!(start.elapsed() < Duration::from_secs(5), "{what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let kept = root.with("profile-kept");
+        let dir = root.with("profile-work");
+        root.with("profile-work/Cache");
+        discard(&dir).unwrap();
+        assert!(!dir.exists());
+        gone("the renamed folder");
+        root.with(".discarded-profile-old-1/Cache");
+        sweep(&root.0);
+        gone("one a quit left");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |dir: &Path, m| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(m)).unwrap();
+            // Nothing can be taken out of a folder that can't be written, as while Chromium fills one.
+            let dir = root.with(".discarded-profile-busy-1");
+            root.with(".discarded-profile-busy-1/Cache");
+            mode(&dir, 0o500);
+            sweep(&root.0);
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(dir.exists());
+            mode(&dir, 0o700);
+            gone("one that was busy");
+        }
+        assert!(kept.exists());
+        assert_eq!(discard(&dir).unwrap_err().kind(), std::io::ErrorKind::NotFound);
     }
 
     #[test]

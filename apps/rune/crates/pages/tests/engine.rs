@@ -326,6 +326,19 @@ fn a_real_engine() {
     let same = r.open("profile-default", "/three");
     assert_eq!(r.eval(same, "document.cookie"), "kept=1; session=1", "tabs share one");
 
+    eprintln!("-- a pop-up nobody clicked for");
+    let uncalled = json!({ "expression": "window.w = open('/two'); w === null", "returnByValue": true });
+    // The gesture of the calls above lasts five seconds in Chromium.
+    r.wait(5500);
+    let reply = r.call(a, "Runtime.evaluate", uncalled).unwrap();
+    assert_eq!(reply["result"]["value"], true);
+    r.wait(300);
+    assert!(
+        !r.events
+            .iter()
+            .any(|e| matches!(e, Event::Opened { opener, .. } if *opener == a))
+    );
+
     eprintln!("-- cookies on disk at once");
     let stored = r.pages.profile_dir("profile-default").unwrap();
     let written = |dir: &Path| {
@@ -433,6 +446,22 @@ fn a_real_engine() {
     let again = r.open("profile-default", "/four");
     assert!(r.eval(again, "document.cookie").as_str().unwrap().contains("kept=1"));
 
+    eprintln!("-- a sleeping tab told where to go");
+    let asleep = r
+        .pages
+        .restore("profile-default", &format!("{site}/old"), "old", None)
+        .unwrap();
+    r.pages.navigate(asleep, &format!("{site}/new")).unwrap();
+    r.pages.show(&[asleep]);
+    r.pages.host_mut().embed_resize(asleep, 800.0, 600.0, 1.0);
+    r.loaded(asleep);
+    assert_eq!(
+        r.eval(asleep, "location.pathname + document.cookie.includes('kept=1')"),
+        "/newtrue"
+    );
+    r.pages.close(asleep);
+    assert!(r.pages.navigate(asleep, &site).is_err(), "it is closed");
+
     eprintln!("-- and its engine");
     drop(r);
     std::thread::sleep(Duration::from_secs(18));
@@ -442,6 +471,13 @@ fn a_real_engine() {
     r.pages.delete_profile("profile-work").unwrap();
     assert!(!r.pages.profile_dir("profile-work").unwrap().exists());
     assert_eq!(r.pages.trouble(), None);
+    let lock = r.pages.profile_dir("x").unwrap().with_file_name("engine.lock");
+    r.pages.host_mut().shutdown_sidecar();
     drop(r);
+    let start = Instant::now();
+    while std::fs::File::open(&lock).is_ok_and(|f| f.try_lock().is_err()) {
+        assert!(start.elapsed() < Duration::from_secs(20), "the engine runs on");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let _ = std::fs::remove_dir_all(root);
 }

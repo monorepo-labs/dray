@@ -476,7 +476,7 @@ index 6ffc96f..54573ea 100644
          ContextKind::Artifact { artifact_id } => Some(format!("artifact:{}", artifact_id.trim())),
          ContextKind::Private => Some(format!("private:{tab_id}")),
 diff --git a/packages/desktop/apps/browser-engine/src/prompts.rs b/packages/desktop/apps/browser-engine/src/prompts.rs
-index 30a8634..6d40971 100644
+index 30a8634..4118782 100644
 --- a/packages/desktop/apps/browser-engine/src/prompts.rs
 +++ b/packages/desktop/apps/browser-engine/src/prompts.rs
 @@ -15,6 +15,7 @@
@@ -507,17 +507,21 @@ index 30a8634..6d40971 100644
              _settings: Option<&mut BrowserSettings>,
              _extra_info: Option<&mut Option<DictionaryValue>>,
              _no_javascript_access: Option<&mut ::std::os::raw::c_int>,
-@@ -766,7 +769,8 @@ wrap_life_span_handler! {
+@@ -766,7 +769,12 @@ wrap_life_span_handler! {
                  return 1;
              }
              let raw = target_url.map(CefString::to_string).unwrap_or_default();
 -            let url = if raw.len() > MAX_POPUP_URL_BYTES {
-+            let kept = self.profile.is_some() && crate::dray::is_page_blob(&raw);
-+            let url = if raw.len() > MAX_POPUP_URL_BYTES && self.profile.is_none() {
++            // Chromium's own blocker is off (`--disable-popup-blocking`), so a page that opens a tab
++            // nobody asked for is turned away here. Its click counts for one, and so does the one
++            // `dray browser click` makes, which `popup_credit` below doesn't.
++            let ours = self.profile.is_some() && user_gesture != 0;
++            let kept = ours && crate::dray::is_page_blob(&raw);
++            let url = if raw.len() > MAX_POPUP_URL_BYTES && !ours {
                  let _ = self.out_tx.send(EngineMsg::Refused {
                      tab_id: self.tab_id,
                      reason: browser_policy::Refusal::Web.code().to_owned(),
-@@ -778,7 +782,7 @@ wrap_life_span_handler! {
+@@ -778,7 +786,7 @@ wrap_life_span_handler! {
                  raw
              };
              // Pop-ups are never permitted to open `file://` or non-HTTP(S) schemes (`chromium.ts:448-468`).
@@ -526,14 +530,13 @@ index 30a8634..6d40971 100644
                  let _ = self.out_tx.send(EngineMsg::Refused {
                      tab_id: self.tab_id,
                      reason: why.code().to_owned(),
-@@ -802,11 +806,18 @@ wrap_life_span_handler! {
+@@ -802,11 +810,17 @@ wrap_life_span_handler! {
                  }
                  return 1;
              }
 +            let background =
 +                *target_disposition.as_ref() == sys::cef_window_open_disposition_t::CEF_WOD_NEW_BACKGROUND_TAB;
-+            // Dray opens what Chromium does: `dray browser click` is no gesture this engine counts.
-+            if let (Some(_), Some(window), Some(client)) = (&self.profile, window_info, client) {
++            if let (true, Some(window), Some(client)) = (ours, window_info, client) {
 +                // The app only needs a name for it: the pop-up is on its way to its page already.
 +                let url = if kept || url.len() > MAX_POPUP_URL_BYTES { "about:blank".to_owned() } else { url };
 +                crate::dray::adopt(self.tab_id, url, background, self.out_tx.clone(), window, client);
@@ -547,7 +550,7 @@ index 30a8634..6d40971 100644
                  let _ = self.out_tx.send(EngineMsg::PopupOpen {
                      tab_id: self.tab_id,
                      url,
-@@ -822,6 +833,12 @@ wrap_life_span_handler! {
+@@ -822,6 +836,12 @@ wrap_life_span_handler! {
              1
          }
  

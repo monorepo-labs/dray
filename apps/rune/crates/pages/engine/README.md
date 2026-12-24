@@ -13,7 +13,7 @@ Nothing is published yet. **A build with no `OPENCODE_BROWSER_ENGINE_SOURCE` has
 |---|---|
 | One profile on disk; the rest live in memory | A profile is a folder of its own that lasts, as many as asked for |
 | A pop-up is refused and its address handed over, so `window.open` gives `null` | The pop-up is kept and becomes the tab, so `opener` and `postMessage` work |
-| A pop-up needs a fresh click on the page | Whatever Chromium lets open, opens, a `dray browser click` included |
+| A pop-up needs a click made by hand | A `dray browser click` counts too. One nobody clicked for is still refused |
 | A page's own file (`blob:`) or an address over 16 KB is refused in a pop-up | Both open |
 | No DevTools | DevTools in a window of its own |
 | Zoom by Chrome's presets | A level at a time, from -5 to 7. `SetZoom` is ignored on a profile, and `Pages` turns the client's Ctrl+wheel presets into levels |
@@ -34,7 +34,16 @@ cargo test -p ui-pages --test engine -- --ignored
 cargo test -p ui-pages --test quiet -- --ignored
 ```
 
-These are read at run time by a debug build alone. `OPENCODE_BROWSER_ENGINE_BIN` runs an unpacked engine instead of installing one; set the source too.
+These are read at run time by a debug build alone.
+
+**On a Mac** `build.sh` leaves the app itself, in `<out-dir>/dray-browser-engine`, and no index. Run it in place, with any source set, since a build with none has no browser:
+
+```bash
+export OPENCODE_BROWSER_ENGINE_SOURCE=file://$HOME/dray-engine/index.json
+export OPENCODE_BROWSER_ENGINE_APP="$HOME/dray-engine/dray-browser-engine/OpenCode Browser Engine.app"
+```
+
+This has not been tried on a Mac. `OPENCODE_BROWSER_ENGINE_BIN` does the same with a program on any system.
 
 **After a rebuild, delete the installed engine**, or the old one runs on: the client goes by the version, and `<Chromium>.<revision>` stays the same. The example keeps its own in `~/.dray-rune/browser`.
 

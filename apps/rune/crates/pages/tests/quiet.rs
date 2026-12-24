@@ -19,7 +19,13 @@ fn a_quiet_download_is_found() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(pages.open("profile-default", "about:blank").is_ok());
+    let lock = pages.profile_dir("x").unwrap().with_file_name("engine.lock");
+    pages.host_mut().shutdown_sidecar();
     drop(pages);
-    std::thread::sleep(Duration::from_secs(2));
+    let start = Instant::now();
+    while std::fs::File::open(&lock).is_ok_and(|f| f.try_lock().is_err()) {
+        assert!(start.elapsed() < Duration::from_secs(20), "the engine runs on");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let _ = std::fs::remove_dir_all(root);
 }

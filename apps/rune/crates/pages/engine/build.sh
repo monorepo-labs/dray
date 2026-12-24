@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds Dray's browser engine for this machine: OpenCode's, at the commit Cargo.toml pins, with
-# our changes. Leaves an archive and its index.json in <out-dir>.
+# our changes. On Linux it leaves an archive and its index.json in <out-dir>; on a Mac the app
+# itself, in <out-dir>/dray-browser-engine.
 #
 #   build.sh <out-dir>
 #
@@ -33,6 +34,16 @@ export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$work/target} CEF_PATH=${CEF_PATH:-$
 case "$(uname -s)" in
   Linux) bash "$engine/scripts/package-linux.sh" "$out" ;;
   # Ad-hoc signed: for this Mac only. A release is package-release.sh's, with our certificate.
-  Darwin) bash "$engine/scripts/install-local.sh" "$out" ;;
+  Darwin)
+    # install-local.sh deletes the folder it is given, and the ones it names `.old` and `.staging`.
+    app=$out/dray-browser-engine
+    for dir in "$app" "$app.old"; do
+      if [ -e "$dir" ] && [ ! -d "$dir/OpenCode Browser Engine.app" ]; then
+        echo "$dir is no engine of an earlier run: move it away first" >&2
+        exit 1
+      fi
+    done
+    bash "$engine/scripts/install-local.sh" "$app"
+    ;;
   *) echo "On Windows, run scripts/package-windows.ps1 in $engine" >&2; exit 1 ;;
 esac
