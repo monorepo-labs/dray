@@ -200,15 +200,17 @@ pub fn copies_whole(e: El) -> El {
 
 fn joined(selection: &TextSelection) -> Option<String> {
     let texts: Vec<_> = selection.texts().iter().filter(|t| t.is_selected()).collect();
-    let runs_on = |a: &SelectedText, b: &SelectedText| -> bool {
+    // Two pieces of one paragraph, and whether no new line stood between them.
+    let pieces = |a: &SelectedText, b: &SelectedText| -> bool {
         let part = |t: &SelectedText| {
             let (name, nth) = t.key()?.rsplit_once('/')?;
             Some((name.to_string(), nth.parse::<usize>().ok()?))
         };
         let next = part(a).zip(part(b)).is_some_and(|(a, b)| a.0 == b.0 && a.1 + 1 == b.1);
-        next && a.range().end == a.len() && !a.content.ends_with(JOINER)
+        next && a.range().end == a.len()
     };
-    if !texts.windows(2).any(|t| runs_on(t[0], t[1])) {
+    let runs_on = |a: &SelectedText, b: &SelectedText| pieces(a, b) && !a.content.ends_with(JOINER);
+    if !texts.windows(2).any(|t| pieces(t[0], t[1])) {
         return None;
     }
     let mut out = String::with_capacity(selection.text().len());
