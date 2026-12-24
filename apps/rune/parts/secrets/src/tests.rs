@@ -9,7 +9,7 @@ use ui_base::{App, Cover, Page, PanelTab, Part, Place, Reply, Value, View, fixtu
 use ui_vault::LOCAL;
 use ui_vault::fixture::{machine, status, vault_is};
 
-use crate::state::{Choice, State};
+use crate::state::{Answer, Choice, Sharing, State};
 
 const CHAT: &str = "idle";
 
@@ -914,4 +914,17 @@ fn a_stopped_sandbox_wakes_for_a_value_and_not_for_a_decline() {
     s.press("secret/q/share");
     assert_eq!(s.state().single("q").error.as_deref(), Some("no credit left"));
     assert!(s.sent("answer_secret_requests").is_empty());
+}
+
+#[test]
+fn a_passphrase_on_its_way_hands_its_caret_to_nothing() {
+    // Typed again meanwhile, it would show in whatever took the caret.
+    let mut s = stage(vec![saved()], locks, yes);
+    assert_eq!(s.focused(), "secret/q/unlock/text");
+    s.go(|app| app.part_mut::<State>().single("q").sending = Some(Answer::Saved));
+    assert_eq!(s.focused(), "");
+    let mut s = stage(group(), locks, yes);
+    s.press("secret/one/unlock/text");
+    s.go(|app| app.part_mut::<State>().group("one").sending = Some(Sharing::Share));
+    assert_eq!(s.focused(), "");
 }
