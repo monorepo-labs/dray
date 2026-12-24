@@ -1,21 +1,73 @@
-//! The task list and what sits over it: search and the settled toggle.
+//! The task list and what sits over it: search and the two toggles.
 
-use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
+use std::hash::{Hash, Hasher};
+use std::time::Duration;
+
+use rune::{ChordMod, El, Icon, Mods, ScrollPos, ScrollSpec, Side, TextEdit, Tx, col, el, icon, row, text, text_input};
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant, grow, kbd};
 use ui_base::store::Read;
-use ui_base::store::order::{Group, Live, live_groups, settled_groups};
-use ui_base::{Action, App, fade, type_};
+use ui_base::store::order::Stage;
+use ui_base::{Action, App, Shortcut, chord, fade, keycaps, radius, type_};
 
-use crate::{State, row::row_key, row::session, state};
+use crate::marks::{Under, under};
+use crate::projects::{LOCAL, checkouts, name, scope, server_of, sole_server};
+use crate::row::{Spot, draft, facts, offline, row_key, session};
+use crate::runs::{Run, count, drafts_shown, query, runs, settled_shown, step, window};
+use crate::{State, current, jump, later, open_draft, state};
 
-/// Rows the settled list draws at first. The rest is `sidebar`'s to page.
-const SETTLED: usize = 200;
+/// Rows the settled list opens at, and how many more each time its end is near.
+const STEP: usize = 40;
+const NEAR: f32 = 240.0;
+/// How long the pointer rests on a row before its transcript is read ahead.
+const REST: Duration = Duration::from_millis(100);
+/// How long a walk pauses before the rows either side are, so a held chord
+/// doesn't read everything it passes.
+const PAUSE: Duration = Duration::from_millis(150);
 
-pub fn header(app: &App) -> El {
+/// How far the settled list has been opened, for the view it was opened in.
+#[derive(Default)]
+pub struct Window {
+    view: u64,
+    more: usize,
+}
+
+/// What the list is showing, whatever is in it. Another view starts at the top.
+fn view(app: &App) -> u64 {
+    let scope = scope(app);
+    let mut hash = std::hash::DefaultHasher::new();
+    let shown = (settled_shown(app), drafts_shown(app));
+    (shown, query(app), scope.space, scope.project).hash(&mut hash);
+    hash.finish()
+}
+
+fn limit(app: &App) -> usize {
+    let held = &state(app).window;
+    let more = if held.view == view(app) { held.more } else { 0 };
+    STEP * (1 + more)
+}
+
+fn widen(app: &mut App, limit: usize) {
+    let view = view(app);
+    app.part_mut::<State>().window = Window {
+        view,
+        more: limit.div_ceil(STEP).saturating_sub(1),
+    };
+}
+
+/// The filter's row. It goes where there is nothing to filter, unless it is the
+/// only way back from drafts, settled or a filter still in force.
+fn header_shown(app: &App) -> bool {
+    let (scope, state) = (scope(app), state(app));
+    !scope.projects.is_empty() || scope.project.is_some() || state.drafts_shown || state.settled
+}
+
+pub fn header(app: &App) -> Option<El> {
+    if !header_shown(app) {
+        return None;
+    }
     let look = app.look();
-    let settled = state(app).settled;
-    let tool = |key: &str, name: &str, icon| {
+    let tool = |key: &str, name: &str, icon: &'static Icon| {
         Button::new(key)
             .name(name)
             .icon(icon)
@@ -23,49 +75,109 @@ pub fn header(app: &App) -> El {
             .size(Size::IconXs)
             .muted()
             .build(look)
-            .help(name)
     };
-    let search = tool("list/search", "Search", &lucide::SEARCH).on_press(|app: &mut App, tx: &mut Tx| {
-        if state(app).search.is_some() {
-            close_search(app)
+    // The glyph names where a press goes, so it moves with the press and not
+    // with the rows, which land after it.
+    let toggle = |key: &str, on: bool, name: &str, glyph| {
+        let (name, glyph) = if on {
+            ("Show active", &lucide::UNDO2)
         } else {
-            open_search(app, tx)
-        }
-    });
-    let (name, glyph) = if settled {
-        ("Show active", &lucide::UNDO2)
-    } else {
-        ("Show settled", &lucide::CHECK_CHECK)
+            (name, glyph)
+        };
+        tool(key, name, glyph)
+            .help(name)
+            .help_side(Side::Bottom)
+            .help_delay(0.7)
     };
-    let toggle = tool("list/settled", name, glyph).on_press(|app: &mut App| {
-        let settled = !state(app).settled;
-        app.part_mut::<State>().settled = settled;
-        if settled && app.store.settled.is_none() {
-            app.read(Read::Settled);
-        }
-    });
-    let label = text("All Projects").font(type_::UI).color(look.c.muted_foreground);
-    row()
-        .pt(20.0)
-        .pb(4.0)
-        .pl(16.0)
-        .pr(8.0)
-        .gap(2.0)
-        .items_start()
-        .child(label)
-        .child(grow())
-        .child(search)
-        .child(toggle)
+    let search = tool("list/search", "Search", &lucide::SEARCH)
+        .checked(state(app).search.is_some())
+        // A press that took the field's focus would shut an empty search, and then open it again.
+        .keyboard_focus_only()
+        .on_press(|app: &mut App, tx: &mut Tx| match state(app).search {
+            Some(_) => close_search(app),
+            None => open_search(app, tx),
+        });
+    let drafts = toggle(
+        "list/drafts",
+        state(app).drafts_shown,
+        "Show drafts",
+        &lucide::CIRCLE_DASHED,
+    )
+    .on_press(toggle_drafts);
+    let settled =
+        toggle("list/settled", state(app).settled, "Show settled", &lucide::CHECK_CHECK).on_press(toggle_settled);
+    let scope = scope(app);
+    let label = scope.project.map_or("All Projects", |p| name(scope.projects, p));
+    let label = text(label).font(type_::UI).color(look.c.muted_foreground).truncate();
+    Some(
+        row()
+            .mt(16.0)
+            .py(4.0)
+            .pl(16.0)
+            .pr(8.0)
+            .gap(2.0)
+            .items_start()
+            .child(row().grow(1.0).min_w(0.0).child(label))
+            .children([search, drafts, settled]),
+    )
 }
 
+fn toggle_settled(app: &mut App) {
+    let state = app.part_mut::<State>();
+    if std::mem::take(&mut state.drafts_shown) {
+        state.open_draft = None;
+        state.settled = true;
+    } else {
+        state.settled = !state.settled;
+    }
+    if state.settled {
+        app.read(Read::Settled);
+    }
+}
+
+fn toggle_drafts(app: &mut App) {
+    let state = app.part_mut::<State>();
+    state.drafts_shown = !state.drafts_shown;
+    if state.drafts_shown {
+        state.settled = false;
+    } else {
+        state.open_draft = None;
+    }
+}
+
+/// Escape, where nothing else took it: out of drafts, else out of settled.
+pub fn back(app: &mut App) -> bool {
+    if state(app).drafts_shown {
+        toggle_drafts(app);
+    } else if state(app).settled {
+        toggle_settled(app);
+    } else {
+        return false;
+    }
+    true
+}
+
+/// Opens the search with what it holds selected, and the sidebar with it.
 pub fn open_search(app: &mut App, tx: &mut Tx) {
-    app.part_mut::<State>().search.get_or_insert_with(|| TextEdit::new(""));
+    if app.sidebar_width().is_none() {
+        app.prefs.set("ade.sidebarCollapsed", false);
+    }
+    let state = app.part_mut::<State>();
+    state.folding = false;
+    let edit = state.search.get_or_insert_with(|| TextEdit::new(""));
+    (edit.anchor, edit.focus) = (0, edit.text.len());
     tx.focus_when_shown("list/query", false);
 }
 
-fn close_search(app: &mut App) {
-    app.part_mut::<State>().search = None;
+/// Shuts it and drops the query, which would go on hiding rows with nothing saying why.
+pub fn close_search(app: &mut App) {
+    let state = app.part_mut::<State>();
+    state.search = None;
+    (state.search_focused, state.folding) = (false, false);
 }
+
+/// How long after a release a blur still counts as that click's.
+const CLICK: Duration = Duration::from_millis(100);
 
 pub fn search(app: &App) -> Option<El> {
     let look = app.look();
@@ -79,53 +191,32 @@ pub fn search(app: &App) -> Option<El> {
         .label("Search tasks")
         .no_focus_ring()
         .on_edit(|app: &mut App| app.part_mut::<State>().search.get_or_insert_with(|| TextEdit::new("")))
-        .on_escape(|app: &mut App, _| close_search(app));
-    let esc = (!edit.text.is_empty()).then(|| kbd(look, "Esc"));
-    Some(
-        col()
-            .px(8.0)
-            .child(row().h(28.0).px(6.0).gap(4.0).items_center().child(field).children(esc)),
-    )
-}
-
-/// The runs now on screen, in the order they are drawn.
-fn groups(app: &App) -> Vec<Group<'_>> {
-    let state = state(app);
-    let query = state
-        .search
-        .as_ref()
-        .map(|e| e.text.trim().to_lowercase())
-        .unwrap_or_default();
-    let matches = |title: &str| query.is_empty() || title.to_lowercase().contains(&query);
-    if state.settled {
-        let items: Vec<_> = app
-            .store
-            .settled
-            .iter()
-            .flatten()
-            .filter(|i| matches(&i.title))
-            .take(SETTLED)
-            .collect();
-        return settled_groups(&items, &app.store.projects);
-    }
-    let mut items = app.store.listed_sessions();
-    items.retain(|i| matches(&i.title));
-    let live = Live {
-        status: &|i| app.store.status(i),
-        asking: &|id| app.store.asking(id),
-        // The pull requests part's to answer, once it holds the marks.
-        mark: &|_| None,
-        now: app.now,
-    };
-    live_groups(&items, &live)
+        .on_focus_change(|app: &mut App, on: bool, _: &mut Tx| {
+            let state = app.part_mut::<State>();
+            state.search_focused = on;
+            // Only where there is nothing to lose: a click elsewhere is no request to drop a query.
+            state.folding = !on && state.search.as_ref().is_some_and(|e| e.text.is_empty());
+            // A quick click is over before the blur it caused is heard, so nothing is left to wait for.
+            if state.folding && state.released.is_some_and(|at| at.elapsed() < CLICK) {
+                close_search(app);
+            }
+        })
+        .on_escape(|app: &mut App, _: &mut Tx| close_search(app));
+    // Said only while it would do something.
+    let esc = (state(app).search_focused && !edit.text.is_empty()).then(|| kbd(look, "Esc"));
+    let field = row().h(28.0).px(7.0).gap(4.0).items_center().child(field).children(esc);
+    Some(col().px(8.0).child(field))
 }
 
 pub fn list(app: &App) -> El {
-    let look = app.look();
-    let settled = state(app).settled;
-    let groups = groups(app);
+    let under = under(&app.store);
+    let runs = runs(app, &under);
+    let (settled, rows) = (settled_shown(app), count(&runs));
+    let more = settled && rows > limit(app);
+    let runs = if more { window(runs, limit(app)) } else { runs };
+
     let mut list = col()
-        .key(if settled { "settled" } else { "live" })
+        .key(format!("list/{:x}", view(app)))
         .scroll(ScrollSpec::default())
         .grow(1.0)
         .min_h(0.0)
@@ -133,68 +224,438 @@ pub fn list(app: &App) -> El {
         .px(8.0)
         .pb(12.0)
         .gap(1.0);
-    if groups.is_empty() {
-        let query = state(app)
-            .search
-            .as_ref()
-            .map(|e| e.text.trim().to_string())
-            .filter(|q| !q.is_empty());
-        let note = match (query, settled) {
-            (Some(q), _) => format!("No tasks matching \"{q}\"."),
-            (None, true) if app.store.settled.is_none() => return list,
-            (None, true) => "Nothing settled yet.".into(),
-            (None, false) if !app.store.listed => return list,
-            (None, false) => "No tasks yet.".into(),
-        };
-        return list.child(col().px(8.0).py(24.0).child(ui_base::kit::empty(look, note)));
-    }
-    for (i, group) in groups.iter().enumerate() {
-        if i > 0 {
-            list = list.child(el().h(16.0));
-        }
-        let heading = match group {
-            Group::Pinned(_) => Some("Pinned".to_string()),
-            Group::Project(path, _) => Some(project_name(app, path)),
-            Group::Stage(..) => None,
-        };
-        let heading = heading.map(|name| {
-            let name = text(name)
-                .font(type_::UI)
-                .color(fade(look.c.muted_foreground, 0.7))
-                .truncate();
-            row().h(28.0).items_end().pb(4.0).pl(8.0).child(name)
+    if more {
+        // Told of a new size too, so a list that does not fill its room still opens.
+        list = list.on_scroll_offset_state(|app: &mut App, at: ScrollPos, _: &mut Tx| {
+            if at.max[1] - at.offset[1] < NEAR {
+                let next = limit(app) + STEP;
+                widen(app, next);
+            }
         });
+    }
+    if runs.is_empty() {
+        return list.children(empty(app));
+    }
+    let filtered = scope(app).project.is_some();
+    for (i, run) in runs.iter().enumerate() {
+        if i > 0 {
+            // Held, or the breaks close up as soon as the list is longer than its room.
+            list = list.child(el().key(format!("gap/{}", run.key())).h(16.0));
+        }
+        let heading = match run {
+            Run::Pinned(_) => Some(plain(app, "Pinned".into())),
+            Run::Split(id, _) => Some(plain(app, format!("Group {id}"))),
+            // Under a filter the label above already names the one project here.
+            _ => run.project().filter(|_| !filtered).map(|path| heading(app, path)),
+        };
+        let spot = Spot {
+            settled,
+            aside: matches!(run, Run::Stage(Stage::Aside, _)),
+        };
         list = list
             .children(heading)
-            .children(group.rows().iter().map(|r| session(app, r, settled)));
+            .children(run.rows().iter().map(|r| session(app, facts(app, r, &under, spot))))
+            .children(run.drafts().iter().map(|d| draft(app, d)));
+    }
+    if !drafts_shown(app) && rows > 1 && !more {
+        list = list.children(hints(app, settled));
     }
     list
 }
 
-fn project_name(app: &App, path: &str) -> String {
-    let known = app
-        .store
-        .projects
-        .iter()
-        .find(|p| p.path == path)
-        .map(|p| p.name.clone());
-    known.unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path).to_string())
+/// What an empty list says. A filtered one is a different fact from an empty
+/// app: "No tasks yet" over a filter reads as work lost.
+fn empty(app: &App) -> Option<El> {
+    let query = query(app);
+    let landed = drafts_shown(app) || settled_shown(app) || app.store.listed;
+    if !landed || (!header_shown(app) && query.is_empty()) {
+        return None;
+    }
+    let scope = scope(app);
+    let (some, none) = match (drafts_shown(app), settled_shown(app)) {
+        (true, _) => ("drafts", "No drafts"),
+        (_, true) => ("tasks", "Nothing settled"),
+        _ => ("tasks", "No tasks"),
+    };
+    let note = if !query.is_empty() {
+        format!("No {some} matching \"{query}\".")
+    } else if scope.project.is_some() {
+        format!("{none} in this project.")
+    } else if let Some(space) = scope.space {
+        format!("{none} in {space}.")
+    } else {
+        format!("{none} yet.")
+    };
+    let note = text(note).font(type_::UI).color(app.look().c.muted_foreground).wrap();
+    Some(col().px(8.0).py(24.0).child(note))
 }
 
-/// Selects the row `step` away from the selected one, or the first.
-pub fn walk(app: &mut App, step: isize, tx: &mut Tx) {
-    let ids: Vec<String> = groups(app)
-        .iter()
-        .flat_map(|g| g.rows())
-        .map(|r| r.item.session_id.clone())
-        .collect();
-    let at = ids.iter().position(|id| app.nav.session.as_ref() == Some(id));
-    let next = match at {
-        Some(at) => at.checked_add_signed(step),
-        None => Some(0),
+/// A heading over a set that spans projects, so there is nowhere for a click to go.
+fn plain(app: &App, name: String) -> El {
+    let ink = fade(app.look().c.muted_foreground, 0.7);
+    let words = text(name.clone()).font(type_::UI).color(ink).truncate();
+    row()
+        .key(format!("heading/{name}"))
+        .min_h(24.0)
+        .pl(8.0)
+        .pr(2.0)
+        .items_center()
+        .child(words)
+}
+
+/// A project's heading, which starts a task there. It stands for every checkout
+/// of it: it names a machine only where there is one to name, and dims only once
+/// all of them are gone.
+fn heading(app: &App, path: &str) -> El {
+    let look = app.look();
+    let c = &look.c;
+    let projects = scope(app).projects;
+    let held = checkouts(projects, path);
+    let server = match held.is_empty() {
+        true => Some(server_of(path)),
+        false => sole_server(&held),
     };
-    if let Some(id) = next.and_then(|n| ids.get(n)) {
-        tx.scroll_into_view(row_key(id));
-        app.act(Action::Open(id.clone()), tx);
+    let server = server.filter(|s| *s != LOCAL);
+    let server = server.map(|s| app.store.machines.get(s).map_or(s, |m| m.name.as_str()));
+    let gone = match held.is_empty() {
+        true => offline(app, path).is_some(),
+        false => held.iter().all(|p| offline(app, &p.path).is_some()),
+    };
+    let name = name(projects, path);
+    let words = |s: String, share: f32| text(s).font(type_::UI).color(fade(c.muted_foreground, share));
+    let hover = fade(c.foreground, 0.75);
+    let label = row()
+        .min_w(0.0)
+        .shrink()
+        .child(words(name.into(), 0.7).truncate().group_color(hover))
+        .children(server.map(|s| words(format!("-{s}"), 0.4)));
+    let mark = gone.then(|| words("disconnected".into(), 0.6).ml(8.0));
+    let plus = icon(&lucide::PLUS, 14.0).color(hover).group_opacity(0.0, 1.0);
+    let to = path.to_string();
+    let e = row()
+        .key(format!("heading/{path}"))
+        .role("button")
+        .label(format!("New task in {name}"))
+        .min_h(24.0)
+        .w_full()
+        .pl(8.0)
+        .pr(2.0)
+        .items_center()
+        .cursor(rune::Cursor::Pointer)
+        .hover_group()
+        .opacity(if gone { 0.5 } else { 1.0 })
+        .child(label)
+        .children(mark)
+        .child(grow())
+        .child(plus)
+        .press_on_return()
+        .on_press(move |app: &mut App, tx: &mut Tx| app.act(Action::NewTaskIn(to.clone()), tx));
+    ui_base::kit::focus_ring(look, e)
+}
+
+/// The keys that move between tasks, as the list's last row: read once, then
+/// scrolled off by enough tasks.
+fn hints(app: &App, settled: bool) -> Vec<El> {
+    let muted = app.look().c.muted_foreground;
+    let line = || row().min_h(28.0).pl(8.0).pr(2.0).items_center();
+    let words = |s: &str, ink| {
+        let words = text(s).font(type_::UI).color(ink).wrap();
+        col().grow(1.0).min_w(0.0).child(words)
+    };
+    let selected = app.nav.page == ui_base::Page::Task && app.nav.session.is_some();
+    // With nothing selected both arrows land on the newest, so there is one to offer.
+    let both = [Shortcut::SessionPrev, Shortcut::SessionNext];
+    let steps = if selected { &both[..] } else { &both[1..] };
+    let digits = jump::caps(app);
+    let mut out = vec![
+        line()
+            .child(caps(app, steps))
+            .child(grow())
+            .child(cap_group(app, &digits.into_iter().map(|c| vec![c]).collect::<Vec<_>>())),
+    ];
+    if settled {
+        return out;
+    }
+    if crate::runs::has_splits(app) {
+        out.push(
+            line()
+                .child(words("Switch groups", fade(muted, 0.6)))
+                .child(caps(app, &[Shortcut::GroupPrev, Shortcut::GroupNext])),
+        );
+    }
+    let learned = app.prefs.bool("ade.splitLearned").unwrap_or(false);
+    if selected && !learned {
+        out.push(line().child(words("Drag a task onto the chat to open in split view", muted)));
+    }
+    out
+}
+
+/// One hint for several shortcuts. Two that share their modifiers fold into one
+/// (`⌘ Shift ↑↓`); two that don't are drawn whole, a slash between.
+fn caps(app: &App, shortcuts: &[Shortcut]) -> El {
+    let all: Vec<Vec<String>> = shortcuts
+        .iter()
+        .map(|s| keycaps(app, *s))
+        .filter(|caps| !caps.is_empty())
+        .collect();
+    let mods = |caps: &Vec<String>| caps[..caps.len() - 1].to_vec();
+    let shared = all.iter().all(|caps| mods(caps) == mods(&all[0]));
+    if let Some(first) = all.first().filter(|_| shared) {
+        let mut folded: Vec<Vec<String>> = mods(first).into_iter().map(|m| vec![m]).collect();
+        folded.push(all.iter().filter_map(|caps| caps.last().cloned()).collect());
+        return cap_group(app, &folded);
+    }
+    let slash = || text("/").font(type_::UI).color(app.look().c.muted_foreground);
+    let mut out = row().gap(4.0).items_center();
+    for (i, caps) in all.into_iter().enumerate() {
+        out = out.children((i > 0).then(slash));
+        out = out.child(cap_group(app, &caps.into_iter().map(|c| vec![c]).collect::<Vec<_>>()));
+    }
+    out
+}
+
+/// Keycaps held back from the kit's: in a hint they are the row, and at full
+/// strength would be the loudest thing in the list.
+fn cap_group(app: &App, caps: &[Vec<String>]) -> El {
+    let c = &app.look().c;
+    let ink = fade(c.muted_foreground, 0.6);
+    let glyph = |key: &String| {
+        let arrow: Option<&'static Icon> = match key.as_str() {
+            "↑" => Some(&lucide::ARROW_UP),
+            "↓" => Some(&lucide::ARROW_DOWN),
+            "←" => Some(&lucide::ARROW_LEFT),
+            "→" => Some(&lucide::ARROW_RIGHT),
+            _ => None,
+        };
+        match arrow {
+            Some(arrow) => icon(arrow, 12.0).color(ink),
+            None => text(key).font(type_::medium(type_::XS)).color(ink),
+        }
+    };
+    let cap = |keys: &Vec<String>| {
+        row()
+            .h(20.0)
+            .min_w(20.0)
+            .px(4.0)
+            .gap(4.0)
+            .center()
+            .radius(radius::SM)
+            .fill(fade(c.muted, 0.4))
+            .children(keys.iter().map(glyph))
+    };
+    row().gap(4.0).children(caps.iter().map(cap))
+}
+
+/// What the chords and the digits walk: the bots' chats, then the list whole.
+pub fn ordered(app: &App) -> Vec<String> {
+    let chats = app.store.bots.iter().filter_map(|b| app.store.bot_session(b));
+    let runs = runs(app, &under(&app.store));
+    let rows = runs.iter().flat_map(Run::rows).map(|r| r.item);
+    chats.chain(rows).map(|i| i.session_id.clone()).collect()
+}
+
+/// Steps `delta` rows, through the drafts while those are up.
+pub fn walk(app: &mut App, delta: isize, tx: &mut Tx) {
+    if drafts_shown(app) {
+        let runs = runs(app, &Under::default());
+        let ids: Vec<String> = runs.iter().flat_map(Run::drafts).map(|d| d.id.clone()).collect();
+        let on = open_draft(app);
+        let at = ids.iter().position(|id| on == Some(id));
+        if let Some(next) = step(at, ids.len(), delta) {
+            app.act(Action::OpenDraft(ids[next].clone()), tx);
+        }
+        return;
+    }
+    let ids = ordered(app);
+    let at = ids.iter().position(|id| current(app) == Some(id));
+    let Some(next) = step(at, ids.len(), delta) else { return };
+    let id = ids[next].clone();
+    app.part_mut::<State>().stepped = Some(id.clone());
+    app.act(Action::Open(id.clone()), tx);
+    later(app, PAUSE, move |app, _| {
+        if state(app).stepped.as_ref() == Some(&id) && current(app) == Some(&id) {
+            around(app, &[1, 2, -1, -2]);
+        }
+    });
+}
+
+/// Steps `delta` runs, onto the first row of each.
+pub fn walk_runs(app: &mut App, delta: isize, tx: &mut Tx) {
+    if drafts_shown(app) {
+        return;
+    }
+    let runs = runs(app, &under(&app.store));
+    let on = current(app);
+    let holds = |r: &Run| r.rows().iter().any(|r| on == Some(&r.item.session_id));
+    let next = step(runs.iter().position(holds), runs.len(), delta);
+    let id = next.map(|n| runs[n].rows()[0].item.session_id.clone());
+    if let Some(id) = id {
+        app.act(Action::Open(id), tx);
+    }
+}
+
+/// Brings a task's row into sight, opening the settled list far enough to draw it.
+pub fn reveal(app: &mut App, id: &str, tx: &mut Tx) {
+    if settled_shown(app) {
+        let runs = runs(app, &Under::default());
+        let mut rows = runs.iter().flat_map(Run::rows);
+        let at = rows.position(|r| r.item.session_id == id);
+        if let Some(at) = at.filter(|at| *at >= limit(app)) {
+            widen(app, at + 1);
+        }
+    }
+    tx.scroll_into_view(row_key(id));
+}
+
+/// Reads a transcript nobody has asked for yet, so opening it finds it there.
+fn warm(app: &mut App, id: &str) {
+    if !app.store.chats.contains_key(id) {
+        app.store.open(id);
+        app.read(Read::Transcript(id.into()));
+    }
+}
+
+pub fn warm_hovered(app: &App, id: &str) {
+    let id = id.to_string();
+    later(app, REST, move |app, _| {
+        if state(app).hovered.as_ref() == Some(&id) {
+            warm(app, &id);
+        }
+    });
+}
+
+/// Warms the rows these steps would land on.
+fn around(app: &mut App, steps: &[isize]) {
+    let ids = ordered(app);
+    let at = ids.iter().position(|id| current(app) == Some(id));
+    let steps = if at.is_some() { steps } else { &[1] };
+    for next in steps.iter().filter_map(|d| step(at, ids.len(), *d)) {
+        if Some(next) != at {
+            warm(app, &ids[next]);
+        }
+    }
+}
+
+/// Holding the step chords' modifiers is the reader about to walk, so the rows
+/// one press away are read before the first arrow.
+pub fn arm(app: &mut App, held: Mods) {
+    let holds = |s: Shortcut| {
+        chord(app, s).is_some_and(|c| {
+            let own = [c.has(ChordMod::Primary), c.has(ChordMod::Shift), c.has(ChordMod::Alt)];
+            own.contains(&true) && own == [held.cmd, held.shift, held.alt]
+        })
+    };
+    let walking = state(app).stepped.is_some() && state(app).stepped.as_deref() == current(app);
+    if (holds(Shortcut::SessionPrev) || holds(Shortcut::SessionNext)) && !walking && !drafts_shown(app) {
+        around(app, &[1, -1]);
+    }
+}
+
+/// The branch this build was made on, without the words every worktree shares.
+pub fn checkout() -> String {
+    let mut dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let head = loop {
+        let git = dir.join(".git");
+        if git.is_dir() {
+            break Some(git.join("HEAD"));
+        }
+        if let Ok(link) = std::fs::read_to_string(&git) {
+            break link
+                .trim()
+                .strip_prefix("gitdir: ")
+                .map(|tree| dir.join(tree).join("HEAD"));
+        }
+        match dir.parent() {
+            Some(up) => dir = up,
+            None => break None,
+        }
+    };
+    let head = head
+        .and_then(|head| std::fs::read_to_string(head).ok())
+        .unwrap_or_default();
+    badge(head.trim().strip_prefix("ref: refs/heads/").unwrap_or_default())
+}
+
+/// Stripped after the test for `main`, or a tree named `main` would read as no branch.
+fn badge(branch: &str) -> String {
+    match branch {
+        "" | "main" => "Dev".into(),
+        branch => format!("Dev · {}", branch.strip_prefix("worktree-").unwrap_or(branch)),
+    }
+}
+
+/// Says a dev build is one, and which checkout it runs.
+pub fn dev_badge(app: &App) -> Option<El> {
+    let name = state(app).dev.as_ref()?;
+    let style = rune::TextStyle {
+        size: 10.0,
+        line_height: 10.0,
+        ..type_::CODE
+    };
+    let ink = fade(app.look().c.muted_foreground, 0.6);
+    let words = text(name.clone()).font(style).color(ink).truncate();
+    Some(row().px(14.0).pb(8.0).child(words))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ui_base::json;
+    use ui_base::store::fixture::session_json;
+
+    fn app(settled: usize) -> App {
+        static PARTS: &[&dyn ui_base::Part] = &[&crate::Sidebar];
+        let mut app = App::with_parts(PARTS);
+        let stamp = |n: usize| format!("2026-01-01T00:{:02}:{:02}Z", 59 - n / 60, 59 - n % 60);
+        let row = |n: usize| session_json(&format!("s{n}"), "Fix it", &stamp(n), json!({ "archived": true }));
+        app.store.land_settled((0..settled).map(row).collect());
+        app.part_mut::<State>().settled = true;
+        app
+    }
+
+    #[test]
+    fn walking_past_the_settled_window_opens_it_by_whole_steps() {
+        let mut app = app(200);
+        assert_eq!(limit(&app), 40);
+        reveal(&mut app, "s39", &mut Tx::default());
+        assert_eq!(limit(&app), 40);
+        reveal(&mut app, "s40", &mut Tx::default());
+        assert_eq!(limit(&app), 80);
+        reveal(&mut app, "s159", &mut Tx::default());
+        assert_eq!(limit(&app), 160);
+    }
+
+    #[test]
+    fn another_view_starts_at_the_first_step() {
+        let mut app = app(200);
+        widen(&mut app, 120);
+        assert_eq!(limit(&app), 120);
+        app.part_mut::<State>().search = Some(TextEdit::new("fix"));
+        assert_eq!(limit(&app), 40);
+    }
+
+    #[test]
+    fn drafts_and_settled_each_turn_the_other_off_and_escape_leaves_either() {
+        let mut app = app(1);
+        toggle_drafts(&mut app);
+        assert!(drafts_shown(&app) && !state(&app).settled);
+        app.part_mut::<State>().open_draft = Some("d".into());
+        toggle_settled(&mut app);
+        assert!(!drafts_shown(&app) && settled_shown(&app));
+        assert_eq!(state(&app).open_draft, None);
+        assert!(back(&mut app));
+        assert!(!state(&app).settled);
+        toggle_drafts(&mut app);
+        assert!(back(&mut app));
+        assert!(!drafts_shown(&app));
+        assert!(!back(&mut app));
+    }
+
+    #[test]
+    fn a_dev_build_names_its_worktree() {
+        assert_eq!(badge("worktree-brisk-kite"), "Dev · brisk-kite");
+        assert_eq!(badge("fix/x"), "Dev · fix/x");
+        assert_eq!(badge("main"), "Dev");
+        assert_eq!(badge(""), "Dev");
     }
 }

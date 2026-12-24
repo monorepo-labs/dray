@@ -1,181 +1,400 @@
-//! One session's row.
+//! One task's row, and a draft's.
 
-use rune::{El, Tx, el, row, text};
-use ui_base::dray_core::store::SessionStatus;
-use ui_base::icons::lucide;
-use ui_base::kit::{At, Button, Size, Variant};
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use rune::{Anim, Curve, Easing, El, LoopSpec, Shape as Drawing, Side, Tx, canvas, el, icon, row, text};
+use ui_base::dray_core::store::{SessionIndexItem, SessionStatus};
+use ui_base::icons::{hero, lucide};
+use ui_base::kit::{At, Button, Look, Size, Variant, kbd};
 use ui_base::store::order::Row;
 use ui_base::store::time::{relative, same_day};
-use ui_base::{Action, App, faces, fade, json, mix, radius, type_};
+use ui_base::theme::over;
+use ui_base::{Action, App, Page, faces, fade, radius, type_};
 
-use crate::{State, menu, pressable, state};
+use crate::drafts::Draft;
+use crate::marks::{Pull, Under, pull, running};
+use crate::projects::server_of;
+use crate::{State, menu, open_draft, settle, state};
 
+/// Where the first rail runs, how far each level steps in, and how far an elbow
+/// reaches before the title starts, all from the row's left edge.
 const RAIL_X: f32 = 12.0;
 const RAIL_STEP: f32 = 12.0;
 const ELBOW: f32 = 10.0;
-
-pub fn session(app: &App, r: &Row, settled: bool) -> El {
-    let look = app.look();
-    let c = &look.c;
-    let item = r.item;
-    let id = item.session_id.clone();
-    let status = app.store.status(item);
-    let live = !settled && status == SessionStatus::InProgress;
-    let active = app.nav.page == ui_base::Page::Task && app.nav.session.as_ref() == Some(&id);
-    let open = app.menu(&menu::id(&id)).is_some();
-    let lit = open || state(app).hovered.as_ref() == Some(&id);
-    let ink = if active { c.foreground } else { fade(c.foreground, 0.8) };
-
-    let mark = if settled {
-        None
-    } else if app.store.asking(&id) {
-        Some((c.accent_command, "Waiting for you"))
-    } else {
-        (status == SessionStatus::Completed).then_some((c.accent_add, "Unread"))
-    };
-    // Kept when empty, so a title never shifts as its mark comes and goes.
-    let slot = row()
-        .w(8.0)
-        .h_full()
-        .items_center()
-        .children(mark.map(|(ink, name)| el().size(2.0, 6.0).radius(1.0).fill(ink).role("img").label(name)));
-
-    let title = text(item.title.clone()).font(type_::UI).color(ink).truncate();
-    let mut words = row().grow(1.0).min_w(0.0).items_center().child(title);
-    if lit {
-        // The title goes under the buttons without being cut by them.
-        words = words.clip_fade_x_linear(0.0, if live { 64.0 } else { 40.0 });
-    }
-
-    let mut trail = row().shrink().h_full().items_center().pl(8.0).pr(6.0);
-    trail = if live {
-        trail.child(faces::orb(look, 20.0))
-    } else if lit {
-        trail
-    } else {
-        let when = relative(&item.modified, app.now);
-        trail.child(text(when).font(type_::UI).color(c.muted_foreground))
-    };
-
-    let faded = if item.aside {
-        0.3
-    } else if settled && !same_day(&item.modified, app.now) {
-        0.5
-    } else {
-        1.0
-    };
-    let hover = look.sidebar_selected();
-    let mut e = row()
-        .key(row_key(&id))
-        .role("button")
-        .label(item.title.clone())
-        .min_h(28.0)
-        .w_full()
-        .items_center()
-        .radius(radius::MD)
-        .cursor(rune::Cursor::Pointer)
-        .pl(r.depth as f32 * RAIL_STEP)
-        .fill(if active {
-            hover
-        } else if open {
-            fade(hover, 0.5)
-        } else {
-            rune::Color::TRANSPARENT
-        })
-        .children(rails(app, r))
-        .child(slot)
-        .child(words)
-        .child(trail);
-    if !active {
-        e = e.hover_fill(fade(hover, 0.5));
-    }
-    if lit {
-        e = e.child(buttons(app, &id, settled, live));
-    }
-    if faded < 1.0 && !lit && !active {
-        e = e.layer_opacity(faded);
-    }
-    let (press, enter, point) = (id.clone(), id.clone(), id);
-    pressable(app, e)
-        .on_press(move |app: &mut App, tx: &mut Tx| app.act(Action::Open(press.clone()), tx))
-        .on_hover_change(move |app: &mut App, on: bool, _: &mut Tx| {
-            let hovered = &mut app.part_mut::<State>().hovered;
-            if on {
-                *hovered = Some(enter.clone());
-            } else if hovered.as_ref() == Some(&enter) {
-                *hovered = None;
-            }
-        })
-        .on_secondary_press(move |app: &mut App, at: rune::PointerPress, _: &mut Tx| {
-            menu::open(app, &point, At::Point(at.x, at.y));
-        })
-}
+/// The mark's own slot, kept when empty so a title never shifts.
+const SLOT: f32 = 8.0;
+const HEIGHT: f32 = 28.0;
 
 pub fn row_key(id: &str) -> String {
     format!("row/{id}")
 }
 
-/// More, and Settle or its undoing. Never while it works: there is nothing to settle.
-fn buttons(app: &App, id: &str, settled: bool, live: bool) -> El {
-    let look = app.look();
-    let button = |what: &str, name: &str, icon| {
-        Button::new(format!("row/{id}/{what}"))
-            .name(name)
-            .icon(icon)
-            .icon_size(14.0)
-            .variant(Variant::Ghost)
-            .size(Size::IconXs)
-            .muted()
-            .build(look)
-            .help(name)
-            .help_delay(0.6)
-    };
-    let more_key = format!("row/{id}/more");
-    let about = id.to_string();
-    let more = button("more", "More", &lucide::ELLIPSIS).on_press(move |app: &mut App| {
-        menu::open(app, &about, At::Key(more_key.clone(), rune::Side::Bottom));
-    });
-    let settle = (!live).then(|| {
-        let (name, glyph) = if settled {
-            ("Unsettle", &lucide::UNDO2)
-        } else {
-            ("Settle", &lucide::CHECK)
-        };
-        let id = id.to_string();
-        button("settle", name, glyph).on_press(move |app: &mut App| {
-            app.send("set_session_flags", json!({ "sessionId": id, "archived": !settled }));
-        })
-    });
-    let right = if live { 26.0 } else { 2.0 };
-    row()
-        .gap(2.0)
-        .child(more)
-        .children(settle)
-        .pin(None, Some(2.0), Some(right), None)
+pub fn draft_key(id: &str) -> String {
+    format!("draft-row/{id}")
 }
 
-/// The lines that tie a spawned task to what spawned it.
-fn rails(app: &App, r: &Row) -> Vec<El> {
-    let c = &app.look().c;
-    // Opaque, or two lines crossing would brighten where they meet.
-    let ink = mix(c.foreground, 0.16, app.look().backdrop());
-    let line = |x: f32, top: f32, w: f32, h: f32| el().absolute(x, top).size(w, h).fill(ink);
+/// Tailwind's own transition: 150ms.
+fn ease() -> Anim {
+    Curve::tween(0.15, Easing::cubic(0.4, 0.0, 0.2, 1.0)).into()
+}
+
+/// Everything a row draws. It is redrawn when one of these moves and never
+/// otherwise, so a value read any other way would go stale on it.
+#[derive(Hash)]
+pub struct Facts {
+    id: String,
+    title: String,
+    depth: usize,
+    guides: Vec<bool>,
+    opens: bool,
+    asking: bool,
+    unread: bool,
+    pull: Option<Pull>,
+    /// A hidden subtask of its own is at work.
+    kids: bool,
+    active: bool,
+    menu: bool,
+    /// Under the pointer, or holding the keyboard: its buttons are up.
+    reached: bool,
+    /// Why its machine can't be asked anything.
+    offline: Option<String>,
+    checks: bool,
+    working: bool,
+    time: String,
+    archived: bool,
+    aside: bool,
+    faded: bool,
+    /// The number it answers to while the jump modifier is held.
+    digit: Option<usize>,
+}
+
+/// Where in the list a row is drawn.
+#[derive(Clone, Copy)]
+pub struct Spot {
+    pub settled: bool,
+    /// In the run of tasks set aside.
+    pub aside: bool,
+}
+
+/// Why a path's machine can't be reached, or `None` while it can.
+pub fn offline<'a>(app: &'a App, path: &str) -> Option<&'a str> {
+    app.store.machines.get(server_of(path))?.offline.as_deref()
+}
+
+pub fn facts(app: &App, r: &Row, under: &Under, spot: Spot) -> Facts {
+    let item: &SessionIndexItem = r.item;
+    let (id, state) = (&item.session_id, state(app));
+    let status = app.store.status(item);
+    let pr = pull(&app.store, item);
+    let offline = offline(app, &item.cwd).map(String::from);
+    let is = |held: &Option<String>| held.as_ref() == Some(id);
+    Facts {
+        depth: r.depth,
+        guides: r.guides.clone(),
+        opens: r.opens,
+        asking: under.asking.contains(id),
+        unread: status == SessionStatus::Completed,
+        pull: pr.map(Pull::read),
+        kids: !spot.settled && under.working.contains(id),
+        active: app.nav.page == Page::Task && is(&app.nav.session),
+        menu: app.menu(&menu::id(id)).is_some(),
+        reached: is(&state.hovered) || is(&state.focused),
+        // Nothing refreshes a settled row's mark, and a spinner would claim something did.
+        checks: !spot.settled && pr.is_some_and(running),
+        working: status == SessionStatus::InProgress,
+        time: relative(&item.modified, app.now),
+        archived: item.archived,
+        aside: !spot.settled && (spot.aside || item.aside),
+        faded: offline.is_some() || (spot.settled && !same_day(&item.modified, app.now)),
+        digit: state.jump.digit(id),
+        title: item.title.clone(),
+        id: id.clone(),
+        offline,
+    }
+}
+
+/// A task's row, built again only when something on it has moved.
+pub fn session(app: &App, facts: Facts) -> El {
+    let look = app.look();
+    let mut version = DefaultHasher::new();
+    (look.version(), &facts).hash(&mut version);
+    rune::memo(row_key(&facts.id), version.finish(), || draw(look, facts))
+}
+
+fn draw(look: &Look, f: Facts) -> El {
+    let c = &look.c;
+    let lit = f.reached || f.menu;
+    // Something in flight stays in sight under the pointer; a time gives way.
+    let live = f.offline.is_some() || f.checks || f.working;
+    let ink = if f.active {
+        c.foreground
+    } else {
+        fade(c.foreground, 0.8)
+    };
+
+    // Asking outranks unread: one is an agent standing still, the other is news that keeps.
+    let mark = match (f.asking, f.unread) {
+        (true, _) => Some((c.accent_command, "Waiting for you")),
+        (_, true) => Some((c.accent_add, "Unread")),
+        _ => None,
+    };
+    let slot = row()
+        .w(SLOT)
+        .items_center()
+        .children(mark.map(|(ink, name)| el().size(2.0, 6.0).radius(1.0).fill(ink).role("img").label(name)));
+
+    let rest = if f.active {
+        1.0
+    } else if f.aside {
+        0.3
+    } else if f.faded {
+        0.5
+    } else {
+        1.0
+    };
+    let mut e = surface(look, row_key(&f.id), &f.title, f.active, f.menu)
+        .opacity(if lit { 1.0 } else { rest })
+        .opacity_motion(ease())
+        .children(rails(look, &f))
+        .child(slot);
+    if f.depth > 0 {
+        let own = RAIL_X + (f.depth - 1) as f32 * RAIL_STEP;
+        e = e.child(el().w(own + ELBOW - SLOT));
+    }
+    e = e
+        .children(f.pull.as_ref().map(|pr| pull_mark(look, pr)))
+        .children(f.kids.then(|| subtasks(look)))
+        .child(title(&f.title, ink, lit, live))
+        .child(trail(look, &f, lit, live))
+        .child(buttons(look, &f, lit, live));
+
+    let (press, hover, focus, point) = (f.id.clone(), f.id.clone(), f.id.clone(), f.id);
+    e.on_press(move |app: &mut App, tx: &mut Tx| app.act(Action::Open(press.clone()), tx))
+        .on_hover_change(move |app: &mut App, on: bool, _: &mut Tx| {
+            put(&mut app.part_mut::<State>().hovered, &hover, on);
+            if on {
+                crate::list::warm_hovered(app, &hover);
+            }
+        })
+        .on_focus_within_change(move |app: &mut App, on: bool, tx: &mut Tx| {
+            // A click leaves the focus here too, and must not hold the buttons up.
+            put(&mut app.part_mut::<State>().focused, &focus, on && tx.focus_visible());
+        })
+        .on_secondary_press(move |app: &mut App, at: rune::PointerPress, _: &mut Tx| {
+            menu::open(app, menu::id(&point), At::Point(at.x, at.y));
+        })
+}
+
+/// Holds `id`, or lets it go where it is what is held.
+fn put(held: &mut Option<String>, id: &str, on: bool) {
+    if on {
+        *held = Some(id.into());
+    } else if held.as_deref() == Some(id) {
+        *held = None;
+    }
+}
+
+/// What a task's row and a draft's share: the box, its fills and its ring.
+fn surface(look: &Look, key: String, name: &str, active: bool, menu: bool) -> El {
+    let selected = look.sidebar_selected();
+    let over = fade(selected, 0.5);
+    let e = row()
+        .key(key)
+        .role("button")
+        .label(name)
+        .min_h(HEIGHT)
+        .w_full()
+        .pr(2.0)
+        .items_center()
+        .radius(radius::MD)
+        .cursor(rune::Cursor::Pointer)
+        .press_on_return()
+        .focus_ring(2.0, 0.0, look.var("--sidebar-ring"));
+    match (active, menu) {
+        (true, _) => e.fill(selected),
+        (_, true) => e.fill(over),
+        _ => e.hover_fill(over).hover_motion(ease(), ease()),
+    }
+}
+
+/// The title. Under the buttons it is cut short of them and fades out over the
+/// last 16px, since the sidebar can be glass and no fill would match it.
+fn title(title: &str, ink: rune::Color, lit: bool, live: bool) -> El {
+    let words = text(title).font(type_::UI).color(ink);
+    let holder = row().grow(1.0).min_w(0.0).items_center();
+    if !lit {
+        return holder.child(words.truncate());
+    }
+    let clear = if live { 48.0 } else { 24.0 };
+    let cut = row().grow(1.0).min_w(0.0).mr(clear).clip_fade_x_linear(0.0, 16.0);
+    holder.child(cut.child(words.nowrap()))
+}
+
+fn pull_mark(look: &Look, pr: &Pull) -> El {
+    let state = pr.label();
+    row()
+        .mr(4.0)
+        .help(format!("Pull request #{} · {}", pr.number, state.to_lowercase()))
+        .child(
+            icon(pr.icon(), 14.0)
+                .icon_stroke_scale(0.75)
+                .color(pr.ink(look))
+                .role("img")
+                .label(state),
+        )
+}
+
+/// Six arms with one lit and the rest fading behind it, turned a sixth at a
+/// time (`SubtaskIcons.tsx`).
+fn subtasks(look: &Look) -> El {
+    let mut arms = Drawing::new();
+    for i in 0..6 {
+        let turn = (i as f32 * 60.0 - 90.0).to_radians();
+        let at = |r: f32| [8.0 + r * turn.cos(), 8.0 + r * turn.sin()];
+        // The arm before the lit one trails brightest, so the turn reads clockwise.
+        let share = (1.0 - ((6 - i) % 6) as f32 / 6.0).max(0.2);
+        let path = rune::Path::new().move_to(at(1.5)).line_to(at(6.0));
+        arms = arms.stroke_path(&path, 1.25, rune::LineCap::Round, fade(look.c.foreground, share));
+    }
+    canvas(arms.view_box(16.0, 16.0))
+        .size(16.0, 16.0)
+        .mr(4.0)
+        .role("img")
+        .label("Subtasks working")
+        .help("Subtasks working")
+        .looping(LoopSpec::rotation(0.9).fps(6.0 / 0.9))
+}
+
+/// The one thing at the row's end: why it is offline, then checks running, then
+/// the orb, then when it last moved.
+fn trail(look: &Look, f: &Facts, lit: bool, live: bool) -> El {
+    let c = &look.c;
+    let mark = if let Some(reason) = &f.offline {
+        icon(&hero::SIGNAL_SLASH, 14.0)
+            .color(c.muted_foreground)
+            // On the orb's centre line: 14px against its 20, both flush right.
+            .mr(3.0)
+            .role("img")
+            .label(reason.clone())
+            .help(reason.clone())
+    } else if f.checks {
+        icon(&lucide::CIRCLE_DASHED, 14.0)
+            .icon_stroke_scale(0.75)
+            .color(c.accent_command)
+            .mr(3.0)
+            .role("img")
+            .label("Checks running")
+            .looping(LoopSpec::rotation(3.0))
+    } else if f.working {
+        faces::orb(look, 20.0)
+    } else {
+        text(f.time.clone()).font(type_::UI).color(c.muted_foreground)
+    };
+    let seen = match f.digit {
+        // Unseen rather than gone, so the title beside it is not cut again.
+        Some(_) => 0.0,
+        None if lit && !live => 0.0,
+        None => 1.0,
+    };
+    let digit = f.digit.map(|d| {
+        row()
+            .pin(None, Some(0.0), Some(0.0), Some(0.0))
+            .items_center()
+            .child(kbd(look, &d.to_string()))
+    });
+    row()
+        .min_h(20.0)
+        .items_center()
+        .ml(8.0)
+        .child(row().opacity(seen).opacity_motion(ease()).child(mark))
+        .children(digit)
+}
+
+/// More, and Settle or its undoing. Never Settle while it works: that would stop
+/// the turn with nothing saying so.
+fn buttons(look: &Look, f: &Facts, lit: bool, live: bool) -> El {
+    let button = |what: &str, name: &str, icon| {
+        Button::new(format!("row/{}/{what}", f.id))
+            .name(name)
+            .icon(icon)
+            .variant(Variant::Ghost)
+            .size(Size::IconXs)
+    };
+    let about = f.id.clone();
+    let more_key = format!("row/{}/more", f.id);
+    let more = button("more", "More", &lucide::ELLIPSIS)
+        .muted()
+        .build(look)
+        .on_press(move |app: &mut App| {
+            menu::open(app, menu::id(&about), At::Key(more_key.clone(), Side::Bottom));
+        });
+    let archived = f.archived;
+    let check = (archived || !f.working).then(|| {
+        let e = match archived {
+            true => button("settle", "Unsettle", &lucide::UNDO2),
+            false => button("settle", "Settle", &lucide::CHECK).muted(),
+        };
+        let id = f.id.clone();
+        e.build(look)
+            .checked(archived)
+            .help(if archived { "Unsettle" } else { "Settle" })
+            .help_side(Side::Bottom)
+            .help_delay(0.6)
+            .on_press(move |app: &mut App| settle(app, &id, !archived))
+    });
+    row()
+        .pin(None, Some(0.0), Some(if live { 26.0 } else { 2.0 }), Some(0.0))
+        .items_center()
+        .gap(2.0)
+        .opacity(if lit { 1.0 } else { 0.0 })
+        .opacity_motion(ease())
+        .child(more)
+        .children(check)
+}
+
+/// The lines that tie a spawned task to what spawned it (`LineageRails.tsx`).
+/// Opaque, or a joint where two meet would draw brighter than either.
+fn rails(look: &Look, f: &Facts) -> Vec<El> {
+    let ink = over(look.var("--sidebar-border"), look.frame());
+    let line = |x: f32, top: f32, w: f32, h: f32| el().absolute(x, top).size(w, h).fill(ink).a11y_hidden();
+    let mid = HEIGHT / 2.0;
+    // A piece that carries on reaches over the 1px between rows, or the rail reads dashed.
+    let through = HEIGHT + 1.0;
     let mut out = Vec::new();
-    for (level, carries_on) in r.guides.iter().enumerate() {
+    for (level, carries_on) in f.guides.iter().enumerate() {
         let x = RAIL_X + level as f32 * RAIL_STEP;
-        let own = level + 1 == r.guides.len();
-        if *carries_on {
-            // One past the row, over the 1px gap to the next.
-            out.push(line(x, -1.0, 1.0, 30.0));
-        } else if own {
-            out.push(line(x, -1.0, 1.0, 15.0));
+        let own = level + 1 == f.guides.len();
+        if *carries_on || own {
+            out.push(line(x, 0.0, 1.0, if *carries_on { through } else { mid }));
         }
         if own {
-            out.push(line(x, 14.0, ELBOW / 2.0, 1.0));
+            out.push(line(x + 1.0, mid, ELBOW - 5.0, 1.0));
         }
     }
-    if r.opens {
-        out.push(line(RAIL_X + r.depth as f32 * RAIL_STEP, 22.0, 1.0, 7.0));
+    if f.opens {
+        out.push(line(RAIL_X + f.depth as f32 * RAIL_STEP, mid, 1.0, through - mid));
     }
     out
+}
+
+/// A saved task: its first line and when it was written. Nothing has run, so
+/// there is no mark and nothing to press but the row.
+pub fn draft(app: &App, draft: &Draft) -> El {
+    let look = app.look();
+    let c = &look.c;
+    let id = &draft.id;
+    let active = open_draft(app) == Some(id);
+    let menu = app.menu(&menu::draft_id(id)).is_some();
+    let ink = if active { c.foreground } else { fade(c.foreground, 0.8) };
+    let title = text(draft.title()).font(type_::UI).color(ink).truncate();
+    let when = text(relative(&draft.created, app.now));
+    let (press, point) = (id.clone(), id.clone());
+    surface(look, draft_key(id), draft.title(), active, menu)
+        .pl(8.0)
+        .child(row().grow(1.0).min_w(0.0).child(title))
+        .child(when.font(type_::UI).color(c.muted_foreground).ml(8.0))
+        .on_press(move |app: &mut App, tx: &mut Tx| app.act(Action::OpenDraft(press.clone()), tx))
+        .on_secondary_press(move |app: &mut App, at: rune::PointerPress, _: &mut Tx| {
+            menu::open(app, menu::draft_id(&point), At::Point(at.x, at.y));
+        })
 }
