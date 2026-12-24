@@ -6,7 +6,7 @@ mod draft;
 
 use std::rc::Rc;
 
-use rune::{ClipboardContent, Cx, El, Env, Ime, Key, KeyEvent, Mods, Runtime, col, el};
+use rune::{ClipboardContent, Cx, El, Env, Ime, Key, KeyEvent, Mods, PhysicalInput, Runtime, col, el};
 use ui_editor::{Drawn, Editor, Field, Paste, hands_over, take_key};
 use ui_theme::{Palette, Theme, type_};
 
@@ -20,6 +20,7 @@ struct State {
     /// Whether Escape hands focus to the other element.
     leaves: bool,
     drawn: Option<Drawn>,
+    hidden: bool,
 }
 
 fn view(s: &State, _: &mut Cx<State>) -> El {
@@ -39,7 +40,7 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
     }
     col()
         .size(400.0, 300.0)
-        .child(field.build(&s.look))
+        .children((!s.hidden).then(|| field.build(&s.look)))
         .child(el().key("other").size(50.0, 50.0).focusable(true))
 }
 
@@ -56,6 +57,7 @@ impl App {
             asks: false,
             leaves: false,
             drawn: None,
+            hidden: false,
         };
         let mut app = App(Runtime::new(state, view, (400.0, 300.0), Env::new(true, 1.0)), 0.0);
         app.frame();
@@ -122,6 +124,16 @@ impl App {
     fn up(&mut self, x: f32, y: f32) {
         self.0.pointer_up(x, y);
         self.frame();
+    }
+
+    fn shift_down(&mut self, x: f32, y: f32) {
+        let shift = Mods {
+            shift: true,
+            ..Mods::default()
+        };
+        self.0.physical_input(PhysicalInput::Modifiers(shift));
+        self.down(x, y);
+        self.0.physical_input(PhysicalInput::Modifiers(Mods::default()));
     }
 
     fn drag(&mut self, x: f32, y: f32) {
@@ -360,6 +372,78 @@ fn escape_does_not_take_the_focus() {
     assert!(!app.0.state.editor.focused());
 }
 
+/// Rune picks a selection up to be dragged away only where nothing hears the press.
+#[test]
+fn a_press_on_the_selection_picks_it_up() {
+    let mut app = App::on("hello world");
+    app.cmd('a', false);
+    let (_, y) = app.0.find("editor").unwrap();
+    app.down(20.0, y);
+    assert_eq!(app.0.state.editor.selection(), (0, 11));
+}
+
+/// One tag closes and another opens, either side of where the drag starts.
+#[test]
+fn a_drag_from_the_edge_of_a_tag_takes_the_whole_tag() {
+    let draft = "@src/a.ts x @src/b.ts";
+    let mut app = App::on("");
+    app.act(move |s, _| s.editor.set(draft, 4));
+    assert_eq!(app.now(), (draft, 4, vec!["b.ts"]));
+    let (_, y) = app.0.find("editor").unwrap();
+    // The first place from the left that is the chip's own edge.
+    let edge = (0..390).map(|x| x as f32).find(|&x| {
+        let mut probe = App::on("");
+        probe.act(move |s, _| s.editor.set(draft, 4));
+        probe.down(x, y);
+        probe.now().1 == 12
+    });
+    let edge = edge.expect("an edge");
+    app.down(edge, y);
+    assert_eq!(app.now(), (draft, 12, vec!["a.ts"]));
+    app.drag(390.0, y);
+    app.up(390.0, y);
+    assert_eq!(app.0.state.editor.selection(), (12, 21));
+}
+
+#[test]
+fn a_shift_click_takes_from_the_caret_there_was() {
+    for (caret, x, want) in [(11, 390.0, (11, 11)), (0, 0.0, (0, 0)), (5, 390.0, (5, 11))] {
+        let mut app = App::on("hello world");
+        for _ in caret..11 {
+            app.press(Key::Left);
+        }
+        assert_eq!(app.now().1, caret);
+        app.focus("other");
+        let (_, y) = app.0.find("editor").unwrap();
+        app.shift_down(x, y);
+        app.up(x, y);
+        assert_eq!(app.0.state.editor.selection(), want);
+    }
+}
+
+/// The field went as Escape was pressed, so the focus asked back never came.
+#[test]
+fn a_focus_after_one_that_never_came_back_still_pastes() {
+    let mut app = App::on("ab");
+    app.0.state.hidden = true;
+    app.press(Key::Escape);
+    app.frame();
+    app.frame();
+    app.0.state.hidden = false;
+    app.act(|s, tx| {
+        let mods = Mods {
+            cmd: true,
+            ..Mods::default()
+        };
+        let key = KeyEvent {
+            key: Key::Command('v'),
+            mods,
+        };
+        assert!(take_key(&mut s.editor, "editor", &key, tx));
+    });
+    assert_eq!(app.0.take_paste_requests().len(), 1);
+}
+
 #[test]
 fn escape_does_not_drop_the_selection() {
     let mut app = App::on("hello world");
@@ -451,6 +535,8 @@ fn says_how_much_room_the_draft_takes() {
     assert!(both.width > 2.0 * word.width, "{word:?} {both:?}");
 
     app.press(Key::Enter);
+    let broken = app.measure();
+    assert_eq!(broken.lines, 2);
     app.typed("a");
     let two = app.measure();
     assert_eq!(two.lines, 2);

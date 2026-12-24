@@ -232,7 +232,20 @@ impl<'a, S: 'static> Field<'a, S> {
         };
         let (typed, moved, keyed, pasted, dropped) =
             (tell.clone(), tell.clone(), tell.clone(), tell.clone(), tell.clone());
-        let pressed = self.access.clone();
+        // With it Rune starts no drag of the selected text, so only while the
+        // press is one that brings focus.
+        let field = if self.editor.held() {
+            field
+        } else {
+            let pressed = self.access.clone();
+            field.on_input_press(move |s: &mut S, press, tx| {
+                if let (Some(editor), Some(at)) = (pressed(s), press.offset()) {
+                    editor.press(at, press.mods().shift);
+                    editor.pressed = Some(tx.frame_id());
+                }
+                false
+            })
+        };
         let (on_key, on_paste) = (self.on_key.clone(), self.on_paste.clone());
         let key = self.key.clone();
 
@@ -269,12 +282,6 @@ impl<'a, S: 'static> Field<'a, S> {
                 }
                 true
             })
-            .on_input_press(move |s: &mut S, press, tx| {
-                if let Some(editor) = pressed(s) {
-                    editor.pressed = press.offset().map(|at| (tx.frame_id(), at));
-                }
-                false
-            })
             // React puts a drop where the caret is, not where it lands.
             .accepts_text_drop(false)
             .on_drop_text(move |s: &mut S, text, tx| dropped.after(s, tx, |e| told(e, |e| e.insert(text))))
@@ -282,17 +289,15 @@ impl<'a, S: 'static> Field<'a, S> {
                 let Some(editor) = (tell.access)(s) else { return };
                 let now = tx.frame_id();
                 if !on && editor.escaped.take() == Some(now) {
-                    editor.restoring = true;
+                    editor.restoring = Some(now);
                     tx.focus(key.clone(), false);
                     return;
                 }
-                if std::mem::take(&mut editor.restoring) && on {
+                // It lands on the next frame, or the field has gone.
+                if editor.restoring.take().is_some_and(|asked| now <= asked + 1) && on {
                     return;
                 }
-                let pressed = editor
-                    .pressed
-                    .take()
-                    .and_then(|(frame, at)| (frame == now).then_some(at));
+                let pressed = editor.pressed.take() == Some(now);
                 if std::mem::take(&mut editor.paste_on_focus) && on {
                     tx.request_paste();
                 }
