@@ -808,6 +808,9 @@ async fn start_core(sink: Sink) -> Result<PathBuf> {
     if let Err(e) = store::backfill_removed_worktrees().await {
         eprintln!("[worktree backfill err] {e}");
     }
+    if let Err(e) = crate::bots::transfer::resume(&sink).await {
+        eprintln!("[bot move] {e:#}");
+    }
     sweep_browser_profiles().await;
     crate::auto_continue::rearm(&sink).await;
 
@@ -2905,11 +2908,15 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         start_bot(id: String, harness: crate::session::Harness, model: crate::models::ModelId, effort: Option<crate::models::Effort>, permission_mode: crate::events::ApprovalPolicy, fast: bool) =>
             crate::bots::start_bot(id, harness, model, effort, permission_mode, fast, sink).await;
         delete_bot(id: String) => crate::bots::delete_bot(id, sink).await;
-        // Edit bot's Runs on: packed here, carried by the app, made anew there.
-        export_bot(id: String) => crate::bots::transfer::export_bot(id).await;
-        drop_bot_export(path: String) => crate::bots::transfer::drop_bot_export(path).await;
-        import_bot(path: String) => crate::bots::transfer::import_bot(path, sink).await;
-        leave_bot(id: String, export: Option<String>) => crate::bots::transfer::leave_bot(id, export, sink).await;
+        // Edit bot's Runs on: the old server's steps and the new one's, in turn.
+        begin_bot_move(id: String, move_id: String) => crate::bots::transfer::begin_bot_move(id, move_id).await;
+        keep_bot_move(move_id: String) => crate::bots::transfer::keep_bot_move(move_id).await;
+        receive_bot_move(move_id: String, path: String) => crate::bots::transfer::receive_bot_move(move_id, path).await;
+        leave_bot_move(move_id: String) => crate::bots::transfer::leave_bot_move(move_id, sink).await;
+        finish_bot_move(move_id: String) => crate::bots::transfer::finish_bot_move(move_id, sink).await;
+        drop_bot_move(move_id: String) => crate::bots::transfer::drop_bot_move(move_id, sink).await;
+        export_bot() => crate::bots::transfer::refuse_old_move(None).await;
+        import_bot(path: String) => crate::bots::transfer::refuse_old_move(Some(path)).await;
         edit_bot(id: String, name: String, avatar: crate::bots::BotAvatar, permission_mode: Option<crate::events::ApprovalPolicy>) => crate::bots::edit_bot(id, name, avatar, permission_mode, sink).await;
         set_bot_order(places: std::collections::HashMap<String, i64>) => crate::bots::set_bot_order(places, sink).await;
         set_bot_auto_merge(id: String, on: bool) => crate::bots::auto_merge::set_bot_auto_merge(id, on, sink).await;
