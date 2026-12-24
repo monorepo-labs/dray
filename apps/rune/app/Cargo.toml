@@ -10,6 +10,7 @@ env_logger.workspace = true
 log.workspace = true
 rune.workspace = true
 ui-base.workspace = true
+ui-issues.workspace = true
 part-accounts.workspace = true
 part-add-server.workspace = true
 part-assistants.workspace = true

@@ -779,6 +779,7 @@ dependencies = [
  "part-vault-settings",
  "rune",
  "ui-base",
+ "ui-issues",
 ]
 
 [[package]]
@@ -4684,6 +4685,14 @@ dependencies = [
 [[package]]
 name = "ui-issues"
 version = "0.1.0"
+dependencies = [
+ "dray",
+ "log",
+ "rune",
+ "serde",
+ "serde_json",
+ "ui-base",
+]
 
 [[package]]
 name = "ui-kit"
