@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{El, Runtime, Tx, col};
+use ui_base::theme::ScrollBar;
 use ui_base::{Action, App, Part, Shown, json, offscreen};
 
 use crate::{Markdown, Paths, Whose};
@@ -308,4 +309,64 @@ fn a_list_numbered_past_counting_still_draws() {
     ));
     wait(&mut w);
     assert!(w.find("m/1/copy").is_some());
+}
+
+/// A page that scrolls, as a chat does, with a table at its head.
+fn page_with_a_table() -> Runtime<App> {
+    let mut app = App::with_parts(&[&crate::TableMenu]);
+    app.stage((400.0, 300.0), |app| {
+        let rows = col()
+            .key("rows")
+            .w_full()
+            .growth(rune::GrowthSpec::default())
+            .virtual_rows(
+                1,
+                80.0,
+                |_, _| "row".into(),
+                |app: &App, _| {
+                    let said = format!("More.\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n{}", "More.\n\n".repeat(40));
+                    Markdown::new("m", said).render(app)
+                },
+            );
+        let page = col().key("page").size(400.0, 300.0).scroll(rune::ScrollSpec::default());
+        page.child(rows).scroll_bar_styled(app.look().scroll_bar())
+    });
+    let mut w = offscreen(app);
+    wait(&mut w);
+    w
+}
+
+#[test]
+fn a_tables_menu_opens_under_a_pointer_that_came_in_one_move_and_scrolls_with_it() {
+    let mut w = page_with_a_table();
+    let rect = |w: &Runtime<App>, key: &str| w.presented(key).map(|(rect, _)| rect);
+    let [x, y, wide, high] = rect(&w, "m/1/copy").expect("its button");
+    assert_eq!(rect(&w, "m/1/formats"), None);
+    w.pointer_move(x + wide / 2.0, y + high / 2.0);
+    w.frame(1.0 / 60.0);
+    w.frame(1.0 / 60.0);
+    let menu = rect(&w, "m/1/formats").expect("its menu");
+    assert_eq!(menu[1], y + high);
+    w.wheel_event(
+        rune::WheelEvent::new(0.0, -10.0)
+            .at(x + 2.0, y + high / 2.0)
+            .precise(true),
+    );
+    wait(&mut w);
+    let moved = rect(&w, "m/1/copy").expect("its button")[1];
+    assert_eq!(moved, y - 10.0);
+    assert_eq!(rect(&w, "m/1/formats").expect("its menu")[1], moved + high);
+    w.wheel_event(rune::WheelEvent::new(0.0, -2000.0).at(200.0, 200.0).precise(true));
+    w.pointer_move(200.0, 200.0);
+    wait(&mut w);
+    assert_eq!(rect(&w, "m/1/formats"), None);
+}
+
+#[test]
+fn a_block_makes_room_for_the_bar_under_it_only_where_it_scrolls() {
+    let high = |line: String| {
+        let w = window(format!("```\n{line}\n```\n"));
+        w.presented("m/1").expect("the block").0[3]
+    };
+    assert_eq!(high("a".repeat(400)), high("a".into()) + 8.0);
 }

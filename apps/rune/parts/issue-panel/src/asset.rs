@@ -18,7 +18,7 @@ use ui_base::rune::{
     Cursor, El, FileDialogOptions, Image, ImageCache, ImageLimits, LoopSpec, Tx, col, el, icon, probe_raster, row, text,
 };
 use ui_base::theme::Theme;
-use ui_base::{Action, App, Shown, fade, json, radius, type_};
+use ui_base::{Action, App, Notice, NoticeKind, Shown, fade, json, radius, type_};
 
 use crate::uploads::{self, Upload};
 
@@ -452,7 +452,8 @@ fn save(name: &str, data_url: Arc<str>, tx: &mut Tx) {
 }
 
 fn not_saved(app: &mut App, why: &str, tx: &mut Tx) {
-    app.act(Action::Notice(format!("Could not save the file. {why}")), tx);
+    let card = Notice::new("asset", NoticeKind::IssueFailed, "Could not save the file");
+    app.act(Action::Raise(card.detail(why)), tx);
 }
 
 #[cfg(test)]

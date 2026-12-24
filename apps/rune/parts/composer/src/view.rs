@@ -3,7 +3,7 @@
 use rune::{Anim, Color, Cursor, Curve, Easing, El, Icon, Spring, Tx, col, el, icon, row, text};
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::icons::lucide;
-use ui_base::kit::{Button, Size, Variant, focus_ring, grow, kbd, shadows};
+use ui_base::kit::{Button, Size, Tip, Variant, focus_ring, grow, kbd, shadows};
 use ui_base::shell::COLUMN;
 use ui_base::{Action, App, Landmark, Place, Shortcut, Start, Tray, fade, json, keycaps, radius, taggable, type_};
 use ui_editor::{Editor, Field};
@@ -52,7 +52,7 @@ pub fn draw(app: &App, session: Option<&str>) -> El {
     if session.is_none() {
         // A notice pads itself, as it does over a task's composer.
         let above = app.draw_all(Place::AboveComposer(None));
-        form = form.children(above.into_iter().map(|e| e.mx(-16.0)));
+        form = form.children(above.into_iter().map(|e| col().mx(-16.0).child(e)));
     }
     form = form.children(error(app));
     if new {
@@ -315,7 +315,7 @@ fn send_button(app: &App, session: Option<&str>, key: &Key) -> El {
     let button = if off {
         button.disabled(true)
     } else {
-        focus_ring(look, button)
+        shadows(focus_ring(look, button), look.shadow("--shadow-button"))
             .focus_border(c.ring)
             .hover_fill(fade(c.primary, 0.9))
             .cursor(Cursor::Pointer)
@@ -349,9 +349,6 @@ fn toolbar(app: &App, session: Option<&str>) -> El {
         .variant(Variant::Ghost)
         .muted()
         .build(look)
-        .help("Attach files")
-        .help_keys(keycaps(app, Shortcut::Attach))
-        .help_above()
         .on_press(move |app: &mut App, tx: &mut Tx| {
             let key = match &own {
                 Some(id) => Some(id.clone()),
@@ -359,6 +356,8 @@ fn toolbar(app: &App, session: Option<&str>) -> El {
             };
             ui_attachments::pick(key.as_deref(), tx);
         });
+    let tip = Tip::new("Attach files").keys(ui_base::hint(app, &[Shortcut::Attach]));
+    let attach = app.tip("composer/attach", attach, tip);
     let mut bar = row()
         .key("composer/toolbar")
         .w_full()

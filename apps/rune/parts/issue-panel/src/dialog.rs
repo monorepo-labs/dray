@@ -465,6 +465,7 @@ fn words(look: &Theme, form: &Form) -> El {
     let body = text_input(&form.body, BODY)
         .key("new-issue/body")
         .label("Description")
+        .wrap_anywhere()
         .placeholder("Description", c.muted_foreground)
         .min_h(128.0)
         .max_h(320.0)

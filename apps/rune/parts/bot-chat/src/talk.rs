@@ -24,6 +24,7 @@ fn line(app: &App, verb: Option<&str>, edge: Edge, chip: El) -> El {
         text(verb.to_string())
             .font(type_::UI)
             .color(app.look().c.muted_foreground)
+            .selectable(true)
             .shrink_by(0.0)
     });
     let e = row().max_w_full().gap(2.0).items_center().children(verb).child(chip);

@@ -161,6 +161,7 @@ pub fn run(
             Effect::Remember(key, value) => told.push(format!("remember {key} {value}")),
             Effect::Done(_, went) => told.push(format!("done {went}")),
             Effect::CleanupFailed { title, why, .. } => told.push(format!("cleanup of {title}: {why}")),
+            Effect::CleanedUp(id) => told.push(format!("{id} has no tree")),
             Effect::Landed { .. }
             | Effect::Cancel(_)
             | Effect::GiveBack(_)

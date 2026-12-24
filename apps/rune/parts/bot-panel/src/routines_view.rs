@@ -1,6 +1,6 @@
 //! A bot's routines, and one of them opened to read and edit (`RoutinesSection.tsx`).
 
-use rune::{Cursor, El, PointerPress, ScrollSpec, Tx, col, icon, row, text, text_input};
+use rune::{Cursor, El, PointerPress, Tx, col, icon, row, text, text_input};
 use ui_base::dray_core::routines::Routine;
 use ui_base::icons::lucide;
 use ui_base::kit::{At, Button, Item, Menu, Size, Variant, focus_ring, input, switch};
@@ -176,16 +176,14 @@ pub fn details(app: &App, session: &str) -> Option<El> {
         ))
         .children(state.routines_error.as_ref().map(|e| error(look, e).key("error")))
         .child(buttons.key("buttons"));
-    Some(
-        col()
-            .key(format!("routine/details/{}", d.id))
-            .grow(1.0)
-            .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .pb(app.nav.panel_foot)
-            .child(bar)
-            .child(body),
-    )
+    let page = col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .pb(app.nav.panel_foot)
+        .child(bar)
+        .child(body);
+    Some(app.scrolls(format!("routine/details/{}", d.id), 0.0, page))
 }
 
 /// Grows with its text up to most of the window, since a routine's prompt is
@@ -202,15 +200,15 @@ fn prompt_field(app: &App, d: &state::Details) -> El {
         .min_h(112.0 - 2.0)
         .px(10.0)
         .py(6.0)
+        .wrap_anywhere()
         .return_inserts_newline(true)
         .no_focus_ring()
         .on_edit_opt(|app: &mut App| app.part_mut::<State>().details.as_mut().map(|d| &mut d.prompt.edit));
     let scroll = col()
-        .key("routine/prompt/scroll")
         .min_h(112.0 - 2.0)
         .max_h(app.window.get().size.1 * 0.6 - 2.0)
-        .scroll(ScrollSpec::default())
         .child(field);
+    let scroll = app.scrolls("routine/prompt/scroll", 0.0, scroll);
     col()
         .key("routine/prompt")
         .padding(1.0)

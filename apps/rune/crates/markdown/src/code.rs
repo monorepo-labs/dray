@@ -4,11 +4,11 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use rune::{Cursor, Curve, El, ScrollSpec, Tx, col, el, rich};
-use rune_kit_core::{ScrollBar, ScrollBarStyle};
+use rune_kit_core::ScrollBar;
 use ui_base::App;
 use ui_code::{CODE_THEME_KEY, CodeLook, highlight_fence};
 use ui_icons::lucide;
-use ui_theme::{fade, radius, type_};
+use ui_theme::{SCROLL_BAR, fade, radius, type_};
 
 use crate::render::{Draw, keeps_sideways};
 use crate::state::{self, Reading};
@@ -35,19 +35,31 @@ impl Draw<'_> {
             Some(highlight_fence(lang, shown))
         };
         let paint = CodeLook::new(self.look, self.app.and_then(|app| app.prefs.str(CODE_THEME_KEY)));
-        let text = rich(shown, colours.unwrap_or_default().spans(&paint))
+        let spans = colours.unwrap_or_default().spans(&paint);
+        // The theme's own ink is on its tokens, which plain words have none of.
+        let ink = if spans.is_empty() { c.foreground } else { paint.plain() };
+        let text = rich(shown, spans)
             .font(type_::CODE)
-            .color(paint.plain())
+            .color(ink)
             .by_line()
             .selectable(true)
             .selection_color(c.primary.alpha(0.25))
             .copy_breaks(2, 2);
         self.widen(|| rune::text::measure(shown, &[], type_::CODE, None).0 + 2.0 * PAD);
-        let thumb = c.border;
-        let bar = ScrollBarStyle::table_overlay(thumb, fade(c.muted_foreground, 0.4));
+        let bar = self.look.scroll_bar();
         let scroll = keeps_sideways(col().w_full(), format!("{id}/scroll"));
-        let inside = col().padding(PAD).child(text);
         let height = shown.split('\n').count() as f32 * type_::CODE.line_height + 2.0 * PAD;
+        // Each bar takes its room from the box, as a browser's does.
+        let longest = shown
+            .lines()
+            .max_by_key(|line| line.chars().count())
+            .unwrap_or_default();
+        let wide = rune::text::measure(longest, &[], type_::CODE, None).0 + 2.0 * PAD;
+        let taken = |over: bool| if over { SCROLL_BAR } else { 0.0 };
+        let beside = taken(height > TALLEST);
+        let below = taken(wide + beside > self.place.get().room);
+        let height = height + below;
+        let inside = col().padding(PAD).pr(PAD + beside).pb(PAD + below).child(text);
         let scroll = if height > TALLEST || self.streaming {
             // One still being written keeps its newest line in view, from before
             // it has more than fits: Rune holds a list to its end only from then.

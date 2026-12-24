@@ -7,6 +7,7 @@ use rune::{Cx, El, Env, Key, KeyEvent, Mods, Runtime, TextEdit, Tx, col, el};
 use serde_json::{Value, json};
 use ui_base::cloud::{Server, ServerStatus, SignInAgent};
 use ui_base::dray_core::events::ApprovalPolicy;
+use ui_base::store::LOCAL;
 use ui_base::{Action, App, Page, Part, Typing, fixture};
 
 use crate::form::{self, bought, change, shown_server, submit, verb};
@@ -162,6 +163,15 @@ fn create_makes_the_bot_then_starts_its_chat_and_opens_it() {
     );
     assert!(form::form(&app).is_none());
     assert_eq!((app.nav.page, app.nav.session.as_deref()), (Page::Task, Some("chat-2")));
+}
+
+#[test]
+fn the_models_are_read_only_once_the_bot_is_made() {
+    let (mut app, calls) = app(&[("create_bot", json!("!offline")), ("list_models", models("haiku"))]);
+    new_bot(&mut app, "Ada");
+    press(&mut app);
+    assert_eq!(error(&app).as_deref(), Some("offline"));
+    assert!(asked(&calls, "list_models").is_empty());
 }
 
 #[test]
@@ -561,7 +571,8 @@ fn window(app: App) -> (Runtime<App>, impl Fn(&mut Runtime<App>, Key, Mods)) {
     fn view(app: &App, cx: &mut Cx<App>) -> El {
         cx.web_focus();
         float(app);
-        col().w_full().h_full().child(el()).children(app.take_layer())
+        let composer = el().key("composer").size(10.0, 10.0).focusable(true);
+        col().w_full().h_full().child(composer).children(app.take_layer())
     }
     let settle = |rt: &mut Runtime<App>| {
         rt.frame(0.0);
@@ -606,4 +617,76 @@ fn opening_on_the_name_or_a_tab_into_it_selects_it() {
     );
     key(&mut rt, Key::Text("B".into()), Mods::default());
     assert_eq!(name(&rt), "B");
+}
+
+/// The composer of the page under it takes the focus as it arrives.
+#[test]
+fn new_bot_opens_on_the_name_over_a_page_taking_the_focus() {
+    for (asks, name) in [(false, ""), (true, "s")] {
+        let (mut app, _) = app(&[]);
+        app.act(Action::Go(Page::NewBot), &mut Tx::default());
+        let (mut rt, key) = window(app);
+        rt.update(|app, tx| {
+            tx.focus("composer", false);
+            if asks {
+                Bots.frame(0.0, app, tx);
+            }
+        });
+        key(&mut rt, Key::Text("s".into()), Mods::default());
+        assert_eq!(form::form(&rt.state).unwrap().name.text, name);
+    }
+}
+
+fn launched(bots: Value) -> App {
+    let mut app = App::with_parts(&[&Bots]);
+    app.store.land_bots(bots);
+    app
+}
+
+fn framed(app: &mut App) -> (Page, Option<String>) {
+    Bots.frame(0.0, app, &mut Tx::default());
+    (app.nav.page, app.nav.session.clone())
+}
+
+#[test]
+fn a_launch_opens_the_first_bots_chat_once_the_tasks_are_in() {
+    let mut app = launched(json!([made()]));
+    assert_eq!(framed(&mut app), (Page::NewTask, None));
+    assert_eq!(app.nav.new_bot, None, "its chat may only not be listed yet");
+    app.store.land_sessions(json!([chat()]));
+    app.store.lists_read = [LOCAL.to_string()].into();
+    assert_eq!(framed(&mut app), (Page::Task, Some("chat-2".into())));
+    app.act(Action::Go(Page::NewTask), &mut Tx::default());
+    assert_eq!(framed(&mut app), (Page::NewTask, None), "a launch happens once");
+}
+
+#[test]
+fn a_launch_leaves_a_reader_who_went_somewhere_first() {
+    let goes = [
+        Action::Go(Page::NewTask),
+        Action::Go(Page::Issues),
+        Action::OpenSettings("general"),
+    ];
+    for go in goes {
+        let mut app = launched(json!([made()]));
+        app.act(go.clone(), &mut Tx::default());
+        let page = framed(&mut app).0;
+        app.nav.settings = None;
+        app.store.land_sessions(json!([chat()]));
+        app.store.lists_read = [LOCAL.to_string(), "s1".into()].into();
+        assert_eq!(framed(&mut app), (page, None), "{go:?}");
+    }
+}
+
+#[test]
+fn a_launch_waits_for_the_first_bots_own_server() {
+    let mut bot = made();
+    bot["path"] = json!(ui_base::store::place::qualify("/home/ada/.dray/bots/ada", "s1"));
+    let mut app = launched(json!([bot]));
+    app.store.lists_read = [LOCAL.to_string()].into();
+    assert_eq!(framed(&mut app), (Page::NewTask, None));
+    assert_eq!(app.nav.new_bot, None);
+    app.store.lists_read.insert("s1".into());
+    framed(&mut app);
+    assert_eq!(app.nav.new_bot.as_deref(), Some("b2"), "heard, and it has no chat yet");
 }

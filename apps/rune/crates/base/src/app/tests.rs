@@ -144,7 +144,6 @@ impl Part for Probe {
     fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
         match action {
             Action::Follow(project) => log(app, format!("follow {project}")),
-            Action::Notice(said) => log(app, said.clone()),
             _ => return false,
         }
         true
@@ -899,6 +898,7 @@ mod going {
         rt.state.answers(&[("session_index_item", Value::Null)]);
         act(&mut rt, Action::OpenNotice("deleted".into()));
         assert_eq!(rt.state.selected(), Some("idle"));
+        assert_eq!(rt.state.store.error.as_deref(), Some("Session not found."));
     }
 
     #[test]

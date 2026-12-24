@@ -534,6 +534,7 @@ fn words(app: &App, url: &str) -> El {
     let hint = "What should the agent do with this pull request?";
     let field = text_input(edit, type_::UI)
         .key("pulls/start-text")
+        .wrap_anywhere()
         .w_full()
         .min_h(56.0)
         .px(12.0)

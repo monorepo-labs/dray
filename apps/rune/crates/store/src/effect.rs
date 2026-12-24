@@ -57,6 +57,8 @@ pub enum Effect {
     Sent(Prompt),
     /// Whether the action the app follows under this number landed.
     Done(u64, bool),
+    /// A session's worktree is gone.
+    CleanedUp(String),
     /// A worktree the reader was told is gone is not.
     CleanupFailed {
         session: String,
@@ -240,8 +242,13 @@ impl Store {
         });
     }
 
+    /// Where the reader is, for [`Store::fail`].
+    pub fn here(&self) -> u64 {
+        self.moves
+    }
+
     /// Says a failure over the composer, unless the reader has moved since `here`.
-    pub(crate) fn fail(&mut self, here: u64, why: impl Into<String>) {
+    pub fn fail(&mut self, here: u64, why: impl Into<String>) {
         if here == self.moves {
             self.say(why);
         }

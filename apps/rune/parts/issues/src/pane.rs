@@ -75,6 +75,7 @@ fn composer(app: &App, issue: &IssueRef) -> El {
     let note = text_input(&box_.note, type_::UI)
         .key("issue/note")
         .label("Note for the agent")
+        .wrap_anywhere()
         .placeholder("Anything to add? The issue goes with it.", c.muted_foreground)
         .color(c.foreground)
         .w_full()
