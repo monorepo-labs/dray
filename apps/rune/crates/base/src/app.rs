@@ -3,17 +3,23 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
+use dray_core::harness::Harness;
 use dray_core::store::SessionStatus;
 use rune::{App as Host, AppHandle, El, KeyEvent, Tx, el};
 use serde_json::{Value, json};
+use ui_cloud::{Cloud, LOCAL, Runner};
 use ui_kit::{At, Layer};
 use ui_store::{Link, Load, PAGE_TURNS, Read, Store, time};
-use ui_theme::{Palette, Theme, shell};
+use ui_theme::{Palette, shell};
 use ui_turns::Transcript;
 use ui_wire::{Reply, Signal, Wire, error_text};
 
-use crate::{Action, Cover, Page, PanelTab, Part, Place, Prefs, Shortcut, View, pressed};
+use crate::appearance::Looks;
+use crate::listener::{Heard, Listener};
+use crate::reach::Reach;
+use crate::{Action, Cover, OpenRuns, Page, PanelTab, Part, Place, Prefs, TabFacts, View};
 
 /// Where the reader is.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -23,6 +29,17 @@ pub struct Nav {
     pub session: Option<String>,
     pub view: View,
     pub panel: Option<PanelTab>,
+    /// Settings is up, on this tab. It covers the window and changes nothing
+    /// under it, so closing it goes back to what was there.
+    pub settings: Option<&'static str>,
+    /// On the new-task page: the bot whose first message it writes.
+    pub new_bot: Option<String>,
+}
+
+impl Nav {
+    pub fn settings_open(&self) -> bool {
+        self.settings.is_some() || self.page == Page::Settings
+    }
 }
 
 /// The one menu or popover that is open, whoever drew it. Opening another shuts it.
@@ -48,6 +65,7 @@ pub struct WindowFacts {
     pub software: Option<bool>,
     /// Device pixels to a point.
     pub scale: f32,
+    pub focused: bool,
 }
 
 type View_ = fn(&App) -> El;
@@ -56,20 +74,26 @@ type View_ = fn(&App) -> El;
 pub struct App {
     pub store: Store,
     pub nav: Nav,
-    /// The view each titlebar row was left on. In memory: a launch opens every task on its chat.
+    /// The view each row was left on. The one on screen is `nav.view`: read either through [`App::view_of`].
     pub views: HashMap<String, View>,
-    /// The run [`View::Run`] shows in each session, by its spawning call's id.
-    pub runs: HashMap<String, String>,
     pub prefs: Prefs,
+    /// Which machine a task runs on, shared by whatever starts or draws one.
+    pub cloud: Cloud,
     pub menu: Option<OpenMenu>,
+    pub runs: OpenRuns,
+    /// Sessions wearing a jump digit while the chord is held, in digit order.
+    pub jumps: Vec<String>,
+    /// Search has the icon rail open at full width, for as long as it is up.
+    pub unfolded: bool,
     pub window: Cell<WindowFacts>,
+    pub listener: Option<Listener>,
     /// Now, in milliseconds. Fixed in a snapshot, so times read the same every run.
     pub now: i64,
-    parts: &'static [&'static dyn Part],
+    pub(crate) parts: &'static [&'static dyn Part],
     held: HashMap<TypeId, Box<dyn Any>>,
     wire: Wire,
     handle: Option<AppHandle<App>>,
-    looks: [Theme; 2],
+    pub(crate) looks: Looks,
     layer: RefCell<Layer>,
     focused: Option<bool>,
     transcripts: RefCell<HashMap<String, Built>>,
@@ -89,20 +113,25 @@ struct Built {
 impl App {
     /// With no server, no parts and nothing saved: what tests and snapshots start from.
     pub fn bare() -> App {
+        let wire = Wire::fixture(HashMap::new());
         App {
+            cloud: Reach::cloud(&wire, None, Runner::Still, &Prefs::default()),
             store: Store::default(),
             nav: Nav::default(),
             views: HashMap::new(),
-            runs: HashMap::new(),
             prefs: Prefs::default(),
             menu: None,
+            runs: OpenRuns::default(),
+            jumps: Vec::new(),
+            unfolded: false,
             window: Cell::default(),
+            listener: None,
             now: crate::fixture::NOW,
             parts: &[],
             held: HashMap::new(),
-            wire: Wire::fixture(HashMap::new()),
+            wire,
             handle: None,
-            looks: looks(Palette::Default),
+            looks: Looks::new(Palette::Default, false),
             layer: RefCell::default(),
             focused: None,
             transcripts: RefCell::default(),
@@ -126,14 +155,11 @@ impl App {
             now: time::now_millis(),
             ..App::bare()
         };
-        app.set_palette(
-            app.prefs
-                .str("ade.theme")
-                .and_then(Palette::from_id)
-                .unwrap_or(Palette::Default),
-        );
+        // What lies behind a window is only ever seen through on a Mac.
+        app.looks = Looks::new(Palette::coerce(app.prefs.str(Palette::KEY)), cfg!(target_os = "macos"));
         let handle = host.handle();
         app.wire = Wire::attach(move |signal| handle.update(move |app, tx| app.signal(signal, tx)));
+        app.cloud = Reach::cloud(&app.wire, app.handle.clone(), Runner::live(), &app.prefs);
         app.init_parts();
         app
     }
@@ -144,7 +170,9 @@ impl App {
         }
     }
 
-    pub(crate) fn fixture_wire(&mut self, wire: Wire) {
+    /// Answers from `wire` instead of a server, for snapshots and tests.
+    pub fn fixture_wire(&mut self, wire: Wire) {
+        self.cloud.set_host(Reach::host(&wire, None));
         self.wire = wire;
     }
 
@@ -164,11 +192,6 @@ impl App {
     /// The part's own state for drawing: `None` until something has set it.
     pub fn part<T: 'static>(&self) -> Option<&T> {
         self.held.get(&TypeId::of::<T>())?.downcast_ref()
-    }
-
-    /// The theme to draw with.
-    pub fn look(&self) -> &Theme {
-        &self.looks[self.dark() as usize]
     }
 
     /// A session's turns, runs and results, worked out once for everything that
@@ -212,6 +235,11 @@ impl App {
     /// What every part has to put there.
     pub fn draw_all(&self, place: Place) -> Vec<El> {
         self.parts.iter().filter_map(|p| p.draw(place, self)).collect()
+    }
+
+    /// What the first part with something in that tab says of it.
+    pub fn panel_tab(&self, tab: PanelTab, session: &str) -> Option<TabFacts> {
+        self.parts.iter().find_map(|p| p.panel_tab(tab, session, self))
     }
 
     /// The part whose full-window page is on top, if one is up.
@@ -260,7 +288,8 @@ impl App {
         build(&mut self.layer.borrow_mut());
     }
 
-    pub(crate) fn take_layer(&self) -> Layer {
+    /// What this draw floated: menus and dialogs, for whoever draws the window.
+    pub fn take_layer(&self) -> Layer {
         self.layer.take()
     }
 
@@ -277,15 +306,46 @@ impl App {
         });
     }
 
+    /// Lets every part set the window up.
+    pub(crate) fn window_hooks(&mut self, host: Host<App>) -> Host<App> {
+        let parts = self.parts;
+        parts.iter().fold(host, |host, p| p.window(host, self))
+    }
+
+    pub(crate) fn tick(&mut self, tx: &mut Tx) -> bool {
+        let parts = self.parts;
+        parts.iter().fold(false, |drew, p| p.tick(self, tx) | drew)
+    }
+
+    /// Tells every part something this machine noticed, as an event of the server's.
+    pub fn emit(&mut self, name: &str, payload: Value, tx: &mut Tx) {
+        let parts = self.parts;
+        parts.iter().for_each(|p| p.event(name, &payload, self, tx));
+    }
+
+    /// Whether some part took `action`. [`App::act`] for one the app has no answer to itself.
+    pub fn offer(&mut self, action: &Action, tx: &mut Tx) -> bool {
+        let parts = self.parts;
+        parts.iter().any(|p| p.act(action, self, tx))
+    }
+
     /// Asks the rest of the app for something.
     pub fn act(&mut self, action: Action, tx: &mut Tx) {
-        let parts = self.parts;
-        if parts.iter().any(|p| p.act(&action, self, tx)) {
+        if self.offer(&action, tx) {
             return;
         }
         match action {
-            Action::Open(id) => self.open(&id),
-            Action::Go(page) => self.nav.page = page,
+            Action::Open(id) | Action::OpenTask { id, .. } => self.open(&id),
+            Action::Go(page) => {
+                self.nav.page = page;
+                self.nav.settings = None;
+                // A page over a new task has no task under it to come back to,
+                // but one over a bot's first chat goes back to that bot.
+                if page == Page::NewTask {
+                    self.leave();
+                    self.nav.new_bot = None;
+                }
+            }
             Action::Show(view) => self.nav.view = view,
             Action::Panel(tab) => self.nav.panel = tab,
             Action::OpenUrl(url) => {
@@ -293,21 +353,53 @@ impl App {
                     log::warn!("could not open a link: {e:?}");
                 }
             }
-            Action::OpenSettings(_) => self.nav.page = Page::Settings,
-            Action::OpenFile { .. } => self.nav.view = View::Files,
-            Action::OpenTask { id, .. } => self.open(&id),
-            Action::OpenRun { session, run, .. } => {
-                self.runs.insert(session.clone(), run);
-                self.set_view(&session, View::Run);
+            // With no page to show it, the tracker's own is the only answer left.
+            Action::IssueFailed { identifier, why } => {
+                self.act(Action::Notice(format!("Could not update {identifier}\n{why}")), tx);
             }
+            Action::OpenIssue(issue) if issue.url.is_empty() => {}
+            Action::OpenIssue(issue) => {
+                if let Err(e) = tx.open_url(&issue.url) {
+                    log::warn!("could not open an issue: {e:?}");
+                }
+            }
+            Action::OpenSettings(tab) => self.nav.settings = Some(tab),
+            Action::OpenFile { .. } => self.nav.view = View::Files,
+            // Told rather than asked: nobody has to care.
+            Action::FileRead { .. } | Action::TabClosed { .. } => {}
             Action::Lies(..) | Action::PagePointer(_) | Action::WindowShown(_) => {}
+            Action::Quit => tx.quit(),
+            Action::OpenBot(id) => {
+                let bot = self.store.bots.iter().find(|b| b.id == id);
+                match bot.map(|b| self.store.bot_session(b).map(|s| s.session_id.clone())) {
+                    Some(Some(chat)) => self.open(&chat),
+                    Some(None) => {
+                        self.nav.page = Page::NewTask;
+                        self.leave();
+                        self.nav.new_bot = Some(id);
+                    }
+                    None => log::debug!("no bot {id}"),
+                }
+            }
             action => log::debug!("nobody took {action:?}"),
         }
     }
 
     /// Sends `cmd` with camelCase `args`, as React's `invoke` does. `land` runs
     /// on the UI thread with the reply; a snapshot's runs before this returns.
+    /// A command some part answers itself never reaches the server.
     pub fn call(&mut self, cmd: &str, args: Value, land: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static) {
+        let parts = self.parts;
+        if let Some(work) = parts.iter().find_map(|p| p.answer(cmd, &args, self)) {
+            match self.handle.clone() {
+                Some(handle) => drop(std::thread::spawn(move || {
+                    let reply = work();
+                    handle.update(move |app, tx| land(app, reply, tx));
+                })),
+                None => land(self, work(), &mut Tx::default()),
+            }
+            return;
+        }
         match self.handle.clone() {
             Some(handle) => {
                 self.wire.call(cmd, args, move |reply| {
@@ -317,7 +409,9 @@ impl App {
             None => {
                 let (send, reply) = std::sync::mpsc::channel();
                 self.wire.call(cmd, args, move |reply| drop(send.send(reply)));
-                if let Ok(reply) = reply.try_recv() {
+                if let Ok(reply) = reply.try_recv()
+                    && reply != crate::snapshot::WAITING
+                {
                     land(self, reply, &mut Tx::default());
                 }
             }
@@ -334,27 +428,111 @@ impl App {
         });
     }
 
+    /// Waits on `work` off the UI thread, then runs `land` on it with what came
+    /// back: how a handler follows something [`App::cloud`] answers with. A
+    /// snapshot's lands before this returns, unless it had to wait for more
+    /// than a call.
+    pub fn wait<T: Send + 'static>(
+        &mut self,
+        work: impl Future<Output = T> + Send + 'static,
+        land: impl FnOnce(&mut App, T, &mut Tx) + Send + 'static,
+    ) {
+        let runner = self.cloud.runner().clone();
+        match self.handle.clone() {
+            Some(handle) => runner.spawn(async move {
+                let out = work.await;
+                handle.update(move |app, tx| land(app, out, tx));
+            }),
+            None => {
+                let (send, out) = std::sync::mpsc::channel();
+                runner.spawn(async move { drop(send.send(work.await)) });
+                if let Ok(out) = out.try_recv() {
+                    land(self, out, &mut Tx::default());
+                }
+            }
+        }
+    }
+
     /// Runs `f` on the UI thread from any other, with the app to change.
     /// `None` in a snapshot.
     pub fn handle(&self) -> Option<AppHandle<App>> {
         self.handle.clone()
     }
 
+    /// Runs `f` once `delay` has passed. Never in a snapshot, which has no clock.
+    pub fn after(&self, delay: Duration, f: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
+        let Some(handle) = self.handle() else { return };
+        let timer = rune::task::spawn_after("after", delay, move || handle.update(f));
+        if let Err(e) = timer {
+            log::warn!("could not set a timer: {e}");
+        }
+    }
+
+    /// Where `session` sits among the jump digits on screen, as its keycap reads.
+    pub fn jump_digit(&self, session: &str) -> Option<String> {
+        let at = self.jumps.iter().position(|id| id == session)?;
+        (at < 10).then(|| ((at + 1) % 10).to_string())
+    }
+
+    /// Whether a part refuses sends from this composer for now.
+    pub fn send_blocked(&self, session: Option<&str>) -> bool {
+        self.parts.iter().any(|p| p.blocks_send(session, self))
+    }
+
+    /// The agent the composer's next message goes to: the one picked, else the
+    /// session's own, else what a new task starts on.
+    pub fn harness(&self, session: Option<&str>) -> Harness {
+        let own = |id| self.store.session(id).map(|i| i.harness);
+        let prefs = || serde_json::from_value(self.prefs.get("ade.composerPrefs")?["harness"].clone()).ok();
+        match session {
+            Some(id) => self.store.picked.get(id).copied().or_else(|| own(id)),
+            None => prefs(),
+        }
+        .unwrap_or(Harness::ClaudeCode)
+    }
+
     /// Selects a session, reads its transcript if it is not held, and clears its unread mark.
     pub fn open(&mut self, id: &str) {
         self.nav.page = Page::Task;
+        self.nav.settings = None;
+        self.nav.new_bot = None;
         if self.nav.session.as_deref() != Some(id) {
-            if let Some(left) = self.nav.session.replace(id.into()) {
-                self.views.insert(left, self.nav.view);
-            }
-            self.nav.view = self.views.get(id).copied().unwrap_or_default();
+            self.leave();
+            self.nav.view = self.view_of(id);
+            self.nav.session = Some(id.into());
         }
-        if !self.store.chats.contains_key(id) {
-            self.store.open(id);
+        self.prefetch(id);
+        self.mark_seen(id);
+    }
+
+    /// Takes the session off screen, keeping the view it goes back to.
+    fn leave(&mut self) {
+        let view = std::mem::take(&mut self.nav.view);
+        if let Some(left) = self.nav.session.take() {
+            self.views.insert(left, view);
+        }
+    }
+
+    /// Reads `id`'s transcript ahead of its being opened, unless it is held.
+    pub fn prefetch(&mut self, id: &str) {
+        let held = self.store.chats.get(id);
+        // One that failed is tried again, or its error would stay for good.
+        if held.is_none_or(|chat| matches!(chat.load, Load::Failed(_))) {
+            let chat = self.store.open(id);
+            chat.load = Load::Loading;
+            chat.version += 1;
             self.read(Read::Transcript(id.into()));
         }
-        if self.store.seen(id) {
-            self.send("mark_session_read", json!({ "sessionId": id, "read": true }));
+    }
+
+    /// Closes a run's tab. One closed while on screen leaves its session on the chat.
+    pub fn close_run(&mut self, session: &str, run: &str) {
+        self.runs.close(session, run);
+        if self.nav.view == View::Run
+            && self.nav.session.as_deref() == Some(session)
+            && self.runs.lit(session).is_none()
+        {
+            self.nav.view = View::Chat;
         }
     }
 
@@ -397,6 +575,7 @@ impl App {
                 }
                 ("bot_previews", json!({ "sessionIds": chats }))
             }
+            Read::Agents => ("agent_availability", json!({})),
             Read::Transcript(id) => {
                 let bot = self
                     .store
@@ -408,7 +587,11 @@ impl App {
                 )
             }
         };
-        self.call(cmd, args, move |app, reply, _| app.land(read, reply));
+        self.call(cmd, args, move |app, reply, tx| {
+            app.land(read.clone(), reply);
+            let parts = app.parts;
+            parts.iter().for_each(|p| p.landed(&read, app, tx));
+        });
     }
 
     fn land(&mut self, read: Read, reply: Reply) {
@@ -424,9 +607,14 @@ impl App {
             (Read::Settled, list) => self.store.land_settled(list),
             (Read::Projects, list) => self.store.land_projects(list),
             (Read::Bots, list) => self.store.land_bots(list),
+            (Read::Agents, list) => return self.store.land_agents(list),
             (_, previews) => return self.store.land_previews(previews),
         }
         self.read(Read::Previews);
+    }
+
+    pub(crate) fn released(&mut self, tx: &mut Tx) {
+        self.parts.iter().for_each(|p| p.released(self, tx));
     }
 
     pub(crate) fn signal(&mut self, signal: Signal, tx: &mut Tx) {
@@ -434,26 +622,43 @@ impl App {
         match signal {
             Signal::Up => {
                 self.store.connected();
+                self.cloud.connected();
                 parts.iter().for_each(|p| p.connected(self));
             }
             Signal::Down(reason) => self.store.dropped(reason),
             Signal::Event { name, payload } => {
+                self.cloud.event(LOCAL, &name, &payload);
                 for read in self.store.event(&name, &payload) {
                     self.read(read);
                 }
                 parts.iter().for_each(|p| p.event(&name, &payload, self, tx));
-                self.see_open(tx);
+                self.see_open();
+                self.see_hidden(&name, &payload);
             }
         }
     }
 
-    /// A turn that ends in the chat being read is read already.
-    fn see_open(&mut self, _tx: &mut Tx) {
-        if self.nav.page != Page::Task || self.cover() == Some(Cover::Instead) {
-            return;
-        }
+    /// A turn that ends in the chat being read is read already. Nobody reads a
+    /// window they are away from, so coming back to it asks again.
+    pub fn see_open(&mut self) {
+        let shown = !matches!(self.nav.page, Page::NewTask | Page::NewBot) && self.cover() != Some(Cover::Instead);
         let Some(id) = self.nav.session.clone() else { return };
-        if self.store.seen(&id) {
+        if shown && self.window.get().focused {
+            self.mark_seen(&id);
+        }
+    }
+
+    /// A hidden session's finish is left to the one that started it. Unread, it
+    /// would hold the badge up with no row to clear it from.
+    fn see_hidden(&mut self, name: &str, payload: &Value) {
+        let id = payload["sessionId"].as_str().unwrap_or_default();
+        if name == "session_status" && self.store.session(id).is_some_and(|i| i.hidden) {
+            self.mark_seen(id);
+        }
+    }
+
+    fn mark_seen(&mut self, id: &str) {
+        if self.store.seen(id) {
             self.send("mark_session_read", json!({ "sessionId": id, "read": true }));
         }
     }
@@ -470,26 +675,7 @@ impl App {
             // Held back from the app even where the page has no use for it.
             return top.key(key, self, tx) || self.cover() == Some(Cover::Over);
         }
-        if parts.iter().any(|p| p.key(key, self, tx)) {
-            return true;
-        }
-        let is = |s| pressed(self, s, key, tx);
-        if is(Shortcut::ThemeNext) {
-            let at = Palette::ALL
-                .iter()
-                .position(|p| *p == self.looks[0].palette)
-                .unwrap_or(0);
-            let next = Palette::ALL[(at + 1) % Palette::ALL.len()];
-            self.prefs.set("ade.theme", next.id());
-            self.set_palette(next);
-        } else if is(Shortcut::ModeToggle) {
-            if self.looks[0].palette.has_light() {
-                self.prefs.set("ade.mode", if self.dark() { "light" } else { "dark" });
-            }
-        } else {
-            return false;
-        }
-        true
+        parts.iter().any(|p| p.key(key, self, tx)) || self.appearance_key(key, tx)
     }
 
     pub(crate) fn window_focus(&mut self, focused: bool, tx: &mut Tx) {
@@ -497,7 +683,9 @@ impl App {
             if focused {
                 crate::holiday::check(self);
             }
+            self.window.get_mut().focused = focused;
             self.parts.iter().for_each(|p| p.focus(focused, self, tx));
+            self.heard(Heard::Front(focused), tx);
         }
     }
 
@@ -508,33 +696,23 @@ impl App {
     /// The sidebar's width, or `None` while it is shut.
     pub fn sidebar_width(&self) -> Option<f32> {
         let shut = self.prefs.bool("ade.sidebarCollapsed").unwrap_or(false);
-        let width = || self.prefs.f32("ade.sidebarWidth").unwrap_or(shell::SIDEBAR_DEFAULT);
-        (!shut).then(|| width().max(shell::SIDEBAR_MIN))
+        let width = self.prefs.f32("ade.sidebarWidth").unwrap_or(shell::SIDEBAR_DEFAULT);
+        let halfway = (shell::SIDEBAR_RAIL + shell::SIDEBAR_MIN) / 2.0;
+        (!shut).then_some(match width < halfway && !self.unfolded {
+            true => shell::SIDEBAR_RAIL,
+            false => width.max(shell::SIDEBAR_MIN),
+        })
     }
 
-    /// Dark unless the reader chose light, or chose the system's and it is light.
-    /// A palette with no light half draws dark and leaves the choice alone.
-    fn dark(&self) -> bool {
-        !self.looks[0].palette.has_light()
-            || match self.prefs.str("ade.mode") {
-                Some("light") => false,
-                Some("system") => self.window.get().system_dark,
-                _ => true,
-            }
+    /// The sidebar is up as the strip of icons.
+    pub fn rail(&self) -> bool {
+        self.sidebar_width() == Some(shell::SIDEBAR_RAIL)
     }
-
-    pub fn set_palette(&mut self, palette: Palette) {
-        self.looks = looks(palette);
-    }
-}
-
-/// The palette in light and in dark. Glass is the Mac window's alone, and not wired yet.
-fn looks(palette: Palette) -> [Theme; 2] {
-    [Theme::new(palette, false, false), Theme::new(palette, true, false)]
 }
 
 #[cfg(test)]
 mod tests {
+    use dray_core::store::SessionStatus;
     use ui_store::fixture::{event_json, session_json};
 
     use super::*;
@@ -599,6 +777,33 @@ mod tests {
     }
 
     #[test]
+    fn a_bot_with_no_chat_leaves_no_task_open_under_it() {
+        let mut app = App::bare();
+        let mut tx = Tx::default();
+        open(&mut app, json!([]));
+        app.open("s");
+        let bot = json!({ "id": "b", "name": "Bot", "path": "/bots/b", "created": AT });
+        app.store.land_bots(json!([bot]));
+        app.act(Action::OpenBot("b".into()), &mut tx);
+        assert_eq!((app.nav.page, app.nav.session.as_deref()), (Page::NewTask, None));
+        app.act(Action::Go(Page::Issues), &mut tx);
+        assert_eq!(app.nav.new_bot.as_deref(), Some("b"), "Issues is a page over it");
+        app.act(Action::Go(Page::NewTask), &mut tx);
+        assert_eq!(app.nav.new_bot, None);
+    }
+
+    #[test]
+    fn a_chat_that_failed_to_load_is_read_again() {
+        let mut app = App::bare();
+        app.store.land_transcript("s", Err("the link dropped".into()));
+        let mut snapshot = session_json("s", "One", AT, json!({}));
+        snapshot["events"] = json!([]);
+        app.answers(&[("get_session_by_id", snapshot)]);
+        app.prefetch("s");
+        assert_eq!(app.store.chats["s"].load, Load::Ready);
+    }
+
+    #[test]
     fn a_chat_let_go_and_opened_again_is_worked_out_afresh() {
         let mut app = App::bare();
         open(&mut app, json!([secret("a", 1)]));
@@ -606,5 +811,46 @@ mod tests {
         app.store.chats.clear();
         open(&mut app, json!([secret("b", 1)]));
         assert_eq!(asks(&app), ["b"]);
+    }
+
+    /// The world with its first session finished and selected.
+    fn finished(focused: bool, page: Page) -> (App, String) {
+        let mut app = App::bare();
+        crate::fixture::world(&mut app);
+        app.answers(&[("mark_session_read", json!(null))]);
+        let id = app.store.sessions[0].session_id.clone();
+        (app.nav.session, app.nav.page) = (Some(id.clone()), page);
+        app.window.set(WindowFacts {
+            focused,
+            ..WindowFacts::default()
+        });
+        app.store
+            .event("session_status", &json!({ "sessionId": id, "status": "completed" }));
+        (app, id)
+    }
+
+    fn read(focused: bool, page: Page) -> bool {
+        let (mut app, id) = finished(focused, page);
+        app.see_open();
+        app.store.status_of(&id) == SessionStatus::Idle
+    }
+
+    #[test]
+    fn a_finish_is_read_only_by_someone_looking() {
+        assert!(read(true, Page::Task));
+        assert!(read(true, Page::Settings), "it is still the selected chat");
+        assert!(!read(false, Page::Task), "they are in another app");
+        assert!(!read(true, Page::NewTask));
+    }
+
+    #[test]
+    fn a_hidden_finish_never_waits_on_the_reader() {
+        let (mut app, id) = finished(false, Page::Task);
+        let status = json!({ "sessionId": id, "status": "completed" });
+        app.see_hidden("session_status", &status);
+        assert_eq!(app.store.status_of(&id), SessionStatus::Completed);
+        app.store.sessions[0].hidden = true;
+        app.see_hidden("session_status", &status);
+        assert_eq!(app.store.status_of(&id), SessionStatus::Idle);
     }
 }

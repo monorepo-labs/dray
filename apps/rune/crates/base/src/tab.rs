@@ -1,7 +1,6 @@
 //! The titlebar row's seam. The `tabs` part draws the row and owns its order,
-//! drags, closes and reopens; whoever keeps a view's own tabs (the browser its
-//! pages, Files its files) answers for them here. Terminals are the store's, so
-//! the row reads those itself.
+//! drags, closes and reopens. The browser keeps its own pages and answers for
+//! them here; open files and terminals are the store's, so `tabs` answers for those.
 
 use rune::{Color, El, Tx};
 use serde_json::Value;
@@ -57,7 +56,6 @@ pub enum TabAct<'a> {
     /// Make it the one its view shows. The row brings the view up itself.
     Pick(&'a str),
     /// The reader closed it. The answer is kept, and handed back to `Reopen`.
-    /// `false` says it was held back, on unsaved work, and is still there.
     Close(&'a str),
     Duplicate(&'a str),
     /// Puts a closed one back without showing it, and answers its key now.
