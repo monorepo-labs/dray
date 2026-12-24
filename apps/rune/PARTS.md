@@ -267,7 +267,9 @@ Files: `lib/chromium.ts`
 
 `parts/desktop` · needs `base` `wire` · [cases](port/desktop.md) · 207 lines
 
-What only the OS does: the native menu, single instance, deep links, dock badge, banners, idle, the server process and `launchd`. The notes list all 111 app-only commands with their owners.
+What only the OS does: the native menu, single instance, deep links, dock badge, banners, idle, window place, quitting, telling the server which chat is on screen. **Works.** The notes list all 111 app-only commands with their owners. It hears the window through `Part::window` and answers its commands through `Part::answer`; copy that for yours.
+
+It never starts the server or loads it in `launchd`: this app attaches to one. It only stops it, for *Quit and stop sessions*. Left, each waiting on another job: `set_present` to other machines (the wire holds one server), and the server's calls back into the app (`show_session`, `app_selection`), which need the wire to say it is a host.
 
 Files: `hooks/useDockBadge.ts` `lib/attention.ts` `lib/presence.ts`
 
