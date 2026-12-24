@@ -119,6 +119,7 @@ async fn rested(id: &str, turns: usize) {
 async fn work_outlives_a_stop_a_full_disk_and_a_delete() {
     root();
     a_hidden_childs_tree_is_counted().await;
+    a_merge_keeps_a_tree_with_unsaved_work().await;
     a_tree_another_task_is_working_in_stays().await;
     a_queued_prompt_outlives_the_server().await;
     a_draft_stays_on_disk_until_its_task_starts().await;
@@ -138,6 +139,29 @@ async fn a_hidden_childs_tree_is_counted() {
     let cost = ade_lib::session::worktree_cost(&parent).await.unwrap();
     assert!(cost.exists);
     assert_eq!(cost.changed_files, 1, "the child's file goes unsaid");
+}
+
+/// Merging from a phone settles the task with nobody to ask, so only a tree
+/// holding nothing goes with it.
+async fn a_merge_keeps_a_tree_with_unsaved_work() {
+    let repo = repo("merged");
+    std::fs::write(repo.join(".gitignore"), ".env\nnode_modules/\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "ignore"]);
+    let spare = tree(&repo, "spare", "spare", None).await;
+    std::fs::create_dir(spare.join("node_modules")).unwrap();
+    std::fs::write(spare.join("node_modules/a.js"), "x").unwrap();
+    let held = tree(&repo, "held", "held", None).await;
+    std::fs::write(held.join(".env"), "KEY=1").unwrap();
+    let lost = tree(&repo, "lost", "lost", None).await;
+    std::fs::write(repo.join(".git/worktrees/lost/index"), "damaged").unwrap();
+    for name in ["spare", "held", "lost"] {
+        ade_lib::orchestration::settle_merged(name, &format!("worktree-{name}"), &silent()).await.unwrap();
+        assert!(store::get_session_index_item(name).await.unwrap().unwrap().archived, "{name} was not settled");
+    }
+    assert!(!spare.exists(), "nothing unsaved was in it");
+    assert!(held.join(".env").exists(), "the merge took its .env");
+    assert!(lost.exists(), "deleted unread");
 }
 
 async fn a_tree_another_task_is_working_in_stays() {

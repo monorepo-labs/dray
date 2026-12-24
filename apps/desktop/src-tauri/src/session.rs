@@ -1070,11 +1070,7 @@ pub async fn worktree_cost(item: &SessionIndexItem) -> Result<git::WorktreeDispo
     }
     for (item, name) in going.iter().filter_map(|i| Some((i, i.worktree_name.as_deref()?))) {
         let path = worktree_path(&item.project_path, name);
-        let tree = git::worktree_disposition(&path, &item.project_path).await;
-        cost.exists |= tree.exists;
-        cost.changed_files += tree.changed_files;
-        cost.unpushed_commits += tree.unpushed_commits;
-        cost.locked_by = cost.locked_by.or(tree.locked_by);
+        cost.add(git::worktree_disposition(&path, &item.project_path).await);
     }
     Ok(cost)
 }
@@ -1870,10 +1866,13 @@ impl SessionManager {
         // that picked it. A caller that read the index before a move (a relay,
         // the auto-continue timer) sends on what the task runs now instead of
         // moving it back.
-        let moved = match is_new_session {
+        let row = match is_new_session {
             true => None,
-            false => get_session_index_item(session_id).await?.filter(|i| i.harness != harness),
+            false => get_session_index_item(session_id).await?,
         };
+        // A bot being moved takes nothing: it would land on the copy left behind.
+        let _entered = crate::bots::moving::enter(row.as_ref().map_or(cwd, |r| &r.cwd))?;
+        let moved = row.filter(|i| i.harness != harness);
         let (harness, model, effort, permission_mode, fast) = match moved {
             Some(i) => (i.harness, i.model, i.effort, i.permission_mode, i.fast),
             None => (harness, model, effort, permission_mode, fast),

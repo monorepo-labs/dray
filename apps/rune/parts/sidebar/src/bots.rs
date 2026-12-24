@@ -371,14 +371,7 @@ fn bot_row(app: &App, bot: &Bot, i: usize) -> El {
 /// colour to be, and there is none on glass.
 fn face(look: &Theme, bot: &Bot, mood: faces::Mood, badge: Option<Badge>) -> El {
     let c = &look.c;
-    let avatar = bot.avatar.as_ref().map_or_else(
-        || faces::Avatar::seeded(&bot.id),
-        |a| faces::Avatar {
-            shape: a.shape.clone(),
-            hue: a.hue as f32,
-            colour: a.colour.clone(),
-        },
-    );
+    let avatar = faces::Avatar::of(bot);
     let face = faces::Face::new(&bot.id, Some(&avatar)).size(FACE).mood(mood).el(look);
     let holder = el().size(FACE, FACE);
     let Some(badge) = badge else { return holder.child(face) };

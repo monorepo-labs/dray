@@ -50,6 +50,7 @@ pub enum PanelTab {
     Issue,
     Docs,
     More,
+    Plan,
 }
 
 /// What the panel has to know of a tab before it draws it.
@@ -115,6 +116,9 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// One server's agents and their sign-ins, by its id: the last step of
+    /// installing Dray there.
+    ServerAgents(&'a str),
     /// What the panel beside a page holds: the picked row's details, or `None` with none picked.
     Detail(Page),
     /// One issue's own text, people and comments, for the issues page's panel.
@@ -158,6 +162,9 @@ pub enum Place<'a> {
     /// One terminal of a row on its own, where no session's browser sits beside
     /// it: a sign-in's, in a dialog. Its links leave for the system browser.
     Terminal(&'a str, &'a TermTab),
+    /// The new-task composer's agent and model picker on its own, bound to the
+    /// same pick: what New bot starts a chat on.
+    ModelPicker,
     /// An open markdown file in the Files view, by its files key and path, as
     /// its draft stands: rendered or in the editor, under what is stale about
     /// it. `None` where it has no draft, and Files draws the text it read.
