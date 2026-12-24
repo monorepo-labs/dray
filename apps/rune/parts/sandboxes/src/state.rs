@@ -267,8 +267,7 @@ fn read_agents(app: &mut App, id: &str, server: &str) {
     let agents = app.cloud.invoke::<Vec<Value>>(server, "acp_agents", json!({}));
     let note = |o: &mut Overview, all: Option<Vec<Value>>| {
         let read = |v| serde_json::from_value::<AcpAgent>(v).ok();
-        let agents = all.unwrap_or_default().into_iter().filter_map(read);
-        o.acp_agents = agents.map(AcpAgent::with_icon).collect();
+        o.acp_agents = all.unwrap_or_default().into_iter().filter_map(read).collect();
     };
     take(app, id, server, agents, note, read_home);
 }

@@ -5,8 +5,6 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-# Same major as the core's, so Cargo builds it once.
-base64 = "0.23"
 log.workspace = true
 rune.workspace = true
 serde.workspace = true

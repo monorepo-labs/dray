@@ -3,10 +3,10 @@
 use std::time::Duration;
 
 use rune::{
-    Color, Cursor, El, Icon, SecretInput, Shadow, Side, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input,
+    Color, Cursor, El, Icon, SecretInput, Shadow, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input,
 };
 use ui_base::faces::{Avatar, Mood, bot_face};
-use ui_base::icons::{hero, lucide};
+use ui_base::icons::{hero, lucide, machine_mark};
 use ui_base::kit::{self, Button, FieldState, Look, Size, Variant};
 use ui_base::{Action, App, fade, radius, type_};
 use ui_vault::passphrase_input;
@@ -539,16 +539,6 @@ fn to_party(app: &App, id: String, alone: bool) -> Action {
     }
 }
 
-/// `MachineMark`: a server glyph saying a task runs elsewhere, on hover where.
-pub fn machine_mark(look: &Look, machine: &str) -> El {
-    let on = format!("Runs on {machine}");
-    row()
-        .child(icon(&lucide::SERVER, 12.0).color(look.c.muted_foreground))
-        .label(on.clone())
-        .help(on)
-        .help_side(Side::Bottom)
-}
-
 /// The task that asked, on a bot's card: its face, title and machine.
 pub fn asker(look: &Look, key: String, party: &Party, face: El) -> El {
     let c = &look.c;
@@ -572,7 +562,7 @@ pub fn asker(look: &Look, key: String, party: &Party, face: El) -> El {
                 .truncate()
                 .shrink(),
         )
-        .children(party.machine.as_deref().map(|m| machine_mark(look, m)))
+        .children(party.machine.as_deref().and_then(|m| machine_mark(look, m)))
         .on_press(move |app: &mut App, tx: &mut Tx| open_party(app, &id, tx))
 }
 

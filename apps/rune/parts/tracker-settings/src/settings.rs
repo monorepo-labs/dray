@@ -4,11 +4,11 @@
 use rune::{El, Tx, col, text};
 use ui_base::kit::{Button, Size, Variant};
 use ui_base::{App, type_};
-use ui_issues::{Issues, OnIssues, account_line, tracker_id};
+use ui_issues::{Issues, OnIssues, account_line, tracker_icon, tracker_id};
 
 use crate::offers::{self, Spot, error_line};
 use crate::rows::{CardRow, cancel_or_confirm, card, icon_tile, section};
-use crate::{Row, State, mark, market, on_row, state};
+use crate::{Row, State, market, on_row, state};
 
 pub fn draw(app: &App) -> El {
     let look = app.look();
@@ -80,7 +80,7 @@ fn on_row_el(app: &App, issues: &Issues, row: &OnIssues) -> El {
     };
     let gone = key.clone();
     CardRow {
-        icon: icon_tile(look, mark::mark(app, id, None, |e| e.color(look.c.foreground))),
+        icon: icon_tile(look, tracker_icon(app, row.id, None, 16.0, look.c.foreground)),
         title: issues.plugins().name(row.id).into(),
         detail,
         below: held.error.map(|e| error_line(look, e, type_::XS)),

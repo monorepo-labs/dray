@@ -10,12 +10,12 @@ use rune::{El, TextDecoration, TextEdit, TextStyle, Tx, col, el, icon, row, text
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Dialog, FieldState, Look, Size, Variant, input_box, spinner};
 use ui_base::{App, type_};
-use ui_issues::{open_or_closed, tracker_of_id};
+use ui_issues::{open_or_closed, tracker_icon, tracker_of_id};
 
 use crate::market::{self, Offer, open_url, plugin_maker};
 use crate::offers::{Spot, error_line, listed_icon};
 use crate::rows::icon_tile;
-use crate::{Done, State, mark, state};
+use crate::{Done, State, state};
 
 /// The dialog that is up.
 pub struct Connect {
@@ -308,7 +308,7 @@ fn heading(app: &App, up: &Connect) -> El {
         .gap(8.0)
         .child(icon_tile(
             look,
-            mark::mark(app, &offer.id, listed_icon(offer), |e| e.color(ink)),
+            tracker_icon(app, tracker_of_id(&offer.id), listed_icon(offer), 16.0, ink),
         ))
         .child(col().shrink().child(title).children(maker))
 }

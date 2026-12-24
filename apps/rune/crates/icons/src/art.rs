@@ -4,7 +4,9 @@ use std::sync::{Arc, OnceLock};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use rune::{Color, El, Image, ImageCache, ImageLimits, OwnedIcon, SurfaceFit, el, icon, probe_raster};
+use rune::{El, Image, ImageCache, ImageLimits, OwnedIcon, SurfaceFit, el, icon, probe_raster};
+
+use crate::Ink;
 
 /// A picture that came as a `data:` URL: an app's icon, a plugin's mark.
 #[derive(Clone, Debug)]
@@ -81,11 +83,14 @@ impl Art {
     }
 
     /// Its shape alone, in `ink`: a CSS mask over `currentColor`.
-    pub fn stencil(&self, size: f32, ink: Color) -> El {
+    pub fn stencil(&self, size: f32, ink: impl Into<Ink>) -> El {
+        let ink = ink.into();
         let slot = el().size(size, size).shrink_by(0.0);
         match self {
-            Art::Svg(svg) => slot.child(icon(svg.clone(), size).icon_one_color().color(ink)),
-            Art::Raster(image) => slot.pixels_fit(image.pixels(), SurfaceFit::Fit).pixels_tint(ink),
+            Art::Svg(svg) => slot.child(ink.on(icon(svg.clone(), size).icon_one_color())),
+            Art::Raster(image) => slot
+                .pixels_fit(image.pixels(), SurfaceFit::Fit)
+                .pixels_tint(ink.at_rest()),
         }
     }
 }

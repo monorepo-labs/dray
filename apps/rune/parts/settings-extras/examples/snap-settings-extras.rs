@@ -170,6 +170,8 @@ impl Host for Others {
 }
 
 fn importing(app: &mut App, more: &[(&str, Value)]) {
+    app.store
+        .land_agents(serde_json::from_str(include_str!("../fixtures/agents.json")).expect("agents.json"));
     let here: Value = serde_json::from_str(IMPORT).expect("the import fixture");
     let mut answers = vec![("import_scan", here), ("import_known", json!({}))];
     answers.extend(more.iter().cloned());
