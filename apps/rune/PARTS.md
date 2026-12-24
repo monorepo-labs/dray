@@ -244,6 +244,8 @@ The rich text field: chips, paste, undo, IME, history. React fights `contentedit
 
 **Built.** An `Editor` holds the draft (a string and a byte caret); `Field` draws it. Give it a `Parse`: `ui_text::highlight` with the issue titles put in. The owner brings the rest: `on_key` for Return, Escape and the menus, `on_paste` to ask the clipboard for files, `take_key` for typing that starts elsewhere, `window_focused` when the window comes and goes, `reveal` after putting a draft in, and `measure` to choose between one line and two rows (not while something is being composed). One `Editor` per session, each drawn under a key of its own (`editor/<session>`): two under one key would share a focus and neither would hear it move.
 
+Left, both small: a right-click or a middle-click past a tag left open puts the caret by the old layout, since Rune focuses the field without `on_input_press` (wait a frame before opening the tag); and Escape scrolls a long draft back to its caret.
+
 Files: `components/composer/RichInput.tsx` `lib/richDom.ts` `lib/richText.ts` `lib/chipCopy.ts` `lib/composerFocus.ts`
 
 ### pictures
@@ -613,7 +615,11 @@ Files: `components/files/FilesView.tsx` `components/files/FileTree.tsx` `compone
 
 `parts/docs` · needs `markdown` `editor` · [cases](port/docs.md) · 1,071 lines
 
-A task's documents, read and edited beside the chat.
+A task's documents, read and edited beside the chat, and markdown in the Files view. **Done**, over a stand-in for the rendered page (`markdown`, which brings the panel's links and the section-by-section mount).
+
+`crates/docs` (`ui-docs`) holds the drafts and the editing controls. This part answers the panel (`panel_tab`, `Action::RefreshPanel`) and `files` (`Place::FileDoc`, `Action::FileRead`, and a close it holds while there are edits). Left to call it: `tabs` draws `tab_icon`; `right-panel` and `splits` draw `controls`; `bot-panel` keeps a Library doc under `library_key`.
+
+`Action::OpenFile` does not say who asked, and React does: a chat's link to markdown opens here, and one from the Files tree or a document in it opens in Files. This part tells them apart by the view on screen, so a markdown link pressed in the panel while Files is up opens in Files.
 
 Files: `components/DocsPanel.tsx` `components/DocEditing.tsx` `hooks/useDocs.ts`
 
@@ -824,7 +830,7 @@ Files: `components/chat/BotReply.tsx` `components/chat/Subtasks.tsx` `components
 
 `parts/bot-cards` · needs `prs` `issue-data` `turns` · [cases](port/bot-chat.md) · 918 lines
 
-Merge and issue cards posted in a bot's chat, and the loop that posts a merge card once a task's pull request is ready. **Done**, for one server. What a button says to a task's own agent is `ui_base::to_task`, for `bot-tasks` and `sandbox-bases` to share: `App::send_to_task`, `fix_conflicts_prompt`, `base_fix_prompt`, `fix_asks`.
+Merge and issue cards posted in a bot's chat, and the loop that posts a merge card once a task's pull request is ready. **Done**, for one server. What a button says to a task's own agent is `ui_base::to_task`, for `bot-tasks` and `sandbox-bases` to share: `App::send_to_task`, `fix_conflicts_prompt`, `base_fix_prompt`, `fix_asks`. A button that starts a task calls `App::start_task` (`ui_base::new_task`); `pulls` still has its own copy of those picks.
 
 Waiting on others: `tabs` takes `Action::OpenTask`, which opens the task alone until then; `issue-panel` takes `Action::ShowIssue`, which only shows its tab; `icons` has a plugin tracker's mark; `bot-waiting` calls `record_fix_ask` and `prune_fix_asks`, as `useStalledTasks` does; `machines` brings "Can't merge from here", repositories on another server and a settle held for one that is down.
 
@@ -910,7 +916,9 @@ Files: `components/settings/SecretDialog.tsx` `components/settings/SecretsSettin
 
 `parts/servers` · needs `settings-rows` `machines` · [cases](port/servers.md) · 1,602 lines
 
-Settings' Servers tab: rows, menus, updates, remote access, the pairing code.
+Settings' Servers tab: rows, menus, updates, remote access, the pairing code. **Done.** The tab puts its filter and Add server beside the title with `header_action`. It asks `add-server` for its dialogs with `Action::Server`, and draws that part's Tailscale controls and `assistants`' section as places.
+
+- `machines` takes over `src/model.rs` and `src/orgs.rs`, and answers `list_servers`, `server_invoke` and the other app-side commands, `server_event` included. Until then the app shows this machine alone. It also calls `ui_vault::hear` for each server, which `state::hear` does today. This machine's dot has no yellow for a try under way: the link says up or down alone.
 
 Files: `components/settings/ServersSettings.tsx`
 
@@ -950,7 +958,11 @@ Files: `components/settings/SandboxesSettings.tsx`
 
 `parts/sandbox-bases` · needs `settings-rows` `cloud` · [cases](port/sandboxes.md) · 1,293 lines
 
-A project's base: its setup, building it, the log. Also the lower half of `SandboxesSettings.tsx`. `CloudSettings`' own page is never mounted; only its shared pieces are needed.
+A project's base: its setup, building it, the log. Also the lower half of `SandboxesSettings.tsx`. `CloudSettings`' own page is never mounted; only its shared pieces are needed. **Done on This Mac's server.** Draws `Place::SandboxSize` and `Place::SandboxBases` in each account's block, and `SettingsTab("sandboxes")` while a base's setup is open. Hears `Action::SandboxChanged` from the sign-ins. See it with `./snap sandbox-bases`.
+
+Left:
+- `updates` could answer `latest_dray` through `Part::answer`; until then no Dray update is offered on a base.
+- `machines`: every call goes to This Mac. `state::call` should go through `app.cloud.sandbox_api(id)` to `boat_key_server(id)`, and `Account::release` take that server's.
 
 Files: `components/settings/CloudSettings.tsx`
 
@@ -964,9 +976,9 @@ Files: `components/settings/CloudBotsIntro.tsx` `components/settings/CloudBotsSe
 
 ### plugin-market
 
-`parts/plugin-market` · needs `settings-rows` · [cases](port/sandboxes.md) · 398 lines
+`parts/plugin-market`, `crates/plugins` · needs `settings-rows` · [cases](port/sandboxes.md) · 398 lines
 
-The marketplace for sandbox and tracker plugins.
+The marketplace for sandbox and tracker plugins. **Done.** The section answers `Place::PluginMarket`, which `sandboxes` draws at the foot of its tab; its Connect button is `Action::ConnectSandbox`. `ui-plugins` holds the listings, install and remove, the install count and every plugin's mark, for `tracker-settings` and `icons` too. Waiting on others: `rows.rs` and the copied prompt give way to `settings-rows`, `ui-plugins`' `installed.rs` to `cloud`, and `state::hold_servers` to `machines`, which is what lets the server menu show.
 
 Files: `components/settings/PluginMarket.tsx` `components/InstallCount.tsx` `lib/pluginMarket.ts`
 

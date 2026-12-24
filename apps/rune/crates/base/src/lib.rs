@@ -15,6 +15,7 @@ mod host;
 mod hover;
 mod keys;
 mod listener;
+pub mod new_task;
 mod notice;
 pub mod pages;
 mod part;

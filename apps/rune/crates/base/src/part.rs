@@ -212,6 +212,8 @@ pub enum Place<'a> {
     Handoff(&'a str),
     /// At the right end of the line under the new task's box: its agent has an update.
     AgentUpdate,
+    /// The assistants connected to the account, last on Settings' servers tab.
+    Assistants,
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
