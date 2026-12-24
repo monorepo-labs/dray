@@ -186,6 +186,16 @@ impl App {
                     log::warn!("could not open a link: {e:?}");
                 }
             }
+            // With no page to show it, the tracker's own is the only answer left.
+            Action::IssueFailed { identifier, why } => {
+                self.act(Action::Notice(format!("Could not update {identifier}\n{why}")), tx);
+            }
+            Action::OpenIssue(issue) if issue.url.is_empty() => {}
+            Action::OpenIssue(issue) => {
+                if let Err(e) = tx.open_url(&issue.url) {
+                    log::warn!("could not open an issue: {e:?}");
+                }
+            }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::OpenFile { .. } => self.nav.view = View::Files,
             Action::Insert(_) | Action::Notice(_) => log::debug!("nobody took {action:?}"),
