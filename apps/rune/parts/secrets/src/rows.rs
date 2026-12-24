@@ -2,11 +2,12 @@
 //! card leaves, in the words and size of "Started a new task". What happened
 //! and who to, never the value or where it went.
 
-use rune::{Cursor, El, Icon, Tx, icon, oklch, row, text};
+use rune::{El, Icon, icon, row, text};
 use ui_base::App;
 use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P, SecretOutcome};
-use ui_base::icons::{hero, machine_mark};
+use ui_base::icons::hero;
 use ui_base::type_;
+use ui_talk::party_chip;
 use ui_turns::draws_secret_answer;
 
 use crate::bits::{Party, bot_of, open_party};
@@ -112,38 +113,15 @@ fn answered(app: &App, event: &AgentEvent) -> El {
     line(app, false).child(say(app, said)).children(chip)
 }
 
-/// `PartyChip` for one party: its face and name, in a pill of the face's own
-/// colour on hover. The job "bot-chat" draws the same one for its rows.
+/// Who the line is about, by face and name. A press opens their chat.
 fn chip(app: &App, event: &AgentEvent, party: &Party) -> El {
-    let look = app.look();
-    let hue = party.avatar.hue;
-    let ink = oklch(0.78, 0.12, hue);
     let id = party.id.clone();
-    row()
-        .key(format!("secret-line/{}/{}", event.id, party.id))
-        .role("button")
-        .label(party.title.clone())
-        .focusable(true)
-        .press_on_return()
-        .shrink()
-        .items_center()
-        .gap(6.0)
-        .py(2.0)
-        .pl(4.0)
-        .pr(6.0)
-        .radius(12.0)
-        .hover_group()
-        .hover_fill(oklch(0.7, 0.12, hue).alpha(0.16))
-        .cursor(Cursor::Pointer)
-        .child(party.face(look, 20.0))
-        .child(
-            text(party.title.clone())
-                .font(type_::UI)
-                .color(look.c.muted_foreground)
-                .group_color(ink)
-                .truncate()
-                .shrink(),
-        )
-        .children(party.machine.as_deref().and_then(|m| machine_mark(look, m)))
-        .on_press(move |app: &mut App, tx: &mut Tx| open_party(app, &id, tx))
+    let of = ui_talk::Party {
+        id: id.clone(),
+        title: party.title.clone(),
+        avatar: party.avatar.clone(),
+        machine: party.machine.clone(),
+    };
+    let key = format!("secret-line/{}/{id}", event.id);
+    party_chip(app, key, &[of], None, move |app, tx| open_party(app, &id, tx))
 }

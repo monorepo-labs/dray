@@ -29,7 +29,7 @@ impl Root {
 
     /// The scroller `session`'s chat is read in, for a row that isn't the chat's own.
     pub fn chat(session: &str) -> Root {
-        Root(format!("chat-{session}"))
+        Root(ui_base::chat_scroller(session))
     }
 
     /// What a row for `event` of `session` is read in. `None` for a subagent's:

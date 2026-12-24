@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use rune::{Cursor, El, Tx, icon, row, text};
+use rune::{Cursor, El, Tx, el, icon, row, text};
 use ui_base::dray_core::events::ReplyRef;
 use ui_base::faces::{Avatar, Face};
 use ui_base::icons::lucide;
@@ -37,20 +37,23 @@ pub fn reply_button(app: &App, past: bool, reply: Reply) -> El {
 /// points out needs it 12 wider than the column, and in a narrower one the
 /// button tucks into the gutter.
 pub fn reply_beside(app: &App, event: &str, scroller: &str, pane: f32, body: El, reply: Option<Reply>) -> El {
-    let ringed = row()
-        .w_full()
-        .mx(-8.0)
-        .my(-4.0)
-        .px(8.0)
-        .py(4.0)
-        .child(body.w_full().shrink());
+    // Rune takes no width from a negative margin, so what is bordered reaches
+    // past the words from behind them.
+    let out = |by: f32| Some(-by);
+    let ring = el().key("ring").pin(out(8.0), out(4.0), out(8.0), out(4.0)).inert();
+    let group: Rc<str> = format!("{scroller}/{event}").into();
     let e = row()
         .key(event.to_string())
         .w_full()
-        .hover_group()
-        .child(lit(app, event, radius::LG, ringed));
+        .hover_group_shared(group.clone())
+        .child(body.w_full().shrink())
+        .child(lit(app, event, radius::LG, ring));
     let Some(reply) = reply else { return e };
     let out = if pane > COLUMN + 24.0 { -36.0 } else { -24.0 };
+    // Rune finds nothing under the pointer in what is wholly clear, and a group
+    // ends at its own edge: this holds it over the button and on the way there.
+    let reach = row().key("reach").hover_group_shared(group).size(-out, 28.0);
+    let e = e.child(reach.pin(None, Some(0.0), Some(out), None));
     let button = reply_button(app, false, reply.clone()).pin(None, Some(0.0), Some(out), None);
     swipe_reply(app, event, scroller, e.child(button), reply)
 }
@@ -123,7 +126,7 @@ pub fn reply_strip(app: &App, session: &str) -> Option<El> {
 }
 
 /// The least width a quote of `reply` asks its bubble for: all its words in a line.
-pub(crate) fn quote_width(reply: &ReplyRef) -> f32 {
+pub fn quote_width(reply: &ReplyRef) -> f32 {
     let words = rune::text::measure(&reply.text, &[], type_::UI, None).0;
     let marked = reply.question_id.is_some() || reply.task_id.is_some();
     // Its padding, less what it reaches past the bubble's words.

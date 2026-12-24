@@ -1,13 +1,11 @@
 //! Tool calls in the transcript: one row each, grouped runs, subagents, what
 //! each opens to, and the call still being written.
 //!
-//! `call` says what a row says, `rows` draws it, `bodies` what is under it, and
-//! `streaming` reads a call before it is whole.
+//! `call` says what a row says, `rows` draws it and `bodies` what is under it.
 
 mod bodies;
 mod call;
 mod rows;
-mod streaming;
 #[cfg(test)]
 mod tests;
 

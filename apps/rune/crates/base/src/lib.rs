@@ -62,7 +62,7 @@ pub use part::{
     QUESTION_FORM, ServerAsk, Shown, TabFacts, Tailscale, TermAct, Tray, Typing, View, Work, composer_field,
 };
 pub use prefs::Prefs;
-pub use reply::{reply, set_reply, take_reply};
+pub use reply::{chat_scroller, reply, set_reply, take_reply};
 pub use report::{BrowserTarget, Detail, Outcome, Report, onboarding_failure};
 pub use resize::{CHAT_MIN, Panes};
 pub use runs::{OpenRuns, RunTab};

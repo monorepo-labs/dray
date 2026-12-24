@@ -6,17 +6,18 @@ use std::sync::Arc;
 
 use rune::{Align, Cursor, El, Tx, col, icon, row, text};
 use ui_base::dray_core::bots::Bot;
-use ui_base::dray_core::events::{AgentEventPayload as P, ImageRef, MessageSender};
+use ui_base::dray_core::events::{AgentEventPayload as P, ImageRef, MessageSender, ReplyRef};
 use ui_base::dray_core::harness::Harness;
 use ui_base::icons::lucide;
 use ui_base::store::images_of;
 use ui_base::store::place::qualify;
 use ui_base::{Action, App, Shortcut, faces, keycaps, kit, type_};
 use ui_pictures::{Picture, Root, Side, image_row};
+use ui_talk::{Reply, lit, quote_width, reply_quote};
 use ui_turns::{Event, relay};
 
-use crate::State;
 use crate::body::Said;
+use crate::{State, jump};
 
 /// Greptile Green. Its commands are the one brand a bubble wears (`lib/pluginBrand.ts`).
 const GREPTILE: &str = "#28e99f";
@@ -51,6 +52,7 @@ pub fn prompt(app: &App, session: &str, event: &Event) -> El {
         issues,
         from,
         cwd,
+        reply_to,
         ..
     } = &event.payload
     else {
@@ -71,7 +73,7 @@ pub fn prompt(app: &App, session: &str, event: &Event) -> El {
         let lines = relay::clamp_lines(from.as_ref());
         let (words, cwd) = (body.clone(), said.cwd.map(String::from));
         let server = app.store.server_of(session).to_string();
-        let e = bubble(app, &event.id, &body, lines, &said);
+        let e = bubble(app, &event.id, &body, lines, &said, reply_to.as_ref());
         // Which of the files it may name are there, asked as it comes on screen
         // and as its folder moves.
         let asks = rune::el().key(format!("files/{server}/{}", cwd.as_deref().unwrap_or_default()));
@@ -191,8 +193,9 @@ fn sender(app: &App, id: &str, from: &MessageSender) -> El {
     kit::focus_ring(look, e)
 }
 
-/// The bubble, its words cut to `lines` until the reader opens it.
-fn bubble(app: &App, id: &str, body: &str, lines: usize, said: &Said) -> El {
+/// The bubble, its words cut to `lines` until the reader opens it, under a quote
+/// of the message it answers.
+fn bubble(app: &App, id: &str, body: &str, lines: usize, said: &Said, reply_to: Option<&ReplyRef>) -> El {
     let look = app.look();
     let brand = brand(body);
     let on = |property: &str| match brand {
@@ -208,7 +211,8 @@ fn bubble(app: &App, id: &str, body: &str, lines: usize, said: &Said) -> El {
     });
     // Words that wrap give a box all the width it may take, as in a page, and not
     // only what their longest line came to.
-    let wraps = run.natural_width(type_::CHAT) > max - 24.0;
+    let quoted = reply_to.map_or(0.0, quote_width);
+    let wraps = run.natural_width(type_::CHAT).max(quoted) > max - 24.0;
     let clipped = run.height(type_::CHAT, max - 24.0) > type_::CHAT.line_height * (lines as f32 + 0.5);
     let open = app.part::<State>().is_some_and(|s| s.opened.contains(id));
     let words = said.opens(run.build(type_::CHAT, ink, Align::Start, look));
@@ -241,12 +245,29 @@ fn bubble(app: &App, id: &str, body: &str, lines: usize, said: &Said) -> El {
     };
     let box_ = kit::shadows(col(), shadow);
     let box_ = if wraps { box_.w(max) } else { box_.max_w(max) };
-    box_.px(12.0)
+    // A quote is cut to its room, so it has to ask for what its words want.
+    let box_ = if wraps || quoted == 0.0 {
+        box_
+    } else {
+        box_.min_w((quoted + 0.5).ceil() + 24.0)
+    };
+    let quote = reply_to.map(|reply| {
+        let session = said.session.to_string();
+        let jump = reply
+            .event_id
+            .clone()
+            .map(|to| Rc::new(move |app: &mut App, tx: &mut Tx| jump::start(app, &session, &to, tx)) as Reply);
+        reply_quote(app, reply, ink, jump)
+    });
+    let e = box_
+        .px(12.0)
         .py(8.0)
         .radius(12.0)
         .fill(fill)
+        .children(quote)
         .child(words)
-        .children(more)
+        .children(more);
+    lit(app, id, 12.0, e)
 }
 
 /// A prompt held until the running turn can take it.
@@ -378,7 +399,7 @@ pub fn waiting(app: &App, session: &str, held: &[Queued], hints: bool) -> El {
     };
     let rows = held.iter().enumerate().map(|(i, q)| {
         let sent = sent(app, Some(&Root::chat(session)), &q.id, &q.pictures);
-        let said = (!q.body.is_empty()).then(|| bubble(app, &q.id, &q.body, q.lines, &words_of));
+        let said = (!q.body.is_empty()).then(|| bubble(app, &q.id, &q.body, q.lines, &words_of, None));
         col()
             .key(q.id.clone())
             .w_full()

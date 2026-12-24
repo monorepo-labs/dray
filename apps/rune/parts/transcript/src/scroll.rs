@@ -38,6 +38,8 @@ pub struct Scroll {
     pub width: f32,
     /// The row drawn for the newest prompt sent from here.
     sent: String,
+    /// A glide of ours runs till then, and its frames are not the reader's.
+    gliding: f64,
 }
 
 impl Scroll {
@@ -55,9 +57,9 @@ impl Scroll {
     }
 }
 
-/// The scroller's key. No `/`: Rune reads one as a path.
+/// The scroller's key.
 pub fn key(id: &str) -> String {
-    format!("chat-{id}")
+    ui_base::chat_scroller(id)
 }
 
 /// A chat coming on screen opens at its end, or where the reader left it.
@@ -65,10 +67,20 @@ pub fn shown(app: &mut App, id: &str, tx: &mut Tx) {
     let scroll = &mut app.part_mut::<State>().scroll;
     let spot = scroll.spots.get(id);
     scroll.up = spot.is_some();
-    scroll.range = [0.0; 2];
+    (scroll.range, scroll.gliding) = ([0.0; 2], 0.0);
     if let Some((row, at)) = spot {
         tx.scroll_key_to(row.clone(), *at);
     }
+}
+
+/// The longest a glide is taken to last.
+const GLIDE: f64 = 1.5;
+
+/// Lets go of the end for a jump up the chat, which would otherwise be pulled
+/// back to it as the rows it mounts take their height.
+pub fn leave_end(app: &mut App, id: &str, tx: &mut Tx) {
+    app.part_mut::<State>().scroll.gliding = tx.clock() + GLIDE;
+    tx.release_stick_bottom(key(id));
 }
 
 /// What a move of the view asks for.
@@ -111,7 +123,10 @@ pub fn moved(app: &mut App, id: &str, pos: ScrollPos, tx: &mut Tx) {
     );
     let scroll = &mut app.part_mut::<State>().scroll;
     let was_up = scroll.up;
-    match scroll.heard(at, max, height, by_hand) {
+    if by_hand {
+        scroll.gliding = 0.0;
+    }
+    match scroll.heard(at, max, height, by_hand || tx.clock() < scroll.gliding) {
         Moved::Pin => return tx.scroll_to_bottom_instant(key(id)),
         Moved::Redraw => {}
         Moved::Nothing => tx.live_only(),
@@ -158,6 +173,7 @@ fn last_turns(events: &[Arc<AgentEvent>], turns: usize) -> Option<String> {
 /// Back to the end, and following it again. At once while a turn runs: what
 /// lands meanwhile would cut a glide short of it.
 pub fn to_end(app: &mut App, id: &str, tx: &mut Tx) {
+    app.part_mut::<State>().scroll.gliding = 0.0;
     if app.store.status_of(id) == SessionStatus::InProgress {
         if std::mem::take(&mut app.part_mut::<State>().scroll.up) {
             let_go(app, id);
@@ -173,7 +189,7 @@ pub fn to_end(app: &mut App, id: &str, tx: &mut Tx) {
 pub fn sent(app: &mut App, id: &str, row: String, tx: &mut Tx) {
     let scroll = &mut app.part_mut::<State>().scroll;
     if scroll.sent != row {
-        scroll.sent = row;
+        (scroll.sent, scroll.gliding) = (row, 0.0);
         scroll.spots.remove(id);
         // One already at the end holds only what fills the pane.
         if std::mem::take(&mut scroll.up) {
