@@ -41,7 +41,11 @@ pub fn page(app: &App) -> El {
     let width = app.prefs.f32("ade.rightPanelWidth").unwrap_or(PANE).max(PANE_MIN);
     let pane = app.draw(Place::PagePane(Page::Pulls)).map(|pane| {
         let edge = el().w(1.0).h_full().fill(app.look().c.border);
-        row().h_full().child(edge).child(col().w(width).h_full().child(pane))
+        row()
+            .key("pulls/pane")
+            .h_full()
+            .child(edge)
+            .child(col().w(width).h_full().child(pane))
     });
     row()
         .key("pulls")
@@ -50,7 +54,7 @@ pub fn page(app: &App) -> El {
         .min_h(0.0)
         .on_mount(|app: &mut App, _| reads::opened(app))
         .on_unmount(|app: &mut App, _| reads::closed(app))
-        .child(col().h_full().grow(1.0).min_w(0.0).child(list(app)))
+        .child(col().key("pulls/main").h_full().grow(1.0).min_w(0.0).child(list(app)))
         .children(pane)
 }
 

@@ -109,10 +109,10 @@ pub fn models(app: &mut App) {
     app.call("list_models", json!({ "harness": harness }), move |app, reply, _| {
         let state = app.part_mut::<State>();
         state.asked_models.remove(&harness);
-        if let Some(list) = reply.ok().and_then(|v| serde_json::from_value::<Vec<Model>>(v).ok()) {
-            if !list.is_empty() {
-                state.models.insert(harness, list);
-            }
+        if let Some(list) = reply.ok().and_then(|v| serde_json::from_value::<Vec<Model>>(v).ok())
+            && !list.is_empty()
+        {
+            state.models.insert(harness, list);
         }
     });
 }
@@ -347,10 +347,11 @@ fn started(app: &mut App, row: &InboxRow) {
 /// git's own line while a clone runs. "Cloning into" names a folder the reader never sees.
 pub fn clone_progress(app: &mut App, payload: &Value) {
     let line = payload["line"].as_str().unwrap_or_default();
-    if let Some((slug, said)) = &mut app.part_mut::<State>().pane.cloning {
-        if payload["slug"] == slug.as_str() && !line.starts_with("Cloning into") {
-            *said = line.into();
-        }
+    if let Some((slug, said)) = &mut app.part_mut::<State>().pane.cloning
+        && payload["slug"] == slug.as_str()
+        && !line.starts_with("Cloning into")
+    {
+        *said = line.into();
     }
 }
 
@@ -447,6 +448,7 @@ fn words(app: &App, url: &str) -> El {
         .placeholder(hint, c.muted_foreground)
         .label(hint)
         .no_focus_ring()
+        .return_inserts_newline(true)
         .on_edit(move |app: &mut App| draft_mut(app, &url))
         .on_input_key(|app: &mut App, key: &KeyEvent, _| {
             let go = key.key == rune::Key::Enter && (key.mods.cmd || key.mods.ctrl);
