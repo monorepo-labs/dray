@@ -272,7 +272,7 @@ pub(crate) fn landed(app: &mut App, key: &str, server: &str, sent: &Arc<()>, don
 pub fn unlock_card(app: &App, key: &str, session: &str, names: &[String], autofocus: bool) -> El {
     let look = app.look();
     let c = &look.c;
-    let server = server_of_session(app, session);
+    let server = &*server_of_session(app, session);
     let title = match vault(app, server) {
         Some(v) if v.state == VaultState::NoPassphrase => "Set vault passphrase",
         _ => "Unlock vault",
