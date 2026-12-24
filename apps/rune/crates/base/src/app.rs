@@ -38,6 +38,7 @@ pub struct WindowFacts {
     pub maximized: bool,
     pub full_screen: bool,
     pub system_dark: bool,
+    pub reduced_motion: bool,
 }
 
 type View_ = fn(&App) -> El;

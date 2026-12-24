@@ -53,11 +53,17 @@ impl App {
 
     /// What the server answers each command with. One missing fails, naming itself.
     pub fn answers(&mut self, answers: &[(&str, Value)]) {
-        let answer = |v: &Value| {
-            let v = v.clone();
-            Arc::new(move |_: &Value| Reply::Ok(v.clone())) as ui_wire::Answer
+        let ok: Vec<_> = answers.iter().map(|(cmd, v)| (*cmd, Ok(v.clone()))).collect();
+        self.replies(&ok);
+    }
+
+    /// `answers`, where some of them are the server's refusal.
+    pub fn replies(&mut self, replies: &[(&str, Reply)]) {
+        let answer = |r: &Reply| {
+            let r = r.clone();
+            Arc::new(move |_: &Value| r.clone()) as ui_wire::Answer
         };
-        let map: HashMap<_, _> = answers.iter().map(|(cmd, v)| (cmd.to_string(), answer(v))).collect();
+        let map: HashMap<_, _> = replies.iter().map(|(cmd, r)| (cmd.to_string(), answer(r))).collect();
         self.fixture_wire(Wire::fixture(map));
     }
 }
