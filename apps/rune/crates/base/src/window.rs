@@ -264,6 +264,30 @@ mod tests {
         assert_eq!(focused(&rt), None);
     }
 
+    #[test]
+    fn tab_reaches_a_button_and_return_presses_it() {
+        let mut app = App::bare();
+        app.stage = Some(((200.0, 100.0), |_| {
+            let button = el().key("go").size(80.0, 30.0).role("button");
+            button.on_press(|app: &mut App| app.nav.page = Page::Settings)
+        }));
+        let mut rt = Runtime::new(app, view, (200.0, 100.0), Env::new(true, 1.0));
+        let press = |rt: &mut Runtime<App>, key| {
+            let mods = Default::default();
+            rt.key(rune::KeyEvent { key, mods });
+            rt.frame(0.0);
+        };
+        rt.frame(0.0);
+        press(&mut rt, rune::Key::Tab);
+        assert!(
+            rt.elements()
+                .into_iter()
+                .any(|e| e.focused && e.key.as_deref() == Some("go"))
+        );
+        press(&mut rt, rune::Key::Enter);
+        assert!(rt.state.nav.page == Page::Settings);
+    }
+
     struct Lists;
     impl Part for Lists {
         fn id(&self) -> &'static str {
