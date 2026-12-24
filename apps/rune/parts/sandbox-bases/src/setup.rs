@@ -7,6 +7,7 @@ use ui_base::icons::lucide;
 use ui_base::kit::{self, At, Button, Item, Look, Menu, Size, Variant, grow};
 use ui_base::{App, fade, radius, type_};
 use ui_settings_rows::{CardRow, card, own_title};
+use ui_signin::failure::failure_line;
 
 use crate::dialogs;
 use crate::model;
@@ -60,9 +61,8 @@ pub fn draw(app: &App) -> Option<El> {
             .on_unmount(gone)
             .child(header(look, page, &label(app, &page.account)))
             .children(
-                page.error
-                    .as_ref()
-                    .map(|e| col().w_full().px(4.0).child(rows::failure(look, e))),
+                failure_line(app, "bases/page/failed", page.error.as_ref(), |_, _| {})
+                    .map(|e| col().w_full().px(4.0).child(e)),
             )
             .child(environment(look, page))
             .child(commands(app, page))

@@ -5,8 +5,6 @@ use rune::{El, Icon, row, text};
 use ui_base::kit::{self, Look, grow};
 use ui_base::{fade, type_};
 
-use crate::state::Fail;
-
 /// `strokeWidth={2.4}` on a small chevron.
 pub static CHEVRON_DOWN: Icon = Icon::svg(
     "bases-chevron-down",
@@ -38,30 +36,6 @@ pub fn heading(look: &Look, title: &str, count: Option<String>, actions: Vec<El>
         .children(count.map(|n| text(n).font(type_::UI).color(fade(ink, 0.7))))
         .child(grow())
         .children(actions)
-}
-
-/// This Mac's own name for itself.
-const HERE: &str = if cfg!(target_os = "macos") {
-    "This Mac"
-} else {
-    "This machine"
-};
-
-/// `FailureLine`: a server too old for the call asks for an update, anything
-/// else reads as itself. This Mac updates with the app, so its line has no button.
-pub fn failure(look: &Look, fail: &Fail) -> El {
-    match fail {
-        Fail::TooOld => row().w_full().min_h(32.0).items_center().child(
-            text(format!("{HERE} needs an update"))
-                .font(type_::UI)
-                .color(look.c.foreground)
-                .wrap(),
-        ),
-        Fail::Said(said) => text(said.clone())
-            .font(type_::UI)
-            .color(look.c.destructive)
-            .wrap_anywhere(),
-    }
 }
 
 /// A step still running, said in a line.

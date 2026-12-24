@@ -7,11 +7,14 @@ use serde_json::{Value, json};
 use ui_base::cloud::{CloudApp, DetectedSetup, EnvEdit, github_slug};
 use ui_base::dray_core::byo_boat::{BaseSetup, BoatBase};
 use ui_base::dray_core::projects::Project;
+use ui_base::servers::LOCAL;
+use ui_base::store::server_of_path;
 use ui_base::to_task::{BaseFix, base_fix_prompt};
 use ui_base::{Action, App};
+use ui_signin::Failure;
 
 use crate::model::{self, has_base, same_repo};
-use crate::state::{Fail, Log, bases, call, parsed, watch};
+use crate::state::{Log, bases, call, parsed, watch};
 
 pub struct Page {
     /// Which opening of the page this is. Every account lists the same repos, so
@@ -40,7 +43,7 @@ pub struct Page {
     pub picker: Live<[f32; 4]>,
     pub pasting: Option<TextEdit>,
     pub busy: bool,
-    pub error: Option<Fail>,
+    pub error: Option<Failure>,
     pub log: Option<Log>,
     /// The app a Fix task is starting for.
     pub fixing: Option<String>,
@@ -414,11 +417,11 @@ fn checkout<'a>(app: &'a App, repo: &str) -> Option<&'a Project> {
 
 /// `repo`'s base in a `boat_bases` reply. One that does not read is an error:
 /// taken for no base at all, a save would drop the setup it has.
-fn base_of(list: Value, repo: &str) -> Result<Option<BoatBase>, Fail> {
+fn base_of(list: Value, repo: &str) -> Result<Option<BoatBase>, Failure> {
     let all = list.as_array().cloned().unwrap_or_default();
     let mine = |v: &Value| v["repo"].as_str().is_some_and(|r| same_repo(r, repo));
     let found = all.into_iter().find(mine).map(serde_json::from_value).transpose();
-    found.map_err(|e| Fail::Said(e.to_string()))
+    found.map_err(|e| Failure::Said(e.to_string()))
 }
 
 /// Opens `repo`'s setup.
@@ -449,12 +452,15 @@ fn load(app: &mut App) {
             Some(_) => page.fill(saved.as_ref(), None),
         }
         page.base = Some(found);
-        let (cmd, args) = match here {
-            Some(path) => ("detect_cloud_setup", json!({ "path": path })),
-            None => ("detect_cloud_setup_github", json!({ "repo": of })),
+        let (on, cmd, args) = match here {
+            Some(path) => {
+                let on = server_of_path(&path).to_string();
+                (on, "detect_cloud_setup", json!({ "path": path }))
+            }
+            None => (LOCAL.into(), "detect_cloud_setup_github", json!({ "repo": of })),
         };
-        app.call(cmd, args, move |app, reply, _| {
-            let found: Option<DetectedSetup> = parsed(reply.map_err(|_| Fail::TooOld));
+        app.call_to(Some(&on), cmd, args, move |app, reply, _| {
+            let found: Option<DetectedSetup> = parsed(reply.map_err(|e| Failure::said(&e)));
             if let (Some(page), Some(found)) = (page_mut(app, opened), found) {
                 page.fill(saved.as_ref(), Some(&found));
             }
@@ -508,7 +514,7 @@ pub fn save(app: &mut App, build: bool) {
     let (account, repo, current) = (page.account.clone(), page.repo.clone(), page.current);
     let opened = page.opened;
     let args = json!({ "repo": repo, "setup": page.setup() });
-    let ended = move |app: &mut App, reply: &Result<Value, Fail>| {
+    let ended = move |app: &mut App, reply: &Result<Value, Failure>| {
         let Some(page) = page_mut(app, opened) else {
             return false;
         };
@@ -542,6 +548,10 @@ pub fn save(app: &mut App, build: bool) {
 /// Fix on a failed app: a task on This Mac in the repo's checkout, cloned into
 /// `~/dray` where there is none, told how to mend the base.
 pub fn fix(app: &mut App, id: u64) {
+    let Some(account) = bases(app).page.as_ref().map(|p| p.account.clone()) else {
+        return;
+    };
+    let server = app.cloud.boat_key_server(&account);
     let Some(page) = &mut bases(app).page else { return };
     let Some(row) = page.app(id).map(|r| r.app.clone()) else {
         return;
@@ -552,6 +562,7 @@ pub fn fix(app: &mut App, id: u64) {
     page.fixing = Some(row.path.clone());
     page.error = None;
     let (repo, opened) = (page.repo.clone(), page.opened);
+    let machine = (server != LOCAL).then(|| app.machines.servers.name(&server));
     let prompt = base_fix_prompt(&BaseFix {
         repo: &repo,
         name: &row.name,
@@ -559,11 +570,13 @@ pub fn fix(app: &mut App, id: u64) {
         build: &row.build,
         error: &failed.error,
         log: failed.log.as_deref().is_some_and(|l| !l.is_empty()),
-        // The base is on the server this app is attached to, where the task runs too.
-        machine: None,
+        machine: machine.as_deref(),
     });
     let remote = format!("github.com/{repo}").to_lowercase();
-    let held = |p: &&Project| p.remote.as_deref().is_some_and(|r| r.to_lowercase() == remote);
+    // The task runs on this machine wherever the base is.
+    let held = |p: &&Project| {
+        server_of_path(&p.path) == LOCAL && p.remote.as_deref().is_some_and(|r| r.to_lowercase() == remote)
+    };
     if let Some(cwd) = app.store.projects.iter().find(held).map(|p| p.path.clone()) {
         return start_fix(app, opened, cwd, prompt);
     }
@@ -572,8 +585,9 @@ pub fn fix(app: &mut App, id: u64) {
     app.call("clone_github_repo", args, move |app, reply, _| {
         let made = match reply {
             Ok(list) => {
-                app.store.land_projects(list);
-                let of = |p: &&Project| p.remote.as_deref() == Some(remote.as_str());
+                app.land_projects(LOCAL, list);
+                let of =
+                    |p: &&Project| server_of_path(&p.path) == LOCAL && p.remote.as_deref() == Some(remote.as_str());
                 let all = &app.store.projects;
                 let made = all.iter().find(|p| !had.contains(&p.path) && of(p));
                 let made = made.or_else(|| all.iter().find(of)).map(|p| p.path.clone());
@@ -605,7 +619,7 @@ fn start_fix(app: &mut App, opened: u64, cwd: String, prompt: String) {
 fn fix_failed(app: &mut App, opened: u64, why: String) {
     if let Some(page) = page_mut(app, opened) {
         page.fixing = None;
-        page.error = Some(Fail::Said(format!("Error: {why}")));
+        page.error = Some(Failure::Said(format!("Error: {why}")));
     }
 }
 

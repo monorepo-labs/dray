@@ -7,6 +7,7 @@ use ui_base::icons::{dray, lucide};
 use ui_base::kit::{self, Button, Dialog, Look, Size, Variant, grow};
 use ui_base::{App, fade, radius, type_};
 use ui_settings_rows::{IconTile, card};
+use ui_signin::failure::failure_line;
 
 use crate::model::{has_base, same_repo};
 use crate::rows;
@@ -53,7 +54,12 @@ pub fn pick_repo(app: &App, id: &str, picking: &Picking, bases: &[BoatBase]) {
     if picking.repos.is_none() && picking.error.is_none() {
         body = body.child(rows::step_line(look, "Reading GitHub repos"));
     }
-    body = body.children(picking.error.as_ref().map(|e| rows::failure(look, e)));
+    body = body.children(failure_line(
+        app,
+        "bases/repo/failed",
+        picking.error.as_ref(),
+        |_, _| {},
+    ));
     if let Some(repos) = &picking.repos {
         let wanted = picking.query.text.trim().to_lowercase();
         let shown = repos
@@ -326,8 +332,8 @@ pub fn step_log(app: &App, log: &Log) {
     if log.text.is_none() && log.error.is_none() {
         dialog = dialog.child(rows::step_line(look, "Reading log"));
     }
-    if let Some(error) = &log.error {
-        dialog = dialog.child(rows::failure(look, error));
+    if let Some(error) = failure_line(app, "bases/log/failed", log.error.as_ref(), |_, _| {}) {
+        dialog = dialog.child(error);
     }
     if let Some(said) = &log.text {
         let said = if said.is_empty() { "Empty" } else { said };
