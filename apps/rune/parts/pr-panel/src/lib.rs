@@ -140,8 +140,14 @@ fn on_page(app: &App, pull: &PullBody) -> El {
     let on = (pull.cwd.to_string(), pull.branch.to_string());
     // Until the seat turns to this pull it holds the last one's branch, where the
     // same number may be another repository's.
-    let turned = app.part::<Panel>().is_some_and(|p| p.seat(Seat::Page).on.as_ref() == Some(&on));
-    let held = if turned { ui_prs::prs(app, Seat::Page.view()).prs } else { &[] };
+    let turned = app
+        .part::<Panel>()
+        .is_some_and(|p| p.seat(Seat::Page).on.as_ref() == Some(&on));
+    let held = if turned {
+        ui_prs::prs(app, Seat::Page.view()).prs
+    } else {
+        &[]
+    };
     // Described again when it moves, and at no cost when it has not.
     let describe = held.iter().find(|pr| pr.number == pull.number).map(|pr| {
         let picked = Picked {
