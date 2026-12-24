@@ -400,7 +400,8 @@ export function useSessions() {
     const [branch, setBranch] = useState<string | null>(null);
     // The branch a switch is waiting on the user to confirm, because the tree
     // has uncommitted changes. Null when nothing is pending.
-    const [pendingBranch, setPendingBranch] = useState<string | null>(null);
+    // Held with the project it was picked in, so the answer switches that one.
+    const [pendingSwitch, setPendingSwitch] = useState<{ project: string; branch: string } | null>(null);
     const [useWorktree, setUseWorktreeState] = useState(() => prefs.useWorktree);
     // The branch a new worktree starts on, null for the default branch. Held
     // with the project it was picked in, so a pick never follows the reader to
@@ -834,25 +835,35 @@ const handleSelectProject = (path: string | null) => {
 
 // Checks the branch out for real, so the picker is the only thing that moves the
 // working tree — by send time the repo is already where the session expects it.
-const runCheckout = async (target: string, stash: boolean) => {
-  if (!projectPath || isStandInPick(projectPath)) return;
+//
+// The reader may pick another project before git answers: the switch is still
+// `project`'s, and its branches are never drawn on the one picked since.
+const runCheckout = async (project: string, target: string, stash: boolean) => {
+  if (isStandInPick(project)) return;
 
   try {
     const list = await invoke<BranchList>("checkout_branch", {
-      cwd: projectPath,
+      cwd: project,
       branch: target,
       stash,
     });
-    setBranches(list);
-    setBranch(list.current);
+    if (projectPathRef.current === project) {
+      setBranches(list);
+      setBranch(list.current);
+    }
   } catch (e) {
     // Git refuses rather than clobbering, so the tree is untouched and the
     // message names the files in the way.
     setError(String(e));
   } finally {
-    setPendingBranch(null);
+    setPendingSwitch((asked) => (asked?.project === project ? null : asked));
   }
 };
+
+const confirmBranchSwitch = (stash: boolean) => {
+  if (pendingSwitch) void runCheckout(pendingSwitch.project, pendingSwitch.branch, stash);
+};
+const cancelBranchSwitch = () => setPendingSwitch(null);
 
 // Read again each time the worktree picker opens: a task started since may have
 // made a remote-only branch local, or the reader fetched.
@@ -873,23 +884,27 @@ const refreshBranches = () => {
 // fetched when the project was selected, and the user has been editing files
 // since. A stale zero silently skips the dialog and moves their work.
 const handleSelectBranch = async (target: string) => {
-  if (!projectPath || target === branches?.current) return;
+  const project = projectPath;
+  if (!project || target === branches?.current) return;
 
   let list: BranchList;
   try {
-    list = await invoke<BranchList>("list_branches", { cwd: projectPath });
-    setBranches(list);
+    list = await invoke<BranchList>("list_branches", { cwd: project });
   } catch (e) {
     setError(String(e));
     return;
   }
 
+  const here = projectPathRef.current === project;
+  if (here) setBranches(list);
+
   if (list.dirty > 0) {
-    setPendingBranch(target);
+    // Moved to another project since: there is nowhere left to ask.
+    if (here) setPendingSwitch({ project, branch: target });
     return;
   }
 
-  void runCheckout(target, false);
+  void runCheckout(project, target, false);
 };
 
 const selectedSession = selectedSessionId ? sessions.find((s) => s.sessionId === selectedSessionId) ?? null : null;
@@ -2818,6 +2833,7 @@ useEffect(() => {
 // The guard matters because switching projects quickly would otherwise let a
 // slower repo's response land on top of the faster one's.
 useEffect(() => {
+  setPendingSwitch(null);
   if (!projectPath || isStandInPick(projectPath)) {
     setBranches(null);
     setBranch(null);
@@ -4585,6 +4601,6 @@ const contextUsage: { used: number; max: number } | null = (() => {
   return used !== null && max !== null ? { used, max } : null;
 })();
 
-return {harness, setHarness, sessions, selectedSessionId, selectedSession, sessionIndexItems: shownIndexItems, statusBySession, unreadWorking, askingSessions, archivedShown, archivedRequested: showArchived, setShowArchived, models, refreshModels, reloadModels, seedFxModels, loadingModels, modelId, effort, fast, setFast, fastNote, permissionMode, projects: orderedProjects, projectPath, branches, branch, useWorktree, worktreeBranch, setWorktreeBranch, refreshBranches, busy, backgroundTasks, liveTaskIds, tasksBySession, servingBySession, contextUsage, error, setError, handleModelChange, setPermissionMode, handleAttachProject, handleSelectProject, handleRemoveProject, setProjectSpace, setProjectRunsOn, moveProject, retagSpace, canAnnounce, handleSelectBranch, pendingBranch, setPendingBranch, runCheckout, setUseWorktree, handleSendMsg, handleInterrupt, handleStopTask, queuedMessages, handleCancelQueued, handleRespondPermission, handleAnswerQuestions, handleSelectSessionIndexItem, handleNewSession, handleNewBotSession, restoreDraftControls, markSessionUnread, setSessionFlags, forkSession, unlinkIssue, detachSession, attachSession, deleteSession, removeWorktree, ensureLoaded, prefetchTranscript, setNeighbours, dropNeighbours, setOnScreen, setCrewSeen, paneState, indexSide, navGen, activeServer, botServer, setBotServer};
+return {harness, setHarness, sessions, selectedSessionId, selectedSession, sessionIndexItems: shownIndexItems, statusBySession, unreadWorking, askingSessions, archivedShown, archivedRequested: showArchived, setShowArchived, models, refreshModels, reloadModels, seedFxModels, loadingModels, modelId, effort, fast, setFast, fastNote, permissionMode, projects: orderedProjects, projectPath, branches, branch, useWorktree, worktreeBranch, setWorktreeBranch, refreshBranches, busy, backgroundTasks, liveTaskIds, tasksBySession, servingBySession, contextUsage, error, setError, handleModelChange, setPermissionMode, handleAttachProject, handleSelectProject, handleRemoveProject, setProjectSpace, setProjectRunsOn, moveProject, retagSpace, canAnnounce, handleSelectBranch, pendingBranch: pendingSwitch?.branch ?? null, confirmBranchSwitch, cancelBranchSwitch, setUseWorktree, handleSendMsg, handleInterrupt, handleStopTask, queuedMessages, handleCancelQueued, handleRespondPermission, handleAnswerQuestions, handleSelectSessionIndexItem, handleNewSession, handleNewBotSession, restoreDraftControls, markSessionUnread, setSessionFlags, forkSession, unlinkIssue, detachSession, attachSession, deleteSession, removeWorktree, ensureLoaded, prefetchTranscript, setNeighbours, dropNeighbours, setOnScreen, setCrewSeen, paneState, indexSide, navGen, activeServer, botServer, setBotServer};
 
 }
