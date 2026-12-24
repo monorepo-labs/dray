@@ -3574,7 +3574,7 @@ async fn download_file(server: &str, path: &str, range: Option<&str>) -> Result<
 /// it serves beside its socket.
 /// Where `server` serves `/file` and `/upload`, its token, and the `via` query
 /// a relayed machine's parent passes them on by.
-fn http_base(server: &str) -> Result<(String, String, Vec<(&'static str, String)>), String> {
+pub fn http_base(server: &str) -> Result<(String, String, Vec<(&'static str, String)>), String> {
     let list = conns();
     let conn = list.iter().find(|c| c.saved.id == server).ok_or("no such server")?;
     let (url, token) = conn.live.clone().ok_or("the server is not connected")?;
