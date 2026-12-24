@@ -108,18 +108,6 @@ pub fn is_stand_in(path: &str) -> bool {
     attach_remote(path).is_some() || is_no_project(path)
 }
 
-/// `owner/name` of a GitHub remote.
-pub fn github_slug(remote: Option<&str>) -> Option<&str> {
-    let host = remote?;
-    let host = ["www.", "ssh."]
-        .iter()
-        .find_map(|p| host.strip_prefix(p))
-        .unwrap_or(host);
-    let slug = host.strip_prefix("github.com/")?;
-    let (owner, name) = slug.split_once('/')?;
-    (!owner.is_empty() && !name.is_empty() && !name.contains('/')).then_some(slug)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,14 +151,9 @@ mod tests {
     }
 
     #[test]
-    fn names_a_folder_and_a_github_repo() {
+    fn names_a_folder() {
         assert_eq!(basename("/code/dray/"), "dray");
         assert_eq!(basename("C:\\code\\dray"), "C:\\code\\dray");
         assert_eq!(basename("/"), "/");
-        assert_eq!(github_slug(Some("github.com/a/dray")), Some("a/dray"));
-        assert_eq!(github_slug(Some("ssh.github.com/a/dray")), Some("a/dray"));
-        assert_eq!(github_slug(Some("gitlab.com/a/dray")), None);
-        assert_eq!(github_slug(Some("github.com/a/b/c")), None);
-        assert_eq!(github_slug(None), None);
     }
 }

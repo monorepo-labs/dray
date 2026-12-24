@@ -1,5 +1,6 @@
 use super::*;
-use crate::{NewTask, Server, machines};
+use crate::NewTask;
+use ui_base::cloud::{Server, ServerStatus};
 use ui_base::{fixture, store};
 
 const DRAY: &str = fixture::DRAY;
@@ -15,7 +16,7 @@ fn branches(current: &str, dirty: u32) -> Value {
 
 /// Connected, with two projects and this answer to every read of branches.
 fn app_with(branches_: Value, more: &[(&str, Value)]) -> App {
-    let mut app = App::with_parts(&[&NewTask]);
+    let mut app = App::with_parts(&[&NewTask, &Ears]);
     fixture::world(&mut app);
     let mut answers = vec![
         (
@@ -31,6 +32,7 @@ fn app_with(branches_: Value, more: &[(&str, Value)]) -> App {
         ("delete_draft", Value::Null),
         ("sandbox_accounts", json!([])),
         ("sandbox_plugins", json!([])),
+        ("boat_sizes", json!({ "sizes": [], "picked": "" })),
         ("prewarm_session", Value::Null),
         ("drop_prewarm", Value::Null),
         ("set_last_selected_project", Value::Null),
@@ -96,23 +98,66 @@ fn a_clean_tree_switches_and_a_dirty_one_waits_on_the_reader() {
 
     let mut dirty = app_with(branches("main", 2), &[checkout]);
     select_branch(&mut dirty, "next".into());
-    assert_eq!(start(&dirty).pending.as_deref(), Some("next"));
+    let asked = Action::AskSwitch {
+        branch: "next".into(),
+        dirty: 2,
+        over: "new-task/branch".into(),
+    };
+    assert_eq!(dirty.part_mut::<Heard>().asked, [asked]);
     assert_eq!(start(&dirty).branch.as_deref(), Some("main"));
-    act(&mut dirty, Action::SwitchBranch(None));
-    assert_eq!(start(&dirty).pending, None);
-    select_branch(&mut dirty, "next".into());
-    act(&mut dirty, Action::SwitchBranch(Some(true)));
-    assert_eq!(start(&dirty).pending, None);
+    // Held while the question is up, and again until git has answered.
+    dirty.open_menu(ASKING, ui_base::kit::At::Point(0.0, 0.0));
+    assert!(holds_branch(&dirty));
+    dirty.menu = None;
+    assert!(!holds_branch(&dirty));
+    act(&mut dirty, switch_to("next", true));
     assert_eq!(start(&dirty).branch.as_deref(), Some("next"));
+    assert!(!holds_branch(&dirty));
+    dirty.replies(&[("checkout_branch", ui_base::snapshot::WAITING)]);
+    act(&mut dirty, switch_to("main", false));
+    assert!(holds_branch(&dirty));
+}
+
+/// Hears what is asked of `attach-project`, and every agent warmed.
+struct Ears;
+#[derive(Default)]
+struct Heard {
+    asked: Vec<Action>,
+    warmed: Vec<Value>,
+}
+
+impl ui_base::Part for Ears {
+    fn id(&self) -> &'static str {
+        "ears"
+    }
+
+    fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
+        let asked = matches!(action, Action::AskSwitch { .. });
+        if asked {
+            app.part_mut::<Heard>().asked.push(action.clone());
+        }
+        asked
+    }
+
+    fn answer(&self, cmd: &str, args: &Value, app: &mut App) -> Option<ui_base::Work> {
+        (cmd == "prewarm_session").then(|| {
+            app.part_mut::<Heard>().warmed.push(args.clone());
+            Box::new(|| Ok(Value::Null)) as ui_base::Work
+        })
+    }
+}
+
+fn switch_to(branch: &str, stash: bool) -> Action {
+    let branch = branch.into();
+    Action::SwitchBranch { branch, stash }
 }
 
 #[test]
-fn a_refused_switch_stays_put_and_stops_waiting() {
+fn a_refused_switch_stays_put_and_lets_the_picker_go() {
     // No answer for the checkout is a refusal.
     let mut app = app_with(branches("main", 2), &[]);
-    select_branch(&mut app, "next".into());
-    act(&mut app, Action::SwitchBranch(Some(false)));
-    assert_eq!(start(&app).pending, None);
+    act(&mut app, switch_to("next", false));
+    assert!(!holds_branch(&app));
     assert_eq!(start(&app).branch.as_deref(), Some("main"));
 }
 
@@ -163,11 +208,12 @@ fn the_chords_step_projects_and_the_machines_that_are_up() {
     let there = serde_json::from_value(project("dray://box/srv/dray", "", Some(REMOTE))).unwrap();
     app.store.projects.push(there);
     assert_eq!(next_server(&app), None);
-    machines(&mut app).servers = vec![Server {
+    app.cloud.set_servers(vec![Server {
         id: "box".into(),
-        connected: true,
+        on: true,
+        status: ServerStatus::Connected,
         ..Server::default()
-    }];
+    }]);
     assert_eq!(next_server(&app).as_deref(), Some("dray://box/srv/dray"));
 }
 
@@ -285,24 +331,64 @@ fn a_sent_draft_goes_and_a_failed_send_puts_it_back() {
         // The composer clears, which is not an edit to the draft.
         typed(app, Some("draft:d"), "");
         assert_eq!(drafts(app), ["Plan it"]);
+        // The task it makes comes up as part of the send.
+        act(app, Action::Open("s".into()));
+        assert_eq!(app.nav.session.as_deref(), Some("s"));
+        assert_eq!(start(app).project.as_deref(), Some(SITE));
     };
     let mut made = app_with(branches("main", 0), &listed);
     send(&mut made);
     act(&mut made, Action::Sent("s".into(), true));
     assert!(drafts(&made).is_empty());
+    assert_eq!(made.nav.session.as_deref(), Some("s"));
 
     let mut failed = app_with(branches("main", 0), &listed);
     send(&mut failed);
     act(&mut failed, Action::Sent("s".into(), false));
+    assert_eq!((failed.nav.page, failed.nav.session.as_deref()), (Page::NewTask, None));
     assert_eq!(start(&failed).draft.as_deref(), Some("d"));
+    assert_eq!(start(&failed).base.as_deref(), Some("next"));
     assert_eq!(of(&failed).text[&Some("draft:d".into())], "Plan it");
+    assert_eq!(to_warm(&failed), None, "on another branch's worktree");
+    assert!(of(&failed).composing);
 
-    let mut left = app_with(branches("main", 0), &listed);
-    send(&mut left);
-    act(&mut left, Action::Open("idle".into()));
-    act(&mut left, Action::Sent("s".into(), false));
-    assert_eq!(start(&left).draft, None);
-    assert_eq!(drafts(&left), ["Plan it"]);
+    // Another task, the same one pressed again, and a new task are all leaving.
+    for left in [
+        Action::Open("idle".into()),
+        Action::Open("s".into()),
+        Action::Go(Page::NewTask),
+    ] {
+        let mut app = app_with(branches("main", 0), &listed);
+        send(&mut app);
+        act(&mut app, left);
+        let on = (app.nav.page, app.nav.session.clone());
+        act(&mut app, Action::Sent("s".into(), false));
+        assert_eq!((app.nav.page, app.nav.session.clone()), on);
+        assert_eq!(start(&app).draft, None);
+        assert_eq!(drafts(&app), ["Plan it"]);
+    }
+}
+
+#[test]
+fn a_plain_task_that_failed_to_start_gives_its_words_back() {
+    let send = |app: &mut App| {
+        typed(app, None, " Fix it ");
+        act(app, Action::Sending("s".into()));
+        typed(app, None, "");
+        act(app, Action::Open("s".into()));
+    };
+    let mut app = app();
+    send(&mut app);
+    act(&mut app, Action::Sent("s".into(), false));
+    assert_eq!(app.nav.page, Page::NewTask);
+    assert_eq!(of(&app).text[&None], "Fix it");
+
+    // Gone back for another task, and writing it.
+    send(&mut app);
+    act(&mut app, Action::Go(Page::NewTask));
+    typed(&mut app, None, "Another");
+    act(&mut app, Action::Sent("s".into(), false));
+    assert_eq!(of(&app).text[&None], "Another");
 }
 
 #[test]
@@ -379,7 +465,6 @@ fn a_switch_answered_after_the_project_changed_leaves_the_new_one_alone() {
         let reply = Ok(branches("main", dirty));
         switch_read(&mut app, DRAY.into(), "next".into(), reply, &mut Tx::default());
         assert_eq!(start(&app).branch.as_deref(), Some("main"));
-        assert_eq!(start(&app).pending, None);
     }
 }
 
@@ -414,21 +499,142 @@ fn only_a_new_task_in_a_real_project_warms_and_a_worktree_only_off_the_default_b
 
 #[test]
 fn a_sandbox_pick_takes_the_task_while_its_account_is_connected() {
-    let boat = json!([{ "id": "boat", "provider": "boat", "account": { "connected": true } }]);
+    let boat = |connected: bool| json!([{ "id": "boat", "provider": "boat", "account": { "connected": connected } }]);
     let sizes = json!({ "sizes": [{ "id": "l", "name": "L", "vcpu": 4, "memoryGb": 8 }], "picked": "l" });
     let mut app = app_with(
         branches("main", 0),
-        &[("sandbox_accounts", boat), ("boat_sizes", sizes)],
+        &[("sandbox_accounts", boat(true)), ("boat_sizes", sizes)],
     );
-    machines::pick(&mut app.prefs, REMOTE, Some("boat"));
-    act(&mut app, Action::Picked);
+    app.cloud.set_sandbox_pick(REMOTE, Some("boat"));
+    assert!(tick(&mut app));
     assert_eq!(start(&app).sandbox.as_deref(), Some("boat"));
     assert!(!offers_worktree(&app));
     let machine = to_warm(&app).unwrap().machine.unwrap();
     assert_eq!((machine.remote.as_str(), machine.size.as_deref()), (REMOTE, Some("l")));
+    // Typing starts it, and another size starts that one in its place.
+    let started = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let heard = started.clone();
+    let start_machine: ui_base::Answer = std::sync::Arc::new(move |args| {
+        heard.lock().unwrap().push(args["size"].clone());
+        Err("full".into())
+    });
+    app.fixture_wire(ui_base::Wire::fixture(
+        [("boat_start_machine".to_string(), start_machine)].into(),
+    ));
+    typed(&mut app, None, "Fix it");
+    assert_eq!(*started.lock().unwrap(), ["l"]);
+    app.cloud.set_boat_size("boat", "s");
+    tick(&mut app);
+    assert_eq!(*started.lock().unwrap(), ["l", "s"]);
+
+    app.answers(&[("list_branches", branches("main", 0))]);
+    act(&mut app, Action::Go(Page::NewTask));
     act(&mut app, Action::PickProject(Some(SITE.into())));
     assert_eq!(start(&app).sandbox, None);
-    machines(&mut app).accounts.clear();
+    app.answers(&[("sandbox_accounts", boat(false)), ("sandbox_plugins", json!([]))]);
+    drop(app.cloud.refresh_sandboxes());
     act(&mut app, Action::PickProject(Some(DRAY.into())));
     assert_eq!(start(&app).sandbox, None);
+}
+
+fn tick(app: &mut App) -> bool {
+    follow(app, &mut Tx::default())
+}
+
+#[test]
+fn the_pick_stays_in_the_space_and_a_settled_page_asks_for_no_frame() {
+    let mut app = app();
+    app.store.projects[1].space = Some("Work".into());
+    app.prefs.set("ade.space", "Work");
+    assert!(tick(&mut app));
+    assert_eq!(start(&app).project.as_deref(), Some(SITE));
+    assert!(!tick(&mut app));
+    assert!(!next_project(&mut app));
+    app.prefs.set("ade.spaces", json!(["Empty"]));
+    app.prefs.set("ade.space", "Empty");
+    assert!(tick(&mut app));
+    assert_eq!(start(&app).project, None);
+    assert!(!tick(&mut app));
+    // No project is in every space, and a bot's folder in none and all.
+    for path in ["/:no-project".to_string(), app.store.bots[0].path.clone()] {
+        act(&mut app, Action::PickProject(Some(path.clone())));
+        assert!(!tick(&mut app));
+        assert_eq!(start(&app).project, Some(path));
+    }
+}
+
+#[test]
+fn a_bot_with_no_chat_opens_on_its_folder_and_the_pick_it_was_made_with() {
+    let mut app = app();
+    let mut bot = app.store.bots[0].clone();
+    bot.id = "new".into();
+    bot.path = "/home/ada/.dray/bots/new".into();
+    bot.first_pick = serde_json::from_value(json!({ "harness": "codex", "model": "gpt", "effort": "high" })).unwrap();
+    let path = bot.path.clone();
+    app.store.bots.push(bot);
+    act(&mut app, Action::OpenBot("new".into()));
+    assert_eq!(app.nav.new_bot.as_deref(), Some("new"));
+    assert!(tick(&mut app));
+    assert_eq!(start(&app).project.as_ref(), Some(&path));
+    let picks = app.part::<Picks>().unwrap();
+    assert_eq!((picks.model.as_str(), picks.fast), ("gpt", false));
+    assert!(!tick(&mut app));
+
+    // Its first send failing leaves the reader on it.
+    act(&mut app, Action::Sending("s".into()));
+    act(&mut app, Action::Open("s".into()));
+    tick(&mut app);
+    act(&mut app, Action::Sent("s".into(), false));
+    assert_eq!(app.nav.new_bot.as_deref(), Some("new"));
+    assert!(!tick(&mut app));
+    assert_eq!(start(&app).project.as_ref(), Some(&path));
+
+    act(&mut app, Action::Go(Page::NewTask));
+    assert_eq!(start(&app).project.as_deref(), Some(DRAY));
+    assert!(!tick(&mut app));
+}
+
+#[test]
+fn a_draft_keeps_the_stance_picked_and_only_the_agent_warmed_is_narrowed() {
+    let mut app = app();
+    *app.part_mut::<Picks>() = Picks {
+        harness: json!("pi"),
+        model: "pi".into(),
+        permission_mode: ApprovalPolicy::Plan,
+        ..Picks::default()
+    };
+    act(&mut app, Action::Picked);
+    let warm = to_warm(&app).unwrap().picks.permission_mode;
+    assert_eq!(warm, ApprovalPolicy::BypassPermissions);
+    typed(&mut app, None, "Fix it");
+    save_draft(&mut app);
+    let id = start(&app).drafts[0].id.clone();
+    assert_eq!(of(&app).drafts.get(&id).unwrap().0["permissionMode"], "plan");
+    act(&mut app, Action::OpenDraft(id.clone()));
+    app.part_mut::<Picks>().harness = json!("claude_code");
+    act(&mut app, Action::Picked);
+    assert_eq!(of(&app).drafts.get(&id).unwrap().0["permissionMode"], "plan");
+    assert_eq!(to_warm(&app).unwrap().picks.permission_mode, ApprovalPolicy::Plan);
+}
+
+#[test]
+fn a_draft_warms_its_own_project_alone() {
+    let mut own = draft("d", "Plan it");
+    (own["useWorktree"], own["base"]) = (false.into(), Value::Null);
+    let mut app = app_with(branches("main", 0), &[("list_drafts", json!([own]))]);
+    typed(&mut app, None, "Something");
+    let asked = |app: &mut App| std::mem::take(&mut app.part_mut::<Heard>().warmed);
+    asked(&mut app);
+    act(&mut app, Action::OpenDraft("d".into()));
+    let cwds: Vec<_> = asked(&mut app).iter().map(|a| a["cwd"].clone()).collect();
+    assert_eq!(cwds, [SITE]);
+}
+
+#[test]
+fn a_new_task_in_a_project_leaves_the_task_for_its_last_machine() {
+    let mut app = app();
+    act(&mut app, Action::Open("idle".into()));
+    act(&mut app, Action::NewTaskIn(SITE.into()));
+    assert_eq!((app.nav.page, app.nav.session.as_deref()), (Page::NewTask, None));
+    assert_eq!(start(&app).project.as_deref(), Some(SITE));
 }

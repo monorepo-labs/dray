@@ -3,6 +3,7 @@
 //! ask the server for, and [`Prewarm::due`] when to call [`Prewarm::tick`].
 
 use ui_base::Picks;
+use ui_base::cloud::BoatTarget;
 
 /// How long a warm agent outlives the last keystroke, or the end of dictation.
 /// Each costs about 200MB.
@@ -13,18 +14,6 @@ pub const MACHINE_COOL_MS: i64 = 120_000;
 /// drop comes at 90s unasked.
 pub const REFRESH_MS: i64 = 30_000;
 
-/// Which sandbox: what `boat_start_machine` would be asked for.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Machine {
-    pub cwd: String,
-    pub remote: String,
-    pub size: Option<String>,
-    /// The server holding the key, which makes the machine.
-    pub key: String,
-    /// The sandbox account it is on.
-    pub account: String,
-}
-
 /// What the next task would start on.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Warm {
@@ -32,7 +21,7 @@ pub struct Warm {
     pub cwd: String,
     /// Set where the task gets a sandbox of its own: that is what warms, and
     /// the agent then warms on it.
-    pub machine: Option<Machine>,
+    pub machine: Option<BoatTarget>,
     /// The server only fetches the commit the tree starts from, and holds nothing.
     pub worktree: bool,
 }
@@ -119,6 +108,10 @@ impl Prewarm {
             }
         }
         out
+    }
+
+    pub fn picks(&self) -> Option<&Warm> {
+        self.picks.as_ref()
     }
 
     /// A keystroke in the new-task composer.
@@ -280,12 +273,12 @@ mod tests {
     }
     fn sandbox(size: &str) -> Warm {
         Warm {
-            machine: Some(Machine {
+            machine: Some(BoatTarget {
                 cwd: "/p".into(),
                 remote: "github.com/o/r".into(),
                 size: Some(size.into()),
                 key: "local".into(),
-                account: "boat".into(),
+                provider: "boat".into(),
             }),
             ..on("haiku")
         }

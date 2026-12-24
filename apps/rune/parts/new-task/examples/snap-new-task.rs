@@ -1,9 +1,12 @@
 //! `./snap new-task`
 
-use part_new_task::{Account, Login, NewTask, Server, Size, Sizes, machines};
+use std::sync::Arc;
+
+use part_new_task::NewTask;
+use ui_base::cloud::{Server, ServerStatus};
 use ui_base::kit::At;
 use ui_base::rune::{El, Side, Tx, col};
-use ui_base::{Action, App, Part, Place, Value, fixture, json, snapshot, type_};
+use ui_base::{Action, Answer, App, Part, Place, Value, Wire, fixture, json, snapshot, type_};
 
 /// Stands where the composer does, which is another part: only its toolbar row.
 struct Box_;
@@ -114,45 +117,54 @@ fn servers(app: &mut App) {
         ]),
         list(0, &[]),
     );
-    let server = |id: &str, connected| Server {
+    let up = |id: &str, up| Server {
+        status: if up {
+            ServerStatus::Connected
+        } else {
+            ServerStatus::Disconnected
+        },
+        ..server(id)
+    };
+    app.cloud
+        .set_servers(vec![up("devbox", true), up("rack", false), up("mini", true)]);
+}
+
+/// One that is up.
+fn server(id: &str) -> Server {
+    Server {
         id: id.into(),
         name: id.into(),
-        connected,
+        on: true,
+        status: ServerStatus::Connected,
         ..Server::default()
-    };
-    machines(app).servers = vec![server("devbox", true), server("rack", false), server("mini", true)];
+    }
 }
 
 fn sandboxes(app: &mut App) {
     servers(app);
-    let account = |provider: &str| Account {
-        id: provider.into(),
-        provider: provider.into(),
-        account: Login {
-            connected: true,
-            ..Login::default()
-        },
+    let account = |provider| json!({ "id": provider, "provider": provider, "account": { "connected": true } });
+    let size =
+        |id, vcpu, gb| json!({ "id": id, "name": format!("{vcpu} vCPU · {gb} GB"), "vcpu": vcpu, "memoryGb": gb });
+    let sizes = [size("small", 2, 4), size("large", 4, 8), size("xlarge", 8, 16)];
+    let sizes = json!({ "sizes": sizes, "picked": "large" });
+    // Boat's own calls name no provider, and only its plan has sizes to pick.
+    let sizes = move |args: &Value| match args["provider"].is_null() {
+        true => Ok(sizes.clone()),
+        false => Err("no sizes".into()),
     };
-    let size = |id: &str, vcpu, memory_gb| Size {
-        id: id.into(),
-        name: format!("{vcpu} vCPU · {memory_gb} GB"),
-        vcpu,
-        memory_gb,
-    };
-    let m = machines(app);
-    m.accounts = ["boat", "instabox", "agent37", "e2b", "cubicle"].map(account).into();
-    m.plugins.insert("cubicle".into(), "Cubicle".into());
-    m.sizes.insert(
-        "boat".into(),
-        Sizes {
-            sizes: vec![size("small", 2, 4), size("large", 4, 8), size("xlarge", 8, 16)],
-            picked: "large".into(),
-        },
-    );
+    let accounts = json!(["boat", "instabox", "agent37", "e2b", "cubicle"].map(account));
+    let plugins = json!([{ "id": "cubicle", "name": "Cubicle", "kind": "sandbox" }]);
+    let answers: [(String, Answer); 3] = [
+        ("sandbox_accounts".into(), Arc::new(move |_| Ok(accounts.clone()))),
+        ("sandbox_plugins".into(), Arc::new(move |_| Ok(plugins.clone()))),
+        ("boat_sizes".into(), Arc::new(sizes)),
+    ];
+    app.fixture_wire(Wire::fixture(answers.into()));
+    drop(app.cloud.refresh_sandboxes());
 }
 
 fn on_boat(app: &mut App) {
-    app.prefs.set("dray.boatPicks", json!([REMOTE]));
+    app.cloud.set_sandbox_pick(REMOTE, Some("boat"));
     act(app, Action::Picked);
 }
 
@@ -210,18 +222,18 @@ fn main() {
             worktree(app);
             open(app, "new-task/base");
         }),
+        ("many-shut", |app| {
+            begin(app, two(), list(0, MANY));
+            worktree(app);
+        }),
+        ("dirty", |app| begin(app, two(), list(3, &[]))),
         ("machines", |app| {
             servers(app);
             open(app, "new-task/machine");
         }),
         ("one-server", |app| {
             begin(app, json!([project("dray://devbox/srv/site", None, "")]), list(0, &[]));
-            machines(app).servers = vec![Server {
-                id: "devbox".into(),
-                name: "devbox".into(),
-                connected: true,
-                ..Server::default()
-            }];
+            app.cloud.set_servers(vec![server("devbox")]);
         }),
         ("checkouts", |app| {
             let all = json!([
@@ -230,12 +242,7 @@ fn main() {
                 project("dray://devbox/srv/dray", Some(REMOTE), ""),
             ]);
             begin(app, all, list(0, &[]));
-            machines(app).servers = vec![Server {
-                id: "devbox".into(),
-                name: "devbox".into(),
-                connected: true,
-                ..Server::default()
-            }];
+            app.cloud.set_servers(vec![server("devbox")]);
             open(app, "new-task/machine");
         }),
         ("not-here-yet", |app| {

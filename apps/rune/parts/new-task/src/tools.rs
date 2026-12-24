@@ -4,8 +4,9 @@ mod branch;
 mod machine;
 mod project;
 
-use rune::{Cursor, El, Icon, TextStyle, el, icon, row as hrow, text};
-use ui_base::kit::{At, Look, focus_ring};
+use rune::{Cursor, El, Icon, TextStyle, Tx, el, icon, row as hrow, text};
+use ui_base::icons::lucide;
+use ui_base::kit::{At, Look, focus_ring, menu_trigger};
 use ui_base::{App, Shortcut, fade, keycaps, radius, type_};
 
 use crate::paths::{attach_remote, is_no_project};
@@ -13,12 +14,8 @@ use crate::state;
 
 const PROJECT: &str = "new-task/project";
 const MACHINE: &str = "new-task/machine";
-const BRANCH: &str = "new-task/branch";
+pub const BRANCH: &str = "new-task/branch";
 const BASE: &str = "new-task/base";
-
-/// How long the pointer rests on a row before its path shows, as a browser
-/// waits on a `title`.
-const TITLE_DELAY: f64 = 0.5;
 
 /// A toolbar label: 13px, medium.
 const LABEL: TextStyle = type_::medium(type_::UI);
@@ -66,7 +63,7 @@ pub fn float(app: &App) {
 /// A ghost button of the toolbar, muted until hovered or open. `disabled` keeps
 /// its full ink: it names something there is no choice about.
 struct Trigger<'a> {
-    key: &'a str,
+    key: &'static str,
     glyph: El,
     label: El,
     name: &'a str,
@@ -75,6 +72,14 @@ struct Trigger<'a> {
 }
 
 impl Trigger<'_> {
+    fn opens(self, app: &App, also: impl Fn(&mut App) + 'static) -> El {
+        let key = self.key;
+        menu_trigger(self.build(app), move |app: &mut App, _: &mut Tx| {
+            also(app);
+            app.open_menu(key, At::Key(key.into(), rune::Side::Bottom));
+        })
+    }
+
     fn build(self, app: &App) -> El {
         let look = app.look();
         let open = app.menu(self.key).is_some();
@@ -143,9 +148,29 @@ fn lit(look: &Look, e: El) -> El {
     e.group_color(look.var("--accent-foreground"))
 }
 
-/// Under the trigger, lined up with its left edge.
-fn below(key: &str) -> At {
-    At::Key(key.into(), rune::Side::Bottom)
+/// A menu's row laid out here, for one the menu's own slots don't fit. Its
+/// check stands at the end, in room kept for it where `room` says so.
+fn drawn(look: &Look, line: El, picked: bool, room: bool) -> El {
+    let ink = look.var("--popover-foreground");
+    let check = picked.then(|| {
+        let check = lit(look, icon(&lucide::CHECK, 16.0).color(ink));
+        hrow()
+            .pin(None, Some(0.0), Some(8.0), Some(0.0))
+            .items_center()
+            .child(check)
+    });
+    line.w_full()
+        .items_center()
+        .py(4.0)
+        .pl(6.0)
+        .pr(if picked || room { 32.0 } else { 8.0 })
+        .children(check)
+}
+
+/// A quiet line among a menu's rows, in their size.
+fn aside<S>(look: &Look, words: impl Into<String>) -> ui_base::kit::Entry<S> {
+    let words = text(words.into()).font(type_::UI).color(look.c.muted_foreground);
+    ui_base::kit::Entry::El(hrow().px(6.0).py(4.0).child(words))
 }
 
 /// What pressing the chord does, over the control it does it to.

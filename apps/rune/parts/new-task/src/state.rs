@@ -4,23 +4,27 @@
 use std::collections::HashMap;
 
 use rune::{TextEdit, Tx};
+use ui_base::cloud::{BoatTarget, WarmAgent};
+use ui_base::dray_core::events::ApprovalPolicy;
 use ui_base::dray_core::git::BranchList;
+use ui_base::dray_core::projects::Project;
 use ui_base::store::time::now_millis;
 use ui_base::{Action, App, Page, PanelTab, Picks, Reply, Start, Value, View, draft_key, error_text, json, new_id};
 
 use crate::drafts::{Draft, Drafts, Job, Source};
 use crate::groups;
-use crate::machines::{self, Machines};
-use crate::paths::{attach_remote, github_slug, is_projectless, is_stand_in, no_project, server_of};
-use crate::prewarm::{Ask, Machine, Prewarm, Warm};
+use crate::paths::{attach_remote, is_projectless, is_stand_in, no_project, server_of};
+use crate::prewarm::{Ask, Prewarm, Warm};
+use crate::stance::stance_for;
 
 const PREFS: &str = "ade.composerPrefs";
 /// How long ⌘S inside a draft lights the "Changes auto-saved" hint.
 const NUDGE_MS: i64 = 2_500;
+/// The popover `Action::AskSwitch` opens.
+const ASKING: &str = "branch-switch";
 
 #[derive(Default)]
 pub struct State {
-    pub machines: Machines,
     pub drafts: Drafts,
     /// What the worktree branch menu is filtered by.
     pub filter: TextEdit,
@@ -32,11 +36,16 @@ pub struct State {
     /// The worktree branch picked, held with its project so it never follows
     /// the reader to another.
     base: (Option<String>, Option<String>),
-    /// The sends out from a draft, by the id each named. Two can be: placing a
-    /// machine or cloning takes minutes.
+    /// The sends out, by the session each makes. Two can be: placing a machine
+    /// or cloning takes minutes.
     sending: HashMap<String, Sending>,
-    /// Moves with every way of leaving the composer, so a failed send puts its
-    /// text back only where the reader still is.
+    /// The bot whose first chat the page is on, as last seen in `nav`.
+    bot: Option<String>,
+    /// The checkout the reader answered a dirty tree for is out, so another
+    /// pick would race it.
+    switching: bool,
+    /// Moves with every way of leaving the composer, a send among them, so a
+    /// failed one puts its text back only where the reader still is.
     moves: u64,
     nudged_until: Option<i64>,
     /// The earliest wake already on its way.
@@ -44,9 +53,13 @@ pub struct State {
 }
 
 struct Sending {
-    draft: String,
+    draft: Option<String>,
+    bot: Option<String>,
     prompt: String,
+    /// `State::moves` once it was out.
     moves: u64,
+    /// Its session came up. Opening it again is the reader's own doing.
+    opened: bool,
 }
 
 pub fn of(app: &App) -> &State {
@@ -73,8 +86,8 @@ pub fn init(app: &mut App) {
 
 /// The link came up: everything a server holds is read again.
 pub fn connected(app: &mut App) {
+    app.cloud.want_sandboxes();
     read_projects(app, true);
-    machines::refresh(app, settle);
     state(app).drafts.reload();
     pump(app);
 }
@@ -102,9 +115,26 @@ pub fn event(app: &mut App, name: &str) {
             state(app).drafts.reload();
             settle(app);
         }
-        "plugins_changed" => machines::refresh(app, settle),
         _ => {}
     }
+}
+
+/// Follows what other parts and the stores moved: the space, a sandbox account,
+/// the bot opened. True where the page reads differently for it.
+pub fn follow(app: &mut App, tx: &mut Tx) -> bool {
+    if of(app).bot != app.nav.new_bot {
+        let bot = app.nav.new_bot.clone();
+        state(app).bot = bot.clone();
+        if let Some(bot) = bot {
+            begin_bot(app, &bot, tx);
+            return true;
+        }
+    }
+    let moved = vanished(app) || start(app).sandbox != sandbox_of(app);
+    if moved || to_warm(app).as_ref() != of(app).warm.picks() {
+        settle(app);
+    }
+    moved
 }
 
 /// Brings what follows from the rest back in step: React's effects. Runs after
@@ -116,7 +146,7 @@ pub fn settle(app: &mut App) {
         _ => {}
     }
     if vanished(app) {
-        let first = app.store.projects.first().map(|p| p.path.clone());
+        let first = groups::in_space(app).first().map(|p| p.path.clone());
         select(app, first);
     }
     let held = of(app);
@@ -140,26 +170,26 @@ pub fn settle(app: &mut App) {
     arm(app);
 }
 
-/// Whether the picked project was detached, here or by another client. A bot's
-/// folder is no project, and neither is No project.
+/// Whether the picked project is none the space holds: detached, here or by
+/// another client, or filed elsewhere. A bot's folder is no project, and
+/// neither is No project, so both are in every space.
 fn vanished(app: &App) -> bool {
-    let Some(path) = &start(app).project else { return false };
-    let projects = &app.store.projects;
-    let held = match attach_remote(path) {
-        Some(_) => !groups::checkouts_of(projects, path).is_empty(),
-        None => projects.iter().any(|p| p.path == *path),
+    let Some(path) = start(app).project.as_deref().filter(|p| !is_projectless(p)) else {
+        return false;
     };
-    !held && !is_projectless(path) && app.store.bot_at(path).is_none()
+    if app.store.bot_at(path).is_some() {
+        return false;
+    }
+    let here = groups::in_space(app);
+    match attach_remote(path) {
+        Some(_) => groups::checkouts_of(&here, path).is_empty(),
+        None => !here.iter().any(|p| p.path == path),
+    }
 }
 
-/// The account the task gets a machine of its own on: picked for its project,
-/// on GitHub, and still connected.
+/// The account the task gets a machine of its own on.
 fn sandbox_of(app: &App) -> Option<String> {
-    let path = start(app).project.as_deref()?;
-    let project = app.store.projects.iter().find(|p| p.path == path)?;
-    github_slug(project.remote.as_deref())?;
-    let id = machines::picked(&app.prefs, groups::key(project))?;
-    of(app).machines.account(&id).is_some().then_some(id)
+    app.cloud.sandbox_of(&app.store.projects, start(app).project.as_deref())
 }
 
 /// Picks the project the next task runs in. A scratch folder is one task's, so
@@ -251,7 +281,7 @@ pub fn select_branch(app: &mut App, target: String) {
 fn switch_read(app: &mut App, cwd: String, target: String, reply: Reply, tx: &mut Tx) {
     match branch_list(reply) {
         Ok(list) => {
-            let dirty = list.dirty > 0;
+            let dirty = list.dirty;
             let here = start(app).project.as_ref() == Some(&cwd);
             if here {
                 begun(app).branches = Some(list);
@@ -259,28 +289,34 @@ fn switch_read(app: &mut App, cwd: String, target: String, reply: Reply, tx: &mu
             // The reader may have moved to another project meanwhile: the
             // pick is still for this repo, and there is nowhere left to ask.
             match dirty {
-                true if here => begun(app).pending = Some(target),
-                true => {}
-                false => checkout(app, cwd, target, false),
+                0 => checkout(app, cwd, target, false),
+                _ if here => {
+                    let over = crate::tools::BRANCH.into();
+                    let branch = target;
+                    app.act(Action::AskSwitch { branch, dirty, over }, tx);
+                }
+                _ => {}
             }
         }
         Err(e) => say(app, &e, tx),
     }
 }
 
-/// The reader's answer to a switch that waited on them. `None` stays here.
-pub fn switch(app: &mut App, stash: Option<bool>) {
-    let held = start(app);
-    match (held.project.clone(), held.pending.clone(), stash) {
-        (Some(cwd), Some(target), Some(stash)) => checkout(app, cwd, target, stash),
-        _ => begun(app).pending = None,
+/// The reader's answer to a switch over uncommitted files.
+pub fn switch(app: &mut App, target: String, stash: bool) {
+    if let Some(cwd) = start(app).project.clone().filter(|p| !is_stand_in(p)) {
+        state(app).switching = true;
+        checkout(app, cwd, target, stash);
     }
 }
 
+/// Whether the branch may not be picked: the last pick still waits on the
+/// reader's answer, or on git's.
+pub fn holds_branch(app: &App) -> bool {
+    of(app).switching || app.menu(ASKING).is_some()
+}
+
 fn checkout(app: &mut App, cwd: String, target: String, stash: bool) {
-    if is_stand_in(&cwd) {
-        return;
-    }
     let args = json!({ "cwd": cwd, "branch": target, "stash": stash });
     app.call("checkout_branch", args, move |app, reply, tx| {
         match branch_list(reply) {
@@ -289,7 +325,7 @@ fn checkout(app: &mut App, cwd: String, target: String, stash: bool) {
             // Git refuses rather than clobbering, and its message names the files in the way.
             Err(e) => say(app, &e, tx),
         }
-        begun(app).pending = None;
+        state(app).switching = false;
     });
 }
 
@@ -338,7 +374,7 @@ pub fn pick_base(app: &mut App, branch: Option<String>) {
 
 /// ⌘⇧P: the next project in the picker, wrapping. Nothing picked lands on the first.
 pub fn next_project(app: &mut App) -> bool {
-    let groups = groups::group(&app.store.projects);
+    let groups = groups::group(&groups::in_space(app));
     if groups.len() < 2 {
         return false;
     }
@@ -347,23 +383,27 @@ pub fn next_project(app: &mut App) -> bool {
         .iter()
         .position(|g| g.checkouts.iter().any(|p| Some(p.path.as_str()) == project));
     let next = at.map_or(0, |at| (at + 1) % groups.len());
-    let path = last_used(app, &groups[next]);
+    let path = last_used(app, &groups[next].checkouts);
     select(app, path);
     true
 }
 
+/// Where a new task may be sent by hand: up, and not one task's own.
+pub fn offered(app: &App, server: &str) -> bool {
+    app.cloud.server_connected(server) && !app.cloud.is_cloud(server)
+}
+
 /// The checkout picking a project lands on.
-pub fn last_used(app: &App, group: &groups::Group) -> Option<String> {
-    let m = &of(app).machines;
-    groups::last_used(&group.checkouts, |s| m.offered(s), |s| m.cloud(s)).map(|p| p.path.clone())
+pub fn last_used(app: &App, checkouts: &[Project]) -> Option<String> {
+    let found = groups::last_used(checkouts, |s| offered(app, s), |s| app.cloud.is_cloud(s));
+    found.map(|p| p.path.clone())
 }
 
 /// The picked project's next machine that is up.
 pub fn next_server(app: &App) -> Option<String> {
     let path = start(app).project.as_deref()?;
-    let m = &of(app).machines;
-    let checkouts = groups::checkouts_of(&app.store.projects, path);
-    groups::next_checkout(&checkouts, path, |s| m.offered(s)).map(|p| p.path.clone())
+    let checkouts = groups::checkouts_of(&groups::in_space(app), path);
+    groups::next_checkout(&checkouts, path, |s| offered(app, s)).map(|p| p.path.clone())
 }
 
 /// Whether the chord flips the worktree switch. On No project it does with
@@ -406,9 +446,46 @@ pub fn compose(app: &mut App) {
     settle(app);
 }
 
-/// A session is taking the column.
-pub fn leave(app: &mut App) {
+/// A new task in `path`'s project, on the machine it last ran on.
+pub fn compose_in(app: &mut App, path: String, tx: &mut Tx) {
+    app.act(Action::Go(Page::NewTask), tx);
+    let checkouts = groups::checkouts_of(&groups::in_space(app), &path);
+    let path = last_used(app, &checkouts).unwrap_or(path);
+    select(app, Some(path));
+    settle(app);
+}
+
+/// The page is a bot's with no chat yet: its first runs in the bot's folder, on
+/// the pick it was made with, off fast mode as the server starts it.
+fn begin_bot(app: &mut App, id: &str, tx: &mut Tx) {
+    let Some(bot) = app.store.bots.iter().find(|b| b.id == id).cloned() else {
+        return;
+    };
     reset(app);
+    state(app).composing = true;
+    point_at(app, Some(bot.path));
+    if let Some(pick) = bot.first_pick {
+        *app.part_mut::<Picks>() = Picks {
+            harness: json!(pick.harness),
+            model: pick.model.to_string(),
+            effort: json!(pick.effort),
+            permission_mode: stance(pref(app, "permissionMode")),
+            fast: false,
+        };
+        app.act(Action::Picked, tx);
+    }
+    settle(app);
+}
+
+/// `session` is coming up. The one a send is making takes the composer with it;
+/// any other is the reader leaving.
+pub fn opening(app: &mut App, session: &str) {
+    let moves = of(app).moves;
+    let own = state(app).sending.get_mut(session);
+    match own.filter(|s| s.moves == moves && !s.opened) {
+        Some(send) => send.opened = true,
+        None => reset(app),
+    }
     let state = state(app);
     state.composing = false;
     let mut asks = state.warm.dictating(false, now_millis());
@@ -428,6 +505,9 @@ pub fn open_draft(app: &mut App, id: &str, tx: &mut Tx) {
         begun(app).draft = None;
     }
     reset(app);
+    // All of it before anything is told, or the project left would be warmed
+    // for the draft's agent on the way.
+    let project = draft.project().map(String::from);
     *app.part_mut::<Picks>() = Picks {
         harness: draft.0["harness"].clone(),
         model: draft.0["model"].as_str().unwrap_or_default().into(),
@@ -435,14 +515,14 @@ pub fn open_draft(app: &mut App, id: &str, tx: &mut Tx) {
         permission_mode: stance(&draft.0["permissionMode"]),
         fast: draft.0["fast"] == true,
     };
-    app.act(Action::Picked, tx);
-    let project = draft.project().map(String::from);
-    select(app, project.clone());
-    state(app).base = (project, draft.base().map(Into::into));
+    state(app).base = (project.clone(), draft.base().map(Into::into));
     begun(app).worktree = draft.worktree();
+    (app.nav.page, app.nav.session, app.nav.settings) = (Page::NewTask, None, None);
+    (app.nav.new_bot, state(app).bot) = (None, None);
+    select(app, project);
+    app.act(Action::Picked, tx);
     app.act(Action::Write(Some(draft_key(id)), draft.prompt().into()), tx);
     begun(app).draft = Some(id.into());
-    app.nav.page = Page::NewTask;
     settle(app);
 }
 
@@ -536,42 +616,61 @@ pub fn save_draft(app: &mut App) -> bool {
     true
 }
 
-/// The composer handed its text over. An open draft closes first: the composer
-/// clears straight after, and that clear would be saved as the draft's prompt.
+/// The composer handed its text over, to be session `send`. An open draft closes
+/// first: the composer clears straight after, and that clear would be saved as
+/// the draft's prompt.
 pub fn sending(app: &mut App, send: &str) {
     if start(app).sandbox.is_some() {
         state(app).warm.took_machine();
     }
-    if let Some(id) = begun(app).draft.take() {
-        let prompt = of(app)
-            .drafts
-            .get(&id)
-            .map(|d| d.prompt().to_string())
-            .unwrap_or_default();
-        let moves = of(app).moves;
-        let sending = Sending {
-            draft: id,
-            prompt,
-            moves,
-        };
-        state(app).sending.insert(send.into(), sending);
-        settle(app);
-    }
+    let draft = begun(app).draft.take();
+    let saved = draft.as_ref().and_then(|id| of(app).drafts.get(id));
+    let prompt = match saved {
+        Some(draft) => draft.prompt().to_string(),
+        None => of(app).text.get(&None).map_or("", |t| t.trim()).to_string(),
+    };
+    let bot = app.nav.new_bot.clone();
+    let state = state(app);
+    // A send is a move like any other: one still out before it comes back to
+    // nothing it left.
+    state.moves += 1;
+    let sending = Sending {
+        draft,
+        bot,
+        prompt,
+        moves: state.moves,
+        opened: false,
+    };
+    state.sending.insert(send.into(), sending);
+    settle(app);
 }
 
-/// How it ended. The draft goes once the task exists, and comes back open if
-/// none was made and the reader has not moved on.
+/// How it ended. The draft goes once the task exists. With none made, a reader
+/// who has not moved on is back on the page with what they wrote.
 pub fn sent(app: &mut App, send: &str, made: bool, tx: &mut Tx) {
     let Some(sending) = state(app).sending.remove(send) else {
         return;
     };
-    let key = Some(draft_key(&sending.draft));
+    let key = sending.draft.as_deref().map(draft_key);
     if made {
-        state(app).drafts.remove(&sending.draft);
-        app.act(Action::Write(key, String::new()), tx);
+        if let Some(draft) = &sending.draft {
+            state(app).drafts.remove(draft);
+            app.act(Action::Write(key, String::new()), tx);
+        }
     } else if of(app).moves == sending.moves {
-        app.act(Action::Write(key, sending.prompt), tx);
-        begun(app).draft = Some(sending.draft);
+        if app.nav.session.as_deref() == Some(send) {
+            app.nav.session = None;
+            app.nav.new_bot = sending.bot.clone();
+            state(app).bot = sending.bot;
+            if app.nav.page == Page::Task {
+                app.nav.page = Page::NewTask;
+            }
+        }
+        // Text typed since into a plain composer is not written over.
+        if sending.draft.is_some() || !of(app).text.contains_key(&None) {
+            app.act(Action::Write(key, sending.prompt), tx);
+        }
+        begun(app).draft = sending.draft;
     }
     settle(app);
 }
@@ -620,22 +719,18 @@ fn to_warm(app: &App) -> Option<Warm> {
     if idle {
         return None;
     }
-    let machine = start.sandbox.as_ref().and_then(|account| {
-        let project = app.store.projects.iter().find(|p| p.path == cwd)?;
-        Some(Machine {
-            cwd: cwd.clone(),
-            remote: project.remote.clone()?,
-            size: of(app).machines.sizes.get(account).map(|z| z.picked.clone()),
-            key: crate::paths::LOCAL.into(),
-            account: account.clone(),
-        })
-    });
+    let machine = start.sandbox.as_ref();
+    let machine = machine.and_then(|_| app.cloud.boat_target(&app.store.projects, Some(&cwd)));
     let worktree = machine.is_none() && start.worktree;
     // The server only readies the default branch's commit.
     let other_branch = worktree && start.base.is_some();
-    let elsewhere = machine.is_none() && of(app).machines.cloud(server_of(&cwd));
-    (!other_branch && !elsewhere).then(|| Warm {
-        picks: picks(app),
+    let elsewhere = machine.is_none() && app.cloud.is_cloud(server_of(&cwd));
+    let mut picks = picks(app);
+    if let Ok(harness) = serde_json::from_value(picks.harness.clone()) {
+        picks.permission_mode = stance_for(app, harness, picks.permission_mode);
+    }
+    (!other_branch && !elsewhere).then_some(Warm {
+        picks,
         cwd,
         machine,
         worktree,
@@ -653,10 +748,26 @@ fn warm(app: &mut App, asks: Vec<Ask>) {
                 app.call("prewarm_session", args, |_, _, _| {});
             }
             Ask::DropAgent(cwd) => app.call("drop_prewarm", json!({ "cwd": cwd }), |_, _, _| {}),
-            // Starting a sandbox ahead is `lib/boatWarm.ts`, PARTS.md's "cloud".
-            Ask::Machine(_) | Ask::DropMachine => {}
+            Ask::Machine(warm) => {
+                if let Some((target, agent)) = on_machine(warm) {
+                    app.cloud.warm_boat(target, agent);
+                }
+            }
+            Ask::DropMachine => app.cloud.drop_boat_warm(),
         }
     }
+}
+
+fn on_machine(warm: Warm) -> Option<(BoatTarget, WarmAgent)> {
+    let picks = warm.picks;
+    let agent = WarmAgent {
+        harness: serde_json::from_value(picks.harness).ok()?,
+        model: picks.model,
+        effort: serde_json::from_value(picks.effort).unwrap_or_default(),
+        permission_mode: picks.permission_mode,
+        fast: picks.fast,
+    };
+    Some((warm.machine?, agent))
 }
 
 /// Has [`wake`] run when the next thing is due.
@@ -740,7 +851,7 @@ fn picks_json(picks: &Picks) -> Value {
     })
 }
 
-fn stance(value: &Value) -> ui_base::dray_core::events::ApprovalPolicy {
+fn stance(value: &Value) -> ApprovalPolicy {
     serde_json::from_value(value.clone()).unwrap_or_default()
 }
 

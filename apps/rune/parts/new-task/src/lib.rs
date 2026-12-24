@@ -6,18 +6,15 @@
 mod branches;
 mod drafts;
 mod groups;
-mod machines;
 mod marks;
 mod paths;
 mod prewarm;
+mod stance;
 mod state;
 mod tools;
 
 use rune::{El, KeyEvent, ScrollSpec, Tx, col};
 use ui_base::{Action, App, Page, Part, Place, Shortcut, Value, pressed};
-
-pub use machines::{Account, Login, Machines, Server, Size, Sizes};
-use state::State;
 
 pub struct NewTask;
 
@@ -54,6 +51,10 @@ impl Part for NewTask {
         state::event(app, name);
     }
 
+    fn tick(&self, app: &mut App, tx: &mut Tx) -> bool {
+        state::follow(app, tx)
+    }
+
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         if pressed(app, Shortcut::ComposerDraft, key, tx) {
             return state::save_draft(app);
@@ -85,7 +86,15 @@ impl Part for NewTask {
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         match action {
             // The rest of the app moves the page; this only tidies up behind it.
-            Action::Open(_) => state::leave(app),
+            Action::Open(id) | Action::OpenTask { id, .. } => state::opening(app, id),
+            Action::OpenBot(id) => {
+                // One with no chat comes up on this page, which `follow` sees.
+                let bot = app.store.bots.iter().find(|b| b.id == *id);
+                if let Some(chat) = bot.and_then(|b| app.store.bot_session(b)) {
+                    let chat = chat.session_id.clone();
+                    state::opening(app, &chat);
+                }
+            }
             Action::Go(Page::NewTask) => state::compose(app),
             Action::Picked => state::settle(app),
             Action::Write(key, text) => state::heard(app, key, text, false),
@@ -110,8 +119,12 @@ impl Part for NewTask {
                 state::settle(app);
                 return true;
             }
-            Action::SwitchBranch(how) => {
-                state::switch(app, *how);
+            Action::SwitchBranch { branch, stash } => {
+                state::switch(app, branch.clone(), *stash);
+                return true;
+            }
+            Action::NewTaskIn(path) => {
+                state::compose_in(app, path.clone(), tx);
                 return true;
             }
             Action::OpenDraft(id) => {
@@ -129,23 +142,20 @@ impl Part for NewTask {
 }
 
 fn page(app: &App) -> El {
+    let composer = col()
+        .w_full()
+        .shrink_by(0.0)
+        .pt(app.window.get().size.1 * DROP)
+        .children(app.draw_all(Place::AboveComposer(None)))
+        .children(app.draw(Place::Composer(None)));
+    // As tall as the page, so what stands at its foot has the room the composer
+    // leaves, and taller where the composer needs it.
+    let column = col().w_full().min_h_frac(1.0).child(composer);
     col()
         .key("new-task")
         .w_full()
         .h_full()
         .min_h(0.0)
-        .items_center()
         .scroll(ScrollSpec::default())
-        .child(
-            col()
-                .w_full()
-                .pt(app.window.get().size.1 * DROP)
-                .children(app.draw_all(Place::AboveComposer(None)))
-                .children(app.draw(Place::Composer(None))),
-        )
-}
-
-/// The machines a task could go to, for a scene to fill.
-pub fn machines(app: &mut App) -> &mut Machines {
-    &mut app.part_mut::<State>().machines
+        .child(column.children(app.draw(Place::Foot(Page::NewTask))))
 }

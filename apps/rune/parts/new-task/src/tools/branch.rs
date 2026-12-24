@@ -6,12 +6,13 @@ use ui_base::icons::dray;
 use ui_base::kit::{Entry, Item, Menu, grow};
 use ui_base::{App, fade, radius, type_};
 
-use super::{BASE, BRANCH, Trigger, below, glyph, lit, said, words};
+use super::{BASE, BRANCH, Trigger, aside, drawn, glyph, lit, said, words};
 use crate::branches::options;
 use crate::state::{self, State};
 
 /// Past this many branches the menu grows a filter.
 const FILTER_FROM: usize = 8;
+const FILTER: &str = "new-task/base-filter";
 
 /// What a sandbox's worktree starts from. It clones the repo afresh, so a
 /// branch only this checkout holds means nothing there.
@@ -31,21 +32,20 @@ pub fn trigger(app: &App) -> Option<El> {
         .as_deref()
         .or(list.current.as_deref())
         .unwrap_or("detached");
-    let waiting = start.pending.is_some();
-    let e = Trigger {
+    let held = state::holds_branch(app);
+    let trigger = Trigger {
         key: BRANCH,
         glyph: glyph(app, BRANCH, &dray::GIT_BRANCH),
         label: words(app, BRANCH, label),
         name: label,
         max: 160.0,
-        disabled: waiting,
-    }
-    .build(app);
-    // The question about the last pick is up, and a second would jump it.
-    Some(if waiting {
-        e
-    } else {
-        e.on_press(|app: &mut App| app.open_menu(BRANCH, below(BRANCH)))
+        disabled: held,
+    };
+    // The question about the last pick is up, or its answer is out, and a
+    // second would jump it.
+    Some(match held {
+        true => trigger.build(app),
+        false => trigger.opens(app, |_| {}),
     })
 }
 
@@ -57,7 +57,7 @@ pub fn menu(app: &App) {
     // A heads-up that the next pick asks something first.
     if list.dirty > 0 {
         let changes = if list.dirty == 1 { "change" } else { "changes" };
-        entries.push(Entry::Quiet(format!("{} uncommitted {changes}", list.dirty)));
+        entries.push(aside(app.look(), format!("{} uncommitted {changes}", list.dirty)));
     }
     for branch in &list.branches {
         let own = branch.clone();
@@ -69,8 +69,7 @@ pub fn menu(app: &App) {
         );
     }
     let menu = Menu::new("new-task/branch-menu", open.at.clone(), entries)
-        // As wide as its trigger in React, which is never past this.
-        .width(176.0)
+        .min_width(176.0)
         .ui_text();
     app.float(|layer| menu.build(app.look(), layer, |app: &mut App, _| app.menu = None));
 }
@@ -95,11 +94,9 @@ pub fn base_trigger(app: &App) -> Option<El> {
             max: 192.0,
             disabled: false,
         }
-        .build(app)
-        .on_press(|app: &mut App| {
+        .opens(app, |app| {
             app.part_mut::<State>().filter = TextEdit::new("");
             state::refresh_branches(app);
-            app.open_menu(BASE, below(BASE));
         }),
     )
 }
@@ -114,7 +111,7 @@ pub fn base_menu(app: &App) {
     let query = filter.text.trim();
     let found = options(list, query);
 
-    let line = |name: &str, aside: Option<&str>| {
+    let line = |name: &str, note: Option<&str>, picked: bool| {
         let words = said(look, name)
             .wrap_anywhere()
             .max_lines(2)
@@ -122,19 +119,20 @@ pub fn base_menu(app: &App) {
             .help_when_truncated(name)
             .help_side(rune::Side::Right)
             .help_delay(0.4);
-        let aside = aside.map(|a| {
+        let note = note.map(|a| {
             let word = lit(look, text(a.to_string()).font(type_::UI).color(fade(quiet, 0.6)));
-            row().pl(18.0).child(word)
+            row().shrink_by(0.0).pl(18.0).child(word)
         });
-        let line = row().items_center().child(words);
-        match aside {
-            Some(aside) => line.child(grow()).child(aside),
+        let line = row().child(words);
+        let line = match note {
+            Some(note) => line.child(grow()).child(note),
             None => line,
-        }
+        };
+        drawn(look, line, picked, true)
     };
-    let entry = |name: &str, picked: Option<String>, aside: Option<&str>| -> Entry<App> {
+    let entry = |name: &str, picked: Option<String>, note: Option<&str>| -> Entry<App> {
         Item::new(name)
-            .content(line(name, aside))
+            .drawn(line(name, note, start.base == picked))
             .checked(start.base == picked)
             .on_select(move |app: &mut App, _: &mut Tx| {
                 state::pick_base(app, picked.clone());
@@ -149,27 +147,23 @@ pub fn base_menu(app: &App) {
         entries.push(entry(name, None, Some("latest")));
     }
     if browsing && !found.local.is_empty() && !found.remote.is_empty() {
-        entries.push(Entry::Quiet("Local".into()));
+        entries.push(aside(look, "Local"));
     }
     for name in &found.local {
         entries.push(entry(name, Some(name.clone()), None));
     }
     if browsing && !found.remote.is_empty() {
-        entries.push(Entry::Quiet("On remote".into()));
+        entries.push(aside(look, "On remote"));
     }
     for name in &found.remote {
         entries.push(entry(name, Some(name.clone()), (!browsing).then_some("remote")));
     }
     if entries.is_empty() && !browsing {
-        entries.push(Entry::Quiet("No branch matches".into()));
+        entries.push(aside(look, "No branch matches"));
     }
-    let mut menu = Menu::new("new-task/base-menu", open.at.clone(), entries)
-        .width_between(208.0, 320.0)
-        .max_height(320.0)
-        .ui_text();
     if list.branches.len() + list.remote_branches.len() > FILTER_FROM {
         let field = text_input(filter, type_::UI)
-            .key("new-task/base-filter")
+            .key(FILTER)
             .single_line()
             .placeholder("Filter branches", fade(quiet, 0.6))
             .color(look.var("--popover-foreground"))
@@ -177,8 +171,17 @@ pub fn base_menu(app: &App) {
             .grow(1.0)
             .no_focus_ring()
             .autofocus()
+            // A menu opened by the keyboard goes to its first row otherwise.
+            .on_mount(|_: &mut App, tx: &mut Tx| tx.focus(FILTER, false))
             .on_edit(|app: &mut App| &mut app.part_mut::<State>().filter);
-        menu = menu.head(row().mb(4.0).px(8.0).py(4.0).radius(radius::MD).child(field));
+        let field = row().mb(4.0).px(8.0).py(4.0).radius(radius::MD).child(field);
+        entries.insert(0, Entry::El(field));
     }
+    let menu = Menu::new("new-task/base-menu", open.at.clone(), entries)
+        .auto_width()
+        .min_width(208.0)
+        .max_width(320.0)
+        .max_height(320.0)
+        .ui_text();
     app.float(|layer| menu.build(look, layer, |app: &mut App, _| app.menu = None));
 }

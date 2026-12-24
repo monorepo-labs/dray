@@ -1,5 +1,9 @@
-//! One project over every machine that holds it (`lib/projectGroups.ts`).
+//! One project over every machine that holds it (`lib/projectGroups.ts`), and
+//! the ones the space in force holds (`lib/space.ts`).
 
+use std::collections::HashMap;
+
+use ui_base::App;
 use ui_base::dray_core::projects::Project;
 
 use crate::paths::{NO_PROJECT_KEY, attach_remote, is_projectless, server_of};
@@ -95,6 +99,49 @@ pub fn last_selected(projects: &[Project]) -> Option<&Project> {
     projects
         .iter()
         .reduce(|best, p| if p.last_selected > best.last_selected { p } else { best })
+}
+
+/// Every project as the reader arranged them, one never placed last, each copy
+/// filed where the first of its siblings is.
+fn arranged(app: &App) -> Vec<Project> {
+    let order = names(app, "ade.projectOrder");
+    let mut projects = app.store.projects.clone();
+    projects.sort_by_key(|p| order.iter().position(|path| *path == p.path).unwrap_or(order.len()));
+    let mut spaces: HashMap<String, String> = HashMap::new();
+    for project in &projects {
+        if let Some(space) = filed(project) {
+            spaces.entry(key(project).into()).or_insert_with(|| space.into());
+        }
+    }
+    for project in &mut projects {
+        if filed(project).is_none() {
+            project.space = spaces.get(key(project)).cloned();
+        }
+    }
+    projects
+}
+
+/// The projects of the space being looked at, or every one: all a new task is
+/// offered. A space since removed holds nothing back.
+pub fn in_space(app: &App) -> Vec<Project> {
+    let mut projects = arranged(app);
+    let space = app.prefs.str("ade.space").filter(|space| {
+        let tagged = projects.iter().any(|p| filed(p) == Some(space));
+        tagged || names(app, "ade.spaces").contains(space)
+    });
+    if let Some(space) = space {
+        projects.retain(|p| filed(p) == Some(space));
+    }
+    projects
+}
+
+fn filed(project: &Project) -> Option<&str> {
+    project.space.as_deref().filter(|s| !s.is_empty())
+}
+
+fn names<'a>(app: &'a App, key: &str) -> Vec<&'a str> {
+    let list = app.prefs.get(key).and_then(|v| v.as_array());
+    list.into_iter().flatten().filter_map(|v| v.as_str()).collect()
 }
 
 #[cfg(test)]
@@ -201,5 +248,34 @@ mod tests {
         assert!(is_stand_in(&pick));
         assert!(is_stand_in(&no_project("devbox")));
         assert!(!is_stand_in("/code/dray"));
+    }
+
+    #[test]
+    fn a_space_holds_its_own_projects_as_arranged_and_the_copies_of_them() {
+        let mut app = App::bare();
+        let tagged = |path: &str, remote, space: &str| Project {
+            space: Some(space.into()),
+            ..checkout(path, remote)
+        };
+        app.store.projects = vec![
+            tagged("/work/api", None, "Work"),
+            tagged("/code/dray", Some(REMOTE), "Work"),
+            tagged("/me/blog", None, "Home"),
+            there(),
+        ];
+        let held = |app: &App| in_space(app).iter().map(|p| p.path.clone()).collect::<Vec<_>>();
+        assert_eq!(held(&app).len(), 4);
+        app.prefs.set("ade.space", "Work");
+        assert_eq!(held(&app), ["/work/api", "/code/dray", "dray://box/srv/dray"]);
+        app.prefs.set(
+            "ade.projectOrder",
+            ui_base::json!(["dray://box/srv/dray", "/code/dray"]),
+        );
+        assert_eq!(held(&app), ["dray://box/srv/dray", "/code/dray", "/work/api"]);
+        app.prefs.set("ade.space", "Gone");
+        assert_eq!(held(&app).len(), 4);
+        // An empty space is still a space.
+        app.prefs.set("ade.spaces", ui_base::json!(["Gone"]));
+        assert!(held(&app).is_empty());
     }
 }
