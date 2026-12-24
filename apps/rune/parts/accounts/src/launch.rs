@@ -4,7 +4,11 @@
 use ui_base::{App, Reply, error_text, json};
 
 use crate::data::MACHINE;
-use crate::machines::{LOCAL, call_on};
+use crate::machines::{self, LOCAL, call_on};
+
+/// `GH_LOGIN` in the core. Without `workflow` GitHub refuses an agent's push to
+/// CI files.
+const GH_LOGIN: &str = "gh auth login --hostname github.com --git-protocol https --web --scopes workflow";
 
 /// One agent's way in, named by ids the core looks its command up by.
 pub struct Login {
@@ -25,11 +29,15 @@ pub fn agent_login(app: &mut App, server: &str, login: Login, land: impl FnOnce(
     } = login;
     if server != LOCAL {
         let args = json!({ "server": server, "harness": harness, "provider": provider, "auth": auth });
-        return app_side(app, server, "run_server_login", args, land);
+        let why = format!(
+            "Dray can't open a terminal on {} yet. Run the command there yourself.",
+            machines::name(app, server)
+        );
+        return app_side(app, "run_server_login", args, why, land);
     }
     let Some(handle) = app.handle() else {
         let args = json!({ "harness": harness, "provider": provider, "auth": auth, "cwd": cwd });
-        return app_side(app, server, "run_agent_login", args, land);
+        return app_side(app, "run_agent_login", args, String::new(), land);
     };
     std::thread::spawn(move || {
         let run = || {
@@ -48,22 +56,27 @@ pub fn agent_login(app: &mut App, server: &str, login: Login, land: impl FnOnce(
 /// `gh auth login`, in a terminal.
 pub fn gh_login(app: &mut App, server: &str, land: impl FnOnce(&mut App, Ran) + Send + 'static) {
     let on = (server != LOCAL).then_some(server);
-    app_side(app, server, "run_gh_login", json!({ "server": on }), land);
+    let place = match on {
+        Some(_) => machines::name(app, server),
+        None => format!("this {MACHINE}"),
+    };
+    let why = format!("Dray can't open a terminal for this yet. Run {GH_LOGIN} on {place} yourself.");
+    app_side(app, "run_gh_login", json!({ "server": on }), why, land);
 }
 
-/// What the Tauri app answers itself and the core keeps behind its `desktop`
-/// feature. A snapshot answers it from its fixtures; here it cannot run yet.
+/// What the Tauri app answers itself, whichever server it is about: the terminal
+/// opens on this machine. The core keeps it behind its `desktop` feature, so
+/// here it says `why` instead. A snapshot answers it from its fixtures.
 fn app_side(
     app: &mut App,
-    server: &str,
     cmd: &'static str,
     args: ui_base::Value,
+    why: String,
     land: impl FnOnce(&mut App, Ran) + Send + 'static,
 ) {
-    let said = |reply: Reply| reply.map(drop).map_err(|e| error_text(&e));
-    if app.handle().is_none() || server != LOCAL {
-        return call_on(app, server, cmd, args, move |app, reply| land(app, said(reply)));
+    if app.handle().is_some() {
+        return land(app, Err(why));
     }
-    let why = format!("Dray can't open a terminal for this yet. Run gh auth login on this {MACHINE} yourself.");
-    land(app, Err(why));
+    let said = |reply: Reply| reply.map(drop).map_err(|e| error_text(&e));
+    call_on(app, LOCAL, cmd, args, move |app, reply| land(app, said(reply)));
 }

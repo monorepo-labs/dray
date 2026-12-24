@@ -328,6 +328,39 @@ fn a_terminal_that_will_not_open_says_so_under_the_command() {
     assert_eq!(form(&mut app).run_failed.as_deref(), Some("no terminal"));
 }
 
+/// The terminal is on the reader's own screen, so the app's own server is told
+/// which one to log in to, and that one is never asked.
+#[test]
+fn another_servers_sign_ins_are_this_machines_to_run() {
+    let mut app = opened();
+    state::state(&mut app).machines = vec![away(false)];
+    state::set_server(&mut app, "box");
+    // This machine's rows first, then the box's.
+    land(&mut app, "agent_accounts", Ok(json!([])));
+    land(&mut app, "agent_accounts", Ok(pi()));
+    let form_ = Form::new("pi", Some("anthropic".into()), Some("oauth".into()), true);
+    state::start_form(&mut app, form_);
+    land(&mut app, "agent_auth_options", Ok(json!([browser_option()])));
+    state::run_form(&mut app);
+    let asked = take(&mut app, "run_server_login");
+    let sent = json!({ "server": "box", "harness": "pi", "provider": "anthropic", "auth": "oauth" });
+    assert_eq!((asked.server.as_str(), asked.args), ("local", sent));
+
+    state::sign_in_github(&mut app);
+    let asked = take(&mut app, "run_gh_login");
+    assert_eq!(
+        (asked.server.as_str(), asked.args),
+        ("local", json!({ "server": "box" }))
+    );
+    state::set_server(&mut app, "local");
+    state::sign_in_github(&mut app);
+    let asked = take(&mut app, "run_gh_login");
+    assert_eq!(
+        (asked.server.as_str(), asked.args),
+        ("local", json!({ "server": null }))
+    );
+}
+
 #[test]
 fn leaving_the_form_reads_the_rows_again() {
     let mut app = with_form(None, false);
