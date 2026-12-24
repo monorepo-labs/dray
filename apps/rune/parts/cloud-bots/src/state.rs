@@ -8,7 +8,7 @@ use ui_base::cloud::{Cancel, CloudBotsState, Error, LOCAL, MachineSignIns, Serve
 use ui_base::dray_core::bots::Bot;
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::store::time;
-use ui_base::{Action, App, Value, json};
+use ui_base::{Action, App, Reply, Value, error_text, json};
 
 use crate::agents;
 use crate::machines::call_on;
@@ -24,6 +24,9 @@ pub const BOT_NAME: &str = "Cloud Bot";
 pub struct CloudTab {
     /// The server list has been told since this connection's own read of it.
     heard: bool,
+    /// The server has no word for the list, so whether a bot lives on Cloud
+    /// can't be told, nor the machine started.
+    unlisted: bool,
     /// The bots on each server but this one. `machines` is to own these.
     pub bots: HashMap<String, Vec<Bot>>,
     /// What the page was last brought in line with.
@@ -227,15 +230,20 @@ fn drop_menus(app: &mut App) {
 /// answer lands, it keeps that.
 pub fn read_machines(app: &mut App) {
     app.part_mut::<CloudTab>().heard = false;
-    app.call("list_servers", json!({}), |app, reply, _| land_first(app, reply.ok()));
+    app.call("list_servers", json!({}), |app, reply, _| land_first(app, reply));
 }
 
-/// That read's answer. `None` is a server with no word for it: it holds no others.
-pub(crate) fn land_first(app: &mut App, list: Option<Value>) {
-    if let Some(list) = list
-        && !app.part_mut::<CloudTab>().heard
-    {
-        land_machines(app, list);
+/// That read's answer.
+pub(crate) fn land_first(app: &mut App, reply: Reply) {
+    let tab = app.part_mut::<CloudTab>();
+    match reply {
+        _ if tab.heard => {}
+        Ok(list) => land_machines(app, list),
+        Err(e) if error_text(&e).contains("unknown command") => {
+            tab.unlisted = true;
+            settle(app, false);
+        }
+        Err(e) => log::warn!("list_servers: {}", error_text(&e)),
     }
 }
 
@@ -256,6 +264,7 @@ pub fn land_machines(app: &mut App, list: Value) {
         .map(|s| s.id.clone())
         .collect();
     app.cloud.set_servers(servers);
+    app.part_mut::<CloudTab>().unlisted = false;
     for id in came_up {
         read_bots(app, &id, |_, _| {});
     }
@@ -323,7 +332,7 @@ pub fn settle(app: &mut App, machines_moved: bool) {
     if !planned {
         page.hours_error = None;
     }
-    let wants_setup = planned && (!has_bot || page.adding);
+    let wants_setup = planned && !tab.unlisted && (!has_bot || page.adding);
     let swapped = match (&page.body, wants_setup) {
         (Body::Setup(_), true) | (Body::Machine(_), false) => false,
         (was, setup) => {

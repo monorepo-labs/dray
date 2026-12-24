@@ -52,7 +52,7 @@ fn sections(app: &App, page: &Page) -> Vec<El> {
     let machine = machine.as_ref();
     let mut out = Vec::new();
     if let Body::Setup(steps) = &page.body {
-        out.push(setup::draw(app, machine, steps));
+        out.push(setup::draw(app, machine, steps).key("cloud/setup"));
     }
     match &account.plan {
         None => {
@@ -60,12 +60,12 @@ fn sections(app: &App, page: &Page) -> Vec<El> {
             out.extend(failure(look, page.plan.error.as_ref()));
         }
         Some(plan) => {
-            out.push(plan_section(look, account, plan, page.plan.error.as_ref()));
-            out.push(hours_section(app, account, page.hours_error.as_ref()));
+            out.push(plan_section(look, account, plan, page.plan.error.as_ref()).key("cloud/plan"));
+            out.push(hours_section(app, account, page.hours_error.as_ref()).key("cloud/extra-hours"));
         }
     }
     if let (Body::Machine(signs), Some(machine)) = (&page.body, machine) {
-        out.push(machine_section(app, machine, signs));
+        out.push(machine_section(app, machine, signs).key("cloud/machine"));
     }
     signin::draw(app, machine, page.signs());
     out

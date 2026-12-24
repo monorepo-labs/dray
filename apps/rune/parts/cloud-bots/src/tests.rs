@@ -382,11 +382,21 @@ fn a_list_told_during_the_read_is_kept_and_the_next_connection_reads_again() {
     let (mut app, _) = World::open(&[]);
     let up = |app: &App| app.cloud.server_connected("m1");
     state::hear_machines(&mut app, machine("disconnected"));
-    state::land_first(&mut app, machine("connected").into());
+    state::land_first(&mut app, Ok(machine("connected")));
     assert!(!up(&app));
     // What was heard before a reconnect says nothing about the list after it.
     CloudBots.connected(&mut app);
     assert!(up(&app));
+}
+
+/// `dray-serve` alone: a paid reader sees the plan, not steps that can't work.
+#[test]
+fn a_server_that_lists_no_machines_is_asked_for_none() {
+    let (mut app, world) = World::open(&[("list_servers", || Err("unknown command list_servers".into()))]);
+    assert!(on_machine(&app));
+    assert_eq!(world.count("start_cloud_machine"), 0);
+    state::hear_machines(&mut app, machine("connected"));
+    setup(&app);
 }
 
 #[test]
