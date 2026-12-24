@@ -83,6 +83,11 @@ impl Access {
         self.tick(now);
     }
 
+    #[cfg(test)]
+    pub fn watched(&self) -> &BTreeSet<MergeVia> {
+        &self.watched
+    }
+
     pub fn focus(&mut self, on: bool, now: i64) {
         self.away = !on;
         self.tick(now);
