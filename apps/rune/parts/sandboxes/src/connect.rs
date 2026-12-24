@@ -5,7 +5,7 @@ use futures::FutureExt;
 use rune::{El, Side, TextEdit, TextStyle, Tx, col, icon, row, text};
 use ui_base::cloud::{Error, LOCAL, ServerStatus, provider_of, since};
 use ui_base::icons::lucide;
-use ui_base::kit::{At, Button, Dialog, Item, Menu, Size, Variant, input, spinner};
+use ui_base::kit::{At, Button, Dialog, Item, Menu, Size, Variant, input, menu_trigger, spinner};
 use ui_base::{Action, App, radius, type_};
 
 use crate::marks::{self, titled};
@@ -120,7 +120,7 @@ impl Connect {
     }
 }
 
-pub fn submit(app: &mut App, _: &mut Tx) {
+pub fn submit(app: &mut App, tx: &mut Tx) {
     let Some(c) = app.part::<State>().and_then(|s| s.connect.as_ref()) else {
         return;
     };
@@ -133,22 +133,24 @@ pub fn submit(app: &mut App, _: &mut Tx) {
     };
     c.busy = true;
     c.error = None;
+    tx.instant();
     let answer = if new {
         app.cloud.add_sandbox(&id, &on, &key)
     } else {
         let took = app.cloud.sandbox_api(&id).connect(&on, &key);
         took.map(|r| r.map(|_| id)).boxed()
     };
-    app.wait(answer, move |app, reply, _| {
+    app.wait(answer, move |app, reply, tx| {
         let ran = release(app, &on);
         let open = app.part_mut::<State>().connect.as_mut().filter(|c| c.n == n);
         match reply {
             Ok(id) => {
                 if open.is_some() {
-                    app.part_mut::<State>().connect = None;
+                    close(app, tx);
                 }
                 pick_server(app, &id, &on);
                 changed(app, &id);
+                drop(app.cloud.refresh_sandboxes());
             }
             Err(e) => {
                 if let Some(c) = open {
@@ -164,6 +166,14 @@ fn change(app: &mut App, f: impl FnOnce(&mut Connect)) {
     if let Some(c) = &mut app.part_mut::<State>().connect {
         f(c);
     }
+}
+
+/// The key step, its field focused: the dialog is open already, so the field's
+/// own autofocus says nothing.
+fn to_key(app: &mut App, tx: &mut Tx) {
+    change(app, |c| c.step = Step::Key);
+    tx.instant();
+    tx.focus("connect/api-key/text", tx.by_keys());
 }
 
 /// The key step with `key` in it, for a snapshot.
@@ -198,19 +208,23 @@ pub fn draw(app: &App) {
     let title = format!("Connect {label}");
     let mark = marks::sandbox(app, &c.id, 16.0);
     let dialog = match c.step {
-        Step::Choose => Dialog::new("connect/choose", title.clone())
+        Step::Choose => Dialog::new("connect", title.clone())
             .width(400.0)
             .heading(choose(app, c, title, label)),
-        Step::Key => Dialog::new("connect/key", title.clone())
+        Step::Key => Dialog::new("connect", title.clone())
             .width(440.0)
             .heading(titled(app, mark, title))
             .child(key_form(app, c)),
     };
-    app.float(|layer| {
-        dialog.build(app.look(), layer, |app: &mut App, _| {
-            app.part_mut::<State>().connect = None
-        })
-    });
+    app.float(|layer| dialog.build(app.look(), layer, close));
+}
+
+/// React drops a new account's dialog whole and only fades an account's own.
+fn close(app: &mut App, tx: &mut Tx) {
+    match app.part_mut::<State>().connect.take() {
+        Some(c) if !c.add => tx.animated(),
+        _ => tx.instant(),
+    }
 }
 
 fn choose(app: &App, c: &Connect, title: String, label: String) -> El {
@@ -222,18 +236,19 @@ fn choose(app: &App, c: &Connect, title: String, label: String) -> El {
         .trailing(icon(&lucide::ARROW_UP_RIGHT, 16.0).color(ink))
         .build(look)
         .w_full()
+        .autofocus()
         .on_press(move |app: &mut App, tx: &mut Tx| {
             if let Some(page) = &page {
                 app.act(Action::OpenUrl(page.clone()), tx);
             }
-            change(app, |c| c.step = Step::Key);
+            to_key(app, tx);
         });
     let have = Button::new("connect/have")
         .label("I have a key")
         .variant(Variant::Ghost)
         .build(look)
         .w_full()
-        .on_press(|app: &mut App| change(app, |c| c.step = Step::Key));
+        .on_press(to_key);
     let tile = row()
         .size(56.0, 56.0)
         .center()
@@ -269,9 +284,10 @@ fn key_form(app: &App, c: &Connect) -> El {
     });
     let too_old = c.too_old(app);
     let said = if too_old {
-        Some(update_line(app, &c.on))
+        Some(update_line(app, "connect", &c.on, look.var("--popover-foreground")))
     } else {
-        c.error(app).map(|e| failure_line(app, e))
+        c.error(app)
+            .map(|e| failure_line(app, "connect", e, look.var("--popover-foreground")))
     };
     let back = key_page(app, provider_of(&c.id)).map(|_| {
         Button::new("connect/back")
@@ -279,7 +295,10 @@ fn key_form(app: &App, c: &Connect) -> El {
             .variant(Variant::Outline)
             .size(Size::Sm)
             .build(look)
-            .on_press(|app: &mut App| change(app, |c| c.step = Step::Choose))
+            .on_press(|app: &mut App, tx: &mut Tx| {
+                change(app, |c| c.step = Step::Choose);
+                tx.instant();
+            })
     });
     let mut go = Button::new("connect/submit")
         .name("Connect")
@@ -324,14 +343,19 @@ fn server_menu(app: &App, c: &Connect) -> El {
         .variant(Variant::Outline)
         .size(Size::Sm)
         .menu_open(app.menu(MENU).is_some())
-        .build(look)
-        .on_press(|app: &mut App| app.open_menu(MENU, At::Key(MENU.into(), Side::Bottom)));
+        .build(look);
+    let button = menu_trigger(button, |app: &mut App, _| {
+        app.open_menu(MENU, At::Key(MENU.into(), Side::Bottom))
+    });
     let Some(open) = app.menu(MENU) else { return button };
     let ink = look.var("--popover-foreground");
     let items = servers(app, provider_of(&c.id)).into_iter().map(|id| {
-        let old = c
-            .old(app, &id)
-            .then(|| text("Needs update").font(type_::XS).color(look.c.muted_foreground));
+        let old = c.old(app, &id).then(|| {
+            text("Needs update")
+                .font(type_::XS)
+                .color(look.c.muted_foreground)
+                .group_color(look.var("--accent-foreground"))
+        });
         let check = (id == c.on).then(|| icon(&lucide::CHECK, 14.0).color(ink));
         Item::new(app.cloud.server_name(&id))
             .lead(icon(marks::server(app, &id), 14.0).color(ink).mr(2.0))

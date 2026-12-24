@@ -4,7 +4,7 @@
 use rune::{Cursor, El, Side, TextEdit, Tx, col, el, icon, row, text};
 use serde::Deserialize;
 use ui_base::icons::lucide;
-use ui_base::kit::{At, Button, Item, Look, Menu, Size, Variant, grow, input};
+use ui_base::kit::{At, Button, Item, Look, Menu, Size, Variant, grow, input, menu_trigger};
 use ui_base::{App, fade, radius, type_};
 
 /// Every way in a sign-in offers, the agent's own login first.
@@ -68,7 +68,14 @@ pub fn choice(
     let value = pick.method.as_ref().map_or(&first.id, |m| &m.id);
     let options = choices.options.iter().map(|option| {
         let picked = option.clone();
-        radio(look, option, option.id == *value).on_press(move |app: &mut App, tx: &mut Tx| {
+        let radio = radio(look, option, option.id == *value);
+        // What a dialog opening on it focuses, as Radix does its first control.
+        let radio = if option.id == first.id {
+            radio.autofocus()
+        } else {
+            radio
+        };
+        radio.on_press(move |app: &mut App, tx: &mut Tx| {
             on_method(app, Some(picked.clone()).filter(|o| o.needs_key), tx)
         })
     });
@@ -92,7 +99,7 @@ pub fn choice(
             .on_edit_opt(move |app: &mut App| at(app).map(|p| &mut p.key))
             .on_submit(on_save)
     });
-    Some(form.child(field(look, "Key", key.w_full())))
+    Some(form.child(field(look, "Key", key.w_full().h(28.0))))
 }
 
 fn radio(look: &Look, option: &AuthOption, on: bool) -> El {
@@ -160,18 +167,17 @@ fn provider(app: &App, choices: &Choices, pick: &Pick, at: fn(&mut App) -> Optio
         .menu_open(app.menu(MENU).is_some())
         .build(look)
         .w_full()
-        .on_press(|app: &mut App| app.open_menu(MENU, At::Key(MENU.into(), Side::Bottom)));
+        // React's `flex-1` in a column takes the height to its content's.
+        .h(21.2);
+    let button = menu_trigger(button, |app: &mut App, _| {
+        app.open_menu(MENU, At::Key(MENU.into(), Side::Bottom))
+    });
     if let Some(open) = app.menu(MENU) {
         let items = choices.providers.iter().map(|p| {
             let id = p.id.clone();
             let mut item = Item::new(p.label.clone());
             if Some(&p.id) == pick.provider.as_ref() {
-                // 6px from the label, as a menu's plain glyph is, but 14px itself.
-                item = item.lead(
-                    icon(&lucide::CHECK, 14.0)
-                        .color(look.var("--popover-foreground"))
-                        .mr(-2.0),
-                );
+                item = item.lead(icon(&lucide::CHECK, 14.0).color(look.var("--popover-foreground")));
             }
             let item = item.on_select(move |app: &mut App, _: &mut Tx| {
                 if let Some(pick) = at(app) {
@@ -180,9 +186,9 @@ fn provider(app: &App, choices: &Choices, pick: &Pick, at: fn(&mut App) -> Optio
             });
             item.into()
         });
-        // As wide as the field: a 400px dialog inside its padding.
+        // As wide as the field: a 400px dialog inside its padding and border.
         let menu = Menu::new(MENU, open.at.clone(), items.collect())
-            .width(360.0)
+            .width(358.0)
             .max_height(256.0);
         app.float(|layer| menu.build(look, layer, |app: &mut App, _| app.menu = None));
     }

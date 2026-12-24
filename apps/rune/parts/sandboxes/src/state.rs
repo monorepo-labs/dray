@@ -48,7 +48,8 @@ pub struct Overview {
     pub error: Option<Error>,
     /// The server answered that it predates the provider.
     refused: bool,
-    polling: bool,
+    /// The timer that looks again while an update runs.
+    polling: Option<u64>,
 }
 
 impl Overview {
@@ -207,8 +208,12 @@ pub fn sync(app: &mut App) {
     }
 }
 
-/// Has every part that shows account `id` read it again, this one too.
+/// Has every part that shows account `id` read it again, this one too. With the
+/// tab closed since, nothing here reads, but the composer still lists accounts.
 pub fn changed(app: &mut App, id: &str) {
+    if overview(app, id).is_none() {
+        drop(app.cloud.refresh_sandboxes());
+    }
     app.act(Action::SandboxChanged(id.into()), &mut Tx::default());
 }
 
@@ -220,6 +225,9 @@ pub fn read(app: &mut App, id: &str) {
     let api = app.cloud.sandbox_api(id);
     let id = id.to_string();
     app.wait(api.account(&server), move |app, reply, _| {
+        // Asked for even with the tab gone since: the composer reads this list too.
+        let gone = reply.as_ref().is_ok_and(|a| !a.connected);
+        let found = gone.then(|| app.cloud.refresh_sandboxes());
         let Some(o) = held(app, &id, &server) else { return };
         let account = match reply {
             Ok(account) => account,
@@ -230,13 +238,12 @@ pub fn read(app: &mut App, id: &str) {
             }
         };
         o.refused = false;
-        if account.connected {
+        let Some(found) = found else {
             o.account = Some(account);
             return read_rest(app, &id, &server);
-        }
+        };
         // No key here but one on another server: show that one, as the composer
         // starts its tasks there. A removed key leaves the list here too.
-        let found = app.cloud.refresh_sandboxes();
         app.wait(found, move |app, found, _| {
             match found.iter().find(|a| a.id == id && a.account.connected) {
                 Some(there) if there.key != server => pick_server(app, &id, &there.key),
@@ -250,16 +257,25 @@ pub fn read(app: &mut App, id: &str) {
     });
 }
 
+/// The rest of what there is to say, one read after another as React has them.
 fn read_rest(app: &mut App, id: &str, server: &str) {
-    let api = app.cloud.sandbox_api(id);
-    take(app, id, server, api.sign_ins(server), |o, v| o.sign_ins = v);
-    let agents = app.cloud.invoke_newer::<Vec<Value>>(server, "acp_agents", json!({}));
-    take(app, id, server, agents, |o, v| {
+    let signed = app.cloud.sandbox_api(id).sign_ins(server);
+    take(app, id, server, signed, |o, v| o.sign_ins = v, read_agents);
+}
+
+fn read_agents(app: &mut App, id: &str, server: &str) {
+    let agents = app.cloud.invoke::<Vec<Value>>(server, "acp_agents", json!({}));
+    let note = |o: &mut Overview, all: Option<Vec<Value>>| {
         let read = |v| serde_json::from_value::<AcpAgent>(v).ok();
-        let agents = v.unwrap_or_default().into_iter().filter_map(read);
+        let agents = all.unwrap_or_default().into_iter().filter_map(read);
         o.acp_agents = agents.map(AcpAgent::with_icon).collect();
-    });
-    take(app, id, server, api.home(server), |o, v| o.home = v);
+    };
+    take(app, id, server, agents, note, read_home);
+}
+
+fn read_home(app: &mut App, id: &str, server: &str) {
+    let home = app.cloud.sandbox_api(id).home(server);
+    take(app, id, server, home, |o, v| o.home = v, |app, id, _| follow(app, id));
 }
 
 fn take<T: Send + 'static>(
@@ -268,30 +284,34 @@ fn take<T: Send + 'static>(
     server: &str,
     answer: impl Future<Output = Result<T, Error>> + Send + 'static,
     note: impl FnOnce(&mut Overview, Option<T>) + Send + 'static,
+    then: fn(&mut App, &str, &str),
 ) {
     let (id, server) = (id.to_string(), server.to_string());
     app.wait(answer, move |app, reply, _| {
         let Some(o) = held(app, &id, &server) else { return };
         note(o, reply.ok());
-        follow(app, &id);
+        then(app, &id, &server);
     });
 }
 
 /// An update moves on at the provider; its section looks again until it ends.
 fn follow(app: &mut App, id: &str) {
+    let n = fresh(app);
     let all = &mut app.part_mut::<State>().overviews;
     let Some(o) = all.iter_mut().find(|o| o.id == id) else {
         return;
     };
     let updating = o.home.as_ref().is_some_and(|h| h.updating);
-    if !updating || std::mem::replace(&mut o.polling, true) {
+    if !updating || o.polling.is_some() {
         return;
     }
+    o.polling = Some(n);
     let id = id.to_string();
     later(app, Duration::from_secs(2), move |app, _| {
         let all = &mut app.part_mut::<State>().overviews;
-        if let Some(o) = all.iter_mut().find(|o| o.id == id) {
-            o.polling = false;
+        // The number is this block's own, not one's from before the tab was left.
+        if let Some(o) = all.iter_mut().find(|o| o.id == id && o.polling == Some(n)) {
+            o.polling = None;
             read(app, &id);
         }
     });
@@ -412,6 +432,18 @@ mod tests {
         let o = overview(&app, "boat").unwrap();
         assert!(o.error.is_some());
         assert!(o.ready(&app));
+    }
+
+    #[test]
+    fn a_change_that_lands_after_the_page_is_left_still_reads_the_accounts() {
+        let mut app = App::bare();
+        connected_boat(&mut app);
+        open(&mut app);
+        close(&mut app);
+        assert!(!app.cloud.sandboxes().is_empty());
+        answers_by(&mut app, &[("sandbox_accounts", |_| Ok(json!([])))]);
+        changed(&mut app, "boat");
+        assert!(app.cloud.sandboxes().is_empty());
     }
 
     #[test]

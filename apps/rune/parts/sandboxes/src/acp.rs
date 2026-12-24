@@ -124,7 +124,7 @@ fn tell<T: DeserializeOwned + Send + 'static>(
     args: Value,
     then: impl FnOnce(&mut App, T) + Send + 'static,
 ) {
-    let answer = app.cloud.invoke_newer(machine, cmd, args);
+    let answer = app.cloud.invoke(machine, cmd, args);
     land(app, attempt, answer, then);
 }
 
@@ -229,7 +229,7 @@ fn note(app: &mut App, attempt: u64, here: String) {
 fn end_terminal(app: &mut App) {
     if let Some(machine) = acp(app).and_then(|a| a.terminal.clone()) {
         let args = json!({ "sessionId": ROW, "home": true, "n": N });
-        drop(app.cloud.invoke_newer::<Value>(&machine, "terminal_close", args));
+        drop(app.cloud.invoke::<Value>(&machine, "terminal_close", args));
     }
 }
 
@@ -255,13 +255,15 @@ fn done(app: &mut App) {
 }
 
 /// The reader closes it, which ends its terminal and lets the sandbox go.
-pub fn close(app: &mut App, _: &mut Tx) {
+pub fn close(app: &mut App, tx: &mut Tx) {
     let Some(a) = acp(app).filter(|a| a.step != Step::Saving) else {
         return;
     };
     let (id, server) = (a.id.clone(), a.server.clone());
     end_terminal(app);
     drop(app.cloud.sandbox_api(&id).home_disconnect(&server));
+    // React drops the dialog whole, with no fade.
+    tx.instant();
     leave(app);
 }
 
@@ -345,12 +347,15 @@ fn body(app: &App, a: &AcpSignIn, label: &str) -> El {
             if saving {
                 done = done.leading(spinner(14.0, c.button_primary_foreground));
             }
-            let done = done.build(look).on_press(self::done);
+            let done = done.build(look).on_press(|app: &mut App, tx: &mut Tx| {
+                tx.instant();
+                self::done(app);
+            });
             body = body.child(row().w_full().justify_end().child(done));
         }
     }
     let Some(error) = &a.error else { return body };
-    body = body.child(failure_line(app, error));
+    body = body.child(failure_line(app, "acp", error, look.var("--popover-foreground")));
     if a.step == Step::Terminal {
         return body;
     }
@@ -359,12 +364,18 @@ fn body(app: &App, a: &AcpSignIn, label: &str) -> El {
         .variant(Variant::Outline)
         .size(Size::Sm)
         .build(look)
-        .on_press(begin);
+        .on_press(|app: &mut App, tx: &mut Tx| {
+            tx.instant();
+            begin(app);
+        });
     body.child(row().w_full().justify_end().child(again))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
     use super::*;
     use crate::fixture::{AnswerTo, answers_by, connected_boat, servers};
     use crate::state;
@@ -444,6 +455,61 @@ mod tests {
         open(&mut app, "boat", serde_json::from_value(agent("omp")).unwrap());
         assert_eq!(at(&app).step, Step::Waking);
         assert_eq!(at(&app).error, Some(failed("its disk is gone")));
+    }
+
+    /// `theirs` is what the sandbox holds of omp, and the answer is where the
+    /// sign-in got to, with every agent handed over to it.
+    fn carried(ours: Value, theirs: Vec<Value>) -> (App, Vec<Value>) {
+        let mut app = app();
+        let took = Arc::new(Mutex::new(Vec::new()));
+        // This machine is asked for its agents first, then the sandbox.
+        let lists = Mutex::new(VecDeque::from([vec![ours], theirs]));
+        let given = took.clone();
+        let cmds = [
+            "boat_home_connect",
+            "acp_agents",
+            "acp_agent_adopt",
+            "boat_home_acp_begin",
+        ];
+        app.answer_with(&cmds, move |cmd, args| {
+            Ok(match cmd {
+                "boat_home_connect" => json!("box"),
+                "acp_agents" => json!(lists.lock().unwrap().pop_front()),
+                "acp_agent_adopt" => {
+                    given.lock().unwrap().push(args["agent"].clone());
+                    args["agent"].clone()
+                }
+                _ => Value::Null,
+            })
+        });
+        open(&mut app, "boat", serde_json::from_value(agent("omp")).unwrap());
+        let took = took.lock().unwrap().clone();
+        (app, took)
+    }
+
+    #[test]
+    fn it_adopts_an_added_agent_the_machine_lacks_as_the_source_holds_it() {
+        let mut omp = agent("omp");
+        omp["later"] = json!("kept");
+        let (_, took) = carried(omp.clone(), vec![]);
+        assert_eq!(took, [omp]);
+    }
+
+    #[test]
+    fn it_leaves_a_machine_that_already_has_it() {
+        assert!(carried(agent("omp"), vec![agent("omp")]).1.is_empty());
+        assert!(carried(agent("/usr/local/bin/omp"), vec![agent("omp")]).1.is_empty());
+    }
+
+    #[test]
+    fn it_refuses_a_machine_whose_agent_of_that_id_is_another_one() {
+        let mut other = agent("omp");
+        other["args"] = json!(["--acp"]);
+        let (app, took) = carried(agent("omp"), vec![other]);
+        assert!(took.is_empty());
+        let error = at(&app).error.as_ref().unwrap();
+        assert!(error.text.contains("another agent"), "{}", error.text);
+        assert_eq!(at(&app).step, Step::Adding);
     }
 
     #[test]

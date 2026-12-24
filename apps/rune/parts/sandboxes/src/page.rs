@@ -7,7 +7,7 @@
 use rune::{Cursor, El, Side, TextStyle, Tx, col, el, icon, row, text};
 use ui_base::cloud::{SIGN_IN_AGENTS, SignInAgent, offers_home_agents, provider_of, signed_in_detail};
 use ui_base::icons::lucide;
-use ui_base::kit::{At, Button, Entry, Item, Menu, Size, Variant, focus_ring, spinner};
+use ui_base::kit::{At, Button, Entry, Item, Menu, Size, Variant, focus_ring, menu_trigger, spinner};
 use ui_base::{App, Place, fade, radius, type_};
 use ui_settings_rows::{CardRow, IconTile, Section, Status, card, own_title, prompts};
 
@@ -69,8 +69,10 @@ fn header(app: &App) -> El {
         .variant(Variant::Ghost)
         .size(Size::Sm)
         .menu_open(app.menu(ADD).is_some())
-        .build(look)
-        .on_press(|app: &mut App| app.open_menu(ADD, At::Key(ADD.into(), Side::Bottom)));
+        .build(look);
+    let add = menu_trigger(add, |app: &mut App, _| {
+        app.open_menu(ADD, At::Key(ADD.into(), Side::Bottom))
+    });
     if let Some(open) = app.menu(ADD) {
         let ink = look.var("--popover-foreground");
         let mut entries = vec![prompt_item(app), Entry::Separator];
@@ -104,14 +106,15 @@ fn header(app: &App) -> El {
 /// button inside a menu is one the arrow keys never reach.
 fn prompt_item(app: &App) -> Entry<App> {
     let look = app.look();
-    let quiet = look.c.muted_foreground;
+    let (quiet, lit) = (look.c.muted_foreground, look.var("--accent-foreground"));
     let (mark, says) = copy_says(copied(app, "prompt-item"));
     let end = row()
         .items_center()
         .gap(4.0)
-        .pl(8.0)
-        .child(icon(mark, 14.0).color(quiet))
-        .child(text(says).font(type_::UI).color(quiet));
+        // React's 16px, and what its 8px row gap has over the kit's 6.
+        .pl(18.0)
+        .child(icon(mark, 14.0).color(quiet).group_color(lit))
+        .child(text(says).font(type_::UI).color(quiet).group_color(lit));
     Item::new("Plug in any sandbox")
         .lead(
             icon(&lucide::PLUG, 14.0)
@@ -182,7 +185,7 @@ fn overview(app: &App, o: &Overview, name: &str, more: bool) -> Vec<El> {
         blocks.push(sign_ins(app, o));
         blocks.extend(app.draw(Place::SandboxBases(&o.id)));
     }
-    let error = o.error.as_ref().map(|e| failure_line(app, e));
+    let error = o.error.as_ref().map(|e| failure_line(app, &o.id, e, look.c.foreground));
     blocks.extend(error.map(|line| col().w_full().px(4.0).child(line)));
     blocks
 }
@@ -191,7 +194,8 @@ fn account_row(app: &App, o: &Overview, name: &str) -> El {
     let look = app.look();
     let c = &look.c;
     if o.too_old(app) {
-        return connect_row(app, &o.id).below(update_line(app, &o.server)).build(look);
+        let line = update_line(app, &o.id, &o.server, c.muted_foreground);
+        return connect_row(app, &o.id).below(line).build(look);
     }
     let account = match &o.account {
         None => {
@@ -236,8 +240,10 @@ fn account_menu(app: &App, o: &Overview, name: &str) -> El {
         .variant(Variant::Ghost)
         .size(Size::IconSm)
         .menu_open(app.menu(&key).is_some())
-        .build(look)
-        .on_press(move |app: &mut App| app.open_menu(anchor.clone(), At::Key(anchor.clone(), Side::Bottom)));
+        .build(look);
+    let button = menu_trigger(button, move |app: &mut App, _| {
+        app.open_menu(anchor.clone(), At::Key(anchor.clone(), Side::Bottom))
+    });
     if let Some(open) = app.menu(&key) {
         let (id, gone) = (o.id.clone(), o.id.clone());
         let replace = Item::new("Replace key").on_select(move |app: &mut App, _: &mut Tx| connect::replace(app, &id));
@@ -355,8 +361,10 @@ fn add_agent(app: &App, o: &Overview, added: &[SignInAgent]) -> Option<El> {
         .variant(Variant::Ghost)
         .size(Size::Sm)
         .menu_open(app.menu(&key).is_some())
-        .build(look)
-        .on_press(move |app: &mut App| app.open_menu(anchor.clone(), At::Key(anchor.clone(), Side::Bottom)));
+        .build(look);
+    let button = menu_trigger(button, move |app: &mut App, _| {
+        app.open_menu(anchor.clone(), At::Key(anchor.clone(), Side::Bottom))
+    });
     if let Some(open) = app.menu(&key) {
         let items = agents.into_iter().map(|agent| {
             let id = o.id.clone();

@@ -97,7 +97,7 @@ impl Runner {
 
 impl Cloud {
     /// Sends `cmd` now, whether or not the reply is waited on.
-    pub(crate) fn invoke<T: DeserializeOwned>(
+    pub fn invoke<T: DeserializeOwned>(
         &self,
         server: &str,
         cmd: &str,
@@ -126,7 +126,7 @@ impl Cloud {
 
     /// `invoke` for a command older servers lack: their `unknown command`
     /// comes back as one that needs an update.
-    pub fn invoke_newer<T: DeserializeOwned>(
+    pub(crate) fn invoke_newer<T: DeserializeOwned>(
         &self,
         server: &str,
         cmd: &str,

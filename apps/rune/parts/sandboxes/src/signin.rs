@@ -5,10 +5,10 @@
 
 use std::time::Duration;
 
-use rune::{El, TextEdit, TextStyle, Tx, col, el, icon, row, text};
+use rune::{El, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input};
 use ui_base::cloud::{Answer, Error, LOCAL, SandboxApi, SignInAgent, SignInProgress, SignInState, provider_of};
 use ui_base::icons::{dray, lucide};
-use ui_base::kit::{Button, Dialog, Size, Variant, input, spinner};
+use ui_base::kit::{Button, Dialog, FieldState, Look, Size, Variant, input, input_box, spinner};
 use ui_base::{App, fade, json, radius, type_};
 
 use crate::agents::{agent_label, wire_name};
@@ -90,7 +90,7 @@ fn load_choices(app: &mut App, agent: SignInAgent) {
         return;
     }
     let args = json!({ "harness": harness });
-    let read = app.cloud.invoke_newer::<Choices>(LOCAL, "agent_sign_in_choices", args);
+    let read = app.cloud.invoke::<Choices>(LOCAL, "agent_sign_in_choices", args);
     app.wait(read, move |app, choices, _| {
         if let Ok(choices) = choices {
             app.part_mut::<State>().choices.insert(harness, choices);
@@ -197,12 +197,13 @@ fn progressed(app: &mut App, beat: u64, reply: Result<Option<SignInProgress>, Er
     }
 }
 
-fn send_code(app: &mut App, _: &mut Tx) {
+fn send_code(app: &mut App, tx: &mut Tx) {
     let Some(s) = signing(app) else { return };
     let code = s.code.text.clone();
     let Some(now) = s.progress.clone().filter(|_| !s.checking() && !code.trim().is_empty()) else {
         return;
     };
+    tx.instant();
     note(
         app,
         SignInProgress {
@@ -217,16 +218,20 @@ fn send_code(app: &mut App, _: &mut Tx) {
     ask(app, |api, server| api.sign_in_code(server, &code), |_, _| {});
 }
 
-fn pick_method(app: &mut App, method: Option<AuthOption>, _: &mut Tx) {
+fn pick_method(app: &mut App, method: Option<AuthOption>, tx: &mut Tx) {
     let Some(s) = signing(app) else { return };
     let keyed = s.pick.method.is_some();
     s.pick.method = method;
+    tx.instant();
     if s.pick.method.is_some() != keyed {
+        if !keyed {
+            tx.focus("sign-in/key/text", tx.by_keys());
+        }
         begin(app);
     }
 }
 
-fn save_key(app: &mut App, _: &mut Tx) {
+fn save_key(app: &mut App, tx: &mut Tx) {
     let choices = choices(app);
     let Some(s) = signing(app) else { return };
     let ready = key_ready(&choices, &s.pick) && !s.ending;
@@ -235,6 +240,7 @@ fn save_key(app: &mut App, _: &mut Tx) {
     };
     let (agent, auth) = (s.agent, method.id.clone());
     let (provider, key) = (s.pick.provider.clone(), s.pick.key.text.trim().to_string());
+    tx.instant();
     s.error = None;
     s.sent = true;
     let attempt = s.attempt;
@@ -246,7 +252,8 @@ fn save_key(app: &mut App, _: &mut Tx) {
 }
 
 /// The login starts over; a failed key goes back to its form, the key still in it.
-fn again(app: &mut App) {
+fn again(app: &mut App, tx: &mut Tx) {
+    tx.instant();
     let attempt = fresh(app);
     let Some(s) = signing(app) else { return };
     if s.pick.method.is_none() {
@@ -267,7 +274,7 @@ fn choices(app: &App) -> Choices {
 }
 
 /// The reader closes it, which ends a login still under way.
-pub fn close(app: &mut App, _: &mut Tx) {
+pub fn close(app: &mut App, tx: &mut Tx) {
     let Some(s) = signing(app).filter(|s| !s.checking()) else {
         return;
     };
@@ -275,6 +282,8 @@ pub fn close(app: &mut App, _: &mut Tx) {
     if s.error.is_none() && !over {
         ask(app, |api, server| api.sign_in_cancel(server), |_, _| {});
     }
+    // React drops the dialog whole, with no fade.
+    tx.instant();
     leave(app);
 }
 
@@ -385,7 +394,11 @@ fn body(app: &App, s: &Signing) -> El {
             body = body.child(step_line(app, mark, &p.step, at_page));
         }
     }
-    body = body.children(s.error.as_ref().map(|e| failure_line(app, e)));
+    body = body.children(
+        s.error
+            .as_ref()
+            .map(|e| failure_line(app, "sign-in", e, look.var("--popover-foreground"))),
+    );
     let stuck = s.error.as_ref().is_some_and(|e| e.too_old.is_none());
     if state == Some(SignInState::Failed) || stuck {
         let expired = progress.is_some_and(|p| p.expired);
@@ -465,14 +478,16 @@ fn at_the_page(app: &App, s: &Signing, p: &SignInProgress, url: &str) -> Vec<El>
         );
     }
     if p.paste {
-        let field = input(look, "sign-in/code", &s.code, "Code", |field| {
-            field
-                .secure()
-                .disabled(checking)
-                .on_edit_opt(|app: &mut App| signing(app).map(|s| &mut s.code))
-                .on_submit(send_code)
-        });
-        let field = if checking { field.layer_opacity(0.5) } else { field };
+        let field = if checking {
+            sent_code(look, &s.code)
+        } else {
+            input(look, "sign-in/code", &s.code, "Code", |field| {
+                field
+                    .secure()
+                    .on_edit_opt(|app: &mut App| signing(app).map(|s| &mut s.code))
+                    .on_submit(send_code)
+            })
+        };
         let done = Button::new("sign-in/done")
             .label("Done")
             .disabled(checking || s.code.text.trim().is_empty())
@@ -488,6 +503,31 @@ fn at_the_page(app: &App, s: &Signing, p: &SignInProgress, url: &str) -> Vec<El>
         );
     }
     all
+}
+
+/// The code's field while it is checked: the kit's own input has no disabled look.
+fn sent_code(look: &Look, code: &TextEdit) -> El {
+    let c = &look.c;
+    let style = TextStyle {
+        tracking: 0.0,
+        weight: 400.0,
+        ..CODE
+    };
+    let field = text_input(code, style)
+        .key("sign-in/code/text")
+        .single_line()
+        .secure()
+        .disabled(true)
+        .color(c.foreground)
+        .placeholder("Code", c.muted_foreground)
+        .label("Code")
+        .grow(1.0)
+        .no_focus_ring();
+    let state = FieldState {
+        disabled: true,
+        ..FieldState::default()
+    };
+    input_box(look, "sign-in/code", state, field)
 }
 
 /// A field that only shows the code, to be read or selected.
@@ -615,7 +655,7 @@ mod tests {
         answers_by(&mut app, &[("boat_sign_in_key", |_| Err(json!("The key was refused")))]);
         save_key(&mut app, &mut Tx::default());
         assert!(at(&app).sent && at(&app).error.is_some());
-        again(&mut app);
+        again(&mut app, &mut Tx::default());
         assert!(!at(&app).sent && at(&app).error.is_none());
         assert_eq!(at(&app).pick.key.text, "sk-1");
     }
