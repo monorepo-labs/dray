@@ -24,7 +24,8 @@ pub use app::{App, Nav, OpenMenu, WindowFacts};
 pub use backdrop::over_backdrop;
 pub use keys::{SHORTCUTS, Shortcut, chord, keycaps, label, pressed};
 pub use part::{
-    Action, Cover, Landmark, ModelPick, More, Page, PanelTab, Part, Place, PullBody, TabFacts, TermAct, View,
+    Action, Cover, Landmark, ModelPick, More, Page, PanelTab, Part, Picture, Place, PullBody, Shown, TabFacts, TermAct,
+    View,
 };
 pub use prefs::Prefs;
 pub use runs::{OpenRuns, RunTab};

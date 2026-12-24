@@ -2378,6 +2378,7 @@ dependencies = [
 name = "part-media"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "rune",
  "serde_json",
  "ui-base",
