@@ -307,14 +307,7 @@ fn machine<'a>(app: &'a App, id: &'a str) -> &'a str {
 }
 
 fn face(app: &App, bot: &Bot) -> El {
-    let avatar = bot.avatar.as_ref().map_or_else(
-        || faces::Avatar::seeded(&bot.id),
-        |a| faces::Avatar {
-            shape: a.shape.clone(),
-            hue: a.hue as f32,
-            colour: a.colour.clone(),
-        },
-    );
+    let avatar = faces::Avatar::of(bot);
     faces::bot_face(app.look(), &avatar, 16.0, faces::Mood::Idle)
 }
 
