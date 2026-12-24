@@ -718,7 +718,12 @@ Files: `components/settings/ServersSettings.tsx`
 
 `parts/add-server` · needs `machines` · [cases](port/servers.md) · 555 lines
 
-Adding a server: address, host key, setting one up, Tailscale.
+Adding a server: address, host key, setting one up, Tailscale. **Done**, against stand-ins for other jobs. The tab opens each dialog with a `ServerAsk` and draws the Tailscale controls as `Place::Tailscale`. Left for others:
+
+- `machines`: `dray-serve` answers `unknown command` to `add_ssh_server`, `add_server`, `cancel_add_server`, `trust_host_key`, `survey_server`, `install_on_server`, `set_server_on` and `list_servers`. A call to a server other than this machine's (`tailnet::on_server`) needs it too.
+- `servers`: send `Add`, `Trust` and `SetUp` to open the dialogs, `Orgs` when the orgs move, `Leave` when the tab goes; take `PickTailscale` and `Link` (React's `linkWhenUp`).
+- `accounts`: `ServerAgents` is the setup's last step, with `SettingsLead` and `SettingsActions` in its footer. A lead means a form is up, and hides Done.
+- `kit-controls`: `src/borrowed.rs` holds the copy mark and a segmented control that takes a badge until its are in.
 
 Files: `components/settings/ServerSetupDialog.tsx` `components/settings/TailscaleSetup.tsx` `lib/tailscale.ts`
 
