@@ -27,13 +27,16 @@ impl Engine {
         Engine::chromium(app).is_some()
     }
 
-    /// Reads the status. A build with no engine refuses.
+    /// Reads the status. A build with no engine refuses, which leaves it unread;
+    /// a read lost to a dropped link says nothing about an engine already heard of.
     pub fn ask(app: &mut App) {
         let seen = app.part_mut::<Engine>().told;
         app.call("chromium_status", json!({}), move |app, reply, _| {
             let engine = app.part_mut::<Engine>();
-            if engine.told == seen {
-                engine.chromium = reply.ok().as_ref().and_then(Chromium::read);
+            if engine.told == seen
+                && let Ok(reply) = reply
+            {
+                engine.chromium = Chromium::read(&reply);
             }
         });
     }
@@ -175,10 +178,17 @@ mod tests {
         assert_eq!(Engine::chromium(&app), Some(&Chromium::Absent));
         Engine::told(&mut app, &json!({ "state": "extracting" }));
         assert_eq!(Engine::chromium(&app), Some(&Chromium::Extracting));
-        // Refused, as by a build with no engine.
+    }
+
+    #[test]
+    fn a_failed_read_forgets_no_engine() {
+        let mut app = App::bare();
         app.answers(&[]);
         Engine::ask(&mut app);
-        assert!(!Engine::here(&app));
+        assert!(!Engine::here(&app), "refused, as by a build with none");
+        Engine::told(&mut app, &json!({ "state": "absent" }));
+        Engine::ask(&mut app);
+        assert!(Engine::here(&app));
     }
 
     #[test]
