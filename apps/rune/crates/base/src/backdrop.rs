@@ -9,6 +9,7 @@ pub fn over_backdrop(card: El) -> El {
         tx.live_only();
         app.act(Action::PagePointer(Some([at.window_x, at.window_y])), tx);
     })
+    .hover_tracks_bounds()
     .on_hover_change(|app: &mut App, over, tx: &mut Tx| {
         if !over {
             tx.live_only();

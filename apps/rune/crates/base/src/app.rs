@@ -44,8 +44,8 @@ pub struct WindowFacts {
     pub system_dark: bool,
     /// The system asks for less motion.
     pub reduced_motion: bool,
-    /// The window is drawn on the CPU: every frame costs dear.
-    pub software: bool,
+    /// The window is drawn on the CPU: every frame costs dear. `None` until that is known.
+    pub software: Option<bool>,
     /// Device pixels to a point.
     pub scale: f32,
 }

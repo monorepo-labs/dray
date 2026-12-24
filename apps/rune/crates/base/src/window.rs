@@ -4,7 +4,7 @@ use dray_core::store::home_override;
 use rune::{App as Host, AppSpec, Cx, El, Titlebar, col, el};
 use ui_theme::shell;
 
-use crate::{Action, App, Part, Place, Prefs, WindowFacts};
+use crate::{Action, App, Part, Place, Prefs, WindowFacts, holiday};
 
 pub(crate) const FONTS: &[&[u8]] = &[
     include_bytes!("../assets/Geist-Variable.ttf"),
@@ -35,7 +35,8 @@ pub fn run(parts: &'static [&'static dyn Part]) {
             .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".dray"))
             .join("rune-ui.json"),
     );
-    let app = App::live(parts, prefs, &host);
+    let mut app = App::live(parts, prefs, &host);
+    holiday::check(&mut app);
     let clock = host.handle();
     std::thread::spawn(move || {
         loop {
@@ -47,15 +48,25 @@ pub fn run(parts: &'static [&'static dyn Part]) {
             });
         }
     });
-    host.on_visibility(|app, shown, tx| app.act(Action::WindowShown(shown), tx))
-        .with_state(app)
-        .run();
+    host.on_focus(|app, focused, _| {
+        if focused {
+            holiday::check(app);
+        }
+    })
+    .on_visibility(|app, shown, tx| {
+        holiday::check(app);
+        app.act(Action::WindowShown(shown), tx);
+    })
+    .with_state(app)
+    .run();
 }
 
-/// Whether no GPU draws this window. A Linux machine without one still has a
-/// software driver that calls itself a GPU, so there the machine itself is asked.
-fn draws_in_software(cx: &Cx<App>) -> bool {
-    static NO_DEVICE: OnceLock<bool> = OnceLock::new();
+/// Whether no GPU draws this window, answered once a run and `None` until then:
+/// Rune paints the first frames on the CPU while the GPU gets ready. A Linux
+/// machine without one still has a software driver that calls itself a GPU, so
+/// there the machine itself is asked.
+fn draws_in_software(cx: &Cx<App>) -> Option<bool> {
+    static ANSWER: OnceLock<bool> = OnceLock::new();
     let no_device = || {
         cfg!(target_os = "linux")
             && !std::fs::read_dir("/dev/dri").is_ok_and(|nodes| {
@@ -64,11 +75,15 @@ fn draws_in_software(cx: &Cx<App>) -> bool {
                     .any(|node| node.file_name().to_string_lossy().starts_with("renderD"))
             })
     };
-    *NO_DEVICE.get_or_init(no_device)
-        || cx.renderer_kind() == rune::RendererKind::Cpu
-        || cx
-            .gpu_adapter_info()
-            .is_some_and(|gpu| gpu.device_type == rune::DeviceType::Cpu)
+    if ANSWER.get().is_none() {
+        let answer = if no_device() {
+            Some(true)
+        } else {
+            cx.render_tier().map(|tier| tier.is_software())
+        };
+        answer.map(|is| ANSWER.set(is));
+    }
+    ANSWER.get().copied()
 }
 
 fn view(app: &App, cx: &mut Cx<App>) -> El {

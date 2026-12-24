@@ -27,11 +27,32 @@ pub fn in_days(now: NaiveDate, first: Day, last: Day) -> bool {
     }
 }
 
+/// What the last look at the calendar said.
+#[derive(Default)]
+struct Days(bool);
+
 /// Whether today is a holiday day: the scene, its button and its switch exist.
 /// A dev build can pretend it is, with `DRAY_HOLIDAY=1` or `dray.pretendHoliday`.
+///
+/// As of the last [`check`], so nothing comes or goes at midnight under the reader.
 pub fn days(app: &App) -> bool {
+    app.part::<Days>().map_or_else(|| now(app, app.now), |days| days.0)
+}
+
+/// Looks at the calendar again. Called as the window comes back, and by each page
+/// showing any of it as it opens.
+pub fn check(app: &mut App) {
+    let at = match app.handle() {
+        Some(_) => ui_store::time::now_millis(),
+        None => app.now,
+    };
+    let is = now(app, at);
+    app.part_mut::<Days>().0 = is;
+}
+
+fn now(app: &App, at: i64) -> bool {
     pretends(app)
-        || DateTime::from_timestamp_millis(app.now)
+        || DateTime::from_timestamp_millis(at)
             .is_some_and(|now| in_days(now.with_timezone(&Local).date_naive(), FIRST_DAY, LAST_DAY))
 }
 
@@ -117,6 +138,16 @@ mod tests {
         assert!(in_days(at(2026, 12, 26), first, last));
         assert!(!in_days(at(2026, 12, 27), first, last));
         assert!(!in_days(at(2027, 1, 1), first, last));
+    }
+
+    #[test]
+    fn passing_midnight_changes_nothing_until_it_is_looked_at() {
+        let mut app = app_at(at(2027, 1, 3), 23, 59, 59);
+        check(&mut app);
+        app.now += 60_000;
+        assert!(days(&app));
+        check(&mut app);
+        assert!(!days(&app));
     }
 
     #[test]
