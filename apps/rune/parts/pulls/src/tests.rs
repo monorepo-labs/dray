@@ -8,7 +8,8 @@ use ui_base::rune::{TextEdit, Tx};
 use ui_base::store::fixture::session_json;
 use ui_base::{Action, App, Page, PanelTab, Part, Place, Reply, Value, Wire, fixture, json, offscreen};
 
-use crate::inbox::InboxRow;
+use crate::inbox::{Checkout, InboxRow};
+use crate::prs::slug_key;
 use crate::{Pulls, State, data, page, reads, start, state};
 
 type Asked = Arc<Mutex<Vec<(String, Value)>>>;
@@ -201,10 +202,14 @@ fn a_clone_that_fails_says_where_it_was_going() {
 fn a_clones_progress_is_gits_last_line() {
     let (mut app, _) = app(&[]);
     picked(&mut app);
-    app.part_mut::<State>().pane.cloning = Some(("acme/dray".into(), String::new()));
+    app.part_mut::<State>().pane.cloning = Some(start::Cloning {
+        slug: "acme/dray".into(),
+        on: "local".into(),
+        said: String::new(),
+    });
     let mut hear = |slug: &str, line: &str| {
         start::clone_progress(&mut app, &json!({ "slug": slug, "line": line }));
-        state(&app).pane.cloning.clone().expect("cloning").1
+        state(&app).pane.cloning.as_ref().expect("cloning").said.clone()
     };
     assert_eq!(hear("acme/dray", "Cloning into '/x'..."), "");
     assert_eq!(hear("acme/other", "Receiving objects: 9%"), "");
@@ -605,4 +610,282 @@ fn the_list_comes_back_where_it_was_and_the_panel_follows_the_pick() {
     go(&mut window, Page::Pulls);
     assert!(state(&window.state).picked.is_none());
     assert_eq!(window.state.nav.panel, None);
+}
+
+mod machines {
+    use super::*;
+    use ui_base::servers::fixture::server;
+
+    const THERE: &str = "dray://vps/srv/dray";
+    /// What each server was asked: its id, the command and its arguments.
+    type Told = Arc<Mutex<Vec<(String, String, Value)>>>;
+
+    /// The page on a second server that holds the repo and one that does not,
+    /// `told` keeping what either was asked.
+    fn far(own: &[(&str, Reply)]) -> (App, Asked, Told) {
+        let (mut app, asked) = app(own);
+        app.machines.servers.list = vec![
+            server("vps", json!({ "name": "VPS" })),
+            server("mini", json!({ "name": "Mini" })),
+            server("off", json!({ "status": "disconnected" })),
+            server("task", json!({ "cloud": true })),
+        ];
+        let checkout = |path: &str| json!([{ "path": path, "name": "dray", "remote": "github.com/acme/dray", "lastSelected": "" }]);
+        app.store.land_projects_of("vps", checkout(THERE));
+        let told = Told::default();
+        let (log, refused) = (told.clone(), own.iter().any(|(cmd, _)| *cmd == "far"));
+        app.answer_elsewhere(move |on, cmd, args| {
+            log.lock().unwrap().push((on.into(), cmd.into(), args.clone()));
+            match cmd {
+                "clone_github_repo" => Ok(checkout("/root/dray/dray")),
+                "start_pr_session" if refused => Err(json!("Mini is not connected")),
+                "start_pr_session" => Ok(session_json("new", "New", "2026-01-01T12:00:00Z", json!({}))),
+                "pr_marks" => Ok(json!([mark(json!({}))])),
+                "prs_for_branch" => Ok(serde_json::from_str(include_str!("../fixtures/branch.json")).unwrap()),
+                "list_session_index_items" if on == "vps" && args["archived"] == true => {
+                    let more =
+                        json!({ "cwd": THERE, "projectPath": THERE, "branch": "sidebar-jump", "archived": true });
+                    Ok(json!([session_json(
+                        "done",
+                        "Done there",
+                        "2026-01-01T10:00:00Z",
+                        more
+                    )]))
+                }
+                _ => Ok(json!([])),
+            }
+        });
+        app.prefs.set("dray.prStartMode", "task");
+        app.nav.page = Page::Pulls;
+        picked(&mut app);
+        (app, asked, told)
+    }
+
+    fn choose(app: &mut App, path: &str) {
+        app.act(Action::PickStartMachine(path.into()), &mut Tx::default());
+    }
+
+    #[test]
+    fn are_the_repos_checkouts_then_a_clone_on_each_one_up_without() {
+        let (app, ..) = far(&[]);
+        let offered = data::machines(&app, &row(&app, 412));
+        let paths: Vec<_> = offered.places.iter().map(|p| p.path.as_str()).collect();
+        assert_eq!(paths, [fixture::DRAY, THERE, "dray://mini/~/dray/dray"]);
+        assert_eq!(offered.initial, fixture::DRAY);
+    }
+
+    #[test]
+    fn one_connected_reads_its_own_and_only_one_down_is_called_offline() {
+        let (mut app, _, told) = far(&[]);
+        let shop =
+            |server: &str| json!([{ "path": format!("dray://{server}/srv/shop"), "name": "shop", "lastSelected": "" }]);
+        for server in ["vps", "off", "task"] {
+            app.store.land_projects_of(server, shop(server));
+        }
+        reads::pick(&mut app, None);
+        app.prefs.set(data::PEOPLE, "all");
+        app.prefs.set(data::SCOPE, "all");
+        assert!(data::plan(&app).keys.contains(&"dray://vps/srv/shop".into()));
+        assert_eq!(data::listing(&app).offline, ["off"]);
+        reads::opened(&mut app);
+        let read = |told: &Told, on: &str| {
+            let told = told.lock().unwrap();
+            told.iter()
+                .filter(|(o, cmd, args)| (o.as_str(), cmd.as_str()) == (on, "pr_marks") && args["cwd"] == "/srv/shop")
+                .count()
+        };
+        assert_eq!((read(&told, "vps"), read(&told, "off")), (1, 0));
+        let list = json!([ui_base::servers::fixture::server_json("off", json!({}))]);
+        app.heard_from(ui_base::store::LOCAL, "servers_changed", list, &mut Tx::default());
+        assert_eq!(read(&told, "off"), 1);
+    }
+
+    #[test]
+    fn a_task_starts_in_the_checkout_on_the_one_picked() {
+        let (mut app, asked, told) = far(&[]);
+        choose(&mut app, THERE);
+        start::start(&mut app);
+        let told = told.lock().unwrap();
+        let models = told
+            .iter()
+            .any(|(on, cmd, _)| (on.as_str(), cmd.as_str()) == ("vps", "list_models"));
+        assert!(models, "{told:?}");
+        let (on, _, args) = told
+            .iter()
+            .find(|(_, cmd, _)| cmd == "start_pr_session")
+            .expect("a start");
+        assert_eq!((on.as_str(), &args["cwd"]), ("vps", &json!("/srv/dray")));
+        assert!(calls(&asked, "start_pr_session").is_empty());
+    }
+
+    #[test]
+    fn one_without_the_repo_clones_it_there_first() {
+        let (mut app, asked, told) = far(&[]);
+        choose(&mut app, "dray://mini/~/dray/dray");
+        start::start(&mut app);
+        let told = told.lock().unwrap();
+        let sent = |cmd: &str| told.iter().find(|(_, c, _)| c == cmd).cloned().expect("a call");
+        let (on, _, args) = sent("clone_github_repo");
+        assert_eq!((on.as_str(), &args["slug"]), ("mini", &json!("acme/dray")));
+        let (on, _, args) = sent("start_pr_session");
+        assert_eq!((on.as_str(), &args["cwd"]), ("mini", &json!("/root/dray/dray")));
+        assert!(calls(&asked, "clone_github_repo").is_empty());
+        // The other servers' projects stay listed.
+        assert!(app.store.projects.iter().any(|p| p.path == THERE));
+    }
+
+    #[test]
+    fn one_that_drops_before_it_answers_is_asked_after_the_lost_start() {
+        let (mut app, _, told) = far(&[("far", Ok(Value::Null))]);
+        choose(&mut app, THERE);
+        start::start(&mut app);
+        start::start(&mut app);
+        let told = told.lock().unwrap();
+        let asked: Vec<_> = told.iter().map(|(on, cmd, _)| (on.as_str(), cmd.as_str())).collect();
+        assert!(asked.contains(&("vps", "get_session_by_id")), "{asked:?}");
+    }
+
+    #[test]
+    fn a_pick_no_longer_offered_falls_back_to_the_checkout() {
+        let (mut app, asked, _) = far(&[]);
+        choose(&mut app, "dray://mini/~/dray/dray");
+        app.machines.servers.list.retain(|s| s.id != "mini");
+        start::start(&mut app);
+        assert_eq!(calls(&asked, "start_pr_session")[0]["cwd"], fixture::DRAY);
+    }
+
+    #[test]
+    fn a_bot_takes_it_only_where_its_checkout_is() {
+        let (mut app, asked, told) = far(&[]);
+        let bot = json!([{ "id": "far", "name": "Far", "path": "dray://vps/root/.dray/bots/far", "created": "2025-12-01T09:00:00Z" }]);
+        let remote = ui_base::store::servers::Remote::default();
+        app.store.set_remotes([("vps".into(), remote)].into());
+        app.store.land_bots_of("vps", bot);
+        app.prefs.set("dray.prStartMode", "bot");
+        app.prefs.set("dray.prStartBot", "far");
+        // The machine picked is a plain task's alone.
+        choose(&mut app, THERE);
+        start::start(&mut app);
+        let sent = calls(&asked, "start_pr_session").remove(0);
+        assert_eq!((&sent["bot"], &sent["cwd"]), (&json!("bot"), &json!(fixture::DRAY)));
+        // With no checkout here, its other one is where the task runs, once its
+        // pull requests were read there. By its remote alone it may be down.
+        app.store.land_projects(json!([]));
+        let there = |app: &App| data::plan_server(&data::checkout(app, &row(app, 412))).to_string();
+        let here = data::listing(&app).rows.into_iter().find(|r| r.mark.number == 412);
+        let gone = InboxRow {
+            key: "github:acme/dray".into(),
+            ..here.expect("a row")
+        };
+        assert_eq!(data::checkout(&app, &gone), Checkout::Clone("acme/dray".into()));
+        app.part_mut::<State>().checkouts.clear();
+        app.prefs.set(data::PEOPLE, "all");
+        reads::sync(&mut app);
+        assert_eq!(there(&app), "vps");
+        app.part_mut::<State>().sent = None;
+        picked(&mut app);
+        start::start(&mut app);
+        let told = told.lock().unwrap();
+        let (on, _, args) = told
+            .iter()
+            .find(|(_, cmd, _)| cmd == "start_pr_session")
+            .expect("a start");
+        assert_eq!((on.as_str(), &args["bot"]), ("vps", &json!("far")));
+    }
+
+    #[test]
+    fn a_repo_one_checkout_cannot_read_is_read_through_the_next() {
+        let (mut app, asked, _) = far(&[("pr_marks", Err(json!({ "kind": "not_authenticated" })))]);
+        app.prefs.set(data::PEOPLE, "all");
+        reads::sync(&mut app);
+        let here = calls(&asked, "pr_marks")
+            .into_iter()
+            .filter(|a| a["cwd"] == fixture::DRAY);
+        assert_eq!(here.count(), 1);
+        assert_eq!(row(&app, 412).repo, "github.com/acme/dray");
+        assert!(data::listing(&app).errors.is_empty());
+    }
+
+    #[test]
+    fn a_task_settled_on_another_is_one_of_its_tasks() {
+        let (mut app, ..) = far(&[]);
+        let remote = ui_base::store::servers::Remote {
+            connected: true,
+            ..Default::default()
+        };
+        app.store.set_remotes([("vps".into(), remote)].into());
+        reads::opened(&mut app);
+        let row = row(&app, 412);
+        let ids: Vec<_> = data::sessions_for(&app, &row)
+            .iter()
+            .map(|i| i.session_id.clone())
+            .collect();
+        assert!(ids.contains(&"done".to_string()), "{ids:?}");
+    }
+
+    #[test]
+    fn a_start_still_out_is_asked_after_not_sent_twice() {
+        let (mut app, asked) = app(&[
+            ("start_pr_session", Err(json!("no"))),
+            ("get_session_by_id", Ok(Value::Null)),
+        ]);
+        picked(&mut app);
+        let sent = |cmd: &str| calls(&asked, cmd).len();
+        start::start(&mut app);
+        start::start(&mut app);
+        // A refusal was its answer.
+        assert_eq!((sent("start_pr_session"), sent("get_session_by_id")), (2, 0));
+        app.part_mut::<State>().sent.as_mut().expect("the last one").out = true;
+        start::start(&mut app);
+        assert_eq!(sent("get_session_by_id"), 1);
+    }
+
+    #[test]
+    fn the_machine_stays_the_one_the_pane_opened_on() {
+        let (mut app, ..) = far(&[]);
+        app.store.land_projects(json!([]));
+        let place = |app: &App| {
+            let row = data::listing(app).picked.expect("open");
+            data::machines(app, &row)
+                .pick(state(app).pane.machine.as_deref())
+                .to_string()
+        };
+        let row = InboxRow {
+            key: THERE.into(),
+            ..row(&app, 412)
+        };
+        reads::pick(&mut app, None);
+        app.part_mut::<State>()
+            .checkouts
+            .insert("github.com/acme/dray".into(), THERE.into());
+        reads::pick(&mut app, Some(row));
+        assert_eq!(place(&app), THERE);
+        app.part_mut::<State>()
+            .checkouts
+            .insert("github.com/acme/dray".into(), fixture::DRAY.into());
+        app.store.land_projects(
+            json!([{ "path": fixture::DRAY, "name": "dray", "remote": "github.com/acme/dray", "lastSelected": "" }]),
+        );
+        assert_eq!(place(&app), THERE);
+    }
+
+    #[test]
+    fn a_kept_tasks_repo_off_github_is_read_while_its_machine_is_down() {
+        let (mut app, ..) = far(&[]);
+        app.prefs.set(data::PEOPLE, "all");
+        let path = "dray://off/srv/app";
+        let project =
+            json!([{ "path": path, "name": "app", "remote": "gitlab.example/group/app", "lastSelected": "" }]);
+        app.store.land_projects_of("off", project);
+        let slug = "gitlab:gitlab.example/group/app";
+        assert!(!data::plan(&app).keys.contains(&slug_key(slug)));
+        let more = json!({ "cwd": path, "projectPath": path, "parentSessionId": "chat", "prRepo": slug });
+        let task = serde_json::from_value(session_json("t", "T", "2026-01-01T10:00:00Z", more));
+        app.store.sessions.push(task.expect("a task"));
+        assert!(
+            data::plan(&app).keys.contains(&slug_key(slug)),
+            "{:?}",
+            data::plan(&app)
+        );
+    }
 }

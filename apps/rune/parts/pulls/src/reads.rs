@@ -12,6 +12,7 @@ use rune::Tx;
 use ui_base::dray_core::github::{PrMark, PrMarkState};
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::store::time::now_millis;
+use ui_base::store::{LOCAL, Read, server_of_path};
 use ui_base::{App, Value, json};
 
 use crate::data::{self, repo_of};
@@ -29,6 +30,8 @@ const SEARCH_MS: i64 = 60_000;
 /// pull request is read again.
 const MARKS_FRESH_MS: i64 = 120_000;
 const MARKS_POLL_MS: i64 = 29_000;
+/// How long one key is waited on before the repo's next is asked as well.
+const MARKS_ATTEMPT_MS: i64 = 20_000;
 /// `gh` can hang on a dead network for minutes.
 const MARKS_CALL_MS: i64 = 60_000;
 const PULL_FRESH_MS: i64 = 30_000;
@@ -49,6 +52,8 @@ pub struct Marks {
     reading: Option<u64>,
     /// Asked for again while one was out.
     again: bool,
+    /// The repo's other keys, asked in turn where this one can't answer.
+    rest: Vec<String>,
     /// The branch whose own read asked for this one, and so needs no telling.
     except: Option<String>,
 }
@@ -86,7 +91,8 @@ pub fn opened(app: &mut App) {
     let state = held(app);
     state.open = true;
     state.planned = None;
-    settled(app);
+    // Both sides of the index are what a pull request is matched to its tasks by.
+    app.read(Read::Settled);
     sync(app);
 }
 
@@ -115,6 +121,18 @@ pub fn sync(app: &mut App) {
     }
     pull(app, false);
     arm(app);
+}
+
+/// A machine came or went, and with it which keys All reads and where a task
+/// would run. A search is GitHub's alone, so it is not asked again.
+pub fn machines_moved(app: &mut App) {
+    if data::people(app) == People::All {
+        sync(app);
+    } else if held(app).open {
+        pull(app, false);
+        arm(app);
+    }
+    start::models_moved(app);
 }
 
 /// The window is back in front: what the pause let go stale is read now.
@@ -332,7 +350,7 @@ fn checkouts(app: &mut App) {
         .filter_map(|p| marks_repo(std::slice::from_ref(&p.mark)))
         .collect();
     let local = |paths: Vec<&str>| -> Vec<String> {
-        let here = paths.into_iter().filter(|p| data::server_of(p).is_none());
+        let here = paths.into_iter().filter(|p| server_of_path(p) == LOCAL);
         here.map(str::to_string).collect()
     };
     let all = local(app.store.projects.iter().map(|p| p.path.as_str()).collect());
@@ -388,21 +406,34 @@ fn force_marks(app: &mut App, keys: &[String], except: Option<&str>) {
     read_marks(app, keys, except);
 }
 
-/// Reads each key once, and each repo once however many keys hold it: the
-/// answer is GitHub's, so it is the same for them all.
+/// Reads each repo once however many keys hold it: the answer is GitHub's, so
+/// it is the same for them all. The key failing least is asked first, and the
+/// others only where it can't answer.
 fn read_marks(app: &mut App, keys: &[String], except: Option<&str>) {
-    let mut asked: Vec<String> = Vec::new();
+    let mut repos: Vec<(String, Vec<String>)> = Vec::new();
     for key in keys {
-        let repo = repo_of(app, key).unwrap_or_else(|| key.clone());
-        let reading = held(app).marks.get(key).is_some_and(|m| m.reading.is_some());
-        if !reading && !asked.contains(&repo) {
-            asked.push(repo);
-            read_mark(app, key.clone(), except.map(str::to_string));
+        if crate::state(app).marks.get(key).is_some_and(|m| m.reading.is_some()) {
+            continue;
         }
+        let repo = repo_of(app, key).unwrap_or_else(|| key.clone());
+        match repos.iter_mut().find(|(r, _)| *r == repo) {
+            Some((_, keys)) => keys.push(key.clone()),
+            None => repos.push((repo, vec![key.clone()])),
+        }
+    }
+    for (_, mut keys) in repos {
+        keys.sort_by_key(|k| crate::state(app).marks.get(k).map_or(0, |m| m.failures));
+        read_mark(app, keys, except.map(str::to_string));
     }
 }
 
-fn read_mark(app: &mut App, key: String, except: Option<String>) {
+/// Asks the first of `keys`, one repo's, and leaves it the rest to fall back on.
+fn read_mark(app: &mut App, mut keys: Vec<String>, except: Option<String>) {
+    if keys.is_empty() {
+        return;
+    }
+    let key = keys.remove(0);
+    let more = !keys.is_empty();
     let state = held(app);
     state.reads += 1;
     let turn = state.reads;
@@ -410,6 +441,17 @@ fn read_mark(app: &mut App, key: String, except: Option<String>) {
     read.reading = Some(turn);
     read.again = false;
     read.except = except;
+    read.rest = keys;
+    if more {
+        let slow = key.clone();
+        later(app, MARKS_ATTEMPT_MS, move |app, _| {
+            let read = held(app).marks.get_mut(&slow).filter(|m| m.reading == Some(turn));
+            let next = read.map(|m| (std::mem::take(&mut m.rest), m.except.clone()));
+            if let Some((rest, except)) = next {
+                read_mark(app, rest, except);
+            }
+        });
+    }
     let late = key.clone();
     later(app, MARKS_CALL_MS, move |app, _| {
         land_marks(app, &late, turn, Err(json!("Error: gh took too long to answer")));
@@ -437,7 +479,12 @@ fn land_marks(app: &mut App, key: &str, turn: u64, reply: Result<Value, Value>) 
     let mut keys: BTreeSet<_> = known.chain(data::plan(app).keys).filter(|k| shares(app, k)).collect();
     keys.insert(key.into());
     let state = held(app);
-    let except = state.marks.get_mut(key).and_then(|m| m.except.take());
+    let own = state.marks.get_mut(key).expect("being read");
+    let (except, rest) = (own.except.take(), std::mem::take(&mut own.rest));
+    if answer.is_err() {
+        // Only the key that failed: another of its repo may still answer.
+        keys.retain(|k| k == key);
+    }
     let (mut again, mut spins) = (false, false);
     let mut moved: Vec<(String, String)> = Vec::new();
     for other in keys {
@@ -470,11 +517,17 @@ fn land_marks(app: &mut App, key: &str, turn: u64, reply: Result<Value, Value>) 
         }
         spins |= state.refreshing.remove(&other);
     }
-    if again {
+    let next = match (again, answer) {
+        (true, _) => Some((std::iter::once(key.to_string()).chain(rest).collect(), None)),
+        (false, Err(_)) if !rest.is_empty() => Some((rest, except)),
+        _ => None,
+    };
+    if let Some((keys, except)) = next {
+        let keys: Vec<String> = keys;
         if spins {
-            state.refreshing.insert(key.into());
+            state.refreshing.insert(keys[0].clone());
         }
-        read_mark(app, key.into(), None);
+        read_mark(app, keys, except);
     }
     outdate_pulls(app, &moved);
     arm(app);
@@ -521,17 +574,6 @@ fn check_mark(app: &mut App, cwd: &str, branch: &str) {
     }
 }
 
-/// Both sides of the index are what a pull request is matched to its tasks by.
-fn settled(app: &mut App) {
-    let args = json!({ "archived": true });
-    app.call("list_session_index_items", args, |app, reply, _| {
-        if let Ok(list) = reply {
-            app.store.land_settled(list);
-            start::seed(app);
-        }
-    });
-}
-
 /// A task the page started, ahead of the event that says so.
 pub fn add_session(app: &mut App, item: SessionIndexItem) {
     if app.store.session(&item.session_id).is_none() {
@@ -557,7 +599,11 @@ pub fn pick(app: &mut App, row: Option<InboxRow>) {
         };
     }
     if url.is_some() {
-        settled(app);
+        app.read(Read::Settled);
+        // Held from here on, wherever its repo is checked out meanwhile.
+        let row = data::listing(app).picked;
+        let machine = row.map(|row| data::machines(app, &row).initial);
+        held(app).pane.machine.get_or_insert(machine.unwrap_or_default());
         pull(app, false);
         arm(app);
         start::seed(app);

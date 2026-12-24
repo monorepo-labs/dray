@@ -159,16 +159,20 @@ fn foot(app: &App, row_: &InboxRow) -> El {
         let words = "Read only. This branch lives in a fork, so an agent here can't push to it.";
         note(words.into()).wrap()
     };
-    let cloning = pane.cloning.as_ref().filter(|_| writable).map(|(_, said)| {
-        let parts: Vec<&str> = row_.repo.rsplitn(3, '/').take(2).collect();
-        let name = parts.into_iter().rev().collect::<Vec<_>>().join("/");
-        let words = if said.is_empty() {
-            format!("Cloning {name}…")
-        } else {
-            format!("Cloning {name} · {said}")
-        };
-        padded(note(words).font(FIGURES).truncate())
-    });
+    let cloning = pane
+        .cloning
+        .as_ref()
+        .filter(|_| writable)
+        .map(|start::Cloning { said, .. }| {
+            let parts: Vec<&str> = row_.repo.rsplitn(3, '/').take(2).collect();
+            let name = parts.into_iter().rev().collect::<Vec<_>>().join("/");
+            let words = if said.is_empty() {
+                format!("Cloning {name}…")
+            } else {
+                format!("Cloning {name} · {said}")
+            };
+            padded(note(words).font(FIGURES).truncate())
+        });
     let attaches = match data::checkout(app, row_) {
         Checkout::Attach(path) if writable => Some(padded(
             note(format!(
