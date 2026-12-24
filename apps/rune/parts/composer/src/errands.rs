@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use rune::Tx;
 use ui_attachments as files;
+use ui_base::agents::agent_label;
 use ui_base::cloud::{CLOUD_NOUN, CloudFailure, OnStep, Placed, place_task};
+use ui_base::dray_core::harness::Harness;
 use ui_base::store::place::{LOCAL, attach_remote, server_of};
 use ui_base::store::{Errand, Prompt, Ran};
 use ui_base::{Action, App};
@@ -14,7 +16,7 @@ type How = Result<Ran, Option<String>>;
 
 pub fn run(app: &mut App, id: u64, errand: &Errand, tx: &mut Tx) {
     match errand.clone() {
-        Errand::Place { project, .. } => place(app, id, project),
+        Errand::Place { project, harness, .. } => place(app, id, project, harness),
         Errand::Reach { pick, .. } => reach(app, id, pick, tx),
         Errand::Wake {
             session,
@@ -56,7 +58,7 @@ pub fn let_go(app: &App, prompt: &Prompt) {
     }
 }
 
-fn place(app: &mut App, id: u64, project: String) {
+fn place(app: &mut App, id: u64, project: String, harness: Harness) {
     let projects = app.store.projects.clone();
     let boat = app.cloud.boat_target(&projects, Some(&project));
     let cloud = app.cloud.clone();
@@ -71,13 +73,24 @@ fn place(app: &mut App, id: u64, project: String) {
         None => (CLOUD_NOUN.into(), cloud.cloud_io()),
     };
     let remote = projects.into_iter().find(|p| p.path == project).and_then(|p| p.remote);
-    let work = async move { place_task(remote.as_deref(), &*io, on_step, &noun, warm).await };
+    let from = server_of(&project).to_string();
+    let label = agent_label(app, harness).to_string();
+    let carrier = cloud.clone();
+    let work = async move {
+        let placed = place_task(remote.as_deref(), &*io, on_step, &noun, warm).await;
+        let placed = placed.map_err(|e| e.to_string())?;
+        if let Err(e) = carrier.carry_agent(harness, &from, &placed.server).await {
+            io.drop_machine(&placed.server);
+            return Err(format!("Couldn't add {label} on its machine: {e}"));
+        }
+        Ok(placed)
+    };
     app.wait(work, move |app, placed, _| {
         app.cloud.set_placing(None);
         let how = match placed {
             Ok(Placed { path, cloned, .. }) => Ok(Ran::Placed { path, projects: cloned }),
             Err(e) => {
-                failed(app, None, e.to_string());
+                failed(app, None, e);
                 Err(None)
             }
         };

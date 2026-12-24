@@ -316,14 +316,10 @@ pub fn pick_model(app: &mut App, pick: ModelPick) {
     let state = app.part_mut::<Start>();
     let Some(picks) = &mut state.composer.picks else { return };
     let harness = pick.harness;
-    let moved = picks.on.harness != harness;
     picks.on = pick;
-    if moved {
-        state.models.remove(&harness);
-        read_models(app, harness);
-    } else {
-        mend(state);
-    }
+    // The picker keeps its own list, and Refresh there may have found a model
+    // this one lacks.
+    read_models(app, harness);
 }
 
 /// Where the composer's task would run.

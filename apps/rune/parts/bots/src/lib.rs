@@ -4,7 +4,6 @@
 mod form;
 mod pick;
 mod server;
-mod stance;
 #[cfg(test)]
 mod tests;
 mod view;

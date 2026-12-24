@@ -486,9 +486,8 @@ Its neighbours draw into it: `Place::ComposerModel`, `ComposerTools`, `ComposerS
 
 Left:
 
-- `pickers`: whether the picked model takes pictures (`Tray::takes_images` is always true).
 - `splits`: a pane's title in the placeholder.
-- `machines`: until the store dials others, making, waking and cloning are only unit-tested; an ACP agent isn't carried onto a machine just made (`carryAgent`).
+- `machines`: until the store dials others, making, waking and cloning are only unit-tested.
 
 Files: `components/ChatInput.tsx` `components/composer/SendButton.tsx` `components/composer/ComposerToolbar.tsx` `components/composer/AttachLine.tsx` `components/composer/ContextMeter.tsx` `components/composer/TaskStatus.tsx` `hooks/useDraft.ts` `hooks/useComposerPrefs.ts` `lib/sendLine.ts` `lib/promptSuggestions.ts`
 
@@ -504,13 +503,15 @@ Files: `components/composer/AttachmentTray.tsx` `hooks/useAttachments.ts` `hooks
 
 `parts/pickers` · needs `kit-lists` · [cases](port/pickers.md) · 2,422 lines
 
-Model, effort, fast, agent and stance.
+Model, effort, fast, agent and stance, and the agents' own updates. **Done**: `./snap pickers`, 16 scenes.
 
-The pull requests page's start box wants its picker through `Place::StartModel`, sending `Action::PickStartModel`.
+It answers `Place::ComposerModel`, `ComposerStance` and `AgentUpdate` for the composer, `ModelPicker` for New bot (the same pick, drawn again), and `StartModel` for a box that starts tasks on a pick of its own, which hears `Action::PickStartModel`. A change to the composer's own acts `Picked`. A send waits through `holds_send` while the picked agent's files are written over.
 
-From `bots` and `pulls`: each repairs a saved pick its agent no longer lists, in `parts/bots/src/pick.rs` and in `repaired` of `parts/pulls/src/start.rs`. Fold them into one here; the one in `bots` does what React does. New bot wants its picker through `Place::ModelPicker`.
+What other parts share: `ui_base::agents` (which agents are on, their names, marks and effort words, the auto-update switch), `ui_base::shortlist` (the starred models), the store's `stances`, `stance_for`, `pick_on` and `takes_images`, and `app.cloud.carry_agent`, which takes an added agent to a task's own machine.
 
-The picks and their rules are the store's: `store.controls`, `set_model`, `set_harness`, `set_permission_mode`, `set_fast`, `locked`, `models` (`crates/store/src/picks.rs`). This job draws them and acts `Picked` on a change. The composer draws `Place::ComposerModel`, `ComposerStance` and `AgentUpdate`, and shows what `holds_send` says.
+⇧Tab is heard ahead of what has focus, or Rune would step back a control. An open menu over the composer gets it first, and a terminal keeps its own.
+
+Left: `sandboxes` still has its own `carry`, which `carry_agent` can replace.
 
 Files: `components/composer/ModelSelector.tsx` `components/composer/ModelLibraryDialog.tsx` `components/composer/PermissionSelector.tsx` `components/composer/AgentUpdateLine.tsx` `hooks/useAgentAvailability.ts` `hooks/useAgentUpdates.ts` `hooks/useEnabledAgents.ts` `lib/acpAgents.ts` `lib/agentUpdates.ts` `lib/fastMode.ts` `lib/liveControls.ts` `lib/model.ts` `lib/permission.ts` `lib/starredModels.ts`
 
@@ -762,7 +763,7 @@ Files: `components/SettingsPage.tsx` `components/ThemeSwatches.tsx`
 
 `parts/bots` · needs `faces` `pickers` · [cases](port/bots.md) · 535 lines
 
-Making, editing and deleting a bot. **Done.** The plan, the machine, moving a bot and its sign-ins are `ui_cloud`'s. Three things are stand-ins until their own jobs land: `server` sends calls down the one connection there is (`machines`), `pick` and `stance` read the composer's pick from `ade.composerPrefs`, where React keeps it (`pickers`, which also answers `Place::ModelPicker`), and the sign-in after a move to Cloud is an empty dialog, for `ui_signin::dialog` to fill once Cloud is offered.
+Making, editing and deleting a bot. **Done.** The plan, the machine, moving a bot and its sign-ins are `ui_cloud`'s. Two things are stand-ins until their own jobs land: `server` sends calls down the one connection there is (`machines`), and the sign-in after a move to Cloud is an empty dialog, for `ui_signin::dialog` to fill once Cloud is offered.
 
 **Cloud is hidden here** until `machines` is in: its checkout takes real money, and no bot could be made there after it. The code is all there behind `State::cloud` in `parts/bots/src/lib.rs`, which nothing but tests and snapshots sets.
 
@@ -942,7 +943,11 @@ Files: `components/settings/TranscriptionSettings.tsx`
 
 `parts/accounts` · needs `settings-rows` `signin` · [cases](port/accounts.md) · 1,433 lines
 
+<<<<<<< HEAD
+Settings' Agents tab. **Done.** It also answers `ServerAgents`, the last step of installing Dray (`add-server`), whose dialog draws it inside `with_heading`. Its accounts, form fields and calls to a server are `ui-signin`'s. `machines` fills `State::machines`, which leaves the server picker empty until then, and `ui_signin::Machines`, and sends `set_bot_auto_merge` to the bot's own server: `state::set_auto_merge` asks `LOCAL`. GitHub's Sign in, and an agent's on another server, say what to run instead of running it: the core keeps `run_gh_login` and `run_server_login` behind `desktop`. Left: with no task open, agents are asked in the newest project's folder, where React uses the composer's pick, now in `ui_base::Start`; `agent_availability` is read here and by the store at once; `acp_agents_changed` re-reads this machine whichever server said it, since `Part::event` isn't told; `gh_install` repeats `ui_prs::cli_fix_command`.
+=======
 Settings' Agents tab. **Done.** It also answers `ServerAgents`, the last step of installing Dray (`add-server`), whose dialog draws it inside `with_heading`. Its accounts, form fields and calls to a server are `ui-signin`'s. Stand-in until its job lands: `src/picks.rs` (`pickers`). `machines` fills `State::machines`, which leaves the server picker empty until then, and `ui_signin::Machines`, and sends `set_bot_auto_merge` to the bot's own server: `state::set_auto_merge` asks `LOCAL`. On another server, GitHub's Sign in and an agent's say what to run instead of running it: `run_gh_login` and `run_server_login` need the core's connections (`machines`). Left: with no task open, agents are asked in the newest project's folder, where React uses the composer's pick, now `store.project`; `agent_availability` is read here and by the store at once; `acp_agents_changed` re-reads this machine whichever server said it, though `Part::event_from` now names it; `gh_install` repeats `ui_prs::cli_fix_command`.
+>>>>>>> a4d9544ddcc1628ac6ff89d0d8615c2a4918134b
 
 Files: `components/settings/AccountsSettings.tsx` `components/settings/AcpAgents.tsx` `components/settings/AddAgentMenu.tsx` `components/settings/BotAutoMerge.tsx`
 
@@ -1024,7 +1029,7 @@ Files: `components/settings/CloudSettings.tsx`
 
 `parts/cloud-bots` · needs `settings-rows` `cloud` `signin` · [cases](port/sandboxes.md) · 781 lines
 
-Settings' Dray Cloud tab: bots that live there. **Done**, on `app.cloud`, bar buying: Subscribe and Buy hours only say so until `machines` can start what they sell. `agents.rs` is a stand-in for `pickers`.
+Settings' Dray Cloud tab: bots that live there. **Done**, on `app.cloud`, bar buying: Subscribe and Buy hours only say so until `machines` can start what they sell.
 
 Left: Move still sends `export_bot` and `import_bot`, which the server refuses since #2503; React now moves a bot in steps it can recover from (`lib/botMove.ts`), and its Move is off while the bot works. `Cloud::move_bot` is the place for it, shared with `bots`. No test has a reply land after the page has closed.
 

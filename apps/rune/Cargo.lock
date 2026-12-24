@@ -3422,8 +3422,11 @@ dependencies = [
 name = "part-pickers"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
+ "serde",
  "serde_json",
+ "tokio",
  "ui-base",
 ]
 

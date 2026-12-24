@@ -5,6 +5,7 @@
 //! another part. Two parts talk through the [`Store`], through [`Action`]s, and
 //! by drawing each other's [`Place`]s without knowing who fills them.
 
+pub mod agents;
 mod app;
 mod appearance;
 mod backdrop;
@@ -28,6 +29,7 @@ mod reply;
 mod report;
 pub mod resize;
 mod runs;
+pub mod shortlist;
 pub mod sign_in;
 pub mod snapshot;
 mod start;

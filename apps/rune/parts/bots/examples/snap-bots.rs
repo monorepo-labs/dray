@@ -4,6 +4,7 @@ use part_bots::{Bots, CLOUD, Form, SignIn, State, said};
 use rune::{El, TextEdit, Tx};
 use ui_base::cloud::{Server, ServerStatus, SignInAgent};
 use ui_base::dray_core::bots::BotAvatar;
+use ui_base::dray_core::session::Harness;
 use ui_base::kit::{At, Button, Size, Variant};
 use ui_base::{Action, App, Page, Part, Place, fixture, json, snapshot};
 
@@ -133,8 +134,8 @@ fn main() {
             below(app, "bot-form/stance");
         }),
         ("newbot-pi", |app| {
-            app.prefs.set("ade.composerPrefs", json!({ "harness": "pi" }));
             setup(app);
+            app.chats(|store| store.set_harness(Harness::Pi));
             act(app, Action::Go(Page::NewBot));
         }),
         ("editbot-dialog", edit_bot),
