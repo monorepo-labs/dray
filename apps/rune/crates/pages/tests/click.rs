@@ -3,7 +3,7 @@
 use rune::{Cx, El, Env, Runtime};
 use ui_pages::Pages;
 
-const TAB_KEY: &str = "web-page";
+const KEY: &str = "web-page";
 
 struct Window {
     pages: Pages,
@@ -14,8 +14,7 @@ struct Window {
 fn view(w: &Window, cx: &mut Cx<Window>) -> El {
     cx.web_focus();
     cx.keyboard_focus_only();
-    let host = |w: &mut Window| w.pages.host_mut();
-    w.pages.view(TAB_KEY, w.tab, 1.0, 1.0, |w| &mut w.pages, host, |_, _| {})
+    w.pages.view(KEY, w.tab, 1.0, 1.0, |w: &mut Window| &mut w.pages, |w| w.pages.host_mut(), |_, _| {})
 }
 
 #[test]
@@ -24,7 +23,7 @@ fn a_click_gives_the_page_the_keyboard() {
     std::fs::create_dir_all(&root).unwrap();
     let mut pages = Pages::new(&root);
     let tab = pages.restore("profile-default", "https://example.com", "Example", None).unwrap();
-    let page = format!("{TAB_KEY}-{tab}-page");
+    let page = format!("{KEY}-{tab}-page");
     let mut rt = Runtime::new(Window { pages, tab }, view, (300.0, 200.0), Env::new(true, 1.0));
     rt.frame(0.0);
     let focused = |rt: &Runtime<Window>| rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);

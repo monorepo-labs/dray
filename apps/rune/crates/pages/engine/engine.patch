@@ -1,3 +1,177 @@
+diff --git a/packages/desktop/apps/browser-engine/Cargo.lock b/packages/desktop/apps/browser-engine/Cargo.lock
+index 8687a88..45782c3 100644
+--- a/packages/desktop/apps/browser-engine/Cargo.lock
++++ b/packages/desktop/apps/browser-engine/Cargo.lock
+@@ -827,6 +827,7 @@ name = "opencode-browser-engine"
+ version = "0.1.0"
+ dependencies = [
+  "base64 0.22.1",
++ "block2",
+  "browser-policy",
+  "cef",
+  "cef-dll-sys",
+diff --git a/packages/desktop/apps/browser-engine/Cargo.toml b/packages/desktop/apps/browser-engine/Cargo.toml
+index 6807d7f..fd510a5 100644
+--- a/packages/desktop/apps/browser-engine/Cargo.toml
++++ b/packages/desktop/apps/browser-engine/Cargo.toml
+@@ -32,6 +32,7 @@ url = "2"
+ libc = "0.2"
+ 
+ [target.'cfg(target_os = "macos")'.dependencies]
++block2 = "0.6.2"
+ objc2 = "0.6.3"
+ objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSEvent", "NSResponder"] }
+ objc2-foundation = "0.3.2"
+diff --git a/packages/desktop/apps/browser-engine/scripts/install-local.sh b/packages/desktop/apps/browser-engine/scripts/install-local.sh
+index fc5316f..cc84d09 100755
+--- a/packages/desktop/apps/browser-engine/scripts/install-local.sh
++++ b/packages/desktop/apps/browser-engine/scripts/install-local.sh
+@@ -40,9 +40,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
+ <?xml version="1.0" encoding="UTF-8"?>
+ <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+ <plist version="1.0"><dict>
+-  <key>CFBundleName</key><string>opencode-browser-engine</string>
+-  <key>CFBundleDisplayName</key><string>OpenCode Browser Engine</string>
+-  <key>CFBundleIdentifier</key><string>co.anomaly.opencode.browser-engine</string>
++  <key>CFBundleName</key><string>Dray Browser</string>
++  <key>CFBundleDisplayName</key><string>Dray Browser</string>
++  <key>CFBundleIdentifier</key><string>com.yogesh.dray.browser-engine.launcher</string>
+   <key>CFBundleExecutable</key><string>opencode-browser-engine</string>
+   <key>CFBundlePackageType</key><string>APPL</string>
+   <key>CFBundleVersion</key><string>$ENGINE_VERSION</string>
+@@ -50,8 +50,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
+   <key>LSMinimumSystemVersion</key><string>13.0</string>
+   <key>LSUIElement</key><string>1</string>
+   <key>NSHighResolutionCapable</key><true/>
+-  <key>NSCameraUsageDescription</key><string>OpenCode lets websites you allow in the browser pane use your camera.</string>
+-  <key>NSMicrophoneUsageDescription</key><string>OpenCode uses your microphone for voice calls and lets websites you allow in the browser pane use it.</string>
++  <key>NSCameraUsageDescription</key><string>Dray lets websites you allow in its browser use your camera.</string>
++  <key>NSMicrophoneUsageDescription</key><string>Dray lets websites you allow in its browser use your microphone.</string>
+   <key>LSEnvironment</key><dict>
+     <key>MallocNanoZone</key><string>0</string>
+   </dict>
+@@ -67,25 +67,29 @@ find "$APP/Contents/Frameworks/Chromium Embedded Framework.framework/Resources"
+ 
+ SIGN_ID="${MAC_APP_SIGN:--}"
+ 
+-for SUFFIX in "Helper" "Helper (GPU)" "Helper (Renderer)" "Helper (Plugin)" "Helper (Alerts)"; do
+-  HNAME="opencode-browser-engine $SUFFIX"
++# `Dray Browser.app`, which the program above becomes, and the one helper Chromium runs all it needs from.
++for SUFFIX in "" " Helper"; do
++  HNAME="Dray Browser$SUFFIX"
+   HAPP="$APP/Contents/Frameworks/$HNAME.app"
+   mkdir -p "$HAPP/Contents/MacOS"
+-  cp "$HELPER_BIN" "$HAPP/Contents/MacOS/$HNAME"
+-  ID_SUFFIX="$(echo "$SUFFIX" | tr ' ()' '-' | tr '[:upper:]' '[:lower:]' | sed 's/--*/-/g; s/-$//')"
++  if [ -z "$SUFFIX" ]; then cp "$MAIN_BIN" "$HAPP/Contents/MacOS/$HNAME"; else cp "$HELPER_BIN" "$HAPP/Contents/MacOS/$HNAME"; fi
++  ID_SUFFIX="$(echo "$SUFFIX" | tr ' ' '.' | tr '[:upper:]' '[:lower:]')"
+   cat > "$HAPP/Contents/Info.plist" <<PLIST
+ <?xml version="1.0" encoding="UTF-8"?>
+ <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+ <plist version="1.0"><dict>
+   <key>CFBundleName</key><string>$HNAME</string>
+   <key>CFBundleDisplayName</key><string>$HNAME</string>
+-  <key>CFBundleIdentifier</key><string>co.anomaly.opencode.browser-engine.$ID_SUFFIX</string>
++  <key>CFBundleIdentifier</key><string>com.yogesh.dray.browser-engine$ID_SUFFIX</string>
+   <key>CFBundleExecutable</key><string>$HNAME</string>
+   <key>CFBundlePackageType</key><string>APPL</string>
+   <key>CFBundleVersion</key><string>$ENGINE_VERSION</string>
+   <key>CFBundleShortVersionString</key><string>$ENGINE_VERSION</string>
+   <key>LSMinimumSystemVersion</key><string>13.0</string>
+   <key>LSUIElement</key><string>1</string>
++  <key>NSHighResolutionCapable</key><true/>
++  <key>NSCameraUsageDescription</key><string>Dray lets websites you allow in its browser use your camera.</string>
++  <key>NSMicrophoneUsageDescription</key><string>Dray lets websites you allow in its browser use your microphone.</string>
+   <key>LSEnvironment</key><dict>
+     <key>MallocNanoZone</key><string>0</string>
+   </dict>
+diff --git a/packages/desktop/apps/browser-engine/scripts/package-release.sh b/packages/desktop/apps/browser-engine/scripts/package-release.sh
+index 03048d1..454363a 100755
+--- a/packages/desktop/apps/browser-engine/scripts/package-release.sh
++++ b/packages/desktop/apps/browser-engine/scripts/package-release.sh
+@@ -230,9 +230,9 @@ assemble_app() {
+ <?xml version="1.0" encoding="UTF-8"?>
+ <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+ <plist version="1.0"><dict>
+-  <key>CFBundleName</key><string>opencode-browser-engine</string>
+-  <key>CFBundleDisplayName</key><string>OpenCode Browser Engine</string>
+-  <key>CFBundleIdentifier</key><string>co.anomaly.opencode.browser-engine</string>
++  <key>CFBundleName</key><string>Dray Browser</string>
++  <key>CFBundleDisplayName</key><string>Dray Browser</string>
++  <key>CFBundleIdentifier</key><string>com.yogesh.dray.browser-engine.launcher</string>
+   <key>CFBundleExecutable</key><string>opencode-browser-engine</string>
+   <key>CFBundlePackageType</key><string>APPL</string>
+   <key>CFBundleVersion</key><string>$ENGINE_VERSION</string>
+@@ -240,8 +240,8 @@ assemble_app() {
+   <key>LSMinimumSystemVersion</key><string>13.0</string>
+   <key>LSUIElement</key><string>1</string>
+   <key>NSHighResolutionCapable</key><true/>
+-  <key>NSCameraUsageDescription</key><string>OpenCode lets websites you allow in the browser pane use your camera.</string>
+-  <key>NSMicrophoneUsageDescription</key><string>OpenCode uses your microphone for voice calls and lets websites you allow in the browser pane use it.</string>
++  <key>NSCameraUsageDescription</key><string>Dray lets websites you allow in its browser use your camera.</string>
++  <key>NSMicrophoneUsageDescription</key><string>Dray lets websites you allow in its browser use your microphone.</string>
+   <key>LSEnvironment</key><dict>
+     <key>MallocNanoZone</key><string>0</string>
+   </dict>
+@@ -253,26 +253,30 @@ PLIST
+     trim_cef_framework "$cef_dir" "$app/Contents/Frameworks/Chromium Embedded Framework.framework"
+   fi
+ 
+-  for suffix in "Helper" "Helper (GPU)" "Helper (Renderer)" "Helper (Plugin)" "Helper (Alerts)"; do
+-    local hname="opencode-browser-engine $suffix"
++  # `Dray Browser.app`, which the program above becomes, and the one helper Chromium runs all it needs from.
++  for suffix in "" " Helper"; do
++    local hname="Dray Browser$suffix"
+     local happ="$app/Contents/Frameworks/$hname.app"
+     mkdir -p "$happ/Contents/MacOS"
+-    cp "$helper_bin" "$happ/Contents/MacOS/$hname"
++    if [ -z "$suffix" ]; then cp "$main_bin" "$happ/Contents/MacOS/$hname"; else cp "$helper_bin" "$happ/Contents/MacOS/$hname"; fi
+     local id_suffix
+-    id_suffix="$(echo "$suffix" | tr ' ()' '-' | tr '[:upper:]' '[:lower:]' | sed 's/--*/-/g; s/-$//')"
++    id_suffix="$(echo "$suffix" | tr ' ' '.' | tr '[:upper:]' '[:lower:]')"
+     cat > "$happ/Contents/Info.plist" <<PLIST
+ <?xml version="1.0" encoding="UTF-8"?>
+ <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+ <plist version="1.0"><dict>
+   <key>CFBundleName</key><string>$hname</string>
+   <key>CFBundleDisplayName</key><string>$hname</string>
+-  <key>CFBundleIdentifier</key><string>co.anomaly.opencode.browser-engine.$id_suffix</string>
++  <key>CFBundleIdentifier</key><string>com.yogesh.dray.browser-engine$id_suffix</string>
+   <key>CFBundleExecutable</key><string>$hname</string>
+   <key>CFBundlePackageType</key><string>APPL</string>
+   <key>CFBundleVersion</key><string>$ENGINE_VERSION</string>
+   <key>CFBundleShortVersionString</key><string>$ENGINE_VERSION</string>
+   <key>LSMinimumSystemVersion</key><string>13.0</string>
+   <key>LSUIElement</key><string>1</string>
++  <key>NSHighResolutionCapable</key><true/>
++  <key>NSCameraUsageDescription</key><string>Dray lets websites you allow in its browser use your camera.</string>
++  <key>NSMicrophoneUsageDescription</key><string>Dray lets websites you allow in its browser use your microphone.</string>
+   <key>LSEnvironment</key><dict>
+     <key>MallocNanoZone</key><string>0</string>
+   </dict>
+@@ -388,8 +392,8 @@ sign_and_notarize() {
+     sign_macho "$fw"
+   fi
+ 
+-  for suffix in "Helper" "Helper (GPU)" "Helper (Renderer)" "Helper (Plugin)" "Helper (Alerts)"; do
+-    sign_macho --entitlements "$ENTITLEMENTS" "$app/Contents/Frameworks/opencode-browser-engine $suffix.app"
++  for suffix in "" " Helper"; do
++    sign_macho --entitlements "$ENTITLEMENTS" "$app/Contents/Frameworks/Dray Browser$suffix.app"
+   done
+ 
+   sign_macho --entitlements "$ENTITLEMENTS" "$app"
+diff --git a/packages/desktop/apps/browser-engine/src/bin/opencode_browser_engine_helper.rs b/packages/desktop/apps/browser-engine/src/bin/opencode_browser_engine_helper.rs
+index dd30640..c561a2d 100644
+--- a/packages/desktop/apps/browser-engine/src/bin/opencode_browser_engine_helper.rs
++++ b/packages/desktop/apps/browser-engine/src/bin/opencode_browser_engine_helper.rs
+@@ -38,6 +38,7 @@ fn main() {
+         let exe = std::env::current_exe().expect("helper current_exe");
+         let loader = cef::library_loader::LibraryLoader::new(&exe, true);
+         assert!(loader.load(), "failed to load Chromium Embedded Framework in helper");
++        opencode_browser_engine::mac_app::ask_no_notifications();
+         loader
+     };
+ 
 diff --git a/packages/desktop/apps/browser-engine/src/cdp_ledger/dispatch.rs b/packages/desktop/apps/browser-engine/src/cdp_ledger/dispatch.rs
 index 3390fe3..ec921c4 100644
 --- a/packages/desktop/apps/browser-engine/src/cdp_ledger/dispatch.rs
@@ -51,6 +225,68 @@ index c590701..40fb258 100644
      let _ = out_tx.send(EngineMsg::CdpResponse { tab_id, request_id, ok, result });
  }
  
+diff --git a/packages/desktop/apps/browser-engine/src/cef_runtime.rs b/packages/desktop/apps/browser-engine/src/cef_runtime.rs
+index d35ea46..4a0226b 100644
+--- a/packages/desktop/apps/browser-engine/src/cef_runtime.rs
++++ b/packages/desktop/apps/browser-engine/src/cef_runtime.rs
+@@ -54,8 +54,11 @@ impl CefRuntime {
+         #[cfg(target_os = "macos")]
+         let loader = {
+             let exe = std::env::current_exe().expect("current_exe");
+-            let loader = cef::library_loader::LibraryLoader::new(&exe, false);
++            // `Dray Browser.app` sits beside the framework, as a helper does.
++            let loader = cef::library_loader::LibraryLoader::new(&exe, true);
+             assert!(loader.load(), "failed to load Chromium Embedded Framework");
++            crate::mac_app::ask_no_notifications();
++            crate::mac_app::live_in_the_outer_bundle();
+             loader
+         };
+ 
+@@ -76,13 +79,19 @@ impl CefRuntime {
+         let main_args = main_args_override.unwrap_or_else(|| cef::args::Args::new().as_main_args().clone());
+ 
+         // Windows sandbox requires browser and subprocesses to share one executable (`bootstrap.exe`);
+-        // macOS finds its helper apps by bundle convention; Linux uses `opencode-browser-engine-helper`.
++        // macOS would look for helpers inside this app, and ours is beside it; Linux uses
++        // `opencode-browser-engine-helper`.
+         #[cfg(target_os = "linux")]
+         let helper_path = std::env::current_exe()
+             .ok()
+             .map(|exe| exe.with_file_name(format!("opencode-browser-engine-helper{}", std::env::consts::EXE_SUFFIX)))
+             .map(|helper| helper.to_string_lossy().into_owned());
+-        #[cfg(not(target_os = "linux"))]
++        #[cfg(target_os = "macos")]
++        let helper_path = std::env::current_exe()
++            .ok()
++            .and_then(|exe| Some(exe.ancestors().nth(4)?.join("Dray Browser Helper.app/Contents/MacOS/Dray Browser Helper")))
++            .map(|helper| helper.to_string_lossy().into_owned());
++        #[cfg(windows)]
+         let helper_path: Option<String> = None;
+         let browser_subprocess_path = helper_path
+             .as_deref()
+@@ -133,9 +142,9 @@ impl CefRuntime {
+             // Dedicated macOS Keychain item name (CEF PR #4247) so OSCrypt creates and owns its
+             // own item under our Developer ID identity instead of colliding with `"Chromium Safe Storage"`.
+             #[cfg(target_os = "macos")]
+-            keychain_service_name: CefString::from("OpenCode Browser Safe Storage"),
++            keychain_service_name: CefString::from("Dray Browser Safe Storage"),
+             #[cfg(target_os = "macos")]
+-            keychain_account_name: CefString::from("OpenCode Browser"),
++            keychain_account_name: CefString::from("Dray Browser"),
+             ..Default::default()
+         };
+         #[cfg(windows)]
+@@ -341,8 +350,8 @@ wrap_app! {
+             // host's "Pop-up blocked" bar) instead of silently swallowing them before CEF sees them.
+             cmd.append_switch(Some(&"disable-popup-blocking".into()));
+             // Windows keeps real DPAPI cookie encryption (silent, logon-bound).
+-            // macOS uses real Keychain encryption under `"OpenCode Browser Safe Storage"` (CEF PR #4247)
+-            // on valid Developer ID builds from Anomaly's team whose keychain is unlocked
++            // macOS uses real Keychain encryption under `"Dray Browser Safe Storage"` (CEF PR #4247)
++            // on valid Developer ID builds from our team whose keychain is unlocked
+             // (`mac_app::decide_cookie_key`), while keeping `--use-mock-keychain` for every other
+             // signature, `OPENCODE_BROWSER_MOCK_KEYCHAIN=1` runs and a locked or missing keychain,
+             // so no run ever prompts; `Profile::open` keeps mock-key runs out of a Keychain profile.
 diff --git a/packages/desktop/apps/browser-engine/src/context/isolated.rs b/packages/desktop/apps/browser-engine/src/context/isolated.rs
 index 63b7c58..68ead36 100644
 --- a/packages/desktop/apps/browser-engine/src/context/isolated.rs
@@ -430,7 +666,7 @@ index a9bb905..907fc59 100644
                  return 1;
              }
 diff --git a/packages/desktop/apps/browser-engine/src/lib.rs b/packages/desktop/apps/browser-engine/src/lib.rs
-index 5aee4d9..fbd8de8 100644
+index 5aee4d9..1415a82 100644
 --- a/packages/desktop/apps/browser-engine/src/lib.rs
 +++ b/packages/desktop/apps/browser-engine/src/lib.rs
 @@ -13,6 +13,7 @@ mod d3d_frames;
@@ -441,6 +677,15 @@ index 5aee4d9..fbd8de8 100644
  mod engine;
  mod extensions;
  #[cfg(target_os = "linux")]
+@@ -29,7 +30,7 @@ mod linux_gpu;
+ #[cfg(target_os = "linux")]
+ mod linux_sandbox;
+ #[cfg(target_os = "macos")]
+-mod mac_app;
++pub mod mac_app;
+ #[cfg(target_os = "macos")]
+ mod mac_popup;
+ #[cfg(target_os = "macos")]
 @@ -136,6 +137,8 @@ pub enum Event {
      },
      /// Frame-level navigation signal for `chrome.webNavigation` (main frame + subframes).
@@ -461,6 +706,155 @@ index 5aee4d9..fbd8de8 100644
                  Event::WebNav(sig) => {
                      #[cfg(target_os = "macos")]
                      step_pump_cadence(&mut pump_state, PumpEvent::Activity(Instant::now()));
+diff --git a/packages/desktop/apps/browser-engine/src/mac_app.rs b/packages/desktop/apps/browser-engine/src/mac_app.rs
+index 99d9d01..ad955ff 100644
+--- a/packages/desktop/apps/browser-engine/src/mac_app.rs
++++ b/packages/desktop/apps/browser-engine/src/mac_app.rs
+@@ -3,12 +3,13 @@
+ use std::cell::Cell;
+ use std::ffi::{c_short, c_void};
+ 
++use block2::Block;
+ use cef::application_mac::{CefAppProtocol, CrAppControlProtocol, CrAppProtocol};
+ use objc2::rc::{Retained, autoreleasepool};
+-use objc2::runtime::{AnyObject, Bool, NSObjectProtocol};
+-use objc2::{ClassType, DefinedClass, MainThreadMarker, define_class, extern_methods, msg_send};
++use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, NSObjectProtocol, Sel};
++use objc2::{ClassType, DefinedClass, MainThreadMarker, define_class, extern_methods, msg_send, sel};
+ use objc2_app_kit::{NSApp, NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
+-use objc2_foundation::{NSInteger, NSPoint, NSProcessInfo};
++use objc2_foundation::{NSBundle, NSError, NSInteger, NSPoint, NSProcessInfo, NSString};
+ 
+ thread_local! {
+     /// Nesting depth of active host IPC `send_*_event` calls on the main thread that permit
+@@ -23,7 +24,7 @@ pub struct AppIvars {
+ 
+ define_class!(
+     #[unsafe(super(NSApplication))]
+-    #[name = "OpenCodeCefApplication"]
++    #[name = "DrayCefApplication"]
+     #[ivars = AppIvars]
+     pub struct OpenCodeCefApplication;
+ 
+@@ -150,6 +151,73 @@ pub fn ensure_ns_application() {
+     assert!(NSApp(mtm).isKindOfClass(OpenCodeCefApplication::class()));
+ }
+ 
++/// Keeps Chromium from asking macOS to show notifications of its own, which it does as it starts, in
++/// the engine and again in its Alerts helper: macOS would put that to the person. A page's go
++/// through the app (`notification_gate`). After the framework is loaded, which brings the classes.
++pub fn ask_no_notifications() {
++    extern "C-unwind" fn refuse(_: &AnyObject, _: Sel, _: usize, done: &Block<dyn Fn(Bool, *mut NSError)>) {
++        done.call((Bool::NO, std::ptr::null_mut()));
++    }
++    // Taking the old interface's centre is asking. What's sent to none goes nowhere.
++    extern "C-unwind" fn none(_: &AnyObject, _: Sel) -> *mut AnyObject {
++        std::ptr::null_mut()
++    }
++    let ask = AnyClass::get(c"UNUserNotificationCenter")
++        .and_then(|class| class.instance_method(sel!(requestAuthorizationWithOptions:completionHandler:)));
++    let center = AnyClass::get(c"NSUserNotificationCenter").and_then(|class| class.class_method(sel!(defaultUserNotificationCenter)));
++    // SAFETY: each stands in for a method of the same arguments and result: options (`NSUInteger`)
++    // and a block of a `BOOL` and an `NSError *`; and none, for a nullable object.
++    unsafe {
++        if let Some(ask) = ask {
++            ask.set_implementation(std::mem::transmute::<
++                extern "C-unwind" fn(&AnyObject, Sel, usize, &Block<dyn Fn(Bool, *mut NSError)>),
++                Imp,
++            >(refuse));
++        }
++        if let Some(center) = center {
++            center.set_implementation(std::mem::transmute::<extern "C-unwind" fn(&AnyObject, Sel) -> *mut AnyObject, Imp>(none));
++        }
++    }
++}
++
++/// The app's client starts a program by OpenCode's name in a bundle of that name, which macOS would
++/// show the person. That copy becomes `Dray Browser.app`'s, beside the framework: the same process,
++/// under our own name. Returns in every other copy.
++pub fn become_dray() {
++    use std::os::unix::process::CommandExt;
++    let Ok(exe) = std::env::current_exe() else { return };
++    let Some(contents) = exe.parent().and_then(|dir| dir.parent()) else { return };
++    let ours = contents.join("Frameworks/Dray Browser.app/Contents/MacOS/Dray Browser");
++    if ours.is_file() {
++        let why = std::process::Command::new(&ours).args(std::env::args_os().skip(1)).exec();
++        eprintln!("browser engine: {} didn't start: {why}", ours.display());
++        std::process::exit(1);
++    }
++}
++
++/// Chromium looks for its framework in the main bundle, and its helpers' sandbox reads nothing
++/// outside it. Ours is `Dray Browser.app`, and the framework is in the bundle around that, so the
++/// path given for the main bundle is the outer one's. Its name and id stay our own.
++pub fn live_in_the_outer_bundle() {
++    static PATH: std::sync::OnceLock<Imp> = std::sync::OnceLock::new();
++    extern "C-unwind" fn path(bundle: &AnyObject, cmd: Sel) -> *mut AnyObject {
++        // SAFETY: the method this stands in for, called as it was.
++        let own = PATH.get().map_or(std::ptr::null_mut(), |own| unsafe {
++            std::mem::transmute::<Imp, extern "C-unwind" fn(&AnyObject, Sel) -> *mut AnyObject>(*own)(bundle, cmd)
++        });
++        // SAFETY: `bundlePath` answers an `NSString` or nil.
++        let outer = unsafe { own.cast::<NSString>().as_ref() }
++            .and_then(|own| own.to_string().strip_suffix("/Contents/Frameworks/Dray Browser.app").map(NSString::from_str));
++        outer.map_or(own, |outer| Retained::autorelease_ptr(outer).cast())
++    }
++    let Some(method) = NSBundle::class().instance_method(sel!(bundlePath)) else { return };
++    let _ = PATH.set(method.implementation());
++    // SAFETY: the same arguments and result: none, and an autoreleased string.
++    unsafe {
++        method.set_implementation(std::mem::transmute::<extern "C-unwind" fn(&AnyObject, Sel) -> *mut AnyObject, Imp>(path));
++    }
++}
++
+ #[link(name = "CoreFoundation", kind = "framework")]
+ unsafe extern "C" {
+     static kCFRunLoopDefaultMode: *const c_void;
+@@ -202,7 +270,7 @@ impl CookieKey {
+ /// This run's key, with what decided it.
+ pub struct KeyDecision {
+     pub key: CookieKey,
+-    /// A valid Developer ID build from Anomaly's team (`is_developer_id_signed`).
++    /// A valid Developer ID build from our team (`is_developer_id_signed`).
+     pub signed: bool,
+ }
+ 
+@@ -259,16 +327,16 @@ fn keychain_ready() -> bool {
+     }
+ }
+ 
+-/// A Developer ID Application signature from Anomaly's team: Apple's Developer ID intermediate
++/// A Developer ID Application signature from our team: Apple's Developer ID intermediate
+ /// (`1.2.840.113635.100.6.2.6`) and leaf (`1.2.840.113635.100.6.1.13`) marker extensions, and
+-/// team `5NZ4Q7NXJ4` (the shape `apps/desktop/update-requirement.txt` pins for the app), on the
+-/// engine's own bundle identifier (`scripts/package-release.sh`), so no other Anomaly binary
++/// team `7WYP3LRDL8` (the shape `apps/desktop/update-requirement.txt` pins for the app), on the
++/// engine's own bundle identifier (`scripts/package-release.sh`), so no other program of ours
+ /// passes for it.
+-const DEVELOPER_ID_REQUIREMENT: &str = "anchor apple generic and identifier \"co.anomaly.opencode.browser-engine\" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"5NZ4Q7NXJ4\"";
++const DEVELOPER_ID_REQUIREMENT: &str = "anchor apple generic and identifier \"com.yogesh.dray.browser-engine\" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"7WYP3LRDL8\"";
+ 
+-/// Whether the running engine is a valid Developer ID build signed by Anomaly's team
++/// Whether the running engine is a valid Developer ID build signed by our team
+ /// (`SecCodeCheckValidity` against [`DEVELOPER_ID_REQUIREMENT`]). Only such a build opens the real
+-/// Keychain item `"OpenCode Browser Safe Storage"`, whose access list names that signature. Ad-hoc,
++/// Keychain item `"Dray Browser Safe Storage"`, whose access list names that signature. Ad-hoc,
+ /// "Apple Development", other-team or self-signed builds, and a signed build whose signature no
+ /// longer validates, would make macOS ask the person for their password (`SecurityAgent`) or
+ /// re-ACL the item, so they stay on `--use-mock-keychain` (READER-9 #378 should-fix 1).
+diff --git a/packages/desktop/apps/browser-engine/src/main.rs b/packages/desktop/apps/browser-engine/src/main.rs
+index fe6d276..4908dab 100644
+--- a/packages/desktop/apps/browser-engine/src/main.rs
++++ b/packages/desktop/apps/browser-engine/src/main.rs
+@@ -4,6 +4,8 @@
+ #![cfg_attr(windows, windows_subsystem = "windows")]
+ 
+ fn main() {
++    #[cfg(target_os = "macos")]
++    opencode_browser_engine::mac_app::become_dray();
+     let code = opencode_browser_engine::run_browser(std::ptr::null_mut(), None);
+     if code != 0 {
+         std::process::exit(code);
 diff --git a/packages/desktop/apps/browser-engine/src/menu.rs b/packages/desktop/apps/browser-engine/src/menu.rs
 index 676d2d4..bcd714e 100644
 --- a/packages/desktop/apps/browser-engine/src/menu.rs
