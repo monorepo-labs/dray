@@ -18,7 +18,13 @@ impl Part for Rest {
             Place::Titlebar => return Some(tabs(app)),
             Place::SplitCards("idle", false) if app.prefs.bool("snap.split") == Some(true) => {
                 let card = Sheet::new(stand_in(app.look(), "A split card")).build(app.look());
-                return Some(row().grow(1.0).min_w(0.0).child(el().w(6.0)).child(card.grow(1.0)));
+                return Some(
+                    row()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .child(el().w(6.0).fill(app.look().frame_scrim()))
+                        .child(card.grow(1.0)),
+                );
             }
             Place::Page(Page::NewTask) => {
                 let box_ = col().w(640.0).h(120.0).radius(14.0).fill(app.look().c.composer);

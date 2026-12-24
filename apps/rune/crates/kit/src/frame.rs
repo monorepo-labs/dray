@@ -10,6 +10,16 @@ use ui_theme::shell::{EDGE, GAP, TITLEBAR};
 
 use crate::{Look, shadows};
 
+/// The room the window's buttons take from its right edge, plus a gap
+/// (`WindowControls.tsx`). `None` on a Mac, which draws its own on the left.
+pub const CONTROLS_TRAIL: Option<f32> = if cfg!(target_os = "macos") {
+    None
+} else if cfg!(target_os = "windows") {
+    Some(140.0)
+} else {
+    Some(108.0)
+};
+
 /// `--tab-r`: the lit tab's top corners and the flare at each foot.
 pub const TAB_RADIUS: f32 = 10.0;
 /// How far a tall sheet's contents sit below its top, to keep their place.
@@ -31,7 +41,7 @@ fn glide(tall: bool) -> Anim {
 /// side runs straight down into the sheet's. Fills its box, whose foot is the
 /// sheet's top; `fill` is a browser page's own colour.
 pub fn lit_tab(look: &Look, flares: [f32; 2], fill: Option<Color>) -> El {
-    let fill = fill.unwrap_or_else(|| look.sheet());
+    let fill = fill.unwrap_or_else(|| look.tab());
     let hairline = if look.dark { Color::WHITE } else { Color::BLACK };
     let (top, side, foot) = if look.dark {
         (0.18, 0.08, 0.0)
@@ -211,23 +221,25 @@ impl Sheet {
             .corners(corners)
             .clip_corners(corners)
             .fill(look.sheet())
-            .children(
-                self.backdrop
-                    .map(|b| el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).child(b)),
-            )
+            .children(self.backdrop.map(|b| {
+                el().key("backdrop")
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .child(b)
+            }))
             .child(
                 el().key("rise")
                     .w_full()
                     .animated_height(if self.tall { RISE } else { 0.0 }, glide(self.tall)),
             )
-            .child(row().w_full().grow(1.0).min_h(0.0).child(self.content));
+            .child(row().key("contents").w_full().grow(1.0).min_h(0.0).child(self.content));
         col()
             .min_w(0.0)
             .min_h(0.0)
             .frame_motion(Anim::INSTANT)
             .child_exit_motion(Anim::INSTANT)
+            .children(notches(look, corners))
             .children(edges(look, corners, raised, tabbed))
-            .child(content.frame_motion(Anim::INSTANT))
+            .child(content.key("card").frame_motion(Anim::INSTANT))
             .children(self.tab.map(|tab| {
                 let end = |at: Option<f32>| Some(at.unwrap_or(-1.0));
                 let flare = |at: Option<f32>| if at.is_some() { TAB_RADIUS } else { 0.0 };
@@ -240,12 +252,49 @@ impl Sheet {
     }
 }
 
+/// The frame's tint outside a sheet's round corners, which its fill leaves bare on glass.
+fn notches(look: &Look, corners: [f32; 4]) -> Vec<El> {
+    let scrim = look.frame_scrim();
+    let at = |i: usize| {
+        let (left, top) = (i == 0 || i == 3, i < 2);
+        let (r, edge) = (corners[i], |on: bool| on.then_some(0.0));
+        el().key(format!("notch/{i}"))
+            .pin(edge(left), edge(top), edge(!left), edge(!top))
+            .size(r, r)
+            .radial_gradient(
+                [if left { 1.0 } else { 0.0 }, if top { 1.0 } else { 0.0 }],
+                r,
+                [
+                    (0.0, scrim.alpha(0.0)),
+                    ((r - 0.5).max(0.0) / r, scrim.alpha(0.0)),
+                    (1.0, scrim),
+                ],
+            )
+    };
+    let round = (0..4).filter(|i| look.glass && corners[*i] > 0.0);
+    round.map(at).collect()
+}
+
 /// The ring round a sheet and the drops under it, in the order CSS lays them.
 fn edges(look: &Look, corners: [f32; 4], raised: [bool; 2], tabbed: bool) -> Vec<El> {
     let fit = |e: El| e.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).corners(corners);
     let ring = look.shadow("--sheet-ring");
     if ring.is_empty() {
-        return vec![shadows(fit(el()), look.shadow("--shadow-sheet")).fill(look.sheet())];
+        let ring = look.shadow("--shadow-sheet");
+        if look.sheet().a >= 1.0 {
+            return vec![shadows(fit(el()), ring).fill(look.sheet())];
+        }
+        // A sheet that can be seen through: its hairline as a border just outside it,
+        // since Rune cuts a shadow round one radius and these corners differ.
+        return ring
+            .into_iter()
+            .map(|s| {
+                let out = Some(-s.spread);
+                el().pin(out, out, out, out)
+                    .corners(corners.map(|r| r + r.min(s.spread)))
+                    .border(s.spread, s.color)
+            })
+            .collect();
     }
     // The lift, all round. It rises under a tab's join, to start there at full
     // strength, and nothing of it shows above the ring.
@@ -288,6 +337,34 @@ fn edges(look: &Look, corners: [f32; 4], raised: [bool; 2], tabbed: bool) -> Vec
         );
     layers.extend([glow, shadows(fit(el()), ring).fill(look.sheet())]);
     layers
+}
+
+/// The raised sheet of a page with no tabs, for a column that starts at the
+/// window's top and reaches its right edge (`AppShell`'s `tall`).
+///
+/// It rises behind the titlebar, its contents holding still. Where Dray draws
+/// the window's buttons it would run up under them, so there it stays down and
+/// wears one lit tab that stops short of them.
+pub fn tall_sheet(look: &Look, content: El) -> El {
+    let tab = CONTROLS_TRAIL.map(|trail| PageTab {
+        left: None,
+        right: Some(trail - 4.0 - EDGE),
+    });
+    col()
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .pt(if tab.is_none() { EDGE } else { TITLEBAR })
+        .pr(EDGE)
+        .pb(EDGE)
+        .child(
+            Sheet::new(content)
+                .tall(tab.is_none())
+                .page_tab(tab)
+                .build(look)
+                .w_full()
+                .grow(1.0),
+        )
 }
 
 /// A pane beside the main card, in a card of its own. Mounted while shut, so
@@ -369,13 +446,25 @@ impl AppShell {
             .key("main-sheet")
             .grow(self.share.0)
             .min_w(self.share.1);
+        // Under everything, so no sheet's ring is tinted. It shows on glass alone:
+        // elsewhere the window's own fill is the frame.
+        let scrim = |key: &'static str| el().key(key).fill(look.frame_scrim());
+        let between = shown.map(|p| {
+            let [near, far] = if p.left {
+                [Some(p.width), None]
+            } else {
+                [None, Some(p.width)]
+            };
+            scrim("scrim/gap").pin(near, Some(0.0), far, Some(0.0)).w(GAP)
+        });
         let mut panes = row()
             .w_full()
             .grow(1.0)
             .min_h(0.0)
             .frame_motion(Anim::INSTANT)
             .instant_entrances()
-            .child_exit_motion(Anim::INSTANT);
+            .child_exit_motion(Anim::INSTANT)
+            .children(between);
         let mut card = self.panel.map(|p| {
             let sheet = Sheet::new(p.content)
                 .tall(tall)
@@ -425,6 +514,19 @@ impl AppShell {
                     .grow(1.0)
                     .min_h(0.0)
                     .child_exit_motion(Anim::INSTANT)
+                    .frame_motion(Anim::INSTANT)
+                    .child(
+                        scrim("scrim/side")
+                            .pin(Some(0.0), Some(0.0), None, Some(0.0))
+                            .w(if open { sidebar } else { EDGE })
+                            .frame_motion(Anim::INSTANT),
+                    )
+                    .child(
+                        scrim("scrim/end")
+                            .pin(None, Some(0.0), Some(0.0), Some(0.0))
+                            .w(EDGE)
+                            .frame_motion(Anim::INSTANT),
+                    )
                     .child(side.h_full().frame_motion(Anim::INSTANT).instant_entrances())
                     .child(
                         col()
@@ -434,11 +536,17 @@ impl AppShell {
                             .pb(EDGE)
                             .frame_motion(Anim::INSTANT)
                             .child(
-                                el().key("strip")
+                                scrim("scrim/foot")
+                                    .pin(Some(0.0), None, Some(0.0), Some(0.0))
+                                    .h(EDGE)
+                                    .frame_motion(Anim::INSTANT),
+                            )
+                            .child(
+                                scrim("strip")
                                     .w_full()
                                     .animated_height(if tall { EDGE } else { TITLEBAR }, glide(tall)),
                             )
-                            .child(panes),
+                            .child(panes.key("panes")),
                     )
                     .child(el().w(EDGE)),
             )

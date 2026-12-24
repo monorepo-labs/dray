@@ -2,39 +2,19 @@
 //! right end, the tab row, the panel's toggle, and the window's own buttons
 //! (`App.tsx`'s header, `WindowControls.tsx`).
 
-use rune::{Anim, Color, Cursor, El, Icon, Side, Tx, el, row};
-use ui_base::icons::{dray, hero, lucide};
+use rune::{Anim, El, Icon, Side, Tx, el, row};
+use ui_base::icons::{dray, hero};
 use ui_base::kit::{Button, Size, Variant};
-use ui_base::{Action, App, Page, Place, Shortcut, fade, keycaps, shell::SIDEBAR_RAIL, shell::TITLEBAR};
-
-/// Lucide's `Copy`, mirrored: the front window sits low and left.
-static RESTORE: Icon = Icon::svg(
-    "window-restore",
-    r##"<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><g transform="matrix(-1 0 0 1 24 0)"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"></rect><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path></g></svg>"##,
-);
-
-const MAC: bool = cfg!(target_os = "macos");
-const WINDOWS: bool = cfg!(target_os = "windows");
+use ui_base::shell::{SIDEBAR_RAIL, TITLEBAR, TRAFFIC_LIGHTS};
+use ui_base::{Action, App, Place, Shortcut, keycaps, window_controls};
 
 /// `px-3`, and the row's gap.
 const PAD: f32 = 12.0;
 const GAP: f32 = 8.0;
-/// `--traffic-lights-w`.
-const TRAFFIC_LIGHTS: f32 = 78.0;
-
-/// What the window's buttons take from its right edge, one gap included, for a
-/// page's sheet to be notched round. `None` on a Mac, which draws its own.
-pub const TRAIL: Option<f32> = if MAC {
-    None
-} else if WINDOWS {
-    Some(3.0 * 44.0 + GAP)
-} else {
-    Some(3.0 * 28.0 + 2.0 * 2.0 + PAD + GAP)
-};
 
 /// Only a windowed Mac has traffic lights over the row to clear.
 fn lights(app: &App) -> bool {
-    MAC && !app.window.get().full_screen
+    cfg!(target_os = "macos") && !app.window.get().full_screen
 }
 
 /// What sits before the tab row with no sidebar under it: the padding, the
@@ -101,7 +81,7 @@ pub fn titlebar(app: &App, sidebar: Option<f32>, crumb: Option<El>) -> El {
     // Over the sidebar's right end, and gone with it. The rail draws its own gear.
     if let Some(width) = sidebar.filter(|w| *w > SIDEBAR_RAIL && crumb.is_none()) {
         let gear = tool("settings", "Settings", Shortcut::Settings, &hero::COG6_TOOTH, 16.0)
-            .on_press(|app: &mut App| app.nav.page = Page::Settings);
+            .on_press(|app: &mut App, tx: &mut Tx| app.act(Action::OpenSettings("servers"), tx));
         before = before.child(
             row()
                 .key("over-sidebar")
@@ -113,7 +93,9 @@ pub fn titlebar(app: &App, sidebar: Option<f32>, crumb: Option<El>) -> El {
         );
     }
 
-    let buttons = window_buttons(app, true);
+    // Windows' stand flush against the frame's edge.
+    let edge = if cfg!(target_os = "windows") { 0.0 } else { PAD };
+    let buttons = window_controls(app).map(|b| row().key("window-controls").h_full().pr(edge).child(b));
     let end = app.draw(Place::TitlebarEnd);
     row()
         .key("titlebar")
@@ -148,49 +130,4 @@ fn chrome_button(key: &str, name: &str, icon: &'static Icon, size: f32) -> Butto
         .variant(Variant::Ghost)
         .size(Size::IconSm)
         .muted()
-}
-
-/// Minimize, maximize and close, which Dray draws everywhere but on a Mac.
-/// Windows' sit flat against the frame, flush to its edge; Linux keeps small
-/// round ones.
-pub fn window_buttons(app: &App, padded: bool) -> Option<El> {
-    if MAC {
-        return None;
-    }
-    let look = app.look();
-    let dress = |button: Button| {
-        let button = button.build(look);
-        if WINDOWS {
-            button
-                .size(44.0, TITLEBAR)
-                .radius(0.0)
-                .hover_fill(fade(look.c.foreground, 0.1))
-        } else {
-            button
-        }
-    };
-    let button = |key: &str, name: &str, icon, size| dress(chrome_button(key, name, icon, size));
-    let (name, glyph) = if app.window.get().maximized {
-        ("Restore", &RESTORE)
-    } else {
-        ("Maximize", &lucide::SQUARE)
-    };
-    let close = chrome_button("window/close", "Close", &lucide::X, 16.0);
-    let close = dress(if WINDOWS { close.hover_ink(Color::WHITE) } else { close })
-        .on_press(|app: &mut App, tx: &mut Tx| app.act(Action::CloseWindow, tx));
-    let buttons = row()
-        .key("window-buttons")
-        .h(TITLEBAR)
-        .items_center()
-        .cursor(Cursor::Default)
-        .child(
-            button("window/minimize", "Minimize", &lucide::MINUS, 16.0)
-                .on_press(|_: &mut App, tx: &mut Tx| tx.minimize()),
-        )
-        .child(button("window/maximize", name, glyph, 14.0).on_press(|_: &mut App, tx: &mut Tx| tx.toggle_maximized()));
-    Some(if WINDOWS {
-        buttons.child(close.hover_fill(Color::srgb(0xe81123)))
-    } else {
-        buttons.gap(2.0).pr(if padded { PAD } else { 0.0 }).child(close)
-    })
 }

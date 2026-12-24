@@ -1,5 +1,7 @@
-use rune::Tx;
-use ui_base::fixture;
+use std::cell::Cell;
+
+use rune::{Key, KeyEvent, Mods, Runtime, TextEdit, Tx, text_input};
+use ui_base::{Action, fixture, offscreen, type_};
 
 use super::*;
 
@@ -16,7 +18,7 @@ fn resize(app: &mut App, width: f32) {
     facts.size = (width, 800.0);
     facts.reduced_motion = true;
     app.window.set(facts);
-    size_panes(app, 0.0, &mut Tx::default());
+    size_panes(app, &mut Tx::default());
 }
 
 fn width(app: &App) -> f32 {
@@ -71,45 +73,246 @@ fn the_tab_row_starts_at_the_sheet_or_after_the_toggle() {
     assert_eq!(titlebar::row_start(&app, Some(240.0), true), lead);
 }
 
-/// The panel's width on each of the first frames after `to`, with motion on.
-fn frames(app: &mut App, to: Page) -> Vec<f32> {
-    app.nav.page = to;
-    let mut facts = app.window.get();
-    facts.reduced_motion = false;
-    app.window.set(facts);
-    (1..5)
-        .map(|n| {
-            app.tick(n as f64 / 60.0, &mut Tx::default());
-            width(app)
+thread_local! {
+    static PANELS: Cell<usize> = const { Cell::new(0) };
+}
+
+struct Search(TextEdit);
+
+impl Default for Search {
+    fn default() -> Search {
+        Search(TextEdit::new("a word"))
+    }
+}
+
+/// The other parts, as lists long enough to scroll.
+struct Rest;
+
+impl Part for Rest {
+    fn id(&self) -> &'static str {
+        "rest"
+    }
+
+    fn init(&self, app: &mut App) {
+        app.part_mut::<Search>();
+    }
+
+    fn draw(&self, place: Place, app: &App) -> Option<El> {
+        let key = match place {
+            Place::Page(Page::NewTask) => return Some(el().key("new-task").w_full().h(120.0)),
+            Place::Page(page) => format!("{page:?}"),
+            Place::View(view, id) => format!("{view:?} {id}"),
+            Place::Composer(id) => return Some(el().key(format!("composer {id:?}")).w_full().h(100.0)),
+            Place::PagePanel(Page::Issues) => {
+                PANELS.set(PANELS.get() + 1);
+                return Some(el().key("issue").w_full().h(40.0));
+            }
+            Place::Sidebar => {
+                // A field: it takes the arrows, as the sidebar's search does.
+                let field = text_input(&app.part::<Search>().unwrap().0, type_::UI);
+                return Some(
+                    field
+                        .key("search")
+                        .h(24.0)
+                        .on_edit(|app: &mut App| &mut app.part_mut::<Search>().0),
+                );
+            }
+            _ => return None,
+        };
+        let rows = (0..100).map(|i| el().key(format!("row/{i}")).h(40.0));
+        let list = col().key(key).w_full().h_full().min_h(0.0);
+        Some(list.scroll(ScrollSpec::default()).children(rows))
+    }
+}
+
+/// The whole window at rest, polled as the real one is.
+fn window() -> Runtime<App> {
+    let mut app = App::with_parts(&[&Shell, &Rest]);
+    fixture::world(&mut app);
+    app.answers(&[
+        ("get_session_by_id", ui_base::json!(null)),
+        ("mark_session_read", ui_base::json!(null)),
+    ]);
+    app.open("idle");
+    let mut rt = offscreen(app);
+    rt.poll = Some(|app, _, tx| app.tick(tx));
+    settle(&mut rt);
+    rt
+}
+
+fn settle(rt: &mut Runtime<App>) {
+    for _ in 0..90 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn act(rt: &mut Runtime<App>, action: Action) {
+    rt.update(|app, tx| app.act(action, tx));
+    settle(rt);
+}
+
+/// Whether the element with this key has any room on screen.
+fn shown(rt: &Runtime<App>, key: &str) -> bool {
+    let all = rt.elements();
+    all.iter().any(|e| e.key.as_deref() == Some(key) && e.rect[3] > 0.0)
+}
+
+fn scrolled(rt: &Runtime<App>, key: &str) -> f64 {
+    rt.scroll_offset_f64(key).map_or(0.0, |(_, y)| y)
+}
+
+#[test]
+fn a_view_and_a_page_keep_their_place_while_another_is_up() {
+    let mut rt = window();
+    act(&mut rt, Action::Show(View::Files));
+    rt.wheel(600.0, 400.0, -300.0);
+    settle(&mut rt);
+    let at = scrolled(&rt, "Files idle");
+    assert_ne!(at, 0.0, "it scrolled");
+    let away = [
+        Action::Show(View::Chat),
+        Action::Go(Page::Issues),
+        Action::Go(Page::NewBot),
+        Action::OpenSettings("servers"),
+    ];
+    for action in away {
+        let name = format!("{action:?}");
+        act(&mut rt, action);
+        rt.update(|app, _| (app.nav.page, app.nav.view, app.nav.settings) = (Page::Task, View::Files, None));
+        settle(&mut rt);
+        assert_eq!(scrolled(&rt, "Files idle"), at, "{name}");
+    }
+    act(&mut rt, Action::Go(Page::Issues));
+    rt.wheel(600.0, 400.0, -300.0);
+    settle(&mut rt);
+    let at = scrolled(&rt, "Issues");
+    assert_ne!(at, 0.0);
+    act(&mut rt, Action::Open("idle".into()));
+    assert!(!shown(&rt, "Issues"), "hidden, though it is still there");
+    act(&mut rt, Action::Go(Page::Issues));
+    assert_eq!(scrolled(&rt, "Issues"), at);
+}
+
+#[test]
+fn another_task_starts_with_none_of_the_last_ones_views() {
+    let mut rt = window();
+    act(&mut rt, Action::Show(View::Files));
+    act(&mut rt, Action::Open("done".into()));
+    assert_eq!(rt.state.part::<State>().unwrap().views, [View::Chat]);
+}
+
+#[test]
+fn the_new_task_has_a_view_of_its_own() {
+    let mut rt = window();
+    act(&mut rt, Action::Show(View::Files));
+    act(&mut rt, Action::Go(Page::NewTask));
+    assert!(shown(&rt, "new-task"), "its composer, not Files");
+    act(&mut rt, Action::Show(View::Browser));
+    assert!(!shown(&rt, "new-task"));
+    assert!(shown(&rt, "Browser new-task"));
+    // It stays lit there, and only there.
+    act(&mut rt, Action::Open("idle".into()));
+    assert_ne!(rt.state.nav.view, View::Browser);
+    act(&mut rt, Action::Go(Page::NewTask));
+    assert!(shown(&rt, "Browser new-task"));
+    act(&mut rt, Action::Show(View::Chat));
+    assert!(shown(&rt, "new-task"));
+}
+
+#[test]
+fn a_pages_panel_is_drawn_once_a_frame() {
+    let mut rt = window();
+    act(&mut rt, Action::Go(Page::Issues));
+    assert!(shown(&rt, "issue"));
+    let drawn = |rt: &mut Runtime<App>| {
+        PANELS.set(0);
+        rt.update(|app, _| app.now += 1);
+        rt.frame(1.0 / 60.0);
+        PANELS.get()
+    };
+    assert_eq!(drawn(&mut rt), 1);
+    // The panel is on screen, so its edge answers to the sidebar's.
+    assert_eq!(width(&rt.state), 512.0);
+}
+
+#[test]
+fn a_press_on_an_edge_leaves_the_keyboard_where_it_was() {
+    let mut rt = window();
+    let focused = |rt: &Runtime<App>| rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+    rt.update(|_, tx| tx.focus("search", true));
+    settle(&mut rt);
+    assert_eq!(focused(&rt).as_deref(), Some("search"));
+    let edge = rt.state.sidebar_width().unwrap();
+    rt.pointer_move(edge, 400.0);
+    rt.pointer_down(edge, 400.0);
+    rt.pointer_move(edge + 90.0, 400.0);
+    settle(&mut rt);
+    rt.pointer_up(edge + 90.0, 400.0);
+    settle(&mut rt);
+    assert_eq!(rt.state.sidebar_width(), Some(edge + 90.0), "it dragged");
+    assert_eq!(focused(&rt).as_deref(), Some("search"));
+    rt.key(KeyEvent {
+        key: Key::Right,
+        mods: Mods::default(),
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.sidebar_width(), Some(edge + 90.0), "an arrow is the field's");
+}
+
+#[test]
+fn an_open_search_opens_the_rail_out() {
+    let mut rt = window();
+    rt.update(|app, _| {
+        app.prefs.set(SIDEBAR_WIDTH, 56.0);
+        app.panes = ui_base::Panes::default();
+    });
+    settle(&mut rt);
+    assert!(rt.state.rail());
+    for (on, width) in [(true, 240.0), (false, 56.0)] {
+        rt.update(|app, _| app.unfolded = on);
+        settle(&mut rt);
+        assert_eq!(rt.state.sidebar_width(), Some(width));
+    }
+}
+
+/// The panel's width on each of the first frames after `to`.
+fn frames(rt: &mut Runtime<App>, to: Page) -> Vec<f32> {
+    rt.update(|app, _| app.nav.page = to);
+    (0..4)
+        .map(|_| {
+            rt.frame(1.0 / 60.0);
+            width(&rt.state)
         })
         .collect()
 }
 
 #[test]
 fn a_task_come_back_to_has_its_own_panel_width_at_once() {
-    let mut app = app();
-    app.prefs.set("ade.rightPanelWidth.idle", 460.0);
-    app.nav.panel = Some(Default::default());
-    app.open("idle");
-    assert_eq!(frames(&mut app, Page::Task), [460.0; 4]);
+    let mut rt = window();
+    rt.update(|app, _| {
+        app.prefs.set("ade.rightPanelWidth.done", 460.0);
+        app.nav.panel = Some(Default::default());
+    });
+    act(&mut rt, Action::Open("done".into()));
+    assert_eq!(frames(&mut rt, Page::Task), [460.0; 4]);
     for away in [Page::Settings, Page::NewBot, Page::NewTask] {
-        frames(&mut app, away);
-        assert_eq!(frames(&mut app, Page::Task), [460.0; 4], "from {away:?}");
+        frames(&mut rt, away);
+        assert_eq!(frames(&mut rt, Page::Task), [460.0; 4], "from {away:?}");
     }
     // The issues page keeps a panel of its own, so its width runs to the task's.
-    frames(&mut app, Page::Issues);
-    assert!(frames(&mut app, Page::Task)[0] > 460.0);
+    frames(&mut rt, Page::Issues);
+    assert!(frames(&mut rt, Page::Task)[0] > 460.0);
 }
 
 #[test]
 fn settings_and_new_bot_lie_over_the_page_they_opened_on() {
     let mut app = app();
     app.open("idle");
-    app.tick(0.0, &mut Tx::default());
+    app.tick(&mut Tx::default());
     app.nav.page = Page::Settings;
-    app.tick(0.1, &mut Tx::default());
+    app.tick(&mut Tx::default());
     app.nav.page = Page::NewBot;
-    app.tick(0.2, &mut Tx::default());
+    app.tick(&mut Tx::default());
     assert_eq!(app.nav.main(), Page::Task);
     assert_eq!(task(&app), Some("idle"));
 }

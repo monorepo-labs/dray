@@ -228,6 +228,17 @@ impl Resizable {
         }
     }
 
+    /// [`shown`](Self::shown), or what `prefs` keep for it where nothing has ticked it yet.
+    pub fn drawn(&self, prefs: &Prefs, key: &str, widen: bool) -> f32 {
+        if self.last.is_some() {
+            return self.shown();
+        }
+        let mut pane = self.clone();
+        pane.read(prefs, key);
+        pane.widen = widen;
+        pane.width()
+    }
+
     /// The snap a running spring is making.
     pub fn snap(&self) -> Option<Snap> {
         self.spring.map(|s| s.snap)
@@ -295,11 +306,12 @@ impl Resizable {
         self.spring.is_some()
     }
 
-    /// The pointer took the handle.
     /// Off the screen for good: what it draws next starts where it is, with no spring.
     fn unmount(&mut self) {
         (self.last, self.spring, self.press, self.drag) = (None, None, None, None);
     }
+
+    /// The pointer took the handle.
     pub fn press(&mut self) {
         self.press = Some(Press {
             width: self.width(),
@@ -390,6 +402,8 @@ pub fn handle(app: &App, pane: &Resizable, get: fn(&mut App) -> &mut Resizable) 
             pane.bounds.1.into(),
         )
         .focusable(true)
+        // A drag leaves the keyboard where it was. Tab still reaches the handle.
+        .preserve_focus_on_press(true)
         .no_focus_ring()
         .focus_fill(app.look().c.ring)
         .on_drag(move |app: &mut App, drag, tx| match drag.phase {
@@ -398,7 +412,11 @@ pub fn handle(app: &App, pane: &Resizable, get: fn(&mut App) -> &mut Resizable) 
                 // Everywhere until the release: the pointer outruns the strip.
                 tx.set_cursor(Some(Cursor::ResizeColumn));
             }
-            Phase::Move => get(app).pull(drag.dx),
+            Phase::Move => {
+                get(app).pull(drag.dx);
+                // Leaving the window drops it.
+                tx.set_cursor(Some(Cursor::ResizeColumn));
+            }
             Phase::Up => {
                 tx.set_cursor(None);
                 let width = get(app).release();
