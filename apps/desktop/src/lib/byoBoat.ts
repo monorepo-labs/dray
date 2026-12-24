@@ -129,11 +129,20 @@ async function accountsOn(server: ServerId): Promise<{ id: SandboxId; provider: 
 
 /// Finds every connected account again, after a connect, a remove or a
 /// server coming up. Where two servers hold one id, the one Settings keeps
-/// it on wins, else the first asked. Callers while one runs share it.
+/// it on wins, else the first asked. Callers while one runs share the one after
+/// it, since it may have asked before the change they came for.
 let finding: Promise<ConnectedSandbox[]> | null = null;
+let following: Promise<ConnectedSandbox[]> | null = null;
 
 export function refreshSandboxes(): Promise<ConnectedSandbox[]> {
-  finding ??= findSandboxes().finally(() => (finding = null));
+  if (finding) {
+    const again = () => {
+      following = null;
+      return refreshSandboxes();
+    };
+    return (following ??= finding.then(again, again));
+  }
+  finding = findSandboxes().finally(() => (finding = null));
   return finding;
 }
 
