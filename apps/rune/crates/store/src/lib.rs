@@ -45,7 +45,7 @@ pub use chat::{Chat, Load, Preview, Retry, Streaming};
 pub use effect::{Effect, Errand, GiveBack, Prompt, Ran};
 pub use files::OpenFiles;
 pub use lost::{StartFrom, Started, unreached, words_of};
-pub use picks::{ComposerPrefs, Control, Controls, Pick};
+pub use picks::{ComposerPrefs, Control, Controls, PREFS_KEY, Pick, STANCES, offers_fast};
 pub use provisional::is_provisional;
 pub use questions::{OpenQuestion, Questions, card_questions};
 pub use seen::Looking;
@@ -91,6 +91,8 @@ pub struct Store {
     pub previews: HashMap<String, BotPreview>,
     /// `None` until the first answer, when nothing is known to be missing.
     pub agents: Option<Vec<Agent>>,
+    /// The same, of each other server.
+    pub(crate) other_agents: HashMap<String, Vec<Agent>>,
     /// An agent picked for a session's next message, where it is not the session's own.
     pub picked: HashMap<String, Harness>,
     /// Whether the first list has landed, so an empty one can say so.
@@ -482,10 +484,44 @@ impl Store {
         self.land_agents_of(LOCAL, reply);
     }
 
+    /// The agents on `server`. `None` until it has answered, when nothing is
+    /// known to be missing.
+    pub fn agents_on(&self, server: &str) -> Option<&[Agent]> {
+        match server {
+            LOCAL => self.agents.as_deref(),
+            _ => self.other_agents.get(server).map(Vec::as_slice),
+        }
+    }
+
+    /// Whether a turn may be running on `harness` on this machine. A running
+    /// session with no row could be on any agent, so it counts, which delays an
+    /// update and never breaks a turn.
+    pub fn turn_running_on(&self, harness: Harness) -> bool {
+        self.statuses.iter().any(|(id, status)| {
+            let on = self.session(id).is_none_or(|item| item.harness == harness);
+            *status == SessionStatus::InProgress && self.server_of(id) == LOCAL && on
+        })
+    }
+
+    /// The servers that have said which agents they have.
+    pub fn agent_servers(&self) -> impl Iterator<Item = &str> {
+        let here = self.agents.is_some().then_some(LOCAL);
+        here.into_iter().chain(self.other_agents.keys().map(String::as_str))
+    }
+
+    /// Asks `server` for its agents again, keeping the last answer until then.
+    pub fn read_agents(&mut self, server: &str) {
+        self.read_from(server, Read::Agents);
+    }
+
     fn land_agents_of(&mut self, server: &str, reply: Value) {
         self.note_acp_agents(server, &reply);
-        if server == LOCAL {
-            self.agents = read("the agents", reply).or(self.agents.take());
+        let Some(agents) = read("the agents", reply) else {
+            return;
+        };
+        match server {
+            LOCAL => self.agents = Some(agents),
+            _ => drop(self.other_agents.insert(server.into(), agents)),
         }
     }
 
@@ -632,6 +668,31 @@ mod tests {
     /// The call for this list, among everything a reconnect asks.
     fn asked(store: &mut Store, cmd: &str) -> Asked {
         Asked::all(store).into_iter().find(|a| a.cmd == cmd).expect(cmd)
+    }
+
+    /// `agentUpdates.test.ts`'s `turnRunningOn`.
+    #[test]
+    fn a_turn_holds_its_own_agents_update() {
+        use Harness::{Fx, Pi};
+        let said = |rows: &[(&str, &str, &str)], status: &str| {
+            let mut store = Store::default();
+            let row = |(id, harness, _): &(&str, &str, &str)| session_json(id, id, AT, json!({ "harness": harness }));
+            store.land_sessions(rows.iter().filter(|r| !r.1.is_empty()).map(row).collect());
+            for (id, _, server) in rows {
+                store.servers.note(id, server);
+                let id = json!({ "sessionId": id, "status": status });
+                store.event_from(server, "session_status", &id);
+            }
+            store
+        };
+        let running = |rows: &[(&str, &str, &str)]| said(rows, "in_progress");
+        let own = running(&[("a", "pi", LOCAL)]);
+        assert!(own.turn_running_on(Pi) && !own.turn_running_on(Fx));
+        assert!(!said(&[("a", "pi", LOCAL)], "completed").turn_running_on(Pi));
+        let unlisted = running(&[("gone", "", LOCAL)]);
+        assert!(unlisted.turn_running_on(Pi) && unlisted.turn_running_on(Fx));
+        let far = running(&[("a", "pi", "vps"), ("gone", "", "vps")]);
+        assert!(!far.turn_running_on(Pi), "on another machine, row or no row");
     }
 
     #[test]
