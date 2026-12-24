@@ -401,7 +401,7 @@ Files: `components/ChatInput.tsx` `components/composer/SendButton.tsx` `componen
 
 `parts/attachments` · needs `pictures` `editor` · [cases](port/composer.md) · 657 lines
 
-Attaching by picker, paste and drop, the tray, uploads to another machine.
+Attaching by picker, paste and drop, the tray, uploads to another machine. The composer draws `Place::Attachments` over its text and `Place::DropToAttach` over its card. What it and the transcript call (pick, paste, upload, wait, sent files) is `crates/attachments`.
 
 Files: `components/composer/AttachmentTray.tsx` `hooks/useAttachments.ts` `hooks/useSentFiles.ts` `lib/sentFiles.ts` `lib/attachPick.ts` `lib/filePicker.ts` `lib/uploads.ts`
 
