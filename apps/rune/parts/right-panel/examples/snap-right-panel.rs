@@ -131,11 +131,11 @@ fn open(app: &mut App, id: &'static str, payloads: Vec<Value>, older: Option<u64
         ),
     ]);
     app.open(id);
-    part_right_panel::RightPanel.tick(app, &mut Tx::default());
+    part_right_panel::RightPanel.frame(0.0, app, &mut Tx::default());
     if let Some(tab) = tab {
         app.act(Action::Panel(Some(tab)), &mut Tx::default());
     }
-    part_right_panel::RightPanel.tick(app, &mut Tx::default());
+    part_right_panel::RightPanel.frame(0.0, app, &mut Tx::default());
     // The pictures are read on another thread, which a snapshot's one frame outruns.
     std::thread::sleep(std::time::Duration::from_millis(400));
     app.stage((512.0, 640.0), sheet);
@@ -160,7 +160,7 @@ fn ask_plan(app: &mut App, id: &str, plan: &str) {
     let ask = json!({ "type": "permission_requested", "requestId": "p", "toolUseId": "p",
         "toolName": "ExitPlanMode", "input": { "plan": plan }, "options": [] });
     app.store.event("agent_event", &event_json(id, "plan", 90, ask));
-    part_right_panel::RightPanel.tick(app, &mut Tx::default());
+    part_right_panel::RightPanel.frame(0.0, app, &mut Tx::default());
 }
 
 /// The titlebar's end over a task whose branch carries `mark`.

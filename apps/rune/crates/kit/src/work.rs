@@ -88,8 +88,9 @@ pub fn todo_list(look: &Look, todos: &[Todo], live: bool) -> El {
         .children(todos.iter().enumerate().map(line))
 }
 
-/// `RefreshButton`: reads again what its pane shows. `caps` is its shortcut.
-pub fn refresh_button(look: &Look, key: &str, loading: bool, caps: Vec<String>) -> El {
+/// `RefreshButton`: reads again what its pane shows. Its tooltip is the caller's,
+/// which knows the shortcut.
+pub fn refresh_button(look: &Look, key: &str, loading: bool) -> El {
     let ink = look.c.muted_foreground;
     let glyph = icon(&lucide::REFRESH_CW, 12.0).color(fade(ink, 0.6)).group_color(ink);
     let glyph = if loading {
@@ -103,7 +104,19 @@ pub fn refresh_button(look: &Look, key: &str, loading: bool, caps: Vec<String>) 
         .size(Size::IconSm)
         .trailing(glyph)
         .build(look)
-        .help("Refresh")
-        .help_keys(caps)
-        .help_side(rune::Side::Left)
+}
+
+/// The 12px chevron after a line that folds: there on hover, and turned down
+/// for as long as it is open. Wants a `hover_group` above it.
+pub fn fold_chevron(look: &Look, open: bool) -> El {
+    let (turn, rest) = if open {
+        (std::f32::consts::FRAC_PI_2, 1.0)
+    } else {
+        (0.0, 0.0)
+    };
+    icon(&lucide::CHEVRON_RIGHT, 12.0)
+        .color(look.c.muted_foreground)
+        .animated_changes()
+        .rotate(turn)
+        .group_opacity(rest, 1.0)
 }

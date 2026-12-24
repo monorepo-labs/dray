@@ -33,8 +33,6 @@ struct State {
     /// Set once the window's first frame is up.
     window: Rc<OnceCell<WindowHandle>>,
     quit_asked: bool,
-    /// Banner clicks so far.
-    clicks: u64,
     attention: usize,
     place: place::Placed,
     viewing: viewing::Viewing,
@@ -136,7 +134,7 @@ impl Part for Desktop {
         viewing::watch(place::restore(host, app), app)
     }
 
-    fn tick(&self, app: &mut App, _: &mut Tx) -> bool {
+    fn frame(&self, _: f64, app: &mut App, _: &mut Tx) -> bool {
         attention::count(app);
         viewing::show(app);
         false
@@ -148,14 +146,6 @@ impl Part for Desktop {
 
     fn focus(&self, on: bool, app: &mut App, tx: &mut Tx) {
         focused(app, on, tx);
-    }
-
-    fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {
-        if name == "notification_activated"
-            && let Some(id) = payload.as_str()
-        {
-            banner::activated(app, id, tx);
-        }
     }
 
     /// The React app's menu has no Close, so ⌘W never shuts its window. Rune's

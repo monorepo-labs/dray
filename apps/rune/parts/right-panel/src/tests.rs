@@ -117,6 +117,47 @@ fn an_open_pull_request_leads_until_the_reader_picks() {
     assert_eq!(app.nav.panel, Some(PanelTab::Pull));
 }
 
+/// The Issue tab, as the part that draws it answers for it.
+struct Issue;
+
+impl Part for Issue {
+    fn id(&self) -> &'static str {
+        "issue-panel"
+    }
+
+    fn panel_tab(&self, tab: PanelTab, _: &str, _: &App) -> Option<ui_base::TabFacts> {
+        (tab == PanelTab::Issue).then(Default::default)
+    }
+
+    fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
+        if let Action::ShowIssue { issue, .. } = action {
+            app.part_mut::<Vec<String>>().push(issue.identifier.clone());
+        }
+        false
+    }
+}
+
+#[test]
+fn an_issue_shown_opens_its_tab_and_reaches_the_part_that_draws_it() {
+    let mut app = App::with_parts(&[&RightPanel, &Issue]);
+    fixture::world(&mut app);
+    open(&mut app, "idle", &[], None);
+    let issue = serde_json::from_value(
+        json!({ "tracker": "github", "id": "1", "identifier": "o/r#1", "title": "One",
+        "url": "https://github.com/o/r/issues/1" }),
+    );
+    let session = "idle".to_string();
+    act(
+        &mut app,
+        Action::ShowIssue {
+            session,
+            issue: issue.unwrap(),
+        },
+    );
+    assert_eq!(app.nav.panel, Some(PanelTab::Issue));
+    assert_eq!(app.part::<Vec<String>>().unwrap(), &["o/r#1"]);
+}
+
 #[test]
 fn a_bots_chat_has_tasks_in_place_of_its_changes() {
     let mut app = app();

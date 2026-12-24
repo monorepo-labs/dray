@@ -6,18 +6,23 @@
 //! caller chains its own `.on_press(…)`. Anything floating is pushed onto the
 //! window's layer, so it is never clipped by what it hangs off.
 
+mod alert;
 mod brand;
 mod bullets;
 mod button;
 mod chip;
 mod confetti;
+mod copied;
 mod dialog;
+mod escape;
 mod field;
 mod frame;
+mod keys;
 mod list;
 mod menu;
 mod pick;
 mod picker;
+mod question_glyph;
 mod radio;
 mod rail;
 mod reorder;
@@ -26,34 +31,43 @@ mod shimmer;
 mod swipe;
 mod tabs;
 mod tick;
+mod tooltip;
 mod typing;
 mod work;
 
+pub use alert::{Alert, alert};
 pub use brand::{brand_cards, brand_heading, brand_indent, brand_tiles};
 pub use bullets::continue_list;
 pub use button::{Button, Size, Variant};
 pub use chip::{ChipTask, opens_menu, task_chip, task_chip_menu};
 pub use confetti::{Paper, burst_confetti, confetti_layer};
-pub use dialog::Dialog;
-pub use field::{FOLD, FieldState, input, input_box, kbd, kbd_group, spinner, switch};
+pub use copied::Copied;
+pub use dialog::{Dialog, in_dialog};
+pub use escape::cancels_window;
+pub use field::{FieldState, Input, input, input_box, spinner, switch, switch_disabled};
 pub use frame::{CONTROLS_TRAIL, tall_sheet};
-pub use list::{Folds, ListGroup, divider, empty, fold_heading, group_header, list_row, section_heading};
+pub use keys::{Caps, digit_caps, fold, kbd, shortcut_keys};
+pub use list::{
+    Folds, ListGroup, divider, empty, fold_heading, group_header, group_header_marked, list_row, section_heading,
+};
 pub use menu::{At, Entry, Item, Menu, menu_trigger, menus_close_on_blur};
 pub use pick::{PickOption, Repo, RepoMenu, pick_target, pick_target_menu};
 pub use picker::{Picker, PickerGroup, PickerRow, dotted, step};
+pub use question_glyph::question_glyph;
 pub use radio::segmented_radio;
 pub use rail::{rail_pop, rail_trigger};
 pub use reorder::{Axis, Drags, Move, Reorder};
 pub use search::{Debounced, SEARCH_DEBOUNCE, debounce, page_search, select_page_search};
 pub use shimmer::shimmer;
 pub use swipe::{HAS_SWIPE, Swipe};
-pub use tabs::{pill_segmented, segmented, tab_button};
+pub use tabs::{Segment, icon_toggle, pill_segmented, segmented, tab_button};
 pub use tick::swipe_tick;
+pub use tooltip::{Tip, Tips, truncated};
 pub use typing::{RENEW, Typing};
-pub use work::{refresh_button, todo_list};
+pub use work::{fold_chevron, refresh_button, todo_list};
 
 use list::TABULAR;
-use rune::{Color, Curve, Easing, El, HelpLook, Side, el};
+use rune::{Color, Curve, Easing, El, HelpLook, Side, Spring, SpringPair, el};
 pub use rune_kit_core::headless;
 use ui_theme::{Theme, fade, radius, type_};
 
@@ -78,9 +92,15 @@ pub(crate) fn popover_surface(look: &Look, surface: El) -> El {
     }
 }
 
-/// What `transition-colors` and `transition-transform` run on.
+/// Tailwind's `transition-*`: 150ms on its own curve.
+pub const TRANSITION: Curve = Curve::tween(0.15, Easing::cubic(0.4, 0.0, 0.2, 1.0));
+
+/// The same 150ms, for what comes and goes: Rune enters and leaves on springs alone.
+pub const ANIMATE: SpringPair = SpringPair::new(Spring::new(0.15, 0.0), Spring::new(0.15, 0.0));
+
+/// [`TRANSITION`], where a `const fn` reads better.
 pub(crate) const fn css_transition() -> Curve {
-    Curve::tween(0.15, Easing::cubic(0.4, 0.0, 0.2, 1.0))
+    TRANSITION
 }
 
 /// The 3px ring a focused control wears, at half the ring colour.
@@ -88,22 +108,34 @@ pub fn focus_ring(look: &Look, e: El) -> El {
     e.focus_ring(3.0, 0.0, fade(look.c.ring, 0.5))
 }
 
-/// Tooltips as `tooltip.tsx` draws them. Set on a control with `El::help`.
+/// What a control with no focus style of its own wears: the browser's outline,
+/// 2px astride its edge, in half the ring colour.
+pub fn outline(look: &Look, e: El) -> El {
+    e.focus_ring(2.0, -1.0, fade(look.c.ring, 0.5))
+}
+
+/// Tooltips as `tooltip.tsx` draws them, for `El::help`: words alone, or a name
+/// its row cut short. One with keycaps is a [`Tip`], whose padding differs.
 pub fn help_look(look: &Look) -> HelpLook {
     HelpLook::system(look.dark)
         .fill(look.c.popover)
         .ink(look.var("--popover-foreground"))
         .ring(1.0, look.c.border)
         .radius(radius::MD)
-        .padding(12.0, 6.0)
+        // The ring is inside both, where CSS lays its border outside.
+        .padding(13.0, 7.0)
         .font(type_::XS)
-        .max_width(Some(320.0))
+        // The words' width, not the box's.
+        .max_width(Some(320.0 - 26.0))
         .gap(6.0)
         .delay(0.0)
         .on_focus(true)
         .shadows(SHADOW_XS)
         .keycaps(look.c.muted, look.c.muted_foreground, type_::medium(type_::XS), false)
         .keycap_shape(20.0, 4.0, radius::SM, 4.0, 6.0)
+        .keycap_icon(keys::arrow)
+        .keycap_icon_size(12.0)
+        .fade(0.15, 0.15, 0.95)
         .side(Side::Top)
 }
 
@@ -126,11 +158,17 @@ const fn drop(y: f32, blur: f32, spread: f32, alpha: f32) -> rune::Shadow {
 /// Tailwind's own, for the few places React names them rather than a token.
 pub const SHADOW_2XS: [rune::Shadow; 1] = [drop(1.0, 0.0, 0.0, 0.05)];
 pub const SHADOW_XS: [rune::Shadow; 1] = [drop(1.0, 2.0, 0.0, 0.05)];
+pub const SHADOW_SM: [rune::Shadow; 2] = [drop(1.0, 3.0, 0.0, 0.1), drop(1.0, 2.0, -1.0, 0.1)];
 pub const SHADOW_MD: [rune::Shadow; 2] = [drop(4.0, 6.0, -1.0, 0.1), drop(2.0, 4.0, -2.0, 0.1)];
 pub const SHADOW_LG: [rune::Shadow; 2] = [drop(10.0, 15.0, -3.0, 0.1), drop(4.0, 6.0, -4.0, 0.1)];
 
-/// `animate-in` and `animate-out`: 150ms each way.
-pub const ANIMATE: rune::SpringPair = rune::SpringPair::new(rune::Spring::new(0.15, 0.0), rune::Spring::new(0.15, 0.0));
+/// A tooltip of keycaps and no words, for a control whose label already says
+/// what it does. None at all for a shortcut the reader unbound.
+pub fn help_only_keys(e: El, caps: &[String]) -> El {
+    // `help_keys` adds caps to words alone, so they go in as Rune stores them.
+    let text: String = caps.iter().flat_map(|cap| ["\u{1f}", cap]).collect();
+    if text.is_empty() { e } else { e.help(text) }
+}
 
 /// A CSS `box-shadow` list, as [`Look::shadow`] answers one.
 pub fn shadows(e: El, layers: impl IntoIterator<Item = rune::Shadow>) -> El {

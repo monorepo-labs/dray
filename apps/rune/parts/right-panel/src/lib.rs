@@ -96,6 +96,12 @@ impl Part for RightPanel {
                 set_open(app, false);
                 true
             }
+            // Answered false: the Issue tab's own part hears which issue it is.
+            Action::ShowIssue { .. } => {
+                pick(app, PanelTab::Issue);
+                set_open(app, true);
+                false
+            }
             Action::Viewer(src) => {
                 let open = &mut app.part_mut::<State>().attachments.open;
                 let mine = open.is_some();
@@ -132,7 +138,7 @@ impl Part for RightPanel {
         true
     }
 
-    fn tick(&self, app: &mut App, _: &mut Tx) -> bool {
+    fn frame(&self, _: f64, app: &mut App, _: &mut Tx) -> bool {
         let before = app.nav.clone();
         settle(app);
         app.nav != before

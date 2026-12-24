@@ -2,8 +2,8 @@
 
 use rune::{AlignContent, El, Side, TextStyle, Tx, WheelEvent, col, row, text};
 use ui_base::faces::dot_track;
-use ui_base::kit::{self, grow};
-use ui_base::{Action, App, Page, PanelTab, Place, Shortcut, fade, folded, keycaps, type_};
+use ui_base::kit::{self, Tip, grow};
+use ui_base::{Action, App, Page, PanelTab, Place, Shortcut, fade, hint, type_};
 use ui_open_with::{DIR_OPENER, open_in_button};
 
 use crate::{State, more, plan, step, tabs};
@@ -115,9 +115,10 @@ fn strip(lead: El, actions: impl IntoIterator<Item = El>) -> El {
 
 fn refresh(app: &App, tab: PanelTab, session: &str) -> Option<El> {
     let reading = app.panel_tab(tab, session)?.refreshing?;
-    let caps = keycaps(app, Shortcut::PanelRefresh);
-    let button = kit::refresh_button(app.look(), "refresh", reading, caps);
-    Some(button.on_press(move |app: &mut App, tx: &mut Tx| app.act(Action::RefreshPanel(tab), tx)))
+    let button = kit::refresh_button(app.look(), "panel/refresh", reading)
+        .on_press(move |app: &mut App, tx: &mut Tx| app.act(Action::RefreshPanel(tab), tx));
+    let tip = Tip::new("Refresh").keys(hint(app, &[Shortcut::PanelRefresh]));
+    Some(app.tip("panel/refresh", button, tip.side(Side::Left)))
 }
 
 /// The tabs, then their chord. Two lines clipped to one: the caps wrap out of
@@ -138,8 +139,9 @@ fn tab_row(app: &App, session: &str, tabs: &[PanelTab], active: PanelTab) -> El 
             .children(count)
             .on_press(move |app: &mut App| crate::pick(app, tab))
     };
-    let caps = (tabs.len() > 1).then(|| {
-        let caps = kit::kbd_group(look, &folded(app, &PAIR)).h_full().pl(6.0);
+    let caps = kit::shortcut_keys(look, &hint(app, &PAIR)).filter(|_| tabs.len() > 1);
+    let caps = caps.map(|caps| {
+        let caps = caps.h_full().pl(6.0);
         if look.dark { caps.dim(0.5) } else { caps }
     });
     let tabs = row()
@@ -167,13 +169,13 @@ fn tab_row(app: &App, session: &str, tabs: &[PanelTab], active: PanelTab) -> El 
 /// The foot of a bot's panel: dots over the view, one press stepping on.
 fn switcher(app: &App, count: usize, at: usize) -> El {
     let sidebar = app.look().var("--sidebar");
-    let hint = if kit::HAS_SWIPE {
+    let words = if kit::HAS_SWIPE {
         "or swipe the panel"
     } else {
         "Next panel view"
     };
-    row()
-        .key("switcher")
+    let track = row()
+        .key("panel/switcher")
         .role("button")
         .label("Next panel view")
         .pin(Some(0.0), None, Some(0.0), Some(0.0))
@@ -183,9 +185,7 @@ fn switcher(app: &App, count: usize, at: usize) -> El {
         .cursor(rune::Cursor::Pointer)
         .no_focus_ring()
         .child(dot_track(app.look(), count, at))
-        .help(hint)
-        .help_keys(folded(app, &PAIR).concat())
-        .help_side(Side::Top)
-        .help_delay(0.4)
-        .on_press(|app: &mut App| step(app, 1))
+        .on_press(|app: &mut App| step(app, 1));
+    let tip = Tip::empty().keys(hint(app, &PAIR)).words(words);
+    app.tip("panel/switcher", track, tip.side(Side::Top).delay(0.4))
 }

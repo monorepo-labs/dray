@@ -21,7 +21,7 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
         poll: Some(|app, clock, tx| {
             // What faces and orbs move on. It changes no state, so no view is rebuilt.
             ui_faces::tick(clock, tx);
-            app.tick(tx)
+            app.frame(clock, tx) | app.poll(clock, tx)
         }),
         ..AppSpec::new("Dray", (1200.0, 800.0), init, view)
     }
@@ -30,7 +30,8 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
 /// An app whose text is drawn as the page's is: `-webkit-font-smoothing: antialiased`,
 /// which means something on a Mac alone. Elsewhere Rune already draws as Chromium does.
 pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
-    let host = hearing(Host::new(spec));
+    // Recording a digit row listens for modifiers held on their own.
+    let host = hearing(Host::new(spec)).modifier_keys();
     if cfg!(target_os = "macos") {
         host.font_smoothing(FontSmoothing::Off)
     } else {
@@ -43,6 +44,7 @@ pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
 pub fn offscreen(app: App) -> rune::Runtime<App> {
     let mut window = rune::Runtime::new(app, view, (1200.0, 800.0), rune::Env::default());
     window.on_key = Some(|app, key, tx| app.key(key, tx));
+    window.poll = Some(|app, clock, tx| app.poll(clock, tx));
     window
 }
 
@@ -76,12 +78,9 @@ pub fn run(parts: &'static [&'static dyn Part]) {
     let clock = host.handle();
     std::thread::spawn(move || {
         loop {
-            // Rows read "5m", so nothing on screen is staler than half of its own unit.
-            std::thread::sleep(std::time::Duration::from_secs(30));
-            clock.update(|app, _| {
-                app.now = ui_store::time::now_millis();
-                app.store.list_version += 1;
-            });
+            // `useClock`: well inside a minute, the finest thing a row's time says.
+            std::thread::sleep(std::time::Duration::from_secs(10));
+            clock.update(|app, _| app.move_clock(ui_store::time::now_millis()));
         }
     });
     // Long code is coloured off this thread, and nothing else would draw it once done.
@@ -148,7 +147,8 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         reduced_motion: cx.system_reduced_motion(),
         software: draws_in_software(cx),
         scale: cx.env().scale,
-        focused: cx.window_focused(),
+        // As `App::window_focus` was last told: Rune's own says no until the first focus.
+        focused: app.window.get().focused,
     });
     ui_faces::reduce_motion(cx.is_reduced_motion());
     // A focused field that goes takes its focus with it, as in a browser. Rune
@@ -166,26 +166,29 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
     if cfg!(target_os = "macos") {
         cx.keyboard_focus_only();
     }
+    cx.press_on_space_release();
     let cover = app.cover();
-    // Under a page nothing that floats can be seen or pressed, so it is not drawn.
+    let body = match app.stage {
+        Some(((w, h), draw)) => Some(el().key("stage").size(w, h).child(draw(app))),
+        None if cover == Some(Cover::Instead) => None,
+        None => {
+            let frame = page(app);
+            // The same shape covered or not: a new parent would mount the app
+            // afresh, and every list in it would lose its place.
+            let frame = el().key("app").w_full().h_full().child(frame);
+            Some(if cover.is_some() { frame.inert() } else { frame })
+        }
+    };
+    // After the body, so what a part floats from here lands over what the screen
+    // floats. Under a page none of it can be seen or pressed, so it is not drawn.
     let over = if cover.is_none() {
         app.draw_all(Place::Overlay)
     } else {
         Vec::new()
     };
     let (body, over) = match app.stage {
-        Some(((w, h), draw)) => (
-            Some(el().key("stage").size(w, h).child(draw(app)).children(over)),
-            Vec::new(),
-        ),
-        None if cover == Some(Cover::Instead) => (None, over),
-        None => {
-            let frame = page(app);
-            // The same shape covered or not: a new parent would mount the app
-            // afresh, and every list in it would lose its place.
-            let frame = el().key("app").w_full().h_full().child(frame);
-            (Some(if cover.is_some() { frame.inert() } else { frame }), over)
-        }
+        Some(_) => (body.map(|stage| stage.children(over)), Vec::new()),
+        None => (body, over),
     };
     let layer = app.take_layer();
     let chrome = app.chrome();
@@ -258,6 +261,122 @@ mod tests {
         rt.update(|app, _| app.nav.page = Page::Settings);
         rt.frame(0.0);
         assert_eq!(focused(&rt), None);
+    }
+
+    #[test]
+    fn tab_reaches_a_button_and_return_presses_it() {
+        let mut app = App::bare();
+        app.stage = Some(((200.0, 100.0), |_| {
+            let button = el().key("go").size(80.0, 30.0).role("button");
+            button.on_press(|app: &mut App| app.nav.page = Page::Settings)
+        }));
+        let mut rt = Runtime::new(app, view, (200.0, 100.0), Env::new(true, 1.0));
+        let press = |rt: &mut Runtime<App>, key| {
+            let mods = Default::default();
+            rt.key(rune::KeyEvent { key, mods });
+            rt.frame(0.0);
+        };
+        rt.frame(0.0);
+        press(&mut rt, rune::Key::Tab);
+        assert!(
+            rt.elements()
+                .into_iter()
+                .any(|e| e.focused && e.key.as_deref() == Some("go"))
+        );
+        press(&mut rt, rune::Key::Enter);
+        assert!(rt.state.nav.page == Page::Settings);
+    }
+
+    #[derive(Default)]
+    struct Marks(ui_kit::Copied<u8>);
+
+    fn copying(app: &App) -> El {
+        let slow = el().key("slow").size(80.0, 30.0).role("button");
+        let tip = ui_kit::Tip::new("After a while").side(rune::Side::Bottom).delay(0.5);
+        col()
+            .child(app.tip("slow", slow, tip))
+            .child(
+                el().key("copy")
+                    .size(80.0, 30.0)
+                    .on_press(|_: &mut App, tx: &mut rune::Tx| {
+                        App::copy("the text", 7, tx, |app| &mut app.part_mut::<Marks>().0)
+                    }),
+            )
+    }
+
+    fn running() -> Runtime<App> {
+        let mut app = App::bare();
+        app.stage = Some(((400.0, 300.0), copying));
+        let mut rt = Runtime::new(app, view, (400.0, 300.0), Env::new(true, 1.0));
+        rt.poll = Some(|app, clock, tx| app.poll(clock, tx));
+        rt.frame(0.0);
+        rt
+    }
+
+    #[test]
+    fn a_copy_is_marked_once_written_and_for_a_while() {
+        let mut rt = running();
+        let marked = |rt: &mut Runtime<App>| rt.state.part_mut::<Marks>().0.is(&7);
+        let write = |rt: &mut Runtime<App>, answer| {
+            rt.click("copy");
+            rt.frame(0.0);
+            let write = rt.take_copy_request().unwrap();
+            assert_eq!(write.content().text(), "the text");
+            assert!(!marked(rt), "not before it is written");
+            rt.complete_copy(write.id().unwrap(), answer);
+            rt.frame(0.0);
+            marked(rt)
+        };
+        assert!(!write(&mut rt, Err(rune::CopyError::Failed("no".into()))));
+        assert!(write(&mut rt, Ok(())));
+        rt.frame(1.5);
+        assert!(rt.state.part_mut::<Marks>().0.is(&7));
+        rt.frame(0.2);
+        assert!(!rt.state.part_mut::<Marks>().0.is(&7));
+    }
+
+    #[test]
+    fn a_tooltip_with_a_delay_waits_for_it() {
+        let mut rt = running();
+        let (x, y) = rt.find("slow").unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(0.0);
+        rt.frame(0.4);
+        assert!(rt.find("slow/tip").is_none());
+        rt.frame(0.2);
+        rt.frame(0.0);
+        assert!(rt.find("slow/tip").is_some());
+    }
+
+    fn floating(app: &App) -> El {
+        app.float(|layer| {
+            let button = |key: &'static str| el().key(key).size(80.0, 30.0).role("button");
+            let inner = app.tip("inner", button("inner"), ui_kit::Tip::new("Inside"));
+            ui_kit::Dialog::new("ask", "Which?").child(inner).build(
+                app.look(),
+                layer,
+                |_: &mut App, _: &mut rune::Tx| {},
+            );
+        });
+        el()
+    }
+
+    #[test]
+    fn a_tooltip_inside_a_dialog_lies_over_it() {
+        let mut app = App::bare();
+        app.stage = Some(((400.0, 300.0), floating));
+        let mut rt = Runtime::new(app, view, (400.0, 300.0), Env::new(true, 1.0));
+        (0..20).for_each(|_| {
+            rt.frame(0.02);
+        });
+        let (x, y) = rt.find("inner").unwrap();
+        rt.pointer_move(x, y);
+        (0..20).for_each(|_| {
+            rt.frame(0.02);
+        });
+        let keys: Vec<_> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+        let at = |key: &str| keys.iter().position(|k| k == key);
+        assert!(at("inner/tip") > at("inner"), "{keys:?}");
     }
 
     struct Lists;

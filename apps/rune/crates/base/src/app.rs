@@ -9,12 +9,12 @@ use dray_core::harness::Harness;
 use dray_core::store::SessionStatus;
 use rune::{App as Host, AppHandle, El, KeyEvent, Tx, el};
 use serde_json::{Value, json};
-use ui_cloud::{Cloud, LOCAL, Runner};
-use ui_kit::{At, Layer};
+use ui_cloud::{Cloud, Runner};
+use ui_kit::{At, Copied, Layer, Tip, Tips, cancels_window};
 use ui_store::{Link, Load, PAGE_TURNS, Read, Store, time};
 use ui_theme::{Palette, shell};
 use ui_turns::Transcript;
-use ui_wire::{Reply, Signal, Wire, error_text};
+use ui_wire::{Cancel, Event, LOCAL, Reply, Signal, Wire, cancellable, error_text};
 
 use crate::appearance::Looks;
 use crate::listener::{Heard, Listener};
@@ -65,7 +65,7 @@ pub struct OpenMenu {
 }
 
 /// What the window says of itself, read once a frame.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowFacts {
     pub size: (f32, f32),
     pub maximized: bool,
@@ -77,10 +77,27 @@ pub struct WindowFacts {
     pub software: Option<bool>,
     /// Device pixels to a point.
     pub scale: f32,
+    /// It is the front window. Taken to be until the system says otherwise.
     pub focused: bool,
 }
 
+impl Default for WindowFacts {
+    fn default() -> Self {
+        WindowFacts {
+            size: (0.0, 0.0),
+            maximized: false,
+            full_screen: false,
+            system_dark: false,
+            reduced_motion: false,
+            software: None,
+            scale: 0.0,
+            focused: true,
+        }
+    }
+}
+
 type View_ = fn(&App) -> El;
+type Later = Box<dyn FnOnce(&mut App, &mut Tx)>;
 
 /// Everything the app holds. One value, changed only in handlers and drawn by the parts.
 pub struct App {
@@ -100,6 +117,9 @@ pub struct App {
     /// Now, in milliseconds. Fixed in a snapshot, so times read the same every run.
     pub now: i64,
     pub(crate) parts: &'static [&'static dyn Part],
+    pub(crate) tips: Tips,
+    /// What `wake_after` was asked to run, and when on [`Tx::clock`].
+    due: Vec<(f64, Later)>,
     held: HashMap<TypeId, Box<dyn Any>>,
     wire: Wire,
     handle: Option<AppHandle<App>>,
@@ -136,6 +156,8 @@ impl App {
             window: Cell::default(),
             listener: None,
             now: crate::fixture::NOW,
+            tips: Tips::default(),
+            due: Vec::new(),
             parts: &[],
             held: HashMap::new(),
             wire,
@@ -169,6 +191,8 @@ impl App {
         let handle = host.handle();
         app.wire = Wire::attach(move |signal| handle.update(move |app, tx| app.signal(signal, tx)));
         app.cloud = Reach::cloud(&app.wire, app.handle.clone(), Runner::live(), &app.prefs);
+        let handle = host.handle();
+        ui_icons::on_picture(move || handle.update(|_, _| {}));
         app.init_parts();
         app
     }
@@ -289,8 +313,64 @@ impl App {
     }
 
     /// Floats something over the window: a menu, a dialog. Called while drawing.
+    /// What `build` floats itself lies over it, so a dialog's tooltips are drawn there.
     pub fn float(&self, build: impl FnOnce(&mut Layer)) {
-        build(&mut self.layer.borrow_mut());
+        let mut layer = self.layer.take();
+        build(&mut layer);
+        layer.extend(self.layer.take());
+        self.layer.replace(layer);
+    }
+
+    /// Hangs a tooltip on `trigger`, whose own key is `key`. Called while drawing.
+    pub fn tip(&self, key: &str, trigger: El, tip: Tip) -> El {
+        let mut layer = self.layer.borrow_mut();
+        tip.build(self.look(), &self.tips, &mut layer, key, trigger, |app: &mut App| {
+            &mut app.tips
+        })
+    }
+
+    /// [`App::after`] on the window's own clock, which a test drives.
+    fn wake_after(&mut self, secs: f64, tx: &mut Tx, f: impl FnOnce(&mut App, &mut Tx) + 'static) {
+        let at = tx.clock() + secs;
+        self.due.push((at, Box::new(f)));
+        tx.wake_at(at);
+    }
+
+    /// Copies `text`, and marks it in the [`Copied`] that `at` finds until the
+    /// check has shown long enough. A failed write is logged and marks nothing.
+    pub fn copy<T: 'static>(text: impl Into<String>, mark: T, tx: &mut Tx, at: fn(&mut App) -> &mut Copied<T>) {
+        tx.copy_then(text.into(), move |app: &mut App, wrote, tx| {
+            if let Err(e) = wrote {
+                return log::error!("failed to copy: {e:?}");
+            }
+            let copied = at(app);
+            let (turn, secs) = (copied.set(mark), copied.secs());
+            app.wake_after(secs, tx, move |app, _| at(app).clear(turn));
+        });
+    }
+
+    /// Runs what is due. Whether anything was, so the window draws again.
+    pub(crate) fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let opened = self.tips.tick(clock);
+        let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.due)
+            .into_iter()
+            .partition(|(at, _)| clock >= *at);
+        self.due = waiting;
+        let ran = !due.is_empty();
+        due.into_iter().for_each(|(_, f)| f(self, tx));
+        ran || opened
+    }
+
+    /// Moves the clock. Rows are redrawn only where one's age would read differently.
+    pub(crate) fn move_clock(&mut self, now: i64) {
+        let was = std::mem::replace(&mut self.now, now);
+        let moved = |stamp: &str| {
+            time::relative(stamp, was) != time::relative(stamp, now)
+                || time::same_day(stamp, was) != time::same_day(stamp, now)
+        };
+        let held = self.store.sessions.iter().chain(self.store.settled.iter().flatten());
+        let moved = held.into_iter().any(|i| moved(&i.modified));
+        self.store.list_version += moved as u64;
     }
 
     /// What this draw floated: menus and dialogs, for whoever draws the window.
@@ -315,11 +395,6 @@ impl App {
     pub(crate) fn window_hooks(&mut self, host: Host<App>) -> Host<App> {
         let parts = self.parts;
         parts.iter().fold(host, |host, p| p.window(host, self))
-    }
-
-    pub(crate) fn tick(&mut self, tx: &mut Tx) -> bool {
-        let parts = self.parts;
-        parts.iter().fold(false, |drew, p| p.tick(self, tx) | drew)
     }
 
     /// Tells every part something this machine noticed, as an event of the server's.
@@ -373,7 +448,7 @@ impl App {
             Action::ShowIssue { .. } => self.nav.panel = Some(PanelTab::Issue),
             // Told rather than asked: nobody has to care.
             Action::FileRead { .. } | Action::TabClosed { .. } => {}
-            Action::Lies(..) | Action::PagePointer(_) | Action::WindowShown(_) => {}
+            Action::Lies(..) | Action::PagePointer(_) | Action::WindowShown(_) | Action::SandboxChanged(_) => {}
             Action::Quit => tx.quit(),
             Action::OpenBot(id) => {
                 let bot = self.store.bots.iter().find(|b| b.id == id);
@@ -387,41 +462,60 @@ impl App {
                     None => log::debug!("no bot {id}"),
                 }
             }
+            Action::Typed(_) | Action::Sent { .. } => {}
             action => log::debug!("nobody took {action:?}"),
         }
     }
 
     /// Sends `cmd` with camelCase `args`, as React's `invoke` does. `land` runs
     /// on the UI thread with the reply; a snapshot's runs before this returns.
-    /// A command some part answers itself never reaches the server.
     pub fn call(&mut self, cmd: &str, args: Value, land: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static) {
+        self.call_to(None, cmd, args, land);
+    }
+
+    /// [`App::call`] to a server by name, where its arguments don't say which.
+    /// What it returns drops the call, which then lands as `ui_wire::CANCELLED`.
+    /// A command some part answers itself never reaches This Mac's server.
+    pub fn call_to(
+        &mut self,
+        server: Option<&str>,
+        cmd: &str,
+        args: Value,
+        land: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static,
+    ) -> Cancel {
         let parts = self.parts;
-        if let Some(work) = parts.iter().find_map(|p| p.answer(cmd, &args, self)) {
-            match self.handle.clone() {
-                Some(handle) => drop(std::thread::spawn(move || {
-                    let reply = work();
-                    handle.update(move |app, tx| land(app, reply, tx));
-                })),
-                None => land(self, work(), &mut Tx::default()),
-            }
-            return;
+        let here = server.is_none_or(|server| server == LOCAL);
+        if here && let Some(work) = parts.iter().find_map(|p| p.answer(cmd, &args, self)) {
+            let Some(handle) = self.handle.clone() else {
+                land(self, work(), &mut Tx::default());
+                return cancellable(|_| {}).1;
+            };
+            let (done, call) = cancellable(move |reply| handle.update(move |app, tx| land(app, reply, tx)));
+            std::thread::spawn(move || done(work()));
+            return call;
         }
         match self.handle.clone() {
-            Some(handle) => {
-                self.wire.call(cmd, args, move |reply| {
-                    handle.update(move |app, tx| land(app, reply, tx))
-                });
-            }
+            Some(handle) => self.wire.call_to(server, cmd, args, move |reply| {
+                handle.update(move |app, tx| land(app, reply, tx))
+            }),
             None => {
                 let (send, reply) = std::sync::mpsc::channel();
-                self.wire.call(cmd, args, move |reply| drop(send.send(reply)));
+                let call = self
+                    .wire
+                    .call_to(server, cmd, args, move |reply| drop(send.send(reply)));
                 if let Ok(reply) = reply.try_recv()
                     && reply != crate::snapshot::WAITING
                 {
                     land(self, reply, &mut Tx::default());
                 }
+                call
             }
         }
+    }
+
+    /// The connection itself: files, the network, which server a session is on.
+    pub fn wire(&self) -> &Wire {
+        &self.wire
     }
 
     /// [`App::call`] for a write whose reply says nothing: a failure is a notice.
@@ -432,6 +526,12 @@ impl App {
                 app.act(Action::Notice(error_text(&e)), tx);
             }
         });
+    }
+
+    /// Takes a question off every device's "Waiting on you" card.
+    pub fn dismiss_question(&mut self, session: &str, id: &str) {
+        self.store.questions.dismiss(session, id);
+        self.send("dismiss_question", json!({ "sessionId": session, "id": id }));
     }
 
     /// Waits on `work` off the UI thread, then runs `land` on it with what came
@@ -509,7 +609,7 @@ impl App {
             self.nav.session = Some(id.into());
         }
         self.prefetch(id);
-        self.mark_seen(id);
+        self.mark_read(id);
     }
 
     /// Reads `id`'s transcript ahead of its being opened, unless it is held.
@@ -521,6 +621,15 @@ impl App {
             chat.load = Load::Loading;
             chat.version += 1;
             self.read(Read::Transcript(id.into()));
+        }
+    }
+
+    /// Clears a finished turn's unread mark, here and on the server.
+    pub fn mark_read(&mut self, id: &str) {
+        if self.store.seen(id) {
+            // A lost write costs one stale mark after a restart, so nobody hears of it.
+            let args = json!({ "sessionId": id, "read": true });
+            self.call("mark_session_read", args, |_, _, _| {});
         }
     }
 
@@ -625,8 +734,8 @@ impl App {
                 parts.iter().for_each(|p| p.connected(self));
             }
             Signal::Down(reason) => self.store.dropped(reason),
-            Signal::Event { name, payload } => {
-                self.cloud.event(LOCAL, &name, &payload);
+            Signal::Event(Event { server, name, payload }) => {
+                self.cloud.event(&server, &name, &payload);
                 for read in self.store.event(&name, &payload) {
                     self.read(read);
                 }
@@ -637,13 +746,22 @@ impl App {
         }
     }
 
-    /// A turn that ends in the chat being read is read already. Nobody reads a
-    /// window they are away from, so coming back to it asks again.
+    /// The session the reader has in front of them, whatever window is in front.
+    /// Issues, Pull requests and Settings cover it and leave it selected.
+    pub fn on_screen(&self) -> Option<&str> {
+        // Behind the sign-in gate there is no app to look at.
+        let shown = self.nav.page != Page::NewTask && self.cover() != Some(Cover::Instead);
+        self.nav.session.as_deref().filter(|_| shown)
+    }
+
+    /// A turn that ends in the chat being read is read already. Reading takes
+    /// looking, so a window behind another reads nothing until it comes back.
     pub fn see_open(&mut self) {
-        let shown = !matches!(self.nav.page, Page::NewTask | Page::NewBot) && self.cover() != Some(Cover::Instead);
-        let Some(id) = self.nav.session.clone() else { return };
-        if shown && self.window.get().focused {
-            self.mark_seen(&id);
+        if !self.window.get().focused {
+            return;
+        }
+        if let Some(id) = self.on_screen().map(str::to_string) {
+            self.mark_read(&id);
         }
     }
 
@@ -652,14 +770,14 @@ impl App {
     fn see_hidden(&mut self, name: &str, payload: &Value) {
         let id = payload["sessionId"].as_str().unwrap_or_default();
         if name == "session_status" && self.store.session(id).is_some_and(|i| i.hidden) {
-            self.mark_seen(id);
+            self.mark_read(id);
         }
     }
 
-    fn mark_seen(&mut self, id: &str) {
-        if self.store.seen(id) {
-            self.send("mark_session_read", json!({ "sessionId": id, "read": true }));
-        }
+    pub(crate) fn frame(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let parts = self.parts;
+        // Not `any`: every part's clock runs, whichever asks for a redraw.
+        parts.iter().fold(false, |redraw, p| p.frame(clock, self, tx) | redraw)
     }
 
     /// Tells every part that pull requests were read again.
@@ -674,7 +792,8 @@ impl App {
             // Held back from the app even where the page has no use for it.
             return top.key(key, self, tx) || self.cover() == Some(Cover::Over);
         }
-        parts.iter().any(|p| p.key(key, self, tx)) || self.appearance_key(key, tx)
+        // Taken either way: unhandled, macOS would leave full screen on it.
+        parts.iter().any(|p| p.key(key, self, tx)) || self.appearance_key(key, tx) || cancels_window(key)
     }
 
     pub(crate) fn window_focus(&mut self, focused: bool, tx: &mut Tx) {
@@ -755,6 +874,18 @@ mod tests {
     fn asks(app: &App) -> Vec<String> {
         let transcript = app.transcript("s").expect("an open chat");
         transcript.asks.iter().map(|a| a.id.clone()).collect()
+    }
+
+    #[test]
+    fn a_page_over_a_task_leaves_it_on_screen_and_a_new_task_does_not() {
+        let mut app = App::bare();
+        app.open("s");
+        app.act(Action::Go(Page::Issues), &mut Tx::default());
+        assert_eq!(app.on_screen(), Some("s"));
+        app.act(Action::Go(Page::NewTask), &mut Tx::default());
+        assert_eq!(app.on_screen(), None);
+        app.act(Action::Go(Page::Issues), &mut Tx::default());
+        assert_eq!(app.on_screen(), None);
     }
 
     #[test]

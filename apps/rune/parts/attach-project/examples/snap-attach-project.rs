@@ -50,7 +50,7 @@ fn remote(app: &mut App) {
 
 fn worktree(app: &mut App, files: u32, commits: u32) {
     world(app);
-    let disposition = json!({ "exists": true, "changedFiles": files, "unpushedCommits": commits, "lockedBy": null });
+    let disposition = json!({ "exists": true, "changedFiles": files, "unpushedCommits": commits, "unchecked": false, "lockedBy": null });
     app.answers(&[("worktree_disposition", disposition)]);
     app.store.sessions[1].worktree_name = Some("calm-navy-beacon".into());
     let session = app.store.sessions[1].session_id.clone();
