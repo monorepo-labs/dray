@@ -3,6 +3,12 @@ use serde_json::Value;
 use super::dots::Dots;
 use super::*;
 
+/// When the one orb of this look on screen last moved.
+pub(crate) fn moved(state: OrbState) -> f64 {
+    let all = LOOKS.with_borrow(|all| all.get(&(state, 1f32.to_bits())).and_then(Weak::upgrade));
+    all.unwrap().last.get()
+}
+
 /// The npm library's own frames, from `fixtures/orbs.mjs`.
 #[test]
 fn draws_the_librarys_dots() {
@@ -89,4 +95,36 @@ fn a_dot_lays_down_its_own_area_of_ink_at_any_scale() {
             assert!((ours - area).abs() < 0.01 * area, "{r} at {scale}: {ours} for {area}");
         }
     }
+}
+
+/// While something else has the window drawing at every refresh, it moves on each third
+/// one, though that comes a hair early as often as late.
+#[test]
+fn keeps_its_pace_in_a_window_that_draws_at_every_refresh() {
+    let orbs = Orbs::of(OrbState::Working, 1.0);
+    let off = [-2e-4, 2e-4, 1e-4, -1e-4, 0.0];
+    let moves = (0..120).filter(|n| {
+        let was = orbs.last.get();
+        orbs.seen.paint();
+        orbs.tick(clock::now() + 1.0 + *n as f64 / 60.0 + off[n % off.len()]);
+        orbs.last.get() != was
+    });
+    assert_eq!(moves.count(), 40);
+}
+
+/// One frame out of step must not hurry it for good.
+#[test]
+fn a_frame_between_leaves_its_pace_alone() {
+    let orbs = Orbs::of(OrbState::Working, 1.0);
+    let from = clock::now() + 1.0;
+    let mut wakes = vec![from, from + 0.02];
+    let mut moves = 0;
+    while let Some(at) = wakes.iter().copied().filter(|at| *at < from + 2.0).reduce(f64::min) {
+        wakes.retain(|w| *w != at);
+        let was = orbs.last.get();
+        orbs.seen.paint();
+        wakes.extend(orbs.tick(at));
+        moves += usize::from(orbs.last.get() != was);
+    }
+    assert!((39..=41).contains(&moves), "{moves}");
 }

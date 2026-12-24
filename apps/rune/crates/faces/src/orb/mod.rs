@@ -32,8 +32,13 @@ pub enum OrbState {
     Compacting,
 }
 
-/// About 22 frames a second: at 16 points it reads the same as 60.
-const GAP: f64 = 0.045;
+/// 20 frames a second: at 16 points it reads the same as 60. React waits 45ms and then
+/// for the screen's next refresh, which comes to this at 60 and at 120Hz.
+const GAP: f64 = 0.05;
+
+/// The soonest an orb moves again when something else has the window drawing. At every
+/// refresh, the one 50ms on lands a hair early as often as late.
+const LEAST: f64 = 0.045;
 
 /// How strong a dot too faint to see is drawn: no eye or 8-bit screen can tell, and Rune
 /// would leave out a weaker one. While an orb keeps its number of dots Rune swaps those
@@ -141,6 +146,9 @@ struct Orbs {
     t: Cell<f64>,
     last: Cell<f64>,
     due: Cell<f64>,
+    /// The frame it asked for. Rune drops no wake once asked, so an early frame asks for
+    /// the same one again.
+    wake: Cell<f64>,
     dots: RefCell<HashMap<u32, Dots>>,
 }
 
@@ -165,6 +173,7 @@ impl Orbs {
                 t: Cell::new(CLOCKS.with_borrow(|t| t.get(&look).copied().unwrap_or_default())),
                 last: Cell::new(clock::now()),
                 due: Cell::new(clock::now()),
+                wake: Cell::new(clock::now()),
                 dots: RefCell::default(),
             });
             clock::join(&(orbs.clone() as Rc<dyn Mover>));
@@ -212,15 +221,16 @@ impl Mover for Orbs {
             return Some(again);
         }
         if now < self.due.get() {
-            return Some(self.due.get());
+            return Some(self.wake.get());
         }
         let (t, gap) = (self.t.get(), (now - self.last.get()).max(0.0) * 1000.0);
         self.t.set(advance(self.state, t, gap, self.speed));
         self.last.set(now);
         let rest = next_move(self.state, self.t.get()).map_or(0.0, |next| (next - self.t.get()) / self.speed / 1000.0);
-        self.due.set(now + rest.max(GAP));
+        self.due.set(now + rest.max(LEAST));
+        self.wake.set(now + rest.max(GAP));
         self.redraw();
-        Some(self.due.get())
+        Some(self.wake.get())
     }
 
     fn redraw(&self) {
@@ -230,4 +240,4 @@ impl Mover for Orbs {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
