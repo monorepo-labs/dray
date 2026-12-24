@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dray_core::events::AgentEvent;
 use dray_core::harness::Harness;
-use dray_core::issues::IssueRef;
+use dray_core::issues::{Issue, IssueRef, IssueTracker};
 use dray_core::models::{Effort, ModelId};
 use rune::{App as Host, El, KeyEvent, Mods, Tx};
 use serde_json::Value;
@@ -115,6 +115,10 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// What the panel beside a page holds: the picked row's details, or `None` with none picked.
+    Detail(Page),
+    /// One issue's own text, people and comments, for the issues page's panel.
+    Issue(&'a IssueRef),
     /// The files pinned to a composer, over its text. Takes no room while there
     /// are none, but the composer draws it always: that is how it says where it sends.
     Attachments(Tray<'a>),
@@ -259,13 +263,9 @@ pub enum Action {
     },
     /// Raise the dialog that signs in to a tracker, by its id.
     ConnectTracker(String),
-    /// The Issues page is to read another tracker: `ade.issueTracker`, already set.
-    TrackerPicked(String),
-    /// What the trackers answer may have changed, so nothing read before stands.
-    /// `off` is one just taken off Issues.
-    TrackersMoved {
-        off: Option<String>,
-    },
+    /// `ui-issues` holds a new answer of which trackers there are and who is
+    /// signed in to them.
+    TrackersRead,
     /// A run pressed in the chat, by its spawning call: its tab, or for a shell
     /// its row in the panel.
     OpenRun {
@@ -315,6 +315,11 @@ pub enum Action {
     /// A merge the reader pressed went through.
     Merged,
     Terminal(TermAct),
+    /// Puts up the New issue form, on this tracker and place. `None` takes it
+    /// down as leaving the page does, keeping what was typed.
+    NewIssue(Option<(IssueTracker, Option<String>)>),
+    /// The form filed one.
+    IssueFiled(Box<Issue>),
     /// Show an issue in a chat's Issue tab without linking it: an issue card's press.
     ShowIssue {
         session: String,
@@ -468,12 +473,6 @@ pub trait Part: Sync {
         host
     }
 
-    /// Something changed, before the frame that shows it. Answer true to draw
-    /// what you changed. It runs often: compare, then act.
-    fn tick(&self, app: &mut App, tx: &mut Tx) -> bool {
-        false
-    }
-
     /// Answers a command that never reaches the server, as Tauri's own do in
     /// the React app. `None` where it is not this part's.
     fn answer(&self, cmd: &str, args: &Value, app: &mut App) -> Option<Work> {
@@ -532,6 +531,14 @@ pub trait Part: Sync {
     /// A key nothing else took, every part and the app's own included: what a
     /// bare Escape falls back to.
     fn key_last(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
+
+    /// Before each frame, with the window's clock in seconds, which a snapshot
+    /// steps by hand. For what moves by itself: `tx.wake_after(Duration::ZERO)`
+    /// asks for the next frame, a longer wait for a later one. Also where to act on
+    /// what changed: it runs often, so compare first. Answer true to redraw.
+    fn frame(&self, clock: f64, app: &mut App, tx: &mut Tx) -> bool {
         false
     }
 

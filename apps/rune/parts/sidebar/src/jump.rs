@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use ui_base::rune::{ChordKey, ChordMod, KeyEvent, Mods, PhysicalKeyCode, Tx};
+use ui_base::rune::{ChordKey, ChordMod, Key, KeyEvent, Mods, PhysicalKeyCode, Tx};
 use ui_base::{Action, App, SHORTCUTS, Shortcut, chord};
 
 use crate::{State, list, state};
@@ -148,6 +148,10 @@ fn first(app: &App) -> Vec<String> {
 }
 
 pub fn key(app: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
+    // The hold itself, which `modifiers` hears.
+    if matches!(key.key, Key::Modifier { .. }) {
+        return false;
+    }
     let m = bound(app);
     let slot = tx.physical_key().and_then(slot).filter(|_| Held::read(key.mods) == m);
     let claimed = slot.filter(|slot| holder(app, m, *slot).is_none());
@@ -236,6 +240,16 @@ mod tests {
         assert_eq!(app.jump_digit("s0").as_deref(), Some("1"));
         assert_eq!(app.jump_digit("s9").as_deref(), Some("0"));
         assert_eq!(app.jump_digit("s10"), None);
+        let modifier = ui_base::rune::Modifier::AltLeft;
+        let held = KeyEvent {
+            key: Key::Modifier {
+                modifier,
+                pressed: true,
+            },
+            mods: Mods::ALT,
+        };
+        key(&mut app, &held, &mut Tx::default());
+        assert!(app.jump_digit("s0").is_some(), "the modifier's own key ends no hold");
         modifiers(&mut app, Mods::default());
         assert_eq!(app.jump_digit("s0"), None);
     }
