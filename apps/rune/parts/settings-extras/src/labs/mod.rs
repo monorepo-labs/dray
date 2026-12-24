@@ -1,0 +1,268 @@
+//! Experiments in the island, each off until turned on. They are the island's
+//! own preferences, written as Island's rows are, and its voice model is fetched
+//! from here, since the island never downloads on its own.
+
+mod pictures;
+mod tab;
+mod voices;
+
+use std::time::Duration;
+
+use rune::{AudioClip, AudioClipPlayer};
+use serde::Deserialize;
+pub use tab::draw;
+use ui_base::{App, json};
+pub use voices::{Accent, Gender};
+use voices::{Voice, voice};
+
+use crate::island::{self, pref, save, tell};
+use crate::later;
+
+const VOICE: &str = "island.voice";
+const BUBBLES: &str = "island.bubbles";
+const PICKED: &str = "island.phononVoice";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    #[default]
+    Missing,
+    Downloading,
+    Ready,
+    Failed,
+}
+
+/// The voice model on disk, as the island tells it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Model {
+    pub state: State,
+    pub done: f64,
+    pub total: f64,
+}
+
+#[derive(Default)]
+pub struct Labs {
+    pub model: Option<Model>,
+    /// The delete dialog is up.
+    pub asking: bool,
+    /// Which voices the menu lists.
+    pub shown: Option<(Accent, Gender)>,
+    visit: u64,
+    /// The newest sample asked for, and the one playing.
+    sample: u64,
+    playing: Option<AudioClipPlayer>,
+}
+
+/// The page came on screen. What it knew of the model is asked afresh, so a
+/// download still running is watched again.
+pub fn arrive(app: &mut App) {
+    let my = app.part_mut::<Labs>();
+    my.visit += 1;
+    my.model = None;
+    island::read(app);
+    read_model(app);
+}
+
+/// The page left. A sample plays on, as it does in React.
+pub fn leave(app: &mut App) {
+    let my = app.part_mut::<Labs>();
+    my.visit += 1;
+    my.asking = false;
+}
+
+fn read_model(app: &mut App) {
+    app.call("island_voice_model", json!({}), |app, reply, tx| {
+        if let Some(model) = reply.ok().and_then(|r| serde_json::from_value::<Model>(r).ok()) {
+            let running = |m: Model| m.state == State::Downloading;
+            // Nothing the reader did caused this, so Rune would move the bar at once.
+            if running(model) && app.part_mut::<Labs>().model.is_some_and(running) {
+                tx.animated();
+            }
+            set_model(app, model);
+        }
+    });
+}
+
+/// Takes the model's news, and asks again every second while it downloads.
+fn set_model(app: &mut App, model: Model) {
+    let my = app.part_mut::<Labs>();
+    let was = my.model.replace(model);
+    // Off again, so turning it on is the retry.
+    if model.state == State::Failed && was != Some(model) {
+        save(app, VOICE, "off");
+    }
+    let downloading = |m: Option<Model>| m.is_some_and(|m| m.state == State::Downloading);
+    if downloading(was) != downloading(Some(model)) {
+        read_model(app);
+        if downloading(Some(model)) {
+            let visit = app.part_mut::<Labs>().visit;
+            watch(app, visit);
+        }
+    }
+}
+
+fn watch(app: &mut App, visit: u64) {
+    later(app, Duration::from_secs(1), move |app| {
+        let my = app.part_mut::<Labs>();
+        if my.visit == visit && my.model.is_some_and(|m| m.state == State::Downloading) {
+            read_model(app);
+            watch(app, visit);
+        }
+    });
+}
+
+fn set_voice(app: &mut App, on: bool) {
+    save(app, VOICE, if on { "on" } else { "off" });
+    let model = app.part_mut::<Labs>().model;
+    if !on || model.is_some_and(|m| m.state == State::Downloading) {
+        return;
+    }
+    // Asked fresh: the model may have gone since this page read it.
+    app.call("island_voice_model", json!({}), |app, reply, _| {
+        let Some(model) = reply.ok().and_then(|r| serde_json::from_value::<Model>(r).ok()) else {
+            return;
+        };
+        match model.state {
+            State::Ready => set_model(app, model),
+            _ => download(app),
+        }
+    });
+}
+
+fn download(app: &mut App) {
+    let total = app.part_mut::<Labs>().model.map_or(0.0, |m| m.total);
+    tell(app, "download_island_voice_model", json!({}));
+    set_model(
+        app,
+        Model {
+            state: State::Downloading,
+            done: 0.0,
+            total,
+        },
+    );
+}
+
+fn delete_model(app: &mut App) {
+    let my = app.part_mut::<Labs>();
+    my.asking = false;
+    if let Some(model) = &mut my.model {
+        model.state = State::Missing;
+        model.done = 0.0;
+    }
+    island::keep(app, VOICE, "off");
+    tell(app, "delete_island_voice_model", json!({}));
+}
+
+/// The voice replies are read in.
+fn picked(app: &App) -> &'static Voice {
+    voice(pref(app, PICKED))
+}
+
+fn pick(app: &mut App, voice: &'static Voice) {
+    save(app, PICKED, voice.id);
+    play_sample(app, voice);
+}
+
+/// Plays a voice's sample, cutting off the one before.
+fn play_sample(app: &mut App, voice: &'static Voice) {
+    let handle = app.handle();
+    let my = app.part_mut::<Labs>();
+    my.playing = None;
+    my.sample += 1;
+    let (mine, Some(handle)) = (my.sample, handle) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let clip = AudioClip::decode(voice.sample.to_vec());
+        handle.update(move |app, _| {
+            let my = app.part_mut::<Labs>();
+            if my.sample != mine {
+                return;
+            }
+            let player = clip.map_err(|e| e.to_string());
+            match player.and_then(|clip| AudioClipPlayer::open(clip).map_err(|e| e.to_string())) {
+                Ok(player) => {
+                    player.play();
+                    my.playing = Some(player);
+                }
+                Err(e) => log::warn!("could not play {}: {e}", voice.name),
+            }
+        });
+    });
+}
+
+/// Bytes as "118 MB" or "1.3 GB". A half rounds up, as JavaScript's does.
+fn size(bytes: f64) -> String {
+    if bytes >= 1e9 {
+        format!("{:.1} GB", (bytes / 1e8).round() / 10.0)
+    } else {
+        format!("{} MB", (bytes / 1e6).round())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(state: &str) -> App {
+        let mut app = App::bare();
+        let model = json!({ "state": state, "done": 5, "total": 10 });
+        app.answers(&[
+            ("island_voice_model", model),
+            ("island_prefs", json!({ "island.voice": "on" })),
+        ]);
+        app
+    }
+
+    fn state(app: &App) -> State {
+        app.part::<Labs>().unwrap().model.unwrap().state
+    }
+
+    #[test]
+    fn sizes_read_as_react_writes_them() {
+        assert_eq!(size(118e6), "118 MB");
+        assert_eq!(size(0.0), "0 MB");
+        assert_eq!(size(1.25e9), "1.3 GB");
+    }
+
+    #[test]
+    fn a_failed_download_turns_the_voice_off_so_on_is_the_retry() {
+        let mut app = app("failed");
+        arrive(&mut app);
+        assert_eq!(state(&app), State::Failed);
+        assert_eq!(pref(&app, VOICE), Some("off"));
+    }
+
+    #[test]
+    fn coming_back_asks_about_the_model_again() {
+        let mut app = app("downloading");
+        arrive(&mut app);
+        assert_eq!(state(&app), State::Downloading);
+        leave(&mut app);
+        app.answers(&[]);
+        arrive(&mut app);
+        assert_eq!(app.part::<Labs>().unwrap().model, None);
+    }
+
+    #[test]
+    fn turning_it_on_downloads_only_what_is_not_there() {
+        let mut ready = app("ready");
+        set_voice(&mut ready, true);
+        assert_eq!(state(&ready), State::Ready);
+        let mut fetching = app("downloading");
+        set_voice(&mut fetching, true);
+        assert_eq!(fetching.part::<Labs>().unwrap().model.unwrap().done, 5.0);
+        assert_eq!(pref(&fetching, VOICE), Some("on"));
+    }
+
+    #[test]
+    fn deleting_the_model_turns_the_voice_off() {
+        let mut app = app("ready");
+        arrive(&mut app);
+        assert_eq!(pref(&app, VOICE), Some("on"));
+        delete_model(&mut app);
+        assert_eq!(state(&app), State::Missing);
+        assert_eq!(pref(&app, VOICE), Some("off"));
+    }
+}
