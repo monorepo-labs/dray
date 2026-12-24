@@ -243,8 +243,9 @@ pub enum Place<'a> {
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
-    /// Split cards beside a task's own, left of it for `true`.
-    SplitCards(&'a str, bool),
+    /// One of the split cards and gaps beside a task's own card, left of it for
+    /// `true`, counted from the left. Asked for until there is none.
+    SplitCards(&'a str, bool, usize),
     ComposerTools(Option<&'a str>),
     /// Left of Send, on Send's side of the composer: the microphone.
     ComposerSend(Option<&'a str>),

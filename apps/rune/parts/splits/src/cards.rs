@@ -2,10 +2,10 @@
 
 use std::collections::HashMap;
 
-use rune::{Anim, Cursor, Drag, El, Live, Phase, Tx, col, el, memo, row, text};
+use rune::{Cursor, Drag, El, Live, Phase, Tx, col, el, memo, row, text};
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::icons::lucide;
-use ui_base::kit::frame::{Sheet, left_rests, split_host};
+use ui_base::kit::frame::{Sheet, split_host};
 use ui_base::kit::{Button, Size, Variant};
 use ui_base::{App, Place, View, type_};
 use ui_docs::files_key;
@@ -62,46 +62,35 @@ pub fn row_of_page(app: &App, session: &str) -> Option<String> {
     (row == session || browser_of(app, row) == session).then(|| row.into())
 }
 
-/// The cards left or right of the main one, with the gaps to them, as one
-/// element that takes their share of the width. Those of a group not lit hide
-/// on the side they show on, so each keeps its place.
-pub fn beside(app: &App, row_id: &str, left: bool) -> Option<El> {
+enum Piece<'a> {
+    Card(&'a Key, bool),
+    Gap(&'a Key, &'a Key),
+}
+
+/// The `n`th card or gap left or right of the main one. All are siblings of the
+/// main card, so one moved across it keeps its place. Those of a group not lit
+/// hide at the far right.
+pub fn beside(app: &App, row_id: &str, left: bool, n: usize) -> Option<El> {
     let panes = &ui_splits::of(app)?.panes;
-    let on_side = |g: &'_ Group| g.beside()[!left as usize].to_vec();
+    let mut pieces = Vec::new();
     let lit = panes.lit_group(row_id);
-    let cards = lit.map(on_side).unwrap_or_default();
-    let resting = panes.groups(row_id).iter();
-    let resting = resting.filter(|g| lit.map(|l| &l.lead) != Some(&g.lead));
-    let resting: Vec<Key> = resting.flat_map(on_side).collect();
-    if cards.is_empty() && resting.is_empty() {
-        return None;
-    }
-    let resting = resting.iter().map(|key| card(app, row_id, key, false));
-    // The one key either way: under another a card at rest is made again as it is lit.
-    let line = still(row().key(if left { "split-cards/left" } else { "split-cards/right" }));
-    let line = line.child_exit_motion(Anim::INSTANT);
-    let Some(lit) = lit.filter(|_| !cards.is_empty()) else {
-        if left {
-            left_rests();
+    if let Some(lit) = lit {
+        let at = lit.keys.iter().position(|k| *k == lit.lead).unwrap_or(0);
+        for (i, pair) in lit.keys.windows(2).enumerate().filter(|(i, _)| (*i < at) == left) {
+            let gap = Piece::Gap(&pair[0], &pair[1]);
+            let card = Piece::Card(&pair[(i >= at) as usize], true);
+            pieces.extend(if left { [card, gap] } else { [gap, card] });
         }
-        return Some(line.hidden(true).children(resting));
-    };
-    let gaps = cards.len() as f32 * GAP;
-    let shares: f32 = cards.iter().map(|k| panes.weight(row_id, k)).sum();
-    let floors: f32 = cards.iter().map(|k| own_min(k)).sum();
-    let mut line = line.grow(shares).flex_basis(gaps).min_w(floors + gaps).min_h(0.0);
-    for key in &cards {
-        let at = lit.keys.iter().position(|k| k == key).unwrap_or_default();
-        let shown = card(app, row_id, key, true);
-        line = if left {
-            let next = &lit.keys[at + 1];
-            line.child(shown).child(gap(app, row_id, key, next))
-        } else {
-            let before = &lit.keys[at - 1];
-            line.child(gap(app, row_id, before, key)).child(shown)
-        };
     }
-    Some(line.children(resting))
+    if !left {
+        let resting = panes.groups(row_id).iter();
+        let resting = resting.filter(|g| lit.map(|l| &l.lead) != Some(&g.lead));
+        pieces.extend(resting.flat_map(Group::members).map(|k| Piece::Card(k, false)));
+    }
+    Some(match pieces.get(n)? {
+        Piece::Card(key, shown) => card(app, row_id, key, *shown),
+        Piece::Gap(l, r) => gap(app, row_id, l, r),
+    })
 }
 
 fn card(app: &App, row_id: &str, key: &Key, shown: bool) -> El {

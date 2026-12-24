@@ -97,7 +97,7 @@ impl Part for Splits {
                 _ => zone::single(app, id, chat(app, id)?),
             },
             Place::Over(Page::NewTask) => Some(zone::empty(app)),
-            Place::SplitCards(_, left) => cards::beside(app, row_of(app)?, left),
+            Place::SplitCards(_, left, n) => cards::beside(app, row_of(app)?, left, n),
             Place::Overlay => zone::overlay(app),
             _ => None,
         }

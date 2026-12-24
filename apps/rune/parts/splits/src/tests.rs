@@ -416,6 +416,30 @@ fn cards_at_rest_stay_mounted_and_are_drawn_again_once_lit() {
 }
 
 #[test]
+fn a_card_moved_across_the_chat_is_the_same_card() {
+    let mut rt = cards(&["changes", "file:/a.rs"]);
+    let mounts = |rt: &Runtime<App>| rt.state.part::<Drawn>().map_or(0, |d| d.1);
+    let was = mounts(&rt);
+    let left = |rt: &Runtime<App>, key: &str| rect(rt, key).unwrap()[0];
+    let mut place = |key: &'static str, to: usize| {
+        rt.update(move |app, _| {
+            let panes = &mut app.part_mut::<ui_splits::Splits>().panes;
+            panes.move_in("idle", "chat", key, to);
+        });
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        ["split/changes", "main-sheet", "split/file:/a.rs"].map(|key| left(&rt, key))
+    };
+    let [changes, chat, file] = place("changes", 0);
+    assert!(changes < chat && chat < file, "{changes} {chat} {file}");
+    let [changes, chat, file] = place("file:/a.rs", 0);
+    assert!(file < changes && changes < chat, "{changes} {chat} {file}");
+    let [changes, chat, file] = place("changes", 2);
+    assert!(file < chat && chat < changes, "{changes} {chat} {file}");
+    assert_eq!(mounts(&rt), was, "a card was made again");
+}
+
+#[test]
 fn a_grid_comes_down_over_the_settled_list_and_is_kept() {
     let mut rt = grid();
     let saved = |rt: &Runtime<App>| rt.state.prefs.get(GROUPS_KEY).cloned();
