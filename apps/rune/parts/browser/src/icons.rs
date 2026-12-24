@@ -11,7 +11,7 @@ use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use rune::{Color, El, Icon as Glyph, Pixels, el, icon};
 use ui_base::App;
 
-use crate::calls::{self, web};
+use crate::calls::web;
 use crate::marks::drawn_svg;
 use crate::web::{Tab, Web};
 
@@ -27,8 +27,6 @@ const ICON_PX: u32 = 64;
 const ICON_BYTES: usize = 1 << 20;
 /// The same for one written into its own address, which is read on every frame.
 const INLINE: usize = 1 << 19;
-/// How long an icon that failed is left before it is tried again.
-const AGAIN: i64 = 10_000;
 /// How many are held. A page can change its icon for as long as it is open.
 const HELD: usize = 128;
 
@@ -36,8 +34,7 @@ const HELD: usize = 128;
 enum Icon {
     Loading,
     Ready(Pixels),
-    /// And when, for another go.
-    Broken(i64),
+    Broken,
 }
 
 struct Held {
@@ -76,17 +73,18 @@ impl Icons {
         self.ready(url).is_some()
     }
 
-    /// Counts one more place drawing `url`. True where it has to be loaded.
-    fn show(&mut self, url: &str, now: i64) -> bool {
+    /// Counts one more place drawing `url`. True where it has to be loaded: one
+    /// that failed is tried again each time it is drawn afresh, as an `<img>` is.
+    fn show(&mut self, url: &str) -> bool {
         self.turns += 1;
         let held = self.held.entry(id(url)).or_insert(Held {
-            icon: Icon::Broken(now - AGAIN),
+            icon: Icon::Broken,
             shown: 0,
             used: 0,
         });
         held.shown += 1;
         held.used = self.turns;
-        let load = matches!(held.icon, Icon::Broken(at) if now - at >= AGAIN);
+        let load = matches!(held.icon, Icon::Broken);
         if load {
             held.icon = Icon::Loading;
             self.trim();
@@ -174,7 +172,7 @@ fn drawn(app: &App, url: &str, before: Option<&Pixels>, ink: Color) -> El {
     let held = app.part::<Web>().and_then(|w| w.icons.held.get(&id(url)));
     let pixels = match held.map(|h| &h.icon) {
         Some(Icon::Ready(pixels)) => Some(pixels),
-        Some(Icon::Broken(_)) => None,
+        Some(Icon::Broken) => None,
         Some(Icon::Loading) | None => before,
     };
     let face = match pixels {
@@ -190,13 +188,12 @@ fn drawn(app: &App, url: &str, before: Option<&Pixels>, ink: Color) -> El {
 }
 
 fn show(app: &mut App, url: &str) {
-    let now = calls::now(app);
-    if !web(app).icons.show(url, now) {
+    if !web(app).icons.show(url) {
         return;
     }
     let of = url.to_string();
     let load = async move {
-        let icon = loaded(&of).await.map_or(Icon::Broken(now), Icon::Ready);
+        let icon = loaded(&of).await.map_or(Icon::Broken, Icon::Ready);
         (of, icon)
     };
     match app.handle() {
@@ -209,7 +206,7 @@ fn show(app: &mut App, url: &str) {
             let (url, icon) = loader().block_on(load);
             web(app).icons.land(&url, icon);
         }
-        None => web(app).icons.land(url, Icon::Broken(now)),
+        None => web(app).icons.land(url, Icon::Broken),
     }
 }
 
@@ -334,26 +331,25 @@ mod tests {
     #[test]
     fn a_page_that_animates_its_icon_keeps_a_few_and_never_loses_one_on_screen() {
         let mut icons = Icons::default();
-        assert!(icons.show("still", 0));
+        assert!(icons.show("still"));
         icons.land("still", Icon::Ready(Pixels::from_rgba(1, 1, vec![0; 4])));
         for frame in 0..HELD * 3 {
             let url = format!("data:image/png,{frame}");
-            assert!(icons.show(&url, 0));
+            assert!(icons.show(&url));
             icons.hide(&url);
         }
         assert_eq!(icons.held.len(), HELD);
         assert!(icons.ready("still").is_some());
-        assert!(!icons.show("still", 0), "held already");
+        assert!(!icons.show("still"), "held already");
     }
 
     #[test]
-    fn a_broken_icon_is_tried_again_later() {
+    fn a_broken_icon_is_tried_again_when_drawn_afresh() {
         let mut icons = Icons::default();
-        assert!(icons.show("a", 0));
-        assert!(!icons.show("a", 0), "on its way");
-        icons.land("a", Icon::Broken(0));
-        assert!(!icons.show("a", AGAIN - 1));
-        assert!(icons.show("a", AGAIN));
+        assert!(icons.show("a"));
+        assert!(!icons.show("a"), "on its way");
+        icons.land("a", Icon::Broken);
+        assert!(icons.show("a"));
     }
 
     #[test]
@@ -369,7 +365,7 @@ mod tests {
             tab("data:image/png,2"),
             tab("https://a.dev/i.png"),
         );
-        icons.show(&one.favicon, 0);
+        icons.show(&one.favicon);
         icons.land(&one.favicon, Icon::Ready(Pixels::from_rgba(1, 1, vec![0; 4])));
         icons.turn(&one, Some(&two));
         assert_eq!(icons.before.get(&1), Some(&one.favicon));
