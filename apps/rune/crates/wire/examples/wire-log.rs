@@ -93,6 +93,25 @@ fn main() {
             got.map(|f| (f.kind, f.span, f.body.len()))
         ));
     }
+    // The same server's as This Mac's own, whose limits are what stand between
+    // a path in a message and the disk.
+    let folder = std::path::Path::new(landed).parent().unwrap();
+    let endless = folder.join("wire-log-endless.png");
+    std::os::unix::fs::symlink("/dev/zero", &endless).unwrap();
+    let above = folder.join("../../serve-token");
+    assert!(above.is_file());
+    for path in [
+        landed,
+        sent.to_str().unwrap(),
+        above.to_str().unwrap(),
+        endless.to_str().unwrap(),
+    ] {
+        let (send, got) = channel();
+        wire.file(path, None, move |file| drop(send.send(file)));
+        let got = got.recv().unwrap();
+        say(format!("{path} here: {:?}", got.map(|f| (f.kind, f.body.len()))));
+    }
+    let _ = std::fs::remove_file(endless);
     let _ = std::fs::remove_file(landed);
     let _ = std::fs::remove_file(sent);
     std::thread::sleep(Duration::from_secs(seconds));

@@ -17,7 +17,8 @@ use super::*;
 const SOON: Duration = Duration::from_secs(10);
 
 /// A home with a server in it: what it hears comes out of `heard`, what goes
-/// into `say` it sends. Every connection after the first is the same to both.
+/// into `say` it sends. Every connection after the first is the same to both,
+/// bar one made while another is up, which asks for a file.
 struct Server {
     home: PathBuf,
     heard: Receiver<Value>,
@@ -55,6 +56,15 @@ impl Server {
                     ws.send(Message::text(welcome.to_string())).await.unwrap();
                     loop {
                         tokio::select! {
+                            Ok((mut stream, _)) = listener.accept() => {
+                                let (head, _) = request(&mut stream).await;
+                                let answer = match head.contains("%2fattachments%2f") {
+                                    true => respond("206 Partial Content", "Content-Range: bytes 0-2/3\r\n", b"png"),
+                                    false => respond("404 Not Found", "", b""),
+                                };
+                                heard_in.send(head.into()).unwrap();
+                                stream.write_all(&answer).await.unwrap();
+                            }
                             line = lines.recv() => match line {
                                 Some(Say::Frame(frame)) => ws.send(Message::text(frame.to_string())).await.unwrap(),
                                 Some(Say::Raw(frame)) => ws.send(frame).await.unwrap(),
@@ -103,11 +113,14 @@ impl Server {
     }
 }
 
+/// Without the network's own news, which a machine that has none sends at any moment.
 fn attach(home: &std::path::Path) -> (Wire, Receiver<Signal>) {
     let (send, signals) = channel();
     let send = Mutex::new(send);
     let wire = Wire::attach_to(Some(home.into()), move |signal| {
-        let _ = send.lock().unwrap().send(signal);
+        if !matches!(&signal, Signal::Event(event) if event.name == "network_changed") {
+            let _ = send.lock().unwrap().send(signal);
+        }
     });
     (wire, signals)
 }
@@ -344,8 +357,6 @@ fn hosting_taken_up_mid_call_loses_no_answer() {
     assert_eq!(server.heard()["host"], json!({ "browser": false }));
 }
 
-// ── routing ──────────────────────────────────────────────────────────────────
-
 /// Other machines that write down what reaches them.
 #[derive(Default)]
 struct Far {
@@ -497,8 +508,6 @@ fn a_snapshot_can_be_offline() {
     assert_eq!(asked(&wire, None, "network_offline", Value::Null), Ok(true.into()));
 }
 
-// ── files ────────────────────────────────────────────────────────────────────
-
 /// Answers each request in turn with what `answer` makes of its head and body.
 /// The heads come out of the receiver.
 fn http(answer: fn(&str, &[u8]) -> Vec<u8>) -> (Address, Receiver<String>) {
@@ -632,6 +641,30 @@ fn a_players_walk_through_a_video_is_one_fetch() {
     assert_eq!(read(&wire, path, Some((28, None))).unwrap().body.len(), 72);
     heads.recv_timeout(SOON).unwrap();
     assert!(heads.try_recv().is_err());
+}
+
+/// The server is what refuses a path outside, a `..` or a link, so none is
+/// opened here first, however readable.
+#[test]
+fn this_macs_files_come_through_its_server_which_can_refuse() {
+    let (server, wire, _signals) = up();
+    let outside = server.home.join("shot.png");
+    std::fs::write(&outside, b"here").unwrap();
+    for path in [outside.to_str().unwrap(), "/h/shots/../secret.png", "/dev/zero"] {
+        assert_eq!(read(&wire, path, None), Err("404 Not Found".into()));
+        let asked = server.heard();
+        let name = path.to_lowercase().replace('/', "%2f");
+        assert!(asked.as_str().unwrap().contains(&name), "{asked}");
+    }
+    // Asked for each time: a recording made again keeps its name.
+    for _ in 0..2 {
+        let part = read(&wire, "/h/attachments/a.mp4", Some((0, None))).unwrap();
+        assert_eq!(
+            (part.span, &part.body[..]),
+            (Some(Span { first: 0, len: 3 }), &b"png"[..])
+        );
+        assert!(server.heard().as_str().unwrap().contains("range: bytes=0-4194303"));
+    }
 }
 
 #[test]

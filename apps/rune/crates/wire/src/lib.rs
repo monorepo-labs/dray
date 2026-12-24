@@ -45,7 +45,7 @@ use live::{Host, Live};
 use route::{Sessions, on_this_mac, qualify_answer, qualify_as, qualify_event, unwrap_args};
 
 pub use call::{CANCELLED, Cancel};
-pub use files::{Address, Ask, Fetched, FileSrc, Span, file_src};
+pub use files::{Address, Ask, Fetched, Span};
 pub use paths::{LOCAL, display_path, qualify, server_of_path, split_path};
 pub use route::APP_COMMANDS;
 
@@ -144,8 +144,6 @@ impl Wire {
             on_failure: OnceLock::new(),
         }))
     }
-
-    // ── calls ────────────────────────────────────────────────────────────────
 
     /// Sends `cmd` with camelCase `args`, as `invoke` does in the React app,
     /// and hands `done` the reply: on some other thread, or before this returns
@@ -278,8 +276,6 @@ impl Wire {
         }
     }
 
-    // ── what other crates and parts plug in ──────────────────────────────────
-
     /// Answers app command `cmd` here rather than on the server, for the part
     /// that owns it. See [`APP_COMMANDS`].
     pub fn answer(&self, cmd: &str, answer: impl Fn(Value, Done) + Send + Sync + 'static) {
@@ -327,8 +323,6 @@ impl Wire {
         }
     }
 
-    // ── sessions ─────────────────────────────────────────────────────────────
-
     /// Records that `server` holds `session`. Say it only where that server
     /// itself named the session; This Mac saying so clears an older note.
     pub fn note_session(&self, session: &str, server: &str) {
@@ -351,18 +345,19 @@ impl Wire {
         qualify_as(record, server, Some(&self.0.sessions));
     }
 
-    // ── files ────────────────────────────────────────────────────────────────
-
-    /// Reads a file, whole or one span of it, off this Mac's disk or from the
-    /// server its path names.
+    /// Reads a file, whole or one span of it, from the server its path names.
+    /// That server, This Mac's too, gives attachments, recordings and a video
+    /// `read_file` opened, and refuses the rest: a picture elsewhere is read
+    /// with `read_file`, which caps it. A snapshot has no server, so a plain
+    /// path is read off the disk.
     pub fn file(&self, path: &str, ask: Option<Ask>, done: impl FnOnce(Result<Fetched, String>) + Send + 'static) {
-        match file_src(path) {
-            FileSrc::Disk(path) => self.spawn(async move { done(files::read_disk(&path, ask).await) }),
-            FileSrc::Server { server, path } => {
-                let (at, wire) = (self.address(&server), self.clone());
-                self.spawn(async move { done(wire.0.files.read(&at, (server, path), ask).await) });
-            }
+        let (server, path) = split_path(path);
+        if server == LOCAL && matches!(self.0.line, Line::Fixture(..)) {
+            let path = PathBuf::from(path);
+            return self.spawn(async move { done(files::read_disk(&path, ask).await) });
         }
+        let (at, wire, key) = (self.address(server), self.clone(), (server.into(), path.into()));
+        self.spawn(async move { done(wire.0.files.read(&at, key, ask).await) });
     }
 
     /// Copies a file on this Mac to `server` and answers where it landed
@@ -389,8 +384,6 @@ impl Wire {
             _ => Err("no such server".into()),
         }
     }
-
-    // ── the network ──────────────────────────────────────────────────────────
 
     /// Whether this machine is offline, as last probed. `network_changed` says
     /// when it moves.

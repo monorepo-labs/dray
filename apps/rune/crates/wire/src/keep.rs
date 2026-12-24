@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use dray_core::store::{SessionIndexItem, SessionStatus};
 use serde::Serialize;
@@ -78,17 +79,32 @@ pub fn with_row(open: &mut SessionIndexItem, row: &SessionIndexItem) {
     open.branch.clone_from(&row.branch);
 }
 
-/// A session's title, and whether the reader gave it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A session's title as one event said it, and whether the reader gave it.
+#[derive(Clone, Debug)]
 pub struct Titled {
     pub title: String,
     pub locked: bool,
+    /// Which hearing this was. Named one thing, then another, then the first
+    /// again, a session was still renamed twice, which the words don't say.
+    nth: u64,
+}
+
+impl Titled {
+    /// A title just heard. A copy is still the same hearing.
+    pub fn heard(title: impl Into<String>, locked: bool) -> Titled {
+        static HEARD: AtomicU64 = AtomicU64::new(0);
+        Titled {
+            title: title.into(),
+            locked,
+            nth: HEARD.fetch_add(1, Ordering::Relaxed),
+        }
+    }
 }
 
 /// Puts `row`, as read, under the title `heard` since the read was asked for,
 /// `was` being the last one heard before. One made by Dray never undoes a rename.
 pub fn retitled(row: &mut SessionIndexItem, was: Option<&Titled>, heard: Option<&Titled>) {
-    if let Some(now) = heard.filter(|_| heard != was)
+    if let Some(now) = heard.filter(|now| Some(now.nth) != was.map(|was| was.nth))
         && (now.locked || !row.title_locked)
     {
         row.title.clone_from(&now.title);
@@ -298,18 +314,16 @@ mod tests {
 
     #[test]
     fn a_title_heard_stands_over_a_row_read_before_it_and_only_then() {
-        let title = |title: &str, locked| Titled {
-            title: title.into(),
-            locked,
-        };
-        let was = title("one", true);
+        let was = Titled::heard("one", true);
         let after = |heard: &Titled| {
             let mut read = row("a", "two", json!({ "titleLocked": true }));
             retitled(&mut read, Some(&was), Some(heard));
             read.title
         };
-        assert_eq!(after(&title("three", true)), "three");
-        assert_eq!(after(&was), "two");
-        assert_eq!(after(&title("made up", false)), "two");
+        assert_eq!(after(&Titled::heard("three", true)), "three");
+        assert_eq!(after(&was.clone()), "two");
+        assert_eq!(after(&Titled::heard("made up", false)), "two");
+        // Renamed away and back while the list was read, which caught the middle.
+        assert_eq!(after(&Titled::heard("one", true)), "one");
     }
 }

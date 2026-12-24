@@ -1,12 +1,13 @@
 //! A server's files: pictures, recordings and videos, and files sent to one.
 //!
-//! This Mac's are read off the disk, as the desktop app's asset protocol does.
-//! Another machine's come over its `/file` route, which serves attachments and
-//! browser recordings alone, so any other path fails there.
+//! Each comes over its server's `/file` route, This Mac's too. A path in an
+//! agent's message can name anything, and the server is what checks it, by the
+//! real path behind any `..` or link.
 
 use std::collections::VecDeque;
+use std::fmt;
 use std::io::SeekFrom;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -15,10 +16,10 @@ use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, HeaderName, R
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
-use crate::{Event, LOCAL, OnSignal, Signal, split_path};
+use crate::{Event, LOCAL, OnSignal, Signal};
 
 /// Where a server answers HTTP, beside its socket.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Address {
     /// `http(s)://host:port`.
     pub base: String,
@@ -46,28 +47,18 @@ impl Address {
     }
 }
 
-/// Where a server answers, or why it does not.
-type At = Result<Address, String>;
-
-/// Where a file's bytes are.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FileSrc {
-    /// On this Mac's disk.
-    Disk(PathBuf),
-    /// On another machine, which [`crate::Wire::file`] asks for it.
-    Server { server: String, path: String },
-}
-
-/// Where to read `path`, which may name another machine.
-pub fn file_src(path: &str) -> FileSrc {
-    match split_path(path) {
-        (LOCAL, path) => FileSrc::Disk(path.into()),
-        (server, path) => FileSrc::Server {
-            server: server.into(),
-            path: path.into(),
-        },
+/// Leaves the token out, so an address in a log gives nothing away.
+impl fmt::Debug for Address {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Address")
+            .field("base", &self.base)
+            .field("via", &self.via)
+            .finish_non_exhaustive()
     }
 }
+
+/// Where a server answers, or why it does not.
+type At = Result<Address, String>;
 
 /// What a read of a file answered.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,7 +84,7 @@ pub type Ask = (u64, Option<u64>);
 /// `(server, path)`.
 type FileKey = (String, String);
 
-/// Everything held of other machines' files.
+/// Everything held of servers' files.
 #[derive(Default)]
 pub(crate) struct Files {
     pictures: Mutex<Pictures>,
@@ -101,10 +92,13 @@ pub(crate) struct Files {
 }
 
 impl Files {
-    /// A remote file whole, or one span of it. `at` is only asked for what is
+    /// A file whole, or one span of it. `at` is only asked for what is
     /// not held, so a picture already seen still draws with its server down.
     pub(crate) async fn read(&self, at: &At, key: FileKey, ask: Option<Ask>) -> Result<Fetched, String> {
         match ask {
+            // Nothing saved by holding blocks of a file on this disk, and a
+            // recording made again would play its old take.
+            Some((first, last)) if key.0 == LOCAL => download(at, &key.1, Some((first, last_of(first, last)))).await,
             Some((first, last)) => self.range(at, key, first, last).await,
             None => self.whole(at, key).await,
         }
@@ -130,10 +124,7 @@ impl Files {
     /// recording's metadata took minutes to arrive (#823). A miss fetches
     /// whole aligned blocks, and the rest of the walk answers from memory.
     async fn range(&self, at: &At, file: FileKey, first: u64, last: Option<u64>) -> Result<Fetched, String> {
-        let last = last
-            .unwrap_or(u64::MAX)
-            .min(first.saturating_add(SPAN_LIMIT - 1))
-            .max(first);
+        let last = last_of(first, last);
         let (from, to) = (first / BLOCK, last / BLOCK);
         let missing = {
             let mut blocks = self.blocks.lock().unwrap();
@@ -167,6 +158,13 @@ impl Files {
             None => download(at, &file.1, Some((first, last))).await,
         }
     }
+}
+
+/// The last byte one answer carries of an ask.
+fn last_of(first: u64, last: Option<u64>) -> u64 {
+    last.unwrap_or(u64::MAX)
+        .min(first.saturating_add(SPAN_LIMIT - 1))
+        .max(first)
 }
 
 /// Bytes per cached block. A whole MP4 header fits in the first one.
@@ -359,7 +357,7 @@ async fn download(at: &At, path: &str, span: Option<(u64, u64)>) -> Result<Fetch
 
 const UNKNOWN: &str = "application/octet-stream";
 
-/// The server's own table, for a file read here.
+/// The server's own table, for a snapshot.
 fn kind_of(path: &Path) -> &'static str {
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
     match ext.as_deref() {
@@ -374,23 +372,23 @@ fn kind_of(path: &Path) -> &'static str {
     }
 }
 
-/// This Mac's file, whole or one span of it.
+/// A file off the disk, for a snapshot. Only a real file, since a device has no end.
 pub(crate) async fn read_disk(path: &Path, ask: Option<Ask>) -> Result<Fetched, String> {
     let failed = |e: std::io::Error| e.to_string();
     let kind = kind_of(path).to_string();
+    let len = match tokio::fs::metadata(path).await.map_err(failed)? {
+        meta if meta.is_file() => meta.len(),
+        _ => return Err("not a file".into()),
+    };
     let Some((first, last)) = ask else {
         let body = tokio::fs::read(path).await.map_err(failed)?.into();
         return Ok(Fetched { kind, span: None, body });
     };
     let mut file = tokio::fs::File::open(path).await.map_err(failed)?;
-    let len = file.metadata().await.map_err(failed)?.len();
     if first >= len {
         return Err("416 Range Not Satisfiable".into());
     }
-    let last = last
-        .unwrap_or(u64::MAX)
-        .min(first.saturating_add(SPAN_LIMIT - 1))
-        .max(first);
+    let last = last_of(first, last);
     file.seek(SeekFrom::Start(first)).await.map_err(failed)?;
     let mut body = Vec::new();
     let take = last.min(len - 1) - first + 1;
@@ -549,16 +547,16 @@ mod tests {
     }
 
     #[test]
-    fn says_where_a_files_bytes_are() {
-        assert_eq!(file_src("/x/a.png"), FileSrc::Disk("/x/a.png".into()));
-        let far = FileSrc::Server {
-            server: "vps1".into(),
-            path: "/x/a.png".into(),
-        };
-        assert_eq!(file_src("dray://vps1/x/a.png"), far);
+    fn an_address_is_its_sockets_and_never_prints_its_token() {
         let on = Address::of_socket("wss://box.example/", "t", Some("m"));
         assert_eq!(on.base, "https://box.example/");
         assert_eq!(on.via(), [("via", "m")]);
+        let secret = Address::of_socket("wss://box.example", "s3cret", Some("m"));
+        let printed = format!("{secret:?}");
+        assert!(
+            printed.contains("box.example") && !printed.contains("s3cret"),
+            "{printed}"
+        );
         assert_eq!(
             Address::of_socket("ws://127.0.0.1:7", "t", None).base,
             "http://127.0.0.1:7"
@@ -566,7 +564,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn this_macs_files_are_read_off_the_disk() {
+    async fn a_snapshot_reads_a_real_file_off_the_disk() {
         let path = std::env::temp_dir().join(format!("wire-{}.png", uuid::Uuid::new_v4()));
         let bytes = body(100);
         std::fs::write(&path, &bytes).unwrap();
@@ -581,5 +579,8 @@ mod tests {
         assert!(read_disk(&path, Some((100, None))).await.is_err());
         std::fs::remove_file(&path).unwrap();
         assert!(read_disk(&path, None).await.is_err());
+        for (endless, ask) in [("/dev/zero", None), ("/dev/zero", Some((0, None))), ("/tmp", None)] {
+            assert!(read_disk(Path::new(endless), ask).await.is_err());
+        }
     }
 }
