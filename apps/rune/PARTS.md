@@ -105,7 +105,7 @@ Button, dialog, alert, input, switch, tooltip, key caps, segmented control. **Do
 - **A copy button** holds a `Copied` in its part's state and calls `App::copy(text, mark, tx, at)`.
 - **Colour does not inherit** in Rune: a child handed to a `Tip`, an `Alert` or a `Segment` brings its own ink.
 - **An alert's buttons** are `Button::cancel` and `Button::action`; a dialog opens on its field, else its first button.
-- **A button at work** is `.spinning(busy).disabled(busy)`. `.busy(true)` is `DocEditing`'s own: `Loader2` at full strength.
+- **A button at work** is `.spinning(busy).disabled(busy)`. `.busy(true)` in place of `disabled` keeps it at full strength.
 - **What floats from a dialog**, a tooltip or a menu, is drawn inside its `app.float(…)`, so it lies over it.
 - **Hands**: only what React gives `cursor-pointer` shows one. Tabs, segments and icon toggles don't.
 - `escape.ts`'s fallback and `focus.ts` are `base`'s, as `Part::escape` and `Part::focus`. `keyFocus.ts` is Rune's own `hover_group`.
@@ -304,7 +304,9 @@ Files: `lib/chromium.ts`
 
 `parts/desktop` · needs `base` `wire` · [cases](port/desktop.md) · 207 lines
 
-What only the OS does: the native menu, single instance, deep links, dock badge, banners, idle, the server process and `launchd`. The notes list all 111 app-only commands with their owners.
+What only the OS does: the native menu, single instance, deep links, dock badge, banners, idle, window place, quitting, telling the server which chat is on screen. **Works.** The notes list all 111 app-only commands with their owners. It hears the window through `Part::window` and answers its commands through `Part::answer`; copy that for yours.
+
+It never starts the server or loads it in `launchd`: this app attaches to one. It only stops it, for *Quit and stop sessions*. Left, each waiting on another job: `set_present` to other machines (the wire holds one server), and the server's calls back into the app (`show_session`, `app_selection`), which need the wire to say it is a host.
 
 Files: `hooks/useDockBadge.ts` `lib/attention.ts` `lib/presence.ts`
 
@@ -470,6 +472,8 @@ Files: `components/chat/SecretRequest.tsx` `components/chat/SecretPicker.tsx` `c
 
 The panel's frame and tabs, the plan, attachments, More.
 
+From `pr-panel`: a task's pull requests are `ui_prs::prs(app, TASK_VIEW)`, right before the tab is opened. The tab's glyph and number (`prFace`) come from `ui_prs::pr_for`.
+
 Files: `components/RightPanel.tsx` `components/MorePanel.tsx` `components/PlanPanel.tsx` `components/AttachmentsPanel.tsx` `lib/plan.ts`
 
 ### runs
@@ -539,15 +543,19 @@ The pull requests page. **Done**, over stand-ins:
 - `Place::StartModel` draws the start box's model picker. The machine picker is missing until `machines` lands: a task runs on this machine.
 - `src/lists.rs` (state icon, counts, task chip) and `src/missing.rs` (the missing `gh` card) belong in shared crates once a second part needs them. The issues page starts tasks from the same box, `src/start.rs`.
 
+From `pr-panel`: the pane's own Refresh is `Action::RefreshPanel(PanelTab::Pull)`, and what it read is `ui_prs::prs(app, PAGE_VIEW)`, so the pane needs no read of its own. Until it does, an open pull request is read and polled twice, the pane's Refresh leaves the body as it was, and a merge in the body reaches the list only at its next poll: take `Action::Merged` or `pulls_read` and read the list again.
+
 Files: `components/PullsView.tsx` `components/PullDetail.tsx` `hooks/usePrSearch.ts` `lib/prInbox.ts`
 
 ### pr-panel
 
 `parts/pr-panel` · needs `prs` `markdown` `open-with` · [cases](port/pulls.md) · 1,189 lines
 
-A task's pull request in the panel: checks, reviews, merge.
+A task's pull request in the panel: checks, reviews, merge. **Done**, bar "Open in <terminal>", which `open-with` has. It fills `Place::Panel(PanelTab::Pull, …)` and `Place::PullBody`, answers `panel_tab`, takes `Action::RefreshPanel`, and keeps the selected task's branch read whether or not its tab is open.
 
-The pull requests page shows the same body: answer `Place::PullBody` too, with a box on each comment.
+The pull requests page shows the same body, with a box on each comment.
+
+Left: `src/missing.rs` is the card for a missing `gh` or `glab`, and `pulls` and `attach-project` each have one of their own: share this one, with `attach-project`'s balanced lines. React also reads the sidebar's marks again as a turn ends (`App.tsx:2637`), and nobody calls `ui_prs::refresh` for it yet. The rows scroll without `Theme::scroll_bar`. A redraw runs its regexes over every comment, so memoise the cards if hundreds are slow.
 
 Files: `components/PrPanel.tsx`
 

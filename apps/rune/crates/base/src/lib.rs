@@ -13,6 +13,7 @@ pub mod holiday;
 mod keys;
 mod part;
 mod prefs;
+mod presence;
 mod reach;
 mod runs;
 pub mod sign_in;
@@ -24,7 +25,8 @@ pub use app::{App, Nav, OpenMenu, WindowFacts};
 pub use backdrop::over_backdrop;
 pub use keys::{SHORTCUTS, Shortcut, chord, hint, keycaps, label, pressed};
 pub use part::{
-    Action, Cover, Landmark, ModelPick, More, Page, PanelTab, Part, Picture, Place, PullBody, Shown, TermAct, View,
+    Action, Cover, Landmark, ModelPick, More, Page, PanelTab, Part, Picture, Place, PullBody, Shown, TabFacts, TermAct,
+    View, Work,
 };
 pub use prefs::Prefs;
 pub use runs::{OpenRuns, RunTab};

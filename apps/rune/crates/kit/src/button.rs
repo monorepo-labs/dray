@@ -1,7 +1,6 @@
 use std::f32::consts::{PI, TAU};
 
-use rune::{Color, Cursor, El, Icon, LoopSpec, TextStyle, el, icon, row, text};
-use ui_icons::lucide;
+use rune::{Color, Cursor, El, Icon, TextStyle, el, icon, row, text};
 use ui_theme::{Palette, fade, radius, type_};
 
 use crate::{Look, TRANSITION, shadows, spinner};
@@ -348,8 +347,8 @@ impl Button {
         self
     }
 
-    /// Its work is under way: `Loader2` turning before the label, no press, and
-    /// full strength, since the spinner is the state.
+    /// Off without fading (`disabled:opacity-100`), where a write is in flight
+    /// and the label says so.
     pub fn busy(mut self, busy: bool) -> Self {
         self.busy = busy;
         self
@@ -425,9 +424,7 @@ impl Button {
             None => tint(e),
         };
         let glyph = self.icon_size.unwrap_or(m.icon);
-        e = if self.busy {
-            e.child(stain(icon(&lucide::LOADER2, glyph)).looping(LoopSpec::rotation(1.0).essential(true)))
-        } else if self.spinning {
+        e = if self.spinning {
             e.child(spinner(glyph, self.icon_ink.or(rest).unwrap_or(ink)))
         } else {
             e.children(self.leading)

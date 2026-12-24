@@ -4,10 +4,11 @@ use std::sync::Arc;
 use dray_core::events::AgentEvent;
 use dray_core::harness::Harness;
 use dray_core::models::{Effort, ModelId};
-use rune::{El, KeyEvent, Tx};
+use rune::{App as Host, El, KeyEvent, Tx};
 use serde_json::Value;
 use ui_store::TermTab;
 use ui_turns::{Event, Item, Run, Transcript};
+use ui_wire::Reply;
 
 use crate::App;
 
@@ -48,6 +49,18 @@ pub enum PanelTab {
     Issue,
     Docs,
     More,
+}
+
+/// What the panel has to know of a tab before it draws it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TabFacts {
+    /// Drawn after the tab's name.
+    pub count: Option<usize>,
+    /// The panel opens on it where the reader has picked none: an open pull request.
+    pub leads: bool,
+    /// Whether it is reading now. `None` where it has nothing to re-read, which
+    /// draws no Refresh.
+    pub refreshing: Option<bool>,
 }
 
 /// A section of the More tab that another part draws. The todo list and the
@@ -251,6 +264,15 @@ pub enum Action {
     /// The comments now ticked in a [`Place::PullBody`], by key.
     PickComments(Vec<String>),
     PickStartModel(ModelPick),
+    /// Read again what that tab of the panel shows, for the session on screen or
+    /// the row a page has open.
+    RefreshPanel(PanelTab),
+    /// The reader asked to quit: the window's close button or ⌘Q. Whoever takes
+    /// it asks them, then calls `confirm_quit` or `dismiss_quit`; where nobody
+    /// does, the app quits.
+    Quit,
+    /// The Mac menu's Check for Updates….
+    CheckForUpdates,
 }
 
 /// Which pull request a [`Place::PullBody`] draws, and what is ticked in it.
@@ -318,6 +340,10 @@ pub enum TermAct {
     Focus(String),
 }
 
+/// The slow half of a command this machine answers itself. It runs on a thread
+/// of its own.
+pub type Work = Box<dyn FnOnce() -> Reply + Send>;
+
 /// One screen or behaviour, in a crate of its own under `parts/`.
 ///
 /// A part is a unit struct. What it remembers goes in a struct it keeps on the
@@ -329,9 +355,34 @@ pub trait Part: Sync {
     /// Once, at launch, before the first frame.
     fn init(&self, app: &mut App) {}
 
+    /// Sets the real window up before it opens: menus, what the OS tells it. A
+    /// snapshot never calls this. Rune keeps one of each hook, so say here only
+    /// what no other part does; `focus` is the app's own and reaches them all.
+    fn window(&self, host: Host<App>, app: &mut App) -> Host<App> {
+        host
+    }
+
+    /// Something changed, before the frame that shows it. Answer true to draw
+    /// what you changed. It runs often: compare, then act.
+    fn tick(&self, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
+
+    /// Answers a command that never reaches the server, as Tauri's own do in
+    /// the React app. `None` where it is not this part's.
+    fn answer(&self, cmd: &str, args: &Value, app: &mut App) -> Option<Work> {
+        None
+    }
+
     /// Draws `place`, or `None` where it is not this part's. Runs on every
     /// redraw: no I/O, and anything long goes behind `rune::memo`.
     fn draw(&self, place: Place, app: &App) -> Option<El> {
+        None
+    }
+
+    /// What the right panel needs to know of `tab` for `session`, or `None` where
+    /// this part has nothing in it. An empty `session` asks of a page's panel.
+    fn panel_tab(&self, tab: PanelTab, session: &str, app: &App) -> Option<TabFacts> {
         None
     }
 
@@ -351,7 +402,8 @@ pub trait Part: Sync {
     /// from them may have moved.
     fn pulls_read(&self, app: &mut App, tx: &mut Tx) {}
 
-    /// One event from the server, after the store has folded it in.
+    /// One event from the server, after the store has folded it in, or one this
+    /// machine raised with [`App::emit`].
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}
 
     /// A key no focused field took. Answer true to claim it.

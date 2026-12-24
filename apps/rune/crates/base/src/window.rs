@@ -17,7 +17,7 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
         fonts: FONTS,
         families: ("Geist", "Geist Mono"),
         on_key: Some(|app, key, tx| app.key(key, tx)),
-        poll: Some(|app, clock, tx| app.poll(clock, tx)),
+        poll: Some(|app, clock, tx| app.tick(tx) | app.poll(clock, tx)),
         ..AppSpec::new("Dray", (1200.0, 800.0), init, view)
     }
 }
@@ -61,12 +61,13 @@ pub fn run(parts: &'static [&'static dyn Part]) {
     );
     let mut app = App::live(parts, prefs, &host);
     holiday::check(&mut app);
+    let host = app.window_hooks(host);
     let clock = host.handle();
     std::thread::spawn(move || {
         loop {
             // `useClock`: well inside a minute, the finest thing a row's time says.
             std::thread::sleep(std::time::Duration::from_secs(10));
-            clock.update(|app, _| app.tick(ui_store::time::now_millis()));
+            clock.update(|app, _| app.move_clock(ui_store::time::now_millis()));
         }
     });
     let chrome = app.chrome();
