@@ -3083,6 +3083,7 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-breaks",
  "ui-dictation",
 ]
 

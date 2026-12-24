@@ -44,7 +44,8 @@ impl Part for Dictation {
     }
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
-        if pressed(app, Shortcut::Dictate, key, tx) {
+        // A break covers the app too, and nobody would see the microphone open.
+        if !ui_breaks::is_due(app) && pressed(app, Shortcut::Dictate, key, tx) {
             recorder::toggle(app, tx);
             return true;
         }
@@ -105,11 +106,14 @@ mod tests {
     }
 
     #[test]
-    fn the_chord_dictates_everywhere_but_over_settings() {
+    fn the_chord_dictates_everywhere_but_over_settings_and_a_break() {
         let mut app = app();
         app.nav.settings = Some("about");
         assert!(!mod_d(&mut app));
         app.nav.settings = None;
+        ui_breaks::set_due(&mut app, true);
+        assert!(!mod_d(&mut app));
+        ui_breaks::set_due(&mut app, false);
         app.nav.page = Page::Issues;
         assert!(mod_d(&mut app));
         assert_eq!(phase(&app), Phase::Recording);
