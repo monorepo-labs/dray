@@ -3,14 +3,15 @@
 use rune::{El, Icon, Key, KeyEvent, Side, Tx, col, icon, row};
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{At, Button, Entry, Item, Look, Menu, Size, Variant, input, spinner, switch};
+use ui_base::servers::kept::unfinished_warning;
+use ui_base::servers::orgs::{OrgFilter, connects_via, group_by_org};
 use ui_base::{Action, App, Place, ServerAsk, Tailscale, fade, type_};
 use ui_settings_rows::{CardRow, IconTile, Section, card, command_chip, header_action, note, notes, org_badge};
 
-use crate::model::{BoatPhase, Fix, Kind, LOCAL, LinkState, LinkedOrg, MACHINE, ServerInfo, Status};
-use crate::orgs::{Filter, connects_via, group_by_org, shows};
+use crate::model::{BoatPhase, Fix, Kind, LOCAL, LinkState, LinkedOrg, Listed, MACHINE, ServerInfo, Status, dot};
 use crate::remote;
 use crate::rows::{self, glyph_button, line, word_button, wrong};
-use crate::said::{state_of, unfinished_warning};
+use crate::said::state_of;
 use crate::state::{self, Confirm, PageState, Update, page, page_mut, servers};
 
 /// `on_press` with the server's id.
@@ -27,7 +28,7 @@ pub fn body(app: &App) -> El {
     let page = page(app).unwrap_or(&blank);
     let orgs = state::orgs(app);
     let groups = group_by_org(state::ids(app), |id| state::org_of(app, id), &orgs);
-    let cards = groups.into_iter().filter(|g| shows(&page.filter, g)).map(|group| {
+    let cards = groups.into_iter().filter(|g| page.filter.shows(g)).map(|group| {
         let title = group.org.as_ref().map_or("No organization", |o| o.name.as_str());
         let rows = group.items.iter().filter_map(|id| match id.as_str() {
             LOCAL => Some(this_machine(app, page, &orgs)),
@@ -83,9 +84,9 @@ fn header(app: &App) -> El {
     let orgs = state::orgs(app);
     let filter = page(app).map(|p| p.filter.clone()).unwrap_or_default();
     let label = match &filter {
-        Filter::All => "All organizations",
-        Filter::Unlinked => "No organization",
-        Filter::Org(id) => orgs.iter().find(|o| o.id == *id).map_or("", |o| o.name.as_str()),
+        OrgFilter::All => "All organizations",
+        OrgFilter::Unlinked => "No organization",
+        OrgFilter::Org(id) => orgs.iter().find(|o| o.id == *id).map_or("", |o| o.name.as_str()),
     };
     let open = app.menu(FILTER);
     let trigger = Button::new(FILTER)
@@ -116,9 +117,9 @@ fn check(look: &Look) -> El {
     icon(&lucide::CHECK, 14.0).color(look.var("--popover-foreground"))
 }
 
-fn filter_menu(app: &App, at: &At, orgs: &[LinkedOrg], filter: &Filter) {
+fn filter_menu(app: &App, at: &At, orgs: &[LinkedOrg], filter: &OrgFilter) {
     let look = app.look();
-    let item = |to: Filter, mark: Option<El>, words: &str| {
+    let item = |to: OrgFilter, mark: Option<El>, words: &str| {
         let mut item = Item::new(words);
         if let Some(mark) = mark {
             item = item.lead(mark);
@@ -128,12 +129,16 @@ fn filter_menu(app: &App, at: &At, orgs: &[LinkedOrg], filter: &Filter) {
         }
         Entry::from(item.on_select(move |app: &mut App, _: &mut Tx| page_mut(app).filter = to.clone()))
     };
-    let mut entries = vec![item(Filter::All, None, "All organizations")];
+    let mut entries = vec![item(OrgFilter::All, None, "All organizations")];
     entries.extend(
         orgs.iter()
-            .map(|o| item(Filter::Org(o.id.clone()), Some(org_badge(look, Some(o))), &o.name)),
+            .map(|o| item(OrgFilter::Org(o.id.clone()), Some(org_badge(look, Some(o))), &o.name)),
     );
-    entries.push(item(Filter::Unlinked, Some(org_badge(look, None)), "No organization"));
+    entries.push(item(
+        OrgFilter::Unlinked,
+        Some(org_badge(look, None)),
+        "No organization",
+    ));
     entries.push(Entry::Separator);
     let plus = icon(&lucide::PLUS, 14.0).color(look.var("--popover-foreground"));
     entries.push(
@@ -312,7 +317,7 @@ fn this_machine(app: &App, page: &PageState, orgs: &[LinkedOrg]) -> El {
         out
     };
     let need = need(app, page, LOCAL).filter(|_| connected);
-    let tile = IconTile::new(&dray::LAPTOP).status(ui_settings_rows::Status::from(status));
+    let tile = IconTile::new(&dray::LAPTOP).status(dot(status));
     let mut row = CardRow::new(name).icon(tile.build(look)).children(controls);
     row = detail.into_iter().fold(row, CardRow::detail);
     let below = need.into_iter().chain(vault_fields(app, page, LOCAL));
@@ -371,7 +376,7 @@ fn remote_row(app: &App, page: &PageState, server: &ServerInfo, orgs: &[LinkedOr
         Some(verb) => vec![asking(look, id, verb, verb == "Remove" && unfinished.is_none())],
         None => controls(app, page, server, update, orgs),
     };
-    let status = server.on.then(|| server.status.into());
+    let status = server.on.then(|| dot(server.status));
     let tile = IconTile::new(kind_icon(server.kind)).status(status).dim(!server.on);
     let mut row = CardRow::new(&*server.name)
         .icon(tile.build(look))
@@ -421,7 +426,7 @@ fn fix(app: &App, page: &PageState, server: &ServerInfo) -> Option<El> {
             Some(word_button(look, button).on_press(on(id, state::check_host_key)))
         }
         Fix::NewAddress => Some(address_field(look, page, id)),
-        Fix::Install | Fix::Unknown => None,
+        Fix::Install => None,
     }
 }
 

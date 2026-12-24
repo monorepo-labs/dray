@@ -1,6 +1,8 @@
 //! `./snap servers`: every state the page has, on the made-up servers of
 //! `fixtures/worlds.json`. React draws the same file, for `./snap-compare`.
 
+use std::sync::Arc;
+
 use part_servers::state;
 use rune::{El, Side, TextEdit, TextStyle, Tx, col, row, text};
 use serde_json::{Map, Value, json};
@@ -8,7 +10,6 @@ use ui_base::kit::At;
 use ui_base::store::Link;
 use ui_base::{App, Place, fixture, snapshot, type_};
 use ui_settings_rows::with_heading;
-use ui_vault::{Machine, Machines};
 
 const LOCAL: &str = "local";
 const QR: &str = include_str!("../fixtures/qr.svg");
@@ -57,7 +58,7 @@ fn world(app: &mut App, name: &str) {
 
     let servers = world["servers"].clone();
     let refused = |what: &str| Err(json!(format!("unknown command: {what}")));
-    let ask = move |id: &str, cmd: &str, args: &Value| match cmd {
+    let ask = Arc::new(move |id: &str, cmd: &str, args: &Value| match cmd {
         "remote_access_qr" => Ok(json!(QR)),
         "remote_access_token" => Ok(json!("a-token")),
         "org_link_start" => Ok(json!({ "url": "https://www.drayhq.com/link?code=ABCD", "code": "ABCD-1234" })),
@@ -74,10 +75,8 @@ fn world(app: &mut App, name: &str) {
             Some(answer) => Ok(answer.clone()),
             None => refused(cmd),
         },
-    };
+    });
     let cmds = [
-        "server_invoke",
-        "list_servers",
         "server_unfinished",
         "check_server_update",
         "update_server",
@@ -110,14 +109,9 @@ fn world(app: &mut App, name: &str) {
         .flatten()
         .map(|(id, a)| (id.clone(), a["vault_status"].clone()))
         .collect();
-    let list = servers.clone();
+    let far = ask.clone();
+    app.answer_elsewhere(move |id, cmd, args| far(id, cmd, args));
     app.answer_with(&cmds, move |cmd, args| match cmd {
-        "server_invoke" => ask(
-            args["server"].as_str().unwrap_or_default(),
-            args["cmd"].as_str().unwrap_or_default(),
-            &args["args"],
-        ),
-        "list_servers" => Ok(list.clone()),
         "server_unfinished" => Ok(json!(["Fix the flaky login test", "Port the settings page"])),
         "check_server_update" => Ok(Value::Null),
         "update_server" => Ok(json!("current")),
@@ -131,22 +125,10 @@ fn world(app: &mut App, name: &str) {
         | "resume_boat" => Ok(Value::Null),
         _ => ask(LOCAL, cmd, args),
     });
-    app.part_mut::<Machines>().servers = servers
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|s| Machine {
-            id: s["id"].as_str().unwrap_or_default().into(),
-            name: s["name"].as_str().unwrap_or_default().into(),
-            connected: s["status"] == "connected",
-            cloud: false,
-            boat: s["boat"].is_object(),
-        })
-        .collect();
+    app.heard_from(LOCAL, "servers_changed", servers, &mut Tx::default());
     for (id, vault) in vaults {
         ui_vault::hear(app, &id, "live_state", &json!({ "vault": vault }));
     }
-    state::connect(app);
     state::mount(app);
     app.stage((900.0, 960.0), settings);
 }
