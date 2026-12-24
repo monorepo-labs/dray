@@ -340,3 +340,18 @@ export function botChat(items: readonly SessionIndexItem[], bot: Bot): SessionIn
     .filter((i) => !i.archived && !i.routineRun && trimmed(i.cwd) === at)
     .sort((a, b) => Date.parse(a.created) - Date.parse(b.created));
 }
+
+/// The sessions `bot`'s chat draws above the one on screen, oldest first. One not
+/// listed yet was just started, so all come before it; a settled chat is over
+/// and draws alone.
+export function earlierChats(
+  items: readonly SessionIndexItem[],
+  bot: Bot,
+  sessionId: string | null,
+  settled: boolean,
+): string[] {
+  if (settled) return [];
+  const chat = botChat(items, bot).map((i) => i.sessionId);
+  const at = chat.indexOf(sessionId ?? "");
+  return at >= 0 ? chat.slice(0, at) : chat;
+}

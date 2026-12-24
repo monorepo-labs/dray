@@ -22,6 +22,7 @@ import { useReadAgain } from "@/hooks/useReadAgain";
 import { appendStreamingText, peekStreamingBlock, retireStreamingBlock, startStreamingBlock, type StreamingBlock } from "@/hooks/useStreamingBlock";
 import { useComposerPrefs, type EffortByModel } from "@/hooks/useComposerPrefs";
 import { forgetDocs } from "@/hooks/useDocs";
+import { useActiveSide } from "@/hooks/useActiveSide";
 import { useDockBadge } from "@/hooks/useDockBadge";
 import { readLocalStorage, useLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
 import { forgetOpenFiles } from "@/hooks/useOpenFiles";
@@ -46,6 +47,7 @@ import { lockedMidTurn } from "@/lib/liveControls";
 import { isUnknownCommand, serverOlderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
 import { agentLabel, defaultModelFor, fxListFor, isUnsetModel, landedFxModel, openTaskModel, rememberedModel, seededFxModel, usableEffort, usableFxModel, usableModel } from "@/lib/model";
 import { islandOn } from "@/lib/island";
+import { everyRow, withChanged, withoutTask } from "@/lib/activeSide";
 import { keepRows, overtaken, patchRow, retitled, stillRunning, withEntry, withRow } from "@/lib/keep";
 import { lineUp } from "@/lib/sendLine";
 import {
@@ -354,6 +356,17 @@ export function useSessions() {
     /// The toggle's own control is the exception and reads `showArchived`
     /// instead — see the pair it is handed down as.
     const archivedShown = indexSide ?? showArchived;
+    // Held from the press on: another machine's settled rows can land before the
+    // list says it turned.
+    const [activeRows, moveActive] = useActiveSide(sessionIndexItems, archivedShown || showArchived);
+    /// Every row held, for finding one by id: the reader can be on a bot's chat,
+    /// or one of its tasks, with the settled side in the sidebar.
+    const knownRows = useMemo(() => everyRow(sessionIndexItems, activeRows), [sessionIndexItems, activeRows]);
+    /// Changes one row wherever it is held.
+    const patchIndex = (sessionId: string, change: (row: SessionIndexItem) => SessionIndexItem) => {
+      setSessionIndexItems((prev) => patchRow(prev, sessionId, change));
+      moveActive((rows) => patchRow(rows, sessionId, change));
+    };
     // One entry per harness, never one list plus a note saying whose it is.
     //
     // A single list held the *previous* harness's answer until the next landed,
@@ -1063,6 +1076,7 @@ useEffect(() => {
 /// Puts a session just started on screen and in the sidebar.
 const takeStarted = (snapshot: SessionSnapshot) => {
   upsertSession(snapshot);
+  moveActive((rows) => withChanged(rows, snapshot));
   // A new session is never archived, so it belongs to the active list only —
   // pushed unconditionally it would show up under the archived filter too.
   // Deduped: the server announces every new session on `session_created`,
@@ -1133,7 +1147,7 @@ const handleSendMsg = async (
   // Judged against the index row, which `session_changed` keeps current,
   // before the loaded transcript's copy: a move made by `dray session model`
   // must still read as one when the reader picks the agent back.
-  const recorded = sessionIndexItems.find((i) => i.sessionId === selectedSessionId)?.harness ?? selected?.harness;
+  const recorded = knownRows.find((i) => i.sessionId === selectedSessionId)?.harness ?? selected?.harness;
   const moving = !!selected && harness !== recorded;
   const switching = moving && isBotPath(selected.cwd);
   if (moving && statusOf(selected.sessionId) === "in_progress") {
@@ -1173,7 +1187,7 @@ const handleSendMsg = async (
   // Its row when the transcript is not loaded, as on a machine that is down:
   // the picked project's path would send it to the wrong server, or past the
   // resume a stopped sandbox needs.
-  const existing = sessionId ? (selected ?? sessionIndexItems.find((i) => i.sessionId === sessionId)) : undefined;
+  const existing = sessionId ? (selected ?? knownRows.find((i) => i.sessionId === sessionId)) : undefined;
   // The backend reads the recorded cwd on resume, so this only has to be right
   // for a new session.
   let cwd = switching ? selected.cwd : isNewSession ? projectPath : existing?.cwd ?? projectPath;
@@ -1552,7 +1566,7 @@ const handleSendMsg = async (
     // is now about. The backend answers with the list *as written*, because
     // re-tagging replaces an entry rather than appending one.
     const applySentIssues = () => {
-      setSessionIndexItems((prev) => patchRow(prev, sessionId, (i) => ({ ...i, issues: outcome.issues })));
+      patchIndex(sessionId, (i) => ({ ...i, issues: outcome.issues }));
       setSessions((prev) =>
         prev.map((s) => (s.sessionId === sessionId ? { ...s, issues: outcome.issues } : s)),
       );
@@ -1572,19 +1586,18 @@ const handleSendMsg = async (
       // the server's word (`session_changed`, `agent_switched`), never on this
       // send's, which the server may have answered on another agent.
       const moved = (modelMoves.current.get(sessionId) ?? 0) !== movesAtSend;
-      setSessionIndexItems((prev) =>
-        prev.map((i) =>
-          i.sessionId === sessionId && i.harness === harness
-            ? {
-                ...i,
-                ...(moved ? {} : { model: modelId, effort }),
-                permissionMode: stance,
-                fast,
-                aside: false,
-                modified: new Date().toISOString(),
-              }
-            : i,
-        ),
+      const modified = new Date().toISOString();
+      patchIndex(sessionId, (i) =>
+        i.harness === harness
+          ? {
+              ...i,
+              ...(moved ? {} : { model: modelId, effort }),
+              permissionMode: stance,
+              fast,
+              aside: false,
+              modified,
+            }
+          : i,
       );
     }
 
@@ -1647,7 +1660,8 @@ const handleSendMsg = async (
           .then((item) => {
             if (item !== null) return;
             // An index read while the start was out may have listed it.
-            setSessionIndexItems((prev) => prev.filter((i) => i.sessionId !== failed));
+            setSessionIndexItems((prev) => withoutTask(prev, failed));
+            moveActive((rows) => withoutTask(rows, failed));
             giveBackNewTaskId(failed);
           })
           .catch(() => undefined);
@@ -1981,7 +1995,7 @@ const handleSelectSessionIndexItem = async (sessionId: string, known?: SessionIn
   // started on another machine lands there a beat after its id comes back,
   // and opened before that the composer kept its own agent and model.
   if (known) setKnownRow(known);
-  const indexItem = sessionIndexItems.find((i) => i.sessionId === sessionId) ?? known;
+  const indexItem = knownRows.find((i) => i.sessionId === sessionId) ?? known;
   if (indexItem) {
     restoreSessionControls(indexItem);
   }
@@ -2061,7 +2075,7 @@ const detachSession = async (sessionId: string) => {
       sessionId,
     });
     if (!updated) return;
-    setSessionIndexItems((prev) => patchRow(prev, sessionId, () => updated));
+    patchIndex(sessionId, () => updated);
   } catch (e) {
     fail(e);
   }
@@ -2082,7 +2096,7 @@ const attachSession = async (sessionId: string, bot: Bot) => {
       serverOfPath(bot.path),
     );
     if (!updated) return;
-    setSessionIndexItems((prev) => patchRow(prev, sessionId, () => updated));
+    patchIndex(sessionId, () => updated);
   } catch (e) {
     fail(e);
   }
@@ -2102,6 +2116,7 @@ const applyIndexItem = (updated: SessionIndexItem) => {
     closeElsewhere(sessionId);
   }
   noteWrite(sessionId);
+  moveActive((rows) => withChanged(rows, updated));
   setSessionIndexItems((prev) => {
     // The ref, not the closure: this runs after the write, and the reader can
     // toggle the split while one is in flight. Judged against the captured
@@ -2135,7 +2150,7 @@ const applyIndexItem = (updated: SessionIndexItem) => {
 
 /// The cloud machine a session runs on, or `null` for any other server.
 const cloudMachineOf = (sessionId: string): ServerId | null => {
-  const item = sessionIndexItemsRef.current.find((i) => i.sessionId === sessionId);
+  const item = knownRowsRef.current.find((i) => i.sessionId === sessionId);
   const server = item ? serverOfPath(item.cwd) : serverOfSession(sessionId);
   return isCloud(server) ? server : null;
 };
@@ -2230,7 +2245,7 @@ const setSessionFlags = async (
   // since it stops a child only that server can reach.
   const holdable = flags.aside !== undefined && flags.archived === undefined && flags.hidden === undefined;
   const hold = async () => {
-    await holdFlags(server, sessionId, { aside: flags.aside!, pinned: flags.pinned }, botServerOf(sessionIndexItemsRef.current, sessionId));
+    await holdFlags(server, sessionId, { aside: flags.aside!, pinned: flags.pinned }, botServerOf(knownRowsRef.current, sessionId));
     return true;
   };
   if (holdable && server !== LOCAL && !serverConnected(server)) {
@@ -2303,7 +2318,7 @@ const setSessionFlags = async (
 // and its tab are drawn from. Leaving either behind shows an issue that is no
 // longer linked, or hides one that is.
 const applyIssues = (sessionId: string, issues: IssueRef[]) => {
-  setSessionIndexItems((prev) => patchRow(prev, sessionId, (i) => ({ ...i, issues })));
+  patchIndex(sessionId, (i) => ({ ...i, issues }));
   setSessions((prev) =>
     prev.map((s) => (s.sessionId === sessionId ? { ...s, issues } : s)),
   );
@@ -2330,7 +2345,7 @@ const applyWorktreeRemoval = (sessionId: string, updated: SessionIndexItem) => {
   // the cleanup failed.
   dismissNotice(sessionId, "worktree-failed");
 
-  setSessionIndexItems((prev) => patchRow(prev, sessionId, () => updated));
+  patchIndex(sessionId, () => updated);
   // The open transcript holds its own copy of these fields, and `cwd` is the
   // one that matters: the changes panel and the PR tab both read it, and left
   // pointing into the deleted tree they would read a directory that is gone.
@@ -2433,7 +2448,7 @@ const removeWorktree = (sessionId: string, origin: "asked" | "tidy" = "asked", n
   // retires the button, so the button outlives the guard by however long that
   // takes to commit — which is the exact window above, still open. A task
   // restored from an archive has a worktree again, on a row of its own.
-  const row = () => sessionIndexItemsRef.current.find((i) => i.sessionId === sessionId);
+  const row = () => knownRowsRef.current.find((i) => i.sessionId === sessionId);
   if (!worktreeRemovals.claim(sessionId, row())) return;
 
   // Read now rather than on the way out: by the time a refusal lands the row
@@ -2485,6 +2500,7 @@ const forkSession = async (sessionId: string, worktree: boolean) => {
 
   setError(null);
   upsertSession(snapshot);
+  moveActive((rows) => withChanged(rows, snapshot));
   // A fork is never archived, so it belongs to the active list alone — pushed
   // unconditionally it would show up under the archived filter too. The ref,
   // since this runs after the fork's round trip.
@@ -2544,7 +2560,7 @@ const deleteSession = async (sessionId: string): Promise<boolean> => {
   // deleted from, so it goes with its parent, unless a bot's task left it
   // running: the server decided, so each is asked for after the delete.
   const home = homeOf(sessionId);
-  const children = hiddenChildren(sessionIndexItems, sessionId).filter((c) => homeOf(c.sessionId) === home);
+  const children = hiddenChildren(knownRows, sessionId).filter((c) => homeOf(c.sessionId) === home);
   forgetDeleted(sessionId);
   await Promise.all(
     children.map(async (c) => {
@@ -2566,7 +2582,8 @@ const forgetDeleted = (sessionId: string) => {
   // Its child dying is the last thing a deleted session says.
   deletedRef.current.add(sessionId);
   noteWrite(sessionId);
-  setSessionIndexItems((prev) => prev.filter((i) => i.sessionId !== sessionId));
+  setSessionIndexItems((prev) => withoutTask(prev, sessionId));
+  moveActive((rows) => withoutTask(rows, sessionId));
   setSessions((prev) => prev.filter((s) => s.sessionId !== sessionId));
   retireStreamingBlock(sessionId);
   setStatusBySession(({ [sessionId]: _, ...rest }) => rest);
@@ -2589,7 +2606,7 @@ const forgetDeleted = (sessionId: string) => {
 };
 
 const homeOf = (sessionId: string) => {
-  const item = sessionIndexItems.find((i) => i.sessionId === sessionId);
+  const item = knownRows.find((i) => i.sessionId === sessionId);
   return item ? serverOfPath(item.cwd) : serverOfSession(sessionId);
 };
 
@@ -2600,7 +2617,7 @@ const homeOf = (sessionId: string) => {
 /// answers `unknown command`, read as the cascade it always made.
 const childrenElsewhere = async (parentId: string): Promise<SessionIndexItem[]> => {
   const home = homeOf(parentId);
-  const away = hiddenChildren(sessionIndexItems, parentId).filter((c) => homeOf(c.sessionId) !== home);
+  const away = hiddenChildren(knownRows, parentId).filter((c) => homeOf(c.sessionId) !== home);
   if (away.length === 0) return [];
   const keeps = await invoke<boolean>("session_keeps_children", { sessionId: parentId }).catch(() => false);
   return keeps ? [] : away;
@@ -2613,7 +2630,7 @@ const rereadChildren = async (parentId: string) => {
   const seen = new Set([parentId]);
   const ids: string[] = [];
   for (let at = [parentId]; at.length; ) {
-    at = at.flatMap((id) => hiddenChildren(sessionIndexItems, id).map((c) => c.sessionId)).filter((id) => !seen.has(id));
+    at = at.flatMap((id) => hiddenChildren(knownRows, id).map((c) => c.sessionId)).filter((id) => !seen.has(id));
     at.forEach((id) => seen.add(id));
     ids.push(...at);
   }
@@ -2691,7 +2708,7 @@ useEffect(() => {
       // `landedFxModel` for the pick it must leave alone.
       const open = selectedSessionIdRef.current;
       const task = open
-        ? (sessionIndexItemsRef.current.find((i) => i.sessionId === open) ??
+        ? (knownRowsRef.current.find((i) => i.sessionId === open) ??
           sessionsRef.current.find((s) => s.sessionId === open))
         : newBotPick.current;
       const started = task?.harness === harness ? task.model : null;
@@ -2780,7 +2797,7 @@ const readServer = (server: ServerId) => {
       // A pick moved while this server was out of reach sent no event here.
       // The local copy mirrors every send of ours, so a pair that differs was
       // moved elsewhere — `dray session model` most likely — and wins.
-      const known = new Map(sessionIndexItemsRef.current.map((i) => [i.sessionId, i]));
+      const known = new Map(knownRowsRef.current.map((i) => [i.sessionId, i]));
       for (const item of items) {
         const was = known.get(item.sessionId);
         if (was && (was.model !== item.model || was.effort !== item.effort)) followModelPickRef.current(item);
@@ -2953,7 +2970,7 @@ useEffect(() => {
           if (sessionsRef.current.some((s) => s.sessionId === sessionId)) {
             setSessions((prev) => prev.map((s) => (s.sessionId === sessionId ? moved(s) : s)));
           }
-          setSessionIndexItems((prev) => patchRow(prev, sessionId, moved));
+          patchIndex(sessionId, moved);
         }
 
         if (agentEvent.payload.type != "delta") {
@@ -3058,15 +3075,13 @@ useEffect(() => {
             // and again at a queued one's delivery, so the two agree.
             if (agentEvent.payload.type === "user_message") {
               const modified = new Date().toISOString();
-              setSessionIndexItems((prev) =>
-                patchRow(prev, agentEvent.sessionId, (i) => ({
-                  ...i,
-                  aside: false,
-                  continueAt: undefined,
-                  continueOff: false,
-                  modified,
-                })),
-              );
+              patchIndex(agentEvent.sessionId, (i) => ({
+                ...i,
+                aside: false,
+                continueAt: undefined,
+                continueOff: false,
+                modified,
+              }));
             }
 
             // A thinking block reports its size on `usage_update` and nowhere
@@ -3309,8 +3324,8 @@ useEffect(() => setShownChats([selectedSessionId, ...onScreenRef.current]), [sel
 // Same reason as the selection ref above: the status listener is registered
 // once, so it needs the live index to name the session that just finished, and
 // the live statuses to answer "is the one on screen still unread".
-const sessionIndexItemsRef = useRef(sessionIndexItems);
-sessionIndexItemsRef.current = sessionIndexItems;
+const knownRowsRef = useRef(knownRows);
+knownRowsRef.current = knownRows;
 // A space is a tag on the project, so `announce` needs the live project list to
 // answer whether the session that just spoke is one the reader has put away.
 // The inherited tags, or a copy drawn in a space would be refused its notices.
@@ -3327,10 +3342,10 @@ statusBySessionRef.current = statusBySession;
 const serverStatusRef = useRef<Record<string, SessionStatus>>({});
 const serverStatusOf = (sessionId: string): SessionStatus | undefined =>
   serverStatusRef.current[sessionId]
-  ?? sessionIndexItemsRef.current.find((i) => i.sessionId === sessionId)?.status;
+  ?? knownRowsRef.current.find((i) => i.sessionId === sessionId)?.status;
 const statusOf = (sessionId: string): SessionStatus | undefined =>
   statusBySessionRef.current[sessionId]
-  ?? sessionIndexItemsRef.current.find((i) => i.sessionId === sessionId)?.status;
+  ?? knownRowsRef.current.find((i) => i.sessionId === sessionId)?.status;
 const tasksBySessionRef = useRef(tasksBySession);
 tasksBySessionRef.current = tasksBySession;
 
@@ -3423,7 +3438,7 @@ const refreshHeld = (sessionId: string) => {
   if (server === LOCAL || !serverConnected(server)) return;
   const held = sessionsRef.current.find((s) => s.sessionId === sessionId);
   if (!held) return;
-  if (!sessionIndexItemsRef.current.some((i) => i.sessionId === sessionId)) return;
+  if (!knownRowsRef.current.some((i) => i.sessionId === sessionId)) return;
   catchUpOrDrop(sessionId, undefined, true);
 };
 
@@ -3730,7 +3745,7 @@ const loadTail = (sessionId: string, touch = true, hover = false): Promise<boole
   const copy = takeTranscript(sessionId);
   if (copy) {
     if (touch) lastViewedRef.current.set(sessionId, Date.now());
-    const item = sessionIndexItemsRef.current.find((i) => i.sessionId === sessionId);
+    const item = knownRowsRef.current.find((i) => i.sessionId === sessionId);
     upsertSession(item ? { ...copy, ...item } : copy);
     // `queue_changed` kept the rows current while it was evicted, and the
     // flushes it reads back already retired theirs live.
@@ -3740,7 +3755,7 @@ const loadTail = (sessionId: string, touch = true, hover = false): Promise<boole
   }
   // A cloud task whose machine is stopped opens from the copy kept here, and
   // catches up once a send brings the machine back.
-  const item = sessionIndexItemsRef.current.find((i) => i.sessionId === sessionId);
+  const item = knownRowsRef.current.find((i) => i.sessionId === sessionId);
   const title = heardTitles.get(sessionId);
   const server = item ? serverOfPath(item.cwd) : serverOfSession(sessionId);
   const kept = isCloud(server) && !serverConnected(server) ? keptCloudTranscript(server, sessionId) : null;
@@ -4040,7 +4055,7 @@ useEffect(() => {
   const up = new Set(cloudUp.split(",").filter(Boolean));
   if (up.size === 0) return;
   const loaded = new Set(sessions.map((s) => s.sessionId));
-  for (const item of sessionIndexItems) {
+  for (const item of knownRows) {
     const server = serverOfPath(item.cwd);
     if (!up.has(server) || item.archived || !isBotPath(item.cwd) || loaded.has(item.sessionId)) continue;
     if ((statusBySession[item.sessionId] ?? item.status) === "in_progress") continue;
@@ -4050,7 +4065,7 @@ useEffect(() => {
       .then((snap) => snap && keepCloudTranscript(server, snap, { bot: true }))
       .catch(() => keptChats.current.delete(item.sessionId));
   }
-}, [cloudUp, sessionIndexItems, sessions, statusBySession]);
+}, [cloudUp, knownRows, sessions, statusBySession]);
 const evictSessionsRef = useRef(evictSessions);
 evictSessionsRef.current = evictSessions;
 useEffect(() => {
@@ -4100,9 +4115,9 @@ const markSessionUnread = (sessionId: string) => {
 };
 
 /// A session as `canAnnounce` and `announce` both read it: the index's row,
-/// else the loaded copy, since the index holds one side of the archived split.
+/// else the loaded copy, since a settled row is held only while its side is up.
 const announcedItem = (sessionId: string) =>
-  sessionIndexItemsRef.current.find((i) => i.sessionId === sessionId) ??
+  knownRowsRef.current.find((i) => i.sessionId === sessionId) ??
   sessionsRef.current.find((s) => s.sessionId === sessionId);
 
 /// Whether a session may say anything at all right now — the space rule, asked
@@ -4292,7 +4307,7 @@ useEffect(() => {
     // than sitting wherever its last send left it until the next refetch.
     // Applied before the read branch below, which returns.
     if (modified) {
-      setSessionIndexItems((prev) => patchRow(prev, sessionId, (i) => ({ ...i, modified })));
+      patchIndex(sessionId, (i) => ({ ...i, modified }));
     }
 
     // Whatever ended the turn — a result, an interrupt, a dead child — the
@@ -4360,6 +4375,7 @@ useEffect(() => {
   const listenerPromise = listen<SessionIndexItem>("session_created", (event) => {
     const item = event.payload;
     noteWrite(item.sessionId);
+    moveActive((rows) => withChanged(rows, item));
     // A new session is never archived, so it belongs to the active list only.
     if (showArchivedRef.current) return;
 
@@ -4509,9 +4525,7 @@ useEffect(() => {
     const takes = (s: { sessionId: string; titleLocked: boolean }) =>
       s.sessionId === sessionId && (titleLocked || !s.titleLocked);
 
-    setSessionIndexItems((prev) =>
-      patchRow(prev, sessionId, (i) => (takes(i) ? { ...i, title, titleLocked } : i)),
-    );
+    patchIndex(sessionId, (i) => (takes(i) ? { ...i, title, titleLocked } : i));
     setSessions((prev) =>
       prev.map((s) => (takes(s) ? { ...s, title, titleLocked } : s)),
     );
@@ -4542,7 +4556,7 @@ useEffect(() => {
 // The live map wins over the index item: it's the one the backend pushes to.
 const selectedStatus: SessionStatus = selectedSessionId
   ? statusBySession[selectedSessionId]
-    ?? sessionIndexItems.find((i) => i.sessionId === selectedSessionId)?.status
+    ?? knownRows.find((i) => i.sessionId === selectedSessionId)?.status
     ?? "idle"
   : "idle";
 const busy = selectedStatus === "in_progress";
@@ -4601,7 +4615,7 @@ const paneState = (sessionId: string): PaneState => {
   const session = sessions.find((s) => s.sessionId === sessionId) ?? null;
   const status =
     statusBySession[sessionId]
-    ?? sessionIndexItems.find((i) => i.sessionId === sessionId)?.status
+    ?? knownRows.find((i) => i.sessionId === sessionId)?.status
     ?? "idle";
   const paneBusy = status === "in_progress";
   return {
@@ -4619,6 +4633,8 @@ const paneState = (sessionId: string): PaneState => {
 // The rows as drawn: a flag held for a server that is down sits over its row.
 const heldFlags = useHeldFlags();
 const shownIndexItems = useMemo(() => overlayHeld(sessionIndexItems, heldFlags), [sessionIndexItems, heldFlags]);
+const activeItems = useMemo(() => overlayHeld(activeRows, heldFlags), [activeRows, heldFlags]);
+const knownItems = useMemo(() => overlayHeld(knownRows, heldFlags), [knownRows, heldFlags]);
 
 // What the harness said about fast mode on the newest turn — drawn beside the
 // switch, never folded back into the composer's pick. `fast` is what was asked
@@ -4667,6 +4683,6 @@ const contextUsage: { used: number; max: number } | null = (() => {
   return used !== null && max !== null ? { used, max } : null;
 })();
 
-return {harness, setHarness, sessions, selectedSessionId, selectedSession, knownRow, sessionIndexItems: shownIndexItems, statusBySession, unreadWorking, askingSessions, archivedShown, archivedRequested: showArchived, setShowArchived, models, modelName, refreshModels, reloadModels, seedFxModels, loadingModels, modelId, effort, fast, setFast, fastNote, permissionMode, projects: orderedProjects, projectPath, branches, branch, useWorktree, worktreeBranch, setWorktreeBranch, refreshBranches, busy, backgroundTasks, liveTaskIds, tasksBySession, servingBySession, contextUsage, error, setError, handleModelChange, setPermissionMode, handleAttachProject, handleSelectProject, handleRemoveProject, setProjectSpace, setProjectRunsOn, moveProject, retagSpace, canAnnounce, handleSelectBranch, pendingBranch: pendingSwitch?.branch ?? null, confirmBranchSwitch, cancelBranchSwitch, setUseWorktree, handleSendMsg, handleInterrupt, handleStopTask, queuedMessages, handleCancelQueued, handleRespondPermission, handleAnswerQuestions, handleSelectSessionIndexItem, handleNewSession, handleNewBotSession, restoreDraftControls, markSessionUnread, setSessionFlags, forkSession, unlinkIssue, detachSession, attachSession, deleteSession, removeWorktree, ensureLoaded, prefetchTranscript, setNeighbours, dropNeighbours, setOnScreen, setCrewSeen, paneState, indexSide, navGen, activeServer, botServer, setBotServer};
+return {harness, setHarness, sessions, selectedSessionId, selectedSession, knownRow, sessionIndexItems: shownIndexItems, activeItems, knownItems, statusBySession, unreadWorking, askingSessions, archivedShown, archivedRequested: showArchived, setShowArchived, models, modelName, refreshModels, reloadModels, seedFxModels, loadingModels, modelId, effort, fast, setFast, fastNote, permissionMode, projects: orderedProjects, projectPath, branches, branch, useWorktree, worktreeBranch, setWorktreeBranch, refreshBranches, busy, backgroundTasks, liveTaskIds, tasksBySession, servingBySession, contextUsage, error, setError, handleModelChange, setPermissionMode, handleAttachProject, handleSelectProject, handleRemoveProject, setProjectSpace, setProjectRunsOn, moveProject, retagSpace, canAnnounce, handleSelectBranch, pendingBranch: pendingSwitch?.branch ?? null, confirmBranchSwitch, cancelBranchSwitch, setUseWorktree, handleSendMsg, handleInterrupt, handleStopTask, queuedMessages, handleCancelQueued, handleRespondPermission, handleAnswerQuestions, handleSelectSessionIndexItem, handleNewSession, handleNewBotSession, restoreDraftControls, markSessionUnread, setSessionFlags, forkSession, unlinkIssue, detachSession, attachSession, deleteSession, removeWorktree, ensureLoaded, prefetchTranscript, setNeighbours, dropNeighbours, setOnScreen, setCrewSeen, paneState, indexSide, navGen, activeServer, botServer, setBotServer};
 
 }
