@@ -208,7 +208,7 @@ impl Gate {
     fn showing(&self) -> Option<Reason> {
         self.view()?;
         match self.cover()? {
-            Cover::Over => self.over,
+            Cover::Over | Cover::Veil => self.over,
             Cover::Instead if self.shut => Some(Reason::Required),
             Cover::Instead if self.ever_signed_in => Some(Reason::SignedOut),
             Cover::Instead => Some(Reason::FirstLaunch),

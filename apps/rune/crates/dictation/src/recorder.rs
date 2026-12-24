@@ -177,6 +177,18 @@ pub fn cancel(app: &mut App, tx: &mut Tx) {
     });
 }
 
+/// Goes on in an app that started over: the engine never stopped listening, and
+/// what it was asked still answers here.
+pub fn carry(before: &mut App, app: &mut App) {
+    *state(app) = Recorder {
+        // Its timer went with the app that set it.
+        discard_armed: false,
+        // The drafts are gone, and an empty one reads as done with its recording.
+        kept: HashMap::new(),
+        ..std::mem::take(state(before))
+    };
+}
+
 /// Esc, answering whether it was the recorder's. The first press arms the
 /// discard, since one stray press would throw away everything said.
 pub fn escape(app: &mut App, tx: &mut Tx) -> bool {
