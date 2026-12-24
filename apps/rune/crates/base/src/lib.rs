@@ -11,7 +11,11 @@ mod appearance;
 mod backdrop;
 mod chats;
 mod chromium;
+mod commands;
+mod crash;
+mod digits;
 pub mod fixture;
+pub mod format;
 mod held;
 pub mod holiday;
 mod host;
@@ -25,6 +29,7 @@ mod notice;
 pub mod onboarding;
 pub mod pages;
 mod part;
+pub mod platform;
 mod prefs;
 mod presence;
 mod reach;
@@ -47,18 +52,19 @@ mod window_controls;
 pub use app::{App, CardIssue, Nav, OpenMenu, SIDEBAR_WIDTH, WindowFacts};
 pub use backdrop::over_backdrop;
 pub use chromium::{Chromium, Engine};
+pub use digits::{DigitRow, Mods, digit_slot};
 pub use host::HostCall;
 pub use hover::{is_mod, prefetches};
-pub use keys::{SHORTCUTS, Shortcut, chord, hint, keycaps, label, pressed};
+pub use keys::{Chord, Press, SHARED_CHORDS, Shortcut, ShortcutGroup, chord, hint, keycaps, label, pressed};
 pub use listener::{Heard, Listener};
 pub use new_task_browser::NewTaskBrowser;
 pub use notice::{Notice, NoticeKind, Sound};
 pub use part::{
     Action, Cover, FailedCall, FileAsk, Landmark, ModelPick, More, Page, PanelTab, Part, Picture, Place, PullBody,
-    ServerAsk, Shown, TabFacts, Tailscale, TermAct, Tray, Typing, View, Work,
+    QUESTION_FORM, ServerAsk, Shown, TabFacts, Tailscale, TermAct, Tray, Typing, View, Work, composer_field,
 };
 pub use prefs::Prefs;
-pub use reply::{reply, set_reply, take_reply};
+pub use reply::{chat_scroller, reply, set_reply, take_reply};
 pub use report::{BrowserTarget, Detail, Outcome, Report, onboarding_failure};
 pub use resize::{CHAT_MIN, Panes};
 pub use runs::{OpenRuns, RunTab};
@@ -77,6 +83,7 @@ pub fn stand_in(look: &ui_theme::Theme, name: &str) -> rune::El {
     rune::col().w_full().h_full().min_h(0.0).center().child(note)
 }
 
+pub use commands::{ask_slash_commands, known_slash_commands, slash_commands};
 pub use dray_core;
 pub use rune;
 pub use serde_json::{Value, json};

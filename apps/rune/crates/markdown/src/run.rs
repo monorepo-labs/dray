@@ -25,6 +25,8 @@ pub struct Ink {
     pub lift: f32,
     /// A URL written out, which breaks wherever the line ends.
     pub breaks: bool,
+    /// White space stays as it was typed (`whitespace-pre-wrap`).
+    pub keeps: bool,
     pub align: Align,
 }
 
@@ -41,6 +43,7 @@ impl Ink {
             code: false,
             lift: 0.0,
             breaks: false,
+            keeps: false,
             align: Align::Start,
         }
     }
@@ -71,6 +74,8 @@ pub struct Run {
 }
 
 const ZERO_WIDTH: char = '\u{200b}';
+/// Nothing seen, and no place for a line to end.
+const JOINER: char = '\u{2060}';
 
 impl Run {
     pub fn is_empty(&self) -> bool {
@@ -82,11 +87,11 @@ impl Run {
         self.text.len()
     }
 
-    /// Adds `text` with its white space collapsed, as a page's is.
+    /// Adds `text`, its white space collapsed as a page's is unless `ink` keeps it.
     pub fn push(&mut self, text: &str, ink: &Ink) {
         let start = self.at();
         for c in text.chars() {
-            if matches!(c, ' ' | '\n' | '\t' | '\r' | '\u{c}') {
+            if !ink.keeps && matches!(c, ' ' | '\n' | '\t' | '\r' | '\u{c}') {
                 if std::mem::take(&mut self.inked) {
                     self.text.push(' ');
                 }
@@ -173,6 +178,13 @@ impl Run {
         self.uncopied.into_iter().fold(text, |e, range| e.uncopied(range))
     }
 
+    /// Underlines everything since `start` in `color`.
+    pub fn underline(&mut self, start: usize, color: Color) {
+        // CSS counts its 2px from the baseline, Rune from the font's own line.
+        let line = TextDecoration::underline(start..self.at()).color(color).offset(0.5);
+        self.lines.push(line);
+    }
+
     /// Makes everything since `start` pressable, and underlines it as `line` says.
     pub fn link(&mut self, start: usize, id: String, help: Option<String>, line: Underline) {
         let range = start..self.at();
@@ -184,11 +196,7 @@ impl Run {
             link = link.help(help);
         }
         match line {
-            Underline::Always(color) => {
-                // CSS counts its 2px from the baseline, Rune from the font's own line.
-                self.lines
-                    .push(TextDecoration::underline(range).color(color).offset(0.5));
-            }
+            Underline::Always(color) => self.underline(start, color),
             Underline::OnHover(color) => link = link.hover(LinkPaint::new().underline(color)),
             Underline::Never => {}
         }
@@ -215,6 +223,11 @@ impl Run {
     /// Stands a list's marker at the start, where white space still counts for nothing.
     pub fn bullet(&mut self, size: (f32, f32), child: El) {
         self.slot(size, InlineAlign::Baseline, child);
+        // Rune puts a chip's room ahead of a slot at the same byte, which moved the
+        // marker of an item that opens with code.
+        let start = self.at();
+        self.text.push(JOINER);
+        self.uncopied.push(start..self.at());
         self.inked = false;
     }
 
@@ -243,12 +256,31 @@ impl Run {
         })
     }
 
-    /// The width it would take on one line.
+    /// What stands in the line beside its text: the slots, and the room inline code
+    /// keeps at its ends, which measuring knows no other way to be told of.
+    fn rooms(&self) -> Vec<(usize, InlineBox)> {
+        let room = |width: f32| InlineBox::new(width, 1.0).align(InlineAlign::Baseline);
+        let chips = self.boxes.iter().flat_map(|(range, chip)| {
+            let ends = [(range.start, chip.pad_left()), (range.end, chip.pad_right())];
+            ends.map(|(at, pad)| (self.faced(at), room(pad)))
+        });
+        let slots = self.slots.iter().map(|s| (self.faced(s.at), s.room));
+        let mut all: Vec<_> = slots.chain(chips).collect();
+        all.sort_by_key(|(at, _)| *at);
+        all
+    }
+
+    /// The width its longest line would take unwrapped.
     pub fn natural_width(&self, font: TextStyle) -> f32 {
         let (text, spans) = self.drawn();
-        let slots: Vec<_> = self.slots.iter().map(|s| (s.at.min(text.len()), s.room)).collect();
-        let (width, _) = measure_inline_with(&text, &spans, &slots, font, None, RichLayoutOptions::default());
-        width + 12.0 * self.boxes.len() as f32
+        measure_inline_with(&text, &spans, &self.rooms(), font, None, RichLayoutOptions::default()).0
+    }
+
+    /// How tall it is, wrapped at `width`.
+    pub fn height(&self, font: TextStyle, width: f32) -> f32 {
+        let (text, spans) = self.drawn();
+        let options = RichLayoutOptions::default().wrap_anywhere();
+        measure_inline_with(&text, &spans, &self.rooms(), font, Some(width), options).1
     }
 
     /// The text as an element, with whatever its links do still to be said.

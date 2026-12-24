@@ -1,7 +1,7 @@
 //! The menus drawn and pressed on, in a window with no screen.
 
-use rune::{Key, KeyEvent, Mods, Runtime};
-use ui_base::{App, Part, Place, Value, fixture as world, json};
+use rune::{Key, KeyEvent, Mods, Runtime, Tx};
+use ui_base::{App, Page, Part, Place, Start, Value, composer_field, fixture as world, json};
 
 use super::{BOT, at, rows, seen};
 use crate::{Mentions, menu};
@@ -14,9 +14,27 @@ struct Window {
     t: f64,
 }
 
+/// A shortcut's owner listed ahead of the menus, which wants every ⌘⏎.
+struct Queue;
+
+#[derive(Default)]
+struct Took(usize);
+
+impl Part for Queue {
+    fn id(&self) -> &'static str {
+        "queue"
+    }
+
+    fn key(&self, key: &KeyEvent, app: &mut App, _: &mut Tx) -> bool {
+        let took = key.key == Key::Enter && key.mods.cmd;
+        app.part_mut::<Took>().0 += usize::from(took);
+        took
+    }
+}
+
 /// `prompt` typed into a composer near the foot of a window, and focused.
 fn window(session: &str, cwd: &str, prompt: &str, more: &[(&str, Value)]) -> Window {
-    let mut app = App::with_parts(&[&Mentions, &composer::Composer]);
+    let mut app = App::with_parts(&[&Queue, &Mentions, &composer::Composer]);
     super::answer(&mut app, more);
     world::world(&mut app);
     Mentions.connected(&mut app);
@@ -30,7 +48,7 @@ fn window(session: &str, cwd: &str, prompt: &str, more: &[(&str, Value)]) -> Win
         t: 0.0,
     };
     window.draw();
-    window.click("composer/text");
+    window.click(&composer_field(Some(session)));
     // The click moved the caret into the text; put it back at the end.
     window.key(Key::End, Mods::NONE);
     window
@@ -110,11 +128,11 @@ fn only_a_pointer_that_moved_lights_a_row() {
 #[test]
 fn a_click_picks_and_the_prompt_keeps_the_focus() {
     let mut w = window("idle", world::DRAY, "/", &[]);
-    assert_eq!(w.focused().as_deref(), Some("composer/text"));
+    assert_eq!(w.focused().as_deref(), Some("composer-idle"));
     let second = rows(&w.rt.state, &at("idle"))[1].clone();
     w.click(&menu::row_key(&at("idle"), 1));
     assert_eq!(w.prompt("idle"), format!("/{second} "));
-    assert_eq!(w.focused().as_deref(), Some("composer/text"));
+    assert_eq!(w.focused().as_deref(), Some("composer-idle"));
     assert!(seen(&w.rt.state, &at("idle")).is_none());
 }
 
@@ -162,10 +180,58 @@ fn the_switch_and_its_chord_change_the_list_and_keep_the_focus() {
     };
     w.key(Key::Tab, shift);
     assert_eq!(rows(&w.rt.state, &at("idle")), ["monorepo-labs/dray#12"]);
-    assert_eq!(w.focused().as_deref(), Some("composer/text"));
+    assert_eq!(w.focused().as_deref(), Some("composer-idle"));
     w.click(&format!("{}/kind/0", menu::list_key(&at("idle"))));
     assert_eq!(rows(&w.rt.state, &at("idle")), ["DRA-1", "DRA-2"]);
-    assert_eq!(w.focused().as_deref(), Some("composer/text"));
+    assert_eq!(w.focused().as_deref(), Some("composer-idle"));
+}
+
+#[test]
+fn an_issue_menu_has_its_keys_ahead_of_a_shortcut_only_from_the_prompt() {
+    let command = Mods {
+        cmd: true,
+        ..Mods::NONE
+    };
+    let shift = Mods {
+        shift: true,
+        ..Mods::NONE
+    };
+    let took = |w: &Window| w.rt.state.part::<Took>().map_or(0, |t| t.0);
+    let mut w = window("idle", world::DRAY, "fix #", &[]);
+    w.key(Key::Enter, command);
+    assert_eq!((w.prompt("idle").as_str(), took(&w)), ("fix #DRA-1 One #", 0));
+
+    // From anywhere else ⇧Tab goes back a control, here to the prompt.
+    let leave = |w: &mut Window| {
+        w.rt.update(|_, tx| tx.blur());
+        w.draw();
+        assert_eq!(w.focused(), None);
+    };
+    leave(&mut w);
+    w.key(Key::Tab, shift);
+    assert_eq!(rows(&w.rt.state, &at("idle")), ["DRA-1", "DRA-2"]);
+    assert_eq!(w.focused().as_deref(), Some("composer-idle"));
+    leave(&mut w);
+    w.key(Key::Enter, command);
+    assert_eq!((w.prompt("idle").as_str(), took(&w)), ("fix #DRA-1 One #", 1));
+}
+
+#[test]
+fn an_open_drafts_issue_menu_has_the_same_keys() {
+    let mut w = window("draft:d", world::DRAY, "fix #", &[]);
+    w.rt.update(|app, _| {
+        app.nav.page = Page::NewTask;
+        app.part_mut::<Start>().draft = Some("d".into());
+    });
+    w.draw();
+    w.key(
+        Key::Enter,
+        Mods {
+            cmd: true,
+            ..Mods::NONE
+        },
+    );
+    assert_eq!(w.prompt("draft:d"), "fix #DRA-1 One #");
 }
 
 #[test]
@@ -179,7 +245,7 @@ fn a_bots_repository_menu_opens_picks_and_shuts_before_the_list() {
     let open = |w: &Window| w.rect("mentions/repo-menu").is_some();
     w.click("mentions/repo");
     assert!(open(&w));
-    assert_eq!(w.focused().as_deref(), Some("composer/text"));
+    assert_eq!(w.focused().as_deref(), Some("composer-bot-chat"));
     w.key(Key::Escape, Mods::NONE);
     assert!(!open(&w));
     assert!(

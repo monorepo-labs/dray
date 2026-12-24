@@ -33,6 +33,9 @@ pub struct Remote {
 pub struct Servers {
     /// Kept in step with the app's own list by [`crate::Store::set_remotes`].
     pub remotes: HashMap<ServerId, Remote>,
+    /// The saved list was not read in time, so `remotes` may lack a machine for
+    /// the whole run: nothing may be deleted for being on none of them.
+    pub unsure: bool,
     /// Where each session lives, absent for this machine's.
     homes: HashMap<String, ServerId>,
 }

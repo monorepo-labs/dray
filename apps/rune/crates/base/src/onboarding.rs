@@ -10,7 +10,7 @@ use crate::sign_in::{ONBOARDED, SIGNED_IN};
 
 /// Set from setup's end until the bot's pages are done. They come after the
 /// sign-in gate, so a quit at the gate, or a restart there, reopens on them.
-const BOT_STEPS: &str = "dray.onboardingBot";
+pub const BOT_STEPS: &str = "dray.onboardingBot";
 
 /// What the last page hands the app: the agent the bot runs on, and the first
 /// task to send it, where one was picked.

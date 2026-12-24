@@ -3,6 +3,8 @@
 //! reader. A row clears the moment its task moves; dismissed, it stays gone
 //! until the task changes and stalls again.
 
+use std::rc::Rc;
+
 use rune::{Anim, Color, Cursor, El, Key, KeyEvent, TextStyle, Tx, col, icon, row, text};
 use ui_base::dray_core::events::ReplyRef;
 use ui_base::dray_core::questions::OpenQuestion;
@@ -11,9 +13,10 @@ use ui_base::icons::{self, hero, lucide};
 use ui_base::kit::{Button, Look, Size, TRANSITION, Variant, kbd, question_glyph};
 use ui_base::store::place::server_of;
 use ui_base::store::questions::card_questions;
-use ui_base::{Action, App, fade, is_mod, prefetches, radius, set_reply, type_};
+use ui_base::{Action, App, chat_scroller, fade, is_mod, prefetches, radius, type_};
 use ui_markdown::{Markdown, Paths};
 use ui_prs::{pr_status, tone_ink};
+use ui_talk::{Reply, set_reply, swipe_reply};
 
 use crate::merge;
 use crate::reply::{self, Read};
@@ -187,14 +190,15 @@ fn icon_button(key: impl Into<String>, name: &str, glyph: &'static rune::Icon) -
 }
 
 /// Puts a row in the composer as what the next message replies to.
-fn reply_to(key: String, chat: &str, look: &Look, to: ReplyRef) -> El {
+fn reply_with(chat: &str, to: ReplyRef) -> Reply {
     let chat = chat.to_string();
+    Rc::new(move |app: &mut App, tx: &mut Tx| set_reply(app, &chat, to.clone(), tx))
+}
+
+fn reply_button(key: String, look: &Look, reply: Reply) -> El {
     icon_button(key, "Reply", &lucide::REPLY)
         .build(look)
-        .on_press(move |app: &mut App, tx: &mut Tx| {
-            set_reply(app, &chat, to.clone());
-            app.act(Action::FocusComposer, tx);
-        })
+        .on_press(move |app: &mut App, tx: &mut Tx| reply(app, tx))
 }
 
 /// Seen while the pointer or the focus is in the row, and held in place while
@@ -216,12 +220,13 @@ fn age(look: &Look, at: &str, now: i64) -> El {
         .color(fade(look.c.muted_foreground, 0.7))
 }
 
-/// The line that opens a row.
-fn line(app: &App, id: &str, label: &str, inside: Vec<El>) -> El {
+/// The line that opens a row, and swiped right does what `reply` does.
+fn line(app: &App, chat: &str, id: &str, label: &str, inside: Vec<El>, reply: Reply) -> El {
     let look = app.look();
     let (focus, within, held) = (id.to_string(), id.to_string(), id.to_string());
-    row()
-        .key(format!("waiting/{id}"))
+    let key = format!("waiting/{id}");
+    let e = row()
+        .key(key.clone())
         .role("button")
         .label(label)
         .expanded(state(app).card.is_open(id))
@@ -255,7 +260,8 @@ fn line(app: &App, id: &str, label: &str, inside: Vec<El>) -> El {
                 return true;
             }
             matches!(&key.key, Key::Text(t) if t == " ")
-        })
+        });
+    swipe_reply(app, &key, &chat_scroller(chat), e, reply)
 }
 
 /// A row: its line, and what opens under it.
@@ -311,6 +317,7 @@ fn question(app: &App, chat: &str, q: &OpenQuestion) -> El {
         task_id: None,
         need: None,
     };
+    let reply = reply_with(chat, to);
     let (session, id) = (chat.to_string(), q.id.clone());
     let dismiss = icon_button(format!("waiting/{id}/dismiss"), "Dismiss", &lucide::X)
         .build(look)
@@ -318,7 +325,7 @@ fn question(app: &App, chat: &str, q: &OpenQuestion) -> El {
     let buttons = row()
         .items_center()
         .gap(2.0)
-        .child(reply_to(format!("waiting/{}/reply", q.id), chat, look, to))
+        .child(reply_button(format!("waiting/{}/reply", q.id), look, reply.clone()))
         .child(dismiss);
     let context = q.context.as_deref().map(str::trim);
     let context = context.filter(|c| expanded && !c.is_empty() && *c != q.text);
@@ -338,7 +345,8 @@ fn question(app: &App, chat: &str, q: &OpenQuestion) -> El {
         age(look, &q.asked_at, state(app).now),
     ];
     let id = q.id.clone();
-    let line = line(app, &q.id, &q.text, inside).on_press(move |app: &mut App, tx: &mut Tx| toggle(app, &id, tx));
+    let line =
+        line(app, chat, &q.id, &q.text, inside, reply).on_press(move |app: &mut App, tx: &mut Tx| toggle(app, &id, tx));
     boxed(app, &q.id, line, below)
 }
 
@@ -392,7 +400,8 @@ fn task(app: &App, chat: &str, stall: &Stall) -> El {
         task_id: Some(id.into()),
         need: need.map(Into::into),
     };
-    let reply = row().child(reply_to(format!("waiting/{id}/reply"), chat, look, to));
+    let reply = reply_with(chat, to);
+    let answer = row().child(reply_button(format!("waiting/{id}/reply"), look, reply.clone()));
     let open = offline.is_none().then(|| open_task(app, id));
     let land = mergeable.and_then(|pr| match (stall.checking, &blocked) {
         (true, _) => Some(
@@ -414,7 +423,7 @@ fn task(app: &App, chat: &str, stall: &Stall) -> El {
         .items_center()
         .gap(8.0)
         // The button's own classes here, so its `transition-all` fades it.
-        .child(on_hover(app, id, 1.0, reply).group_motion(TRANSITION, TRANSITION))
+        .child(on_hover(app, id, 1.0, answer).group_motion(TRANSITION, TRANSITION))
         .children(open.map(|open| on_hover(app, id, 0.5, open)))
         .children(land);
     let end = match &offline {
@@ -457,7 +466,7 @@ fn task(app: &App, chat: &str, stall: &Stall) -> El {
     let below = state(app).card.is_open(id).then(|| reply::draw(app, chat, stall));
     let down = offline.is_some();
     let to = id.to_string();
-    let line = line(app, id, &item.title, inside).on_press(move |app: &mut App, tx: &mut Tx| {
+    let line = line(app, chat, id, &item.title, inside, reply).on_press(move |app: &mut App, tx: &mut Tx| {
         if is_mod(tx.mods()) && !down {
             let (id, alone) = (to.clone(), false);
             return app.act(Action::OpenTask { id, alone }, tx);

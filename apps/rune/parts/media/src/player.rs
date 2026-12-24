@@ -3,12 +3,13 @@
 
 use std::time::{Duration, Instant};
 
-use rune::{Color, Cursor, Curve, Easing, El, Player, SurfaceFit, Transition, Tx, col, el, icon, row, text};
+use rune::{Color, Cursor, Curve, Easing, El, SurfaceFit, Transition, Tx, col, el, icon, row, text};
 use ui_base::icons::lucide;
 use ui_base::kit::{Layer, focus_ring, headless};
 use ui_base::{Action, App, Shown, radius, type_};
 
 use crate::clips;
+use crate::film::{self, Player};
 use crate::thumb::{PAUSE, PLAY, backing};
 use crate::{Spot, State, button, solid, state, viewer};
 
@@ -76,13 +77,12 @@ fn boxed(app: &App, key: &str, name: &str, room: (f32, f32), expand: Expand) -> 
     let player = app.part::<State>()?.clips.player(key)?;
     let natural = player.natural_size().map_or(UNKNOWN, |(w, h)| (w as f32, h as f32));
     let (w, h) = fit(natural, room);
-    let picture = el()
+    let frame = el()
         .w_full()
         .aspect_ratio(w / h)
         .radius(radius::XL - 1.0)
-        .cursor(Cursor::Pointer)
-        .video(player, SurfaceFit::Fit)
-        .on_background_press(toggle(key));
+        .cursor(Cursor::Pointer);
+    let picture = film::show(frame, player, SurfaceFit::Fit).on_background_press(toggle(key));
     let playing = player.is_playing();
     let play = (!playing).then(|| {
         button(focus_ring(app.look(), backing(el())))
@@ -259,12 +259,7 @@ pub fn full(app: &App, layer: &mut Layer) {
         .h_full()
         .fill(Color::BLACK)
         .transition(Transition::none())
-        .child(
-            el().w_full()
-                .h_full()
-                .video(player, SurfaceFit::Fit)
-                .on_background_press(toggle(&full.key)),
-        )
+        .child(film::show(el().w_full().h_full(), player, SurfaceFit::Fit).on_background_press(toggle(&full.key)))
         .children(held.then(|| {
             bar(app, &full.key, true, Expand::Leave)
                 .pin(Some(16.0), None, Some(16.0), Some(16.0))

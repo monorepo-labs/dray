@@ -332,3 +332,35 @@ fn a_fix_that_would_not_start_says_why_on_the_page() {
     assert!(page.fixing.is_none());
     assert_eq!(page.error, Some(Failure::Said("Error: Attach a project first.".into())));
 }
+
+#[test]
+fn typing_in_a_hidden_value_ends_with_its_page() {
+    use rune::{Key, KeyEvent, Mods, Runtime};
+
+    let mut app = app(json!([base("acme/web", json!({ "setup": setup("make", "KEY") }))]));
+    page::open(&mut app, "boat", "acme/web");
+    app.stage((800.0, 1200.0), |app| {
+        rune::col().size(800.0, 1200.0).children(crate::setup::draw(app))
+    });
+    let mut rt = ui_base::offscreen(app);
+    rt.frame(0.1);
+    let page = bases(&mut rt.state).page.as_ref().expect("the page is open");
+    let id = page.env.iter().find(|v| v.saved).expect("a saved value").id;
+    let dropped = |rt: &mut Runtime<App>| {
+        let a = KeyEvent {
+            key: Key::Text("a".into()),
+            mods: Mods::default(),
+        };
+        let mut dropped = false;
+        rt.update(|app, tx| dropped = ui_vault::ends_with_field(app, &a, tx));
+        dropped
+    };
+    rt.click(&format!("bases/env/{id}/value/text"));
+    rt.frame(0.1);
+    rt.frame(0.1);
+    assert!(!dropped(&mut rt), "typed in the field");
+    rt.update(|app, _| bases(app).page = None);
+    rt.frame(0.1);
+    rt.frame(0.1);
+    assert!(dropped(&mut rt), "and not after it");
+}

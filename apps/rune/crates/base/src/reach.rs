@@ -51,6 +51,18 @@ impl Host for Reach {
         }
     }
 
+    fn save_now(&self, key: &str, value: Value) -> BoxFuture<'static, Result<(), String>> {
+        let Some(handle) = &self.handle else {
+            return ready(Ok(())).boxed();
+        };
+        let (send, saved) = oneshot::channel();
+        let key = key.to_string();
+        handle.update(move |app, _| drop(send.send(app.prefs.try_set(&key, value).map_err(|e| e.to_string()))));
+        saved
+            .map(|r| r.unwrap_or_else(|_| Err("Dray is closing".into())))
+            .boxed()
+    }
+
     fn open_url(&self, url: &str) -> BoxFuture<'static, Result<(), String>> {
         let Some(handle) = &self.handle else {
             return ready(Ok(())).boxed();
@@ -87,6 +99,19 @@ mod tests {
     use ui_cloud::Channel;
 
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_part_can_wait_on_a_program() {
+        let (send, answer) = std::sync::mpsc::channel();
+        Runner::live().spawn(async move {
+            // Asks the login shell where the command is.
+            let _ = dray_core::binpath::shell_dray().await;
+            let _ = send.send(());
+        });
+        // The runtime drops the sender where it can't start one, however long this waits.
+        assert_eq!(answer.recv(), Ok(()));
+    }
 
     #[test]
     fn a_snapshots_accounts_are_there_as_soon_as_they_are_wanted() {

@@ -19,5 +19,11 @@ fn a_saved_server_is_there_as_the_connections_start_though_none_answers() {
     let saved = net.saved().expect("read");
     let ids: Vec<_> = saved.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(ids, ["box"], "this machine ({LOCAL}) is no remote");
+
+    // An app that reloads takes over the same connections.
+    let wire = Wire::fixture(HashMap::new());
+    let again = Net::start(&wire).saved().expect("read long ago");
+    assert_eq!(again.len(), 1, "and opens none of them twice");
+    assert!(wire.reaches_others());
     std::fs::remove_dir_all(home).unwrap();
 }

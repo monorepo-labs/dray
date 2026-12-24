@@ -58,6 +58,8 @@ pub struct Machines {
     pub(crate) held: Held,
     pub(crate) watches: Watches,
     from: String,
+    /// This Mac's own socket has been up once.
+    met: bool,
 }
 
 impl Machines {
@@ -191,6 +193,14 @@ fn fold<H: Host>(app: &mut H, server: &str, name: &str, payload: &mut Value) {
             }
         }
         _ => links::heard(app, server, name, payload),
+    }
+}
+
+/// The app's socket to This Mac's server came up. It may drop while the
+/// connections' own stays, and the terminals and watches were asked for on it.
+pub fn local_up<H: Host>(app: &mut H) {
+    if std::mem::replace(&mut app.machines().met, true) {
+        connected(app, LOCAL);
     }
 }
 

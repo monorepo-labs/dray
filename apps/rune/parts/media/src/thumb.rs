@@ -3,8 +3,8 @@
 use rune::{Color, El, Icon, SurfaceFit, Transition, el, icon};
 use ui_base::{App, Shown};
 
-use crate::clips;
 use crate::pictures::{self, Cut, Drawn};
+use crate::{clips, film};
 use crate::{pulse, state};
 
 /// Lucide's play and pause with `fill-current`, which the generated set leaves hollow.
@@ -52,7 +52,7 @@ pub fn thumb(app: &App, of: &str, item: &Shown, corner: f32) -> El {
     let (clips, key) = (&state(app).clips, clip_key(of, &item.src));
     let player = clips.player(&key);
     let ready = clips.broken(&item.src) || player.is_some_and(|p| p.natural_size().is_some());
-    let frame = player.map(|p| el().w_full().h_full().radius(corner).video(p, SurfaceFit::Fill));
+    let frame = player.map(|p| film::show(el().w_full().h_full().radius(corner), p, SurfaceFit::Fill));
     let mark = backing(el())
         .size(24.0, 24.0)
         .radius(12.0)

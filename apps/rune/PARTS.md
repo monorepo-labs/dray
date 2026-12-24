@@ -13,8 +13,8 @@ Every screen and behaviour of the React app (`apps/desktop/src`), cut into jobs 
 
 | | Jobs | React lines |
 |---|---|---|
-| Wave 1 | 26 | 42,377 |
-| Wave 2 | 38 | 50,250 |
+| Wave 1 | 26 | 42,503 |
+| Wave 2 | 38 | 50,124 |
 | Wave 3 | 22 | 22,151 |
 | All | 86 | 115,228 in 536 files |
 
@@ -84,7 +84,11 @@ Files: `App.css` `hooks/useGlass.ts` `hooks/useTheme.ts` `lib/theme.ts` `lib/zoo
 
 `crates/base` · needs `wire` `store-index` `store-chats` `theme` `kit-controls` · [cases](port/base.md) · 6,971 lines
 
-The registry, the root and what `App.tsx` decides. **The skeleton is here.** Left: the crash screen, jump badges, formatters. `App.tsx`'s own jobs are split among the parts by the table in the notes; each owner takes its rows.
+The registry, the root and what `App.tsx` decides. **Done**: shortcuts and their rebinding, digit rows, jump badges, opening from a notice, the crash screen, formatters. `App.tsx`'s own jobs are split among the parts by the table in the notes; each owner takes its rows.
+
+- **A shortcut reaches the parts before a focused field.** In order: a digit row, `Part::key_first`, then `Part::key`. One nobody claims goes on to the field, so claim only what is on screen. `pressed` is already false where something covers the shell.
+- `Action::Go(Page::NewTask)` is the way to New Task, never `nav.page`: it is what makes a notice still being looked up give way.
+- Left: dates in the system's own locale (they read as en-US). On a Mac a shortcut on ⌥ and an accent key (⌥N, ⌥E) records but does not fire: Rune tells only a focused element of that key.
 
 Files: `App.tsx` `main.tsx` `components/CrashScreen.tsx` `hooks/useHotkey.ts` `hooks/useShortcuts.ts` `hooks/useLocalStorage.ts` `lib/shortcuts.ts` `lib/digitChords.ts` `lib/platform.ts` `lib/format.ts` `lib/channel.ts` `lib/openPage.ts`
 
@@ -115,7 +119,7 @@ Button, dialog, alert, input, switch, tooltip, key caps, segmented control. **Do
 - **A button at work** is `.spinning(busy).disabled(busy)`. `.busy(true)` in place of `disabled` keeps it at full strength.
 - **What floats from a dialog**, a tooltip or a menu, is drawn inside its `app.float(…)`, so it lies over it.
 - **Hands**: only what React gives `cursor-pointer` shows one. Tabs, segments and icon toggles don't.
-- `escape.ts`'s fallback and `focus.ts` are `base`'s, as `Part::escape` and `Part::focus`. `keyFocus.ts` is Rune's own `hover_group`.
+- `escape.ts`'s fallback and `focus.ts` are `base`'s, as `Part::key_last` and `Part::focus`. `keyFocus.ts` is Rune's own `hover_group`.
 
 Files: `components/ui/alert-dialog.tsx` `components/ui/alert.tsx` `components/ui/button.tsx` `components/ui/dialog.tsx` `components/ui/input.tsx` `components/ui/kbd.tsx` `components/ui/spinner.tsx` `components/ui/switch.tsx` `components/ui/tooltip.tsx` `components/IconToggle.tsx` `components/Segmented.tsx` `components/TruncatedText.tsx` `components/ShortcutKeys.tsx` `components/TabButton.tsx` `hooks/useCopied.ts` `hooks/useClock.ts` `lib/escape.ts` `lib/focus.ts` `lib/keyFocus.ts`
 
@@ -276,11 +280,8 @@ Files: `components/composer/RichInput.tsx` `lib/richDom.ts` `lib/richText.ts` `l
 
 `crates/pictures` · needs `wire` `kit-controls` · [cases](port/media.md) · 2,087 lines
 
-Loading, caching and sizing pictures from any server, and the rows that show them. **Done.** Rows: `image_row`, `media_row`, `gallery`, `proof_image`. A small list's thumbnail is `small_thumb`; any other picture is `Picture::file` or `Picture::url`. A caller that draws one its own way reads `shown` and keeps it read with `watch`. See them with `./snap pictures`. Waiting on others:
+Loading, caching and sizing pictures from any server, and the rows that show them. **Done.** Rows: `image_row`, `media_row`, `gallery`, `proof_image`. A small list's thumbnail is `small_thumb`; any other picture is `Picture::file` or `Picture::url`. A caller that draws one its own way reads `shown` and keeps it read with `watch`. A row in a chat gives them `Root::chat(session)`, or every picture counts as on screen, and puts `version(app)` in its `memo` version. See them with `./snap pictures`. Waiting on others:
 
-- `transcript`: wrap the scroller in `watch_scroller`, hand rows its `Root`, and put `version(app)` in a memoised row's version. Without a `Root` every picture counts as on screen. A row taller than the window that isn't virtual needs `.scroll_anchor()` to keep its place.
-- `turn-rows`: `Media::of` turns `turns::media` into what `media_row` takes. Memoise a queued prompt's row: its pictures are whole `data:` URLs, hashed each time it is built.
-- `store-chats`: call `carry` once a send is archived, so its pictures don't blink.
 - `media`: read through `shown` here instead of `src/pictures.rs`, which loads an open picture a second time. Keep its percent-encoded `data:` SVGs.
 - `wire`: a file on another machine comes through `read_file`, which stops at 5MB and gives no video. Read it over `/file` in `source.rs` instead.
 
@@ -328,11 +329,13 @@ Files: `components/AgentSignIn.tsx` `components/settings/SignInMethod.tsx` `comp
 
 ### vault
 
-`crates/vault` · needs `kit-controls` `wire` · [cases](port/secrets.md) · 462 lines
+`crates/vault` · needs `kit-controls` `wire` · [cases](port/secrets.md) · 588 lines
 
 The vault's state on each server and its unlock form. **Done.** `Vaults` is a part that listens; `unlock_card` and `unlock_form` are drawn by whoever holds the place (`secrets`, `bot-tasks`, `servers`).
 
-Files: `components/chat/VaultUnlock.tsx` `lib/serverSecrets.ts` `lib/serverVault.ts` `lib/vaultWait.ts`
+**A form that takes a secret** wraps each such field in `secret_field(key, …)` and itself in `secret_form(app, …, &keys)`, holds a try with the kit's `busy` in place of `disabled`, and calls `keep_caret` as it sends. The caret then stays through a wrong try and a press on the card, and what is typed as the card closes goes nowhere (`src/keys.rs`). A cover's `key_first` must ask `ends_with_field` first, since the window gives its keys to the top cover alone.
+
+Files: `components/chat/VaultUnlock.tsx` `lib/serverSecrets.ts` `lib/serverVault.ts` `lib/vaultWait.ts` `lib/secretKeys.ts`
 
 ### cloud
 
@@ -368,7 +371,9 @@ Files: `lib/terminalEngine.ts`
 
 The browser engine. **Done, bar publishing.** `Pages` wires OpenCode's `browser-pane` to their engine with [our changes](crates/pages/engine/README.md): profiles that last, a page at a set size, DevTools, pop-ups that keep their opener. The index and signing are still to do, and until then a build has no browser unless pointed at a local engine. `cargo run -p ui-pages --example page` opens one. Notes: [browser-engine](port/browser-engine.md).
 
-Left: **`Pages::poll` throws page events away**, and `browser-control` (#2584) needs navigations and console lines from them: hand them out as an `Event`, never by draining `host_mut()` beside it, which loses what lands between. A page that asks for a permission or a password hangs until `browser` draws the question. On a Mac `engine/build.sh` gives `install-local.sh` an empty `CEF_PATH`, which fetches a Chromium with no H.264. Mac and Windows were never run.
+What a page says of itself (`Page` and `Runtime` events) comes out of `Pages::poll` as `Event::Said`. `quit` ends the engine with the app.
+
+Left: on a Mac `engine/build.sh` gives `install-local.sh` an empty `CEF_PATH`, which fetches a Chromium with no H.264. Mac and Windows were never run.
 
 Files: `lib/chromium.ts`
 
@@ -432,10 +437,9 @@ Files: `lib/swipe.ts`
 
 The scroller: following the end, jump to it, spots kept per chat, older pages, the skeleton. **Done**, but for what waits on other jobs:
 
-- `composer`: a send goes back to the end, wherever the reader was.
-- `store-chats`: letting older pages go once back at the end; events held for a chat still under its skeleton; the skeleton of a sleeping machine.
-- `bot-chat`: jumping to a message and lighting it, "Waiting on you" at the foot.
-- `pictures`: keeping the place as a picture above it loads.
+- `machines`: the skeleton breathes while a remote server is connecting. It stands still till the store says which are.
+
+`jump` goes to the message a quote answers and lights it, reading back to one above what is held. "Waiting on you" is drawn over a task's open cards.
 
 Files: `components/Chat.tsx` `components/chat/TranscriptSkeleton.tsx`
 
@@ -443,12 +447,9 @@ Files: `components/Chat.tsx` `components/chat/TranscriptSkeleton.tsx`
 
 `parts/transcript` (`rows` `live` `note` `said`) · needs `turns` `markdown` `code` · [cases](port/transcript.md) · 2,050 lines
 
-One turn: prompt, reply, thinking, the live window with its 300ms slide, footers, queued prompts, the indicators. **Done**, but for what waits on other jobs. Secret lines draw their own (`secrets`). The rest is still this job's to wire, once the crate it needs has landed:
+One turn: prompt, reply, thinking, the live window with its 300ms slide, footers, queued prompts, the indicators. **Done.** Secret lines draw their own (`secrets`). `body.rs` colours what a prompt names and says what each opens; a bot's tag is pressed in a bot's own chat alone.
 
-- `text`: marks, tags, paths and links in a bubble, sent and queued.
-- `pictures`: the pictures on a prompt, sent and queued, and the media row under a closed fold.
-- `composer`: a prompt still uploading, dimmed, with "Uploading N%".
-- `bot-chat`: the Reply button on hover, reply quotes and reactions.
+A message is replied to from beside it or with a swipe, and a prompt that answers one carries its quote, all `ui-talk`'s. Reactions are a bot's chat's alone.
 
 Files: `components/chat/TurnBlock.tsx` `components/chat/EventRow.tsx` `components/chat/UserMessage.tsx` `components/chat/AssistantMessage.tsx` `components/chat/Reasoning.tsx` `components/chat/ClampedBody.tsx` `components/chat/ApiRetryIndicator.tsx` `components/chat/WorkingIndicator.tsx` `components/chat/BackgroundTasksIndicator.tsx` `components/chat/QueuedMessages.tsx` `lib/pluginBrand.ts`
 
@@ -456,10 +457,7 @@ Files: `components/chat/TurnBlock.tsx` `components/chat/EventRow.tsx` `component
 
 `parts/tools` · needs `turns` `code` · [cases](port/tools.md) · 1,044 lines
 
-Tool calls: one row each, grouped runs, what each expands to, the call still being written. **Done**, but for what waits on other jobs:
-
-- `pictures`: the pictures a call came back with. They are the word "image" till then.
-- `markdown`: `file_link` for a path in a row. Rows have their own till then.
+Tool calls: one row each, grouped runs, what each expands to, the call still being written. **Done.**
 
 Files: `components/chat/ToolCall.tsx` `components/chat/ToolGroupRow.tsx` `components/chat/StreamingToolCall.tsx` `components/chat/SubagentRow.tsx` `lib/streaming.ts`
 
@@ -468,8 +466,6 @@ Files: `components/chat/ToolCall.tsx` `components/chat/ToolGroupRow.tsx` `compon
 `parts/cards` · needs `kit-controls` `store-chats` · [cases](port/cards.md) · 1,104 lines
 
 Permission and question cards that answer, drawn at `Place::Ask` for the open chat and, for another session's, beside it: cut shorter, taking no caret, second to the keys. The open questions of every session are `app.store.questions` with `card_questions` and `app.dismiss_question`, and their face is `question_glyph` in the kit; `bot-waiting` draws the "Waiting on you" card from them.
-
-From `shell`: the chat stays mounted while another view or page is up, so a question that comes in then spends its one focus (`question.rs`, `on_mount`) on a card nobody sees, and the caret stays in the composer on the way back. React waits for `active`: hang the `on_mount` on a child drawn only while `app.nav.main()` is `Task` and `app.nav.view` is `Chat`.
 
 Files: `components/chat/PermissionRequest.tsx` `components/chat/QuestionRequest.tsx` `components/chat/QuestionGlyph.tsx` `components/ui/questionnaire.tsx` `lib/cardKeys.ts` `lib/questionDrafts.ts` `lib/questions.ts`
 
@@ -485,7 +481,6 @@ Left:
 
 - `splits`: a pane's title in the placeholder.
 - Making, waking and cloning are only unit-tested: nobody has run them on a real sandbox. An ACP agent isn't carried onto a machine just made (`carryAgent`).
-- `bots`: a half-written message moves server with its bot by `Typed` and `Compose`. `pasted` off screen and `hold_back` say neither, so those words stay behind until that chat is next opened.
 
 Files: `components/ChatInput.tsx` `components/composer/SendButton.tsx` `components/composer/ComposerToolbar.tsx` `components/composer/AttachLine.tsx` `components/composer/ContextMeter.tsx` `components/composer/TaskStatus.tsx` `hooks/useDraft.ts` `hooks/useComposerPrefs.ts` `lib/sendLine.ts` `lib/promptSuggestions.ts`
 
@@ -593,13 +588,13 @@ Files: `components/chat/ImageLightbox.tsx` `components/chat/ProofVideo.tsx` `com
 
 ### secrets
 
-`parts/secrets` · needs `vault` `signin` · [cases](port/secrets.md) · 2,176 lines
+`parts/secrets` · needs `vault` `signin` · [cases](port/secrets.md) · 2,050 lines
 
 Secret request and sign-in cards.
 
 **Done**, the Unlock vault card with them. A card is any `Place::Ask` that names a secret; the lines are `Place::Row`. A decline given while its server is down closes the card and goes once it is back.
 
-Files: `components/chat/SecretRequest.tsx` `components/chat/SecretPicker.tsx` `components/chat/SignInRequest.tsx` `components/chat/VaultMachinePicker.tsx` `components/chat/VaultMenu.tsx` `hooks/useSecretParties.ts` `lib/secretPicker.ts` `lib/vaultChoices.ts` `lib/secretKeys.ts`
+Files: `components/chat/SecretRequest.tsx` `components/chat/SecretPicker.tsx` `components/chat/SignInRequest.tsx` `components/chat/VaultMachinePicker.tsx` `components/chat/VaultMenu.tsx` `hooks/useSecretParties.ts` `lib/secretPicker.ts` `lib/vaultChoices.ts`
 
 ### right-panel
 
@@ -669,19 +664,23 @@ Files: `components/TerminalPane.tsx` `lib/terminal.ts`
 
 `parts/browser` · needs `pages` · [cases](port/browser.md) · 3,432 lines
 
-The browser's own chrome: tabs, address bar, start page, device bar, Settings' tab. **Drawn whole**, against the same `browser_*` calls and events as React. Nothing answers those yet, so ⌘T and Settings' tab stay hidden (`ui_base::Engine::here`, true once `chromium_status` is answered) and a link goes to the system browser.
+The browser's own chrome: tabs, address bar, start page, device bar, Settings' tab, and what a page asks of the reader. **Done**, on the engine of `pages`. A build with no engine has no browser: `chromium_status` stays unanswered, so `ui_base::Engine::here` is false, ⌘T, both + menus and Settings' tab leave it out, and a link goes to the system browser.
 
 - `src/calls.rs` is every call and `src/web.rs` what is remembered: tabs, blanks, sizes, shares.
+- **`src/engine.rs` answers those calls**, as Tauri does in the React app: `browser_*` and `chromium_*` through `Part::answer`, and the same events back. `strip.rs` is every session's tabs, `page.rs` a tab's page in its pane, `lend.rs` what agents drive it through. `history.rs` and `profiles.rs` are the Tauri app's own, compiled in by path. Everything is under `<Dray's home>/pages`, beside the Tauri app's `browser` and never in it.
+- The engine is held on the app until Chromium is ready, then lent to `browser-control`. `engine::find` has it either way.
+- `src/prompts.rs` draws `alert`, `confirm`, `prompt`, "Leave site?", a site's password and its permissions over the page alone. Chromium draws these in the React app and this engine draws none. An answer counts once the question was up for half a second. While an agent's verb runs, a dialog is accepted and the rest turned down, or the verb would never end.
+- `src/page_menu.rs` is the page's right-click menu, for the same reason.
+- `src/engine/purge.rs` deletes the folders of sessions: 5 seconds after a settle, and at launch those of no active session, once `store.lists_read` has every server. `machines` must fill `servers.remotes` before the first list lands, or a task on a machine nobody named yet loses its own profile.
+- The engine opens http(s) without a password in the address, and `about:blank`. `refused` in `engine.rs` says so for the rest, ahead of the client, which would only drop them.
 - `src/icons.rs` loads a page's icon as it comes on screen, off the UI thread, and keeps 128.
 - Its tabs reach the titlebar through `Part::tabs` and `Part::tab`; the row owns their order, ⌘W, ⌘⇧T and the Duplicate menu. A new tab's cards are `app.turns()`, pressed as `Action::Turn`.
-- `Browser` sits above `Tabs` in `PARTS`, so it can keep ⌘T from the row while there is no engine. The + menus leave Browser out then too.
-- The engine draws at `Place::WebPage(browser, tab)`, laid out at the size that place is given. It is composited, so nothing hides or freezes a page under a menu as React must.
+- `Browser` sits above `Tabs` in `PARTS`, so it can keep ⌘T from the row while there is no engine.
+- A page is composited, laid out at the size its place is given, so nothing hides or freezes it under a menu or a break as React must.
 - `NewTaskBrowser` (`crates/base`) is the New task page's browser. The task sent from there takes its id on `Sending`, and its tabs with it; a failed send gives it back.
-- Left, in a second PR: `pages` behind the calls, with page dialogs, permission and password prompts and `flush` before a profile is copied; `ui_base::pages::Pages` lent to `browser-control`, which sweeps idle tabs.
-- For that PR: refuse `chromium_status` where there is no engine to fetch, or Retry shows and does nothing; keep history (200, http and https only) and the saved tabs, which `Pages` does not; `Pages`' tab ids are `u64` and these are `i64`.
+- **Try it** on an engine built with `crates/pages/engine/build.sh`: set `OPENCODE_BROWSER_ENGINE_SOURCE=file://…/index.json` and `OPENCODE_BROWSER_ENGINE_TRUST=local`, which debug builds read as they run.
+- Left: the Island's dictation (`dictation`) is refused while the app hosts. A permission lasts as long as the site is visited: there is no page yet to take a longer one back.
 - Later: `Action::OpenUrl` cannot ask for the system browser; `watchers` looks up a bot's chat every frame; a tab icon's whole address is hashed on each draw; visits are kept per session for good.
-
-Hide the page while `ui_breaks::is_due(app)`.
 
 Files: `components/browser/*` `components/settings/BrowserSettings.tsx` `lib/browser.ts` `lib/history.ts` `lib/newTaskBrowser.ts`
 
@@ -689,15 +688,15 @@ Files: `components/browser/*` `components/settings/BrowserSettings.tsx` `lib/bro
 
 `parts/browser-control` · needs `pages` `wire` · [cases](port/browser.md) · 0 lines
 
-What agents drive: the `dray browser` verbs, screenshots, recording. **Written, and waiting for `browser`'s tabs.** The verbs are the Tauri app's own `automation.rs`, compiled in by path and never copied, over [`Pages`](crates/base/src/pages.rs): what it asks of the browser, in 13 calls.
+What agents drive: the `dray browser` verbs, screenshots, recording. **Done**, on the tabs `browser` lends. The verbs are the Tauri app's own `automation.rs`, compiled in by path and never copied, over [`Pages`](crates/base/src/pages.rs): what it asks of the browser, in 13 calls.
 
-- **To switch it on**, `browser` implements `Pages` over its strip and `ui-pages`, and calls `app.lend_browser` once the engine can run here. That offers the server our browser. A server that has a host asks it more than that, and what no part keeps is an error rather than the server's own answer. `App::asked` answers those about servers, `show_session` and `selected_session`; dictation's must be answered first, in `Part::host`. Only `dray --serve` asks its app: a `dray-serve`, which `./scratch` runs, ignores the offer. Until then the hello offers none and the server uses headless Chromium.
+- **`browser` lends its tabs** with `app.lend_browser` once Chromium is ready, which offers the server our browser. A server that has a host asks it more than that, and what no part keeps is an error rather than the server's own answer. `App::asked` answers those about servers, `show_session` and `selected_session`. Still nobody's: dictation's. Only `dray --serve` asks its app: a `dray-serve`, which `./scratch` runs, ignores the offer and uses headless Chromium.
 - **What the engine did by itself** goes to `app.browser_said`: a tab changed, a new document, a console line. The verbs wait on these.
 - **The pane listens for** `browser_driven`, `browser_shooting` and `browser_recording` in `Part::event`, shaped as React's are. A shot asks `Pages` to hold the frame on screen, so there is no still to draw and nothing to acknowledge.
 - **It discards idle tabs too**, since only it knows which are driven or filmed. The pane must not.
 - **Try it on a real page** with [`examples/drive.rs`](parts/browser-control/examples/drive.rs), a small `Pages` over OpenCode's engine.
+- Left: in `screenshot --full`, an open `<dialog>` or popover hangs off the screen and not the page, so it shows in every screenful. No test runs the capture's JavaScript; `drive.rs` does, by hand.
 - **Only `lend_browser` offers to host**: `App::host` counts once a run, so a part that offers first, for its own questions, keeps the browser from ever being offered. `dictation` needs a way to add to the offer.
-- Left: in `screenshot --full`, an open `<dialog>` or popover hangs off the screen and not the page, so it shows in every screenful. `console` and `errors` lack what Chromium says itself, a CSP refusal or a CORS block, until `browser` turns on `Log.enable`. No test runs the capture's JavaScript; `drive.rs` does, by hand.
 
 Files: none
 
@@ -846,6 +845,8 @@ These sit inside, or act on, a wave 2 screen. Start one once its needs are merge
 
 Two chats side by side, dropping one on another, the grid.
 
+From `base`: answer `Part::digit` for `DigitRow::PaneFocus`.
+
 From `shell`: set `app.panes.share` and `app.panes.chat_floor`, and answer `SplitCards`, laying `Theme::frame_scrim` in the gaps between cards. `Over(Page::NewTask)` is where a drop on the new task shows.
 
 Files: `components/SplitView.tsx` `components/SplitPanes.tsx` `lib/splitPanes.ts` `lib/dragSession.ts`
@@ -864,11 +865,22 @@ Files: `components/composer/HandoffRow.tsx` `components/composer/handoffIcons.ts
 
 ### bot-chat
 
-`parts/bot-chat` · needs `transcript` `turn-rows` `faces` · [cases](port/bot-chat.md) · 1,881 lines
+`parts/bot-chat`, `crates/talk` · needs `transcript` `turn-rows` `faces` · [cases](port/bot-chat.md) · 1,881 lines
 
-What a bot's chat adds: bubbles, reactions, replies, senders, the welcome.
+A bot's chat, as a messenger: bubbles over every session the chat has been held in, reactions, replies, the lines naming who was messaged, what the bot learned, and its welcome. **Done.** It takes `Place::View(View::Chat, …)` for a bot's session, and leaves one its server never answered for to the transcript's skeleton.
 
-From `shell`: answer `Place::Welcome` for a bot whose empty chat opens on a greeting. The new task then draws as a chat under way: this, and the composer below it.
+What a message can carry is `ui-talk`'s, for `transcript` to share: `said` (the reader's bubble), `queued`, `reply_beside`, `reply_quote`, `reply_strip`, `react_button`, `reaction_badge`, `party_chip`, `swipe_reply` and `lit`. Call `ask_commands` as a chat comes on screen, and `fold_all` when it is left and come back to.
+
+It draws `Place::Waiting` after the waiting prompts. `Action::LightTask(task)` jumps to the bot's reply about a task.
+
+Left:
+
+- `transcript` takes replies, quotes and the jump from `ui-talk`, and still draws the reader's bubble itself: `body` and `ui-talk`'s `said` are nearly one, as are the two scrollers.
+- `bot-cards`: a merge card counts the reader's messages in its own session alone, so one from before an agent switch doesn't fold by itself.
+- `mentions`, `composer` and `ui-talk` each read `list_slash_commands` for themselves. One list would do.
+- The jump to a task's reply lands at once; React glides. Rune glides to a row's middle or to the end, not to a place.
+- A swipe can't tell that natural scrolling is off, and over a table or code that has nothing to scroll it does not reply.
+- Dates are in English alone.
 
 Files: `components/chat/BotTranscript.tsx` `components/chat/BotWelcome.tsx` `components/chat/PartyChip.tsx` `components/chat/Reactions.tsx` `components/chat/Replies.tsx` `lib/botTranscript.ts` `lib/reactions.ts` `lib/replyTarget.ts` `lib/swipeReply.ts` `lib/emojiInk.ts`
 
@@ -878,9 +890,11 @@ Files: `components/chat/BotTranscript.tsx` `components/chat/BotWelcome.tsx` `com
 
 "Waiting on you" above a bot's composer: questions, stalled tasks, subtasks. With it what each bot is told of its stalled tasks, and the notice that they wait. **Done**, for one server.
 
-From `transcript` or `bot-chat`: draw `Place::Waiting` at the foot of a transcript, after a bot chat's waiting prompts and before a task chat's open cards. Nothing shows the card until then; `subtasks` and the notices need nothing.
+From `bot-chat`: draw `Place::Waiting` after a bot chat's waiting prompts. `transcript` draws it over a task chat's open cards.
 
-Waiting on others: `bot-chat` has the swipe that replies (`useSwipeReply`), for the card's rows to share from a crate; `machines` brings what is held for one that is down (`server_card` takes it) and `store.offline`.
+A row is replied to with a swipe, `ui-talk`'s.
+
+Waiting on others: `machines` brings what is held for one that is down (`server_card` takes it) and `store.offline`.
 
 `App::settle_merged` is what follows a merge, for every Merge that settles its task: it asks before unsaved work goes with the worktree. `attach-project` holds one such question, so of two merges close together only the second is asked about.
 
@@ -920,7 +934,7 @@ Files: `components/BotRuns.tsx` `components/RoutinesSection.tsx` `components/Lib
 
 Shortcuts, Spaces and Projects. **Done.** `OpenSettings("spaces/new")` opens Spaces with the name field up. A server answers a project write with its own projects alone, so land one with `app.land_projects(server, …)`, never `store.land_projects`. See it with `./snap settings-spaces`.
 
-From `settings-spaces`: the digit rows a reader can rebind (`ade.digitChords`) are read by `src/chords.rs` alone. `sidebar-bots`, `tabs` and `splits` need them. `base` (#2529) ports the same chords: when it lands, `chords.rs` goes. For later: a chord recorded with ⌃ on a Mac, or Super elsewhere, is saved as `mod` and answers only the main key; Option with a dead-key letter (⌥N) can't be recorded on a Mac; `src/space.rs` repeats `parts/sidebar/src/scope.rs`, and `src/servers.rs` repeats `ui-cloud`.
+The chords and digit rows are `ui_base`'s: change them with `set_chord`, `set_digit_mods` and their like, since writing `ade.shortcuts` moves no key before the next launch. For later: `src/space.rs` repeats `parts/sidebar/src/scope.rs`, and `src/servers.rs` repeats `ui-cloud`.
 
 Files: `components/settings/ShortcutsSettings.tsx` `components/settings/SpacesSettings.tsx` `components/settings/ProjectsSettings.tsx`
 
@@ -1051,9 +1065,12 @@ Files: `components/onboarding/Onboarding.tsx` `components/onboarding/Welcome.tsx
 
 `parts/first-run` · needs `onboarding` `bots` · [cases](port/onboarding.md) · 909 lines
 
-First launch, the second half: a bot, importing sessions, a first task.
+First launch, the second half: a bot, importing sessions, a first task. **Done.** `./snap first-run` draws every step. It is a `Place::Cover` while `onboarding::bot_due`, never while the sign-in gate stands instead of the app, and everything in it moves on the frame's own clock (`tween.rs`), so a scene can stop at any moment.
 
-Also here: installing the bundled `dray` CLI at launch, as the Tauri app does.
+Also here, both in a release build alone:
+
+- `cli.rs` installs the bundled `dray` at launch. It is a copy of the Tauri app's `cli.rs`, which the core keeps behind its `desktop` feature. Packaging must put `dray-cli` beside the app's binary.
+- `carry.rs` reads React's "already onboarded" mark out of its web view's `localStorage`, so a reader of today's app is not welcomed again. No other setting is carried over.
 
 Files: `components/onboarding/BotSteps.tsx` `components/onboarding/FirstTask.tsx` `components/onboarding/ImportStep.tsx` `lib/readerName.ts`
 

@@ -33,7 +33,7 @@ pub use doc::markdown_doc;
 pub use file_link::file_link;
 pub use inline_mark::{inline_button, inline_link, inline_mark};
 pub use link_dialog::{ask_link, link_dialog};
-pub use render::{OpenFile, Whose, open_url};
+pub use render::{OpenFile, Whose, file_id, follow, open_url, url_id};
 pub use run::{Ink, Run, Underline};
 pub use state::{Menu, Reading};
 pub use tree::Paths;
@@ -47,6 +47,7 @@ pub struct Markdown {
     font: TextStyle,
     color: Option<Color>,
     width: f32,
+    hugs: bool,
     whose: Whose,
 }
 
@@ -61,6 +62,7 @@ impl Markdown {
             font: type_::CHAT,
             color: None,
             width: shell::COLUMN,
+            hugs: false,
             whose: Whose::default(),
         }
     }
@@ -119,6 +121,13 @@ impl Markdown {
         self
     }
 
+    /// As wide as its widest line asks for, up to its [`Markdown::width`], for a
+    /// bubble round it.
+    pub fn hug(mut self) -> Self {
+        self.hugs = true;
+        self
+    }
+
     /// Draws it, with its folds, copies and pictures as the app holds them.
     pub fn render(mut self, app: &App) -> El {
         table::float_menu(app, &self.key);
@@ -142,9 +151,14 @@ impl Markdown {
                 streaming: self.streaming,
                 whose: self.whose.clone(),
                 place: Cell::new(render::Place {
-                    room: reading.map_or(self.width, |r| self.width.min(r.width(&self.key))),
+                    room: match reading.filter(|_| !self.hugs) {
+                        Some(r) => self.width.min(r.width(&self.key)),
+                        // What it takes is no measure of the room it has.
+                        None => self.width,
+                    },
                     item: false,
-                    column: false,
+                    column: self.hugs,
+                    indent: 0.0,
                 }),
                 met: Cell::new(0),
                 shown: Cell::new(0),
@@ -156,7 +170,7 @@ impl Markdown {
                 fits: Cell::new(false),
             };
             draw.gather(&nodes);
-            draw.root(&nodes)
+            draw.root(&nodes, self.hugs.then_some(self.width))
         };
         // A recording plays, and its player is drawn new each frame.
         if self.paths != Paths::Off && app.is_some() && names_video(&self.source) {
@@ -172,7 +186,7 @@ impl Markdown {
     fn version(&self, look: &Theme, reading: Option<&Reading>) -> u64 {
         let mut hash = std::hash::DefaultHasher::new();
         self.source.hash(&mut hash);
-        (self.streaming, self.paths, look.version()).hash(&mut hash);
+        (self.streaming, self.hugs, self.paths, look.version()).hash(&mut hash);
         (
             self.font.size.to_bits(),
             self.font.line_height.to_bits(),

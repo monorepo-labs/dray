@@ -56,6 +56,18 @@ impl Server {
                     ws.send(Message::text(welcome.to_string())).await.unwrap();
                     loop {
                         tokio::select! {
+                            // A close comes ahead of the client's next dial, which is no file.
+                            biased;
+                            frame = ws.next() => match frame {
+                                Some(Ok(Message::Text(text))) => {
+                                    if heard_in.send(serde_json::from_str(&text).unwrap()).is_err() {
+                                        return;
+                                    }
+                                }
+                                Some(Ok(Message::Ping(_))) => panic!("loopback is never pinged"),
+                                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                                Some(Ok(_)) => {}
+                            },
                             Ok((mut stream, _)) = listener.accept() => {
                                 let (head, _) = request(&mut stream).await;
                                 let answer = match head.contains("%2fattachments%2f") {
@@ -70,16 +82,6 @@ impl Server {
                                 Some(Say::Raw(frame)) => ws.send(frame).await.unwrap(),
                                 Some(Say::Drop) => break,
                                 None => return,
-                            },
-                            frame = ws.next() => match frame {
-                                Some(Ok(Message::Text(text))) => {
-                                    if heard_in.send(serde_json::from_str(&text).unwrap()).is_err() {
-                                        return;
-                                    }
-                                }
-                                Some(Ok(Message::Ping(_))) => panic!("loopback is never pinged"),
-                                Some(Ok(_)) => {}
-                                _ => break,
                             },
                         }
                     }

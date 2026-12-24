@@ -267,7 +267,14 @@ fn send_to_bot(app: &mut App, issue: IssueRef, bot: &str, note: &str, done: Done
         "title": issue.title, "url": issue.url,
     });
     let args = json!({ "botId": bot, "issue": issue, "note": note });
-    app.call("send_issue_to_bot", args, move |app, reply, tx| {
+    // Its own machine's, which the arguments don't name.
+    let server = app
+        .store
+        .bots
+        .iter()
+        .find(|b| b.id == bot)
+        .map(|b| server_of_path(&b.path).to_string());
+    app.call_to(server.as_deref(), "send_issue_to_bot", args, move |app, reply, tx| {
         let said = |e: Value| match error_text(&e) {
             old if old.contains("unknown command") => {
                 let machine = if cfg!(target_os = "macos") { "Mac" } else { "machine" };

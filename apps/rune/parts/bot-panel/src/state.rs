@@ -4,9 +4,10 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use rune::TextEdit;
+use rune::{TextEdit, Tx};
 use ui_base::dray_core::routines::Routine;
 use ui_base::dray_core::store::SessionStatus;
+use ui_base::store::server_of_path;
 use ui_base::{App, Page, Value, error_text, json};
 
 pub use crate::library::Group;
@@ -249,12 +250,25 @@ pub fn read_all(app: &mut App) {
     read_routines(app, |_| {});
 }
 
+/// A call about the bot on screen, to the machine it lives on.
+fn ask(
+    app: &mut App,
+    cmd: &str,
+    args: Value,
+    land: impl FnOnce(&mut App, Result<Value, Value>, &mut Tx) + Send + 'static,
+) {
+    let bot = &state(app).bot;
+    let bot = app.store.bots.iter().find(|b| b.id == *bot);
+    let server = bot.map(|b| server_of_path(&b.path).to_string());
+    app.call_to(server.as_deref(), cmd, args, land);
+}
+
 pub fn read_library(app: &mut App) {
     let bot = state(app).bot.clone();
     if bot.is_empty() {
         return;
     }
-    app.call("list_library", json!({ "botId": bot }), move |app, reply, _| {
+    ask(app, "list_library", json!({ "botId": bot }), move |app, reply, _| {
         let library = reply.ok().and_then(|v| serde_json::from_value(v).ok());
         let state = app.part_mut::<State>();
         // A reply for the bot before must not land in this one's list.
@@ -274,7 +288,7 @@ pub fn read_routines(app: &mut App, then: impl FnOnce(&mut State) + Send + 'stat
     if bot.is_empty() {
         return;
     }
-    app.call("list_routines", json!({ "botId": bot }), move |app, reply, _| {
+    ask(app, "list_routines", json!({ "botId": bot }), move |app, reply, _| {
         let routines = reply.ok().and_then(|v| serde_json::from_value(v).ok());
         let state = app.part_mut::<State>();
         if state.bot != bot {
@@ -296,7 +310,7 @@ fn failed(what: &str, reply: Result<Value, Value>) -> Option<String> {
 fn change_library(app: &mut App, cmd: &str, mut args: Value, what: &'static str) {
     let bot = state(app).bot.clone();
     args["botId"] = bot.clone().into();
-    app.call(cmd, args, move |app, reply, _| {
+    ask(app, cmd, args, move |app, reply, _| {
         let state = app.part_mut::<State>();
         if state.bot == bot {
             state.library_error = failed(what, reply);
@@ -322,7 +336,7 @@ fn change_routine(
     then: impl FnOnce(&mut State, bool) + Send + 'static,
 ) {
     let bot = state(app).bot.clone();
-    app.call(cmd, args, move |app, reply, _| {
+    ask(app, cmd, args, move |app, reply, _| {
         let state = app.part_mut::<State>();
         if state.bot == bot {
             let ok = reply.is_ok();

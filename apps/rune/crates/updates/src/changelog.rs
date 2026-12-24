@@ -322,10 +322,17 @@ pub fn mark_seen(app: &mut App, version: &str) {
 
 /// Asks the feed and hands `land` what is worth announcing. With nothing to
 /// show, that is recorded here and `land` never runs. Every failure is silence.
+///
+/// So is a run that shows onboarding: the next launch announces it, since only a
+/// dismissal marks it seen. Known once every part has started up, so it is asked
+/// as the feed lands.
 pub fn check(app: &mut App, land: impl FnOnce(&mut App, Announcement, &mut Tx) + Send + 'static, tx: &mut Tx) {
     fetch(
         app,
         |app, feed, tx| {
+            if ui_base::onboarding::this_run(app) {
+                return;
+            }
             let feed = match feed {
                 Ok(feed) => for_channel(&feed, updater::channel(app)),
                 Err(e) => return log::info!("changelog: {e}"),
@@ -581,6 +588,21 @@ mod tests {
         app.answers(&[("fetch_changelog", quiet)]);
         assert_eq!(checked(&mut app), None);
         assert_eq!(app.prefs.str(SEEN), Some("0.1.0"));
+    }
+
+    #[test]
+    fn a_run_that_onboards_announces_nothing_and_marks_nothing_seen() {
+        let highlight = json!({ "apps": ["desktop"], "action": null, "required": false });
+        let feed = json!([{ "version": "0.1.0", "sections": [{ "kind": "new", "items": [
+            { "title": "Splits", "body": "", "media": [], "highlight": highlight },
+        ] }] }]);
+        let mut app = App::bare();
+        app.answers(&[("fetch_changelog", feed)]);
+        ui_base::onboarding::launch(&mut app, true);
+        assert_eq!(checked(&mut app), None);
+        assert_eq!(app.prefs.str(SEEN), None, "the next launch still announces it");
+        ui_base::onboarding::launch(&mut app, false);
+        assert!(checked(&mut app).is_some());
     }
 
     #[test]

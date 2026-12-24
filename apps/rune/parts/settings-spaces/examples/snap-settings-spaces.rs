@@ -7,7 +7,7 @@
 use part_settings_spaces::SettingsSpaces;
 use rune::{El, TextStyle, Tx, col, el, row, text};
 use ui_base::servers::{LOCAL, fixture::server_json};
-use ui_base::{App, Part, Place, Value, fixture, json, snapshot};
+use ui_base::{App, Chord, Part, Place, Shortcut, Value, fixture, json, snapshot};
 use ui_settings_rows::with_heading;
 
 /// `text-lg/7 font-medium tracking-tight`, as the Settings page writes its titles.
@@ -71,10 +71,10 @@ fn main() {
         }),
         ("shortcuts-moved", |app| {
             set_up(app);
-            app.prefs.set(
-                "ade.shortcuts",
-                json!({ "zoom.in": "mod+alt+pageup", "settings": null, "search": "mod+shift+!" }),
-            );
+            let page_up = chord("PageUp", false, true);
+            app.set_chord(Shortcut::ZoomIn, page_up);
+            app.set_chord(Shortcut::Search, chord("!", true, false));
+            app.clear_chord(Shortcut::Settings);
             app.prefs.set(
                 "ade.digitChords",
                 json!({ "session.jump": { "meta": true, "ctrl": false, "alt": true, "shift": true } }),
@@ -133,6 +133,16 @@ fn set_up(app: &mut App) {
         _ => Err(json!(format!("unknown command: {cmd}"))),
     });
     SettingsSpaces.connected(app);
+}
+
+fn chord(key: &'static str, shift: bool, alt: bool) -> Chord {
+    Chord {
+        key: key.into(),
+        meta: true,
+        shift,
+        alt,
+        code: None,
+    }
 }
 
 /// The picture its marketplace listing has.

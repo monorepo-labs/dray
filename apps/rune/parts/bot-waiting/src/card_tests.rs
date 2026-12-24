@@ -143,6 +143,33 @@ fn reply_puts_the_task_in_the_composer_with_what_it_needs() {
 }
 
 #[test]
+fn a_swipe_right_over_a_row_replies_to_it_and_opens_nothing() {
+    let mut rt = drive(two());
+    let rect = |rt: &Runtime<App>, key: &str| rt.presented(key).expect("it is drawn").0;
+    let [x, y, wide, tall] = rect(&rt, "waiting/plan");
+    let middle = (x + wide / 2.0, y + tall / 2.0);
+    let sweep = |rt: &mut Runtime<App>, wheels: usize| {
+        for _ in 0..wheels {
+            rt.wheel_xy(middle.0, middle.1, 10.0, 0.0);
+            rt.frame(1.0 / 60.0);
+        }
+    };
+    sweep(&mut rt, 4);
+    assert_eq!(reply_of(&rt.state, BOT), None, "not far enough");
+    assert!(rect(&rt, "waiting/plan")[0] > x, "it slides");
+    let glyph = rect(&rt, "swipe");
+    assert!((glyph[1] + glyph[3] / 2.0 - middle.1).abs() < 1.5, "beside the fingers");
+    sweep(&mut rt, 8);
+    let to = reply_of(&rt.state, BOT).expect("a reply");
+    assert_eq!(
+        (to.task_id.as_deref(), to.need.as_deref()),
+        (Some("plan"), Some("Approve the plan"))
+    );
+    assert!(heard(&rt.state).contains(&Action::FocusComposer));
+    assert_eq!(open(&rt), None);
+}
+
+#[test]
 fn no_reply_shuts_the_row_and_opens_its_task() {
     for none in [Ok(Value::Null), Ok(json!("")), Err(json!("unknown command"))] {
         let mut world = two();

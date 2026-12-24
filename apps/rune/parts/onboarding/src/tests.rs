@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use rune::{Runtime, Tx};
+use rune::{Key, KeyEvent, Mods, Runtime, Tx};
 use ui_base::dray_core::harness::Harness;
 use ui_base::onboarding::{DrayBotAsk, ask_to_open_dray_bot, bot_due, dray_bot_asked, setup_due};
 use ui_base::snapshot::WAITING;
@@ -397,6 +397,43 @@ fn an_agent_that_takes_a_key_asks_how_first() {
     let saved = json!({ "harness": "codex", "provider": null, "auth": "key", "key": "sk-1" });
     assert_eq!(server.heard("add_agent_account"), [saved.clone(), saved]);
     assert_eq!(server.told().last().unwrap(), "agent_sign_in done codex");
+}
+
+#[test]
+fn a_typed_key_keeps_the_caret_and_ends_with_its_dialog() {
+    let (mut window, _server) = at_setup(|s| {
+        s.agent("codex", false);
+        s.set(|m| m.keyed.push("codex"));
+    });
+    press(&mut window, Harness::Codex);
+    crate::pick_key(&mut window.state, "");
+    pass(&mut window, 0.5);
+    let field = "onboarding/method/choice/key/text";
+    window.click(field);
+    window.frame(0.02);
+    let dropped = |window: &mut Runtime<App>| {
+        let a = KeyEvent {
+            key: Key::Text("a".into()),
+            mods: Mods::default(),
+        };
+        let mut dropped = false;
+        window.update(|app, tx| dropped = crate::Onboarding.key_first(&a, app, tx));
+        dropped
+    };
+    assert!(!dropped(&mut window));
+    // The blank left of the buttons.
+    let (x, _) = window.find(field).unwrap();
+    let (_, y) = window.find("onboarding/method/cancel").unwrap();
+    window.pointer_move(x - 100.0, y);
+    window.pointer_down(x - 100.0, y);
+    window.pointer_up(x - 100.0, y);
+    window.frame(0.02);
+    let focused = window.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+    assert_eq!(focused.as_deref(), Some(field));
+    assert!(!dropped(&mut window));
+    window.update(|app, _| agents::close_choice(app));
+    pass(&mut window, 0.5);
+    assert!(dropped(&mut window));
 }
 
 #[test]

@@ -13,6 +13,7 @@ use ui_prs::{MergeMethod, PrStatus, pr_status, ready_to_merge, tone_ink};
 use crate::pr;
 use crate::rails::{indent, rails};
 use crate::{State, crew, menu, merge_via, pr_of, state};
+use ui_base::store::Flags;
 use ui_base::store::crew::CrewRow;
 
 /// `text-[12px]`, which keeps the row's own leading.
@@ -427,15 +428,15 @@ impl Settling {
 
 /// Settles it, then drops its worktree where it had one.
 pub fn set_archived(app: &mut App, what: Settling) {
-    let args = json!({ "sessionId": what.session, "archived": true });
-    let at = (app.nav.page, app.nav.session.clone());
-    app.call("set_session_flags", args, move |app, reply, tx| match reply {
-        // It names no session any more, so nothing was settled.
-        Ok(serde_json::Value::Null) => {}
-        Ok(_) if what.treed => drop_worktree(app, what),
-        Ok(_) => {}
-        Err(e) => crate::fail_unless_left(app, &at, &e, tx),
-    });
+    let id = what.session.clone();
+    app.chats_then(
+        move |store, then| store.set_flags(&id, Flags::settled(true), then),
+        move |app, settled, _| {
+            if settled && what.treed {
+                drop_worktree(app, what);
+            }
+        },
+    );
 }
 
 fn drop_worktree(app: &mut App, what: Settling) {

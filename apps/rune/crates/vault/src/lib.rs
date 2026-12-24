@@ -6,6 +6,7 @@
 //! [`unlock_card`] where they need them.
 
 pub mod fixture;
+mod keys;
 mod machines;
 mod names;
 mod status;
@@ -16,9 +17,10 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 use ui_base::dray_core::vault::VaultStatus;
-use ui_base::rune::Tx;
+use ui_base::rune::{El, KeyEvent, Tx};
 use ui_base::{App, Part};
 
+pub use keys::{ends_with_field, keep_caret, secret_field, secret_form};
 pub use machines::{LOCAL, call, machine_name, reachable, server_of_session};
 pub use names::{SavedElsewhere, Sealed, holders, machine_label, read_missing, saved_elsewhere, seal_from};
 pub use status::{
@@ -52,6 +54,14 @@ impl Part for Vaults {
     fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
         let from = app.machines.from().to_string();
         hear(app, &from, name, payload);
+    }
+
+    fn hears(&self, window: El, _: &App) -> El {
+        keys::hears(window)
+    }
+
+    fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        ends_with_field(app, key, tx)
     }
 }
 

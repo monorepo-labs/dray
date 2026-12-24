@@ -44,10 +44,10 @@ pub fn run(scenes: &'static [Scene]) {
     crate::window::host(rune::AppSpec { scenes, ..spec }).run();
 }
 
-/// The window on `app` with nothing behind it, for a test that presses keys and
+/// The window on `app` with nothing on screen, for a test that presses keys and
 /// reads what is focused.
 pub fn runtime(app: App, size: (f32, f32)) -> Runtime<App> {
-    Runtime::new(app, crate::window::view, size, Env::new(true, 1.0))
+    crate::window::headless(app, size, Env::new(true, 1.0))
 }
 
 /// The window on `app` with no screen, for a test to press and type in. Call
@@ -70,9 +70,14 @@ impl App {
     pub fn use_parts(&mut self, parts: &'static [&'static dyn Part]) {
         let prefs = std::mem::take(&mut self.prefs);
         let looks = std::mem::replace(&mut self.looks, Looks::new(Default::default(), false));
-        *self = App::with_parts(parts);
-        self.prefs = prefs;
+        *self = App::saved(parts, prefs);
         self.looks = looks;
+        self.init_parts();
+    }
+
+    /// Puts the jump digits up, as holding the modifier down does.
+    pub fn show_jump(&mut self) {
+        self.number_rows();
     }
 
     /// Hands the app an event, as this machine's server would.
