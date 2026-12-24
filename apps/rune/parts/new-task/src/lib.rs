@@ -33,6 +33,7 @@ impl Part for NewTask {
         match place {
             Place::Page(Page::NewTask) => Some(page(app)),
             Place::ComposerTools(None) => tools::row(app),
+            Place::StartMachine(checkouts, path) => tools::start_machine(app, checkouts, path),
             Place::Overlay => {
                 tools::float(app);
                 None
