@@ -616,7 +616,7 @@ fn a_task_left_only_serving_shows_its_port_until_its_tasks_move() {
     let serving = json!({ "sessionId": "t", "ports": [5173, 5174] });
     BotTasks.event("session_serving", &serving, &mut app, &mut Tx::default());
     let row = &crew(&app, BOT)[0];
-    assert_eq!((row.serving, row.background), (&[5173, 5174][..], false));
+    assert_eq!((&row.serving[..], row.background), (&[5173, 5174][..], false));
     hear(&mut app, tasks(running));
     assert!(crew(&app, BOT)[0].serving.is_empty());
     let live = json!({ "serving": [{ "sessionId": "t", "ports": [8080] }] });

@@ -4,7 +4,7 @@
 
 use rune::{El, Tx};
 use ui_base::kit::Entry;
-use ui_base::{Action, App, NEW_TASK_ROW as ROW, Page, TabAct, TermAct, TerminalPlace, View};
+use ui_base::{Action, App, Engine, NEW_TASK_ROW as ROW, Page, TabAct, TermAct, TerminalPlace, View};
 
 use crate::marks::Mark;
 use crate::row::{Item, machines, rows};
@@ -124,12 +124,13 @@ fn menu(app: &App) {
         .into_iter()
         .map(|server| terminal_entry(app, &TerminalPlace::Machine { server }, open))
         .collect();
-    let browser = MenuItem::new("Browser")
-        .lead(Mark::Globe.in_menu(app))
-        .on_select(new_page);
+    let browser = Engine::here(app).then(|| {
+        let item = MenuItem::new("Browser").lead(Mark::Globe.in_menu(app));
+        Entry::from(item.on_select(new_page))
+    });
     let terminal = MenuItem::new("Terminal")
         .lead(Mark::Terminal.in_menu(app))
         .submenu(list)
         .submenu_min_width(160.0);
-    float_plus(app, vec![Entry::from(browser), Entry::from(terminal)], false);
+    float_plus(app, browser.into_iter().chain([Entry::from(terminal)]).collect(), false);
 }
