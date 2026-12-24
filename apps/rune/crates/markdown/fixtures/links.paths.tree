@@ -208,3 +208,58 @@
   " 1"
   <a href="http://dev/">
     "http://dev/"
+=====
+<p>
+  <span class="dray-file-path dray-file-path-link" title="../src/a.ts">
+    "a"
+  " "
+  <span>
+    "b"
+  " "
+  <a href="/b.md#setup">
+    "c"
+  " "
+  <span>
+    "d"
+  " "
+  <span>
+    "e"
+  " "
+  <span>
+    "f"
+  " "
+  <span class="dray-file-path dray-file-path-link" title="/etc/hosts">
+    "g"
+  " "
+  <a href="/">
+    "h"
+<p>
+  <span class="dray-file-path dray-file-path-link" dataline="12" title="../src/a.ts">
+    "i"
+  " "
+  <span class="dray-file-path dray-file-path-link" dataline="12" title="../src/a.ts">
+    "j"
+  " "
+  <span class="dray-file-path dray-file-path-link" dataline="7" title="../src/a.ts">
+    "k"
+  " "
+  <span class="dray-file-path dray-file-path-link" dataline="7" title="../src/a.ts">
+    "l"
+<p>
+  <a href="https://example.com/a#b">
+    "m"
+  " "
+  <a href="mailto:ada@example.com">
+    "n"
+  " "
+  <a href="/x">
+    "o"
+  " "
+  <a href="#setup">
+    "p"
+  " "
+  <span>
+    "q"
+  " "
+  <span>
+    "r"

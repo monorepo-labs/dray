@@ -185,3 +185,58 @@
   " 1"
   <a href="http://dev/">
     "http://dev/"
+=====
+<p>
+  <a href="/src/a.ts">
+    "a"
+  " "
+  <span>
+    "b"
+  " "
+  <a href="/b.md#setup">
+    "c"
+  " "
+  <span>
+    "d"
+  " "
+  <span>
+    "e"
+  " "
+  <span>
+    "f"
+  " "
+  <a href="/etc/hosts">
+    "g"
+  " "
+  <a href="/">
+    "h"
+<p>
+  <a href="/src/a.ts:12">
+    "i"
+  " "
+  <a href="/src/a.ts:12:4">
+    "j"
+  " "
+  <a href="/src/a.ts:L7-L9">
+    "k"
+  " "
+  <a href="/src/a.ts#L7">
+    "l"
+<p>
+  <a href="https://example.com/a#b">
+    "m"
+  " "
+  <a href="mailto:ada@example.com">
+    "n"
+  " "
+  <a href="/x">
+    "o"
+  " "
+  <a href="#setup">
+    "p"
+  " "
+  <span>
+    "q"
+  " "
+  <span>
+    "r"

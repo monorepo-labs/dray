@@ -66,3 +66,44 @@ a <span title='q&quot;s'>span</span> <br/> <hr> x
 kept   as
   is</pre>
 <input type="checkbox" checked> <input type="text" value="v"> <button>press</button>
+=====
+Add a <style> tag.
+
+## Next
+
+More <b>text</b> here.
+=====
+Add a <title> tag.
+
+More <b>text</b> &amp; here.
+=====
+Add a <textarea> tag.
+
+- item <b>one</b>
+- item <b>two</b>
+
+More <b>text</b> here.
+=====
+a <title> b
+
+</title><b><div>x</b>
+=====
+Use `a` <style> then *b* <i>c</i>
+
+## Head <b>d</b>
+=====
+<title>A &amp; B</title> after <b>c</b> <style>x &amp; y</style> d
+=====
+An <iframe> and <b>e</b>
+
+| a | b |
+|---|---|
+| <xmp> c | <b>d</b> |
+
+End <b>f</b>.
+=====
+a <plaintext> b <b>c</b> *d*
+=====
+**a <textarea> b** <i>c</i> </textarea> <i>d</i>
+=====
+<b>1<b>2<b>3<b>4<p>5</b></b></b></b>6</p>7

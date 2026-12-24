@@ -182,3 +182,106 @@
   " "
   <input disabled="" type="checkbox" value="v">
   " press"
+=====
+<p>
+  "Add a  tag."
+<h2>
+  "Next"
+<p>
+  "More "
+  <b>
+    "text"
+  " here."
+=====
+<p>
+  "Add a  tag."
+<p>
+  "More <b>text</b> & here."
+=====
+<p>
+  "Add a  tag."
+<ul>
+  <li>
+    "item <b>one</b>"
+  <li>
+    "item "
+    <b>
+      "two"
+<p>
+  "More "
+  <b>
+    "text"
+  " here."
+=====
+<p>
+  "a  b\n"
+  <b>
+<div>
+  <b>
+    "x"
+=====
+<p>
+  "Use "
+  <code>
+    "a"
+  "  then b "
+  <i>
+    "c"
+<h2>
+  "Head "
+  <b>
+    "d"
+=====
+"A & B after "
+<b>
+  "c"
+" x &amp; y d"
+=====
+<p>
+  "An  and <b>e"
+<table>
+  <thead>
+    <tr>
+      <th>
+        "a"
+      <th>
+        "b"
+  <tbody>
+    <tr>
+      <td>
+        "c"
+      <td>
+        "<b>d</b>"
+<p>
+  "End "
+  <b>
+    "f"
+  "."
+=====
+<p>
+  "a"
+"b <b>c</b> d"
+=====
+<p>
+  <strong>
+    "a  b <i>c  "
+    <i>
+      "d"
+=====
+<p>
+  <b>
+    "1"
+    <b>
+      "2"
+      <b>
+        "3"
+        <b>
+          "4"
+<p>
+  <b>
+    <b>
+      <b>
+        "5"
+  "6"
+"7"
+<p>

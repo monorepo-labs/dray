@@ -154,9 +154,60 @@ fn pictures_share_a_row_only_once_all_of_it_is_in() {
     assert_eq!((rows(true), rows(false)), (2, 1));
 }
 
+/// Every shape a message could hang or crash the app by, had no limit held.
 #[test]
 fn tags_past_counting_neither_crash_nor_lose_words() {
-    let source = format!("{}deep{}", "<div>".repeat(2_000), "</div>".repeat(2_000));
-    let nodes = parse(&source, Paths::Found, false);
-    assert_eq!(nodes.iter().map(super::Node::text).collect::<String>(), "deep");
+    const N: usize = 20_000;
+    let again = |open: &str, shut: &str| format!("{}deep{}", open.repeat(N), shut.repeat(N));
+    let coloured: String = (0..N).map(|i| format!("<p><font color=c{i}></p>")).collect();
+    let named: String = (0..N).map(|i| format!(" n{i}")).collect();
+    let sources = [
+        again("<div>", "</div>"),
+        again("<div><b>", "</b>"),
+        format!("<div>{}<div>deep{}", "<b>".repeat(N), "</b>".repeat(N)),
+        format!("<div>{}<div>deep", "<b><i><div>".repeat(N)) + &"</b></i>".repeat(N),
+        again("<span>", "</x>"),
+        again("<a><div>", "</a>"),
+        again("<b><p>", "</b>"),
+        again("<p><b><i><u></p>", "</b>"),
+        again("<table><td>", "</td>"),
+        again("<table><tr>", "</table>"),
+        again("<li><ul>", "</li>"),
+        format!("<table>{}deep", "<br>".repeat(N)),
+        format!("deep{}", " </p>".repeat(N)),
+        format!("{coloured}deep"),
+        format!("<p{named}>deep"),
+        format!("{}deep", "> ".repeat(N)),
+        format!("deep{}", "<style>".repeat(N)),
+    ];
+    for source in sources {
+        let began = std::time::Instant::now();
+        let nodes = parse(&source, Paths::Found, false);
+        let words: String = nodes.iter().map(super::Node::text).collect();
+        assert!(words.contains("deep"), "{}", &source[..40]);
+        let took = began.elapsed();
+        println!("{took:>10.1?} {}", source[..40].escape_debug());
+        assert!(took.as_secs() < 5, "{took:?} {}", &source[..40]);
+    }
+}
+
+#[test]
+fn a_stray_closing_tag_never_shuts_the_message() {
+    for tag in [
+        "title",
+        "style",
+        "textarea",
+        "xmp",
+        "iframe",
+        "noframes",
+        "p",
+        "plaintext",
+    ] {
+        parse(&format!("a <{tag}> b\n\n</{tag}><b><div>x</b>"), Paths::Off, false);
+        parse(
+            &format!("a <{tag}>\n\n</p></{tag}></{tag}></p><b><div>x</b>"),
+            Paths::Off,
+            false,
+        );
+    }
 }

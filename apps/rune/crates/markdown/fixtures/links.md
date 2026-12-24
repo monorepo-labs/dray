@@ -48,3 +48,9 @@ see (http://localhost:3000) and http://foo, x "http://localhost:1420/a?b=1&c=2" 
 http://a_b/c http://foo_bar.com http://a_b.c.com/x http:// http://-a http://api:8080/(x)
 
 mail <me@a.b> and <mailto:me@a.b>, HTTP://LOCALHOST:3000! see:http://dev/ 1http://dev/
+=====
+[a](../src/a.ts) [b](guide.md) [c](./b.md#setup) [d](b.md?raw=1) [e](my%20notes.md) [f](50%.md) [g](/etc/hosts) [h](../)
+
+[i](../src/a.ts:12) [j](../src/a.ts:12:4) [k](../src/a.ts:L7-L9) [l](../src/a.ts#L7)
+
+[m](https://example.com/a#b) [n](mailto:ada@example.com) [o](//cdn.example.com/x) [p](#setup) [q](~/notes.md) [r](<$HOME/x>)
