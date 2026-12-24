@@ -56,11 +56,6 @@ const add = (set, name, Component) => {
   }
   // Only a component that is one SVG; a control or a picker is a part's own work.
   if (!/^<svg[^]*<\/svg>$/.test(svg) || svg.indexOf("<svg", 1) >= 0) return skipped.push(`${set}::${name}`);
-  // A CSS mirror goes with the class it is in, so it is written into the drawing.
-  if (/^<svg[^>]* class="[^"]*-scale-x-100/.test(svg)) {
-    const width = svg.match(/viewBox="0 0 (\d+)/)[1];
-    svg = svg.replace(/^(<svg[^>]*>)([^]*)<\/svg>$/, `$1<g transform="matrix(-1 0 0 1 ${width} 0)">$2</g></svg>`);
-  }
   svg = svg.replace(/ (class|style|aria-[a-z]+|data-[a-z-]+|focusable|role)="[^"]*"/g, "").replace(/ xmlns="[^"]*"/, "");
   const id = name.replace(/Icon$/, "").replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/([A-Z])([A-Z][a-z])/g, "$1_$2").toUpperCase();
   const mod = out.get(set) ?? out.set(set, new Map()).get(set);

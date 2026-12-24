@@ -5,8 +5,6 @@
 
 use rune::{Chord, ChordKey, ChordMod, KeyEvent, KeyPlatform, Tx};
 
-use ui_kit::FOLD;
-
 use crate::App;
 
 macro_rules! shortcuts {
@@ -79,28 +77,24 @@ pub fn chord(app: &App, shortcut: Shortcut) -> Option<Chord> {
     }
 }
 
-/// Whether `key` is that shortcut.
-pub fn pressed(app: &App, shortcut: Shortcut, key: &KeyEvent, tx: &Tx) -> bool {
-    chord(app, shortcut).is_some_and(|c| c.matches_tx(key, tx))
-}
+/// What still fires while Settings covers the app: these act on the whole of it,
+/// where the rest act on a task or a view nobody can see (`useHotkey.ts`).
+const APP_WIDE: [Shortcut; 7] = [
+    Shortcut::Settings,
+    Shortcut::ThemeNext,
+    Shortcut::ModeToggle,
+    Shortcut::PanelSide,
+    Shortcut::ZoomIn,
+    Shortcut::ZoomOut,
+    Shortcut::ZoomReset,
+];
 
-/// The caps of several shortcuts drawn as one hint (`formatChords`): one run
-/// where they share modifiers, its last cap holding every key, else a run each.
-pub fn folded(app: &App, shortcuts: &[Shortcut]) -> Vec<Vec<String>> {
-    let runs: Vec<_> = shortcuts
-        .iter()
-        .map(|s| keycaps(app, *s))
-        .filter(|c| !c.is_empty())
-        .collect();
-    let mods = |caps: &[String]| caps[..caps.len() - 1].to_vec();
-    let Some(first) = runs.first().map(|r| mods(r)) else {
-        return Vec::new();
-    };
-    if runs.iter().any(|r| mods(r) != first) {
-        return runs;
+/// Whether `key` is that shortcut, and it may act now.
+pub fn pressed(app: &App, shortcut: Shortcut, key: &KeyEvent, tx: &Tx) -> bool {
+    if app.nav.settings_open() && !APP_WIDE.contains(&shortcut) {
+        return false;
     }
-    let keys: Vec<_> = runs.iter().filter_map(|r| r.last().cloned()).collect();
-    vec![first.into_iter().chain([keys.join(&FOLD.to_string())]).collect()]
+    chord(app, shortcut).is_some_and(|c| c.matches_tx(key, tx))
 }
 
 /// What the reader calls it.
@@ -148,6 +142,9 @@ pub fn keycaps(app: &App, shortcut: Shortcut) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use rune::{Key, Mods};
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -191,17 +188,22 @@ mod tests {
     }
 
     #[test]
-    fn a_pair_with_the_same_modifiers_folds_into_one_cap() {
+    fn settings_silences_every_chord_but_the_app_wide_ones() {
         let mut app = App::bare();
-        let pair = [Shortcut::PanelTabPrev, Shortcut::PanelTabNext];
-        let runs = folded(&app, &pair);
-        assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0].last().unwrap(), "[\u{2009}]");
+        let tx = Tx::default();
+        let key = KeyEvent {
+            key: Key::Down,
+            mods: Mods {
+                cmd: true,
+                shift: true,
+                ..Mods::default()
+            },
+        };
         app.prefs
-            .set("ade.shortcuts", serde_json::json!({ "panel.tab.prev": "mod+k" }));
-        assert_eq!(folded(&app, &pair).len(), 2);
-        app.prefs
-            .set("ade.shortcuts", serde_json::json!({ "panel.tab.prev": null }));
-        assert_eq!(folded(&app, &pair)[0].last().unwrap(), "]");
+            .set("ade.shortcuts", json!({ "theme.next": "mod+shift+down" }));
+        assert!(pressed(&app, Shortcut::SessionNext, &key, &tx));
+        app.nav.settings = Some("about");
+        assert!(!pressed(&app, Shortcut::SessionNext, &key, &tx));
+        assert!(pressed(&app, Shortcut::ThemeNext, &key, &tx));
     }
 }
