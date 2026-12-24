@@ -3,10 +3,10 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use rune::{Cursor, El, Icon, ScrollSpec, Side, Span, TextStyle, Tx, col, icon, rich, row, text};
-use ui_base::kit::{divider, focus_ring, shadows};
+use rune::{El, ScrollSpec, Span, TextStyle, Tx, col, rich, row, text};
+use ui_base::kit::divider;
 use ui_base::theme::Theme;
-use ui_base::{App, radius, type_};
+use ui_base::{App, type_};
 use ui_prs::counts;
 
 /// Text in several inks on one line.
@@ -59,47 +59,6 @@ pub fn centred(look: &Theme, words: impl Into<String>, error: bool, pad: f32) ->
 /// A column under a rule of its own, as `border-b` draws it.
 pub fn ruled(look: &Theme, e: El) -> El {
     col().w_full().shrink_by(0.0).child(e).child(divider(look))
-}
-
-/// `IconToggle.tsx`: both choices side by side, the one in force raised out of the well.
-pub fn icon_toggle(
-    look: &Theme,
-    key: &str,
-    options: &[(&'static Icon, &'static str)],
-    at: usize,
-    pick: impl Fn(usize, El) -> El,
-) -> El {
-    let c = &look.c;
-    let button = |(i, (glyph, label)): (usize, &(&'static Icon, &'static str))| {
-        let on = i == at;
-        let mut e = row()
-            .key(format!("{key}/{i}"))
-            .role("button")
-            .label(*label)
-            .a11y_selected(on)
-            .padding(4.0)
-            .radius(radius::SM)
-            .cursor(Cursor::Pointer)
-            .hover_group()
-            .help(*label)
-            .help_side(Side::Left);
-        let glyph = icon(glyph, 14.0).icon_stroke_scale(0.75);
-        e = if on {
-            shadows(e.fill(c.thumb), look.shadow("--shadow-button")).child(glyph.color(c.foreground))
-        } else {
-            e.child(glyph.color(c.muted_foreground).group_color(c.foreground))
-        };
-        pick(i, focus_ring(look, e))
-    };
-    row()
-        .key(key)
-        .shrink_by(0.0)
-        .items_center()
-        .gap(2.0)
-        .padding(2.0)
-        .radius(radius::MD)
-        .fill(c.well)
-        .children(options.iter().enumerate().map(button))
 }
 
 /// A list that scrolls, back where `at` says the reader left it. React hides a

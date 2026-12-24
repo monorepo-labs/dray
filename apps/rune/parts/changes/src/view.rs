@@ -6,9 +6,9 @@ use std::rc::Rc;
 
 use rune::{Cursor, El, Side, col, el, memo, row, text};
 use ui_base::icons::file_icon;
-use ui_base::kit::{divider, focus_ring};
+use ui_base::kit::{Tip, divider, focus_ring};
 use ui_base::theme::Theme;
-use ui_base::{App, Page, Place, Shortcut, View, faces, fade, keycaps, radius, store::time, type_};
+use ui_base::{App, Page, Place, Shortcut, View, faces, fade, hint, radius, store::time, type_};
 
 use crate::bits::{centred, scroller, size};
 use crate::changes::split_path;
@@ -421,13 +421,14 @@ fn effects(app: &App, id: &str, session: &str, cwd: &str) -> El {
 fn tabs(app: &App, id: &str, at: SubTab, uncommitted: usize) -> El {
     let look = app.look();
     let c = &look.c;
-    let caps = both_ways(keycaps(app, Shortcut::SubtabPrev), keycaps(app, Shortcut::SubtabNext));
+    let caps = hint(app, &[Shortcut::SubtabPrev, Shortcut::SubtabNext]);
     let tab = |tab: SubTab| {
         let on = tab == at;
         let id = id.to_string();
         let label = text(tab.label()).font(type_::UI);
+        let key = format!("changes/tab/{id}/{}", tab.label());
         let mut e = row()
-            .key(format!("changes/tab/{}", tab.label()))
+            .key(key.clone())
             .role("button")
             .label(match tab {
                 SubTab::Uncommitted if uncommitted > 0 => format!("{} {uncommitted}", tab.label()),
@@ -450,12 +451,8 @@ fn tabs(app: &App, id: &str, at: SubTab, uncommitted: usize) -> El {
             .then(|| text(uncommitted.to_string()).font(type_::UI).color(c.muted_foreground));
         // Only the caps: the name is on the button. The same ones on each, since
         // they name the chord and not the way to it from here.
-        focus_ring(look, e.children(count))
-            // Rune draws caps only after words, and these have none.
-            .help("\u{200b}")
-            .help_keys(caps.iter().map(String::as_str))
-            .help_side(Side::Bottom)
-            .on_press(move |app: &mut App| pick(app, &id, tab))
+        let e = focus_ring(look, e.children(count)).on_press(move |app: &mut App| pick(app, &id, tab));
+        app.tip(&key, e, Tip::empty().keys(caps.clone()).side(Side::Bottom))
     };
     let row = row()
         .h(35.0)
@@ -465,21 +462,6 @@ fn tabs(app: &App, id: &str, at: SubTab, uncommitted: usize) -> El {
         .px(4.0)
         .children(SubTab::ALL.map(tab));
     crate::bits::ruled(look, row)
-}
-
-/// Two chords' caps as one hint where only the last differs: `⌘ Shift ←→`.
-fn both_ways(prev: Vec<String>, next: Vec<String>) -> Vec<String> {
-    let same = |a: &[String], b: &[String]| a.split_last().map(|x| x.1) == b.split_last().map(|x| x.1);
-    match (prev.last(), next.last()) {
-        (Some(_), Some(last)) if same(&prev, &next) => {
-            let mut caps = prev.clone();
-            caps.last_mut().expect("it has one").push_str(last);
-            caps
-        }
-        (Some(_), Some(_)) => [prev, vec!["/".into()], next].concat(),
-        (Some(_), None) => prev,
-        _ => next,
-    }
 }
 
 /// A list's one line when it has no rows.

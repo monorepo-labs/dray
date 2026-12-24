@@ -275,3 +275,16 @@ fn the_chord_steps_every_diff_view_on_screen() {
     show(&mut window, &[]);
     window.update(|app, _| assert!(!crate::view::step(app, 1)));
 }
+
+#[test]
+fn a_tooltip_shows_on_the_one_diff_view_pointed_at() {
+    let mut window = window(&["working", PICK]);
+    let all = window.elements();
+    let named = |e: &&rune::ElementInfo| e.accessible_name.as_deref() == Some("Unified view");
+    let toggles: Vec<_> = all.iter().filter(named).map(|e| e.rect).collect();
+    assert_eq!(toggles.len(), 2);
+    let [x, y, w, h] = toggles[0];
+    window.pointer_move(x + w / 2.0, y + h / 2.0);
+    settle(&mut window);
+    assert_eq!(says(&window, "Unified view"), 1);
+}

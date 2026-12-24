@@ -1,10 +1,11 @@
 //! The selected file's diff, filling the Diff view (`components/changes/DiffPane.tsx`).
 
-use rune::{El, col, row, text};
+use rune::{El, Side, col, row, text};
 use ui_base::icons::{file_icon, lucide};
+use ui_base::kit::{Tip, icon_toggle};
 use ui_base::{App, type_};
 
-use crate::bits::{centred, icon_toggle, note, ruled, scroller, size};
+use crate::bits::{centred, note, ruled, scroller, size};
 use crate::changes::split_path;
 use crate::data::{ChangeSet, ChangedFile, Unreadable, unreadable_text};
 use crate::panel::drawn;
@@ -52,16 +53,14 @@ pub fn pane(app: &App, id: &str, cwd: &str, file: Option<(&ChangeSet, &ChangedFi
                 .shrink()
                 .min_w(0.0)
         }));
-    let toggle = icon_toggle(
-        look,
-        "changes/style",
-        &[(&lucide::COLUMNS2, "Split view"), (&lucide::ROWS3, "Unified view")],
-        !split as usize,
-        |i, e| {
-            let style = ["split", "unified"][i];
-            e.on_press(move |app: &mut App| app.prefs.set(STYLE, style))
-        },
-    );
+    // Named for the screen: two can be up, and a tooltip goes by its key.
+    let key = format!("changes/style/{id}");
+    let options = [("Split view", &lucide::COLUMNS2), ("Unified view", &lucide::ROWS3)];
+    let toggle = icon_toggle(look, &key, &options, !split as usize, |i, e| {
+        let style = ["split", "unified"][i];
+        let e = e.on_press(move |app: &mut App| app.prefs.set(STYLE, style));
+        app.tip(&format!("{key}/{i}"), e, Tip::new(options[i].0).side(Side::Left))
+    });
     let head = row()
         .h(35.0)
         .w_full()
@@ -71,7 +70,7 @@ pub fn pane(app: &App, id: &str, cwd: &str, file: Option<(&ChangeSet, &ChangedFi
         .child(file_icon(&file.path, false, 16.0))
         .child(path)
         .child(size(look, file))
-        .child(toggle);
+        .child(toggle.shrink_by(0.0));
 
     let body = if file.binary {
         note(look, unreadable_text(Unreadable::Binary), false)
