@@ -11,9 +11,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use rune::Tx;
 use ui_base::dray_core::stalls::FixAsk;
 use ui_base::dray_core::store::SessionIndexItem;
-use ui_base::store::crew::{self, CrewRow, Heard};
+use ui_base::store::crew::{self, CrewRow};
 use ui_base::store::place::{LOCAL, server_of};
-use ui_base::store::time::{millis, now_millis};
+use ui_base::store::time::now_millis;
 use ui_base::to_task::{self, fix_asks, prune_fix_asks, record_fix_ask};
 use ui_base::{Action, App, NoticeKind, Value, json};
 use ui_prs::{PrMark, Watch};
@@ -194,8 +194,7 @@ fn ask_cards(app: &mut App) {
 /// Every bot with a chat, its current session and its earlier ones, oldest first.
 fn chats(app: &App) -> Vec<(&ui_base::dray_core::bots::Bot, Vec<&str>)> {
     let of = |bot| {
-        let mut chat: Vec<&SessionIndexItem> = app.store.bot_chat(bot).collect();
-        chat.sort_by_key(|i| millis(&i.created));
+        let chat = app.store.bot_chat(bot);
         chat.iter().map(|i| i.session_id.as_str()).collect::<Vec<_>>()
     };
     let bots = app.store.bots.iter().map(|bot| (bot, of(bot)));
@@ -204,15 +203,8 @@ fn chats(app: &App) -> Vec<(&ui_base::dray_core::bots::Bot, Vec<&str>)> {
 
 /// Everything `id` started, `also` naming a bot chat's earlier sessions.
 pub fn crew_of<'a>(app: &'a App, id: &'a str, also: &[&'a str]) -> Vec<CrewRow<'a>> {
-    let store = &app.store;
-    let heard = Heard {
-        status: &|i| store.status(i),
-        asking: &|id| store.asking(id),
-        tasked: &|id| store.tasks.get(id).is_some_and(|t| !t.is_empty()),
-        serving: &|id| store.serving.get(id).cloned().unwrap_or_default(),
-    };
-    let items: Vec<_> = store.sessions.iter().collect();
-    crew::rows(&items, id, also, heard)
+    let items: Vec<_> = app.store.sessions.iter().collect();
+    app.store.heard(|heard| crew::rows(&items, id, also, heard))
 }
 
 /// The repo a task's pull request is read by while its machine is down: by

@@ -84,6 +84,8 @@ impl World {
             ("viewed_elsewhere", Ok(json!(false))),
             ("island_running", Ok(json!(false))),
             ("dismiss_question", Ok(Value::Null)),
+            // A connect reads these again, and a refusal empties the list.
+            ("list_bots", Ok(json!(world.app.store.bots))),
         ] {
             world.replies.insert(cmd.into(), reply);
         }
@@ -105,7 +107,7 @@ impl World {
         let answer = |(cmd, reply): (String, Reply)| {
             let (log, name) = (self.asked.clone(), cmd.clone());
             let answer = move |args: &Value| {
-                if !["pr_marks", "bot_stalls"].contains(&name.as_str()) {
+                if !["pr_marks", "bot_stalls", "list_bots"].contains(&name.as_str()) {
                     log.lock().unwrap().push((name.clone(), args.clone()));
                 }
                 reply.clone()
