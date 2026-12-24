@@ -2306,6 +2306,7 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-issues",
  "ui-prs",
 ]
 

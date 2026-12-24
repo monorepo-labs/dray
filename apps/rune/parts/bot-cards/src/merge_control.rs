@@ -11,10 +11,6 @@ use ui_prs::{MergeMethod, PrMark, merge_control, merge_done, session_branch};
 use crate::card::Card;
 use crate::{State, state, visit};
 
-/// An xs button's own, and the 1px border `button.tsx` adds to it, which the
-/// kit's leaves out.
-pub const PAD: f32 = 9.0;
-
 /// Fix conflicts, from asked to answered.
 pub enum Fix {
     Sending,
@@ -106,12 +102,15 @@ fn merge_pr(app: &mut App, card: Card, method: MergeMethod, task: Option<Session
 fn tidy(app: &mut App, task: SessionIndexItem) {
     let id = task.session_id.clone();
     let args = json!({ "sessionId": id, "archived": true });
+    let at = (app.nav.page, app.nav.session.clone());
     app.call("set_session_flags", args, move |app, reply, tx| match reply {
         // No such session: a write that did not happen.
         Ok(Value::Null) => {}
         Ok(_) if task.worktree_name.is_some() && !task.worktree_removed => remove_worktree(app, task),
         Ok(_) => {}
-        Err(e) => app.act(Action::Notice(error_text(&e)), tx),
+        // `failUnlessLeft`: said only while the reader is still where they pressed.
+        Err(e) if at == (app.nav.page, app.nav.session.clone()) => app.act(Action::Notice(error_text(&e)), tx),
+        Err(e) => log::warn!("could not settle {id}: {}", error_text(&e)),
     });
 }
 
@@ -148,7 +147,6 @@ pub fn fix_conflicts(app: &App, card: &Card, compact: bool) -> El {
     let button = if compact { button.muted() } else { button };
     let button = button
         .build(app.look())
-        .px(PAD)
         .on_press(move |app: &mut App, tx: &mut Tx| ask(app, of.clone(), compact, tx));
     let failed = match fix {
         Some(Fix::Failed(why)) => Some(

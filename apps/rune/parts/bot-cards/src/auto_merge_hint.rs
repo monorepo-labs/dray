@@ -9,7 +9,6 @@ use ui_base::store::Read;
 use ui_base::{App, error_text, json, type_};
 
 use crate::merge_card::{WIDTH, offered};
-use crate::merge_control::PAD;
 use crate::{Shown, State, state, visit};
 
 /// Gone for good on this device. Settings → Agents is where it changes after.
@@ -104,7 +103,6 @@ pub fn draw(app: &App, card: &str, bot: &Bot) -> Option<El> {
             .size(Size::Xs)
             .muted()
             .build(look)
-            .px(PAD)
             .on_press(move |app: &mut App| {
                 hide(app);
                 let of = visit(app, &of);
