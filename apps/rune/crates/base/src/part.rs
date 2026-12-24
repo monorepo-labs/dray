@@ -4,6 +4,7 @@ use dray_core::events::AgentEvent;
 use dray_core::issues::{Issue, IssueRef, IssueTracker};
 use rune::{El, KeyEvent, Tx};
 use serde_json::Value;
+use ui_store::TermTab;
 use ui_turns::{Item, Transcript};
 
 use crate::App;
@@ -76,6 +77,9 @@ pub enum Place<'a> {
     SettingsTab(&'a str),
     /// One issue under no session: the Issues page's pick, in the pane beside it.
     Issue(&'a IssueRef),
+    /// One terminal of a row on its own, where no session's browser sits beside
+    /// it: a sign-in's, in a dialog. Its links leave for the system browser.
+    Terminal(&'a str, &'a TermTab),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
@@ -106,7 +110,7 @@ pub enum Action {
     OpenSettings(&'static str),
     Notice(String),
     /// Show an issue in a chat's Issue tab without linking it: an issue card's press.
-    OpenIssue {
+    ShowIssue {
         session: String,
         issue: IssueRef,
     },
@@ -115,8 +119,42 @@ pub enum Action {
     NewIssue(Option<(IssueTracker, Option<String>)>),
     /// The form filed one.
     IssueFiled(Box<Issue>),
-    /// The right panel's Refresh, for the tab it is on.
-    Refresh(PanelTab),
+    /// Read again what that tab of the panel shows, for the session on screen or
+    /// the row a page has open.
+    RefreshPanel(PanelTab),
+    /// A merge the reader pressed went through.
+    Merged,
+    Terminal(TermAct),
+}
+
+/// What the titlebar asks of a row's terminals. Each names the row first; the
+/// tabs themselves are read off `store.terminals`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TermAct {
+    /// Puts the tab in the row, lights it and gives it the keyboard.
+    Open(String, TermTab),
+    /// Puts it in the row and leaves the reader where they are.
+    Restore(String, TermTab),
+    /// Lights the tab with this key.
+    Light(String, String),
+    /// Puts the row back on its own view.
+    Unlight(String),
+    /// Closes the tab with this key and ends its shell.
+    Close(String, String),
+    /// Gives the row's lit terminal the keyboard, as a menu that opened it shuts.
+    Focus(String),
+}
+
+/// What the panel has to know of a tab before it draws it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TabFacts {
+    /// Drawn after the tab's name.
+    pub count: Option<usize>,
+    /// The panel opens on it where the reader has picked none: an open pull request.
+    pub leads: bool,
+    /// Whether it is reading now. `None` where it has nothing to re-read, which
+    /// draws no Refresh.
+    pub refreshing: Option<bool>,
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.
@@ -126,6 +164,12 @@ pub enum Action {
 #[allow(unused_variables)]
 pub trait Part: Sync {
     fn id(&self) -> &'static str;
+
+    /// What the right panel needs to know of `tab` for `session`, or `None` where
+    /// this part has nothing in it. An empty `session` asks of a page's panel.
+    fn panel_tab(&self, tab: PanelTab, session: &str, app: &App) -> Option<TabFacts> {
+        None
+    }
 
     /// Once, at launch, before the first frame.
     fn init(&self, app: &mut App) {}
@@ -138,6 +182,13 @@ pub trait Part: Sync {
 
     /// The link came up, first time or again.
     fn connected(&self, app: &mut App) {}
+
+    /// The window came to the front, or left it. Polls rest while it is away.
+    fn focus(&self, focused: bool, app: &mut App, tx: &mut Tx) {}
+
+    /// Pull requests were read again, or one was merged: what a part works out
+    /// from them may have moved.
+    fn pulls_read(&self, app: &mut App, tx: &mut Tx) {}
 
     /// One event from the server, after the store has folded it in.
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}

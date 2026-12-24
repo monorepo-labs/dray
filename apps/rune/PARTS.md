@@ -105,7 +105,7 @@ Files: `components/ui/alert-dialog.tsx` `components/ui/alert.tsx` `components/ui
 
 Menus **(done)**, the searchable picker list every composer menu and picker is built on, drag to reorder, page search, the settle confetti.
 
-From `issue-panel`: `Menu` lights nothing when it opens, but the first arrow down lands on the second row, and the arrows go round at the ends. React's land on the first and stop.
+From `issue-panel`: `Menu`'s arrows go round at the ends, where React's stop.
 
 Files: `components/ui/context-menu.tsx` `components/ui/dropdown-menu.tsx` `components/composer/PickerMenu.tsx` `components/ListGroup.tsx` `components/PageSearch.tsx` `components/PickTarget.tsx` `components/RailPop.tsx` `components/TaskChip.tsx` `hooks/useDebouncedSearch.ts` `hooks/useDragReorder.ts` `lib/list.ts` `lib/typing.ts` `lib/confetti.ts`
 
@@ -209,7 +209,7 @@ Files: `components/chat/ImageGallery.tsx` `components/chat/ImageRow.tsx` `compon
 
 `crates/prs` · needs `wire` `store-index` `store-chats` · [cases](port/pulls.md) · 2,082 lines
 
-Pull request data: marks, status, checks, readiness, polling, and the merge button with its counts. Six screens draw it.
+Pull request data: marks, status, checks, readiness, polling, and the merge button with its counts. Six screens draw it. **Done.** The part is `ui_prs::PrData`, asked through functions in `ui_prs`: `watch` says which checkouts are on screen, `pr_for` answers a row's mark, `show_prs` and `prs` run a panel, `merge_button` and `merge_control` draw the two buttons. `draw` only reads; every ask goes out from a handler. Waiting on others: `wire` names a server per call, `pulls` calls `watch`, and whoever holds the other machines calls `server_back`.
 
 Files: `components/changes/Counts.tsx` `hooks/usePrDetail.ts` `hooks/usePrMarks.ts` `hooks/usePullRequest.ts` `lib/pr.ts` `lib/prSync.ts` `lib/mergeAccess.ts` `lib/repoAccess.ts`
 
@@ -227,7 +227,7 @@ Files: `components/IssueLabelChip.tsx` `components/IssueMenus.tsx` `hooks/useIss
 
 `crates/settings-rows` · needs `kit-controls` · [cases](port/settings.md) · 641 lines
 
-The rows, cards and confirms every Settings tab is made of, the tab list, the org badge, copy prompts.
+The rows, cards and confirms every Settings tab is made of, the tab list, the org badge, copy prompts. **Done.** A tab puts a control beside the page's title with `header_action` (`header_lead` ahead of it), and `settings` draws the tab inside `with_heading` to collect it. A list that drags is `RowReorder`; move its `Writing` into the write's reply. Two stand-ins to swap out: `slide.rs` for `kit-lists`' drag to reorder, and `badge_of` in `org.rs` for `machines`' port of `lib/serverOrgs.ts`. See it with `./snap settings-rows`.
 
 Files: `components/settings/SettingRow.tsx` `components/settings/SettingsCard.tsx` `components/settings/InRowConfirm.tsx` `components/settings/headerAction.tsx` `components/settings/rowReorder.tsx` `components/settings/CommandChip.tsx` `components/settings/OrgBadge.tsx` `lib/settingsTabs.ts` `lib/copyPrompts.ts`
 
@@ -447,7 +447,7 @@ Files: `components/chat/SecretRequest.tsx` `components/chat/SecretPicker.tsx` `c
 
 The panel's frame and tabs, the plan, attachments, More.
 
-From `issue-panel`: show the Issue tab where the session's `issues` or `app.card_issues` has any, and send `Action::Refresh(PanelTab::Issue)` for the button and its shortcut.
+From `issue-panel`: the Issue tab answers `Part::panel_tab` where the session's `issues` or `app.card_issues` has any, and takes `Action::RefreshPanel(PanelTab::Issue)`.
 
 Files: `components/RightPanel.tsx` `components/MorePanel.tsx` `components/PlanPanel.tsx` `components/AttachmentsPanel.tsx` `lib/plan.ts`
 
@@ -487,7 +487,7 @@ Files: `components/DocsPanel.tsx` `components/DocEditing.tsx` `hooks/useDocs.ts`
 
 `parts/terminal` · needs `term` · [cases](port/terminal.md) · 740 lines
 
-Terminal tabs over the server's PTYs: offsets, gaps, acks, sleep. 15 tests to port.
+Terminal tabs over the server's PTYs: offsets, gaps, acks, sleep. **Works bar the emulator**, which `term` owes: anything that implements `Engine` (`parts/terminal/src/engine.rs`), handed over with `use_engine`. The tabs live in `store.terminals`; the titlebar reads them there and asks with `Action::Terminal`. Left: links forwarded from another machine, and terminals on one, once the app holds more than one connection.
 
 Files: `components/TerminalPane.tsx` `lib/terminal.ts`
 
@@ -647,7 +647,7 @@ Files: `components/chat/BotReply.tsx` `components/chat/Subtasks.tsx` `components
 
 Merge and issue cards posted in a bot's chat.
 
-From `issue-panel`: a press on an issue's row sends `Action::OpenIssue`.
+From `issue-panel`: a press on an issue's row sends `Action::ShowIssue`.
 
 Files: `components/chat/MergeCard.tsx` `components/chat/AutoMergeHint.tsx` `components/chat/IssueCard.tsx` `hooks/useAutoMergeCards.ts` `hooks/useFixAsks.ts` `lib/mergeCard.ts` `lib/autoMergeCard.ts` `lib/autoMergeHint.ts` `lib/issueCard.ts` `lib/sendToTask.ts` `lib/baseFix.ts` `lib/fixConflicts.ts`
 

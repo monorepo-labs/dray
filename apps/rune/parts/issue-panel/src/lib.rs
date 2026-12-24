@@ -21,7 +21,7 @@ pub mod scene;
 mod uploads;
 
 use ui_base::rune::{El, Tx};
-use ui_base::{Action, App, PanelTab, Part, Place, Value};
+use ui_base::{Action, App, PanelTab, Part, Place, TabFacts, Value};
 
 pub struct IssuePanel;
 
@@ -43,6 +43,16 @@ impl Part for IssuePanel {
         }
     }
 
+    fn panel_tab(&self, tab: PanelTab, session: &str, app: &App) -> Option<TabFacts> {
+        if tab != PanelTab::Issue {
+            return None;
+        }
+        Some(TabFacts {
+            refreshing: Some(panel::reading(app, session)?),
+            ..TabFacts::default()
+        })
+    }
+
     fn connected(&self, app: &mut App) {
         data::read_trackers(app);
     }
@@ -56,10 +66,10 @@ impl Part for IssuePanel {
 
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         match action {
-            Action::OpenIssue { session, issue } => panel::show(app, session, issue, tx),
+            Action::ShowIssue { session, issue } => panel::show(app, session, issue, tx),
             Action::NewIssue(Some((tracker, place))) => dialog::open(app, *tracker, place.clone()),
             Action::NewIssue(None) => dialog::drop_form(app),
-            Action::Refresh(PanelTab::Issue) => data::refresh(app),
+            Action::RefreshPanel(PanelTab::Issue) => data::refresh(app),
             _ => return false,
         }
         true

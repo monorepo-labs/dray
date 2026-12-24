@@ -114,7 +114,7 @@ pub fn spinner(size: f32, ink: rune::Color) -> El {
         let path = Path::arc([size / 2.0; 2], size * 6.0 / 16.0, 0.0, std::f32::consts::TAU * share);
         canvas(
             Shape::new()
-                .stroke_path(&path, size * 2.0 / 16.0, LineCap::Round, color)
+                .stroke_path(&path, size / 8.0, LineCap::Round, color)
                 .view_box(size, size),
         )
         .absolute(0.0, 0.0)

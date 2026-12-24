@@ -54,6 +54,19 @@ fn arrange(links: &[IssueRef], picked: Option<&IssueRef>) -> (Vec<IssueRef>, Opt
     (rows.collect(), linked.is_none().then(|| picked.identifier.clone()))
 }
 
+/// Whether the session's issues are being read, or `None` where it has none.
+/// With no session, the issue a page has beside it.
+pub fn reading(app: &App, id: &str) -> Option<bool> {
+    let data = app.part::<Issues>();
+    let links = if id.is_empty() {
+        data?.shown.clone()
+    } else {
+        let own = app.store.session(id).map_or(&[][..], |i| &i.issues);
+        arrange(own, app.card_issues.get(id).map(|p| &p.issue)).0
+    };
+    (!links.is_empty()).then(|| data.is_some_and(|d| d.loading(&links)))
+}
+
 /// A session's Issue tab.
 pub fn session(app: &App, id: &str) -> El {
     let item = app.store.session(id);
@@ -462,6 +475,17 @@ mod tests {
             json!({ "tracker": "linear", "id": id, "identifier": identifier, "title": "", "url": url }),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_tab_is_there_for_a_link_or_a_cards_pick() {
+        let mut app = App::bare();
+        assert_eq!(reading(&app, "s"), None);
+        let issue = link("1", "DRA-1", "u1");
+        app.card_issues
+            .insert("s".into(), ui_base::CardIssue { issue, click: 1 });
+        assert_eq!(reading(&app, "s"), Some(false));
+        assert_eq!(reading(&app, ""), None);
     }
 
     #[test]

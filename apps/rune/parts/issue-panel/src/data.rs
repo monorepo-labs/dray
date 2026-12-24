@@ -296,7 +296,7 @@ pub struct Issues {
     queues: HashMap<String, VecDeque<(Name, u64)>>,
     reads: HashMap<String, Read>,
     /// What is on screen, which Refresh reads again.
-    shown: Vec<IssueRef>,
+    pub shown: Vec<IssueRef>,
     /// A snapshot of a read still out, which no other may finish.
     stuck: bool,
 }

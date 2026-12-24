@@ -177,7 +177,7 @@ fn main() {
             picked["id"] = json!("");
             let issue = serde_json::from_value(picked).unwrap();
             let session = "working".to_string();
-            app.act(Action::OpenIssue { session, issue }, &mut Tx::default());
+            app.act(Action::ShowIssue { session, issue }, &mut Tx::default());
             pane(app);
         }),
         ("bot-refresh", |app| {
