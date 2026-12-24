@@ -8,13 +8,13 @@
 use rune::{El, Icon, Tx, icon, row, text};
 use ui_base::cloud::{BoatSize, ConnectedSandbox, github_slug};
 use ui_base::dray_core::projects::Project;
-use ui_base::icons::{dray, lucide};
+use ui_base::icons::{Ink, dray, lucide};
 use ui_base::kit::{Entry, Item, Menu, grow};
 use ui_base::{App, Shortcut, type_};
+use ui_plugins::sandbox_icon;
 
-use super::{LABEL, MACHINE, Trigger, drawn, glyph, ink, lit, said, tip, words};
+use super::{LABEL, MACHINE, Trigger, drawn, glyph, ink, lit, said, tint, tip, words};
 use crate::groups::{checkouts_of, in_space, key, next_checkout, sole_server};
-use crate::marks;
 use crate::paths::{
     LOCAL, NO_PROJECT_LABEL, attach_pick, attach_remote, basename, display, is_no_project, no_project, server_of,
 };
@@ -124,40 +124,20 @@ impl Choices {
     }
 }
 
+/// `MachineSelector.tsx`'s own, its light cut out of the lid.
+static LAPTOP: Icon = Icon::svg(
+    "new-task-laptop",
+    r#"<svg viewBox="0 0 24 24" fill="currentColor"><path fill-rule="evenodd" d="M5 8h14a3 3 0 0 1 3 3v3a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3v-3a3 3 0 0 1 3-3Zm1 3.5a1 1 0 1 0 0 2a1 1 0 1 0 0-2Z"/><rect x="6" y="18.5" width="12" height="1.5" rx="0.75"/></svg>"#,
+);
+
 fn mark(server: &str) -> &'static Icon {
-    if server == LOCAL {
-        &marks::LAPTOP
-    } else {
-        &marks::SERVER
-    }
+    if server == LOCAL { &LAPTOP } else { &dray::SERVER_FILLED }
 }
 
-/// A provider's own mark, else its name's first letter on a tile.
-fn sandbox_mark(app: &App, account: &ConnectedSandbox, tint: impl Fn(El) -> El) -> El {
-    let card = app.look().c.card;
-    let tile = |e: El| row().size(14.0, 14.0).center().child(e);
-    let two = |back: &'static Icon, front: &'static Icon| {
-        let front = icon(front, 14.0).color(card).pin(Some(0.0), Some(0.0), None, None);
-        tile(tint(icon(back, 14.0))).child(front)
-    };
-    match account.provider.as_str() {
-        "boat" => tint(icon(&dray::BOAT, 14.0)),
-        "instabox" => two(&marks::CUBE, &marks::CUBE_EDGES),
-        "agent37" => two(&marks::TILE, &marks::TILE_PROMPT),
-        "e2b" => two(&marks::TILE, &marks::TILE_BRACKETS),
-        plugin => {
-            let name = app.cloud.provider_label(plugin).to_uppercase();
-            let letter = text(name.chars().take(1).collect::<String>())
-                .font(rune::TextStyle {
-                    line_height: 10.0,
-                    ..rune::TextStyle::new(8.2, 700.0)
-                })
-                .color(card);
-            let letter = row().center().child(letter);
-            let letter = letter.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
-            tile(tint(icon(&marks::TILE, 14.0))).child(letter)
-        }
-    }
+fn sandbox_mark(app: &App, account: &ConnectedSandbox, ink: Ink) -> El {
+    let provider = account.provider.as_str();
+    let name = app.cloud.provider_label(provider);
+    sandbox_icon(app, provider, &name, 14.0, ink)
 }
 
 pub fn trigger(app: &App) -> Option<El> {
@@ -172,7 +152,7 @@ pub fn trigger(app: &App) -> Option<El> {
             let name = app.cloud.sandbox_label(&account.id);
             let sizes = app.cloud.boat_sizes(&account.id);
             let size = sizes.as_ref().and_then(|s| s.sizes.iter().find(|z| z.id == s.picked));
-            let glyph = sandbox_mark(app, account, |e| ink(app, MACHINE, e));
+            let glyph = sandbox_mark(app, account, tint(app, MACHINE));
             (glyph, sized(app, &name, size), name)
         }
         None => {
@@ -270,7 +250,7 @@ pub fn menu(app: &App) {
     for account in &c.accounts {
         let label = app.cloud.sandbox_label(&account.id);
         let picked = c.on.as_ref().is_some_and(|on| on.id == account.id);
-        let mark = sandbox_mark(app, account, |e| lit(look, e.color(quiet)));
+        let mark = sandbox_mark(app, account, Ink::lit(quiet, look.var("--accent-foreground")));
         let whole = account.id.clone();
         let choose = move |app: &mut App, _: &mut Tx| choose(app, Some(whole.clone()), None);
         let sizes = app.cloud.boat_sizes(&account.id).filter(|s| !s.sizes.is_empty());

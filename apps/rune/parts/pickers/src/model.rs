@@ -96,7 +96,7 @@ fn trigger(app: &App, of: &For, bound: &Binding) -> El {
         .children(fast.then(|| aside("Fast")));
     let button = Button::new(id)
         .name("Switch model")
-        .leading(agent_mark(app, bound.harness, &bound.server, 14.0, c.muted_foreground))
+        .leading(agent_mark(app, bound.harness, 14.0, c.muted_foreground))
         .trailing(words);
     let locked = bound.locked(Control::Model);
     let tip = match locked {
@@ -267,7 +267,7 @@ fn head(app: &App, of: &For, bound: &Binding) -> El {
 
 fn agent_button(app: &App, of: &For, bound: &Binding, agent: Harness) -> El {
     let look = app.look();
-    let label = agent_label(app, agent, &bound.server);
+    let label = agent_label(app, agent);
     let held = app.store.agents_on(&bound.server).unwrap_or_default();
     // Read as missing only where the server said so: silence marks nothing.
     let missing = held.iter().any(|a| a.harness == agent && !a.available);
@@ -280,7 +280,7 @@ fn agent_button(app: &App, of: &For, bound: &Binding, agent: Harness) -> El {
         .fill(look.c.destructive)
         .outline(1.0, 0.0, well)
         .a11y_hidden();
-    let mark = agent_mark(app, agent, &bound.server, 14.0, look.var("--popover-foreground"));
+    let mark = agent_mark(app, agent, 14.0, look.var("--popover-foreground"));
     let face = el().size(24.0, 24.0).center().child(mark);
     let button = el()
         .key(format!("{}/agent/{}", of.id(), agent.wire_name()))

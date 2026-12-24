@@ -2,9 +2,9 @@
 //! button that opens the panel, which a task's pull request stands in for.
 
 use dray_proto::is_scratch_path;
-use rune::{Cursor, El, LoopSpec, Shadow, Side, Tx, icon, row, text};
+use rune::{Cursor, El, Shadow, Side, Tx, row, text};
 use ui_base::dray_core::github::{PrChecksState, PrMark, PrMarkState};
-use ui_base::icons::{dray, lucide};
+use ui_base::icons::{self, checks_running, dray};
 use ui_base::kit::{self, Button, Size, Variant, shadows};
 use ui_base::{Action, App, Page, PanelTab, Shortcut, View, keycaps, radius, type_};
 use ui_open_with::{DIR_OPENER, FILE_OPENER, open_in_button};
@@ -135,29 +135,9 @@ pub fn open_pull(app: &mut App) {
 
 /// `PrStateIcon`, or the ring that turns while an open one's checks run.
 fn glyph(app: &App, pr: &PrMark) -> El {
-    let c = &app.look().c;
-    let open = pr.state == PrMarkState::Open;
-    if open && pr.checks_state == PrChecksState::Running {
-        return icon(&lucide::CIRCLE_DASHED, 14.0)
-            .icon_stroke_scale(0.75)
-            .color(c.accent_command)
-            .looping(LoopSpec::rotation(3.0))
-            .role("img")
-            .label("Checks running");
+    let look = app.look();
+    if pr.state == PrMarkState::Open && pr.checks_state == PrChecksState::Running {
+        return checks_running(look, 14.0);
     }
-    let (shape, ink, word) = match pr.state {
-        PrMarkState::Merged => (&lucide::GIT_MERGE, c.accent_merged, "Merged"),
-        _ if pr.is_draft => (&lucide::GIT_PULL_REQUEST_DRAFT, c.muted_foreground, "Draft"),
-        _ => (&lucide::GIT_PULL_REQUEST, c.accent_add, "Open"),
-    };
-    let failing = open && pr.checks_state == PrChecksState::Failing;
-    let word = if failing {
-        format!("{word}, checks failing")
-    } else {
-        word.into()
-    };
-    icon(shape, 14.0)
-        .color(if failing { c.destructive } else { ink })
-        .role("img")
-        .label(word)
+    icons::PrMark::of(pr).icon(look, 14.0, 2.0)
 }

@@ -115,7 +115,7 @@ impl Pane<'_> {
             .px(12.0)
             .py(10.0)
             .children(collapsible.then(|| chevron(14.0, c.muted_foreground, open_now)))
-            .child(marks::state_icon(self.look, pr))
+            .child(marks::mark(pr).icon(self.look, 14.0, 2.0))
             .child(
                 text(format!("#{}", pr.number))
                     .font(type_::UI)
@@ -151,6 +151,7 @@ impl Pane<'_> {
         if let Some(since) = since {
             opened = format!("{opened} {since}");
         }
+        let photo = detail.and_then(|d| d.author_avatar.as_deref());
         let face = if pr.author.is_empty() { "?" } else { &pr.author };
         let files = if pr.changed_files == 1 { "file" } else { "files" };
         let facts = row()
@@ -158,12 +159,12 @@ impl Pane<'_> {
             .flex_wrap()
             .items_center()
             .gaps(6.0, 12.0)
-            .child(marks::state_word(self.look, pr))
+            .child(marks::mark(pr).word(self.look, type_::UI))
             .child(
                 row()
                     .items_center()
                     .gap(6.0)
-                    .child(faces::person(self.look, face, 16.0))
+                    .child(faces::person_photo(self.look, face, 16.0, photo))
                     .child(line(opened)),
             )
             .child(line(format!("{} {files}", pr.changed_files)))
@@ -201,7 +202,7 @@ impl Pane<'_> {
                 row()
                     .items_center()
                     .gap(6.0)
-                    .child(faces::person(self.look, &r.name, 16.0))
+                    .child(faces::person_photo(self.look, &r.name, 16.0, r.avatar.as_deref()))
                     .child(line(r.name.clone()).color(c.foreground))
                     .child(line(word.into()).color(ink))
             });
@@ -396,7 +397,12 @@ impl Pane<'_> {
                 .px(12.0)
                 .py(4.0)
                 .child(marks::check_icon(self.look, check.state))
-                .child(faces::person(self.look, &check.name, 16.0))
+                .child(faces::person_photo(
+                    self.look,
+                    &check.name,
+                    16.0,
+                    check.avatar.as_deref(),
+                ))
                 .child(text(check.name.clone()).font(type_::UI).color(ink).truncate())
                 .children(
                     check

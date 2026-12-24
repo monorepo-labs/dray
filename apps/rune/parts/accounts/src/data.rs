@@ -7,19 +7,6 @@ use serde::de::DeserializeOwned;
 use ui_base::Value;
 use ui_signin::{Account, AccountState};
 
-/// The agents by the names they have on the wire, in the picker's order.
-pub mod harness {
-    pub const CODEX: &str = "codex";
-    pub const PI: &str = "pi";
-    pub const OMP: &str = "omp";
-    pub const FX: &str = "fx";
-    pub const GROK: &str = "grok";
-    pub const OPEN_CODE: &str = "opencode";
-    pub const ANTIGRAVITY: &str = "antigravity";
-    /// Ahead of an added agent's id.
-    pub const ACP: &str = "acp:";
-}
-
 /// The agents with something to add rather than only something to change: their
 /// providers go past the rows on screen.
 pub const MANY_ACCOUNTS: [Harness; 3] = [Harness::Pi, Harness::Omp, Harness::OpenCode];

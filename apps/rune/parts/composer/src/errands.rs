@@ -78,7 +78,7 @@ fn place(app: &mut App, id: u64, project: String, prompt: &Prompt) {
     let remote = projects.into_iter().find(|p| p.path == project).and_then(|p| p.remote);
     let harness = app.store.controls.harness;
     let from = server_of(&project).to_string();
-    let label = agent_label(app, harness, &from).to_string();
+    let label = agent_label(app, harness).to_string();
     let carrier = cloud.clone();
     let work = async move {
         let placed = place_task(remote.as_deref(), &*io, on_step, &noun, warm).await;

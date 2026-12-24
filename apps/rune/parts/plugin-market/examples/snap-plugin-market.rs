@@ -36,9 +36,7 @@ fn on(app: &mut App, listings: Reply) {
     for (login, face) in FACES {
         app.part_mut::<Market>().pictures.hold_face(login, face);
     }
-    // Marks decode on another thread, so the scene waits for them here.
     ui_plugins::load(app, LOCAL, false);
-    app.part_mut::<Market>().pictures.settle();
     app.stage((720.0, 360.0), |app| page(app, 640.0));
 }
 

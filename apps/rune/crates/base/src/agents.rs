@@ -5,8 +5,7 @@ use dray_core::harness::Harness;
 use dray_core::models::Effort;
 use rune::El;
 use serde_json::json;
-use ui_icons::AgentIcon;
-use ui_store::Agent;
+use ui_icons::{AgentIcon, Ink};
 
 use crate::App;
 
@@ -73,27 +72,17 @@ pub fn picker_agents(app: &App, server: &str) -> Vec<Harness> {
     agents
 }
 
-/// What `server` says of an agent added over ACP, else what any does: a machine
-/// a task was just carried to has said nothing yet.
-fn added_agent<'a>(app: &'a App, agent: Harness, server: &str) -> Option<&'a Agent> {
-    let on = |server: &str| app.store.agents_on(server)?.iter().find(|a| a.harness == agent);
-    on(server).or_else(|| app.store.agent_servers().find_map(on))
-}
-
 /// The name a reader knows an agent by.
-pub fn agent_label<'a>(app: &'a App, agent: Harness, server: &str) -> &'a str {
-    let own = agent.label();
-    match is_added(agent) {
-        true => added_agent(app, agent, server).map_or(own, |a| &a.label),
-        false => own,
-    }
+pub fn agent_label(app: &App, agent: Harness) -> &str {
+    let own = agent.acp_id().unwrap_or(agent.label());
+    let said = app.store.added_agent(agent);
+    said.and_then(|a| a.label.as_deref()).unwrap_or(own)
 }
 
 /// An agent's mark in its own colours, for where the agent is the subject.
-pub fn agent_mark(app: &App, agent: Harness, server: &str, size: f32, ink: rune::Color) -> El {
-    let said = is_added(agent).then(|| added_agent(app, agent, server)).flatten();
-    let label = said.map(|a| a.label.as_str());
-    let icon = said.and_then(|a| a.acp.as_ref()?.icon.as_deref());
+pub fn agent_mark(app: &App, agent: Harness, size: f32, ink: impl Into<Ink>) -> El {
+    let said = app.store.added_agent(agent);
+    let (label, icon) = said.map_or((None, None), |a| (a.label.as_deref(), a.icon.as_deref()));
     AgentIcon::new(agent).brand().added(label, icon).el(size, ink)
 }
 
@@ -180,7 +169,7 @@ mod tests {
             [Harness::ClaudeCode],
             "added on this machine alone"
         );
-        assert_eq!(agent_label(&app, goose, "box"), "Goose", "any machine's word will do");
+        assert_eq!(agent_label(&app, goose), "Goose");
         set_agent_enabled(&mut app, goose, false);
         assert_eq!(picker_agents(&app, "local"), [Harness::ClaudeCode]);
     }

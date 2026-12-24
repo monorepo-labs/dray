@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::Store;
+use crate::agents::Added;
 use crate::effect::Effect;
 use crate::servers::{LOCAL, ServerId, server_of};
 
@@ -139,9 +140,9 @@ pub(crate) struct Picks {
     fx_picks: HashMap<String, ModelId>,
     /// The model a bot with no chat yet opened on, which its agent may not list.
     bot_model: Option<(Harness, ModelId)>,
-    /// The stances each server says its added agents can honour. Ids are picked
-    /// per machine, and one agent's modes differ by version.
-    acp: Vec<(ServerId, HashMap<Harness, Vec<ApprovalPolicy>>)>,
+    /// What each server says of its added agents. Ids are picked per machine,
+    /// and one agent's modes differ by version.
+    acp: Vec<(ServerId, HashMap<Harness, Added>)>,
 }
 
 impl Store {
@@ -570,19 +571,31 @@ impl Store {
         }
     }
 
-    /// Takes in what a server's `agent_availability` says its added agents can
-    /// honour, in place of its last word.
+    /// Takes in what a server's `agent_availability` says of its added agents,
+    /// in place of its last word.
     pub fn note_acp_agents(&mut self, server: &str, answer: &Value) {
-        let stances = |agent: &Value| {
+        let added = |agent: &Value| {
             let harness = serde_json::from_value(agent["harness"].clone()).ok()?;
-            let modes = serde_json::from_value(agent["acp"]["stances"].clone()).ok()?;
-            Some((harness, modes))
+            let acp = agent["acp"].as_object()?;
+            let text = |v: &Value| v.as_str().map(String::from);
+            let said = Added {
+                label: text(&agent["label"]),
+                icon: acp.get("icon").and_then(text),
+                stances: acp.get("stances").and_then(|s| serde_json::from_value(s.clone()).ok()),
+            };
+            Some((harness, said))
         };
-        let said = answer.as_array().into_iter().flatten().filter_map(stances).collect();
+        let said = answer.as_array().into_iter().flatten().filter_map(added).collect();
         match self.picks.acp.iter_mut().find(|(id, _)| id == server) {
             Some((_, held)) => *held = said,
             None => self.picks.acp.push((server.into(), said)),
         }
+    }
+
+    /// An added agent's name and icon, by whichever server says them first
+    /// (`acpInfo`): one added on another machine alone is known here too.
+    pub fn added_agent(&self, harness: Harness) -> Option<&Added> {
+        self.picks.acp.iter().find_map(|(_, a)| a.get(&harness))
     }
 
     /// The stance a task really runs on, given the one picked: what its agent
@@ -596,8 +609,8 @@ impl Store {
         let own = said
             .iter()
             .find(|(id, _)| id == server)
-            .and_then(|(_, a)| a.get(&harness));
-        let modes = own.or_else(|| said.iter().find_map(|(_, a)| a.get(&harness)));
+            .and_then(|(_, a)| a.get(&harness)?.stances.as_ref());
+        let modes = own.or_else(|| said.iter().find_map(|(_, a)| a.get(&harness)?.stances.as_ref()));
         // Until its modes are known, Dray asks for every card or answers each itself.
         let ungated = mode == ApprovalPolicy::BypassPermissions;
         match modes.map_or(ungated, |m| m.contains(&mode)) {
@@ -1099,6 +1112,23 @@ mod tests {
         assert_eq!(store.stance_for(agent, Plan, true, LOCAL), Plan);
         store.note_acp_agents(LOCAL, &json!([]));
         assert_eq!(store.stance_for(agent, Auto, true, LOCAL), Auto);
+    }
+
+    #[test]
+    fn an_added_agent_is_named_by_any_server_that_has_it() {
+        let agent = Harness::Acp("goose");
+        let mut store = Store::default();
+        assert!(store.added_agent(agent).is_none());
+        let said = json!([{ "harness": "acp:goose", "label": "Goose", "acp": { "icon": "data:x", "stances": null } }]);
+        store.note_acp_agents(LOCAL, &json!([]));
+        store.note_acp_agents("box", &said);
+        let goose = store.added_agent(agent).unwrap();
+        assert_eq!(
+            (goose.label.as_deref(), goose.icon.as_deref()),
+            (Some("Goose"), Some("data:x"))
+        );
+        store.note_acp_agents("box", &json!([]));
+        assert!(store.added_agent(agent).is_none());
     }
 
     #[test]

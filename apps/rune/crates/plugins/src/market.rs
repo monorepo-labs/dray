@@ -37,11 +37,6 @@ impl Market {
         self.listings.as_ref()?.iter().find(|l| l.name == name)
     }
 
-    /// A plugin's own mark, once the marketplace has been read and has one.
-    pub fn icon(&self, id: &str) -> Option<&rune::Pixels> {
-        self.pictures.icon(self.listing(id)?.icon.as_deref()?)
-    }
-
     fn land(&mut self, read: u64, reply: Result<Vec<PluginListing>, String>) -> bool {
         if self.reading != Some(read) {
             return false;
