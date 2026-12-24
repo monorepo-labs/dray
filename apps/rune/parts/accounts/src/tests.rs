@@ -168,12 +168,18 @@ fn a_sleeping_cloud_machine_is_woken_once_per_pick() {
 
     state::wake(&mut app);
     land(&mut app, "resume_boat", Ok(json!(null)));
+    // It could not say which agents it has while asleep.
+    let asked = |app: &mut App| out(app).iter().filter(|c| *c == "agent_availability").count();
+    while asked(&mut app) > 0 {
+        land(&mut app, "agent_availability", Err(json!("not connected")));
+    }
     let before = out(&mut app).iter().filter(|c| *c == "agent_accounts").count();
     let brief = land(&mut app, "note_woken", Ok(json!(null)));
     assert_eq!(brief, json!({ "brief": true }));
     assert!(!tab(&mut app).wake.starting);
     let after = out(&mut app).iter().filter(|c| *c == "agent_accounts").count();
     assert_eq!(after, before + 1);
+    assert_eq!(asked(&mut app), 1);
 }
 
 #[test]
@@ -320,12 +326,26 @@ fn a_terminal_that_will_not_open_says_so_under_the_command() {
     let mut app = with_form(None, false);
     form(&mut app).auth = Some("oauth".into());
     state::run_form(&mut app);
-    assert!(form(&mut app).running);
+    assert!(form(&mut app).running.is_some());
     let args = land(&mut app, "run_agent_login", Err(json!("no terminal")));
     let sent = json!({ "harness": "pi", "provider": "anthropic", "auth": "oauth", "cwd": "" });
     assert_eq!(args, sent);
-    assert!(!form(&mut app).running);
+    assert!(form(&mut app).running.is_none());
     assert_eq!(form(&mut app).run_failed.as_deref(), Some("no terminal"));
+}
+
+#[test]
+fn a_run_that_fails_late_says_nothing_on_the_next_form() {
+    let mut app = with_form(Some("oauth"), true);
+    state::run_form(&mut app);
+    state::leave_form(&mut app);
+    let next = Form::new("pi", Some("anthropic".into()), Some("oauth".into()), true);
+    state::start_form(&mut app, next);
+    land(&mut app, "agent_auth_options", Ok(json!([browser_option()])));
+    state::run_form(&mut app);
+    land(&mut app, "run_agent_login", Err(json!("no terminal")));
+    assert!(form(&mut app).running.is_some());
+    assert_eq!(form(&mut app).run_failed, None);
 }
 
 /// The terminal is on the reader's own screen, so the app's own server is told
@@ -506,6 +526,19 @@ fn coming_back_looks_again_for_missing_agents_at_most_so_often() {
     land(&mut app, "agent_availability", Ok(availability(false)));
     state::focused(&mut app);
     assert!(!out(&mut app).contains(&"recheck_agent".into()));
+}
+
+#[test]
+fn an_agent_installed_meanwhile_reaches_the_rest_of_the_app() {
+    let mut app = opened();
+    let grok = |app: &App| Some(app.store.agents.as_ref()?.first()?.available);
+    let list = |there: bool| json!([{ "harness": "grok", "label": "Grok", "available": there, "reason": "" }]);
+    land(&mut app, "agent_availability", Ok(list(false)));
+    assert_eq!(grok(&app), Some(false));
+    state::focused(&mut app);
+    land(&mut app, "recheck_agent", Ok(json!(true)));
+    land(&mut app, "agent_availability", Ok(list(true)));
+    assert_eq!(grok(&app), Some(true));
 }
 
 #[test]

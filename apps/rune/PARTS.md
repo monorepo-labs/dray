@@ -767,7 +767,7 @@ Files: `components/settings/TranscriptionSettings.tsx`
 
 `parts/accounts` · needs `settings-rows` `signin` · [cases](port/accounts.md) · 1,433 lines
 
-Settings' Agents tab. **Done.** It also answers `ServerAgents`, the last step of installing Dray (`add-server`), whose dialog draws it inside `with_heading`. Stand-ins until their jobs land: `src/method.rs`, and the account list in `src/data.rs` and `src/state.rs` (`signin`, #2556: swap in its method picker, key field and `Accounts`), `src/marks.rs` (`icons`, #2571), `src/picks.rs` (`pickers`), `src/machines.rs` (`machines`), which leaves the server picker empty. `machines` also sends `set_bot_auto_merge` to the bot's own server: `state::set_auto_merge` asks `LOCAL`.
+Settings' Agents tab. **Done.** It also answers `ServerAgents`, the last step of installing Dray (`add-server`), whose dialog draws it inside `with_heading`. Stand-ins until their jobs land: `src/method.rs`, and the account list in `src/data.rs` and `src/state.rs` (`signin`, #2556: swap in its method picker, key field and `Accounts`), `src/marks.rs` (`icons`, #2571), `src/picks.rs` (`pickers`), `src/machines.rs` (`machines`), which leaves the server picker empty. `machines` also sends `set_bot_auto_merge` to the bot's own server: `state::set_auto_merge` asks `LOCAL`. GitHub's Sign in, and an agent's on another server, say what to run instead of running it: the core keeps `run_gh_login` and `run_server_login` behind `desktop`.
 
 Files: `components/settings/AccountsSettings.tsx` `components/settings/AcpAgents.tsx` `components/settings/AddAgentMenu.tsx` `components/settings/BotAutoMerge.tsx`
 

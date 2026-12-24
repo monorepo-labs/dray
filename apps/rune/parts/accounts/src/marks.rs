@@ -3,11 +3,12 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::time::Duration;
 
 use base64::Engine;
-use rune::{Color, El, Icon, OwnedIcon, icon, row, text};
+use rune::{Color, El, Icon, OwnedIcon, el, icon, row, text};
 use ui_base::kit::Look;
-use ui_base::{fade, type_};
+use ui_base::{App, fade, type_};
 
 use crate::data::harness;
 
@@ -38,8 +39,11 @@ pub fn agent(harness: &str, acp: Option<(&str, Option<&str>)>, size: f32, ink: C
 
 /// A registry agent's icon in the text's colour, or its first letter on a tile.
 pub fn registry(label: &str, url: Option<&str>, ink: Color) -> El {
-    if let Some(mark) = url.and_then(decoded) {
-        return icon(mark, 16.0).icon_one_color().color(ink).label(label);
+    match url.map(decoded) {
+        Some(Mark::Read(mark)) => return icon(*mark, 16.0).icon_one_color().color(ink).label(label),
+        // Nothing yet, as a mask still loading draws nothing.
+        Some(Mark::Coming) => return el().size(16.0, 16.0).role("img").label(label),
+        Some(Mark::Unreadable) | None => {}
     }
     let letter = label.chars().next().map(|c| c.to_uppercase().to_string());
     let font = rune::TextStyle {
@@ -57,23 +61,86 @@ pub fn registry(label: &str, url: Option<&str>, ink: Color) -> El {
         .child(text(letter.unwrap_or_default()).font(font).color(ink).a11y_hidden())
 }
 
-thread_local! {
-    /// By `data:` URL: drawn every frame, so read once.
-    static DECODED: RefCell<HashMap<String, Option<OwnedIcon>>> = RefCell::default();
+/// What a registry icon's address has come to.
+#[derive(Clone)]
+enum Mark {
+    Read(Box<OwnedIcon>),
+    /// On the web, and not here yet.
+    Coming,
+    Unreadable,
 }
 
-/// The SVG inside a `data:` URL, as `inline_icon` in the core writes one.
-fn decoded(url: &str) -> Option<OwnedIcon> {
+impl Mark {
+    fn of(svg: Option<&str>) -> Mark {
+        let read = svg.and_then(|svg| OwnedIcon::from_restricted_svg("acp-agent", svg).ok());
+        read.map_or(Mark::Unreadable, |mark| Mark::Read(Box::new(mark)))
+    }
+}
+
+/// As much as the core takes of an icon it inlines.
+const MOST: usize = 64 * 1024;
+
+thread_local! {
+    /// By address: drawn every frame, so read once.
+    static DECODED: RefCell<HashMap<String, Mark>> = RefCell::default();
+}
+
+/// The registry names its icons by web address; an agent already added has its
+/// own inlined by the core, as a `data:` URL.
+fn decoded(url: &str) -> Mark {
     let read = || {
-        let body = url.strip_prefix("data:image/svg+xml")?.split_once(";base64,")?.1;
-        let bytes = base64::engine::general_purpose::STANDARD.decode(body).ok()?;
-        let svg = String::from_utf8(bytes).ok()?;
-        OwnedIcon::from_restricted_svg("acp-agent", &svg).ok()
+        if on_the_web(url) {
+            return Mark::Coming;
+        }
+        let body = || url.strip_prefix("data:image/svg+xml")?.split_once(";base64,");
+        let bytes = body().and_then(|(_, b)| base64::engine::general_purpose::STANDARD.decode(b).ok());
+        Mark::of(bytes.and_then(|b| String::from_utf8(b).ok()).as_deref())
     };
     DECODED.with_borrow_mut(|seen| match seen.get(url) {
-        Some(icon) => icon.clone(),
+        Some(mark) => mark.clone(),
         None => seen.entry(url.into()).or_insert(read()).clone(),
     })
+}
+
+fn on_the_web(url: &str) -> bool {
+    url.starts_with("https://")
+}
+
+fn land(url: String, svg: Option<&str>) {
+    DECODED.with_borrow_mut(|seen| seen.insert(url, Mark::of(svg)));
+}
+
+/// Fetches the icons at `urls` that are not here yet, all at once. One the
+/// network lost draws its letter until the registry is next read.
+pub fn fetch<'a>(app: &App, urls: impl Iterator<Item = &'a str>) {
+    let Some(handle) = app.handle() else { return };
+    let here = |url: &str| DECODED.with_borrow(|seen| matches!(seen.get(url), Some(Mark::Read(_))));
+    let wanted: Vec<String> = urls.filter(|u| on_the_web(u) && !here(u)).map(String::from).collect();
+    if wanted.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            Ok(runtime) => runtime,
+            Err(e) => return log::warn!("no registry icons: {e}"),
+        };
+        runtime.block_on(async {
+            let mut out = tokio::task::JoinSet::new();
+            for url in wanted {
+                out.spawn(async move { (get(&url).await, url) });
+            }
+            while let Some(Ok((svg, url))) = out.join_next().await {
+                handle.update(move |_, _| land(url, svg.as_deref()));
+            }
+        });
+    });
+}
+
+async fn get(url: &str) -> Option<String> {
+    let asked = dray_core::http().get(url).timeout(Duration::from_secs(10)).send();
+    let reply = asked.await.ok().filter(|r| r.status().is_success())?;
+    let bytes = reply.bytes().await.ok().filter(|b| b.len() <= MOST)?;
+    String::from_utf8(bytes.to_vec()).ok()
 }
 
 static CLAUDE: Icon = Icon::svg(
@@ -127,9 +194,20 @@ mod tests {
             let body = base64::engine::general_purpose::STANDARD.encode(body);
             format!("data:{kind};base64,{body}")
         };
-        assert!(decoded(&url("image/svg+xml", svg)).is_some());
-        assert!(decoded(&url("image/svg+xml", "not a picture")).is_none());
-        assert!(decoded(&url("image/png", svg)).is_none());
-        assert!(decoded("https://example.com/icon.svg").is_none());
+        let read = |url: &str| matches!(decoded(url), Mark::Read(_));
+        assert!(read(&url("image/svg+xml", svg)));
+        assert!(!read(&url("image/svg+xml", "not a picture")));
+        assert!(!read(&url("image/png", svg)));
+    }
+
+    #[test]
+    fn an_icon_on_the_web_is_blank_until_it_lands() {
+        let (there, lost) = ("https://example.com/a.svg", "https://example.com/b.svg");
+        assert!(matches!(decoded(there), Mark::Coming));
+        let svg = r#"<svg viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg"><path d="M2 2h12v12H2Z"/></svg>"#;
+        land(there.into(), Some(svg));
+        assert!(matches!(decoded(there), Mark::Read(_)));
+        land(lost.into(), None);
+        assert!(matches!(decoded(lost), Mark::Unreadable));
     }
 }

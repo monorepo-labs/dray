@@ -11,8 +11,8 @@ use crate::data::{
     Account, AccountState, AgentAccounts, AuthOption, Availability, Integrations, RegistryAgent, auth_id, read,
     read_list,
 };
-use crate::launch;
 use crate::machines::{self, Held, LOCAL, Machine, call_on};
+use crate::{launch, marks};
 
 /// Looking again for a missing agent costs the server a login shell each, so
 /// focus flicking between windows asks at most this often.
@@ -117,7 +117,8 @@ pub struct Form {
     pub options: Vec<AuthOption>,
     /// The provider those options are for, and which ask it was.
     asked: Option<(Option<String>, u64)>,
-    pub running: bool,
+    /// Which run is opening its terminal.
+    pub running: Option<u64>,
     pub run_failed: Option<String>,
     pub width: f32,
 }
@@ -134,7 +135,7 @@ impl Form {
             reauth,
             options: Vec::new(),
             asked: None,
-            running: false,
+            running: None,
             run_failed: None,
             // As wide as the page draws it, until it has been laid out.
             width: f32::INFINITY,
@@ -475,10 +476,12 @@ fn woken(app: &mut App, visit: u64, try_: u64, failed: Option<String>) {
     let Some(tab) = state(app).visit(visit).filter(|t| t.wake.try_ == try_) else {
         return;
     };
-    let up = failed.is_none();
+    let up = failed.is_none().then(|| tab.server.clone());
     tab.wake.starting = false;
     tab.wake.error = failed;
-    if up {
+    if let Some(server) = up {
+        // Asked as it was picked too, when it was asleep and could not say.
+        read_availability(app, &server);
         refresh(app);
     }
 }
@@ -496,6 +499,12 @@ pub fn reread_availability(app: &mut App, server: &str) {
     state(app).asking.insert(server.into());
     let on = server.to_string();
     call_on(app, server, "agent_availability", json!({}), move |app, reply| {
+        if on == LOCAL
+            && let Ok(list) = &reply
+        {
+            // The composer's notices read the app's own copy.
+            app.store.land_agents(list.clone());
+        }
         let state = state(app);
         state.asking.remove(&on);
         match read_list::<Availability>(reply) {
@@ -669,14 +678,17 @@ pub fn run_form(app: &mut App) {
         auth: picked.id.clone(),
         cwd,
     };
-    let Some(form) = &mut tab.form else { return };
+    let run = state(app).next();
+    let Some(form) = self::tab(app).and_then(|t| t.form.as_mut()) else {
+        return;
+    };
     form.run_failed = None;
-    form.running = true;
-    let harness = form.harness.clone();
+    form.running = Some(run);
     launch::agent_login(app, &server, login, move |app, ran| {
         let form = state(app).visit(visit).and_then(|t| t.form.as_mut());
-        if let Some(form) = form.filter(|f| f.harness == harness) {
-            form.running = false;
+        // The form may be another by now, with a run of its own.
+        if let Some(form) = form.filter(|f| f.running == Some(run)) {
+            form.running = None;
             form.run_failed = ran.err();
         }
     });
@@ -692,10 +704,14 @@ pub fn read_registry(app: &mut App) {
     let (visit, server) = (tab.visit, tab.server.clone());
     let on = server.clone();
     call_on(app, &server, "acp_registry", json!({}), move |app, reply| {
+        let list = read_list::<RegistryAgent>(reply);
+        if let Ok(list) = &list {
+            marks::fetch(app, list.iter().filter_map(|a| a.icon.as_deref()));
+        }
         let Some(tab) = state(app).visit(visit).filter(|t| t.server == on) else {
             return;
         };
-        match read_list(reply) {
+        match list {
             Ok(list) => tab.acp.registry = Some((on, list)),
             Err(e) => tab.acp.registry_error = Some(e),
         }

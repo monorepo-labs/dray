@@ -155,7 +155,7 @@ fn run(app: &App, form: &Form, command: Option<&str>) -> El {
         .icon(&lucide::SQUARE_TERMINAL)
         .variant(Variant::Secondary)
         .size(Size::Sm)
-        .disabled(form.running)
+        .disabled(form.running.is_some())
         .build(look)
         .on_press(state::run_form);
     let line = row()
