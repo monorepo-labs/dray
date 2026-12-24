@@ -67,6 +67,7 @@ pub struct Button {
     shadow: Option<&'static [rune::Shadow]>,
     leading: Option<El>,
     busy: bool,
+    wraps: bool,
 }
 
 impl Button {
@@ -92,6 +93,7 @@ impl Button {
             shadow: None,
             leading: None,
             busy: false,
+            wraps: false,
         }
     }
 
@@ -203,6 +205,13 @@ impl Button {
         self
     }
 
+    /// `h-auto min-h-* py-1 whitespace-normal`: taller where its label needs more
+    /// than one line, and never wider than the room it is in.
+    pub fn wraps(mut self) -> Self {
+        self.wraps = true;
+        self
+    }
+
     pub fn build(self, look: &Look) -> El {
         let c = &look.c;
         let (height, pad, gap, corner, glyph, font) = self.size.metrics();
@@ -248,7 +257,6 @@ impl Button {
         let mut e = row()
             .key(self.key)
             .role("button")
-            .h(height)
             .center()
             .gap(gap)
             .radius(corner)
@@ -259,6 +267,12 @@ impl Button {
             )
             .hover_group_pointer()
             .cursor(Cursor::Pointer);
+        e = if self.wraps {
+            // CSS counts the border every button has as 1px of its padding.
+            e.min_h(height).py(5.0).max_w_full().shrink()
+        } else {
+            e.h(height)
+        };
         e = if self.size.square() { e.w(height) } else { e.px(pad) };
         e = match self.variant {
             _ if self.shadow.is_some() => shadows(e, self.shadow.into_iter().flatten().copied()),
@@ -295,7 +309,16 @@ impl Button {
                 line_height: 20.0,
                 ..type_::medium(type_::UI)
             });
-            e = e.child(tint(text(label).font(style)));
+            let word = tint(text(label).font(style));
+            e = e.child(if self.wraps {
+                // `leading-[1.5]`, which one line hides.
+                let line_height = style.size * 1.5;
+                word.font(rune::TextStyle { line_height, ..style })
+                    .wrap_anywhere()
+                    .shrink()
+            } else {
+                word
+            });
         }
         e = e.children(self.trailing);
         if let Some(name) = name {

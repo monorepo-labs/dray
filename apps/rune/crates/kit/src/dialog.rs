@@ -15,6 +15,7 @@ pub struct Dialog {
     body: Vec<El>,
     footer: Vec<El>,
     width: f32,
+    gap: f32,
     alert: bool,
     cross: bool,
     dismissible: bool,
@@ -33,6 +34,7 @@ impl Dialog {
             body: Vec::new(),
             footer: Vec::new(),
             width: 400.0,
+            gap: 16.0,
             alert: false,
             cross: true,
             dismissible: true,
@@ -96,6 +98,12 @@ impl Dialog {
         self
     }
 
+    /// Between its parts, where a caller writes `gap-*` over the 16 it has.
+    pub fn gap(mut self, gap: f32) -> Self {
+        self.gap = gap;
+        self
+    }
+
     /// Neither Escape nor a press outside closes it.
     pub fn held(mut self) -> Self {
         self.dismissible = false;
@@ -138,7 +146,7 @@ impl Dialog {
             .max_w(self.width)
             // `p-5` and the border, which CSS counts as 1px more.
             .padding(21.0)
-            .gap(16.0)
+            .gap(self.gap)
             .radius(radius::XL)
             .border(1.0, c.border)
             .child(if cross && !own { head.pr(24.0) } else { head })
@@ -179,4 +187,12 @@ impl Dialog {
             .on_close_tx(close)
             .build(layer);
     }
+}
+
+/// Whether the keyboard is in a dialog, where a shortcut of the page behind has
+/// no business.
+pub fn in_dialog(tx: &Tx) -> bool {
+    let layer = headless::dialog_layer_key("");
+    tx.focused_path()
+        .is_some_and(|path| path.split('/').any(|key| key.ends_with(&layer)))
 }
