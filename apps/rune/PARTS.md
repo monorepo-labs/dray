@@ -438,7 +438,7 @@ Model, effort, fast, agent and stance.
 
 The pull requests page's start box wants its picker through `Place::StartModel`, sending `Action::PickStartModel`.
 
-From `new-task`: keep `ui_base::Picks` filled with what the reader picked, never narrowed, and act `Picked` on a change. An opened draft writes its own there. `stance_for` and its tests, half of `lib/permission.ts`, wait in `parts/new-task/src/stance.rs`.
+From `new-task`: keep `ui_base::Picks` filled with what the reader picked, never narrowed, and act `Picked` on a change. An opened draft writes its own there. That holds for the stance alone: React narrows `fast` and `effort` to the model as it stores and warms, so do that here. `stance_for` and its tests, half of `lib/permission.ts`, wait in `parts/new-task/src/stance.rs`.
 
 Files: `components/composer/ModelSelector.tsx` `components/composer/ModelLibraryDialog.tsx` `components/composer/PermissionSelector.tsx` `components/composer/AgentUpdateLine.tsx` `hooks/useAgentAvailability.ts` `hooks/useAgentUpdates.ts` `hooks/useEnabledAgents.ts` `lib/acpAgents.ts` `lib/agentUpdates.ts` `lib/fastMode.ts` `lib/liveControls.ts` `lib/model.ts` `lib/permission.ts` `lib/starredModels.ts`
 
@@ -454,7 +454,7 @@ Files: `components/composer/BotMentionMenu.tsx` `components/composer/FileMention
 
 `parts/new-task` · needs `composer` `pickers` · [cases](port/new-task.md) · 1,054 lines
 
-The page a task starts on, its project, branch, worktree and machine pickers, prewarming. **Done**: `./snap new-task`. Other parts read `ui_base::Start` and `Picks` and speak to it through `Action`. Machines and sandboxes come from `app.cloud`. Agent picks fall back on the saved ones until `pickers` fills `Picks`.
+The page a task starts on, its project, branch, worktree and machine pickers, prewarming. **Done**: `./snap new-task`. Other parts read `ui_base::Start` and `Picks` and speak to it through `Action`. Machines and sandboxes come from `app.cloud`. Agent picks fall back on the saved ones until `pickers` fills `Picks`. Left: removing the picked project lands on the space's first, where React takes the last selected; warming a worktree asks no server version, which matters with `machines`; any `Typed` with new text warms, where React warms on what the reader typed alone, not a restored draft; a `composer` waiting for a machine can't yet hear that the reader left.
 
 Files: `components/composer/ProjectSelector.tsx` `components/composer/BranchSelector.tsx` `components/composer/WorktreeBranchSelector.tsx` `components/composer/WorktreeToggle.tsx` `components/composer/MachineSelector.tsx` `lib/prewarm.ts` `lib/worktreeBranches.ts` `lib/scratch.ts`
 

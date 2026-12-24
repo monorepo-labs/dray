@@ -671,20 +671,21 @@ pub fn sent(app: &mut App, send: &str, made: bool, tx: &mut Tx) {
         return;
     };
     let key = sending.draft.as_deref().map(draft_key);
+    // Even for a reader who came back to it: there is no such task.
+    if !made && app.nav.session.as_deref() == Some(send) {
+        app.nav.session = None;
+        app.nav.new_bot = sending.bot.clone();
+        state(app).bot = sending.bot;
+        if app.nav.page == Page::Task {
+            app.nav.page = Page::NewTask;
+        }
+    }
     if made {
         if let Some(draft) = &sending.draft {
             state(app).drafts.remove(draft);
             write(app, key, String::new(), tx);
         }
     } else if of(app).moves == sending.moves {
-        if app.nav.session.as_deref() == Some(send) {
-            app.nav.session = None;
-            app.nav.new_bot = sending.bot.clone();
-            state(app).bot = sending.bot;
-            if app.nav.page == Page::Task {
-                app.nav.page = Page::NewTask;
-            }
-        }
         // Text typed since into a plain composer is not written over.
         if sending.draft.is_some() || !of(app).text.contains_key(&None) {
             write(app, key, sending.prompt, tx);

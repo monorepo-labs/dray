@@ -51,7 +51,7 @@ impl Part for NewTask {
         state::event(app, name);
     }
 
-    fn tick(&self, app: &mut App, tx: &mut Tx) -> bool {
+    fn frame(&self, _: f64, app: &mut App, tx: &mut Tx) -> bool {
         state::follow(app, tx)
     }
 

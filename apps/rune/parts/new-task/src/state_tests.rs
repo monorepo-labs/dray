@@ -375,7 +375,11 @@ fn a_sent_draft_goes_and_a_failed_send_puts_it_back() {
         let mut app = app_with(branches("main", 0), &listed);
         send(&mut app);
         act(&mut app, left);
-        let on = (app.nav.page, app.nav.session.clone());
+        // The task that was never made is no place to stay on.
+        let on = match app.nav.session.clone() {
+            Some(s) if s == "s" => (Page::NewTask, None),
+            session => (app.nav.page, session),
+        };
         act(&mut app, Action::SendEnded("s".into(), false));
         assert_eq!((app.nav.page, app.nav.session.clone()), on);
         assert_eq!(start(&app).draft, None);
