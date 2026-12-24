@@ -30,6 +30,8 @@ pub(crate) struct Prs {
     panels: Panels,
     details: Details,
     access: Access,
+    /// What each caller of [`watch_merges_as`] has on screen.
+    merges: BTreeMap<&'static str, BTreeSet<MergeVia>>,
     repos: Repos,
     /// Who waits on a repo access read already out.
     waiting: HashMap<(String, String), Vec<Then<RepoAccess>>>,
@@ -438,7 +440,17 @@ pub fn picked_detail(app: &App) -> DetailRead<'_> {
 
 /// The merges on screen that another machine would run, for [`merge_block`].
 pub fn watch_merges(app: &mut App, merges: BTreeSet<MergeVia>) {
-    with(app, |prs, now| prs.access.watch(merges, now));
+    watch_merges_as(app, "", merges);
+}
+
+/// The same for one of several screens, each by a name of its own, as
+/// [`watch_as`] is for marks.
+pub fn watch_merges_as(app: &mut App, who: &'static str, merges: BTreeSet<MergeVia>) {
+    with(app, |prs, now| {
+        prs.merges.insert(who, merges);
+        let all = prs.merges.values().flatten().cloned().collect();
+        prs.access.watch(all, now);
+    });
 }
 
 /// Why Merge is not offered for a task whose machine is down, or `None` where it is.
@@ -737,6 +749,21 @@ mod tests {
         watch_as(&mut app, "rows", Watch::default());
         refresh(&mut app);
         assert_eq!(asked.lock().unwrap().as_slice(), ["/a", "/b", "/a"]);
+    }
+
+    #[test]
+    fn every_screens_merges_are_asked_after_until_it_drops_them() {
+        let mut app = App::with_parts(&[&PrData]);
+        let of = |slug: &str| BTreeSet::from([MergeVia::here("box", "Studio", slug)]);
+        let watched = |app: &App| state(app).expect("held").access.watched().len();
+        watch_merges_as(&mut app, "tasks", of("a/b"));
+        watch_merges_as(&mut app, "waiting", of("a/c"));
+        assert_eq!(watched(&app), 2);
+        watch_merges_as(&mut app, "waiting", of("a/b"));
+        assert_eq!(watched(&app), 1);
+        watch_merges_as(&mut app, "tasks", BTreeSet::new());
+        watch_merges_as(&mut app, "waiting", BTreeSet::new());
+        assert_eq!(watched(&app), 0);
     }
 
     #[test]
