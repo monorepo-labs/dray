@@ -35,42 +35,20 @@ pub use sides::{Counts, ReadRange, Sides, count_changes, count_unified_changes, 
 pub use themes::{CODE_THEME_KEY, CODE_THEMES, CodeTheme, Pair, code_theme_pair, stored_code_theme};
 
 use rune::Color;
-use rune_kit_core::syntax::{Syntax, SyntaxTheme};
+use rune_kit_core::syntax::SyntaxTheme;
 use ui_theme::Theme;
 
-/// What each kind of token is painted: `@pierre/theme`'s light and dark, by the
-/// TextMate scope each kind stands for. Only the default pair; see the picker.
-const PIERRE: [(Syntax, u32, u32); 17] = [
-    (Syntax::Keyword, 0xd32a61, 0xff678d),
-    (Syntax::String, 0x199f43, 0x5ecc71),
-    (Syntax::Number, 0x1ca1c7, 0x68cdf2),
-    (Syntax::Comment, 0x737373, 0x737373),
-    (Syntax::Type, 0xa631be, 0xd568ea),
-    (Syntax::Function, 0x693acf, 0x9d6afb),
-    (Syntax::Property, 0xd47628, 0xffa359),
-    (Syntax::Punctuation, 0x636363, 0x636363),
-    (Syntax::Inserted, 0x199f43, 0x5ecc71),
-    (Syntax::Deleted, 0xd32a61, 0xff678d),
-    (Syntax::Parameter, 0x636363, 0xa3a3a3),
-    (Syntax::Heading, 0xd5512f, 0xff855e),
-    (Syntax::Link, 0x693acf, 0x9d6afb),
-    (Syntax::Operator, 0x636363, 0x636363),
-    (Syntax::Regex, 0x17a5af, 0x64d1db),
-    (Syntax::Attribute, 0x18a46c, 0x60d199),
-    (Syntax::Variable, 0xd47628, 0xffa359),
-];
-
-/// The colours code is drawn in under `look`.
+/// The colours of Rune's own highlighter under `look`, for code this crate does not draw.
 pub fn syntax(look: &Theme) -> SyntaxTheme {
-    let pick = |light, dark| Color::srgb(if look.dark { dark } else { light });
-    PIERRE
-        .iter()
-        .fold(SyntaxTheme::neutral(look.dark), |t, (kind, light, dark)| {
-            t.with(*kind, pick(*light, *dark))
-        })
+    CodeLook::new(look, None).syntax()
 }
 
-/// Code no token colours.
+/// Code no token colours, under `look`.
 pub fn plain(look: &Theme) -> Color {
-    CodeLook::new(look, None).fg
+    CodeLook::new(look, None).plain()
+}
+
+/// What code sits on under `look`: the code theme's own ground, not the app's.
+pub fn ground(look: &Theme) -> Color {
+    CodeLook::new(look, None).ground()
 }

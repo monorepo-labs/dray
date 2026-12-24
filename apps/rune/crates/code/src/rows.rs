@@ -31,6 +31,8 @@ pub struct Opened {
     folds: BTreeMap<usize, (usize, usize)>,
     old: BTreeSet<usize>,
     new: BTreeSet<usize>,
+    /// The text those lines are of.
+    of: u64,
 }
 
 impl Opened {
@@ -38,7 +40,7 @@ impl Opened {
     pub fn press(&mut self, press: Press) {
         match press {
             Press::Fold(index, way) => self.open(index, way),
-            Press::Line(line) => self.show_line(line),
+            Press::Line(line, of) => self.show_line(line, of),
         }
     }
 
@@ -55,7 +57,13 @@ impl Opened {
     }
 
     /// Shows a line past the length lines are cut at whole, on each side it stands on.
-    pub(crate) fn show_line(&mut self, line: Line) {
+    /// `of` names the text; those of another are forgotten.
+    pub(crate) fn show_line(&mut self, line: Line, of: u64) {
+        if self.of != of {
+            self.old.clear();
+            self.new.clear();
+            self.of = of;
+        }
         self.old.extend(line.old);
         self.new.extend(line.new);
     }
@@ -67,12 +75,13 @@ impl Opened {
         hash.finish()
     }
 
-    /// Whether `line` was asked for whole.
-    pub(crate) fn shows(&self, line: Line) -> bool {
-        match line.kind {
-            Kind::Removed => line.old.is_some_and(|at| self.old.contains(&at)),
-            _ => line.new.is_some_and(|at| self.new.contains(&at)),
-        }
+    /// Whether `line` of that text was asked for whole.
+    pub(crate) fn shows(&self, line: Line, of: u64) -> bool {
+        self.of == of
+            && match line.kind {
+                Kind::Removed => line.old.is_some_and(|at| self.old.contains(&at)),
+                _ => line.new.is_some_and(|at| self.new.contains(&at)),
+            }
     }
 
     /// Lines shown at each end of a fold of `range`.
@@ -290,5 +299,58 @@ impl Rows {
         let new = if kind == Kind::Same { kind } else { Kind::Added };
         self.rows
             .push(Row::Two(side(hunk.old_open, kind), side(hunk.new_open, new)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each row as `old|new`, or one cell: a line's number, `/` for a blank, `!` for no newline.
+    fn drawn(old: &str, new: &str, split: bool) -> String {
+        let cell = |cell: Cell| match cell {
+            Cell::Line(line) => line.new.or(line.old).map_or(String::new(), |at| (at + 1).to_string()),
+            Cell::Blank(over) => "/".repeat(over + 1),
+            Cell::Open(_) => "!".into(),
+        };
+        let rows = rows(&FileDiff::new(Some(old), new), split, &Opened::default());
+        let spelled = rows.into_iter().map(|row| match row {
+            Row::Fold(_) => "~".into(),
+            Row::One(one) => cell(one),
+            Row::Two(old, new) => format!("{}|{}", cell(old), cell(new)),
+        });
+        spelled.collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn a_missing_newline_has_a_row_and_blanks_fill_the_other_side() {
+        assert_eq!(drawn("a\nb", "a\nb\n", false), "1 2 ! 2");
+        assert_eq!(drawn("a\nb", "a\nb\n", true), "1|1 2|2 !|/");
+        assert_eq!(drawn("a\nb\n", "a\nc", false), "1 2 2 !");
+        assert_eq!(drawn("a\nb\n", "a\nc", true), "1|1 2|2 /|!");
+        assert_eq!(drawn("a\nz", "b\nz", false), "1 1 2 !");
+        assert_eq!(drawn("a\nz", "b\nz", true), "1|1 2|2 !|!");
+        assert_eq!(drawn("a\n", "a\nb\nc\n", true), "1|1 /|2 //|3");
+        assert_eq!(drawn("a\nb\nc\n", "a\n", true), "1|1 2|/ 3|//");
+    }
+
+    #[test]
+    fn a_line_shown_whole_is_cut_again_once_the_text_changes() {
+        let line = |at| Line {
+            kind: Kind::Added,
+            old: None,
+            new: Some(at),
+            partner: None,
+        };
+        let mut opened = Opened::default();
+        opened.press(Press::Fold(0, Way::Up));
+        let folds = opened.folds.clone();
+        opened.press(Press::Line(line(3), 1));
+        opened.press(Press::Line(line(4), 1));
+        assert!(opened.shows(line(3), 1) && opened.shows(line(4), 1));
+        assert!(!opened.shows(line(3), 2));
+        opened.press(Press::Line(line(5), 2));
+        assert!(opened.shows(line(5), 2) && !opened.shows(line(3), 2));
+        assert_eq!(opened.folds, folds, "folds stay as the reader left them");
     }
 }

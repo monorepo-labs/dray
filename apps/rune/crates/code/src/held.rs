@@ -1,8 +1,8 @@
 //! Work done on a text once and kept: its lines, its diff and its colours.
 //!
 //! A short text is worked out where it is asked for, so it is drawn whole on
-//! its first frame. A long one goes to a worker (`DiffWorkerPool`), and whoever
-//! asked draws a stand-in until [`version`] moves.
+//! its first frame. A long one is laid out there and coloured by a worker
+//! (`DiffWorkerPool`): whoever asked draws it plain until [`version`] moves.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -12,7 +12,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
-use crate::highlight::{Paint, of_file, tagged};
+use rune_highlights::Lang;
+
+use crate::highlight::{MAX_LINES, Paint, of_file, tagged};
 use crate::hunks::{FileDiff, Text};
 use crate::rows::{Cell, Kind, Opened, Row, rows};
 use crate::sides::{ReadRange, Sides};
@@ -21,7 +23,7 @@ use crate::words::marks;
 /// Longer than this goes to a worker. A millisecond or so in a release build.
 const AT_ONCE: usize = 16 * 1024;
 /// How much of each kind is kept, oldest out first.
-const KEPT_BYTES: usize = 48 << 20;
+const KEPT_BYTES: usize = 16 << 20;
 /// Highlighted fences kept (`MAX_HIGHLIGHTS`).
 const KEPT_FENCES: usize = 500;
 const WORKERS: usize = 2;
@@ -46,12 +48,19 @@ impl Key {
         }
     }
 
+    /// Names a diff.
     pub fn sides(sides: &Sides) -> Key {
         Key::new(&sides.path, sides.old.as_deref(), &sides.new)
     }
 
+    /// Names a read.
     pub fn range(range: &ReadRange) -> Key {
         Key::new(&range.path, None, &range.text)
+    }
+
+    /// Names the content alone.
+    pub fn content(&self) -> u64 {
+        self.hash
     }
 
     fn size(&self) -> usize {
@@ -61,32 +70,34 @@ impl Key {
 
 type Marks = Vec<Range<usize>>;
 
+/// Something drawn at once in the theme's plain text, then in its colours.
+trait Work: Send + Sync + 'static {
+    fn coloured(&self) -> Self;
+}
+
 /// A diff ready to draw.
 #[derive(Debug)]
 pub(crate) struct Edit {
-    pub diff: FileDiff,
+    pub diff: Arc<FileDiff>,
+    lang: Option<Lang>,
     pub old: Paint,
     pub new: Paint,
     /// The changed words of each pair of lines, by the new one.
     words: HashMap<usize, (Marks, Marks)>,
+    /// Whether the colours and the words are in.
+    pub coloured: bool,
 }
 
 impl Edit {
-    pub fn new(sides: &Sides) -> Edit {
-        let lang = of_file(&sides.path);
-        let diff = FileDiff::new(sides.old.as_deref(), &sides.new);
-        let mut words = HashMap::new();
-        for row in rows(&diff, false, &Opened::default()) {
-            let Row::One(Cell::Line(line)) = row else { continue };
-            if let (Kind::Added, Some(new), Some(old)) = (line.kind, line.new, line.partner) {
-                words.insert(new, marks(diff.old.line(old).1, diff.new.line(new).1));
-            }
-        }
+    /// The lines and folds of `sides`, with no colours yet.
+    pub fn plain(sides: &Sides) -> Edit {
         Edit {
-            old: Paint::new(lang, &diff.old.text),
-            new: Paint::new(lang, &diff.new.text),
-            diff,
-            words,
+            diff: Arc::new(FileDiff::new(sides.old.as_deref(), &sides.new)),
+            lang: of_file(&sides.path),
+            old: Paint::default(),
+            new: Paint::default(),
+            words: HashMap::new(),
+            coloured: false,
         }
     }
 
@@ -96,11 +107,67 @@ impl Edit {
     }
 }
 
+impl Work for Edit {
+    fn coloured(&self) -> Edit {
+        let diff = &self.diff;
+        let mut words = HashMap::new();
+        for row in rows(diff, false, &Opened::default()) {
+            let Row::One(Cell::Line(line)) = row else { continue };
+            if let (Kind::Added, Some(new), Some(old)) = (line.kind, line.new, line.partner) {
+                words.insert(new, marks(diff.old.line(old).1, diff.new.line(new).1));
+            }
+        }
+        let lang = self.lang.filter(|_| diff.total_lines() <= MAX_LINES);
+        Edit {
+            old: Paint::of_file(lang, &diff.old.text),
+            new: Paint::of_file(lang, &diff.new.text),
+            diff: diff.clone(),
+            lang,
+            words,
+            coloured: true,
+        }
+    }
+}
+
 /// A text ready to draw.
 #[derive(Debug)]
 pub(crate) struct Code {
-    pub text: Text,
+    pub text: Arc<Text>,
+    lang: Option<Lang>,
+    /// A fence has none of a file's limits.
+    fence: bool,
     pub paint: Paint,
+    /// Whether the colours are in.
+    pub coloured: bool,
+}
+
+impl Code {
+    fn plain(text: &str, lang: Option<Lang>, fence: bool) -> Code {
+        Code {
+            text: Arc::new(Text::new(text)),
+            lang,
+            fence,
+            paint: Paint::default(),
+            coloured: false,
+        }
+    }
+}
+
+impl Work for Code {
+    fn coloured(&self) -> Code {
+        let paint = if self.fence {
+            Paint::new(self.lang, &self.text.text)
+        } else {
+            let lang = self.lang.filter(|_| self.text.len() <= MAX_LINES);
+            Paint::of_file(lang, &self.text.text)
+        };
+        Code {
+            text: self.text.clone(),
+            paint,
+            coloured: true,
+            ..*self
+        }
+    }
 }
 
 struct Shelf<T> {
@@ -108,8 +175,9 @@ struct Shelf<T> {
 }
 
 struct Slot<T> {
-    /// `None` while a worker has it.
-    ready: Option<Arc<T>>,
+    value: Arc<T>,
+    /// A worker has it.
+    busy: bool,
     used: u64,
 }
 
@@ -132,34 +200,22 @@ pub fn on_ready(wake: impl Fn() + Send + Sync + 'static) {
     let _ = WAKE.set(Box::new(wake));
 }
 
-pub(crate) fn edit(sides: &Sides) -> Option<Arc<Edit>> {
-    EDITS.get(Key::sides(sides), KEPT_BYTES, usize::MAX, || {
-        let sides = sides.clone();
-        move || Edit::new(&sides)
-    })
+pub(crate) fn edit(sides: &Sides) -> Arc<Edit> {
+    EDITS.get(Key::sides(sides), usize::MAX, || Edit::plain(sides))
 }
 
-pub(crate) fn code(range: &ReadRange) -> Option<Arc<Code>> {
-    CODES.get(Key::range(range), KEPT_BYTES, usize::MAX, || {
-        let range = range.clone();
-        move || Code::new(Text::new(&range.text), of_file(&range.path))
+pub(crate) fn code(range: &ReadRange) -> Arc<Code> {
+    CODES.get(Key::range(range), usize::MAX, || {
+        Code::plain(&range.text, of_file(&range.path), false)
     })
 }
 
 /// A Markdown fence. `tag` is its info string, a language and not a file name.
-pub(crate) fn fence(tag: &str, code: &str) -> Option<Arc<Code>> {
+pub(crate) fn fence(tag: &str, code: &str) -> Arc<Code> {
     let tag = tag.trim().to_lowercase();
-    FENCES.get(Key::new(&tag, None, code), KEPT_BYTES, KEPT_FENCES, || {
-        let (tag, code) = (tag.clone(), code.to_string());
-        move || Code::new(Text::new(&code), tagged(&tag))
+    FENCES.get(Key::new(&tag, None, code), KEPT_FENCES, || {
+        Code::plain(code, tagged(&tag), true)
     })
-}
-
-impl Code {
-    fn new(text: Text, lang: Option<rune_highlights::Lang>) -> Code {
-        let paint = Paint::new(lang, &text.text);
-        Code { text, paint }
-    }
 }
 
 impl<T> Default for Shelf<T> {
@@ -168,33 +224,34 @@ impl<T> Default for Shelf<T> {
     }
 }
 
-impl<T: Send + Sync + 'static> Shelf<T> {
-    fn get<J: FnOnce() -> T + Send + 'static>(
-        &'static self,
-        key: Key,
-        bytes: usize,
-        count: usize,
-        job: impl FnOnce() -> J,
-    ) -> Option<Arc<T>> {
+impl<T: Work> Shelf<T> {
+    fn get(&'static self, key: Key, count: usize, plain: impl FnOnce() -> T) -> Arc<T> {
         let used = CLOCK.fetch_add(1, Ordering::Relaxed);
         if let Some(slot) = self.lock().get_mut(&key) {
             slot.used = used;
-            return slot.ready.clone();
+            return slot.value.clone();
         }
-        let job = job();
+        let plain = plain();
         if key.size() <= AT_ONCE {
-            let ready = Arc::new(job());
-            self.keep(key, Some(ready.clone()), used, bytes, count);
-            return Some(ready);
+            let value = Arc::new(plain.coloured());
+            self.keep(key, value.clone(), false, used, count);
+            return value;
         }
-        self.keep(key.clone(), None, used, bytes, count);
+        let plain = Arc::new(plain);
+        self.keep(key.clone(), plain.clone(), true, used, count);
+        let work = plain.clone();
         let sent = JOBS.send(Box::new(move || {
-            // A text that cannot be worked out is dropped, and drawn plain for good.
-            let Ok(done) = catch_unwind(AssertUnwindSafe(job)) else {
-                return;
-            };
+            // A text that cannot be coloured stays plain.
+            let done = catch_unwind(AssertUnwindSafe(|| work.coloured()));
+            let landed = done.is_ok();
             if let Some(slot) = self.lock().get_mut(&key) {
-                slot.ready = Some(Arc::new(done));
+                slot.busy = false;
+                if let Ok(done) = done {
+                    slot.value = Arc::new(done);
+                }
+            }
+            if !landed {
+                return;
             }
             LANDED.fetch_add(1, Ordering::Release);
             if let Some(wake) = WAKE.get() {
@@ -204,13 +261,13 @@ impl<T: Send + Sync + 'static> Shelf<T> {
         if sent.is_err() {
             log::error!("the code workers are gone");
         }
-        None
+        plain
     }
 
-    fn keep(&self, key: Key, ready: Option<Arc<T>>, used: u64, bytes: usize, count: usize) {
+    fn keep(&self, key: Key, value: Arc<T>, busy: bool, used: u64, count: usize) {
         let mut held = self.lock();
-        make_room(&mut held, bytes.saturating_sub(key.size()), count);
-        held.insert(key, Slot { ready, used });
+        make_room(&mut held, KEPT_BYTES.saturating_sub(key.size()), count);
+        held.insert(key, Slot { value, busy, used });
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Key, Slot<T>>> {
@@ -222,8 +279,8 @@ impl<T: Send + Sync + 'static> Shelf<T> {
 fn make_room<T>(held: &mut HashMap<Key, Slot<T>>, bytes: usize, count: usize) {
     let mut total: usize = held.keys().map(Key::size).sum();
     while total > bytes || held.len() >= count {
-        let ready = held.iter().filter(|(_, slot)| slot.ready.is_some());
-        let Some(oldest) = ready.min_by_key(|(_, slot)| slot.used).map(|(key, _)| key.clone()) else {
+        let idle = held.iter().filter(|(_, slot)| !slot.busy);
+        let Some(oldest) = idle.min_by_key(|(_, slot)| slot.used).map(|(key, _)| key.clone()) else {
             return;
         };
         total -= oldest.size();
@@ -279,7 +336,7 @@ mod tests {
     }
 
     #[test]
-    fn a_long_text_lands_later() {
+    fn a_long_texts_colours_land_later() {
         let long = "let a = 1;\n".repeat(AT_ONCE / 8);
         let range = ReadRange {
             path: "long.rs".into(),
@@ -287,11 +344,14 @@ mod tests {
             start_line: 1,
         };
         let before = version();
-        assert!(code(&range).is_none());
+        let plain = code(&range);
+        assert!(!plain.coloured);
+        assert_eq!(plain.text.len(), AT_ONCE / 8, "its lines are there at once");
         for _ in 0..1000 {
-            if let Some(code) = code(&range) {
+            let code = code(&range);
+            if code.coloured {
                 assert!(version() > before);
-                assert_eq!(code.text.len(), AT_ONCE / 8);
+                assert!(code.paint.on(0..11).count() > 0);
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -302,7 +362,8 @@ mod tests {
     #[test]
     fn the_longest_unused_goes_first() {
         let slot = |used| Slot {
-            ready: Some(Arc::new(())),
+            value: Arc::new(()),
+            busy: false,
             used,
         };
         let key = |n: usize| Key::new(&n.to_string(), None, "x");

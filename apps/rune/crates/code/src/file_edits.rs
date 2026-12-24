@@ -4,9 +4,9 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use rune::{Anim, Color, CubicBezier, Cursor, Curve, Easing, El, TextStyle, Tx, col, icon, row, text};
+use rune::{Color, Cursor, El, TextStyle, Tx, col, icon, row, text};
 use ui_icons::lucide;
-use ui_theme::{Theme, fade, radius, type_};
+use ui_theme::{Theme, fade, motion, radius, type_};
 
 /// One file a patch touched.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,8 +37,6 @@ impl EditsOpen {
     }
 }
 
-/// Tailwind's own curve.
-const EASE: Easing = Easing::CubicBezier(CubicBezier::new(0.4, 0.0, 0.2, 1.0));
 /// `text-tool` in the mono face.
 const TOOL: TextStyle = type_::TOOL.mono();
 
@@ -127,24 +125,25 @@ fn named<S: 'static>(look: &Theme, edit: &FileEdit, open: &EditsOpen, toggle: On
         .min_w(0.0)
         .truncate()
         .help(edit.path.clone());
-    let eased = Anim::from(Curve::tween(0.15, EASE));
-    let chevron = body.map(|_| {
-        icon(&lucide::CHEVRON_RIGHT, 12.0)
-            .key("chevron")
-            .shrink_by(0.0)
-            .color(look.c.muted_foreground)
-            .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 })
-            .rotate_motion(eased)
-            .group_opacity(if open { 1.0 } else { 0.0 }, 1.0)
-            .group_motion(eased, eased)
-    });
+    let chevron = icon(&lucide::CHEVRON_RIGHT, 12.0)
+        .key("chevron")
+        .shrink_by(0.0)
+        .color(look.c.muted_foreground)
+        .rotate(if open { std::f32::consts::FRAC_PI_2 } else { 0.0 })
+        .rotate_motion(motion::TRANSITION)
+        .group_motion(motion::TRANSITION, motion::TRANSITION);
+    // One with nothing to open keeps the room, so paths are cut at one place.
+    let chevron = match body {
+        None => chevron.opacity(0.0),
+        Some(_) => chevron.group_opacity(if open { 1.0 } else { 0.0 }, 1.0),
+    };
     let button = row()
         .key("button")
         .w_full()
         .gap(8.0)
         .items_center()
         .child(name)
-        .children(chevron);
+        .child(chevron);
     let button = match body {
         None => button.disabled(true),
         Some(_) => {

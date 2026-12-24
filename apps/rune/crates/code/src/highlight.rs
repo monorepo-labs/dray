@@ -9,9 +9,10 @@ use std::sync::LazyLock;
 use rune::{Color, Span};
 use rune_highlights::{Highlighter, Lang, Token};
 
-/// Longer text is left plain, as is a longer line (`tokenizeMaxLength` and
-/// `tokenizeMaxLineLength`), counted as JavaScript counts.
-const MAX_TEXT: usize = 100_000;
+/// A file of more lines is left plain (`tokenizeMaxLength`, which counts lines).
+pub(crate) const MAX_LINES: usize = 100_000;
+/// A line this long is left plain, and a longer one is cut
+/// (`tokenizeMaxLineLength`), counted as JavaScript counts.
 pub(crate) const MAX_LINE: usize = 1000;
 /// A rule beats a plainer one by more than this.
 const MARGIN: u16 = 4;
@@ -19,6 +20,13 @@ const MARGIN: u16 = 4;
 const INKS: usize = 23;
 
 static TABLE: LazyLock<Table> = LazyLock::new(|| Table::read(include_str!("colours.txt")));
+static KINDS: LazyLock<HashMap<&'static str, Vec<Option<Color>>>> = LazyLock::new(|| {
+    let row = |line: &'static str| {
+        let mut cells = line.split(' ');
+        Some((cells.next()?, cells.map(hex).collect()))
+    };
+    include_str!("kinds.txt").lines().filter_map(row).collect()
+});
 static LANGUAGES: LazyLock<Languages> = LazyLock::new(|| Languages::read(include_str!("languages.txt")));
 
 /// One Shiki theme's own colours, for what stands round the code.
@@ -35,17 +43,25 @@ pub(crate) struct Chrome {
 pub(crate) struct ThemeAt(u8);
 
 impl ThemeAt {
+    /// The theme Shiki calls `name`.
     pub fn named(name: &str) -> Option<ThemeAt> {
         let at = TABLE.themes.iter().position(|(theme, _)| *theme == name)?;
         Some(ThemeAt(at as u8))
     }
 
+    /// Its colours round the code.
     pub fn chrome(self) -> Chrome {
         TABLE.themes[self.0 as usize].1
     }
 
+    /// Its place in the table.
     pub fn index(self) -> usize {
         self.0 as usize
+    }
+
+    /// One of Rune's own kinds of token, or `None` for the theme's text.
+    pub fn kind(self, name: &str) -> Option<Color> {
+        *KINDS.get(name)?.get(self.index())?
     }
 
     /// `run` painted as `ink` is here.
@@ -89,11 +105,16 @@ pub(crate) struct Ink(u16);
 pub(crate) struct Paint(Vec<(Range<u32>, Ink)>);
 
 impl Paint {
+    /// Colours a file's text, its longest lines left plain.
+    pub fn of_file(lang: Option<Lang>, code: &str) -> Paint {
+        let mut paint = Paint::new(lang, code);
+        paint.skip_long_lines(code);
+        paint
+    }
+
     /// Colours `code`, or nothing where the language is not one we know.
     pub fn new(lang: Option<Lang>, code: &str) -> Paint {
-        let Some(lang) = lang.filter(|_| code.encode_utf16().count() <= MAX_TEXT) else {
-            return Paint::default();
-        };
+        let Some(lang) = lang else { return Paint::default() };
         thread_local!(static HIGHLIGHTER: std::cell::RefCell<Highlighter> = Highlighter::new().into());
         let tokens = HIGHLIGHTER.with_borrow_mut(|h| h.highlight(lang, code));
         let list = pieces(code, &tokens);
@@ -109,9 +130,7 @@ impl Paint {
                 _ => out.push((start..end, ink)),
             }
         }
-        let mut paint = Paint(out);
-        paint.skip_long_lines(code);
-        paint
+        Paint(out)
     }
 
     /// The coloured parts of `line`, counted from its start.
@@ -131,7 +150,7 @@ impl Paint {
         for line in code.split_inclusive('\n') {
             let range = at..at + line.len();
             at = range.end;
-            if line.len() <= MAX_LINE || line.trim_end_matches(['\n', '\r']).encode_utf16().count() <= MAX_LINE {
+            if line.len() < MAX_LINE || line.trim_end_matches(['\n', '\r']).encode_utf16().count() < MAX_LINE {
                 continue;
             }
             self.0
@@ -501,14 +520,16 @@ mod tests {
     }
 
     #[test]
-    fn long_text_and_long_lines_stay_plain() {
+    fn a_files_long_lines_stay_plain_and_a_fences_do_not() {
         let rust = tagged("rust");
-        let long = format!("let a = \"{}\";\nlet b = 1;\n", "x".repeat(MAX_LINE));
-        let paint = Paint::new(rust, &long);
-        let first = long.find('\n').unwrap();
-        assert_eq!(paint.on(0..first).count(), 0);
-        assert!(paint.on(first + 1..long.len()).count() > 0);
-        assert_eq!(Paint::new(rust, &"let a = 1;\n".repeat(10_000)), Paint::default());
+        let line = |len: usize| format!("let a = \"{}\";", "x".repeat(len - 11));
+        for (len, plain) in [(MAX_LINE - 1, false), (MAX_LINE, true)] {
+            let long = line(len) + "\nlet b = 1;\n";
+            let paint = Paint::of_file(rust, &long);
+            assert_eq!(paint.on(0..len).count() == 0, plain, "{len}");
+            assert!(paint.on(len + 1..long.len()).count() > 0);
+            assert!(Paint::new(rust, &long).on(0..len).count() > 0);
+        }
     }
 
     #[test]

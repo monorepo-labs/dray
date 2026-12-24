@@ -46,7 +46,6 @@ fn main() {
             app.stage((752.0, 460.0), codex);
         }),
         ("themes", |app| app.stage((1180.0, 1150.0), themes)),
-        ("stand-ins", |app| app.stage((752.0, 860.0), stand_ins)),
     ]);
 }
 
@@ -179,27 +178,4 @@ fn themes(app: &App) -> El {
             .children(themes.iter().map(cell))
     });
     page(app).children(rows)
-}
-
-/// What a long file shows while a worker has it.
-fn stand_ins(app: &App) -> El {
-    let many = |from: usize, n: usize| (from..from + n).map(|n| format!("line {n};\n")).collect::<String>();
-    let sides = Sides {
-        path: format!("stand-in-{}.ts", app.look().version()),
-        old: Some(many(0, 8)),
-        new: many(4, 3000),
-    };
-    let range = ReadRange {
-        path: format!("stand-in-{}.rs", app.look().version()),
-        text: many(0, 3000),
-        start_line: 9,
-    };
-    let look = look(app);
-    page(app)
-        .child(
-            diff_view("diff", &look, &sides, &Opened::default())
-                .on_press(press)
-                .build(),
-        )
-        .child(code_view("read", &look, &range, &Opened::default(), press))
 }

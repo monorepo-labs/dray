@@ -22,6 +22,7 @@ pub struct Text {
 }
 
 impl Text {
+    /// `text`, cut after each newline.
     pub fn new(text: &str) -> Text {
         let mut lines = Vec::new();
         let mut start = 0;
@@ -38,10 +39,12 @@ impl Text {
         }
     }
 
+    /// How many lines it has.
     pub fn len(&self) -> usize {
         self.lines.len()
     }
 
+    /// Whether it has no line.
     pub fn is_empty(&self) -> bool {
         self.lines.is_empty()
     }
@@ -132,6 +135,7 @@ impl FileDiff {
         }
     }
 
+    /// Lines added and removed.
     pub fn counts(&self) -> Counts {
         self.hunks.iter().fold(Counts::default(), |c, h| Counts {
             added: c.added + h.added,

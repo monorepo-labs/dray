@@ -30,8 +30,9 @@ const ELLIPSIS: Icon = Icon::svg(
 pub enum Press {
     /// A fold's arrow or its words, by the fold's index.
     Fold(usize, Way),
-    /// The button at the end of a line too long to draw whole.
-    Line(Line),
+    /// The button at the end of a line too long to draw whole, and which text
+    /// that is: once it changes, its lines are cut again.
+    Line(Line, u64),
 }
 
 pub(crate) type OnPress<S> = Rc<dyn Fn(&mut S, Press, &mut Tx)>;
@@ -58,6 +59,8 @@ pub(crate) struct Lines<'a, S> {
     /// Background between the numbers and the code.
     pub rule: f32,
     pub press: Option<OnPress<S>>,
+    /// The text drawn, by its content.
+    pub of: u64,
 }
 
 /// One line to draw.
@@ -82,6 +85,7 @@ impl CodeLine<'_> {
 }
 
 impl<S: 'static> Lines<'_, S> {
+    /// How wide the number column is.
     pub fn gutter_width(&self) -> f32 {
         (self.digits as f32 + 3.0) * self.ch + self.rule
     }
@@ -269,6 +273,7 @@ impl<S: 'static> Lines<'_, S> {
 
     /// `data-expand-line`: shows the rest of a line cut at [`MAX_LINE`].
     fn show_whole(&self, line: Line, press: OnPress<S>) -> El {
+        let of = self.of;
         let button = row()
             .key("whole")
             .size(1.1 * self.font.line_height, 0.6 * self.font.line_height)
@@ -281,7 +286,7 @@ impl<S: 'static> Lines<'_, S> {
             .hover_group()
             .hover_motion(Anim::INSTANT, Anim::INSTANT)
             .group_opacity(0.75, 1.0)
-            .on_press(move |s: &mut S, tx: &mut Tx| press(s, Press::Line(line), tx))
+            .on_press(move |s: &mut S, tx: &mut Tx| press(s, Press::Line(line, of), tx))
             .child(icon(&ELLIPSIS, 0.5 * self.font.line_height).color(self.look.bg));
         row().center().child(button)
     }
@@ -300,7 +305,11 @@ fn cut(line: &str) -> &str {
     end.map_or(line, |(at, _)| &line[..at])
 }
 
-/// A line with room after each tab, since text draws one as a single blank.
+/// Characters text breaks a line at and a browser does not.
+const BREAKS: [char; 3] = ['\r', '\u{2028}', '\u{2029}'];
+
+/// A line with room after each tab, since text draws one as a single blank, and
+/// with its stray [`BREAKS`] made blanks of the same length.
 struct Tabs<'a> {
     text: Cow<'a, str>,
     /// Drawn, never copied.
@@ -309,7 +318,7 @@ struct Tabs<'a> {
 
 impl Tabs<'_> {
     fn of(line: &str) -> Tabs<'_> {
-        if !line.contains('\t') {
+        if !line.contains('\t') && !line.contains(BREAKS) {
             return Tabs {
                 text: line.into(),
                 pads: Vec::new(),
@@ -317,7 +326,11 @@ impl Tabs<'_> {
         }
         let (mut text, mut pads, mut column) = (String::with_capacity(line.len() * 2), Vec::new(), 0);
         for c in line.chars() {
-            text.push(c);
+            text.push(match c {
+                '\r' => ' ',
+                '\u{2028}' | '\u{2029}' => '\u{200b}',
+                c => c,
+            });
             column += 1;
             if c == '\t' {
                 let start = text.len();
@@ -415,6 +428,14 @@ mod tests {
         assert_eq!(tabs.moved(1..2), 2..3);
         assert_eq!(tabs.moved(3..6), 4..8);
         assert_eq!(Tabs::of("ab").text, "ab");
+    }
+
+    #[test]
+    fn a_stray_line_break_starts_no_line() {
+        let line = "a\rb\u{2028}c\u{2029}\r";
+        let drawn = Tabs::of(line).text;
+        assert_eq!(drawn, "a b\u{200b}c\u{200b} ");
+        assert_eq!(drawn.len(), line.len(), "its colours keep their places");
     }
 
     #[test]

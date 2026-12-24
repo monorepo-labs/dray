@@ -3,8 +3,7 @@
 
 use std::rc::Rc;
 
-use rune::{El, ScrollSpec, Tx, col, memo, text};
-use ui_theme::type_;
+use rune::{El, ScrollSpec, Tx, col, memo};
 
 use crate::held::{self, Code, Key};
 use crate::lines::{CodeLine, Lines, OnPress, Press, ch, digits, frame, grouped};
@@ -29,25 +28,27 @@ pub fn code_view<S: 'static>(
         .key(key.clone())
         .max_h(TALLEST)
         .scroll(ScrollSpec::default());
-    let Some(code) = held::code(range) else {
-        let plain = text(range.text.clone())
-            .font(type_::CODE)
-            .w_full()
-            .wrap_anywhere()
-            .selectable(true);
-        return scrolled.child(col().w_full().px(10.0).py(8.0).child(plain));
-    };
+    let code = held::code(range);
+    let named = Key::range(range);
+    let of = named.content();
     let version = (
-        (Key::range(range), range.start_line, opened.version()),
+        (named, code.coloured, range.start_line, opened.version()),
         (look.version(), rune::text::font_epoch()),
     );
     let press: OnPress<S> = Rc::new(press);
     scrolled.fill(look.bg).child(memo(format!("{key}-lines"), version, || {
-        lines(look, range, opened, &code, press)
+        lines(look, range, opened, &code, of, press)
     }))
 }
 
-fn lines<S: 'static>(look: &CodeLook, range: &ReadRange, opened: &Opened, code: &Code, press: OnPress<S>) -> El {
+fn lines<S: 'static>(
+    look: &CodeLook,
+    range: &ReadRange,
+    opened: &Opened,
+    code: &Code,
+    of: u64,
+    press: OnPress<S>,
+) -> El {
     let count = code.text.len();
     let last = range.start_line.max(1) + count as i64 - 1;
     let lines = Lines {
@@ -58,6 +59,7 @@ fn lines<S: 'static>(look: &CodeLook, range: &ReadRange, opened: &Opened, code: 
         digits: digits(count).max(digits(last.max(1) as usize)),
         rule: 2.0,
         press: Some(press),
+        of,
     };
     let rows = (0..count).map(|at| {
         let line = Line {
@@ -73,7 +75,7 @@ fn lines<S: 'static>(look: &CodeLook, range: &ReadRange, opened: &Opened, code: 
             line,
             from: range.start_line.max(1),
             marks: &[],
-            whole: opened.shows(line),
+            whole: opened.shows(line, of),
         };
         lines.line(&line).key(at.to_string())
     });

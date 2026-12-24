@@ -28,7 +28,7 @@ impl FenceCode {
         }
     }
 
-    /// The coloured parts, for `rune::rich`. The rest is [`crate::plain`].
+    /// The coloured parts, for `rune::rich`. The rest is [`CodeLook::plain`].
     pub fn spans(&self, look: &CodeLook) -> Vec<Span> {
         let Some(code) = &self.code else { return Vec::new() };
         code.paint
@@ -41,7 +41,12 @@ impl FenceCode {
 /// Colours a finished fence; `tag` is its info string. A long one is plain
 /// until [`crate::version`] moves.
 pub fn highlight_fence(tag: &str, code: &str) -> FenceCode {
-    held::fence(tag, code).map(FenceCode::whole).unwrap_or_default()
+    let code = held::fence(tag, code);
+    if code.coloured {
+        FenceCode::whole(code)
+    } else {
+        FenceCode::default()
+    }
 }
 
 struct Settled {
@@ -73,7 +78,9 @@ impl Fences {
     /// arrives, then [`Fences::settle`] once [`Fences::due`].
     pub fn grew(&mut self, tag: &str, code: &str, now: f64) {
         let tag = tag.trim().to_lowercase();
-        let known = |held_tag: &str, held: &str| held_tag == tag && held.starts_with(code);
+        // A fence that ends inside another's line may read that line another way,
+        // so it waits for colours of its own.
+        let known = |held_tag: &str, held: &str| held_tag == tag && held.starts_with(code) && ends_a_line(held, code);
         if self.settled.iter().any(|s| known(&s.tag, &s.code.text.text))
             || self.pending.iter().any(|p| known(&p.tag, &p.code))
         {
@@ -108,10 +115,11 @@ impl Fences {
             if p.due > now {
                 return true;
             }
-            let Some(code) = held::fence(&p.tag, &p.code) else {
+            let code = held::fence(&p.tag, &p.code);
+            if !code.coloured {
                 p.due = now + SETTLE;
                 return true;
-            };
+            }
             settled.insert(
                 0,
                 Settled {
@@ -129,11 +137,18 @@ impl Fences {
     pub fn colours(&self, tag: &str, code: &str) -> FenceCode {
         let tag = tag.trim().to_lowercase();
         let mut of_tag = self.settled.iter().filter(|s| s.tag == tag);
-        if let Some(s) = of_tag.clone().find(|s| s.code.text.text.starts_with(code)) {
-            let ends_a_line = matches!(s.code.text.text.as_bytes().get(code.len()), None | Some(b'\n'));
+        let longer = of_tag.clone().filter(|s| s.code.text.text.starts_with(code));
+        let whole = longer.clone().find(|s| ends_a_line(&s.code.text.text, code));
+        if let Some(s) = whole {
             return FenceCode {
                 code: Some(s.code.clone()),
-                upto: if ends_a_line { code.len() } else { last_line(code) },
+                upto: code.len(),
+            };
+        }
+        if let Some(s) = longer.clone().next() {
+            return FenceCode {
+                code: Some(s.code.clone()),
+                upto: last_line(code),
             };
         }
         match of_tag.find(|s| code.starts_with(&s.code.text.text)) {
@@ -144,6 +159,11 @@ impl Fences {
             None => FenceCode::default(),
         }
     }
+}
+
+/// Whether `code`, which `longer` starts with, stops where a line of it does.
+fn ends_a_line(longer: &str, code: &str) -> bool {
+    matches!(longer.as_bytes().get(code.len()), None | Some(b'\n'))
 }
 
 /// Where the last line of `code` starts.
@@ -205,6 +225,18 @@ mod tests {
         assert_eq!(known(&fences, "npm i"), "npm i");
         assert_eq!(known(&fences, "npm i\nnpm run dev"), "npm i\nnpm run dev");
         assert_eq!(known(&fences, "npm i\nnpm"), "npm i\n", "part of a line is not one");
+    }
+
+    #[test]
+    fn a_fence_that_ends_inside_a_line_of_another_gets_its_own_colours() {
+        let mut fences = Fences::default();
+        fences.grew("ts", "a\nbc", 0.0);
+        fences.settle(0.2);
+        fences.grew("ts", "a\nb", 0.3);
+        assert_eq!(known(&fences, "a\nb"), "a\n");
+        assert!(fences.settle(0.5));
+        assert_eq!(known(&fences, "a\nb"), "a\nb");
+        assert_eq!(known(&fences, "a\nbc"), "a\nbc");
     }
 
     #[test]

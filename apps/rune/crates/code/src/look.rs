@@ -3,6 +3,7 @@
 
 use rune::text::TextHighlight;
 use rune::{Color, Family, TextStyle};
+use rune_kit_core::syntax::{Syntax, SyntaxTheme};
 use ui_theme::{Theme, type_};
 
 use crate::highlight::{Ink, ThemeAt};
@@ -24,6 +25,27 @@ pub(crate) const READ_FONT: TextStyle = TextStyle {
     line_height: 20.0,
     ..FONT
 };
+
+/// Rune's kinds by their names in `kinds.txt`.
+const KINDS: [(Syntax, &str); 17] = [
+    (Syntax::Keyword, "Keyword"),
+    (Syntax::String, "String"),
+    (Syntax::Number, "Number"),
+    (Syntax::Comment, "Comment"),
+    (Syntax::Type, "Type"),
+    (Syntax::Function, "Function"),
+    (Syntax::Property, "Property"),
+    (Syntax::Punctuation, "Punctuation"),
+    (Syntax::Inserted, "Inserted"),
+    (Syntax::Deleted, "Deleted"),
+    (Syntax::Parameter, "Parameter"),
+    (Syntax::Heading, "Heading"),
+    (Syntax::Link, "Link"),
+    (Syntax::Operator, "Operator"),
+    (Syntax::Regex, "Regex"),
+    (Syntax::Attribute, "Attribute"),
+    (Syntax::Variable, "Variable"),
+];
 
 /// What every code surface is drawn in: the app's look, and the code theme
 /// picked on top of it.
@@ -90,6 +112,23 @@ impl<'a> CodeLook<'a> {
     /// Changes with anything these colours come from: part of a `memo` version.
     pub fn version(&self) -> (u64, usize) {
         (self.app.version(), self.theme.index())
+    }
+
+    /// Code no token colours.
+    pub fn plain(&self) -> Color {
+        self.fg
+    }
+
+    /// What code sits on.
+    pub fn ground(&self) -> Color {
+        self.bg
+    }
+
+    /// The colours of Rune's own highlighter, for code this crate does not draw.
+    pub fn syntax(&self) -> SyntaxTheme {
+        KINDS.iter().fold(SyntaxTheme::neutral(self.app.dark), |all, kind| {
+            all.with(kind.0, self.theme.kind(kind.1).unwrap_or(self.fg))
+        })
     }
 
     pub(crate) fn paint(&self, run: std::ops::Range<usize>, ink: Ink) -> rune::Span {
@@ -164,6 +203,25 @@ fn from_lab([l, a, b]: [f32; 3]) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runes_own_colours_follow_the_code_theme() {
+        let app = Theme::new(ui_theme::Palette::Default, true, false);
+        let keyword = |stored| {
+            let theme = CodeLook::new(&app, stored).syntax();
+            theme.spans(&[(0..1, Syntax::Keyword.into())], 0)[0].color
+        };
+        assert_eq!(keyword(None), Some(Color::srgb(0xff678d)));
+        assert_eq!(keyword(Some("nord")), Some(Color::srgb(0x81a1c1)));
+        for theme in crate::CODE_THEMES {
+            let look = CodeLook::new(&app, Some(theme.id));
+            assert!(
+                KINDS.iter().any(|(_, name)| look.theme.kind(name).is_some()),
+                "{}",
+                theme.id
+            );
+        }
+    }
 
     /// Read off the React app in Chromium, in the default palette's dark mode.
     #[test]

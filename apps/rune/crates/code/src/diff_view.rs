@@ -2,8 +2,8 @@
 
 use std::rc::Rc;
 
-use rune::{Anim, Cursor, El, Icon, ScrollSource, Span, TextStyle, Tx, col, icon, memo, rich, row, text};
-use ui_theme::{radius, type_};
+use rune::{Anim, Cursor, El, Icon, ScrollSource, Span, TextStyle, Tx, col, icon, memo, rich, row};
+use ui_theme::radius;
 
 use crate::held::{self, Edit, Key};
 use crate::hunks::Change;
@@ -95,41 +95,19 @@ impl<S: 'static> DiffView<'_, S> {
         self
     }
 
-    /// The element, or the coloured lines alone while a long file is worked on.
+    /// The element. A long file is plain until [`crate::version`] moves.
     pub fn build(self) -> El {
-        let Some(edit) = held::edit(self.sides) else {
-            return self.stand_in();
-        };
+        let edit = held::edit(self.sides);
+        let key = Key::sides(self.sides);
+        let of = key.content();
         let version = (
-            (Key::sides(self.sides), self.opened.version()),
+            (key, edit.coloured, self.opened.version()),
             (self.look.version(), self.layout, rune::text::font_epoch()),
         );
-        memo(self.key.clone(), version, || self.draw(&edit))
+        memo(self.key.clone(), version, || self.draw(&edit, of))
     }
 
-    fn stand_in(&self) -> El {
-        let look = self.look.app;
-        let side = |sign: char, side: &str, ink| {
-            let lines = side
-                .split('\n')
-                .fold(String::new(), |all, line| all + "\n" + &sign.to_string() + line);
-            text(lines[1..].to_string())
-                .key(sign.to_string())
-                .font(type_::CODE)
-                .color(ink)
-                .nowrap()
-        };
-        let old = self.sides.old.as_deref().map(|old| side('-', old, look.c.destructive));
-        let new = side('+', &self.sides.new, look.c.accent_add);
-        let lines = col().px(10.0).py(8.0).items_start().children(old).child(new);
-        let stand_in = match self.layout {
-            Layout::Card => frame(self.look).max_h(384.0),
-            Layout::Pane { .. } => col().w_full().h_full().min_h(0.0),
-        };
-        stand_in.key(self.key.clone()).scroll_xy().child(lines)
-    }
-
-    fn draw(&self, edit: &Edit) -> El {
+    fn draw(&self, edit: &Edit, of: u64) -> El {
         let key = &self.key;
         let pane = self.layout != Layout::Card;
         let split = self.layout == Layout::Pane { split: true };
@@ -144,6 +122,7 @@ impl<S: 'static> DiffView<'_, S> {
                 digits: digits(edit.diff.total_lines()),
                 rule,
                 press: self.press.clone(),
+                of,
             },
             edit,
             opened: self.opened,
@@ -246,7 +225,7 @@ impl<S: 'static> Drawing<'_, S> {
                 (Kind::Removed, _, Some(new)) => edit.words(new).map_or(&[], |(old, _)| old),
                 _ => &[],
             },
-            whole: self.opened.shows(line),
+            whole: self.opened.shows(line, self.lines.of),
         }
     }
 
@@ -406,7 +385,7 @@ impl<S: 'static> Drawing<'_, S> {
             } else {
                 Vec::new()
             };
-            rich(count.clone(), spans).font(FOLD_FONT).color(look.number).nowrap()
+            rich(count.clone(), spans).font(FOLD_FONT).color(look.number).truncate()
         };
         let words = press(col().key("words").min_w(0.0), Way::Both)
             .child(drawn(false).key("count").group_opacity(1.0, 0.0))
