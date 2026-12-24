@@ -46,7 +46,7 @@ pub use dialog::{Dialog, in_dialog};
 pub use escape::cancels_window;
 pub use field::{FieldState, Input, input, input_box, spinner, switch, switch_disabled};
 pub use frame::{CONTROLS_TRAIL, tall_sheet};
-pub use keys::{Caps, digit_caps, fold, kbd, shortcut_keys};
+pub use keys::{Caps, digit_caps, fold, kbd, shortcut_keys, shortcut_keys_lit};
 pub use list::{
     Folds, ListGroup, divider, empty, fold_heading, group_header, group_header_marked, list_row, section_heading,
 };
