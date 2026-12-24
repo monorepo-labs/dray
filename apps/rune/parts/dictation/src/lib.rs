@@ -79,6 +79,10 @@ impl Part for Dictation {
         engine::audio::restore_other_audio();
     }
 
+    fn reloaded(&self, before: &mut App, app: &mut App) {
+        recorder::carry(before, app);
+    }
+
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         // A break covers the app too, and nobody would see the microphone open.
         if !ui_breaks::is_due(app) && pressed(app, Shortcut::Dictate, key, tx) {
