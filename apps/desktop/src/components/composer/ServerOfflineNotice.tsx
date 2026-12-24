@@ -30,6 +30,7 @@ export default function ServerOfflineNotice({ server }: { server: ServerInfo }) 
       </p>
       {!connecting && (
         <Button
+          type="button"
           variant="secondary"
           size="sm"
           className="shrink-0"

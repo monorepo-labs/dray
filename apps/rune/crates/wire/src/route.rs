@@ -249,6 +249,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "configure_island",
     "island_running",
     "set_app_selection",
+    "set_shown_chats",
     "idle_seconds",
     "machine_name",
     "island_done",

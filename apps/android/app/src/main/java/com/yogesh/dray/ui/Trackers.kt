@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -53,7 +52,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.nativeCanvas
@@ -417,10 +415,10 @@ private fun SignInForm(fields: List<TrackerField>, busy: Boolean, error: String?
         }) {
             RowGroup {
                 Box(Modifier.alpha(if (waits) 0.45f else 1f).fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
-                    BasicTextField(
+                    HoldField(
                         given[field.id].orEmpty(), { given[field.id] = it },
                         Modifier.fillMaxWidth().semantics { contentDescription = field.label }.then(if (i == 0) Modifier.focusRequester(focus) else Modifier),
-                        enabled = !busy && !waits, singleLine = true, textStyle = Dray.Font.body, cursorBrush = SolidColor(Dray.text),
+                        busy = busy, enabled = !waits, textStyle = Dray.Font.body,
                         // A password keyboard learns nothing, and no password manager offers to keep it.
                         visualTransformation = if (field.secret) PasswordVisualTransformation() else VisualTransformation.None,
                         keyboardOptions = KeyboardOptions(

@@ -145,4 +145,20 @@ describe("listen", () => {
     expect(heard).toEqual(["fresh"]);
     fresh();
   });
+
+  it("delivers a batch in order, past a listener that throws", async () => {
+    const failed = vi.fn();
+    vi.stubGlobal("reportError", failed);
+    const heard: unknown[] = [];
+    const off = await listen("doc_changed", ({ payload, server }) => {
+      if (payload === "bad") throw new Error("no");
+      heard.push([server, payload]);
+    });
+    const events = ["a", "bad", "b"].map((payload) => ({ server: "vps1", event: "doc_changed", payload }));
+    tauriListeners.get("server_events")?.({ payload: events });
+    expect(heard).toEqual([["vps1", "a"], ["vps1", "b"]]);
+    expect(failed).toHaveBeenCalledOnce();
+    off();
+    vi.unstubAllGlobals();
+  });
 });
