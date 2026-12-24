@@ -7,7 +7,7 @@ use dray_core::issues::{Issue, IssueRef, IssueTracker};
 use dray_core::models::{Effort, ModelId};
 use rune::{App as Host, El, KeyEvent, Tx};
 use serde_json::Value;
-use ui_store::TermTab;
+use ui_store::{Read, TermTab};
 use ui_turns::{Event, Item, Run, Transcript};
 use ui_wire::Reply;
 
@@ -147,6 +147,8 @@ pub enum Place<'a> {
     /// A model picker over a pick that is no session's. It answers with
     /// [`Action::PickStartModel`].
     StartModel(&'a ModelPick),
+    /// A bot's subagents and background tasks, under its task list.
+    BotRuns(&'a str),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
@@ -259,6 +261,12 @@ pub enum Action {
     },
     /// Put the caret back in the composer on screen.
     FocusComposer,
+    /// A task from a bot's chat or its Tasks tab, which opens as a tab in the
+    /// bot's row. `alone` (⌘-click) goes to it with a row of its own.
+    OpenTask {
+        id: String,
+        alone: bool,
+    },
     /// A merge the reader pressed went through.
     Merged,
     Terminal(TermAct),
@@ -408,15 +416,15 @@ pub trait Part: Sync {
         None
     }
 
-    /// Whether this part's page has the window. Of several, the last in the
-    /// registry is on top and alone gets the keys.
-    fn cover(&self, app: &App) -> Option<Cover> {
-        None
-    }
-
     /// What the right panel needs to know of `tab` for `session`, or `None` where
     /// this part has nothing in it. An empty `session` asks of a page's panel.
     fn panel_tab(&self, tab: PanelTab, session: &str, app: &App) -> Option<TabFacts> {
+        None
+    }
+
+    /// Whether this part's page has the window. Of several, the last in the
+    /// registry is on top and alone gets the keys.
+    fn cover(&self, app: &App) -> Option<Cover> {
         None
     }
 
@@ -433,6 +441,10 @@ pub trait Part: Sync {
     /// One event from the server, after the store has folded it in, or one this
     /// machine raised with [`App::emit`].
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}
+
+    /// One of the store's own reads landed: a reconnect brings its lists and
+    /// transcripts as replies, which are no event.
+    fn landed(&self, read: &Read, app: &mut App, tx: &mut Tx) {}
 
     /// A key no focused field took. Answer true to claim it.
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
