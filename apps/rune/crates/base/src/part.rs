@@ -5,6 +5,7 @@ use dray_core::events::AgentEvent;
 use dray_core::harness::Harness;
 use dray_core::issues::IssueRef;
 use dray_core::models::{Effort, ModelId};
+use dray_core::org_link::LinkedOrg;
 use rune::{App as Host, El, KeyEvent, Tx};
 use serde_json::Value;
 use ui_store::{Read, TermTab};
@@ -142,6 +143,15 @@ pub enum Place<'a> {
     /// The full-window viewer over a set, at one of it. It asks for what comes
     /// next with [`Action::Viewer`], which whoever drew it takes.
     Viewer(&'a [Shown], usize),
+    /// Ahead of that tab's title: a way back out of something.
+    SettingsLead(&'a str),
+    /// At the far end of that tab's title: what acts on the whole tab.
+    SettingsActions(&'a str),
+    /// One server's agents and their sign-ins, by its id: the last step of
+    /// installing Dray there.
+    ServerAgents(&'a str),
+    /// A Tailscale control inside a server's row.
+    Tailscale(Tailscale<'a>),
     /// One terminal of a row on its own, where no session's browser sits beside
     /// it: a sign-in's, in a dialog. Its links leave for the system browser.
     Terminal(&'a str, &'a TermTab),
@@ -199,6 +209,36 @@ pub struct Tray<'a> {
     pub server: &'a str,
     /// Whether the picked model can be handed an image at all.
     pub takes_images: bool,
+}
+
+/// What `add-server` draws for the Servers tab. See [`Place::Tailscale`].
+#[derive(Clone, Copy)]
+pub enum Tailscale<'a> {
+    /// What it still wants on a server: the server's id, and `need` as `RemoteAccess` carries it.
+    Need(&'a str, &'a Value),
+    /// The Tailscale half of turning Remote on for a server. A press is a [`ServerAsk::PickTailscale`].
+    Choice(&'a str),
+    /// The page's own way to the setup guide.
+    Note,
+}
+
+/// What the Servers tab and the dialogs that add a server ask of each other.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ServerAsk {
+    /// Open Add server, over the orgs a new one can go in.
+    Add(Vec<LinkedOrg>),
+    /// The orgs moved, for an Add server that may be open.
+    Orgs(Vec<LinkedOrg>),
+    /// The Servers tab has gone from the screen, and its dialogs go with it.
+    Leave,
+    /// Ask whether a saved server's host key is right, then connect it. `fix` as `ServerInfo` carries it.
+    Trust { id: String, line: String, fix: Value },
+    /// Put Dray on a saved server that has none.
+    SetUp { id: String, line: String, name: String },
+    /// Remote is to come on over Tailscale, on the server with this id.
+    PickTailscale(String),
+    /// Link a server just added to `org`, once it answers.
+    Link { server: String, org: LinkedOrg },
 }
 
 /// Something one part asks of the rest. It is offered to each in registry
@@ -308,6 +348,7 @@ pub enum Action {
         identifier: String,
         why: String,
     },
+    Server(ServerAsk),
     /// A merge the reader pressed went through.
     Merged,
     Terminal(TermAct),
