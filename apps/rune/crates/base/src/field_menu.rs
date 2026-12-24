@@ -18,7 +18,7 @@ pub(crate) fn open(app: &mut App, asked: FieldMenuRequest, _: &mut Tx) {
     app.field_menu = Some(FieldMenu { asked, lit: None });
 }
 
-fn answer(app: &mut App, id: Option<&str>, tx: &mut Tx) {
+pub(crate) fn answer(app: &mut App, id: Option<&str>, tx: &mut Tx) {
     app.field_menu = None;
     tx.resolve_field_menu(id);
 }

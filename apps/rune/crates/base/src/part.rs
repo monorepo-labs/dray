@@ -71,7 +71,7 @@ pub enum PanelTab {
 /// What the panel has to know of a tab before it draws it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TabFacts {
-    /// Drawn after the tab's name.
+    /// Its live ones, where there are several: the titlebar then names none.
     pub count: Option<usize>,
     /// The panel opens on it where the reader has picked none: an open pull request.
     pub leads: bool,
@@ -514,6 +514,8 @@ pub enum Action {
     Turn(Turn),
     /// A merge the reader pressed went through.
     Merged,
+    /// A write to the pull request in the panel went through, a merge included.
+    PullWritten,
     Terminal(TermAct),
     /// Puts up the New issue form, on this tracker and place. `None` takes it
     /// down as leaving the page does, keeping what was typed.
@@ -619,6 +621,9 @@ pub struct PullBody<'a> {
     pub cwd: &'a str,
     pub branch: &'a str,
     pub number: u64,
+    pub url: &'a str,
+    /// The freshest its list has, so one that moved is described again.
+    pub updated_at: &'a str,
     /// Keys of the ticked comments: a comment's id, or its url and time with a
     /// NUL between from a server older than ids.
     pub picked: &'a HashSet<String>,
@@ -769,6 +774,11 @@ pub trait Part: Sync {
 
     /// The `files` part's answer to [`App::files_shown`].
     fn files_shown(&self, app: &App) -> Option<(String, String)> {
+        None
+    }
+
+    /// The `tabs` part's answer to [`App::row_owner`].
+    fn row_owner(&self, app: &App) -> Option<String> {
         None
     }
 

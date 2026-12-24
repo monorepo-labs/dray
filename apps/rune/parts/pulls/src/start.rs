@@ -552,13 +552,14 @@ fn words(app: &App, url: &str) -> El {
             }
             go
         });
-    col()
-        .key("pulls/start-scroll")
+    let words = col()
         .w_full()
+        .shrink()
         .min_h(56.0)
         .max_h(192.0)
         .scroll(ScrollSpec::default())
-        .child(field)
+        .child(field);
+    app.look().scroll_box("pulls/start-scroll", words)
 }
 
 /// The switch's bot, beside it where there are several.

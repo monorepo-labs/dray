@@ -436,14 +436,15 @@ fn list(app: &App, page: &Page) -> El {
         .key("issues/rows")
         .w_full()
         .growth(GrowthSpec::default())
+        // Other rows in their place show from where the list was, as in WebKit.
+        .no_scroll_anchor()
         .virtual_rows(
             lines.len(),
             40.0,
             move |_: &App, i| Cow::Owned(keys[i].key()),
             move |app: &App, i| line(app, &query, &lines[i]),
         );
-    col()
-        .key("issues/list")
+    let list = col()
         .grow(1.0)
         .flex_basis(0.0)
         .min_h(0.0)
@@ -456,7 +457,8 @@ fn list(app: &App, page: &Page) -> El {
                 tx.scroll_to_y("issues/list", y);
             }
         })
-        .child(rows)
+        .child(rows);
+    app.look().scroll_box("issues/list", list)
 }
 
 fn line(app: &App, query: &IssueQuery, line: &Line) -> El {
@@ -537,11 +539,18 @@ fn foot(app: &App, page: &Page) -> Option<El> {
     let bar = row().h(43.0).shrink_by(0.0).items_center().gap(12.0).px(12.0);
     let button = (more && !list.loading_more()).then(|| {
         let label = if list.more_failed().is_some() {
-            "Retry".into()
+            "Retry".to_string()
         } else {
             format!("Load {ISSUE_PAGE} more")
         };
-        outline(app, "issues/more", &label).on_press(|app: &mut App| ui_issues::load_more(app, false))
+        Button::new("issues/more")
+            .label(label)
+            .variant(Variant::Outline)
+            .size(Size::Sm)
+            .muted()
+            .build(look)
+            .shrink_by(0.0)
+            .on_press(|app: &mut App| ui_issues::load_more(app, false))
     });
     let bar = bar.child(said.grow(1.0).flex_basis(0.0).min_w(0.0)).children(button);
     Some(col().shrink_by(0.0).child(divider(look)).child(bar))

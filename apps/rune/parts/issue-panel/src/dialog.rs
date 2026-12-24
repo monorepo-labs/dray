@@ -369,7 +369,7 @@ pub fn draw(app: &App) {
 
     let mut dialog = Dialog::new("new-issue", "New issue").heading(body).width(576.0);
     if form.busy {
-        dialog = dialog.held();
+        dialog = dialog.held().no_cross();
     }
     app.float(|layer: &mut Layer| {
         dialog.build(look, layer, |app: &mut App, _: &mut Tx| forms(app).close(false));

@@ -238,6 +238,11 @@ pub fn pick(app: &mut App, at: &Composer, index: usize, keep_open: bool, tx: &mu
     let Some(Edited { text, caret }) = written(app, at, index, keep_open) else {
         return;
     };
+    if let Some((identifier, title)) = named(app, at, index) {
+        tags::remember_title(&identifier, &title);
+        // The composer colours a tag up to where its title ends.
+        ui_issues::remember_title(app, &identifier, &title);
+    }
     let mut typing = app.part_mut::<Held>().typed(at).typing.clone();
     let session = at.clone();
     app.act(
@@ -250,6 +255,18 @@ pub fn pick(app: &mut App, at: &Composer, index: usize, keep_open: bool, tx: &mu
     );
     (typing.text, typing.caret) = (text, caret);
     listing::typed(app, typing, tx);
+}
+
+/// The issue or pull request row `index` tags, and its title.
+fn named(app: &App, at: &Composer, index: usize) -> Option<(String, String)> {
+    match open(app, at)?.rows {
+        Rows::Issues(rows) => rows.get(index).map(|i| (i.identifier.clone(), i.title.clone())),
+        Rows::Prs(rows) => rows.get(index).map(|(pr, id)| {
+            let title = pr.listing.as_ref().map(|l| l.title.clone());
+            (id.clone(), title.unwrap_or_default())
+        }),
+        _ => None,
+    }
 }
 
 fn written(app: &App, at: &Composer, index: usize, keep_open: bool) -> Option<Edited> {
@@ -285,7 +302,6 @@ fn written(app: &App, at: &Composer, index: usize, keep_open: bool) -> Option<Ed
                 .filter(|t| t.identifier == wanted && t.start != span.start)
                 .peekable();
             if placed.peek().is_none() {
-                tags::remember_title(identifier, title);
                 return Some(match keep_open {
                     true => tags::insert_issue(text, span, caret, identifier, title),
                     false => tags::apply_issue(text, span, identifier, title),

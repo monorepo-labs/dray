@@ -1,7 +1,8 @@
 //! App.css's two scroll bars. Put on a viewport with `ScrollBar::scroll_bar_styled`.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 pub use rune_kit_core::{ScrollBar, ScrollBarStyle};
 
@@ -29,14 +30,11 @@ impl Theme {
     #[track_caller]
     pub fn scroll_box(&self, key: impl Into<String>, viewport: El) -> El {
         let key = key.into();
-        let room = if OVERFLOWING.with_borrow(|held| held.contains(&key)) {
-            SCROLL_BAR
-        } else {
-            0.0
-        };
+        let taken = ROOMS.with_borrow(|held| held.get(&key).is_some_and(|r| r.taken));
+        let room = if taken { SCROLL_BAR } else { 0.0 };
         let named = key.clone();
         let viewport = viewport.key(key).on_scroll_offset_handler(move |_, at, tx| {
-            if overflows(&named, at.max[1] > 0.5) {
+            if overflows(&named, at.max[1] > 0.5, at.viewport) {
                 tx.instant();
             } else {
                 tx.live_only();
@@ -53,13 +51,46 @@ impl Theme {
 }
 
 thread_local! {
-    /// The boxes with more than fits, as last laid out.
-    static OVERFLOWING: RefCell<HashSet<String>> = RefCell::default();
+    /// The boxes that have had more than fits.
+    static ROOMS: RefCell<HashMap<String, Room>> = RefCell::default();
 }
 
-/// Notes whether `key` has more than fits, and answers whether that is news.
-fn overflows(key: &str, now: bool) -> bool {
-    OVERFLOWING.with_borrow_mut(|held| if now { held.insert(key.into()) } else { held.remove(key) })
+/// A bar wanted again this soon went only because the room it took had made the
+/// content shorter, as a picture's is in a narrower box. A reader's own change is slower.
+const LOOP: Duration = Duration::from_millis(150);
+
+#[derive(Default)]
+struct Room {
+    taken: bool,
+    /// The whole box, as the bar was last let go.
+    size: [f32; 2],
+    let_go: Option<Instant>,
+    /// Kept until the box is another size, or the two would take turns for good.
+    kept: bool,
+}
+
+/// Notes whether `key` has more than fits, and answers whether its room changes.
+fn overflows(key: &str, more: bool, [width, height]: [f32; 2]) -> bool {
+    ROOMS.with_borrow_mut(|held| {
+        if !more && !held.contains_key(key) {
+            return false;
+        }
+        let room = held.entry(key.into()).or_default();
+        let size = [width + if room.taken { SCROLL_BAR } else { 0.0 }, height];
+        let same = (0..2).all(|i| (size[i] - room.size[i]).abs() < 0.5);
+        room.kept &= same;
+        if more == room.taken || (room.taken && room.kept) {
+            return false;
+        }
+        room.taken = more;
+        if more {
+            room.kept = same && room.let_go.is_some_and(|at| at.elapsed() < LOOP);
+        } else {
+            room.let_go = Some(Instant::now());
+        }
+        room.size = size;
+        true
+    })
 }
 
 #[cfg(test)]
@@ -85,5 +116,34 @@ mod tests {
         };
         assert_eq!(width(300.0), 200.0 - SCROLL_BAR);
         assert_eq!(width(50.0), 200.0);
+    }
+
+    #[test]
+    fn a_picture_the_bar_makes_short_enough_keeps_its_bar() {
+        fn view(size: &[f32; 2], _: &mut Cx<[f32; 2]>) -> El {
+            let look = Theme::new(crate::Palette::Default, true, false);
+            // As wide as its box: 200 high without the bar, 192 with it.
+            let picture = el().key("picture").w_full().aspect_ratio(1.0);
+            let list = col().w_full().h_full().scroll(ScrollSpec::default()).child(picture);
+            // The window's own box is as big as the window.
+            col().child(col().size(size[0], size[1]).child(look.scroll_box("viewer", list)))
+        }
+        let mut window = Runtime::new([200.0, 196.0], view, (400.0, 400.0), Env::new(true, 1.0));
+        let width = |window: &Runtime<[f32; 2]>| {
+            let picture = window.elements().into_iter().find(|e| e.path.ends_with("picture"));
+            picture.expect("drawn").rect[2]
+        };
+        for _ in 0..8 {
+            window.frame(1.0 / 60.0);
+        }
+        for _ in 0..8 {
+            window.frame(1.0 / 60.0);
+            assert_eq!(width(&window), 200.0 - SCROLL_BAR);
+        }
+        window.update(|size, _| *size = [200.0, 300.0]);
+        for _ in 0..8 {
+            window.frame(1.0 / 60.0);
+        }
+        assert_eq!(width(&window), 200.0);
     }
 }
