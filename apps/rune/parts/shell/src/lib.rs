@@ -15,7 +15,7 @@ use rune::{El, KeyEvent, Tx, col, el};
 use ui_base::kit::frame::{AppShell, CONTROLS_TRAIL, Panel};
 use ui_base::resize::{Edge, handle};
 use ui_base::store::terminals::NEW_TASK_ROW;
-use ui_base::{App, Page, Part, Place, SIDEBAR_WIDTH, Shortcut, View, over_backdrop, pressed, radius};
+use ui_base::{App, Page, Part, Place, SIDEBAR_WIDTH, Shortcut, View, over_backdrop, pressed};
 
 pub struct Shell;
 
@@ -42,7 +42,7 @@ impl Part for Shell {
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         match place {
             Place::Frame => Some(frame(app)),
-            Place::BranchButton { branch, cwd } => Some(branch::button(app, branch, cwd)),
+            Place::Branch(session) => branch::of(app, session),
             _ => None,
         }
     }
@@ -98,9 +98,9 @@ fn paged(page: Page) -> bool {
 
 /// Whether a view stays mounted once it is left. A terminal rests its shell when
 /// it goes, and Files starts and stops its reads on mounting, so hidden it would
-/// come back stale. The pages are the same: Issues and Pulls poll while mounted.
+/// come back stale, as a pick of a bot's may hold Files. The pages are the same: Issues and Pulls poll while mounted.
 fn keeps(view: View) -> bool {
-    !matches!(view, View::Terminal | View::Files)
+    !matches!(view, View::Terminal | View::Files | View::Pick)
 }
 
 /// Notes what is up, for [`main_column`] to keep once it is not.
@@ -145,10 +145,7 @@ fn frame(app: &App) -> El {
     let facts = app.window.get();
     let sidebar = app.sidebar_width();
     let session = task(app);
-    app.sheet_corner.set(radius::SHEET);
-    let crumb = session.and_then(|id| app.draw(Place::Crumb(id)));
-    let start = titlebar::row_start(app, sidebar, crumb.is_some());
-    let header = titlebar::titlebar(app, sidebar, crumb);
+    let header = titlebar::titlebar(app, sidebar);
 
     let composing = page == Page::NewTask && view(app) == View::Chat;
     let welcome = composing.then(|| app.draw(Place::Welcome)).flatten();
@@ -170,10 +167,7 @@ fn frame(app: &App) -> El {
     shell.tall = welcomes || paged(page);
     shell.lead = Some(titlebar::lead(app));
     shell.trail = CONTROLS_TRAIL;
-    // Only a row lined up with the sheet has a tab on its edge.
-    if start == sidebar.unwrap_or(0.0) {
-        shell.corner = app.sheet_corner.get();
-    }
+    shell.corner = app.sheet_corner();
     if centered {
         shell.backdrop = app.draw(Place::Backdrop(page));
     }
@@ -186,7 +180,7 @@ fn frame(app: &App) -> El {
     }
     let content = match session {
         Some(id) => app.draw(Place::RightPanel(id)),
-        None => app.draw(Place::Detail(page)),
+        None => app.draw(Place::PagePanel(page)),
     };
     let open = match session {
         Some(_) => app.nav.panel.is_some(),
@@ -242,7 +236,7 @@ fn main_column(app: &App, centered: bool, welcome: Option<El>) -> El {
     for each in views.chain(here) {
         // What a session has open in these goes with it. The rest key what they hold themselves.
         let key = match each {
-            View::Changes | View::Files | View::Run => format!("view/{each:?}/{row}"),
+            View::Changes | View::Files | View::Run | View::Pick => format!("view/{each:?}/{row}"),
             _ => format!("view/{each:?}"),
         };
         let on = Some(each) == here;

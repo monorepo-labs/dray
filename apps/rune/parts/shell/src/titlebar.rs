@@ -6,7 +6,7 @@ use rune::{Anim, El, Icon, Side, Tx, el, row};
 use ui_base::icons::{dray, hero};
 use ui_base::kit::{Button, Size, Tip, Variant};
 use ui_base::shell::{SIDEBAR_RAIL, TITLEBAR, TRAFFIC_LIGHTS};
-use ui_base::{Action, App, Place, Shortcut, hint, window_controls};
+use ui_base::{Action, App, Page, Place, Shortcut, hint, window_controls};
 
 /// `px-3`, and the row's gap.
 const PAD: f32 = 12.0;
@@ -24,10 +24,18 @@ pub fn lead(app: &App) -> f32 {
 }
 
 /// Where the tab row starts: the sheet's edge, or right after the toggle where
-/// the sidebar ends short of it or the way back to a parent sits between them.
-pub fn row_start(app: &App, sidebar: Option<f32>, crumb: bool) -> f32 {
-    let lead = lead(app);
-    if crumb { lead } else { sidebar.unwrap_or(0.0).max(lead) }
+/// the sidebar ends short of it.
+pub fn row_start(app: &App, sidebar: Option<f32>) -> f32 {
+    sidebar.unwrap_or(0.0).max(lead(app))
+}
+
+/// Whether the row opens on the way back to a hidden task's parent, which it
+/// draws over the sidebar's end. A task lit in a bot's row has none.
+fn has_crumb(app: &App) -> bool {
+    let id = app.nav.session.as_deref().filter(|_| app.nav.main() == Page::Task);
+    let task = id.and_then(|id| app.store.session(id)).filter(|i| i.hidden);
+    let parent = task.and_then(|i| i.adopted_by.as_ref().or(i.parent_session_id.as_ref()));
+    app.nav.row.is_none() && parent.is_some_and(|id| app.store.session(id).is_some())
 }
 
 pub fn toggle_sidebar(app: &mut App, tx: &mut Tx) {
@@ -37,7 +45,7 @@ pub fn toggle_sidebar(app: &mut App, tx: &mut Tx) {
     tx.motion_curve(Anim::INSTANT);
 }
 
-pub fn titlebar(app: &App, sidebar: Option<f32>, crumb: Option<El>) -> El {
+pub fn titlebar(app: &App, sidebar: Option<f32>) -> El {
     let look = app.look();
     let tool = |key: &str, name: &str, shortcut, icon, size| {
         let button = chrome_button(key, name, icon, size).build(look);
@@ -61,7 +69,7 @@ pub fn titlebar(app: &App, sidebar: Option<f32>, crumb: Option<El>) -> El {
     .label("Toggle sidebar")
     .on_press(toggle_sidebar);
 
-    let start = row_start(app, sidebar, crumb.is_some());
+    let start = row_start(app, sidebar);
     let mut before = row()
         .h_full()
         .w(start)
@@ -77,7 +85,7 @@ pub fn titlebar(app: &App, sidebar: Option<f32>, crumb: Option<El>) -> El {
                 .child(toggle),
         );
     // Over the sidebar's right end, and gone with it. The rail draws its own gear.
-    if let Some(width) = sidebar.filter(|w| *w > SIDEBAR_RAIL && crumb.is_none()) {
+    if let Some(width) = sidebar.filter(|w| *w > SIDEBAR_RAIL && !has_crumb(app)) {
         let gear = tool("settings", "Settings", Shortcut::Settings, &hero::COG6_TOOTH, 16.0)
             .on_press(|app: &mut App, tx: &mut Tx| app.act(Action::OpenSettings("servers"), tx));
         before = before.child(
@@ -94,7 +102,7 @@ pub fn titlebar(app: &App, sidebar: Option<f32>, crumb: Option<El>) -> El {
     // Windows' stand flush against the frame's edge.
     let edge = if cfg!(target_os = "windows") { 0.0 } else { PAD };
     let buttons = window_controls(app).map(|b| row().key("window-controls").h_full().pr(edge).child(b));
-    let end = app.draw(Place::TitlebarEnd);
+    let end = app.draw(Place::PanelToggle);
     row()
         .key("titlebar")
         .h(TITLEBAR)
@@ -105,7 +113,6 @@ pub fn titlebar(app: &App, sidebar: Option<f32>, crumb: Option<El>) -> El {
         .child_exit_motion(Anim::INSTANT)
         .window_drag()
         .child(before.key("before").frame_motion(Anim::INSTANT).paint_order(1))
-        .children(crumb.map(|c| row().key("crumb").h_full().items_center().pr(GAP).child(c)))
         .child(
             row()
                 .key("tabs")

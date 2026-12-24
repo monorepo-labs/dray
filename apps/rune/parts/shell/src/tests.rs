@@ -67,10 +67,8 @@ fn the_panel_drags_from_the_edge_facing_the_chat() {
 fn the_tab_row_starts_at_the_sheet_or_after_the_toggle() {
     let app = app();
     let lead = titlebar::lead(&app);
-    assert_eq!(titlebar::row_start(&app, Some(240.0), false), 240.0);
-    assert_eq!(titlebar::row_start(&app, None, false), lead);
-    // The way back to a hidden task's parent sits between them.
-    assert_eq!(titlebar::row_start(&app, Some(240.0), true), lead);
+    assert_eq!(titlebar::row_start(&app, Some(240.0)), 240.0);
+    assert_eq!(titlebar::row_start(&app, None), lead);
 }
 
 thread_local! {
@@ -110,11 +108,13 @@ impl Part for Rest {
                 format!("{view:?} {id}")
             }
             Place::Composer(id) => return Some(el().key(format!("composer {id:?}")).w_full().h(100.0)),
-            Place::Titlebar => {
-                let (branch, cwd) = ("main", "dray://box/srv/app");
-                return app.draw(Place::BranchButton { branch, cwd });
+            // The way back to a parent lies over the sidebar, as `tabs` has it.
+            Place::Titlebar if app.store.session("idle")?.hidden => {
+                let back = el().key("crumb").size(60.0, 28.0).ml(-150.0);
+                return Some(back.on_press(|app: &mut App| app.unfolded = true));
             }
-            Place::Detail(Page::Issues) => {
+            Place::Titlebar => return app.draw(Place::Branch(app.nav.session.as_deref()?)),
+            Place::PagePanel(Page::Issues) => {
                 PANELS.set(PANELS.get() + 1);
                 return Some(el().key("issue").w_full().h(40.0));
             }
@@ -140,13 +140,10 @@ impl Part for Rest {
 fn window() -> Runtime<App> {
     let mut app = App::with_parts(&[&Shell, &Rest]);
     fixture::world(&mut app);
-    app.answers(&[
-        ("get_session_by_id", ui_base::json!(null)),
-        ("mark_session_read", ui_base::json!(null)),
-    ]);
+    app.answer_with(&["get_session_by_id"], |_, _| Err(ui_base::json!("offline")));
+    app.answers(&[("mark_session_read", ui_base::json!(null))]);
     app.open("idle");
     let mut rt = offscreen(app);
-    rt.poll = Some(|app, clock, tx| app.frame(clock, tx) | app.poll(clock, tx));
     settle(&mut rt);
     rt
 }
@@ -168,6 +165,16 @@ fn shown(rt: &Runtime<App>, key: &str) -> bool {
     all.iter().any(|e| e.key.as_deref() == Some(key) && e.rect[3] > 0.0)
 }
 
+fn press(rt: &mut Runtime<App>, key: &str) {
+    let all = rt.elements();
+    let [x, y, w, h] = all.iter().find(|e| e.key.as_deref() == Some(key)).expect(key).rect;
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(rt);
+}
+
 fn scrolled(rt: &Runtime<App>, key: &str) -> f64 {
     rt.scroll_offset_f64(key).map_or(0.0, |(_, y)| y)
 }
@@ -183,7 +190,6 @@ fn a_view_keeps_its_place_while_another_is_up() {
     let away = [
         Action::Show(View::Chat),
         Action::Go(Page::Issues),
-        Action::Go(Page::NewBot),
         Action::OpenSettings("servers"),
     ];
     for action in away {
@@ -340,27 +346,41 @@ fn a_task_come_back_to_has_its_own_panel_width_at_once() {
 }
 
 #[test]
-fn settings_and_new_bot_lie_over_the_page_they_opened_on() {
-    let mut app = app();
-    app.open("idle");
-    app.frame(0.0, &mut Tx::default());
-    app.nav.page = Page::Settings;
-    app.frame(0.0, &mut Tx::default());
-    app.nav.page = Page::NewBot;
-    app.frame(0.0, &mut Tx::default());
-    assert_eq!(app.nav.main(), Page::Task);
-    assert_eq!(task(&app), Some("idle"));
+fn settings_lies_over_the_page_it_opened_on() {
+    let mut rt = window();
+    act(&mut rt, Action::OpenSettings("servers"));
+    assert_eq!((rt.state.nav.main(), task(&rt.state)), (Page::Task, Some("idle")));
+    act(&mut rt, Action::Go(Page::Settings));
+    assert_eq!((rt.state.nav.main(), task(&rt.state)), (Page::Task, Some("idle")));
+}
+
+#[test]
+fn the_gear_makes_way_for_the_way_back_to_a_parent() {
+    let mut rt = window();
+    assert!(shown(&rt, "settings"));
+    rt.update(|app, _| {
+        let idle = app.store.sessions.iter_mut().find(|i| i.session_id == "idle").unwrap();
+        (idle.hidden, idle.parent_session_id) = (true, Some("done".into()));
+    });
+    settle(&mut rt);
+    assert!(!shown(&rt, "settings"));
+    press(&mut rt, "crumb");
+    assert!(rt.state.unfolded, "nothing of the header's lies over it");
+    // In its bot's own row it needs no way back.
+    rt.update(|app, _| app.nav.row = Some("done".into()));
+    settle(&mut rt);
+    assert!(shown(&rt, "settings"));
 }
 
 #[test]
 fn a_branch_on_another_machine_copies_the_path_alone() {
     let mut rt = window();
-    let button = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("branch"));
-    let [x, y, w, h] = button.expect("in the titlebar").rect;
-    rt.pointer_move(x + w / 2.0, y + h / 2.0);
-    rt.pointer_down(x + w / 2.0, y + h / 2.0);
-    rt.pointer_up(x + w / 2.0, y + h / 2.0);
+    rt.update(|app, _| {
+        let idle = app.store.sessions.iter_mut().find(|i| i.session_id == "idle").unwrap();
+        (idle.cwd, idle.branch) = ("dray://box/srv/app".into(), Some("main".into()));
+    });
     settle(&mut rt);
+    press(&mut rt, "branch");
     let copied = rt.take_copy_request().expect("a press copies");
     assert_eq!(&*copied, "/srv/app");
     let id = copied.id().expect("it says when it landed");

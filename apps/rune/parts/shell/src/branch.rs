@@ -1,6 +1,7 @@
 //! The branch a session's work lands on, with the git mark; a click copies the
 //! working directory (`BranchButton.tsx`).
 
+use dray_proto::is_scratch_path;
 use rune::{Cursor, El, Tx, icon, row, text};
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{Copied, focus_ring};
@@ -22,7 +23,20 @@ fn shown_name(branch: &str) -> &str {
     branch.strip_prefix("worktree-").unwrap_or(branch)
 }
 
-pub fn button(app: &App, branch: &str, cwd: &str) -> El {
+/// The button for `session`'s work, or `None` for one that works in no repo.
+pub fn of(app: &App, session: &str) -> Option<El> {
+    let item = app.store.session(session)?;
+    if is_scratch_path(&item.cwd) || app.store.bot_at(&item.cwd).is_some() {
+        return None;
+    }
+    // The pull request's own branch is git's reading. The index remembers one.
+    let on_screen = app.nav.session.as_deref() == Some(session);
+    let read = ui_prs::prs(app, ui_prs::TASK_VIEW).prs.first().filter(|_| on_screen);
+    let branch = ui_prs::session_branch(item, read.map(|pr| pr.head_ref_name.as_str()))?;
+    Some(button(app, &branch, &item.cwd))
+}
+
+fn button(app: &App, branch: &str, cwd: &str) -> El {
     let look = app.look();
     // Off this machine the folder is `dray://server/path`, and a terminal takes only the path.
     let path = place::split(cwd).1.to_string();

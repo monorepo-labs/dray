@@ -1,6 +1,7 @@
 //! `./snap shell`. The other places are stand-ins: a part draws only itself.
 
 use rune::{El, col, el, row, text};
+use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::kit::frame::{Sheet, lit_tab};
 use ui_base::{App, Page, PanelTab, Part, Place, View, fixture, json, snapshot, stand_in, type_};
 
@@ -30,13 +31,6 @@ impl Part for Rest {
                 let box_ = col().w(640.0).h(120.0).radius(14.0).fill(app.look().c.composer);
                 return Some(col().w_full().items_center().child(box_));
             }
-            Place::Crumb(_) if app.prefs.bool("snap.crumb") == Some(true) => {
-                return Some(
-                    text("Ship the exports /")
-                        .font(type_::UI)
-                        .color(app.look().c.muted_foreground),
-                );
-            }
             Place::Welcome if app.prefs.bool("snap.welcome") == Some(true) => "The welcome",
             Place::Composer(None) => {
                 return Some(el().w_full().h(120.0).child(stand_in(app.look(), "The composer")));
@@ -48,6 +42,20 @@ impl Part for Rest {
         };
         Some(stand_in(app.look(), name))
     }
+
+    fn sheet_corner(&self, app: &App) -> Option<f32> {
+        flush(app).then_some(0.0)
+    }
+}
+
+fn hidden(app: &App) -> bool {
+    app.store.session("idle").is_some_and(|i| i.hidden)
+}
+
+/// Whether the first tab stands on the sheet's edge.
+fn flush(app: &App) -> bool {
+    let row = matches!(app.nav.main(), Page::Task | Page::NewTask) && app.prefs.bool("snap.welcome") != Some(true);
+    row && !hidden(app) && app.sidebar_width().is_some_and(|w| w >= 48.0)
 }
 
 /// A first tab where the real row draws it, and a branch button at the far end.
@@ -56,21 +64,19 @@ fn tabs(app: &App) -> El {
     if !matches!(app.nav.main(), Page::Task | Page::NewTask) || app.prefs.bool("snap.welcome") == Some(true) {
         return el();
     }
-    let crumb = app.prefs.bool("snap.crumb") == Some(true);
-    let flush = !crumb && app.sidebar_width().is_some_and(|w| w >= 48.0);
-    if flush {
-        app.sheet_corner.set(0.0);
-    }
-    let long = app.prefs.bool("snap.long") == Some(true);
-    let (branch, cwd) = if long {
-        ("worktree-ivory-plum-glacier-with-a-very-long-name", TREE)
-    } else {
-        ("main", "/home/ada/dray")
-    };
+    let flush = flush(app);
+    let long = app.store.session("idle").is_some_and(|i| i.cwd == TREE);
+    // Over the sidebar, as the real row has it.
+    let crumb = hidden(app).then(|| {
+        let back = 48.0 - app.sidebar_width().unwrap_or(0.0).max(48.0);
+        let parent = text("Ship the exports /").font(type_::UI);
+        parent.color(look.c.muted_foreground).ml(back).pr(8.0)
+    });
     row()
         .w_full()
         .h_full()
         .items_center()
+        .children(crumb)
         .child(
             row()
                 .h(34.0)
@@ -88,7 +94,7 @@ fn tabs(app: &App) -> El {
                 .min_w(0.0)
                 .w(if long { 170.0 } else { 120.0 })
                 .justify_end()
-                .children(app.draw(Place::BranchButton { branch, cwd })),
+                .children(app.draw(Place::Branch("idle"))),
         )
 }
 
@@ -100,8 +106,15 @@ fn setup(app: &mut App) {
 
 fn task(app: &mut App) {
     setup(app);
-    app.answers(&[("get_session_by_id", json!(null)), ("mark_session_read", json!(null))]);
+    // Not `null`, which is a session that is gone.
+    app.answer_with(&["get_session_by_id"], |_, _| Err(json!("offline")));
+    app.answers(&[("mark_session_read", json!(null))]);
     app.open("idle");
+}
+
+fn edit(app: &mut App, change: impl FnOnce(&mut SessionIndexItem)) {
+    let idle = app.store.sessions.iter_mut().find(|i| i.session_id == "idle");
+    change(idle.expect("in the fixture"));
 }
 
 fn shut(app: &mut App) {
@@ -139,7 +152,8 @@ fn main() {
         }),
         ("hidden-session", |app| {
             task(app);
-            app.prefs.set("snap.crumb", true);
+            let parent = Some("done".to_string());
+            edit(app, |i| (i.hidden, i.parent_session_id) = (true, parent));
         }),
         ("panel-left-split", |app| {
             task(app);
@@ -151,7 +165,10 @@ fn main() {
         }),
         ("branch-button", |app| {
             task(app);
-            app.prefs.set("snap.long", true);
+            edit(app, |i| {
+                i.cwd = TREE.into();
+                i.branch = Some("worktree-ivory-plum-glacier-with-a-very-long-name".into());
+            });
         }),
         ("files", |app| {
             task(app);
