@@ -5,7 +5,7 @@ mod logs;
 
 use logs::Log;
 use ui_base::rune::{ScrollSpec, Tx, col, el};
-use ui_base::{Action, App, Page, Place, View, fixture, json, snapshot};
+use ui_base::{Action, App, More, Page, Place, View, fixture, json, snapshot};
 
 fn setup(app: &mut App) {
     app.use_parts(&[&part_runs::Runs]);
@@ -22,7 +22,7 @@ fn panel(app: &mut App) {
             .h_full()
             .fill(app.look().sheet())
             .scroll(ScrollSpec::default())
-            .children(app.draw(Place::Runs("working")))
+            .children(app.draw(Place::More(More::Runs, "working")))
     });
 }
 

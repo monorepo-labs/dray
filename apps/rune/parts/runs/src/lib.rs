@@ -9,7 +9,7 @@ mod view;
 
 use rune::{El, Tx};
 use ui_base::dray_core::store::SessionStatus;
-use ui_base::{Action, App, PanelTab, Part, Place, View};
+use ui_base::{Action, App, More, PanelTab, Part, Place, View};
 
 pub use view::Conversation;
 
@@ -30,7 +30,7 @@ impl Part for Runs {
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         match place {
             Place::View(View::Run, id) => Some(view::draw(app, id)),
-            Place::Runs(id) => list::draw(app, id),
+            Place::More(More::Runs, id) => list::draw(app, id),
             Place::RunRow(id, run, at) => Some(list::run_row(app, id, run, at)),
             _ => None,
         }

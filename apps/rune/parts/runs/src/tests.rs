@@ -88,15 +88,18 @@ fn a_bots_shell_opens_its_tasks_tab_and_its_more_tab_lists_no_runs() {
         .land(&mut app, &["task-s1"]);
     press(&mut app, "bot-chat", "s1");
     assert_eq!(app.nav.panel, Some(PanelTab::Tasks));
-    assert!(app.draw(Place::Runs("bot-chat")).is_none());
+    assert!(app.draw(Place::More(More::Runs, "bot-chat")).is_none());
 }
 
 #[test]
 fn a_session_with_no_runs_draws_no_section() {
     let mut app = app();
-    assert!(app.draw(Place::Runs("working")).is_none(), "nothing read yet");
+    assert!(
+        app.draw(Place::More(More::Runs, "working")).is_none(),
+        "nothing read yet"
+    );
     Log::new("working", "claude_code").say(None, "hi").land(&mut app, &[]);
-    assert!(app.draw(Place::Runs("working")).is_none());
+    assert!(app.draw(Place::More(More::Runs, "working")).is_none());
 }
 
 #[test]
