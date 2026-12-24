@@ -9,7 +9,6 @@ use ui_signin::{Account, AccountState};
 
 /// The agents by the names they have on the wire, in the picker's order.
 pub mod harness {
-    pub const CLAUDE_CODE: &str = "claude_code";
     pub const CODEX: &str = "codex";
     pub const PI: &str = "pi";
     pub const OMP: &str = "omp";
@@ -19,8 +18,6 @@ pub mod harness {
     pub const ANTIGRAVITY: &str = "antigravity";
     /// Ahead of an added agent's id.
     pub const ACP: &str = "acp:";
-
-    pub const ORDER: [&str; 8] = [CLAUDE_CODE, CODEX, PI, OMP, FX, GROK, OPEN_CODE, ANTIGRAVITY];
 }
 
 /// The agents with something to add rather than only something to change: their
