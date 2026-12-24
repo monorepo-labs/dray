@@ -1,5 +1,5 @@
 use dray_core::store::home_override;
-use rune::{App as Host, AppSpec, Cx, El, Titlebar, col, el};
+use rune::{App as Host, AppSpec, Cx, El, Titlebar, WindowEvent, col, el};
 use ui_theme::shell;
 
 use crate::{App, Part, Place, Prefs, WindowFacts};
@@ -19,9 +19,27 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
     }
 }
 
+/// The app over `spec`, hearing keys ahead of whatever has focus.
+pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
+    Host::new(spec)
+        // A Mac goes by its Keyboard navigation setting, as its web views do.
+        .tab_visits_controls(!cfg!(target_os = "macos"))
+        .on_key_capture(|app, key, tx| app.key_first(key, tx))
+        .on_modifiers(|app, held, _| app.modifiers(held))
+        .on_window_event(|app, event, _| {
+            // As an update of its own: it then runs after the click has landed, and redraws.
+            if matches!(event, WindowEvent::PointerButton { pressed: false, .. })
+                && let Some(handle) = app.handle()
+            {
+                handle.update(|app: &mut App, _| app.released());
+            }
+            false
+        })
+}
+
 /// Opens the window on `parts` and runs until it closes.
 pub fn run(parts: &'static [&'static dyn Part]) {
-    let host = Host::new(spec(App::bare)).app_id("dray-rune").titlebar(
+    let host = host(spec(App::bare)).app_id("dray-rune").titlebar(
         // Dray draws its own three buttons off a Mac, as the React app does.
         Titlebar::new(shell::TITLEBAR)
             .traffic_lights(9.0, 12.0)
@@ -55,6 +73,8 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         full_screen: cx.is_full_screen(),
         system_dark: cx.system_dark(),
     });
+    // Every control is a Tab stop, as each is an HTML button or a `tabindex` in React.
+    cx.web_focus();
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));
     let over = app.draw_all(Place::Overlay);

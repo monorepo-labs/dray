@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use dray_core::events::AgentEvent;
-use rune::{El, KeyEvent, Tx};
+use rune::{El, KeyEvent, Mods, Tx};
 use serde_json::Value;
 
 use crate::App;
@@ -98,6 +98,10 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// Start a task in the project at this path, on the machine it last ran on.
+    NewTaskIn(String),
+    /// Put a saved draft back in the new-task composer, by its id.
+    OpenDraft(String),
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.
@@ -122,6 +126,18 @@ pub trait Part: Sync {
 
     /// One event from the server, after the store has folded it in.
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}
+
+    /// A key before anything focused hears it, a text field included. Answer
+    /// true to claim it. For what has to beat typing; everything else is [`Part::key`].
+    fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
+
+    /// The modifiers held have changed. None are, once the window loses focus.
+    fn modifiers(&self, held: Mods, app: &mut App) {}
+
+    /// A mouse button came up anywhere in the window, once what it was over has heard it.
+    fn released(&self, app: &mut App) {}
 
     /// A key no focused field took. Answer true to claim it.
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {

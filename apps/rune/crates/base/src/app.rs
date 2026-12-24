@@ -2,7 +2,7 @@ use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
-use rune::{App as Host, AppHandle, El, KeyEvent, Tx};
+use rune::{App as Host, AppHandle, El, KeyEvent, Mods, Tx};
 use serde_json::{Value, json};
 use ui_kit::{At, Layer};
 use ui_store::{Link, Load, PAGE_TURNS, Read, Store, time};
@@ -187,6 +187,7 @@ impl App {
                 }
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
+            Action::NewTaskIn(_) | Action::OpenDraft(_) => self.nav.page = Page::NewTask,
             Action::OpenFile { .. } => self.nav.view = View::Files,
             Action::Insert(_) | Action::Notice(_) => log::debug!("nobody took {action:?}"),
         }
@@ -341,6 +342,21 @@ impl App {
         if self.store.seen(&id) {
             self.send("mark_session_read", json!({ "sessionId": id, "read": true }));
         }
+    }
+
+    pub(crate) fn key_first(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
+        let parts = self.parts;
+        parts.iter().any(|p| p.key_first(key, self, tx))
+    }
+
+    pub(crate) fn released(&mut self) {
+        let parts = self.parts;
+        parts.iter().for_each(|p| p.released(self));
+    }
+
+    pub(crate) fn modifiers(&mut self, held: Mods) {
+        let parts = self.parts;
+        parts.iter().for_each(|p| p.modifiers(held, self));
     }
 
     pub(crate) fn key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
