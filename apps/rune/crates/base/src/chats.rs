@@ -72,7 +72,7 @@ impl App {
     fn looking(&self) -> Looking {
         Looking {
             session: self.nav.session.clone().filter(|_| !self.nav.page.is_new()),
-            hidden: self.hidden,
+            hidden: self.out_of_sight(),
             away: !self.window.get().focused || self.cover() == Some(Cover::Instead),
         }
     }

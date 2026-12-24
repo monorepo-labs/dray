@@ -10,7 +10,8 @@ use x11rb::connection::Connection;
 use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{ChangeWindowAttributesAux, ConnectionExt, EventMask, Visibility, Window};
 
-/// Has the app rest while the window is covered, as while it is minimised. Wayland says nothing of it.
+/// Has the app rest while the window is covered, as while it is minimised. Wayland says
+/// nothing of it, and X11 nothing of a window covered since before it came up.
 pub fn watch(window: &WindowHandle, app: AppHandle<App>) {
     let id = window.with_raw_handle(|handle| match handle.as_raw() {
         RawWindowHandle::Xlib(x) => u32::try_from(x.window).ok(),
@@ -19,12 +20,7 @@ pub fn watch(window: &WindowHandle, app: AppHandle<App>) {
     });
     let Ok(Some(id)) = id else { return };
     let heard = std::thread::Builder::new().name("cover".into()).spawn(move || {
-        let ended = listen(id, |covered| {
-            app.update_if(move |app, tx| {
-                app.shown(!covered, tx);
-                !covered
-            })
-        });
+        let ended = listen(id, |covered| app.update_if(move |app, tx| app.buried(covered, tx)));
         if let Err(e) = ended {
             log::info!("not told when the window is covered: {e}");
         }
