@@ -4,7 +4,7 @@ use ui_theme::{Theme, type_};
 
 use crate::{lucide, named};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum State {
     Merged,
     Closed,
@@ -14,7 +14,7 @@ enum State {
 
 /// What a pull request's glyph says, in one place, so the panel's header and
 /// the sidebar's row can't drift apart (`PrStateIcon.tsx`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PrMark {
     state: State,
     failing: bool,

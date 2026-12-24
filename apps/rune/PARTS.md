@@ -725,7 +725,7 @@ Files: `components/IssuesView.tsx` `components/IssueStart.tsx` `lib/issueStart.t
 
 `parts/issue-panel` · needs `issue-data` `markdown` · [cases](port/issues.md) · 1,136 lines
 
-One issue: body, comments, files, filing a new one. **Done.** Its data is `ui_issues`': `Spot::Task` for a session's tab, `Spot::Page` for the issues page's pick, which that page sets with `pick_issue`. A plugin's mark is its first letter until `icons` has `TrackerIcon`. A Linear upload in a description is rewritten to an image of its own scheme (`src/uploads.rs`), since Rune's markdown swaps images and not links. So a description is still drawn by Rune's, in `src/style.rs`'s measures, until `ui-markdown` can hand one kind of link to its caller; comments are `ui-markdown`'s. A file's download asks where to save it.
+One issue: body, comments, files, filing a new one. **Done.** Its data is `ui_issues`': `Spot::Task` for a session's tab, `Spot::Page` for the issues page's pick, which that page sets with `pick_issue`. A Linear upload in a description is rewritten to an image of its own scheme (`src/uploads.rs`), since Rune's markdown swaps images and not links. So a description is still drawn by Rune's, in `src/style.rs`'s measures, until `ui-markdown` can hand one kind of link to its caller; comments are `ui-markdown`'s. A file's download asks where to save it.
 
 Files: `components/IssuePanel.tsx` `components/IssueAsset.tsx` `components/trackers/CommentBox.tsx` `components/trackers/NewIssueDialog.tsx` `lib/newIssue.ts`
 
@@ -903,7 +903,7 @@ Files: `components/settings/ShortcutsSettings.tsx` `components/settings/SpacesSe
 
 `parts/settings-extras` · needs `settings-rows` `markdown` · [cases](port/settings.md) · 721 lines
 
-Import, Changelog, Island, Labs and Breaks. Island, Labs and Breaks live inside `SettingsPage.tsx`. **Built.** Left, each waiting on another job: agent logos (`icons`), and other machines in Import, which lists whatever `machines` gives `app.cloud`. The Shortcut row shows the island's saved key once `island_prefs` answers `island.key`.
+Import, Changelog, Island, Labs and Breaks. Island, Labs and Breaks live inside `SettingsPage.tsx`. **Built.** Left: other machines in Import, which lists whatever `machines` gives `app.cloud`. The Shortcut row shows the island's saved key once `island_prefs` answers `island.key`.
 
 The Breaks tab draws from `ui_breaks`: `CARDS`, `tile`, `BreakSettings`, `INTERVALS`. Preview is `ui_breaks::set_due(app, true)`.
 

@@ -3,16 +3,16 @@
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use rune::{Anim, Curve, Easing, El, LoopSpec, Shape as Drawing, Side, Transition, Tx, canvas, el, icon, row, text};
+use rune::{Anim, Curve, Easing, El, Side, Transition, Tx, el, icon, row, text};
 use ui_base::dray_core::store::{SessionIndexItem, SessionStatus};
-use ui_base::icons::{hero, lucide};
+use ui_base::icons::{PrMark, checks_running, hero, lucide, subtask_spinner};
 use ui_base::kit::{At, Button, Look, Size, Variant, burst_confetti, kbd};
 use ui_base::store::order::Row;
 use ui_base::store::time::{relative, same_day};
 use ui_base::theme::over;
 use ui_base::{Action, App, DraftRow, Page, faces, fade, radius, type_};
 
-use crate::marks::{Pull, pull, running};
+use crate::marks::{pull, running};
 use crate::scope::server_of;
 use crate::{State, menu, open_draft, settle, state};
 
@@ -51,7 +51,8 @@ pub struct Facts {
     opens: bool,
     asking: bool,
     unread: bool,
-    pull: Option<Pull>,
+    /// Its number, and what its glyph says.
+    pull: Option<(u64, PrMark)>,
     /// A hidden subtask of its own is at work.
     kids: bool,
     active: bool,
@@ -80,7 +81,7 @@ impl Facts {
             None if self.working => "Working",
             None => &self.time,
         };
-        let pull = self.pull.as_ref().map(Pull::label);
+        let pull = self.pull.map(|(_, pr)| pr.label());
         let kids = self.kids.then_some("Subtasks working");
         let all = [mark, pull.as_deref(), kids, Some(&self.title), Some(end)];
         all.into_iter().flatten().collect::<Vec<_>>().join(", ")
@@ -113,7 +114,7 @@ pub fn facts(app: &App, r: &Row, working: &HashSet<String>, spot: Spot) -> Facts
         opens: r.opens,
         asking: app.store.asking_below(id),
         unread: status == SessionStatus::Completed,
-        pull: pr.map(Pull::read),
+        pull: pr.map(|pr| (pr.number, PrMark::of(pr))),
         kids: !spot.settled && working.contains(id),
         active: app.nav.main() == Page::Task && is(&app.nav.session),
         menu: app.menu(&menu::id(id)).is_some(),
@@ -186,8 +187,8 @@ fn draw(look: &Look, f: Facts) -> El {
         body = body.child(el().w(own + ELBOW - SLOT));
     }
     body = body
-        .children(f.pull.as_ref().map(|pr| pull_mark(look, pr)))
-        .children(f.kids.then(|| subtasks(look)))
+        .children(f.pull.map(|(number, pr)| pull_mark(look, number, pr)))
+        .children(f.kids.then(|| subtask_spinner(look).mr(4.0).help_delay(TITLE)))
         .child(title(&f.title, ink, lit, live))
         .child(trail(look, &f, lit, live))
         .child(buttons(look, &f, lit, live));
@@ -261,41 +262,12 @@ fn title(title: &str, ink: rune::Color, lit: bool, live: bool) -> El {
     holder.child(cut.child(words.nowrap()))
 }
 
-fn pull_mark(look: &Look, pr: &Pull) -> El {
-    let state = pr.label();
+fn pull_mark(look: &Look, number: u64, pr: PrMark) -> El {
     row()
         .mr(4.0)
-        .help(format!("Pull request #{} · {}", pr.number, state.to_lowercase()))
+        .help(format!("Pull request #{number} · {}", pr.label().to_lowercase()))
         .help_delay(TITLE)
-        .child(
-            icon(pr.icon(), 14.0)
-                .icon_stroke_scale(0.75)
-                .color(pr.ink(look))
-                .role("img")
-                .label(state),
-        )
-}
-
-/// Six arms with one lit and the rest fading behind it, turned a sixth at a
-/// time (`SubtaskIcons.tsx`).
-fn subtasks(look: &Look) -> El {
-    let mut arms = Drawing::new();
-    for i in 0..6 {
-        let turn = (i as f32 * 60.0 - 90.0).to_radians();
-        let at = |r: f32| [8.0 + r * turn.cos(), 8.0 + r * turn.sin()];
-        // The arm before the lit one trails brightest, so the turn reads clockwise.
-        let share = (1.0 - ((6 - i) % 6) as f32 / 6.0).max(0.2);
-        let path = rune::Path::new().move_to(at(1.5)).line_to(at(6.0));
-        arms = arms.stroke_path(&path, 1.25, rune::LineCap::Round, fade(look.c.foreground, share));
-    }
-    canvas(arms.view_box(16.0, 16.0))
-        .size(16.0, 16.0)
-        .mr(4.0)
-        .role("img")
-        .label("Subtasks working")
-        .help("Subtasks working")
-        .help_delay(TITLE)
-        .looping(LoopSpec::rotation(0.9).fps(6.0 / 0.9))
+        .child(pr.icon(look, 14.0, 1.5))
 }
 
 /// The one thing at the row's end: why it is offline, then checks running, then
@@ -312,13 +284,7 @@ fn trail(look: &Look, f: &Facts, lit: bool, live: bool) -> El {
             .help(reason.clone())
             .help_delay(TITLE)
     } else if f.checks {
-        icon(&lucide::CIRCLE_DASHED, 14.0)
-            .icon_stroke_scale(0.75)
-            .color(c.accent_command)
-            .mr(3.0)
-            .role("img")
-            .label("Checks running")
-            .looping(LoopSpec::rotation(3.0))
+        checks_running(look, 14.0).mr(3.0)
     } else if f.working {
         faces::Orb::new(faces::OrbState::Working).label("Working").el(look)
     } else {
