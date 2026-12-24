@@ -963,7 +963,7 @@ impl<S: 'static> Rows<'_, S> {
         let on = matches!(item.tick, Tick::Check(true) | Tick::Radio(true));
         let mut e = row().gap(GAP).items_center().child(front);
         let lit_ink = self.look.var("--accent-foreground");
-        let cap = |digit: u8| crate::field::keycap(self.look, &digit.to_string(), lit_ink);
+        let cap = |digit: u8| crate::keys::keycap(self.look, &digit.to_string(), lit_ink);
         // A row with a tick has its cap where the tick would be.
         let (cap, in_place) = match item.tick {
             Tick::None => (item.digit.map(cap), None),
