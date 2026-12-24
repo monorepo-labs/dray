@@ -118,6 +118,8 @@ pub enum Place<'a> {
     /// The full-window viewer over a set, at one of it. It asks for what comes
     /// next with [`Action::Viewer`], which whoever drew it takes.
     Viewer(&'a [Shown], usize),
+    /// A bot's subagents and background tasks, under its task list.
+    BotRuns(&'a str),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
@@ -152,6 +154,11 @@ pub enum Action {
     RefreshPanel(PanelTab),
     /// The open viewer moves to that [`Shown::src`], or `None` to shut.
     Viewer(Option<String>),
+    /// Show a subagent in a tab of its own, by its spawning call's id.
+    OpenRun {
+        session: String,
+        run: String,
+    },
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.

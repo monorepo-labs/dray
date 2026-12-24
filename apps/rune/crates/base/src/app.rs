@@ -256,7 +256,11 @@ impl App {
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::OpenFile { .. } => self.nav.view = View::Files,
-            Action::Insert(_) | Action::Notice(_) | Action::RefreshPanel(_) | Action::Viewer(_) => {
+            Action::Insert(_)
+            | Action::Notice(_)
+            | Action::RefreshPanel(_)
+            | Action::Viewer(_)
+            | Action::OpenRun { .. } => {
                 log::debug!("nobody took {action:?}")
             }
         }
