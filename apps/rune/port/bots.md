@@ -4,12 +4,12 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 
 **What it is.** The New/Edit bot dialog, the bot side panel's Library, Routines and subagent history sections, and the Auto merge settings rows. The bot chat and sidebar rows are not here.
 
-**Commands and events.** Commands: `create_bot`, `start_bot`, `edit_bot`, `list_bots`, `set_bot_auto_merge`, `list_library`, `set_library_pinned`, `remove_library_item`, `read_doc`, `list_routines`, `set_routine_paused`, `update_routine`, `delete_routine`, `list_subagents`, `stop_task`. A move uses `export_bot`, `carry_bot` (app), `import_bot`, `leave_bot` (in `lib/cloudBots`). Events: `library_changed`, `routines_changed`, `bots_changed`.
+**Commands and events.** Commands: `create_bot`, `start_bot`, `edit_bot`, `list_bots`, `set_bot_auto_merge`, `list_library`, `set_library_pinned`, `remove_library_item`, `read_doc`, `list_routines`, `set_routine_paused`, `update_routine`, `delete_routine`, `list_subagents`, `stop_task`. A move uses `begin_bot_move`, `keep_bot_move`, `carry_bot` (app), `receive_bot_move`, `leave_bot_move`, `finish_bot_move` and `drop_bot_move` (in `lib/botMove`). Events: `library_changed`, `routines_changed`, `bots_changed`.
 
 **Needs.**
 - faces: `BotAvatar`, `BotFace` swatches, `botAvatar` shapes and colours.
 - pickers: ModelSelector, PermissionSelector, `stanceFor`. accounts: AgentSignIn.
-- sandboxes: `cloudBots`, subscribe, `moveBot`. updates: `FailureLine`. servers list.
+- sandboxes: `cloudBots`, subscribe. `cloud`: `moveBot`. updates: `FailureLine`. servers list.
 - right-panel: `MorePanel.tsx` hosts Library and Routines; `RunRow`, `RunHeading`, `RunSection` from SubagentPanel.
 - docs: DocEditing, `useDocs`. markdown: `MarkdownDoc`, `openLink`. files: `openInFiles`, `FileIcon`.
 - sidebar: `lib/bots` (botAt, refresh, previews). kit: Dialog, menus, Switch, Input, Spinner, Tooltip.

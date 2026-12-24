@@ -202,7 +202,8 @@ fn add_bot(app: &App, setup: &Setup) -> El {
         .grid_columns(&[GridTrack::minmax(GridTrack::fixed(0.0), GridTrack::fr(1.0)); 3])
         .gap(8.0)
         .children(tiles);
-    let mut go = button("cloud/add-bot", state::add_label(app), Variant::Default).disabled(setup.add.busy);
+    let working = picked.is_some_and(|id| app.store.bot_working(id));
+    let mut go = button("cloud/add-bot", state::add_label(app), Variant::Default).disabled(setup.add.busy || working);
     if setup.add.busy {
         go = go.leading(spinner(14.0, c.button_primary_foreground));
     }
