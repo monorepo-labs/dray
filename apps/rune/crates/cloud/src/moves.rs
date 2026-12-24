@@ -85,8 +85,12 @@ impl Cloud {
                 to,
                 chat,
             };
-            cloud.edit(KEY, |noted: &mut Vec<Move>| noted.push(m.clone()));
-            cloud.alone(&m, cloud.run_move(&m, &bot.name)).await
+            // Noted with its turn held, or a connect could end it before its first step.
+            let noted_and_run = async {
+                cloud.note(&m, &bot.name).await?;
+                cloud.run_move(&m, &bot.name).await
+            };
+            cloud.alone(&m, noted_and_run).await
         }
         .boxed()
     }
@@ -142,6 +146,16 @@ impl Cloud {
 
     fn noted(&self) -> Vec<Move> {
         self.saved(KEY).unwrap_or_default()
+    }
+
+    /// Keeps `m` in the file before its first step: a move that is only in memory
+    /// is one a quit could leave with no bot on either server.
+    async fn note(&self, m: &Move, name: &str) -> Result<(), Error> {
+        let kept = self.edit_now(KEY, |noted: &mut Vec<Move>| noted.push(m.clone()));
+        kept.await.map_err(|e| {
+            self.forget(m);
+            Error::new(format!("{name} was not moved: {e}"))
+        })
     }
 
     fn forget(&self, m: &Move) {
@@ -572,6 +586,50 @@ mod tests {
         assert_eq!(moving.await.unwrap().unwrap().id, "new");
         settle().await;
         assert_eq!((living(&world), open(&fake)), (vec!["b"], 0));
+        assert!(cloud.state().moves.running.is_empty());
+    }
+
+    #[tokio::test]
+    async fn no_step_is_taken_before_the_move_is_in_the_file() {
+        let (fake, world) = world();
+        fake.hold("save");
+        let moving = tokio::spawn(go(&fake.cloud()));
+        settle().await;
+        assert_eq!((fake.calls("begin_bot_move").len(), open(&fake)), (0, 0));
+        fake.answer("save", Ok(Value::Null));
+        assert_eq!(moving.await.unwrap().unwrap().id, "new");
+        assert_eq!((living(&world), open(&fake)), (vec!["b"], 0));
+    }
+
+    #[tokio::test]
+    async fn one_that_cant_be_noted_is_refused() {
+        let (fake, world) = world();
+        let cloud = fake.cloud();
+        fake.on("save", |_, _| Err("No space left on device".into()));
+        let why = go(&cloud).await.unwrap_err().text;
+        assert_eq!(why, "Dev was not moved: No space left on device");
+        assert!(fake.calls("begin_bot_move").is_empty() && cloud.noted().is_empty());
+        assert_eq!((living(&world), open(&fake)), (vec!["a"], 0));
+        fake.on("save", |_, _| Ok(Value::Null));
+        assert_eq!(go(&cloud).await.unwrap().id, "new");
+    }
+
+    #[tokio::test]
+    async fn a_connect_as_it_is_noted_waits_its_turn() {
+        let (fake, world) = world();
+        let cloud = relaunch(&fake).await;
+        fake.hold("save");
+        let moving = tokio::spawn(go(&cloud));
+        settle().await;
+        assert_eq!(cloud.noted().len(), 1);
+        connects(&cloud, "a");
+        settle().await;
+        assert!(fake.calls("drop_bot_move").is_empty());
+        fake.answer("save", Ok(Value::Null));
+        assert_eq!(moving.await.unwrap().unwrap().id, "new");
+        settle().await;
+        assert_eq!((living(&world), open(&fake)), (vec!["b"], 0));
+        assert_eq!(fake.calls("begin_bot_move").len(), 1);
         assert!(cloud.state().moves.running.is_empty());
     }
 

@@ -8,7 +8,7 @@ use futures::FutureExt;
 use futures::channel::oneshot;
 use futures::future::BoxFuture;
 use serde_json::{Map, Value, json};
-use ui_wire::Reply;
+use ui_wire::{Reply, error_text};
 
 use crate::{Cloud, CloudOrg, CloudPlan, Error, Host, PlaceIo, Runner, Server, Unsent};
 
@@ -112,6 +112,28 @@ impl Host for Fake {
 
     fn save(&self, key: &str, value: Value) {
         self.keep(key, value);
+    }
+
+    /// Held and refused as a call named `save` is. In the file once it is answered.
+    fn save_now(&self, key: &str, value: Value) -> BoxFuture<'static, Result<(), String>> {
+        let (send, saved) = oneshot::channel();
+        let (fake, key) = (self.clone(), key.to_string());
+        let done: Done = Box::new(move |reply| {
+            if reply.is_ok() {
+                fake.keep(&key, value);
+            }
+            drop(send.send(reply.map(drop).map_err(|e| error_text(&e))));
+        });
+        let mut seen = self.0.lock().unwrap();
+        if let Some(waiting) = seen.held.get_mut("save") {
+            waiting.push_back(done);
+        } else {
+            let answer = seen.answers.get("save").cloned();
+            drop(seen);
+            let reply = answer.map_or(Ok(Value::Null), |a| a("", &Value::Null));
+            done(reply.map_err(Value::String));
+        }
+        saved.map(|r| r.unwrap_or_else(|_| Err("closed".into()))).boxed()
     }
 
     fn open_url(&self, url: &str) -> BoxFuture<'static, Result<(), String>> {
