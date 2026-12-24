@@ -149,9 +149,10 @@ impl App {
         let Some(handle) = self.handle().filter(|_| ours) else {
             return Some(self.call_to(Some(server), cmd, args, |app, reply, _| land(app, reply)));
         };
+        let life = self.life;
         std::thread::spawn(move || {
             let reply = cloud_copy(&crate::window::home(), cmd, &args);
-            handle.update(move |app, _| land(app, reply));
+            handle.update(move |app, _| app.of(life, |app| land(app, reply)));
         });
         None
     }
@@ -172,6 +173,7 @@ impl App {
         }
         if self.nav.session != to {
             self.nav.visit += u64::from(to.is_some());
+            self.moves += 1;
             self.leave_session();
             self.nav.view = to.as_deref().map(|id| self.view_of(id)).unwrap_or_default();
             self.nav.session = to;

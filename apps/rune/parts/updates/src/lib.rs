@@ -20,8 +20,8 @@ use ui_updates::{server_update, updater};
 
 pub struct Updates;
 
-/// The quit question's drawing. A part of its own, to stand last in the registry:
-/// under a break it would never be seen, and the next quit would go unasked.
+/// The quit question's drawing, over even a break: under one it would never be
+/// seen, and the next quit would go unasked.
 pub struct QuitQuestion;
 
 impl Part for QuitQuestion {
@@ -30,7 +30,7 @@ impl Part for QuitQuestion {
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
-        if let Place::Overlay = place {
+        if let Place::Top = place {
             quit::dialog(app);
         }
         None

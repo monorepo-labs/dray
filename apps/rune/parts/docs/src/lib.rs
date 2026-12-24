@@ -68,6 +68,16 @@ impl Part for Docs {
         }
     }
 
+    /// Save writes the file the caret is in, whatever else holds the chord.
+    fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        let Some((store, path)) = ui_docs::typed_in(app, tx).filter(|_| pressed(app, Shortcut::DocSave, key, tx))
+        else {
+            return false;
+        };
+        ui_docs::save_if_dirty(app, &store, &path);
+        true
+    }
+
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         let is = |s| pressed(app, s, key, tx);
         let Some(session) = shown(app).map(str::to_string) else {

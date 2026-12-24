@@ -1,44 +1,10 @@
 //! The strip's chords: by position, a step along, close, reopen, a new page.
 
-use rune::{Key, KeyEvent, Tx};
-use ui_base::{App, Page, SHORTCUTS, Shortcut, Value, View, chord, pressed};
+use rune::{KeyEvent, Tx};
+use ui_base::{App, Page, Shortcut, View, pressed};
 
 use crate::row::{Item, row};
 use crate::{acts, new_task};
-
-/// The modifiers "Go to tab" is on, held over any digit (`digitChords.ts`).
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Mods {
-    meta: bool,
-    ctrl: bool,
-    alt: bool,
-    shift: bool,
-}
-
-fn tab_mods(app: &App) -> Mods {
-    let mac = cfg!(target_os = "macos");
-    let own = app.prefs.get("ade.digitChords").and_then(|all| all.get("tab.pick"));
-    let on = |name: &str, or: bool| own.map_or(or, |m| m.get(name).and_then(Value::as_bool).unwrap_or(false));
-    Mods {
-        meta: on("meta", mac),
-        ctrl: on("ctrl", !mac),
-        alt: on("alt", false),
-        shift: on("shift", false),
-    }
-}
-
-/// The slot a digit names, 0 to 8.
-fn slot(key: &KeyEvent) -> Option<usize> {
-    let typed = match &key.key {
-        Key::Command(c) => *c,
-        Key::Text(t) => t.chars().next().filter(|_| t.len() == 1)?,
-        _ => return None,
-    };
-    // With Shift a digit arrives as what it types; React reads the key itself.
-    let shifted = || "!@#$%^&*(".find(typed).filter(|_| key.mods.shift).map(|i| i as u32 + 1);
-    let digit = typed.to_digit(10).or_else(shifted)?;
-    (1..=9).contains(&digit).then(|| digit as usize - 1)
-}
 
 /// By position, and 9 the last: every browser's numbering.
 fn at(slot: usize, items: &[Item]) -> Option<usize> {
@@ -55,16 +21,13 @@ fn step(items: &[Item], by: i64) -> Option<usize> {
     (!items.is_empty()).then(|| (lit + by).rem_euclid(items.len() as i64) as usize)
 }
 
-/// Whether an ordinary shortcut is bound to this very key, which then wins its digit.
-fn bound(app: &App, key: &KeyEvent, tx: &Tx) -> bool {
-    SHORTCUTS
-        .iter()
-        .any(|(s, ..)| chord(app, *s).is_some_and(|c| c.matches_tx(key, tx)))
-}
-
-/// Whether this is "Go to tab" on some digit.
-pub fn picks(app: &App, key: &KeyEvent) -> bool {
-    slot(key).is_some() && tab_mods(app) == held(key)
+/// "Go to tab" on the digit at `slot`. Past the row's end it is taken all the same.
+pub fn pick(slot: usize, app: &mut App, tx: &mut Tx) -> bool {
+    let on = app.nav.page != Page::NewTask && row(app).is_some();
+    if on {
+        acts::press_at(app, |items| at(slot, items), tx);
+    }
+    on
 }
 
 pub fn key(key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
@@ -95,23 +58,8 @@ pub fn key(key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         // On Chat there is nothing to close, so the chord is left to a pane.
         let on_chat = row.lit_task().is_none() && app.view_of(&row.id) == View::Chat;
         return acts::close_lit(app, tx) || !on_chat;
-    } else if let Some(slot) = slot(key).filter(|_| !app.nav.settings_open() && picks(app, key) && !bound(app, key, tx))
-    {
-        acts::press_at(app, |items| at(slot, items), tx);
     } else {
         return false;
     }
     true
-}
-
-fn held(key: &KeyEvent) -> Mods {
-    let mac = cfg!(target_os = "macos");
-    let m = key.mods;
-    // `cmd` is the platform's accelerator: ⌘ on a Mac, Ctrl elsewhere.
-    Mods {
-        meta: if mac { m.cmd } else { m.logo },
-        ctrl: if mac { m.ctrl } else { m.cmd || m.ctrl },
-        alt: m.alt,
-        shift: m.shift,
-    }
 }

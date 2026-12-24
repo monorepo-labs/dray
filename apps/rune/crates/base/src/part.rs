@@ -6,14 +6,14 @@ use dray_core::harness::Harness;
 use dray_core::issues::{Issue, IssueRef, IssueTracker};
 use dray_core::models::{Effort, ModelId};
 use dray_core::org_link::LinkedOrg;
-use rune::{App as Host, El, KeyEvent, Mods, Tx};
+use rune::{App as Host, El, KeyEvent, Mods, PanicReport, Tx};
 use serde_json::Value;
 use ui_cloud::Unsent;
 use ui_store::{Errand, GiveBack, Prompt, Read, TermTab};
 use ui_turns::{Event, Item, Run, Transcript};
 use ui_wire::Reply;
 
-use crate::{App, HostCall, Notice, NoticeKind, Report, Sound, Tab, TabAct, Turn};
+use crate::{App, DigitRow, HostCall, Notice, NoticeKind, Report, Sound, Tab, TabAct, Turn};
 
 /// What the main column shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -98,6 +98,15 @@ pub struct Shown {
     pub name: String,
     pub video: bool,
 }
+
+/// The key of the prompt's box for `session`, `None` being the new task's: what
+/// `Tx::focused` says while the reader is in it.
+pub fn composer_field(session: Option<&str>) -> String {
+    format!("composer-{}", session.unwrap_or("new"))
+}
+
+/// The key of the form a waiting question is answered in.
+pub const QUESTION_FORM: &str = "question-form";
 
 /// A spot on screen some part fills. Whoever draws the frame asks for it by
 /// name, so a part can be written, or be missing, without its neighbours knowing.
@@ -224,6 +233,9 @@ pub enum Place<'a> {
     AgentUpdate,
     /// The assistants connected to the account, last on Settings' servers tab.
     Assistants,
+    /// "Waiting on you", at the foot of a session's transcript: after a bot
+    /// chat's waiting prompts, and before the open cards of either.
+    Waiting(&'a str),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
@@ -241,6 +253,8 @@ pub enum Place<'a> {
     ComposerMenu(Option<&'a str>),
     /// Over the whole window: notices, dialogs, a picker.
     Overlay,
+    /// Over everything, a break's screen included: the question a quit asks.
+    Top,
     /// The full-window page of a part whose [`Part::cover`] says it is up.
     Cover,
     /// The mute button in the titlebar row of a full-window page. Exactly one part answers it.
@@ -255,8 +269,11 @@ pub enum Place<'a> {
 }
 
 /// What a full-window page leaves of the app under it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Cover {
+    /// The app stays drawn under it, menus and dialogs too, and the shortcuts of
+    /// the app as a whole still answer: theme, zoom, Settings. The break screen's.
+    Veil,
     /// The app stays as it was, out of reach of keys and the pointer.
     Over,
     /// The app is not drawn at all.
@@ -541,6 +558,8 @@ pub enum Action {
     CheckForUpdates,
     /// Send what the composer holds, as Enter would.
     Submit,
+    /// Open the session a notice or a banner names, or its parent where it is hidden.
+    OpenNotice(String),
     /// Start a task in the project at this path, on the machine it last ran on.
     NewTaskIn(String),
     /// Put a saved draft back in the new-task composer, by its id.
@@ -759,8 +778,10 @@ pub trait Part: Sync {
         self.event(name, payload, app, tx);
     }
 
-    /// A key before anything focused hears it, a text field included. Answer
-    /// true to claim it. For what has to beat typing; everything else is [`Part::key`].
+    /// Any key, before the shortcuts and before whatever has the keyboard: for a
+    /// menu or a recorder that takes a chord as its own (React's
+    /// `stopPropagation`), and for a terminal, whose shell has Ctrl+W. Answer
+    /// true to claim it. Everything else is [`Part::key`].
     fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         false
     }
@@ -795,10 +816,36 @@ pub trait Part: Sync {
         false
     }
 
-    /// A key no focused field took. Answer true to claim it.
+    /// A shortcut, which reaches the parts ahead of a focused field, or any
+    /// other key no focused element took. Answer true to claim it. One left
+    /// alone goes on to the field, so answer true only for what is on screen.
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         false
     }
+
+    /// A digit pressed under `row`'s modifiers, from 0. Never
+    /// [`DigitRow::SessionJump`], which the app answers.
+    fn digit(&self, row: DigitRow, slot: usize, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
+
+    /// The session rows in the order they are drawn, for the digits that jump
+    /// to one. The sidebar's.
+    fn jump_rows(&self, app: &App) -> Option<Vec<String>> {
+        None
+    }
+
+    /// Another session is selected, or none is ([`App::selected`]).
+    fn moved(&self, app: &mut App, tx: &mut Tx) {}
+
+    /// Something panicked and was caught: drawing, which shows the crash screen,
+    /// or a handler, which only loses what it was doing.
+    fn crashed(&self, report: &PanicReport, app: &mut App) {}
+
+    /// The app started over from the crash screen, and `init` has run. `before`
+    /// has what this part held, for whatever [`Part::window`] set up: it is not
+    /// called again.
+    fn reloaded(&self, before: &mut App, app: &mut App) {}
 
     /// The app is about to end: put back what would outlive it, and save what must.
     /// Blocks the quit. It may yet run on, where Windows was shutting down and

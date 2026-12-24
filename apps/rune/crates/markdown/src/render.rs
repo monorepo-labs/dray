@@ -69,6 +69,7 @@ pub struct Draw<'a> {
     pub key: &'a str,
     pub paths: Paths,
     pub font: TextStyle,
+    pub color: Color,
     pub streaming: bool,
     pub whose: Whose,
     /// Tables, folds and fences met so far, which names each.
@@ -211,7 +212,7 @@ fn is_block(tag: &str) -> bool {
 impl<'a> Draw<'a> {
     /// The whole message, its first and last margins dropped.
     pub fn root(&self, nodes: &[Node]) -> El {
-        let ink = Ink::new(self.font, self.look.c.foreground);
+        let ink = Ink::new(self.font, self.color);
         let stack = stack(self.flow(nodes, ink, In::Root, Copying::Paragraph));
         // Here and not where each is drawn: one that fails gives its place back
         // to the words round it, and must go on being watched.

@@ -80,7 +80,14 @@ fn answers(app: &mut App, over: &[(&str, Reply)]) -> Asked {
     let asked = Asked::default();
     let ok = [
         ("merge_pr", json!(null)),
-        ("set_session_flags", json!({})),
+        (
+            "set_session_flags",
+            session_json("t", "t", "2026-01-01T11:00:00Z", json!({ "archived": true })),
+        ),
+        (
+            "worktree_disposition",
+            json!({ "exists": true, "changedFiles": 0, "unpushedCommits": 0, "unchecked": false }),
+        ),
         ("remove_session_worktree", json!(null)),
         ("delete_session", json!(null)),
         ("detach_session", json!(null)),
@@ -117,6 +124,8 @@ fn composer(app: &App, _: &mut Cx<App>) -> El {
 
 fn drive(app: App, view: fn(&App, &mut Cx<App>) -> El) -> Runtime<App> {
     let mut rt = Runtime::new(app, view, (420.0, 800.0), Env::new(true, 1.0));
+    // The app's own tick, which passes on what the store has to say.
+    rt.poll = ui_base::offscreen(App::with_parts(&[])).poll;
     rt.frame(0.0);
     rt
 }
@@ -149,6 +158,7 @@ fn ready() -> [(&'static str, Value, Value); 1] {
 fn merge(rt: &mut Runtime<App>) {
     rt.click("merge/t#7/merge");
     rt.click("merge/t#7/confirm");
+    rt.frame(0.0);
 }
 
 #[test]
@@ -170,7 +180,7 @@ fn a_click_opens_a_tab_and_a_chord_switches_to_the_task() {
 }
 
 #[test]
-fn a_merge_is_asked_twice_then_settles_the_task_and_drops_its_tree() {
+fn a_merge_is_asked_twice_then_settles_the_task() {
     let (app, asked) = app(&ready());
     let mut rt = drive(app, tab);
     rt.click("merge/t#7/merge");
@@ -178,18 +188,39 @@ fn a_merge_is_asked_twice_then_settles_the_task_and_drops_its_tree() {
     rt.click("merge/t#7/cancel");
     assert!(named(&rt, "button", "Merge") && cmds(&asked).is_empty());
     merge(&mut rt);
-    assert_eq!(
-        cmds(&asked),
-        ["merge_pr", "set_session_flags", "remove_session_worktree"]
-    );
+    assert_eq!(cmds(&asked), ["merge_pr", "set_session_flags", "worktree_disposition"]);
     let sent = asked.lock().unwrap().clone();
     assert_eq!(
         sent[0].1,
         json!({ "cwd": fixture::DRAY, "number": 7, "method": "squash" })
     );
-    assert_eq!(sent[1].1, json!({ "sessionId": "t", "archived": true }));
+    let flags = &sent[1].1;
+    assert_eq!((&flags["sessionId"], &flags["archived"]), (&json!("t"), &json!(true)));
     // Working the button never opened the row under it.
     assert!(!heard(&rt).iter().any(|a| matches!(a, Action::OpenTask { .. })));
+}
+
+#[test]
+fn a_merge_asks_before_unsaved_work_goes_with_the_tree() {
+    let holds = |files: u32, exists: bool| json!({ "exists": exists, "changedFiles": files, "unpushedCommits": 0, "unchecked": false });
+    for (tree, asks) in [
+        (Ok(holds(0, true)), false),
+        (Ok(holds(2, true)), true),
+        (Ok(holds(0, false)), false),
+        (Err(json!("no git")), true),
+    ] {
+        let (mut app, _) = app(&ready());
+        let asked = answers(&mut app, &[("worktree_disposition", tree.clone())]);
+        let mut rt = drive(app, tab);
+        merge(&mut rt);
+        let said = heard(&rt);
+        let mut deleted = said.iter().filter_map(|a| match a {
+            Action::DeleteWorktree { session, ask, .. } => Some((session.as_str(), *ask)),
+            _ => None,
+        });
+        assert_eq!(deleted.next(), Some(("t", asks)), "{tree:?}");
+        assert!(!cmds(&asked).contains(&"remove_session_worktree".to_string()));
+    }
 }
 
 #[test]
@@ -217,14 +248,14 @@ fn a_tree_that_would_not_go_is_said_and_asked_again() {
     let (mut app, _) = app(&ready());
     let asked = answers(&mut app, &[("remove_session_worktree", Err(json!("It has changes")))]);
     let mut rt = drive(app, tab);
-    merge(&mut rt);
+    rt.update(|app, _| row::settle(app, "t"));
     let notices = |rt: &Runtime<App>| {
         let said = |a: &Action| matches!(a, Action::Notice(why) if why == "Worktree cleanup failed: t: It has changes");
         heard(rt).iter().filter(|a| said(a)).count()
     };
     assert_eq!(notices(&rt), 1);
     rt.update(|app, _| row::settle(app, "t"));
-    assert_eq!((notices(&rt), cmds(&asked).len()), (2, 5));
+    assert_eq!((notices(&rt), cmds(&asked).len()), (2, 4));
 }
 
 /// The first removal is still under way when the second settle lands.
@@ -257,7 +288,7 @@ fn a_task_already_filed_as_settled_still_loses_its_tree() {
     item["archived"] = json!(true);
     app.store.event("session_changed", &item);
     assert!(app.store.session("t").is_none());
-    row::set_archived(&mut app, what, |_| {});
+    row::set_archived(&mut app, what);
     assert_eq!(cmds(&asked), ["set_session_flags", "remove_session_worktree"]);
 }
 

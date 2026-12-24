@@ -2,9 +2,9 @@
 //! still its own.
 
 use rune::{Key, KeyEvent, Mods, Tx};
-use ui_base::App;
 use ui_base::kit::continue_list;
 use ui_base::store::place::LOCAL;
+use ui_base::{App, QUESTION_FORM};
 use ui_editor::{hands_over, take_key};
 
 use crate::state::{self, Key as Of, current};
@@ -92,7 +92,7 @@ pub fn elsewhere(app: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
         return app.typing_key(of.as_deref(), key, tx) || escape(app, key);
     }
     // An open question's choices answer to keys of their own, while it has the focus.
-    if !hands_over(key) || tx.focus_within("question-form") || crate::view::archived(app, &of) {
+    if !hands_over(key) || tx.focus_within(QUESTION_FORM) || crate::view::archived(app, &of) {
         return false;
     }
     let Some(editor) = state::editor(app, &of) else {
