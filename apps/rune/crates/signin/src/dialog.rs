@@ -109,7 +109,13 @@ pub fn is_open(app: &App, id: &str) -> bool {
 /// left waiting. Nothing is told.
 pub fn forget(app: &mut App, id: &str) {
     end_login(app, id);
+    shut_menus(app, id);
     app.part_mut::<Dialogs>().open.remove(id);
+}
+
+fn shut_menus(app: &mut App, id: &str) {
+    let menus = format!("sign-in/{id}/");
+    app.menu.take_if(|menu| menu.id.starts_with(&menus));
 }
 
 /// Changes what is picked in `id`'s dialog, as its own controls do.
@@ -128,8 +134,7 @@ pub(crate) fn close(app: &mut App, id: &str, signed_in: bool, tx: &mut Tx) {
     it.agent = None;
     it.pick = KeyPick::default();
     it.preparing = None;
-    let menus = format!("sign-in/{id}/");
-    app.menu.take_if(|menu| menu.id.starts_with(&menus));
+    shut_menus(app, id);
     if let Some(on_close) = on_close {
         on_close(app, signed_in, failure, tx);
     }

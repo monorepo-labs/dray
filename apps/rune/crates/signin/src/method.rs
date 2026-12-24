@@ -111,7 +111,9 @@ pub fn picker(
             let (id, on_pick) = (item.id.clone(), on_pick.clone());
             let entry = Item::new(item.label.clone()).on_select(move |app: &mut App, tx| on_pick(app, &id, tx));
             match Some(item.id.as_str()) == value {
-                true => entry.icon(&lucide::CHECK).icon_size(14.0).into(),
+                true => entry
+                    .lead(icon(&lucide::CHECK, 14.0).color(look.var("--popover-foreground")))
+                    .into(),
                 false => entry.into(),
             }
         });

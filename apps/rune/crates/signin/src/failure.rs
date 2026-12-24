@@ -48,6 +48,7 @@ struct Updates(HashMap<String, Update>);
 
 #[derive(Clone, Default)]
 struct Update {
+    server: String,
     /// The release it ran when Update was pressed; another one back is done.
     from: Option<Option<String>>,
     said: Option<String>,
@@ -139,19 +140,21 @@ fn ask(app: &mut App, key: &str, server: &str) {
     app.part_mut::<Updates>().0.insert(
         key.into(),
         Update {
+            server: server.into(),
             from: Some(from),
             said: None,
         },
     );
-    let key = key.to_string();
+    let (key, asked) = (key.to_string(), server.to_string());
     let land = move |app: &mut App, reply: Reply, _: &mut Tx| {
         let said = match reply {
             Ok(answer) if answer == "current" => "No newer release yet".to_string(),
             Ok(_) => return,
             Err(e) => error_text(&e),
         };
-        // Gone with its line, if the dialog has closed since.
-        if let Some(update) = app.part_mut::<Updates>().0.get_mut(&key) {
+        // Gone with its line, if the dialog has closed since, or another server's.
+        let update = app.part_mut::<Updates>().0.get_mut(&key);
+        if let Some(update) = update.filter(|u| u.server == asked) {
             update.from = None;
             update.said = Some(said);
         }

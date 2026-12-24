@@ -172,8 +172,12 @@ fn write(
         reading.shown.busy = true;
     }
     let (id, server) = (id.to_string(), asked.server.clone());
-    call(app, &server, cmd, args, move |app, reply, _| {
+    call(app, &server, cmd, args, move |app, reply, tx| {
         let took = reply.is_ok();
+        // The page may have been opened again on another server meanwhile.
+        if self::asked(app, &id).is_some_and(|now| now.server != asked.server) {
+            return done(app, took, tx);
+        }
         if let Some(reading) = app.part_mut::<State>().open.get_mut(&id) {
             reading.shown.busy = false;
             if let Err(e) = &reply {
