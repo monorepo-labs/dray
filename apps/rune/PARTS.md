@@ -700,7 +700,7 @@ Files: `components/chat/MergeCard.tsx` `components/chat/AutoMergeHint.tsx` `comp
 
 `parts/bot-tasks` · needs `prs` `faces` `store-index` · [cases](port/right-panel.md) · 830 lines
 
-A bot's Tasks tab and the crew beside a chat.
+A bot's Tasks tab and the crew beside a chat. **Done.** Rows and cards read `ui_prs` marks, so they stay bare until `pulls` watches the repos. What waits: `machines` fills `Elsewhere` (a task on another machine, and one that is down), `right-panel` counts the tab with `counts`, `tabs` takes `Action::OpenTask`, `bot-panel` draws at `Place::BotRuns`, and `store-index` and `notices` take over the settle, fork and delete calls in `row.rs`. See it with `./snap bot-tasks`.
 
 Files: `components/TasksPanel.tsx` `components/Crew.tsx`
 
