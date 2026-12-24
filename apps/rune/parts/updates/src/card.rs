@@ -1,9 +1,9 @@
 //! The release a reader just updated to, waiting in the corner until they
 //! dismiss it or open the changelog (`WhatsNewCard.tsx`).
 
-use rune::{El, Side, Transition, col, el, icon, row, text};
+use rune::{El, Side, col, el, icon, row, text};
 use ui_base::icons::hero;
-use ui_base::kit::{At, Button, Size, Variant, headless};
+use ui_base::kit::{At, Button, Size, Variant, rail_pop, rail_trigger};
 use ui_base::theme::fade;
 use ui_base::{App, radius, type_};
 use ui_updates::changelog::Release;
@@ -15,6 +15,7 @@ const SHOWN: usize = 3;
 const WIDTH: f32 = 256.0;
 /// The rail popover's menu id.
 pub(crate) const RAIL: &str = "whats-new";
+const TRIGGER: &str = "whats-new/rail";
 
 /// The card, or `None` for a release with nothing in it.
 pub fn view(app: &App, release: &Release) -> Option<El> {
@@ -104,32 +105,23 @@ pub(crate) fn two_buttons(no: El, yes: El) -> El {
 pub(crate) fn rail(app: &App, release: &Release) -> Option<El> {
     let look = app.look();
     let card = view(app, release)?;
-    let trigger = Button::new("whats-new/rail")
+    let open = app.menu(RAIL).is_some();
+    let trigger = Button::new(TRIGGER)
         .name(heading(release))
         .icon(&hero::SPARKLES)
         .variant(Variant::Ghost)
         .size(Size::IconSm)
         .ink(look.c.accent_add)
         .hover_ink(look.c.foreground)
-        .menu_open(app.menu(RAIL).is_some())
+        .menu_open(open)
         .build(look)
-        .help(heading(release))
-        .help_side(Side::Right)
         .on_press(|app: &mut App| match app.menu(RAIL) {
             Some(_) => app.menu = None,
-            None => app.open_menu(RAIL, At::Key("whats-new/rail".into(), Side::Right)),
+            None => app.open_menu(RAIL, At::Key(TRIGGER.into(), Side::Right)),
         });
-    let mut anchored = None;
-    app.float(|layer| {
-        let pop = headless::Popover::new("whats-new/pop")
-            .placement(headless::Placement::RightEnd)
-            .gap(8.0)
-            .transition(Transition::opacity())
-            .trigger(trigger)
-            .content(card)
-            .open(app.menu(RAIL).is_some())
-            .on_close(|app: &mut App| app.menu = None);
-        anchored = Some(pop.build(layer));
-    });
-    Some(row().w_full().justify_center().pb(8.0).children(anchored))
+    if open {
+        app.float(|layer| rail_pop(layer, TRIGGER, card, |app: &mut App, _| app.menu = None));
+    }
+    let trigger = rail_trigger(trigger, &heading(release), open);
+    Some(row().w_full().justify_center().pb(8.0).child(trigger))
 }

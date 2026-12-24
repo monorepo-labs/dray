@@ -1,9 +1,10 @@
 //! `./snap updates`
 
 use part_updates::star::Phase;
-use rune::{El, Tx, el};
+use rune::{El, Side, Tx, el};
 use serde_json::{Value, from_value};
 use ui_base::cloud::{Error, LOCAL, Server, ServerStatus};
+use ui_base::kit::At;
 use ui_base::{Action, App, fixture, json, snapshot};
 use ui_updates::changelog::{Announcement, Highlight, Item};
 use ui_updates::quit;
@@ -92,6 +93,10 @@ fn lines(app: &App) -> El {
 fn card(app: &mut App) {
     part(app);
     app.stage((300.0, 360.0), |_| el());
+    announce_card(app);
+}
+
+fn announce_card(app: &mut App) {
     let mut feed = feed()["card"].take();
     for section in feed["sections"].as_array_mut().into_iter().flatten() {
         for i in section["items"].as_array_mut().into_iter().flatten() {
@@ -196,6 +201,16 @@ fn main() {
             app.stage((360.0, 180.0), lines);
         }),
         ("whats-new-card", card),
+        ("whats-new-rail", |app| {
+            // Without the part, which would draw the corner's card too: no
+            // sidebar is a rail yet.
+            announce_card(app);
+            app.stage((360.0, 380.0), |app| {
+                let foot = part_updates::foot(app, true).unwrap_or_else(el);
+                el().child(foot.pin(Some(0.0), None, None, Some(0.0)).w(56.0))
+            });
+            app.open_menu("whats-new", At::Key("whats-new/rail".into(), Side::Right));
+        }),
         ("whats-new-page", |app| page(app, true, 3)),
         ("whats-new-page-even", |app| page(app, false, 2)),
         ("whats-new-page-one", |app| page(app, true, 1)),

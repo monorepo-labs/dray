@@ -4724,6 +4724,7 @@ version = "0.1.0"
 dependencies = [
  "rune",
  "rune-kit-core",
+ "ui-base",
  "ui-icons",
  "ui-theme",
 ]
@@ -4745,6 +4746,15 @@ dependencies = [
 [[package]]
 name = "ui-open-with"
 version = "0.1.0"
+dependencies = [
+ "base64",
+ "log",
+ "rune",
+ "serde",
+ "serde_json",
+ "tokio",
+ "ui-base",
+]
 
 [[package]]
 name = "ui-pages"
