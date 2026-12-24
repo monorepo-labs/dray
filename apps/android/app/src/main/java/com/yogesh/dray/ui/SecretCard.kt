@@ -594,12 +594,15 @@ private fun GroupRow(
     }
 }
 
-/** Shaped like the field it stands in for: the saved one a card sends, with a ⌄ where there is another to pick. */
+/**
+ * Shaped like the field it stands in for: the saved one a card sends, with a ⌄ where there is another to
+ * pick. A long name wraps: cut short, it could hide the `_PROD` that tells it from another.
+ */
 @Composable
 private fun SavedPick(pick: String, many: Boolean, enabled: Boolean, choose: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().height(CONTROL).clip(controlShape).background(fieldFill)
-            .clickable(enabled = enabled && many, onClick = choose).padding(horizontal = 12.dp)
+        Modifier.fillMaxWidth().heightIn(min = CONTROL).clip(controlShape).background(fieldFill)
+            .clickable(enabled = enabled && many, onClick = choose).padding(horizontal = 12.dp, vertical = 8.dp)
             .semantics { contentDescription = if (many) "Use saved $pick, or pick another" else "Use saved $pick" },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -610,7 +613,7 @@ private fun SavedPick(pick: String, many: Boolean, enabled: Boolean, choose: () 
                 append("Use saved ")
                 withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) { append(pick) }
             },
-            Modifier.weight(1f), style = Dray.Font.subhead, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            Modifier.weight(1f), style = Dray.Font.subhead,
         )
         if (many) Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.size(18.dp), tint = Dray.secondary)
     }

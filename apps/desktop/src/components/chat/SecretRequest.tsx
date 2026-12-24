@@ -558,7 +558,8 @@ function PickAnother(props: Omit<ComponentProps<typeof VaultMenu>, "children">) 
 }
 
 /// Shaped like the field it stands in for: the saved one a card sends, with a ⌄
-/// where there is another to pick.
+/// where there is another to pick. A long name wraps: cut short, it could hide
+/// the `_PROD` that tells it from another.
 function SavedPick({ pick, many = false, disabled, className, ...props }: ComponentProps<"button"> & { pick: string; many?: boolean }) {
   return (
     <button
@@ -568,13 +569,13 @@ function SavedPick({ pick, many = false, disabled, className, ...props }: Compon
       disabled={disabled || !many}
       className={cn(
         inputClassName,
-        "flex items-center gap-1.5 text-left text-sm disabled:pointer-events-auto disabled:cursor-default disabled:bg-transparent disabled:opacity-100 dark:disabled:bg-input/30",
+        "flex h-auto min-h-8 items-center gap-1.5 text-left text-sm disabled:pointer-events-auto disabled:cursor-default disabled:bg-transparent disabled:opacity-100 dark:disabled:bg-input/30",
         many && "cursor-pointer",
         className,
       )}
     >
       <KeyIcon className="size-4 shrink-0" aria-hidden />
-      <span className="min-w-0 flex-1 truncate">Use saved {pick}</span>
+      <span className="min-w-0 flex-1 wrap-anywhere">Use saved {pick}</span>
       {many && <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
     </button>
   );
