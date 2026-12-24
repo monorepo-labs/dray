@@ -11,7 +11,6 @@
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
-import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,10 +46,21 @@ const tree = (pid) => treeOf(pid).map((p) => p.pid);
 const ticks = (file) => { const s = stat(file); return Number(s[11]) + Number(s[12]) || 0; };
 const pss = (pids) => pids.reduce((sum, p) => sum + Number(/^Pss:\s+(\d+)/m.exec(read(`/proc/${p}/smaps_rollup`))?.[1] ?? 0), 0) / 1024;
 
+/** What this run put on the machine, taken off again however it ends. */
+let opened, sheet, page;
+process.on("exit", () => {
+  sheet?.kill();
+  page?.kill();
+  for (const p of opened ? tree(opened.pid) : []) try { process.kill(p, "SIGKILL"); } catch {}
+});
+for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => process.exit(1));
+
+/** Every process of the app's, a browser's that left its tree too. */
+const pidsOf = (app) => [...new Set([...tree(app.pid), ...checkBrowser(app.pid, root, browser)])];
+
 /** CPU over `seconds` as % of one core, in all and on the thread that draws, and PSS in MB. */
 async function cost(app, seconds = secs) {
-  checkBrowser(app.pid, root, browser);
-  const pids = tree(app.pid);
+  const pids = pidsOf(app);
   const main = pids.find((p) => read(`/proc/${p}/comm`).startsWith("WebKitWebProc")) ?? app.pid;
   const all = () => pids.reduce((sum, p) => sum + ticks(`/proc/${p}/stat`), 0);
   const one = () => ticks(`/proc/${main}/task/${main}/stat`);
@@ -77,6 +87,7 @@ async function open() {
   const started = performance.now();
   const child = spawn(path.resolve(binary), [], { env, detached: true, stdio: ["ignore", log, log] });
   child.unref();
+  opened = child;
   let win;
   for (let n = 0; n < 1500 && !win; n++) {
     win = windowOf([child.pid]);
@@ -96,11 +107,17 @@ async function place(app) {
 
 async function close(app) {
   // A tab outlives the app, and the next run opens its own.
-  if (browser) drive(app, ["key ctrl+w", "sleep 1500"]);
+  if (browser) {
+    // The keys go to whatever window has the focus, which a minimised one has given away.
+    await place(app);
+    if (sh("xdotool", "getactivewindow") !== app.win) throw new Error("the app would not come to the front: close its page by hand");
+    drive(app, ["key ctrl+w", "sleep 1500"]);
+  }
   const pids = tree(app.pid);
   try { process.kill(app.pid, "SIGTERM"); } catch {}
   for (let n = 0; n < 50 && pids.some((p) => fs.existsSync(`/proc/${p}`)); n++) await sleep(100);
   for (const p of pids) try { process.kill(p, "SIGKILL"); } catch {}
+  opened = undefined;
   await sleep(500);
 }
 
@@ -152,13 +169,15 @@ async function ready(first) {
 }
 
 const PORT = 4199;
-if (browser) http.createServer((_, res) => res.end(fs.readFileSync(path.join(HERE, "page.html")))).listen(PORT, "127.0.0.1").unref();
+// A process of its own: this one stops while xbench works, and would answer nothing.
+const SERVE = `const html = fs.readFileSync(process.argv[1]); http.createServer((_, res) => res.end(html)).listen(${PORT}, "127.0.0.1")`;
+if (browser) page = spawn(process.execPath, ["-e", SERVE, path.join(HERE, "page.html")], { stdio: "ignore" });
 
 /** A plain window over the whole screen. */
 async function cover() {
-  const child = spawn(XBENCH, ["cover"], { stdio: "ignore" });
+  sheet = spawn(XBENCH, ["cover"], { stdio: "ignore" });
   await sleep(800);
-  return () => child.kill();
+  return () => sheet.kill();
 }
 
 /** Runs the steps and says what the app spent on it. */
@@ -282,7 +301,7 @@ const scenes = {
     const app = await ready("bot");
     const mb = [];
     for (let n = 0; n <= minutes; n++) {
-      mb.push(Math.round(pss(tree(app.pid))));
+      mb.push(Math.round(pss(pidsOf(app))));
       if (n < minutes) await sleep(60_000);
     }
     const last = await cost(app);

@@ -5,6 +5,7 @@
 //
 //   node bench/mac.mjs watch [--minutes 15]         who is in front, every 30 s
 //   node bench/mac.mjs round <app binary>           open, front, covered, minimised, close
+//   node bench/mac.mjs idle <app binary>            open, a quiet task, close
 //   node bench/mac.mjs open <app binary>            starts it on the bench home
 //   node bench/mac.mjs cost <label> [--secs 12]     what it spends now
 //   node bench/mac.mjs soak [--minutes 15]          memory a minute, then CPU
@@ -18,7 +19,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { benchEnv, checkBrowser, processes, tree } from "./procs.mjs";
+import { benchEnv, checkBrowser, processes, serverPid, tree } from "./procs.mjs";
 
 const argv = process.argv.slice(2);
 const option = (name, or) => {
@@ -47,7 +48,7 @@ async function open() {
   if (fs.readFileSync(binary).includes(REAL_JOB)) {
     throw new Error(`this build names ${REAL_JOB}, and would stop this Mac's own Dray server: build it as bench/README.md says`);
   }
-  if (!fs.existsSync(path.join(root, "data", "serve-port"))) throw new Error("start the load first: bench/load.mjs start");
+  if (!serverPid(root)) throw new Error("start the load first: bench/load.mjs start");
   const before = new Set(webkit());
   const log = fs.openSync(path.join(root, `${path.basename(binary)}.log`), "a");
   const child = spawn(binary, [], { env: benchEnv(root), detached: true, stdio: ["ignore", log, log] });
@@ -58,7 +59,10 @@ async function open() {
   helper("frame", child.pid, ...frame);
   await sleep(500);
   const w = JSON.parse(helper("window", child.pid));
-  if (!w.shown || [w.x, w.y, w.width, w.height].some((n, i) => n !== frame[i])) throw new Error(`its window is ${JSON.stringify(w)}, not ${frame}`);
+  if (!w.shown || [w.x, w.y, w.width, w.height].some((n, i) => n !== frame[i])) {
+    child.kill();
+    throw new Error(`its window is ${JSON.stringify(w)}, not ${frame}`);
+  }
   const page = webkit().filter((pid) => !before.has(pid));
   fs.writeFileSync(stateFile, JSON.stringify({ pid: child.pid, page, name: path.basename(binary) }));
   console.log(JSON.stringify({ app: child.pid, page }));
@@ -104,7 +108,7 @@ const BUILDS = /(^|\/)(cargo|rustc|xcodebuild|swift-frontend|clang|ld)(\s|$)/;
  */
 async function cost(app) {
   const of = pids(app);
-  const load = tree(Number(fs.readFileSync(path.join(root, "server.pid"), "utf8")), processes().map((p) => ({ ...p, args: p.args.replace("--serve", "") }))).map((p) => p.pid);
+  const load = tree(serverPid(root), processes().map((p) => ({ ...p, args: p.args.replace("--serve", "") }))).map((p) => p.pid);
   const screen = processes().filter((p) => p.args.includes("/WindowServer")).map((p) => p.pid);
   const work = () => JSON.parse(helper("spent", ...of));
   const [t, a, from] = [performance.now(), clocks(), work()];
@@ -153,30 +157,47 @@ async function clean(label, ready) {
 async function round() {
   await open();
   const { pid } = held();
-  await place("bot");
-  await sleep(10_000);
-  await clean("front", () => forward(pid));
   let cover;
-  await clean("covered", async () => {
+  try {
+    await place("bot");
+    await sleep(10_000);
+    await clean("front", () => forward(pid));
+    await clean("covered", async () => {
+      cover?.kill();
+      cover = spawn(path.join(root, "macwin"), ["cover", String(secs + 20)], { stdio: "ignore" });
+      await sleep(5000);
+      if (front().pid !== cover.pid) throw new Error("the cover is not in front");
+    });
+    cover.kill();
+    await forward(pid);
+    await clean("minimised", async () => {
+      helper("minimise", pid);
+      await sleep(5000);
+      if (JSON.parse(helper("window", pid)).shown) throw new Error("the window is still on screen");
+    });
+    helper("restore", pid);
+  } finally {
     cover?.kill();
-    cover = spawn(path.join(root, "macwin"), ["cover", String(secs + 20)], { stdio: "ignore" });
-    await sleep(5000);
-    if (front().pid !== cover.pid) throw new Error("the cover is not in front");
-  });
-  cover.kill();
-  await forward(pid);
-  await clean("minimised", async () => {
-    helper("minimise", pid);
-    await sleep(5000);
-    if (JSON.parse(helper("window", pid)).shown) throw new Error("the window is still on screen");
-  });
-  helper("restore", pid);
-  await verbs.close();
+    await verbs.close();
+  }
+}
+
+/** A quiet task in front, with no load behind it. */
+async function idle() {
+  await open();
+  try {
+    await place("open1");
+    await sleep(10_000);
+    await clean("idle", () => forward(held().pid));
+  } finally {
+    await verbs.close();
+  }
 }
 
 const verbs = {
   open,
   round,
+  idle,
   place: () => place(arg),
   async watch() {
     for (const end = Date.now() + minutes * 60_000; Date.now() < end; await sleep(30_000)) {
@@ -192,7 +213,8 @@ const verbs = {
       mb.push(memory(pids(held())));
       if (n < minutes) await sleep(60_000);
     }
-    console.log(JSON.stringify({ label: "soak", minutes: mb, ...(await cost(held())) }));
+    console.log(JSON.stringify({ label: "soak", minutes: mb }));
+    await clean("soak", () => forward(held().pid));
   },
   async close() {
     const { pid } = held();

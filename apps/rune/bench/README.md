@@ -98,7 +98,7 @@ node bench/mac.mjs round $RUNE
 
 Each reading lands in `~/.dray-bench/mac.jsonl`. One taken while the keyboard or pointer was used, or while something was building, says `dropped` and is taken again.
 
-Then, once each: `open`, `place bot`, and `soak` (15 minutes). For idle: `node bench/load.mjs stop`, then `start` without `--busy`, and `open`, `place open1`, `cost idle`. Finish with `node bench/load.mjs stop`, `rm -r bench-react`, and a `git checkout` of the files `unhook.mjs` named.
+Then, once each: `open`, `place bot`, and `soak` (15 minutes). For idle: `node bench/load.mjs stop`, then `start` without `--busy`, and `node bench/mac.mjs idle` with each app. Finish with `node bench/load.mjs stop`, `rm -r bench-react`, and a `git checkout` of the files `unhook.mjs` named.
 
 - `cpu` is % of one core and `mb` is what Activity Monitor shows, over the app and, for React, its WebKit processes, which `open` picks out as the ones that came up with it. Drawing also costs `WindowServer`, given apart as `windowServer`, and `others` is what the rest of the Mac spent meanwhile.
 - Memory here is `phys_footprint`, not Linux's PSS: compare the two apps on one machine, never one app across two.

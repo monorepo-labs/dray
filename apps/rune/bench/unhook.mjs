@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 const repo = path.resolve(process.argv[2] ?? path.join(path.dirname(fileURLToPath(import.meta.url)), "../../.."));
 const JOB = ['"com.yogesh.dray.server"', '"com.yogesh.dray.bench.server"'];
 const edits = {
-  "apps/desktop/src-tauri/src/launchd.rs": [JOB, ['crate::is_dev() || cfg!(not(target_os = "macos"))', "true"]],
+  "apps/desktop/src-tauri/src/launchd.rs": [JOB, ['crate::is_dev() || cfg!(not(target_os = "macos"))', "true || crate::is_dev()"]],
   "apps/rune/packaging/server/src/launchd.rs": [JOB],
   "apps/rune/parts/desktop/src/server.rs": [JOB],
   "apps/rune/packaging/server/src/lib.rs": [

@@ -18,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { benchEnv } from "./procs.mjs";
+import { benchEnv, serverPid } from "./procs.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -101,7 +101,7 @@ function session(sessionId, title, minutes, payloads, more = {}) {
   };
 }
 
-const git = (...args) => execFileSync("git", ["-C", repo, "-c", "user.name=Bench", "-c", "user.email=bench@example.com", ...args], { encoding: "utf8" }).trim();
+const git = (...args) => execFileSync("git", ["-C", repo, "-c", "user.name=Bench", "-c", "user.email=bench@example.com", ...args], { encoding: "utf8", env: { ...benchEnv(root), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } }).trim();
 
 /** Twelve files and the trees either side of a change to most of their lines. */
 function project() {
@@ -154,7 +154,7 @@ async function settle() {
   const frame = { x: 240, y: 100, width: 2400, height: 1600, maximized: false, fullscreen: false };
   json(path.join(data, "rune-ui.json"), { ...flags, "ade.changelogSeen": version, "dray.holidayMode": false, "ade.autoUpdateAgents": false, ...(mac && { window: { ...frame, scale: 2 } }) });
   if (mac) json(path.join(home, "Library/Application Support/com.yogesh.dray.bench/.window-state.json"), { main: { ...frame, prev_x: 0, prev_y: 0, visible: true, decorated: true } });
-  Object.assign(flags, { "ade.changelogSeen": JSON.stringify(version), "dray.holidayMode": "false" });
+  Object.assign(flags, { "ade.changelogSeen": JSON.stringify(version), "dray.holidayMode": "false", "ade.autoUpdateAgents": "false" });
   if (process.platform !== "linux") return;
   // Where WebKitGTK keeps the page's `localStorage`: text as UTF-16.
   const { DatabaseSync } = await import("node:sqlite");
@@ -203,24 +203,28 @@ const send = (wire, sessionId, prompt, cwd = repo) =>
   });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const alive = (pid) => { if (!pid) return false; try { return process.kill(pid, 0); } catch { return false; } };
-const running = () => { try { return Number(fs.readFileSync(pidFile, "utf8")); } catch { return 0; } };
+const portFile = path.join(data, "serve-port");
+/** Written last, so a start that failed while setting up sets up again. */
+const setUp = path.join(root, "set-up");
 
 async function start() {
   if (!server) throw new Error("name the server: --server <dray|dray-serve>");
-  if (alive(running())) throw new Error(`already running on ${root}`);
-  if (!fs.existsSync(path.join(data, "sessions", "index.json"))) {
-    seed();
+  if (serverPid(root)) throw new Error(`already running on ${root}`);
+  if (!fs.existsSync(path.join(data, "sessions", "index.json"))) seed();
+  if (!fs.existsSync(setUp)) {
     await settle();
+    write(setUp, "");
   }
-  fs.rmSync(path.join(data, "serve-port"), { force: true });
+  fs.rmSync(portFile, { force: true });
   const log = fs.openSync(path.join(root, "server.log"), "a");
   const env = benchEnv(root);
   const app = !path.basename(server).startsWith("dray-serve");
-  const child = spawn(path.resolve(server), app ? ["--serve"] : ["--port", "0"], { env, detached: true, stdio: ["ignore", log, log] });
-  fs.writeFileSync(pidFile, String(child.pid));
+  const binary = path.resolve(server);
+  const child = spawn(binary, app ? ["--serve"] : ["--port", "0"], { env, detached: true, stdio: ["ignore", log, log] });
+  fs.writeFileSync(pidFile, `${child.pid}\n${binary}`);
   child.unref();
-  for (let n = 0; n < 100 && !fs.existsSync(path.join(data, "serve-port")); n++) await sleep(100);
+  for (let n = 0; n < 100 && !fs.existsSync(portFile); n++) await sleep(100);
+  if (!fs.existsSync(portFile)) throw new Error(`the server did not come up: see ${path.join(root, "server.log")}`);
   await sleep(300);
   if (busy) await work(busy);
   console.log(JSON.stringify({ root, home, data, server: child.pid }));
@@ -242,10 +246,10 @@ async function rate() {
 }
 
 async function stop() {
-  const pid = running();
-  if (alive(pid)) process.kill(pid);
-  for (let n = 0; n < 50 && alive(pid); n++) await sleep(100);
-  fs.rmSync(pidFile, { force: true });
+  const pid = serverPid(root);
+  if (pid) process.kill(pid);
+  for (let n = 0; n < 50 && serverPid(root); n++) await sleep(100);
+  for (const file of [pidFile, portFile]) fs.rmSync(file, { force: true });
 }
 
 const verbs = {

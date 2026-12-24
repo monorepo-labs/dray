@@ -32,6 +32,13 @@ export function processes() {
   });
 }
 
+/** The pid of the bench's own server, or 0. The file outlives a crash or a restart, and its pid is handed out again. */
+export function serverPid(root) {
+  let pid, binary;
+  try { [pid, binary] = fs.readFileSync(path.join(root, "server.pid"), "utf8").split("\n"); } catch { return 0; }
+  return binary && processes().some((p) => p.pid === Number(pid) && p.args.startsWith(binary)) ? Number(pid) : 0;
+}
+
 /** The app and every process it started, bar a server and what that runs. */
 export function tree(pid, all = processes()) {
   const walk = (p) => (p.args.includes("--serve") ? [] : [p, ...all.filter((c) => c.ppid === p.pid).flatMap(walk)]);
