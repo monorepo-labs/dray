@@ -190,17 +190,18 @@ mod tests {
         bytes as u64
     }
 
-    /// Waits for every byte `far` holds to be heard of. Judged against `far`
+    /// Waits for `far` to hold `least` bytes, and for every byte it holds to
+    /// be heard of: before any arrive the two agree on none. Judged against `far`
     /// and never for standing still: a kernel may fill the last gap in a full
     /// buffer long after the write stalled.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    async fn settled(line: &Line, far: &TcpStream) -> u64 {
+    async fn settled(line: &Line, far: &TcpStream, least: u64) -> u64 {
         for _ in 0..500 {
             // In this order, as `far` may take more between the two.
             let heard = line.heard();
             let held = held(far);
             assert!(heard <= held, "heard {heard} bytes where the other end holds {held}");
-            if heard == held {
+            if heard == held && heard >= least {
                 return heard;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -220,14 +221,12 @@ mod tests {
         let mut wire = Wire { tcp, line: line.clone() };
         assert!(line.sees_acks());
         wire.write_all(b"ping").await.unwrap();
-        far.readable().await.unwrap();
-        assert_eq!(settled(&line, &far).await, 4);
+        assert_eq!(settled(&line, &far, 4).await, 4);
 
         // Until it takes no more, which leaves bytes written and not arrived.
         let chunk = vec![0; 1 << 20];
         while tokio::time::timeout(std::time::Duration::from_millis(200), wire.write_all(&chunk)).await.is_ok() {}
-        let heard = settled(&line, &far).await;
-        assert!(heard > 4);
+        let heard = settled(&line, &far, 5).await;
         assert!(heard < line.written.load(Ordering::Relaxed));
         assert!(!Line::of(&wire.tcp, false).sees_acks());
     }

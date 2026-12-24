@@ -39,7 +39,9 @@ const NOTHING_TO_DO: Duration = Duration::from_secs(60 * 60);
 /// After a network change a line must answer a ping this fast, or its socket
 /// sits on an address that is gone.
 const PROBE: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(5) };
-const IDLE: Duration = if cfg!(test) { Duration::from_millis(600) } else { wire::IDLE };
+/// The tests' own is well over the 850 ms macOS lets pass between
+/// acknowledging what a slow reader took.
+const IDLE: Duration = if cfg!(test) { Duration::from_secs(3) } else { wire::IDLE };
 const HEARTBEAT: Duration = if cfg!(test) { Duration::from_millis(100) } else { wire::HEARTBEAT };
 /// How long before a renewal that failed is tried again.
 const RENEW_AGAIN: Duration = Duration::from_secs(30);
@@ -394,14 +396,14 @@ mod tests {
         let line = tokio::spawn(holding(cred, first));
 
         let mut ws = tokio_tungstenite::accept_async(listener.accept().await.unwrap().0).await.unwrap();
-        for id in 0..6000 {
+        for id in 0..12000 {
             let ask = Ask::Call { id, permit: "no permit".into(), tool: "list_projects".into(), args: Value::Null };
             ws.feed(Message::Text(serde_json::to_string(&ask).unwrap().into())).await.unwrap();
         }
         ws.flush().await.unwrap();
         let mut tcp = ws.into_inner();
         let slow = Instant::now();
-        while slow.elapsed() < IDLE * 4 {
+        while slow.elapsed() < IDLE * 3 / 2 {
             assert!(tcp.read(&mut [0; 2048]).await.unwrap() > 0 && !line.is_finished(), "dropped mid-answer");
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
