@@ -1,0 +1,48 @@
+use rune::{Cursor, El, Tx};
+use serde_json::json;
+use ui_base::App;
+use ui_base::icons::dray;
+use ui_base::kit::switch;
+
+use crate::rows::{self, Row};
+use crate::{State, state};
+
+/// Claude Code's guess at the next prompt, drawn in an empty composer. The server
+/// holds the switch, since it starts the agent.
+pub fn card(app: &App) -> El {
+    let look = app.look();
+    let held = state(app).suggestions;
+    let on = held.unwrap_or(false);
+    let toggle = switch(look, "settings/suggestions", "Prompt suggestions", on);
+    let flip = move |app: &mut App, _: &mut Tx| set(app, !on);
+    let row = Row::new("suggestions", &dray::PROMPT, "Prompt suggestions");
+    let row = match held {
+        Some(_) => row.on_label(flip).build(look, Some(toggle.on_press(flip))),
+        None => row.build(look, Some(unread(toggle))),
+    };
+    rows::card(look, [row])
+}
+
+/// A switch that cannot be flipped yet, or at all.
+pub fn unread(switch: El) -> El {
+    switch.disabled(true).dim(0.5).cursor(Cursor::NotAllowed)
+}
+
+pub fn read(app: &mut App) {
+    app.call("prompt_suggestions", json!({}), |app, reply, _| match reply {
+        Ok(on) => app.part_mut::<State>().suggestions = on.as_bool(),
+        Err(e) => log::warn!("prompt suggestions: {}", ui_base::error_text(&e)),
+    });
+}
+
+/// Drawn from the server's answer, so a failed write leaves the switch where the truth is.
+fn set(app: &mut App, on: bool) {
+    app.call(
+        "set_prompt_suggestions",
+        json!({ "on": on }),
+        |app, reply, _| match reply {
+            Ok(on) => app.part_mut::<State>().suggestions = on.as_bool(),
+            Err(e) => log::warn!("prompt suggestions: {}", ui_base::error_text(&e)),
+        },
+    );
+}
