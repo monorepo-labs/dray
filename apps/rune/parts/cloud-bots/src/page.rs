@@ -152,17 +152,12 @@ fn hours_section(app: &App, account: &Account, error: Option<&String>) -> El {
         let item = |&dollars: &u64| {
             let hours = hours_of((dollars * 100) as f64 / account.cents_per_hour);
             Item::new(hours)
-                .trailing(
-                    text(format!("${dollars}"))
-                        .font(type_::UI)
-                        .color(c.muted_foreground)
-                        .group_color(look.var("--accent-foreground")),
-                )
+                .note(format!("${dollars}"))
                 .on_select(move |app: &mut App, _| state::buy_hours(app, dollars))
                 .into()
         };
         let entries = account.credit_dollars.iter().map(item).collect();
-        let menu = Menu::new(HOURS_MENU, open.at.clone(), entries).width(176.0).gap(12.0);
+        let menu = Menu::new(HOURS_MENU, open.at.clone(), entries).width(176.0);
         float(app, menu);
     }
     let row = CardRow::new(hours_of(extra))
@@ -243,12 +238,12 @@ pub fn add_agent(app: &App, agents: Vec<SignIn>, label: &str, variant: Variant, 
     if let Some(open) = app.menu(ADD_MENU) {
         let item = |agent: SignIn| {
             Item::new(agent.label)
-                .leading(agent.menu_mark(16.0, ink, look.var("--accent-foreground")))
+                .lead(agent.menu_mark(16.0, ink, look.var("--accent-foreground")))
                 .on_select(move |app: &mut App, _| state::sign_in(app, agent))
                 .into()
         };
         let entries = agents.into_iter().map(item).collect();
-        let menu = Menu::new(ADD_MENU, open.at.clone(), entries).width(200.0).gap(8.0);
+        let menu = Menu::new(ADD_MENU, open.at.clone(), entries).width(200.0);
         float(app, menu);
     }
     let add = button("cloud/add-agent-button", label, variant)
