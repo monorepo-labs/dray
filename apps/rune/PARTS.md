@@ -91,7 +91,11 @@ Files: `App.tsx` `main.tsx` `components/CrashScreen.tsx` `hooks/useHotkey.ts` `h
 
 `crates/wire` · needs nothing · [cases](port/wire.md) · 796 lines
 
-The connection to This Mac's server. **Works**: attach, call, events, reconnect with resync. Left: `$/cancel`, files over `/file`, the restart of an older server.
+The one door to every server. **Done**: attach, call and reconnect; routing by server, path or session, with paths qualified both ways; dropping a read; files over each server's `/file`, This Mac's too, which refuses all but attachments, recordings and a video `read_file` opened; uploads; asking an old server to restart; whether this machine is offline; the resync and keep folds. `cargo run -p ui-wire --example wire-log` shows it on a scratch server.
+
+What others plug in: `machines` gives it the other servers (`Wire::reach`, `Wire::deliver`); a part answers the app commands it owns (`Wire::answer`), and one takes the server's own calls, `dray browser` first (`Wire::host`); `telemetry` hears failed calls (`Wire::on_failure`). `store-chats` and `store-index` fold with `ui_wire::resync` and `ui_wire::keep`; until then the store has a shorter version of its own.
+
+On Windows nothing notices going offline mid-run yet: the watch there is a remote call failing, `network::suspect`, which nothing calls until `machines` does.
 
 Files: `lib/transport.ts` `lib/network.ts` `lib/resync.ts` `lib/keep.ts`
 
@@ -204,6 +208,8 @@ Files: `hooks/useSessions.ts` `hooks/useStreamingBlock.ts` `hooks/useChatSession
 `crates/machines` · needs `wire` · [cases](port/wire.md) · 975 lines
 
 More than one server at once: remote over SSH, token, relay; qualified ids; offline copies. React's side is small because `src-tauri/src/servers.rs` does the work **inside the Tauri app**; it must move out from behind the core's `desktop` feature. That edits `apps/desktop`, so ask first. Keep its refusal to send a passphrase over plain `ws://`.
+
+From `wire`: call `ui_wire::network::suspect` when a remote call fails, and give a part the server its event came from, which `App` drops after `cloud`.
 
 From `vault`: replace its stand-in, `crates/vault/src/machines.rs`, and hand each remote server's events to `ui_vault::hear`, marking the server connected first.
 
@@ -380,7 +386,13 @@ Files: `lib/swipe.ts`
 
 `parts/transcript` (`lib`) · needs `turns` `markdown` · [cases](port/transcript.md) · 1,256 lines
 
-The scroller: following the end, jump to it, spots kept per chat, older pages, the skeleton. **Live, paged and virtual today.**
+The scroller: following the end, jump to it, spots kept per chat, older pages, the skeleton. **Done**, but for what waits on other jobs:
+
+- `composer`: a send goes back to the end, wherever the reader was.
+- `store-chats`: letting older pages go once back at the end; events held for a chat still under its skeleton; the skeleton of a sleeping machine.
+- `bot-chat`: jumping to a message and lighting it, "Waiting on you" at the foot.
+- `markdown`: a double click on inline code takes the whole of it.
+- `pictures`: keeping the place as a picture above it loads.
 
 Files: `components/Chat.tsx` `components/chat/TranscriptSkeleton.tsx`
 
@@ -388,7 +400,7 @@ Files: `components/Chat.tsx` `components/chat/TranscriptSkeleton.tsx`
 
 `parts/transcript` (`rows` `live` `note` `said`) · needs `turns` `markdown` `code` · [cases](port/transcript.md) · 2,050 lines
 
-One turn: prompt, reply, thinking, the live window with its 300ms slide, footers, queued prompts, the indicators. **Done**, but for what waits on other jobs. Three draw their own: secret lines (`secrets`), the orb's shapes (`faces`), the row of a call still being written (`tools`). The rest is still this job's to wire, once the crate it needs has landed:
+One turn: prompt, reply, thinking, the live window with its 300ms slide, footers, queued prompts, the indicators. **Done**, but for what waits on other jobs. Two draw their own: secret lines (`secrets`), the row of a call still being written (`tools`). The rest is still this job's to wire, once the crate it needs has landed:
 
 - `text`: marks, tags, paths and links in a bubble, sent and queued.
 - `pictures`: the pictures on a prompt, sent and queued, and the media row under a closed fold.
@@ -440,7 +452,7 @@ Model, effort, fast, agent and stance.
 
 The pull requests page's start box wants its picker through `Place::StartModel`, sending `Action::PickStartModel`.
 
-From `new-task`: keep `ui_base::Picks` filled with what the reader picked, never narrowed, and act `Picked` on a change. An opened draft writes its own there. `stance_for` and its tests, half of `lib/permission.ts`, wait in `parts/new-task/src/stance.rs`.
+From `new-task`: keep `ui_base::Picks` filled with what the reader picked, never narrowed, and act `Picked` on a change. An opened draft writes its own there. That holds for the stance alone: React narrows `fast` and `effort` to the model as it stores and warms, so do that here. `stance_for` and its tests, half of `lib/permission.ts`, wait in `parts/new-task/src/stance.rs`.
 
 Files: `components/composer/ModelSelector.tsx` `components/composer/ModelLibraryDialog.tsx` `components/composer/PermissionSelector.tsx` `components/composer/AgentUpdateLine.tsx` `hooks/useAgentAvailability.ts` `hooks/useAgentUpdates.ts` `hooks/useEnabledAgents.ts` `lib/acpAgents.ts` `lib/agentUpdates.ts` `lib/fastMode.ts` `lib/liveControls.ts` `lib/model.ts` `lib/permission.ts` `lib/starredModels.ts`
 
@@ -458,7 +470,7 @@ Files: `components/composer/BotMentionMenu.tsx` `components/composer/FileMention
 
 `parts/new-task` · needs `composer` `pickers` · [cases](port/new-task.md) · 1,054 lines
 
-The page a task starts on, its project, branch, worktree and machine pickers, prewarming. **Done**: `./snap new-task`. Other parts read `ui_base::Start` and `Picks` and speak to it through `Action`. Machines and sandboxes come from `app.cloud`. Agent picks fall back on the saved ones until `pickers` fills `Picks`.
+The page a task starts on, its project, branch, worktree and machine pickers, prewarming. **Done**: `./snap new-task`. Other parts read `ui_base::Start` and `Picks` and speak to it through `Action`. Machines and sandboxes come from `app.cloud`. Agent picks fall back on the saved ones until `pickers` fills `Picks`. Left: removing the picked project lands on the space's first, where React takes the last selected; warming a worktree asks no server version, which matters with `machines`; any `Typed` with new text warms, where React warms on what the reader typed alone, not a restored draft; a `composer` waiting for a machine can't yet hear that the reader left.
 
 Files: `components/composer/ProjectSelector.tsx` `components/composer/BranchSelector.tsx` `components/composer/WorktreeBranchSelector.tsx` `components/composer/WorktreeToggle.tsx` `components/composer/MachineSelector.tsx` `lib/prewarm.ts` `lib/worktreeBranches.ts` `lib/scratch.ts`
 

@@ -5672,11 +5672,17 @@ name = "ui-wire"
 version = "0.1.0"
 dependencies = [
  "dray",
+ "dray-relay",
+ "env_logger",
  "futures",
+ "libc",
  "log",
+ "reqwest",
+ "serde",
  "serde_json",
  "tokio",
  "tokio-tungstenite",
+ "uuid",
 ]
 
 [[package]]
