@@ -618,6 +618,8 @@ What agents drive: the `dray browser` verbs, screenshots, recording. **Written, 
 - **The pane listens for** `browser_driven`, `browser_shooting` and `browser_recording` in `Part::event`, shaped as React's are. A shot asks `Pages` to hold the frame on screen, so there is no still to draw and nothing to acknowledge.
 - **It discards idle tabs too**, since only it knows which are driven or filmed. The pane must not.
 - **Try it on a real page** with [`examples/drive.rs`](parts/browser-control/examples/drive.rs), a small `Pages` over OpenCode's engine.
+- **Only `lend_browser` offers to host**: `App::host` counts once a run, so a part that offers first, for its own questions, keeps the browser from ever being offered. `machines` and `dictation` need a way to add to the offer.
+- Left: in `screenshot --full`, an open `<dialog>` or popover hangs off the screen and not the page, so it shows in every screenful. `console` and `errors` lack what Chromium says itself, a CSP refusal or a CORS block, until `browser` turns on `Log.enable`. No test runs the capture's JavaScript; `drive.rs` does, by hand.
 
 Files: none
 

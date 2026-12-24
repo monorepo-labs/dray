@@ -19,8 +19,6 @@ use ui_base::pages::Reply;
 
 use super::{automation, held, post};
 
-/// As long as Chromium's own goes before it repeats itself.
-const LONGEST: f64 = 16_384.0;
 /// What the joined picture may hold, or a page both long and wide takes gigabytes.
 const MOST_PIXELS: f64 = 100_000_000.0;
 const ONE_SHOT: Duration = Duration::from_secs(10);
@@ -175,13 +173,11 @@ async fn strips(tab: i32, id: u64) -> Result<Strips, String> {
     let first = shoot(tab).await?;
     let size = automation::eval(tab, SIZE).await?;
     let side = |name: &str| size[name].as_f64().filter(|n| *n >= 1.0).ok_or("the page has no size");
-    let page = (side("width")?.min(LONGEST), side("height")?.min(LONGEST));
+    let page = (side("width")?, side("height")?);
     let view = (side("across")?, side("down")?);
     let screen = side("screen")?;
     let scale = frame_height(&first)? / screen;
-    if page.0 * page.1 * scale * scale > MOST_PIXELS {
-        return Err(format!("{}×{} is too large to picture whole", page.0, page.1));
-    }
+    fits(page, scale)?;
     automation::eval(tab, &format!("{OPEN}({id})")).await?;
     let mut strips = Vec::new();
     for y in starts(page.1, view.1) {
@@ -198,6 +194,14 @@ async fn strips(tab: i32, id: u64) -> Result<Strips, String> {
         screen,
         strips,
     })
+}
+
+/// Refuses a page too big to join, rather than hand back a part of it as the whole.
+fn fits((width, height): (f64, f64), scale: f64) -> Result<(), String> {
+    if width * height * scale * scale > MOST_PIXELS {
+        return Err(format!("{width}×{height} is too large to picture whole"));
+    }
+    Ok(())
 }
 
 /// What the page shows now, as a PNG.
@@ -309,6 +313,14 @@ mod tests {
         let pixels: Vec<u8> = rows.iter().flat_map(|r| r.iter().flat_map(|p| [*p; 3])).collect();
         encoder.write_header().unwrap().write_image_data(&pixels).unwrap();
         png
+    }
+
+    #[test]
+    fn a_long_page_is_pictured_whole_and_a_huge_one_refused() {
+        assert!(fits((1440.0, 30_000.0), 1.0).is_ok());
+        assert_eq!(starts(30_000.0, 900.0).last(), Some(&29_100.0));
+        let why = fits((1440.0, 30_000.0), 2.0).unwrap_err();
+        assert_eq!(why, "1440×30000 is too large to picture whole");
     }
 
     fn joined(

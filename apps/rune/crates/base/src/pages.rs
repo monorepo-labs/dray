@@ -84,15 +84,18 @@ pub trait Pages {
     /// One DevTools call on the page.
     fn cdp(&mut self, tab: i32, method: &str, params: Value, done: Done);
 
-    /// Lays the page out at `size` until told `None`, the pane's own again.
+    /// Lays the page out at `size` until told `None`, the pane's own again. A tab
+    /// discarded meanwhile, or whose engine died, wakes at the pane's own.
     fn lay_out(&mut self, tab: i32, size: Option<Size>);
 
     /// Keeps the page painting and taking input though nobody is looking at it.
+    /// Ends with the page: a tab discarded and woken is not kept live.
     fn keep_live(&mut self, tab: i32, on: bool);
 
     /// While on, the pane draws the last frame from before it and never the live
     /// page, which is laid out at another size: for a tab picked meanwhile too.
-    /// A recording holds one for minutes.
+    /// A recording holds one for minutes. The reader's pointer, wheel and keys stay
+    /// out of the page too: a click would land in the film, a scroll in the picture.
     fn hold_frame(&mut self, tab: i32, on: bool);
 
     /// Closes every tab of a session that was settled or deleted, and forgets
