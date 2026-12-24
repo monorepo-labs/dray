@@ -18,6 +18,7 @@ pub struct Dialog {
     alert: bool,
     cross: bool,
     dismissible: bool,
+    crossed: bool,
 }
 
 impl Dialog {
@@ -35,6 +36,7 @@ impl Dialog {
             alert: false,
             cross: true,
             dismissible: true,
+            crossed: false,
         }
     }
 
@@ -100,6 +102,12 @@ impl Dialog {
         self
     }
 
+    /// Neither Escape nor a press outside closes it, but its cross does.
+    pub fn cross_only(mut self) -> Self {
+        self.crossed = true;
+        self.held()
+    }
+
     pub fn build<S: 'static>(self, look: &Look, layer: &mut Layer, close: impl Fn(&mut S, &mut Tx) + Clone + 'static) {
         let c = &look.c;
         let own = self.heading.is_some();
@@ -124,7 +132,7 @@ impl Dialog {
         } else if let Some(d) = &self.description {
             head = head.child(text(d.clone()).font(type_::UI).color(c.muted_foreground).wrap());
         }
-        let cross = self.cross && !self.alert && self.dismissible;
+        let cross = self.cross && !self.alert && (self.dismissible || self.crossed);
         let mut card = shadows(col(), SHADOW_LG)
             .w_full()
             .max_w(self.width)

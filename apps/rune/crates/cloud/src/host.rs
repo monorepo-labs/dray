@@ -97,7 +97,7 @@ impl Runner {
 
 impl Cloud {
     /// Sends `cmd` now, whether or not the reply is waited on.
-    pub(crate) fn invoke<T: DeserializeOwned>(
+    pub fn invoke<T: DeserializeOwned>(
         &self,
         server: &str,
         cmd: &str,
