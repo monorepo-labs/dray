@@ -535,6 +535,7 @@ fn device_code(app: &App, id: &str, key: &str, code: &str, copied: bool) -> El {
     let shown = text(code.to_string())
         .key(words.clone())
         .font(style)
+        .color(look.var("--popover-foreground"))
         .selectable(true)
         // `select-all`: one click takes the whole code.
         .role("none")

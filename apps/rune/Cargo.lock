@@ -3113,6 +3113,7 @@ version = "0.1.0"
 dependencies = [
  "rune",
  "serde_json",
+ "ui-attachments",
  "ui-base",
 ]
 
@@ -3310,9 +3311,12 @@ dependencies = [
 name = "part-handoff"
 version = "0.1.0"
 dependencies = [
+ "dray-proto",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-prs",
+ "ui-settings-rows",
 ]
 
 [[package]]
@@ -3413,9 +3417,14 @@ dependencies = [
 name = "part-onboarding"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
  "serde_json",
+ "tokio",
  "ui-base",
+ "ui-icons",
+ "ui-signin",
+ "ui-store",
 ]
 
 [[package]]

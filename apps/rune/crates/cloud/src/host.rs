@@ -11,7 +11,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use ui_wire::{Reply, error_text};
 
-use crate::Cloud;
+use crate::{Cloud, Unsent};
 
 /// What the store needs of the app around it.
 pub trait Host: Send + Sync {
@@ -29,6 +29,17 @@ pub trait Host: Send + Sync {
 
     /// Opens a page in the reader's own browser, or says why it could not.
     fn open_url(&self, url: &str) -> BoxFuture<'static, Result<(), String>>;
+
+    /// Takes what is half written to `session` out of its composer.
+    fn take_unsent(&self, session: &str) -> BoxFuture<'static, Unsent> {
+        let _ = session;
+        futures::future::ready(Unsent::default()).boxed()
+    }
+
+    /// Puts it in `session`'s composer, ahead of anything written there.
+    fn put_unsent(&self, session: &str, unsent: Unsent) {
+        let _ = (session, unsent);
+    }
 }
 
 /// A call or a step that failed, as its one line.

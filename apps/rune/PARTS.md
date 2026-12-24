@@ -256,6 +256,8 @@ From `vault`: replace its stand-in, `crates/vault/src/machines.rs`, and hand eac
 
 From `cloud-bots`: until this lands nobody can start a Cloud machine here, so Subscribe and Buy hours only raise a notice. Undo that: in `intro.rs` press `state::subscribe`, in `page.rs` have Buy hours open `HOURS_MENU` as Add agent opens its own, then drop `state::not_yet` and its test. The set-up steps show again by themselves once `list_servers` answers. `start_cloud_machine`, `carry_bot`, `resume_boat` and `list_servers` are the Tauri app's own commands, so `dray-serve` refuses them until they move. `state::land_machines` does two jobs beside `app.cloud.set_servers`: it says a list has landed (`listed`) and reads the bots of each server that comes up. `catch_up`, which hears a list another part lands, does neither yet: move both there before dropping it, or a Cloud user is asked to set up again. Bring each server's kept bots with the list (`serverCache`), or a machine asleep at launch reads as having none and the page wakes it, and read a remote's bots again on its `bots_changed` and `account_changed`.
 
+For moving a bot: `carry_bot` and `resume_boat` must answer, and each remote's `live_state` must reach `Cloud::event` under its server's id, which is what ends a move a quit or a dropped link left open. Until then Move is out of reach: no server is listed to move to.
+
 From `bots`: once `server::call` can reach another server and `start_cloud_machine` answers, turn `State::cloud` on, or drop the flag, so New bot and Edit offer Cloud, and draw `ui_signin::dialog` where `sign_in` in `parts/bots/src/view.rs` has an empty one, with `forget` in its `on_close`. Never test it with a real checkout.
 
 From `new-task`: `app.cloud.set_servers` is all the machine picker reads of a server, so fill it, with every server's projects in the store, and unwrap the `dray://` arguments its calls carry.
@@ -489,7 +491,8 @@ Its neighbours draw into it: `Place::ComposerModel`, `ComposerTools`, `ComposerS
 Left:
 
 - `splits`: a pane's title in the placeholder.
-- `machines`: until the store dials others, making, waking and cloning are only unit-tested.
+- `bots`: a half-written message moves server with its bot by `Typed` and `Compose`. `pasted` off screen and `hold_back` say neither, so those words stay behind until that chat is next opened.
+- `machines`: until the store dials others, making, waking and cloning are only unit-tested; an ACP agent isn't carried onto a machine just made (`carryAgent`).
 
 Files: `components/ChatInput.tsx` `components/composer/SendButton.tsx` `components/composer/ComposerToolbar.tsx` `components/composer/AttachLine.tsx` `components/composer/ContextMeter.tsx` `components/composer/TaskStatus.tsx` `hooks/useDraft.ts` `hooks/useComposerPrefs.ts` `lib/sendLine.ts` `lib/promptSuggestions.ts`
 
@@ -771,7 +774,7 @@ Making, editing and deleting a bot. **Done.** The plan, the machine, moving a bo
 
 The new bot dialog calls `ui_signin::dialog::forget` in `on_close`, since React mounts a fresh one each time.
 
-From main (#2503): moving a bot is `lib/botMove.ts` now, by new commands. `Cloud::move_bot` in `crates/cloud/src/bots.rs` still sends `export_bot`, which the server refuses: replace it. A bot with a turn running can't be moved (`useBotWorking`).
+Moving a bot is `Cloud::move_bot` (`crates/cloud/src/moves.rs`, for `lib/botMove.ts`), and what is half written to it goes along: `Part::take_unsent` and `put_unsent`, which this part answers. It keeps up with the text by `Typed` and `Compose`, and the files are `ui_attachments`'.
 
 Files: `lib/botMove.ts` `components/NewBotDialog.tsx`
 
@@ -859,9 +862,11 @@ Files: `components/SplitView.tsx` `components/SplitPanes.tsx` `lib/splitPanes.ts
 
 `parts/handoff` · needs `composer` `prs` · [cases](port/handoff.md) · 749 lines
 
-The row of next steps above the composer, and its settings.
+The row of next steps above the composer, and its settings. **Done.**
 
-From `settings`: answer `Place::SettingsTab("composer")`; it draws under Composer's own rows.
+- `actions` is the rules and the stored row (`ade.handoff`), `status` when git is asked, `row` and `settings` the two drawings.
+- `ui_prs::work_status` holds git's answer about a checkout, read here for the session on screen. `pr-panel` still makes a read of its own, and has its own copy of the bot-or-scratch rule in `status::no_repo`: both belong in `ui_prs` once it moves over.
+- Untested: a pointer that crosses the shut row in under 150ms, and the row shutting when its focused button goes.
 
 Files: `components/composer/HandoffRow.tsx` `components/composer/handoffIcons.ts` `components/settings/HandoffSettings.tsx` `hooks/useHandoffConfig.ts` `hooks/useWorkStatus.ts` `lib/handoff.ts`
 
@@ -945,11 +950,7 @@ Files: `components/settings/TranscriptionSettings.tsx`
 
 `parts/accounts` · needs `settings-rows` `signin` · [cases](port/accounts.md) · 1,433 lines
 
-<<<<<<< HEAD
-Settings' Agents tab. **Done.** It also answers `ServerAgents`, the last step of installing Dray (`add-server`), whose dialog draws it inside `with_heading`. Its accounts, form fields and calls to a server are `ui-signin`'s. `machines` fills `State::machines`, which leaves the server picker empty until then, and `ui_signin::Machines`, and sends `set_bot_auto_merge` to the bot's own server: `state::set_auto_merge` asks `LOCAL`. GitHub's Sign in, and an agent's on another server, say what to run instead of running it: the core keeps `run_gh_login` and `run_server_login` behind `desktop`. Left: with no task open, agents are asked in the newest project's folder, where React uses the composer's pick, now in `ui_base::Start`; `agent_availability` is read here and by the store at once; `acp_agents_changed` re-reads this machine whichever server said it, since `Part::event` isn't told; `gh_install` repeats `ui_prs::cli_fix_command`.
-=======
-Settings' Agents tab. **Done.** It also answers `ServerAgents`, the last step of installing Dray (`add-server`), whose dialog draws it inside `with_heading`. Its accounts, form fields and calls to a server are `ui-signin`'s. Stand-in until its job lands: `src/picks.rs` (`pickers`). `machines` fills `State::machines`, which leaves the server picker empty until then, and `ui_signin::Machines`, and sends `set_bot_auto_merge` to the bot's own server: `state::set_auto_merge` asks `LOCAL`. On another server, GitHub's Sign in and an agent's say what to run instead of running it: `run_gh_login` and `run_server_login` need the core's connections (`machines`). Left: with no task open, agents are asked in the newest project's folder, where React uses the composer's pick, now `store.project`; `agent_availability` is read here and by the store at once; `acp_agents_changed` re-reads this machine whichever server said it, though `Part::event_from` now names it; `gh_install` repeats `ui_prs::cli_fix_command`.
->>>>>>> a4d9544ddcc1628ac6ff89d0d8615c2a4918134b
+Settings' Agents tab. **Done.** It also answers `ServerAgents`, the last step of installing Dray (`add-server`), whose dialog draws it inside `with_heading`. Its accounts, form fields and calls to a server are `ui-signin`'s. `machines` fills `State::machines`, which leaves the server picker empty until then, and `ui_signin::Machines`, and sends `set_bot_auto_merge` to the bot's own server: `state::set_auto_merge` asks `LOCAL`. GitHub's Sign in, and an agent's on another server, say what to run instead of running it: the core keeps `run_gh_login` and `run_server_login` behind `desktop`. Left: with no task open, agents are asked in the newest project's folder, where React uses the composer's pick, now in `ui_base::Start`; `agent_availability` is read here and by the store at once; `acp_agents_changed` re-reads this machine whichever server said it, though `Part::event_from` now names it; `gh_install` repeats `ui_prs::cli_fix_command`.
 
 From `secret-focus`: wrap the key form in `ui_vault::secret_form`. Its field is a `secret_field` already.
 
@@ -1039,7 +1040,7 @@ Files: `components/settings/CloudSettings.tsx`
 
 Settings' Dray Cloud tab: bots that live there. **Done**, on `app.cloud`, bar buying: Subscribe and Buy hours only say so until `machines` can start what they sell.
 
-Left: Move still sends `export_bot` and `import_bot`, which the server refuses since #2503; React now moves a bot in steps it can recover from (`lib/botMove.ts`), and its Move is off while the bot works. `Cloud::move_bot` is the place for it, shared with `bots`. No test has a reply land after the page has closed.
+Left: no test has a reply land after the page has closed.
 
 Files: `components/settings/CloudBotsIntro.tsx` `components/settings/CloudBotsSettings.tsx` `components/settings/CloudBotsSetup.tsx`
 
@@ -1055,9 +1056,9 @@ Files: `components/settings/PluginMarket.tsx` `components/InstallCount.tsx` `lib
 
 `parts/onboarding` · needs `sign-in` `signin` · [cases](port/onboarding.md) · 1,382 lines
 
-First launch: the welcome, agents, tools, a project.
+First launch: the welcome, agents, tools, a project. **Done**: the welcome, setup's cards, the music and its mute button (`Place::MuteButton`). `./snap onboarding` draws them.
 
-From `secret-focus`: this is a cover, so its `key_first` must ask `ui_vault::ends_with_field` before anything else.
+What onboarding remembers is `ui_base::onboarding` (`state.ts`). `setup_due` and `bot_due` say which pages are owed, `finish` ends the bot's, `this_run` says What's New should wait, and `ask_to_open_dray_bot` leaves the last page's ask, which this part carries out. `first-run` draws its own `Place::Cover` while `bot_due`, under the gate, and sends `Action::Uncovered` when it ends.
 
 Files: `components/onboarding/Onboarding.tsx` `components/onboarding/Welcome.tsx` `components/onboarding/agents.tsx` `components/onboarding/MuteButton.tsx` `components/onboarding/onboarding.css` `components/onboarding/state.ts` `components/onboarding/welcomeSounds.ts`
 
