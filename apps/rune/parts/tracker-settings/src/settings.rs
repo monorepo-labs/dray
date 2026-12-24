@@ -76,7 +76,7 @@ fn on_row_el(app: &App, trackers: &Trackers, row: &OnIssues) -> El {
     };
     let gone = key.clone();
     CardRow {
-        icon: icon_tile(look, mark::mark(app, &id, None)),
+        icon: icon_tile(look, mark::mark(app, &id, None, |e| e.color(look.c.foreground))),
         title: trackers.name(&id),
         detail,
         below: held.error.map(|e| error_line(look, e, type_::XS)),

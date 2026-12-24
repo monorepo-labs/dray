@@ -285,16 +285,20 @@ fn heading(app: &App, up: &Connect) -> El {
     let look = app.look();
     let offer = &up.offer;
     let plugin = app.part::<Trackers>().and_then(|t| t.plugin(&offer.id));
+    let ink = look.var("--popover-foreground");
     let title = text(format!("Connect {}", offer.name))
         .font(type_::medium(type_::UI))
-        .color(look.var("--popover-foreground"))
+        .color(ink)
         .wrap();
     let made = plugin.is_some() || offer.listing.is_some();
     let maker = made.then(|| maker(look, &offer.name, plugin_maker(plugin, offer.listing.as_ref())));
     row()
         .items_center()
         .gap(8.0)
-        .child(icon_tile(look, mark::mark(app, &offer.id, listed_icon(offer))))
+        .child(icon_tile(
+            look,
+            mark::mark(app, &offer.id, listed_icon(offer), |e| e.color(ink)),
+        ))
         .child(col().shrink().child(title).children(maker))
 }
 

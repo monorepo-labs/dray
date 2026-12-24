@@ -211,7 +211,10 @@ fn offer_row(app: &App, spot: Spot, offer: &Offer) -> El {
     }));
     let gone = key.clone();
     CardRow {
-        icon: icon_tile(look, mark::mark(app, &offer.id, listed_icon(offer))),
+        icon: icon_tile(
+            look,
+            mark::mark(app, &offer.id, listed_icon(offer), |e| e.color(look.c.foreground)),
+        ),
         title: offer.name.clone(),
         detail: Some(detail(look, offer)),
         below: held.error.map(|e| error_line(look, e, type_::XS)),

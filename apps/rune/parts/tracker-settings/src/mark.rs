@@ -61,8 +61,9 @@ fn bytes(url: &str) -> Option<Vec<u8>> {
         .then(|| base64::engine::general_purpose::STANDARD.decode(body).ok())?
 }
 
-/// `listed` is the marketplace's copy, for a plugin not installed yet.
-pub fn mark(app: &App, id: &str, listed: Option<&str>) -> El {
+/// `listed` is the marketplace's copy, for a plugin not installed yet. A glyph
+/// or a letter goes through `tint`, since ink is not inherited here.
+pub fn mark(app: &App, id: &str, listed: Option<&str>, tint: impl Fn(El) -> El) -> El {
     let glyph = match id {
         "linear" => Some(&dray::LINEAR),
         "github" => Some(&dray::GIT_HUB),
@@ -70,7 +71,7 @@ pub fn mark(app: &App, id: &str, listed: Option<&str>) -> El {
         _ => None,
     };
     if let Some(glyph) = glyph {
-        return icon(glyph, SIZE);
+        return tint(icon(glyph, SIZE));
     }
     let trackers = app.part::<Trackers>();
     let url = trackers.and_then(|t| t.plugin(id)?.icon.as_deref()).or(listed);
@@ -87,5 +88,5 @@ pub fn mark(app: &App, id: &str, listed: Option<&str>) -> El {
         .size(SIZE, SIZE)
         .center()
         .a11y_hidden()
-        .child(text(letter.unwrap_or_default()).font(type_::medium(type_::XS)))
+        .child(tint(text(letter.unwrap_or_default()).font(type_::medium(type_::XS))))
 }

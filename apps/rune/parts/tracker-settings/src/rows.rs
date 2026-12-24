@@ -90,7 +90,6 @@ pub fn icon_tile(look: &Look, icon: El) -> El {
         .center()
         .radius(radius::LG)
         .fill(look.c.veil_raised)
-        .color(look.c.foreground)
         .child(icon)
 }
 

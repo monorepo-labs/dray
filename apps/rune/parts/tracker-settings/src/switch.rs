@@ -30,7 +30,7 @@ pub fn draw(app: &App) -> Option<El> {
     let button = Button::new(KEY)
         .name(format!("Tracker: {name}"))
         .label(name)
-        .leading(mark(app, value, None).color(ink))
+        .leading(mark(app, value, None, |e| e.color(ink)))
         .trailing(icon(&lucide::CHEVRON_DOWN, 14.0).color(fade(ink, 0.6)))
         .variant(Variant::Ghost)
         .menu_open(open.is_some())
@@ -74,7 +74,7 @@ fn entry(app: &App, trackers: &Trackers, tracker: &OnIssues, on: bool) -> Entry<
         .py(6.0)
         .gap(10.0)
         .items_center()
-        .child(mark(app, &id, None).color(ink).group_color(lit))
+        .child(mark(app, &id, None, |e| e.color(ink).group_color(lit)))
         .child(words)
         .children(on.then(|| check().child(icon(&lucide::CHECK, 16.0).color(ink).group_color(lit))));
     Item::new(name)
