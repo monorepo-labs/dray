@@ -71,7 +71,10 @@ pub fn swatches(app: &App) -> El {
         let square = if on {
             square.outline(2.0, 2.0, c.ring)
         } else {
-            square.border(1.0, c.border).group_border(c.hover)
+            square
+                .border(1.0, c.border)
+                .group_border(c.hover)
+                .focus_ring(1.0, -1.0, c.ring)
         };
         let ink = if on { look.c.foreground } else { look.c.muted_foreground };
         col()
