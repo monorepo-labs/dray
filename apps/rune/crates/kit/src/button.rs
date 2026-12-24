@@ -1,4 +1,4 @@
-use rune::{Cursor, El, Icon, icon, row, text};
+use rune::{Color, Cursor, El, Icon, icon, row, text};
 use ui_theme::{fade, mix, radius, type_};
 
 use crate::{Look, focus_ring, shadows};
@@ -56,6 +56,7 @@ pub struct Button {
     muted: bool,
     disabled: bool,
     open: Option<bool>,
+    paint: Option<(Color, Color, Color)>,
 }
 
 impl Button {
@@ -72,6 +73,7 @@ impl Button {
             muted: false,
             disabled: false,
             open: None,
+            paint: None,
         }
     }
 
@@ -111,6 +113,12 @@ impl Button {
         self
     }
 
+    /// Where a caller writes its own fill, hover fill and ink over the variant's.
+    pub fn paint(mut self, fill: Color, hover: Color, ink: Color) -> Self {
+        self.paint = Some((fill, hover, ink));
+        self
+    }
+
     /// `text-muted-foreground`, taking the full ink on hover.
     pub fn muted(mut self) -> Self {
         self.muted = true;
@@ -133,7 +141,7 @@ impl Button {
         let (height, pad, gap, corner, glyph, font) = self.size.metrics();
         let soft = look.fill_soft();
         let clear = rune::Color::TRANSPARENT;
-        let (fill, hover, ink) = match self.variant {
+        let of_variant = match self.variant {
             Variant::Default => (
                 c.button_primary,
                 fade(c.button_primary, 0.9),
@@ -153,6 +161,7 @@ impl Button {
                 (fade(c.destructive, rest), fade(c.destructive, over), c.destructive)
             }
         };
+        let (fill, hover, ink) = self.paint.unwrap_or(of_variant);
         let rest_ink = if self.muted { c.muted_foreground } else { ink };
         let held = self.open == Some(true);
 
