@@ -213,7 +213,7 @@ mod tests {
     use super::*;
     use crate::choose::{Notice, current};
     use ui_base::fixture;
-    use ui_base::store::fixture::event_json;
+    use ui_base::store::fixture::{event_json, session_json};
 
     fn app(answers: &[(&str, Value)]) -> App {
         let mut app = App::bare();
@@ -225,7 +225,8 @@ mod tests {
     }
 
     fn fail_auth(app: &mut App) {
-        app.store.open("idle");
+        let read = session_json("idle", "idle", "2026-01-01T11:00:00Z", json!({ "events": [] }));
+        app.store.land_transcript("idle", Ok(read));
         let turn = json!({ "type": "turn_completed", "status": "error", "authFailed": true });
         app.store.event("agent_event", &event_json("idle", "t1", 1, turn));
     }
