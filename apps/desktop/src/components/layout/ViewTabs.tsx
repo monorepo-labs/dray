@@ -1622,8 +1622,8 @@ export function NewTaskTabs({
   // for the URL bar instead.
   const browserPicked = useRef(false);
   const pages = useBrowserTabs(browser.id) ?? [];
-  const blank = useBlankTabs(browser.id).active;
-  const pending = blank !== null;
+  const blanks = useBlankTabs(browser.id);
+  const pending = blanks.active !== null;
   const open = (server: ServerId) => {
     lightNewTaskBrowser(false);
     openTerminal(NEW_TASK_ROW, newTerminal(NEW_TASK_ROW, server, true));
@@ -1634,13 +1634,8 @@ export function NewTaskTabs({
     lightNewTaskBrowser(true);
     onChange?.();
   };
-  // Gone from the store too, or it would turn up as a tab of the task sent
-  // from here.
-  const dropBlank = () => {
-    if (blank !== null) closeBlankTab(browser.id, blank, false);
-  };
   const newTab = () => {
-    if (blank === null) setPendingTab(browser.id, true);
+    if (!pending) setPendingTab(browser.id, true);
     showBrowser();
   };
   useHotkey("browser.newTab", newTab);
@@ -1685,16 +1680,25 @@ export function NewTaskTabs({
           onClose={() => void closeTab(browser.id, page.id)}
         />
       ))}
-      {pending && (
+      {blanks.ids.map((id) => (
         <ItemTab
+          key={`blank:${id}`}
           icon={<GlobeFilledIcon className={MARK} />}
           label="New tab"
-          active={browser.lit}
+          active={browser.lit && blanks.active === id}
           strip
-          onPick={showBrowser}
-          onClose={dropBlank}
+          onPick={() => {
+            if (blanks.active !== id) {
+              leaveBlankTab(browser.id);
+              activateBlankTab(browser.id, id);
+            }
+            showBrowser();
+          }}
+          // Gone from the store too, or it would turn up as a tab of the task
+          // sent from here.
+          onClose={() => closeBlankTab(browser.id, id, false)}
         />
-      )}
+      ))}
       {tabs.map((t) => (
         <ItemTab
           key={t.key}
