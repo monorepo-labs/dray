@@ -234,10 +234,8 @@ impl Button {
             Variant::Secondary => c.secondary,
             _ => hover,
         });
-        let rest_ink = self
-            .rest
-            .or(self.muted.then_some(c.muted_foreground))
-            .filter(|_| held.is_none());
+        let quiet = self.rest.or(self.muted.then_some(c.muted_foreground));
+        let rest_ink = quiet.filter(|_| held.is_none()).unwrap_or(ink);
 
         let mut e = row()
             .key(self.key)
@@ -264,9 +262,12 @@ impl Button {
             // Every button has a border, so focus has one to colour.
             e = e.border(1.0, clear);
         }
-        let tint = |e: El| match rest_ink {
-            Some(rest) => e.color(rest).group_color(ink),
-            None => e.color(ink),
+        let tint = |e: El| {
+            if quiet.is_some() {
+                e.color(rest_ink).group_color(ink)
+            } else {
+                e.color(ink)
+            }
         };
         if self.spinning {
             e = e.child(crate::spinner(14.0, rest_ink));
