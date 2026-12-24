@@ -70,6 +70,7 @@ part-tracker-settings.workspace = true
 part-transcript.workspace = true
 part-updates.workspace = true
 part-vault-settings.workspace = true
+ui-vault.workspace = true
 
 [lints]
 workspace = true
