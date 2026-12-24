@@ -61,7 +61,7 @@ fn setup(app: &mut App, session: &str) {
 fn mixed(app: &mut App) {
     setup(app, "idle");
     app.part_mut::<Rows>().remember("idle", |m| m.changes = true);
-    app.part_mut::<Kept>().fill("idle");
+    holder::fill(app, "idle");
     holder::terminal(app, "idle");
 }
 
@@ -105,7 +105,7 @@ fn beside(app: &mut App, view: View) {
     setup(app, "login");
     app.store.land_sessions(holder::seeded_sessions());
     holder::terminal(app, "login");
-    app.part_mut::<Kept>().add("login", View::Browser, "blank:0", "New tab");
+    app.part_mut::<Kept>().add("login", "blank:0", "New tab");
     app.part_mut::<Rows>().remember("login", |m| {
         (m.changes, m.files) = (true, true);
         m.order = ["chat", "changes", "terminal", "blank:0", "files"]
@@ -147,7 +147,9 @@ fn main() {
         }),
         ("strip-crowded", |app| {
             mixed(app);
-            app.part_mut::<Kept>().crowd("idle", 20);
+            for i in 0..20 {
+                app.store.files.open("idle", &format!("/a/part_{i}.rs"), None);
+            }
         }),
         ("strip-shut", |app| {
             mixed(app);
@@ -155,14 +157,14 @@ fn main() {
         }),
         ("strip-working", |app| {
             setup(app, "working");
-            app.part_mut::<Kept>().fill("working");
+            holder::fill(app, "working");
             holder::terminal(app, "working");
             app.nav.view = View::Files;
         }),
         ("strip-remote", |app| {
             mixed(app);
             app.store.land_sessions(holder::far_sessions());
-            app.part_mut::<Rows>().machines = holder::machines();
+            holder::machines(app);
         }),
         ("strip-filtered", |app| {
             mixed(app);
@@ -174,7 +176,7 @@ fn main() {
         }),
         ("plus-menu-machines", |app| {
             mixed(app);
-            app.part_mut::<Rows>().machines = holder::machines();
+            holder::machines(app);
             plus(app, Some("Terminal"));
         }),
         ("rename", |app| {
@@ -219,14 +221,14 @@ fn main() {
         ("new-task", |app| {
             setup(app, "idle");
             app.nav.page = Page::NewTask;
-            app.part_mut::<Kept>().fill("new-task");
+            holder::fill(app, "new-task");
             holder::terminal(app, "new-task");
             app.store.terminals.unlight("new-task");
         }),
         ("new-task-plus", |app| {
             setup(app, "idle");
             app.nav.page = Page::NewTask;
-            app.part_mut::<Rows>().machines = holder::machines();
+            holder::machines(app);
             plus(app, Some("Terminal"));
         }),
     ]);

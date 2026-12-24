@@ -1,9 +1,9 @@
 //! The strip's icons and keycaps.
 
 use rune::{Color, El, Icon, icon, row, text};
-use ui_base::faces::{Avatar, Mood, bot_face, orb};
+use ui_base::faces::{orb, session_avatar};
 use ui_base::icons::{dray, hero, lucide};
-use ui_base::kit::kbd_on;
+use ui_base::kit::keycap;
 use ui_base::{App, Shortcut, keycaps};
 
 /// Solid marks, the way a page's favicon is a filled mark rather than a line drawing.
@@ -43,7 +43,7 @@ impl Mark {
             Mark::NewTask => (&dray::NEW_TASK, 16.0),
             Mark::Server => (&lucide::SERVER, 14.0),
             Mark::Working | Mark::Gyro => return orb(look, 16.0),
-            Mark::Face(id) => return bot_face(look, &Avatar::seeded(id), 16.0, Mood::default()),
+            Mark::Face(id) => return session_avatar(look, id),
         };
         icon(glyph, size).color(ink)
     }
@@ -56,7 +56,7 @@ impl Mark {
     }
 }
 
-/// Between two keys folded into one cap: `ShortcutKeys.tsx` draws them apart.
+/// Between two keys folded into one cap, which the kit draws apart.
 const FOLD: char = '\u{2009}';
 
 /// The caps for one or more shortcuts. Several sharing their modifiers fold
@@ -84,18 +84,7 @@ pub fn shortcut_keys(app: &App, shortcuts: &[Shortcut], lit: Color) -> Option<El
         if i > 0 {
             caps.push(text("/").font(ui_base::type_::XS).color(look.c.muted_foreground));
         }
-        caps.extend(group.iter().map(|cap| match cap.split_once(FOLD) {
-            None => kbd_on(look, cap, lit),
-            Some((a, b)) => {
-                let key = |k| {
-                    text(k)
-                        .font(ui_base::type_::medium(ui_base::type_::XS))
-                        .color(look.c.muted_foreground)
-                        .group_color(lit)
-                };
-                kbd_on(look, a, lit).gap(4.0).child(key(b))
-            }
-        }));
+        caps.extend(group.iter().map(|cap| keycap(look, cap, lit)));
     }
     (!caps.is_empty()).then(|| row().items_center().gap(4.0).children(caps))
 }

@@ -2,17 +2,16 @@
 
 use std::time::{Duration, Instant};
 
-use rune::{Drag as Gesture, Phase, Tx};
+use rune::Tx;
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::kit::At;
-use ui_base::store::Read;
 use ui_base::{Action, App, PanelTab, TabAct, TerminalPlace, Turn, Value, View, json, new_id};
 
-use crate::drag::{DEAD_ZONE, Drag};
+use crate::files::FILE;
 use crate::order::{Kept, Key, move_key, moved_to};
 use crate::panel::{Moving, PanelMove, panel_move};
 use crate::rename;
-use crate::row::{Item, Row, Rows, RunTab, bot_tasks, hidden_parent, items, kept, own_view, row, rows};
+use crate::row::{Item, Row, Rows, Watched, bot_tasks, browser_of, hidden_parent, items, keeper, own_view, row, rows};
 use crate::tab::ease;
 use crate::tasks::{
     Pick, PickKind, TaskTab, close_pick, close_picks_on, close_task_tab, new_pick_target, open_task_tab,
@@ -39,7 +38,7 @@ fn show_pick(app: &mut App, row: &Row, id: &str, tx: &mut Tx) {
 }
 
 fn show_run(app: &mut App, row: &Row, run: &str, tx: &mut Tx) {
-    app.runs.insert(row.id.clone(), run.into());
+    app.runs.light(&row.id, run);
     show(app, row, View::Run, tx);
 }
 
@@ -50,8 +49,10 @@ fn show_task(app: &mut App, bot: &str, id: &str, tx: &mut Tx) {
     app.act(Action::Open(id.into()), tx);
 }
 
-fn pick_store(app: &App, row: &Row, id: &str) -> Option<String> {
-    Some(rows(app).pick(row.bot()?, id)?.store())
+/// The key of a pick's view and files.
+fn pick_key(app: &App, row: &Row, id: &str) -> Option<String> {
+    let of = row.strip.as_ref()?;
+    Some(rows(app).pick(&of.bot, id)?.key(of))
 }
 
 /// Puts a tab on screen.
@@ -67,14 +68,15 @@ pub fn pick(app: &mut App, row: &Row, item: &Item, tx: &mut Tx) {
         show_pick(app, row, id, tx);
     } else if let Some((id, path)) = key.strip_prefix("pickfile:").and_then(|k| k.split_once(':')) {
         show_pick(app, row, id, tx);
-        if let Some(store) = pick_store(app, row, id) {
-            app.tab(&store, TabAct::Pick(&format!("file:{path}")), tx);
+        if let Some(files) = pick_key(app, row, id) {
+            app.tab(&files, TabAct::Pick(&format!("{FILE}{path}")), tx);
         }
     } else if let Some(run) = key.strip_prefix("subagent:") {
         show_run(app, row, run, tx);
     } else if let Some(view) = item.view {
         show(app, row, view, tx);
-        app.tab(&row.id, TabAct::Pick(key), tx);
+        let keeper = keeper(app, row, view).to_string();
+        app.tab(&keeper, TabAct::Pick(key), tx);
     } else {
         let view = match key {
             "changes" => View::Changes,
@@ -137,39 +139,42 @@ pub fn close(app: &mut App, key: &str, tx: &mut Tx) {
             pick(app, &row, near, tx);
         }
     }
-    let own = kept(app, &row, key);
-    let Some(theirs) = take(app, &row, item, tx) else {
-        return;
-    };
-    let kept = if own == Kept::Nothing { theirs } else { own };
-    app.part_mut::<Rows>().closed.push(&row.id, key, kept, Some(at));
+    if let Some(kept) = take(app, &row, item, tx) {
+        app.part_mut::<Rows>().closed.push(&row.id, key, kept);
+    }
+    app.part_mut::<Rows>().closed.slot(&row.id, key, at);
 }
 
-/// Takes a tab out of the row, and answers what whoever kept it needs to put it
-/// back, or `None` where they held on to it: a file with unsaved work.
+/// Takes a tab out of the row, and answers what puts it back. `None` for a file
+/// or a terminal, which [`gone`] hears of once it has closed: unsaved edits can
+/// hold a file.
 fn take(app: &mut App, row: &Row, item: &Item, tx: &mut Tx) -> Option<Kept> {
-    let theirs = |answer: Option<Value>| match answer {
-        Some(Value::Bool(false)) => None,
-        answer => Some(answer.map_or(Kept::Nothing, Kept::Theirs)),
-    };
     let key = item.key.as_str();
-    let bot = row.bot().map(String::from);
     if let Some((id, path)) = key.strip_prefix("pickfile:").and_then(|k| k.split_once(':')) {
-        let store = pick_store(app, row, id)?;
-        return theirs(app.tab(&store, TabAct::Close(&format!("file:{path}")), tx));
+        let files = pick_key(app, row, id)?;
+        app.tab(&files, TabAct::Close(&format!("{FILE}{path}")), tx);
+        return None;
     }
-    if item.view.is_some() {
-        return theirs(app.tab(&row.id, TabAct::Close(key), tx));
+    if let Some(view) = item.view {
+        let keeper = keeper(app, row, view).to_string();
+        let page = app.tab(&keeper, TabAct::Close(key), tx);
+        return (view == View::Browser).then(|| page.map_or(Kept::Nothing, Kept::Page));
+    }
+    if let Some(run) = key.strip_prefix("subagent:") {
+        app.close_run(&row.id, run);
+        return Some(Kept::Nothing);
     }
     let rows = app.part_mut::<Rows>();
     if let Some(id) = key.strip_prefix("task:") {
         close_task_tab(&mut rows.tasks, id);
-    } else if let Some((id, bot)) = key.strip_prefix("pick:").zip(bot) {
-        close_pick(&mut rows.picks, &bot, id);
-    } else if let Some(run) = key.strip_prefix("subagent:") {
-        if let Some(runs) = rows.runs.get_mut(&row.id) {
-            runs.retain(|r| r.run != run);
-        }
+    } else if let Some((id, bot)) = key.strip_prefix("pick:").zip(row.bot()) {
+        let pick = rows.pick(bot, id)?.clone();
+        close_pick(&mut rows.picks, bot, id);
+        app.store.files.forget_under(&pick.prefix());
+        return Some(Kept::Pick {
+            kind: pick.kind,
+            target: pick.target,
+        });
     } else {
         rows.remember(&row.id, |m| match key {
             "changes" => m.changes = false,
@@ -177,6 +182,27 @@ fn take(app: &mut App, row: &Row, item: &Item, tx: &mut Tx) -> Option<Kept> {
         });
     }
     Some(Kept::Nothing)
+}
+
+/// A file or terminal closed, from the row or not. `tabs` is whose it was: a
+/// session, or a pick by its files key.
+pub fn gone(app: &mut App, tabs: &str, key: &str) {
+    let closed = &mut app.part_mut::<Rows>().closed;
+    let Some(pick) = tabs.strip_prefix("pick:") else {
+        return closed.push(tabs, key, Kept::Nothing);
+    };
+    // On the row's own stack, where its chord and the slot are read.
+    let id = pick.split(':').next().unwrap_or(pick);
+    let row = row(app).filter(|r| r.bot().is_some_and(|bot| rows(app).pick(bot, id).is_some()));
+    let Some((row, path)) = row.zip(key.strip_prefix(FILE)) else {
+        return;
+    };
+    let kept = Kept::File {
+        files: tabs.into(),
+        path: path.into(),
+    };
+    let key = format!("pickfile:{id}:{path}");
+    app.part_mut::<Rows>().closed.push(&row.id, key, kept);
 }
 
 /// Closes the lit tab the way its cross does. False where it cannot be closed.
@@ -200,26 +226,17 @@ pub fn reopen(app: &mut App, tx: &mut Tx) {
             let Some(bot) = row.bot() else { return };
             key = format!("pick:{}", add_pick(app, bot, kind, &target));
         }
-        // Only into the pick still on that target, or it lands in a store nothing draws.
-        Kept::File { store, path } => {
-            let picks = row.bot().and_then(|b| rows(app).picks.get(b));
-            if !picks.into_iter().flatten().any(|p| p.store() == store) {
+        // Only into the pick still on that session, or it lands among files nothing draws.
+        Kept::File { files, path } => {
+            let id = files.split(':').nth(1).unwrap_or_default();
+            if pick_key(app, &row, id).as_ref() != Some(&files) {
                 return;
             }
-            app.tab(&store, TabAct::Reopen(&format!("file:{path}"), &Value::Null), tx);
+            app.tab(&files, TabAct::Reopen(&format!("{FILE}{path}"), &Value::Null), tx);
         }
-        Kept::Run { title } => {
-            let run = key.trim_start_matches("subagent:").to_string();
-            let read = app.transcript(&row.id).is_some_and(|t| t.runs().any(|r| r.id == run));
-            if row.lit_task().is_some() || !read {
-                return;
-            }
-            // Lit among the subagents, though the reader stays on the view they are on.
-            app.runs.insert(row.id.clone(), run.clone());
-            add_run(app, &row.id, run, title);
-        }
-        Kept::Theirs(kept) => {
-            let new = app.tab(&row.id, TabAct::Reopen(&key, &kept), tx);
+        Kept::Page(page) => {
+            let keeper = browser_of(app, &row.id).to_string();
+            let new = app.tab(&keeper, TabAct::Reopen(&key, &page), tx);
             if let Some(new) = new.as_ref().and_then(Value::as_str) {
                 key = new.into();
             }
@@ -232,24 +249,25 @@ pub fn reopen(app: &mut App, tx: &mut Tx) {
                     title,
                 };
                 open_task_tab(&mut app.part_mut::<Rows>().tasks, bot, tab);
-            } else {
+            } else if let Some(run) = key.strip_prefix("subagent:") {
+                let read = app.transcript(&row.id).filter(|_| row.lit_task().is_none());
+                let Some(run) = read.as_ref().and_then(|t| t.run(run)) else {
+                    return;
+                };
+                // Lit among the subagents, though the reader stays on the view they are on.
+                app.runs.open(&row.id, run);
+            } else if key == "changes" || key == "files" {
                 rows(app).remember(&row.id, |m| match key.as_str() {
                     "changes" => m.changes = true,
-                    "files" => m.files = true,
-                    _ => {}
+                    _ => m.files = true,
                 });
+            } else {
+                app.tab(&row.id, TabAct::Reopen(&key, &Value::Null), tx);
             }
         }
     }
     if let Some(at) = closed.at {
         rows(app).remember(&row.id, |m| m.order = move_key(&m.order, &key, at));
-    }
-}
-
-fn add_run(app: &mut App, session: &str, run: String, title: String) {
-    let runs = app.part_mut::<Rows>().runs.entry(session.into()).or_default();
-    if !runs.iter().any(|r| r.run == run) {
-        runs.push(RunTab { run, title });
     }
 }
 
@@ -297,7 +315,8 @@ pub fn add_view(app: &mut App, kind: PickKind, tx: &mut Tx) -> Option<Key> {
 pub fn new_page(app: &mut App, tx: &mut Tx) {
     let Some(row) = row(app) else { return };
     show(app, &row, View::Browser, tx);
-    app.tab(&row.id, TabAct::NewPage, tx);
+    let keeper = browser_of(app, &row.id).to_string();
+    app.tab(&keeper, TabAct::NewPage, tx);
 }
 
 /// Every pick is a new shell. Answers its key.
@@ -332,7 +351,8 @@ pub fn turn(app: &mut App, turn: &Turn, tx: &mut Tx) {
             key
         }
     };
-    app.tab(&row.id, TabAct::Close(&blank.key), tx);
+    let keeper = browser_of(app, &row.id).to_string();
+    app.tab(&keeper, TabAct::Close(&blank.key), tx);
     if let Some(key) = key {
         rows(app).remember(&row.id, |m| {
             m.order.retain(|k| *k != key);
@@ -356,50 +376,14 @@ pub fn open_tab_menu(app: &mut App, key: &str, (x, y): (f32, f32)) {
 pub fn duplicate(app: &mut App, key: &str, tx: &mut Tx) {
     let Some(row) = row(app) else { return };
     show(app, &row, View::Browser, tx);
-    app.tab(&row.id, TabAct::Duplicate(key), tx);
+    let keeper = browser_of(app, &row.id).to_string();
+    app.tab(&keeper, TabAct::Duplicate(key), tx);
 }
 
-/// A tab dragged along the row. The move is written once, on release.
-pub fn drag(app: &mut App, key: &str, d: &mut Gesture, tx: &mut Tx) {
-    match d.phase {
-        Phase::Down => {
-            let Some((_, items, at)) = find(app, key) else { return };
-            let keys: Vec<Key> = items.into_iter().map(|i| i.key).collect();
-            let rows = app.part_mut::<Rows>();
-            let spans: Option<Vec<_>> = keys.iter().map(|k| rows.spans.get(k).copied()).collect();
-            rows.drag = spans.map(|spans| Drag::new(keys, spans, at));
-        }
-        Phase::Move => {
-            let Some(drag) = &mut app.part_mut::<Rows>().drag else {
-                return;
-            };
-            let to = drag.to;
-            drag.follow(d.dx);
-            // The held tab keeps to the pointer; the ones it passes glide.
-            if drag.to != to {
-                tx.animated();
-            }
-        }
-        Phase::Up => {
-            let Some(drag) = app.part_mut::<Rows>().drag.take() else {
-                return;
-            };
-            let Some(row) = row(app) else { return };
-            let drawn: Vec<Key> = items(app, &row).into_iter().map(|i| i.key).collect();
-            tx.instant();
-            // A row that changed under the drag no longer matches its indexes.
-            let moved = drag.moved && drag.to != drag.from && drawn == drag.keys;
-            if moved && !d.cancelled() {
-                rows(app).remember(&row.id, |m| m.order = moved_to(&m.order, &drawn, key, drag.to));
-            }
-            // A browser clicks wherever the press and the release share an
-            // element, so a drop on the tab itself picks it. Under 4pt the
-            // press is still one, and picks it on its own.
-            let over = (0.0..d.w).contains(&d.x) && (0.0..d.h).contains(&d.y);
-            if over && !d.cancelled() && d.dx.hypot(d.dy) > DEAD_ZONE {
-                press(app, key, tx);
-            }
-        }
+/// A tab let go at `to` among those `drawn` when its drag began.
+pub fn dropped(app: &App, drawn: &[Key], key: &str, to: usize) {
+    if let Some(row) = row(app) {
+        rows(app).remember(&row.id, |m| m.order = moved_to(&m.order, drawn, key, to));
     }
 }
 
@@ -414,18 +398,12 @@ pub fn hover(app: &mut App, key: &str, on: bool, tx: &mut Tx) {
     }
     *hovered = Some(key.into());
     let ahead = find(app, key).and_then(|(_, items, at)| items[at].prefetch.clone());
-    let Some((session, handle)) = ahead.zip(app.handle()) else {
-        return;
-    };
+    let Some(session) = ahead else { return };
     let key = key.to_string();
-    std::thread::spawn(move || {
-        std::thread::sleep(REST);
-        handle.update(move |app, _| {
-            if rows(app).hovered.as_deref() == Some(&key) && !app.store.chats.contains_key(&session) {
-                app.store.open(&session);
-                app.read(Read::Transcript(session));
-            }
-        });
+    app.after(REST, move |app, _| {
+        if rows(app).hovered.as_deref() == Some(&key) {
+            app.prefetch(&session);
+        }
     });
 }
 
@@ -514,42 +492,74 @@ fn climb(app: &mut App, bot: String, task: SessionIndexItem, at: SessionIndexIte
     });
 }
 
-/// A subagent's conversation, as a tab in its own session's row. A task lit in
-/// a bot's row, or a pane, opens it in the panel instead: that row is not its own.
-pub fn open_run(app: &mut App, session: &str, run: &str, title: &str, tx: &mut Tx) {
-    let Some(row) = row(app).filter(|r| r.id == session) else {
-        return app.act(Action::Panel(Some(PanelTab::More)), tx);
-    };
-    add_run(app, session, run.into(), title.into());
-    show_run(app, &row, run, tx);
-}
-
 /// Settling leaves a task's work to review but nothing to open, so its tab and
 /// its Files picks close; deleting its worktree leaves no diff either.
 pub fn session_changed(app: &mut App, payload: &Value) {
     let Some(id) = payload["sessionId"].as_str() else {
         return;
     };
-    let rows = app.part_mut::<Rows>();
     if payload["archived"] == true {
-        close_task_tab(&mut rows.tasks, id);
+        close_task_tab(&mut app.part_mut::<Rows>().tasks, id);
     }
     if payload["worktreeRemoved"] == true {
-        rows.seen.remove(id);
-        close_picks_on(&mut rows.picks, id, None);
+        app.part_mut::<Rows>().seen.remove(id);
+        drop_picks(app, id, None);
     } else if payload["archived"] == true {
-        close_picks_on(&mut rows.picks, id, Some(PickKind::Files));
+        drop_picks(app, id, Some(PickKind::Files));
     }
+}
+
+/// Closes the picks on `target`, every kind or only `kind`, and lets go of the
+/// files they and any other pick opened there.
+fn drop_picks(app: &mut App, target: &str, kind: Option<PickKind>) {
+    let picks: Vec<Pick> = rows(app).picks.values().flatten().cloned().collect();
+    for pick in picks {
+        if pick.target == target && kind.is_none_or(|k| k == pick.kind) {
+            app.store.files.forget_under(&pick.prefix());
+        } else {
+            app.store.files.forget(&format!("{}{target}", pick.prefix()));
+        }
+    }
+    close_picks_on(&mut app.part_mut::<Rows>().picks, target, kind);
 }
 
 pub fn session_deleted(app: &mut App, payload: &Value) {
     let Some(id) = payload["sessionId"].as_str() else {
         return;
     };
+    drop_picks(app, id, None);
+    app.runs.forget(id);
+    app.views.remove(id);
     let rows = app.part_mut::<Rows>();
     close_task_tab(&mut rows.tasks, id);
-    close_picks_on(&mut rows.picks, id, None);
     rows.forget(id);
+}
+
+/// What there is to settle now, or `None` where no session is on screen.
+fn watched(app: &App) -> Option<Watched> {
+    let row = row(app)?;
+    let own = own_view(app, &row);
+    let page = (own == Some(View::Browser)).then(|| app.tabs(View::Browser, browser_of(app, &row.id)));
+    Some(Watched {
+        session: app.nav.session.clone(),
+        view: (app.nav.view, own),
+        panel: app.nav.panel,
+        pick: row.bot().and_then(|bot| rows(app).lit_pick(bot)).cloned(),
+        page: page.flatten().map(|tabs| tabs.iter().any(|t| t.active)),
+        list: app.store.list_version,
+        row: row.id,
+    })
+}
+
+/// [`settle`]s ahead of the frame that would show the row before it.
+pub fn tick(app: &mut App, tx: &mut Tx) -> bool {
+    let now = watched(app);
+    if rows(app).watched == now {
+        return false;
+    }
+    app.part_mut::<Rows>().watched = now;
+    settle(app, tx);
+    true
 }
 
 /// What React does in effects once a change is on screen: the panel's coming
@@ -573,7 +583,8 @@ pub fn settle(app: &mut App, tx: &mut Tx) {
     keep_seen(app, &row);
     // The browser with nothing lit for it, its tab shut by the agent or by ⌘W,
     // moves to the tab that sat beside it.
-    let loaded = own_view(app, &row) == Some(View::Browser) && app.tabs(View::Browser, &row.id).is_some();
+    let loaded =
+        own_view(app, &row) == Some(View::Browser) && app.tabs(View::Browser, browser_of(app, &row.id)).is_some();
     if loaded && !items.iter().any(|i| i.active) {
         let (keys, at) = rows(app).remember(&row.id, |m| m.lit.clone());
         let near = keys[..at.min(keys.len())].iter().rev().chain(keys.iter().skip(at + 1));

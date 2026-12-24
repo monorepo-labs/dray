@@ -10,7 +10,6 @@ use ui_base::theme::{Theme, over};
 use ui_base::{App, fade, radius, type_};
 
 use crate::acts;
-use crate::drag::Span;
 use crate::order::Key;
 use crate::rename::{self, renaming};
 use crate::row::{Icon, Item, Rows, rows};
@@ -42,8 +41,6 @@ pub struct Wiring {
 /// How a tab sits in its row while something moves.
 #[derive(Clone, Copy, Default)]
 pub struct Pose {
-    /// Drawn this far from its place.
-    pub dx: f32,
     /// Under the pointer.
     pub held: bool,
     /// How much of its left foot shows, `0.0` where it runs into the sheet's own edge.
@@ -89,40 +86,22 @@ struct Edge {
 }
 
 fn edge(look: &Theme) -> Edge {
-    // One palette sets these on the strip alone, to match the sheet's drops.
-    let own = |name| look.scoped(".tab-strip", name);
-    if look.dark {
-        let white = |a| fade(Color::WHITE, a);
-        return Edge {
-            top: white(0.18),
-            side: white(0.08),
-            foot: Color::TRANSPARENT,
-            columns: None,
-        };
-    }
-    let Some(top) = own("--tab-edge-top") else {
-        let line = look.var("--hairline");
-        return Edge {
-            top: line,
-            side: line,
-            foot: line,
-            columns: None,
-        };
-    };
-    // Laid on the frame rather than the tab's fill, as `--tab-under` says there.
-    let on_frame = |c: Color| over(c, look.frame());
-    let side = on_frame(own("--tab-edge-side").unwrap_or(top));
+    // On the tab itself: one palette sets these there, to match the sheet's drops.
+    let strip = look.element("tab-strip", &[]);
+    let ink = |name| strip.color(name).unwrap_or(Color::TRANSPARENT);
+    let columns = strip.color("--tab-side-out").zip(strip.color("--tab-side-in"));
+    // Laid on the frame there rather than the tab's fill, as `--tab-under` says.
+    let laid = |c: Color| if columns.is_some() { over(c, look.frame()) } else { c };
     Edge {
-        top: on_frame(top),
-        side,
-        foot: own("--tab-edge-foot").unwrap_or(top),
-        columns: Some([look.var("--tab-side-out"), look.var("--tab-side-in")]),
+        top: laid(ink("--tab-edge-top")),
+        side: laid(ink("--tab-edge-side")),
+        foot: ink("--tab-edge-foot"),
+        columns: columns.map(|(out, inner)| [out, inner]),
     }
 }
 
 /// Behind a lit tab's label: the fill, the hairline round it, and its feet.
-fn lit_shape(look: &Theme, fill: Color, foot: f32) -> Vec<El> {
-    let edge = edge(look);
+fn lit_shape(look: &Theme, edge: &Edge, fill: Color, foot: f32) -> Vec<El> {
     // A point taller than the tab, so the edge's own foot falls past the strip's
     // floor, which has none.
     let at = |share: f32| share * HEIGHT / (HEIGHT + 1.0);
@@ -207,8 +186,11 @@ pub fn tab(app: &App, row_id: &str, item: Item, wiring: Wiring, pose: Pose) -> E
     let id = format!("tab/{row_id}/{key}");
     let ink = ink(look, item.fill.filter(|_| item.active));
     // Only a tab the row sizes answers to its own width.
-    let width = rows(app).spans.get(&key).map(|(l, r)| r - l);
-    let width = width.filter(|_| item.closes && !item.fixed);
+    let width = rows(app)
+        .widths
+        .get(&key)
+        .copied()
+        .filter(|_| item.closes && !item.fixed);
     let rest = if item.active { ink.text } else { look.c.muted_foreground };
 
     let label = match renaming(app, row_id).filter(|_| item.renames && item.active) {
@@ -275,9 +257,7 @@ pub fn tab(app: &App, row_id: &str, item: Item, wiring: Wiring, pose: Pose) -> E
         .hover_group_pointer()
         .hover_motion(ease(), ease())
         .frame_motion(ease())
-        .offset(pose.dx, 0.0)
-        .offset_motion(if pose.held { Anim::INSTANT } else { ease().into() })
-        .paint_order(i16::from(item.active || pose.held) * 10);
+        .paint_order(i16::from(item.active) * 10);
     if !item.fixed {
         e = e
             .flex_basis(BASIS)
@@ -285,15 +265,16 @@ pub fn tab(app: &App, row_id: &str, item: Item, wiring: Wiring, pose: Pose) -> E
             .min_w(if item.active { BASIS } else { 24.0 });
     }
     e = if item.active {
-        let shape = lit_shape(look, ink.fill, pose.foot);
+        let edge = edge(look);
+        let shape = lit_shape(look, &edge, ink.fill, pose.foot);
         // For its focus ring alone: the shape draws its own.
         let e = e
             .corners([CURVE, CURVE, 0.0, 0.0])
             .children(shape.into_iter().map(|s| still(s).inert()));
         // `--tab-shadow`, which only that palette casts.
-        match look.scoped(".tab-strip", "--tab-edge-top") {
-            Some(_) if !look.dark => e.drop_shadow(0.0, 0.0, 3.0, fade(Color::BLACK, 0.1)),
-            _ => e,
+        match edge.columns {
+            Some(_) => e.drop_shadow(0.0, 0.0, 3.0, fade(Color::BLACK, 0.1)),
+            None => e,
         }
     } else {
         // 28px, the strip's other hover pills, on its centre line with the label.
@@ -319,33 +300,32 @@ pub fn tab(app: &App, row_id: &str, item: Item, wiring: Wiring, pose: Pose) -> E
     wire(reached(look, e), row_id, key, item.active, wiring)
 }
 
-/// The presses, keys and drag of a tab.
+/// The presses and keys of a tab.
 fn wire(e: El, row_id: &str, key: Key, active: bool, wiring: Wiring) -> El {
     let on = |act: Act| {
         let key = key.clone();
         move |app: &mut App, tx: &mut Tx| act(app, &key, tx)
     };
-    let spanned = key.clone();
+    let sized = key.clone();
     let mut e = e
         .on_press(on(wiring.pick))
         // A press begun on one tab and released on another closes neither.
         .on_middle_press(on(wiring.close))
-        .on_layout_tx(move |app: &mut App, [x, _, w, _]: [f32; 4], tx: &mut Tx| {
+        .on_layout_tx(move |app: &mut App, [_, _, w, _]: [f32; 4], tx: &mut Tx| {
             let rows = app.part_mut::<Rows>();
-            let was = rows.spans.insert(spanned.clone(), (x, x + w));
+            let was = rows.widths.insert(sized.clone(), w);
             // Only a width crossing one of the tab's own steps redraws it.
-            let steps = |(l, r): Span| (fits(Some(r - l), 40.0), fits(Some(r - l), 100.0));
-            if steps(was.unwrap_or((0.0, 1000.0))) == steps((x, x + w)) {
+            let steps = |w| (fits(w, 40.0), fits(w, 100.0));
+            if steps(was) == steps(Some(w)) {
                 tx.live_only();
             }
         });
     if !wiring.arranged {
         return e;
     }
-    let (dragged, menu, hovered) = (key.clone(), key.clone(), key.clone());
+    let (menu, hovered) = (key.clone(), key.clone());
     let row = row_id.to_string();
     e = e
-        .on_drag(move |app: &mut App, d: &mut rune::Drag, tx: &mut Tx| acts::drag(app, &dragged, d, tx))
         .on_secondary_press(move |app: &mut App, p: rune::PointerPress, _: &mut Tx| {
             acts::open_tab_menu(app, &menu, (p.x, p.y))
         })

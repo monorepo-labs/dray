@@ -23,7 +23,7 @@ fn on(session: &str) -> App {
 /// Chat, Diff, two pages, a file and a terminal, on Chat.
 fn mixed() -> App {
     let mut app = on("idle");
-    app.part_mut::<Kept>().fill("idle");
+    holder::fill(&mut app, "idle");
     terminal(&mut app, "idle");
     rows(&app).remember("idle", |m| m.changes = true);
     drawn(&app);
@@ -93,7 +93,7 @@ fn an_open_file_takes_the_files_tabs_place_and_the_last_gives_it_back() {
     let mut app = on("idle");
     acts::add_view(&mut app, PickKind::Files, &mut tx());
     assert_eq!(drawn(&app), ["chat", "files"]);
-    app.part_mut::<Kept>().add("idle", View::Files, "file:/a", "a");
+    app.store.files.open("idle", "/a", None);
     assert_eq!(drawn(&app), ["chat", "file:/a"]);
     close(&mut app, "file:/a");
     assert_eq!(drawn(&app), ["chat", "files"]);
@@ -179,17 +179,17 @@ fn the_close_chord_is_left_alone_on_chat() {
 }
 
 #[test]
-fn a_drag_is_written_once_and_only_among_the_tabs_it_began_with() {
-    let app = mixed();
-    let order = drawn(&app);
-    let spans: Vec<_> = (0..order.len())
-        .map(|i| (i as f32 * 100.0, i as f32 * 100.0 + 98.0))
-        .collect();
-    let mut drag = crate::drag::Drag::new(order.clone(), spans, 0);
-    drag.follow(3.0);
-    assert!(!drag.moved);
-    drag.follow(160.0);
-    assert_eq!(drag.to, 2);
+fn a_dropped_tab_keeps_its_new_slot() {
+    let mut app = mixed();
+    let mut order = drawn(&app);
+    let to = order.len() - 1;
+    crate::drag::drags(order.clone()).commit(&mut app, &mut tx(), 0, to);
+    order.rotate_left(1);
+    assert_eq!(drawn(&app), order);
+    // The move is written already, so the next one is not held up.
+    crate::drag::drags(order.clone()).commit(&mut app, &mut tx(), 0, to);
+    order.rotate_left(1);
+    assert_eq!(drawn(&app), order);
 }
 
 #[test]
@@ -329,8 +329,8 @@ fn a_picks_files_are_tabs_of_the_row_and_reopen_only_while_it_shows_them() {
     let mut app = bot();
     let key = acts::add_view(&mut app, PickKind::Files, &mut tx()).unwrap();
     let id = key.strip_prefix("pick:").unwrap().to_string();
-    let store = rows(&app).pick("bot", &id).unwrap().store();
-    app.part_mut::<Kept>().add(&store, View::Files, "file:/a:b", "b");
+    // The bot's own folder is read off its chat's entry.
+    app.store.files.open(&format!("pick:{id}:bot-chat"), "/a:b", None);
     let file = format!("pickfile:{id}:/a:b");
     assert_eq!(drawn(&app), ["chat".to_string(), file.clone()]);
     assert_eq!(lit(&app).as_ref(), Some(&file));
@@ -338,6 +338,12 @@ fn a_picks_files_are_tabs_of_the_row_and_reopen_only_while_it_shows_them() {
     assert_eq!(drawn(&app), ["chat".to_string(), key.clone()]);
     acts::reopen(&mut app, &mut tx());
     assert_eq!(drawn(&app), ["chat".to_string(), file.clone()]);
+    // Unsaved edits hold it, so there is nothing to bring back.
+    app.part_mut::<Kept>().holds = true;
+    close(&mut app, &file);
+    acts::reopen(&mut app, &mut tx());
+    assert_eq!(drawn(&app), ["chat".to_string(), file.clone()]);
+    app.part_mut::<Kept>().holds = false;
     close(&mut app, &file);
     crate::tasks::repick(&mut app.part_mut::<Rows>().picks, "bot", &id, "task-a");
     acts::reopen(&mut app, &mut tx());
@@ -422,12 +428,19 @@ fn a_background_subagent_works_for_as_long_as_its_task_lives() {
     assert!(!crate::row::run_working(&app, "idle", "t1"), "its child is gone");
 }
 
+/// What the `runs` part does with `Action::OpenRun`.
+fn open_run(app: &mut App, run: &str) {
+    let read = app.transcript("idle").unwrap();
+    app.runs.open("idle", read.run(run).unwrap());
+    app.act(Action::Show(View::Run), &mut tx());
+}
+
 #[test]
 fn a_reopened_subagent_is_the_one_shown_among_them() {
     let mut app = on("idle");
     spawned(&mut app, &["t1", "t2"]);
     for run in ["t1", "t2"] {
-        acts::open_run(&mut app, "idle", run, run, &mut tx());
+        open_run(&mut app, run);
     }
     press(&mut app, "subagent:t1");
     close(&mut app, "subagent:t2");
@@ -487,18 +500,121 @@ fn shift_leaves_a_digit_its_number() {
 fn a_subagent_opens_as_a_tab_in_its_own_sessions_row() {
     let mut app = on("idle");
     spawned(&mut app, &["t1"]);
-    let run = Action::OpenRun {
-        session: "idle".into(),
-        run: "t1".into(),
-        title: "Find the caller".into(),
-    };
-    app.act(run.clone(), &mut tx());
+    open_run(&mut app, "t1");
     assert_eq!(lit(&app).as_deref(), Some("subagent:t1"));
     close(&mut app, "subagent:t1");
     assert_eq!(lit(&app).as_deref(), Some("chat"));
     acts::reopen(&mut app, &mut tx());
     assert_eq!(drawn(&app), ["chat", "subagent:t1"]);
     assert_eq!(lit(&app).as_deref(), Some("chat"));
+}
+
+#[test]
+fn coming_back_to_a_session_finds_the_subagent_it_was_on() {
+    let mut app = on("idle");
+    spawned(&mut app, &["t1"]);
+    open_run(&mut app, "t1");
+    app.act(Action::Open("working".into()), &mut tx());
+    assert_eq!(app.nav.view, View::Chat);
+    app.act(Action::Go(Page::NewTask), &mut tx());
+    app.act(Action::Open("idle".into()), &mut tx());
+    assert_eq!(lit(&app).as_deref(), Some("subagent:t1"));
+    Tabs.event("session_deleted", &json!({ "sessionId": "idle" }), &mut app, &mut tx());
+    assert!(app.runs.tabs("idle").is_empty());
+}
+
+/// Switching agent gives a bot's chat a new session (`botBrowser`).
+#[test]
+fn a_bots_pages_stay_with_it_through_an_agent_switch() {
+    let mut app = bot();
+    let mut chats = holder::bot_sessions();
+    let mut newer = chats[0].clone();
+    newer["sessionId"] = json!("bot-chat-2");
+    newer["created"] = json!("2026-01-01T11:59:00Z");
+    chats.as_array_mut().unwrap().push(newer);
+    app.store.land_sessions(chats);
+    app.act(Action::Open("bot-chat-2".into()), &mut tx());
+    acts::new_page(&mut app, &mut tx());
+    assert_eq!(app.part::<Kept>().unwrap().rows["bot-chat"].len(), 1);
+    assert_eq!(lit(&app).as_deref(), Some("blank:7"));
+    // Closed from the row on screen, so that is where it comes back.
+    close(&mut app, "blank:7");
+    acts::reopen(&mut app, &mut tx());
+    assert_eq!(drawn(&app), ["chat", "blank:9"]);
+}
+
+#[test]
+fn a_terminal_opens_on_every_machine_reached_from_here() {
+    let app = on("idle");
+    assert_eq!(crate::row::machines(&app), ["local"]);
+    holder::machines(&app);
+    let mut servers = app.cloud.servers();
+    servers[1].cloud = true;
+    app.cloud.set_servers(servers);
+    assert_eq!(crate::row::machines(&app), ["local", "mini"]);
+}
+
+#[test]
+fn a_closed_pick_lets_go_of_its_files() {
+    let mut app = bot();
+    app.act(
+        Action::OpenTask {
+            id: "task-b".into(),
+            alone: false,
+        },
+        &mut tx(),
+    );
+    press(&mut app, "chat");
+    let mut pick = || {
+        let key = acts::add_view(&mut app, PickKind::Files, &mut tx()).unwrap();
+        key.trim_start_matches("pick:").to_string()
+    };
+    let (kept, shut) = (pick(), pick());
+    let key = |id: &str, session: &str| format!("pick:{id}:{session}");
+    for (id, session) in [(&kept, "bot-chat"), (&kept, "task-b"), (&shut, "bot-chat")] {
+        app.store.files.open(&key(id, session), "/a", None);
+    }
+    crate::tasks::repick(&mut app.part_mut::<Rows>().picks, "bot", &shut, "task-a");
+    close(&mut app, &format!("pick:{shut}"));
+    let open = |app: &App, id: &str, session: &str| app.store.files.of(&key(id, session)).open.len();
+    assert_eq!((open(&app, &shut, "bot-chat"), open(&app, &kept, "task-b")), (0, 1));
+    Tabs.event(
+        "session_changed",
+        &json!({ "sessionId": "task-b", "archived": true }),
+        &mut app,
+        &mut tx(),
+    );
+    assert_eq!((open(&app, &kept, "task-b"), open(&app, &kept, "bot-chat")), (0, 1));
+}
+
+#[test]
+fn a_tab_that_closed_itself_comes_back_too() {
+    let mut app = mixed();
+    let shell = ui_base::TermAct::Close("idle".into(), "terminal".into());
+    app.act(Action::Terminal(shell), &mut tx());
+    assert!(!drawn(&app).contains(&"terminal".into()));
+    acts::reopen(&mut app, &mut tx());
+    assert!(drawn(&app).contains(&"terminal".into()));
+}
+
+#[test]
+fn the_picker_heads_only_its_own_picks_list() {
+    let mut app = bot();
+    let key = acts::add_view(&mut app, PickKind::Files, &mut tx()).unwrap();
+    assert!(crate::pick::head(&app, &format!("{key}:bot-chat")).is_some());
+    assert!(crate::pick::head(&app, "pick:gone:bot-chat").is_none());
+    assert!(crate::pick::head(&app, "bot-chat").is_none());
+}
+
+#[test]
+fn the_row_is_settled_once_for_each_thing_that_moves_it() {
+    let mut app = mixed();
+    app.nav.panel = Some(PanelTab::Pull);
+    assert!(acts::tick(&mut app, &mut tx()));
+    assert!(!acts::tick(&mut app, &mut tx()));
+    press(&mut app, "changes");
+    while acts::tick(&mut app, &mut tx()) {}
+    assert_eq!(app.nav.panel, None);
 }
 
 #[test]
@@ -553,7 +669,7 @@ fn leaving_chat_shuts_the_panel_and_coming_back_opens_it_where_it_was() {
 #[test]
 fn a_browser_left_with_nothing_lit_moves_to_the_tab_beside_it() {
     let mut app = on("idle");
-    app.part_mut::<Kept>().add("idle", View::Browser, "page:1", "One");
+    app.part_mut::<Kept>().add("idle", "page:1", "One");
     drawn(&app);
     acts::add_view(&mut app, PickKind::Changes, &mut tx());
     press(&mut app, "page:1");

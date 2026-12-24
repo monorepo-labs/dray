@@ -21,10 +21,7 @@ pub fn renaming(app: &App, row: &str) -> Option<El> {
         .w_fit()
         .min_w(2.0)
         .shrink()
-        .on_edit(|app: &mut App| {
-            let rename = app.part_mut::<Rows>().rename.as_mut();
-            &mut rename.expect("the field is drawn while a title is edited").edit
-        })
+        .on_edit_opt(|app: &mut App| Some(&mut app.part_mut::<Rows>().rename.as_mut()?.edit))
         .on_submit(|app: &mut App, _: &mut Tx| {
             finish(app, true);
         })

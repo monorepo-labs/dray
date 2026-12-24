@@ -5,44 +5,22 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use rune::{Color, El, TextEdit};
+use ui_base::cloud::{LOCAL, server_of_path};
 use ui_base::dray_core::store::{SessionIndexItem, SessionStatus};
 use ui_base::store::time::millis;
 use ui_base::{App, Page, PanelTab, TerminalPlace, Turn, View};
 
-use crate::drag::{Drag, Span};
+use crate::drag::Drag;
+use crate::files::FILE;
 use crate::marks::Mark;
-use crate::order::{ClosedTabs, Kept, Key, reconcile};
+use crate::order::{ClosedTabs, Key, reconcile};
 use crate::tasks::{Pick, PickKind, Picks, Strip, TaskTabs, strip_of};
-
-pub use ui_base::store::LOCAL;
-
-/// The machine a path lives on: another's is `dray://<server>/abs/path` (`transport.ts`).
-pub fn server_of(path: &str) -> &str {
-    let Some(rest) = path.strip_prefix("dray://") else {
-        return LOCAL;
-    };
-    rest.split('/').next().unwrap_or(rest)
-}
 
 /// `duration-150`, and a frame to land in.
 const EASE: Duration = Duration::from_millis(170);
 
 /// Where a fresh session's row starts.
 const DEFAULT_ORDER: [&str; 3] = ["chat", "changes", "files"];
-
-/// A machine a terminal can open on.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Machine {
-    pub id: String,
-    pub name: String,
-}
-
-/// A subagent's conversation opened from the chat.
-#[derive(Clone, Debug, PartialEq)]
-pub struct RunTab {
-    pub run: String,
-    pub title: String,
-}
 
 /// The title being edited in place of the chat tab's label.
 pub struct Rename {
@@ -94,25 +72,35 @@ pub struct Rows {
     pub seen: HashMap<String, SessionIndexItem>,
     /// Those the server has been asked for since they left the list.
     pub asked: HashSet<String>,
-    pub runs: HashMap<String, Vec<RunTab>>,
     /// Panels that going to a full-width view shut, by row, to give back on Chat.
     pub claims: HashMap<String, PanelTab>,
     pub rename: Option<Rename>,
-    pub drag: Option<Drag>,
-    /// Where each tab on screen was laid out.
-    pub spans: HashMap<Key, Span>,
-    /// The picker's own width, which its menu takes.
-    pub picker_width: f32,
-    /// The other machines this app reaches. Empty until `ui-machines` lists them.
-    pub machines: Vec<Machine>,
+    pub drag: Drag,
+    /// How wide each tab on screen was laid out.
+    pub widths: HashMap<Key, f32>,
     /// When the pointer last pressed a tab already lit: a second within 400ms renames it.
     pub clicked: Option<Instant>,
     /// The row on screen and its view when [`crate::settle`] last looked.
     pub settled: Option<(String, View)>,
+    pub watched: Option<Watched>,
     /// This computer's own name, once read.
     pub host: Option<String>,
     /// The tab the pointer rests on, for reading its transcript ahead.
     pub hovered: Option<Key>,
+}
+
+/// What [`crate::acts::settle`] answers to: nothing else calls for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Watched {
+    pub row: String,
+    pub session: Option<String>,
+    /// The view the app is on, and the one the row makes of it.
+    pub view: (View, Option<View>),
+    pub panel: Option<PanelTab>,
+    pub pick: Option<Pick>,
+    /// The browser is up, and whether any of its tabs is lit. `None` until they load.
+    pub page: Option<bool>,
+    pub list: u64,
 }
 
 impl Rows {
@@ -132,7 +120,6 @@ impl Rows {
     pub fn forget(&mut self, session: &str) {
         self.memory.get_mut().remove(session);
         self.closed.forget(session);
-        self.runs.remove(session);
         self.claims.remove(session);
         self.seen.remove(session);
     }
@@ -212,18 +199,29 @@ pub fn own_view(app: &App, row: &Row) -> Option<View> {
     }
     let held = match app.view_of(&row.id) {
         View::Pick => row.bot().is_some_and(|bot| rows(app).lit_pick(bot).is_some()),
-        View::Run => run_tabs(app, row).iter().any(|t| app.runs.get(&row.id) == Some(&t.run)),
+        View::Run => app.runs.lit(&row.id).is_some(),
         _ => true,
     };
     Some(if held { app.view_of(&row.id) } else { View::Chat })
 }
 
 /// A lit task's own runs open no tab in its bot's row.
-fn run_tabs<'a>(app: &'a App, row: &Row) -> &'a [RunTab] {
+fn run_tabs<'a>(app: &'a App, row: &Row) -> &'a [ui_base::RunTab] {
     match row.lit_task() {
         Some(_) => &[],
-        None => rows(app).runs.get(&row.id).map_or(&[], Vec::as_slice),
+        None => app.runs.tabs(&row.id),
     }
+}
+
+/// The session whose browser `id` uses: for a bot's chat its oldest, since an
+/// agent switch adds a newer one and the pages outlive it (`botBrowser`).
+pub fn browser_of<'a>(app: &'a App, id: &'a str) -> &'a str {
+    let bot = item_of(app, id).and_then(|i| app.store.bot_at(&i.cwd));
+    let same = |cwd: &str| bot.is_some_and(|b| app.store.bot_at(cwd).is_some_and(|at| at.id == b.id));
+    let chats = app.store.sessions.iter();
+    let chats = chats.filter(|i| bot.is_some() && !i.archived && i.routine_run.is_none() && same(&i.cwd));
+    let oldest = chats.min_by_key(|i| millis(&i.created));
+    oldest.map_or(id, |i| &i.session_id)
 }
 
 /// The bot's unsettled tasks, however deep, the last at work first
@@ -410,7 +408,7 @@ pub fn items(app: &App, row: &Row) -> Vec<Item> {
     }
     let theirs = |view: View| {
         let up = own == Some(view);
-        app.tabs(view, &row.id)
+        app.tabs(view, keeper(app, row, view))
             .unwrap_or_default()
             .into_iter()
             .map(move |t| (t, up))
@@ -442,7 +440,7 @@ pub fn items(app: &App, row: &Row) -> Vec<Item> {
         let open = match pick.kind {
             // A Files pick is the Files tab over again: its files are tabs of
             // the row, and the stand-in holds their place while none is open.
-            PickKind::Files => app.tabs(View::Files, &pick.store()).unwrap_or_default(),
+            PickKind::Files => files_of(app, row, pick),
             PickKind::Changes => Vec::new(),
         };
         if open.is_empty() {
@@ -456,7 +454,7 @@ pub fn items(app: &App, row: &Row) -> Vec<Item> {
         }
         let last = open.len() == 1;
         present.extend(open.into_iter().map(|mut tab| {
-            let path = tab.key.strip_prefix("file:").unwrap_or(&tab.key);
+            let path = tab.key.strip_prefix(FILE).unwrap_or(&tab.key);
             tab.key = format!("pickfile:{}:{path}", pick.id);
             Item {
                 keeps_view: last,
@@ -464,15 +462,15 @@ pub fn items(app: &App, row: &Row) -> Vec<Item> {
             }
         }));
     }
-    let run = app.runs.get(&row.id);
+    let run = app.runs.lit(&row.id);
     present.extend(run_tabs(app, row).iter().map(|tab| {
-        let mark = if run_working(app, &row.id, &tab.run) {
+        let mark = if run_working(app, &row.id, &tab.id) {
             Mark::Gyro
         } else {
             Mark::Chat
         };
-        let lit = own == Some(View::Run) && run == Some(&tab.run);
-        Item::new(format!("subagent:{}", tab.run), mark, &tab.title, lit)
+        let lit = own == Some(View::Run) && run == Some(tab);
+        Item::new(format!("subagent:{}", tab.id), mark, &tab.title, lit)
     }));
     present.extend(tasks.iter().map(|task| {
         let id = &task.session;
@@ -507,6 +505,20 @@ pub fn items(app: &App, row: &Row) -> Vec<Item> {
     order.iter().filter_map(|key| by_key.remove(key)).collect()
 }
 
+/// Whose tabs of `view` the row draws: its own, bar a bot's pages.
+pub fn keeper<'a>(app: &'a App, row: &'a Row, view: View) -> &'a str {
+    match view {
+        View::Browser => browser_of(app, &row.id),
+        _ => &row.id,
+    }
+}
+
+/// The files a pick has open, as tabs of the row.
+fn files_of(app: &App, row: &Row, pick: &Pick) -> Vec<ui_base::Tab> {
+    let key = row.strip.as_ref().map(|of| pick.key(of));
+    key.and_then(|key| app.tabs(View::Files, &key)).unwrap_or_default()
+}
+
 /// The entry's title now, or the one it was opened with once it is gone from the list.
 fn task_title(app: &App, id: &str, opened_as: &str) -> String {
     app.store.session(id).map_or(opened_as, |i| &i.title).into()
@@ -515,43 +527,32 @@ fn task_title(app: &App, id: &str, opened_as: &str) -> String {
 /// Whether the subagent a call spawned is still at it.
 pub fn run_working(app: &App, session: &str, run: &str) -> bool {
     let chat = app.transcript(session);
-    chat.is_some_and(|t| t.runs().any(|r| r.id == run && !r.done))
+    chat.is_some_and(|t| t.run(run).is_some_and(|r| !r.done))
 }
 
-/// Every machine a terminal can open on at home, this one first.
-pub fn machines(app: &App) -> impl Iterator<Item = &str> {
-    std::iter::once(LOCAL).chain(rows(app).machines.iter().map(|m| m.id.as_str()))
+/// Every machine a terminal can open on at home, this one first. A cloud
+/// task's machine is reached through its task, never from here.
+pub fn machines(app: &App) -> Vec<String> {
+    let others = app.cloud.servers().into_iter();
+    let others = others.filter(|s| (!s.cloud || s.cloud_bot) && s.via.is_none() && app.cloud.server_connected(&s.id));
+    std::iter::once(LOCAL.into()).chain(others.map(|s| s.id)).collect()
 }
 
 /// The machine a session runs on.
 pub fn machine_of<'a>(app: &'a App, session: &str) -> &'a str {
-    item_of(app, session).map_or(LOCAL, |i| server_of(&i.project_path))
+    item_of(app, session).map_or(LOCAL, |i| server_of_path(&i.project_path))
 }
 
 /// Its name, or `None` for this computer: no name is what says local.
 pub fn elsewhere(app: &App, session: &str) -> Option<String> {
     let machine = machine_of(app, session);
-    (machine != LOCAL).then(|| server_name(app, machine))
+    (machine != LOCAL).then(|| app.cloud.server_name(machine))
 }
 
 /// A machine as the menus list it: this computer by its own name.
 pub fn machine_name(app: &App, id: &str) -> String {
     let host = rows(app).host.as_ref().filter(|h| id == LOCAL && !h.is_empty());
-    host.cloned().unwrap_or_else(|| server_name(app, id))
-}
-
-/// `serverName`.
-pub fn server_name(app: &App, id: &str) -> String {
-    if id == LOCAL {
-        return if cfg!(target_os = "macos") {
-            "This Mac"
-        } else {
-            "This PC"
-        }
-        .into();
-    }
-    let known = rows(app).machines.iter().find(|m| m.id == id);
-    known.map_or_else(|| id.into(), |m| m.name.clone())
+    host.cloned().unwrap_or_else(|| app.cloud.server_name(id))
 }
 
 /// Where +'s Terminal can open a shell.
@@ -567,8 +568,9 @@ pub fn terminal_places(app: &App, row: &Row) -> Vec<TerminalPlace> {
     }));
     places.extend(
         machines(app)
-            .filter(|m| *m != own)
-            .map(|m| TerminalPlace::Machine { server: m.into() }),
+            .into_iter()
+            .filter(|m| m != own)
+            .map(|server| TerminalPlace::Machine { server }),
     );
     places
 }
@@ -583,26 +585,4 @@ pub fn turns(app: &App) -> Option<Vec<Turn>> {
     turns.push(Turn::Files);
     turns.extend(terminal_places(app, &row).into_iter().map(Turn::Terminal));
     Some(turns)
-}
-
-/// What to keep of a tab about to close, where the row itself knows how to put it back.
-pub fn kept(app: &App, row: &Row, key: &str) -> Kept {
-    let rows = rows(app);
-    if let Some(pick) = key.strip_prefix("pick:").and_then(|id| rows.pick(row.bot()?, id)) {
-        return Kept::Pick {
-            kind: pick.kind,
-            target: pick.target.clone(),
-        };
-    }
-    if let Some((id, path)) = key.strip_prefix("pickfile:").and_then(|k| k.split_once(':'))
-        && let Some(pick) = row.bot().and_then(|bot| rows.pick(bot, id))
-    {
-        return Kept::File {
-            store: pick.store(),
-            path: path.into(),
-        };
-    }
-    let run = key.strip_prefix("subagent:");
-    let tab = run.and_then(|run| rows.runs.get(&row.id)?.iter().find(|t| t.run == run));
-    tab.map_or(Kept::Nothing, |t| Kept::Run { title: t.title.clone() })
 }

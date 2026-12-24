@@ -78,12 +78,10 @@ pub enum Kept {
     Nothing,
     /// A pick's id is minted again on reopen.
     Pick { kind: PickKind, target: String },
-    /// A file a pick opened: the store it lives in, since the row's own is not.
-    File { store: String, path: String },
-    /// A subagent's title, since its run may not be read by then.
-    Run { title: String },
-    /// Whatever the part that keeps the tab gave for it: a page's address, title and icon.
-    Theirs(Value),
+    /// A file a pick opened: its files key, since the row's own is another.
+    File { files: String, path: String },
+    /// What the browser gave for a page: its address, title and icon.
+    Page(Value),
 }
 
 /// A tab the reader closed. `at` is the slot it sat in, where the row knows it.
@@ -103,16 +101,24 @@ const CLOSED_CAP: usize = 25;
 pub struct ClosedTabs(HashMap<String, VecDeque<Closed>>);
 
 impl ClosedTabs {
-    /// `at` is the slot the tab just left.
-    pub fn push(&mut self, row: &str, key: impl Into<Key>, kept: Kept, at: Option<usize>) {
+    pub fn push(&mut self, row: &str, key: impl Into<Key>, kept: Kept) {
         let tabs = self.0.entry(row.into()).or_default();
         tabs.push_back(Closed {
             key: key.into(),
             kept,
-            at,
+            at: None,
         });
         if tabs.len() > CLOSED_CAP {
             tabs.pop_front();
+        }
+    }
+
+    /// Notes the slot the tab just closed left, unless `key` is still open:
+    /// unsaved edits can hold a file.
+    pub fn slot(&mut self, row: &str, key: &str, at: usize) {
+        let last = self.0.get_mut(row).and_then(|tabs| tabs.back_mut());
+        if let Some(tab) = last.filter(|t| t.key == key) {
+            tab.at.get_or_insert(at);
         }
     }
 
@@ -145,8 +151,8 @@ mod tests {
     #[test]
     fn forget_drops_a_deleted_tasks_tab_from_its_bots_closed_list() {
         let mut closed = ClosedTabs::default();
-        closed.push("bot", "task:t1", Kept::Nothing, None);
-        closed.push("bot", "task:t2", Kept::Nothing, None);
+        closed.push("bot", "task:t1", Kept::Nothing);
+        closed.push("bot", "task:t2", Kept::Nothing);
         closed.forget("t2");
         assert_eq!(closed.pop("bot").unwrap().key, "task:t1");
         assert_eq!(closed.pop("bot"), None);
@@ -159,18 +165,30 @@ mod tests {
             kind,
             target: target.into(),
         };
-        closed.push("bot", "pick:1", pick(PickKind::Changes, "t1"), None);
-        closed.push("bot", "pick:2", pick(PickKind::Files, "t2"), None);
+        closed.push("bot", "pick:1", pick(PickKind::Changes, "t1"));
+        closed.push("bot", "pick:2", pick(PickKind::Files, "t2"));
         closed.forget("t2");
         assert_eq!(closed.pop("bot").unwrap().key, "pick:1");
         assert_eq!(closed.pop("bot"), None);
     }
 
     #[test]
+    fn a_slot_is_noted_once_and_only_for_the_tab_just_closed() {
+        let mut closed = ClosedTabs::default();
+        closed.push("s", "file:a", Kept::Nothing);
+        closed.slot("s", "file:b", 4);
+        assert_eq!(closed.pop("s").unwrap().at, None);
+        closed.push("s", "file:a", Kept::Nothing);
+        closed.slot("s", "file:a", 2);
+        closed.slot("s", "file:a", 5);
+        assert_eq!(closed.pop("s").unwrap().at, Some(2));
+    }
+
+    #[test]
     fn closed_tabs_are_capped_oldest_first() {
         let mut closed = ClosedTabs::default();
         for i in 0..30 {
-            closed.push("s", format!("file:{i}"), Kept::Nothing, Some(i));
+            closed.push("s", format!("file:{i}"), Kept::Nothing);
         }
         let back: Vec<_> = std::iter::from_fn(|| closed.pop("s")).collect();
         assert_eq!(back.len(), 25);

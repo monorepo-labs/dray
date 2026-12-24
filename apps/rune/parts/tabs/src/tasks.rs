@@ -103,10 +103,20 @@ pub struct Pick {
 }
 
 impl Pick {
-    /// The open-files store a Files pick reads. Per tab *and* target, so each
-    /// tab keeps its own files and picking another task brings that task's set up.
-    pub fn store(&self) -> String {
-        format!("pick:{}:{}", self.id, self.target)
+    /// The session it shows: its task, or the bot's own chat for the bot itself.
+    pub fn session<'a>(&'a self, of: &'a Strip) -> &'a str {
+        if self.target == of.bot { &of.owner } else { &self.target }
+    }
+
+    /// Its view's key, which is its open files' too. Per tab *and* session, so
+    /// each tab keeps its own files and picking another task brings that task's set up.
+    pub fn key(&self, of: &Strip) -> String {
+        format!("{}{}", self.prefix(), self.session(of))
+    }
+
+    /// What every key it has had starts with.
+    pub fn prefix(&self) -> String {
+        format!("pick:{}:", self.id)
     }
 }
 
@@ -283,17 +293,19 @@ mod tests {
     }
 
     #[test]
-    fn a_files_picks_store_is_keyed_by_tab_and_target() {
+    fn a_picks_key_is_its_tab_and_the_session_it_shows() {
+        let row = Strip {
+            bot: "bot".into(),
+            owner: "chat".into(),
+            lit: None,
+        };
         let f = pick("2", PickKind::Files, "bot");
-        assert_eq!(f.store(), "pick:2:bot");
-        assert_ne!(
-            Pick {
-                target: "a".into(),
-                ..f.clone()
-            }
-            .store(),
-            f.store()
-        );
+        assert_eq!(f.key(&row), "pick:2:chat");
+        let on_task = Pick {
+            target: "a".into(),
+            ..f
+        };
+        assert_eq!(on_task.key(&row), "pick:2:a");
     }
 
     #[test]

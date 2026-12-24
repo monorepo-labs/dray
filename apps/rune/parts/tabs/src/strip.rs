@@ -2,15 +2,16 @@
 //! (`ViewTabs`).
 
 use rune::{Anim, El, Side, Spring, SpringPair, Transition, Tx, el, icon, row, text};
+use ui_base::cloud::LOCAL;
 use ui_base::icons::lucide;
-use ui_base::kit::{At, Entry, Menu, grow};
+use ui_base::kit::{At, Entry, Menu, grow, menu_trigger};
 use ui_base::{App, Page, Place, Shortcut, TerminalPlace, View, fade, radius, type_};
 
 use crate::acts;
+use crate::drag::{LIST, drags};
 use crate::marks::{Mark, shortcut_keys};
 use crate::row::{
-    Item, LOCAL, Row, elsewhere, hidden_parent, item_of, items, machine_name, row as shown_row, rows, server_name,
-    terminal_places,
+    Item, Row, elsewhere, hidden_parent, item_of, items, machine_name, row as shown_row, rows, terminal_places,
 };
 use crate::tab::{Pose, Wiring, reached, tab};
 use crate::tasks::PickKind;
@@ -56,8 +57,7 @@ fn first_foot(app: &App) -> f32 {
     if start(app) != Start::Sheet {
         return 1.0;
     }
-    let out = rows(app).drag.as_ref().map_or(0.0, |d| d.first_out(FIRST_CURVE));
-    out.min(FIRST_CURVE) / FIRST_CURVE
+    rows(app).drag.first_out().min(FIRST_CURVE) / FIRST_CURVE
 }
 
 /// The main sheet's top-left corner, which shares the first tab's travel 8:10
@@ -110,8 +110,7 @@ fn session_strip(app: &App, of: &Row) -> El {
     let strip = tabs(app, &of.id, items, WIRING, eases)
         .child(settled(plus(app), eases))
         .child(settled(hint.unwrap_or_else(|| grow().min_w(0.0)), eases))
-        .children(far)
-        .child(probe(app, of));
+        .children(far);
     let Some(crumb) = crumb(app, of) else { return strip };
     // From beside the toggle, over the sidebar: the header's own place for it.
     let back = lead(app) - app.sidebar_width().unwrap_or(0.0).max(lead(app));
@@ -136,13 +135,14 @@ pub fn tabs(app: &App, id: &str, items: Vec<Item>, wiring: Wiring, eases: bool) 
         Start::Crumb => (-4.0, 3.0),
     };
     let foot = first_foot(app);
-    let drag = rows(app)
-        .drag
-        .as_ref()
-        .filter(|d| d.moved && d.keys.iter().eq(items.iter().map(|i| &i.key)));
+    let drag = &rows(app).drag.0;
+    let held = drag.dragging();
+    let drags = wiring
+        .arranged
+        .then(|| drags(items.iter().map(|i| i.key.clone()).collect()));
     let strip = row()
         // One row for every session, so its far end fades in on arrival alone.
-        .key("tabs/row")
+        .key(LIST)
         .role("tablist")
         .h_full()
         .grow(1.0)
@@ -155,40 +155,26 @@ pub fn tabs(app: &App, id: &str, items: Vec<Item>, wiring: Wiring, eases: bool) 
         .clip_soft(0.0)
         .transition(Transition::none())
         .frame_motion(Anim::INSTANT);
-    strip.children(items.into_iter().enumerate().map(|(i, item)| {
-        let pose = Pose {
-            dx: drag.map_or(0.0, |d| d.offset(i)),
-            held: drag.is_some_and(|d| d.from == i),
-            foot: if i == 0 { foot } else { 1.0 },
-        };
-        settled(tab(app, id, item, wiring, pose), eases || drag.is_some())
-    }))
+    drag.list(strip)
+        .children(items.into_iter().enumerate().map(|(i, item)| {
+            let pose = Pose {
+                held: held == Some(i),
+                foot: if i == 0 { foot } else { 1.0 },
+            };
+            let key = item.key.clone();
+            let e = tab(app, id, item, wiring, pose);
+            let e = match &drags {
+                Some(drags) => drag.item(i, &key, drags.grip(i, e)),
+                None => e,
+            };
+            settled(e, eases || held.is_some())
+        }))
 }
 
 /// Whole as it mounts, and moved at once unless the row is easing.
 pub fn settled(e: El, eases: bool) -> El {
     let e = e.mount_whole();
     if eases { e } else { e.instant_changes() }
-}
-
-/// Draws nothing. Its key moves with whatever [`acts::settle`] watches, so it
-/// is laid out afresh, and heard from, once per change.
-fn probe(app: &App, of: &Row) -> El {
-    let lit = items(app, of).into_iter().find(|i| i.active).map(|i| i.key);
-    let seen = (
-        &app.nav.session,
-        app.nav.view,
-        app.tabs(View::Browser, &of.id).is_some(),
-        app.nav.panel,
-        app.store.list_version,
-        lit,
-        &of.id,
-    );
-    el().key(format!("settle/{seen:?}"))
-        // Out of the row, or the row's gap would hold its far end off the edge.
-        .absolute(0.0, 0.0)
-        .size(0.0, 0.0)
-        .on_layout_tx(|app: &mut App, _: [f32; 4], tx: &mut Tx| acts::settle(app, tx))
 }
 
 /// The way back from a hidden session to the one that started it.
@@ -217,7 +203,7 @@ pub fn plus(app: &App) -> El {
     let c = &app.look().c;
     let open = app.menu(PLUS).is_some();
     let over = fade(c.foreground, 0.05);
-    reached(app.look(), row())
+    let button = reached(app.look(), row())
         .key(PLUS)
         .role("button")
         .label("Add a tab")
@@ -231,11 +217,10 @@ pub fn plus(app: &App) -> El {
             icon(&lucide::PLUS, 14.0)
                 .color(c.muted_foreground)
                 .group_color(c.foreground),
-        )
-        .on_press(|app: &mut App| match app.menu(PLUS) {
-            Some(_) => app.menu = None,
-            None => app.open_menu(PLUS, At::Key(PLUS.into(), Side::Bottom)),
-        })
+        );
+    menu_trigger(button, |app: &mut App, _: &mut Tx| {
+        app.open_menu(PLUS, At::Key(PLUS.into(), Side::Bottom));
+    })
 }
 
 /// The chords that step the row, said beside it once there is a row to step.
@@ -287,6 +272,7 @@ fn row_machine(app: &App, name: &str) -> El {
 pub fn float_plus(app: &App, entries: Vec<Entry<App>>, returns: bool) {
     let Some(open) = app.menu(PLUS) else { return };
     let menu = Menu::new(PLUS.to_string() + "/menu", open.at.clone(), entries)
+        .auto_width()
         .min_width(160.0)
         .submenus(open.sub.clone(), |app: &mut App, sub| {
             if let Some(open) = &mut app.menu {
@@ -299,27 +285,39 @@ pub fn float_plus(app: &App, entries: Vec<Entry<App>>, returns: bool) {
 
 /// One line of a Terminal submenu.
 pub fn terminal_entry(app: &App, place: &TerminalPlace, open: fn(&mut App, &TerminalPlace, &mut Tx)) -> Entry<App> {
-    let c = &app.look().c;
+    let look = app.look();
+    let font = rune::TextStyle {
+        size: 14.0,
+        line_height: 20.0,
+        ..type_::UI
+    };
+    // `ml-auto pl-4`: a name as long as the menu still stands clear of it.
     let quiet = |words: String| {
-        text(words)
-            .font(rune::TextStyle {
-                size: 14.0,
-                line_height: 20.0,
-                ..type_::UI
-            })
-            .color(c.muted_foreground)
-            .group_color(app.look().var("--accent-foreground"))
+        let words = text(words).font(font).color(look.c.muted_foreground);
+        let lit = look.var("--accent-foreground");
+        row().pl(16.0).shrink_by(0.0).child(words.group_color(lit))
     };
     let item = match place {
         TerminalPlace::Own { server } => MenuItem::new(machine_name(app, server))
             .lead(Mark::Server.in_menu(app))
-            .tail(quiet("Default".into())),
+            .trail(quiet("Default".into())),
         TerminalPlace::Task {
             server, session, title, ..
-        } => MenuItem::new(title.clone())
-            .lead(Mark::Face(session.clone()).in_menu(app))
-            .label_max(128.0)
-            .tail(quiet(machine_name(app, server))),
+        } => {
+            let name = text(title.clone()).font(font).color(look.var("--popover-foreground"));
+            // Drawn here for the title's own `max-w-32`.
+            let drawn = row()
+                .w_full()
+                .px(6.0)
+                .py(4.0)
+                .gap(6.0)
+                .items_center()
+                .child(Mark::Face(session.clone()).in_menu(app))
+                .child(name.truncate().max_w(128.0))
+                .child(grow().min_w(0.0).ml(-6.0))
+                .child(quiet(machine_name(app, server)));
+            MenuItem::new(title.clone()).drawn(drawn)
+        }
         TerminalPlace::Machine { server } => MenuItem::new(machine_name(app, server)).lead(Mark::Server.in_menu(app)),
     };
     let place = place.clone();
@@ -356,7 +354,7 @@ fn plus_menu(app: &App, row: &Row) {
     let places = terminal_places(app, row);
     let own = places[0].clone();
     let name = match &own {
-        TerminalPlace::Own { server } if server != LOCAL => format!("Terminal on {}", server_name(app, server)),
+        TerminalPlace::Own { server } if server != LOCAL => format!("Terminal on {}", app.cloud.server_name(server)),
         _ => "Terminal".into(),
     };
     // A button as well as a submenu: a click or Enter opens the row's own
@@ -368,14 +366,14 @@ fn plus_menu(app: &App, row: &Row) {
         1 => terminal.into(),
         _ => {
             let list = places.iter().map(|p| terminal_entry(app, p, open_terminal)).collect();
-            terminal.submenu(list).into()
+            terminal.submenu(list).submenu_min_width(160.0).into()
         }
     });
     let mut browser = MenuItem::new("Browser")
         .lead(Mark::Globe.in_menu(app))
         .on_select(|app: &mut App, tx: &mut Tx| acts::new_page(app, tx));
     if let Some(caps) = shortcut_keys(app, &[Shortcut::BrowserNewTab], app.look().var("--accent-foreground")) {
-        browser = browser.tail(caps);
+        browser = browser.trail(caps.pl(16.0));
     }
     entries.push(browser.into());
     float_plus(app, entries, true);
@@ -388,13 +386,8 @@ fn tab_menu(app: &App) {
         return;
     };
     let key = key.to_string();
-    let look = app.look();
     let copy = MenuItem::new("Duplicate tab")
-        .lead(
-            icon(&lucide::COPY_PLUS, 14.0)
-                .color(look.var("--popover-foreground"))
-                .group_color(look.var("--accent-foreground")),
-        )
+        .icon(&lucide::COPY_PLUS)
         .on_select(move |app: &mut App, tx: &mut Tx| acts::duplicate(app, &key, tx));
     let menu = Menu::new(open.id.clone(), open.at.clone(), vec![copy.into()])
         .width(160.0)

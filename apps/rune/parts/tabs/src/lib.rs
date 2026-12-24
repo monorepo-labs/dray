@@ -2,12 +2,14 @@
 //! diff, pages, files, terminals, subagents and, for a bot, its tasks and picks,
 //! all tabs of one row the reader arranges however they like.
 //!
-//! The browser and Files keep their own tabs and answer for them through
-//! [`Part::tabs`] and [`Part::tab`], and terminals are the store's; the row keeps the order. Dragging
-//! a tab out of it, and the group tabs that makes, are the `splits` part's.
+//! The browser keeps its own tabs and answers for them through [`Part::tabs`]
+//! and [`Part::tab`]; files and terminals are the store's, and this part answers
+//! for those. The row keeps the order. Dragging a tab out of it, and the group
+//! tabs that makes, are the `splits` part's.
 
 mod acts;
 mod drag;
+mod files;
 mod keys;
 mod marks;
 mod new_task;
@@ -28,9 +30,9 @@ mod tests;
 extern crate self as part_tabs;
 
 use rune::{El, KeyEvent, Tx};
-use ui_base::{Action, App, Part, Place, Tab, TabAct, Turn, Value, View};
+use ui_base::{Action, App, Part, Place, Tab, TabAct, TermAct, Turn, Value, View, json};
 
-pub use row::{Machine, Rename, Rows};
+pub use row::{Rename, Rows};
 pub use tasks::{Pick, PickKind};
 
 pub struct Tabs;
@@ -42,10 +44,9 @@ impl Part for Tabs {
 
     fn init(&self, app: &mut App) {
         app.part_mut::<Rows>();
-        let Some(handle) = app.handle() else { return };
-        std::thread::spawn(move || {
-            let host = dray_proto::machine_name();
-            handle.update(move |app, _| app.part_mut::<Rows>().host = Some(host));
+        app.call("machine_name", json!({}), |app, reply, _| {
+            let host = reply.ok().and_then(|name| name.as_str().map(String::from));
+            app.part_mut::<Rows>().host = host;
         });
     }
 
@@ -53,9 +54,13 @@ impl Part for Tabs {
         match place {
             Place::Titlebar => strip::titlebar(app),
             Place::View(View::Pick, _) => pick::body(app),
-            Place::PickTarget(tab) => pick::target(app, tab),
+            Place::PickHead(key) => pick::head(app, key),
             _ => None,
         }
+    }
+
+    fn tick(&self, app: &mut App, tx: &mut Tx) -> bool {
+        new_task::tick(app) | acts::tick(app, tx)
     }
 
     fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
@@ -71,11 +76,15 @@ impl Part for Tabs {
     }
 
     fn tabs(&self, view: View, row: &str, app: &App) -> Option<Vec<Tab>> {
-        (view == View::Terminal).then(|| terminals::tabs(app, row))
+        match view {
+            View::Files => Some(files::tabs(app, row)),
+            View::Terminal => Some(terminals::tabs(app, row)),
+            _ => None,
+        }
     }
 
     fn tab(&self, row: &str, act: TabAct, app: &mut App, tx: &mut Tx) -> Option<Value> {
-        terminals::act(app, row, act, tx)
+        files::act(app, row, act, tx).or_else(|| terminals::act(app, row, act, tx))
     }
 
     fn turns(&self, app: &App) -> Option<Vec<Turn>> {
@@ -89,13 +98,21 @@ impl Part for Tabs {
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         match action {
             Action::OpenTask { id, alone } => acts::open_task(app, id, *alone, tx),
-            Action::OpenRun { session, run, title } => acts::open_run(app, session, run, title, tx),
             Action::Turn(turn) => acts::turn(app, turn, tx),
             Action::Panel(_) => {
                 // A pane moved by hand is the reader's: leaving the view gives none back.
                 if let Some(row) = row::row(app) {
                     app.part_mut::<Rows>().claims.remove(&row.id);
                 }
+                return false;
+            }
+            // Noted, for ⌘⇧T, and left to whoever it is asked of.
+            Action::TabClosed { session, key } => {
+                acts::gone(app, session, key);
+                return false;
+            }
+            Action::Terminal(TermAct::Close(row, key)) => {
+                acts::gone(app, row, key);
                 return false;
             }
             _ => return false,

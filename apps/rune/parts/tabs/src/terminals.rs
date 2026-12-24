@@ -8,7 +8,7 @@ use ui_base::{Action, App, Tab, TabAct, TermAct, TerminalPlace, Value};
 
 use crate::marks::Mark;
 use crate::order::Key;
-use crate::row::{machine_of, server_name};
+use crate::row::machine_of;
 
 pub fn tabs(app: &App, row: &str) -> Vec<Tab> {
     let own = machine_of(app, row);
@@ -16,7 +16,7 @@ pub fn tabs(app: &App, row: &str) -> Vec<Tab> {
     let tab = |t: &TermTab| Tab {
         active: lit == Some(&t.key),
         fixed: true,
-        machine: (t.server != own).then(|| server_name(app, &t.server)),
+        machine: (t.server != own).then(|| app.cloud.server_name(&t.server)),
         task: t.session.clone(),
         ..Tab::new(&t.key, Mark::Terminal.el(app, app.look().c.muted_foreground), t.label())
     };

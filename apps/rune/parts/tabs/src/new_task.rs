@@ -4,7 +4,7 @@
 
 use rune::{El, Tx};
 use ui_base::kit::Entry;
-use ui_base::{Action, App, NEW_TASK_ROW as ROW, TabAct, TermAct, TerminalPlace, View};
+use ui_base::{Action, App, NEW_TASK_ROW as ROW, Page, TabAct, TermAct, TerminalPlace, View};
 
 use crate::marks::Mark;
 use crate::row::{Item, machines, rows};
@@ -54,19 +54,21 @@ pub fn strip(app: &App) -> El {
         close,
         arranged: false,
     };
-    let gone = on(app) == View::Browser && app.tabs(View::Browser, ROW).is_some_and(|t| t.is_empty());
     let items = items(app);
     let lit = items.iter().find(|i| i.active).map(|i| i.key.clone());
     rows(app).remember(ROW, |m| m.saw(&lit));
     let eases = rows(app).easing(ROW);
-    let strip = tabs(app, ROW, items, wiring, eases).child(settled(plus(app), eases));
-    // The last page closed takes the browser off screen, back to the page.
-    strip.children(gone.then(|| {
-        rune::el()
-            .key("new-task/gone")
-            .size(0.0, 0.0)
-            .on_layout_tx(|app: &mut App, _: [f32; 4], _: &mut Tx| app.set_view(ROW, View::Chat))
-    }))
+    tabs(app, ROW, items, wiring, eases).child(settled(plus(app), eases))
+}
+
+/// The last page closed takes the browser off screen, back to the page.
+pub fn tick(app: &mut App) -> bool {
+    let up = app.nav.page == Page::NewTask && on(app) == View::Browser;
+    let gone = up && app.tabs(View::Browser, ROW).is_some_and(|t| t.is_empty());
+    if gone {
+        app.set_view(ROW, View::Chat);
+    }
+    gone
 }
 
 fn pick(app: &mut App, key: &str, tx: &mut Tx) {
@@ -83,7 +85,7 @@ fn close(app: &mut App, key: &str, tx: &mut Tx) {
         return;
     };
     app.tab(ROW, TabAct::Close(key), tx);
-    // Closing the lit shell goes back to the page; the browser's own last page is kept in `strip`.
+    // Closing the lit shell goes back to the page; the browser's own last page is `tick`'s.
     if item.view == Some(View::Terminal) && item.active {
         app.set_view(ROW, View::Chat);
     }
@@ -112,13 +114,15 @@ fn open(app: &mut App, place: &TerminalPlace, tx: &mut Tx) {
 
 fn menu(app: &App) {
     let list = machines(app)
-        .map(|m| terminal_entry(app, &TerminalPlace::Machine { server: m.into() }, open))
+        .into_iter()
+        .map(|server| terminal_entry(app, &TerminalPlace::Machine { server }, open))
         .collect();
     let browser = MenuItem::new("Browser")
         .lead(Mark::Globe.in_menu(app))
         .on_select(new_page);
     let terminal = MenuItem::new("Terminal")
         .lead(Mark::Terminal.in_menu(app))
-        .submenu(list);
+        .submenu(list)
+        .submenu_min_width(160.0);
     float_plus(app, vec![Entry::from(browser), Entry::from(terminal)], false);
 }
