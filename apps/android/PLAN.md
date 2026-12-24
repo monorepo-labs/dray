@@ -61,7 +61,7 @@ reads and drives it over the same WebSocket the desktop and iOS use
   else leaves it open whether the call was carried out. So the same words sent
   again ask the session's log and its queue first, a start again asks for the
   session the last one was to make, and a draft is saved again under the same
-  id. A cut link stops nothing on the server, so for a few seconds after it went
+  id. A cut link stops nothing on the server, so for a while after it went
   out "not there" reads as "not there yet" and is asked again. Its box empties, and "Couldn't send" goes, as soon as the words are seen
   in the chat. A prompt taken back whose answer was lost returns to the box on
   the next read, where it is neither waiting nor sent.

@@ -66,7 +66,7 @@ fun PrStartBox(row: PullRow, pr: PullRequest, text: String, setText: (String) ->
         },
         run = { p ->
             try {
-                store.startOnce("pr ${row.id}", p.server, p.what) { id ->
+                store.startOnce("pr ${row.id}", p.server, p.what, branch = true) { id ->
                     decodeOrNull<SessionItem>(store.call(p.server, "start_pr_session", jsonOf(
                         "sessionId" to id,
                         "prompt" to prPrompt(pr, p.text),

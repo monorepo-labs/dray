@@ -597,7 +597,7 @@ class SyncTest {
 
     @Test fun `a start from a page asks after the one before it, and opens what that made`() {
         val ids = mutableListOf<String>()
-        suspend fun start(what: String = "fix it") = store.startOnce("pr 7", "box", what) { id ->
+        suspend fun start() = store.startOnce("pr 7", "box", "fix it") { id ->
             ids += id
             store.call("box", "start_pr_session", jsonOf("sessionId" to id))
             null

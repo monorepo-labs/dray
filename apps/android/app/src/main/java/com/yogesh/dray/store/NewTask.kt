@@ -527,7 +527,9 @@ class NewTask(private val store: Store, context: Context) {
             }
             // A sandbox task always gets a worktree, as on the desktop.
             val worktree = (worktree || sandbox != null) && bot == null
-            val key = store.startNew(PAGE, server, what) { id ->
+            // A draft's `--base`, resolved by the server as `dray session new --base` does.
+            val base = if (worktree && sandbox == null) draftBase else null
+            val key = store.startNew(PAGE, server, what, branch = base != null) { id ->
                 val reply = store.call(server, "send_msg", jsonOf(
                     "sessionId" to id,
                     "prompt" to sent,
@@ -537,8 +539,7 @@ class NewTask(private val store: Store, context: Context) {
                     "branch" to null,
                     "useWorktree" to worktree,
                     "worktreeName" to null,
-                    // A draft's `--base`, resolved by the server as `dray session new --base` does.
-                    "baseRef" to (if (worktree && sandbox == null) draftBase else null),
+                    "baseRef" to base,
                     "isNewSession" to true,
                     *sentFrom(),
                 ))

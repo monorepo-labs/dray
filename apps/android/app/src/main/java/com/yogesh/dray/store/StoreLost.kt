@@ -63,9 +63,11 @@ class LostCalls {
     internal val takenBack = mutableMapOf<SessionKey, TakenBack>()
     /** By the page they were started from, then by what was asked, until one there goes through. */
     internal val starts = mutableMapOf<String, MutableMap<String, LostStart>>()
-    /** How long after it went out a message may still be on its way to the log, and a start to the list: it may fetch a branch first. */
+    /** How long after it went out a message may still be on its way to the log. */
     internal var messageLandsMs = 5_000L
-    internal var startLandsMs = 20_000L
+    /** The same for a start and the list, past the 20s git.rs gives a fetch of the default branch, and the 60s it gives any other. */
+    internal var startLandsMs = 30_000L
+    internal var branchLandsMs = 75_000L
 }
 
 /** The messages after the last event held, by event id. */
@@ -126,10 +128,12 @@ internal suspend fun Store.startedBefore(page: String, what: String, kind: Strin
     }
 }
 
-/** Starts a session with `send`, given its id, and remembers it until something says how it went. */
-internal suspend fun Store.startNew(page: String, server: String, what: String, send: suspend (String) -> SessionItem?): SessionKey {
+/** Starts a session with `send`, given its id, and remembers it until something says how it went. `branch` where the server fetches one for it. */
+internal suspend fun Store.startNew(
+    page: String, server: String, what: String, branch: Boolean = false, send: suspend (String) -> SessionItem?,
+): SessionKey {
     val key = SessionKey(server, UUID.randomUUID().toString().lowercase())
-    lostCalls.starts.getOrPut(page) { mutableMapOf() }[what] = LostStart(key, scope.launch { delay(lostCalls.startLandsMs) })
+    lostCalls.starts.getOrPut(page) { mutableMapOf() }[what] = LostStart(key, scope.launch { delay(if (branch) lostCalls.branchLandsMs else lostCalls.startLandsMs) })
     val made = try {
         send(key.id)
     } catch (e: DrayError) {
@@ -143,5 +147,5 @@ internal suspend fun Store.startNew(page: String, server: String, what: String, 
 
 /** Starts a session, bar where the same start before it lost its answer and landed: that one is opened. */
 suspend fun Store.startOnce(
-    page: String, server: String, what: String, kind: String = "task", send: suspend (String) -> SessionItem?,
-): SessionKey = startedBefore(page, what, kind) ?: startNew(page, server, what, send)
+    page: String, server: String, what: String, kind: String = "task", branch: Boolean = false, send: suspend (String) -> SessionItem?,
+): SessionKey = startedBefore(page, what, kind) ?: startNew(page, server, what, branch, send)
