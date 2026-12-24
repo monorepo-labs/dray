@@ -60,4 +60,20 @@ impl App {
         let map: HashMap<_, _> = answers.iter().map(|(cmd, v)| (cmd.to_string(), answer(v))).collect();
         self.fixture_wire(Wire::fixture(map));
     }
+
+    /// [`App::answers`] where the answer turns on what was asked: one `answer`
+    /// for every command in `cmds`, given its name and arguments.
+    pub fn answers_by(
+        &mut self,
+        cmds: &[&'static str],
+        answer: impl Fn(&str, &Value) -> Reply + Send + Sync + 'static,
+    ) {
+        let answer = Arc::new(answer);
+        let one = |cmd: &'static str| {
+            let answer = answer.clone();
+            Arc::new(move |args: &Value| answer(cmd, args)) as ui_wire::Answer
+        };
+        let map: HashMap<_, _> = cmds.iter().map(|cmd| (cmd.to_string(), one(cmd))).collect();
+        self.fixture_wire(Wire::fixture(map));
+    }
 }

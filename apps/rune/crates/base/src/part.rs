@@ -69,6 +69,13 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// An open markdown file in the Files view, by its files key and path, as
+    /// its draft stands: rendered or in the editor, under what is stale about
+    /// it. `None` where it has no draft, and Files draws the text it read.
+    FileDoc(&'a str, &'a str),
+    /// What sits at the head of a list whose session the reader picks: a bot
+    /// row's Files or Diff tab, by its key. `None` for any other.
+    PickHead(&'a str),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
@@ -98,6 +105,31 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// Something done to one of a session's open files, by its files key.
+    File {
+        files: String,
+        path: String,
+        ask: FileAsk,
+    },
+    /// A read of an open file landed; its state is in `store.files`.
+    FileRead {
+        files: String,
+        path: String,
+    },
+    /// A tab of a session's row went, by its key there: what ⌘⇧T brings back.
+    TabClosed {
+        session: String,
+        key: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileAsk {
+    Activate,
+    /// Back in the row, without switching to it.
+    Reopen,
+    /// A part above `files` that takes this holds the tab open: unsaved edits.
+    Close,
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.

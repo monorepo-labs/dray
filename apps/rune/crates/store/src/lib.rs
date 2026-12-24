@@ -5,6 +5,7 @@
 //! Holds what several parts share. State only one part reads lives in that part.
 
 pub mod chat;
+pub mod files;
 pub mod fixture;
 pub mod order;
 pub mod time;
@@ -19,6 +20,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 pub use chat::{Chat, Load, Streaming};
+pub use files::OpenFiles;
 
 /// Turns a transcript opens with. React's `FIRST_MOUNT`.
 pub const FIRST_TURNS: u32 = 8;
@@ -60,6 +62,8 @@ pub struct Store {
     pub tasks: HashMap<String, Vec<BackgroundTask>>,
     /// Prompts typed mid-turn, as `queue_changed` carries them.
     pub queued: HashMap<String, Value>,
+    /// The Files view's tabs. Written by the `files` part alone.
+    pub files: OpenFiles,
     /// Moves with anything the sidebar draws.
     pub list_version: u64,
     statuses: HashMap<String, SessionStatus>,

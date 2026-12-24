@@ -31,8 +31,9 @@ static PARTS: &[&dyn Part] = &[
     &part_bot_panel::BotPanel,
     &part_runs::Runs,
     &part_changes::Changes,
-    &part_files::Files,
+    // Docs first: it holds a tab open while its edits are unsaved.
     &part_docs::Docs,
+    &part_files::Files,
     &part_pulls::Pulls,
     &part_pr_panel::PrPanel,
     &part_issues::Issues,
