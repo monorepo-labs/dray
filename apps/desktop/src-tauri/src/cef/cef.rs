@@ -1458,6 +1458,10 @@ wrap_client! {
         fn focus_handler(&self) -> Option<FocusHandler> {
             Some(DrayFocus::new(self.session.clone()))
         }
+        #[cfg(target_os = "linux")]
+        fn jsdialog_handler(&self) -> Option<JsdialogHandler> {
+            Some(DrayDialogs::new())
+        }
     }
 }
 
@@ -1474,6 +1478,40 @@ wrap_focus_handler! {
         /// (measured: a link click and `back` never reach here).
         fn on_set_focus(&self, _browser: Option<&mut Browser>, source: FocusSource) -> ::std::os::raw::c_int {
             (source == FocusSource::NAVIGATION && automation::driving(&self.session)) as ::std::os::raw::c_int
+        }
+    }
+}
+
+// Both answer 0, which leaves the asking to CEF: all Dray adds is the owner
+// its window goes without on X11.
+#[cfg(target_os = "linux")]
+wrap_jsdialog_handler! {
+    struct DrayDialogs;
+
+    impl JsdialogHandler {
+        fn on_jsdialog(
+            &self,
+            _browser: Option<&mut Browser>,
+            _origin_url: Option<&CefString>,
+            _dialog_type: JsdialogType,
+            _message_text: Option<&CefString>,
+            _default_prompt_text: Option<&CefString>,
+            _callback: Option<&mut JsdialogCallback>,
+            _suppress_message: Option<&mut ::std::os::raw::c_int>,
+        ) -> ::std::os::raw::c_int {
+            x11::own_question();
+            0
+        }
+
+        fn on_before_unload_dialog(
+            &self,
+            _browser: Option<&mut Browser>,
+            _message_text: Option<&CefString>,
+            _is_reload: ::std::os::raw::c_int,
+            _callback: Option<&mut JsdialogCallback>,
+        ) -> ::std::os::raw::c_int {
+            x11::own_question();
+            0
         }
     }
 }
