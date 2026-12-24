@@ -4,30 +4,30 @@
 use rune::{El, Tx, col, text};
 use ui_base::kit::{Button, Size, Variant};
 use ui_base::{App, type_};
+use ui_issues::{Issues, OnIssues, account_line, tracker_id};
 
-use crate::data::{self, OnIssues, Trackers, account_line};
 use crate::offers::{self, Spot, error_line};
 use crate::rows::{CardRow, cancel_or_confirm, card, icon_tile, section};
 use crate::{Row, State, mark, market, on_row, state};
 
 pub fn draw(app: &App) -> El {
     let look = app.look();
-    let page = col().w_full().gap(16.0);
-    let Some(trackers) = app.part::<Trackers>().filter(|t| t.view.is_some()) else {
+    let mut page = col().w_full().gap(16.0);
+    let issues = ui_issues::data(app);
+    if issues.trackers().view().is_none() {
         return page;
-    };
-    let on = trackers.on_issues();
-    let mut page = page;
+    }
+    let on = issues.trackers().on_issues();
     if !on.is_empty() {
-        let rows = on.iter().map(|row| on_row_el(app, trackers, row));
+        let rows = on.iter().map(|row| on_row_el(app, issues, row));
         page = page.child(section(look, "On the Issues page", [card(look, rows)]));
     }
     page.child(section(look, "Add a tracker", offers::draw(app, Spot::Settings)))
 }
 
-fn on_row_el(app: &App, trackers: &Trackers, row: &OnIssues) -> El {
+fn on_row_el(app: &App, issues: &Issues, row: &OnIssues) -> El {
     let look = app.look();
-    let id = row.id.clone();
+    let id = tracker_id(row.id);
     let key = format!("on/{id}");
     let held = app.part::<State>().map(|s| s.row(&key)).unwrap_or_default();
     let line = |words: String, ink| text(words).font(type_::XS).color(ink).wrap();
@@ -37,32 +37,28 @@ fn on_row_el(app: &App, trackers: &Trackers, row: &OnIssues) -> El {
         None => Some(line("Signed out".into(), look.c.destructive)),
     };
     let controls = if held.asking {
-        let (cancel, asked, confirm) = (key.clone(), key.clone(), id.clone());
+        let (cancel, asked, confirm) = (key.clone(), key.clone(), row.id);
         vec![cancel_or_confirm(
             look,
             &key,
             "Disconnect",
-            trackers.busy,
+            issues.trackers().busy(),
             move |app: &mut App, _: &mut Tx| on_row(app, &cancel, |r| r.asking = false),
             move |app: &mut App, _: &mut Tx| {
                 let key = asked.clone();
-                data::disconnect(
-                    app,
-                    &confirm,
-                    Box::new(move |app, refused, _| {
-                        on_row(app, &key, |r| {
-                            r.error = refused;
-                            r.asking = false;
-                        });
-                    }),
-                );
+                ui_issues::disconnect(app, confirm, move |app, refused, _| {
+                    on_row(app, &key, |r| {
+                        r.error = refused;
+                        r.asking = false;
+                    });
+                });
             },
         )]
     } else {
         let ask = key.clone();
         let mut controls = Vec::new();
-        if let Some(plugin) = trackers.plugin(&id) {
-            controls.push(offers::plugin_menu(app, &key, plugin, market::listing(app, &id), true));
+        if let Some(plugin) = issues.plugins().get(row.id) {
+            controls.push(offers::plugin_menu(app, &key, plugin, market::listing(app, id), true));
         }
         controls.push(
             Button::new(format!("{key}/disconnect"))
@@ -84,8 +80,8 @@ fn on_row_el(app: &App, trackers: &Trackers, row: &OnIssues) -> El {
     };
     let gone = key.clone();
     CardRow {
-        icon: icon_tile(look, mark::mark(app, &id, None, |e| e.color(look.c.foreground))),
-        title: trackers.name(&id),
+        icon: icon_tile(look, mark::mark(app, id, None, |e| e.color(look.c.foreground))),
+        title: issues.plugins().name(row.id).into(),
         detail,
         below: held.error.map(|e| error_line(look, e, type_::XS)),
         controls,

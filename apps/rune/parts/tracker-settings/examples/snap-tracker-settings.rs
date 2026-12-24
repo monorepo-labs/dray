@@ -1,7 +1,9 @@
 //! `./snap tracker-settings`
 
 use part_tracker_settings::{TrackerSettings, scene};
-use ui_base::{App, Place, Value, json, snapshot};
+use ui_base::snapshot::{self, WAITING};
+use ui_base::{App, Place, Value, json};
+use ui_issues::{set_issue_tracker, show_page, tracker_of_id};
 
 const VIEWS: &str = include_str!("../fixtures/views.json");
 const LISTINGS: &str = include_str!("../fixtures/listings.json");
@@ -31,8 +33,13 @@ fn view(more: Value) -> Value {
 fn start(app: &mut App, signed_in: Value) {
     app.use_parts(&[&TrackerSettings]);
     let listings: Value = serde_json::from_str(LISTINGS).expect("listings.json");
-    app.answers(&[("plugin_listings", listings)]);
-    scene::signed_in(app, signed_in);
+    app.replies(&[
+        ("plugin_listings", Ok(listings)),
+        ("get_integrations", Ok(signed_in)),
+        ("connect_linear", WAITING),
+        ("list_issues_page", Err(json!({ "kind": "unauthorized" }))),
+    ]);
+    scene::read(app);
 }
 
 /// Settings' tab, at the width its column has.
@@ -164,8 +171,9 @@ fn main() {
         ("switch", |app| switch(app, view(json!({ "linear": held("linear") })))),
         ("switch-menu", |app| {
             switch(app, busy_reader());
-            scene::pick(app, "jira");
-            scene::refused(app, "jira");
+            set_issue_tracker(app, tracker_of_id("jira"));
+            // Whose read of its issues is turned down.
+            show_page(app, true);
             app.open_menu(
                 "tracker-switch",
                 ui_base::kit::At::Key("tracker-switch".into(), rune::Side::Bottom),
