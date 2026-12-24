@@ -251,10 +251,10 @@ pub fn keep_in_space(app: &mut App, tx: &mut Tx) {
     }
 }
 
-/// The filter is on screen. With no project attached it has nothing to narrow,
-/// unless something it controls is still in force.
+/// The filter is on screen. With no project in the space it has nothing to
+/// narrow, unless something it controls is still in force.
 pub fn shown(app: &App, scope: &Scope) -> bool {
-    !app.store.projects.is_empty() || scope.filter.is_some() || state(app).settled
+    scope.first().is_some() || scope.filter.is_some() || state(app).settled
 }
 
 fn flashing(app: &App, menu: &str) -> bool {
@@ -624,6 +624,17 @@ mod tests {
         let groups = crate::list::groups(app);
         let rows = groups.iter().flat_map(|g| g.rows());
         rows.map(|r| r.item.session_id.clone()).collect()
+    }
+
+    #[test]
+    fn a_space_with_no_project_draws_no_filter() {
+        let mut app = app();
+        assert!(shown(&app, &Scope::of(&app)));
+        app.prefs.set("ade.spaces", vec!["Empty".to_string()]);
+        app.prefs.set("ade.space", "Empty");
+        assert!(!shown(&app, &Scope::of(&app)));
+        app.part_mut::<crate::State>().settled = true;
+        assert!(shown(&app, &Scope::of(&app)), "its toggle is the way back");
     }
 
     #[test]
