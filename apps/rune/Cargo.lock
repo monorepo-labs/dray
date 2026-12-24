@@ -2812,9 +2812,12 @@ dependencies = [
 name = "part-dictation-settings"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-settings-rows",
 ]
 
 [[package]]
@@ -2930,9 +2933,12 @@ dependencies = [
 name = "part-notices"
 version = "0.1.0"
 dependencies = [
+ "dray-proto",
+ "log",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-prs",
 ]
 
 [[package]]
@@ -3020,9 +3026,14 @@ dependencies = [
 name = "part-sandboxes"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "futures",
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-settings-rows",
 ]
 
 [[package]]
@@ -5486,7 +5497,12 @@ dependencies = [
 name = "ui-icons"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "dray",
+ "log",
+ "png",
  "rune",
+ "ui-base",
  "ui-theme",
 ]
 

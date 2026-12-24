@@ -6,6 +6,7 @@
 //! caller chains its own `.on_press(…)`. Anything floating is pushed onto the
 //! window's layer, so it is never clipped by what it hangs off.
 
+mod alert;
 mod brand;
 mod bullets;
 mod button;
@@ -28,6 +29,7 @@ mod tabs;
 mod typing;
 mod work;
 
+pub use alert::alert;
 pub use brand::{brand_cards, brand_heading, brand_indent, brand_tiles};
 pub use bullets::continue_list;
 pub use button::{Button, Size, Variant};
@@ -129,6 +131,14 @@ pub const SHADOW_XS: [rune::Shadow; 1] = [drop(1.0, 2.0, 0.0, 0.05)];
 pub const SHADOW_SM: [rune::Shadow; 2] = [drop(1.0, 3.0, 0.0, 0.1), drop(1.0, 2.0, -1.0, 0.1)];
 pub const SHADOW_MD: [rune::Shadow; 2] = [drop(4.0, 6.0, -1.0, 0.1), drop(2.0, 4.0, -2.0, 0.1)];
 pub const SHADOW_LG: [rune::Shadow; 2] = [drop(10.0, 15.0, -3.0, 0.1), drop(4.0, 6.0, -4.0, 0.1)];
+
+/// A tooltip of keycaps and no words, for a control whose label already says
+/// what it does. None at all for a shortcut the reader unbound.
+pub fn help_only_keys(e: El, caps: &[String]) -> El {
+    // `help_keys` adds caps to words alone, so they go in as Rune stores them.
+    let text: String = caps.iter().flat_map(|cap| ["\u{1f}", cap]).collect();
+    if text.is_empty() { e } else { e.help(text) }
+}
 
 /// `animate-in` and `animate-out`: 150ms each way.
 pub const ANIMATE: rune::SpringPair = rune::SpringPair::new(rune::Spring::new(0.15, 0.0), rune::Spring::new(0.15, 0.0));
