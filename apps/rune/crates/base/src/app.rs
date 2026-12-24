@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use dray_core::bots::Bot;
 use dray_core::harness::Harness;
 use dray_core::issues::IssueRef;
 use dray_core::store::SessionStatus;
@@ -89,7 +90,8 @@ pub struct WindowFacts {
     pub software: Option<bool>,
     /// Device pixels to a point.
     pub scale: f32,
-    /// It is the front window. Taken to be until the system says otherwise.
+    /// It is the front window. Taken to be until the system says otherwise. What
+    /// polls stops while it is not.
     pub focused: bool,
 }
 
@@ -227,6 +229,12 @@ impl App {
         ui_icons::on_picture(move || handle.update(|_, _| {}));
         app.init_parts();
         app
+    }
+
+    pub(crate) fn quit(&mut self) {
+        for part in self.parts {
+            part.quit(self);
+        }
     }
 
     fn init_parts(&mut self) {
@@ -789,6 +797,14 @@ impl App {
         self.store.link == Link::Up
     }
 
+    /// The bot whose greeting stands where the New task page would (`welcomeBot`).
+    /// One with nothing to say is written to from that page instead.
+    pub fn welcome_bot(&self) -> Option<&Bot> {
+        let id = self.nav.new_bot.as_ref()?;
+        let greets = |b: &&Bot| !b.greeting.is_empty() || b.welcome.as_ref().is_some_and(|w| !w.is_empty());
+        self.store.bots.iter().find(|b| b.id == *id).filter(greets)
+    }
+
     /// The sidebar's width, or `None` while it is shut.
     pub fn sidebar_width(&self) -> Option<f32> {
         let shut = self.prefs.bool("ade.sidebarCollapsed").unwrap_or(false);
@@ -905,6 +921,9 @@ mod tests {
         app.store.land_bots(json!([bot]));
         app.act(Action::OpenBot("b".into()), &mut tx);
         assert_eq!((app.nav.page, app.nav.session.as_deref()), (Page::NewTask, None));
+        assert!(app.welcome_bot().is_none(), "it has nothing to say");
+        app.store.bots[0].greeting = vec!["Hi!".into()];
+        assert!(app.welcome_bot().is_some());
         app.act(Action::Go(Page::Issues), &mut tx);
         assert_eq!(app.nav.new_bot.as_deref(), Some("b"), "Issues is a page over it");
         app.act(Action::Go(Page::NewTask), &mut tx);

@@ -66,6 +66,7 @@ ui-updates = { path = "crates/updates" }
 ui-code = { path = "crates/code" }
 ui-breaks = { path = "crates/breaks" }
 ui-cloud = { path = "crates/cloud" }
+ui-dictation = { path = "crates/dictation" }
 ui-docs = { path = "crates/docs" }
 ui-editor = { path = "crates/editor" }
 ui-issues = { path = "crates/issues" }
