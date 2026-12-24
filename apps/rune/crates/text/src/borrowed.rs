@@ -1,6 +1,6 @@
 //! Rules these files read from React modules another job owns: `lib/mediaPath.ts`
 //! (`pictures`), `lib/issue.ts` and `lib/trackerPlugins.ts` (`issue-data`),
-//! `lib/slash.ts` (`mentions`), `lib/pr.ts` (`prs`). They sit under those crates,
+//! `lib/slash.ts` (`mentions`), `lib/pr.ts` (`prs`), `lib/transport.ts` (`wire`). They sit under those crates,
 //! which can re-export them rather than write a second copy.
 
 use std::sync::LazyLock;
@@ -8,6 +8,15 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::space::{is_space, trim};
+
+/// This machine's name as a server.
+pub const LOCAL: &str = "local";
+
+/// The server a `dray://<server>/path` lives on; a plain path is this machine's.
+pub fn server_of_path(path: &str) -> &str {
+    path.strip_prefix("dray://")
+        .map_or(LOCAL, |rest| rest.split('/').next().unwrap_or(rest))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MediaKind {

@@ -108,6 +108,10 @@ pub fn find_relative_paths(text: &str) -> Vec<FilePathMatch> {
     while let Some(start) = text[i..].find(|c| !opens_path(c)).map(|n| i + n) {
         let stop = text[start..].find(opens_path).map_or(text.len(), |n| start + n);
         i = stop;
+        // Most words are no path, and this runs on every one of them.
+        if !text[start..stop].contains('/') {
+            continue;
+        }
         let run = trimmed(text, start, start, stop);
         // A closer left inside is the far half of `app/[slug]/page.tsx`, and `=`
         // the value half of `--flag=a/b.ts`.

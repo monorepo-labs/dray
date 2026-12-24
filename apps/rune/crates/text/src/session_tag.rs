@@ -10,6 +10,7 @@ use std::sync::LazyLock;
 use dray_core::store::SessionIndexItem;
 use regex::Regex;
 
+use crate::borrowed::{LOCAL, server_of_path};
 use crate::mention::{place, word_span};
 use crate::space::{is_space, trim};
 use crate::{Edited, Span};
@@ -93,14 +94,6 @@ pub fn apply_bot(text: &str, span: &Span, name: &str, id: &str) -> Edited {
 /// and what it answered to `reachable_sessions`.
 pub fn can_tag_from(from: &str, session_id: &str, session_path: &str, reachable: &HashSet<String>) -> bool {
     from == LOCAL || server_of_path(session_path) == from || reachable.contains(session_id)
-}
-
-const LOCAL: &str = "local";
-
-/// The server a `dray://<server>/path` lives on; a plain path is This Mac's.
-fn server_of_path(path: &str) -> &str {
-    path.strip_prefix("dray://")
-        .map_or(LOCAL, |rest| rest.split('/').next().unwrap_or(rest))
 }
 
 /// What the menu offers out of the sidebar's own list: not the session being

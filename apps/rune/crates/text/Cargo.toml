@@ -6,7 +6,7 @@ publish.workspace = true
 
 [dependencies]
 dray_core.workspace = true
-regex = "1"
+regex.workspace = true
 url = "2"
 
 [dev-dependencies]
