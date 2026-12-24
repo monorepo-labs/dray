@@ -63,6 +63,7 @@ pub struct Item<S: 'static> {
     quiet_icon: bool,
     disabled: bool,
     truncate: bool,
+    max_label: Option<f32>,
     /// Set by the menu, where its width is not its rows' own.
     wrap: bool,
     pointer: bool,
@@ -94,6 +95,7 @@ impl<S: 'static> Item<S> {
             quiet_icon: false,
             disabled: false,
             truncate: false,
+            max_label: None,
             wrap: false,
             pointer: false,
             act: None,
@@ -214,6 +216,12 @@ impl<S: 'static> Item<S> {
     pub fn truncate(mut self) -> Self {
         self.truncate = true;
         self
+    }
+
+    /// Cuts the label past this width, however wide the menu is.
+    pub fn max_label(mut self, width: f32) -> Self {
+        self.max_label = Some(width);
+        self.truncate()
     }
 
     /// The hand over the row, where React writes `cursor-pointer` on it.
@@ -950,6 +958,10 @@ impl<S: 'static> Rows<'_, S> {
             (true, _) => label.truncate(),
             (_, true) => label.wrap(),
             _ => label,
+        };
+        let label = match item.max_label {
+            Some(width) => label.max_w(width),
+            None => label,
         };
         let front = row()
             .shrink()
