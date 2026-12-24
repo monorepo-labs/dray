@@ -1,8 +1,11 @@
+use std::path::PathBuf;
+
 use dray_core::store::home_override;
 use rune::{App as Host, AppSpec, Cx, El, Titlebar, col, el};
+use ui_store::Store;
 use ui_theme::shell;
 
-use crate::{App, Part, Place, Prefs, WindowFacts};
+use crate::{App, Cover, Part, Place, Prefs, WindowFacts};
 
 pub(crate) const FONTS: &[&[u8]] = &[
     include_bytes!("../assets/Geist-Variable.ttf"),
@@ -15,33 +18,53 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
         fonts: FONTS,
         families: ("Geist", "Geist Mono"),
         on_key: Some(|app, key, tx| app.key(key, tx)),
+        poll: Some(|app, clock, tx| app.tick_chats(clock, tx)),
         ..AppSpec::new("Dray", (1200.0, 800.0), init, view)
     }
 }
 
+/// The whole window with nothing on screen, for tests: `click`, `key`, `frame` and
+/// `window_focus` reach the app as they would in a real one.
+pub fn offscreen(app: App) -> rune::Runtime<App> {
+    let mut window = rune::Runtime::new(app, view, (1200.0, 800.0), rune::Env::default());
+    window.on_key = Some(|app, key, tx| app.key(key, tx));
+    window.poll = Some(|app, clock, tx| app.tick_chats(clock, tx));
+    window
+}
+
+/// Where this app keeps files of its own.
+pub(crate) fn home() -> PathBuf {
+    home_override().unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".dray"))
+}
+
 /// Opens the window on `parts` and runs until it closes.
 pub fn run(parts: &'static [&'static dyn Part]) {
-    let host = Host::new(spec(App::bare)).app_id("dray-rune").titlebar(
-        // Dray draws its own three buttons off a Mac, as the React app does.
-        Titlebar::new(shell::TITLEBAR)
-            .traffic_lights(9.0, 12.0)
-            .controls(cfg!(target_os = "macos"))
-            .own_frame(true),
-    );
-    let prefs = Prefs::load(
-        home_override()
-            .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".dray"))
-            .join("rune-ui.json"),
-    );
+    let host = Host::new(spec(App::bare))
+        .app_id("dray-rune")
+        .tab_visits_controls(true)
+        .on_modifiers(|app, held, _| app.hover_mods(crate::hover::is_mod(held)))
+        .titlebar(
+            // Dray draws its own three buttons off a Mac, as the React app does.
+            Titlebar::new(shell::TITLEBAR)
+                .traffic_lights(9.0, 12.0)
+                .controls(cfg!(target_os = "macos"))
+                .own_frame(true),
+        );
+    let prefs = Prefs::load(home().join("rune-ui.json"));
     let app = App::live(parts, prefs, &host);
     let clock = host.handle();
     std::thread::spawn(move || {
+        let mut swept = false;
         loop {
             // Rows read "5m", so nothing on screen is staler than half of its own unit.
             std::thread::sleep(std::time::Duration::from_secs(30));
-            clock.update(|app, _| {
+            swept = !swept;
+            clock.update(move |app, _| {
                 app.now = ui_store::time::now_millis();
                 app.store.list_version += 1;
+                if !swept {
+                    app.chats(Store::sweep);
+                }
             });
         }
     });
@@ -50,7 +73,7 @@ pub fn run(parts: &'static [&'static dyn Part]) {
 
 fn view(app: &App, cx: &mut Cx<App>) -> El {
     app.window.set(WindowFacts {
-        size: cx.window_size(),
+        size: app.stage.map_or_else(|| cx.window_size(), |(size, _)| size),
         maximized: cx.is_maximized(),
         full_screen: cx.is_full_screen(),
         system_dark: cx.system_dark(),
@@ -60,20 +83,45 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     cx.no_focus_rescue();
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));
-    let over = app.draw_all(Place::Overlay);
-    let (body, over) = match app.stage {
-        Some(((w, h), draw)) => (el().key("stage").size(w, h).child(draw(app)).children(over), Vec::new()),
-        None => (app.draw(Place::Frame).unwrap_or_else(el), over),
+    // Tab stops at every button, as in the React app. A click focuses one too,
+    // but for WebKit on a Mac, where Return must still reach a waiting card.
+    cx.web_focus();
+    if cfg!(target_os = "macos") {
+        cx.keyboard_focus_only();
+    }
+    let cover = app.cover();
+    // Under a page nothing that floats can be seen or pressed, so it is not drawn.
+    let over = if cover.is_none() {
+        app.draw_all(Place::Overlay)
+    } else {
+        Vec::new()
     };
-    col()
+    let (body, over) = match app.stage {
+        Some(((w, h), draw)) => (
+            Some(el().key("stage").size(w, h).child(draw(app)).children(over)),
+            Vec::new(),
+        ),
+        None if cover == Some(Cover::Instead) => (None, over),
+        None => {
+            let frame = app.draw(Place::Frame).unwrap_or_else(el);
+            // The same shape covered or not: a new parent would mount the app
+            // afresh, and every list in it would lose its place.
+            let frame = el().key("app").w_full().h_full().child(frame);
+            (Some(if cover.is_some() { frame.inert() } else { frame }), over)
+        }
+    };
+    let layer = app.take_layer();
+    let window = col()
         .key("window")
         .w_full()
         .h_full()
         .fill(look.frame())
         .color(look.c.foreground)
-        .child(body)
-        .children(over)
-        .children(app.take_layer())
+        .on_window_focus(|app: &mut App, focused, tx| app.window_focus(focused, tx));
+    if cover.is_none() || app.stage.is_some() {
+        return window.children(body).children(over).children(layer);
+    }
+    window.children(body).children(app.draw_covers())
 }
 
 #[cfg(test)]
@@ -104,5 +152,38 @@ mod tests {
         rt.update(|app, _| app.nav.page = Page::Settings);
         rt.frame(0.0);
         assert_eq!(focused(&rt), None);
+    }
+
+    struct Lists;
+    impl Part for Lists {
+        fn id(&self) -> &'static str {
+            "lists"
+        }
+        fn draw(&self, place: Place, _: &App) -> Option<El> {
+            let rows = |n| (0..n).map(|i| el().key(format!("row/{i}")).h(40.0));
+            matches!(place, Place::Frame).then(|| {
+                let list = col().key("list").w_full().h_full().scroll(rune::ScrollSpec::default());
+                list.children(rows(100))
+            })
+        }
+        fn cover(&self, app: &App) -> Option<Cover> {
+            (app.nav.page == Page::Settings).then_some(Cover::Over)
+        }
+    }
+
+    #[test]
+    fn the_app_keeps_its_place_under_a_cover() {
+        static PARTS: &[&dyn Part] = &[&Lists];
+        let mut rt = offscreen(App::with_parts(PARTS));
+        rt.frame(0.0);
+        rt.wheel(100.0, 100.0, -200.0);
+        rt.frame(1.0);
+        let at = rt.scroll_offset_f64("list");
+        assert_ne!(at, Some((0.0, 0.0)), "it scrolled");
+        for page in [Page::Settings, Page::NewTask] {
+            rt.update(|app, _| app.nav.page = page);
+            rt.frame(1.0);
+            assert_eq!(rt.scroll_offset_f64("list"), at);
+        }
     }
 }

@@ -5,15 +5,17 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use dray_core::store::SessionStatus;
-use rune::{App as Host, AppHandle, El, KeyEvent, Tx};
-use serde_json::{Value, json};
+use rune::{App as Host, AppHandle, El, KeyEvent, Tx, el};
+use serde_json::Value;
 use ui_kit::{At, Layer};
-use ui_store::{Link, Load, PAGE_TURNS, Read, Store, time};
+use ui_store::{Link, Looking, Store, time};
 use ui_theme::{Palette, Theme, shell};
 use ui_turns::Transcript;
 use ui_wire::{Reply, Signal, Wire, error_text};
 
-use crate::{Action, Page, PanelTab, Part, Place, Prefs, Shortcut, View, pressed};
+use crate::chats::Timers;
+use crate::hover::Hover;
+use crate::{Action, Cover, Page, PanelTab, Part, Place, Prefs, Shortcut, View, pressed};
 
 /// Where the reader is.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -61,6 +63,13 @@ pub struct App {
     handle: Option<AppHandle<App>>,
     looks: [Theme; 2],
     layer: RefCell<Layer>,
+    pub(crate) focused: Option<bool>,
+    /// What the store was last told is on screen.
+    pub(crate) looked: Looking,
+    pub(crate) hover: Hover,
+    pub(crate) timers: Timers,
+    /// What the store has to say, for the next handler that can pass it on.
+    pub(crate) owed: Vec<Action>,
     transcripts: RefCell<HashMap<String, Built>>,
     /// A snapshot's own view, in place of the whole window.
     pub(crate) stage: Option<((f32, f32), View_)>,
@@ -91,6 +100,11 @@ impl App {
             handle: None,
             looks: looks(Palette::Default),
             layer: RefCell::default(),
+            focused: None,
+            looked: Looking::default(),
+            hover: Hover::default(),
+            timers: Timers::default(),
+            owed: Vec::new(),
             transcripts: RefCell::default(),
             stage: None,
         }
@@ -118,6 +132,7 @@ impl App {
                 .and_then(Palette::from_id)
                 .unwrap_or(Palette::Default),
         );
+        app.restore_picks();
         let handle = host.handle();
         app.wire = Wire::attach(move |signal| handle.update(move |app, tx| app.signal(signal, tx)));
         app.init_parts();
@@ -174,7 +189,15 @@ impl App {
         // apart. `build` puts them among the logged ones by `seq`.
         let open = self.store.asks_of(id).cloned().map(Arc::new);
         let log: Vec<_> = chat.events.iter().cloned().chain(open).collect();
-        let transcript = Rc::new(Transcript::build(&log, live, &tasks));
+        let mut transcript = Transcript::build(&log, live, &tasks);
+        // A prompt the server logged keeps the row it was drawn in as it was
+        // sent. Keyed on its own id it would remount, its pictures blank again.
+        for turn in &mut transcript.turns {
+            if let Some(prompt) = &turn.prompt {
+                turn.key = chat.row_id(prompt).into();
+            }
+        }
+        let transcript = Rc::new(transcript);
         let kept = Built {
             version: chat.version,
             live,
@@ -194,6 +217,47 @@ impl App {
     /// What every part has to put there.
     pub fn draw_all(&self, place: Place) -> Vec<El> {
         self.parts.iter().filter_map(|p| p.draw(place, self)).collect()
+    }
+
+    /// The part whose full-window page is on top, if one is up.
+    fn top_cover(&self) -> Option<&'static dyn Part> {
+        self.parts.iter().rev().find(|p| p.cover(self).is_some()).copied()
+    }
+
+    /// The id of the part whose full-window page is on top.
+    pub fn covered_by(&self) -> Option<&'static str> {
+        self.top_cover().map(|p| p.id())
+    }
+
+    /// What the full-window pages leave of the app: `Instead` where any stands in for it.
+    /// A quit asks nothing then, the dialog being the app's (`useQuitAtOnce`).
+    pub fn cover(&self) -> Option<Cover> {
+        let mut covers = self.parts.iter().filter_map(|p| p.cover(self));
+        let first = covers.next()?;
+        Some(if first == Cover::Instead || covers.any(|c| c == Cover::Instead) {
+            Cover::Instead
+        } else {
+            Cover::Over
+        })
+    }
+
+    /// The pages of every part that has the window, bottom first. Only the top one takes input.
+    pub(crate) fn draw_covers(&self) -> Vec<El> {
+        let top = self.covered_by();
+        self.parts
+            .iter()
+            .filter(|p| p.cover(self).is_some())
+            .filter_map(|p| Some((p.id(), p.draw(Place::Cover, self)?)))
+            .map(|(id, page)| {
+                let page = el()
+                    .key(format!("cover/{id}"))
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .child(page);
+                if top == Some(id) { page } else { page.inert() }
+            })
+            .collect()
     }
 
     /// Floats something over the window: a menu, a dialog. Called while drawing.
@@ -236,7 +300,7 @@ impl App {
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::OpenFile { .. } => self.nav.view = View::Files,
-            Action::Insert(_) | Action::Notice(_) => log::debug!("nobody took {action:?}"),
+            action => log::debug!("nobody took {action:?}"),
         }
     }
 
@@ -246,7 +310,10 @@ impl App {
         match self.handle.clone() {
             Some(handle) => {
                 self.wire.call(cmd, args, move |reply| {
-                    handle.update(move |app, tx| land(app, reply, tx))
+                    handle.update(move |app, tx| {
+                        land(app, reply, tx);
+                        app.tell(tx);
+                    })
                 });
             }
             None => {
@@ -275,124 +342,50 @@ impl App {
         self.handle.clone()
     }
 
-    /// Selects a session, reads its transcript if it is not held, and clears its unread mark.
+    /// Selects a session, reads its transcript or what it missed, and clears its unread mark.
     pub fn open(&mut self, id: &str) {
         self.nav.page = Page::Task;
         if self.nav.session.as_deref() != Some(id) {
             self.nav.view = View::Chat;
             self.nav.session = Some(id.into());
         }
-        if !self.store.chats.contains_key(id) {
-            self.store.open(id);
-            self.read(Read::Transcript(id.into()));
-        }
-        if self.store.seen(id) {
-            self.send("mark_session_read", json!({ "sessionId": id, "read": true }));
-        }
-    }
-
-    /// Reads a page further back in `id`, unless one is on its way or there is none.
-    pub fn read_older(&mut self, id: &str) {
-        let Some(chat) = self.store.chats.get_mut(id) else {
-            return;
-        };
-        let Some(before) = chat
-            .older_before
-            .filter(|_| !chat.loading_older && chat.load == Load::Ready)
-        else {
-            return;
-        };
-        chat.loading_older = true;
-        let id = id.to_string();
-        let args = json!({ "sessionId": id, "before": before, "turns": PAGE_TURNS });
-        self.call("get_session_page", args, move |app, reply, _| {
-            app.store.land_older(&id, reply.map_err(|e| error_text(&e)));
+        // One already selected is read again, and answers what was said of it.
+        let again = self.store.selected() == Some(id);
+        self.chats(|store| {
+            if again {
+                store.select(id);
+            }
         });
-    }
-
-    /// Makes one of the store's reads and folds the reply back in.
-    pub fn read(&mut self, read: Read) {
-        let (cmd, args) = match &read {
-            Read::Sessions => ("list_session_index_items", json!({ "archived": false })),
-            Read::Settled => ("list_session_index_items", json!({ "archived": true })),
-            Read::Projects => ("list_projects", json!({})),
-            Read::Bots => ("list_bots", json!({})),
-            Read::Previews => {
-                let store = &self.store;
-                let chats: Vec<_> = store
-                    .bots
-                    .iter()
-                    .filter_map(|b| store.bot_session(b))
-                    .map(|s| s.session_id.clone())
-                    .collect();
-                if chats.is_empty() {
-                    return;
-                }
-                ("bot_previews", json!({ "sessionIds": chats }))
-            }
-            Read::Transcript(id) => {
-                let bot = self
-                    .store
-                    .session(id)
-                    .is_some_and(|i| self.store.bot_at(&i.cwd).is_some());
-                (
-                    "get_session_by_id",
-                    json!({ "sessionId": id, "turns": ui_store::FIRST_TURNS, "bot": bot }),
-                )
-            }
-        };
-        self.call(cmd, args, move |app, reply, _| app.land(read, reply));
-    }
-
-    fn land(&mut self, read: Read, reply: Reply) {
-        let reply = match (read, reply) {
-            (Read::Transcript(id), reply) => {
-                return self.store.land_transcript(&id, reply.map_err(|e| error_text(&e)));
-            }
-            (read, Err(e)) => return log::warn!("{read:?}: {}", error_text(&e)),
-            (read, Ok(reply)) => (read, reply),
-        };
-        match reply {
-            (Read::Sessions, list) => self.store.land_sessions(list),
-            (Read::Settled, list) => self.store.land_settled(list),
-            (Read::Projects, list) => self.store.land_projects(list),
-            (Read::Bots, list) => self.store.land_bots(list),
-            (_, previews) => return self.store.land_previews(previews),
-        }
-        self.read(Read::Previews);
     }
 
     pub(crate) fn signal(&mut self, signal: Signal, tx: &mut Tx) {
         let parts = self.parts;
         match signal {
             Signal::Up => {
-                self.store.connected();
+                self.chats(Store::connected);
                 parts.iter().for_each(|p| p.connected(self));
             }
-            Signal::Down(reason) => self.store.dropped(reason),
+            Signal::Down(reason) => self.chats(|store| store.dropped(reason)),
             Signal::Event { name, payload } => {
-                for read in self.store.event(&name, &payload) {
-                    self.read(read);
-                }
+                self.chats(|store| store.event(&name, &payload));
                 parts.iter().for_each(|p| p.event(&name, &payload, self, tx));
-                self.see_open(tx);
             }
         }
+        self.tell(tx);
     }
 
-    /// A turn that ends in the chat being read is read already.
-    fn see_open(&mut self, _tx: &mut Tx) {
-        if self.nav.page != Page::Task {
-            return;
-        }
-        let Some(id) = self.nav.session.clone() else { return };
-        if self.store.seen(&id) {
-            self.send("mark_session_read", json!({ "sessionId": id, "read": true }));
-        }
+    /// Tells every part that pull requests were read again.
+    pub fn pulls_read(&mut self, tx: &mut Tx) {
+        let parts = self.parts;
+        parts.iter().for_each(|p| p.pulls_read(self, tx));
     }
 
     pub(crate) fn key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
         let parts = self.parts;
+        if let Some(top) = self.top_cover() {
+            // Held back from the app even where the page has no use for it.
+            return top.key(key, self, tx) || self.cover() == Some(Cover::Over);
+        }
         if parts.iter().any(|p| p.key(key, self, tx)) {
             return true;
         }
@@ -413,6 +406,13 @@ impl App {
             return false;
         }
         true
+    }
+
+    pub(crate) fn window_focus(&mut self, focused: bool, tx: &mut Tx) {
+        if self.focused.replace(focused) != Some(focused) {
+            self.chats(|_| ());
+            self.parts.iter().for_each(|p| p.focus(focused, self, tx));
+        }
     }
 
     pub fn connected(&self) -> bool {
@@ -449,6 +449,7 @@ fn looks(palette: Palette) -> [Theme; 2] {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
     use ui_store::fixture::{event_json, session_json};
 
     use super::*;
@@ -478,7 +479,8 @@ mod tests {
         let mut snapshot = session_json("s", "One", AT, json!({ "status": "in_progress" }));
         app.store.land_sessions(json!([snapshot.clone()]));
         snapshot["events"] = events;
-        app.store.land_transcript("s", Ok(snapshot));
+        app.answers(&[("get_session_by_id", snapshot)]);
+        app.chats(|store| store.ensure_loaded("s", true));
     }
 
     fn asks(app: &App) -> Vec<String> {

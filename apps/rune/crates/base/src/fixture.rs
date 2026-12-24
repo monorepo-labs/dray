@@ -92,6 +92,8 @@ pub fn world(app: &mut App) {
         ),
     );
     app.store.connected();
+    // Nobody is told of a world that was always so, nor is any of it read again.
+    app.store.take_effects();
     debug_assert_eq!(millis("2026-01-01T12:00:00Z"), NOW);
     debug_assert_eq!(app.store.status_of("done"), SessionStatus::Completed);
 }
