@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use dray_core::issues::{Issue, IssueTracker};
 use rune::{El, Key, KeyEvent, Mods, Runtime, Tx};
 use ui_base::{Action, App, Page, Part, Place, Reply, Value, dray_core, fixture, json, offscreen};
-use ui_issues::data;
+use ui_issues::{data, tracker_of_id};
 
 use crate::page::{ask, state};
 use crate::{Issues, is_pull};
@@ -255,10 +255,7 @@ fn another_tracker_starts_its_own_search() {
     let (mut window, _) = launch("linear");
     click(&mut window, "issues/search");
     types(&mut window, "nav");
-    window.update(|app, tx| {
-        app.prefs.set("ade.issueTracker", "github");
-        app.act(Action::TrackerPicked("github".into()), tx);
-    });
+    window.update(|app, _| ui_issues::set_issue_tracker(app, tracker_of_id("github")));
     window.frame(0.0);
     window.frame(0.0);
     assert!(says(&window, "#248"));
@@ -493,10 +490,7 @@ fn folds_go_with_the_groups() {
     };
     assert!(!rows(&window));
     for tracker in ["github", "linear"] {
-        window.update(|app, tx| {
-            app.prefs.set("ade.issueTracker", tracker);
-            app.act(Action::TrackerPicked(tracker.into()), tx);
-        });
+        window.update(|app, _| ui_issues::set_issue_tracker(app, tracker_of_id(tracker)));
         window.frame(0.0);
     }
     assert!(rows(&window));

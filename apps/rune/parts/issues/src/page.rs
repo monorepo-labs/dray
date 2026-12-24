@@ -50,6 +50,8 @@ pub struct State {
     pub search: TextEdit,
     searching: bool,
     folds: Folds,
+    /// The tracker whose groups those are.
+    folds_of: Option<IssueTracker>,
     /// How far down the list is, and where it goes back to as the page returns.
     scrolled: Rc<Cell<f32>>,
     back_to: Option<f32>,
@@ -240,7 +242,10 @@ fn search(app: &App, tracker: IssueTracker) -> El {
     row()
         // Another tracker is asked another question, so the box starts over with it.
         .key(format!("issues/search/{}", tracker_id(tracker)))
-        .on_mount(|app: &mut App, _: &mut Tx| {
+        .on_mount(move |app: &mut App, _: &mut Tx| {
+            if app.part_mut::<State>().folds_of.replace(tracker) != Some(tracker) {
+                unfold(app);
+            }
             let asked = data(app)
                 .page()
                 .and_then(|p| p.query().text.clone())

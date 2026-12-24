@@ -94,10 +94,6 @@ impl Part for Issues {
                 page::unfold(app);
                 page::pick(app, Some(issue.to_ref()), tx);
             }
-            Action::TrackerPicked(id) => {
-                ui_issues::set_issue_tracker(app, ui_issues::tracker_of_id(id));
-                page::unfold(app);
-            }
             Action::RefreshPanel(PanelTab::Issue) if here => ui_issues::refresh_pane(app, Spot::Page),
             Action::PickStartModel(pick) if here => start::pick_model(app, pick.clone()),
             // The panel is shut by whoever keeps it; the page lets go of the issue.
