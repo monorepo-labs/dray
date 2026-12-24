@@ -179,10 +179,12 @@ struct Title {
 }
 
 impl Store {
-    /// A session wherever it is held: a list, else its open transcript.
+    /// A session wherever it is held: a list, else its open transcript, else
+    /// among those settled before that list was ever read.
     pub fn session(&self, id: &str) -> Option<&SessionIndexItem> {
         let open = || self.chats.get(id).and_then(|c| c.item.as_ref());
-        self.listed_item(id).or_else(open)
+        let away = || self.put_away.iter().find(|i| i.session_id == id);
+        self.listed_item(id).or_else(open).or_else(away)
     }
 
     pub(crate) fn listed_item(&self, id: &str) -> Option<&SessionIndexItem> {
@@ -632,6 +634,22 @@ mod tests {
     /// The call for this list, among everything a reconnect asks.
     fn asked(store: &mut Store, cmd: &str) -> Asked {
         Asked::all(store).into_iter().find(|a| a.cmd == cmd).expect(cmd)
+    }
+
+    #[test]
+    fn a_session_settled_before_that_list_was_read_is_still_known() {
+        let mut store = Store::default();
+        let at = "2026-01-01T11:00:00Z";
+        store.land_sessions(serde_json::json!([session_json("a", "A", at, serde_json::json!({}))]));
+        let settled = session_json(
+            "a",
+            "A",
+            at,
+            serde_json::json!({ "archived": true, "worktreeName": "owl" }),
+        );
+        store.event("session_changed", &settled);
+        let known = store.session("a").and_then(|s| s.worktree_name.as_deref());
+        assert_eq!((known, store.sessions.len()), (Some("owl"), 0));
     }
 
     #[test]
