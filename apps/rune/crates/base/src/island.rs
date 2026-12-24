@@ -31,7 +31,7 @@ mod tests {
 
     fn asks(app: &mut App, local: bool) -> bool {
         let (send, got) = std::sync::mpsc::channel();
-        takes(app, local, move |_, up| drop(send.send(up)));
+        takes(app, local, move |_, up| send.send(up).unwrap());
         got.try_recv().unwrap()
     }
 
