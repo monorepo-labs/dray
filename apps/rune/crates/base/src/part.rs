@@ -139,6 +139,8 @@ pub enum Place<'a> {
     RunRow(&'a str, &'a Run, Option<&'a str>),
     /// A tool call drawn on its own and already open, never as a link to its run.
     OpenCall(&'a str, &'a Transcript, &'a Event),
+    /// The call being written now: the tool's name, and its arguments so far.
+    LiveCall(&'a str, &'a str),
     /// A recording played where a message names it: which player, the pictures
     /// and recordings of that message in page order, and this one's place there.
     Player(&'a str, &'a [Shown], usize),
