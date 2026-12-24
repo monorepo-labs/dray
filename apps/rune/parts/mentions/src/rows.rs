@@ -7,11 +7,12 @@ use ui_base::icons::lucide;
 use ui_base::kit::kbd;
 use ui_base::theme::Theme;
 use ui_base::{App, Shortcut, fade, keycaps, type_};
+use ui_text::session_tag::ambiguous_titles;
 
 use crate::menu::{self, Menu, Rows};
 use crate::owed::picker::{Group, Picker, Row};
 use crate::owed::segmented::segmented;
-use crate::owed::tags::{ambiguous_titles, short_identifier};
+use crate::owed::tags::short_identifier;
 use crate::owed::{icons, trackers};
 use crate::{Composer, Held, listing, repo_menu};
 
@@ -54,7 +55,7 @@ pub fn draw<'a>(app: &'a App, at: &Composer) -> Option<El> {
             one(rows.into_iter().map(|b| boxed(move |ink| bot(look, b, ink))).collect()),
         ),
         Rows::Tasks { rows, faces } => {
-            let twins = ambiguous_titles(&rows);
+            let twins = ambiguous_titles(rows.iter().copied());
             let task = |s: &'a SessionIndexItem| {
                 let branch = branch_of(s).filter(|_| twins.contains(s.title.as_str()));
                 boxed(move |ink| task(look, s, faces, branch, ink))

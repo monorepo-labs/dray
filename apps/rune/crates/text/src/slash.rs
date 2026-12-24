@@ -6,35 +6,22 @@ use std::collections::HashSet;
 use dray_core::harness::Harness;
 pub use dray_core::harness::claude_code::commands::SlashCommand;
 
-/// The command being typed: where its `/` sits, and the whole token after it
-/// rather than the part before the caret.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SlashSpan {
-    pub start: usize,
-    pub end: usize,
-    pub query: String,
-}
-
-/// The bounds of the run without a space in it that `caret` sits in or ends.
-fn token(text: &str, caret: usize) -> Option<(usize, usize)> {
-    let (before, after) = text.split_at_checked(caret)?;
-    let start = before
-        .char_indices()
-        .rfind(|(_, c)| c.is_whitespace())
-        .map_or(0, |(i, c)| i + c.len_utf8());
-    let end = after.find(char::is_whitespace).map_or(text.len(), |i| caret + i);
-    Some((start, end))
-}
+pub use crate::borrowed::parse_slash_command;
+use crate::space::{is_space, word_end, word_start};
+use crate::{Edited, Span};
 
 /// The command the caret is in. A `/` counts at the start or after a space; a
 /// token holding a second one is a path.
-pub fn slash_span(text: &str, caret: usize) -> Option<SlashSpan> {
-    let (start, end) = token(text, caret)?;
+pub fn slash_span(text: &str, caret: usize) -> Option<Span> {
+    if !text.is_char_boundary(caret) {
+        return None;
+    }
+    let (start, end) = (word_start(text, caret), word_end(text, caret));
     if start == caret {
         return None;
     }
     let query = text[start..end].strip_prefix('/')?;
-    (!query.contains('/')).then(|| SlashSpan {
+    (!query.contains('/')).then(|| Span {
         start,
         end,
         query: query.into(),
@@ -100,31 +87,33 @@ pub fn inline_names(commands: &[SlashCommand], harness: Option<Harness>) -> Hash
 pub fn used_inline(text: &str, names: &HashSet<String>) -> Vec<String> {
     let mut used = Vec::new();
     let mut spaced = false;
-    for word in text.split_inclusive(char::is_whitespace) {
-        if let Some(name) = word.trim_end().strip_prefix('/').filter(|_| spaced)
+    for word in text.split_inclusive(is_space) {
+        if let Some(name) = word.trim_end_matches(is_space).strip_prefix('/').filter(|_| spaced)
             && names.contains(name)
         {
             used.push(name.into());
         }
-        spaced = word.ends_with(char::is_whitespace);
+        spaced = word.ends_with(is_space);
     }
     used
 }
 
-/// Replaces the command being typed with `name`, and answers the text and the
-/// caret, always past a space.
-pub fn apply_command(text: &str, span: &SlashSpan, name: &str) -> (String, usize) {
+/// Replaces the command being typed with `name`, the caret always past
+/// a space.
+pub fn apply_command(text: &str, span: &Span, name: &str) -> Edited {
     let head = format!("{}/{name}", &text[..span.start]);
     let tail = &text[span.end..];
-    let space = if tail.starts_with(char::is_whitespace) { "" } else { " " };
+    let space = if tail.starts_with(is_space) { "" } else { " " };
     // Past whatever space is there, which need not be one byte long.
     let past = tail
         .chars()
         .next()
         .filter(|_| space.is_empty())
         .map_or(1, char::len_utf8);
-    let caret = head.len() + past;
-    (format!("{head}{space}{tail}"), caret)
+    Edited {
+        caret: head.len() + past,
+        text: format!("{head}{space}{tail}"),
+    }
 }
 
 /// Where a command came from, as far as its name and description say.
@@ -137,7 +126,7 @@ pub enum CommandSource {
 }
 
 pub fn command_source(command: &SlashCommand) -> CommandSource {
-    let description = command.description.trim_end();
+    let description = command.description.trim_end_matches(is_space);
     if command.name.contains(':') {
         CommandSource::Plugin
     } else if description.ends_with("(user)") || description.ends_with("(project)") {
@@ -172,15 +161,6 @@ pub fn group_commands<'a>(commands: &[&'a SlashCommand], recent: &[String]) -> V
         .filter(|(_, items)| !items.is_empty())
         .map(|(label, items)| CommandGroup { label, items })
         .collect()
-}
-
-/// A sent message's command and the rest, or `None` for prose. Not checked
-/// against the known commands: the transcript outlives them.
-pub fn parse_slash_command(text: &str) -> Option<(&str, &str)> {
-    let rest = text.strip_prefix('/')?;
-    let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-    let (name, args) = rest.split_at(end);
-    (!name.is_empty() && !name.starts_with('/')).then(|| (name, args.trim()))
 }
 
 #[cfg(test)]

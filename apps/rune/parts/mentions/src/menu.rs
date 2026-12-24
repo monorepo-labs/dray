@@ -10,11 +10,14 @@ use dray_core::store::SessionIndexItem;
 use rune::Tx;
 use ui_base::store::time::millis;
 use ui_base::{Action, App, Typing};
-use ui_text::slash::{self, CommandGroup, SlashSpan, slash_span};
+use ui_text::mention::{apply_mention, mention_span};
+use ui_text::pr_mention::{filter_prs, pr_empty_note, pr_identifier};
+use ui_text::session_tag::{apply_bot, apply_session, filter_sessions, session_span};
+use ui_text::slash::{self, CommandGroup, slash_span};
+use ui_text::{Edited, Span};
 
 use crate::listing::{self, FileRow};
-use crate::owed::tags::{self, Edit, Span};
-use crate::owed::{prs, trackers};
+use crate::owed::{tags, trackers};
 use crate::{Composer, Held, recent, repo_menu};
 
 /// The token the caret is in. It can only be in one.
@@ -23,23 +26,22 @@ pub enum Token {
     Mention(Span),
     Issue(Span),
     Session(Span),
-    Slash(SlashSpan),
+    Slash(Span),
 }
 
 impl Token {
     pub fn query(&self) -> &str {
         match self {
-            Token::Slash(span) => &span.query,
-            Token::Mention(span) | Token::Issue(span) | Token::Session(span) => &span.query,
+            Token::Mention(span) | Token::Issue(span) | Token::Session(span) | Token::Slash(span) => &span.query,
         }
     }
 }
 
 pub fn token(text: &str, caret: usize) -> Option<Token> {
-    tags::mention_span(text, caret)
+    mention_span(text, caret)
         .map(Token::Mention)
         .or_else(|| tags::issue_span(text, caret).map(Token::Issue))
-        .or_else(|| tags::session_span(text, caret).map(Token::Session))
+        .or_else(|| session_span(text, caret).map(Token::Session))
         .or_else(|| slash_span(text, caret).map(Token::Slash))
 }
 
@@ -106,8 +108,8 @@ pub fn open<'a>(app: &'a App, at: &Composer) -> Option<Menu<'a>> {
         Token::Session(span) => {
             let all = tasks(app, typing);
             let own = typing.session.as_deref();
-            let rows = tags::filter_sessions(all.iter().copied(), own, &span.query);
-            let alone = tags::filter_sessions(all, own, "").is_empty();
+            let rows = filter_sessions(all.iter().copied(), own, &span.query);
+            let alone = filter_sessions(all, own, "").is_empty();
             let faces = bot.is_some();
             let note = alone.then_some("No other tasks in this project");
             (Rows::Tasks { rows, faces }, note)
@@ -138,7 +140,7 @@ fn bots<'a>(app: &'a App, folder: &str, query: &str) -> Listed<'a> {
 
 /// With nothing typed this is browsing, so the list is grouped. A query is
 /// searching, where headings would only stand between matches.
-fn commands<'a>(app: &'a App, at: &Composer, span: &SlashSpan) -> Option<Listed<'a>> {
+fn commands<'a>(app: &'a App, at: &Composer, span: &Span) -> Option<Listed<'a>> {
     let (all, harness) = listing::commands(app, at)?;
     let text = &app.part::<Held>()?.at(at)?.typing.text;
     // The send trims, so a command after blank lines alone still opens the prompt.
@@ -170,16 +172,16 @@ fn pulls<'a>(app: &'a App, typing: &Typing, query: &str) -> Listed<'a> {
     let Some(slug) = repo else {
         let note = match bot {
             Some(_) => NO_REPOS,
-            None => prs::empty_note(None, query, None),
+            None => pr_empty_note(None, query, None),
         };
         return (none.0, Some(note));
     };
     let Some(all) = held.prs.open(&slug) else { return none };
-    let rows: Vec<_> = prs::filter(all, query)
+    let rows: Vec<_> = filter_prs(all, query)
         .into_iter()
-        .filter_map(|pr| Some((pr, prs::identifier(pr)?)))
+        .filter_map(|pr| Some((pr, pr_identifier(pr)?)))
         .collect();
-    let note = || prs::empty_note(Some(&slug), query, held.prs.error(&slug));
+    let note = || pr_empty_note(Some(&slug), query, held.prs.error(&slug));
     let note = rows.is_empty().then(note);
     (Rows::Prs(rows), note)
 }
@@ -318,7 +320,7 @@ pub fn row_key(at: &Composer, index: usize) -> String {
 /// Writes row `index` into the composer. `keep_open` leaves the `#` token, so
 /// the list stays up for another.
 pub fn pick(app: &mut App, at: &Composer, index: usize, keep_open: bool, tx: &mut Tx) {
-    let Some((text, caret)) = written(app, at, index, keep_open) else {
+    let Some(Edited { text, caret }) = written(app, at, index, keep_open) else {
         return;
     };
     let mut typing = app.part_mut::<Held>().typed(at).typing.clone();
@@ -335,7 +337,7 @@ pub fn pick(app: &mut App, at: &Composer, index: usize, keep_open: bool, tx: &mu
     listing::typed(app, typing, tx);
 }
 
-fn written(app: &App, at: &Composer, index: usize, keep_open: bool) -> Option<Edit> {
+fn written(app: &App, at: &Composer, index: usize, keep_open: bool) -> Option<Edited> {
     let menu = open(app, at)?;
     let typed = app.part::<Held>()?.at(at)?;
     let (text, caret) = (&typed.typing.text, typed.typing.caret);
@@ -344,14 +346,14 @@ fn written(app: &App, at: &Composer, index: usize, keep_open: bool) -> Option<Ed
             let command = groups.iter().flat_map(|g| &g.items).nth(index)?;
             Some(slash::apply_command(text, span, &command.name))
         }
-        (Token::Mention(span), Rows::Files(rows)) => Some(tags::apply_mention(text, span, &rows.get(index)?.path)),
+        (Token::Mention(span), Rows::Files(rows)) => Some(apply_mention(text, span, &rows.get(index)?.path)),
         (Token::Mention(span), Rows::Bots(rows)) => {
             let bot = rows.get(index)?;
-            Some(tags::apply_bot(text, span, &bot.name, &bot.id))
+            Some(apply_bot(text, span, &bot.name, &bot.id))
         }
         (Token::Session(span), Rows::Tasks { rows, .. }) => {
             let task = rows.get(index)?;
-            Some(tags::apply_session(text, span, &task.title, &task.session_id))
+            Some(apply_session(text, span, &task.title, &task.session_id))
         }
         (Token::Issue(span), rows) => {
             let (identifier, title) = match &rows {
@@ -376,12 +378,15 @@ fn written(app: &App, at: &Composer, index: usize, keep_open: bool) -> Option<Ed
             }
             // A second pick takes the tag back out, last one first so the
             // earlier ones stay where they were.
-            let mut next = (text.clone(), caret);
+            let mut next = Edited {
+                text: text.clone(),
+                caret,
+            };
             for tag in placed.rev() {
-                next = tags::cut_range(&next.0, next.1, tag.start, tag.end);
+                next = tags::cut_range(&next.text, next.caret, tag.start, tag.end);
             }
-            if let Some(token) = tags::issue_span(&next.0, next.1).filter(|_| !keep_open) {
-                next = tags::cut_range(&next.0, next.1, token.start, token.end);
+            if let Some(token) = tags::issue_span(&next.text, next.caret).filter(|_| !keep_open) {
+                next = tags::cut_range(&next.text, next.caret, token.start, token.end);
             }
             Some(next)
         }

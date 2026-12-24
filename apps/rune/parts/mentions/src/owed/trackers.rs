@@ -62,7 +62,7 @@ impl Integrations {
         if connected.contains(&pick) { pick } else { first }.into()
     }
 
-    fn plugin(&self, id: &str) -> Option<&Plugin> {
+    pub fn plugin(&self, id: &str) -> Option<&Plugin> {
         self.plugins.iter().find(|p| p.id == id)
     }
 

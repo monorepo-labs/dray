@@ -1,4 +1,4 @@
-//! For `ui-prs` (`usePrMarks`, `prMention.ts`): one repository's open pull
+//! For `ui-prs` (`usePrMarks`): one repository's open pull
 //! requests, read for the `#` menu.
 
 use std::collections::HashMap;
@@ -9,8 +9,6 @@ use ui_base::{App, Reply, Value, json};
 
 use crate::{Held, later, round};
 
-/// As deep as the issue list goes.
-const LIMIT: usize = 25;
 /// How often the list is looked at while it is up, and an open one read again.
 const TICK: Duration = Duration::from_millis(14_500);
 const POLL: Duration = Duration::from_secs(29);
@@ -128,52 +126,6 @@ fn land(app: &mut App, slug: String, round: u64, reply: Reply) {
     marks.failed = Some((count + 1, Instant::now()));
 }
 
-/// `owner/repo#12`, the shape an issue's tag takes.
-pub fn identifier(pr: &PrMark) -> Option<String> {
-    let rest = pr.url.strip_prefix("https://").or(pr.url.strip_prefix("http://"))?;
-    if let Some((project, _)) = rest.split_once("/-/merge_requests/") {
-        let (host, path) = project.split_once('/')?;
-        return Some(format!("gitlab:{}/{path}#{}", host.to_lowercase(), pr.number));
-    }
-    let mut parts = rest.split('/');
-    let (host, owner, name) = (parts.next()?, parts.next()?, parts.next()?);
-    (parts.next()? == "pull").then_some(())?;
-    let slug = match host.eq_ignore_ascii_case("github.com") {
-        true => format!("{owner}/{name}"),
-        false => format!("{host}/{owner}/{name}"),
-    };
-    Some(format!("{slug}#{}", pr.number))
-}
-
-/// `prs` whose number starts with `query`, or whose title or branch holds it.
-pub fn filter<'a>(prs: &'a [PrMark], query: &str) -> Vec<&'a PrMark> {
-    let needle = query.trim().to_lowercase();
-    let holds = |text: &str| text.to_lowercase().contains(&needle);
-    prs.iter()
-        .filter(|p| {
-            needle.is_empty()
-                || p.number.to_string().starts_with(&needle)
-                || p.listing.as_ref().is_some_and(|l| holds(&l.title))
-                || holds(&p.head_ref_name)
-        })
-        .take(LIMIT)
-        .collect()
-}
-
-/// What an empty list says, in terms of why it is empty.
-pub fn empty_note(repo: Option<&str>, query: &str, error: Option<&str>) -> &'static str {
-    match (repo, error) {
-        (None, _) => "No GitHub repository here.",
-        (_, Some("no_cli")) => "Install the GitHub CLI to list pull requests.",
-        (_, Some("not_authenticated")) => "Run `gh auth login` to list pull requests.",
-        (_, Some("no_glab")) => "Install the GitLab CLI to list merge requests.",
-        (_, Some("glab_not_authenticated")) => "Run `glab auth login` to list merge requests.",
-        (_, Some(_)) => "Couldn't read pull requests.",
-        _ if !query.trim().is_empty() => "No pull request matches that.",
-        _ => "No open pull requests in this repository.",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,27 +133,6 @@ mod tests {
     fn pr(number: u64, title: &str, branch: &str) -> PrMark {
         let mark = crate::fixture::pr(number, title, branch, "OPEN", false);
         serde_json::from_value(mark).unwrap()
-    }
-
-    #[test]
-    fn spells_a_pr_the_way_an_issue_tag_does() {
-        let id = identifier(&pr(1349, "Pull requests page", "b")).unwrap();
-        assert_eq!(id, "monorepo-labs/dray#1349");
-        assert_eq!(dray_core::issues::parse_identifier(&id), Some(id));
-    }
-
-    #[test]
-    fn filters_on_the_numbers_start_the_title_and_the_branch() {
-        let prs = [
-            pr(1349, "Pull requests page", "branch-1349"),
-            pr(12, "Fix the sidebar", "worktree-sidebar-fix"),
-            pr(130, "Docs", "branch-130"),
-        ];
-        let found = |q| -> Vec<_> { filter(&prs, q).iter().map(|p| p.number).collect() };
-        assert_eq!(found(""), [1349, 12, 130]);
-        assert_eq!(found("13"), [1349, 130]);
-        assert_eq!(found("PULL"), [1349]);
-        assert_eq!(found("sidebar-fix"), [12]);
     }
 
     #[test]
@@ -229,16 +160,5 @@ mod tests {
         assert!(!failed("no_cli", 1).due());
         let waits = [1, 2, 3, 9].map(|n| retry_delay(n).as_secs());
         assert_eq!(waits, [15, 30, 60, 600]);
-    }
-
-    #[test]
-    fn says_why_the_list_is_empty() {
-        assert_eq!(empty_note(None, "", None), "No GitHub repository here.");
-        assert!(empty_note(Some("o/r"), "", Some("not_authenticated")).contains("gh auth login"));
-        assert_eq!(empty_note(Some("o/r"), "zz", None), "No pull request matches that.");
-        assert_eq!(
-            empty_note(Some("o/r"), "", None),
-            "No open pull requests in this repository."
-        );
     }
 }

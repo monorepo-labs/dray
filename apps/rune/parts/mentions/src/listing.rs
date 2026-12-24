@@ -15,6 +15,7 @@ use ui_text::slash::SlashCommand;
 
 use crate::menu::{self, Token};
 use crate::owed::issues::{self, Query};
+use crate::owed::tags::Tag;
 use crate::owed::{prs, tags, trackers};
 use crate::{Composer, Held, later, repo_menu, round};
 
@@ -81,6 +82,11 @@ pub fn bots_folder<'a>(app: &App, typing: &'a Typing) -> Option<&'a str> {
 pub fn typed(app: &mut App, typing: Typing, tx: &mut Tx) {
     let at = typing.session.clone();
     let token = menu::token(&typing.text, typing.caret);
+    // Only an open `#` list marks what the text already holds.
+    let tags = match &token {
+        Some(Token::Issue(_)) => tagged(app, &typing.text),
+        _ => Vec::new(),
+    };
     let held = app.part_mut::<Held>();
     if held.last.as_ref() != Some(&at) {
         held.composers.clear();
@@ -97,10 +103,7 @@ pub fn typed(app: &mut App, typing: Typing, tx: &mut Tx) {
     }
     let query = |t: &Option<Token>| t.as_ref().map(|t| (std::mem::discriminant(t), t.query().to_string()));
     let fresh = query(&token) != query(&typed.token);
-    typed.tags = match &token {
-        Some(Token::Issue(_)) => tags::issue_tags(&typing.text),
-        _ => Vec::new(),
-    };
+    typed.tags = tags;
     typed.typing = typing;
     typed.token = token;
     if fresh {
@@ -109,6 +112,13 @@ pub fn typed(app: &mut App, typing: Typing, tx: &mut Tx) {
     probe(app, &at);
     warm(app, &at);
     sync(app, &at, tx);
+}
+
+fn tagged(app: &App, text: &str) -> Vec<Tag> {
+    let bot = |id: &str| app.store.bots.iter().any(|b| b.id == id);
+    let held = app.part::<Held>();
+    let installed = |id: &str| held.is_some_and(|h| h.trackers.plugin(id).is_some());
+    tags::issue_tags(text, &bot, &installed)
 }
 
 fn probe(app: &mut App, at: &Composer) {

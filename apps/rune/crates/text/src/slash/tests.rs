@@ -19,8 +19,8 @@ fn names<'a>(commands: impl IntoIterator<Item = &'a SlashCommand>) -> Vec<&'a st
     commands.into_iter().map(|c| c.name.as_str()).collect()
 }
 
-fn span(start: usize, end: usize, query: &str) -> Option<SlashSpan> {
-    Some(SlashSpan {
+fn span(start: usize, end: usize, query: &str) -> Option<Span> {
+    Some(Span {
         start,
         end,
         query: query.into(),
@@ -96,10 +96,7 @@ fn ignores_a_caret_sitting_before_the_slash() {
 fn counts_bytes_past_a_wide_letter() {
     assert_eq!(slash_span("é /rev", 7), span(3, 7, "rev"));
     assert_eq!(slash_span("/rev", 9), None);
-    assert_eq!(
-        apply_command("é /rev", &span(3, 7, "rev").unwrap(), "review"),
-        ("é /review ".into(), 11)
-    );
+    assert_eq!(apply("é /rev", 7, "review"), ("é /review ".into(), 11));
 }
 
 fn mixed() -> Vec<SlashCommand> {
@@ -273,7 +270,8 @@ fn finds_the_offered_commands_used_past_the_start_and_nothing_else() {
 }
 
 fn apply(text: &str, caret: usize, name: &str) -> (String, usize) {
-    apply_command(text, &slash_span(text, caret).unwrap(), name)
+    let next = apply_command(text, &slash_span(text, caret).unwrap(), name);
+    (next.text, next.caret)
 }
 
 #[test]
