@@ -1,13 +1,169 @@
 //! `./snap bots`
 
-use ui_base::{Page, Place, fixture, snapshot};
+use part_bots::{Bots, CLOUD, Form, SignIn, State, said};
+use rune::{El, TextEdit, Tx};
+use ui_base::cloud::{Server, ServerStatus, SignInAgent};
+use ui_base::dray_core::bots::BotAvatar;
+use ui_base::kit::{At, Button, Size, Variant};
+use ui_base::{Action, App, Page, Part, Place, fixture, json, snapshot};
+
+/// The composer's picker, until `pickers` draws it: its button alone.
+struct Picker;
+
+impl Part for Picker {
+    fn id(&self) -> &'static str {
+        "picker"
+    }
+
+    fn draw(&self, place: Place, app: &App) -> Option<El> {
+        matches!(place, Place::ModelPicker).then(|| {
+            Button::new("model")
+                .label("Opus 5.6 High")
+                .variant(Variant::Ghost)
+                .size(Size::Sm)
+                .muted()
+                .build(app.look())
+                .px(6.0)
+        })
+    }
+}
+
+fn setup(app: &mut App) {
+    app.use_parts(&[&Bots, &Picker]);
+    fixture::world(app);
+    app.stage((1200.0, 800.0), |_| rune::el());
+}
+
+fn act(app: &mut App, action: Action) {
+    app.act(action, &mut Tx::default());
+}
+
+fn form(app: &mut App, change: impl FnOnce(&mut Form)) {
+    change(app.part_mut::<State>().form.as_mut().expect("open"));
+}
+
+/// Cloud on offer, a server that is up and one that is not.
+fn servers(app: &mut App) {
+    let server = |id: &str, name: &str, status: ServerStatus| Server {
+        id: id.into(),
+        name: name.into(),
+        on: true,
+        status,
+        ..Server::default()
+    };
+    app.cloud.set_servers(vec![
+        server("s1", "Studio", ServerStatus::Connected),
+        server(
+            "s2",
+            "The build machine in the back office upstairs",
+            ServerStatus::Disconnected,
+        ),
+    ]);
+    app.answers(&[("cloud_api", json!({ "payments": true, "priceCents": 1200 }))]);
+}
+
+fn new_bot(app: &mut App) {
+    setup(app);
+    servers(app);
+    act(app, Action::Go(Page::NewBot));
+}
+
+fn edit_bot(app: &mut App) {
+    setup(app);
+    servers(app);
+    act(app, Action::EditBot("bot".into()));
+}
+
+fn below(app: &mut App, id: &str) {
+    app.open_menu(id, At::Key(id.into(), rune::Side::Bottom));
+}
 
 fn main() {
-    snapshot::run(&[("default", |app| {
-        app.use_parts(&[&part_bots::Bots]);
-        fixture::world(app);
-        app.stage((860.0, 640.0), |app| {
-            app.draw(Place::Page(Page::NewBot)).unwrap_or_else(rune::el)
-        });
-    })]);
+    snapshot::run(&[
+        ("newbot", |app| {
+            setup(app);
+            act(app, Action::Go(Page::NewBot));
+        }),
+        // As the sidebar's row opens it, with no handler of this part's.
+        ("newbot-page", |app| {
+            setup(app);
+            app.nav.page = Page::NewBot;
+        }),
+        ("newbot-dialog", new_bot),
+        ("newbot-named", |app| {
+            new_bot(app);
+            form(app, |f| {
+                f.name = TextEdit::new("Release manager");
+                f.avatar = BotAvatar {
+                    shape: "clover".into(),
+                    hue: 295.0,
+                    colour: Some("purple".into()),
+                };
+            });
+        }),
+        ("newbot-cloud", |app| {
+            new_bot(app);
+            form(app, |f| {
+                f.name = TextEdit::new("Ada");
+                f.server = CLOUD.into();
+            });
+        }),
+        ("newbot-busy", |app| {
+            new_bot(app);
+            form(app, |f| {
+                f.name = TextEdit::new("Ada");
+                f.busy = true;
+            });
+        }),
+        ("newbot-failed", |app| {
+            new_bot(app);
+            let why = "Couldn't start the chat: claude exited with status 1 before it said anything, and /home/ada/.dray/bots/ada/AGENTS.md was left as it was.";
+            form(app, |f| {
+                f.name = TextEdit::new("Ada");
+                f.error = Some(said(why));
+            });
+        }),
+        ("newbot-servers", |app| {
+            new_bot(app);
+            below(app, "bot-form/server");
+        }),
+        ("newbot-stances", |app| {
+            new_bot(app);
+            below(app, "bot-form/stance");
+        }),
+        ("newbot-pi", |app| {
+            app.prefs.set("ade.composerPrefs", json!({ "harness": "pi" }));
+            setup(app);
+            act(app, Action::Go(Page::NewBot));
+        }),
+        ("editbot-dialog", edit_bot),
+        ("editbot-move", |app| {
+            edit_bot(app);
+            form(app, |f| f.move_to = Some("s2".into()));
+        }),
+        ("editbot-long", |app| {
+            edit_bot(app);
+            form(app, |f| {
+                f.name = TextEdit::new("The bot that watches every release and writes the notes for it")
+            });
+        }),
+        ("editbot-bare", |app| {
+            setup(app);
+            app.store.land_sessions(json!([]));
+            act(app, Action::EditBot("bot".into()));
+        }),
+        ("editbot-signin", |app| {
+            edit_bot(app);
+            form(app, |f| {
+                f.sign_in = Some(SignIn {
+                    server: "cm".into(),
+                    agent: SignInAgent::Claude,
+                });
+            });
+        }),
+        ("delete", |app| {
+            setup(app);
+            act(app, Action::DeleteBot("bot".into()));
+        }),
+    ]);
 }

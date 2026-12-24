@@ -543,7 +543,7 @@ Files: `components/SettingsPage.tsx` `components/ThemeSwatches.tsx`
 
 `parts/bots` · needs `faces` `pickers` · [cases](port/bots.md) · 381 lines
 
-Making and editing a bot.
+Making, editing and deleting a bot. **Done.** The plan, the machine, moving a bot and its sign-ins are `ui_cloud`'s. Three things are stand-ins until their own jobs land: `server` sends calls down the one connection there is (`machines`), `pick` and `stance` read the composer's pick from `ade.composerPrefs`, where React keeps it (`pickers`, which also answers `Place::ModelPicker`), and the sign-in after a move to Cloud is an empty dialog (`signin`).
 
 Files: `components/NewBotDialog.tsx`
 
