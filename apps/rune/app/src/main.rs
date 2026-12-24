@@ -35,10 +35,11 @@ static PARTS: &[&dyn Part] = &[
     &part_media::Media,
     &part_tools::Tools,
     &part_cards::Cards,
+    // Before the composer, whose Escape takes a queued prompt back once no menu is open.
+    &part_mentions::Mentions,
     &part_composer::Composer,
     &part_attachments::Attachments,
     &part_pickers::Pickers,
-    &part_mentions::Mentions,
     &part_dictation::Dictation,
     &part_bot_tasks::BotTasks,
     &part_composer_notices::ComposerNotices,
