@@ -198,8 +198,12 @@ impl Store {
             return self.begin(sending);
         }
         if sending.prompt.own_machine {
-            let (project, prompt) = (sending.cwd.clone(), sending.prompt.clone());
-            return self.errand(Errand::Place { project, prompt }, move |store, ran| match ran {
+            let place = Errand::Place {
+                project: sending.cwd.clone(),
+                harness: sending.harness,
+                prompt: sending.prompt.clone(),
+            };
+            return self.errand(place, move |store, ran| match ran {
                 Ok(Ran::Placed { path, projects }) => {
                     store.projects_of(server_of(&path), projects);
                     (sending.cwd, sending.project) = (path.clone(), path);

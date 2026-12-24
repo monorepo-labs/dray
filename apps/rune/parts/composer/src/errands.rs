@@ -7,6 +7,7 @@ use rune::Tx;
 use ui_attachments as files;
 use ui_base::agents::agent_label;
 use ui_base::cloud::{CLOUD_NOUN, CloudFailure, OnStep, Placed, place_task};
+use ui_base::dray_core::harness::Harness;
 use ui_base::store::place::{LOCAL, server_of};
 use ui_base::store::{Errand, Prompt, Ran};
 use ui_base::{Action, App};
@@ -17,7 +18,11 @@ type How = Result<Ran, Option<String>>;
 
 pub fn run(app: &mut App, id: u64, errand: &Errand, tx: &mut Tx) {
     match errand.clone() {
-        Errand::Place { project, prompt } => place(app, id, project, &prompt),
+        Errand::Place {
+            project,
+            harness,
+            prompt,
+        } => place(app, id, project, harness, &prompt),
         Errand::Reach { pick, prompt } => reach(app, id, pick, &prompt, tx),
         Errand::Wake {
             session,
@@ -60,7 +65,7 @@ pub fn let_go(app: &mut App, prompt: &Prompt) {
     }
 }
 
-fn place(app: &mut App, id: u64, project: String, prompt: &Prompt) {
+fn place(app: &mut App, id: u64, project: String, harness: Harness, prompt: &Prompt) {
     hold(app, prompt, None);
     let projects = app.store.projects.clone();
     let boat = app.cloud.boat_target(&projects, Some(&project));
@@ -76,7 +81,6 @@ fn place(app: &mut App, id: u64, project: String, prompt: &Prompt) {
         None => (CLOUD_NOUN.into(), cloud.cloud_io()),
     };
     let remote = projects.into_iter().find(|p| p.path == project).and_then(|p| p.remote);
-    let harness = app.store.controls.harness;
     let from = server_of(&project).to_string();
     let label = agent_label(app, harness).to_string();
     let carrier = cloud.clone();

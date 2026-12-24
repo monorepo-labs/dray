@@ -748,7 +748,7 @@ Files: `components/SettingsPage.tsx` `components/ThemeSwatches.tsx`
 
 `parts/bots` · needs `faces` `pickers` · [cases](port/bots.md) · 535 lines
 
-Making, editing and deleting a bot. **Done.** The plan, the machine, moving a bot and its sign-ins are `ui_cloud`'s. Three things are stand-ins until their own jobs land: `server` sends calls down the one connection there is (`machines`), `pick` and `stance` read the composer's pick from `ade.composerPrefs`, where React keeps it (`pickers`, which also answers `Place::ModelPicker`), and the sign-in after a move to Cloud is an empty dialog, for `ui_signin::dialog` to fill once Cloud is offered.
+Making, editing and deleting a bot. **Done.** The plan, the machine, moving a bot and its sign-ins are `ui_cloud`'s. Two things are stand-ins until their own jobs land: `server` sends calls down the one connection there is (`machines`), and the sign-in after a move to Cloud is an empty dialog, for `ui_signin::dialog` to fill once Cloud is offered.
 
 **Cloud is hidden here** until `machines` is in: its checkout takes real money, and no bot could be made there after it. The code is all there behind `State::cloud` in `parts/bots/src/lib.rs`, which nothing but tests and snapshots sets.
 
@@ -928,7 +928,7 @@ Files: `components/settings/TranscriptionSettings.tsx`
 
 `parts/accounts` · needs `settings-rows` `signin` · [cases](port/accounts.md) · 1,433 lines
 
-Settings' Agents tab. **Done.** It also answers `ServerAgents`, the last step of installing Dray (`add-server`), whose dialog draws it inside `with_heading`. Its accounts, form fields and calls to a server are `ui-signin`'s. Stand-in until its job lands: `src/picks.rs` (`pickers`). `machines` fills `State::machines`, which leaves the server picker empty until then, and `ui_signin::Machines`, and sends `set_bot_auto_merge` to the bot's own server: `state::set_auto_merge` asks `LOCAL`. GitHub's Sign in, and an agent's on another server, say what to run instead of running it: the core keeps `run_gh_login` and `run_server_login` behind `desktop`. Left: with no task open, agents are asked in the newest project's folder, where React uses the composer's pick, now in `ui_base::Start`; `agent_availability` is read here and by the store at once; `acp_agents_changed` re-reads this machine whichever server said it, since `Part::event` isn't told; `gh_install` repeats `ui_prs::cli_fix_command`.
+Settings' Agents tab. **Done.** It also answers `ServerAgents`, the last step of installing Dray (`add-server`), whose dialog draws it inside `with_heading`. Its accounts, form fields and calls to a server are `ui-signin`'s. `machines` fills `State::machines`, which leaves the server picker empty until then, and `ui_signin::Machines`, and sends `set_bot_auto_merge` to the bot's own server: `state::set_auto_merge` asks `LOCAL`. GitHub's Sign in, and an agent's on another server, say what to run instead of running it: the core keeps `run_gh_login` and `run_server_login` behind `desktop`. Left: with no task open, agents are asked in the newest project's folder, where React uses the composer's pick, now in `ui_base::Start`; `agent_availability` is read here and by the store at once; `acp_agents_changed` re-reads this machine whichever server said it, since `Part::event` isn't told; `gh_install` repeats `ui_prs::cli_fix_command`.
 
 Files: `components/settings/AccountsSettings.tsx` `components/settings/AcpAgents.tsx` `components/settings/AddAgentMenu.tsx` `components/settings/BotAutoMerge.tsx`
 
@@ -1010,7 +1010,7 @@ Files: `components/settings/CloudSettings.tsx`
 
 `parts/cloud-bots` · needs `settings-rows` `cloud` `signin` · [cases](port/sandboxes.md) · 781 lines
 
-Settings' Dray Cloud tab: bots that live there. **Done**, on `app.cloud`, bar buying: Subscribe and Buy hours only say so until `machines` can start what they sell. `agents.rs` is a stand-in for `pickers`.
+Settings' Dray Cloud tab: bots that live there. **Done**, on `app.cloud`, bar buying: Subscribe and Buy hours only say so until `machines` can start what they sell.
 
 Left: Move still sends `export_bot` and `import_bot`, which the server refuses since #2503; React now moves a bot in steps it can recover from (`lib/botMove.ts`), and its Move is off while the bot works. `Cloud::move_bot` is the place for it, shared with `bots`. No test has a reply land after the page has closed.
 

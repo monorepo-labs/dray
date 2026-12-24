@@ -4,7 +4,7 @@ use rune::{KeyEvent, Tx};
 use ui_base::agents::picker_agents;
 use ui_base::dray_core::models::{Effort, Model};
 use ui_base::store::{Control, offers_fast};
-use ui_base::{App, Page, Shortcut, pressed, shortlist};
+use ui_base::{App, Page, Shortcut, Start, pressed, shortlist};
 
 use crate::binding::{Binding, For};
 use crate::updates;
@@ -17,7 +17,10 @@ pub fn first(key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
     if shell || !pressed(app, Shortcut::ModelNext, key, tx) {
         return false;
     }
-    let session = app.nav.session.clone().filter(|_| !app.nav.page.is_new());
+    let session = match app.nav.page.is_new() {
+        true => app.part::<Start>().and_then(Start::composer_key),
+        false => app.nav.session.clone(),
+    };
     app.typing_key(session.as_deref(), key, tx) || next_model(app, &For::Composer, tx)
 }
 

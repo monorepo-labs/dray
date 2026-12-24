@@ -9,7 +9,9 @@ use ui_base::dray_core::models::{Effort, ModelId};
 use ui_base::kit::{At, Input};
 use ui_base::rune::{Side, TextEdit};
 use ui_base::store::Load;
-use ui_base::{Action, App, ModelPick, Page, Part, Place, Reply, Value, fixture, json, shortlist, snapshot};
+use ui_base::{
+    Action, App, ModelPick, Page, Part, Place, Reply, Start, Value, draft_key, fixture, json, shortlist, snapshot,
+};
 
 use crate::binding::{For, read_start};
 use crate::updates::{self, AgentUpdate};
@@ -23,8 +25,8 @@ struct Heard {
     start: Option<ModelPick>,
     picked: usize,
     typed: TextEdit,
-    /// A menu is up over the composer, which takes its keys.
-    menu: bool,
+    /// The composer a menu is up over, which takes its keys.
+    menu: Option<Option<String>>,
 }
 
 impl Part for Around {
@@ -32,8 +34,9 @@ impl Part for Around {
         "around"
     }
 
-    fn typing_key(&self, _: Option<&str>, _: &KeyEvent, app: &mut App, _: &mut Tx) -> bool {
-        app.part::<Heard>().is_some_and(|h| h.menu)
+    fn typing_key(&self, of: Option<&str>, _: &KeyEvent, app: &mut App, _: &mut Tx) -> bool {
+        let menu = app.part::<Heard>().and_then(|h| h.menu.as_ref());
+        menu.is_some_and(|over| over.as_deref() == of)
     }
 
     fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
@@ -177,9 +180,13 @@ fn shift_tab_steps_through_the_shortlist_alone() {
     assert!(press(&mut app, &back_tab()));
     assert_eq!(on(&app).1, "opus", "it wraps, and never lands on one that isn't drawn");
     assert_eq!(app.part::<Heard>().unwrap().picked, 2);
-    app.part_mut::<Heard>().menu = true;
+    app.part_mut::<Heard>().menu = Some(None);
     assert!(press(&mut app, &back_tab()));
     assert_eq!(on(&app).1, "opus", "the `#` menu shares the chord, and has it first");
+    app.part_mut::<Start>().draft = Some("d1".into());
+    app.part_mut::<Heard>().menu = Some(Some(draft_key("d1")));
+    assert!(press(&mut app, &back_tab()));
+    assert_eq!(on(&app).1, "opus", "a draft's menu too");
 }
 
 fn focus(rt: &rune::Runtime<App>) -> Option<String> {
@@ -390,6 +397,16 @@ fn start(harness: Harness, model: &str) -> ModelPick {
 }
 
 #[test]
+fn a_late_read_of_a_start_box_is_of_the_agent_it_is_on() {
+    let (mut app, asked) = app(None, usual);
+    read_start(&mut app, Fx);
+    read_start(&mut app, ClaudeCode);
+    For::Start(start(Fx, "gateway/one")).reload(&mut app);
+    let last = calls(&asked, "list_models").pop();
+    assert_eq!(last, Some(json!({ "harness": "claude_code" })));
+}
+
+#[test]
 fn a_start_box_takes_the_model_last_used_with_an_agent() {
     let (mut app, asked) = app(None, usual);
     app.prefs.set(
@@ -559,6 +576,5 @@ fn an_agent_with_one_stance_has_no_stance_picker() {
     let (mut app, _) = app(None, usual);
     assert!(app.draw(Place::ComposerStance(None)).is_some());
     app.chats(|store| store.set_harness(Pi));
-    let few = app.store.stances(Pi, "local").len() < 2;
-    assert_eq!(app.draw(Place::ComposerStance(None)).is_none(), few);
+    assert!(app.draw(Place::ComposerStance(None)).is_none());
 }

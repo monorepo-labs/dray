@@ -555,10 +555,10 @@ impl Store {
         }
     }
 
-    /// The new task's pick, as near as an agent that lists `list` on `server` can
-    /// run it. For a start on a server the composer isn't aimed at.
-    pub fn pick_on(&self, server: &str, list: &[Model]) -> Pick {
-        let controls = &self.controls;
+    /// `controls` as near as an agent that lists `list` on `server` can run
+    /// them. For a start on a server the composer isn't aimed at; the caller's
+    /// copy, since the composer may move on while the list is read.
+    pub fn pick_on(&self, controls: &Controls, server: &str, list: &[Model]) -> Pick {
         let model = self.listed(list, controls.model.clone(), controls.harness, server);
         let row = list.iter().find(|m| m.id == model);
         let level = controls.efforts.get(model.as_str()).copied();
@@ -1022,7 +1022,7 @@ mod tests {
         store.set_model(ModelId::new("opus"), Some(Effort::Low));
         store.set_fast(true);
         let on = |store: &Store, list: &[Model]| {
-            let pick = store.pick_on("vps", list);
+            let pick = store.pick_on(&store.controls, "vps", list);
             (pick.model.to_string(), pick.effort, pick.fast)
         };
         let all = ["low", "high"];
@@ -1045,12 +1045,12 @@ mod tests {
         store.controls.model = ModelId::new("fable");
         let here = served("codex", &["sol"]);
         assert_eq!(
-            store.pick_on(LOCAL, &here).model.as_str(),
+            store.pick_on(&store.controls, LOCAL, &here).model.as_str(),
             "fable",
             "another provider's"
         );
         assert!(
-            store.pick_on("vps", &here).model.is_unset(),
+            store.pick_on(&store.controls, "vps", &here).model.is_unset(),
             "which these say nothing of there"
         );
     }

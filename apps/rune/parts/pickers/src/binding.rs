@@ -84,18 +84,22 @@ impl For {
     pub fn refresh(&self, app: &mut App) {
         match self {
             For::Start(pick) => {
-                let harness = pick.harness;
+                let of = For::Start(pick.clone());
                 app.part_mut::<State>().start.loading = true;
-                app.call("refresh_models", json!({}), move |app, _, _| read_start(app, harness));
+                app.call("refresh_models", json!({}), move |app, _, _| of.reload(app));
             }
             _ => app.chats(|store| store.refresh_models()),
         }
     }
 
-    /// Reads the models again as the server has them.
+    /// Reads the models again as the server has them, of the agent the box is on
+    /// by then: a slow answer can come after it moved.
     pub fn reload(&self, app: &mut App) {
         match self {
-            For::Start(pick) => read_start(app, pick.harness),
+            For::Start(pick) => {
+                let now = app.part_mut::<State>().start.harness;
+                read_start(app, now.unwrap_or(pick.harness));
+            }
             _ => app.chats(|store| store.load_models()),
         }
     }

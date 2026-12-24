@@ -332,6 +332,27 @@ fn a_model_newer_than_the_list_held_is_kept() {
     assert_eq!(model(&window).as_deref(), Some("newer"));
 }
 
+#[test]
+fn a_model_found_by_the_pickers_own_refresh_can_be_picked() {
+    let (mut window, server) = launch("linear");
+    window.update(|app, _| compose(app, &issue("DRA-168")));
+    window.frame(0.0);
+    let reads = server.times("list_models");
+    server.refuse("list_models");
+    window.update(|app, _| {
+        let on = crate::start::start(app).composer.picks.clone().unwrap().on;
+        let model = ui_base::dray_core::models::ModelId::new("newer");
+        crate::start::pick_model(app, ui_base::ModelPick { model, ..on });
+    });
+    window.frame(0.0);
+    assert_eq!(
+        server.times("list_models"),
+        reads + 1,
+        "read again, never judged by the old list"
+    );
+    assert_eq!(composed(&window).on.model.as_str(), "newer");
+}
+
 fn composed(window: &Runtime<App>) -> ui_base::new_task::TaskPicks {
     crate::start::start(&window.state).composer.picks.clone().unwrap()
 }

@@ -16,11 +16,12 @@ pub fn usable_pick(
     tx: &mut Tx,
     then: impl FnOnce(&mut App, ModelPick, &mut Tx) + Send + 'static,
 ) {
-    let args = json!({ "harness": app.store.controls.harness });
+    let controls = app.store.controls.clone();
+    let args = json!({ "harness": controls.harness });
     let at = if server == CLOUD { LOCAL } else { server }.to_string();
     call(app, &at.clone(), "list_models", args, tx, move |app, reply, tx| {
         // One that will not say leaves the pick standing.
-        let pick = app.store.pick_on(&at, &models_of(reply.ok()));
+        let pick = app.store.pick_on(&controls, &at, &models_of(reply.ok()));
         let on = ModelPick {
             harness: pick.harness,
             model: pick.model,

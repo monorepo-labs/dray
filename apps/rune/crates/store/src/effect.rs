@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use dray_core::attachments::Attachment;
 use dray_core::events::ReplyRef;
+use dray_core::harness::Harness;
 use serde_json::{Value, json};
 
 use crate::Store;
@@ -56,7 +57,11 @@ pub enum Effect {
 pub enum Errand {
     /// Make a machine of its own for a task of this project. Answered with
     /// [`Ran::Placed`].
-    Place { project: String, prompt: Prompt },
+    Place {
+        project: String,
+        harness: Harness,
+        prompt: Prompt,
+    },
     /// Hear whether the machine can reach a repository it is to clone.
     Reach { pick: String, prompt: Prompt },
     /// Wake the session's machine and hand it the prompt's files. Answered with
