@@ -42,7 +42,7 @@ async function open() {
   if (!arg) throw new Error("name the app's binary");
   const binary = fs.realpathSync(arg);
   if (binary.includes(".app/")) throw new Error("not an installed app: it would take over this Mac's own Dray server");
-  if (path.basename(binary) !== "dray-rune" && fs.readFileSync(binary).includes(REAL_JOB)) {
+  if (fs.readFileSync(binary).includes(REAL_JOB)) {
     throw new Error(`this build names ${REAL_JOB}, and would stop this Mac's own Dray server: build it as bench/README.md says`);
   }
   if (!fs.existsSync(path.join(root, "data", "serve-port"))) throw new Error("start the load first: bench/load.mjs start");

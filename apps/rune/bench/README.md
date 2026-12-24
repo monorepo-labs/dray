@@ -5,6 +5,7 @@ The same load, the same window, the same clicks, timed from outside. A server of
 ## Linux (X11)
 
 ```bash
+node bench/unhook.mjs                                              # and again for main's worktree
 cc -O2 -o ~/.dray-bench/xbench bench/xbench.c -lX11 -lXdamage -lXfixes -lXext -lXtst
 cargo build --release --workspace                                  # this app
 (cd <a worktree of main>/apps/desktop && pnpm tauri build --no-bundle)   # the React app
@@ -56,22 +57,20 @@ Both fetch their Chromium the first time they run on a home, so open each once a
 
 ## Mac
 
-**Never point an installed Dray.app at the bench home.** A release build keeps its server in launchd under one name for the whole Mac, so it would unload the real one and end every session on it. The build below has that taken out, and `mac.mjs` refuses one that has not.
+**Never point an installed Dray.app at the bench home.** A release build of either app keeps its server in launchd under one name for the whole Mac, so it would unload the real one and end every session on it. [`unhook.mjs`](unhook.mjs) takes that out of a checkout, and `mac.mjs` refuses a build that still has it. Never commit what it changes.
 
 Needs Node 22+, Rust, pnpm and Xcode's command line tools. From the repo's root, on this branch:
 
 ```bash
-# 1. This app
-(cd apps/rune && cargo build --release --workspace)
-
-# 2. The React app, from main, in a worktree of its own
+# 1. The React app, from main, in a worktree of its own
 git fetch origin main && git worktree add --detach ../dray-react origin/main
-cd ../dray-react && pnpm install
-sed -i '' -e 's/crate::is_dev() || cfg!(not(target_os = "macos"))/true/' \
-          -e 's/"com.yogesh.dray.server"/"com.yogesh.dray.bench.server"/' apps/desktop/src-tauri/src/launchd.rs
-git diff --stat                      # launchd.rs, 2 lines. Anything else: stop
-(cd apps/desktop && pnpm tauri build --no-bundle --config '{"identifier":"com.yogesh.dray.bench"}')
-cd -
+node apps/rune/bench/unhook.mjs ../dray-react
+(cd ../dray-react && pnpm install && cd apps/desktop &&
+  pnpm tauri build --no-bundle --config '{"identifier":"com.yogesh.dray.bench"}')
+
+# 2. This app
+node apps/rune/bench/unhook.mjs
+(cd apps/rune && cargo build --release --workspace)
 
 # 3. The load: 80 tasks at work, on a home of its own
 cd apps/rune
@@ -80,8 +79,6 @@ RUNE=target/release/dray-rune
 node bench/load.mjs start --server $REACT --busy 80
 node bench/load.mjs rate             # about 440 events a second. Write it down
 ```
-
-The first line makes the app's server its own child, as it is on Linux; the load's server is already up, so none starts.
 
 Plug the Mac in, run `caffeinate -d` in another terminal, quit Safari and whatever else is busy, and wait for `uptime` below 2. Then for `$REACT`, and again for `$RUNE`, three times each and turn about:
 
@@ -96,7 +93,7 @@ node bench/mac.mjs cost minimised
 node bench/mac.mjs close
 ```
 
-Then, once each, with the bot's chat open and in front, `node bench/mac.mjs soak` (15 minutes). For idle: `node bench/load.mjs stop`, then `start` without `--busy`, open "Open task 1" and `cost idle`. Finish with `node bench/load.mjs stop` and `git worktree remove --force ../dray-react`.
+Then, once each, with the bot's chat open and in front, `node bench/mac.mjs soak` (15 minutes). For idle: `node bench/load.mjs stop`, then `start` without `--busy`, open "Open task 1" and `cost idle`. Finish with `node bench/load.mjs stop`, `git worktree remove --force ../dray-react` and a `git checkout` of the files `unhook.mjs` named.
 
 - `cpu` is % of one core and `mb` is what Activity Monitor shows, over the app and, for React, its WebKit processes, which `open` picks out as the ones that came up with it. Drawing also costs `WindowServer`, which neither number holds.
 - Memory here is `phys_footprint`, not Linux's PSS: compare the two apps on one machine, never one app across two.
