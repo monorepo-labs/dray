@@ -874,7 +874,7 @@ A bot's chat, as a messenger: bubbles over every session the chat has been held 
 
 What a message can carry is `ui-talk`'s, for `transcript` to share: `said` (the reader's bubble), `queued`, `reply_beside`, `reply_quote`, `reply_strip`, `react_button`, `reaction_badge`, `party_chip`, `swipe_reply` and `lit`. Call `ask_commands` as a chat comes on screen, and `fold_all` when it is left and come back to.
 
-For `bot-waiting`: draw `Place::ChatFoot(session)`, and act `Action::LightTask(task)` to jump to the bot's reply about it.
+For `bot-waiting`: draw `Place::Waiting(session)`, and act `Action::LightTask(task)` to jump to the bot's reply about it.
 
 Left:
 

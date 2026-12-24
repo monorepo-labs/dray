@@ -224,8 +224,9 @@ pub enum Place<'a> {
     AgentUpdate,
     /// The assistants connected to the account, last on Settings' servers tab.
     Assistants,
-    /// "Waiting on you" at the foot of a session's chat: what it needs the reader for.
-    ChatFoot(&'a str),
+    /// "Waiting on you", at the foot of a session's transcript: after a bot
+    /// chat's waiting prompts, and before the open cards of either.
+    Waiting(&'a str),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),

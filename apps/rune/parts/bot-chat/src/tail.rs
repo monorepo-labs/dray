@@ -137,7 +137,7 @@ pub fn draw(app: &App, id: &str, tail: &Tail, column: f32, root: &Root) -> Optio
         }
         Tail::Doing => Some(orb(OrbState::Working, &doing(chat))),
         Tail::Queued => ui_talk::queued(app, id, column, Some(root)),
-        Tail::Foot => app.draw(Place::ChatFoot(id)),
+        Tail::Foot => app.draw(Place::Waiting(id)),
         Tail::Ask(asked, i) => app.draw(Place::Ask(asked.asks.get(*i)?)),
         Tail::Tasks => Some(tasks(app, app.store.tasks.get(id)?.len())),
         Tail::Compacting => Some(orb(OrbState::Compacting, "Compacting context")),
