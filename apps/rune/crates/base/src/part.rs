@@ -200,6 +200,8 @@ pub enum Place<'a> {
     StartModel(&'a ModelPick),
     /// A bot's subagents and background tasks, under its task list.
     BotRuns(&'a str),
+    /// The assistants connected to the account, last on Settings' servers tab.
+    Assistants,
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
