@@ -860,9 +860,11 @@ Files: `components/SplitView.tsx` `components/SplitPanes.tsx` `lib/splitPanes.ts
 
 `parts/handoff` · needs `composer` `prs` · [cases](port/handoff.md) · 749 lines
 
-The row of next steps above the composer, and its settings.
+The row of next steps above the composer, and its settings. **Done.**
 
-From `settings`: answer `Place::SettingsTab("composer")`; it draws under Composer's own rows.
+- `actions` is the rules and the stored row (`ade.handoff`), `status` when git is asked, `row` and `settings` the two drawings.
+- `ui_prs::work_status` holds git's answer about a checkout, read here for the session on screen. `pr-panel` still makes a read of its own, and has its own copy of the bot-or-scratch rule in `status::no_repo`: both belong in `ui_prs` once it moves over.
+- Untested: a pointer that crosses the shut row in under 150ms, and the row shutting when its focused button goes.
 
 Files: `components/composer/HandoffRow.tsx` `components/composer/handoffIcons.ts` `components/settings/HandoffSettings.tsx` `hooks/useHandoffConfig.ts` `hooks/useWorkStatus.ts` `lib/handoff.ts`
 
@@ -874,12 +876,13 @@ A bot's chat, as a messenger: bubbles over every session the chat has been held 
 
 What a message can carry is `ui-talk`'s, for `transcript` to share: `said` (the reader's bubble), `queued`, `reply_beside`, `reply_quote`, `reply_strip`, `react_button`, `reaction_badge`, `party_chip`, `swipe_reply` and `lit`. Call `ask_commands` as a chat comes on screen, and `fold_all` when it is left and come back to.
 
-For `bot-waiting`: draw `Place::Waiting(session)`, and act `Action::LightTask(task)` to jump to the bot's reply about it.
+It draws `Place::Waiting` after the waiting prompts. `Action::LightTask(task)` jumps to the bot's reply about a task.
 
 Left:
 
 - `turn-rows` and `transcript`: use `ui-talk` in a task's chat, for replies, quotes, tags and pictures. The two scrollers are nearly one, and could be.
 - `bot-cards`: a merge card counts the reader's messages in its own session alone, so one from before an agent switch doesn't fold by itself.
+- `bot-waiting`: `ui_talk::swipe_reply` for its card's rows.
 - `secrets`: its chip in `bits.rs` can be `ui_talk::party_chip`.
 - `tools`: `streaming.rs` is a copy of `ui_turns::streaming`.
 - `mentions`, `composer` and `ui-talk` each read `list_slash_commands` for themselves. One list would do.
@@ -893,7 +896,13 @@ Files: `components/chat/BotTranscript.tsx` `components/chat/BotWelcome.tsx` `com
 
 `parts/bot-waiting` · needs `composer` `faces` · [cases](port/bot-chat.md) · 1,107 lines
 
-"Waiting on you" above a bot's composer: questions, stalled tasks, subtasks.
+"Waiting on you" above a bot's composer: questions, stalled tasks, subtasks. With it what each bot is told of its stalled tasks, and the notice that they wait. **Done**, for one server.
+
+From `transcript` or `bot-chat`: draw `Place::Waiting` at the foot of a transcript, after a bot chat's waiting prompts and before a task chat's open cards. Nothing shows the card until then; `subtasks` and the notices need nothing.
+
+Waiting on others: `bot-chat` has the swipe that replies (`useSwipeReply`), for the card's rows to share from a crate; `machines` brings what is held for one that is down (`server_card` takes it) and `store.offline`.
+
+`App::settle_merged` is what follows a merge, for every Merge that settles its task: it asks before unsaved work goes with the worktree. `bot-tasks` and `bot-cards` still delete the tree without asking and should call it. `attach-project` holds one such question, so of two merges close together only the second is asked about.
 
 Files: `components/chat/BotReply.tsx` `components/chat/Subtasks.tsx` `components/chat/StalledTasks.tsx` `hooks/useStalledTasks.ts` `lib/stalled.ts` `lib/serverStalls.ts`
 

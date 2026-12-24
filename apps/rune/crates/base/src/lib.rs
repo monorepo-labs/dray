@@ -30,6 +30,7 @@ mod reply;
 mod report;
 pub mod resize;
 mod runs;
+mod settle_merged;
 pub mod shortlist;
 pub mod sign_in;
 pub mod snapshot;

@@ -25,7 +25,7 @@ mod tree;
 use std::cell::{Cell, RefCell};
 use std::hash::{Hash, Hasher};
 
-use rune::{El, TextStyle, Tx, memo};
+use rune::{Color, El, TextStyle, Tx, memo};
 use ui_base::App;
 use ui_theme::{Theme, shell, type_};
 
@@ -45,6 +45,7 @@ pub struct Markdown {
     streaming: bool,
     paths: Paths,
     font: TextStyle,
+    color: Option<Color>,
     width: f32,
     hugs: bool,
     whose: Whose,
@@ -59,6 +60,7 @@ impl Markdown {
             streaming: false,
             paths: Paths::Off,
             font: type_::CHAT,
+            color: None,
             width: shell::COLUMN,
             hugs: false,
             whose: Whose::default(),
@@ -107,6 +109,12 @@ impl Markdown {
         self
     }
 
+    /// Its words' colour, the look's foreground unless said.
+    pub fn ink(mut self, color: Color) -> Self {
+        self.color = Some(color);
+        self
+    }
+
     /// The most room a picture in a line may take, the chat's column unless said.
     pub fn width(mut self, width: f32) -> Self {
         self.width = width;
@@ -139,6 +147,7 @@ impl Markdown {
                 key: &self.key,
                 paths: self.paths,
                 font: self.font,
+                color: self.color.unwrap_or(look.c.foreground),
                 streaming: self.streaming,
                 whose: self.whose.clone(),
                 place: Cell::new(render::Place {
@@ -183,6 +192,9 @@ impl Markdown {
             self.font.line_height.to_bits(),
             self.width.to_bits(),
         )
+            .hash(&mut hash);
+        self.color
+            .map(|c| [c.r, c.g, c.b, c.a].map(f32::to_bits))
             .hash(&mut hash);
         (&self.whose.session, &self.whose.cwd, self.whose.local).hash(&mut hash);
         self.whose.open.is_some().hash(&mut hash);

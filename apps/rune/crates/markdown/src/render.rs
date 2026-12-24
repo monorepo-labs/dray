@@ -69,6 +69,7 @@ pub struct Draw<'a> {
     pub key: &'a str,
     pub paths: Paths,
     pub font: TextStyle,
+    pub color: Color,
     pub streaming: bool,
     pub whose: Whose,
     /// Tables, folds and fences met so far, which names each.
@@ -215,7 +216,7 @@ impl<'a> Draw<'a> {
     /// The whole message, its first and last margins dropped. With `hug` it
     /// takes only what its widest line asks for, up to that.
     pub fn root(&self, nodes: &[Node], hug: Option<f32>) -> El {
-        let ink = Ink::new(self.font, self.look.c.foreground);
+        let ink = Ink::new(self.font, self.color);
         let stack = stack(self.flow(nodes, ink, In::Root, Copying::Paragraph));
         // Here and not where each is drawn: one that fails gives its place back
         // to the words round it, and must go on being watched.

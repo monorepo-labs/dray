@@ -13,7 +13,13 @@ const MARK: &str = "M44.844 51.2a4.8 4.8 0 0 1 9.328 1.6c0 3.2 -4.8 4.8 -4.8 4.8
 pub fn question_glyph(look: &Look, size: f32) -> El {
     let shape = Shape::new()
         .fill_path(&Path::from_svg(FACE), fade(look.c.foreground, 0.8))
-        .stroke_path(&Path::from_svg(MARK), 4.4, LineCap::Round, look.c.background)
+        // A stroke is in points, whatever the view box.
+        .stroke_path(
+            &Path::from_svg(MARK),
+            4.4 * size / 100.0,
+            LineCap::Round,
+            look.c.background,
+        )
         .view_box(100.0, 100.0);
     canvas(shape).size(size, size).a11y_hidden()
 }
