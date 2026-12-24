@@ -109,9 +109,9 @@ for about 6% more bytes.
 `agent_event`s whose payload is a `delta`, most of what a running turn puts on
 the wire (11 KB/s a writing task). The committed event carries the same text, so
 a client that draws none misses nothing. The phones, Dray Island and a server
-calling another say it; the desktop, the browser and the GPUI app draw them and
-don't. A hello without the field gets them, a server from before it ignores it,
-and a relay passes it on.
+calling another say it; the desktop and the browser draw them and don't. A
+hello without the field gets them, a server from before it ignores it, and a
+relay passes it on.
 
 **The version is checked before anything else in the first frame**, and the
 refusal names which side is behind — `update the Dray app` or
@@ -149,6 +149,16 @@ three routes back:
 
 Deltas are dropped, being previews; a reconnect retires any half-drawn one. The
 socket retries every second while anything listens.
+
+**A send whose reply was lost is looked for before it goes again** (#2494,
+[lostSends.ts](src/lib/lostSends.ts), the iPhone's rule in `Store.swift`). The
+request may have landed with only its answer gone, so the same words sent again
+ask that server first. A message counts as landed where the queue or the log
+holds it past what was held when it went out; a start, where its session's log
+holds a prompt, since the row is written before the agent starts. A start with
+no row yet goes again under its first id, and the server answers a second start
+of one id with the first's session. A refusal is an answer, and is never looked
+for.
 
 ## Files
 

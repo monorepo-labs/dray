@@ -23,7 +23,8 @@ val wireJson = Json {
     isLenient = true
 }
 
-class DrayError(message: String) : Exception(message)
+/** `answered` where the server itself refused: any other failure leaves it unsaid whether the call was carried out. */
+class DrayError(message: String, val answered: Boolean = false) : Exception(message)
 
 operator fun JsonElement?.get(key: String): JsonElement? = (this as? JsonObject)?.get(key)?.takeUnless { it is JsonNull }
 

@@ -59,6 +59,12 @@ async fn call(key: &str, method: Method, path: &str, body: Option<Value>, wait: 
     sandbox::http(WHO, method, &format!("{}{path}", api_base()), &[("X-API-Key", key)], body.as_ref(), wait).await
 }
 
+/// A POST E2B does once however often it is asked with one `once`.
+async fn post_once(key: &str, once: &str, path: &str, body: Value) -> Result<Value, Refusal> {
+    let headers = [("X-API-Key", key), ("Idempotency-Key", once)];
+    sandbox::http(WHO, Method::POST, &format!("{}{path}", api_base()), &headers, Some(&body), Duration::from_secs(150)).await
+}
+
 fn spec(size: &str) -> Result<(u32, u32), Refusal> {
     SIZES
         .iter()
@@ -87,7 +93,7 @@ pub async fn allowed_sizes(_key: &str) -> Vec<&'static str> {
 
 /// Paused on timeout rather than killed, its public URL open to whoever has
 /// it, which dray-serve's own token guards. Files are written once it runs.
-pub async fn create(key: &str, from: Source<'_>, _name: &str, size: &str, _files: &[(&str, &str)]) -> Result<String, Refusal> {
+pub async fn create(key: &str, once: &str, from: Source<'_>, _name: &str, size: &str, _files: &[(&str, &str)]) -> Result<String, Refusal> {
     let (cpu, memory) = spec(size)?;
     let template = match from {
         Source::Image(t) | Source::Snapshot(t) => t,
@@ -104,14 +110,15 @@ pub async fn create(key: &str, from: Source<'_>, _name: &str, size: &str, _files
     if template == STOCK {
         stock_template(key).await?;
     }
-    let answer = match call(key, Method::POST, "/v2/sandboxes", Some(body.clone()), Duration::from_secs(150)).await {
+    let answer = match post_once(key, once, "/v2/sandboxes", body.clone()).await {
         // A team without resizable templates takes the template's own size
         // alone (measured 2026-12-11: "Resizable templates are not enabled").
         Err(e) if e.said.contains("Resizable templates") => {
             let fields = body.as_object_mut().expect("an object");
             fields.remove("cpuCount");
             fields.remove("memoryMB");
-            call(key, Method::POST, "/v2/sandboxes", Some(body), Duration::from_secs(150)).await?
+            // Another body, so another key: E2B refuses one key for two.
+            post_once(key, &format!("{once}-own-size"), "/v2/sandboxes", body).await?
         }
         answer => answer?,
     };
@@ -313,12 +320,12 @@ pub async fn put_file(key: &str, id: &str, path: &str, text: &str) -> Result<Ran
 
 /// A paused sandbox can't be forked (409), so one is woken for it and paused
 /// again. A fork keeps its source's size.
-pub async fn fork(key: &str, source: &str, _size: &str) -> Result<String, Refusal> {
+pub async fn fork(key: &str, once: &str, source: &str, _size: &str) -> Result<String, Refusal> {
     let paused = get(key, source).await?.stopped();
     if paused {
         resume(key, source).await?;
     }
-    let forked = call(key, Method::POST, &format!("/sandboxes/{source}/fork"), Some(json!({ "timeout": AWAKE_TTL })), Duration::from_secs(150)).await;
+    let forked = post_once(key, once, &format!("/sandboxes/{source}/fork"), json!({ "timeout": AWAKE_TTL })).await;
     if paused {
         let _ = stop(key, source).await;
     }

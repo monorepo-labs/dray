@@ -90,7 +90,7 @@ impl World {
             .map(|(id, name, org)| json!({ "id": id, "name": name, "org": org, "seenAt": null, "permit": format!("permit-{id}") }))
             .collect();
         let session = serde_json::from_value(json!({ "access": access, "servers": servers, "permitFor": 60 })).unwrap();
-        Everywhere { session: Arc::new(session), lines: &self.lines, found: &self.found, health: &self.health, site: "https://site" }
+        Everywhere { session: Arc::new(session), lines: &self.lines, found: &self.found, health: &self.health, site: "https://site", on: Default::default() }
     }
 }
 

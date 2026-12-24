@@ -600,7 +600,9 @@ private struct RowMenu: View {
         // Two because they differ in where the copy runs, not what it copies.
         // Off mid-turn: the copy would inherit half a turn, and the server refuses it too.
         Menu {
-            Button("Fork in new worktree") { fork(worktree: true) }
+            if Picks.forksIntoWorktree(item.harness) {
+                Button("Fork in new worktree") { fork(worktree: true) }
+            }
             Button("Fork here") { fork(worktree: false) }
         } label: { Label("Fork", systemImage: "arrow.triangle.branch") }
             .disabled(item.busy)

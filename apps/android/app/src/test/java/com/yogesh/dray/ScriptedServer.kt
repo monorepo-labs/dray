@@ -109,6 +109,7 @@ class ScriptedServer : Closeable {
     }
 
     fun answer(call: Call, ok: Any?) = send(jsonOf("id" to call.id, "ok" to ok))
+    fun refuse(call: Call, why: String) = send(jsonOf("id" to call.id, "err" to why))
     fun event(name: String, payload: JsonObject) = send(jsonOf("event" to name, "payload" to payload))
 
     /** The link goes, with nothing said. */

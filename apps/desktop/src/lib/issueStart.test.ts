@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { issuePrompt, issueRepo, projectForIssue, tasksForIssue } from "@/lib/issueStart";
+import { issuePrompt, issueRemote, issueRepo, issueSlug, projectForIssue, tasksForIssue } from "@/lib/issueStart";
 import type { Project, SessionIndexItem } from "@/types/events";
 
-const gh = { tracker: "github" as const, identifier: "Acme/App#12" };
+const gh = { tracker: "github" as const, identifier: "Acme/App#12", url: "https://github.com/Acme/App/issues/12" };
 const project = (path: string, remote?: string, lastSelected = ""): Project => ({
   path,
   name: path.split("/").pop() ?? path,
@@ -25,7 +25,29 @@ describe("issueRepo", () => {
   });
 });
 
+describe("issueSlug", () => {
+  const gl = (identifier: string, url: string) => ({ tracker: "gitlab" as const, identifier, url });
+  it("names a GitHub repo as gh does", () => {
+    expect([issueSlug(gh), issueRemote(gh)]).toEqual(["Acme/App", "github.com/acme/app"]);
+  });
+  it("names a GitLab project by its address, host and nested groups kept", () => {
+    const nested = gl("Acme/platform/app#5", "https://gitlab.com/Acme/platform/app/-/issues/5");
+    expect([issueSlug(nested), issueRemote(nested)]).toEqual(["gitlab:gitlab.com/Acme/platform/app", "gitlab.com/acme/platform/app"]);
+    const own = gl("git.corp:8443/g/p#5", "https://Git.Corp:8443/g/p/-/work_items/5");
+    expect([issueSlug(own), issueRemote(own)]).toEqual(["gitlab:git.corp:8443/g/p", "git.corp/g/p"]);
+  });
+  it("names none for Linear, or a GitLab ref saved with no address", () => {
+    const linear = { tracker: "linear" as const, identifier: "DRA-53", url: "https://linear.app/x/issue/DRA-53" };
+    expect([issueSlug(linear), issueRemote(linear), issueSlug(gl("a/b/c#5", ""))]).toEqual([null, null, null]);
+  });
+});
+
 describe("projectForIssue", () => {
+  it("finds a GitLab issue's checkout", () => {
+    const hit = project("/code/app", "gitlab.com/acme/app");
+    const issue = { tracker: "gitlab" as const, identifier: "gitlab.com/Acme/App#5", url: "https://gitlab.com/Acme/App/-/issues/5" };
+    expect(projectForIssue([project("/code/web", "github.com/acme/app"), hit], issue)).toBe(hit);
+  });
   it("matches the remote, case aside", () => {
     const hit = project("/code/app", "github.com/acme/app");
     expect(projectForIssue([project("/code/web", "github.com/acme/web"), hit], gh)).toBe(hit);
@@ -43,7 +65,7 @@ describe("projectForIssue", () => {
   it("finds nothing for an unattached repo or a Linear issue", () => {
     const list = [project("/code/web", "github.com/acme/web"), project("/code/none")];
     expect(projectForIssue(list, gh)).toBeUndefined();
-    expect(projectForIssue(list, { tracker: "linear", identifier: "DRA-1" })).toBeUndefined();
+    expect(projectForIssue(list, { tracker: "linear", identifier: "DRA-1", url: "" })).toBeUndefined();
   });
 });
 

@@ -57,6 +57,7 @@ phone reads and drives it over the same WebSocket the desktop uses
   no card for them. A closed card's line leads the turn its answer opens, and
   that turn's prompt (Dray's own, carrying the path) draws no bubble.
   Settings › Vault lists, adds, replaces and deletes saved ones per machine.
+  A passphrase vault's fields and the Unlock vault card are `VaultUnlock.swift` (#2284).
 - **Reactions in a bot's chat** (#1416), never a task's: a long press on the
   bot's message opens the seven emoji and nothing else, so its words cannot be
   copied there while the chat is open (`react_to_message`). The pick is a badge

@@ -11,6 +11,12 @@ export function isAcpHarness(harness: Harness): harness is AcpHarness {
   return harness.startsWith("acp:");
 }
 
+/// Whether a fork can run in a new worktree. OpenCode and added agents keep a
+/// conversation in the folder it started in, so `SessionManager::fork` refuses.
+export function forksIntoWorktree(harness: Harness): boolean {
+  return harness !== "opencode" && !isAcpHarness(harness);
+}
+
 type Known = AcpInfo & { label: string };
 
 /// What each server said about its added agents. Kept per server: ids are

@@ -22,6 +22,8 @@ struct AskCard: View {
             } else if !group.isEmpty {
                 SecretAsk(key: key, request: r, asker: asker).id(event.id).transition(.opacity)
             }
+        } else if case .vaultUnlockRequested(let r) = event.payload {
+            VaultUnlockAsk(key: key, request: r).id(event.id).transition(.opacity)
         } else {
             ask
         }

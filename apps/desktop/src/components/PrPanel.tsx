@@ -35,6 +35,7 @@ import type { PrDetailRead } from "@/hooks/usePrDetail";
 import type { usePullRequest, PrActing, PrAction } from "@/hooks/usePullRequest";
 import { relativeTime } from "@/lib/format";
 import { TERMINAL_OPENER } from "@/lib/openWith";
+import { openPage } from "@/lib/openPage";
 import { IS_LINUX, IS_WINDOWS } from "@/lib/platform";
 import { remoteServers } from "@/lib/servers";
 import {
@@ -42,8 +43,10 @@ import {
   cliMissing,
   cliOsOf,
   defaultMergeMethod,
+  GH_LINUX_PAGE,
   firstLine,
   mergeReadiness,
+  mergeRequestProject,
   stripBotMarkers,
   summarizeChecks,
   threadLabel,
@@ -96,7 +99,7 @@ export const TONE_TEXT: Record<Tone, string> = {
 const UNAVAILABLE: Record<PrUnavailable["kind"], string> = {
   no_cli: "GitHub CLI (gh) is not installed.",
   not_authenticated: "GitHub CLI is not logged in. Run `gh auth login` to see pull requests here.",
-  no_remote: "This directory has no GitHub remote.",
+  no_remote: "This directory has no GitHub or GitLab remote.",
   no_glab: "GitLab CLI (glab) is not installed.",
   glab_not_authenticated: "GitLab CLI is not logged in. Run `glab auth login` to see merge requests here.",
   other: "",
@@ -285,19 +288,27 @@ export function MissingCli({
           below: it acts on this string and nothing else, where the row under
           it is about where to put it. `pr-1` against `pl-2` — the button
           carries its own padding on the side the text doesn't. */}
-      <div className="flex items-center gap-1 rounded-md border border-border py-1 pr-1 pl-2 dark:border-input">
-        <code className="font-mono text-code text-foreground">{command}</code>
-        <button
-          type="button"
-          aria-label={`Copy ${command}`}
-          onClick={() => void copy(command)}
-          className="flex size-6 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
-        >
-          {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-        </button>
-      </div>
+      {command && (
+        <div className="flex items-center gap-1 rounded-md border border-border py-1 pr-1 pl-2 dark:border-input">
+          <code className="font-mono text-code text-foreground">{command}</code>
+          <button
+            type="button"
+            aria-label={`Copy ${command}`}
+            onClick={() => void copy(command)}
+            className="flex size-6 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors outline-none hover:bg-sidebar-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+          >
+            {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+          </button>
+        </div>
+      )}
 
       <div className="flex items-center gap-1.5">
+        {!command && (
+          <Button variant="ghost" size="sm" className="h-6" onClick={() => openPage(GH_LINUX_PAGE)}>
+            <ExternalLink className="size-3.5" />
+            Guide
+          </Button>
+        )}
         {/* Opens a terminal and nothing else — see [TERMINAL_OPENER]. Draws
             nothing where no terminal was detected, which on a mac cannot
             happen. */}
@@ -347,6 +358,7 @@ function PrRow({
   const [collapsed, setCollapsed] = useState(!defaultOpen);
   const open = !collapsible || !collapsed;
   const checks = summarizeChecks(pr.checks);
+  const openLabel = `Open on ${mergeRequestProject(pr.url) ? "GitLab" : "GitHub"}`;
 
   const toggle = () => setCollapsed((prev) => !prev);
 
@@ -402,8 +414,8 @@ function PrRow({
           variant="ghost"
           size="icon-xs"
           className="-mr-1 shrink-0 text-muted-foreground/60 hover:text-muted-foreground"
-          aria-label="Open on GitHub"
-          title="Open on GitHub"
+          aria-label={openLabel}
+          title={openLabel}
           onClick={(e) => {
             // The row toggles on click, and this sits inside it.
             e.stopPropagation();

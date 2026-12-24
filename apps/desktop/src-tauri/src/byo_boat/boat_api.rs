@@ -33,6 +33,11 @@ fn api_base() -> String {
 
 /// One Boat call.
 async fn call(key: &str, method: Method, path: &str, body: Option<Value>, wait: Duration) -> Result<Value, Refusal> {
+    call_once(key, None, method, path, body, wait).await
+}
+
+/// [`call`], which Boat does once however often it is asked with one `once`.
+async fn call_once(key: &str, once: Option<&str>, method: Method, path: &str, body: Option<Value>, wait: Duration) -> Result<Value, Refusal> {
     let auth = format!("Bearer {key}");
     // Boat refuses a delete whose confirm header does not name the sandbox.
     let id = path.rsplit('/').next().unwrap_or_default().to_string();
@@ -40,6 +45,7 @@ async fn call(key: &str, method: Method, path: &str, body: Option<Value>, wait: 
     if method == Method::DELETE {
         headers.push(("X-Ascii-Confirm-Delete", id.as_str()));
     }
+    headers.extend(once.map(|once| ("Idempotency-Key", once)));
     sandbox::http(WHO, method, &format!("{}{path}", api_base()), &headers, body.as_ref(), wait).await
 }
 
@@ -106,7 +112,7 @@ pub fn allowed_of(types: &[Value]) -> Vec<&'static str> {
 
 /// `cloud.json` is written empty: the image waits for both files before it
 /// starts the server, and an empty one names no control plane.
-pub async fn create(key: &str, from: Source<'_>, name: &str, size: &str, files: &[(&str, &str)]) -> Result<String, Refusal> {
+pub async fn create(key: &str, once: &str, from: Source<'_>, name: &str, size: &str, files: &[(&str, &str)]) -> Result<String, Refusal> {
     let from = match from {
         Source::Image(code) | Source::Snapshot(code) => code,
     };
@@ -124,7 +130,7 @@ pub async fn create(key: &str, from: Source<'_>, name: &str, size: &str, files: 
         "hostedPorts": [{ "port": PORT, "public": true, "localhost": true }],
         "files": files,
     });
-    let answer = call(key, Method::POST, "/sandboxes", Some(body), Duration::from_secs(120)).await?;
+    let answer = call_once(key, Some(once), Method::POST, "/sandboxes", Some(body), Duration::from_secs(120)).await?;
     Ok(state_of(&answer)?.id)
 }
 
@@ -216,7 +222,7 @@ pub async fn put_file(key: &str, id: &str, path: &str, text: &str) -> Result<Ran
     Ok(Ran { exit: answer.get("exitCode").and_then(Value::as_i64).unwrap_or(-1), stdout: String::new() })
 }
 
-pub async fn fork(key: &str, source: &str, size: &str) -> Result<String, Refusal> {
+pub async fn fork(key: &str, once: &str, source: &str, size: &str) -> Result<String, Refusal> {
     let body = json!({
         "labels": { "dray": "byo" },
         "ttlSeconds": AWAKE_TTL,
@@ -226,7 +232,7 @@ pub async fn fork(key: &str, source: &str, size: &str) -> Result<String, Refusal
         "keepFiles": true,
         "type": size,
     });
-    let answer = call(key, Method::POST, &format!("/sandboxes/{source}/fork"), Some(body), Duration::from_secs(120)).await?;
+    let answer = call_once(key, Some(once), Method::POST, &format!("/sandboxes/{source}/fork"), Some(body), Duration::from_secs(120)).await?;
     answer
         .get("id")
         .and_then(Value::as_str)

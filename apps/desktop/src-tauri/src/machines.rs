@@ -149,8 +149,14 @@ async fn path() -> anyhow::Result<std::path::PathBuf> {
     Ok(store::get_home_app_dir().await?.join("servers.json"))
 }
 
-/// Serializes `servers.json` rewrites, like every other whole-file write here.
-static SAVE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Serializes `servers.json` rewrites, like every other whole-file write here,
+/// and against the Mac app's own process or its server's. Held from the read a
+/// write is based on.
+async fn writing() -> (tokio::sync::MutexGuard<'static, ()>, Option<std::fs::File>) {
+    static SAVE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let one = SAVE.lock().await;
+    (one, store::lock_across_processes("servers.json").await)
+}
 
 /// The saved list, read fresh: the Mac app may have changed it since.
 pub async fn load() -> Vec<Saved> {
@@ -165,9 +171,34 @@ pub async fn try_load() -> anyhow::Result<Vec<Saved>> {
     store::read_json(&path().await?).await
 }
 
-pub async fn save(list: &[Saved]) -> Result<(), String> {
-    let _guard = SAVE.lock().await;
-    write(list).await
+/// The Mac app's list, `gone` being one it just removed. Its server writes the
+/// task machines, so those are kept as the file has them: the app's copy may be
+/// from before one started, finished or moved.
+pub async fn save(list: Vec<Saved>, gone: Option<&str>) -> Result<(), String> {
+    let _guard = writing().await;
+    let list = match try_load().await {
+        Ok(file) => merged(list, file, gone),
+        Err(_) => list,
+    };
+    write(&list).await
+}
+
+/// [`save`]'s list. The app's word on a task machine is whether it is on, once
+/// it has seen it finished.
+fn merged(list: Vec<Saved>, file: Vec<Saved>, gone: Option<&str>) -> Vec<Saved> {
+    let mut tasks: Vec<Saved> = file.into_iter().filter(|s| s.byo.is_some() && Some(s.id.as_str()) != gone).collect();
+    let mut out = Vec::new();
+    for mine in list {
+        if mine.byo.is_none() {
+            out.push(mine);
+        } else if let Some(at) = tasks.iter().position(|s| s.id == mine.id) {
+            let theirs = tasks.remove(at);
+            let off = if mine.unfinished_byo() { theirs.off } else { mine.off };
+            out.push(Saved { url: theirs.url, off, ..mine });
+        }
+    }
+    out.extend(tasks);
+    out
 }
 
 /// What every client hears after this server rewrites `servers.json` itself.
@@ -539,7 +570,12 @@ fn kept(id: &str) -> Option<(String, String)> {
 async fn reach(saved: &Saved) -> Result<(String, String), String> {
     let token = crate::issues::credential(&credential_name(&saved.id)).await.unwrap_or_default();
     let Some(target) = &saved.ssh else {
-        return Ok((saved.url.clone(), token));
+        // Read again: a wake may have moved it since the caller read its row.
+        let now = match saved.byo {
+            Some(_) => load().await.into_iter().find(|s| s.id == saved.id && !s.url.is_empty()),
+            None => None,
+        };
+        return Ok((now.map_or_else(|| saved.url.clone(), |s| s.url), token));
     };
     let opening = opening(&saved.id);
     let _opening = opening.lock().await;
@@ -747,15 +783,15 @@ impl Line {
 
     /// Runs `cmd` and keeps the connection for the next call. A kept one that
     /// broke before taking the command is replaced once.
-    async fn ask(mut self, saved: &Saved, cmd: &str, args: Value) -> Result<Value, String> {
+    async fn ask(mut self, saved: &Saved, cmd: &str, args: Value) -> Result<Value, Lost> {
         let mut answer = ask(&mut self.ws, &saved.name, cmd, args.clone()).await;
         if self.kept && matches!(answer, Err(Lost { sent: false, .. })) {
-            self = connect_met(saved).await.map_err(|e| format!("{}: {e}", saved.name))?;
+            self = connect_met(saved).await.map_err(|e| Lost::unsent(format!("{}: {e}", saved.name)))?;
             answer = ask(&mut self.ws, &saved.name, cmd, args).await;
         }
-        let answer = answer.map_err(|lost| lost.why)?;
+        let answer = answer?;
         park(&saved.id, self);
-        answer
+        answer.map_err(Lost::unsent)
     }
 }
 
@@ -840,7 +876,13 @@ pub async fn call(saved: &Saved, cmd: &str, args: Value) -> Result<Value, String
 pub async fn call_met(saved: &Saved, cmd: &str, args: Value) -> Result<(Value, Welcome), String> {
     let line = open(saved).await.map_err(|e| format!("{}: {e}", saved.name))?;
     let met = line.welcome.clone();
-    line.ask(saved, cmd, args).await.map(|answer| (answer, met))
+    line.ask(saved, cmd, args).await.map(|answer| (answer, met)).map_err(|lost| lost.why)
+}
+
+/// [`call`], telling a command that may have run there from one that did not.
+pub async fn call_once(saved: &Saved, cmd: &str, args: Value) -> Result<Value, Lost> {
+    let line = open(saved).await.map_err(|e| Lost::unsent(format!("{}: {e}", saved.name)))?;
+    line.ask(saved, cmd, args).await
 }
 
 /// [`call`] as one of every machine asked at once, in [`SWEEP`] in all. A
@@ -856,7 +898,7 @@ pub async fn swept(saved: &Saved, cmd: &str, args: Value) -> Result<Value, Strin
     let line = opened.map_err(|e| format!("{}: {e}", saved.name))?;
     tokio::time::timeout_at(until, line.ask(saved, cmd, args))
         .await
-        .unwrap_or_else(|_| Err(format!("{} did not answer in time", saved.name)))
+        .map_or_else(|_| Err(format!("{} did not answer in time", saved.name)), |answer| answer.map_err(|lost| lost.why))
 }
 
 /// Asks every machine turned on at once, answering each as it comes with its
@@ -908,18 +950,25 @@ pub async fn call_via(parent: &Saved, machine: &str, cmd: &str, args: Value) -> 
     answer.unwrap_or_else(|lost| Err(lost.why))
 }
 
-/// A connection that broke before the reply came.
-struct Lost {
-    why: String,
-    /// The command may have run there, so it is never sent twice.
-    sent: bool,
+/// A call with no answer to use.
+pub struct Lost {
+    pub why: String,
+    /// It went and no reply came, so the command may have run there and is
+    /// never sent twice.
+    pub sent: bool,
+}
+
+impl Lost {
+    fn unsent(why: String) -> Lost {
+        Lost { why, sent: false }
+    }
 }
 
 /// Sends `cmd` on an admitted socket and answers its reply.
 async fn ask(ws: &mut Socket, name: &str, cmd: &str, args: Value) -> Result<Result<Value, String>, Lost> {
     ws.send(Message::text(json!({ "id": 1, "cmd": cmd, "args": args }).to_string()))
         .await
-        .map_err(|e| Lost { why: e.to_string(), sent: false })?;
+        .map_err(|e| Lost::unsent(e.to_string()))?;
     // Events and the opening `live_state` frame come first and are not ours.
     let answer = async {
         while let Some(message) = ws.next().await {
@@ -1090,7 +1139,7 @@ pub async fn add(name: String, address: String, token: Option<String>) -> Result
             (saved, token)
         }
     };
-    let _guard = SAVE.lock().await;
+    let _guard = writing().await;
     let mut list = load().await;
     let same = |s: &Saved| match &saved.ssh {
         Some(target) => s.ssh.as_ref() == Some(target),
@@ -1139,7 +1188,7 @@ pub async fn add_byo(mark: &str, provider: &str, url: &str, token: &str) -> Resu
 /// row all the same, so a start that fails or is cut off leaves something
 /// `byo_boat::watch` finds and deletes rather than a sandbox billing forever.
 pub async fn add_unfinished_byo(mark: &str, provider: &str, token: &str) -> Result<Saved, String> {
-    let _guard = SAVE.lock().await;
+    let _guard = writing().await;
     let mut list = load().await;
     let saved = Saved {
         id: uuid::Uuid::new_v4().simple().to_string()[..8].to_string(),
@@ -1169,7 +1218,7 @@ pub async fn add_unfinished_byo(mark: &str, provider: &str, token: &str) -> Resu
 /// server has answered there.
 pub async fn finish_byo(id: &str, url: &str) -> Result<Saved, String> {
     let url = normalize(url)?;
-    let _guard = SAVE.lock().await;
+    let _guard = writing().await;
     let mut list = load().await;
     let at = list.iter().position(|s| s.id == id).ok_or("The task machine was removed while it started.")?;
     list[at].url = url;
@@ -1178,9 +1227,22 @@ pub async fn finish_byo(id: &str, url: &str) -> Result<Saved, String> {
     Ok(list.swap_remove(at))
 }
 
+/// Saves the address a wake brought task machine `mark` back at, where it moved.
+pub async fn move_byo(mark: &str, url: &str) -> Result<(), String> {
+    let url = normalize(url)?;
+    let _guard = writing().await;
+    let mut list = load().await;
+    let Some(at) = list.iter().position(|s| s.byo.as_deref() == Some(mark)) else { return Ok(()) };
+    if list[at].unfinished_byo() || list[at].url == url {
+        return Ok(());
+    }
+    list[at].url = url;
+    write(&list).await
+}
+
 /// Takes the token and any open login with it.
 pub async fn remove(name: &str) -> Result<Row, String> {
-    let _guard = SAVE.lock().await;
+    let _guard = writing().await;
     let mut list = load().await;
     let saved = find(&list, name)?;
     list.retain(|s| s.id != saved.id);
@@ -1225,7 +1287,7 @@ fn unfinished_in(cache: &Value) -> Vec<String> {
 /// An empty name puts back the default, its host.
 pub async fn rename(name: &str, new_name: &str) -> Result<Row, String> {
     let saved = {
-        let _guard = SAVE.lock().await;
+        let _guard = writing().await;
         let mut list = load().await;
         let id = find(&list, name)?.id;
         let at = list.iter().position(|s| s.id == id).expect("found above");
@@ -1243,7 +1305,7 @@ pub async fn rename(name: &str, new_name: &str) -> Result<Row, String> {
 /// answers whether it answers now.
 pub async fn set_on(name: &str, on: bool) -> Result<Row, String> {
     let saved = {
-        let _guard = SAVE.lock().await;
+        let _guard = writing().await;
         let mut list = load().await;
         let id = find(&list, name)?.id;
         let at = list.iter().position(|s| s.id == id).expect("found above");
@@ -1454,6 +1516,45 @@ mod tests {
             }
         });
         url
+    }
+
+    /// A server that takes one command and hangs up, or refuses it.
+    async fn hangs_up(refuses: bool) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+                ws.next().await;
+                ws.send(Message::text(json!({ "v": crate::serve::PROTOCOL }).to_string())).await.unwrap();
+                ws.next().await;
+                if refuses {
+                    ws.send(Message::text(json!({ "id": 1, "err": "No." }).to_string())).await.unwrap();
+                }
+            }
+        });
+        url
+    }
+
+    /// `dray --machine vps issue new` whose reply is lost says it may be there.
+    /// A refusal, and a machine never reached, keep their own words.
+    #[cfg(any(feature = "serve", feature = "desktop"))]
+    #[tokio::test]
+    async fn an_issue_sent_to_a_machine_that_hung_up_may_be_there() {
+        use crate::orchestration::elsewhere::{forward_to, unanswered};
+        use dray_proto::{encode_line, Envelope, IssueCreate, Request, Response, TrackerRequest};
+        let forward = |verb| crate::orchestration::Forward { line: encode_line(&Envelope::new(Request::Tracker(verb))).unwrap(), ..Default::default() };
+        let create = forward(TrackerRequest::Create(IssueCreate::default()));
+        let unsure = unanswered(&create.line).unwrap();
+
+        let answer = forward_to(&machine("vps", hangs_up(false).await), &create).await.unwrap();
+        assert!(matches!(&answer, Response::Error { message } if message == unsure), "{answer:?}");
+
+        let list = forward(TrackerRequest::Trackers);
+        for (url, forward) in [(hangs_up(true).await, &create), ("ws://127.0.0.1:1".into(), &create), (hangs_up(false).await, &list)] {
+            let said = forward_to(&machine("vps", url), forward).await.unwrap_err().to_string();
+            assert!(!said.contains("may have been"), "{said}");
+        }
     }
 
     /// One errand's calls share a connection, and one the server closed in

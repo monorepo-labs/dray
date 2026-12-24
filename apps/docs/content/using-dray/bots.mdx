@@ -133,7 +133,7 @@ Under the list, the bot's own runs: **Subagents** and **Background tasks**, each
 
 ### Merge and settle
 
-**Merge** is a split button. The arrow picks **Squash and merge**, **Create a merge commit** or **Rebase and merge**; clicking it asks **Confirm** or **Cancel**. Merging settles the task and deletes its worktree and branch, whatever they still hold. Settling a bot's task by hand deletes its worktree the same way, without asking.
+**Merge** is a split button. The arrow picks **Squash and merge**, **Create a merge commit** or **Rebase and merge**; clicking it asks **Confirm** or **Cancel**. Merging settles the task and deletes its worktree and branch, and asks first when the worktree holds unsaved work. Settling a bot's task by hand deletes its worktree without asking.
 
 The bot settles finished tasks itself once their pull request merges, so you rarely need to. **Settle** shows on a row only when its pull request was merged somewhere else and the bot has not got to it yet.
 
@@ -181,7 +181,7 @@ When a task's pull request is ready to merge and the task's turn has ended, Dray
 
 The card shows the task's face and title (click to open the task), the pull request's number (click to open it), its status, and any background work the task still has running. **Merge** names its method, and asks you to confirm. When the pull request conflicts with its base, **Fix conflicts** stands in its place and asks the task to resolve them.
 
-In a bot's chat, Merge also settles the task and deletes its worktree. In any other chat it only merges. The card shrinks to one line once the pull request is merged, or after you have sent three more messages.
+In a bot's chat, Merge also settles the task and deletes its worktree, asking first when it holds unsaved work. In any other chat it only merges. The card shrinks to one line once the pull request is merged, or after you have sent three more messages.
 
 Dray posts one card per pull request. A bot or any agent can post one by hand with [`dray session merge-card`](/cli/sessions#merge-card).
 

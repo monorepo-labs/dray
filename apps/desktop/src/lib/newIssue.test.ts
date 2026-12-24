@@ -29,6 +29,20 @@ describe("a new issue", () => {
     expect(unanswered({ kind: "other", detail: "no" }, "github", "created")).toBeNull();
   });
 
+  it("warns of one where Dray's own connection went down with it", () => {
+    for (const detail of [
+      "lost the connection to box",
+      "the connection closed before the server answered",
+      "connection to dray-serve closed",
+    ]) {
+      expect(unanswered({ kind: "other", detail }, "github", "posted")).toBe(
+        "No answer came back, so this may have been posted. Look in GitHub before you try again.",
+      );
+    }
+    // Never sent.
+    expect(unanswered({ kind: "other", detail: "box is not connected" }, "github", "posted")).toBeNull();
+  });
+
   it("knows where to finish by hand", () => {
     expect(trackerPage("github", "acme/web", null)).toBe("https://github.com/acme/web/issues/new");
     expect(trackerPage("jira", null, "https://acme.example/browse/WEB-1")).toBe("https://acme.example");

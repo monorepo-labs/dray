@@ -17,7 +17,8 @@ name = "ade_lib"
 # `rlib` alone. Tauri's template adds `staticlib` and `cdylib` for mobile, which
 # Dray never builds — and either one makes cargo drop the hash from this
 # crate's file names, so two lockfiles building the core into one build dir
-# (apps/gpui depends on it) overwrite each other's `libade_lib.rlib` unseen.
+# (another crate depending on it by path) overwrite each other's
+# `libade_lib.rlib` unseen.
 crate-type = ["rlib"]
 
 [build-dependencies]

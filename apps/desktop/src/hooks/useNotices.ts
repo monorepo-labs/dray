@@ -104,6 +104,9 @@ export type Notice = {
   /// to deal with; on one line the eye takes the action first and the subject
   /// as the qualifier it is. Only the two worktree cards have one.
   subject?: string;
+  /// Acted on already, and saying so for a moment before it goes. A card with
+  /// this no longer answers to the shortcuts.
+  done?: boolean;
 };
 
 /// Notices, oldest first.
@@ -135,9 +138,19 @@ export function getNotices(): Notice[] {
 }
 
 /// Raise a notice, replacing any this session already had of the same kind.
+/// A refused delete also takes down the card still saying "Deleted".
 export function pushNotice(notice: Notice) {
-  const key = noticeKey(notice);
-  notices = [...notices.filter((n) => noticeKey(n) !== key), notice];
+  const { sessionId, kind } = notice;
+  const replaced = (n: Notice) =>
+    n.sessionId === sessionId && (n.kind === kind || (kind === "worktree-failed" && n.kind === "worktree"));
+  notices = [...notices.filter((n) => !replaced(n)), notice];
+  emit();
+}
+
+/// Marks a card as acted on. Kept on the card itself, so one raised again for
+/// the same session starts over.
+export function markNoticeDone(sessionId: string, kind: NoticeKind) {
+  notices = notices.map((n) => (n.sessionId === sessionId && n.kind === kind ? { ...n, done: true } : n));
   emit();
 }
 

@@ -1247,11 +1247,18 @@ async fn since_switch(id: &str, agent: Harness) -> (Option<(Harness, bool)>, boo
     use crate::events::AgentEventPayload as P;
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     let prompted = AtomicBool::new(false);
+    // Read newest first, so a prompt's failure comes ahead of the prompt.
+    let failed = AtomicBool::new(false);
     let found = crate::store::find_newest(id, |events| {
         events.iter().rev().filter(|e| e.subagent.is_none()).find_map(|e| match &e.payload {
             P::AgentSwitched { to, resumed, .. } => Some(Some((*to, *resumed))),
             _ if e.harness != agent => None,
             P::AssistantText { .. } | P::ToolCallStarted { .. } => Some(None),
+            p if crate::session::never_taken(p) => {
+                failed.store(true, Relaxed);
+                None
+            }
+            P::UserMessage { .. } if failed.swap(false, Relaxed) => None,
             _ if joined(e) => {
                 prompted.store(true, Relaxed);
                 None
@@ -2617,6 +2624,7 @@ async fn commit_bot_turn(bot: &Bot, notes: learn::TurnNotes) -> learn::Turn {
             Err(e) => eprintln!("[bot learn] {e:#}"),
         }
     }
+    learn::saves_committed(dir);
     turn.commit = match commit_all(bot, None).await {
         Ok(commit) => commit,
         Err(e) => {
@@ -3125,6 +3133,27 @@ mod tests {
         TASK_REPLAYS.lock().unwrap().push((id.into(), note));
         drop_task_handover(id);
         assert_eq!(take_handover(id).as_deref(), Some("[Dray: you report to Ops now.]\n\n"));
+    }
+
+    /// A prompt the new agent never took leaves it with no conversation, so the
+    /// next send opens one instead of resuming what was never made.
+    #[tokio::test]
+    async fn a_prompt_the_new_agent_never_took_is_not_its_conversation() {
+        use serde_json::json;
+        let on = |h: Harness, payload: serde_json::Value| crate::events::AgentEvent { harness: h, ..event(payload, false) };
+        let say = json!({"type": "user_message", "text": "hi", "images": [], "issues": [], "kickoff": false});
+        let unsent = json!({"type": "error", "source": "process", "message": "This message could not be sent: gone", "fatal": false});
+        let switch = json!({"type": "agent_switched", "from": "claude_code", "to": "codex", "resumed": false});
+        for (last, prompted) in [(Some(unsent), false), (None, true)] {
+            let id = format!("switch-unsent-{}", uuid::Uuid::now_v7());
+            let log = [Some(switch.clone()), Some(say.clone()), last];
+            for payload in log.into_iter().flatten() {
+                crate::store::append_session_event(&id, on(Harness::Codex, payload)).await.unwrap();
+            }
+            let read = since_switch(&id, Harness::Codex).await;
+            let _ = std::fs::remove_file(crate::store::get_sessions_dir().await.unwrap().join(format!("{id}.jsonl")));
+            assert_eq!(read, (Some((Harness::Codex, false)), prompted, false));
+        }
     }
 
     #[test]

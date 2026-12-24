@@ -470,6 +470,9 @@ class NewTask(private val store: Store, context: Context) {
     /** The argument set `useSessions.ts` sends for a new session, stance and fast narrowed to what this agent and model honour. */
     suspend fun start(): SessionKey? = store.outlive { startNow() }
 
+    /** The last draft save's id and words: the same words again save over it, since that save may have landed. */
+    private var saving: Pair<String, String>? = null
+
     private suspend fun startNow(): SessionKey? {
         var server = server ?: return null
         val attach = attach
@@ -477,12 +480,23 @@ class NewTask(private val store: Store, context: Context) {
         if (!ready) return null
         sending = true
         failure = null
-        val id = UUID.randomUUID().toString().lowercase()
         val sent = text
         val opened = draftId
         val sandbox = sandbox
         val slug = slug
+        // By repo where there is one: a clone the first try made moves the folder.
+        val what = listOf(server, slug ?: cwd, harness, sandbox, sent).joinToString("\n")
+        suspend fun started(key: SessionKey): SessionKey {
+            // Before anything can drop it: the task has the warm agent now.
+            if (bot == null && sandbox == null) prewarm.taken()
+            bot = null
+            dropDraft(opened)
+            // Words added while the start was out were never sent, so they stay.
+            if (text == sent) text = ""
+            return key
+        }
         return try {
+            store.startedBefore(PAGE, what, if (bot == null) "task" else "chat")?.let { return started(it) }
             // A sandbox task runs on a machine of its own, made and cloned first: the desktop's `placeTask`.
             if (sandbox != null && slug != null) {
                 val origin = server
@@ -513,28 +527,25 @@ class NewTask(private val store: Store, context: Context) {
             }
             // A sandbox task always gets a worktree, as on the desktop.
             val worktree = (worktree || sandbox != null) && bot == null
-            val reply = store.call(server, "send_msg", jsonOf(
-                "sessionId" to id,
-                "prompt" to sent,
-                "attachmentPaths" to emptyList<String>(),
-                *agentArgs.toList().toTypedArray(),
-                "cwd" to cwd,
-                "branch" to null,
-                "useWorktree" to worktree,
-                "worktreeName" to null,
-                // A draft's `--base`, resolved by the server as `dray session new --base` does.
-                "baseRef" to (if (worktree && sandbox == null) draftBase else null),
-                "isNewSession" to true,
-                *sentFrom(),
-            ))
-            decodeOrNull<SessionItem>(reply["snapshot"])?.let { store.created(server, it) }
-            // Before anything can drop it: the task has the warm agent now.
-            if (bot == null && sandbox == null) prewarm.taken()
-            bot = null
-            dropDraft(opened)
-            // Words added while the start was out were never sent, so they stay.
-            if (text == sent) text = ""
-            SessionKey(server, id)
+            // A draft's `--base`, resolved by the server as `dray session new --base` does.
+            val base = if (worktree && sandbox == null) draftBase else null
+            val key = store.startNew(PAGE, server, what, branch = base != null) { id ->
+                val reply = store.call(server, "send_msg", jsonOf(
+                    "sessionId" to id,
+                    "prompt" to sent,
+                    "attachmentPaths" to emptyList<String>(),
+                    *agentArgs.toList().toTypedArray(),
+                    "cwd" to cwd,
+                    "branch" to null,
+                    "useWorktree" to worktree,
+                    "worktreeName" to null,
+                    "baseRef" to base,
+                    "isNewSession" to true,
+                    *sentFrom(),
+                ))
+                decodeOrNull<SessionItem>(reply["snapshot"])
+            }
+            started(key)
         } catch (e: Exception) {
             failure = e.message ?: "The server didn't answer."
             null
@@ -558,9 +569,11 @@ class NewTask(private val store: Store, context: Context) {
         sending = true
         val saved = text
         val opened = draftId
+        val id = saving?.takeIf { it.second == saved }?.first ?: UUID.randomUUID().toString().lowercase()
+        saving = id to saved
         return try {
             store.call(server, "create_draft", jsonOf("draft" to jsonOf(
-                "id" to UUID.randomUUID().toString().lowercase(),
+                "id" to id,
                 "prompt" to saved,
                 "created" to Instant.now().toString(),
                 "projectPath" to cwd,
@@ -572,6 +585,7 @@ class NewTask(private val store: Store, context: Context) {
                 "useWorktree" to worktree,
                 "base" to draftBase,
             )))
+            saving = null
             dropDraft(opened)
             store.draftsRevision++
             if (text == saved) text = ""
@@ -586,6 +600,7 @@ class NewTask(private val store: Store, context: Context) {
 
 
     private companion object {
+        const val PAGE = "new"
         const val ACCESS_FRESH_MS = 30_000L
         /** The release `prewarm_session` learned to start no agent for a worktree in: the desktop's `SINCE.boatWarm`. */
         const val WORKTREE_WARM_SINCE = "0.28.0"

@@ -602,15 +602,27 @@ fn outdated(stamp_moved: bool, met: &Welcome) -> bool {
     }
 }
 
+/// Held while the connections and `servers.json` are brought in line, either
+/// way: a save going out from a list a reload was about to correct put a
+/// machine its server had just removed back in the file.
+static FILE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn save() -> Result<(), String> {
+    let _one = FILE.lock().await;
+    save_without(None).await
+}
+
+/// [`save`] with [`FILE`] held, `gone` being a machine just removed.
+async fn save_without(gone: Option<&str>) -> Result<(), String> {
     let list: Vec<Saved> = conns().iter().filter(|c| c.saved.id != LOCAL && c.via.is_none()).map(|c| c.saved.clone()).collect();
-    crate::machines::save(&list).await
+    crate::machines::save(list, gone).await
 }
 
 /// Brings the connections in line with `servers.json`, which the Mac's server
 /// writes itself while this app is not connected to it (#760). Its server
 /// asks for this as the app connects, and after any write landing meanwhile.
 pub async fn reload() {
+    let _one = FILE.lock().await;
     // A file that fails to read is no list at all, not an empty one: taken as
     // empty it would drop every connection and its kept rows.
     let saved = match crate::machines::try_load().await {
@@ -1924,7 +1936,8 @@ pub async fn drop_cloud_machine(id: String) -> Result<(), String> {
     let byo = conns().iter().find(|c| c.saved.id == id).and_then(|c| c.saved.byo.clone());
     if let Some(sandbox) = byo {
         crate::byo_boat::delete(&sandbox).await?;
-        crate::analytics::track("feature_used", json!({ "feature": "byo_boat_machine_dropped" }));
+        let provider = crate::byo_boat::sandbox::Provider::of_byo(&sandbox).0.metric();
+        crate::analytics::track("feature_used", json!({ "feature": "byo_boat_machine_dropped", "provider": provider }));
         return forget_cloud_machine(Some(id), sandbox).await;
     }
     let sandbox = conns()
@@ -2356,6 +2369,11 @@ pub async fn set_server_address(id: String, url: String) -> Result<(), String> {
     let url = normalize(&url)?;
     let token = crate::issues::credential(&credential_name(&id)).await.unwrap_or_default();
     admit(&url, &token).await?.0.close(None).await.ok();
+    // [`save`] leaves a task machine's address as the file has it.
+    let byo = conns().iter().find(|c| c.saved.id == id).and_then(|c| c.saved.byo.clone());
+    if let Some(mark) = byo {
+        crate::machines::move_byo(&mark, &url).await?;
+    }
     {
         let mut list = conns();
         let conn = list.iter_mut().find(|c| c.saved.id == id).ok_or("no such server")?;
@@ -2388,6 +2406,7 @@ fn refuse_taken(list: &[Conn], name: &str, except: Option<&str>) -> Result<(), S
 /// app stops listening.
 #[cfg_attr(feature = "desktop", tauri::command)]
 pub async fn remove_server(id: String) -> Result<(), String> {
+    let one = FILE.lock().await;
     let (removed, relayed) = {
         let mut list = conns();
         let at = list.iter().position(|c| c.saved.id == id && c.via.is_none());
@@ -2400,7 +2419,8 @@ pub async fn remove_server(id: String) -> Result<(), String> {
     if let Some(task) = conn.task {
         task.abort();
     }
-    save().await?;
+    save_without(Some(&id)).await?;
+    drop(one);
     crate::issues::set_credential(&credential_name(&id), None).await?;
     for gone in std::iter::once(id.clone()).chain(relayed) {
         forget_cache(&gone).await;
