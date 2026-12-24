@@ -309,9 +309,9 @@ Files: `components/Chat.tsx` `components/chat/TranscriptSkeleton.tsx`
 
 ### turn-rows
 
-`parts/transcript` (new `rows`) · needs `turns` `markdown` `code` · [cases](port/transcript.md) · 2,050 lines
+`parts/transcript` (`rows` `live` `note` `said`) · needs `turns` `markdown` `code` · [cases](port/transcript.md) · 2,050 lines
 
-One turn: prompt, reply, thinking, the live window with its 300ms slide, footers, queued prompts, the indicators.
+One turn: prompt, reply, thinking, the live window with its 300ms slide, footers, queued prompts, the indicators. **Done**, but for what waits on other jobs: tags, paths and links in a bubble (`text`), pictures and the media row under a closed fold (`pictures`), reply quotes and reactions, upload progress, secret lines (`secrets`), the orb's own shapes (`faces`), the row of a call still being written (`tools`).
 
 Files: `components/chat/TurnBlock.tsx` `components/chat/EventRow.tsx` `components/chat/UserMessage.tsx` `components/chat/AssistantMessage.tsx` `components/chat/Reasoning.tsx` `components/chat/ClampedBody.tsx` `components/chat/ApiRetryIndicator.tsx` `components/chat/WorkingIndicator.tsx` `components/chat/BackgroundTasksIndicator.tsx` `components/chat/QueuedMessages.tsx` `lib/pluginBrand.ts`
 

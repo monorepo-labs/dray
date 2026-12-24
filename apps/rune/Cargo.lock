@@ -2614,6 +2614,7 @@ dependencies = [
 name = "part-transcript"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "rune",
  "serde_json",
  "ui-base",

@@ -1,39 +1,75 @@
 //! The chat: what was asked, what was said, and what is being said now
-//! (`components/chat/Transcript.tsx`).
+//! (`components/chat/Transcript.tsx`, `TurnBlock.tsx`).
 //!
-//! A flat first version: every row, in order, paged and stuck to the bottom.
-//! Folds, bubbles' own marks, thoughts, queued prompts and the waiting
-//! words are still to do (PARTS.md, "transcript").
+//! `rows` decides which lines there are, `live` is the window over a running
+//! turn, `said` the reader's own words and `note` everything else. Tool calls
+//! are the `tools` part's, cards the `cards` part's.
+//!
+//! The scroller is still a simple one: places kept per chat, the jump button
+//! and the skeleton are to do (PARTS.md, "transcript").
+
+mod live;
+mod note;
+mod rows;
+mod said;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use rune::{El, GrowthSpec, ScrollSpec, col, memo, row, text};
+use rune::growth::edge::NO_MASK;
+use rune::{El, GrowthSpec, ScrollSpec, Spring, Transition, Tx, col, row, text};
+use serde_json::Value;
 use ui_base::dray_core::events::{AgentEventPayload as P, BlockType};
-use ui_base::store::Load;
-use ui_base::theme::Theme;
-use ui_base::{App, Part, Place, View, faces, kit, shell::COLUMN, type_};
-use ui_turns::{Event, Item, Transcript as Turns, draws_failure, secret_card, tools};
+use ui_base::dray_core::harness::Harness;
+use ui_base::dray_core::store::SessionStatus;
+use ui_base::store::{Chat, Load};
+use ui_base::{App, Part, Place, View, kit, shell::COLUMN, type_};
+use ui_turns::{Item, Transcript as Turns, secret_card, tools};
+
+use rows::{GAP, Line, Row, TURN_GAP, fold_key};
 
 pub struct Transcript;
 
-/// One line of the list: where to find it in the transcript.
-#[derive(Clone, Copy)]
-enum Row {
-    Prompt(usize),
-    Work(usize, usize),
-    Card(usize, usize),
-    Failed(usize),
-}
-
-/// The list last worked out, for the transcript it came from.
+/// What the reader opened, and what was measured or counted along the way.
 #[derive(Default)]
 struct State {
-    rows: RefCell<Option<Rows>>,
+    /// Folds by turn and stretch, open or shut.
+    folds: HashMap<String, bool>,
+    folded: u64,
+    /// Thoughts and long prompts shown whole, by event.
+    opened: HashSet<String>,
+    /// The chat pane's width, 0 before its first layout.
+    width: f32,
+    heights: HashMap<String, f32>,
+    slides: HashMap<String, live::Slide>,
+    waits: HashMap<String, Wait>,
+    lines: RefCell<Option<Lines>>,
 }
 
-type Rows = (Rc<Turns>, Rc<Vec<Row>>);
+/// The list last worked out, for the transcript and the folds it came from.
+type Lines = (Rc<Turns>, u64, Rc<Vec<Line>>);
+
+/// One wait for the model: which it is, and how much it has thought.
+#[derive(Clone, Copy, Default)]
+struct Wait {
+    nth: u64,
+    tokens: u64,
+}
+
+impl State {
+    fn fold(&mut self, key: &str, open: bool) {
+        self.folds.insert(key.into(), open);
+        self.folded += 1;
+    }
+
+    fn toggle(&mut self, id: &str) {
+        if !self.opened.remove(id) {
+            self.opened.insert(id.into());
+        }
+    }
+}
 
 impl Part for Transcript {
     fn id(&self) -> &'static str {
@@ -50,37 +86,153 @@ impl Part for Transcript {
         };
         Some(chat(app, id))
     }
-}
 
-/// Every row the transcript draws, unfolded.
-fn rows(app: &App, turns: &Rc<Turns>) -> Rc<Vec<Row>> {
-    let mut held = app.part::<State>().expect("made in init").rows.borrow_mut();
-    if let Some((of, rows)) = &*held
-        && Rc::ptr_eq(of, turns)
-    {
-        return rows.clone();
-    }
-    let mut rows = Vec::new();
-    for (t, turn) in turns.turns.iter().enumerate() {
-        rows.extend(turn.prompt.as_ref().map(|_| Row::Prompt(t)));
-        let drawn = turn.work.iter().enumerate().filter(|(_, i)| i.draws());
-        rows.extend(drawn.map(|(i, _)| Row::Work(t, i)));
-        rows.extend((0..turn.cards.len()).map(|i| Row::Card(t, i)));
-        if turn.completed.as_ref().is_some_and(draws_failure) {
-            rows.push(Row::Failed(t));
+    fn event(&self, name: &str, event: &Value, app: &mut App, _: &mut Tx) {
+        if name != "agent_event" || !event["subagent"].is_null() {
+            return;
+        }
+        let Some(id) = event["sessionId"].as_str() else {
+            return;
+        };
+        let payload = &event["payload"];
+        let wait = app.part_mut::<State>().waits.entry(id.into()).or_default();
+        match payload["type"].as_str() {
+            Some("model_request_started") => wait.tokens = 0,
+            // The same payload carries every other count, so only a reading counts.
+            Some("usage_update") => wait.tokens = payload["reasoningTokens"].as_u64().unwrap_or(wait.tokens),
+            Some("delta") if payload["delta"] != "block_start" => {}
+            _ => {
+                *wait = Wait {
+                    nth: wait.nth + 1,
+                    tokens: 0,
+                }
+            }
         }
     }
-    let rows = Rc::new(rows);
-    *held = Some((turns.clone(), rows.clone()));
-    rows
 }
 
-fn key(turns: &Turns, row: Row) -> String {
+/// What follows the turns, top to bottom.
+#[derive(Clone, Copy, PartialEq)]
+enum Tail {
+    Preview,
+    Working,
+    Ask(usize),
+    Queued,
+    Tasks,
+    Compacting,
+    Retry,
+}
+
+impl Tail {
+    fn gap(self) -> f32 {
+        // The first two sit where the event they stand for will.
+        if matches!(self, Tail::Preview | Tail::Working) {
+            GAP
+        } else {
+            TURN_GAP
+        }
+    }
+
+    fn key(self, turns: &Turns) -> Cow<'static, str> {
+        match self {
+            Tail::Preview => "tail/preview".into(),
+            Tail::Working => "tail/working".into(),
+            Tail::Ask(i) => format!("tail/ask/{}", turns.asks[i].id).into(),
+            Tail::Queued => "tail/queued".into(),
+            Tail::Tasks => "tail/tasks".into(),
+            Tail::Compacting => "tail/compacting".into(),
+            Tail::Retry => "tail/retry".into(),
+        }
+    }
+}
+
+fn tails(app: &App, id: &str, chat: &Chat, turns: &Turns) -> Vec<Tail> {
+    let busy = app.store.status_of(id) == SessionStatus::InProgress;
+    let running = turns.turns.last().is_some_and(|t| t.completed.is_none());
+    // Secrets asked for together share the first one's card.
+    let asks = turns.asks.iter().enumerate();
+    let asks: Vec<usize> = asks
+        .filter(|(_, a)| !secret_card(&turns.asks, a).is_empty())
+        .map(|(i, _)| i)
+        .collect();
+    let compacting = busy && note::is_compacting(&chat.events);
+    let retrying = busy && note::retrying(&chat.events).is_some();
+    let preview = chat.streaming.as_ref().is_some_and(|s| match &s.kind {
+        BlockType::ToolUse { name, .. } => !name.is_empty(),
+        _ => !s.text.trim().is_empty(),
+    });
+    // fx says it is working for as long as it writes.
+    let rides = app.store.session(id).is_some_and(|s| s.harness == Harness::Fx);
+    let sent = chat
+        .events
+        .last()
+        .is_some_and(|e| matches!(e.payload, P::UserMessage { .. }));
+    let working =
+        busy && (chat.waiting || sent) && !compacting && !retrying && asks.is_empty() && running && (!preview || rides);
+    let mut tails = Vec::new();
+    let mut add = |shown: bool, tail| tails.extend(shown.then_some(tail));
+    add(preview && running, Tail::Preview);
+    add(working, Tail::Working);
+    asks.into_iter().for_each(|i| add(true, Tail::Ask(i)));
+    add(!said::queued(app, id).is_empty(), Tail::Queued);
+    add(app.store.tasks.get(id).is_some_and(|t| !t.is_empty()), Tail::Tasks);
+    add(compacting, Tail::Compacting);
+    add(retrying, Tail::Retry);
+    tails
+}
+
+fn draw_tail(app: &App, id: &str, turns: &Turns, tail: Tail) -> Option<El> {
+    let chat = app.store.chats.get(id)?;
+    let state = app.part::<State>()?;
+    match tail {
+        Tail::Preview => preview(app, id, chat),
+        Tail::Working => {
+            let wait = state.waits.get(id).copied().unwrap_or_default();
+            Some(note::working(app, wait.nth, wait.tokens))
+        }
+        Tail::Ask(i) => app.draw(Place::Ask(turns.asks.get(i)?)),
+        Tail::Queued => Some(said::waiting(app, id, &said::queued(app, id))),
+        Tail::Tasks => Some(note::tasks(app, app.store.tasks.get(id)?.len())),
+        Tail::Compacting => Some(note::compacting(app)),
+        Tail::Retry => Some(note::retry(app, &note::retrying(&chat.events)?)),
+    }
+}
+
+/// The block being written now.
+fn preview(app: &App, id: &str, chat: &Chat) -> Option<El> {
+    let block = chat.streaming.as_ref()?;
+    let key = format!("live/{id}");
+    match &block.kind {
+        BlockType::Text => Some(ui_markdown::reply(app.look(), key, block.text.clone(), true)),
+        BlockType::Thinking => note::thought(app, &key, &block.text, false, true),
+        BlockType::ToolUse { name, .. } => Some(kit::shimmer(app.look(), &tools::streaming_label(name), type_::CHAT)),
+    }
+}
+
+/// Every line, worked out again only when the transcript or a fold moved.
+fn lines(app: &App, turns: &Rc<Turns>) -> Rc<Vec<Line>> {
+    let state = app.part::<State>().expect("made in init");
+    let mut held = state.lines.borrow_mut();
+    if let Some((of, folded, lines)) = &*held
+        && Rc::ptr_eq(of, turns)
+        && *folded == state.folded
+    {
+        return lines.clone();
+    }
+    let lines = Rc::new(rows::lines(turns, &state.folds));
+    *held = Some((turns.clone(), state.folded, lines.clone()));
+    lines
+}
+
+fn key(turns: &Turns, row: &Row) -> String {
     match row {
-        Row::Prompt(t) => turns.turns[t].key.clone(),
-        Row::Work(t, i) => turns.turns[t].work[i].key().into(),
-        Row::Card(t, i) => turns.turns[t].cards[i].id.clone(),
-        Row::Failed(t) => format!("{}/failed", turns.turns[t].key),
+        Row::Prompt(t) => format!("{}/prompt", turns.turns[*t].key),
+        Row::Fold { turn, stretch, .. } => format!("{}/fold", fold_key(&turns.turns[*turn], *stretch)),
+        Row::Live { turn, stretch, .. } => format!("{}/live", fold_key(&turns.turns[*turn], *stretch)),
+        Row::Work(t, i) => turns.turns[*t].work[*i].key().into(),
+        Row::Card(t, i) => turns.turns[*t].cards[*i].id.clone(),
+        Row::Final(t) => format!("{}/final", turns.turns[*t].key),
+        Row::Failed(t) => format!("{}/failed", turns.turns[*t].key),
     }
 }
 
@@ -98,29 +250,33 @@ fn chat(app: &App, id: &str) -> El {
     let Some(turns) = app.transcript(id) else {
         return blank();
     };
-    let rows = rows(app, &turns);
-    let count = rows.len();
-    // Secrets asked for together share the first one's card.
-    let leads = |a: &&Event| !secret_card(&turns.asks, a).is_empty();
-    let asks: Rc<Vec<Event>> = Rc::new(turns.asks.iter().filter(leads).cloned().collect());
-    let (keys, of) = ((turns.clone(), rows.clone(), asks.clone()), id.to_string());
-    let older = id.to_string();
-    // The rows, then what is live: the block being written, the wait, the open cards.
-    let list = col().key("rows").w_full().growth(GrowthSpec::default()).virtual_rows(
-        count + 1 + asks.len(),
+    let lines = lines(app, &turns);
+    let tails = Rc::new(tails(app, id, chat, &turns));
+    let count = lines.len();
+    let (keys, of, older) = (
+        (turns.clone(), lines.clone(), tails.clone()),
+        id.to_string(),
+        id.to_string(),
+    );
+    // Rows take their height at once, as a page does: what slides is `live`'s own.
+    let growth = GrowthSpec {
+        spring: Spring::NONE,
+        edge: NO_MASK,
+    };
+    let list = col().key("rows").w_full().growth(growth).virtual_rows(
+        count + tails.len(),
         80.0,
         move |_: &App, i| match keys.1.get(i) {
-            Some(row) => Cow::Owned(key(&keys.0, *row)),
-            None if i == count => Cow::Borrowed("live"),
-            None => Cow::Owned(format!("ask/{}", keys.2[i - count - 1].id)),
+            Some(line) => Cow::Owned(key(&keys.0, &line.row)),
+            None => keys.2[i - count].key(&keys.0),
         },
-        move |app: &App, i| {
-            let drawn = match rows.get(i) {
-                Some(row) => draw(app, &of, &turns, *row),
-                None if i == count => live(app, &of),
-                None => app.draw(Place::Ask(&asks[i - count - 1])).unwrap_or_else(rune::el),
-            };
-            column(drawn)
+        move |app: &App, i| match lines.get(i) {
+            Some(line) => column(line.gap, draw(app, &of, &turns, &line.row)),
+            None => {
+                let tail = tails[i - count];
+                let drawn = draw_tail(app, &of, &turns, tail).unwrap_or_else(rune::el);
+                column(if i == 0 { 0.0 } else { tail.gap() }, drawn)
+            }
         },
     );
     col()
@@ -129,8 +285,15 @@ fn chat(app: &App, id: &str) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
-        .py(18.0)
+        .py(24.0)
         .child(list)
+        .on_layout_tx(|app: &mut App, [_, _, w, _], tx: &mut Tx| {
+            let state = app.part_mut::<State>();
+            if state.width == w {
+                tx.live_only();
+            }
+            state.width = w;
+        })
         .on_near_top(800.0, move |app: &mut App, near| {
             if near {
                 app.read_older(&older);
@@ -138,63 +301,62 @@ fn chat(app: &App, id: &str) -> El {
         })
 }
 
-/// One row, centred in the reading column with half the gap on each side of it.
-fn column(e: El) -> El {
+/// The reading column's width in the pane as it is now.
+fn column_width(app: &App) -> f32 {
+    match app.part::<State>().map_or(0.0, |s| s.width) {
+        w if w > 0.0 => (w - 48.0).min(COLUMN - 48.0),
+        _ => COLUMN - 48.0,
+    }
+}
+
+/// One row, centred in the reading column under its gap.
+fn column(gap: f32, e: El) -> El {
     row()
         .w_full()
         .justify_center()
         .px(24.0)
-        .py(6.0)
-        .child(col().w_full().max_w(COLUMN).child(e))
+        .pt(gap)
+        .transition(Transition::none())
+        .child(col().w_full().max_w(COLUMN - 48.0).child(e))
 }
 
-fn draw(app: &App, session: &str, turns: &Turns, drawn: Row) -> El {
-    let look = app.look();
-    match drawn {
-        Row::Prompt(t) => turns.turns[t]
-            .prompt
-            .as_ref()
-            .map_or_else(rune::el, |e| prompt(look, e)),
-        Row::Work(t, i) => work(app, session, turns, &turns.turns[t].work[i]),
-        Row::Card(t, i) => {
-            let card = &turns.turns[t].cards[i];
-            app.draw(Place::Row(session, card)).unwrap_or_else(rune::el)
+fn draw(app: &App, session: &str, turns: &Turns, line: &Row) -> El {
+    let drawn = match line {
+        Row::Prompt(t) => turns.turns[*t].prompt.as_ref().map(|e| said::prompt(app, e)),
+        Row::Fold {
+            turn,
+            stretch,
+            label,
+            open,
+        } => Some(note::fold(app, &fold_key(&turns.turns[*turn], *stretch), label, *open)),
+        Row::Work(t, i) => Some(work(app, session, turns, &turns.turns[*t].work[*i])),
+        Row::Live { turn, stretch, items } => {
+            let turn = &turns.turns[*turn];
+            let of = |item: &Item| work(app, session, turns, item);
+            Some(live::live(
+                app,
+                &turn.work[items.clone()],
+                &fold_key(turn, *stretch),
+                of,
+            ))
         }
-        Row::Failed(t) => {
-            let why = turns.turns[t].completed.as_ref().and_then(|e| match &e.payload {
-                P::TurnCompleted { final_text, .. } => final_text.clone().filter(|t| !t.trim().is_empty()),
-                _ => None,
-            });
-            text(why.unwrap_or_else(|| "Turn failed".into()))
-                .font(type_::UI)
-                .color(look.c.destructive)
-                .wrap()
+        Row::Card(t, i) => app.draw(Place::Row(session, &turns.turns[*t].cards[*i])),
+        Row::Final(t) => {
+            let turn = &turns.turns[*t];
+            let said = turn.final_text.as_deref();
+            said.map(|said| note::reply(app, format!("{}/final", turn.key), said))
         }
-    }
-}
-
-fn prompt(look: &Theme, event: &Event) -> El {
-    let P::UserMessage { text: said, .. } = &event.payload else {
-        return rune::el();
+        Row::Failed(t) => turns.turns[*t].completed.as_ref().map(|e| note::failed(app, e)),
     };
-    let words = text(said.clone())
-        .font(type_::CHAT)
-        .color(look.bubble("color").unwrap_or(look.c.foreground))
-        .wrap()
-        .selectable(true);
-    let bubble = kit::shadows(col(), look.shadow("--shadow-surface"))
-        .max_w(COLUMN * 0.85)
-        .px(12.0)
-        .py(8.0)
-        .radius(12.0)
-        .fill(look.bubble("background").unwrap_or(look.c.card))
-        .child(words);
-    row().w_full().justify_end().child(bubble)
+    drawn.unwrap_or_else(rune::el)
 }
 
+/// One item of a turn's work.
 fn work(app: &App, session: &str, turns: &Turns, item: &Item) -> El {
-    let look = app.look();
-    let quiet = |s: String| text(s).font(type_::TOOL).color(look.c.muted_foreground).truncate();
+    let quiet = |s: String| {
+        let c = app.look().c.muted_foreground;
+        text(s).font(type_::CHAT).color(c).truncate()
+    };
     let pending = item
         .events()
         .iter()
@@ -206,45 +368,22 @@ fn work(app: &App, session: &str, turns: &Turns, item: &Item) -> El {
             return drawn.unwrap_or_else(|| quiet(tools::group_label(&g.name, g.targets, pending)));
         }
     };
-    match &event.payload {
-        P::UserMessage { .. } => prompt(look, event),
-        // A committed reply never changes, so its Markdown is laid out once.
-        P::AssistantText { text, .. } => memo(event.id.as_str(), look.version(), || {
-            ui_markdown::reply(look, event.id.clone(), text.clone(), false)
-        }),
-        P::Reasoning { .. } => quiet("Thought".into()).font(type_::UI),
+    let drawn = match &event.payload {
+        P::UserMessage { .. } => Some(said::prompt(app, event)),
+        P::AssistantText { text, .. } => Some(note::reply(app, event.id.clone(), text)),
+        P::Reasoning { text, encrypted, .. } => note::thought(app, &event.id, text, *encrypted, false),
         P::ToolCallStarted {
             name,
             tool_type,
             input,
             title,
             ..
-        } => app.draw(Place::Work(session, turns, item)).unwrap_or_else(|| {
+        } => app.draw(Place::Work(session, turns, item)).or_else(|| {
             let of = title.clone().or_else(|| tools::summary(name, *tool_type, input));
-            quiet(format!("{} {}", tools::label(name, pending), of.unwrap_or_default()))
+            let words = format!("{} {}", tools::label(name, pending), of.unwrap_or_default());
+            Some(quiet(words))
         }),
-        _ => app.draw(Place::Row(session, event)).unwrap_or_else(rune::el),
-    }
-}
-
-/// The block being written now, or that the agent is thinking.
-fn live(app: &App, id: &str) -> El {
-    let look = app.look();
-    let Some(chat) = app.store.chats.get(id) else {
-        return rune::el();
+        _ => note::line(app, event).or_else(|| app.draw(Place::Row(session, event))),
     };
-    match &chat.streaming {
-        Some(s) if matches!(s.kind, BlockType::Text) => {
-            ui_markdown::reply(look, format!("live/{id}"), s.text.clone(), true)
-        }
-        Some(_) => working(app),
-        None if chat.waiting => working(app),
-        None => rune::el(),
-    }
-}
-
-fn working(app: &App) -> El {
-    let look = app.look();
-    let word = text("Working").font(type_::UI).color(look.c.muted_foreground);
-    row().gap(8.0).items_center().child(faces::orb(look, 20.0)).child(word)
+    drawn.unwrap_or_else(rune::el)
 }
