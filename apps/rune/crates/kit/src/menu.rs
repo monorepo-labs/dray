@@ -1,12 +1,13 @@
 use std::rc::Rc;
 
-use rune::{Color, El, Icon, Key, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune::{Align, Color, El, Icon, Key, ScrollSpec, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
 use ui_icons::lucide;
 use ui_theme::{fade, radius, type_};
 
 use crate::{Layer, Look, SHADOW_MD, headless, popover_surface, shadows};
 
 type Act<S> = Rc<dyn Fn(&mut S, &mut Tx)>;
+type OnSub<S> = Rc<dyn Fn(&mut S, Option<String>)>;
 
 /// Where a menu opens from.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,6 +35,10 @@ pub struct Item<S: 'static> {
     act: Option<Act<S>>,
     sub: Vec<Entry<S>>,
     keep_open: bool,
+    radio: bool,
+    trailing: Option<Box<El>>,
+    sub_width: Option<f32>,
+    sub_max_h: Option<f32>,
 }
 
 impl<S: 'static> Item<S> {
@@ -48,6 +53,10 @@ impl<S: 'static> Item<S> {
             act: None,
             sub: Vec::new(),
             keep_open: false,
+            radio: false,
+            trailing: None,
+            sub_width: None,
+            sub_max_h: None,
         }
     }
 
@@ -92,6 +101,25 @@ impl<S: 'static> Item<S> {
         self.sub = entries;
         self
     }
+
+    /// `DropdownMenuRadioItem`: the room for its tick is kept whether or not it is on.
+    pub fn radio(mut self, on: bool) -> Self {
+        self.radio = true;
+        self.checked(on)
+    }
+
+    /// Whatever the row ends in, in place of a submenu's own chevron. The row
+    /// is a hover group, so it can take [`El::group_color`].
+    pub fn trailing(mut self, e: El) -> Self {
+        self.trailing = Some(Box::new(e));
+        self
+    }
+
+    /// A submenu's width, and how tall it grows before it scrolls.
+    pub fn sub_size(mut self, width: Option<f32>, max_h: Option<f32>) -> Self {
+        (self.sub_width, self.sub_max_h) = (width, max_h);
+        self
+    }
 }
 
 impl<S: 'static> From<Item<S>> for Entry<S> {
@@ -111,8 +139,18 @@ pub struct Menu<S: 'static> {
     font: TextStyle,
     entries: Vec<Entry<S>>,
     sub: Option<String>,
-    on_sub: Option<Rc<dyn Fn(&mut S, Option<String>)>>,
+    on_sub: Option<OnSub<S>>,
+    align: Align,
+    min_width: f32,
 }
+
+/// Between the labels of a submenu and of one open inside it, in the name
+/// `on_sub` is told: no label holds it.
+const INTO: char = '\u{1f}';
+
+/// React's `min-w-32`, and a submenu's `min-w-[96px]`.
+const MIN_WIDTH: f32 = 128.0;
+const SUB_MIN_WIDTH: f32 = 96.0;
 
 const TEXT: TextStyle = TextStyle {
     line_height: 20.0,
@@ -129,7 +167,21 @@ impl<S: 'static> Menu<S> {
             entries,
             sub: None,
             on_sub: None,
+            align: Align::Start,
+            min_width: MIN_WIDTH,
         }
+    }
+
+    /// Its right edge on the trigger's, as `align="end"`.
+    pub fn align_end(mut self) -> Self {
+        self.align = Align::End;
+        self
+    }
+
+    /// `min-w-*`, where the caller sets one and leaves the width to the rows.
+    pub fn min_width(mut self, width: f32) -> Self {
+        self.min_width = width;
+        self
     }
 
     pub fn width(mut self, width: f32) -> Self {
@@ -157,7 +209,12 @@ impl<S: 'static> Menu<S> {
             close: close.clone(),
             on_sub: self.on_sub,
         };
-        let (surface, sub) = rows.surface(&self.key, self.entries, self.width, self.sub.as_deref());
+        let shape = Shape {
+            width: self.width,
+            min_width: self.min_width,
+            max_h: None,
+        };
+        let (surface, subs) = rows.surface(&self.key, self.entries, shape, "", self.sub.as_deref());
 
         layer.push(
             el().key(format!("{}/scrim", self.key))
@@ -173,34 +230,59 @@ impl<S: 'static> Menu<S> {
         let surface = match self.at {
             At::Key(anchor, side) => surface
                 .focus_return(&anchor)
-                .anchored_fit(anchor, side, rune::Align::Start, 4.0),
+                .anchored_fit(anchor, side, self.align, 4.0),
             At::Point(x, y) => surface.anchored_rect_fit([x, y, 0.0, 0.0], Side::Bottom, rune::Align::Start, 0.0),
         };
-        layer.push(surface.children(sub));
+        layer.push(surface.children(subs));
     }
+}
+
+fn join(path: &str, label: &str) -> String {
+    if path.is_empty() {
+        return label.into();
+    }
+    format!("{path}{INTO}{label}")
 }
 
 struct Rows<'a, S: 'static> {
     look: &'a Look,
     font: TextStyle,
     close: Act<S>,
-    on_sub: Option<Rc<dyn Fn(&mut S, Option<String>)>>,
+    on_sub: Option<OnSub<S>>,
+}
+
+#[derive(Clone, Copy)]
+struct Shape {
+    width: Option<f32>,
+    min_width: f32,
+    max_h: Option<f32>,
 }
 
 impl<S: 'static> Rows<'_, S> {
-    /// The menu, and the submenu open off one of its rows.
-    fn surface(&self, key: &str, entries: Vec<Entry<S>>, width: Option<f32>, open: Option<&str>) -> (El, Option<El>) {
+    /// The menu, and what is open off its rows: a submenu, and one off that.
+    /// `path` names the menu itself, empty for the outermost.
+    fn surface(
+        &self,
+        key: &str,
+        entries: Vec<Entry<S>>,
+        shape: Shape,
+        path: &str,
+        open: Option<&str>,
+    ) -> (El, Vec<El>) {
         let c = &self.look.c;
         let mut list = col()
             .key(key)
             .role("menu")
             .focus_group()
-            .min_w(width.unwrap_or(128.0))
+            .min_w(shape.width.unwrap_or(shape.min_width))
             .padding(4.0);
-        if let Some(width) = width {
+        if let Some(width) = shape.width {
             list = list.w(width);
         }
-        let mut sub = None;
+        if let Some(h) = shape.max_h {
+            list = list.max_h(h).scroll(ScrollSpec::default());
+        }
+        let mut subs = Vec::new();
         for (i, entry) in entries.into_iter().enumerate() {
             list = list.child(match entry {
                 Entry::Separator => el()
@@ -219,12 +301,19 @@ impl<S: 'static> Rows<'_, S> {
                     let row_key = format!("{key}/{i}");
                     let entries = std::mem::take(&mut item.sub);
                     let has_sub = !entries.is_empty();
-                    let is_open = has_sub && open == Some(item.label.as_str());
+                    let at = join(path, &item.label);
+                    let is_open = has_sub && open.is_some_and(|o| o == at || o.starts_with(&format!("{at}{INTO}")));
                     if is_open {
-                        let (surface, _) = self.surface(&format!("{row_key}/sub"), entries, None, None);
-                        sub = Some(surface.anchored_fit(&row_key, Side::Right, rune::Align::Start, 0.0));
+                        let shape = Shape {
+                            width: item.sub_width,
+                            min_width: SUB_MIN_WIDTH,
+                            max_h: item.sub_max_h,
+                        };
+                        let (surface, inner) = self.surface(&format!("{row_key}/sub"), entries, shape, &at, open);
+                        subs.push(surface.anchored_fit(&row_key, Side::Right, Align::Start, 0.0));
+                        subs.extend(inner);
                     }
-                    self.row(row_key, item, has_sub, is_open)
+                    self.row(row_key, key, item, has_sub, is_open, path)
                 }
             });
         }
@@ -232,10 +321,10 @@ impl<S: 'static> Rows<'_, S> {
             .radius(radius::LG)
             .border(1.0, fade(c.foreground, 0.1))
             .transition(Transition::opacity());
-        (surface, sub)
+        (surface, subs)
     }
 
-    fn row(&self, key: String, item: Item<S>, has_sub: bool, open: bool) -> El {
+    fn row(&self, key: String, menu: &str, item: Item<S>, has_sub: bool, open: bool, path: &str) -> El {
         let c = &self.look.c;
         let ink = if item.danger {
             c.destructive
@@ -254,15 +343,26 @@ impl<S: 'static> Rows<'_, S> {
             .radius(radius::MD)
             .fill(if open { lit } else { Color::TRANSPARENT })
             .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
-            .child(text(item.label.clone()).font(self.font).color(ink).truncate())
-            .child(crate::grow());
+            .child(text(item.label.clone()).font(self.font).color(ink).truncate());
+        // A radio row's tick is pinned, so a spacer would only add its gap.
+        if !item.radio {
+            e = e.child(crate::grow());
+        }
         if let Some(hint) = item.hint {
             e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
         }
-        if item.checked == Some(true) {
+        if item.radio {
+            let tick = icon(&lucide::CHECK, 16.0).color(ink);
+            let tick_top = (self.font.line_height + 8.0 - 16.0) / 2.0;
+            e = e
+                .pr(32.0)
+                .children((item.checked == Some(true)).then(|| tick.pin(None, Some(tick_top), Some(8.0), None)));
+        } else if item.checked == Some(true) {
             e = e.child(icon(&lucide::CHECK, 16.0).color(ink));
         }
-        if has_sub {
+        if let Some(trailing) = item.trailing {
+            e = e.hover_group().child(*trailing);
+        } else if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
         }
         let mut wired = headless::MenuItem::new(&key, item.label.clone())
@@ -275,30 +375,49 @@ impl<S: 'static> Rows<'_, S> {
             wired = wired.expanded(open);
         }
         let mut e = wired
-            .build_menu_item(key, item.checked == Some(true))
+            .build_menu_item(key.clone(), item.checked == Some(true))
             .focus_highlight(lit);
         if item.disabled {
             return e.dim(0.5);
         }
         if let Some(on_sub) = self.on_sub.clone() {
-            let name = has_sub.then(|| item.label.clone());
-            let (hover, keys) = (on_sub.clone(), name.clone());
+            // A plain row in a submenu leaves that submenu open.
+            let own = (!path.is_empty()).then(|| path.to_string());
+            let name = if has_sub { Some(join(path, &item.label)) } else { own };
+            let outer = (!path.is_empty()).then(|| path.rsplit_once(INTO).map(|(outer, _)| outer.to_string()));
+            // Where the arrows go: into the submenu's first row, or back to the row it hangs off.
+            let first = has_sub.then(|| format!("{key}/sub/0"));
+            let owner = menu.strip_suffix("/sub").map(str::to_string);
+            let (hover, press) = (on_sub.clone(), on_sub.clone());
+            let (over, into, pressed) = (name.clone(), first.clone(), name.clone());
             e = e.on_hover_change(move |s: &mut S, on: bool, _: &mut Tx| {
                 if on {
-                    hover(s, name.clone());
+                    hover(s, over.clone());
                 }
             });
-            e = e.on_key(move |s: &mut S, key: &rune::KeyEvent, _: &mut Tx| match key.key {
-                Key::Right if keys.is_some() => {
-                    on_sub(s, keys.clone());
+            e = e.on_key(move |s: &mut S, key: &rune::KeyEvent, tx: &mut Tx| match key.key {
+                Key::Right if into.is_some() => {
+                    on_sub(s, name.clone());
+                    tx.focus_when_shown(into.clone().unwrap_or_default(), true);
                     true
                 }
                 Key::Left => {
-                    on_sub(s, None);
+                    on_sub(s, outer.clone().flatten());
+                    if let Some(owner) = &owner {
+                        tx.focus(owner.clone(), true);
+                    }
                     true
                 }
                 _ => false,
             });
+            if let Some(first) = first {
+                return e.on_press(move |s: &mut S, tx: &mut Tx| {
+                    press(s, pressed.clone());
+                    if tx.by_keys() {
+                        tx.focus_when_shown(first.clone(), true);
+                    }
+                });
+            }
         }
         if has_sub {
             return e;
