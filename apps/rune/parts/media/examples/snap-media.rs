@@ -1,0 +1,98 @@
+//! `./snap media`
+
+use rune::{El, col, el, row};
+use ui_base::{Action, App, MediaItem, Place, fixture, json, snapshot};
+
+const DEMO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../desktop/demo");
+
+fn item(file: &str) -> MediaItem {
+    MediaItem {
+        src: format!("{DEMO}/{file}"),
+        name: file.rsplit('/').next().unwrap_or(file).into(),
+        video: file.ends_with(".mp4"),
+    }
+}
+
+const PICTURES: [&str; 3] = [
+    "bots-video/homepage.jpg",
+    "product-shot/bot-view.png",
+    "product-shot/task-view.png",
+];
+const H264: &str = "video-thumbs/normal.mp4";
+const LATE: &str = "video-thumbs/late-start.mp4";
+const VP9: &str = "bots-video/changelog.mp4";
+
+/// `count` pictures, the third a recording.
+fn some(count: usize) -> Vec<MediaItem> {
+    (0..count)
+        .map(|i| item(if i == 2 { VP9 } else { PICTURES[i % 3] }))
+        .collect()
+}
+
+/// What `read_file` says of any path: the recording it lets through.
+fn plays(app: &mut App, file: &str) {
+    let path = item(file).src;
+    app.answers(&[("read_file", json!({ "kind": "video", "path": path }))]);
+}
+
+fn setup(app: &mut App) {
+    app.use_parts(&[&part_media::Media]);
+    fixture::world(app);
+    plays(app, VP9);
+}
+
+/// The viewer over an empty window.
+fn viewer(app: &mut App, items: Vec<MediaItem>, at: usize) {
+    setup(app);
+    app.stage((1200.0, 800.0), |_| el());
+    app.act(Action::ViewMedia { items, at }, &mut rune::Tx::default());
+}
+
+/// In a message's column, as wide as the transcript's.
+fn message(app: &mut App, draw: fn(&App) -> El) {
+    setup(app);
+    app.stage((720.0, 460.0), draw);
+}
+
+fn player(app: &App, file: &str) -> El {
+    let player = app.draw(Place::Player(file, &[item(file)], 0));
+    col().w_full().padding(16.0).children(player)
+}
+
+fn main() {
+    snapshot::run(&[
+        ("viewer", |app| viewer(app, some(12), 6)),
+        ("viewer-first", |app| viewer(app, some(12), 0)),
+        ("viewer-video", |app| viewer(app, some(12), 2)),
+        ("viewer-few", |app| viewer(app, some(3), 1)),
+        ("viewer-one", |app| viewer(app, some(1), 0)),
+        ("viewer-missing", |app| viewer(app, vec![item("gone.png")], 0)),
+        ("player", |app| message(app, |app| player(app, VP9))),
+        ("player-small", |app| {
+            message(app, |app| player(app, H264));
+            plays(app, H264);
+        }),
+        ("player-late", |app| {
+            message(app, |app| player(app, LATE));
+            plays(app, LATE);
+        }),
+        ("player-missing", |app| {
+            message(app, |app| player(app, "gone.mp4"));
+            plays(app, "gone.mp4");
+        }),
+        ("thumbs", |app| {
+            message(app, |app| {
+                row()
+                    .padding(16.0)
+                    .gap(8.0)
+                    .children([PICTURES[0], VP9, "gone.png"].map(|file| {
+                        let item = item(file);
+                        el().size(96.0, 96.0)
+                            .radius(12.0)
+                            .clip_rounded(12.0)
+                            .children(app.draw(Place::Thumb(&item)))
+                    }))
+            })
+        }),
+    ]);
+}
