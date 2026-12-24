@@ -56,6 +56,7 @@ pub struct Item<S: 'static> {
     trail: Option<El>,
     mark: Option<El>,
     tick: Tick,
+    tint: Option<Color>,
     danger: bool,
     disabled: bool,
     truncate: bool,
@@ -83,6 +84,7 @@ impl<S: 'static> Item<S> {
             trail: None,
             mark: None,
             tick: Tick::None,
+            tint: None,
             danger: false,
             disabled: false,
             truncate: false,
@@ -165,6 +167,12 @@ impl<S: 'static> Item<S> {
     /// On or off by itself.
     pub fn checkbox(mut self, on: bool) -> Self {
         self.tick = Tick::Check(on);
+        self
+    }
+
+    /// The row's fill under the pointer, where a caller writes its own `focus:bg-*`.
+    pub fn tint(mut self, fill: Color) -> Self {
+        self.tint = Some(fill);
         self
     }
 
@@ -892,6 +900,7 @@ impl<S: 'static> Rows<'_, S> {
     ) -> El {
         let c = &self.look.c;
         let (ink, lit) = self.inks(item.danger);
+        let lit = item.tint.unwrap_or(lit);
         // `focus:**:text-accent-foreground`, which a destructive row leaves out.
         let quiet = |e: El| match item.danger {
             true => e.color(c.muted_foreground),
@@ -917,7 +926,7 @@ impl<S: 'static> Rows<'_, S> {
         let on = matches!(item.tick, Tick::Check(true) | Tick::Radio(true));
         let mut e = row().gap(GAP).items_center().child(front);
         let lit_ink = self.look.var("--accent-foreground");
-        let cap = |digit: u8| crate::field::keycap(self.look, &digit.to_string(), lit_ink);
+        let cap = |digit: u8| crate::keys::keycap(self.look, &digit.to_string(), lit_ink);
         // A row with a tick has its cap where the tick would be.
         let (cap, in_place) = match item.tick {
             Tick::None => (item.digit.map(cap), None),

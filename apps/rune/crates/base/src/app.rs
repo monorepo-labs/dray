@@ -11,7 +11,7 @@ use dray_core::store::SessionStatus;
 use rune::{App as Host, AppHandle, El, KeyEvent, Tx, el};
 use serde_json::{Value, json};
 use ui_cloud::{Cloud, Runner};
-use ui_kit::{At, Layer};
+use ui_kit::{At, Copied, Layer, Tip, Tips, cancels_window};
 use ui_store::{Link, Load, PAGE_TURNS, Read, Store, time};
 use ui_theme::{Palette, shell};
 use ui_turns::Transcript;
@@ -98,6 +98,7 @@ impl Default for WindowFacts {
 }
 
 type View_ = fn(&App) -> El;
+type Later = Box<dyn FnOnce(&mut App, &mut Tx)>;
 
 /// Everything the app holds. One value, changed only in handlers and drawn by the parts.
 pub struct App {
@@ -119,6 +120,9 @@ pub struct App {
     /// Now, in milliseconds. Fixed in a snapshot, so times read the same every run.
     pub now: i64,
     pub(crate) parts: &'static [&'static dyn Part],
+    pub(crate) tips: Tips,
+    /// What `wake_after` was asked to run, and when on [`Tx::clock`].
+    due: Vec<(f64, Later)>,
     held: HashMap<TypeId, Box<dyn Any>>,
     wire: Wire,
     handle: Option<AppHandle<App>>,
@@ -156,6 +160,8 @@ impl App {
             window: Cell::default(),
             listener: None,
             now: crate::fixture::NOW,
+            tips: Tips::default(),
+            due: Vec::new(),
             parts: &[],
             held: HashMap::new(),
             wire,
@@ -189,6 +195,8 @@ impl App {
         let handle = host.handle();
         app.wire = Wire::attach(move |signal| handle.update(move |app, tx| app.signal(signal, tx)));
         app.cloud = Reach::cloud(&app.wire, app.handle.clone(), Runner::live(), &app.prefs);
+        let handle = host.handle();
+        ui_icons::on_picture(move || handle.update(|_, _| {}));
         app.init_parts();
         app
     }
@@ -309,8 +317,64 @@ impl App {
     }
 
     /// Floats something over the window: a menu, a dialog. Called while drawing.
+    /// What `build` floats itself lies over it, so a dialog's tooltips are drawn there.
     pub fn float(&self, build: impl FnOnce(&mut Layer)) {
-        build(&mut self.layer.borrow_mut());
+        let mut layer = self.layer.take();
+        build(&mut layer);
+        layer.extend(self.layer.take());
+        self.layer.replace(layer);
+    }
+
+    /// Hangs a tooltip on `trigger`, whose own key is `key`. Called while drawing.
+    pub fn tip(&self, key: &str, trigger: El, tip: Tip) -> El {
+        let mut layer = self.layer.borrow_mut();
+        tip.build(self.look(), &self.tips, &mut layer, key, trigger, |app: &mut App| {
+            &mut app.tips
+        })
+    }
+
+    /// [`App::after`] on the window's own clock, which a test drives.
+    fn wake_after(&mut self, secs: f64, tx: &mut Tx, f: impl FnOnce(&mut App, &mut Tx) + 'static) {
+        let at = tx.clock() + secs;
+        self.due.push((at, Box::new(f)));
+        tx.wake_at(at);
+    }
+
+    /// Copies `text`, and marks it in the [`Copied`] that `at` finds until the
+    /// check has shown long enough. A failed write is logged and marks nothing.
+    pub fn copy<T: 'static>(text: impl Into<String>, mark: T, tx: &mut Tx, at: fn(&mut App) -> &mut Copied<T>) {
+        tx.copy_then(text.into(), move |app: &mut App, wrote, tx| {
+            if let Err(e) = wrote {
+                return log::error!("failed to copy: {e:?}");
+            }
+            let copied = at(app);
+            let (turn, secs) = (copied.set(mark), copied.secs());
+            app.wake_after(secs, tx, move |app, _| at(app).clear(turn));
+        });
+    }
+
+    /// Runs what is due. Whether anything was, so the window draws again.
+    pub(crate) fn poll(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let opened = self.tips.tick(clock);
+        let (due, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.due)
+            .into_iter()
+            .partition(|(at, _)| clock >= *at);
+        self.due = waiting;
+        let ran = !due.is_empty();
+        due.into_iter().for_each(|(_, f)| f(self, tx));
+        ran || opened
+    }
+
+    /// Moves the clock. Rows are redrawn only where one's age would read differently.
+    pub(crate) fn move_clock(&mut self, now: i64) {
+        let was = std::mem::replace(&mut self.now, now);
+        let moved = |stamp: &str| {
+            time::relative(stamp, was) != time::relative(stamp, now)
+                || time::same_day(stamp, was) != time::same_day(stamp, now)
+        };
+        let held = self.store.sessions.iter().chain(self.store.settled.iter().flatten());
+        let moved = held.into_iter().any(|i| moved(&i.modified));
+        self.store.list_version += moved as u64;
     }
 
     /// What this draw floated: menus and dialogs, for whoever draws the window.
@@ -466,6 +530,12 @@ impl App {
                 app.act(Action::Notice(error_text(&e)), tx);
             }
         });
+    }
+
+    /// Takes a question off every device's "Waiting on you" card.
+    pub fn dismiss_question(&mut self, session: &str, id: &str) {
+        self.store.questions.dismiss(session, id);
+        self.send("dismiss_question", json!({ "sessionId": session, "id": id }));
     }
 
     /// Waits on `work` off the UI thread, then runs `land` on it with what came
@@ -726,7 +796,8 @@ impl App {
             // Held back from the app even where the page has no use for it.
             return top.key(key, self, tx) || self.cover() == Some(Cover::Over);
         }
-        parts.iter().any(|p| p.key(key, self, tx)) || self.appearance_key(key, tx)
+        // Taken either way: unhandled, macOS would leave full screen on it.
+        parts.iter().any(|p| p.key(key, self, tx)) || self.appearance_key(key, tx) || cancels_window(key)
     }
 
     pub(crate) fn window_focus(&mut self, focused: bool, tx: &mut Tx) {
