@@ -18,7 +18,7 @@ use ui_base::dray_core::vault::VaultStatus;
 use ui_base::rune::Tx;
 use ui_base::{App, Part};
 
-pub use machines::{LOCAL, Machine, Machines, machine_name, server_of_session};
+pub use machines::{LOCAL, Machine, Machines, call, machine_name, reachable, server_of_session};
 pub use names::{SavedElsewhere, Sealed, holders, machine_label, read_missing, saved_elsewhere, seal_from};
 pub use status::{
     MIN_PASSPHRASE, change_vault_passphrase, lock_vault, locked, passphrase_problem, reset_vault, unlock_vault, vault,

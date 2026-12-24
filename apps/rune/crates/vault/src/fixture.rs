@@ -15,6 +15,7 @@ pub fn machine(app: &mut App, id: &str, name: &str, session: &str) {
         name: name.into(),
         connected: true,
         cloud: false,
+        boat: false,
     });
 }
 
