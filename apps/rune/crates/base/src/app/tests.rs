@@ -1202,6 +1202,18 @@ mod transcripts {
     }
 
     #[test]
+    fn a_window_back_up_is_still_as_covered_as_it_was() {
+        let (mut app, tx) = (App::bare(), &mut Tx::default());
+        assert!(!app.buried(true, tx));
+        app.shown(false, tx);
+        app.shown(true, tx);
+        assert!(app.out_of_sight());
+        assert!(app.buried(false, tx));
+        app.shown(false, tx);
+        assert!(!app.buried(false, tx), "minimised, whatever lies over it");
+    }
+
+    #[test]
     fn a_hidden_finish_never_waits_on_the_reader() {
         let (mut app, id) = finished(false, Page::Task);
         assert_eq!(app.store.status_of(&id), SessionStatus::Completed);

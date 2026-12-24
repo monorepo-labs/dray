@@ -198,8 +198,10 @@ pub struct App {
     pub(crate) life: u64,
     /// Drawing failed, and only the crash screen is up.
     pub(crate) crashed: bool,
-    /// The window is off screen: hidden, minimised, or covered whole.
-    pub(crate) hidden: bool,
+    /// The window is hidden or minimised.
+    away: bool,
+    /// Other windows cover this one whole.
+    buried: bool,
     /// What the store was last told is on screen.
     pub(crate) looked: Looking,
     pub(crate) hover: Hover,
@@ -272,7 +274,8 @@ impl App {
             moves: 0,
             life: 0,
             crashed: false,
-            hidden: false,
+            away: false,
+            buried: false,
             looked: Looking::default(),
             hover: Hover::default(),
             timers: Timers::default(),
@@ -335,7 +338,7 @@ impl App {
     /// nothing kept but the preferences and what the window says of itself.
     pub(crate) fn reload(&mut self) {
         let (parts, window, life) = (self.parts, self.window.get(), self.life + 1);
-        let hidden = self.hidden;
+        let (away, buried) = (self.away, self.buried);
         // Not taken: a part that fails to start must not cost the reader these.
         let prefs = self.prefs.clone();
         let mut app = match self.handle.clone() {
@@ -352,7 +355,7 @@ impl App {
         parts.iter().for_each(|p| p.reloaded(self, &mut app));
         *self = app;
         self.window.set(window);
-        self.hidden = hidden;
+        (self.away, self.buried) = (away, buried);
     }
 
     /// Runs `f` unless the app has been reloaded since `life`.
@@ -1119,6 +1122,34 @@ impl App {
     /// window is read on coming back to it.
     pub fn see_open(&mut self) {
         self.chats(|_| ());
+    }
+
+    /// Whether nobody can see the window: hidden, minimised, or covered whole.
+    pub(crate) fn out_of_sight(&self) -> bool {
+        self.away || self.buried
+    }
+
+    /// Takes in whether the window is up, and not hidden or minimised.
+    pub(crate) fn shown(&mut self, shown: bool, tx: &mut Tx) {
+        self.away = !shown;
+        self.window_seen(tx);
+    }
+
+    /// Takes in whether other windows cover this one whole. Kept apart from
+    /// [`App::shown`]: a window comes back up as covered as it was. Whether it can be
+    /// seen now.
+    pub fn buried(&mut self, buried: bool, tx: &mut Tx) -> bool {
+        self.buried = buried;
+        self.window_seen(tx)
+    }
+
+    fn window_seen(&mut self, tx: &mut Tx) -> bool {
+        let seen = !self.out_of_sight();
+        crate::holiday::check(self);
+        ui_faces::hide(!seen, tx);
+        self.see_open();
+        self.act(Action::WindowShown(seen), tx);
+        seen
     }
 
     /// Every part's turn before a frame. True where one changed what is drawn.
