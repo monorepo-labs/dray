@@ -9,6 +9,7 @@ use ui_base::{App, json};
 
 use crate::data::{
     Account, AccountState, AgentAccounts, AuthOption, Availability, Integrations, RegistryAgent, auth_id, read,
+    read_list,
 };
 use crate::launch;
 use crate::machines::{self, Held, LOCAL, Machine, call_on};
@@ -40,8 +41,6 @@ pub struct State {
     copied: HashMap<String, u64>,
     /// Why a bot's Auto merge would not move, by bot.
     pub merge_refused: HashMap<String, String>,
-    /// The server picker's, which its menu is as wide as.
-    pub picker_width: f32,
     pub tab: Option<Tab>,
     /// Which calls a scene or a test answers itself, or never does, to draw a wait.
     pub hold: Option<fn(&str) -> bool>,
@@ -350,7 +349,7 @@ fn read_accounts(app: &mut App, then: Option<Then>) {
         "agent_accounts",
         json!({ "cwd": cwd }),
         move |app, reply| {
-            let next = read::<Vec<AgentAccounts>>(reply);
+            let next = read_list::<AgentAccounts>(reply);
             let state = self::state(app);
             // The newest asked wins, whichever visit asked it.
             if let Ok(next) = &next {
@@ -380,7 +379,7 @@ fn keep_accounts(app: &mut App, server: &str, cwd: String) {
     let read_no = state(app).next();
     let (key, args) = ((server.to_string(), cwd.clone()), json!({ "cwd": cwd }));
     call_on(app, server, "agent_accounts", args, move |app, reply| {
-        if let Ok(next) = read(reply) {
+        if let Ok(next) = read_list(reply) {
             state(app).keep(key, read_no, next);
         }
     });
@@ -499,7 +498,7 @@ pub fn reread_availability(app: &mut App, server: &str) {
     call_on(app, server, "agent_availability", json!({}), move |app, reply| {
         let state = state(app);
         state.asking.remove(&on);
-        match read::<Vec<Availability>>(reply) {
+        match read_list::<Availability>(reply) {
             Ok(list) => {
                 // One that has gone may be added again, with a Remove that works.
                 if let Some(tab) = state.tab.as_mut().filter(|t| t.server == on) {
@@ -629,7 +628,7 @@ pub fn read_options(app: &mut App) {
     call_on(app, &server, "agent_auth_options", args, move |app, reply| {
         let form = self::state(app).visit(visit).and_then(|t| t.form.as_mut());
         if let Some(form) = form.filter(|f| f.asked.as_ref().is_some_and(|(_, no)| *no == ask)) {
-            form.land_options(read(reply).unwrap_or_default());
+            form.land_options(read_list(reply).unwrap_or_default());
         }
     });
 }
@@ -696,7 +695,7 @@ pub fn read_registry(app: &mut App) {
         let Some(tab) = state(app).visit(visit).filter(|t| t.server == on) else {
             return;
         };
-        match read(reply) {
+        match read_list(reply) {
             Ok(list) => tab.acp.registry = Some((on, list)),
             Err(e) => tab.acp.registry_error = Some(e),
         }

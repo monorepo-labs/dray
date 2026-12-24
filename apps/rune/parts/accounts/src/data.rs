@@ -1,8 +1,8 @@
 //! What the server answers this tab with. The core's own types only serialize,
 //! and these are lenient besides: a field a server does not send reads as empty.
 
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
 use ui_base::Value;
 
 /// The agents by the names they have on the wire, in the picker's order.
@@ -91,7 +91,9 @@ pub struct AgentAccounts {
     pub harness: String,
     pub label: String,
     pub installed: bool,
+    #[serde(deserialize_with = "each")]
     pub accounts: Vec<Account>,
+    #[serde(deserialize_with = "each")]
     pub providers: Vec<Provider>,
     pub provider_freeform: bool,
     pub error: Option<String>,
@@ -152,6 +154,22 @@ pub struct Tracker {
 pub fn read<T: DeserializeOwned>(reply: ui_base::Reply) -> Result<T, String> {
     let value: Value = reply.map_err(|e| ui_base::error_text(&e))?;
     serde_json::from_value(value).map_err(|e| e.to_string())
+}
+
+/// [`read`] for a list. An entry this build cannot read is left out, and the
+/// rest stand.
+pub fn read_list<T: DeserializeOwned>(reply: ui_base::Reply) -> Result<Vec<T>, String> {
+    read(reply).map(readable)
+}
+
+fn readable<T: DeserializeOwned>(items: Vec<Value>) -> Vec<T> {
+    let read = |item| serde_json::from_value(item).map_err(|e| log::warn!("left an entry out: {e}"));
+    items.into_iter().filter_map(|item| read(item).ok()).collect()
+}
+
+/// The same, for a list inside an entry.
+fn each<'de, D: Deserializer<'de>, T: DeserializeOwned>(list: D) -> Result<Vec<T>, D::Error> {
+    Vec::deserialize(list).map(readable)
 }
 
 /// The sign-in option behind the method a row reports: the row says what the
@@ -226,6 +244,19 @@ mod tests {
         // A state a later server names is one this build could not tell.
         let later = json!({ "label": "pi", "state": "expiring" });
         assert_eq!(account(later).state, AccountState::Unknown);
+    }
+
+    #[test]
+    fn an_entry_that_cannot_be_read_goes_alone() {
+        let fine = |label: &str| json!({ "label": label, "accounts": [{ "label": "ada" }, { "label": 7 }] });
+        let reply = json!([fine("Claude"), { "label": "Codex", "installed": "yes" }, fine("pi"), null]);
+        let agents = read_list::<AgentAccounts>(Ok(reply)).unwrap();
+        assert_eq!(
+            agents.iter().map(|a| a.label.as_str()).collect::<Vec<_>>(),
+            ["Claude", "pi"]
+        );
+        assert!(agents.iter().all(|a| a.accounts.len() == 1));
+        assert!(read_list::<AgentAccounts>(Ok(json!("nothing"))).is_err());
     }
 
     #[test]
