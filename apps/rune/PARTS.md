@@ -217,6 +217,8 @@ Files: `components/IssueLabelChip.tsx` `components/IssueMenus.tsx` `hooks/useIss
 
 The rows, cards and confirms every Settings tab is made of, the tab list, the org badge, copy prompts.
 
+From `settings`: `parts/settings/src/rows.rs` holds first cuts of these rows. Take what fits, then delete it.
+
 Files: `components/settings/SettingRow.tsx` `components/settings/SettingsCard.tsx` `components/settings/InRowConfirm.tsx` `components/settings/headerAction.tsx` `components/settings/rowReorder.tsx` `components/settings/CommandChip.tsx` `components/settings/OrgBadge.tsx` `lib/settingsTabs.ts` `lib/copyPrompts.ts`
 
 ### signin
@@ -286,6 +288,8 @@ Each needs only wave 1. Where a needed crate is still thin, use what is there an
 `parts/shell` · needs `kit-controls` · [cases](port/shell.md) · 1,023 lines
 
 The window's frame. **Works.** Left: resizing by the handle, full screen, narrow windows, page sheets, the branch button.
+
+From `settings`: the gear should `act(Action::OpenSettings("servers"))` instead of setting `nav.page`, or closing Settings forgets the page under it. Draw the window's buttons with `ui_kit::window_controls` and a page's sheet with `ui_kit::tall_sheet`. `sheet()` clips itself, and a clip takes an element's own shadow: clip inside it, or its ring never shows.
 
 Files: `components/layout/AppShell.tsx` `components/layout/WindowControls.tsx` `components/layout/BranchButton.tsx` `components/ResizeHandle.tsx` `hooks/useFullscreen.ts` `lib/resize.ts`
 
@@ -529,6 +533,8 @@ Files: `components/IssuePanel.tsx` `components/IssueAsset.tsx` `components/track
 
 The Settings page's frame, and Appearance, Composer and About.
 
+**Done.** A tab's part answers `Place::SettingsTab(id)`, with `SettingsHeader(id)` for what sits beside its title and `SettingsTitle(id)` to replace the title. Settings covers the window, so `Settings` is first in `PARTS` and only `APP_WIDE` chords work under it. Stand-ins: `rows.rs` until `settings-rows` lands, `open_with.rs` until `open-with` does, and the holiday dates.
+
 Files: `components/SettingsPage.tsx` `components/ThemeSwatches.tsx`
 
 ### bots
@@ -544,6 +550,8 @@ Files: `components/NewBotDialog.tsx`
 `parts/updates` · needs `kit-controls` `markdown` · [cases](port/updates.md) · 1,630 lines
 
 The app's and servers' updates, What's New, the star card, the quit dialog. Installing an update has no answer in Rune yet: `rune-update` exists and is unread.
+
+From `settings`: About draws what `app.part::<Updater>()` holds. Fill it, and take `Action::CheckUpdates` and `Action::InstallUpdate`.
 
 Files: `components/UpdateRow.tsx` `components/ServerUpdateDialog.tsx` `components/ServerUpdateLine.tsx` `components/WhatsNewCard.tsx` `components/WhatsNewPage.tsx` `components/BotFacesArt.tsx` `components/Stripes.tsx` `components/QuitDialog.tsx` `components/StarCard.tsx` `components/changelogText.tsx` `hooks/useUpdater.ts` `hooks/useQuitAtOnce.ts` `hooks/useStarPrompt.ts` `lib/changelog.ts` `lib/serverUpdate.ts`
 
@@ -604,6 +612,8 @@ Files: `components/SplitView.tsx` `components/SplitPanes.tsx` `lib/splitPanes.ts
 `parts/handoff` · needs `composer` `prs` · [cases](port/handoff.md) · 749 lines
 
 The row of next steps above the composer, and its settings.
+
+From `settings`: answer `Place::SettingsTab("composer")`; it draws under Composer's own rows.
 
 Files: `components/composer/HandoffRow.tsx` `components/composer/handoffIcons.ts` `components/settings/HandoffSettings.tsx` `hooks/useHandoffConfig.ts` `hooks/useWorkStatus.ts` `lib/handoff.ts`
 
@@ -685,6 +695,8 @@ Files: `components/settings/AccountsSettings.tsx` `components/settings/AcpAgents
 
 The Dray account card and the assistants connected to it.
 
+From `settings`: answer `Place::SettingsAccount`, above the list of tabs.
+
 Files: `components/settings/AccountCard.tsx` `components/settings/AssistantsSettings.tsx` `hooks/useAssistants.ts` `lib/assistants.ts`
 
 ### vault-settings
@@ -716,6 +728,8 @@ Files: `components/settings/ServerSetupDialog.tsx` `components/settings/Tailscal
 `parts/tracker-settings` · needs `settings-rows` `issue-data` · [cases](port/issues.md) · 654 lines
 
 Connecting Linear, GitHub, GitLab and plugins.
+
+From `settings`: answer `Place::SettingsTab("integrations")`; it draws under "Open files with" and Browser.
 
 Files: `components/trackers/ConnectDialog.tsx` `components/trackers/FirstTracker.tsx` `components/trackers/TrackerOffers.tsx` `components/trackers/TrackerSettings.tsx` `components/trackers/TrackerSwitch.tsx` `lib/trackerOffers.ts`
 
