@@ -5503,7 +5503,12 @@ dependencies = [
 name = "ui-icons"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "dray",
+ "log",
+ "png",
  "rune",
+ "ui-base",
  "ui-theme",
 ]
 
