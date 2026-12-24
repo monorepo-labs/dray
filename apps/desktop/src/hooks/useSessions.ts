@@ -3002,9 +3002,12 @@ useEffect(() => {
               }
             }
 
-            // The turn is over whether or not a block ever opened.
+            // The turn is over whether or not a block ever opened. One cut short
+            // may leave a preview whose `block_stop` was never sent, the chat not
+            // being open, and the next turn would draw it.
             if (agentEvent.payload.type === "turn_completed") {
               setWorking(agentEvent.sessionId, () => null);
+              if (!agentEvent.subagent) retireStreamingBlock(agentEvent.sessionId);
             }
 
             // The CLI moved the session to another model for good — a refusal's
@@ -4220,6 +4223,7 @@ useEffect(() => {
     // cleared from here rather than from each of them.
     if (status !== "in_progress") {
       setWorking(sessionId, () => null);
+      retireStreamingBlock(sessionId);
       // A request can only be answered by the child that asked, so one still
       // open when the turn ends is stranded rather than pending — see the
       // stranded-request note in CLAUDE.md. Dropping it here is what stops the
