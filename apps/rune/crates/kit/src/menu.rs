@@ -189,7 +189,7 @@ impl<S: 'static> Menu<S> {
         self
     }
 
-    /// Scrolls past this height.
+    /// Scrolls past this height, where the window has more.
     pub fn max_height(mut self, height: f32) -> Self {
         self.size.height = Some(height);
         self
@@ -270,22 +270,28 @@ impl<S: 'static> Rows<'_, S> {
         nested: bool,
     ) -> (El, Option<El>) {
         let c = &self.look.c;
-        let mut list = col()
+        let mut menu = col()
             .key(key)
             .role("menu")
             .focus_group()
-            .min_w(size.width.or(size.min).unwrap_or(128.0))
-            .padding(4.0)
-            .children(head);
+            .min_w(size.width.or(size.min).unwrap_or(128.0));
         if let Some(width) = size.width {
-            list = list.w(width);
+            menu = menu.w(width);
         }
         if let Some(max) = size.max {
-            list = list.max_w(max);
+            menu = menu.max_w(max);
         }
         if let Some(height) = size.height {
-            list = list.max_h(height).scroll(ScrollSpec::default());
+            menu = menu.max_h(height);
         }
+        // Scrolls past what the window leaves it, as Radix caps one. Inside the
+        // surface, which a submenu hangs off and would be clipped by.
+        let mut list = col()
+            .padding(4.0)
+            .shrink()
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .children(head);
         let mut sub = None;
         for (i, entry) in entries.into_iter().enumerate() {
             list = list.child(match entry {
@@ -324,7 +330,7 @@ impl<S: 'static> Rows<'_, S> {
                 }
             });
         }
-        let surface = shadows(popover_surface(self.look, list), SHADOW_MD)
+        let surface = shadows(popover_surface(self.look, menu.child(list)), SHADOW_MD)
             .radius(radius::LG)
             .border(1.0, fade(c.foreground, 0.1))
             .transition(Transition::opacity());
@@ -342,6 +348,12 @@ impl<S: 'static> Rows<'_, S> {
             true => fade(c.destructive, if self.look.dark { 0.2 } else { 0.1 }),
             false => self.look.var("--accent"),
         };
+        // The highlighted row's ink, for everything in it but a danger row's.
+        let over = if item.danger {
+            ink
+        } else {
+            self.look.var("--accent-foreground")
+        };
         let picked = item.checked == Some(true);
         let own = item.content.is_some();
         let mut e = match item.content {
@@ -350,16 +362,27 @@ impl<S: 'static> Rows<'_, S> {
             None => row()
                 .items_center()
                 .gap(6.0)
-                .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
-                .child(text(item.label.clone()).font(self.font).color(ink).truncate())
+                .children(item.icon.map(|i| icon(i, 16.0).color(ink).group_color(over)))
+                .child(
+                    text(item.label.clone())
+                        .font(self.font)
+                        .color(ink)
+                        .group_color(over)
+                        .truncate(),
+                )
                 .child(crate::grow())
-                .children(item.hint.map(|h| text(h).font(type_::XS).color(c.muted_foreground))),
+                .children(
+                    item.hint
+                        .map(|h| text(h).font(type_::XS).color(c.muted_foreground).group_color(over)),
+                ),
         }
         .px(6.0)
         .py(4.0)
         .radius(radius::MD)
-        .hover_group()
         .fill(if open { lit } else { Color::TRANSPARENT });
+        if !item.disabled {
+            e = e.hover_group();
+        }
         if has_sub {
             // A picked row wears its check in place of the chevron.
             let (glyph, size) = if picked {
@@ -367,7 +390,7 @@ impl<S: 'static> Rows<'_, S> {
             } else {
                 (&lucide::CHEVRON_RIGHT, 16.0)
             };
-            let mark = icon(glyph, size).color(ink);
+            let mark = icon(glyph, size).color(ink).group_color(over);
             e = if own {
                 let mark = row().items_center().child(mark);
                 e.pr(12.0 + size).child(mark.pin(None, Some(0.0), Some(6.0), Some(0.0)))
@@ -377,7 +400,9 @@ impl<S: 'static> Rows<'_, S> {
         } else if item.checked.is_some() {
             e = e.pr(if item.tight && !picked { 8.0 } else { 32.0 });
             if picked {
-                let check = row().items_center().child(icon(&lucide::CHECK, 16.0).color(ink));
+                let check = row()
+                    .items_center()
+                    .child(icon(&lucide::CHECK, 16.0).color(ink).group_color(over));
                 e = e.child(check.pin(None, Some(0.0), Some(8.0), Some(0.0)));
             }
         }
