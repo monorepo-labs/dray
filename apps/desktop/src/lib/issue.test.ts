@@ -102,6 +102,8 @@ describe("parseIdentifier", () => {
     expect(parseIdentifier("dra-53")).toBe("DRA-53");
     // Trailing punctuation stops the scan rather than failing it.
     expect(parseIdentifier("DRA-53),")).toBe("DRA-53");
+    expect(parseIdentifier("DRA-53:")).toBe("DRA-53");
+    expect(parseIdentifier("note:DRA-53")).toBeNull();
   });
 
   it("refuses everything that is not one", () => {
