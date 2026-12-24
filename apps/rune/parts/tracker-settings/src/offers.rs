@@ -7,11 +7,11 @@ use rune::{El, Side, TextStyle, Tx, col, icon, row, text};
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{At, Button, Entry, Item, Look, Menu, Size, Variant, spinner};
 use ui_base::{App, type_};
+use ui_issues::{TrackerPlugin, tracker_of_id};
 
-use crate::data::{self, Done, Plugin, Trackers};
 use crate::market::{self, Listing, Market, Offer, install_count, plugin_maker};
 use crate::rows::{CardRow, LIST_TRACKER_PROMPT, cancel_or_confirm, card, icon_tile};
-use crate::{State, connect, mark, on_row, state};
+use crate::{Done, State, after, connect, mark, on_row, state};
 
 /// Where a list of offers is drawn. The two are never on screen together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,9 +30,9 @@ impl Spot {
     }
 
     /// What follows a tracker connected from here.
-    pub fn connected(self, app: &mut App, id: &str, tx: &mut Tx) {
+    pub fn connected(self, app: &mut App, id: &str) {
         if self == Spot::First {
-            data::pick(app, id, tx);
+            ui_issues::set_issue_tracker(app, tracker_of_id(id));
         }
     }
 }
@@ -94,9 +94,9 @@ pub fn first(app: &App) -> El {
 /// The list and the prompt under it, for whoever spaces them.
 pub fn draw(app: &App, spot: Spot) -> [El; 2] {
     let look = app.look();
-    let trackers = app.part::<Trackers>();
+    let trackers = ui_issues::data(app).trackers();
     let listings = app.part::<Market>().and_then(|m| m.listings.as_deref()).unwrap_or(&[]);
-    let (mut shown, mut plugins) = market::offers(trackers.and_then(|t| t.view.as_ref()), listings);
+    let (mut shown, mut plugins) = market::offers(trackers.view(), listings);
     let list = app.part::<State>().map(|s| &s.lists[spot as usize]);
     let more = plugins.len().saturating_sub(FEW);
     let all = list.is_some_and(|l| l.all);
@@ -149,9 +149,9 @@ fn forget(app: &mut App, spot: Spot) {
 /// Ends the first screen's list once a tracker is on Issues, and until then
 /// the rows it no longer offers.
 pub fn tidy_first(app: &mut App) {
-    let Some(trackers) = app.part::<Trackers>() else { return };
+    let trackers = ui_issues::data(app).trackers();
     let over = !trackers.on_issues().is_empty();
-    let (built_in, plugins) = market::offers(trackers.view.as_ref(), &[]);
+    let (built_in, plugins) = market::offers(trackers.view(), &[]);
     let listings = app.part::<Market>().and_then(|m| m.listings.as_deref()).unwrap_or(&[]);
     let mut kept: Vec<String> = listings.iter().map(|l| Spot::First.row(&l.name)).collect();
     kept.extend(built_in.iter().chain(&plugins).map(|o| Spot::First.row(&o.id)));
@@ -199,7 +199,7 @@ pub fn mark_copied(app: &mut App, spot: Spot) {
     list.copied = true;
     list.copies += 1;
     let mine = list.copies;
-    data::after(app, COPIED, move |app, _| {
+    after(app, COPIED, move |app, _| {
         let list = &mut state(app).lists[spot as usize];
         if list.copies == mine {
             list.copied = false;
@@ -261,21 +261,16 @@ pub fn listed_icon(offer: &Offer) -> Option<&str> {
 fn put_on(app: &mut App, spot: Spot, id: &str, key: String) {
     state(app).rows.entry(key.clone()).or_default().busy = true;
     let asked = id.to_string();
-    data::set_tracker(
-        app,
-        id,
-        true,
-        Box::new(move |app, refused, tx| {
-            let on = refused.is_none();
-            on_row(app, &key, |r| {
-                r.busy = false;
-                r.error = refused;
-            });
-            if on {
-                spot.connected(app, &asked, tx);
-            }
-        }),
-    );
+    ui_issues::set_tracker_on(app, tracker_of_id(id), true, move |app, refused, _| {
+        let on = refused.is_none();
+        on_row(app, &key, |r| {
+            r.busy = false;
+            r.error = refused;
+        });
+        if on {
+            spot.connected(app, &asked);
+        }
+    });
 }
 
 /// Empty for a built-in one signed out, and still there: React's row keeps the
@@ -321,7 +316,7 @@ fn menu_id(row: &str) -> String {
 
 /// Updates an installed plugin where its listing has moved on, or removes it.
 /// `connected` lets go of its account first, a connected one being refused otherwise.
-pub fn plugin_menu(app: &App, row_key: &str, plugin: &Plugin, listing: Option<&Listing>, connected: bool) -> El {
+pub fn plugin_menu(app: &App, row_key: &str, plugin: &TrackerPlugin, listing: Option<&Listing>, connected: bool) -> El {
     let look = app.look();
     let held = app.part::<State>().map(|s| s.row(row_key)).unwrap_or_default();
     if held.plugin_busy {
@@ -405,12 +400,8 @@ fn remove(app: &mut App, key: &str, id: &str, connected: bool) {
         return market::remove(app, id, done);
     }
     let gone = id.to_string();
-    data::disconnect(
-        app,
-        id,
-        Box::new(move |app, refused, tx| match refused {
-            None => market::remove(app, &gone, done),
-            refused => done(app, refused, tx),
-        }),
-    );
+    ui_issues::disconnect(app, tracker_of_id(id), move |app, refused, tx| match refused {
+        None => market::remove(app, &gone, done),
+        refused => done(app, refused, tx),
+    });
 }

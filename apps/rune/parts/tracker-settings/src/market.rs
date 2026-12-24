@@ -6,11 +6,14 @@
 
 use std::time::Duration;
 
+use dray_core::byo_boat::plugin::Maker;
+use dray_core::issues::{IssueTracker, TrackerAccount};
 use rune::Tx;
 use serde::Deserialize;
 use ui_base::{App, Reply, error_text, json};
+use ui_issues::{IntegrationsView, TrackerPlugin, tracker_id, trackers_on_issues};
 
-use crate::data::{self, Done, Maker, Plugin, View, built_in_name, on_issues};
+use crate::{Done, after};
 
 /// One plugin in the marketplace, `PluginListing`.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -64,7 +67,7 @@ fn load(app: &mut App) {
             Err(e) => log::warn!("plugin_listings: {}", error_text(&e)),
         }
     });
-    data::after(app, READ_TIMEOUT, move |app, _| {
+    after(app, READ_TIMEOUT, move |app, _| {
         let market = app.part_mut::<Market>();
         if market.reading == Some(mine) {
             market.reading = None;
@@ -79,7 +82,7 @@ pub fn want(app: &mut App, wanted: impl Fn(&App) -> bool + Send + 'static) {
         return;
     }
     load(app);
-    data::after(app, RETRY, move |app, _| want(app, wanted));
+    after(app, RETRY, move |app, _| want(app, wanted));
 }
 
 fn added(reply: Reply) -> Option<String> {
@@ -95,8 +98,7 @@ pub fn install(app: &mut App, listing: &Listing, done: Done) {
         if why.is_some() {
             return done(app, why, tx);
         }
-        app.act(ui_base::Action::TrackersMoved { off: None }, tx);
-        data::read_then(app, move |app, tx| done(app, None, tx));
+        ui_issues::trackers_moved(app, move |app, tx| done(app, None, tx));
     });
 }
 
@@ -104,7 +106,7 @@ pub fn remove(app: &mut App, id: &str, done: Done) {
     app.call("plugin_remove", json!({ "id": id }), move |app, reply, tx| {
         let why = added(reply);
         if why.is_none() {
-            data::moved(app, tx);
+            ui_issues::trackers_moved(app, |_, _| {});
         }
         done(app, why, tx);
     });
@@ -147,12 +149,12 @@ pub struct Offer {
     pub signed_in: Option<String>,
     /// Whether it is signed in is still being asked.
     pub reading: bool,
-    pub plugin: Option<Plugin>,
+    pub plugin: Option<TrackerPlugin>,
     pub listing: Option<Listing>,
 }
 
 /// Who made a plugin: its own install says for one here, its listing for the rest.
-pub fn plugin_maker(plugin: Option<&Plugin>, listing: Option<&Listing>) -> Option<Maker> {
+pub fn plugin_maker(plugin: Option<&TrackerPlugin>, listing: Option<&Listing>) -> Option<Maker> {
     match plugin {
         Some(plugin) => plugin.maker.clone(),
         None => listing.map(|l| Maker {
@@ -164,26 +166,32 @@ pub fn plugin_maker(plugin: Option<&Plugin>, listing: Option<&Listing>) -> Optio
 
 /// What is left to add: the built-in ones, then plugins, those installed here
 /// before the rest of the marketplace in its own order.
-pub fn offers(view: Option<&View>, listings: &[Listing]) -> (Vec<Offer>, Vec<Offer>) {
-    let on: Vec<_> = on_issues(view)
+pub fn offers(view: Option<&IntegrationsView>, listings: &[Listing]) -> (Vec<Offer>, Vec<Offer>) {
+    let on: Vec<_> = trackers_on_issues(view)
         .into_iter()
         .filter(|t| t.account.is_some() || t.reading)
-        .map(|t| t.id)
+        .map(|t| tracker_id(t.id))
         .collect();
-    let login = |a: Option<&data::Account>| a.map(|a| a.user_id.clone());
-    let built_in = |id: &str, signed_in, reading| Offer {
-        id: id.into(),
-        name: built_in_name(id).unwrap_or(id).into(),
+    let login = |a: Option<&TrackerAccount>| a.map(|a| a.user_id.clone());
+    let built_in = |id, name: &str, signed_in, reading| Offer {
+        id: tracker_id(id).into(),
+        name: name.into(),
         signed_in,
         reading,
         ..Offer::default()
     };
     let mut first = vec![
-        built_in("github", login(view.and_then(|v| v.github.as_ref())), false),
-        built_in("linear", None, false),
         built_in(
-            "gitlab",
-            login(view.and_then(View::gitlab)),
+            IssueTracker::Github,
+            "GitHub",
+            login(view.and_then(|v| v.github.as_ref())),
+            false,
+        ),
+        built_in(IssueTracker::Linear, "Linear", None, false),
+        built_in(
+            IssueTracker::Gitlab,
+            "GitLab",
+            login(view.and_then(|v| v.gitlab.as_ref()?.as_ref())),
             view.is_some_and(|v| v.gitlab_reading),
         ),
     ];
@@ -206,7 +214,7 @@ pub fn offers(view: Option<&View>, listings: &[Listing]) -> (Vec<Offer>, Vec<Off
         listing: Some(l.clone()),
         ..Offer::default()
     }));
-    let left = |o: &Offer| !on.contains(&o.id);
+    let left = |o: &Offer| !on.contains(&o.id.as_str());
     first.retain(left);
     plugins.retain(left);
     (first, plugins)
