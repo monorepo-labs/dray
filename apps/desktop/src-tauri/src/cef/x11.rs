@@ -22,15 +22,23 @@
 //! Main thread only, like every GTK call.
 
 use super::APP;
+use gtk::glib;
 use gtk::prelude::*;
-use std::os::raw::{c_int, c_uint, c_ulong};
+use std::ffi::CStr;
+use std::os::raw::{c_int, c_uchar, c_uint, c_ulong};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
 use tauri::Manager;
 use x11::xlib;
 
 /// The frame every tab is parented into, made on first use and kept for the
 /// app's life. 0 until then.
 static FRAME: AtomicU64 = AtomicU64::new(0);
+
+/// The page's last rect in the main window, in X pixels, kept while the frame
+/// is stowed.
+static PAGE: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
 
 /// Where tabs live: the main window's X window, and where its webview sits
 /// inside it in X pixels.
@@ -133,14 +141,9 @@ pub(super) fn place(view: usize, x: f64, y: f64, width: f64, height: f64) {
         let Some(frame) = frame(h) else { return };
         let s = h.scale;
         let (w, hgt) = (((width * s).round() as c_uint).max(1), ((height * s).round() as c_uint).max(1));
-        xlib::XMoveResizeWindow(
-            h.display,
-            frame,
-            h.origin.0 + (x * s).round() as c_int,
-            h.origin.1 + (y * s).round() as c_int,
-            w,
-            hgt,
-        );
+        let (x, y) = (h.origin.0 + (x * s).round() as c_int, h.origin.1 + (y * s).round() as c_int);
+        *PAGE.lock().unwrap() = Some((x, y, w as i32, hgt as i32));
+        xlib::XMoveResizeWindow(h.display, frame, x, y, w, hgt);
         xlib::XMoveResizeWindow(h.display, view as xlib::Window, 0, 0, w, hgt);
     });
 }
@@ -451,4 +454,108 @@ pub(super) fn focus_app() {
     with_display(|h| unsafe {
         xlib::XSetInputFocus(h.display, h.window, xlib::RevertToParent, xlib::CurrentTime);
     });
+}
+
+/// Ties a page's question to the main window and centres it on the page, once
+/// CEF has opened it. CEF gives that window no owner, so the window manager
+/// takes it for another app's: a click on Dray raised Dray over it, and a page
+/// waiting on "Leave site?" hung with nothing to answer. Nothing reports the
+/// window, so it is looked for, and for as long as another question is open:
+/// Chromium asks one at a time, whichever tab each came from.
+pub(super) fn own_question() {
+    let mut tries = 100;
+    glib::timeout_add_local(Duration::from_millis(50), move || {
+        let (owned, waiting) = with_display(|h| unsafe {
+            let (open, new): (Vec<_>, Vec<_>) =
+                questions(h.display).into_iter().partition(|&w| is_owned(h.display, w));
+            if let Some(&question) = new.first() {
+                xlib::XSetTransientForHint(h.display, question, h.window);
+                center(h, question);
+            }
+            (!new.is_empty(), !open.is_empty())
+        })
+        .unwrap_or_default();
+        tries = if waiting { 100 } else { tries - 1 };
+        if owned || tries == 0 {
+            return glib::ControlFlow::Break;
+        }
+        glib::ControlFlow::Continue
+    });
+}
+
+/// Puts a question over the page, where it was last drawn: typing in the
+/// address bar stows the frame. Some window managers place an unowned window
+/// wherever there is room.
+unsafe fn center(h: &Host, question: xlib::Window) {
+    let (Some((x, y, width, height)), Some((_, _, w, hgt))) = (rect(h.display, h.window), rect(h.display, question))
+    else {
+        return;
+    };
+    let page = PAGE.lock().unwrap().unwrap_or((0, 0, width, height));
+    xlib::XMoveWindow(h.display, question, x + page.0 + (page.2 - w) / 2, y + page.1 + (page.3 - hgt) / 2);
+}
+
+/// A window's place on the screen and its size, in X pixels.
+unsafe fn rect(display: *mut xlib::Display, window: xlib::Window) -> Option<(i32, i32, i32, i32)> {
+    let mut attrs: xlib::XWindowAttributes = std::mem::zeroed();
+    if xlib::XGetWindowAttributes(display, window, &mut attrs) == 0 {
+        return None;
+    }
+    let (mut x, mut y, mut child) = (0, 0, 0);
+    xlib::XTranslateCoordinates(display, window, attrs.root, 0, 0, &mut x, &mut y, &mut child);
+    Some((x, y, attrs.width, attrs.height))
+}
+
+/// The questions on screen: windows of this process with no class, which the
+/// main window and DevTools both have.
+unsafe fn questions(display: *mut xlib::Display) -> Vec<xlib::Window> {
+    let mut windows = longs(display, xlib::XDefaultRootWindow(display), c"_NET_CLIENT_LIST");
+    windows.retain(|&w| {
+        longs(display, w, c"_NET_WM_PID").first() == Some(&(std::process::id() as c_ulong)) && !has_class(display, w)
+    });
+    windows
+}
+
+unsafe fn is_owned(display: *mut xlib::Display, window: xlib::Window) -> bool {
+    let mut owner = 0;
+    xlib::XGetTransientForHint(display, window, &mut owner) != 0
+}
+
+unsafe fn has_class(display: *mut xlib::Display, window: xlib::Window) -> bool {
+    let mut class: xlib::XClassHint = std::mem::zeroed();
+    let found = xlib::XGetClassHint(display, window, &mut class) != 0;
+    for name in [class.res_name, class.res_class] {
+        if !name.is_null() {
+            xlib::XFree(name.cast());
+        }
+    }
+    found
+}
+
+/// A window's 32-bit property, empty where it has none.
+unsafe fn longs(display: *mut xlib::Display, window: xlib::Window, name: &CStr) -> Vec<c_ulong> {
+    let atom = xlib::XInternAtom(display, name.as_ptr(), xlib::False);
+    let (mut kind, mut format, mut count, mut left) = (0, 0, 0, 0);
+    let mut data: *mut c_uchar = std::ptr::null_mut();
+    let read = xlib::XGetWindowProperty(
+        display,
+        window,
+        atom,
+        0,
+        4096,
+        xlib::False,
+        xlib::AnyPropertyType as c_ulong,
+        &mut kind,
+        &mut format,
+        &mut count,
+        &mut left,
+        &mut data,
+    );
+    if read != xlib::Success as c_int || data.is_null() {
+        return Vec::new();
+    }
+    // Xlib hands 32-bit items over as C longs, 64 bits here.
+    let out = if format == 32 { std::slice::from_raw_parts(data.cast(), count as usize).to_vec() } else { Vec::new() };
+    xlib::XFree(data.cast());
+    out
 }
