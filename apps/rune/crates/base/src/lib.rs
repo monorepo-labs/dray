@@ -9,6 +9,7 @@ mod app;
 mod appearance;
 mod backdrop;
 mod chats;
+mod chromium;
 pub mod fixture;
 pub mod holiday;
 mod host;
@@ -16,6 +17,7 @@ mod hover;
 mod keys;
 mod listener;
 pub mod new_task;
+mod new_task_browser;
 mod notice;
 pub mod pages;
 mod part;
@@ -34,10 +36,12 @@ mod window_controls;
 
 pub use app::{App, Nav, OpenMenu, WindowFacts};
 pub use backdrop::over_backdrop;
+pub use chromium::{Chromium, Engine};
 pub use host::HostCall;
 pub use hover::prefetches;
 pub use keys::{SHORTCUTS, Shortcut, chord, hint, keycaps, label, pressed};
 pub use listener::{Heard, Listener};
+pub use new_task_browser::NewTaskBrowser;
 pub use notice::{Notice, NoticeKind, Sound};
 pub use part::{
     Action, Cover, FileAsk, Landmark, ModelPick, More, Page, PanelTab, Part, Picture, Place, PullBody, ServerAsk,
