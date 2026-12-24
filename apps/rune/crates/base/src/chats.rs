@@ -72,7 +72,7 @@ impl App {
     fn looking(&self) -> Looking {
         Looking {
             session: self.nav.session.clone().filter(|_| !self.nav.page.is_new()),
-            hidden: self.hidden,
+            hidden: self.out_of_sight(),
             away: !self.window.get().focused || self.cover() == Some(Cover::Instead),
         }
     }
@@ -149,7 +149,6 @@ impl App {
                     let retire = Action::Retire(session, Some(NoticeKind::WorktreeFailed));
                     self.owed.push(News::Act(Box::new(retire)));
                 }
-                Effect::Dropped(prompt) => self.owed.push(News::Act(Box::new(Action::PromptDropped(prompt)))),
                 Effect::NotPlaced(why) => self.owed.push(News::Act(Box::new(Action::NotPlaced(why)))),
                 Effect::Errand(id, errand) => self.owed.push(News::Act(Box::new(Action::Errand(id, errand)))),
             }

@@ -50,9 +50,22 @@ pub struct Markdown {
     width: f32,
     hugs: bool,
     joined: bool,
-    plain_links: bool,
+    plain: bool,
+    swaps: Option<Swaps>,
     whose: Whose,
 }
+
+/// A picture or a link a caller may draw itself.
+pub struct Named<'a> {
+    pub url: &'a str,
+    /// A picture's words. A link's where it holds text alone, or else its address.
+    pub name: &'a str,
+    pub picture: bool,
+}
+
+/// What stands on a line of its own in place of the one named, and how wide it
+/// would like to be. The key is its own.
+pub type Swaps = fn(&App, String, Named) -> Option<(El, f32)>;
 
 impl Markdown {
     /// `source`, drawn under `key`, which no other text on screen may have.
@@ -67,7 +80,8 @@ impl Markdown {
             width: shell::COLUMN,
             hugs: false,
             joined: false,
-            plain_links: false,
+            plain: false,
+            swaps: None,
             whose: Whose::default(),
         }
     }
@@ -140,10 +154,17 @@ impl Markdown {
         self
     }
 
-    /// Its links look like the words round them, as a page's do where it gives them
-    /// no style of its own.
-    pub fn plain_links(mut self) -> Self {
-        self.plain_links = true;
+    /// Its links look like the words round them and its pictures stand bare, as a
+    /// page's do where it gives them no style of its own.
+    pub fn plain(mut self) -> Self {
+        self.plain = true;
+        self
+    }
+
+    /// Has `swaps` draw the pictures and links it knows. It may read anything, so
+    /// the text is drawn anew each time.
+    pub fn swapping(mut self, swaps: Swaps) -> Self {
+        self.swaps = Some(swaps);
         self
     }
 
@@ -167,7 +188,8 @@ impl Markdown {
                 font: self.font,
                 color: self.color.unwrap_or(look.c.foreground),
                 streaming: self.streaming,
-                plain_links: self.plain_links,
+                plain: self.plain,
+                swaps: self.swaps,
                 whose: self.whose.clone(),
                 place: Cell::new(render::Place {
                     room: match reading.filter(|_| !self.hugs) {
@@ -192,6 +214,9 @@ impl Markdown {
             draw.root(&nodes, self.hugs.then_some(self.width))
                 .selection_group(!self.joined)
         };
+        if self.swaps.is_some() {
+            return build();
+        }
         // A recording plays, and its player is drawn new each frame.
         if self.paths != Paths::Off && app.is_some() && names_video(&self.source) {
             return build();
@@ -210,7 +235,7 @@ impl Markdown {
             self.streaming,
             self.hugs,
             self.joined,
-            self.plain_links,
+            self.plain,
             self.paths,
             look.version(),
         )

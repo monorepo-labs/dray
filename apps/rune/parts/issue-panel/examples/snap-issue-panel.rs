@@ -72,6 +72,16 @@ fn full(app: &mut App) {
     pane(app);
 }
 
+/// Pictures off the web, which stand bare, and uploads.
+fn pictures(app: &mut App, description: &str) {
+    let mut detail = issue("full");
+    detail["description"] = json!(description);
+    start(app, &[link(&detail)], Some(&detail));
+    ui_pictures::supply(app, "https://x.test/shot.png", include_bytes!("../fixtures/shot.png"));
+    ui_pictures::supply(app, "https://x.test/gone.png", b"");
+    pane(app);
+}
+
 /// One GitHub issue, short enough to see all of its comment field.
 fn short(app: &mut App) {
     let detail = issue("github");
@@ -119,6 +129,17 @@ fn filled(app: &mut App) {
 fn main() {
     snapshot::run(&[
         ("pane-open", full),
+        ("pictures", |app| {
+            let said = "Before:\n\n![Before](https://x.test/shot.png)\n\n\
+                Beside words ![small](https://x.test/shot.png) and after, then ![not there](https://x.test/gone.png) too.";
+            pictures(app, said);
+        }),
+        ("pictures-in-blocks", |app| {
+            let said = "- An item with [the log](https://uploads.linear.app/a/log) in it\n- Another\n\n\
+                | Was | Is |\n|---|---|\n| ![was](https://uploads.linear.app/a/1.png) | ![is](https://x.test/shot.png) |\n\n\
+                ![Uploaded](https://uploads.linear.app/a/shot.png)\n\nThe end.";
+            pictures(app, said);
+        }),
         ("many", |app| {
             let detail = issue("github");
             start(app, &others(), Some(&detail));

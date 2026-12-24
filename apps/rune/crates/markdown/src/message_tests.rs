@@ -7,7 +7,7 @@ use rune::{El, Runtime, Tx, col};
 use ui_base::theme::ScrollBar;
 use ui_base::{Action, App, Part, Shown, json, offscreen};
 
-use crate::{Markdown, Paths, Whose};
+use crate::{Markdown, Named, Paths, Whose};
 
 /// A drawing 7 by 5.
 const DRAWING: &str = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI3IiBoZWlnaHQ9IjUiPjxyZWN0IHdpZHRoPSI3IiBoZWlnaHQ9IjUiLz48L3N2Zz4=";
@@ -369,4 +369,79 @@ fn a_block_makes_room_for_the_bar_under_it_only_where_it_scrolls() {
         w.presented("m/1").expect("the block").0[3]
     };
     assert_eq!(high("a".repeat(400)), high("a".into()) + 8.0);
+}
+
+/// What a description names at `up.test`, by what it is and is called.
+fn swapped(source: &str) -> Vec<String> {
+    let mut app = App::with_parts(&[&Hears]);
+    app.part_mut::<Heard>().source = source.into();
+    app.stage((700.0, 500.0), |app| {
+        let swaps = |_: &App, key: String, of: Named| {
+            let host = "https://up.test/";
+            let kind = if of.picture { "picture" } else { "file" };
+            let said = format!("{kind} {}: {}", of.url.strip_prefix(host)?, of.name);
+            Some((rune::text(said).key(key), 100.0))
+        };
+        let source = app.part::<Heard>().unwrap().source.clone();
+        col()
+            .w_full()
+            .child(Markdown::new("m", source).plain().swapping(swaps).render(app))
+    });
+    let mut window = offscreen(app);
+    wait(&mut window);
+    window.elements().into_iter().filter_map(|e| e.text).collect()
+}
+
+/// `IssuePanel.tsx`'s `ASSETS`: a picture by its words, a link by its text or address.
+#[test]
+fn a_caller_draws_the_ones_it_knows_on_lines_of_their_own() {
+    let up = "https://up.test/a";
+    assert_eq!(
+        swapped(&format!(
+            "See ![the **new** `panel`]({up}) and\n\n[my \\[new\\].pdf]({up} \"x\")."
+        )),
+        ["See", "picture a: the new panel", "and", "file a: my [new].pdf", "."]
+    );
+    for (source, name) in [
+        (format!("[a_b &amp; d.txt]({up})"), "a_b & d.txt"),
+        (format!("[the log][1]\n\n[1]: {up}"), "the log"),
+        (format!("[**bold**]({up})"), up),
+        (format!("[]({up})"), up),
+        (format!("<{up}>"), up),
+        (up.to_string(), up),
+    ] {
+        assert_eq!(swapped(&source), [format!("file a: {name}")], "{source}");
+    }
+    assert_eq!(swapped(&format!("- One [log]({up})")).last().unwrap(), "file a: log");
+    assert_eq!(
+        swapped(&format!("|a|\n|-|\n|![b]({up})|")).last().unwrap(),
+        "picture a: b"
+    );
+    for code in [format!("`![a]({up})`"), format!("```md\n![a]({up})\n```")] {
+        assert!(swapped(&code).iter().all(|t| !t.starts_with("picture")), "{code}");
+    }
+}
+
+/// A page's own `<img>`: a line of its own, no button, no rounding or room round it.
+#[test]
+fn a_plain_texts_picture_stands_bare() {
+    let mut app = App::with_parts(&[&Hears]);
+    ui_pictures::supply(&mut app, "https://x.y/w.png", WEB);
+    app.stage((700.0, 500.0), |app| {
+        let said = "Before ![web](https://x.y/w.png) after.";
+        col().w_full().child(Markdown::new("m", said).plain().render(app))
+    });
+    let mut w = offscreen(app);
+    wait(&mut w);
+    let all = w.elements();
+    let at = |text: &str| all.iter().find(|e| e.text.as_deref() == Some(text)).unwrap().rect;
+    let picture = all
+        .iter()
+        .find(|e| e.key.as_deref() == Some("m/picture/1"))
+        .unwrap()
+        .rect;
+    assert_eq!(picture[2..], [7.0, 5.0]);
+    assert_eq!(picture[1], at("Before")[1] + at("Before")[3]);
+    assert_eq!(at("after.")[1], picture[1] + picture[3]);
+    assert!(w.find("m/picture/1/save").is_none());
 }
