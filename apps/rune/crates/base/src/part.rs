@@ -76,10 +76,6 @@ pub enum Place<'a> {
     SettingsTab(&'a str),
     /// Settings, over the whole window. The frame stays mounted, hidden, behind it.
     Settings,
-    /// What a Settings tab puts beside its title, at the row's far end.
-    SettingsHeader(&'a str),
-    /// A heading a Settings tab draws in place of the page's own title.
-    SettingsTitle(&'a str),
     /// Above Settings' list of tabs: who is signed in.
     SettingsAccount,
     /// One terminal of a row on its own, where no session's browser sits beside

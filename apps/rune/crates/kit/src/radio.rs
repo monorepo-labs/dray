@@ -1,7 +1,7 @@
 use rune::{Cursor, El, row, text};
 use ui_theme::{radius, type_};
 
-use crate::{Look, SHADOW_2XS, focus_ring, shadows};
+use crate::{Look, SHADOW_2XS, shadows};
 
 /// `SegmentedRadio` in SettingsPage.tsx: a recessed rail with the picked
 /// segment raised on it. Unlike [`crate::segmented`] each is as wide as its
@@ -34,7 +34,7 @@ pub fn segmented_radio(
         } else {
             cell.child(word.color(c.muted_foreground).group_color(c.foreground))
         };
-        pick(i, focus_ring(look, cell))
+        pick(i, cell.focus_ring(2.0, 0.0, c.ring))
     };
     row()
         .key(key)

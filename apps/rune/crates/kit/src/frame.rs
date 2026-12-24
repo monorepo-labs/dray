@@ -1,4 +1,4 @@
-use rune::{Cursor, El, Tx, col, el, icon, row};
+use rune::{El, Tx, col, el, icon, row};
 use ui_icons::lucide;
 use ui_theme::{
     fade, radius,
@@ -26,6 +26,13 @@ pub fn window_controls<S: 'static>(look: &Look, maximized: bool) -> Option<El> {
         let c = &look.c;
         icon(glyph, size).color(c.muted_foreground).group_color(c.foreground)
     };
+    let cross = glyph(&lucide::X, 16.0);
+    // White on the red Windows gives it.
+    let cross = if WINDOWS {
+        cross.group_color(rune::Color::WHITE)
+    } else {
+        cross
+    };
     let button = |name: &str, glyph: El, act: fn(&mut S, &mut Tx)| {
         let e = Button::new(format!("window/{}", name.to_lowercase()))
             .name(name)
@@ -33,7 +40,6 @@ pub fn window_controls<S: 'static>(look: &Look, maximized: bool) -> Option<El> {
             .variant(Variant::Ghost)
             .size(Size::IconSm)
             .build(look)
-            .cursor(Cursor::Default)
             .on_press(act);
         if WINDOWS {
             e.size(44.0, TITLEBAR)
@@ -48,7 +54,7 @@ pub fn window_controls<S: 'static>(look: &Look, maximized: bool) -> Option<El> {
         true => ("Restore", glyph(&lucide::COPY, 14.0).scale_xy(-1.0, 1.0)),
         false => ("Maximize", glyph(&lucide::SQUARE, 14.0)),
     };
-    let close = button("Close", glyph(&lucide::X, 16.0), |_, tx| tx.close_window());
+    let close = button("Close", cross, |_, tx| tx.close_window());
     let close = if WINDOWS {
         close.hover_fill(rune::Color::srgb(0xe81123))
     } else {

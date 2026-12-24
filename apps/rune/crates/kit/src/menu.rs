@@ -336,7 +336,13 @@ impl<S: 'static> Rows<'_, S> {
             .children(item.icon.map(|i| icon(i, 16.0).color(ink)));
         let label = text(item.label.clone()).font(self.font).color(ink).truncate();
         e = match item.trailing {
-            Some(trailing) => e.child(label.grow(1.0)).child(*trailing),
+            // Not by growing the label, whose own width a hugging menu is measured from.
+            Some(trailing) => row()
+                .gap(6.0)
+                .items_center()
+                .justify_between()
+                .child(e.child(label).shrink())
+                .child(*trailing),
             None => e.child(label).child(crate::grow()),
         };
         if let Some(hint) = item.hint {
