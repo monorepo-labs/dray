@@ -85,7 +85,7 @@ fn words(app: &App, session: &str, body: &str, paint: &Paint) -> Run {
         tracker: &is_tracker,
     };
     let plain = Ink {
-        pre: true,
+        keeps: true,
         ..Ink::new(type_::CHAT, paint.ink())
     };
     let mut run = Run::default();

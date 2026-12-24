@@ -381,7 +381,7 @@ fn words(app: &App, of: &Said, body: &str, paint: &Paint) -> Run {
     let look = paint.look;
     let mut run = Run::default();
     let plain = Ink {
-        pre: true,
+        keeps: true,
         ..Ink::new(type_::CHAT, ink)
     };
     for segment in &segments {

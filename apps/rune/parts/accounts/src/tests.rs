@@ -617,3 +617,21 @@ fn a_bot_that_may_not_merge_says_why_until_the_next_try() {
     state::set_auto_merge(&mut app, "dev", true);
     assert_eq!(refused(&mut app), None);
 }
+
+#[test]
+fn a_press_on_the_form_leaves_the_caret_in_the_key() {
+    let mut app = with_form(Some("api_key"), false);
+    app.stage((640.0, 500.0), |app| {
+        let tab = app.part::<State>().and_then(|s| s.tab.as_ref()).unwrap();
+        rune::col().size(640.0, 500.0).children(crate::list::view(app, tab))
+    });
+    let mut rt = ui_base::offscreen(app);
+    rt.frame(0.1);
+    for key in ["form/key/text", "form/title"] {
+        rt.click(key);
+        rt.frame(0.1);
+        rt.frame(0.1);
+        let focused = rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+        assert_eq!(focused.as_deref(), Some("form/key/text"), "after a press on {key}");
+    }
+}

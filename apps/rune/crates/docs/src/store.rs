@@ -5,6 +5,8 @@ use rune::{TextEdit, Tx};
 use serde_json::{Value, json};
 use ui_base::{Action, App, Page, PanelTab, Reply, error_text};
 
+use crate::editing::field_key;
+
 /// Per doc, not one setting for the panel: flipping one file into edit mode
 /// says nothing about the next.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -223,6 +225,15 @@ pub fn active<'a>(app: &'a App, store: &str) -> Option<&'a Doc> {
 
 pub fn find<'a>(app: &'a App, store: &str, path: &str) -> Option<&'a Doc> {
     docs(app, store).iter().find(|d| d.path == path)
+}
+
+/// The store and path of the doc the caret is in.
+pub fn typed_in(app: &App, tx: &Tx) -> Option<(String, String)> {
+    let field = tx.focused()?;
+    let stores = app.part::<Docs>()?.stores.iter();
+    let mut all = stores.flat_map(|(store, open)| open.docs.iter().map(move |d| (store, &d.path)));
+    let (store, path) = all.find(|(store, path)| field == field_key(store, path))?;
+    Some((store.clone(), path.clone()))
 }
 
 /// The draft's own text field, for `El::on_edit_opt`.

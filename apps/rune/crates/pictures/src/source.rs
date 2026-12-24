@@ -8,6 +8,7 @@ use std::time::Duration;
 use base64::Engine;
 use dray_core::events::ImageRef;
 use rune::{Image, ImageCache, ImageLimits, SurfaceFit};
+use ui_base::store::place::qualify;
 use ui_base::{Shown, Value, turns};
 
 use crate::cache::fingerprint;
@@ -37,6 +38,14 @@ impl Picture {
             name,
             alt: None,
         }
+    }
+
+    /// This picture as `server` spells its path, qualified for the server.
+    pub fn on(mut self, server: &str) -> Picture {
+        if self.url.is_none() {
+            self.key = qualify(&self.key, server);
+        }
+        self
     }
 
     /// This picture, read out as `alt`: the words its markdown gave it.
@@ -94,6 +103,14 @@ impl Media {
         match made {
             turns::media::Media::Image(image) => Picture::of(image).map(Media::Picture),
             turns::media::Media::Video(path) => Some(Media::Video(path.clone())),
+        }
+    }
+
+    /// This as `server` spells its path, qualified for the server.
+    pub fn on(self, server: &str) -> Media {
+        match self {
+            Media::Picture(p) => Media::Picture(p.on(server)),
+            Media::Video(path) => Media::Video(qualify(&path, server)),
         }
     }
 

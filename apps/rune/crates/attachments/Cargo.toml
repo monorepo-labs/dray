@@ -14,6 +14,7 @@ percent-encoding.workspace = true
 rune = { workspace = true, features = ["native-file-dialog"] }
 serde_json.workspace = true
 ui-base.workspace = true
+ui-pictures.workspace = true
 ui-text.workspace = true
 
 [lints]

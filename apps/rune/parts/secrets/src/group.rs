@@ -9,7 +9,8 @@ use ui_base::icons::{dray, hero};
 use ui_base::kit::{Button, Size, Variant};
 use ui_base::{App, Value, json, type_};
 use ui_vault::{
-    holders, locked, machine_label, note_wait, read_missing, seal_from, server_of_session, too_many_tries, vault_wait,
+    holders, keep_caret, locked, machine_label, note_wait, read_missing, seal_from, secret_form, server_of_session,
+    too_many_tries, vault_wait,
 };
 
 use crate::ask::Ask;
@@ -95,6 +96,19 @@ struct Read {
 }
 
 impl Read {
+    /// The keys of the secret fields the card shows, in order.
+    fn fields(&self) -> Vec<String> {
+        let pasting = self.rows.iter().filter(|r| !r.declined && r.pasting());
+        let mut keys: Vec<String> = pasting.map(|r| input_key(&r.ask)).collect();
+        let own = |at: &str| format!("secret/{}/{at}/text", self.rows[0].ask.id);
+        if self.opening.is_some() {
+            keys.push(own("unlock"));
+        } else if self.needs_passphrase {
+            keys.extend([own("new"), own("repeat")]);
+        }
+        keys
+    }
+
     fn of(app: &App, asks: &[Arc<Ask>], g: &Group) -> Read {
         let first = &asks[0];
         let server = server_of_session(app, &first.session);
@@ -213,6 +227,7 @@ fn share(app: &mut App, asks: &Asks, declines: bool, tx: &mut Tx) {
             })
         })
         .collect();
+    let fields = read.fields();
     let sending = Sending {
         asks: asks.clone(),
         answers,
@@ -225,6 +240,7 @@ fn share(app: &mut App, asks: &Asks, declines: bool, tx: &mut Tx) {
     if declines {
         return deliver(app, sending);
     }
+    keep_caret(app, &fields, tx);
     let session = asks[0].session.clone();
     machines::awake(app, &session, move |app, up| match up {
         Ok(()) => seal_all(app, sending, seals),
@@ -418,8 +434,9 @@ pub fn draw(app: &App, asks: Asks) -> El {
         picker::draw(app, &first.id, picking, g, &machine_of(app, &first.session));
     }
     let (mounts, leaves) = (asks.clone(), asks.clone());
+    let card = bits::shell(look, 16.0, 12.0, 12.0, 16.0).child(head).child(body);
     bits::frame(
-        bits::shell(look, 16.0, 12.0, 12.0, 16.0).child(head).child(body),
+        secret_form(app, card, &read.fields()),
         Some(bits::foot(look, read.life.line())),
     )
     .key(frame_key(&first.id, true))
@@ -645,7 +662,7 @@ fn control(app: &App, asks: &Asks, r: &Row, g: &Group, key: &str, busy: bool) ->
         let input = Input {
             placeholder: "Paste the value",
             masked: true,
-            disabled: busy,
+            busy,
             ..Input::new(input_key(ask), &ask.name, edit)
         }
         .build(

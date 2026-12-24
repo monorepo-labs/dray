@@ -18,7 +18,7 @@ mod tests;
 mod track;
 mod welcome;
 
-use rune::{El, Tx};
+use rune::{El, KeyEvent, Tx};
 use ui_base::sign_in::gates_sign_in;
 use ui_base::{App, Cover, Part, Place, Value, Work, onboarding};
 use ui_signin::method::choices;
@@ -93,6 +93,11 @@ impl Part for Onboarding {
             Place::MuteButton => mute::button(app),
             _ => None,
         }
+    }
+
+    /// Only the page on top hears a key first, so the vault's own turn never comes.
+    fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        onboarding::setup_due(app) && ui_vault::ends_with_field(app, key, tx)
     }
 
     fn frame(&self, clock: f64, app: &mut App, tx: &mut Tx) -> bool {

@@ -715,3 +715,21 @@ fn neither_the_key_question_nor_the_setup_has_a_cross() {
         assert!(!shows(&rt, &format!("{dialog}/close")), "{dialog} has its own way out");
     }
 }
+
+#[test]
+fn a_try_from_the_button_leaves_the_caret_in_the_token() {
+    let mut app = app(&[]);
+    let calls = scene::replies(&mut app, &[("add_server", Err(json!("no")))]);
+    ask(&mut app, ServerAsk::Add(vec![]));
+    app.stage((600.0, 600.0), |_| el());
+    let mut rt = ui_base::offscreen(app);
+    wait(&mut rt);
+    click(&mut rt, "add-server/other");
+    rt.paste(format!("wss://m7q2 {}", "0a".repeat(32)));
+    wait(&mut rt);
+    click(&mut rt, "add-server/token/text");
+    click(&mut rt, "add-server/go");
+    assert_eq!(sent(&calls, "add_server").len(), 1);
+    let focused = rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+    assert_eq!(focused.as_deref(), Some("add-server/token/text"));
+}
