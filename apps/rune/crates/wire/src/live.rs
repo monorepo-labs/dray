@@ -21,6 +21,12 @@ const SILENCE: Duration = Duration::from_secs(45);
 /// restarting never reads as sessions gone.
 const PATIENCE: Duration = Duration::from_secs(20);
 
+/// What a call that never reached the server fails with, and one whose answer
+/// was lost with the connection: React's words, which the store reads to tell
+/// a send that may still have arrived from one that was refused.
+const OFFLINE: &str = "This Mac is not connected";
+const LOST: &str = "lost the connection to This Mac";
+
 type Done = Box<dyn FnOnce(Reply) + Send>;
 type OnSignal = Arc<dyn Fn(Signal) + Send + Sync>;
 
@@ -100,7 +106,7 @@ async fn run(mut inbox: UnboundedReceiver<Call>, on_signal: OnSignal) {
             }
         }
         for late in waiting.extract_if(.., |c| c.asked.elapsed() > PATIENCE) {
-            (late.done)(Err(last_reason.clone().into()));
+            (late.done)(Err(OFFLINE.into()));
         }
     }
 }
@@ -176,7 +182,7 @@ async fn serve(
         }
     };
     for done in pending.into_values().chain(waiting.map(|c| c.done)) {
-        done(Err(why.clone().into()));
+        done(Err(LOST.into()));
     }
     (!gone).then_some(why)
 }
