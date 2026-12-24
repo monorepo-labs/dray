@@ -27,7 +27,7 @@ pub use button::{Button, Size, Variant};
 pub use chip::{ChipTask, opens_menu, task_chip, task_chip_menu};
 pub use confetti::{Paper, burst_confetti, confetti_layer};
 pub use dialog::Dialog;
-pub use field::{input, kbd, spinner, switch};
+pub use field::{FieldState, input, input_box, kbd, spinner, switch};
 pub use list::{Folds, ListGroup, divider, empty, group_header, list_row};
 pub use menu::{At, Entry, Item, Menu, menu_trigger, menus_close_on_blur};
 pub use pick::{PickOption, Repo, RepoMenu, pick_target, pick_target_menu};
