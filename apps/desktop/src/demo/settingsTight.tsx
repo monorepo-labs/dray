@@ -38,7 +38,7 @@ const server = (over: Partial<ServerInfo>): ServerInfo =>
 
 const servers = [
   server({ id: "box", name: "build-box-in-the-frankfurt-data-centre-rack-4", url: "wss://quiet-otter.relay.drayhq.com" }),
-  server({ id: "vps", name: "vps" }),
+  server({ id: "vps", name: "build-server", url: "wss://quiet-otter.relay.drayhq.com" }),
   server({ id: "cloudy", name: "Cloud", cloud: true, cloudBot: true, kind: "boat" } as Partial<ServerInfo>),
 ];
 

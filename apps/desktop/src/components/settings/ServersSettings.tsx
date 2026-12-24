@@ -639,8 +639,8 @@ function TurnOffInPlace({ cutsOff, onKeep, onTurnOff }: { cutsOff: boolean; onKe
   }, [onKeep]);
   return (
     <div ref={box} data-question>
-      <CancelOrConfirm verb="Turn off Remote Access" className="flex-wrap justify-end" autoFocus onCancel={onKeep} onConfirm={onTurnOff}>
-        {cutsOff && <span className="text-xs text-muted-foreground">This drops Dray's connection to it.</span>}
+      <CancelOrConfirm verb="Turn off Remote" className="flex-wrap justify-end" autoFocus onCancel={onKeep} onConfirm={onTurnOff}>
+        {cutsOff && <span className="text-xs text-muted-foreground">Disconnects Dray</span>}
       </CancelOrConfirm>
     </div>
   );
