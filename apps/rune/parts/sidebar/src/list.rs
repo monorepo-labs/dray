@@ -6,6 +6,7 @@ use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant, kbd};
 use ui_base::store::Read;
 use ui_base::store::order::{Group, Live, live_groups, settled_groups};
+use ui_base::store::path::project_title;
 use ui_base::{Action, App, fade, type_};
 
 use crate::scope::Scope;
@@ -216,7 +217,7 @@ fn project_name(app: &App, path: &str) -> String {
         .iter()
         .find(|p| p.path == path)
         .map(|p| p.name.clone());
-    known.unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path).to_string())
+    known.unwrap_or_else(|| project_title(path).to_string())
 }
 
 /// Selects the row `step` away from the selected one, or the first.
@@ -240,8 +241,19 @@ pub fn walk(app: &mut App, step: isize, tx: &mut Tx) {
 #[cfg(test)]
 mod tests {
     use rune::{Cx, Env, Runtime};
+    use ui_base::json;
+    use ui_base::store::path::NO_PROJECT_KEY;
 
     use super::*;
+
+    #[test]
+    fn a_heading_never_draws_a_key_for_a_name() {
+        let mut app = App::bare();
+        app.store.land_projects(json!([{ "path": "/w/dray", "name": "Dray", "space": null, "lastSelected": "" }]));
+        assert_eq!(project_name(&app, "/w/dray"), "Dray");
+        assert_eq!(project_name(&app, "/w/gone"), "gone");
+        assert_eq!(project_name(&app, NO_PROJECT_KEY), "No project");
+    }
 
     /// The search field over a control that takes the focus from it.
     fn window() -> Runtime<App> {

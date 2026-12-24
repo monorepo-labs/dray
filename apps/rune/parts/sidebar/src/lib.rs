@@ -87,9 +87,9 @@ impl Part for Sidebar {
         } else if is(Shortcut::SessionNew) {
             app.act(Action::Go(Page::NewTask), tx);
         } else if is(Shortcut::IssuesOpen) {
-            app.nav.page = Page::Issues;
+            app.act(Action::Go(Page::Issues), tx);
         } else if is(Shortcut::PullsOpen) {
-            app.nav.page = Page::Pulls;
+            app.act(Action::Go(Page::Pulls), tx);
         } else {
             return false;
         }
