@@ -87,6 +87,7 @@ fn a_turn_ending_in_front_of_the_reader_is_read_and_no_other_event_reads_it() {
     status(&mut app, "a", "completed");
     assert!(log.take().is_empty(), "nobody is looking");
     app.window_focus(true, &mut Tx::default());
+    app.see_open();
     assert_eq!(log.take(), ["mark_session_read a"]);
 
     app.nav.page = Page::Settings;

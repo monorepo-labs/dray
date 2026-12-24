@@ -296,7 +296,9 @@ mod tests {
     fn app(answers: &[(&str, Value)]) -> App {
         let mut app = bare();
         fixture::world(&mut app);
-        app.answers(answers);
+        let mut answers = answers.to_vec();
+        answers.push(("list_branches", json!({})));
+        app.answers(&answers);
         app
     }
 

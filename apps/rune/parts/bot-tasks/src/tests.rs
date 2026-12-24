@@ -255,7 +255,7 @@ fn a_task_already_filed_as_settled_still_loses_its_tree() {
     let what = row::Settling::of(app.store.session("t").unwrap());
     item["archived"] = json!(true);
     app.store.event("session_changed", &item);
-    assert!(app.store.session("t").is_none());
+    assert!(app.store.sessions.iter().all(|s| s.session_id != "t"));
     row::set_archived(&mut app, what, |_| {});
     assert_eq!(cmds(&asked), ["set_session_flags", "remove_session_worktree"]);
 }

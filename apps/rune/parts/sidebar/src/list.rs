@@ -249,7 +249,8 @@ mod tests {
     #[test]
     fn a_heading_never_draws_a_key_for_a_name() {
         let mut app = App::bare();
-        app.store.land_projects(json!([{ "path": "/w/dray", "name": "Dray", "space": null, "lastSelected": "" }]));
+        app.store
+            .land_projects(json!([{ "path": "/w/dray", "name": "Dray", "space": null, "lastSelected": "" }]));
         assert_eq!(project_name(&app, "/w/dray"), "Dray");
         assert_eq!(project_name(&app, "/w/gone"), "gone");
         assert_eq!(project_name(&app, NO_PROJECT_KEY), "No project");

@@ -318,11 +318,6 @@ impl App {
         parts.iter().fold(host, |host, p| p.window(host, self))
     }
 
-    pub(crate) fn tick(&mut self, tx: &mut Tx) -> bool {
-        let parts = self.parts;
-        parts.iter().fold(false, |drew, p| p.tick(self, tx) | drew)
-    }
-
     /// Tells every part something this machine noticed, as an event of the server's.
     pub fn emit(&mut self, name: &str, payload: Value, tx: &mut Tx) {
         let parts = self.parts;
@@ -785,6 +780,12 @@ impl App {
         let shown = !matches!(self.nav.page, Page::NewTask | Page::NewBot) && self.cover() != Some(Cover::Instead);
         let id = self.nav.session.as_deref();
         id.filter(|_| shown && self.window.get().focused)
+    }
+
+    pub(crate) fn frame(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let parts = self.parts;
+        // Not `any`: every part's clock runs, whichever asks for a redraw.
+        parts.iter().fold(false, |redraw, p| p.frame(clock, self, tx) | redraw)
     }
 
     /// Tells every part that pull requests were read again.

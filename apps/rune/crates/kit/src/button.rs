@@ -51,6 +51,7 @@ pub struct Button {
     label: Option<String>,
     name: Option<String>,
     icon: Option<&'static Icon>,
+    spinning: bool,
     trailing: Option<El>,
     variant: Variant,
     size: Size,
@@ -72,6 +73,7 @@ impl Button {
             label: None,
             name: None,
             icon: None,
+            spinning: false,
             trailing: None,
             variant: Variant::Default,
             size: Size::Default,
@@ -111,6 +113,12 @@ impl Button {
     /// Where a caller writes `text-ui` or `font-normal` over the size's own type.
     pub fn font(mut self, font: rune::TextStyle) -> Self {
         self.font = Some(font);
+        self
+    }
+
+    /// A 14px spinner before the label, in place of any icon, while what it started runs.
+    pub fn spinning(mut self, spinning: bool) -> Self {
+        self.spinning = spinning;
         self
     }
 
@@ -244,7 +252,9 @@ impl Button {
                 e.color(ink)
             }
         };
-        if let Some(i) = self.icon {
+        if self.spinning {
+            e = e.child(crate::spinner(14.0, rest_ink));
+        } else if let Some(i) = self.icon {
             let i = icon(i, self.icon_size.unwrap_or(glyph));
             e = e.child(match self.icon_ink {
                 Some(own) => i.color(own),

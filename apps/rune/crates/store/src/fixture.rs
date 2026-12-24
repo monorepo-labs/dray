@@ -68,7 +68,9 @@ pub fn run(
                 } else {
                     format!("{}: ", ask.server)
                 };
-                calls.push(format!("{on}{} {}", ask.cmd, ask.args));
+                // The key order depends on which crates are built together.
+                let sorted: std::collections::BTreeMap<_, _> = ask.args.as_object().into_iter().flatten().collect();
+                calls.push(format!("{on}{} {}", ask.cmd, json!(sorted)));
                 let reply = answers(&ask.server, ask.cmd, &ask.args);
                 ask.answer(store, reply)
             }

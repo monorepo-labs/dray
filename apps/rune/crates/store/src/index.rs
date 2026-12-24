@@ -319,6 +319,7 @@ impl Store {
         self.statuses.remove(id);
         self.tasks.remove(id);
         self.serving.remove(id);
+        self.working.remove(id);
         self.queued.remove(id);
         self.secret_asks.remove(id);
         self.unread_working.remove(id);

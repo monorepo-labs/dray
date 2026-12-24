@@ -305,7 +305,10 @@ fn a_task_settled_while_the_settled_list_is_read_is_in_it() {
         store.event("session_changed", &row(id, json!({ "archived": true })));
     }
     // Answered before either was settled, and with a copy older than the event's.
-    let old = json!([row("b", json!({ "archived": true, "title": "Old" })), row("c", json!({ "archived": true }))]);
+    let old = json!([
+        row("b", json!({ "archived": true, "title": "Old" })),
+        row("c", json!({ "archived": true }))
+    ]);
     store.land_rows(LOCAL, true, old, asked);
     let mut settled: Vec<_> = store.settled.iter().flatten().map(|i| i.title.as_str()).collect();
     settled.sort();
@@ -339,6 +342,6 @@ fn a_hidden_finish_never_waits_on_the_reader() {
     assert_eq!(store.status_of("a"), SessionStatus::Completed);
     assert_eq!(store.status_of("sub"), SessionStatus::Idle);
     let out = store.outbox();
-    let asked = run(&mut store, out, |_, _, _| Ok(Value::Null));
+    let (asked, _) = run(&mut store, out, |_, _, _| Ok(Value::Null));
     assert_eq!(asked, [r#"mark_session_read {"read":true,"sessionId":"sub"}"#]);
 }
