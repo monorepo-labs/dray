@@ -29,10 +29,16 @@ pub fn fold(chords: &[Vec<String>]) -> Caps {
 
 /// `kbd.tsx`: one keycap.
 pub fn kbd(look: &Look, cap: &str) -> El {
+    keycap(look, cap, look.c.muted_foreground)
+}
+
+/// [`kbd`] whose label turns `lit` with the hover group it sits in, as a menu's lit row does.
+pub(crate) fn keycap(look: &Look, cap: &str, lit: rune::Color) -> El {
+    let ink = |e: El| e.color(look.c.muted_foreground).group_color(lit);
     // An arrow in the font sits a pixel high beside ⌘ and thins out this small.
     let key = |key: &str| match arrow(key) {
-        Some(arrow) => icon(arrow, 12.0).color(look.c.muted_foreground),
-        None => text(key).font(type_::medium(type_::XS)).color(look.c.muted_foreground),
+        Some(arrow) => ink(icon(arrow, 12.0)),
+        None => ink(text(key).font(type_::medium(type_::XS))),
     };
     row()
         .h(20.0)
