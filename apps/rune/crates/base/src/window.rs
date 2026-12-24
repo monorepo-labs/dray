@@ -59,6 +59,8 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     // A focused field that goes takes its focus with it, as in a browser. Rune
     // would pass it to the next control, and the rest of a passphrase with it.
     cx.no_focus_rescue();
+    // Tab reaches every control and arrows move a focused radio, as a page has it.
+    cx.web_focus();
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));
     let over = app.draw_all(Place::Overlay);
@@ -105,5 +107,50 @@ mod tests {
         rt.update(|app, _| app.nav.page = Page::Settings);
         rt.frame(0.0);
         assert_eq!(focused(&rt), None);
+    }
+
+    #[test]
+    fn a_menu_opened_by_a_press_takes_the_arrows() {
+        let mut app = App::bare();
+        app.stage = Some(((200.0, 200.0), |app| {
+            let open = |app: &mut App, _: &mut rune::Tx| {
+                app.open_menu("menu", ui_kit::At::Key("pick".into(), rune::Side::Bottom));
+            };
+            if let Some(menu) = app.menu("menu") {
+                let entries = ["One", "Two", "Three"].map(|t| ui_kit::Item::new(t).into());
+                app.float(|layer| {
+                    ui_kit::Menu::new("rows", menu.at.clone(), entries.into()).build(
+                        app.look(),
+                        layer,
+                        |app: &mut App, _| app.menu = None,
+                    );
+                });
+            }
+            el().key("pick")
+                .size(80.0, 30.0)
+                .role("button")
+                .label("Pick")
+                .on_press(open)
+        }));
+        let key = |key| rune::KeyEvent {
+            key,
+            mods: rune::Mods::default(),
+        };
+        let mut rt = Runtime::new(app, view, (200.0, 200.0), Env::new(true, 1.0));
+        let focused = |rt: &Runtime<App>| rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+        rt.frame(0.0);
+        rt.click("pick");
+        rt.frame(0.1);
+        rt.frame(0.5);
+        assert_eq!(focused(&rt).as_deref(), Some("rows"));
+        for row in ["rows/0", "rows/1"] {
+            rt.key(key(rune::Key::Down));
+            rt.frame(0.6);
+            assert_eq!(focused(&rt).as_deref(), Some(row));
+        }
+        rt.key(key(rune::Key::Escape));
+        rt.frame(0.7);
+        rt.frame(1.5);
+        assert_eq!(focused(&rt).as_deref(), Some("pick"));
     }
 }

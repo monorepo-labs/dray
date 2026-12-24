@@ -11,6 +11,8 @@ pub enum Variant {
     Secondary,
     Ghost,
     Destructive,
+    /// The solid red of the button that confirms a deletion: `AlertDialogAction destructive`.
+    Danger,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,6 +57,7 @@ pub struct Button {
     size: Size,
     icon_size: Option<f32>,
     muted: bool,
+    ui_text: bool,
     disabled: bool,
     open: Option<bool>,
 }
@@ -72,6 +75,7 @@ impl Button {
             size: Size::Default,
             icon_size: None,
             muted: false,
+            ui_text: false,
             disabled: false,
             open: None,
         }
@@ -125,6 +129,12 @@ impl Button {
         self
     }
 
+    /// `text-ui` in place of the size's own, as an alert's two buttons wear.
+    pub fn ui_text(mut self) -> Self {
+        self.ui_text = true;
+        self
+    }
+
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -156,6 +166,7 @@ impl Button {
             ),
             Variant::Ghost if look.dark => (clear, fade(c.muted, 0.5), c.foreground),
             Variant::Ghost => (clear, soft, c.foreground),
+            Variant::Danger => (c.destructive, fade(c.destructive, 0.9), rune::Color::WHITE),
             Variant::Destructive => {
                 let (rest, over) = if look.dark { (0.2, 0.3) } else { (0.1, 0.2) };
                 (fade(c.destructive, rest), fade(c.destructive, over), c.destructive)
@@ -176,9 +187,13 @@ impl Button {
             .hover_group()
             .cursor(Cursor::Pointer);
         // `button.tsx`'s transparent border, which Rune would draw over the padding.
-        e = if self.size.square() { e.w(height) } else { e.px(pad + 1.0) };
+        e = if self.size.square() {
+            e.w(height)
+        } else {
+            e.px(pad + 1.0)
+        };
         e = match self.variant {
-            Variant::Default => shadows(e, look.shadow("--shadow-button")),
+            Variant::Default | Variant::Danger => shadows(e, look.shadow("--shadow-button")),
             Variant::Secondary => shadows(e, look.shadow("--shadow-surface")),
             Variant::Outline => e.border(1.0, if look.dark { c.input } else { c.border }),
             _ => e,
@@ -197,7 +212,7 @@ impl Button {
         let name = self.name.or_else(|| self.label.clone());
         if let Some(label) = self.label {
             let style = rune::TextStyle {
-                size: font,
+                size: if self.ui_text { type_::UI.size } else { font },
                 line_height: 20.0,
                 ..type_::medium(type_::UI)
             };

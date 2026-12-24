@@ -80,7 +80,8 @@ impl Dialog {
         let mut card = shadows(col(), look.shadow("--shadow-floating"))
             .w_full()
             .max_w(self.width)
-            .padding(20.0)
+            // `p-5` and the border, which Rune draws over the padding.
+            .padding(21.0)
             .gap(16.0)
             .radius(radius::XL)
             .border(1.0, c.border)
@@ -100,8 +101,8 @@ impl Dialog {
                 .muted()
                 .build(look)
                 .on_press(move |s: &mut S, tx: &mut Tx| close(s, tx));
-            // The glyph's own corner sits 20px in, so its 24px button starts 4 further out.
-            card = card.child(button.pin(None, Some(16.0), Some(16.0), None));
+            // The glyph's own corner sits 21px in, so its 24px button starts 4 further out.
+            card = card.child(button.pin(None, Some(17.0), Some(17.0), None));
         }
         let role = if self.alert { "alertdialog" } else { "dialog" };
         headless::Dialog::new(self.key)

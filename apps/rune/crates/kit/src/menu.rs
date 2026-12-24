@@ -167,6 +167,11 @@ impl<S: 'static> Menu<S> {
             close: close.clone(),
             on_sub: self.on_sub,
         };
+        let enabled = |(i, entry): (usize, &Entry<S>)| match entry {
+            Entry::Item(item) if !item.disabled => Some(format!("{}/{i}", self.key)),
+            _ => None,
+        };
+        let items: Vec<String> = self.entries.iter().enumerate().filter_map(enabled).collect();
         let (surface, sub) = rows.surface(&self.key, self.entries, self.width, self.sub.as_deref());
 
         layer.push(
@@ -180,6 +185,22 @@ impl<S: 'static> Menu<S> {
         // counts as outside and closes both.
         let dismiss = close.clone();
         let surface = surface.modal_tx(true, move |s: &mut S, tx: &mut Tx| dismiss(s, tx));
+        // Opened by a press, the menu holds the focus and no row does, until an arrow picks one.
+        let menu = self.key;
+        let surface = surface.on_key(move |_: &mut S, key: &rune::KeyEvent, tx: &mut Tx| {
+            if tx.focused() != Some(menu.as_str()) {
+                return false;
+            }
+            let row = match key.key {
+                Key::Down | Key::Home => items.first(),
+                Key::Up | Key::End => items.last(),
+                _ => return false,
+            };
+            if let Some(row) = row {
+                tx.focus(row.as_str(), true);
+            }
+            true
+        });
         let surface = match self.at {
             At::Key(anchor, side) => surface
                 .focus_return(&anchor)
@@ -271,7 +292,7 @@ impl<S: 'static> Rows<'_, S> {
             e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
         }
         if item.checked == Some(true) {
-            e = e.child(icon(&lucide::CHECK, 16.0).color(ink));
+            e = e.child(icon(&lucide::CHECK, 16.0).color(ink).mr(2.0));
         }
         if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
