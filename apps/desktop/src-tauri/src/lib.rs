@@ -1474,7 +1474,7 @@ pub fn run() {
             analytics::track("app_started", serde_json::json!({}));
             // Here rather than beside the panic hook: single-instance has sent a
             // second launch away by now, so it never takes the first's marker.
-            tauri::async_runtime::spawn(crash::arm());
+            tauri::async_runtime::spawn(crash::arm("app"));
             // The guaranteed half of `track_active_day`: `focus.ts` reports focus
             // *changes*, so a window that comes up already frontmost never
             // reports gaining it, and somebody who opens Dray, works and quits
