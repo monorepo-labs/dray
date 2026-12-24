@@ -87,7 +87,7 @@ pub struct App {
     pub listener: Option<Listener>,
     /// Now, in milliseconds. Fixed in a snapshot, so times read the same every run.
     pub now: i64,
-    parts: &'static [&'static dyn Part],
+    pub(crate) parts: &'static [&'static dyn Part],
     held: HashMap<TypeId, Box<dyn Any>>,
     wire: Wire,
     handle: Option<AppHandle<App>>,
