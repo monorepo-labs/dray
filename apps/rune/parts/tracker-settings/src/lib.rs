@@ -5,7 +5,6 @@
 //! [`Action::ConnectTracker`].
 
 mod connect;
-mod data;
 mod mark;
 mod market;
 mod offers;
@@ -19,7 +18,8 @@ mod tests;
 use std::collections::{BTreeMap, HashMap};
 
 use rune::{El, TextEdit, Tx};
-use ui_base::{Action, App, Part, Place, Value};
+use ui_base::{Action, App, Part, Place};
+use ui_issues::Refused;
 
 pub struct TrackerSettings;
 
@@ -64,28 +64,27 @@ fn on_row(app: &mut App, key: &str, change: impl FnOnce(&mut Row)) {
     }
 }
 
+/// What runs once a write has answered: why it was refused, or `None`.
+type Done = Box<dyn FnOnce(&mut App, Refused, &mut Tx) + Send>;
+
 impl Part for TrackerSettings {
     fn id(&self) -> &'static str {
         "tracker-settings"
     }
 
-    fn connected(&self, app: &mut App) {
-        data::read(app);
-    }
-
-    /// `dray plugin add` and `dray issue connect` land behind the app.
-    fn event(&self, name: &str, _: &Value, app: &mut App, tx: &mut Tx) {
-        if name == "plugins_changed" {
-            data::moved(app, tx);
-        }
-    }
-
     fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
-        let Action::ConnectTracker(id) = action else {
-            return false;
-        };
-        connect::raise_for_page(app, id);
-        true
+        match action {
+            Action::ConnectTracker(id) => {
+                connect::raise_for_page(app, id);
+                true
+            }
+            Action::TrackersRead => {
+                mark::load(app);
+                offers::tidy_first(app);
+                false
+            }
+            _ => false,
+        }
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
