@@ -455,7 +455,9 @@ Files: `components/files/FilesView.tsx` `components/files/FileTree.tsx` `compone
 
 `parts/docs` · needs `markdown` `editor` · [cases](port/docs.md) · 1,071 lines
 
-A task's documents, read and edited beside the chat.
+A task's documents, read and edited beside the chat. **Done**, over stand-ins for the file icon (`icons`) and the rendered page (`markdown`, which brings links and the section-by-section mount).
+
+`crates/docs` (`ui-docs`) holds the drafts and the editing controls, since four other jobs draw or ask for them: `files` calls `sync_doc` on every read, `hold_file_close` before a tab shuts, and draws `stale_strip`, `editor` and `discard_confirm`; `tabs` draws `tab_icon`; `right-panel` and `splits` draw `controls`; `bot-panel` keeps a Library doc under `library_key`.
 
 Files: `components/DocsPanel.tsx` `components/DocEditing.tsx` `hooks/useDocs.ts`
 

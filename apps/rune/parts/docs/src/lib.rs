@@ -1,9 +1,14 @@
-//! Docs a task writes, read and edited beside the chat.
+//! The panel's Docs tab: markdown files the reader opened from the chat, read
+//! and edited beside it (`DocsPanel.tsx`).
 //!
-//! A stand-in. PARTS.md, "docs", says what goes here.
+//! What is open and what is unsaved is `ui-docs`'s, which the Files view shares.
 
-use rune::El;
-use ui_base::{App, PanelTab, Part, Place, stand_in};
+mod panel;
+
+use rune::{El, KeyEvent, Tx, el, row};
+use serde_json::Value;
+use ui_base::{Action, App, Page, PanelTab, Part, Place, Shortcut, View, pressed};
+use ui_docs::Mode;
 
 pub struct Docs;
 
@@ -13,6 +18,121 @@ impl Part for Docs {
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
-        matches!(place, Place::Panel(PanelTab::Docs, _)).then(|| stand_in(app.look(), "Docs"))
+        match place {
+            Place::Panel(PanelTab::Docs, session) => Some(panel::draw(app, session)),
+            Place::Overlay => {
+                panel::confirm(app);
+                Some(effects(app))
+            }
+            _ => None,
+        }
+    }
+
+    fn connected(&self, app: &mut App) {
+        ui_docs::rewatch(app);
+    }
+
+    fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
+        match name {
+            "doc_changed" => {
+                let session = ui_docs::session(app).map(str::to_string);
+                if let (Some(session), Some(path)) = (session, payload.as_str()) {
+                    ui_docs::refresh_doc(app, &session, path);
+                }
+            }
+            "session_deleted" => {
+                if let Some(id) = payload["sessionId"].as_str() {
+                    ui_docs::forget(app, id);
+                    panel::forget(app, id);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        let Some(session) = shown(app).map(str::to_string) else {
+            return false;
+        };
+        let is = |s| pressed(app, s, key, tx);
+        if is(Shortcut::DocSave) {
+            if let Some(path) = ui_docs::active(app, &session).map(|d| d.path.clone()) {
+                ui_docs::save_if_dirty(app, &session, &path);
+            }
+        // The full Browser view reloads its page instead.
+        } else if app.nav.view != View::Browser && is(Shortcut::PanelRefresh) {
+            ui_docs::refresh_active(app, &session);
+        // In a text field these select to the line's ends.
+        } else if steps(app, &session) && !tx.text_focused() && is(Shortcut::SubtabPrev) {
+            step(app, &session, -1);
+        } else if steps(app, &session) && !tx.text_focused() && is(Shortcut::SubtabNext) {
+            step(app, &session, 1);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
+        match action {
+            Action::OpenFile { session, path, .. } if ui_docs::opens_as_doc(path) => {
+                ui_docs::open_doc(app, session, path, tx);
+                true
+            }
+            _ => false,
+        }
     }
 }
+
+/// The session whose Docs tab is on screen.
+fn shown(app: &App) -> Option<&str> {
+    let on = app.nav.page == Page::Task && app.nav.panel == Some(PanelTab::Docs);
+    ui_docs::session(app).filter(|_| on)
+}
+
+/// Whether the step chords are this row's. Not over a doc being edited, nor
+/// off the chat, whose other views have rows of their own.
+fn steps(app: &App, session: &str) -> bool {
+    app.nav.view == View::Chat
+        && shown(app) == Some(session)
+        && ui_docs::active(app, session).is_some_and(|d| d.mode == Mode::View)
+}
+
+/// Stops at either end: wrapping would make ← on the first chip the long way round.
+fn step(app: &mut App, session: &str, by: isize) {
+    let docs = ui_docs::docs(app, session);
+    let at = docs
+        .iter()
+        .position(|d| Some(&d.path) == ui_docs::active(app, session).map(|a| &a.path));
+    let next = at.and_then(|at| docs.get(at.checked_add_signed(by)?));
+    if let Some(path) = next.map(|d| d.path.clone()) {
+        ui_docs::select_doc(app, session, &path);
+    }
+}
+
+/// Two boxes that draw nothing and are here for being mounted, as React's
+/// effects are: one a set of docs to watch, one a doc come on screen. Any change
+/// of session, tab or doc is a new key, whoever made it.
+fn effects(app: &App) -> El {
+    let session = ui_docs::session(app).unwrap_or_default();
+    let paths: Vec<&str> = ui_docs::docs(app, session).iter().map(|d| &*d.path).collect();
+    let watched = el()
+        .key(format!("docs/watch/{session}\n{}", paths.join("\n")))
+        .on_mount(|app: &mut App, _: &mut Tx| ui_docs::watch(app));
+    // The watcher holds one session's files, so this one may have moved unseen.
+    let seen = shown(app).and_then(|id| Some((id, ui_docs::active(app, id)?)));
+    let seen = seen.map(|(id, doc)| {
+        let id = id.to_string();
+        el().key(format!("docs/shown/{id}\n{}", doc.path))
+            .on_mount(move |app: &mut App, _: &mut Tx| ui_docs::refresh_active(app, &id))
+    });
+    row()
+        .key("docs/effects")
+        .absolute(0.0, 0.0)
+        .size(0.0, 0.0)
+        .child(watched)
+        .children(seen)
+}
+
+#[cfg(test)]
+mod tests;
