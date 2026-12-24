@@ -36,6 +36,15 @@ pub fn run(scenes: &'static [Scene]) {
     Host::new(rune::AppSpec { scenes, ..spec }).run();
 }
 
+/// `app` in a window that is never shown, for a test to press and type in.
+pub fn headless(app: App, size: (f32, f32)) -> rune::Runtime<App> {
+    let mut window = Host::new(crate::window::spec(App::bare))
+        .with_state(app)
+        .headless_runtime(size, rune::Env::new(true, 1.0));
+    window.frame(0.0);
+    window
+}
+
 impl App {
     /// Draws `view` alone, `size` points, where the window would be. The PNG is cut to it.
     pub fn stage(&mut self, size: (f32, f32), view: fn(&App) -> El) {
@@ -57,7 +66,11 @@ impl App {
             let v = v.clone();
             Arc::new(move |_: &Value| Reply::Ok(v.clone())) as ui_wire::Answer
         };
-        let map: HashMap<_, _> = answers.iter().map(|(cmd, v)| (cmd.to_string(), answer(v))).collect();
-        self.fixture_wire(Wire::fixture(map));
+        self.answers_with(answers.iter().map(|(cmd, v)| (cmd.to_string(), answer(v))));
+    }
+
+    /// [`App::answers`] worked out from what was sent, which a test can keep.
+    pub fn answers_with(&mut self, answers: impl IntoIterator<Item = (String, ui_wire::Answer)>) {
+        self.fixture_wire(Wire::fixture(answers.into_iter().collect::<HashMap<_, _>>()));
     }
 }
