@@ -4655,6 +4655,7 @@ dependencies = [
  "log",
  "rune",
  "serde_json",
+ "ui-cloud",
  "ui-faces",
  "ui-icons",
  "ui-kit",
@@ -4668,6 +4669,17 @@ dependencies = [
 [[package]]
 name = "ui-cloud"
 version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dray",
+ "futures",
+ "log",
+ "serde",
+ "serde_json",
+ "tokio",
+ "ui-wire",
+ "uuid",
+]
 
 [[package]]
 name = "ui-code"
