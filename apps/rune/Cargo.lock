@@ -3321,9 +3321,16 @@ dependencies = [
 name = "part-issue-panel"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "image",
+ "log",
  "rune",
+ "rune-markdown",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-issues",
+ "ui-markdown",
 ]
 
 [[package]]

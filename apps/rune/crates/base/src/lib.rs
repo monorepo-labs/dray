@@ -34,7 +34,7 @@ mod updater;
 mod window;
 mod window_controls;
 
-pub use app::{App, Nav, OpenMenu, WindowFacts};
+pub use app::{App, CardIssue, Nav, OpenMenu, WindowFacts};
 pub use backdrop::over_backdrop;
 pub use chromium::{Chromium, Engine};
 pub use host::HostCall;

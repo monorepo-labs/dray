@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use dray_core::bots::Bot;
 use dray_core::harness::Harness;
+use dray_core::issues::IssueRef;
 use dray_core::store::SessionStatus;
 use rune::{App as Host, AppHandle, El, KeyEvent, Tx, el};
 use serde_json::{Value, json};
@@ -67,6 +68,15 @@ pub struct OpenMenu {
     pub sub: Option<String>,
 }
 
+/// An issue a chat's card opened. It joins the session's links in the Issue
+/// tab, and is not one of them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CardIssue {
+    pub issue: IssueRef,
+    /// Moves with every press, which opens the row even where it was folded.
+    pub click: u64,
+}
+
 /// What the window says of itself, read once a frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowFacts {
@@ -113,6 +123,8 @@ pub struct App {
     /// Which machine a task runs on, shared by whatever starts or draws one.
     pub cloud: Cloud,
     pub menu: Option<OpenMenu>,
+    /// By session. With the links on its index entry, what its Issue tab holds.
+    pub card_issues: HashMap<String, CardIssue>,
     pub runs: OpenRuns,
     /// Sessions wearing a jump digit while the chord is held, in digit order.
     pub jumps: Vec<String>,
@@ -165,6 +177,7 @@ impl App {
             views: HashMap::new(),
             prefs: Prefs::default(),
             menu: None,
+            card_issues: HashMap::new(),
             runs: OpenRuns::default(),
             jumps: Vec::new(),
             unfolded: false,
