@@ -115,6 +115,22 @@ mod placing {
     }
 
     #[test]
+    fn carries_a_file_glyph_on_a_mention_and_on_nothing_else() {
+        let placed = place(&format!("@src/a.ts and #DRA-1 and &T ({ID})"), None);
+        let files: Vec<_> = placed.iter().filter_map(Placed::file).collect();
+        assert_eq!(files, ["src/a.ts"]);
+        // A bot's tag opens with `@` too.
+        let bot = Run {
+            kind: Kind::Bot,
+            text: format!("@Scout ({ID})"),
+            inner: Some("@Scout".into()),
+        };
+        let placed = ui_editor::place(vec![bot], None);
+        assert!(placed[0].label.is_some());
+        assert_eq!(placed[0].file(), None);
+    }
+
+    #[test]
     fn reports_offsets_that_index_back_into_the_string() {
         let text = "read @a/b.ts and #DRA-269";
         for p in place(text, None) {

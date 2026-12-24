@@ -3,10 +3,12 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use rune::{Color, El, Key, KeyEvent, PillStyle, Pixels, ScrollSpec, Span, TextStyle, Tx, col, text, text_input};
+use rune::{
+    Color, El, Key, KeyEvent, PillStyle, Pixels, ScrollSpec, Span, TextHighlight, TextStyle, Tx, col, text, text_input,
+};
 use ui_theme::{Theme, fade, radius, type_};
 
-use crate::run::{Kind, mention_name, mention_path};
+use crate::run::{Kind, mention_name};
 use crate::{Editor, Paste};
 
 /// A chip is a wider, denser mark than the words beside it, so its text is set
@@ -88,7 +90,8 @@ impl<'a, S: 'static> Field<'a, S> {
         self
     }
 
-    /// The reader changed the draft: typed, pasted, cut or undid.
+    /// The reader changed the draft here: typed, cut, undid, or pasted with no
+    /// [`Field::on_paste`] to wait for.
     pub fn on_change(mut self, f: impl Fn(&mut S, &mut Tx) + 'static) -> Self {
         self.on_change = Some(Rc::new(f));
         self
@@ -141,6 +144,7 @@ impl<'a, S: 'static> Field<'a, S> {
             .w_full()
             .shrink()
             .max_h(self.rows * line)
+            .scroll_margin(py)
             .scroll(ScrollSpec { stick_bottom: false })
             .child(col().w_full().child(input).children(hint))
     }
@@ -159,6 +163,7 @@ impl<'a, S: 'static> Field<'a, S> {
 
         let mut spans = Vec::new();
         let mut chips = HashMap::new();
+        let mut files = HashMap::new();
         let mut at = 0;
         let mut face = faces.iter();
         for p in self.editor.placed() {
@@ -167,6 +172,9 @@ impl<'a, S: 'static> Field<'a, S> {
                 let Some(face) = face.next() else { break };
                 spans.push(Span::new(face.start, face.end).size(self.font.size * CHIP_SCALE));
                 chips.insert(p.run.text.clone(), color.unwrap_or(look.c.foreground));
+                if let Some(file) = p.file() {
+                    files.insert(p.run.text.clone(), file);
+                }
                 at = face.end;
                 continue;
             }
@@ -189,8 +197,12 @@ impl<'a, S: 'static> Field<'a, S> {
                 style.bg(fade(accent, 0.12)).fg(accent)
             }
         };
+        // Marks the caret for `Editor::reveal`; Rune draws the one that is seen.
+        let caret = TextHighlight::caret(edit.range().0, Color::TRANSPARENT).key(format!("{}/caret", self.key));
         let field = text_input(edit, self.font)
             .key(self.key.clone())
+            .text_highlight(caret)
+            .reveal_caret_on_focus(true)
             .w_full()
             .color(look.c.foreground)
             .caret_color(look.c.foreground)
@@ -203,7 +215,7 @@ impl<'a, S: 'static> Field<'a, S> {
             // A folder's chip has no face, and what stands in for one is not text.
             .pill_copy_text(|id| (id.starts_with('@') && mention_name(id).is_empty()).then(String::new));
         match self.icon.clone() {
-            Some(icon) => field.pill_image(move |id| id.starts_with('@').then(|| icon(&mention_path(id))).flatten()),
+            Some(icon) => field.pill_image(move |id| icon(files.get(id)?)),
             None => field,
         }
     }
@@ -262,10 +274,10 @@ impl<'a, S: 'static> Field<'a, S> {
                     tx.focus(key.clone(), false);
                     return;
                 }
-                editor.focus_changed(on);
                 if std::mem::take(&mut editor.paste_on_focus) && on {
                     tx.request_paste();
                 }
+                tell.after(s, tx, |e| (false, e.focus_changed(on)));
             })
     }
 }

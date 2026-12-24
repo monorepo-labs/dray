@@ -25,13 +25,16 @@ pub fn hands_over(key: &KeyEvent) -> bool {
 ///
 /// For an app-wide key handler, which only hears what no focused field took. The caller
 /// still says no while a menu, a dialog or a question card is up, or while the
-/// editor, drawn under `field`, is not on screen.
+/// editor, drawn under `field`, is not on screen, and tells whoever
+/// [`Field::on_change`] tells.
+///
+/// [`Field::on_change`]: crate::Field::on_change
 pub fn take_key(editor: &mut Editor, field: &str, key: &KeyEvent, tx: &mut Tx) -> bool {
     if tx.text_focused() || !hands_over(key) {
         return false;
     }
+    editor.focus(field, tx);
     editor.go_to_end();
-    tx.focus(field, false);
     match &key.key {
         Key::Text(text) => editor.insert(text),
         _ => editor.paste_on_focus = true,

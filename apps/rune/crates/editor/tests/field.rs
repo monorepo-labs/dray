@@ -153,6 +153,84 @@ fn a_blurred_box_chips_everything_and_coming_back_opens_nothing() {
 }
 
 #[test]
+fn coming_back_to_a_caret_inside_a_tag_opens_it_from_its_start() {
+    let mut app = App::on("see @src/a.ts now");
+    for _ in 0..7 {
+        app.press(Key::Left);
+    }
+    assert_eq!(app.now(), ("see @src/a.ts now", 10, vec![]));
+    app.focus("other");
+    assert_eq!(app.now(), ("see @src/a.ts now", 10, vec!["a.ts"]));
+    app.focus("editor");
+    assert_eq!(app.now(), ("see @src/a.ts now", 4, vec![]));
+}
+
+#[test]
+fn coming_back_drops_the_selection() {
+    let mut app = App::on("hello world");
+    app.cmd('a', false);
+    app.focus("other");
+    app.focus("editor");
+    app.typed("x");
+    assert_eq!(app.value(), "xhello world");
+}
+
+#[test]
+fn a_click_says_where_the_caret_goes() {
+    let mut app = App::on("hello world");
+    app.focus("other");
+    let (_, y) = app.0.find("editor").unwrap();
+    app.0.pointer_down(1.0, y);
+    app.0.pointer_up(1.0, y);
+    app.frame();
+    app.frame();
+    assert!(app.0.state.editor.focused());
+    assert_eq!(app.now().1, 0);
+}
+
+#[test]
+fn a_window_put_behind_closes_the_tag_being_typed() {
+    let mut app = App::on("see @src/a.ts");
+    app.typed("x");
+    app.act(|s, _| s.editor.window_focused(false));
+    assert_eq!(app.now().2, ["a.tsx"]);
+    app.act(|s, _| s.editor.window_focused(true));
+    assert!(app.0.state.editor.focused());
+    app.focus("other");
+    app.act(|s, _| s.editor.window_focused(true));
+    assert!(!app.0.state.editor.focused());
+}
+
+#[test]
+fn a_draft_put_in_as_focus_comes_opens_the_tag_it_ends_in() {
+    let mut app = App::on("");
+    app.focus("other");
+    app.act(|s, tx| {
+        s.editor.focus("editor", tx);
+        s.editor.set("see @src/a", 10);
+    });
+    assert_eq!(app.now(), ("see @src/a", 10, vec![]));
+    app.typed("b");
+    app.press(Key::Backspace);
+    assert_eq!(app.now(), ("see @src/a", 10, vec![]));
+}
+
+#[test]
+fn a_draft_put_in_scrolls_to_its_caret_on_request() {
+    let mut app = App::on("a");
+    let long = "line\n".repeat(40);
+    app.act(move |s, tx| {
+        s.editor.write(long);
+        s.editor.reveal("editor", tx);
+    });
+    for _ in 0..40 {
+        app.frame();
+    }
+    let (_, middle) = app.0.find("editor").unwrap();
+    assert!(middle < 0.0, "still at the top: {middle}");
+}
+
+#[test]
 fn escape_does_not_take_the_focus() {
     let mut app = App::on("see @src/a.ts");
     app.typed("x");
@@ -201,6 +279,19 @@ fn undo_goes_back_a_word_and_puts_chips_back() {
     app.act(|s, _| s.editor.set("gone", 4));
     app.cmd('z', false);
     assert_eq!(app.now(), ("see @src/a.ts nowx", 18, vec!["a.ts"]));
+}
+
+#[test]
+fn typing_after_an_undo_joins_the_word_it_landed_on() {
+    let mut app = App::on("");
+    app.typed("abc");
+    app.press(Key::Left);
+    app.press(Key::Delete);
+    app.cmd('z', false);
+    assert_eq!(app.now(), ("abc", 3, vec![]));
+    app.typed("d");
+    app.cmd('z', false);
+    assert_eq!(app.value(), "");
 }
 
 #[test]
@@ -292,6 +383,7 @@ fn composing_is_left_alone_until_it_lands() {
     app.0.ime(Ime::Preedit("に".into(), Some((3, 3)), Vec::new()));
     app.frame();
     assert_eq!(app.value(), "see @src/a.ts ");
+    assert_eq!(app.0.state.editor.composed(), ("see @src/a.ts に".into(), 17));
     assert!(app.0.state.editor.composing());
     app.0.ime(Ime::Preedit(String::new(), None, Vec::new()));
     app.0.ime(Ime::Commit("日本".into()));
@@ -347,6 +439,23 @@ fn typing_elsewhere_moves_to_the_end_of_the_draft() {
     });
     app.typed("d");
     assert_eq!(app.now(), ("abcd", 4, vec![]));
+}
+
+#[test]
+fn typing_elsewhere_after_a_tag_goes_on_with_it() {
+    let mut app = App::on("see @src/a");
+    app.focus("other");
+    assert_eq!(app.now().2, ["a"]);
+    app.act(|s, tx| {
+        let key = KeyEvent {
+            key: Key::Text("b".into()),
+            mods: Mods::default(),
+        };
+        assert!(take_key(&mut s.editor, "editor", &key, tx));
+    });
+    assert_eq!(app.now(), ("see @src/ab", 11, vec![]));
+    app.press(Key::Backspace);
+    assert_eq!(app.now(), ("see @src/a", 10, vec![]));
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! Which runs are drawn as chips, and what each says (`lib/richText.ts`).
 
-use crate::run::{Kind, Run, issue_face, mention_name};
+use crate::run::{Kind, Run, issue_face, mention_name, mention_path};
 
 /// An issue's title is somebody else's sentence, so it takes the tighter cap.
 /// The `#` is on top of it.
@@ -45,6 +45,11 @@ pub struct Placed {
 impl Placed {
     pub fn end(&self) -> usize {
         self.start + self.run.text.len()
+    }
+
+    /// The file whose glyph the chip carries: a mention's, and nothing else's.
+    pub fn file(&self) -> Option<String> {
+        (self.label.is_some() && self.run.kind == Kind::Mention).then(|| mention_path(&self.run.text))
     }
 }
 

@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rune::{Mark, TextEdit};
+use rune::{Mark, TextEdit, Tx};
 
 use crate::chip::{Placed, place};
 use crate::drawn;
@@ -37,7 +37,11 @@ pub struct Editor {
     value: String,
     caret: usize,
     placed: Vec<Placed>,
+    /// Whether a tag can be open. Ahead of the field's own focus in
+    /// [`Editor::focus`], and off while the window is not the one in use.
     focused: bool,
+    /// Whether the field has focus, in use or not.
+    held: bool,
     /// The frame an Escape came in. Rune blurs the field in that same frame,
     /// and React never does.
     pub(crate) escaped: Option<u64>,
@@ -65,6 +69,7 @@ impl Editor {
             caret,
             placed: Vec::new(),
             focused: false,
+            held: false,
             escaped: None,
             paste_on_focus: false,
             history: vec![Entry {
@@ -113,6 +118,19 @@ impl Editor {
         self.edit.is_composing()
     }
 
+    /// The draft and caret with what is being composed in them, for the menus and
+    /// Send. React's draft has it all along; Rune says nothing until it lands,
+    /// so read this while drawing.
+    pub fn composed(&self) -> (String, usize) {
+        let (start, end) = self.selection();
+        let mut value = self.value.clone();
+        let Some((text, at)) = self.edit.preedit() else {
+            return (value, self.caret);
+        };
+        value.replace_range(start..end, text);
+        (value, start + at.map_or(text.len(), |(from, _)| from))
+    }
+
     /// Reads the draft again with another parser: the agent's commands arrived.
     pub fn set_parse(&mut self, parse: Parse) {
         self.parse = parse;
@@ -138,6 +156,29 @@ impl Editor {
     /// Puts `text` in at the caret, over whatever is selected.
     pub fn insert(&mut self, text: &str) {
         self.insert_over(self.selection(), text);
+    }
+
+    /// Moves focus here, to the editor drawn under `field`, where the caret was.
+    ///
+    /// Before putting a draft in, not after: a tag the caret lands in is only
+    /// open in a box that has focus.
+    pub fn focus(&mut self, field: &str, tx: &mut Tx) {
+        self.focused = true;
+        tx.focus(field, false);
+    }
+
+    /// Scrolls the editor drawn under `field` to its caret. For after a draft
+    /// was put in: what the reader types is followed without asking.
+    pub fn reveal(&self, field: &str, tx: &mut Tx) {
+        tx.scroll_into_view_in(format!("{field}/scroll"), format!("{field}/caret"));
+    }
+
+    /// The window came to the front or left it. A browser blurs its box then,
+    /// and Rune's field keeps its focus, so the app has to say.
+    pub fn window_focused(&mut self, focused: bool) {
+        if self.held {
+            self.refocus(focused);
+        }
     }
 
     pub(crate) fn go_to_end(&mut self) {
@@ -169,6 +210,7 @@ impl Editor {
         };
         self.at = to;
         let caret = self.landing(&entry.text, entry.caret);
+        self.history[to].caret = caret;
         self.settle(entry.text, caret);
         true
     }
@@ -200,14 +242,33 @@ impl Editor {
         (wrote, moved)
     }
 
-    /// Without focus no tag is being edited, so every one is a chip.
-    pub(crate) fn focus_changed(&mut self, focused: bool) {
+    /// The field took or lost focus. Answers whether the caret moved.
+    pub(crate) fn focus_changed(&mut self, focused: bool) -> bool {
+        self.held = focused;
+        self.refocus(focused)
+    }
+
+    fn refocus(&mut self, focused: bool) -> bool {
         self.focused = focused;
-        // Coming back changes nothing until the caret moves: React's box only
-        // hears that it did.
-        if !focused && !self.composing() {
-            self.settle(self.value.clone(), self.caret);
+        if self.composing() {
+            return false;
         }
+        if !focused {
+            // Nothing is being edited, so every tag is a chip.
+            self.settle(self.value.clone(), self.caret);
+            return false;
+        }
+        // React's box puts its caret back, which drops a selection. One left
+        // inside a tag that has since closed lands on its edge, and opens it;
+        // one already at an edge has not moved, and opens nothing.
+        self.edit.set_caret(drawn::drawn_at(&self.edit, self.caret));
+        let caret = drawn::value_at(&self.edit, self.edit.range().0);
+        let moved = caret != self.caret;
+        if moved {
+            self.settle(self.value.clone(), caret);
+            self.record();
+        }
+        moved
     }
 
     /// Holds a paste until its owner has asked the clipboard about files.
@@ -229,6 +290,11 @@ impl Editor {
     ///
     /// Pastes land in the order they were made, so one more may be waiting: ask
     /// about the one answered next. A paste made in another editor is ignored.
+    ///
+    /// [`Field::on_change`] has gone by, so tell whoever it tells, and
+    /// [`Editor::reveal`] the caret.
+    ///
+    /// [`Field::on_change`]: crate::Field::on_change
     pub fn answer_paste(&mut self, paste: Paste, files: bool) -> Option<Paste> {
         let held = self.pasting.pop_front_if(|held| held.id == paste)?;
         if !files {
