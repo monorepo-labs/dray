@@ -66,13 +66,14 @@ impl Counter {
     /// Ticks where it is time to. True where the reader's interval is up.
     pub fn tick(&mut self, at: f64, app: &App, tx: &mut Tx) -> bool {
         let now = tx.unix_ms();
+        // `focused` is read while drawing, and a window put away may not draw again.
+        let here = app.window.get().focused && tx.window_visible();
         self.tick_with(at, now, &BreakSettings::read(app), tx, |started| {
+            let quiet = rune::last_input().map_or(i64::MAX, |at| at.elapsed().as_millis() as i64);
             match idle::seconds() {
-                Some(idle) => idle * 1000.0 < IDLE_MS as f64,
-                None => {
-                    let quiet = rune::last_input().map_or(i64::MAX, |at| at.elapsed().as_millis() as i64);
-                    app.window.get().focused && quiet.min(now - started) < IDLE_MS
-                }
+                // Under Wayland the X server may not hear what is typed here.
+                Some(idle) => idle * 1000.0 < IDLE_MS as f64 || here && quiet < IDLE_MS,
+                None => here && quiet.min(now - started) < IDLE_MS,
             }
         })
     }

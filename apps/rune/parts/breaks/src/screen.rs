@@ -5,8 +5,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use rune::{
-    Anim, Blend, Color, Cursor, Curve, Easing, El, Key, Live, LiveRev, Spring, SpringPair, TextStyle, Transition,
-    Velocity, canvas_with_live, col, el, row, text,
+    Anim, Blend, Color, Cursor, Curve, Easing, El, Key, KeyFallback, Live, LiveRev, Spring, SpringPair, TextStyle,
+    Transition, Velocity, canvas_with_live, col, el, row, text,
 };
 use ui_base::kit::headless::Dialog;
 use ui_base::kit::shadows;
@@ -133,7 +133,13 @@ pub(crate) fn draw(screen: &Screen, app: &App) {
                     Key::Text(typed) => typed == " ",
                     _ => false,
                 };
-            !its_own && !APP_WIDE.iter().any(|s| pressed(app, *s, key, tx))
+            // The system's own keys. Not every `Close`: ⌘W would shut the window mid-break.
+            let system = match tx.key_fallback() {
+                Some(KeyFallback::Minimize | KeyFallback::WindowMenu) => true,
+                Some(KeyFallback::Close) => key.mods.alt,
+                _ => false,
+            };
+            !its_own && !system && !APP_WIDE.iter().any(|s| pressed(app, *s, key, tx))
         })
         .transition(fades)
         .children([big_card(screen, look), countdown(screen, look), back(screen.free, look)]);

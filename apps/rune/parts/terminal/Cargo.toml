@@ -5,9 +5,14 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+log.workspace = true
 rune.workspace = true
 serde_json.workspace = true
 ui-base.workspace = true
+
+[dev-dependencies]
+# For snapshots alone. The core's own version, so Cargo builds it once.
+vt100 = "0.16"
 
 [lints]
 workspace = true
