@@ -44,7 +44,7 @@ use call::Slot;
 use live::{Host, Live};
 use route::{Sessions, on_this_mac, qualify_answer, qualify_as, qualify_event, unwrap_args};
 
-pub use call::{CANCELLED, Cancel};
+pub use call::{CANCELLED, Cancel, cancellable};
 pub use files::{Address, Ask, Fetched, Span};
 pub use paths::{LOCAL, display_path, qualify, server_of_path, split_path};
 pub use route::APP_COMMANDS;

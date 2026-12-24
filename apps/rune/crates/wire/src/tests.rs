@@ -250,6 +250,22 @@ fn an_aborted_read_is_dropped_at_once_and_the_server_told() {
 }
 
 #[test]
+fn a_call_answered_elsewhere_has_one_answer_too() {
+    let (send, answers) = channel();
+    let (done, call) = cancellable(reply(&send));
+    call.cancel();
+    done(Ok(Value::Null));
+    let (done, call) = cancellable(reply(&send));
+    done(Ok(json!(1)));
+    call.cancel();
+    drop(send);
+    assert_eq!(
+        answers.iter().collect::<Vec<_>>(),
+        [Err(CANCELLED.into()), Ok(json!(1))]
+    );
+}
+
+#[test]
 fn nothing_is_sent_for_a_call_answered_before_the_abort() {
     let (server, wire, _signals) = up();
     let (send, answers) = channel();
