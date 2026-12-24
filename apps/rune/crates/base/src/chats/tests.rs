@@ -4,7 +4,7 @@ use dray_core::store::SessionStatus;
 use rune::{Env, Runtime};
 use serde_json::{Value, json};
 use ui_store::fixture::{event_json, session_json};
-use ui_store::{Channel, Load, Prompt};
+use ui_store::{Load, Prompt};
 
 use super::*;
 use crate::{Part, fixture};
@@ -20,10 +20,7 @@ impl Part for Heard {
     }
 
     fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
-        let news = matches!(
-            action,
-            Action::Announce(_) | Action::GiveBack(_) | Action::PromptSent(_)
-        );
+        let news = matches!(action, Action::GiveBack(_) | Action::PromptSent(_));
         if news {
             app.part_mut::<Log>().0.push(action.clone());
         }
@@ -40,7 +37,7 @@ fn start(answers: &'static [Answer]) -> (Runtime<App>, Calls) {
     fixture::world(&mut app);
     let calls = Calls::default();
     let log = calls.clone();
-    let cmds = ["mark_session_read", "get_session_by_id", "send_msg", "viewed_elsewhere"];
+    let cmds = ["mark_session_read", "get_session_by_id", "send_msg"];
     app.answer_with(&cmds, move |cmd, args| {
         log.lock().unwrap().push((cmd.into(), args.clone()));
         let found = answers.iter().find(|(name, _)| *name == cmd);
@@ -127,13 +124,19 @@ fn a_task_that_is_gone_leaves_no_page_with_nothing_on_it() {
 #[test]
 fn what_the_store_says_reaches_the_parts_on_the_next_frame() {
     let (mut rt, _) = start(&[]);
-    ends(&mut rt.state, "working");
+    rt.state.open("idle");
+    let prompt = Prompt {
+        session: Some("idle".into()),
+        text: "Go on".into(),
+        ..Prompt::default()
+    };
+    rt.state.chats(|store| store.send(prompt));
     rt.frame(3.0);
     let said = std::mem::take(&mut rt.state.part_mut::<Log>().0);
-    let [Action::Announce(news)] = &said[..] else {
+    let [Action::GiveBack(back)] = &said[..] else {
         panic!("{said:?}");
     };
-    assert_eq!((news.session.as_str(), news.channel), ("working", Channel::Away));
+    assert_eq!(back.prompt.text, "Go on", "its send was refused");
 }
 
 #[test]
@@ -179,19 +182,6 @@ fn a_timer_runs_once_its_wait_is_over_and_only_once() {
     rt.state.store.error = Some("up".into());
     rt.frame(1.0);
     assert!(rt.state.store.error.is_some());
-}
-
-#[test]
-fn a_server_not_attached_answers_at_once() {
-    let (mut rt, _) = start(&[]);
-    let got = Arc::new(Mutex::new(None));
-    let to = got.clone();
-    rt.state
-        .ask_server("box", "get_session_by_id", json!({}), move |_, reply| {
-            *to.lock().unwrap() = Some(reply);
-        });
-    let got = got.lock().unwrap().take().unwrap();
-    assert!(ui_store::unreached(&error_text(&got.unwrap_err())));
 }
 
 #[test]

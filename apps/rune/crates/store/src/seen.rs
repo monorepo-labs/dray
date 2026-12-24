@@ -1,17 +1,12 @@
-//! What the reader is looking at, what they have read, and telling them about
-//! the rest.
+//! What the reader is looking at, and what they have read. `notices` tells them
+//! about the rest.
 
 use std::collections::HashSet;
 
-use dray_core::projects::Project;
-use dray_core::store::{SessionIndexItem, SessionStatus};
-use serde_json::{Value, json};
+use dray_core::store::SessionStatus;
+use serde_json::json;
 
-use crate::effect::{Announcement, Channel, Dismissed, Effect, Kind};
-use crate::{Store, place};
-
-/// An alert lost to a slow link is worse than one the reader's phone also shows.
-const ELSEWHERE_MS: u64 = 1500;
+use crate::Store;
 
 /// What is on screen, as the app has it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -27,13 +22,8 @@ pub(crate) struct Seen {
     pub(crate) away: bool,
     /// The panes beside the open task.
     panes: HashSet<String>,
-    /// Tasks the crew column draws a card for, their transcripts unread.
-    crew: HashSet<String>,
     /// Marked unread by hand, so coming back to the window leaves it.
     kept_unread: Option<String>,
-    questions: u64,
-    /// Alerts waiting to hear whether another client shows the chat.
-    asked_elsewhere: HashSet<u64>,
 }
 
 impl Store {
@@ -88,15 +78,7 @@ impl Store {
         }
     }
 
-    /// The tasks the crew column draws. Not on screen in the sense above: a
-    /// card there is seen, the transcript behind it is not.
-    pub fn set_crew(&mut self, ids: &[String]) {
-        self.seen.crew = ids.iter().cloned().collect();
-    }
-
-    /// Opening a task answers what was said about it.
     pub(crate) fn opened(&mut self, id: &str) {
-        self.dismiss(id, Dismissed::ByOpening);
         self.seen.kept_unread = None;
         self.unread_working.remove(id);
         self.read_if_done(id);
@@ -108,13 +90,18 @@ impl Store {
         }
     }
 
+    /// Reads a finished turn, unless its mark was put back by hand.
+    pub fn clear_mark(&mut self, id: &str) {
+        if self.seen.kept_unread.as_deref() != Some(id) {
+            self.read_if_done(id);
+        }
+    }
+
     /// Reading takes looking, which a window behind another rules out, so a turn
     /// that ended meanwhile is read now.
     fn came_back(&mut self) {
         for id in self.shown() {
-            if self.seen.kept_unread.as_ref() != Some(&id) {
-                self.read_if_done(&id);
-            }
+            self.clear_mark(&id);
         }
     }
 
@@ -125,7 +112,6 @@ impl Store {
             self.set_status(id, SessionStatus::Idle);
         }
         self.unread_working.remove(id);
-        self.dismiss(id, Dismissed::ByOpening);
         // Lost, it costs one stale mark after a restart.
         self.call(
             id,
@@ -154,13 +140,6 @@ impl Store {
         self.list_version += 1;
     }
 
-    pub(crate) fn dismiss(&mut self, id: &str, kinds: Dismissed) {
-        self.ask(Effect::Dismiss {
-            session: id.into(),
-            kinds,
-        });
-    }
-
     /// The server says a turn started or ended.
     pub(crate) fn status_said(&mut self, id: &str, status: SessionStatus, modified: Option<&str>) {
         // Its child dying is the last thing a deleted session says.
@@ -183,8 +162,11 @@ impl Store {
                 chat.stopped();
             }
         }
-        // Finished in front of the reader, it is read the moment it is.
-        if status == SessionStatus::Completed && self.announce(id, Kind::Completed, "Done") {
+        // Finished in front of the reader, it is read the moment it is. A hidden
+        // task's end is its parent's to tell: unread, it would hold the dock's
+        // count up with no row to clear it from.
+        let read = self.session(id).is_some_and(|i| i.hidden) || !self.seen.away && self.on_screen(id);
+        if status == SessionStatus::Completed && read {
             self.mark_read(id, true);
             return self.keep_cloud(id);
         }
@@ -194,109 +176,12 @@ impl Store {
         self.set_status(id, status);
         self.keep_cloud(id);
     }
-
-    /// A session wherever it can be named: the list, else the open transcript.
-    fn announced(&self, id: &str) -> Option<&SessionIndexItem> {
-        self.session(id)
-    }
-
-    /// A hidden task's end is its parent's to tell.
-    fn left_to_parent(&self, id: &str, kind: Kind) -> bool {
-        kind == Kind::Completed && self.announced(id).is_some_and(|i| i.hidden)
-    }
-
-    /// Whether a session may be named right now. One in another space keeps
-    /// running, but naming it over a shared screen is what spaces are there to stop.
-    pub fn may_announce(&self, id: &str, kind: Kind) -> bool {
-        if self.left_to_parent(id, kind) {
-            return false;
-        }
-        let Some(space) = &self.space else { return true };
-        self.announced(id)
-            .is_some_and(|i| self.in_space(&i.project_path, space))
-    }
-
-    /// Tells the reader on the one channel they will notice: nothing for what
-    /// they are looking at, a sound and a card from elsewhere in the window, the
-    /// desktop when another app is in front. Whether they were already looking.
-    pub(crate) fn announce(&mut self, id: &str, kind: Kind, label: &'static str) -> bool {
-        // A hidden task's finish is read rather than withheld: unread, it would
-        // hold the dock's count up with no row to clear it from.
-        if !self.may_announce(id, kind) {
-            return self.left_to_parent(id, kind);
-        }
-        let title = self.announced(id).map(|i| i.title.clone()).unwrap_or_default();
-        let say = |channel| Announcement {
-            session: id.into(),
-            kind,
-            label,
-            title: title.clone(),
-            channel,
-        };
-        if self.seen.away {
-            self.unless_seen_elsewhere(say(Channel::Away));
-            return false;
-        }
-        if self.on_screen(id) {
-            return true;
-        }
-        self.unless_seen_elsewhere(say(Channel::Sound));
-        // A crew row opens itself for a card, so the card is in front of them.
-        if kind == Kind::Asking && self.seen.crew.contains(id) {
-            return true;
-        }
-        self.ask(Effect::Announce(say(Channel::Card)));
-        false
-    }
-
-    /// Holds an alert for a chat another client has on screen, the reader's
-    /// phone say. Anything but a quick yes is no.
-    fn unless_seen_elsewhere(&mut self, say: Announcement) {
-        self.seen.questions += 1;
-        let question = self.seen.questions;
-        self.seen.asked_elsewhere.insert(question);
-        let (id, late) = (say.session.clone(), say.clone());
-        let args = json!({ "sessionId": id });
-        self.call(&id, "viewed_elsewhere", args, move |store, held| {
-            if store.seen.asked_elsewhere.remove(&question) && held != Ok(Value::Bool(true)) {
-                store.ask(Effect::Announce(say));
-            }
-        });
-        self.later(ELSEWHERE_MS, move |store| {
-            if store.seen.asked_elsewhere.remove(&question) {
-                store.ask(Effect::Announce(late));
-            }
-        });
-    }
-
-    /// Whether a task in `project` shows in `space`. One with no project shows
-    /// in every space, and one on a machine still to be given its project where
-    /// that project's checkouts do.
-    fn in_space(&self, project: &str, space: &str) -> bool {
-        let of = |p: &&Project| {
-            let remote = place::attach_remote(project);
-            p.path == project || remote.is_some() && p.remote.as_deref() == remote
-        };
-        let mut checkouts = self.projects.iter().filter(of);
-        place::is_scratch(project) || checkouts.any(|p| self.space_of(p) == Some(space))
-    }
-
-    /// A space is filed per checkout, so a copy attached after the filing has
-    /// none and takes the project's.
-    fn space_of<'a>(&'a self, project: &'a Project) -> Option<&'a str> {
-        fn key(p: &Project) -> &str {
-            p.remote.as_deref().unwrap_or(&p.path)
-        }
-        fn own(p: &Project) -> Option<&str> {
-            p.space.as_deref().filter(|s| !s.is_empty())
-        }
-        let kin = self.projects.iter().filter(|p| key(p) == key(project));
-        own(project).or_else(|| kin.filter_map(own).next())
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::Value;
+
     use super::*;
     use crate::fixture::{Asked, event_json, session_json};
     use crate::servers::LOCAL;
@@ -336,27 +221,6 @@ mod tests {
         store.event("agent_event", &event_json(id, request, 0, ask));
     }
 
-    /// What is told, on which channel, once every question about another client is a no.
-    fn told(store: &mut Store) -> Vec<(Channel, String)> {
-        let mut told = Vec::new();
-        let mut effects = store.take_effects();
-        while !effects.is_empty() {
-            for effect in std::mem::take(&mut effects) {
-                match effect {
-                    Effect::Announce(say) => told.push((say.channel, format!("{} {}", say.session, say.label))),
-                    Effect::Call {
-                        cmd: "viewed_elsewhere",
-                        land,
-                        ..
-                    } => land(store, Ok(false.into())),
-                    _ => {}
-                }
-            }
-            effects = store.take_effects();
-        }
-        told
-    }
-
     #[test]
     fn a_turn_ending_in_front_of_the_reader_is_read_as_it_lands() {
         let mut store = store();
@@ -373,7 +237,6 @@ mod tests {
         look(&mut store, Some("s"), true);
         ends(&mut store, "s");
         assert_eq!(store.status_of("s"), SessionStatus::Completed);
-        assert_eq!(told(&mut store), [(Channel::Away, "s Done".into())]);
         look(&mut store, Some("s"), false);
         assert_eq!(store.status_of("s"), SessionStatus::Idle);
         assert_eq!(Asked::next(&mut store).cmd, "mark_session_read");
@@ -393,89 +256,10 @@ mod tests {
     }
 
     #[test]
-    fn elsewhere_in_the_window_it_is_a_sound_and_a_card() {
-        let mut store = store();
-        ends(&mut store, "t");
-        let both = |what: &str| [(Channel::Card, what.to_string()), (Channel::Sound, what.to_string())];
-        assert_eq!(told(&mut store), both("t Done"));
-        assert_eq!(store.status_of("t"), SessionStatus::Completed);
-        asks(&mut store, "t", "r1");
-        assert_eq!(told(&mut store), both("t Needs an answer"));
-        store.set_crew(&["t".into()]);
-        asks(&mut store, "t", "r2");
-        assert_eq!(
-            told(&mut store),
-            [(Channel::Sound, "t Needs an answer".into())],
-            "its row opens itself"
-        );
-        asks(&mut store, "s", "r3");
-        assert_eq!(told(&mut store), [], "the card is on screen");
-    }
-
-    #[test]
-    fn a_chat_open_on_the_phone_is_read_there_and_a_slow_answer_is_no() {
-        let mut store = store();
-        look(&mut store, Some("s"), true);
-        ends(&mut store, "s");
-        let asked = Asked::all(&mut store)
-            .into_iter()
-            .find(|a| a.cmd == "viewed_elsewhere")
-            .unwrap();
-        asked.answers(&mut store, true.into());
-        assert_eq!(told(&mut store), []);
-        look(&mut store, Some("t"), true);
-        ends(&mut store, "s");
-        let effects = store.take_effects();
-        let mut late = None;
-        for effect in effects {
-            match effect {
-                Effect::Later(_, tick) => tick(&mut store),
-                Effect::Call {
-                    cmd: "viewed_elsewhere",
-                    land,
-                    ..
-                } => late = Some(land),
-                _ => {}
-            }
-        }
-        late.unwrap()(&mut store, Ok(false.into()));
-        assert_eq!(told(&mut store).len(), 1, "told once, at the wait's end");
-    }
-
-    #[test]
     fn a_hidden_tasks_end_is_its_parents_to_tell_and_is_read() {
         let mut store = store();
         ends(&mut store, "kid");
         assert_eq!(store.status_of("kid"), SessionStatus::Idle);
-        assert_eq!(told(&mut store), []);
-        asks(&mut store, "kid", "r");
-        assert_eq!(told(&mut store).len(), 2, "a card is not");
-    }
-
-    #[test]
-    fn a_task_in_another_space_is_not_named() {
-        let mut store = store();
-        let project = |path: &str, space: Value, remote: Value| json!({ "path": path, "name": path, "space": space, "remote": remote, "lastSelected": "" });
-        store.land_projects(json!([
-            project("/repo", json!("work"), json!("github.com/a/b")),
-            project("dray://box/repo", Value::Null, json!("github.com/a/b")),
-            project("/x", Value::Null, Value::Null),
-        ]));
-        store.space = Some("home".into());
-        assert!(!store.may_announce("t", Kind::Completed));
-        store.space = Some("work".into());
-        assert!(store.may_announce("t", Kind::Completed));
-        assert!(!store.may_announce("kid", Kind::Asking));
-        assert!(!store.may_announce("nobody", Kind::Asking));
-        assert!(store.in_space("dray://box/:attach/github.com/a/b", "work"));
-        assert!(
-            store.in_space("dray://box/repo", "work"),
-            "a copy filed nowhere takes the project's"
-        );
-        assert!(
-            store.in_space("/h/scratch/2026-01-02-fix-0a1b2c", "home"),
-            "no project is in every space"
-        );
     }
 
     #[test]
@@ -575,7 +359,7 @@ mod tests {
         asks(&mut store, "t", "gone");
         store.servers.note("far", "box");
         asks(&mut store, "far", "theirs");
-        told(&mut store);
+        store.take_effects();
         let ask = json!({ "type": "questions_asked", "requestId": "new", "toolUseId": "u", "questions": [] });
         let secret = json!({ "type": "vault_unlock_requested", "requestId": "v" });
         let state = json!({
@@ -586,16 +370,6 @@ mod tests {
         let open: Vec<_> = store.asks.iter().filter_map(crate::request_of).collect();
         assert_eq!(open, ["theirs", "new"], "another machine's cards are its own to say");
         assert!(store.asking("kid") && !store.asking("t"));
-        let effects = store.take_effects();
-        let mut down = effects.iter().filter_map(|e| match e {
-            Effect::Dismiss { session, .. } => Some(session.as_str()),
-            _ => None,
-        });
-        assert_eq!((down.next(), down.next()), (Some("t"), None));
-        assert!(
-            !effects.iter().any(|e| matches!(e, Effect::Announce(_))),
-            "none of it is news"
-        );
         assert_eq!(store.servers.of("s"), LOCAL);
     }
 

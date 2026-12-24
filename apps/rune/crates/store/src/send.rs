@@ -1325,12 +1325,7 @@ mod tests {
             "session_status",
             &json!({ "sessionId": id, "status": "completed", "modified": null }),
         );
-        assert!(
-            store
-                .take_effects()
-                .iter()
-                .all(|e| !matches!(e, Effect::Announce(_) | Effect::Call { .. }))
-        );
+        assert!(store.take_effects().iter().all(|e| !matches!(e, Effect::Call { .. })));
     }
 
     #[test]

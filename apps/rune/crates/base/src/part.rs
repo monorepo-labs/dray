@@ -7,11 +7,11 @@ use dray_core::issues::{Issue, IssueRef, IssueTracker};
 use dray_core::models::{Effort, ModelId};
 use rune::{App as Host, El, KeyEvent, Tx};
 use serde_json::Value;
-use ui_store::{Announcement, Dismissed, GiveBack, Prompt, Read, TermTab};
+use ui_store::{GiveBack, Prompt, Read, TermTab};
 use ui_turns::{Event, Item, Run, Transcript};
 use ui_wire::Reply;
 
-use crate::App;
+use crate::{App, Notice, NoticeKind, Sound};
 
 /// What the main column shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -127,6 +127,13 @@ pub enum Place<'a> {
     Detail(Page),
     /// One issue's own text, people and comments, for the issues page's panel.
     Issue(&'a IssueRef),
+    /// The Default size row of a connected sandbox account's card, by account
+    /// id. `None` where its plan has no sizes.
+    SandboxSize(&'a str),
+    /// A connected sandbox account's project bases, under its sign-ins.
+    SandboxBases(&'a str),
+    /// The marketplace's section, at the foot of Settings' Sandboxes tab.
+    PluginMarket,
     /// The files pinned to a composer, over its text. Takes no room while there
     /// are none, but the composer draws it always: that is how it says where it sends.
     Attachments(Tray<'a>),
@@ -146,6 +153,8 @@ pub enum Place<'a> {
     RunRow(&'a str, &'a Run, Option<&'a str>),
     /// A tool call drawn on its own and already open, never as a link to its run.
     OpenCall(&'a str, &'a Transcript, &'a Event),
+    /// The call being written now: the tool's name, and its arguments so far.
+    LiveCall(&'a str, &'a str),
     /// A recording played where a message names it: which player, the pictures
     /// and recordings of that message in page order, and this one's place there.
     Player(&'a str, &'a [Shown], usize),
@@ -213,6 +222,19 @@ pub struct Tray<'a> {
     pub takes_images: bool,
 }
 
+/// What a composer holds, for the menus over it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Typing {
+    /// The task it writes to, or the new one's for `None`.
+    pub session: Option<String>,
+    pub text: String,
+    /// In bytes, as Rune's editor counts.
+    pub caret: usize,
+    /// Where its agent runs. `None` with no project picked.
+    pub cwd: Option<String>,
+    pub harness: Option<Harness>,
+}
+
 /// Something one part asks of the rest. It is offered to each in registry
 /// order until one takes it; what no part takes, [`App`] does itself.
 #[derive(Clone, Debug, PartialEq)]
@@ -232,9 +254,45 @@ pub enum Action {
     OpenUrl(String),
     /// Put text at the composer's caret.
     Insert(String),
+    /// A composer's text or caret moved, or it came on screen.
+    Typed(Typing),
+    /// A menu's pick: put this whole text in `session`'s composer, and the caret there.
+    Compose {
+        session: Option<String>,
+        text: String,
+        caret: usize,
+    },
+    /// A composer sent this text.
+    Sent {
+        session: Option<String>,
+        text: String,
+    },
     /// A tab's id, and after a slash what to open it on: `spaces/new`.
     OpenSettings(&'static str),
+    /// Something the reader asked for failed, in a sentence.
     Notice(String),
+    /// Put a card on the notice stack.
+    Raise(Notice),
+    /// Take a card off it: what it was about, and its kind, or every kind.
+    Retire(String, Option<NoticeKind>),
+    Play(Sound),
+    /// A desktop banner that opens `session` when clicked.
+    Banner {
+        session: String,
+        kind: NoticeKind,
+        title: String,
+        body: String,
+    },
+    /// Settle a task as the reader does: the write, then its sound and the
+    /// offer to delete its worktree.
+    Settle(String),
+    /// Show the sidebar's drafts.
+    OpenDrafts,
+    /// Ask for a key to this sandbox provider, a built-in's id or a plugin's.
+    ConnectSandbox(String),
+    /// A sandbox account's sign-ins, key or upkeep moved: whoever shows it
+    /// reads it again. Offered to every part, so none may take it.
+    SandboxChanged(String),
     /// Looks for a newer Dray. One the reader asked for says what it found.
     CheckUpdates {
         by_hand: bool,
@@ -244,8 +302,9 @@ pub enum Action {
     /// Open the attach-project dialog on the server the picker shows. `None` is
     /// this machine.
     AttachProject(Option<String>),
-    /// Point the new task at the project at this path, as an attach ends.
-    PickProject(String),
+    /// Point the new task at the project at this path, as an attach ends, or at
+    /// none where nothing is left.
+    PickProject(Option<String>),
     /// Uncommitted files are in the way of `branch`: ask what becomes of them, in
     /// a popover over the element keyed `over`. Open, it is `App::menu` "branch-switch".
     AskSwitch {
@@ -337,10 +396,6 @@ pub enum Action {
     PrMerged,
     /// A [`Cover`] came down, so what was under it is seen now.
     Uncovered,
-    /// Tell the reader about a session, on the channel it names.
-    Announce(Announcement),
-    /// What was announced about this session is answered.
-    Dismiss(String, Dismissed),
     /// Put a failed send's words back in the composer they came from.
     GiveBack(GiveBack),
     /// A prompt its server took, so a draft of it can go.
@@ -382,6 +437,21 @@ pub enum Action {
     CheckForUpdates,
     /// Send what the composer holds, as Enter would.
     Submit,
+    /// Start a task in the project at this path, on the machine it last ran on.
+    NewTaskIn(String),
+    /// Put a saved draft back in the new-task composer, by its id.
+    OpenDraft(String),
+    DeleteDraft(String),
+    /// Dictation into the new task started or ended.
+    Dictating(bool),
+    /// [`Picks`](crate::Picks) moved.
+    Picked,
+    /// The new-task composer hands its text over to be sent, as the session of
+    /// this id. Said before the composer clears and before that session opens.
+    Sending(String),
+    /// How that send ended: whether the task exists. Where none does, the page
+    /// comes back by itself, with its text, for a reader who has not moved on.
+    SendEnded(String, bool),
 }
 
 /// Which pull request a [`Place::PullBody`] draws, and what is ticked in it.

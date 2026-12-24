@@ -156,10 +156,10 @@ impl Store {
             // Its machine is stopped, and looking at a task never wakes one.
             self.kept_cloud(&server.clone(), id, move |store, copy| match copy {
                 Some(copy) => land(store, Ok(copy)),
-                None => store.call_server(server, "get_session_by_id", args, land),
+                None => store.read_tail(server, ticket, args, land),
             });
         } else {
-            self.call_server(server, "get_session_by_id", args, land);
+            self.read_tail(server, ticket, args, land);
         }
     }
 
@@ -293,7 +293,7 @@ impl Store {
         let spare = loose.len().saturating_sub(HOVER_READS);
         let drop: Vec<String> = loose[..spare].iter().map(|(id, _)| (*id).clone()).collect();
         for id in drop {
-            self.loads.reads.remove(&id);
+            self.drop_read(&id);
         }
         Some(ticket)
     }
@@ -306,7 +306,13 @@ impl Store {
         };
         read.hovers = read.hovers.saturating_sub(1);
         if read.hovers == 0 && !read.kept {
-            self.loads.reads.remove(id);
+            self.drop_read(id);
+        }
+    }
+
+    fn drop_read(&mut self, id: &str) {
+        if let Some(read) = self.loads.reads.remove(id) {
+            self.ask(crate::Effect::Cancel(read.ticket));
         }
     }
 
@@ -725,6 +731,8 @@ mod tests {
         let ticket = store.hover("a").unwrap();
         let read = Asked::next(&mut store);
         store.unhover("a", ticket);
+        let dropped = store.take_effects();
+        assert!(matches!(dropped[..], [crate::Effect::Cancel(t)] if t == ticket));
         read.answers(&mut store, tail("a", vec![], None));
         assert_eq!(held(&store), "");
         for id in ["b", "c", "d"] {

@@ -40,7 +40,7 @@ use serde_json::{Value, json};
 
 pub use agents::Agent;
 pub use chat::{Chat, Load, Preview, Retry, Streaming};
-pub use effect::{Announcement, Channel, Dismissed, Effect, GiveBack, Kind, Prompt};
+pub use effect::{Effect, GiveBack, Prompt};
 pub use files::OpenFiles;
 pub use lost::{StartFrom, Started, unreached, words_of};
 pub use picks::{ComposerPrefs, Control, Controls, Pick};
@@ -111,8 +111,6 @@ pub struct Store {
     pub project: Option<String>,
     /// The pick whose project is being cloned for a start.
     pub cloning: Option<String>,
-    /// The space the window shows, whose tasks alone may be announced.
-    pub space: Option<String>,
     /// The reader's last action that failed, said over the composer.
     pub error: Option<String>,
     /// The Files view's tabs. Written by the `files` part alone.

@@ -9,7 +9,7 @@ use rune::{Tx, WakeKey};
 use serde_json::{Value, json};
 use ui_store::servers::LOCAL;
 use ui_store::{Effect, Looking, Read, Store, time};
-use ui_wire::{Reply, error_text};
+use ui_wire::{Cancel, Reply, error_text};
 
 use crate::{Action, App, Cover, Page, View};
 
@@ -51,9 +51,8 @@ impl App {
     /// closing. Reading it takes looking, which another window in front rules
     /// out, and so does a page standing in for the app.
     fn looking(&self) -> Looking {
-        let open = !self.nav.page.is_new();
         Looking {
-            session: self.nav.session.clone().filter(|_| open),
+            session: self.nav.session.clone().filter(|_| !self.nav.page.is_new()),
             away: !self.window.get().focused || self.cover() == Some(Cover::Instead),
         }
     }
@@ -81,45 +80,51 @@ impl App {
                     server,
                     cmd,
                     args,
+                    ticket,
                     land,
                 } => {
                     let land = move |app: &mut App, reply: Reply| {
+                        if let Some(ticket) = ticket {
+                            app.reads.remove(&ticket);
+                        }
                         app.chats(|store| land(store, reply.map_err(|e| error_text(&e))));
                     };
-                    self.ask_server(&server, cmd, args, land);
+                    let call = self.ask_server(&server, cmd, args, land);
+                    // A snapshot's reply has already landed.
+                    if let (Some(ticket), Some(call), true) = (ticket, call, self.handle().is_some()) {
+                        self.reads.insert(ticket, call);
+                    }
                 }
                 Effect::Later(wait, tick) => self.later(wait, move |app| app.chats(tick)),
                 Effect::Remember(key, value) => self.prefs.set(key, value),
-                Effect::Announce(news) => self.owed.push(News::Act(Action::Announce(news))),
-                Effect::Dismiss { session, kinds } => self.owed.push(News::Act(Action::Dismiss(session, kinds))),
+                Effect::Cancel(ticket) => {
+                    if let Some(call) = self.reads.remove(&ticket) {
+                        call.cancel();
+                    }
+                }
                 Effect::GiveBack(back) => self.owed.push(News::Act(Action::GiveBack(back))),
                 Effect::Sent(prompt) => self.owed.push(News::Act(Action::PromptSent(prompt))),
             }
         }
     }
 
-    /// Only the server on this machine is attached so far. A copy of a cloud
-    /// task is a file of the app's own, which no server is asked for.
+    /// A copy of a cloud task is a file of the app's own, which no server is asked for.
     fn ask_server(
         &mut self,
         server: &str,
         cmd: &'static str,
         args: Value,
         land: impl FnOnce(&mut App, Reply) + Send + 'static,
-    ) {
-        if server != LOCAL {
-            return land(self, Err(json!(format!("{server} is not connected"))));
-        }
+    ) -> Option<Cancel> {
         let ours = matches!(cmd, "cloud_transcript" | "save_cloud_transcript");
-        match self.handle().filter(|_| ours) {
-            Some(handle) => {
-                std::thread::spawn(move || {
-                    let reply = cloud_copy(&crate::window::home(), cmd, &args);
-                    handle.update(move |app, _| land(app, reply));
-                });
-            }
-            None => self.call(cmd, args, |app, reply, _| land(app, reply)),
-        }
+        let Some(handle) = self.handle().filter(|_| ours) else {
+            return Some(self.call_to(Some(server), cmd, args, |app, reply, _| land(app, reply)));
+        };
+        std::thread::spawn(move || {
+            let reply = cloud_copy(&crate::window::home(), cmd, &args);
+            handle.update(move |app, _| land(app, reply));
+        });
+        None
     }
 
     /// Follows a selection the store moved: a task started or forked, or one

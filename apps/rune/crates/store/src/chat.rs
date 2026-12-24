@@ -144,7 +144,7 @@ impl Chat {
     }
 
     /// Lays whole events over the cut ones the transcript opened with.
-    pub(crate) fn complete(&mut self, whole: Vec<AgentEvent>) {
+    pub fn complete(&mut self, whole: Vec<AgentEvent>) {
         for event in whole {
             if let Some(cut) = self.events.iter_mut().find(|e| e.id == event.id) {
                 *cut = Arc::new(event);

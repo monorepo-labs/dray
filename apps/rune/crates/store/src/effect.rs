@@ -25,57 +25,22 @@ pub enum Effect {
         server: ServerId,
         cmd: &'static str,
         args: Value,
+        /// Names it to [`Effect::Cancel`].
+        ticket: Option<u64>,
         land: Land,
     },
+    /// Nobody waits on this call any more, so the rest of it need not come.
+    Cancel(u64),
     /// Come back to the store after a while.
     Later(Duration, Tick),
     /// Put this session on screen, or the new-task composer for `None`.
     Select(Option<String>),
     /// Keep a value between launches, under React's `localStorage` key.
     Remember(&'static str, Value),
-    Announce(Announcement),
-    /// What said this is answered. `asking` alone, or whatever opening answers.
-    Dismiss {
-        session: String,
-        kinds: Dismissed,
-    },
     /// A send that failed: its words go back where they were typed.
     GiveBack(GiveBack),
     /// A send its server took, for whoever kept a draft of it.
     Sent(Prompt),
-}
-
-/// Something to tell the reader about a session, on one channel.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Announcement {
-    pub session: String,
-    pub kind: Kind,
-    /// What is wanted: "Needs permission".
-    pub label: &'static str,
-    pub title: String,
-    pub channel: Channel,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    Asking,
-    Completed,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Channel {
-    /// The window is not in front: Dray Island, or the desktop's own banner.
-    Away,
-    Sound,
-    Card,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Dismissed {
-    Asking,
-    /// Everything opening the session answers, which a ready pull request is not.
-    ByOpening,
-    All,
 }
 
 /// What a composer sends.
@@ -154,6 +119,24 @@ impl Store {
             server,
             cmd,
             args,
+            ticket: None,
+            land: Box::new(land),
+        });
+    }
+
+    /// [`Store::call_server`] for a transcript, which can be dropped by `ticket`.
+    pub(crate) fn read_tail(
+        &mut self,
+        server: ServerId,
+        ticket: u64,
+        args: Value,
+        land: impl FnOnce(&mut Store, Reply) + Send + 'static,
+    ) {
+        self.ask(Effect::Call {
+            server,
+            cmd: "get_session_by_id",
+            args,
+            ticket: Some(ticket),
             land: Box::new(land),
         });
     }

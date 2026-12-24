@@ -1,0 +1,204 @@
+//! Where the chat is scrolled to (`Chat.tsx`): it follows its end, keeps the
+//! place of a reader who left it, and reads further back as they near the top.
+
+use std::collections::HashMap;
+
+use rune::{El, ScrollPos, ScrollSource, Transition, Tx, row};
+use ui_base::dray_core::store::SessionStatus;
+use ui_base::icons::lucide;
+use ui_base::kit::{Button, SHADOW_SM, Size, Variant};
+use ui_base::theme::SCROLL_BAR;
+use ui_base::{App, Shortcut, keycaps, shell::COLUMN};
+
+use crate::State;
+
+/// How close to the end counts as being at it, for the pin and the button alike.
+const AT_END: f32 = 40.0;
+
+/// Where a chat was left: the row at the top of the view, and how far its top
+/// sat below the edge.
+type Spot = (String, f32);
+
+#[derive(Default)]
+pub struct Scroll {
+    /// One per chat left scrolled up. One followed at its end has none.
+    spots: HashMap<String, Spot>,
+    /// The chat on screen is away from its end.
+    up: bool,
+    /// The chat is shorter than its pane. Rare, so the bar keeps its room till told.
+    fits: bool,
+    /// How far it could scroll, in what height, as last heard.
+    range: [f32; 2],
+    /// The pane's width, 0 before its first layout.
+    pub width: f32,
+}
+
+impl Scroll {
+    /// What the bar takes from the pane.
+    pub fn gutter(&self) -> f32 {
+        if self.fits { 0.0 } else { SCROLL_BAR }
+    }
+
+    /// The reading column's width in the pane as it is now.
+    pub fn column(&self) -> f32 {
+        match self.width {
+            w if w > 0.0 => (w - self.gutter()).min(COLUMN) - 48.0,
+            _ => COLUMN - 48.0,
+        }
+    }
+}
+
+/// The scroller's key. No `/`: Rune reads one as a path.
+pub fn key(id: &str) -> String {
+    format!("chat-{id}")
+}
+
+/// A chat coming on screen opens at its end, or where the reader left it.
+pub fn shown(app: &mut App, id: &str, tx: &mut Tx) {
+    let scroll = &mut app.part_mut::<State>().scroll;
+    let spot = scroll.spots.get(id);
+    scroll.up = spot.is_some();
+    scroll.range = [0.0; 2];
+    if let Some((row, at)) = spot {
+        tx.scroll_key_to(row.clone(), *at);
+    }
+}
+
+/// What a move of the view asks for.
+#[derive(Debug, PartialEq)]
+enum Moved {
+    /// Back to the end: something landed under a reader who was at it.
+    Pin,
+    /// The button or the bar's room came or went.
+    Redraw,
+    Nothing,
+}
+
+impl Scroll {
+    /// The view stands `at` of `max`, in a pane this high.
+    fn heard(&mut self, at: f32, max: f32, height: f32, by_hand: bool) -> Moved {
+        let resized = self.range != [max, height];
+        self.range = [max, height];
+        // Rune follows from the very end alone, so a reader a little short of it
+        // would be left behind by whatever lands next.
+        if resized && !self.up && !by_hand && max - at > 0.5 {
+            return Moved::Pin;
+        }
+        let was = (self.up, self.fits);
+        self.up = max - at >= AT_END;
+        self.fits = max <= 0.5;
+        if was == (self.up, self.fits) {
+            Moved::Nothing
+        } else {
+            Moved::Redraw
+        }
+    }
+}
+
+/// The view moved, or what it moves in changed size.
+pub fn moved(app: &mut App, id: &str, pos: ScrollPos, tx: &mut Tx) {
+    let ([_, at], [_, max], [_, height]) = (pos.offset, pos.max, pos.viewport);
+    let by_hand = matches!(
+        pos.source,
+        ScrollSource::Direct | ScrollSource::Momentum | ScrollSource::EdgeReturn
+    );
+    let scroll = &mut app.part_mut::<State>().scroll;
+    match scroll.heard(at, max, height, by_hand) {
+        Moved::Pin => return tx.scroll_to_bottom_instant(key(id)),
+        Moved::Redraw => {}
+        Moved::Nothing => tx.live_only(),
+    }
+    if scroll.up {
+        let id = id.to_string();
+        tx.read_anchor(format!("{}/rows", key(&id)), move |app: &mut App, spot, tx| {
+            if let Some(spot) = spot {
+                app.part_mut::<State>().scroll.spots.insert(id, spot);
+            }
+            tx.live_only();
+        });
+    } else {
+        scroll.spots.remove(id);
+    }
+    if at < height {
+        app.read_older(id);
+    }
+}
+
+/// Back to the end, and following it again. At once while a turn runs: what
+/// lands meanwhile would cut a glide short of it.
+pub fn to_end(app: &mut App, id: &str, tx: &mut Tx) {
+    if app.store.status_of(id) == SessionStatus::InProgress {
+        app.part_mut::<State>().scroll.up = false;
+        tx.scroll_to_bottom_instant(key(id));
+    } else {
+        tx.scroll_to_bottom(key(id));
+    }
+}
+
+/// The button back to the end, over the foot of the pane. `None` at the end.
+pub fn button(app: &App, id: &str) -> Option<El> {
+    if !app.part::<State>()?.scroll.up {
+        return None;
+    }
+    let look = app.look();
+    let of = id.to_string();
+    let button = Button::new("to-end")
+        .name("Scroll to bottom")
+        .icon(&lucide::ARROW_DOWN)
+        .variant(Variant::Secondary)
+        .size(Size::IconSm)
+        .shadow(&SHADOW_SM)
+        .build(look)
+        .radius(14.0)
+        .border(1.0, look.c.border)
+        .wheel_scrolls(key(id))
+        .help("Scroll to bottom")
+        .help_keys(keycaps(app, Shortcut::ChatBottom))
+        .on_press(move |app: &mut App, tx: &mut Tx| to_end(app, &of, tx));
+    Some(
+        row()
+            .key("to-end-row")
+            .transition(Transition::none())
+            .pin(Some(0.0), None, Some(0.0), Some(16.0))
+            .justify_center()
+            .child(button),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reader_near_the_end_is_kept_at_it() {
+        let mut s = Scroll::default();
+        assert_eq!(s.heard(1000.0, 1000.0, 700.0, false), Moved::Nothing);
+        assert_eq!(s.heard(980.0, 1000.0, 700.0, true), Moved::Nothing, "their own nudge");
+        assert_eq!(s.heard(980.0, 1200.0, 700.0, false), Moved::Pin);
+        assert_eq!(s.heard(1200.0, 1200.0, 700.0, false), Moved::Nothing);
+        assert_eq!(s.heard(1200.0, 1300.0, 600.0, false), Moved::Pin, "a shorter pane too");
+    }
+
+    #[test]
+    fn a_reader_further_up_is_left_alone() {
+        let mut s = Scroll::default();
+        s.heard(1000.0, 1000.0, 700.0, false);
+        assert_eq!(s.heard(961.0, 1000.0, 700.0, true), Moved::Nothing);
+        assert_eq!(s.heard(960.0, 1000.0, 700.0, true), Moved::Redraw, "the button shows");
+        assert_eq!(s.heard(960.0, 5000.0, 700.0, false), Moved::Nothing);
+        assert_eq!(s.heard(4970.0, 5000.0, 700.0, true), Moved::Redraw, "and goes");
+        assert_eq!(s.heard(4970.0, 5100.0, 700.0, false), Moved::Pin);
+    }
+
+    #[test]
+    fn a_chat_shorter_than_its_pane_gives_the_bar_no_room() {
+        let mut s = Scroll::default();
+        assert_eq!(s.gutter(), SCROLL_BAR);
+        assert_eq!(s.heard(0.0, 0.0, 700.0, false), Moved::Redraw);
+        assert_eq!(s.gutter(), 0.0);
+        s.width = 600.0;
+        assert_eq!(s.column(), 552.0);
+        s.heard(20.0, 20.0, 700.0, false);
+        assert_eq!(s.column(), 544.0);
+    }
+}

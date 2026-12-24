@@ -1,6 +1,6 @@
 //! Folding one server event in.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use dray_core::events::{AgentEvent, AgentEventPayload as P, BlockType, DeltaEvent};
 use dray_core::harness::Harness;
@@ -8,7 +8,6 @@ use dray_core::session::QueuedMessage;
 use dray_core::store::{SessionIndexItem, SessionStatus};
 use serde_json::{Value, json};
 
-use crate::effect::{Dismissed, Kind};
 use crate::load::parse;
 use crate::servers::LOCAL;
 use crate::{Read, Store, Title, read, request_of, time};
@@ -126,8 +125,7 @@ impl Store {
             P::PermissionDecided { request_id, .. } => {
                 let of = |a: &AgentEvent| request_of(a) == Some(request_id) && a.session_id == id;
                 self.asks.retain(|a| !of(a));
-                self.asks_moved(&id);
-                return self.dismiss(&id, Dismissed::Asking);
+                return self.asks_moved(&id);
             }
             P::Notice { model, .. } => model.clone(),
             _ => None,
@@ -227,26 +225,21 @@ impl Store {
     /// The agent stopped to ask, and holds its turn until it is answered.
     fn raised(&mut self, event: AgentEvent) {
         let id = event.session_id.clone();
-        let label = match event.payload {
-            P::QuestionsAsked { .. } => "Needs an answer",
-            _ => "Needs permission",
-        };
         let same = |a: &AgentEvent| a.session_id == id && request_of(a) == request_of(&event);
         if !self.asks.iter().any(same) {
             self.asks.push(event);
         }
         self.asks_moved(&id);
-        self.announce(&id, Kind::Asking, label);
     }
 
     /// Secret and vault cards, which are in the log and drawn from it.
     fn follow_cards(&mut self, event: &AgentEvent) {
         let id = &event.session_id;
-        let (request, label) = match &event.payload {
+        let request = match &event.payload {
             P::SecretRequested {
                 request_id, bot: false, ..
-            } => (request_id, "Needs a secret"),
-            P::VaultUnlockRequested { request_id, .. } => (request_id, "Vault locked"),
+            } => request_id,
+            P::VaultUnlockRequested { request_id, .. } => request_id,
             // Closes either kind.
             P::SecretAnswered { request_id, .. } => {
                 if let Some(open) = self.secret_asks.get_mut(id) {
@@ -256,9 +249,6 @@ impl Store {
                     }
                 }
                 self.list_version += 1;
-                if self.asks_of(id).next().is_none() {
-                    self.dismiss(id, Dismissed::Asking);
-                }
                 return;
             }
             _ => return,
@@ -266,7 +256,6 @@ impl Store {
         let open = self.secret_asks.entry(id.clone()).or_default();
         open.insert(request.clone());
         self.list_version += 1;
-        self.announce(id, Kind::Asking, label);
     }
 
     /// The last background task went, and with no turn running nothing is left
@@ -346,7 +335,6 @@ impl Store {
         self.unread_working.remove(id);
         self.picked.remove(id);
         self.picks.unsent.remove(id);
-        self.dismiss(id, Dismissed::All);
         self.kept.forget(id);
         self.list_version += 1;
         if self.selected.as_deref() == Some(id) {
@@ -369,8 +357,6 @@ impl Store {
         let ours = |id: &str| servers.of(id) == server;
         self.early.stale(ours);
 
-        let waited = self.asks.iter().map(|a| &a.session_id).chain(self.secret_asks.keys());
-        let waited: BTreeSet<String> = waited.filter(|id| ours(id)).cloned().collect();
         self.asks.retain(|a| !ours(&a.session_id));
         self.asks.extend(asks);
         self.secret_asks.retain(|id, _| !ours(id));
@@ -403,9 +389,6 @@ impl Store {
         }
         self.list_version += 1;
         self.sync_waits();
-        for id in waited.iter().filter(|id| !self.asking(id)).cloned().collect::<Vec<_>>() {
-            self.dismiss(&id, Dismissed::Asking);
-        }
 
         // Absent from a server older than `queue_changed`, which says nothing.
         let queue_known = state["queued"].is_array();
