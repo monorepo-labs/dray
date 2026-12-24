@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::load::parse;
 use crate::servers::LOCAL;
-use crate::{Read, Store, Title, read, request_of, time};
+use crate::{Read, Store, Title, read, read_ref, request_of, time};
 
 impl Store {
     /// Folds in one event from this machine's server.
@@ -38,7 +38,7 @@ impl Store {
         let item = |what| read::<SessionIndexItem>(what, payload.clone());
         match name {
             "agent_event" => {
-                if let Some(event) = read("an event", payload.clone()) {
+                if let Some(event) = read_ref("an event", payload) {
                     self.agent_event(event);
                 }
             }
