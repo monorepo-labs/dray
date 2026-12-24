@@ -60,6 +60,8 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     cx.no_focus_rescue();
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));
+    // Tab stops, focus on click and Return on a button, as the webview has them.
+    cx.web_focus();
     let over = app.draw_all(Place::Overlay);
     let (body, over) = match app.stage {
         Some(((w, h), draw)) => (el().key("stage").size(w, h).child(draw(app)).children(over), Vec::new()),
@@ -104,5 +106,30 @@ mod tests {
         rt.update(|app, _| app.nav.page = Page::Settings);
         rt.frame(0.0);
         assert_eq!(focused(&rt), None);
+    }
+
+    #[test]
+    fn tab_reaches_a_button_and_return_presses_it() {
+        let mut app = App::bare();
+        app.stage = Some(((200.0, 100.0), |_| {
+            let button = el().key("go").size(80.0, 30.0).role("button");
+            button.on_press(|app: &mut App| app.nav.page = Page::Settings)
+        }));
+        let mut rt = Runtime::new(app, view, (200.0, 100.0), Env::new(true, 1.0));
+        let press = |rt: &mut Runtime<App>, key| {
+            let mods = Default::default();
+            rt.key(rune::KeyEvent { key, mods });
+        };
+        rt.frame(0.0);
+        press(&mut rt, rune::Key::Tab);
+        rt.frame(0.0);
+        assert!(
+            rt.elements()
+                .into_iter()
+                .any(|e| e.focused && e.key.as_deref() == Some("go"))
+        );
+        press(&mut rt, rune::Key::Enter);
+        rt.frame(0.0);
+        assert!(rt.state.nav.page == Page::Settings);
     }
 }
