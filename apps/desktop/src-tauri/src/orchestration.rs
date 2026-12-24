@@ -4474,6 +4474,9 @@ pub fn deliver_report(
     app: Sink,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
     Box::pin(async move {
+        if let Some(to) = store::get_session_index_item(&parent_id).await? {
+            crate::bots::moving::hold_report(&to.cwd).await;
+        }
         // A settled chat — Start fresh, or the child put away — takes no more
         // reports: sending would resume a conversation the reader closed.
         if store::get_session_index_item(&parent_id).await?.is_none_or(|p| p.archived) {
