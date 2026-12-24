@@ -61,7 +61,7 @@ fn follow(clock: f64, app: &mut App, tx: &mut Tx) -> bool {
     let settings = BreakSettings::read(app);
     let screen = &mut app.part_mut::<State>().screen;
     let opened = screen.is_none();
-    let screen = screen.get_or_insert_with(|| Screen::open(&settings, now, RandomState::new().hash_one(())));
+    let screen = screen.get_or_insert_with(|| Screen::open(&settings, clock, now, RandomState::new().hash_one(())));
     let (redraw, next) = screen.step(clock, now, still);
     // Nothing moves where nobody can see it; the window coming back draws a frame.
     if let Some(next) = next.filter(|_| tx.window_visible()) {

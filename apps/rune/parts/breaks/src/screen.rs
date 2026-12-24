@@ -39,8 +39,8 @@ const APP_WIDE: [Shortcut; 7] = [
 pub(crate) struct Screen {
     card: &'static Card,
     reel: Reel,
-    /// By the wall clock, in ms: a break slept through is over.
-    opened: i64,
+    /// By the window's clock in seconds, and by the wall's in ms.
+    opened: (f64, i64),
     /// Seconds in, for the bars, which are drawn without the view.
     since: Rc<Cell<f64>>,
     bars: LiveRev,
@@ -53,7 +53,7 @@ pub(crate) struct Screen {
 impl Screen {
     /// Opens on a card picked at random from those left on in Settings, or from
     /// all of them if a stale setting leaves none.
-    pub fn open(settings: &BreakSettings, now: i64, roll: u64) -> Screen {
+    pub fn open(settings: &BreakSettings, clock: f64, now: i64, roll: u64) -> Screen {
         let mut on: Vec<_> = CARDS.iter().filter(|c| settings.has(c.name)).collect();
         if on.is_empty() {
             on = CARDS.iter().collect();
@@ -62,7 +62,7 @@ impl Screen {
         Screen {
             card,
             reel: Reel::new(card.scene),
-            opened: now,
+            opened: (clock, now),
             since: Rc::default(),
             bars: LiveRev::default(),
             left: seconds_left(BREAK, 0.0),
@@ -74,7 +74,8 @@ impl Screen {
     /// Moves it on to `clock`, `now` being the wall's. Whether the view must be
     /// drawn again, and in how many seconds the next frame is wanted.
     pub fn step(&mut self, clock: f64, now: i64, still: bool) -> (bool, Option<f64>) {
-        let since = (now - self.opened) as f64 / 1000.0;
+        // The window's clock stops while the machine sleeps, and a break slept through is over.
+        let since = (clock - self.opened.0).max((now - self.opened.1) as f64 / 1000.0);
         let moving = self.reel.step(clock, still);
         let (left, free) = (seconds_left(BREAK, since), since >= LOCK);
         let redraw = (left, free) != (self.left, self.free);
@@ -343,7 +344,7 @@ mod tests {
 
     #[test]
     fn a_break_slept_through_is_over() {
-        let mut screen = Screen::open(&BreakSettings::default(), 0, 0);
+        let mut screen = Screen::open(&BreakSettings::default(), 0.0, 0, 0);
         screen.step(3.0, 3_000, false);
         assert_eq!((screen.left, screen.free), (57, false));
         screen.step(3.1, 3_600_000, false);
@@ -362,7 +363,7 @@ mod tests {
     #[test]
     fn a_break_opens_only_on_a_card_left_on() {
         let mut settings = BreakSettings::default();
-        let picks = |s: &BreakSettings| -> Vec<_> { (0..12).map(|n| Screen::open(s, 0, n).card.name).collect() };
+        let picks = |s: &BreakSettings| -> Vec<_> { (0..12).map(|n| Screen::open(s, 0.0, 0, n).card.name).collect() };
         assert!(picks(&settings).iter().all(|name| settings.has(name)));
         settings.off = CARDS.iter().map(|c| c.name.into()).collect();
         let any = picks(&settings);
