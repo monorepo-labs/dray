@@ -31,6 +31,11 @@ impl Prefs {
         self.fresh
     }
 
+    /// Everything held, by key.
+    pub fn all(&self) -> &Map<String, Value> {
+        &self.held
+    }
+
     pub fn get(&self, key: &str) -> Option<&Value> {
         self.held.get(key)
     }

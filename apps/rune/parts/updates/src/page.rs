@@ -4,11 +4,9 @@
 //! out is the same answer.
 
 use rune::{Color, Cursor, Curve, Easing, El, Icon, ScrollSpec, TextStyle, Transition, Tx, col, el, icon, row, text};
-use ui_base::icons::lucide;
-use ui_base::kit::{Button, Size, Variant, animate_in, headless};
+use ui_base::kit::{animate_in, headless};
 use ui_base::shell::TITLEBAR;
-use ui_base::theme::fade;
-use ui_base::{Action, App, Page};
+use ui_base::{Action, App, Page, window_controls};
 use ui_updates::changelog::{Highlight, Media};
 
 use crate::{faces, media, stripes};
@@ -389,45 +387,7 @@ fn art(app: &App, m: &Media, width: f32) -> El {
 /// The strip the window is dragged by, with its buttons off a Mac.
 fn titlebar(app: &App) -> El {
     let bar = row().w_full().h(TITLEBAR).items_center().justify_end().window_drag();
-    if cfg!(target_os = "macos") {
-        return bar;
-    }
-    let look = app.look();
-    let windows = cfg!(target_os = "windows");
-    let ink = look.c.foreground;
-    let soft = (fade(ink, 0.1), ink);
-    let red = (Color::srgb(0xe81123), Color::WHITE);
-    let button = |name: &str, glyph, size, (fill, lit): (Color, Color), act: fn(&mut App, &mut Tx)| {
-        let e = Button::new(format!("whats-new-page/{name}"))
-            .name(name)
-            .icon(glyph)
-            .icon_size(size)
-            .variant(Variant::Ghost)
-            .size(Size::IconSm)
-            .muted()
-            .hover_ink(if windows { lit } else { ink })
-            .build(look)
-            .on_press(act);
-        if windows {
-            e.size(44.0, TITLEBAR).radius(0.0).hover_fill(fill)
-        } else {
-            e
-        }
-    };
-    let maximize = |name, glyph| button(name, glyph, 14.0, soft, |_, tx| tx.toggle_maximized());
-    let maximize = if app.window.get().maximized {
-        maximize("Restore", &lucide::COPY).scale_xy(-1.0, 1.0)
-    } else {
-        maximize("Maximize", &lucide::SQUARE)
-    };
-    bar.child(
-        row()
-            .items_center()
-            .gap(if windows { 0.0 } else { 2.0 })
-            .child(button("Minimize", &lucide::MINUS, 16.0, soft, |_, tx| tx.minimize()))
-            .child(maximize)
-            .child(button("Close", &lucide::X, 16.0, red, |_, tx| tx.request_quit())),
-    )
+    bar.children(window_controls(app))
 }
 
 #[cfg(test)]

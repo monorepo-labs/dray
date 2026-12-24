@@ -1,56 +1,24 @@
-//! Servers behind on their own releases (`lib/serverUpdate.ts`,
-//! `ServerUpdateLine.tsx` and the state behind `ServerUpdateDialog.tsx`).
+//! Servers behind on their own releases (`ServerUpdateLine.tsx` and the state
+//! behind `ServerUpdateDialog.tsx`). The list itself is `ui_base::cloud`'s.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use rune::{El, Tx, col, icon, row, text};
-use serde_json::{Value, json};
+use serde_json::json;
+use ui_base::cloud::{Error, LOCAL, Server, ServerStatus};
 use ui_base::icons::dray;
 use ui_base::kit::{Button, Size, spinner};
-use ui_base::{App, Reply, error_text, type_};
+use ui_base::{App, type_};
 
-use crate::changelog::compare_versions;
 use crate::host::{after, host};
 use crate::updater::{self, Channel};
-
-/// The CLI release each newer server feature first shipped in, so the app can
-/// ask for an update before the reader meets `unknown command`. The notes on
-/// each are in `serverUpdate.ts`.
-pub mod since {
-    pub const SIGN_IN: &str = "0.23.0";
-    pub const MOVE_BOT: &str = "0.23.0";
-    pub const BOAT: &str = "0.24.0";
-    pub const BOT_TASKS: &str = "0.24.0";
-    pub const BOAT_RELAY: &str = "0.27.0";
-    pub const BOAT_UPKEEP: &str = "0.27.0";
-    pub const BOAT_WARM: &str = "0.28.0";
-    pub const SANDBOXES: &str = "0.30.0";
-    pub const SANDBOX_ACCOUNTS: &str = "0.30.2";
-    pub const OMP: &str = "0.35.0";
-    pub const AGENT_UPKEEP: &str = "0.35.4";
-}
-
-/// This machine's own server.
-pub const LOCAL: &str = "local";
-
-/// What these screens read of a server. The `machines` part keeps the real
-/// list; until it does, this is its stand-in and holds nothing.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Server {
-    pub id: String,
-    pub name: String,
-    pub release: Option<String>,
-    pub connected: bool,
-    pub restarting: bool,
-}
 
 type Then = Arc<dyn Fn(&mut App, &mut Tx) + Send + Sync>;
 
 #[derive(Default)]
 struct Servers {
-    list: Vec<Server>,
     updating: HashMap<String, Update>,
     behind: Option<Behind>,
     /// Counts rounds of updates, so one's deadline never ends the next.
@@ -71,7 +39,7 @@ impl Update {
         let (Some(from), Some(s)) = (&self.from, server) else {
             return false;
         };
-        s.connected && !s.restarting && s.release != *from
+        s.status == ServerStatus::Connected && !s.restarting && s.release != *from
     }
 }
 
@@ -79,93 +47,20 @@ fn servers(app: &App) -> Option<&Servers> {
     app.part()
 }
 
-/// Takes the server list as it now stands, and tells whoever waited on one that
-/// is back on a new release.
-pub fn set_servers(app: &mut App, list: Vec<Server>, tx: &mut Tx) {
-    let held = app.part_mut::<Servers>();
-    held.list = list;
-    let mut ready = Vec::new();
-    for (id, update) in &mut held.updating {
-        if update.done(held.list.iter().find(|s| s.id == *id)) {
-            ready.extend(update.then.take());
-        }
-    }
-    ready.iter().for_each(|then| then(app, tx));
-}
-
-/// `serverName`: This Mac, or what the reader called it.
-pub fn server_name(app: &App, id: &str) -> String {
-    if id == LOCAL {
-        let machine = if cfg!(target_os = "macos") { "Mac" } else { "machine" };
-        return format!("This {machine}");
-    }
-    let known = servers(app).and_then(|s| s.list.iter().find(|s| s.id == id));
-    known.map_or_else(|| id.into(), |s| s.name.clone())
-}
-
-/// Whether `server` says it runs a release older than `since`. One that has said
-/// none, this machine's or a dev build, never is.
-pub fn older_than(server: Option<&Server>, since: &str) -> bool {
-    let release = server.filter(|s| s.id != LOCAL).and_then(|s| s.release.as_deref());
-    release.is_some_and(|r| !r.is_empty() && compare_versions(r, since).is_lt())
-}
-
-/// [`older_than`] by id, off the server list.
-pub fn server_older_than(app: &App, id: &str, since: &str) -> bool {
-    older_than(servers(app).and_then(|s| s.list.iter().find(|s| s.id == id)), since)
-}
-
-/// Why a call to a server failed.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Failure {
-    /// It answered `unknown command`: it predates the call.
-    TooOld(String),
-    Said(String),
-}
-
-/// `invokeNewer`: a reply to a command older servers lack, with their `unknown
-/// command` read as the server needing an update.
-pub fn newer(server: &str, reply: Reply) -> Result<Value, Failure> {
-    reply.map_err(|e| match error_text(&e) {
-        e if e.contains("unknown command") => Failure::TooOld(server.into()),
-        e => Failure::Said(e),
-    })
-}
-
-/// The one line a failure reads as where nothing can be pressed.
-pub fn failure_text(app: &App, failure: &Failure) -> String {
-    match failure {
-        Failure::TooOld(server) => format!("{} needs an update", server_name(app, server)),
-        Failure::Said(e) => e.clone(),
-    }
-}
-
-/// Asks `server` to update itself: `"restarting"`, or `"current"` where its
-/// channel has nothing newer.
-fn update_server(app: &mut App, server: &str, land: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static) {
-    let live = async { Err("This build reaches no other server yet".into()) };
-    host(app, "update_server", json!({ "server": server }), live, land);
-}
-
 fn press_update(app: &mut App, server: &str, then: Option<Then>) {
-    let held = app.part_mut::<Servers>();
-    let release = held
-        .list
-        .iter()
-        .find(|s| s.id == server)
-        .and_then(|s| s.release.clone());
+    let release = app.cloud.server(server).and_then(|s| s.release);
     let started = Update {
         from: Some(release),
         said: None,
         then,
     };
-    held.updating.insert(server.into(), started);
+    app.part_mut::<Servers>().updating.insert(server.into(), started);
     let id = server.to_string();
-    update_server(app, server, move |app, reply, _| {
+    app.wait(app.cloud.update_server(server), move |app, reply, _| {
         let said = match reply {
             Ok(answer) if answer != "current" => return,
             Ok(_) => "No newer release yet".into(),
-            Err(e) => error_text(&e),
+            Err(e) => e.text,
         };
         let said = Some(said);
         let ended = Update {
@@ -184,12 +79,12 @@ fn press_update(app: &mut App, server: &str, then: Option<Then>) {
 /// up, so the call that asked can go again.
 pub fn server_update_line(app: &App, server: &str, on_updated: Option<Then>) -> El {
     let look = app.look();
-    let held = servers(app);
-    let info = held.and_then(|h| h.list.iter().find(|s| s.id == server));
-    let update = held.and_then(|h| h.updating.get(server)).cloned().unwrap_or_default();
-    let (updating, done) = (update.from.is_some(), update.done(info));
+    let info = app.cloud.server(server);
+    let update = servers(app).and_then(|h| h.updating.get(server));
+    let update = update.cloned().unwrap_or_default();
+    let (updating, done) = (update.from.is_some(), update.done(info.as_ref()));
     let state = if done { "is up to date" } else { "needs an update" };
-    let words = text(format!("{} {state}", server_name(app, server)))
+    let words = text(format!("{} {state}", app.cloud.server_name(server)))
         .font(type_::UI)
         .color(look.c.foreground);
     let mut line = row()
@@ -198,14 +93,16 @@ pub fn server_update_line(app: &App, server: &str, on_updated: Option<Then>) -> 
         .gap(8.0)
         .child(words.wrap().grow(1.0).min_w(0.0));
     if server != LOCAL && done {
-        line = line.child(icon(&dray::CHECK, 16.0).color(look.var("--accent-add")));
+        let id = server.to_string();
+        let check = icon(&dray::CHECK, 16.0).color(look.var("--accent-add"));
+        line = line.child(check.on_mount(move |app: &mut App, tx: &mut Tx| updated(app, &id, tx)));
     } else if server != LOCAL {
         let id = server.to_string();
         let label = if updating { "Updating…" } else { "Update" };
         let mut button = Button::new(format!("server-update/{server}"))
             .label(label)
             .size(Size::Sm)
-            .disabled(updating || !info.is_some_and(|s| s.connected));
+            .disabled(updating || !app.cloud.server_connected(server));
         if updating {
             button = button.leading(spinner(14.0, look.c.button_primary_foreground));
         }
@@ -228,6 +125,14 @@ pub fn server_update_line(app: &App, server: &str, on_updated: Option<Then>) -> 
         .on_unmount(move |app: &mut App, _: &mut Tx| forget(app, &id))
 }
 
+/// `server` is back on a new release, so whoever waited on it goes on. Once.
+fn updated(app: &mut App, server: &str, tx: &mut Tx) {
+    let update = app.part_mut::<Servers>().updating.get_mut(server);
+    if let Some(then) = update.and_then(|u| u.then.take()) {
+        then(app, tx);
+    }
+}
+
 /// The line went, and what it was told goes with it: the server may be asked
 /// for a newer release still, and nobody waits on the call that asked.
 fn forget(app: &mut App, server: &str) {
@@ -236,10 +141,13 @@ fn forget(app: &mut App, server: &str) {
 
 /// A failed call's line: a server too old for it asks for an update, anything
 /// else reads as itself.
-pub fn failure_line(app: &App, failure: &Failure, on_updated: Option<Then>) -> El {
-    match failure {
-        Failure::TooOld(server) => server_update_line(app, server, on_updated),
-        Failure::Said(e) => text(e.clone()).font(type_::UI).color(app.look().c.destructive).wrap(),
+pub fn failure_line(app: &App, failure: &Error, on_updated: Option<Then>) -> El {
+    match &failure.too_old {
+        Some(server) => server_update_line(app, server, on_updated),
+        None => text(failure.text.clone())
+            .font(type_::UI)
+            .color(app.look().c.destructive)
+            .wrap(),
     }
 }
 
@@ -256,7 +164,7 @@ pub struct Behind {
     /// question away.
     pub failed: Vec<String>,
     /// What each one answered, in the order asked.
-    answers: Vec<Option<Reply>>,
+    answers: Vec<Option<Result<String, Error>>>,
 }
 
 /// The open question, if there is one.
@@ -315,7 +223,7 @@ pub fn update_all(app: &mut App) {
     asked.updating = true;
     asked.answers = vec![None; asked.servers.len()];
     for (i, server) in asked.servers.clone().into_iter().enumerate() {
-        update_server(app, &server, move |app, reply, tx| {
+        app.wait(app.cloud.update_server(&server), move |app, reply, tx| {
             let Some(behind) = app.part_mut::<Servers>().behind.as_mut().filter(|b| b.updating) else {
                 return;
             };
@@ -341,7 +249,7 @@ fn settle(app: &mut App, tx: &mut Tx) {
         .zip(&asked.answers)
         .filter_map(|(id, answer)| {
             let e = answer.as_ref()?.as_ref().err()?;
-            Some(format!("{}: {}", server_name(app, id), error_text(e)))
+            Some(format!("{}: {e}", app.cloud.server_name(id)))
         })
         .collect();
     if failed.is_empty() {
@@ -363,61 +271,20 @@ mod tests {
             id: "vps".into(),
             name: "VPS".into(),
             release: release.map(str::to_string),
-            connected: true,
-            restarting: false,
+            status: ServerStatus::Connected,
+            ..Server::default()
         }
-    }
-
-    #[test]
-    fn holds_a_server_to_the_release_a_feature_shipped_in() {
-        let old = |r| older_than(Some(&vps(Some(r))), since::BOAT);
-        assert!(old("0.22.1"));
-        assert!(!old("0.24.0"));
-        assert!(!old("0.25.0-beta.1"));
-        assert!(old("0.24.0-beta.2"));
-    }
-
-    #[test]
-    fn refuses_providers_to_the_release_that_shipped_without_them() {
-        assert!(older_than(Some(&vps(Some("0.29.0"))), since::SANDBOXES));
-        assert!(!older_than(Some(&vps(Some("0.30.0"))), since::SANDBOXES));
-    }
-
-    #[test]
-    fn never_asks_a_server_that_has_said_no_release() {
-        assert!(!older_than(Some(&vps(None)), since::BOAT));
-        let local = Server {
-            id: LOCAL.into(),
-            ..vps(Some("0.1.0"))
-        };
-        assert!(!older_than(Some(&local), since::BOAT));
-        assert!(!older_than(None, since::BOAT));
-    }
-
-    #[test]
-    fn reads_unknown_command_as_the_server_needing_an_update() {
-        let mut app = App::bare();
-        set_servers(&mut app, vec![vps(None)], &mut Tx::default());
-        let failure = newer("vps", Err("unknown command boat_connect".into())).unwrap_err();
-        assert_eq!(failure, Failure::TooOld("vps".into()));
-        assert_eq!(failure_text(&app, &failure), "VPS needs an update");
     }
 
     #[test]
     fn a_line_shown_again_starts_over() {
         let mut app = App::bare();
         app.answers(&[("update_server", json!("restarting"))]);
-        set_servers(&mut app, vec![vps(Some("0.22.0"))], &mut Tx::default());
+        app.cloud.set_servers(vec![vps(Some("0.22.0"))]);
         press_update(&mut app, "vps", None);
         assert!(servers(&app).unwrap().updating["vps"].from.is_some());
         forget(&mut app, "vps");
         assert!(servers(&app).unwrap().updating.is_empty());
-    }
-
-    #[test]
-    fn passes_any_other_failure_through() {
-        let failure = newer("vps", Err("Boat refused the key".into())).unwrap_err();
-        assert_eq!(failure, Failure::Said("Boat refused the key".into()));
     }
 
     #[test]
@@ -427,17 +294,20 @@ mod tests {
         let mut app = App::bare();
         let tx = &mut Tx::default();
         app.answers(&[("update_server", json!("restarting"))]);
-        set_servers(&mut app, vec![vps(Some("0.30.0"))], tx);
+        app.cloud.set_servers(vec![vps(Some("0.30.0"))]);
         press_update(&mut app, "vps", Some(Arc::new(|app, _| app.part_mut::<Again>().0 += 1)));
 
         let away = Server {
-            connected: false,
+            status: ServerStatus::Disconnected,
             ..vps(Some("0.31.0"))
         };
-        set_servers(&mut app, vec![away], tx);
-        assert_eq!(app.part_mut::<Again>().0, 0);
-        set_servers(&mut app, vec![vps(Some("0.31.0"))], tx);
-        set_servers(&mut app, vec![vps(Some("0.31.0"))], tx);
+        let done = |app: &App| servers(app).unwrap().updating["vps"].done(app.cloud.server("vps").as_ref());
+        app.cloud.set_servers(vec![away]);
+        assert!(!done(&app));
+        app.cloud.set_servers(vec![vps(Some("0.31.0"))]);
+        assert!(done(&app));
+        updated(&mut app, "vps", tx);
+        updated(&mut app, "vps", tx);
         assert_eq!(app.part_mut::<Again>().0, 1, "once per update");
     }
 
@@ -466,7 +336,7 @@ mod tests {
     fn a_server_that_could_not_update_is_named_before_the_restart() {
         let mut app = App::bare();
         app.answers(&[("servers_behind", json!(["vps", "ci"]))]);
-        set_servers(&mut app, vec![vps(None)], &mut Tx::default());
+        app.cloud.set_servers(vec![vps(None)]);
         request_install(&mut app);
         assert_eq!(behind(&app).unwrap().servers, ["vps", "ci"]);
         update_all(&mut app);

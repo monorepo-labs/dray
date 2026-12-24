@@ -1,7 +1,5 @@
 //! Whether quitting asks first (`quit.rs`, `useQuitAtOnce.ts`).
 
-use std::collections::BTreeSet;
-
 use rune::Tx;
 use serde_json::{Value, json};
 use ui_base::{App, Reply};
@@ -12,7 +10,6 @@ use crate::host::host;
 struct Quit {
     /// The question is on screen, unanswered.
     asked: bool,
-    at_once: BTreeSet<&'static str>,
 }
 
 /// Something asked to quit. True holds the app open with the question up.
@@ -20,8 +17,11 @@ struct Quit {
 /// A second request while the first is unanswered goes through: with every way
 /// out intercepted, a window that never painted would leave no way to quit.
 pub fn requested(app: &mut App) -> bool {
+    // Over the sign-in gate and onboarding nothing would draw the question,
+    // and no session can be running yet.
+    let covered = app.cover().is_some();
     let quit = app.part_mut::<Quit>();
-    let hold = !quit.asked && quit.at_once.is_empty();
+    let hold = !quit.asked && !covered;
     quit.asked |= hold;
     hold
 }
@@ -50,17 +50,6 @@ pub fn confirm(app: &mut App, stop_sessions: bool, tx: &mut Tx) {
         }
         tx.quit();
     });
-}
-
-/// While `who` says so, a quit goes through unasked: onboarding and the sign-in
-/// gate, where no session can be running and nothing would draw the question.
-pub fn at_once(app: &mut App, who: &'static str, active: bool) {
-    let quit = app.part_mut::<Quit>();
-    if active {
-        quit.at_once.insert(who);
-    } else {
-        quit.at_once.remove(who);
-    }
 }
 
 /// Stops the server this app is attached to, and its agents with it.
@@ -100,6 +89,8 @@ async fn stop_server(connected: bool) -> Reply {
 
 #[cfg(test)]
 mod tests {
+    use ui_base::{Cover, Part};
+
     use super::*;
 
     #[test]
@@ -119,15 +110,27 @@ mod tests {
         assert!(requested(&mut app));
     }
 
+    struct Gate;
+
+    impl Part for Gate {
+        fn id(&self) -> &'static str {
+            "gate"
+        }
+
+        fn cover(&self, app: &App) -> Option<Cover> {
+            (!app.part::<Past>().is_some_and(|past| past.0)).then_some(Cover::Instead)
+        }
+    }
+
+    #[derive(Default)]
+    struct Past(bool);
+
     #[test]
     fn a_screen_with_no_sessions_behind_it_quits_at_once() {
-        let mut app = App::bare();
-        at_once(&mut app, "onboarding", true);
-        at_once(&mut app, "sign-in", true);
-        at_once(&mut app, "sign-in", false);
+        let mut app = App::with_parts(&[&Gate]);
         assert!(!requested(&mut app));
         assert!(!asking(&app));
-        at_once(&mut app, "onboarding", false);
+        app.part_mut::<Past>().0 = true;
         assert!(requested(&mut app));
     }
 }

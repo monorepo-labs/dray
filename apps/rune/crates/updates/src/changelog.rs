@@ -1,13 +1,13 @@
 //! What drayhq.com's `changelog.json` says, and what of it to announce
 //! (`lib/changelog.ts`).
 
-use std::cmp::Ordering;
 use std::sync::{Arc, LazyLock};
 
 use rune::Tx;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use ui_base::App;
+use ui_base::cloud::compare_versions;
 
 use crate::host::host;
 use crate::updater::{self, Channel};
@@ -131,33 +131,6 @@ impl Highlight {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ReaderFacts {
     pub remote_access: bool,
-}
-
-/// Semver order, prerelease below its release (`0.27.0-beta.1` < `0.27.0`).
-pub fn compare_versions(a: &str, b: &str) -> Ordering {
-    let split = |v: &str| {
-        let (core, pre) = v.split_once('-').unwrap_or((v, ""));
-        let mut parts = core.split('.').map(|n| n.parse::<u64>().unwrap_or(0));
-        let core = [(); 3].map(|()| parts.next().unwrap_or(0));
-        (core, pre.to_string())
-    };
-    let ((a, ap), (b, bp)) = (split(a), split(b));
-    a.cmp(&b).then_with(|| match (ap.is_empty(), bp.is_empty()) {
-        (true, true) => Ordering::Equal,
-        (true, false) => Ordering::Greater,
-        (false, true) => Ordering::Less,
-        (false, false) => numeric(&ap).cmp(&numeric(&bp)),
-    })
-}
-
-/// A prerelease's runs of digits as numbers, so `beta.10` follows `beta.2`.
-fn numeric(pre: &str) -> Vec<(u64, String)> {
-    pre.split('.')
-        .map(|part| match part.parse() {
-            Ok(n) => (n, String::new()),
-            Err(_) => (0, part.into()),
-        })
-        .collect()
 }
 
 /// Betas belong to the beta channel alone.
@@ -419,15 +392,6 @@ mod tests {
 
     fn version(next: &Next) -> Option<&str> {
         next.release.as_ref().map(|r| r.version.as_str())
-    }
-
-    #[test]
-    fn orders_by_number_prerelease_below_its_release() {
-        assert!(compare_versions("0.27.0", "0.26.9").is_gt());
-        assert!(compare_versions("0.10.0", "0.9.0").is_gt());
-        assert!(compare_versions("0.27.0-beta.1", "0.27.0").is_lt());
-        assert!(compare_versions("0.27.0-beta.10", "0.27.0-beta.2").is_gt());
-        assert!(compare_versions("0.27.0", "0.27.0").is_eq());
     }
 
     #[test]

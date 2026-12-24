@@ -3,10 +3,11 @@
 use part_updates::star::Phase;
 use rune::{El, Tx, el};
 use serde_json::{Value, from_value};
+use ui_base::cloud::{Error, LOCAL, Server, ServerStatus};
 use ui_base::{Action, App, fixture, json, snapshot};
 use ui_updates::changelog::{Announcement, Highlight, Item};
 use ui_updates::quit;
-use ui_updates::server_update::{self, Failure, LOCAL, Server};
+use ui_updates::server_update;
 use ui_updates::updater::{self, ManualCheck, UpdateStatus, Updater};
 
 const WINDOW: (f32, f32) = (1200.0, 800.0);
@@ -65,16 +66,19 @@ fn servers(app: &mut App, behind: &[&str]) {
         id: id.into(),
         name: name.into(),
         release: Some("0.34.0".into()),
-        connected: true,
-        restarting: false,
+        status: ServerStatus::Connected,
+        ..Server::default()
     });
-    server_update::set_servers(app, list.into(), &mut Tx::default());
+    app.cloud.set_servers(list.into());
     server_update::request_install(app);
 }
 
 fn lines(app: &App) -> El {
-    let too_old = |id: &str| server_update::failure_line(app, &Failure::TooOld(id.into()), None);
-    let refused = Failure::Said("Boat refused the key".into());
+    let too_old = |id: &str| server_update::failure_line(app, &app.cloud.too_old(id), None);
+    let refused = Error {
+        text: "Boat refused the key".into(),
+        too_old: None,
+    };
     rune::col()
         .w_full()
         .padding(12.0)

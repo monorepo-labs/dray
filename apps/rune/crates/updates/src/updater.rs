@@ -11,12 +11,12 @@ use dray_core::releases;
 use dray_core::store::SessionStatus;
 use rune::Tx;
 use serde_json::{Value, json};
+use ui_base::cloud::{LOCAL, compare_versions};
 use ui_base::store::time::now_millis;
 use ui_base::{App, Reply, error_text};
 
-use crate::changelog::{APP_VERSION, compare_versions};
+use crate::changelog::APP_VERSION;
 use crate::host::{after, host};
-use crate::server_update;
 
 const HOURLY: Duration = Duration::from_secs(60 * 60);
 /// Coming back to the window is when an update is most worth finding, but
@@ -95,7 +95,7 @@ pub fn due_on_focus(last_check: Option<i64>, now: i64) -> bool {
 /// Whether Restart to update must wait: a turn on this machine's own server. The
 /// turn alone, never background tasks, since a dev server never ends.
 pub fn local_turn_running<'a>(mut sessions: impl Iterator<Item = (SessionStatus, &'a str)>) -> bool {
-    sessions.any(|(status, server)| status == SessionStatus::InProgress && server == server_update::LOCAL)
+    sessions.any(|(status, server)| status == SessionStatus::InProgress && server == LOCAL)
 }
 
 /// What a failed check leaves on screen: a download cut off part way goes, an
@@ -127,7 +127,7 @@ pub fn set_channel(app: &mut App, channel: Channel) {
 pub fn blocked(app: &App) -> bool {
     let store = &app.store;
     let sessions = store.sessions.iter().chain(store.settled.iter().flatten());
-    local_turn_running(sessions.map(|s| (store.status_of(&s.session_id), server_update::LOCAL)))
+    local_turn_running(sessions.map(|s| (store.status_of(&s.session_id), LOCAL)))
 }
 
 /// The launch check, and one an hour from then on.
