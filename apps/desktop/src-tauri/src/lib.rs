@@ -154,6 +154,8 @@ pub mod file_picker;
 #[cfg(feature = "desktop")]
 pub mod network;
 #[cfg(feature = "desktop")]
+mod page_batch;
+#[cfg(feature = "desktop")]
 pub mod presence;
 #[cfg(feature = "desktop")]
 pub mod servers;
@@ -1652,6 +1654,7 @@ pub fn run() {
             apps::configure_island,
             apps::island_running,
             apps::set_app_selection,
+            page_batch::set_shown_chats,
             apps::idle_seconds,
             apps::machine_name,
             apps::island_done,
