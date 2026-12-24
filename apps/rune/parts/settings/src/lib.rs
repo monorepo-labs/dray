@@ -2,8 +2,8 @@
 //! and the first cards of Composer and Integrations (`SettingsPage.tsx`).
 //!
 //! Every other tab is drawn by the part that answers its [`Place::SettingsTab`].
-//! One with a control beside its title answers [`Place::SettingsHeader`], one
-//! with a heading of its own [`Place::SettingsTitle`].
+//! One with a control beside its title, or a heading of its own, says so from
+//! inside its body with `ui_settings_rows::header_action` and `own_title`.
 
 mod about;
 mod appearance;

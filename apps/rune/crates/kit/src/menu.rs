@@ -283,7 +283,6 @@ impl<S: 'static> Rows<'_, S> {
         if let Some(width) = width {
             list = list.w(width);
         }
-        // Named, or the menu keeps the focus itself and the arrows never reach a row.
         let mut sub = None;
         for (i, entry) in entries.into_iter().enumerate() {
             list = list.child(match entry {
