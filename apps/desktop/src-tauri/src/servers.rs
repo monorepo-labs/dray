@@ -30,6 +30,32 @@ use ts_rs::TS;
 
 use crate::serve::PROTOCOL;
 
+#[cfg(feature = "desktop")]
+use crate::{launchd, orchestration::answer_host};
+
+/// The app owns this machine's server: it starts it, updates it and answers
+/// its calls. A client built without `desktop` attaches to one it doesn't own.
+#[cfg(not(feature = "desktop"))]
+mod launchd {
+    pub fn as_child() -> bool {
+        false
+    }
+    pub async fn ensure() -> anyhow::Result<()> {
+        Ok(())
+    }
+    pub fn reload_pending() -> bool {
+        false
+    }
+    pub async fn reload_if_pending() -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(not(feature = "desktop"))]
+async fn answer_host(cmd: &str, _args: Value) -> Result<Value, String> {
+    Err(format!("the app does not answer {cmd}"))
+}
+
 /// Reconnect backoff ceiling. Agents keep running on a server the app cannot
 /// reach, so coming back soon matters more than sparing a refused connect.
 const MAX_BACKOFF: Duration = Duration::from_secs(10);
@@ -57,7 +83,7 @@ const PROBE: Duration = if cfg!(test) { Duration::from_millis(150) } else { Dura
 /// everything else a machine on a slow uplink is sending.
 const PROBE_BLIND: Duration = if cfg!(test) { Duration::from_millis(150) } else { Duration::from_secs(15) };
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "snake_case")]
 pub enum ServerStatus {
@@ -67,7 +93,7 @@ pub enum ServerStatus {
 }
 
 /// Where a boat sandbox is, as far as the reader is concerned.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "snake_case")]
 pub enum BoatPhase {
@@ -79,7 +105,7 @@ pub enum BoatPhase {
 
 /// What boat says about a server. Absent from a machine that is no sandbox, and
 /// from one with no `boat` CLI or login here, which draws no boat UI at all.
-#[derive(Debug, Clone, Serialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "camelCase")]
 pub struct BoatStatus {
@@ -93,7 +119,7 @@ pub struct BoatStatus {
 }
 
 /// A remote server as the frontend sees it. No token: that stays here.
-#[derive(Debug, Clone, Serialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "camelCase")]
 pub struct ServerInfo {
@@ -154,7 +180,7 @@ pub struct ServerInfo {
     pub provider: Option<Provider>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "events.ts")]
 #[serde(rename_all = "camelCase")]
 pub enum ServerKind {
@@ -382,6 +408,7 @@ static SINK: OnceLock<Sink> = OnceLock::new();
 /// page as a script WebKit evaluates, payload inside it, and a flood's 32KB
 /// chunks run through as scripts grew it ~100MB a burst; a channel hands a
 /// large one over the IPC protocol.
+#[cfg(feature = "desktop")]
 static TERMINAL_EVENTS: Mutex<Option<tauri::ipc::Channel<Value>>> = Mutex::new(None);
 static NEXT_CALL: AtomicU64 = AtomicU64::new(1);
 
@@ -815,9 +842,13 @@ async fn admit(url: &str, token: &str) -> Result<(Socket, Welcome), String> {
 
 /// This Mac's own server, which may call back into the app: browser steps go
 /// to the app's Chromium where this build has one.
+/// Without `desktop` nothing here can answer those calls, so it is no host.
 async fn admit_as_host(url: &str, token: &str) -> Result<(Socket, Welcome), String> {
-    let browser = cfg!(feature = "cef");
-    admit_with(url, json!({ "v": PROTOCOL, "token": token, "host": { "browser": browser }, "client": "desktop" })).await
+    let mut hello = json!({ "v": PROTOCOL, "token": token, "client": "desktop" });
+    if cfg!(feature = "desktop") {
+        hello["host"] = json!({ "browser": cfg!(feature = "cef") });
+    }
+    admit_with(url, hello).await
 }
 
 fn set_status(id: &str, status: ServerStatus, error: Option<String>) {
@@ -874,7 +905,8 @@ async fn run(id: String) {
             match local_address().await {
                 Ok((url, token, stale)) => match admit_as_host(&url, &token).await {
                     Ok((mut ws, welcome)) => {
-                        if outdated(stale, &welcome) || crate::launchd::reload_pending() {
+                        // Only the app brings this server back once it exits.
+                        if cfg!(feature = "desktop") && (outdated(stale, &welcome) || launchd::reload_pending()) {
                             // The reply has no waiter and is dropped.
                             let restart = json!({ "id": 0, "cmd": "restart_when_idle", "args": {} });
                             let _ = ws.send(Message::text(restart.to_string())).await;
@@ -884,7 +916,7 @@ async fn run(id: String) {
                         }
                         serve(&id, ws).await;
                         set_status(&id, ServerStatus::Disconnected, Some(format!("The server on {} restarted.", crate::ssh::HERE_MID)));
-                        if let Err(e) = crate::launchd::reload_if_pending().await {
+                        if let Err(e) = launchd::reload_if_pending().await {
                             eprintln!("[launchd] could not load the new agent: {e:#}");
                         }
                     }
@@ -894,8 +926,8 @@ async fn run(id: String) {
             }
             // launchd brings it back within seconds; a dev build, or one off
             // a Mac, has to ask.
-            if crate::launchd::as_child() {
-                let _ = crate::launchd::ensure().await;
+            if launchd::as_child() {
+                let _ = launchd::ensure().await;
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
             continue;
@@ -2184,7 +2216,7 @@ async fn serve(id: &str, ws: Socket) {
             let outgoing = conns().iter().find(|c| c.saved.id == id).and_then(|c| c.outgoing.clone());
             let (cmd, args) = (frame["cmd"].as_str().unwrap_or_default().to_string(), frame["args"].clone());
             tokio::spawn(async move {
-                let reply = match crate::orchestration::answer_host(&cmd, args).await {
+                let reply = match answer_host(&cmd, args).await {
                     Ok(ok) => json!({ "reply": call, "ok": ok }),
                     Err(err) => json!({ "reply": call, "err": err }),
                 };
@@ -2214,11 +2246,16 @@ async fn serve(id: &str, ws: Socket) {
             if follows && event == "machines_shared" {
                 follow(id, &payload);
             }
-            let channel = event.starts_with("terminal_").then(|| TERMINAL_EVENTS.lock().unwrap().clone()).flatten();
-            match channel {
-                Some(channel) => drop(channel.send(json!({ "server": id, "event": event, "payload": payload }))),
-                None => crate::page_batch::send(sink, id, &event, payload),
+            #[cfg(feature = "desktop")]
+            {
+                let channel = event.starts_with("terminal_").then(|| TERMINAL_EVENTS.lock().unwrap().clone()).flatten();
+                match channel {
+                    Some(channel) => drop(channel.send(json!({ "server": id, "event": event, "payload": payload }))),
+                    None => crate::page_batch::send(sink, id, &event, payload),
+                }
             }
+            #[cfg(not(feature = "desktop"))]
+            let _ = sink.emit("server_event", json!({ "server": id, "event": event, "payload": payload }));
         }
     }
     writer.abort();
@@ -2812,6 +2849,7 @@ impl Drop for Ticket {
 
 /// Takes every server's terminal events from here on, in place of the page's
 /// last channel.
+#[cfg(feature = "desktop")]
 #[tauri::command]
 pub fn terminal_events(channel: tauri::ipc::Channel<Value>) {
     *TERMINAL_EVENTS.lock().unwrap() = Some(channel);
@@ -3539,7 +3577,7 @@ async fn download_file(server: &str, path: &str, range: Option<&str>) -> Result<
 /// it serves beside its socket.
 /// Where `server` serves `/file` and `/upload`, its token, and the `via` query
 /// a relayed machine's parent passes them on by.
-fn http_base(server: &str) -> Result<(String, String, Vec<(&'static str, String)>), String> {
+pub fn http_base(server: &str) -> Result<(String, String, Vec<(&'static str, String)>), String> {
     let list = conns();
     let conn = list.iter().find(|c| c.saved.id == server).ok_or("no such server")?;
     let (url, token) = conn.live.clone().ok_or("the server is not connected")?;

@@ -145,19 +145,20 @@ pub mod archive;
 #[cfg(any(feature = "serve", feature = "desktop"))]
 #[path = "import/import.rs"]
 pub mod import;
-#[cfg(feature = "desktop")]
+// A client's half of the wire: the app's own, and any other built on the core.
+#[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod boat;
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod cloud;
 #[cfg(feature = "desktop")]
 pub mod file_picker;
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod network;
 #[cfg(feature = "desktop")]
 mod page_batch;
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod presence;
-#[cfg(feature = "desktop")]
+#[cfg(any(feature = "serve", feature = "desktop"))]
 pub mod servers;
 pub mod scratch;
 pub mod session;
