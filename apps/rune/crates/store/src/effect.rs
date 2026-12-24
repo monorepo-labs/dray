@@ -28,7 +28,11 @@ pub fn nobody() -> Then {
 /// One thing for the app to do.
 pub enum Effect {
     /// A read is in the store, or failed: the parts may look again.
-    Landed(crate::Read),
+    Landed {
+        from: ServerId,
+        read: crate::Read,
+        ok: bool,
+    },
     /// Ask `server`, and hand the store its answer.
     Call {
         server: ServerId,

@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use rune::{Cx, Env, Runtime, Side, Tx};
 use ui_base::kit::At;
+use ui_base::servers::fixture::server_json;
 use ui_base::{App, Part, Place, Reply, Value, json};
 use ui_plugins::{LOCAL, Market};
 
@@ -36,6 +37,12 @@ fn market(app: &App) -> &Market {
     ui_plugins::market(app).expect("read")
 }
 
+/// The app's list of servers is now `ids`, each answering as this one does.
+fn servers(app: &mut App, ids: &[&str]) {
+    let list: Vec<_> = ids.iter().map(|id| server_json(id, json!({}))).collect();
+    app.heard_from(LOCAL, "servers_changed", json!(list), &mut Tx::default());
+}
+
 fn nimbus(app: &App) -> dray_core::byo_boat::market::PluginListing {
     market(app).listing("nimbus").expect("listed").clone()
 }
@@ -49,7 +56,10 @@ fn coming_on_screen_reads_the_marketplace_and_what_is_installed() {
             Ok(json!([{ "id": "nimbus", "listed": "abc1234def" }])),
         ),
     ]);
-    assert_eq!(market(&app).installed.on(LOCAL, "nimbus"), Some(Some("abc1234def")));
+    assert_eq!(
+        ui_plugins::copy_on(&app, LOCAL, "nimbus"),
+        Some(Some("abc1234def".into()))
+    );
     assert!(app.draw(Place::PluginMarket).is_some());
 }
 
@@ -107,17 +117,51 @@ fn a_remove_refused_puts_the_row_back_with_the_reason() {
 #[test]
 fn a_pick_whose_server_went_falls_back_to_this_one() {
     let mut app = on(&[("plugin_listings", Ok(json!([])))]);
-    state::hold_servers(&mut app, &[("vps", "vps")]);
+    servers(&mut app, &["vps"]);
     state::pick(&mut app, "vps");
     assert_eq!(state::server(&app), "vps");
-    state::hold_servers(&mut app, &[]);
+    servers(&mut app, &[]);
     assert_eq!(state::server(&app), LOCAL);
+}
+
+#[test]
+fn a_servers_plugins_are_its_own() {
+    let mut app = App::with_parts(&[&PluginMarket]);
+    app.answer_with(CMDS, |cmd, _| {
+        Ok(match cmd {
+            "plugin_listings" => json!([listing("nimbus", "sandbox")]),
+            _ => json!([]),
+        })
+    });
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let seen = sent.clone();
+    app.answer_elsewhere(move |server, cmd, _| {
+        Ok(match cmd {
+            "plugin_listings" => json!([listing("nimbus", "sandbox")]),
+            "sandbox_plugins" => json!([{ "id": "nimbus", "listed": null }]),
+            "sandbox_accounts" => json!([{ "id": "nimbus", "provider": "nimbus", "account": {} }]),
+            "plugin_remove" => {
+                seen.lock().unwrap().push(server.to_string());
+                Value::Null
+            }
+            _ => json!([]),
+        })
+    });
+    servers(&mut app, &["vps"]);
+    state::appear(&mut app);
+    assert_eq!(ui_plugins::copy_on(&app, "vps", "nimbus"), Some(None));
+    assert_eq!(ui_plugins::copy_on(&app, LOCAL, "nimbus"), None);
+    assert!(ui_plugins::connected_on(&app, "vps", "nimbus"));
+    assert!(!ui_plugins::connected_on(&app, LOCAL, "nimbus"));
+    state::pick(&mut app, "vps");
+    state::remove(&mut app, "nimbus");
+    assert_eq!(*sent.lock().unwrap(), ["vps"]);
 }
 
 #[test]
 fn leaving_forgets_all_but_the_listings() {
     let mut app = on(&[("plugin_listings", Ok(json!([listing("nimbus", "sandbox")])))]);
-    state::hold_servers(&mut app, &[("vps", "vps")]);
+    servers(&mut app, &["vps"]);
     state::pick(&mut app, "vps");
     state::set_removing(&mut app, "nimbus", true);
     state::leave(&mut app);
@@ -130,12 +174,12 @@ fn leaving_forgets_all_but_the_listings() {
 #[test]
 fn a_pick_made_while_another_is_away_outlives_its_return() {
     let mut app = on(&[("plugin_listings", Ok(json!([])))]);
-    let both = [("vps", "vps"), ("mini", "Mac mini")];
-    state::hold_servers(&mut app, &both);
+    let both = ["vps", "mini"];
+    servers(&mut app, &both);
     state::pick(&mut app, "vps");
-    state::hold_servers(&mut app, &both[1..]);
+    servers(&mut app, &both[1..]);
     state::pick(&mut app, LOCAL);
-    state::hold_servers(&mut app, &both);
+    servers(&mut app, &both);
     assert_eq!(state::server(&app), LOCAL);
 }
 
@@ -143,9 +187,9 @@ fn a_pick_made_while_another_is_away_outlives_its_return() {
 fn the_server_menu_goes_with_its_trigger() {
     let mut app = on(&[("plugin_listings", Ok(json!([])))]);
     let at = || At::Key(state::PICK.into(), Side::Bottom);
-    state::hold_servers(&mut app, &[("vps", "vps")]);
+    servers(&mut app, &["vps"]);
     app.open_menu(state::PICK, at());
-    state::hold_servers(&mut app, &[]);
+    servers(&mut app, &[]);
     assert!(app.menu(state::PICK).is_none());
     app.open_menu(state::PICK, at());
     state::leave(&mut app);
@@ -200,7 +244,10 @@ fn each_row_offers_what_its_plugin_can_take() {
     listings.push(listing("tracker", "issues"));
     let shown = keys(on(&[
         ("plugin_listings", Ok(listings.into())),
-        ("sandbox_accounts", Ok(json!([{ "provider": "current" }]))),
+        (
+            "sandbox_accounts",
+            Ok(json!([{ "id": "current", "provider": "current", "account": {} }])),
+        ),
         (
             "sandbox_plugins",
             Ok(json!([
@@ -232,7 +279,7 @@ fn no_sandboxes_draw_no_section() {
 #[test]
 fn plugins_changed_reads_again_only_on_screen() {
     let mut app = on(&[("plugin_listings", Ok(json!([])))]);
-    let installed = |app: &App| market(app).installed.on(LOCAL, "nimbus").is_some();
+    let installed = |app: &App| ui_plugins::copy_on(app, LOCAL, "nimbus").is_some();
     app.answers(&[
         ("sandbox_accounts", json!([])),
         ("sandbox_plugins", json!([{ "id": "nimbus", "listed": null }])),

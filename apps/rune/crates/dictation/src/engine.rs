@@ -5,8 +5,7 @@
 //! out of a build with no Tauri, and the last two keep to themselves what the
 //! first two call. What follows them is `transcription/recorder.rs` and
 //! `transcribe_audio` again, for the window alone and with no Tauri: the Island
-//! is not served from here, and "Transcribe on" is this machine until the app
-//! holds connections to others.
+//! is not served from here.
 //!
 //! The skips keep `cargo fmt` here from rewriting the desktop's files.
 
@@ -25,7 +24,7 @@ mod live;
 #[allow(dead_code, clippy::all)]
 #[rustfmt::skip]
 #[path = "../../../../desktop/src-tauri/src/transcription/recordings.rs"]
-mod recordings;
+pub(crate) mod recordings;
 #[allow(dead_code, clippy::all)]
 #[rustfmt::skip]
 #[path = "../../../../desktop/src-tauri/src/transcription/vad.rs"]
@@ -50,6 +49,7 @@ use tokio::task::JoinHandle;
 use ui_base::cloud::LOCAL;
 use ui_base::{json, Reply, Value, Work};
 
+use crate::away::{self, Core};
 use audio::Recording;
 use live::Live;
 
@@ -98,6 +98,9 @@ struct Recorder {
     recording: Mutex<Option<Recording>>,
     /// The recording's live decode, beside it for its whole life.
     live: Mutex<Option<Live>>,
+    /// The server the open recording goes to, pinned at its start: a pick
+    /// changed mid-sentence must not send the words somewhere else.
+    remote: Mutex<Option<String>>,
     /// What [`close_for_sleep`] made of a recording it closed, waiting for the stop.
     interrupted: Mutex<Option<JoinHandle<TranscribeOutcome>>>,
 }
@@ -240,24 +243,42 @@ async fn ready_model() -> Option<&'static catalog::TranscriptionModel> {
     download::is_installed(model).await.then_some(model)
 }
 
+/// The server "Transcribe on" names, or `None` for this machine.
+async fn picked_server() -> Option<String> {
+    away::reachable(&Core, settings::read().await.transcription.server)
+}
+
 async fn open() -> Result<Option<StartRefusal>, String> {
     let sleeps = SLEEPS.load(SeqCst);
     *RECORDER.interrupted.lock().await = None;
-    if let Some(message) = core::unsupported() {
-        return Err(message);
-    }
+    let remote = picked_server().await;
     // Before the microphone opens, so a missing model sends the reader to
     // Settings rather than after a sentence spoken for nothing.
-    let Some(picked) = ready_model().await else {
-        return Ok(Some(StartRefusal::NeedsModel));
+    let picked = match &remote {
+        Some(server) => {
+            if away::ready(&Core, server).await? == Some(false) {
+                return Ok(Some(StartRefusal::NeedsModel));
+            }
+            None
+        }
+        None => {
+            if let Some(message) = core::unsupported() {
+                return Err(message);
+            }
+            let Some(picked) = ready_model().await else {
+                return Ok(Some(StartRefusal::NeedsModel));
+            };
+            Some(picked)
+        }
     };
     if !crate::sleep::microphone_permitted().await {
         return Ok(Some(StartRefusal::NeedsPermission));
     }
     let stored = settings::read().await.transcription;
     let recording = Recording::start(stored.device.as_deref()).map_err(|e| format!("{e:#}"))?;
-    // The load starts here and runs under the reader's own talking.
-    let live = Live::start(model().clone(), picked, recording.tap());
+    // The load starts here and runs under the reader's own talking. A recording
+    // for a server loads nothing: its model is there.
+    let live = picked.map(|picked| Live::start(model().clone(), picked, recording.tap()));
 
     let mut slot = RECORDER.recording.lock().await;
     // Under the lock [`close_for_sleep`] takes after counting the sleep, so one
@@ -271,7 +292,8 @@ async fn open() -> Result<Option<StartRefusal>, String> {
         return Err(format!("{machine} went to sleep."));
     }
     *slot = Some(recording);
-    *RECORDER.live.lock().await = Some(live);
+    *RECORDER.live.lock().await = live;
+    *RECORDER.remote.lock().await = remote;
     // Armed before the slot opens: a stop taking the recording then voids this
     // ticket, where armed later it would mute a machine already done recording.
     let ticket = stored.mute_while_recording.then(audio::arm_mute);
@@ -296,6 +318,7 @@ async fn finish() -> Result<TranscribeOutcome, String> {
     }
     let recording = RECORDER.recording.lock().await.take();
     let live = RECORDER.live.lock().await.take();
+    let remote = RECORDER.remote.lock().await.take();
     let Some(recording) = recording else {
         // A stop arriving twice must not leave the speakers off.
         restore().await;
@@ -324,18 +347,33 @@ async fn finish() -> Result<TranscribeOutcome, String> {
         Some(pending) => pending.heard().await,
         None => None,
     };
-    Ok(transcribe(audio, saved, heard).await)
+    Ok(words_of(remote, audio, saved, heard).await)
 }
 
 async fn retry(path: String) -> Result<TranscribeOutcome, String> {
     let path = PathBuf::from(path);
     let audio = recordings::read(&path).await.map_err(|e| format!("{e:#}"))?;
-    Ok(transcribe(audio, Some(path), None).await)
+    Ok(words_of(picked_server().await, audio, Some(path), None).await)
+}
+
+/// Where a parked recording's words come from: the server it was pinned to, else
+/// this machine's model.
+async fn words_of(
+    remote: Option<String>,
+    audio: Vec<f32>,
+    saved: Option<PathBuf>,
+    heard: Option<Heard>,
+) -> TranscribeOutcome {
+    match remote {
+        Some(server) => away::transcribe(&Core, &server, saved.as_deref()).await,
+        None => transcribe(audio, saved, heard).await,
+    }
 }
 
 async fn cancel() {
     RECORDER.recording.lock().await.take();
     RECORDER.live.lock().await.take();
+    RECORDER.remote.lock().await.take();
     restore().await;
 }
 

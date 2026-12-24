@@ -1,8 +1,8 @@
 use rune::Tx;
-use ui_base::{App, Reply, Value};
+use ui_base::servers::ServerStatus;
+use ui_base::{App, Reply, Value, json};
 
-/// This Mac's own server.
-pub const LOCAL: &str = "local";
+pub use ui_base::servers::LOCAL;
 
 /// Runs on the UI thread with a call's reply.
 pub type Land = Box<dyn FnOnce(&mut App, Reply, &mut Tx) + Send>;
@@ -16,9 +16,8 @@ pub struct Release {
     pub version: Option<String>,
 }
 
-/// What a sign-in asks of the machine it runs on. The `machines` and `cloud`
-/// crates answer these once they are in: whoever wires them up puts theirs on
-/// the app with `app.part_mut::<Machines>()`. Until then there is This Mac.
+/// What a sign-in asks of the machine it runs on. The default is the app's own
+/// machines; a test or a snapshot puts its answers on `app.part_mut::<Machines>()`.
 #[derive(Clone, Copy)]
 pub struct Machines {
     pub name: fn(&App, &str) -> String,
@@ -35,28 +34,30 @@ pub struct Machines {
 impl Default for Machines {
     fn default() -> Machines {
         Machines {
-            name: |_, server| match server {
-                LOCAL if cfg!(target_os = "macos") => "This Mac".into(),
-                LOCAL => "This machine".into(),
-                other => other.into(),
+            name: |app, server| app.machines.servers.name(server),
+            asleep: |app, server| app.machines.servers.asleep(server),
+            wake: |app, server, brief, land| {
+                let up = app.cloud.resume_to_look(server, brief);
+                app.wait(up, |app, up, tx| {
+                    land(app, up.map(|()| Value::Null).map_err(|e| e.text.into()), tx)
+                });
             },
-            asleep: |_, _| false,
-            wake: |app, _, _, land| land(app, Ok(Value::Null), &mut Tx::default()),
-            call: |app, server, cmd, args, land| match server {
-                LOCAL => app.call(cmd, args, land),
-                _ => land(app, away(), &mut Tx::default()),
+            call: |app, server, cmd, args, land| drop(app.call_to(Some(server), cmd, args, land)),
+            release: |app, server| {
+                app.machines
+                    .servers
+                    .get(server)
+                    .map_or_else(Release::default, |s| Release {
+                        connected: s.status == ServerStatus::Connected,
+                        restarting: s.restarting,
+                        version: s.release.clone(),
+                    })
             },
-            release: |_, _| Release::default(),
-            update: |app, _, land| land(app, away(), &mut Tx::default()),
+            update: |app, server, land| app.call("update_server", json!({ "server": server }), land),
         }
     }
 }
 
-fn away() -> Reply {
-    Err(Value::String("That server isn't connected.".into()))
-}
-
-/// The app's machines, or This Mac alone.
 pub(crate) fn machines(app: &App) -> Machines {
     app.part::<Machines>().copied().unwrap_or_default()
 }

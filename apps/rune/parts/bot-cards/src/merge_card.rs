@@ -16,6 +16,8 @@ use crate::{Shown, State, auto_merge_hint, merge_control, state};
 
 /// `max-w-lg`.
 pub const WIDTH: f32 = 512.0;
+/// How long the browser waits before a `title`.
+const TITLE_DELAY: f64 = 0.5;
 /// How many of the reader's messages an unmerged card stays whole for. On the
 /// very next one it hid a pull request they had not got to yet.
 const FULL_FOR: usize = 3;
@@ -74,7 +76,11 @@ pub fn draw(app: &App, session: &str, card: Card) -> El {
         false => app.store.tasks.get(&card.task).map_or(&[], Vec::as_slice),
     };
 
+    let ready = open.is_some_and(|pr| merge_verdict(pr) == MergeVerdict::Ready);
+    let via = ready.then(|| merge_control::via(app, &card)).flatten();
+    let blocked = via.and_then(|via| ui_prs::merge_block(app, &via));
     let control = open.and_then(|pr| match merge_verdict(pr) {
+        MergeVerdict::Ready if blocked.is_some() => None,
         MergeVerdict::Ready => Some(merge_control::merge(app, &card, pr, !compact, bot.is_some())),
         MergeVerdict::Conflict => Some(merge_control::fix_conflicts(app, &card, compact)),
         _ => None,
@@ -87,7 +93,7 @@ pub fn draw(app: &App, session: &str, card: Card) -> El {
     };
     let drawn = match compact {
         true => line.compact(pr, merged, tasks, control),
-        false => surface(look, line.whole(pr, tasks, control)),
+        false => surface(look, line.whole(pr, blocked, tasks, control)),
     };
     let hint = offered(app, session, &card).and_then(|bot| auto_merge_hint::draw(app, &card.id, bot));
 
@@ -127,6 +133,11 @@ pub fn offered<'a>(app: &'a App, session: &str, card: &Card) -> Option<&'a Bot> 
 }
 
 fn mount(app: &mut App, shown: Shown) {
+    // Said by the chat's own server, where no list has told us yet.
+    if shown.card.beside {
+        let server = app.wire().server_of_session(&shown.session);
+        app.note_session(&shown.card.task, &server);
+    }
     let here = app.nav.visit;
     let state = app.part_mut::<State>();
     state.shown.insert(shown.card.id.clone(), shown);
@@ -155,12 +166,15 @@ impl Line<'_> {
         format!("card/{}/{part}", self.card.id)
     }
 
-    fn whole(&self, pr: Option<&PrMark>, tasks: &[BackgroundTask], control: Option<El>) -> El {
+    fn whole(&self, pr: Option<&PrMark>, blocked: Option<String>, tasks: &[BackgroundTask], control: Option<El>) -> El {
         let look = self.app.look();
         let c = &look.c;
         let open = pr.filter(|pr| pr.state == PrMarkState::Open);
         let running = open.is_some_and(|pr| pr.checks_state == PrChecksState::Running);
-        let (said, tone) = status(look, pr);
+        let (said, tone) = match blocked {
+            Some(_) => ("Can't merge from here", c.muted_foreground),
+            None => status(look, pr),
+        };
         let title = self
             .words(&self.title, type_::medium(type_::CHAT), c.foreground, Some("title"))
             .truncate();
@@ -178,6 +192,10 @@ impl Line<'_> {
         }
         if !said.is_empty() {
             let words = text(said).font(type_::UI).color(tone);
+            let words = match blocked {
+                Some(why) => words.key(self.key("blocked")).help(why).help_delay(TITLE_DELAY),
+                None => words,
+            };
             // The running work is what gives way when the line runs out.
             line = line.child(if tasks.is_empty() {
                 words.truncate().shrink()

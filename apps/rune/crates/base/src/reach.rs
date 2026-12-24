@@ -31,15 +31,16 @@ impl Reach {
 }
 
 impl Host for Reach {
-    /// A snapshot answers for every server, the ones its paths name included.
+    /// A snapshot that says nothing of other machines answers for them too.
     fn call(&self, server: &str, cmd: &str, args: Value, done: Box<dyn FnOnce(Reply) + Send>) {
-        let server = if self.handle.is_some() { server } else { LOCAL };
+        let split = self.handle.is_some() || self.wire.reaches_others();
+        let server = if split { server } else { LOCAL };
         self.wire.call_to(Some(server), cmd, args, done);
     }
 
     fn changed(&self) {
         if let Some(handle) = &self.handle {
-            handle.update(|_, _| {});
+            handle.update(|app, _| app.name_plugins());
         }
     }
 

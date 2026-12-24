@@ -12,7 +12,7 @@ mod view;
 use rune::El;
 use ui_base::{App, Part, Place};
 
-pub use away::{Away, Boat, Failure, Phase, Server, Status, Step};
+pub use away::{Away, Failure, Step};
 
 pub struct ComposerNotices;
 

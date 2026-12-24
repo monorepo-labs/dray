@@ -5,7 +5,7 @@ use ui_base::dray_core::harness::Harness;
 use ui_base::dray_core::models::{Effort, Model, ModelId, default_model_for};
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::new_task::models_of;
-use ui_base::store::{Control, LOCAL};
+use ui_base::store::Control;
 use ui_base::{Action, App, ModelPick, json, shortlist};
 
 use crate::State;
@@ -17,8 +17,8 @@ pub enum For {
     Composer,
     /// The new task's too, drawn again in the New bot dialog.
     Bot,
-    /// A box that starts tasks on a pick of its own.
-    Start(ModelPick),
+    /// A box that starts tasks on a pick of its own, and the server they run on.
+    Start(ModelPick, String),
 }
 
 impl For {
@@ -27,13 +27,13 @@ impl For {
         match self {
             For::Composer => "composer/model",
             For::Bot => "bot-form/model",
-            For::Start(_) => "start/model",
+            For::Start(..) => "start/model",
         }
     }
 
     /// Picks another agent.
     pub fn set_harness(&self, app: &mut App, harness: Harness, tx: &mut Tx) {
-        let For::Start(pick) = self else {
+        let For::Start(pick, _) = self else {
             app.chats(|store| store.set_harness(harness));
             return app.act(Action::Picked, tx);
         };
@@ -56,7 +56,7 @@ impl For {
     /// Picks a model. No effort leaves its own alone.
     pub fn set_model(&self, app: &mut App, model: ModelId, effort: Option<Effort>, tx: &mut Tx) {
         let next = match self {
-            For::Start(pick) => Action::PickStartModel(ModelPick {
+            For::Start(pick, _) => Action::PickStartModel(ModelPick {
                 model,
                 effort,
                 ..pick.clone()
@@ -71,7 +71,7 @@ impl For {
 
     pub fn set_fast(&self, app: &mut App, fast: bool, tx: &mut Tx) {
         let next = match self {
-            For::Start(pick) => Action::PickStartModel(ModelPick { fast, ..pick.clone() }),
+            For::Start(pick, _) => Action::PickStartModel(ModelPick { fast, ..pick.clone() }),
             _ => {
                 app.chats(|store| store.set_fast(fast));
                 Action::Picked
@@ -83,10 +83,12 @@ impl For {
     /// Asks the agent for its models again, dropping what the server kept of them.
     pub fn refresh(&self, app: &mut App) {
         match self {
-            For::Start(pick) => {
-                let of = For::Start(pick.clone());
+            For::Start(_, server) => {
+                let of = self.clone();
                 app.part_mut::<State>().start.loading = true;
-                app.call("refresh_models", json!({}), move |app, _, _| of.reload(app));
+                app.call_to(Some(server), "refresh_models", json!({}), move |app, _, _| {
+                    of.reload(app)
+                });
             }
             _ => app.chats(|store| store.refresh_models()),
         }
@@ -96,9 +98,10 @@ impl For {
     /// by then: a slow answer can come after it moved.
     pub fn reload(&self, app: &mut App) {
         match self {
-            For::Start(pick) => {
-                let now = app.part_mut::<State>().start.harness;
-                read_start(app, now.unwrap_or(pick.harness));
+            For::Start(pick, server) => {
+                let now = app.part_mut::<State>().start.of.clone();
+                let (server, harness) = now.unwrap_or_else(|| (server.clone(), pick.harness));
+                read_start(app, &server, harness);
             }
             _ => app.chats(|store| store.load_models()),
         }
@@ -127,11 +130,11 @@ pub struct Binding<'a> {
 
 impl<'a> Binding<'a> {
     pub fn of(app: &'a App, of: &For) -> Binding<'a> {
-        if let For::Start(pick) = of {
+        if let For::Start(pick, server) = of {
             let state = app.part::<State>().map(|s| &s.start);
-            let own = state.filter(|s| s.harness == Some(pick.harness));
+            let own = state.filter(|s| s.of.as_ref().is_some_and(|(on, h)| on == server && *h == pick.harness));
             return Binding {
-                server: LOCAL.into(),
+                server: server.clone(),
                 harness: pick.harness,
                 model: pick.model.clone(),
                 effort: pick.effort,
@@ -186,30 +189,38 @@ impl<'a> Binding<'a> {
 /// The models of the agent a [`For::Start`] is on, which no composer asked for.
 #[derive(Default)]
 pub struct StartList {
-    harness: Option<Harness>,
+    /// The server and the agent the list is of.
+    of: Option<(String, Harness)>,
     list: Vec<Model>,
     loading: bool,
     reads: u64,
 }
 
-/// Reads what `harness` can run. Another agent's list says nothing of it.
-pub fn read_start(app: &mut App, harness: Harness) {
+/// Reads what `harness` can run on `server`. Another's list says nothing of it.
+pub fn read_start(app: &mut App, server: &str, harness: Harness) {
     let start = &mut app.part_mut::<State>().start;
-    if start.harness.replace(harness) != Some(harness) {
+    let of = Some((server.to_string(), harness));
+    if start.of != of {
+        start.of = of;
         start.list.clear();
     }
     start.loading = true;
     start.reads += 1;
     let read = start.reads;
-    app.call("list_models", json!({ "harness": harness }), move |app, reply, _| {
-        let start = &mut app.part_mut::<State>().start;
-        if start.reads != read {
-            return;
-        }
-        start.loading = false;
-        let Ok(list) = reply else { return };
-        let list = models_of(Some(list));
-        start.list.clone_from(&list);
-        shortlist::seed_stars(app, harness, &list);
-    });
+    app.call_to(
+        Some(server),
+        "list_models",
+        json!({ "harness": harness }),
+        move |app, reply, _| {
+            let start = &mut app.part_mut::<State>().start;
+            if start.reads != read {
+                return;
+            }
+            start.loading = false;
+            let Ok(list) = reply else { return };
+            let list = models_of(Some(list));
+            start.list.clone_from(&list);
+            shortlist::seed_stars(app, harness, &list);
+        },
+    );
 }

@@ -2,8 +2,9 @@
 
 use std::cmp::Ordering;
 
+use ui_base::servers::orgs::reason_of;
+
 use crate::model::{AgentRun, BoatPhase, LOCAL, Outcome, ServerInfo, Stage, Status};
-use crate::orgs::reason_of;
 
 /// The CLI release that first updated its own agents (`SINCE.agentUpkeep`).
 pub const AGENT_UPKEEP: &str = "0.35.4";
@@ -67,20 +68,6 @@ pub fn agent_runs_said(runs: &[AgentRun]) -> String {
     failed.chain(updated).chain(waiting).collect::<Vec<_>>().join(" · ")
 }
 
-/// What Remove's question adds where tasks there still looked unfinished.
-pub fn unfinished_warning(titles: &[String]) -> Option<String> {
-    let count = match titles.len() {
-        0 => return None,
-        1 => "1 task".to_string(),
-        n => format!("{n} tasks"),
-    };
-    let names = titles.iter().map(|t| format!("“{t}”")).collect::<Vec<_>>().join(", ");
-    Some(format!(
-        "{count} here last looked unfinished — running, waiting on you, or with an unmerged PR: {names}. \
-         Removing clears them from this device; anything running keeps running there."
-    ))
-}
-
 /// Whether a server says it runs a release older than `since`. One that has said none never is.
 pub fn older_than(id: &str, release: Option<&str>, since: &str) -> bool {
     id != LOCAL
@@ -127,7 +114,8 @@ pub fn split_connect_line(text: &str) -> (String, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Boat;
+    use ui_base::servers::fixture::server;
+    use ui_base::{Value, json};
 
     fn run(label: &str, latest: &str, outcome: Outcome, error: Option<&str>) -> AgentRun {
         AgentRun {
@@ -188,52 +176,24 @@ mod tests {
     }
 
     #[test]
-    fn warns_only_where_tasks_looked_unfinished() {
-        assert_eq!(unfinished_warning(&[]), None);
-        let one = unfinished_warning(&["Fix login".into()]).unwrap();
-        assert!(one.starts_with("1 task here last looked unfinished — running"), "{one}");
-        let two = unfinished_warning(&["A".into(), "B".into()]).unwrap();
-        assert!(two.contains("PR: “A”, “B”. Removing clears"), "{two}");
-    }
-
-    #[test]
     fn the_state_says_what_the_switch_leaves_unsaid() {
         let now = ui_base::fixture::NOW;
-        let on = ServerInfo {
-            on: true,
-            status: Status::Connected,
-            ..ServerInfo::default()
-        };
-        let boat = |boat| ServerInfo {
-            boat: Some(boat),
-            ..on.clone()
+        let with = |more| server("vps", more);
+        let boat = |more: Value| {
+            let mut boat = json!({ "phase": "running", "stopsAt": null, "warning": false, "note": null });
+            boat.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            with(json!({ "boat": boat }))
         };
         let said = |s: &ServerInfo| state_of(s, now).map(|s| s.0);
-        assert_eq!(said(&on), None);
-        assert_eq!(said(&ServerInfo::default()), None);
-        let stopped = Boat {
-            phase: BoatPhase::Stopped,
-            note: Some("out of credit".into()),
-            ..Boat::default()
-        };
-        assert_eq!(said(&boat(stopped)).unwrap(), "Stopped · out of credit");
-        let stopping = Boat {
-            warning: true,
-            stops_at: Some("2026-01-01T12:07:30Z".into()),
-            ..Boat::default()
-        };
-        assert_eq!(said(&boat(stopping)).unwrap(), "Stops in 8 min");
-        let finding = ServerInfo {
-            status: Status::Connecting,
-            stage: Some(Stage::Finding),
-            ..on.clone()
-        };
+        assert_eq!(said(&with(json!({}))), None);
+        assert_eq!(said(&with(json!({ "on": false, "status": "disconnected" }))), None);
+        let stopped = boat(json!({ "phase": "stopped", "note": "out of credit" }));
+        assert_eq!(said(&stopped).unwrap(), "Stopped · out of credit");
+        let stopping = boat(json!({ "warning": true, "stopsAt": "2026-01-01T12:07:30Z" }));
+        assert_eq!(said(&stopping).unwrap(), "Stops in 8 min");
+        let finding = with(json!({ "status": "connecting", "stage": "finding" }));
         assert_eq!(said(&finding).unwrap(), "Finding the server…");
-        let failed = ServerInfo {
-            status: Status::Disconnected,
-            error: Some("could not reach ws://10.0.0.4: refused".into()),
-            ..on.clone()
-        };
+        let failed = with(json!({ "status": "disconnected", "error": "could not reach ws://10.0.0.4: refused" }));
         assert_eq!(state_of(&failed, now), Some(("Not reachable".into(), true)));
     }
 }

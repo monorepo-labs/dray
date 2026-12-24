@@ -1,7 +1,8 @@
 //! `./snap composer-notices`
 
-use part_composer_notices::{Away, Boat, Failure, Notices, Phase, Server, Status, Step};
+use part_composer_notices::{Away, Failure, Notices, Step};
 use rune::{El, col, text};
+use ui_base::servers::fixture::server;
 use ui_base::store::fixture::event_json;
 use ui_base::{App, Page, Place, Value, fixture, json, snapshot, type_};
 
@@ -17,24 +18,20 @@ const LINES: &str = "Couldn't clone ada/site onto its cloud machine: Cloning int
 
 const SCENES: &[(&str, Setup)] = &[
     ("offline", |app| {
-        remote(app, |s| s.error = Some("could not reach ws://vps: IO error".into()))
+        remote(app, json!({ "error": "could not reach ws://vps: IO error" }))
     }),
     ("offline-connecting", |app| {
-        remote(app, |s| s.status = Status::Connecting)
+        remote(app, json!({ "status": "connecting" }))
     }),
-    ("offline-off", |app| remote(app, |s| s.on = false)),
-    ("offline-silent", |app| remote(app, |_| {})),
+    ("offline-off", |app| remote(app, json!({ "on": false }))),
+    ("offline-silent", |app| remote(app, json!({}))),
     ("offline-network", |app| {
-        away(app).offline = true;
-        remote(app, |_| {})
+        app.machines.servers.offline = true;
+        remote(app, json!({}))
     }),
-    ("asleep", |app| remote(app, |s| s.boat = boat(Phase::Stopped, None))),
-    ("asleep-note", |app| {
-        remote(app, |s| s.boat = boat(Phase::Stopped, Some(REFUSED)))
-    }),
-    ("asleep-waking", |app| {
-        remote(app, |s| s.boat = boat(Phase::Resuming, None))
-    }),
+    ("asleep", |app| remote(app, boat("stopped", None))),
+    ("asleep-note", |app| remote(app, boat("stopped", Some(REFUSED)))),
+    ("asleep-waking", |app| remote(app, boat("resuming", None))),
     ("missing", |app| new_task(app, "codex")),
     ("missing-guide", |app| new_task(app, "fx")),
     ("missing-gone", |app| new_task(app, "acp:gone")),
@@ -96,24 +93,17 @@ fn away(app: &mut App) -> &mut Away {
     &mut app.part_mut::<Notices>().away
 }
 
-fn boat(phase: Phase, note: Option<&str>) -> Option<Boat> {
-    let note = note.map(str::to_string);
-    Some(Boat { phase, note })
+fn boat(phase: &str, note: Option<&str>) -> Value {
+    json!({ "boat": { "phase": phase, "stopsAt": null, "warning": false, "note": note } })
 }
 
-fn remote(app: &mut App, change: fn(&mut Server)) -> Option<&'static str> {
-    let mut server = Server {
-        id: "local".into(),
-        name: "vps".into(),
-        on: true,
-        status: Status::Disconnected,
-        error: None,
-        boat: None,
-        cloud: false,
-        cloud_bot: false,
-    };
-    change(&mut server);
-    away(app).servers = vec![server];
+/// Puts the task on a machine that is down, or as `more` says.
+fn remote(app: &mut App, more: Value) -> Option<&'static str> {
+    let mut vps = json!({ "status": "disconnected" });
+    let fields = more.as_object().expect("an object").clone();
+    vps.as_object_mut().expect("an object").extend(fields);
+    app.machines.servers.list = vec![server("vps", vps)];
+    app.wire().note_session("idle", "vps");
     IDLE
 }
 

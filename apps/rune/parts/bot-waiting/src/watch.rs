@@ -297,9 +297,7 @@ fn judge(app: &mut App) -> Read {
                 let known: HashSet<&str> = card.iter().flat_map(|c| &c.judged).map(String::as_str).collect();
                 let rest = rows.iter().filter(|r| !known.contains(r.item.session_id.as_str()));
                 let local = here(&rest.cloned().collect::<Vec<_>>());
-                // What was set aside or settled here while its machine was down
-                // is the `machines` job's to hold.
-                let mut stalls = server_card(card, &rows, server, &[]);
+                let mut stalls = server_card(card, &rows, server, &app.machines.flags.held);
                 stalls.extend(local.iter().cloned());
                 stalls.sort_by_key(|s| s.since);
                 stalls.retain(on_card);

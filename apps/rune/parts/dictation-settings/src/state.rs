@@ -258,12 +258,16 @@ pub fn event(app: &mut App, name: &str, payload: &Value) {
             let Ok(progress) = serde_json::from_value::<Progress>(payload.clone()) else {
                 return;
             };
-            if state(app).progress(LOCAL, progress) {
-                refresh(app, LOCAL);
+            let on = app.machines.from().to_string();
+            if state(app).progress(&on, progress) {
+                refresh(app, &on);
             }
         }
         // `dray transcription rm|use`, which no click here saw.
-        "transcription_changed" => refresh(app, LOCAL),
+        "transcription_changed" => {
+            let on = app.machines.from().to_string();
+            refresh(app, &on);
+        }
         _ => {}
     }
 }

@@ -77,7 +77,7 @@ fn may_go(name: &str, profiles: &Profiles) -> bool {
 fn live(store: &Store) -> Option<HashSet<&str>> {
     let read = |server: &str| store.lists_read.contains(server);
     let known = |(id, remote): (&String, &Remote)| remote.kept.is_some() || !remote.off && read(id);
-    if !read(LOCAL) || !store.servers.remotes.iter().all(known) {
+    if store.servers.unsure || !read(LOCAL) || !store.servers.remotes.iter().all(known) {
         return None;
     }
     let kept = store.servers.remotes.values().filter_map(|r| r.kept.as_ref()).flatten();
@@ -224,6 +224,8 @@ mod tests {
             },
         );
         assert_eq!(live(store), Some(HashSet::from([active.as_str(), GONE])));
+        store.servers.unsure = true;
+        assert!(live(store).is_none(), "a machine may be missing from the list");
     }
 
     #[test]

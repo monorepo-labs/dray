@@ -50,7 +50,7 @@ impl Part for Pickers {
         match place {
             Place::ComposerModel(_) => Some(model::picker(app, For::Composer)),
             Place::ModelPicker => Some(model::picker(app, For::Bot)),
-            Place::StartModel(pick) => Some(model::picker(app, For::Start(pick.clone()))),
+            Place::StartModel(pick, server) => Some(model::picker(app, For::Start(pick.clone(), server.into()))),
             Place::ComposerStance(_) => stance::picker(app),
             Place::AgentUpdate => updates::line(app),
             _ => None,

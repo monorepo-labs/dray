@@ -3,20 +3,14 @@
 use serde_json::{Value, json};
 use ui_base::App;
 use ui_base::dray_core::vault::{Keeper, VaultState};
+use ui_base::servers::fixture::server;
 
-use crate::{Machine, Machines, State, hear, unlock::Form};
+use crate::{State, hear, unlock::Form};
 
 /// Another connected server, with `session` living on it.
 pub fn machine(app: &mut App, id: &str, name: &str, session: &str) {
-    let held = app.part_mut::<Machines>();
-    held.sessions.insert(session.into(), id.into());
-    held.servers.push(Machine {
-        id: id.into(),
-        name: name.into(),
-        connected: true,
-        cloud: false,
-        boat: false,
-    });
+    app.wire().note_session(session, id);
+    app.machines.servers.list.push(server(id, json!({ "name": name })));
 }
 
 /// `server` says its vault is so.

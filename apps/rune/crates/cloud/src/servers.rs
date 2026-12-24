@@ -1,6 +1,5 @@
-//! What placement needs to know of the other servers. A stand-in for
-//! `crates/machines`, which will hold the list itself: until then nothing calls
-//! [`Cloud::set_servers`] in the running app, so there is This Mac alone.
+//! What placement needs to know of the other servers, off `ui_machines`' list,
+//! which the app hands on with [`Cloud::set_servers`].
 
 use serde::Deserialize;
 pub use ui_wire::{LOCAL, server_of_path};

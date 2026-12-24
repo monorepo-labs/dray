@@ -2,6 +2,7 @@
 //! tests for these two files; the cases are read off them.
 
 use std::cell::RefCell;
+use std::sync::{Arc, Mutex};
 
 use rune::{Cx, El, Env, Key, KeyEvent, Mods, Runtime, SecretInput, TextEdit, Tx};
 use ui_base::dray_core::vault::VaultState;
@@ -57,7 +58,6 @@ const CMDS: &[&str] = &[
     "save_secret",
     "set_secret_always",
     "delete_secret",
-    "server_invoke",
 ];
 
 /// The tab up on This Mac, its vault in `state`.
@@ -263,9 +263,15 @@ fn a_remotes_calls_go_to_it() {
     app.part_mut::<State>()
         .cards
         .insert("remotebox".into(), Card::default());
+    let asked = Arc::<Mutex<Vec<String>>>::default();
+    let heard = asked.clone();
+    app.answer_elsewhere(move |server, cmd, _| {
+        heard.lock().unwrap().push(format!("{server}: {cmd}"));
+        Ok(json!({ "keeper": "passphrase", "state": "locked" }))
+    });
     state::lock(&mut app, "remotebox");
-    let args = json!({ "server": "remotebox", "cmd": "lock_vault", "args": {} });
-    assert_eq!(sent(), [call("server_invoke", args)]);
+    assert_eq!(*asked.lock().unwrap(), ["remotebox: lock_vault"]);
+    assert!(sent().is_empty());
 }
 
 #[test]

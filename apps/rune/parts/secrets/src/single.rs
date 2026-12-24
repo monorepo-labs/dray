@@ -79,7 +79,7 @@ pub struct VaultPick {
 
 /// `useVaultPick`.
 pub fn vault_pick(app: &App, ask: &Ask, place: VaultPlace) -> VaultPick {
-    let server = server_of_session(app, &ask.session);
+    let server = &server_of_session(app, &ask.session);
     let task = ask.task.as_ref();
     let choices = vault_choices(&machine_label(app, server), task);
     let current = choices.iter().find(|c| c.place == place).unwrap_or(&choices[0]).clone();
@@ -102,7 +102,7 @@ pub fn vault_pick(app: &App, ask: &Ask, place: VaultPlace) -> VaultPick {
 
 impl Read {
     pub fn of(app: &App, ask: &Ask, card: &Single) -> Read {
-        let server = server_of_session(app, &ask.session);
+        let server = &server_of_session(app, &ask.session);
         let task = ask.task.as_ref();
         // A card offering the task machine's own copy lists that machine as
         // its own, so the bot's machine is one more to seal from.
@@ -399,12 +399,14 @@ fn deliver(
     passphrase: Option<SecretString>,
 ) {
     let of = ask.clone();
+    let declined = card(app, ask).sending == Some(Answer::Decline);
     machines::answer(
         app,
-        &ask.session,
+        std::slice::from_ref(ask),
+        declined,
         vec![reply],
         passphrase,
-        move |app, done, _| match done {
+        move |app, done| match done {
             // The card stays as it is, sending, until its answer comes back as an event.
             Ok(()) => {
                 if let Some(c) = app.part_mut::<State>().singles.get_mut(&of.id) {
@@ -448,7 +450,7 @@ fn reset(app: &mut App, ask: &Arc<Ask>) {
     }
     c.reset_sending = true;
     c.error = None;
-    let server = server_of_session(app, &ask.session).to_string();
+    let server = &server_of_session(app, &ask.session);
     let ask = ask.clone();
     reset_vault(app, &server, move |app, done, _| {
         let Some(c) = app.part_mut::<State>().singles.get_mut(&ask.id) else {
@@ -690,7 +692,7 @@ fn auto_switch(app: &App, ask: &Arc<Ask>, c: &Single, key: &str) -> El {
 
 fn reset_rows(app: &App, ask: &Arc<Ask>, read: &Read, c: &Single, key: &str) -> (El, El) {
     let look = app.look();
-    let mark = machines::mark(app, server_of_session(app, &ask.session));
+    let mark = machines::mark(app, &server_of_session(app, &ask.session));
     let count = match ask.saved_names.len() {
         1 => "1 secret".to_string(),
         n => format!("{n} secrets"),
@@ -976,7 +978,7 @@ pub fn trigger_glyphs(look: &ui_base::kit::Look, open: bool) -> El {
 
 /// Settings' word for this machine, which the picker dialog uses.
 pub fn machine_of(app: &App, session: &str) -> String {
-    match server_of_session(app, session) {
+    match server_of_session(app, session).as_str() {
         LOCAL => "this machine".into(),
         server => machine_label(app, server),
     }

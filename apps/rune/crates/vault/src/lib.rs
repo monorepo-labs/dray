@@ -21,7 +21,7 @@ use ui_base::rune::{El, KeyEvent, Tx};
 use ui_base::{App, Part};
 
 pub use keys::{ends_with_field, keep_caret, secret_field, secret_form};
-pub use machines::{LOCAL, Machine, Machines, call, machine_name, reachable, server_of_session};
+pub use machines::{LOCAL, call, machine_name, reachable, server_of_session};
 pub use names::{SavedElsewhere, Sealed, holders, machine_label, read_missing, saved_elsewhere, seal_from};
 pub use status::{
     MIN_PASSPHRASE, change_vault_passphrase, lock_vault, locked, passphrase_problem, reset_vault, unlock_vault, vault,
@@ -52,7 +52,8 @@ impl Part for Vaults {
     }
 
     fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
-        hear(app, LOCAL, name, payload);
+        let from = app.machines.from().to_string();
+        hear(app, &from, name, payload);
     }
 
     fn hears(&self, window: El, _: &App) -> El {

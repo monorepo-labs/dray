@@ -4,6 +4,7 @@ use part_sandbox_bases::{SandboxBases, page, state};
 use rune::{El, Side, Tx, col, row};
 use ui_base::kit::At;
 use ui_base::{App, Place, Value, fixture, json, snapshot};
+use ui_signin::Failure;
 
 const BOAT: &str = "boat";
 
@@ -145,7 +146,7 @@ fn main() {
             picking(app);
             let picking = picked(app);
             picking.repos = None;
-            picking.error = Some(state::Fail::Said("GitHub is signed out on the sandbox.".into()));
+            picking.error = Some(Failure::Said("GitHub is signed out on the sandbox.".into()));
         }),
         ("building", building),
         ("failed", broken),
@@ -164,7 +165,7 @@ fn main() {
             let page = opened(app);
             page.add_app();
             page.fixing = Some("apps/web".into());
-            page.error = Some(state::Fail::Said("Boat is out of sandboxes.".into()));
+            page.error = Some(Failure::Said("Boat is out of sandboxes.".into()));
         }),
         ("setup-base", |app| {
             setup(app);

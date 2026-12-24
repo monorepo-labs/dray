@@ -7,10 +7,14 @@ use ui_base::dray_core::bots::{Bot, BotAvatar};
 use ui_base::dray_core::events::ApprovalPolicy;
 use ui_base::dray_core::session::Harness;
 use ui_base::{Action, App, ModelPick, Page, faces};
+use ui_signin::dialog;
 
 use crate::State;
 use crate::pick::usable_pick;
 use crate::server::{CLOUD, Then, call, is_cloud_bots, refresh_bots, refused, said};
+
+/// The sign-in's own dialog, over this one.
+pub const SIGN_IN: &str = "bot-form";
 
 /// The dialog while it is up. Closing drops it, so each opening starts clean.
 pub struct Form {
@@ -33,14 +37,6 @@ pub struct Form {
     pub made: Option<Bot>,
     /// The Cloud machine made for this bot, kept for the same reason.
     pub placed: Option<String>,
-    /// An agent the bot's new machine is not signed in to, asked after a move.
-    pub sign_in: Option<SignIn>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct SignIn {
-    pub server: String,
-    pub agent: SignInAgent,
 }
 
 impl Form {
@@ -59,7 +55,6 @@ impl Form {
             busy: false,
             made: None,
             placed: None,
-            sign_in: None,
         }
     }
 
@@ -100,9 +95,7 @@ pub fn open_edit(app: &mut App, bot: Bot) {
 fn open(app: &mut App, form: Form) {
     app.menu = None;
     app.part_mut::<State>().form = Some(form);
-    if app.part::<State>().is_some_and(|s| s.cloud) {
-        app.cloud.want_bots();
-    }
+    app.cloud.want_bots();
 }
 
 /// Closes it, unless it is at work: closed and opened again meanwhile, the old
@@ -191,7 +184,7 @@ pub fn verb(app: &App, form: &Form) -> String {
 }
 
 /// Saves, moves or makes the bot, whichever the dialog is for.
-pub fn submit(app: &mut App, tx: &mut Tx) {
+pub fn submit(app: &mut App, _: &mut Tx) {
     let Some(form) = form(app).filter(|f| can_submit(app, f)) else {
         return;
     };
@@ -203,7 +196,7 @@ pub fn submit(app: &mut App, tx: &mut Tx) {
     app.menu = None;
     change(app, |f| f.busy = true);
     let Some(bot) = editing else {
-        return usable_pick(app, &server, tx, move |app, pick, tx| {
+        return usable_pick(app, &server, move |app, pick, tx| {
             let asked = Asked {
                 name,
                 avatar,
@@ -218,7 +211,7 @@ pub fn submit(app: &mut App, tx: &mut Tx) {
         (Ok(_), None) => shut(app),
         (Err(e), _) => failed(app, e),
     };
-    save(app, bot, tx, Box::new(saved));
+    save(app, bot, Box::new(saved));
 }
 
 fn failed(app: &mut App, why: Error) {
@@ -228,7 +221,7 @@ fn failed(app: &mut App, why: Error) {
     });
 }
 
-fn save(app: &mut App, bot: Bot, tx: &mut Tx, then: Then<Bot>) {
+fn save(app: &mut App, bot: Bot, then: Then<Bot>) {
     let Some(form) = form(app) else { return };
     let mut args = json!({ "id": bot.id, "name": form.name(), "avatar": form.avatar });
     if let Some(harness) = harness(app, form) {
@@ -238,27 +231,20 @@ fn save(app: &mut App, bot: Bot, tx: &mut Tx, then: Then<Bot>) {
         }
     }
     let at = server_of_path(&bot.path).to_string();
-    call(
-        app,
-        &at.clone(),
-        "edit_bot",
-        args,
-        tx,
-        move |app, reply, tx| match reply {
-            Ok(_) => refresh_bots(app, &at, tx, |app, tx| then(app, Ok(bot), tx)),
-            Err(e) => then(app, Err(refused(e)), tx),
-        },
-    );
+    call(app, &at.clone(), "edit_bot", args, move |app, reply, tx| match reply {
+        Ok(_) => refresh_bots(app, &at, |app, tx| then(app, Ok(bot), tx)),
+        Err(e) => then(app, Err(refused(e)), tx),
+    });
 }
 
 fn create(app: &mut App, asked: Asked, tx: &mut Tx) {
     let Some(form) = form(app) else { return };
     if let Some(bot) = form.made.clone() {
-        return start(app, bot, asked, tx);
+        return start(app, bot, asked);
     }
     let on = form.server.clone();
-    let make = move |app: &mut App, on: Result<String, Error>, tx: &mut Tx| match on {
-        Ok(on) => make(app, on, asked, tx),
+    let make = move |app: &mut App, on: Result<String, Error>, _: &mut Tx| match on {
+        Ok(on) => make(app, on, asked),
         Err(e) => failed(app, e),
     };
     if on == CLOUD {
@@ -298,16 +284,16 @@ pub fn bought(paid: Result<bool, Error>) -> Result<(), Error> {
     }
 }
 
-fn make(app: &mut App, on: String, asked: Asked, tx: &mut Tx) {
+fn make(app: &mut App, on: String, asked: Asked) {
     let args = json!({ "name": asked.name, "avatar": asked.avatar });
-    call(app, &on.clone(), "create_bot", args, tx, move |app, reply, tx| {
+    call(app, &on.clone(), "create_bot", args, move |app, reply, _| {
         let made = reply
             .map_err(refused)
             .and_then(|bot| serde_json::from_value::<Bot>(bot).map_err(|e| said(e.to_string())));
         match made {
             Ok(bot) => {
                 change(app, |f| f.made = Some(bot.clone()));
-                refresh_bots(app, &on, tx, |app, tx| start(app, bot, asked, tx));
+                refresh_bots(app, &on, |app, _| start(app, bot, asked));
             }
             Err(e) => failed(app, e),
         }
@@ -315,7 +301,7 @@ fn make(app: &mut App, on: String, asked: Asked, tx: &mut Tx) {
 }
 
 /// Starts the bot's chat, the bot speaking first, and opens it.
-fn start(app: &mut App, bot: Bot, asked: Asked, tx: &mut Tx) {
+fn start(app: &mut App, bot: Bot, asked: Asked) {
     let pick = asked.pick;
     let stance = stance_for(app, pick.harness, asked.stance);
     let args = json!({
@@ -323,7 +309,7 @@ fn start(app: &mut App, bot: Bot, asked: Asked, tx: &mut Tx) {
         "fast": pick.fast, "permissionMode": stance,
     });
     let at = server_of_path(&bot.path).to_string();
-    call(app, &at, "start_bot", args, tx, |app, reply, tx| match reply {
+    call(app, &at, "start_bot", args, |app, reply, tx| match reply {
         Ok(chat) => {
             shut(app);
             // Its own event may still be on the way, and opening needs the entry.
@@ -347,9 +333,9 @@ fn relocate(app: &mut App, bot: Bot, harness: Option<Harness>, to: String, tx: &
         let from = server_of_path(&bot.path).to_string();
         let (left, there) = (from.clone(), to.clone());
         let landed = app.cloud.move_bot(&bot, &from, &to);
-        app.wait(landed, move |app, landed, tx| match landed {
-            Ok(bot) => refresh_bots(app, &left, tx, move |app, tx| {
-                refresh_bots(app, &there.clone(), tx, move |app, tx| {
+        app.wait(landed, move |app, landed, _| match landed {
+            Ok(bot) => refresh_bots(app, &left, move |app, _| {
+                refresh_bots(app, &there.clone(), move |app, tx| {
                     arrived(app, bot, harness, there, tx)
                 });
             }),
@@ -366,9 +352,9 @@ fn relocate(app: &mut App, bot: Bot, harness: Option<Harness>, to: String, tx: &
 fn arrived(app: &mut App, bot: Bot, harness: Option<Harness>, on: String, tx: &mut Tx) {
     app.part_mut::<State>().moved = Some(bot);
     crate::open_moved(app, tx);
-    let agent = match harness {
-        Some(Harness::ClaudeCode) => SignInAgent::Claude,
-        Some(Harness::Codex) => SignInAgent::Codex,
+    let (harness, agent) = match harness {
+        Some(h @ Harness::ClaudeCode) => (h, SignInAgent::Claude),
+        Some(h @ Harness::Codex) => (h, SignInAgent::Codex),
         _ => return shut(app),
     };
     if !is_cloud_bots(app, &on) {
@@ -378,9 +364,20 @@ fn arrived(app: &mut App, bot: Bot, harness: Option<Harness>, on: String, tx: &m
         if signed.contains_key(&agent) {
             return shut(app);
         }
-        change(app, |f| {
-            f.busy = false;
-            f.sign_in = Some(SignIn { server: on, agent });
-        });
+        change(app, |f| f.busy = false);
+        sign_in(app, &on, harness);
+    });
+}
+
+/// Signs the moved bot's agent in on its new machine. Closing that is what
+/// closes the form.
+pub fn sign_in(app: &mut App, server: &str, harness: Harness) {
+    let Some(agent) = ui_signin::SignInAgent::of(harness) else {
+        return shut(app);
+    };
+    dialog::open(app, SIGN_IN, server, agent, |app, _, _, _| {
+        // React mounts a fresh one each time.
+        dialog::forget(app, SIGN_IN);
+        shut(app);
     });
 }

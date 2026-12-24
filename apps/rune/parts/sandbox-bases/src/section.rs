@@ -7,9 +7,11 @@ use ui_base::icons::{dray, lucide};
 use ui_base::kit::{self, At, Button, Entry, Item, Look, Menu, Size, Variant};
 use ui_base::{App, radius, type_};
 use ui_settings_rows::{CardRow, IconTile, Section, card};
+use ui_signin::Failure;
+use ui_signin::failure::failure_line;
 
 use crate::model::{self, AUTO_START, has_base, same_repo};
-use crate::rows::{self, CHEVRON_DOWN};
+use crate::rows::CHEVRON_DOWN;
 use crate::state::{self, Account, Bases};
 use crate::{dialogs, page};
 
@@ -58,8 +60,14 @@ pub fn draw(app: &App, id: &str) -> El {
     });
     let failed = account.error.clone().or_else(|| {
         let error = account.home.as_ref()?.error.clone()?;
-        (!error.is_empty()).then_some(state::Fail::Said(error))
+        (!error.is_empty()).then_some(Failure::Said(error))
     });
+
+    let failed = failure_line(app, &format!("bases/{id}/failed"), failed.as_ref(), |_, _| {});
+    let of = id.to_string();
+    let follow = row()
+        .key(format!("bases/{id}/on/{}", state::shape(app, id)))
+        .on_mount(move |app: &mut App, _: &mut Tx| state::moved(app, &of));
 
     if let Some(picking) = &account.picking {
         dialogs::pick_repo(app, id, picking, &account.bases);
@@ -84,8 +92,9 @@ pub fn draw(app: &App, id: &str) -> El {
         .gap(16.0)
         .on_mount(move |app: &mut App, _: &mut Tx| state::mounted(app, &shown))
         .on_unmount(move |app: &mut App, _: &mut Tx| state::unmounted(app, &gone))
+        .child(follow)
         .child(heading.child(notes).child(card(look, list)).build(look))
-        .children(failed.map(|f| col().w_full().px(4.0).child(rows::failure(look, &f))))
+        .children(failed.map(|f| col().w_full().px(4.0).child(f)))
 }
 
 /// The Base from GitHub row's key, for a script to press.
