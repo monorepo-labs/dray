@@ -69,8 +69,16 @@ impl App {
         self.fixture_wire(Wire::fixture(map));
     }
 
-    /// [`App::answers`] for a server that reads what it is sent, or refuses it.
-    pub fn answers_from(&mut self, answers: HashMap<String, ui_wire::Answer>) {
-        self.fixture_wire(Wire::fixture(answers));
+    /// [`App::answers`] for replies that read their call, or refuse it.
+    pub fn answer_with(&mut self, cmds: &[&str], answer: impl Fn(&str, &Value) -> Reply + Send + Sync + 'static) {
+        let answer = Arc::new(answer);
+        let each = |cmd: &&str| {
+            let (cmd, answer) = (cmd.to_string(), answer.clone());
+            (
+                cmd.clone(),
+                Arc::new(move |args: &Value| answer(&cmd, args)) as ui_wire::Answer,
+            )
+        };
+        self.fixture_wire(Wire::fixture(cmds.iter().map(each).collect()));
     }
 }

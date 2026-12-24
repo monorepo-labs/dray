@@ -4,10 +4,10 @@
 
 use std::collections::BTreeMap;
 
-use rune::{El, TextDecoration, TextEdit, Tx, col, el, icon, row, text};
+use rune::{El, TextDecoration, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input};
 use ui_base::icons::lucide;
-use ui_base::kit::{Button, Dialog, Look, Size, Variant, input, spinner};
-use ui_base::{App, fade, type_};
+use ui_base::kit::{Button, Dialog, FieldState, Look, Size, Variant, input_box, spinner};
+use ui_base::{App, type_};
 
 use crate::data::{self, Done, Field, Maker, Trackers, field_url, open_or_closed};
 use crate::market::{self, Offer, open_url, plugin_maker};
@@ -182,6 +182,12 @@ fn submit(app: &mut App, _: &mut Tx) {
 fn field_key(id: &str) -> String {
     format!("connect/field/{id}")
 }
+
+/// `input.tsx`'s own type, as the kit's inputs have it.
+const INPUT: TextStyle = TextStyle {
+    line_height: 20.0,
+    ..TextStyle::new(14.0, 400.0)
+};
 
 const MAIN: &str = "connect/main";
 
@@ -389,18 +395,21 @@ fn field(app: &App, field: &Field, all: &[Field], given: &BTreeMap<String, Strin
         .unwrap_or(&blank);
     let off = busy || waits(field, all, given);
     let (id, secret, name) = (field.id.clone(), field.secret, field.label.clone());
-    let mut shell = input(look, &key, edit, "", |e| {
-        let e = if secret { e.secure() } else { e };
-        e.label(name)
-            .on_edit(move |app: &mut App| state(app).given.entry(id.clone()).or_default())
-            .on_submit(submit)
-            .disabled(off)
-    });
-    if off {
-        shell = shell
-            .fill(fade(c.input, if look.dark { 0.8 } else { 0.5 }))
-            .dim(0.5)
-            .inert();
-    }
+    let e = text_input(edit, INPUT)
+        .key(format!("{key}/text"))
+        .single_line()
+        .color(c.foreground)
+        .label(name)
+        .grow(1.0)
+        .no_focus_ring()
+        .on_edit(move |app: &mut App| state(app).given.entry(id.clone()).or_default())
+        .on_submit(submit)
+        .disabled(off);
+    let boxed = FieldState {
+        focused: edit.focused,
+        disabled: off,
+        ..FieldState::default()
+    };
+    let shell = input_box(look, &key, boxed, if secret { e.secure() } else { e });
     col().w_full().gap(6.0).child(head).child(shell)
 }

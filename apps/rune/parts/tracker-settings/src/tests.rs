@@ -407,12 +407,8 @@ mod pressed {
             ..Server::default()
         }));
         let mut app = App::with_parts(&[&TrackerSettings]);
-        let answers = COMMANDS.map(|cmd| {
-            let server = server.clone();
-            let answer: ui_base::Answer = Arc::new(move |args: &Value| answer(&server, cmd, args));
-            (cmd.to_string(), answer)
-        });
-        app.answers_from(answers.into_iter().collect());
+        let held = server.clone();
+        app.answer_with(&COMMANDS, move |cmd, args| answer(&held, cmd, args));
         app.stage((900.0, 760.0), page);
         TrackerSettings.connected(&mut app);
         let mut rt = snapshot::runtime(app);
@@ -459,7 +455,7 @@ mod pressed {
 
     fn typed(rt: &mut Runtime<App>, words: &str) {
         for c in words.chars() {
-            rt.key(press_of(Key::Text(c.to_string().into())));
+            rt.key(press_of(Key::Text(c.to_string())));
         }
         rt.frame(0.1);
     }
