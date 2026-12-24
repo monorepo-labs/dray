@@ -1,17 +1,15 @@
 //! The hourly break reminder: whether it runs, how often, which cards it can
 //! show, and a way to see it without waiting the interval out.
 //!
-//! The clock and the cards' drawings are the `breaks` job's. The two meet at the
-//! saved setting, [`Place::BreakTile`] and `Action::ShowBreak`.
+//! The clock, the cards' drawings and the break screen are the `breaks` job's, in
+//! its `ui_breaks`. Once that is in, `Breaks`, `CARDS` and `plain_tile` here are its.
 
 use rune::{Cursor, El, GridTrack, Tx, col, el, row, text};
 use ui_base::kit::{Button, Look, Size, Variant};
-use ui_base::{App, Place, Value, icons::dray, icons::lucide, json, radius, type_};
+use ui_base::{App, Value, icons::dray, icons::lucide, json, radius, type_};
+use ui_settings_rows::{Section, SettingRow, card, note, notes};
 
-use crate::rows::{
-    body, card, check, heading, note, notes, row_title, section, segmented_radio, setting_row, switch_row,
-};
-use crate::show_break;
+use crate::rows::{body, check, segmented_radio, switch_row};
 
 const KEY: &str = "ade.breakReminder";
 const INTERVALS: [(i64, &str); 4] = [(30, "30 min"), (45, "45 min"), (60, "60 min"), (90, "90 min")];
@@ -90,7 +88,7 @@ pub fn draw(app: &App) -> El {
         .size(Size::Sm)
         .build(look)
         .pl(9.0)
-        .on_press(show_break);
+        .on_press(|_: &mut App, _: &mut Tx| log::debug!("the break screen is not in yet"));
     let power = switch_row(
         look,
         "breaks/on",
@@ -110,13 +108,10 @@ pub fn draw(app: &App) -> El {
         false,
         every,
     );
-    let every = setting_row(
-        look,
-        &dray::CLOCK,
-        row_title(look, "Remind every", false),
-        None,
-        [every],
-    );
+    let every = SettingRow::new("breaks/every/label", "Remind every")
+        .icon(&dray::CLOCK)
+        .child(every)
+        .build(look);
     let cards = row()
         .w_full()
         .role("group")
@@ -128,7 +123,7 @@ pub fn draw(app: &App) -> El {
     let hint = "Click a card to turn it on or off. Each break picks one at random, and the last one on stays on";
     body([
         card(look, [power, every]),
-        section(heading(look, "Cards"), None, card(look, [cards])),
+        Section::new("Cards").child(card(look, [cards])).build(look),
         notes([note(look, &lucide::SQUARE_CHECK, hint)]),
     ])
 }
@@ -137,9 +132,7 @@ fn tile(app: &App, breaks: &Breaks, (name, line): &(&'static str, &str)) -> El {
     let look = app.look();
     let name = *name;
     let on = breaks.shows(name);
-    let face = app
-        .draw(Place::BreakTile(name))
-        .unwrap_or_else(|| plain_tile(look, line));
+    let face = plain_tile(look, line);
     let e = col()
         .key(format!("breaks/{name}"))
         .min_w(0.0)
@@ -176,8 +169,7 @@ fn tile(app: &App, breaks: &Breaks, (name, line): &(&'static str, &str)) -> El {
         .on_press(move |app: &mut App, _: &mut Tx| change(app, |b| b.turn(name)))
 }
 
-/// A card with no drawing, until the part that draws them is in: `BreakTile`'s
-/// face, its line and the room the scene takes.
+/// Stands in for `ui_breaks::tile`: its face, its line and the room the drawing takes.
 fn plain_tile(look: &Look, line: &str) -> El {
     let font = rune::TextStyle {
         size: 13.0,

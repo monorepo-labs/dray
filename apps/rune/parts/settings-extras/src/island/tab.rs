@@ -1,22 +1,16 @@
-use rune::{Cursor, El, GridTrack, Side, Tx, col, el, icon, row, text};
+use rune::{Cursor, El, GridTrack, Side, Tx, col, icon, row, text};
 use ui_base::kit::{At, Button, Entry, Item, Look, Menu, Size, Variant};
 use ui_base::{App, fade, icons::dray, icons::lucide, island as shared, type_};
+use ui_settings_rows::{Section, SettingRow, card, note, notes};
 
-use super::{back, front, key, keys, pictures, pref, recorder, save, set_enabled, set_key};
-use crate::rows::{body, card, heading, note, notes, row_title, section, segmented_radio, setting_row, switch_row};
+use super::{key, keys, pictures, pref, recorder, save, set_enabled, set_key};
+use crate::rows::{body, segmented_radio, switch_row};
 use crate::{Os, os};
 
 const KEYS_MENU: &str = "island/key";
 
 /// The tab's body.
 pub fn draw(app: &App) -> El {
-    // Mounts as the page or its window comes to the front, and goes as either leaves it.
-    let front = app.window.get().focused.then(|| {
-        el().key("island/front")
-            .absolute(0.0, 0.0)
-            .on_mount(|app: &mut App, _: &mut Tx| front(app))
-            .on_unmount(|app: &mut App, _: &mut Tx| back(app))
-    });
     let look = app.look();
     let mac = os(app) == Os::Mac;
     let on = shared::enabled(app);
@@ -38,13 +32,10 @@ pub fn draw(app: &App) -> El {
         let at = if is("island.tap", "double") { "double" } else { "single" };
         let pick = |app: &mut App, tap: &'static str, _: &mut Tx| save(app, "island.tap", tap);
         let control = segmented_radio(look, "island/tap", "Open with", &taps, at, false, pick);
-        setting_row(
-            look,
-            &dray::POINTER,
-            row_title(look, "Open with", false),
-            None,
-            [control],
-        )
+        SettingRow::new("island/tap/label", "Open with")
+            .icon(&dray::POINTER)
+            .child(control)
+            .build(look)
     });
     let hold = switch_row(
         look,
@@ -117,22 +108,18 @@ pub fn draw(app: &App) -> El {
             look,
             [shortcut(app)].into_iter().chain(taps).chain([hold]).chain(capture),
         ),
-        section(
-            heading(look, "Position"),
-            None,
-            card(
+        Section::new("Position")
+            .child(card(
                 look,
                 [picture_radio(look, "island.placement", "Position", places, place)],
-            ),
-        ),
-        section(
-            heading(look, "Layout"),
-            None,
-            card(
+            ))
+            .build(look),
+        Section::new("Layout")
+            .child(card(
                 look,
                 [picture_radio(look, "island.mode", "Layout", layouts, layout), messages],
-            ),
-        ),
+            ))
+            .build(look),
         notes(
             [note(
                 look,
@@ -143,7 +130,6 @@ pub fn draw(app: &App) -> El {
             .chain(mac.then(|| note(look, &lucide::SCAN, pinch))),
         ),
     ])
-    .children(front)
 }
 
 /// The key that opens the island, and its menu.
@@ -179,13 +165,11 @@ fn shortcut(app: &App) -> El {
             );
         });
     }
-    setting_row(
-        look,
-        &dray::KEYBOARD,
-        row_title(look, "Shortcut", false),
-        None,
-        [trigger],
-    )
+    SettingRow::new("island/key/label", "Shortcut")
+        .icon(&dray::KEYBOARD)
+        .on_label(|app, _| app.open_menu(KEYS_MENU, At::Key(KEYS_MENU.into(), Side::Bottom)))
+        .child(trigger)
+        .build(look)
 }
 
 /// A picker's 12px chevron, at 60%.

@@ -1,11 +1,9 @@
-//! `SettingsCard.tsx` and `SettingRow.tsx`, as far as these five tabs use them.
-//!
-//! `crates/settings-rows` is where they belong. When that job lands, use its
-//! own and drop this file.
+//! What these five tabs share beyond `ui-settings-rows`.
 
-use rune::{Color, Cursor, El, Icon, Tx, col, el, icon, row, text};
-use ui_base::kit::{Look, focus_ring, shadows, switch};
-use ui_base::{App, fade, radius, type_};
+use rune::{Color, Cursor, El, Icon, Tx, col, row, text};
+use ui_base::kit::{Look, shadows, switch};
+use ui_base::{App, radius, type_};
+use ui_settings_rows::SettingRow;
 
 /// A tab's body: its blocks, 16px apart.
 pub fn body(blocks: impl IntoIterator<Item = El>) -> El {
@@ -14,111 +12,16 @@ pub fn body(blocks: impl IntoIterator<Item = El>) -> El {
 
 /// The colour a card is filled with. Only Dray's own dark palette names one.
 pub fn card_fill(look: &Look) -> Color {
-    named(look, "--settings-card", look.c.card)
+    let c = look.var("--settings-card");
+    if c.a > 0.0 { c } else { look.c.card }
 }
 
-fn named(look: &Look, var: &str, otherwise: Color) -> Color {
-    let c = look.var(var);
-    if c.a > 0.0 { c } else { otherwise }
-}
-
-/// A quiet heading over what sits under it.
-pub fn section(title: El, action: Option<El>, body: El) -> El {
-    let head = row()
-        .h(32.0)
-        .px(4.0)
-        .gap(8.0)
-        .items_center()
-        .child(row().grow(1.0).min_w(0.0).child(title))
-        .children(action);
-    col().w_full().gap(4.0).child(head).child(body)
-}
-
-/// A section's title as plain words.
-pub fn heading(look: &Look, title: &str) -> El {
-    text(title)
-        .font(type_::medium(type_::UI))
-        .color(look.c.muted_foreground)
-        .role("heading")
-        .truncate()
-}
-
-/// The filled card, its rows split by the page's own tone.
-pub fn card(look: &Look, rows: impl IntoIterator<Item = El>) -> El {
-    let split = named(look, "--settings-card-divide", look.c.background);
-    let mut card = col()
-        .w_full()
-        .radius(radius::XL)
-        .clip_rounded(radius::XL)
-        .fill(card_fill(look));
-    for (i, r) in rows.into_iter().enumerate() {
-        if i > 0 {
-            card = card.child(el().w_full().h(1.0).fill(split));
-        }
-        card = card.child(r);
-    }
-    card
-}
-
-/// A row's icon on its tile.
-pub fn icon_tile(look: &Look, glyph: &'static Icon, dim: bool) -> El {
-    let ink = if dim {
-        fade(look.c.muted_foreground, 0.6)
-    } else {
-        look.c.foreground
-    };
-    row()
-        .size(32.0, 32.0)
-        .center()
-        .radius(radius::LG)
-        .fill(look.var("--veil-raised"))
-        .child(icon(glyph, 16.0).color(ink))
-}
-
-/// One row of a card: a tile, a title with a line under it, and its controls.
-pub fn card_row(tile: El, title: El, detail: Option<El>, controls: impl IntoIterator<Item = El>) -> El {
-    let words = col().grow(1.0).min_w(0.0).gap(2.0).child(title).children(detail);
-    let row_ = row().min_h(32.0).gap(12.0).items_center().child(tile).child(words);
-    col()
-        .w_full()
-        .padding(8.0)
-        .child(row_.child(row().gap(8.0).items_center().children(controls)))
-}
-
-/// [`card_row`]'s title, stepping back where the row is off or empty.
-pub fn row_title(look: &Look, title: &str, dim: bool) -> El {
-    let c = &look.c;
-    text(title)
-        .font(type_::medium(type_::UI))
-        .color(if dim { c.muted_foreground } else { c.foreground })
-        .truncate()
-}
-
-/// The 12px line under a title.
+/// The quiet 12px line, where it is not a row's own.
 pub fn quiet(look: &Look, line: impl Into<String>) -> El {
     text(line.into()).font(type_::XS).color(look.c.muted_foreground).wrap()
 }
 
-/// `SettingRow`: the label with a line under it, and the control at the far end.
-pub fn setting_row(
-    look: &Look,
-    glyph: &'static Icon,
-    label: El,
-    line: Option<El>,
-    controls: impl IntoIterator<Item = El>,
-) -> El {
-    row()
-        .w_full()
-        .min_h(48.0)
-        .padding(8.0)
-        .gap(12.0)
-        .items_center()
-        .child(icon_tile(look, glyph, false))
-        .child(col().grow(1.0).min_w(0.0).gap(2.0).child(label).children(line))
-        .child(row().gap(12.0).items_center().children(controls))
-}
-
-/// A [`setting_row`] with a switch. Its label turns it too, as a `<label>` does.
+/// A setting with a switch. Its label turns it too, as a `<label>` does.
 pub fn switch_row(
     look: &Look,
     key: &str,
@@ -128,20 +31,15 @@ pub fn switch_row(
     trailing: Option<El>,
     turn: impl Fn(&mut App, bool, &mut Tx) + Clone + 'static,
 ) -> El {
-    let name = switch_label(look, label, on, turn.clone());
-    let flip = switch(look, key, label, on).on_press(move |app: &mut App, tx: &mut Tx| turn(app, !on, tx));
-    setting_row(look, glyph, name, None, trailing.into_iter().chain([flip]))
-}
-
-/// The words beside a switch, which turn it when clicked and are no Tab stop.
-pub fn switch_label(look: &Look, label: &str, on: bool, turn: impl Fn(&mut App, bool, &mut Tx) + 'static) -> El {
-    row()
-        .min_w(0.0)
-        .child(row_title(look, label, false))
-        .focusable(false)
-        .cursor(Cursor::Default)
-        .a11y_hidden()
-        .on_press(move |app: &mut App, tx: &mut Tx| turn(app, !on, tx))
+    let flip = turn.clone();
+    let mut row = SettingRow::new(format!("{key}/label"), label)
+        .icon(glyph)
+        .on_label(move |app, tx| turn(app, !on, tx))
+        .child(switch(look, key, label, on).on_press(move |app: &mut App, tx: &mut Tx| flip(app, !on, tx)));
+    if let Some(e) = trailing {
+        row = row.trailing(e);
+    }
+    row.build(look)
 }
 
 /// SettingsPage's `SegmentedRadio`: a raised card in a recessed rail. `fill`
@@ -202,20 +100,6 @@ pub fn segmented_radio<T: Copy + PartialEq + 'static>(
     if fill { rail.grow(1.0) } else { rail }
 }
 
-/// The lines under a page's cards.
-pub fn notes(notes: impl IntoIterator<Item = El>) -> El {
-    col().w_full().gap(8.0).px(4.0).pt(4.0).children(notes)
-}
-
-/// One of [`notes`].
-pub fn note(look: &Look, glyph: &'static Icon, line: &str) -> El {
-    row()
-        .gap(8.0)
-        .items_center()
-        .child(icon(glyph, 12.0).color(look.c.muted_foreground))
-        .child(quiet(look, line).min_w(0.0))
-}
-
 /// A row picked by clicking it, or Space and Enter on it. A click picks
 /// without focusing, so the tint stays the keyboard's alone.
 pub fn pickable(
@@ -267,9 +151,4 @@ pub fn check(size: f32, width: f32, ink: Color) -> El {
             .view_box(size, size),
     )
     .size(size, size)
-}
-
-/// The 3px ring, on something that is not one of the kit's own controls.
-pub fn ring(look: &Look, e: El) -> El {
-    focus_ring(look, e)
 }

@@ -29,7 +29,10 @@ pub struct Island {
     saves: u64,
     /// Which save each was last changed by.
     saved: HashMap<String, u64>,
-    /// Moves each time the page comes to the front or goes from it, ending the rereading before.
+    /// The page is on screen, and the window is behind another.
+    open: bool,
+    away: bool,
+    /// Moves with every reread and departure, which ends the rereading before.
     visit: u64,
     pub recording: bool,
     pub refused: Option<&'static str>,
@@ -85,41 +88,46 @@ impl Island {
     }
 }
 
-/// The page came on screen with its window in front, or its window came back:
-/// reads now and every few seconds, since a pick made in the island's own menu
-/// moves no focus here.
-fn front(app: &mut App) {
+/// The page came on screen: reads now, and every few seconds while the window is
+/// in front, since a pick made in the island's own menu moves no focus here.
+pub fn arrive(app: &mut App) {
+    let my = app.part_mut::<Island>();
+    my.open = true;
+    let away = my.away;
+    read(app);
+    if !away {
+        reread(app);
+    }
+}
+
+fn reread(app: &mut App) {
     let my = app.part_mut::<Island>();
     my.visit += 1;
     let visit = my.visit;
-    read(app);
-    reread(app, visit);
-}
-
-fn reread(app: &mut App, visit: u64) {
     later(app, REREAD, move |app| {
         if app.part_mut::<Island>().visit == visit {
             read(app);
-            reread(app, visit);
+            reread(app);
         }
     });
 }
 
-/// The window went behind another, or the page left.
-fn back(app: &mut App) {
-    app.part_mut::<Island>().visit += 1;
-}
-
-/// The page came on screen.
-pub fn arrive(app: &mut App) {
-    if !app.window.get().focused {
+/// The window came to the front, or left it.
+pub fn window_focus(app: &mut App, focused: bool) {
+    let my = app.part_mut::<Island>();
+    my.away = !focused;
+    my.visit += 1;
+    if focused && my.open {
         read(app);
+        reread(app);
     }
 }
 
 /// The page left.
 pub fn leave(app: &mut App) {
     let my = app.part_mut::<Island>();
+    my.open = false;
+    my.visit += 1;
     my.recording = false;
     my.refused = None;
 }
@@ -129,9 +137,9 @@ fn key(app: &App) -> &str {
     app.prefs.str(KEY).unwrap_or("control")
 }
 
-/// Hands the key to the island and starts or stops it to match the switch.
-/// Every launch does this, which is what starts the island at all.
-pub fn apply(app: &mut App) {
+/// Hands the key to the island and starts or stops it to match the switch. The
+/// desktop part does the same at launch.
+fn apply(app: &mut App) {
     let key = if shared::enabled(app) { key(app) } else { "off" };
     let args = json!({ "key": key });
     tell(app, "configure_island", args);

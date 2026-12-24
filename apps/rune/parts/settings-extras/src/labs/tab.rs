@@ -8,7 +8,7 @@ use super::{
     size,
 };
 use crate::island::{chevron, pref, save};
-use crate::rows::{card_fill, segmented_radio, switch_label};
+use crate::rows::{card_fill, segmented_radio};
 use crate::{Os, os};
 
 const VOICES_MENU: &str = "labs/voices";
@@ -74,15 +74,17 @@ impl Card<'_> {
     /// Square where it meets the next: the grid rounds its own outer corners.
     fn draw(self, look: &Look) -> El {
         let (on, turn) = (self.on, self.turn);
-        let head = row()
-            .px(6.0)
-            .pt(12.0)
-            .gap(8.0)
-            .items_center()
-            .child(switch_label(look, self.label, on, turn).grow(1.0))
-            .child(
-                switch(look, self.key, self.label, on).on_press(move |app: &mut App, tx: &mut Tx| turn(app, !on, tx)),
-            );
+        let label = text(self.label)
+            .font(type_::medium(type_::UI))
+            .truncate()
+            .grow(1.0)
+            .min_w(0.0)
+            .role("label")
+            .focusable(false)
+            .on_press(move |app: &mut App, tx: &mut Tx| turn(app, !on, tx));
+        let head = row().px(6.0).pt(12.0).gap(8.0).items_center().child(label).child(
+            switch(look, self.key, self.label, on).on_press(move |app: &mut App, tx: &mut Tx| turn(app, !on, tx)),
+        );
         let about = text(self.about).font(type_::UI).color(look.c.muted_foreground).wrap();
         col()
             .min_w(0.0)

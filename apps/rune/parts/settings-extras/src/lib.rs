@@ -10,7 +10,7 @@ mod rows;
 use std::time::Duration;
 
 use rune::{El, Tx};
-use ui_base::{Action, App, Part, Place};
+use ui_base::{App, Part, Place};
 
 pub struct SettingsExtras;
 
@@ -19,9 +19,8 @@ impl Part for SettingsExtras {
         "settings-extras"
     }
 
-    /// Starts the island, or stops it: every launch hands it the reader's key.
-    fn init(&self, app: &mut App) {
-        island::apply(app);
+    fn focus(&self, focused: bool, app: &mut App, _: &mut Tx) {
+        island::window_focus(app, focused);
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
@@ -83,11 +82,6 @@ pub fn os(app: &App) -> Os {
     } else {
         Os::Linux
     })
-}
-
-/// The break screen belongs to another part.
-fn show_break(app: &mut App, tx: &mut Tx) {
-    app.act(Action::ShowBreak, tx);
 }
 
 #[cfg(test)]

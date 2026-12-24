@@ -1,10 +1,11 @@
 use rune::{El, Tx, col, row, text};
 use ui_base::kit::{Button, Look, Size, spinner};
 use ui_base::{App, fade, icons::dray, icons::lucide, type_};
+use ui_settings_rows::{CardRow, IconTile, Section, Words, card};
 
 use super::scan::{Found, LOCAL, Project, plural, total};
 use super::{Import, Peer, pick_from, pick_onto, run, toggle};
-use crate::rows::{body, card, card_row, heading, icon_tile, pick_mark, pickable, quiet, row_title, section};
+use crate::rows::{body, pick_mark, pickable, quiet};
 use crate::{Os, os};
 
 /// The Import button, beside the tab's title.
@@ -63,22 +64,21 @@ pub fn draw(app: &App) -> El {
         let row = |m: &&Peer| machine(look, my, m, side, m.id == picked, pick, counts);
         card(look, machines.iter().map(row))
     };
+    let section = |title: &str, action: Option<El>, body: El| {
+        let section = Section::new(title).child(body);
+        match action {
+            Some(e) => section.action(e).build(look),
+            None => section.build(look),
+        }
+    };
     body([
         section(
-            heading(look, "From"),
+            "From",
             refreshing(page.waiting > 0 && counted),
             list("from", &from, pick_from as Pick, true),
         ),
-        section(
-            heading(look, "Projects"),
-            refreshing(page.scanning && page.projects.is_some()),
-            listed,
-        ),
-        section(
-            heading(look, "Onto"),
-            None,
-            list("onto", &onto, pick_onto as Pick, false),
-        ),
+        section("Projects", refreshing(page.scanning && page.projects.is_some()), listed),
+        section("Onto", None, list("onto", &onto, pick_onto as Pick, false)),
     ])
 }
 
@@ -109,12 +109,15 @@ fn machine(look: &Look, my: &Import, m: &Peer, side: &str, on: bool, pick: Pick,
     });
     let name = [m.name.as_str(), said.as_deref().unwrap_or_default()].join(" ");
     let id = m.id.clone();
-    let inner = card_row(
-        icon_tile(look, glyph, !on),
-        row_title(look, &m.name, !on),
-        detail,
-        [pick_mark(look, on)],
-    );
+    let inner = {
+        let mut line = CardRow::new(m.name.as_str())
+            .dim(!on)
+            .icon(IconTile::new(glyph).dim(!on).build(look));
+        if let Some(detail) = detail {
+            line = line.detail(detail);
+        }
+        line.child(pick_mark(look, on)).build(look)
+    };
     let act = (!my.page.busy).then_some(move |app: &mut App, _: &mut Tx| pick(app, &id));
     pickable(
         look,
@@ -128,13 +131,11 @@ fn machine(look: &Look, my: &Import, m: &Peer, side: &str, on: bool, pick: Pick,
 }
 
 fn projects(look: &Look, my: &Import) -> El {
-    let alone = |title: El| {
-        let tile = icon_tile(look, &dray::FOLDER, true);
-        card(look, [card_row(tile, title, None, [])])
-    };
+    let folder = || IconTile::new(&dray::FOLDER).dim(true).build(look);
+    let alone = |title: Words| card(look, [CardRow::new(title).dim(true).icon(folder()).build(look)]);
     match my.page.projects.as_deref() {
-        None => alone(spinner(14.0, look.c.muted_foreground)),
-        Some([]) => alone(row_title(look, "No sessions to import", true)),
+        None => alone(row().child(spinner(14.0, look.c.muted_foreground)).into()),
+        Some([]) => alone("No sessions to import".into()),
         Some(list) => card(look, list.iter().map(|p| project(look, my, p))),
     }
 }
@@ -145,14 +146,17 @@ fn project(look: &Look, my: &Import, p: &Project) -> El {
         .agents
         .iter()
         .map(|a| agent_mark(look, &a.harness).help(format!("{} · {}", agent_label(&a.harness), a.count)));
-    let inner = card_row(
-        icon_tile(look, &dray::FOLDER, !on),
-        row()
-            .min_w(0.0)
-            .child(row_title(look, &p.name, !on).help(p.path.clone())),
-        Some(quiet(look, plural(p.sessions(), "session"))),
-        [row().gap(8.0).items_center().children(agents), pick_mark(look, on)],
-    );
+    let ink = if on { look.c.foreground } else { look.c.muted_foreground };
+    let title = text(p.name.as_str())
+        .font(type_::medium(type_::UI))
+        .color(ink)
+        .truncate();
+    let inner = CardRow::new(row().min_w(0.0).child(title.help(p.path.clone())))
+        .icon(IconTile::new(&dray::FOLDER).dim(!on).build(look))
+        .detail(plural(p.sessions(), "session"))
+        .child(row().gap(8.0).items_center().children(agents))
+        .child(pick_mark(look, on))
+        .build(look);
     let name = format!("{} {}", p.name, plural(p.sessions(), "session"));
     let path = p.path.clone();
     let act = (!my.page.busy).then_some(move |app: &mut App, _: &mut Tx| toggle(app, &path));

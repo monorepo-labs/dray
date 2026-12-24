@@ -3,12 +3,13 @@
 //! Escape backs out and Backspace leaves no chord at all.
 
 use rune::{Cursor, El, Key, KeyEvent, Side, Tx, row, text};
-use ui_base::kit::{Button, Size, Variant, kbd};
+use ui_base::kit::{Button, Size, Variant, focus_ring, kbd};
 use ui_base::{App, icons::dray, icons::lucide, radius, type_};
+use ui_settings_rows::SettingRow;
 
 use super::capture::{DEFAULT, Mods, caps, decode, encode, from_press};
 use super::{Island, pref, save};
-use crate::rows::{quiet, ring, row_title, setting_row};
+use crate::rows::quiet;
 use crate::{Os, os};
 
 const PREF: &str = "island.captureKey";
@@ -104,16 +105,19 @@ pub fn draw(app: &App, taken: bool) -> El {
             .help_side(Side::Left)
             .on_press(|app: &mut App, _: &mut Tx| save(app, PREF, &encode(Some(DEFAULT))))
     });
-    let label = row_title(look, "Screenshot key", false)
-        .focusable(false)
-        .a11y_hidden()
-        .on_press(record);
     let why = refused.or(taken.then_some("Another app already uses this shortcut. Pick another."));
-    setting_row(
-        look,
-        &dray::CAMERA,
-        row().min_w(0.0).child(label),
-        why.map(|why| quiet(look, why).color(c.destructive)),
-        [row().gap(2.0).items_center().children(reset).child(ring(look, field))],
-    )
+    let mut line = SettingRow::new("island/capture/label", "Screenshot key")
+        .icon(&dray::CAMERA)
+        .on_label(record)
+        .child(
+            row()
+                .gap(2.0)
+                .items_center()
+                .children(reset)
+                .child(focus_ring(look, field)),
+        );
+    if let Some(why) = why {
+        line = line.description(quiet(look, why).color(c.destructive));
+    }
+    line.build(look)
 }

@@ -11,9 +11,10 @@ use rune::text::SpanBox;
 use rune::{El, Image, ImageCache, Link, Span, SurfaceFit, TextDecoration, Tx, col, el, icon, memo, rich, row, text};
 use ui_base::kit::{Button, Look, Size, Variant, spinner};
 use ui_base::{App, dray_core, fade, icons::hero, radius, type_};
+use ui_settings_rows::{Section, card};
 
 use crate::open_out;
-use crate::rows::{body, card, section};
+use crate::rows::body;
 
 /// `www`, as React asks: the apex answers with a redirect.
 const FEED: &str = "https://www.drayhq.com/changelog.json";
@@ -185,7 +186,7 @@ fn release(look: &Look, my: &Changelog, r: &Release) -> El {
             .child(col().w_full().gap(12.0).role("list").children(items))
     });
     let all = col().w_full().padding(16.0).gap(20.0).children(kinds);
-    section(title, None, card(look, [all]))
+    Section::new(title).child(card(look, [all])).build(look)
 }
 
 /// `leading-relaxed` on the interface's 13px.
