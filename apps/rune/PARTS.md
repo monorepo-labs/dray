@@ -281,7 +281,7 @@ Files: `components/OpenInButton.tsx` `hooks/useOpenApps.ts` `lib/openWith.ts`
 
 `crates/term` · needs `theme` · [cases](port/terminal.md) · 128 lines
 
-The terminal itself, as xterm.js draws and types it. **Done.** `Engine` is one terminal: `write` its output, `fit` and `view` it, give it `key`s, and hear what is typed and which links are pressed through `Said`. `app/src/emulator.rs` hands it to `terminal`, whose pane holds it. Emulation is OpenCode's `terminal` crate (libghostty-vt); see *Libraries* for its build.
+The terminal itself, as xterm.js draws and types it. **Done.** `Engine` is one terminal: `write` its output, `fit` and `view` it, give it `key`s, and hear what is typed and which links are pressed through `Said`. `app/src/emulator.rs` hands it to `terminal`, whose pane holds it. Emulation is OpenCode's `terminal` crate (libghostty-vt); see *Libraries* for its build. Left: questions in a replayed scrollback are answered into the live shell, as React's are, and Ghostty answers more of them (mark the first write after `reset` a replay and drop its replies); it answers `CSI ? u` though keys are never sent the kitty way; a theme report (mode 2031) waits for the next output; `parts/terminal`'s own `ansi`, `selection` and `cursor` colours are unused, `theme.rs` holding them; Ghostty's notice, and what it links in; not tried on a Mac, Windows or a real input method. `App.listener` is the window's one modifiers hook: extend `hearing()`, never add a second.
 
 Files: `lib/terminalEngine.ts`
 
