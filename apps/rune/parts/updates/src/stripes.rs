@@ -68,10 +68,11 @@ impl Strings {
                 off: vec![0.0; n],
                 speed: vec![0.0; n],
             });
-            for j in 1..n.saturating_sub(1) {
+            // Both ends are held.
+            for (j, speed) in wave.speed.iter_mut().enumerate().take(n.saturating_sub(1)).skip(1) {
                 let g = (-(j as f32 * GAP - at).powi(2) / 1152.0).exp();
                 if g > 0.01 {
-                    wave.speed[j] += force * g;
+                    *speed += force * g;
                 }
             }
             crossed = true;
