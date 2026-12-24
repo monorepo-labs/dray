@@ -16,9 +16,10 @@ use std::time::Duration;
 
 use rune::{El, Tx};
 use ui_base::dray_core::events::AgentEventPayload as P;
+use ui_base::servers::LOCAL;
 use ui_base::store::time::now_millis;
 use ui_base::{App, Part, Place, Value};
-use ui_prs::Watch;
+use ui_prs::{MergeVerdict, Watch, merge_verdict};
 
 use crate::card::{Card, Facts, facts};
 
@@ -51,7 +52,7 @@ pub fn pose(app: &mut App, id: &str, pose: Pose) {
     }
     let key = visit(app, id);
     let events = app.store.chats.values().flat_map(|chat| &chat.events);
-    let card = events.filter(|e| e.id == id).find_map(|e| Card::read(e));
+    let card = events.filter(|e| e.id == id).find_map(|e| Card::read(e, LOCAL));
     let state = app.part_mut::<State>();
     let fix = |how| {
         let card = card.expect("a merge card");
@@ -131,7 +132,10 @@ impl Part for BotCards {
             return None;
         };
         match &event.payload {
-            P::MergeCard { .. } => Card::read(event).map(|card| merge_card::draw(app, session, card)),
+            P::MergeCard { .. } => {
+                let server = app.wire().server_of_session(session);
+                Card::read(event, &server).map(|card| merge_card::draw(app, session, card))
+            }
             P::IssueCard {
                 repo,
                 tracker_name,
@@ -164,6 +168,7 @@ impl Part for BotCards {
     fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
         match name {
             "agent_event" if payload["payload"]["type"] == "merge_card" => watch(app),
+            "servers_changed" => watch(app),
             "session_status" | "session_created" | "session_changed" | "session_deleted" => {
                 watch(app);
                 auto_card::run(app);
@@ -194,6 +199,13 @@ fn watch(app: &mut App) {
         listed: Vec::new(),
     };
     ui_prs::watch_as(app, "bot-cards", watch);
+    let ready = |card: &&Card| {
+        let pr = ui_prs::pr_numbered(app, &card.repo, card.number).flatten();
+        pr.is_some_and(|pr| merge_verdict(pr) == MergeVerdict::Ready)
+    };
+    let cards = state(app).shown.values().map(|s| &s.card).filter(ready);
+    let merges = cards.filter_map(|card| merge_control::via(app, card)).collect();
+    ui_prs::watch_merges_as(app, "bot-cards", merges);
 }
 
 /// Pull requests were read, or one was merged from here.
