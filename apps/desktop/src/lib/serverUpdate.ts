@@ -7,9 +7,8 @@ import type { ServerInfo } from "@/types/events";
 /// welcome says its release, so the app can ask for an update before the
 /// reader meets `unknown command`.
 export const SINCE = {
-  /// Agent sign-ins run on the server, and moving a bot between servers.
+  /// Agent sign-ins run on the server.
   signIn: "0.23.0",
-  moveBot: "0.23.0",
   /// Boat keys, sign-ins and bases; and a project's bot tasks on a machine (#1861).
   boat: "0.24.0",
   botTasks: "0.24.0",

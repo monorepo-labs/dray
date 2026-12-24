@@ -193,6 +193,10 @@ pub async fn init(
 
 /// Starts the agent's own command in `dir`.
 pub async fn spawn(agent: &AcpAgent, dir: &str, dray_id: &str) -> Result<(Child, RpcClient, ChildStdout)> {
+    start(command(agent, dir, dray_id).await?, agent).await
+}
+
+async fn command(agent: &AcpAgent, dir: &str, dray_id: &str) -> Result<Command> {
     let bin = super::resolve(&agent.command)
         .await
         .with_context(|| format!("couldn't find {} on this machine", agent.command))?;
@@ -200,7 +204,7 @@ pub async fn spawn(agent: &AcpAgent, dir: &str, dray_id: &str) -> Result<(Child,
     if let Some(endpoint) = crate::orchestration::child_endpoint() {
         command.env("DRAY_ENDPOINT", endpoint);
     }
-    let mut child = command
+    command
         .args(&agent.args)
         .envs(&agent.env)
         .current_dir(dir)
@@ -209,9 +213,12 @@ pub async fn spawn(agent: &AcpAgent, dir: &str, dray_id: &str) -> Result<(Child,
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .with_context(|| format!("couldn't start {}", agent.label))?;
+        .kill_on_drop(true);
+    Ok(command)
+}
+
+async fn start(mut command: Command, agent: &AcpAgent) -> Result<(Child, RpcClient, ChildStdout)> {
+    let mut child = command.spawn().with_context(|| format!("couldn't start {}", agent.label))?;
 
     let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let (Some(stdin), Some(stdout), Some(stderr)) = pipes else {
@@ -715,7 +722,9 @@ pub async fn probe_commands(agent_id: &str, cwd: &str) -> Result<Vec<Value>> {
 /// commands it published, closing the session where it can.
 async fn throwaway(agent_id: &str, dir: &str, cwd: Option<&str>) -> Result<(Offered, Vec<Value>)> {
     let agent = super::find(agent_id).await?;
-    let (mut child, client, stdout) = spawn(&agent, dir, "probe").await?;
+    let mut command = command(&agent, dir, "probe").await?;
+    crate::keyring::keep_quiet(&mut command).await;
+    let (mut child, client, stdout) = start(command, &agent).await?;
     let published: Arc<std::sync::Mutex<Option<Vec<Value>>>> = Default::default();
     let landed = Arc::new(tokio::sync::Notify::new());
     let reader = tokio::spawn({
