@@ -16,7 +16,7 @@ import { CLOUD_BOT, CloudError, cloudIo, githubSlug, isCloud, onCloud, placeTask
 import { boatTarget, onBoat, sandboxIo, sandboxLabel, useBoatPicks, useSandboxAccounts, useSandboxSizes } from "@/lib/byoBoat";
 import { keepCloudTranscript, keptCloudTranscript } from "@/lib/cloudTranscripts";
 import { readDraft, writeDraft } from "@/hooks/useDraft";
-import { useState, useEffect, useMemo, useRef, useCallback, useSyncExternalStore } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback, useReducer, useSyncExternalStore } from "react";
 import { restoreAttachments } from "@/hooks/useAttachments";
 import { appendStreamingText, peekStreamingBlock, retireStreamingBlock, startStreamingBlock, type StreamingBlock } from "@/hooks/useStreamingBlock";
 import { useComposerPrefs, type EffortByModel } from "@/hooks/useComposerPrefs";
@@ -35,7 +35,7 @@ import {
 } from "@/hooks/useNotices";
 import { hiddenChildren, leftToParent } from "@/lib/crew";
 import { repoChanged } from "@/lib/prSync";
-import { dropHeld, dropStaleEarly, heldFor, holdEarlyEvent, isAsk } from "@/lib/earlyEvents";
+import { dropHeld, dropStaleEarly, expectTranscript, heldFor, holdEarlyEvent, isAsk, stopExpecting, worthHolding } from "@/lib/earlyEvents";
 import { answerCard, answerHeld, onHeldClose } from "@/lib/heldAnswers";
 import { botServerOf, flushHeld, heldFlagFor, holdFlags, noteFlagWrite, onLanded, overlayHeld, settleAfterSend, unholdFlags, useHeldFlags } from "@/lib/heldFlags";
 import { fastFor, fastNotice } from "@/lib/fastMode";
@@ -445,7 +445,20 @@ export function useSessions() {
     // actually rendering. Not derived from the event list: `model_request_started`
     // and the thinking deltas that drive it are transient and unpersisted, so
     // this is the only place the state lives.
-    const [workingBySession, setWorkingBySession] = useState<Record<string, Working | null>>({});
+    //
+    // A ref, drawn again only for a session on screen: it moves several times a
+    // step for every running agent, and as state each move rendered all of `App`
+    // for a chat nobody had open.
+    const workingRef = useRef<Record<string, Working | null>>({});
+    const [, drawWorking] = useReducer((n: number) => n + 1, 0);
+    const setWorking = useCallback((sessionId: string, next: (cur: Working | null) => Working | null) => {
+      const cur = workingRef.current[sessionId] ?? null;
+      const now = next(cur);
+      if (now === cur || (now && cur && now.tokens === cur.tokens)) return;
+      if (now) workingRef.current[sessionId] = now;
+      else delete workingRef.current[sessionId];
+      if (sessionId === selectionRequestRef.current || onScreen(sessionId)) drawWorking();
+    }, []);
     // The background tasks each live child holds, as the CLI last published
     // them. Live state, not read off the log: a task outlives the turn that
     // spawned it, so `busy` can no longer say whether the log's last set is
@@ -962,6 +975,8 @@ const dropProvisional = (sessionId: string, id: string) =>
 // so the merged log starts wherever the earlier of the two did — or at the top,
 // where either one already reached it.
 const upsertSession = (snapshot: SessionSnapshot) => {
+  // Until this commits, the listener cannot see the session it is for.
+  expectTranscript(snapshot.sessionId);
   evictedRef.current.delete(snapshot.sessionId);
   setSessions((prev) =>
     prev.some((s) => s.sessionId === snapshot.sessionId)
@@ -1000,6 +1015,7 @@ const upsertSession = (snapshot: SessionSnapshot) => {
 useEffect(() => {
   const held = new Map<string, AgentEvent[]>();
   for (const s of sessions) {
+    stopExpecting(s.sessionId);
     const events = heldFor(s.sessionId);
     if (events.length) held.set(s.sessionId, events);
   }
@@ -1248,7 +1264,7 @@ const handleSendMsg = async (
   // Optimistic for the same reason, and it covers a window the CLI cannot: a
   // new session has to spawn a process before it can announce anything, so the
   // first `model_request_started` is a cold start away.
-  setWorkingBySession((prev) => ({ ...prev, [sessionId]: { tokens: 0 } }));
+  setWorking(sessionId, () => ({ tokens: 0 }));
 
   // A row for the session before the backend has answered for it, and this one
   // is not a nicety like the two above. A new session reaches `sessions` only
@@ -1345,7 +1361,7 @@ const handleSendMsg = async (
   const release = () => {
     if (serverStatusOf(sessionId) === "in_progress") return;
     setStatusBySession((prev) => withEntry(prev, sessionId, "idle"));
-    setWorkingBySession((prev) => ({ ...prev, [sessionId]: null }));
+    setWorking(sessionId, () => null);
   };
 
   try {
@@ -1547,6 +1563,7 @@ const handleSendMsg = async (
       hasTask = false;
       setSessions((prev) => prev.filter((s) => s.sessionId !== sessionId));
       dropHeld(sessionId);
+      stopExpecting(sessionId);
       if (selectionRequestRef.current === sessionId) {
         setSelectedSessionId(null);
       }
@@ -2380,6 +2397,7 @@ const forkSession = async (sessionId: string, worktree: boolean) => {
   const forkId = crypto.randomUUID();
 
   let snapshot: SessionSnapshot;
+  expectTranscript(forkId);
   try {
     snapshot = await invoke<SessionSnapshot>("fork_session", {
       sessionId,
@@ -2387,6 +2405,7 @@ const forkSession = async (sessionId: string, worktree: boolean) => {
       worktree,
     });
   } catch (e) {
+    stopExpecting(forkId);
     fail(e);
     return;
   }
@@ -2440,7 +2459,7 @@ const deleteSession = async (sessionId: string): Promise<boolean> => {
     // was dropped above. The index has it: the live reading goes, so the row
     // falls back on the entry read here.
     setStatusBySession(({ [sessionId]: _, ...rest }) => rest);
-    setWorkingBySession(({ [sessionId]: _, ...rest }) => rest);
+    setWorking(sessionId, () => null);
     invoke<SessionIndexItem | null>("session_index_item", { sessionId })
       .then((item) => item && applyIndexItem(item))
       .catch((err) => console.error("could not reread", sessionId, err));
@@ -2478,7 +2497,7 @@ const forgetDeleted = (sessionId: string) => {
   setSessions((prev) => prev.filter((s) => s.sessionId !== sessionId));
   retireStreamingBlock(sessionId);
   setStatusBySession(({ [sessionId]: _, ...rest }) => rest);
-  setWorkingBySession(({ [sessionId]: _, ...rest }) => rest);
+  setWorking(sessionId, () => null);
   setTasksBySession(({ [sessionId]: _, ...rest }) => rest);
   setServingBySession(({ [sessionId]: _, ...rest }) => rest);
   setQueuedBySession(({ [sessionId]: _, ...rest }) => rest);
@@ -2853,7 +2872,9 @@ useEffect(() => {
           const { to } = agentEvent.payload;
           const { sessionId } = agentEvent;
           const moved = <T extends { harness: Harness }>(s: T): T => (s.harness !== to ? { ...s, harness: to } : s);
-          setSessions((prev) => prev.map((s) => (s.sessionId === sessionId ? moved(s) : s)));
+          if (sessionsRef.current.some((s) => s.sessionId === sessionId)) {
+            setSessions((prev) => prev.map((s) => (s.sessionId === sessionId ? moved(s) : s)));
+          }
           setSessionIndexItems((prev) => patchRow(prev, sessionId, moved));
         }
 
@@ -2880,11 +2901,16 @@ useEffect(() => {
             // A new array and a transcript rebuilt for each of the several a
             // second a thinking model reports, for a counter no row draws: the
             // indicator reads it below.
-            if (agentEvent.payload.type !== "usage_update") setSessions((prev) => {
+            //
+            // Nor for a chat nobody has loaded: its log has the event for
+            // whoever opens it, and a queued update renders `App` even where it
+            // changes nothing.
+            const loaded = sessionsRef.current.some((s) => s.sessionId === agentEvent.sessionId);
+            if (agentEvent.payload.type !== "usage_update" && (loaded || worthHolding(agentEvent))) setSessions((prev) => {
             // Held rather than dropped where the session is not here yet. See
             // `earlyEvents`: its child streams before its row exists.
             if (!prev.some((s) => s.sessionId === agentEvent.sessionId)) {
-                holdEarlyEvent(agentEvent);
+                if (worthHolding(agentEvent)) holdEarlyEvent(agentEvent);
                 return prev;
             }
 
@@ -2930,10 +2956,7 @@ useEffect(() => {
             // start of every blank stretch, which is what the old "nothing has
             // rendered yet" rule could only approximate.
             if (agentEvent.payload.type === "model_request_started") {
-              setWorkingBySession((prev) => ({
-                ...prev,
-                [agentEvent.sessionId]: { tokens: 0 },
-              }));
+              setWorking(agentEvent.sessionId, () => ({ tokens: 0 }));
             }
 
             // A prompt going out is the other start of a blank stretch, and
@@ -2949,10 +2972,7 @@ useEffect(() => {
             // the right side to err on: a send that fails releases the turn,
             // and a status off `in_progress` clears the wait below.
             if (agentEvent.payload.type === "user_message") {
-              setWorkingBySession((prev) => ({
-                ...prev,
-                [agentEvent.sessionId]: { tokens: 0 },
-              }));
+              setWorking(agentEvent.sessionId, () => ({ tokens: 0 }));
             }
 
             // Any message brings a set-aside session back — a relayed one too,
@@ -2978,20 +2998,13 @@ useEffect(() => {
             if (agentEvent.payload.type === "usage_update") {
               const { reasoningTokens } = agentEvent.payload;
               if (reasoningTokens !== null) {
-                setWorkingBySession((prev) => {
-                  const cur = prev[agentEvent.sessionId];
-                  if (!cur) return prev;
-                  return {
-                    ...prev,
-                    [agentEvent.sessionId]: { ...cur, tokens: reasoningTokens },
-                  };
-                });
+                setWorking(agentEvent.sessionId, (cur) => cur && { ...cur, tokens: reasoningTokens });
               }
             }
 
             // The turn is over whether or not a block ever opened.
             if (agentEvent.payload.type === "turn_completed") {
-              setWorkingBySession((prev) => ({ ...prev, [agentEvent.sessionId]: null }));
+              setWorking(agentEvent.sessionId, () => null);
             }
 
             // The CLI moved the session to another model for good — a refusal's
@@ -3150,11 +3163,7 @@ useEffect(() => {
                 // closed by `turn_completed` or by status leaving
                 // `in_progress`, which is what a stop comes back as.
                 if (agentEvent.harness !== "fx") {
-                  setWorkingBySession((prev) =>
-                    payload.blockType.type === "thinking"
-                      ? { ...prev, [sessionId]: { tokens: 0 } }
-                      : { ...prev, [sessionId]: null },
-                  );
+                  setWorking(sessionId, () => (payload.blockType.type === "thinking" ? { tokens: 0 } : null));
                 }
 
                 // The block announces its kind up front — this is the only
@@ -3656,6 +3665,8 @@ const loadTail = (sessionId: string, touch = true, hover = false): Promise<boole
   const kept = isCloud(server) && !serverConnected(server) ? keptCloudTranscript(server, sessionId) : null;
   const abort = new AbortController();
   const entry: TailRead = { read: Promise.resolve(false), abort, hovers: hover ? 1 : 0, kept: !hover, started: Date.now() };
+  expectTranscript(sessionId);
+  let landed = false;
   entry.read = Promise.resolve(kept)
     .then(
       (copy) =>
@@ -3682,10 +3693,13 @@ const loadTail = (sessionId: string, touch = true, hover = false): Promise<boole
       if (touch) lastViewedRef.current.set(sessionId, Date.now());
       upsertSession(retitled(snapshot, title, heardTitles.get(sessionId)));
       evictSessionsRef.current();
+      landed = true;
       return true;
     })
     .finally(() => {
-      if (tailReads.current.get(sessionId) === entry) tailReads.current.delete(sessionId);
+      if (tailReads.current.get(sessionId) !== entry) return;
+      tailReads.current.delete(sessionId);
+      if (!landed) stopExpecting(sessionId);
     });
   tailReads.current.set(sessionId, entry);
   return entry.read;
@@ -3695,7 +3709,10 @@ const loadTail = (sessionId: string, touch = true, hover = false): Promise<boole
 /// hover landing before the rejection settles starts afresh rather than
 /// joining a read that is already gone.
 const dropTailRead = (sessionId: string, entry: TailRead) => {
-  if (tailReads.current.get(sessionId) === entry) tailReads.current.delete(sessionId);
+  if (tailReads.current.get(sessionId) === entry) {
+    tailReads.current.delete(sessionId);
+    stopExpecting(sessionId);
+  }
   entry.abort.abort();
 };
 
@@ -3854,8 +3871,8 @@ const LOADED_CAP = 8;
 /// Drops idle transcripts from memory. Every transcript opened since launch
 /// stayed resident before this — hundreds of megabytes by the end of a day.
 /// The log on disk is complete, so an evicted session reloads through the
-/// ordinary select path; anything its child emits meanwhile is held by
-/// `earlyEvents` and merged on that reload. `force` names a session just
+/// ordinary select path, which reads what its child logged meanwhile too.
+/// `force` names a session just
 /// archived or settled, which skips the clock but not the safety checks;
 /// `status` beside it is the status that write just queued, since the ref
 /// still reads the old one until React commits.
@@ -3871,15 +3888,17 @@ const evictSessions = (force?: { sessionId: string; status?: SessionStatus }) =>
   if (force) forgetTranscript(force.sessionId);
   const now = Date.now();
   const viewed = (id: string) => lastViewedRef.current.get(id) ?? 0;
-  // Never the session on screen, one mid-turn (its live events would land in
-  // the early-event hold), or one holding a card only its child can redraw.
-  const held = (s: SessionSnapshot) => {
+  // Never the session on screen, one whose prompt is still on its way, or one
+  // holding a card only its child can redraw. One mid-turn goes on the idle
+  // clock alone: a task that ran for hours after one look kept growing here.
+  const held = (s: SessionSnapshot, midTurn = true) => {
     const forced = s.sessionId === force?.sessionId;
     const status = forced && force.status ? force.status : statusOf(s.sessionId);
     return (
       onScreen(s.sessionId)
       || s.sessionId === selectionRequestRef.current
-      || status === "in_progress"
+      || (midTurn && status === "in_progress")
+      || s.events.some(isProvisional)
       || (asksBySessionRef.current[s.sessionId]?.length ?? 0) > 0
       || (secretAsksRef.current[s.sessionId]?.length ?? 0) > 0
     );
@@ -3887,7 +3906,7 @@ const evictSessions = (force?: { sessionId: string; status?: SessionStatus }) =>
   setSessions((prev) => {
     const neighbour = (s: SessionSnapshot) => neighboursRef.current.has(s.sessionId);
     let kept = prev.filter((s) => {
-      if (held(s)) return true;
+      if (held(s, s.sessionId === force?.sessionId)) return true;
       if (s.sessionId === force?.sessionId) return false;
       // Never viewed since load counts as idle.
       return neighbour(s) || now - viewed(s.sessionId) < IDLE_EVICT_MS;
@@ -4200,7 +4219,7 @@ useEffect(() => {
     // the one signal that covers every one of those exits, so the wait is
     // cleared from here rather than from each of them.
     if (status !== "in_progress") {
-      setWorkingBySession((prev) => ({ ...prev, [sessionId]: null }));
+      setWorking(sessionId, () => null);
       // A request can only be answered by the child that asked, so one still
       // open when the turn ends is stranded rather than pending — see the
       // stranded-request note in CLAUDE.md. Dropping it here is what stops the
@@ -4506,7 +4525,7 @@ const paneState = (sessionId: string): PaneState => {
   return {
     session,
     busy: paneBusy,
-    working: paneBusy ? workingBySession[sessionId] ?? null : null,
+    working: paneBusy ? workingRef.current[sessionId] ?? null : null,
     backgroundTaskCount: tasksBySession[sessionId]?.length ?? 0,
     liveTaskIds: liveTaskIdsBySession[sessionId] ?? NO_TASKS,
     compacting: compactingOf(session, paneBusy),
