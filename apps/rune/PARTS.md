@@ -399,7 +399,12 @@ Files: `components/composer/AcpSignInNotice.tsx` `components/composer/AgentMissi
 
 `parts/tabs` · needs `kit-controls` `icons` · [cases](port/tabs.md) · 1,972 lines
 
-The titlebar row: a task's views, subagent and bot-task tabs, breadcrumbs, ⌘W.
+The titlebar row: a task's views, subagent and bot-task tabs, breadcrumbs, ⌘W. **Done**, bar what others bring:
+
+- A part with tabs of its own (`browser`, `files`, `term`, `runs`) answers `Part::tabs` and `Part::tab` ([tab.rs](crates/base/src/tab.rs)); order, closing, ⌘⇧T, renames, drags and menus are already here. `splits` adds group tabs.
+- `files` and `changes` answer `Place::Picked` and draw `Place::PickTarget` over their left column.
+- `shell` rounds the sheet by `app.sheet_corner()` and answers `Place::Branch`.
+- `machines` fills `Rows.machines`. Until then the menus name this computer alone.
 
 Files: `components/layout/ViewTabs.tsx` `lib/taskTabs.ts` `lib/tabOrder.ts`
 

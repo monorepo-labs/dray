@@ -1,0 +1,497 @@
+//! The row as a reader works it: picks, closes, reopens, a bot's tasks and picks.
+
+#[path = "../fixtures/holder.rs"]
+mod holder;
+
+use holder::{Holder, Kept};
+use rune::{Key, KeyEvent, Mods, Tx};
+use ui_base::kit::At;
+use ui_base::{Action, App, Page, PanelTab, Part, TerminalPlace, Turn, View, fixture, json};
+
+use crate::row::{Row, Rows, items, own_view, project_title, row, rows, turns};
+use crate::tasks::PickKind;
+use crate::{Tabs, acts, keys, new_task, rename, strip};
+
+fn on(session: &str) -> App {
+    let mut app = App::with_parts(&[&Tabs, &Holder]);
+    fixture::world(&mut app);
+    app.nav.page = Page::Task;
+    app.nav.session = Some(session.into());
+    app
+}
+
+/// Chat, Diff, two pages, a file and a terminal, on Chat.
+fn mixed() -> App {
+    let mut app = on("idle");
+    app.part_mut::<Kept>().fill("idle");
+    rows(&app).remember("idle", |m| m.changes = true);
+    drawn(&app);
+    app
+}
+
+fn bot() -> App {
+    let mut app = on("bot-chat");
+    app.store.land_sessions(holder::bot_sessions());
+    app
+}
+
+fn shown(app: &App) -> Row {
+    row(app).expect("a session is on screen")
+}
+
+fn drawn(app: &App) -> Vec<String> {
+    items(app, &shown(app)).into_iter().map(|i| i.key).collect()
+}
+
+fn lit(app: &App) -> Option<String> {
+    items(app, &shown(app)).into_iter().find(|i| i.active).map(|i| i.key)
+}
+
+fn tx() -> Tx {
+    Tx::default()
+}
+
+fn press(app: &mut App, key: &str) {
+    acts::press(app, key, &mut tx());
+}
+
+fn close(app: &mut App, key: &str) {
+    acts::close(app, key, &mut tx());
+}
+
+fn chord(app: &mut App, c: char, shift: bool) -> bool {
+    let key = KeyEvent {
+        key: Key::Command(c),
+        mods: Mods {
+            cmd: true,
+            shift,
+            ..Mods::default()
+        },
+    };
+    keys::key(&key, app, &mut tx())
+}
+
+#[test]
+fn a_fresh_row_is_the_chat_alone() {
+    let app = on("idle");
+    assert_eq!(drawn(&app), ["chat"]);
+    assert_eq!(lit(&app).as_deref(), Some("chat"));
+}
+
+#[test]
+fn a_view_reached_some_other_way_gets_its_tab_and_keeps_it() {
+    let mut app = on("idle");
+    app.act(Action::Show(View::Changes), &mut tx());
+    assert_eq!(drawn(&app), ["chat", "changes"]);
+    app.act(Action::Show(View::Chat), &mut tx());
+    assert_eq!(drawn(&app), ["chat", "changes"]);
+}
+
+#[test]
+fn an_open_file_takes_the_files_tabs_place_and_the_last_gives_it_back() {
+    let mut app = on("idle");
+    acts::add_view(&mut app, PickKind::Files, &mut tx());
+    assert_eq!(drawn(&app), ["chat", "files"]);
+    app.part_mut::<Kept>().add("idle", View::Files, "file:/a", "a");
+    assert_eq!(drawn(&app), ["chat", "file:/a"]);
+    close(&mut app, "file:/a");
+    assert_eq!(drawn(&app), ["chat", "files"]);
+    assert_eq!(lit(&app).as_deref(), Some("files"));
+}
+
+#[test]
+fn closing_the_lit_tab_moves_to_its_left_then_its_right() {
+    let mut app = mixed();
+    let order = drawn(&app);
+    press(&mut app, "blank:0");
+    close(&mut app, "blank:0");
+    let left = &order[order.iter().position(|k| k == "blank:0").unwrap() - 1];
+    assert_eq!(lit(&app).as_ref(), Some(left));
+    // With nothing to its left, the one on its right.
+    rows(&app).remember("idle", |m| m.order.rotate_left(1));
+    assert_eq!(drawn(&app)[0], "changes");
+    press(&mut app, "changes");
+    let right = drawn(&app)[1].clone();
+    close(&mut app, "changes");
+    assert_eq!(lit(&app), Some(right));
+}
+
+#[test]
+fn closing_a_tab_that_is_not_lit_leaves_the_reader_where_they_are() {
+    let mut app = mixed();
+    close(&mut app, "terminal:1");
+    assert_eq!(lit(&app).as_deref(), Some("chat"));
+    assert!(!drawn(&app).contains(&"terminal:1".into()));
+}
+
+#[test]
+fn reopening_puts_a_tab_back_in_its_slot_unlit() {
+    let mut app = mixed();
+    let order = drawn(&app);
+    close(&mut app, "page:1");
+    close(&mut app, "changes");
+    acts::reopen(&mut app, &mut tx());
+    acts::reopen(&mut app, &mut tx());
+    // A page comes back parked in a blank.
+    let back: Vec<_> = order
+        .iter()
+        .map(|k| if k == "page:1" { "blank:9".into() } else { k.clone() })
+        .collect();
+    assert_eq!(drawn(&app), back);
+    assert_eq!(lit(&app).as_deref(), Some("chat"));
+    acts::reopen(&mut app, &mut tx());
+    assert_eq!(drawn(&app), back);
+}
+
+#[test]
+fn chords_step_wrap_and_pick_by_position() {
+    let mut app = mixed();
+    let order = drawn(&app);
+    assert!(chord(&mut app, '[', true));
+    assert_eq!(lit(&app).as_ref(), order.last());
+    assert!(chord(&mut app, ']', true));
+    assert_eq!(lit(&app).as_deref(), Some("chat"));
+    assert!(chord(&mut app, '2', false));
+    assert_eq!(lit(&app), Some(order[1].clone()));
+    assert!(chord(&mut app, '9', false));
+    assert_eq!(lit(&app).as_ref(), order.last());
+    // Past the row's end: taken, and nothing moves.
+    assert!(chord(&mut app, '8', false));
+    assert_eq!(lit(&app).as_ref(), order.last());
+}
+
+#[test]
+fn a_shortcut_bound_to_a_digit_keeps_it() {
+    let mut app = mixed();
+    app.prefs.set("ade.shortcuts", json!({ "search": "mod+2" }));
+    assert!(!chord(&mut app, '2', false));
+    assert_eq!(lit(&app).as_deref(), Some("chat"));
+}
+
+#[test]
+fn the_close_chord_is_left_alone_on_chat() {
+    let mut app = mixed();
+    assert!(!chord(&mut app, 'w', false));
+    press(&mut app, "terminal:1");
+    assert!(chord(&mut app, 'w', false));
+    assert!(!drawn(&app).contains(&"terminal:1".into()));
+}
+
+#[test]
+fn a_drag_is_written_once_and_only_among_the_tabs_it_began_with() {
+    let app = mixed();
+    let order = drawn(&app);
+    let spans: Vec<_> = (0..order.len())
+        .map(|i| (i as f32 * 100.0, i as f32 * 100.0 + 98.0))
+        .collect();
+    let mut drag = crate::drag::Drag::new(order.clone(), spans, 0);
+    drag.follow(3.0);
+    assert!(!drag.moved);
+    drag.follow(160.0);
+    assert_eq!(drag.to, 2);
+}
+
+#[test]
+fn a_second_click_renames_and_saves_what_changed() {
+    let mut app = mixed();
+    app.answers(&[("rename_session", json!(null))]);
+    press(&mut app, "chat");
+    assert!(rows(&app).rename.is_none());
+    press(&mut app, "chat");
+    let title = rows(&app)
+        .rename
+        .as_ref()
+        .expect("the second click opens it")
+        .edit
+        .text
+        .clone();
+    assert_eq!(title, app.store.session("idle").unwrap().title);
+    rename::finish(&mut app, true);
+    assert!(rows(&app).rename.is_none());
+}
+
+#[test]
+fn a_double_click_that_picks_the_chat_does_not_rename() {
+    let mut app = mixed();
+    app.nav.view = View::Changes;
+    press(&mut app, "chat");
+    press(&mut app, "chat");
+    assert!(rows(&app).rename.is_none());
+}
+
+#[test]
+fn a_bots_chat_is_not_renamed_here() {
+    let mut app = bot();
+    press(&mut app, "chat");
+    press(&mut app, "chat");
+    assert!(rows(&app).rename.is_none());
+}
+
+#[test]
+fn a_bots_task_opens_as_a_tab_and_keeps_the_bots_row() {
+    let mut app = bot();
+    app.act(
+        Action::OpenTask {
+            id: "task-a".into(),
+            alone: false,
+        },
+        &mut tx(),
+    );
+    assert_eq!(app.nav.session.as_deref(), Some("task-a"));
+    assert_eq!(shown(&app).id, "bot-chat");
+    assert_eq!(lit(&app).as_deref(), Some("task:task-a"));
+    press(&mut app, "chat");
+    assert_eq!(app.nav.session.as_deref(), Some("bot-chat"));
+    assert_eq!(lit(&app).as_deref(), Some("chat"));
+    assert_eq!(drawn(&app), ["chat", "task:task-a"]);
+}
+
+#[test]
+fn a_task_opened_alone_has_a_row_of_its_own() {
+    let mut app = bot();
+    app.act(
+        Action::OpenTask {
+            id: "task-a".into(),
+            alone: true,
+        },
+        &mut tx(),
+    );
+    assert_eq!(
+        shown(&app),
+        Row {
+            id: "task-a".into(),
+            strip: None
+        }
+    );
+}
+
+#[test]
+fn a_settled_task_is_climbed_up_to_its_bot() {
+    let mut app = bot();
+    let settled = ui_base::store::fixture::session_json(
+        "old",
+        "Old work",
+        "2026-01-01T08:00:00Z",
+        json!({
+            "archived": true, "parentSessionId": "bot-chat",
+        }),
+    );
+    app.answers(&[
+        ("session_index_item", settled),
+        ("get_session_by_id", json!(null)),
+        ("mark_session_read", json!(null)),
+    ]);
+    app.act(
+        Action::OpenTask {
+            id: "old".into(),
+            alone: false,
+        },
+        &mut tx(),
+    );
+    assert_eq!(drawn(&app), ["chat", "task:old"]);
+    let titles: Vec<_> = items(&app, &shown(&app)).into_iter().map(|i| i.label).collect();
+    assert_eq!(titles[1], "Old work");
+}
+
+#[test]
+fn a_bots_diff_opens_on_its_newest_task_and_files_on_its_own_folder() {
+    let mut app = bot();
+    acts::add_view(&mut app, PickKind::Changes, &mut tx());
+    acts::add_view(&mut app, PickKind::Files, &mut tx());
+    acts::add_view(&mut app, PickKind::Files, &mut tx());
+    let labels: Vec<_> = items(&app, &shown(&app)).into_iter().map(|i| i.label).collect();
+    assert_eq!(
+        labels,
+        ["Developer", "Port the settings page", "Developer", "Developer"]
+    );
+    assert_eq!(app.nav.view, View::Pick);
+}
+
+#[test]
+fn a_picks_files_are_tabs_of_the_row_and_reopen_only_while_it_shows_them() {
+    let mut app = bot();
+    let key = acts::add_view(&mut app, PickKind::Files, &mut tx()).unwrap();
+    let id = key.strip_prefix("pick:").unwrap().to_string();
+    let store = rows(&app).pick("bot", &id).unwrap().store();
+    app.part_mut::<Kept>().add(&store, View::Files, "file:/a:b", "b");
+    let file = format!("pickfile:{id}:/a:b");
+    assert_eq!(drawn(&app), ["chat".to_string(), file.clone()]);
+    assert_eq!(lit(&app).as_ref(), Some(&file));
+    close(&mut app, &file);
+    assert_eq!(drawn(&app), ["chat".to_string(), key.clone()]);
+    acts::reopen(&mut app, &mut tx());
+    assert_eq!(drawn(&app), ["chat".to_string(), file.clone()]);
+    close(&mut app, &file);
+    crate::tasks::repick(&mut app.part_mut::<Rows>().picks, "bot", &id, "task-a");
+    acts::reopen(&mut app, &mut tx());
+    assert_eq!(drawn(&app), ["chat".to_string(), key]);
+}
+
+#[test]
+fn settling_a_task_closes_its_tab_and_files_and_leaves_its_diff() {
+    let mut app = bot();
+    app.act(
+        Action::OpenTask {
+            id: "task-b".into(),
+            alone: false,
+        },
+        &mut tx(),
+    );
+    press(&mut app, "chat");
+    acts::add_view(&mut app, PickKind::Changes, &mut tx());
+    let files = acts::add_view(&mut app, PickKind::Files, &mut tx()).unwrap();
+    crate::tasks::repick(
+        &mut app.part_mut::<Rows>().picks,
+        "bot",
+        files.trim_start_matches("pick:"),
+        "task-b",
+    );
+    Tabs.event(
+        "session_changed",
+        &json!({ "sessionId": "task-b", "archived": true }),
+        &mut app,
+        &mut tx(),
+    );
+    assert_eq!(drawn(&app).len(), 2);
+    assert_eq!(items(&app, &shown(&app))[1].label, "Port the settings page");
+    Tabs.event(
+        "session_deleted",
+        &json!({ "sessionId": "task-b" }),
+        &mut app,
+        &mut tx(),
+    );
+    assert_eq!(drawn(&app), ["chat"]);
+    // The pick it was on has closed, so the row is back on Chat.
+    assert_eq!(own_view(&app, &shown(&app)), Some(View::Chat));
+}
+
+#[test]
+fn a_subagent_opens_as_a_tab_in_its_own_sessions_row() {
+    let mut app = on("idle");
+    let run = Action::OpenRun {
+        session: "idle".into(),
+        run: "t1".into(),
+        title: "Find the caller".into(),
+    };
+    app.act(run.clone(), &mut tx());
+    assert_eq!(lit(&app).as_deref(), Some("subagent:t1"));
+    close(&mut app, "subagent:t1");
+    assert_eq!(lit(&app).as_deref(), Some("chat"));
+    acts::reopen(&mut app, &mut tx());
+    assert_eq!(drawn(&app), ["chat", "subagent:t1"]);
+    assert_eq!(lit(&app).as_deref(), Some("chat"));
+}
+
+#[test]
+fn the_new_tab_page_becomes_a_view_in_its_own_slot() {
+    let mut app = on("idle");
+    acts::new_page(&mut app, &mut tx());
+    app.part_mut::<Kept>()
+        .add("idle", View::Terminal, "terminal:1", "Terminal");
+    assert_eq!(drawn(&app), ["chat", "blank:7", "terminal:1"]);
+    app.act(Action::Turn(Turn::Diff), &mut tx());
+    assert_eq!(drawn(&app), ["chat", "changes", "terminal:1"]);
+    assert_eq!(lit(&app).as_deref(), Some("changes"));
+    // One the row already holds is lit instead of doubled.
+    acts::new_page(&mut app, &mut tx());
+    app.act(Action::Turn(Turn::Diff), &mut tx());
+    assert_eq!(drawn(&app), ["chat", "changes", "terminal:1"]);
+    acts::new_page(&mut app, &mut tx());
+    let own = TerminalPlace::Own { server: "local".into() };
+    app.act(Action::Turn(Turn::Terminal(own)), &mut tx());
+    assert_eq!(drawn(&app), ["chat", "changes", "terminal:1", "terminal:n1"]);
+}
+
+#[test]
+fn a_bot_with_no_task_offers_no_diff() {
+    let mut app = bot();
+    assert_eq!(turns(&app).unwrap()[0], Turn::Diff);
+    app.store.land_sessions(json!([holder::bot_sessions()[0]]));
+    assert_eq!(turns(&app).unwrap()[0], Turn::Files);
+    assert_eq!(acts::add_view(&mut app, PickKind::Changes, &mut tx()), None);
+}
+
+#[test]
+fn leaving_chat_shuts_the_panel_and_coming_back_opens_it_where_it_was() {
+    let mut app = mixed();
+    app.nav.panel = Some(PanelTab::Pull);
+    let settle = |app: &mut App| acts::settle(app, &mut tx());
+    settle(&mut app);
+    press(&mut app, "changes");
+    settle(&mut app);
+    assert_eq!(app.nav.panel, None);
+    press(&mut app, "chat");
+    settle(&mut app);
+    assert_eq!(app.nav.panel, Some(PanelTab::Pull));
+    // Moved by hand beside the page, it is the reader's.
+    press(&mut app, "changes");
+    settle(&mut app);
+    app.act(Action::Panel(None), &mut tx());
+    press(&mut app, "chat");
+    settle(&mut app);
+    assert_eq!(app.nav.panel, None);
+}
+
+#[test]
+fn a_browser_left_with_nothing_lit_moves_to_the_tab_beside_it() {
+    let mut app = on("idle");
+    app.part_mut::<Kept>().add("idle", View::Browser, "page:1", "One");
+    drawn(&app);
+    acts::add_view(&mut app, PickKind::Changes, &mut tx());
+    press(&mut app, "page:1");
+    assert_eq!(drawn(&app), ["chat", "page:1", "changes"]);
+    assert_eq!(lit(&app).as_deref(), Some("page:1"));
+    // Shut by the agent, not through the row.
+    let kept = app.part_mut::<Kept>();
+    kept.rows.get_mut("idle").unwrap().clear();
+    kept.lit.clear();
+    acts::settle(&mut app, &mut tx());
+    assert_eq!(lit(&app).as_deref(), Some("chat"));
+}
+
+#[test]
+fn the_new_task_row_closes_its_own_tabs_back_to_the_page() {
+    let mut app = on("idle");
+    app.nav.page = Page::NewTask;
+    assert!(!chord(&mut app, 'w', false));
+    assert!(chord(&mut app, 't', false));
+    let lit = |app: &App| new_task::items(app).into_iter().find(|i| i.active).map(|i| i.key);
+    assert_eq!(lit(&app).as_deref(), Some("blank:7"));
+    assert!(chord(&mut app, 'w', false));
+    assert_eq!(new_task::items(&app).len(), 1);
+}
+
+#[test]
+fn the_sheet_squares_its_corner_under_a_lit_first_tab() {
+    let mut app = mixed();
+    assert_eq!(strip::sheet_corner(&app), Some(0.0));
+    press(&mut app, "changes");
+    assert_eq!(strip::sheet_corner(&app), None);
+    press(&mut app, "chat");
+    app.prefs.set("ade.sidebarCollapsed", true);
+    assert_eq!(strip::sheet_corner(&app), None);
+}
+
+#[test]
+fn only_a_page_has_a_right_click_menu() {
+    let mut app = mixed();
+    acts::open_tab_menu(&mut app, "terminal:1", (1.0, 2.0));
+    assert!(app.menu.is_none());
+    acts::open_tab_menu(&mut app, "page:1", (1.0, 2.0));
+    assert_eq!(app.menu.as_ref().map(|m| m.at.clone()), Some(At::Point(1.0, 2.0)));
+}
+
+/// `scratch.ts`'s rule for a task with no project.
+#[test]
+fn a_scratch_folder_reads_as_no_project() {
+    assert_eq!(project_title("/home/ada/dray/"), "dray");
+    assert_eq!(
+        project_title("/home/ada/.dray/scratch/2026-01-01-fix-it-0a1b2c"),
+        "No project"
+    );
+    assert_eq!(
+        project_title("/home/ada/scratch/2026-01-01-fix-it-0a1b2z"),
+        "2026-01-01-fix-it-0a1b2z"
+    );
+    assert_eq!(project_title("C:\\code\\dray"), "dray");
+}
