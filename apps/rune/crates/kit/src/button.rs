@@ -51,6 +51,7 @@ pub struct Button {
     label: Option<String>,
     name: Option<String>,
     icon: Option<&'static Icon>,
+    spinning: bool,
     trailing: Option<El>,
     variant: Variant,
     size: Size,
@@ -61,6 +62,7 @@ pub struct Button {
     icon_ink: Option<Color>,
     disabled: bool,
     open: Option<bool>,
+    shadow: Option<&'static [rune::Shadow]>,
     leading: Option<El>,
     busy: bool,
 }
@@ -72,6 +74,7 @@ impl Button {
             label: None,
             name: None,
             icon: None,
+            spinning: false,
             trailing: None,
             variant: Variant::Default,
             size: Size::Default,
@@ -82,6 +85,7 @@ impl Button {
             icon_ink: None,
             disabled: false,
             open: None,
+            shadow: None,
             leading: None,
             busy: false,
         }
@@ -111,6 +115,12 @@ impl Button {
     /// Where a caller writes `text-ui` or `font-normal` over the size's own type.
     pub fn font(mut self, font: rune::TextStyle) -> Self {
         self.font = Some(font);
+        self
+    }
+
+    /// A 14px spinner before the label, in place of any icon, while what it started runs.
+    pub fn spinning(mut self, spinning: bool) -> Self {
+        self.spinning = spinning;
         self
     }
 
@@ -161,6 +171,12 @@ impl Button {
     /// A menu's trigger: filled and in full ink while open, and does not dip when pressed.
     pub fn menu_open(mut self, open: bool) -> Self {
         self.open = Some(open);
+        self
+    }
+
+    /// Where a caller writes `shadow-*` over the variant's own.
+    pub fn shadow(mut self, shadow: &'static [rune::Shadow]) -> Self {
+        self.shadow = Some(shadow);
         self
     }
 
@@ -228,6 +244,7 @@ impl Button {
             .cursor(Cursor::Pointer);
         e = if self.size.square() { e.w(height) } else { e.px(pad) };
         e = match self.variant {
+            _ if self.shadow.is_some() => shadows(e, self.shadow.into_iter().flatten().copied()),
             Variant::Default | Variant::Danger => shadows(e, look.shadow("--shadow-button")),
             Variant::Secondary => shadows(e, look.shadow("--shadow-surface")),
             Variant::Outline => e.border(1.0, if look.dark { c.input } else { c.border }),
@@ -244,7 +261,9 @@ impl Button {
                 e.color(ink)
             }
         };
-        if let Some(i) = self.icon {
+        if self.spinning {
+            e = e.child(crate::spinner(14.0, rest_ink));
+        } else if let Some(i) = self.icon {
             let i = icon(i, self.icon_size.unwrap_or(glyph));
             e = e.child(match self.icon_ink {
                 Some(own) => i.color(own),

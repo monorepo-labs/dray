@@ -3,11 +3,9 @@
 //! [`Cloud::set_servers`] in the running app, so there is This Mac alone.
 
 use serde::Deserialize;
+pub use ui_wire::{LOCAL, server_of_path};
 
 use crate::Cloud;
-
-/// This Mac's own server. Every other id is one the server list names.
-pub const LOCAL: &str = "local";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -63,14 +61,6 @@ pub struct Server {
     pub kind: String,
     /// The sandbox provider it is on, where that is the reader's own account.
     pub provider: Option<String>,
-}
-
-/// The server a path lives on: `dray://<server>/abs/path`, else this one.
-pub fn server_of_path(path: &str) -> &str {
-    match path.strip_prefix("dray://") {
-        Some(rest) => rest.split('/').next().unwrap_or(rest),
-        None => LOCAL,
-    }
 }
 
 impl Cloud {

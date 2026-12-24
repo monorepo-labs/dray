@@ -1,30 +1,19 @@
 //! Puts the part into a moment a snapshot can't press its way to: an answer
 //! still out, a refusal, a field half filled.
 
-use rune::{TextEdit, Tx};
-use ui_base::{App, Value};
+use dray_core::issues::IssueTracker;
+use rune::TextEdit;
+use ui_base::App;
 
 use crate::connect::{self, Connect, Step};
-use crate::data::{Trackers, View};
 use crate::market::{Market, Offer, offers};
 use crate::offers::{Spot, mark_copied};
-use crate::{Row, data, market, state};
+use crate::{Row, market, state};
 
-/// The server's answer to `get_integrations`, as just read.
-pub fn signed_in(app: &mut App, view: Value) {
-    let view: View = serde_json::from_value(view).expect("a fixture is an IntegrationsView");
-    app.part_mut::<Trackers>().view = Some(view);
+/// What the server answers of its trackers and of the marketplace, as just read.
+pub fn read(app: &mut App) {
+    ui_issues::read_trackers(app);
     market::want(app, |_| true);
-    crate::mark::load(app);
-}
-
-/// Changes nothing but the pick, as the menu does.
-pub fn pick(app: &mut App, id: &str) {
-    data::pick(app, id, &mut Tx::default());
-}
-
-pub fn refused(app: &mut App, id: &str) {
-    app.part_mut::<Trackers>().refused.insert(id.into());
 }
 
 fn row<'a>(app: &'a mut App, key: &str) -> &'a mut Row {
@@ -59,7 +48,7 @@ pub fn opened(app: &mut App) {
 }
 
 fn offer(app: &App, id: &str) -> Offer {
-    let view = app.part::<Trackers>().and_then(|t| t.view.as_ref());
+    let view = ui_issues::data(app).trackers().view();
     let listings = app.part::<Market>().and_then(|m| m.listings.as_deref());
     let (mut all, plugins) = offers(view, listings.unwrap_or(&[]));
     all.extend(plugins);
@@ -98,6 +87,7 @@ pub fn adding(app: &mut App) {
     dialog(app).adding = true;
 }
 
+/// For a server that never answers `connect_linear`.
 pub fn checking(app: &mut App) {
-    app.part_mut::<Trackers>().busy = true;
+    ui_issues::connect(app, IssueTracker::Linear, Default::default(), |_, _, _| {});
 }
