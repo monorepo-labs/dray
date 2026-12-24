@@ -45,7 +45,8 @@ pub enum Effect {
     Select(Option<String>),
     /// Keep a value between launches, under React's `localStorage` key.
     Remember(&'static str, Value),
-    /// A send that failed: its words go back where they were typed.
+    /// A send that failed: its words go back where they were typed. One that
+    /// starts a task says so even to a reader who has left, for its draft.
     GiveBack(GiveBack),
     /// A send its server took, for whoever kept a draft of it.
     Sent(Prompt),
@@ -57,16 +58,59 @@ pub enum Effect {
         title: String,
         why: String,
     },
+    /// A send that failed once its reader had left the task: its words are gone.
+    Dropped(Prompt),
+    /// Work a send waits on that needs another machine. Its answer goes to
+    /// [`Store::ran`] under this number.
+    Errand(u64, Errand),
+    /// The machine picked for a new task could not take its project.
+    NotPlaced(String),
+}
+
+/// What a send needs of another machine before it can go on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Errand {
+    /// Make a machine of its own for a task of this project. Answered with
+    /// [`Ran::Placed`].
+    Place { project: String, prompt: Prompt },
+    /// Hear whether the machine can reach a repository it is to clone.
+    Reach { pick: String, prompt: Prompt },
+    /// Wake the session's machine and hand it the prompt's files. Answered with
+    /// [`Ran::Uploaded`], in the same order.
+    Wake {
+        session: String,
+        server: ServerId,
+        /// The row drawn for the prompt.
+        row: String,
+        prompt: Prompt,
+    },
+}
+
+/// How an [`Errand`] went.
+#[derive(Debug)]
+pub enum Ran {
+    Done,
+    /// The clone's path, and every project its machine has now.
+    Placed {
+        path: String,
+        projects: Vec<dray_core::projects::Project>,
+    },
+    Uploaded(Vec<String>),
 }
 
 /// What a composer sends.
 #[derive(Clone, Debug, Default)]
 pub struct Prompt {
+    /// The id a new task is to have. Set by the page that sends one, which
+    /// then hears of it however it ends.
+    pub id: Option<String>,
     /// `None` starts a task in the store's own `project`.
     pub session: Option<String>,
     pub text: String,
     pub attachments: Vec<Attachment>,
     pub reply_to: Option<ReplyRef>,
+    /// The task gets a machine of its own, made as it is sent.
+    pub own_machine: bool,
     /// The checkout's branch, recorded and not acted on.
     pub branch: Option<String>,
     pub use_worktree: bool,
@@ -81,7 +125,8 @@ pub struct GiveBack {
     pub prompt: Prompt,
     /// The composer it goes to: a session's, or the new task's.
     pub to: Option<String>,
-    /// Under what is there already. Otherwise only an empty composer takes it.
+    /// Under what is there already. Otherwise only an empty composer takes the
+    /// words. The attachments come back either way, and a reply where none is set.
     pub append: bool,
 }
 

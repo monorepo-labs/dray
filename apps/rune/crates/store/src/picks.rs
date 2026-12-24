@@ -55,7 +55,7 @@ impl Default for ComposerPrefs {
 }
 
 /// What a session, a draft or a bot's first chat runs on.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Pick {
     pub harness: Harness,
     pub model: ModelId,
@@ -142,7 +142,7 @@ impl Store {
         fn read<T: serde::de::DeserializeOwned + Default>(value: Option<Value>) -> T {
             value.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
         }
-        self.picks.prefs = read(kept(PREFS_KEY));
+        self.picks.prefs = prefs_of(kept(PREFS_KEY));
         self.picks.fx_models = read(kept(FX_MODELS_KEY));
         self.picks.fx_picks = read(kept(FX_PICK_KEY));
         self.default_controls();
@@ -187,6 +187,24 @@ impl Store {
     /// The fast pick, off where this agent or model has no fast mode.
     pub fn fast(&self) -> bool {
         self.controls.fast && fast_for(self.controls.harness, self.models(), &self.controls.model)
+    }
+
+    /// The controls as a warm agent or a saved draft takes them: the stance as
+    /// picked, the rest narrowed to the model.
+    pub fn pick(&self) -> Pick {
+        Pick {
+            harness: self.controls.harness,
+            model: self.controls.model.clone(),
+            effort: self.effort(),
+            permission_mode: self.controls.permission_mode,
+            fast: self.fast(),
+        }
+    }
+
+    /// Aims the new task at a project, or at a stand-in from [`crate::place`].
+    pub fn set_project(&mut self, project: Option<String>) {
+        self.project = project;
+        self.sync_models();
     }
 
     /// Picks another agent, on the model last used with it.
@@ -385,8 +403,8 @@ impl Store {
 
     /// A new task on a saved draft's picks. Opening one leaves the reader's
     /// defaults alone.
-    pub fn restore_draft(&mut self, project: &str, pick: Pick, use_worktree: bool) {
-        self.project = Some(project.into());
+    pub fn restore_draft(&mut self, project: Option<String>, pick: Pick, use_worktree: bool) {
+        self.project = project;
         self.restore_pick(pick, None);
         self.controls.use_worktree = use_worktree;
     }
@@ -573,6 +591,16 @@ impl Store {
     }
 }
 
+/// The defaults kept, each on its own: one this build can't read costs that
+/// one alone.
+fn prefs_of(kept: Option<Value>) -> ComposerPrefs {
+    let Some(Value::Object(mut kept)) = kept else {
+        return ComposerPrefs::default();
+    };
+    kept.retain(|key, value| serde_json::from_value::<ComposerPrefs>(json!({ key: value })).is_ok());
+    serde_json::from_value(Value::Object(kept)).unwrap_or_default()
+}
+
 /// A control some agents take mid-turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
@@ -688,6 +716,18 @@ mod tests {
             session: session.map(str::to_string),
             away: false,
         }
+    }
+
+    #[test]
+    fn one_default_that_cannot_be_read_costs_itself_alone() {
+        let kept =
+            json!({ "effortByModel": { "opus": "from the future" }, "permissionMode": "plan", "useWorktree": true });
+        let prefs = prefs_of(Some(kept));
+        assert!(prefs.effort_by_model.is_empty());
+        assert_eq!(
+            (prefs.permission_mode, prefs.use_worktree),
+            (ApprovalPolicy::Plan, true)
+        );
     }
 
     #[test]

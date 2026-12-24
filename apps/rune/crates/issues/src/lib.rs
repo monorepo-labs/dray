@@ -133,6 +133,11 @@ impl Issues {
         self.titles.get(identifier).map(String::as_str)
     }
 
+    /// Every title [`Issues::placed_title`] knows, for a reader that outlives this.
+    pub fn placed_titles(&self) -> HashMap<String, String> {
+        self.titles.clone()
+    }
+
     /// Moves when what was read before can't be trusted: a tracker connected or
     /// not, a write landed, Refresh pressed. Files fetched from an issue go by it too.
     pub fn generation(&self) -> u64 {

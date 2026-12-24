@@ -480,11 +480,15 @@ Files: `components/chat/PermissionRequest.tsx` `components/chat/QuestionRequest.
 
 `parts/composer` · needs `editor` `store-chats` · [cases](port/composer.md) · 2,283 lines
 
-The composer: send, stop, drafts, the context ring, the toolbar. At launch it puts back the prompts `cloud` kept through a quit: `app.cloud.take_held()`, joined on with `join_draft` (`App.tsx`'s `takeHeld`).
+The composer: the box, its toolbar, send, stop, drafts, the context ring. **Done**: `./snap composer`. A prompt goes through `app.chats(|s| s.send(Prompt { … }))`, the one way to send. The store hands a failed or taken-back one over in `Action::GiveBack`, and says it went in `Action::PromptSent`; a new task's carry the `prompt.id` that `Action::Sending` named, in place of the old `SendEnded`. What a send needs of another machine first comes as `Action::Errand` (`errands.rs`): one made, one that reaches the repo, one woken, its files.
 
-From `new-task`: key its text by `Start::composer_key`, which is the `session` of its `Typed` and `Compose`. A new task's send acts `Sending(id)` with the session it makes, then clears, opens it, and acts `SendEnded(id, made)`; the page puts a failed one's text back. Start the task with what `Start` holds, `app.cloud.take_boat_warm` where it names a sandbox, and draw the draft hint (`Start::nudged`).
+Its neighbours draw into it: `Place::ComposerModel`, `ComposerTools`, `ComposerStance`, `AgentUpdate`, `Attachments`, `ComposerSend`, `ComposerGlow`, `ComposerMenu`, `Handoff`, `Replying`, `TaskStatus`, `AboveComposer`. A part takes a key ahead of the box with `Part::typing_key`, and stops a send with `blocks_send` or, with a reason to show, `holds_send`.
 
-From `browser`: make a new task's session under `app.part_mut::<NewTaskBrowser>().id()`, unless it is one sent again, so it gets the tabs opened on the New task page. `browser` readies the next id on `Sending`.
+Left:
+
+- `pickers`: whether the picked model takes pictures (`Tray::takes_images` is always true).
+- `splits`: a pane's title in the placeholder.
+- `machines`: until the store dials others, making, waking and cloning are only unit-tested; an ACP agent isn't carried onto a machine just made (`carryAgent`).
 
 Files: `components/ChatInput.tsx` `components/composer/SendButton.tsx` `components/composer/ComposerToolbar.tsx` `components/composer/AttachLine.tsx` `components/composer/ContextMeter.tsx` `components/composer/TaskStatus.tsx` `hooks/useDraft.ts` `hooks/useComposerPrefs.ts` `lib/sendLine.ts` `lib/promptSuggestions.ts`
 
@@ -506,7 +510,7 @@ The pull requests page's start box wants its picker through `Place::StartModel`,
 
 From `bots` and `pulls`: each repairs a saved pick its agent no longer lists, in `parts/bots/src/pick.rs` and in `repaired` of `parts/pulls/src/start.rs`. Fold them into one here; the one in `bots` does what React does. New bot wants its picker through `Place::ModelPicker`.
 
-From `new-task`: keep `ui_base::Picks` filled with what the reader picked, never narrowed, and act `Picked` on a change. An opened draft writes its own there. That holds for the stance alone: React narrows `fast` and `effort` to the model as it stores and warms, so do that here. `stance_for` and its tests, half of `lib/permission.ts`, wait in `parts/new-task/src/stance.rs`.
+The picks and their rules are the store's: `store.controls`, `set_model`, `set_harness`, `set_permission_mode`, `set_fast`, `locked`, `models` (`crates/store/src/picks.rs`). This job draws them and acts `Picked` on a change. The composer draws `Place::ComposerModel`, `ComposerStance` and `AgentUpdate`, and shows what `holds_send` says.
 
 Files: `components/composer/ModelSelector.tsx` `components/composer/ModelLibraryDialog.tsx` `components/composer/PermissionSelector.tsx` `components/composer/AgentUpdateLine.tsx` `hooks/useAgentAvailability.ts` `hooks/useAgentUpdates.ts` `hooks/useEnabledAgents.ts` `lib/acpAgents.ts` `lib/agentUpdates.ts` `lib/fastMode.ts` `lib/liveControls.ts` `lib/model.ts` `lib/permission.ts` `lib/starredModels.ts`
 
@@ -524,7 +528,7 @@ Files: `components/composer/BotMentionMenu.tsx` `components/composer/FileMention
 
 `parts/new-task` · needs `composer` `pickers` · [cases](port/new-task.md) · 1,253 lines
 
-The page a task starts on, its project, branch, worktree and machine pickers, prewarming. **Done**: `./snap new-task`. Other parts read `ui_base::Start` and `Picks` and speak to it through `Action`. Machines and sandboxes come from `app.cloud`. Agent picks fall back on the saved ones until `pickers` fills `Picks`. Left: removing the picked project lands on the space's first, where React takes the last selected; warming a worktree asks no server version, which matters with `machines`; any `Typed` with new text warms, where React warms on what the reader typed alone, not a restored draft; a `composer` waiting for a machine can't yet hear that the reader left.
+The page a task starts on, its project, branch, worktree and machine pickers, prewarming. **Done**: `./snap new-task`. Other parts read `ui_base::Start` and speak to it through `Action`. Machines and sandboxes come from `app.cloud`, the agent's picks from the store's `controls`. Left: removing the picked project lands on the space's first, where React takes the last selected; warming a worktree asks no server version, which matters with `machines`; any `Typed` with new text warms, where React warms on what the reader typed alone, not a restored draft.
 
 Files: `components/composer/ProjectSelector.tsx` `components/composer/BranchSelector.tsx` `components/composer/WorktreeBranchSelector.tsx` `components/composer/WorktreeToggle.tsx` `components/composer/MachineSelector.tsx` `lib/prewarm.ts` `lib/worktreeBranches.ts` `lib/scratch.ts` `hooks/useDrafts.ts`
 
@@ -788,7 +792,7 @@ The microphone button, its beam, dictating into the composer. The engine is Rust
 
 The button and the shortcut are `parts/dictation`. What they do is `crates/dictation`, which the composer reads too: `recorder` is `useRecorder`, and `engine` compiles the desktop's own capture, live decode and model by path. The part answers the app's own transcription commands (`Part::answer`), so `dictation-settings` asks with a plain `app.call`. The beam is `ui_kit::{voice_beam, agent_beam}`; `tabs` and `pages` want the second. Left: transcribing on another server, which waits on `servers`.
 
-For `composer`: draw `Place::ComposerSend` and `Place::ComposerGlow`, take the draft actions (`useDraft.test.ts` holds their rules), call `recorder::draft_written` on every write, and hide Send while `recorder::dictating`. `Action::Dictating` is dictation's to act, so the composer need not. A focused field spends Esc before a part's `key` sees it, so its `on_input_key` must offer it to `recorder::escape` first.
+The composer hides Send while `Part::dictating` says so and offers Esc through `Part::typing_key`; the draft is followed by its `Typed` and `Compose`.
 
 Files: `components/composer/DictateControl.tsx` `components/browser/AgentBeam.tsx` `hooks/useTranscription.ts` `lib/voiceLevel.ts`
 

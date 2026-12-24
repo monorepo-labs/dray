@@ -129,6 +129,9 @@ impl App {
                     self.owed.push(News::Act(Box::new(notice)));
                 }
                 Effect::CleanupFailed { .. } => {}
+                Effect::Dropped(prompt) => self.owed.push(News::Act(Box::new(Action::PromptDropped(prompt)))),
+                Effect::NotPlaced(why) => self.owed.push(News::Act(Box::new(Action::NotPlaced(why)))),
+                Effect::Errand(id, errand) => self.owed.push(News::Act(Box::new(Action::Errand(id, errand)))),
             }
         }
     }
@@ -155,9 +158,12 @@ impl App {
     /// Follows a selection the store moved: a task started or forked, or one
     /// that turned out to be gone.
     fn show_session(&mut self, to: Option<String>) {
-        if to.is_some() {
-            self.nav.new_bot = None;
-        }
+        // A bot's first message that never went leaves the reader on its page.
+        let bot = self.store.project.as_deref().filter(|_| to.is_none());
+        let bot = bot.and_then(|path| self.store.bot_at(path));
+        self.nav.new_bot = bot
+            .filter(|b| self.store.bot_session(b).is_none())
+            .map(|b| b.id.clone());
         match &to {
             Some(_) if self.nav.page.is_new() => self.nav.page = Page::Task,
             None if self.nav.page == Page::Task => self.nav.page = Page::NewTask,

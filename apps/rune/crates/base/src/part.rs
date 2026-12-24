@@ -8,7 +8,7 @@ use dray_core::models::{Effort, ModelId};
 use dray_core::org_link::LinkedOrg;
 use rune::{App as Host, El, KeyEvent, Mods, Tx};
 use serde_json::Value;
-use ui_store::{GiveBack, Prompt, Read, TermTab};
+use ui_store::{Errand, GiveBack, Prompt, Read, TermTab};
 use ui_turns::{Event, Item, Run, Transcript};
 use ui_wire::Reply;
 
@@ -207,6 +207,20 @@ pub enum Place<'a> {
     StartModel(&'a ModelPick),
     /// A bot's subagents and background tasks, under its task list.
     BotRuns(&'a str),
+    /// The agent, model, effort and speed a composer sends on, right after its `+`.
+    ComposerModel(Option<&'a str>),
+    /// The stance it sends on, last of its pickers. Never drawn in a bot's chat.
+    ComposerStance(Option<&'a str>),
+    /// A bot's tasks at a glance, at the right end of its composer's toolbar.
+    TaskStatus(&'a str),
+    /// What the next message replies to, inside the composer's card and over
+    /// everything it will carry. `None` while nothing is.
+    Replying(&'a str),
+    /// The row tucked behind the top edge of a session's composer card, drawn
+    /// straight over it with nothing between.
+    Handoff(&'a str),
+    /// At the right end of the line under the new task's box: its agent has an update.
+    AgentUpdate,
     /// The assistants connected to the account, last on Settings' servers tab.
     Assistants,
 
@@ -487,6 +501,8 @@ pub enum Action {
     GiveBack(GiveBack),
     /// A prompt its server took, so a draft of it can go.
     PromptSent(Prompt),
+    /// One that failed with nowhere to give its words back.
+    PromptDropped(Prompt),
     /// Where something a [`Place::Backdrop`] keeps clear of now lies, in window
     /// points, or `None` once it is gone. Whoever draws it says so from `on_layout_tx`.
     Lies(Landmark, Option<[f32; 4]>),
@@ -531,14 +547,19 @@ pub enum Action {
     DeleteDraft(String),
     /// Dictation into the new task started or ended.
     Dictating(bool),
-    /// [`Picks`](crate::Picks) moved.
+    /// The composer's controls moved ([`ui_store::Controls`]).
     Picked,
     /// The new-task composer hands its text over to be sent, as the session of
     /// this id. Said before the composer clears and before that session opens.
+    /// It ends in a [`Action::PromptSent`] or [`Action::GiveBack`] with this id.
     Sending(String),
-    /// How that send ended: whether the task exists. Where none does, the page
-    /// comes back by itself, with its text, for a reader who has not moved on.
-    SendEnded(String, bool),
+    /// Something a send waits on. Whoever does it answers `Store::ran`.
+    Errand(u64, Errand),
+    /// The machine picked for a new task could not take its project, and why.
+    NotPlaced(String),
+    /// Send this to the session on screen as if it had been typed, leaving what
+    /// is in its box alone: a handoff button.
+    SendPrompt(String),
     /// Count something. It goes unanswered, and a failure is never said.
     Report(Report),
 }
@@ -640,6 +661,16 @@ pub trait Part: Sync {
 
     /// Whether the composer for `session` may not send while things stand as they do.
     fn blocks_send(&self, session: Option<&str>, app: &App) -> bool {
+        false
+    }
+
+    /// Why sending waits though nothing is wrong, as Send's tooltip says it.
+    fn holds_send(&self, session: Option<&str>, app: &App) -> Option<String> {
+        None
+    }
+
+    /// The composer on screen is recording or transcribing, which hides Send.
+    fn dictating(&self, app: &App) -> bool {
         false
     }
 

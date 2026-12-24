@@ -38,7 +38,7 @@ impl Store {
     pub(crate) fn pick_newest(&mut self, server: &str) {
         let held = self.raw_projects.iter().filter(|p| server_of(&p.path) == server);
         let held: Vec<Project> = held.cloned().collect();
-        self.project = project::last_selected(&held).map(|p| p.path.clone());
+        self.set_project(project::last_selected(&held).map(|p| p.path.clone()));
     }
 
     /// A server's list after an attach there, the attached one stamped newest.
@@ -52,10 +52,9 @@ impl Store {
         // A scratch folder is one task's, so picking where one ran picks No
         // project on its machine. Never stamped: launch opens the last real one.
         if let Some(path) = picked.filter(|p| place::is_projectless(p)) {
-            self.project = Some(place::no_project_pick(server_of(path)));
-            return;
+            return self.set_project(Some(place::no_project_pick(server_of(path))));
         }
-        self.project = picked.map(Into::into);
+        self.set_project(picked.map(Into::into));
         // A bot's first chat runs in its folder, and a machine without the
         // project yet has nothing to stamp until it clones.
         let real = |p: &&str| place::attach_remote(p).is_none() && self.bot_at(p).is_none();

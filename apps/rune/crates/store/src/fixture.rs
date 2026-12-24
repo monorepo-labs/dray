@@ -161,7 +161,13 @@ pub fn run(
             Effect::Remember(key, value) => told.push(format!("remember {key} {value}")),
             Effect::Done(_, went) => told.push(format!("done {went}")),
             Effect::CleanupFailed { title, why, .. } => told.push(format!("cleanup of {title}: {why}")),
-            Effect::Landed(_) | Effect::Cancel(_) | Effect::GiveBack(_) | Effect::Sent(_) => {}
+            Effect::Landed(_)
+            | Effect::Cancel(_)
+            | Effect::GiveBack(_)
+            | Effect::Sent(_)
+            | Effect::Dropped(_)
+            | Effect::NotPlaced(_)
+            | Effect::Errand(..) => {}
         }
         queue.extend(store.take_effects());
     }

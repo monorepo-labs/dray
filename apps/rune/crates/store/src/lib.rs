@@ -51,7 +51,7 @@ pub use acts::{Flags, Origin};
 pub use agents::Agent;
 pub use bots::in_order;
 pub use chat::{Chat, Load, Preview, Retry, Streaming};
-pub use effect::{Effect, GiveBack, Prompt, Then, nobody};
+pub use effect::{Effect, Errand, GiveBack, Prompt, Ran, Then, nobody};
 pub use files::OpenFiles;
 pub use lost::{StartFrom, Started, unreached, words_of};
 pub use picks::{ComposerPrefs, Control, Controls, Pick};

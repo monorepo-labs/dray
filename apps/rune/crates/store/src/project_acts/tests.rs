@@ -16,6 +16,8 @@ fn store() -> Store {
         project("/web", "2026-01-02T00:00:00.000Z", Some("Work")),
         project("/dray", "2026-01-03T00:00:00.000Z", None),
     ]));
+    // The first pick's read of its models.
+    store.take_effects();
     store
 }
 

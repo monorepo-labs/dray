@@ -5,17 +5,17 @@ use std::collections::HashMap;
 
 use rune::{TextEdit, Tx};
 use ui_base::cloud::{BoatTarget, WarmAgent, join_draft};
-use ui_base::dray_core::events::ApprovalPolicy;
 use ui_base::dray_core::git::BranchList;
+use ui_base::dray_core::harness::Harness;
 use ui_base::dray_core::projects::Project;
+use ui_base::store::Pick;
 use ui_base::store::time::now_millis;
-use ui_base::{Action, App, Page, PanelTab, Picks, Reply, Start, Value, View, draft_key, error_text, json, new_id};
+use ui_base::{Action, App, Page, PanelTab, Reply, Start, Value, View, draft_key, error_text, json, new_id};
 
 use crate::drafts::{Draft, Drafts, Job, Source};
 use crate::groups;
 use crate::paths::{LOCAL, attach_remote, is_projectless, is_stand_in, server_of};
 use crate::prewarm::{Ask, Prewarm, Warm};
-use crate::stance::stance_for;
 
 const PREFS: &str = "ade.composerPrefs";
 /// How long ⌘S inside a draft lights the "Changes auto-saved" hint.
@@ -33,6 +33,8 @@ pub struct State {
     branches_of: Option<String>,
     /// Each composer's text, as it was last told. `None` is the new task's.
     text: HashMap<Option<String>, String>,
+    /// The session on screen, as last heard of or seen in `nav`.
+    at: Option<String>,
     /// The new-task composer is what a pick or a keystroke belongs to.
     composing: bool,
     /// The worktree branch picked, held with its project so it never follows
@@ -135,6 +137,14 @@ pub fn event(app: &mut App, name: &str) {
 /// Follows what other parts and the stores moved: the space, a sandbox account,
 /// the bot opened. True where the page reads differently for it.
 pub fn follow(app: &mut App, tx: &mut Tx) -> bool {
+    // A send opens the task it makes with no action to say so.
+    let at = app.nav.session.clone().filter(|_| app.nav.page == Page::Task);
+    if of(app).at != at {
+        match at {
+            Some(id) => opening(app, &id),
+            None => state(app).at = None,
+        }
+    }
     if of(app).bot != app.nav.new_bot {
         let bot = app.nav.new_bot.clone();
         state(app).bot = bot.clone();
@@ -213,7 +223,9 @@ pub fn select(app: &mut App, path: Option<String>) {
 }
 
 fn point_at(app: &mut App, path: Option<String>) {
-    app.store.project = path;
+    if app.store.project != path {
+        app.chats(|store| store.set_project(path));
+    }
     follow_project(app);
 }
 
@@ -358,14 +370,7 @@ fn branch_list(reply: Reply) -> Result<BranchList, Value> {
 pub fn toggle_worktree(app: &mut App) {
     let on = !start(app).worktree;
     begun(app).worktree = on;
-    let mut prefs = app
-        .prefs
-        .get(PREFS)
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    prefs.insert("useWorktree".into(), on.into());
-    app.prefs.set(PREFS, prefs);
+    app.chats(|store| store.set_use_worktree(on));
 }
 
 /// The branch a new worktree starts on, `None` for the default one.
@@ -434,8 +439,6 @@ fn reset_to(app: &mut App, project: Option<String>) {
     start.worktree = worktree;
     start.branch = start.branches.as_ref().and_then(|b| b.current.clone());
     state(app).base = (project, None);
-    // The pickers fill it again for wherever the reader is going.
-    *app.part_mut::<Picks>() = Picks::default();
 }
 
 /// One emptied and then left goes, rather than sitting in the list as an empty row.
@@ -469,16 +472,8 @@ fn begin_bot(app: &mut App, id: &str, tx: &mut Tx) {
     };
     reset_to(app, Some(bot.path));
     state(app).composing = true;
-    if let Some(pick) = bot.first_pick {
-        *app.part_mut::<Picks>() = Picks {
-            harness: json!(pick.harness),
-            model: pick.model.to_string(),
-            effort: json!(pick.effort),
-            permission_mode: stance(pref(app, "permissionMode")),
-            fast: false,
-        };
-        app.act(Action::Picked, tx);
-    }
+    app.chats(|store| store.new_bot_chat(id));
+    app.act(Action::Picked, tx);
     settle(app);
 }
 
@@ -492,6 +487,7 @@ pub fn opening(app: &mut App, session: &str) {
         None => reset(app),
     }
     let state = state(app);
+    state.at = Some(session.into());
     state.composing = false;
     let mut asks = state.warm.dictating(false, now_millis());
     asks.extend(state.warm.set_picks(None, now_millis()));
@@ -513,17 +509,18 @@ pub fn open_draft(app: &mut App, id: &str, tx: &mut Tx) {
     // All of it before anything is told, or the project left would be warmed
     // for the draft's agent on the way.
     let project = draft.project().map(String::from);
-    *app.part_mut::<Picks>() = Picks {
-        harness: draft.0["harness"].clone(),
-        model: draft.0["model"].as_str().unwrap_or_default().into(),
-        effort: draft.0["effort"].clone(),
-        permission_mode: stance(&draft.0["permissionMode"]),
-        fast: draft.0["fast"] == true,
-    };
     state(app).base = (project.clone(), draft.base().map(Into::into));
     begun(app).worktree = draft.worktree();
     (app.nav.page, app.nav.session, app.nav.settings) = (Page::NewTask, None, None);
     (app.nav.new_bot, state(app).bot) = (None, None);
+    let pick = Pick {
+        harness: read(&draft.0["harness"]).unwrap_or(Harness::ClaudeCode),
+        model: read(&draft.0["model"]).unwrap_or_default(),
+        effort: read(&draft.0["effort"]),
+        permission_mode: read(&draft.0["permissionMode"]).unwrap_or_default(),
+        fast: draft.0["fast"] == true,
+    };
+    app.chats(|store| store.restore_draft(project.clone(), pick, draft.worktree()));
     select(app, project);
     app.act(Action::Picked, tx);
     write(app, Some(draft_key(id)), draft.prompt().into(), tx);
@@ -616,7 +613,7 @@ pub fn save_draft(app: &mut App) -> bool {
     let Some(project) = project.filter(|_| !prompt.trim().is_empty()) else {
         return true;
     };
-    let mut draft = picks_json(&picks(app));
+    let mut draft = picks_json(&app.store.pick());
     for (key, value) in [
         ("id", json!(new_id())),
         ("prompt", json!(prompt)),
@@ -664,8 +661,8 @@ pub fn sending(app: &mut App, send: &str) {
 
 /// How it ended. The draft goes once the task exists. With none made, a reader
 /// who has not moved on is back on the page with what they wrote.
-pub fn sent(app: &mut App, send: &str, made: bool, tx: &mut Tx) {
-    let Some(sending) = state(app).sending.remove(send) else {
+pub fn sent(app: &mut App, send: Option<&str>, made: bool, tx: &mut Tx) {
+    let Some((send, sending)) = send.and_then(|id| Some((id, state(app).sending.remove(id)?))) else {
         return;
     };
     let key = sending.draft.as_deref().map(draft_key);
@@ -677,6 +674,10 @@ pub fn sent(app: &mut App, send: &str, made: bool, tx: &mut Tx) {
         if app.nav.page == Page::Task {
             app.nav.page = Page::NewTask;
         }
+    } else if !made && sending.bot.is_some() && app.nav.new_bot == sending.bot {
+        // The store put the reader back on the bot's page itself. Beginning it
+        // again would clear what went wrong.
+        state(app).bot = sending.bot.clone();
     }
     if made {
         if let Some(draft) = &sending.draft {
@@ -702,7 +703,7 @@ pub fn sent(app: &mut App, send: &str, made: bool, tx: &mut Tx) {
 fn autosave_picks(app: &mut App, id: &str) {
     let start = start(app);
     let Some(project) = project(app) else { return };
-    let mut patch = picks_json(&picks(app));
+    let mut patch = picks_json(&app.store.pick());
     patch["useWorktree"] = start.worktree.into();
     patch["projectPath"] = json!(project);
     patch["base"] = json!(start.base);
@@ -749,10 +750,9 @@ fn to_warm(app: &App) -> Option<Warm> {
     // The server only readies the default branch's commit.
     let other_branch = worktree && start.base.is_some();
     let elsewhere = machine.is_none() && app.cloud.is_cloud(server_of(&cwd));
-    let mut picks = picks(app);
-    if let Ok(harness) = serde_json::from_value(picks.harness.clone()) {
-        picks.permission_mode = stance_for(app, harness, picks.permission_mode);
-    }
+    let mut picks = app.store.pick();
+    let (agent, mode) = (picks.harness, picks.permission_mode);
+    picks.permission_mode = app.store.stance_for(agent, mode, true, server_of(&cwd));
     (!other_branch && !elsewhere).then_some(Warm {
         picks,
         cwd,
@@ -785,9 +785,9 @@ fn warm(app: &mut App, asks: Vec<Ask>) {
 fn on_machine(warm: Warm) -> Option<(BoatTarget, WarmAgent)> {
     let picks = warm.picks;
     let agent = WarmAgent {
-        harness: serde_json::from_value(picks.harness).ok()?,
-        model: picks.model,
-        effort: serde_json::from_value(picks.effort).unwrap_or_default(),
+        harness: picks.harness,
+        model: picks.model.to_string(),
+        effort: picks.effort,
         permission_mode: picks.permission_mode,
         fast: picks.fast,
     };
@@ -830,42 +830,7 @@ fn wake(app: &mut App, at: i64) {
     arm(app);
 }
 
-/// What the composer would send on. Until the pickers have said, the open
-/// session's own, else what the reader last started a task on.
-fn picks(app: &App) -> Picks {
-    if let Some(picks) = app.part::<Picks>().filter(|p| !p.harness.is_null()) {
-        return picks.clone();
-    }
-    let session = app.nav.session.as_deref().filter(|_| app.nav.page == Page::Task);
-    if let Some(s) = session.and_then(|id| app.store.session(id)) {
-        return Picks {
-            harness: json!(s.harness),
-            model: s.model.to_string(),
-            effort: json!(s.effort),
-            permission_mode: s.permission_mode,
-            fast: s.fast,
-        };
-    }
-    let harness = pref(app, "harness").as_str().unwrap_or("claude_code");
-    // `DEFAULT_MODEL_FOR` in `lib/model.ts`. The rest open on their own settings.
-    let seeded = match harness {
-        "claude_code" => "opus",
-        "codex" => "gpt-6.2-sol",
-        "grok" => "grok-4.7",
-        "antigravity" => "gemini-4-hydrogen",
-        _ => "",
-    };
-    let model = pref(app, "modelByHarness")[harness].as_str().unwrap_or(seeded);
-    Picks {
-        harness: harness.into(),
-        model: model.into(),
-        effort: pref(app, "effortByModel")[model].clone(),
-        permission_mode: stance(pref(app, "permissionMode")),
-        fast: *pref(app, "fast") == true,
-    }
-}
-
-fn picks_json(picks: &Picks) -> Value {
+fn picks_json(picks: &Pick) -> Value {
     json!({
         "harness": picks.harness,
         "model": picks.model,
@@ -875,8 +840,9 @@ fn picks_json(picks: &Picks) -> Value {
     })
 }
 
-fn stance(value: &Value) -> ApprovalPolicy {
-    serde_json::from_value(value.clone()).unwrap_or_default()
+/// `None` for a value this build can't spell, or for none.
+fn read<T: serde::de::DeserializeOwned>(value: &Value) -> Option<T> {
+    serde_json::from_value(value.clone()).ok()
 }
 
 fn pref<'a>(app: &'a App, key: &str) -> &'a Value {
