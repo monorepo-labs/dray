@@ -7,12 +7,12 @@ use std::sync::Arc;
 
 use base64::Engine;
 use rune::{Cursor, El, ImageCache, Pixels, ScrollSpec, SurfaceFit, Tx, col, el, row, text};
+use ui_base::icons::file_icon;
 use ui_base::store::files::{DirEntry, FileBody, FileState, OpenFile};
 use ui_base::{Action, App, Place, fade, shell, type_};
 use ui_markdown::{Paths, Whose, markdown_doc};
 use ui_text::file_path::normalize_path;
 
-use crate::tree::file_icon;
 use crate::{State, state, view, view_mut};
 
 mod code;
@@ -358,7 +358,7 @@ fn listing(app: &App, key: &str, dir: &str, entries: &[DirEntry]) -> El {
                 .py(4.0)
                 .cursor(Cursor::Pointer)
                 .hover_fill(fade(look.var("--sidebar-accent"), 0.5))
-                .child(file_icon(app, &entry.name, entry.is_dir))
+                .child(file_icon(&entry.name, entry.is_dir, 16.0))
                 .child(
                     text(entry.name.clone())
                         .font(type_::UI)

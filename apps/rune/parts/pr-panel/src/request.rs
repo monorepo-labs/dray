@@ -115,7 +115,7 @@ impl Pane<'_> {
             .px(12.0)
             .py(10.0)
             .children(collapsible.then(|| chevron(14.0, c.muted_foreground, open_now)))
-            .child(marks::state_icon(self.look, pr))
+            .child(marks::mark(pr).icon(self.look, 14.0, 2.0))
             .child(
                 text(format!("#{}", pr.number))
                     .font(type_::UI)
@@ -158,7 +158,7 @@ impl Pane<'_> {
             .flex_wrap()
             .items_center()
             .gaps(6.0, 12.0)
-            .child(marks::state_word(self.look, pr))
+            .child(marks::mark(pr).word(self.look, type_::UI))
             .child(
                 row()
                     .items_center()

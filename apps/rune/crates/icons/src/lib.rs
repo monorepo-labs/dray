@@ -35,12 +35,6 @@ pub use tracker::tracker_icon;
 
 use rune::{Color, El, Icon, el, icon};
 
-/// Lucide's folder with `fill-current`, which the generated outline can't be given.
-pub static FOLDER_FILLED: Icon = Icon::svg(
-    "lucide-folder-filled",
-    r##"<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"></path></svg>"##,
-);
-
 /// A glyph with a name for screen readers, as an `<svg role="img">` has.
 fn named(glyph: &'static Icon, size: f32, ink: impl Into<Ink>, label: impl Into<String>) -> El {
     ink.into().on(icon(glyph, size)).role("img").label(label).shrink_by(0.0)

@@ -8,7 +8,7 @@ use rune::{
 use serde_json::json;
 use ui_base::cloud::LOCAL;
 use ui_base::faces::{self, Avatar, Face, Mood};
-use ui_base::icons::{FOLDER_FILLED, hero, lucide};
+use ui_base::icons::{hero, lucide};
 use ui_base::kit::{At, Button, Item, Menu, Size, Variant, spinner};
 use ui_base::theme::Theme;
 use ui_base::{Action, App, Chromium, Engine, TerminalPlace, Turn, fade, radius, type_};
@@ -183,7 +183,7 @@ fn card(app: &App, session: &str, turn: Turn, places: &[TerminalPlace]) -> El {
     let look = app.look();
     let (label, glyph, size): (_, &'static Icon, _) = match turn {
         Turn::Diff => ("Diff", &hero::DOCUMENT_PLUS, 16.0),
-        Turn::Files => ("Files", &FOLDER_FILLED, 14.0),
+        Turn::Files => ("Files", &lucide::FOLDER_FILLED, 14.0),
         Turn::Terminal(_) => ("Terminal", &lucide::SQUARE_TERMINAL, 16.0),
     };
     let several = matches!(turn, Turn::Terminal(_)) && places.len() > 1;

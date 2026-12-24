@@ -3500,7 +3500,6 @@ dependencies = [
 name = "part-sandboxes"
 version = "0.1.0"
 dependencies = [
- "base64",
  "futures",
  "log",
  "rune",
@@ -3667,7 +3666,6 @@ dependencies = [
 name = "part-tracker-settings"
 version = "0.1.0"
 dependencies = [
- "base64",
  "dray",
  "log",
  "rune",
@@ -6298,7 +6296,6 @@ dependencies = [
 name = "ui-open-with"
 version = "0.1.0"
 dependencies = [
- "base64",
  "log",
  "rune",
  "serde",
