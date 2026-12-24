@@ -19,6 +19,10 @@ struct Shell;
 #[derive(Default)]
 struct Form(Option<(IssueTracker, Option<String>)>);
 
+/// The Escapes nothing on screen had a use for.
+#[derive(Default)]
+struct Left(usize);
+
 impl Part for Shell {
     fn id(&self) -> &'static str {
         "shell"
@@ -27,6 +31,11 @@ impl Part for Shell {
     fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
         let Action::NewIssue(on) = action else { return false };
         app.part_mut::<Form>().0 = on.clone();
+        true
+    }
+
+    fn key_last(&self, _: &KeyEvent, app: &mut App, _: &mut Tx) -> bool {
+        app.part_mut::<Left>().0 += 1;
         true
     }
 
@@ -228,6 +237,31 @@ fn escape_drops_the_search_and_keeps_the_caret() {
     assert_eq!(asked(&window), None);
     types(&mut window, "x");
     assert_eq!(asked(&window).as_deref(), Some("x"), "the caret stayed");
+}
+
+/// With nothing to drop it goes on to the window, after a tooltip that is up.
+#[test]
+fn an_escape_in_an_empty_search_goes_on_once_no_tooltip_is_up() {
+    let (mut window, _) = launch("linear");
+    click(&mut window, "issues/search");
+    let left = |w: &Runtime<App>| w.state.part::<Left>().map_or(0, |l| l.0);
+    let tip = |w: &Runtime<App>| w.elements().iter().any(|e| !e.exiting && e.role == "tooltip");
+    let refresh = window
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("issues/refresh"));
+    let [x, y, w, h] = refresh.unwrap().rect;
+    window.pointer_move(x + w / 2.0, y + h / 2.0);
+    window.frame(0.0);
+    window.frame(0.0);
+    assert!(tip(&window));
+    press(&mut window, Key::Escape);
+    assert_eq!((tip(&window), left(&window)), (false, 0));
+    press(&mut window, Key::Escape);
+    assert_eq!(left(&window), 1);
+    types(&mut window, "x");
+    let asked = data(&window.state).page().unwrap().query().text.clone();
+    assert_eq!(asked.as_deref(), Some("x"), "the caret stayed");
 }
 
 #[test]

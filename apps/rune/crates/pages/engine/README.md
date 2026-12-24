@@ -19,9 +19,10 @@ Nothing is published yet. **A build with no `OPENCODE_BROWSER_ENGINE_SOURCE` has
 | Zoom by Chrome's presets | A level at a time, from -5 to 7. `SetZoom` is ignored on a profile, and `Pages` turns the client's Ctrl+wheel presets into levels |
 | An app that dies while its page asks something leaves the engine stuck, and every launch after it without a browser | The question is let go, and the engine carries on |
 | Cookies reach the disk when Chromium gets to it | `flush` writes a profile's at once, for a copy |
+| A page's menu can't undo, redo, print or show the source | It can. Print is the system's own dialog, and the source opens in the system's text editor |
 | `Emulation.*`, clipboard keys, and `Runtime.evaluate` without a frame are refused | Four calls pass: set and clear a page's size, a key press, and `Runtime.evaluate` on the page itself |
 
-The client is unchanged, so ours are carried in fields it already sends: a profile and a pop-up's opener in `ContextKind::Preview`, our calls in the params of `Page.getLayoutMetrics`. `src/dray.rs` and `../src/pages.rs` are the two ends. `hello` tells our engine from theirs; raise `VERSION` when a call changes shape.
+The client is unchanged, so ours are carried in fields it already sends: a profile and a pop-up's opener in `ContextKind::Preview`, our calls in the params of `Page.getLayoutMetrics`, our rows of a page's menu as an extension's. `src/dray.rs` and `../src/pages.rs` are the two ends (`page_menu.rs` in `parts/browser`, for the menu). `hello` tells our engine from theirs; raise `VERSION` when a call changes shape.
 
 ## Build and run
 
@@ -46,7 +47,7 @@ export OPENCODE_BROWSER_ENGINE_APP="$HOME/dray-engine/dray-browser-engine/OpenCo
 
 This has not been tried on a Mac. `OPENCODE_BROWSER_ENGINE_BIN` does the same with a program on any system.
 
-**After a rebuild, delete the installed engine**, or the old one runs on: the client goes by the version, and `<Chromium>.<revision>` stays the same. The example keeps its own in `~/.dray-rune/browser`.
+**After a rebuild, stop the engine still running and delete the installed one**, or the old one runs on: the client goes by the version, and `<Chromium>.<revision>` stays the same. The example keeps its own in `~/.dray-rune/browser`.
 
 ## Publishing
 
