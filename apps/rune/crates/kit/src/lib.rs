@@ -6,6 +6,7 @@
 //! caller chains its own `.on_press(…)`. Anything floating is pushed onto the
 //! window's layer, so it is never clipped by what it hangs off.
 
+mod beam;
 mod button;
 mod dialog;
 mod field;
@@ -13,6 +14,7 @@ mod list;
 mod menu;
 mod tabs;
 
+pub use beam::{Voice, agent_beam, voice_beam};
 pub use button::{Button, Size, Variant};
 pub use dialog::Dialog;
 pub use field::{input, kbd, spinner, switch};

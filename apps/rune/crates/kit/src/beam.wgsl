@@ -1,0 +1,241 @@
+// `border-beam`'s `line` preset (MIT, Jakub Antalik), layer for layer. Lengths are CSS
+// px of the box before `stretch` widens it, y down from the box's top.
+//
+// params[0] opacity, width, height, second spike      (the voice beam's, live)
+// params[1] stretch, light, brightness, 1 where the clock drives the travel
+// params[2] the mask: solid to, gone by (shares of the height, from the edge),
+//           then gone at, solid from (px in from each side)
+// params[3] 1 flips it onto the top edge; empty px past the lit edge
+
+struct Beam { x: f32, w: f32, h: f32, spike: f32, spike2: f32, a: f32 };
+
+fn ease(t: f32) -> f32 { return t * t * (3.0 - 2.0 * t); }
+fn turn(period: f32) -> f32 { return u_rune.time / period; }
+
+// A keyframe track played `alternate`: where in its 0..1 run it is now.
+fn there_and_back(period: f32) -> f32 {
+    let t = turn(period);
+    let f = fract(t);
+    return select(f, 1.0 - f, (i32(floor(t)) & 1) == 1);
+}
+fn quarters(t: f32, a: f32, b: f32, c: f32, d: f32) -> f32 {
+    let at = t * 4.0;
+    let f = ease(fract(at));
+    if (at < 1.0) { return mix(a, b, f); }
+    if (at < 2.0) { return mix(b, c, f); }
+    if (at < 3.0) { return mix(c, d, f); }
+    return mix(d, a, f);
+}
+fn travel(t: f32) -> vec2<f32> {
+    // Mirrored about the middle, so half the table is enough.
+    let m = min(t, 1.0 - t) * 10.0;
+    var k = array<vec2<f32>, 6>(
+        vec2(0.06, 0.5), vec2(0.15, 0.8), vec2(0.25, 1.1),
+        vec2(0.35, 1.3), vec2(0.44, 1.45), vec2(0.5, 1.5));
+    let i = min(i32(floor(m)), 4);
+    let at = mix(k[i], k[i + 1], m - f32(i));
+    return vec2(select(at.x, 1.0 - at.x, t > 0.5), at.y);
+}
+fn breathe(t: f32) -> f32 {
+    if (t < 0.25) { return mix(0.8, 1.25, ease(t / 0.25)); }
+    if (t < 0.55) { return mix(1.25, 0.85, ease((t - 0.25) / 0.3)); }
+    if (t < 0.8) { return mix(0.85, 1.3, ease((t - 0.55) / 0.25)); }
+    return mix(1.3, 0.8, ease((t - 0.8) / 0.2));
+}
+fn beam_now() -> Beam {
+    let p = u_rune.params[0];
+    if (u_rune.params[1].w < 0.5) { return Beam(0.5, p.y, p.z, 1.0, p.w, p.x); }
+    let run = there_and_back(3.1);
+    let xw = travel(run);
+    let edge = clamp((min(run, 1.0 - run) - 0.125) / 0.2, 0.0, 1.0);
+    return Beam(
+        xw.x, xw.y, breathe(there_and_back(4.0)),
+        quarters(there_and_back(4.1), 0.8, 1.3, 0.9, 1.4),
+        quarters(there_and_back(5.3), 1.2, 0.7, 1.4, 0.8),
+        p.x * edge);
+}
+
+// How far out of an ellipse `d` lies, 1 on its rim. One thinner than a pixel is
+// drawn a pixel wide and paler by as much, or it falls between two samples.
+fn out(d: vec2<f32>, r: vec2<f32>) -> f32 { return length(d / max(r, vec2(0.75, 0.01))); }
+fn thin(r: f32) -> f32 { return min(r / 0.75, 1.0); }
+
+// Alpha along a gradient of one colour: `a` at 0, `b` at `p`, nothing from `q`.
+fn stops(t: f32, a: f32, p: f32, b: f32, q: f32) -> f32 {
+    if (t < p) { return mix(a, b, t / p); }
+    return b * clamp((q - t) / (q - p), 0.0, 1.0);
+}
+// Lays a colour under what is already there. Premultiplied sRGB, as CSS blends.
+fn under(top: vec4<f32>, rgb: vec3<f32>, a: f32) -> vec4<f32> {
+    let k = (1.0 - top.a) * a;
+    return top + vec4(rgb / 255.0 * k, k);
+}
+fn glow(top: vec4<f32>, d: vec2<f32>, at: vec2<f32>, r: vec2<f32>, rgb: vec3<f32>, a: f32) -> vec4<f32> {
+    return under(top, rgb, a * max(1.0 - out(d - at, r), 0.0));
+}
+
+fn stroke_layer(d: vec2<f32>, b: Beam, light: bool) -> vec4<f32> {
+    let s = vec2(b.w, b.h);
+    var c = vec4<f32>(0.0);
+    if (light) {
+        c = under(c, vec3(0.0), stops(out(d - vec2(0.0, 2.0), vec2(35.0, 28.0) * s), 0.6, 0.35, 0.25, 0.7));
+        c = glow(c, d, vec2(0.0, 2.0), vec2(45.0, 36.0) * s, vec3(255.0, 50.0, 100.0), 1.0);
+        c = glow(c, d, vec2(65.0, 0.0), vec2(35.0, 32.0) * s, vec3(40.0, 140.0, 255.0), 1.0);
+        c = glow(c, d, vec2(-60.0, 2.0), vec2(40.0, 28.0) * s, vec3(50.0, 200.0, 80.0), 1.0);
+        c = glow(c, d, vec2(-90.0, 0.0), vec2(35.0, 34.0) * s, vec3(180.0, 40.0, 240.0), 1.0);
+        c = glow(c, d, vec2(85.0, -1.0), vec2(38.0, 30.0) * s, vec3(30.0, 185.0, 170.0), 1.0);
+        c = glow(c, d, vec2(35.0, 1.0), vec2(50.0, 24.0) * s, vec3(100.0, 70.0, 255.0), 1.0);
+        c = glow(c, d, vec2(-35.0, 0.0), vec2(40.0, 22.0) * s, vec3(40.0, 140.0, 255.0), 1.0);
+        c = glow(c, d, vec2(110.0, 1.0), vec2(35.0, 28.0) * s, vec3(255.0, 120.0, 40.0), 1.0);
+        return glow(c, d, vec2(-110.0, -1.0), vec2(30.0, 30.0) * s, vec3(240.0, 50.0, 180.0), 1.0);
+    }
+    c = under(c, vec3(255.0), stops(out(d - vec2(0.0, 2.0), vec2(24.0, 28.0) * s), 0.38, 0.3, 0.12, 0.65));
+    c = glow(c, d, vec2(0.0, 2.0), vec2(36.0, 36.0) * s, vec3(255.0, 50.0, 100.0), 1.0);
+    c = glow(c, d, vec2(39.0, 0.0), vec2(30.0, 32.0) * s, vec3(40.0, 180.0, 220.0), 1.0);
+    c = glow(c, d, vec2(-36.0, 2.0), vec2(33.0, 28.0) * s, vec3(50.0, 200.0, 80.0), 1.0);
+    c = glow(c, d, vec2(-54.0, 0.0), vec2(29.0, 34.0) * s, vec3(180.0, 40.0, 240.0), 1.0);
+    c = glow(c, d, vec2(51.0, -1.0), vec2(27.0, 30.0) * s, vec3(255.0, 160.0, 30.0), 1.0);
+    c = glow(c, d, vec2(21.0, 1.0), vec2(36.0, 24.0) * s, vec3(100.0, 70.0, 255.0), 1.0);
+    c = glow(c, d, vec2(-21.0, 0.0), vec2(30.0, 22.0) * s, vec3(40.0, 140.0, 255.0), 1.0);
+    c = glow(c, d, vec2(66.0, 1.0), vec2(25.0, 28.0) * s, vec3(240.0, 50.0, 180.0), 1.0);
+    return glow(c, d, vec2(-66.0, -1.0), vec2(23.0, 30.0) * s, vec3(30.0, 185.0, 170.0), 1.0);
+}
+
+// How much of a blurred edge `d` px away has been crossed: `box-shadow`'s 9px blur.
+fn soft_edge(d: f32) -> f32 {
+    let z = (d - 1.0) / 4.5;
+    return 1.0 / (1.0 + exp(-1.7 * z));
+}
+
+fn inner_layer(p: vec2<f32>, box: vec2<f32>, d: vec2<f32>, b: Beam, light: bool) -> vec4<f32> {
+    let s = vec2(b.w, b.h);
+    let deep = soft_edge(p.x) * soft_edge(box.x - p.x) * soft_edge(p.y) * soft_edge(box.y - p.y);
+    var c = under(vec4<f32>(0.0), select(vec3(255.0), vec3(0.0), light), select(0.1, 0.14, light) * (1.0 - deep));
+    c = glow(c, d, vec2(0.0, 0.0), vec2(33.0, 30.0) * s, vec3(255.0, 50.0, 100.0), 0.48);
+    c = glow(c, d, vec2(39.0, -3.0), vec2(24.0, 26.0) * s, vec3(40.0, 180.0, 220.0), 0.42);
+    c = glow(c, d, vec2(-36.0, 0.0), vec2(27.0, 24.0) * s, vec3(50.0, 200.0, 80.0), 0.48);
+    c = glow(c, d, vec2(-54.0, -2.0), vec2(23.0, 28.0) * s, vec3(180.0, 40.0, 240.0), 0.42);
+    c = glow(c, d, vec2(51.0, -1.0), vec2(24.0, 24.0) * s, vec3(255.0, 160.0, 30.0), 0.5);
+    c = glow(c, d, vec2(21.0, 0.0), vec2(30.0, 20.0) * s, vec3(100.0, 70.0, 255.0), 0.45);
+    c = glow(c, d, vec2(-21.0, -2.0), vec2(25.0, 18.0) * s, vec3(40.0, 140.0, 255.0), 0.4);
+    c = glow(c, d, vec2(66.0, 0.0), vec2(21.0, 24.0) * s, vec3(240.0, 50.0, 180.0), 0.45);
+    return glow(c, d, vec2(-66.0, -1.0), vec2(18.0, 26.0) * s, vec3(30.0, 185.0, 170.0), 0.52);
+}
+
+fn spike(top: vec4<f32>, d: vec2<f32>, r: vec2<f32>, rgb: vec3<f32>, a: f32, p: f32, b: f32, q: f32) -> vec4<f32> {
+    return under(top, rgb, thin(r.x) * stops(out(d, r), a, p, b, q));
+}
+
+fn bloom_layer(p: vec2<f32>, box: vec2<f32>, b: Beam, light: bool) -> vec4<f32> {
+    let up = box.y - p.y;
+    let l = p.x - box.x * vec4(0.08, 0.22, 0.36, 0.5);
+    let r = p.x - box.x * vec4(0.64, 0.78, 0.92, b.x);
+    let s = b.spike;
+    let s2 = b.spike2;
+    let h = b.h;
+    var c = vec4<f32>(0.0);
+    if (light) {
+        c = spike(c, vec2(l.x, 2.0 - up), vec2(0.8 * s, 92.0 * h), vec3(200.0, 30.0, 60.0), 1.0, 0.3, 0.85, 0.88);
+        c = spike(c, vec2(l.y, 4.0 - up), vec2(10.0 * s2, 35.0 * h), vec3(20.0, 150.0, 140.0), 1.0, 0.5, 0.7, 0.95);
+        c = spike(c, vec2(l.z, 3.0 - up), vec2(2.0 * (2.0 - s), 72.0 * h), vec3(80.0, 50.0, 200.0), 1.0, 0.4, 0.8, 0.9);
+        c = spike(c, vec2(l.w, 2.0 - up), vec2(14.0 * s2, 28.0 * h), vec3(210.0, 130.0, 0.0), 0.7, 0.55, 0.46, 0.96);
+        c = spike(c, vec2(r.x, 4.0 - up), vec2(1.2 * (2.0 - s2), 85.0 * h), vec3(30.0, 160.0, 70.0), 1.0, 0.35, 0.82, 0.89);
+        c = spike(c, vec2(r.y, 2.0 - up), vec2(7.0 * s, 45.0 * h), vec3(160.0, 30.0, 190.0), 1.0, 0.48, 0.7, 0.94);
+        c = spike(c, vec2(r.z, 3.0 - up), vec2(2.0 - s, 60.0 * h), vec3(30.0, 100.0, 200.0), 1.0, 0.42, 0.78, 0.91);
+        let t = out(vec2(r.w, -up), vec2(50.0 * b.w, 32.0 * h));
+        return under(c, vec3(0.0), select(stops(t, 0.5, 0.3, 0.18, 0.62), stops(t, 0.18, 0.6, 0.03, 0.85), t > 0.584));
+    }
+    c = spike(c, vec2(l.x, 2.0 - up), vec2(0.8 * s, 92.0 * h), vec3(255.0, 60.0, 80.0), 1.0, 0.3, 1.0, 0.88);
+    c = spike(c, vec2(l.y, 4.0 - up), vec2(10.0 * s2, 35.0 * h), vec3(40.0, 190.0, 180.0), 0.98, 0.5, 0.49, 0.95);
+    c = spike(c, vec2(l.z, 3.0 - up), vec2(2.0 * (2.0 - s), 72.0 * h), vec3(100.0, 70.0, 255.0), 1.0, 0.4, 1.0, 0.9);
+    c = spike(c, vec2(l.w, 2.0 - up), vec2(14.0 * s2, 28.0 * h), vec3(255.0, 170.0, 40.0), 0.59, 0.55, 0.29, 0.96);
+    c = spike(c, vec2(r.x, 4.0 - up), vec2(1.2 * (2.0 - s2), 85.0 * h), vec3(50.0, 200.0, 100.0), 1.0, 0.35, 1.0, 0.89);
+    c = spike(c, vec2(r.y, 2.0 - up), vec2(7.0 * s, 45.0 * h), vec3(200.0, 50.0, 240.0), 0.91, 0.48, 0.45, 0.94);
+    c = spike(c, vec2(r.z, 3.0 - up), vec2(0.6 * (2.0 - s), 60.0 * h), vec3(40.0, 140.0, 255.0), 1.0, 0.42, 1.0, 0.91);
+    let core = out(vec2(r.w, -up - 1.0), vec2(21.0 * s, 15.0 * s2));
+    c = under(c, vec3(255.0), select(stops(core, 0.9, 0.5, 0.5, 1.0), mix(1.0, 0.9, core / 0.2), core < 0.2));
+    let halo = out(vec2(r.w, -up), vec2(42.0 * b.w, 40.0 * h));
+    return under(c, vec3(255.0), three(halo));
+}
+fn three(t: f32) -> f32 {
+    if (t < 0.25) { return mix(0.3, 0.12, t / 0.25); }
+    if (t < 0.55) { return mix(0.12, 0.03, (t - 0.25) / 0.3); }
+    return 0.03 * clamp((0.8 - t) / 0.25, 0.0, 1.0);
+}
+
+// CSS `hue-rotate() brightness() saturate()`, clamped between each as a filter is.
+fn filtered(c: vec4<f32>, degrees: f32, bright: f32, sat: f32) -> vec4<f32> {
+    if (c.a <= 0.0) { return c; }
+    let k = cos(radians(degrees));
+    let s = sin(radians(degrees));
+    let lum = vec3(0.213, 0.715, 0.072);
+    var v = c.rgb / c.a;
+    let grey = dot(v, lum);
+    v = vec3(grey) + k * (v - vec3(grey)) + s * vec3(
+        dot(v, vec3(-0.213, -0.715, 0.928)),
+        dot(v, vec3(0.143, 0.140, -0.283)),
+        dot(v, vec3(-0.787, 0.715, 0.072)));
+    v = clamp(clamp(v, vec3(0.0), vec3(1.0)) * bright, vec3(0.0), vec3(1.0));
+    v = clamp(mix(vec3(dot(v, lum)), v, sat), vec3(0.0), vec3(1.0));
+    return vec4(v * c.a, c.a);
+}
+fn over(top: vec4<f32>, below: vec4<f32>) -> vec4<f32> { return top + below * (1.0 - top.a); }
+
+// The lit edge is always at the bottom here, whichever it is on screen.
+fn local(uv: vec2<f32>, stretch: f32) -> vec2<f32> {
+    let y = select(uv.y, 1.0 - uv.y, u_rune.params[3].x > 0.5);
+    return vec2(uv.x * u_rune.size.x / stretch, y * u_rune.size.y);
+}
+
+// `linear-gradient(white, transparent 28px, transparent calc(100% - 28px), white)`.
+// On a box under 56px the third stop falls behind the second, and CSS moves it up.
+fn both_ends(at: f32, span: f32) -> f32 {
+    let far = max(span - 28.0, 28.0);
+    return max(1.0 - at / 28.0, clamp((at - far) / max(span - far, 0.001), 0.0, 1.0));
+}
+
+// The bloom before its blur, in an element of its own so Rune can blur it.
+@fragment
+fn fs_bloom(in: RuneShaderIn) -> @location(0) vec4<f32> {
+    let p = local(in.uv, 1.0);
+    let box = u_rune.size - vec2(0.0, u_rune.params[3].y);
+    if (p.y > box.y) { return vec4<f32>(0.0); }
+    let c = bloom_layer(p, box, beam_now(), u_rune.params[1].y > 0.5);
+    return rune_from_srgb(vec4(c.rgb / max(c.a, 0.0001), c.a));
+}
+
+@fragment
+fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
+    let how = u_rune.params[1];
+    let light = how.y > 0.5;
+    let stretch = how.x;
+    let b = beam_now();
+    let p = local(in.uv, stretch);
+    let box = vec2(u_rune.size.x / stretch, u_rune.size.y - u_rune.params[3].y);
+    let d = vec2(p.x - box.x * b.x, p.y - box.y);
+
+    let near = out(d, vec2(78.0 * b.w, 60.0 * b.h));
+    let spot = select(max(0.5 * (1.0 - near) / 0.55, 0.0), mix(1.0, 0.5, near / 0.45), near < 0.45);
+    let ring = clamp((p.y - box.y + 1.0) * u_rune.scale + 0.5, 0.0, 1.0);
+    let frame = 1.0 - (1.0 - both_ends(p.x, box.x)) * (1.0 - both_ends(p.y, box.y));
+    let far = out(d, vec2(84.0 * b.w, 110.0 * b.h));
+    let wide = select(max(0.5 * (1.0 - far) / 0.65, 0.0), mix(1.0, 0.5, far / 0.35), far < 0.35);
+
+    let drift = 2.0 * ease(1.0 - abs(2.0 * fract(turn(12.0)) - 1.0)) - 1.0;
+    let drift2 = 2.0 * ease(1.0 - abs(2.0 * fract(turn(8.0)) - 1.0)) - 1.0;
+    let sat = select(1.2, 1.95, light);
+
+    var c = filtered(inner_layer(p, box, d, b, light), 13.0 * drift, how.z, sat)
+        * (spot * frame * min(b.a * select(0.7, 0.32, light), 1.0));
+    let line = filtered(stroke_layer(d, b, light), 13.0 * drift, how.z, sat);
+    c = over(line * (spot * ring * min(b.a * select(1.14, 0.16, light), 1.0)), c);
+    let raw = rune_sample_srgb(vec2(in.uv.x / stretch, in.uv.y));
+    let bloom = filtered(vec4(raw.rgb * raw.a, raw.a), 23.0 * drift2, how.z, sat);
+    c = over(bloom * (wide * min(b.a * select(0.8, 0.3, light), 1.0)), c);
+
+    let m = u_rune.params[2];
+    let up = 1.0 - p.y / box.y;
+    let side = min(in.uv.x, 1.0 - in.uv.x) * u_rune.size.x;
+    c *= clamp((m.y - up) / (m.y - m.x), 0.0, 1.0) * clamp((side - m.z) / (m.w - m.z), 0.0, 1.0);
+    return rune_from_srgb(vec4(c.rgb / max(c.a, 0.0001), c.a));
+}
