@@ -13,6 +13,7 @@ use rune::{App as Host, AppHandle, El, KeyEvent, Mods, Tx, el};
 use serde_json::{Value, json};
 use ui_cloud::{Cloud, Runner, Unsent};
 use ui_kit::{At, Copied, Layer, Tip, Tips, cancels_window};
+use ui_machines::{Machines, Net};
 use ui_store::terminals::NEW_TASK_ROW;
 use ui_store::{Link, Looking, Read, Store, project, space, time};
 use ui_theme::{Palette, shell};
@@ -23,6 +24,7 @@ use crate::appearance::Looks;
 use crate::chats::{Follow, News, Timers};
 use crate::hover::Hover;
 use crate::listener::{Heard, Listener};
+use crate::machines::Saving;
 use crate::reach::Reach;
 use crate::{Action, Cover, FailedCall, OpenRuns, Page, PanelTab, Panes, Part, Place, Prefs, Report, TabFacts, View};
 
@@ -129,6 +131,8 @@ type Later = Box<dyn FnOnce(&mut App, &mut Tx)>;
 /// Everything the app holds. One value, changed only in handlers and drawn by the parts.
 pub struct App {
     pub store: Store,
+    /// Every server the app talks to, and what it holds for each.
+    pub machines: Machines,
     pub nav: Nav,
     /// The view each row was left on. The one on screen is `nav.view`: read either through [`App::view_of`].
     pub views: HashMap<String, View>,
@@ -155,6 +159,11 @@ pub struct App {
     due: Vec<(f64, Later)>,
     held: HashMap<TypeId, Box<dyn Any>>,
     wire: Wire,
+    /// The way to other machines. `None` in a snapshot.
+    pub(crate) net: Option<Net>,
+    pub(crate) saving: Saving,
+    /// What held flags are drawn over, by session.
+    pub(crate) under: HashMap<String, crate::held::Under>,
     handle: Option<AppHandle<App>>,
     pub(crate) looks: Looks,
     layer: RefCell<Layer>,
@@ -196,6 +205,7 @@ impl App {
         App {
             cloud: Reach::cloud(&wire, None, Runner::Still, &Prefs::default()),
             store: Store::default(),
+            machines: Machines::default(),
             nav: Nav::default(),
             views: HashMap::new(),
             prefs: Prefs::default(),
@@ -217,6 +227,9 @@ impl App {
             parts: &[],
             held: HashMap::new(),
             wire,
+            net: None,
+            saving: Saving::default(),
+            under: HashMap::new(),
             handle: None,
             looks: Looks::new(Palette::Default, false),
             layer: RefCell::default(),
@@ -256,12 +269,14 @@ impl App {
         app.store.order_projects(app.prefs.list(project::ORDER_KEY));
         let handle = host.handle();
         app.wire = Wire::attach(move |signal| handle.update(move |app, tx| app.signal(signal, tx)));
+        app.net = Some(Net::start(&app.wire));
         let handle = host.handle();
         app.wire.on_failure(move |cmd, args, server, error| {
             let (cmd, args, server, error) = (cmd.to_string(), args.clone(), server.to_string(), error.clone());
             handle.update(move |app, _| app.call_failed(&cmd, &args, &server, &error));
         });
         app.cloud = Reach::cloud(&app.wire, app.handle.clone(), Runner::live(), &app.prefs);
+        app.start_machines();
         let handle = host.handle();
         ui_icons::on_picture(move || handle.update(|_, _| {}));
         app.init_parts();
@@ -495,6 +510,7 @@ impl App {
 
     /// Tells every part something this machine noticed, as an event of the server's.
     pub fn emit(&mut self, name: &str, payload: Value, tx: &mut Tx) {
+        self.machines.raised_here();
         let parts = self.parts;
         parts.iter().for_each(|p| p.event_from(LOCAL, name, &payload, self, tx));
     }
@@ -803,6 +819,17 @@ impl App {
         }
     }
 
+    /// Runs `f` once the handler running now is done; at once in a snapshot.
+    pub(crate) fn soon(&mut self, f: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
+        match self.handle.clone() {
+            Some(handle) => handle.update(move |app, tx| {
+                f(app, tx);
+                app.tell(tx);
+            }),
+            None => f(self, &mut Tx::default()),
+        }
+    }
+
     pub(crate) fn released(&mut self, tx: &mut Tx) {
         self.parts.iter().for_each(|p| p.released(self, tx));
     }
@@ -816,13 +843,7 @@ impl App {
                 parts.iter().for_each(|p| p.connected(self));
             }
             Signal::Down(reason) => self.chats(|store| store.dropped(reason)),
-            Signal::Event(Event { server, name, payload }) => {
-                self.cloud.event(&server, &name, &payload);
-                self.chats(|store| store.event_from(&server, &name, &payload));
-                parts
-                    .iter()
-                    .for_each(|p| p.event_from(&server, &name, &payload, self, tx));
-            }
+            Signal::Event(Event { server, name, payload }) => self.heard_from(&server, &name, payload, tx),
         }
         self.tell(tx);
     }
@@ -902,6 +923,7 @@ impl App {
     pub fn pulls_read(&mut self, tx: &mut Tx) {
         let parts = self.parts;
         parts.iter().for_each(|p| p.pulls_read(self, tx));
+        self.save_kept();
     }
 
     pub(crate) fn key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {

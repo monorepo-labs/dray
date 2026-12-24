@@ -28,7 +28,7 @@ pub(crate) struct Timers {
 /// What the store has to say, for the next handler that can pass it on.
 pub(crate) enum News {
     Act(Box<Action>),
-    Landed(Read),
+    Landed { from: String, read: Read, ok: bool },
     Done(u64, bool),
 }
 
@@ -47,6 +47,7 @@ impl App {
         };
         self.store.look(self.looked.clone(), now);
         let out = change(&mut self.store);
+        self.draw_held();
         self.carry_out();
         out
     }
@@ -92,8 +93,10 @@ impl App {
         for effect in moves.into_iter().chain(rest) {
             match effect {
                 // A snapshot has no frame coming to pass it on.
-                Effect::Landed(read) if self.handle().is_none() => self.landed(&read, &mut Tx::default()),
-                Effect::Landed(read) => self.owed.push(News::Landed(read)),
+                Effect::Landed { from, read, ok } if self.handle().is_none() => {
+                    self.landed(&from, &read, ok, &mut Tx::default());
+                }
+                Effect::Landed { from, read, ok } => self.owed.push(News::Landed { from, read, ok }),
                 Effect::Select(to) => self.show_session(to),
                 Effect::Call {
                     server,
@@ -108,6 +111,11 @@ impl App {
                         }
                         app.chats(|store| land(store, reply.map_err(|e| error_text(&e))));
                     };
+                    let held = args["sessionId"].as_str().filter(|_| cmd == "send_msg");
+                    if let Some(held) = held.and_then(|id| self.machines.flags.of(id)).cloned() {
+                        self.send_past_hold(&server, args, held, land);
+                        continue;
+                    }
                     let call = self.ask_server(&server, cmd, args, land);
                     // A snapshot's reply has already landed.
                     if let (Some(ticket), Some(call), true) = (ticket, call, self.handle().is_some()) {
@@ -123,6 +131,11 @@ impl App {
                 }
                 Effect::GiveBack(back) => self.owed.push(News::Act(Box::new(Action::GiveBack(back)))),
                 Effect::Sent(prompt) => self.owed.push(News::Act(Box::new(Action::PromptSent(prompt)))),
+                Effect::Done(ticket, went) if self.handle().is_none() => {
+                    if let Some(then) = self.follows.remove(&ticket) {
+                        then(self, went, &mut Tx::default());
+                    }
+                }
                 Effect::Done(ticket, went) => self.owed.push(News::Done(ticket, went)),
                 // It names the task, and can land in a space since switched to.
                 Effect::CleanupFailed { session, why, .. } if self.may_announce(&session) => {
@@ -214,7 +227,7 @@ impl App {
         for news in owed {
             match news {
                 News::Act(action) => self.act(*action, tx),
-                News::Landed(read) => self.landed(&read, tx),
+                News::Landed { from, read, ok } => self.landed(&from, &read, ok, tx),
                 News::Done(ticket, went) => {
                     if let Some(then) = self.follows.remove(&ticket) {
                         then(self, went, tx);
@@ -225,7 +238,10 @@ impl App {
         any
     }
 
-    fn landed(&mut self, read: &Read, tx: &mut Tx) {
+    fn landed(&mut self, from: &str, read: &Read, ok: bool, tx: &mut Tx) {
+        if ok {
+            self.keep_landed(from, read);
+        }
         let parts = self.parts();
         parts.iter().for_each(|p| p.landed(read, self, tx));
     }
