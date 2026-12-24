@@ -6,6 +6,7 @@
 //   node bench/mac.mjs watch [--minutes 15]         who is in front, every 30 s
 //   node bench/mac.mjs round <app binary>           open, front, covered, minimised, close
 //   node bench/mac.mjs idle <app binary>            open, a quiet task, close
+//   node bench/mac.mjs feel <app binary>            launch, a long chat and typing, timed off the screen
 //   node bench/mac.mjs open <app binary>            starts it on the bench home
 //   node bench/mac.mjs cost <label> [--secs 12]     what it spends now
 //   node bench/mac.mjs soak [--minutes 15]          memory a minute, then CPU
@@ -139,7 +140,7 @@ async function forward(pid) {
 async function place(name) {
   const { pid } = held();
   await forward(pid);
-  helper("click", pid, ...JSON.parse(fs.readFileSync(new URL("./places.json", import.meta.url), "utf8"))[name]);
+  helper("click", pid, ...P[name]);
 }
 
 /** Read again, up to three times, where the reader or a build got in the way. */
@@ -194,10 +195,87 @@ async function idle() {
   }
 }
 
+const P = JSON.parse(fs.readFileSync(new URL("./places.json", import.meta.url), "utf8"));
+let acted = Date.now();
+/** Takes the steps while watching a part of the window, and answers what the screen showed when. */
+function drive([x, y], [px, py, w, h], steps) {
+  // Not since our own last click or key, so by hand.
+  if (front().idle + 2 < (Date.now() - acted) / 1000 && acted > began) throw new Error("somebody is using the Mac");
+  const said = execFileSync(path.join(root, "macwin"), ["drive", x + px, y + py, w, h].map(String), { input: steps.join("\n") + "\n", encoding: "utf8", env: benchEnv(root), maxBuffer: 1 << 26 });
+  acted = Date.now();
+  return said.split("\n").filter(Boolean).map((l) => l.split(" ")).map(([t, what, arg]) => ({ t: Number(t), what, arg }));
+}
+const began = Date.now();
+
+/** From the last input to the first changed frame, and to the one after which the part stayed as it ended. */
+function settled(log) {
+  const from = log.findLast((e) => e.what === "in").t;
+  const before = log.findLast((e) => e.what === "frame" && e.t < from)?.arg;
+  const frames = log.filter((e) => e.what === "frame" && e.t >= from && e.arg !== before);
+  let done;
+  for (const f of frames.toReversed()) {
+    if (f.arg !== frames.at(-1).arg) break;
+    done = f.t;
+  }
+  return { first: Math.round(frames[0]?.t - from), done: Math.round(done - from), frames: frames.length };
+}
+
+const TEXT = "the order page reads each row from a list the server keeps and the total moves";
+
+/** One launch, one long chat it has not opened, and one line typed while a reply streams. */
+async function feel() {
+  const binary = fs.realpathSync(arg);
+  if (binary.includes(".app/") || fs.readFileSync(binary).includes(REAL_JOB)) throw new Error("not this build: see open()");
+  const name = path.basename(binary);
+  const frame = [120, 40, 1200, 800];
+  const logFile = path.join(root, `${name}.log`);
+  fs.closeSync(fs.openSync(logFile, "a"));
+  const corners = path.join(root, "corners.json");
+  const known = fs.existsSync(corners) ? JSON.parse(fs.readFileSync(corners, "utf8")) : {};
+  const at = known[name] ?? frame;
+  const start = drive(at, P.sidebar, ["sleep 300", `launch ${binary} ${logFile}`, "sleep 6000"]);
+  const pid = Number(start.find((e) => e.what === "pid").arg);
+  fs.writeFileSync(stateFile, JSON.stringify({ pid, page: [], name }));
+  const own = JSON.parse(helper("window", pid));
+  const row = { app: name, start: settled(start) };
+  // Where it opens by itself, for the next launch to watch.
+  fs.writeFileSync(corners, JSON.stringify({ ...known, [name]: [own.x, own.y] }));
+  if (own.x !== at[0] || own.y !== at[1]) row.start = `watched the wrong place: it opens at ${own.x},${own.y}`;
+  helper("frame", pid, ...frame);
+  const go = async (to, wait) => { await place(to); acted = Date.now(); await sleep(wait); };
+  await go("open1", 2500);
+  row.chat = settled(drive(frame, P.chat, ["sleep 300", `click ${pid} ${P.long.join(" ")}`, "sleep 3500"]));
+  await go("stream", 2500);
+  await go("composer", 500);
+  execFileSync("node", [new URL("./load.mjs", import.meta.url).pathname, "send", "stream", "stream 30 14"]);
+  await sleep(2500);
+  const typed = drive(frame, P.composer_text, ["sleep 300", `type ${pid} 70 ${TEXT}`, "sleep 500"]);
+  const [waits, waiting] = [[], []];
+  let shown;
+  for (const e of typed) {
+    if (e.what === "in") waiting.push(e.t);
+    else if (e.what === "frame" && e.arg !== shown) {
+      while (waiting.length) waits.push(e.t - waiting.shift());
+      shown = e.arg;
+    }
+  }
+  waits.sort((a, b) => a - b);
+  const q = (n) => +waits[Math.min(waits.length - 1, Math.floor(n * waits.length))].toFixed(1);
+  row.key = { median: q(0.5), p95: q(0.95), worst: q(1), n: waits.length };
+  helper("shot", pid, path.join(root, `${name}-typed.png`));
+  drive(frame, [0, 0, 20, 20], [`clear ${pid}`, "sleep 200"]);
+  // The reply ends while it is on screen: left unread, its row moves the others.
+  await sleep(8000);
+  console.log(JSON.stringify(row));
+  fs.appendFileSync(path.join(root, "feel.jsonl"), JSON.stringify(row) + "\n");
+  await verbs.close();
+}
+
 const verbs = {
   open,
   round,
   idle,
+  feel,
   place: () => place(arg),
   async watch() {
     for (const end = Date.now() + minutes * 60_000; Date.now() < end; await sleep(30_000)) {
@@ -210,6 +288,7 @@ const verbs = {
   async soak() {
     const mb = [];
     for (let n = 0; n <= minutes; n++) {
+      if (front().idle + 2 < (Date.now() - began) / 1000) throw new Error("somebody is using the Mac");
       mb.push(memory(pids(held())));
       if (n < minutes) await sleep(60_000);
     }
