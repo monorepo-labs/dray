@@ -5,34 +5,16 @@ use std::collections::{HashMap, HashSet};
 
 use ui_base::App;
 use ui_base::dray_core::projects::Project;
+pub use ui_base::store::place::{LOCAL, server_of};
+use ui_base::store::place::{attach_remote, split};
 
-const LOCAL: &str = "local";
-const SCHEME: &str = "dray://";
-/// No folder can be named these, since they start with a colon after the root.
-const NO_PROJECT: &str = "/:no-project";
-const ATTACH: &str = "/:attach/";
+/// What every task with no project is listed under. No folder can be named these, since they start with a colon after the root.
+pub const NO_PROJECT: &str = "/:no-project";
 
 const SPACE: &str = "ade.space";
 const SPACES: &str = "ade.spaces";
 const ORDER: &str = "ade.projectOrder";
 pub const FILTER: &str = "ade.projectFilter";
-
-/// A path's server and the path as that server spells it.
-fn split(path: &str) -> (&str, &str) {
-    let Some(rest) = path.strip_prefix(SCHEME) else {
-        return (LOCAL, path);
-    };
-    let Some(slash) = rest.find('/') else {
-        return (rest, "/");
-    };
-    let (server, path) = rest.split_at(slash);
-    let drive = path.as_bytes().get(2) == Some(&b':') && path.as_bytes()[1].is_ascii_alphabetic();
-    (server, if drive { &path[1..] } else { path })
-}
-
-pub fn server_of(path: &str) -> &str {
-    split(path).0
-}
 
 /// `scratch/<YYYY-MM-DD>-…-<6 hex>`, the rule of `dray_proto::is_scratch_path`,
 /// which the core does not pass on.
@@ -58,11 +40,6 @@ fn is_scratch(path: &str) -> bool {
 /// A path that stands for no project, on any machine.
 pub fn is_projectless(path: &str) -> bool {
     split(path).1 == NO_PROJECT || is_scratch(path)
-}
-
-/// The project a machine was picked for before it holds a checkout of it.
-fn attach_remote(path: &str) -> Option<&str> {
-    split(path).1.strip_prefix(ATTACH)
 }
 
 fn key_of(project: &Project) -> &str {
@@ -117,7 +94,7 @@ fn last_used<'a>(checkouts: &[&'a Project], connected: impl Fn(&str) -> bool) ->
 }
 
 /// The one machine every checkout sits on, or `None` where they span several.
-fn sole_server<'a>(checkouts: &[&'a Project]) -> Option<&'a str> {
+pub fn sole_server<'a>(checkouts: &[&'a Project]) -> Option<&'a str> {
     let first = server_of(&checkouts.first()?.path);
     checkouts.iter().all(|p| server_of(&p.path) == first).then_some(first)
 }
@@ -177,6 +154,8 @@ pub struct Scope {
     pub space: Option<String>,
     /// The stored filter, a project that has gone included.
     pub filter: Option<String>,
+    /// What the reader calls each machine, by its id.
+    machines: HashMap<String, String>,
 }
 
 /// One stop of the filter: All Projects, which has no path, or a project by its
@@ -204,11 +183,13 @@ impl Scope {
             .filter(|s| spaces.iter().any(|n| n == s))
             .map(Into::into);
         let filter = app.prefs.str(FILTER).map(Into::into);
+        let machines = app.store.machines.clone();
         Scope {
             projects,
             spaces,
             space,
             filter,
+            machines,
         }
     }
 
@@ -237,7 +218,10 @@ impl Scope {
     /// All first, then the space's projects in the reader's order.
     pub fn entries(&self) -> Vec<Entry> {
         let label = |g: &Group| match sole_server(&g.checkouts) {
-            Some(server) if server != LOCAL => format!("{}-{server}", g.name),
+            Some(server) if server != LOCAL => {
+                let machine = self.machines.get(server).map_or(server, String::as_str);
+                format!("{}-{machine}", g.name)
+            }
             _ => g.name.to_string(),
         };
         let all = Entry {
@@ -260,11 +244,40 @@ impl Scope {
         entries.iter().position(is).unwrap_or(0)
     }
 
+    /// Every checkout in the space of the project `path` belongs to; none for one nobody attached.
+    pub fn checkouts(&self, path: &str) -> Vec<&Project> {
+        let of = key_of_path(&self.projects, path);
+        self.here().into_iter().filter(|p| key_of(p) == of).collect()
+    }
+
+    /// The one path a project's runs go under, so tasks from several checkouts
+    /// land together. Still a real path, for a heading's click.
+    pub fn lead_path(&self, path: &str) -> String {
+        if is_projectless(path) {
+            return NO_PROJECT.into();
+        }
+        self.checkouts(path).first().map_or(path, |p| p.path.as_str()).into()
+    }
+
+    /// Where `path` sits among the space's projects; one no longer attached is after them all.
+    pub fn rank(&self, path: &str) -> usize {
+        self.here().iter().position(|p| p.path == path).unwrap_or(usize::MAX)
+    }
+
+    /// A heading's word: the project's name, its folder's, or No project.
+    pub fn name<'a>(&'a self, path: &'a str) -> &'a str {
+        if path == NO_PROJECT {
+            return "No project";
+        }
+        match self.projects.iter().find(|p| p.path == path) {
+            Some(project) => &project.name,
+            None => path.rsplit(['/', '\\']).find(|p| !p.is_empty()).unwrap_or(path),
+        }
+    }
+
     /// The checkout of `path`'s project a new task starts in.
     pub fn last_used(&self, path: &str, connected: impl Fn(&str) -> bool) -> Option<String> {
-        let here = self.here();
-        let checkouts: Vec<_> = here.into_iter().filter(|p| self.same_project(&p.path, path)).collect();
-        last_used(&checkouts, connected).map(|p| p.path.clone())
+        last_used(&self.checkouts(path), connected).map(|p| p.path.clone())
     }
 
     /// The project last worked in, wherever it is filed.
@@ -512,5 +525,61 @@ mod tests {
         assert!(scope.same_project(a, b));
         assert!(!scope.same_project(a, "/me/blog"));
         assert!(scoped(filed(), Some("Work"), &[]).in_space(a), "in every space");
+    }
+
+    const HERE: &str = "/home/me/.dray/scratch/2026-12-07-plan-the-launch-a1b2c3";
+    const THERE: &str = "dray://vps1/root/.dray/scratch/2026-12-07-a1b2c3";
+
+    /// `scratch.test.ts`.
+    #[test]
+    fn only_a_scratch_folder_reads_as_one() {
+        assert!(is_scratch(HERE) && is_scratch(THERE));
+        assert!(is_scratch(r"C:\Users\me\.dray\scratch\2026-12-07-notes-a1b2c3"));
+        assert!(is_scratch(r"dray://win/\\nas\scratch\2026-12-07-notes-a1b2c3"));
+        assert!(!is_scratch("/home/me/.dray/scratch"));
+        assert!(!is_scratch(&format!("{HERE}/sub")));
+    }
+
+    #[test]
+    fn every_machines_scratch_tasks_go_under_one_heading() {
+        let scope = scoped(filed(), Some("Work"), &[]);
+        assert_eq!(scope.lead_path(HERE), scope.lead_path(THERE));
+        assert_eq!(scope.name(&scope.lead_path(THERE)), "No project");
+        assert_eq!(scope.name("/home/me/app"), "app");
+        assert_eq!(scope.name(r"dray://win/C:\code\app"), "app");
+        assert!(scope.checkouts(HERE).is_empty());
+    }
+
+    #[test]
+    fn every_checkout_of_one_remote_goes_under_the_first() {
+        let list = vec![
+            checkout("/code/web", Some("github.com/a/web")),
+            checkout("/code/dray", Some(REMOTE)),
+            checkout("dray://box/srv/dray", Some(REMOTE)),
+        ];
+        let mut scope = scoped(list, None, &[]);
+        let pick = "dray://devbox/:attach/github.com/a/dray";
+        for path in ["dray://box/srv/dray", pick] {
+            assert_eq!(scope.lead_path(path), "/code/dray");
+            assert_eq!(scope.checkouts(path).len(), 2);
+        }
+        assert_eq!(scope.lead_path("/gone"), "/gone");
+        assert!(scope.rank("/code/web") < scope.rank("/code/dray") && scope.rank("/code/dray") < scope.rank("/gone"));
+        scope.filter = Some("/code/dray".into());
+        assert!(scope.shows("dray://box/srv/dray") && !scope.shows("/code/web"));
+    }
+
+    /// `projectLabel` in `servers.ts`.
+    #[test]
+    fn a_project_on_one_other_machine_says_what_the_reader_calls_it() {
+        let mut app = App::bare();
+        app.store.projects = vec![
+            checkout("dray://a1/srv/dray", None),
+            checkout("dray://b2/srv/web", None),
+        ];
+        app.store.machines.insert("a1".into(), "vps".into());
+        let entries = Scope::of(&app).entries();
+        let names: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["All Projects", "dray-vps", "web-b2"]);
     }
 }

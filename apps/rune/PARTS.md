@@ -280,7 +280,7 @@ Files: `components/chat/ImageGallery.tsx` `components/chat/ImageRow.tsx` `compon
 
 `crates/prs` · needs `wire` `store-index` `store-chats` · [cases](port/pulls.md) · 2,082 lines
 
-Pull request data: marks, status, checks, readiness, polling, and the merge button with its counts. Six screens draw it. **Done.** The part is `ui_prs::PrData`, asked through functions in `ui_prs`: `watch` says which checkouts are on screen, `watch_as` the same for one of several screens, `pr_for` answers a row's mark, `show_prs` and `prs` run a panel, `merge_button` and `merge_control` draw the two buttons. `draw` only reads; every ask goes out from a handler. It reads the repos of the tasks the sidebar lists by itself; the pull requests page's own repos join once `pulls` asks `ui_prs`. Waiting on others: `wire` names a server per call, whoever holds the other machines calls `server_back`, and the sidebar's settled list still reads the live one's repos, where React stops.
+Pull request data: marks, status, checks, readiness, polling, and the merge button with its counts. Six screens draw it. **Done.** The part is `ui_prs::PrData`, asked through functions in `ui_prs`: `watch` says which checkouts are on screen, `watch_as` the same for one of several screens, `pr_for` answers a row's mark, `show_prs` and `prs` run a panel, `merge_button` and `merge_control` draw the two buttons. `draw` only reads; every ask goes out from a handler. `sidebar` says the repos of the tasks it lists; the pull requests page's own join once `pulls` asks `ui_prs`. Waiting on others: `wire` names a server per call, and whoever holds the other machines calls `server_back`.
 
 Files: `components/changes/Counts.tsx` `hooks/usePrDetail.ts` `hooks/usePrMarks.ts` `hooks/usePullRequest.ts` `lib/pr.ts` `lib/prSync.ts` `lib/mergeAccess.ts` `lib/repoAccess.ts`
 
@@ -388,9 +388,7 @@ Files: `components/layout/AppShell.tsx` `components/layout/WindowControls.tsx` `
 
 `parts/sidebar` (`list` `row` `menu`) · needs `store-index` `faces` `prs` · [cases](port/sidebar.md) · 3,815 lines
 
-The task list: rows, stages, rails, menus, search, settled, drafts. **Works bar drafts, subtasks and PR marks.**
-
-From `new-task`: ⌘N and New Task should act `Action::Go(Page::NewTask)`, or the page isn't reset, and a project's own New Task `NewTaskIn`. Draw `Start::drafts`; a row acts `OpenDraft` or `DeleteDraft`.
+The task list: rows, stages, rails, menus, search, settled, drafts, jump badges. **Done.** Its offline rows wait on `machines` to fill `Store::machines` (names) and `Store::offline` (why).
 
 Files: `components/Sidebar.tsx` `components/LineageRails.tsx`
 
@@ -401,15 +399,14 @@ Files: `components/Sidebar.tsx` `components/LineageRails.tsx`
 Bot rows, the project filter, the space switcher, the 56px rail, swiping through the filter. Also from `Sidebar.tsx`. **Done**, bar what others hold:
 
 - `shell`: draw `Place::SpaceSwitcher` left of the gear (4px gap, not on the rail), hide its own gear on the rail, let the sidebar reach the window's bottom, and own dragging the edge into the rail.
-- `store-index`: `Action::Tick`, the filter's sound, plays nothing. `app.jumps`, the digits shown while the jump chord is held, is never filled.
-- `machines`: fill `store.offline`, and give a server's name where labels show its id.
+- `store-index`: `Action::Tick`, the filter's sound, plays nothing.
+- `machines`: fill `Store::machines`, whose names the labels read.
 - `faces`: `dots.rs` is a stand-in for `DotTrack`.
 - Once `shell`'s #2544 is in, the rail reads its width off `app.panes.sidebar`.
 - Anything that opens a task from outside the sidebar sends `Action::Follow` first, so the filter and space come along.
 - A card that sits on the rail draws at `Place::RailFoot`.
 - The bot dialogs take `Action::EditBot` and `DeleteBot`; the new task page reads `nav.new_bot`.
 - `new-task`: hold the picked project itself, and move it to the space's first, or to none, when it falls outside the space.
-- `sidebar-list`: a row's yellow mark should ask `store.asking_below`, as the bots and the rail do, so a hidden task's card lights its parent.
 
 Files: `lib/swipe.ts`
 
