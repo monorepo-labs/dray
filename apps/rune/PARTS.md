@@ -331,9 +331,21 @@ Files: `components/Sidebar.tsx` `components/LineageRails.tsx`
 
 ### sidebar-bots
 
-`parts/sidebar` (`bots`, new `filter` `rail`) · needs `store-index` `faces` · [cases](port/sidebar.md) · 54 lines
+`parts/sidebar` (`bots` `filter` `hover` `scope` `spaces` `rail` `swipe` `dots`) · needs `store-index` `faces` · [cases](port/sidebar.md) · 54 lines
 
-Bot rows **(work)**, the project filter, the space switcher, the 56px rail, swiping between spaces. Also from `Sidebar.tsx`.
+Bot rows, the project filter, the space switcher, the 56px rail, swiping through the filter. Also from `Sidebar.tsx`. **Done**, bar what others hold:
+
+- `shell`: draw `Place::SpaceSwitcher` left of the gear (4px gap, not on the rail), hide its own gear on the rail, let the sidebar reach the window's bottom, and own dragging the edge into the rail.
+- `store-index`: `Action::Tick`, the filter's sound, plays nothing. `app.jumps`, the digits shown while the jump chord is held, is never filled.
+- `machines`: fill `store.offline`, and give a server's name where labels show its id.
+- `faces`: `dots.rs` is a stand-in for `DotTrack`.
+- `notices`: a change of space also dismisses the notices outside it (`App.tsx`'s `changeSpace`), and only `notices` knows them. Its #2548 adds `Action::SpaceChanged` for this: once in, `filter::change_space` sends it.
+- Once `shell`'s #2544 is in, the rail reads its width off `app.panes.sidebar`.
+- Anything that opens a task from outside the sidebar sends `Action::Follow` first, so the filter and space come along.
+- A card that sits on the rail draws at `Place::RailFoot`.
+- The bot dialogs take `Action::EditBot` and `DeleteBot`; the new task page reads `nav.new_bot`.
+- `new-task`: hold the picked project itself, and move it to the space's first, or to none, when it falls outside the space.
+- `sidebar-list`: a row's yellow mark should ask `store.asking_below`, as the bots and the rail do, so a hidden task's card lights its parent.
 
 Files: `lib/swipe.ts`
 
