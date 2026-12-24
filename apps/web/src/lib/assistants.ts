@@ -228,29 +228,48 @@ export async function answerQuery(query: string, allow: boolean, { readOnly, ser
     .join(" ");
   const session = await auth.api.getSession({ headers });
   if (allow && session) await dropLeftovers(session.user.id, asked.get("client_id") ?? "");
+  if (allow && session) await openConnection(session.user.id, asked.get("client_id") ?? "");
   const { url } = await auth.api.oauth2Consent({ headers, body: { accept: allow, scope, oauth_query: query } });
   if (allow && session) {
     const id = await connectionOf(session.user.id, asked.get("client_id") ?? "");
-    if (id) await pickServers(session.user.id, id, servers);
+    // Its scopes again, or two pages allowed at once leave one page's access
+    // with the other's servers.
+    if (id) await pickServers(session.user.id, id, servers, scope.split(" "));
   }
   return url;
 }
 
 /// Drops tokens no connection stands behind, before a new one does: a refresh
-/// in flight at a sign-out writes its token after the sign-out's delete.
+/// in flight at a sign-out writes its token after the sign-out's delete. One
+/// [`openConnection`] made for an allow that then failed stands behind none.
 async function dropLeftovers(userId: string, clientId: string, db: Pick<PoolClient, "query"> = pool) {
   for (const table of ["oauthAccessToken", "oauthRefreshToken"])
     await db.query(
       `delete from "${table}" where "userId" = $1 and "clientId" = $2
-          and not exists (select 1 from "oauthConsent" where "userId" = $1 and "clientId" = $2)`,
+          and not exists (select 1 from "oauthConsent" where "userId" = $1 and "clientId" = $2 and scopes <> '[]')`,
       [userId, clientId],
     );
 }
 
-/// The connection `userId` already has with a client, if any.
+/// Makes the connection the plugin is about to look for, reaching nothing yet.
+/// Left to itself, two allows at once each find none and add one. The id is
+/// the pair itself, so only one of two inserts lands.
+async function openConnection(userId: string, clientId: string) {
+  await pool.query(
+    `insert into "oauthConsent" (id, "clientId", "userId", scopes, "createdAt", "updatedAt")
+     select $1, c."clientId", $2, '[]', now(), now() from "oauthClient" c
+      where c."clientId" = $3
+        and not exists (select 1 from "oauthConsent" k where k."clientId" = $3 and k."userId" = $2)
+     on conflict (id) do nothing`,
+    [hashSecret(`${userId} ${clientId}`), userId, clientId],
+  );
+}
+
+/// The connection `userId` already has with a client, if any. One
+/// [`openConnection`] made for an allow that then failed is none yet.
 async function connectionOf(userId: string, clientId: string): Promise<string | null> {
   const { rows } = await pool.query<{ id: string }>(
-    `select id from "oauthConsent" where "userId" = $1 and "clientId" = $2`,
+    `select id from "oauthConsent" where "userId" = $1 and "clientId" = $2 and scopes <> '[]'`,
     [userId, clientId],
   );
   return rows[0]?.id ?? null;
@@ -280,15 +299,19 @@ function asServers(ids: (string | null)[]): Servers {
   return ids.includes(null) ? "any" : ids.filter((id) => id !== null);
 }
 
-/// Sets what one of `userId`'s connections reaches, and says whether the
-/// connection is theirs. Bites on its next call. Of ticked servers only ones
-/// they can reach now are touched: a tick behind an org they were dropped
-/// from comes back with them.
-export async function pickServers(userId: string, connectionId: string, servers: Servers): Promise<boolean> {
+/// Sets what one of `userId`'s connections reaches, and may do where `scopes`
+/// is given, and says whether the connection is theirs. Bites on its next call.
+/// Of ticked servers only ones they can reach now are touched: a tick behind an
+/// org they were dropped from comes back with them.
+export async function pickServers(userId: string, connectionId: string, servers: Servers, scopes?: string[]): Promise<boolean> {
   const reachable = (await serversFor(userId)).map((s) => s.id);
   return inTransaction(async (db) => {
-    // Locked, or two picks at once each miss the other's rows and both stay.
-    const mine = await db.query(`select 1 from "oauthConsent" where id = $1 and "userId" = $2 for update`, [connectionId, userId]);
+    // Written first, which locks it: two picks at once would each miss the
+    // other's rows, and both stay.
+    const mine = await db.query(
+      `update "oauthConsent" set scopes = coalesce($3, scopes) where id = $1 and "userId" = $2`,
+      [connectionId, userId, scopes ? JSON.stringify(scopes) : null],
+    );
     if (mine.rowCount) await writePick(db, connectionId, reachable, servers);
     return !!mine.rowCount;
   });
@@ -305,7 +328,10 @@ async function writePick(db: PoolClient, connectionId: string, reachable: string
      )
      insert into connection_server (id, "connectionId", "serverId")
      select gen_random_uuid()::text, $1, x from unnest($3::text[]) x
-      where $4 or not exists (select 1 from connection_server where "connectionId" = $1 and "serverId" = x)`,
+       -- Held, so one unlinked meanwhile is left out rather than failing the rest.
+       left join lateral (select id from server where id = x for key share) s on true
+      where $4 or (s.id is not null
+        and not exists (select 1 from connection_server where "connectionId" = $1 and "serverId" = x))`,
     [connectionId, reachable, keep, any],
   );
 }
@@ -374,11 +400,15 @@ export async function answerCode(
   });
 }
 
-/// A client as the allow page shows it.
+/// A client as the allow page shows it. Marked as just seen, or [`sweep`]
+/// could take an old one away while its page is open. Not one that is a web
+/// address: there the date is when the plugin last checked that address.
 export async function clientNamed(clientId: string): Promise<{ name: string } | null> {
-  const { rows } = await pool.query<{ name: string | null }>(`select name from "oauthClient" where "clientId" = $1`, [
-    clientId,
-  ]);
+  const { rows } = await pool.query<{ name: string | null }>(
+    `update "oauthClient" set "updatedAt" = case when "clientDiscoveryId" is null then now() else "updatedAt" end
+      where "clientId" = $1 returning name`,
+    [clientId],
+  );
   return rows[0] ? { name: rows[0].name?.trim().slice(0, 80) || "An assistant" } : null;
 }
 
@@ -459,7 +489,7 @@ async function sweep() {
         and not exists (select 1 from "oauthAccessToken" t where t."clientId" = k."clientId" and t."userId" = k."userId")`,
   );
   await pool.query(
-    `delete from "oauthClient" c where c."createdAt" < now() - interval '1 day'
+    `delete from "oauthClient" c where greatest(c."createdAt", c."updatedAt") < now() - interval '1 day'
         and not exists (select 1 from "oauthConsent" k where k."clientId" = c."clientId")`,
   );
 }

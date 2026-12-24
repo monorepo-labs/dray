@@ -218,6 +218,12 @@ The app puts a tab an agent opened up unlit (`terminal_started`). `read` is a
 `run` types the command and Enter, then answers the output once it has gone
 quiet for 800ms, 30s at most. The base prompt of every harness names it.
 
+**Quiet counts only past the command's echo, and there can be two** (#2482,
+`answers`). Typed before the shell is at its prompt, as in any new terminal,
+the line is echoed by the tty and drawn once more after the prompt. That second
+echo read as output, so a command quiet for 800ms before printing answered
+without it.
+
 **A tab in the row on another machine is reached through that machine**
 (#2348). Picked from + on a bot's or task's row, it is a home terminal there,
 keyed on this session (`<session>:home`), and that server holds no such
