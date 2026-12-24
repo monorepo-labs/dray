@@ -108,6 +108,24 @@ final class VaultTests: XCTestCase {
         attach("unlocked-shared")
     }
 
+    /// Locked, asked for `DEMO` with DEMO_KEY the nearest saved and NEW_KEY beside it: the card
+    /// says which it shares, and another can be picked first.
+    func testNearMatchLocked() throws {
+        try openTask()
+        let pick = button("Use saved DEMO_KEY, or pick another")
+        XCTAssertTrue(pick.waitForExistence(timeout: 15), "the card does not say which one it shares")
+        sleep(1)
+        attach("near-match-locked")
+        pick.tap()
+        button("NEW_KEY").tap()
+        XCTAssertTrue(button("Use saved NEW_KEY, or pick another").waitForExistence(timeout: 5), "the pick did not move")
+        fill("Vault passphrase", pass)
+        button("Unlock and share").tap()
+        XCTAssertTrue(says("Used saved"), "no Used saved line")
+        sleep(1)
+        attach("near-match-shared")
+    }
+
     /// Locked, three names in one card, DEMO_KEY among them saved: one passphrase for all.
     func testSeveralNames() throws {
         try openTask()

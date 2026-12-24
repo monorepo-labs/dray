@@ -149,6 +149,10 @@ struct SecretAsk: View {
 
     @ViewBuilder private var savedRow: some View {
         if locked {
+            // The title names what was asked for, so another name is said before it is shared.
+            if pick != request.name || request.closest != request.name {
+                SavedPick(pick: pick, picker: saved.count > 1) { choosing = true }
+            }
             PassphraseFields(need: need, entry: $entry, prompt: "Passphrase") { send(.saved) }
             HStack(spacing: Theme.Space.s) {
                 Button { send(.saved) } label: {
@@ -230,6 +234,32 @@ struct SecretAsk: View {
         }
     }
 
+}
+
+/// Shaped like the field it stands in for: the saved one a card sends. ⌄ where there is another to pick.
+private struct SavedPick: View {
+    let pick: String
+    let picker: Bool
+    let choose: () -> Void
+
+    var body: some View {
+        Button(action: choose) {
+            HStack(spacing: 6) {
+                Image(systemName: "key.fill").font(.system(size: 13))
+                (Text("Use saved ") + Text(pick).monospaced()).lineLimit(1).truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if picker { Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.secondary) }
+            }
+            .font(Theme.Font.subhead)
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, Theme.Space.m)
+            .frame(height: 40)
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous).strokeBorder(Theme.border))
+        }
+        .buttonStyle(RowButtonStyle())
+        .allowsHitTesting(picker)
+        .accessibilityLabel(picker ? "Use saved \(pick), or pick another" : "Use saved \(pick)")
+    }
 }
 
 /// What happens to a pasted value, as the server does it: deleted after a day unless
@@ -670,7 +700,7 @@ struct SecretGroupAsk: View {
             }
             if !f.wrappedValue.declined {
                 HStack(spacing: Theme.Space.s) {
-                    if f.wrappedValue.pasting { paste(ask, f) } else { useSaved(ask, f) }
+                    if f.wrappedValue.pasting { paste(ask, f) } else { SavedPick(pick: f.wrappedValue.pick, picker: (ask.savedNames ?? []).count > 1) { choosing = ask.requestId } }
                     if f.wrappedValue.pasting {
                         IconToggle(on: f.wrappedValue.keeps, label: "Save to Vault") { f.wrappedValue.keep.toggle() } icon: {
                             Image(systemName: "lock.fill").font(.system(size: 14))
@@ -704,27 +734,6 @@ struct SecretGroupAsk: View {
             .frame(height: 40)
             .background(Theme.raised, in: .rect(cornerRadius: Theme.Radius.md, style: .continuous))
             .accessibilityLabel(ask.name)
-    }
-
-    /// Shaped like the field it stands in for: what this row sends. ⌄ where there is another to pick.
-    private func useSaved(_ ask: SecretRequest, _ f: Binding<Field>) -> some View {
-        let picker = (ask.savedNames ?? []).count > 1
-        return Button { choosing = ask.requestId } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "key.fill").font(.system(size: 13))
-                (Text("Use saved ") + Text(f.wrappedValue.pick).monospaced()).lineLimit(1).truncationMode(.middle)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                if picker { Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.secondary) }
-            }
-            .font(Theme.Font.subhead)
-            .foregroundStyle(Theme.text)
-            .padding(.horizontal, Theme.Space.m)
-            .frame(height: 40)
-            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous).strokeBorder(Theme.border))
-        }
-        .buttonStyle(RowButtonStyle())
-        .allowsHitTesting(picker)
-        .accessibilityLabel(picker ? "Use saved \(f.wrappedValue.pick), or pick another" : "Use saved \(f.wrappedValue.pick)")
     }
 
     private func small(_ title: String, _ action: @escaping () -> Void) -> some View {
