@@ -6,6 +6,7 @@
 //! caller chains its own `.on_press(…)`. Anything floating is pushed onto the
 //! window's layer, so it is never clipped by what it hangs off.
 
+mod brand;
 mod button;
 mod dialog;
 mod field;
@@ -13,12 +14,13 @@ mod list;
 mod menu;
 mod tabs;
 
+pub use brand::{brand_cards, brand_heading, brand_indent, brand_tiles};
 pub use button::{Button, Size, Variant};
 pub use dialog::Dialog;
 pub use field::{FieldState, input, input_box, kbd, spinner, switch};
 pub use list::{divider, empty, group_header, list_row};
 pub use menu::{At, Entry, Item, Menu};
-pub use tabs::{segmented, tab_button};
+pub use tabs::{pill_segmented, segmented, tab_button};
 
 use rune::{Color, El, HelpLook, Side, el};
 pub use rune_kit_core::headless;

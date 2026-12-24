@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use rune::{Color, El, Icon, Key, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune::{Color, El, Icon, Key, ScrollSpec, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
 use ui_icons::lucide;
 use ui_theme::{fade, radius, type_};
 
@@ -26,8 +26,12 @@ pub enum Entry<S: 'static> {
 
 pub struct Item<S: 'static> {
     label: String,
+    drawn: Option<Box<El>>,
+    detail: Option<String>,
     icon: Option<&'static Icon>,
+    lead: Option<Box<El>>,
     hint: Option<String>,
+    note: Option<String>,
     checked: Option<bool>,
     danger: bool,
     disabled: bool,
@@ -40,8 +44,12 @@ impl<S: 'static> Item<S> {
     pub fn new(label: impl Into<String>) -> Item<S> {
         Item {
             label: label.into(),
+            drawn: None,
+            detail: None,
             icon: None,
+            lead: None,
             hint: None,
+            note: None,
             checked: None,
             danger: false,
             disabled: false,
@@ -51,14 +59,38 @@ impl<S: 'static> Item<S> {
         }
     }
 
+    /// The whole row as the caller draws it, padding included. The label goes on naming it.
+    pub fn drawn(mut self, e: El) -> Self {
+        self.drawn = Some(Box::new(e));
+        self
+    }
+
     pub fn icon(mut self, icon: &'static Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// What picking it does, on lines of its own under the label.
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    /// A drawn mark where the icon goes: a bot's face, 16 points square.
+    pub fn lead(mut self, lead: El) -> Self {
+        self.lead = Some(Box::new(lead));
         self
     }
 
     /// The shortcut, or any quiet word at the row's end.
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
+        self
+    }
+
+    /// A quiet word at the row's end, as large as its label.
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
         self
     }
 
@@ -107,6 +139,7 @@ impl<S: 'static> From<Item<S>> for Entry<S> {
 pub struct Menu<S: 'static> {
     key: String,
     at: At,
+    align: rune::Align,
     width: Option<f32>,
     font: TextStyle,
     entries: Vec<Entry<S>>,
@@ -124,6 +157,7 @@ impl<S: 'static> Menu<S> {
         Menu {
             key: key.into(),
             at,
+            align: rune::Align::Start,
             width: None,
             font: TEXT,
             entries,
@@ -134,6 +168,12 @@ impl<S: 'static> Menu<S> {
 
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
+        self
+    }
+
+    /// Lines its far edge up with the trigger's, for one at the end of a row.
+    pub fn align_end(mut self) -> Self {
+        self.align = rune::Align::End;
         self
     }
 
@@ -173,7 +213,7 @@ impl<S: 'static> Menu<S> {
         let surface = match self.at {
             At::Key(anchor, side) => surface
                 .focus_return(&anchor)
-                .anchored_fit(anchor, side, rune::Align::Start, 4.0),
+                .anchored_fit(anchor, side, self.align, 4.0),
             At::Point(x, y) => surface.anchored_rect_fit([x, y, 0.0, 0.0], Side::Bottom, rune::Align::Start, 0.0),
         };
         layer.push(surface.children(sub));
@@ -191,15 +231,7 @@ impl<S: 'static> Rows<'_, S> {
     /// The menu, and the submenu open off one of its rows.
     fn surface(&self, key: &str, entries: Vec<Entry<S>>, width: Option<f32>, open: Option<&str>) -> (El, Option<El>) {
         let c = &self.look.c;
-        let mut list = col()
-            .key(key)
-            .role("menu")
-            .focus_group()
-            .min_w(width.unwrap_or(128.0))
-            .padding(4.0);
-        if let Some(width) = width {
-            list = list.w(width);
-        }
+        let mut list = col().padding(4.0);
         let mut sub = None;
         for (i, entry) in entries.into_iter().enumerate() {
             list = list.child(match entry {
@@ -228,7 +260,30 @@ impl<S: 'static> Rows<'_, S> {
                 }
             });
         }
-        let surface = shadows(popover_surface(self.look, list), SHADOW_MD)
+        // More rows than the window has room for scroll inside it.
+        let rows = col()
+            .key(format!("{key}/rows"))
+            .w_full()
+            .shrink()
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .child(list.w_full());
+        let mut menu = col()
+            .key(key)
+            .role("menu")
+            .focus_group()
+            // Under `web_focus` an opening menu holds the focus itself, and only
+            // something focusable hears the arrows.
+            .focusable(true)
+            .tab_index(-1)
+            .no_focus_ring()
+            .min_w(width.unwrap_or(128.0))
+            .min_h(0.0)
+            .child(rows);
+        if let Some(width) = width {
+            menu = menu.w(width);
+        }
+        let surface = shadows(popover_surface(self.look, menu), SHADOW_MD)
             .radius(radius::LG)
             .border(1.0, fade(c.foreground, 0.1))
             .transition(Transition::opacity());
@@ -246,25 +301,38 @@ impl<S: 'static> Rows<'_, S> {
             true => fade(c.destructive, if self.look.dark { 0.2 } else { 0.1 }),
             false => self.look.var("--accent"),
         };
+        let rest = if open { lit } else { Color::TRANSPARENT };
         let mut e = row()
-            .px(6.0)
-            .py(4.0)
             .gap(6.0)
             .items_center()
-            .radius(radius::MD)
-            .fill(if open { lit } else { Color::TRANSPARENT })
             .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
+            .children(item.lead.map(|m| *m))
             .child(text(item.label.clone()).font(self.font).color(ink).truncate())
             .child(crate::grow());
         if let Some(hint) = item.hint {
             e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
         }
+        if let Some(note) = item.note {
+            e = e.child(text(note).font(self.font).color(c.muted_foreground).shrink_by(0.0));
+        }
         if item.checked == Some(true) {
-            e = e.child(icon(&lucide::CHECK, 16.0).color(ink));
+            let size = if item.detail.is_some() { 14.0 } else { 16.0 };
+            e = e.child(icon(&lucide::CHECK, size).color(ink));
         }
         if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
         }
+        if let Some(detail) = item.detail {
+            let detail = text(detail)
+                .font(type_::UI)
+                .color(c.muted_foreground)
+                .group_color(self.look.var("--accent-foreground"))
+                .wrap();
+            e = col().hover_group().child(e).child(detail);
+        }
+        // A drawn row brings its own padding.
+        let e = item.drawn.map_or_else(|| e.px(6.0).py(4.0), |drawn| *drawn);
+        let e = e.radius(radius::MD).fill(rest);
         let mut wired = headless::MenuItem::new(&key, item.label.clone())
             .disabled(item.disabled)
             .visual(e);
@@ -312,5 +380,36 @@ impl<S: 'static> Rows<'_, S> {
                 act(s, tx);
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Cx, Env, Runtime};
+    use ui_theme::{Palette, Theme};
+
+    use super::*;
+
+    fn view(_: &(), cx: &mut Cx<()>) -> El {
+        cx.web_focus();
+        let look = Theme::new(Palette::Default, true, false);
+        let items = ["One", "Two"].map(|l| Item::new(l).on_select(|_: &mut (), _| {}).into());
+        let mut layer = Layer::default();
+        Menu::new("menu", At::Point(10.0, 10.0), items.into()).build(&look, &mut layer, |_, _| {});
+        col().w_full().h_full().children(layer)
+    }
+
+    #[test]
+    fn arrows_walk_a_menu_opened_with_the_pointer() {
+        let mut rt = Runtime::new((), view, (300.0, 200.0), Env::new(true, 1.0));
+        let focused = |rt: &Runtime<()>| rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).as_deref(), Some("menu"));
+        rt.key(Key::Down.into());
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).as_deref(), Some("menu/0"));
+        rt.key(Key::Down.into());
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).as_deref(), Some("menu/1"));
     }
 }
