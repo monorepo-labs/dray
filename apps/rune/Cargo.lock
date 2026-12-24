@@ -4647,6 +4647,7 @@ dependencies = [
  "ui-kit",
  "ui-store",
  "ui-theme",
+ "ui-turns",
  "ui-wire",
  "uuid",
 ]
@@ -4769,6 +4770,7 @@ name = "ui-turns"
 version = "0.1.0"
 dependencies = [
  "dray",
+ "regex",
  "serde_json",
  "ui-store",
 ]
