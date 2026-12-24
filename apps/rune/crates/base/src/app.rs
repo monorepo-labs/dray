@@ -343,6 +343,11 @@ impl App {
         }
     }
 
+    pub(crate) fn focused(&mut self, on: bool, tx: &mut Tx) {
+        let parts = self.parts;
+        parts.iter().for_each(|p| p.focused(on, self, tx));
+    }
+
     pub(crate) fn key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
         let parts = self.parts;
         if parts.iter().any(|p| p.key(key, self, tx)) {

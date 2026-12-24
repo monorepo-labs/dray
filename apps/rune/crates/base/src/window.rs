@@ -68,6 +68,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         .h_full()
         .fill(look.frame())
         .color(look.c.foreground)
+        .on_window_focus(|app: &mut App, on, tx| app.focused(on, tx))
         .child(body)
         .children(over)
         .children(app.take_layer())
