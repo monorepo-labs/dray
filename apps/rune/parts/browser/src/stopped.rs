@@ -52,13 +52,13 @@ pub fn stopped(app: &App, w: &Web, pane: &Pane, tab: &Tab, gone: &Stopped) -> El
         });
     }
     let asked = task.or_else(|| app.store.session(browser).filter(|_| own));
-    let machine = gone.session.as_ref().and_then(|s| w.machines.get(s));
+    let machine = gone.session.as_ref().and_then(|s| calls::machine_of(app, s));
     let here = if cfg!(target_os = "macos") {
         "This Mac"
     } else {
         "This machine"
     };
-    let machine = machine.map_or(here, |m| &m.name).to_string();
+    let machine = machine.map_or(here.into(), |id| app.machines.servers.name(&id));
 
     let muted = c.muted_foreground;
     let ui = |words: String, ink| text(words).font(type_::UI).color(ink);

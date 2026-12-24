@@ -135,13 +135,9 @@ fn main() {
         }),
         ("start-remote", |app| {
             start(app);
-            web(app).machines.insert(
-                ID.into(),
-                part_browser::web::Machine {
-                    id: "ada".into(),
-                    name: "ada".into(),
-                },
-            );
+            let ada = ui_base::servers::fixture::server("ada", json!({}));
+            app.machines.servers.list.push(ada);
+            app.note_session(ID, "ada");
         }),
         ("start-bot", |app| {
             start(app);

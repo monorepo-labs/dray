@@ -105,8 +105,7 @@ fn land(app: &mut App, what: Landing, method: MergeMethod) {
         None => what.item.project_path.clone(),
     };
     ui_prs::merge(app, &cwd, what.number, method, move |app, answer, _| {
-        // A machine that is down hears nothing.
-        if answer.is_err() || what.busy || what.down.is_some() {
+        if answer.is_err() || what.busy {
             return merge_done(app, &what.run, answer);
         }
         app.settle_merged(&what.item, move |app| merge_done(app, &what.run, Ok(())));

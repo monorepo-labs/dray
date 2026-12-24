@@ -1,10 +1,10 @@
 //! `./snap bots`
 
-use part_bots::{Bots, CLOUD, Form, SignIn, State, said};
+use part_bots::{Bots, CLOUD, Form, State, said, sign_in};
 use rune::{El, TextEdit, Tx};
-use ui_base::cloud::{Server, ServerStatus, SignInAgent};
+use ui_base::cloud::{Server, ServerStatus};
 use ui_base::dray_core::bots::BotAvatar;
-use ui_base::dray_core::session::Harness;
+use ui_base::dray_core::harness::Harness;
 use ui_base::kit::{At, Button, Size, Variant};
 use ui_base::{Action, App, Page, Part, Place, fixture, json, snapshot};
 
@@ -60,7 +60,6 @@ fn servers(app: &mut App) {
             ServerStatus::Disconnected,
         ),
     ]);
-    app.part_mut::<State>().cloud = true;
     app.answers(&[("cloud_api", json!({ "payments": true, "priceCents": 1200 }))]);
 }
 
@@ -165,12 +164,16 @@ fn main() {
         }),
         ("editbot-signin", |app| {
             edit_bot(app);
-            form(app, |f| {
-                f.sign_in = Some(SignIn {
-                    server: "cm".into(),
-                    agent: SignInAgent::Claude,
-                });
-            });
+            app.part_mut::<ui_signin::Machines>().call = |app, _, cmd, _, land| {
+                let reply = match cmd {
+                    "agent_sign_in_choices" => json!({ "options": [], "providers": [] }),
+                    "agent_availability" => json!([]),
+                    "agent_login_start" => json!({ "url": "https://example.com/login" }),
+                    _ => return,
+                };
+                land(app, Ok(reply), &mut Tx::default());
+            };
+            sign_in(app, "cm", Harness::ClaudeCode);
         }),
         ("delete", |app| {
             setup(app);

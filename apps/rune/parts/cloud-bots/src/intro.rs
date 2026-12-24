@@ -229,6 +229,6 @@ fn offer(look: &Look, account: &CloudBots, waiting: bool) -> El {
     let row = CardRow::new(title)
         .icon(IconTile::new(&dray::CLOUD).build(look))
         .detail(specs)
-        .child(subscribe.build(look).on_press(state::not_yet));
+        .child(subscribe.build(look).on_press(state::subscribe));
     card(look, [row.build(look)])
 }

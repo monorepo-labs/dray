@@ -16,8 +16,8 @@ use rune::{El, Tx};
 use serde_json::Value;
 use ui_base::dray_core::github::PrMark;
 use ui_base::dray_core::store::SessionIndexItem;
-use ui_base::store::Read;
 use ui_base::store::crew::{self, CrewRow, Heard};
+use ui_base::store::{LOCAL, Read};
 use ui_base::{Action, App, Page, PanelTab, Part, Place, error_text};
 
 pub use groups::Counts;
@@ -36,8 +36,6 @@ struct State {
     focused: Option<String>,
     /// Delete was pressed once, on this task's menu.
     armed: Option<String>,
-    /// The ports a task left only serving is on, as the server judged it.
-    serving: HashMap<String, Vec<u16>>,
     /// The task whose card is up, held by id: a newer one moves the count and
     /// never the card.
     picked: Option<String>,
@@ -51,18 +49,13 @@ struct State {
     seen: (Option<String>, u64),
 }
 
-/// The other machines tasks run on, by session id. For `machines` to fill once
-/// it is in; a task it does not name runs here.
-#[derive(Default)]
-pub struct Elsewhere(pub HashMap<String, Machine>);
-
-#[derive(Clone, Debug, Default)]
-pub struct Machine {
-    pub id: String,
+/// A machine other than this one that a task runs on.
+struct Machine {
+    id: String,
     /// What the reader calls it.
-    pub name: String,
+    name: String,
     /// Nothing reaches it now.
-    pub down: bool,
+    down: bool,
 }
 
 impl Part for BotTasks {
@@ -72,7 +65,6 @@ impl Part for BotTasks {
 
     fn init(&self, app: &mut App) {
         app.part_mut::<State>();
-        app.part_mut::<Elsewhere>();
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
@@ -85,7 +77,6 @@ impl Part for BotTasks {
     }
 
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {
-        note_serving(&mut app.part_mut::<State>().serving, name, payload);
         let at = (app.nav.session.clone(), app.store.list_version);
         if app.part::<State>().is_some_and(|s| s.seen != at) {
             keep_up(app, tx);
@@ -147,8 +138,14 @@ fn state(app: &App) -> &State {
 }
 
 /// The machine a task runs on, where it is not this one.
-fn machine<'a>(app: &'a App, id: &str) -> Option<&'a Machine> {
-    app.part::<Elsewhere>()?.0.get(id)
+fn machine(app: &App, id: &str) -> Option<Machine> {
+    let id = app.wire().server_of_session(id);
+    let servers = &app.machines.servers;
+    (id != LOCAL).then(|| Machine {
+        name: servers.name(&id),
+        down: servers.shown_offline(&id),
+        id,
+    })
 }
 
 /// Everything `id` started. A bot's chat spans a session for each agent it has
@@ -168,12 +165,11 @@ fn crew<'a>(app: &'a App, id: &'a str) -> Vec<CrewRow<'a>> {
         .map(|i| i.session_id.as_str())
         .take_while(|i| *i != id)
         .collect();
-    let serving = &state(app).serving;
     let heard = Heard {
         status: &|i| store.status(i),
         asking: &|id| store.asking(id),
         tasked: &|id| store.tasks.get(id).is_some_and(|t| !t.is_empty()),
-        serving: &|id| serving.get(id).cloned().unwrap_or_default(),
+        serving: &|id| store.serving.get(id).cloned().unwrap_or_default(),
     };
     let items: Vec<_> = store.sessions.iter().collect();
     crew::rows(&items, id, &earlier, heard)
@@ -205,35 +201,6 @@ fn merge_via(app: &App, id: &str, pr: &PrMark) -> Option<MergeVia> {
 /// and the rest: the bot composer's status line.
 pub fn counts(app: &App, id: &str) -> Counts {
     groups::counts(&crew(app, id), |row| pr_of(app, row))
-}
-
-/// The server's verdict on who is left only serving. A task set that moves
-/// voids it, here as there.
-fn note_serving(held: &mut HashMap<String, Vec<u16>>, name: &str, payload: &Value) {
-    let mut note = |p: &Value| {
-        let Some(id) = p["sessionId"].as_str() else { return };
-        let ports = p["ports"].as_array().into_iter().flatten();
-        let ports: Vec<u16> = ports.filter_map(|p| p.as_u64()?.try_into().ok()).collect();
-        if ports.is_empty() {
-            held.remove(id);
-        } else {
-            held.insert(id.into(), ports);
-        }
-    };
-    match name {
-        "session_serving" => note(payload),
-        "agent_event" if payload["payload"]["type"] == "background_tasks_changed" => {
-            note(&serde_json::json!({ "sessionId": payload["sessionId"] }));
-        }
-        "session_deleted" => note(payload),
-        "live_state" => {
-            held.clear();
-            for serving in payload["serving"].as_array().into_iter().flatten() {
-                note_serving(held, "session_serving", serving);
-            }
-        }
-        _ => {}
-    }
 }
 
 #[cfg(test)]

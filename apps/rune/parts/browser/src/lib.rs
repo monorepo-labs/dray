@@ -7,7 +7,6 @@ mod calls;
 mod chrome;
 mod device;
 mod engine;
-mod hosting;
 mod icons;
 mod marks;
 mod page_menu;
@@ -24,8 +23,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use ui_base::store::Read;
 use ui_base::{
-    Action, App, Engine, HostCall, NEW_TASK_ROW, NewTaskBrowser, Page, Part, Place, Shortcut, Tab as RowTab, TabAct,
-    View, Work, pressed, type_,
+    Action, App, Engine, NEW_TASK_ROW, NewTaskBrowser, Page, Part, Place, Shortcut, Tab as RowTab, TabAct, View, Work,
+    pressed, type_,
 };
 
 use crate::calls::web;
@@ -171,10 +170,6 @@ impl Part for Browser {
         engine::answer(cmd, args, app)
     }
 
-    fn host(&self, call: HostCall, app: &mut App, tx: &mut Tx) -> Option<HostCall> {
-        hosting::host(call, app, tx)
-    }
-
     fn frame(&self, _: f64, app: &mut App, _: &mut Tx) -> bool {
         engine::frame(app);
         page_menu::tidy(app);
@@ -296,7 +291,7 @@ fn row_tabs(app: &App, w: &Web, browser: &str) -> Vec<RowTab> {
         let key = format!("page:{}", t.id);
         let doing = w.driven(t.id);
         let active = t.active && blanks.active.is_none();
-        let fill = w.colour(t, browser);
+        let fill = w.colour(t);
         // A lit tab wears its page's colour, so its mark takes ink that reads on it.
         let worn = fill.filter(|_| up && active).map(|rgb| chrome::tint(look, rgb));
         let worn = worn.as_ref().unwrap_or(look);
@@ -310,7 +305,7 @@ fn row_tabs(app: &App, w: &Web, browser: &str) -> Vec<RowTab> {
             duplicates: !t.url.is_empty(),
             fill: fill.map(|[r, g, b]| Color::srgb(u32::from_be_bytes([0, r, g, b]))),
             overlay: doing.map(|_| marks::beam(look)),
-            ..RowTab::new(key, icon, w.label(t, browser))
+            ..RowTab::new(key, icon, w.label(t))
         }
     });
     let empty = blanks.ids.iter().map(|id| {
@@ -342,7 +337,7 @@ fn coming_tabs(app: &App, w: &Web, browser: &str) -> Vec<RowTab> {
         ..RowTab::new(
             format!("page:{}", t.id),
             icons::of_tab(app, t, look.c.foreground),
-            w.label(t, browser),
+            w.label(t),
         )
     });
     let blank = blank.map(|id| RowTab {

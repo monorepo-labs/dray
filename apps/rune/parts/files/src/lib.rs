@@ -16,8 +16,10 @@ use std::rc::Rc;
 
 use rune::{El, KeyEvent, ScrollPos, TextEdit, Tx, col, row};
 use serde_json::Value;
+use ui_base::servers::{SERVER_CONNECTED, watch_docs};
 use ui_base::store::OpenFiles;
 use ui_base::store::files::{DirEntry, FileBody, FileState};
+use ui_base::store::{LOCAL, server_of_path};
 use ui_base::{Action, App, FileAsk, Page, Part, Place, Shortcut, View as Tab, error_text, json, pressed};
 
 use tree::TreeRow;
@@ -31,7 +33,8 @@ struct State {
     /// What `ade.openFiles` last held.
     saved: Value,
     views: HashMap<String, View>,
-    watches: HashMap<&'static str, Watch>,
+    /// The files each scope last asked to be told of.
+    watched: HashMap<&'static str, Vec<String>>,
     shown: viewer::Shown,
 }
 
@@ -95,15 +98,6 @@ impl View {
     }
 }
 
-/// `watch_docs` for one scope. It replaces the whole set, and two calls can
-/// land in either order, so one waits for the other.
-#[derive(Default)]
-struct Watch {
-    armed: Vec<String>,
-    wanted: Vec<String>,
-    out: bool,
-}
-
 fn state(app: &App) -> &State {
     app.part::<State>().expect("made in init")
 }
@@ -156,17 +150,16 @@ impl Part for Files {
     }
 
     fn connected(&self, app: &mut App) {
-        // The server that held the watches has gone, or this is a new one.
-        app.part_mut::<State>().watches.clear();
-        for key in on_screen(app) {
-            tree::relist(app, &key);
-            refresh(app, &key);
-            watch(app, &key);
-        }
+        back(app, LOCAL);
     }
 
     fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
         match name {
+            // This machine's own is `connected`.
+            SERVER_CONNECTED if app.machines.from() != LOCAL => {
+                let server = app.machines.from().to_string();
+                back(app, &server);
+            }
             "doc_changed" => {
                 let Some(path) = payload.as_str() else { return };
                 let keys: Vec<String> = state(app).views.keys().cloned().collect();
@@ -334,30 +327,23 @@ fn refresh(app: &mut App, key: &str) {
 /// Has the server say when an open file changes on disk.
 fn watch(app: &mut App, key: &str) {
     let open = app.store.files.of(key).open.iter();
-    let paths = open.map(|f| f.path.clone()).collect();
+    let paths: Vec<String> = open.map(|f| f.path.clone()).collect();
     let scope = scope(key);
-    app.part_mut::<State>().watches.entry(scope).or_default().wanted = paths;
-    arm(app, scope);
+    let was = app.part_mut::<State>().watched.insert(scope, paths.clone());
+    if was.unwrap_or_default() != paths {
+        watch_docs(app, scope, paths);
+    }
 }
 
-fn arm(app: &mut App, scope: &'static str) {
-    let watch = app.part_mut::<State>().watches.entry(scope).or_default();
-    if watch.out || watch.armed == watch.wanted {
-        return;
-    }
-    watch.out = true;
-    let paths = watch.wanted.clone();
-    let args = json!({ "scope": scope, "paths": paths });
-    app.call("watch_docs", args, move |app, reply, _| {
-        if let Err(e) = reply {
-            log::warn!("watch_docs: {}", error_text(&e));
+/// `server` answers again, and may have missed a change meanwhile. Its watches
+/// are armed again by `app.machines`.
+fn back(app: &mut App, server: &str) {
+    for key in on_screen(app) {
+        if server_of_path(&cwd(app, &key)) == server {
+            tree::relist(app, &key);
+            refresh(app, &key);
         }
-        let watch = app.part_mut::<State>().watches.entry(scope).or_default();
-        watch.out = false;
-        // A failed one counts as made, or it would be asked for without end.
-        watch.armed = paths;
-        arm(app, scope);
-    });
+    }
 }
 
 /// The view came on screen, for the first time or again.

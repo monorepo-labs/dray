@@ -6,7 +6,10 @@ use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
+use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::rune::Tx;
+use ui_base::servers::kept::SeenPr;
+use ui_base::servers::{MACHINES_READ, SERVER_CONNECTED};
 use ui_base::store::time;
 use ui_base::{Action, App, Part, Reply, Value, error_text, json};
 
@@ -15,6 +18,7 @@ use crate::marks::{Marks, Mentions, Watch};
 use crate::merge_access::{Access, MergeVia};
 use crate::panel::{PanelRead, Panels, PrAction};
 use crate::paths::LOCAL;
+use crate::pr::{pr_repo_slug, session_branch};
 use crate::repo_access::{Asked, Repos};
 use crate::types::*;
 
@@ -50,8 +54,16 @@ impl Part for PrData {
         "prs"
     }
 
-    fn connected(&self, app: &mut App) {
-        read_login(app, LOCAL);
+    fn seen_pr(&self, item: &SessionIndexItem, app: &App) -> Option<Option<SeenPr>> {
+        let mark = kept_mark(app, &item.project_path, session_branch(item, None).as_deref())?;
+        Some(mark.map(|pr| SeenPr {
+            open: pr.state == PrMarkState::Open,
+            repo: pr_repo_slug(&pr.url),
+        }))
+    }
+
+    fn login_of(&self, server: &str, app: &App) -> Option<Option<String>> {
+        Some(login_of(app, server)?.map(str::to_string))
     }
 
     fn focus(&self, on: bool, app: &mut App, _: &mut Tx) {
@@ -65,6 +77,15 @@ impl Part for PrData {
     fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
         let id = payload["sessionId"].as_str().unwrap_or_default();
         match name {
+            SERVER_CONNECTED => match app.machines.from().to_string() {
+                here if here == LOCAL => read_login(app, LOCAL),
+                there => server_back(app, &there),
+            },
+            MACHINES_READ => {
+                for (server, login) in app.machines.kept.logins.clone() {
+                    seed_login(app, &server, login.as_str().map(str::to_string));
+                }
+            }
             "agent_event" => {
                 let said = &payload["payload"];
                 if said["type"] == "repo_changed" && said["pullRequest"] == true {
@@ -480,6 +501,7 @@ fn read_access(app: &mut App, merge: MergeVia, then: impl FnOnce(&mut App, &Merg
     app.call("merge_access", args, move |app, reply, tx| {
         let answer = reply.ok().and_then(|v| serde_json::from_value(v).ok());
         with(app, |prs, now| prs.access.land(&merge, answer, now));
+        app.save_kept();
         then(app, &merge, tx);
     });
 }
@@ -487,19 +509,13 @@ fn read_access(app: &mut App, merge: MergeVia, then: impl FnOnce(&mut App, &Merg
 /// Hears a machine's `gh` login, so one that goes down is still known by the account it used.
 pub fn read_login(app: &mut App, server: &str) {
     let name = server.to_string();
-    ask_server(
-        app,
-        server,
-        "get_integrations",
-        json!({}),
-        &mut Tx::default(),
-        move |app, reply, _| {
-            if let Ok(view) = reply {
-                let login = view["github"]["userId"].as_str().map(str::to_string);
-                app.part_mut::<Prs>().access.heard(&name, login);
-            }
-        },
-    );
+    app.call_to(Some(server), "get_integrations", json!({}), move |app, reply, _| {
+        if let Ok(view) = reply {
+            let login = view["github"]["userId"].as_str().map(str::to_string);
+            app.part_mut::<Prs>().access.heard(&name, login);
+            app.save_kept();
+        }
+    });
 }
 
 /// A machine's login as its cache kept it. One heard this run wins.
@@ -537,7 +553,7 @@ pub fn ask_repo_access(
         Asked::Call => {}
     }
     let args = json!({ "slug": slug });
-    ask_server(app, server, "github_repo_access", args, tx, move |app, reply, tx| {
+    app.call_to(Some(server), "github_repo_access", args, move |app, reply, tx| {
         let unknown = |detail| RepoAccess::Unknown { detail };
         let value = match reply {
             Ok(value) => serde_json::from_value(value).unwrap_or_else(|e| unknown(e.to_string())),
@@ -560,23 +576,6 @@ pub fn set_cloning(app: &mut App, pick: Option<String>) {
 /// The pick being cloned, if one is.
 pub fn cloning(app: &App) -> Option<&str> {
     state(app)?.repos.cloning.as_deref()
-}
-
-/// A call to a machine by name. The wire reaches This Mac alone until the
-/// `wire` job takes a server, and asking it in another's place would answer
-/// with the wrong account.
-fn ask_server(
-    app: &mut App,
-    server: &str,
-    cmd: &str,
-    args: Value,
-    tx: &mut Tx,
-    land: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static,
-) {
-    if server == LOCAL {
-        return app.call(cmd, args, land);
-    }
-    land(app, Err(format!("{server} is not connected").into()), tx);
 }
 
 #[cfg(test)]
@@ -826,5 +825,39 @@ mod tests {
             },
         );
         assert_eq!(repo_access(&app, LOCAL, "acme/app"), Some(&RepoAccess::Ok));
+    }
+
+    #[test]
+    fn a_machines_login_is_heard_as_it_connects_and_kept_for_while_it_is_down() {
+        let mut app = App::with_parts(&[&PrData]);
+        app.machines.kept.logins.insert("box".into(), json!("before"));
+        app.machines.kept.logins.insert("down".into(), Value::Null);
+        app.heard_from(LOCAL, MACHINES_READ, Value::Null, &mut Tx::default());
+        assert_eq!(login_of(&app, "box"), Some(Some("before")));
+        assert_eq!(login_of(&app, "down"), Some(None));
+        app.answer_elsewhere(|server, cmd, _| match (server, cmd) {
+            ("box", "get_integrations") => Ok(json!({ "github": { "userId": "bot" } })),
+            _ => Err("unasked".into()),
+        });
+        let list = json!([ui_base::servers::fixture::server_json("box", json!({}))]);
+        app.heard_from(LOCAL, "servers_changed", list, &mut Tx::default());
+        assert_eq!(login_of(&app, "box"), Some(Some("bot")));
+    }
+
+    #[test]
+    fn a_kept_task_knows_its_pull_request_only_once_that_was_read() {
+        let app = app("OPEN", "OPEN");
+        let row = |repo: &str, branch: &str| -> SessionIndexItem {
+            let at = "2026-01-01T00:00:00Z";
+            let more = json!({ "cwd": repo, "projectPath": repo, "branch": branch });
+            serde_json::from_value(ui_base::store::fixture::session_json("t", "t", at, more)).unwrap()
+        };
+        assert_eq!(PrData.seen_pr(&row("/b/unread", "x"), &app), None);
+        let seen = PrData
+            .seen_pr(&row(REPO, "x"), &app)
+            .flatten()
+            .expect("one on that branch");
+        assert!(seen.open && seen.repo.as_deref() == Some("acme/app"));
+        assert_eq!(PrData.seen_pr(&row(REPO, "y"), &app), Some(None));
     }
 }

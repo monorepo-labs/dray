@@ -532,3 +532,30 @@ mod late {
         assert_eq!(held.edit.focus, 8);
     }
 }
+
+#[test]
+fn each_server_watches_its_own_open_docs() {
+    let mut app = reading("one");
+    let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = heard.clone();
+    app.answer_elsewhere(move |server, cmd, args| {
+        seen.lock()
+            .unwrap()
+            .push((server.to_string(), cmd.to_string(), args["paths"].clone()));
+        Ok(json!("two"))
+    });
+    app.nav.page = ui_base::Page::Task;
+    app.nav.session = Some("s1".into());
+    open(&mut app, "s1", "dray://vps/r/a.md");
+    watch(&mut app);
+    watch(&mut app);
+    let watched = |heard: &[(String, String, Value)]| heard.iter().filter(|(_, c, _)| c == "watch_docs").count();
+    let last = heard
+        .lock()
+        .unwrap()
+        .iter()
+        .rfind(|(_, c, _)| c == "watch_docs")
+        .cloned();
+    assert_eq!(last.unwrap(), ("vps".into(), "watch_docs".into(), json!(["/r/a.md"])));
+    assert_eq!(watched(&heard.lock().unwrap()), 1, "the same set is asked for once");
+}

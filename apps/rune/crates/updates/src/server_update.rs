@@ -8,7 +8,6 @@ use serde_json::json;
 use ui_base::App;
 use ui_base::cloud::Error;
 
-use crate::host::host;
 use crate::updater::{self, Channel};
 
 #[derive(Default)]
@@ -55,28 +54,20 @@ pub fn close_behind(app: &mut App) {
 /// their own channel. With none it is the install, straight away.
 pub fn request_install(app: &mut App) {
     let beta = updater::channel(app) == Channel::Beta;
-    // No server but this machine's own until `machines` adds them.
-    let none = async { Ok(json!([])) };
-    host(
-        app,
-        "servers_behind",
-        json!({ "beta": beta }),
-        none,
-        |app, reply, tx| {
-            let ids: Vec<String> = reply
-                .ok()
-                .and_then(|r| serde_json::from_value(r).ok())
-                .unwrap_or_default();
-            if ids.is_empty() {
-                return updater::install(app, tx);
-            }
-            tx.animated();
-            app.part_mut::<Servers>().behind = Some(Behind {
-                servers: ids,
-                ..Behind::default()
-            });
-        },
-    );
+    app.call("servers_behind", json!({ "beta": beta }), |app, reply, tx| {
+        let ids: Vec<String> = reply
+            .ok()
+            .and_then(|r| serde_json::from_value(r).ok())
+            .unwrap_or_default();
+        if ids.is_empty() {
+            return updater::install(app, tx);
+        }
+        tx.animated();
+        app.part_mut::<Servers>().behind = Some(Behind {
+            servers: ids,
+            ..Behind::default()
+        });
+    });
 }
 
 /// App only, or Restart anyway.

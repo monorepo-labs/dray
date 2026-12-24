@@ -3,10 +3,10 @@ use std::time::Duration;
 use dray_core::byo_boat::market::PluginListing;
 use rune::Tx;
 use serde_json::{Value, json};
-use ui_base::{App, Reply, error_text};
+use ui_base::{App, error_text};
 
 use crate::pictures::Pictures;
-use crate::{Installed, LOCAL, refresh};
+use crate::{LOCAL, refresh};
 
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -18,7 +18,6 @@ pub struct Market {
     pub listings: Option<Vec<PluginListing>>,
     /// Why the last read failed. What was read before stays.
     pub error: Option<String>,
-    pub installed: Installed,
     pub pictures: Pictures,
     /// Which read is out, so an answer to one given up on is dropped.
     reading: Option<u64>,
@@ -69,9 +68,8 @@ pub fn load(app: &mut App, server: &str, fresh: bool) {
         let late = Err("Error: the server took too long".into());
         app.part_mut::<Market>().land(read, late);
     });
-    call(
-        app,
-        server,
+    app.call_to(
+        Some(server),
         "plugin_listings",
         json!({ "fresh": fresh }),
         move |app, reply, _| {
@@ -142,7 +140,7 @@ fn write(
     args: Value,
     done: impl FnOnce(&mut App, Result<(), String>, &mut Tx) + Send + 'static,
 ) {
-    call(app, server, cmd, args, move |app, reply, tx| match reply {
+    app.call_to(Some(server), cmd, args, move |app, reply, tx| match reply {
         Ok(_) => refresh(app, move |app, tx| done(app, Ok(()), tx)),
         Err(e) => done(app, Err(error_text(&e)), tx),
     });
@@ -155,22 +153,6 @@ pub fn source(l: &PluginListing) -> String {
         Some(path) if !path.is_empty() => format!("{at}/{path}"),
         _ => at,
     }
-}
-
-/// `invoke(cmd, args, server)`. The wire holds This Mac's connection alone until
-/// `machines` is done, so another server's call fails rather than landing here.
-pub(crate) fn call(
-    app: &mut App,
-    server: &str,
-    cmd: &str,
-    args: Value,
-    land: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static,
-) {
-    if server != LOCAL {
-        let why = Value::from(format!("{server} isn't connected"));
-        return land(app, Err(why), &mut Tx::default());
-    }
-    app.call(cmd, args, land);
 }
 
 #[cfg(test)]

@@ -12,7 +12,8 @@ use ui_prs::{MergeMethod, PrStatus, pr_status, ready_to_merge, tone_ink};
 
 use crate::pr;
 use crate::rails::{indent, rails};
-use crate::{Elsewhere, State, crew, menu, merge_via, pr_of, state};
+use crate::{State, crew, menu, merge_via, pr_of, state};
+use ui_base::store::Flags;
 use ui_base::store::crew::CrewRow;
 
 /// `text-[12px]`, which keeps the row's own leading.
@@ -343,8 +344,8 @@ fn merge(app: &App, r: &CrewRow, pr: &PrMark) -> El {
             None => r.item.project_path.clone(),
         },
         number: pr.number,
-        // Settling would stop its turn, and a machine that is down hears nothing.
-        settles: !r.busy && via.is_none(),
+        // Settling would stop its turn.
+        settles: !r.busy,
     };
     ui_prs::merge_control(app, &run, pr.squash_on_merge, false, false, move |app, method, _| {
         let what = what.clone();
@@ -382,7 +383,7 @@ fn land(app: &mut App, what: Landing, method: MergeMethod) {
 
 /// Keeps asked whether this machine may merge for the tasks under `id` whose own is down.
 pub fn watch_merges(app: &mut App, id: &str) {
-    if app.part::<Elsewhere>().is_none_or(|e| e.0.is_empty()) {
+    if app.machines.servers.list.is_empty() {
         return;
     }
     let merges = crew(app, id)
@@ -427,15 +428,15 @@ impl Settling {
 
 /// Settles it, then drops its worktree where it had one.
 pub fn set_archived(app: &mut App, what: Settling) {
-    let args = json!({ "sessionId": what.session, "archived": true });
-    let at = (app.nav.page, app.nav.session.clone());
-    app.call("set_session_flags", args, move |app, reply, tx| match reply {
-        // It names no session any more, so nothing was settled.
-        Ok(serde_json::Value::Null) => {}
-        Ok(_) if what.treed => drop_worktree(app, what),
-        Ok(_) => {}
-        Err(e) => crate::fail_unless_left(app, &at, &e, tx),
-    });
+    let id = what.session.clone();
+    app.chats_then(
+        move |store, then| store.set_flags(&id, Flags::settled(true), then),
+        move |app, settled, _| {
+            if settled && what.treed {
+                drop_worktree(app, what);
+            }
+        },
+    );
 }
 
 fn drop_worktree(app: &mut App, what: Settling) {

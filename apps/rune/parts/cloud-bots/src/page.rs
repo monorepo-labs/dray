@@ -152,7 +152,7 @@ fn hours_section(app: &App, account: &CloudBots, error: Option<&String>) -> El {
         .disabled(!account.payments)
         .menu_open(app.menu(HOURS_MENU).is_some())
         .build(look)
-        .on_press(state::not_yet);
+        .on_press(|app: &mut App| app.open_menu(HOURS_MENU, At::Key("cloud/buy-hours".into(), Side::Bottom)));
     if let Some(open) = app.menu(HOURS_MENU) {
         let item = |&dollars: &f64| {
             let hours = hours_of(dollars * 100.0 / account.cents_per_hour);

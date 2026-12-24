@@ -16,8 +16,6 @@ use ui_text::highlight::{FileClaim, Kind, Segment};
 use ui_text::is_space;
 use ui_text::mention::quoted_mention_at;
 
-use crate::call_on;
-
 /// attachments.rs's own wording.
 const NAMED: &str = "Attached file: ";
 
@@ -145,7 +143,7 @@ fn question(guesses: &[Guess], server: &str) -> (String, Vec<String>) {
 /// Asks `server`, once, which of the files `text` may name are there. A message
 /// asks as it comes on screen. `read_attachments` because every server has it,
 /// however old, and it leaves out any path that is no file.
-pub fn ask_sent_files(app: &mut App, text: &str, cwd: Option<&str>, server: &str, tx: &mut Tx) {
+pub fn ask_sent_files(app: &mut App, text: &str, cwd: Option<&str>, server: &str, _: &mut Tx) {
     let guesses = mention_guesses(text, cwd);
     if guesses.is_empty() {
         return;
@@ -156,7 +154,7 @@ pub fn ask_sent_files(app: &mut App, text: &str, cwd: Option<&str>, server: &str
         return;
     }
     let args = json!({ "paths": paths });
-    call_on(app, server, "read_attachments", args, tx, move |app, reply, _| {
+    app.call_to(Some(server), "read_attachments", args, move |app, reply, _| {
         let asked = app.part_mut::<Asked>();
         asked.waiting.remove(&key);
         // A server out of reach is asked again next time.
