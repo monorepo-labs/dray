@@ -1,0 +1,421 @@
+//! The field in Rune's own runtime: real keys, pastes, focus and composition.
+//! What React's `RichInput` does here was read off the page it runs on.
+
+#[path = "../fixtures/parse.rs"]
+mod parse;
+
+use std::rc::Rc;
+
+use rune::{ClipboardContent, Cx, El, Env, Ime, Key, KeyEvent, Mods, Runtime, col, el};
+use ui_editor::{Editor, Field, Paste, hands_over, take_key};
+use ui_theme::{Palette, Theme};
+
+struct State {
+    editor: Editor,
+    look: Theme,
+    changes: usize,
+    carets: usize,
+    asked: Vec<Paste>,
+    asks: bool,
+}
+
+fn view(s: &State, _: &mut Cx<State>) -> El {
+    let mut field = Field::new("editor", &s.editor, |s: &mut State| Some(&mut s.editor))
+        .placeholder("Follow-up.")
+        .on_change(|s, _| s.changes += 1)
+        .on_caret(|s, _| s.carets += 1);
+    if s.asks {
+        field = field.on_paste(|s, paste, _| s.asked.push(paste));
+    }
+    col()
+        .size(400.0, 300.0)
+        .child(field.build(&s.look))
+        .child(el().key("other").size(50.0, 50.0).focusable(true))
+}
+
+struct App(Runtime<State>, f64);
+
+impl App {
+    fn on(draft: &str) -> App {
+        let state = State {
+            editor: Editor::with(Rc::new(parse::parse), draft),
+            look: Theme::new(Palette::Default, true, false),
+            changes: 0,
+            carets: 0,
+            asked: Vec::new(),
+            asks: false,
+        };
+        let mut app = App(Runtime::new(state, view, (400.0, 300.0), Env::new(true, 1.0)), 0.0);
+        app.frame();
+        app.focus("editor");
+        app
+    }
+
+    fn frame(&mut self) {
+        self.1 += 0.05;
+        self.0.frame(self.1);
+    }
+
+    fn focus(&mut self, key: &'static str) {
+        self.act(move |_, tx| tx.focus(key, false));
+    }
+
+    fn act(&mut self, f: impl FnOnce(&mut State, &mut rune::Tx) + 'static) {
+        self.0.update(f);
+        self.frame();
+        self.frame();
+    }
+
+    fn key(&mut self, key: Key, mods: Mods) {
+        self.0.key(KeyEvent { key, mods });
+        self.frame();
+    }
+
+    fn press(&mut self, key: Key) {
+        self.key(key, Mods::default());
+    }
+
+    fn typed(&mut self, text: &str) {
+        for c in text.chars() {
+            self.press(Key::Text(c.to_string()));
+        }
+    }
+
+    fn cmd(&mut self, c: char, shift: bool) {
+        let mods = Mods {
+            cmd: true,
+            ctrl: !cfg!(target_os = "macos"),
+            shift,
+            ..Mods::default()
+        };
+        self.key(Key::Command(c), mods);
+    }
+
+    fn paste(&mut self, text: &str) {
+        self.0.paste(text);
+        self.frame();
+    }
+
+    fn value(&self) -> &str {
+        self.0.state.editor.value()
+    }
+
+    /// Value, caret, and the chips' faces.
+    fn now(&self) -> (&str, usize, Vec<&str>) {
+        let editor = &self.0.state.editor;
+        let faces = editor.placed().iter().filter_map(|p| p.label.as_deref()).collect();
+        (editor.value(), editor.caret(), faces)
+    }
+}
+
+#[test]
+fn a_tag_becomes_a_chip_on_the_key_that_leaves_it() {
+    let mut app = App::on("");
+    app.typed("see @src/a.ts");
+    assert_eq!(app.now(), ("see @src/a.ts", 13, vec![]));
+    app.typed(" ");
+    assert_eq!(app.now(), ("see @src/a.ts ", 14, vec!["a.ts"]));
+    app.typed("now");
+    assert_eq!(app.now(), ("see @src/a.ts now", 17, vec!["a.ts"]));
+}
+
+#[test]
+fn a_chip_opens_when_the_caret_reaches_its_edge() {
+    let mut app = App::on("a @src/a.ts b");
+    app.press(Key::Left);
+    assert_eq!(app.now().2, ["a.ts"]);
+    app.press(Key::Left);
+    assert_eq!(app.now(), ("a @src/a.ts b", 11, vec![]));
+    app.press(Key::Backspace);
+    assert_eq!(app.now(), ("a @src/a.t b", 10, vec![]));
+}
+
+#[test]
+fn typing_before_a_chip_leaves_it_be() {
+    let mut app = App::on("a @src/a.ts b");
+    app.press(Key::Home);
+    app.typed("x");
+    assert_eq!(app.now(), ("xa @src/a.ts b", 1, vec!["a.ts"]));
+}
+
+#[test]
+fn a_blurred_box_chips_everything_and_coming_back_opens_nothing() {
+    let mut app = App::on("see @src/a.ts");
+    app.typed("x");
+    assert_eq!(app.now(), ("see @src/a.tsx", 14, vec![]));
+    app.focus("other");
+    assert_eq!(app.now().2, ["a.tsx"]);
+    app.focus("editor");
+    assert_eq!(app.now().2, ["a.tsx"]);
+    // The caret is still past the chip, so this takes it whole.
+    app.press(Key::Backspace);
+    assert_eq!(app.now(), ("see ", 4, vec![]));
+}
+
+#[test]
+fn escape_does_not_take_the_focus() {
+    let mut app = App::on("see @src/a.ts");
+    app.typed("x");
+    app.press(Key::Escape);
+    app.frame();
+    app.typed("y");
+    assert_eq!(app.now(), ("see @src/a.tsxy", 15, vec![]));
+    app.focus("other");
+    assert!(!app.0.state.editor.focused());
+}
+
+#[test]
+fn return_and_shift_return_break_the_line() {
+    let mut app = App::on("a");
+    app.press(Key::Enter);
+    let shift = Mods {
+        shift: true,
+        ..Mods::default()
+    };
+    app.key(Key::Enter, shift);
+    app.typed("b");
+    assert_eq!(app.now(), ("a\n\nb", 4, vec![]));
+}
+
+#[test]
+fn undo_goes_back_a_word_and_puts_chips_back() {
+    let mut app = App::on("");
+    app.typed("hello there");
+    app.cmd('z', false);
+    assert_eq!(app.value(), "hello ");
+    app.cmd('z', false);
+    assert_eq!(app.value(), "hello");
+    app.cmd('z', true);
+    app.cmd('z', true);
+    assert_eq!(app.value(), "hello there");
+    // Nowhere left to go, and the field's own stack is not asked either.
+    app.cmd('z', true);
+    assert_eq!(app.value(), "hello there");
+    for _ in 0..5 {
+        app.cmd('z', false);
+    }
+    assert_eq!(app.now(), ("", 0, vec![]));
+
+    let mut app = App::on("see @src/a.ts now");
+    app.typed("x");
+    app.act(|s, _| s.editor.set("gone", 4));
+    app.cmd('z', false);
+    assert_eq!(app.now(), ("see @src/a.ts nowx", 18, vec!["a.ts"]));
+}
+
+#[test]
+fn a_selection_is_replaced_whole_chips_and_all() {
+    let mut app = App::on("see @src/a.ts now");
+    app.cmd('a', false);
+    assert_eq!(app.0.state.editor.selection(), (0, 17));
+    app.typed("x");
+    assert_eq!(app.now(), ("x", 1, vec![]));
+}
+
+/// React's box loses the selection where opening a chip redraws it.
+#[test]
+fn a_selection_starting_at_a_chip_is_lost_to_it_opening() {
+    let mut app = App::on("@src/a.ts now");
+    app.cmd('a', false);
+    assert_eq!(app.now(), ("@src/a.ts now", 0, vec![]));
+    assert_eq!(app.0.state.editor.selection(), (0, 0));
+    app.cmd('a', false);
+    assert_eq!(app.0.state.editor.selection(), (0, 13));
+}
+
+#[test]
+fn a_chip_copies_its_face_as_in_react() {
+    let mut app = App::on("see @src/a.ts now");
+    app.cmd('a', false);
+    app.cmd('c', false);
+    assert_eq!(app.0.take_copy_request().as_deref(), Some("see a.ts now"));
+    app.cmd('x', false);
+    assert_eq!(app.0.take_copy_request().as_deref(), Some("see a.ts now"));
+    assert_eq!(app.now(), ("", 0, vec![]));
+}
+
+#[test]
+fn a_paste_is_plain_text_over_the_selection() {
+    let mut app = App::on("see that now");
+    app.cmd('a', false);
+    app.paste("one\r\ntwo @b/c.rs ");
+    assert_eq!(app.now(), ("one\ntwo @b/c.rs ", 16, vec!["c.rs"]));
+    assert_eq!(app.0.state.changes, 1);
+}
+
+#[test]
+fn a_paste_waits_to_hear_about_files_and_keeps_its_order() {
+    let mut app = App::on("ab");
+    app.0.state.asks = true;
+    app.press(Key::Left);
+    app.paste("1");
+    app.paste("2");
+    let first = app.0.state.asked[0];
+    assert_eq!((app.value(), app.0.state.asked.len()), ("ab", 1));
+
+    app.act(move |s, _| {
+        let next = s.editor.answer_paste(first, false).expect("the second waits");
+        assert_eq!(s.editor.value(), "a1b");
+        // The draft has moved on, so this one lands at the caret of now.
+        assert_eq!(s.editor.answer_paste(next, false), None);
+        assert_eq!((s.editor.value(), s.editor.caret()), ("a12b", 3));
+        // Answered already.
+        assert_eq!(s.editor.answer_paste(first, false), None);
+        assert_eq!(s.editor.value(), "a12b");
+    });
+
+    app.paste("a file's name");
+    let files = app.0.state.asked[1];
+    app.act(move |s, _| {
+        s.editor.answer_paste(files, true);
+        assert_eq!(s.editor.value(), "a12b");
+    });
+}
+
+#[test]
+fn a_paste_lands_where_it_was_made_while_the_draft_holds_still() {
+    let mut app = App::on("abc");
+    app.0.state.asks = true;
+    app.press(Key::Home);
+    app.paste("x");
+    app.press(Key::End);
+    let paste = app.0.state.asked[0];
+    app.act(move |s, _| {
+        s.editor.answer_paste(paste, false);
+        assert_eq!((s.editor.value(), s.editor.caret()), ("xabc", 1));
+    });
+}
+
+#[test]
+fn composing_is_left_alone_until_it_lands() {
+    let mut app = App::on("see @src/a.ts ");
+    app.0.ime(Ime::Preedit("に".into(), Some((3, 3)), Vec::new()));
+    app.frame();
+    assert_eq!(app.value(), "see @src/a.ts ");
+    assert!(app.0.state.editor.composing());
+    app.0.ime(Ime::Preedit(String::new(), None, Vec::new()));
+    app.0.ime(Ime::Commit("日本".into()));
+    app.frame();
+    assert_eq!(app.now(), ("see @src/a.ts 日本", 20, vec!["a.ts"]));
+    app.cmd('z', false);
+    assert_eq!(app.value(), "see @src/a.ts ");
+}
+
+#[test]
+fn a_draft_put_in_lands_the_caret() {
+    let mut app = App::on("look at @src/li and");
+    // A pick says where.
+    app.act(|s, _| s.editor.set("look at @src/lib.ts and", 20));
+    assert_eq!(app.now(), ("look at @src/lib.ts and", 20, vec!["lib.ts"]));
+    // Dictation can't, and it goes after what was said.
+    app.act(|s, _| s.editor.write("look at @src/lib.ts and tell me"));
+    assert_eq!(app.now().1, 31);
+    app.act(|s, _| s.editor.set("", 0));
+    assert_eq!(app.now(), ("", 0, vec![]));
+    assert_eq!(app.0.state.changes, 0, "only the reader's own edits are told");
+}
+
+#[test]
+fn a_folders_chip_has_no_name_and_still_reads_back() {
+    let mut app = App::on("in @src/ and");
+    assert_eq!(app.now(), ("in @src/ and", 12, vec![""]));
+    app.cmd('a', false);
+    app.cmd('c', false);
+    assert_eq!(app.0.take_copy_request().as_deref(), Some("in  and"));
+    app.press(Key::End);
+    app.typed("!");
+    assert_eq!(app.value(), "in @src/ and!");
+}
+
+#[test]
+fn two_of_one_tag_stay_two() {
+    let app = App::on("@a.ts @a.ts x");
+    assert_eq!(app.now().2, ["a.ts", "a.ts"]);
+}
+
+#[test]
+fn typing_elsewhere_moves_to_the_end_of_the_draft() {
+    let mut app = App::on("ab");
+    app.press(Key::Home);
+    app.focus("other");
+    app.act(|s, tx| {
+        let key = KeyEvent {
+            key: Key::Text("c".into()),
+            mods: Mods::default(),
+        };
+        assert!(take_key(&mut s.editor, "editor", &key, tx));
+    });
+    app.typed("d");
+    assert_eq!(app.now(), ("abcd", 4, vec![]));
+}
+
+#[test]
+fn a_paste_elsewhere_lands_in_the_editor() {
+    let mut app = App::on("ab");
+    app.press(Key::Home);
+    app.focus("other");
+    app.act(|s, tx| {
+        let mods = Mods {
+            cmd: true,
+            ..Mods::default()
+        };
+        let key = KeyEvent {
+            key: Key::Command('v'),
+            mods,
+        };
+        assert!(take_key(&mut s.editor, "editor", &key, tx));
+    });
+    let asked = app.0.take_paste_requests();
+    app.0.complete_paste(asked[0].id, Some(ClipboardContent::new("c")));
+    app.frame();
+    assert_eq!(app.now(), ("abc", 3, vec![]));
+}
+
+/// `lib/composerFocus.test.ts`. Which modifier is the platform's own is Rune's
+/// to say: `cmd` is ⌘ on a Mac and Ctrl elsewhere, and only it makes a `Command`.
+mod handing_over {
+    use super::*;
+
+    fn text(key: &str, mods: Mods) -> bool {
+        let key = Key::Text(key.into());
+        hands_over(&KeyEvent { key, mods })
+    }
+
+    fn command(key: char, mods: Mods) -> bool {
+        let key = Key::Command(key);
+        hands_over(&KeyEvent { key, mods })
+    }
+
+    const NONE: Mods = Mods::NONE;
+    const CMD: Mods = Mods { cmd: true, ..NONE };
+    const SHIFT: Mods = Mods { shift: true, ..NONE };
+
+    #[test]
+    fn takes_printable_keys_shifted_or_not() {
+        assert!(text("a", NONE));
+        assert!(text("A", SHIFT));
+        assert!(text("7", NONE));
+    }
+
+    #[test]
+    fn leaves_space_named_keys_and_modified_keys() {
+        assert!(!text(" ", NONE));
+        assert!(!hands_over(&KeyEvent::from(Key::Enter)));
+        assert!(!hands_over(&KeyEvent::from(Key::Down)));
+        assert!(!command('k', CMD));
+        assert!(!text("o", Mods { alt: true, ..NONE }));
+    }
+
+    #[test]
+    fn takes_the_platforms_paste_chord_alone() {
+        assert!(command('v', CMD));
+        assert!(!text("v", Mods { ctrl: true, ..NONE }));
+        assert!(!text("v", Mods { logo: true, ..NONE }));
+    }
+
+    #[test]
+    fn leaves_paste_and_match_style_and_option_paste() {
+        assert!(!command('v', Mods { shift: true, ..CMD }));
+        assert!(!command('v', Mods { alt: true, ..CMD }));
+    }
+}
