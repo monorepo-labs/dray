@@ -113,6 +113,8 @@ pub struct Page {
     pub scale: f64,
     pub fade: f64,
     pub night: bool,
+    /// The frost takes a new mode at once; the picture, once it is there.
+    pub frosts_at_night: bool,
     /// What the composer covers, from the bottom left.
     pub words: Option<Rect>,
     /// The sheet's own size, or none until there is one to draw from.
@@ -207,9 +209,14 @@ fn frame(world: &World, frost: Option<&Frost>, page: &Page) -> Vec<u32> {
     out.n(&[lean.front, lean.back, lean.high, truth(world.trodden())]);
     out.n(&world.seam());
     out.n(&[world.cols as f64, world.rows as f64]);
+    let frosts = if frost.is_none() {
+        0.0
+    } else {
+        1.0 + truth(page.frosts_at_night)
+    };
     let (sw, sh) = page.sheet.unwrap_or((0, 0));
     let lod = (per / page.scale).log2().clamp(0.0, 2.0);
-    out.n(&[sw as f64, sh as f64, lod, truth(frost.is_some())]);
+    out.n(&[sw as f64, sh as f64, lod, frosts]);
     if let Some(frost) = frost {
         out.n(&frost.said());
     }

@@ -2,6 +2,8 @@
 //! (`HolidayStill.tsx`, `picture.ts`, `stillSnow.ts`): one still, painted once
 //! and again only where the page or its composer changes size.
 
+use std::sync::OnceLock;
+
 use rune::Pixels;
 
 use crate::art::{Art, load};
@@ -280,12 +282,35 @@ fn below(x: f64) -> f64 {
     if x < 0.0 { tail } else { 1.0 - tail }
 }
 
+/// The scene as one picture, its px premultiplied.
+struct Winter {
+    size: (usize, usize),
+    px: Vec<Kept>,
+}
+
+/// The picture for a mode, decoded once a run.
+fn winter(night: bool) -> Option<&'static Winter> {
+    static MADE: [OnceLock<Option<Winter>>; 2] = [const { OnceLock::new() }; 2];
+    let make = || {
+        let Picture { w, h, rgba } = load(Art::Winter, night)?;
+        let premultiplied = |p: &[u8; 4]| {
+            let [r, g, b, a] = p.map(f32::from);
+            keep(&[r * a / 255.0, g * a / 255.0, b * a / 255.0, a])
+        };
+        Some(Winter {
+            size: (w, h),
+            px: rgba.as_chunks::<4>().0.iter().map(premultiplied).collect(),
+        })
+    };
+    MADE[usize::from(night)].get_or_init(make).as_ref()
+}
+
 pub struct Still {
     /// The whole page, and the frost in its corner.
     pub page: Pixels,
     pub ice: Pixels,
     around: Surroundings,
-    picture: Option<(bool, (usize, usize), Vec<Kept>)>,
+    picture: Option<(bool, &'static Winter)>,
     flat: Option<Flat>,
     drawn: Option<Surroundings>,
 }
@@ -310,35 +335,19 @@ impl Still {
 
     fn load(&mut self) {
         let night = self.around.night;
-        if self.picture.as_ref().is_some_and(|p| p.0 == night) {
-            return;
+        if self.picture.is_none_or(|(was, _)| was != night) {
+            self.flat = None;
+            self.picture = winter(night).map(|winter| (night, winter));
         }
-        self.flat = None;
-        self.picture = load(Art::Winter, night).map(|Picture { w, h, rgba }| {
-            let premultiplied = |p: &[u8]| {
-                let a = f32::from(p[3]) / 255.0;
-                keep(&[
-                    f32::from(p[0]) * a,
-                    f32::from(p[1]) * a,
-                    f32::from(p[2]) * a,
-                    f32::from(p[3]),
-                ])
-            };
-            (
-                night,
-                (w, h),
-                rgba.as_chunks::<4>().0.iter().map(|p| premultiplied(p)).collect(),
-            )
-        });
     }
 
     fn paint(&mut self, w: f64, h: f64) {
         let scale = f64::from(self.around.scale);
-        let Some((night, size, picture)) = &self.picture else {
+        let Some((night, Winter { size, px })) = &self.picture else {
             return;
         };
         if self.flat.as_ref().is_none_or(|f| (f.w, f.scale) != (w, scale)) {
-            self.flat = Some(flatten(picture, *size, w, scale));
+            self.flat = Some(flatten(px, *size, w, scale));
         }
         let Some(flat) = &self.flat else { return };
         let words = self.around.words();

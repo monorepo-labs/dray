@@ -14,6 +14,9 @@ pub struct Clock {
     running: bool,
     /// The last tick, where the next one follows on from it.
     last: Option<Instant>,
+    /// When the next one is due. Counted from when the last one was, not from when
+    /// its timer woke, or each late wake would push all that follow.
+    next: Option<Instant>,
 }
 
 impl Clock {
@@ -38,11 +41,11 @@ impl Clock {
     }
 
     /// How long until the next tick, or `None` where none is coming.
-    pub fn due(&self, now: Instant, fps: f64) -> Option<Duration> {
+    pub fn due(&self, now: Instant) -> Option<Duration> {
         if !self.running {
             return None;
         }
-        let next = self.last.map(|last| last + Duration::from_secs_f64(1.0 / fps));
+        let next = self.last.and(self.next);
         Some(next.map_or(Duration::ZERO, |next| next.saturating_duration_since(now)))
     }
 
@@ -54,6 +57,9 @@ impl Clock {
             None => 1.0 / fps,
         };
         let back = self.last.is_none();
+        let beat = Duration::from_secs_f64(1.0 / fps);
+        let next = self.last.and(self.next).map(|due| due + beat);
+        self.next = Some(next.filter(|next| *next > now).unwrap_or(now + beat));
         self.last = Some(now);
         if !tick(dt, back) {
             self.running = false;
@@ -70,7 +76,7 @@ mod tests {
     fn run(clock: &mut Clock, at: &mut Instant, ms: u64, fps: f64, mut more: impl FnMut() -> bool) -> Vec<bool> {
         let end = *at + Duration::from_millis(ms);
         let mut ticks = Vec::new();
-        while let Some(wait) = clock.due(*at, fps) {
+        while let Some(wait) = clock.due(*at) {
             if *at + wait > end {
                 break;
             }
@@ -87,7 +93,7 @@ mod tests {
     #[test]
     fn schedules_nothing_while_its_page_is_out_of_sight_or_the_window_hidden() {
         let (mut clock, mut at) = (Clock::default(), Instant::now());
-        assert_eq!(clock.due(at, 20.0), None);
+        assert_eq!(clock.due(at), None);
 
         clock.see(true);
         assert!(run(&mut clock, &mut at, 1000, 20.0, || true).len() > 15);
@@ -95,12 +101,12 @@ mod tests {
         let leave: [fn(&mut Clock); 2] = [|c| c.see(false), |c| c.hide(true)];
         for leave in leave {
             leave(&mut clock);
-            assert_eq!(clock.due(at, 20.0), None);
+            assert_eq!(clock.due(at), None);
             clock.wake();
             assert!(run(&mut clock, &mut at, 5000, 20.0, || true).is_empty());
             clock.see(true);
             clock.hide(false);
-            assert!(clock.due(at, 20.0).is_some());
+            assert!(clock.due(at).is_some());
         }
     }
 
@@ -114,7 +120,7 @@ mod tests {
             left > 0
         };
         assert_eq!(run(&mut clock, &mut at, 5000, 20.0, &mut more), [true, false, false]);
-        assert_eq!(clock.due(at, 20.0), None);
+        assert_eq!(clock.due(at), None);
 
         clock.wake();
         let mut left = 2;
@@ -123,6 +129,18 @@ mod tests {
             left > 0
         };
         assert_eq!(run(&mut clock, &mut at, 5000, 20.0, more), [true, false]);
+    }
+
+    #[test]
+    fn a_timer_that_wakes_late_does_not_slow_it() {
+        let (mut clock, start) = (Clock::default(), Instant::now());
+        let mut at = start;
+        clock.see(true);
+        for _ in 0..61 {
+            at += clock.due(at).unwrap() + Duration::from_millis(3);
+            clock.tick(at, 60.0, |_, _| true);
+        }
+        assert!(at - start < Duration::from_millis(1010));
     }
 
     #[test]

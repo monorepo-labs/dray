@@ -294,7 +294,8 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
       c = min(s + c * (1.0 - s.a), vec4<f32>(1.0));
     }
   }
-  if (num(19) > 0.5 && at.x < CORNER.x && at.y < CORNER.y) {
+  night = num(19) - 1.0;
+  if (night > -0.5 && at.x < CORNER.x && at.y < CORNER.y) {
     let p = vec2<f32>(at.x, CORNER.y - at.y);
     var s = vec4<f32>(0.0);
     if (u_rune.scale >= 2.0) {

@@ -77,6 +77,8 @@ struct State {
 /// A part of the page: mounted while on or on its way out.
 struct Slot<T> {
     mounted: bool,
+    /// Its page is on screen.
+    seen: bool,
     /// Once it was off on this page, so coming back is a change to show.
     by_hand: bool,
     here: Option<T>,
@@ -86,9 +88,18 @@ impl<T> Default for Slot<T> {
     fn default() -> Self {
         Slot {
             mounted: false,
+            seen: false,
             by_hand: false,
             here: None,
         }
+    }
+}
+
+impl<T> Slot<T> {
+    fn mount(&mut self, on: bool) {
+        self.mounted = true;
+        self.by_hand = !on;
+        self.here = None;
     }
 }
 
@@ -140,7 +151,8 @@ struct Logo {
 struct Now {
     on: bool,
     night: bool,
-    still: bool,
+    /// `None` while the machine has not answered: nothing is drawn yet.
+    still: Option<bool>,
     scale: f32,
 }
 
@@ -159,7 +171,7 @@ impl Now {
 /// Whether the scene holds still: the reader asked for less motion, or the
 /// machine would pay too much for it. A dev build can say, with `DRAY_HOLIDAY=moves`
 /// or `still`, or `dray.holidayMoves`.
-fn still(app: &App) -> bool {
+fn still(app: &App) -> Option<bool> {
     let facts = app.window.get();
     let forced = match holiday::asked() {
         Some("moves") => Some(false),
@@ -167,7 +179,7 @@ fn still(app: &App) -> bool {
         _ if cfg!(debug_assertions) => app.prefs.bool("dray.holidayMoves").map(|moves| !moves),
         _ => None,
     };
-    facts.reduced_motion || forced.unwrap_or(facts.software)
+    facts.reduced_motion.then_some(true).or(forced).or(facts.software)
 }
 
 impl Part for Holiday {
@@ -178,6 +190,7 @@ impl Part for Holiday {
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         match place {
             Place::Backdrop(Page::NewTask) if holiday::days(app) => Some(backdrop(app)),
+            Place::Backdrop(Page::NewTask) => Some(looks_as_it_opens()),
             Place::OnWordmark if holiday::days(app) => Some(wordmark(app)),
             Place::Foot(Page::NewTask) if holiday::days(app) => Some(foot(app)),
             _ => None,
@@ -244,14 +257,18 @@ fn sync(app: &mut App) {
     let stale = slot
         .here
         .as_ref()
-        .is_some_and(|s| matches!(s, Scene::Still { .. }) != now.still);
+        .is_some_and(|s| Some(matches!(s, Scene::Still { .. })) != now.still);
     if stale {
         slot.here = None;
     }
-    if slot.mounted && slot.here.is_none() && (now.on || stale) {
-        let scene = open_scene(now.still, handle.is_some(), moment);
+    if let Some(still) = now.still
+        && slot.mounted
+        && slot.here.is_none()
+        && (now.on || stale)
+    {
+        let scene = open_scene(still, handle.is_some(), moment);
         scene.hide(hidden);
-        scene.see(true);
+        scene.see(slot.seen);
         slot.here = Some(scene);
     }
     if let Some(scene) = &slot.here {
@@ -259,7 +276,7 @@ fn sync(app: &mut App) {
     }
 
     let slot = &mut state.logo;
-    if slot.mounted && slot.here.is_none() && now.on {
+    if now.still.is_some() && slot.mounted && slot.here.is_none() && now.on {
         let mut snow = Snow::new();
         let drawn = snow.drawn.clone();
         let up = handle.is_none() || (!slot.by_hand && logo::settled());
@@ -287,7 +304,7 @@ fn sync(app: &mut App) {
             _ => Runner::live(snow),
         };
         run.hide(hidden);
-        run.see(true);
+        run.see(slot.seen);
         slot.here = Some(Logo {
             run,
             drawn,
@@ -298,7 +315,7 @@ fn sync(app: &mut App) {
     if let Some(logo) = &mut slot.here {
         let look = logo::Look {
             night: now.night,
-            still: now.still,
+            still: now.still == Some(true),
             scale: now.scale,
         };
         if logo.look != look {
@@ -379,10 +396,18 @@ fn watch(app: &App) -> El {
         still,
         scale,
     } = Now::of(app);
-    el().key(format!("holiday/{on}/{night}/{still}/{scale}"))
+    el().key(format!("holiday/{on}/{night}/{still:?}/{scale}"))
         .absolute(0.0, 0.0)
         .size(0.0, 0.0)
         .on_mount(|app: &mut App, _| sync(app))
+}
+
+/// Nothing, on a day that was none when last looked at: the page opening looks again.
+fn looks_as_it_opens() -> El {
+    el().key("holiday/days")
+        .absolute(0.0, 0.0)
+        .size(0.0, 0.0)
+        .on_mount(|app: &mut App, _| holiday::check(app))
 }
 
 /// The Christmas scene behind the new task page.
@@ -398,13 +423,9 @@ fn backdrop(app: &App) -> El {
         .a11y_hidden()
         .instant_changes()
         .on_mount(|app: &mut App, _| {
+            holiday::check(app);
             let on = holiday::mode(app);
-            let state = app.part_mut::<State>();
-            state.scene = Slot {
-                mounted: true,
-                by_hand: !on,
-                here: None,
-            };
+            app.part_mut::<State>().scene.mount(on);
             sync(app);
         })
         .on_unmount(|app: &mut App, _| {
@@ -413,7 +434,9 @@ fn backdrop(app: &App) -> El {
             state.around.page = None;
         })
         .on_visible(|app: &mut App, seen, _| {
-            if let Some(scene) = &app.part_mut::<State>().scene.here {
+            let slot = &mut app.part_mut::<State>().scene;
+            slot.seen = seen;
+            if let Some(scene) = &slot.here {
                 scene.see(seen);
             }
         })
@@ -453,23 +476,27 @@ fn wordmark(app: &App) -> El {
     let root = el()
         .key("holiday/logo")
         .absolute(0.0, 0.0)
-        .size(0.0, 0.0)
+        .w_full()
+        .h_full()
         .inert()
         .a11y_hidden()
         .on_mount(|app: &mut App, _| {
             let on = holiday::mode(app);
-            app.part_mut::<State>().logo = Slot {
-                mounted: true,
-                by_hand: !on,
-                here: None,
-            };
+            app.part_mut::<State>().logo.mount(on);
             sync(app);
+        })
+        .on_visible(|app: &mut App, seen, _| {
+            let slot = &mut app.part_mut::<State>().logo;
+            slot.seen = seen;
+            if let Some(logo) = &slot.here {
+                logo.run.see(seen);
+            }
         })
         .on_unmount(|app: &mut App, _| app.part_mut::<State>().logo = Slot::default());
     let Some(logo) = app.part::<State>().and_then(|s| s.logo.here.as_ref()) else {
         return root;
     };
-    let change = if still(app) {
+    let change = if still(app) == Some(true) {
         Anim::INSTANT
     } else {
         Curve::tween(0.7, Easing::EASE).into()
@@ -560,16 +587,8 @@ mod tests {
     fn mount(app: &mut App) {
         let on = holiday::mode(app);
         let state = app.part_mut::<State>();
-        state.scene = Slot {
-            mounted: true,
-            by_hand: !on,
-            here: None,
-        };
-        state.logo = Slot {
-            mounted: true,
-            by_hand: !on,
-            here: None,
-        };
+        state.scene.mount(on);
+        state.logo.mount(on);
         sync(app);
     }
 
@@ -612,6 +631,19 @@ mod tests {
         let last = app.part_mut::<State>().turn;
         left(&mut app, last);
         assert_eq!(here(&mut app), (false, false, true));
+    }
+
+    #[test]
+    fn nothing_is_drawn_until_the_machine_has_answered() {
+        let mut app = App::bare();
+        mount(&mut app);
+        assert_eq!(here(&mut app), (false, false, false));
+        app.window.set(ui_base::WindowFacts {
+            software: Some(true),
+            ..app.window.get()
+        });
+        sync(&mut app);
+        assert!(matches!(app.part_mut::<State>().scene.here, Some(Scene::Still { .. })));
     }
 
     #[test]

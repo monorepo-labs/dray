@@ -3,14 +3,14 @@
 
 use rune::Pixels;
 
-use crate::art::{Art, load};
+use crate::art::{Sheet, atlas};
 use crate::fade::{EASE_OUT, Fade};
 use crate::ice;
 use crate::page::Surroundings;
 use crate::rime::{CORNER, Frost};
 use crate::rng::Rng;
-use crate::runner::Act;
-use crate::stage::{Page, Stage, sheet, undone};
+use crate::runner::{Act, Job};
+use crate::stage::{Page, Stage, undone};
 use crate::world::{Point, World};
 
 /// The longest the world is run at once, in seconds: past it, its springs shake.
@@ -22,6 +22,10 @@ pub enum Say {
     Around(Surroundings),
     /// The cursor on the window, or none once it is off the page.
     Cursor(Option<[f32; 2]>),
+    /// The sheet for a mode, or none where it would not open.
+    Sheet(bool, Option<&'static Sheet>),
+    /// The frost's tile, as bytes for its texture.
+    Ice(Vec<u8>),
 }
 
 /// The scene's textures, which the page draws and the show fills.
@@ -38,7 +42,11 @@ pub struct Show {
     world: World,
     frost: Option<Frost>,
     around: Surroundings,
-    cursor: Option<[f32; 2]>,
+    /// From the page's bottom left.
+    cursor: Option<Point>,
+    jobs: Vec<Job<Say>>,
+    /// The mode last asked for a picture of.
+    asked: Option<bool>,
     /// The mode the picture on stage is for, and its size.
     shown: Option<(bool, (usize, usize))>,
     fade: Fade,
@@ -55,6 +63,8 @@ impl Show {
             frost: None,
             around: Surroundings::default(),
             cursor: None,
+            jobs: vec![Box::new(|| Say::Ice(ice_bytes()))],
+            asked: None,
             shown: None,
             fade: Fade::new(0.9, EASE_OUT),
             size: None,
@@ -85,21 +95,13 @@ impl Show {
 
     fn around(&mut self, around: Surroundings) {
         self.around = around;
-        if self.shown.is_none_or(|(night, _)| night != around.night) {
-            self.picture();
+        if self.asked != Some(around.night) {
+            let night = around.night;
+            self.asked = Some(night);
+            self.jobs.push(Box::new(move || Say::Sheet(night, atlas(night))));
         }
-        if self.frost.is_none() {
-            self.freeze();
-        }
-        let up = around.on && self.shown.is_some();
-        self.fade.aim(if up { 1.0 } else { 0.0 });
-        let keep = around.keep();
-        if let Some(frost) = &mut self.frost {
-            frost.thaw(!around.on);
-            if around.size().is_some() {
-                frost.keep_clear(keep);
-            }
-        }
+        self.fades();
+        self.freeze();
         if let Some((w, h)) = around.size()
             && self.size != Some((w, h))
         {
@@ -109,33 +111,37 @@ impl Show {
         }
     }
 
-    /// The picture for the mode on screen. The last one stays up where there is none.
-    fn picture(&mut self) {
-        let night = self.around.night;
-        let Some(got) = load(Art::Atlas, night) else { return };
-        let all = sheet(&got);
-        self.stage.sheet.set(all.w as u32, all.h as u32, all.rgba);
+    /// The picture for the mode on screen. The last one stays up until it comes.
+    fn picture(&mut self, night: bool, sheet: Option<&Sheet>) {
+        let Some(sheet) = sheet.filter(|_| night == self.around.night) else {
+            return;
+        };
+        let (w, h) = sheet.size;
+        self.stage.sheet.set_shared(w as u32, h as u32, sheet.rgba.clone());
         self.world.night = night;
-        self.shown = Some((night, (got.w, got.h)));
+        self.shown = Some((night, sheet.of));
+        self.fades();
+    }
+
+    fn fades(&mut self) {
+        let up = self.around.on && self.shown.is_some();
+        self.fade.aim(if up { 1.0 } else { 0.0 });
     }
 
     fn freeze(&mut self) {
-        let table: Vec<u8> = (0..=1023)
-            .map(|v| (undone(f64::from(v) / 1023.0) * 255.0).round() as u8)
-            .collect();
-        let byte = |v: f32| table[(v * 1023.0).round() as usize];
-        let ice = ice::tile()
-            .iter()
-            .flat_map(|[b, born]| [byte(*b), byte(*born), 0, 255])
-            .collect();
-        self.stage.ice.set(ice::WIDE as u32, ice::HIGH as u32, ice);
-        self.frost = Some(Frost::new(0.0));
+        let keep = self.around.keep();
+        if let Some(frost) = &mut self.frost {
+            frost.thaw(!self.around.on);
+            if self.around.size().is_some() {
+                frost.keep_clear(keep);
+            }
+        }
     }
 
-    /// The cursor on the page, from its bottom left.
-    fn cursor(&self) -> Option<Point> {
+    /// Where the cursor is on the page. Taken as it moves: the page moving under a
+    /// cursor at rest is not the cursor brushing by.
+    fn on_page(&self, [x, y]: [f32; 2]) -> Option<Point> {
         let [left, top, _, h] = self.around.page?;
-        let [x, y] = self.cursor?;
         Some(Point {
             x: f64::from(x - left),
             y: f64::from(h - (y - top)),
@@ -143,13 +149,34 @@ impl Show {
     }
 }
 
+fn ice_bytes() -> Vec<u8> {
+    let table: Vec<u8> = (0..=1023)
+        .map(|v| (undone(f64::from(v) / 1023.0) * 255.0).round() as u8)
+        .collect();
+    let byte = |v: f32| table[(v * 1023.0).round() as usize];
+    ice::tile()
+        .iter()
+        .flat_map(|[b, born]| [byte(*b), byte(*born), 0, 255])
+        .collect()
+}
+
 impl Act for Show {
     type Say = Say;
+
+    fn job(&mut self) -> Option<Job<Say>> {
+        self.jobs.pop()
+    }
 
     fn hear(&mut self, say: Say) {
         match say {
             Say::Around(around) => self.around(around),
-            Say::Cursor(at) => self.cursor = at,
+            Say::Cursor(at) => self.cursor = at.and_then(|at| self.on_page(at)),
+            Say::Sheet(night, sheet) => self.picture(night, sheet),
+            Say::Ice(bytes) => {
+                self.stage.ice.set(ice::WIDE as u32, ice::HIGH as u32, bytes);
+                self.frost = Some(Frost::new(0.0));
+                self.freeze();
+            }
         }
     }
 
@@ -161,7 +188,7 @@ impl Act for Show {
         if self.size.is_none() {
             return false;
         }
-        let at = self.cursor();
+        let at = self.cursor;
         let mut busy = false;
         if self.shown.is_some() {
             self.world.point(at);
@@ -197,7 +224,8 @@ impl Act for Show {
         let page = Page {
             scale: f64::from(self.around.scale),
             fade: self.fade.at(),
-            night: self.around.night,
+            night: self.world.night,
+            frosts_at_night: self.around.night,
             words: self.around.words_up(),
             sheet: self.shown.map(|s| s.1),
         };

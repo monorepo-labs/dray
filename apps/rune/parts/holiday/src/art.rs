@@ -1,8 +1,8 @@
 //! The four pictures, the React app's own files, read where they are.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use crate::stage::Picture;
+use crate::stage::{Picture, sheet};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Art {
@@ -10,6 +10,28 @@ pub enum Art {
     Atlas,
     /// The scene as one, for a page that holds still.
     Winter,
+}
+
+/// The sheet for the shader, and the size of the picture it was made of.
+pub struct Sheet {
+    pub of: (usize, usize),
+    pub size: (usize, usize),
+    pub rgba: Arc<[u8]>,
+}
+
+/// The sheet for a mode, worked out once a run. As slow as [`load`] the first time.
+pub fn atlas(night: bool) -> Option<&'static Sheet> {
+    static MADE: [OnceLock<Option<Sheet>>; 2] = [const { OnceLock::new() }; 2];
+    let make = || {
+        let got = load(Art::Atlas, night)?;
+        let all = sheet(&got);
+        Some(Sheet {
+            of: (got.w, got.h),
+            size: (all.w, all.h),
+            rgba: all.rgba.into(),
+        })
+    };
+    MADE[usize::from(night)].get_or_init(make).as_ref()
 }
 
 /// Decodes a picture, or `None` where it cannot be. It takes a while: never on
