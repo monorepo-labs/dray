@@ -13,7 +13,7 @@ use crate::permission::{flowed, sideways};
 use crate::{State, beside, keys, respond};
 
 /// The key of every form, so the window's own keys can tell the caret is in one.
-pub const FORM: &str = "question-form";
+pub const FORM: &str = ui_base::QUESTION_FORM;
 
 /// `text-sm leading-snug`.
 const LABEL: TextStyle = TextStyle {

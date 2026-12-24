@@ -10,7 +10,7 @@ use std::time::Duration;
 use dray_core::harness::Harness;
 use rune::Tx;
 use serde::Deserialize;
-use ui_base::{App, Page, Typing, Value, error_text, json};
+use ui_base::{App, Page, Start, Typing, Value, error_text, json};
 use ui_text::slash::SlashCommand;
 
 use crate::menu::{self, Token};
@@ -338,8 +338,9 @@ pub fn rest(app: &mut App) {
 
 /// Whether the reader can see that composer.
 pub fn on_screen(app: &App, at: &Composer) -> bool {
-    match at {
-        Some(id) => app.nav.page == Page::Task && app.nav.session.as_ref() == Some(id),
-        None => app.nav.page == Page::NewTask,
+    match app.nav.page {
+        Page::Task => at.is_some() && app.nav.session == *at,
+        Page::NewTask => app.part::<Start>().and_then(Start::composer_key) == *at,
+        _ => false,
     }
 }

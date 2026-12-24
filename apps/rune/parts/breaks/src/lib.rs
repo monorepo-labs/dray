@@ -10,7 +10,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::time::Duration;
 
 use rune::{El, Tx};
-use ui_base::{App, Part, Place};
+use ui_base::{App, Cover, Part, Place};
 use ui_breaks::BreakSettings;
 
 use clock::Counter;
@@ -41,8 +41,12 @@ impl Part for Breaks {
         follow(clock, app, tx)
     }
 
+    fn cover(&self, app: &App) -> Option<Cover> {
+        app.part::<State>()?.screen.as_ref().map(|_| Cover::Veil)
+    }
+
     fn draw(&self, place: Place, app: &App) -> Option<El> {
-        if matches!(place, Place::Overlay)
+        if matches!(place, Place::Cover)
             && let Some(screen) = &app.part::<State>()?.screen
         {
             screen::draw(screen, app);
@@ -81,4 +85,59 @@ fn raise(tx: &mut Tx) {
 fn done(app: &mut App) {
     app.part_mut::<State>().counter.restart();
     ui_breaks::set_due(app, false);
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Key, KeyEvent, Mods};
+    use ui_base::{Action, Page, Shortcut, offscreen, pressed};
+
+    use super::*;
+
+    /// Something under the break with a shortcut of its own.
+    struct Shell;
+    impl Part for Shell {
+        fn id(&self) -> &'static str {
+            "shell"
+        }
+        fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+            let opens = pressed(app, Shortcut::IssuesOpen, key, tx);
+            if opens {
+                app.act(Action::Go(Page::Issues), tx);
+            }
+            opens
+        }
+    }
+
+    #[test]
+    fn a_break_holds_the_apps_shortcuts_back_but_for_the_app_wide_ones() {
+        let mut rt = offscreen(App::with_parts(&[&Shell, &Breaks]));
+        rt.frame(0.0);
+        let press = |rt: &mut rune::Runtime<App>, key, alt| {
+            let mods = Mods {
+                ctrl: !cfg!(target_os = "macos"),
+                alt,
+                ..Mods::CMD
+            };
+            rt.key(KeyEvent {
+                key: Key::Command(key),
+                mods,
+            });
+            rt.frame(0.1);
+        };
+        rt.update(|app, _| ui_breaks::set_due(app, true));
+        rt.frame(0.1);
+        rt.frame(0.1);
+        assert!(rt.find("break/back").is_some());
+        let before = rt.state.look().palette;
+        press(&mut rt, 'i', false);
+        assert!(rt.state.nav.page != Page::Issues);
+        press(&mut rt, 't', true);
+        assert!(rt.state.look().palette != before);
+
+        rt.update(|app, _| done(app));
+        rt.frame(0.1);
+        press(&mut rt, 'i', false);
+        assert!(rt.state.nav.page == Page::Issues);
+    }
 }

@@ -5,7 +5,6 @@ mod bots;
 mod dots;
 mod filter;
 mod hover;
-mod jump;
 mod list;
 mod marks;
 mod menu;
@@ -53,7 +52,6 @@ struct State {
     stepped: Option<String>,
     /// The step chords' modifiers read the rows either side, and no step has followed.
     ready: bool,
-    jump: jump::Jump,
     /// The checkout a dev build runs from. `None` in a release.
     dev: Option<String>,
     /// The repos whose marks are being read.
@@ -144,11 +142,10 @@ impl Part for Sidebar {
 
     fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         list::other_key(app, key, tx);
-        jump::key(app, key, tx)
+        false
     }
 
     fn modifiers(&self, held: Mods, app: &mut App) {
-        jump::modifiers(app, held);
         list::arm(app, held);
     }
 
@@ -182,6 +179,11 @@ impl Part for Sidebar {
             return false;
         }
         true
+    }
+
+    fn jump_rows(&self, app: &App) -> Option<Vec<String>> {
+        let drafts = runs::drafts_shown(app);
+        Some(if drafts { Vec::new() } else { list::ordered(app) })
     }
 
     /// Last, so a dialog, a field or a panel has the first claim on Escape.
@@ -402,7 +404,7 @@ pub mod scene {
 
     /// The jump modifier held.
     pub fn badges(app: &mut App) {
-        jump::show(app);
+        app.show_jump();
     }
 
     /// Delete pressed once on menu `id`.

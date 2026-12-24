@@ -11,7 +11,10 @@ mod appearance;
 mod backdrop;
 mod chats;
 mod chromium;
+mod crash;
+mod digits;
 pub mod fixture;
+pub mod format;
 pub mod holiday;
 mod host;
 mod hover;
@@ -23,6 +26,7 @@ mod notice;
 pub mod onboarding;
 pub mod pages;
 mod part;
+pub mod platform;
 mod prefs;
 mod presence;
 mod reach;
@@ -30,6 +34,7 @@ mod reply;
 mod report;
 pub mod resize;
 mod runs;
+mod settle_merged;
 pub mod shortlist;
 pub mod sign_in;
 pub mod snapshot;
@@ -44,15 +49,16 @@ mod window_controls;
 pub use app::{App, CardIssue, Nav, OpenMenu, SIDEBAR_WIDTH, WindowFacts};
 pub use backdrop::over_backdrop;
 pub use chromium::{Chromium, Engine};
+pub use digits::{DigitRow, Mods, digit_slot};
 pub use host::HostCall;
-pub use hover::prefetches;
-pub use keys::{SHORTCUTS, Shortcut, chord, hint, keycaps, label, pressed};
+pub use hover::{is_mod, prefetches};
+pub use keys::{Chord, Press, SHARED_CHORDS, Shortcut, ShortcutGroup, chord, hint, keycaps, label, pressed};
 pub use listener::{Heard, Listener};
 pub use new_task_browser::NewTaskBrowser;
 pub use notice::{Notice, NoticeKind, Sound};
 pub use part::{
     Action, Cover, FailedCall, FileAsk, Landmark, ModelPick, More, Page, PanelTab, Part, Picture, Place, PullBody,
-    ServerAsk, Shown, TabFacts, Tailscale, TermAct, Tray, Typing, View, Work,
+    QUESTION_FORM, ServerAsk, Shown, TabFacts, Tailscale, TermAct, Tray, Typing, View, Work, composer_field,
 };
 pub use prefs::Prefs;
 pub use reply::{reply, set_reply, take_reply};

@@ -1,6 +1,5 @@
 //! Settings' Shortcuts, Spaces and Projects tabs.
 
-mod chords;
 mod ops;
 mod projects;
 mod rows;
@@ -14,7 +13,7 @@ mod tests;
 use std::collections::HashMap;
 
 use rune::{El, KeyEvent, Tx};
-use ui_base::{App, Part, Place, Value};
+use ui_base::{App, Mods, Part, Place, Value};
 
 pub struct SettingsSpaces;
 
@@ -38,7 +37,6 @@ impl Part for SettingsSpaces {
 
     fn init(&self, app: &mut App) {
         app.part_mut::<State>();
-        chords::yield_moved_defaults(app);
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
@@ -72,8 +70,16 @@ impl Part for SettingsSpaces {
         servers::event(name, payload, app);
     }
 
-    fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
-        shortcuts::modifier(app, key, tx)
+    fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        shortcuts::key_first(app, key, tx)
+    }
+
+    fn frame(&self, clock: f64, app: &mut App, tx: &mut Tx) -> bool {
+        shortcuts::frame(clock, app, tx)
+    }
+
+    fn modifiers(&self, held: rune::Mods, app: &mut App) {
+        shortcuts::modifiers(app, Mods::of(held));
     }
 }
 

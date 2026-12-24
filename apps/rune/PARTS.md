@@ -84,7 +84,11 @@ Files: `App.css` `hooks/useGlass.ts` `hooks/useTheme.ts` `lib/theme.ts` `lib/zoo
 
 `crates/base` · needs `wire` `store-index` `store-chats` `theme` `kit-controls` · [cases](port/base.md) · 6,971 lines
 
-The registry, the root and what `App.tsx` decides. **The skeleton is here.** Left: the crash screen, jump badges, formatters. `App.tsx`'s own jobs are split among the parts by the table in the notes; each owner takes its rows.
+The registry, the root and what `App.tsx` decides. **Done**: shortcuts and their rebinding, digit rows, jump badges, opening from a notice, the crash screen, formatters. `App.tsx`'s own jobs are split among the parts by the table in the notes; each owner takes its rows.
+
+- **A shortcut reaches the parts before a focused field.** In order: a digit row, `Part::key_first`, then `Part::key`. One nobody claims goes on to the field, so claim only what is on screen. `pressed` is already false where something covers the shell.
+- `Action::Go(Page::NewTask)` is the way to New Task, never `nav.page`: it is what makes a notice still being looked up give way.
+- Left: dates in the system's own locale (they read as en-US). On a Mac a shortcut on ⌥ and an accent key (⌥N, ⌥E) records but does not fire: Rune tells only a focused element of that key.
 
 Files: `App.tsx` `main.tsx` `components/CrashScreen.tsx` `hooks/useHotkey.ts` `hooks/useShortcuts.ts` `hooks/useLocalStorage.ts` `lib/shortcuts.ts` `lib/digitChords.ts` `lib/platform.ts` `lib/format.ts` `lib/channel.ts` `lib/openPage.ts`
 
@@ -115,7 +119,7 @@ Button, dialog, alert, input, switch, tooltip, key caps, segmented control. **Do
 - **A button at work** is `.spinning(busy).disabled(busy)`. `.busy(true)` in place of `disabled` keeps it at full strength.
 - **What floats from a dialog**, a tooltip or a menu, is drawn inside its `app.float(…)`, so it lies over it.
 - **Hands**: only what React gives `cursor-pointer` shows one. Tabs, segments and icon toggles don't.
-- `escape.ts`'s fallback and `focus.ts` are `base`'s, as `Part::escape` and `Part::focus`. `keyFocus.ts` is Rune's own `hover_group`.
+- `escape.ts`'s fallback and `focus.ts` are `base`'s, as `Part::key_last` and `Part::focus`. `keyFocus.ts` is Rune's own `hover_group`.
 
 Files: `components/ui/alert-dialog.tsx` `components/ui/alert.tsx` `components/ui/button.tsx` `components/ui/dialog.tsx` `components/ui/input.tsx` `components/ui/kbd.tsx` `components/ui/spinner.tsx` `components/ui/switch.tsx` `components/ui/tooltip.tsx` `components/IconToggle.tsx` `components/Segmented.tsx` `components/TruncatedText.tsx` `components/ShortcutKeys.tsx` `components/TabButton.tsx` `hooks/useCopied.ts` `hooks/useClock.ts` `lib/escape.ts` `lib/focus.ts` `lib/keyFocus.ts`
 
@@ -852,6 +856,8 @@ These sit inside, or act on, a wave 2 screen. Start one once its needs are merge
 
 Two chats side by side, dropping one on another, the grid.
 
+From `base`: answer `Part::digit` for `DigitRow::PaneFocus`.
+
 From `shell`: set `app.panes.share` and `app.panes.chat_floor`, and answer `SplitCards`, laying `Theme::frame_scrim` in the gaps between cards. `Over(Page::NewTask)` is where a drop on the new task shows.
 
 Files: `components/SplitView.tsx` `components/SplitPanes.tsx` `lib/splitPanes.ts` `lib/dragSession.ts`
@@ -860,9 +866,11 @@ Files: `components/SplitView.tsx` `components/SplitPanes.tsx` `lib/splitPanes.ts
 
 `parts/handoff` · needs `composer` `prs` · [cases](port/handoff.md) · 749 lines
 
-The row of next steps above the composer, and its settings.
+The row of next steps above the composer, and its settings. **Done.**
 
-From `settings`: answer `Place::SettingsTab("composer")`; it draws under Composer's own rows.
+- `actions` is the rules and the stored row (`ade.handoff`), `status` when git is asked, `row` and `settings` the two drawings.
+- `ui_prs::work_status` holds git's answer about a checkout, read here for the session on screen. `pr-panel` still makes a read of its own, and has its own copy of the bot-or-scratch rule in `status::no_repo`: both belong in `ui_prs` once it moves over.
+- Untested: a pointer that crosses the shut row in under 150ms, and the row shutting when its focused button goes.
 
 Files: `components/composer/HandoffRow.tsx` `components/composer/handoffIcons.ts` `components/settings/HandoffSettings.tsx` `hooks/useHandoffConfig.ts` `hooks/useWorkStatus.ts` `lib/handoff.ts`
 
@@ -880,7 +888,13 @@ Files: `components/chat/BotTranscript.tsx` `components/chat/BotWelcome.tsx` `com
 
 `parts/bot-waiting` · needs `composer` `faces` · [cases](port/bot-chat.md) · 1,107 lines
 
-"Waiting on you" above a bot's composer: questions, stalled tasks, subtasks.
+"Waiting on you" above a bot's composer: questions, stalled tasks, subtasks. With it what each bot is told of its stalled tasks, and the notice that they wait. **Done**, for one server.
+
+From `transcript` or `bot-chat`: draw `Place::Waiting` at the foot of a transcript, after a bot chat's waiting prompts and before a task chat's open cards. Nothing shows the card until then; `subtasks` and the notices need nothing.
+
+Waiting on others: `bot-chat` has the swipe that replies (`useSwipeReply`), for the card's rows to share from a crate; `machines` brings what is held for one that is down (`server_card` takes it) and `store.offline`.
+
+`App::settle_merged` is what follows a merge, for every Merge that settles its task: it asks before unsaved work goes with the worktree. `attach-project` holds one such question, so of two merges close together only the second is asked about.
 
 Files: `components/chat/BotReply.tsx` `components/chat/Subtasks.tsx` `components/chat/StalledTasks.tsx` `hooks/useStalledTasks.ts` `lib/stalled.ts` `lib/serverStalls.ts`
 
@@ -918,7 +932,7 @@ Files: `components/BotRuns.tsx` `components/RoutinesSection.tsx` `components/Lib
 
 Shortcuts, Spaces and Projects. **Done.** `OpenSettings("spaces/new")` opens Spaces with the name field up. Stand-in until its job lands: the machine list in `src/servers.rs` (`machines`). See it with `./snap settings-spaces`.
 
-From `settings-spaces`: the digit rows a reader can rebind (`ade.digitChords`) are read by `src/chords.rs` alone. `sidebar-bots`, `tabs` and `splits` need them. `base` (#2529) ports the same chords: when it lands, `chords.rs` goes. For later: a chord recorded with ⌃ on a Mac, or Super elsewhere, is saved as `mod` and answers only the main key; Option with a dead-key letter (⌥N) can't be recorded on a Mac; `src/space.rs` repeats `parts/sidebar/src/scope.rs`, and `src/servers.rs` repeats `ui-cloud`.
+The chords and digit rows are `ui_base`'s: change them with `set_chord`, `set_digit_mods` and their like, since writing `ade.shortcuts` moves no key before the next launch. For later: `src/space.rs` repeats `parts/sidebar/src/scope.rs`, and `src/servers.rs` repeats `ui-cloud`.
 
 Files: `components/settings/ShortcutsSettings.tsx` `components/settings/SpacesSettings.tsx` `components/settings/ProjectsSettings.tsx`
 
@@ -1048,7 +1062,7 @@ Files: `components/settings/PluginMarket.tsx` `components/InstallCount.tsx` `lib
 
 First launch: the welcome, agents, tools, a project. **Done**: the welcome, setup's cards, the music and its mute button (`Place::MuteButton`). `./snap onboarding` draws them.
 
-What onboarding remembers is `ui_base::onboarding` (`state.ts`). `setup_due` and `bot_due` say which pages are owed, `finish` ends the bot's, `this_run` says What's New should wait, and `ask_to_open_dray_bot` leaves the last page's ask, which this part carries out. `first-run` draws its own `Place::Cover` while `bot_due`, under the gate, and sends `Action::Uncovered` when it ends. GitHub signs in through the dialog on every system: the Tauri app's `run_gh_login`, which a Mac uses, needs the core's `desktop` feature.
+What onboarding remembers is `ui_base::onboarding` (`state.ts`). `setup_due` and `bot_due` say which pages are owed, `finish` ends the bot's, `this_run` says What's New should wait, and `ask_to_open_dray_bot` leaves the last page's ask, which this part carries out. `first-run` draws its own `Place::Cover` while `bot_due`, under the gate, and sends `Action::Uncovered` when it ends.
 
 Files: `components/onboarding/Onboarding.tsx` `components/onboarding/Welcome.tsx` `components/onboarding/agents.tsx` `components/onboarding/MuteButton.tsx` `components/onboarding/onboarding.css` `components/onboarding/state.ts` `components/onboarding/welcomeSounds.ts`
 

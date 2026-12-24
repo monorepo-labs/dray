@@ -3077,7 +3077,6 @@ dependencies = [
 name = "part-bot-panel"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "log",
  "part-runs",
  "rune",
@@ -3102,9 +3101,12 @@ dependencies = [
 name = "part-bot-waiting"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-markdown",
+ "ui-prs",
 ]
 
 [[package]]
@@ -3311,9 +3313,12 @@ dependencies = [
 name = "part-handoff"
 version = "0.1.0"
 dependencies = [
+ "dray-proto",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-prs",
+ "ui-settings-rows",
 ]
 
 [[package]]
@@ -6143,6 +6148,7 @@ dependencies = [
  "ui-theme",
  "ui-turns",
  "ui-wire",
+ "unicode-segmentation",
  "uuid",
 ]
 
