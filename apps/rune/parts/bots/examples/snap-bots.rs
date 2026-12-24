@@ -143,6 +143,15 @@ fn main() {
             edit_bot(app);
             form(app, |f| f.move_to = Some("s2".into()));
         }),
+        // A turn runs, so the picker and Move are off.
+        ("editbot-working", |app| {
+            edit_bot(app);
+            form(app, |f| f.move_to = Some("s1".into()));
+            let bot = app.store.bots.iter().find(|b| b.id == "bot").expect("a bot");
+            let home = json!({ "cwd": bot.path, "projectPath": bot.path, "status": "in_progress" });
+            let chat = ui_base::store::fixture::session_json("busy", "Developer", "2026-01-01T12:00:00Z", home);
+            app.store.land_sessions(json!([chat]));
+        }),
         ("editbot-long", |app| {
             edit_bot(app);
             form(app, |f| {

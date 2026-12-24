@@ -8,6 +8,7 @@ use dray_core::models::{Effort, ModelId};
 use dray_core::org_link::LinkedOrg;
 use rune::{App as Host, El, KeyEvent, Mods, Tx};
 use serde_json::Value;
+use ui_cloud::Unsent;
 use ui_store::{Errand, GiveBack, Prompt, Read, TermTab};
 use ui_turns::{Event, Item, Run, Transcript};
 use ui_wire::Reply;
@@ -807,6 +808,18 @@ pub trait Part: Sync {
 
     /// Answer true to take it.
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
+
+    /// Takes what is half written to `session` out of its composer, for a bot
+    /// moving to another server. `None` where the text is not this part's to take.
+    fn take_unsent(&self, session: &str, app: &mut App, tx: &mut Tx) -> Option<Unsent> {
+        None
+    }
+
+    /// Puts it in the bot's new chat, ahead of anything written there. Answer
+    /// true to take it.
+    fn put_unsent(&self, session: &str, unsent: &Unsent, app: &mut App, tx: &mut Tx) -> bool {
         false
     }
 
