@@ -2778,7 +2778,10 @@ dependencies = [
 name = "part-tracker-settings"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
 ]

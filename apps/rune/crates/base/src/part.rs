@@ -74,6 +74,10 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// The Issues page before any tracker is on it.
+    FirstTracker,
+    /// The Issues page's name, which is its tracker, and the menu of the others.
+    TrackerSwitch,
     /// One terminal of a row on its own, where no session's browser sits beside
     /// it: a sign-in's, in a dialog. Its links leave for the system browser.
     Terminal(&'a str, &'a TermTab),
@@ -126,6 +130,15 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// Raise the dialog that signs in to a tracker, by its id.
+    ConnectTracker(String),
+    /// The Issues page is to read another tracker: `ade.issueTracker`, already set.
+    TrackerPicked(String),
+    /// What the trackers answer may have changed, so nothing read before stands.
+    /// `off` is one just taken off Issues.
+    TrackersMoved {
+        off: Option<String>,
+    },
     /// A merge the reader pressed went through.
     Merged,
     Terminal(TermAct),
