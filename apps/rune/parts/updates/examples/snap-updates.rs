@@ -32,7 +32,7 @@ fn item(value: &Value) -> Item {
 }
 
 fn part(app: &mut App) {
-    app.use_parts(&[&part_updates::Updates]);
+    app.use_parts(&[&part_updates::Updates, &part_updates::QuitQuestion]);
 }
 
 /// Each state of the row at the sidebar's width, one under the other.

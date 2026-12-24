@@ -20,6 +20,23 @@ use ui_updates::{server_update, updater};
 
 pub struct Updates;
 
+/// The quit question's drawing. A part of its own, to stand last in the registry:
+/// under a break it would never be seen, and the next quit would go unasked.
+pub struct QuitQuestion;
+
+impl Part for QuitQuestion {
+    fn id(&self) -> &'static str {
+        "quit"
+    }
+
+    fn draw(&self, place: Place, app: &App) -> Option<El> {
+        if let Place::Overlay = place {
+            quit::dialog(app);
+        }
+        None
+    }
+}
+
 /// What's New, until the reader has dealt with it.
 #[derive(Default)]
 pub struct WhatsNew(pub Option<Announcement>);
@@ -44,9 +61,8 @@ impl Part for Updates {
             },
             Place::Overlay => {
                 let corner = overlay(app);
-                // Last, so the questions stand over What's New.
+                // Last, so the question stands over What's New.
                 servers::dialog(app);
-                quit::dialog(app);
                 corner
             }
             _ => None,

@@ -77,8 +77,9 @@ static PARTS: &[&dyn Part] = &[
     &part_notices::Notices,
     &part_telemetry::Telemetry,
     &part_desktop::Desktop,
-    // Last, so a break covers whatever is open.
+    // Last, so a break covers whatever is open, bar the quit question.
     &part_breaks::Breaks,
+    &part_updates::QuitQuestion,
 ];
 
 fn main() {
