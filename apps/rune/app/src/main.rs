@@ -2,6 +2,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod emulator;
+
 use ui_base::Part;
 
 /// Every part, one line each. Where two answer the same place the first wins,
@@ -11,6 +13,10 @@ static PARTS: &[&dyn Part] = &[
     // First at the keys: Escape shuts Settings before anything under it hears one.
     &part_settings::Settings,
     &ui_issues::IssueData,
+    &ui_pictures::PictureViewer,
+    // Ahead of `PrData`: a turn's end is stamped before the read it sets off, or
+    // that read looks older than the turn and posts no merge card.
+    &part_bot_cards::BotCards,
     &ui_prs::PrData,
     &ui_vault::Vaults,
     &part_shell::Shell,
@@ -18,19 +24,20 @@ static PARTS: &[&dyn Part] = &[
     &part_splits::Splits,
     &part_sidebar::Sidebar,
     &part_terminal::Terminal,
+    &emulator::Emulator,
     &part_new_task::NewTask,
     &part_attach_project::AttachProject,
     &part_bot_chat::BotChat,
     &part_transcript::Transcript,
-    &part_bot_cards::BotCards,
     &part_secrets::Secrets,
     &part_media::Media,
     &part_tools::Tools,
     &part_cards::Cards,
+    // Before the composer, whose Escape takes a queued prompt back once no menu is open.
+    &part_mentions::Mentions,
     &part_composer::Composer,
     &part_attachments::Attachments,
     &part_pickers::Pickers,
-    &part_mentions::Mentions,
     &part_dictation::Dictation,
     &part_bot_tasks::BotTasks,
     &part_composer_notices::ComposerNotices,
@@ -69,9 +76,11 @@ static PARTS: &[&dyn Part] = &[
     &part_onboarding::Onboarding,
     &part_first_run::FirstRun,
     &part_notices::Notices,
-    &part_breaks::Breaks,
     &part_telemetry::Telemetry,
     &part_desktop::Desktop,
+    // Last, so a break covers whatever is open, bar the quit question.
+    &part_breaks::Breaks,
+    &part_updates::QuitQuestion,
 ];
 
 fn main() {

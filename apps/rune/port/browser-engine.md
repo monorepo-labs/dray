@@ -1,6 +1,14 @@
 # Browser: porting Dray's browser onto OpenCode's crates
 
-Read from code only. Nothing was built or run. Points marked "not tested" need a real run.
+Read from code only, before any of it was built. [The engine's own README](../crates/pages/engine/README.md) says what was built since, and wins where the two differ. What a real run on Linux showed:
+
+- The four gaps are closed by a patch to the engine. The client needed none.
+- `Runtime.evaluate` was not free as said below: the engine wants a verified `contextId`, so ours passes it through.
+- A reply waits behind the page events before it. Whoever drains neither gets nothing.
+- Chromium makes no tab on a profile until it has read it from the disk, so the engine holds a new tab's messages until then.
+- Two tabs in one spot need two element keys, or the second gets no input.
+- Top-level `blob:`, `data:` and `file:` pages are refused by `browser-policy`. Today's browser opens them.
+- On macOS an unset source still downloads from opencode.ai. `ui-pages` stops that.
 
 Path roots used below:
 
@@ -159,12 +167,13 @@ All set at build time, in `OC/crates/browser-pane/src/source.rs`:
 
 ### The rules that decide most rows
 
-- The app calls `BrowserHost::send_typed_cdp(tab, method, params, session)`, then polls `take_cdp_response(id)` and `pop_cdp_event`.
+- The app calls `BrowserHost::send_cdp(tab, method, params, None)`, then polls `take_cdp_response(id)` and `pop_cdp_event`.
 - The allow-list is in `OC/crates/browser-policy/src/cdp.rs` and `agent.rs`. App and engine both check it.
+- Not `send_typed_cdp`, which runs no page script without the id of a context the engine has checked. That one is only for `Page.enable` and `Runtime.enable`, without which no console line or navigation arrives.
 - Allowed, and used by Dray: `Runtime.evaluate`, `Input.dispatchMouseEvent`, `Input.insertText`, `Input.dispatchKeyEvent`, `Page.captureScreenshot`, `Page.getLayoutMetrics`.
 - Refused, and used by Dray: `Emulation.setDeviceMetricsOverride` and `clearDeviceMetricsOverride`. All of `Emulation.*` is refused.
 - Also refused: `Browser.*`, `DOM.setFileInputFiles`, `Page.navigate`, `Page.reload`, middle click, and copy, cut and paste keys.
-- Reply limits: 1 MiB for page script, 16 MiB for the rest. A very large full-page PNG would fail.
+- Reply limits: 1 MiB for page script, 16 MiB for the rest.
 - Input is refused while a prompt covers the page.
 - An agent-driven tab is blocked on a site where the reader granted location, notifications or clipboard read.
 
@@ -183,19 +192,18 @@ Verbs are from `browser_action` in `apps/cli/src/main.rs` and `BrowserAction` in
 | `scroll`, `scrollintoview`, `select`, `check`, `uncheck`, `focus` | Works as is | Page script |
 | `click`, `dblclick`, `hover`, `type`, `fill` | Works as is | CDP input |
 | `press` | Needs a change | Works, except copy, cut, paste and clipboard keys |
-| `console`, `errors` | Needs a change | Events exist (`Runtime.enable`, `Log.enable`, or `EngineMsg::PageDiagnostic`). Wire them to `automation::log` |
-| `screenshot`, `--full` | Needs a change | Dray sizes the page with the refused `Emulation` calls |
-| `set viewport`, `set device` | Needs a change | Same |
+| `console`, `errors` | Done | From `Runtime.enable`'s events. The pane hands them to `logged` |
+| `screenshot` | Done | Sized with `embed_resize`, below |
+| `screenshot --full` | Done | `captureBeyondViewport` answers the first screenful over and over, since a page with no window cannot grow its surface. `backend/full.rs` takes it a screenful at a time and joins them |
+| `set viewport`, `set device` | Done | Same as `screenshot` |
 | `zoom` | Needs a change | The engine takes `SetZoom{factor}`. The pane only offers steps, so add a setter. Their zoom is remembered per site |
-| `record start`, `record stop` | Needs a change | Same `Emulation` gap, and see below |
+| `record start`, `record stop` | Done | Sized the same way |
 
-Three ways to fix sizing. All are not tested:
+Three ways to fix sizing. **The second is in, and works** on their published engine 158.0.7-76:
 
 1. Allow the two `Emulation` calls for Dray, in the policy and the engine. Smallest edit, keeps `automation.rs` unchanged.
 2. Resize the tab itself with `embed_resize(tab, w, h, scale)`. It is windowless, so this can work with no engine edit. The pane must hold its last frame meanwhile.
 3. Their own `HostMsg::Emulate`. Poor fit: it cannot set the scale, and phone profiles also change the user agent.
-
-Try 2 first, since it also works with their published engine. Fall back to 1.
 
 ### Other features
 

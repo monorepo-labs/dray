@@ -264,7 +264,7 @@ fn qr_popover(app: &App, page: &PageState, id: &str, address: &str) {
                     "Copy token",
                 )),
         );
-    let (outside, escape) = (id.to_string(), id.to_string());
+    let (outside, escape, own) = (id.to_string(), id.to_string(), id.to_string());
     let trigger = menu.clone();
     let (first, last) = (qr_copy(id, "address"), qr_copy(id, "token"));
     // The ring sits outside the 240px, as a box-shadow does.
@@ -289,7 +289,10 @@ fn qr_popover(app: &App, page: &PageState, id: &str, address: &str) {
                 close_qr(app, &outside);
             }
         })
-        .on_unmount(|app: &mut App, _: &mut Tx| page_mut(app).qr = None)
+        // Another server's code may have opened over this one, and is its own to drop.
+        .on_unmount(move |app: &mut App, _: &mut Tx| {
+            page_mut(app).qr.take_if(|qr| qr.server == own);
+        })
         .anchored_fit(menu, Side::Right, Align::Start, 8.0);
     app.float(|layer| layer.push(surface));
 }

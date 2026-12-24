@@ -3,10 +3,11 @@ import { useEffect, useRef, useState, type ComponentProps, type FormEvent } from
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { passphraseProblem, unlockVault, useVault } from "@/lib/serverVault";
+import { noteWait, passphraseProblem, unlockVault, useVault, useVaultWait } from "@/lib/serverVault";
 import { serverName } from "@/lib/servers";
 import { LOCAL, serverOfSession, type ServerId } from "@/lib/transport";
 import { cn, MASKED_INPUT_TYPE } from "@/lib/utils";
+import { tooManyTries } from "@/lib/vaultWait";
 
 /// A passphrase field: masked text rather than a password field where the
 /// engine allows, so no password manager offers to save it.
@@ -78,7 +79,9 @@ export function UnlockVaultForm({
   const keystore = vault != null && vault.keeper !== "passphrase";
   const [fields, setFields] = useState({ passphrase: "", repeat: "" });
   const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [failed, setError] = useState<string | null>(null);
+  const wait = useVaultWait(server);
+  const error = wait > 0 ? tooManyTries(wait) : failed;
   const first = useRef<HTMLInputElement>(null);
   const inFlight = useRef(false);
 
@@ -86,7 +89,7 @@ export function UnlockVaultForm({
     if (autoFocus && !setting) first.current?.focus({ preventScroll: true });
   }, [autoFocus, setting]);
 
-  const ready = keystore ? true : setting ? passphraseProblem(fields.passphrase, fields.repeat) === null : fields.passphrase !== "";
+  const ready = keystore ? true : setting ? passphraseProblem(fields.passphrase, fields.repeat) === null : wait === 0 && fields.passphrase !== "";
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!ready || inFlight.current) return;
@@ -97,7 +100,7 @@ export function UnlockVaultForm({
       await unlockVault(server, keystore ? "" : fields.passphrase);
       setFields({ passphrase: "", repeat: "" });
     } catch (e) {
-      setError(String(e));
+      if (!noteWait(server, e)) setError(String(e));
     } finally {
       setSending(false);
       inFlight.current = false;
@@ -105,7 +108,7 @@ export function UnlockVaultForm({
   };
 
   const button = (
-    <Button type="submit" size="sm" className="h-8 shrink-0 disabled:opacity-100" disabled={sending || !ready}>
+    <Button type="submit" size="sm" className={cn("h-8 shrink-0", wait === 0 && "disabled:opacity-100")} disabled={sending || !ready}>
       <LockOpenIcon className="size-4" aria-hidden />
       {setting ? (sending ? "Setting…" : "Set passphrase") : sending ? "Unlocking…" : "Unlock"}
     </Button>

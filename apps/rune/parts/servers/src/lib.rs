@@ -36,7 +36,7 @@ impl Part for Servers {
         state::connect(app);
     }
 
-    fn tick(&self, app: &mut App, _: &mut Tx) -> bool {
+    fn frame(&self, _: f64, app: &mut App, _: &mut Tx) -> bool {
         state::shut_orphan(app)
     }
 

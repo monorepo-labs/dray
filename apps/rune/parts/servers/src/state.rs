@@ -13,7 +13,7 @@ use ui_base::store::Link;
 use ui_base::{Action, App, Reply, ServerAsk, error_text};
 
 use crate::model::{AgentRun, Fix, LOCAL, LinkState, LinkedOrg, MACHINE, Outcome, Remote, ServerInfo, Sharing, Status};
-use crate::orgs::{Filter, orgs_of};
+use crate::orgs::{Filter, group_by_org, orgs_of, shows};
 use crate::said::{AGENT_UPKEEP, agent_runs_said, older_than, split_connect_line};
 
 pub use access::*;
@@ -279,11 +279,7 @@ fn send(app: &mut App, cmd: &'static str, args: Value) {
 
 /// Runs `act` on the UI thread after `wait`. Never, in a snapshot.
 fn later(app: &App, wait: Duration, act: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
-    let Some(handle) = app.handle() else { return };
-    std::thread::spawn(move || {
-        std::thread::sleep(wait);
-        handle.update(act);
-    });
+    app.after(wait, act);
 }
 
 /// Wraps an answer so it lands only while the page that asked is still open.
@@ -537,10 +533,19 @@ fn set_remote(app: &mut App, id: &str, remote: Remote, tx: &mut Tx) {
         row.show_qr = false;
     }
     if reachable && std::mem::take(&mut row.show_qr) {
-        open_qr(app, id, tx);
+        // A row the filter hides asks for no code: nothing would drop it again.
+        if on_screen(app, id) {
+            open_qr(app, id, tx);
+        }
     } else if !reachable && app.menu(&qr_menu(id)).is_some() {
         app.menu = None;
     }
+}
+
+/// Whether the page's filter lets this server's row show.
+fn on_screen(app: &App, id: &str) -> bool {
+    let groups = group_by_org([id], |id| org_of(app, id), &orgs(app));
+    page(app).is_some_and(|p| groups.iter().any(|g| !g.items.is_empty() && shows(&p.filter, g)))
 }
 
 fn land_sharing(app: &mut App, id: &str, sharing: &Value) {

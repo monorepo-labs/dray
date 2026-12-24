@@ -56,7 +56,10 @@ pub struct Item<S: 'static> {
     trail: Option<El>,
     mark: Option<El>,
     tick: Tick,
+    tint: Option<Color>,
     danger: bool,
+    danger_ink: bool,
+    quiet_icon: bool,
     disabled: bool,
     truncate: bool,
     /// Set by the menu, where its width is not its rows' own.
@@ -83,7 +86,10 @@ impl<S: 'static> Item<S> {
             trail: None,
             mark: None,
             tick: Tick::None,
+            tint: None,
             danger: false,
+            danger_ink: false,
+            quiet_icon: false,
             disabled: false,
             truncate: false,
             wrap: false,
@@ -168,8 +174,26 @@ impl<S: 'static> Item<S> {
         self
     }
 
+    /// The row's fill under the pointer, where a caller writes its own `focus:bg-*`.
+    pub fn tint(mut self, fill: Color) -> Self {
+        self.tint = Some(fill);
+        self
+    }
+
     pub fn danger(mut self) -> Self {
         self.danger = true;
+        self
+    }
+
+    /// `text-destructive` on an ordinary item: red until it is lit, then like any other.
+    pub fn danger_ink(mut self) -> Self {
+        self.danger_ink = true;
+        self
+    }
+
+    /// Where a caller writes `text-muted-foreground` on the glyph, which it keeps until lit.
+    pub fn quiet_icon(mut self) -> Self {
+        self.quiet_icon = true;
         self
     }
 
@@ -201,6 +225,8 @@ impl<S: 'static> Item<S> {
         self
     }
 
+    /// Rows of its own beside it, on a hover, a click or Right. Given an
+    /// `on_select` too, a click picks the row instead.
     pub fn submenu(mut self, entries: Vec<Entry<S>>) -> Self {
         self.sub = entries;
         self
@@ -890,6 +916,15 @@ impl<S: 'static> Rows<'_, S> {
     ) -> El {
         let c = &self.look.c;
         let (ink, lit) = self.inks(item.danger);
+        let lit = item.tint.unwrap_or(lit);
+        let lit_ink = self.look.var("--accent-foreground");
+        // A row's words and marks, in their own ink until it is lit.
+        let inked = |e: El, rest: Color| match item.danger || item.disabled {
+            true => e.color(rest),
+            false => e.color(if open { lit_ink } else { rest }).group_color(lit_ink),
+        };
+        let words = if item.danger_ink { c.destructive } else { ink };
+        let glyph = if item.quiet_icon { c.muted_foreground } else { words };
         // `focus:**:text-accent-foreground`, which a destructive row leaves out.
         let quiet = |e: El| match item.danger {
             true => e.color(c.muted_foreground),
@@ -898,7 +933,7 @@ impl<S: 'static> Rows<'_, S> {
                 .group_color(self.look.var("--accent-foreground")),
         };
         let size = if has_sub { 16.0 } else { self.icon };
-        let label = text(item.label.clone()).font(self.font).color(ink).shrink();
+        let label = inked(text(item.label.clone()).font(self.font), words).shrink();
         let label = match (item.truncate, item.wrap) {
             (true, _) => label.truncate(),
             (_, true) => label.wrap(),
@@ -910,12 +945,11 @@ impl<S: 'static> Rows<'_, S> {
             .gap(GAP)
             .items_center()
             .children(item.lead)
-            .children(item.icon.map(|i| icon(i, size).color(ink)))
+            .children(item.icon.map(|i| inked(icon(i, size), glyph)))
             .child(label);
         let on = matches!(item.tick, Tick::Check(true) | Tick::Radio(true));
         let mut e = row().gap(GAP).items_center().child(front);
-        let lit_ink = self.look.var("--accent-foreground");
-        let cap = |digit: u8| crate::field::keycap(self.look, &digit.to_string(), lit_ink);
+        let cap = |digit: u8| crate::keys::keycap(self.look, &digit.to_string(), lit_ink);
         // A row with a tick has its cap where the tick would be.
         let (cap, in_place) = match item.tick {
             Tick::None => (item.digit.map(cap), None),
@@ -932,14 +966,14 @@ impl<S: 'static> Rows<'_, S> {
             if has_sub {
                 end = end.child(
                     item.mark
-                        .unwrap_or_else(|| icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink)),
+                        .unwrap_or_else(|| inked(icon(&lucide::CHEVRON_RIGHT, 16.0), ink)),
                 );
             }
             e = e.justify_between().child(end);
         }
         if let Some(detail) = item.detail {
             if on {
-                e = e.justify_between().child(icon(&lucide::CHECK, 14.0).color(ink));
+                e = e.justify_between().child(inked(icon(&lucide::CHECK, 14.0), ink));
             }
             let detail = quiet(text(detail).font(type_::UI)).wrap();
             e = col().child(e.w_full()).child(detail).px(6.0);
@@ -948,7 +982,7 @@ impl<S: 'static> Rows<'_, S> {
         } else {
             e = e.pl(6.0).pr(32.0);
             let end = if on {
-                Some(icon(&lucide::CHECK, 16.0).color(ink))
+                Some(inked(icon(&lucide::CHECK, 16.0), ink))
             } else {
                 in_place
             };
@@ -992,7 +1026,14 @@ impl<S: 'static> Rows<'_, S> {
             let own = (has_sub && !item.disabled).then(|| level.to(&item.label));
             e = hovered(e, level, &key, own.clone().filter(|_| !open), open_sub, on_sub.clone());
             if let Some(path) = own {
-                return opens(e, format!("{key}/sub"), path, first, open, on_sub.clone());
+                let pick = item.act.map(|act| -> Act<S> {
+                    let close = self.close.clone();
+                    Rc::new(move |s, tx| {
+                        close(s, tx);
+                        act(s, tx);
+                    })
+                });
+                return opens(e, format!("{key}/sub"), path, first, open, on_sub.clone(), pick);
             }
         }
         if item.disabled {
@@ -1108,8 +1149,16 @@ fn hovered<S: 'static>(
         })
 }
 
-/// A row that opens a submenu: a click leaves focus on it, a key goes inside.
-fn opens<S: 'static>(e: El, sub: String, path: String, first: Option<usize>, open: bool, on_sub: OnSub<S>) -> El {
+/// A row that opens a submenu: a click leaves focus on it or does `pick`, a key goes inside.
+fn opens<S: 'static>(
+    e: El,
+    sub: String,
+    path: String,
+    first: Option<usize>,
+    open: bool,
+    on_sub: OnSub<S>,
+    pick: Option<Act<S>>,
+) -> El {
     let into = first.map(|i| format!("{sub}/{i}"));
     let enter: Act<S> = Rc::new({
         let (path, on_sub) = (path.clone(), on_sub.clone());
@@ -1131,6 +1180,8 @@ fn opens<S: 'static>(e: El, sub: String, path: String, first: Option<usize>, ope
     .on_press(move |s: &mut S, tx: &mut Tx| {
         if tx.press_point().is_none() {
             enter(s, tx);
+        } else if let Some(pick) = &pick {
+            pick(s, tx);
         } else if open {
             tx.live_only();
         } else {

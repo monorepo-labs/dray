@@ -69,10 +69,13 @@ Nothing deletes worktrees on its own, so Dray offers to whenever you are done wi
 
 - If nothing is at risk: "Deletes `<name>` and its branch. Nothing unsaved is in it." Buttons: **Keep it** and **Delete worktree**.
 - If something is: it names the count, like "3 uncommitted files and 2 commits on no other branch will be deleted…". Buttons: **Keep it** and **Delete anyway**.
+- If git can't tell: "Couldn't check for unsaved work." Buttons: **Keep it** and **Delete anyway**.
+
+The count takes in uncommitted files, ignored files such as `.env`, commits on no other branch, and commits only a submodule holds. An ignored file is left out when its whole folder is ignored, like `node_modules` or a build folder, or when the project's main folder has the same file with the same contents.
 
 **By deleting the session.** Deleting a session from the sidebar takes its worktree with it, with no second question.
 
-**A bot's tasks** lose their worktree without asking. Settling one, or merging its pull request from Dray, deletes its worktree and branch outright, uncommitted files included. See [Bots](/using-dray/bots#merge-and-settle).
+**A bot's tasks** lose their worktree on their own. Settling one deletes its worktree and branch without asking, uncommitted files included. Merging its pull request in the desktop app deletes them too, and asks first when something unsaved is in the worktree. Merged from a phone, such a worktree is kept. See [Bots](/using-dray/bots#merge-and-settle).
 
 "On no other branch" means the commits are not reachable from any other local branch, remote branch or tag. A branch whose pull request was squash-merged still counts as unpushed, so the warning can show when the work is in fact safe.
 

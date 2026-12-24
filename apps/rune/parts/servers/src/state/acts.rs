@@ -90,7 +90,7 @@ pub fn link_to(app: &mut App, id: &str, org: Option<String>) {
 pub fn land_link(app: &mut App, id: &str, org: Option<&str>, asked: Option<u64>, reply: Reply, tx: &mut Tx) {
     let opened = reply
         .map_err(|e| error_text(&e))
-        .and_then(|pending| open_link(&pending, org, tx));
+        .and_then(|pending| open_link(id, &pending, org, tx));
     if let Err(e) = opened
         && opening(app) == asked
     {
@@ -98,13 +98,22 @@ pub fn land_link(app: &mut App, id: &str, org: Option<&str>, asked: Option<u64>,
     }
 }
 
-fn open_link(pending: &Value, org: Option<&str>, tx: &mut Tx) -> Result<(), String> {
+fn open_link(id: &str, pending: &Value, org: Option<&str>, tx: &mut Tx) -> Result<(), String> {
     let url = pending["url"].as_str().unwrap_or_default();
     let url = match org {
         Some(org) => format!("{url}&org={}", encoded(org)),
         None => url.into(),
     };
-    tx.open_url(&url).map_err(|e| e.to_string())
+    let id = id.to_string();
+    // The address carries the link's code, so no log of a failure may name it.
+    tx.open_url_redacted_then(&url, move |app: &mut App, opened, _| {
+        if let Err(e) = opened
+            && page(app).is_some_and(|p| p.open)
+        {
+            page_mut(app).link_errors.insert(id, e.to_string());
+        }
+    })
+    .map_err(|e| e.to_string())
 }
 
 /// `encodeURIComponent`.
@@ -127,7 +136,7 @@ pub fn link_when_up(app: &mut App, server: String, org: String, tries: u32) {
     call(app, &id, "org_link_start", json!({}), move |app, reply, tx| {
         let opened = reply
             .map_err(|e| error_text(&e))
-            .and_then(|pending| open_link(&pending, Some(&org), tx));
+            .and_then(|pending| open_link(&server, &pending, Some(&org), tx));
         match opened {
             Ok(()) => {}
             Err(_) if tries > 1 => later(app, Duration::from_secs(1), move |app, _| {

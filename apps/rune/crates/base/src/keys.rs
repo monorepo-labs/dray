@@ -72,7 +72,11 @@ pub fn chord(app: &App, shortcut: Shortcut) -> Option<Chord> {
     let (_, id, _, default) = SHORTCUTS[shortcut as usize];
     match app.prefs.get("ade.shortcuts").and_then(|all| all.get(id)) {
         Some(serde_json::Value::Null) => None,
-        Some(own) => own.as_str().and_then(|own| Chord::parse(own).ok()),
+        // One that no longer reads is as good as never set.
+        Some(own) => own
+            .as_str()
+            .and_then(|own| Chord::parse(own).ok())
+            .or_else(|| Chord::parse(default).ok()),
         None => Chord::parse(default).ok(),
     }
 }
@@ -128,6 +132,11 @@ pub fn keycaps(app: &App, shortcut: Shortcut) -> Vec<String> {
         ChordKey::Escape => "Esc".into(),
         ChordKey::Backspace => "⌫".into(),
         ChordKey::Delete => "⌦".into(),
+        // As the DOM names them, which is what React draws.
+        ChordKey::PageUp => "PageUp".into(),
+        ChordKey::PageDown => "PageDown".into(),
+        ChordKey::PrintScreen => "PrintScreen".into(),
+        ChordKey::ContextMenu => "ContextMenu".into(),
         _ => {
             let bare = Chord::new(chord.key()).label_on(KeyPlatform::Linux);
             if bare.chars().count() == 1 {
@@ -138,6 +147,12 @@ pub fn keycaps(app: &App, shortcut: Shortcut) -> Vec<String> {
         }
     });
     caps
+}
+
+/// `ShortcutKeys`: one hint for these, folded where they share modifiers.
+/// Empty where none is bound. For [`ui_kit::Tip::keys`] and [`ui_kit::shortcut_keys`].
+pub fn hint(app: &App, shortcuts: &[Shortcut]) -> ui_kit::Caps {
+    ui_kit::fold(&shortcuts.iter().map(|s| keycaps(app, *s)).collect::<Vec<_>>())
 }
 
 #[cfg(test)]
@@ -153,6 +168,17 @@ mod tests {
             assert_eq!(*shortcut as usize, i, "{id}");
             assert!(Chord::parse(default).is_ok(), "{id}: {default}");
         }
+    }
+
+    #[test]
+    fn a_chord_that_no_longer_reads_is_the_default_and_null_is_none() {
+        let mut app = App::bare();
+        app.prefs.set(
+            "ade.shortcuts",
+            serde_json::json!({ "search": "mod+", "settings": null }),
+        );
+        assert_eq!(chord(&app, Shortcut::Search), Chord::parse("mod+f").ok());
+        assert_eq!(chord(&app, Shortcut::Settings), None);
     }
 
     /// `SHARED_CHORDS`: pairs never on screen together, or where one takes the key first.
@@ -185,6 +211,21 @@ mod tests {
         assert_eq!(caps(Shortcut::SessionNew), format!("{m} N"));
         assert_eq!(caps(Shortcut::SessionPrev), format!("{m} Shift ↑"));
         assert_eq!(caps(Shortcut::Settings), format!("{m} ,"));
+    }
+
+    #[test]
+    fn a_pair_with_the_same_modifiers_folds_into_one_cap() {
+        let mut app = App::bare();
+        let pair = [Shortcut::PanelTabPrev, Shortcut::PanelTabNext];
+        let runs = hint(&app, &pair);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].last().unwrap(), "[\u{2009}]");
+        app.prefs
+            .set("ade.shortcuts", serde_json::json!({ "panel.tab.prev": "mod+k" }));
+        assert_eq!(hint(&app, &pair).len(), 2);
+        app.prefs
+            .set("ade.shortcuts", serde_json::json!({ "panel.tab.prev": null }));
+        assert_eq!(hint(&app, &pair)[0].last().unwrap(), "]");
     }
 
     #[test]

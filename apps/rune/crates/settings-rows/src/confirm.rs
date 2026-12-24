@@ -10,6 +10,7 @@ pub struct CancelOrConfirm {
     verb: String,
     destructive: bool,
     busy: bool,
+    gap: f32,
     muted: bool,
     ahead: Vec<El>,
 }
@@ -21,6 +22,7 @@ impl CancelOrConfirm {
             verb: verb.into(),
             destructive: true,
             busy: false,
+            gap: 6.0,
             muted: false,
             ahead: Vec::new(),
         }
@@ -34,6 +36,12 @@ impl CancelOrConfirm {
 
     pub fn busy(mut self, busy: bool) -> Self {
         self.busy = busy;
+        self
+    }
+
+    /// Between the question and its answers, where a row sets them closer than 6.
+    pub fn gap(mut self, gap: f32) -> Self {
+        self.gap = gap;
         self
     }
 
@@ -83,7 +91,7 @@ impl CancelOrConfirm {
         row()
             .key(self.key)
             .items_center()
-            .gap(6.0)
+            .gap(self.gap)
             .children(self.ahead)
             .child(keep)
             .child(act)
