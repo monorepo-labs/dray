@@ -46,6 +46,9 @@ impl App {
             self.now
         };
         self.store.look(self.looked.clone(), now);
+        if let Some(batch) = &self.batch {
+            batch.show(self.store.watched());
+        }
         let out = change(&mut self.store);
         self.draw_held();
         self.carry_out();

@@ -21,6 +21,7 @@ use ui_turns::Transcript;
 use ui_wire::{Cancel, Event, LOCAL, Reply, Signal, Wire, cancellable, error_text};
 
 use crate::appearance::Looks;
+use crate::batch::Batch;
 use crate::chats::{Follow, News, Timers};
 use crate::digits::Jump;
 use crate::field_menu::{self, FieldMenu};
@@ -178,6 +179,8 @@ pub struct App {
     wire: Wire,
     /// The way to other machines. `None` in a snapshot.
     pub(crate) net: Option<Net>,
+    /// What waits for chats off screen. `None` in a snapshot.
+    pub(crate) batch: Option<Arc<Batch>>,
     pub(crate) saving: Saving,
     /// What held flags are drawn over, by session.
     pub(crate) under: HashMap<String, crate::held::Under>,
@@ -260,6 +263,7 @@ impl App {
             held: HashMap::new(),
             wire,
             net: None,
+            batch: None,
             saving: Saving::default(),
             under: HashMap::new(),
             handle: None,
@@ -319,13 +323,18 @@ impl App {
         app.restore_picks();
         app.store.order_projects(app.prefs.list(project::ORDER_KEY));
         let (pictures, signals, failures) = (handle.clone(), handle.clone(), handle);
-        app.wire = Wire::attach(move |signal| {
-            signals.update_if(move |app, tx| {
-                let mut seen = false;
-                app.of(life, |app| seen = app.signal(signal, tx));
-                seen
-            });
+        let batch = Batch::new(move |all| {
+            // Each on its own: one that panics must not cost the rest.
+            for signal in all {
+                signals.update_if(move |app, tx| {
+                    let mut seen = false;
+                    app.of(life, |app| seen = app.signal(signal, tx));
+                    seen
+                });
+            }
         });
+        app.batch = Some(batch.clone());
+        app.wire = Wire::attach(move |signal| batch.hear(signal));
         app.net = Some(Net::start(&app.wire));
         app.wire.on_failure(move |cmd, args, server, error| {
             let (cmd, args, server, error) = (cmd.to_string(), args.clone(), server.to_string(), error.clone());
@@ -1077,7 +1086,7 @@ impl App {
 
     /// The chat of an event that only its own transcript draws, and whether the log
     /// holds it too.
-    fn of_a_chat<'a>(name: &str, payload: &'a Value) -> Option<(&'a str, bool)> {
+    pub(crate) fn of_a_chat<'a>(name: &str, payload: &'a Value) -> Option<(&'a str, bool)> {
         let logged = match payload["payload"]["type"].as_str()? {
             "delta" | "usage_update" | "model_request_started" => false,
             "assistant_text" | "reasoning" | "tool_call_started" | "tool_call_completed" => true,
