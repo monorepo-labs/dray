@@ -25,6 +25,11 @@ pub struct Telemetry;
 #[derive(Default)]
 struct Sent(HashSet<String>);
 
+/// `DRAY_NO_ANALYTICS`, which the server cannot see: it may be one the app only
+/// attached to, or a machine of somebody else's.
+#[derive(Default)]
+struct Silent(bool);
+
 impl Sent {
     fn first(&mut self, what: String) -> bool {
         self.0.insert(what)
@@ -37,6 +42,7 @@ impl Part for Telemetry {
     }
 
     fn init(&self, app: &mut App) {
+        app.part_mut::<Silent>().0 = std::env::var_os("DRAY_NO_ANALYTICS").is_some();
         // A snapshot has no handle, and is nobody using the app.
         if app.handle().is_some() {
             process::watch_panics();
@@ -57,7 +63,7 @@ impl Part for Telemetry {
 
     /// Coming back to check on a session an agent is running sends no prompt,
     /// so no other count sees it. The server keeps this to one a day.
-    fn focused(&self, focused: bool, app: &mut App, _tx: &mut Tx) {
+    fn focus(&self, focused: bool, app: &mut App, _tx: &mut Tx) {
         if focused {
             tell(app, "track_active_day", json!({}));
         }
@@ -76,5 +82,45 @@ impl Part for Telemetry {
 
 /// [`App::call`] for a report, whose failure is nobody's business.
 fn tell(app: &mut App, cmd: &str, args: Value) {
-    app.call(cmd, args, |_, _, _| {});
+    if !app.part_mut::<Silent>().0 {
+        app.call(cmd, args, |_, _, _| {});
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::Tx;
+    use ui_base::Report;
+
+    use super::*;
+
+    /// Hears what is sent by its going unanswered, and nothing else fails here.
+    struct Ear;
+
+    #[derive(Default)]
+    struct Tried(Vec<String>);
+
+    impl Part for Ear {
+        fn id(&self) -> &'static str {
+            "ear"
+        }
+
+        fn call_failed(&self, call: &FailedCall, app: &mut App) {
+            app.part_mut::<Tried>().0.push(call.cmd.into());
+        }
+    }
+
+    fn tried(silent: bool) -> Vec<String> {
+        let mut app = App::with_parts(&[&Telemetry, &Ear]);
+        app.part_mut::<Silent>().0 = silent;
+        app.act(Action::Report(Report::Feature("space_created")), &mut Tx::default());
+        Telemetry.focus(true, &mut app, &mut Tx::default());
+        app.part::<Tried>().map(|t| t.0.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn nothing_is_told_where_the_environment_says_no() {
+        assert_eq!(tried(false), ["track_feature", "track_active_day"]);
+        assert!(tried(true).is_empty());
+    }
 }

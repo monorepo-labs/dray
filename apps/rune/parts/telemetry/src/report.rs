@@ -122,7 +122,7 @@ mod tests {
         let mut sent = Sent::default();
         let mut frame = |r| frame(&r, &mut sent).unwrap();
         assert_eq!(
-            frame(Report::Feature("space_created".into())),
+            frame(Report::Feature("space_created")),
             ("track_feature", json!({ "feature": "space_created" }))
         );
         assert_eq!(

@@ -10,7 +10,7 @@ use dray_core::harness::Harness;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Report {
     /// A feature only the UI sees used, by its name in `feature_used`.
-    Feature(String),
+    Feature(&'static str),
     /// The sign-in gate came up.
     GateShown(GateReason),
     GateSkipped(GateReason),
