@@ -604,6 +604,36 @@ mod crash {
         assert_eq!(rt.state.part_mut::<Kept>().0, 7);
     }
 
+    /// Told it was away, and back under the crash screen, it would read nothing
+    /// and poll nothing until the reader left once more.
+    #[test]
+    fn coming_back_under_the_crash_screen_is_kept_by_the_reload() {
+        let mut rt = start(Set::default());
+        rt.window_focus(false);
+        rt.frame(0.0);
+        rt.update(|app, _| app.part_mut::<Set>().broken = true);
+        rt.frame(0.01);
+        rt.frame(0.01);
+        assert!(rt.find("crash/reload").is_some());
+        said(&mut rt);
+        rt.window_focus(true);
+        rt.frame(0.01);
+        assert_eq!(said(&mut rt), Vec::<String>::new(), "no part hears it");
+        click(&mut rt, "crash/reload");
+        assert!(rt.state.window.get().focused);
+    }
+
+    /// Unhandled, a Mac leaves full screen on Escape and shuts the window on ⌘W.
+    #[test]
+    fn the_crash_screen_takes_the_keys_the_system_would_act_on() {
+        let mut rt = stopped(Set::default());
+        let mut takes = |mods, key| rt.state.key(&KeyEvent { key, mods: held(mods) }, &mut Tx::default());
+        assert!(takes("", Key::Escape));
+        assert_eq!(takes("c", Key::Command('w')), crate::platform::MAC);
+        assert!(!takes("c", Key::Command('b')));
+        assert!(said(&mut rt).is_empty());
+    }
+
     #[test]
     fn a_view_that_cannot_be_drawn_leaves_a_way_back() {
         let mut rt = start(Set::default());

@@ -449,9 +449,6 @@ impl Core {
     /// What a key does here.
     pub fn key(&mut self, event: &KeyEvent, tx: &Tx) -> Outcome {
         let press = Press::read(event, tx);
-        if keys::digit_row(&press, tx.key_platform()) {
-            return Outcome::Pass;
-        }
         self.started = true;
         self.blink += 1;
         let app_cursor = self.vt.mode_enabled(GHOSTTY_MODE_DECCKM);
@@ -1004,6 +1001,20 @@ mod tests {
 
     fn lines(range: std::ops::Range<usize>) -> String {
         range.map(|i| format!("line {i}\r\n")).collect()
+    }
+
+    /// The app takes its digit rows before a key gets here, wherever they are bound.
+    #[test]
+    fn a_digit_the_app_left_is_the_shells() {
+        let alt = Mods {
+            alt: true,
+            ..Mods::NONE
+        };
+        let key = KeyEvent {
+            key: rune::Key::Text("1".into()),
+            mods: alt,
+        };
+        assert!(matches!(core(10, 2).key(&key, &Tx::default()), Outcome::Send(_)));
     }
 
     /// What xterm.js copied after the same clicks on the same screen.

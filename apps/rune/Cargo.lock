@@ -3381,7 +3381,6 @@ dependencies = [
 name = "part-issues"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "dray",
  "log",
  "rune",
