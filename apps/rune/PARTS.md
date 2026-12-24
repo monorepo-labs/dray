@@ -401,7 +401,7 @@ Files: `components/chat/PermissionRequest.tsx` `components/chat/QuestionRequest.
 
 The composer: send, stop, drafts, the context ring, the toolbar. At launch it puts back the prompts `cloud` kept through a quit: `app.cloud.take_held()`, joined on with `join_draft` (`App.tsx`'s `takeHeld`).
 
-From `new-task`: key its text by `Start::composer_key` and act `Typed`, `Dictating` and `Write` on it. A new task's send acts `Sending(id)` with the session it makes, then clears, opens it, and acts `Sent(id, made)`; the page puts a failed one's text back. Start the task with what `Start` holds, `app.cloud.take_boat_warm` where it names a sandbox, and draw the draft hint (`Start::nudged`).
+From `new-task`: key its text by `Start::composer_key`, which is the `session` of its `Typed` and `Compose`, and act `Dictating`. A new task's send acts `Sending(id)` with the session it makes, then clears, opens it, and acts `SendEnded(id, made)`; the page puts a failed one's text back. Start the task with what `Start` holds, `app.cloud.take_boat_warm` where it names a sandbox, and draw the draft hint (`Start::nudged`).
 
 Files: `components/ChatInput.tsx` `components/composer/SendButton.tsx` `components/composer/ComposerToolbar.tsx` `components/composer/AttachLine.tsx` `components/composer/ContextMeter.tsx` `components/composer/TaskStatus.tsx` `hooks/useDraft.ts` `hooks/useComposerPrefs.ts` `lib/sendLine.ts` `lib/promptSuggestions.ts`
 

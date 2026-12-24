@@ -528,19 +528,29 @@ pub fn open_draft(app: &mut App, id: &str, tx: &mut Tx) {
     (app.nav.new_bot, state(app).bot) = (None, None);
     select(app, project);
     app.act(Action::Picked, tx);
-    app.act(Action::Write(Some(draft_key(id)), draft.prompt().into()), tx);
+    write(app, Some(draft_key(id)), draft.prompt().into(), tx);
     begun(app).draft = Some(id.into());
     settle(app);
 }
 
 pub fn delete_draft(app: &mut App, id: &str, tx: &mut Tx) {
-    app.act(Action::Write(Some(draft_key(id)), String::new()), tx);
+    write(app, Some(draft_key(id)), String::new(), tx);
     state(app).drafts.remove(id);
     settle(app);
 }
 
-/// The reader typed in, or something wrote to, the composer `key` names.
+/// Puts `text` in the composer `key` names, the caret after it.
+fn write(app: &mut App, session: Option<String>, text: String, tx: &mut Tx) {
+    let caret = text.len();
+    app.act(Action::Compose { session, text, caret }, tx);
+}
+
+/// The reader typed in, or something wrote to, the composer `key` names. A
+/// caret that moved alone, or a composer come back on screen, says nothing new.
 pub fn heard(app: &mut App, key: &Option<String>, text: &str, by_hand: bool) {
+    if of(app).text.get(key).map_or("", String::as_str) == text {
+        return;
+    }
     let clear = std::mem::take(&mut state(app).clearing) && text.is_empty();
     // Emptied is the same as absent, so a long run holds only composers with text.
     if text.is_empty() {
@@ -664,7 +674,7 @@ pub fn sent(app: &mut App, send: &str, made: bool, tx: &mut Tx) {
     if made {
         if let Some(draft) = &sending.draft {
             state(app).drafts.remove(draft);
-            app.act(Action::Write(key, String::new()), tx);
+            write(app, key, String::new(), tx);
         }
     } else if of(app).moves == sending.moves {
         if app.nav.session.as_deref() == Some(send) {
@@ -677,7 +687,7 @@ pub fn sent(app: &mut App, send: &str, made: bool, tx: &mut Tx) {
         }
         // Text typed since into a plain composer is not written over.
         if sending.draft.is_some() || !of(app).text.contains_key(&None) {
-            app.act(Action::Write(key, sending.prompt), tx);
+            write(app, key, sending.prompt, tx);
         }
         begun(app).draft = sending.draft;
     } else if sending.draft.is_none() && !sending.opened && !sending.prompt.is_empty() {
@@ -685,7 +695,7 @@ pub fn sent(app: &mut App, send: &str, made: bool, tx: &mut Tx) {
         // A draft still holds its own.
         let there = of(app).text.get(&None).map_or("", String::as_str);
         let words = join_draft(there, &sending.prompt);
-        app.act(Action::Write(None, words), tx);
+        write(app, None, words, tx);
     }
     settle(app);
 }
@@ -717,7 +727,7 @@ fn pump(app: &mut App) {
             // Only what was saved leaves: text typed while the write was out stays.
             let now = of(app).text.get(&key).cloned().unwrap_or_default();
             if let Some(rest) = now.strip_prefix(draft.prompt()) {
-                app.act(Action::Write(key, rest.into()), tx);
+                write(app, key, rest.into(), tx);
             }
             app.act(Action::Notice("Saved as draft".into()), tx);
         }

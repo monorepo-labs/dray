@@ -97,11 +97,8 @@ impl Part for NewTask {
             }
             Action::Go(Page::NewTask) => state::compose(app),
             Action::Picked => state::settle(app),
-            Action::Write(key, text) => state::heard(app, key, text, false),
-            Action::Typed(key, text) => {
-                state::heard(app, key, text, true);
-                return true;
-            }
+            Action::Compose { session, text, .. } => state::heard(app, session, text, false),
+            Action::Typed(typing) => state::heard(app, &typing.session, &typing.text, true),
             Action::Dictating(on) => {
                 state::dictating(app, *on);
                 return true;
@@ -110,7 +107,7 @@ impl Part for NewTask {
                 state::sending(app, send);
                 return true;
             }
-            Action::Sent(send, made) => {
+            Action::SendEnded(send, made) => {
                 state::sent(app, send, *made, tx);
                 return true;
             }

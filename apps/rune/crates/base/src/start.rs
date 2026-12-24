@@ -40,7 +40,9 @@ pub struct DraftRow {
 }
 
 impl Start {
-    /// Which composer the new-task page shows: the draft's, else its own.
+    /// Which composer the new-task page shows: the draft's, else its own. It is
+    /// the `session` that composer says and hears in [`Typing`](crate::Typing)
+    /// and [`Action::Compose`](crate::Action::Compose).
     pub fn composer_key(&self) -> Option<String> {
         self.draft.as_deref().map(draft_key)
     }

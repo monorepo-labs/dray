@@ -201,6 +201,19 @@ pub struct Tray<'a> {
     pub takes_images: bool,
 }
 
+/// What a composer holds, for the menus over it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Typing {
+    /// The task it writes to, or the new one's for `None`.
+    pub session: Option<String>,
+    pub text: String,
+    /// In bytes, as Rune's editor counts.
+    pub caret: usize,
+    /// Where its agent runs. `None` with no project picked.
+    pub cwd: Option<String>,
+    pub harness: Option<Harness>,
+}
+
 /// Something one part asks of the rest. It is offered to each in registry
 /// order until one takes it; what no part takes, [`App`] does itself.
 #[derive(Clone, Debug, PartialEq)]
@@ -220,6 +233,19 @@ pub enum Action {
     OpenUrl(String),
     /// Put text at the composer's caret.
     Insert(String),
+    /// A composer's text or caret moved, or it came on screen.
+    Typed(Typing),
+    /// A menu's pick: put this whole text in `session`'s composer, and the caret there.
+    Compose {
+        session: Option<String>,
+        text: String,
+        caret: usize,
+    },
+    /// A composer sent this text.
+    Sent {
+        session: Option<String>,
+        text: String,
+    },
     /// A tab's id, and after a slash what to open it on: `spaces/new`.
     OpenSettings(&'static str),
     Notice(String),
@@ -367,10 +393,6 @@ pub enum Action {
     /// Put a saved draft back in the new-task composer, by its id.
     OpenDraft(String),
     DeleteDraft(String),
-    /// The text of a composer moved. Keyed as [`Start::composer_key`](crate::Start::composer_key) is.
-    Typed(Option<String>, String),
-    /// Put this text in that composer, in place of what it holds.
-    Write(Option<String>, String),
     /// Dictation into the new task started or ended.
     Dictating(bool),
     /// [`Picks`](crate::Picks) moved.
@@ -380,7 +402,7 @@ pub enum Action {
     Sending(String),
     /// How that send ended: whether the task exists. Where none does, the page
     /// comes back by itself, with its text, for a reader who has not moved on.
-    Sent(String, bool),
+    SendEnded(String, bool),
 }
 
 /// Which pull request a [`Place::PullBody`] draws, and what is ticked in it.

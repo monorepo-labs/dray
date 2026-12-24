@@ -50,7 +50,13 @@ fn act(app: &mut App, action: Action) {
     app.act(action, &mut Tx::default());
 }
 fn typed(app: &mut App, key: Option<&str>, text: &str) {
-    act(app, Action::Typed(key.map(Into::into), text.into()));
+    let typing = ui_base::Typing {
+        session: key.map(Into::into),
+        text: text.into(),
+        caret: text.len(),
+        ..Default::default()
+    };
+    act(app, Action::Typed(typing));
 }
 fn draft(id: &str, prompt: &str) -> Value {
     json!({
@@ -346,13 +352,13 @@ fn a_sent_draft_goes_and_a_failed_send_puts_it_back() {
     };
     let mut made = app_with(branches("main", 0), &listed);
     send(&mut made);
-    act(&mut made, Action::Sent("s".into(), true));
+    act(&mut made, Action::SendEnded("s".into(), true));
     assert!(drafts(&made).is_empty());
     assert_eq!(made.nav.session.as_deref(), Some("s"));
 
     let mut failed = app_with(branches("main", 0), &listed);
     send(&mut failed);
-    act(&mut failed, Action::Sent("s".into(), false));
+    act(&mut failed, Action::SendEnded("s".into(), false));
     assert_eq!((failed.nav.page, failed.nav.session.as_deref()), (Page::NewTask, None));
     assert_eq!(start(&failed).draft.as_deref(), Some("d"));
     assert_eq!(start(&failed).base.as_deref(), Some("next"));
@@ -370,7 +376,7 @@ fn a_sent_draft_goes_and_a_failed_send_puts_it_back() {
         send(&mut app);
         act(&mut app, left);
         let on = (app.nav.page, app.nav.session.clone());
-        act(&mut app, Action::Sent("s".into(), false));
+        act(&mut app, Action::SendEnded("s".into(), false));
         assert_eq!((app.nav.page, app.nav.session.clone()), on);
         assert_eq!(start(&app).draft, None);
         assert_eq!(drafts(&app), ["Plan it"]);
@@ -387,7 +393,7 @@ fn a_plain_task_that_failed_to_start_gives_its_words_back() {
     };
     let mut app = app();
     send(&mut app);
-    act(&mut app, Action::Sent("s".into(), false));
+    act(&mut app, Action::SendEnded("s".into(), false));
     assert_eq!(app.nav.page, Page::NewTask);
     assert_eq!(of(&app).text[&None], "Fix it");
 
@@ -397,14 +403,14 @@ fn a_plain_task_that_failed_to_start_gives_its_words_back() {
     act(&mut app, Action::Open("idle".into()));
     act(&mut app, Action::Go(Page::NewTask));
     typed(&mut app, None, "Another");
-    act(&mut app, Action::Sent("s".into(), false));
+    act(&mut app, Action::SendEnded("s".into(), false));
     assert_eq!(of(&app).text[&None], "Another\n\nFix it");
 
     // Gone back for another once it had come up, which React forgets too.
     send(&mut app);
     act(&mut app, Action::Go(Page::NewTask));
     typed(&mut app, None, "Another");
-    act(&mut app, Action::Sent("s".into(), false));
+    act(&mut app, Action::SendEnded("s".into(), false));
     assert_eq!(of(&app).text[&None], "Another");
 }
 
@@ -418,12 +424,12 @@ fn two_sends_out_at_once_each_settle_their_own_draft() {
     act(&mut app, Action::Sending("2".into()));
     // A plain new task's own send names no draft.
     act(&mut app, Action::Sending("3".into()));
-    act(&mut app, Action::Sent("3".into(), true));
+    act(&mut app, Action::SendEnded("3".into(), true));
     assert_eq!(drafts(&app), ["First", "Second"]);
-    act(&mut app, Action::Sent("2".into(), true));
+    act(&mut app, Action::SendEnded("2".into(), true));
     assert_eq!(drafts(&app), ["First"]);
     // The reader moved on from this one.
-    act(&mut app, Action::Sent("1".into(), false));
+    act(&mut app, Action::SendEnded("1".into(), false));
     assert_eq!(drafts(&app), ["First"]);
     assert_eq!(start(&app).draft, None);
 }
@@ -538,8 +544,13 @@ fn a_sandbox_pick_takes_the_task_while_its_account_is_connected() {
     app.fixture_wire(ui_base::Wire::fixture(
         [("boat_start_machine".to_string(), start_machine)].into(),
     ));
+    // The composer coming on screen, or its caret moving, is no keystroke either.
+    typed(&mut app, None, "");
+    assert!(started.lock().unwrap().is_empty());
     typed(&mut app, None, "Fix it");
     assert_eq!(*started.lock().unwrap(), ["l"]);
+    typed(&mut app, None, "Fix it");
+    assert_eq!(started.lock().unwrap().len(), 1);
     app.cloud.set_boat_size("boat", "s");
     tick(&mut app);
     assert_eq!(*started.lock().unwrap(), ["l", "s"]);
@@ -606,7 +617,7 @@ fn a_bot_with_no_chat_opens_on_its_folder_and_the_pick_it_was_made_with() {
     act(&mut app, Action::Sending("s".into()));
     act(&mut app, Action::Open("s".into()));
     tick(&mut app);
-    act(&mut app, Action::Sent("s".into(), false));
+    act(&mut app, Action::SendEnded("s".into(), false));
     assert_eq!(app.nav.new_bot.as_deref(), Some("new"));
     assert!(!tick(&mut app));
     assert_eq!(start(&app).project.as_ref(), Some(&path));

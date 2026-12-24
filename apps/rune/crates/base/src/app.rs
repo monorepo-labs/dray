@@ -378,6 +378,7 @@ impl App {
                     None => log::debug!("no bot {id}"),
                 }
             }
+            Action::Typed(_) | Action::Sent { .. } => {}
             action => log::debug!("nobody took {action:?}"),
         }
     }
