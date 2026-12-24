@@ -15,7 +15,10 @@ export const PERMIT_LIFE_SECS = 60;
 
 const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 /// Codes one address may ask for in ten minutes.
-export const CODES_PER_CALLER = 20;
+export const CODES_PER_CALLER = 300;
+
+/// How long an assistant's registration outlives its last use or its sign-out.
+const REGISTRATION_DAYS = 90;
 
 /// A JWT the service or a server checks against `/api/auth/jwks`. `use` keeps
 /// the two kinds apart, so neither passes for the other.
@@ -424,6 +427,9 @@ export async function signOutAssistant(userId: string, id: string): Promise<bool
       const whose = [rows[0].clientId, userId];
       await db.query(`delete from "oauthAccessToken" where "clientId" = $1 and "userId" = $2`, whose);
       await db.query(`delete from "oauthRefreshToken" where "clientId" = $1 and "userId" = $2`, whose);
+      await db.query(`update "oauthClient" set "updatedAt" = now() where "clientId" = $1 and "clientDiscoveryId" is null`, [
+        rows[0].clientId,
+      ]);
     }
     return rows.length > 0;
   });
@@ -454,12 +460,20 @@ async function sweep() {
   );
   await pool.query(`delete from "deviceCode" where "expiresAt" < now()`);
   await pool.query(
-    `delete from "oauthConsent" k where k."updatedAt" < now() - interval '1 day'
-        and not exists (select 1 from "oauthRefreshToken" r where r."clientId" = k."clientId" and r."userId" = k."userId")
-        and not exists (select 1 from "oauthAccessToken" t where t."clientId" = k."clientId" and t."userId" = k."userId")`,
+    `with gone as (
+       delete from "oauthConsent" k where k."updatedAt" < now() - interval '1 day'
+          and not exists (select 1 from "oauthRefreshToken" r where r."clientId" = k."clientId" and r."userId" = k."userId")
+          and not exists (select 1 from "oauthAccessToken" t where t."clientId" = k."clientId" and t."userId" = k."userId")
+       returning k."clientId", k."updatedAt"
+     ), used as (select "clientId", max("updatedAt") as at from gone group by "clientId")
+     update "oauthClient" c set "updatedAt" = greatest(c."updatedAt", used.at)
+       from used where c."clientId" = used."clientId" and c."clientDiscoveryId" is null`,
   );
+  // An assistant keeps its client id and signs in with it again, so one that
+  // was connected stays a while. Only then is it dated later than it was made.
   await pool.query(
-    `delete from "oauthClient" c where c."createdAt" < now() - interval '1 day'
+    `delete from "oauthClient" c
+      where greatest(c."createdAt", c."updatedAt") < now() - make_interval(days => case when c."updatedAt" > c."createdAt" then ${REGISTRATION_DAYS} else 1 end)
         and not exists (select 1 from "oauthConsent" k where k."clientId" = c."clientId")`,
   );
 }

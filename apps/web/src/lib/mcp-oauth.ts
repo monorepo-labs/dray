@@ -88,7 +88,8 @@ export function mcpPlugins() {
       rateLimit: {
         token: { window: 60, max: 600 },
         authorize: { window: 60, max: 120 },
-        register: { window: 60, max: 30 },
+        register: { window: 60, max: 300 },
+        revoke: { window: 60, max: 300 },
       },
     }),
     cimd({

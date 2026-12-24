@@ -37,6 +37,7 @@ use crate::{
     protocol,
     router::{Everywhere, Found},
     site::{No, Site},
+    watch::Watched,
 };
 
 const BODY_LIMIT: usize = 1 << 20;
@@ -46,7 +47,8 @@ const HANDSHAKE: Duration = Duration::from_secs(10);
 /// How long a caller may take over sending its body.
 const BODY: Duration = Duration::from_secs(30);
 /// Bad tokens one address may send in a minute, each a question to the site.
-const BAD_TOKENS: u32 = 30;
+/// High, as one cloud assistant's users share a few addresses.
+const BAD_TOKENS: u32 = 300;
 const MINUTE: Duration = Duration::from_secs(60);
 /// Connections open at once, servers' lines aside: hyper lets go of those.
 const AT_ONCE: usize = 8192;
@@ -292,8 +294,12 @@ async fn call(req: Request<Incoming>, address: &str, bearer: Option<String>, fro
         found: &service.found,
         health: &service.health,
         site: &service.site.base,
+        on: Mutex::default(),
     };
+    let tools = Watched::new(tools, &service.site, &token);
     match protocol::serve(&bytes, &headers, &tools).await {
+        // A batch goes back whole: its other calls may have changed something.
+        (_, Some(answer)) if tools.signed_out() && !answer.is_array() => unauthorized(service, address),
         (status, Some(answer)) => json_reply(status, &answer),
         (status, None) => reply(status, "", ""),
     }

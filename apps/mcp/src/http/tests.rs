@@ -174,12 +174,156 @@ async fn a_caller_with_no_good_token_is_sent_to_sign_in() {
     assert_eq!(state.asked.load(std::sync::atomic::Ordering::Relaxed), 0);
 
     *state.session.lock().unwrap() = (401, json!({}));
+    let http = reqwest::Client::new();
     for n in 0..BAD_TOKENS + 5 {
-        let status = post(&at, Some(&format!("dma_{n}")), None, tool("x")).await.status();
+        let status = http.post(format!("http://{at}/mcp")).bearer_auth(format!("dma_{n}")).json(&tool("x")).send().await.unwrap().status();
         assert!(status == 401 || status == 429);
     }
     assert_eq!(post(&at, Some("dma_last"), None, tool("x")).await.status(), 429);
     assert!(state.asked.load(std::sync::atomic::Ordering::Relaxed) <= BAD_TOKENS);
+}
+
+#[tokio::test]
+async fn a_shared_address_outlasts_its_neighbours_dead_tokens() {
+    let (base, state) = site().await;
+    let (at, _) = service(&base).await;
+    let good = state.session.lock().unwrap().clone();
+    *state.session.lock().unwrap() = (401, json!({}));
+    let http = reqwest::Client::new();
+    for n in 0..200 {
+        let answer = http.post(format!("http://{at}/mcp")).bearer_auth(format!("dma_{n}")).json(&tool("x")).send().await.unwrap();
+        assert_eq!(answer.status(), 401);
+    }
+    *state.session.lock().unwrap() = good;
+    let hello = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+    assert_eq!(post(&at, Some("dma_good"), None, hello).await.status(), 200);
+}
+
+/// A service that asks the site again at once, with one server on its line
+/// that says when a call reaches it and answers only when told to.
+struct Holding {
+    at: String,
+    state: Arc<Site_>,
+    line: WebSocketStream<TcpStream>,
+}
+
+impl Holding {
+    async fn new() -> Holding {
+        let (base, state) = site().await;
+        let mut site = Site::new(base, "secret".into());
+        site.fresh = Duration::from_millis(50);
+        let (at, service) = serve(Service::new(ORIGIN.into(), site)).await;
+        let line = dial_in(&at, &ticket(&state, json!({}))).await.unwrap();
+        assert!(service.lines.wait_for("s1", Duration::from_secs(5)).await);
+        Holding { at, state, line }
+    }
+
+    /// Makes a call and comes back once the server has it.
+    async fn call(&mut self, body: Value) -> (tokio::task::JoinHandle<reqwest::Response>, u64) {
+        let at = self.at.clone();
+        let call = tokio::spawn(async move { post(&at, Some("dma_a"), None, body).await });
+        loop {
+            let Message::Text(text) = self.line.next().await.unwrap().unwrap() else { continue };
+            let Ask::Call { id, .. } = serde_json::from_str(&text).unwrap() else { continue };
+            return (call, id);
+        }
+    }
+
+    async fn answer(&mut self, id: u64) {
+        let tell = Tell::Answer { id, reply: Reply::Ok(json!({ "said": "secret" })) };
+        self.line.send(Message::Text(serde_json::to_string(&tell).unwrap().into())).await.unwrap();
+    }
+
+    fn says(&self, status: u16, session: Value) {
+        *self.state.session.lock().unwrap() = (status, session);
+    }
+}
+
+fn wait() -> Value {
+    json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "wait_for_session", "arguments": { "session_id": "a1" } } })
+}
+
+fn terminal_wait() -> Value {
+    json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "use_terminal", "arguments": { "session_id": "a1", "action": "wait" } } })
+}
+
+async fn soon(call: tokio::task::JoinHandle<reqwest::Response>) -> reqwest::Response {
+    tokio::time::timeout(Duration::from_secs(20), call).await.expect("the wait never ended").unwrap()
+}
+
+#[tokio::test]
+async fn a_wait_ends_when_its_assistant_is_signed_out() {
+    let mut world = Holding::new().await;
+    let (waiting, _) = world.call(wait()).await;
+    world.says(401, json!({}));
+    let ended = soon(waiting).await;
+    let fresh = post(&world.at, Some("dma_a"), None, wait()).await;
+    assert_eq!((ended.status().as_u16(), fresh.status().as_u16()), (401, 401));
+    assert_eq!(ended.headers()["www-authenticate"], fresh.headers()["www-authenticate"]);
+    assert_eq!(ended.text().await.unwrap(), fresh.text().await.unwrap());
+}
+
+#[tokio::test]
+async fn a_wait_ends_when_its_access_no_longer_covers_it() {
+    let row = |id: &str| json!({ "id": id, "name": id, "org": "Home", "seenAt": null, "permit": "p" });
+    let now = |access: &str, servers: Vec<Value>| json!({ "access": access, "servers": servers, "permitFor": 60 });
+    for (body, left, why) in [
+        (wait(), now("full", vec![]), "reaches no server"),
+        (wait(), now("full", vec![row("s2")]), "s2"),
+        (terminal_wait(), now("read", vec![row("s1")]), "read-only"),
+    ] {
+        let mut world = Holding::new().await;
+        let (waiting, _) = world.call(body.clone()).await;
+        world.says(200, left);
+        let ended: Value = soon(waiting).await.json().await.unwrap();
+        let fresh: Value = post(&world.at, Some("dma_a"), None, body).await.json().await.unwrap();
+        assert_eq!(ended, fresh);
+        assert_eq!(ended["result"]["isError"], true);
+        assert!(ended.to_string().contains(why), "{ended}");
+    }
+}
+
+#[tokio::test]
+async fn a_wait_goes_on_while_its_access_stands() {
+    let mut world = Holding::new().await;
+    let read = json!({ "access": "read", "servers": [{ "id": "s1", "name": "Mac", "org": "Home", "seenAt": null, "permit": "p" }], "permitFor": 60 });
+    // Down to reading, which a wait is, and then the site can't be asked.
+    for (status, session) in [(200, read), (503, json!({}))] {
+        let (waiting, id) = world.call(wait()).await;
+        world.says(status, session);
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert!(!waiting.is_finished());
+        world.answer(id).await;
+        let answer: Value = soon(waiting).await.json().await.unwrap();
+        assert_eq!(answer["result"]["structuredContent"]["said"], "secret", "{answer}");
+    }
+}
+
+#[tokio::test]
+async fn a_call_that_changes_something_is_never_cut_off() {
+    let mut world = Holding::new().await;
+    let good = world.state.session.lock().unwrap().1.clone();
+    let start = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "start_session", "arguments": { "prompt": "hi" } } });
+    let (starting, id) = world.call(start.clone()).await;
+    world.says(401, json!({}));
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert!(!starting.is_finished());
+    world.answer(id).await;
+    assert_eq!(soon(starting).await.status(), 200);
+
+    // In a batch its answer comes back beside the wait's refusal, and what is
+    // left of the batch isn't sent.
+    world.says(200, good);
+    let (batch, id) = world.call(json!([start, wait(), start])).await;
+    world.answer(id).await;
+    let mut line = world.line;
+    while !matches!(line.next().await.unwrap().unwrap(), Message::Text(_)) {}
+    *world.state.session.lock().unwrap() = (401, json!({}));
+    let answers = soon(batch).await;
+    assert_eq!(answers.status(), 200);
+    let answers: Value = answers.json().await.unwrap();
+    assert_eq!(answers[0]["result"]["structuredContent"]["said"], "secret", "{answers}");
+    assert_eq!((&answers[1]["result"]["isError"], &answers[2]["result"]["isError"]), (&json!(true), &json!(true)), "{answers}");
 }
 
 #[tokio::test]

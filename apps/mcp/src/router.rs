@@ -71,6 +71,8 @@ pub struct Everywhere<'a> {
     pub health: &'a crate::health::Health,
     /// drayhq.com, for where it sends a person with no server.
     pub site: &'a str,
+    /// The server its latest call went to.
+    pub on: Mutex<Option<String>>,
 }
 
 /// Where a call goes: a server, and one it reaches where it said so.
@@ -108,6 +110,16 @@ impl Tools for Everywhere<'_> {
 }
 
 impl Everywhere<'_> {
+    /// The same tools over what `session` reaches.
+    pub fn under(&self, session: Arc<Session>) -> Everywhere<'_> {
+        Everywhere { session, on: Mutex::default(), ..*self }
+    }
+
+    /// The server a running call waits on, once it is known.
+    pub fn waiting_on(&self) -> Option<String> {
+        self.on.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     async fn run(&self, name: &str, mut args: Value) -> Result<Value, String> {
         if self.session.servers.is_empty() {
             return Err(format!(
@@ -249,6 +261,7 @@ impl Everywhere<'_> {
     /// Sends one call, and says plainly what became of it.
     async fn send(&self, name: &str, mut args: Value, place: Place<'_>) -> Result<Value, String> {
         let Place { server, machine } = place;
+        *self.on.lock().unwrap_or_else(|e| e.into_inner()) = Some(server.id.clone());
         let label = self.label(server);
         let on = match &machine {
             Some(machine) => format!("{label}/{machine}"),
