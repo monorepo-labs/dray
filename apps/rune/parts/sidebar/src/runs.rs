@@ -73,15 +73,21 @@ struct Split {
     members: Vec<String>,
 }
 
-/// The groups of the space on screen. One left with a single member is not a group.
+/// The groups of the space on screen, less the members no longer in it. One
+/// left with a single member is not a group. The project filter and the search
+/// have no say: they narrow a group's rows, not what the grid holds.
 fn splits(app: &App) -> Vec<Split> {
-    let space = scope(app).space;
+    let scope = scope(app);
+    let listed = app.store.listed_sessions();
+    let held = listed.iter().filter(|i| scope.in_space(&i.project_path));
+    let held: HashSet<&str> = held.map(|i| i.session_id.as_str()).collect();
     let saved = app.prefs.get("ade.splitGroups").and_then(|v| v.as_array());
     let read = |group: &ui_base::Value| {
         let columns = group["columns"].as_array()?;
         let members = columns.iter().flat_map(|c| c.as_array().into_iter().flatten());
-        let members: Vec<String> = members.filter_map(|m| m.as_str().map(Into::into)).collect();
-        let here = group["space"].as_str() == space;
+        let members = members.filter_map(|m| m.as_str());
+        let members: Vec<String> = members.filter(|m| held.contains(m)).map(Into::into).collect();
+        let here = group["space"].as_str() == scope.space;
         (here && members.len() > 1).then_some(Split {
             id: group["id"].as_u64()?,
             members,
@@ -138,7 +144,7 @@ fn settled_items(app: &App) -> Vec<&SessionIndexItem> {
 
 /// Every run now up, in the order it is drawn, whole.
 pub fn runs<'a>(app: &'a App, under: &Under) -> Vec<Run<'a>> {
-    let Scope { projects, .. } = scope(app);
+    let Scope { projects, .. } = &scope(app);
     if drafts_shown(app) {
         return place_drafts(&shown_drafts(app), projects);
     }
@@ -195,7 +201,7 @@ fn live_runs<'a>(items: &[&'a SessionIndexItem], splits: &[Split], live: &Live) 
 
 /// One run per project in the project list's own order, a project no longer
 /// attached after the rest. Checkouts of one repo share a run.
-fn project_runs<'a>(items: &[&'a SessionIndexItem], projects: &'a [Project]) -> Vec<Run<'a>> {
+fn project_runs<'a>(items: &[&'a SessionIndexItem], projects: &[&'a Project]) -> Vec<Run<'a>> {
     let mut runs: Vec<(&'a str, Vec<Row<'a>>)> = Vec::new();
     let mut at = 0;
     for row in rows(items) {
@@ -213,12 +219,12 @@ fn project_runs<'a>(items: &[&'a SessionIndexItem], projects: &'a [Project]) -> 
     runs.into_iter().map(|(path, rows)| Run::Project(path, rows)).collect()
 }
 
-fn rank(projects: &[Project], path: &str) -> usize {
+fn rank(projects: &[&Project], path: &str) -> usize {
     projects.iter().position(|p| p.path == path).unwrap_or(usize::MAX)
 }
 
 /// One run of drafts per project, newest first, in the project list's order.
-fn place_drafts<'a>(drafts: &[&'a Draft], projects: &'a [Project]) -> Vec<Run<'a>> {
+fn place_drafts<'a>(drafts: &[&'a Draft], projects: &[&'a Project]) -> Vec<Run<'a>> {
     let mut newest = drafts.to_vec();
     newest.sort_by(|a, b| b.created.cmp(&a.created));
     let mut runs: Vec<(&'a str, Vec<&'a Draft>)> = Vec::new();
@@ -369,7 +375,7 @@ mod tests {
         here.remote = Some("github.com/a/a".into());
         let mut there = project("dray://box/srv/a");
         there.remote = here.remote.clone();
-        let projects = [here, project("/b"), there];
+        let projects = [&here, &project("/b"), &there];
         let items = [
             item("far", "2026-01-04T00:00:00Z", None, "dray://box/srv/a"),
             item("b", "2026-01-03T00:00:00Z", None, "/b"),
@@ -398,7 +404,7 @@ mod tests {
             draft("new", "/b", "2026-09-02"),
             draft("a", "/a", "2026-08-01"),
         ];
-        let projects = [project("/a"), project("/b"), project("/c")];
+        let projects = [&project("/a"), &project("/b"), &project("/c")];
         assert_eq!(
             shape(&place_drafts(&drafts.iter().collect::<Vec<_>>(), &projects)),
             ["drafts /a: a", "drafts /b: new old", "drafts /gone: x"]
@@ -435,11 +441,74 @@ mod tests {
     }
 
     #[test]
+    fn a_match_whose_parent_or_pin_was_left_out_stands_on_its_own() {
+        let mut app = App::bare();
+        app.part_mut::<crate::State>().settled = true;
+        app.part_mut::<crate::State>().search = Some(ui_base::rune::TextEdit::new("parser"));
+        let titled = |id: &str, title: &str, parent: Option<&str>, path: &str| {
+            let mut item = item(id, "2026-01-01T00:00:00Z", parent, path);
+            item.title = title.into();
+            item
+        };
+        app.store.settled = Some(vec![
+            pin(titled("gone", "Ship v2", None, "/a")),
+            titled("child", "Fix the parser", Some("gone"), "/a"),
+            titled("other", "Sidebar search", None, "/b"),
+        ]);
+        let found = runs(&app, &Under::default());
+        assert_eq!(shape(&found), ["project /a: child"]);
+        assert_eq!(found[0].rows()[0].depth, 0);
+    }
+
+    /// `inSidebar` in `crew.test.ts`, over the history.
+    #[test]
+    fn a_settled_hidden_child_stays_out_of_the_history_and_a_bots_old_chat_is_in_it() {
+        let mut app = App::bare();
+        app.part_mut::<crate::State>().settled = true;
+        let hidden = |id: &str, parent: &str| {
+            let mut item = item(id, "2026-01-01T00:00:00Z", Some(parent), "/repo");
+            item.hidden = true;
+            item
+        };
+        let bot = ui_base::json!([{ "id": "b", "name": "Ops", "path": "/h/bots/b", "created": "" }]);
+        app.store.land_bots(bot);
+        let mut chat = on("chat", 1);
+        chat.cwd = "/h/bots/b".into();
+        let mut adopted = hidden("sub", "gone");
+        adopted.adopted_by = Some("a".into());
+        let settled = vec![
+            on("a", 2),
+            hidden("review", "a"),
+            hidden("orphan", "gone"),
+            adopted,
+            chat,
+        ];
+        app.store.settled = Some(settled);
+        let ids: Vec<&str> = items(&app).iter().map(|i| i.session_id.as_str()).collect();
+        assert_eq!(ids, ["a", "orphan", "chat"]);
+    }
+
+    #[test]
+    fn a_group_is_what_is_left_of_it_in_this_space_whatever_is_searched() {
+        let mut app = App::bare();
+        app.store.sessions = vec![on("a", 1), on("b", 2), on("c", 3)];
+        let groups = ui_base::json!([
+            { "id": 1, "space": null, "columns": [["a"], ["settled", "b"]] },
+            { "id": 2, "space": null, "columns": [["c"], ["settled"]] },
+        ]);
+        app.prefs.set("ade.splitGroups", groups);
+        let held = |app: &App| -> Vec<Vec<String>> { splits(app).into_iter().map(|s| s.members).collect() };
+        assert_eq!(held(&app), [["a", "b"]]);
+        app.part_mut::<crate::State>().search = Some(ui_base::rune::TextEdit::new("nothing"));
+        assert_eq!(held(&app), [["a", "b"]]);
+    }
+
+    #[test]
     fn a_window_is_a_prefix_and_cuts_one_run_at_most() {
         let items: Vec<_> = (1..=5).map(|n| on(&format!("s{n}"), n)).collect();
         let mut more = items.clone();
         more.iter_mut().skip(3).for_each(|i| i.project_path = "/z".into());
-        let projects = [project("/repo"), project("/z")];
+        let projects = [&project("/repo"), &project("/z")];
         let whole = || project_runs(&more.iter().collect::<Vec<_>>(), &projects);
         assert_eq!(shape(&window(whole(), 2)), ["project /repo: s3 s2"]);
         assert_eq!(

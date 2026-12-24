@@ -13,7 +13,7 @@ use ui_base::{Action, App, Page, faces, json, type_};
 
 use crate::projects::server_of;
 use crate::runs::{Run, items, runs, settled_shown};
-use crate::{State, current, drafts, marks, set_flags, state, write};
+use crate::{State, drafts, forget, marks, set_flags, state, write};
 
 const FORK: &str = "Fork";
 
@@ -107,11 +107,8 @@ fn delete_session(app: &mut App, id: &str) {
     let about = id.to_string();
     app.call("delete_session", gone.clone(), move |app, reply, tx| match reply {
         Ok(_) => {
-            let on_it = current(app) == Some(&about);
             app.store.event("session_deleted", &gone);
-            if on_it {
-                app.act(Action::Go(Page::NewTask), tx);
-            }
+            forget(app, &about);
         }
         Err(e) => app.act(Action::Notice(ui_base::error_text(&e)), tx),
     });
@@ -166,7 +163,13 @@ fn session(app: &App, session: &SessionIndexItem, targets: Vec<Target>) -> Vec<E
     if status == SessionStatus::Idle && !session.archived && session.fork_from.is_none() {
         let id = id.clone();
         out.push(item("Mark unread", &lucide::CIRCLE, move |app, _| {
-            app.send("mark_session_read", json!({ "sessionId": id, "read": false }));
+            app.store.mark_unread(&id);
+            // Nothing to say where it fails: the mark is only the reader's own note.
+            app.call(
+                "mark_session_read",
+                json!({ "sessionId": id, "read": false }),
+                |_, _, _| {},
+            );
         }));
     }
     if place.nested {
@@ -225,6 +228,8 @@ fn fork(app: &mut App, id: &str, worktree: bool) {
     let fork = ui_base::new_id();
     let args = json!({ "sessionId": id, "forkId": fork, "worktree": worktree });
     app.call("fork_session", args, move |app, reply, tx| match reply {
+        // From behind a page the copy is picked and the page stays, as in React.
+        Ok(_) if !matches!(app.nav.page, Page::Task | Page::NewTask) => app.select(&fork),
         Ok(_) => app.act(Action::Open(fork), tx),
         Err(e) => app.act(Action::Notice(ui_base::error_text(&e)), tx),
     });

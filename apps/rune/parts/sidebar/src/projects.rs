@@ -4,6 +4,7 @@
 
 use ui_base::App;
 use ui_base::dray_core::projects::Project;
+use ui_base::store::projects::key;
 
 /// A machine's own paths are kept as `dray://<server>/<path>`; This Mac's bare.
 const SCHEME: &str = "dray://";
@@ -62,16 +63,12 @@ fn projectless(path: &str) -> bool {
     split(path).1 == NO_PROJECT || is_scratch(path)
 }
 
-fn key(project: &Project) -> &str {
-    project.remote.as_deref().unwrap_or(&project.path)
-}
-
 fn attach_remote(path: &str) -> Option<&str> {
     split(path).1.strip_prefix(ATTACH)
 }
 
 /// The key of whichever project `path` is a checkout of. One nobody attached is its own.
-pub fn key_of<'a>(projects: &'a [Project], path: &'a str) -> &'a str {
+pub fn key_of<'a>(projects: &[&'a Project], path: &'a str) -> &'a str {
     if projectless(path) {
         return NO_PROJECT;
     }
@@ -82,14 +79,14 @@ pub fn key_of<'a>(projects: &'a [Project], path: &'a str) -> &'a str {
 }
 
 /// Every checkout of the project `path` belongs to; none for a path nobody attached.
-pub fn checkouts<'a>(projects: &'a [Project], path: &str) -> Vec<&'a Project> {
+pub fn checkouts<'a>(projects: &[&'a Project], path: &str) -> Vec<&'a Project> {
     let of = key_of(projects, path);
-    projects.iter().filter(|p| key(p) == of).collect()
+    projects.iter().copied().filter(|p| key(p) == of).collect()
 }
 
 /// The one path a project's runs and filter entry go under, so tasks from
 /// several checkouts land together. Still a real path, for a heading's click.
-pub fn lead_path<'a>(projects: &'a [Project], path: &'a str) -> &'a str {
+pub fn lead_path<'a>(projects: &[&'a Project], path: &'a str) -> &'a str {
     if projectless(path) {
         return NO_PROJECT;
     }
@@ -104,7 +101,7 @@ pub fn sole_server<'a>(checkouts: &[&'a Project]) -> Option<&'a str> {
 
 /// Whether a task is part of what the reader is looking at. One in a scratch
 /// folder has no space to be filed under, so every space shows it.
-pub fn in_space(projects: &[Project], space: Option<&str>, path: &str) -> bool {
+pub fn in_space(projects: &[&Project], space: Option<&str>, path: &str) -> bool {
     space.is_none()
         || is_scratch(path)
         || projects
@@ -114,37 +111,45 @@ pub fn in_space(projects: &[Project], space: Option<&str>, path: &str) -> bool {
 
 /// What the list is narrowed to: a space, and a project inside it. The filter's
 /// own controls write these keys; an unknown space reads as every project.
-#[derive(Clone, Copy)]
 pub struct Scope<'a> {
-    pub projects: &'a [Project],
+    all: Vec<&'a Project>,
+    /// The projects of the space, which is all there is to a heading or the filter.
+    pub projects: Vec<&'a Project>,
     pub space: Option<&'a str>,
     pub project: Option<&'a str>,
 }
 
 pub fn scope(app: &App) -> Scope<'_> {
-    let projects = &app.store.projects;
+    let all: Vec<&Project> = app.store.projects.iter().collect();
     let declared = |name: &str| {
         let list = app.prefs.get("ade.spaces").and_then(|l| l.as_array());
         list.is_some_and(|l| l.iter().any(|s| s.as_str() == Some(name)))
     };
-    let tagged = |name: &str| projects.iter().any(|p| p.space.as_deref() == Some(name));
+    let tagged = |name: &str| all.iter().any(|p| p.space.as_deref() == Some(name));
     let named = |s: &&str| !s.is_empty() && (tagged(s) || declared(s));
+    let space = app.prefs.str("ade.space").filter(named);
+    let held = |p: &&Project| space.is_none() || p.space.as_deref() == space;
     Scope {
-        projects,
-        space: app.prefs.str("ade.space").filter(named),
+        projects: all.iter().copied().filter(held).collect(),
+        space,
         project: app.prefs.str("ade.projectFilter"),
+        all,
     }
 }
 
 impl Scope<'_> {
     pub fn holds(&self, path: &str) -> bool {
-        let same = |a: &str, b: &str| a == b || key_of(self.projects, a) == key_of(self.projects, b);
-        in_space(self.projects, self.space, path) && self.project.is_none_or(|p| same(path, p))
+        let same = |a: &str, b: &str| a == b || key_of(&self.all, a) == key_of(&self.all, b);
+        self.in_space(path) && self.project.is_none_or(|p| same(path, p))
+    }
+
+    pub fn in_space(&self, path: &str) -> bool {
+        in_space(&self.all, self.space, path)
     }
 }
 
 /// A heading's word: the project's name, its folder's, or No project.
-pub fn name<'a>(projects: &'a [Project], path: &'a str) -> &'a str {
+pub fn name<'a>(projects: &[&'a Project], path: &'a str) -> &'a str {
     if path == NO_PROJECT {
         return "No project";
     }
@@ -205,15 +210,22 @@ mod tests {
             checkout("/code/web", Some("github.com/a/web")),
             checkout("dray://box/srv/dray", Some(REMOTE)),
         ];
+        let all: Vec<&Project> = all.iter().collect();
         assert_eq!(key_of(&all, "dray://box/srv/dray"), REMOTE);
         assert_eq!(key_of(&all, "/gone"), "/gone");
         assert_eq!(lead_path(&all, "dray://box/srv/dray"), "/code/dray");
+        // One picked but not cloned there yet still counts as its project.
+        let pick = format!("dray://devbox{ATTACH}{REMOTE}");
+        assert_eq!(server_of(&pick), "devbox");
+        assert_eq!(key_of(&all, &pick), REMOTE);
+        assert_eq!(checkouts(&all, &pick).len(), 2);
         let both = checkouts(&all, "/code/dray");
         assert_eq!(both.len(), 2);
         assert_eq!(sole_server(&both), None);
         assert_eq!(sole_server(&both[1..]), Some("box"));
         let scope = Scope {
-            projects: &all,
+            projects: all.clone(),
+            all,
             space: None,
             project: Some("/code/dray"),
         };
@@ -224,7 +236,41 @@ mod tests {
     #[test]
     fn no_shared_remote_groups_per_path() {
         let all = [checkout("/code/a", None), checkout("dray://box/code/a", None)];
+        let all: Vec<&Project> = all.iter().collect();
         assert_eq!(checkouts(&all, "/code/a").len(), 1);
+    }
+
+    fn filed(path: &str, space: &str) -> Project {
+        let mut p = project(path);
+        p.space = Some(space.into());
+        p
+    }
+
+    /// `space.test.ts`, where the list reads it.
+    #[test]
+    fn a_space_that_is_gone_shows_every_project_and_an_empty_one_none() {
+        let mut app = App::bare();
+        app.store.projects = vec![filed("/work/api", "Work"), filed("/me/blog", "Personal")];
+        let mut held = |space: &str| {
+            app.prefs.set("ade.space", ui_base::json!(space));
+            scope(&app).projects.len()
+        };
+        assert_eq!(held("Work"), 1);
+        assert_eq!(held("Gone"), 2);
+        assert_eq!(held("Side"), 2);
+        app.prefs.set("ade.spaces", ui_base::json!(["Side"]));
+        assert_eq!(scope(&app).space, Some("Side"));
+        assert!(scope(&app).projects.is_empty());
+    }
+
+    #[test]
+    fn a_project_picked_for_a_machine_is_in_its_projects_space() {
+        let mut api = filed("/work/api", "Work");
+        api.remote = Some(REMOTE.into());
+        let pick = |remote: &str| format!("dray://devbox{ATTACH}{remote}");
+        assert!(in_space(&[&api], Some("Work"), &pick(REMOTE)));
+        assert!(!in_space(&[&api], Some("Home"), &pick(REMOTE)));
+        assert!(!in_space(&[&api], Some("Work"), &pick("github.com/a/other")));
     }
 
     #[test]

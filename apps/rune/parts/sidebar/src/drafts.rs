@@ -50,9 +50,24 @@ impl Drafts {
     }
 }
 
+/// Closes the open draft. One emptied first goes with it, since it says nothing.
+/// Judged by what is saved: a send clears the composer before the task exists.
+pub fn leave(app: &mut App) {
+    let state = app.part_mut::<State>();
+    let Some(id) = state.open_draft.take() else { return };
+    if state
+        .drafts
+        .list
+        .iter()
+        .any(|d| d.id == id && d.prompt.trim().is_empty())
+    {
+        delete(app, &id);
+    }
+}
+
 /// Reads the file as the list. An open draft that is gone from it is left.
 pub fn reload(app: &mut App) {
-    app.call("list_drafts", json!({}), |app, reply, _| match reply {
+    app.call("list_drafts", json!({}), |app, reply, tx| match reply {
         Ok(reply) => {
             let state = app.part_mut::<State>();
             state.drafts.land(&reply);
@@ -62,7 +77,7 @@ pub fn reload(app: &mut App) {
                 state.open_draft = None;
             }
         }
-        Err(e) => log::warn!("list_drafts: {}", ui_base::error_text(&e)),
+        Err(e) => app.act(ui_base::Action::Notice(ui_base::error_text(&e)), tx),
     });
 }
 

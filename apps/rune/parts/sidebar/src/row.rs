@@ -24,6 +24,8 @@ const ELBOW: f32 = 10.0;
 /// The mark's own slot, kept when empty so a title never shifts.
 const SLOT: f32 = 8.0;
 const HEIGHT: f32 = 28.0;
+/// How long the pointer rests before a browser draws a `title`.
+pub const TITLE: f64 = 0.5;
 
 pub fn row_key(id: &str) -> String {
     format!("row/{id}")
@@ -66,6 +68,23 @@ pub struct Facts {
     faded: bool,
     /// The number it answers to while the jump modifier is held.
     digit: Option<usize>,
+}
+
+impl Facts {
+    /// The row aloud: a button's name covers its marks, so it says them too, in
+    /// the order they are drawn.
+    fn said(&self, mark: Option<&str>) -> String {
+        let end = match &self.offline {
+            Some(reason) => reason,
+            None if self.checks => "Checks running",
+            None if self.working => "Working",
+            None => &self.time,
+        };
+        let pull = self.pull.as_ref().map(Pull::label);
+        let kids = self.kids.then_some("Subtasks working");
+        let all = [mark, pull.as_deref(), kids, Some(&self.title), Some(end)];
+        all.into_iter().flatten().collect::<Vec<_>>().join(", ")
+    }
 }
 
 /// Where in the list a row is drawn.
@@ -152,11 +171,17 @@ fn draw(look: &Look, f: Facts) -> El {
     } else {
         1.0
     };
-    let mut e = surface(look, row_key(&f.id), &f.title, f.active, f.menu)
-        .opacity(if lit { 1.0 } else { rest })
-        .opacity_motion(ease())
-        .children(rails(look, &f))
-        .child(slot);
+    let mut e = surface(
+        look,
+        row_key(&f.id),
+        &f.said(mark.map(|(_, name)| name)),
+        f.active,
+        f.menu,
+    )
+    .opacity(if lit { 1.0 } else { rest })
+    .opacity_motion(ease())
+    .children(rails(look, &f))
+    .child(slot);
     if f.depth > 0 {
         let own = RAIL_X + (f.depth - 1) as f32 * RAIL_STEP;
         e = e.child(el().w(own + ELBOW - SLOT));
@@ -235,6 +260,7 @@ fn pull_mark(look: &Look, pr: &Pull) -> El {
     row()
         .mr(4.0)
         .help(format!("Pull request #{} · {}", pr.number, state.to_lowercase()))
+        .help_delay(TITLE)
         .child(
             icon(pr.icon(), 14.0)
                 .icon_stroke_scale(0.75)
@@ -262,6 +288,7 @@ fn subtasks(look: &Look) -> El {
         .role("img")
         .label("Subtasks working")
         .help("Subtasks working")
+        .help_delay(TITLE)
         .looping(LoopSpec::rotation(0.9).fps(6.0 / 0.9))
 }
 
@@ -277,6 +304,7 @@ fn trail(look: &Look, f: &Facts, lit: bool, live: bool) -> El {
             .role("img")
             .label(reason.clone())
             .help(reason.clone())
+            .help_delay(TITLE)
     } else if f.checks {
         icon(&lucide::CIRCLE_DASHED, 14.0)
             .icon_stroke_scale(0.75)
@@ -290,12 +318,6 @@ fn trail(look: &Look, f: &Facts, lit: bool, live: bool) -> El {
     } else {
         text(f.time.clone()).font(type_::UI).color(c.muted_foreground)
     };
-    let seen = match f.digit {
-        // Unseen rather than gone, so the title beside it is not cut again.
-        Some(_) => 0.0,
-        None if lit && !live => 0.0,
-        None => 1.0,
-    };
     let digit = f.digit.map(|d| {
         row()
             .pin(None, Some(0.0), Some(0.0), Some(0.0))
@@ -306,7 +328,15 @@ fn trail(look: &Look, f: &Facts, lit: bool, live: bool) -> El {
         .min_h(20.0)
         .items_center()
         .ml(8.0)
-        .child(row().opacity(seen).opacity_motion(ease()).child(mark))
+        // Unseen under a digit rather than gone, so the title beside it is not cut again.
+        .child(
+            row().opacity(if f.digit.is_some() { 0.0 } else { 1.0 }).child(
+                row()
+                    .opacity(if lit && !live { 0.0 } else { 1.0 })
+                    .opacity_motion(ease())
+                    .child(mark),
+            ),
+        )
         .children(digit)
 }
 
@@ -340,7 +370,7 @@ fn buttons(look: &Look, f: &Facts, lit: bool, live: bool) -> El {
             .help(if archived { "Unsettle" } else { "Settle" })
             .help_side(Side::Bottom)
             .help_delay(0.6)
-            .on_press(move |app: &mut App| settle(app, &id, !archived))
+            .on_press(move |app: &mut App, tx: &mut Tx| settle(app, &id, !archived, tx))
     });
     row()
         .pin(None, Some(0.0), Some(if live { 26.0 } else { 2.0 }), Some(0.0))

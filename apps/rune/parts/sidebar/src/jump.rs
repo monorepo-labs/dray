@@ -125,10 +125,16 @@ fn holder(app: &App, m: Held, slot: usize) -> Option<Shortcut> {
     accel.then(|| SHORTCUTS.iter().map(|s| s.0).find(on)).flatten()
 }
 
-/// A hold starts as the last of the modifiers goes down, never as another comes up.
+impl Held {
+    /// A hold starts as the last of the modifiers goes down, never as another comes up.
+    fn starts(self, was: Held, bound: Held) -> bool {
+        self == bound && self.count() > was.count()
+    }
+}
+
 pub fn modifiers(app: &mut App, held: Mods) {
     let held = Held::read(held);
-    let starts = held == bound(app) && held.count() > state(app).jump.held.count();
+    let starts = held.starts(state(app).jump.held, bound(app));
     let jump = &mut app.part_mut::<State>().jump;
     jump.held = held;
     jump.hide();
@@ -214,6 +220,18 @@ mod tests {
         assert_eq!(bound(&app), held(false, true, false, true));
         assert_eq!(caps(&app).last().map(String::as_str), Some("1–0"));
         assert_eq!(caps(&app).len(), 3);
+    }
+
+    /// `sameMods`, `heldMods` and `modsAfterUp`, as the hold asks them.
+    #[test]
+    fn a_hold_is_the_chord_alone_as_its_last_key_goes_down() {
+        let (none, alt) = (Held::default(), held(false, false, true, false));
+        let both = held(false, false, true, true);
+        assert!(alt.starts(none, alt));
+        assert!(!both.starts(alt, alt));
+        assert!(!alt.starts(both, alt), "a third key let go starts nothing");
+        assert!(!none.starts(alt, alt));
+        assert!(both.starts(alt, both));
     }
 
     #[test]

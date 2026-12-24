@@ -50,6 +50,8 @@ struct State {
     jump: jump::Jump,
     /// The checkout a dev build runs from. `None` in a release.
     dev: Option<String>,
+    /// The modifiers held, to tell one going down from one let go.
+    held: Mods,
 }
 
 impl Part for Sidebar {
@@ -78,23 +80,34 @@ impl Part for Sidebar {
         drafts::reload(app);
     }
 
-    fn event(&self, name: &str, _: &Value, app: &mut App, _: &mut Tx) {
-        if name == "drafts_changed" {
-            drafts::reload(app);
+    fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
+        match name {
+            "drafts_changed" => drafts::reload(app),
+            "session_deleted" => {
+                if let Some(id) = payload["sessionId"].as_str() {
+                    forget(app, id);
+                }
+            }
+            _ => {}
         }
     }
 
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         match action {
             Action::Open(id) => {
-                app.part_mut::<State>().open_draft = None;
+                drafts::leave(app);
                 list::reveal(app, id, tx);
             }
             Action::OpenDraft(id) => {
+                if state(app).open_draft.as_ref() != Some(id) {
+                    drafts::leave(app);
+                }
                 app.part_mut::<State>().open_draft = Some(id.clone());
                 tx.scroll_into_view(row::draft_key(id));
             }
-            Action::Go(_) | Action::NewTaskIn(_) => app.part_mut::<State>().open_draft = None,
+            // Issues and Pull requests go over the composer, and its draft is still there after.
+            Action::Go(Page::NewTask | Page::NewBot) | Action::NewTaskIn(_) => drafts::leave(app),
+            Action::Go(Page::Task) => list::show_open(app, tx),
             _ => {}
         }
         false
@@ -133,12 +146,16 @@ impl Part for Sidebar {
             app.act(Action::Go(Page::Issues), tx);
         } else if is(Shortcut::PullsOpen) {
             app.act(Action::Go(Page::Pulls), tx);
-        } else if key.key == Key::Escape {
-            return list::back(app);
         } else {
             return false;
         }
         true
+    }
+
+    /// Last, so a dialog, a field or a panel has the first claim on Escape.
+    fn key_last(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        let bare = key.mods == Mods::default();
+        key.key == Key::Escape && bare && list::back(app, tx)
     }
 }
 
@@ -241,21 +258,43 @@ fn set_flags(app: &mut App, id: &str, flags: Value, then: impl FnOnce(&mut App, 
     write(app, "set_session_flags", args, then);
 }
 
-/// A command that answers the session as it now is.
+/// A command that answers the session as it now is, or null where nothing was changed.
 fn write(app: &mut App, cmd: &'static str, args: Value, then: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
     app.call(cmd, args, move |app, reply, tx| match reply {
         Ok(item) => {
             if item["sessionId"].is_string() {
                 app.store.event("session_changed", &item);
+                then(app, tx);
             }
-            then(app, tx);
         }
         Err(e) => app.act(Action::Notice(ui_base::error_text(&e)), tx),
     });
 }
 
+/// Leaves a task that is gone, for the composer rather than a neighbour nobody
+/// picked. A page over it stays up.
+fn forget(app: &mut App, id: &str) {
+    if app.nav.session.as_deref() != Some(id) {
+        return;
+    }
+    app.nav.session = None;
+    if app.nav.page == Page::Task {
+        app.nav.page = Page::NewTask;
+    }
+}
+
 /// Takes a task off the live list, or puts it back and opens it.
-fn settle(app: &mut App, id: &str, settled: bool) {
+fn settle(app: &mut App, id: &str, settled: bool, tx: &mut Tx) {
+    let cwd = app.store.session(id).map(|s| s.cwd.clone()).unwrap_or_default();
+    if settled && row::offline(app, &cwd).is_some() {
+        let server = projects::server_of(&cwd);
+        let name = app.store.machines.get(server).map_or(server, |m| m.name.as_str());
+        let why = format!(
+            "{name} isn't connected, so this task can't be settled there. \
+             To clear its tasks from here, remove {name} in Settings → Servers."
+        );
+        return app.act(Action::Notice(why), tx);
+    }
     let about = id.to_string();
     set_flags(app, id, json!({ "archived": settled }), move |app, tx| {
         if !settled {
@@ -306,5 +345,88 @@ pub mod scene {
         let state = app.part_mut::<State>();
         state.search = Some(TextEdit::new(query));
         state.search_focused = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::drafts::Draft;
+    use ui_base::store::Machine;
+    use ui_base::store::fixture::session;
+
+    fn app() -> App {
+        let mut app = App::bare();
+        app.store.sessions = vec![
+            session("a", "One", "2026-01-02T00:00:00Z"),
+            session("b", "Two", "2026-01-01T00:00:00Z"),
+        ];
+        app.store.listed = true;
+        app.nav.session = Some("a".into());
+        app.nav.page = Page::Task;
+        app
+    }
+
+    fn land(app: &mut App, drafts: &[(&str, &str)]) {
+        let one = |(id, prompt): &(&str, &str)| Draft {
+            id: id.to_string(),
+            prompt: prompt.to_string(),
+            project: "/p".into(),
+            created: String::new(),
+        };
+        app.part_mut::<State>().drafts.list = drafts.iter().map(one).collect();
+    }
+
+    #[test]
+    fn a_task_deleted_elsewhere_leaves_for_the_composer_but_not_a_page_over_it() {
+        let tx = &mut Tx::default();
+        let mut app = app();
+        Sidebar.event("session_deleted", &json!({ "sessionId": "b" }), &mut app, tx);
+        assert_eq!((app.nav.session.as_deref(), app.nav.page), (Some("a"), Page::Task));
+        app.nav.page = Page::Issues;
+        Sidebar.event("session_deleted", &json!({ "sessionId": "a" }), &mut app, tx);
+        assert_eq!((app.nav.session.as_deref(), app.nav.page), (None, Page::Issues));
+        app.nav.session = Some("b".into());
+        app.nav.page = Page::Task;
+        Sidebar.event("session_deleted", &json!({ "sessionId": "b" }), &mut app, tx);
+        assert_eq!((app.nav.session.as_deref(), app.nav.page), (None, Page::NewTask));
+    }
+
+    #[test]
+    fn a_task_on_a_machine_that_is_away_is_not_settled() {
+        let mut app = app();
+        app.store.sessions[0].cwd = "dray://box/srv/p".into();
+        let away = Machine {
+            name: "Box".into(),
+            offline: Some("Disconnected".into()),
+        };
+        app.store.machines.insert("box".into(), away);
+        settle(&mut app, "a", true, &mut Tx::default());
+        assert!(app.store.sessions.iter().any(|s| s.session_id == "a"));
+        assert!(!app.store.sessions[0].archived);
+    }
+
+    #[test]
+    fn a_draft_emptied_goes_when_it_is_left_and_one_with_words_stays() {
+        let mut app = app();
+        land(&mut app, &[("empty", "  "), ("kept", "Fix it")]);
+        for id in ["empty", "kept"] {
+            app.part_mut::<State>().open_draft = Some(id.into());
+            drafts::leave(&mut app);
+        }
+        let left: Vec<&str> = state(&app).drafts.list.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(left, ["kept"]);
+    }
+
+    #[test]
+    fn issues_over_a_draft_keep_it_open() {
+        let tx = &mut Tx::default();
+        let mut app = app();
+        land(&mut app, &[("kept", "Fix it")]);
+        app.part_mut::<State>().open_draft = Some("kept".into());
+        Sidebar.act(&Action::Go(Page::Issues), &mut app, tx);
+        assert!(state(&app).open_draft.is_some());
+        Sidebar.act(&Action::Go(Page::NewTask), &mut app, tx);
+        assert!(state(&app).open_draft.is_none());
     }
 }

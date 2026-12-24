@@ -236,6 +236,11 @@ mod tests {
         assert_eq!(branch(&item).as_deref(), Some("worktree-fix"));
         item.branch = Some("feat".into());
         assert_eq!(branch(&item).as_deref(), Some("feat"));
+        // Settled in the project's own checkout: the record still says whose work it was.
+        item.worktree_name = None;
+        item.archived = true;
+        assert_eq!(branch(&item).as_deref(), Some("feat"));
+        item.worktree_name = Some("fix".into());
         item.branch = None;
         item.worktree_removed = true;
         assert_eq!(branch(&item), None);

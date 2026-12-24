@@ -3,7 +3,10 @@
 use std::hash::{Hash, Hasher};
 use std::time::Duration;
 
-use rune::{ChordMod, El, Icon, Mods, ScrollPos, ScrollSpec, Side, TextEdit, Tx, col, el, icon, row, text, text_input};
+use rune::{
+    ChordMod, El, Icon, Mods, ScrollPos, ScrollSpec, Side, Span, TextEdit, Tx, col, el, icon, row, text, text_input,
+};
+use ui_base::dray_core::store::SessionStatus;
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant, grow, kbd};
 use ui_base::store::Read;
@@ -12,9 +15,9 @@ use ui_base::{Action, App, Shortcut, chord, fade, keycaps, radius, type_};
 
 use crate::marks::{Under, under};
 use crate::projects::{LOCAL, checkouts, name, scope, server_of, sole_server};
-use crate::row::{Spot, draft, facts, offline, row_key, session};
+use crate::row::{Spot, TITLE, draft, draft_key, facts, offline, row_key, session};
 use crate::runs::{Run, count, drafts_shown, query, runs, settled_shown, step, window};
-use crate::{State, current, jump, later, open_draft, state};
+use crate::{State, current, drafts, jump, later, open_draft, state};
 
 /// Rows the settled list opens at, and how many more each time its end is near.
 const STEP: usize = 40;
@@ -36,8 +39,8 @@ pub struct Window {
 fn view(app: &App) -> u64 {
     let scope = scope(app);
     let mut hash = std::hash::DefaultHasher::new();
-    let shown = (settled_shown(app), drafts_shown(app));
-    (shown, query(app), scope.space, scope.project).hash(&mut hash);
+    // The drafts are not named: React keeps the list where it is under them.
+    (settled_shown(app), query(app), scope.space, scope.project).hash(&mut hash);
     hash.finish()
 }
 
@@ -107,7 +110,7 @@ pub fn header(app: &App) -> Option<El> {
     let settled =
         toggle("list/settled", state(app).settled, "Show settled", &lucide::CHECK_CHECK).on_press(toggle_settled);
     let scope = scope(app);
-    let label = scope.project.map_or("All Projects", |p| name(scope.projects, p));
+    let label = scope.project.map_or("All Projects", |p| name(&scope.projects, p));
     let label = text(label).font(type_::UI).color(look.c.muted_foreground).truncate();
     Some(
         row()
@@ -122,35 +125,48 @@ pub fn header(app: &App) -> Option<El> {
     )
 }
 
-fn toggle_settled(app: &mut App) {
+fn toggle_settled(app: &mut App, tx: &mut Tx) {
     let state = app.part_mut::<State>();
     if std::mem::take(&mut state.drafts_shown) {
-        state.open_draft = None;
         state.settled = true;
+        drafts::leave(app);
     } else {
         state.settled = !state.settled;
     }
-    if state.settled {
+    if app.part_mut::<State>().settled {
         app.read(Read::Settled);
     }
+    show_open(app, tx);
 }
 
-fn toggle_drafts(app: &mut App) {
+fn toggle_drafts(app: &mut App, tx: &mut Tx) {
     let state = app.part_mut::<State>();
     state.drafts_shown = !state.drafts_shown;
     if state.drafts_shown {
         state.settled = false;
     } else {
-        state.open_draft = None;
+        drafts::leave(app);
+    }
+    show_open(app, tx);
+}
+
+/// Brings the row the reader is on into sight, once the list or the page over it has changed.
+pub fn show_open(app: &mut App, tx: &mut Tx) {
+    if drafts_shown(app) {
+        if let Some(id) = open_draft(app) {
+            tx.scroll_into_view(draft_key(id));
+        }
+    } else if let Some(id) = current(app).map(String::from) {
+        reveal(app, &id, tx);
     }
 }
 
 /// Escape, where nothing else took it: out of drafts, else out of settled.
-pub fn back(app: &mut App) -> bool {
+pub fn back(app: &mut App, tx: &mut Tx) -> bool {
     if state(app).drafts_shown {
-        toggle_drafts(app);
+        toggle_drafts(app, tx);
     } else if state(app).settled {
-        toggle_settled(app);
+        toggle_settled(app, tx);
     } else {
         return false;
     }
@@ -309,7 +325,7 @@ fn plain(app: &App, name: String) -> El {
 fn heading(app: &App, path: &str) -> El {
     let look = app.look();
     let c = &look.c;
-    let projects = scope(app).projects;
+    let projects = &scope(app).projects;
     let held = checkouts(projects, path);
     let server = match held.is_empty() {
         true => Some(server_of(path)),
@@ -322,13 +338,14 @@ fn heading(app: &App, path: &str) -> El {
         false => held.iter().all(|p| offline(app, &p.path).is_some()),
     };
     let name = name(projects, path);
-    let words = |s: String, share: f32| text(s).font(type_::UI).color(fade(c.muted_foreground, share));
+    let muted = |share: f32| fade(c.muted_foreground, share);
+    let words = |s: String, share: f32| text(s).font(type_::UI).color(muted(share));
     let hover = fade(c.foreground, 0.75);
-    let label = row()
-        .min_w(0.0)
-        .shrink()
-        .child(words(name.into(), 0.7).truncate().group_color(hover))
-        .children(server.map(|s| words(format!("-{s}"), 0.4)));
+    let suffix = server.map(|s| format!("-{s}")).unwrap_or_default();
+    let label = words(format!("{name}{suffix}"), 0.7).group_color(hover);
+    // One text, so a long name and its machine are cut as one.
+    let tail = Span::new(name.len(), name.len() + suffix.len()).color(muted(0.4));
+    let label = label.spans(vec![tail]).truncate().min_w(0.0).shrink();
     let mark = gone.then(|| words("disconnected".into(), 0.6).ml(8.0));
     let plus = icon(&lucide::PLUS, 14.0).color(hover).group_opacity(0.0, 1.0);
     let to = path.to_string();
@@ -447,8 +464,10 @@ fn cap_group(app: &App, caps: &[Vec<String>]) -> El {
 }
 
 /// What the chords and the digits walk: the bots' chats, then the list whole.
+/// The history is walked alone, its chats being no part of it.
 pub fn ordered(app: &App) -> Vec<String> {
-    let chats = app.store.bots.iter().filter_map(|b| app.store.bot_session(b));
+    let bots = if settled_shown(app) { &[] } else { &app.store.bots[..] };
+    let chats = bots.iter().filter_map(|b| app.store.bot_session(b));
     let runs = runs(app, &under(&app.store));
     let rows = runs.iter().flat_map(Run::rows).map(|r| r.item);
     chats.chain(rows).map(|i| i.session_id.clone()).collect()
@@ -459,7 +478,7 @@ pub fn walk(app: &mut App, delta: isize, tx: &mut Tx) {
     if drafts_shown(app) {
         let runs = runs(app, &Under::default());
         let ids: Vec<String> = runs.iter().flat_map(Run::drafts).map(|d| d.id.clone()).collect();
-        let on = open_draft(app);
+        let on = state(app).open_draft.as_ref();
         let at = ids.iter().position(|id| on == Some(id));
         if let Some(next) = step(at, ids.len(), delta) {
             app.act(Action::OpenDraft(ids[next].clone()), tx);
@@ -530,7 +549,9 @@ fn around(app: &mut App, steps: &[isize]) {
     let at = ids.iter().position(|id| current(app) == Some(id));
     let steps = if at.is_some() { steps } else { &[1] };
     for next in steps.iter().filter_map(|d| step(at, ids.len(), *d)) {
-        if Some(next) != at {
+        // A running one's transcript is still being written, and is held already if it was seen.
+        let idle = app.store.status_of(&ids[next]) != SessionStatus::InProgress;
+        if Some(next) != at && idle {
             warm(app, &ids[next]);
         }
     }
@@ -539,6 +560,12 @@ fn around(app: &mut App, steps: &[isize]) {
 /// Holding the step chords' modifiers is the reader about to walk, so the rows
 /// one press away are read before the first arrow.
 pub fn arm(app: &mut App, held: Mods) {
+    let was = std::mem::replace(&mut app.part_mut::<State>().held, held);
+    // Letting go of a third key leaves the chord held too, and says nothing of walking.
+    let down = |m: Mods| [m.cmd, m.shift, m.alt].iter().filter(|on| **on).count();
+    if down(held) <= down(was) {
+        return;
+    }
     let holds = |s: Shortcut| {
         chord(app, s).is_some_and(|c| {
             let own = [c.has(ChordMod::Primary), c.has(ChordMod::Shift), c.has(ChordMod::Alt)];
@@ -551,7 +578,7 @@ pub fn arm(app: &mut App, held: Mods) {
     }
 }
 
-/// The branch this build was made on, without the words every worktree shares.
+/// The branch this build was made on.
 pub fn checkout() -> String {
     let mut dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let head = loop {
@@ -573,7 +600,8 @@ pub fn checkout() -> String {
     let head = head
         .and_then(|head| std::fs::read_to_string(head).ok())
         .unwrap_or_default();
-    badge(head.trim().strip_prefix("ref: refs/heads/").unwrap_or_default())
+    let head = head.trim();
+    head.strip_prefix("ref: refs/heads/").unwrap_or_default().into()
 }
 
 /// Stripped after the test for `main`, or a tree named `main` would read as no branch.
@@ -586,14 +614,15 @@ fn badge(branch: &str) -> String {
 
 /// Says a dev build is one, and which checkout it runs.
 pub fn dev_badge(app: &App) -> Option<El> {
-    let name = state(app).dev.as_ref()?;
+    let branch = state(app).dev.as_ref()?;
     let style = rune::TextStyle {
         size: 10.0,
         line_height: 10.0,
         ..type_::CODE
     };
     let ink = fade(app.look().c.muted_foreground, 0.6);
-    let words = text(name.clone()).font(style).color(ink).truncate();
+    let words = text(badge(branch)).font(style).color(ink).truncate();
+    let words = words.help(branch.clone()).help_delay(TITLE);
     Some(row().px(14.0).pb(8.0).child(words))
 }
 
@@ -637,18 +666,18 @@ mod tests {
     #[test]
     fn drafts_and_settled_each_turn_the_other_off_and_escape_leaves_either() {
         let mut app = app(1);
-        toggle_drafts(&mut app);
+        toggle_drafts(&mut app, &mut Tx::default());
         assert!(drafts_shown(&app) && !state(&app).settled);
         app.part_mut::<State>().open_draft = Some("d".into());
-        toggle_settled(&mut app);
+        toggle_settled(&mut app, &mut Tx::default());
         assert!(!drafts_shown(&app) && settled_shown(&app));
         assert_eq!(state(&app).open_draft, None);
-        assert!(back(&mut app));
+        assert!(back(&mut app, &mut Tx::default()));
         assert!(!state(&app).settled);
-        toggle_drafts(&mut app);
-        assert!(back(&mut app));
+        toggle_drafts(&mut app, &mut Tx::default());
+        assert!(back(&mut app, &mut Tx::default()));
         assert!(!drafts_shown(&app));
-        assert!(!back(&mut app));
+        assert!(!back(&mut app, &mut Tx::default()));
     }
 
     #[test]
