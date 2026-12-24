@@ -5,7 +5,6 @@
 //! mark them, and pictures as the word until `crates/pictures` can draw one.
 
 use rune::{Color, Cursor, El, Tx, col, icon, row, text};
-use serde_json::Value;
 use ui_base::dray_core::events::{AgentEventPayload as P, MessageSender};
 use ui_base::dray_core::harness::Harness;
 use ui_base::icons::lucide;
@@ -185,24 +184,16 @@ pub struct Queued {
 
 /// What waits on `session`'s turn, oldest first. Dray's own prompts draw nothing.
 pub fn queued(app: &App, session: &str) -> Vec<Queued> {
-    let list = app.store.queued.get(session).and_then(|q| q.as_array());
-    let pictures = |paths: &Value| {
-        let paths = paths.as_array().into_iter().flatten();
-        paths.filter(|p| p.as_str().is_some_and(is_picture)).count()
-    };
-    let row = |q: &Value| {
-        if q["hidden"].as_bool() == Some(true) {
-            return None;
-        }
-        let from: Option<MessageSender> = serde_json::from_value(q["from"].clone()).ok();
-        Some(Queued {
-            id: q["id"].as_str()?.into(),
-            body: body(q["text"].as_str()?, from.as_ref()),
-            lines: relay::clamp_lines(from.as_ref()),
-            pictures: pictures(&q["attachmentPaths"]),
+    let list = app.store.queued.get(session).into_iter().flatten();
+    list.map(|q| &q.message)
+        .filter(|q| !q.hidden)
+        .map(|q| Queued {
+            id: q.id.clone(),
+            body: body(&q.text, q.from.as_ref()),
+            lines: relay::clamp_lines(q.from.as_ref()),
+            pictures: q.attachment_paths.iter().filter(|p| is_picture(p)).count(),
         })
-    };
-    list.into_iter().flatten().filter_map(row).collect()
+        .collect()
 }
 
 /// Whether the agent can be told to take the queue at once. Only these two:
