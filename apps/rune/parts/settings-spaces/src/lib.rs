@@ -23,7 +23,7 @@ pub struct SettingsSpaces;
 struct State {
     spaces: spaces::Spaces,
     shortcuts: shortcuts::Shortcuts,
-    /// By the row an update was pressed on.
+    /// By the row an update was pressed on, and its machine.
     updates: HashMap<String, servers::Update>,
     known: servers::Known,
 }

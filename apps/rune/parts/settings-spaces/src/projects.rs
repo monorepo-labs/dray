@@ -266,8 +266,11 @@ fn update_line(app: &App, at: &str, id: &str) -> El {
             .build(look)
             .on_press(move |app: &mut App| servers::update(app, &asked, &pressed))
     };
-    let said = state(app).updates.get(at).and_then(|u| u.said.as_deref());
-    let gone = at.to_string();
+    let said = state(app)
+        .updates
+        .get(&servers::pressed(at, id))
+        .and_then(|u| u.said.as_deref());
+    let gone = servers::pressed(at, id);
     col()
         .key(format!("update-line/{at}/{id}"))
         .on_unmount(move |app: &mut App, _| drop(app.part_mut::<crate::State>().updates.remove(&gone)))

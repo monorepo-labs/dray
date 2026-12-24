@@ -133,7 +133,13 @@ Files: `components/AgentIcon.tsx` `components/AppIcon.tsx` `components/DrayIcons
 
 `crates/faces` · needs `theme` · [cases](port/faces.md) · 1,249 lines
 
-Bot faces, people, the working orb. **Flat and still today.** Left: the 3D finish, blinking, looking about, the orb (npm `@yogesharc/thinking-orbs`, patched), photos.
+Bot faces, people, the working orb. **Done.** See them with `./snap faces`.
+
+- **A face**: `Face::new(&bot.id, Some(&avatar)).size(…).mood(…).el(look)`. The id sets where in its breath it starts, so prefer it to `bot_face`. Faces of one bot drawn by one line of code, as in a list of its messages or a picker's shapes, want a `.key(…)` each, or they move as one. `.still()` for a face that says who, `.motion(Motion::Subtle)` for the bot's page. `face_of` picks the mood from what a bot is doing.
+- **An orb**: `Orb::new(OrbState::Searching).size(…).label(…).el(look)`; `orb` is the working one with no label, for beside words.
+- **A person**: `person_photo(look, name, size, url)`, with `avatar_url(email)` for a commit's author. The picture is fetched once it is on screen.
+- **The switchers' dots**: `dot_track`.
+- `set_finish` is the dev build's Faces switch; `sidebar-bots` draws the switch and keeps the pick.
 
 Files: `components/BotFace.css` `components/BotFace.tsx` `components/BotAvatar.tsx` `components/Avatar.tsx` `components/SessionAvatar.tsx` `components/Orb.tsx` `components/DotTrack.tsx` `hooks/useAvatar.ts` `lib/avatar.ts` `lib/botAvatar.ts` `lib/botShapes.ts` `lib/faceFinish.ts`
 
@@ -739,7 +745,7 @@ Files: `components/BotRuns.tsx` `components/RoutinesSection.tsx` `components/Lib
 
 Shortcuts, Spaces and Projects. **Done.** `OpenSettings("spaces/new")` opens Spaces with the name field up. Stand-ins until their jobs land: the sandbox marks in `src/projects.rs` (`icons`), and the machine list in `src/servers.rs` (`machines`). See it with `./snap settings-spaces`.
 
-From `settings-spaces`: the digit rows a reader can rebind (`ade.digitChords`) are read by `src/chords.rs` alone. `sidebar-bots`, `tabs` and `splits` need them. `base` (#2529) ports the same chords: when it lands, `chords.rs` goes.
+From `settings-spaces`: the digit rows a reader can rebind (`ade.digitChords`) are read by `src/chords.rs` alone. `sidebar-bots`, `tabs` and `splits` need them. `base` (#2529) ports the same chords: when it lands, `chords.rs` goes. For later: a chord recorded with ⌃ on a Mac, or Super elsewhere, is saved as `mod` and answers only the main key; Option with a dead-key letter (⌥N) can't be recorded on a Mac; `src/space.rs` repeats `parts/sidebar/src/scope.rs`, and `src/servers.rs` repeats `ui-cloud`.
 
 Files: `components/settings/ShortcutsSettings.tsx` `components/settings/SpacesSettings.tsx` `components/settings/ProjectsSettings.tsx`
 

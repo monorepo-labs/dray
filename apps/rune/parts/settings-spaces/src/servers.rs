@@ -267,9 +267,14 @@ pub enum Stage {
     Done,
 }
 
+/// What an update is kept under: a row may move to another machine mid-update.
+pub fn pressed(at: &str, id: &str) -> String {
+    format!("{at}\n{id}")
+}
+
 /// How far `id`'s update has got, as pressed on the row `at`.
 pub fn stage(app: &App, at: &str, id: &str) -> Stage {
-    let Some(from) = state(app).updates.get(at).and_then(|u| u.from.as_ref()) else {
+    let Some(from) = state(app).updates.get(&pressed(at, id)).and_then(|u| u.from.as_ref()) else {
         return Stage::Behind;
     };
     match machine(app, id) {
@@ -285,8 +290,8 @@ pub fn update(app: &mut App, at: &str, id: &str) {
         from: Some(from),
         said: None,
     };
-    app.part_mut::<State>().updates.insert(at.into(), update);
-    let at = at.to_string();
+    app.part_mut::<State>().updates.insert(pressed(at, id), update);
+    let at = pressed(at, id);
     app.call(
         "update_server",
         json!({ "server": id }),
@@ -401,7 +406,7 @@ mod tests {
         event("servers_changed", &mini("0.20.0", json!({})), &mut app);
         update(&mut app, "row", "mini");
         assert_eq!(stage(&app, "row", "mini"), Stage::Behind);
-        let said = state(&app).updates["row"].said.as_deref();
+        let said = state(&app).updates[&pressed("row", "mini")].said.as_deref();
         assert_eq!(said, Some("No newer release yet"));
     }
 
