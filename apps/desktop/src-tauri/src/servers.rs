@@ -832,12 +832,13 @@ pub async fn start(sink: Sink) {
 /// Connects and says hello. Answers the admitted socket, or why not.
 async fn admit(url: &str, token: &str) -> Result<(Socket, Welcome), String> {
     // `counts`: this app reports the sessions it starts there, so the server
-    // must not. This Mac's own server is reached through `admit_as_host`
-    // instead and counts its sessions itself.
+    // must not. A build with no key reports nothing, so it leaves them, and the
+    // counts that server holds, to an app that can. This Mac's own server is
+    // reached through `admit_as_host` instead and counts its sessions itself.
     // `deflate`: a remote link can be slow enough that a transcript's bytes
     // are most of the wait. Loopback below leaves it off, as pure CPU.
     // `client`: the kind alone, which the server splits its own usage counts by.
-    admit_with(url, json!({ "v": PROTOCOL, "token": token, "counts": true, "deflate": true, "client": "desktop" })).await
+    admit_with(url, json!({ "v": PROTOCOL, "token": token, "counts": crate::analytics::reports(), "deflate": true, "client": "desktop" })).await
 }
 
 /// This Mac's own server, which may call back into the app: browser steps go
@@ -1100,7 +1101,7 @@ async fn run_relayed(id: String, via: Via) {
             continue;
         };
         set(&id, ServerStatus::Connecting, None, None, None);
-        let hello = json!({ "v": PROTOCOL, "token": token, "counts": true, "deflate": true, "via": via.machine, "client": "desktop" });
+        let hello = json!({ "v": PROTOCOL, "token": token, "counts": crate::analytics::reports(), "deflate": true, "via": via.machine, "client": "desktop" });
         match try_admit(&url, hello).await {
             Ok((ws, welcome)) => {
                 if is_twin(&welcome).await {
