@@ -757,6 +757,9 @@ impl Pages {
         let page = self
             .host
             .surface_el(surface(key, tab), tab, tab, scale, zoom, host, pressed)
+            // On a Mac the window lets no click focus anything (`Cx::keyboard_focus_only`) that doesn't
+            // ask, and a click on the page would take the keyboard from it.
+            .focus_on_press()
             .no_focus_ring();
         // The tab is in the key, or Rune takes the next tab's element for this one's and keeps its input.
         let edit = move |s: &mut S, ev: &KeyEvent, down: bool, tx: &mut Tx| {
