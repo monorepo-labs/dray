@@ -450,7 +450,8 @@ export default function ViewTabs({
       pick: () => {
         onChange("browser");
         setPendingTab(browserId, false);
-        if (!page.active) void activateTab(browserId, page.id);
+        // The one already lit too: this is what gives a page the keyboard.
+        void activateTab(browserId, page.id);
       },
       close: () => {
         void closeTab(browserId, page.id);
@@ -629,7 +630,7 @@ export default function ViewTabs({
             picks?.onClose(pick.id);
           });
     if (!close) return undefined;
-    return () => {
+    const leave = () => {
       removeSplit(sessionId, key);
       // The store hands a lost lead's group to its leftmost card.
       const next = group.keys.find((k) => k !== key);
@@ -637,6 +638,11 @@ export default function ViewTabs({
         if (byKey.has(next)) byKey.get(next)!.pick();
         else if (next.startsWith("pick:")) picks?.onPick(next.slice(5));
       }
+    };
+    // A file with unsaved edits asks first, and stays in the split until told.
+    if (key.startsWith("file:")) return () => closeFile(sessionId, key.slice("file:".length), leave);
+    return () => {
+      leave();
       close();
     };
   };
@@ -1615,7 +1621,8 @@ export function NewTaskTabs({
   // for the URL bar instead.
   const browserPicked = useRef(false);
   const pages = useBrowserTabs(browser.id) ?? [];
-  const pending = usePendingTab(browser.id);
+  const blank = useBlankTabs(browser.id).active;
+  const pending = blank !== null;
   const open = (server: ServerId) => {
     lightNewTaskBrowser(false);
     openTerminal(NEW_TASK_ROW, newTerminal(NEW_TASK_ROW, server, true));
@@ -1626,8 +1633,13 @@ export function NewTaskTabs({
     lightNewTaskBrowser(true);
     onChange?.();
   };
+  // The row draws the one blank being filled in. Any other left behind would
+  // turn up as a tab of the task sent from here.
+  const dropBlank = () => {
+    if (blank !== null) closeBlankTab(browser.id, blank, false);
+  };
   const newTab = () => {
-    setPendingTab(browser.id, true);
+    if (blank === null) setPendingTab(browser.id, true);
     showBrowser();
   };
   useHotkey("browser.newTab", newTab);
@@ -1665,8 +1677,8 @@ export function NewTaskTabs({
           active={browser.lit && page.active && !pending}
           strip
           onPick={() => {
-            setPendingTab(browser.id, false);
-            if (!page.active) void activateTab(browser.id, page.id);
+            dropBlank();
+            void activateTab(browser.id, page.id);
             showBrowser();
           }}
           onClose={() => void closeTab(browser.id, page.id)}
@@ -1679,7 +1691,7 @@ export function NewTaskTabs({
           active={browser.lit}
           strip
           onPick={showBrowser}
-          onClose={() => setPendingTab(browser.id, false)}
+          onClose={dropBlank}
         />
       )}
       {tabs.map((t) => (

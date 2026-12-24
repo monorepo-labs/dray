@@ -453,7 +453,7 @@ async function open(live: Live) {
     engine.reset();
     live.end = snap.end;
     live.parsed = live.acked = 0;
-    engine.write(snap.data, () => parsedTo(live, snap.end));
+    engine.replay(snap.data, () => parsedTo(live, snap.end));
     live.exited = snap.exited !== null;
     // A shell that has drawn nothing yet is still starting: keys wait for its
     // prompt, or 1.5s where it prints none.

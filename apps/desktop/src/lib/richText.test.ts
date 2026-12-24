@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { highlightSegments } from "./highlight";
 import { rememberIssueTitle } from "./issue";
-import { diffRange } from "./richDom";
+import { diffRange, moveText } from "./richDom";
 import { chipLabel, chipSignature, placeSegments, pushEntry, type Entry } from "./richText";
 
 const ID = "0195f2a1-8c3d-7e4b-9f11-2ab7c0d3e5f6";
@@ -311,5 +311,21 @@ describe("undo history", () => {
     expect(next).toBe(at);
     expect(history).toHaveLength(2);
     expect(history[1].caret).toBe(0);
+  });
+});
+
+describe("moveText", () => {
+  const tag = "@src/lib/keep.ts";
+  const value = `read ${tag} first`;
+  const from = { start: 5, end: 5 + tag.length };
+
+  it("moves a tag whole, either way", () => {
+    expect(moveText(value, from, 0)).toEqual({ value: `${tag}read  first`, caret: tag.length });
+    expect(moveText(value, from, value.length)).toEqual({ value: `read  first${tag}`, caret: value.length });
+  });
+
+  it("moves nothing dropped on itself", () => {
+    expect(moveText(value, from, from.start + 3)).toBeNull();
+    expect(moveText(value, from, from.end)).toBeNull();
   });
 });

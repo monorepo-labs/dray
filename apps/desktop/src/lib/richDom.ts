@@ -206,17 +206,29 @@ export function caretOf(root: HTMLElement): number | null {
   return offsetOf(root, range.startContainer, range.startOffset);
 }
 
-/// Puts the caret at an index.
-export function placeCaret(root: HTMLElement, index: number): void {
-  const { node, offset } = locate(root, index);
+/// Puts the caret at an index, or selects up to `focus`, its moving end.
+export function placeCaret(root: HTMLElement, index: number, focus = index): void {
+  const from = locate(root, index);
+  const to = focus === index ? from : locate(root, focus);
+  window.getSelection()?.setBaseAndExtent(from.node, from.offset, to.node, to.offset);
+}
 
-  const range = document.createRange();
-  range.setStart(node, offset);
-  range.collapse(true);
-
+/// The two ends of a selection in this box as indexes, in the order the reader
+/// made it, or `null` for a caret.
+export function selectedEnds(root: HTMLElement): { anchor: number; focus: number } | null {
   const selection = window.getSelection();
-  selection?.removeAllRanges();
-  selection?.addRange(range);
+  const { anchorNode, focusNode } = selection ?? {};
+  if (!selection || !anchorNode || !focusNode) return null;
+  if (!root.contains(anchorNode) || !root.contains(focusNode)) return null;
+  const anchor = offsetOf(root, anchorNode, selection.anchorOffset);
+  const focus = offsetOf(root, focusNode, selection.focusOffset);
+  return anchor === focus ? null : { anchor, focus };
+}
+
+/// The index under a point on screen, or `null` where it is not in this box.
+export function indexAt(root: HTMLElement, x: number, y: number): number | null {
+  const range = document.caretRangeFromPoint?.(x, y);
+  return range && root.contains(range.startContainer) ? offsetOf(root, range.startContainer, range.startOffset) : null;
 }
 
 /// Scrolls the box, and only the box, so the selection's moving end is in view.
@@ -361,6 +373,20 @@ export function selectionRange(root: HTMLElement): { start: number; end: number 
     start: offsetOf(root, range.startContainer, range.startOffset),
     end: offsetOf(root, range.endContainer, range.endOffset),
   };
+}
+
+/// `value` with the text in `from` moved to `to`, and the index it ends at.
+/// `null` where `to` is inside it, which moves nothing.
+export function moveText(
+  value: string,
+  from: { start: number; end: number },
+  to: number,
+): { value: string; caret: number } | null {
+  if (to >= from.start && to <= from.end) return null;
+  const text = value.slice(from.start, from.end);
+  const rest = value.slice(0, from.start) + value.slice(from.end);
+  const at = to < from.start ? to : to - text.length;
+  return { value: rest.slice(0, at) + text + rest.slice(at), caret: at + text.length };
 }
 
 /// The one range two strings differ over — common prefix and common suffix cut

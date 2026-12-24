@@ -207,13 +207,13 @@ export function syncDoc(store: string, path: string, text: string) {
 }
 
 /// A Files tab whose close is waiting on the reader, it holding unsaved edits.
-let closing: { sid: string; path: string } | null = null;
+let closing: { sid: string; path: string; closing?: () => void } | null = null;
 
 /// Every Files tab close comes through here first, from the cross, ⌘W and a
 /// split pane alike. A dirty draft holds the close and asks; a clean one is
 /// dropped with its tab. Held without a question mid-save, the Docs panel's
 /// rule: the write is already with the OS, so "discard" would be a lie.
-guardCloses((sid, path) => {
+guardCloses((sid, path, then) => {
   const store = filesDocKey(sid);
   const doc = find(store, path);
   if (!doc) return false;
@@ -222,7 +222,7 @@ guardCloses((sid, path) => {
     return false;
   }
   if (doc.body.status === "ready" && !doc.body.saving) {
-    closing = { sid, path };
+    closing = { sid, path, closing: then };
     emit();
   }
   return true;
@@ -241,7 +241,7 @@ export function answerFileClose(discard: boolean) {
   emit();
   if (!asked || !discard) return;
   closeDoc(filesDocKey(asked.sid), asked.path);
-  closeFile(asked.sid, asked.path);
+  closeFile(asked.sid, asked.path, asked.closing);
 }
 
 type DocsSnapshot = SessionDocs & { opened: number };
