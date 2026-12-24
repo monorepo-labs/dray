@@ -86,17 +86,14 @@ pub fn link_dialog(app: &App) {
         .build(look)
         .autofocus()
         .on_press(|app: &mut App, tx: &mut Tx| resolve(app, false, tx));
-    let answers = row()
-        .w_full()
-        .items_center()
-        .gap(8.0)
-        .children([copy, ui_kit::grow(), cancel, outside, here]);
     app.float(|layer| {
         Dialog::alert("link", "Open this link?")
             .description("In Dray's browser, or in your default browser.")
             .width(480.0)
             .child(address)
-            .footer([answers])
+            .footer_start(copy)
+            // They are not one height, and React centres them.
+            .footer([row().items_center().gap(8.0).children([cancel, outside, here])])
             .build(look, layer, dismiss);
     });
 }
