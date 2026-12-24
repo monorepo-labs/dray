@@ -9,6 +9,7 @@ pub mod audit;
 pub mod auto_merge;
 pub mod compact;
 pub mod learn;
+pub(crate) mod moving;
 pub mod react;
 pub mod recall;
 pub mod talk;
@@ -925,6 +926,12 @@ async fn send_since(path: &str, sink: &Sink) -> Result<()> {
         since[at].1 = kept;
     }
     sent
+}
+
+/// Whether the bot at `path` is still to be told what the user did to its tasks.
+#[cfg(any(feature = "serve", feature = "desktop"))]
+fn since_waiting(path: &str) -> bool {
+    SINCE.lock().unwrap().iter().any(|(p, tasks)| same_dir(p, path) && !tasks.is_empty())
 }
 
 /// Notes the reader's merge of PR `number` against the bot task whose branch
