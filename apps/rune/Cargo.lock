@@ -779,6 +779,7 @@ dependencies = [
  "part-vault-settings",
  "rune",
  "ui-base",
+ "ui-pictures",
  "ui-prs",
  "ui-vault",
 ]
@@ -4743,6 +4744,16 @@ version = "0.1.0"
 [[package]]
 name = "ui-pictures"
 version = "0.1.0"
+dependencies = [
+ "base64",
+ "dray",
+ "log",
+ "rune",
+ "serde_json",
+ "tokio",
+ "ui-base",
+ "ui-text",
+]
 
 [[package]]
 name = "ui-prs"

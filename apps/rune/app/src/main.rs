@@ -6,6 +6,7 @@ use ui_base::Part;
 /// so what decides for a case (a bot's chat) sits above what draws the rest.
 /// Pages that take the whole window stack the other way: the last is on top.
 static PARTS: &[&dyn Part] = &[
+    &ui_pictures::PictureViewer,
     &ui_prs::PrData,
     &ui_vault::Vaults,
     &part_shell::Shell,

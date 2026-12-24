@@ -195,7 +195,16 @@ Files: `components/composer/RichInput.tsx` `lib/richDom.ts` `lib/richText.ts` `l
 
 `crates/pictures` · needs `wire` `kit-controls` · [cases](port/media.md) · 2,087 lines
 
-Loading, caching and sizing pictures from any server, and the rows that show them.
+Loading, caching and sizing pictures from any server, and the rows that show them. **Done.** Rows: `image_row`, `media_row`, `gallery`, `proof_image`. A small list's thumbnail is `small_thumb`; any other picture is `Picture::file` or `Picture::url`. See them with `./snap pictures`. Waiting on others:
+
+- `transcript`: wrap the scroller in `watch_scroller`, hand rows its `Root`, and put `version(app)` in a memoised row's version. Without a `Root` every picture counts as on screen. A row taller than the window that isn't virtual needs `.scroll_anchor()` to keep its place.
+- `markdown`: one `MediaSet` per message, passed to each picture in page order. Its `shown` is the list for `Place::Player`.
+- `turn-rows`: `Media::of` turns `turns::media` into what `media_row` takes.
+- `store-chats`: call `carry` once a send is archived, so its pictures don't blink.
+- `media`: answer `Place::Viewer` and `Place::Player`, and read through `shown`. Until then a click opens nothing and a lone recording draws nothing.
+- `wire`: a file on another machine comes through `read_file`, which stops at 5MB and gives no video. Read it over `/file` in `source.rs` instead.
+
+The texture budget is set here, for the whole app, from what is drawn: Rune's own 48MB is two Retina screenshots.
 
 Files: `components/chat/ImageGallery.tsx` `components/chat/ImageRow.tsx` `components/chat/MediaRow.tsx` `components/chat/ProofImage.tsx` `hooks/usePictureView.ts` `hooks/useFirstFrame.ts` `lib/imageCache.ts` `lib/mediaPath.ts` `lib/pictureRoot.ts` `lib/pictureSize.ts` `lib/thumbnail.ts` `lib/firstFrame.ts`
 
