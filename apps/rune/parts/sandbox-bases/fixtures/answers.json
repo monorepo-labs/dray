@@ -1,0 +1,430 @@
+{
+ "boat_bases": [
+  {
+   "repo": "acme/dray",
+   "status": "ready",
+   "setup": {
+    "branch": "main",
+    "runtime": "node 22",
+    "install": "pnpm install --frozen-lockfile",
+    "workspace": "pnpm",
+    "apps": [
+     {
+      "name": "web",
+      "path": "apps/web",
+      "enabled": true,
+      "build": "pnpm build",
+      "test": "pnpm test"
+     },
+     {
+      "name": "docs",
+      "path": "apps/docs",
+      "enabled": true,
+      "build": "pnpm build",
+      "test": ""
+     },
+     {
+      "name": "relay",
+      "path": "apps/relay",
+      "enabled": false,
+      "build": "cargo build",
+      "test": "cargo test"
+     }
+    ],
+    "env": [
+     "DATABASE_URL",
+     "STRIPE_KEY"
+    ]
+   },
+   "snapshot": "s1",
+   "builtAt": "2025-12-28T10:00:00Z",
+   "dray": "0.40.0",
+   "agents": {
+    "on": {},
+    "behind": [
+     "claude"
+    ]
+   },
+   "auto": {
+    "every": "daily",
+    "day": 0,
+    "minute": 180
+   }
+  },
+  {
+   "repo": "acme/site",
+   "status": "ready",
+   "setup": {
+    "branch": "main",
+    "runtime": "node 22",
+    "install": "pnpm install --frozen-lockfile",
+    "workspace": "pnpm",
+    "apps": [
+     {
+      "name": "web",
+      "path": "apps/web",
+      "enabled": true,
+      "build": "pnpm build",
+      "test": "pnpm test"
+     },
+     {
+      "name": "docs",
+      "path": "apps/docs",
+      "enabled": true,
+      "build": "pnpm build",
+      "test": ""
+     },
+     {
+      "name": "relay",
+      "path": "apps/relay",
+      "enabled": false,
+      "build": "cargo build",
+      "test": "cargo test"
+     }
+    ],
+    "env": [
+     "DATABASE_URL",
+     "STRIPE_KEY"
+    ]
+   },
+   "snapshot": "s2",
+   "builtAt": "2025-12-30T10:00:00Z",
+   "dray": "0.42.0",
+   "agents": {
+    "on": {},
+    "behind": [
+     "codex"
+    ]
+   },
+   "failedApps": [
+    {
+     "path": "apps/web",
+     "error": "error TS2322: Type 'string' is not assignable to type 'number'.\n  src/app.ts:14:3",
+     "log": "app:apps/web"
+    },
+    {
+     "path": "apps/docs",
+     "error": "x"
+    }
+   ],
+   "cancelledAt": "2025-12-31T10:00:00Z"
+  },
+  {
+   "repo": "acme/building",
+   "status": "building",
+   "setup": {
+    "branch": "main",
+    "runtime": "node 22",
+    "install": "pnpm install --frozen-lockfile",
+    "workspace": "pnpm",
+    "apps": [
+     {
+      "name": "web",
+      "path": "apps/web",
+      "enabled": true,
+      "build": "pnpm build",
+      "test": "pnpm test"
+     },
+     {
+      "name": "docs",
+      "path": "apps/docs",
+      "enabled": true,
+      "build": "pnpm build",
+      "test": ""
+     },
+     {
+      "name": "relay",
+      "path": "apps/relay",
+      "enabled": false,
+      "build": "cargo build",
+      "test": "cargo test"
+     }
+    ],
+    "env": [
+     "DATABASE_URL",
+     "STRIPE_KEY"
+    ]
+   },
+   "steps": [
+    {
+     "name": "Sandbox",
+     "state": "done",
+     "detail": "From Boat"
+    },
+    {
+     "name": "Clone",
+     "state": "done",
+     "detail": "acme/building · main"
+    },
+    {
+     "name": "Install",
+     "state": "running",
+     "detail": "pnpm install --frozen-lockfile && cargo fetch --manifest-path apps/desktop/src-tauri/Cargo.toml && cargo fetch --manifest-path apps/cli/Cargo.toml"
+    },
+    {
+     "name": "Build web",
+     "state": "waiting"
+    },
+    {
+     "name": "Save",
+     "state": "waiting"
+    }
+   ]
+  },
+  {
+   "repo": "acme/updating",
+   "status": "building",
+   "job": "updateAgents",
+   "setup": {
+    "branch": "main",
+    "runtime": "node 22",
+    "install": "pnpm install --frozen-lockfile",
+    "workspace": "pnpm",
+    "apps": [
+     {
+      "name": "web",
+      "path": "apps/web",
+      "enabled": true,
+      "build": "pnpm build",
+      "test": "pnpm test"
+     },
+     {
+      "name": "docs",
+      "path": "apps/docs",
+      "enabled": true,
+      "build": "pnpm build",
+      "test": ""
+     },
+     {
+      "name": "relay",
+      "path": "apps/relay",
+      "enabled": false,
+      "build": "cargo build",
+      "test": "cargo test"
+     }
+    ],
+    "env": [
+     "DATABASE_URL",
+     "STRIPE_KEY"
+    ]
+   },
+   "snapshot": "s3",
+   "builtAt": "2025-12-20T10:00:00Z"
+  },
+  {
+   "repo": "acme/broken",
+   "status": "failed",
+   "setup": {
+    "branch": "main",
+    "runtime": "node 22",
+    "install": "pnpm install --frozen-lockfile",
+    "workspace": "pnpm",
+    "apps": [
+     {
+      "name": "web",
+      "path": "apps/web",
+      "enabled": true,
+      "build": "pnpm build",
+      "test": "pnpm test"
+     },
+     {
+      "name": "docs",
+      "path": "apps/docs",
+      "enabled": true,
+      "build": "pnpm build",
+      "test": ""
+     },
+     {
+      "name": "relay",
+      "path": "apps/relay",
+      "enabled": false,
+      "build": "cargo build",
+      "test": "cargo test"
+     }
+    ],
+    "env": [
+     "DATABASE_URL",
+     "STRIPE_KEY"
+    ]
+   },
+   "error": "Install failed",
+   "steps": [
+    {
+     "name": "Sandbox",
+     "state": "done",
+     "detail": "From Boat"
+    },
+    {
+     "name": "Clone",
+     "state": "done",
+     "detail": "acme/broken · main"
+    },
+    {
+     "name": "Install",
+     "state": "failed",
+     "detail": "ERR_PNPM_OUTDATED_LOCKFILE  Cannot install with \"frozen-lockfile\" because pnpm-lock.yaml is not up to date with package.json\n\nNote that in CI environments this setting is true by default.",
+     "log": "install"
+    },
+    {
+     "name": "Build web",
+     "state": "waiting"
+    },
+    {
+     "name": "Save",
+     "state": "waiting"
+    }
+   ]
+  },
+  {
+   "repo": "acme/cancelled",
+   "status": "setup",
+   "setup": {
+    "branch": "main",
+    "runtime": "node 22",
+    "install": "pnpm install --frozen-lockfile",
+    "workspace": "pnpm",
+    "apps": [
+     {
+      "name": "web",
+      "path": "apps/web",
+      "enabled": true,
+      "build": "pnpm build",
+      "test": "pnpm test"
+     },
+     {
+      "name": "docs",
+      "path": "apps/docs",
+      "enabled": true,
+      "build": "pnpm build",
+      "test": ""
+     },
+     {
+      "name": "relay",
+      "path": "apps/relay",
+      "enabled": false,
+      "build": "cargo build",
+      "test": "cargo test"
+     }
+    ],
+    "env": [
+     "DATABASE_URL",
+     "STRIPE_KEY"
+    ]
+   },
+   "cancelledAt": "2025-12-31T10:00:00Z"
+  }
+ ],
+ "boat_sign_ins": {
+  "claude": {
+   "at": "2025-12-20T10:00:00Z"
+  },
+  "github": {
+   "who": "ada",
+   "at": "2025-12-20T10:00:00Z"
+  }
+ },
+ "boat_home": {
+  "exists": true,
+  "updating": false,
+  "dray": "0.42.0",
+  "agents": {
+   "behind": []
+  }
+ },
+ "boat_sizes": {
+  "sizes": [
+   {
+    "id": "s",
+    "name": "Small · 2 vCPU · 4 GB"
+   },
+   {
+    "id": "m",
+    "name": "Medium · 4 vCPU · 8 GB"
+   },
+   {
+    "id": "l",
+    "name": "Large · 8 vCPU · 16 GB",
+    "allowed": false
+   }
+  ],
+  "picked": "m"
+ },
+ "latest_dray": "0.42.0",
+ "sandbox_plugins": [],
+ "boat_github_repos": [
+  {
+   "slug": "acme/api"
+  },
+  {
+   "slug": "acme/dray"
+  },
+  {
+   "slug": "acme/infra-scripts-with-a-really-long-name-that-runs-off-the-row"
+  },
+  {
+   "slug": "ada/dotfiles"
+  },
+  {
+   "slug": "ada/notes"
+  },
+  {
+   "slug": "ada/blog"
+  },
+  {
+   "slug": "ada/site"
+  },
+  {
+   "slug": "ada/tools"
+  }
+ ],
+ "boat_base_log": "$ pnpm install --frozen-lockfile\n\nScope: all 5 workspace projects\nProgress: resolved 37, reused 31, downloaded 6, added 0\nProgress: resolved 74, reused 62, downloaded 12, added 0\nProgress: resolved 111, reused 93, downloaded 18, added 0\nProgress: resolved 148, reused 124, downloaded 24, added 0\nProgress: resolved 185, reused 155, downloaded 30, added 0\nProgress: resolved 222, reused 186, downloaded 36, added 0\nProgress: resolved 259, reused 217, downloaded 42, added 0\nProgress: resolved 296, reused 248, downloaded 48, added 0\nProgress: resolved 333, reused 279, downloaded 54, added 0\nProgress: resolved 370, reused 310, downloaded 60, added 0\nProgress: resolved 407, reused 341, downloaded 66, added 0\nProgress: resolved 444, reused 372, downloaded 72, added 0\nProgress: resolved 481, reused 403, downloaded 78, added 0\nProgress: resolved 518, reused 434, downloaded 84, added 0\nProgress: resolved 555, reused 465, downloaded 90, added 0\nProgress: resolved 592, reused 496, downloaded 96, added 0\nProgress: resolved 629, reused 527, downloaded 102, added 0\nProgress: resolved 666, reused 558, downloaded 108, added 0\nProgress: resolved 703, reused 589, downloaded 114, added 0\nProgress: resolved 740, reused 620, downloaded 120, added 0\nProgress: resolved 777, reused 651, downloaded 126, added 0\nProgress: resolved 814, reused 682, downloaded 132, added 0\nProgress: resolved 851, reused 713, downloaded 138, added 0\nProgress: resolved 888, reused 744, downloaded 144, added 0\nProgress: resolved 925, reused 775, downloaded 150, added 0\nProgress: resolved 962, reused 806, downloaded 156, added 0\nProgress: resolved 999, reused 837, downloaded 162, added 0\nProgress: resolved 1036, reused 868, downloaded 168, added 0\nProgress: resolved 1073, reused 899, downloaded 174, added 0\n ERR_PNPM_OUTDATED_LOCKFILE  Cannot install with \"frozen-lockfile\" because pnpm-lock.yaml is not up to date with package.json",
+ "boat_base_reveal": {
+  "DATABASE_URL": "postgres://localhost:5432/dray",
+  "STRIPE_KEY": "sk_test_made_up"
+ },
+ "detect_cloud_setup": {
+  "runtime": "node 22",
+  "install": "pnpm install",
+  "workspace": "pnpm",
+  "apps": [
+   {
+    "name": "web",
+    "path": "apps/web",
+    "build": "pnpm build",
+    "test": "pnpm test"
+   },
+   {
+    "name": "docs",
+    "path": "apps/docs",
+    "build": "pnpm build",
+    "test": ""
+   }
+  ],
+  "env": [
+   "DATABASE_URL",
+   "STRIPE_KEY"
+  ]
+ },
+ "detect_cloud_setup_github": {
+  "runtime": "node 22",
+  "install": "pnpm install",
+  "workspace": "pnpm",
+  "apps": [
+   {
+    "name": "web",
+    "path": "apps/web",
+    "build": "pnpm build",
+    "test": "pnpm test"
+   },
+   {
+    "name": "root",
+    "path": ".",
+    "build": "make",
+    "test": ""
+   }
+  ],
+  "env": [
+   "DATABASE_URL"
+  ]
+ }
+}

@@ -3180,9 +3180,13 @@ dependencies = [
 name = "part-sandbox-bases"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-settings-rows",
 ]
 
 [[package]]
