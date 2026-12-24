@@ -486,7 +486,7 @@ impl App {
     /// Tells every part something this machine noticed, as an event of the server's.
     pub fn emit(&mut self, name: &str, payload: Value, tx: &mut Tx) {
         let parts = self.parts;
-        parts.iter().for_each(|p| p.event(name, &payload, self, tx));
+        parts.iter().for_each(|p| p.event_from(LOCAL, name, &payload, self, tx));
     }
 
     /// Whether some part took `action`. [`App::act`] for one the app has no answer to itself.
@@ -809,7 +809,9 @@ impl App {
             Signal::Event(Event { server, name, payload }) => {
                 self.cloud.event(&server, &name, &payload);
                 self.chats(|store| store.event_from(&server, &name, &payload));
-                parts.iter().for_each(|p| p.event(&name, &payload, self, tx));
+                parts
+                    .iter()
+                    .for_each(|p| p.event_from(&server, &name, &payload, self, tx));
             }
         }
         self.tell(tx);

@@ -9,8 +9,8 @@ use ui_base::store::place::LOCAL;
 use ui_base::store::{GiveBack, Prompt};
 use ui_base::{Action, App, NewTaskBrowser, Start, draft_key, reply, set_reply, take_reply};
 
-use crate::MAX_UPLOAD_BYTES;
 use crate::state::{self, Key};
+use crate::{MAX_UPLOAD_BYTES, errands};
 
 /// Whether Enter would send what `key`'s composer holds.
 pub fn can_send(app: &App, key: &Key) -> bool {
@@ -101,8 +101,9 @@ pub fn prompt(app: &mut App, text: String, tx: &mut Tx) {
     }
 }
 
-fn go(app: &mut App, prompt: Prompt, tx: &mut Tx) {
+fn go(app: &mut App, mut prompt: Prompt, tx: &mut Tx) {
     app.cloud.set_cloud_failure(None);
+    errands::hold(app, &mut prompt);
     app.chats(|store| store.send(prompt));
     // The page may have moved to the task, whose box takes the next key.
     state::sync(app, tx);

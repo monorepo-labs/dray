@@ -303,8 +303,7 @@ impl Store {
 
     /// The pick moves onto the clone its machine just made, as the newest one.
     fn pick_clone(&mut self, path: &str) {
-        self.project = Some(path.into());
-        self.stamp_project(path);
+        self.select_project(Some(path));
     }
 
     /// Refused before there was a task: the words go back where they were typed,

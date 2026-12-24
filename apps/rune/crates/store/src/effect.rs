@@ -118,6 +118,8 @@ pub struct Prompt {
     pub base_ref: Option<String>,
     /// The saved draft this starts.
     pub draft: Option<String>,
+    /// What keeps the words on disk until the send is over, one way or another.
+    pub held: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
