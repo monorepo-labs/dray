@@ -19,6 +19,7 @@ use ui_theme::{Theme, fade, radius, type_};
 use crate::run::{Ink, Run, Underline};
 use crate::state::{self, Reading};
 use crate::tree::{Element, Face, Node, Paths};
+use crate::{Named, Swaps};
 
 /// Something shown that has to be read first.
 #[derive(Clone, PartialEq)]
@@ -71,7 +72,8 @@ pub struct Draw<'a> {
     pub font: TextStyle,
     pub color: Color,
     pub streaming: bool,
-    pub plain_links: bool,
+    pub plain: bool,
+    pub swaps: Option<Swaps>,
     pub whose: Whose,
     /// Tables, folds and fences met so far, which names each.
     pub met: Cell<usize>,
@@ -822,6 +824,9 @@ impl<'d, 'a> Flow<'d, 'a> {
     }
 
     fn inline(&mut self, e: &Element, ink: Ink) {
+        if e.tag == "a" && self.draw.swaps.is_some() && self.swapped(e.attr("href"), &link_name(e), false, ink) {
+            return;
+        }
         let c = &self.draw.look.c;
         let small = 14.0 / type_::CHAT.size * self.draw.font.size;
         let inside = match e.tag.as_str() {
@@ -853,7 +858,7 @@ impl<'d, 'a> Flow<'d, 'a> {
                 lift: small * -0.25,
                 ..ink
             },
-            "a" if self.draw.plain_links => ink,
+            "a" if self.draw.plain => ink,
             "a" => {
                 let words = e.kids.iter().map(Node::text).collect::<String>();
                 let written = matches!(e.kids.as_slice(), [Node::Text(_)]) && is_address(&words);
@@ -876,7 +881,7 @@ impl<'d, 'a> Flow<'d, 'a> {
                 let link = Wrapping::Link {
                     id: url_id(e.attr("href").unwrap_or_default()),
                     help: e.attr("title").map(str::to_string),
-                    line: match self.draw.plain_links {
+                    line: match self.draw.plain {
                         true => Underline::Never,
                         false => Underline::Always(c.primary),
                     },
@@ -1048,6 +1053,12 @@ impl<'d, 'a> Flow<'d, 'a> {
     /// A picture off the web, in the line it was written in.
     fn web(&mut self, e: &Element, ink: Ink) {
         let src = e.attr("src").unwrap_or_default();
+        if self.swapped(Some(src), e.attr("alt").unwrap_or_default(), true, ink) {
+            return;
+        }
+        if self.draw.plain {
+            return self.bare(e, src, ink);
+        }
         let look = self.draw.look;
         let key = self.draw.next_picture();
         if src == INCOMPLETE {
@@ -1077,6 +1088,50 @@ impl<'d, 'a> Flow<'d, 'a> {
         let picture = el().key(key.clone()).radius(radius::LG).pixels(&pixels).label(alt);
         let picture = self.pressable(picture);
         self.stand(size, self.savable(picture, src, &key), margin);
+    }
+
+    /// A picture off the web as a page draws one it gives no style: on a line of its
+    /// own, no wider than its room. One that did not load is its words.
+    fn bare(&mut self, e: &Element, src: &str, ink: Ink) {
+        let key = self.draw.next_picture();
+        let alt = e.attr("alt").unwrap_or_default();
+        match self.draw.web_picture(src) {
+            Come::In(size, Some(pixels)) => {
+                let picture = el().w_full().max_w(size.0).aspect_ratio(size.0 / size.1);
+                let picture = picture.key(key).pixels(&pixels).label(alt);
+                let picture = self.pressable(picture);
+                self.close(ink);
+                self.draw.widen(|| size.0);
+                self.push(
+                    vec![Block::new(row().w_full().child(picture), 0.0, 0.0)],
+                    0.0,
+                    self.root_gap(),
+                );
+            }
+            Come::Failed if !alt.is_empty() => {
+                self.close(ink);
+                self.run.push(alt, &ink);
+                self.close(ink);
+            }
+            _ => {}
+        }
+    }
+
+    /// Puts what the caller draws for `url` on a line of its own, if it does.
+    fn swapped(&mut self, url: Option<&str>, name: &str, picture: bool, ink: Ink) -> bool {
+        let (Some(app), Some(swaps), Some(url)) = (self.draw.app, self.draw.swaps, url) else {
+            return false;
+        };
+        let key = format!("{}/swap/{}", self.draw.key, self.draw.shown.get());
+        let Some((e, wide)) = swaps(app, key, Named { url, name, picture }) else {
+            return false;
+        };
+        self.draw.shown.set(self.draw.shown.get() + 1);
+        self.close(ink);
+        self.draw.widen(|| wide);
+        // Tailwind's `my-1`, in place of what a message keeps under its children.
+        self.blocks.push(Block::new(e, 4.0, 4.0));
+        true
     }
 
     /// A picture in a sentence sits flush; one between blocks keeps its room.
@@ -1254,6 +1309,14 @@ fn lone_picture(e: &Element) -> Option<&Node> {
     match e.kids.as_slice() {
         [one] if one.is("img") => Some(one),
         _ => None,
+    }
+}
+
+/// What a link is called: its text where it holds nothing else, or its address.
+fn link_name(e: &Element) -> String {
+    match e.kids.as_slice() {
+        [Node::Text(words)] => words.to_string(),
+        _ => e.attr("href").unwrap_or_default().to_string(),
     }
 }
 

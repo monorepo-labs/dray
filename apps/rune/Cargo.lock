@@ -3497,14 +3497,12 @@ dependencies = [
  "image",
  "log",
  "rune",
- "rune-kit-core",
- "rune-markdown",
  "serde",
  "serde_json",
  "ui-base",
- "ui-code",
  "ui-issues",
  "ui-markdown",
+ "ui-pictures",
 ]
 
 [[package]]
