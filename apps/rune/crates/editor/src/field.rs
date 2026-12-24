@@ -4,8 +4,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use rune::{
-    Color, El, Key, KeyEvent, PillStyle, Pixels, ScrollSpec, Span, TextHighlight, TextStyle, Tx, col, text, text_input,
+    Color, El, Key, KeyEvent, PillStyle, ScrollSpec, Span, TextHighlight, TextStyle, Tx, col, text, text_input,
 };
+use ui_icons::file_pixels;
 use ui_text::highlight::split_mention;
 use ui_theme::{Theme, fade, radius, type_};
 
@@ -19,7 +20,6 @@ type Access<S> = Rc<dyn for<'a> Fn(&'a mut S) -> Option<&'a mut Editor>>;
 type Hook<S> = Rc<dyn Fn(&mut S, &mut Tx)>;
 type OnKey<S> = Rc<dyn Fn(&mut S, &KeyEvent, &mut Tx) -> bool>;
 type OnPaste<S> = Rc<dyn Fn(&mut S, Paste, &mut Tx)>;
-type Icon = Rc<dyn Fn(&str) -> Option<Pixels>>;
 
 /// An [`Editor`] drawn: text that grows to `rows` and then scrolls.
 ///
@@ -32,7 +32,6 @@ pub struct Field<'a, S: 'static> {
     font: TextStyle,
     rows: f32,
     padding: (f32, f32),
-    icon: Option<Icon>,
     on_change: Option<Hook<S>>,
     on_caret: Option<Hook<S>>,
     on_key: Option<OnKey<S>>,
@@ -57,7 +56,6 @@ impl<'a, S: 'static> Field<'a, S> {
             font: type_::PROMPT,
             rows: 10.0,
             padding: (0.0, 0.0),
-            icon: None,
             on_change: None,
             on_caret: None,
             on_key: None,
@@ -84,12 +82,6 @@ impl<'a, S: 'static> Field<'a, S> {
 
     pub fn padding(mut self, x: f32, y: f32) -> Self {
         self.padding = (x, y);
-        self
-    }
-
-    /// The file glyph on a mention's chip, by its path.
-    pub fn file_icon(mut self, icon: impl Fn(&str) -> Option<Pixels> + 'static) -> Self {
-        self.icon = Some(Rc::new(icon));
         self
     }
 
@@ -202,7 +194,7 @@ impl<'a, S: 'static> Field<'a, S> {
             TextHighlight::caret(0, Color::TRANSPARENT).key(format!("{}/start", self.key)),
             TextHighlight::caret(end, Color::TRANSPARENT).key(format!("{}/end", self.key)),
         ];
-        let field = text_input(edit, self.font)
+        text_input(edit, self.font)
             .key(self.key.clone())
             .text_highlights(marks)
             .reveal_caret_on_focus(true)
@@ -216,11 +208,8 @@ impl<'a, S: 'static> Field<'a, S> {
             .no_wrap_ranges(faces)
             .pill_style(style)
             // A folder's chip has no face, and what stands in for one is not text.
-            .pill_copy_text(|id| (id.starts_with('@') && split_mention(id).1.is_empty()).then(String::new));
-        match self.icon.clone() {
-            Some(icon) => field.pill_image(move |id| icon(files.get(id)?)),
-            None => field,
-        }
+            .pill_copy_text(|id| (id.starts_with('@') && split_mention(id).1.is_empty()).then(String::new))
+            .pill_image(move |id| file_pixels(files.get(id)?, false))
     }
 
     fn wire(&self, field: El) -> El {
