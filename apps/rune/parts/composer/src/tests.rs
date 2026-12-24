@@ -451,7 +451,7 @@ fn a_send_that_failed_behind_the_reader_lets_its_words_go() {
     state(&mut app).held.insert("idle".into(), held);
     app.chats(|store| {
         store.send(prompt);
-        store.select(None);
+        store.select("working");
     });
     told(&mut app);
     assert!(state(&mut app).held.is_empty());
