@@ -5,14 +5,14 @@
 //! press meant to start talking.
 
 use rune::{
-    Color, Cursor, Curve, Easing, El, Icon, Key, KeyEvent, Side, TextDecoration, TextStyle, Tx, col, el, icon, row,
-    text,
+    Anim, Color, Cursor, Curve, Easing, El, Icon, Key, KeyEvent, Side, TextDecoration, TextStyle, Tx, col, el, icon,
+    row, text,
 };
 use ui_base::icons::{dray, lucide};
-use ui_base::kit::{At, Button, Item, Look, Menu, Size, Variant, switch};
+use ui_base::kit::{At, Button, Item, Look, Menu, Size, Variant, menu_trigger, switch};
 use ui_base::{App, fade, radius, type_};
+use ui_settings_rows::{CardRow, ConfirmOrKeep, IconTile, Section, card, divided, note, notes};
 
-use crate::rows::{card, card_row, confirm_or_keep, ghost, icon_tile, list_card, note, notes, row_corners, section};
 use crate::state::{self, Got, LOCAL, MACHINE, Machine, Model, Status, Transcription, server_name, too_old};
 
 const TABULAR: TextStyle = TextStyle {
@@ -160,16 +160,23 @@ fn transcribe_on(app: &App, state: &Transcription, at: &Where) -> El {
                 let name = server_name(state, id);
                 let (picked, id, on) = (at.picked.clone(), id.clone(), *id == at.transcribe_on);
                 Item::new(format!("{name} {detail}"))
-                    .content(machine_label(look, &id, &name, &detail, type_::XS))
+                    .drawn(machine_choice(look, &id, &name, &detail, on))
                     .checked(on)
                     .disabled(!able)
                     .on_select(move |app: &mut App, _: &mut Tx| pick(app, &picked, &id))
             });
             let menu = Menu::new(ON, At::Key(ON.into(), Side::Bottom), items.map(Into::into).collect());
-            float(app, menu, width(state, ON));
+            float(app, menu);
         }
         let id = &at.transcribe_on;
-        let label = machine_label(look, id, &server_name(state, id), &line(id).0, type_::medium(type_::XS));
+        let label = machine_label(
+            look,
+            id,
+            &server_name(state, id),
+            &line(id).0,
+            type_::medium(type_::XS),
+            None,
+        );
         let chevron = icon(&lucide::CHEVRON_DOWN, 16.0).color(look.c.foreground).dim(0.6);
         let trigger = Button::new(ON)
             .name(format!("{}, {}", server_name(state, id), line(id).0))
@@ -181,7 +188,10 @@ fn transcribe_on(app: &App, state: &Transcription, at: &Where) -> El {
             // `h-auto p-3`, the border included: a name's line and its detail's.
             .h(26.0 + type_::UI.line_height + type_::XS.line_height)
             .px(13.0);
-        return section(look, "Transcribe on", None, opens(trigger, ON));
+        return Section::new("Transcribe on")
+            .child(opens(trigger, ON))
+            .build(look)
+            .key("on");
     }
     let count = at.machines.len();
     let rows = at.machines.iter().enumerate().map(|(i, id)| {
@@ -202,8 +212,22 @@ fn transcribe_on(app: &App, state: &Transcription, at: &Where) -> El {
         row.on_press(move |app: &mut App, _: &mut Tx| pick(app, &picked, &id))
             .role("radio")
     });
-    let list = list_card(look, rows).role("radiogroup").label("Transcribe on");
-    section(look, "Transcribe on", None, list)
+    let list = radios(look, "Transcribe on", rows);
+    Section::new("Transcribe on").child(list).build(look).key("on")
+}
+
+/// One choice of several, its rows split by the page's own tone in every
+/// palette, where a card's own line may be another.
+fn radios(look: &Look, label: &str, rows: impl IntoIterator<Item = El>) -> El {
+    let rows = divided(rows, look.c.background).role("radiogroup").label(label);
+    card(look, [rows])
+}
+
+/// `first:rounded-t-xl last:rounded-b-xl`, under a row's hover and its ring.
+fn row_corners(at: usize, count: usize) -> [f32; 4] {
+    let top = if at == 0 { radius::XL } else { 0.0 };
+    let foot = if at + 1 == count { radius::XL } else { 0.0 };
+    [top, top, foot, foot]
 }
 
 fn pick(app: &mut App, picked: &str, id: &str) {
@@ -237,31 +261,58 @@ fn machine_row(look: &Look, id: &str, name: &str, detail: &str, able: bool, sele
         .padding(8.0)
         .items_center()
         .focus_ring(2.0, 0.0, c.ring)
-        .child(icon_tile(look, glyph, !able, None))
+        .child(IconTile::new(glyph).dim(!able).build(look))
         .child(words)
         .children(selected.then(|| icon(&lucide::CHECK, 16.0).color(c.accent_add).mr(4.0)));
     if able && !selected {
-        e.cursor(Cursor::Pointer).hover_fill(c.veil_raised)
+        e.cursor(Cursor::Pointer)
+            .hover_fill(c.veil_raised)
+            .hover_motion(Anim::INSTANT, Anim::INSTANT)
     } else {
         e
     }
 }
 
-/// A machine's icon, name and state, for the "Transcribe on" menu and its trigger.
-fn machine_label(look: &Look, id: &str, name: &str, detail: &str, small: TextStyle) -> El {
+/// A machine's icon, name and state, for the "Transcribe on" menu and its
+/// trigger. `lit` is the ink it all takes under a menu's highlight.
+fn machine_label(look: &Look, id: &str, name: &str, detail: &str, small: TextStyle, lit: Option<Color>) -> El {
     let c = &look.c;
+    let ink = |e: El, rest: Color| {
+        let e = e.color(rest);
+        if let Some(lit) = lit { e.group_color(lit) } else { e }
+    };
     let glyph: &'static Icon = if id == LOCAL { &lucide::LAPTOP } else { &lucide::SERVER };
     let words = col()
         .shrink()
-        .child(text(name).font(type_::medium(type_::UI)).color(c.foreground).truncate())
-        .child(text(detail).font(small).color(c.muted_foreground).truncate());
+        .child(ink(text(name).font(type_::medium(type_::UI)), c.foreground).truncate())
+        .child(ink(text(detail).font(small), c.muted_foreground).truncate());
     row()
         .grow(1.0)
         .shrink()
         .gap(12.0)
         .items_center()
-        .child(icon(glyph, 16.0).color(c.muted_foreground))
+        .child(ink(icon(glyph, 16.0), c.muted_foreground))
         .child(words)
+}
+
+/// A row of the "Transcribe on" menu: the kit draws none of a row given to it
+/// whole, so the padding and the check are here.
+fn machine_choice(look: &Look, id: &str, name: &str, detail: &str, on: bool) -> El {
+    let lit = look.var("--accent-foreground");
+    let check = icon(&lucide::CHECK, 16.0)
+        .color(look.var("--popover-foreground"))
+        .group_color(lit);
+    let check = col()
+        .pin(None, Some(0.0), Some(8.0), Some(0.0))
+        .justify_center()
+        .child(check);
+    row()
+        .pl(6.0)
+        .pr(32.0)
+        .py(4.0)
+        .items_center()
+        .child(machine_label(look, id, name, detail, type_::XS, Some(lit)))
+        .children(on.then_some(check))
 }
 
 fn models(app: &App, state: &Transcription, at: &Where) -> El {
@@ -294,7 +345,7 @@ fn models(app: &App, state: &Transcription, at: &Where) -> El {
                 };
                 row.draw(look).corners(row_corners(i, count))
             });
-            list_card(look, rows).role("radiogroup").label("Transcription model")
+            radios(look, "Transcription model", rows)
         }
     };
     // Every machine's models are a click away, whichever is in use: a server's
@@ -303,20 +354,26 @@ fn models(app: &App, state: &Transcription, at: &Where) -> El {
         if app.menu(OF).is_some() {
             let items = at.machines.iter().map(|id| {
                 let (on, id) = (*id == at.shown, id.clone());
-                choice(look, &server_name(state, &id), on, move |app| {
-                    let state = app.part_mut::<Transcription>();
-                    state.confirming = None;
-                    state.viewing = Some(id.clone());
-                })
+                Item::new(server_name(state, &id))
+                    .checked(on)
+                    .on_select(move |app: &mut App, _: &mut Tx| {
+                        let state = app.part_mut::<Transcription>();
+                        state.confirming = None;
+                        state.viewing = Some(id.clone());
+                    })
             });
             let menu = Menu::new(OF, At::Key(OF.into(), Side::Bottom), items.map(Into::into).collect());
-            float(app, menu.align_end(), width(state, OF));
+            float(app, menu.align_end());
         }
         select(look, OF, &name, app.menu(OF).is_some(), look.c.muted_foreground)
             .mt(-4.0)
             .mb(-4.0)
     });
-    section(look, if several { "Models" } else { "Model" }, action, list).key("models")
+    let mut section = Section::new(if several { "Models" } else { "Model" }).child(list);
+    if let Some(action) = action {
+        section = section.action(action);
+    }
+    section.build(look).key("models")
 }
 
 /// One model: what it is, how big, and the one thing to do with it. It can't be
@@ -365,8 +422,8 @@ impl ModelRow<'_> {
         let faint = !self.installed && self.got.is_none();
         // The picked model's tile carries the check in place of the wave.
         let tile = match self.selected {
-            true => icon_tile(look, &dray::CHECK, faint, Some(c.accent_add)),
-            false => icon_tile(look, &dray::WAVEFORM, faint, None),
+            true => IconTile::new(icon(&dray::CHECK, 16.0).color(c.accent_add)),
+            false => IconTile::new(&dray::WAVEFORM).dim(faint),
         };
         let name = text(&self.model.name)
             .font(type_::medium(type_::UI))
@@ -400,6 +457,7 @@ impl ModelRow<'_> {
             e = e
                 .cursor(Cursor::Pointer)
                 .hover_fill(c.veil_raised)
+                .hover_motion(Anim::INSTANT, Anim::INSTANT)
                 .focus_ring(2.0, 0.0, c.ring)
                 .on_press(self.on(pick_model))
                 // React's row hears these before a button inside it does, so
@@ -415,7 +473,9 @@ impl ModelRow<'_> {
         if self.installed {
             e = e.role("radio").checked(self.selected);
         }
-        e.child(tile).child(words).child(self.controls(look, pickable))
+        e.child(tile.build(look))
+            .child(words)
+            .child(self.controls(look, pickable))
     }
 
     /// Languages first: they decide whether the model is any use at all, the
@@ -433,6 +493,7 @@ impl ModelRow<'_> {
                 .gap(4.0)
                 .items_center()
                 .hover_group_pointer()
+                .hover_motion(Anim::INSTANT, Anim::INSTANT)
                 .cursor(Cursor::Pointer)
                 .child(quiet(languages).group_color(look.c.foreground).text_decoration(line))
                 .child(
@@ -482,14 +543,13 @@ impl ModelRow<'_> {
         if self.installed && self.confirming {
             // Asked in the row: a dialog would take the whole window over a file
             // Download gets back.
-            let (yes, no) = confirm_or_keep(look, &self.key(""), &format!("Delete {name}"), &format!("Keep {name}"));
+            let ask = ConfirmOrKeep::new(self.key("/ask"), format!("Delete {name}"), format!("Keep {name}"));
             let settle = |app: &mut App| app.part_mut::<Transcription>().confirming = None;
-            let yes = yes.on_press(self.on(move |app, server, model| {
+            let delete = self.on(move |app, server, model| {
                 settle(app);
                 state::remove(app, server, model);
-            }));
-            let no = no.on_press(move |app: &mut App, _: &mut Tx| settle(app));
-            return e.child(row().key("ask").gap(4.0).items_center().child(yes).child(no));
+            });
+            return e.child(ask.small().build(look, delete, move |app, _| settle(app)));
         }
         e = e
             .child(score(look, "Speed", &lucide::ZAP, self.model.speed))
@@ -584,43 +644,48 @@ fn input(app: &App, here: &Status) -> El {
     let device = here.selected_device.as_ref();
     let device = device.filter(|name| here.devices.iter().any(|d| d.name == **name));
     if app.menu(DEVICE).is_some() {
-        let default = choice(look, "System default", device.is_none(), |app| {
-            state::select_device(app, None)
-        });
+        let default = Item::new("System default")
+            .checked(device.is_none())
+            .on_select(|app: &mut App, _: &mut Tx| state::select_device(app, None));
         let named = here.devices.iter().map(|d| {
             let name = d.name.clone();
-            choice(look, &d.name, device == Some(&d.name), move |app| {
-                state::select_device(app, Some(&name));
-            })
+            Item::new(&d.name)
+                .checked(device == Some(&d.name))
+                .on_select(move |app: &mut App, _: &mut Tx| state::select_device(app, Some(&name)))
         });
         let items = std::iter::once(default).chain(named).map(Into::into).collect();
-        let menu = Menu::new(DEVICE, At::Key(DEVICE.into(), Side::Bottom), items).align_end();
-        float(app, menu, app.part::<Transcription>().map_or(0.0, |s| width(s, DEVICE)));
+        float(
+            app,
+            Menu::new(DEVICE, At::Key(DEVICE.into(), Side::Bottom), items).align_end(),
+        );
     }
     let label = device.map_or("System default", |d| d);
-    let microphone = card_row(
-        look,
-        icon_tile(look, &dray::MICROPHONE, false, None),
-        text("Microphone").key("transcription/device-title"),
-        here.devices.is_empty().then_some("No microphone was found."),
-        select(look, DEVICE, label, app.menu(DEVICE).is_some(), look.c.foreground)
-            .labelled_by("transcription/device-title"),
-    );
+    let title = |words: &str| {
+        let title = text(words).font(type_::medium(type_::UI)).color(look.c.foreground);
+        title.truncate().self_start()
+    };
+    let mut microphone = CardRow::new(title("Microphone").key("transcription/device-title"))
+        .icon(IconTile::new(&dray::MICROPHONE).build(look))
+        .child(
+            select(look, DEVICE, label, app.menu(DEVICE).is_some(), look.c.foreground)
+                .labelled_by("transcription/device-title"),
+        );
+    if here.devices.is_empty() {
+        microphone = microphone.detail("No microphone was found.");
+    }
     let mute = !here.mute_while_recording;
     let words = "Mute while recording";
-    let muting = card_row(
-        look,
-        icon_tile(look, &dray::MUTE, false, None),
-        // The switch's own label, so a press on it flips the switch.
-        text(words)
-            .key("transcription/mute-label")
-            .on_press(move |app: &mut App| state::set_mute(app, mute))
-            .focusable(false)
-            .role("label"),
-        None,
+    // The switch's own label, so a press on the words flips the switch.
+    let label = title(words)
+        .key("transcription/mute-label")
+        .on_press(move |app: &mut App| state::set_mute(app, mute))
+        .focusable(false)
+        .role("label");
+    let muting = CardRow::new(label).icon(IconTile::new(&dray::MUTE).build(look)).child(
         switch(look, MUTE, words, here.mute_while_recording).on_press(move |app: &mut App| state::set_mute(app, mute)),
     );
-    section(look, "Input", None, card(look, [microphone, muting]))
+    let rows = card(look, [microphone.build(look), muting.build(look)]);
+    Section::new("Input").child(rows).build(look).key("input")
 }
 
 fn footnotes(look: &Look, state: &Transcription, at: &Where) -> El {
@@ -635,15 +700,15 @@ fn footnotes(look: &Look, state: &Transcription, at: &Where) -> El {
     let whose = (!state.servers.is_empty()).then(|| {
         let words =
             format!("The microphone is always this {MACHINE}'s. A server turns the recording into text and deletes it");
-        note(look, &lucide::SERVER, &words)
+        note(look, &lucide::SERVER, words)
     });
     let muting = "Muting keeps what's playing out of the transcript, and unmutes when recording stops";
     let lines = [
-        Some(note(look, &lucide::SHIELD_CHECK, &runs)),
+        Some(note(look, &lucide::SHIELD_CHECK, runs)),
         whose,
         Some(note(look, &lucide::VOLUME_X, muting)),
     ];
-    notes(lines.into_iter().flatten())
+    notes(lines.into_iter().flatten()).key("notes")
 }
 
 /// The small outlined button a menu hangs off: what is picked, and a chevron.
@@ -676,43 +741,26 @@ fn select(look: &Look, key: &'static str, label: &str, open: bool, rest: Color) 
     opens(button, key)
 }
 
-/// Makes `trigger` open the menu named for it, whose width is the trigger's own.
+/// Makes `trigger` open the menu named for it.
 fn opens(trigger: El, key: &'static str) -> El {
-    trigger
-        .on_layout_tx(move |app: &mut App, [_, _, w, _]: [f32; 4], tx: &mut Tx| {
-            let widths = &mut app.part_mut::<Transcription>().widths;
-            if widths.insert(key, w) == Some(w) {
-                tx.live_only();
-            }
-        })
-        .on_press(move |app: &mut App, _: &mut Tx| app.open_menu(key, At::Key(key.into(), Side::Bottom)))
+    menu_trigger(trigger, move |app: &mut App, _: &mut Tx| {
+        app.open_menu(key, At::Key(key.into(), Side::Bottom))
+    })
 }
 
-fn width(state: &Transcription, key: &str) -> f32 {
-    state.widths.get(key).copied().unwrap_or_default().max(128.0)
-}
-
-/// One of a menu's radio rows. The menu is no wider than its trigger, so a long
-/// name wraps.
-fn choice(look: &Look, label: &str, on: bool, act: impl Fn(&mut App) + 'static) -> Item<App> {
-    let style = TextStyle {
-        line_height: 20.0,
-        ..TextStyle::new(14.0, 400.0)
-    };
-    let words = text(label)
-        .font(style)
-        .color(look.var("--popover-foreground"))
-        .wrap()
-        .shrink();
-    Item::new(label)
-        .content(words)
-        .checked(on)
-        .on_select(move |app, _| act(app))
-}
-
-fn float(app: &App, menu: Menu<App>, width: f32) {
-    let menu = menu.width(width);
+fn float(app: &App, menu: Menu<App>) {
     app.float(|layer| menu.build(app.look(), layer, |app: &mut App, _| app.menu = None));
+}
+
+/// A row's own quiet icon button.
+fn ghost(look: &Look, key: String, glyph: &'static Icon, name: &str) -> El {
+    Button::new(key)
+        .icon(glyph)
+        .name(name)
+        .variant(Variant::Ghost)
+        .size(Size::IconSm)
+        .muted()
+        .build(look)
 }
 
 #[cfg(test)]

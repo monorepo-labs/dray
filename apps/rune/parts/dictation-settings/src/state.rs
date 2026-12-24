@@ -100,8 +100,6 @@ pub struct Transcription {
     /// Whose models the list shows, where the reader switched it by hand. Left
     /// alone it follows "Transcribe on", since those are the models in use.
     pub viewing: Option<String>,
-    /// Each menu trigger's width, which its menu takes.
-    pub widths: HashMap<&'static str, f32>,
 }
 
 /// What a server older than its transcription commands answers to them.

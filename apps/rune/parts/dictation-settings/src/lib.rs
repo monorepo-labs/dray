@@ -1,9 +1,7 @@
 //! Settings' Transcription tab: models, microphone, where dictation runs.
 //!
-//! [`state`] is what it reads and writes, [`view`] what it draws. [`rows`]
-//! stands in for the shared settings rows.
+//! [`state`] is what it reads and writes, [`view`] what it draws.
 
-mod rows;
 mod state;
 mod view;
 
