@@ -111,7 +111,7 @@ pub fn kbd(look: &Look, label: &str) -> El {
 /// `spinner.tsx`: a 15% arc on a faint ring, once round in 0.4s.
 pub fn spinner(size: f32, ink: rune::Color) -> El {
     let arc = |share: f32, color| {
-        let path = Path::arc([size / 2.0; 2], size * 0.375, 0.0, std::f32::consts::TAU * share);
+        let path = Path::arc([size / 2.0; 2], size * 6.0 / 16.0, 0.0, std::f32::consts::TAU * share);
         canvas(
             Shape::new()
                 .stroke_path(&path, size / 8.0, LineCap::Round, color)

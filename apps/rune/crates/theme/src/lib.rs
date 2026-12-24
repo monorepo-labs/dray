@@ -203,7 +203,7 @@ impl Theme {
 }
 
 /// `top` laid over an opaque `under`, in sRGB as a browser composites.
-fn over(top: Color, under: Color) -> Color {
+pub fn over(top: Color, under: Color) -> Color {
     let mix = |t: f32, u: f32| srgb_decode(srgb_encode(t) * top.a + srgb_encode(u) * (1.0 - top.a));
     Color {
         r: mix(top.r, under.r),
