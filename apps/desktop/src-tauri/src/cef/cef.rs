@@ -1298,9 +1298,7 @@ fn sweep() {
     };
     for (id, browser) in browsers {
         eprintln!("cef: discarding tab {id}, unseen for {}m", DISCARD_AFTER.as_secs() / 60);
-        if let Some(host) = browser.host() {
-            host.close_browser(1);
-        }
+        close(&browser);
     }
 }
 
@@ -1445,7 +1443,7 @@ wrap_client! {
         fn focus_handler(&self) -> Option<FocusHandler> {
             Some(DrayFocus::new(self.session.clone()))
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         fn jsdialog_handler(&self) -> Option<JsdialogHandler> {
             Some(DrayDialogs::new())
         }
@@ -1469,9 +1467,9 @@ wrap_focus_handler! {
     }
 }
 
-// Both answer 0, which leaves the asking to CEF: all Dray adds is the owner
-// its window goes without on X11.
-#[cfg(target_os = "linux")]
+// Answering 0 leaves the asking to CEF: all Dray adds there is the owner its
+// window goes without on X11.
+#[cfg(not(target_os = "macos"))]
 wrap_jsdialog_handler! {
     struct DrayDialogs;
 
@@ -1486,17 +1484,25 @@ wrap_jsdialog_handler! {
             _callback: Option<&mut JsdialogCallback>,
             _suppress_message: Option<&mut ::std::os::raw::c_int>,
         ) -> ::std::os::raw::c_int {
+            #[cfg(target_os = "linux")]
             x11::own_question();
             0
         }
 
         fn on_before_unload_dialog(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             _message_text: Option<&CefString>,
             _is_reload: ::std::os::raw::c_int,
-            _callback: Option<&mut JsdialogCallback>,
+            callback: Option<&mut JsdialogCallback>,
         ) -> ::std::os::raw::c_int {
+            if browser.is_some_and(|b| DISMISSED.lock().unwrap().contains(&b.identifier())) {
+                if let Some(callback) = callback {
+                    callback.cont(1, None);
+                    return 1;
+                }
+            }
+            #[cfg(target_os = "linux")]
             x11::own_question();
             0
         }
@@ -1520,6 +1526,9 @@ wrap_life_span_handler! {
             let id = self.tab;
             let view = browser.host().map(|h| handle_of(&h)).unwrap_or(0);
             let devtools = observe(&browser, id);
+            // Chromium lets `close` answer only a question asked after this.
+            #[cfg(not(target_os = "macos"))]
+            tell(&browser, PAGE_ENABLE, "Page.enable", serde_json::json!({}));
             // A woken tab already has its entry, and keeps its title and
             // favicon until the page says otherwise. Filled in place, never
             // pushed beside it, and `on_before_close` removes only the
@@ -1568,8 +1577,8 @@ wrap_life_span_handler! {
             // After the tab is in `TABS`, so the pump's net never lapses between.
             creation_ended();
             // Closed while it was being woken.
-            if let Some(host) = doomed.and_then(|b| b.host()) {
-                host.close_browser(1);
+            if let Some(browser) = doomed {
+                close(&browser);
                 return;
             }
             if self.activate || active_id(&self.session).is_none() {
@@ -1647,6 +1656,8 @@ wrap_life_span_handler! {
 
         fn on_before_close(&self, browser: Option<&mut Browser>) {
             let Some(mut closing) = browser.cloned() else { return };
+            #[cfg(not(target_os = "macos"))]
+            DISMISSED.lock().unwrap().remove(&closing.identifier());
             let id = self.tab;
             // Only the instance on record leaves; a browser closing late must
             // not take its successor's entry. Compared with the lock
@@ -1679,6 +1690,60 @@ wrap_life_span_handler! {
                 remove_tab(&session, id);
             }
         }
+    }
+}
+
+/// Browsers closed with their page's question open, by CEF's id. The close has
+/// the page asked whether it may leave, and that would put up a second one.
+#[cfg(not(target_os = "macos"))]
+static DISMISSED: Mutex<BTreeSet<i32>> = Mutex::new(BTreeSet::new());
+
+/// Ids for what `tell` sends, clear of the ones `automation` counts up.
+#[cfg(not(target_os = "macos"))]
+const PAGE_ENABLE: i32 = i32::MAX;
+#[cfg(not(target_os = "macos"))]
+const DISMISS: i32 = i32::MAX - 1;
+
+/// Closes a browser, its page's question first. Chromium takes a question's
+/// window down in a task of its own, and one still up when its tab went ended
+/// the app (#2685), so the close is queued behind that task. Main thread.
+#[cfg(not(target_os = "macos"))]
+fn close(browser: &Browser) {
+    tell(browser, DISMISS, "Page.handleJavaScriptDialog", serde_json::json!({ "accept": false }));
+    post_task(ThreadId::UI, Some(&mut CloseBrowser::new(browser.clone())));
+}
+
+/// Closes a browser. On the Mac the question is CEF's own alert, which goes
+/// with the browser; answered from here it would stay on screen.
+#[cfg(target_os = "macos")]
+fn close(browser: &Browser) {
+    if let Some(host) = browser.host() {
+        host.close_browser(1);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+wrap_task! {
+    struct CloseBrowser {
+        browser: Browser,
+    }
+
+    impl Task {
+        fn execute(&self) {
+            if let Some(host) = self.browser.host() {
+                host.close_browser(1);
+            }
+        }
+    }
+}
+
+/// Sends a DevTools command nobody waits on. Main thread, where it has run by
+/// the time this returns.
+#[cfg(not(target_os = "macos"))]
+fn tell(browser: &Browser, id: i32, method: &str, params: serde_json::Value) {
+    let message = serde_json::json!({ "id": id, "method": method, "params": params }).to_string();
+    if let Some(host) = browser.host() {
+        host.send_dev_tools_message(Some(message.as_bytes()));
     }
 }
 
@@ -2380,11 +2445,18 @@ wrap_dev_tools_message_observer! {
     impl DevToolsMessageObserver {
         fn on_dev_tools_method_result(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             message_id: ::std::os::raw::c_int,
             success: ::std::os::raw::c_int,
             result: Option<&[u8]>,
         ) {
+            // Refused where no question was open.
+            #[cfg(not(target_os = "macos"))]
+            if let (DISMISS, true, Some(browser)) = (message_id, success != 0, &browser) {
+                DISMISSED.lock().unwrap().insert(browser.identifier());
+            }
+            #[cfg(target_os = "macos")]
+            let _ = browser;
             let value = result
                 .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
                 .unwrap_or(serde_json::Value::Null);
@@ -2798,16 +2870,18 @@ pub fn browser_close(session_id: String, id: i32) -> Result<(), String> {
         if session_of(id).as_deref() != Some(session_id.as_str()) {
             return;
         }
-        let ghost = {
+        let (ghost, again) = {
             let mut tabs = TABS.lock().unwrap();
             let Some(t) = tabs.iter_mut().find(|t| t.id == id) else { return };
-            t.closing = true;
-            t.discarded && t.browser.is_none()
+            let again = std::mem::replace(&mut t.closing, true);
+            (t.discarded && t.browser.is_none(), again)
         };
         if ghost {
             remove_tab(&session_id, id);
-        } else if let Some(host) = browser_of(id).and_then(|b| b.host()) {
-            host.close_browser(1);
+        } else if again {
+            // Its page may be asking the reader about the first close.
+        } else if let Some(browser) = browser_of(id) {
+            close(&browser);
         }
     })
 }
@@ -2881,26 +2955,23 @@ fn reprofile(before: &profiles::Profiles, after: &profiles::Profiles) {
         return;
     }
     let _ = on_main(move || {
-        let closing: Vec<(i32, Browser)> = {
+        let closing: Vec<_> = {
             let mut tabs = TABS.lock().unwrap();
             tabs.iter_mut()
                 .filter(|t| moved.contains(&t.session) && t.browser.is_some() && !t.discarded && !t.closing)
                 .filter(|t| automation::parked(t.id).is_none())
                 .filter_map(|t| {
                     t.discarded = true;
-                    t._devtools = None;
                     t.view = 0;
                     t.loading = false;
-                    Some((t.id, t.browser.take()?))
+                    Some((t.id, t.browser.take()?, t._devtools.take()))
                 })
                 .collect()
         };
-        for (id, browser) in &closing {
+        for (id, browser, _devtools) in &closing {
             automation::forget(*id);
             disarm_picker(*id);
-            if let Some(host) = browser.host() {
-                host.close_browser(1);
-            }
+            close(browser);
         }
         for session in &moved {
             settle(session);
@@ -3120,8 +3191,8 @@ pub fn close_session(session_id: &str) {
         } else {
             PURGING.lock().unwrap().insert(session_id.clone());
         }
-        for host in browsers.iter().filter_map(|b| b.host()) {
-            host.close_browser(1);
+        for browser in &browsers {
+            close(browser);
         }
     });
 }

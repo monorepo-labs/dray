@@ -102,6 +102,12 @@ export function serverName(id: ServerId): string {
   return server?.name ?? id;
 }
 
+/// The name a machine is saved under, which is what the app's core writes in an
+/// error: [serverName] shows a task's machine as its provider instead.
+export function savedName(id: ServerId): string {
+  return servers.find((s) => s.id === id)?.name ?? id;
+}
+
 /// A project's name where only text fits, with its machine after it where that
 /// is one remote server. `null` is a project spanning several, which names none.
 export function projectLabel(name: string, server: ServerId | null): string {

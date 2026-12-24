@@ -1,5 +1,5 @@
 import { rowId } from "@/lib/provisional";
-import { subagentBrief, toolSummary } from "@/lib/tools";
+import { questionCount, subagentBrief, toolSummary } from "@/lib/tools";
 import type { AgentEvent, FileEdit, ImageRef, ToolResult, Usage } from "@/types/events";
 
 export type SubagentRun = {
@@ -437,6 +437,15 @@ export function drawsFailure(payload: TurnCompletedPayload): boolean {
   return payload.status === "error" && !payload.stopReason?.startsWith("aborted");
 }
 
+/// Whether a turn puts anything of its own in the chat. One can draw nothing, a
+/// silent reply to a report say, and must not leave a gap where it stands.
+export function drawsTurn(turn: Turn): boolean {
+  const prompt = turn.prompt?.payload;
+  if (prompt?.type === "user_message" && !prompt.kickoff) return true;
+  if (turn.completed?.payload.type === "turn_completed" && drawsFailure(turn.completed.payload)) return true;
+  return turn.cards.length > 0 || turn.work.some(rendersRow);
+}
+
 /// The sentence a failed turn is about to draw in red, or null where the row
 /// falls back to its own words instead. Only the harness's own sentence can be
 /// echoed by a text block, so an empty `finalText` answers null: the row still
@@ -527,6 +536,12 @@ function countTargets(run: AgentEvent[]): { count: number; only: string | null }
   for (const event of run) {
     if (event.payload.type !== "tool_call_started") continue;
     const { title, name, toolType, input } = event.payload;
+    // One call can ask several questions, and the row counts questions.
+    const asked = questionCount(name, input);
+    if (asked !== null) {
+      unnamed += asked;
+      continue;
+    }
     const summary = title ?? toolSummary(name, toolType, input);
     if (summary === null) unnamed += 1;
     else seen.add(summary);
@@ -648,7 +663,10 @@ function groupTurns(events: AgentEvent[], subagentIds: Set<string>): Turn[] {
     // An echoed failure takes neither route: the red row is what this turn ends
     // on, so `finalText` is cleared rather than reaching back to an earlier
     // message that was never the turn's last word.
-    let finalText = echoed ? null : turn.finalText;
+    //
+    // A failure's own sentence is no message of the agent's: the row draws it,
+    // and standing in for the last message it would fold that one away.
+    let finalText = echoed || failureSentence(turn.completed) !== null ? null : turn.finalText;
     if (!echoed && finalText === null && turn.completed !== null) {
       for (let i = turn.work.length - 1; i >= 0; i--) {
         const p = turn.work[i].payload;
