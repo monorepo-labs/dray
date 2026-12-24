@@ -58,6 +58,7 @@ pub struct Item<S: 'static> {
     trail: Option<El>,
     mark: Option<El>,
     tick: Tick,
+    tint: Option<Color>,
     danger: bool,
     disabled: bool,
     truncate: bool,
@@ -87,6 +88,7 @@ impl<S: 'static> Item<S> {
             trail: None,
             mark: None,
             tick: Tick::None,
+            tint: None,
             danger: false,
             disabled: false,
             truncate: false,
@@ -181,6 +183,12 @@ impl<S: 'static> Item<S> {
     /// On or off by itself.
     pub fn checkbox(mut self, on: bool) -> Self {
         self.tick = Tick::Check(on);
+        self
+    }
+
+    /// The row's fill under the pointer, where a caller writes its own `focus:bg-*`.
+    pub fn tint(mut self, fill: Color) -> Self {
+        self.tint = Some(fill);
         self
     }
 
@@ -929,6 +937,7 @@ impl<S: 'static> Rows<'_, S> {
     ) -> El {
         let c = &self.look.c;
         let (ink, lit) = self.inks(item.danger);
+        let lit = item.tint.unwrap_or(lit);
         // `focus:**:text-accent-foreground`, which a destructive row leaves out.
         let quiet = |e: El| match item.danger {
             true => e.color(c.muted_foreground),

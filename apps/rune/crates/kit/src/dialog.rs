@@ -92,7 +92,7 @@ impl Dialog {
         self
     }
 
-    /// The space between its parts, where it is not 16.
+    /// Between its parts, where a caller writes `gap-*` over the 16 it has.
     pub fn gap(mut self, gap: f32) -> Self {
         self.gap = gap;
         self
