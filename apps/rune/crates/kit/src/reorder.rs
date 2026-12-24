@@ -127,8 +127,9 @@ pub struct Reorder {
     rects: RefCell<HashMap<String, Live<[f32; 4]>>>,
     list: Rc<ListBox>,
     held: Option<Held>,
-    /// Whether the press now ending dragged something, so its click opens nothing.
-    dragged: bool,
+    /// The frame a drag was let go in, whose own click opens nothing. Not a flag:
+    /// a release beside the item sends no click, and would eat the next press.
+    dragged: Option<u64>,
     /// The order after a drop, held until the write answers so the items don't
     /// snap back meanwhile. There for exactly as long as one is being written.
     order: Option<Vec<String>>,
@@ -217,7 +218,6 @@ impl Reorder {
         // Not while the last drop is still being written: the move is relative,
         // so one measured against an unconfirmed order lands wrong if it fails.
         self.held = None;
-        self.dragged = false;
         if self.order.is_some() || from >= keys.len() {
             return false;
         }
@@ -286,9 +286,9 @@ impl Reorder {
     }
 
     /// Lets go: the move a drop makes, or `None` where it makes none.
-    fn release(&mut self, keys: &[String]) -> Option<(usize, usize)> {
+    fn release(&mut self, keys: &[String], frame: u64) -> Option<(usize, usize)> {
         let held = self.held.take()?;
-        self.dragged = held.moved;
+        self.dragged = held.moved.then_some(frame);
         (held.moved && *held.keys == *keys).then_some((held.track.from, held.to))
     }
 
@@ -414,7 +414,7 @@ impl<S: 'static> Drags<S> {
                 let (at, key) = (self.at.clone(), self.keys[i].clone());
                 e.on_press(move |s: &mut S, tx: &mut Tx| {
                     let state = at(s);
-                    if state.dragging().is_some() || std::mem::take(&mut state.dragged) {
+                    if state.dragging().is_some() || state.dragged == Some(tx.frame_id()) {
                         return tx.live_only();
                     }
                     click(s, tx, &key);
@@ -487,7 +487,7 @@ impl<S: 'static> Drags<S> {
         }
         // The drop lands where it was drawn, so nothing glides back.
         tx.instant();
-        let drop = state.release(&self.keys);
+        let drop = state.release(&self.keys, d.frame_id());
         if let Some(leave) = &self.leave {
             (leave.over)(s, tx, &key, None);
             if out && !d.cancelled() {
@@ -574,7 +574,7 @@ mod tests {
         assert!(state.begin(&keys, 0, [10.0, 10.0]));
         assert_eq!(state.follow([10.0, 13.9], 1), (None, false));
         assert_eq!(state.dragging(), None);
-        assert_eq!(state.release(&keys), None);
+        assert_eq!(state.release(&keys, 1), None);
     }
 
     #[test]
@@ -583,7 +583,7 @@ mod tests {
         state.begin(&keys, 0, [10.0, 10.0]);
         assert_eq!(state.follow([10.0, 60.0], 1), (None, true));
         assert_eq!(state.dragging(), Some(0));
-        let (from, to) = state.release(&keys).expect("a move");
+        let (from, to) = state.release(&keys, 1).expect("a move");
         assert_eq!((from, to), (0, 2));
         assert!(state.place(&keys, from, to));
         let names = ["a", "b", "c"];
@@ -606,7 +606,7 @@ mod tests {
         let (mut state, before) = rows();
         state.begin(&before, 0, [10.0, 10.0]);
         state.follow([10.0, 60.0], 1);
-        assert_eq!(state.release(&keys("a c")), None);
+        assert_eq!(state.release(&keys("a c"), 1), None);
     }
 
     #[test]
@@ -665,7 +665,7 @@ mod tests {
         let tabs = s.order.iter().copied().enumerate().map(|(i, name)| {
             let e = rune::el().key(name).size(100.0, 24.0);
             let e = match s.clicks {
-                true => e,
+                true => e.focusable(true).press_on_return(),
                 false => e.on_press(move |s: &mut App, _: &mut Tx| s.pressed.push(name.to_string())),
             };
             s.drag.item(i, name, drags.grip(i, e))
@@ -731,5 +731,17 @@ mod tests {
         rt.pointer_up(50.0, 12.0);
         rt.frame(1.0 / 60.0);
         assert!(rt.state.pressed.is_empty());
+    }
+
+    #[test]
+    fn a_drop_beside_the_list_leaves_the_next_key_press_alone() {
+        let mut rt = pull(true, [170.0, 120.0]);
+        assert!(rt.state.pressed.is_empty());
+        for key in [rune::Key::Tab, rune::Key::Enter] {
+            let mods = rune::Mods::default();
+            rt.key(rune::KeyEvent { key, mods });
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(rt.state.pressed, ["a"]);
     }
 }

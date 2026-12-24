@@ -59,7 +59,7 @@ fn renumber(text: &str, from: usize, indent: &str, mut next: u64) -> String {
                 return line.to_owned();
             };
             let line = format!("{indent}{next}{close}{}{}", at.gap, at.body);
-            next += 1;
+            next = next.saturating_add(1);
             line
         })
         .collect();
@@ -94,14 +94,14 @@ pub fn continue_list(text: &str, caret: usize) -> Option<(String, usize)> {
     }
 
     let next = match number {
-        Some((n, close)) => format!("{}{close}", n + 1),
+        Some((n, close)) => format!("{}{close}", n.saturating_add(1)),
         None => at.marker.to_owned(),
     };
     let insert = format!("\n{}{next}{}", at.indent, at.gap);
     let caret = caret + insert.len();
     let mut out = format!("{before}{insert}{rest}");
     if let Some((n, _)) = number {
-        out = renumber(&out, next_line(&out, caret), at.indent, n + 2);
+        out = renumber(&out, next_line(&out, caret), at.indent, n.saturating_add(2));
     }
     Some((out, caret))
 }
@@ -163,6 +163,15 @@ mod tests {
         assert_eq!(at("plain|"), None);
         assert_eq!(at("-no gap|"), None);
         assert_eq!(at("a - b|"), None);
+    }
+
+    #[test]
+    fn a_number_as_big_as_they_come_stays_put() {
+        let top = u64::MAX;
+        becomes(
+            &format!("{top}. a|\n{top}. b"),
+            &format!("{top}. a\n{top}. |\n{top}. b"),
+        );
     }
 
     #[test]
