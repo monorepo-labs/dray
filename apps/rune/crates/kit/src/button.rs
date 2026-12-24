@@ -27,12 +27,12 @@ pub enum Size {
 }
 
 impl Size {
-    /// Height, side padding, gap, radius, icon and font size.
+    /// Height, side padding with React's clear 1px border in it, gap, radius, icon and font size.
     const fn metrics(self) -> (f32, f32, f32, f32, f32, f32) {
         match self {
-            Size::Default => (32.0, 10.0, 6.0, radius::LG, 16.0, 14.0),
-            Size::Sm => (28.0, 10.0, 4.0, radius::MD, 14.0, 12.8),
-            Size::Xs => (24.0, 8.0, 4.0, radius::MD, 12.0, 12.0),
+            Size::Default => (32.0, 11.0, 6.0, radius::LG, 16.0, 14.0),
+            Size::Sm => (28.0, 11.0, 4.0, radius::MD, 14.0, 12.8),
+            Size::Xs => (24.0, 9.0, 4.0, radius::MD, 12.0, 12.0),
             Size::Icon => (32.0, 0.0, 0.0, radius::LG, 16.0, 14.0),
             Size::IconSm => (28.0, 0.0, 0.0, radius::MD, 16.0, 14.0),
             Size::IconXs => (24.0, 0.0, 0.0, radius::MD, 12.0, 12.0),
