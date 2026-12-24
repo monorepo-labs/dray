@@ -265,13 +265,7 @@ impl App {
                     None => log::debug!("no bot {id}"),
                 }
             }
-            Action::Insert(_)
-            | Action::Notice(_)
-            | Action::EditBot(_)
-            | Action::DeleteBot(_)
-            | Action::Follow(_)
-            | Action::Tick
-            | Action::Merged => log::debug!("nobody took {action:?}"),
+            action => log::debug!("nobody took {action:?}"),
         }
     }
 
