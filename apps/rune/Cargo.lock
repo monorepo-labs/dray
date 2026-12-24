@@ -3070,9 +3070,20 @@ dependencies = [
 name = "part-bot-chat"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "log",
+ "part-bot-cards",
+ "part-cards",
+ "part-transcript",
+ "regex",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-code",
+ "ui-markdown",
+ "ui-pictures",
+ "ui-prs",
+ "ui-talk",
 ]
 
 [[package]]
@@ -3137,14 +3148,18 @@ name = "part-browser"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "dray-proto",
+ "futures",
  "log",
  "rune",
  "serde",
  "serde_json",
  "tokio",
  "ui-base",
+ "ui-pages",
  "ui-settings-rows",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -6364,6 +6379,7 @@ dependencies = [
  "log",
  "rune",
  "serde_json",
+ "ui-base",
 ]
 
 [[package]]
@@ -6453,6 +6469,20 @@ dependencies = [
  "ui-turns",
  "uuid",
  "writeable",
+]
+
+[[package]]
+name = "ui-talk"
+version = "0.1.0"
+dependencies = [
+ "rune",
+ "serde_json",
+ "ui-attachments",
+ "ui-base",
+ "ui-issues",
+ "ui-markdown",
+ "ui-pictures",
+ "ui-text",
 ]
 
 [[package]]

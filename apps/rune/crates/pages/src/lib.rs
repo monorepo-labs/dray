@@ -10,6 +10,6 @@ mod keys;
 mod pages;
 
 pub use browser_pane;
-pub use chromium::{Chromium, chromium_busy, chromium_percent, describe_chromium};
 pub use keys::{BrowserKey, browser_key, goes_to_app};
-pub use pages::{Event, Pages, SHARED_PROFILE, profile_folder};
+pub use pages::{Event, Pages, SHARED_PROFILE, has_source, profile_folder};
+pub use ui_base::Chromium;

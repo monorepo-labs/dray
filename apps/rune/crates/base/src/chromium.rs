@@ -1,6 +1,6 @@
 //! The browser's Chromium, which is downloaded after install (`chromium.ts`).
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::App;
@@ -50,7 +50,7 @@ impl Engine {
 }
 
 /// `chromium.rs`'s status, spelled again since the core has it only with its desktop half.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum Chromium {
     Absent,
@@ -105,7 +105,10 @@ impl Chromium {
 /// `format.ts`'s `formatBytes`: decimal units, one place, no trailing `.0`.
 fn bytes(n: u64) -> String {
     let short = |unit: f64| {
-        let n = format!("{:.1}", n as f64 / unit);
+        let n = n as f64 / unit;
+        // `toFixed` takes an exact half up, where Rust takes it to the even digit.
+        let half = (n * 4.0) % 2.0 == 1.0;
+        let n = format!("{:.1}", if half { n + 0.01 } else { n });
         n.strip_suffix(".0").map(str::to_owned).unwrap_or(n)
     };
     match n {
@@ -124,6 +127,23 @@ mod tests {
 
     fn at(received: u64, total: u64) -> Chromium {
         Chromium::Downloading { received, total }
+    }
+
+    #[test]
+    fn sizes_read_as_reacts_do() {
+        for (n, text) in [
+            (0, "0 B"),
+            (999, "999 B"),
+            (1_000, "1 KB"),
+            (1_250, "1.3 KB"),
+            (1_750, "1.8 KB"),
+            (1_450, "1.4 KB"),
+            (999_999, "1000 KB"),
+            (2_300_000, "2.3 MB"),
+            (376_812_544, "376.8 MB"),
+        ] {
+            assert_eq!(bytes(n), text, "{n}");
+        }
     }
 
     fn failed(message: &str) -> Chromium {

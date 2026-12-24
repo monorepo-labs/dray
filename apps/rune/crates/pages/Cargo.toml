@@ -9,6 +9,7 @@ browser-pane = { workspace = true, features = ["engine"] }
 log.workspace = true
 rune.workspace = true
 serde_json.workspace = true
+ui-base.workspace = true
 
 [dev-dependencies]
 env_logger.workspace = true

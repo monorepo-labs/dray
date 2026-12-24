@@ -17,6 +17,7 @@ Nothing is published yet. **A build with no `OPENCODE_BROWSER_ENGINE_SOURCE` has
 | A page's own file (`blob:`) or an address over 16 KB is refused in a pop-up | Both open |
 | No DevTools | DevTools in a window of its own |
 | Zoom by Chrome's presets | A level at a time, from -5 to 7. `SetZoom` is ignored on a profile, and `Pages` turns the client's Ctrl+wheel presets into levels |
+| An app that dies while its page asks something leaves the engine stuck, and every launch after it without a browser | The question is let go, and the engine carries on |
 | Cookies reach the disk when Chromium gets to it | `flush` writes a profile's at once, for a copy |
 | `Emulation.*`, clipboard keys, and `Runtime.evaluate` without a frame are refused | Four calls pass: set and clear a page's size, a key press, and `Runtime.evaluate` on the page itself |
 
