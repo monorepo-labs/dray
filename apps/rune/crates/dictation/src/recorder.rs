@@ -429,8 +429,10 @@ impl Default for Light {
 impl Beam {
     fn light(&mut self, handle: Option<AppHandle<App>>) {
         self.lit = true;
-        self.now.on.store(true, SeqCst);
+        // Counted before it is on, or a loop still fading the last one out
+        // could show that one's seconds.
         self.now.recording.fetch_add(1, SeqCst);
+        self.now.on.store(true, SeqCst);
         let Some(handle) = handle else { return };
         let mut looping = self.now.looping.lock().unwrap_or_else(|e| e.into_inner());
         if !std::mem::replace(&mut *looping, true) {

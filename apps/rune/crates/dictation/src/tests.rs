@@ -9,6 +9,20 @@ use ui_base::{json, Action, App, Page, Part, Reply, Value};
 use crate::recorder::{self, Phase, Recorder, NO_AUDIO};
 use crate::settings::{self, Progress, Transcription, LOCAL};
 
+/// The desktop's files bring tests that save recordings and sweep old ones, so
+/// no test here ever sees this machine's own `~/.dray`. Set before `main`,
+/// while nothing else runs that could read it.
+#[ctor::ctor(unsafe)]
+fn a_home_of_their_own() {
+    std::env::set_var("DRAY_HOME", std::env::temp_dir().join("dray-dictation-tests"));
+}
+
+#[tokio::test]
+async fn recordings_are_saved_in_the_tests_own_home() {
+    let dir = dray_core::store::app_subdir("recordings").await.unwrap();
+    assert!(dir.starts_with(std::env::temp_dir()), "{}", dir.display());
+}
+
 type Land = Box<dyn FnOnce(&mut App, Reply, &mut Tx) + Send>;
 
 thread_local! {
