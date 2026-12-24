@@ -139,8 +139,12 @@ fn card(app: &App, session: Option<&str>, key: &Key, new: bool) -> El {
         };
         card = shadows(card, shadow)
             .fill(look.c.composer)
-            .border(1.0, look.var("--edge-surface"))
-            .backdrop_blur(24.0);
+            .border(1.0, look.var("--edge-surface"));
+        // Under a solid fill the blur shows nothing, and is worked out again each time
+        // anything near it moves.
+        if look.c.composer.a < 1.0 {
+            card = card.backdrop_blur(24.0);
+        }
     }
     let tray = Tray {
         key: key.as_deref(),
