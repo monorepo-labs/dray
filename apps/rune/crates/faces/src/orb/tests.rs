@@ -90,3 +90,18 @@ fn a_dot_lays_down_its_own_area_of_ink_at_any_scale() {
         }
     }
 }
+
+/// While something else has the window drawing at every refresh, it moves on each third
+/// one, though that comes a hair early as often as late.
+#[test]
+fn keeps_its_pace_in_a_window_that_draws_at_every_refresh() {
+    let orbs = Orbs::of(OrbState::Working, 1.0);
+    let off = [-2e-4, 2e-4, 1e-4, -1e-4, 0.0];
+    let moves = (0..120).filter(|n| {
+        let was = orbs.last.get();
+        orbs.seen.paint();
+        orbs.tick(clock::now() + 1.0 + *n as f64 / 60.0 + off[n % off.len()]);
+        orbs.last.get() != was
+    });
+    assert_eq!(moves.count(), 40);
+}

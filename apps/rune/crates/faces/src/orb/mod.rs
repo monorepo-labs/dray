@@ -36,6 +36,10 @@ pub enum OrbState {
 /// for the screen's next refresh, which comes to this at 60 and at 120Hz.
 const GAP: f64 = 0.05;
 
+/// The soonest an orb moves again when something else has the window drawing. At every
+/// refresh, the one 50ms on lands a hair early as often as late.
+const LEAST: f64 = 0.045;
+
 /// How strong a dot too faint to see is drawn: no eye or 8-bit screen can tell, and Rune
 /// would leave out a weaker one. While an orb keeps its number of dots Rune swaps those
 /// alone; when the number changes it goes over every element in the window.
@@ -219,9 +223,9 @@ impl Mover for Orbs {
         self.t.set(advance(self.state, t, gap, self.speed));
         self.last.set(now);
         let rest = next_move(self.state, self.t.get()).map_or(0.0, |next| (next - self.t.get()) / self.speed / 1000.0);
-        self.due.set(now + rest.max(GAP));
+        self.due.set(now + rest.max(LEAST));
         self.redraw();
-        Some(self.due.get())
+        Some(now + rest.max(GAP))
     }
 
     fn redraw(&self) {

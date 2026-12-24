@@ -235,11 +235,11 @@ fn off_screen_it_all_but_rests() {
 }
 
 #[test]
-fn an_orb_draws_about_22_times_a_second() {
+fn an_orb_draws_20_times_a_second() {
     let mut rt = window(|_| vec![Orb::new(OrbState::Working).el(&look())]);
     run(&mut rt, 0.5);
     let drawn = run(&mut rt, 2.0);
-    assert!((35..=50).contains(&drawn), "{drawn}");
+    assert!((39..=41).contains(&drawn), "{drawn}");
 }
 
 #[test]
