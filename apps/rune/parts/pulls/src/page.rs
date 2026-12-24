@@ -26,36 +26,27 @@ pub use crate::lists::select_search;
 const SCOPES: &str = "pulls/scopes";
 const OWNERS: &str = "pulls/owners";
 const REPOS: &str = "pulls/repos";
+pub const LIST: &str = "pulls/list";
 
 /// The columns a row gains as the list widens (`@sm`, `@md`, `@lg`).
 const SM: f32 = 384.0;
 const MD: f32 = 448.0;
 const LG: f32 = 512.0;
 
-/// The right panel's width where nobody has dragged it, and its least.
-const PANE: f32 = 512.0;
-const PANE_MIN: f32 = 320.0;
-
-/// The page, and beside it the pane until the shell has a place for one.
+/// The page. Its pane is `Place::Detail`, in the window's right panel.
 pub fn page(app: &App) -> El {
-    let width = app.prefs.f32("ade.rightPanelWidth").unwrap_or(PANE).max(PANE_MIN);
-    let pane = crate::pane::pane(app).map(|pane| {
-        let edge = el().w(1.0).h_full().fill(app.look().c.border);
-        row()
-            .key("pulls/pane")
-            .h_full()
-            .child(edge)
-            .child(col().w(width).h_full().child(pane))
-    });
     row()
         .key("pulls")
         .w_full()
         .h_full()
         .min_h(0.0)
         .on_mount(|app: &mut App, _| reads::opened(app))
-        .on_unmount(|app: &mut App, _| reads::closed(app))
+        .on_unmount(|app: &mut App, _| {
+            reads::closed(app);
+            let state = app.part_mut::<State>();
+            state.back_to = Some(state.scrolled.get());
+        })
         .child(col().key("pulls/main").h_full().grow(1.0).min_w(0.0).child(list(app)))
-        .children(pane)
 }
 
 /// The rows left once every filter has had its say, by section.
@@ -127,6 +118,7 @@ fn refilter(app: &mut App, key: &str, to: impl Into<Value>) {
 }
 
 fn list(app: &App) -> El {
+    let scrolled = state(app).scrolled.clone();
     let listing = data::listing(app);
     let column = col().w_full().h_full().min_h(0.0);
     if let Some(error) = &listing.missing {
@@ -171,13 +163,19 @@ fn list(app: &App) -> El {
         .children(errors)
         .child(
             col()
-                .key("pulls/list")
+                .key(LIST)
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
                 .pb(8.0)
                 .scroll(ScrollSpec::default())
                 .on_layout(|app: &mut App, [_, _, w, _]| app.part_mut::<State>().width = Some(w))
+                .on_scroll_offset(move |at| scrolled.set(at.offset[1]))
+                .on_mount(|app: &mut App, tx: &mut Tx| {
+                    if let Some(y) = app.part_mut::<State>().back_to.take() {
+                        tx.scroll_to_y(LIST, y);
+                    }
+                })
                 .child(body(app, &listing, repo.is_none() && names.len() > 1)),
         )
 }

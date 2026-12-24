@@ -115,7 +115,7 @@ pub fn facts(app: &App, r: &Row, working: &HashSet<String>, spot: Spot) -> Facts
         unread: status == SessionStatus::Completed,
         pull: pr.map(Pull::read),
         kids: !spot.settled && working.contains(id),
-        active: app.nav.page == Page::Task && is(&app.nav.session),
+        active: app.nav.main() == Page::Task && is(&app.nav.session),
         menu: app.menu(&menu::id(id)).is_some(),
         reached: is(&state.hovered) || is(&state.focused),
         // Nothing refreshes a settled row's mark, and a spinner would claim something did.

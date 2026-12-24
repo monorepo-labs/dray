@@ -13,6 +13,7 @@ use rune::{App as Host, AppHandle, El, KeyEvent, Mods, Tx, el};
 use serde_json::{Value, json};
 use ui_cloud::{Cloud, Runner};
 use ui_kit::{At, Copied, Layer, Tip, Tips, cancels_window};
+use ui_store::terminals::NEW_TASK_ROW;
 use ui_store::{Link, Looking, Read, Store, time};
 use ui_theme::{Palette, shell};
 use ui_turns::Transcript;
@@ -23,12 +24,14 @@ use crate::chats::{News, Timers};
 use crate::hover::Hover;
 use crate::listener::{Heard, Listener};
 use crate::reach::Reach;
-use crate::{Action, Cover, OpenRuns, Page, PanelTab, Part, Place, Prefs, TabFacts, View};
+use crate::{Action, Cover, OpenRuns, Page, PanelTab, Panes, Part, Place, Prefs, TabFacts, View};
 
 /// Where the reader is.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Nav {
     pub page: Page,
+    /// The page [`Page::Settings`] opened over.
+    pub under: Page,
     /// The task on screen, or the last one that was.
     pub session: Option<String>,
     pub view: View,
@@ -55,6 +58,16 @@ pub struct Nav {
 impl Nav {
     pub fn settings_open(&self) -> bool {
         self.settings.is_some() || self.page == Page::Settings
+    }
+
+    /// The page the window's frame shows: Settings lies over the one it opened
+    /// on, and a new bot's dialog over the new task's.
+    pub fn main(&self) -> Page {
+        match self.page {
+            Page::Settings => self.under,
+            Page::NewBot => Page::NewTask,
+            page => page,
+        }
     }
 }
 
@@ -131,6 +144,8 @@ pub struct App {
     /// Search has the icon rail open at full width, for as long as it is up.
     pub unfolded: bool,
     pub window: Cell<WindowFacts>,
+    /// The sidebar's and the right panel's widths.
+    pub panes: Panes,
     pub listener: Option<Listener>,
     /// Now, in milliseconds. Fixed in a snapshot, so times read the same every run.
     pub now: i64,
@@ -166,6 +181,9 @@ struct Built {
     transcript: Rc<Transcript>,
 }
 
+/// Where the sidebar's width is kept.
+pub const SIDEBAR_WIDTH: &str = "ade.sidebarWidth";
+
 impl App {
     /// With no server, no parts and nothing saved: what tests and snapshots start from.
     pub fn bare() -> App {
@@ -181,7 +199,12 @@ impl App {
             runs: OpenRuns::default(),
             jumps: Vec::new(),
             unfolded: false,
-            window: Cell::default(),
+            // Its opening size, so the first frame is laid out for a window that wide.
+            window: Cell::new(WindowFacts {
+                size: crate::window::OPENING,
+                ..WindowFacts::default()
+            }),
+            panes: Panes::default(),
             listener: None,
             now: crate::fixture::NOW,
             tips: Tips::default(),
@@ -485,6 +508,9 @@ impl App {
                     self.chats(Store::new_task);
                 }
             }
+            Action::Show(view) if self.nav.main() == Page::NewTask => {
+                self.set_view(NEW_TASK_ROW, view);
+            }
             Action::Show(view) => self.nav.view = view,
             Action::Panel(tab) => self.nav.panel = tab,
             Action::OpenUrl(url) => {
@@ -780,7 +806,9 @@ impl App {
         parts.iter().for_each(|p| p.modifiers(held, self));
     }
 
+    /// Every part's turn before a frame. True where one changed what is drawn.
     pub(crate) fn frame(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        self.nav.under = self.nav.main();
         let parts = self.parts;
         // Not `any`: every part's clock runs, whichever asks for a redraw.
         parts.iter().fold(false, |redraw, p| p.frame(clock, self, tx) | redraw)
@@ -829,28 +857,32 @@ impl App {
         self.store.bots.iter().find(|b| b.id == *id).filter(greets)
     }
 
-    /// The sidebar's width, or `None` while it is shut.
+    /// The width the sidebar is drawn at, or `None` while it is shut.
     pub fn sidebar_width(&self) -> Option<f32> {
         let shut = self.prefs.bool("ade.sidebarCollapsed").unwrap_or(false);
-        let width = self.prefs.f32("ade.sidebarWidth").unwrap_or(shell::SIDEBAR_DEFAULT);
-        let halfway = (shell::SIDEBAR_RAIL + shell::SIDEBAR_MIN) / 2.0;
-        (!shut).then_some(match width < halfway && !self.unfolded {
-            true => shell::SIDEBAR_RAIL,
-            false => width.max(shell::SIDEBAR_MIN),
-        })
+        (!shut).then(|| self.panes.sidebar.drawn(&self.prefs, SIDEBAR_WIDTH, self.unfolded))
     }
 
-    /// The right panel's width: a session's own, or the pages' one for `None`.
-    /// Before the window's own limits, which the frame knows.
-    pub fn panel_width(&self, session: Option<&str>) -> f32 {
-        let key = session.map_or("ade.rightPanelWidth".into(), |id| format!("ade.rightPanelWidth.{id}"));
-        let width = self.prefs.f32(&key).unwrap_or(shell::PANEL_DEFAULT);
-        width.max(shell::PANEL_MIN)
-    }
-
-    /// The sidebar is up as the strip of icons.
+    /// The sidebar is up as the strip of icons. It keeps its rows while it folds,
+    /// clipped, and turns into the strip once it lands.
     pub fn rail(&self) -> bool {
         self.sidebar_width() == Some(shell::SIDEBAR_RAIL)
+    }
+
+    /// The new task's own view, which is not the last task's: a terminal or the
+    /// browser lit there puts the composer away.
+    pub fn new_task_view(&self) -> View {
+        // A bot's greeting stands there instead, whose page has no tabs.
+        if self.welcome_bot().is_some() {
+            return View::Chat;
+        }
+        if self.store.terminals.lit(NEW_TASK_ROW).is_some() {
+            return View::Terminal;
+        }
+        match self.view_of(NEW_TASK_ROW) {
+            View::Browser => View::Browser,
+            _ => View::Chat,
+        }
     }
 }
 
@@ -948,6 +980,8 @@ mod tests {
         assert!(app.welcome_bot().is_none(), "it has nothing to say");
         app.store.bots[0].greeting = vec!["Hi!".into()];
         assert!(app.welcome_bot().is_some());
+        app.set_view(NEW_TASK_ROW, View::Browser);
+        assert_eq!(app.new_task_view(), View::Chat, "a greeting's page has no tabs");
         app.act(Action::Go(Page::Issues), &mut tx);
         assert_eq!(app.nav.new_bot.as_deref(), Some("b"), "Issues is a page over it");
         app.act(Action::Go(Page::NewTask), &mut tx);

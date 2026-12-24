@@ -267,7 +267,7 @@ fn bot_row(app: &App, bot: &Bot, i: usize) -> El {
     let asking = id.is_some_and(|id| app.store.asking_below(id));
     let unread = id.is_some_and(|id| app.store.unread(id));
     let preview = id.and_then(|id| app.store.previews.get(id));
-    let active = match nav.page {
+    let active = match nav.main() {
         Page::Task => id.is_some() && nav.session.as_deref() == id,
         Page::NewTask => nav.new_bot.as_ref() == Some(&bot.id),
         _ => false,

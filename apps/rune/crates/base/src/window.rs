@@ -14,6 +14,9 @@ pub(crate) const FONTS: &[&[u8]] = &[
     include_bytes!("../assets/GeistMono-Variable.ttf"),
 ];
 
+/// The size the window opens at.
+pub(crate) const OPENING: (f32, f32) = (1200.0, 800.0);
+
 pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
     AppSpec {
         min_size: Some((720.0, 480.0)),
@@ -21,7 +24,7 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
         families: ("Geist", "Geist Mono"),
         on_key: Some(|app, key, tx| app.key(key, tx)),
         poll: Some(poll),
-        ..AppSpec::new("Dray", (1200.0, 800.0), init, view)
+        ..AppSpec::new("Dray", OPENING, init, view)
     }
 }
 
@@ -50,7 +53,7 @@ fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
 /// The whole window with nothing on screen, for tests: `click`, `key`, `frame` and
 /// `window_focus` reach the app as they would in a real one.
 pub fn offscreen(app: App) -> rune::Runtime<App> {
-    let mut window = rune::Runtime::new(app, view, (1200.0, 800.0), rune::Env::default());
+    let mut window = rune::Runtime::new(app, view, OPENING, rune::Env::default());
     window.on_key = Some(|app, key, tx| app.key(key, tx));
     window.poll = Some(poll);
     window

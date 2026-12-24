@@ -3579,9 +3579,11 @@ dependencies = [
 name = "part-shell"
 version = "0.1.0"
 dependencies = [
+ "dray-proto",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-prs",
 ]
 
 [[package]]
