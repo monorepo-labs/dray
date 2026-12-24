@@ -229,6 +229,7 @@ impl<'a, S: 'static> Field<'a, S> {
             .text_highlights(marks)
             .reveal_caret_on_focus(true)
             .w_full()
+            .wrap_anywhere()
             .color(look.c.foreground)
             .caret_color(look.c.foreground)
             .no_focus_ring()

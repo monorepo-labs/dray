@@ -7,6 +7,7 @@ use ui_base::dray_core::bots::Bot;
 use ui_base::dray_core::events::BackgroundTask;
 use ui_base::faces::{self, Avatar, Mood};
 use ui_base::icons::{self, checks_running};
+use ui_base::store::one_line;
 use ui_base::theme::{Palette, Theme};
 use ui_base::{Action, App, fade, kit, radius, type_};
 use ui_prs::{MergeVerdict, PrChecksState, PrMark, PrMarkState, merge_verdict};
@@ -70,7 +71,7 @@ pub fn draw(app: &App, session: &str, card: Card) -> El {
     let bot = bot_of(app, session);
     let open = pr.filter(|pr| pr.state == PrMarkState::Open);
     let compact = compact(app, session, &card);
-    let title = app.store.session(&card.task).map_or(&card.title, |i| &i.title).clone();
+    let title = one_line(app.store.session(&card.task).map_or(&card.title, |i| &i.title));
     let tasks: &[BackgroundTask] = match merged {
         true => &[],
         false => app.store.tasks.get(&card.task).map_or(&[], Vec::as_slice),
@@ -188,10 +189,11 @@ impl Line<'_> {
             line = line.child(self.dot());
         }
         if running {
-            line = line.child(checks_running(look, 14.0));
+            // The card's is the pull request panel's, a line of 2.
+            line = line.child(checks_running(look, 14.0).icon_stroke_scale(1.0));
         }
         if !said.is_empty() {
-            let words = text(said).font(type_::UI).color(tone);
+            let words = text(said).font(type_::UI).color(tone).selectable(true);
             let words = match blocked {
                 Some(why) => words.key(self.key("blocked")).help(why).help_delay(TITLE_DELAY),
                 None => words,
@@ -239,7 +241,8 @@ impl Line<'_> {
             true => format!("Merged #{}", self.card.number),
             false => format!("#{}", self.card.number),
         };
-        let title = text(self.title.clone())
+        let title = kit::swept(text(self.title.clone()))
+            .cursor(Cursor::Pointer)
             .font(type_::UI)
             .color(c.muted_foreground)
             .group_color(c.foreground)
@@ -266,6 +269,7 @@ impl Line<'_> {
 
     fn dot(&self) -> El {
         text("·")
+            .selectable(true)
             .font(type_::UI)
             .color(self.app.look().c.muted_foreground)
             .a11y_hidden()
@@ -285,6 +289,7 @@ impl Line<'_> {
     fn opens(&self, e: El, part: &str) -> El {
         let (task, bot) = (self.card.task.clone(), self.bot);
         let e = e.key(self.key(part)).role("button").cursor(Cursor::Pointer);
+        let e = e.click_slop(kit::STRAY);
         kit::focus_ring(self.app.look(), e).on_press(move |app: &mut App, tx: &mut Tx| {
             let (id, alone) = (task.clone(), tx.mods().cmd);
             let open = match bot {
@@ -309,7 +314,7 @@ impl Line<'_> {
             .key(self.key("number"))
             .role("button")
             .label(name)
-            .cursor(Cursor::Pointer);
+            .click_slop(kit::STRAY);
         kit::focus_ring(self.app.look(), e).on_press(move |app: &mut App, tx: &mut Tx| {
             open_link(app, &url, tx);
         })
@@ -317,7 +322,8 @@ impl Line<'_> {
 
     /// Words, underlined while the pointer is on them where `hover` names them.
     fn words(&self, said: &str, font: TextStyle, ink: Color, hover: Option<&str>) -> El {
-        let e = text(said.to_string()).font(font).color(ink);
+        let e = kit::swept(text(said.to_string())).cursor(Cursor::Pointer);
+        let e = e.font(font).color(ink);
         let Some(key) = hover.map(|part| self.key(part)) else {
             return e;
         };

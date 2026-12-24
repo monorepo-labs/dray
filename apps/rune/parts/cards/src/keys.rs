@@ -1,13 +1,14 @@
 //! Which card number keys and Return reach (`lib/cardKeys.ts`). Several can be
 //! up at once, and a keystroke must reach exactly one: the open chat's own, then
-//! one beside it, unless the reader clicked another.
+//! one beside it, unless the reader clicked another. A pane without the focus is
+//! neither, so its cards take no key.
 
 use rune::{El, Key, KeyEvent, PointerButton, PointerEvent, Tx};
 use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P};
 use ui_base::store::request_of;
 use ui_base::{App, Page, View, kit};
 
-use crate::{State, beside, permission, question};
+use crate::{State, own, permission, question};
 
 /// How a card stands to the keyboard.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,14 +25,14 @@ fn waiting(app: &App) -> Vec<&AgentEvent> {
         return Vec::new();
     };
     let chat = app.nav.session.as_deref().filter(|_| app.nav.view == View::Chat);
-    let own = chat.into_iter().flat_map(|id| app.store.asks_of(id));
+    let ours = chat.into_iter().flat_map(|id| app.store.asks_of(id));
     let asked = |request: &String| {
         app.store
             .asks
             .iter()
-            .find(|a| request_of(a) == Some(request) && beside(app, a))
+            .find(|a| request_of(a) == Some(request) && !own(app, a))
     };
-    own.chain(state.crew.iter().filter_map(asked))
+    ours.chain(state.crew.iter().filter_map(asked))
         .filter(|a| request_of(a).is_some_and(|r| !state.sent.contains(r)))
         .collect()
 }
@@ -52,7 +53,7 @@ pub fn reach(app: &App, request: &str) -> Reach {
 
 /// A click anywhere on `card` gives it the keys, and one beside the chat is
 /// known by being on screen.
-pub fn claims(app: &App, ask: &AgentEvent, request: &str, card: El) -> El {
+pub fn claims(request: &str, card: El, beside: bool) -> El {
     let clicked = request.to_string();
     let card = card.on_any_press(move |app: &mut App, _: PointerButton, _: PointerEvent, tx: &mut Tx| {
         // Not by its box, which runs on under the cards it is scrolled behind.
@@ -60,7 +61,7 @@ pub fn claims(app: &App, ask: &AgentEvent, request: &str, card: El) -> El {
             app.part_mut::<State>().preferred = Some(clicked.clone());
         }
     });
-    if !beside(app, ask) {
+    if !beside {
         return card;
     }
     let (came, went) = (request.to_string(), request.to_string());

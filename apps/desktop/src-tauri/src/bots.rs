@@ -335,7 +335,7 @@ async fn learn_user_name(bot: &Bot, commit: &str, sink: &Sink) {
 /// rather than a look at the list, so a reader who deletes it is not handed it
 /// back on the next read.
 async fn ensure_dray_bot() -> Result<()> {
-    if !cfg!(feature = "desktop") {
+    if !cfg!(feature = "dray-bot") {
         return Ok(());
     }
     let marker = bots_dir().await?.join(".dray-bot-made");

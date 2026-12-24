@@ -95,7 +95,7 @@ impl Store {
         self.selected.iter().chain(beside).cloned().collect()
     }
 
-    /// Whether that is one of them.
+    /// Whether the reader has it in front of them: open, in a pane, or drawn in the open chat.
     pub fn on_screen(&self, id: &str) -> bool {
         self.selected.as_deref() == Some(id) || self.seen.panes.contains(id) || self.seen.drawn.contains(id)
     }
@@ -298,7 +298,12 @@ mod tests {
     /// What each server was told is open since the last look, `server: chats`.
     fn named(store: &mut Store) -> Vec<String> {
         let calls = store.take_effects().into_iter().filter_map(|e| match e {
-            Effect::Call { server, cmd, args, .. } if cmd == "set_open_chats" => Some((server, args)),
+            Effect::Call {
+                server,
+                cmd: "set_open_chats",
+                args,
+                ..
+            } => Some((server, args)),
             _ => None,
         });
         let mut said: Vec<_> = calls

@@ -3,7 +3,7 @@
 use rune::Tx;
 use serde_json::{Value, json};
 use ui_base::store::crew;
-use ui_base::{App, Notice, NoticeKind, Sound, View};
+use ui_base::{App, Notice, NoticeKind, Page, Sound, View};
 
 use crate::{banner, gate, push, sound};
 
@@ -37,9 +37,11 @@ pub fn announce(app: &mut App, session: &str, kind: NoticeKind, label: &'static 
 }
 
 /// Whether the open chat has it on a card above its composer, which a notice
-/// would double. A split has no such cards.
+/// would double. A split has no such cards, and a page over the chat hides them.
 fn on_a_card(app: &App, session: &str) -> bool {
-    let drawn = app.nav.view == View::Chat && app.nav.group.is_none() && !app.nav.settings_open();
+    let nav = &app.nav;
+    let bare = nav.page == Page::Task && !nav.settings_open();
+    let drawn = bare && nav.view == View::Chat && nav.group.is_none();
     let Some(chat) = app.on_screen() else { return false };
     crew::seen(&app.store.crew_of(chat), drawn).contains(&session)
 }

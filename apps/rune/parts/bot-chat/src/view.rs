@@ -63,7 +63,14 @@ pub fn view(app: &App, id: &str) -> El {
         spring: Spring::NONE,
         edge: NO_MASK,
     };
-    let list = col().key("rows").w_full().growth(growth).virtual_rows(
+    // One selection, as the transcript's rows are.
+    let list = col()
+        .key("rows")
+        .w_full()
+        .growth(growth)
+        .selection_group(true)
+        .virtual_selection_skip_eager(true);
+    let list = list.virtual_rows(
         count + tails.len(),
         60.0,
         move |_: &App, i| match keys.0.lines.get(i) {
@@ -182,7 +189,10 @@ fn lit(app: &App, top: f32, first: bool, last: bool, going: bool) -> El {
 /// When what follows was said, centred and quiet.
 fn time_label(app: &App, at: &str) -> El {
     const SMALL: TextStyle = TextStyle::new(12.0, 400.0).lh(18.0);
-    let words = text(chat_time(at, app.now)).font(SMALL);
+    let words = text(chat_time(at, app.now))
+        .font(SMALL)
+        .selectable(true)
+        .copy_breaks(2, 2);
     row()
         .w_full()
         .justify_center()
@@ -205,7 +215,7 @@ fn new_divider(app: &App) -> El {
         .gap(12.0)
         .items_center()
         .child(rule())
-        .child(text("NEW").font(NEW).color(c.muted_foreground))
+        .child(text("NEW").font(NEW).color(c.muted_foreground).selectable(true))
         .child(rule())
 }
 

@@ -53,6 +53,9 @@ impl Flags {
 pub enum Origin {
     /// The reader, who has been shown it gone.
     Asked,
+    /// The reader, on the card a settle raised. React looks the task's name up
+    /// in a list it has left by then, so a failure names none.
+    Card,
     /// Dray itself, over a tree that was already missing.
     Tidy,
 }
@@ -363,7 +366,8 @@ impl Store {
             return;
         }
         // The row may have moved by the time a refusal lands.
-        let title = self.session(id).map(|i| i.title.clone()).unwrap_or_default();
+        let named = self.anywhere(id).filter(|_| origin != Origin::Card);
+        let title = named.map(|i| i.title.clone()).unwrap_or_default();
         let session = id.to_string();
         let args = json!({ "sessionId": id });
         self.call(id, "remove_session_worktree", args, move |store, reply| {
@@ -372,11 +376,12 @@ impl Store {
                     store.place(row);
                     // A killed child leaves no status of its own.
                     store.set_status(&session, SessionStatus::Idle);
+                    store.ask(Effect::CleanedUp(session));
                 }
                 Err(why) => {
                     store.acts.removing.remove(&session);
                     log::warn!("could not remove the worktree of {title}: {why}");
-                    if origin == Origin::Asked {
+                    if origin != Origin::Tidy {
                         store.ask(Effect::CleanupFailed { session, title, why });
                     }
                 }

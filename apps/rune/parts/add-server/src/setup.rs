@@ -7,6 +7,7 @@ use rune::{El, ScrollSpec, Tx, col, icon, row, text};
 use ui_base::dray_core::org_link::LinkedOrg;
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Dialog, Layer, Size, Variant, spinner, switch};
+use ui_base::theme::ScrollBar;
 use ui_base::{App, Place, Reply, Value, error_text, json, radius, stand_in, type_};
 use ui_settings_rows::{Heading, command_chip, with_heading};
 
@@ -530,6 +531,7 @@ fn log(app: &App, setup: &Setup) -> El {
                 .selection_copy(|picked| Some(picked.text().replace(BREAK, "")))
                 .wrap_anywhere(),
         )
+        .scroll_bar_styled(look.scroll_bar())
 }
 
 /// The accounts job's rows for this one server, in half the window at most.
@@ -542,13 +544,17 @@ fn logins(app: &App, id: &str) -> El {
         .max_h(app.window.get().size.1 / 2.0)
         .scroll(ScrollSpec::default())
         .child(rows)
+        .scroll_bar_styled(app.look().scroll_bar())
 }
 
 /// React's `autoFocus`, which takes hold as the button appears. Rune's own only
 /// counts as the dialog opens, and these come steps later.
 fn focused(key: &str, button: El) -> El {
     let key = format!("server-setup/{key}");
-    button.on_mount(move |_: &mut App, tx: &mut Tx| tx.focus(key.clone(), true))
+    button.on_mount(move |_: &mut App, tx: &mut Tx| {
+        let ring = tx.focus_visible();
+        tx.focus(key.clone(), ring);
+    })
 }
 
 fn foot(app: &App, setup: &Setup, error: Option<&str>, heading: Heading) -> El {

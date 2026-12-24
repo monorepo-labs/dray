@@ -4,9 +4,9 @@
 use rune::Tx;
 use ui_base::icons::lucide;
 use ui_base::kit::{At, Entry, Item, Menu};
-use ui_base::{Action, App, Page, Value, json};
+use ui_base::{Action, App, Page, Value, error_text, json};
 
-use crate::{State, row, state};
+use crate::{State, state};
 use ui_base::store::Store;
 use ui_base::store::crew::CrewRow;
 
@@ -60,10 +60,10 @@ fn items(r: &CrewRow) -> Vec<Entry<App>> {
     let flags = |flags: Value| {
         let id = id.clone();
         move |app: &mut App, _: &mut Tx| {
-            let at = (app.nav.page, app.nav.session.clone());
-            app.write_flags(&id, flags.clone(), move |app, reply, tx| {
+            let here = app.store.here();
+            app.write_flags(&id, flags.clone(), move |app, reply, _| {
                 if let Err(e) = reply {
-                    crate::fail_unless_left(app, &at, &e, tx);
+                    app.store.fail(here, error_text(&e));
                 }
             });
         }
@@ -102,7 +102,7 @@ fn items(r: &CrewRow) -> Vec<Entry<App>> {
         let settle = Item::new("Settle").icon(&lucide::CHECK);
         entries.push(
             settle
-                .on_select(move |app: &mut App, _: &mut Tx| row::settle(app, &done))
+                .on_select(move |app: &mut App, tx: &mut Tx| app.act(Action::Settle(done.clone()), tx))
                 .into(),
         );
     }

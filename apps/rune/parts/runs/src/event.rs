@@ -53,6 +53,7 @@ fn plain(app: &App, session: &str, event: &Event) -> El {
         P::AssistantText { text, .. } => Markdown::new(event.id.clone(), text.clone())
             .paths(Paths::Found)
             .session(app, session)
+            .joined()
             .render(app),
         P::Reasoning { .. } => quiet(app, "Thought".into()),
         P::ToolCallStarted {

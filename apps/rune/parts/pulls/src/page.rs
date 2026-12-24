@@ -7,9 +7,9 @@ use rune::{Cursor, El, Key, KeyEvent, LoopSpec, ScrollSpec, Side, Tx, col, el, i
 use ui_base::dray_core::github::PrChecksState;
 use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::icons::{PrMark, checks_running, dray, lucide};
-use ui_base::kit::{At, Button, Entry, Item, Menu, Size, Variant, focus_ring, group_header, grow};
+use ui_base::kit::{At, Button, Entry, Item, Menu, Size, Tip, Variant, focus_ring, group_header, grow};
 use ui_base::store::time::relative;
-use ui_base::{Action, App, Shortcut, Value, faces, fade, keycaps, type_};
+use ui_base::{Action, App, Shortcut, Value, faces, fade, hint, type_};
 
 use crate::data::{self, Listing};
 use crate::inbox::{
@@ -20,6 +20,7 @@ use crate::lists::{self, FIGURES, counts, task_chip};
 use crate::missing::missing;
 use crate::prs::{Unavailable, merge_request_project};
 use crate::{State, reads, state};
+use ui_prs::one_line;
 
 pub use crate::lists::select_search;
 
@@ -120,9 +121,9 @@ fn refilter(app: &mut App, key: &str, to: impl Into<Value>) {
 fn list(app: &App) -> El {
     let scrolled = state(app).scrolled.clone();
     let listing = data::listing(app);
-    let column = col().w_full().h_full().min_h(0.0);
-    if let Some(error) = &listing.missing {
-        return column.child(missing(app, error, listing.loading).key("pulls/missing"));
+    let column = col().w_full().h_full().min_h(0.0).instant_changes();
+    if let Some((error, cwd)) = &listing.missing {
+        return column.child(missing(app, error, cwd, listing.loading).key("pulls/missing"));
     }
     let look = app.look();
     let c = &look.c;
@@ -146,14 +147,14 @@ fn list(app: &App) -> El {
                 Unavailable::Other(detail) => detail,
                 _ => "could not be read.",
             };
-            let words = text(format!("{}: {why}", e.name))
+            let words = text(one_line(&format!("{}: {why}", e.name)))
                 .font(type_::UI)
                 .color(c.destructive)
                 .wrap();
             col()
                 .key(format!("pulls/error/{at}"))
                 .w_full()
-                .child(row().w_full().px(12.0).py(8.0).child(words.min_w(0.0)))
+                .child(row().w_full().px(12.0).py(8.0).child(words.min_w(0.0).shrink()))
                 .child(el().h(1.0).w_full().fill(c.border))
         });
     column
@@ -162,27 +163,29 @@ fn list(app: &App) -> El {
         .children(offline)
         .children(errors)
         .child(
-            col()
-                .key(LIST)
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .pb(8.0)
-                .scroll(ScrollSpec::default())
-                .on_layout(|app: &mut App, [_, _, w, _]| app.part_mut::<State>().width = Some(w))
-                .on_scroll_offset(move |at| scrolled.set(at.offset[1]))
-                .on_mount(|app: &mut App, tx: &mut Tx| {
-                    if let Some(y) = app.part_mut::<State>().back_to.take() {
-                        tx.scroll_to_y(LIST, y);
-                    }
-                })
-                .child(body(app, &listing, repo.is_none() && names.len() > 1)),
+            look.scroll_box(
+                LIST,
+                col()
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .pb(8.0)
+                    .scroll(ScrollSpec::default())
+                    .on_layout(|app: &mut App, [_, _, w, _]| app.part_mut::<State>().width = Some(w))
+                    .on_scroll_offset(move |at| scrolled.set(at.offset[1]))
+                    .on_mount(|app: &mut App, tx: &mut Tx| {
+                        if let Some(y) = app.part_mut::<State>().back_to.take() {
+                            tx.scroll_to_y(LIST, y);
+                        }
+                    })
+                    .child(body(app, &listing, repo.is_none() && names.len() > 1)),
+            ),
         )
 }
 
 fn line(app: &App, words: String) -> El {
     let words = text(words).font(type_::UI).color(app.look().c.muted_foreground).wrap();
-    row().w_full().px(12.0).child(words.min_w(0.0))
+    row().w_full().px(12.0).child(words.min_w(0.0).shrink())
 }
 
 fn body(app: &App, listing: &Listing, show_repo: bool) -> El {
@@ -383,9 +386,7 @@ fn header(app: &App, listing: &Listing, names: &[String], repo: Option<&str>) ->
         .child(scope_menu(app))
         .children(owner_menu)
         .children(repo_menu)
-        .child(
-            refresh_button(app, "pulls/refresh", 14.0, listing.loading).on_press(|app: &mut App| reads::refresh(app)),
-        );
+        .child(refresh_button(app, listing.loading));
     row()
         .w_full()
         .flex_wrap()
@@ -398,25 +399,26 @@ fn header(app: &App, listing: &Listing, names: &[String], repo: Option<&str>) ->
         .child(narrow)
 }
 
-/// The quiet refresh the page and its pane both have. Its glyph turns while reading.
-pub fn refresh_button(app: &App, key: &str, size: f32, loading: bool) -> El {
+/// Its glyph turns while reading.
+fn refresh_button(app: &App, loading: bool) -> El {
+    let key = "pulls/refresh";
     let look = app.look();
     let ink = look.c.muted_foreground;
-    let glyph = icon(&lucide::REFRESH_CW, size).color(fade(ink, 0.6)).group_color(ink);
+    let glyph = icon(&lucide::REFRESH_CW, 14.0).color(fade(ink, 0.6)).group_color(ink);
     let glyph = if loading {
         glyph.looping(LoopSpec::rotation(1.0))
     } else {
         glyph
     };
-    Button::new(key)
+    let button = Button::new(key)
         .name("Refresh")
         .variant(Variant::Ghost)
         .size(Size::IconSm)
         .trailing(glyph)
         .build(look)
-        .help("Refresh")
-        .help_side(Side::Left)
-        .help_keys(keycaps(app, Shortcut::PanelRefresh))
+        .on_press(|app: &mut App| reads::refresh(app));
+    let tip = Tip::new("Refresh").keys(hint(app, &[Shortcut::PanelRefresh]));
+    app.tip(key, button, tip.side(Side::Left))
 }
 
 fn pill(app: &App, key: &str, on: bool) -> El {
