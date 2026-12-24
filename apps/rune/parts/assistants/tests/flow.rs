@@ -331,3 +331,21 @@ fn one_press_moves_from_one_servers_menu_to_another_and_a_second_closes_it() {
     assert!(!w.shows("assistant/a2/servers/menu/0"));
     assert!(w.shows("assistant/a1/ask/confirm"));
 }
+
+#[test]
+fn an_account_that_went_away_comes_back_without_its_menu() {
+    let mut w = Window::open();
+    let read = |w: &mut Window, reply: Value| {
+        w.rt.update(|app, tx| {
+            app.answers(&[("account_state", reply)]);
+            Assistants.event("account_changed", &Value::Null, app, tx);
+        });
+        w.settle();
+    };
+    w.click("account/trigger");
+    assert!(w.shows("account/menu/2"));
+    read(&mut w, json!({ "user": null }));
+    assert!(!w.shows("account/trigger"));
+    read(&mut w, user("u1", "Ada Lovelace"));
+    assert!(w.shows("account/trigger") && !w.shows("account/menu/2"));
+}

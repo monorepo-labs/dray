@@ -131,6 +131,10 @@ fn read_account(app: &mut App, keep: bool) {
                 app.part_mut::<State>().account = None;
             }
         }
+        // The menu goes with the card, or it would be up again when the card is.
+        if user(app).is_none() && app.menu(MENU).is_some() {
+            app.menu = None;
+        }
         section::follow_account(app);
     });
 }
