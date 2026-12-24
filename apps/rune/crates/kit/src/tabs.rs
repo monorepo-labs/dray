@@ -1,7 +1,7 @@
 use rune::{Cursor, El, el, row, text};
-use ui_theme::{radius, type_};
+use ui_theme::{fade, radius, type_};
 
-use crate::{Look, focus_ring, shadows};
+use crate::{Look, shadows};
 
 /// `ui/tabs`: a pane's own tab, soft-filled while it is the one shown.
 pub fn tab_button(look: &Look, key: impl rune::IntoMemoKey, label: &str, active: bool) -> El {
@@ -16,20 +16,21 @@ pub fn tab_button(look: &Look, key: impl rune::IntoMemoKey, label: &str, active:
         .gap(6.0)
         .items_center()
         .radius(radius::MD)
-        .cursor(Cursor::Pointer)
+        .cursor(Cursor::Default)
         .hover_group()
         .fill(if active {
-            look.fill_soft()
+            look.var_or("--fill-soft", look.var("--sidebar-accent"))
         } else {
             rune::Color::TRANSPARENT
         });
     let label = text(label).font(type_::UI);
     let label = if active {
-        label.color(c.foreground)
+        label.color(look.var("--sidebar-accent-foreground"))
     } else {
         label.color(c.muted_foreground).group_color(c.foreground)
     };
-    focus_ring(look, e.child(label))
+    // Inside its edge, where no scrolling row clips it.
+    e.child(label).focus_ring(2.0, -2.0, fade(c.foreground, 0.55))
 }
 
 /// `segmented.tsx`: equal segments on a pill, the thumb sliding between them.
