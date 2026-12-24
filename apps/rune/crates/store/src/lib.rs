@@ -7,6 +7,7 @@
 pub mod chat;
 pub mod fixture;
 pub mod order;
+pub mod terminals;
 pub mod time;
 
 use std::collections::{HashMap, HashSet};
@@ -19,6 +20,10 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 pub use chat::{Chat, Load, Streaming};
+pub use terminals::{TermTab, Terminals};
+
+/// The server on this computer, and what every id with no other server is on.
+pub const LOCAL: &str = "local";
 
 /// Turns a transcript opens with. React's `FIRST_MOUNT`.
 pub const FIRST_TURNS: u32 = 8;
@@ -60,12 +65,16 @@ pub struct Store {
     pub tasks: HashMap<String, Vec<BackgroundTask>>,
     /// Prompts typed mid-turn, as `queue_changed` carries them.
     pub queued: HashMap<String, Value>,
+    /// Each row's terminal tabs.
+    pub terminals: Terminals,
     /// Moves with anything the sidebar draws.
     pub list_version: u64,
     statuses: HashMap<String, SessionStatus>,
     /// Sessions waiting on a secret or the vault. Their cards are in the log,
     /// so only who is waiting is kept.
     secret_asks: HashMap<String, HashSet<String>>,
+    /// Chats opened so far.
+    opened: u64,
 }
 
 impl Store {
@@ -74,6 +83,11 @@ impl Store {
             .iter()
             .chain(self.settled.iter().flatten())
             .find(|i| i.session_id == id)
+    }
+
+    /// The server a session runs on. One connection is held today, to this computer's.
+    pub fn server_of(&self, _id: &str) -> &str {
+        LOCAL
     }
 
     /// Live status first: the entry's own is as old as the last list read, and
@@ -169,7 +183,12 @@ impl Store {
 
     /// The transcript to draw for `id`, made empty and loading on first ask.
     pub fn open(&mut self, id: &str) -> &mut Chat {
-        self.chats.entry(id.to_string()).or_default()
+        self.chats.entry(id.to_string()).or_insert_with(|| {
+            self.opened += 1;
+            // High enough apart that a chat let go and opened again never comes
+            // back to a version its last copy was drawn at.
+            Chat::at(self.opened << 32)
+        })
     }
 
     pub fn land_transcript(&mut self, id: &str, reply: Result<Value, String>) {

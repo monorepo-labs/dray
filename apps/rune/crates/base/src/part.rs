@@ -3,6 +3,8 @@ use std::sync::Arc;
 use dray_core::events::AgentEvent;
 use rune::{El, KeyEvent, Tx};
 use serde_json::Value;
+use ui_store::TermTab;
+use ui_turns::{Item, Transcript};
 
 use crate::App;
 
@@ -62,13 +64,19 @@ pub enum Place<'a> {
     Panel(PanelTab, &'a str),
     /// The composer: a session's, or the new task's for `None`.
     Composer(Option<&'a str>),
-    /// One transcript event that is not prose: a tool call with its result, a
-    /// secret card, a relayed message.
-    Row(&'a str, &'a Arc<AgentEvent>, Option<&'a Arc<AgentEvent>>),
-    /// An open permission or question card.
+    /// One transcript event that is not prose and not a tool call: a merge or
+    /// issue card, a secret's row.
+    Row(&'a str, &'a Arc<AgentEvent>),
+    /// A tool call or a group of them, in the transcript that holds its results.
+    Work(&'a str, &'a Transcript, &'a Item),
+    /// An open card: a permission, a question, a secret or the vault. Secrets
+    /// asked for together come as the first; `turns::secret_card` has the rest.
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// One terminal of a row on its own, where no session's browser sits beside
+    /// it: a sign-in's, in a dialog. Its links leave for the system browser.
+    Terminal(&'a str, &'a TermTab),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
@@ -98,6 +106,27 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// A merge the reader pressed went through.
+    Merged,
+    Terminal(TermAct),
+}
+
+/// What the titlebar asks of a row's terminals. Each names the row first; the
+/// tabs themselves are read off `store.terminals`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TermAct {
+    /// Puts the tab in the row, lights it and gives it the keyboard.
+    Open(String, TermTab),
+    /// Puts it in the row and leaves the reader where they are.
+    Restore(String, TermTab),
+    /// Lights the tab with this key.
+    Light(String, String),
+    /// Puts the row back on its own view.
+    Unlight(String),
+    /// Closes the tab with this key and ends its shell.
+    Close(String, String),
+    /// Gives the row's lit terminal the keyboard, as a menu that opened it shuts.
+    Focus(String),
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.
@@ -119,6 +148,13 @@ pub trait Part: Sync {
 
     /// The link came up, first time or again.
     fn connected(&self, app: &mut App) {}
+
+    /// The window came to the front, or left it. Polls rest while it is away.
+    fn focus(&self, focused: bool, app: &mut App, tx: &mut Tx) {}
+
+    /// Pull requests were read again, or one was merged: what a part works out
+    /// from them may have moved.
+    fn pulls_read(&self, app: &mut App, tx: &mut Tx) {}
 
     /// One event from the server, after the store has folded it in.
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}

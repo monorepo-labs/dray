@@ -15,7 +15,7 @@ mod window;
 
 pub use app::{App, Nav, OpenMenu, WindowFacts};
 pub use keys::{SHORTCUTS, Shortcut, chord, keycaps, label, pressed};
-pub use part::{Action, Page, PanelTab, Part, Place, View};
+pub use part::{Action, Page, PanelTab, Part, Place, TermAct, View};
 pub use prefs::Prefs;
 pub use window::run;
 
@@ -36,6 +36,7 @@ pub use ui_kit as kit;
 pub use ui_store as store;
 pub use ui_theme as theme;
 pub use ui_theme::{fade, mix, radius, shell, type_};
+pub use ui_turns as turns;
 pub use ui_wire::{Reply, Wire, error_text};
 
 /// A fresh id. The app names the sessions and forks it starts.
