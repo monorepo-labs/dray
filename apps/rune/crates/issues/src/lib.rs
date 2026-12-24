@@ -294,12 +294,13 @@ pub fn update_issue(app: &mut App, issue: IssueName, patch: IssuePatch) {
     drive(app, |flow| flow.update_issue(issue, patch));
 }
 
-/// Files an issue on `tracker`.
+/// Files an issue on `tracker`. `None` is one filed whose answer this build
+/// can't read.
 pub fn create_issue(
     app: &mut App,
     tracker: IssueTracker,
     issue: &NewIssue,
-    done: impl FnOnce(&mut App, Result<Issue, IssueUnavailable>, &mut Tx) + Send + 'static,
+    done: impl FnOnce(&mut App, Result<Option<Issue>, IssueUnavailable>, &mut Tx) + Send + 'static,
 ) {
     drive(app, |flow| flow.create_issue(tracker, issue, told(done)));
 }
