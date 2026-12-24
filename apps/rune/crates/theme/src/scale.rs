@@ -23,6 +23,10 @@ pub mod type_ {
     /// Tailwind's `text-xs` and `text-[11px]`, for times, badges and keycaps.
     pub const XS: TextStyle = style(12.0, 16.0 / 12.0);
     pub const TINY: TextStyle = style(11.0, 1.4);
+    /// Tailwind's own `text-sm`, `text-base` and `text-lg`, where a component still names one.
+    pub const SM: TextStyle = style(14.0, 20.0 / 14.0);
+    pub const BASE: TextStyle = style(16.0, 1.5);
+    pub const LG: TextStyle = style(18.0, 28.0 / 18.0);
 
     pub const fn medium(s: TextStyle) -> TextStyle {
         TextStyle { weight: 500.0, ..s }

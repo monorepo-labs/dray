@@ -1,4 +1,4 @@
-//! App.css's animations. Every one is Rune's own loop, so nothing redraws the view.
+//! App.css's animations, and the two of Tailwind's own that components use. Every one is Rune's own loop, so nothing redraws the view.
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -91,6 +91,28 @@ pub fn subtask_spin(e: El) -> El {
     const BEATS: &[Beat] = &[
         Beat::new(0.0),
         Beat::new(0.9).rotate(TAU).easing(Easing::Steps(6, StepPosition::End)),
+    ];
+    forever(e, BEATS)
+}
+
+/// Tailwind's `animate-pulse`: what a skeleton does while it waits.
+pub fn pulse(e: El) -> El {
+    const EASE: Easing = Easing::cubic(0.4, 0.0, 0.6, 1.0);
+    const BEATS: &[Beat] = &[
+        Beat::new(0.0),
+        Beat::new(1.0).opacity(0.5).easing(EASE),
+        Beat::new(2.0).easing(EASE),
+    ];
+    forever(e, BEATS)
+}
+
+/// Tailwind's `animate-ping`: a ring that swells and is gone, then waits its turn.
+pub fn ping(e: El) -> El {
+    const EASE: Easing = Easing::cubic(0.0, 0.0, 0.2, 1.0);
+    const BEATS: &[Beat] = &[
+        Beat::new(0.0),
+        Beat::new(0.75).scale(2.0).opacity(0.0).easing(EASE),
+        Beat::new(1.0).scale(2.0).opacity(0.0),
     ];
     forever(e, BEATS)
 }

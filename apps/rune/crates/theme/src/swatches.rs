@@ -3,7 +3,7 @@
 
 use std::f32::consts::PI;
 
-use rune::{Color, Cursor, El, Tx, col, el, row, text};
+use rune::{Color, Cursor, El, Key, KeyEvent, Tx, col, el, row, text};
 
 use crate::{Mode, Palette, Theme, fade, is_dark, motion::TRANSITION, radius, type_};
 
@@ -29,7 +29,8 @@ pub fn swatches<S: 'static>(
             .label(palette.label())
             .cursor(Cursor::Pointer)
             .focusable(true)
-            // `outline-none`: what focus shows is the pick it moves with it.
+            .tab_index(if on { 0 } else { -1 })
+            // `outline-none`: focus shows on the square's edge instead.
             .focus_ring(0.0, 0.0, Color::TRANSPARENT)
             .hover_group_pointer()
             .items_center()
@@ -42,11 +43,28 @@ pub fn swatches<S: 'static>(
         }
         button
     };
+    // By hand and not a `focus_group`, whose arrows step from what has focus. These
+    // step from the pick, which the theme's own chord may have moved since.
+    let at = Palette::ALL.iter().position(|p| *p == look.palette).unwrap_or(0);
+    let count = Palette::ALL.len();
+    let rove = move |s: &mut S, key: &KeyEvent, tx: &mut Tx| {
+        if key.mods.cmd || key.mods.ctrl || key.mods.alt {
+            return false;
+        }
+        let to = match key.key {
+            Key::Right | Key::Down => (at + 1) % count,
+            Key::Left | Key::Up => (at + count - 1) % count,
+            Key::Home => 0,
+            Key::End => count - 1,
+            _ => return false,
+        };
+        pick(s, Palette::ALL[to], tx);
+        tx.focus(Palette::ALL[to].id(), true);
+        true
+    };
     row()
         .role("radiogroup")
-        .focus_group()
-        .focus_group_active(look.palette.id())
-        .focus_group_wrap(true)
+        .on_key(rove)
         .items_start()
         .gap(if compact { 8.0 } else { 12.0 })
         .children(Palette::ALL.map(one))
@@ -72,6 +90,7 @@ fn square(own: &Theme, on: bool, size: f32) -> El {
     } else {
         edge.border(1.0, own.c.border)
             .group_border(fade(own.c.muted_foreground, 0.6))
+            .focus_ring(1.0, -1.0, own.c.ring)
     };
     let paint = el()
         .key("paint")

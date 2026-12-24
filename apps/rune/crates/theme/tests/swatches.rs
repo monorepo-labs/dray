@@ -69,3 +69,15 @@ fn a_click_picks() {
     rt.frame(0.0);
     assert_eq!(rt.state.palette, Palette::OneDarkPro);
 }
+
+#[test]
+fn arrows_step_from_the_pick_and_not_from_the_focus() {
+    let mut rt = picker(Palette::Default);
+    press(&mut rt, Key::Tab);
+    rt.update(|s, _| s.palette = Palette::Catppuccin);
+    rt.frame(0.0);
+    assert_eq!(focused(&rt).as_deref(), Some("default"));
+    press(&mut rt, Key::Right);
+    assert_eq!(rt.state.palette, Palette::Cobalt2);
+    assert_eq!(focused(&rt).as_deref(), Some("cobalt2"));
+}

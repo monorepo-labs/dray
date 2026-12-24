@@ -13,7 +13,7 @@ mod swatches;
 pub mod zoom;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -142,7 +142,10 @@ impl Theme {
 
     /// Any other custom property, by name. Transparent where App.css has none.
     pub fn var(&self, name: &str) -> Color {
-        self.sheet.color(name).unwrap_or(Color::TRANSPARENT)
+        self.sheet.color(name).unwrap_or_else(|| {
+            report_unknown(name);
+            Color::TRANSPARENT
+        })
     }
 
     /// A `box-shadow` custom property. Empty for `none` or an unset name.
@@ -223,6 +226,18 @@ impl Theme {
             return self.c.sheet;
         }
         over(self.c.sheet, self.backdrop())
+    }
+}
+
+/// Says once that App.css sets no such property anywhere, or a rename there would
+/// only show as something missing. One that a palette leaves unset is no mistake.
+fn report_unknown(name: &str) {
+    thread_local! {
+        static SEEN: RefCell<HashSet<String>> = RefCell::default();
+    }
+    let new = SEEN.with_borrow_mut(|seen| !seen.contains(name) && seen.insert(name.into()));
+    if new && !APP_CSS.contains(&format!("{name}:")) {
+        log::error!("App.css has no property {name}");
     }
 }
 

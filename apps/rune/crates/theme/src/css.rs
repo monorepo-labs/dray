@@ -145,15 +145,24 @@ fn compound(mut rest: &str, node: &Node) -> Option<Weight> {
                 Some((name, value)) => (name, Some(value.trim_matches('"'))),
                 None => (attr, None),
             };
+            let (name, one_word) = name.strip_suffix('~').map_or((name, false), |n| (n, true));
             let (_, has) = node.attrs.iter().find(|(n, _)| *n == name)?;
-            if want.is_some_and(|w| w != *has) {
+            let hit = match want {
+                Some(w) if one_word => has.split_whitespace().any(|h| h == w),
+                Some(w) => w == *has,
+                None => true,
+            };
+            if !hit {
                 return None;
             }
             weight.0 += 1;
             rest = after;
         } else if let Some(after) = rest.strip_prefix(":not(") {
             let (inner, after) = after.split_once(')')?;
-            if compound(inner, node).is_some() {
+            // What is not understood matches nothing, and must not turn into a yes here.
+            let unknown =
+                inner.contains([',', ' ', ':']) || ["^=", "$=", "*=", "|="].iter().any(|op| inner.contains(op));
+            if unknown || compound(inner, node).is_some() {
                 return None;
             }
             // `:not()` weighs what is in it, matched or not, and only ever holds one here.
@@ -475,4 +484,28 @@ fn blend(x: [f32; 4], p: f32, y: [f32; 4]) -> [f32; 4] {
     }
     let ch = |i: usize| (x[i] * x[3] * p + y[i] * y[3] * q) / alpha;
     [ch(0), ch(1), ch(2), alpha]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn not_refuses_only_what_it_understands() {
+        let of = |notch| Node {
+            tag: "div",
+            attrs: vec![("data-notch", notch)],
+            ..Node::default()
+        };
+        let hit = |selector: &str, notch| compound(selector, &of(notch)).is_some();
+        let not_left = "[data-notch]:not([data-notch~=\"left\"])";
+        assert!(hit(not_left, "right"));
+        assert!(!hit(not_left, "left") && !hit(not_left, "left right"));
+        assert!(hit("[data-notch~=\"right\"]", "left right"));
+        assert!(!hit("[data-notch=\"right\"]", "left right"));
+        // A selector this reader does not know sets nothing, either way round.
+        for unknown in [":not(:hover)", ":not(.a, .b)", ":not([data-notch^=\"l\"])", ":hover"] {
+            assert!(!hit(unknown, "left"), "{unknown}");
+        }
+    }
 }

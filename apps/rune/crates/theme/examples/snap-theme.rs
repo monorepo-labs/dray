@@ -303,7 +303,8 @@ fn main() {
         ("swatches", picker),
         ("swatches-focused", |app| {
             picker(app);
-            rune::scene_focus(Palette::Default.id(), true);
+            // Where focus stays when the chord moves the pick from under it.
+            rune::scene_focus(Palette::Gruvbox.id(), true);
             rune::scene_hover(Palette::Cobalt2.id());
         }),
         ("flat-vs-glass", glass),
