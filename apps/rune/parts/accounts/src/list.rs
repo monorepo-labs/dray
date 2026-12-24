@@ -331,7 +331,7 @@ fn options(app: &App, account: &Account, id: &str, busy: bool, change: impl Fn(&
         }
         let menu = Menu::new(format!("{key}/menu"), At::Key(key, Side::Bottom), entries)
             .width(192.0)
-            .end();
+            .align_end();
         app.float(|layer| menu.build(look, layer, |app: &mut App, _| app.menu = None));
     }
     button

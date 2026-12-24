@@ -43,7 +43,7 @@ pub fn add_menu(app: &App, tab: &Tab) -> El {
         )
         .width(200.0)
         .max_height(384.0)
-        .end()
+        .align_end()
         .gap(8.0)
         .wrap()
         .ui_text();

@@ -779,6 +779,7 @@ dependencies = [
  "part-vault-settings",
  "rune",
  "ui-base",
+ "ui-prs",
  "ui-vault",
 ]
 
@@ -2593,9 +2594,11 @@ dependencies = [
 name = "part-terminal"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
  "serde_json",
  "ui-base",
+ "vt100",
 ]
 
 [[package]]
@@ -4731,6 +4734,15 @@ version = "0.1.0"
 [[package]]
 name = "ui-prs"
 version = "0.1.0"
+dependencies = [
+ "dray",
+ "log",
+ "regex",
+ "rune",
+ "serde",
+ "serde_json",
+ "ui-base",
+]
 
 [[package]]
 name = "ui-settings-rows"
@@ -4758,6 +4770,12 @@ version = "0.1.0"
 [[package]]
 name = "ui-text"
 version = "0.1.0"
+dependencies = [
+ "dray",
+ "regex",
+ "serde_json",
+ "url",
+]
 
 [[package]]
 name = "ui-theme"

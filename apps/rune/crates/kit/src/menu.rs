@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use rune::{Align, Color, El, Icon, Key, ScrollSpec, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune::{Color, El, Icon, Key, ScrollSpec, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
 use ui_icons::lucide;
 use ui_theme::{fade, radius, type_};
 
@@ -28,6 +28,7 @@ pub enum Entry<S: 'static> {
 
 pub struct Item<S: 'static> {
     label: String,
+    detail: Option<String>,
     icon: Option<&'static Icon>,
     icon_size: f32,
     lead: Option<Box<El>>,
@@ -45,6 +46,7 @@ impl<S: 'static> Item<S> {
     pub fn new(label: impl Into<String>) -> Item<S> {
         Item {
             label: label.into(),
+            detail: None,
             icon: None,
             icon_size: 16.0,
             lead: None,
@@ -79,6 +81,12 @@ impl<S: 'static> Item<S> {
     /// The same at the row's end.
     pub fn trail(mut self, mark: El) -> Self {
         self.trail = Some(Box::new(mark));
+        self
+    }
+
+    /// What picking it does, on lines of its own under the label.
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
         self
     }
 
@@ -133,9 +141,9 @@ impl<S: 'static> From<Item<S>> for Entry<S> {
 pub struct Menu<S: 'static> {
     key: String,
     at: At,
+    align: rune::Align,
     width: Option<f32>,
     max_height: Option<f32>,
-    align: Align,
     gap: f32,
     wrap: bool,
     font: TextStyle,
@@ -154,9 +162,9 @@ impl<S: 'static> Menu<S> {
         Menu {
             key: key.into(),
             at,
+            align: rune::Align::Start,
             width: None,
             max_height: None,
-            align: Align::Start,
             gap: 6.0,
             wrap: false,
             font: TEXT,
@@ -177,12 +185,6 @@ impl<S: 'static> Menu<S> {
         self
     }
 
-    /// Lines up with the far edge of what opened it: `align="end"`.
-    pub fn end(mut self) -> Self {
-        self.align = Align::End;
-        self
-    }
-
     /// Between a row's mark and its label, where a caller writes `gap-2`.
     pub fn gap(mut self, gap: f32) -> Self {
         self.gap = gap;
@@ -192,6 +194,12 @@ impl<S: 'static> Menu<S> {
     /// Labels too long for a set width take a second line rather than being cut.
     pub fn wrap(mut self) -> Self {
         self.wrap = true;
+        self
+    }
+
+    /// Lines its far edge up with the trigger's, for one at the end of a row.
+    pub fn align_end(mut self) -> Self {
+        self.align = rune::Align::End;
         self
     }
 
@@ -312,13 +320,10 @@ impl<S: 'static> Rows<'_, S> {
             true => fade(c.destructive, if self.look.dark { 0.2 } else { 0.1 }),
             false => self.look.var("--accent"),
         };
+        let rest = if open { lit } else { Color::TRANSPARENT };
         let mut e = row()
-            .px(6.0)
-            .py(4.0)
             .gap(self.gap)
             .items_center()
-            .radius(radius::MD)
-            .fill(if open { lit } else { Color::TRANSPARENT })
             .children(
                 item.lead
                     .map(|l| *l)
@@ -334,12 +339,22 @@ impl<S: 'static> Rows<'_, S> {
             e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
         }
         if item.checked == Some(true) {
-            e = e.child(icon(&lucide::CHECK, 16.0).color(ink));
+            let size = if item.detail.is_some() { 14.0 } else { 16.0 };
+            e = e.child(icon(&lucide::CHECK, size).color(ink));
         }
         e = e.children(item.trail.map(|t| *t));
         if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
         }
+        if let Some(detail) = item.detail {
+            let detail = text(detail)
+                .font(type_::UI)
+                .color(c.muted_foreground)
+                .group_color(self.look.var("--accent-foreground"))
+                .wrap();
+            e = col().hover_group().child(e).child(detail);
+        }
+        let e = e.px(6.0).py(4.0).radius(radius::MD).fill(rest);
         let mut wired = headless::MenuItem::new(&key, item.label.clone())
             .disabled(item.disabled)
             .visual(e);
