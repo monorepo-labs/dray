@@ -367,7 +367,10 @@ impl Store {
             Read::Sessions | Read::Settled => self.land_list(from, *read == Read::Settled, list, at),
             Read::Projects => {
                 self.land_projects_of(from, list);
-                self.aim();
+                // Whichever machine answers first, the pick starts here.
+                if from == LOCAL {
+                    self.aim();
+                }
             }
             Read::Bots => self.land_bots_of(from, list),
             Read::Agents => return self.land_agents_of(from, list),
@@ -439,7 +442,7 @@ impl Store {
     /// change to the list is not one: the reader may have picked none.
     fn aim(&mut self) {
         if self.project.is_none() {
-            self.project = self.last_project();
+            self.pick_newest(LOCAL);
         }
     }
 

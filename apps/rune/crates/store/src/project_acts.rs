@@ -35,7 +35,7 @@ impl Store {
     }
 
     /// The project a restart would open: the newest stamp, not the front.
-    fn pick_newest(&mut self, server: &str) {
+    pub(crate) fn pick_newest(&mut self, server: &str) {
         let held = self.raw_projects.iter().filter(|p| server_of(&p.path) == server);
         let held: Vec<Project> = held.cloned().collect();
         self.project = project::last_selected(&held).map(|p| p.path.clone());
@@ -150,16 +150,20 @@ impl Store {
         });
     }
 
+    /// The servers with a project filed under `space`, as each one has it: a
+    /// space borrowed from another machine's checkout is not held.
+    pub fn space_holders(&self, space: &str) -> Vec<&str> {
+        let filed = self.raw_projects.iter().filter(|p| p.space.as_deref() == Some(space));
+        filed.map(|p| server_of(&p.path)).collect()
+    }
+
     /// Moves every project in one space to another, or out of any, on every
     /// machine. A machine that holds the space and is down refuses it all,
     /// since it would come back carrying the old name.
     pub fn retag_space(&mut self, from: &str, to: Option<&str>, then: Then) {
-        // As each machine has them: a space borrowed from another checkout is not held there.
-        let holds = |id: &str| {
-            let ours = |p: &Project| p.space.as_deref() == Some(from) && server_of(&p.path) == id;
-            self.raw_projects.iter().any(ours)
-        };
-        let down = self.servers.remotes.iter().filter(|(id, r)| !r.connected && holds(id));
+        let holders = self.space_holders(from);
+        let down = self.servers.remotes.iter();
+        let down = down.filter(|(id, r)| !r.connected && holders.contains(&id.as_str()));
         if let Some(name) = down.map(|(_, r)| r.name.as_str()).min() {
             self.say(format!(
                 "{name} is disconnected and holds projects in this space. Reconnect it first."

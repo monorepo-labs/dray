@@ -1,4 +1,5 @@
 use super::*;
+use crate::Read;
 use crate::fixture::run;
 use crate::servers::Remote;
 
@@ -42,6 +43,17 @@ fn the_first_list_picks_the_newest_and_a_later_one_leaves_the_pick() {
     );
     assert_eq!(paths(&store), ["/new"]);
     assert_eq!(store.project.as_deref(), Some("/dray"));
+}
+
+#[test]
+fn another_machine_answering_first_does_not_take_the_pick() {
+    let mut store = Store::default();
+    let newest = json!([project("dray://vps/api", "2027-01-01T00:00:00.000Z", None)]);
+    store.land_read("vps", &Read::Projects, 0, Ok(newest));
+    assert_eq!(store.project, None);
+    let here = json!([project("/web", "2026-01-02T00:00:00.000Z", None)]);
+    store.land_read(LOCAL, &Read::Projects, 0, Ok(here));
+    assert_eq!(store.project.as_deref(), Some("/web"));
 }
 
 #[test]

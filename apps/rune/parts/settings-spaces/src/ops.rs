@@ -64,16 +64,9 @@ pub fn remove(app: &mut App, name: String, tx: &mut Tx) {
 /// The tags move first, and what is kept here follows only once they have: a
 /// list claiming a rename its projects never took is one nothing could explain.
 fn retag(app: &mut App, from: String, to: Option<String>, tx: &mut Tx) {
-    let cut_off = app
-        .store
-        .projects
-        .iter()
-        .filter(|p| p.space.as_ref() == Some(&from))
-        .find_map(|p| {
-            let server = split_path(&p.path).0?;
-            servers::cut_off(app, server).then(|| servers::name(app, server))
-        });
-    if let Some(name) = cut_off {
+    let mut holders = app.store.space_holders(&from).into_iter();
+    if let Some(server) = holders.find(|s| servers::cut_off(app, s)) {
+        let name = servers::name(app, server);
         let why = format!("{name} is disconnected and holds projects in this space. Reconnect it first.");
         return app.act(Action::Notice(why), tx);
     }
@@ -166,7 +159,12 @@ fn land(app: &mut App, reply: Reply, tx: &mut Tx) {
 /// its server has answered.
 pub fn move_project(app: &mut App, path: &str, delta: isize, writing: impl Send + 'static) {
     let moved = |store: &mut Store, then| store.move_project(path, delta, then);
-    app.chats_then(moved, move |_, _, _| drop(writing));
+    app.chats_then(moved, move |app, went, tx| {
+        drop(writing);
+        if !went && let Some(why) = app.store.error.take() {
+            app.act(Action::Notice(why), tx);
+        }
+    });
 }
 
 /// The profile a space's tasks open pages in. `None` follows Settings › Browser.
@@ -267,5 +265,47 @@ mod tests {
         let drawn: Vec<_> = projects(&app).into_iter().map(|p| p.path).collect();
         assert_eq!(drawn, [SITE, DRAY]);
         assert_eq!(app.store.projects[0].path, SITE);
+    }
+
+    struct Said;
+
+    #[derive(Default)]
+    struct Notes(Vec<String>);
+
+    impl ui_base::Part for Said {
+        fn id(&self) -> &'static str {
+            "said"
+        }
+
+        fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
+            let Action::Notice(note) = action else { return false };
+            app.part_mut::<Notes>().0.push(note.clone());
+            true
+        }
+    }
+
+    #[test]
+    fn a_move_the_server_refuses_is_said() {
+        let mut app = App::with_parts(&[&SettingsSpaces, &Said]);
+        fixture::world(&mut app);
+        app.answer_with(&["move_project"], |_, _| Err(json!("no room")));
+        let mut rt = ui_base::offscreen(app);
+        move_project(&mut rt.state, DRAY, 1, ());
+        rt.frame(0.1);
+        assert_eq!(rt.state.part_mut::<Notes>().0, ["no room"]);
+    }
+
+    #[test]
+    fn a_space_borrowed_by_a_machine_that_is_down_holds_nothing_up() {
+        let project = |path: &str, space: Option<&str>| json!({ "path": path, "name": "dray", "space": space, "lastSelected": "", "remote": "github.com/a/dray" });
+        let mut app = world(&[("retag_space", json!([project("/dray", Some("Job"))]))]);
+        let down = json!([{ "id": "box", "name": "Box", "status": "offline" }]);
+        servers::event("servers_changed", &down, &mut app);
+        app.store.land_projects(json!([project("/dray", Some("Work"))]));
+        app.store
+            .land_projects_of("box", json!([project("dray://box/dray", None)]));
+        app.prefs.set(DECLARED, names(&["Work"]));
+        rename(&mut app, "Work".into(), "Job".into(), &mut Tx::default());
+        assert_eq!(spaces(&app), ["Job"]);
     }
 }
