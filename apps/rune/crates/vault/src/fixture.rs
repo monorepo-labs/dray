@@ -37,7 +37,7 @@ pub fn fill(app: &mut App, key: &str, passphrase: &str, repeat: &str) {
 
 /// Leaves the form drawn under `key` waiting on its server.
 pub fn sending(app: &mut App, key: &str) {
-    form(app, key).sending = true;
+    form(app, key).sending = Some(Default::default());
 }
 
 /// Leaves the form drawn under `key` with what its server refused it for.

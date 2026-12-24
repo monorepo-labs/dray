@@ -1,6 +1,8 @@
 //! `components/chat/VaultUnlock.tsx`: the passphrase field, the unlock form,
 //! and the card an agent's ask puts up while a vault is locked.
 
+use std::sync::Arc;
+
 use rune::{El, SecretInput, TextStyle, Tx, col, el, icon, row, secret_input, text};
 use ui_base::dray_core::vault::{Keeper, VaultState};
 use ui_base::icons::hero;
@@ -21,7 +23,9 @@ const SM: TextStyle = TextStyle {
 pub(crate) struct Form {
     pub passphrase: SecretInput,
     pub repeat: SecretInput,
-    pub sending: bool,
+    /// The submit on its way, held so its reply can tell this form from one
+    /// opened since under the same key.
+    pub sending: Option<Arc<()>>,
     pub error: Option<String>,
 }
 
@@ -162,7 +166,7 @@ fn field(look: &Look, form_key: &str, server: &str, form: &Form, which: Which, i
     };
     let state = FieldState {
         invalid,
-        disabled: form.sending,
+        disabled: form.sending.is_some(),
         ..FieldState::default()
     };
     let (key, server) = (form_key.to_string(), server.to_string());
@@ -187,7 +191,7 @@ fn field(look: &Look, form_key: &str, server: &str, form: &Form, which: Which, i
 }
 
 fn button(look: &Look, key: &str, server: &str, asks: Asks, form: &Form) -> El {
-    let label = match (asks == Asks::New, form.sending) {
+    let label = match (asks == Asks::New, form.sending.is_some()) {
         (true, false) => "Set passphrase",
         (true, true) => "Setting…",
         (false, false) => "Unlock",
@@ -202,7 +206,7 @@ fn button(look: &Look, key: &str, server: &str, asks: Asks, form: &Form) -> El {
         .px(11.0)
         .h(32.0);
     // Off the kit's own `disabled`, which dims: this one keeps its full ink.
-    if form.sending || !asks.ready(form) {
+    if form.sending.is_some() || !asks.ready(form) {
         return button.disabled(true).cursor(rune::Cursor::Default);
     }
     let (key, server) = (key.to_string(), server.to_string());
@@ -215,10 +219,11 @@ pub(crate) fn submit(app: &mut App, key: &str, server: &str, tx: &mut Tx) {
     let Some(form) = app.part_mut::<State>().forms.get_mut(key) else {
         return;
     };
-    if form.sending || !asks.ready(form) {
+    if form.sending.is_some() || !asks.ready(form) {
         return;
     }
-    form.sending = true;
+    let sent = Arc::new(());
+    form.sending = Some(sent.clone());
     form.error = None;
     // Rune hands a disabled field's focus to the next control, where a
     // passphrase typed again would show. A browser just drops it.
@@ -229,21 +234,25 @@ pub(crate) fn submit(app: &mut App, key: &str, server: &str, tx: &mut Tx) {
     };
     let passphrase = rune::SecretString::new(passphrase);
     let key = key.to_string();
-    let land = move |app: &mut App, done: Result<(), String>, _: &mut Tx| {
-        // The form may have left the screen while the server answered.
-        let Some(form) = app.part_mut::<State>().forms.get_mut(&key) else {
-            return;
-        };
-        form.sending = false;
-        match done {
-            Ok(()) => {
-                form.passphrase.clear();
-                form.repeat.clear();
-            }
-            Err(e) => form.error = Some(e),
-        }
-    };
+    let land = move |app: &mut App, done, _: &mut Tx| landed(app, &key, &sent, done);
     passphrase.expose_secret(|p| unlock_vault(app, server, p, land));
+}
+
+/// The server's answer to `sent`. Its form may have left the screen meanwhile,
+/// with another opened in its place: that one is left alone.
+pub(crate) fn landed(app: &mut App, key: &str, sent: &Arc<()>, done: Result<(), String>) {
+    let form = app.part_mut::<State>().forms.get_mut(key);
+    let Some(form) = form.filter(|f| f.sending.as_ref().is_some_and(|s| Arc::ptr_eq(s, sent))) else {
+        return;
+    };
+    form.sending = None;
+    match done {
+        Ok(()) => {
+            form.passphrase.clear();
+            form.repeat.clear();
+        }
+        Err(e) => form.error = Some(e),
+    }
 }
 
 /// An agent asked for a secret while its machine's vault was locked. The card

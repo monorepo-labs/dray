@@ -12,9 +12,10 @@ cd "$(dirname "$0")"
 [ -n "$1" ] || { echo "usage: ./snap <part> [scene] [rune flags]"; echo "parts:" $(ls parts); exit 1; }
 part=$1
 shift
-# A shared crate that draws has scenes too: ./snap vault
+# A shared crate that draws has scenes too: ./snap vault, or ./snap ui-issues
+# where a part has the name (its example is then snap-ui-issues).
 crate=part-$part
-[ -d "parts/$part" ] || crate=ui-$part
+[ -d "parts/$part" ] || crate=ui-${part#ui-}
 cargo build -q -p "$crate" --example "snap-$part"
 target=$(cargo metadata -q --format-version 1 --no-deps | sed 's/.*"target_directory":"\([^"]*\)".*/\1/')
 bin="$target/debug/examples/snap-$part"

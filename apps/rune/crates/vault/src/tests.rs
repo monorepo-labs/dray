@@ -153,7 +153,7 @@ fn a_wrong_passphrase_stays_in_the_form_beside_the_servers_words() {
     unlock::submit(&mut app, "f", LOCAL, &mut Tx::default());
     let form = &app.part::<State>().unwrap().forms["f"];
     assert_eq!(form.error.as_deref(), Some("wrong passphrase"));
-    assert!(!form.passphrase.is_empty() && !form.sending && locked(&app, LOCAL));
+    assert!(!form.passphrase.is_empty() && form.sending.is_none() && locked(&app, LOCAL));
 
     fill(&mut app, "f", "correct horse", "");
     unlock::submit(&mut app, "f", LOCAL, &mut Tx::default());
@@ -193,6 +193,28 @@ fn a_form_gone_while_its_server_answered_is_not_brought_back() {
     let (mut app, _) = app(|_, _, _| Ok(status(Passphrase, Open)));
     unlock::submit(&mut app, "gone", LOCAL, &mut Tx::default());
     assert!(app.part::<State>().is_none_or(|s| s.forms.is_empty()));
+}
+
+#[test]
+fn a_late_answer_leaves_a_form_opened_since_alone() {
+    let (mut app, _) = app(|_, _, _| Err("no".into()));
+    let of = |app: &App| {
+        let form = &app.part::<State>().unwrap().forms["f"];
+        (form.sending.clone(), form.passphrase.is_empty(), form.error.clone())
+    };
+    fixture::sending(&mut app, "f");
+    let old = of(&app).0.unwrap();
+    app.part_mut::<State>().forms.clear();
+    fill(&mut app, "f", "correct horse", "");
+    for again in [false, true] {
+        if again {
+            fixture::sending(&mut app, "f");
+        }
+        unlock::landed(&mut app, "f", &old, Ok(()));
+        unlock::landed(&mut app, "f", &old, Err("wrong passphrase".into()));
+        let (sending, empty, error) = of(&app);
+        assert_eq!((sending.is_some(), empty, error), (again, false, None));
+    }
 }
 
 #[test]
