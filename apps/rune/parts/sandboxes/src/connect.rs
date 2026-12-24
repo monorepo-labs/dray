@@ -7,6 +7,7 @@ use ui_base::cloud::{Error, LOCAL, ServerStatus, provider_of, since};
 use ui_base::icons::lucide;
 use ui_base::kit::{At, Button, Dialog, Item, Menu, Size, Variant, input, menu_trigger, spinner};
 use ui_base::{Action, App, radius, type_};
+use ui_vault::{secret_field, secret_form};
 
 use crate::marks::{self, titled};
 use crate::stand_in::updates::{failure_line, update_line};
@@ -275,7 +276,7 @@ fn key_form(app: &App, c: &Connect) -> El {
             .color(look.var("--popover-foreground"))
     };
     let key = input(look, "connect/api-key", &c.key, "", |field| {
-        field
+        secret_field(KEY_FIELD, field)
             .label("API key")
             .secure()
             .autofocus()
@@ -323,15 +324,18 @@ fn key_form(app: &App, c: &Connect) -> El {
         .pt(4.0)
         .children(back)
         .child(go.build(look).on_press(submit));
-    col()
+    let form = col()
         .key("connect/form")
         .w_full()
         .gap(16.0)
         .child(col().w_full().gap(8.0).child(label("API key")).child(key.w_full()))
         .child(keep)
         .children(said)
-        .child(end)
+        .child(end);
+    secret_form(app, form, &[KEY_FIELD.into()])
 }
+
+const KEY_FIELD: &str = "connect/api-key/text";
 
 const MENU: &str = "connect/server";
 

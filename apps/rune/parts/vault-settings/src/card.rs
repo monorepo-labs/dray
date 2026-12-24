@@ -8,7 +8,7 @@ use ui_base::kit::{Button, Entry, FieldState, Item, Menu, Size, Variant};
 use ui_base::store::time;
 use ui_base::{App, fade, type_};
 use ui_settings_rows::{CardRow, IconTile, IconToggle, card as settings_card};
-use ui_vault::{locked, machine_name, reachable, too_many_tries, vault};
+use ui_vault::{keep_caret, locked, machine_name, reachable, secret_form, too_many_tries, vault};
 
 use crate::rows::{self, LOCK, LOCK_DASHED, LOCK_OPEN};
 use crate::state::{self, Card, Mode, State};
@@ -199,7 +199,7 @@ fn form(app: &App, server: &str, card: &Card) -> El {
     let fields = card.values.iter().zip(labels).enumerate().map(|(i, (value, label))| {
         let shown = FieldState {
             invalid: i == last && last > 0 && card.differs(),
-            disabled: card.busy,
+            busy: card.busy,
             ..FieldState::default()
         };
         let (at, to) = (server.to_string(), server.to_string());
@@ -224,10 +224,14 @@ fn form(app: &App, server: &str, card: &Card) -> El {
     if card.mode == Mode::Unlock {
         send = send.icon(&LOCK_OPEN);
     }
-    row().w_full().items_center().gap(8.0).children(fields).child(
-        send.build(look)
-            .on_press(move |app: &mut App, _: &mut Tx| state::submit(app, &to)),
-    )
+    let keys: Vec<String> = (0..labels.len()).map(|i| value_key(server, i)).collect();
+    let of = keys.clone();
+    let send = send.build(look).on_press(move |app: &mut App, tx: &mut Tx| {
+        keep_caret(app, &of, tx);
+        state::submit(app, &to);
+    });
+    let form = row().w_full().items_center().gap(8.0).children(fields).child(send);
+    secret_form(app, form, &keys)
 }
 
 /// A question asked in the row itself: Keep, then the destructive verb.

@@ -10,6 +10,8 @@ use ui_base::icons::hero;
 use ui_base::kit::{Button, Size, Variant};
 use ui_base::{App, fade, json, type_};
 
+use ui_vault::{keep_caret, secret_form};
+
 use crate::ask::Ask;
 use crate::bits::{self, Input, Party, SM, card_fill, host, pressed, state};
 use crate::machines;
@@ -22,16 +24,20 @@ fn card<'a>(app: &'a mut App, ask: &Ask) -> &'a mut SignInCard {
     app.part_mut::<State>().sign_in(&ask.id)
 }
 
+fn code_key(ask: &Ask) -> String {
+    format!("secret/{}/value", ask.id)
+}
+
 /// Puts the caret in the code field, once each time its chat is come to.
 pub fn take_caret(app: &mut App, ask: &Ask, tx: &mut Tx) {
     let takes = takes_caret(app, &ask.session) && ask.sign_in.as_ref().is_some_and(|s| s.paste);
     let visit = Some(app.part_mut::<State>().visit);
     if std::mem::replace(&mut card(app, ask).focused, visit) != visit && takes {
-        tx.focus(format!("secret/{}/value", ask.id), false);
+        tx.focus(code_key(ask), false);
     }
 }
 
-fn send(app: &mut App, ask: &Arc<Ask>, answer: SignAnswer) {
+fn send(app: &mut App, ask: &Arc<Ask>, answer: SignAnswer, tx: &mut Tx) {
     let c = card(app, ask);
     let code = c.code.text.trim().to_string();
     if c.sending.is_some() || (answer == SignAnswer::Send && code.is_empty()) {
@@ -39,6 +45,9 @@ fn send(app: &mut App, ask: &Arc<Ask>, answer: SignAnswer) {
     }
     c.sending = Some(answer);
     c.error = None;
+    if answer == SignAnswer::Send {
+        keep_caret(app, &[code_key(ask)], tx);
+    }
     let id = &ask.id;
     let reply = match answer {
         SignAnswer::Done => json!({ "requestId": id, "done": true }),
@@ -102,8 +111,8 @@ pub fn draw(app: &App, ask: Arc<Ask>, sign_in: &SignIn) -> El {
     let key = format!("secret/{}", ask.id);
 
     let of = ask.clone();
-    let decline = bits::decline(look, format!("{key}/decline"), "Decline", busy, move |app, _| {
-        send(app, &of, SignAnswer::Decline);
+    let decline = bits::decline(look, format!("{key}/decline"), "Decline", busy, move |app, tx| {
+        send(app, &of, SignAnswer::Decline, tx);
     });
     let title = |cross: Option<El>| {
         row()
@@ -152,21 +161,19 @@ pub fn draw(app: &App, ask: Arc<Ask>, sign_in: &SignIn) -> El {
     // The steps tile sits 4px off the card's foot as off its sides.
     let foot = if sign_in.paste { 4.0 } else { 16.0 };
     let (mounts, leaves) = (ask.clone(), ask.clone());
-    bits::frame(
-        bits::shell(look, 18.0, 18.0, 14.0, foot)
-            .child(head)
-            .child(body)
-            .children(error),
-        None,
-    )
-    .key(frame_key(&ask.id, false))
-    .on_mount(move |app: &mut App, tx: &mut Tx| {
-        mounted(app, &frame_key(&mounts.id, false));
-        take_caret(app, &mounts, tx);
-    })
-    .on_unmount(move |app: &mut App, _: &mut Tx| {
-        unmounted(app, &leaves.session, &leaves.id, &frame_key(&leaves.id, false));
-    })
+    let card = bits::shell(look, 18.0, 18.0, 14.0, foot)
+        .child(head)
+        .child(body)
+        .children(error);
+    bits::frame(secret_form(app, card, &[code_key(&ask)]), None)
+        .key(frame_key(&ask.id, false))
+        .on_mount(move |app: &mut App, tx: &mut Tx| {
+            mounted(app, &frame_key(&mounts.id, false));
+            take_caret(app, &mounts, tx);
+        })
+        .on_unmount(move |app: &mut App, _: &mut Tx| {
+            unmounted(app, &leaves.session, &leaves.id, &frame_key(&leaves.id, false));
+        })
 }
 
 /// A grey small button that opens the page, 32px tall.
@@ -205,7 +212,7 @@ fn actions(app: &App, ask: &Arc<Ask>, c: &SignInCard, key: &str) -> El {
     let done = pressed(
         bits::main_button(app.look(), format!("{key}/done"), &hero::CHECK, said, busy),
         busy,
-        move |app, _| send(app, &of, SignAnswer::Done),
+        move |app, tx| send(app, &of, SignAnswer::Done, tx),
     );
     row()
         .gap(8.0)
@@ -295,20 +302,16 @@ fn steps(app: &App, ask: &Arc<Ask>, sign_in: &SignIn, c: &SignInCard, key: &str)
     let (of, sends) = (ask.clone(), ask.clone());
     let field = Input {
         placeholder: "Paste the code",
-        disabled: busy,
+        busy,
         invalid: c.error.is_some(),
         fill: (!look.dark).then(|| card_fill(look)),
-        ..Input::new(
-            format!("{key}/value"),
-            &format!("Code from {}", sign_in.service),
-            &c.code,
-        )
+        ..Input::new(code_key(ask), &format!("Code from {}", sign_in.service), &c.code)
     }
     .build(
         look,
         |e| {
             e.on_edit(move |app: &mut App| &mut card(app, &of).code)
-                .on_submit(move |app: &mut App, _: &mut Tx| send(app, &sends, SignAnswer::Send))
+                .on_submit(move |app: &mut App, tx: &mut Tx| send(app, &sends, SignAnswer::Send, tx))
         },
         None,
     );
@@ -322,7 +325,7 @@ fn steps(app: &App, ask: &Arc<Ask>, sign_in: &SignIn, c: &SignInCard, key: &str)
     let send_button = pressed(
         bits::main_button(look, format!("{key}/send"), &hero::CHECK, said, off),
         off,
-        move |app, _| send(app, &of, SignAnswer::Send),
+        move |app, tx| send(app, &of, SignAnswer::Send, tx),
     );
     let second = line().child(step(app, 2)).child(field).child(send_button);
     bits::tile(look, [first, second])

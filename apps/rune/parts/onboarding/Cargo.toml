@@ -13,6 +13,7 @@ ui-base.workspace = true
 ui-icons.workspace = true
 ui-signin.workspace = true
 ui-store.workspace = true
+ui-vault.workspace = true
 
 [lints]
 workspace = true

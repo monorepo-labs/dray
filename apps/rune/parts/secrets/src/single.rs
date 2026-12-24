@@ -7,8 +7,8 @@ use ui_base::icons::{hero, lucide};
 use ui_base::kit::{Button, FieldState, Size, Variant};
 use ui_base::{App, fade, json, radius, type_};
 use ui_vault::{
-    LOCAL, machine_label, note_wait, passphrase_input, read_missing, reset_vault, saved_elsewhere, seal_from,
-    server_of_session, too_many_tries, vault_wait,
+    LOCAL, keep_caret, machine_label, note_wait, passphrase_input, read_missing, reset_vault, saved_elsewhere,
+    seal_from, secret_form, server_of_session, too_many_tries, vault_wait,
 };
 
 use crate::ask::Ask;
@@ -232,6 +232,21 @@ impl Read {
             }
     }
 
+    /// The keys of the secret fields the card for `id` shows, in order.
+    fn fields(&self, id: &str) -> Vec<String> {
+        let mut at = Vec::new();
+        if self.mode == Mode::Paste {
+            at.push("value");
+        }
+        if self.mode == Mode::Locked || (self.save_locked && self.mode != Mode::Reset) {
+            at.push("unlock/text");
+        }
+        if self.needs_passphrase && self.mode != Mode::Reset {
+            at.extend(["new/text", "repeat/text"]);
+        }
+        at.into_iter().map(|at| format!("secret/{id}/{at}")).collect()
+    }
+
     fn answer(&self) -> Answer {
         match self.mode {
             Mode::Paste => Answer::Paste,
@@ -270,12 +285,14 @@ pub fn choose(app: &mut App, ask: &Ask, picked: VaultRow, tx: &mut Tx) {
     }
 }
 
-fn to_paste(app: &mut App, ask: &Ask, from: Choice) {
+fn to_paste(app: &mut App, ask: &Ask, from: Choice, tx: &mut Tx) {
     let c = card(app, ask);
     if let Choice::Row(r) = from {
         c.back = Some(r);
     }
     c.chosen = Some(Choice::Paste);
+    // On a card beside another chat too, where the field takes no caret by itself.
+    tx.focus_when_shown(format!("secret/{}/value", ask.id), true);
 }
 
 /// A mode's controls came up: the caret goes to them, and a value typed in
@@ -307,7 +324,7 @@ pub fn read_again(app: &mut App, ask: &Ask, tx: &mut Tx) {
     }
 }
 
-fn send(app: &mut App, ask: &Arc<Ask>, answer: Answer, _: &mut Tx) {
+fn send(app: &mut App, ask: &Arc<Ask>, answer: Answer, tx: &mut Tx) {
     let st = app.part_mut::<State>();
     st.single(&ask.id);
     let c = &state(app).singles[&ask.id];
@@ -338,6 +355,9 @@ fn send(app: &mut App, ask: &Arc<Ask>, answer: Answer, _: &mut Tx) {
         "from": (answer == Answer::Saved).then_some(&read.pick),
     });
     let copies = auto && read.keeps_from_elsewhere;
+    if answer != Answer::Decline {
+        keep_caret(app, &read.fields(&ask.id), tx);
+    }
     let c = card(app, ask);
     c.sending = Some(answer);
     c.error = None;
@@ -569,8 +589,9 @@ pub fn draw(app: &App, ask: Arc<Ask>) -> El {
         .children(error.map(|e| bits::error(look, &e)));
 
     let (mounts, leaves) = (ask.clone(), ask.clone());
+    let shell = bits::shell(look, 18.0, 18.0, 14.0, 16.0).child(head).child(body);
     bits::frame(
-        bits::shell(look, 18.0, 18.0, 14.0, 16.0).child(head).child(body),
+        secret_form(app, shell, &read.fields(&ask.id)),
         Some(bits::foot(look, read.life.line())),
     )
     .key(frame_key(&ask.id, false))
@@ -621,13 +642,13 @@ pub fn new_pass_fields(
     app: &App,
     key: &str,
     pass: &crate::state::NewPass,
-    disabled: bool,
+    busy: bool,
     first: impl FnOnce(El) -> El,
     repeat: impl FnOnce(El) -> El,
 ) -> [El; 2] {
     let state = FieldState {
         invalid: pass.differs(),
-        disabled,
+        busy,
         ..FieldState::default()
     };
     let again = passphrase_input(
@@ -645,7 +666,7 @@ pub fn new_pass_fields(
             ["New vault passphrase", "New passphrase"],
             &pass.passphrase,
             false,
-            disabled,
+            busy,
             first,
         ),
         // Its padding counts on the web, where the first field's wrapper has none.
@@ -775,11 +796,11 @@ fn locked_rows(app: &App, ask: &Arc<Ask>, read: &Read, c: &Single, key: &str) ->
         )
         .mr(-10.0),
         busy,
-        move |app, _| {
+        move |app, tx| {
             if forgot {
                 card(app, &of).resetting = true;
             } else {
-                to_paste(app, &of, from.clone());
+                to_paste(app, &of, from.clone(), tx);
             }
         },
     );
@@ -868,7 +889,7 @@ fn paste_row(app: &App, ask: &Arc<Ask>, read: &Read, c: &Single, key: &str) -> E
             "Paste the value"
         },
         masked: true,
-        disabled: busy,
+        busy,
         invalid: c.error.is_some(),
         right: if some { 36.0 } else { 10.0 },
         ..Input::new(
@@ -928,7 +949,7 @@ fn saved_row(app: &App, ask: &Arc<Ask>, read: &Read, c: &Single, key: &str) -> E
             busy,
         ),
         busy,
-        move |app, _| to_paste(app, &of, from.clone()),
+        move |app, tx| to_paste(app, &of, from.clone(), tx),
     );
     let pair = row()
         .shrink()

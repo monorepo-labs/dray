@@ -12,6 +12,7 @@ use ui_base::{App, type_};
 use ui_settings_rows::{card, command_chip};
 use ui_signin::method::{WIDE, field, key_field, labelled, method_choice, picker};
 use ui_signin::{AgentAccounts, ProviderChoice};
+use ui_vault::secret_form;
 
 use crate::marks;
 use crate::state::{self, CUSTOM_PROVIDER, Form, Tab};
@@ -158,10 +159,8 @@ pub fn view(app: &App, tab: &Tab, form: &Form, agent: &AgentAccounts) -> El {
             .disabled(!form.ready(agent, options) || tab.busy(app))
             .build(look)
             .on_press(state::submit_form);
-        return card(
-            look,
-            [out.child(row().key("form/foot").w_full().justify_end().child(save))],
-        );
+        let out = out.child(row().key("form/foot").w_full().justify_end().child(save));
+        return card(look, [secret_form(app, out, &["form/key/text".into()])]);
     }
 
     // It ends at its own button: the sign-in happens over in the terminal, so
