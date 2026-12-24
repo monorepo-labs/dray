@@ -310,6 +310,21 @@ fn cards_share_the_width_equally_until_a_gap_is_dragged() {
 }
 
 #[test]
+fn cards_on_their_floors_leave_the_rest_to_the_others() {
+    let rt = cards(&["task:done", "changes"]);
+    let width = |key: &str| rect(&rt, key).unwrap()[2];
+    let whole = ui_base::kit::frame::split_host()[2] - 2.0 * panes::GAP;
+    // A third each would leave the two chats under their floor.
+    assert!(whole / 3.0 < CHAT_MIN, "{whole}");
+    let all = ["main-sheet", "split/task:done", "split/changes"].map(width);
+    let want = [CHAT_MIN, CHAT_MIN, whole - 2.0 * CHAT_MIN];
+    assert!(
+        all.iter().zip(want).all(|(a, b)| (a - b).abs() < 1.0),
+        "{all:?} {want:?}"
+    );
+}
+
+#[test]
 fn a_gap_stops_at_either_cards_floor() {
     assert_eq!(cards::traded(400.0, 800.0, [200.0, 200.0], -300.0), Some(200.0));
     assert_eq!(cards::traded(400.0, 800.0, [360.0, 200.0], 500.0), Some(600.0));
