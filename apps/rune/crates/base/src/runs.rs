@@ -59,6 +59,12 @@ impl OpenRuns {
             tabs.retain(|t| t.id != run);
         }
     }
+
+    /// Drops a deleted session's tabs.
+    pub fn forget(&mut self, session: &str) {
+        self.tabs.remove(session);
+        self.lit.remove(session);
+    }
 }
 
 #[cfg(test)]
@@ -106,5 +112,7 @@ mod tests {
         assert!(open.lit("s").is_none());
         open.light("s", "a");
         assert_eq!(open.lit("s").unwrap().id, "a");
+        open.forget("s");
+        assert!(open.lit("s").is_none() && open.tabs("s").is_empty());
     }
 }

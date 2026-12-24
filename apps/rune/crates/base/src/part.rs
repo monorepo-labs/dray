@@ -5,13 +5,14 @@ use dray_core::events::AgentEvent;
 use dray_core::harness::Harness;
 use dray_core::issues::{Issue, IssueRef, IssueTracker};
 use dray_core::models::{Effort, ModelId};
+use dray_core::org_link::LinkedOrg;
 use rune::{App as Host, El, KeyEvent, Tx};
 use serde_json::Value;
-use ui_store::{Read, TermTab};
+use ui_store::{GiveBack, Prompt, Read, TermTab};
 use ui_turns::{Event, Item, Run, Transcript};
 use ui_wire::Reply;
 
-use crate::{App, HostCall, Notice, NoticeKind, Sound};
+use crate::{App, HostCall, Notice, NoticeKind, Sound, Tab, TabAct, Turn};
 
 /// What the main column shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -27,6 +28,14 @@ pub enum Page {
     Settings,
 }
 
+impl Page {
+    /// Whether it stands where a task would, so none is open behind it. A new
+    /// bot's dialog lies over the new task's page.
+    pub fn is_new(self) -> bool {
+        matches!(self, Page::NewTask | Page::NewBot)
+    }
+}
+
 /// The tabs of a task, in the titlebar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum View {
@@ -38,6 +47,8 @@ pub enum View {
     Terminal,
     /// One subagent's or background task's transcript. Which one, [`App::runs`] says.
     Run,
+    /// A bot row's Diff or Files tab, on a session picked at the head of its list.
+    Pick,
 }
 
 /// The right panel's tabs.
@@ -114,11 +125,15 @@ pub enum Place<'a> {
     /// An open card: a permission, a question, a secret or the vault. Secrets
     /// asked for together come as the first; `turns::secret_card` has the rest.
     Ask(&'a AgentEvent),
+    /// The branch and directory at the titlebar row's far end, for a session.
+    Branch(&'a str),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
     /// One server's agents and their sign-ins, by its id: the last step of
     /// installing Dray there.
     ServerAgents(&'a str),
+    /// A Tailscale control inside a server's row.
+    Tailscale(Tailscale<'a>),
     /// The panel beside the issues and pull requests pages: its frame.
     PagePanel(Page),
     /// What the panel beside a page holds: the picked row's details, or `None` with none picked.
@@ -213,6 +228,36 @@ pub enum Cover {
     Instead,
 }
 
+/// What `add-server` draws for the Servers tab. See [`Place::Tailscale`].
+#[derive(Clone, Copy)]
+pub enum Tailscale<'a> {
+    /// What it still wants on a server: the server's id, and `need` as `RemoteAccess` carries it.
+    Need(&'a str, &'a Value),
+    /// The Tailscale half of turning Remote on for a server. A press is a [`ServerAsk::PickTailscale`].
+    Choice(&'a str),
+    /// The page's own way to the setup guide.
+    Note,
+}
+
+/// What the Servers tab and the dialogs that add a server ask of each other.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ServerAsk {
+    /// Open Add server, over the orgs a new one can go in.
+    Add(Vec<LinkedOrg>),
+    /// The orgs moved, for an Add server that may be open.
+    Orgs(Vec<LinkedOrg>),
+    /// The Servers tab has gone from the screen, and its dialogs go with it.
+    Leave,
+    /// Ask whether a saved server's host key is right, then connect it. `fix` as `ServerInfo` carries it.
+    Trust { id: String, line: String, fix: Value },
+    /// Put Dray on a saved server that has none.
+    SetUp { id: String, line: String, name: String },
+    /// Remote is to come on over Tailscale, on the server with this id.
+    PickTailscale(String),
+    /// Link a server just added to `org`, once it answers.
+    Link { server: String, org: LinkedOrg },
+}
+
 /// What the attachments need to know of the composer they are drawn in.
 #[derive(Clone, Copy, Debug)]
 pub struct Tray<'a> {
@@ -274,6 +319,7 @@ pub enum Action {
     OpenSettings(&'static str),
     /// Something the reader asked for failed, in a sentence.
     Notice(String),
+    Server(ServerAsk),
     /// Put a card on the notice stack.
     Raise(Notice),
     /// Take a card off it: what it was about, and its kind, or every kind.
@@ -378,6 +424,8 @@ pub enum Action {
         identifier: String,
         why: String,
     },
+    /// The new browser tab on screen becomes one of [`App::turns`](crate::App::turns).
+    Turn(Turn),
     /// A merge the reader pressed went through.
     Merged,
     Terminal(TermAct),
@@ -399,6 +447,10 @@ pub enum Action {
     PrMerged,
     /// A [`Cover`] came down, so what was under it is seen now.
     Uncovered,
+    /// Put a failed send's words back in the composer they came from.
+    GiveBack(GiveBack),
+    /// A prompt its server took, so a draft of it can go.
+    PromptSent(Prompt),
     /// Where something a [`Place::Backdrop`] keeps clear of now lies, in window
     /// points, or `None` once it is gone. Whoever draws it says so from `on_layout_tx`.
     Lies(Landmark, Option<[f32; 4]>),
@@ -574,6 +626,29 @@ pub trait Part: Sync {
     /// What the right panel needs to know of `tab` for `session`, or `None` where
     /// this part has nothing in it. An empty `session` asks of a page's panel.
     fn panel_tab(&self, tab: PanelTab, session: &str, app: &App) -> Option<TabFacts> {
+        None
+    }
+
+    /// The tabs of `view` it keeps in a titlebar row, in the order they opened.
+    /// `None` while they load, or where `view` is not its own. Runs on every
+    /// redraw. The browser's row is the session its pages are on, which for a
+    /// bot is its oldest chat; Files' is a files key.
+    fn tabs(&self, view: View, row: &str, app: &App) -> Option<Vec<Tab>> {
+        None
+    }
+
+    /// Acts on a tab of its own; `None` where the key is not. See [`TabAct`].
+    fn tab(&self, row: &str, act: TabAct, app: &mut App, tx: &mut Tx) -> Option<Value> {
+        None
+    }
+
+    /// The `tabs` part's answer to [`App::turns`].
+    fn turns(&self, app: &App) -> Option<Vec<Turn>> {
+        None
+    }
+
+    /// The `tabs` part's answer to [`App::sheet_corner`].
+    fn sheet_corner(&self, app: &App) -> Option<f32> {
         None
     }
 

@@ -118,7 +118,7 @@ fn remove_worktree(app: &mut App, task: SessionIndexItem) {
     let args = json!({ "sessionId": task.session_id });
     app.call("remove_session_worktree", args, move |app, reply, tx| match reply {
         // The server tells nobody else where the task went.
-        Ok(moved) => drop(app.store.event("session_changed", &moved)),
+        Ok(moved) => app.chats(|store| store.event("session_changed", &moved)),
         Err(e) => {
             let why = format!("Worktree cleanup failed: {}. {}", task.title, error_text(&e));
             app.act(Action::Notice(why), tx);
