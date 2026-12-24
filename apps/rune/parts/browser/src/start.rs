@@ -350,7 +350,12 @@ fn whose(app: &App, look: &Theme, owner: &Owner) -> El {
         .gap(6.0)
         .items_center()
         .child(Face::new(task.session_id.as_str(), None).el(look))
-        .child(ui(one_line(&task.title), look.c.foreground).truncate().min_w(0.0).shrink())
+        .child(
+            ui(one_line(&task.title), look.c.foreground)
+                .truncate()
+                .min_w(0.0)
+                .shrink(),
+        )
         .child(push(6.0))
         .children(machine.map(|m| {
             row()

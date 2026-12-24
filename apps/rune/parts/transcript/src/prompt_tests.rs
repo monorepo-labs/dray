@@ -3,7 +3,7 @@
 use rune::{El, Runtime, Tx};
 use ui_base::store::Link;
 use ui_base::store::fixture::event_json;
-use ui_base::{Action, App, Part, Place, Value, View, fixture, json, offscreen};
+use ui_base::{Action, App, Page, Part, Place, Value, View, fixture, json, offscreen};
 
 use crate::Transcript;
 
@@ -658,6 +658,11 @@ fn a_fold_shuts_on_leaving_the_task_and_not_on_leaving_its_chat() {
         w.update(|app, _| app.select(id));
         wait(&mut w);
     }
+    // Back by its row from a page that covered it.
+    w.update(|app, _| app.nav.page = Page::Issues);
+    wait(&mut w);
+    w.update(|app, _| app.open("idle"));
+    wait(&mut w);
     assert!(open(&w));
     for id in ["busy", "idle"] {
         w.update(|app, _| app.open(id));
