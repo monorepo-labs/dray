@@ -29,7 +29,7 @@ pub struct Item<S: 'static> {
     detail: Option<String>,
     icon: Option<&'static Icon>,
     hint: Option<String>,
-    trailing: Option<El>,
+    trailing: Option<Box<El>>,
     checked: Option<bool>,
     danger: bool,
     disabled: bool,
@@ -74,7 +74,7 @@ impl<S: 'static> Item<S> {
 
     /// Last on the row, for a mark `checked` does not draw.
     pub fn trailing(mut self, e: El) -> Self {
-        self.trailing = Some(e);
+        self.trailing = Some(Box::new(e));
         self
     }
 
@@ -301,7 +301,7 @@ impl<S: 'static> Rows<'_, S> {
         if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
         }
-        e = e.children(item.trailing);
+        e = e.children(item.trailing.map(|e| *e));
         if let Some(detail) = item.detail {
             let detail = text(detail)
                 .font(type_::UI)
