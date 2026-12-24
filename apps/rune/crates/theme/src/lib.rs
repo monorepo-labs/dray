@@ -277,7 +277,7 @@ fn document(palette: Palette, dark: bool, glass: bool) -> [Node; 2] {
 }
 
 /// `top` laid over `under`, in sRGB as a browser composites.
-fn over(top: Color, under: Color) -> Color {
+pub fn over(top: Color, under: Color) -> Color {
     let a = top.a + under.a * (1.0 - top.a);
     if a == 0.0 {
         return Color::TRANSPARENT;
