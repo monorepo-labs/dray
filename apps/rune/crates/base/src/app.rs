@@ -1,15 +1,19 @@
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
 
-use rune::{App as Host, AppHandle, El, KeyEvent, Tx};
+use dray_core::store::SessionStatus;
+use rune::{App as Host, AppHandle, El, KeyEvent, Tx, el};
 use serde_json::{Value, json};
 use ui_kit::{At, Layer};
 use ui_store::{Link, Load, PAGE_TURNS, Read, Store, time};
 use ui_theme::{Palette, Theme, shell};
+use ui_turns::Transcript;
 use ui_wire::{Reply, Signal, Wire, error_text};
 
-use crate::{Action, Page, PanelTab, Part, Place, Prefs, Shortcut, View, pressed};
+use crate::{Action, Cover, Page, PanelTab, Part, Place, Prefs, Shortcut, View, pressed};
 
 /// Where the reader is.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -38,6 +42,12 @@ pub struct WindowFacts {
     pub maximized: bool,
     pub full_screen: bool,
     pub system_dark: bool,
+    /// The system asks for less motion.
+    pub reduced_motion: bool,
+    /// The window is drawn on the CPU: every frame costs dear. `None` until that is known.
+    pub software: Option<bool>,
+    /// Device pixels to a point.
+    pub scale: f32,
 }
 
 type View_ = fn(&App) -> El;
@@ -57,8 +67,19 @@ pub struct App {
     handle: Option<AppHandle<App>>,
     looks: [Theme; 2],
     layer: RefCell<Layer>,
+    focused: Option<bool>,
+    transcripts: RefCell<HashMap<String, Built>>,
     /// A snapshot's own view, in place of the whole window.
     pub(crate) stage: Option<((f32, f32), View_)>,
+}
+
+/// A transcript as last worked out, and what it was worked out from.
+struct Built {
+    version: u64,
+    live: bool,
+    tasks: HashSet<String>,
+    asks: Vec<String>,
+    transcript: Rc<Transcript>,
 }
 
 impl App {
@@ -77,6 +98,8 @@ impl App {
             handle: None,
             looks: looks(Palette::Default),
             layer: RefCell::default(),
+            focused: None,
+            transcripts: RefCell::default(),
             stage: None,
         }
     }
@@ -138,6 +161,39 @@ impl App {
         &self.looks[self.dark() as usize]
     }
 
+    /// A session's turns, runs and results, worked out once for everything that
+    /// draws them. `None` where its chat was never opened; one still loading has
+    /// no turns yet.
+    pub fn transcript(&self, id: &str) -> Option<Rc<Transcript>> {
+        let chat = self.store.chats.get(id)?;
+        let live = self.store.status_of(id) == SessionStatus::InProgress;
+        let tasks = self.store.tasks.get(id).into_iter().flatten();
+        let tasks: HashSet<_> = tasks.map(|t| t.task_id.clone()).collect();
+        // A reconnect swaps the open cards without touching the chat's version.
+        let asks: Vec<_> = self.store.asks_of(id).map(|a| a.id.clone()).collect();
+        let mut built = self.transcripts.borrow_mut();
+        if let Some(b) = built.get(id)
+            && (b.version, b.live, &b.tasks, &b.asks) == (chat.version, live, &tasks, &asks)
+        {
+            return Some(b.transcript.clone());
+        }
+        built.retain(|id, _| self.store.chats.contains_key(id));
+        // Permission and question cards are never logged, so the store keeps them
+        // apart. `build` puts them among the logged ones by `seq`.
+        let open = self.store.asks_of(id).cloned().map(Arc::new);
+        let log: Vec<_> = chat.events.iter().cloned().chain(open).collect();
+        let transcript = Rc::new(Transcript::build(&log, live, &tasks));
+        let kept = Built {
+            version: chat.version,
+            live,
+            tasks,
+            asks,
+            transcript: transcript.clone(),
+        };
+        built.insert(id.into(), kept);
+        Some(transcript)
+    }
+
     /// The first part that answers `place`.
     pub fn draw(&self, place: Place) -> Option<El> {
         self.parts.iter().find_map(|p| p.draw(place, self))
@@ -146,6 +202,47 @@ impl App {
     /// What every part has to put there.
     pub fn draw_all(&self, place: Place) -> Vec<El> {
         self.parts.iter().filter_map(|p| p.draw(place, self)).collect()
+    }
+
+    /// The part whose full-window page is on top, if one is up.
+    fn top_cover(&self) -> Option<&'static dyn Part> {
+        self.parts.iter().rev().find(|p| p.cover(self).is_some()).copied()
+    }
+
+    /// The id of the part whose full-window page is on top.
+    pub fn covered_by(&self) -> Option<&'static str> {
+        self.top_cover().map(|p| p.id())
+    }
+
+    /// What the full-window pages leave of the app: `Instead` where any stands in for it.
+    /// A quit asks nothing then, the dialog being the app's (`useQuitAtOnce`).
+    pub fn cover(&self) -> Option<Cover> {
+        let mut covers = self.parts.iter().filter_map(|p| p.cover(self));
+        let first = covers.next()?;
+        Some(if first == Cover::Instead || covers.any(|c| c == Cover::Instead) {
+            Cover::Instead
+        } else {
+            Cover::Over
+        })
+    }
+
+    /// The pages of every part that has the window, bottom first. Only the top one takes input.
+    pub(crate) fn draw_covers(&self) -> Vec<El> {
+        let top = self.covered_by();
+        self.parts
+            .iter()
+            .filter(|p| p.cover(self).is_some())
+            .filter_map(|p| Some((p.id(), p.draw(Place::Cover, self)?)))
+            .map(|(id, page)| {
+                let page = el()
+                    .key(format!("cover/{id}"))
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .child(page);
+                if top == Some(id) { page } else { page.inert() }
+            })
+            .collect()
     }
 
     /// Floats something over the window: a menu, a dialog. Called while drawing.
@@ -188,8 +285,8 @@ impl App {
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::OpenFile { .. } => self.nav.view = View::Files,
-            Action::SandboxChanged(_) => {}
-            Action::Insert(_) | Action::Notice(_) | Action::StartTask { .. } => log::debug!("nobody took {action:?}"),
+            Action::Lies(..) | Action::PagePointer(_) | Action::WindowShown(_) | Action::SandboxChanged(_) => {}
+            action => log::debug!("nobody took {action:?}"),
         }
     }
 
@@ -335,7 +432,7 @@ impl App {
 
     /// A turn that ends in the chat being read is read already.
     fn see_open(&mut self, _tx: &mut Tx) {
-        if self.nav.page != Page::Task {
+        if self.nav.page != Page::Task || self.cover() == Some(Cover::Instead) {
             return;
         }
         let Some(id) = self.nav.session.clone() else { return };
@@ -344,8 +441,18 @@ impl App {
         }
     }
 
+    /// Tells every part that pull requests were read again.
+    pub fn pulls_read(&mut self, tx: &mut Tx) {
+        let parts = self.parts;
+        parts.iter().for_each(|p| p.pulls_read(self, tx));
+    }
+
     pub(crate) fn key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
         let parts = self.parts;
+        if let Some(top) = self.top_cover() {
+            // Held back from the app even where the page has no use for it.
+            return top.key(key, self, tx) || self.cover() == Some(Cover::Over);
+        }
         if parts.iter().any(|p| p.key(key, self, tx)) {
             return true;
         }
@@ -366,6 +473,15 @@ impl App {
             return false;
         }
         true
+    }
+
+    pub(crate) fn window_focus(&mut self, focused: bool, tx: &mut Tx) {
+        if self.focused.replace(focused) != Some(focused) {
+            if focused {
+                crate::holiday::check(self);
+            }
+            self.parts.iter().for_each(|p| p.focus(focused, self, tx));
+        }
     }
 
     pub fn connected(&self) -> bool {
@@ -398,4 +514,80 @@ impl App {
 /// The palette in light and in dark. Glass is the Mac window's alone, and not wired yet.
 fn looks(palette: Palette) -> [Theme; 2] {
     [Theme::new(palette, false, false), Theme::new(palette, true, false)]
+}
+
+#[cfg(test)]
+mod tests {
+    use ui_store::fixture::{event_json, session_json};
+
+    use super::*;
+
+    const AT: &str = "2026-01-01T00:00:00Z";
+
+    fn card(id: &str, seq: u64) -> Value {
+        event_json(
+            "s",
+            id,
+            seq,
+            json!({ "type": "permission_requested", "requestId": id, "toolUseId": "t", "toolName": "Bash", "input": {}, "options": [] }),
+        )
+    }
+
+    fn secret(id: &str, seq: u64) -> Value {
+        event_json(
+            "s",
+            id,
+            seq,
+            json!({ "type": "secret_requested", "requestId": id, "name": "TOKEN", "reason": "to push" }),
+        )
+    }
+
+    /// `s` open on `events`, with its turn running.
+    fn open(app: &mut App, events: Value) {
+        let mut snapshot = session_json("s", "One", AT, json!({ "status": "in_progress" }));
+        app.store.land_sessions(json!([snapshot.clone()]));
+        snapshot["events"] = events;
+        app.store.land_transcript("s", Ok(snapshot));
+    }
+
+    fn asks(app: &App) -> Vec<String> {
+        let transcript = app.transcript("s").expect("an open chat");
+        transcript.asks.iter().map(|a| a.id.clone()).collect()
+    }
+
+    #[test]
+    fn open_cards_of_every_kind_are_one_list_in_order() {
+        let mut app = App::bare();
+        open(&mut app, json!([secret("logged", 2)]));
+        for event in [card("before", 1), card("after", 3)] {
+            app.store.event("agent_event", &event);
+        }
+        assert_eq!(asks(&app), ["before", "logged", "after"]);
+        let decided = json!({ "type": "permission_decided", "requestId": "before", "toolUseId": "t", "behavior": "allow", "label": "Allow" });
+        app.store.event("agent_event", &event_json("s", "d", 4, decided));
+        assert_eq!(asks(&app), ["logged", "after"]);
+    }
+
+    #[test]
+    fn a_reconnect_that_swaps_the_cards_draws_the_new_ones() {
+        let mut app = App::bare();
+        open(&mut app, json!([]));
+        app.store.event("agent_event", &card("old", 1));
+        assert_eq!(asks(&app), ["old"]);
+        app.store.event(
+            "live_state",
+            &json!({ "asks": [card("new", 2)], "tasks": [], "queued": [] }),
+        );
+        assert_eq!(asks(&app), ["new"]);
+    }
+
+    #[test]
+    fn a_chat_let_go_and_opened_again_is_worked_out_afresh() {
+        let mut app = App::bare();
+        open(&mut app, json!([secret("a", 1)]));
+        assert_eq!(asks(&app), ["a"]);
+        app.store.chats.clear();
+        open(&mut app, json!([secret("b", 1)]));
+        assert_eq!(asks(&app), ["b"]);
+    }
 }

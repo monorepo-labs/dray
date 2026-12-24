@@ -93,6 +93,8 @@ Files: `lib/transport.ts` `lib/network.ts` `lib/resync.ts` `lib/keep.ts`
 
 Button, dialog, alert, input, switch, tooltip, key caps, segmented control. **First cut done and used.** Left: every variant beside React's.
 
+From `vault`: `Button` is 2px narrower than React's, whose border adds to its padding, and keeps the hand cursor while disabled. The unlock form sets both itself; drop that when the kit does.
+
 Files: `components/ui/alert-dialog.tsx` `components/ui/alert.tsx` `components/ui/button.tsx` `components/ui/dialog.tsx` `components/ui/input.tsx` `components/ui/kbd.tsx` `components/ui/spinner.tsx` `components/ui/switch.tsx` `components/ui/tooltip.tsx` `components/IconToggle.tsx` `components/Segmented.tsx` `components/TruncatedText.tsx` `components/ShortcutKeys.tsx` `components/TabButton.tsx` `hooks/useCopied.ts` `hooks/useClock.ts` `lib/escape.ts` `lib/focus.ts` `lib/keyFocus.ts`
 
 ### kit-lists
@@ -123,7 +125,7 @@ Files: `components/BotFace.css` `components/BotFace.tsx` `components/BotAvatar.t
 
 `crates/turns` · needs nothing · [cases](port/transcript.md) · 1,853 lines
 
-The transcript's model, no drawing: turns, folds, joins, what draws a row, queued rows, relays, tool names. Port `transcript.test.ts` (71 cases) and `tools.test.ts`. **Today a flat walk of the log.** Most chat jobs wait on this one.
+The transcript's model, no drawing: turns, folds, joins, what draws a row, queued rows, relays, tool names. **Done.** Ask `app.transcript(id)` for a session's, worked out once for everyone: `turns`, `asks`, `runs()`, `result(call)`, `edits(call)`. Key a memoised row on `item_stamp`. Its media, for the More tab and folds, is `turns::media`.
 
 Files: `lib/transcript.ts` `lib/turnWindow.ts` `lib/queueRows.ts` `lib/relay.ts` `lib/thin.ts` `lib/tools.ts`
 
@@ -131,7 +133,9 @@ Files: `lib/transcript.ts` `lib/turnWindow.ts` `lib/queueRows.ts` `lib/relay.ts`
 
 `crates/text` · needs nothing · [cases](port/markdown.md) · 2,152 lines
 
-Pure rules over text: what in a prompt or reply is a file, a session, an issue, a PR, a link. With their tests.
+Pure rules over text: what in a prompt or reply is a file, a session, an issue, a PR, a link. With their tests. **Done.** A prompt goes through `highlight::highlight_segments`, a parsed reply through `marks::mark`, or its single rules (`file_link`, `code_path`, `web_link`…) where the parser has hooks of its own. Offsets are bytes. What React keeps in a module (known bots, installed trackers, commands) is passed in `Known`.
+
+`borrowed` holds small rules whose files belong to `pictures`, `issue-data`, `mentions`, `prs` and `wire`, since those sit above this crate or stand apart from it: re-export them rather than write them again.
 
 Files: `lib/filePath.ts` `lib/highlight.ts` `lib/markdown.ts` `lib/markdownPlugins.ts` `lib/markdownTable.ts` `lib/mention.ts` `lib/prMention.ts` `lib/sessionTag.ts` `lib/openLink.ts`
 
@@ -140,6 +144,8 @@ Files: `lib/filePath.ts` `lib/highlight.ts` `lib/markdown.ts` `lib/markdownPlugi
 `crates/markdown` · needs `text` `code` `pictures` · [cases](port/markdown.md) · 885 lines
 
 Replies and documents. **Wires `rune-kit-core::markdown`**, which already streams without flicker, and `rune-mermaid`. Left: file links, chips, the table's menu, raw HTML, pictures, the link dialog.
+
+From `text`: over one run, `find_bare_urls` comes before `find_agent_paths`, as a URL wins a tie. `marks::mark` drops unsafe addresses, not unsafe tags, and its `Element` keeps only `href`, `src` and `alt`: the parser of raw HTML drops the tags and caps the nesting, since a stack overflow ends the app. A table cell is capped at 448px. `open_link::LinkOpen` says "system browser" and which machine printed a link; `Action::OpenUrl` needs both when links are wired.
 
 Files: `components/chat/Markdown.tsx` `components/chat/MarkdownTable.tsx` `components/chat/LinkDialog.tsx` `components/chat/InlineMark.tsx` `components/chat/FileLink.tsx` `components/MarkdownDoc.tsx`
 
@@ -163,7 +169,7 @@ Files: `hooks/useReachableSessions.ts` `hooks/useDrafts.ts` `lib/projectGroups.t
 
 `crates/store` (`chat`, new `send` `keep`) · needs `wire` · [cases](port/store.md) · 5,572 lines
 
-Transcripts: load, page, stream, evict, send, queue, reconnect. **Load, paging, streaming, open cards and reconnect work.** Left: send and queue, eviction, kept copies, forks, early events.
+Transcripts: load, page, stream, evict, send, queue, reconnect. **Load, paging, streaming, open cards and reconnect work.** Left: send and queue, eviction, kept copies, forks, early events. Also `rowId`'s hand-over, from a prompt drawn as it is sent to the one the server logs: a turn's key is made in `crates/turns/src/turn.rs` (`Open::new` in `turns()`), which needs a way to be told the older id, or the row remounts.
 
 Files: `hooks/useSessions.ts` `hooks/useStreamingBlock.ts` `hooks/useChatSession.ts` `hooks/useHoverPrefetch.ts` `hooks/useOlderWrites.ts` `lib/earlyEvents.ts` `lib/provisional.ts` `lib/lostSends.ts` `lib/liveChunks.ts` `lib/olderPages.ts` `lib/olderMedia.ts` `lib/keptTranscripts.ts` `lib/cloudTranscripts.ts`
 
@@ -172,6 +178,8 @@ Files: `hooks/useSessions.ts` `hooks/useStreamingBlock.ts` `hooks/useChatSession
 `crates/machines` · needs `wire` · [cases](port/wire.md) · 975 lines
 
 More than one server at once: remote over SSH, token, relay; qualified ids; offline copies. React's side is small because `src-tauri/src/servers.rs` does the work **inside the Tauri app**; it must move out from behind the core's `desktop` feature. That edits `apps/desktop`, so ask first. Keep its refusal to send a passphrase over plain `ws://`.
+
+From `vault`: replace its stand-in, `crates/vault/src/machines.rs`, and hand each remote server's events to `ui_vault::hear`, marking the server connected first.
 
 Files: `lib/servers.ts` `lib/serverCache.ts` `lib/heldAnswers.ts` `lib/heldFlags.ts` `lib/serverOrgs.ts` `hooks/useServerOrgs.ts` `hooks/useOrgLink.ts`
 
@@ -195,7 +203,7 @@ Files: `components/chat/ImageGallery.tsx` `components/chat/ImageRow.tsx` `compon
 
 `crates/prs` · needs `wire` `store-index` `store-chats` · [cases](port/pulls.md) · 2,082 lines
 
-Pull request data: marks, status, checks, readiness, polling, and the merge button with its counts. Six screens draw it.
+Pull request data: marks, status, checks, readiness, polling, and the merge button with its counts. Six screens draw it. **Done.** The part is `ui_prs::PrData`, asked through functions in `ui_prs`: `watch` says which checkouts are on screen, `pr_for` answers a row's mark, `show_prs` and `prs` run a panel, `merge_button` and `merge_control` draw the two buttons. `draw` only reads; every ask goes out from a handler. Waiting on others: `wire` names a server per call, `pulls` calls `watch`, and whoever holds the other machines calls `server_back`.
 
 Files: `components/changes/Counts.tsx` `hooks/usePrDetail.ts` `hooks/usePrMarks.ts` `hooks/usePullRequest.ts` `lib/pr.ts` `lib/prSync.ts` `lib/mergeAccess.ts` `lib/repoAccess.ts`
 
@@ -211,7 +219,7 @@ Files: `components/IssueLabelChip.tsx` `components/IssueMenus.tsx` `hooks/useIss
 
 `crates/settings-rows` · needs `kit-controls` · [cases](port/settings.md) · 641 lines
 
-The rows, cards and confirms every Settings tab is made of, the tab list, the org badge, copy prompts.
+The rows, cards and confirms every Settings tab is made of, the tab list, the org badge, copy prompts. **Done.** A tab puts a control beside the page's title with `header_action` (`header_lead` ahead of it), and `settings` draws the tab inside `with_heading` to collect it. A list that drags is `RowReorder`; move its `Writing` into the write's reply. Two stand-ins to swap out: `slide.rs` for `kit-lists`' drag to reorder, and `badge_of` in `org.rs` for `machines`' port of `lib/serverOrgs.ts`. See it with `./snap settings-rows`.
 
 Files: `components/settings/SettingRow.tsx` `components/settings/SettingsCard.tsx` `components/settings/InRowConfirm.tsx` `components/settings/headerAction.tsx` `components/settings/rowReorder.tsx` `components/settings/CommandChip.tsx` `components/settings/OrgBadge.tsx` `lib/settingsTabs.ts` `lib/copyPrompts.ts`
 
@@ -227,7 +235,7 @@ Files: `components/AgentSignIn.tsx` `components/settings/SignInMethod.tsx` `hook
 
 `crates/vault` · needs `kit-controls` `wire` · [cases](port/secrets.md) · 400 lines
 
-The vault's state on each server and its unlock form.
+The vault's state on each server and its unlock form. **Done.** `Vaults` is a part that listens; `unlock_card` and `unlock_form` are drawn by whoever holds the place (`secrets`, `bot-tasks`, `servers`). Two stand-ins: `src/machines.rs` until `machines` lands, and `seal_from` does not wake a stopped sandbox until `cloud` does.
 
 Files: `components/chat/VaultUnlock.tsx` `lib/serverSecrets.ts` `lib/serverVault.ts`
 
@@ -236,6 +244,8 @@ Files: `components/chat/VaultUnlock.tsx` `lib/serverSecrets.ts` `lib/serverVault
 `crates/cloud` · needs `wire` · [cases](port/sandboxes.md) · 1,754 lines
 
 Which machine a task runs on: Dray Cloud, Boat and the other providers. Data only.
+
+From `vault`: `seal_from` should wake a stopped sandbox first (`wakeIfAsleep`).
 
 Files: `lib/boat.ts` `lib/byoBoat.ts` `lib/cloud.ts` `lib/cloudAccount.ts` `lib/cloudBots.ts` `lib/boatWarm.ts`
 
@@ -417,6 +427,8 @@ Files: `components/chat/ImageLightbox.tsx` `components/chat/ProofVideo.tsx` `com
 
 Secret request and sign-in cards.
 
+Draw the vault's card with `ui_vault::unlock_card`, and call `ui_vault::read_missing` when a card that offers "Use from another machine" opens.
+
 Files: `components/chat/SecretRequest.tsx` `components/chat/SecretPicker.tsx` `components/chat/SignInRequest.tsx` `components/chat/VaultMachinePicker.tsx` `components/chat/VaultMenu.tsx` `hooks/useSecretParties.ts` `lib/secretPicker.ts` `lib/vaultChoices.ts`
 
 ### right-panel
@@ -463,7 +475,7 @@ Files: `components/DocsPanel.tsx` `components/DocEditing.tsx` `hooks/useDocs.ts`
 
 `parts/terminal` · needs `term` · [cases](port/terminal.md) · 740 lines
 
-Terminal tabs over the server's PTYs: offsets, gaps, acks, sleep. 15 tests to port.
+Terminal tabs over the server's PTYs: offsets, gaps, acks, sleep. **Works bar the emulator**, which `term` owes: anything that implements `Engine` (`parts/terminal/src/engine.rs`), handed over with `use_engine`. The tabs live in `store.terminals`; the titlebar reads them there and asks with `Action::Terminal`. Left: links forwarded from another machine, and terminals on one, once the app holds more than one connection.
 
 Files: `components/TerminalPane.tsx` `lib/terminal.ts`
 
@@ -551,7 +563,7 @@ Files: `components/composer/DictateControl.tsx` `components/browser/AgentBeam.ts
 
 `parts/sign-in` · needs `kit-controls` `wire` · [cases](port/onboarding.md) · 727 lines
 
-The account gate and its nudge.
+The account gate and its nudge. **Done.** It takes the window through `Part::cover`, over the app or instead of it; onboarding, drawn above it, does the same and sends `Action::Uncovered` when it ends. Ask for the gate with `Action::SignIn`, say a sign-out is the reader's own with `Action::SignedOut`, a task's merged PR with `Action::PrMerged`. A debug build has no gate unless `VITE_DRAY_SIGN_IN=1`. Left to onboarding: the mute button (`Place::MuteButton`).
 
 Files: `components/AccountGate.tsx` `components/SignInGate.tsx` `lib/signInGate.ts` `lib/signInNudge.ts`
 
@@ -559,7 +571,14 @@ Files: `components/AccountGate.tsx` `components/SignInGate.tsx` `lib/signInGate.
 
 `parts/holiday` · needs `theme` · [cases](port/holiday.md) · 2,649 lines
 
-The Christmas scene. Pure drawing, needs nobody; the frost shader is the hard half (`rune` takes WGSL).
+The Christmas scene. **Done, and drawn nowhere yet.** The days and the pref are `ui_base::holiday`; `Holiday mode` in Settings uses `days`, `mode` and `set_mode`, and calls `check` as it opens. It waits on four jobs:
+
+- `shell`: draw `Place::Backdrop(Page::NewTask)` in the sheet, behind the page and clipped to it, and give the card `ui_base::over_backdrop`.
+- `new-task`: draw `Place::Foot(Page::NewTask)` under the composer, in the rest of the column's height.
+- `composer`: draw `Place::OnWordmark` over the 120×40 wordmark, and send `Action::Lies` with where the whole form (wordmark, toolbar and box) and its open list lie, `None` once gone.
+- `settings`: the row above.
+
+`examples/live-holiday.rs` runs it in a window of its own until then; `DRAY_HOLIDAY=moves` or `still` picks the version.
 
 Files: `components/Holiday.tsx` `components/holiday/*` `hooks/useHoliday.ts` `lib/holiday.ts`
 

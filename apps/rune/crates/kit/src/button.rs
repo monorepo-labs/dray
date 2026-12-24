@@ -56,6 +56,8 @@ pub struct Button {
     icon_size: Option<f32>,
     muted: bool,
     rest: Option<Color>,
+    ink: Option<Color>,
+    icon_ink: Option<Color>,
     disabled: bool,
     open: Option<bool>,
     accent: Option<Color>,
@@ -75,6 +77,8 @@ impl Button {
             icon_size: None,
             muted: false,
             rest: None,
+            ink: None,
+            icon_ink: None,
             disabled: false,
             open: None,
             accent: None,
@@ -141,6 +145,18 @@ impl Button {
         self
     }
 
+    /// `text-*`, in place of the variant's own ink, at rest and on hover.
+    pub fn ink(mut self, ink: Color) -> Self {
+        self.ink = Some(ink);
+        self
+    }
+
+    /// `[&_svg]:text-*`: the glyph's own colour, which hover leaves alone.
+    pub fn icon_ink(mut self, ink: Color) -> Self {
+        self.icon_ink = Some(ink);
+        self
+    }
+
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -156,7 +172,7 @@ impl Button {
         let c = &look.c;
         let (height, pad, gap, corner, glyph, font) = self.size.metrics();
         let soft = look.fill_soft();
-        let clear = rune::Color::TRANSPARENT;
+        let clear = Color::TRANSPARENT;
         let (fill, hover, ink) = match self.variant {
             Variant::Default => (
                 c.button_primary,
@@ -181,6 +197,7 @@ impl Button {
             Some(a) => (fade(a, 0.15), fade(a, 0.25), a),
             None => (fill, hover, ink),
         };
+        let ink = self.ink.unwrap_or(ink);
         let rest_ink = self.rest.or(self.muted.then_some(c.muted_foreground));
         let held = self.open == Some(true);
 
@@ -208,7 +225,11 @@ impl Button {
         };
         e = e.children(self.leading);
         if let Some(i) = self.icon {
-            e = e.child(tint(icon(i, self.icon_size.unwrap_or(glyph))));
+            let i = icon(i, self.icon_size.unwrap_or(glyph));
+            e = e.child(match self.icon_ink {
+                Some(own) => i.color(own),
+                None => tint(i),
+            });
         }
         let name = self.name.or_else(|| self.label.clone());
         if let Some(label) = self.label {
