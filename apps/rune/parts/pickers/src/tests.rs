@@ -8,7 +8,7 @@ use ui_base::dray_core::harness::Harness::{self, ClaudeCode, Codex, Fx, Pi};
 use ui_base::dray_core::models::{Effort, ModelId};
 use ui_base::kit::{At, Input};
 use ui_base::rune::{Side, TextEdit};
-use ui_base::store::Load;
+use ui_base::store::{LOCAL, Load};
 use ui_base::{
     Action, App, ModelPick, Page, Part, Place, Reply, Start, Value, draft_key, fixture, json, shortlist, snapshot,
 };
@@ -399,9 +399,9 @@ fn start(harness: Harness, model: &str) -> ModelPick {
 #[test]
 fn a_late_read_of_a_start_box_is_of_the_agent_it_is_on() {
     let (mut app, asked) = app(None, usual);
-    read_start(&mut app, Fx);
-    read_start(&mut app, ClaudeCode);
-    For::Start(start(Fx, "gateway/one")).reload(&mut app);
+    read_start(&mut app, LOCAL, Fx);
+    read_start(&mut app, LOCAL, ClaudeCode);
+    For::Start(start(Fx, "gateway/one"), LOCAL.into()).reload(&mut app);
     let last = calls(&asked, "list_models").pop();
     assert_eq!(last, Some(json!({ "harness": "claude_code" })));
 }
@@ -413,7 +413,7 @@ fn a_start_box_takes_the_model_last_used_with_an_agent() {
         "ade.composerPrefs",
         json!({ "modelByHarness": { "pi": "xai/grok" }, "effortByModel": { "xai/grok": "medium" } }),
     );
-    let of = For::Start(start(ClaudeCode, "opus"));
+    let of = For::Start(start(ClaudeCode, "opus"), LOCAL.into());
     let mut tx = Tx::default();
     of.set_harness(&mut app, Pi, &mut tx);
     let heard = |app: &App| app.part::<Heard>().unwrap().start.clone().unwrap();
@@ -436,12 +436,12 @@ fn a_start_box_takes_the_model_last_used_with_an_agent() {
     );
     assert_eq!(app.part::<Heard>().unwrap().picked, 0);
 
-    read_start(&mut app, Pi);
+    read_start(&mut app, LOCAL, Pi);
     let asks = calls(&asked, "list_models");
     assert_eq!(asks.last(), Some(&json!({ "harness": "pi" })));
-    let bound = crate::Binding::of(&app, &For::Start(start(Pi, "xai/grok")));
+    let bound = crate::Binding::of(&app, &For::Start(start(Pi, "xai/grok"), LOCAL.into()));
     assert_eq!((bound.models.len(), bound.loading), (1, false));
-    let bound = crate::Binding::of(&app, &For::Start(start(Codex, "sol")));
+    let bound = crate::Binding::of(&app, &For::Start(start(Codex, "sol"), LOCAL.into()));
     assert_eq!(
         (bound.models.len(), bound.loading),
         (0, true),
@@ -577,4 +577,17 @@ fn an_agent_with_one_stance_has_no_stance_picker() {
     assert!(app.draw(Place::ComposerStance(None)).is_some());
     app.chats(|store| store.set_harness(Pi));
     assert!(app.draw(Place::ComposerStance(None)).is_none());
+}
+
+#[test]
+fn a_start_box_lists_what_its_own_machine_runs() {
+    let mut app = App::with_parts(&[&Pickers]);
+    app.answer_elsewhere(|server, _, _| Ok(json!([{ "id": server, "label": server }])));
+    read_start(&mut app, "box", Pi);
+    let there = For::Start(start(Pi, "x"), "box".into());
+    let bound = crate::Binding::of(&app, &there);
+    assert_eq!((bound.server.as_str(), bound.loading), ("box", false));
+    let here = For::Start(start(Pi, "x"), LOCAL.into());
+    let bound = crate::Binding::of(&app, &here);
+    assert_eq!((bound.models.len(), bound.loading), (0, true));
 }
