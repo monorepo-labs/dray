@@ -115,7 +115,11 @@ fn frame(app: &App) -> El {
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .children(app.draw(Place::Sidebar))
+            // Clipped apart from the handle, half of which lies outside.
+            .children(
+                app.draw(Place::Sidebar)
+                    .map(|list| col().w_full().grow(1.0).min_h(0.0).clip_soft(0.0).child(list)),
+            )
             .child(handle(app, &app.panes.sidebar, |app| &mut app.panes.sidebar))
     });
     shell.tall = welcomes || matches!(page, Page::Issues | Page::Pulls);
