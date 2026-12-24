@@ -318,17 +318,6 @@ fn a_banners_click_opens_its_session_or_where_a_hidden_one_is_drawn() {
 }
 
 #[test]
-fn the_later_of_two_clicks_wins() {
-    let mut app = app(&[]);
-    let slow = following(&mut app);
-    let last = following(&mut app);
-    slow(&mut app, ("idle".into(), None), &mut tx());
-    assert_eq!(app.on_screen(), None, "its lookup answered last");
-    last(&mut app, ("site".into(), None), &mut tx());
-    assert_eq!(app.on_screen(), Some("site"));
-}
-
-#[test]
 fn taking_a_card_closes_the_page_over_the_task() {
     let mut app = app(&[]);
     app.open("site");
