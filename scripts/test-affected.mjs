@@ -29,9 +29,8 @@ const changed = [...new Set([...lines(git("diff", "--name-only", "--no-renames",
 // What is on disk now: an unstaged delete is still in ls-files, a new crate is not yet.
 const present = [...lines(git("ls-files")), ...untracked].filter((f) => existsSync(f));
 
-// The GPUI rewrite is an unshipped experiment; nothing here tests it, --full included.
 // The island builds for Linux and Windows alone (X11 or Win32), so a Mac skips it.
-const skipped = ["apps/gpui", ...(["linux", "win32"].includes(process.platform) ? [] : ["apps/island-linux"])];
+const skipped = ["linux", "win32"].includes(process.platform) ? [] : ["apps/island-linux"];
 const suites = [
   ...present
     .filter((f) => f.endsWith("/Cargo.toml") && !skipped.includes(posix.dirname(f)))

@@ -1,4 +1,3 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { Check, ChevronDown, Copy, ExternalLink, Trash2 } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
@@ -15,7 +14,7 @@ import { useCopied } from "@/hooks/useCopied";
 import { useProvidersOn, useSandboxPlugins } from "@/lib/byoBoat";
 import { LIST_PLUGIN_PROMPT } from "@/lib/copyPrompts";
 import { installListing, listingSource, loadPluginMarket, removePlugin, usePluginMarket } from "@/lib/pluginMarket";
-import { IN_APP } from "@/lib/platform";
+import { openPage } from "@/lib/openPage";
 import { serverName, useServers } from "@/lib/servers";
 import { LOCAL, type ServerId } from "@/lib/transport";
 import type { PluginListing } from "@/types/events";
@@ -248,7 +247,7 @@ function InstallDialog({ listing, server, onClose }: { listing: PluginListing; s
           </DialogTitle>
           <DialogDescription className="flex items-center gap-1">
             By {listing.author}
-            <IconButton tip="View source" onClick={() => openSource(listing)}>
+            <IconButton tip="View source" onClick={() => openPage(listingSource(listing))}>
               <ExternalLink />
             </IconButton>
           </DialogDescription>
@@ -266,14 +265,6 @@ function InstallDialog({ listing, server, onClose }: { listing: PluginListing; s
       </DialogContent>
     </Dialog>
   );
-}
-
-/// The system browser from the app, whose webview opens no new windows, and a
-/// new tab where Settings is served to a browser.
-function openSource(listing: PluginListing) {
-  const url = listingSource(listing);
-  if (IN_APP) void openUrl(url);
-  else window.open(url, "_blank", "noopener,noreferrer");
 }
 
 /// Which server the page is about, drawn once there are two to pick from.

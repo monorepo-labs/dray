@@ -1108,6 +1108,75 @@ pub async fn publish_status(session_id: &str, status: SessionStatus, app: &Sink)
 /// itself. A real interrupt answers well inside it.
 const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// The `stop_reason` of a turn its agent died in.
+const PROCESS_EXITED: &str = "process_exited";
+
+/// How [`report_send_failure`]'s row opens, which is also how the log tells a
+/// prompt no agent ever took.
+const UNSENT: &str = "This message could not be sent: ";
+
+/// Whether `payload` says the prompt above it never reached the agent.
+pub(crate) fn never_taken(payload: &AgentEventPayload) -> bool {
+    match payload {
+        AgentEventPayload::Error { source: ErrorSource::Process, message, .. } => message.starts_with(UNSENT),
+        AgentEventPayload::TurnCompleted { stop_reason: Some(reason), .. } => reason == PROCESS_EXITED,
+        _ => false,
+    }
+}
+
+/// Whether no agent has ever taken a prompt of `item`'s, so there is no
+/// conversation to resume and the next send starts one.
+async fn never_started(item: &SessionIndexItem) -> bool {
+    if item.switched || item.fork_from.is_some() {
+        return false;
+    }
+    let id = &item.session_id;
+    let log = Unstarted::default();
+    let joined = crate::store::log_holds(id, br#""type""#, |e| log.joins(&e.payload)).await.unwrap_or(true);
+    if joined || !log.failed() {
+        return false;
+    }
+    // One that died after making its session refuses the id a second time.
+    match item.harness {
+        Harness::ClaudeCode => !claude_code::has_transcript(item.claude_id.as_deref().unwrap_or(id)).await,
+        Harness::Grok => !matches!(crate::harness::grok::stored_cwd(id).await, Ok(Some(_))),
+        _ => true,
+    }
+}
+
+/// Reads a log forward for [`never_started`].
+#[derive(Default)]
+struct Unstarted {
+    prompts: AtomicU64,
+    open: std::sync::atomic::AtomicBool,
+}
+
+impl Unstarted {
+    /// Whether `payload` shows an agent took part, or may have: a prompt
+    /// followed by anything but its own failure counts.
+    fn joins(&self, payload: &AgentEventPayload) -> bool {
+        use AgentEventPayload as P;
+        if never_taken(payload) {
+            self.open.store(false, Relaxed);
+            return false;
+        }
+        match payload {
+            P::UserMessage { .. } => {
+                self.prompts.fetch_add(1, Relaxed);
+                self.open.swap(true, Relaxed)
+            }
+            // A bot's welcome, which Dray writes ahead of the first prompt.
+            P::AssistantText { .. } => self.prompts.load(Relaxed) > 0,
+            P::Notice { .. } | P::Error { .. } | P::BackgroundTasksChanged { .. } => false,
+            _ => true,
+        }
+    }
+
+    fn failed(&self) -> bool {
+        self.prompts.load(Relaxed) > 0 && !self.open.load(Relaxed)
+    }
+}
+
 /// The turn end a `result` would have been, for a turn Dray closes itself.
 /// `stop_reason` starting `aborted` is what keeps a reader's own Stop from
 /// drawing as a failure.
@@ -1245,8 +1314,9 @@ async fn close_open_turn(
 /// reach here after that — where it would write `completed` over the
 /// replacement's running turn.
 ///
-/// Emitted, never logged: a delete may have removed the file, where an append
-/// would quietly recreate it.
+/// The turn's end is logged only while the slot still holds this child, so the
+/// prompt reopens with why it has no answer (#2480). Everything else is emitted
+/// alone: a delete may have removed the file, where an append would recreate it.
 ///
 /// Prompts queued behind the dead turn are the exception, and only while the
 /// slot still holds this child: they are stranded first, each as a bubble with
@@ -1293,10 +1363,16 @@ pub async fn settle_dead_child(
         }
         let died_mid_turn = tracker.turn_in_flight();
         if died_mid_turn {
-            closing.push(mint(closing_turn("process_exited", Some(why))));
+            closing.push(mint(closing_turn(PROCESS_EXITED, Some(why))));
         }
         let mut next = None;
         for event in closing {
+            let ends_turn = matches!(event.payload, AgentEventPayload::TurnCompleted { .. });
+            if ends_turn && held.is_some() && !EXITING.load(SeqCst) {
+                if let Err(err) = append_or_hold(session_id, event.clone()).await {
+                    eprintln!("[dead turn write err] {err:#}");
+                }
+            }
             if let Err(err) = app.emit("agent_event", &event) {
                 eprintln!("[emit err] {err}");
             }
@@ -1875,6 +1951,15 @@ impl SessionManager {
                 );
             }
             require_dir(cwd, "The project folder").await?;
+            // Held until the child is in the slot: a send arriving off the row
+            // written below would find the slot empty and start a second child
+            // on the same id. From here, so a start sent again under its own id,
+            // its reply lost, waits for the first and answers with its session.
+            let slot = self.slot(session_id).await;
+            let mut slot_guard = slot.lock().await;
+            if get_session_index_item(session_id).await?.is_some() {
+                return started_already(session_id).await;
+            }
             // A bot whose chat opens on a welcome has it logged ahead of this
             // first prompt; marked here, where "first" is known for certain.
             // An agent switch is marked here too, for the hand-over.
@@ -2102,12 +2187,6 @@ impl SessionManager {
             };
             item.claude_id = spare.as_ref().and_then(|s| s.claude_id());
 
-            // Held from before the row exists until the child is in the slot: a
-            // send arriving off that row would find the slot empty and start a
-            // second child on the same id.
-            let slot = self.slot(session_id).await;
-            let mut slot_guard = slot.lock().await;
-
             // The one failure that has to undo the tree, and the row that just
             // failed to be written is exactly why: removal is offered from a
             // session's own row, so an orphan here is one nothing in the app can
@@ -2213,10 +2292,16 @@ impl SessionManager {
                 (cwd, worktree_name.as_deref())
             };
 
+            // After the title and the index's first-prompt reading, which
+            // describe the reader's words, not how the tree pushes.
+            let sent = match &push_line {
+                Some(line) => format!("{prompt}\n\n{line}"),
+                None => prompt.to_string(),
+            };
             let mut session = match started {
                 Some(session) => session,
                 None => {
-                    Session::init(
+                    let started = Session::init(
                         session_id,
                         harness,
                         model_spec.as_ref(),
@@ -2231,18 +2316,21 @@ impl SessionManager {
                         None,
                         app,
                     )
-                    .await?
+                    .await;
+                    match started {
+                        Ok(session) => session,
+                        Err(why) => {
+                            return Err(keep_unsent(
+                                session_id, harness, &sent, attachment_paths, issues, baseline, from, origin, why, app,
+                            )
+                            .await)
+                        }
+                    }
                 }
             };
             let baseline = match fetching {
                 true => git::base_ref_tree(cwd).await,
                 false => baseline,
-            };
-            // After the title and the index's first-prompt reading, which
-            // describe the reader's words, not how the tree pushes.
-            let sent = match &push_line {
-                Some(line) => format!("{prompt}\n\n{line}"),
-                None => prompt.to_string(),
             };
             if let Err(error) = session
                 .send_msg(&sent, attachment_paths, issues, baseline, from, origin, app)
@@ -2433,6 +2521,15 @@ impl SessionManager {
         // also where the baseline gets snapshotted, so a stale value would
         // diff the wrong tree.
         let indexed = get_session_index_item(session_id).await?;
+        let unstarted = match indexed.as_ref().filter(|_| slot_guard.is_none()) {
+            Some(item) => never_started(item).await,
+            None => false,
+        };
+        // Claude Code makes its own tree, and an agent that died starting may
+        // have made none. Nothing ever ran on its branch, so making it is safe.
+        let unmade = unstarted
+            && harness.caps().creates_own_worktree
+            && !tokio::fs::try_exists(&indexed.as_ref().expect("read just above").cwd).await.unwrap_or(false);
         let session_cwd = match &indexed {
             Some(item) => item.cwd.clone(),
             None => cwd.to_string(),
@@ -2440,7 +2537,7 @@ impl SessionManager {
         // A fork into a new worktree has no folder until this send makes one,
         // further down, nor has a task whose child is still making it; only
         // the project has to be there already.
-        match indexed.as_ref().filter(|i| i.worktree_name.is_some() && (i.fork_from.is_some() || making_tree)) {
+        match indexed.as_ref().filter(|i| i.worktree_name.is_some() && (i.fork_from.is_some() || making_tree || unmade)) {
             Some(unmade) => require_dir(&unmade.project_path, "The project folder").await?,
             None => require_dir(&session_cwd, "This session's folder").await?,
         }
@@ -2647,10 +2744,9 @@ impl SessionManager {
         // hand would also read as unmade, and remaking it runs
         // `worktree add -B`, which *resets the branch* and takes any commits on
         // it with it.
-        let unmade_worktree = fork_from
+        let unmade_worktree = indexed
             .as_ref()
-            .and(indexed.as_ref())
-            .filter(|item| item.worktree_name.is_some())
+            .filter(|item| (fork_from.is_some() || unmade) && item.worktree_name.is_some())
             .cloned();
 
         // Two ways to make it, and which one is the harness's own answer.
@@ -2709,10 +2805,14 @@ impl SessionManager {
         let fresh = match indexed.as_ref() {
             Some(item) => crate::bots::mark_switch_if_unanswered(item).await == Some(false),
             None => false,
-        };
+        } || unstarted;
         let cli_fork = cli_fork.filter(|_| !fresh);
+        // The spare it was started on held no conversation either.
+        if unstarted && indexed.as_ref().is_some_and(|i| i.claude_id.is_some()) {
+            set_session_claude_id(session_id, None).await?;
+        }
 
-        let mut session = Session::init(
+        let started = Session::init(
             session_id,
             harness,
             model_spec.as_ref(),
@@ -2727,7 +2827,18 @@ impl SessionManager {
             cli_fork,
             app,
         )
-        .await?;
+        .await;
+        let mut session = match started {
+            Ok(session) => session,
+            // A relay's sender is told instead, and may send it again.
+            Err(why) if from.is_some() => return Err(why),
+            Err(why) => {
+                return Err(keep_unsent(
+                    session_id, harness, prompt, attachment_paths, issues, baseline, from, origin, why, app,
+                )
+                .await)
+            }
+        };
 
         // After the spawn, so a child that fails to start leaves the instruction
         // standing and the next send forks again. Cleared before the prompt goes
@@ -3960,7 +4071,7 @@ impl Session {
             }
         }
         let since = self.status.lock().await.epoch();
-        let (_, sent) = deliver_prompt(
+        let sent = deliver_prompt(
             &self.id,
             self.harness,
             prompt,
@@ -3976,11 +4087,20 @@ impl Session {
             &self.stdin,
             app,
         )
-        .await
-        .map_err(undelivered_reason)?;
+        .await;
+        let sent = match sent {
+            Ok((_, sent)) => sent,
+            Err(err) if err.is::<Undelivered>() => {
+                let err = settle_unsent(&self.id, self.harness, err, &self.seq, app).await;
+                if !self.status.lock().await.turn_in_flight() {
+                    publish_status(&self.id, SessionStatus::Idle, app).await;
+                }
+                return Err(err);
+            }
+            Err(err) => return Err(err),
+        };
 
-        // After the write: a prompt that never reached the child starts
-        // nothing, and the command's error is what the frontend acts on.
+        // After the write: a prompt that never reached the child starts nothing.
         let mut next = self.status.lock().await.on_send_since(since);
 
         // A prompt pi handled itself starts no run, so nothing will ever close
@@ -4957,8 +5077,7 @@ pub async fn write_line(stdin: &Arc<Mutex<ChildStdin>>, value: &impl Serialize) 
 }
 
 /// A prompt already drawn and logged whose send then failed, so a caller can
-/// tell it from a failure that left nothing on screen. Marked on the two sends
-/// [`Session::steer`] reaches, pi's and grok's.
+/// tell it from a failure that left nothing on screen.
 #[derive(Debug)]
 struct Undelivered;
 
@@ -4995,6 +5114,102 @@ fn undelivered_reason(err: anyhow::Error) -> anyhow::Error {
         Some(reason) if err.is::<Undelivered>() => anyhow::anyhow!(reason),
         _ => err,
     }
+}
+
+/// A failed send whose prompt is in the chat with the error saved under it, so
+/// a composer must not put the words back too. Reads as the error it stands for.
+#[derive(Debug)]
+pub struct KeptInChat(String);
+
+impl std::fmt::Display for KeptInChat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for KeptInChat {}
+
+/// Saves a prompt whose agent never started, with why under it. An attachment
+/// that can't be read leaves nothing logged, and `why` comes back as it was.
+#[allow(clippy::too_many_arguments)]
+async fn keep_unsent(
+    session_id: &str,
+    harness: Harness,
+    prompt: &str,
+    attachment_paths: &[String],
+    issues: &[IssueRef],
+    baseline: Option<String>,
+    from: Option<MessageSender>,
+    origin: Option<Origin>,
+    why: anyhow::Error,
+    app: &Sink,
+) -> anyhow::Error {
+    let logged = async {
+        let prepared = attachments::prepare(session_id, prompt, attachment_paths, harness).await?;
+        let seq = Arc::new(AtomicU64::new(next_seq_by_session_id(session_id).await?));
+        let reply = origin.and_then(|o| o.reply).filter(|_| from.is_none() && !prepared.text.starts_with('/'));
+        log_prompt(session_id, harness, prompt, &prepared, issues, baseline, false, from, reply, &seq, app).await?;
+        anyhow::Ok(seq)
+    };
+    match logged.await {
+        Ok(seq) => {
+            let err = settle_unsent(session_id, harness, why, &seq, app).await;
+            publish_status(session_id, SessionStatus::Idle, app).await;
+            err
+        }
+        Err(e) => {
+            eprintln!("[keep unsent err] {e:#}");
+            why
+        }
+    }
+}
+
+/// Writes `why` under a prompt already logged.
+async fn settle_unsent(
+    session_id: &str,
+    harness: Harness,
+    why: anyhow::Error,
+    seq: &Arc<AtomicU64>,
+    app: &Sink,
+) -> anyhow::Error {
+    let why = unsent_reason(why);
+    report_send_failure(session_id, harness, &why, seq, app).await;
+    KeptInChat(why).into()
+}
+
+/// Why a prompt was not sent, for the reader: an agent that went away says only
+/// that, never the request or pipe it left behind.
+fn unsent_reason(why: anyhow::Error) -> String {
+    let piped = |e: &std::io::Error| e.kind() == std::io::ErrorKind::BrokenPipe;
+    if why.chain().any(|e| e.downcast_ref().is_some_and(piped)) {
+        return "the agent exited".to_string();
+    }
+    let why = format!("{:#}", undelivered_reason(why));
+    match why.split_once(" was never answered — ") {
+        Some((_, exited)) => exited.to_string(),
+        None => why,
+    }
+}
+
+/// What a client is answered for a send that failed as [`KeptInChat`]: a new
+/// session's snapshot, so it opens on its prompt and the error.
+pub async fn kept_outcome(session_id: &str, is_new_session: bool) -> Result<SendOutcome> {
+    let snapshot = match is_new_session {
+        true => crate::store::get_session_by_id(session_id, None, None, None).await.map_err(|e| e.0)?,
+        false => None,
+    };
+    Ok(SendOutcome { issues: links_now(session_id).await, snapshot, queued: None })
+}
+
+/// The answer to a start whose session is already here: that session, where it
+/// holds the prompt.
+async fn started_already(session_id: &str) -> Result<SendOutcome> {
+    let outcome = kept_outcome(session_id, true).await?;
+    let prompted = |e: &AgentEvent| matches!(e.payload, AgentEventPayload::UserMessage { .. });
+    if !outcome.snapshot.as_ref().is_some_and(|s| s.events.iter().any(prompted)) {
+        bail!("The task could not start. Send it again.");
+    }
+    Ok(outcome)
 }
 
 /// A bot chat's hand-over, taken for one send and put back unless that send
@@ -5125,6 +5340,92 @@ fn lead_in_around(hidden: Option<&str>, text: &str, after: bool) -> String {
     }
 }
 
+/// Writes a prompt into the transcript: a bot's welcome where one is owed, then
+/// the reader's own bubble.
+#[allow(clippy::too_many_arguments)]
+async fn log_prompt(
+    session_id: &str,
+    harness: Harness,
+    prompt: &str,
+    prepared: &attachments::Prepared,
+    issues: &[IssueRef],
+    baseline: Option<String>,
+    queued: bool,
+    from: Option<MessageSender>,
+    reply: Option<crate::events::ReplyRef>,
+    seq: &Arc<AtomicU64>,
+    app: &Sink,
+) -> Result<()> {
+    let text = &prepared.text;
+    // A bot whose chat opens on a welcome (Dray Bot) has it written down as
+    // the chat's first message, ahead of the prompt that started the session,
+    // so the chat reads after a restart as it did before the first send. One
+    // event per message, each its own bubble. The agent is handed the same
+    // words in the hidden lead-in, never as a turn of its own.
+    for text in crate::bots::take_welcome(session_id).unwrap_or_default() {
+        let event = AgentEvent::mint(
+            session_id.to_string(),
+            harness,
+            seq.fetch_add(1, Relaxed),
+            None,
+            None,
+            AgentEventPayload::AssistantText { block: None, text },
+        );
+        log_and_emit(session_id, &event, app).await?;
+    }
+    let seq = seq.fetch_add(1, Relaxed);
+    let dray = crate::bots::take_dray_prompt(session_id, prompt);
+    crate::bots::learn::note_prompt(session_id, prompt, from.as_ref(), dray);
+    // Only the reader's own words answer a question or leave one unanswered.
+    let typed = from.is_none() && !dray && !text.starts_with('/');
+
+    let payload = AgentEventPayload::UserMessage {
+        text: text.clone(),
+        issues: issues.to_vec(),
+        images: prepared
+            .images
+            .iter()
+            .map(|i| ImageRef {
+                path: Some(i.stored_path.clone()),
+                url: None,
+                mime_type: Some(i.mime_type.clone()),
+            })
+            .collect(),
+        baseline,
+        queued,
+        from,
+        // Absent means "this session's own cwd", which is the truth for every
+        // message a session logs itself. Only a fork records one.
+        cwd: None,
+        kickoff: dray,
+        reply_to: reply.clone(),
+    };
+    // Nothing tracks turns yet; Claude Code opens one per `init`.
+    let agent_event = AgentEvent::mint(session_id.to_string(), harness, seq, None, None, payload);
+
+    // The frontend clears aside and any scheduled continue on the event below,
+    // so the index has to agree —
+    // and first, so a Set aside the reader makes after seeing the event lands
+    // after this and wins. Best effort: a sidebar flag is not worth failing a
+    // delivery over.
+    if queued {
+        if let Err(e) = crate::store::clear_on_delivery(session_id).await {
+            eprintln!("[clear aside err] {e:#}");
+        }
+    }
+
+    let event_id = agent_event.id.clone();
+    // A queued prompt has no composer to go back to.
+    match queued {
+        true => hold_and_emit(session_id, &agent_event, app).await?,
+        false => log_and_emit(session_id, &agent_event, app).await?,
+    }
+    if typed {
+        crate::questions::after_user_message(session_id, harness, &event_id, text, reply.as_ref(), app);
+    }
+    Ok(())
+}
+
 /// Persists the user's own prompt event, emits it, then writes it to the
 /// child's stdin — the CLI never echoes a prompt back, so this is the only
 /// place it enters the transcript.
@@ -5163,7 +5464,7 @@ async fn deliver_prompt(
     // a non-image attachment becomes an `@path` mention on the prompt, and
     // the transcript has to show what the model was actually given.
     let prepared = attachments::prepare(session_id, prompt, attachment_paths, harness).await.map_err(Unlogged)?;
-    let text = prepared.text;
+    let text = prepared.text.clone();
     // A bot chat taking over from another agent: the conversation so far goes
     // ahead of the first prompt, sent and never logged, so the chat draws only
     // what the reader typed. What the reader did to the bot's tasks meanwhile
@@ -5243,72 +5544,7 @@ async fn deliver_prompt(
         _ => None,
     };
 
-    // A bot whose chat opens on a welcome (Dray Bot) has it written down as
-    // the chat's first message, ahead of the prompt that started the session,
-    // so the chat reads after a restart as it did before the first send. One
-    // event per message, each its own bubble. The agent is handed the same
-    // words in the hidden lead-in, never as a turn of its own.
-    for text in crate::bots::take_welcome(session_id).unwrap_or_default() {
-        let event = AgentEvent::mint(
-            session_id.to_string(),
-            harness,
-            seq.fetch_add(1, Relaxed),
-            None,
-            None,
-            AgentEventPayload::AssistantText { block: None, text },
-        );
-        log_and_emit(session_id, &event, app).await?;
-    }
-    let seq = seq.fetch_add(1, Relaxed);
-    let dray = crate::bots::take_dray_prompt(session_id, prompt);
-    crate::bots::learn::note_prompt(session_id, prompt, from.as_ref(), dray);
-    // Only the reader's own words answer a question or leave one unanswered.
-    let typed = from.is_none() && !dray && !slash;
-
-    let payload = AgentEventPayload::UserMessage {
-        text: text.clone(),
-        issues: issues.to_vec(),
-        images: prepared
-            .images
-            .iter()
-            .map(|i| ImageRef {
-                path: Some(i.stored_path.clone()),
-                url: None,
-                mime_type: Some(i.mime_type.clone()),
-            })
-            .collect(),
-        baseline,
-        queued,
-        from,
-        // Absent means "this session's own cwd", which is the truth for every
-        // message a session logs itself. Only a fork records one.
-        cwd: None,
-        kickoff: dray,
-        reply_to: reply.clone(),
-    };
-    // Nothing tracks turns yet; Claude Code opens one per `init`.
-    let agent_event = AgentEvent::mint(session_id.to_string(), harness, seq, None, None, payload);
-
-    // The frontend clears aside and any scheduled continue on the event below,
-    // so the index has to agree —
-    // and first, so a Set aside the reader makes after seeing the event lands
-    // after this and wins. Best effort: a sidebar flag is not worth failing a
-    // delivery over.
-    if queued {
-        if let Err(e) = crate::store::clear_on_delivery(session_id).await {
-            eprintln!("[clear aside err] {e:#}");
-        }
-    }
-
-    let event_id = agent_event.id.clone();
-    // A queued prompt has no composer to go back to.
-    match queued {
-        true => hold_and_emit(session_id, &agent_event, app).await?,
-        false => log_and_emit(session_id, &agent_event, app).await?,
-    }
-    if typed {
-        crate::questions::after_user_message(session_id, harness, &event_id, &text, reply.as_ref(), app);
-    }
+    log_prompt(session_id, harness, prompt, &prepared, issues, baseline, queued, from, reply, seq, app).await?;
 
     // Logged, not sent: the caller holds the text and opens the turn itself.
     if !send {
@@ -5321,18 +5557,18 @@ async fn deliver_prompt(
     if compact {
         match transport {
             Transport::Rpc(thread) => {
-                crate::harness::codex::compact(thread).await?;
+                crate::harness::codex::compact(thread).await.context(Undelivered)?;
                 handover.sent();
                 return Ok((given, Delivered::Runs));
             }
             Transport::Pi(client) => {
-                crate::harness::pi::compact(client).await?;
+                crate::harness::pi::compact(client).await.context(Undelivered)?;
                 handover.sent();
                 return Ok((given, Delivered::Handled));
             }
             Transport::Fx(session) => {
                 let before = crate::bots::compact::occupancy(session_id).await;
-                crate::harness::fx::compact(session, before).await?;
+                crate::harness::fx::compact(session, before).await.context(Undelivered)?;
                 handover.sent();
                 return Ok((given, Delivered::Runs));
             }
@@ -5344,7 +5580,7 @@ async fn deliver_prompt(
     // input was built above, images included, where a failure could still be
     // a no-op.
     if let Some((thread, input)) = codex {
-        crate::harness::codex::start_turn(thread, input).await?;
+        crate::harness::codex::start_turn(thread, input).await.context(Undelivered)?;
         handover.sent();
         return Ok((given, Delivered::Runs));
     }
@@ -5413,11 +5649,11 @@ async fn deliver_prompt(
     // fx and grok take a prompt as a request that blocks for the turn, so the
     // write is the send and the reader settles the answer.
     if let Some(sent) = transport.open_turn(&given, &prepared.images).await {
-        sent?;
+        sent.context(Undelivered)?;
         handover.sent();
         return Ok((given, Delivered::Runs));
     }
-    let stdin = transport.lines()?;
+    let stdin = transport.lines().context(Undelivered)?;
 
     // A bare string is the whole content when nothing is attached — the
     // shape every fixture captures, kept rather than always sending the
@@ -5443,7 +5679,7 @@ async fn deliver_prompt(
     };
 
     let line = json!({"type":"user","message":{"role":"user","content": content}});
-    write_line(stdin, &line).await?;
+    write_line(stdin, &line).await.context(Undelivered)?;
     handover.sent();
     Ok((given, Delivered::Runs))
 }
@@ -6632,7 +6868,7 @@ async fn report_send_failure(
     seq: &Arc<AtomicU64>,
     app: &Sink,
 ) {
-    let message = format!("This message could not be sent: {message}");
+    let message = format!("{UNSENT}{message}");
     report_session_error(session_id, harness, &message, seq, app).await;
 }
 
@@ -7057,6 +7293,160 @@ mod tests {
             queued: Default::default(),
         });
         slot
+    }
+
+    /// What `id`'s log holds, as `(type, words)`, with the log then removed.
+    #[cfg(unix)]
+    async fn logged_words(id: &str) -> Vec<(&'static str, String)> {
+        let events = crate::store::list_session_events(id).await.unwrap();
+        let log = crate::store::get_home_app_dir().await.unwrap().join("sessions").join(format!("{id}.jsonl"));
+        let _ = std::fs::remove_file(log);
+        let seqs: Vec<u64> = events.iter().map(|e| e.seq).collect();
+        assert!(seqs.windows(2).all(|w| w[0] < w[1]), "{seqs:?}");
+        events
+            .into_iter()
+            .map(|e| match e.payload {
+                AgentEventPayload::UserMessage { text, .. } => ("prompt", text),
+                AgentEventPayload::Error { message, .. } => ("error", message),
+                AgentEventPayload::TurnCompleted { final_text, .. } => ("turn", final_text.unwrap_or_default()),
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    /// The agent died before the prompt reached it: the prompt stays with why
+    /// under it, once, and the caller can tell the words need not go back.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_prompt_a_dead_agent_never_took_is_saved_with_the_error() {
+        let manager = SessionManager::default();
+        let id = format!("dead-agent-{}", Uuid::now_v7());
+        let slot = child_with(&manager, &id, StatusTracker::default()).await;
+        let statuses = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = {
+            let statuses = statuses.clone();
+            Sink::new(move |event, payload| {
+                if event == "session_status" {
+                    statuses.lock().unwrap().push(payload["status"].clone());
+                }
+            })
+        };
+        let mut guard = slot.lock().await;
+        let session = guard.as_mut().unwrap();
+        session.child.kill().await.unwrap();
+        let err = session.send_msg("hi", &[], &[], None, None, None, &sink).await.unwrap_err();
+        assert!(err.is::<KeptInChat>(), "{err:#}");
+        let logged = logged_words(&id).await;
+        assert_eq!(logged[0], ("prompt", "hi".to_string()));
+        assert_eq!(logged[1], ("error", "This message could not be sent: the agent exited".to_string()));
+        assert_eq!(logged.len(), 2);
+        assert_eq!(*statuses.lock().unwrap(), vec![json!("idle")]);
+    }
+
+    #[test]
+    fn an_agent_that_exited_says_only_that() {
+        let gone = anyhow::anyhow!("initialize was never answered — the agent exited");
+        assert_eq!(unsent_reason(gone), "the agent exited");
+        assert_eq!(unsent_reason(anyhow::anyhow!("couldn't start claude")), "couldn't start claude");
+    }
+
+    /// One that never started has no child to write to, so the prompt is saved
+    /// without one.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_prompt_whose_agent_never_started_is_saved_with_the_error() {
+        let id = format!("no-agent-{}", Uuid::now_v7());
+        let sink = Sink::new(|_, _| {});
+        let why = anyhow::anyhow!("No such file").context("couldn't start claude");
+        let err = keep_unsent(&id, Harness::ClaudeCode, "hi", &[], &[], None, None, None, why, &sink).await;
+        assert!(err.is::<KeptInChat>());
+        assert_eq!(format!("{err:#}"), "couldn't start claude: No such file");
+        let error = "This message could not be sent: couldn't start claude: No such file".to_string();
+        assert_eq!(logged_words(&id).await, vec![("prompt", "hi".to_string()), ("error", error)]);
+    }
+
+    /// An agent that dies with a turn open leaves why under the prompt, whether
+    /// or not it had said it started. One Dray took out of the slot leaves
+    /// nothing, since its log may be gone.
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn an_agent_that_died_mid_turn_leaves_the_reason() {
+        for (announced, taken, kept) in [(false, false, 1), (true, false, 1), (true, true, 0)] {
+            let id = format!("died-mid-turn-{}", Uuid::now_v7());
+            let mut tracker = StatusTracker::default();
+            tracker.on_send();
+            tracker.announced = announced;
+            let slot = child_with(manager(), &id, tracker).await;
+            let (seq, status, queued) = {
+                let guard = slot.lock().await;
+                let s = guard.as_ref().unwrap();
+                (s.seq.clone(), s.status.clone(), s.queued.clone())
+            };
+            let _gone = match taken {
+                true => slot.lock().await.take(),
+                false => None,
+            };
+            settle_dead_child(&id, Harness::ClaudeCode, &seq, &status, &queued, "claude exited", &Sink::new(|_, _| {})).await;
+            slot.lock().await.take();
+            let logged = logged_words(&id).await;
+            assert_eq!(logged, vec![("turn", "claude exited".to_string()); kept], "announced: {announced}, taken: {taken}");
+        }
+    }
+
+    /// A start sent again under its own id, its reply lost, is the session it
+    /// made. One whose prompt never got there is refused, not listed twice.
+    #[tokio::test]
+    async fn a_start_sent_again_answers_with_its_session() {
+        let id = format!("started-{}", Uuid::now_v7());
+        let item = SessionIndexItem::new(
+            &id, Harness::ClaudeCode, "/tmp", "/tmp", None, None, "hi", ModelId::new("haiku"), None, ApprovalPolicy::Auto, false, None,
+        );
+        append_session_index_item(item).await.unwrap();
+        assert!(started_already(&id).await.is_err());
+        let prompt = AgentEvent::mint(id.clone(), Harness::ClaudeCode, 0, None, None, prompt_event("hi"));
+        append_session_event(&id, prompt).await.unwrap();
+        let outcome = started_already(&id).await.unwrap();
+        assert_eq!(outcome.snapshot.unwrap().index_item.session_id, id);
+        delete_session(&id).await.unwrap();
+    }
+
+    /// Only a log whose every prompt failed to reach the agent says there is no
+    /// conversation to resume.
+    #[test]
+    fn a_chat_no_agent_ever_answered_starts_one_afresh() {
+        let prompt = || prompt_event("hi");
+        let unsent = || AgentEventPayload::Error {
+            source: ErrorSource::Process,
+            message: format!("{UNSENT}couldn't start claude"),
+            fatal: false,
+        };
+        let text = || AgentEventPayload::AssistantText { block: None, text: "hello".into() };
+        let unstarted = |log: Vec<AgentEventPayload>| {
+            let read = Unstarted::default();
+            !log.iter().any(|p| read.joins(p)) && read.failed()
+        };
+        assert!(unstarted(vec![prompt(), unsent()]));
+        assert!(unstarted(vec![prompt(), closing_turn(PROCESS_EXITED, None)]));
+        assert!(unstarted(vec![text(), prompt(), unsent(), prompt(), unsent()]), "a bot's welcome is Dray's own");
+        assert!(!unstarted(vec![]));
+        assert!(!unstarted(vec![prompt()]), "it may have got through");
+        assert!(!unstarted(vec![prompt(), prompt(), unsent()]));
+        assert!(!unstarted(vec![prompt(), text(), prompt(), unsent()]));
+        assert!(!unstarted(vec![prompt(), closing_turn("aborted_streaming", None)]));
+    }
+
+    fn prompt_event(text: &str) -> AgentEventPayload {
+        AgentEventPayload::UserMessage {
+            text: text.into(),
+            issues: vec![],
+            images: vec![],
+            baseline: None,
+            queued: false,
+            from: None,
+            cwd: None,
+            kickoff: false,
+            reply_to: None,
+        }
     }
 
     /// The device tag reaches the agent after the prompt and never the logged
