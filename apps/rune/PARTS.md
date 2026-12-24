@@ -424,7 +424,7 @@ Files: `components/chat/ToolCall.tsx` `components/chat/ToolGroupRow.tsx` `compon
 
 `parts/cards` · needs `kit-controls` `store-chats` · [cases](port/cards.md) · 1,104 lines
 
-Permission and question cards that answer.
+Permission and question cards that answer, drawn at `Place::Ask` for the open chat and, for another session's, beside it: cut shorter, taking no caret, second to the keys. The open questions of every session are `app.store.questions` with `card_questions` and `app.dismiss_question`, and their face is `question_glyph` in the kit; `bot-waiting` draws the "Waiting on you" card from them.
 
 Files: `components/chat/PermissionRequest.tsx` `components/chat/QuestionRequest.tsx` `components/chat/QuestionGlyph.tsx` `components/ui/questionnaire.tsx` `lib/cardKeys.ts` `lib/questionDrafts.ts` `lib/questions.ts`
 
@@ -842,9 +842,7 @@ Files: `components/settings/TranscriptionSettings.tsx`
 
 `parts/accounts` · needs `settings-rows` `signin` · [cases](port/accounts.md) · 1,433 lines
 
-Settings' Agents tab.
-
-Call `ui_signin`'s `want_options` with no harness as the form closes, or a reopened one keeps its old answer.
+Settings' Agents tab. **Done.** It also answers `ServerAgents`, the last step of installing Dray (`add-server`), whose dialog draws it inside `with_heading`. Its accounts, form fields and calls to a server are `ui-signin`'s. Stand-ins until their jobs land: `src/marks.rs` (`icons`, #2571) and `src/picks.rs` (`pickers`). `machines` fills `State::machines`, which leaves the server picker empty until then, and `ui_signin::Machines`, and sends `set_bot_auto_merge` to the bot's own server: `state::set_auto_merge` asks `LOCAL`. GitHub's Sign in, and an agent's on another server, say what to run instead of running it: the core keeps `run_gh_login` and `run_server_login` behind `desktop`. Left: with no task open, agents are asked in the newest project's folder, where React uses the composer's pick, now in `ui_base::Start`; `agent_availability` is read here and by the store at once; `acp_agents_changed` re-reads this machine whichever server said it, since `Part::event` isn't told; `gh_install` repeats `ui_prs::cli_fix_command`.
 
 Files: `components/settings/AccountsSettings.tsx` `components/settings/AcpAgents.tsx` `components/settings/AddAgentMenu.tsx` `components/settings/BotAutoMerge.tsx`
 

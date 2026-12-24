@@ -157,7 +157,7 @@ fn main() {
             answers(app);
             let machines = app.part_mut::<Machines>();
             machines.asleep = |_, _| true;
-            machines.wake = |_, _, _| ();
+            machines.wake = |_, _, _, _| ();
             signing_in(app, "cloud", SignInAgent::Claude);
         }),
         ("wake-failed", |app| {
@@ -165,7 +165,7 @@ fn main() {
             let machines = app.part_mut::<Machines>();
             machines.name = |_, _| "Cloud".into();
             machines.asleep = |_, _| true;
-            machines.wake = |app, _, land| {
+            machines.wake = |app, _, _, land| {
                 land(
                     app,
                     Err(json!("the machine is out of hours for this month")),
