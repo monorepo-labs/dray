@@ -250,7 +250,7 @@ import { botServerOf, holdSettle, onLanded } from "@/lib/heldFlags";
 import { startOnce } from "@/lib/lostSends";
 import { confirmMerge, mergeBlock, readLogin, useMergeAccess } from "@/lib/mergeAccess";
 import { keptRepo } from "@/lib/serverCache";
-import { botAt, botBrowser, botChat, botEntries, botOf, botSession, greetingOf, inBotTree, listenForBots, noteWorking, readPreviews, refreshBots, serverOfBot, useBots } from "@/lib/bots";
+import { botAt, botBrowser, botChat, botEntries, botOf, botSession, earlierChats, greetingOf, inBotTree, listenForBots, noteWorking, readPreviews, refreshBots, serverOfBot, useBots } from "@/lib/bots";
 import NewBotDialog from "@/components/NewBotDialog";
 import { watchBotMoves } from "@/lib/botMove";
 import AgentIcon from "@/components/AgentIcon";
@@ -267,7 +267,6 @@ import {
 } from "@/components/ui/alert-dialog";
 import { crewRows, crewSeen, inSidebar, kidsByParent, ownPr, withHiddenAsks, type CrewRow } from "@/lib/crew";
 import type { Stall } from "@/lib/stalled";
-import { useActiveSide } from "@/hooks/useActiveSide";
 import { useStalledTasks } from "@/hooks/useStalledTasks";
 import { useLibrary } from "@/hooks/useLibrary";
 import { useRoutines } from "@/hooks/useRoutines";
@@ -329,6 +328,8 @@ function App() {
     knownRow,
     sessions,
     sessionIndexItems,
+    activeItems,
+    knownItems,
     statusBySession,
     unreadWorking,
     askingSessions,
@@ -587,7 +588,7 @@ function App() {
       return;
     }
     const key = selectedSessionId;
-    const source = key ? sessionIndexItems.find((i) => i.sessionId === key) : null;
+    const source = key ? knownItems.find((i) => i.sessionId === key) : null;
     if (key && !source) return;
     const prompt = readDraft(key);
     const draftProject = source ? source.projectPath : projectPath;
@@ -664,12 +665,12 @@ function App() {
       return (
         Object.entries(statusBySession).some(([id, s]) => s === "in_progress" && here(id)) ||
         Object.entries(tasksBySession).some(([id, tasks]) => tasks.length > 0 && here(id)) ||
-        sessionIndexItems.some(
+        knownItems.some(
           (i) => !(i.sessionId in statusBySession) && i.status === "in_progress" && serverOfPath(i.cwd) === server,
         )
       );
     },
-    [sessionIndexItems, statusBySession, tasksBySession],
+    [knownItems, statusBySession, tasksBySession],
   );
   // Only pi and fx, whose update overwrites files a child reads. The other three
   // install beside the running binary, and an update can land at any moment, so
@@ -804,10 +805,6 @@ function App() {
   const [pickLit, setPickLit] = useState<Record<string, string>>({});
   const pickSeen = useRef(new Map<string, SessionIndexItem>());
   const bots = useBots();
-  // What a bot's chat reads its tasks off: the sidebar's own list turns to the
-  // settled side with it, where none of them are. Held from the press on, since
-  // another machine's settled rows can land before the list says it turned.
-  const activeItems = useActiveSide(sessionIndexItems, archivedShown || archivedRequested);
   /// A bot's current chat session: its newest, since an agent switch starts one.
   const chatOfBot = useCallback(
     (id: string) => {
@@ -864,7 +861,7 @@ function App() {
   const pullsOwner = typeof storedOwner === "string" && storedOwner ? storedOwner : null;
 
   const storedViewTab: ViewTab = selectedSessionId ? viewTabs[selectedSessionId] ?? "chat" : "chat";
-  const selectedBotId = botAt(bots, sessionIndexItems.find((i) => i.sessionId === selectedSessionId)?.cwd ?? "")?.id;
+  const selectedBotId = botAt(bots, knownItems.find((i) => i.sessionId === selectedSessionId)?.cwd ?? "")?.id;
   const litPick =
     storedViewTab === "pick" && selectedBotId
       ? pickTabs[selectedBotId]?.find((t) => t.id === pickLit[selectedBotId])
@@ -1155,11 +1152,11 @@ function App() {
   const newTaskBrowserId = useNewTaskBrowser().id;
   useEffect(() => {
     fileSessionSpaces({
-      ...Object.fromEntries(sessionIndexItems.map((i) => [i.sessionId, sessionSpace(projects, i.projectPath)])),
+      ...Object.fromEntries(knownItems.map((i) => [i.sessionId, sessionSpace(projects, i.projectPath)])),
       // Always named, `null` with no project, or it keeps the last one's space.
       [newTaskBrowserId]: projectPath ? sessionSpace(projects, projectPath) : null,
     });
-  }, [sessionIndexItems, projects, projectPath, newTaskBrowserId]);
+  }, [knownItems, projects, projectPath, newTaskBrowserId]);
 
   // Split groups: frontend-only, filed under the space they were made in. A
   // member whose project has since left the space is not drawn, and a group
@@ -1333,14 +1330,14 @@ function App() {
     setCardIssueOpener((sessionId, issue) => {
       // A bot's chat draws its sessions from before an agent switch as one,
       // so a card there can name an older session: the pane is the current one's.
-      const cwd = sessionIndexItems.find((i) => i.sessionId === sessionId)?.cwd;
+      const cwd = knownItems.find((i) => i.sessionId === sessionId)?.cwd;
       const bot = cwd ? botAt(bots, cwd) : undefined;
       const owner = (bot && chatOfBot(bot.id)) || sessionId;
       setCardIssues((prev) => ({ ...prev, [rowOf(owner)]: { issue, click: Date.now() } }));
       showPanel("issue", owner);
     });
     return () => setCardIssueOpener(null);
-  }, [rowOf, showPanel, sessionIndexItems, bots, chatOfBot]);
+  }, [rowOf, showPanel, knownItems, bots, chatOfBot]);
 
   /// Whether the right pane is actually on screen, as against whether the
   /// reader has asked for it.
@@ -1357,19 +1354,18 @@ function App() {
     // The held transcript answers too: a session an agent switch just started
     // reaches the index only once the send returns, and the chat must stay a
     // bot's chat for that while.
-    const cwd = sessionIndexItems.find((i) => i.sessionId === selectedSessionId)?.cwd ?? selectedSession?.cwd;
+    const cwd = knownItems.find((i) => i.sessionId === selectedSessionId)?.cwd ?? selectedSession?.cwd;
     return cwd ? botAt(bots, cwd) : undefined;
-  }, [bots, sessionIndexItems, selectedSessionId, selectedSession?.cwd]);
+  }, [bots, knownItems, selectedSessionId, selectedSession?.cwd]);
 
   // A bot chat's sessions from before the selected one: each agent switch
   // started a new one, and the chat draws them all as one conversation. A
   // selected session not on the index yet is the newest, just started.
-  const earlierIds = useMemo(() => {
-    if (!selectedBot) return [];
-    const chat = botChat(activeItems, selectedBot).map((i) => i.sessionId);
-    const at = chat.indexOf(selectedSessionId ?? "");
-    return at >= 0 ? chat.slice(0, at) : chat;
-  }, [selectedBot, activeItems, selectedSessionId]);
+  const settledSelected = !!(knownItems.find((i) => i.sessionId === selectedSessionId) ?? selectedSession)?.archived;
+  const earlierIds = useMemo(
+    () => (selectedBot ? earlierChats(activeItems, selectedBot, selectedSessionId, settledSelected) : []),
+    [selectedBot, activeItems, selectedSessionId, settledSelected],
+  );
 
   // Every session the selected one started, at any depth. The crew column
   // draws only the ones holding a card, and only while one is; a bot's Tasks
@@ -1531,7 +1527,7 @@ function App() {
   const [botToEdit, setBotToEdit] = useState<Bot | null>(null);
   // What Edit bot shows as the bot's current stance and agent: its chat's, not
   // the composer's, which may be pointed at some other session.
-  const editChat = botToEdit ? botSession(sessionIndexItems, botToEdit) : undefined;
+  const editChat = botToEdit ? botSession(activeItems, botToEdit) : undefined;
   // A bot clicked while the settled list was up, opened once the active side lands.
   const [botWaiting, setBotWaiting] = useState<Bot | null>(null);
   const openBot = (bot: Bot) => {
@@ -1614,8 +1610,8 @@ function App() {
   }, [drafts, projects, space, projectFilter, search]);
   // A hidden session's card lights its parent's row, the only row it has.
   const sidebarAsking = useMemo(
-    () => withHiddenAsks(sessionIndexItems, askingSessions),
-    [sessionIndexItems, askingSessions],
+    () => withHiddenAsks(knownItems, askingSessions),
+    [knownItems, askingSessions],
   );
 
   // The sidebar's marks: one `gh` per repo on screen rather than one per row —
@@ -1808,9 +1804,9 @@ function App() {
   // loaded side first, else asked of the backend: with the sidebar on the other
   // side of the settled split the parent is not in the list, and still exists.
   const hiddenParentId = selectedSession?.hidden
-    ? (sessionIndexItems.find((i) => i.sessionId === selectedSession.sessionId)?.adoptedBy ?? selectedSession.parentSessionId)
+    ? (knownItems.find((i) => i.sessionId === selectedSession.sessionId)?.adoptedBy ?? selectedSession.parentSessionId)
     : null;
-  const loadedParent = sessionIndexItems.find((i) => i.sessionId === hiddenParentId);
+  const loadedParent = knownItems.find((i) => i.sessionId === hiddenParentId);
   const [fetchedParent, setFetchedParent] = useState<SessionIndexItem | null>(null);
   useEffect(() => {
     if (!hiddenParentId || loadedParent) return;
@@ -2364,11 +2360,11 @@ function App() {
       ? hiddenInBotChat(selectedSession?.events ?? [], sessionAttachments).length > 0
       : panelRuns.length > 0 || backgroundTasks.length > 0 || sessionAttachments.length > 0);
 
-  const taskSources = useRef({ crew, sessionIndexItems });
-  taskSources.current = { crew, sessionIndexItems };
+  const taskSources = useRef({ crew, knownItems });
+  taskSources.current = { crew, knownItems };
   const taskTitles = useMemo(
-    () => sessionIndexItems.map((i) => `${i.sessionId}${i.title}`).join("\n"),
-    [sessionIndexItems],
+    () => knownItems.map((i) => `${i.sessionId}${i.title}`).join("\n"),
+    [knownItems],
   );
   // A task a bot started, named in the bot's chat. Takes an id prefix, as
   // `dray session send` does, so a message the bot sent finds its task. A new
@@ -2376,9 +2372,9 @@ function App() {
   // is redrawn when it does, and `crew` moves on every status change.
   const taskOf = useCallback(
     (id: string) => {
-      const { crew, sessionIndexItems } = taskSources.current;
+      const { crew, knownItems } = taskSources.current;
       const match = (sessionId: string) => sessionId === id || (id.length >= 8 && sessionId.startsWith(id));
-      const item = crew.find((r) => match(r.item.sessionId))?.item ?? sessionIndexItems.find((i) => match(i.sessionId));
+      const item = crew.find((r) => match(r.item.sessionId))?.item ?? knownItems.find((i) => match(i.sessionId));
       return item && { sessionId: item.sessionId, title: item.title };
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2433,14 +2429,14 @@ function App() {
   );
   // A bot's browser is where its tasks' links open, so its new tab lists
   // their servers too; anyone else's lists its own alone.
-  const indexItemOf = (id: string) => sessionIndexItems.find((i) => i.sessionId === id);
+  const indexItemOf = (id: string) => knownItems.find((i) => i.sessionId === id);
   const tasksIn = (browserFor: string) => (botBrowser(bots, activeItems, browserFor) ? botTasks : undefined);
   // The index lists one side of the sidebar, so a task settled under a pick
   // leaves it while its folder may still be there to show. Each target's
   // entry is kept as last seen, and the lit one is asked for again on every
   // index change, since settling can delete the worktree after it leaves.
   for (const t of Object.values(pickTabs).flat()) {
-    const live = sessionIndexItems.find((i) => i.sessionId === t.target);
+    const live = knownItems.find((i) => i.sessionId === t.target);
     if (live) pickSeen.current.set(t.target, live);
   }
   const [pickAsked, setPickAsked] = useState<SessionIndexItem | null>(null);
@@ -2453,7 +2449,7 @@ function App() {
     return () => clearInterval(t);
   }, [litPickBusy]);
   const unlistedPick =
-    litPick && litPick.target !== selectedBotId && !sessionIndexItems.some((i) => i.sessionId === litPick.target)
+    litPick && litPick.target !== selectedBotId && !knownItems.some((i) => i.sessionId === litPick.target)
       ? litPick.target
       : null;
   useEffect(() => {
@@ -2469,10 +2465,10 @@ function App() {
     return () => {
       live = false;
     };
-  }, [unlistedPick, sessionIndexItems]);
+  }, [unlistedPick, knownItems]);
   // The bot's own folder is whichever chat session it has now.
   const pickItem = (target: string) =>
-    sessionIndexItems.find((i) => i.sessionId === (target === strip?.bot ? strip.owner : target)) ??
+    knownItems.find((i) => i.sessionId === (target === strip?.bot ? strip.owner : target)) ??
     (pickAsked?.sessionId === target ? pickAsked : undefined) ??
     pickSeen.current.get(target);
   const pickTitle = (target: string) =>
@@ -2674,8 +2670,8 @@ function App() {
   // opens a PR and then spends minutes on CI no longer hides it until the turn
   // ends. Marks for any session, since a row's glyph is on screen whichever is
   // selected; the panel and the handoff row for the selected one alone.
-  const indexRef = useRef(sessionIndexItems);
-  indexRef.current = sessionIndexItems;
+  const indexRef = useRef(knownItems);
+  indexRef.current = knownItems;
   useEffect(
     () =>
       repoChanged.subscribe(({ sessionId, pullRequest }) => {
@@ -3130,7 +3126,7 @@ function App() {
       );
     });
     return () => setLinkOpener(null);
-  }, [selectedSessionId, browserSession, rowOf, bots, sessionIndexItems, handleSelectSessionIndexItem, navGen, setError]);
+  }, [selectedSessionId, browserSession, rowOf, bots, knownItems, handleSelectSessionIndexItem, navGen, setError]);
 
   // An element picked in the page lands in that session's draft, and the
   // composer is brought on screen to show it — off the full view and onto
@@ -3197,7 +3193,7 @@ function App() {
 
     for (const notice of getNotices()) {
       const path =
-        sessionIndexItems.find((i) => i.sessionId === notice.sessionId)?.projectPath ??
+        knownItems.find((i) => i.sessionId === notice.sessionId)?.projectPath ??
         sessions.find((s) => s.sessionId === notice.sessionId)?.projectPath ??
         null;
       if (!allowedInSpace(projects, next, path)) {
@@ -3223,7 +3219,7 @@ function App() {
   /// switch moves its chat to a new one. A settled chat is no longer the bot's,
   /// so it is remembered as itself.
   const currentPick = (): FilterPick => {
-    const settled = sessionIndexItems.find((i) => i.sessionId === selectedSessionId)?.archived;
+    const settled = knownItems.find((i) => i.sessionId === selectedSessionId)?.archived;
     const bot = selectedSessionId
       ? !settled && selectedBotId
       : projectPath && botAt(bots, projectPath)?.id;
@@ -3343,7 +3339,7 @@ function App() {
   /// sidebar holds one side of the settled split, and a notice can name a
   /// session on the other.
   const indexItem = async (id: string) =>
-    sessionIndexItems.find((i) => i.sessionId === id) ??
+    knownItems.find((i) => i.sessionId === id) ??
     (await invoke<SessionIndexItem | null>("session_index_item", { sessionId: id }).catch(
       () => null,
     ));
@@ -3469,7 +3465,7 @@ function App() {
     if (!selectedSessionId) return;
     const openPath =
       selectedSession?.projectPath ??
-      sessionIndexItems.find((i) => i.sessionId === selectedSessionId)?.projectPath;
+      knownItems.find((i) => i.sessionId === selectedSessionId)?.projectPath;
     // A bot's chat and its tasks belong to every space: a bot hands work to any
     // project, and a task opened from its Tasks tab must not be closed again.
     // A settled task lit in its bot's row is in no loaded index, so the row
@@ -3477,7 +3473,7 @@ function App() {
     if (
       openPath &&
       !strip?.lit &&
-      !inBotTree(bots, sessionIndexItems, selectedSessionId) &&
+      !inBotTree(bots, knownItems, selectedSessionId) &&
       !sessionInSpace(projects, space, openPath)
     ) {
       goToSession(handleNewSession);
@@ -3486,7 +3482,7 @@ function App() {
     // `handleNewSession` are rebuilt every render, so listing them would run
     // this on every one.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [space, projects, spaceProjects, projectPath, selectedSessionId, selectedSession, sessionIndexItems, bots, strip?.lit]);
+  }, [space, projects, spaceProjects, projectPath, selectedSessionId, selectedSession, knownItems, bots, strip?.lit]);
 
   /// The sidebar's own "New space", which is a request for the field rather
   /// than for a space — naming it is Settings' job, so this only opens the tab.
@@ -3642,9 +3638,9 @@ function App() {
       // A bot's task is never asked about: its tree is the bot's working copy,
       // hidden from the reader, and the bot settles its own with
       // `--delete-worktree` anyway.
-      const item = sessionIndexItems.find((i) => i.sessionId === sessionId);
+      const item = knownItems.find((i) => i.sessionId === sessionId);
       if (item?.worktreeName) {
-        if (inBotTree(bots, sessionIndexItems, sessionId)) removeWorktree(sessionId, "asked", item.title);
+        if (inBotTree(bots, knownItems, sessionId)) removeWorktree(sessionId, "asked", item.title);
         else void askAboutWorktree(sessionId, item.worktreeName, item.title, "notice");
       }
     }
@@ -3911,7 +3907,7 @@ function App() {
   const enabledAgents = useEnabledAgents();
   const pickerAgents = usePickerAgents(activeServer);
   const agentTurnRunning = (agent: Harness) =>
-    turnRunningOn(agent, statusBySession, sessionIndexItems, (id) => serverOfSession(id) === LOCAL);
+    turnRunningOn(agent, statusBySession, knownItems, (id) => serverOfSession(id) === LOCAL);
   useAutoUpdateAgents(enabledAgents, agentTurnRunning);
   // In a session too, where the pick moves it at the next send (#1414).
   useHotkey("harness.next", () => setHarness(nextHarness(harness, pickerAgents)), {
@@ -4005,7 +4001,7 @@ function App() {
   // empty pane until it lands rather than a different screen.
   const shownSession =
     selectedSession ??
-    sessionIndexItems.find((i) => i.sessionId === selectedSessionId) ??
+    knownItems.find((i) => i.sessionId === selectedSessionId) ??
     (knownRow?.sessionId === selectedSessionId ? knownRow : null);
   // The session whose row the titlebar draws: the bot's chat over its lit task.
   const rowSession = stripOwner ?? shownSession;
@@ -4041,7 +4037,7 @@ function App() {
   // The way back from a hidden session, where its bot's row is not drawn.
   const crumb = strip ? undefined : hiddenParent;
   // Off the index, never the snapshot: `session_changed` writes only there.
-  const selectedItem =sessionIndexItems.find((i) => i.sessionId === selectedSessionId);
+  const selectedItem = knownItems.find((i) => i.sessionId === selectedSessionId);
   // The empty composer is a bot's first chat when it is aimed at the bot's folder.
   const newBot = !shownSession && projectPath ? botAt(bots, projectPath) : undefined;
   // A bot whose empty chat opens on a welcome (Dray Bot) draws as a chat
@@ -4173,7 +4169,7 @@ function App() {
     // started before an agent switch names the old one. Its chat still names
     // it, so a settled task opens as a tab again. Bounded like `inBotTree`.
     const indexItem = (sid: string) =>
-      sessionIndexItems.find((i) => i.sessionId === sid) ??
+      knownItems.find((i) => i.sessionId === sid) ??
       invoke<SessionIndexItem | null>("session_index_item", { sessionId: sid }).catch(() => null);
     let task = crew.find((r) => r.item.sessionId === id)?.item;
     if (!task && bot && !alone) {
@@ -4202,7 +4198,7 @@ function App() {
   /// task it opens as a tab in the bot's row beside its parent; elsewhere, or
   /// ⌘-clicked, alone.
   const openSubtask = (id: string, alone: boolean) => {
-    const title = sessionIndexItems.find((i) => i.sessionId === id)?.title;
+    const title = knownItems.find((i) => i.sessionId === id)?.title;
     if (!alone && strip && title !== undefined) {
       setTaskTabs((prev) => openTaskTab(prev, strip.bot, { sessionId: id, title }));
       pickTaskTab(strip.bot, id);
@@ -4269,7 +4265,7 @@ function App() {
     // Its machine is down, so the settle waits for it there and lands on reconnect.
     const server = serverOfPath(item.cwd);
     if (shownOffline(server)) {
-      await holdSettle(server, item.sessionId, removeTree, botServerOf(sessionIndexItems, item.sessionId)).catch((e) =>
+      await holdSettle(server, item.sessionId, removeTree, botServerOf(knownItems, item.sessionId)).catch((e) =>
         console.error("[held settle]", e),
       );
       return;
@@ -4334,23 +4330,23 @@ function App() {
         void prMarks.refresh();
       });
     },
-    titleOf: (id) => sessionIndexItems.find((i) => i.sessionId === id)?.title,
+    titleOf: (id) => knownItems.find((i) => i.sessionId === id)?.title,
     tasksOf: (id) => tasksBySession[id] ?? [],
     mergeBlock: (card) => {
-      const task = sessionIndexItems.find((i) => i.sessionId === card.taskId);
+      const task = knownItems.find((i) => i.sessionId === card.taskId);
       // The card merges through its repo key, qualified with the chat's server.
       const via = serverOfPath(card.projectPath);
       return taskMergeBlock(task ? serverOfPath(task.cwd) : serverOfSession(card.taskId), card.url, via);
     },
     merge: async (card, method, settle) => {
-      const task = sessionIndexItems.find((i) => i.sessionId === card.taskId);
+      const task = knownItems.find((i) => i.sessionId === card.taskId);
       await taskMergeConfirm(
         task ? serverOfPath(task.cwd) : serverOfSession(card.taskId),
         card.url,
         serverOfPath(card.projectPath),
       );
       const item = settle
-        ? (sessionIndexItems.find((i) => i.sessionId === card.taskId) ??
+        ? (knownItems.find((i) => i.sessionId === card.taskId) ??
           (await invoke<SessionIndexItem | null>("session_index_item", { sessionId: card.taskId }).catch(() => null)))
         : null;
       const busy = (statusBySession[card.taskId] ?? item?.status) === "in_progress";
@@ -4362,7 +4358,7 @@ function App() {
     fixConflicts: async (card) => {
       // The loaded list is one side of the sidebar; the settled side may be up.
       const task =
-        sessionIndexItems.find((i) => i.sessionId === card.taskId) ??
+        knownItems.find((i) => i.sessionId === card.taskId) ??
         (await invoke<SessionIndexItem | null>("session_index_item", { sessionId: card.taskId }));
       if (!task) throw new Error("This task is gone.");
       await askToFixConflicts(task, card.number);
@@ -4373,7 +4369,7 @@ function App() {
   // and a task on another machine has the server mark beside its name.
   const secretParties: SecretParties = {
     botOf: (sessionId) => {
-      const bot = botOf(bots, sessionIndexItems, sessionId);
+      const bot = botOf(bots, knownItems, sessionId);
       return bot ? { id: bot.id, title: bot.name, avatar: bot.avatar ?? seededAvatar(bot.id) } : null;
     },
     open: (party, alone) => {
@@ -4797,7 +4793,7 @@ function App() {
                 strip
                   ? {
                       items: (taskTabs[strip.bot] ?? []).map((t) => {
-                        const item = sessionIndexItems.find((i) => i.sessionId === t.sessionId);
+                        const item = knownItems.find((i) => i.sessionId === t.sessionId);
                         return {
                           sessionId: t.sessionId,
                           title: item?.title ?? t.title,
@@ -4812,7 +4808,7 @@ function App() {
                         setTaskTabs((prev) =>
                           openTaskTab(prev, strip.bot, {
                             sessionId: id,
-                            title: sessionIndexItems.find((i) => i.sessionId === id)?.title ?? "Task",
+                            title: knownItems.find((i) => i.sessionId === id)?.title ?? "Task",
                           }),
                         ),
                     }

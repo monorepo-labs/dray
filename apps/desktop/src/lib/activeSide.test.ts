@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { withChanged, withoutTask, withStatus, withTitle } from "@/lib/activeSide";
+import { everyRow, withChanged, withoutTask } from "@/lib/activeSide";
 import { crewRows } from "@/lib/crew";
 import type { SessionIndexItem } from "@/types/events";
 
@@ -29,15 +29,9 @@ describe("the active side kept under the settled view", () => {
     expect(withChanged(rows, task("gone", { archived: true }))).toBe(rows);
   });
 
-  it("follows when a turn last ended", () => {
-    const at = "2026-12-01T11:00:00Z";
-    expect(withStatus(rows, { sessionId: "a", status: "completed", modified: at })[1].modified).toBe(at);
-    expect(withStatus(rows, { sessionId: "a", status: "in_progress", modified: null })).toBe(rows);
-  });
-
-  it("keeps a reader's rename over a generated title", () => {
-    const renamed = withTitle(rows, { sessionId: "a", title: "Mine", titleLocked: true });
-    expect(renamed[1].title).toBe("Mine");
-    expect(withTitle(renamed, { sessionId: "a", title: "Made up", titleLocked: false })).toBe(renamed);
+  it("finds rows of both sides, each once, and is the shown list when that is the active one", () => {
+    const settled = [task("old", { archived: true }), task("a", { archived: true })];
+    expect(everyRow(settled, rows).map((r) => [r.sessionId, r.archived])).toEqual([["old", true], ["a", true], ["chat", false]]);
+    expect(everyRow(rows, rows)).toBe(rows);
   });
 });
