@@ -16,7 +16,6 @@ mod switch;
 mod tests;
 
 use std::collections::{BTreeMap, HashMap};
-use std::time::Duration;
 
 use rune::{El, TextEdit, Tx};
 use ui_base::{Action, App, Part, Place};
@@ -67,15 +66,6 @@ fn on_row(app: &mut App, key: &str, change: impl FnOnce(&mut Row)) {
 
 /// What runs once a write has answered: why it was refused, or `None`.
 type Done = Box<dyn FnOnce(&mut App, Refused, &mut Tx) + Send>;
-
-/// Runs `then` after `wait`. Never in a snapshot, which has no clock of its own.
-fn after(app: &App, wait: Duration, then: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
-    let Some(handle) = app.handle() else { return };
-    std::thread::spawn(move || {
-        std::thread::sleep(wait);
-        handle.update(then);
-    });
-}
 
 impl Part for TrackerSettings {
     fn id(&self) -> &'static str {

@@ -13,7 +13,7 @@ use serde::Deserialize;
 use ui_base::{App, Reply, error_text, json};
 use ui_issues::{IntegrationsView, TrackerPlugin, tracker_id, trackers_on_issues};
 
-use crate::{Done, after};
+use crate::Done;
 
 /// One plugin in the marketplace, `PluginListing`.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -67,7 +67,7 @@ fn load(app: &mut App) {
             Err(e) => log::warn!("plugin_listings: {}", error_text(&e)),
         }
     });
-    after(app, READ_TIMEOUT, move |app, _| {
+    app.after(READ_TIMEOUT, move |app, _| {
         let market = app.part_mut::<Market>();
         if market.reading == Some(mine) {
             market.reading = None;
@@ -82,7 +82,7 @@ pub fn want(app: &mut App, wanted: impl Fn(&App) -> bool + Send + 'static) {
         return;
     }
     load(app);
-    after(app, RETRY, move |app, _| want(app, wanted));
+    app.after(RETRY, move |app, _| want(app, wanted));
 }
 
 fn added(reply: Reply) -> Option<String> {

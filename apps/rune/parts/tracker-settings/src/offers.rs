@@ -11,7 +11,7 @@ use ui_issues::{TrackerPlugin, tracker_of_id};
 
 use crate::market::{self, Listing, Market, Offer, install_count, plugin_maker};
 use crate::rows::{CardRow, LIST_TRACKER_PROMPT, cancel_or_confirm, card, icon_tile};
-use crate::{Done, State, after, connect, mark, on_row, state};
+use crate::{Done, State, connect, mark, on_row, state};
 
 /// Where a list of offers is drawn. The two are never on screen together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,7 +199,7 @@ pub fn mark_copied(app: &mut App, spot: Spot) {
     list.copied = true;
     list.copies += 1;
     let mine = list.copies;
-    after(app, COPIED, move |app, _| {
+    app.after(COPIED, move |app, _| {
         let list = &mut state(app).lists[spot as usize];
         if list.copies == mine {
             list.copied = false;
