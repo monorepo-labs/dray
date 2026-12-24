@@ -6,6 +6,7 @@ use dray_core::attachments::Attachment;
 use rune::{Image, ImageCache, ImageLimits, Tx, probe_raster};
 use ui_base::store::place::LOCAL;
 use ui_base::{App, error_text, json};
+use ui_pictures::Picture;
 
 use crate::{Pick, call_on, pick_paths, uploads};
 
@@ -207,6 +208,9 @@ fn picture(app: &mut App, file: &Attachment) -> Option<Image> {
     if snapshot {
         let _ = image.wait();
     }
+    // The prompt it is sent with draws it too, before it has decoded its own.
+    let sent = Picture::url(file.preview.as_deref()?);
+    ui_pictures::lend(app, &sent.key, image.clone());
     Some(image)
 }
 
@@ -214,15 +218,29 @@ fn picture(app: &mut App, file: &Attachment) -> Option<Image> {
 mod tests {
     use super::*;
 
-    fn drawn(w: u32, h: u32) -> [u32; 2] {
+    fn shot(w: u32, h: u32) -> Attachment {
         let mut png = std::io::Cursor::new(Vec::new());
         image::RgbImage::new(w, h)
             .write_to(&mut png, image::ImageFormat::Png)
             .unwrap();
         let data = STANDARD.encode(png.into_inner());
         let file = json!({ "path": "/a.png", "name": "a.png", "size": 1, "mimeType": "image/png", "isImage": true, "preview": format!("data:image/png;base64,{data}") });
-        let file = serde_json::from_value(file).unwrap();
-        picture(&mut App::bare(), &file).unwrap().wait().unwrap()
+        serde_json::from_value(file).unwrap()
+    }
+
+    fn drawn(w: u32, h: u32) -> [u32; 2] {
+        picture(&mut App::bare(), &shot(w, h)).unwrap().wait().unwrap()
+    }
+
+    #[test]
+    fn the_prompt_a_picture_is_sent_with_draws_it_at_once() {
+        let mut app = App::bare();
+        let file = shot(20, 20);
+        picture(&mut app, &file);
+        let sent = Picture::url(file.preview.as_deref().unwrap());
+        assert!(ui_pictures::shown(&app, &sent.key).image.is_some());
+        ui_pictures::carry(&mut app, &sent, "/kept.png");
+        assert!(ui_pictures::shown(&app, "/kept.png").image.is_some(), "and once archived");
     }
 
     #[test]

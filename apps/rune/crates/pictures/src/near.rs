@@ -25,6 +25,11 @@ impl Root {
     pub fn new(key: impl Into<String>) -> Root {
         Root(key.into())
     }
+
+    /// The scroller `session`'s chat is read in, for a row that isn't the chat's own.
+    pub fn chat(session: &str) -> Root {
+        Root(format!("chat-{session}"))
+    }
 }
 
 /// Has a chat's `scroller` say where it is, for the pictures given `root`.
