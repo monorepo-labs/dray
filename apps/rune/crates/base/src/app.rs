@@ -236,14 +236,7 @@ impl App {
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::OpenFile { .. } => self.nav.view = View::Files,
-            Action::Insert(_)
-            | Action::Notice(_)
-            | Action::AttachProject(_)
-            | Action::PickProject(_)
-            | Action::AskSwitch { .. }
-            | Action::SwitchBranch { .. }
-            | Action::DeleteWorktree { .. }
-            | Action::Merged => log::debug!("nobody took {action:?}"),
+            action => log::debug!("nobody took {action:?}"),
         }
     }
 

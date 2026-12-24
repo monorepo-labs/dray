@@ -23,6 +23,7 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
 pub fn run(parts: &'static [&'static dyn Part]) {
     let host = Host::new(spec(App::bare))
         .app_id("dray-rune")
+        .tab_visits_controls(true)
         .titlebar(
             // Dray draws its own three buttons off a Mac, as the React app does.
             Titlebar::new(shell::TITLEBAR)
@@ -58,13 +59,17 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         full_screen: cx.is_full_screen(),
         system_dark: cx.system_dark(),
     });
-    // Buttons take Tab, clicks and Return as a page's do; AppKit's take none of them.
-    cx.web_focus();
     // A focused field that goes takes its focus with it, as in a browser. Rune
     // would pass it to the next control, and the rest of a passphrase with it.
     cx.no_focus_rescue();
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));
+    // Tab stops at every button, as in the React app. A click focuses one too,
+    // but for WebKit on a Mac, where Return must still reach a waiting card.
+    cx.web_focus();
+    if cfg!(target_os = "macos") {
+        cx.keyboard_focus_only();
+    }
     let over = app.draw_all(Place::Overlay);
     let (body, over) = match app.stage {
         Some(((w, h), draw)) => (el().key("stage").size(w, h).child(draw(app)).children(over), Vec::new()),
