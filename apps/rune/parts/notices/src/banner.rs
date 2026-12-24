@@ -60,14 +60,20 @@ pub fn post(app: &mut App, session: &str, kind: NoticeKind, title: &str, body: &
         .info(SESSION, session)
         .sound(!cfg!(target_os = "linux"))
         .expires_after(UP);
-    rune_notify::post(&note);
-    // GNOME keeps an expired banner in its tray, where a late click would open nothing.
-    if cfg!(target_os = "linux") {
-        std::thread::spawn(move || {
-            std::thread::sleep(UP);
-            rune_notify::remove(&[&id]);
-        });
+    if !cfg!(target_os = "linux") {
+        rune_notify::post(&note);
+        return;
     }
+    // Rune drops one posted before it has found the desktop's server, which
+    // would be the first of every run.
+    rune_notify::permission(move |_| {
+        rune_notify::post(&note);
+    });
+    // GNOME keeps an expired banner in its tray, where a late click would open nothing.
+    std::thread::spawn(move || {
+        std::thread::sleep(UP);
+        rune_notify::remove(&[&id]);
+    });
 }
 
 /// The app's icon as a file, which Linux wants: nothing installs Dray into an icon theme.
