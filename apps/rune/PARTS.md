@@ -687,8 +687,6 @@ Making, editing and deleting a bot. **Done.** The plan, the machine, moving a bo
 
 The new bot dialog calls `ui_signin::dialog::forget` in `on_close`, since React mounts a fresh one each time.
 
-From `shell`: `Page::NewBot` lies over the page it opened on, which stays drawn.
-
 Files: `components/NewBotDialog.tsx`
 
 ### updates

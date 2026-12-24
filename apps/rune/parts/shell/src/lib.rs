@@ -203,19 +203,11 @@ fn frame(app: &App) -> El {
         left: panel_left(app),
         open,
     });
-    let shell = shell
+    shell
         .build(look, facts.size.0, sidebar.unwrap_or(0.0))
         .key("frame")
         // A pane's bounds are a share of the window, so it gives ground with it.
-        .on_layout_any(|_, tx| tx.wake_after(Duration::ZERO));
-    let new_bot =
-        (app.nav.page == Page::NewBot).then(|| fill().key("new-bot").children(app.draw(Place::Page(Page::NewBot))));
-    col().w_full().h_full().child(shell).children(new_bot)
-}
-
-/// Over all of what holds it.
-fn fill() -> El {
-    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .on_layout_any(|_, tx| tx.wake_after(Duration::ZERO))
 }
 
 /// The page or view on screen, over the row's other views the reader has been
@@ -280,7 +272,10 @@ fn main_column(app: &App, centered: bool, welcome: Option<El>) -> El {
                 .children(layers),
         )
         .children(foot)
-        .children(over.map(|over| fill().key("over").child(over)))
+        .children(over.map(|over| {
+            let all = Some(0.0);
+            el().key("over").pin(all, all, all, all).child(over)
+        }))
 }
 
 #[cfg(test)]
