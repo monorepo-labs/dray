@@ -1,6 +1,7 @@
 package com.yogesh.dray.store
 
 import com.yogesh.dray.model.SessionKey
+import com.yogesh.dray.wire.DrayError
 import com.yogesh.dray.wire.FileMatch
 import com.yogesh.dray.wire.Queued
 import com.yogesh.dray.wire.SlashCommand
@@ -18,21 +19,30 @@ import java.util.concurrent.ConcurrentHashMap
  */
 suspend fun Store.cancelQueued(key: SessionKey): Boolean = outlive { takeBack(key) }
 
-private suspend fun Store.takeBack(key: SessionKey): Boolean = try {
+private suspend fun Store.takeBack(key: SessionKey): Boolean {
     val moved = queueMoves[key]
-    val cancelled = decodeOrNull<Queued>(call(key.server, "cancel_queued", jsonOf("sessionId" to key.id)))
-    if (cancelled == null) {
-        if (queueMoves[key] == moved) queued.remove(key)
+    // The server takes back only what a reader typed.
+    val waiting = queued[key].orEmpty().filter { it.from == null }
+    val held = transcripts[key]?.ids.orEmpty()
+    return try {
+        val cancelled = decodeOrNull<Queued>(call(key.server, "cancel_queued", jsonOf("sessionId" to key.id)))
+        if (cancelled == null) {
+            if (queueMoves[key] == moved) queued.remove(key)
+            false
+        } else {
+            queued[key] = queued[key].orEmpty().filter { it.id != cancelled.id }
+            putBack(key, cancelled.text)
+            true
+        }
+    } catch (e: Exception) {
+        // The next read says whether the server let go of it.
+        if ((e as? DrayError)?.answered != true) lostCalls.takenBack.getOrPut(key) { TakenBack(held) }.let { t ->
+            waiting.forEach { t.waiting[it.id] = it }
+            t.count++
+        }
+        lastError = e.message
         false
-    } else {
-        queued[key] = queued[key].orEmpty().filter { it.id != cancelled.id }
-        val before = drafts[key].orEmpty()
-        drafts[key] = if (before.isBlank()) cancelled.text else "$before\n${cancelled.text}"
-        true
     }
-} catch (e: Exception) {
-    lastError = e.message
-    false
 }
 
 /**

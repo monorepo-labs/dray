@@ -230,6 +230,7 @@ class Store(private val context: Context) {
 
     /** Bot chats' previews, stall cards and pending agent picks: StoreBots.kt. */
     val botState = BotState()
+    val lostCalls = LostCalls()
 
     /** The pull requests and issues pages' last reads, drawn at once when either opens. */
     val pulls by lazy { PullsModel(this, cache) }
@@ -253,6 +254,8 @@ class Store(private val context: Context) {
     private val waiting = mutableSetOf<SessionKey>()
     /** Held transcripts not yet read again since their server came back. */
     private val stale = mutableSetOf<SessionKey>()
+    /** Chats read since their server last connected, which hold everything said there. */
+    private val current = mutableSetOf<SessionKey>()
     private val callAsks = mutableMapOf<SessionKey, MutableSet<String>>()
     private val callBatch = mutableMapOf<SessionKey, MutableSet<String>>()
     private var listSaving = false
@@ -515,6 +518,7 @@ class Store(private val context: Context) {
         c.onState = { state ->
             serverState[s.id] = state
             track(s.id, state)
+            current.removeAll { it.server == s.id }
             // A server that stopped answering may be this phone's network, not the server.
             if (state is ConnState.Waiting && ::network.isInitialized) network.suspect()
             if (state == ConnState.Connected) scope.launch { connected(s.id) }
@@ -1030,6 +1034,9 @@ class Store(private val context: Context) {
             transcripts[key] = Transcript.of(older + snap.events.map { heldById[it.id] ?: it } + live, olderBefore)
             transcriptErrors.remove(key)
             serverRead = serverRead + key
+            current += key
+            settleTakenBack(key)
+            settleSends(key)
         } catch (e: CancellationException) {
             // The screen that asked went away or restarted its effect (an unread chat's open marks it
             // read, which restarts the status-keyed one): nothing failed, and the next read answers.
@@ -1136,7 +1143,11 @@ class Store(private val context: Context) {
 
     internal suspend fun <T> sending(key: SessionKey, send: suspend () -> T): T = outlive {
         sending = sending + key
-        try { send() } finally { sending = sending - key }
+        try { send() } finally {
+            sending = sending - key
+            // Seen while it was still being answered.
+            lostCalls.sends[key]?.let { settleSends(it.to) }
+        }
     }
 
     /** Runs `work` to its end even where the screen that asked closes first: the server may already have heard it. */
@@ -1150,10 +1161,29 @@ class Store(private val context: Context) {
         // can't be woken fails below as any server down does, and the dock keeps the words.
         if (serverState[key.server] != ConnState.Connected) wake(key.server)
         val c = connections[key.server] ?: return false.also { lastError = "Not connected" }
+        // The same words again after a send whose answer was lost: they may have landed all the same.
+        val last = lostCalls.sends[key]?.takeIf { it.to == key && it.text == text }
+        var log = emptyList<AgentEvent>()
+        var out: LostSend? = null
         return try {
+            // Its last turn tells this send from an older one, where what is held may be short of it.
+            val turns = if (last != null) 8 else if (key in current && transcripts[key] != null) 0 else 1
+            var read: JsonElement? = null
             var item = readRows(key.server, {
-                decodeOrNull<SessionItem>(c.call("get_session_by_id", jsonOf("sessionId" to key.id, "turns" to 0)).ok) ?: throw DrayError("Session not found")
+                read = c.call("get_session_by_id", readArgs(key, jsonOf("sessionId" to key.id, "turns" to turns))).ok
+                decodeOrNull<SessionItem>(read) ?: throw DrayError("Session not found")
             }) { items + (key to merged(key, it)) }
+            if (turns > 0) log = withContext(Dispatchers.Default) { Snapshot.decode(read) }?.events.orEmpty()
+            if (last != null && (harness == null || harness == item.harness)) {
+                last.hear(log, queued[key].orEmpty())
+                // Not there yet is not never: its event may still come.
+                while (!last.seen && last.landing.isActive) delay(100)
+                if (last.seen) {
+                    lostCalls.sends.remove(key)
+                    sends[key] = (sends[key] ?: 0) + 1
+                    return true
+                }
+            }
             if (harness != null && harness != item.harness) {
                 switchAgent(c, key, merged(key, item), harness, model ?: item.model, effort, stance, fast)
                 item = item.copy(harness = harness)
@@ -1166,6 +1196,11 @@ class Store(private val context: Context) {
                 permissionMode = Picks.taskStance(item.harness, stance ?: item.permissionMode),
                 fast = fast ?: item.fast ?: false,
             )
+            out = LostSend(
+                key, text, replyTo, transcripts[key]?.ids.orEmpty() + log.map { it.id }, queued[key].orEmpty().count { it.text == text },
+                scope.launch { delay(lostCalls.messageLandsMs) },
+            )
+            lostCalls.sends[key] = out
             val reply = c.call(
                 "send_msg",
                 jsonOf(
@@ -1188,6 +1223,7 @@ class Store(private val context: Context) {
                     *replyArg(replyTo),
                 ),
             ).ok
+            lostCalls.sends.remove(key)
             decodeOrNull<SessionItem>(reply["snapshot"])?.let { setItem(SessionKey(key.server, it.sessionId), it) }
             // What `send_msg` wrote to the index, for a server too old to say so in `session_changed`:
             // without it the dock falls back to the model the session just left. A newer server's word
@@ -1200,6 +1236,13 @@ class Store(private val context: Context) {
             sends[key] = (sends[key] ?: 0) + 1
             true
         } catch (e: Exception) {
+            // Refused, the words may be in the log all the same: they are written before the agent takes them.
+            if (out != null && (e as? DrayError)?.answered == true) lostCalls.sends.remove(key)
+            else if ((out ?: last)?.seen == true) {
+                lostCalls.sends.remove(key)
+                sends[key] = (sends[key] ?: 0) + 1
+                return true
+            }
             lastError = e.message
             false
         }
@@ -1364,6 +1407,7 @@ class Store(private val context: Context) {
                 live["queued"]?.let { held ->
                     queued.keys.filter { it.server == server }.forEach { queued.remove(it) }
                     for (q in decodeList<QueueChanged>(held)) if (q.queued.isNotEmpty()) queued[SessionKey(server, q.sessionId)] = q.queued
+                    lostCalls.sends.values.map { it.to }.filter { it.server == server }.toSet().forEach { settleSends(it) }
                 }
                 serving.keys.filter { it.server == server }.forEach { serving.remove(it) }
                 for (s in decodeList<ServingEvent>(live["serving"])) if (s.ports.isNotEmpty()) serving[SessionKey(server, s.sessionId)] = s.ports
@@ -1377,6 +1421,7 @@ class Store(private val context: Context) {
                 val k = SessionKey(server, q.sessionId)
                 queueMoves[k] = (queueMoves[k] ?: 0) + 1
                 if (q.queued.isEmpty()) queued.remove(k) else queued[k] = q.queued
+                settleSends(k)
             }
             "session_status" -> decodeOrNull<StatusEvent>(payload)?.let { s ->
                 val key = SessionKey(server, s.sessionId)
@@ -1453,7 +1498,10 @@ class Store(private val context: Context) {
                 serving.remove(key)
                 if (p.tasks.isEmpty() && items[key]?.busy != true) strand(key)
             }
-            is Payload.UserMessage -> queued[key]?.let { q -> queued[key] = q.filter { it.text != p.text } }
+            is Payload.UserMessage -> {
+                queued[key]?.let { q -> queued[key] = q.filter { it.text != p.text } }
+                settleSends(key, e)
+            }
             // A move made anywhere, even where its `session_changed` was missed: logged, so a catch-up carries it too.
             is Payload.AgentSwitched -> {
                 items[key]?.let { if (it.harness != p.to) setItem(key, it.copy(harness = p.to)) }

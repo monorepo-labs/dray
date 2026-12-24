@@ -538,7 +538,9 @@ export default function TranscriptionSettings({ t }: { t: TranscriptionSettingsS
             it was not asked to go. */}
         <Note icon={<ShieldCheck />}>
           {shown === LOCAL
-            ? "Transcription runs on this computer. Audio never leaves it"
+            ? transcribeOn === LOCAL
+              ? "Transcription runs on this computer. Audio never leaves it"
+              : `Transcription runs on ${serverName(transcribeOn)}`
             : `Models download to ${shownName}. Dictation sent there, from here or a phone, uses the one picked`}
         </Note>
         {t.servers.length > 0 && (

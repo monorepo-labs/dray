@@ -17,7 +17,8 @@ import {
 import Spinner from "@/components/ui/spinner";
 import { readLocalStorage, writeLocalStorage } from "@/hooks/useLocalStorage";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { issueRepo, lastTaskPicks, type IssuePicks } from "@/lib/issueStart";
+import { issueSlug, lastTaskPicks, type IssuePicks } from "@/lib/issueStart";
+import { failedReadRepo } from "@/lib/prInbox";
 import type { PrMachines } from "@/lib/prInbox";
 import { LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
 import { cn } from "@/lib/utils";
@@ -77,6 +78,8 @@ function useAct() {
   return [act, run] as const;
 }
 
+const repoName = (issue: IssueRef) => failedReadRepo(issueSlug(issue) ?? undefined);
+
 /// Start task and Send to bot on a list row's hover. Spans, since the row is
 /// itself a `role="button"` and a real button inside it is invalid nesting.
 export function IssueQuickActions({ issue }: { issue: IssueRef }) {
@@ -90,7 +93,7 @@ export function IssueQuickActions({ issue }: { issue: IssueRef }) {
   const startHint = !machines
     ? "Open the issue to pick a project"
     : cloning
-      ? `Clone ${issueRepo(issue)} into ~/dray and start a task`
+      ? `Clone ${repoName(issue)} into ~/dray and start a task`
       : "Start a task on your last settings";
 
   return (
@@ -390,7 +393,7 @@ export function IssueComposer({ issue }: { issue: IssueRef }) {
       </StartBox>
       {cloning !== null && (
         <p className="truncate px-3 text-ui text-muted-foreground tabular-nums">
-          Cloning {issueRepo(issue)}
+          Cloning {repoName(issue)}
           {cloning ? ` · ${cloning}` : "…"}
         </p>
       )}

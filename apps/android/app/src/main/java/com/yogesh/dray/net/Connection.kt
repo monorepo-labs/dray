@@ -316,7 +316,7 @@ class Connection(
             waiting.remove(id)
             throw DrayError("The server took too long to answer $cmd")
         }
-        reply.err?.let { throw DrayError(it.message) }
+        reply.err?.let { throw DrayError(it.message, answered = true) }
         return reply
     }
 

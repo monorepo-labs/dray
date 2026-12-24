@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { MACHINE } from "@/lib/platform";
+import { IS_WINDOWS, MACHINE } from "@/lib/platform";
+import { cliFixCommand } from "@/lib/pr";
 import { invoke, LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
 import { cloudServer, serverName, useServers } from "@/lib/servers";
 import { asleepById, resumeToLook } from "@/lib/boat";
@@ -748,7 +749,7 @@ export default function AccountsSettings({
                   </TooltipTrigger>
                   <TooltipContent>
                     {on && enabledAgents.length === 1
-                      ? "At least one harness has to stay on"
+                      ? "At least one agent has to stay on"
                       : on
                         ? "Turn off to hide from the agent picker"
                         : "Turn on to show in the agent picker"}
@@ -859,7 +860,7 @@ export default function AccountsSettings({
               <p className="min-w-0 flex-1 truncate text-ui text-muted-foreground">
                 {server === LOCAL ? "The GitHub CLI is not installed." : "The GitHub CLI is not installed on this server."}
               </p>
-              {server === LOCAL && <CommandChip command="brew install gh" />}
+              {server === LOCAL && <CommandChip command={cliFixCommand("no_cli", true, undefined, IS_WINDOWS ? "windows" : "mac")} />}
             </div>
           ) : null}
           {github.error && <p className="p-2 pl-13 text-xs text-destructive">{github.error}</p>}
