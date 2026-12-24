@@ -27,6 +27,7 @@ pub enum Entry<S: 'static> {
 pub struct Item<S: 'static> {
     label: String,
     content: Option<Box<El>>,
+    detail: Option<String>,
     icon: Option<&'static Icon>,
     hint: Option<String>,
     checked: Option<bool>,
@@ -42,6 +43,7 @@ impl<S: 'static> Item<S> {
         Item {
             label: label.into(),
             content: None,
+            detail: None,
             icon: None,
             hint: None,
             checked: None,
@@ -61,6 +63,12 @@ impl<S: 'static> Item<S> {
 
     pub fn icon(mut self, icon: &'static Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// What picking it does, on lines of its own under the label.
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
         self
     }
 
@@ -142,14 +150,14 @@ impl<S: 'static> Menu<S> {
         }
     }
 
-    /// Lines its end edge up with the trigger's (`align="end"`).
-    pub fn align_end(mut self) -> Self {
-        self.align = rune::Align::End;
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
         self
     }
 
-    pub fn width(mut self, width: f32) -> Self {
-        self.width = Some(width);
+    /// Lines its far edge up with the trigger's, for one at the end of a row.
+    pub fn align_end(mut self) -> Self {
+        self.align = rune::Align::End;
         self
     }
 
@@ -268,13 +276,10 @@ impl<S: 'static> Rows<'_, S> {
             true => fade(c.destructive, if self.look.dark { 0.2 } else { 0.1 }),
             false => self.look.var("--accent"),
         };
+        let rest = if open { lit } else { Color::TRANSPARENT };
         let mut e = row()
-            .px(6.0)
-            .py(4.0)
             .gap(6.0)
             .items_center()
-            .radius(radius::MD)
-            .fill(if open { lit } else { Color::TRANSPARENT })
             .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
             .child(match item.content {
                 Some(content) => row().grow(1.0).shrink().child(*content),
@@ -286,17 +291,38 @@ impl<S: 'static> Rows<'_, S> {
         if let Some(hint) = item.hint {
             e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
         }
-        // `pr-8`, picked or not, so the check never moves the words.
-        if let Some(on) = item.checked {
-            let check = row()
-                .pin(None, Some(0.0), Some(8.0), Some(0.0))
-                .items_center()
-                .child(icon(&lucide::CHECK, 16.0).color(ink));
-            e = e.pr(32.0).children(on.then_some(check));
+        let picked = item.checked == Some(true);
+        if picked && item.detail.is_some() {
+            e = e.child(icon(&lucide::CHECK, 14.0).color(ink));
         }
         if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
         }
+        // `pr-8`, picked or not, so the check never moves the words.
+        let check_room = item.checked.is_some() && item.detail.is_none();
+        if check_room && picked {
+            let check = icon(&lucide::CHECK, 16.0).color(ink);
+            e = e.child(
+                row()
+                    .pin(None, Some(0.0), Some(8.0), Some(0.0))
+                    .items_center()
+                    .child(check),
+            );
+        }
+        if let Some(detail) = item.detail {
+            let detail = text(detail)
+                .font(type_::UI)
+                .color(c.muted_foreground)
+                .group_color(self.look.var("--accent-foreground"))
+                .wrap();
+            e = col().hover_group().child(e).child(detail);
+        }
+        let e = e
+            .pl(6.0)
+            .pr(if check_room { 32.0 } else { 6.0 })
+            .py(4.0)
+            .radius(radius::MD)
+            .fill(rest);
         let mut wired = headless::MenuItem::new(&key, item.label.clone())
             .disabled(item.disabled)
             .visual(e);
@@ -306,9 +332,7 @@ impl<S: 'static> Rows<'_, S> {
         if has_sub {
             wired = wired.expanded(open);
         }
-        let mut e = wired
-            .build_menu_item(key, item.checked == Some(true))
-            .focus_highlight(lit);
+        let mut e = wired.build_menu_item(key, picked).focus_highlight(lit);
         if item.disabled {
             return e.dim(0.5);
         }
