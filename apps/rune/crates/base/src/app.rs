@@ -6,19 +6,31 @@ use rune::{App as Host, AppHandle, El, KeyEvent, Tx};
 use serde_json::{Value, json};
 use ui_kit::{At, Layer};
 use ui_store::{Link, Load, PAGE_TURNS, Read, Store, time};
-use ui_theme::{Palette, Theme, shell};
+use ui_theme::{Palette, Theme, radius};
 use ui_wire::{Reply, Signal, Wire, error_text};
 
-use crate::{Action, Page, PanelTab, Part, Place, Prefs, Shortcut, View, pressed};
+use crate::{Action, Page, PanelTab, Panes, Part, Place, Prefs, Shortcut, View, pressed};
 
 /// Where the reader is.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Nav {
     pub page: Page,
+    /// The page [`Page::Settings`] or [`Page::NewBot`] opened over.
+    pub under: Page,
     /// The task on screen, or the last one that was.
     pub session: Option<String>,
     pub view: View,
     pub panel: Option<PanelTab>,
+}
+
+impl Nav {
+    /// The page the window's frame shows: Settings and New bot lie over one, which waits under them.
+    pub fn main(&self) -> Page {
+        match self.page {
+            Page::Settings | Page::NewBot => self.under,
+            page => page,
+        }
+    }
 }
 
 /// The one menu or popover that is open, whoever drew it. Opening another shuts it.
@@ -38,6 +50,7 @@ pub struct WindowFacts {
     pub maximized: bool,
     pub full_screen: bool,
     pub system_dark: bool,
+    pub reduced_motion: bool,
 }
 
 type View_ = fn(&App) -> El;
@@ -49,6 +62,12 @@ pub struct App {
     pub prefs: Prefs,
     pub menu: Option<OpenMenu>,
     pub window: Cell<WindowFacts>,
+    /// The sidebar's and the right panel's widths.
+    pub panes: Panes,
+    /// The radius the sheet's top left corner is drawn at. The titlebar row sets it
+    /// while drawing [`Place::Titlebar`], where its first tab is lit and sits on the
+    /// sheet's edge: 0, or on the way back to 8 while that tab is dragged off.
+    pub sheet_corner: Cell<f32>,
     /// Now, in milliseconds. Fixed in a snapshot, so times read the same every run.
     pub now: i64,
     parts: &'static [&'static dyn Part],
@@ -69,7 +88,13 @@ impl App {
             nav: Nav::default(),
             prefs: Prefs::default(),
             menu: None,
-            window: Cell::default(),
+            // Its opening size, so the first frame is laid out for a window that wide.
+            window: Cell::new(WindowFacts {
+                size: crate::window::OPENING,
+                ..WindowFacts::default()
+            }),
+            panes: Panes::default(),
+            sheet_corner: Cell::new(radius::SHEET),
             now: crate::fixture::NOW,
             parts: &[],
             held: HashMap::new(),
@@ -188,6 +213,7 @@ impl App {
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::OpenFile { .. } => self.nav.view = View::Files,
+            Action::CloseWindow => tx.close_window(),
             Action::Insert(_) | Action::Notice(_) => log::debug!("nobody took {action:?}"),
         }
     }
@@ -371,11 +397,17 @@ impl App {
         self.store.link == Link::Up
     }
 
-    /// The sidebar's width, or `None` while it is shut.
+    /// Before each frame. Every part has its turn.
+    pub fn tick(&mut self, now: f64, tx: &mut Tx) -> bool {
+        self.nav.under = self.nav.main();
+        let parts = self.parts;
+        parts.iter().fold(false, |changed, p| p.tick(self, now, tx) | changed)
+    }
+
+    /// The width the sidebar is drawn at, or `None` while it is shut.
     pub fn sidebar_width(&self) -> Option<f32> {
         let shut = self.prefs.bool("ade.sidebarCollapsed").unwrap_or(false);
-        let width = || self.prefs.f32("ade.sidebarWidth").unwrap_or(shell::SIDEBAR_DEFAULT);
-        (!shut).then(|| width().max(shell::SIDEBAR_MIN))
+        (!shut).then(|| self.panes.sidebar.shown())
     }
 
     /// Dark unless the reader chose light, or chose the system's and it is light.

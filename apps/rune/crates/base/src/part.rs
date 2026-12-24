@@ -69,9 +69,41 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// Minimize, maximize and close, for any header at the window's top right.
+    /// Nothing on a Mac. 36px high; `padded` keeps the titlebar's 12px after them,
+    /// where one sits flush at the window's edge.
+    WindowButtons {
+        padded: bool,
+    },
+    /// A branch by its full name, whose click copies the folder it is checked
+    /// out in, for the far end of the tab row. It shrinks before anything beside it.
+    BranchButton {
+        branch: &'a str,
+        cwd: &'a str,
+    },
+    /// The space switcher, left of the titlebar's gear.
+    SpaceSwitcher,
+    /// The way back from a session with no sidebar row, before its tab row. The
+    /// row then starts after the toggle, and the gear and switcher go.
+    Crumb(&'a str),
+    /// The titlebar's right end, before the window's buttons: the panel's toggle.
+    TitlebarEnd,
+    /// The panel beside a page that is not a task: the picked issue, the picked pull request.
+    PagePanel(Page),
+    /// Behind a page that starts in the upper middle, out to its card's edge.
+    Behind(Page),
+    /// At that page's foot.
+    Foot(Page),
+    /// Over that page alone, out to its card's edge: where a drag would drop.
+    Over(Page),
+    /// What a bot's empty chat opens on. The new task then draws as a chat already
+    /// under way, this in the transcript's place and the composer below it.
+    Welcome,
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
+    /// Split cards beside a task's own, left of it for `true`.
+    SplitCards(&'a str, bool),
     ComposerTools(Option<&'a str>),
     /// Over the whole window: notices, dialogs, a picker.
     Overlay,
@@ -98,6 +130,8 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// The window's Close button, for whoever asks before quitting.
+    CloseWindow,
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.
@@ -115,6 +149,13 @@ pub trait Part: Sync {
     /// redraw: no I/O, and anything long goes behind `rune::memo`.
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         None
+    }
+
+    /// Before each frame, at `now` seconds: what moves by itself. True where it
+    /// changed something drawn. Runs only while frames do, so ask for the next
+    /// with [`Tx::wake_after`].
+    fn tick(&self, app: &mut App, now: f64, tx: &mut Tx) -> bool {
+        false
     }
 
     /// The link came up, first time or again.

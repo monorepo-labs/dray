@@ -9,13 +9,17 @@ pub(crate) const FONTS: &[&[u8]] = &[
     include_bytes!("../assets/GeistMono-Variable.ttf"),
 ];
 
+/// The size the window opens at.
+pub(crate) const OPENING: (f32, f32) = (1200.0, 800.0);
+
 pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
     AppSpec {
         min_size: Some((720.0, 480.0)),
         fonts: FONTS,
         families: ("Geist", "Geist Mono"),
         on_key: Some(|app, key, tx| app.key(key, tx)),
-        ..AppSpec::new("Dray", (1200.0, 800.0), init, view)
+        poll: Some(|app, now, tx| app.tick(now, tx)),
+        ..AppSpec::new("Dray", OPENING, init, view)
     }
 }
 
@@ -54,6 +58,7 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         maximized: cx.is_maximized(),
         full_screen: cx.is_full_screen(),
         system_dark: cx.system_dark(),
+        reduced_motion: cx.is_reduced_motion(),
     });
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));
