@@ -78,7 +78,7 @@ pub fn go_on(app: &mut App, session: &str, tx: &mut Tx) -> bool {
         return false;
     }
     if let Some(row) = drawn(&turns, &lines(app, &turns), &event) {
-        let row = key(&turns, row);
+        let row = key(app.part_mut::<State>(), &turns, row);
         scroll::leave_end(app, session, tx);
         tx.scroll_center_in(scroll::key(session), row);
         ui_talk::light(app, &event);

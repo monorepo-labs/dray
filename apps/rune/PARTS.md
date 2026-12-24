@@ -191,6 +191,8 @@ Replies and documents. **Done.** `Markdown::new(key, source)` with `.streaming`,
 
 It reads Rune's Markdown parser and builds the same tree of elements React's plugins do, raw HTML included, then draws that itself. `rune-kit-core::markdown` is not used: it has no HTML, no picture inside a link and no cap on a column. Goldens in `fixtures/` come from React's own plugins. Pictures come from `ui-pictures`: `shown` to draw one its own way, `watch` to have it read while the message is on screen. A message that names a video is drawn afresh each frame, since its player is `media`'s.
 
+`pieces` cuts what is very long and has no blank line, so a reply streaming in draws its end anew and not the whole: a paragraph over 5,000 letters where its lines break, a list or a table every 32 rows. Each text has a name of its own, which holds what the reader selected in it as more comes. **A list of messages goes through `copies_whole`**, or what is copied from a cut paragraph has a break in it. `long-reply`, in `parts/transcript/examples`, times it. Left: a giant paragraph in a list or a cell is drawn whole, and a triple click takes one piece.
+
 Later: `<picture>` ignores `<source srcset>`, so a badge with a dark version shows its light one; hundreds of pictures in a message are checked against each other on every draw; widths and film state are never let go.
 
 Left: `marks.rs` repeats `ui_text::marks`' passes over its own tree, so `marks::mark` there has no caller and one of the two should go; a message's pictures are all read and held at full size while it is on the page, as nothing hands it the `Root` of its scroller yet; a long document come back to is drawn whole at once, to keep its place; a caller can't draw one kind of link itself, which `issue-panel` needs for upload links (`IssuePanel.tsx`'s `components`); formatting left open across blocks is not carried into a raw tag at the message's root.
@@ -449,6 +451,8 @@ Files: `components/Chat.tsx` `components/chat/TranscriptSkeleton.tsx`
 `parts/transcript` (`rows` `live` `note` `said`) · needs `turns` `markdown` `code` · [cases](port/transcript.md) · 2,050 lines
 
 One turn: prompt, reply, thinking, the live window with its 300ms slide, footers, queued prompts, the indicators. **Done.** Secret lines draw their own (`secrets`). `body.rs` colours what a prompt names and says what each opens; a bot's tag is pressed in a bot's own chat alone.
+
+A reply the reader selected in while it was written stays a row of its own, under the name it had, until the selection is let go (`ui_talk::Landing`, a bot's chat too): Rune drops one whose texts are renamed. One in a message already in the live window still goes as the turn ends.
 
 A message is replied to from beside it or with a swipe, and a prompt that answers one carries its quote, all `ui-talk`'s. Reactions are a bot's chat's alone.
 

@@ -41,6 +41,8 @@ pub enum Row {
         turn: usize,
         stretch: usize,
         items: Range<usize>,
+        /// It goes on under a message that stands out of it.
+        goes_on: bool,
     },
     Card(usize, usize),
     /// What a folded turn ends on.
@@ -67,6 +69,15 @@ pub struct Line {
 /// Names a fold: the same one while the turn runs and once it is over.
 pub fn fold_key(turn: &Turn, stretch: usize) -> String {
     format!("{}/{stretch}", turn.key)
+}
+
+/// Names a window over a stretch, or the rest of one from `goes_on`.
+pub fn live_key(turn: &Turn, stretch: usize, items: &Range<usize>, goes_on: bool) -> String {
+    let fold = fold_key(turn, stretch);
+    if goes_on {
+        return format!("{fold}/from/{}", items.start);
+    }
+    fold
 }
 
 fn plural(n: usize, of: &str) -> String {
@@ -104,8 +115,9 @@ fn hidden_label(hidden: &[&Item]) -> String {
     fold_label(calls, messages, hidden.len())
 }
 
-/// Every line, top to bottom. A turn that draws nothing has none. `open` holds the folds the reader opened.
-pub fn lines(transcript: &Transcript, open: &HashMap<String, bool>) -> Vec<Line> {
+/// Every line, top to bottom. A turn that draws nothing has none. `open` holds the folds the reader
+/// opened, and `held` says which messages stand out of a live window.
+pub fn lines(transcript: &Transcript, open: &HashMap<String, bool>, held: &dyn Fn(&str) -> bool) -> Vec<Line> {
     let mut lines: Vec<Line> = Vec::new();
     for (t, turn) in transcript.turns.iter().enumerate() {
         let from = lines.len();
@@ -114,6 +126,7 @@ pub fn lines(transcript: &Transcript, open: &HashMap<String, bool>) -> Vec<Line>
             turn,
             out: Vec::new(),
             next_card: 0,
+            held,
         };
         rows.build(transcript, open);
         lines.extend(rows.out.into_iter().map(|row| Line { row, gap: GAP }));
@@ -134,6 +147,7 @@ struct TurnRows<'a> {
     turn: &'a Turn,
     out: Vec<Row>,
     next_card: usize,
+    held: &'a dyn Fn(&str) -> bool,
 }
 
 impl TurnRows<'_> {
@@ -215,25 +229,47 @@ impl TurnRows<'_> {
     }
 
     fn live(&mut self, s: usize, items: Range<usize>, open: bool) {
-        let drawn: Vec<&Item> = self.turn.work[items.clone()].iter().filter(|i| i.draws()).collect();
-        let hidden = drawn.len().saturating_sub(LIVE_ROWS);
-        if hidden > 0 {
+        let work = &self.turn.work;
+        // Each message that stands out of the window parts it in two.
+        let held = |i: &usize| matches!(&work[*i], Item::Event(e) if (self.held)(&e.id));
+        let mut windows: Vec<Range<usize>> = Vec::new();
+        let mut from = items.start;
+        for i in items.clone().filter(held) {
+            windows.push(from..i);
+            from = i + 1;
+        }
+        windows.push(from..items.end);
+        let drawn = |items: &Range<usize>| work[items.clone()].iter().filter(|i| i.draws()).collect::<Vec<_>>();
+        let hidden = windows.iter().flat_map(|items| {
+            let mut drawn = drawn(items);
+            drawn.truncate(drawn.len().saturating_sub(LIVE_ROWS));
+            drawn
+        });
+        let hidden: Vec<&Item> = hidden.collect();
+        if !hidden.is_empty() {
             self.out.push(Row::Fold {
                 turn: self.t,
                 stretch: s,
-                label: hidden_label(&drawn[..hidden]),
+                label: hidden_label(&hidden),
                 open,
                 live: true,
             });
         }
-        if open && !drawn.is_empty() {
-            items.for_each(|i| self.work(i));
-        } else if !drawn.is_empty() {
-            self.out.push(Row::Live {
-                turn: self.t,
-                stretch: s,
-                items,
-            });
+        if open {
+            return items.for_each(|i| self.work(i));
+        }
+        for (n, window) in windows.into_iter().enumerate() {
+            if n > 0 {
+                self.work(window.start - 1);
+            }
+            if work[window.clone()].iter().any(Item::draws) {
+                self.out.push(Row::Live {
+                    turn: self.t,
+                    stretch: s,
+                    items: window,
+                    goes_on: n > 0,
+                });
+            }
         }
     }
 }
@@ -286,7 +322,12 @@ mod tests {
 
     fn shape(t: &Transcript, open: &[&str]) -> Vec<String> {
         let open = open.iter().map(|k| (k.to_string(), true)).collect();
-        lines(t, &open)
+        held(t, &open, &[])
+    }
+
+    /// With the events `out` standing out of their window.
+    fn held(t: &Transcript, open: &HashMap<String, bool>, out: &[&str]) -> Vec<String> {
+        lines(t, open, &|id| out.contains(&id))
             .into_iter()
             .map(|l| match l.row {
                 Row::Prompt(_) => "prompt".into(),
@@ -302,6 +343,36 @@ mod tests {
                 Row::Failed(_) => "failed".into(),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_held_message_stands_between_two_windows() {
+        let mut all = vec![asked("go")];
+        all.extend(work(7));
+        all.push(said("Selected."));
+        let at = format!("e{}", all.len() - 1);
+        let none = HashMap::new();
+        let t = built(all.clone(), true);
+        assert_eq!(held(&t, &none, &[]), ["prompt", "3 tool calls", "live 8"]);
+        assert_eq!(held(&t, &none, &[&at]), ["prompt", "2 tool calls", "live 7", "row"]);
+        all.extend((10..12).flat_map(call));
+        let t = built(all, true);
+        assert_eq!(
+            held(&t, &none, &[&at]),
+            ["prompt", "2 tool calls", "live 7", "row", "live 2"]
+        );
+        let keys = lines(&t, &none, &|id| id == at)
+            .into_iter()
+            .filter_map(|l| match l.row {
+                Row::Live {
+                    turn,
+                    stretch,
+                    items,
+                    goes_on,
+                } => Some(live_key(&t.turns[turn], stretch, &items, goes_on)),
+                _ => None,
+            });
+        assert_eq!(keys.collect::<HashSet<_>>().len(), 2, "each is named for itself");
     }
 
     fn work(calls: usize) -> Vec<Value> {
@@ -381,7 +452,7 @@ mod tests {
             vec![asked("a"), said("b"), done(), asked("c"), said("d"), done()],
             false,
         );
-        let gaps: Vec<f32> = lines(&t, &HashMap::new()).iter().map(|l| l.gap).collect();
+        let gaps: Vec<f32> = lines(&t, &HashMap::new(), &|_| false).iter().map(|l| l.gap).collect();
         assert_eq!(gaps, [0.0, GAP, TURN_GAP, GAP]);
     }
 
@@ -400,7 +471,7 @@ mod tests {
             asked("c"),
         ];
         let t = built(all, true);
-        let rows = lines(&t, &HashMap::new());
+        let rows = lines(&t, &HashMap::new(), &|_| false);
         assert_eq!(shape(&t, &[]), ["prompt", "row", "prompt"]);
         let gaps: Vec<f32> = rows.iter().map(|l| l.gap).collect();
         assert_eq!(gaps, [0.0, GAP, TURN_GAP]);

@@ -70,10 +70,12 @@ pub fn view(app: &App, id: &str) -> El {
         .growth(growth)
         .selection_group(true)
         .virtual_selection_skip_eager(true);
+    let list = ui_markdown::copies_whole(list);
     let list = list.virtual_rows(
         count + tails.len(),
         60.0,
-        move |_: &App, i| match keys.0.lines.get(i) {
+        move |app: &App, i| match keys.0.lines.get(i) {
+            Some(Line::Row { key, .. }) => Cow::Owned(named(app, key).unwrap_or(key).to_string()),
             Some(line) => Cow::Owned(line.key()),
             None => keys.1[i - count].key(),
         },
@@ -85,7 +87,7 @@ pub fn view(app: &App, id: &str) -> El {
             };
             let Some(line) = chat.lines.get(i) else {
                 let tail = &tails[i - count];
-                let gap = if i > 0 && matches!(tail, Tail::Saying { tight: true }) {
+                let gap = if i > 0 && matches!(tail, Tail::Saying { tight: true, .. }) {
                     TIGHT
                 } else {
                     gap
@@ -147,6 +149,11 @@ pub fn view(app: &App, id: &str) -> El {
         .min_h(0.0)
         .child(look.scroll_bar().fill_viewport(scroller))
         .children(scroll::button(app, id))
+}
+
+/// The name the message `event` keeps from when it was written.
+fn named<'a>(app: &'a App, event: &str) -> Option<&'a str> {
+    app.part::<State>()?.landing.name(event)
 }
 
 /// The reading column's width in the pane as it is now.

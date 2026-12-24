@@ -39,7 +39,7 @@ use ui_pictures::{Media, Picture, Root, media_row, watch_scroller};
 use ui_turns::media::segment_media;
 use ui_turns::{Event, Item, Transcript as Turns, secret_card, tools};
 
-use rows::{GAP, Line, Row, TURN_GAP, fold_key};
+use rows::{GAP, Line, Row, TURN_GAP, fold_key, live_key};
 
 pub struct Transcript;
 
@@ -54,6 +54,7 @@ struct State {
     /// Thoughts and long prompts shown whole, by event.
     opened: HashSet<String>,
     scroll: scroll::Scrolls,
+    landing: ui_talk::Landing,
     jump: Option<jump::Jump>,
     cards: Cards,
     /// The transcript [`hold_cards`] and [`count_waits`] last saw.
@@ -178,7 +179,10 @@ impl Part for Transcript {
         !theirs
     }
 
-    fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
+    fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {
+        if name == "agent_event" {
+            land(app, payload, tx);
+        }
         if name == "agent_event" && payload["payload"]["type"] == "user_message" {
             keep_pictures(app, payload);
         }
@@ -204,6 +208,16 @@ impl Part for Transcript {
             scroll::sent(app, &id, sent, tx);
         }
         jump::go_on(app, &id, tx)
+    }
+}
+
+/// Has a reply the reader selected in stay where it is as it lands.
+fn land(app: &mut App, event: &Value, tx: &Tx) {
+    let chat = event["sessionId"].as_str().and_then(|id| app.store.chats.get(id));
+    let streaming = chat.and_then(|c| c.streaming.clone());
+    let state = app.part_mut::<State>();
+    if state.landing.heard(event, streaming.as_ref(), tx) {
+        state.folded += 1;
     }
 }
 
@@ -301,9 +315,9 @@ impl Tail {
         }
     }
 
-    fn key(self, asked: &Turns) -> Cow<'static, str> {
+    fn key(self, asked: &Turns, writing: &str) -> Cow<'static, str> {
         match self {
-            Tail::Preview => "tail/preview".into(),
+            Tail::Preview => writing.to_string().into(),
             Tail::Working => "tail/working".into(),
             Tail::Waiting => "tail/waiting".into(),
             Tail::Ask(i) => format!("tail/ask/{}", asked.asks[i].id).into(),
@@ -385,8 +399,17 @@ fn preview(app: &App, id: &str, chat: &Chat) -> Option<El> {
     match &block.kind {
         BlockType::Text => {
             // By block, as below: a fold opened in one is not the next one's.
-            let key = format!("{key}/{}/{}", block.block.message_id, block.block.index);
-            Some(note::reply(app, id, key, &block.text, true))
+            let name = ui_talk::writing(id, &block.block);
+            let said = note::reply(app, id, name.clone(), &block.text, true);
+            // As it is once it lands, so that a selection in it stays.
+            Some(ui_talk::reply_beside(
+                app,
+                (&name, &name),
+                &scroll::key(id),
+                0.0,
+                said,
+                None,
+            ))
         }
         BlockType::Thinking => {
             // By block, or one the reader opened would open every one after it.
@@ -407,16 +430,32 @@ fn lines(app: &App, turns: &Rc<Turns>) -> Rc<Vec<Line>> {
     {
         return lines.clone();
     }
-    let lines = Rc::new(rows::lines(turns, &state.folds));
+    let lines = Rc::new(rows::lines(turns, &state.folds, &|id| state.landing.name(id).is_some()));
     *held = Some((turns.clone(), state.folded, lines.clone()));
     lines
 }
 
-fn key(turns: &Turns, row: &Row) -> String {
+fn key(state: &State, turns: &Turns, row: &Row) -> String {
+    let said = match row {
+        Row::Work(t, i) => match &turns.turns[*t].work[*i] {
+            Item::Event(e) => Some(e),
+            Item::Group(_) => None,
+        },
+        Row::Final(t) => jump::last_said(&turns.turns[*t]),
+        _ => None,
+    };
+    if let Some(name) = said.and_then(|e| state.landing.name(&e.id)) {
+        return name.into();
+    }
     match row {
         Row::Prompt(t) => format!("{}/prompt", turns.turns[*t].key),
         Row::Fold { turn, stretch, .. } => format!("{}/fold", fold_key(&turns.turns[*turn], *stretch)),
-        Row::Live { turn, stretch, .. } => format!("{}/live", fold_key(&turns.turns[*turn], *stretch)),
+        Row::Live {
+            turn,
+            stretch,
+            items,
+            goes_on,
+        } => format!("{}/live", live_key(&turns.turns[*turn], *stretch, items, *goes_on)),
         Row::Work(t, i) => turns.turns[*t].work[*i].key().into(),
         Row::Card(t, i) => turns.turns[*t].cards[*i].id.clone(),
         Row::Final(t) => format!("{}/final", turns.turns[*t].key),
@@ -460,7 +499,9 @@ fn chat(app: &App, id: &str) -> El {
     let count = lines.len();
     // Nothing of the turn it follows is drawn: it stands off the one before.
     let apart = lines.last().is_none_or(|l| l.row.turn() + 1 < turns.turns.len());
-    let keys = (turns.clone(), lines.clone(), tails.clone(), asked.clone());
+    let writing = chat.streaming.as_ref().filter(|s| matches!(s.kind, BlockType::Text));
+    let writing = writing.map_or("tail/preview".into(), |s| ui_talk::writing(id, &s.block));
+    let keys = (turns.clone(), lines.clone(), tails.clone(), asked.clone(), writing);
     let guessed = (turns.clone(), lines.clone(), column_width(app, id));
     let of = id.to_string();
     // Rows take their height at once, as a page does: what slides is `live`'s own.
@@ -475,12 +516,13 @@ fn chat(app: &App, id: &str) -> El {
         .growth(growth)
         .selection_group(true)
         .virtual_selection_skip_eager(true);
+    let list = ui_markdown::copies_whole(list);
     let list = list.virtual_rows(
         count + tails.len(),
         80.0,
-        move |_: &App, i| match keys.1.get(i) {
-            Some(line) => Cow::Owned(key(&keys.0, &line.row)),
-            None => keys.2[i - count].key(&keys.3),
+        move |app: &App, i| match keys.1.get(i) {
+            Some(line) => Cow::Owned(key(app.part().expect("made in init"), &keys.0, &line.row)),
+            None => keys.2[i - count].key(&keys.3, &keys.4),
         },
         move |app: &App, i| match lines.get(i) {
             Some(line) => column(line.gap, draw(app, &of, &turns, &line.row)),
@@ -608,13 +650,18 @@ fn draw(app: &App, session: &str, turns: &Rc<Turns>, line: &Row) -> El {
             })
         }
         Row::Work(t, i) => Some(work(app, session, turns, &turns.turns[*t].work[*i])),
-        Row::Live { turn, stretch, items } => {
+        Row::Live {
+            turn,
+            stretch,
+            items,
+            goes_on,
+        } => {
             let turn = &turns.turns[*turn];
             let of = |item: &Item| work(app, session, turns, item);
             Some(live::live(
                 app,
                 &turn.work[items.clone()],
-                &fold_key(turn, *stretch),
+                &live_key(turn, *stretch, items, *goes_on),
                 of,
             ))
         }
@@ -623,8 +670,11 @@ fn draw(app: &App, session: &str, turns: &Rc<Turns>, line: &Row) -> El {
             let turn = &turns.turns[*t];
             let said = turn.final_text.as_deref();
             said.map(|said| {
-                let drawn = note::reply(app, session, format!("{}/final", turn.key), said, false);
-                match jump::last_said(turn) {
+                let last = jump::last_said(turn);
+                let name = last.and_then(|e| named(app, &e.id));
+                let key = name.map_or_else(|| format!("{}/final", turn.key), str::to_string);
+                let drawn = note::reply(app, session, key, said, false);
+                match last {
                     Some(event) => replyable(app, session, &event.id, said, drawn),
                     None => drawn,
                 }
@@ -671,6 +721,11 @@ fn work(app: &App, session: &str, turns: &Turns, item: &Item) -> El {
     drawn.unwrap_or_else(rune::el)
 }
 
+/// The name the message `event` keeps from when it was written.
+fn named<'a>(app: &'a App, event: &str) -> Option<&'a str> {
+    app.part::<State>()?.landing.name(event)
+}
+
 /// The message `event`, drawn as `body`, with what replies to it. A settled
 /// chat takes no reply.
 fn replyable(app: &App, session: &str, event: &str, said: &str, body: El) -> El {
@@ -689,7 +744,8 @@ fn replyable(app: &App, session: &str, event: &str, said: &str, body: El) -> El 
         }) as ui_talk::Reply
     });
     let pane = app.part::<State>().map_or(0.0, |s| s.scroll.width(session));
-    ui_talk::reply_beside(app, event, &scroll::key(session), pane, body, reply)
+    let name = named(app, event).unwrap_or(event);
+    ui_talk::reply_beside(app, (event, name), &scroll::key(session), pane, body, reply)
 }
 
 /// A prompt, a reply, a thought or a notice. `None` for anything else.
@@ -697,7 +753,8 @@ fn words(app: &App, session: &str, event: &Event) -> Option<El> {
     match &event.payload {
         P::UserMessage { .. } => Some(said::prompt(app, session, event)),
         P::AssistantText { text, .. } => {
-            let drawn = note::reply(app, session, event.id.clone(), text, false);
+            let key = named(app, &event.id).unwrap_or(&event.id);
+            let drawn = note::reply(app, session, key.into(), text, false);
             Some(match &event.subagent {
                 Some(_) => drawn,
                 None => replyable(app, session, &event.id, text, drawn),
@@ -860,3 +917,6 @@ mod tests {
         assert_eq!(before(&app), 1);
     }
 }
+
+#[cfg(test)]
+mod landing_tests;

@@ -1,6 +1,7 @@
 //! A table and its copy control (`MarkdownTable.tsx`).
 
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 use rune::{Align, Color, Curve, El, Side, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit_core::{ScrollBar, ScrollBarStyle};
@@ -10,6 +11,7 @@ use ui_kit::{Button, SHADOW_MD, Size, Variant, shadows};
 use ui_text::table::{TableFormat, serialize_table};
 use ui_theme::{Theme, fade, radius};
 
+use crate::pieces::{Asked, GROUP};
 use crate::render::{self, Copying, Draw, keeps_sideways, stack};
 use crate::run::Ink;
 use crate::state::{self, Menu, Reading};
@@ -38,6 +40,16 @@ struct Row {
     head: bool,
     /// The lighter rule under it, which only a body's rows have.
     ruled: bool,
+}
+
+/// Rows drawn together, as one piece.
+struct Group<'e> {
+    name: String,
+    lines: &'e [Line<'e>],
+    version: Option<u64>,
+    asked: Rc<Asked>,
+    /// Where they had to be drawn to be measured.
+    drawn: Option<Vec<Row>>,
 }
 
 /// A row of the text, and the part of the table it is in.
@@ -92,11 +104,92 @@ impl Draw<'_> {
     /// `table`, scrolling sideways where its columns outgrow the message.
     pub fn table(&self, table: &Element, ink: Ink) -> El {
         let id = self.next();
-        let c = &self.look.c;
-        let drawn: Vec<Row> = rows(table).iter().map(|line| self.table_row(line, ink)).collect();
-        let widths = columns(&drawn);
+        let lines = rows(table);
+        let groups: Vec<_> = lines.chunks(GROUP).map(|lines| self.group(lines, ink)).collect();
+        let asked = || groups.iter().flat_map(|g| g.asked.iter());
+        let widths = columns(asked);
         self.widen(|| widths.iter().sum::<f32>() + 2.0);
-        let lines = drawn.into_iter().map(|line| {
+        let pieces = groups.into_iter().map(|group| {
+            let version = group.version.map(|version| {
+                let mut hash = std::hash::DefaultHasher::new();
+                version.hash(&mut hash);
+                widths.iter().for_each(|w| w.to_bits().hash(&mut hash));
+                hash.finish()
+            });
+            let name = group.name.clone();
+            self.piece(name, version, || {
+                let rows = group.drawn.unwrap_or_else(|| self.table_rows(group.lines, ink));
+                col().w_full().children(self.set(rows, &widths))
+            })
+        });
+        let total: f32 = widths.iter().sum();
+        let body = col().w(total).min_w_frac(1.0).children(pieces.collect::<Vec<_>>());
+        let thumb = fade(self.look.c.muted_foreground, 0.35);
+        let scroll = keeps_sideways(col().w_full(), format!("{id}/scroll"))
+            .scroll_x()
+            .child(body)
+            .scroll_bar_styled(ScrollBarStyle::table_overlay(thumb, thumb).horizontal());
+        let words = Rc::new(words(table));
+        // A menu already up copies the table as it now stands.
+        let mut hash = std::hash::DefaultHasher::new();
+        words.hash(&mut hash);
+        let (own, fresh) = (id.clone(), words.clone());
+        let news = el()
+            .key(format!("{id}/words/{}", hash.finish()))
+            .pin(Some(0.0), Some(0.0), None, None)
+            .on_mount(move |app: &mut App, _: &mut Tx| {
+                if let Some(menu) = app.part_mut::<Reading>().menu.as_mut().filter(|m| m.id == own) {
+                    menu.cells.clone_from(&fresh);
+                }
+            });
+        col()
+            .key(id.clone())
+            .w_full()
+            .role("table")
+            .hover_group()
+            .child(scroll)
+            .child(self.copy_table(&id, words))
+            .child(news)
+    }
+
+    /// Some of a table's rows, and what each asks of its columns. Measuring a cell
+    /// costs as much as laying it out, so rows seen before are not drawn for it.
+    fn group<'e>(&self, lines: &'e [Line<'e>], ink: Ink) -> Group<'e> {
+        let name = self.names.next();
+        let steady = lines.iter().all(|l| self.steady_all(&l.row.kids));
+        let version = steady.then(|| {
+            let mut hash = std::hash::DefaultHasher::new();
+            self.stamp(ink).hash(&mut hash);
+            for line in lines {
+                (line.row, line.body, line.align).hash(&mut hash);
+            }
+            hash.finish()
+        });
+        let mut drawn = None;
+        let asked = self.asked(version, || {
+            let rows = self.names.within(&name, || self.table_rows(lines, ink));
+            let asked = rows.iter().map(|r| r.cells.iter().map(|c| (c.span, c.width)).collect());
+            let asked = asked.collect();
+            drawn = Some(rows);
+            asked
+        });
+        Group {
+            name,
+            lines,
+            version,
+            asked,
+            drawn,
+        }
+    }
+
+    fn table_rows(&self, lines: &[Line], ink: Ink) -> Vec<Row> {
+        lines.iter().map(|line| self.table_row(line, ink)).collect()
+    }
+
+    /// `rows` with their cells as wide as their columns.
+    fn set(&self, rows: Vec<Row>, widths: &[f32]) -> Vec<El> {
+        let c = &self.look.c;
+        let lines = rows.into_iter().map(|line| {
             let mut at = 0;
             let cells = line.cells.into_iter().map(|cell| {
                 let span = at..(at + cell.span).min(widths.len());
@@ -131,34 +224,7 @@ impl Draw<'_> {
                 row
             }
         });
-        let total: f32 = widths.iter().sum();
-        let body = col().w(total).min_w_frac(1.0).children(lines.collect::<Vec<_>>());
-        let thumb = fade(c.muted_foreground, 0.35);
-        let scroll = keeps_sideways(col().w_full(), format!("{id}/scroll"))
-            .scroll_x()
-            .child(body)
-            .scroll_bar_styled(ScrollBarStyle::table_overlay(thumb, thumb).horizontal());
-        let words = words(table);
-        // A menu already up copies the table as it now stands.
-        let mut hash = std::hash::DefaultHasher::new();
-        words.hash(&mut hash);
-        let (own, fresh) = (id.clone(), words.clone());
-        let news = el()
-            .key(format!("{id}/words/{}", hash.finish()))
-            .pin(Some(0.0), Some(0.0), None, None)
-            .on_mount(move |app: &mut App, _: &mut Tx| {
-                if let Some(menu) = app.part_mut::<Reading>().menu.as_mut().filter(|m| m.id == own) {
-                    menu.cells.clone_from(&fresh);
-                }
-            });
-        col()
-            .key(id.clone())
-            .w_full()
-            .role("table")
-            .hover_group()
-            .child(scroll)
-            .child(self.copy_table(&id, words))
-            .child(news)
+        lines.collect()
     }
 
     fn table_row(&self, line_of: &Line, ink: Ink) -> Row {
@@ -187,6 +253,7 @@ impl Draw<'_> {
             let place = render::Place {
                 room: CAP,
                 column: true,
+                cell: true,
                 indent: 0.0,
                 ..self.place.get()
             };
@@ -215,7 +282,7 @@ impl Draw<'_> {
         line
     }
 
-    fn copy_table(&self, id: &str, cells: Vec<Vec<String>>) -> El {
+    fn copy_table(&self, id: &str, cells: Rc<Vec<Vec<String>>>) -> El {
         let copied = FORMATS
             .iter()
             .any(|(f, _)| self.reading.is_some_and(|r| r.is_copied(&copy_id(id, *f))));
@@ -250,24 +317,23 @@ impl Draw<'_> {
 }
 
 /// How wide each column asks to be.
-fn columns(rows: &[Row]) -> Vec<f32> {
-    let count = rows
-        .iter()
-        .map(|r| r.cells.iter().map(|c| c.span).sum())
+fn columns<'a, I: Iterator<Item = &'a Vec<(usize, f32)>>>(rows: impl Fn() -> I) -> Vec<f32> {
+    let count = rows()
+        .map(|cells| cells.iter().map(|(span, _)| span).sum())
         .max()
         .unwrap_or(0);
     let mut widths = vec![0.0f32; count];
     // One over several columns only asks for what they don't already have.
     for wide in [false, true] {
-        for row in rows {
+        for cells in rows() {
             let mut at = 0;
-            for cell in &row.cells {
-                let span = at..at + cell.span;
+            for (over, width) in cells {
+                let span = at..at + over;
                 at = span.end;
-                if (cell.span > 1) != wide {
+                if (*over > 1) != wide {
                     continue;
                 }
-                let short = cell.width - widths[span.clone()].iter().sum::<f32>();
+                let short = width - widths[span.clone()].iter().sum::<f32>();
                 if short > 0.0 {
                     let share = short / span.len() as f32;
                     widths[span].iter_mut().for_each(|w| *w += share);

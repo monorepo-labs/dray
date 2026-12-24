@@ -2,6 +2,7 @@
 //! collapsed as a page's are, each run of inline content as one text.
 
 use std::cell::{Cell, RefCell};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
 use rune::{
@@ -16,6 +17,7 @@ use ui_text::file_path::absolute_path;
 use ui_text::highlight::Kind;
 use ui_theme::{Theme, fade, radius, type_};
 
+use crate::pieces::{self, GROUP, Names};
 use crate::run::{Ink, Run, Underline};
 use crate::state::{self, Reading};
 use crate::tree::{Element, Face, Node, Paths};
@@ -93,6 +95,9 @@ pub struct Draw<'a> {
     pub nth: Cell<usize>,
     /// The code a message still arriving ends in, which may yet grow.
     pub open_code: Option<String>,
+    pub names: Names,
+    /// Everything read but the words and what the reader did, hashed.
+    pub base: u64,
 }
 
 /// Where in the message is being drawn.
@@ -105,6 +110,8 @@ pub struct Place {
     /// In a table's cell, whose column asks how wide this would like to be, or
     /// in a message that hugs its words.
     pub column: bool,
+    /// In a table's cell.
+    pub cell: bool,
     /// How far in from there it is drawn.
     pub indent: f32,
 }
@@ -344,7 +351,7 @@ impl<'a> Draw<'a> {
     }
 
     /// What a link to `path` shows under itself.
-    fn shows(&self, path: &str) -> Option<MediaKind> {
+    pub fn shows(&self, path: &str) -> Option<MediaKind> {
         match self.paths {
             Paths::Written => crate::file_link::filed(path),
             _ => media_kind(path),
@@ -439,7 +446,7 @@ impl<'a> Draw<'a> {
         self.picture(src)
     }
 
-    fn absolute(&self, path: &str) -> Option<String> {
+    pub fn absolute(&self, path: &str) -> Option<String> {
         let path = absolute_path(path, self.whose.cwd.as_deref())?;
         Some(qualify(&path, self.whose.server()))
     }
@@ -515,6 +522,11 @@ pub fn keeps_sideways(e: El, key: String) -> El {
             }
             across
         })
+}
+
+/// What the list item `e` is numbered, where it would be `at` by its place.
+fn numbered(e: &Element, at: i64) -> i64 {
+    e.attr("value").and_then(|v| v.trim().parse().ok()).unwrap_or(at)
 }
 
 /// Sets blocks one under another, two margins that meet becoming the larger.
@@ -606,16 +618,47 @@ impl<'d, 'a> Flow<'d, 'a> {
             return;
         }
         let draw = self.draw;
-        draw.widen(|| run.natural_width(draw.font));
-        let e = linked(run.build(draw.font, ink.color, ink.align, draw.look), &draw.whose).w_full();
-        let e = match self.copy {
-            Copying::Paragraph => e.copy_breaks(1, 2),
-            Copying::Line => e.copy_breaks(1, 1),
-            Copying::Cell { first: true } => e.copy_breaks(1, 0),
-            Copying::Cell { first: false } => e.copy_breaks(0, 0).copy_prefix("\t"),
+        let copy = self.copy;
+        let text = move |run: Run, first: bool, after: Option<u8>| {
+            let e = linked(run.build(draw.font, ink.color, ink.align, draw.look), &draw.whose).w_full();
+            let before = u8::from(first);
+            let e = match copy {
+                Copying::Paragraph => e.copy_breaks(before, after.unwrap_or(2)),
+                Copying::Line => e.copy_breaks(before, after.unwrap_or(1)),
+                Copying::Cell { first: true } => e.copy_breaks(1, 0),
+                Copying::Cell { first: false } => e.copy_breaks(0, 0).copy_prefix("\t"),
+            };
+            if draw.streaming { e.wrap_greedy() } else { e }
         };
-        let e = if draw.streaming { e.wrap_greedy() } else { e };
-        self.blocks.push(Block::new(e, 0.0, 0.0));
+        let name = draw.names.next();
+        let place = draw.place.get();
+        // How wide a cell comes to be is not known yet.
+        let cuts = match place.cell {
+            true => Vec::new(),
+            false => pieces::cuts(&run, draw.font, place.room),
+        };
+        // One that wraps asks for all the room there is.
+        let wraps = cuts.iter().any(|at| !run.breaks_at(*at));
+        draw.widen(|| {
+            if wraps {
+                place.room
+            } else {
+                run.natural_width(draw.font)
+            }
+        });
+        if cuts.is_empty() {
+            let e = text(run, true, None).key(format!("{name}/0"));
+            return self.blocks.push(Block::new(e, 0.0, 0.0));
+        }
+        let count = cuts.len();
+        for (i, (run, ends)) in run.cut(&cuts).into_iter().enumerate() {
+            let mut hash = DefaultHasher::new();
+            run.stamp(0..run.at(), &mut hash);
+            (draw.stamp(ink), ends, i == count).hash(&mut hash);
+            let after = (i < count).then_some(u8::from(ends));
+            let e = draw.piece(format!("{name}/{i}"), Some(hash.finish()), || text(run, i == 0, after));
+            self.blocks.push(Block::new(e, 0.0, 0.0));
+        }
     }
 
     /// The room every child of the message itself leaves under it.
@@ -729,8 +772,8 @@ impl<'d, 'a> Flow<'d, 'a> {
         let number = |name| e.attr(name).and_then(|n| n.trim().parse::<i64>().ok());
         let back = e.attr("reversed").is_some();
         let mut at = number("start").unwrap_or(if back { count } else { 1 });
-        let mut rows = Vec::new();
-        let place = self.draw.place.get();
+        let draw = self.draw;
+        let place = draw.place.get();
         let room = if place.item { place.room - 24.0 } else { place.room };
         let inside = Place {
             room,
@@ -738,25 +781,33 @@ impl<'d, 'a> Flow<'d, 'a> {
             indent: place.indent + if place.item { 24.0 } else { 0.0 },
             ..place
         };
-        for node in &e.kids {
-            let Some(item) = node.el() else { continue };
-            if item.tag != "li" {
-                rows.extend(
-                    self.draw
-                        .flow(std::slice::from_ref(node), ink, In::Other, Copying::Line)
-                        .into_iter()
-                        .map(|b| b.el),
-                );
-                continue;
+        let mut rows = Vec::new();
+        for group in e.kids.chunks(GROUP) {
+            let first = at;
+            for value in group.iter().filter_map(Node::el).filter(|e| e.tag == "li") {
+                at = numbered(value, at).saturating_add(if back { -1 } else { 1 });
             }
-            if let Some(value) = item.attr("value").and_then(|v| v.trim().parse().ok()) {
-                at = value;
-            }
-            rows.push(
-                self.draw
-                    .within(inside, || self.item(item, Some(ordered.then_some(at)), ink)),
-            );
-            at = at.saturating_add(if back { -1 } else { 1 });
+            let version = draw.steady_all(group).then(|| {
+                let mut hash = DefaultHasher::new();
+                (draw.stamp(ink), group, ordered, back, first).hash(&mut hash);
+                hash.finish()
+            });
+            rows.push(draw.asking_piece(draw.names.next(), version, || {
+                let mut at = first;
+                let mut items = Vec::with_capacity(group.len());
+                for node in group {
+                    let Some(item) = node.el() else { continue };
+                    if item.tag != "li" {
+                        let other = draw.flow(std::slice::from_ref(node), ink, In::Other, Copying::Line);
+                        items.extend(other.into_iter().map(|b| b.el));
+                        continue;
+                    }
+                    at = numbered(item, at);
+                    items.push(draw.within(inside, || self.item(item, Some(ordered.then_some(at)), ink)));
+                    at = at.saturating_add(if back { -1 } else { 1 });
+                }
+                col().w_full().children(items)
+            }));
         }
         let list = col().w_full().role("list").children(rows);
         let below = self.root_gap();

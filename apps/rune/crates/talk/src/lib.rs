@@ -5,6 +5,7 @@
 mod commands;
 mod gesture;
 mod ink;
+mod landing;
 mod lit;
 mod party;
 mod queued;
@@ -18,6 +19,7 @@ use std::collections::HashSet;
 use ui_base::App;
 
 pub use commands::ask_commands;
+pub use landing::{Landing, writing};
 pub use lit::{light, lit};
 pub use party::{Party, party_chip};
 pub use queued::queued;

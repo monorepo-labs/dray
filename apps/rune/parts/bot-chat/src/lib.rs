@@ -70,6 +70,7 @@ struct State {
     opened: HashSet<String>,
     lessons: HashMap<String, learned::Lesson>,
     scroll: scroll::Scroll,
+    landing: ui_talk::Landing,
     cards: tail::Cards,
     unread: chat::Unread,
     seek: seek::Seek,
@@ -139,7 +140,12 @@ impl Part for BotChat {
         ui_base::scroll_chat(&id, key, tx)
     }
 
-    fn event(&self, _: &str, _: &Value, app: &mut App, _: &mut Tx) {
+    fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {
+        if name == "agent_event" {
+            let chat = payload["sessionId"].as_str().and_then(|id| app.store.chats.get(id));
+            let streaming = chat.and_then(|c| c.streaming.clone());
+            app.part_mut::<State>().landing.heard(payload, streaming.as_ref(), tx);
+        }
         if on_screen(app).is_some() {
             tail::hold_cards(app);
         }
@@ -163,3 +169,6 @@ fn on_screen(app: &App) -> Option<String> {
     let id = app.nav.session.as_deref()?;
     chat::bot_of(app, id).map(|_| id.to_string())
 }
+
+#[cfg(test)]
+mod landing_tests;
