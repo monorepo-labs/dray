@@ -67,6 +67,8 @@ pub struct App {
     pub prefs: Prefs,
     pub menu: Option<OpenMenu>,
     pub window: Cell<WindowFacts>,
+    /// Whether a page over the task, Settings say, has one under it.
+    under: Cell<bool>,
     /// Now, in milliseconds. Fixed in a snapshot, so times read the same every run.
     pub now: i64,
     parts: &'static [&'static dyn Part],
@@ -98,6 +100,7 @@ impl App {
             prefs: Prefs::default(),
             menu: None,
             window: Cell::default(),
+            under: Cell::default(),
             now: crate::fixture::NOW,
             parts: &[],
             held: HashMap::new(),
@@ -293,6 +296,7 @@ impl App {
     /// Selects a session, reads its transcript if it is not held, and clears its unread mark.
     pub fn open(&mut self, id: &str) {
         self.nav.page = Page::Task;
+        self.note_page();
         if self.nav.session.as_deref() != Some(id) {
             self.nav.view = View::Chat;
             self.nav.session = Some(id.into());
@@ -307,7 +311,9 @@ impl App {
     /// Clears a finished turn's unread mark, here and on the server.
     pub fn mark_read(&mut self, id: &str) {
         if self.store.seen(id) {
-            self.send("mark_session_read", json!({ "sessionId": id, "read": true }));
+            // A lost write costs one stale mark after a restart, so nobody hears of it.
+            let args = json!({ "sessionId": id, "read": true });
+            self.call("mark_session_read", args, |_, _, _| {});
         }
     }
 
@@ -401,8 +407,24 @@ impl App {
     }
 
     /// The session the reader has in front of them, whatever window is in front.
+    /// Issues, Pull requests and Settings cover it and leave it selected.
     pub fn on_screen(&self) -> Option<&str> {
-        self.nav.session.as_deref().filter(|_| self.nav.page == Page::Task)
+        let shown = match self.nav.page {
+            Page::Task => true,
+            Page::NewTask => false,
+            _ => self.under.get(),
+        };
+        self.nav.session.as_deref().filter(|_| shown)
+    }
+
+    /// Notes what a page opened next will cover. Parts set the page themselves,
+    /// so this is read off each frame.
+    pub(crate) fn note_page(&self) {
+        match self.nav.page {
+            Page::Task => self.under.set(true),
+            Page::NewTask => self.under.set(false),
+            _ => {}
+        }
     }
 
     /// A turn that ends in the chat being read is read already. Reading takes
@@ -516,6 +538,19 @@ mod tests {
     fn asks(app: &App) -> Vec<String> {
         let transcript = app.transcript("s").expect("an open chat");
         transcript.asks.iter().map(|a| a.id.clone()).collect()
+    }
+
+    #[test]
+    fn a_page_over_a_task_leaves_it_on_screen_and_a_new_task_does_not() {
+        let mut app = App::bare();
+        app.open("s");
+        app.nav.page = Page::Settings;
+        assert_eq!(app.on_screen(), Some("s"));
+        app.nav.page = Page::NewTask;
+        app.note_page();
+        assert_eq!(app.on_screen(), None);
+        app.nav.page = Page::Issues;
+        assert_eq!(app.on_screen(), None);
     }
 
     #[test]

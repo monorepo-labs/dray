@@ -52,6 +52,7 @@ pub fn run(parts: &'static [&'static dyn Part]) {
 }
 
 fn view(app: &App, cx: &mut Cx<App>) -> El {
+    app.note_page();
     app.window.set(WindowFacts {
         size: cx.window_size(),
         maximized: cx.is_maximized(),
