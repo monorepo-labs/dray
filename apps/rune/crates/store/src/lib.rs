@@ -26,6 +26,7 @@ mod resync;
 mod seen;
 mod send;
 pub mod servers;
+pub mod split;
 pub mod terminals;
 pub mod time;
 pub mod worktree;
