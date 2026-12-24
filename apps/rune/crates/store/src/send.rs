@@ -13,6 +13,8 @@ use dray_core::session::{QueuedMessage, SendOutcome};
 use dray_core::store::{SessionIndexItem, SessionSnapshot, SessionStatus};
 use serde_json::{Value, json};
 
+use ui_turns::queue::{self, Queued};
+
 use crate::effect::{Effect, GiveBack, Prompt};
 use crate::lost::{Landed, Lost, StartFrom, words_of};
 use crate::picks::stance_for;
@@ -24,13 +26,6 @@ use crate::{FIRST_TURNS, Store, place, time};
 /// reader types.
 const QUEUE_SEEN: usize = 32;
 const TITLE_CHARS: usize = 60;
-
-/// A prompt waiting behind the running turn, and what it was sent with.
-#[derive(Clone, Debug)]
-pub struct Queued {
-    pub message: QueuedMessage,
-    pub attachments: Vec<Attachment>,
-}
 
 #[derive(Default)]
 pub(crate) struct Sends {
@@ -615,22 +610,9 @@ impl Store {
     }
 
     fn lay_queue(&mut self, id: &str, queued: Vec<QueuedMessage>, files: &[Attachment]) {
-        let mut held = self.queued.remove(id).unwrap_or_default();
         let server = self.servers.of(id).to_string();
-        let row = |message: QueuedMessage| {
-            if let Some(at) = held.iter().position(|q| q.message.id == message.id) {
-                return held.swap_remove(at);
-            }
-            let mine = files.iter().filter(|a| message.attachment_paths.contains(&a.path));
-            let attachments = mine
-                .map(|a| Attachment {
-                    path: qualify(&a.path, &server),
-                    ..a.clone()
-                })
-                .collect();
-            Queued { message, attachments }
-        };
-        let rows: Vec<Queued> = queued.into_iter().map(row).collect();
+        let drawn = self.queued.remove(id).unwrap_or_default();
+        let rows = queue::rows(&drawn, queued, files, |path| qualify(path, &server));
         self.queued.insert(id.into(), rows);
         self.queue_moved(id);
     }

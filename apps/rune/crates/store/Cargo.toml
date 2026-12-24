@@ -10,6 +10,7 @@ dray_core.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+ui-turns.workspace = true
 uuid.workspace = true
 
 [lints]

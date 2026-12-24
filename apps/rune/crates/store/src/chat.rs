@@ -75,6 +75,14 @@ pub struct Chat {
 }
 
 impl Chat {
+    /// An empty one, loading, that counts its versions from `version`.
+    pub(crate) fn at(version: u64) -> Chat {
+        Chat {
+            version,
+            ..Chat::default()
+        }
+    }
+
     /// A first read, or one laid over what is held. A read of the tail over
     /// older pages keeps them, so the log starts where the earlier of the two did.
     pub fn land(&mut self, snapshot: SessionSnapshot) {

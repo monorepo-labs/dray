@@ -39,9 +39,10 @@ pub use lost::{StartFrom, Started, unreached, words_of};
 pub use picks::{ComposerPrefs, Control, Controls, Pick};
 pub use provisional::is_provisional;
 pub use seen::Looking;
-pub use send::{Queued, images_of};
+pub use send::images_of;
 
 use servers::{LOCAL, Servers, server_of};
+use ui_turns::queue::Queued;
 
 /// Turns a transcript opens with. React's `FIRST_MOUNT`.
 pub const FIRST_TURNS: u32 = 8;
@@ -131,6 +132,8 @@ pub struct Store {
     pub(crate) kept: keep::Kept,
     pub(crate) cloud: cloud::Cloud,
     pub(crate) writes: older::Writes,
+    /// Chats opened so far.
+    opened: u64,
 }
 
 /// The last title heard for a session, and when.
@@ -351,7 +354,12 @@ impl Store {
 
     /// The transcript to draw for `id`, made empty and loading on first ask.
     pub fn open(&mut self, id: &str) -> &mut Chat {
-        self.chats.entry(id.to_string()).or_default()
+        self.chats.entry(id.to_string()).or_insert_with(|| {
+            self.opened += 1;
+            // High enough apart that a chat let go and opened again never comes
+            // back to a version its last copy was drawn at.
+            Chat::at(self.opened << 32)
+        })
     }
 
     /// Marks a session's entry as moved here, over any read already out.

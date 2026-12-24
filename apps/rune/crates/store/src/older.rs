@@ -8,6 +8,8 @@ use dray_core::events::{AgentEvent, AgentEventPayload as P};
 use dray_core::store::SessionPage;
 use serde_json::json;
 
+use ui_turns::media::{Media, SessionMedia, session_media};
+
 use crate::load::{parse, shared};
 use crate::{PAGE_TURNS, Store};
 
@@ -193,24 +195,25 @@ impl Store {
     }
 }
 
-/// A picture or recording, as the attachments list tells one from another.
-pub trait Media: Clone + Send + 'static {
-    fn key(&self) -> &str;
-    /// Those in `events`, newest first.
-    fn of(events: &[Arc<AgentEvent>]) -> Vec<Self>;
+/// What tells one picture or recording from another: where it is.
+pub fn media_key(media: &SessionMedia) -> &str {
+    match &media.media {
+        Media::Video(path) => path,
+        Media::Image(image) => image.path.as_deref().or(image.url.as_deref()).unwrap_or_default(),
+    }
 }
 
 /// What Load more has read above a log's held tail: the media alone, so paging a
 /// long log back costs the pictures and not the turns. `before` is where the
 /// next page ends, `None` once the log's start is read.
-#[derive(Clone, Debug, PartialEq)]
-pub struct OlderMedia<M> {
+#[derive(Clone, Debug)]
+pub struct OlderMedia {
     pub before: Option<u64>,
-    pub media: Vec<M>,
+    pub media: Vec<SessionMedia>,
 }
 
 /// Per session, what was read above it.
-pub type Older<M> = HashMap<String, OlderMedia<M>>;
+pub type Older = HashMap<String, OlderMedia>;
 
 /// One session's log as far as its transcript holds it.
 pub struct HeldLog<'a> {
@@ -222,7 +225,7 @@ pub struct HeldLog<'a> {
 /// Where the next page above `log` ends, or `None` where nothing is left. The
 /// lower of Load more's cursor and the transcript's own, since the chat may have
 /// paged further back meanwhile.
-pub fn older_cursor<M>(log: &HeldLog, older: Option<&OlderMedia<M>>) -> Option<u64> {
+pub fn older_cursor(log: &HeldLog, older: Option<&OlderMedia>) -> Option<u64> {
     let held = log.older_before?;
     match older {
         None => Some(held),
@@ -232,26 +235,26 @@ pub fn older_cursor<M>(log: &HeldLog, older: Option<&OlderMedia<M>>) -> Option<u
 
 /// Every picture and recording in `logs` (newest log first), newest first: each
 /// log's held events, then what Load more read above them.
-pub fn all_media<M: Media>(logs: &[HeldLog], older: &Older<M>) -> Vec<M> {
+pub fn all_media(logs: &[HeldLog], older: &Older) -> Vec<SessionMedia> {
     let mut seen = HashSet::new();
     let above = |log: &HeldLog| older.get(log.session).map(|o| o.media.clone()).unwrap_or_default();
     let all = logs
         .iter()
-        .flat_map(|log| M::of(log.events).into_iter().chain(above(log)));
-    all.filter(|m| seen.insert(m.key().to_string())).collect()
+        .flat_map(|log| session_media(log.events).into_iter().chain(above(log)));
+    all.filter(|m| seen.insert(media_key(m).to_string())).collect()
 }
 
 /// A Load more under way.
-struct Hunt<M> {
+struct Hunt {
     /// The logs not walked yet, each with where its next page ends.
-    logs: VecDeque<(String, Option<u64>, Vec<M>)>,
-    older: Older<M>,
+    logs: VecDeque<(String, Option<u64>, Vec<SessionMedia>)>,
+    older: Older,
     seen: HashSet<String>,
     found: usize,
     want: usize,
 }
 
-type Found<M> = Box<dyn FnOnce(&mut Store, Result<Older<M>, String>) + Send>;
+type Found = Box<dyn FnOnce(&mut Store, Result<Older, String>) + Send>;
 
 impl Store {
     /// A session's log as it is held, empty for one that is not.
@@ -267,20 +270,23 @@ impl Store {
     /// Reads pages above the held `logs`, newest log first, until `want` media
     /// not shown already turn up or every log is read to its start. The loop
     /// covers a page that came short: the log's top, or pictures already held.
-    pub fn load_older_media<M: Media>(
+    pub fn load_older_media(
         &mut self,
         logs: &[&str],
-        older: Older<M>,
+        older: Older,
         want: usize,
-        then: impl FnOnce(&mut Store, Result<Older<M>, String>) + Send + 'static,
+        then: impl FnOnce(&mut Store, Result<Older, String>) + Send + 'static,
     ) {
         let logs: Vec<HeldLog> = logs.iter().map(|id| self.held_log(id)).collect();
         let left = |log: &HeldLog| {
             let before = older_cursor(log, older.get(log.session));
-            (log.session.to_string(), before, M::of(log.events))
+            (log.session.to_string(), before, session_media(log.events))
         };
         let hunt = Hunt {
-            seen: all_media(&logs, &older).iter().map(|m| m.key().to_string()).collect(),
+            seen: all_media(&logs, &older)
+                .iter()
+                .map(|m| media_key(m).to_string())
+                .collect(),
             logs: logs.iter().map(left).collect(),
             older,
             found: 0,
@@ -289,16 +295,16 @@ impl Store {
         self.next_log(hunt, Box::new(then));
     }
 
-    fn next_log<M: Media>(&mut self, mut hunt: Hunt<M>, then: Found<M>) {
+    fn next_log(&mut self, mut hunt: Hunt, then: Found) {
         while hunt.found < hunt.want {
             let Some((id, before, held)) = hunt.logs.pop_front() else {
                 break;
             };
             // What the transcript holds now is kept before reading on past it: the
             // cursor may start above pages the chat read back and lets go of later.
-            let keys: HashSet<String> = held.iter().map(|m| m.key().to_string()).collect();
+            let keys: HashSet<String> = held.iter().map(|m| media_key(m).to_string()).collect();
             let was = hunt.older.remove(&id).map(|o| o.media).unwrap_or_default();
-            let was = was.into_iter().filter(|m| !keys.contains(m.key()));
+            let was = was.into_iter().filter(|m| !keys.contains(media_key(m)));
             let media = held.into_iter().chain(was).collect();
             hunt.older.insert(id.clone(), OlderMedia { before, media });
             if let Some(before) = before {
@@ -308,7 +314,7 @@ impl Store {
         then(self, Ok(hunt.older));
     }
 
-    fn media_page<M: Media>(&mut self, hunt: Hunt<M>, id: String, before: u64, then: Found<M>) {
+    fn media_page(&mut self, hunt: Hunt, id: String, before: u64, then: Found) {
         let args = json!({ "sessionId": id, "before": before, "limit": MEDIA_PAGE });
         self.call(&id.clone(), "list_attachments", args, move |store, reply| {
             if let Ok(page) = parse(reply) {
@@ -325,9 +331,9 @@ impl Store {
         });
     }
 
-    fn media_read<M: Media>(&mut self, mut hunt: Hunt<M>, id: String, page: SessionPage, then: Found<M>) {
-        let fresh = M::of(&shared(page.events)).into_iter();
-        let fresh: Vec<M> = fresh.filter(|m| hunt.seen.insert(m.key().to_string())).collect();
+    fn media_read(&mut self, mut hunt: Hunt, id: String, page: SessionPage, then: Found) {
+        let fresh = session_media(&shared(page.events)).into_iter();
+        let fresh: Vec<SessionMedia> = fresh.filter(|m| hunt.seen.insert(media_key(m).to_string())).collect();
         hunt.found += fresh.len();
         if let Some(older) = hunt.older.get_mut(&id) {
             older.before = page.older_before;
@@ -351,23 +357,6 @@ mod tests {
         json!({ "events": events, "olderBefore": before })
     }
 
-    #[derive(Clone, Debug, PartialEq)]
-    struct Shot(String);
-
-    impl Media for Shot {
-        fn key(&self) -> &str {
-            &self.0
-        }
-
-        fn of(events: &[Arc<AgentEvent>]) -> Vec<Shot> {
-            let images = events.iter().rev().filter_map(|e| match &e.payload {
-                P::UserMessage { images, .. } => images.first()?.path.clone(),
-                _ => None,
-            });
-            images.map(Shot).collect()
-        }
-    }
-
     fn shot(n: u64) -> Value {
         let images = json!([{ "path": n.to_string(), "url": null, "mimeType": "image/png" }]);
         let said = json!({ "type": "user_message", "text": "", "images": images });
@@ -375,13 +364,7 @@ mod tests {
     }
 
     /// Runs Load more over `logs`, `answer` giving the page above a byte.
-    fn hunt(
-        store: &mut Store,
-        logs: &[&str],
-        older: Older<Shot>,
-        want: usize,
-        answer: impl Fn(&str, u64) -> Value,
-    ) -> Older<Shot> {
+    fn hunt(store: &mut Store, logs: &[&str], older: Older, want: usize, answer: impl Fn(&str, u64) -> Value) -> Older {
         let (send, got) = std::sync::mpsc::channel();
         store.load_older_media(logs, older, want, move |_, out| send.send(out).unwrap());
         loop {
@@ -398,11 +381,11 @@ mod tests {
         }
     }
 
-    fn shown(store: &Store, logs: &[&str], older: &Older<Shot>) -> String {
+    fn shown(store: &Store, logs: &[&str], older: &Older) -> String {
         let logs: Vec<_> = logs.iter().map(|id| store.held_log(id)).collect();
         all_media(&logs, older)
             .iter()
-            .map(|m| m.key().to_string())
+            .map(|m| media_key(m).to_string())
             .collect::<Vec<_>>()
             .join(" ")
     }
@@ -446,7 +429,7 @@ mod tests {
         let mut store = Store::default();
         holding(&mut store, "a", vec![], Some(9));
         let (send, got) = std::sync::mpsc::channel();
-        store.load_older_media::<Shot>(&["a"], Older::new(), 1, move |_, out| send.send(out).unwrap());
+        store.load_older_media(&["a"], Older::new(), 1, move |_, out| send.send(out).unwrap());
         Asked::next(&mut store).fails(&mut store, "unknown command");
         let asked = Asked::next(&mut store);
         assert_eq!(
@@ -454,7 +437,7 @@ mod tests {
             ("get_session_page", Some(16))
         );
         asked.fails(&mut store, "gone");
-        assert_eq!(got.recv().unwrap(), Err("gone".into()));
+        assert_eq!(got.recv().unwrap().unwrap_err(), "gone");
     }
 
     fn prompt(n: u64, baseline: &str) -> Value {

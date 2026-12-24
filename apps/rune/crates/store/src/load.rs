@@ -239,11 +239,10 @@ impl Store {
     pub(crate) fn upsert(&mut self, snapshot: SessionSnapshot) {
         let id = snapshot.index_item.session_id.clone();
         self.servers.note(&id, server_of(&snapshot.index_item.cwd));
-        let chat = self.chats.entry(id.clone()).or_default();
-        chat.land(snapshot);
-        let early = self.early.of(&id);
+        self.open(&id).land(snapshot);
+        let early = self.early.of(&id).to_vec();
         if !early.is_empty() {
-            chat.drain(early);
+            self.open(&id).drain(&early);
             self.early.forget(&id);
         }
         self.sync_wait(&id);
