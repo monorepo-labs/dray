@@ -73,7 +73,15 @@ fn ended(app: &mut App, id: &str, made: bool) {
         return act(app, Action::PromptSent(prompt));
     }
     let (to, append) = (None, false);
-    act(app, Action::GiveBack(GiveBack { prompt, to, append }));
+    act(
+        app,
+        Action::GiveBack(GiveBack {
+            prompt,
+            to,
+            append,
+            taken: false,
+        }),
+    );
 }
 fn typed(app: &mut App, key: Option<&str>, text: &str) {
     let typing = ui_base::Typing {
