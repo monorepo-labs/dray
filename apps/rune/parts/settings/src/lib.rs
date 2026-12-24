@@ -16,7 +16,7 @@ mod tabs;
 use rune::{El, Key, KeyEvent, Pixels, Tx};
 use serde::Deserialize;
 use serde_json::Value;
-use ui_base::{Action, App, Page, Part, Place, Shortcut, pressed};
+use ui_base::{Action, App, Page, Part, Place, Shortcut, holiday, pressed};
 
 use chromium::Chromium;
 use tabs::tab_of;
@@ -142,6 +142,7 @@ fn close(app: &mut App, tx: &mut Tx) {
 /// Asks for what the tab on screen draws.
 fn read(app: &mut App) {
     match tab_of(app.nav.settings).id {
+        "appearance" => holiday::check(app),
         "composer" => composer::read(app),
         "integrations" => integrations::read(app),
         "about" => about::read(app),

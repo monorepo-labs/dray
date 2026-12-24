@@ -2513,7 +2513,6 @@ dependencies = [
 name = "part-settings"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "log",
  "rune",
  "serde",

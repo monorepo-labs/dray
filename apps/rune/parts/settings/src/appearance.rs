@@ -1,9 +1,8 @@
-use chrono::{Datelike, Local, TimeZone};
 use rune::{El, Icon, Tx, row, text};
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{kbd, segmented_radio, switch};
 use ui_base::theme::{Mode, swatches};
-use ui_base::{App, Shortcut, keycaps, type_};
+use ui_base::{App, Shortcut, holiday, keycaps, type_};
 use ui_settings_rows::{Section, SettingRow, card};
 
 const MODES: [(Mode, &str); 3] = [(Mode::System, "System"), (Mode::Light, "Light"), (Mode::Dark, "Dark")];
@@ -84,43 +83,35 @@ fn zoom_row(app: &App) -> El {
 
 /// The new task page's scene, on the holiday days and gone after.
 fn holiday_row(app: &App) -> Option<El> {
-    let today = Local.timestamp_millis_opt(app.now).single()?;
-    let on = app.prefs.bool("dray.holidayMode").unwrap_or(true);
-    let days = in_days((today.month(), today.day()), FIRST_DAY, LAST_DAY);
-    days.then(|| switch_row(app, &lucide::SNOWFLAKE, "Holiday mode", "dray.holidayMode", on))
+    let on = holiday::mode(app);
+    let flip = move |app: &mut App, _: &mut Tx| holiday::set_mode(app, !on);
+    holiday::days(app).then(|| switch_row(app, &lucide::SNOWFLAKE, "Holiday mode", "holiday", on, flip))
 }
 
-/// A row whose switch is a preference of this app's own.
-fn switch_row(app: &App, icon: &'static Icon, label: &str, pref: &'static str, on: bool) -> El {
+/// A row whose name presses its switch.
+fn switch_row(
+    app: &App,
+    icon: &'static Icon,
+    label: &str,
+    key: &str,
+    on: bool,
+    flip: impl Fn(&mut App, &mut Tx) + Copy + 'static,
+) -> El {
     let look = app.look();
-    let flip = move |app: &mut App, _: &mut Tx| app.prefs.set(pref, !on);
-    let toggle = switch(look, &format!("settings/{pref}"), label, on);
-    SettingRow::new(format!("settings/{pref}/label"), label)
+    let toggle = switch(look, &format!("settings/{key}"), label, on);
+    SettingRow::new(format!("settings/{key}/label"), label)
         .icon(icon)
         .on_label(flip)
         .child(toggle.on_press(flip))
         .build(look)
 }
 
-type Day = (u32, u32);
-const FIRST_DAY: Day = (12, 24);
-const LAST_DAY: Day = (1, 3);
-
-/// Whether `today` falls from `first` through `last`, which may run over new year
-/// (`holiday.ts`, whose own port is the holiday job's).
-fn in_days(today: Day, first: Day, last: Day) -> bool {
-    if first <= last {
-        (first..=last).contains(&today)
-    } else {
-        today >= first || today <= last
-    }
-}
-
 fn auto_hide_row(app: &App) -> El {
     let pref = "ade.autoHidePanelInBrowser";
     let on = app.prefs.bool(pref).unwrap_or(true);
     let label = "Auto-hide side panel outside Chat";
-    switch_row(app, &dray::SIDE_PANEL, label, pref, on)
+    let flip = move |app: &mut App, _: &mut Tx| app.prefs.set(pref, !on);
+    switch_row(app, &dray::SIDE_PANEL, label, "auto-hide", on, flip)
 }
 
 fn side_row(app: &App) -> El {
@@ -148,31 +139,4 @@ fn radio<T: Copy + PartialEq>(
     segmented_radio(app.look(), &format!("settings/{key}"), name, &labels, at, |i, e| {
         e.on_press(move |app: &mut App, tx: &mut Tx| pick(app, options[i].0, tx))
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// `holiday.test.ts`, the cases of `inDays`.
-    #[test]
-    fn the_days_run_over_new_year_both_ends_included() {
-        let on = |day| in_days(day, FIRST_DAY, LAST_DAY);
-        for day in [(12, 24), (12, 31), (1, 1), (1, 3)] {
-            assert!(on(day), "{day:?}");
-        }
-        for day in [(12, 23), (1, 4), (12, 3), (1, 24)] {
-            assert!(!on(day), "{day:?}");
-        }
-        for month in 2..=11 {
-            assert!(!on((month, 24)), "{month}");
-        }
-    }
-
-    #[test]
-    fn a_range_may_sit_inside_one_year() {
-        let on = |day| in_days(day, (12, 24), (12, 26));
-        assert!(on((12, 26)));
-        assert!(!on((12, 27)) && !on((1, 1)));
-    }
 }
