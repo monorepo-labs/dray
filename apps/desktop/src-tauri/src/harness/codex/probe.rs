@@ -39,6 +39,7 @@ pub async fn ask(cwd: Option<&str>, method: &str, params: Value) -> Result<Value
         command.current_dir(cwd);
     }
 
+    crate::keyring::keep_quiet(&mut command).await;
     let mut child = command
         .env("PATH", crate::harness::agent_path(&bin))
         .stdin(Stdio::piped())

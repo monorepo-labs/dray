@@ -81,6 +81,7 @@ pub mod harness;
 pub mod ibus;
 #[path = "issues/issues.rs"]
 pub mod issues;
+pub mod keyring;
 #[path = "models/models.rs"]
 pub mod models;
 #[cfg(feature = "desktop")]
@@ -96,6 +97,7 @@ pub mod remote_reports;
 pub mod remote_asks;
 pub mod secrets;
 pub mod vault;
+pub mod vault_tries;
 pub mod held_flags;
 pub mod library;
 pub mod routines;
