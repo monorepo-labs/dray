@@ -1,9 +1,11 @@
+use std::path::PathBuf;
 use std::sync::{LazyLock, OnceLock};
 
 use dray_core::store::home_override;
 use rune::{
-    App as Host, AppSpec, Cx, El, Env, FontSmoothing, Runtime, SystemMaterial, Titlebar, WindowPointerKind, col, el,
+    App as Host, AppSpec, Cx, El, Env, FontSmoothing, Runtime, SystemMaterial, Titlebar, Tx, WindowPointerKind, col, el,
 };
+use ui_store::Store;
 use ui_theme::{fade, shell};
 
 use crate::listener::{Heard, hearing};
@@ -20,11 +22,7 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
         fonts: FONTS,
         families: ("Geist", "Geist Mono"),
         on_key: Some(|app, key, tx| app.key(key, tx)),
-        poll: Some(|app, clock, tx| {
-            // What faces and orbs move on. It changes no state, so no view is rebuilt.
-            ui_faces::tick(clock, tx);
-            app.settle(clock, tx)
-        }),
+        poll: Some(poll),
         ..AppSpec::new("Dray", (1200.0, 800.0), init, view)
     }
 }
@@ -35,6 +33,7 @@ pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
     let host = hearing(Host::new(spec))
         .on_key_capture(|app, key, tx| app.capture(key, tx))
         .on_modifiers(|app, held, tx| {
+            app.hover_mods(crate::hover::is_mod(held));
             app.heard(Heard::Mods(held), tx);
             app.modifiers(Mods::of(held), tx);
         })
@@ -54,6 +53,13 @@ pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
     }
 }
 
+/// The store's timers and news first, so the parts compare what they changed.
+fn poll(app: &mut App, clock: f64, tx: &mut Tx) -> bool {
+    // What faces and orbs move on. It changes no state, so no view is rebuilt.
+    ui_faces::tick(clock, tx);
+    app.tick_chats(clock, tx) | app.settle(clock, tx)
+}
+
 /// The whole window with nothing on screen, for tests: `click`, `key`, `frame` and
 /// `window_focus` reach the app as they would in a real one.
 pub fn offscreen(app: App) -> Runtime<App> {
@@ -64,6 +70,11 @@ pub(crate) fn headless(app: App, size: (f32, f32), env: Env) -> Runtime<App> {
     let mut window = host(spec(App::bare)).headless_runtime(size, env);
     window.state = app;
     window
+}
+
+/// Where this app keeps files of its own.
+pub(crate) fn home() -> PathBuf {
+    home_override().unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".dray"))
 }
 
 /// Opens the window on `parts` and runs until it closes.
@@ -79,11 +90,7 @@ pub fn run(parts: &'static [&'static dyn Part]) {
                 .controls(cfg!(target_os = "macos"))
                 .own_frame(true),
         );
-    let prefs = Prefs::load(
-        home_override()
-            .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".dray"))
-            .join("rune-ui.json"),
-    );
+    let prefs = Prefs::load(home().join("rune-ui.json"));
     let mut app = App::live(parts, prefs, host.handle(), 0);
     let host = app.window_hooks(host);
     let pointer = host.handle();
@@ -94,10 +101,17 @@ pub fn run(parts: &'static [&'static dyn Part]) {
     });
     let clock = host.handle();
     std::thread::spawn(move || {
+        let mut beat = 0;
         loop {
             // `useClock`: well inside a minute, the finest thing a row's time says.
             std::thread::sleep(std::time::Duration::from_secs(10));
-            clock.update(|app, _| app.move_clock(ui_store::time::now_millis()));
+            beat = (beat + 1) % 6;
+            clock.update(move |app, _| {
+                app.move_clock(ui_store::time::now_millis());
+                if beat == 0 {
+                    app.chats(Store::sweep);
+                }
+            });
         }
     });
     // Long code is coloured off this thread, and nothing else would draw it once done.

@@ -803,6 +803,7 @@ mod going {
 }
 
 mod transcripts {
+    use ui_store::Load;
     use ui_store::fixture::{event_json, session_json};
 
     use super::*;
@@ -832,7 +833,8 @@ mod transcripts {
         let mut snapshot = session_json("s", "One", AT, json!({ "status": "in_progress" }));
         app.store.land_sessions(json!([snapshot.clone()]));
         snapshot["events"] = events;
-        app.store.land_transcript("s", Ok(snapshot));
+        app.answers(&[("get_session_by_id", snapshot)]);
+        app.chats(|store| store.ensure_loaded("s", true));
     }
 
     fn asks(app: &App) -> Vec<String> {
@@ -926,14 +928,13 @@ mod transcripts {
             focused,
             ..WindowFacts::default()
         });
-        app.store
-            .event("session_status", &json!({ "sessionId": id, "status": "completed" }));
+        let done = json!({ "sessionId": id, "status": "completed" });
+        app.chats(|store| store.event("session_status", &done));
         (app, id)
     }
 
     fn read(focused: bool, page: Page) -> bool {
-        let (mut app, id) = finished(focused, page);
-        app.see_open();
+        let (app, id) = finished(focused, page);
         app.store.status_of(&id) == SessionStatus::Idle
     }
 
@@ -948,11 +949,10 @@ mod transcripts {
     #[test]
     fn a_hidden_finish_never_waits_on_the_reader() {
         let (mut app, id) = finished(false, Page::Task);
-        let status = json!({ "sessionId": id, "status": "completed" });
-        app.see_hidden("session_status", &status);
         assert_eq!(app.store.status_of(&id), SessionStatus::Completed);
         app.store.sessions[0].hidden = true;
-        app.see_hidden("session_status", &status);
+        let done = json!({ "sessionId": id, "status": "completed" });
+        app.chats(|store| store.event("session_status", &done));
         assert_eq!(app.store.status_of(&id), SessionStatus::Idle);
     }
 }
