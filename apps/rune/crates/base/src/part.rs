@@ -11,7 +11,7 @@ use ui_store::{Read, TermTab};
 use ui_turns::{Event, Item, Run, Transcript};
 use ui_wire::Reply;
 
-use crate::App;
+use crate::{App, Notice, NoticeKind, Sound};
 
 /// What the main column shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -119,6 +119,13 @@ pub enum Place<'a> {
     Detail(Page),
     /// One issue's own text, people and comments, for the issues page's panel.
     Issue(&'a IssueRef),
+    /// The Default size row of a connected sandbox account's card, by account
+    /// id. `None` where its plan has no sizes.
+    SandboxSize(&'a str),
+    /// A connected sandbox account's project bases, under its sign-ins.
+    SandboxBases(&'a str),
+    /// The marketplace's section, at the foot of Settings' Sandboxes tab.
+    PluginMarket,
     /// The files pinned to a composer, over its text. Takes no room while there
     /// are none, but the composer draws it always: that is how it says where it sends.
     Attachments(Tray<'a>),
@@ -138,6 +145,8 @@ pub enum Place<'a> {
     RunRow(&'a str, &'a Run, Option<&'a str>),
     /// A tool call drawn on its own and already open, never as a link to its run.
     OpenCall(&'a str, &'a Transcript, &'a Event),
+    /// The call being written now: the tool's name, and its arguments so far.
+    LiveCall(&'a str, &'a str),
     /// A recording played where a message names it: which player, the pictures
     /// and recordings of that message in page order, and this one's place there.
     Player(&'a str, &'a [Shown], usize),
@@ -252,7 +261,30 @@ pub enum Action {
     },
     /// A tab's id, and after a slash what to open it on: `spaces/new`.
     OpenSettings(&'static str),
+    /// Something the reader asked for failed, in a sentence.
     Notice(String),
+    /// Put a card on the notice stack.
+    Raise(Notice),
+    /// Take a card off it: what it was about, and its kind, or every kind.
+    Retire(String, Option<NoticeKind>),
+    Play(Sound),
+    /// A desktop banner that opens `session` when clicked.
+    Banner {
+        session: String,
+        kind: NoticeKind,
+        title: String,
+        body: String,
+    },
+    /// Settle a task as the reader does: the write, then its sound and the
+    /// offer to delete its worktree.
+    Settle(String),
+    /// Show the sidebar's drafts.
+    OpenDrafts,
+    /// Ask for a key to this sandbox provider, a built-in's id or a plugin's.
+    ConnectSandbox(String),
+    /// A sandbox account's sign-ins, key or upkeep moved: whoever shows it
+    /// reads it again. Offered to every part, so none may take it.
+    SandboxChanged(String),
     /// Looks for a newer Dray. One the reader asked for says what it found.
     CheckUpdates {
         by_hand: bool,
