@@ -198,8 +198,13 @@ let corner;
 async function cornerOf() {
   const app = await open();
   await sleep(4000);
-  const said = sh("xwininfo", "-id", app.win);
+  const at = cornerNow(app);
   await close(app);
+  return at;
+}
+
+function cornerNow(app) {
+  const said = sh("xwininfo", "-id", app.win);
   return ["X", "Y"].map((a) => Number(new RegExp(`Absolute upper-left ${a}:\\s+(-?\\d+)`).exec(said)[1]));
 }
 
@@ -220,6 +225,8 @@ async function launch(cold) {
   const began = Number(process.hrtime.bigint()) / 1e6;
   const app = await open();
   await new Promise((r) => watcher.on("close", r));
+  const now = cornerNow(app);
+  if (String(now) !== String(corner)) throw new Error(`watched the wrong place: it opened at ${now}, not ${corner}`);
   const log = text.split("\n").filter(Boolean).map((l) => l.split(" ")).map(([t, what, arg]) => ({ t: +t, what, arg }));
   const before = log.findLast((e) => e.what === "frame" && e.t < began)?.arg;
   const frames = log.filter((e) => e.what === "frame" && e.t >= began && e.arg !== before);

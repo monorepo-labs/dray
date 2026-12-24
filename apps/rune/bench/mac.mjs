@@ -210,7 +210,7 @@ function drive([x, y], [px, py, w, h], steps) {
     // A frame is heard of after it is shown, so a key may be printed before it.
     .sort((a, b) => a.t - b.t);
   const [ours, end] = [log.findLast((e) => e.what === "in"), log.findLast((e) => e.what === "idle")];
-  if (ours && Number(end.arg) + 200 < end.t - ours.t) throw new Error("somebody used the Mac meanwhile: take it again");
+  if (ours && Number(end.arg) + 200 < end.t - ours.t) throw Object.assign(new Error("somebody used the Mac meanwhile: take it again"), { stdout: said });
   return log;
 }
 const began = Date.now();
@@ -245,7 +245,15 @@ async function feel() {
   const corners = path.join(root, "corners.json");
   const known = fs.existsSync(corners) ? JSON.parse(fs.readFileSync(corners, "utf8")) : {};
   const at = known[name] ?? frame;
-  const start = drive(at, P.sidebar, ["sleep 300", `launch ${binary} ${logFile}`, "sleep 6000"]);
+  let start;
+  try {
+    start = drive(at, P.sidebar, ["sleep 300", `launch ${binary} ${logFile}`, "sleep 6000"]);
+  } catch (e) {
+    // It may be up already, and nothing else knows of it yet.
+    const up = Number(/ pid (\d+)/.exec(e.stdout ?? "")?.[1]);
+    if (up) process.kill(up, "SIGTERM");
+    throw e;
+  }
   const pid = Number(start.find((e) => e.what === "pid").arg);
   fs.writeFileSync(stateFile, JSON.stringify({ pid, page: [], name }));
   try {

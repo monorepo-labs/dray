@@ -34,11 +34,18 @@ export function processes() {
   });
 }
 
-/** The pid of the bench's own server, or 0. The file outlives a crash or a restart, and its pid is handed out again. */
+/**
+ * The pid of the server on the bench's home, or 0. The files outlive a crash or a restart,
+ * and a pid is handed out again. An app whose server has gone starts one of its own there,
+ * which only the server's own file names.
+ */
 export function serverPid(root) {
-  let pid, binary;
-  try { [pid, binary] = fs.readFileSync(path.join(root, "server.pid"), "utf8").split("\n"); } catch { return 0; }
-  return binary && processes().some((p) => p.pid === Number(pid) && p.args.startsWith(binary)) ? Number(pid) : 0;
+  const lines = (file) => { try { return fs.readFileSync(path.join(root, file), "utf8").split("\n"); } catch { return []; } };
+  const all = processes();
+  const [pid, binary] = lines("server.pid");
+  if (binary && all.some((p) => p.pid === Number(pid) && p.args.startsWith(binary))) return Number(pid);
+  const own = Number(lines("data/serve-port")[2]);
+  return all.some((p) => p.pid === own && p.args.includes("--serve")) ? own : 0;
 }
 
 /** The app and every process it started, bar a server and what that runs. */
