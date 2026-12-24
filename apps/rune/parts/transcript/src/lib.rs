@@ -18,6 +18,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::Duration;
 
 use rune::growth::edge::NO_MASK;
 use rune::{El, GrowthSpec, KeyEvent, ScrollSpec, Spring, Transition, Tx, col, row, text};
@@ -52,7 +53,7 @@ struct State {
 /// How long an answered card holds its place. The next one is an event of its
 /// own, so taking this one away at once drops the chat a card's height and lifts
 /// it straight back.
-const CARD_EXIT: f64 = 0.5;
+const CARD_EXIT: Duration = Duration::from_millis(500);
 
 /// The cards last open in the chat on screen, and which exit is under way.
 #[derive(Default)]
@@ -126,8 +127,8 @@ impl Part for Transcript {
         true
     }
 
-    fn event(&self, _: &str, _: &Value, app: &mut App, tx: &mut Tx) {
-        hold_cards(app, tx);
+    fn event(&self, _: &str, _: &Value, app: &mut App, _: &mut Tx) {
+        hold_cards(app);
         count_waits(app);
     }
 }
@@ -146,7 +147,7 @@ fn count_waits(app: &mut App) {
 }
 
 /// Keeps the open cards of the chat on screen, for a beat after the last is answered.
-fn hold_cards(app: &mut App, tx: &mut Tx) {
+fn hold_cards(app: &mut App) {
     let Some(id) = app.nav.session.clone() else { return };
     let Some(turns) = app.transcript(&id) else { return };
     let cards = &mut app.part_mut::<State>().cards;
@@ -159,7 +160,7 @@ fn hold_cards(app: &mut App, tx: &mut Tx) {
         cards.leaving = true;
         cards.exits += 1;
         let exit = cards.exits;
-        app.after(CARD_EXIT, tx, move |app, _| {
+        app.after(CARD_EXIT, move |app, _| {
             let cards = &mut app.part_mut::<State>().cards;
             if cards.leaving && cards.exits == exit {
                 cards.of = None;
@@ -367,7 +368,7 @@ fn chat(app: &App, id: &str) -> El {
         .child(list)
         .on_mount(move |app: &mut App, tx: &mut Tx| {
             scroll::shown(app, &mounted, tx);
-            hold_cards(app, tx);
+            hold_cards(app);
         })
         .on_layout_tx(|app: &mut App, [_, _, w, _], tx: &mut Tx| {
             let scroll = &mut app.part_mut::<State>().scroll;

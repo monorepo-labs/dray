@@ -11,8 +11,9 @@ mod streaming;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
-use rune::{El, Tx};
+use rune::El;
 use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P};
 use ui_base::turns::Item;
 use ui_base::{App, Part, Place, json};
@@ -23,7 +24,7 @@ use rows::How;
 /// Between a row and what is under it (`gap-1.5`).
 const GAP: f32 = 6.0;
 /// How long asks for whole calls gather before one goes out.
-const BATCH: f64 = 0.016;
+const BATCH: Duration = Duration::from_millis(16);
 
 pub struct Tools;
 
@@ -87,7 +88,7 @@ impl State {
 
 /// Reads calls whole that a first read cut short (`completeCall`). Everything
 /// asked for within a frame goes in one.
-fn ask(app: &mut App, session: &str, calls: impl IntoIterator<Item = String>, tx: &mut Tx) {
+fn ask(app: &mut App, session: &str, calls: impl IntoIterator<Item = String>) {
     let state = app.part_mut::<State>();
     let idle = state.batch.is_empty();
     for call in calls {
@@ -97,7 +98,7 @@ fn ask(app: &mut App, session: &str, calls: impl IntoIterator<Item = String>, tx
         }
     }
     if idle && !state.batch.is_empty() {
-        app.after(BATCH, tx, |app, _| send(app));
+        app.after(BATCH, |app, _| send(app));
     }
 }
 

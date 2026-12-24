@@ -4,10 +4,11 @@
 use rune::text::{Link, LinkPaint};
 use rune::{Cursor, El, Span, TextStyle, Tx, col, memo, rich, row, text};
 use ui_base::dray_core::events::{AgentEventPayload as P, ToolType};
+use ui_base::faces::{Orb, OrbState};
 use ui_base::kit::{self, Look, fold_chevron};
 use ui_base::theme::fade;
 use ui_base::turns::{Event, Item, Run, ToolGroup, Transcript, thin::is_cut, tools};
-use ui_base::{Action, App, faces, type_};
+use ui_base::{Action, App, type_};
 use ui_code::{Counts, edit_sides};
 
 use crate::call::{Call, Face, Row, basename, read};
@@ -186,7 +187,7 @@ fn head(look: &Look, session: &str, row_: &Row, open: bool) -> El {
         .key("head")
         .w_full()
         .gap(8.0)
-        .children(row_.orb.then(|| faces::orb(look, 20.0)))
+        .children(row_.orb.then(|| Orb::new(OrbState::Gyro).el(look)))
         .children(words(look, session, row_, open))
         .children(row_.changes.map(|n| counts(look, n)))
         .child(if row_.opens {
@@ -247,10 +248,10 @@ fn one(app: &App, session: &str, event: &Event, call: &Call, key: &str, open: bo
             .label(said.into_iter().flatten().collect::<Vec<_>>().join(" "))
             .expanded(open)
             .cursor(Cursor::Default)
-            .on_press(move |app: &mut App, tx: &mut Tx| {
+            .on_press(move |app: &mut App, _: &mut Tx| {
                 app.part_mut::<State>().set_open(&of, !open);
                 if cut && !open {
-                    ask(app, &session, [id.clone()], tx);
+                    ask(app, &session, [id.clone()]);
                 }
             });
         kit::focus_ring(look, head)
@@ -275,7 +276,7 @@ fn one(app: &App, session: &str, event: &Event, call: &Call, key: &str, open: bo
         return drawn;
     }
     let session = session.to_string();
-    drawn.on_mount(move |app: &mut App, tx: &mut Tx| ask(app, &session, [id.clone()], tx))
+    drawn.on_mount(move |app: &mut App, _: &mut Tx| ask(app, &session, [id.clone()]))
 }
 
 /// The edits of a group a first read cut, which its header needs whole.
@@ -395,7 +396,7 @@ fn group_head(
     if cut.is_empty() {
         return head;
     }
-    head.on_mount(move |app: &mut App, tx: &mut Tx| ask(app, &of, cut.clone(), tx))
+    head.on_mount(move |app: &mut App, _: &mut Tx| ask(app, &of, cut.clone()))
 }
 
 /// A subagent's place in the chat: a line, which opens its own (`SubagentRow.tsx`).
@@ -418,7 +419,7 @@ pub fn run(app: &App, session: &str, run: &Run) -> El {
         .w_full()
         .gap(8.0)
         .items_center()
-        .children(running.then(|| faces::orb(look, 20.0)))
+        .children(running.then(|| Orb::new(OrbState::Gyro).el(look)))
         .child(if running {
             kit::shimmer(look, detail, type_::CHAT)
         } else {
