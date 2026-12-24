@@ -69,6 +69,7 @@ import { githubSlug } from "@/lib/cloud";
 import { newTerminal, type TermTab } from "@/lib/terminal";
 import type { BaseFix } from "@/lib/baseFix";
 import { detectSetup, withDetected, type CloudApp, type EnvEdit, type ProjectSave } from "@/lib/cloudAccount";
+import { keepCaret } from "@/lib/secretKeys";
 import { serverName, useServers } from "@/lib/servers";
 import { olderThan, ServerTooOld, SINCE } from "@/lib/serverUpdate";
 import { invoke, listen, LOCAL, type ServerId } from "@/lib/transport";
@@ -1209,9 +1210,10 @@ function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: Boa
     onClose();
   };
 
-  const sendCode = (e: FormEvent) => {
+  const sendCode = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!code.trim() || !progress) return;
+    keepCaret(e.currentTarget);
     setProgress({ ...progress, state: "checking", step: "Checking code", error: null });
     // The server moves the progress on to its answer, which the next read
     // brings; a refusal arrives there in Claude's words.
@@ -1267,7 +1269,7 @@ function SignInDialog({ server, agent, onClose }: { server: ServerId; agent: Boa
                     type="password"
                     value={code}
                     onChange={(e) => setCode(e.target.value)}
-                    disabled={checking}
+                    busy={checking}
                     className="flex-1"
                   />
                   <Button type="submit" disabled={checking || !code.trim()}>

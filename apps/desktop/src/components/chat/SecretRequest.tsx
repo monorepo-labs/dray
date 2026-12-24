@@ -31,6 +31,7 @@ import { seededAvatar } from "@/lib/botAvatar";
 import { isModClick } from "@/lib/platform";
 import { serverName } from "@/lib/servers";
 import { noteWait, passphraseProblem, resetVault, taskVault, useLockedVaults, useVault, useVaultWait } from "@/lib/serverVault";
+import { keepCaret } from "@/lib/secretKeys";
 import { machineLabel, sealFrom, useHolders, useSavedElsewhere } from "@/lib/serverSecrets";
 import { LOCAL, serverOfSession, type ServerId } from "@/lib/transport";
 import { answerSecretCard } from "@/lib/heldAnswers";
@@ -239,9 +240,10 @@ export default function SecretRequest({
     }
   };
 
-  const onSubmit = (e: FormEvent) => {
+  const onSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (resetting) return;
+    keepCaret(e.currentTarget);
     void send(locked ? "saved" : fromElsewhere ? "elsewhere" : pasting ? "paste" : "saved");
   };
 
@@ -342,7 +344,7 @@ export default function SecretRequest({
                 placeholder="Passphrase"
                 autoFocus={autoFocus}
                 value={unlockPass}
-                disabled={busy}
+                busy={busy}
                 onChange={(e) => {
                   setUnlockPass(e.currentTarget.value);
                   setWrong(false);
@@ -404,6 +406,7 @@ export default function SecretRequest({
                 // Masked text rather than a password field, so no password manager
                 // offers to save it or fill it in.
                 type={MASKED_INPUT_TYPE}
+                data-secret-field
                 name={`dray-secret-${requestId}`}
                 aria-label={label ?? name}
                 placeholder={rows.length > 0 ? "Paste the value, or pick a saved one" : "Paste the value"}
@@ -419,7 +422,7 @@ export default function SecretRequest({
                 data-lpignore="true"
                 data-bwignore
                 data-form-type="other"
-                disabled={busy}
+                busy={busy}
                 aria-invalid={error !== null || undefined}
                 onChange={(e) => setFilled(e.currentTarget.value.trim() !== "")}
               />
@@ -502,7 +505,7 @@ export default function SecretRequest({
           )}
 
           {needsPassphrase && (
-            <NewPassphraseRow value={newPass} onChange={setNewPass} disabled={busy}>
+            <NewPassphraseRow value={newPass} onChange={setNewPass} busy={busy}>
               {fromElsewhere ? null : pasting ? share : null}
             </NewPassphraseRow>
           )}
@@ -511,7 +514,7 @@ export default function SecretRequest({
             <UnlockRow
               value={unlockPass}
               wrong={wrong || wait > 0}
-              disabled={busy}
+              busy={busy}
               onChange={(next) => {
                 setUnlockPass(next);
                 setWrong(false);
@@ -617,12 +620,12 @@ function IconField({
 export function NewPassphraseRow({
   value,
   onChange,
-  disabled,
+  busy,
   children,
 }: {
   value: { passphrase: string; repeat: string };
   onChange: (next: { passphrase: string; repeat: string }) => void;
-  disabled?: boolean;
+  busy?: boolean;
   children?: ReactNode;
 }) {
   const differs = value.repeat !== "" && value.passphrase !== value.repeat;
@@ -633,7 +636,7 @@ export function NewPassphraseRow({
         aria-label="New vault passphrase"
         placeholder="New passphrase"
         value={value.passphrase}
-        disabled={disabled}
+        busy={busy}
         onChange={(e) => onChange({ ...value, passphrase: e.currentTarget.value })}
       />
       <PassphraseInput
@@ -641,7 +644,7 @@ export function NewPassphraseRow({
         placeholder="Repeat"
         className="min-w-0 flex-1"
         value={value.repeat}
-        disabled={disabled}
+        busy={busy}
         aria-invalid={differs || undefined}
         onChange={(e) => onChange({ ...value, repeat: e.currentTarget.value })}
       />
@@ -656,13 +659,13 @@ function UnlockRow({
   value,
   onChange,
   wrong,
-  disabled,
+  busy,
   children,
 }: {
   value: string;
   onChange: (next: string) => void;
   wrong: boolean;
-  disabled?: boolean;
+  busy?: boolean;
   children?: ReactNode;
 }) {
   return (
@@ -673,7 +676,7 @@ function UnlockRow({
         aria-label="Vault passphrase"
         placeholder="Vault passphrase"
         value={value}
-        disabled={disabled}
+        busy={busy}
         onChange={(e) => onChange(e.currentTarget.value)}
       />
       {children}
@@ -911,8 +914,9 @@ export function SecretGroupRequest({
     }
   };
 
-  const onSubmit = (e: FormEvent) => {
+  const onSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    keepCaret(e.currentTarget);
     void send(false);
   };
 
@@ -1034,6 +1038,7 @@ export function SecretGroupRequest({
             // Masked text rather than a password field, so no password
             // manager offers to save it or fill it in.
             type={MASKED_INPUT_TYPE}
+            data-secret-field
             name={`dray-secret-${ask.requestId}`}
             placeholder="Paste the value"
             className="h-8 rounded-lg px-2.5 text-sm leading-[18px] [-webkit-text-security:disc] md:text-sm"
@@ -1045,7 +1050,7 @@ export function SecretGroupRequest({
             data-lpignore="true"
             data-bwignore
             data-form-type="other"
-            disabled={busy}
+            busy={busy}
             onChange={(e) => {
               const filled = e.currentTarget.value.trim() !== "";
               if (filled !== field.filled) setField(ask, { filled });
@@ -1187,7 +1192,7 @@ export function SecretGroupRequest({
         <UnlockRow
           value={unlockPass}
           wrong={wrong || wait > 0}
-          disabled={busy}
+          busy={busy}
           onChange={(next) => {
             setUnlockPass(next);
             setWrong(false);
@@ -1196,7 +1201,7 @@ export function SecretGroupRequest({
           {share()}
         </UnlockRow>
       ) : needsPassphrase ? (
-        <NewPassphraseRow value={newPass} onChange={setNewPass} disabled={busy}>
+        <NewPassphraseRow value={newPass} onChange={setNewPass} busy={busy}>
           {share()}
         </NewPassphraseRow>
       ) : (
