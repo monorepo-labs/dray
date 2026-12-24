@@ -1,10 +1,13 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use dray_core::byo_boat::plugin::Maker;
+use dray_core::issues::IssueTracker;
 use rune::{Key, KeyEvent, Mods, Runtime};
-use ui_base::{App, Page, Part, Place, Prefs, Reply, Value, json};
+use ui_base::snapshot::WAITING;
+use ui_base::{App, Part, Place, Reply, Value, json};
+use ui_issues::{FINISHING_UPDATE, IntegrationsView, IssueData, TrackerPlugin, data, tracker_id, tracker_of_id};
 
-use crate::data::*;
 use crate::market::*;
 use crate::offers::Spot;
 use crate::{TrackerSettings, connect, scene, state};
@@ -13,15 +16,10 @@ fn login(tracker: &str) -> Value {
     json!({ "tracker": tracker, "userId": "maya-k", "userName": "Maya", "orgName": "Acme" })
 }
 
-fn view(more: Value) -> View {
+fn view(more: Value) -> IntegrationsView {
     let mut view = json!({ "linear": null, "github": null, "gitlab": null, "off": [], "on": [], "plugins": [] });
     view.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
     serde_json::from_value(view).unwrap()
-}
-
-/// What a server from before plugins and GitLab answers.
-fn old(more: Value) -> View {
-    serde_json::from_value(more).unwrap()
 }
 
 fn listing(name: &str, kind: &str) -> Listing {
@@ -87,12 +85,12 @@ mod tracker_offers {
             author: "someone".into(),
             ..listing("jira", "issues")
         };
-        let own = Plugin {
+        let own = TrackerPlugin {
             maker: Some(made.clone()),
-            ..Plugin::default()
+            ..TrackerPlugin::default()
         };
         assert_eq!(plugin_maker(Some(&own), Some(&listed)), Some(made));
-        assert_eq!(plugin_maker(Some(&Plugin::default()), Some(&listed)), None);
+        assert_eq!(plugin_maker(Some(&TrackerPlugin::default()), Some(&listed)), None);
         assert_eq!(plugin_maker(None, Some(&listed)).unwrap().author, "someone");
         assert_eq!(plugin_maker(None, None), None);
     }
@@ -141,176 +139,6 @@ mod plugin_market {
     }
 }
 
-/// `issueTracker.test.ts`, the half this part draws from.
-mod issue_tracker {
-    use super::*;
-
-    fn ids(more: Value) -> Vec<String> {
-        on_issues(Some(&view(more))).into_iter().map(|r| r.id).collect()
-    }
-
-    #[test]
-    fn shows_the_first_screen_to_a_new_reader_with_gh_and_glab_signed_in() {
-        assert!(ids(json!({ "github": login("github"), "gitlab": login("gitlab") })).is_empty());
-    }
-
-    #[test]
-    fn lists_what_was_put_there_and_a_tracker_signed_in_to_for_it() {
-        let on = json!({ "linear": login("linear"), "github": login("github"), "on": ["github"] });
-        assert_eq!(ids(on), ["linear", "github"]);
-    }
-
-    #[test]
-    fn keeps_one_whose_cli_was_signed_out_since_with_no_account() {
-        let out = on_issues(Some(&view(json!({ "on": ["github"] }))));
-        assert_eq!((out.len(), out[0].account.is_none(), out[0].reading), (1, true, false));
-        let reading = on_issues(Some(&view(json!({ "on": ["gitlab"], "gitlabReading": true }))));
-        assert_eq!((reading[0].account.is_none(), reading[0].reading), (true, true));
-    }
-
-    #[test]
-    fn goes_on_showing_github_from_a_server_that_keeps_no_such_list() {
-        let shown = on_issues(Some(&old(json!({ "github": login("github") }))));
-        assert_eq!(shown[0].id, "github");
-        let off = old(json!({ "github": login("github"), "off": ["github"] }));
-        assert!(on_issues(Some(&off)).is_empty());
-    }
-
-    #[test]
-    fn puts_the_page_on_the_pick_or_the_first_there_is() {
-        let on = view(json!({ "linear": login("linear"), "github": login("github"), "on": ["github"] }));
-        let rows = on_issues(Some(&on));
-        assert_eq!(on_page("github", &rows).unwrap().id, "github");
-        assert_eq!(on_page("jira", &rows).unwrap().id, "linear");
-        assert!(on_page("jira", &[]).is_none());
-    }
-
-    #[test]
-    fn names_an_account_by_its_login_or_its_workspace() {
-        let line = |v: Value| account_line(&serde_json::from_value(v).unwrap());
-        assert_eq!(line(login("github")), "maya-k");
-        assert_eq!(line(login("linear")), "Acme, as Maya");
-        assert_eq!(line(json!({ "tracker": "trello", "userName": "Maya" })), "Maya");
-    }
-
-    #[test]
-    fn keeps_a_plugins_pick_until_the_installed_ones_are_read() {
-        let mut prefs = Prefs::default();
-        assert_eq!(read_pick(&prefs, None), "linear");
-        prefs.set("ade.issueTracker", "jira");
-        assert_eq!(read_pick(&prefs, None), "jira");
-        assert_eq!(read_pick(&prefs, Some(&view(json!({})))), "linear");
-        prefs.set("ade.issueTracker", "Not one!");
-        assert_eq!(read_pick(&prefs, None), "linear");
-    }
-
-    fn stored(key: &str, value: &str) -> Prefs {
-        let mut prefs = Prefs::default();
-        prefs.set(key, value);
-        prefs
-    }
-
-    #[test]
-    fn carries_a_stored_pick_or_repository_over_once() {
-        let v = view(json!({ "github": login("github") }));
-        let mut prefs = stored("ade.issueTracker", "github");
-        assert!(carry_github(&mut prefs, &v));
-        assert!(!carry_github(&mut prefs, &v));
-        assert!(carry_github(&mut stored("ade.issueRepo", "acme/website"), &v));
-    }
-
-    #[test]
-    fn leaves_a_new_reader_and_one_who_already_answered_alone() {
-        let v = view(json!({ "github": login("github") }));
-        assert!(!carry_github(&mut Prefs::default(), &v));
-        let off = view(json!({ "github": login("github"), "off": ["github"] }));
-        assert!(!carry_github(&mut stored("ade.issueTracker", "github"), &off));
-    }
-
-    #[test]
-    fn waits_while_gh_is_signed_out() {
-        let mut prefs = stored("ade.issueTracker", "github");
-        assert!(!carry_github(&mut prefs, &view(json!({}))));
-        assert!(carry_github(&mut prefs, &view(json!({ "github": login("github") }))));
-    }
-}
-
-/// `trackerPlugins.test.ts`, "where a field is found".
-#[test]
-fn a_field_puts_another_fields_answer_in_its_address() {
-    let at = |url: &str, given: &[(&str, &str)]| {
-        let field = Field {
-            url: Some(url.into()),
-            ..Field::default()
-        };
-        let given: BTreeMap<_, _> = given.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        field_url(&field, &given)
-    };
-    assert_eq!(
-        at("{site}/keys", &[("site", "acme.example.com/")]).as_deref(),
-        Some("https://acme.example.com/keys")
-    );
-    assert_eq!(
-        at("https://t.co/a?key={key}", &[("key", "a b&c")]).as_deref(),
-        Some("https://t.co/a?key=a%20b%26c")
-    );
-    assert_eq!(at("{site}/keys", &[]), None);
-    assert_eq!(at("javascript:alert(1)", &[]), None);
-}
-
-/// `useIntegrations.test.ts`: what is shown when answers land out of order.
-mod races {
-    use super::*;
-
-    fn answered(linear: bool, plugins: &[&str]) -> View {
-        let plugins: Vec<_> = plugins.iter().map(|id| json!({ "id": id, "name": id })).collect();
-        let linear = if linear { login("linear") } else { Value::Null };
-        view(json!({ "linear": linear, "plugins": plugins }))
-    }
-
-    fn shown(t: &Trackers) -> (bool, Vec<&str>) {
-        let view = t.view.as_ref().unwrap();
-        (
-            view.linear.is_some(),
-            view.plugins.iter().map(|p| p.id.as_str()).collect(),
-        )
-    }
-
-    #[test]
-    fn a_plugin_installed_while_an_older_read_is_out_shows() {
-        let mut t = Trackers::default();
-        let (before, after) = (t.ask(), t.ask());
-        t.land(after, answered(true, &["jira"]));
-        t.land(before, answered(true, &[]));
-        assert_eq!(shown(&t), (true, vec!["jira"]));
-    }
-
-    #[test]
-    fn a_plugin_installed_while_a_tracker_is_being_disconnected_shows() {
-        let mut t = Trackers::default();
-        let first = t.ask();
-        t.land(first, answered(true, &[]));
-        // Disconnect is pressed here, having seen one read.
-        let seen = 1;
-        let moved = t.ask();
-        t.land(moved, answered(true, &["jira"]));
-        // From before the plugin was there, so it is read again.
-        assert!(t.wrote(seen, answered(false, &[])));
-        let again = t.ask();
-        t.land(again, answered(false, &["jira"]));
-        assert_eq!(shown(&t), (false, vec!["jira"]));
-    }
-
-    #[test]
-    fn a_read_asked_before_a_write_puts_nothing_back() {
-        let mut t = Trackers::default();
-        let before = t.ask();
-        assert!(!t.wrote(1, answered(false, &[])));
-        assert!(!t.land(before, answered(true, &[])));
-        assert_eq!(shown(&t), (false, vec![]));
-    }
-}
-
 /// The part against a server that keeps what it is told, pressed as a reader would.
 mod pressed {
     use super::*;
@@ -321,6 +149,8 @@ mod pressed {
         calls: Vec<(String, Value)>,
         /// A command to refuse, and in what words.
         refuses: HashMap<&'static str, &'static str>,
+        /// A command it never answers.
+        silent: Option<&'static str>,
     }
 
     type Held = Arc<Mutex<Server>>;
@@ -338,6 +168,9 @@ mod pressed {
     fn answer(server: &Held, cmd: &str, args: &Value) -> Reply {
         let mut s = server.lock().unwrap();
         s.calls.push((cmd.into(), args.clone()));
+        if s.silent == Some(cmd) {
+            return WAITING;
+        }
         if let Some(why) = s.refuses.get(cmd) {
             return Err(json!(why));
         }
@@ -406,11 +239,11 @@ mod pressed {
             view: base,
             ..Server::default()
         }));
-        let mut app = App::with_parts(&[&TrackerSettings]);
+        let mut app = App::with_parts(&[&IssueData, &TrackerSettings]);
         let held = server.clone();
         app.answer_with(&COMMANDS, move |cmd, args| answer(&held, cmd, args));
         app.stage((900.0, 760.0), page);
-        TrackerSettings.connected(&mut app);
+        IssueData.connected(&mut app);
         let mut rt = ui_base::offscreen(app);
         rt.frame(0.0);
         rt.frame(0.1);
@@ -466,8 +299,8 @@ mod pressed {
     }
 
     fn on(rt: &Runtime<App>) -> Vec<String> {
-        let trackers = rt.state.part::<Trackers>().unwrap();
-        trackers.on_issues().into_iter().map(|r| r.id).collect()
+        let rows = data(&rt.state).trackers().on_issues();
+        rows.into_iter().map(|r| tracker_id(r.id).into()).collect()
     }
 
     #[test]
@@ -635,7 +468,7 @@ mod pressed {
         let at = |cmd: &str| calls.iter().position(|c| c == cmd).unwrap();
         assert!(at("disconnect_tracker") < at("plugin_remove"));
         assert!(on(&rt).is_empty());
-        assert!(rt.state.part::<Trackers>().unwrap().plugin("jira").is_none());
+        assert!(data(&rt.state).plugins().get(tracker_of_id("jira")).is_none());
     }
 
     #[test]
@@ -652,8 +485,8 @@ mod pressed {
                 rt.click_by_role("menuitem", "Update plugin");
                 rt.frame(0.1);
                 assert_eq!(last(&server, "plugin_add"), Some(json!({ "source": "jira@new" })));
-                let trackers = rt.state.part::<Trackers>().unwrap();
-                assert_eq!(trackers.plugin("jira").unwrap().listed.as_deref(), Some("new"));
+                let jira = data(&rt.state).plugins().get(tracker_of_id("jira"));
+                assert_eq!(jira.unwrap().listed.as_deref(), Some("new"));
             }
         }
     }
@@ -673,7 +506,7 @@ mod pressed {
         press(&mut rt, "Connect Linear");
         typed(&mut rt, "half");
         server.lock().unwrap().view["on"] = json!(["github"]);
-        rt.update(|app, _| crate::data::read(app));
+        rt.update(|app, _| ui_issues::read_trackers(app));
         rt.frame(0.1);
         assert_eq!(on(&rt), ["github"]);
         assert_eq!(state(&mut rt.state).given["key"].text, "half");
@@ -709,7 +542,7 @@ mod pressed {
         assert!(has(&rt, "Connect d"));
         assert_eq!(state(&mut rt.state).rows["first/github"].error.as_deref(), Some("No."));
         server.lock().unwrap().view["on"] = json!(["github"]);
-        rt.update(|app, _| crate::data::read(app));
+        rt.update(|app, _| ui_issues::read_trackers(app));
         let state = state(&mut rt.state);
         assert!(state.rows.is_empty() && !state.lists[Spot::First as usize].all);
     }
@@ -741,7 +574,7 @@ mod pressed {
         press(&mut rt, "Tracker: GitHub");
         rt.click_by_role("menuitem", "Add a tracker");
         rt.frame(0.1);
-        assert_eq!(rt.state.nav.page, Page::Settings);
+        assert!(rt.state.nav.settings_open());
     }
 
     #[test]
@@ -756,14 +589,16 @@ mod pressed {
 
     #[test]
     fn escape_shuts_the_dialog_unless_an_answer_is_out() {
-        let (mut rt, _) = open(json!({}), settings);
+        let (mut rt, server) = open(json!({}), settings);
+        server.lock().unwrap().silent = Some("connect_linear");
         press(&mut rt, "Connect Linear");
         rt.update(|app, _| scene::checking(app));
         rt.frame(0.1);
         rt.key(press_of(Key::Escape));
         rt.frame(0.1);
         assert!(state(&mut rt.state).dialog.is_some());
-        rt.update(|app, _| app.part_mut::<Trackers>().busy = false);
+        // Another change lands, and nothing is out any more.
+        rt.update(|app, _| ui_issues::set_tracker_on(app, IssueTracker::Github, false, |_, _, _| {}));
         rt.frame(0.1);
         rt.key(press_of(Key::Escape));
         rt.frame(0.1);
