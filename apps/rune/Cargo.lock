@@ -4809,6 +4809,8 @@ version = "0.1.0"
 dependencies = [
  "log",
  "rune",
+ "rune-kit-core",
+ "ui-base",
 ]
 
 [[package]]
