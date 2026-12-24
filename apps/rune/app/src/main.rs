@@ -13,6 +13,7 @@ static PARTS: &[&dyn Part] = &[
     // First at the keys: Escape shuts Settings before anything under it hears one.
     &part_settings::Settings,
     &ui_issues::IssueData,
+    &ui_pictures::PictureViewer,
     // Ahead of `PrData`: a turn's end is stamped before the read it sets off, or
     // that read looks older than the turn and posts no merge card.
     &part_bot_cards::BotCards,

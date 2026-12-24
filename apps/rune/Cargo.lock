@@ -837,6 +837,7 @@ dependencies = [
  "rune",
  "ui-base",
  "ui-issues",
+ "ui-pictures",
  "ui-prs",
  "ui-term",
  "ui-vault",
@@ -5536,6 +5537,14 @@ version = "0.1.0"
 [[package]]
 name = "ui-pictures"
 version = "0.1.0"
+dependencies = [
+ "base64",
+ "dray",
+ "rune",
+ "tokio",
+ "ui-base",
+ "ui-text",
+]
 
 [[package]]
 name = "ui-prs"
