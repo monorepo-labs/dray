@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use rune::{Key, Tx};
 use ui_base::store::files::{FileBody, FileState};
-use ui_base::{Action, App, FileAsk, Page, Part, View as Tab, fixture, json};
+use ui_base::{Action, App, FileAsk, Page, Part, View as Tab, fixture, json, offscreen};
 
 use super::*;
 
@@ -369,4 +369,25 @@ fn an_arrow_held_with_a_modifier_moves_in_the_tree_and_goes_on() {
     chord.key = Key::Enter;
     assert!(!tree::pressed(&mut app, "working", &chord, &mut Tx::default()));
     assert_eq!(rows(&app).len(), 5);
+}
+
+#[test]
+fn a_list_comes_back_where_it_was() {
+    let (mut app, _) = app();
+    app.nav.view = Tab::Files;
+    app.stage((800.0, 90.0), |app| match app.nav.page {
+        Page::Task => app.draw(Place::View(Tab::Files, "working")).expect("the view"),
+        _ => col(),
+    });
+    let mut window = offscreen(app);
+    let list = tree::tree_key("working");
+    (0..5).for_each(|_| window.frame(0.02));
+    window.update(|_, tx| tx.scroll_to_instant(tree::tree_key("working"), 0.0, 20.0));
+    window.frame(0.02);
+    assert_eq!(window.scroll_offset_f64(&list), Some((0.0, 20.0)));
+    for page in [Page::Issues, Page::Task] {
+        window.update(move |app, _| app.nav.page = page);
+        (0..5).for_each(|_| window.frame(0.02));
+    }
+    assert_eq!(window.scroll_offset_f64(&list), Some((0.0, 20.0)));
 }

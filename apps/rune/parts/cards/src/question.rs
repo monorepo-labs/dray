@@ -6,7 +6,7 @@ use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P, Question, Q
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Look, Size, Variant};
 use ui_base::store::request_of;
-use ui_base::{App, fade, radius, type_};
+use ui_base::{App, Page, View, fade, radius, type_};
 
 use crate::form::{Answer, Form, Spot, Step};
 use crate::permission::{flowed, sideways};
@@ -203,8 +203,10 @@ pub fn draw(app: &App, ask: &AgentEvent, request: &str, questions: &[Question]) 
         card = card.outline(2.0, 8.0, fade(look.c.ring, 0.5));
     }
     // The agent waits on this, so it takes the caret: or what is typed next goes
-    // into a prompt behind it. Once, and never from the chat beside it.
-    if beside(app, ask) || state.focused.contains(request) {
+    // into a prompt behind it. Once, never from the chat beside it, and not while
+    // the chat is kept behind another view, where it would be spent unseen.
+    let unseen = app.nav.page != Page::Task || app.nav.view != View::Chat;
+    if unseen || beside(app, ask) || state.focused.contains(request) {
         return Some(card);
     }
     let (of, first) = (request.to_string(), spot_key(request, at, Form::first(asked)));
