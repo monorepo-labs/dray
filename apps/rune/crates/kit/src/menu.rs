@@ -17,7 +17,12 @@ pub enum At {
     Point(f32, f32),
 }
 
+/// Told which row's submenu is open.
+type OnSub<S> = Rc<dyn Fn(&mut S, Option<String>)>;
+
 /// One line of a menu.
+// Nearly every entry is an item, so a box would save nothing.
+#[allow(clippy::large_enum_variant)]
 pub enum Entry<S: 'static> {
     Item(Item<S>),
     Label(String),
@@ -140,7 +145,7 @@ pub struct Menu<S: 'static> {
     font: TextStyle,
     entries: Vec<Entry<S>>,
     sub: Option<String>,
-    on_sub: Option<Rc<dyn Fn(&mut S, Option<String>)>>,
+    on_sub: Option<OnSub<S>>,
 }
 
 /// A menu's own size. Unset, it is as wide as its rows and as tall as fits.
@@ -255,7 +260,7 @@ struct Rows<'a, S: 'static> {
     look: &'a Look,
     font: TextStyle,
     close: Act<S>,
-    on_sub: Option<Rc<dyn Fn(&mut S, Option<String>)>>,
+    on_sub: Option<OnSub<S>>,
 }
 
 impl<S: 'static> Rows<'_, S> {
