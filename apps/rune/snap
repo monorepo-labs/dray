@@ -3,6 +3,7 @@
 #
 #   ./snap sidebar                 every scene, to out/sidebar/<scene>.png
 #   ./snap sidebar menu            one
+#   ./snap code                    a crate with an examples/snap-<crate>.rs, the same way
 #   ./snap sidebar menu --script clicks.json --at 0.5   any of Rune's own flags
 #
 # DRAY_UI_MODE=light and DRAY_UI_THEME=gruvbox draw another look, into
@@ -12,7 +13,9 @@ cd "$(dirname "$0")"
 [ -n "$1" ] || { echo "usage: ./snap <part> [scene] [rune flags]"; echo "parts:" $(ls parts); exit 1; }
 part=$1
 shift
-cargo build -q -p "part-$part" --example "snap-$part"
+package="part-$part"
+[ -d "parts/$part" ] || package="ui-$part"
+cargo build -q -p "$package" --example "snap-$part"
 target=$(cargo metadata -q --format-version 1 --no-deps | sed 's/.*"target_directory":"\([^"]*\)".*/\1/')
 bin="$target/debug/examples/snap-$part"
 look=$(echo "$DRAY_UI_THEME $DRAY_UI_MODE" | xargs | tr ' ' '-')
