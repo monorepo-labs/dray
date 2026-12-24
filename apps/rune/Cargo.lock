@@ -780,6 +780,7 @@ dependencies = [
  "rune",
  "ui-base",
  "ui-prs",
+ "ui-vault",
 ]
 
 [[package]]
@@ -4784,6 +4785,12 @@ dependencies = [
 [[package]]
 name = "ui-vault"
 version = "0.1.0"
+dependencies = [
+ "log",
+ "rune",
+ "serde_json",
+ "ui-base",
+]
 
 [[package]]
 name = "ui-wire"
