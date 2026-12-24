@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use logs::Log;
 use ui_base::dray_core::events::AgentEventPayload as P;
-use ui_base::{Page, fixture, json};
+use ui_base::{Page, Value, fixture, json};
 
 use super::*;
 
@@ -236,6 +236,10 @@ fn a_runs_talk_is_one_selection_in_its_tab_and_in_the_panel() {
         let mut log = Log::new("working", "claude_code");
         log.agent("a", "Look", "Search the repo").say(Some("a"), "One.\n\nTwo.");
         log.land(&mut app, &["task-a"]);
+        // The window reads the chat it opens on.
+        let mut item = serde_json::to_value(app.store.session("working")).expect("an entry");
+        (item["events"], item["olderBefore"]) = (log.events(), Value::Null);
+        app.answers(&[("get_session_by_id", item), ("mark_session_read", Value::Null)]);
         app
     };
     let mut tab = ran();
@@ -243,7 +247,9 @@ fn a_runs_talk_is_one_selection_in_its_tab_and_in_the_panel() {
     let said = all_of(tab, "Two.", |app| view::draw(app, "working"));
     assert_eq!(said.as_deref(), Some("Search the repo\nOne.\n\nTwo."));
 
+    // A task in a bot's row of tabs has none of its own, so its runs open in place.
     let mut panel = ran();
+    panel.nav.row = Some("bot-chat".into());
     panel.runs.expanded = Some("a".into());
     let said = all_of(panel, "Two.", |app| list::draw(app, "working").expect("a section"));
     assert_eq!(said.as_deref(), Some("Search the repo\nOne.\n\nTwo."));
