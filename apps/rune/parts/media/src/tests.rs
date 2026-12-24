@@ -1,16 +1,17 @@
 //! The viewer and the player, pressed as a reader would.
 
 use rune::{Key, KeyEvent, Mods, Runtime, Tx, col, el};
-use ui_base::{Action, App, MediaItem, Page, Place, fixture, json, snapshot};
+use ui_base::{Action, App, Page, Place, Shown, fixture, json, snapshot};
 
 use crate::pictures::{Cut, Drawn};
 use crate::{Media, State};
+use ui_base::{Part, Picture};
 
 const DEMO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../desktop/demo");
 const CLIP: &str = "video-thumbs/normal.mp4";
 
-fn item(file: &str) -> MediaItem {
-    MediaItem {
+fn item(file: &str) -> Shown {
+    Shown {
         src: format!("{DEMO}/{file}"),
         name: file.into(),
         video: file.ends_with(".mp4"),
@@ -18,7 +19,7 @@ fn item(file: &str) -> MediaItem {
 }
 
 /// Two pictures round a recording.
-fn three() -> Vec<MediaItem> {
+fn three() -> Vec<Shown> {
     vec![
         item("bots-video/homepage.jpg"),
         item(CLIP),
@@ -64,7 +65,7 @@ fn beside(app: &mut App) {
     });
 }
 
-fn show(window: &mut Window, items: Vec<MediaItem>, at: usize) {
+fn show(window: &mut Window, items: Vec<Shown>, at: usize) {
     window.update(|app, tx| app.act(Action::ViewMedia { items, at }, tx));
     wait(window);
 }
@@ -369,7 +370,7 @@ fn a_page_taller_than_rune_draws_is_scaled_to_fit() {
     use base64::Engine;
     let png = base64::prelude::BASE64_STANDARD.encode(tall_png(12_000));
     let mut w = snapshot::window(openers);
-    let page = MediaItem {
+    let page = Shown {
         src: format!("data:image/png;base64,{png}"),
         name: "page.png".into(),
         video: false,
@@ -426,4 +427,97 @@ fn a_seek_back_from_the_end_stays_paused() {
     assert_eq!(plays(&w, &inline()), Some(false));
     let (at, _) = w.state.part::<State>().unwrap().clips.times(&inline());
     assert!((at - 0.5).abs() < 0.05, "{at}");
+}
+
+/// Stands in for whoever keeps the viewer's place, and for the composer.
+struct Host;
+
+#[derive(Default)]
+struct Hosting {
+    count: usize,
+    open: Option<String>,
+}
+
+impl Part for Host {
+    fn id(&self) -> &'static str {
+        "host"
+    }
+
+    fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
+        match action {
+            Action::Viewer(src) => app.part_mut::<Hosting>().open.clone_from(src),
+            Action::FocusComposer => tx.focus("editor", false),
+            _ => return false,
+        }
+        true
+    }
+}
+
+fn hosting(app: &mut App) {
+    setup(app);
+    app.use_parts(&[&Media, &Host]);
+    app.part_mut::<Hosting>().count = 2;
+    app.stage((1200.0, 800.0), |app| {
+        let tile = |key: &'static str, press: fn(&mut App, &mut Tx)| {
+            crate::button(el()).key(key).label(key).size(80.0, 40.0).on_press(press)
+        };
+        let host = app.part::<Hosting>().unwrap();
+        let set: Vec<_> = three().into_iter().take(host.count).collect();
+        let at = host
+            .open
+            .as_ref()
+            .and_then(|open| set.iter().position(|i| i.src == *open));
+        col()
+            .child(crate::button(el()).key("editor").label("editor").size(80.0, 40.0))
+            .child(tile("open", |app, _| {
+                app.part_mut::<Hosting>().open = Some(three()[0].src.clone());
+            }))
+            .child(tile("tray", |app, tx| {
+                let of = |i: &Shown| Picture {
+                    src: i.src.as_str().into(),
+                    name: i.name.clone(),
+                };
+                let pictures = three().iter().filter(|i| !i.video).map(of).collect();
+                app.act(Action::OpenPictures { pictures, at: 1 }, tx);
+            }))
+            .children(at.and_then(|at| app.draw(Place::Viewer(&set, at))))
+    });
+}
+
+fn kept(window: &Window) -> Option<String> {
+    window.state.part::<Hosting>()?.open.clone()
+}
+
+#[test]
+fn whoever_draws_the_viewer_hears_where_it_is() {
+    let mut w = snapshot::window(hosting);
+    click(&mut w, "open");
+    assert_eq!(at(&w), Some(0));
+    press(&mut w, Key::Right);
+    assert_eq!((at(&w), kept(&w)), (Some(1), Some(three()[1].src.clone())));
+    // More of them land behind it.
+    w.update(|app, _| app.part_mut::<Hosting>().count = 3);
+    wait(&mut w);
+    assert_eq!(at(&w), Some(1));
+    press(&mut w, Key::Right);
+    assert_eq!((at(&w), kept(&w)), (Some(2), Some(three()[2].src.clone())));
+    press(&mut w, Key::Escape);
+    assert_eq!((at(&w), kept(&w)), (None, None));
+    assert_eq!(focused(&w).as_deref(), Some("open"));
+    // Its host going takes it down.
+    click(&mut w, "open");
+    assert_eq!(at(&w), Some(0));
+    w.update(|app, _| app.part_mut::<Hosting>().open = None);
+    wait(&mut w);
+    assert_eq!(at(&w), None);
+}
+
+#[test]
+fn closing_a_trays_pictures_focuses_the_composer() {
+    let mut w = snapshot::window(hosting);
+    click(&mut w, "tray");
+    assert_eq!(at(&w), Some(1));
+    press(&mut w, Key::Escape);
+    assert_eq!(at(&w), None);
+    assert_eq!(focused(&w).as_deref(), Some("editor"));
 }

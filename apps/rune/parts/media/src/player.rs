@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use rune::{Color, Cursor, Curve, Easing, El, Player, SurfaceFit, Transition, Tx, col, el, icon, row, text};
 use ui_base::icons::lucide;
 use ui_base::kit::{Layer, focus_ring, headless};
-use ui_base::{Action, App, MediaItem, radius, type_};
+use ui_base::{Action, App, Shown, radius, type_};
 
 use crate::clips;
 use crate::thumb::{PAUSE, PLAY, backing};
@@ -34,13 +34,13 @@ enum Expand {
     /// A recording on its own fills the screen.
     Screen,
     /// One beside others opens the message's viewer on itself, to be looked at with them.
-    Viewer(Vec<MediaItem>, usize),
+    Viewer(Vec<Shown>, usize),
     Leave,
 }
 
 /// The player where a message names `items[at]`. Nothing at all for a path that
 /// holds no video.
-pub fn inline(app: &App, id: &str, items: &[MediaItem], at: usize) -> El {
+pub fn inline(app: &App, id: &str, items: &[Shown], at: usize) -> El {
     let Some(item) = items.get(at) else { return el() };
     let expand = match items.len() {
         0 | 1 => Expand::Screen,
@@ -52,7 +52,7 @@ pub fn inline(app: &App, id: &str, items: &[MediaItem], at: usize) -> El {
 }
 
 /// The player in the viewer, within `room`.
-pub fn viewed(app: &App, key: &str, item: &MediaItem, room: (f32, f32)) -> El {
+pub fn viewed(app: &App, key: &str, item: &Shown, room: (f32, f32)) -> El {
     mounted(key, &item.src, boxed(app, key, &item.name, room, Expand::Screen))
 }
 
@@ -221,7 +221,7 @@ fn press(app: &mut App, tx: &mut Tx, key: &str, expand: &Expand) {
         }
         Expand::Viewer(items, at) => {
             // What turned out not to load is not one of the set.
-            let good = |item: &MediaItem| !viewer::broken(app, item);
+            let good = |item: &Shown| !viewer::broken(app, item);
             let at = items[..*at].iter().filter(|i| good(i)).count();
             let items: Vec<_> = items.iter().filter(|i| good(i)).cloned().collect();
             if items.len() < 2 {

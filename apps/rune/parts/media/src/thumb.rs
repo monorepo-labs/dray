@@ -1,7 +1,7 @@
 //! A picture's or a recording's thumbnail (`Thumb` in `ImageLightbox.tsx`).
 
 use rune::{Color, El, Icon, SurfaceFit, Transition, el, icon};
-use ui_base::{App, MediaItem};
+use ui_base::{App, Shown};
 
 use crate::clips;
 use crate::pictures::{self, Cut, Drawn};
@@ -28,7 +28,7 @@ pub fn clip_key(of: &str, src: &str) -> String {
 }
 
 /// Starts reading what [`thumb`] draws.
-pub fn want(app: &mut App, of: &str, item: &MediaItem) {
+pub fn want(app: &mut App, of: &str, item: &Shown) {
     if item.video {
         clips::mount(app, &clip_key(of, &item.src), &item.src);
     } else {
@@ -38,7 +38,7 @@ pub fn want(app: &mut App, of: &str, item: &MediaItem) {
 
 /// Fills its box, cropped, a pulsing box standing in until it arrives. One that
 /// never will stops pulsing.
-pub fn thumb(app: &App, of: &str, item: &MediaItem, corner: f32) -> El {
+pub fn thumb(app: &App, of: &str, item: &Shown, corner: f32) -> El {
     let size = |e: El| e.w_full().h_full().radius(corner);
     let fill = || size(el()).transition(Transition::none());
     let waiting = || size(pulse()).fill(app.look().c.muted);

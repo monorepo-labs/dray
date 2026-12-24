@@ -2,6 +2,7 @@
 //! (`ImageLightbox.tsx`).
 
 use std::f32::consts::FRAC_PI_2;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use rune::{
     Color, Current, Curve, Easing, El, Icon, Key, KeyEvent, Shadow, Spring, SpringPair, SurfaceFit, Transition, Tx,
@@ -9,7 +10,7 @@ use rune::{
 };
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Layer, Size, Variant, focus_ring, headless, kbd};
-use ui_base::{App, MediaItem, radius, type_};
+use ui_base::{Action, App, Shown, radius, type_};
 
 use crate::pictures::{self, Cut, Drawn};
 use crate::{Spot, State, button, clips, player, pulse, solid, state, thumb};
@@ -29,9 +30,21 @@ const FOOT: f32 = 16.0 + 64.0 + 8.0 + 20.0;
 const SCROLLER: &str = "viewer/strip";
 
 pub struct Viewer {
-    items: Vec<MediaItem>,
+    items: Vec<Shown>,
     at: usize,
     spot: Spot,
+    by: By,
+}
+
+/// Who put the viewer up, and so who hears of it.
+#[derive(Clone, Copy, PartialEq)]
+pub enum By {
+    /// A message. Focus goes back to what was pressed.
+    Message,
+    /// A composer's tray, whose editor takes the caret again.
+    Tray,
+    /// Whoever draws [`ui_base::Place::Viewer`], and keeps the item shown.
+    Place,
 }
 
 impl Viewer {
@@ -43,11 +56,11 @@ impl Viewer {
 
 /// Puts `items` up. Where they are up already the set changes round the item
 /// shown, which a picture that loads late must not move.
-pub fn open(app: &mut App, items: Vec<MediaItem>, at: usize, tx: &mut Tx) {
+pub fn open(app: &mut App, items: Vec<Shown>, at: usize, by: By, tx: &mut Tx) {
     let shown = up(app).map(|v| v.items[v.at].clone());
     let kept = shown.and_then(|shown| items.iter().position(|i| *i == shown));
     if kept.is_none() {
-        close(app, tx);
+        put_down(app);
     }
     if items.is_empty() {
         return;
@@ -62,7 +75,7 @@ pub fn open(app: &mut App, items: Vec<MediaItem>, at: usize, tx: &mut Tx) {
     for item in &items {
         state.pictures.hold(&item.src);
     }
-    if let Some(old) = state.viewer.replace(Viewer { items, at, spot }) {
+    if let Some(old) = state.viewer.replace(Viewer { items, at, spot, by }) {
         for item in &old.items {
             state.pictures.release(&item.src);
         }
@@ -76,7 +89,7 @@ fn up(app: &App) -> Option<&Viewer> {
 }
 
 /// Whether `item` was tried and cannot be shown.
-pub fn broken(app: &App, item: &MediaItem) -> bool {
+pub fn broken(app: &App, item: &Shown) -> bool {
     let State { clips, pictures, .. } = state(app);
     if item.video {
         clips.broken(&item.src)
@@ -85,15 +98,46 @@ pub fn broken(app: &App, item: &MediaItem) -> bool {
     }
 }
 
-fn close(app: &mut App, _: &mut Tx) {
+fn close(app: &mut App, tx: &mut Tx) {
+    match put_down(app) {
+        Some(By::Tray) => app.act(Action::FocusComposer, tx),
+        Some(By::Place) => app.act(Action::Viewer(None), tx),
+        Some(By::Message) | None => {}
+    }
+}
+
+fn put_down(app: &mut App) -> Option<By> {
     let state = app.part_mut::<State>();
-    let Some(viewer) = state.viewer.take() else { return };
+    let viewer = state.viewer.take()?;
     state.clips.drop_clip(&clip_key(&viewer.items[viewer.at]));
     for item in &viewer.items {
         state.clips.drop_clip(&thumb::clip_key("strip", &item.src));
         state.pictures.release(&item.src);
     }
     state.pictures.keep_whole(&[]);
+    Some(viewer.by)
+}
+
+/// The viewer where someone else keeps its set and its place. It is laid over
+/// the window from here, so what this returns takes no room.
+pub fn hosted(items: &[Shown], at: usize) -> El {
+    let mut set = DefaultHasher::new();
+    for item in items {
+        (&item.src, item.video).hash(&mut set);
+    }
+    let items = items.to_vec();
+    // A set that grows mounts a new child, and the viewer stays on its item.
+    let ask = el()
+        .key(format!("set/{:x}", set.finish()))
+        .on_mount(move |app: &mut App, tx: &mut Tx| open(app, items.clone(), at, By::Place, tx));
+    el().key("viewer/host")
+        .absolute(0.0, 0.0)
+        .on_unmount(|app: &mut App, _: &mut Tx| {
+            if state(app).viewer.as_ref().is_some_and(|v| v.by == By::Place) {
+                put_down(app);
+            }
+        })
+        .child(ask)
 }
 
 /// Moves to item `at`, clamped: the caller counts from a row of thumbnails.
@@ -127,8 +171,18 @@ fn show(app: &mut App, at: usize, tx: &mut Tx) {
     centre(app, tx);
 }
 
+/// The reader's own move to item `at`.
+fn pick(app: &mut App, at: usize, tx: &mut Tx) {
+    show(app, at, tx);
+    if let Some(v) = &state(app).viewer
+        && v.by == By::Place
+    {
+        app.act(Action::Viewer(Some(v.items[v.at].src.clone())), tx);
+    }
+}
+
 /// Loads a thumb of the strip, unless it is here.
-fn want(app: &mut App, item: &MediaItem) {
+fn want(app: &mut App, item: &Shown) {
     if !item.video {
         pictures::want(app, Cut::Thumb, &item.src);
     } else if state(app).clips.get(&thumb::clip_key("strip", &item.src)).is_none() {
@@ -162,7 +216,7 @@ fn step(count: usize, at: usize, on: bool) -> usize {
 fn step_by(on: bool) -> impl Fn(&mut App, &mut Tx) + Clone + 'static {
     move |app, tx| {
         if let Some(v) = &state(app).viewer {
-            show(app, step(v.items.len(), v.at, on), tx);
+            pick(app, step(v.items.len(), v.at, on), tx);
         }
     }
 }
@@ -190,7 +244,7 @@ pub fn key(key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
     true
 }
 
-fn clip_key(item: &MediaItem) -> String {
+fn clip_key(item: &Shown) -> String {
     format!("viewer/{}", item.src)
 }
 
@@ -281,7 +335,7 @@ fn quick(t: Transition) -> Transition {
 }
 
 /// The item itself, whole.
-fn shown(app: &App, item: &MediaItem, area: (f32, f32), window: (f32, f32)) -> El {
+fn shown(app: &App, item: &Shown, area: (f32, f32), window: (f32, f32)) -> El {
     if item.video {
         let room = (window.0 * 0.8, window.1 * 0.75);
         let key = clip_key(item);
@@ -328,7 +382,7 @@ fn shown(app: &App, item: &MediaItem, area: (f32, f32), window: (f32, f32)) -> E
 }
 
 /// The strip of thumbnails, and the line under it.
-fn foot_of(app: &App, items: &[MediaItem], at: usize, room: f32) -> El {
+fn foot_of(app: &App, items: &[Shown], at: usize, room: f32) -> El {
     let look = app.look();
     let thumbs = row()
         .gap(STRIDE - THUMB)
@@ -359,7 +413,7 @@ fn foot_of(app: &App, items: &[MediaItem], at: usize, room: f32) -> El {
                         .group_motion(fade, fade)
                         .child(thumb::thumb(app, "strip", item, radius::MD)),
                 )
-                .on_press(move |app: &mut App, tx: &mut Tx| show(app, i, tx));
+                .on_press(move |app: &mut App, tx: &mut Tx| pick(app, i, tx));
             if here {
                 thumb = thumb.current(Current::True).box_shadow(Shadow {
                     x: 0.0,

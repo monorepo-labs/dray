@@ -2,8 +2,8 @@
 //! that lays a message's pictures and recordings over the whole window
 //! (`VideoPlayer.tsx`, `ProofVideo.tsx`, `ImageLightbox.tsx`).
 //!
-//! Others reach it by [`Place::Player`], [`Place::Thumb`] and
-//! [`Action::ViewMedia`].
+//! Others reach it by [`Place::Player`], [`Place::Thumb`], [`Place::Viewer`],
+//! [`Action::ViewMedia`] and [`Action::OpenPictures`].
 
 mod clips;
 mod pictures;
@@ -14,7 +14,8 @@ mod thumb;
 mod viewer;
 
 use rune::{El, KeyEvent, LoopSpec, Transition, Tx, Waker, el};
-use ui_base::{Action, App, MediaItem, Page, Part, Place};
+use ui_base::{Action, App, Page, Part, Picture, Place, Shown};
+use viewer::By;
 
 pub struct Media;
 
@@ -40,6 +41,7 @@ impl Part for Media {
         match place {
             Place::Player(id, items, at) => Some(player::inline(app, id, items, at)),
             Place::Thumb(item) => Some(tile(app, item)),
+            Place::Viewer(items, at) => Some(viewer::hosted(items, at)),
             Place::Overlay => {
                 app.float(|layer| {
                     viewer::draw(app, layer);
@@ -56,16 +58,24 @@ impl Part for Media {
     }
 
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
-        let Action::ViewMedia { items, at } = action else {
-            return false;
-        };
-        viewer::open(app, items.clone(), *at, tx);
+        match action {
+            Action::ViewMedia { items, at } => viewer::open(app, items.clone(), *at, By::Message, tx),
+            Action::OpenPictures { pictures, at } => {
+                let shown = |p: &Picture| Shown {
+                    src: p.src.to_string(),
+                    name: p.name.clone(),
+                    video: false,
+                };
+                viewer::open(app, pictures.iter().map(shown).collect(), *at, By::Tray, tx);
+            }
+            _ => return false,
+        }
         true
     }
 }
 
 /// A thumbnail in a message, which loads as it comes on screen.
-fn tile(app: &App, item: &MediaItem) -> El {
+fn tile(app: &App, item: &Shown) -> El {
     let (wanted, gone) = (item.clone(), thumb::clip_key("thumb", &item.src));
     el().key(gone.clone())
         .w_full()

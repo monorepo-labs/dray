@@ -1,12 +1,12 @@
 //! `./snap media`
 
 use rune::{El, col, el, row};
-use ui_base::{Action, App, MediaItem, Place, fixture, json, snapshot};
+use ui_base::{Action, App, Place, Shown, fixture, json, snapshot};
 
 const DEMO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../desktop/demo");
 
-fn item(file: &str) -> MediaItem {
-    MediaItem {
+fn item(file: &str) -> Shown {
+    Shown {
         src: format!("{DEMO}/{file}"),
         name: file.rsplit('/').next().unwrap_or(file).into(),
         video: file.ends_with(".mp4"),
@@ -23,7 +23,7 @@ const LATE: &str = "video-thumbs/late-start.mp4";
 const VP9: &str = "bots-video/changelog.mp4";
 
 /// `count` pictures, the third a recording.
-fn some(count: usize) -> Vec<MediaItem> {
+fn some(count: usize) -> Vec<Shown> {
     (0..count)
         .map(|i| item(if i == 2 { VP9 } else { PICTURES[i % 3] }))
         .collect()
@@ -42,7 +42,7 @@ fn setup(app: &mut App) {
 }
 
 /// The viewer over an empty window.
-fn viewer(app: &mut App, items: Vec<MediaItem>, at: usize) {
+fn viewer(app: &mut App, items: Vec<Shown>, at: usize) {
     setup(app);
     app.stage((1200.0, 800.0), |_| el());
     app.act(Action::ViewMedia { items, at }, &mut rune::Tx::default());
