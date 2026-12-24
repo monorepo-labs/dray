@@ -370,7 +370,6 @@ Bot rows, the project filter, the space switcher, the 56px rail, swiping through
 - `store-index`: `Action::Tick`, the filter's sound, plays nothing. `app.jumps`, the digits shown while the jump chord is held, is never filled.
 - `machines`: fill `store.offline`, and give a server's name where labels show its id.
 - `faces`: `dots.rs` is a stand-in for `DotTrack`.
-- `notices`: a change of space also dismisses the notices outside it (`App.tsx`'s `changeSpace`), and only `notices` knows them. Its #2548 adds `Action::SpaceChanged` for this: once in, `filter::change_space` sends it.
 - Once `shell`'s #2544 is in, the rail reads its width off `app.panes.sidebar`.
 - Anything that opens a task from outside the sidebar sends `Action::Follow` first, so the filter and space come along.
 - A card that sits on the rail draws at `Place::RailFoot`.
@@ -488,7 +487,9 @@ Files: `components/composer/AttachProjectDialog.tsx` `components/composer/Branch
 
 `parts/notices` · needs `kit-controls` `prs` · [cases](port/notices.md) · 1,051 lines
 
-The notice stack **(one at a time today)**, PR-ready cards, sounds, Boat warnings.
+The notice stack, when a desktop banner goes up and what its click opens, PR-ready cards, sounds, settling with its worktree offer, Boat warnings (off, as in React). **Done.** `desktop` posts the banners.
+
+Other jobs ask through `Action`: `Raise`, `Retire`, `Play`, `Banner` and `Settle`. A change of `ade.space` is noticed on its own. Until `composer` has an error line, `Action::Notice` is a red card here.
 
 From `new-task`: "Saved as draft" wants its sound, and a click that opens the draft.
 

@@ -14,6 +14,7 @@ pub mod holiday;
 mod keys;
 mod listener;
 mod new_task;
+mod notice;
 mod part;
 mod prefs;
 mod presence;
@@ -34,6 +35,7 @@ pub use chromium::{Chromium, Engine};
 pub use keys::{SHORTCUTS, Shortcut, chord, keycaps, label, pressed};
 pub use listener::{Heard, Listener};
 pub use new_task::NewTaskBrowser;
+pub use notice::{Notice, NoticeKind, Sound};
 pub use part::{
     Action, Cover, FileAsk, Landmark, ModelPick, More, Page, PanelTab, Part, Picture, Place, PullBody, Shown, TabFacts,
     TermAct, Tray, Typing, View, Work,

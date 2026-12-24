@@ -149,7 +149,8 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         reduced_motion: cx.system_reduced_motion(),
         software: draws_in_software(cx),
         scale: cx.env().scale,
-        focused: cx.window_focused(),
+        // As `App::window_focus` was last told: Rune's own says no until the first focus.
+        focused: app.window.get().focused,
     });
     ui_faces::reduce_motion(cx.is_reduced_motion());
     // A focused field that goes takes its focus with it, as in a browser. Rune

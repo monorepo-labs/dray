@@ -11,7 +11,7 @@ use ui_store::{Read, TermTab};
 use ui_turns::{Event, Item, Run, Transcript};
 use ui_wire::Reply;
 
-use crate::{App, RowTab, TabAsk};
+use crate::{App, Notice, NoticeKind, RowTab, Sound, TabAsk};
 
 /// What the main column shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -262,6 +262,7 @@ pub enum Action {
     },
     /// A tab's id, and after a slash what to open it on: `spaces/new`.
     OpenSettings(&'static str),
+    /// Something the reader asked for failed, in a sentence.
     Notice(String),
     /// What the titlebar row asks of a tab: a session, the tab's key, and what.
     Tab(String, String, TabAsk),
@@ -270,6 +271,23 @@ pub enum Action {
     TurnTab(String, View, Option<usize>),
     /// A split pane's own cross, by its session and the key of the tab it shows.
     ClosePane(String, String),
+    /// Put a card on the notice stack.
+    Raise(Notice),
+    /// Take a card off it: what it was about, and its kind, or every kind.
+    Retire(String, Option<NoticeKind>),
+    Play(Sound),
+    /// A desktop banner that opens `session` when clicked.
+    Banner {
+        session: String,
+        kind: NoticeKind,
+        title: String,
+        body: String,
+    },
+    /// Settle a task as the reader does: the write, then its sound and the
+    /// offer to delete its worktree.
+    Settle(String),
+    /// Show the sidebar's drafts.
+    OpenDrafts,
     /// Looks for a newer Dray. One the reader asked for says what it found.
     CheckUpdates {
         by_hand: bool,
