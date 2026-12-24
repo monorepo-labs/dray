@@ -675,7 +675,7 @@ Files: `components/settings/TranscriptionSettings.tsx`
 
 `parts/accounts` · needs `settings-rows` `signin` · [cases](port/accounts.md) · 1,433 lines
 
-Settings' Agents tab.
+Settings' Agents tab. **Done.** It answers three more places: `SettingsLead` and `SettingsActions` go round the tab's title (`settings`), `ServerAgents` is the last step of installing Dray (`add-server`). Stand-ins until their jobs land: `src/rows.rs` (`settings-rows`), `src/method.rs` (`signin`), `src/marks.rs` (`icons`), `src/picks.rs` (`pickers`), `src/machines.rs` (`machines`), which leaves the server picker empty.
 
 Files: `components/settings/AccountsSettings.tsx` `components/settings/AcpAgents.tsx` `components/settings/AddAgentMenu.tsx` `components/settings/BotAutoMerge.tsx`
 

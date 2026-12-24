@@ -2110,8 +2110,13 @@ dependencies = [
 name = "part-accounts"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "dray",
+ "log",
  "rune",
+ "serde",
  "serde_json",
+ "tokio",
  "ui-base",
 ]
 
