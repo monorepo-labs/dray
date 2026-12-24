@@ -26,6 +26,7 @@ pub enum Entry<S: 'static> {
 
 pub struct Item<S: 'static> {
     label: String,
+    detail: Option<String>,
     icon: Option<&'static Icon>,
     hint: Option<String>,
     checked: Option<bool>,
@@ -40,6 +41,7 @@ impl<S: 'static> Item<S> {
     pub fn new(label: impl Into<String>) -> Item<S> {
         Item {
             label: label.into(),
+            detail: None,
             icon: None,
             hint: None,
             checked: None,
@@ -53,6 +55,12 @@ impl<S: 'static> Item<S> {
 
     pub fn icon(mut self, icon: &'static Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// What picking it does, on lines of its own under the label.
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
         self
     }
 
@@ -107,6 +115,7 @@ impl<S: 'static> From<Item<S>> for Entry<S> {
 pub struct Menu<S: 'static> {
     key: String,
     at: At,
+    align: rune::Align,
     width: Option<f32>,
     font: TextStyle,
     entries: Vec<Entry<S>>,
@@ -124,6 +133,7 @@ impl<S: 'static> Menu<S> {
         Menu {
             key: key.into(),
             at,
+            align: rune::Align::Start,
             width: None,
             font: TEXT,
             entries,
@@ -134,6 +144,12 @@ impl<S: 'static> Menu<S> {
 
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
+        self
+    }
+
+    /// Lines its far edge up with the trigger's, for one at the end of a row.
+    pub fn align_end(mut self) -> Self {
+        self.align = rune::Align::End;
         self
     }
 
@@ -173,7 +189,7 @@ impl<S: 'static> Menu<S> {
         let surface = match self.at {
             At::Key(anchor, side) => surface
                 .focus_return(&anchor)
-                .anchored_fit(anchor, side, rune::Align::Start, 4.0),
+                .anchored_fit(anchor, side, self.align, 4.0),
             At::Point(x, y) => surface.anchored_rect_fit([x, y, 0.0, 0.0], Side::Bottom, rune::Align::Start, 0.0),
         };
         layer.push(surface.children(sub));
@@ -195,6 +211,11 @@ impl<S: 'static> Rows<'_, S> {
             .key(key)
             .role("menu")
             .focus_group()
+            // Under `web_focus` an opening menu holds the focus itself, and only
+            // something focusable hears the arrows.
+            .focusable(true)
+            .tab_index(-1)
+            .no_focus_ring()
             .min_w(width.unwrap_or(128.0))
             .padding(4.0);
         if let Some(width) = width {
@@ -246,13 +267,10 @@ impl<S: 'static> Rows<'_, S> {
             true => fade(c.destructive, if self.look.dark { 0.2 } else { 0.1 }),
             false => self.look.var("--accent"),
         };
+        let rest = if open { lit } else { Color::TRANSPARENT };
         let mut e = row()
-            .px(6.0)
-            .py(4.0)
             .gap(6.0)
             .items_center()
-            .radius(radius::MD)
-            .fill(if open { lit } else { Color::TRANSPARENT })
             .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
             .child(text(item.label.clone()).font(self.font).color(ink).truncate())
             .child(crate::grow());
@@ -260,11 +278,21 @@ impl<S: 'static> Rows<'_, S> {
             e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
         }
         if item.checked == Some(true) {
-            e = e.child(icon(&lucide::CHECK, 16.0).color(ink));
+            let size = if item.detail.is_some() { 14.0 } else { 16.0 };
+            e = e.child(icon(&lucide::CHECK, size).color(ink));
         }
         if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
         }
+        if let Some(detail) = item.detail {
+            let detail = text(detail)
+                .font(type_::UI)
+                .color(c.muted_foreground)
+                .group_color(self.look.var("--accent-foreground"))
+                .wrap();
+            e = col().hover_group().child(e).child(detail);
+        }
+        let e = e.px(6.0).py(4.0).radius(radius::MD).fill(rest);
         let mut wired = headless::MenuItem::new(&key, item.label.clone())
             .disabled(item.disabled)
             .visual(e);
@@ -312,5 +340,36 @@ impl<S: 'static> Rows<'_, S> {
                 act(s, tx);
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Cx, Env, Runtime};
+    use ui_theme::{Palette, Theme};
+
+    use super::*;
+
+    fn view(_: &(), cx: &mut Cx<()>) -> El {
+        cx.web_focus();
+        let look = Theme::new(Palette::Default, true, false);
+        let items = ["One", "Two"].map(|l| Item::new(l).on_select(|_: &mut (), _| {}).into());
+        let mut layer = Layer::default();
+        Menu::new("menu", At::Point(10.0, 10.0), items.into()).build(&look, &mut layer, |_, _| {});
+        col().w_full().h_full().children(layer)
+    }
+
+    #[test]
+    fn arrows_walk_a_menu_opened_with_the_pointer() {
+        let mut rt = Runtime::new((), view, (300.0, 200.0), Env::new(true, 1.0));
+        let focused = |rt: &Runtime<()>| rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).as_deref(), Some("menu"));
+        rt.key(Key::Down.into());
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).as_deref(), Some("menu/0"));
+        rt.key(Key::Down.into());
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).as_deref(), Some("menu/1"));
     }
 }

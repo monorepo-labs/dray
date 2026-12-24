@@ -22,6 +22,7 @@ mod resync;
 mod seen;
 mod send;
 pub mod servers;
+pub mod terminals;
 pub mod time;
 
 use std::collections::{HashMap, HashSet};
@@ -40,8 +41,10 @@ pub use picks::{ComposerPrefs, Control, Controls, Pick};
 pub use provisional::is_provisional;
 pub use seen::Looking;
 pub use send::images_of;
+pub use servers::LOCAL;
+pub use terminals::{TermTab, Terminals};
 
-use servers::{LOCAL, Servers, server_of};
+use servers::{Servers, server_of};
 use ui_turns::queue::Queued;
 
 /// Turns a transcript opens with. React's `FIRST_MOUNT`.
@@ -97,6 +100,8 @@ pub struct Store {
     pub space: Option<String>,
     /// The reader's last action that failed, said over the composer.
     pub error: Option<String>,
+    /// Each row's terminal tabs.
+    pub terminals: Terminals,
     /// Moves with anything the sidebar draws.
     pub list_version: u64,
     /// Which machine each session is on.
@@ -155,6 +160,11 @@ impl Store {
             .iter()
             .chain(self.settled.iter().flatten())
             .find(|i| i.session_id == id)
+    }
+
+    /// The server a session runs on.
+    pub fn server_of(&self, id: &str) -> &str {
+        self.servers.of(id)
     }
 
     /// Live status first: the entry's own is as old as the last list read, and

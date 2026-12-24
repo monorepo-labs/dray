@@ -13,7 +13,7 @@ use crate::servers::ServerId;
 /// A server's answer, a failure as its sentence.
 pub type Reply = Result<Value, String>;
 
-type Land = Box<dyn FnOnce(&mut Store, Reply) + Send>;
+pub(crate) type Land = Box<dyn FnOnce(&mut Store, Reply) + Send>;
 type Tick = Box<dyn FnOnce(&mut Store) + Send>;
 
 /// One thing for the app to do.
@@ -93,13 +93,25 @@ pub struct Prompt {
     pub draft: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct GiveBack {
     pub prompt: Prompt,
     /// The composer it goes to: a session's, or the new task's.
     pub to: Option<String>,
     /// Under what is there already. Otherwise only an empty composer takes it.
     pub append: bool,
+}
+
+/// By what was sent, an attachment being the file it came from.
+impl PartialEq for Prompt {
+    fn eq(&self, other: &Prompt) -> bool {
+        fn parts(p: &Prompt) -> impl PartialEq + '_ {
+            let files: Vec<&str> = p.attachments.iter().map(|a| a.path.as_str()).collect();
+            let start = (&p.branch, p.use_worktree, &p.base_ref, &p.draft);
+            (&p.session, &p.text, files, &p.reply_to, start)
+        }
+        parts(self) == parts(other)
+    }
 }
 
 impl Store {

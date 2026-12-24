@@ -54,7 +54,7 @@ pub fn event_json(session: &str, id: &str, seq: u64, payload: Value) -> Value {
 pub struct Asked {
     pub cmd: &'static str,
     pub args: Value,
-    land: Box<dyn FnOnce(&mut crate::Store, crate::effect::Reply) + Send>,
+    land: crate::effect::Land,
 }
 
 #[cfg(test)]
