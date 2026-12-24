@@ -537,7 +537,13 @@ Files: `components/composer/AcpSignInNotice.tsx` `components/composer/AgentMissi
 
 `parts/tabs` · needs `kit-controls` `icons` · [cases](port/tabs.md) · 1,972 lines
 
-The titlebar row: a task's views, subagent and bot-task tabs, breadcrumbs, ⌘W.
+The titlebar row: a task's views, subagent and bot-task tabs, breadcrumbs, ⌘W. **Done**, bar what others bring:
+
+- `browser` answers `Part::tabs` and `Part::tab` ([tab.rs](crates/base/src/tab.rs)) with its pages. Order, closing, ⌘⇧T, renames, drags and menus are already here, and files, terminals and subagents are read off `store.files`, `store.terminals` and `app.runs`. `splits` adds group tabs.
+- A bot row's Files or Diff tab draws `View::Files` or `View::Changes` on the key `pick:<tab>:<session>`, and answers `Place::PickHead` for the head of its list. `files` draws it; `changes` has to.
+- `shell` rounds the sheet by `app.sheet_corner()` and answers `Place::Branch`.
+- It keeps `nav.row` for `right-panel`, which hides the panel for a wide view (`lib/sidebarAuto.ts`).
+- The machines + ▸ Terminal lists are `app.cloud`'s.
 
 Files: `components/layout/ViewTabs.tsx` `lib/taskTabs.ts` `lib/tabOrder.ts`
 
@@ -840,7 +846,7 @@ Files: `components/settings/ShortcutsSettings.tsx` `components/settings/SpacesSe
 
 `parts/settings-extras` · needs `settings-rows` `markdown` · [cases](port/settings.md) · 721 lines
 
-Import, Changelog, Island, Labs and Breaks. Island, Labs and Breaks live inside `SettingsPage.tsx`.
+Import, Changelog, Island, Labs and Breaks. Island, Labs and Breaks live inside `SettingsPage.tsx`. **Built.** Left, each waiting on another job: agent logos (`icons`), and other machines in Import, which lists whatever `machines` gives `app.cloud`. The Shortcut row shows the island's saved key once `island_prefs` answers `island.key`.
 
 The Breaks tab draws from `ui_breaks`: `CARDS`, `tile`, `BreakSettings`, `INTERVALS`. Preview is `ui_breaks::set_due(app, true)`.
 

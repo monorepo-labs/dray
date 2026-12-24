@@ -485,7 +485,7 @@ impl Button {
             return e.disabled(true).inert();
         }
         if self.disabled {
-            return e.disabled(true).inert().opacity(0.5);
+            return e.disabled(true).inert().layer_opacity(0.5);
         }
         e.cursor(Cursor::Pointer).hover_motion(TRANSITION, TRANSITION)
     }
