@@ -46,8 +46,9 @@ static PARTS: &[&dyn Part] = &[
     &part_attachments::Attachments,
     &part_pickers::Pickers,
     &part_bot_tasks::BotTasks,
-    &part_composer_notices::ComposerNotices,
+    // Subtasks stand over a notice, which is the composer's own.
     &part_bot_waiting::BotWaiting,
+    &part_composer_notices::ComposerNotices,
     &part_handoff::Handoff,
     &part_right_panel::RightPanel,
     &part_bot_panel::BotPanel,
