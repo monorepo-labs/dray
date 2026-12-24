@@ -372,6 +372,7 @@ impl<S: 'static> Menu<S> {
             path: None,
             parent: None,
         };
+        let first = first_item(&self.entries).map(|i| format!("{}/{i}", self.key));
         let surface = rows.surface(&level, self.entries, size, self.sub.as_deref(), &SHADOW_MD);
 
         let blurred = close.clone();
@@ -386,13 +387,21 @@ impl<S: 'static> Menu<S> {
             );
             // One modal around the menu and its submenus, or a press in one counts
             // as outside and closes them all.
-            surface.modal_tx(true, move |s: &mut S, tx: &mut Tx| close(s, tx))
+            // `web_focus` puts the focus on the menu itself, however it was opened.
+            surface
+                .on_mount(
+                    move |_: &mut S, tx: &mut Tx| match first.clone().filter(|_| tx.focus_visible()) {
+                        Some(first) => tx.focus(first, true),
+                        None => tx.live_only(),
+                    },
+                )
+                .modal_tx(true, move |s: &mut S, tx: &mut Tx| close(s, tx))
         } else {
             let trigger = match &self.at {
                 At::Key(anchor, _) => anchor.clone(),
                 At::Point(..) => String::new(),
             };
-            passing(surface, &self.key, trigger, close)
+            passing(surface, &self.key, first, trigger, close)
         };
         let returns = self.returns;
         layer.push(match self.at {
@@ -440,12 +449,15 @@ pub fn menus_close_on_blur<S: 'static>(root: El, also: impl Fn(&mut S, bool, &mu
 }
 
 /// A frame keyed `key` over a window that still answers: it takes focus as it
-/// comes up, and closes on Escape or on a press outside it, which lands on what
+/// comes up, or gives it to `first` where the keyboard opened it, and closes on Escape or on a press outside it, which lands on what
 /// it hit. The trigger closes it itself.
-pub(crate) fn passing<S: 'static>(surface: El, key: &str, trigger: String, close: Act<S>) -> El {
+pub(crate) fn passing<S: 'static>(surface: El, key: &str, first: Option<String>, trigger: String, close: Act<S>) -> El {
     let (own, inside, escape) = (key.to_owned(), key.to_owned(), close.clone());
     surface
-        .on_mount(move |_: &mut S, tx: &mut Tx| tx.focus(own.clone(), tx.focus_visible()))
+        .on_mount(move |_: &mut S, tx: &mut Tx| {
+            let ring = tx.focus_visible();
+            tx.focus(first.clone().filter(|_| ring).unwrap_or_else(|| own.clone()), ring);
+        })
         .on_escape(move |s: &mut S, tx: &mut Tx| escape(s, tx))
         .on_any_press(move |s: &mut S, _, _, tx: &mut Tx| {
             if tx.is_hovered(&inside) || tx.is_hovered(&trigger) {

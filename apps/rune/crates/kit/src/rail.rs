@@ -43,7 +43,7 @@ pub fn rail_pop<S: 'static>(layer: &mut Layer, trigger: &str, card: El, close: i
             left(s, tx);
         })
         .child(card);
-    layer.push(passing(pop, &key, trigger.to_owned(), close));
+    layer.push(passing(pop, &key, None, trigger.to_owned(), close));
 }
 
 #[cfg(test)]
