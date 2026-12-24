@@ -67,7 +67,15 @@ Shared crates first. A screen that needs one can start beside it against a stand
 
 `crates/theme` · needs nothing · [cases](port/theme.md) · 2,480 lines
 
-Palettes, light and dark, type, radii, spacing. **Mostly done.** Left: the system's mode followed live, zoom, glass on a Mac (`rune` has the window effect; nothing calls it), the crossfade when the theme changes.
+Palettes, light and dark, type, radii, shadows, glass, zoom. **Done**, bar a look at glass on a real Mac.
+
+- `Theme` reads every token out of `App.css`; `element`, `bubble` and `branded_bubble` read what it sets on an element of its own.
+- `App::pick_palette`, `App::pick_mode` and `App::zoom` (`crates/base/src/appearance.rs`) hold the choice. `swatches` is the picker, for `settings` to mount.
+- `motion` has the shimmer and the other animations, `Theme::scroll_bar` and `scroll_bar_overlay` the two scroll bars.
+- On glass, lay `Theme::frame_scrim` on the frame's own pieces and never under a sheet. `shell` does not yet.
+- Nothing crossfades when the theme changes: React swaps the page in one paint.
+- Left, on a Mac's glass: tooltips, the composer card and toasts have no blur behind their see-through fill, so they need an opaque one or a material; the sidebar's rails mix their ink from `Theme::backdrop`, which is see-through there (use `c.background`); `window.rs` pins the window's appearance where React pins the whole app's (`AppHandle::set_color_scheme`).
+- Left everywhere: the system going light or dark fades where React swaps at once; `Theme::element` and `branded_bubble` run the whole cascade on every call, so keep their answer rather than ask once a row; `motion::shimmer` replaces any shimmer of a part's own; the swatches' focus keys are bare palette names.
 
 Files: `App.css` `hooks/useGlass.ts` `hooks/useTheme.ts` `lib/theme.ts` `lib/zoom.ts`
 
@@ -99,9 +107,17 @@ Files: `components/ui/alert-dialog.tsx` `components/ui/alert.tsx` `components/ui
 
 ### kit-lists
 
-`crates/kit` (`menu` `list`, new `picker` `reorder` `confetti`) · needs `theme` `icons` · [cases](port/kit.md) · 1,713 lines
+`crates/kit` (`menu` `list` `picker` `reorder` `search` `pick` `chip` `rail` `confetti` `bullets` `typing`) · needs `theme` `icons` · [cases](port/kit.md) · 1,713 lines
 
-Menus **(done)**, the searchable picker list every composer menu and picker is built on, drag to reorder, page search, the settle confetti.
+Menus, the picker list every composer menu and picker is built on, drag to reorder, page search, the settle confetti. **Done**: `./snap kit`.
+
+- A button that opens a menu goes through `menu_trigger`, or `opens_menu` on a task chip. Both open on the way down, as Radix does.
+- `Picker` never takes focus: the field above it keeps the caret and moves the pick with `step`.
+- `Drags` holds one drag per list. A row that also does something on click gives it to `Drags::clicks`, which a drag swallows.
+- `rail_pop` is for a card at the rail's foot, `Place::SidebarFoot`.
+- `burst_confetti` takes the button's rect. The window draws the paper, and closes menus when it loses focus.
+
+Left, for their callers: `composer` sends `note_typing` when `Typing` says to and calls `continue_list`; whoever settles a task calls `burst_confetti`.
 
 Files: `components/ui/context-menu.tsx` `components/ui/dropdown-menu.tsx` `components/composer/PickerMenu.tsx` `components/ListGroup.tsx` `components/PageSearch.tsx` `components/PickTarget.tsx` `components/RailPop.tsx` `components/TaskChip.tsx` `hooks/useDebouncedSearch.ts` `hooks/useDragReorder.ts` `lib/list.ts` `lib/typing.ts` `lib/confetti.ts`
 
@@ -263,6 +279,8 @@ Files: `lib/boat.ts` `lib/byoBoat.ts` `lib/cloud.ts` `lib/cloudAccount.ts` `lib/
 
 The Open in button and the list of apps behind it. The app detection is Rust in `src-tauri`, app-only.
 
+**Done.** `open_in_button(app, id, path, &DIR_OPENER, line)` draws it, with `FILE_OPENER` and `TERMINAL_OPENER` beside it; `open_file` is what a file link calls. Detection and launching are `dray_core::apps`, run in this process on a thread of the crate's own. In a snapshot, `app.answers` answers `list_open_apps` and `open_in_app` instead. `app_icon` is `AppIcon.tsx`, here until `icons` takes it.
+
 Files: `components/OpenInButton.tsx` `hooks/useOpenApps.ts` `lib/openWith.ts`
 
 ### term
@@ -285,7 +303,9 @@ Files: `lib/chromium.ts`
 
 `parts/desktop` · needs `base` `wire` · [cases](port/desktop.md) · 207 lines
 
-What only the OS does: the native menu, single instance, deep links, dock badge, banners, idle, the server process and `launchd`. The notes list all 111 app-only commands with their owners.
+What only the OS does: the native menu, single instance, deep links, dock badge, banners, idle, window place, quitting, telling the server which chat is on screen. **Works.** The notes list all 111 app-only commands with their owners. It hears the window through `Part::window` and answers its commands through `Part::answer`; copy that for yours.
+
+It never starts the server or loads it in `launchd`: this app attaches to one. It only stops it, for *Quit and stop sessions*. Left, each waiting on another job: `set_present` to other machines (the wire holds one server), and the server's calls back into the app (`show_session`, `app_selection`), which need the wire to say it is a host.
 
 Files: `hooks/useDockBadge.ts` `lib/attention.ts` `lib/presence.ts`
 
@@ -387,19 +407,21 @@ Files: `components/composer/BotMentionMenu.tsx` `components/composer/FileMention
 
 ### new-task
 
-`parts/new-task` · needs `composer` `pickers` · [cases](port/new-task.md) · 1,101 lines
+`parts/new-task` · needs `composer` `pickers` · [cases](port/new-task.md) · 1,054 lines
 
 The page a task starts on, its project, branch, worktree and machine pickers, prewarming.
 
-Files: `components/composer/ProjectSelector.tsx` `components/composer/BranchSelector.tsx` `components/composer/WorktreeBranchSelector.tsx` `components/composer/WorktreeToggle.tsx` `components/composer/MachineSelector.tsx` `lib/prewarm.ts` `lib/worktree.ts` `lib/worktreeBranches.ts` `lib/scratch.ts`
+Files: `components/composer/ProjectSelector.tsx` `components/composer/BranchSelector.tsx` `components/composer/WorktreeBranchSelector.tsx` `components/composer/WorktreeToggle.tsx` `components/composer/MachineSelector.tsx` `lib/prewarm.ts` `lib/worktreeBranches.ts` `lib/scratch.ts`
 
 ### attach-project
 
-`parts/attach-project` · needs `kit-controls` · [cases](port/new-task.md) · 627 lines
+`parts/attach-project` · needs `kit-controls` · [cases](port/new-task.md) · 674 lines
 
-Attaching or cloning a project, switching branch, removing a worktree.
+Attaching or cloning a project, switching branch, removing a worktree. **Done.** Another part asks through an `Action`: `AttachProject(server)`, `AskSwitch { branch, dirty, over }`, `DeleteWorktree { session, ask, quiet }`. The answers come back as `PickProject(path)` and `SwitchBranch { branch, stash }`, which `new-task` takes. The popover is up while `app.menu("branch-switch")` is. Costs and the failure's words are `ui_store::worktree`. Left, each waiting on another job: servers in the attach dialog (`machines` fills `servers::Remotes`), the terminal button beside `gh`'s command (`open-with`), and the failure's own card (`notices`).
 
-Files: `components/composer/AttachProjectDialog.tsx` `components/composer/BranchSwitchDialog.tsx` `components/WorktreeDialog.tsx`
+Also left: the popover closes as a button is pressed, where React keeps it up and the branch picker held until `checkout_branch` answers, so `new-task` holds the picker for the checkout itself. A clone's progress and errors are matched on the repo alone, so `machines` must add the server. A disabled field only fades, where React fills it too.
+
+Files: `components/composer/AttachProjectDialog.tsx` `components/composer/BranchSwitchDialog.tsx` `components/WorktreeDialog.tsx` `lib/worktree.ts`
 
 ### notices
 
@@ -429,7 +451,7 @@ Files: `components/layout/ViewTabs.tsx` `lib/taskTabs.ts` `lib/tabOrder.ts`
 
 `parts/media` · needs `pictures` · [cases](port/media.md) · 498 lines
 
-The full-screen picture viewer and the video player. Rune plays video with the system's decoder; check VP9 and MP4 on Linux first.
+The full-screen picture viewer and the video player. **Done.** Others reach it by `Place::Player`, `Place::Thumb` and `Action::ViewMedia`; a message's pictures and recordings go in one list. A composer's tray sends `Action::OpenPictures`, and a list that keeps its own place draws `Place::Viewer` and takes `Action::Viewer`. H.264 and VP9 both play on Linux, through GStreamer. Left: pictures over http, and loading moved to `pictures` once that is in (`src/pictures.rs` stands in for it).
 
 Files: `components/chat/ImageLightbox.tsx` `components/chat/ProofVideo.tsx` `components/chat/VideoPlayer.tsx`
 
@@ -449,13 +471,15 @@ Files: `components/chat/SecretRequest.tsx` `components/chat/SecretPicker.tsx` `c
 
 The panel's frame and tabs, the plan, attachments, More.
 
+From `pr-panel`: a task's pull requests are `ui_prs::prs(app, TASK_VIEW)`, right before the tab is opened. The tab's glyph and number (`prFace`) come from `ui_prs::pr_for`.
+
 Files: `components/RightPanel.tsx` `components/MorePanel.tsx` `components/PlanPanel.tsx` `components/AttachmentsPanel.tsx` `lib/plan.ts`
 
 ### runs
 
 `parts/runs` · needs `turns` · [cases](port/right-panel.md) · 506 lines
 
-Subagents and background tasks: the list, one run read in a tab, stop and stop all.
+Subagents and background tasks: the list, one run read in a tab, stop and stop all. **Done.** Which are open is `app.runs`: its `tabs(session)` and `lit(session)` are for the titlebar, `app.close_run` for their ✕. The chat opens one with `Action::OpenRun`, More draws the list as `Place::More(More::Runs, id)`, and a bot's Tasks tab draws rows as `Place::RunRow` under `kit::fold_heading`. A tab's prompts and replies ask `Place::Work` and are drawn plainly until something answers.
 
 Files: `components/SubagentPanel.tsx` `components/SubagentView.tsx`
 
@@ -518,15 +542,19 @@ The pull requests page. **Done**, over stand-ins:
 - `Place::StartModel` draws the start box's model picker. The machine picker is missing until `machines` lands: a task runs on this machine.
 - `src/lists.rs` (state icon, counts, task chip) and `src/missing.rs` (the missing `gh` card) belong in shared crates once a second part needs them. The issues page starts tasks from the same box, `src/start.rs`.
 
+From `pr-panel`: the pane's own Refresh is `Action::RefreshPanel(PanelTab::Pull)`, and what it read is `ui_prs::prs(app, PAGE_VIEW)`, so the pane needs no read of its own. Until it does, an open pull request is read and polled twice, the pane's Refresh leaves the body as it was, and a merge in the body reaches the list only at its next poll: take `Action::Merged` or `pulls_read` and read the list again.
+
 Files: `components/PullsView.tsx` `components/PullDetail.tsx` `hooks/usePrSearch.ts` `lib/prInbox.ts`
 
 ### pr-panel
 
 `parts/pr-panel` · needs `prs` `markdown` `open-with` · [cases](port/pulls.md) · 1,189 lines
 
-A task's pull request in the panel: checks, reviews, merge.
+A task's pull request in the panel: checks, reviews, merge. **Done**, bar "Open in <terminal>", which `open-with` has. It fills `Place::Panel(PanelTab::Pull, …)` and `Place::PullBody`, answers `panel_tab`, takes `Action::RefreshPanel`, and keeps the selected task's branch read whether or not its tab is open.
 
-The pull requests page shows the same body: answer `Place::PullBody` too, with a box on each comment.
+The pull requests page shows the same body, with a box on each comment.
+
+Left: `src/missing.rs` is the card for a missing `gh` or `glab`, and `pulls` and `attach-project` each have one of their own: share this one, with `attach-project`'s balanced lines. React also reads the sidebar's marks again as a turn ends (`App.tsx:2637`), and nobody calls `ui_prs::refresh` for it yet. The rows scroll without `Theme::scroll_bar`. A redraw runs its regexes over every comment, so memoise the cards if hundreds are slow.
 
 Files: `components/PrPanel.tsx`
 
