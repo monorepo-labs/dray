@@ -134,6 +134,7 @@ impl App {
             _ => {}
         }
         if self.nav.session != to {
+            self.nav.visit += u64::from(to.is_some());
             self.nav.view = View::Chat;
             self.nav.session = to;
         }

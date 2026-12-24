@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use dray_core::events::{AgentEvent, AgentEventPayload as P, BlockType, DeltaEvent, ImageRef};
+use dray_core::events::{AgentEvent, AgentEventPayload as P, BlockRef, BlockType, DeltaEvent, ImageRef};
 use dray_core::store::{SessionIndexItem, SessionPage, SessionSnapshot};
 
 use crate::provisional::{Events, Handover, is_provisional, retire};
@@ -21,7 +21,7 @@ pub enum Load {
 /// The one block being written now. A preview: the committed event replaces it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Streaming {
-    pub index: u32,
+    pub block: BlockRef,
     pub kind: BlockType,
     /// Prose, or for a tool call the prefix of its JSON arguments.
     pub text: String,
@@ -68,6 +68,9 @@ pub struct Chat {
     pub item: Option<SessionIndexItem>,
     /// Its tool bodies came cut, and a row asks for its call when it needs one.
     pub lite: bool,
+    /// A card has come or gone since the newest event here, and is not kept as
+    /// one. It ends a retry as an event does.
+    pub moved_on: bool,
     pub version: u64,
     pub stream_version: u64,
     ids: HashSet<String>,
@@ -194,6 +197,7 @@ impl Chat {
             }
             _ => {}
         }
+        self.moved_on = false;
         self.ids.insert(event.id.clone());
         self.events.push(Arc::new(event));
         self.version += 1;
@@ -204,7 +208,7 @@ impl Chat {
     pub(crate) fn supersede(&mut self, event: &AgentEvent) {
         let retires = |open: &Streaming| match &event.payload {
             P::AssistantText { block, .. } | P::Reasoning { block, .. } => {
-                block.as_ref().is_some_and(|b| b.index == open.index)
+                block.as_ref().is_some_and(|b| b.index == open.block.index)
             }
             P::ToolCallStarted { call_id, .. } => {
                 matches!(&open.kind, BlockType::ToolUse { id, .. } if id == call_id)
@@ -218,7 +222,6 @@ impl Chat {
 
     /// Nothing is being written any more, whether or not the turn said so.
     pub fn stopped(&mut self) {
-        self.waiting = false;
         self.streaming = None;
         self.version += 1;
     }
@@ -278,6 +281,9 @@ impl Chat {
     /// The retry in flight, during a turn. The harness never says one ended, so
     /// any event after it is the proof that it did.
     pub fn retrying(&self) -> Option<Retry> {
+        if self.moved_on {
+            return None;
+        }
         match &self.events.last()?.payload {
             P::ApiRetry {
                 attempt,
@@ -349,7 +355,7 @@ impl Chat {
         match delta {
             DeltaEvent::BlockStart { block, block_type } => {
                 self.streaming = Some(Streaming {
-                    index: block.index,
+                    block: block.clone(),
                     kind: block_type.clone(),
                     text: String::new(),
                     filled: false,
@@ -361,7 +367,7 @@ impl Chat {
                 block,
                 partial_json: text,
             } => {
-                let Some(open) = self.streaming.as_mut().filter(|s| s.index == block.index) else {
+                let Some(open) = self.streaming.as_mut().filter(|s| s.block.index == block.index) else {
                     return;
                 };
                 // Whether the preview draws at all turns on its first text.

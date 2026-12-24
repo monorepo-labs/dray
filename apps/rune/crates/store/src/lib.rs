@@ -96,6 +96,9 @@ pub struct Store {
     /// Open permission and question cards, oldest first.
     pub asks: Vec<AgentEvent>,
     pub tasks: HashMap<String, Vec<BackgroundTask>>,
+    /// The chats waiting for the model to say something, and how much it has
+    /// thought meanwhile, in tokens.
+    pub working: HashMap<String, u64>,
     /// The ports each session's tasks serve on.
     pub serving: HashMap<String, Vec<u16>>,
     /// Prompts waiting behind the running turn, oldest first.
@@ -134,8 +137,6 @@ pub struct Store {
     pub(crate) statuses: HashMap<String, SessionStatus>,
     /// The servers' own word alone, where `statuses` also holds a send's guess.
     pub(crate) server_statuses: HashMap<String, SessionStatus>,
-    /// Turns with nothing to show yet, and how much their thinking holds.
-    pub(crate) working: HashMap<String, u64>,
     /// Sessions waiting on a secret or the vault. Their cards are in the log,
     /// so only who is waiting is kept.
     pub(crate) secret_asks: HashMap<String, HashSet<String>>,
@@ -748,5 +749,51 @@ mod tests {
         let open = store.chats["t"].item.as_ref().unwrap();
         assert_eq!((open.title.as_str(), open.pinned), ("Renamed", true));
         assert_eq!(open.model.as_str(), "haiku");
+    }
+
+    fn block(kind: &str, harness: &str) -> Value {
+        let mut e = event_json(
+            "s",
+            "",
+            0,
+            json!({
+                "type": "delta", "delta": "block_start", "block": { "messageId": "m", "index": 0 }, "blockType": { "type": kind }
+            }),
+        );
+        e["harness"] = json!(harness);
+        e
+    }
+
+    #[test]
+    fn a_wait_lasts_until_a_block_that_draws() {
+        let mut store = store();
+        let live = |p: Value| event_json("s", "", 0, p);
+        store.event("agent_event", &live(json!({ "type": "user_message", "text": "hi" })));
+        assert_eq!(store.working.get("s"), Some(&0), "a prompt going out starts one");
+        store.event("agent_event", &live(json!({ "type": "turn_started" })));
+        assert!(store.working.contains_key("s"));
+        store.event(
+            "agent_event",
+            &live(json!({ "type": "usage_update", "reasoningTokens": 40 })),
+        );
+        assert_eq!(store.working.get("s"), Some(&40));
+        store.event(
+            "agent_event",
+            &live(json!({ "type": "usage_update", "reasoningTokens": null })),
+        );
+        assert_eq!(
+            store.working.get("s"),
+            Some(&40),
+            "another count says nothing of thinking"
+        );
+        store.event("agent_event", &block("thinking", "claude_code"));
+        assert_eq!(store.working.get("s"), Some(&0));
+        store.event("agent_event", &block("text", "fx"));
+        assert!(store.working.contains_key("s"), "fx says nothing before a call");
+        store.event("agent_event", &block("text", "claude_code"));
+        assert!(!store.working.contains_key("s"));
+        store.event("agent_event", &live(json!({ "type": "model_request_started" })));
+        store.event("session_status", &json!({ "sessionId": "s", "status": "idle" }));
+        assert!(!store.working.contains_key("s"), "a stop ends it");
     }
 }

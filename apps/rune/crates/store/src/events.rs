@@ -307,6 +307,7 @@ impl Store {
     fn asks_moved(&mut self, id: &str) {
         self.list_version += 1;
         if let Some(chat) = self.chats.get_mut(id) {
+            chat.moved_on = true;
             chat.version += 1;
         }
     }

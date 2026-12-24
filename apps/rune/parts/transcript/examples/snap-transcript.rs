@@ -3,9 +3,8 @@
 use ui_base::store::fixture::event_json;
 use ui_base::{App, Page, Place, Value, View, fixture, json, snapshot};
 
-/// The turn the fixture file holds, as events of `idle`.
-fn setup(app: &mut App) {
-    let payloads: Vec<Value> = serde_json::from_str(include_str!("../fixtures/turn.json")).expect("the fixture");
+/// Opens `idle` on these payloads, in a pane as wide as the app's own.
+fn open(app: &mut App, payloads: Vec<Value>, running: bool) {
     let events: Vec<Value> = payloads
         .into_iter()
         .enumerate()
@@ -13,39 +12,228 @@ fn setup(app: &mut App) {
         .collect();
     app.use_parts(&[&part_transcript::Transcript]);
     fixture::world(app);
-    let item = serde_json::to_value(app.store.session("idle")).expect("an entry");
-    app.answers(&[
-        ("get_session_by_id", snapshot_of(item, events)),
-        ("mark_session_read", Value::Null),
-    ]);
+    let mut item = serde_json::to_value(app.store.session("idle")).expect("an entry");
+    item["events"] = json!(events);
+    item["olderBefore"] = Value::Null;
+    app.answers(&[("get_session_by_id", item), ("mark_session_read", Value::Null)]);
     app.open("idle");
+    app.nav.page = Page::Task;
+    if running {
+        app.store.event(
+            "session_status",
+            &json!({ "sessionId": "idle", "status": "in_progress" }),
+        );
+    }
     app.stage((860.0, 700.0), |app| {
         app.draw(Place::View(View::Chat, "idle")).unwrap_or_else(rune::el)
     });
 }
 
-/// A `SessionSnapshot`: the index entry with the events beside its fields.
-fn snapshot_of(mut item: Value, events: Vec<Value>) -> Value {
-    item["events"] = json!(events);
-    item["olderBefore"] = Value::Null;
-    item
+fn queue(app: &mut App, queued: Value) {
+    let changed = json!({ "sessionId": "idle", "queued": queued });
+    app.chats(|store| store.event("queue_changed", &changed));
 }
+
+fn live(app: &mut App, payload: Value) {
+    let id = format!("live{}", app.now);
+    app.now += 1;
+    app.store.event(
+        "agent_event",
+        &event_json("idle", &id, 900 + app.now as u64 % 1000, payload),
+    );
+}
+
+fn turn() -> Vec<Value> {
+    serde_json::from_str(include_str!("../fixtures/turn.json")).expect("the fixture")
+}
+
+fn asked(text: &str) -> Value {
+    json!({ "type": "user_message", "text": text })
+}
+
+fn said(text: &str) -> Value {
+    json!({ "type": "assistant_text", "text": text })
+}
+
+fn done() -> Value {
+    json!({ "type": "turn_completed", "status": "success", "stopReason": "end_turn", "finalText": null, "usage": null, "durationMs": 1 })
+}
+
+/// A call to a tool of its own, so no two fold into a group.
+fn call(n: usize) -> [Value; 2] {
+    let (name, input) = [
+        ("Read", json!({ "file_path": format!("/home/ada/dray/src/part{n}.ts") })),
+        ("Bash", json!({ "command": format!("pnpm test part{n}") })),
+        ("Grep", json!({ "pattern": format!("useThing{n}") })),
+    ][n % 3]
+        .clone();
+    [
+        json!({ "type": "tool_call_started", "callId": format!("c{n}"), "name": name, "toolType": "other", "input": input, "rawInput": null, "title": null }),
+        json!({ "type": "tool_call_completed", "callId": format!("c{n}"), "result": { "text": "ok", "isError": false, "structured": null, "exitCode": null, "durationMs": 1 } }),
+    ]
+}
+
+fn calls(n: usize) -> Vec<Value> {
+    (0..n).flat_map(call).collect()
+}
+
+const LONG: &str = "The list jumps while I read it.\n\nSteps:\n1. Open a long chat\n2. Scroll up a little\n3. Merge something\n\nIt should stay where it is.";
 
 fn main() {
     snapshot::run(&[
-        ("turn", setup),
+        ("turn", |app| open(app, turn(), false)),
+        ("folded", |app| {
+            let mut all = vec![asked("Make the list keep its place")];
+            all.extend(calls(4));
+            all.extend([
+                said("Found it."),
+                json!({ "type": "user_message", "text": "Check the bot rows too", "queued": true }),
+            ]);
+            all.extend(calls(7).split_off(8));
+            all.extend([
+                said("Both lists keep their place now."),
+                done(),
+                asked("And the tests?"),
+                said("They pass."),
+                done(),
+            ]);
+            open(app, all, false);
+        }),
+        ("bubbles", |app| {
+            let from = |title: &str, more: Value| {
+                let mut m = json!({ "type": "user_message", "text": "One line shows of another agent's message, however long it goes on for, and the rest waits behind a button.",
+                    "from": { "sessionId": "working", "title": title } });
+                m["from"]
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(more.as_object().unwrap().clone());
+                m
+            };
+            open(
+                app,
+                vec![
+                    asked(LONG),
+                    said("Looking."),
+                    done(),
+                    from("Developer", json!({ "botId": "bot" })),
+                    said("Yes."),
+                    done(),
+                    from("Port the settings page", json!({ "machine": "vps" })),
+                    said("Yes."),
+                    done(),
+                    asked("/greptile:review this pull request"),
+                    said("On it."),
+                    done(),
+                    json!({ "type": "user_message", "text": "", "images": [{ "path": null, "url": null, "mimeType": "image/png" }] }),
+                ],
+                false,
+            );
+        }),
+        ("notes", |app| {
+            let mut denied = done();
+            denied["status"] = json!("error");
+            denied["stopReason"] = json!("stop_sequence");
+            open(
+                app,
+                vec![
+                    asked("Try it"),
+                    json!({ "type": "notice", "text": "Fast mode is not on for this model." }),
+                    json!({ "type": "context_compacted", "trigger": null, "preTokens": 141_200, "postTokens": 12_800, "durationMs": null }),
+                    done(),
+                    asked("Again"),
+                    json!({ "type": "rate_limited", "status": "rejected", "resetsAt": "2026-01-02T15:45:00Z", "limitType": null, "usingOverage": false, "overageStatus": null, "overageDisabledReason": "org_level_disabled" }),
+                    json!({ "type": "permission_denied", "toolName": "Bash", "toolUseId": "t", "message": "This command is outside the folder you allowed, so it was refused before it ran and nothing changed on disk\nmore" }),
+                    denied,
+                ],
+                false,
+            );
+        }),
+        ("window", |app| {
+            let mut all = vec![asked("Port the list")];
+            all.extend(calls(9));
+            open(app, all, true);
+            live(app, json!({ "type": "model_request_started" }));
+        }),
+        ("arriving", |app| {
+            let mut all = vec![asked("Port the list")];
+            all.extend(calls(7));
+            open(app, all, true);
+            app.stage((860.0, 700.0), |app| {
+                let chat = app.draw(Place::View(View::Chat, "idle")).unwrap_or_else(rune::el);
+                rune::col().w_full().h_full().child(chat).child(
+                    rune::el()
+                        .key("more")
+                        .absolute(0.0, 0.0)
+                        .size(20.0, 20.0)
+                        .on_press(|app: &mut App| {
+                            let n = app.now as usize % 1000 + 20;
+                            call(n).into_iter().for_each(|p| live(app, p));
+                        }),
+                )
+            });
+        }),
+        ("waiting", |app| {
+            open(app, vec![asked("Port the list"), said("Starting with the rows.")], true);
+            live(app, json!({ "type": "model_request_started" }));
+            live(
+                app,
+                json!({ "type": "background_tasks_changed", "tasks": [
+                { "taskId": "a", "taskType": "local_bash", "description": "pnpm dev" },
+                { "taskId": "b", "taskType": "local_bash", "description": "tail" },
+            ] }),
+            );
+            queue(
+                app,
+                json!([
+                    { "id": "q1", "sessionId": "idle", "text": "Then the composer", "attachmentPaths": ["/tmp/a.png", "/tmp/notes.pdf", "/tmp/b.jpg"] },
+                    { "id": "q2", "sessionId": "idle", "text": LONG, "attachmentPaths": [] },
+                ]),
+            );
+        }),
+        ("send-now", |app| {
+            open(app, vec![asked("Port the list")], true);
+            app.store
+                .sessions
+                .iter_mut()
+                .for_each(|s| s.harness = ui_base::dray_core::harness::Harness::Fx);
+            live(app, json!({ "type": "model_request_started" }));
+            queue(
+                app,
+                json!([{ "id": "q", "sessionId": "idle", "text": "Then the composer", "attachmentPaths": [] }]),
+            );
+        }),
+        ("retrying", |app| {
+            open(app, vec![asked("Port the list")], true);
+            live(
+                app,
+                json!({ "type": "api_retry", "attempt": 2, "maxRetries": 10, "status": 529, "reason": "overloaded" }),
+            );
+        }),
+        ("thinking", |app| {
+            open(app, vec![asked("Why does it jump?")], true);
+            for (kind, more) in [
+                ("block_start", json!({ "blockType": { "type": "thinking" } })),
+                (
+                    "text_delta",
+                    json!({ "text": "The row changes group when it merges, so its place in the list moves. ".repeat(6) }),
+                ),
+            ] {
+                let mut p = json!({ "type": "delta", "delta": kind, "block": { "messageId": "m", "index": 0 } });
+                p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+                live(app, p);
+            }
+        }),
         ("streaming", |app| {
-            setup(app);
-            app.nav.page = Page::Task;
+            open(app, vec![asked("Why does it jump?")], true);
             for payload in [
                 json!({ "type": "delta", "delta": "block_start", "block": { "messageId": "m", "index": 0 }, "blockType": { "type": "text" } }),
                 json!({ "type": "delta", "delta": "text_delta", "block": { "messageId": "m", "index": 0 }, "text": "Looking at the **" }),
             ] {
-                app.store.event("agent_event", &event_json("idle", "d", 99, payload));
+                live(app, payload);
             }
         }),
         ("loading", |app| {
-            setup(app);
+            open(app, turn(), false);
             app.store.chats.clear();
             app.store.open("idle");
         }),
