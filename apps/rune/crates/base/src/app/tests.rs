@@ -26,6 +26,8 @@ struct Set {
     broken: bool,
     /// A dialog that is up.
     dialog: bool,
+    /// One over everything is.
+    top: bool,
     field: Option<TextEdit>,
 }
 
@@ -52,6 +54,9 @@ impl Part for Probe {
     fn draw(&self, place: Place, app: &App) -> Option<El> {
         let set = app.part::<Set>()?;
         assert!(!set.broken, "a broken view");
+        if matches!(place, Place::Top) && set.top {
+            app.float(|layer| ui_kit::Dialog::new("top", "Quit?").build(app.look(), layer, |_: &mut App, _| {}));
+        }
         let Place::Frame = place else {
             let Place::Cover = place else { return None };
             if set.asks {
@@ -369,6 +374,25 @@ mod cover {
         let at = |key: &str| drawn.iter().position(|k| k == key);
         assert!(at("dialog-dialog").is_some());
         assert!(at("asked-dialog") > at("dialog-dialog"), "{drawn:?}");
+    }
+
+    #[test]
+    fn what_goes_over_everything_is_over_a_veil_and_gone_under_a_page() {
+        let up = |cover| {
+            let mut rt = start(Set {
+                cover,
+                asks: cover.is_some(),
+                top: true,
+                ..Set::default()
+            });
+            rt.frame(0.5);
+            let drawn: Vec<_> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+            let at = |key: &str| drawn.iter().position(|k| k == key);
+            at("top-dialog").map(|top| Some(top) > at("asked-dialog"))
+        };
+        assert_eq!(up(None), Some(true));
+        assert_eq!(up(Some(Cover::Veil)), Some(true));
+        assert_eq!(up(Some(Cover::Instead)), None);
     }
 
     #[test]
@@ -721,7 +745,7 @@ mod going {
     fn a_notice_gives_way_to_any_later_move() {
         let mut rt = start(Set::default());
         rt.state.open("idle");
-        let land = |app: &mut App, since| app.land_notice(since, "site", Err(Value::Null), &mut Tx::default());
+        let land = |app: &mut App, since| app.land_notice(since, "site", None, Err(Value::Null), &mut Tx::default());
 
         // Away and back again is still a move.
         let since = rt.state.place();
@@ -753,7 +777,7 @@ mod going {
     fn a_notice_lands_under_a_page_opened_since() {
         let mut rt = start(Set::default());
         rt.state.open("idle");
-        let land = |app: &mut App, since| app.land_notice(since, "site", Err(Value::Null), &mut Tx::default());
+        let land = |app: &mut App, since| app.land_notice(since, "site", None, Err(Value::Null), &mut Tx::default());
         for page in [Page::Pulls, Page::Issues] {
             rt.state.open("idle");
             let since = rt.state.place();
@@ -768,11 +792,25 @@ mod going {
     }
 
     #[test]
+    fn a_notices_panel_opens_on_its_own_task_and_never_the_one_left() {
+        let mut rt = start(Set::default());
+        let pull = Some(PanelTab::Pull);
+        let land = |app: &mut App, since, found| app.land_notice(since, "site", pull, found, &mut Tx::default());
+        rt.state.open("idle");
+        let since = rt.state.place();
+        land(&mut rt.state, since, Ok(None));
+        assert_eq!((rt.state.selected(), rt.state.nav.panel), (Some("idle"), None));
+        let since = rt.state.place();
+        land(&mut rt.state, since, Err(Value::Null));
+        assert_eq!((rt.state.selected(), rt.state.nav.panel), (Some("site"), pull));
+    }
+
+    #[test]
     fn a_hidden_session_can_be_opened_itself() {
         let mut rt = start(Set::default());
         hide(&mut rt, "review", json!({ "parentSessionId": "working" }));
         rt.state.nav.settings = Some("about");
-        rt.state.open_following("review", &mut Tx::default());
+        rt.state.open_following("review", None, &mut Tx::default());
         assert_eq!(rt.state.nav.settings, None);
         assert_eq!(rt.state.selected(), Some("review"));
         assert!(said(&mut rt).contains(&format!("follow {}", fixture::DRAY)));

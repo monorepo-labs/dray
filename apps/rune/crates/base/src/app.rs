@@ -755,11 +755,11 @@ impl App {
                 _ => None,
             };
             let Some(up) = up else {
-                return app.land_notice(since, &id, found, tx);
+                return app.land_notice(since, &id, None, found, tx);
             };
             app.index_item(&up.clone(), tx, move |app, parent, tx| match parent {
-                Ok(Some(_)) => app.land_notice(since, &up, parent, tx),
-                _ => app.land_notice(since, &id, found, tx),
+                Ok(Some(_)) => app.land_notice(since, &up, None, parent, tx),
+                _ => app.land_notice(since, &id, None, found, tx),
             });
         });
     }
@@ -779,16 +779,16 @@ impl App {
     }
 
     /// Opens a session named outside the list, hidden or not, and has the project
-    /// filter follow it there. What the ready-to-merge card does.
-    pub fn open_following(&mut self, id: &str, tx: &mut Tx) {
+    /// filter follow it there, with its panel on `tab`. What the ready-to-merge card does.
+    pub fn open_following(&mut self, id: &str, tab: Option<PanelTab>, tx: &mut Tx) {
         let since = self.leave_page();
         let id = id.to_string();
         self.index_item(&id.clone(), tx, move |app, found, tx| {
-            app.land_notice(since, &id, found, tx)
+            app.land_notice(since, &id, tab, found, tx)
         });
     }
 
-    fn land_notice(&mut self, since: Since, id: &str, found: Found, tx: &mut Tx) {
+    fn land_notice(&mut self, since: Since, id: &str, tab: Option<PanelTab>, found: Found, tx: &mut Tx) {
         if self.place() != since {
             return;
         }
@@ -800,6 +800,10 @@ impl App {
         }
         let (page, settings) = (self.nav.page, self.nav.settings);
         self.act(Action::Open(id.into()), tx);
+        // Not before: a panel's tab is kept by whichever task is open.
+        if tab.is_some() {
+            self.act(Action::Panel(tab), tx);
+        }
         self.nav.settings = settings;
         if !matches!(page, Page::Task | Page::NewTask) {
             self.nav.page = page;

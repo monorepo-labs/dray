@@ -299,10 +299,7 @@ fn take(app: &mut App, notice: &Notice, tx: &mut Tx) {
     let about = notice.about.clone();
     match notice.kind {
         // The pane too: the transcript says nothing about the pull request.
-        NoticeKind::Pr => {
-            app.open_following(&about, tx);
-            app.act(Action::Panel(Some(PanelTab::Pull)), tx);
-        }
+        NoticeKind::Pr => app.open_following(&about, Some(PanelTab::Pull), tx),
         NoticeKind::DraftSaved => {
             app.prefs.set("ade.sidebarCollapsed", false);
             app.act(Action::OpenDrafts, tx);

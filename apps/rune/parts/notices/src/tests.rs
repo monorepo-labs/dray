@@ -2,7 +2,7 @@
 
 use super::*;
 use ui_base::store::fixture::project;
-use ui_base::{Sound, fixture};
+use ui_base::{Page, Sound, fixture, json};
 
 /// What is asked of other parts: the tidying, and the sidebar's filter to follow.
 struct Tidies;

@@ -219,11 +219,14 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
     // floats. Under a page none of it can be seen or pressed, so it is not drawn.
     // Under a veil it stays, or a dialog left open would start over once it lifts.
     let floats = cover <= Some(Cover::Veil);
-    let over = if floats {
+    let mut over = if floats {
         app.draw_all(Place::Overlay)
     } else {
         Vec::new()
     };
+    if cover.is_none() {
+        over.extend(app.draw_all(Place::Top));
+    }
     let (body, over) = match app.stage {
         Some(_) => (body.map(|stage| stage.children(over)), Vec::new()),
         None => (body, over),
@@ -258,10 +261,12 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         // Taken again: what the page floats was put up while it was being drawn.
         let covers = app.draw_covers();
         let under = floats.then_some(layer).into_iter().flatten();
+        let top = if floats { app.draw_all(Place::Top) } else { Vec::new() };
         page.children(body)
             .children(over)
             .children(under)
             .children(covers)
+            .children(top)
             .children(app.take_layer())
     };
     let window = el()

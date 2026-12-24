@@ -206,6 +206,8 @@ pub enum Place<'a> {
     RailFoot,
     /// Over the whole window: notices, dialogs, a picker.
     Overlay,
+    /// Over everything, a break's screen included: the question a quit asks.
+    Top,
     /// The full-window page of a part whose [`Part::cover`] says it is up.
     Cover,
     /// The mute button in the titlebar row of a full-window page. Exactly one part answers it.
