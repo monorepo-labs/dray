@@ -45,6 +45,9 @@ pub fn run(parts: &'static [&'static dyn Part]) {
             });
         }
     });
+    // Long code is coloured off this thread, and nothing else would draw it once done.
+    let wake = host.handle();
+    ui_code::on_ready(move || wake.update(|_, _| {}));
     host.with_state(app).run();
 }
 
