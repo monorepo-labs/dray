@@ -48,7 +48,7 @@ impl Row {
         let offered = if ask.closest.is_some() {
             None
         } else {
-            let mut open = holders(app, server_of_session(app, &ask.session), &ask.name);
+            let mut open = holders(app, &server_of_session(app, &ask.session), &ask.name);
             open.retain(|h| !locked(app, h));
             let picked = open.iter().find(|h| Some(*h) == f.source.as_ref());
             picked.or(open.first()).cloned()
@@ -97,7 +97,7 @@ struct Read {
 impl Read {
     fn of(app: &App, asks: &[Arc<Ask>], g: &Group) -> Read {
         let first = &asks[0];
-        let server = server_of_session(app, &first.session);
+        let server = &server_of_session(app, &first.session);
         let rows: Vec<Row> = asks.iter().map(|a| Row::of(app, a, g.fields.get(&a.id))).collect();
         let open: Vec<&Row> = rows.iter().filter(|r| !r.declined).collect();
         let pasted: Vec<&&Row> = open.iter().filter(|r| r.pasting()).collect();
@@ -285,8 +285,10 @@ fn deliver(app: &mut App, sending: Sending) {
         passphrase,
         opening,
     } = sending;
-    let session = asks[0].session.clone();
-    machines::answer(app, &session, answers, passphrase, move |app, done, _| match done {
+    let of = asks.clone();
+    // Every row declined, one by one or together.
+    let declined = answers.iter().all(|a| a.as_object().is_some_and(|a| a.len() == 1));
+    machines::answer(app, &of, declined, answers, passphrase, move |app, done| match done {
         Ok(()) => {
             if let Some(g) = app.part_mut::<State>().groups.get_mut(&asks[0].id) {
                 g.fields.values_mut().for_each(|f| f.value.clear());
@@ -695,7 +697,7 @@ fn control(app: &App, asks: &Asks, r: &Row, g: &Group, key: &str, busy: bool) ->
 
 /// "Use from X", a menu of the machines holding it where there are several.
 fn use_from(app: &App, asks: &Asks, r: &Row, from: &str, key: &str, busy: bool) -> El {
-    let holders = holders(app, server_of_session(app, &r.ask.session), &r.ask.name);
+    let holders = holders(app, &server_of_session(app, &r.ask.session), &r.ask.name);
     let many = holders.len() > 1;
     let key = format!("{key}/from");
     let name = format!("Use from {}", machine_label(app, from));

@@ -8,7 +8,7 @@ use rune::{Align, Cursor, El, TextStyle, Tx, col, el, icon, row, text};
 use ui_base::dray_core::events::SignIn;
 use ui_base::icons::hero;
 use ui_base::kit::{Button, Size, Variant};
-use ui_base::{App, fade, json, type_};
+use ui_base::{App, error_text, fade, json, type_};
 
 use crate::ask::Ask;
 use crate::bits::{self, Input, Party, SM, card_fill, host, pressed, state};
@@ -46,14 +46,16 @@ fn send(app: &mut App, ask: &Arc<Ask>, answer: SignAnswer) {
         SignAnswer::Decline => json!({ "requestId": id }),
     };
     let of = ask.clone();
-    machines::answer(app, &ask.session, vec![reply], None, move |app, done, _| {
+    let server = app.wire().server_of_session(&ask.session);
+    let args = json!({ "sessionId": ask.session, "answers": [reply] });
+    app.call_to(Some(&server), machines::ANSWER, args, move |app, done, _| {
         let Some(c) = app.part_mut::<State>().sign_ins.get_mut(&of.id) else {
             return;
         };
         match done {
-            Ok(()) => c.code.clear(),
+            Ok(_) => c.code.clear(),
             Err(e) => {
-                c.error = Some(e);
+                c.error = Some(error_text(&e));
                 c.sending = None;
             }
         }

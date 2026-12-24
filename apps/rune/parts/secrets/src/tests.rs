@@ -44,20 +44,10 @@ fn stage(
         "seal_secret_for",
         "reset_vault",
         "unlock_vault",
-        "server_invoke",
         "resume_boat",
     ];
     let seen = sent.clone();
-    app.answer_with(&cmds, move |cmd, args| {
-        // A call for another machine is kept under its own name, with the machine.
-        let (server, cmd, args) = match cmd {
-            "server_invoke" => (
-                args["server"].as_str().unwrap(),
-                args["cmd"].as_str().unwrap(),
-                &args["args"],
-            ),
-            _ => (LOCAL, cmd, args),
-        };
+    let said = Arc::new(move |server: &str, cmd: &str, args: &Value| {
         seen.lock().unwrap().push(Call {
             server: server.into(),
             cmd: cmd.into(),
@@ -73,6 +63,9 @@ fn stage(
         };
         answer(server, cmd).unwrap_or_else(|| Reply::Ok(yes()))
     });
+    let there = said.clone();
+    app.answer_with(&cmds, move |cmd, args| said(LOCAL, cmd, args));
+    app.answer_elsewhere(move |server, cmd, args| there(server, cmd, args));
     app.store.open(CHAT).load = Load::Ready;
     app.nav.session = Some(CHAT.into());
     app.nav.page = Page::Task;
@@ -756,6 +749,18 @@ fn a_task_elsewhere_is_answered_where_it_runs() {
     let sent = s.sent.lock().unwrap();
     let to = sent.iter().find(|c| c.cmd == "answer_secret_requests");
     assert_eq!(to.map(|c| c.server.as_str()), Some("vps"));
+}
+
+#[test]
+fn a_decline_closes_its_card_while_its_machine_is_down() {
+    let down = |app: &mut App| {
+        machine(app, "vps", "vps", CHAT);
+        app.machines.servers.list[0].status = ui_base::dray_core::servers::ServerStatus::Connecting;
+    };
+    let mut s = stage(vec![ask(json!({}))], down, yes);
+    s.press("secret/q/decline");
+    assert!(s.sent("answer_secret_requests").is_empty());
+    assert!(!s.there("secret/q/decline"));
 }
 
 #[test]
