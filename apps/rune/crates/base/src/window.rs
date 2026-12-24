@@ -118,6 +118,7 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         reduced_motion: cx.system_reduced_motion(),
         software: draws_in_software(cx),
         scale: cx.env().scale,
+        focused: cx.window_focused(),
     });
     // A focused field that goes takes its focus with it, as in a browser. Rune
     // would pass it to the next control, and the rest of a passphrase with it.

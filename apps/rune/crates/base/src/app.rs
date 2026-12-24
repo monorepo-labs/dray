@@ -51,6 +51,7 @@ pub struct WindowFacts {
     pub software: Option<bool>,
     /// Device pixels to a point.
     pub scale: f32,
+    pub focused: bool,
 }
 
 type View_ = fn(&App) -> El;
@@ -142,7 +143,8 @@ impl App {
         }
     }
 
-    pub(crate) fn fixture_wire(&mut self, wire: Wire) {
+    /// Answers from `wire` instead of a server, for snapshots and tests.
+    pub fn fixture_wire(&mut self, wire: Wire) {
         self.cloud.set_host(Reach::host(&wire, None));
         self.wire = wire;
     }
@@ -488,6 +490,7 @@ impl App {
             if focused {
                 crate::holiday::check(self);
             }
+            self.window.get_mut().focused = focused;
             self.parts.iter().for_each(|p| p.focus(focused, self, tx));
         }
     }
