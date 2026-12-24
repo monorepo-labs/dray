@@ -1,8 +1,38 @@
-//! Highlighted code and diffs, in Dray's colours.
+//! Highlighted code and diffs, as the React app draws them with `@pierre/diffs`
+//! and Shiki: a file's diff, a ranged read, the edits of a patch, and the
+//! colours of a Markdown fence.
 //!
-//! Only the palette so far: `rune-highlights` finds the tokens and this says
-//! what each is painted. The diff view, the file view and the picker's other
-//! themes are the `code` part's (PARTS.md), over OpenCode's `opencode-code-view`.
+//! Rows are drawn here rather than by Rune's own `DiffView`, whose folds, bars,
+//! gutter and stripes cannot be made to look the same. `rune-highlights` finds
+//! the tokens and `colours.txt` says what Shiki would have painted them.
+
+mod code_view;
+mod diff_view;
+mod fence;
+mod file_edits;
+mod held;
+mod highlight;
+mod hunks;
+mod lines;
+mod look;
+mod myers;
+mod rows;
+mod sides;
+#[cfg(test)]
+mod tests;
+mod themes;
+mod words;
+
+pub use code_view::code_view;
+pub use diff_view::{DiffView, diff_view};
+pub use fence::{FenceCode, Fences, highlight_fence};
+pub use file_edits::{EditsOpen, FileEdit, file_edits};
+pub use held::{on_ready, version};
+pub use lines::Press;
+pub use look::CodeLook;
+pub use rows::{Line, Opened, Way};
+pub use sides::{Counts, ReadRange, Sides, count_changes, count_unified_changes, edit_sides, read_range};
+pub use themes::{CODE_THEME_KEY, CODE_THEMES, CodeTheme, Pair, code_theme_pair, stored_code_theme};
 
 use rune::Color;
 use rune_kit_core::syntax::{Syntax, SyntaxTheme};
@@ -42,86 +72,5 @@ pub fn syntax(look: &Theme) -> SyntaxTheme {
 
 /// Code no token colours.
 pub fn plain(look: &Theme) -> Color {
-    Color::srgb(if look.dark { 0xfafafa } else { 0x0a0a0a })
-}
-
-/// A diff's rows: Rune's `DiffView`, the one OpenCode's `opencode-code-view`
-/// wraps. Used directly because that crate fixes a line at 24px where Dray's is
-/// 20, and `Pal` carries colours but no sizes.
-pub mod diff {
-    use rune::{Color, TextStyle};
-    use rune_kit_core::Kit;
-    use rune_kit_core::diff::{DiffLook, FoldRow};
-    use ui_theme::{Theme, type_};
-
-    pub use rune_kit_core::diff::{DiffMode, DiffState, DiffView, FileDiff};
-
-    /// Two texts of one file as a diff, wrapped and in one column as the transcript wants it.
-    pub fn state(path: &str, old: &str, new: &str) -> DiffState {
-        let mut state = DiffState::new(vec![FileDiff::from_texts(path, old, new)]);
-        state.set_mode(DiffMode::Unified);
-        state.set_wrap(true);
-        state
-    }
-
-    /// Mixes in Lab as `@pierre/diffs` does; Oklab is close enough to be the same colour on screen.
-    fn mix(a: Color, share: f32, b: Color) -> Color {
-        let (a, b) = (a.to_oklab(), b.to_oklab());
-        Color::from_oklab(std::array::from_fn(|i| a[i] * share + b[i] * (1.0 - share)))
-    }
-
-    /// `@pierre/diffs`' own colours for the Pierre theme pair, formula by formula from its style sheet.
-    pub fn look(look: &Theme) -> DiffLook {
-        let dark = look.dark;
-        let pick = |light, dark_| Color::srgb(if dark { dark_ } else { light });
-        let (bg, fg) = (pick(0xffffff, 0x0a0a0a), super::plain(look));
-        let ink = pick(0x000000, 0xffffff);
-        let (add, del, modified) = (
-            pick(0x18a46c, 0x07c480),
-            pick(0xd52c36, 0xff2e3f),
-            Color::srgb(0x009fff),
-        );
-        let line = |hue| mix(bg, if dark { 0.80 } else { 0.88 }, hue);
-        let gutter = |hue| mix(bg, if dark { 0.85 } else { 0.91 }, hue);
-        let word = |hue: Color| hue.alpha(if dark { 0.2 } else { 0.15 });
-        let number = mix(fg, 0.65, bg);
-        DiffLook::neutral(dark)
-            .bg(bg)
-            .text(fg)
-            .muted(number)
-            .faint(number)
-            .border(bg)
-            .hover(ink.alpha(if dark { 0.06 } else { 0.035 }))
-            .added(line(add), gutter(add), word(add))
-            .added_bar(add)
-            .added_number(add)
-            .removed(line(del), gutter(del), word(del))
-            .removed_bar(del)
-            .removed_number(del)
-            .separator(mix(bg, if dark { 0.85 } else { 0.96 }, ink))
-            .empty(mix(bg, 0.92, ink))
-            .selected(
-                mix(bg, if dark { 0.80 } else { 0.88 }, modified),
-                mix(bg, if dark { 0.75 } else { 0.85 }, modified),
-            )
-            .selection(look.c.primary.alpha(0.25))
-            .code_font(TextStyle {
-                size: 13.0,
-                line_height: 20.0,
-                ..type_::CODE
-            })
-    }
-
-    /// Puts Dray's look on a diff view; the caller adds its key and handlers.
-    pub fn dressed<S: 'static>(view: DiffView<S>, theme: &Theme) -> DiffView<S> {
-        view.look(look(theme))
-            .syntax_theme(super::syntax(theme))
-            .fold_row(FoldRow::LineInfo)
-            .header_height(0.0)
-    }
-
-    /// What `DiffView::build` reads everything else from.
-    pub fn kit(theme: &Theme) -> Kit {
-        Kit::neutral(theme.dark)
-    }
+    CodeLook::new(look, None).fg
 }

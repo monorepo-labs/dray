@@ -4638,6 +4638,7 @@ dependencies = [
  "log",
  "rune",
  "serde_json",
+ "ui-code",
  "ui-faces",
  "ui-icons",
  "ui-kit",
@@ -4655,8 +4656,13 @@ version = "0.1.0"
 name = "ui-code"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
+ "rune-highlights",
  "rune-kit-core",
+ "serde_json",
+ "ui-base",
+ "ui-icons",
  "ui-theme",
 ]
 
