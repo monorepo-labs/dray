@@ -1,5 +1,5 @@
 use dray_core::store::home_override;
-use rune::{App as Host, AppSpec, Cx, El, Titlebar, col, el};
+use rune::{App as Host, AppSpec, Cx, El, SystemMaterial, Titlebar, col, el};
 use ui_theme::shell;
 
 use crate::{App, Part, Place, Prefs, WindowFacts};
@@ -21,13 +21,16 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
 
 /// Opens the window on `parts` and runs until it closes.
 pub fn run(parts: &'static [&'static dyn Part]) {
-    let host = Host::new(spec(App::bare)).app_id("dray-rune").titlebar(
-        // Dray draws its own three buttons off a Mac, as the React app does.
-        Titlebar::new(shell::TITLEBAR)
-            .traffic_lights(9.0, 12.0)
-            .controls(cfg!(target_os = "macos"))
-            .own_frame(true),
-    );
+    let host = Host::new(spec(App::bare))
+        .app_id("dray-rune")
+        .transparent(cfg!(target_os = "macos"))
+        .titlebar(
+            // Dray draws its own three buttons off a Mac, as the React app does.
+            Titlebar::new(shell::TITLEBAR)
+                .traffic_lights(9.0, 12.0)
+                .controls(cfg!(target_os = "macos"))
+                .own_frame(true),
+        );
     let prefs = Prefs::load(
         home_override()
             .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".dray"))
@@ -45,10 +48,12 @@ pub fn run(parts: &'static [&'static dyn Part]) {
             });
         }
     });
-    host.with_state(app).run();
+    let chrome = app.chrome();
+    host.color_scheme(chrome).with_state(app).run();
 }
 
-fn view(app: &App, cx: &mut Cx<App>) -> El {
+pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
+    cx.zoom(app.zoom() as f32);
     app.window.set(WindowFacts {
         size: cx.window_size(),
         maximized: cx.is_maximized(),
@@ -62,13 +67,35 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         Some(((w, h), draw)) => (el().key("stage").size(w, h).child(draw(app)).children(over), Vec::new()),
         None => (app.draw(Place::Frame).unwrap_or_else(el), over),
     };
-    col()
-        .key("window")
+    let chrome = app.chrome();
+    // Mounting under a new name is what runs it again when the choice changes.
+    let dress = el()
+        .key(format!("chrome/{chrome:?}"))
+        .absolute(0.0, 0.0)
+        .size(0.0, 0.0)
+        .on_mount(move |_: &mut App, tx| tx.set_color_scheme(chrome));
+    // Behind the page and not round it, so losing it in full screen moves nothing
+    // else in the tree. A material also stands in for its own element's fill.
+    let material = look.glass.then(|| {
+        el().key("material")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .system_material(SystemMaterial::Sidebar)
+    });
+    let page = col()
+        .key("page")
         .w_full()
         .h_full()
-        .fill(look.frame())
+        .fill(look.window())
         .color(look.c.foreground)
         .child(body)
         .children(over)
-        .children(app.take_layer())
+        .children(app.take_layer());
+    el().key("window")
+        .w_full()
+        .h_full()
+        .children(material)
+        .child(dress)
+        .child(page)
 }
