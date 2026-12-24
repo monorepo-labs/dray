@@ -134,6 +134,7 @@ pub fn view(app: &App, layer: &mut Layer) {
             "This {MACHINE} has never connected to {host}. Its {key_type} key fingerprint is:"
         ))
         .held()
+        .no_cross()
         .child(print)
         .child(check)
         .child(command_chip(app, "host-key/command", &command));

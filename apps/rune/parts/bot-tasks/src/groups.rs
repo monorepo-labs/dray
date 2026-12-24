@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use ui_base::dray_core::github::PrMark;
 use ui_prs::{PrStatus, pr_status, ready_to_merge};
 
-use crate::crew::CrewRow;
+use ui_base::store::crew::CrewRow;
 
 /// What the reader acts on first, in the order the groups are drawn. Not the
 /// sidebar's order, which leads with working.
@@ -146,7 +146,7 @@ mod tests {
             asking: is.contains("asking"),
             unread: false,
             background: is.contains("background"),
-            serving: &[],
+            serving: Vec::new(),
             parent: None,
         }
     }

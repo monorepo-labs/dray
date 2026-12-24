@@ -188,7 +188,7 @@ fn foot(app: &App, scope: &Scope) -> El {
         .help("Settings")
         .help_keys(keycaps(app, Shortcut::Settings))
         .help_side(Side::Right)
-        .on_press(|app: &mut App| app.nav.page = Page::Settings);
+        .on_press(|app: &mut App, tx: &mut Tx| app.act(Action::Go(Page::Settings), tx));
     col()
         .key("rail/foot")
         .items_center()

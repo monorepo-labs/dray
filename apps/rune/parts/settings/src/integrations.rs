@@ -2,11 +2,10 @@ use rune::{El, Side, TextStyle, Tx, el, icon, row, text};
 use serde_json::json;
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{self, At, Button, Entry, Item, Menu, Size, Variant, spinner};
-use ui_base::{App, error_text, fade, type_};
+use ui_base::{App, Chromium, Engine, error_text, fade, type_};
 use ui_open_with::{Kind, OPEN_FILE_KEY, app_icon, file_opener_choices, pick_file_opener};
 use ui_settings_rows::{CancelOrConfirm, SettingRow, card as rows_card};
 
-use crate::chromium::Chromium;
 use crate::{State, state};
 
 const MENU: &str = "settings/open-with";
@@ -28,14 +27,7 @@ pub fn card(app: &App) -> El {
 
 pub fn read(app: &mut App) {
     ui_open_with::refresh(app);
-    let seen = app.part_mut::<State>().chromium_events;
-    app.call("chromium_status", json!({}), move |app, reply, _| {
-        let state = app.part_mut::<State>();
-        if state.chromium_events == seen {
-            // A build with no browser refuses, and has no row.
-            state.chromium = reply.ok().as_ref().and_then(Chromium::read);
-        }
-    });
+    Engine::ask(app);
 }
 
 fn open_files_row(app: &App) -> El {
@@ -117,7 +109,7 @@ fn open_files_row(app: &App) -> El {
 fn browser_row(app: &App) -> Option<El> {
     let look = app.look();
     let state = state(app);
-    let status = state.chromium.as_ref()?;
+    let status = Engine::chromium(app)?;
     let c = look.c;
     let row = SettingRow::new("settings/chromium/label", "Browser").icon(&dray::GLOBE);
     let row = match &state.remove_error {

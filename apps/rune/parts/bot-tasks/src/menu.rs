@@ -6,8 +6,8 @@ use ui_base::icons::lucide;
 use ui_base::kit::{At, Entry, Item, Menu};
 use ui_base::{Action, App, Page, Value, json};
 
-use crate::crew::CrewRow;
 use crate::{State, row, state};
+use ui_base::store::crew::CrewRow;
 
 pub fn id(session: &str) -> String {
     format!("task-menu/{session}")

@@ -7,6 +7,7 @@
 pub mod agents;
 pub mod chat;
 mod cloud;
+pub mod crew;
 mod early;
 pub mod effect;
 mod events;

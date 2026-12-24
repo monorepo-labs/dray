@@ -38,7 +38,6 @@ fn it_closes_onto_what_was_there() {
     assert!(!escape(&mut app), "closed, Escape is anyone's");
 }
 
-/// Shell's gear sets the page itself, so there is no page under it to go back to.
 #[test]
 fn opened_as_a_page_it_closes_onto_the_task() {
     let mut app = app();
@@ -84,7 +83,7 @@ fn a_browser_nobody_answers_for_has_no_row() {
     let mut app = app();
     app.answers(&[]);
     act(&mut app, Action::OpenSettings("integrations"));
-    assert_eq!(state(&app).chromium, None);
+    assert!(!ui_base::Engine::here(&app));
     assert!(
         ui_open_with::apps(&app).is_none(),
         "unread, so nothing is said of editors"
