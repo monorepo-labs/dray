@@ -2,7 +2,7 @@
 //! at the composer under a long chat would have a 60px strip to hit. The card is
 //! where the hint is drawn, since that is where the file is about to land.
 
-use rune::{El, Tx, el, icon, row, text};
+use rune::{El, Tx, icon, row, text};
 use ui_base::icons::lucide;
 use ui_base::{App, fade, radius, type_};
 
@@ -12,22 +12,19 @@ use crate::composer;
 #[derive(Default)]
 struct Dragging(bool);
 
-pub fn target(app: &App) -> Option<El> {
-    let settled = |id: String| app.store.session(&id).is_some_and(|s| s.archived);
-    if composer(app).is_some_and(settled) {
-        return None;
+pub fn target(window: El, app: &App) -> El {
+    let settled = |id: &String| app.store.session(id).is_some_and(|s| s.archived);
+    if composer(app).is_none_or(|key| key.as_ref().is_some_and(settled)) {
+        return window;
     }
-    let pane = el()
-        .key("attachments/drop")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+    window
         .on_drop_hover(|app: &mut App, over, _| app.part_mut::<Dragging>().0 = over)
         .on_drop_files(|app: &mut App, files, tx: &mut Tx| {
             app.part_mut::<Dragging>().0 = false;
+            let Some(to) = composer(app) else { return };
             let paths = files.iter().filter_map(|f| f.to_str().map(str::to_string));
-            let to = composer(app);
             ui_attachments::add(app, to.as_deref(), paths.collect(), tx, |_, _, _| {});
-        });
-    Some(pane)
+        })
 }
 
 pub fn hint(app: &App) -> Option<El> {

@@ -7,7 +7,7 @@ mod drop;
 mod tray;
 
 use rune::{El, KeyEvent, Tx};
-use ui_base::{App, Page, Part, Place, Shortcut, Value, pressed};
+use ui_base::{App, Page, Part, Place, Shortcut, Value, View, pressed};
 
 pub struct Attachments;
 
@@ -20,9 +20,12 @@ impl Part for Attachments {
         match place {
             Place::Attachments(of) => Some(tray::draw(app, of)),
             Place::DropToAttach => drop::hint(app),
-            Place::Overlay => drop::target(app),
             _ => None,
         }
+    }
+
+    fn window(&self, window: El, app: &App) -> El {
+        drop::target(window, app)
     }
 
     fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
@@ -33,17 +36,19 @@ impl Part for Attachments {
 
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         // Settings takes every chord but its own few.
-        if app.nav.page == Page::Settings || !pressed(app, Shortcut::Attach, key, tx) {
+        if app.nav.page == Page::Settings {
             return false;
         }
-        let to = composer(app);
+        let Some(to) = composer(app).filter(|_| pressed(app, Shortcut::Attach, key, tx)) else {
+            return false;
+        };
         ui_attachments::pick(to.as_deref(), tx);
         true
     }
 }
 
-/// The composer last on screen, which files dropped or picked go to: over a
-/// page, that is still the one behind it.
+/// The composer on screen, or behind Settings, which hides what it covers
+/// rather than closing it.
 #[derive(Default)]
 struct Composer(Option<Shown>);
 
@@ -52,12 +57,18 @@ struct Shown {
     new_task: bool,
 }
 
-fn composer(app: &App) -> Option<String> {
+/// The tray files dropped or picked go to: `None` where no composer is up, since
+/// they would go out unseen with the next prompt.
+fn composer(app: &App) -> Option<Option<String>> {
     let shown = app.part::<Composer>().and_then(|c| c.0.as_ref());
     match app.nav.page {
-        Page::Task => app.nav.session.clone(),
+        Page::Task => (app.nav.view == View::Chat).then(|| app.nav.session.clone()),
         // An open draft has a key of its own, which only its composer names.
-        Page::NewTask => shown.filter(|s| s.new_task).and_then(|s| s.key.clone()),
-        _ => shown.map_or_else(|| app.nav.session.clone(), |s| s.key.clone()),
+        Page::NewTask => Some(shown.filter(|s| s.new_task).and_then(|s| s.key.clone())),
+        Page::Settings => shown.map(|s| s.key.clone()),
+        _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests;
