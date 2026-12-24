@@ -37,8 +37,8 @@ pub use keys::{SHORTCUTS, Shortcut, chord, hint, keycaps, label, pressed};
 pub use listener::{Heard, Listener};
 pub use notice::{Notice, NoticeKind, Sound};
 pub use part::{
-    Action, Cover, FileAsk, Landmark, ModelPick, More, Page, PanelTab, Part, Picture, Place, PullBody, Shown, TabFacts,
-    TermAct, Tray, Typing, View, Work,
+    Action, Cover, FileAsk, Landmark, ModelPick, More, Page, PanelTab, Part, Picture, Place, PullBody, ServerAsk,
+    Shown, TabFacts, Tailscale, TermAct, Tray, Typing, View, Work,
 };
 pub use prefs::Prefs;
 pub use resize::{CHAT_MIN, Panes};

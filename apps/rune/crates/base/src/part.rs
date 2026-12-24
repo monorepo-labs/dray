@@ -5,6 +5,7 @@ use dray_core::events::AgentEvent;
 use dray_core::harness::Harness;
 use dray_core::issues::{Issue, IssueRef, IssueTracker};
 use dray_core::models::{Effort, ModelId};
+use dray_core::org_link::LinkedOrg;
 use rune::{App as Host, El, KeyEvent, Tx};
 use serde_json::Value;
 use ui_store::{GiveBack, Prompt, Read, TermTab};
@@ -136,6 +137,8 @@ pub enum Place<'a> {
     /// One server's agents and their sign-ins, by its id: the last step of
     /// installing Dray there.
     ServerAgents(&'a str),
+    /// A Tailscale control inside a server's row.
+    Tailscale(Tailscale<'a>),
     /// The panel beside the issues and pull requests pages: its frame.
     PagePanel(Page),
     /// What the panel beside a page holds: the picked row's details, or `None` with none picked.
@@ -232,6 +235,36 @@ pub enum Cover {
     Instead,
 }
 
+/// What `add-server` draws for the Servers tab. See [`Place::Tailscale`].
+#[derive(Clone, Copy)]
+pub enum Tailscale<'a> {
+    /// What it still wants on a server: the server's id, and `need` as `RemoteAccess` carries it.
+    Need(&'a str, &'a Value),
+    /// The Tailscale half of turning Remote on for a server. A press is a [`ServerAsk::PickTailscale`].
+    Choice(&'a str),
+    /// The page's own way to the setup guide.
+    Note,
+}
+
+/// What the Servers tab and the dialogs that add a server ask of each other.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ServerAsk {
+    /// Open Add server, over the orgs a new one can go in.
+    Add(Vec<LinkedOrg>),
+    /// The orgs moved, for an Add server that may be open.
+    Orgs(Vec<LinkedOrg>),
+    /// The Servers tab has gone from the screen, and its dialogs go with it.
+    Leave,
+    /// Ask whether a saved server's host key is right, then connect it. `fix` as `ServerInfo` carries it.
+    Trust { id: String, line: String, fix: Value },
+    /// Put Dray on a saved server that has none.
+    SetUp { id: String, line: String, name: String },
+    /// Remote is to come on over Tailscale, on the server with this id.
+    PickTailscale(String),
+    /// Link a server just added to `org`, once it answers.
+    Link { server: String, org: LinkedOrg },
+}
+
 /// What the attachments need to know of the composer they are drawn in.
 #[derive(Clone, Copy, Debug)]
 pub struct Tray<'a> {
@@ -293,6 +326,7 @@ pub enum Action {
     OpenSettings(&'static str),
     /// Something the reader asked for failed, in a sentence.
     Notice(String),
+    Server(ServerAsk),
     /// Put a card on the notice stack.
     Raise(Notice),
     /// Take a card off it: what it was about, and its kind, or every kind.
