@@ -26,6 +26,7 @@ pub enum Entry<S: 'static> {
 
 pub struct Item<S: 'static> {
     label: String,
+    detail: Option<String>,
     icon: Option<&'static Icon>,
     hint: Option<String>,
     trailing: Option<El>,
@@ -41,6 +42,7 @@ impl<S: 'static> Item<S> {
     pub fn new(label: impl Into<String>) -> Item<S> {
         Item {
             label: label.into(),
+            detail: None,
             icon: None,
             hint: None,
             trailing: None,
@@ -55,6 +57,12 @@ impl<S: 'static> Item<S> {
 
     pub fn icon(mut self, icon: &'static Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// What picking it does, on lines of its own under the label.
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
         self
     }
 
@@ -115,9 +123,9 @@ impl<S: 'static> From<Item<S>> for Entry<S> {
 pub struct Menu<S: 'static> {
     key: String,
     at: At,
+    align: rune::Align,
     width: Option<f32>,
     font: TextStyle,
-    align: rune::Align,
     wrap: bool,
     entries: Vec<Entry<S>>,
     sub: Option<String>,
@@ -134,9 +142,9 @@ impl<S: 'static> Menu<S> {
         Menu {
             key: key.into(),
             at,
+            align: rune::Align::Start,
             width: None,
             font: TEXT,
-            align: rune::Align::Start,
             wrap: false,
             entries,
             sub: None,
@@ -149,15 +157,15 @@ impl<S: 'static> Menu<S> {
         self
     }
 
-    /// Rows at the interface's 13px, as the sidebar's menus write `text-ui`.
-    pub fn ui_text(mut self) -> Self {
-        self.font = type_::UI;
+    /// Lines its far edge up with the trigger's, for one at the end of a row.
+    pub fn align_end(mut self) -> Self {
+        self.align = rune::Align::End;
         self
     }
 
-    /// `align="end"`: the menu's far edge meets its trigger's.
-    pub fn align_end(mut self) -> Self {
-        self.align = rune::Align::End;
+    /// Rows at the interface's 13px, as the sidebar's menus write `text-ui`.
+    pub fn ui_text(mut self) -> Self {
+        self.font = type_::UI;
         self
     }
 
@@ -274,13 +282,10 @@ impl<S: 'static> Rows<'_, S> {
             false => self.look.var("--accent"),
         };
         let label = text(item.label.clone()).font(self.font).color(ink);
+        let rest = if open { lit } else { Color::TRANSPARENT };
         let mut e = row()
-            .px(6.0)
-            .py(4.0)
             .gap(6.0)
             .items_center()
-            .radius(radius::MD)
-            .fill(if open { lit } else { Color::TRANSPARENT })
             .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
             .children(match self.wrap {
                 true => vec![label.wrap().grow(1.0).shrink()],
@@ -290,12 +295,22 @@ impl<S: 'static> Rows<'_, S> {
             e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
         }
         if item.checked == Some(true) {
-            e = e.child(icon(&lucide::CHECK, 16.0).color(ink));
+            let size = if item.detail.is_some() { 14.0 } else { 16.0 };
+            e = e.child(icon(&lucide::CHECK, size).color(ink));
         }
         if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
         }
         e = e.children(item.trailing);
+        if let Some(detail) = item.detail {
+            let detail = text(detail)
+                .font(type_::UI)
+                .color(c.muted_foreground)
+                .group_color(self.look.var("--accent-foreground"))
+                .wrap();
+            e = col().hover_group().child(e).child(detail);
+        }
+        let e = e.px(6.0).py(4.0).radius(radius::MD).fill(rest);
         let mut wired = headless::MenuItem::new(&key, item.label.clone())
             .disabled(item.disabled)
             .visual(e);
