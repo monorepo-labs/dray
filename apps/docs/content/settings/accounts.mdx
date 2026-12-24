@@ -5,18 +5,18 @@ sidebar:
   order: 1
 ---
 
-Each agent CLI keeps its own login. The **Agents** tab in Settings asks each one who it is signed in as, so you can check before a turn fails on an expired login. Dray stores no agent credential: a sign-in lands in the CLI's own store.
+Each agent CLI keeps its own login. The **Agents** tab in Settings asks each one who it is signed in as, so you can check before a turn fails on an expired login. A sign-in lands in the CLI's own store. The one credential Dray keeps is an Anthropic API key you paste for Claude Code, in its Vault.
 
 Your Dray account is separate, and lives in the account card at the top of Settings. See [Your account](/settings#your-account).
 
 ## Where it is
 
-Settings → Agents. Open Settings with the gear in the sidebar or `⌘,`. At the right of the tab's title sit **Add agent**, for [adding an ACP agent](#add-an-acp-agent), and **Refresh**.
+Settings → Agents. Open Settings with the gear in the sidebar or `⌘,`. At the right of the tab's title sit **Add agent**, for [adding an ACP agent](#add-an-acp-agent), and **Refresh**. Once you have added a server, a menu with a machine's name sits there too. It picks whose accounts you are looking at.
 
 From the top, the tab holds:
 
 - **Update agents automatically**, a switch. See [Keep agents updated](#keep-agents-updated).
-- **Accounts on**, a menu picking which machine's accounts you are looking at. It is there only once you have added a server.
+- **Auto merge**, a switch for each bot whose agent can merge on its own.
 - One block per agent: Claude Code, Codex, pi, omp, fx, Grok Build, OpenCode and Antigravity, then one for each ACP agent you added.
 - A **GitHub** block at the bottom, for `gh`.
 
@@ -44,7 +44,7 @@ What each agent shows:
 | omp | One row per provider omp is signed in to, with whether it uses OAuth or an API key. A provider omp reads from an environment variable or its own config says so. With none, the block says "No account signed in." |
 | fx | Three rows, always: **Vercel AI Gateway**, **Codex** and **Grok**, signed in or not. |
 | Grok Build | One row, **xAI**: email and name. An `XAI_API_KEY` set in Dray's environment also counts as signed in. |
-| OpenCode | One row per provider OpenCode holds a login for, named as OpenCode spells it (like `anthropic`), with whether it uses OAuth or an API key. With none, one row, **OpenCode**, not signed in. |
+| OpenCode | One row per provider OpenCode holds a login for, with whether it uses OAuth or an API key. With none, one row, **OpenCode**, not signed in. |
 | Antigravity | One row, **Google**, with the email of the Google account Antigravity signed in with. |
 | GitHub | One row, **github.com**, with the `gh` user. |
 
@@ -61,7 +61,7 @@ A row that is not signed in has a **Sign in** button. A signed-in row has a ⋯ 
     Press **Sign in**, or pick an item from the ⋯ menu. The list is replaced by a form titled "Sign in to" or "Reauthorize", then the agent's name.
   </Step>
   <Step title="Pick the provider and method">
-    For pi and fx, the form has a **Provider**, already set when you came from a provider's row. For an omp API key, type the provider's name as omp spells it, like `openrouter`. Where there is more than one way in, pick one under **Method**. The one you already use is marked **in use**.
+    For pi, fx and OpenCode 2, the form has a **Provider**, already set when you came from a provider's row. For an omp API key, type the provider's name as omp spells it, like `openrouter`. Where there is more than one way in, pick one under **Method**. The one you already use is marked **in use**.
   </Step>
   <Step title="Run it or paste a key">
     Most methods are a command. Press **Run in Terminal** and Dray opens a terminal running it, in the selected session's folder. Finish the login there, usually in your browser. The command is shown with a copy button if you would rather run it somewhere else.
@@ -75,7 +75,7 @@ A row that is not signed in has a **Sign in** button. A signed-in row has a ⋯ 
 
 On a Mac, the command always opens in Terminal.app, whatever terminal you pick elsewhere. On Linux it opens in your own terminal, and the window waits for Enter when the command ends.
 
-When **Accounts on** names a server, **Run in Terminal** opens a terminal on your computer, already logged in to that server, running the login there. Where a method has a variant for a machine with no browser, the server gets that one.
+When the machine menu names a server, **Run in Terminal** opens a terminal on your computer, already logged in to that server, running the login there. On a server you added by its address, copy the command and run it there yourself. Where a method has a variant for a machine with no browser, the server gets that one.
 
 GitHub has no form. **Sign in**, or **Reauthorize** in its ⋯ menu, opens a terminal running `gh auth login` through the web.
 
@@ -85,6 +85,7 @@ GitHub has no form. **Sign in**, or **Reauthorize** in its ⋯ menu, opens a ter
 |---|---|---|
 | Claude Code | Claude subscription | `claude auth login` |
 | Claude Code | Anthropic Console | `claude auth login --console`. Billed per token against your Console account. |
+| Claude Code | Anthropic API key | Paste the key. Billed per token. |
 | Codex | ChatGPT subscription | `codex login` |
 | Codex | OpenAI API key | Paste the key. Billed per token. Replaces the ChatGPT sign-in until you sign in again. |
 | pi | Sign in with the provider | `pi auth login <provider>`. With a pi older than 1.5.1 it opens `pi` instead: type `/login`, then pick the provider. Offered only for providers that have OAuth, such as Anthropic, GitHub Copilot, OpenAI, OpenRouter and xAI. |
@@ -97,23 +98,26 @@ GitHub has no form. **Sign in**, or **Reauthorize** in its ⋯ menu, opens a ter
 | fx, Grok | Sign in | `fx login grok` |
 | Grok Build | Grok account | `grok login` |
 | Grok Build | Device code | `grok login --device-auth`. For a machine with no browser; finish the sign-in elsewhere. |
-| OpenCode | Sign in | `opencode auth login`, which asks for the provider, then a key or a sign-in. Reauthorizing a provider's row runs `opencode auth login -p <provider>`. |
+| OpenCode | Sign in | `opencode auth login`, which asks for the provider, then a key or a sign-in. Reauthorizing a provider's row runs `opencode auth login -p <provider>`. On OpenCode 2 you pick the provider in Dray, which runs `opencode auth login <provider>`. |
+| OpenCode 2 | API key | Paste the key. Offered for providers that take one. |
 | Antigravity | Google account | `agy`, which asks how to sign in first. Pick **Google OAuth**. |
 | GitHub | — | `gh auth login`, through the web. |
 
 ### API keys
 
-Codex, pi and omp take a key in Dray. The field says where it goes: "Stored by Codex, not by Dray". A Codex key is handed to Codex's own store, a pi key is written into pi's own credential file, and an omp key is handed to omp, which keeps it in its own encrypted store. Dray keeps no copy.
+Claude Code, Codex, pi, omp and OpenCode 2 take a key in Dray. The field says where it goes: "Stored by Codex, not by Dray". A Codex key is handed to Codex's own store, a pi key is written into pi's own credential file, an omp key is handed to omp, which keeps it in its own encrypted store, and an OpenCode key is handed to OpenCode. Dray keeps no copy of those. A Claude Code key is saved in Dray's Vault, since Claude Code has no store for one.
 
 For pi, Dray first asks pi whether it knows the provider, and refuses a name it doesn't. pi checks the key itself the next time the rows are read, and a key it refuses shows as a row that is not signed in, with pi's reason.
 
-## Add a pi or omp provider
+## Add a pi, omp or OpenCode provider
 
 pi signs in one provider at a time, so the pi block has **Add an account**. Pick a provider from the list, or pick **Custom…** and type its name as pi spells it, such as `openrouter` or `moonshotai`. pi itself decides whether the name exists. Then pick a method as above.
 
 omp's block has **Add an account** too, with no list. **Sign in** runs `omp login`, which asks which provider. **API key** asks you to type the provider's name, and omp decides whether it exists.
 
-The other agents have no Add button. Claude Code, Codex, Grok Build and Antigravity each hold one login, so signing in again replaces it. fx already shows all three of its providers as rows. OpenCode's **Sign in**, shown while it has no login, runs its own login, which asks which provider. Once one provider is signed in, add another by running `opencode auth login` in a terminal.
+OpenCode's block has **Add an account** too. On OpenCode 2 you pick the provider from a list; on OpenCode 1 its own login asks which provider.
+
+The other agents have no Add button. Claude Code, Codex, Grok Build and Antigravity each hold one login, so signing in again replaces it. fx already shows all three of its providers as rows.
 
 ## Reauthorize
 
@@ -123,11 +127,11 @@ Use **Reauthorize** when a login has gone stale or you want to sign in as someon
 
 Pick **Sign out** in a row's ⋯ menu. The row asks **Sign out?** before it does anything; confirm with **Sign out** or back out with **Cancel**.
 
-Sign out is offered for Claude Code, Codex, each fx provider and Grok Build. For pi it is offered only on a provider held in pi's own credential file, not one pi reads from your environment. For omp it is offered on a provider whose credential omp stores, not one it reads from an environment variable or its config. A Grok login that comes from `XAI_API_KEY` has no sign-out, since that lives in your environment. OpenCode and GitHub have none: run `opencode auth logout` or `gh auth logout` yourself. Antigravity has none either: run `agy` in a terminal and type `/logout`.
+Sign out is offered for Claude Code, Codex, each fx provider and Grok Build. For pi it is offered only on a provider held in pi's own credential file, not one pi reads from your environment. For omp it is offered on a provider whose credential omp stores, not one it reads from an environment variable or its config. A Grok login that comes from `XAI_API_KEY` has no sign-out, since that lives in your environment. On OpenCode 2 it is offered on a provider whose login OpenCode stores. OpenCode 1 and GitHub have none: run `opencode auth logout` or `gh auth logout` yourself. Antigravity has none either: run `agy` in a terminal and type `/logout`.
 
 ## Add an ACP agent
 
-**Add agent**, at the right of the tab's title, adds an agent that speaks ACP: one from the public ACP registry, which Dray installs, or a command of your own under **Add custom**. Each added agent gets a block after the built-in ones, with the command it runs, a switch for the picker and **Remove**. It is added on this machine, or on the server **Accounts on** names. See [Add an ACP agent](/using-dray/agents#add-an-acp-agent).
+**Add agent**, at the right of the tab's title, adds an agent that speaks ACP: one from the public ACP registry, which Dray installs, or a command of your own under **Add custom**. Each added agent gets a block after the built-in ones, with its version, or the command it runs if you added your own, a switch for the picker and **Remove**. It is added on this machine, or on the server the machine menu names. See [Add an ACP agent](/using-dray/agents#add-an-acp-agent).
 
 An added agent signs in through its own CLI. When it needs a sign-in, the composer offers one.
 
@@ -148,5 +152,5 @@ To update a server's agents now, open **Settings → Servers**, then `⋯` → *
 - Dray cannot sign an agent in without a terminal or a pasted key. Every browser login runs in a terminal.
 - Nothing polls. After a sign-in in a terminal, come back to the window or press **Refresh** to see it.
 - Accounts are asked in the selected session's folder, since a CLI can read settings from the project it runs in.
-- OpenCode's rows come from its own credential file, so a key it reads from an environment variable is not listed, though it still works.
+- OpenCode 1's rows come from its own credential file, so a key it reads from an environment variable is not listed, though it still works.
 - Antigravity's row reads only its Google sign-in. A Gemini API key or Google Cloud credentials it uses instead are not read, so the row shows not signed in.

@@ -1,6 +1,6 @@
 ---
 title: Settings
-description: Open Settings with the gear or ⌘, sign out of your Dray account, and find what each tab holds — appearance, spaces, servers, agents, transcription, integrations, shortcuts, Dray Island, the composer's buttons, break reminders, the changelog and About.
+description: Open Settings with the gear or ⌘, sign out of your Dray account, and find what each tab holds — servers, sandboxes, projects, agents, the Vault, transcription, appearance, spaces, integrations, shortcuts, Dray Island, the composer's buttons, break reminders, the changelog and About.
 sidebar:
   order: 0
 ---
@@ -30,13 +30,20 @@ If you skipped signing in, the card reads **Sign in** instead. Click it to open 
 |---|---|
 | Appearance | Theme, light or dark, zoom, and where the side panel sits. See [Appearance](/settings/appearance). |
 | Spaces | Make, rename and remove spaces, and file projects into them. See [Spaces](/using-dray/spaces). |
-| Servers | This machine's background server, remote access, pairing a phone, and the other machines you run sessions on. |
+| Servers | This machine's background server, remote access, connecting a phone, and the other machines you run sessions on. |
+| Sandboxes | The sandbox providers you connect, and each project's base. |
+| Projects | Where each project's bot tasks run. |
+| Import | Bring in sessions from Claude Code, Codex and your other agents. |
 | Agents | Which account each agent and `gh` is signed in as, and how to sign in or out. See [Agents and accounts](/settings/accounts). |
+| Cloud | Your bots' machine on Dray Cloud, and its plan. |
+| Vault | The keys you saved for your agents, per machine. |
 | Transcription | Dictation models and your microphone. See [Dictation](/settings/dictation). |
 | Integrations | Which app opens files, the in-app browser's Chromium, and a connected issue tracker. |
+| Browser | Profiles for the in-app browser. |
 | Shortcuts | Every keyboard shortcut, each one changeable. See [Shortcuts](/settings/shortcuts). |
 | Island | Dray Island: turn it on, and set its shortcut, position and layout. On a Mac it needs macOS 15 or later. |
-| Composer | The buttons above the composer: switch the built-in ones on or off, add your own, and reorder them. |
+| Labs | Dray Island experiments: voice replies and message bubbles. |
+| Composer | Prompt suggestions, and the buttons above the composer: switch the built-in ones on or off, add your own, and reorder them. |
 | Breaks | Break reminders, how often they come, and which cards a break shows. |
 | Changelog | Every release and what changed in it. |
 | About | Updates, the beta channel, the analytics switch, and how to support or reach the author. |
@@ -47,15 +54,15 @@ Spaces has two lists. **Spaces** is where you make, rename and remove a space. *
 
 ## Servers
 
-Under the tab's title: "Ask your bot or any session to set one up for you. No need to add each by hand." An agent can add a server for you with `dray machine add`. See [Servers](/cli/servers).
+A note under the list says "You can also ask your bot to add servers". An agent adds one with `dray machine add`. See [Servers](/cli/servers).
 
-The first row is this machine's background server, the one that runs your sessions with Dray open or closed. Its **Turn on remote access** button gives it a public address that another machine can connect to; **Stop remote access** turns that off. While it is on, the row shows the address with buttons to copy the address and the token, and a QR code button, **Pair a phone**, for the Dray app on iPhone. See [Remote access](/reference/remote-access).
+The first row is this machine's background server, the one that runs your sessions with Dray open or closed. **Remote** gives it an address that another machine can connect to, over **Tailscale** or the **Dray relay**; press it again to turn that off. While it is on, the QR code button, **Connect a device**, shows a code for the Dray phone app, with buttons to copy the address and the token. See [Remote access](/reference/remote-access).
 
-**Add server**, at the top right, connects a Linux machine you can SSH into, or any running `dray serve` by its address and token. The full walk-through is on [Connect a server](/server). Each server has a switch to connect or disconnect it, and a `⋯` menu with **Rename**, **Check for updates**, **Join beta** or **Leave beta**, and **Remove**. When a newer version is out for a server, its row says "Update available" with **Update** and **Ignore**.
+**Add server**, at the top right, connects a Linux machine you can SSH into, or any running Dray server by its address and token. The full walk-through is on [Connect a server](/server). Each server has a switch to connect or disconnect it, and a `⋯` menu with **Rename**, **Move to** (another organization), **Unlink from** its organization, **Check for updates**, **Update agents**, **Join beta** or **Leave beta**, and **Remove**. When a newer version is out for a server, its row shows a button with that version; press it to update.
 
 **Remove** asks in the row before it forgets the server. If tasks there last looked unfinished (running, waiting on you, or with an unmerged PR), the row names them first. Removing clears those tasks from this device; anything running keeps running on the server.
 
-With at least one server added, **Share these servers** lets your phone, or a Mac paired with this one, reach every server in the list through this machine, with no pairing of its own. It is off until you turn it on.
+While **Remote** is on, **Share servers** lets your phone, or a Mac paired with this one, reach every server in the list through this machine, with no pairing of its own. It is off until you turn it on.
 
 ## Agents
 
@@ -67,7 +74,7 @@ Download a model for dictation, pick your microphone, and choose whether other a
 
 ## Integrations
 
-- **Open files with** — the app a filename from the chat opens in when you ⌘-click it. Lists the editors Dray finds installed, plus Finder (your file manager on Linux). Finder selects the file rather than opening it, and is used whenever no editor is picked or the pick fails. Markdown files open in Dray's own panel instead.
+- **Open files with** — the app a filename from the chat opens in when you ⌘-click it. Lists the editors Dray finds installed, plus Finder (your file manager on Linux and Windows). Finder selects the file rather than opening it, and is used whenever no editor is picked or the pick fails. Markdown files open in Dray's own panel instead.
 - **Browser** — the Chromium that Dray's built-in browser runs on. It is not shipped with the app; Dray downloads it after install. The row shows its progress, offers **Retry** if the download failed, and **Remove** to take the space back. A removed copy downloads again the next time Dray starts.
 - **On the Issues page** — the issue trackers you have connected, each with whose account it is. **Disconnect** takes one off the page. Sessions keep the issues they are tagged with.
 - **Add a tracker** — the ones you can connect: GitHub, Linear, GitLab and tracker plugins. See [Issues](/settings/issues).
@@ -78,17 +85,18 @@ Search, rebind, unbind or reset any shortcut. See [Shortcuts](/settings/shortcut
 
 ## Island
 
-Under the tab's title: "Right-click the island to change these from the island itself."
+You can also right-click the island to change these from the island itself.
 
 - **Dray Island**: the switch. The island is a composer that floats over every app, for prompts, dictation and answering cards.
 - **Shortcut**: the key you press and let go on its own to open the island. Press it again while it is open to dictate.
+- **Hold to talk, release to send**: hold the shortcut to dictate, and let go to send.
 - **Position** and **Layout**: where it sits on screen, and whether the orb sits beside the input (**Compact**) or alone above it (**Expanded**).
 - **Messages** shows or hides the messages above the draft.
 - On a Mac only: **Open with** (**Single tap** or **Double tap**) and **Screenshot key**, a global shortcut that takes a screenshot into the draft from any app.
 
 ## Composer
 
-Under the tab's title: "The buttons that rise out of the composer's top edge on hover. Each sends its prompt as if you had typed it." Switch the built-in buttons on or off, drag rows to reorder them, and **Add button** to make your own.
+**Prompt suggestions** turns Claude Code's guess at your next prompt on or off. Below it are the buttons that rise out of the composer's top edge on hover. Each sends its prompt as if you had typed it. Switch the built-in buttons on or off, drag rows to reorder them, and **Add button** to make your own.
 
 ## Breaks
 
@@ -102,8 +110,8 @@ The release notes for every version, newest first. **View changelog** in About o
 
 ## About
 
-- **Updates**: **Check for updates**, then **Restart to update** once a new version has downloaded. While any session is mid-turn, the restart button is held until the turn finishes.
-- **Beta updates**: **Turn on** to get new versions early, before they are fully tested. **Turn off** goes back to stable. Both ask you to confirm.
+- **Updates**: **Check for updates**, then **Restart to update** once a new version has downloaded. While a session on this machine is mid-turn, the restart button is held until the turn finishes.
+- **Beta updates**: turn on to get new versions early, before they are fully tested. Off goes back to stable. Both ask you to confirm.
 - **What's new**: **View changelog** opens the Changelog tab.
 - **Share usage analytics**: turn off to stop Dray sending anonymous usage events. Shown off and locked when `DRAY_NO_ANALYTICS` is set. See [Privacy](/reference/privacy#turn-analytics-off).
 - **Support**: **Sponsor** and **Star on GitHub**, with the people who already sponsor Dray.
@@ -111,4 +119,4 @@ The release notes for every version, newest first. **View changelog** in About o
 
 ## Limits
 
-- Settings opens on Appearance each time, except when Dray sends you to a tab, such as Transcription when you press the mic with no model downloaded.
+- Settings opens on Servers each time, except when Dray sends you to a tab, such as Transcription when you press the mic with no model downloaded.

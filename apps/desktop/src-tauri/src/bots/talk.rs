@@ -25,11 +25,17 @@ const WINDOW: Duration = Duration::from_secs(5 * 60);
 /// How long a chain's messages are kept for the repeat check.
 const CHAIN_LIFE: Duration = Duration::from_secs(60 * 60);
 
+/// How long after a turn's end an ask it never read waits for another to open.
+/// Claude Code opens the next at once where it holds anything.
+pub const NEXT_TURN: Duration = Duration::from_secs(10);
+/// Turns an unread ask may outlast, for an agent never idle that long.
+const MAX_PASSED: u32 = 5;
+
 /// The chain each session's turn belongs to, and how deep: set as a bot's
 /// message reaches its child, dropped as anyone else's does.
 static CURRENT: LazyLock<Mutex<HashMap<String, (String, u32)>>> = LazyLock::new(Default::default);
 /// Asks a session's child has been given and whose turn has not ended.
-static ASKS: LazyLock<Mutex<HashMap<String, Vec<Ask>>>> = LazyLock::new(Default::default);
+static ASKS: LazyLock<Mutex<HashMap<String, Vec<Given>>>> = LazyLock::new(Default::default);
 /// Per chain, what was sent to whom, for the repeat check.
 static SENT: LazyLock<Mutex<HashMap<String, (Instant, HashSet<(String, u64)>)>>> = LazyLock::new(Default::default);
 /// Per pair of bots, when each message between them went.
@@ -49,6 +55,18 @@ pub struct Ask {
     /// Asked from another machine: the answer is kept for that machine's
     /// server to collect by this id ([`crate::remote_asks`]).
     pub remote: Option<String>,
+}
+
+/// An ask as its child was given it.
+struct Given {
+    ask: Ask,
+    /// Its message, until the agent says it read it. Claude Code buffers a
+    /// message written too late for the running turn and reads it in the next,
+    /// so the turn ending now does not answer it.
+    unread: Option<String>,
+    /// Turns that ended without reading it, and when the last did.
+    passed: u32,
+    passed_at: Option<Instant>,
 }
 
 /// Why a bot's message was not sent.
@@ -130,6 +148,50 @@ fn admit_at(now: Instant, from: &str, to: &str, chain: &str, hop: u32, text: &st
     Ok(())
 }
 
+/// A message [`admit`] let through, taken back on drop unless it was [`sent`](Self::sent):
+/// a failed send would otherwise have its retry refused as a repeat, and leave
+/// the ask it was answering unanswered.
+#[must_use]
+pub struct Admitted {
+    session_id: String,
+    chain: String,
+    key: (String, u64),
+    answered: Vec<Given>,
+    sent: bool,
+}
+
+impl Admitted {
+    /// Counts `text` from `session_id` to bot `to` as the answer to whatever
+    /// `to` asked it.
+    pub fn new(session_id: &str, to: &str, chain: &str, text: &str) -> Self {
+        Self {
+            session_id: session_id.to_string(),
+            chain: chain.to_string(),
+            key: (to.to_string(), text_hash(text)),
+            answered: answered(session_id, to),
+            sent: false,
+        }
+    }
+
+    pub fn sent(mut self) {
+        self.sent = true;
+    }
+}
+
+impl Drop for Admitted {
+    fn drop(&mut self) {
+        if self.sent {
+            return;
+        }
+        if let Some((_, seen)) = SENT.lock().unwrap().get_mut(&self.chain) {
+            seen.remove(&self.key);
+        }
+        if !self.answered.is_empty() {
+            ASKS.lock().unwrap().entry(self.session_id.clone()).or_default().append(&mut self.answered);
+        }
+    }
+}
+
 /// Counts a passed-back answer against the pair's window. Never refused: the
 /// asker is waiting on it, and it asks nothing of anyone.
 fn count_reply(from: &str, to: &str) {
@@ -138,17 +200,21 @@ fn count_reply(from: &str, to: &str) {
 }
 
 /// `session_id` answered the bot `to` with a message of its own, so an ask
-/// from that bot needs nothing passed back.
-pub fn answered(session_id: &str, to: &str) {
-    if let Some(asks) = ASKS.lock().unwrap().get_mut(session_id) {
-        asks.retain(|a| a.bot_id.as_deref() != Some(to));
-    }
+/// from that bot needs nothing passed back. Those asks, taken.
+fn answered(session_id: &str, to: &str) -> Vec<Given> {
+    let mut asks = ASKS.lock().unwrap();
+    let Some(asks) = asks.get_mut(session_id) else { return Vec::new() };
+    let (theirs, rest) = std::mem::take(asks).into_iter().partition(|g| g.ask.bot_id.as_deref() == Some(to));
+    *asks = rest;
+    theirs
 }
 
 /// A prompt from `from` reaching `session_id`'s child: the turn it joins now
 /// belongs to that message's chain, or to none. True where it armed an ask,
 /// which the caller takes back with [`undo_ask`] if the send then fails.
-pub fn delivered(session_id: &str, from: Option<&MessageSender>) -> bool {
+/// `unread` is the prompt, on a harness that says when its agent has read one
+/// (through [`read`]); the ask waits for that.
+pub fn delivered(session_id: &str, from: Option<&MessageSender>, unread: Option<&str>) -> bool {
     match from.and_then(|f| Some((f.bot_id.as_ref()?, f.chain.as_ref()?, f.hop?))) {
         Some((_, chain, hop)) => CURRENT.lock().unwrap().insert(session_id.to_string(), (chain.clone(), hop)),
         None => CURRENT.lock().unwrap().remove(session_id),
@@ -161,8 +227,18 @@ pub fn delivered(session_id: &str, from: Option<&MessageSender>) -> bool {
         hop: from.hop,
         remote: from.ask_id.clone(),
     };
-    ASKS.lock().unwrap().entry(session_id.to_string()).or_default().push(ask);
+    let given = Given { ask, unread: unread.map(str::to_string), passed: 0, passed_at: None };
+    ASKS.lock().unwrap().entry(session_id.to_string()).or_default().push(given);
     true
+}
+
+/// `session_id`'s agent read `text`, which holds every message it took at once.
+pub fn read(session_id: &str, text: &str) {
+    if let Some(asks) = ASKS.lock().unwrap().get_mut(session_id) {
+        for given in asks.iter_mut() {
+            given.unread.take_if(|prompt| text.contains(prompt.as_str()));
+        }
+    }
 }
 
 /// Takes back the ask [`delivered`] armed last, for a send that never reached
@@ -173,9 +249,49 @@ pub fn undo_ask(session_id: &str) {
     }
 }
 
-/// The asks `session_id`'s ending turn answers, taken once.
+/// The asks `session_id`'s ending turn answers, taken once. One its agent has
+/// not read stays for the turn that will, but not for good: see [`take_passed`].
 pub fn take_asks(session_id: &str) -> Vec<Ask> {
-    ASKS.lock().unwrap().remove(session_id).unwrap_or_default()
+    take_where(session_id, |given| {
+        given.passed += 1;
+        given.passed_at = Some(Instant::now());
+        given.unread.is_none() || given.passed > MAX_PASSED
+    })
+}
+
+/// The asks still unread [`NEXT_TURN`] after a turn ended. No other opened, so
+/// the agent has nothing left to read and just never said it read them. Left
+/// here, whoever asked would wait for good.
+pub fn take_passed(session_id: &str) -> Vec<Ask> {
+    take_where(session_id, |given| given.passed_at.is_some_and(|at| at.elapsed() >= NEXT_TURN))
+}
+
+/// Whether `session_id` still holds an ask.
+pub fn asked(session_id: &str) -> bool {
+    ASKS.lock().unwrap().get(session_id).is_some_and(|asks| !asks.is_empty())
+}
+
+/// Takes `session_id`'s asks `ready` says yes to.
+fn take_where(session_id: &str, mut ready: impl FnMut(&mut Given) -> bool) -> Vec<Ask> {
+    let mut asks = ASKS.lock().unwrap();
+    let (mut taken, mut left) = (Vec::new(), Vec::new());
+    for mut given in asks.remove(session_id).unwrap_or_default() {
+        if ready(&mut given) {
+            taken.push(given.ask);
+        } else {
+            left.push(given);
+        }
+    }
+    if !left.is_empty() {
+        asks.insert(session_id.to_string(), left);
+    }
+    taken
+}
+
+/// Every ask `session_id`'s child was given, read or not, once it has died and
+/// no turn of its will answer them.
+pub fn drain_asks(session_id: &str) -> Vec<Ask> {
+    ASKS.lock().unwrap().remove(session_id).unwrap_or_default().into_iter().map(|g| g.ask).collect()
 }
 
 /// Passes `text`, the last words of `session_id`'s turn, back to each bot in
@@ -219,7 +335,10 @@ pub fn pass_back(
                 reply: Some(true),
                 ..Default::default()
             };
-            crate::orchestration::deliver_report(to, text.clone(), from, app.clone()).await?;
+            // Logged, never returned: the asks after this one are still owed theirs.
+            if let Err(e) = crate::orchestration::deliver_report(to, text.clone(), from, app.clone()).await {
+                eprintln!("[bot answer err] {e:#}");
+            }
         }
         Ok(())
     })
@@ -256,10 +375,10 @@ mod tests {
     fn a_chain_deepens_with_each_bot_message_and_ends_with_anyone_elses() {
         let (chain, hop) = next_hop("t-deepen");
         assert_eq!(hop, 1);
-        delivered("t-deepen", Some(&bot_message(&chain, 3, false)));
+        delivered("t-deepen", Some(&bot_message(&chain, 3, false)), None);
         assert_eq!(next_hop("t-deepen"), (chain.clone(), 4));
         // The user writes: the next send opens a new exchange.
-        delivered("t-deepen", None);
+        delivered("t-deepen", None, None);
         let (fresh, hop) = next_hop("t-deepen");
         assert_ne!(fresh, chain);
         assert_eq!(hop, 1);
@@ -297,22 +416,61 @@ mod tests {
 
     #[test]
     fn an_ask_waits_for_its_turn_to_end_unless_answered_by_hand() {
-        assert!(delivered("t-ask", Some(&bot_message("c", 1, true))));
+        assert!(delivered("t-ask", Some(&bot_message("c", 1, true)), None));
         let ask = Ask { session_id: "s".into(), bot_id: Some("ops".into()), chain: Some("c".into()), hop: Some(1), remote: None };
         assert_eq!(take_asks("t-ask"), vec![ask]);
         assert!(take_asks("t-ask").is_empty());
 
-        delivered("t-ask", Some(&bot_message("c", 1, true)));
-        answered("t-ask", "ops");
+        delivered("t-ask", Some(&bot_message("c", 1, true)), None);
+        Admitted::new("t-ask", "ops", "c", "done").sent();
         assert!(take_asks("t-ask").is_empty());
+    }
+
+    /// Two bots ask while a turn runs, too late for it to read either: its
+    /// words answer neither, and the next turn, which reads both, answers both.
+    #[test]
+    fn an_ask_waits_for_the_turn_that_reads_it() {
+        delivered("t-late", Some(&bot_message("c", 1, true)), Some("is it done?"));
+        delivered("t-late", Some(&bot_message("c2", 1, true)), Some("what is left?"));
+        assert!(take_asks("t-late").is_empty(), "answered by a turn that never read it");
+        read("t-late", "is it done?\nwhat is left?");
+        assert_eq!(take_asks("t-late").len(), 2);
+        assert!(take_asks("t-late").is_empty());
+
+        delivered("t-late", Some(&bot_message("c", 1, true)), Some("and now?"));
+        assert_eq!(drain_asks("t-late").len(), 1, "a dead child owes every ask, read or not");
+    }
+
+    /// An agent that never says it read an ask, and is never idle long enough
+    /// for [`take_passed`], still answers it in the end.
+    #[test]
+    fn an_ask_never_read_outlasts_only_so_many_turns() {
+        delivered("t-never", Some(&bot_message("c", 1, true)), Some("is it done?"));
+        for _ in 0..MAX_PASSED {
+            assert!(take_asks("t-never").is_empty());
+        }
+        assert!(take_passed("t-never").is_empty(), "a turn just ended, so another may be opening");
+        assert_eq!(take_asks("t-never").len(), 1);
+    }
+
+    /// A message that never went can be sent again, and answers nothing.
+    #[test]
+    fn a_failed_send_can_be_tried_again() {
+        delivered("t-retry", Some(&bot_message("c", 1, true)), None);
+        assert_eq!(admit("retry-a", "ops", "retry", 2, "all good"), Ok(()));
+        drop(Admitted::new("t-retry", "ops", "retry", "all good"));
+        assert_eq!(take_asks("t-retry").len(), 1, "the ask is still open");
+        assert_eq!(admit("retry-a", "ops", "retry", 2, "all good"), Ok(()));
+        Admitted::new("t-retry", "ops", "retry", "all good").sent();
+        assert_eq!(admit("retry-a", "ops", "retry", 2, "all good"), Err(Refusal::Repeated));
     }
 
     /// A send that never reached the child takes its ask back, or the next
     /// turn's words would go back as the answer to it.
     #[test]
     fn a_failed_send_takes_its_ask_back() {
-        delivered("t-undo", Some(&bot_message("c", 1, true)));
-        assert!(delivered("t-undo", Some(&bot_message("c", 1, true))));
+        delivered("t-undo", Some(&bot_message("c", 1, true)), None);
+        assert!(delivered("t-undo", Some(&bot_message("c", 1, true)), None));
         undo_ask("t-undo");
         assert_eq!(take_asks("t-undo").len(), 1);
     }
@@ -322,10 +480,10 @@ mod tests {
     #[test]
     fn a_task_can_ask_too() {
         let task = MessageSender { session_id: "task".into(), title: "Fix".into(), ask: Some(true), ..Default::default() };
-        assert!(delivered("t-task", Some(&task)));
+        assert!(delivered("t-task", Some(&task), None));
         let ask = Ask { session_id: "task".into(), bot_id: None, chain: None, hop: None, remote: None };
         assert_eq!(take_asks("t-task"), vec![ask]);
-        assert!(!delivered("t-task", None));
+        assert!(!delivered("t-task", None, None));
     }
 
     /// An ask from another machine carries the id its server collects by, and
@@ -340,7 +498,7 @@ mod tests {
             ask_id: Some("q1".into()),
             ..Default::default()
         };
-        assert!(delivered("t-far", Some(&far)));
+        assert!(delivered("t-far", Some(&far), None));
         assert_eq!(take_asks("t-far")[0].remote.as_deref(), Some("q1"));
         assert!(serde_json::to_value(&far).unwrap().get("askId").is_none());
     }

@@ -61,8 +61,8 @@ const FAQ: FaqEntry[] = [
   },
   {
     q: "Does Dray have MCP?",
-    a: "Yes, Dray has an MCP server. Run Dray from inside ChatGPT, Claude, Grok Bot or any other agent: start tasks, check on them and answer their questions, all from that chat. Add https://mcp.drayhq.com/mcp to get started.",
-    link: { label: "Set up MCP", href: "/docs/reference/assistants" },
+    a: "Yes, Dray has an MCP server. Run Dray from inside ChatGPT, Claude, Grok Bot or any other agent: start tasks, check on them and answer their questions, all from that chat. Add https://mcp.drayhq.com to get started.",
+    link: { label: "Set up MCP", href: "/docs/reference/dray-mcp" },
   },
   {
     q: "Is Dray safe to use with my Claude subscription?",

@@ -28,6 +28,7 @@ pub mod rpc;
 use crate::events::{AgentEventPayload, ApprovalPolicy, TurnStatus};
 use crate::harness::claude_code::permissions::PendingPermissions;
 use crate::harness::{read_stderr, record_failure, record_unsupported_request, Harness::Pi};
+use crate::harness::rpc::AgentLines;
 use crate::models::{Effort, Model, ModelId};
 use crate::session::{QueuedMessages, Session, StatusTracker, Transport};
 use crate::store::{self, next_seq_by_session_id};
@@ -281,8 +282,6 @@ pub(crate) async fn attach_as(
         let seq = seq.clone();
         let pending = pending.clone();
         let context_window = context_window.clone();
-        let desk_id = session_id.clone();
-        let teardown_app = app.clone();
         async move {
             if let Err(error) = read_stdout(
                 stdout,
@@ -294,24 +293,13 @@ pub(crate) async fn attach_as(
                 pending,
                 seq,
                 context_window,
+                desk_token,
                 app,
             )
             .await
             {
                 eprintln!("Failed to read {label} stdout: {error}");
             }
-
-            // The reader ending is the one signal that covers every way a pi can
-            // leave — asked to, killed, crashed, or never past the handshake —
-            // so the desk ends here and nowhere else. A stale one answers: the
-            // click takes the entry, the line joins a queue whose writer has
-            // already broken, and the card retires saying "Answered" for a reply
-            // that reached nothing.
-            //
-            // By token, because a respawn reuses the session id and nothing
-            // joins this task: without it a slow teardown retires the *next*
-            // pi's dialog and takes its desk with it.
-            desk::end(&desk_id, desk_token, &teardown_app);
 
             // pi writes through the name it was spawned on, so a spare's stays
             // until it exits. Left behind, it would keep the conversation on
@@ -788,13 +776,13 @@ async fn read_stdout(
     pending: PendingPermissions,
     seq: Arc<AtomicU64>,
     context_window: Arc<AtomicU64>,
+    desk_token: u64,
     app: Sink,
 ) -> Result<()> {
-    let reader = BufReader::new(stdout);
     // Splits on `\n` alone, which is what pi's framing requires: `U+2028` and
     // `U+2029` are legal inside JSON strings, so a reader treating them as line
     // breaks would corrupt any record containing one.
-    let mut lines = reader.lines();
+    let mut lines = AgentLines::new(stdout);
     let dialect = client.dialect();
     let harness = dialect.harness();
     let label = dialect.label();
@@ -992,42 +980,30 @@ async fn read_stdout(
     // out its timeout.
     client.fail_pending();
 
-    // The child is gone. `agent_settled` is the only line that closes a turn,
-    // and a pi that dies mid-turn cannot send one — so without this the session
-    // sits `in_progress` forever with a complete-looking transcript, every tool
-    // row shimmering, and a Stop that answers success and does nothing.
+    // The reader ending is the one signal that covers every way a pi can
+    // leave — asked to, killed, crashed, or never past the handshake —
+    // so the desk ends here and nowhere else. A stale one answers: the
+    // click takes the entry, the line joins a queue whose writer has
+    // already broken, and the card retires saying "Answered" for a reply
+    // that reached nothing.
     //
-    // Emitted, never logged, for the reason Claude Code's drained task set is:
-    // this describes a child that no longer exists, a persisted copy would be
-    // replayed against a session that has already been reset to `idle` at
-    // startup, and this runs after a delete may have removed the file, where an
-    // append would quietly recreate it.
-    if status.lock().await.turn_in_flight() {
-        let closed = mapper.synthesize(AgentEventPayload::TurnCompleted {
-            status: TurnStatus::Error,
-            stop_reason: None,
-            // The one sentence that names what happened. `Turn failed` alone is
-            // the fallback for an errored turn carrying no text, and this turn
-            // has a reason worth reading.
-            final_text: Some(format!("{label} stopped before the turn finished")),
-            // A child that went away, which no login fixes.
-            auth_failed: false,
-            usage: None,
-            duration_ms: None,
-            head: None,
-        });
+    // By token, because a respawn reuses the session id and nothing
+    // joins this task: without it a slow teardown retires the *next*
+    // pi's dialog and takes its desk with it.
+    desk::end(&session_id, desk_token, &app);
 
-        if let Err(err) = app.emit("agent_event", &closed) {
-            eprintln!("[{label} emit err] {err}");
-        }
-        // Published as well as tracked: the frontend follows `session_status`
-        // alone, so a tracker closed quietly left the row and the composer busy
-        // under the red row saying pi had stopped.
-        let next = status.lock().await.on_event(&closed.payload);
-        if let Some(next) = next {
-            crate::session::publish_status(&session_id, next, &app).await;
-        }
-    }
+    // `agent_settled` is the only line that closes a turn, and a pi that died
+    // mid-turn cannot send one.
+    crate::session::settle_dead_child(
+        &session_id,
+        harness,
+        &seq,
+        &status,
+        &queued,
+        &format!("{label} stopped before the turn finished"),
+        &app,
+    )
+    .await;
 
     Ok(())
 }
@@ -1326,5 +1302,36 @@ mod tests {
              first — a kill anywhere else leaks the auth lock onto the next \
              spawn. Found {kills} `child.kill()` calls in this file."
         );
+    }
+
+    /// omp's background tasks die with it. They stayed listed as running, and a
+    /// bot waiting on the task was never told its turn was over.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dead_omp_takes_its_background_tasks_with_it() {
+        let id = format!("omp-dead-{}", uuid::Uuid::now_v7());
+        let (mut agent, stdout) = crate::harness::scripted::Agent::new(&id);
+        let mut other = tokio::process::Command::new("cat").stdin(std::process::Stdio::piped()).kill_on_drop(true).spawn().unwrap();
+        let client = PiClient::with_dialect(other.stdin.take().unwrap(), Dialect::Omp);
+        let window = client.context_window();
+        let mut tracker = StatusTracker::default();
+        tracker.on_send();
+        tracker.on_event(&AgentEventPayload::BackgroundTasksChanged {
+            tasks: vec![crate::events::BackgroundTask {
+                task_id: "b1".into(),
+                task_type: "subagent".into(),
+                description: "explore".into(),
+            }],
+        });
+        let status = Arc::new(Mutex::new(tracker));
+        let desk = desk::open(&id, client.clone(), Default::default(), Default::default());
+
+        agent.exit();
+        read_stdout(stdout, client, id, "/".into(), status.clone(), Default::default(), Default::default(), Default::default(), window, desk, agent.sink())
+            .await
+            .unwrap();
+        assert_eq!(agent.sends("background_tasks_changed", 1).await[0]["tasks"], serde_json::json!([]));
+        assert_eq!(agent.sends("turn_completed", 1).await[0]["finalText"], "omp stopped before the turn finished");
+        assert!(!status.lock().await.turn_in_flight());
     }
 }

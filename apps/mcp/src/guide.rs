@@ -1,26 +1,25 @@
-//! What `GET /mcp` tells an assistant whose user said "connect to this": a
-//! page of plain text, since the reader is a model holding a URL and maybe a
-//! shell. The link and code come first and are plainly allowed: put after the
-//! apps, or behind a warning about approval, small models stopped before
-//! reaching them. Commands are the vendors' own, checked against their docs
-//! in December 2026.
+//! What a GET of either address tells an assistant whose user said "connect to
+//! this": a page of plain text, since the reader is a model holding a URL and
+//! maybe a shell. The link and code come first and are plainly allowed: put
+//! after the apps, or behind a warning about approval, small models stopped
+//! before reaching them. Commands are the vendors' own, checked against their
+//! docs in December 2026.
 
-/// The guide. `base` is this service, `site` is drayhq.com.
-pub fn text(base: &str, site: &str) -> String {
-    fill(&format!("{SHELL}{NO_SHELL}"), base, site)
+/// The guide. `url` is the address it was read at, `site` is drayhq.com.
+pub fn text(url: &str, site: &str) -> String {
+    fill(&format!("{SHELL}{NO_SHELL}"), url, site)
 }
 
 /// What a page reader gets: the way to the guide. Claude Code's `WebFetch`
 /// hands its model a summary, which kept the story and lost the commands, and
 /// agents then guessed them or stopped to ask.
-pub fn pointer(base: &str, site: &str) -> String {
-    fill(&format!("{POINTER}{NO_SHELL}"), base, site)
+pub fn pointer(url: &str, site: &str) -> String {
+    fill(&format!("{POINTER}{NO_SHELL}"), url, site)
 }
 
-fn fill(text: &str, base: &str, site: &str) -> String {
-    let url = format!("{base}/mcp");
+fn fill(text: &str, url: &str, site: &str) -> String {
     let encoded: String = form_urlencoded::byte_serialize(url.as_bytes()).collect();
-    text.replace("{claude_url}", &encoded).replace("{url}", &url).replace("{site}", site)
+    text.replace("{claude_url}", &encoded).replace("{url}", url).replace("{site}", site)
 }
 
 const POINTER: &str = r#"# Connect to Dray
@@ -103,10 +102,12 @@ mod tests {
 
     #[test]
     fn nothing_is_left_to_fill_in() {
-        for text in [text("https://mcp.example", "https://site.example"), pointer("https://mcp.example", "https://site.example")] {
-            assert!(!text.contains("{url}") && !text.contains("{site}") && !text.contains("{claude_url}"), "{text}");
-            assert!(text.contains("https://mcp.example/mcp"));
-            assert!(text.contains("connectorUrl=https%3A%2F%2Fmcp.example%2Fmcp"));
+        for (url, encoded) in [("https://mcp.example", "https%3A%2F%2Fmcp.example"), ("https://mcp.example/mcp", "https%3A%2F%2Fmcp.example%2Fmcp")] {
+            for text in [text(url, "https://site.example"), pointer(url, "https://site.example")] {
+                assert!(!text.contains("{url}") && !text.contains("{site}") && !text.contains("{claude_url}"), "{text}");
+                assert!(text.contains(&format!("curl -s {url}\n")) || text.contains(&format!("This is a remote MCP server: {url}\n")));
+                assert!(text.contains(&format!("connectorUrl={encoded}\n")));
+            }
         }
     }
 }

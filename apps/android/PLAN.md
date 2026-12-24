@@ -47,6 +47,15 @@ reads and drives it over the same WebSocket the desktop and iOS use
   index, then the rest one by one, newest first (`catchUpOrder`); one opened
   meanwhile goes next. Test it behind iOS's
   `scripts/freeze_proxy.py` with `adb reverse` to the proxy's port.
+- **A reply can be older than an event that landed before it** (#2455): the
+  server runs calls side by side and one socket carries both. So a list read
+  has what events said meanwhile laid over it again (`readRows`), a chat's
+  first read keeps what arrived before it (`early`), and a page asked before a
+  catch-up is dropped.
+- **A send, an answer or a start runs on past the screen that asked**
+  (`Store.outlive`, #2455). A composition's own scope ends with it, which cut
+  the call off halfway: words unsent, or sent and still in the box. The store
+  empties the box and says which chats have a send out.
 - **Settled sessions are read once per connection** (#2411), after the
   transcripts, and again as the settled view opens: every one of them, so never
   each time the list shows. `session_changed` keeps them current between.
@@ -381,7 +390,7 @@ JDK 17 and the Android SDK (platform `android-37.2`, which AndroidX needs to com
 
 ```bash
 ./gradlew assembleDebug        # app/build/outputs/apk/debug/app-debug.apk
-./gradlew testDebugUnitTest    # the pure logic: turns, runs, markdown, labels
+./gradlew testDebugUnitTest    # the pure logic, and the store against a scripted server (SyncTest)
 ./gradlew installDebug         # onto a running emulator or phone
 ```
 

@@ -13,7 +13,7 @@ A plugin is a folder you add to a Dray server. You don't have to write it yourse
 
 Settings → Sandboxes → **Add sandbox**. The menu starts with **Plug in any sandbox**, with a **Copy prompt** button beside it. Below it are the providers you can connect, plugins included once added.
 
-Plugins are added, listed and removed with the `dray` command line, on the server that will hold the provider's key.
+Plugins of your own are added, listed and removed with the `dray` command line, on the server that will hold the provider's key.
 
 {/* screenshot: the Add sandbox menu open, Plug in any sandbox and Copy prompt at the top */}
 
@@ -80,7 +80,7 @@ A plugin is a folder holding two things:
 |---|---|
 | `protocol` | `1`. A manifest naming another is refused. |
 | `kind` | `sandbox`. |
-| `id` | 2–32 lowercase letters and digits, starting with a letter. No `-`. Not `boat`, `instabox`, `agent37`, `e2b`, `cloud`, `here` or `local`. |
+| `id` | 2–32 lowercase letters and digits, starting with a letter. No `-`. Not `boat`, `instabox`, `agent37`, `e2b`, `cloud`, `here`, `local`, `plugin`, `sandbox`, `this` or `none`. |
 | `name` | What Settings shows, up to 40 characters. |
 | `version` | The plugin's own version. |
 | `run` | The command line, run in the plugin's folder. A first word with a `/` is a file in the folder (`./plugin`). Otherwise it is looked up on `PATH` (`node`, `python3`, `bash`). |
@@ -113,7 +113,7 @@ Error codes Dray acts on:
 | `bad_key` | The provider refused the key (a 401). |
 | `no_access` | The key works but can't do what Dray needs, such as a read-only key. |
 | `unreachable` | The provider couldn't be reached. |
-| `plan_required` | Your plan doesn't start that size. Dray moves to a smaller one. |
+| `plan_required` | Your plan doesn't start that size. Dray switches to the largest one it does, for the next try. |
 | `unsupported` | It can't do what was asked. |
 
 Any other code is shown to you as its message, so put the provider's own words there. Never put the key in a message.

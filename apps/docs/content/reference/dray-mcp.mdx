@@ -1,0 +1,184 @@
+---
+title: MCP Servers
+description: Connect Claude, ChatGPT, Codex, Grok Build and other AI tools to Dray's MCP server to start, follow and answer your sessions on any of your servers, by chat or voice.
+sidebar:
+  order: 2
+---
+
+Connect your AI tools to Dray using the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/), an open standard that lets AI assistants use other apps.
+
+## Quick setup
+
+Add Dray to every coding agent on your computer:
+
+```bash
+npx add-mcp https://mcp.drayhq.com --name dray -g
+```
+
+If it ticks Claude Desktop, untick it, or nothing is added. Set that one up under [Claude](#claude).
+
+Then [sign in](#sign-in) from each one, or set up a single app below.
+
+## What is Dray MCP?
+
+Dray MCP is Dray's official MCP server. It's a remote server you sign in to with your Dray account, at:
+
+`https://mcp.drayhq.com`
+
+It lets an assistant:
+
+- Start a task on any of your servers
+- Check on sessions and read what they did
+- Pass on your answers when an agent asks
+- Message your bots
+
+This one address reaches all your servers: your Mac, or a Linux machine you rent. Each needs Dray 0.52.0 or later, or `dray` 0.36.0 or later without the app. An older one shows as offline.
+
+## Available tools
+
+| Tools | What they do |
+|---|---|
+| Sessions | Start, read, message, rename, stop and settle them, switch their model, link issues |
+| Bots | Create, read, message, rename and delete them, read their memory, change their routines and library |
+| Browser and terminal | Use a session's own, share a dev server |
+| Drafts, machines, sandboxes, plugins, dictation models | List and change them |
+
+A new session runs Claude Code on its default model, in its own worktree, with permissions on **Auto**, unless you ask for something else.
+
+The tools never show a saved secret, only its name. They can't pick **Bypass permissions** for a session or connect another assistant.
+
+## Supported apps
+
+- [Claude Code](#claude-code)
+- [Claude](#claude)
+- [ChatGPT](#chatgpt)
+- [Codex](#codex)
+- [Grok](#grok)
+- [Grok Build (formerly Cursor)](#grok-build-formerly-cursor)
+- [VS Code](#vs-code)
+- [OpenCode](#opencode)
+
+Quick setup also covers other agents, such as fx, Antigravity and Gemini CLI. To sign in, run `/mcp login dray` in fx, `/mcp` in Antigravity CLI or `/mcp auth dray` in Gemini CLI.
+
+## Set up your app
+
+### Claude Code
+
+```bash
+# Add Dray
+claude mcp add --transport http --scope user dray https://mcp.drayhq.com
+
+# Start Claude Code
+claude
+```
+
+Then type `/mcp` in Claude Code and pick dray to sign in.
+
+### Claude
+
+[Add Dray to Claude](https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=Dray&connectorUrl=https%3A%2F%2Fmcp.drayhq.com), then press **Add** and **Connect**. It works on the web, desktop and phone.
+
+If the link doesn't open the form:
+
+1. Go to **Plugins** → **Add** → **Add custom connector**.
+2. Enter the name `Dray` and the URL `https://mcp.drayhq.com`.
+3. Press **Add**, then **Connect**.
+
+### ChatGPT
+
+1. Open **Plugins**, press **+** and pick **Add custom MCP server**.
+2. Enter the name `Dray` and the URL `https://mcp.drayhq.com`.
+3. Pick **OAuth** and create it.
+4. In [your personal plugins](https://chatgpt.com/plugins?view=personal), open Dray and press **+** to install it.
+
+### Codex
+
+```bash
+codex mcp add dray --url https://mcp.drayhq.com
+```
+
+Your browser opens to sign in. If you used Quick setup, run `codex mcp login dray` to sign in.
+
+### Grok
+
+1. Open [grok.com/connectors](https://grok.com/connectors) and press **New Connector** → **Custom**.
+2. Enter the URL `https://mcp.drayhq.com`.
+
+In Grok Bot, ask it to add the address as a remote MCP server, then press **Connect** on its card.
+
+### Grok Build (formerly Cursor)
+
+[Add to Grok Build](cursor://anysphere.cursor-deeplink/mcp/install?name=dray&config=eyJ1cmwiOiJodHRwczovL21jcC5kcmF5aHEuY29tIn0%3D), or put this in `~/.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "dray": {
+      "url": "https://mcp.drayhq.com"
+    }
+  }
+}
+```
+
+Press **Connect** beside it to sign in.
+
+### VS Code
+
+[Add to VS Code](vscode:mcp/install?%7B%22name%22%3A%22dray%22%2C%22type%22%3A%22http%22%2C%22url%22%3A%22https%3A%2F%2Fmcp.drayhq.com%22%7D), or run **MCP: Add Server** from the Command Palette, pick **HTTP** and enter the address.
+
+### OpenCode
+
+Put this in `~/.config/opencode/opencode.json`:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "dray": {
+        "type": "remote",
+        "url": "https://mcp.drayhq.com"
+      }
+    }
+  }
+}
+```
+
+Then sign in with `opencode mcp auth dray`.
+
+### Ask an agent to connect itself
+
+For a machine with no browser, tell its agent:
+
+```
+Run `curl -s https://mcp.drayhq.com` and
+follow what it prints to connect yourself.
+```
+
+It gives you a link and a code. Open the link on any device, check that the codes match and press **Allow**. The tools are there from the agent's next session.
+
+Close any page that shows a code you didn't ask for. Someone else is trying to connect as you.
+
+## Sign in
+
+A Dray page opens the first time. Sign in, then choose:
+
+- **Any of my servers**: every server you have, the ones you add later included.
+- **Only selected servers**: just the ones you tick, at least one. Use it to keep work and home apart.
+- **Read only**: it can look but change nothing.
+
+Is a server missing? See [Add a server for your assistants](/reference/missing-server).
+
+To change this later or sign an assistant out, go to your account page at drayhq.com, or Settings → Servers in the Dray app. Switching to **Only selected servers** there starts with every server ticked, so untick the ones to leave out.
+
+## Security
+
+- With full access, an assistant can run commands on your servers, and on machines they connect to.
+- When an agent needs permission, your assistant shows you the request the next time it checks, and passes on your answer. Keep its confirmation on for the tool **Pass on the user's answer to a card**, so it can't answer without you.
+- What your assistant sends and gets back passes through mcp.drayhq.com. Dray can read it there but stores none of it. See [Privacy](/reference/privacy#assistants).
+
+## Limits
+
+- A server that is off or asleep can't be reached, and nothing is sent to it later.
+- An assistant doesn't hear when a session finishes. It checks when you ask, or while it waits on one.
+- An assistant you don't use for 30 days is signed out.
+- Dray Cloud machines don't work with assistants yet.

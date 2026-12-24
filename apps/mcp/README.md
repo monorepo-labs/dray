@@ -4,7 +4,10 @@
 design, and what it can and can't see, is *One address for everyone* in
 [MCP-PLAN.md](../desktop/MCP-PLAN.md).
 
-An assistant posts to `/mcp` with a token from drayhq.com. The service asks
+An assistant posts to `https://mcp.drayhq.com`, or to `/mcp` on it, the first
+address people were given, with a token from drayhq.com. Each names itself in
+its guide, its 401 and its metadata, since clients compare the address they
+were given with the one named back. The service asks
 the site which servers that token reaches ([site.rs](src/site.rs)), picks the
 one a call is about or asks them all for a list ([router.rs](src/router.rs)),
 and passes it down the line each server dialled in on

@@ -21,7 +21,7 @@ For the first three, the channel depends on where you are:
 
 | You are | You get |
 |---|---|
-| In another app | Dray Island, if it is running. Otherwise a desktop banner with the session's title; clicking it brings Dray forward on that session. |
+| In another app | Dray Island, if it is running. Otherwise a desktop banner with the session's title; on a Mac or Linux, clicking it brings Dray forward on that session. |
 | In Dray, looking at something else | A card in the top-left corner of the window, and a sound. |
 | In Dray, looking at that session | Nothing. The transcript already shows it. |
 
@@ -60,6 +60,9 @@ Each card names what is wanted and offers a button:
 | Needs permission, Needs an answer | Answer | The session, where the card to answer is | 15 seconds |
 | Ready to merge | Review | The session with its PR tab open | 10 seconds |
 | Delete worktree? | Delete or Skip | Delete removes the worktree of a session you just settled. Skip keeps it. | 15 seconds |
+| Worktree cleanup failed | View | The session | 15 seconds |
+| Could not update | Dismiss | Nowhere. A change to an issue did not go through. | 15 seconds |
+| Saved as draft | View | The draft | 4 seconds |
 
 The bar along the bottom of a card is its timer. Hover a card to pause it.
 
@@ -126,7 +129,7 @@ What stays quiet on the iPhone:
 
 - A bot's task's **Done**: its bot tells you in its chat.
 - Your own Stop, and a bot's routine run that found nothing new.
-- Anything from the computer you are at. Dray's server on a Mac or Linux desktop holds alerts while that computer has had keyboard or mouse input in the last two minutes, since the app there tells you instead. A server running without the app, such as one you [connected over SSH](/server), always sends.
+- Anything while you are at your computer. While it has had keyboard or mouse input in the last two minutes, its own Dray server and every server its Dray app is connected to hold their alerts, since the app tells you instead.
 
 Alerts go from your server to Apple through a relay on drayhq.com, which holds Dray's push key. The relay passes each alert's text on without storing it.
 

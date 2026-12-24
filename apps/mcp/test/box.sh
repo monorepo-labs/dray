@@ -60,7 +60,8 @@ test)
   check "a second run keeps the secret" test "$(in_box sed -n 's/^MCP_SERVICE_SECRET=//p' /etc/dray-mcp/mcp.env)" = "$secret"
   in_box curl -sfk https://pebble:15000/roots/0 | in_box sh -c 'cat > /root/ca.pem'
   check "443 serves under it" test "$(served /health)" = ok
-  check "/mcp says how to connect" grep -q "https://$name/mcp" <<<"$(served /mcp)"
+  check "/ says how to connect" grep -q "remote MCP server: https://$name$" <<<"$(served /)"
+  check "/mcp says how to connect" grep -q "remote MCP server: https://$name/mcp$" <<<"$(served /mcp)"
   check "port 80 only sends on to https" grep -qi "location: https://$name/mcp" <<<"$(in_box curl -si http://127.0.0.1/mcp)"
   check "the key is the service's alone" test "$(in_box stat -c '%U %a' /var/lib/dray-mcp/mcp-key.pem)" = "dray-mcp 600"
 

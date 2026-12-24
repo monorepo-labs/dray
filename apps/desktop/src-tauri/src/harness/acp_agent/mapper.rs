@@ -196,6 +196,11 @@ impl Mapper {
         self.calls.get(call_id).map(|c| tool_input(&c.merged))
     }
 
+    /// A turn is open with no call of its own running.
+    pub fn between_steps(&self) -> bool {
+        self.turn_open && self.calls.is_empty()
+    }
+
     pub fn map(&mut self, event: AcpEvent) -> Vec<AgentEvent> {
         match event {
             AcpEvent::Update(update) => self.update(update),

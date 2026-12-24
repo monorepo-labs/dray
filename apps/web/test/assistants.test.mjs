@@ -64,14 +64,14 @@ describe("assistants", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgr
   const register = (extra) => post("/api/auth/oauth2/register", { client_name: "Grok", token_endpoint_auth_method: "none", ...extra });
 
   /// A whole browser sign-in, as an assistant and its reader's browser do it.
-  async function signIn({ clientId, redirect, scope, readOnly = false, servers = "any", cookie = USER }) {
+  async function signIn({ clientId, redirect, scope, resource = MCP, readOnly = false, servers = "any", cookie = USER }) {
     const verifier = randomBytes(32).toString("base64url");
     const asked = form({
       response_type: "code",
       client_id: clientId,
       redirect_uri: redirect,
       state: "st",
-      resource: `${MCP}/mcp`,
+      resource,
       code_challenge: createHash("sha256").update(verifier).digest("base64url"),
       code_challenge_method: "S256",
       ...(scope && { scope }),
@@ -89,13 +89,13 @@ describe("assistants", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgr
         redirect_uri: redirect,
         client_id: clientId,
         code_verifier: verifier,
-        resource: `${MCP}/mcp`,
+        resource,
       }),
     );
     return { back, shown, ...token };
   }
-  const refresh = (clientId, token) =>
-    post("/api/auth/oauth2/token", form({ grant_type: "refresh_token", client_id: clientId, refresh_token: token }));
+  const refresh = (clientId, token, resource) =>
+    post("/api/auth/oauth2/token", form({ grant_type: "refresh_token", client_id: clientId, refresh_token: token, ...(resource && { resource }) }));
 
   /// A link and code, approved as the page's action does.
   async function byCode(name, { readOnly = false, servers = "any" } = {}) {
@@ -267,12 +267,175 @@ describe("assistants", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgr
     assert.equal((await ask(full.body.access_token)).body.access, "read");
   });
 
+  const ADDRESSES = [MCP, `${MCP}/`, `${MCP}/mcp`];
+  const namedBy = async (clientId) =>
+    (await db.query(`select resources from "oauthAccessToken" where "clientId" = $1 union all select resources from "oauthRefreshToken" where "clientId" = $1`, [clientId])).rows.map((r) => [r.resources].flat());
+
+  test("signs in and refreshes at the root, with its slash or without, and at /mcp", async () => {
+    for (const resource of ADDRESSES) {
+      const client = await register({ redirect_uris: ["https://grok.example/cb"] });
+      const id = client.body.client_id;
+      const got = await signIn({ clientId: id, redirect: "https://grok.example/cb", resource });
+      assert.equal(got.status, 200, `${resource} ${JSON.stringify(got.body)}`);
+      assert.equal((await ask(got.body.access_token)).status, 200, resource);
+      // However it writes the address from then on, or leaves it out.
+      let token = got.body.refresh_token;
+      for (const later of [...ADDRESSES, undefined]) {
+        const next = await refresh(id, token, later);
+        assert.equal(next.status, 200, `${resource} then ${later}: ${JSON.stringify(next.body)}`);
+        assert.equal((await ask(next.body.access_token)).status, 200, `${resource} then ${later}`);
+        token = next.body.refresh_token;
+      }
+      for (const named of await namedBy(id)) assert.deepEqual(named, [`${MCP}/mcp`]);
+      assert.equal((await refresh(id, token, "https://other.example")).body.error, "invalid_target");
+    }
+    const { rows } = await db.query(`select identifier from "oauthResource" where identifier like $1`, [`${MCP}%`]);
+    assert.deepEqual(rows, [{ identifier: `${MCP}/mcp` }], "the root is a way to write it, not a row of its own");
+  });
+
+  test("refuses a sign-in for any other address", async () => {
+    const client = await register({ redirect_uris: ["https://grok.example/cb"] });
+    for (const resource of ["https://other.example", `${MCP}/other`, `${MCP}.evil.example`]) {
+      const asked = form({ response_type: "code", client_id: client.body.client_id, redirect_uri: "https://grok.example/cb", resource, code_challenge: "x".repeat(43), code_challenge_method: "S256" });
+      const { to } = await visit(`/api/auth/oauth2/authorize?${asked}`);
+      assert.match(to, /error=invalid_target/, resource);
+    }
+  });
+
+  test("a connection made before the root was an address goes on as it was", async () => {
+    const client = await register({ redirect_uris: ["https://claude.example/cb"] });
+    const id = client.body.client_id;
+    // What the site wrote then: rows naming /mcp, whichever way they were asked for.
+    const secret = (kind) => `${kind}-${tag}`.padEnd(32, "x");
+    const stored = (kind) => createHash("sha256").update(secret(kind)).digest("base64url");
+    const named = JSON.stringify([`${MCP}/mcp`]);
+    const scopes = JSON.stringify(["dray:read", "dray:full", "offline_access"]);
+    await db.query(
+      `insert into "oauthConsent" (id, "clientId", "userId", resources, scopes, "createdAt", "updatedAt") values ($1, $2, $3, $4, $5, now(), now())`,
+      [`old-${tag}`, id, USER, named, scopes],
+    );
+    await db.query(`insert into connection_server (id, "connectionId") values ($1, $1)`, [`old-${tag}`]);
+    await db.query(
+      `insert into "oauthRefreshToken" (id, token, "clientId", "userId", resources, scopes, "createdAt", "expiresAt") values ($1, $2, $3, $4, $5, $6, now(), now() + interval '20 days')`,
+      [`old-${tag}`, stored("refresh"), id, USER, named, scopes],
+    );
+    await db.query(
+      `insert into "oauthAccessToken" (id, token, "clientId", "userId", "refreshId", resources, scopes, "createdAt", "expiresAt") values ($1, $2, $3, $4, $1, $5, $6, now(), now() + interval '1 hour')`,
+      [`old-${tag}`, stored("access"), id, USER, named, scopes],
+    );
+    assert.equal((await ask(`dma_${secret("access")}`)).status, 200);
+    const next = await refresh(id, `dmr_${secret("refresh")}`, `${MCP}/mcp`);
+    assert.equal(next.status, 200, JSON.stringify(next.body));
+    assert.equal((await ask(next.body.access_token)).status, 200);
+    const again = await refresh(id, next.body.refresh_token);
+    assert.equal((await ask(again.body.access_token)).status, 200);
+  });
+
+  test("a client asking for a code itself may name the root too", async () => {
+    const grant = "urn:ietf:params:oauth:grant-type:device_code";
+    const client = await register({ client_name: "Device", grant_types: [grant] });
+    for (const resource of ADDRESSES) {
+      const code = await post("/api/auth/device/code", form({ client_id: client.body.client_id, scope: "dray:read", resource }));
+      assert.equal(code.status, 200, `${resource} ${JSON.stringify(code.body)}`);
+    }
+    const other = await post("/api/auth/device/code", form({ client_id: client.body.client_id, scope: "dray:read", resource: "https://other.example" }));
+    assert.equal(other.body.error, "invalid_target");
+  });
+
   test("a lost refresh answer can be asked for again", async () => {
     const client = await register({ redirect_uris: ["https://grok.example/cb"] });
     const { body } = await signIn({ clientId: client.body.client_id, redirect: "https://grok.example/cb" });
     const first = await refresh(client.body.client_id, body.refresh_token);
     const again = await refresh(client.body.client_id, body.refresh_token);
     assert.equal(again.body.refresh_token, first.body.refresh_token);
+  });
+
+  test("two refreshes of one token at once both stay signed in", async () => {
+    const client = await register({ redirect_uris: ["https://grok.example/cb"] });
+    const { body } = await signIn({ clientId: client.body.client_id, redirect: "https://grok.example/cb" });
+    const both = await Promise.all([0, 1].map(() => refresh(client.body.client_id, body.refresh_token)));
+    assert.deepEqual(both.map((r) => r.status), [200, 200], JSON.stringify(both.map((r) => r.body)));
+    assert.equal(both[0].body.refresh_token, both[1].body.refresh_token);
+    assert.equal((await refresh(client.body.client_id, "dmr_nope")).status, 400);
+  });
+
+  test("an assistant signed out mid-refresh stays out when it is connected again", async () => {
+    const client = await register({ redirect_uris: ["https://grok.example/cb"] });
+    const at = { clientId: client.body.client_id, redirect: "https://grok.example/cb" };
+    const { body } = await signIn(at);
+    // Holds the refresh between spending its token and writing the next.
+    await db.query(`create function slow_${tag}() returns trigger language plpgsql as $f$ begin perform pg_sleep(1.5); return new; end $f$`);
+    await db.query(`create trigger slow_${tag} before insert on "oauthRefreshToken" for each row when (new."clientId" = '${at.clientId}') execute function slow_${tag}()`);
+    let old;
+    try {
+      const waiting = refresh(at.clientId, body.refresh_token);
+      for (let i = 0; i < 100; i++) {
+        const { rowCount } = await db.query(`select 1 from "oauthRefreshToken" where "clientId" = $1 and revoked is not null`, [at.clientId]);
+        if (rowCount) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      const { rows } = await db.query(`select id from "oauthConsent" where "clientId" = $1`, [at.clientId]);
+      assert.equal(await lib.signOutAssistant(USER, rows[0].id), true);
+      old = (await waiting).body;
+    } finally {
+      await db.query(`drop function slow_${tag} cascade`);
+    }
+    const now = await signIn(at);
+    assert.equal((await ask(now.body.access_token)).status, 200);
+    if (old.access_token) assert.equal((await ask(old.access_token)).status, 401);
+    if (old.refresh_token) assert.equal((await refresh(at.clientId, old.refresh_token)).status, 400);
+  });
+
+  test("two changes to an assistant's servers at once leave one of them, never both", async () => {
+    await byCode("Pulled agent");
+    const { rows } = await db.query(`select k.id from "oauthConsent" k join "oauthClient" c on c."clientId" = k."clientId" where c.name = 'Pulled agent'`);
+    for (let i = 0; i < 20; i++) {
+      await lib.pickServers(USER, rows[0].id, [WORK]);
+      await Promise.all([lib.pickServers(USER, rows[0].id, "any"), lib.pickServers(USER, rows[0].id, [HOME])]);
+      const left = await db.query(`select "serverId" from connection_server where "connectionId" = $1`, [rows[0].id]);
+      assert.equal(left.rowCount, 1, JSON.stringify(left.rows));
+    }
+  });
+
+  test("a code allowed on two pages at once takes one page's choices whole", async () => {
+    const picks = [{ readOnly: true, servers: [HOME] }, { readOnly: false, servers: "any" }];
+    for (let n = 0; n < 5; n++) {
+      const name = `Twice agent ${n}`;
+      const { body } = await post("/api/mcp/device", form({ client_name: name }));
+      const said = await Promise.all(picks.map((pick) => lib.answerCode(body.user_code, true, pick, as(USER))));
+      assert.equal(said.filter(Boolean).length, 1, "one page is told it was already answered");
+      const { rows } = await db.query(
+        `select k.id, k.scopes, d.scope, d.status from "oauthConsent" k
+           join "oauthClient" c on c."clientId" = k."clientId" join "deviceCode" d on d."oauthClientId" = c."clientId" where c.name = $1`,
+        [name],
+      );
+      assert.equal(rows.length, 1);
+      const won = picks[said.indexOf(true)];
+      assert.equal(rows[0].status, "approved");
+      assert.equal(!rows[0].scope.includes("full"), won.readOnly);
+      assert.equal(!JSON.stringify(rows[0].scopes).includes("full"), won.readOnly);
+      const reached = await db.query(`select "serverId" as id from connection_server where "connectionId" = $1`, [rows[0].id]);
+      assert.deepEqual(reached.rows.map((r) => r.id), won.servers === "any" ? [null] : won.servers);
+    }
+  });
+
+  test("two codes of one assistant are one connection, with the last one's servers", async () => {
+    const first = (await post("/api/mcp/device", form({ client_name: "Again agent" }))).body;
+    const { rows } = await db.query(`select "clientId" from "oauthClient" where name = 'Again agent'`);
+    const { auth } = await import("../src/lib/auth.ts");
+    const codes = [first.user_code];
+    for (let n = 0; n < 2; n++) {
+      const code = await auth.api.deviceCode({ body: { client_id: rows[0].clientId, scope: "dray:read dray:full" } });
+      codes.push(code.user_code);
+    }
+    const allow = (code, servers) => lib.answerCode(code, true, { readOnly: false, servers }, as(USER));
+    assert.deepEqual(await Promise.all(codes.slice(0, 2).map((code) => allow(code, "any"))), [true, true]);
+    assert.equal(await allow(codes[2], [HOME]), true);
+    const held = await db.query(
+      `select p."serverId" as id from "oauthConsent" k left join connection_server p on p."connectionId" = k.id where k."clientId" = $1`,
+      [rows[0].clientId],
+    );
+    assert.deepEqual(held.rows.map((r) => r.id), [HOME]);
   });
 
   test("signing out of the site leaves an assistant signed in", async () => {
@@ -375,7 +538,7 @@ describe("assistants", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgr
     const list = async () =>
       (await (await fetch(`${app.base}/api/mcp/assistants`, { headers: { authorization: `Bearer ${APP}` } })).json());
     const said = await list();
-    assert.equal(said.url, `${MCP}/mcp`);
+    assert.equal(said.url, MCP);
     assert.deepEqual(said.servers, [
       { id: WORK, name: "Box", org: WORK },
       { id: HOME, name: "Mac", org: HOME },

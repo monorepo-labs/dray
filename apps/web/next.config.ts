@@ -54,6 +54,14 @@ const config: NextConfig = {
       { source: "/server", destination: "/docs/server", permanent: true },
       { source: "/privacy", destination: "/docs/reference/privacy", permanent: false },
       { source: "/terms", destination: "/docs/reference/terms", permanent: false },
+      // Released apps link to the old address, `#` part and all, which a
+      // browser carries over. The page's Markdown copies move with it.
+      { source: "/docs/reference/assistants", destination: "/docs/reference/dray-mcp", permanent: true },
+      {
+        source: "/docs/reference/assistants.:ext(mdx?)",
+        destination: "/docs/reference/dray-mcp.:ext",
+        permanent: true,
+      },
     ];
   },
   // Required by the rewrite above: PostHog's API cares about the trailing

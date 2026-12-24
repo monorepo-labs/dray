@@ -77,6 +77,25 @@ describe("retireOldestProvisional", () => {
     expect(rowId(event("other", 5))).toBe("other");
   });
 
+  it("takes the real prompt's own row where an older one is still pending", () => {
+    const said = (id: string, seq: number, text: string) => {
+      const e = event(id, seq);
+      return { ...e, payload: { ...e.payload, text } } as AgentEvent;
+    };
+    const events = [said("provisional:a", 1, "first"), said("provisional:b", 2, "second")];
+    expect(retireOldestProvisional(events, said("real", 3, "second")).map((e) => e.id)).toEqual(["provisional:a"]);
+    expect(retireOldestProvisional(events, said("real", 3, "neither")).map((e) => e.id)).toEqual(["provisional:b"]);
+  });
+
+  it("falls to the oldest where a pending row has no text to match", () => {
+    const blank = (id: string) => {
+      const e = event(id, 1);
+      return { ...e, payload: { ...e.payload, text: "" } } as AgentEvent;
+    };
+    const events = [event("provisional:a", 1), blank("provisional:b")];
+    expect(retireOldestProvisional(events, blank("real")).map((e) => e.id)).toEqual(["provisional:b"]);
+  });
+
   it("returns the list untouched where there is none", () => {
     const events = [event("real", 1)];
     expect(retireOldestProvisional(events)).toBe(events);
