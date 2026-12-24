@@ -2,9 +2,11 @@
 //! groups what it lists (`lib/issue.ts`). Places in a text are byte offsets.
 
 use dray_core::issues::{Issue, IssueRef, IssueStateKind, IssueTracker};
+pub use ui_text::borrowed::OPENERS;
+use ui_text::{borrowed, space::is_space};
 
 use crate::model::Row;
-use crate::plugins::{Plugins, address_tracker, in_key};
+use crate::plugins::{Plugins, address_tracker};
 
 /// The tag token the caret is in.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,10 +18,6 @@ pub struct IssueSpan {
     pub query: String,
 }
 
-/// Punctuation a tag can open behind: the same set the core's `issue_tags`
-/// trims, or a word painted as a tag would link nothing.
-pub const OPENERS: [char; 4] = ['(', '[', '"', '\''];
-
 /// The tag being typed, or `None` when the caret isn't in one. A bare `#`
 /// counts: it opens the reader's own assigned issues.
 pub fn issue_span(text: &str, caret: usize) -> Option<IssueSpan> {
@@ -27,7 +25,7 @@ pub fn issue_span(text: &str, caret: usize) -> Option<IssueSpan> {
         return None;
     }
     let word = text[..caret]
-        .rfind(char::is_whitespace)
+        .rfind(is_space)
         .map_or(0, |at| at + text[at..].chars().next().map_or(0, char::len_utf8));
     // The walk stops at a space or the text's start, so a `#` here opens a word:
     // that is what keeps `color:#fff` out.
@@ -35,9 +33,7 @@ pub fn issue_span(text: &str, caret: usize) -> Option<IssueSpan> {
     if !text[start..].starts_with('#') {
         return None;
     }
-    let end = text[caret..]
-        .find(char::is_whitespace)
-        .map_or(text.len(), |at| caret + at);
+    let end = text[caret..].find(is_space).map_or(text.len(), |at| caret + at);
     Some(IssueSpan {
         start,
         end,
@@ -56,28 +52,28 @@ pub fn issue_tag(identifier: &str, title: &str) -> String {
 }
 
 /// The text with the tag at `span` replaced, and where the caret goes after.
-/// A space follows it, bar where one already does.
+/// A space follows it, bar where one already does. A span from before an edit
+/// is cut to the text there is now, here and below.
 pub fn apply_issue(text: &str, span: &IssueSpan, identifier: &str, title: &str) -> (String, usize) {
     let tag = issue_tag(identifier, title);
-    let after = &text[span.end..];
+    let start = text.floor_char_boundary(span.start);
+    let after = &text[text.floor_char_boundary(span.end)..];
     let space = if after.starts_with(' ') { "" } else { " " };
-    (
-        format!("{}{tag}{space}{after}", &text[..span.start]),
-        span.start + tag.len() + 1,
-    )
+    (format!("{}{tag}{space}{after}", &text[..start]), start + tag.len() + 1)
 }
 
 /// [`apply_issue`] for a pick that keeps the list open: the tag goes in front
 /// of the token, so the caret stays in `#query`.
 pub fn insert_issue(text: &str, span: &IssueSpan, caret: usize, identifier: &str, title: &str) -> (String, usize) {
     let tag = format!("{} ", issue_tag(identifier, title));
-    let (before, after) = text.split_at(span.start);
+    let (before, after) = text.split_at(text.floor_char_boundary(span.start));
     (format!("{before}{tag}{after}"), caret + tag.len())
 }
 
 /// The text with `start..end` taken out and one space beside it, so removing a
 /// tag leaves no double gap. The caret moves with the text it sat in.
-pub fn cut_range(text: &str, caret: usize, mut start: usize, mut end: usize) -> (String, usize) {
+pub fn cut_range(text: &str, caret: usize, start: usize, end: usize) -> (String, usize) {
+    let (mut start, mut end) = (text.floor_char_boundary(start), text.floor_char_boundary(end));
     if text[end..].starts_with(' ') {
         end += 1;
     } else if text[..start].ends_with(' ') {
@@ -97,9 +93,7 @@ impl Plugins {
     /// The core's `parse_identifier`, asked of this server's plugins: this
     /// decides what is painted as a tag, that one what is linked.
     pub fn parse_identifier(&self, text: &str) -> Option<String> {
-        repo_identifier(text)
-            .or_else(|| self.parse_address(text))
-            .or_else(|| key_identifier(text))
+        borrowed::parse_identifier(text, &|id| self.installed(id))
     }
 
     /// Whether two identifiers name one issue. A link saved before GitLab hosts
@@ -133,47 +127,6 @@ impl Plugins {
     /// the two spellings are one.
     pub fn same_ref(&self, a: &IssueRef, b: &IssueRef) -> bool {
         (!a.url.is_empty() && a.url == b.url) || self.same_issue(&a.identifier, &b.identifier)
-    }
-}
-
-/// `owner/repo#12`, and GitLab's `host/group/sub/project#12`.
-fn repo_identifier(text: &str) -> Option<String> {
-    let (repo, rest) = text.split_once('#')?;
-    let number = digits(rest)?;
-    let mut parts = repo.split('/');
-    let (first, more) = (parts.next()?, parts.clone().count());
-    let (name, port) = first.split_once(':').map_or((first, None), |(n, p)| (n, Some(p)));
-    let whole = name.starts_with(|c: char| c.is_ascii_alphanumeric())
-        && name.chars().all(in_key)
-        && port.is_none_or(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-        && more > 0
-        && parts.all(|p| !p.is_empty() && p.chars().all(in_key));
-    whole.then(|| format!("{}#{number}", host_lowered(repo)))
-}
-
-/// `dra-53` as `DRA-53`.
-fn key_identifier(text: &str) -> Option<String> {
-    let (key, rest) = text.split_once('-')?;
-    let key_ok = key.starts_with(|c: char| c.is_ascii_alphabetic()) && key.bytes().all(|b| b.is_ascii_alphanumeric());
-    let number = digits(rest).filter(|_| key_ok)?;
-    Some(format!("{}-{number}", key.to_ascii_uppercase()))
-}
-
-/// The digits `text` opens with.
-fn digits(text: &str) -> Option<&str> {
-    let end = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
-    (end > 0).then(|| &text[..end])
-}
-
-/// A GitLab repo's leading host lowercased, its path as typed, as the core
-/// names the issue. A first segment holding a dot or a port is a host when the
-/// repo has three segments or more; a GitHub owner never holds a dot.
-fn host_lowered(repo: &str) -> String {
-    match repo.split_once('/') {
-        Some((host, path)) if path.contains('/') && host.contains(['.', ':']) => {
-            format!("{}/{path}", host.to_ascii_lowercase())
-        }
-        _ => repo.to_string(),
     }
 }
 

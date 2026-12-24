@@ -26,6 +26,7 @@ pub enum Entry<S: 'static> {
 
 pub struct Item<S: 'static> {
     label: String,
+    detail: Option<String>,
     icon: Option<&'static Icon>,
     mark: Option<Box<El>>,
     digit: Option<u8>,
@@ -42,6 +43,7 @@ impl<S: 'static> Item<S> {
     pub fn new(label: impl Into<String>) -> Item<S> {
         Item {
             label: label.into(),
+            detail: None,
             icon: None,
             mark: None,
             digit: None,
@@ -70,6 +72,12 @@ impl<S: 'static> Item<S> {
     /// be: a key for the row already picked does nothing, so that one draws none.
     pub fn digit(mut self, digit: u8) -> Self {
         self.digit = Some(digit);
+        self
+    }
+
+    /// What picking it does, on lines of its own under the label.
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
         self
     }
 
@@ -124,6 +132,7 @@ impl<S: 'static> From<Item<S>> for Entry<S> {
 pub struct Menu<S: 'static> {
     key: String,
     at: At,
+    align: rune::Align,
     width: Option<f32>,
     font: TextStyle,
     entries: Vec<Entry<S>>,
@@ -141,6 +150,7 @@ impl<S: 'static> Menu<S> {
         Menu {
             key: key.into(),
             at,
+            align: rune::Align::Start,
             width: None,
             font: TEXT,
             entries,
@@ -151,6 +161,12 @@ impl<S: 'static> Menu<S> {
 
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
+        self
+    }
+
+    /// Lines its far edge up with the trigger's, for one at the end of a row.
+    pub fn align_end(mut self) -> Self {
+        self.align = rune::Align::End;
         self
     }
 
@@ -190,7 +206,7 @@ impl<S: 'static> Menu<S> {
         let surface = match self.at {
             At::Key(anchor, side) => surface
                 .focus_return(&anchor)
-                .anchored_fit(anchor, side, rune::Align::Start, 4.0),
+                .anchored_fit(anchor, side, self.align, 4.0),
             At::Point(x, y) => surface.anchored_rect_fit([x, y, 0.0, 0.0], Side::Bottom, rune::Align::Start, 0.0),
         };
         layer.push(surface.children(sub));
@@ -208,12 +224,16 @@ impl<S: 'static> Rows<'_, S> {
     /// The menu, and the submenu open off one of its rows.
     fn surface(&self, key: &str, entries: Vec<Entry<S>>, width: Option<f32>, open: Option<&str>) -> (El, Option<El>) {
         let c = &self.look.c;
-        let mut list = col()
+        let mut frame = col()
             .key(key)
             .role("menu")
             .focus_group()
-            .min_w(width.unwrap_or(128.0))
-            .padding(4.0);
+            // Under `web_focus` an opening menu holds the focus itself, and only
+            // something focusable hears the arrows.
+            .focusable(true)
+            .tab_index(-1)
+            .no_focus_ring();
+        let mut list = col().min_w(width.unwrap_or(128.0)).padding(4.0);
         if let Some(width) = width {
             list = list.w(width);
         }
@@ -251,7 +271,7 @@ impl<S: 'static> Rows<'_, S> {
         }
         if !digits.is_empty() {
             let close = self.close.clone();
-            list = list.on_key(move |s: &mut S, key: &rune::KeyEvent, tx: &mut Tx| {
+            frame = frame.on_key(move |s: &mut S, key: &rune::KeyEvent, tx: &mut Tx| {
                 let Key::Text(typed) = &key.key else { return false };
                 if key.mods.cmd || key.mods.ctrl || key.mods.alt || key.mods.logo {
                     return false;
@@ -265,7 +285,7 @@ impl<S: 'static> Rows<'_, S> {
         }
         // The list scrolls inside, or a submenu would be cut by its parent's edge.
         let list = list.scroll(ScrollSpec::default()).shrink().min_h(0.0);
-        let surface = shadows(popover_surface(self.look, col().child(list)), SHADOW_MD)
+        let surface = shadows(popover_surface(self.look, frame.child(list)), SHADOW_MD)
             .radius(radius::LG)
             .border(1.0, fade(c.foreground, 0.1))
             .transition(Transition::opacity());
@@ -284,13 +304,10 @@ impl<S: 'static> Rows<'_, S> {
             false => self.look.var("--accent"),
         };
         let marked = item.mark.is_some();
+        let rest = if open { lit } else { Color::TRANSPARENT };
         let mut e = row()
-            .px(6.0)
-            .py(4.0)
             .gap(6.0)
             .items_center()
-            .radius(radius::MD)
-            .fill(if open { lit } else { Color::TRANSPARENT })
             .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
             .children(item.mark.map(|m| *m));
         // `pr-8`, and what ends the row at `right-2` inside it.
@@ -311,14 +328,28 @@ impl<S: 'static> Rows<'_, S> {
             };
             e = e
                 .hover_group()
-                .pr(8.0)
                 .child(row().w(20.0).ml(-2.0).justify_end().children(end));
         } else if item.checked == Some(true) {
-            e = e.child(icon(&lucide::CHECK, 16.0).color(ink));
+            let size = if item.detail.is_some() { 14.0 } else { 16.0 };
+            e = e.child(icon(&lucide::CHECK, size).color(ink));
         }
         if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
         }
+        if let Some(detail) = item.detail {
+            let detail = text(detail)
+                .font(type_::UI)
+                .color(c.muted_foreground)
+                .group_color(self.look.var("--accent-foreground"))
+                .wrap();
+            e = col().hover_group().child(e).child(detail);
+        }
+        let e = e
+            .px(6.0)
+            .pr(if slot { 8.0 } else { 6.0 })
+            .py(4.0)
+            .radius(radius::MD)
+            .fill(rest);
         let mut wired = headless::MenuItem::new(&key, item.label.clone())
             .disabled(item.disabled)
             .visual(e);
@@ -445,5 +476,28 @@ mod tests {
         press(&mut rt, Key::Down);
         press(&mut rt, Key::Enter);
         assert_eq!(rt.state.picked, ["one"]);
+    }
+
+    fn plain(_: &(), cx: &mut Cx<()>) -> El {
+        cx.web_focus();
+        let look = Look::new(Palette::Default, true, false);
+        let items = ["One", "Two"].map(|l| Item::new(l).on_select(|_: &mut (), _| {}).into());
+        let mut layer = Layer::default();
+        Menu::new("menu", At::Point(10.0, 10.0), items.into()).build(&look, &mut layer, |_, _| {});
+        col().w_full().h_full().children(layer)
+    }
+
+    #[test]
+    fn arrows_walk_a_menu_opened_with_the_pointer() {
+        let mut rt = Runtime::new((), plain, (300.0, 200.0), Env::new(true, 1.0));
+        let focused = |rt: &Runtime<()>| rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).as_deref(), Some("menu"));
+        rt.key(Key::Down.into());
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).as_deref(), Some("menu/0"));
+        rt.key(Key::Down.into());
+        rt.frame(0.0);
+        assert_eq!(focused(&rt).as_deref(), Some("menu/1"));
     }
 }

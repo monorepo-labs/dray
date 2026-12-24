@@ -6,11 +6,13 @@ use ui_base::Part;
 /// so what decides for a case (a bot's chat) sits above what draws the rest.
 static PARTS: &[&dyn Part] = &[
     &ui_issues::IssueData,
+    &ui_prs::PrData,
     &ui_vault::Vaults,
     &part_shell::Shell,
     &part_tabs::Tabs,
     &part_splits::Splits,
     &part_sidebar::Sidebar,
+    &part_terminal::Terminal,
     &part_new_task::NewTask,
     &part_attach_project::AttachProject,
     &part_bot_chat::BotChat,
@@ -39,7 +41,6 @@ static PARTS: &[&dyn Part] = &[
     &part_pr_panel::PrPanel,
     &part_issues::Issues,
     &part_issue_panel::IssuePanel,
-    &part_terminal::Terminal,
     &part_browser::Browser,
     &part_browser_control::BrowserControl,
     &part_bots::Bots,

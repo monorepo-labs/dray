@@ -139,7 +139,8 @@ impl Issues {
         self.generation
     }
 
-    /// Moves with any change here: a `memo` version.
+    /// Moves with any change here: a `memo` version. What is kept in `Prefs`
+    /// (the mention kind, a bot's repository) is not covered.
     pub fn version(&self) -> u64 {
         self.version
     }
@@ -322,8 +323,9 @@ pub fn ask_github_repo(app: &mut App, folder: &str) {
 /// Remembers a title written after `#<identifier>`, for [`Issues::placed_title`].
 pub fn remember_title(app: &mut App, identifier: &str, title: &str) {
     if !title.is_empty() {
-        let titles = &mut app.part_mut::<Issues>().titles;
-        titles.insert(identifier.into(), title.into());
+        let issues = app.part_mut::<Issues>();
+        issues.titles.insert(identifier.into(), title.into());
+        issues.version += 1;
     }
 }
 

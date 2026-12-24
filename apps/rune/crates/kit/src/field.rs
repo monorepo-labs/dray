@@ -117,10 +117,10 @@ pub(crate) fn keycap(look: &Look, label: &str, lit: rune::Color) -> El {
 /// `spinner.tsx`: a 15% arc on a faint ring, once round in 0.4s.
 pub fn spinner(size: f32, ink: rune::Color) -> El {
     let arc = |share: f32, color| {
-        let path = Path::arc([size / 2.0; 2], size / 2.0 - 1.0, 0.0, std::f32::consts::TAU * share);
+        let path = Path::arc([size / 2.0; 2], size * 6.0 / 16.0, 0.0, std::f32::consts::TAU * share);
         canvas(
             Shape::new()
-                .stroke_path(&path, 2.0, LineCap::Round, color)
+                .stroke_path(&path, size / 8.0, LineCap::Round, color)
                 .view_box(size, size),
         )
         .absolute(0.0, 0.0)
