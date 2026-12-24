@@ -110,4 +110,17 @@ export function guardSecretKeys() {
     },
     true,
   );
+  // A label focuses its switch as well as pressing it, so the press alone is made.
+  document.addEventListener(
+    "click",
+    (e) => {
+      const field = secretField(document.activeElement);
+      if (!field || !keepsFocus(field, e.target)) return;
+      const control = (e.target as Element).closest("label")?.control;
+      if (!control || isTextField(control) || control.contains(e.target as Element)) return;
+      e.preventDefault();
+      control.click();
+    },
+    true,
+  );
 }
