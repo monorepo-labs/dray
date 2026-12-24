@@ -25,12 +25,12 @@ pub enum Size {
 }
 
 impl Size {
-    /// Height, side padding, gap, radius, icon and font size.
+    /// Height, side padding with React's clear 1px border in it, gap, radius, icon and font size.
     const fn metrics(self) -> (f32, f32, f32, f32, f32, f32) {
         match self {
-            Size::Default => (32.0, 10.0, 6.0, radius::LG, 16.0, 14.0),
-            Size::Sm => (28.0, 10.0, 4.0, radius::MD, 14.0, 12.8),
-            Size::Xs => (24.0, 8.0, 4.0, radius::MD, 12.0, 12.0),
+            Size::Default => (32.0, 11.0, 6.0, radius::LG, 16.0, 14.0),
+            Size::Sm => (28.0, 11.0, 4.0, radius::MD, 14.0, 12.8),
+            Size::Xs => (24.0, 9.0, 4.0, radius::MD, 12.0, 12.0),
             Size::Icon => (32.0, 0.0, 0.0, radius::LG, 16.0, 14.0),
             Size::IconSm => (28.0, 0.0, 0.0, radius::MD, 16.0, 14.0),
             Size::IconXs => (24.0, 0.0, 0.0, radius::MD, 12.0, 12.0),
@@ -54,6 +54,7 @@ pub struct Button {
     size: Size,
     icon_size: Option<f32>,
     muted: bool,
+    ink: Option<rune::Color>,
     disabled: bool,
     open: Option<bool>,
 }
@@ -70,6 +71,7 @@ impl Button {
             size: Size::Default,
             icon_size: None,
             muted: false,
+            ink: None,
             disabled: false,
             open: None,
         }
@@ -117,6 +119,12 @@ impl Button {
         self
     }
 
+    /// Where a caller writes `text-destructive` over the variant's own ink.
+    pub fn ink(mut self, ink: rune::Color) -> Self {
+        self.ink = Some(ink);
+        self
+    }
+
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -153,6 +161,7 @@ impl Button {
                 (fade(c.destructive, rest), fade(c.destructive, over), c.destructive)
             }
         };
+        let ink = self.ink.unwrap_or(ink);
         let rest_ink = if self.muted { c.muted_foreground } else { ink };
         let held = self.open == Some(true);
 
