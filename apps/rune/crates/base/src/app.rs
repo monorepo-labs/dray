@@ -10,12 +10,12 @@ use dray_core::harness::Harness;
 use dray_core::store::SessionStatus;
 use rune::{App as Host, AppHandle, El, KeyEvent, Tx, el};
 use serde_json::{Value, json};
-use ui_cloud::{Cloud, LOCAL, Runner};
+use ui_cloud::{Cloud, Runner};
 use ui_kit::{At, Layer};
 use ui_store::{Link, Load, PAGE_TURNS, Read, Store, time};
 use ui_theme::{Palette, shell};
 use ui_turns::Transcript;
-use ui_wire::{Reply, Signal, Wire, error_text};
+use ui_wire::{Cancel, Event, LOCAL, Reply, Signal, Wire, cancellable, error_text};
 
 use crate::appearance::Looks;
 use crate::listener::{Heard, Listener};
@@ -375,41 +375,60 @@ impl App {
                     None => log::debug!("no bot {id}"),
                 }
             }
+            Action::Typed(_) | Action::Sent { .. } => {}
             action => log::debug!("nobody took {action:?}"),
         }
     }
 
     /// Sends `cmd` with camelCase `args`, as React's `invoke` does. `land` runs
     /// on the UI thread with the reply; a snapshot's runs before this returns.
-    /// A command some part answers itself never reaches the server.
     pub fn call(&mut self, cmd: &str, args: Value, land: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static) {
+        self.call_to(None, cmd, args, land);
+    }
+
+    /// [`App::call`] to a server by name, where its arguments don't say which.
+    /// What it returns drops the call, which then lands as `ui_wire::CANCELLED`.
+    /// A command some part answers itself never reaches This Mac's server.
+    pub fn call_to(
+        &mut self,
+        server: Option<&str>,
+        cmd: &str,
+        args: Value,
+        land: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static,
+    ) -> Cancel {
         let parts = self.parts;
-        if let Some(work) = parts.iter().find_map(|p| p.answer(cmd, &args, self)) {
-            match self.handle.clone() {
-                Some(handle) => drop(std::thread::spawn(move || {
-                    let reply = work();
-                    handle.update(move |app, tx| land(app, reply, tx));
-                })),
-                None => land(self, work(), &mut Tx::default()),
-            }
-            return;
+        let here = server.is_none_or(|server| server == LOCAL);
+        if here && let Some(work) = parts.iter().find_map(|p| p.answer(cmd, &args, self)) {
+            let Some(handle) = self.handle.clone() else {
+                land(self, work(), &mut Tx::default());
+                return cancellable(|_| {}).1;
+            };
+            let (done, call) = cancellable(move |reply| handle.update(move |app, tx| land(app, reply, tx)));
+            std::thread::spawn(move || done(work()));
+            return call;
         }
         match self.handle.clone() {
-            Some(handle) => {
-                self.wire.call(cmd, args, move |reply| {
-                    handle.update(move |app, tx| land(app, reply, tx))
-                });
-            }
+            Some(handle) => self.wire.call_to(server, cmd, args, move |reply| {
+                handle.update(move |app, tx| land(app, reply, tx))
+            }),
             None => {
                 let (send, reply) = std::sync::mpsc::channel();
-                self.wire.call(cmd, args, move |reply| drop(send.send(reply)));
+                let call = self
+                    .wire
+                    .call_to(server, cmd, args, move |reply| drop(send.send(reply)));
                 if let Ok(reply) = reply.try_recv()
                     && reply != crate::snapshot::WAITING
                 {
                     land(self, reply, &mut Tx::default());
                 }
+                call
             }
         }
+    }
+
+    /// The connection itself: files, the network, which server a session is on.
+    pub fn wire(&self) -> &Wire {
+        &self.wire
     }
 
     /// [`App::call`] for a write whose reply says nothing: a failure is a notice.
@@ -613,8 +632,8 @@ impl App {
                 parts.iter().for_each(|p| p.connected(self));
             }
             Signal::Down(reason) => self.store.dropped(reason),
-            Signal::Event { name, payload } => {
-                self.cloud.event(LOCAL, &name, &payload);
+            Signal::Event(Event { server, name, payload }) => {
+                self.cloud.event(&server, &name, &payload);
                 for read in self.store.event(&name, &payload) {
                     self.read(read);
                 }
