@@ -257,6 +257,9 @@ fn a_picture_that_came_is_not_lost_with_the_copy_that_found_it() {
     unmount(&mut app, "again");
     let seen = shown(&app, "/tmp/shot.png");
     assert!(seen.image.is_some() && !seen.failed);
+    // Scrolled far off for long enough, it holds no pixels to say so.
+    app.part_mut::<Pictures>().pic("/tmp/shot.png").image = None;
+    assert!(!shown(&app, "/tmp/shot.png").failed);
 }
 
 /// A row kept by its version would go on saying there is none.

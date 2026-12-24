@@ -82,6 +82,9 @@ struct Pic {
     decoding: Option<Source>,
     /// A read of its file, or of its web address, is on its way.
     reading: bool,
+    /// It drew since anything last failed to find it. A copy that failed before
+    /// then says so of itself alone.
+    came: bool,
 }
 
 impl Pic {
@@ -115,8 +118,7 @@ pub fn shown<'a>(app: &'a App, key: &str) -> Drawn<'a> {
     Drawn {
         image: decoded.or_else(carried),
         size: held.and_then(|p| p.sizes.known(key)),
-        // The copy that found it may have gone, leaving only ones that hadn't.
-        failed: decoded.is_none() && held.is_some_and(|p| p.all_failed(key)),
+        failed: held.is_some_and(|p| p.all_failed(key)),
     }
 }
 
@@ -165,6 +167,10 @@ impl Pictures {
     }
 
     fn all_failed(&self, key: &str) -> bool {
+        // The copy that found it may have gone, leaving only ones that hadn't.
+        if self.pics.get(key).is_some_and(|p| p.came) {
+            return false;
+        }
         let mut copies = self.copies.values().filter(|c| c.key == key).peekable();
         copies.peek().is_some() && copies.all(|c| c.failed)
     }
@@ -512,6 +518,7 @@ fn decoded(app: &mut App, key: &str, source: Source, image: Option<Image>) {
         note(app, key, Size::new(w.round() as u32, h.round() as u32));
     }
     let pictures = app.part_mut::<Pictures>();
+    pictures.pic(key).came = true;
     if source == Source::File {
         pictures.cache.remember(key);
     }
@@ -580,7 +587,8 @@ fn landed(app: &mut App, key: &str, bytes: Option<Vec<u8>>) {
 /// Neither route found a picture at `key`, for every copy on the page.
 fn fail(app: &mut App, key: &str) {
     let pictures = app.part_mut::<Pictures>();
-    pictures.pic(key).image = None;
+    let pic = pictures.pic(key);
+    (pic.image, pic.came) = (None, false);
     for copy in pictures.copies.values_mut().filter(|c| c.key == key) {
         copy.failed = true;
     }
