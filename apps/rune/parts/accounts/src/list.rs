@@ -1,5 +1,6 @@
 //! The tab's body: the switch, the bots, a section per agent, and GitHub.
 
+use dray_core::harness::Harness;
 use rune::{Cursor, El, Side, Tx, icon, row, text};
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{At, Button, Item, Menu, Size, Variant, focus_ring, spinner, switch};
@@ -7,8 +8,9 @@ use ui_base::{App, faces, type_};
 use ui_settings_rows::{
     CancelOrConfirm, CardRow, IconTile, Section, SettingRow, Status, card, command_chip, note, notes,
 };
+use ui_signin::{Account, AccountState, AgentAccounts};
 
-use crate::data::{Account, AccountState, AgentAccounts, GH_LINUX_PAGE, MACHINE, gh_install, harness, missing_words};
+use crate::data::{GH_LINUX_PAGE, MACHINE, MANY_ACCOUNTS, gh_install, keyed, missing_words, subtext};
 use crate::machines::{self, LOCAL};
 use crate::state::{self, Form, Gh, State, Tab};
 use crate::{acp, failure, form, marks, opens, picks};
@@ -23,7 +25,13 @@ pub fn view(app: &App, tab: &Tab) -> Vec<El> {
         out.extend(auto_merge(app));
     }
     // Asleep or waking, "not connected" is no news: Start says it.
-    out.extend(tab.error.as_deref().filter(|_| !away).map(|e| failure(app, "read", e)));
+    out.extend(
+        tab.accounts(app)
+            .error
+            .as_deref()
+            .filter(|_| !away)
+            .map(|e| failure(app, "read", e)),
+    );
     out.extend(
         tab.acp
             .error
@@ -33,7 +41,7 @@ pub fn view(app: &App, tab: &Tab) -> Vec<El> {
     );
     out.extend(tab.wake.error.as_deref().map(|e| failure(app, "wake", e)));
 
-    match (&tab.agents, tab.signing_in()) {
+    match (&tab.accounts(app).agents, tab.signing_in(app)) {
         _ if away => out.push(waking(app, tab)),
         // A spinner, not empty rows, which would claim nobody is signed in.
         (None, _) => out.push(waiting(app, "Loading accounts…")),
@@ -155,8 +163,9 @@ fn tab_state(app: &App) -> Option<&State> {
 /// the accounts away and keeps the heading, the only way back on.
 fn agent_section(app: &App, tab: &Tab, agent: &AgentAccounts) -> El {
     let look = app.look();
+    let harness = agent.harness.wire_name();
     let enabled = picks::enabled(app);
-    let on = tab.only() || enabled.contains(&agent.harness.as_str());
+    let on = tab.only() || enabled.contains(&harness.as_str());
     let last = on && enabled.len() == 1;
     let toggle = (!tab.only()).then(|| {
         let why = match (last, on) {
@@ -165,7 +174,7 @@ fn agent_section(app: &App, tab: &Tab, agent: &AgentAccounts) -> El {
             _ => "Turn on to show in the agent picker",
         };
         let name = format!("Show {} in the agent picker", agent.label);
-        let id = agent.harness.clone();
+        let id = harness.clone();
         let mut knob = switch(look, &format!("agent/{id}/on"), &name, on);
         knob = if last {
             knob.disabled(true).dim(0.5).cursor(Cursor::NotAllowed)
@@ -174,11 +183,7 @@ fn agent_section(app: &App, tab: &Tab, agent: &AgentAccounts) -> El {
         };
         // The wrapper carries the tooltip: a disabled switch hears no pointer,
         // and the last one on is the one whose reason needs saying.
-        row()
-            .key(format!("agent/{}/why", agent.harness))
-            .mr(4.0)
-            .child(knob)
-            .help(why)
+        row().key(format!("agent/{harness}/why")).mr(4.0).child(knob).help(why)
     });
     let body = on.then(|| {
         if agent.installed {
@@ -188,7 +193,7 @@ fn agent_section(app: &App, tab: &Tab, agent: &AgentAccounts) -> El {
         }
     });
     let section = Section::new(agent.label.as_str())
-        .icon(marks::agent(&agent.harness, None, 14.0, marks::in_heading(look, !on)))
+        .icon(marks::agent(&harness, None, 14.0, marks::in_heading(look, !on)))
         .dim(!on)
         .children(body);
     match toggle {
@@ -196,17 +201,16 @@ fn agent_section(app: &App, tab: &Tab, agent: &AgentAccounts) -> El {
         None => section,
     }
     .build(look)
-    .key(format!("agent/{}", agent.harness))
+    .key(format!("agent/{harness}"))
 }
 
 fn account_rows(app: &App, tab: &Tab, agent: &AgentAccounts) -> Vec<El> {
     let mut rows: Vec<El> = Vec::new();
     for account in &agent.accounts {
-        let of = agent.harness.clone();
-        let about = account.clone();
-        rows.push(account_row(app, tab, account, Some(&agent.harness), move |app| {
+        let (of, about) = (agent.harness, account.clone());
+        rows.push(account_row(app, tab, account, Some(of), move |app| {
             set_confirming(app, None);
-            state::start_form(app, state::form_for(&of, &about));
+            state::start_form(app, state::form_for(of, &about));
         }));
     }
     if agent.accounts.is_empty() {
@@ -215,8 +219,8 @@ fn account_rows(app: &App, tab: &Tab, agent: &AgentAccounts) -> Vec<El> {
     } else {
         rows.extend(agent.error.as_deref().map(|e| under_error(app, e)));
     }
-    if harness::MANY_ACCOUNTS.contains(&agent.harness.as_str()) {
-        rows.push(add_account(app, &agent.harness));
+    if MANY_ACCOUNTS.contains(&agent.harness) {
+        rows.push(add_account(app, agent.harness));
     }
     rows
 }
@@ -262,17 +266,17 @@ fn account_row(
     app: &App,
     tab: &Tab,
     account: &Account,
-    harness: Option<&str>,
+    harness: Option<Harness>,
     change: impl Fn(&mut App) + Clone + 'static,
 ) -> El {
     let look = app.look();
     let signed_in = account.state == AccountState::LoggedIn;
     let id = format!(
         "{}:{}",
-        harness.unwrap_or("github"),
+        harness.map_or("github".into(), Harness::wire_name),
         account.provider.as_deref().unwrap_or_default()
     );
-    let glyph = if account.keyed() { &dray::KEY } else { &dray::USER };
+    let glyph = if keyed(account) { &dray::KEY } else { &dray::USER };
     let status = match account.state {
         AccountState::LoggedIn => Some(Status::Connected),
         AccountState::LoggedOut => None,
@@ -280,15 +284,15 @@ fn account_row(
     };
     let tile = IconTile::new(glyph).status(status).dim(!signed_in).build(look);
     let mut row = CardRow::new(account.label.as_str()).icon(tile).dim(!signed_in);
-    if let Some(who) = account.subtext() {
+    if let Some(who) = subtext(account) {
         // Cut short, where a row's own line would wrap.
         let who = text(who).font(type_::XS).color(look.c.muted_foreground);
         row = row.detail(who.truncate().max_w_full());
     }
     let key = format!("account/{id}");
-    let busy = tab.busy();
+    let busy = tab.busy(app);
     if tab.confirming.as_ref() == Some(&id) {
-        let (of, provider) = (harness.unwrap_or_default().to_string(), account.provider.clone());
+        let provider = account.provider.clone();
         let question = text("Sign out?").font(type_::UI).color(look.c.muted_foreground);
         let ask = CancelOrConfirm::new(format!("account/{id}/out"), "Sign out")
             .gap(4.0)
@@ -296,7 +300,9 @@ fn account_row(
             .child(question);
         let sign_out = move |app: &mut App, _: &mut Tx| {
             set_confirming(app, None);
-            state::sign_out(app, &of, provider.as_deref());
+            if let Some(of) = harness {
+                state::sign_out(app, of, provider.as_deref());
+            }
         };
         return row
             .child(ask.build(look, sign_out, |app, _| set_confirming(app, None)))
@@ -365,10 +371,9 @@ fn options(app: &App, account: &Account, id: &str, busy: bool, change: impl Fn(&
     button
 }
 
-fn add_account(app: &App, harness: &str) -> El {
+fn add_account(app: &App, harness: Harness) -> El {
     let look = app.look();
     let c = &look.c;
-    let of = harness.to_string();
     let plus = icon(&lucide::PLUS, 16.0)
         .color(c.muted_foreground)
         .group_color(c.foreground);
@@ -377,14 +382,14 @@ fn add_account(app: &App, harness: &str) -> El {
         .color(c.muted_foreground)
         .group_color(c.foreground);
     let row = plain(row().size(32.0, 32.0).center().child(plus), words)
-        .key(format!("agent/{harness}/add"))
+        .key(format!("agent/{}/add", harness.wire_name()))
         .role("button")
         .label("Add an account")
         .hover_group()
         .hover_fill(c.veil_raised)
         .cursor(Cursor::Pointer);
     focus_ring(look, row).on_press(move |app: &mut App| {
-        state::start_form(app, Form::new(&of, None, None, false));
+        state::start_form(app, Form::new(harness, None, None, false));
     })
 }
 
@@ -392,8 +397,9 @@ fn add_account(app: &App, harness: &str) -> El {
 fn missing(app: &App, agent: &AgentAccounts) -> El {
     let look = app.look();
     let state = tab_state(app);
-    let known = state.and_then(|s| s.available(&agent.harness));
-    let key = format!("agent/{}/install", agent.harness);
+    let harness = agent.harness.wire_name();
+    let known = state.and_then(|s| s.available(&harness));
+    let key = format!("agent/{harness}/install");
     let copied = state.is_some_and(|s| s.copied(&key));
     let mut buttons = Vec::new();
     if let Some(command) = known.and_then(|a| a.install_command.clone()).filter(|c| !c.is_empty()) {
@@ -406,7 +412,7 @@ fn missing(app: &App, agent: &AgentAccounts) -> El {
         buttons.push(copy.on_press(move |app: &mut App, tx: &mut Tx| state::copy(app, tx, &key, &command)));
     }
     let docs = known.and_then(|a| a.docs_url.clone()).filter(|u| !u.is_empty());
-    buttons.extend(docs.map(|url| guide(app, &format!("agent/{}/guide", agent.harness), url)));
+    buttons.extend(docs.map(|url| guide(app, &format!("agent/{harness}/guide"), url)));
     let row = CardRow::new(missing_words(known.map(|a| a.reason.as_str())))
         .icon(IconTile::new(&dray::DOWNLOAD).dim(true).build(look))
         .dim(true);

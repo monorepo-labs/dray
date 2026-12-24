@@ -13,7 +13,6 @@ mod launch;
 mod list;
 mod machines;
 mod marks;
-mod method;
 mod picks;
 pub mod state;
 #[cfg(test)]
@@ -25,7 +24,7 @@ use ui_base::kit::{At, Button, Item, Menu, Size, Variant, menu_trigger, spinner}
 use ui_base::{App, Part, Place, Value, type_};
 use ui_settings_rows::{header_action, header_lead};
 
-pub use machines::{Held, Machine};
+pub use machines::Machine;
 use state::{State, Tab};
 
 /// The tab's id.
@@ -108,7 +107,7 @@ fn actions(app: &App, tab: &Tab) -> El {
     let look = app.look();
     let remote = app.part::<State>().is_some_and(|s| !s.machines.is_empty());
     let servers = (remote && !tab.only()).then(|| server_picker(app, tab));
-    let busy = tab.busy();
+    let busy = tab.busy(app);
     let refresh = Button::new("accounts/refresh")
         .name("Refresh")
         .variant(Variant::Ghost)

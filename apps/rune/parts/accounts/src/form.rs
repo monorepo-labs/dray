@@ -2,15 +2,18 @@
 //! every agent; what differs is answered by the server. It takes the list's
 //! place rather than a dialog's.
 
-use rune::{Autofill, El, TextEdit, col, row, text};
+use std::rc::Rc;
+
+use dray_core::harness::Harness;
+use rune::{Autofill, El, TextEdit, Tx, col, row, text};
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Variant, input};
 use ui_base::{App, type_};
 use ui_settings_rows::{card, command_chip};
+use ui_signin::method::{WIDE, field, key_field, labelled, method_choice, picker};
+use ui_signin::{AgentAccounts, ProviderChoice};
 
-use crate::data::{AgentAccounts, Provider, harness};
 use crate::marks;
-use crate::method::{Room, field, key_field, method_choice, picker};
 use crate::state::{self, CUSTOM_PROVIDER, Form, Tab};
 
 const PAD: f32 = 12.0;
@@ -20,18 +23,24 @@ fn form(app: &mut App) -> Option<&mut Form> {
     state::tab(app)?.form.as_mut()
 }
 
-/// The text of a field of the form's, which may have closed since.
-fn edit(of: fn(&mut Form) -> &mut TextEdit) -> impl for<'a> Fn(&'a mut App) -> Option<&'a mut TextEdit> + 'static {
-    move |app| form(app).map(of)
+/// What was typed in the provider's name, unless the form has closed since.
+fn typed(app: &mut App) -> Option<&mut TextEdit> {
+    form(app).map(|f| &mut f.typed)
+}
+
+fn typed_key(app: &mut App) -> Option<&mut TextEdit> {
+    form(app).map(|f| &mut f.key)
 }
 
 pub fn view(app: &App, tab: &Tab, form: &Form, agent: &AgentAccounts) -> El {
     let look = app.look();
     let c = &look.c;
-    let room = Room(form.width - 2.0 * PAD);
-    let picked = form.picked();
+    let wide = form.width - 2.0 * PAD >= WIDE;
+    let options = tab.options(app);
+    let picked = form.picked(options);
     let needs_key = picked.is_some_and(|p| p.needs_key);
-    let verb = if form.again() { "Reauthorize" } else { "Sign in to" };
+    let again = form.again(options);
+    let verb = if again { "Reauthorize" } else { "Sign in to" };
     let mut out = col()
         .key("form")
         .role("form")
@@ -48,7 +57,7 @@ pub fn view(app: &App, tab: &Tab, form: &Form, agent: &AgentAccounts) -> El {
                 .key("form/title")
                 .gap(8.0)
                 .items_center()
-                .child(marks::agent(&agent.harness, None, 16.0, c.muted_foreground))
+                .child(marks::agent(&agent.harness.wire_name(), None, 16.0, c.muted_foreground))
                 .child(
                     text(format!("{verb} {}", agent.label))
                         .font(type_::medium(type_::UI))
@@ -61,24 +70,20 @@ pub fn view(app: &App, tab: &Tab, form: &Form, agent: &AgentAccounts) -> El {
             e.label("Provider name")
                 .autofill(Autofill::Off)
                 .spellcheck(false)
-                .on_edit_opt(edit(|f| &mut f.typed))
+                .on_edit_opt(typed)
                 .on_input_change(|app: &mut App, _| state::read_options(app))
                 .on_submit(|app: &mut App, _| state::submit_form(app))
         };
-        field(
-            look,
-            room,
-            label,
-            Some(format!("{NAME}/text")),
-            true,
-            input(look, NAME, &form.typed, placeholder, wire),
-        )
+        let input = input(look, NAME, &form.typed, placeholder, wire);
+        // As the key's: stacked, the box is its line and its padding.
+        let input = if wide { input } else { input.h(28.0) };
+        labelled(app, label, &format!("{NAME}/text"), wide, input).key("form/name-field")
     };
 
     if !agent.providers.is_empty() {
         // An agent that lists none of its own takes a name typed too: one it
         // gained after this build would be out of reach without it.
-        let custom = Provider {
+        let custom = ProviderChoice {
             id: CUSTOM_PROVIDER.into(),
             label: "Custom…".into(),
         };
@@ -88,7 +93,17 @@ pub fn view(app: &App, tab: &Tab, form: &Form, agent: &AgentAccounts) -> El {
             .cloned()
             .chain(agent.provider_freeform.then_some(custom))
             .collect();
-        out = out.child(picker(app, room, form.provider.as_deref(), &items, pick_provider));
+        let provider = picker(
+            app,
+            "form/provider",
+            "Provider",
+            form.provider.as_deref(),
+            "Pick a provider",
+            &items,
+            wide,
+            Rc::new(pick_provider),
+        );
+        out = out.child(provider.key("form/provider-field"));
         if form.custom(agent) {
             // Its `autoFocus` never shows in React: the closing menu hands focus
             // back to its button.
@@ -96,18 +111,21 @@ pub fn view(app: &App, tab: &Tab, form: &Form, agent: &AgentAccounts) -> El {
         }
     }
 
-    out = out.children(method_choice(
-        look,
-        room,
-        &form.options,
+    let methods = method_choice(
+        app,
+        "method",
+        options,
         form.auth.as_deref(),
         form.current_auth.as_deref(),
-        |app, id| {
+        true,
+        wide,
+        Rc::new(|app, id, _| {
             if let Some(form) = self::form(app) {
                 form.auth = Some(id.into());
             }
-        },
-    ));
+        }),
+    );
+    out = out.children(methods.map(|m| m.key("form/method-field")));
 
     if Form::name_only(agent) && needs_key {
         out = out.child(named(
@@ -117,20 +135,27 @@ pub fn view(app: &App, tab: &Tab, form: &Form, agent: &AgentAccounts) -> El {
     }
     if needs_key {
         // Claude has no store of its own for a key: Dray's Vault holds it.
-        let placeholder = if agent.harness == harness::CLAUDE_CODE {
+        let placeholder = if agent.harness == Harness::ClaudeCode {
             "Saved to Dray's Vault".to_string()
         } else {
             format!("Stored by {}, not by Dray", agent.label)
         };
-        out = out.child(key_field(look, room, "form/key", &form.key, &placeholder, |e| {
-            e.on_edit_opt(edit(|f| &mut f.key))
-                .on_submit(|app: &mut App, _| state::submit_form(app))
-        }));
+        let key = key_field(
+            app,
+            "form/key",
+            &form.key,
+            &placeholder,
+            wide,
+            false,
+            Rc::new(typed_key),
+            Rc::new(|app, _| state::submit_form(app)),
+        );
+        out = out.child(key.key("form/key-field"));
         let save = Button::new("form/save")
-            .label(if form.again() { "Reauthorize" } else { "Save" })
+            .label(if again { "Reauthorize" } else { "Save" })
             .variant(Variant::Secondary)
             .size(Size::Sm)
-            .disabled(!form.ready(agent) || tab.busy())
+            .disabled(!form.ready(agent, options) || tab.busy(app))
             .build(look)
             .on_press(state::submit_form);
         return card(
@@ -141,11 +166,12 @@ pub fn view(app: &App, tab: &Tab, form: &Form, agent: &AgentAccounts) -> El {
 
     // It ends at its own button: the sign-in happens over in the terminal, so
     // there is nothing here to save.
-    let run = picked.map(|p| field(look, room, "Run", None, false, run(app, form, p.command.as_deref())));
+    let run =
+        picked.map(|p| field(app, "Run", wide, false, run(app, form, p.command.as_deref())).key("form/run-field"));
     card(look, [out.children(run)])
 }
 
-fn pick_provider(app: &mut App, id: &str) {
+fn pick_provider(app: &mut App, id: &str, _: &mut Tx) {
     if let Some(form) = form(app) {
         form.provider = Some(id.into());
     }

@@ -1,6 +1,7 @@
 //! Sign-ins that run in a terminal. The app opens it itself, on the reader's
 //! own screen; no server can.
 
+use dray_core::harness::Harness;
 use ui_base::{App, Reply, error_text, json};
 
 use crate::data::MACHINE;
@@ -12,7 +13,7 @@ const GH_LOGIN: &str = "gh auth login --hostname github.com --git-protocol https
 
 /// One agent's way in, named by ids the core looks its command up by.
 pub struct Login {
-    pub harness: String,
+    pub harness: Harness,
     pub provider: Option<String>,
     pub auth: String,
     pub cwd: String,
@@ -41,7 +42,6 @@ pub fn agent_login(app: &mut App, server: &str, login: Login, land: impl FnOnce(
     };
     std::thread::spawn(move || {
         let run = || {
-            let harness = serde_json::from_value(harness.into()).map_err(|e| e.to_string())?;
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()

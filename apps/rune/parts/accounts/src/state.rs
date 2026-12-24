@@ -1,17 +1,17 @@
-//! What the tab knows and the reads behind it: `useAgentAccounts`,
-//! `useAgentAvailability`, `useGithub` and `useCloudWake`. Nothing here draws.
+//! What the tab knows and the reads behind it: `useAgentAvailability`,
+//! `useGithub` and `useCloudWake`, over `ui_signin`'s accounts. Nothing here draws.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+use dray_core::harness::Harness;
 use rune::{TextEdit, Tx};
 use ui_base::{App, json};
+use ui_signin::accounts::{self, Accounts};
+use ui_signin::{Account, AccountState, AgentAccounts, AuthOption};
 
-use crate::data::{
-    Account, AccountState, AgentAccounts, AuthOption, Availability, Integrations, RegistryAgent, auth_id, read,
-    read_list,
-};
-use crate::machines::{self, Held, LOCAL, Machine, call_on};
+use crate::data::{Availability, Integrations, RegistryAgent, auth_id, read, read_list};
+use crate::machines::{self, LOCAL, Machine, call_on};
 use crate::{launch, marks};
 
 /// Looking again for a missing agent costs the server a login shell each, so
@@ -24,8 +24,6 @@ const COPIED: Duration = Duration::from_millis(1600);
 /// The picker row that swaps the list for a text field. Never sent anywhere.
 pub const CUSTOM_PROVIDER: &str = "__custom__";
 
-type Then = Box<dyn FnOnce(&mut App) + Send>;
-
 /// What outlives a visit to the tab.
 #[derive(Default)]
 pub struct State {
@@ -34,17 +32,12 @@ pub struct State {
     asking: HashSet<String>,
     rechecked: HashMap<String, Instant>,
     rechecking: HashMap<String, usize>,
-    /// The last good answer by server and directory, and which read it was.
-    kept: HashMap<(String, String), (u64, Vec<AgentAccounts>)>,
     /// Numbers every read, visit and copy, in the order they were made.
     count: u64,
     copied: HashMap<String, u64>,
     /// Why a bot's Auto merge would not move, by bot.
     pub merge_refused: HashMap<String, String>,
     pub tab: Option<Tab>,
-    /// Which calls a scene or a test answers itself, or never does, to draw a wait.
-    pub hold: Option<fn(&str) -> bool>,
-    pub held: Vec<Held>,
 }
 
 /// One visit. Gone when the tab leaves the screen, and any reply still out finds it so.
@@ -55,10 +48,6 @@ pub struct Tab {
     only: Option<String>,
     pub server: String,
     cwd: String,
-    pub agents: Option<Vec<AgentAccounts>>,
-    read: u64,
-    busy: bool,
-    pub error: Option<String>,
     pub github: Github,
     pub wake: Wake,
     pub form: Option<Form>,
@@ -105,7 +94,7 @@ pub struct Acp {
 
 /// Signing one credential in.
 pub struct Form {
-    pub harness: String,
+    pub harness: Harness,
     pub provider: Option<String>,
     pub typed: TextEdit,
     pub auth: Option<String>,
@@ -114,9 +103,6 @@ pub struct Form {
     /// Redoing a credential in place, as the row that opened this said: some
     /// agents report no method at all, so it cannot be worked out here.
     pub reauth: bool,
-    pub options: Vec<AuthOption>,
-    /// The provider those options are for, and which ask it was.
-    asked: Option<(Option<String>, u64)>,
     /// Which run is opening its terminal.
     pub running: Option<u64>,
     pub run_failed: Option<String>,
@@ -124,17 +110,15 @@ pub struct Form {
 }
 
 impl Form {
-    pub fn new(harness: &str, provider: Option<String>, current_auth: Option<String>, reauth: bool) -> Form {
+    pub fn new(harness: Harness, provider: Option<String>, current_auth: Option<String>, reauth: bool) -> Form {
         Form {
-            harness: harness.into(),
+            harness,
             provider,
             typed: TextEdit::new(""),
             auth: None,
             key: TextEdit::new("").secure(),
             current_auth,
             reauth,
-            options: Vec::new(),
-            asked: None,
             running: None,
             run_failed: None,
             // As wide as the page draws it, until it has been laid out.
@@ -159,12 +143,14 @@ impl Form {
         }
     }
 
-    pub fn picked(&self) -> Option<&AuthOption> {
-        self.options.iter().find(|o| Some(&o.id) == self.auth.as_ref())
+    pub fn picked<'a>(&self, options: &'a [AuthOption]) -> Option<&'a AuthOption> {
+        options.iter().find(|o| Some(&o.id) == self.auth.as_ref())
     }
 
-    pub fn ready(&self, agent: &AgentAccounts) -> bool {
-        let Some(picked) = self.picked() else { return false };
+    pub fn ready(&self, agent: &AgentAccounts, options: &[AuthOption]) -> bool {
+        let Some(picked) = self.picked(options) else {
+            return false;
+        };
         let provider = self.effective_provider(agent).is_some();
         let keyed = !self.key.text.trim().is_empty() && (!Form::name_only(agent) || provider);
         (agent.providers.is_empty() || provider) && (!picked.needs_key || keyed)
@@ -172,23 +158,22 @@ impl Form {
 
     /// Whether this redoes what is in place. Moving off the method in use is a
     /// change, and an agent that names none keeps the row's own word.
-    pub fn again(&self) -> bool {
-        let same = || self.current_auth.as_ref() == self.picked().map(|p| &p.id);
+    pub fn again(&self, options: &[AuthOption]) -> bool {
+        let same = || self.current_auth.as_ref() == self.picked(options).map(|p| &p.id);
         self.reauth && (self.current_auth.is_none() || same())
     }
 
     /// Methods are per provider, so new ones can strand the pick. Falls back to
     /// the method in use, then to the only one there is.
-    pub fn land_options(&mut self, options: Vec<AuthOption>) {
-        self.options = options;
-        let offered = |id: &Option<String>| id.is_some() && self.options.iter().any(|o| Some(&o.id) == id.as_ref());
+    pub fn land_options(&mut self, options: &[AuthOption]) {
+        let offered = |id: &Option<String>| id.is_some() && options.iter().any(|o| Some(&o.id) == id.as_ref());
         if offered(&self.auth) {
             return;
         }
         self.auth = if offered(&self.current_auth) {
             self.current_auth.clone()
         } else {
-            match &self.options[..] {
+            match options {
                 [only] => Some(only.id.clone()),
                 _ => None,
             }
@@ -200,14 +185,6 @@ impl State {
     fn next(&mut self) -> u64 {
         self.count += 1;
         self.count
-    }
-
-    /// Files an answer for the next visit, unless a newer one is in.
-    fn keep(&mut self, key: (String, String), read_no: u64, agents: Vec<AgentAccounts>) {
-        let kept = self.kept.entry(key).or_default();
-        if kept.0 < read_no {
-            *kept = (read_no, agents);
-        }
     }
 
     /// The visit a reply belongs to, if it is still the one on screen.
@@ -238,16 +215,36 @@ impl Tab {
         self.only.is_some()
     }
 
+    /// What `ui_signin` calls this visit's reading of the accounts.
+    pub fn reading(&self) -> String {
+        format!("agents/{}", self.visit)
+    }
+
+    /// Who each agent there is signed in as.
+    pub fn accounts<'a>(&self, app: &'a App) -> &'a Accounts {
+        static NONE: Accounts = Accounts {
+            agents: None,
+            busy: false,
+            error: None,
+        };
+        accounts::shown(app, &self.reading()).unwrap_or(&NONE)
+    }
+
+    /// The ways in the form offers.
+    pub fn options<'a>(&self, app: &'a App) -> &'a [AuthOption] {
+        accounts::options(app, &self.reading())
+    }
+
     /// Something is being asked or written, so nothing else may be.
-    pub fn busy(&self) -> bool {
-        self.busy || self.github.busy || self.wake.starting
+    pub fn busy(&self, app: &App) -> bool {
+        self.accounts(app).busy || self.github.busy || self.wake.starting
     }
 
     /// The agent the form is for, once its rows are here.
-    pub fn signing_in(&self) -> Option<(&Form, &AgentAccounts)> {
+    pub fn signing_in<'a>(&'a self, app: &'a App) -> Option<(&'a Form, &'a AgentAccounts)> {
         let form = self.form.as_ref()?;
-        let agent = self.agents.as_ref()?.iter().find(|a| a.harness == form.harness)?;
-        Some((form, agent))
+        let agents = self.accounts(app).agents.as_ref()?;
+        Some((form, agents.iter().find(|a| a.harness == form.harness)?))
     }
 
     /// The registry's agents on this server, or `None` while they load.
@@ -275,6 +272,10 @@ pub fn tab(app: &mut App) -> Option<&mut Tab> {
     state(app).tab.as_mut()
 }
 
+fn shown(app: &App) -> Option<&Tab> {
+    app.part::<State>()?.tab.as_ref()
+}
+
 /// The tab came on screen: its own, or in the install dialog about `only`.
 pub fn open(app: &mut App, only: Option<&str>) {
     if tab(app).is_some_and(|t| t.only.as_deref() == only) {
@@ -287,6 +288,7 @@ pub fn open(app: &mut App, only: Option<&str>) {
         .map(|s| s.cwd.clone())
         .or_else(|| picked.map(|p| p.path.clone()));
     let cwd = cwd.filter(|_| only.is_none());
+    end(app);
     let visit = state(app).next();
     state(app).merge_refused.clear();
     state(app).tab = Some(Tab {
@@ -300,9 +302,14 @@ pub fn open(app: &mut App, only: Option<&str>) {
 
 /// It left the screen, unless another of its kind has already come on.
 pub fn close(app: &mut App, only: Option<&str>) {
-    let held = &mut state(app).tab;
-    if held.as_ref().is_some_and(|t| t.only.as_deref() == only) {
-        *held = None;
+    if tab(app).is_some_and(|t| t.only.as_deref() == only) {
+        end(app);
+    }
+}
+
+fn end(app: &mut App) {
+    if let Some(gone) = state(app).tab.take() {
+        accounts::shut(app, &gone.reading());
     }
 }
 
@@ -310,21 +317,22 @@ pub fn close(app: &mut App, only: Option<&str>) {
 /// machine asleep is woken, once per pick.
 pub fn set_server(app: &mut App, server: &str) {
     let asleep = machines::asleep(app, server);
-    let state = state(app);
-    let Some(tab) = &mut state.tab else { return };
+    let Some(tab) = tab(app).filter(|t| t.server != server) else {
+        return;
+    };
     tab.server = server.into();
     tab.confirming = None;
     tab.acp.removing.clear();
-    // That machine's last answer, or a wait. Never the last machine's rows.
-    let kept = state.kept.get(&(server.into(), tab.ask_in()));
-    tab.agents = kept.map(|(_, agents)| agents.clone());
     tab.github.account = None;
     tab.github.error = None;
     tab.wake.error = None;
     tab.wake.try_ += 1;
     tab.wake.starting = false;
+    let (reading, cwd) = (tab.reading(), tab.ask_in());
     read_availability(app, server);
-    refresh(app);
+    // That machine's last answer, or a wait. Never the last machine's rows.
+    accounts::open(app, &reading, server, &cwd);
+    read_github(app);
     if asleep {
         wake(app);
     }
@@ -332,58 +340,10 @@ pub fn set_server(app: &mut App, server: &str) {
 
 /// Reads the rows again: Refresh, the form's way back, the window's return.
 pub fn refresh(app: &mut App) {
-    read_accounts(app, None);
-    read_github(app);
-}
-
-fn read_accounts(app: &mut App, then: Option<Then>) {
-    let state = state(app);
-    let read_no = state.next();
-    let Some(tab) = &mut state.tab else { return };
-    tab.read = read_no;
-    tab.busy = true;
-    let (visit, server, cwd) = (tab.visit, tab.server.clone(), tab.ask_in());
-    let key = (server.clone(), cwd.clone());
-    call_on(
-        app,
-        &server,
-        "agent_accounts",
-        json!({ "cwd": cwd }),
-        move |app, reply| {
-            let next = read_list::<AgentAccounts>(reply);
-            let state = self::state(app);
-            // The newest asked wins, whichever visit asked it.
-            if let Ok(next) = &next {
-                state.keep(key, read_no, next.clone());
-            }
-            let Some(tab) = state.visit(visit) else { return };
-            if tab.read == read_no {
-                tab.busy = false;
-                match next {
-                    Ok(next) => {
-                        tab.agents = Some(next);
-                        tab.error = None;
-                    }
-                    // The rows stay: a failed refresh says nothing about them.
-                    Err(e) => tab.error = Some(e),
-                }
-            }
-            if let Some(then) = then {
-                then(app);
-            }
-        },
-    );
-}
-
-/// Reads one server's rows for the next visit alone.
-fn keep_accounts(app: &mut App, server: &str, cwd: String) {
-    let read_no = state(app).next();
-    let (key, args) = ((server.to_string(), cwd.clone()), json!({ "cwd": cwd }));
-    call_on(app, server, "agent_accounts", args, move |app, reply| {
-        if let Ok(next) = read_list(reply) {
-            state(app).keep(key, read_no, next);
-        }
-    });
+    if let Some(reading) = shown(app).map(Tab::reading) {
+        accounts::refresh(app, &reading);
+        read_github(app);
+    }
 }
 
 /// `gh` on the picked machine. It keeps both a missing `gh` and a signed-out
@@ -458,17 +418,12 @@ pub fn wake(app: &mut App) {
         try_,
     };
     let (visit, server) = (tab.visit, tab.server.clone());
-    let args = json!({ "id": server });
-    call_on(app, LOCAL, "resume_boat", args, move |app, reply| match reply {
-        Err(e) => {
+    machines::wake(app, &server.clone(), move |app, reply| {
+        let failed = reply.err().map(|e| {
             let name = machines::name(app, &server);
-            let why = format!("Couldn't start {name}: {}", ui_base::error_text(&e));
-            woken(app, visit, try_, Some(why));
-        }
-        // Its idle time counts from now, and briefly: it was only looked at.
-        Ok(_) => call_on(app, &server, "note_woken", json!({ "brief": true }), move |app, _| {
-            woken(app, visit, try_, None);
-        }),
+            format!("Couldn't start {name}: {}", ui_base::error_text(&e))
+        });
+        woken(app, visit, try_, failed);
     });
 }
 
@@ -558,31 +513,10 @@ pub fn focused(app: &mut App) {
     }
 }
 
-pub fn sign_out(app: &mut App, harness: &str, provider: Option<&str>) {
-    let args = json!({ "harness": harness, "provider": provider });
-    write(app, "sign_out_agent", args, None);
-}
-
-/// Makes a change and reads the rows again. `done` runs after that, and only
-/// where it took: a key refused as cut short is one paste from being right, so
-/// the form keeps it.
-fn write(app: &mut App, cmd: &'static str, args: ui_base::Value, done: Option<Then>) {
-    let Some(tab) = tab(app) else { return };
-    tab.error = None;
-    tab.busy = true;
-    let (visit, server, cwd) = (tab.visit, tab.server.clone(), tab.ask_in());
-    call_on(app, &server.clone(), cmd, args, move |app, reply| {
-        let Some(tab) = state(app).visit(visit) else {
-            // Left meanwhile. The rows the next visit starts from still moved.
-            return keep_accounts(app, &server, cwd);
-        };
-        tab.busy = false;
-        let took = reply.is_ok();
-        tab.error = reply.err().map(|e| ui_base::error_text(&e));
-        // Read again either way, since a refusal may have cleared what was
-        // there. A read that works also wipes the refusal, as it does in React.
-        read_accounts(app, done.filter(|_| took));
-    });
+pub fn sign_out(app: &mut App, harness: Harness, provider: Option<&str>) {
+    if let Some(reading) = shown(app).map(Tab::reading) {
+        accounts::sign_out(app, &reading, harness, provider);
+    }
 }
 
 /// Opens the form on a row's credential, or on a new one.
@@ -601,7 +535,7 @@ pub fn start_form(app: &mut App, form: Form) {
 }
 
 /// The form a row opens, on the method it reports.
-pub fn form_for(harness: &str, account: &Account) -> Form {
+pub fn form_for(harness: Harness, account: &Account) -> Form {
     Form::new(
         harness,
         account.provider.clone(),
@@ -613,67 +547,78 @@ pub fn form_for(harness: &str, account: &Account) -> Form {
 /// The form's way back. Whatever a terminal signed in meanwhile is on the rows
 /// the reader is about to look at.
 pub fn leave_form(app: &mut App) {
-    if let Some(tab) = tab(app) {
-        tab.form = None;
-    }
+    close_form(app);
     refresh(app);
+}
+
+fn close_form(app: &mut App) {
+    let Some(tab) = tab(app) else { return };
+    tab.form = None;
+    let (reading, server) = (tab.reading(), tab.server.clone());
+    // Or the next form keeps this one's ways in, and never asks for its own.
+    accounts::want_options(app, &reading, &server, None, None);
 }
 
 /// Asks for the ways in, where the provider moved since they were last asked.
 pub fn read_options(app: &mut App) {
-    let state = state(app);
-    let ask = state.next();
-    let Some(tab) = &mut state.tab else { return };
-    let Some(provider) = tab.signing_in().map(|(form, agent)| form.effective_provider(agent)) else {
+    let Some(tab) = shown(app) else { return };
+    let Some((form, agent)) = tab.signing_in(app) else {
         return;
     };
-    let (visit, server) = (tab.visit, tab.server.clone());
-    let Some(form) = &mut tab.form else { return };
-    if form.asked.as_ref().is_some_and(|(of, _)| *of == provider) {
-        return;
-    }
-    form.asked = Some((provider.clone(), ask));
-    let args = json!({ "harness": form.harness, "provider": provider });
-    call_on(app, &server, "agent_auth_options", args, move |app, reply| {
-        let form = self::state(app).visit(visit).and_then(|t| t.form.as_mut());
-        if let Some(form) = form.filter(|f| f.asked.as_ref().is_some_and(|(_, no)| *no == ask)) {
-            form.land_options(read_list(reply).unwrap_or_default());
+    let (harness, provider) = (form.harness, form.effective_provider(agent));
+    let (visit, reading, server) = (tab.visit, tab.reading(), tab.server.clone());
+    let of = reading.clone();
+    let land = move |app: &mut App| {
+        let options = accounts::options(app, &of).to_vec();
+        if let Some(form) = state(app).visit(visit).and_then(|t| t.form.as_mut()) {
+            form.land_options(&options);
         }
-    });
+    };
+    accounts::want_options_then(app, &reading, &server, Some(harness), provider.as_deref(), land);
 }
 
 pub fn submit_form(app: &mut App) {
-    let Some(tab) = tab(app) else { return };
-    let busy = tab.busy();
-    let Some((form, agent)) = tab.signing_in() else { return };
-    let Some(picked) = form.picked().filter(|p| p.needs_key) else {
+    let Some(tab) = shown(app).filter(|t| !t.busy(app)) else {
         return;
     };
-    if busy || !form.ready(agent) {
+    let Some((form, agent)) = tab.signing_in(app) else {
+        return;
+    };
+    let options = tab.options(app);
+    let Some(picked) = form.picked(options).filter(|p| p.needs_key) else {
+        return;
+    };
+    if !form.ready(agent, options) {
         return;
     }
-    let args = json!({
-        "harness": form.harness,
-        "provider": form.effective_provider(agent),
-        "auth": picked.id,
-        "key": form.key.text.as_str(),
-    });
-    let close = |app: &mut App| {
-        if let Some(tab) = self::tab(app) {
-            tab.form = None;
+    let (visit, reading, harness) = (tab.visit, tab.reading(), form.harness);
+    let (provider, auth, key) = (
+        form.effective_provider(agent),
+        picked.id.clone(),
+        form.key.text.to_string(),
+    );
+    // A key refused as cut short is one paste from being right, so the form
+    // keeps it.
+    let done = move |app: &mut App, took: bool, _: &mut Tx| {
+        if took && state(app).visit(visit).is_some() {
+            close_form(app);
         }
     };
-    write(app, "add_agent_account", args, Some(Box::new(close)));
+    accounts::add(app, &reading, harness, provider.as_deref(), &auth, Some(&key), done);
 }
 
 /// Runs the picked method's command in a terminal.
 pub fn run_form(app: &mut App) {
-    let Some(tab) = tab(app) else { return };
+    let Some(tab) = shown(app) else { return };
     let (visit, server, cwd) = (tab.visit, tab.server.clone(), tab.ask_in());
-    let Some((form, agent)) = tab.signing_in() else { return };
-    let Some(picked) = form.picked() else { return };
+    let Some((form, agent)) = tab.signing_in(app) else {
+        return;
+    };
+    let Some(picked) = form.picked(tab.options(app)) else {
+        return;
+    };
     let login = launch::Login {
-        harness: form.harness.clone(),
+        harness: form.harness,
         provider: form.effective_provider(agent),
         auth: picked.id.clone(),
         cwd,

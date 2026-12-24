@@ -1,11 +1,13 @@
 //! `./snap accounts`
 
+use dray_core::harness::Harness;
 use part_accounts::Machine;
 use part_accounts::state::{self, Form};
-use rune::{El, Side, TextEdit, col, el, row, text};
+use rune::{El, Side, TextEdit, Tx, col, el, row, text};
 use ui_base::kit::At;
 use ui_base::{App, Place, Reply, Value, fixture, json, radius, snapshot, type_};
 use ui_settings_rows::with_heading;
+use ui_signin::Machines;
 
 const TAB: &str = "accounts";
 
@@ -71,8 +73,27 @@ fn data() -> Value {
     serde_json::from_str(include_str!("../fixtures/agents.json")).expect("the fixture is JSON")
 }
 
+type Hold = fn(&str) -> bool;
+
+/// How a scene's machines answer: the calls that never do, and the box's name
+/// and whether it sleeps.
+#[derive(Default)]
+struct Scene {
+    hold: Option<Hold>,
+    name: String,
+    asleep: bool,
+}
+
+fn scene(app: &App) -> Option<&Scene> {
+    app.part::<Scene>()
+}
+
+fn waits(app: &App, cmd: &str) -> bool {
+    scene(app).and_then(|s| s.hold).is_some_and(|hold| hold(cmd))
+}
+
 /// The app with every answer in, but `hold`'s left waiting.
-fn world(app: &mut App, hold: Option<fn(&str) -> bool>, answer: fn(&str, &Value, &Value) -> Option<Reply>) {
+fn world(app: &mut App, hold: Option<Hold>, answer: fn(&str, &Value, &Value) -> Option<Reply>) {
     app.use_parts(&[&part_accounts::Accounts]);
     fixture::world(app);
     let data = data();
@@ -86,7 +107,6 @@ fn world(app: &mut App, hold: Option<fn(&str) -> bool>, answer: fn(&str, &Value,
         "get_integrations",
         "run_agent_login",
         "add_agent_account",
-        "resume_boat",
         "set_bot_auto_merge",
     ];
     app.answer_with(&cmds, move |cmd, args| {
@@ -103,12 +123,29 @@ fn world(app: &mut App, hold: Option<fn(&str) -> bool>, answer: fn(&str, &Value,
             "get_integrations" => json!({ "github": { "userId": "ada" } }),
             "acp_agent_add_custom" => return Err(json!("my-agent did not answer as an ACP agent.")),
             "run_agent_login" => return Err(json!("Dray could not open a terminal.")),
-            "resume_boat" => return Err(json!("the machine is not answering")),
             "set_bot_auto_merge" => return Err(json!("Reviewer's agent does not take this permission, so its merges wait for you as they did before. Move it to Claude Code to change that.")),
             _ => return Err(json!(format!("{cmd} was refused."))),
         })
     });
-    state::state(app).hold = hold;
+    app.part_mut::<Scene>().hold = hold;
+    *app.part_mut::<Machines>() = Machines {
+        name: |app, id| match scene(app) {
+            Some(scene) if id == "box" => scene.name.clone(),
+            _ => (Machines::default().name)(app, id),
+        },
+        asleep: |app, id| id == "box" && scene(app).is_some_and(|s| s.asleep),
+        wake: |app, _, land| {
+            if !waits(app, "wake") {
+                land(app, Err(json!("the machine is not answering")), &mut Tx::default());
+            }
+        },
+        call: |app, _, cmd, args, land| {
+            if !waits(app, cmd) {
+                app.call(cmd, args, land);
+            }
+        },
+        ..Machines::default()
+    };
     app.stage(PAGE, page);
 }
 
@@ -123,7 +160,7 @@ fn opened(app: &mut App) -> &mut state::Tab {
     state::tab(app).expect("just opened")
 }
 
-fn form(app: &mut App, harness: &str, provider: Option<&str>, auth: Option<&str>) {
+fn form(app: &mut App, harness: Harness, provider: Option<&str>, auth: Option<&str>) {
     opened(app);
     let (provider, reauth) = (provider.map(String::from), auth.is_some());
     state::start_form(app, Form::new(harness, provider, auth.map(String::from), reauth));
@@ -173,14 +210,14 @@ fn github(app: &mut App, answer: fn(&str) -> Option<Reply>) {
 }
 
 /// A second machine, and the tab about it.
-fn on_box(app: &mut App, name: &str, asleep: bool, hold: Option<fn(&str) -> bool>) {
+fn on_box(app: &mut App, name: &str, asleep: bool, hold: Option<Hold>) {
     world(app, hold, |_, _, _| None);
     state::state(app).machines = vec![Machine {
         id: "box".into(),
-        name: name.into(),
         cloud: asleep,
-        asleep,
     }];
+    let scene = app.part_mut::<Scene>();
+    (scene.name, scene.asleep) = (name.into(), asleep);
     state::open(app, None);
     state::set_server(app, "box");
     app.stage(SHORT, page);
@@ -233,13 +270,9 @@ fn main() {
             app.stage(SHORT, page);
         }),
         ("failed", |app| {
-            world(app, None, |cmd, _, _| {
-                (cmd == "agent_accounts").then(|| Err(json!("The agents could not be asked.")))
-            });
-            state::open(app, None);
-            let data = data();
-            let tab = state::tab(app).expect("the tab is open");
-            tab.agents = serde_json::from_value(data["agents"].clone()).ok();
+            opened(app);
+            app.answer_with(&["agent_accounts"], |_, _| Err(json!("The agents could not be asked.")));
+            state::refresh(app);
         }),
         ("menu", |app| {
             opened(app);
@@ -263,40 +296,44 @@ fn main() {
         ("custom", |app| custom(app, "")),
         ("custom-saving", |app| {
             custom(app, "my-agent acp");
-            state::state(app).hold = Some(|_| true);
+            app.part_mut::<Scene>().hold = Some(|_| true);
             state::add_custom_agent(app);
         }),
         ("custom-refused", |app| {
             custom(app, "my-agent acp");
             state::add_custom_agent(app);
         }),
-        ("form-claude", |app| form(app, "claude_code", None, Some("claudeai"))),
+        ("form-claude", |app| {
+            form(app, Harness::ClaudeCode, None, Some("claudeai"))
+        }),
         ("form-key", |app| {
-            form(app, "claude_code", None, Some("claudeai"));
+            form(app, Harness::ClaudeCode, None, Some("claudeai"));
             shown(app).auth = Some("api_key".into());
         }),
-        ("form-pi", |app| form(app, "pi", Some("openrouter"), Some("api_key"))),
+        ("form-pi", |app| {
+            form(app, Harness::Pi, Some("openrouter"), Some("api_key"))
+        }),
         ("form-pi-open", |app| {
-            form(app, "pi", Some("openrouter"), Some("api_key"));
+            form(app, Harness::Pi, Some("openrouter"), Some("api_key"));
             menu(app, "form/provider");
         }),
-        ("form-pi-new", |app| form(app, "pi", None, None)),
+        ("form-pi-new", |app| form(app, Harness::Pi, None, None)),
         ("form-pi-custom", |app| {
-            form(app, "pi", Some(state::CUSTOM_PROVIDER), None);
+            form(app, Harness::Pi, Some(state::CUSTOM_PROVIDER), None);
             shown(app).typed = TextEdit::new("moonshotai");
             shown(app).auth = Some("api_key".into());
             shown(app).key.text = "not-a-real-key".into();
         }),
         ("form-by-name", |app| {
-            form(app, "omp", None, None);
+            form(app, Harness::Omp, None, None);
             shown(app).auth = Some("api_key".into());
         }),
         ("form-run-failed", |app| {
-            form(app, "claude_code", None, Some("claudeai"));
+            form(app, Harness::ClaudeCode, None, Some("claudeai"));
             state::run_form(app);
         }),
         ("form-narrow", |app| {
-            form(app, "pi", Some("openrouter"), Some("api_key"));
+            form(app, Harness::Pi, Some("openrouter"), Some("api_key"));
             app.stage((390.0, 640.0), narrow);
         }),
         ("gh-missing", |app| {
@@ -319,7 +356,7 @@ fn main() {
             menu(app, "accounts/server");
         }),
         ("starting", |app| {
-            on_box(app, "Build box", true, Some(|cmd| cmd == "resume_boat"))
+            on_box(app, "Build box", true, Some(|cmd| cmd == "wake"))
         }),
         ("start-failed", |app| on_box(app, "Build box", true, None)),
         ("install", |app| {

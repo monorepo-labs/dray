@@ -1,14 +1,13 @@
 //! `AcpAgents.tsx` and `AddAgentMenu.tsx`: agents added over ACP, from the
 //! registry or by a command of the reader's own.
 
-use rune::{Autofill, El, Side, Tx, col, icon, row, text};
+use rune::{Autofill, Cursor, El, Side, Tx, col, icon, row, text};
 use ui_base::icons::lucide;
 use ui_base::kit::{At, Button, Dialog, Entry, Item, Menu, Size, Variant, input, spinner, switch};
 use ui_base::{App, type_};
 use ui_settings_rows::{CardRow, IconTile, Section, card};
 
 use crate::data::Availability;
-use crate::method::label;
 use crate::state::{self, State, Tab};
 use crate::{marks, opens, picks};
 
@@ -115,7 +114,14 @@ fn dialog(app: &App, tab: &Tab) {
             .on_edit_opt(|app: &mut App| state::tab(app).map(|t| &mut t.acp.command))
             .on_submit(|app: &mut App, _| state::add_custom_agent(app))
     };
-    let label = label(look, "Command", format!("{COMMAND}/text")).color(look.var("--popover-foreground"));
+    // A `<label>`: its word goes to the field, which says the same itself, so
+    // the keyboard skips this one.
+    let label = text("Command")
+        .font(type_::medium(type_::UI))
+        .color(look.var("--popover-foreground"))
+        .cursor(Cursor::Default)
+        .focusable(false)
+        .on_press(|_: &mut App, tx: &mut Tx| tx.focus(format!("{COMMAND}/text"), false));
     let field = col()
         .w_full()
         .gap(8.0)

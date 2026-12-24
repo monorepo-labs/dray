@@ -1,9 +1,11 @@
 //! What the server answers this tab with. The core's own types only serialize,
 //! and these are lenient besides: a field a server does not send reads as empty.
 
+use dray_core::harness::Harness;
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer};
 use ui_base::Value;
+use ui_signin::{Account, AccountState};
 
 /// The agents by the names they have on the wire, in the picker's order.
 pub mod harness {
@@ -19,94 +21,31 @@ pub mod harness {
     pub const ACP: &str = "acp:";
 
     pub const ORDER: [&str; 8] = [CLAUDE_CODE, CODEX, PI, OMP, FX, GROK, OPEN_CODE, ANTIGRAVITY];
-
-    /// The agents with something to add rather than only something to change:
-    /// their providers go past the rows on screen.
-    pub const MANY_ACCOUNTS: [&str; 3] = [PI, OMP, OPEN_CODE];
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AccountState {
-    LoggedIn,
-    LoggedOut,
-    /// The probe could not run, which is not the absence of a sign-in.
-    #[default]
-    #[serde(other)]
-    Unknown,
-}
+/// The agents with something to add rather than only something to change: their
+/// providers go past the rows on screen.
+pub const MANY_ACCOUNTS: [Harness; 3] = [Harness::Pi, Harness::Omp, Harness::OpenCode];
 
-impl AccountState {
-    pub fn words(self) -> &'static str {
-        match self {
-            Self::LoggedIn => "Signed in",
-            Self::LoggedOut => "Not signed in",
-            Self::Unknown => "Couldn't tell",
+/// A row's second line: how, then who. Signed out, the reason, which the dot
+/// cannot carry.
+pub fn subtext(account: &Account) -> Option<String> {
+    let unsaid = match account.state {
+        AccountState::LoggedIn => {
+            let known = [&account.auth_type, &account.detail].map(|s| s.as_deref().filter(|s| !s.is_empty()));
+            let said: Vec<&str> = known.into_iter().flatten().collect();
+            return (!said.is_empty()).then(|| said.join(" · "));
         }
-    }
+        AccountState::LoggedOut => "Not signed in",
+        AccountState::Unknown => "Couldn't tell",
+    };
+    Some(account.detail.clone().unwrap_or_else(|| unsaid.into()))
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Account {
-    pub provider: Option<String>,
-    pub label: String,
-    pub state: AccountState,
-    pub detail: Option<String>,
-    pub auth_type: Option<String>,
-    pub can_sign_out: bool,
-    pub can_change_method: bool,
-    pub signs_in_elsewhere: bool,
-}
-
-impl Account {
-    /// How, then who. Signed out, the reason, which the dot cannot carry.
-    pub fn subtext(&self) -> Option<String> {
-        if self.state != AccountState::LoggedIn {
-            return Some(self.detail.clone().unwrap_or_else(|| self.state.words().into()));
-        }
-        let known = [&self.auth_type, &self.detail].map(|s| s.as_deref().filter(|s| !s.is_empty()));
-        let said: Vec<&str> = known.into_iter().flatten().collect();
-        (!said.is_empty()).then(|| said.join(" · "))
-    }
-
-    /// Whether it is a key. Anything else signs in as somebody.
-    pub fn keyed(&self) -> bool {
-        self.auth_type
-            .as_deref()
-            .is_some_and(|how| how.to_lowercase().contains("key"))
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct Provider {
-    pub id: String,
-    pub label: String,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct AgentAccounts {
-    pub harness: String,
-    pub label: String,
-    pub installed: bool,
-    #[serde(deserialize_with = "each")]
-    pub accounts: Vec<Account>,
-    #[serde(deserialize_with = "each")]
-    pub providers: Vec<Provider>,
-    pub provider_freeform: bool,
-    pub error: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct AuthOption {
-    pub id: String,
-    pub label: String,
-    pub needs_key: bool,
-    pub command: Option<String>,
-    pub hint: Option<String>,
+/// Whether it is a key. Anything else signs in as somebody.
+pub fn keyed(account: &Account) -> bool {
+    let how = account.auth_type.as_deref();
+    how.is_some_and(|how| how.to_lowercase().contains("key"))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -159,17 +98,9 @@ pub fn read<T: DeserializeOwned>(reply: ui_base::Reply) -> Result<T, String> {
 /// [`read`] for a list. An entry this build cannot read is left out, and the
 /// rest stand.
 pub fn read_list<T: DeserializeOwned>(reply: ui_base::Reply) -> Result<Vec<T>, String> {
-    read(reply).map(readable)
-}
-
-fn readable<T: DeserializeOwned>(items: Vec<Value>) -> Vec<T> {
-    let read = |item| serde_json::from_value(item).map_err(|e| log::warn!("left an entry out: {e}"));
-    items.into_iter().filter_map(|item| read(item).ok()).collect()
-}
-
-/// The same, for a list inside an entry.
-fn each<'de, D: Deserializer<'de>, T: DeserializeOwned>(list: D) -> Result<Vec<T>, D::Error> {
-    Vec::deserialize(list).map(readable)
+    let read_one = |item| serde_json::from_value(item).map_err(|e| log::warn!("left an entry out: {e}"));
+    let items: Vec<Value> = read(reply)?;
+    Ok(items.into_iter().filter_map(|item| read_one(item).ok()).collect())
 }
 
 /// The sign-in option behind the method a row reports: the row says what the
@@ -224,23 +155,23 @@ mod tests {
     fn a_row_says_how_then_who() {
         let both = json!({ "label": "Claude", "state": "logged_in", "authType": "Claude subscription", "detail": "ada@example.com · max" });
         assert_eq!(
-            account(both).subtext().as_deref(),
+            subtext(&account(both)).as_deref(),
             Some("Claude subscription · ada@example.com · max")
         );
         let how = json!({ "label": "fx", "state": "logged_in", "authType": "OAuth" });
-        assert_eq!(account(how).subtext().as_deref(), Some("OAuth"));
+        assert_eq!(subtext(&account(how)).as_deref(), Some("OAuth"));
         let neither = json!({ "label": "fx", "state": "logged_in", "detail": null });
-        assert_eq!(account(neither).subtext(), None);
+        assert_eq!(subtext(&account(neither)), None);
     }
 
     #[test]
     fn a_row_not_signed_in_says_why() {
         let why = json!({ "label": "pi", "state": "logged_out", "detail": "Token expired" });
-        assert_eq!(account(why).subtext().as_deref(), Some("Token expired"));
+        assert_eq!(subtext(&account(why)).as_deref(), Some("Token expired"));
         let out = json!({ "label": "pi", "state": "logged_out" });
-        assert_eq!(account(out).subtext().as_deref(), Some("Not signed in"));
+        assert_eq!(subtext(&account(out)).as_deref(), Some("Not signed in"));
         let unsure = json!({ "label": "pi", "state": "unknown" });
-        assert_eq!(account(unsure).subtext().as_deref(), Some("Couldn't tell"));
+        assert_eq!(subtext(&account(unsure)).as_deref(), Some("Couldn't tell"));
         // A state a later server names is one this build could not tell.
         let later = json!({ "label": "pi", "state": "expiring" });
         assert_eq!(account(later).state, AccountState::Unknown);
@@ -248,22 +179,21 @@ mod tests {
 
     #[test]
     fn an_entry_that_cannot_be_read_goes_alone() {
-        let fine = |label: &str| json!({ "label": label, "accounts": [{ "label": "ada" }, { "label": 7 }] });
-        let reply = json!([fine("Claude"), { "label": "Codex", "installed": "yes" }, fine("pi"), null]);
-        let agents = read_list::<AgentAccounts>(Ok(reply)).unwrap();
+        let fine = |id: &str| json!({ "id": id, "label": id });
+        let reply = json!([fine("goose"), { "id": 7 }, fine("amp"), null]);
+        let agents = read_list::<RegistryAgent>(Ok(reply)).unwrap();
         assert_eq!(
-            agents.iter().map(|a| a.label.as_str()).collect::<Vec<_>>(),
-            ["Claude", "pi"]
+            agents.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            ["goose", "amp"]
         );
-        assert!(agents.iter().all(|a| a.accounts.len() == 1));
-        assert!(read_list::<AgentAccounts>(Ok(json!("nothing"))).is_err());
+        assert!(read_list::<RegistryAgent>(Ok(json!("nothing"))).is_err());
     }
 
     #[test]
     fn a_key_wears_the_key_icon() {
-        assert!(account(json!({ "authType": "OpenAI API key" })).keyed());
-        assert!(!account(json!({ "authType": "OAuth" })).keyed());
-        assert!(!account(json!({})).keyed());
+        assert!(keyed(&account(json!({ "authType": "OpenAI API key" }))));
+        assert!(!keyed(&account(json!({ "authType": "OAuth" }))));
+        assert!(!keyed(&account(json!({}))));
     }
 
     #[test]

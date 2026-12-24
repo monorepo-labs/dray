@@ -1,15 +1,46 @@
 //! The state behind the tab, with every reply landed by hand.
 
-use rune::TextEdit;
+use dray_core::harness::Harness;
+use rune::{TextEdit, Tx};
 use ui_base::{App, Reply, Value, json};
+use ui_signin::{LOCAL, Land, Machines};
 
 use crate::Machine;
-use crate::machines::Held;
+use crate::data::subtext;
 use crate::state::{self, CUSTOM_PROVIDER, Form, Gh, State, Tab};
+
+struct Held {
+    server: String,
+    cmd: String,
+    args: Value,
+    land: Land,
+}
+
+/// The calls out, and whether the box is asleep.
+#[derive(Default)]
+struct Wire {
+    held: Vec<Held>,
+    asleep: bool,
+}
+
+fn hold(app: &mut App, server: &str, cmd: &str, args: Value, land: Land) {
+    app.part_mut::<Wire>().held.push(Held {
+        server: server.into(),
+        cmd: cmd.into(),
+        args,
+        land,
+    });
+}
 
 fn app() -> App {
     let mut app = App::bare();
-    state::state(&mut app).hold = Some(|_| true);
+    *app.part_mut::<Machines>() = Machines {
+        name: |_, id| if id == "box" { "Box" } else { "This machine" }.into(),
+        asleep: |app, id| id == "box" && app.part::<Wire>().is_some_and(|w| w.asleep),
+        wake: |app, server, land| hold(app, server, "wake", json!(null), land),
+        call: hold,
+        ..Machines::default()
+    };
     app
 }
 
@@ -21,12 +52,12 @@ fn opened() -> App {
 
 /// Every call still out, oldest first.
 fn out(app: &mut App) -> Vec<String> {
-    state::state(app).held.iter().map(|h| h.cmd.clone()).collect()
+    app.part_mut::<Wire>().held.iter().map(|h| h.cmd.clone()).collect()
 }
 
 /// Takes the oldest call of `cmd` still out.
 fn take(app: &mut App, cmd: &str) -> Held {
-    let held = &mut state::state(app).held;
+    let held = &mut app.part_mut::<Wire>().held;
     let at = held.iter().position(|h| h.cmd == cmd);
     held.remove(at.unwrap_or_else(|| panic!("no `{cmd}` out")))
 }
@@ -34,7 +65,7 @@ fn take(app: &mut App, cmd: &str) -> Held {
 /// Answers the oldest `cmd`, and says what it was asked with.
 fn land(app: &mut App, cmd: &str, reply: Reply) -> Value {
     let held = take(app, cmd);
-    (held.land)(app, reply);
+    (held.land)(app, reply, &mut Tx::default());
     held.args
 }
 
@@ -50,8 +81,28 @@ fn agents(who: &str) -> Value {
     json!([{ "harness": "claude_code", "label": who, "installed": true, "accounts": [] }])
 }
 
+fn rows(app: &App) -> Option<&Vec<ui_signin::AgentAccounts>> {
+    let tab = app.part::<State>()?.tab.as_ref()?;
+    tab.accounts(app).agents.as_deref()
+}
+
+/// Why the last read or write of an account failed.
+fn error(app: &App) -> Option<&str> {
+    let tab = app.part::<State>()?.tab.as_ref()?;
+    tab.accounts(app).error.as_deref()
+}
+
+fn busy(app: &App) -> bool {
+    app.part::<State>().and_then(|s| s.tab.as_ref()).unwrap().busy(app)
+}
+
+fn again(app: &App) -> bool {
+    let tab = app.part::<State>().and_then(|s| s.tab.as_ref()).unwrap();
+    tab.form.as_ref().unwrap().again(tab.options(app))
+}
+
 fn shown(app: &mut App) -> Option<String> {
-    Some(tab(app).agents.as_ref()?.first()?.label.clone())
+    Some(rows(app)?.first()?.label.clone())
 }
 
 /// pi: some providers of its own, and any other by name.
@@ -80,7 +131,7 @@ fn with_agents(list: Value) -> App {
 /// The form on pi's Anthropic with both ways in offered.
 fn with_form(auth: Option<&str>, reauth: bool) -> App {
     let mut app = with_agents(pi());
-    let form = Form::new("pi", Some("anthropic".into()), auth.map(String::from), reauth);
+    let form = Form::new(Harness::Pi, Some("anthropic".into()), auth.map(String::from), reauth);
     state::start_form(&mut app, form);
     let options = json!([browser_option(), key_option()]);
     land(&mut app, "agent_auth_options", Ok(options));
@@ -90,9 +141,7 @@ fn with_form(auth: Option<&str>, reauth: bool) -> App {
 fn away(cloud: bool) -> Machine {
     Machine {
         id: "box".into(),
-        name: "Box".into(),
         cloud,
-        asleep: cloud,
     }
 }
 
@@ -102,7 +151,7 @@ fn the_newest_read_wins_whatever_order_they_land_in() {
     state::refresh(&mut app);
     let first = take(&mut app, "agent_accounts");
     land(&mut app, "agent_accounts", Ok(agents("new")));
-    (first.land)(&mut app, Ok(agents("old")));
+    (first.land)(&mut app, Ok(agents("old")), &mut Tx::default());
     assert_eq!(shown(&mut app).as_deref(), Some("new"));
 }
 
@@ -122,7 +171,7 @@ fn a_failed_refresh_leaves_the_rows_and_says_why() {
     state::refresh(&mut app);
     land(&mut app, "agent_accounts", Err(json!("no answer")));
     assert_eq!(shown(&mut app).as_deref(), Some("here"));
-    assert_eq!(tab(&mut app).error.as_deref(), Some("no answer"));
+    assert_eq!(error(&app), Some("no answer"));
 }
 
 #[test]
@@ -145,9 +194,9 @@ fn another_server_never_shows_this_ones_rows() {
     assert_eq!(shown(&mut app), None);
     let asked = take(&mut app, "agent_accounts");
     assert_eq!((asked.server.as_str(), &asked.args), ("box", &json!({ "cwd": "" })));
-    state::set_server(&mut app, "local");
+    state::set_server(&mut app, LOCAL);
     assert_eq!(shown(&mut app).as_deref(), Some("mine"));
-    (asked.land)(&mut app, Ok(agents("theirs")));
+    (asked.land)(&mut app, Ok(agents("theirs")), &mut Tx::default());
     assert_eq!(shown(&mut app).as_deref(), Some("mine"));
 }
 
@@ -155,27 +204,26 @@ fn another_server_never_shows_this_ones_rows() {
 fn a_sleeping_cloud_machine_is_woken_once_per_pick() {
     let mut app = with_agents(agents("mine"));
     state::state(&mut app).machines = vec![away(true)];
+    app.part_mut::<Wire>().asleep = true;
     state::set_server(&mut app, "box");
     assert!(tab(&mut app).wake.starting);
-    let wakes = |app: &mut App| out(app).iter().filter(|c| *c == "resume_boat").count();
+    let wakes = |app: &mut App| out(app).iter().filter(|c| *c == "wake").count();
     assert_eq!(wakes(&mut app), 1);
-    let args = land(&mut app, "resume_boat", Err(json!("no room")));
-    assert_eq!(args, json!({ "id": "box" }));
+    land(&mut app, "wake", Err(json!("no room")));
     let why = "Couldn't start Box: no room";
     assert_eq!(tab(&mut app).wake.error.as_deref(), Some(why));
     state::refresh(&mut app);
     assert_eq!(wakes(&mut app), 0);
 
     state::wake(&mut app);
-    land(&mut app, "resume_boat", Ok(json!(null)));
     // It could not say which agents it has while asleep.
     let asked = |app: &mut App| out(app).iter().filter(|c| *c == "agent_availability").count();
     while asked(&mut app) > 0 {
         land(&mut app, "agent_availability", Err(json!("not connected")));
     }
     let before = out(&mut app).iter().filter(|c| *c == "agent_accounts").count();
-    let brief = land(&mut app, "note_woken", Ok(json!(null)));
-    assert_eq!(brief, json!({ "brief": true }));
+    app.part_mut::<Wire>().asleep = false;
+    land(&mut app, "wake", Ok(json!(null)));
     assert!(!tab(&mut app).wake.starting);
     let after = out(&mut app).iter().filter(|c| *c == "agent_accounts").count();
     assert_eq!(after, before + 1);
@@ -186,9 +234,10 @@ fn a_sleeping_cloud_machine_is_woken_once_per_pick() {
 fn a_wake_that_lands_after_moving_on_says_nothing() {
     let mut app = with_agents(agents("mine"));
     state::state(&mut app).machines = vec![away(true)];
+    app.part_mut::<Wire>().asleep = true;
     state::set_server(&mut app, "box");
-    state::set_server(&mut app, "local");
-    land(&mut app, "resume_boat", Err(json!("no room")));
+    state::set_server(&mut app, LOCAL);
+    land(&mut app, "wake", Err(json!("no room")));
     assert_eq!(tab(&mut app).wake.error, None);
 }
 
@@ -203,7 +252,7 @@ fn gh_is_missing_signed_out_or_somebody() {
         land(&mut app, "recheck_gh", Ok(json!(true)));
         land(&mut app, "get_integrations", Ok(view));
         match &tab(&mut app).github.account {
-            Some(Gh::Account(a)) => a.subtext(),
+            Some(Gh::Account(a)) => subtext(a),
             other => panic!("{other:?}"),
         }
     };
@@ -218,24 +267,24 @@ fn the_method_in_use_is_picked_else_the_only_one() {
     assert_eq!(form(&mut app).auth.as_deref(), Some("api_key"));
     let mut app = with_form(None, false);
     assert_eq!(form(&mut app).auth, None);
-    let one = |v: Value| serde_json::from_value(v).expect("an option");
-    form(&mut app).land_options(vec![one(key_option())]);
+    let one = |v: Value| serde_json::from_value::<ui_signin::AuthOption>(v).expect("an option");
+    form(&mut app).land_options(&[one(key_option())]);
     assert_eq!(form(&mut app).auth.as_deref(), Some("api_key"));
     // A provider that takes only the other way strands that pick.
-    form(&mut app).land_options(vec![one(browser_option())]);
+    form(&mut app).land_options(&[one(browser_option())]);
     assert_eq!(form(&mut app).auth.as_deref(), Some("oauth"));
 }
 
 #[test]
 fn it_reauthorizes_only_while_on_the_method_in_use() {
     let mut app = with_form(Some("api_key"), true);
-    assert!(form(&mut app).again());
+    assert!(again(&app));
     form(&mut app).auth = Some("oauth".into());
-    assert!(!form(&mut app).again());
-    let mut app = with_form(None, true);
-    assert!(form(&mut app).again());
-    let mut app = with_form(Some("api_key"), false);
-    assert!(!form(&mut app).again());
+    assert!(!again(&app));
+    let app = with_form(None, true);
+    assert!(again(&app));
+    let app = with_form(Some("api_key"), false);
+    assert!(!again(&app));
 }
 
 #[test]
@@ -250,7 +299,7 @@ fn a_typed_provider_asks_for_its_own_methods() {
     state::read_options(&mut app);
     let args = land(&mut app, "agent_auth_options", Ok(json!([key_option()])));
     assert_eq!(args["provider"], "openrouter");
-    (asked.land)(&mut app, Ok(json!([browser_option()])));
+    (asked.land)(&mut app, Ok(json!([browser_option()])), &mut Tx::default());
     assert_eq!(form(&mut app).auth.as_deref(), Some("api_key"));
     // The same provider again asks nothing.
     state::read_options(&mut app);
@@ -261,8 +310,9 @@ fn a_typed_provider_asks_for_its_own_methods() {
 fn save_waits_for_all_the_method_needs() {
     let mut app = with_form(None, false);
     let ready = |app: &mut App| {
-        let (form, agent) = tab(app).signing_in().expect("the form is up");
-        form.ready(agent)
+        let tab = app.part::<State>().and_then(|s| s.tab.as_ref()).unwrap();
+        let (form, agent) = tab.signing_in(app).expect("the form is up");
+        form.ready(agent, tab.options(app))
     };
     assert!(!ready(&mut app));
     form(&mut app).auth = Some("oauth".into());
@@ -281,7 +331,7 @@ fn an_agent_that_lists_no_providers_wants_a_name_with_its_key() {
     let mut app = with_agents(json!([{
         "harness": "opencode", "label": "OpenCode", "installed": true, "providerFreeform": true,
     }]));
-    state::start_form(&mut app, Form::new("opencode", None, None, false));
+    state::start_form(&mut app, Form::new(Harness::OpenCode, None, None, false));
     land(&mut app, "agent_auth_options", Ok(json!([key_option()])));
     form(&mut app).key.text = "test-key".into();
     state::submit_form(&mut app);
@@ -314,11 +364,11 @@ fn a_refused_key_keeps_the_form_and_what_was_typed() {
     state::submit_form(&mut app);
     land(&mut app, "add_agent_account", Err(json!("That key looks cut short.")));
     let why = "That key looks cut short.";
-    assert_eq!(tab(&mut app).error.as_deref(), Some(why));
+    assert_eq!(error(&app), Some(why));
     land(&mut app, "agent_accounts", Ok(pi()));
     assert_eq!(form(&mut app).key.text.as_str(), "test-ke");
     // As React has it: a read that works clears whatever was said before.
-    assert_eq!(tab(&mut app).error, None);
+    assert_eq!(error(&app), None);
 }
 
 #[test]
@@ -339,7 +389,7 @@ fn a_run_that_fails_late_says_nothing_on_the_next_form() {
     let mut app = with_form(Some("oauth"), true);
     state::run_form(&mut app);
     state::leave_form(&mut app);
-    let next = Form::new("pi", Some("anthropic".into()), Some("oauth".into()), true);
+    let next = Form::new(Harness::Pi, Some("anthropic".into()), Some("oauth".into()), true);
     state::start_form(&mut app, next);
     land(&mut app, "agent_auth_options", Ok(json!([browser_option()])));
     state::run_form(&mut app);
@@ -358,7 +408,7 @@ fn another_servers_sign_ins_are_this_machines_to_run() {
     // This machine's rows first, then the box's.
     land(&mut app, "agent_accounts", Ok(json!([])));
     land(&mut app, "agent_accounts", Ok(pi()));
-    let form_ = Form::new("pi", Some("anthropic".into()), Some("oauth".into()), true);
+    let form_ = Form::new(Harness::Pi, Some("anthropic".into()), Some("oauth".into()), true);
     state::start_form(&mut app, form_);
     land(&mut app, "agent_auth_options", Ok(json!([browser_option()])));
     state::run_form(&mut app);
@@ -372,7 +422,7 @@ fn another_servers_sign_ins_are_this_machines_to_run() {
         (asked.server.as_str(), asked.args),
         ("local", json!({ "server": "box" }))
     );
-    state::set_server(&mut app, "local");
+    state::set_server(&mut app, LOCAL);
     state::sign_in_github(&mut app);
     let asked = take(&mut app, "run_gh_login");
     assert_eq!(
@@ -392,8 +442,8 @@ fn leaving_the_form_reads_the_rows_again() {
 #[test]
 fn signing_out_reads_the_rows_again() {
     let mut app = with_agents(pi());
-    state::sign_out(&mut app, "pi", Some("anthropic"));
-    assert!(tab(&mut app).busy());
+    state::sign_out(&mut app, Harness::Pi, Some("anthropic"));
+    assert!(busy(&app));
     let args = land(&mut app, "sign_out_agent", Ok(json!(null)));
     assert_eq!(args, json!({ "harness": "pi", "provider": "anthropic" }));
     assert!(out(&mut app).contains(&"agent_accounts".into()));
@@ -402,7 +452,7 @@ fn signing_out_reads_the_rows_again() {
 #[test]
 fn signing_out_and_leaving_still_moves_the_kept_rows() {
     let mut app = with_agents(agents("in"));
-    state::sign_out(&mut app, "claude_code", None);
+    state::sign_out(&mut app, Harness::ClaudeCode, None);
     state::close(&mut app, None);
     land(&mut app, "sign_out_agent", Ok(json!(null)));
     land(&mut app, "agent_accounts", Ok(agents("out")));
@@ -418,7 +468,7 @@ fn the_form_takes_what_the_list_remembered_with_it() {
     tab_.confirming = Some("pi:anthropic".into());
     tab_.acp.command = TextEdit::new("half a comm");
     tab_.acp.error = Some("not found".into());
-    state::start_form(&mut app, Form::new("pi", None, None, false));
+    state::start_form(&mut app, Form::new(Harness::Pi, None, None, false));
     assert!(state::state(&mut app).merge_refused.is_empty());
     let tab = tab(&mut app);
     assert!(tab.acp.command.text.is_empty());
