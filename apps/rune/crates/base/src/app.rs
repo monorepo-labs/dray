@@ -237,10 +237,11 @@ impl App {
             Action::Open(id) => self.open(&id),
             Action::Go(page) => {
                 self.nav.page = page;
-                self.nav.new_bot = None;
-                // A page over a new task has no task under it to come back to.
+                // A page over a new task has no task under it to come back to,
+                // but one over a bot's first chat goes back to that bot.
                 if page == Page::NewTask {
                     self.nav.session = None;
+                    self.nav.new_bot = None;
                 }
             }
             Action::Show(view) => self.nav.view = view,
@@ -258,6 +259,7 @@ impl App {
                     Some(Some(chat)) => self.open(&chat),
                     Some(None) => {
                         self.nav.page = Page::NewTask;
+                        self.nav.session = None;
                         self.nav.new_bot = Some(id);
                     }
                     None => log::debug!("no bot {id}"),
@@ -338,8 +340,12 @@ impl App {
 
     /// Reads `id`'s transcript ahead of its being opened, unless it is held.
     pub fn prefetch(&mut self, id: &str) {
-        if !self.store.chats.contains_key(id) {
-            self.store.open(id);
+        let held = self.store.chats.get(id);
+        // One that failed is tried again, or its error would stay for good.
+        if held.is_none_or(|chat| matches!(chat.load, Load::Failed(_))) {
+            let chat = self.store.open(id);
+            chat.load = Load::Loading;
+            chat.version += 1;
             self.read(Read::Transcript(id.into()));
         }
     }
@@ -417,6 +423,10 @@ impl App {
             (_, previews) => return self.store.land_previews(previews),
         }
         self.read(Read::Previews);
+    }
+
+    pub(crate) fn released(&mut self, tx: &mut Tx) {
+        self.parts.iter().for_each(|p| p.released(self, tx));
     }
 
     pub(crate) fn signal(&mut self, signal: Signal, tx: &mut Tx) {
@@ -576,6 +586,33 @@ mod tests {
             &json!({ "asks": [card("new", 2)], "tasks": [], "queued": [] }),
         );
         assert_eq!(asks(&app), ["new"]);
+    }
+
+    #[test]
+    fn a_bot_with_no_chat_leaves_no_task_open_under_it() {
+        let mut app = App::bare();
+        let mut tx = Tx::default();
+        open(&mut app, json!([]));
+        app.open("s");
+        let bot = json!({ "id": "b", "name": "Bot", "path": "/bots/b", "created": AT });
+        app.store.land_bots(json!([bot]));
+        app.act(Action::OpenBot("b".into()), &mut tx);
+        assert_eq!((app.nav.page, app.nav.session.as_deref()), (Page::NewTask, None));
+        app.act(Action::Go(Page::Issues), &mut tx);
+        assert_eq!(app.nav.new_bot.as_deref(), Some("b"), "Issues is a page over it");
+        app.act(Action::Go(Page::NewTask), &mut tx);
+        assert_eq!(app.nav.new_bot, None);
+    }
+
+    #[test]
+    fn a_chat_that_failed_to_load_is_read_again() {
+        let mut app = App::bare();
+        app.store.land_transcript("s", Err("the link dropped".into()));
+        let mut snapshot = session_json("s", "One", AT, json!({}));
+        snapshot["events"] = json!([]);
+        app.answers(&[("get_session_by_id", snapshot)]);
+        app.prefetch("s");
+        assert_eq!(app.store.chats["s"].load, Load::Ready);
     }
 
     #[test]

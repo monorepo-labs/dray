@@ -145,6 +145,9 @@ pub trait Part: Sync {
     /// A list was read again. The event that asked for it came before the answer.
     fn landed(&self, read: &Read, app: &mut App, tx: &mut Tx) {}
 
+    /// The pointer was let go, wherever it was, after what it pressed heard so.
+    fn released(&self, app: &mut App, tx: &mut Tx) {}
+
     /// A key no focused field took. Answer true to claim it.
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         false

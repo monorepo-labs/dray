@@ -1,5 +1,5 @@
 use dray_core::store::home_override;
-use rune::{App as Host, AppSpec, Cx, El, Titlebar, col, el};
+use rune::{App as Host, AppSpec, Cx, El, Titlebar, WindowPointerKind, col, el};
 use ui_theme::shell;
 
 use crate::{App, Part, Place, Prefs, WindowFacts};
@@ -34,6 +34,12 @@ pub fn run(parts: &'static [&'static dyn Part]) {
             .join("rune-ui.json"),
     );
     let app = App::live(parts, prefs, &host);
+    let pointer = host.handle();
+    let host = host.on_window_pointer(move |e| {
+        if e.kind() == WindowPointerKind::Up {
+            pointer.update(|app, tx| app.released(tx));
+        }
+    });
     let clock = host.handle();
     std::thread::spawn(move || {
         loop {
