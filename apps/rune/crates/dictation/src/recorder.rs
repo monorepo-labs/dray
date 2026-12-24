@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use dray_core::transcription::TranscribeOutcome;
 use ui_base::kit::Voice;
 use ui_base::rune::{AppHandle, Tx};
-use ui_base::{error_text, json, Action, App, Page, Reply, Sound};
+use ui_base::{error_text, json, Action, App, Page, Reply, Sound, Start};
 
 use crate::level::{voice_level, Swell, OUT};
 use crate::{ask, engine, tell};
@@ -88,7 +88,8 @@ pub fn dictating(app: &App) -> bool {
 
 /// The composer a shortcut speaks into: the one behind whatever covers it.
 pub fn composer(app: &App) -> Target {
-    app.on_screen().map(str::to_string)
+    let draft = || app.part::<Start>().and_then(Start::composer_key);
+    app.on_screen().map(str::to_string).or_else(draft)
 }
 
 fn state(app: &mut App) -> &mut Recorder {
@@ -190,12 +191,7 @@ pub fn escape(app: &mut App, tx: &mut Tx) -> bool {
     r.discard_armed = true;
     r.armings += 1;
     let arming = r.armings;
-    if let Some(handle) = app.handle() {
-        engine::spawn(async move {
-            tokio::time::sleep(DISARM).await;
-            handle.update(move |app, _| settle(app, arming));
-        });
-    }
+    app.after(DISARM, move |app, _| settle(app, arming));
     true
 }
 

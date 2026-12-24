@@ -711,6 +711,7 @@ pub trait Part: Sync {
     }
 
     /// The app is about to end: put back what would outlive it. Blocks the quit.
+    /// Not `on_quit` in [`Part::window`], which would take every other part's away.
     fn quit(&self, app: &mut App) {}
 
     /// Answer true to take it.

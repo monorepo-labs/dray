@@ -91,12 +91,12 @@ fn main() {
         eprintln!("a debug build needs DRAY_HOME: run ./scratch app");
         std::process::exit(1);
     }
+    // It sets a variable, so before anything starts a thread.
+    #[cfg(target_os = "linux")]
+    ui_dictation::engine::audio::adopt_pulse_server();
     if !part_desktop::start() {
         return;
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,ui_=info,part_=info")).init();
-    // It sets a variable, so before anything starts a thread.
-    #[cfg(target_os = "linux")]
-    ui_dictation::engine::audio::adopt_pulse_server();
     ui_base::run(PARTS);
 }

@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 
 use ui_base::rune::Tx;
-use ui_base::{json, Action, App, Page, Part, Reply, Sound, Value};
+use ui_base::{json, Action, App, Page, Part, Reply, Sound, Start, Value};
 
 use crate::recorder::{self, Phase, Recorder, NO_AUDIO};
 
@@ -161,6 +161,17 @@ fn a_shortcut_over_the_new_task_speaks_into_the_new_task() {
     app.nav.page = Page::NewTask;
     dictate(&mut app, json!({ "kind": "text", "value": "a new idea" }));
     assert_eq!(asked(&mut app)[0], append(None, "a new idea"));
+}
+
+#[test]
+fn a_shortcut_over_an_open_draft_speaks_into_that_draft() {
+    let mut app = app(None);
+    app.nav.page = Page::NewTask;
+    app.part_mut::<Start>().draft = Some("d".into());
+    dictate(&mut app, json!({ "kind": "text", "value": "more" }));
+    let asked = asked(&mut app);
+    assert_eq!(asked[0], append(Some("draft:d"), "more"));
+    assert!(matches!(asked[1], Action::FocusComposer));
 }
 
 #[test]

@@ -47,6 +47,7 @@ use serde::Serialize;
 use tokio::runtime::Runtime;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
+use ui_base::cloud::LOCAL;
 use ui_base::{json, Reply, Value, Work};
 
 use audio::Recording;
@@ -199,7 +200,7 @@ pub async fn answer(cmd: &str, args: Value) -> Reply {
         }
         "select_transcription_device" => reply(set(|t| t.device = text("device")).await),
         "set_transcription_mute" => reply(set(|t| t.mute_while_recording = args["mute"] == true).await),
-        "set_transcribe_on" => reply(set(|t| t.server = text("server")).await),
+        "set_transcribe_on" => reply(set(|t| t.server = text("server").filter(|s| s != LOCAL)).await),
         _ => Err(json!(format!("unknown command `{cmd}`"))),
     }
 }
