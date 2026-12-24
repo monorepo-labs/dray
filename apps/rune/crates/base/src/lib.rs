@@ -23,6 +23,7 @@ mod listener;
 pub mod new_task;
 mod new_task_browser;
 mod notice;
+pub mod onboarding;
 pub mod pages;
 mod part;
 pub mod platform;

@@ -11,9 +11,7 @@ use ui_base::dray_core::bots::Bot;
 use ui_base::dray_core::events::ApprovalPolicy;
 use ui_base::dray_core::harness::Harness;
 use ui_base::dray_core::models::default_model_for;
-use ui_base::dray_core::store::SessionIndexItem;
 use ui_base::new_task::{models_of, usable_pick};
-use ui_base::store::time;
 use ui_base::{Action, App, ModelPick, Reply, Value, error_text, json};
 
 use crate::agents;
@@ -625,9 +623,9 @@ fn move_here(
     agent: SignInAgent,
     done: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static,
 ) {
-    app.wait(app.cloud.move_bot(&bot.id, LOCAL, &to), move |app, moved, tx| {
+    app.wait(app.cloud.move_bot(&bot, LOCAL, &to), move |app, moved, tx| {
         let moved = match moved {
-            Ok((bot, _)) => bot,
+            Ok(bot) => bot,
             Err(Error { text, .. }) => return done(app, Err(text.into()), tx),
         };
         app.read(ui_base::store::Read::Bots);
@@ -635,32 +633,14 @@ fn move_here(
         read_bots(app, &server, move |app, _| {
             // Read from the machine itself: this app hears of the moved chat in
             // its own time, and looking too soon would start a second one.
-            let args = json!({ "archived": false });
-            let server = to.clone();
-            app.call_to(
-                Some(&server),
-                "list_session_index_items",
-                args,
-                move |app, items, tx| match items.map(|items| chat_of(&items, &moved)) {
-                    Ok(Some(chat)) => done(app, Ok(chat), tx),
-                    Ok(None) => start_chat(app, to, moved.id, agent, done),
-                    Err(e) => done(app, Err(e), tx),
-                },
-            );
+            let chat = app.cloud.bot_chat(&to, &moved);
+            app.wait(chat, move |app, chat, tx| match chat {
+                Ok(Some(chat)) => done(app, Ok(chat), tx),
+                Ok(None) => start_chat(app, to, moved.id, agent, done),
+                Err(e) => done(app, Err(e.text.into()), tx),
+            });
         });
     });
-}
-
-/// `bot`'s chat among `items`: the newest in its folder that is no routine's run.
-fn chat_of(items: &Value, bot: &Bot) -> Option<Value> {
-    let trim = |p: &str| p.trim_end_matches('/').to_string();
-    let at = trim(&bot.path);
-    let chat = |v: &&Value| {
-        serde_json::from_value::<SessionIndexItem>((*v).clone())
-            .is_ok_and(|i| !i.archived && i.routine_run.is_none() && trim(&i.cwd) == at)
-    };
-    let made = |v: &&Value| time::millis(v["created"].as_str().unwrap_or_default());
-    items.as_array()?.iter().filter(chat).max_by_key(made).cloned()
 }
 
 /// The chat's model is asked of the machine: what an agent serves depends on

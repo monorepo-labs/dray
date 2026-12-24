@@ -11,7 +11,7 @@ use dray_core::issues::IssueRef;
 use dray_core::store::{SessionIndexItem, SessionStatus};
 use rune::{App as Host, AppHandle, El, KeyEvent, Tx, el};
 use serde_json::{Value, json};
-use ui_cloud::{Cloud, Runner};
+use ui_cloud::{Cloud, Runner, Unsent};
 use ui_kit::{At, Copied, Layer, Tip, Tips, cancels_window};
 use ui_store::terminals::NEW_TASK_ROW;
 use ui_store::{Link, Looking, Read, Store, project, space, time};
@@ -1013,6 +1013,20 @@ impl App {
         self.store.may_announce(id, None, self.space())
     }
 
+    /// What was half written to `session`, taken out of its composer.
+    pub fn take_unsent(&mut self, session: &str, tx: &mut Tx) -> Unsent {
+        let taken = self.parts.iter().find_map(|p| p.take_unsent(session, self, tx));
+        taken.unwrap_or_default()
+    }
+
+    /// Puts that in another chat's composer.
+    pub fn put_unsent(&mut self, session: &str, unsent: Unsent, tx: &mut Tx) {
+        let parts = self.parts;
+        if !parts.iter().any(|p| p.put_unsent(session, &unsent, self, tx)) {
+            log::warn!("nothing took what was half written to a moved bot");
+        }
+    }
+
     /// The session the reader has in front of them, whatever window is in front.
     /// Issues, Pull requests and Settings cover it and leave it selected.
     pub fn on_screen(&self) -> Option<&str> {
@@ -1075,7 +1089,12 @@ impl App {
         if let Some(top) = self.top_cover() {
             // Held back from the app even where the page has no use for it. A
             // veil has the window's keyboard, so what reaches here is the system's.
-            return top.key(key, self, tx) || self.cover() == Some(Cover::Over);
+            return top.key(key, self, tx)
+                || self.cover() == Some(Cover::Over)
+                // Taken even with no app behind: unhandled, macOS would leave
+                // full screen on the one and shut the window on the other.
+                || cancels_window(key)
+                || (cfg!(target_os = "macos") && rune::Chord::parse("mod+w").is_ok_and(|w| w.matches_tx(key, tx)));
         }
         let press = Press::of(key, tx);
         if !self.is_chord(&press) && self.offer_key(key, tx) {
