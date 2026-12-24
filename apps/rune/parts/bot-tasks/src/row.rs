@@ -4,7 +4,7 @@
 use rune::{Color, Cursor, El, Key, LoopSpec, Side, TextStyle, Tx, col, el, icon, row, text};
 use ui_base::dray_core::github::{PrChecksState, PrMark, PrMarkState};
 use ui_base::dray_core::store::SessionIndexItem;
-use ui_base::faces::{self, Avatar, Mood};
+use ui_base::faces::{Face, Mood, Orb, OrbState};
 use ui_base::icons::{hero, lucide};
 use ui_base::kit::{At, Button, Size, Variant, focus_ring, shadows};
 use ui_base::{Action, App, error_text, fade, json, radius, type_};
@@ -45,16 +45,18 @@ pub fn task(app: &App, r: &CrewRow, guides: &[bool], opens: bool) -> El {
 
     let face = faced.then(|| {
         let face = if working {
-            faces::orb(look, 20.0)
+            Orb::new(OrbState::Working).label("Working").el(look)
         } else if r.background {
-            faces::orb(look, 20.0).label("Background tasks running")
+            Orb::new(OrbState::Background)
+                .label("Background tasks running")
+                .el(look)
         } else {
             let mood = match (r.asking, r.unread) {
                 (true, _) => Mood::Alive(0.5),
                 (_, true) => Mood::Alive(0.0),
                 _ => Mood::Idle,
             };
-            faces::bot_face(look, &Avatar::seeded(&id), 20.0, mood)
+            Face::new(&id, None).size(20.0).mood(mood).el(look)
         };
         row().size(20.0, 20.0).center().child(face)
     });

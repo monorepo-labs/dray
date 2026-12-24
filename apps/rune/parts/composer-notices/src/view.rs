@@ -121,7 +121,7 @@ fn glyph(look: &Look, i: &'static Icon) -> El {
 }
 
 fn orb(look: &Look, label: &str) -> El {
-    faces::orb(look, 20.0).label(label)
+    faces::Orb::new(faces::OrbState::Working).label(label).el(look)
 }
 
 fn offline(app: &App, server: Server) -> El {
