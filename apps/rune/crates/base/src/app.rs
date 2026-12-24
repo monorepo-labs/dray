@@ -216,6 +216,12 @@ impl App {
         app
     }
 
+    pub(crate) fn quit(&mut self) {
+        for part in self.parts {
+            part.quit(self);
+        }
+    }
+
     fn init_parts(&mut self) {
         for part in self.parts {
             part.init(self);
