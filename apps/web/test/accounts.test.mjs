@@ -5,8 +5,9 @@ import { registerHooks } from "node:module";
 import { after, before, describe, test } from "node:test";
 import pg from "pg";
 
-/// Signing in, linking a server and signing out everywhere (#2460), on the
-/// site's own routes and actions called in this process, with GitHub faked.
+/// Signing in, linking a server, signing out everywhere (#2460) and what
+/// proving an address clears (#2492), on the site's own routes and actions
+/// called in this process, with GitHub faked and mail read off the console.
 /// Needs a scratch Postgres it may migrate and write to:
 /// `TEST_DATABASE_URL=postgres://… pnpm test`.
 
@@ -47,8 +48,9 @@ describe("accounts", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgres
   const BOB = `bob-${tag}`;
   const ORG = `org-${tag}`;
   const realFetch = globalThis.fetch;
-  let db, auth, link, claim, trade, mintAppCode, actions;
+  let db, auth, link, claim, trade, authorize, mintAppCode, actions, sentTo;
 
+  const sessionOf = (id) => ({ id: `session-${id}`, userId: id });
   const cookieOf = (id) => {
     const token = `session-${id}`;
     return `better-auth.session_token=${encodeURIComponent(`${token}.${createHmac("sha256", SECRET).update(token).digest("base64")}`)}`;
@@ -72,7 +74,7 @@ describe("accounts", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgres
   }
 
   /// Signs in with a GitHub account whose primary email is `email`, and
-  /// answers whose session came back.
+  /// answers whose session came back. `sentTo` is where the browser went.
   async function github(id, email, verified) {
     const start = await auth.handler(
       new Request(`${SITE}/api/auth/sign-in/social`, {
@@ -91,6 +93,7 @@ describe("accounts", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgres
     };
     try {
       const back = await auth.handler(new Request(`${SITE}/api/auth/callback/github?code=c&state=${state}`, { headers: { cookie } }));
+      sentTo = back.headers.get("location");
       const session = back.headers.getSetCookie().find((c) => c.startsWith("better-auth.session_token="));
       const token = session && decodeURIComponent(session.split(/[=;]/)[1]).split(".")[0];
       return (await db.query(`select "userId" from session where token = $1`, [token])).rows[0]?.userId ?? null;
@@ -108,6 +111,8 @@ describe("accounts", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgres
       GOOGLE_CLIENT_SECRET: "g",
       GITHUB_CLIENT_ID: "h",
       GITHUB_CLIENT_SECRET: "h",
+      EMAIL_SIGN_IN: "on",
+      MCP_ORIGIN: "https://mcp.example.com",
     });
     const done = spawnSync("node_modules/.bin/auth", ["migrate", "--config", "src/lib/auth.ts", "-y"], {
       cwd: new URL("..", import.meta.url),
@@ -137,13 +142,14 @@ describe("accounts", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgres
     ({ POST: link } = await import("../src/app/api/link/route.ts"));
     ({ POST: claim } = await import("../src/app/api/link/token/route.ts"));
     ({ POST: trade } = await import("../src/app/api/app/token/route.ts"));
+    ({ GET: authorize } = await import("../src/app/api/app/authorize/route.ts"));
     ({ mintAppCode } = await import("../src/lib/app-auth.ts"));
     actions = await import("../src/app/app/account/actions.ts");
   });
 
   after(async () => {
     await db?.query(`delete from organization where id = $1`, [ORG]);
-    await db?.query(`delete from "user" where id = any($1)`, [[ANN, BOB]]);
+    await db?.query(`delete from "user" where id = any($1) or email like $2`, [[ANN, BOB], `%${tag}@example.com`]);
     await db?.end();
     await (await import("../src/lib/db.ts")).pool.end();
   });
@@ -165,7 +171,7 @@ describe("accounts", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgres
       name: "box",
       app: "desktop",
     };
-    const [anns, bobs] = [await mintAppCode(ANN, asked), await mintAppCode(BOB, asked)];
+    const [anns, bobs] = [await mintAppCode(sessionOf(ANN), asked), await mintAppCode(sessionOf(BOB), asked)];
     globalThis.testHeaders = new Headers({ cookie: cookieOf(ANN) });
     assert.equal(await actions.signOutEverywhere(), null);
     assert.deepEqual(await post(trade, { code: anns, verifier }), { status: 400, body: { error: "invalid_grant" } });
@@ -198,5 +204,162 @@ describe("accounts", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgres
     assert.equal((await post(claim, { deviceCode: code })).body.error, "access_denied");
     assert.deepEqual(await servers(), []);
     assert.equal((await post(claim, { deviceCode: code })).body.error, "expired_token", "and the code is spent");
+  });
+
+  test("a sign-in on its way back to an app ends with the browser's session", async () => {
+    const verifier = randomBytes(32).toString("base64url");
+    const challenge = createHash("sha256").update(verifier).digest("base64url");
+    await db.query(
+      `insert into session (id, token, "userId", "expiresAt", "createdAt", "updatedAt") values ($1, $1, $2, now() + interval '1 day', now(), now())`,
+      [`gone-${tag}`, ANN],
+    );
+    const code = await mintAppCode({ id: `gone-${tag}`, userId: ANN }, { challenge, redirect: "http://127.0.0.1:1/auth/callback", name: "box", app: "desktop" });
+    await db.query(`delete from session where id = $1`, [`gone-${tag}`]);
+    assert.deepEqual(await post(trade, { code, verifier }), { status: 400, body: { error: "invalid_grant" } });
+  });
+
+  test("GitHub makes an account only from an email verified there", async () => {
+    const id = parseInt(tag, 16) + 10;
+    const email = `new-${tag}@example.com`;
+    const made = async () => (await db.query(`select id from "user" where email = $1`, [email])).rows[0]?.id;
+    assert.equal(await github(id, email, false), null);
+    assert.equal(new URL(sentTo, SITE).searchParams.get("error"), "github_email_unverified");
+    assert.equal(await made(), undefined);
+    const user = await github(id, email, true);
+    assert.ok(user);
+    assert.equal(user, await made());
+    assert.equal(await github(id, email, false), user, "one already linked keeps signing in");
+  });
+
+  test("the app's sign-in is told about it on the sign-in page, and only about it", async () => {
+    const asked = new URLSearchParams({
+      provider: "github",
+      state: "s".repeat(40),
+      challenge: "c".repeat(43),
+      redirect: "http://127.0.0.1:1/auth/callback",
+      confirmed: "1",
+    });
+    const back = async (error) => new URL((await authorize(new Request(`${SITE}/api/app/authorize?${asked}&error=${error}`))).headers.get("location"));
+    const page = await back("github_email_unverified&error_description=x");
+    assert.equal(page.pathname, "/login");
+    assert.equal(page.searchParams.get("error"), "github_email_unverified");
+    asked.delete("confirmed");
+    assert.equal(page.searchParams.get("next"), `/api/app/authorize?${asked}`);
+    assert.equal((await back("access_denied")).searchParams.get("error"), "cancelled");
+  });
+
+  describe("proving an address with an emailed code", () => {
+    const TABLES = ["session", "app_session", '"oauthConsent"'];
+    const authPost = async (path, body) => {
+      const res = await auth.handler(
+        new Request(`${SITE}/api/auth${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: SITE },
+          body: JSON.stringify(body),
+        }),
+      );
+      assert.ok(res.status === 200 || res.status === 401, `${path} ${res.status}`);
+      return res.status === 200;
+    };
+    /// Runs `send` and answers the code it mailed.
+    const mailed = async (send) => {
+      const log = console.log;
+      let code;
+      console.log = (line) => (code = String(line).match(/Your code is (\d+)/)?.[1] ?? code);
+      try {
+        await send();
+      } finally {
+        console.log = log;
+      }
+      return code;
+    };
+    const send = (email, type) => mailed(() => authPost("/email-otp/send-verification-otp", { email, type }));
+    const STEPS = {
+      "a sign-up's code": async (email) =>
+        authPost("/email-otp/verify-email", { email, otp: await send(email, "email-verification"), password: "typed-just-now" }),
+      "a code with no password": async (email) =>
+        authPost("/email-otp/verify-email", { email, otp: await send(email, "email-verification") }),
+      "a password reset": async (email) =>
+        authPost("/email-otp/reset-password", {
+          email,
+          otp: await mailed(() => authPost("/email-otp/request-password-reset", { email })),
+          password: "typed-just-now",
+        }),
+      "a sign-in by code": async (email) => authPost("/sign-in/email-otp", { email, otp: await send(email, "sign-in") }),
+    };
+
+    /// An account with every kind of sign-in on it.
+    async function account(name, verified) {
+      const id = `${name}-${tag}`;
+      const email = `${id}@example.com`;
+      const { password } = await auth.$context;
+      await db.query(
+        `insert into "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") values ($1, $1, $2, $3, now(), now())`,
+        [id, email, verified],
+      );
+      for (const [provider, hash] of [["credential", await password.hash("typed-long-ago")], ["github", null], ["google", null]])
+        await db.query(
+          `insert into account (id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt") values ($1, $2, $3, $2, $4, now(), now())`,
+          [`${provider}-${id}`, id, provider, hash],
+        );
+      await db.query(
+        `insert into session (id, token, "userId", "expiresAt", "createdAt", "updatedAt") values ($1, $1, $1, now() + interval '1 day', now(), now())`,
+        [id],
+      );
+      await db.query(
+        `insert into app_session (id, "userId", "tokenHash", name, app, "createdAt") values ($1, $1, $1, 'box', 'desktop', now())`,
+        [id],
+      );
+      await db.query(`insert into "oauthClient" (id, "clientId", "redirectUris") values ($1, $1, '[]')`, [id]);
+      await db.query(`insert into "oauthConsent" (id, "clientId", "userId", scopes, "createdAt", "updatedAt") values ($1, $1, $1, '[]', now(), now())`, [id]);
+      const verifier = randomBytes(32).toString("base64url");
+      const code = await mintAppCode({ id, userId: id }, {
+        challenge: createHash("sha256").update(verifier).digest("base64url"),
+        redirect: "http://127.0.0.1:1/auth/callback",
+        name: "box",
+        app: "desktop",
+      });
+      const left = async () => {
+        const held = (await db.query(`select "providerId" as p from account where "userId" = $1 order by 1`, [id])).rows.map((r) => r.p);
+        for (const table of TABLES)
+          if ((await db.query(`select 1 from ${table} where id = $1`, [id])).rowCount) held.push(table);
+        if ((await post(trade, { code, verifier })).status === 200) held.push("app code");
+        return held;
+      };
+      return { id, email, left };
+    }
+    const signsIn = (email, password) => authPost("/sign-in/email", { email, password });
+
+    for (const [i, [name, step]] of Object.entries(STEPS).entries()) {
+      const setsPassword = !/no password|sign-in/.test(name);
+      test(`${name} clears what was on an account never verified`, async () => {
+        const { email, left } = await account(`new${i}`, false);
+        assert.equal(await step(email), true);
+        assert.deepEqual(await left(), setsPassword ? ["credential"] : []);
+        assert.equal(await signsIn(email, "typed-just-now"), setsPassword);
+        assert.equal(await signsIn(email, "typed-long-ago"), false);
+      });
+
+      test(`${name} leaves a verified account alone`, async () => {
+        const { email, left } = await account(`old${i}`, true);
+        assert.equal(await step(email), true);
+        assert.deepEqual(await left(), ["credential", "github", "google", ...TABLES, "app code"]);
+        assert.equal(await signsIn(email, "typed-long-ago"), name !== "a password reset");
+      });
+    }
+
+    test("a wrong code clears nothing", async () => {
+      const { email, left } = await account("wrong", false);
+      const code = await send(email, "email-verification");
+      const res = await auth.handler(
+        new Request(`${SITE}/api/auth/email-otp/verify-email`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: SITE },
+          body: JSON.stringify({ email, otp: code === "000000" ? "111111" : "000000", password: "typed-just-now" }),
+        }),
+      );
+      assert.equal(res.status, 400);
+      assert.deepEqual(await left(), ["credential", "github", "google", ...TABLES, "app code"]);
+    });
   });
 });

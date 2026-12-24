@@ -48,6 +48,16 @@ export async function POST(req: Request) {
   const db = await pool.connect();
   try {
     await db.query("begin");
+    // Locked until the sign-in is in, so whatever ends that session and then
+    // this account's app sign-ins finds this one too. A code from before
+    // `sessionId` was kept names none.
+    if (
+      claim.sessionId &&
+      !(await db.query(`select 1 from session where id = $1 and "userId" = $2 for share`, [claim.sessionId, claim.userId])).rowCount
+    ) {
+      await db.query("rollback");
+      return refuse("invalid_grant");
+    }
     const token = newSecret("drs_");
     const held =
       typeof body.held === "string"
