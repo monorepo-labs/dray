@@ -9,6 +9,7 @@ use ui_base::{Action, App, Page, Part, Place, Reply, Value, dray_core, fixture, 
 use ui_issues::{data, tracker_of_id};
 
 use crate::page::{ask, state};
+use crate::start::compose;
 use crate::{Issues, is_pull};
 
 /// Stands in for the shell: the page, with its details beside it. It keeps
@@ -312,6 +313,27 @@ fn a_row_sends_its_issue_to_the_bot() {
     window.frame(0.0);
     assert!(says(&window, "Sent to Developer"));
     assert_eq!(window.state.prefs.str("dray.issueSendBot"), Some("bot"));
+}
+
+#[test]
+fn a_model_newer_than_the_list_held_is_kept() {
+    let (mut window, server) = launch("linear");
+    let model = |w: &Runtime<App>| crate::start::model_name(&composed(w).on.model);
+    window.update(|app, _| compose(app, &issue("DRA-168")));
+    window.frame(0.0);
+    assert!(!crate::start::start(&window.state).models.is_empty());
+    server.0.lock().unwrap().refused.push("list_models");
+    window.update(|app, _| {
+        let prefs = json!({ "harness": "claude_code", "modelByHarness": { "claude_code": "newer" } });
+        app.prefs.set("ade.composerPrefs", prefs);
+        compose(app, &issue("DRA-171"));
+    });
+    window.frame(0.0);
+    assert_eq!(model(&window).as_deref(), Some("newer"));
+}
+
+fn composed(window: &Runtime<App>) -> crate::start::Picks {
+    crate::start::start(&window.state).composer.picks.clone().unwrap()
 }
 
 #[test]

@@ -343,7 +343,8 @@ pub fn compose(app: &mut App, issue: &IssueRef) {
     let state = app.part_mut::<Start>();
     state.composer.identifier = issue.identifier.clone();
     state.composer.picks = Some(picks);
-    mend(state);
+    // An old list may lack the model last picked, and would put another in its place.
+    state.models.remove(&harness);
     read_models(app, harness);
 }
 
@@ -393,9 +394,11 @@ pub fn pick_model(app: &mut App, pick: ModelPick) {
     let harness = pick.harness;
     let moved = picks.on.harness != harness;
     picks.on = pick;
-    mend(state);
     if moved {
+        state.models.remove(&harness);
         read_models(app, harness);
+    } else {
+        mend(state);
     }
 }
 
