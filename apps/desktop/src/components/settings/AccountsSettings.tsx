@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { openPage } from "@/lib/openPage";
 import { IS_LINUX, IS_WINDOWS, MACHINE } from "@/lib/platform";
 import { cliFixCommand, GH_LINUX_PAGE } from "@/lib/pr";
 import { invoke, LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
@@ -866,7 +867,7 @@ export default function AccountsSettings({
                 (ghCommand ? (
                   <CommandChip command={ghCommand} />
                 ) : (
-                  <Button variant="ghost" size="sm" onClick={() => void openUrl(GH_LINUX_PAGE)}>
+                  <Button variant="ghost" size="sm" onClick={() => openPage(GH_LINUX_PAGE)}>
                     <ExternalLink className="size-3.5" />
                     Guide
                   </Button>

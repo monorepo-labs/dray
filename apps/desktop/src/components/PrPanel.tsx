@@ -35,6 +35,7 @@ import type { PrDetailRead } from "@/hooks/usePrDetail";
 import type { usePullRequest, PrActing, PrAction } from "@/hooks/usePullRequest";
 import { relativeTime } from "@/lib/format";
 import { TERMINAL_OPENER } from "@/lib/openWith";
+import { openPage } from "@/lib/openPage";
 import { IS_LINUX, IS_WINDOWS } from "@/lib/platform";
 import { remoteServers } from "@/lib/servers";
 import {
@@ -303,7 +304,7 @@ export function MissingCli({
 
       <div className="flex items-center gap-1.5">
         {!command && (
-          <Button variant="ghost" size="sm" className="h-6" onClick={() => void openUrl(GH_LINUX_PAGE)}>
+          <Button variant="ghost" size="sm" className="h-6" onClick={() => openPage(GH_LINUX_PAGE)}>
             <ExternalLink className="size-3.5" />
             Guide
           </Button>
