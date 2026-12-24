@@ -1,6 +1,7 @@
 //! The dialogs' own flow, answered from fixtures.
 
 use rune::{El, Key, KeyEvent, Mods, Runtime, Side, Tx, col, el};
+use serde::Deserialize;
 use ui_base::dray_core::org_link::LinkedOrg;
 use ui_base::kit::At;
 use ui_base::{Action, App, Part, Place, Reply, ServerAsk, Tailscale, Value, json};
@@ -547,6 +548,24 @@ fn click(rt: &mut Runtime<App>, key: &str) {
 
 fn shows(rt: &Runtime<App>, key: &str) -> bool {
     rt.elements().iter().any(|e| e.key.as_deref() == Some(key))
+}
+
+#[test]
+fn a_press_asks_the_server_it_is_for() {
+    let mut app = app(&[]);
+    let calls = scene::replies(&mut app, &[("remote_access_fix", Err(json!("exit status 1")))]);
+    let fix = |app: &mut App, server: &str| {
+        let need = crate::wire::Need::deserialize(json!({ "kind": "start", "fix": true })).unwrap();
+        crate::tailnet::fix(app, server.into(), need);
+    };
+    fix(&mut app, "vps1");
+    assert!(
+        calls.lock().unwrap().is_empty(),
+        "another server's need is not this machine's"
+    );
+    assert!(app.part_mut::<State>().presses["vps1"].failed());
+    fix(&mut app, "local");
+    assert_eq!(sent(&calls, "remote_access_fix"), [json!({})]);
 }
 
 #[test]

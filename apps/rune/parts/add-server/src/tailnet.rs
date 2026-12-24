@@ -6,16 +6,13 @@ use std::mem::discriminant;
 use rune::{Color, Cursor, El, Tx, col, el, row, text};
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{Button, Dialog, Layer, Look, Size, Variant, focus_ring, spinner};
-use ui_base::{Action, App, Reply, ServerAsk, Value, error_text, fade, json, radius, type_};
+use ui_base::{Action, App, ServerAsk, Value, error_text, fade, json, radius, type_};
 use ui_settings_rows::{command_chip, prompts};
 
 use crate::copied::{copy, copy_icon};
 use crate::tailscale::{Does, GUIDE, Way, need_line, way};
 use crate::wire::Need;
 use crate::{State, state};
-
-/// This machine's own server, as React's `LOCAL` names it.
-const LOCAL: &str = "local";
 
 /// A press of a need's button, while it is the need on screen.
 pub struct Press {
@@ -49,24 +46,8 @@ fn read(need: &Value) -> Option<Need> {
     serde::Deserialize::deserialize(need).ok()
 }
 
-/// Asks one server. More than this machine's is `machines`' to reach: until it
-/// is in, a call meant for another must not land here.
-fn on_server(
-    app: &mut App,
-    server: &str,
-    cmd: &str,
-    args: Value,
-    land: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static,
-) {
-    if server == LOCAL {
-        app.call(cmd, args, land);
-    } else {
-        let why = format!("{server} can't be reached from here yet");
-        land(app, Err(why.into()), &mut Tx::default());
-    }
-}
-
-fn fix(app: &mut App, server: String, need: Need) {
+/// Has Dray put the need right itself, on the server it is for.
+pub fn fix(app: &mut App, server: String, need: Need) {
     let state = app.part_mut::<State>();
     state.runs += 1;
     let run = state.runs;
@@ -78,7 +59,7 @@ fn fix(app: &mut App, server: String, need: Need) {
     };
     state.presses.insert(server.clone(), press);
     let asked = server.clone();
-    on_server(app, &server, "remote_access_fix", json!({}), move |app, reply, tx| {
+    app.call_to(Some(&server), "remote_access_fix", json!({}), move |app, reply, tx| {
         let said = match reply {
             Ok(page) => match page.as_str().filter(|p| !p.is_empty()) {
                 Some(page) => {
