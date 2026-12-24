@@ -28,7 +28,9 @@ mod rail;
 mod reorder;
 mod search;
 mod shimmer;
+mod swipe;
 mod tabs;
+mod tick;
 mod tooltip;
 mod typing;
 mod work;
@@ -44,7 +46,7 @@ pub use dialog::{Dialog, in_dialog};
 pub use escape::cancels_window;
 pub use field::{FieldState, Input, input, input_box, spinner, switch, switch_disabled};
 pub use frame::{CONTROLS_TRAIL, tall_sheet};
-pub use keys::{Caps, digit_caps, fold, kbd, shortcut_keys};
+pub use keys::{Caps, digit_caps, fold, kbd, shortcut_keys, shortcut_keys_lit};
 pub use list::{
     Folds, ListGroup, divider, empty, fold_heading, group_header, group_header_marked, list_row, section_heading,
 };
@@ -57,10 +59,12 @@ pub use rail::{rail_pop, rail_trigger};
 pub use reorder::{Axis, Drags, Move, Reorder};
 pub use search::{Debounced, SEARCH_DEBOUNCE, debounce, page_search, select_page_search};
 pub use shimmer::shimmer;
+pub use swipe::{HAS_SWIPE, Swipe};
 pub use tabs::{Segment, icon_toggle, pill_segmented, segmented, tab_button};
+pub use tick::swipe_tick;
 pub use tooltip::{Tip, Tips, truncated};
 pub use typing::{RENEW, Typing};
-pub use work::{fold_chevron, todo_list};
+pub use work::{fold_chevron, refresh_button, todo_list};
 
 use list::TABULAR;
 use rune::{Color, Curve, Easing, El, HelpLook, Side, Spring, SpringPair, el};
