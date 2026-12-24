@@ -1,4 +1,4 @@
-//! `./snap kit-lists`: menus, the picker, lists, drag to reorder, confetti.
+//! `./snap kit`: menus, the picker, lists, drag to reorder, confetti.
 //!
 //! Each scene is live, so `--script` can hover, click and drag in it.
 
