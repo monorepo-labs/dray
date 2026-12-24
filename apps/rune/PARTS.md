@@ -447,7 +447,7 @@ Files: `components/ChangesPanel.tsx` `components/changes/ChangesView.tsx` `compo
 
 `parts/files` · needs `code` `open-with` · [cases](port/files.md) · 1,561 lines
 
-The Files view. Its viewer **wires `rune-kit-core`'s `CodeView`** (feature `code-editor`).
+The Files view. **Works**: list, filter, tree, resize, code, pictures, video, folders, rendered markdown, saved tabs, live re-reads. The viewer is `virtual_rows` over `rune-kit-core`'s highlighter, not its `CodeView`, which leaves windowing a long file to its caller. The open files are `store.files`: read them there, change them with `Action::File` and `Action::OpenFile`. Left to others: editing (`docs`, at `Place::FileDoc`), the tab row (`tabs`), a file in a split (`splits`), file icons (`icons`).
 
 Files: `components/files/FilesView.tsx` `components/files/FileTree.tsx` `components/files/FileViewer.tsx` `hooks/useOpenFiles.ts` `lib/fileTree.ts`
 

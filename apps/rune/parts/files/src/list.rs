@@ -68,7 +68,7 @@ pub fn warm(app: &mut App, key: &str) {
 /// Fills the box as if it were typed.
 pub fn type_in(app: &mut App, key: &str, query: &str) {
     if let Some(view) = view_mut(app, key) {
-        view.query = rune::TextEdit::new(query);
+        view.query.replace_text(query);
     }
     typed(app, key);
 }
