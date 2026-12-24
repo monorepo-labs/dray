@@ -25,8 +25,9 @@ mod warm;
 
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
-use serde::Serialize;
+use futures::future::BoxFuture;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio::sync::watch;
 
@@ -131,12 +132,20 @@ impl Cloud {
     /// Changes one saved value in place, so two threads never lose each other's.
     fn edit<T: DeserializeOwned + Serialize + Default>(&self, key: &str, change: impl FnOnce(&mut T)) {
         let mut state = self.state();
-        let mut value = state
-            .saved
-            .get(key)
-            .and_then(|v| serde_json::from_value(v.clone()).ok());
-        change(value.get_or_insert_default());
+        let value = edited(&state, key, change);
         self.keep(&mut state, key, value);
+    }
+
+    /// [`Cloud::edit`], answered once the host's file has it.
+    fn edit_now<T: DeserializeOwned + Serialize + Default>(
+        &self,
+        key: &str,
+        change: impl FnOnce(&mut T),
+    ) -> BoxFuture<'static, Result<(), String>> {
+        let mut state = self.state();
+        let value = serde_json::to_value(edited(&state, key, change)).unwrap_or_default();
+        state.saved.insert(key.into(), value.clone());
+        self.host().save_now(key, value)
     }
 
     /// The host is told under the lock, so its file takes them in the same order.
@@ -150,4 +159,11 @@ impl Cloud {
     fn saved<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
         serde_json::from_value(self.state().saved.get(key)?.clone()).ok()
     }
+}
+
+fn edited<T: DeserializeOwned + Default>(state: &State, key: &str, change: impl FnOnce(&mut T)) -> T {
+    let held = state.saved.get(key).and_then(|v| T::deserialize(v).ok());
+    let mut value = held.unwrap_or_default();
+    change(&mut value);
+    value
 }
