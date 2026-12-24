@@ -21,9 +21,9 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use rune::{AppHandle, El, KeyEvent, Tx};
-use serde_json::{Value, json};
-use ui_base::dray_core::store::{SessionIndexItem, SessionStatus};
-use ui_base::{Action, App, Notice, NoticeKind, Page, PanelTab, Part, Place, Shortcut, pressed};
+use serde_json::Value;
+use ui_base::dray_core::store::SessionStatus;
+use ui_base::{Action, App, Notice, NoticeKind, PanelTab, Part, Place, Shortcut, pressed};
 
 use stack::{ANSWERED_BY_OPENING, Key, Stack, key};
 
