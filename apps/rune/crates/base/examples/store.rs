@@ -61,6 +61,7 @@ impl Driver {
                 Effect::Fail(why) | Effect::FailHere(why) => println!("  failed: {why}"),
                 Effect::CleanupFailed { title, reason, .. } => println!("  {title} kept its worktree: {reason}"),
                 Effect::Keep(key, value) => println!("  keep {key} = {value}"),
+                Effect::Anew => {}
                 Effect::Done(landed) => println!("  landed: {landed}"),
             }
         }
@@ -83,7 +84,10 @@ impl Driver {
                 Heard::Read(read, asked, Ok(list)) => match read {
                     Read::Sessions => self.store.land_rows("local", false, list, asked),
                     Read::Settled => self.store.land_rows("local", true, list, asked),
-                    Read::Projects => self.store.land_projects(list),
+                    Read::Projects => {
+                        let picked = self.store.land_projects(list);
+                        self.run(picked);
+                    }
                     _ => self.store.land_bots(list),
                 },
                 Heard::Read(read, _, Err(e)) => println!("  {read:?} failed: {}", error_text(&e)),
@@ -143,11 +147,10 @@ fn main() {
     let (send, hear) = channel();
     let signals = send.clone();
     let wire = Wire::attach(move |signal| drop(signals.send(Heard::Signal(signal))));
+    let mut store = Store::default();
+    store.settled = Some(Vec::new());
     let mut on = Driver {
-        store: Store {
-            settled: Some(Vec::new()),
-            ..Store::default()
-        },
+        store,
         wire,
         send,
         hear,

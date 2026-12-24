@@ -58,6 +58,8 @@ pub struct App {
     pub focused: bool,
     /// Now, in milliseconds. Fixed in a snapshot, so times read the same every run.
     pub now: i64,
+    /// Moves each time the reader picks a session or leaves one, the same one again too.
+    moves: u64,
     parts: &'static [&'static dyn Part],
     held: HashMap<TypeId, Box<dyn Any>>,
     wire: Wire,
@@ -79,6 +81,7 @@ impl App {
             window: Cell::default(),
             focused: true,
             now: crate::fixture::NOW,
+            moves: 0,
             parts: &[],
             held: HashMap::new(),
             wire: Wire::fixture(HashMap::new()),
@@ -187,7 +190,13 @@ impl App {
         }
         match action {
             Action::Open(id) => self.open(&id),
-            Action::Go(page) => self.nav.page = page,
+            Action::Go(page) => {
+                self.nav.page = page;
+                if page == Page::NewTask {
+                    let picked = self.store.new_task();
+                    self.run(picked, tx);
+                }
+            }
             Action::Show(view) => self.nav.view = view,
             Action::Panel(tab) => self.nav.panel = tab,
             Action::OpenUrl(url) => {
@@ -239,6 +248,7 @@ impl App {
     /// Selects a session, reads its transcript if it is not held, and clears its unread mark.
     pub fn open(&mut self, id: &str) {
         self.nav.page = Page::Task;
+        self.moves += 1;
         if self.nav.session.as_deref() != Some(id) {
             self.nav.view = View::Chat;
             self.nav.session = Some(id.into());
@@ -248,7 +258,7 @@ impl App {
             self.read(Read::Transcript(id.into()));
         }
         self.store.opened(id);
-        self.see(id);
+        self.see(id, false);
     }
 
     /// Carries out what a store action asks for, and everything that follows from it.
@@ -269,16 +279,24 @@ impl App {
         self.carry(effects, self.place(), &landed, tx);
     }
 
-    /// Where the reader is, as far as an error of theirs goes.
-    fn place(&self) -> (Page, Option<String>) {
-        (self.nav.page, self.nav.session.clone())
+    /// Where the reader is, as far as an error of theirs goes: which pick this
+    /// is, and whether they are on the new task instead.
+    fn place(&self) -> (u64, bool) {
+        (self.moves, self.nav.page == Page::NewTask)
     }
 
-    fn carry(&mut self, effects: Vec<Effect>, from: (Page, Option<String>), landed: &Landed, tx: &mut Tx) {
+    /// Whether they are where they were `from`. Settings and the other pages
+    /// lie over a session, so opening one is not leaving it.
+    fn stayed(&self, from: (u64, bool)) -> bool {
+        let (moves, new_task) = self.place();
+        moves == from.0 && (from.1 || !new_task)
+    }
+
+    fn carry(&mut self, effects: Vec<Effect>, mut from: (u64, bool), landed: &Landed, tx: &mut Tx) {
         for effect in effects {
             match effect {
                 Effect::Ask(ask) => {
-                    let (from, landed) = (from.clone(), landed.clone());
+                    let landed = landed.clone();
                     // One server until `machines` is in, so `ask.server` waits for it.
                     self.call(ask.cmd, ask.args.clone(), move |app, reply, tx| {
                         let next = ask.answer(&mut app.store, reply.map_err(|e| error_text(&e)));
@@ -289,7 +307,7 @@ impl App {
                 Effect::Later(wait, then) => {
                     // A snapshot has no later.
                     let Some(handle) = self.handle.clone() else { continue };
-                    let (from, landed) = (from.clone(), landed.clone());
+                    let landed = landed.clone();
                     std::thread::spawn(move || {
                         std::thread::sleep(wait);
                         handle.update(move |app, tx| {
@@ -299,9 +317,10 @@ impl App {
                     });
                 }
                 Effect::Open(id) => self.act(Action::Open(id), tx),
-                Effect::Leave(id) => self.leave(&id),
+                Effect::Leave(id) => self.leave(&id, tx),
+                Effect::Anew => from = self.place(),
                 Effect::Fail(why) => self.act(Action::Notice(why), tx),
-                Effect::FailHere(why) if from == self.place() => self.act(Action::Notice(why), tx),
+                Effect::FailHere(why) if self.stayed(from) => self.act(Action::Notice(why), tx),
                 Effect::FailHere(why) => log::warn!("{why}"),
                 Effect::CleanupFailed { session, title, reason } => {
                     log::warn!("could not remove the worktree of {title}: {reason}");
@@ -322,10 +341,12 @@ impl App {
     }
 
     /// Goes back to the new task, if `id` is what is on screen.
-    fn leave(&mut self, id: &str) {
+    fn leave(&mut self, id: &str, tx: &mut Tx) {
         if self.nav.session.as_deref() == Some(id) {
+            self.moves += 1;
             self.nav.session = None;
-            self.store.new_task();
+            let picked = self.store.new_task();
+            self.run(picked, tx);
             if self.nav.page == Page::Task {
                 self.nav.page = Page::NewTask;
             }
@@ -343,18 +364,25 @@ impl App {
         self.store.may_announce(id, None, self.space())
     }
 
-    /// The reader is looking at `id`, which reads a finished turn.
-    fn see(&mut self, id: &str) {
-        if self.store.seen(id) {
-            self.send("mark_session_read", json!({ "sessionId": id, "read": true }));
-        }
+    /// The reader is looking at `id`, which reads a finished turn. One `ending`
+    /// as they look is read over a mark they set by hand.
+    fn see(&mut self, id: &str, ending: bool) {
+        let read = if ending {
+            self.store.finished_in_view(id)
+        } else {
+            self.store.mark_read(id)
+        };
+        // One write, which answers with nothing to do.
+        self.run(read, &mut Tx::default());
     }
 
     /// The window came to the front or left it. Coming back reads what
     /// finished on screen meanwhile.
     pub(crate) fn focus(&mut self, focused: bool) {
         self.focused = focused;
-        self.see_open();
+        if let Some(id) = self.on_screen().map(str::to_string) {
+            self.see(&id, false);
+        }
     }
 
     /// Reads a page further back in `id`, unless one is on its way or there is none.
@@ -413,13 +441,15 @@ impl App {
 
     fn land(&mut self, read: Read, reply: Reply, asked: u64, tx: &mut Tx) {
         let reply = match (read, reply.map_err(|e| error_text(&e))) {
-            (Read::Transcript(id), reply) => return self.store.land_transcript(&id, reply),
+            (Read::Transcript(id), reply) => return self.store.land_transcript(&id, reply, asked),
             (read, Err(e)) => {
                 log::warn!("{read:?}: {e}");
                 match read {
                     Read::Bots => self.store.bots_refused(LOCAL, &e),
                     // The app has nothing to show without them, so it says why.
-                    Read::Sessions | Read::Settled | Read::Projects => self.act(Action::Notice(e), tx),
+                    // Projects held from the last read stand in for a failed one.
+                    Read::Sessions | Read::Settled => self.act(Action::Notice(e), tx),
+                    Read::Projects if self.store.projects.is_empty() => self.act(Action::Notice(e), tx),
                     _ => {}
                 }
                 return;
@@ -430,12 +460,8 @@ impl App {
             (Read::Sessions, list) => self.store.land_rows(LOCAL, false, list, asked),
             (Read::Settled, list) => self.store.land_rows(LOCAL, true, list, asked),
             (Read::Projects, list) => {
-                let had = self.store.project.clone();
-                self.store.land_projects(list);
-                if self.store.project != had {
-                    let branches = self.store.read_branches();
-                    self.run(branches, tx);
-                }
+                let picked = self.store.land_projects(list);
+                self.run(picked, tx);
             }
             (Read::Bots, list) => self.store.land_bots(list),
             (_, previews) => return self.store.land_previews(previews),
@@ -458,24 +484,22 @@ impl App {
                 let asked = self.store.outbox();
                 self.run(asked, tx);
                 parts.iter().for_each(|p| p.event(&name, &payload, self, tx));
-                // That event alone: an unread mark set from a phone stays.
-                if name == "session_status" {
-                    self.see_open();
+                // A turn that ends in the chat being read is read already. That
+                // event alone: an unread mark set from a phone stays.
+                let id = payload["sessionId"].as_str();
+                let ended = name == "session_status" && payload["status"] == "completed";
+                if let Some(id) = id.filter(|id| ended && self.on_screen() == Some(id)) {
+                    self.see(id, true);
                 }
             }
         }
     }
 
-    /// A turn that ends in the chat being read is read already.
-    fn see_open(&mut self) {
-        if let Some(id) = self
-            .nav
-            .session
-            .clone()
-            .filter(|_| self.focused && self.nav.page == Page::Task)
-        {
-            self.see(&id);
-        }
+    /// The session the reader has in front of them, if they are looking. One
+    /// under Settings or another page is still open, as React has it.
+    fn on_screen(&self) -> Option<&str> {
+        let id = self.nav.session.as_deref();
+        id.filter(|_| self.focused && self.nav.page != Page::NewTask)
     }
 
     pub(crate) fn key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
@@ -533,3 +557,6 @@ impl App {
 fn looks(palette: Palette) -> [Theme; 2] {
     [Theme::new(palette, false, false), Theme::new(palette, true, false)]
 }
+
+#[cfg(test)]
+mod tests;
