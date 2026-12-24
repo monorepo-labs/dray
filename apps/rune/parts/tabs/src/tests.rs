@@ -299,9 +299,11 @@ fn a_settled_task_is_climbed_up_to_its_bot() {
             "archived": true, "parentSessionId": "bot-chat",
         }),
     );
+    let mut read = settled.clone();
+    read["events"] = json!([]);
     app.answers(&[
         ("session_index_item", settled),
-        ("get_session_by_id", read("old")),
+        ("get_session_by_id", read),
         ("mark_session_read", json!(null)),
     ]);
     app.act(
