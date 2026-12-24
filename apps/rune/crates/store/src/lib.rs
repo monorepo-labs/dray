@@ -9,6 +9,7 @@ pub mod chat;
 pub mod files;
 pub mod fixture;
 pub mod order;
+pub mod place;
 pub mod terminals;
 pub mod time;
 pub mod worktree;
