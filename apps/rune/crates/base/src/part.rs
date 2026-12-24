@@ -3,6 +3,7 @@ use std::sync::Arc;
 use dray_core::events::AgentEvent;
 use rune::{El, KeyEvent, Tx};
 use serde_json::Value;
+use ui_store::TermTab;
 use ui_turns::{Item, Transcript};
 
 use crate::App;
@@ -73,6 +74,9 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// One terminal of a row on its own, where no session's browser sits beside
+    /// it: a sign-in's, in a dialog. Its links leave for the system browser.
+    Terminal(&'a str, &'a TermTab),
     /// An open markdown file in the Files view, by its files key and path, as
     /// its draft stands: rendered or in the editor, under what is stale about
     /// it. `None` where it has no draft, and Files draws the text it read.
@@ -109,6 +113,9 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// A merge the reader pressed went through.
+    Merged,
+    Terminal(TermAct),
     /// Something done to one of a session's open files, by its files key.
     File {
         files: String,
@@ -125,6 +132,24 @@ pub enum Action {
         session: String,
         key: String,
     },
+}
+
+/// What the titlebar asks of a row's terminals. Each names the row first; the
+/// tabs themselves are read off `store.terminals`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TermAct {
+    /// Puts the tab in the row, lights it and gives it the keyboard.
+    Open(String, TermTab),
+    /// Puts it in the row and leaves the reader where they are.
+    Restore(String, TermTab),
+    /// Lights the tab with this key.
+    Light(String, String),
+    /// Puts the row back on its own view.
+    Unlight(String),
+    /// Closes the tab with this key and ends its shell.
+    Close(String, String),
+    /// Gives the row's lit terminal the keyboard, as a menu that opened it shuts.
+    Focus(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,6 +180,13 @@ pub trait Part: Sync {
 
     /// The link came up, first time or again.
     fn connected(&self, app: &mut App) {}
+
+    /// The window came to the front, or left it. Polls rest while it is away.
+    fn focus(&self, focused: bool, app: &mut App, tx: &mut Tx) {}
+
+    /// Pull requests were read again, or one was merged: what a part works out
+    /// from them may have moved.
+    fn pulls_read(&self, app: &mut App, tx: &mut Tx) {}
 
     /// One event from the server, after the store has folded it in.
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}

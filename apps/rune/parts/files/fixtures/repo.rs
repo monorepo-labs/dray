@@ -90,7 +90,7 @@ fn read(path: &str) -> Reply {
 pub fn serve(app: &mut App) {
     fixture::world(app);
     let cmds = ["list_dir", "read_file", "search_files", "warm_file_index", "watch_docs"];
-    app.answers_by(&cmds, |cmd, args| match cmd {
+    app.answer_with(&cmds, |cmd, args| match cmd {
         "list_dir" => Ok(list(args["dir"].as_str().unwrap_or(""))),
         "read_file" => read(args["path"].as_str().unwrap_or("")),
         "search_files" => {

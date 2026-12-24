@@ -42,7 +42,7 @@ fn app() -> (App, Calls) {
     let calls = Calls::default();
     let log = calls.clone();
     let cmds = ["list_dir", "read_file", "search_files", "warm_file_index", "watch_docs"];
-    app.answers_by(&cmds, move |cmd, args| {
+    app.answer_with(&cmds, move |cmd, args| {
         log.lock().unwrap().push((cmd.into(), args.clone()));
         answer(cmd, args)
     });
@@ -291,7 +291,7 @@ fn a_video_that_will_not_play_says_why_until_it_is_read_again() {
     let (mut app, _) = shown();
     let path = at("clip.mp4");
     let ok = json!({ "kind": "video", "path": path });
-    app.answers_by(&["read_file", "watch_docs", "list_dir"], move |_, _| Ok(ok.clone()));
+    app.answer_with(&["read_file", "watch_docs", "list_dir"], move |_, _| Ok(ok.clone()));
     press_open(&mut app, "clip.mp4", None);
     let why = |app: &App| viewer::video_failure(app, "working", &at("clip.mp4"));
     assert_eq!(why(&app), None);
@@ -299,7 +299,7 @@ fn a_video_that_will_not_play_says_why_until_it_is_read_again() {
     assert_eq!(why(&app).as_deref(), Some("This video's format can't be played here."));
     super::read(&mut app, "working", &path);
     assert_eq!(why(&app), None);
-    app.answers_by(&["read_file"], |_, _| Err(json!("No such file.")));
+    app.answer_with(&["read_file"], |_, _| Err(json!("No such file.")));
     viewer::fail_video(&mut app, "working", &path);
     assert_eq!(why(&app).as_deref(), Some("No such file."));
 }

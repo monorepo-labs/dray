@@ -93,6 +93,8 @@ Files: `lib/transport.ts` `lib/network.ts` `lib/resync.ts` `lib/keep.ts`
 
 Button, dialog, alert, input, switch, tooltip, key caps, segmented control. **First cut done and used.** Left: every variant beside React's.
 
+From `vault`: `Button` is 2px narrower than React's, whose border adds to its padding, and keeps the hand cursor while disabled. The unlock form sets both itself; drop that when the kit does.
+
 Files: `components/ui/alert-dialog.tsx` `components/ui/alert.tsx` `components/ui/button.tsx` `components/ui/dialog.tsx` `components/ui/input.tsx` `components/ui/kbd.tsx` `components/ui/spinner.tsx` `components/ui/switch.tsx` `components/ui/tooltip.tsx` `components/IconToggle.tsx` `components/Segmented.tsx` `components/TruncatedText.tsx` `components/ShortcutKeys.tsx` `components/TabButton.tsx` `hooks/useCopied.ts` `hooks/useClock.ts` `lib/escape.ts` `lib/focus.ts` `lib/keyFocus.ts`
 
 ### kit-lists
@@ -131,7 +133,9 @@ Files: `lib/transcript.ts` `lib/turnWindow.ts` `lib/queueRows.ts` `lib/relay.ts`
 
 `crates/text` · needs nothing · [cases](port/markdown.md) · 2,152 lines
 
-Pure rules over text: what in a prompt or reply is a file, a session, an issue, a PR, a link. With their tests.
+Pure rules over text: what in a prompt or reply is a file, a session, an issue, a PR, a link. With their tests. **Done.** A prompt goes through `highlight::highlight_segments`, a parsed reply through `marks::mark`, or its single rules (`file_link`, `code_path`, `web_link`…) where the parser has hooks of its own. Offsets are bytes. What React keeps in a module (known bots, installed trackers, commands) is passed in `Known`.
+
+`borrowed` holds small rules whose files belong to `pictures`, `issue-data`, `mentions`, `prs` and `wire`, since those sit above this crate or stand apart from it: re-export them rather than write them again.
 
 Files: `lib/filePath.ts` `lib/highlight.ts` `lib/markdown.ts` `lib/markdownPlugins.ts` `lib/markdownTable.ts` `lib/mention.ts` `lib/prMention.ts` `lib/sessionTag.ts` `lib/openLink.ts`
 
@@ -140,6 +144,8 @@ Files: `lib/filePath.ts` `lib/highlight.ts` `lib/markdown.ts` `lib/markdownPlugi
 `crates/markdown` · needs `text` `code` `pictures` · [cases](port/markdown.md) · 885 lines
 
 Replies and documents. **Wires `rune-kit-core::markdown`**, which already streams without flicker, and `rune-mermaid`. Left: file links, chips, the table's menu, raw HTML, pictures, the link dialog.
+
+From `text`: over one run, `find_bare_urls` comes before `find_agent_paths`, as a URL wins a tie. `marks::mark` drops unsafe addresses, not unsafe tags, and its `Element` keeps only `href`, `src` and `alt`: the parser of raw HTML drops the tags and caps the nesting, since a stack overflow ends the app. A table cell is capped at 448px. `open_link::LinkOpen` says "system browser" and which machine printed a link; `Action::OpenUrl` needs both when links are wired.
 
 Files: `components/chat/Markdown.tsx` `components/chat/MarkdownTable.tsx` `components/chat/LinkDialog.tsx` `components/chat/InlineMark.tsx` `components/chat/FileLink.tsx` `components/MarkdownDoc.tsx`
 
@@ -173,6 +179,8 @@ Files: `hooks/useSessions.ts` `hooks/useStreamingBlock.ts` `hooks/useChatSession
 
 More than one server at once: remote over SSH, token, relay; qualified ids; offline copies. React's side is small because `src-tauri/src/servers.rs` does the work **inside the Tauri app**; it must move out from behind the core's `desktop` feature. That edits `apps/desktop`, so ask first. Keep its refusal to send a passphrase over plain `ws://`.
 
+From `vault`: replace its stand-in, `crates/vault/src/machines.rs`, and hand each remote server's events to `ui_vault::hear`, marking the server connected first.
+
 Files: `lib/servers.ts` `lib/serverCache.ts` `lib/heldAnswers.ts` `lib/heldFlags.ts` `lib/serverOrgs.ts` `hooks/useServerOrgs.ts` `hooks/useOrgLink.ts`
 
 ### editor
@@ -195,7 +203,7 @@ Files: `components/chat/ImageGallery.tsx` `components/chat/ImageRow.tsx` `compon
 
 `crates/prs` · needs `wire` `store-index` `store-chats` · [cases](port/pulls.md) · 2,082 lines
 
-Pull request data: marks, status, checks, readiness, polling, and the merge button with its counts. Six screens draw it.
+Pull request data: marks, status, checks, readiness, polling, and the merge button with its counts. Six screens draw it. **Done.** The part is `ui_prs::PrData`, asked through functions in `ui_prs`: `watch` says which checkouts are on screen, `pr_for` answers a row's mark, `show_prs` and `prs` run a panel, `merge_button` and `merge_control` draw the two buttons. `draw` only reads; every ask goes out from a handler. Waiting on others: `wire` names a server per call, `pulls` calls `watch`, and whoever holds the other machines calls `server_back`.
 
 Files: `components/changes/Counts.tsx` `hooks/usePrDetail.ts` `hooks/usePrMarks.ts` `hooks/usePullRequest.ts` `lib/pr.ts` `lib/prSync.ts` `lib/mergeAccess.ts` `lib/repoAccess.ts`
 
@@ -227,7 +235,7 @@ Files: `components/AgentSignIn.tsx` `components/settings/SignInMethod.tsx` `hook
 
 `crates/vault` · needs `kit-controls` `wire` · [cases](port/secrets.md) · 400 lines
 
-The vault's state on each server and its unlock form.
+The vault's state on each server and its unlock form. **Done.** `Vaults` is a part that listens; `unlock_card` and `unlock_form` are drawn by whoever holds the place (`secrets`, `bot-tasks`, `servers`). Two stand-ins: `src/machines.rs` until `machines` lands, and `seal_from` does not wake a stopped sandbox until `cloud` does.
 
 Files: `components/chat/VaultUnlock.tsx` `lib/serverSecrets.ts` `lib/serverVault.ts`
 
@@ -236,6 +244,8 @@ Files: `components/chat/VaultUnlock.tsx` `lib/serverSecrets.ts` `lib/serverVault
 `crates/cloud` · needs `wire` · [cases](port/sandboxes.md) · 1,754 lines
 
 Which machine a task runs on: Dray Cloud, Boat and the other providers. Data only.
+
+From `vault`: `seal_from` should wake a stopped sandbox first (`wakeIfAsleep`).
 
 Files: `lib/boat.ts` `lib/byoBoat.ts` `lib/cloud.ts` `lib/cloudAccount.ts` `lib/cloudBots.ts` `lib/boatWarm.ts`
 
@@ -417,6 +427,8 @@ Files: `components/chat/ImageLightbox.tsx` `components/chat/ProofVideo.tsx` `com
 
 Secret request and sign-in cards.
 
+Draw the vault's card with `ui_vault::unlock_card`, and call `ui_vault::read_missing` when a card that offers "Use from another machine" opens.
+
 Files: `components/chat/SecretRequest.tsx` `components/chat/SecretPicker.tsx` `components/chat/SignInRequest.tsx` `components/chat/VaultMachinePicker.tsx` `components/chat/VaultMenu.tsx` `hooks/useSecretParties.ts` `lib/secretPicker.ts` `lib/vaultChoices.ts`
 
 ### right-panel
@@ -463,7 +475,7 @@ Files: `components/DocsPanel.tsx` `components/DocEditing.tsx` `hooks/useDocs.ts`
 
 `parts/terminal` · needs `term` · [cases](port/terminal.md) · 740 lines
 
-Terminal tabs over the server's PTYs: offsets, gaps, acks, sleep. 15 tests to port.
+Terminal tabs over the server's PTYs: offsets, gaps, acks, sleep. **Works bar the emulator**, which `term` owes: anything that implements `Engine` (`parts/terminal/src/engine.rs`), handed over with `use_engine`. The tabs live in `store.terminals`; the titlebar reads them there and asks with `Action::Terminal`. Left: links forwarded from another machine, and terminals on one, once the app holds more than one connection.
 
 Files: `components/TerminalPane.tsx` `lib/terminal.ts`
 

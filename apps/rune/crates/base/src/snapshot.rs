@@ -61,19 +61,16 @@ impl App {
         self.fixture_wire(Wire::fixture(map));
     }
 
-    /// [`App::answers`] where the answer turns on what was asked: one `answer`
-    /// for every command in `cmds`, given its name and arguments.
-    pub fn answers_by(
-        &mut self,
-        cmds: &[&'static str],
-        answer: impl Fn(&str, &Value) -> Reply + Send + Sync + 'static,
-    ) {
+    /// [`App::answers`] for replies that read their call, or refuse it.
+    pub fn answer_with(&mut self, cmds: &[&str], answer: impl Fn(&str, &Value) -> Reply + Send + Sync + 'static) {
         let answer = Arc::new(answer);
-        let one = |cmd: &'static str| {
-            let answer = answer.clone();
-            Arc::new(move |args: &Value| answer(cmd, args)) as ui_wire::Answer
+        let each = |cmd: &&str| {
+            let (cmd, answer) = (cmd.to_string(), answer.clone());
+            (
+                cmd.clone(),
+                Arc::new(move |args: &Value| answer(&cmd, args)) as ui_wire::Answer,
+            )
         };
-        let map: HashMap<_, _> = cmds.iter().map(|cmd| (cmd.to_string(), one(cmd))).collect();
-        self.fixture_wire(Wire::fixture(map));
+        self.fixture_wire(Wire::fixture(cmds.iter().map(each).collect()));
     }
 }

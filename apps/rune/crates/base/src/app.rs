@@ -236,9 +236,9 @@ impl App {
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::OpenFile { .. } => self.nav.view = View::Files,
-            Action::Insert(_) | Action::Notice(_) | Action::File { .. } => log::debug!("nobody took {action:?}"),
             // Told rather than asked: nobody has to care.
             Action::FileRead { .. } | Action::TabClosed { .. } => {}
+            action => log::debug!("nobody took {action:?}"),
         }
     }
 
@@ -391,6 +391,17 @@ impl App {
         if self.store.seen(&id) {
             self.send("mark_session_read", json!({ "sessionId": id, "read": true }));
         }
+    }
+
+    pub(crate) fn focus(&mut self, on: bool, tx: &mut Tx) {
+        let parts = self.parts;
+        parts.iter().for_each(|p| p.focus(on, self, tx));
+    }
+
+    /// Tells every part that pull requests were read again.
+    pub fn pulls_read(&mut self, tx: &mut Tx) {
+        let parts = self.parts;
+        parts.iter().for_each(|p| p.pulls_read(self, tx));
     }
 
     pub(crate) fn key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {

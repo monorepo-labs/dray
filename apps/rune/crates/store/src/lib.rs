@@ -8,6 +8,7 @@ pub mod chat;
 pub mod files;
 pub mod fixture;
 pub mod order;
+pub mod terminals;
 pub mod time;
 
 use std::collections::{HashMap, HashSet};
@@ -21,6 +22,10 @@ use serde_json::Value;
 
 pub use chat::{Chat, Load, Streaming};
 pub use files::OpenFiles;
+pub use terminals::{TermTab, Terminals};
+
+/// The server on this computer, and what every id with no other server is on.
+pub const LOCAL: &str = "local";
 
 /// Turns a transcript opens with. React's `FIRST_MOUNT`.
 pub const FIRST_TURNS: u32 = 8;
@@ -64,6 +69,8 @@ pub struct Store {
     pub queued: HashMap<String, Value>,
     /// The Files view's tabs. Written by the `files` part alone.
     pub files: OpenFiles,
+    /// Each row's terminal tabs.
+    pub terminals: Terminals,
     /// Moves with anything the sidebar draws.
     pub list_version: u64,
     statuses: HashMap<String, SessionStatus>,
@@ -80,6 +87,11 @@ impl Store {
             .iter()
             .chain(self.settled.iter().flatten())
             .find(|i| i.session_id == id)
+    }
+
+    /// The server a session runs on. One connection is held today, to this computer's.
+    pub fn server_of(&self, _id: &str) -> &str {
+        LOCAL
     }
 
     /// Live status first: the entry's own is as old as the last list read, and
