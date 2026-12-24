@@ -62,7 +62,13 @@ pub struct Store {
     pub queued: HashMap<String, Value>,
     /// Moves with anything the sidebar draws.
     pub list_version: u64,
+    /// Servers that cannot be asked anything, by id, each with the line that
+    /// says why. This Mac is never in it: a call to it waits.
+    pub offline: HashMap<String, String>,
     statuses: HashMap<String, SessionStatus>,
+    /// Chats a new turn began in while their last was unread, which takes the
+    /// `completed` that marked them.
+    unread_working: HashSet<String>,
     /// Sessions waiting on a secret or the vault. Their cards are in the log,
     /// so only who is waiting is kept.
     secret_asks: HashMap<String, HashSet<String>>,
@@ -80,6 +86,11 @@ impl Store {
     /// is what carries `completed` over a restart.
     pub fn status(&self, item: &SessionIndexItem) -> SessionStatus {
         self.statuses.get(&item.session_id).copied().unwrap_or(item.status)
+    }
+
+    /// It holds replies nobody has read, a turn begun on top of them included.
+    pub fn unread(&self, id: &str) -> bool {
+        self.status_of(id) == SessionStatus::Completed || self.unread_working.contains(id)
     }
 
     pub fn status_of(&self, id: &str) -> SessionStatus {
@@ -154,7 +165,8 @@ impl Store {
     }
 
     pub fn land_bots(&mut self, reply: Value) {
-        if let Some(bots) = read("the bots", reply) {
+        if let Some(mut bots) = read::<Vec<Bot>>("the bots", reply) {
+            in_order(&mut bots);
             self.bots = bots;
             self.list_version += 1;
         }
@@ -216,6 +228,9 @@ impl Store {
                 let Some(status) = read::<SessionStatus>("a status", payload["status"].clone()) else {
                     return Vec::new();
                 };
+                if status == SessionStatus::InProgress && self.status_of(id) == SessionStatus::Completed {
+                    self.unread_working.insert(id.into());
+                }
                 self.statuses.insert(id.into(), status);
                 if let Some(modified) = payload["modified"].as_str() {
                     self.patch(id, |i| i.modified = modified.into());
@@ -254,6 +269,7 @@ impl Store {
                 self.asks.retain(|a| a.session_id != id);
                 self.chats.remove(id);
                 self.statuses.remove(id);
+                self.unread_working.remove(id);
                 self.tasks.remove(id);
                 self.queued.remove(id);
                 self.secret_asks.remove(id);
@@ -275,12 +291,13 @@ impl Store {
     /// The reader has seen it: a finished turn's mark comes off at once, ahead
     /// of the server's answer. Whether there was one to clear.
     pub fn seen(&mut self, id: &str) -> bool {
-        let unread = self.status_of(id) == SessionStatus::Completed;
-        if unread {
+        let finished = self.status_of(id) == SessionStatus::Completed;
+        if finished {
             self.statuses.insert(id.into(), SessionStatus::Idle);
-            self.list_version += 1;
         }
-        unread
+        let kept = self.unread_working.remove(id);
+        self.list_version += (finished || kept) as u64;
+        finished
     }
 
     fn agent_event(&mut self, event: AgentEvent) {
@@ -402,6 +419,7 @@ impl Store {
         let read_mark = [SessionStatus::Idle, SessionStatus::Completed];
         if read_mark.contains(&self.status_of(&id)) && read_mark.contains(&item.status) {
             self.statuses.insert(id.clone(), item.status);
+            self.unread_working.remove(&id);
         }
         let (home, other) = if item.archived {
             (self.settled.as_mut(), Some(&mut self.sessions))
@@ -434,6 +452,12 @@ pub fn request_of(event: &AgentEvent) -> Option<&str> {
         P::PermissionRequested { request_id, .. } | P::QuestionsAsked { request_id, .. } => Some(request_id),
         _ => None,
     }
+}
+
+/// `inOrder`: placed bots by their `order`, then the rest as listed. Stable, so
+/// a tie or a new bot keeps the place it came in.
+pub fn in_order(bots: &mut [Bot]) {
+    bots.sort_by_key(|b| b.order.unwrap_or(i64::MAX));
 }
 
 fn trimmed(path: &str) -> &str {
@@ -507,6 +531,33 @@ mod tests {
             reads,
             [Read::Sessions, Read::Projects, Read::Bots, Read::Transcript("s".into())]
         );
+    }
+
+    #[test]
+    fn placed_bots_come_first_by_place_then_the_rest_as_listed() {
+        let bot = |id: &str, order: Value| json!({ "id": id, "name": id, "path": format!("/b/{id}"), "created": "", "order": order });
+        let mut store = store();
+        store.land_bots(json!([
+            bot("new", Value::Null),
+            bot("b", json!(1)),
+            bot("old", Value::Null),
+            bot("a", json!(0))
+        ]));
+        let ids: Vec<_> = store.bots.iter().map(|b| b.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "new", "old"]);
+    }
+
+    #[test]
+    fn a_turn_begun_on_unread_replies_keeps_them_unread_until_seen() {
+        let mut store = store();
+        let status = |s: &str| json!({ "sessionId": "s", "status": s, "modified": null });
+        store.event("session_status", &status("completed"));
+        store.event("session_status", &status("in_progress"));
+        assert!(store.unread("s"));
+        assert!(!store.unread("t"));
+        assert!(!store.seen("s"), "the server holds no mark to clear");
+        assert!(!store.unread("s"));
+        assert_eq!(store.status_of("s"), SessionStatus::InProgress);
     }
 
     #[test]

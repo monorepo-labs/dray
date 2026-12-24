@@ -1,6 +1,7 @@
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::time::Duration;
 
 use rune::{App as Host, AppHandle, El, KeyEvent, Tx};
 use serde_json::{Value, json};
@@ -19,6 +20,8 @@ pub struct Nav {
     pub session: Option<String>,
     pub view: View,
     pub panel: Option<PanelTab>,
+    /// On the new-task page: the bot whose first message it writes.
+    pub new_bot: Option<String>,
 }
 
 /// The one menu or popover that is open, whoever drew it. Opening another shuts it.
@@ -48,6 +51,10 @@ pub struct App {
     pub nav: Nav,
     pub prefs: Prefs,
     pub menu: Option<OpenMenu>,
+    /// Sessions wearing a jump digit while the chord is held, in digit order.
+    pub jumps: Vec<String>,
+    /// Search has the icon rail open at full width, for as long as it is up.
+    pub unfolded: bool,
     pub window: Cell<WindowFacts>,
     /// Now, in milliseconds. Fixed in a snapshot, so times read the same every run.
     pub now: i64,
@@ -69,6 +76,8 @@ impl App {
             nav: Nav::default(),
             prefs: Prefs::default(),
             menu: None,
+            jumps: Vec::new(),
+            unfolded: false,
             window: Cell::default(),
             now: crate::fixture::NOW,
             parts: &[],
@@ -178,7 +187,10 @@ impl App {
         }
         match action {
             Action::Open(id) => self.open(&id),
-            Action::Go(page) => self.nav.page = page,
+            Action::Go(page) => {
+                self.nav.page = page;
+                self.nav.new_bot = None;
+            }
             Action::Show(view) => self.nav.view = view,
             Action::Panel(tab) => self.nav.panel = tab,
             Action::OpenUrl(url) => {
@@ -188,7 +200,23 @@ impl App {
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::OpenFile { .. } => self.nav.view = View::Files,
-            Action::Insert(_) | Action::Notice(_) => log::debug!("nobody took {action:?}"),
+            Action::OpenBot(id) => {
+                let bot = self.store.bots.iter().find(|b| b.id == id);
+                match bot.map(|b| self.store.bot_session(b).map(|s| s.session_id.clone())) {
+                    Some(Some(chat)) => self.open(&chat),
+                    Some(None) => {
+                        self.nav.page = Page::NewTask;
+                        self.nav.new_bot = Some(id);
+                    }
+                    None => log::debug!("no bot {id}"),
+                }
+            }
+            Action::Insert(_)
+            | Action::Notice(_)
+            | Action::EditBot(_)
+            | Action::DeleteBot(_)
+            | Action::Follow(_)
+            | Action::Tick => log::debug!("nobody took {action:?}"),
         }
     }
 
@@ -227,19 +255,40 @@ impl App {
         self.handle.clone()
     }
 
+    /// Runs `f` once `delay` has passed. Never in a snapshot, which has no clock.
+    pub fn after(&self, delay: Duration, f: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
+        let Some(handle) = self.handle() else { return };
+        let timer = rune::task::spawn_after("after", delay, move || handle.update(f));
+        if let Err(e) = timer {
+            log::warn!("could not set a timer: {e}");
+        }
+    }
+
+    /// Where `session` sits among the jump digits on screen, as its keycap reads.
+    pub fn jump_digit(&self, session: &str) -> Option<String> {
+        let at = self.jumps.iter().position(|id| id == session)?;
+        (at < 10).then(|| ((at + 1) % 10).to_string())
+    }
+
     /// Selects a session, reads its transcript if it is not held, and clears its unread mark.
     pub fn open(&mut self, id: &str) {
         self.nav.page = Page::Task;
+        self.nav.new_bot = None;
         if self.nav.session.as_deref() != Some(id) {
             self.nav.view = View::Chat;
             self.nav.session = Some(id.into());
         }
+        self.prefetch(id);
+        if self.store.seen(id) {
+            self.send("mark_session_read", json!({ "sessionId": id, "read": true }));
+        }
+    }
+
+    /// Reads `id`'s transcript ahead of its being opened, unless it is held.
+    pub fn prefetch(&mut self, id: &str) {
         if !self.store.chats.contains_key(id) {
             self.store.open(id);
             self.read(Read::Transcript(id.into()));
-        }
-        if self.store.seen(id) {
-            self.send("mark_session_read", json!({ "sessionId": id, "read": true }));
         }
     }
 
@@ -374,8 +423,17 @@ impl App {
     /// The sidebar's width, or `None` while it is shut.
     pub fn sidebar_width(&self) -> Option<f32> {
         let shut = self.prefs.bool("ade.sidebarCollapsed").unwrap_or(false);
-        let width = || self.prefs.f32("ade.sidebarWidth").unwrap_or(shell::SIDEBAR_DEFAULT);
-        (!shut).then(|| width().max(shell::SIDEBAR_MIN))
+        let width = self.prefs.f32("ade.sidebarWidth").unwrap_or(shell::SIDEBAR_DEFAULT);
+        let halfway = (shell::SIDEBAR_RAIL + shell::SIDEBAR_MIN) / 2.0;
+        (!shut).then_some(match width < halfway && !self.unfolded {
+            true => shell::SIDEBAR_RAIL,
+            false => width.max(shell::SIDEBAR_MIN),
+        })
+    }
+
+    /// The sidebar is up as the strip of icons.
+    pub fn rail(&self) -> bool {
+        self.sidebar_width() == Some(shell::SIDEBAR_RAIL)
     }
 
     /// Dark unless the reader chose light, or chose the system's and it is light.

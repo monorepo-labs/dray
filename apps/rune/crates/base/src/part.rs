@@ -55,6 +55,8 @@ pub enum Place<'a> {
     Sidebar,
     /// The foot of the sidebar.
     SidebarFoot,
+    /// The space's name in the titlebar, left of the gear. Nothing while no space exists.
+    SpaceSwitcher,
     Page(Page),
     View(View, &'a str),
     /// The panel beside a session's chat, with its tabs. Its body is a [`Place::Panel`].
@@ -73,6 +75,8 @@ pub enum Place<'a> {
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
     ComposerTools(Option<&'a str>),
+    /// The buttons at the foot of the icon rail, over the space and the gear.
+    RailFoot,
     /// Over the whole window: notices, dialogs, a picker.
     Overlay,
 }
@@ -98,6 +102,16 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// Open a bot's chat, or the empty one a bot starts on.
+    OpenBot(String),
+    EditBot(String),
+    /// Ask whether to delete a bot.
+    DeleteBot(String),
+    /// About to show this project's task: the project filter goes to it, or to
+    /// All where it has no entry. Said before the task opens.
+    Follow(String),
+    /// The click a step through the projects makes.
+    Tick,
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.

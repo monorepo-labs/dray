@@ -1,12 +1,13 @@
 use std::rc::Rc;
 
-use rune::{Color, El, Icon, Key, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune::{Align, Color, El, Icon, Key, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
 use ui_icons::lucide;
 use ui_theme::{fade, radius, type_};
 
 use crate::{Layer, Look, SHADOW_MD, headless, popover_surface, shadows};
 
 type Act<S> = Rc<dyn Fn(&mut S, &mut Tx)>;
+type Hover<S> = Rc<dyn Fn(&mut S, bool, &mut Tx)>;
 
 /// Where a menu opens from.
 #[derive(Clone, Debug, PartialEq)]
@@ -112,6 +113,9 @@ pub struct Menu<S: 'static> {
     entries: Vec<Entry<S>>,
     sub: Option<String>,
     on_sub: Option<Rc<dyn Fn(&mut S, Option<String>)>>,
+    align: Align,
+    footer: Option<El>,
+    on_hover: Option<Hover<S>>,
 }
 
 const TEXT: TextStyle = TextStyle {
@@ -129,11 +133,33 @@ impl<S: 'static> Menu<S> {
             entries,
             sub: None,
             on_sub: None,
+            align: Align::Start,
+            footer: None,
+            on_hover: None,
         }
     }
 
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
+        self
+    }
+
+    /// Which edge of its trigger the menu lines up with.
+    pub fn align(mut self, align: Align) -> Self {
+        self.align = align;
+        self
+    }
+
+    /// Drawn under a line of its own, after the last row.
+    pub fn footer(mut self, footer: El) -> Self {
+        self.footer = Some(footer);
+        self
+    }
+
+    /// Opened by resting on its trigger. It takes no focus and blocks nothing;
+    /// `on_hover` hears the pointer come and go, to say when it shuts.
+    pub fn hovered(mut self, on_hover: impl Fn(&mut S, bool, &mut Tx) + 'static) -> Self {
+        self.on_hover = Some(Rc::new(on_hover));
         self
     }
 
@@ -157,23 +183,29 @@ impl<S: 'static> Menu<S> {
             close: close.clone(),
             on_sub: self.on_sub,
         };
-        let (surface, sub) = rows.surface(&self.key, self.entries, self.width, self.sub.as_deref());
+        let (surface, sub) = rows.surface(&self.key, self.entries, self.width, self.footer, self.sub.as_deref());
 
-        layer.push(
-            el().key(format!("{}/scrim", self.key))
-                .absolute(0.0, 0.0)
-                .w_full()
-                .h_full()
-                .a11y_hidden(),
-        );
-        // One modal around the menu and its submenu, or a press in the submenu
-        // counts as outside and closes both.
         let dismiss = close.clone();
-        let surface = surface.modal_tx(true, move |s: &mut S, tx: &mut Tx| dismiss(s, tx));
+        let surface = if let Some(on_hover) = self.on_hover {
+            surface
+                .on_escape(move |s: &mut S, tx: &mut Tx| dismiss(s, tx))
+                .on_hover_change(move |s: &mut S, on: bool, tx: &mut Tx| on_hover(s, on, tx))
+        } else {
+            layer.push(
+                el().key(format!("{}/scrim", self.key))
+                    .absolute(0.0, 0.0)
+                    .w_full()
+                    .h_full()
+                    .a11y_hidden(),
+            );
+            // One modal around the menu and its submenu, or a press in the submenu
+            // counts as outside and closes both.
+            surface.modal_tx(true, move |s: &mut S, tx: &mut Tx| dismiss(s, tx))
+        };
         let surface = match self.at {
             At::Key(anchor, side) => surface
                 .focus_return(&anchor)
-                .anchored_fit(anchor, side, rune::Align::Start, 4.0),
+                .anchored_fit(anchor, side, self.align, 4.0),
             At::Point(x, y) => surface.anchored_rect_fit([x, y, 0.0, 0.0], Side::Bottom, rune::Align::Start, 0.0),
         };
         layer.push(surface.children(sub));
@@ -189,7 +221,14 @@ struct Rows<'a, S: 'static> {
 
 impl<S: 'static> Rows<'_, S> {
     /// The menu, and the submenu open off one of its rows.
-    fn surface(&self, key: &str, entries: Vec<Entry<S>>, width: Option<f32>, open: Option<&str>) -> (El, Option<El>) {
+    fn surface(
+        &self,
+        key: &str,
+        entries: Vec<Entry<S>>,
+        width: Option<f32>,
+        footer: Option<El>,
+        open: Option<&str>,
+    ) -> (El, Option<El>) {
         let c = &self.look.c;
         let mut list = col()
             .key(key)
@@ -201,16 +240,18 @@ impl<S: 'static> Rows<'_, S> {
             list = list.w(width);
         }
         let mut sub = None;
+        let separator = || {
+            el().h(1.0)
+                .ml(-4.0)
+                .mr(-4.0)
+                .mt(4.0)
+                .mb(4.0)
+                .fill(c.border)
+                .role("separator")
+        };
         for (i, entry) in entries.into_iter().enumerate() {
             list = list.child(match entry {
-                Entry::Separator => el()
-                    .h(1.0)
-                    .ml(-4.0)
-                    .mr(-4.0)
-                    .mt(4.0)
-                    .mb(4.0)
-                    .fill(c.border)
-                    .role("separator"),
+                Entry::Separator => separator(),
                 Entry::Label(label) => row()
                     .px(6.0)
                     .py(4.0)
@@ -221,12 +262,15 @@ impl<S: 'static> Rows<'_, S> {
                     let has_sub = !entries.is_empty();
                     let is_open = has_sub && open == Some(item.label.as_str());
                     if is_open {
-                        let (surface, _) = self.surface(&format!("{row_key}/sub"), entries, None, None);
+                        let (surface, _) = self.surface(&format!("{row_key}/sub"), entries, None, None, None);
                         sub = Some(surface.anchored_fit(&row_key, Side::Right, rune::Align::Start, 0.0));
                     }
                     self.row(row_key, item, has_sub, is_open)
                 }
             });
+        }
+        if let Some(footer) = footer {
+            list = list.child(separator()).child(footer);
         }
         let surface = shadows(popover_surface(self.look, list), SHADOW_MD)
             .radius(radius::LG)
