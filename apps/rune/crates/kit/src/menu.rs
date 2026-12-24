@@ -7,6 +7,7 @@ use ui_theme::{fade, radius, type_};
 use crate::{Layer, Look, SHADOW_LG, SHADOW_MD, headless, popover_surface, shadows};
 
 type Act<S> = Rc<dyn Fn(&mut S, &mut Tx)>;
+type OnSub<S> = Rc<dyn Fn(&mut S, Option<String>)>;
 
 /// Where a menu opens from.
 #[derive(Clone, Debug, PartialEq)]
@@ -149,7 +150,7 @@ pub struct Menu<S: 'static> {
     font: TextStyle,
     entries: Vec<Entry<S>>,
     sub: Option<String>,
-    on_sub: Option<Rc<dyn Fn(&mut S, Option<String>)>>,
+    on_sub: Option<OnSub<S>>,
 }
 
 /// What a submenu's key adds to the key of the row it hangs off.
@@ -221,11 +222,28 @@ impl<S: 'static> Menu<S> {
     }
 }
 
+/// A menu opens holding the focus itself, so the first arrow goes in at the end it points from.
+fn enter<S>(menu: &str, stops: Vec<String>) -> impl Fn(&mut S, &rune::KeyEvent, &mut Tx) -> bool + 'static {
+    let menu = menu.to_string();
+    move |_, key, tx| {
+        let to = match key.key {
+            Key::Down | Key::Home => stops.first(),
+            Key::Up | Key::End => stops.last(),
+            _ => None,
+        };
+        let Some(to) = to.filter(|_| tx.focused() == Some(menu.as_str())) else {
+            return false;
+        };
+        tx.focus(to.clone(), true);
+        true
+    }
+}
+
 struct Rows<'a, S: 'static> {
     look: &'a Look,
     font: TextStyle,
     close: Act<S>,
-    on_sub: Option<Rc<dyn Fn(&mut S, Option<String>)>>,
+    on_sub: Option<OnSub<S>>,
 }
 
 impl<S: 'static> Rows<'_, S> {
@@ -242,6 +260,7 @@ impl<S: 'static> Rows<'_, S> {
             list = list.w(width);
         }
         let mut sub = None;
+        let mut stops: Vec<String> = Vec::new();
         for (i, entry) in entries.into_iter().enumerate() {
             list = list.child(match entry {
                 Entry::Separator => el()
@@ -255,8 +274,10 @@ impl<S: 'static> Rows<'_, S> {
                 Entry::Line(line) => line,
                 Entry::Row(items) => {
                     let cell = |(n, mut item): (usize, Item<S>)| {
+                        let cell_key = format!("{key}/{i}/{n}");
                         item.centred = true;
-                        self.row(format!("{key}/{i}/{n}"), item, false, false).grow(1.0)
+                        stops.extend((!item.disabled).then(|| cell_key.clone()));
+                        self.row(cell_key, item, false, false).grow(1.0)
                     };
                     row().mt(4.0).gap(4.0).children(items.into_iter().enumerate().map(cell))
                 }
@@ -268,6 +289,7 @@ impl<S: 'static> Rows<'_, S> {
                     let row_key = format!("{key}/{i}");
                     let entries = std::mem::take(&mut item.sub);
                     let has_sub = !entries.is_empty();
+                    stops.extend((!item.disabled).then(|| row_key.clone()));
                     let is_open = has_sub && open == Some(item.label.as_str());
                     if is_open {
                         let (surface, _) = self.surface(&format!("{row_key}{SUB}"), entries, None, None);
@@ -281,7 +303,8 @@ impl<S: 'static> Rows<'_, S> {
         let surface = shadows(popover_surface(self.look, list), shadow)
             .radius(radius::LG)
             .border(1.0, fade(c.foreground, 0.1))
-            .transition(Transition::opacity());
+            .transition(Transition::opacity())
+            .on_key(enter::<S>(key, stops));
         (surface, sub)
     }
 
@@ -396,5 +419,71 @@ impl<S: 'static> Rows<'_, S> {
                 act(s, tx);
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Env, KeyEvent, Mods, Runtime};
+    use ui_theme::{Palette, Theme};
+
+    use super::*;
+
+    #[derive(Default)]
+    struct State {
+        sub: Option<String>,
+        closed: bool,
+    }
+
+    fn view(state: &State, cx: &mut rune::Cx<State>) -> El {
+        cx.web_focus();
+        let look = Theme::new(Palette::Default, true, false);
+        let item = |label: &str| Item::new(label);
+        let entries: Vec<Entry<State>> = vec![
+            item("Fork")
+                .submenu(vec![item("Worktree").into(), item("Here").into()])
+                .into(),
+            item("Pin").into(),
+            item("Delete").into(),
+        ];
+        let mut layer = Vec::new();
+        Menu::new("menu", At::Point(10.0, 10.0), entries)
+            .submenus(state.sub.clone(), |s: &mut State, sub| s.sub = sub)
+            .build(&look, &mut layer, |s: &mut State, _| s.closed = true);
+        el().w_full().h_full().children(layer)
+    }
+
+    #[test]
+    fn arrows_enter_a_menu_and_go_in_and_out_of_a_submenu() {
+        let mut rt = Runtime::new(State::default(), view, (600.0, 400.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        let mut press = |key: Key| {
+            rt.key(KeyEvent {
+                key,
+                mods: Mods::default(),
+            });
+            rt.frame(0.0);
+            let focused = rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+            (focused.unwrap_or_default(), rt.state.sub.clone())
+        };
+        let at = |key: &str, sub: Option<&str>| (key.to_string(), sub.map(String::from));
+        assert_eq!(press(Key::Down), at("menu/0", None));
+        assert_eq!(press(Key::Right), at("menu/0/sub/0", Some("Fork")));
+        assert_eq!(press(Key::Down), at("menu/0/sub/1", Some("Fork")));
+        assert_eq!(press(Key::Left), at("menu/0", None));
+        assert_eq!(press(Key::Down), at("menu/1", None));
+    }
+
+    #[test]
+    fn up_enters_a_menu_from_its_end() {
+        let mut rt = Runtime::new(State::default(), view, (600.0, 400.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.key(KeyEvent {
+            key: Key::Up,
+            mods: Mods::default(),
+        });
+        rt.frame(0.0);
+        let focused = rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+        assert_eq!(focused.as_deref(), Some("menu/2"));
     }
 }
