@@ -52,7 +52,6 @@ import {
   useBlankTabs,
   setPickHandler,
   useBrowserTabs,
-  usePendingTab,
   fileSessionSpaces,
   renameSpaceProfile,
 } from "@/lib/browser";
@@ -236,6 +235,7 @@ import { readIssueTracker, setIssueRepo, setIssueTracker } from "@/lib/issueTrac
 import { authFailedTurn } from "@/lib/auth";
 import { focusComposer } from "@/lib/composerFocus";
 import { askQuestions, cardQuestions, dismissQuestion, listenForQuestions, useQuestions } from "@/lib/questions";
+import { giveBack } from "@/lib/notSent";
 import { clearReply, readReply, setReply } from "@/lib/replyTarget";
 import { changeRange, lastToolResult, writingTurns } from "@/lib/changes";
 import { useOlderWrites } from "@/hooks/useOlderWrites";
@@ -325,6 +325,7 @@ function App() {
   const {
     selectedSessionId,
     selectedSession,
+    knownRow,
     sessions,
     sessionIndexItems,
     statusBySession,
@@ -375,6 +376,7 @@ function App() {
     confirmBranchSwitch,
     cancelBranchSwitch,
     setUseWorktree,
+    modelName,
     handleSendMsg,
     handleInterrupt,
     handleStopTask,
@@ -526,15 +528,9 @@ function App() {
       // Taken with the text, and put back with it if the send fails.
       const reply = readReply(selectedSessionId);
       clearReply(selectedSessionId);
-      const sending = handleSendMsg(message, attachments, null, reply);
-      const nav = navGen.current;
-      // The composer cleared both on handing them over, and a failed upload
-      // is no reason to type the message or pick the files again.
-      if (!(await sending) && nav === navGen.current) {
-        if (!readDraft(selectedSessionId)) writeDraft(selectedSessionId, message);
-        restoreAttachments(selectedSessionId, attachments);
-        if (reply && selectedSessionId && !readReply(selectedSessionId)) setReply(selectedSessionId, reply);
-      }
+      // Back in the composer it was typed in, wherever the reader is by then.
+      const left = await handleSendMsg(message, attachments, null, reply);
+      if (left) giveBack(selectedSessionId, left);
       return;
     }
     const prompt = getDraft(id)?.prompt ?? message;
@@ -548,13 +544,16 @@ function App() {
     // Taken after the send's own bump, so only a move the reader makes while
     // it is out counts as leaving.
     const nav = navGen.current;
-    if (await sending) {
+    if (!(await sending)) {
       removeDraft(id);
       writeDraft(draftKey(id), "");
-    } else if (nav === navGen.current) {
-      // The composer cleared both on handing them over.
+      return;
+    }
+    // The composer cleared both on handing them over. The draft keeps its own
+    // text, so a reader who moved on needs only the files put back.
+    restoreAttachments(draftKey(id), attachments);
+    if (nav === navGen.current) {
       writeDraft(draftKey(id), prompt);
-      restoreAttachments(draftKey(id), attachments);
       setOpenDraftId(id);
     }
   };
@@ -1045,7 +1044,7 @@ function App() {
       // a relocation that then fails has to say so, or that press is the click
       // with nothing to show for it this whole change is about. Settling asked
       // for nothing and hears nothing.
-      removeWorktree(sessionId, ask === "notice" ? "tidy" : "asked");
+      removeWorktree(sessionId, ask === "notice" ? "tidy" : "asked", title);
       return;
     }
 
@@ -1500,11 +1499,14 @@ function App() {
   );
   // Off every session held, not the space-filtered list: a bot is no project and
   // belongs to no space, so filtering would hide its chat and open a new one.
-  // Chatless while the settled side is loaded: the active chat is not in it, so
-  // an entry built there would open a second one — `openBot` switches back first.
+  // The settled side holds no active chat, so while it is loaded the bots' rows
+  // keep the active side as last seen; `openBot` switches back before opening one.
+  const activeSide = useRef<SessionIndexItem[]>([]);
+  if (!archivedShown) activeSide.current = sessionIndexItems;
+  const botItems = archivedShown ? activeSide.current : sessionIndexItems;
   const botChats = useMemo(
-    () => botEntries(bots, archivedShown ? [] : sessionIndexItems).flatMap((b) => (b.session ? [b.session] : [])),
-    [archivedShown, bots, sessionIndexItems],
+    () => botEntries(bots, botItems).flatMap((b) => (b.session ? [b.session] : [])),
+    [bots, botItems],
   );
   // Each chat's inbox line, read off the end of its log rather than loading the
   // transcript. Read again whenever a chat's status or last activity moves.
@@ -1520,8 +1522,8 @@ function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [previewKey]);
   const botList = useMemo(
-    () => botEntries(bots, archivedShown ? [] : sessionIndexItems, botPreviews),
-    [archivedShown, bots, sessionIndexItems, botPreviews],
+    () => botEntries(bots, botItems, botPreviews),
+    [bots, botItems, botPreviews],
   );
   const [newBotOpen, setNewBotOpen] = useState(false);
   const [botToDelete, setBotToDelete] = useState<Bot | null>(null);
@@ -2014,10 +2016,11 @@ function App() {
         const repo = failedReadRepo(slugOf(key) ?? knownSlug(key) ?? remote);
         return error?.kind === "other" ? [{ name, repo, error }] : [];
       });
+  const pullsAnswered = pullsSearch
+    ? !!prSearch.answer
+    : pullsKeys.some((key) => prMarks.marksIn(key) !== undefined);
   const pullsLoaded =
-    pullsSearch
-      ? !!prSearch.answer || !!prSearch.error
-      : pullsKeys.some((key) => prMarks.marksIn(key) !== undefined || prMarks.errorFor(key));
+    pullsAnswered || (pullsSearch ? !!prSearch.error : pullsKeys.some((key) => prMarks.errorFor(key)));
   const [pullsReading, setPullsReading] = useState(false);
   /// The checkout a PR's new session is made in: the one the PR was read
   /// through, else any attached checkout of its repo — never a `github:` key,
@@ -2078,9 +2081,9 @@ function App() {
   const openPrSession = (item: SessionIndexItem) => {
     const bot = botOfPrSession(item);
     goToSession(() => {
-      if (!bot) return void handleSelectSessionIndexItem(item.sessionId);
+      if (!bot) return void handleSelectSessionIndexItem(item.sessionId, item);
       setTaskTabs((prev) => openTaskTab(prev, bot.id, { sessionId: item.sessionId, title: item.title }));
-      pickTaskTab(bot.id, item.sessionId);
+      pickTaskTab(bot.id, item.sessionId, item);
     });
   };
   /// Makes the checkout `plan` names where it is not one already: attaches a
@@ -2661,10 +2664,10 @@ function App() {
     const prev = lastTurn.current;
     lastTurn.current = { sessionId: selectedSessionId, busy };
     if (prev.sessionId !== selectedSessionId || !prev.busy || busy) return;
-    pullRequests.refresh();
+    pullRequests.reread();
     void prMarks.refresh();
     setTurnsEnded((n) => n + 1);
-  }, [selectedSessionId, busy, pullRequests.refresh, prMarks.refresh]);
+  }, [selectedSessionId, busy, pullRequests.reread, prMarks.refresh]);
 
   // The same reads, mid-turn, where Claude Code says what moved: an agent that
   // opens a PR and then spends minutes on CI no longer hides it until the turn
@@ -2682,9 +2685,9 @@ function App() {
         }
         if (sessionId !== selectedSessionId) return;
         refreshWorkStatus();
-        if (pullRequest) pullRequests.refresh();
+        if (pullRequest) pullRequests.reread();
       }),
-    [selectedSessionId, prMarks.refreshRepo, prMarks.refreshAfterWrite, pullRequests.refresh, refreshWorkStatus],
+    [selectedSessionId, prMarks.refreshRepo, prMarks.refreshAfterWrite, pullRequests.reread, refreshWorkStatus],
   );
 
   // A doc arriving on screen is re-read, because the watcher behind `DocsPanel`
@@ -2818,10 +2821,11 @@ function App() {
     [searchedSessions, projects, archivedShown, statusBySession, sidebarAsking, prMarks.prFor, spaceGroups, staleCount],
   );
   // What ⌘⇧↑/↓ and the jump digits walk: the bots' chats first, as the sidebar
-  // draws them above every project, then the sidebar's own order.
+  // draws them above every project, then the sidebar's own order. Settled rows
+  // alone with those up, since a bot opens by leaving them.
   const ordered = useMemo(
-    () => [...botList.flatMap((b) => (b.session ? [b.session] : [])), ...sidebarOrder],
-    [botList, sidebarOrder],
+    () => [...(archivedShown ? [] : botList.flatMap((b) => (b.session ? [b.session] : []))), ...sidebarOrder],
+    [archivedShown, botList, sidebarOrder],
   );
 
   // Wraps downward only. Falling off the bottom returns to the newest session,
@@ -3639,7 +3643,7 @@ function App() {
       // `--delete-worktree` anyway.
       const item = sessionIndexItems.find((i) => i.sessionId === sessionId);
       if (item?.worktreeName) {
-        if (inBotTree(bots, sessionIndexItems, sessionId)) removeWorktree(sessionId, "asked");
+        if (inBotTree(bots, sessionIndexItems, sessionId)) removeWorktree(sessionId, "asked", item.title);
         else void askAboutWorktree(sessionId, item.worktreeName, item.title, "notice");
       }
     }
@@ -3999,7 +4003,9 @@ function App() {
   // it meanwhile. The transcript still waits on the snapshot, and draws an
   // empty pane until it lands rather than a different screen.
   const shownSession =
-    selectedSession ?? sessionIndexItems.find((i) => i.sessionId === selectedSessionId) ?? null;
+    selectedSession ??
+    sessionIndexItems.find((i) => i.sessionId === selectedSessionId) ??
+    (knownRow?.sessionId === selectedSessionId ? knownRow : null);
   // The session whose row the titlebar draws: the bot's chat over its lit task.
   const rowSession = stripOwner ?? shownSession;
   // The lit group's panes beside the main view. A task's transcript in one
@@ -4049,7 +4055,8 @@ function App() {
   // Its browser too: the pages the coming task will hold (`newTaskBrowser.ts`).
   const newTaskBrowser = useNewTaskBrowser();
   const newTaskPages = useBrowserTabs(newTaskBrowser.id);
-  const newTaskPending = usePendingTab(newTaskBrowser.id);
+  const newTaskBlank = useBlankTabs(newTaskBrowser.id).active;
+  const newTaskPending = newTaskBlank !== null;
   const newTaskBrowserLit = newTaskPage && newTaskBrowser.lit && !newTaskTermLit;
   // Either puts the composer away.
   const newTaskViewLit = newTaskTermLit || newTaskBrowserLit;
@@ -4062,7 +4069,7 @@ function App() {
     // session row's close never sees.
     if (newTaskTermLit && newTaskTerminals.lit) return closeTerminal(NEW_TASK_ROW, newTaskTerminals.lit);
     if (newTaskBrowserLit) {
-      if (newTaskPending) return setPendingTab(newTaskBrowser.id, false);
+      if (newTaskBlank !== null) return closeBlankTab(newTaskBrowser.id, newTaskBlank, false);
       const page = newTaskPages?.find((t) => t.active);
       if (page) void closeTab(newTaskBrowser.id, page.id);
       return;
@@ -4125,7 +4132,7 @@ function App() {
       return;
     }
     setBotAsk(null);
-    if (prompt) void handleSendMsg(prompt);
+    if (prompt) void handleSendMsg(prompt, [], null, null, false, true);
   }, [botAsk, onDrayBot]);
   // In a bot's chat `@` lists the other bots instead of files: those on its
   // own server, the only ones `dray bot send` reaches from there.
@@ -4149,10 +4156,10 @@ function App() {
   // What every transcript on screen reports back through: the main column, a
   // split pane and a crew card alike.
   /// Steps into a task tab: its chat on screen, the bot's row kept above it.
-  const pickTaskTab = (bot: string, id: string) => {
+  const pickTaskTab = (bot: string, id: string, known?: SessionIndexItem) => {
     setTaskTabVia(bot);
     setViewTabs((prev) => ({ ...prev, [id]: "chat" }));
-    void handleSelectSessionIndexItem(id);
+    void handleSelectSessionIndexItem(id, known);
   };
 
   /// A task clicked in a bot's chat or its Tasks tab opens as a tab in the
@@ -4187,7 +4194,7 @@ function App() {
       return;
     }
     setTaskTabs((prev) => openTaskTab(prev, bot.id, { sessionId: id, title: task.title }));
-    pickTaskTab(bot.id, id);
+    pickTaskTab(bot.id, id, task);
   };
 
   /// A subtask picked from the card above a task's composer. Inside a bot's
@@ -5103,6 +5110,7 @@ function App() {
                         onDelete: routines.remove,
                         onSave: routines.save,
                         error: routines.error,
+                        onClearError: routines.clearError,
                       }
                     : undefined
                 }
@@ -5239,7 +5247,7 @@ function App() {
                 actions={handoffActions(workStatus, sessionHasPr, !!selectedSessionId, handoffConfig)}
                 // Straight out as a prompt, exactly as if it had been typed. A
                 // turn already running queues it, like any other send.
-                onSend={(prompt) => void handleSendMsg(prompt)}
+                onSend={(prompt) => void handleSendMsg(prompt, [], null, null, false, true)}
                 disabled={!selectedSessionId || !!sendHeld}
               />
             )
@@ -5347,6 +5355,7 @@ function App() {
               harness={harness}
               onHarnessChange={setHarness}
               models={models}
+              modelName={modelName}
               modelId={modelId}
               effort={effort}
               fast={fast}
@@ -5411,6 +5420,7 @@ function App() {
           <PullsView
             rows={pullRows}
             loaded={pullsLoaded}
+            answered={pullsAnswered}
             hasRepos={pullsSearch || pullsKeys.length > 0}
             missing={pullsMissing}
             errors={pullsErrors}
@@ -5629,7 +5639,7 @@ function App() {
           showPanel("pr", id);
         })
       }
-      onDeleteWorktree={(id) => removeWorktree(id)}
+      onDeleteWorktree={(id, title) => removeWorktree(id, "asked", title)}
     />
     {whatsNew?.kind === "card" && (
       <WhatsNewCard

@@ -1306,6 +1306,11 @@
      this fill it reads as prose — and the fill is what says it in its place:
      the bubble is only ever branded because the message runs that command. */
   --accent-command: var(--brand-ink);
+  /* The palette's own are picked for its bubble, and a dark palette's light
+     ones vanish on this fill. */
+  --accent-mention: oklch(0.38 0.16 255);
+  --accent-issue: oklch(0.4 0.18 330);
+  --accent-session: oklch(0.4 0.13 150);
 }
 
 /* MarkdownTable's scroll box, horizontal-only. `overflow-y: auto` here feeds

@@ -2045,7 +2045,7 @@ final class Store {
             newsHeard += 1
             entryNews[SessionKey(server: server, id: item.sessionId)] = newsHeard
             Task { await loadMarks(server, force: false, only: [item.projectPath]) }
-            // `bots_changed` comes from the CLI alone, and a bot the app made is first seen as its chat.
+            // An older server sends `bots_changed` for the CLI alone, so a bot the app made is first seen as its chat.
             if name == "session_created", !(bots[server] ?? []).contains(where: { $0.path == item.cwd }) {
                 Task { await loadBots(server) }
             }

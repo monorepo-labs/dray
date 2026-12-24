@@ -1,4 +1,5 @@
 import { prRepoSlug, sessionBranch } from "@/lib/pr";
+import { mergeFrom } from "@/lib/servers";
 import { invoke, LOCAL, serverOfPath, type ServerId } from "@/lib/transport";
 import type { Bot, BotPreview, PrMark, Project, ServerInfo, SessionIndexItem, SessionStatus } from "@/types/events";
 
@@ -41,7 +42,7 @@ export function withKept<T>(
   for (const server of absent) {
     const rows = kept(server);
     if (!rows?.length || next.some((i) => serverOfPath(pathOf(i)) === server)) continue;
-    next = [...next, ...rows];
+    next = mergeFrom(next, server, rows, pathOf, list.map((s) => s.id));
   }
   return next;
 }

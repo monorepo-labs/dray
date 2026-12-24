@@ -1,4 +1,4 @@
-import { invoke, listen } from "@/lib/transport";
+import { invoke, listen, LOCAL } from "@/lib/transport";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { ApprovalPolicy, Effort, Harness, ModelId } from "@/types/events";
@@ -133,7 +133,14 @@ export function useDrafts(onError: (e: unknown) => void) {
   useEffect(() => {
     reload();
     const un = listen("drafts_changed", reload);
-    return () => void un.then((off) => off());
+    // A server restarting tells nobody what changed while it was down.
+    const back = listen("live_state", ({ server }) => {
+      if (server === LOCAL) reload();
+    });
+    return () => {
+      void un.then((off) => off());
+      void back.then((off) => off());
+    };
   }, [reload]);
 
   /// Listed only once it is on disk, and answers whether it got there: the

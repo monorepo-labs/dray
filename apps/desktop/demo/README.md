@@ -28,6 +28,7 @@ are from `apps/desktop`.
 - [question-card.html](question-card.html) for the question card surviving a session switch.
 - [quit-dialog.html](quit-dialog.html) for the quit dialog's two buttons.
 - [server-setup.html](server-setup.html) for adding and installing a server, state by state.
+- [settings-tight.html](settings-tight.html) for Settings' rows and dialogs holding more than they have room for, and writes that fail (#2665): long organization, server and repo names, a rename refused, a Cloud Bot whose chat won't start. `?tab=servers|sandboxes|cloud`.
 - [swipe-tick.html](swipe-tick.html) for the sidebar swipe's click.
 - [auto-continue.html](auto-continue.html) for the composer after a turn dies on the usage limit.
 - [task-card.html](task-card.html) for seven tries at a bot's task line in its chat.

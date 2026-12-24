@@ -386,6 +386,13 @@ export function groupLabel(name: string, count: number, pending: boolean): strin
   return `${groupVerb(name, pending)} ${count} ${noun}`;
 }
 
+/// How many questions a call asks, or `null` for a call that asks none.
+export function questionCount(name: string, input: unknown): number | null {
+  if (TOOL_VERBS[name]?.[2] !== "question") return null;
+  const questions = (input as { questions?: unknown } | null)?.questions;
+  return Array.isArray(questions) ? questions.length : null;
+}
+
 /// The label a streaming call reads under before its arguments have arrived —
 /// "Writing a file", "Running a command". The tool name lands at
 /// `content_block_start`, its target up to a second and a half later on a large

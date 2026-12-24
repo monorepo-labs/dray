@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildTranscript, canOpenTab, drawsSameItem, drawsSecretAnswer, drawsSameTurn, hiddenInBotChat, isToolGroup, opensTab, rendersRow, runningRuns, secretCard, segmentMedia, segmentWork, sessionMedia, type Turn } from "@/lib/transcript";
+import { buildTranscript, canOpenTab, drawsSameItem, drawsTurn, drawsSecretAnswer, drawsSameTurn, hiddenInBotChat, isToolGroup, opensTab, rendersRow, runningRuns, secretCard, segmentMedia, segmentWork, sessionMedia, type Turn } from "@/lib/transcript";
 import type { AgentEvent, AgentEventPayload, ToolResult } from "@/types/events";
 
 /// Only the envelope fields `buildTranscript` orders and keys by are filled;
@@ -254,6 +254,61 @@ describe("a turn that closed without finalText", () => {
     );
 
     expect(turns[0].finalText).toBeNull();
+  });
+});
+
+describe("a turn cut off mid-reply", () => {
+  /// What Dray writes when it stops under a streaming reply: the text so far,
+  /// then a failure with a sentence of its own.
+  it("ends on the reply rather than on the failure's sentence", () => {
+    const { turns } = buildTranscript(
+      [
+        prompt(0, "go", false),
+        text(1, "Looking."),
+        callStarted(2, "c1"),
+        text(3, "Found it, now"),
+        text(4, "Half a sentence"),
+        failed(5, "Cut off: Dray stopped.", "server_stopped"),
+      ],
+      false,
+    );
+
+    expect(turns[0].finalText).toBe("Half a sentence");
+  });
+});
+
+describe("a turn that draws nothing", () => {
+  const draws = (events: AgentEvent[]) => buildTranscript(events, false).turns.map(drawsTurn);
+
+  it("leaves no place in the chat", () => {
+    expect(draws([completed(0), prompt(1, "go", false), completed(2)])).toEqual([false, true]);
+  });
+
+  it("keeps a turn with a row or a failure in it", () => {
+    expect(draws([text(0, "Hello."), completed(1), failed(2, "Overloaded.")])).toEqual([true, true]);
+  });
+
+  it("drops one the reader stopped before it said anything", () => {
+    expect(draws([failed(0, null, "aborted_streaming")])).toEqual([false]);
+  });
+});
+
+describe("a run of question calls", () => {
+  const ask = (seq: number, count: number) =>
+    event(seq, {
+      type: "tool_call_started",
+      callId: `q${seq}`,
+      name: "AskUserQuestion",
+      toolType: "other",
+      input: { questions: Array.from({ length: count }, (_, i) => ({ question: `${i}?` })) },
+      rawInput: null,
+      title: null,
+    } as AgentEventPayload);
+
+  it("counts the questions, not the calls", () => {
+    const { turns } = buildTranscript([prompt(0, "go", false), ask(1, 3), ask(2, 2)], true);
+
+    expect(turns[0].work).toMatchObject([{ kind: "tool_group", targets: 5, target: null }]);
   });
 });
 

@@ -13,10 +13,10 @@ Every screen and behaviour of the React app (`apps/desktop/src`), cut into jobs 
 
 | | Jobs | React lines |
 |---|---|---|
-| Wave 1 | 26 | 42,503 |
-| Wave 2 | 38 | 50,124 |
-| Wave 3 | 24 | 22,151 |
-| All | 88 | 115,228 in 536 files |
+| Wave 1 | 26 | 43,111 |
+| Wave 2 | 38 | 50,402 |
+| Wave 3 | 24 | 22,269 |
+| All | 88 | 116,232 in 544 files |
 
 <!-- /totals -->
 
@@ -67,7 +67,7 @@ Shared crates first. A screen that needs one can start beside it against a stand
 
 ### theme
 
-`crates/theme` · needs nothing · [cases](port/theme.md) · 2,480 lines
+`crates/theme` · needs nothing · [cases](port/theme.md) · 2,485 lines
 
 Palettes, light and dark, type, radii, shadows, glass, zoom. **Done**, bar a look at glass on a real Mac.
 
@@ -83,7 +83,7 @@ Files: `App.css` `hooks/useGlass.ts` `hooks/useTheme.ts` `lib/theme.ts` `lib/zoo
 
 ### base
 
-`crates/base` · needs `wire` `store-index` `store-chats` `theme` `kit-controls` · [cases](port/base.md) · 6,971 lines
+`crates/base` · needs `wire` `store-index` `store-chats` `theme` `kit-controls` · [cases](port/base.md) · 6,981 lines
 
 The registry, the root and what `App.tsx` decides. **Done**: shortcuts and their rebinding, digit rows, jump badges, opening from a notice, the crash screen, formatters. `App.tsx`'s own jobs are split among the parts by the table in the notes; each owner takes its rows.
 
@@ -95,7 +95,7 @@ Files: `App.tsx` `main.tsx` `components/CrashScreen.tsx` `hooks/useHotkey.ts` `h
 
 ### wire
 
-`crates/wire` · needs nothing · [cases](port/wire.md) · 810 lines
+`crates/wire` · needs nothing · [cases](port/wire.md) · 821 lines
 
 The one door to every server. **Done**: attach, call and reconnect; routing by server, path or session, with paths qualified both ways; dropping a read; files over each server's `/file`, This Mac's too, which refuses all but attachments, recordings and a video `read_file` opened; uploads; asking an old server to restart; whether this machine is offline; the resync folds. `cargo run -p ui-wire --example wire-log` shows it on a scratch server.
 
@@ -109,7 +109,7 @@ Files: `lib/transport.ts` `lib/network.ts` `lib/resync.ts` `lib/keep.ts`
 
 ### kit-controls
 
-`crates/kit` (`button` `dialog` `alert` `field` `tabs` `keys` `tooltip` `copied` `escape`) · needs `theme` `icons` · [cases](port/kit.md) · 1,151 lines
+`crates/kit` (`button` `dialog` `alert` `field` `tabs` `keys` `tooltip` `copied` `escape`) · needs `theme` `icons` · [cases](port/kit.md) · 1,190 lines
 
 Button, dialog, alert, input, switch, tooltip, key caps, segmented control. **Done.** `./snap kit` draws them all, and `fixtures/buttons.json` holds every colour React's buttons compute to, in every palette.
 
@@ -124,7 +124,7 @@ Button, dialog, alert, input, switch, tooltip, key caps, segmented control. **Do
 - **Hands**: only what React gives `cursor-pointer` shows one. Tabs, segments and icon toggles don't.
 - `escape.ts`'s fallback and `focus.ts` are `base`'s, as `Part::key_last` and `Part::focus`. `keyFocus.ts` is Rune's own `hover_group`.
 
-Files: `components/ui/alert-dialog.tsx` `components/ui/alert.tsx` `components/ui/button.tsx` `components/ui/dialog.tsx` `components/ui/input.tsx` `components/ui/kbd.tsx` `components/ui/spinner.tsx` `components/ui/switch.tsx` `components/ui/tooltip.tsx` `components/IconToggle.tsx` `components/Segmented.tsx` `components/TruncatedText.tsx` `components/ShortcutKeys.tsx` `components/TabButton.tsx` `hooks/useCopied.ts` `hooks/useClock.ts` `lib/escape.ts` `lib/focus.ts` `lib/keyFocus.ts`
+Files: `components/ui/alert-dialog.tsx` `components/ui/alert.tsx` `components/ui/button.tsx` `components/ui/dialog.tsx` `components/ui/input.tsx` `components/ui/kbd.tsx` `components/ui/spinner.tsx` `components/ui/switch.tsx` `components/ui/tooltip.tsx` `components/IconToggle.tsx` `components/Segmented.tsx` `components/TruncatedText.tsx` `components/ShortcutKeys.tsx` `components/TabButton.tsx` `hooks/useCopied.ts` `hooks/useClock.ts` `lib/escape.ts` `lib/focus.ts` `lib/keyFocus.ts` `lib/selectAll.ts`
 
 ### kit-lists
 
@@ -167,7 +167,7 @@ Files: `components/BotFace.css` `components/BotFace.tsx` `components/BotAvatar.t
 
 ### turns
 
-`crates/turns` · needs nothing · [cases](port/transcript.md) · 2,038 lines
+`crates/turns` · needs nothing · [cases](port/transcript.md) · 2,063 lines
 
 The transcript's model, no drawing: turns, folds, joins, what draws a row, queued rows, relays, tool names. **Done.** Ask `app.transcript(id)` for a session's, worked out once for everyone: `turns`, `asks`, `runs()`, `result(call)`, `edits(call)`. Key a memoised row on `item_stamp`. Its media, for the More tab and folds, is `turns::media`; its task list `turns::todos`, drawn by `kit::todo_list`.
 
@@ -185,7 +185,7 @@ Files: `lib/filePath.ts` `lib/highlight.ts` `lib/markdown.ts` `lib/markdownPlugi
 
 ### markdown
 
-`crates/markdown` · needs `text` `code` `pictures` · [cases](port/markdown.md) · 885 lines
+`crates/markdown` · needs `text` `code` `pictures` · [cases](port/markdown.md) · 889 lines
 
 Replies and documents. **Done.** `Markdown::new(key, source)` with `.streaming`, `.paths`, `.session` and `.width`, then `.render(app)`; `markdown_doc` for a document, `file_link` for a path in a row, `link_dialog` for the overlay. It keeps its own drawing: a `memo` round it hides its folds, copies and pictures. `reply` is for a caller with no app: nothing in it folds, copies or opens.
 
@@ -236,7 +236,7 @@ Files: `hooks/useReachableSessions.ts` `lib/projectGroups.ts` `lib/groups.ts` `l
 
 ### store-chats
 
-`crates/store` (`chat` `load` `send` `lost` `picks` `seen` `events` `older` `keep` `cloud`), `crates/base` (`chats` `hover`) · needs `wire` · [cases](port/store.md) · 5,506 lines
+`crates/store` (`chat` `load` `send` `lost` `picks` `seen` `events` `older` `keep` `cloud`), `crates/base` (`chats` `hover`) · needs `wire` · [cases](port/store.md) · 5,742 lines
 
 Transcripts: load, page, stream, evict, send, queue, fork, reconnect and read marks. **Done** for the server on this machine.
 
@@ -250,11 +250,11 @@ Transcripts: load, page, stream, evict, send, queue, fork, reconnect and read ma
 - Also here: `lib/resync.ts`, and what a send needs of `lib/sendLine.ts`, `lib/keep.ts` and `lib/attention.ts`.
 - Left, for `new-task`: the repo check before a clone, its failure's notice, and the id a new task's browser was opened under.
 
-Files: `hooks/useSessions.ts` `hooks/useStreamingBlock.ts` `hooks/useChatSession.ts` `hooks/useHoverPrefetch.ts` `hooks/useOlderWrites.ts` `lib/earlyEvents.ts` `lib/provisional.ts` `lib/lostSends.ts` `lib/olderPages.ts` `lib/keptTranscripts.ts` `lib/cloudTranscripts.ts`
+Files: `hooks/useSessions.ts` `hooks/useStreamingBlock.ts` `hooks/useChatSession.ts` `hooks/useHoverPrefetch.ts` `hooks/useOlderWrites.ts` `lib/earlyEvents.ts` `lib/provisional.ts` `lib/lostSends.ts` `lib/olderPages.ts` `lib/keptTranscripts.ts` `lib/cloudTranscripts.ts` `hooks/useReadAgain.ts` `lib/notSent.ts` `lib/worktreeClaims.ts`
 
 ### machines
 
-`crates/machines` · needs `wire` · [cases](port/wire.md) · 975 lines
+`crates/machines` · needs `wire` · [cases](port/wire.md) · 1,002 lines
 
 More than one server at once: remote over SSH, token, relay; offline copies; what waits for a server that is down. The connections are the core's own `servers.rs`, built without `desktop` (#2525). `Net` runs them and plugs into the wire (`Wire::reach`), so every call and event still goes through that one door, and it answers the app commands about servers. What the app keeps about them is one `Machines`, on the app as `app.machines`; in `Part::event`, `app.machines.from()` is the server that sent it. `crates/base/src/machines.rs` merges the servers' lists.
 
@@ -270,7 +270,7 @@ Files: `lib/servers.ts` `lib/serverCache.ts` `lib/heldAnswers.ts` `lib/heldFlags
 
 ### editor
 
-`crates/editor` · needs `text` `icons` `kit-controls` · [cases](port/composer.md) · 1,207 lines
+`crates/editor` · needs `text` `icons` `kit-controls` · [cases](port/composer.md) · 1,301 lines
 
 The rich text field: chips, paste, undo, IME, history. React fights `contenteditable`; Rune has `TextEdit` with inline boxes. The composer and the reply box sit on it. An issue's comment box does not: React's is a plain `<textarea>`.
 
@@ -294,7 +294,7 @@ Files: `components/chat/ImageGallery.tsx` `components/chat/ImageRow.tsx` `compon
 
 ### prs
 
-`crates/prs` · needs `wire` `store-index` `store-chats` · [cases](port/pulls.md) · 2,082 lines
+`crates/prs` · needs `wire` `store-index` `store-chats` · [cases](port/pulls.md) · 2,130 lines
 
 Pull request data: marks, status, checks, readiness, polling, and the merge button with its counts. Six screens draw it. **Done.** The part is `ui_prs::PrData`, asked through functions in `ui_prs`: `watch` says which checkouts are on screen, `watch_as` the same for one of several screens, `pr_for` answers a row's mark, `show_prs` and `prs` run a panel, `merge_button` and `merge_control` draw the two buttons. `draw` only reads; every ask goes out from a handler. `sidebar` says the repos of the tasks it lists; the pull requests page's own join once `pulls` asks `ui_prs`.
 
@@ -302,7 +302,7 @@ Files: `components/changes/Counts.tsx` `hooks/usePrDetail.ts` `hooks/usePrMarks.
 
 ### issue-data
 
-`crates/issues` · needs `wire` · [cases](port/issues.md) · 2,858 lines
+`crates/issues` · needs `wire` · [cases](port/issues.md) · 2,881 lines
 
 Issue data: trackers, tags, search, states, colours. Five screens draw it. **Done.** `ui_issues::data(app)` is what a view reads; the functions beside it change it from a handler and ask the server. Say what is on screen with `show_page`, `show_task_issues` and `search`, again whenever that moves, and the reads follow. `status_menu`, `priority_menu`, `label_chip` and `state_icon` draw. Tag offsets are bytes, not UTF-16.
 
@@ -312,7 +312,7 @@ Files: `components/IssueLabelChip.tsx` `components/IssueMenus.tsx` `components/I
 
 ### settings-rows
 
-`crates/settings-rows` · needs `kit-controls` · [cases](port/settings.md) · 641 lines
+`crates/settings-rows` · needs `kit-controls` · [cases](port/settings.md) · 643 lines
 
 The rows, cards and confirms every Settings tab is made of, the tab list, the org badge, copy prompts. **Done.** A tab puts a control beside the page's title with `header_action` (`header_lead` ahead of it), and `settings` draws the tab inside `with_heading` to collect it. A list that drags is `RowReorder`; move its `Writing` into the write's reply. One stand-in to swap out: `slide.rs` for `kit-lists`' drag to reorder. See it with `./snap settings-rows`.
 
@@ -320,7 +320,7 @@ Files: `components/settings/SettingRow.tsx` `components/settings/SettingsCard.ts
 
 ### signin
 
-`crates/signin` · needs `kit-controls` `wire` `term` · [cases](port/accounts.md) · 721 lines
+`crates/signin` · needs `kit-controls` `wire` `term` · [cases](port/accounts.md) · 761 lines
 
 Signing an agent in: the dialog, the method picker, the account list behind it. Five screens open it. **Done.** A screen calls `dialog::open` from a handler and `dialog::float` while drawing. It runs on whichever machine it is opened for, through `Machines`, whose default is the app's own list; a test puts its own there. `ServerUpdateLine.tsx`'s lines are here too (`failure`), since a part can't draw another's.
 
@@ -340,7 +340,7 @@ Files: `components/chat/VaultUnlock.tsx` `lib/serverSecrets.ts` `lib/serverVault
 
 ### cloud
 
-`crates/cloud` · needs `wire` · [cases](port/sandboxes.md) · 1,829 lines
+`crates/cloud` · needs `wire` · [cases](port/sandboxes.md) · 1,837 lines
 
 Which machine a task runs on: Dray Cloud, Boat and the other providers. Data only. **Done**, as `app.cloud`: a view reads it, a handler asks it, `app.wait(…)` hands back what a call answers.
 
@@ -360,7 +360,7 @@ Files: `components/OpenInButton.tsx` `hooks/useOpenApps.ts` `lib/openWith.ts`
 
 ### term
 
-`crates/term` · needs `theme` · [cases](port/terminal.md) · 128 lines
+`crates/term` · needs `theme` · [cases](port/terminal.md) · 164 lines
 
 The terminal itself, as xterm.js draws and types it. **Done.** `Engine` is one terminal: `write` its output, `fit` and `view` it, give it `key`s, and hear what is typed and which links are pressed through `Said`. `app/src/emulator.rs` hands it to `terminal`, whose pane holds it. Emulation is OpenCode's `terminal` crate (libghostty-vt); see *Libraries* for its build. Left: questions in a replayed scrollback are answered into the live shell, as React's are, and Ghostty answers more of them (mark the first write after `reset` a replay and drop its replies); it answers `CSI ? u` though keys are never sent the kitty way; a theme report (mode 2031) waits for the next output; `parts/terminal`'s own `ansi`, `selection` and `cursor` colours are unused, `theme.rs` holding them; Ghostty's notice, and what it links in; not tried on a Mac, Windows or a real input method. `App.listener` is the window's one modifiers hook: extend `hearing()`, never add a second.
 
@@ -414,7 +414,7 @@ Files: `components/layout/AppShell.tsx` `components/layout/WindowControls.tsx` `
 
 ### sidebar-list
 
-`parts/sidebar` (`list` `row` `menu`) · needs `store-index` `faces` `prs` · [cases](port/sidebar.md) · 3,815 lines
+`parts/sidebar` (`list` `row` `menu`) · needs `store-index` `faces` `prs` · [cases](port/sidebar.md) · 3,817 lines
 
 The task list: rows, stages, rails, menus, search, settled, drafts, jump badges. **Done.**
 
@@ -436,7 +436,7 @@ Files: `lib/swipe.ts`
 
 ### transcript
 
-`parts/transcript` (`lib`) · needs `turns` `markdown` · [cases](port/transcript.md) · 1,256 lines
+`parts/transcript` (`lib`) · needs `turns` `markdown` · [cases](port/transcript.md) · 1,406 lines
 
 The scroller: following the end, jump to it, spots kept per chat, older pages, the skeleton. **Done**, but for what waits on other jobs:
 
@@ -444,11 +444,11 @@ The scroller: following the end, jump to it, spots kept per chat, older pages, t
 
 `jump` goes to the message a quote answers and lights it, reading back to one above what is held. "Waiting on you" is drawn over a task's open cards.
 
-Files: `components/Chat.tsx` `components/chat/TranscriptSkeleton.tsx`
+Files: `components/Chat.tsx` `components/chat/TranscriptSkeleton.tsx` `components/chat/KeepSelection.tsx` `lib/keepSelection.ts`
 
 ### turn-rows
 
-`parts/transcript` (`rows` `live` `note` `said`) · needs `turns` `markdown` `code` · [cases](port/transcript.md) · 2,050 lines
+`parts/transcript` (`rows` `live` `note` `said`) · needs `turns` `markdown` `code` · [cases](port/transcript.md) · 2,053 lines
 
 One turn: prompt, reply, thinking, the live window with its 300ms slide, footers, queued prompts, the indicators. **Done.** Secret lines draw their own (`secrets`). `body.rs` colours what a prompt names and says what each opens; a bot's tag is pressed in a bot's own chat alone.
 
@@ -476,7 +476,7 @@ Files: `components/chat/PermissionRequest.tsx` `components/chat/QuestionRequest.
 
 ### composer
 
-`parts/composer` · needs `editor` `store-chats` · [cases](port/composer.md) · 2,283 lines
+`parts/composer` · needs `editor` `store-chats` · [cases](port/composer.md) · 2,288 lines
 
 The composer: the box, its toolbar, send, stop, drafts, the context ring. **Done**: `./snap composer`. A prompt goes through `app.chats(|s| s.send(Prompt { … }))`, the one way to send. The store hands a failed or taken-back one over in `Action::GiveBack`, and says it went in `Action::PromptSent`; a new task's carry the `prompt.id` that `Action::Sending` named, in place of the old `SendEnded`. What a send needs of another machine first comes as `Action::Errand` (`errands.rs`): one made, one that reaches the repo, one woken, its files.
 
@@ -498,7 +498,7 @@ Files: `components/composer/AttachmentTray.tsx` `hooks/useAttachments.ts` `hooks
 
 ### pickers
 
-`parts/pickers` · needs `kit-lists` · [cases](port/pickers.md) · 2,422 lines
+`parts/pickers` · needs `kit-lists` · [cases](port/pickers.md) · 2,425 lines
 
 Model, effort, fast, agent and stance, and the agents' own updates. **Done**: `./snap pickers`, 16 scenes.
 
@@ -524,7 +524,7 @@ Files: `components/composer/BotMentionMenu.tsx` `components/composer/FileMention
 
 ### new-task
 
-`parts/new-task` · needs `composer` `pickers` · [cases](port/new-task.md) · 1,253 lines
+`parts/new-task` · needs `composer` `pickers` · [cases](port/new-task.md) · 1,265 lines
 
 The page a task starts on, its project, branch, worktree and machine pickers, prewarming. **Done**: `./snap new-task`. Other parts read `ui_base::Start` and speak to it through `Action`. Machines and sandboxes come from `app.cloud`, the agent's picks from the store's `controls`. It draws the machine picker for the Pulls and Issues start boxes too, `Place::StartMachine`. Left: asking a machine whether it can clone the repo as the menu opens, rather than once it is up; removing the picked project lands on the space's first, where React takes the last selected; warming a worktree asks no server version, which matters with `machines`; any `Typed` with new text warms, where React warms on what the reader typed alone, not a restored draft.
 
@@ -568,7 +568,7 @@ Files: `components/composer/AcpSignInNotice.tsx` `components/composer/AgentMissi
 
 ### tabs
 
-`parts/tabs` · needs `kit-controls` `icons` · [cases](port/tabs.md) · 1,972 lines
+`parts/tabs` · needs `kit-controls` `icons` · [cases](port/tabs.md) · 1,989 lines
 
 The titlebar row: a task's views, subagent and bot-task tabs, breadcrumbs, ⌘W. **Done**, bar what others bring:
 
@@ -599,7 +599,7 @@ Files: `components/chat/SecretRequest.tsx` `components/chat/SecretPicker.tsx` `c
 
 ### right-panel
 
-`parts/right-panel` · needs `kit-controls` `markdown` `pictures` · [cases](port/right-panel.md) · 1,285 lines
+`parts/right-panel` · needs `kit-controls` `markdown` `pictures` · [cases](port/right-panel.md) · 1,298 lines
 
 The panel's frame and tabs, the plan, attachments, More. **Done**, bar what waits on others. A tab's owner answers `Part::panel_tab`, which says whether it shows, its count and whether it can refresh, and draws at `Place::Panel(tab, session)`; the reader's Refresh reaches it as `Action::RefreshPanel`. A section of More draws at `Place::More(section, session)`. `Place::PanelToggle` is the titlebar's far end: Open in over the Files view, then the toggle or the pull request that stands in for it. Left to the shell: the sheet, its width and drag handle.
 
@@ -619,7 +619,7 @@ Files: `components/SubagentPanel.tsx` `components/SubagentView.tsx`
 
 ### changes
 
-`parts/changes` · needs `code` `prs` · [cases](port/changes.md) · 1,760 lines
+`parts/changes` · needs `code` `prs` · [cases](port/changes.md) · 1,779 lines
 
 The Diff view and the panel's changes. **Done**. Its diffs are `ui_code::diff_view`: `.pane(split)` in the view, `.bare()` in the panel, whose list frames its own rows. A bot row's Diff tab is the view keyed `pick:<tab>:<session>`, led by `Place::PickHead`. React hides these screens and here one that is left is gone, so each remembers its scroll. The panel reads only while `nav.panel` is Changes, and the store finds the turns above the held ones (`watch_writes`, `older_writes`).
 
@@ -629,7 +629,7 @@ Files: `components/ChangesPanel.tsx` `components/changes/ChangesView.tsx` `compo
 
 ### files
 
-`parts/files` · needs `code` `open-with` · [cases](port/files.md) · 1,561 lines
+`parts/files` · needs `code` `open-with` · [cases](port/files.md) · 1,565 lines
 
 The Files view. **Works**: list, filter, tree, resize, code, pictures, video, folders, rendered markdown, saved tabs, live re-reads. The viewer is `virtual_rows` over `ui_code::FileColours`, the diffs' own colours, not `rune-kit-core`'s `CodeView`, which leaves windowing a long file to its caller. `App::files_shown` is the files on the main sheet, a bot row's lit pick too. The open files are `store.files`: read them there, change them with `Action::File` and `Action::OpenFile`. Left to others: editing (`docs`, at `Place::FileDoc`), the tab row (`tabs`), a file in a split (`splits`), file icons (`icons`).
 
@@ -643,7 +643,7 @@ Files: `components/files/FilesView.tsx` `components/files/FileTree.tsx` `compone
 
 ### docs
 
-`parts/docs` · needs `markdown` `editor` · [cases](port/docs.md) · 1,071 lines
+`parts/docs` · needs `markdown` `editor` · [cases](port/docs.md) · 1,092 lines
 
 A task's documents, read and edited beside the chat, and markdown in the Files view. **Done**, over a stand-in for the rendered page (`markdown`, which brings the panel's links and the section-by-section mount).
 
@@ -663,7 +663,7 @@ Files: `components/TerminalPane.tsx` `lib/terminal.ts`
 
 ### browser
 
-`parts/browser` · needs `pages` · [cases](port/browser.md) · 3,432 lines
+`parts/browser` · needs `pages` · [cases](port/browser.md) · 3,442 lines
 
 The browser's own chrome: tabs, address bar, start page, device bar, Settings' tab, and what a page asks of the reader. **Done**, on the engine of `pages`. A build with no engine has no browser: `chromium_status` stays unanswered, so `ui_base::Engine::here` is false, ⌘T, both + menus and Settings' tab leave it out, and a link goes to the system browser.
 
@@ -703,7 +703,7 @@ Files: none
 
 ### pulls
 
-`parts/pulls` · needs `prs` `markdown` · [cases](port/pulls.md) · 1,442 lines
+`parts/pulls` · needs `prs` `markdown` · [cases](port/pulls.md) · 1,447 lines
 
 The pull requests page. **Done**, over stand-ins:
 
@@ -720,7 +720,7 @@ Files: `components/PullsView.tsx` `components/PullDetail.tsx` `hooks/usePrSearch
 
 ### pr-panel
 
-`parts/pr-panel` · needs `prs` `markdown` `open-with` · [cases](port/pulls.md) · 1,189 lines
+`parts/pr-panel` · needs `prs` `markdown` `open-with` · [cases](port/pulls.md) · 1,192 lines
 
 A task's pull request in the panel: checks, reviews, merge. **Done.** It fills `Place::Panel(PanelTab::Pull, …)` and `Place::PullBody`, answers `panel_tab`, takes `Action::RefreshPanel`, and keeps the selected task's branch read whether or not its tab is open.
 
@@ -748,7 +748,7 @@ Files: `components/IssuePanel.tsx` `components/IssueAsset.tsx` `components/track
 
 ### settings
 
-`parts/settings` · needs `settings-rows` · [cases](port/settings.md) · 2,099 lines
+`parts/settings` · needs `settings-rows` · [cases](port/settings.md) · 2,081 lines
 
 The Settings page's frame, and Appearance, Composer and About.
 
@@ -774,7 +774,7 @@ Files: `lib/botMove.ts` `components/NewBotDialog.tsx`
 
 ### updates
 
-`parts/updates` `crates/updates` · needs `kit-controls` `markdown` `cloud` `faces` `pictures` · [cases](port/updates.md) · 1,483 lines
+`parts/updates` `crates/updates` · needs `kit-controls` `markdown` `cloud` `faces` `pictures` · [cases](port/updates.md) · 1,484 lines
 
 The app's and servers' updates, What's New, the star card, the quit dialog. `crates/updates` holds what other screens read or drive: the updater's state and channel, the changelog, servers behind on theirs. The part draws, and takes `Action::Quit`, `CheckForUpdates`, `CheckUpdates`, `InstallUpdate` and `Merged`. `desktop` does the quitting: the dialog answers it with `confirm_quit` or `dismiss_quit`.
 
@@ -786,7 +786,7 @@ Files: `components/UpdateRow.tsx` `components/ServerUpdateDialog.tsx` `component
 
 ### dictation
 
-`parts/dictation` · needs `composer` · [cases](port/dictation.md) · 1,069 lines
+`parts/dictation` · needs `composer` · [cases](port/dictation.md) · 1,074 lines
 
 The microphone button, its beam, dictating into the composer. The engine is Rust in `src-tauri`, app-only.
 
@@ -798,11 +798,11 @@ Files: `components/composer/DictateControl.tsx` `components/browser/AgentBeam.ts
 
 ### sign-in
 
-`parts/sign-in` · needs `kit-controls` `wire` · [cases](port/onboarding.md) · 727 lines
+`parts/sign-in` · needs `kit-controls` `wire` · [cases](port/onboarding.md) · 750 lines
 
 The account gate and its nudge. **Done.** It takes the window through `Part::cover`, over the app or instead of it; onboarding, drawn above it, does the same and sends `Action::Uncovered` when it ends. Ask for the gate with `Action::SignIn`, say a sign-out is the reader's own with `Action::SignedOut`; it hears of a task's merged PR through `Part::pulls_read`. A debug build has no gate unless `VITE_DRAY_SIGN_IN=1`. Left to onboarding: the mute button (`Place::MuteButton`).
 
-Files: `components/AccountGate.tsx` `components/SignInGate.tsx` `lib/signInGate.ts` `lib/signInNudge.ts`
+Files: `components/AccountGate.tsx` `components/SignInGate.tsx` `lib/signInGate.ts` `lib/signInNudge.ts` `lib/gateKeys.ts`
 
 ### holiday
 
@@ -870,7 +870,7 @@ Files: `components/composer/HandoffRow.tsx` `components/composer/handoffIcons.ts
 
 ### bot-chat
 
-`parts/bot-chat`, `crates/talk` · needs `transcript` `turn-rows` `faces` · [cases](port/bot-chat.md) · 1,881 lines
+`parts/bot-chat`, `crates/talk` · needs `transcript` `turn-rows` `faces` · [cases](port/bot-chat.md) · 1,887 lines
 
 A bot's chat, as a messenger: bubbles over every session the chat has been held in, reactions, replies, the lines naming who was messaged, what the bot learned, and its welcome. **Done.** It takes `Place::View(View::Chat, …)` for a bot's session, and leaves one its server never answered for to the transcript's skeleton.
 
@@ -891,7 +891,7 @@ Files: `components/chat/BotTranscript.tsx` `components/chat/BotWelcome.tsx` `com
 
 ### bot-waiting
 
-`parts/bot-waiting` · needs `composer` `faces` · [cases](port/bot-chat.md) · 1,107 lines
+`parts/bot-waiting` · needs `composer` `faces` · [cases](port/bot-chat.md) · 1,109 lines
 
 "Waiting on you" above a bot's composer: questions, stalled tasks, subtasks. With it what each bot is told of its stalled tasks, and the notice that they wait. **Done**, for one server.
 
@@ -927,7 +927,7 @@ Files: `components/TasksPanel.tsx` `components/Crew.tsx`
 
 ### bot-panel
 
-`parts/bot-panel` · needs `settings-rows` · [cases](port/bots.md) · 1,152 lines
+`parts/bot-panel` · needs `settings-rows` · [cases](port/bots.md) · 1,164 lines
 
 A bot's routines, runs and library. **Done.** A Library doc is edited through `ui-docs`. Its sections draw at `Place::More(Library | Routines | Detail)`, its runs at `Place::BotRuns(session)`, each row being `Place::RunRow`. **right-panel** asks `panel_tab(More)` whether the bot has anything there, and draws `Detail` in place of every section while it answers. Left: a routine saved, closed and reopened before the save lands loses what was typed since; a change from the server between a keystroke and the next frame drops that keystroke (`follow` in `state.rs` trusts `touched`); `live`, `stop` and `stop_all` repeat `parts/runs/src/list.rs`, and `follow` in `lib.rs` the `open_link` of `bot-cards`.
 
@@ -945,17 +945,17 @@ Files: `components/settings/ShortcutsSettings.tsx` `components/settings/SpacesSe
 
 ### settings-extras
 
-`parts/settings-extras` · needs `settings-rows` `markdown` · [cases](port/settings.md) · 721 lines
+`parts/settings-extras` · needs `settings-rows` `markdown` · [cases](port/settings.md) · 801 lines
 
 Import, Changelog, Island, Labs and Breaks. Island, Labs and Breaks live inside `SettingsPage.tsx`. **Built.** Import lists every machine in `app.cloud`. The Shortcut row shows the island's saved key once `island_prefs` answers `island.key`.
 
 The Breaks tab draws from `ui_breaks`: `CARDS`, `tile`, `BreakSettings`, `INTERVALS`. Preview is `ui_breaks::set_due(app, true)`.
 
-Files: `components/settings/ChangelogSettings.tsx` `components/settings/ImportSettings.tsx` `lib/importSessions.ts` `lib/island.ts` `lib/islandCapture.ts`
+Files: `components/settings/ChangelogSettings.tsx` `components/settings/ImportSettings.tsx` `lib/importSessions.ts` `lib/island.ts` `lib/islandCapture.ts` `hooks/useIslandVoice.ts`
 
 ### dictation-settings
 
-`parts/dictation-settings` · needs `settings-rows` · [cases](port/dictation.md) · 554 lines
+`parts/dictation-settings` · needs `settings-rows` · [cases](port/dictation.md) · 556 lines
 
 Settings' Transcription tab: models, where they run, the microphone. **Done**, with `useTranscriptionSettings` from `hooks/useTranscription.ts` in `state.rs`.
 
@@ -991,7 +991,7 @@ Files: `components/settings/SecretDialog.tsx` `components/settings/SecretsSettin
 
 ### servers
 
-`parts/servers` · needs `settings-rows` `machines` · [cases](port/servers.md) · 1,602 lines
+`parts/servers` · needs `settings-rows` `machines` · [cases](port/servers.md) · 1,603 lines
 
 Settings' Servers tab: rows, menus, updates, remote access, the pairing code. **Done.** The tab puts its filter and Add server beside the title with `header_action`. It asks `add-server` for its dialogs with `Action::Server`, and draws that part's Tailscale controls and `assistants`' section as places.
 
@@ -1012,7 +1012,7 @@ Files: `components/settings/ServerSetupDialog.tsx` `components/settings/Tailscal
 
 ### tracker-settings
 
-`parts/tracker-settings` · needs `settings-rows` `issue-data` · [cases](port/issues.md) · 657 lines
+`parts/tracker-settings` · needs `settings-rows` `issue-data` · [cases](port/issues.md) · 658 lines
 
 Connecting Linear, GitHub, GitLab and plugins. **Done.** It answers `SettingsTab("integrations")` with its two lists only: `settings` draws that tab's other cards above them. The dialog goes up from `Action::ConnectTracker(id)`, on any page.
 
@@ -1040,7 +1040,7 @@ Files: `components/settings/CloudSettings.tsx`
 
 ### cloud-bots
 
-`parts/cloud-bots` · needs `settings-rows` `cloud` `signin` · [cases](port/sandboxes.md) · 781 lines
+`parts/cloud-bots` · needs `settings-rows` `cloud` `signin` · [cases](port/sandboxes.md) · 795 lines
 
 Settings' Dray Cloud tab: bots that live there. **Done**, on `app.cloud`. Nobody has tried a real checkout from here.
 

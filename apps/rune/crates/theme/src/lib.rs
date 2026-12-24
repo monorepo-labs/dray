@@ -414,7 +414,10 @@ mod tests {
                 assert_eq!(on("background"), Some(brand), "{palette:?} dark={dark}");
                 assert_eq!(on("color"), ink, "{palette:?} dark={dark}");
                 assert_eq!(on("--accent-command"), ink, "{palette:?} dark={dark}");
-                assert_eq!(on("--accent-issue"), Some(t.c.accent_issue));
+                // The palette's own are picked for its bubble, not for this fill.
+                assert_eq!(on("--accent-mention"), Some(css::oklch(0.38, 0.16, 255.0, 1.0)));
+                assert_eq!(on("--accent-issue"), Some(css::oklch(0.4, 0.18, 330.0, 1.0)));
+                assert_eq!(on("--accent-session"), Some(css::oklch(0.4, 0.13, 150.0, 1.0)));
             }
         }
     }

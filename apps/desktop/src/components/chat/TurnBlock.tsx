@@ -99,9 +99,10 @@ export default memo(function TurnBlock({
   // worked on is live.
   let segments = collapsible || running ? segmentWork(turn, running ? resultByCallId : undefined) : [];
   // Too short to fold, a turn watched live keeps the rows it ran in: drawn flat
-  // they would all mount again, shutting whatever the reader had opened.
+  // they would all mount again, shutting whatever the reader had opened. One
+  // stopped with nothing drawn has none, and an empty stack still takes a gap.
   const [ranHere] = useState(running);
-  const settled = ranHere && !running && !collapsible && !turn.work.some((i) => !isToolGroup(i) && isQueuedPrompt(i));
+  const settled = ranHere && !running && turn.rows > 0 && !collapsible && !turn.work.some((i) => !isToolGroup(i) && isQueuedPrompt(i));
   if (settled) segments = segmentWork(turn);
   // The last message lives in the last segment, so opening that segment is what
   // puts it on screen twice if `finalText` keeps rendering.
@@ -543,8 +544,10 @@ function LiveWork({
       )}
       {/* Clipped only while a window is up: a row's own overflow — a table's
           copy menu hangs below its box — must reach past the edge otherwise.
-          The fade is the design: the oldest row shown is the next to leave. */}
+          The fade is the design: the oldest row shown is the next to leave.
+          Hidden while empty, or it takes a gap the finished turn has not got. */}
       <div
+        hidden={rows.length === 0}
         className={cn(
           view.eases && "transition-[height] duration-300 ease-out",
           windowed && "overflow-hidden [mask-image:linear-gradient(to_bottom,transparent,black_3rem)]",

@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { Input, inputClassName } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import { nextRunLabel, scheduleLabel } from "@/lib/routines";
+import { nextRunLabel, routineChanged, scheduleLabel } from "@/lib/routines";
 import { cn } from "@/lib/utils";
 import type { Routine } from "@/types/events";
 
@@ -129,10 +129,13 @@ export function RoutineDetails({
   now,
   onSave,
   onBack,
+  onDiscard,
   error,
 }: Pick<RoutineActions, "now" | "onSave" | "error"> & {
   routine: Routine;
   onBack: () => void;
+  /// The edits were dropped, and a failed save's reason goes with them.
+  onDiscard: () => void;
 }) {
   const [name, setName] = useState<string | null>(null);
   const [prompt, setPrompt] = useState<string | null>(null);
@@ -141,7 +144,7 @@ export function RoutineDetails({
   const promptId = useId();
   const shownName = name ?? routine.name;
   const shownPrompt = prompt ?? routine.prompt;
-  const changed = shownName.trim() !== routine.name || shownPrompt.trim() !== routine.prompt;
+  const changed = routineChanged(routine, shownName, shownPrompt);
   const valid = shownName.trim() !== "" && shownPrompt.trim() !== "";
 
   const save = async () => {
@@ -213,6 +216,7 @@ export function RoutineDetails({
               onClick={() => {
                 setName(null);
                 setPrompt(null);
+                onDiscard();
               }}
             >
               Discard
