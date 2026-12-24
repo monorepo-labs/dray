@@ -196,6 +196,8 @@ pub struct Button {
     disabled: bool,
     autofocus: bool,
     open: Option<bool>,
+    shadow: Option<&'static [rune::Shadow]>,
+    wraps: bool,
 }
 
 impl Button {
@@ -223,6 +225,8 @@ impl Button {
             autofocus: false,
             disabled: false,
             open: None,
+            shadow: None,
+            wraps: false,
         }
     }
 
@@ -366,6 +370,19 @@ impl Button {
         self
     }
 
+    /// Where a caller writes `shadow-*` over the variant's own.
+    pub fn shadow(mut self, shadow: &'static [rune::Shadow]) -> Self {
+        self.shadow = Some(shadow);
+        self
+    }
+
+    /// `h-auto min-h-* py-1 whitespace-normal`: taller where its label needs more
+    /// than one line, and never wider than the room it is in.
+    pub fn wraps(mut self) -> Self {
+        self.wraps = true;
+        self
+    }
+
     /// Draws it. Chain `.on_press(…)` on what this answers.
     pub fn build(self, look: &Look) -> El {
         let m = self.size.metrics();
@@ -375,13 +392,17 @@ impl Button {
         let mut e = row()
             .key(self.key)
             .role("button")
-            .h(m.height)
             .center()
             .gap(m.gap)
             .radius(m.radius)
             .border(BORDER, paint.border)
             .focus_border(paint.focus_border)
             .hover_group_pointer();
+        e = if self.wraps {
+            e.min_h(m.height).py(BORDER + 4.0).max_w_full().shrink()
+        } else {
+            e.h(m.height)
+        };
         e = if self.size.square() {
             e.w(m.height)
         } else {
@@ -399,9 +420,11 @@ impl Button {
         } else {
             e.fill(paint.fill).hover_fill(paint.hover)
         };
-        if let Some(shadow) = paint.shadow {
-            e = shadows(e, look.shadow(shadow));
-        }
+        e = match (self.shadow, paint.shadow) {
+            (Some(own), _) => shadows(e, own.iter().copied()),
+            (None, Some(name)) => shadows(e, look.shadow(name)),
+            (None, None) => e,
+        };
         e = match paint.ring {
             Some(ring) => e.focus_ring(3.0, 0.0, ring),
             None => e.no_focus_ring(),
@@ -437,7 +460,14 @@ impl Button {
                 line_height: m.line,
                 ..type_::medium(type_::UI)
             });
-            e = e.child(tint(text(label).font(style)));
+            let word = tint(text(label).font(style));
+            e = e.child(if self.wraps {
+                // `leading-[1.5]`, which one line hides.
+                let line_height = style.size * 1.5;
+                word.font(TextStyle { line_height, ..style }).wrap_anywhere().shrink()
+            } else {
+                word
+            });
         }
         e = e.children(self.end.map(|(i, opacity)| stain(icon(i, glyph)).opacity(opacity)));
         e = e.children(self.trailing);

@@ -8,16 +8,14 @@ const TEXT: TextStyle = TextStyle {
     ..TextStyle::new(14.0, 400.0)
 };
 
-/// `alert.tsx`'s frame alone, 10 by 8 inside, for a caller that lays out its own
-/// title, buttons and ink (`--popover-foreground`).
+/// `alert.tsx`'s frame: a popover's surface, since it floats over a page
+/// rather than sitting in one. The caller lays out what is inside,
+/// whose own ink is `--popover-foreground`.
 pub fn alert(look: &Look, e: El) -> El {
     popover_surface(look, e)
         .role("alert")
-        .px(10.0)
-        .py(8.0)
         .radius(radius::LG)
         .border(1.0, look.c.border)
-        .border_layout()
 }
 
 /// `alert.tsx`: a boxed note, as wide as it is let be.
@@ -83,6 +81,6 @@ impl Alert {
             .items_start()
             .children(self.icon.map(|i| icon(i, 16.0).color(ink).mt(2.0)))
             .child(words);
-        alert(look, body)
+        alert(look, body).px(10.0).py(8.0).border_layout()
     }
 }

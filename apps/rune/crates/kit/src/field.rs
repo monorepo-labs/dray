@@ -211,7 +211,11 @@ pub fn switch(look: &Look, key: &str, name: &str, on: bool) -> El {
         .size(14.0, 14.0)
         .radius(7.0)
         .fill(c.background)
-        .offset(if on { 12.0 } else { 0.0 }, 0.0);
+        .offset(if on { 12.0 } else { 0.0 }, 0.0)
+        // `transition-transform`, and it slides on a page that holds
+        // its own changes still.
+        .animated_changes()
+        .offset_motion(TRANSITION);
     let track = el()
         .key(key)
         .role("switch")

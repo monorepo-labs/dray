@@ -15,6 +15,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import DemoThemeBar from "@/demo/ThemeBar";
 import { SecretPartiesContext, type SecretParties } from "@/hooks/useSecretParties";
 import { noteSession } from "@/lib/transport";
+import { tooManyTries } from "@/lib/vaultWait";
 import type { AgentEvent, ServerInfo, VaultStatus } from "@/types/events";
 import "../App.css";
 
@@ -61,6 +62,19 @@ const VAULT: Record<string, VaultStatus> = {
   "boat-dray": { keeper: "passphrase", state: "no_passphrase" },
 };
 const PASSPHRASE: Record<string, string> = { remotebox: "correct horse" };
+/// The server's own limit: five wrong tries, then a wait that doubles.
+const WRONG: Record<string, { count: number; until: number }> = {};
+const tryPassphrase = (server: string, passphrase: string) => {
+  const tries = (WRONG[server] ??= { count: 0, until: 0 });
+  const left = tries.until - Date.now();
+  if (left > 0) throw tooManyTries(left);
+  if (passphrase === PASSPHRASE[server]) return void delete WRONG[server];
+  if (++tries.count < 5) throw "wrong passphrase";
+  const wait = Math.min(60_000 * 2 ** (tries.count - 5), 3_600_000);
+  tries.until = Date.now() + wait;
+  tell(server, "vault_changed", { ...VAULT[server], retryAfterMs: wait });
+  throw tooManyTries(wait);
+};
 
 /// An event from `server`, as the app's transport receives one.
 const tell = (server: string, event: string, payload: unknown) =>
@@ -99,8 +113,8 @@ mockIPC(
         if (vault.state === "no_passphrase") {
           if (passphrase.length < 8) throw "use at least 8 characters";
           PASSPHRASE[server] = passphrase;
-        } else if (passphrase !== PASSPHRASE[server]) {
-          throw "wrong passphrase";
+        } else {
+          tryPassphrase(server, passphrase);
         }
         return moveVault(server, { state: "open" });
       }
@@ -109,13 +123,14 @@ mockIPC(
         return moveVault(server, { state: "locked" });
       case "change_vault_passphrase":
         await wait();
-        if (a.old !== PASSPHRASE[server]) throw "wrong passphrase";
+        tryPassphrase(server, String(a.old));
         PASSPHRASE[server] = String(a.new);
         return moveVault(server, { state: "open" });
       case "reset_vault":
         await wait();
         SAVED[server] = [];
         delete PASSPHRASE[server];
+        delete WRONG[server];
         changed(server);
         return moveVault(server, { state: VAULT[server].keeper === "passphrase" ? "no_passphrase" : "open" });
       case "save_secret": {
@@ -143,13 +158,19 @@ mockIPC(
         SAVED[server] = SAVED[server].map((s) => (s.name === a.name ? { ...s, always: !!a.on } : s));
         changed(server);
         return null;
+      case "answer_secret_requests":
+        await wait();
+        if (VAULT[server].state === "locked" && a.passphrase) {
+          tryPassphrase(server, String(a.passphrase));
+          moveVault(server, { state: "open" });
+        }
+        return null;
       case "secret_delivery_key":
         return "demo-public-key";
       case "seal_secret_for":
         await wait();
         return { ephemeral: "demo-ephemeral", sealed: "demo-sealed" };
       case "answer_secret_request":
-      case "answer_secret_requests":
         await wait();
         return null;
       default:
@@ -302,6 +323,18 @@ function Demo() {
 
           <Section title="Unlock vault" note="An agent asked while the machine's vault was locked after a restart. The passphrase here is correct horse; anything else is refused.">
             <VaultUnlockCard sessionId={LOCKED_TASK} names={["GITHUB_TOKEN"]} autoFocus={false} />
+          </Section>
+
+          <Section title="Saved behind a locked vault" note="The passphrase is correct horse. Five wrong ones start a wait, the button off and the line counting down.">
+            <SecretRequest
+              sessionId={LOCKED_TASK}
+              {...base}
+              name="DATABASE_URL"
+              reason="Run the migration"
+              savedNames={["DATABASE_URL"]}
+              closest="DATABASE_URL"
+              autoFocus={false}
+            />
           </Section>
 
           <Section title="Use from another machine" note="CLOUDFLARE_API_TOKEN is saved on remotebox, not here: one tap sends it here sealed, kept in memory alone.">

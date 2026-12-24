@@ -21,7 +21,7 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
         poll: Some(|app, clock, tx| {
             // What faces and orbs move on. It changes no state, so no view is rebuilt.
             ui_faces::tick(clock, tx);
-            app.tick(tx) | app.poll(clock, tx)
+            app.frame(clock, tx) | app.poll(clock, tx)
         }),
         ..AppSpec::new("Dray", (1200.0, 800.0), init, view)
     }
@@ -30,7 +30,8 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
 /// An app whose text is drawn as the page's is: `-webkit-font-smoothing: antialiased`,
 /// which means something on a Mac alone. Elsewhere Rune already draws as Chromium does.
 pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
-    let host = hearing(Host::new(spec));
+    // Recording a digit row listens for modifiers held on their own.
+    let host = hearing(Host::new(spec)).modifier_keys();
     if cfg!(target_os = "macos") {
         host.font_smoothing(FontSmoothing::Off)
     } else {
@@ -43,6 +44,7 @@ pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
 pub fn offscreen(app: App) -> rune::Runtime<App> {
     let mut window = rune::Runtime::new(app, view, (1200.0, 800.0), rune::Env::default());
     window.on_key = Some(|app, key, tx| app.key(key, tx));
+    window.poll = Some(|app, clock, tx| app.poll(clock, tx));
     window
 }
 
@@ -145,7 +147,8 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         reduced_motion: cx.system_reduced_motion(),
         software: draws_in_software(cx),
         scale: cx.env().scale,
-        focused: cx.window_focused(),
+        // As `App::window_focus` was last told: Rune's own says no until the first focus.
+        focused: app.window.get().focused,
     });
     ui_faces::reduce_motion(cx.is_reduced_motion());
     // A focused field that goes takes its focus with it, as in a browser. Rune
@@ -165,25 +168,27 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
     }
     cx.press_on_space_release();
     let cover = app.cover();
-    // Under a page nothing that floats can be seen or pressed, so it is not drawn.
+    let body = match app.stage {
+        Some(((w, h), draw)) => Some(el().key("stage").size(w, h).child(draw(app))),
+        None if cover == Some(Cover::Instead) => None,
+        None => {
+            let frame = page(app);
+            // The same shape covered or not: a new parent would mount the app
+            // afresh, and every list in it would lose its place.
+            let frame = el().key("app").w_full().h_full().child(frame);
+            Some(if cover.is_some() { frame.inert() } else { frame })
+        }
+    };
+    // After the body, so what a part floats from here lands over what the screen
+    // floats. Under a page none of it can be seen or pressed, so it is not drawn.
     let over = if cover.is_none() {
         app.draw_all(Place::Overlay)
     } else {
         Vec::new()
     };
     let (body, over) = match app.stage {
-        Some(((w, h), draw)) => (
-            Some(el().key("stage").size(w, h).child(draw(app)).children(over)),
-            Vec::new(),
-        ),
-        None if cover == Some(Cover::Instead) => (None, over),
-        None => {
-            let frame = page(app);
-            // The same shape covered or not: a new parent would mount the app
-            // afresh, and every list in it would lose its place.
-            let frame = el().key("app").w_full().h_full().child(frame);
-            (Some(if cover.is_some() { frame.inert() } else { frame }), over)
-        }
+        Some(_) => (body.map(|stage| stage.children(over)), Vec::new()),
+        None => (body, over),
     };
     let layer = app.take_layer();
     let chrome = app.chrome();
@@ -256,6 +261,30 @@ mod tests {
         rt.update(|app, _| app.nav.page = Page::Settings);
         rt.frame(0.0);
         assert_eq!(focused(&rt), None);
+    }
+
+    #[test]
+    fn tab_reaches_a_button_and_return_presses_it() {
+        let mut app = App::bare();
+        app.stage = Some(((200.0, 100.0), |_| {
+            let button = el().key("go").size(80.0, 30.0).role("button");
+            button.on_press(|app: &mut App| app.nav.page = Page::Settings)
+        }));
+        let mut rt = Runtime::new(app, view, (200.0, 100.0), Env::new(true, 1.0));
+        let press = |rt: &mut Runtime<App>, key| {
+            let mods = Default::default();
+            rt.key(rune::KeyEvent { key, mods });
+            rt.frame(0.0);
+        };
+        rt.frame(0.0);
+        press(&mut rt, rune::Key::Tab);
+        assert!(
+            rt.elements()
+                .into_iter()
+                .any(|e| e.focused && e.key.as_deref() == Some("go"))
+        );
+        press(&mut rt, rune::Key::Enter);
+        assert!(rt.state.nav.page == Page::Settings);
     }
 
     #[derive(Default)]

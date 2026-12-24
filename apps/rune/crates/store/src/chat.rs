@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use dray_core::events::{AgentEvent, AgentEventPayload as P, BlockType, DeltaEvent};
+use dray_core::events::{AgentEvent, AgentEventPayload as P, BlockRef, BlockType, DeltaEvent};
 use dray_core::store::{SessionPage, SessionSnapshot};
 
 /// Where a transcript's read stands.
@@ -18,7 +18,7 @@ pub enum Load {
 /// The one block being written now. A preview: the committed event replaces it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Streaming {
-    pub index: u32,
+    pub block: BlockRef,
     pub kind: BlockType,
     /// Prose, or for a tool call the prefix of its JSON arguments.
     pub text: String,
@@ -36,8 +36,9 @@ pub struct Chat {
     pub older_before: Option<u64>,
     pub loading_older: bool,
     pub streaming: Option<Streaming>,
-    /// The model was asked and has not answered: draws the working row.
-    pub waiting: bool,
+    /// Something has happened since the newest event here that is not kept as
+    /// one: a request going out, a card. It is what ends a retry.
+    pub moved_on: bool,
     pub version: u64,
     pub stream_version: u64,
     ids: HashSet<String>,
@@ -100,6 +101,16 @@ impl Chat {
         self.version += 1;
     }
 
+    /// Whole events in place of the ones a first read cut short.
+    pub fn complete(&mut self, events: Vec<AgentEvent>) {
+        for whole in events {
+            if let Some(cut) = self.events.iter_mut().find(|e| e.id == whole.id) {
+                *cut = Arc::new(whole);
+            }
+        }
+        self.version += 1;
+    }
+
     /// One live event.
     pub fn event(&mut self, event: AgentEvent) {
         let main = event.subagent.is_none();
@@ -111,7 +122,7 @@ impl Chat {
                 return;
             }
             P::ModelRequestStarted => {
-                self.waiting = main || self.waiting;
+                self.moved_on = true;
                 self.version += 1;
                 return;
             }
@@ -121,7 +132,7 @@ impl Chat {
                 if self
                     .streaming
                     .as_ref()
-                    .is_some_and(|s| of.is_none() || of == Some(s.index))
+                    .is_some_and(|s| of.is_none() || of == Some(s.block.index))
                 {
                     self.streaming = None;
                 }
@@ -142,7 +153,6 @@ impl Chat {
 
     /// Nothing is being written any more, whether or not the turn said so.
     pub fn stopped(&mut self) {
-        self.waiting = false;
         self.streaming = None;
         self.version += 1;
     }
@@ -150,9 +160,8 @@ impl Chat {
     fn delta(&mut self, delta: &DeltaEvent) {
         match delta {
             DeltaEvent::BlockStart { block, block_type } => {
-                self.waiting &= matches!(block_type, BlockType::Thinking);
                 self.streaming = Some(Streaming {
-                    index: block.index,
+                    block: block.clone(),
                     kind: block_type.clone(),
                     text: String::new(),
                 });
@@ -163,7 +172,7 @@ impl Chat {
                 block,
                 partial_json: text,
             } => {
-                let Some(open) = self.streaming.as_mut().filter(|s| s.index == block.index) else {
+                let Some(open) = self.streaming.as_mut().filter(|s| s.block.index == block.index) else {
                     return;
                 };
                 // Whether the preview draws at all turns on its first text.
@@ -182,6 +191,7 @@ impl Chat {
         if !self.ids.insert(event.id.clone()) {
             return false;
         }
+        self.moved_on = false;
         // The server lets a reply overtake an event, so one can arrive a step late.
         let mut at = self.events.len();
         if event.subagent.is_none() {
@@ -274,13 +284,10 @@ mod tests {
     #[test]
     fn a_committed_block_takes_its_preview_with_it() {
         let mut chat = Chat::default();
-        chat.event(event("m", 1, json!({ "type": "model_request_started" })));
-        assert!(chat.waiting);
         chat.event(delta("block_start", json!({ "blockType": { "type": "text" } })));
         chat.event(delta("text_delta", json!({ "text": "hel" })));
         chat.event(delta("text_delta", json!({ "text": "lo" })));
         assert_eq!(chat.streaming.as_ref().unwrap().text, "hello");
-        assert!(!chat.waiting);
         assert!(chat.events.is_empty());
         chat.event(event(
             "t",
