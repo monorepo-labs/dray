@@ -284,7 +284,7 @@ pub fn insert(app: &mut App, text: &str, tx: &mut Tx) {
 pub fn pasted(app: &mut App, key: &Key, words: String, tx: &mut Tx) {
     let Some(editor) = editor(app, key) else {
         let next = format!("{}{words}", text(app, key));
-        return hold(app, key, &next);
+        return write(app, key, next, tx);
     };
     editor.insert(&words);
     editor.reveal(&field(key), tx);
@@ -296,7 +296,7 @@ pub fn pasted(app: &mut App, key: &Key, words: String, tx: &mut Tx) {
 pub fn hold_back(app: &mut App) {
     for held in app.cloud.take_held() {
         let next = join_draft(text(app, &held.key), &held.message);
-        hold(app, &held.key, &next);
+        write(app, &held.key, next, &mut Tx::default());
     }
 }
 

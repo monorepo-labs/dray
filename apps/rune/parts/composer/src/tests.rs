@@ -45,6 +45,7 @@ impl Part for Around {
         let typed = text(app, &None).to_string();
         let said = &mut app.part_mut::<Heard>().said;
         match action {
+            Action::Compose { session, text, .. } => said.push(format!("{session:?} holds {text:?}")),
             Action::Sending(_) => said.push(format!("sending, with {typed:?} in the box")),
             Action::PromptSent(Prompt { id: Some(_), .. }) => said.push("made".into()),
             Action::GiveBack(GiveBack { prompt, .. }) if prompt.id.is_some() => {
@@ -461,6 +462,22 @@ fn every_prompt_for_a_sleeping_machine_is_kept_from_enter_till_it_ends() {
     };
     app.act(Action::PromptSent(one), &mut Tx::default());
     assert_eq!(kept(&app), ["two"]);
+}
+
+/// A bot that moves takes its half-written words along, by what it heard of them.
+#[test]
+fn words_that_land_in_a_box_off_screen_are_told() {
+    let (mut app, _) = app(None, sent);
+    app.cloud.hold_through_resume(Some("idle"), "Go on");
+    state::hold_back(&mut app);
+    let key = Some("idle".to_string());
+    state::pasted(&mut app, &key, "!".into(), &mut Tx::default());
+    assert_eq!(text(&app, &key), "Go on!");
+    let said = &app.part::<Heard>().unwrap().said;
+    assert_eq!(
+        said[..],
+        [r#"Some("idle") holds "Go on""#, r#"Some("idle") holds "Go on!""#]
+    );
 }
 
 #[test]
