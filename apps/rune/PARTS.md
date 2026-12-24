@@ -75,7 +75,7 @@ Files: `App.css` `hooks/useGlass.ts` `hooks/useTheme.ts` `lib/theme.ts` `lib/zoo
 
 `crates/base` · needs `wire` `store-index` `store-chats` `theme` `kit-controls` · [cases](port/base.md) · 6,946 lines
 
-The registry, the root and what `App.tsx` decides. **The skeleton is here.** Left: the crash screen, jump badges, formatters. `App.tsx`'s own jobs are split among the parts by the table in the notes; each owner takes its rows.
+The registry, the root and what `App.tsx` decides. **Done**: shortcuts and their rebinding, digit rows, jump badges, opening from a notice, the crash screen, formatters. Left: dates in the system's own locale (they read as en-US). `App.tsx`'s own jobs are split among the parts by the table in the notes; each owner takes its rows.
 
 Files: `App.tsx` `main.tsx` `components/CrashScreen.tsx` `hooks/useHotkey.ts` `hooks/useShortcuts.ts` `hooks/useLocalStorage.ts` `lib/shortcuts.ts` `lib/digitChords.ts` `lib/platform.ts` `lib/format.ts` `lib/channel.ts` `lib/openPage.ts`
 

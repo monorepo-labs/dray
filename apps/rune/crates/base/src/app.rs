@@ -2,20 +2,24 @@ use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
-use rune::{App as Host, AppHandle, El, KeyEvent, Tx};
+use dray_core::store::SessionIndexItem;
+use rune::{AppHandle, El, KeyEvent, Tx};
 use serde_json::{Value, json};
 use ui_kit::{At, Layer};
 use ui_store::{Link, Load, PAGE_TURNS, Read, Store, time};
 use ui_theme::{Palette, Theme, shell};
 use ui_wire::{Reply, Signal, Wire, error_text};
 
-use crate::{Action, Page, PanelTab, Part, Place, Prefs, Shortcut, View, pressed};
+use crate::digits::Jump;
+use crate::keys::Bound;
+use crate::{Action, Hold, Page, PanelTab, Part, Place, Prefs, Press, Shortcut, View, pressed};
 
 /// Where the reader is.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Nav {
     pub page: Page,
-    /// The task on screen, or the last one that was.
+    /// The selected task. It stays selected under every page but the new-task
+    /// one, which is selecting none.
     pub session: Option<String>,
     pub view: View,
     pub panel: Option<PanelTab>,
@@ -49,6 +53,8 @@ pub struct App {
     pub prefs: Prefs,
     pub menu: Option<OpenMenu>,
     pub window: Cell<WindowFacts>,
+    /// Whether this is the window in front.
+    pub focused: bool,
     /// Now, in milliseconds. Fixed in a snapshot, so times read the same every run.
     pub now: i64,
     parts: &'static [&'static dyn Part],
@@ -57,6 +63,14 @@ pub struct App {
     handle: Option<AppHandle<App>>,
     looks: [Theme; 2],
     layer: RefCell<Layer>,
+    pub(crate) bound: Bound,
+    pub(crate) jump: Jump,
+    /// The page Settings covers, which closing them goes back to.
+    under_settings: Page,
+    /// The selection the parts were last told of.
+    told: Option<String>,
+    /// Counts notices opened, so of two still being looked up the later one wins.
+    notices: u64,
     /// A snapshot's own view, in place of the whole window.
     pub(crate) stage: Option<((f32, f32), View_)>,
 }
@@ -77,39 +91,69 @@ impl App {
             handle: None,
             looks: looks(Palette::Default),
             layer: RefCell::default(),
+            focused: false,
+            bound: Bound::default(),
+            jump: Jump::default(),
+            under_settings: Page::default(),
+            told: None,
+            notices: 0,
             stage: None,
         }
     }
 
     /// With a set of parts and a wire that answers from fixtures.
     pub fn with_parts(parts: &'static [&'static dyn Part]) -> App {
-        let mut app = App { parts, ..App::bare() };
+        let mut app = App::saved(parts, Prefs::default());
         app.init_parts();
         app
     }
 
-    /// The app itself, attached to the server in `DRAY_HOME`.
-    pub(crate) fn live(parts: &'static [&'static dyn Part], prefs: Prefs, host: &Host<App>) -> App {
-        let mut app = App {
+    /// As the reader left it: `parts` over their preferences, not started yet.
+    pub(crate) fn saved(parts: &'static [&'static dyn Part], mut prefs: Prefs) -> App {
+        let palette = prefs.str("ade.theme").and_then(Palette::from_id);
+        App {
+            bound: Bound::load(&mut prefs),
+            looks: looks(palette.unwrap_or(Palette::Default)),
             parts,
             prefs,
-            handle: Some(host.handle()),
-            now: time::now_millis(),
             ..App::bare()
+        }
+    }
+
+    /// The app itself, attached to the server in `DRAY_HOME`.
+    pub(crate) fn live(parts: &'static [&'static dyn Part], prefs: Prefs, handle: AppHandle<App>) -> App {
+        let mut app = App {
+            handle: Some(handle.clone()),
+            now: time::now_millis(),
+            ..App::saved(parts, prefs)
         };
-        app.set_palette(
-            app.prefs
-                .str("ade.theme")
-                .and_then(Palette::from_id)
-                .unwrap_or(Palette::Default),
-        );
-        let handle = host.handle();
         app.wire = Wire::attach(move |signal| handle.update(move |app, tx| app.signal(signal, tx)));
         app.init_parts();
         app
     }
 
-    fn init_parts(&mut self) {
+    /// Starts over, as reloading the page does in React: a new connection, and
+    /// nothing kept but the preferences and what the window says of itself.
+    pub(crate) fn reload(&mut self) {
+        let (parts, focused, window) = (self.parts, self.focused, self.window.get());
+        let prefs = std::mem::take(&mut self.prefs);
+        *self = match self.handle.clone() {
+            Some(handle) => App::live(parts, prefs, handle),
+            None => {
+                let mut app = App::saved(parts, prefs);
+                app.init_parts();
+                app
+            }
+        };
+        self.focused = focused;
+        self.window.set(window);
+    }
+
+    pub(crate) fn parts(&self) -> &'static [&'static dyn Part] {
+        self.parts
+    }
+
+    pub(crate) fn init_parts(&mut self) {
         for part in self.parts {
             part.init(self);
         }
@@ -187,6 +231,7 @@ impl App {
                 }
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
+            Action::OpenNotice(id) => self.open_notice(&id, tx),
             Action::OpenFile { .. } => self.nav.view = View::Files,
             Action::Insert(_) | Action::Notice(_) => log::debug!("nobody took {action:?}"),
         }
@@ -241,6 +286,102 @@ impl App {
         if self.store.seen(id) {
             self.send("mark_session_read", json!({ "sessionId": id, "read": true }));
         }
+    }
+
+    /// The selected task, or `None` on the new-task page.
+    pub fn selected(&self) -> Option<&str> {
+        self.nav.session.as_deref().filter(|_| self.nav.page != Page::NewTask)
+    }
+
+    /// Closes Settings, back to whatever they cover.
+    pub fn close_settings(&mut self) {
+        if self.nav.page == Page::Settings {
+            self.nav.page = self.under_settings;
+        }
+    }
+
+    /// Opens what a notice names. A hidden task draws its cards beside its
+    /// parent, so that opens instead, where it still exists.
+    fn open_notice(&mut self, id: &str, tx: &mut Tx) {
+        self.close_settings();
+        if matches!(self.nav.page, Page::Issues | Page::Pulls) {
+            self.nav.page = if self.nav.session.is_some() {
+                Page::Task
+            } else {
+                Page::NewTask
+            };
+        }
+        self.notices += 1;
+        let asked = Asked {
+            id: id.into(),
+            notice: self.notices,
+            nav: self.nav.clone(),
+            filter: self.project_filter(),
+        };
+        self.index_item(id, tx, move |app, item, tx| {
+            // A bot's sub-task whose parent is gone opens where it was adopted.
+            let up = item.as_ref().filter(|i| i.hidden);
+            let up = up.and_then(|i| i.adopted_by.clone().or(i.parent_session_id.clone()));
+            match up {
+                Some(up) => app.index_item(&up, tx, move |app, parent, tx| asked.land(app, parent.or(item), tx)),
+                None => asked.land(app, item, tx),
+            }
+        });
+    }
+
+    fn project_filter(&self) -> Option<String> {
+        self.prefs.str("ade.projectFilter").map(str::to_string)
+    }
+
+    /// A session's index entry, off the server where the lists held here have
+    /// none: a notice can name a settled one.
+    fn index_item(
+        &mut self,
+        id: &str,
+        tx: &mut Tx,
+        land: impl FnOnce(&mut App, Option<SessionIndexItem>, &mut Tx) + Send + 'static,
+    ) {
+        if let Some(item) = self.store.session(id).cloned() {
+            return land(self, Some(item), tx);
+        }
+        self.call(
+            "session_index_item",
+            json!({ "sessionId": id }),
+            move |app, reply, tx| {
+                let item = reply.ok().and_then(|item| serde_json::from_value(item).ok());
+                land(app, item, tx);
+            },
+        );
+    }
+
+    /// Tells the parts what the last handlers moved, once they have all run.
+    /// True where that changed anything.
+    pub(crate) fn settle(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let numbered = self.tick_jump(clock);
+        if self.nav.page != Page::Settings {
+            self.under_settings = self.nav.page;
+        }
+        // The page is set in many places, and each of them means no selection.
+        let deselected = self.nav.page == Page::NewTask && self.nav.session.take().is_some();
+        let moved = self.told != self.nav.session;
+        if moved {
+            self.told = self.nav.session.clone();
+            let parts = self.parts;
+            parts.iter().for_each(|p| p.moved(self, tx));
+        }
+        numbered || deselected || moved
+    }
+
+    pub(crate) fn focus(&mut self, focused: bool, tx: &mut Tx) {
+        self.focused = focused;
+        let parts = self.parts;
+        parts.iter().for_each(|p| p.focus(focused, self, tx));
+    }
+
+    /// What of the keyboard is kept from the app by something covering it.
+    pub fn hold(&self) -> Option<Hold> {
+        let settings = (self.nav.page == Page::Settings).then_some(Hold::Shell);
+        self.parts.iter().filter_map(|p| p.hold(self)).chain(settings).max()
     }
 
     /// Reads a page further back in `id`, unless one is on its way or there is none.
@@ -343,7 +484,35 @@ impl App {
         }
     }
 
+    /// A key going down, before any field has it. Shortcuts are read here, since
+    /// a text field would keep ⌘⇧↑ for its own.
+    pub(crate) fn capture(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.hold() == Some(Hold::All) {
+            return false;
+        }
+        let parts = self.parts;
+        if parts.iter().any(|p| p.key_first(key, self, tx)) {
+            return true;
+        }
+        let press = Press::of(key, tx);
+        self.digit(&press, tx) || (self.is_chord(&press) && self.offer(key, tx))
+    }
+
+    /// A key nothing focused took. A shortcut was offered on the way down.
     pub(crate) fn key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.hold() == Some(Hold::All) {
+            return false;
+        }
+        let press = Press::of(key, tx);
+        if !self.is_chord(&press) && self.offer(key, tx) {
+            return true;
+        }
+        let parts = self.parts;
+        let bare = !(press.meta || press.ctrl || press.alt || press.shift);
+        press.key == "Escape" && bare && parts.iter().any(|p| p.escape(self, tx))
+    }
+
+    fn offer(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
         let parts = self.parts;
         if parts.iter().any(|p| p.key(key, self, tx)) {
             return true;
@@ -394,7 +563,36 @@ impl App {
     }
 }
 
+/// A notice being looked up, and where the reader was when they pressed it.
+struct Asked {
+    id: String,
+    notice: u64,
+    nav: Nav,
+    filter: Option<String>,
+}
+
+impl Asked {
+    /// Opens `item`, unless the reader has gone somewhere else meanwhile.
+    fn land(self, app: &mut App, item: Option<SessionIndexItem>, tx: &mut Tx) {
+        if app.notices != self.notice || app.nav != self.nav || app.project_filter() != self.filter {
+            return;
+        }
+        let (id, project) = match item {
+            Some(item) => (item.session_id, Some(item.project_path)),
+            None => (self.id, None),
+        };
+        app.act(Action::Open(id), tx);
+        if let Some(project) = project {
+            let parts = app.parts;
+            parts.iter().for_each(|p| p.followed(&project, app, tx));
+        }
+    }
+}
+
 /// The palette in light and in dark. Glass is the Mac window's alone, and not wired yet.
 fn looks(palette: Palette) -> [Theme; 2] {
     [Theme::new(palette, false, false), Theme::new(palette, true, false)]
 }
+
+#[cfg(test)]
+mod tests;

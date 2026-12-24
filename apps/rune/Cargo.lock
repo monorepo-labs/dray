@@ -4637,6 +4637,7 @@ dependencies = [
  "futures",
  "log",
  "rune",
+ "serde",
  "serde_json",
  "ui-faces",
  "ui-icons",

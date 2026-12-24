@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rune::{App as Host, El};
+use rune::El;
 use serde_json::Value;
 use ui_wire::{Reply, Wire};
 
@@ -33,7 +33,7 @@ pub fn run(scenes: &'static [Scene]) {
         app
     };
     let spec = crate::window::spec(init);
-    Host::new(rune::AppSpec { scenes, ..spec }).run();
+    crate::window::host(rune::AppSpec { scenes, ..spec }).run();
 }
 
 impl App {
@@ -46,9 +46,14 @@ impl App {
     pub fn use_parts(&mut self, parts: &'static [&'static dyn Part]) {
         let prefs = std::mem::take(&mut self.prefs);
         let palette = self.look().palette;
-        *self = App::with_parts(parts);
-        self.prefs = prefs;
+        *self = App::saved(parts, prefs);
         self.set_palette(palette);
+        self.init_parts();
+    }
+
+    /// Puts the jump digits up, as holding the modifier down does.
+    pub fn show_jump(&mut self) {
+        self.number_rows();
     }
 
     /// What the server answers each command with. One missing fails, naming itself.

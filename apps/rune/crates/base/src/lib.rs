@@ -6,16 +6,23 @@
 //! by drawing each other's [`Place`]s without knowing who fills them.
 
 mod app;
+mod crash;
+mod digits;
 pub mod fixture;
+pub mod format;
 mod keys;
 mod part;
+pub mod platform;
 mod prefs;
 pub mod snapshot;
 mod window;
 
 pub use app::{App, Nav, OpenMenu, WindowFacts};
-pub use keys::{SHORTCUTS, Shortcut, chord, keycaps, label, pressed};
-pub use part::{Action, Page, PanelTab, Part, Place, View};
+pub use digits::{DigitRow, Mods, digit_slot};
+pub use keys::{
+    Chord, FOLD, Press, SHARED_CHORDS, Shortcut, ShortcutGroup, chord, format_chords, keycaps, label, pressed,
+};
+pub use part::{Action, Hold, Page, PanelTab, Part, Place, View};
 pub use prefs::Prefs;
 pub use window::run;
 

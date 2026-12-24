@@ -2,7 +2,7 @@ use dray_core::store::home_override;
 use rune::{App as Host, AppSpec, Cx, El, Titlebar, col, el};
 use ui_theme::shell;
 
-use crate::{App, Part, Place, Prefs, WindowFacts};
+use crate::{App, Mods, Part, Place, Prefs, WindowFacts, crash};
 
 pub(crate) const FONTS: &[&[u8]] = &[
     include_bytes!("../assets/Geist-Variable.ttf"),
@@ -15,13 +15,28 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
         fonts: FONTS,
         families: ("Geist", "Geist Mono"),
         on_key: Some(|app, key, tx| app.key(key, tx)),
+        poll: Some(|app, clock, tx| app.settle(clock, tx)),
         ..AppSpec::new("Dray", (1200.0, 800.0), init, view)
     }
 }
 
+/// The window's hooks, a snapshot's and a test's as well as the app's.
+pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
+    Host::new(spec)
+        .on_key_capture(|app, key, tx| app.capture(key, tx))
+        .on_modifiers(|app, held, tx| app.modifiers(Mods::of(held), tx))
+        .on_focus(|app, focused, tx| app.focus(focused, tx))
+        .capture_panic_location(true)
+        .recover_panics_with(|app, _, cx| {
+            cx.help_look(ui_kit::help_look(app.look()));
+            crash::screen(app)
+        })
+        .on_panic(crash::caught)
+}
+
 /// Opens the window on `parts` and runs until it closes.
 pub fn run(parts: &'static [&'static dyn Part]) {
-    let host = Host::new(spec(App::bare)).app_id("dray-rune").titlebar(
+    let host = host(spec(App::bare)).app_id("dray-rune").titlebar(
         // Dray draws its own three buttons off a Mac, as the React app does.
         Titlebar::new(shell::TITLEBAR)
             .traffic_lights(9.0, 12.0)
@@ -33,7 +48,7 @@ pub fn run(parts: &'static [&'static dyn Part]) {
             .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".dray"))
             .join("rune-ui.json"),
     );
-    let app = App::live(parts, prefs, &host);
+    let app = App::live(parts, prefs, host.handle());
     let clock = host.handle();
     std::thread::spawn(move || {
         loop {
@@ -57,10 +72,16 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     });
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));
-    let over = app.draw_all(Place::Overlay);
-    let (body, over) = match app.stage {
-        Some(((w, h), draw)) => (el().key("stage").size(w, h).child(draw(app)).children(over), Vec::new()),
-        None => (app.draw(Place::Frame).unwrap_or_else(el), over),
+    let (body, over) = match (app.stage, app.draw(Place::Gate)) {
+        (Some(((w, h), draw)), _) => {
+            let over = app.draw_all(Place::Overlay);
+            (el().key("stage").size(w, h).child(draw(app)).children(over), Vec::new())
+        }
+        (None, Some(gate)) => (gate, Vec::new()),
+        (None, None) => {
+            let over = app.draw_all(Place::Overlay);
+            (app.draw(Place::Frame).unwrap_or_else(el), over)
+        }
     };
     col()
         .key("window")
@@ -71,4 +92,5 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         .child(body)
         .children(over)
         .children(app.take_layer())
+        .children(app.draw_all(Place::Front))
 }
