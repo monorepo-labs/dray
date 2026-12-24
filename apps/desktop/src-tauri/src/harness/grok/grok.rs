@@ -39,8 +39,10 @@ pub mod permissions;
 pub mod probe;
 
 use crate::events::{AgentEventPayload, ApprovalPolicy};
+use crate::harness::acp;
 use crate::harness::claude_code::permissions::{rpc_request_id, PendingPermissions};
 use crate::harness::codex::rpc::{Incoming, RpcClient};
+use crate::harness::rpc::AgentLines;
 use crate::attachments::PreparedImage;
 use crate::harness::{read_stderr, record_failure, record_unsupported_request, Harness::Grok};
 use crate::models::{Effort, Model};
@@ -53,7 +55,6 @@ use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use crate::sink::Sink;
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
     process::{Child, ChildStdout},
     sync::Mutex,
 };
@@ -83,6 +84,13 @@ pub struct GrokSession {
     /// The JSON-RPC id of the `session/prompt` now running, or `None` between
     /// turns. The read loop settles the turn on that id's response.
     prompt_id: Arc<std::sync::Mutex<Option<i64>>>,
+}
+
+#[cfg(test)]
+impl GrokSession {
+    pub(crate) fn over(client: RpcClient, id: &str) -> Self {
+        Self { client, id: id.to_string(), prompt_id: Default::default() }
+    }
 }
 
 /// Spawns a session's `grok agent stdio`, handshakes it and opens or resumes its
@@ -858,8 +866,8 @@ async fn read_stdout(
     client: RpcClient,
     bound: tokio::sync::oneshot::Receiver<Bound>,
 ) -> Result<()> {
-    let mut lines = BufReader::new(stdout).lines();
-    let bound = crate::harness::acp::await_bind(&mut lines, &client, bound).await;
+    let mut lines = AgentLines::new(stdout);
+    let bound = acp::await_bind(&mut lines, &client, bound).await;
     let Some(Bound { handles, ready, status, queued, seq, window }) = bound else {
         return Ok(());
     };
@@ -1066,6 +1074,13 @@ async fn read_stdout(
             flush_transport: transport,
         };
 
+        // Stop took down every card up then; one raised as it was pressed is
+        // still here, and grok never says it gave up on it.
+        if matches!(&event, parser::GrokEvent::PromptDone(done) if done.stop_reason == "cancelled") {
+            for payload in acp::cancel_cards(&handles.client, &handles.pending) {
+                let _ = handles.app.emit("agent_event", &mapper.synthesize(payload));
+            }
+        }
         for agent_event in mapper.map(event) {
             crate::session::ingest(&ingest, agent_event, &handles.app).await;
         }

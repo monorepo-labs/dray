@@ -22,8 +22,10 @@ pub mod parser;
 pub mod permissions;
 
 use crate::events::{AgentEventPayload, ApprovalPolicy};
+use crate::harness::acp::{self, Heard};
 use crate::harness::claude_code::permissions::{rpc_request_id, PendingPermissions};
 use crate::harness::codex::rpc::{Incoming, RpcClient};
+use crate::harness::rpc::AgentLines;
 use crate::harness::{read_stderr, record_failure, record_unsupported_request, Harness::Fx};
 use crate::models::{Effort, Model};
 use crate::session::{QueuedMessages, Session, StatusTracker, Transport};
@@ -35,7 +37,6 @@ use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use crate::sink::Sink;
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
     process::{Child, ChildStdout},
     sync::Mutex,
     time::Duration,
@@ -1171,8 +1172,8 @@ async fn read_stdout(
     client: RpcClient,
     bound: tokio::sync::oneshot::Receiver<Bound>,
 ) -> Result<()> {
-    let mut lines = BufReader::new(stdout).lines();
-    let bound = crate::harness::acp::await_bind(&mut lines, &client, bound).await;
+    let mut lines = AgentLines::new(stdout);
+    let bound = acp::await_bind(&mut lines, &client, bound).await;
     let Some(Bound { handles, ready, status, queued, seq }) = bound else {
         return Ok(());
     };
@@ -1184,14 +1185,41 @@ async fn read_stdout(
     let mut transport: Option<Transport> = None;
 
     loop {
-        let line = match lines.next_line().await {
-            Ok(Some(line)) => line,
+        let promptless = || match &transport {
+            Some(Transport::Fx(session)) => {
+                mapper.between_steps()
+                    && session.prompt_id.lock().expect("fx prompt id poisoned").is_none()
+                    && handles.pending.lock().expect("pending permissions mutex poisoned").is_empty()
+            }
+            _ => false,
+        };
+        let line = match acp::hear(&mut lines, "fx", promptless()).await {
+            Heard::Line(line) => line,
             // stdout closed (the child exited) or a read error — either way no
             // more of this turn is coming. Break to the cleanup below.
-            Ok(None) => break,
-            Err(err) => {
-                eprintln!("[fx stdout err] {err}");
-                break;
+            Heard::Ended => break,
+            // A steer handed it a prompt while it was quiet.
+            Heard::Quiet if !promptless() => continue,
+            Heard::Quiet => {
+                let done = parser::FxEvent::PromptDone(parser::PromptResponse {
+                    stop_reason: "end_turn".into(),
+                    ..Default::default()
+                });
+                if let Some(transport) = transport.as_ref() {
+                    let ingest = crate::session::Ingest {
+                        session_id: &handles.session_id,
+                        harness: Fx,
+                        session_cwd: &handles.session_cwd,
+                        status: &status,
+                        queued: &queued,
+                        flush_seq: &seq,
+                        flush_transport: transport,
+                    };
+                    for agent_event in mapper.map(done) {
+                        crate::session::ingest(&ingest, agent_event, &handles.app).await;
+                    }
+                }
+                continue;
             }
         };
         if line.trim().is_empty() {
@@ -1223,6 +1251,13 @@ async fn read_stdout(
         let event = match event {
             Some(event) => event,
             None => match handles.client.accept(&line).await {
+                // fx taking back a card it raised, on Stop.
+                Incoming::Notification { method, params } if method == acp::CANCEL_REQUEST => {
+                    if let Some(payload) = acp::withdraw(&handles.client, &handles.pending, &params) {
+                        let _ = handles.app.emit("agent_event", &mapper.synthesize(payload));
+                    }
+                    continue;
+                }
                 Incoming::Notification { method, params } => {
                     match parser::parse_notification(&method, params) {
                         Ok(parser::FxEvent::Unknown) => {
@@ -1950,5 +1985,59 @@ mod tests {
         assert_eq!(opened_mode(&answers()[1]["result"]), Some("auto"));
         assert_eq!(opened_mode(&answers()[9]["result"]), Some("full-access"));
         assert_eq!(opened_mode(&json!({})), None);
+    }
+
+    /// Words landing after the prompt was answered, a Stop's stragglers, open a
+    /// turn no answer will ever close: it ran until the app restarted, holding
+    /// every later prompt in the queue.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn words_after_the_answer_do_not_run_forever() {
+        let id = format!("fx-late-{}", uuid::Uuid::now_v7());
+        let (mut agent, stdout) = crate::harness::scripted::Agent::new(&id);
+        let client = RpcClient::over(tokio::sync::mpsc::unbounded_channel().0);
+        let session = FxSession {
+            client: client.clone(),
+            id: "s1".into(),
+            prompt_id: Arc::new(std::sync::Mutex::new(Some(7))),
+            efforts: Default::default(),
+            provider: Default::default(),
+            model: Default::default(),
+            fast: Default::default(),
+            mode: Default::default(),
+            deferred: Default::default(),
+            applied: Default::default(),
+            legacy_modes: false,
+            compacts: false,
+            compacting: Default::default(),
+        };
+        let (status, pending): (Arc<Mutex<StatusTracker>>, PendingPermissions) = Default::default();
+        let (ready, ready_rx) = tokio::sync::oneshot::channel();
+        let _ = ready.send(session);
+        let (bind, bound) = tokio::sync::oneshot::channel();
+        let handles = ReaderHandles { client: client.clone(), session_id: id, session_cwd: "/".into(), pending: pending.clone(), app: agent.sink() };
+        let _ = bind.send(Bound { handles, ready: ready_rx, status: status.clone(), queued: Default::default(), seq: Default::default() });
+        let reader = tokio::spawn(read_stdout(stdout, client, bound));
+
+        let words = |text: &str| json!({"method": "session/update", "params": {"sessionId": "s1", "update": {
+            "sessionUpdate": "agent_message_chunk", "messageId": text, "content": {"type": "text", "text": text},
+        }}}).to_string();
+        agent.say(words("working")).await;
+        agent.say(r#"{"id":7,"result":{"stopReason":"cancelled"}}"#).await;
+        agent.sends("turn_completed", 1).await;
+        agent.say(words("late")).await;
+        agent.sends("turn_started", 2).await;
+        agent.sends("turn_completed", 2).await;
+        assert!(!status.lock().await.turn_in_flight());
+        assert!(agent.sent("assistant_text").iter().any(|e| e["text"] == "late"));
+
+        // And fx taking a card back on Stop takes it off the screen.
+        agent.say(r#"{"id":1,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"c1","kind":"execute"},"options":[{"optionId":"y","name":"Allow","kind":"allow_once"}]}}"#).await;
+        agent.sends("permission_requested", 1).await;
+        agent.say(r#"{"method":"$/cancel_request","params":{"requestId":1}}"#).await;
+        agent.sends("permission_decided", 1).await;
+        assert!(pending.lock().unwrap().is_empty());
+        agent.exit();
+        reader.await.unwrap().unwrap();
     }
 }

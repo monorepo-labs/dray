@@ -31,6 +31,10 @@ A row that doesn't read is dropped and the rest are kept; only a page where noth
 
 A list read is remembered (`seen`), so a tag picked off it needs no second read as the prompt goes out.
 
+**What a call learns belongs to the account it started under** (#2450). `Gate` holds the remembered rows, the rate limit and that account's own folder in the plugin's cache; `connected` takes it before the sign-in, and a reconnect or a disconnect drops it. So a call still running from before writes to a gate nobody reads.
+
+**A plugin's folder is swapped, never deleted and then replaced** (`swap_in`): a running call can make its cache folder again mid-delete, which left a plugin listed with none of its files.
+
 ## Tests
 
 [fake_tracker](../src-tauri/src/issues/fake_tracker) is a tracker of 3,000 issues whose `mode` field picks how it misbehaves: slow, a crash, not JSON, endless output, a dropped key, a rate limit, bad rows, the wrong shape, a cursor that never moves. [plugin_tests.rs](../src-tauri/src/issues/plugin_tests.rs) runs it through the seam, one hung beside one well. It installs by hand too: `dray plugin add` the folder, token `fake-token`.

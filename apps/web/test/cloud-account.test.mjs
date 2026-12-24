@@ -85,8 +85,8 @@ describe("cloud account", { skip: !DB && "set TEST_DATABASE_URL to a scratch Pos
     }
     await db.query(
       `insert into cloud_plan (id, "organizationId", plan, "priceCents", "includedCents", "periodStart", "periodEnd", status, "createdAt", "updatedAt")
-       values ($1, $2, 'starter', 1, 1, '2026-11-18', '2026-12-18', 'active', now(), now()),
-              ($3, $4, 'free', 0, 0, '2026-11-18', '2026-12-18', 'active', now(), now())`,
+       values ($1, $2, 'starter', 1, 1, '2026-11-18T00:00:00Z', '2026-12-18T00:00:00Z', 'active', now(), now()),
+              ($3, $4, 'free', 0, 0, '2026-11-18T00:00:00Z', '2026-12-18T00:00:00Z', 'active', now(), now())`,
       [`${ORG}-plan`, ORG, `${OTHER}-plan`, OTHER],
     );
     await db.query(`insert into cloud_credit (id, "organizationId", "amountCents", kind, "createdAt") values ($1, $2, 1500, 'topup', now()), ($3, $2, -300, 'usage', now())`, [

@@ -5,7 +5,7 @@ sidebar:
   order: 3
 ---
 
-You can speak a prompt instead of typing it. Dray turns your voice into text with a model you download once, and adds the words to the composer. The model runs on your own machine, on a Mac or Linux, or on one of your own Dray servers. Nothing is sent anywhere else.
+You can speak a prompt instead of typing it. Dray turns your voice into text with a model you download once, and adds the words to the composer. The model runs on your own machine, on a Mac, Linux or Windows, or on one of your own Dray servers. Nothing is sent anywhere else.
 
 ## Set it up
 
@@ -25,7 +25,7 @@ No model ships with Dray. Each row shows the model's languages, its size, and tw
 | Whisper Small | 99 languages | 270 MB |
 | Whisper Large v3 Turbo | 100 languages | 886 MB |
 
-Parakeet is recommended on Apple silicon and on x64 Linux, Canary 180M Flash on an Intel Mac and on arm64 Linux. Any model can be used on any of them.
+Parakeet is recommended on Apple silicon and on x64 Linux, Canary 180M Flash on an Intel Mac, arm64 Linux and Windows. Any model can be used on any of them.
 
 - Press a row's download arrow to fetch it. The row shows the percentage; the cross cancels. The download keeps going if you leave Settings.
 - Your first finished download is selected for you. After that, click a downloaded row to use it instead. The selected row has a tick.
@@ -49,13 +49,13 @@ A Dray server can turn speech into text too, so a phone or a computer with no mo
 
 Once a connected server can transcribe, Settings → Transcription shows **Transcribe on**: this computer first, then each such server, with the model it uses or "No model downloaded". Pick where your dictation runs. This computer is the default.
 
-The microphone is always the one on the computer you are using. When a server is picked, the recording is sent to it when you stop, turned into text there, and deleted from both machines once the model answers. If it fails, the recording stays on your computer, and **Transcribe again** sends it to whatever is picked by then.
+The microphone is always the one on the computer you are using. When a server is picked, the recording is sent to it when you stop, and turned into text there. Your computer keeps its copy until you send or empty the draft. If it fails, the recording stays on your computer, and **Transcribe again** sends it to whatever is picked by then.
 
 If you press the mic and the picked server has no model, Dray opens this tab. A server that is no longer connected or has been removed counts as this computer.
 
 ### A server's models
 
-When you have a server, the **Model** heading has a switch with each machine's name. Pick a server to see its models, with the same download, delete and select controls. Downloads run on the server and go on when you close Settings. Phones that dictate to that server use the model selected there.
+When you have a server, the **Models** heading has a menu of your machines. Pick a server to see its models, with the same download, delete and select controls. Downloads run on the server and go on when you close Settings. Phones that dictate to that server use the model selected there.
 
 ### From the command line
 
@@ -69,7 +69,7 @@ dray transcription rm whisper-small                     # delete one
 dray transcription cancel parakeet-unified-en-0.6b      # call off a download
 ```
 
-The download runs on the server, so it keeps going if you stop the command or your SSH session drops. The first model you download is put in use. `--machine <name>` runs these against another machine, as with other commands.
+The download runs on the server, so it keeps going if you stop the command or your SSH session drops. The first model you download is put in use. These commands manage the machine you run them on and don't take `--machine`.
 
 A server's processor needs AVX2 on x64 (any Intel or AMD from 2013 on), or Armv8.2 on arm64 Linux (Graviton 2, Raspberry Pi 5). An older one says so instead of transcribing.
 
@@ -90,23 +90,23 @@ To throw a recording away instead, click the cross (**Discard**), or press `Esca
 
 The words go to the session you started recording in, even if you switch sessions while talking. If you are still on that session when they land, the composer takes focus.
 
-If **Mute while recording** is on, the start tone is muted too.
+With **Mute while recording** on, the sound mutes just after the start tone.
 
 ## When it fails
 
 | Message | What to do |
 |---|---|
 | Dray needs microphone access. | On a Mac, turn it on in System Settings › Privacy & Security › Microphone. |
-| No sound was recorded. | The microphone gave only silence. This is what denied microphone access looks like; check the same setting. |
+| No sound was recorded. | The microphone gave only silence. On a Mac or Windows, check microphone access in the system's privacy settings. On Linux, check the microphone is connected and not muted. |
 | Nothing was said. | The model heard no words. Try again. |
 | Transcription failed: … | The model could not run. Your audio was kept, see below. |
 
-When a run fails, or you dictated before downloading a model, the audio is kept. Two buttons appear beside the mic:
+When a run fails, the audio is kept. Two buttons appear beside the mic:
 
-- **Transcribe again** (circular arrow) runs the saved recording through the model again, for example after you download one.
-- **Show the recording** (folder) reveals the audio file in Finder, or your file manager on Linux.
+- **Transcribe again** (circular arrow) runs the saved recording through the model again. After a run that worked, it stays beside the mic until you send or empty the draft.
+- **Show the recording** (folder) reveals the audio file in Finder, or your file manager on Linux and Windows.
 
-Kept recordings live in `~/.dray/recordings/`. A recording is deleted as soon as a model has answered for it. Ones nobody comes back for are removed after 7 days.
+Kept recordings live in `~/.dray/recordings/`. A recording is deleted once you send or empty the draft its words went into. Ones nobody comes back for are removed after 7 days.
 
 ## Limits
 

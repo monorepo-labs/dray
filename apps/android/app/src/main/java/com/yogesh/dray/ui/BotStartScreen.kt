@@ -41,19 +41,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.unit.dp
-import com.yogesh.dray.model.Model
-import com.yogesh.dray.model.Picks
 import com.yogesh.dray.model.SessionKey
 import com.yogesh.dray.net.ConnState
 import com.yogesh.dray.store.botChat
+import com.yogesh.dray.store.botStartDraft
+import com.yogesh.dray.store.startBotChat
 import com.yogesh.dray.wire.Bot
-import com.yogesh.dray.wire.SessionItem
-import com.yogesh.dray.wire.decodeOrNull
-import com.yogesh.dray.wire.get
-import com.yogesh.dray.wire.jsonOf
-import com.yogesh.dray.wire.sentFrom
 import kotlinx.coroutines.launch
-import java.util.UUID
 
 /**
  * A bot before its first message: its greeting, and a field aimed at its folder. The send starts
@@ -64,9 +58,10 @@ fun BotStartScreen(server: String, bot: Bot, back: () -> Unit, started: (Session
     val store = LocalStore.current
     val scope = rememberCoroutineScope()
     // Its words live in the drafts like a reply's, so dictation lands in them the same way.
-    val draft = SessionKey(server, "bot-start-${bot.id}")
+    val draft = botStartDraft(server, bot)
     val text = store.drafts[draft].orEmpty()
-    var sending by remember { mutableStateOf(false) }
+    var tapped by remember { mutableStateOf(false) }
+    val sending = tapped || draft in store.sending
     var failed by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf(false) }
     val connected = store.serverState[server] == ConnState.Connected
@@ -86,32 +81,15 @@ fun BotStartScreen(server: String, bot: Bot, back: () -> Unit, started: (Session
     fun send() {
         val words = text.trim()
         if (words.isEmpty() || sending || !connected) return
-        sending = true
+        tapped = true
         failed = null
         scope.launch {
             try {
-                // Claude Code where the machine has it, else the first agent it can run, as the new-task picks fall back.
-                val agents = runCatching {
-                    com.yogesh.dray.wire.decodeList<com.yogesh.dray.model.AgentAvailability>(store.call(server, "agent_availability")).also(Picks::learn)
-                }.getOrDefault(emptyList()).filter { it.available }
-                val harness = agents.firstOrNull { it.harness == "claude_code" }?.harness ?: agents.firstOrNull()?.harness ?: "claude_code"
-                val models = store.models(server, harness)
-                val model = Picks.defaultModel[harness].orEmpty().let { want -> models.firstOrNull { it.id == want } ?: models.firstOrNull() }
-                val id = UUID.randomUUID().toString()
-                val reply = store.call(server, "send_msg", jsonOf(
-                    "sessionId" to id, "prompt" to words, "attachmentPaths" to emptyList<String>(),
-                    "harness" to harness, "model" to (model?.id ?: ""), "effort" to model?.let { m: Model -> Picks.usableEffort(m, null) },
-                    "permissionMode" to Picks.stanceFor(harness, "auto"), "fast" to false, "cwd" to bot.path,
-                    "branch" to null, "useWorktree" to false, "worktreeName" to null, "baseRef" to null, "isNewSession" to true,
-                    *sentFrom(),
-                ))
-                decodeOrNull<SessionItem>(reply["snapshot"])?.let { store.created(server, it) }
-                store.drafts.remove(draft)
-                started(SessionKey(server, id))
+                started(store.startBotChat(server, bot, words))
             } catch (e: Exception) {
                 failed = e.message ?: "The server didn't answer."
             } finally {
-                sending = false
+                tapped = false
             }
         }
     }

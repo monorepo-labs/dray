@@ -313,15 +313,14 @@ fn random() -> String {
 /// the browser, and answers the page to open. An unreachable site ends it at
 /// once as `offline`, so the reader isn't sent to a browser that can't load.
 pub async fn start(sink: Sink, method: SignInMethod) -> Result<SignInStarted, String> {
-    if finishing() {
-        return Err("A sign-in is finishing.".into());
-    }
+    still_free(&memory())?;
     let port = *PORT.get().ok_or("This server can't take a sign-in.")?;
     let site = crate::org_link::site();
     analytics::sign_in(SignInStep::Started, method);
     if !reachable().await {
         {
             let mut memory = memory();
+            still_free(&memory)?;
             memory.pending = None;
             memory.error = Some("offline".into());
         }
@@ -343,6 +342,7 @@ pub async fn start(sink: Sink, method: SignInMethod) -> Result<SignInStarted, St
     let url = format!("{site}/api/app/authorize?{query}");
     let generation = {
         let mut memory = memory();
+        still_free(&memory)?;
         memory.generation += 1;
         memory.error = None;
         memory.pending =
@@ -389,8 +389,13 @@ pub async fn cancel(sink: Sink) {
     let _ = sink.emit(CHANGED, ());
 }
 
-fn finishing() -> bool {
-    memory().pending.as_ref().is_some_and(|p| p.finishing)
+/// Refuses a new sign-in while one is being traded. Asked again after every
+/// wait: the one before it can come back from the browser meanwhile.
+fn still_free(memory: &Memory) -> Result<(), String> {
+    match memory.pending.as_ref() {
+        Some(p) if p.finishing => Err("A sign-in is finishing.".into()),
+        _ => Ok(()),
+    }
 }
 
 /// `GET /auth/callback?code=…&state=…`, or `?error=…&state=…`: the browser
@@ -584,6 +589,11 @@ pub(crate) async fn site_call(method: Method, path: &str, body: Option<Value>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn finishing() -> bool {
+        still_free(&memory()).is_err()
+    }
 
     #[test]
     fn reads_the_account_a_sign_in_brings() {
@@ -638,6 +648,27 @@ mod tests {
         let (status, _) = callback(&sink, "code=c&state=traded").await;
         assert_eq!(status, 400);
         assert!(finishing());
+
+        // The same where the browser came back while the new start was still
+        // asking whether the site is there, and whether it answered or not.
+        let site = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        std::env::set_var("DRAY_ACCOUNT_URL", format!("http://{}", site.local_addr().unwrap()));
+        listening_on(1);
+        for answers in [true, false] {
+            let traded = memory().pending.take();
+            let second = tokio::spawn(start(sink.clone(), SignInMethod::Github));
+            let (mut asked, _) = site.accept().await.unwrap();
+            memory().pending = traded;
+            if answers {
+                let _ = asked.read(&mut [0; 4096]).await;
+                asked.write_all(b"HTTP/1.1 401 X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await.unwrap();
+            }
+            drop(asked);
+            assert!(second.await.unwrap().is_err(), "site answers: {answers}");
+            assert!(finishing(), "site answers: {answers}");
+            assert_eq!(memory().pending.as_ref().unwrap().state, "traded");
+        }
+        std::env::remove_var("DRAY_ACCOUNT_URL");
         memory().pending = None;
     }
 }

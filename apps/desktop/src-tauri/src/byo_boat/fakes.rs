@@ -25,6 +25,24 @@ struct World {
     passed: std::collections::HashSet<String>,
     /// Snapshot name → its id and the folder it copied.
     snapshots: HashMap<String, String>,
+    held: Vec<(String, Hold)>,
+}
+
+/// One call kept waiting, so a test can have another go first.
+#[derive(Clone, Default)]
+pub struct Hold {
+    arrived: Arc<tokio::sync::Notify>,
+    go: Arc<tokio::sync::Notify>,
+}
+
+impl Hold {
+    pub async fn reached(&self) {
+        tokio::time::timeout(std::time::Duration::from_secs(20), self.arrived.notified()).await.expect("the call never came");
+    }
+
+    pub fn release(&self) {
+        self.go.notify_one();
+    }
 }
 
 #[derive(Clone)]
@@ -36,6 +54,21 @@ pub struct Fake {
 impl Fake {
     pub fn home(&self, id: &str) -> PathBuf {
         self.world.lock().unwrap().root.join("boxes").join(id)
+    }
+
+    /// Holds the next `METHOD /path` until released, before it does anything.
+    pub fn hold(&self, call: &str) -> Hold {
+        let hold = Hold::default();
+        self.world.lock().unwrap().held.push((call.into(), hold.clone()));
+        hold
+    }
+
+    /// A new sandbox under `prefix`, already in `state`.
+    pub fn sandbox(&self, prefix: &str, state: &str) -> String {
+        let mut world = self.world.lock().unwrap();
+        let id = make(&mut world, prefix, None);
+        set(&mut world, &id, state);
+        id
     }
 
     /// The timers set on Boat sandbox `id` since last asked.
@@ -276,6 +309,15 @@ async fn handle(world: &Arc<Mutex<World>>, req: Request<Incoming>) -> Response<h
     use http_body_util::BodyExt;
     let method = req.method().as_str().to_string();
     let path = req.uri().path().to_string();
+    let held = {
+        let held = &mut world.lock().unwrap().held;
+        let at = held.iter().position(|(call, _)| *call == format!("{method} {path}"));
+        at.map(|at| held.remove(at).1)
+    };
+    if let Some(hold) = held {
+        hold.arrived.notify_one();
+        hold.go.notified().await;
+    }
 
     let header = |name: &str| req.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
     let (bearer, api_key, a37_key, confirm_boat, confirm_ibx, idempotency) = (

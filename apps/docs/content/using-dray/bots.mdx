@@ -7,7 +7,7 @@ sidebar:
 
 A bot is one ongoing chat you run your work from. You tell it what you want; it starts tasks in any of your projects, keeps them moving, and comes back to you only when something needs you: a question, a pull request to merge, a result. It keeps its own instructions and memory, so it knows its job the next time you write.
 
-Bots sit at the top of the sidebar, under **New bot** and above the project filter. Each row shows the bot's face, its name, how long since it last did something, and the chat's last message. While the bot works, typing dots take the message's place. An orange dot on the face means it waits on you, and a number counts replies you have not read. `⌥1` opens the top bot, and `⌘⇧↑` / `⌘⇧↓` walk the bots before the sessions below them. You can change these in Settings → Shortcuts.
+Bots sit at the top of the sidebar, under **New bot** and above the project filter. Each row shows the bot's face, its name, how long since it last did something, and the chat's last message. While the bot works, the eyes on its face turn into typing dots. A yellow dot on the face means it waits on you, and a number counts replies you have not read. `⌥1` opens the top bot, and `⌘⇧↑` / `⌘⇧↓` walk the bots before the sessions below them. You can change these in Settings → Shortcuts.
 
 {/* screenshot: the sidebar with two bot rows above the project filter, one with typing dots */}
 
@@ -26,10 +26,10 @@ Dray opens on your first bot each time it starts, unless you have none, then on 
 **New bot** is in the sidebar's top strip, under **Pull requests**.
 </Step>
 <Step title="Name it and give it a face">
-Type a name, then pick one of nine shapes and one of eight colours. Two bots cannot share a name.
+Type a name, then pick one of ten shapes and one of twelve colours. Two bots cannot share a name.
 </Step>
 <Step title="Pick its agent and model">
-The agent and model pickers sit under the colours. With a server added and turned on, a server picker beside them chooses the machine the bot lives on. It starts on This Mac.
+The agent, model and permission mode pickers sit under the colours. With a server added and turned on, a server picker beside them chooses the machine the bot lives on. It starts on This Mac.
 </Step>
 <Step title="Click Create">
 The bot's chat opens with the bot introducing itself, with a guess at its job from its name. Tell it what it is for in your reply. It writes that down and works from it from then on.
@@ -42,12 +42,12 @@ A bot greets you by the first name on your Dray account. When it has no name to 
 
 Right-click a bot's row:
 
-- **Edit…** changes its name and face. The bot is told its new name before your next message.
+- **Edit…** changes its name, face, permission mode and the machine it lives on. The bot is told its new name before your next message.
 - **Delete bot…** asks first: "Its instructions and memory go with it, and its chat is settled." Dray then opens your first bot left.
 
 To change its agent or model, use its composer, as in any session. Picking another agent's model moves the chat to that agent with everything said so far. See [Switch to another agent](/using-dray/composer#switch-to-another-agent).
 
-A bot's chat always runs in Auto permission mode, so its composer has no permission picker. The one exception is an agent with no Auto mode.
+A bot starts in Auto permission mode. Its composer has no permission picker: change the mode in **Edit…**.
 
 ## Its folder
 
@@ -74,9 +74,9 @@ It keeps its own turns short so the chat stays free. Work that changes a reposit
 What else shows in the chat:
 
 - **Started a new task**, with the task's face and title, each time the bot starts one. **Messaged** when it sends a task more to do. Click either to open the task.
-- **Message from** and **Messaged**, with another bot's face, for messages between bots. Click the name to open that bot.
+- **Message from**, **Messaged**, **Reply from** and **Replied to**, with another bot's face, for messages between bots. Click the name to open that bot.
 - **Permission and question cards** from its tasks, so you answer them here.
-- **Issue cards.** When a bot shows you GitHub issues, it posts them as a card: each issue's number, title and label dots, a closed one's number in purple. Click an issue to open it on the Issues page, or `⌘`-click for GitHub. The play button, **Work on it**, tells the bot to start on that issue and turns to **Started**.
+- **Issue cards.** When a bot shows you issues, it posts them as a card: each issue's number, title and label dots, a closed one's number in purple. Click an issue to open it on the Issues page, or `⌘`-click for its tracker. The play button, **Work on it**, tells the bot to start on that issue and turns to **Started**.
 - **[Merge cards](#merge-cards)** for tasks whose pull request is ready.
 - A line for each lesson the bot saved. See [What it learns](#what-it-learns).
 - Videos and screenshots its tasks sent as proof, playing in place.
@@ -111,7 +111,7 @@ You can react to the bot too. Hover one of its messages, click the smiley button
 
 A task is a session the bot started for a piece of work. Each one runs in its own worktree on its own branch, stays out of the sidebar, and reports back to the bot after every turn on its own. The bot reads that report and tells you what matters.
 
-The **Tasks** tab in the bot's side panel lists every task it started, at any depth, with a count beside the title. With nothing started yet it reads "Nothing handed off yet. Work this bot starts shows up here."
+The **Tasks** tab in the bot's side panel lists every task it started, at any depth. With nothing started yet it reads "Nothing handed off yet. Work this bot starts shows up here."
 
 Tasks are ordered by what you act on first:
 
@@ -147,7 +147,7 @@ At the right end of the bot's composer row, a few numbers count its tasks: worki
 
 You can hand a task you started yourself to a bot. Right-click it in the sidebar and pick **Attach to** and the bot's name, or **Attach to bot** and a bot when you have several. The task leaves the sidebar for the bot's Tasks tab, the bot gets a note saying where the task stands, and from then on the task reports to the bot after every turn.
 
-Only bots on the task's own machine are offered, and only ones with a chat. Settled tasks cannot be attached.
+Only bots with a chat are offered. A bot on another machine works where that machine can reach the task's; if it can't, Dray says so. Settled tasks cannot be attached.
 
 To take a task back, right-click it in the bot's Tasks tab and pick **Detach from bot**. It shows in your sidebar as a task of its own and reports to nobody. You can also just tell the bot "detach it, I'll take it from here". From the command line, `dray session attach` and `dray session detach` do the same; see [Sessions](/cli/sessions#attach-and-detach).
 
@@ -155,10 +155,11 @@ The Issues page and the [Pull requests](/using-dray/pull-requests) page can also
 
 ## Waiting on you
 
-When a bot's tasks need you, a **Waiting on you** card sits at the foot of its chat. It has two kinds of row:
+When a bot's tasks need you, a **Waiting on you** card sits at the foot of its chat. It has three kinds of row:
 
 - **A pull request ready to merge**, with **Merge**. While GitHub works out again whether it can merge, as it does after another merge, the row reads **Checking…** in Merge's place.
-- **A task waiting on you**, once it has sat for 2 minutes: a question, a choice, something to try. A line under the title says what it needs, written by the bot, or "Waiting for your reply". A task that finished with a dev server running for you to try counts too.
+- **A question the bot asked you**, with **Reply** and **Dismiss**.
+- **A task waiting on you**, once it has sat for 2 minutes and the bot has written what it needs: a question, a choice, something to try. That line shows under the title. A task that finished with a dev server running for you to try counts too.
 
 A ready row gets a line only when the task asked you to try or check something before merging.
 
@@ -209,7 +210,7 @@ Routines show in the bot's **More** tab, under **Routines**. Each card shows the
 - The switch on a card turns the routine off and back on.
 - Right-click a card and pick **Delete routine** to remove it.
 
-Anything else, like running it now, seeing what it does or changing it, you ask the bot. A Mac that slept through several runs runs a routine once on waking. A routine set for a time of day catches up only on the same day.
+Click a card to read or change its name and instructions, then **Save changes**. To run it now or change its schedule, ask the bot. A Mac that slept through several runs runs a routine once on waking. A routine set for a time of day catches up only on the same day.
 
 A bot uses only routines for scheduled work, never cron or its agent's own schedulers, so everything it runs on a schedule is on this list. From the command line, see [Bots](/cli/bots#routines).
 
@@ -225,7 +226,7 @@ Dray stops a runaway exchange. After 4 messages back and forth in one exchange, 
 
 ## Bots on other machines
 
-A bot lives on the machine it was made on: its folder, chat and tasks are all there. Pick the machine in **New bot**'s server picker. A bot on a server looks like one on This Mac. While its machine is unreachable, its row stays, faded, with an offline mark. A bot cannot move between machines.
+A bot lives on one machine: its folder, chat and tasks are all there. Pick the machine in **New bot**'s server picker. A bot on a server looks like one on This Mac. While its machine is unreachable, its row stays, faded, with an offline mark. To move one, right-click it, choose **Edit…**, pick another machine and click **Move**. If it has tasks you haven't settled, a copy named like "Ops Local" stays behind to finish them.
 
 A bot can start a task on another machine you have added, such as a Linux server or a sandbox. Ask it to: "run this on vps". The task runs hidden there like any of its tasks and reports back a few seconds after each turn ends, videos and screenshots included. Its row in the Tasks tab and its tab carry a server mark, and the titlebar names the machine while it is open. A task that changes no repository, like setting up a machine, runs in a folder there with no worktree.
 
@@ -246,8 +247,7 @@ What you ask for wins. Tasks record only where they touch nothing of yours: a sa
 
 ## Limits
 
-- A bot cannot move to another machine.
-- A task can be attached only to a bot on its own machine.
+- A task can be attached to a bot on another machine only where that machine can reach the task's.
 - You can change your reaction, not remove it.
 - You see a task's reports only through the bot's reply. Open the task to read it whole.
 - Routines have no one-off reminders, no cron expressions, and no history beyond the last run.

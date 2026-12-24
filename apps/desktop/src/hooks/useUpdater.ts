@@ -74,6 +74,13 @@ export function localTurnRunning(
   return Object.entries(statusBySession).some(([id, s]) => s === "in_progress" && serverOf(id) === LOCAL);
 }
 
+/// What a check that failed leaves on screen: a download cut off part way goes,
+/// since nothing moves its bar any more and Settings' button waits behind it.
+/// An update already downloaded stays on offer.
+export function afterFailedCheck(status: UpdateStatus | null): UpdateStatus | null {
+  return status?.state === "downloading" ? null : status;
+}
+
 /// Checks for an update on launch, hourly, and on the window regaining focus
 /// after 15 minutes without one, and holds what the backend reports back.
 ///
@@ -146,6 +153,7 @@ export function useUpdater() {
         })
         .catch((e) => {
           console.warn("[update check]", e);
+          setStatus(afterFailedCheck);
           // Silence is right for the scheduled check — being offline is not
           // something the reader can act on — but this one was asked for, and
           // an unanswered question reads as a broken menu item.

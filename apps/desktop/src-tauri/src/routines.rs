@@ -17,6 +17,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Datelike, Local, NaiveTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex;
 use ts_rs::TS;
 
@@ -34,6 +35,9 @@ const MAX_PER_BOT: usize = 20;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 /// How much of a check's output rides the message.
 const OUTPUT_CAP: usize = 4000;
+/// How much a check may print before it is stopped: all of it is held in
+/// memory, and one that never stops printing took the server down with it.
+const PRINT_CAP: u64 = 64 * 1024 * 1024;
 const TICK: Duration = Duration::from_secs(30);
 /// The longest a run may take, in minutes, unless its interval is shorter.
 const RUN_CAP_MINUTES: u32 = 30;
@@ -53,6 +57,10 @@ pub struct Schedule {
     pub at: Option<String>,
     #[serde(default)]
     pub days: Vec<u8>,
+    /// A later build's kind, kept through a rewrite of the list.
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub unknown: serde_json::Map<String, serde_json::Value>,
 }
 
 /// How a run ended. `outcome` is a string, not an enum, for [`Schedule`]'s
@@ -115,6 +123,11 @@ pub struct Routine {
     #[serde(default, skip_serializing_if = "is_zero")]
     #[ts(skip)]
     pub quiet_runs: u32,
+    /// Fields a newer build wrote, carried back untouched: `SessionIndexItem`'s
+    /// own `unknown` bargain, since this file is rewritten whole too.
+    #[serde(flatten)]
+    #[ts(skip)]
+    pub unknown: serde_json::Map<String, serde_json::Value>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -257,7 +270,8 @@ impl Schedule {
             return Some(now + chrono::Duration::minutes(m.max(1) as i64));
         }
         let time = NaiveTime::parse_from_str(self.at.as_deref()?, "%H:%M").ok()?;
-        (0..=7).find_map(|ahead| {
+        // Two weeks, since a weekly slot can fall in the hour the clocks skip.
+        (0..=14).find_map(|ahead| {
             let date = now.date_naive() + chrono::Duration::days(ahead);
             let day = date.weekday().num_days_from_monday() as u8;
             if !self.days.is_empty() && !self.days.contains(&day) {
@@ -341,8 +355,22 @@ fn parse_days(text: &str) -> Result<Vec<u8>> {
     Ok(days)
 }
 
+/// With the zone's offset kept, which is how [`re_aimed`] reads back the wall
+/// time a slot was meant for.
 fn rfc3339(t: DateTime<Local>) -> String {
-    t.with_timezone(&Utc).to_rfc3339()
+    t.to_rfc3339()
+}
+
+/// Where an `--at` slot belongs once the machine's time zone has moved: the
+/// same day and time here. `None` where it already stands there.
+fn re_aimed(at: &str, slot: &str) -> Option<DateTime<Local>> {
+    let slot = DateTime::parse_from_rfc3339(slot).ok()?;
+    let wall = slot.naive_local();
+    // Saved in UTC by an older build, so its wall time is not the one meant.
+    if wall.format("%H:%M").to_string() != at {
+        return None;
+    }
+    Local.from_local_datetime(&wall).earliest().filter(|t| *t != slot)
 }
 
 fn now_iso() -> String {
@@ -408,6 +436,7 @@ pub async fn add(bot: &bots::Bot, name: &str, prompt: &str, schedule: Schedule, 
             run_is_retry: false,
             retry_due: false,
             quiet_runs: 0,
+            unknown: Default::default(),
         };
         list.push(routine.clone());
         Ok(routine)
@@ -427,6 +456,7 @@ pub async fn set_paused(key: &str, bot_id: Option<&str>, paused: bool) -> Result
     edit(|list| {
         let r = find(list, key, bot_id)?;
         r.paused = paused;
+        r.retry_due = false;
         r.next_run = if paused { None } else { r.schedule.next_after(Local::now()).map(rfc3339) };
         Ok(r.clone())
     })
@@ -570,7 +600,8 @@ async fn tick(sink: &Sink) -> Result<()> {
     // run existing.
     let _counted = crate::session::Sending::enter().await;
     let forced = std::mem::take(&mut *FORCED.lock().unwrap());
-    let bots = bots::list_bots().await?;
+    // Makes Dray Bot on a first run; the list itself is read again below.
+    bots::list_bots().await?;
     let now = Local::now();
     let slot_of = |r: &Routine| {
         r.next_run.as_deref().and_then(|n| DateTime::parse_from_rfc3339(n).ok()).map(|n| n.with_timezone(&Local))
@@ -581,11 +612,19 @@ async fn tick(sink: &Sink) -> Result<()> {
     let mut changed = false;
     {
         let _guard = LOCK.lock().await;
+        // Read under the lock: a bot imported since an earlier read would have
+        // its routines dropped here as a deleted bot's.
+        let bots = bots::read_list().await?;
         let mut list = load().await?;
         let before = list.len();
         list.retain(|r| bots.iter().any(|b| b.id == r.bot_id));
         changed |= list.len() != before;
         for r in list.iter_mut() {
+            let moved = r.schedule.at.as_deref().zip(r.next_run.as_deref()).and_then(|(at, slot)| re_aimed(at, slot));
+            if let Some(slot) = moved {
+                r.next_run = Some(rfc3339(slot));
+                changed = true;
+            }
             let slot = slot_of(r).filter(|s| *s <= now && !r.paused);
             let retry = r.retry_due && !r.paused;
             if slot.is_none() && !retry && !forced.contains(&r.id) {
@@ -666,10 +705,21 @@ async fn run_check(check: &str, cwd: &str) -> Result<String, String> {
     // Kept alive past a timeout so the tree is walked from a live root.
     #[cfg(windows)]
     cmd.kill_on_drop(false);
-    let child = cmd.spawn().map_err(|e| format!("could not run: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| format!("could not run: {e}"))?;
     let group = child.id();
-    let out = match tokio::time::timeout(CHECK_TIMEOUT, child.wait_with_output()).await {
-        Err(_) => {
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let ran = async {
+        let (stdout, stderr) = tokio::try_join!(printed(stdout), printed(stderr))?;
+        let status = child.wait().await.map_err(|e| format!("could not run: {e}"))?;
+        Ok((stdout, stderr, status))
+    };
+    let ran = match tokio::time::timeout(CHECK_TIMEOUT, ran).await {
+        Err(_) => Err(format!("timed out after {}s", CHECK_TIMEOUT.as_secs())),
+        Ok(ran) => ran,
+    };
+    let (stdout, stderr, status) = match ran {
+        Ok(ran) => ran,
+        Err(why) => {
             #[cfg(unix)]
             if let Some(pid) = group {
                 unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
@@ -678,21 +728,29 @@ async fn run_check(check: &str, cwd: &str) -> Result<String, String> {
             if let Some(pid) = group {
                 let _ = tokio::task::spawn_blocking(move || crate::platform::kill_tree(pid)).await;
             }
-            return Err(format!("timed out after {}s", CHECK_TIMEOUT.as_secs()));
+            return Err(why);
         }
-        Ok(Err(e)) => return Err(format!("could not run: {e}")),
-        Ok(Ok(out)) => out,
     };
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    if out.status.success() {
-        return Ok(stdout);
+    if status.success() {
+        return Ok(String::from_utf8_lossy(&stdout).into_owned());
     }
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let code = out.status.code().map_or("a signal".to_string(), |c| format!("exit {c}"));
+    let stderr = String::from_utf8_lossy(&stderr);
+    let code = status.code().map_or("a signal".to_string(), |c| format!("exit {c}"));
     Err(match stderr.trim().lines().last() {
         Some(line) => format!("{code}: {}", tail(line, 200)),
         None => code,
     })
+}
+
+/// All a check wrote to one pipe, or an error past [`PRINT_CAP`].
+async fn printed(pipe: Option<impl tokio::io::AsyncRead + Unpin>) -> Result<Vec<u8>, String> {
+    let Some(pipe) = pipe else { return Ok(Vec::new()) };
+    let mut out = Vec::new();
+    pipe.take(PRINT_CAP + 1).read_to_end(&mut out).await.map_err(|e| format!("could not run: {e}"))?;
+    if out.len() as u64 > PRINT_CAP {
+        return Err(format!("printed more than {} MB", PRINT_CAP / 1024 / 1024));
+    }
+    Ok(out)
 }
 
 fn tail(text: &str, cap: usize) -> String {
@@ -792,6 +850,7 @@ async fn fire(
     if let Some(seen) = seen {
         SEEN.lock().unwrap().insert(session_id.clone(), seen);
     }
+    crate::auto_continue::drop_runs(&routine.id, sink).await;
     // Written before the spawn, so a server stopping mid-run finds it on restart.
     set_run_session(&routine.id, Some(session_id.clone()), retry).await;
     let started = crate::orchestration::start_routine_run(&chat, &bot, &session_id, &routine.name, &prompt, sink).await;
@@ -906,12 +965,21 @@ fn apply_check(r: &mut Routine, (hash, failing): (String, bool)) {
     r.check_failing = failing;
 }
 
-/// Run sessions that asked their bot something this turn, and so wait on the answer.
-static ASKED: LazyLock<std::sync::Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+/// Run session → the questions it asked its bot this turn and has not heard back on.
+static ASKED: LazyLock<std::sync::Mutex<HashMap<String, usize>>> = LazyLock::new(Default::default);
 
 /// Run `session_id` sent its bot a question; its turn ending is a wait, not the end.
 pub fn asked(session_id: &str) {
-    ASKED.lock().unwrap().insert(session_id.to_string());
+    *ASKED.lock().unwrap().entry(session_id.to_string()).or_default() += 1;
+}
+
+/// `session_id`'s agent read `text`, which may hold several messages. An answer
+/// read inside the turn that asked leaves that turn nothing to wait for.
+pub fn heard(session_id: &str, text: &str) {
+    if let Some(open) = ASKED.lock().unwrap().get_mut(session_id) {
+        let answers = text.lines().filter(|l| l.starts_with("[message from the Dray ") || l.starts_with("[reply from the Dray "));
+        *open = open.saturating_sub(answers.count());
+    }
 }
 
 /// A session's turn ended. Where it was a routine's run, the turn that ends it
@@ -925,7 +993,7 @@ pub async fn turn_ended(session_id: &str, said: Option<&str>, ok: bool, sink: &S
     if !ok && crate::session::exiting() {
         return false;
     }
-    let asked = ASKED.lock().unwrap().remove(session_id);
+    let asked = ASKED.lock().unwrap().remove(session_id).is_some_and(|open| open > 0);
     if asked && ok && RUNNING.lock().unwrap().contains_key(session_id) {
         return true;
     }
@@ -1061,6 +1129,16 @@ mod tests {
         assert_eq!(every.next_after(local(2026, 11, 13, 8, 10)), Some(local(2026, 11, 13, 9, 10)));
     }
 
+    /// One that never stops printing filled the server's memory until its
+    /// minute was up.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_check_that_never_stops_printing_is_stopped() {
+        assert_eq!(run_check("echo same", "/").await.as_deref(), Ok("same\n"));
+        assert_eq!(run_check("yes", "/").await, Err("printed more than 64 MB".to_string()));
+        assert_eq!(run_check("yes >&2", "/").await, Err("printed more than 64 MB".to_string()));
+    }
+
     #[test]
     fn nothing_new_is_silence_or_the_marker() {
         assert!(found_nothing(None));
@@ -1091,12 +1169,23 @@ mod tests {
     }
 
     #[test]
+    fn rewriting_the_list_keeps_what_a_newer_build_wrote() {
+        let r: Routine = serde_json::from_str(
+            r#"{"id":"r1","botId":"b","name":"n","prompt":"p","schedule":{"cron":"* * * * *"},"created":"x","fromLater":1}"#,
+        )
+        .unwrap();
+        let written = serde_json::to_value(&r).unwrap();
+        assert_eq!(written["fromLater"], 1);
+        assert_eq!(written["schedule"]["cron"], "* * * * *");
+    }
+
+    #[test]
     fn an_unknown_schedule_kind_still_reads() {
         let r: Routine = serde_json::from_str(
             r#"{"id":"r1","botId":"b","name":"n","prompt":"p","schedule":{"cron":"* * * * *"},"created":"x"}"#,
         )
         .unwrap();
-        assert_eq!(r.schedule, Schedule::default());
+        assert_eq!((r.schedule.every_minutes, r.schedule.at.as_deref()), (None, None));
         assert_eq!(r.schedule.next_after(Local::now()), None);
     }
 

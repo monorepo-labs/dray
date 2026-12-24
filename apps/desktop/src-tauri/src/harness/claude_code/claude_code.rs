@@ -1,5 +1,6 @@
 use crate::events::ApprovalPolicy;
 use crate::harness::{claude_code, read_stderr, record_failure, record_unsupported_request, Harness::ClaudeCode};
+use crate::harness::rpc::AgentLines;
 use crate::models::{Effort, Model};
 use crate::session::{QueuedMessages, Session, StatusTracker};
 use crate::store::next_seq_by_session_id;
@@ -9,7 +10,6 @@ use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use crate::sink::Sink;
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
     process::{ChildStdin, ChildStdout},
     sync::Mutex,
 };
@@ -267,6 +267,8 @@ impl Launch<'_> {
         let mcp_config = no_reply::mcp_config();
         if self.bot {
             args.extend(["--mcp-config", &mcp_config]);
+            // Says which turn read a message, so the right one answers an ask.
+            args.push("--replay-user-messages");
         }
 
         args.extend(["--disallowedTools", if self.bot { BOT_DISALLOWED_TOOLS } else { DISALLOWED_TOOLS }]);
@@ -434,8 +436,7 @@ async fn read_stdout(
     queued: QueuedMessages,
     app: &Sink,
 ) -> Result<()> {
-    let reader = BufReader::new(stdout);
-    let mut lines = reader.lines();
+    let mut lines = AgentLines::new(stdout);
     // One mapper per session: it carries state across lines (the open message
     // id, the seq counter), so it must outlive the loop body. It shares `seq`
     // with the flush, which numbers the prompts it delivers through the same
@@ -525,6 +526,12 @@ async fn read_stdout(
                 eprintln!("[claude mcp reply err] {err}");
             }
             continue;
+        }
+
+        if let ClaudeCodeEvent::User { is_replay: true, parent_tool_use_id: None, message, .. } = &claude_event {
+            let text = mapper::user_texts(message);
+            crate::bots::talk::read(session_id, &text);
+            crate::routines::heard(session_id, &text);
         }
 
         // A control request the CLI is blocked on, of a subtype this build
@@ -771,5 +778,40 @@ mod tests {
 
         assert!(prose.contains("`dray session new --harness <name>`"));
         assert!(prose.contains("never the vendor's own CLI or app"));
+    }
+
+    /// Half an emoji, which the CLI writes where it cut a tool's output inside
+    /// one, and a byte that is no UTF-8 at all. Either cost the line, and the
+    /// byte ended the reader under a child still working.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_broken_character_costs_no_line_and_no_turn() {
+        use std::process::Stdio;
+        let id = format!("broken-character-{}", uuid::Uuid::now_v7());
+        let (mut agent, stdout) = crate::harness::scripted::Agent::new(&id);
+        let sink = agent.sink();
+        let mut other = tokio::process::Command::new("cat").stdin(Stdio::piped()).stdout(Stdio::null()).kill_on_drop(true).spawn().unwrap();
+        let stdin = std::sync::Arc::new(tokio::sync::Mutex::new(other.stdin.take().unwrap()));
+        let reader = tokio::spawn(async move {
+            super::read_stdout(stdout, &id, "/", Default::default(), Default::default(), Default::default(), stdin, Default::default(), &sink).await
+        });
+
+        let says = |text: &str| {
+            let head = r#"{"type":"assistant","message":{"id":"m","model":"m","role":"assistant","content":[{"type":"text","text":""#;
+            format!(r#"{head}{text}"}}]}},"session_id":"s","uuid":"u"}}"#)
+        };
+        agent.say(says(r"cut \ud83d here, whole \ud83d\ude00, typed \\ud83d")).await;
+        let (before, after) = says("bad@byte").split_once('@').map(|(b, a)| (b.to_string(), a.to_string())).unwrap();
+        agent.say([before.as_bytes(), b"\xff", after.as_bytes()].concat()).await;
+        agent.say(says("after")).await;
+        agent.say(r#"{"type":"result","subtype":"success","is_error":false,"result":"","session_id":"s"}"#).await;
+
+        let text: Vec<_> = agent.sends("assistant_text", 3).await.iter().map(|e| e["text"].as_str().unwrap().to_string()).collect();
+        assert_eq!(text[0], "cut \u{fffd} here, whole \u{1f600}, typed \\ud83d");
+        assert_eq!(text[1], "bad\u{fffd}byte");
+        assert_eq!(text[2], "after");
+        assert_eq!(agent.sends("turn_completed", 1).await[0]["status"], "success");
+        agent.exit();
+        reader.await.unwrap().unwrap();
     }
 }
