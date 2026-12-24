@@ -45,6 +45,12 @@ pub struct Seek {
     turn: u64,
 }
 
+impl Seek {
+    pub fn hunting(&self) -> bool {
+        self.hunt.is_some()
+    }
+}
+
 pub fn start(app: &mut App, session: &str, what: For, tx: &mut Tx) {
     let seek = &mut app.part_mut::<State>().seek;
     seek.hunt = Some((session.into(), what, None));
@@ -134,6 +140,7 @@ pub fn go_on(app: &mut App, session: &str, tx: &mut Tx) -> bool {
         return false;
     }
     if chat.more && (at.is_none() || read_further(app, session, Some(PAGE)) == Further::Asked) {
+        scroll::reads(app, session);
         if let Some((_, _, asked)) = &mut app.part_mut::<State>().seek.hunt {
             *asked = at;
         }

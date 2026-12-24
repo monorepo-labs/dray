@@ -173,7 +173,7 @@ fn doing(chat: &Chat) -> String {
 
 fn composing(name: &str, json: &str) -> String {
     let call = arriving(name, json);
-    let Some(target) = call.target else {
+    let Some(target) = call.target.filter(|t| !t.is_empty()) else {
         return tools::streaming_label(name);
     };
     let added = call.added.filter(|n| *n > 0);

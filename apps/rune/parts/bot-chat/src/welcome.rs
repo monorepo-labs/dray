@@ -3,11 +3,12 @@
 //! session and writes the same messages into its log, so nothing moves when the
 //! real chat takes this one's place.
 
-use rune::{El, ScrollSpec, Transition, col, row};
+use rune::{El, ScrollSpec, Transition, Tx, col, row};
 use ui_base::App;
 use ui_base::dray_core::bots::Bot;
 use ui_base::shell::COLUMN;
 
+use crate::State;
 use crate::bubble::{WIDEST, bubble};
 
 /// What `bot` opens on: its greeting, or its one welcome from before those.
@@ -18,7 +19,9 @@ pub fn welcome(app: &App, bot: &Bot) -> El {
     } else {
         &bot.greeting[..]
     };
-    let widest = (COLUMN - 48.0) * WIDEST;
+    let pane = app.part::<State>().map_or(0.0, |s| s.welcome);
+    let pane = if pane > 0.0 { pane.min(COLUMN) } else { COLUMN };
+    let widest = (pane - 48.0) * WIDEST;
     let bubbles = said.iter().enumerate().map(|(i, said)| {
         let key = format!("welcome-{}-{i}", bot.id);
         bubble(app, None, &key, said, widest, false).key(key)
@@ -39,6 +42,13 @@ pub fn welcome(app: &App, bot: &Bot) -> El {
         .justify_center()
         .items_start()
         .transition(Transition::none())
+        .on_layout_tx(|app: &mut App, [_, _, w, _], tx: &mut Tx| {
+            let held = &mut app.part_mut::<State>().welcome;
+            if *held == w {
+                tx.live_only();
+            }
+            *held = w;
+        })
         .child(column);
     app.look().scroll_bar().fill_viewport(scroller)
 }

@@ -87,7 +87,16 @@ pub fn view(app: &App, id: &str) -> El {
                 return drawn.map_or_else(el, |e| column(gap, e, None));
             };
             let band = band.as_ref().filter(|(lines, _)| lines.contains(&i));
-            let band = band.map(|(lines, going)| lit(app, gap, i == lines.start, i + 1 == lines.end, *going));
+            let tight = matches!(line, Line::Row { tight: true, .. });
+            let band = band.map(|(lines, going)| {
+                // React pulls a stacked reply up inside the padding its band is.
+                let top = match i == lines.start {
+                    true if tight => 2.0,
+                    true => -BAND[1],
+                    false => -gap,
+                };
+                lit(app, top, i == lines.start, i + 1 == lines.end, *going)
+            });
             column(gap, draw(app, &of, &chat, line, &near), band)
         },
     );
@@ -104,6 +113,7 @@ pub fn view(app: &App, id: &str) -> El {
         .child(list)
         .on_mount(move |app: &mut App, tx: &mut Tx| {
             scroll::shown(app, &mounted, tx);
+            ui_talk::ask_commands(app, &mounted);
             tail::hold_cards(app);
         })
         .on_layout_tx(|app: &mut App, [_, _, w, _], tx: &mut Tx| {
@@ -146,9 +156,9 @@ fn column(gap: f32, e: El, band: Option<El>) -> El {
 
 /// The band behind one line of the reply a task's pick jumped to: together they
 /// draw one block, its corners round at the `first` and the `last`.
-fn lit(app: &App, gap: f32, first: bool, last: bool, going: bool) -> El {
+fn lit(app: &App, top: f32, first: bool, last: bool, going: bool) -> El {
     let [across, over] = BAND;
-    let (top, bottom) = (if first { -over } else { -gap }, if last { -over } else { 0.0 });
+    let bottom = if last { -over } else { 0.0 };
     let corner = |on: bool| if on { radius::XL } else { 0.0 };
     let (above, below) = (corner(first), corner(last));
     let fades = Curve::tween(FADE, Easing::cubic(0.4, 0.0, 0.2, 1.0));
@@ -286,7 +296,8 @@ fn notice(app: &App, session: &str, event: &Event) -> El {
             .wrap_anywhere()
             .selectable(true);
     }
-    let card = app.draw(Place::Row(session, event));
+    // Its own session, whose log the server finds the card in.
+    let card = app.draw(Place::Row(&event.session_id, event));
     let drawn = card.or_else(|| {
         let turns = app.transcript(session)?;
         words(app, session, &turns, event)

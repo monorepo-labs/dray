@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use ui_base::store::fixture::event_json;
+use ui_base::store::fixture::{event_json, session_json};
 use ui_base::{Value, json};
 
 use super::*;
@@ -77,4 +77,45 @@ fn is_a_card_in_a_bots_chat_and_its_approval_no_row() {
     let items = items(&events);
     assert_eq!(items.iter().map(Item::key).collect::<Vec<_>>(), ["e0", "e1"]);
     assert!(matches!(items[1], Item::Card(_)));
+}
+
+/// A chat of two sessions, each read back to `older` or to its start.
+fn two(older: [Option<u64>; 2]) -> App {
+    let mut app = App::bare();
+    app.part_mut::<State>();
+    let at = |day| format!("2026-01-0{day}T00:00:00Z");
+    app.store
+        .land_bots(json!([{ "id": "bot", "name": "Developer", "path": "/bots/dev", "created": at(1) }]));
+    let own = |id: &str, day| session_json(id, id, &at(day), json!({ "cwd": "/bots/dev" }));
+    app.store.land_sessions(json!([own("old", 1), own("new", 2)]));
+    for ((id, day), older) in [("old", 1), ("new", 2)].into_iter().zip(older) {
+        let mut item = own(id, day);
+        let said = json!({ "type": "user_message", "text": "Go." });
+        item["events"] = json!([event_json(id, &format!("{id}0"), 0, said)]);
+        item["olderBefore"] = json!(older);
+        app.store.open(id);
+        app.store.land_transcript(id, Ok(item));
+    }
+    app
+}
+
+/// The page asked for is the one above what is drawn, not above the oldest
+/// session held.
+#[test]
+fn reads_back_from_the_oldest_session_drawn() {
+    let mut app = two([Some(7), Some(9)]);
+    assert_eq!(chat(&app, "new").items.len(), 1, "the earlier one stays undrawn");
+    assert_eq!(cursor(&app, "new"), Some(("new".into(), Some(9))));
+    assert_eq!(read_further(&mut app, "new", None), Further::Asked);
+    assert!(app.store.chats["new"].loading_older);
+    assert!(!app.store.chats["old"].loading_older);
+
+    let app = two([Some(7), None]);
+    assert_eq!(chat(&app, "new").items.len(), 2);
+    assert_eq!(cursor(&app, "new"), Some(("old".into(), Some(7))));
+
+    let mut app = two([None, None]);
+    assert!(!chat(&app, "new").more);
+    assert_eq!(cursor(&app, "new"), None);
+    assert_eq!(read_further(&mut app, "new", None), Further::Done);
 }

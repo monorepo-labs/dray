@@ -834,3 +834,20 @@ fn unread_waits_while_the_readers_last_message_may_sit_above_what_is_loaded() {
 fn unread_marks_nothing_for_a_chat_opened_read() {
     assert_eq!(unread_start(&items(&[said("x")]), None, false), Some(None));
 }
+
+/// `lib/reactions.test.ts`'s other case.
+#[test]
+fn draws_neither_the_readers_reaction_nor_the_note_it_sent_the_bot() {
+    let (ask, done) = (user("fix it"), said("Fixed."));
+    let mine = ev(json!({ "type": "reaction", "messageId": done.id, "emoji": "🎉", "byUser": true }));
+    let log = [
+        ask,
+        done,
+        mine,
+        kickoff("The user reacted 🎉 …"),
+        said("Glad it works!"),
+    ];
+    let items = items(&log);
+    assert_eq!(kinds(&items), ["user", "assistant", "assistant"]);
+    assert_eq!(reaction_of(&items[0]), None);
+}

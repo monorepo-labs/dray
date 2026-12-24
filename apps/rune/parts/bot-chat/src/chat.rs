@@ -33,16 +33,20 @@ fn ready(app: &App, id: &str) -> bool {
     app.store.chats.get(id).is_some_and(|c| c.load == Load::Ready)
 }
 
-/// The loaded sessions, oldest first and `session` last, with none missing
-/// between: one still loading would leave a gap the chat could not tell from
-/// the conversation. And whether there are more before them.
-fn held(app: &App, session: &str) -> (Vec<String>, bool) {
+/// The sessions the chat draws, oldest first and `session` last, with none
+/// missing between: one still loading, or not read back to its start, would
+/// leave a gap the chat could not tell from the conversation. And whether there
+/// are more before them.
+fn drawn(app: &App, session: &str) -> (Vec<String>, bool) {
     let ids = earlier_ids(app, session);
     let missing = ids.iter().rposition(|id| !ready(app, id));
     let from = missing.map_or(0, |at| at + 1);
     let mut run = ids[from..].to_vec();
     run.push(session.into());
-    (run, from > 0)
+    let unread = |id: &String| app.store.chats.get(id).is_some_and(|c| c.older_before.is_some());
+    let drawn = drawn_segments(&run, unread).to_vec();
+    let more = drawn.len() <= ids.len();
+    (drawn, more)
 }
 
 /// Loads the chat's earlier sessions and keeps them for as long as it is on
@@ -62,6 +66,14 @@ pub enum Further {
     Done,
 }
 
+/// Lets go of the pages read back, so a chat read up and left holds what it
+/// opened on again.
+pub fn drop_read(app: &mut App, session: &str) {
+    let mut ids = earlier_ids(app, session);
+    ids.push(session.into());
+    app.chats(|store| ids.iter().for_each(|id| store.drop_older(id, None)));
+}
+
 /// Where the chat is read back to: the oldest session drawn and the place in
 /// its log, or in front of all of it.
 pub type Cursor = (String, Option<u64>);
@@ -69,7 +81,7 @@ pub type Cursor = (String, Option<u64>);
 /// Where the next page would be read from. `None` where none can be asked for
 /// now: one is on its way, or there is nothing before.
 pub fn cursor(app: &App, session: &str) -> Option<Cursor> {
-    let (run, more) = held(app, session);
+    let (run, more) = drawn(app, session);
     let oldest = run.into_iter().next()?;
     let chat = app.store.chats.get(&oldest)?;
     let before = chat.older_before;
@@ -78,7 +90,7 @@ pub fn cursor(app: &App, session: &str) -> Option<Cursor> {
 
 /// Reads further back than what is held, `turns` at a time where a hunt asks.
 pub fn read_further(app: &mut App, session: &str, turns: Option<u32>) -> Further {
-    let (run, more) = held(app, session);
+    let (run, more) = drawn(app, session);
     let oldest = &run[0];
     if app.store.chats.get(oldest).is_some_and(|c| c.older_before.is_some()) {
         app.chats(|store| store.load_older(oldest, turns));
@@ -179,11 +191,9 @@ fn lines(items: &[Item], new_from: Option<&str>, named: impl Fn(&Event) -> Strin
 
 /// The chat as it stands, worked out again only when a log moved.
 pub fn chat(app: &App, session: &str) -> Rc<Chat> {
-    let (run, more) = held(app, session);
+    let (drawn, more) = drawn(app, session);
     let of = |id: &String| app.store.chats.get(id);
-    let further = |id: &String| of(id).is_some_and(|c| c.older_before.is_some());
-    let more = more || further(&run[0]);
-    let drawn = drawn_segments(&run, further);
+    let more = more || of(&drawn[0]).is_some_and(|c| c.older_before.is_some());
     let versions = drawn.iter().map(|id| (id.clone(), of(id).map_or(0, |c| c.version)));
     let state = app.part::<State>().expect("made in init");
     let new_from = state.unread.from(session).map(String::from);
@@ -258,8 +268,7 @@ pub fn settle_unread(app: &mut App, session: &str) -> bool {
 /// A task as the chat names it, by its whole id or the start of one.
 pub fn task_of(app: &App, id: &str) -> Option<(String, String)> {
     let is = |held: &str| held == id || (id.len() >= 8 && held.starts_with(id));
-    let settled = app.store.settled.iter().flatten();
-    let mut all = app.store.sessions.iter().chain(settled);
+    let mut all = app.store.sessions.iter();
     all.find(|s| is(&s.session_id))
         .map(|s| (s.session_id.clone(), s.title.clone()))
 }

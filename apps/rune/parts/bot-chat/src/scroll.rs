@@ -3,17 +3,18 @@
 //!
 //! The task transcript's own, over several sessions and with jumps added.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rune::{El, ScrollPos, ScrollSource, Transition, Tx, row};
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, SHADOW_SM, Size, Variant};
+use ui_base::store::is_provisional;
 use ui_base::theme::SCROLL_BAR;
 use ui_base::{App, Shortcut, keycaps, shell::COLUMN};
 
 use crate::State;
-use crate::chat::{Cursor, cursor, read_further};
+use crate::chat::{Cursor, cursor, drop_read, read_further};
 
 /// How close to the end counts as being at it, for the pin and the button alike.
 const AT_END: f32 = 40.0;
@@ -38,6 +39,10 @@ pub struct Scroll {
     near: bool,
     /// Where the log was last read back from while it stayed there.
     asked: Option<Cursor>,
+    /// The chats read back while the reader was up in them.
+    read: HashSet<String>,
+    /// The row drawn for the newest prompt sent from here.
+    sent: Option<String>,
     /// A glide of ours runs till then, and its frames are not the reader's.
     gliding: f64,
 }
@@ -70,8 +75,9 @@ pub fn shown(app: &mut App, id: &str, tx: &mut Tx) {
         state.visit = visit;
         state.opened.clear();
         state.lessons.clear();
+        ui_talk::fold_all(app);
     }
-    let scroll = &mut state.scroll;
+    let scroll = &mut app.part_mut::<State>().scroll;
     let spot = scroll.spots.get(id);
     scroll.up = spot.is_some();
     scroll.range = [0.0; 2];
@@ -101,6 +107,9 @@ pub fn fill(app: &mut App, id: &str) {
     let scroll = &mut app.part_mut::<State>().scroll;
     if scroll.asked.as_ref() != Some(&at) {
         scroll.asked = Some(at);
+        if scroll.up {
+            scroll.read.insert(id.into());
+        }
         read_further(app, id, None);
     }
 }
@@ -166,7 +175,35 @@ pub fn moved(app: &mut App, id: &str, pos: ScrollPos, tx: &mut Tx) {
         scroll.spots.remove(id);
     }
     if at < height {
+        if app.part::<State>().is_some_and(|s| s.scroll.up) {
+            reads(app, id);
+        }
         read_further(app, id, None);
+    } else {
+        let state = app.part_mut::<State>();
+        let settled = !state.scroll.up && now >= state.scroll.gliding && !state.seek.hunting();
+        if settled && state.scroll.read.remove(id) {
+            drop_read(app, id);
+        }
+    }
+}
+
+/// Notes that `id` holds more of its log than it opened on.
+pub fn reads(app: &mut App, id: &str) {
+    app.part_mut::<State>().scroll.read.insert(id.into());
+}
+
+/// A prompt sent from here brings the view to it, wherever the reader had left
+/// it. The real one replacing its row, or a refusal taking it back, does not.
+pub fn follow_sent(app: &mut App, id: &str, tx: &mut Tx) {
+    let events = app.store.chats.get(id).map(|c| c.events.iter());
+    let sent = events.and_then(|mut e| e.rfind(|e| is_provisional(e)).map(|e| e.id.clone()));
+    let scroll = &mut app.part_mut::<State>().scroll;
+    if sent.is_some() && scroll.sent != sent {
+        scroll.sent = sent;
+        (scroll.up, scroll.gliding) = (false, 0.0);
+        scroll.spots.remove(id);
+        tx.scroll_to_bottom_instant(key(id));
     }
 }
 

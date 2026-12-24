@@ -73,6 +73,8 @@ struct State {
     cards: tail::Cards,
     unread: chat::Unread,
     seek: seek::Seek,
+    /// The width a new bot's chat has, 0 before its first layout.
+    welcome: f32,
     built: RefCell<Option<(chat::Key, Rc<chat::Chat>)>>,
 }
 
@@ -90,6 +92,7 @@ impl Part for BotChat {
             // Left to the transcript, whose skeleton stands in for either.
             Place::View(View::Chat, id) if view::unreached(app, id) => None,
             Place::View(View::Chat, id) => chat::bot_of(app, id).map(|_| view::view(app, id)),
+            Place::Replying(id) => ui_talk::reply_strip(app, id),
             Place::Welcome => app.welcome_bot().map(|bot| welcome::welcome(app, bot)),
             _ => None,
         }
@@ -142,6 +145,7 @@ impl Part for BotChat {
             return false;
         };
         chat::keep_earlier(app, &id);
+        scroll::follow_sent(app, &id, tx);
         scroll::fill(app, &id);
         chat::settle_unread(app, &id) | seek::go_on(app, &id, tx)
     }

@@ -851,11 +851,24 @@ Files: `components/composer/HandoffRow.tsx` `components/composer/handoffIcons.ts
 
 ### bot-chat
 
-`parts/bot-chat` · needs `transcript` `turn-rows` `faces` · [cases](port/bot-chat.md) · 1,881 lines
+`parts/bot-chat`, `crates/talk` · needs `transcript` `turn-rows` `faces` · [cases](port/bot-chat.md) · 1,881 lines
 
-What a bot's chat adds: bubbles, reactions, replies, senders, the welcome.
+A bot's chat, as a messenger: bubbles over every session the chat has been held in, reactions, replies, the lines naming who was messaged, what the bot learned, and its welcome. **Done.** It takes `Place::View(View::Chat, …)` for a bot's session, and leaves one its server never answered for to the transcript's skeleton.
 
-From `shell`: answer `Place::Welcome` for a bot whose empty chat opens on a greeting. The new task then draws as a chat under way: this, and the composer below it.
+What a message can carry is `ui-talk`'s, for `transcript` to share: `said` (the reader's bubble), `queued`, `reply_beside`, `reply_quote`, `reply_strip`, `react_button`, `reaction_badge`, `party_chip`, `swipe_reply` and `lit`. Call `ask_commands` as a chat comes on screen, and `fold_all` when it is left and come back to.
+
+For `bot-waiting`: draw `Place::ChatFoot(session)`, and act `Action::LightTask(task)` to jump to the bot's reply about it.
+
+Left:
+
+- `turn-rows` and `transcript`: use `ui-talk` in a task's chat, for replies, quotes, tags and pictures. The two scrollers are nearly one, and could be.
+- `bot-cards`: a merge card counts the reader's messages in its own session alone, so one from before an agent switch doesn't fold by itself.
+- `secrets`: its chip in `bits.rs` can be `ui_talk::party_chip`.
+- `tools`: `streaming.rs` is a copy of `ui_turns::streaming`.
+- `mentions`, `composer` and `ui-talk` each read `list_slash_commands` for themselves. One list would do.
+- The jump to a task's reply lands at once; React glides. Rune glides to a row's middle or to the end, not to a place.
+- A swipe can't tell that natural scrolling is off, and over a table or code that has nothing to scroll it does not reply.
+- Dates are in English alone.
 
 Files: `components/chat/BotTranscript.tsx` `components/chat/BotWelcome.tsx` `components/chat/PartyChip.tsx` `components/chat/Reactions.tsx` `components/chat/Replies.tsx` `lib/botTranscript.ts` `lib/reactions.ts` `lib/replyTarget.ts` `lib/swipeReply.ts` `lib/emojiInk.ts`
 
