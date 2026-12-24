@@ -67,7 +67,7 @@ impl Part for BotPanel {
     }
 
     /// Any change may be the one that lists the bot, opens its chat or ends its turn.
-    fn tick(&self, app: &mut App, _: &mut Tx) -> bool {
+    fn frame(&self, _: f64, app: &mut App, _: &mut Tx) -> bool {
         state::look(app)
     }
 }
