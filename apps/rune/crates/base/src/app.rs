@@ -29,6 +29,9 @@ pub struct Nav {
     pub session: Option<String>,
     pub view: View,
     pub panel: Option<PanelTab>,
+    /// The bot's chat whose tab row the session is open in, where it is a task
+    /// there. One row shares one panel. `tabs` keeps it.
+    pub row: Option<String>,
     /// Counts the times a task came on screen. What a row holds only while its
     /// chat is up is kept under this: a row scrolled away unmounts as well.
     pub visit: u64,
@@ -93,6 +96,8 @@ type View_ = fn(&App) -> El;
 pub struct App {
     pub store: Store,
     pub nav: Nav,
+    /// The view each row was left on. The one on screen is `nav.view`: read either through [`App::view_of`].
+    pub views: HashMap<String, View>,
     pub prefs: Prefs,
     /// Which machine a task runs on, shared by whatever starts or draws one.
     pub cloud: Cloud,
@@ -135,6 +140,7 @@ impl App {
             cloud: Reach::cloud(&wire, None, Runner::Still, &Prefs::default()),
             store: Store::default(),
             nav: Nav::default(),
+            views: HashMap::new(),
             prefs: Prefs::default(),
             menu: None,
             runs: OpenRuns::default(),
@@ -192,6 +198,10 @@ impl App {
     pub fn fixture_wire(&mut self, wire: Wire) {
         self.cloud.set_host(Reach::host(&wire, None));
         self.wire = wire;
+    }
+
+    pub(crate) fn parts(&self) -> &'static [&'static dyn Part] {
+        self.parts
     }
 
     /// The part's own state, made with `Default` the first time.
@@ -351,7 +361,7 @@ impl App {
                 // A page over a new task has no task under it to come back to,
                 // but one over a bot's first chat goes back to that bot.
                 if page == Page::NewTask {
-                    self.nav.session = None;
+                    self.leave();
                     self.nav.new_bot = None;
                 }
             }
@@ -385,7 +395,7 @@ impl App {
                     Some(Some(chat)) => self.open(&chat),
                     Some(None) => {
                         self.nav.page = Page::NewTask;
-                        self.nav.session = None;
+                        self.leave();
                         self.nav.new_bot = Some(id);
                     }
                     None => log::debug!("no bot {id}"),
@@ -528,11 +538,20 @@ impl App {
         self.nav.settings = None;
         self.nav.new_bot = None;
         if self.nav.session.as_deref() != Some(id) {
-            self.nav.view = View::Chat;
+            self.leave();
+            self.nav.view = self.view_of(id);
             self.nav.session = Some(id.into());
         }
         self.prefetch(id);
         self.mark_read(id);
+    }
+
+    /// Takes the session off screen, keeping the view it goes back to.
+    fn leave(&mut self) {
+        let view = std::mem::take(&mut self.nav.view);
+        if let Some(left) = self.nav.session.take() {
+            self.views.insert(left, view);
+        }
     }
 
     /// Reads `id`'s transcript ahead of its being opened, unless it is held.
