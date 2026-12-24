@@ -1067,7 +1067,8 @@ path: string, bytes: number, };
  */
 export type BotLeft = { 
 /**
- * Kept for its unsettled tasks, routines paused; else deleted.
+ * Kept for its unsettled tasks or an answer still coming, routines
+ * paused; else deleted.
  */
 kept: boolean, tasks: number, };
 

@@ -250,8 +250,9 @@ import { botServerOf, holdSettle, onLanded } from "@/lib/heldFlags";
 import { startOnce } from "@/lib/lostSends";
 import { confirmMerge, mergeBlock, readLogin, useMergeAccess } from "@/lib/mergeAccess";
 import { keptRepo } from "@/lib/serverCache";
-import { botAt, botBrowser, botChat, botEntries, botOf, botSession, greetingOf, inBotTree, listenForBots, readPreviews, refreshBots, serverOfBot, useBots } from "@/lib/bots";
+import { botAt, botBrowser, botChat, botEntries, botOf, botSession, greetingOf, inBotTree, listenForBots, noteWorking, readPreviews, refreshBots, serverOfBot, useBots } from "@/lib/bots";
 import NewBotDialog from "@/components/NewBotDialog";
+import { watchBotMoves } from "@/lib/botMove";
 import AgentIcon from "@/components/AgentIcon";
 import ModelSelector from "@/components/composer/ModelSelector";
 import {
@@ -371,8 +372,8 @@ function App() {
     canAnnounce,
     handleSelectBranch,
     pendingBranch,
-    setPendingBranch,
-    runCheckout,
+    confirmBranchSwitch,
+    cancelBranchSwitch,
     setUseWorktree,
     handleSendMsg,
     handleInterrupt,
@@ -1491,6 +1492,8 @@ function App() {
   const [searchOpen, setSearchOpen] = useState(false);
   // Every server's list is first read with its projects, in `readServer`.
   useEffect(() => listenForBots(), []);
+  useEffect(() => watchBotMoves(), []);
+  useEffect(() => noteWorking(sessionIndexItems, statusBySession), [bots, sessionIndexItems, statusBySession]);
   const searchedSessions = useMemo(
     () => filterSessions(inSidebar(visibleSessions, bots, sessionIndexItems), search),
     [visibleSessions, bots, sessionIndexItems, search],
@@ -5364,10 +5367,8 @@ function App() {
               branch={branch}
               onSelectBranch={handleSelectBranch}
               pendingBranch={pendingBranch}
-              onConfirmBranchSwitch={(stash) =>
-                pendingBranch && runCheckout(pendingBranch, stash)
-              }
-              onCancelBranchSwitch={() => setPendingBranch(null)}
+              onConfirmBranchSwitch={confirmBranchSwitch}
+              onCancelBranchSwitch={cancelBranchSwitch}
               useWorktree={useWorktree}
               onToggleWorktree={() => setUseWorktree((v) => !v)}
               worktreeBranch={worktreeBranch}

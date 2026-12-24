@@ -28,6 +28,7 @@ pub mod warm;
 use crate::events::ApprovalPolicy;
 use crate::harness::pi::{self, rpc::Dialect, rpc::PiClient, Picks};
 use crate::harness::Harness::Omp;
+use crate::keyring::Keyring;
 use crate::models::{Effort, Model};
 use crate::session::Session;
 use crate::sink::Sink;
@@ -178,6 +179,16 @@ async fn open_session(client: &PiClient, dir: &Path, session_id: &str) -> Result
 /// list alone runs past v1's 1 MiB line once a gateway's hundreds of models
 /// are in it, and v1 cuts an oversized answer down to an error.
 pub(super) async fn spawn_probe(cwd: Option<&str>, what: &str) -> Result<(Child, PiClient)> {
+    spawn_throwaway(cwd, what, true).await
+}
+
+/// [`spawn_probe`], but free to ask for the keyring's password: signing out is
+/// the reader's own act, and omp may need the keyring for it.
+pub(super) async fn spawn_to_sign_out() -> Result<(Child, PiClient)> {
+    spawn_throwaway(None, "sign-ins", false).await
+}
+
+async fn spawn_throwaway(cwd: Option<&str>, what: &str, quiet: bool) -> Result<(Child, PiClient)> {
     let bin = crate::binpath::omp().await;
     let mut command = crate::binpath::command(&bin);
     // `--no-session` keeps every probe out of the reader's own session list.
@@ -190,6 +201,7 @@ pub(super) async fn spawn_probe(cwd: Option<&str>, what: &str) -> Result<(Child,
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }
+    let locked = quiet && crate::keyring::keep_quiet(&mut command).await == Keyring::Locked;
     let mut child = command
         .spawn()
         .with_context(|| format!("couldn't start omp to ask for its {what}"))?;
@@ -234,7 +246,7 @@ pub(super) async fn spawn_probe(cwd: Option<&str>, what: &str) -> Result<(Child,
             .and_then(Result::ok)
             .unwrap_or_default();
         if said.contains(NO_MODEL) {
-            return Err(NoModel.into());
+            return Err(NoModel { locked }.into());
         }
         return Err(error).with_context(|| format!("omp did not answer when asked for its {what}"));
     }
@@ -246,13 +258,20 @@ pub(super) async fn spawn_probe(cwd: Option<&str>, what: &str) -> Result<(Child,
 const NO_MODEL: &str = "No default model selected";
 
 /// A probe refused because omp has no provider to run on, which for the
-/// accounts row is simply signed out.
+/// accounts row is simply signed out, unless a locked keyring holds the key
+/// to its sign-ins.
 #[derive(Debug)]
-pub struct NoModel;
+pub struct NoModel {
+    pub locked: bool,
+}
 
 impl std::fmt::Display for NoModel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("omp has no provider signed in: run `omp login`")
+        f.write_str(if self.locked {
+            "The keyring is locked, so omp's sign-ins can't be read"
+        } else {
+            "omp has no provider signed in: run `omp login`"
+        })
     }
 }
 

@@ -31,6 +31,7 @@ import { seededAvatar } from "@/lib/botAvatar";
 import { isModClick } from "@/lib/platform";
 import { serverName } from "@/lib/servers";
 import { noteWait, passphraseProblem, resetVault, taskVault, useLockedVaults, useVault, useVaultWait } from "@/lib/serverVault";
+import { keepCaret } from "@/lib/secretKeys";
 import { machineLabel, sealFrom, useHolders, useSavedElsewhere } from "@/lib/serverSecrets";
 import { LOCAL, serverOfSession, type ServerId } from "@/lib/transport";
 import { answerSecretCard } from "@/lib/heldAnswers";
@@ -82,6 +83,7 @@ export default function SecretRequest({
   const server = serverOfSession(sessionId);
   const inputRef = useRef<HTMLInputElement>(null);
   const mainRef = useRef<HTMLButtonElement>(null);
+  const passRef = useRef<HTMLInputElement>(null);
   const [filled, setFilled] = useState(false);
   const [keep, setKeep] = useState(true);
   const [auto, setAuto] = useState(false);
@@ -113,13 +115,14 @@ export default function SecretRequest({
   const toPaste = () => {
     if (choice !== "paste") setBack(choice);
     setChosen("paste");
+    requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
   };
   const choose = (row: VaultRow) => {
     setChosen(row);
     setBack(null);
     setWrong(false);
     setError(null);
-    requestAnimationFrame(() => mainRef.current?.focus());
+    requestAnimationFrame(() => (mainRef.current ?? passRef.current)?.focus());
   };
   const [newPass, setNewPass] = useState({ passphrase: "", repeat: "" });
   const [unlockPass, setUnlockPass] = useState("");
@@ -131,6 +134,8 @@ export default function SecretRequest({
   // The saved one sits behind a locked passphrase vault: the task's, or this machine's.
   const lockedThere = task?.savedThere ? !!task.locked : here?.state === "locked" && here.keeper === "passphrase";
   const locked = !pasting && !fromElsewhere && lockedThere;
+  // The title names what was asked for, so another name is said before it is shared.
+  const saysPick = locked && (pick !== name || closest !== name);
   // Forgot passphrase resets the vault the card can reach: this machine's.
   const resettable = !task?.savedThere;
   // A copy from another machine is kept only where Auto asks for it, and a
@@ -239,9 +244,10 @@ export default function SecretRequest({
     }
   };
 
-  const onSubmit = (e: FormEvent) => {
+  const onSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (resetting) return;
+    keepCaret(e.currentTarget);
     void send(locked ? "saved" : fromElsewhere ? "elsewhere" : pasting ? "paste" : "saved");
   };
 
@@ -333,16 +339,26 @@ export default function SecretRequest({
                 {sending === "reset" ? "Resetting…" : "Reset vault"}
               </Button>
             </div>
-          ) : locked ? (
+          ) : saysPick ? (
+            rows.length > 1 ? (
+              <VaultMenu {...menu}>
+                <SavedPick pick={pick} many disabled={busy} />
+              </VaultMenu>
+            ) : (
+              <SavedPick pick={pick} />
+            )
+          ) : null}
+          {locked && !resetting ? (
             <div className="flex min-w-0 items-center gap-2">
               <IconField
+                ref={passRef}
                 icon={<LockClosedIcon />}
                 invalid={wrong || wait > 0}
                 aria-label="Vault passphrase"
                 placeholder="Passphrase"
                 autoFocus={autoFocus}
                 value={unlockPass}
-                disabled={busy}
+                busy={busy}
                 onChange={(e) => {
                   setUnlockPass(e.currentTarget.value);
                   setWrong(false);
@@ -404,6 +420,7 @@ export default function SecretRequest({
                 // Masked text rather than a password field, so no password manager
                 // offers to save it or fill it in.
                 type={MASKED_INPUT_TYPE}
+                data-secret-field
                 name={`dray-secret-${requestId}`}
                 aria-label={label ?? name}
                 placeholder={rows.length > 0 ? "Paste the value, or pick a saved one" : "Paste the value"}
@@ -419,7 +436,7 @@ export default function SecretRequest({
                 data-lpignore="true"
                 data-bwignore
                 data-form-type="other"
-                disabled={busy}
+                busy={busy}
                 aria-invalid={error !== null || undefined}
                 onChange={(e) => setFilled(e.currentTarget.value.trim() !== "")}
               />
@@ -502,7 +519,7 @@ export default function SecretRequest({
           )}
 
           {needsPassphrase && (
-            <NewPassphraseRow value={newPass} onChange={setNewPass} disabled={busy}>
+            <NewPassphraseRow value={newPass} onChange={setNewPass} busy={busy}>
               {fromElsewhere ? null : pasting ? share : null}
             </NewPassphraseRow>
           )}
@@ -511,7 +528,7 @@ export default function SecretRequest({
             <UnlockRow
               value={unlockPass}
               wrong={wrong || wait > 0}
-              disabled={busy}
+              busy={busy}
               onChange={(next) => {
                 setUnlockPass(next);
                 setWrong(false);
@@ -541,6 +558,30 @@ function PickAnother(props: Omit<ComponentProps<typeof VaultMenu>, "children">) 
         <ChevronDown />
       </Button>
     </VaultMenu>
+  );
+}
+
+/// Shaped like the field it stands in for: the saved one a card sends, with a ⌄
+/// where there is another to pick. A long name wraps: cut short, it could hide
+/// the `_PROD` that tells it from another.
+function SavedPick({ pick, many = false, disabled, className, ...props }: ComponentProps<"button"> & { pick: string; many?: boolean }) {
+  return (
+    <button
+      type="button"
+      aria-label={many ? `Use saved ${pick}, or pick another` : undefined}
+      {...props}
+      disabled={disabled || !many}
+      className={cn(
+        inputClassName,
+        "flex h-auto min-h-8 items-center gap-1.5 text-left text-sm disabled:pointer-events-auto disabled:cursor-default disabled:bg-transparent disabled:opacity-100 dark:disabled:bg-input/30",
+        many && "cursor-pointer",
+        className,
+      )}
+    >
+      <KeyIcon className="size-4 shrink-0" aria-hidden />
+      <span className="min-w-0 flex-1 wrap-anywhere">Use saved {pick}</span>
+      {many && <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
+    </button>
   );
 }
 
@@ -617,12 +658,12 @@ function IconField({
 export function NewPassphraseRow({
   value,
   onChange,
-  disabled,
+  busy,
   children,
 }: {
   value: { passphrase: string; repeat: string };
   onChange: (next: { passphrase: string; repeat: string }) => void;
-  disabled?: boolean;
+  busy?: boolean;
   children?: ReactNode;
 }) {
   const differs = value.repeat !== "" && value.passphrase !== value.repeat;
@@ -633,7 +674,7 @@ export function NewPassphraseRow({
         aria-label="New vault passphrase"
         placeholder="New passphrase"
         value={value.passphrase}
-        disabled={disabled}
+        busy={busy}
         onChange={(e) => onChange({ ...value, passphrase: e.currentTarget.value })}
       />
       <PassphraseInput
@@ -641,7 +682,7 @@ export function NewPassphraseRow({
         placeholder="Repeat"
         className="min-w-0 flex-1"
         value={value.repeat}
-        disabled={disabled}
+        busy={busy}
         aria-invalid={differs || undefined}
         onChange={(e) => onChange({ ...value, repeat: e.currentTarget.value })}
       />
@@ -656,13 +697,13 @@ function UnlockRow({
   value,
   onChange,
   wrong,
-  disabled,
+  busy,
   children,
 }: {
   value: string;
   onChange: (next: string) => void;
   wrong: boolean;
-  disabled?: boolean;
+  busy?: boolean;
   children?: ReactNode;
 }) {
   return (
@@ -673,7 +714,7 @@ function UnlockRow({
         aria-label="Vault passphrase"
         placeholder="Vault passphrase"
         value={value}
-        disabled={disabled}
+        busy={busy}
         onChange={(e) => onChange(e.currentTarget.value)}
       />
       {children}
@@ -911,8 +952,9 @@ export function SecretGroupRequest({
     }
   };
 
-  const onSubmit = (e: FormEvent) => {
+  const onSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    keepCaret(e.currentTarget);
     void send(false);
   };
 
@@ -1034,6 +1076,7 @@ export function SecretGroupRequest({
             // Masked text rather than a password field, so no password
             // manager offers to save it or fill it in.
             type={MASKED_INPUT_TYPE}
+            data-secret-field
             name={`dray-secret-${ask.requestId}`}
             placeholder="Paste the value"
             className="h-8 rounded-lg px-2.5 text-sm leading-[18px] [-webkit-text-security:disc] md:text-sm"
@@ -1045,7 +1088,7 @@ export function SecretGroupRequest({
             data-lpignore="true"
             data-bwignore
             data-form-type="other"
-            disabled={busy}
+            busy={busy}
             onChange={(e) => {
               const filled = e.currentTarget.value.trim() !== "";
               if (filled !== field.filled) setField(ask, { filled });
@@ -1056,23 +1099,7 @@ export function SecretGroupRequest({
     }
     return (
       <div className="flex min-w-0 flex-1 items-center gap-2">
-        {/* Shaped like the field it stands in for: what this one sends. */}
-        <button
-          type="button"
-          id={id}
-          disabled={busy || saved.length < 2}
-          aria-label={saved.length > 1 ? `Use saved ${field.pick}, or pick another` : undefined}
-          onClick={() => setPicking(ask)}
-          className={cn(
-            inputClassName,
-            "flex flex-1 items-center gap-1.5 text-left text-sm disabled:pointer-events-auto disabled:cursor-default disabled:bg-transparent disabled:opacity-100 dark:disabled:bg-input/30",
-            saved.length > 1 && "cursor-pointer",
-          )}
-        >
-          <KeyIcon className="size-4 shrink-0" aria-hidden />
-          <span className="min-w-0 flex-1 truncate">Use saved {field.pick}</span>
-          {saved.length > 1 && <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
-        </button>
+        <SavedPick id={id} pick={field.pick} many={saved.length > 1} disabled={busy} className="flex-1" onClick={() => setPicking(ask)} />
         <Button
           type="button"
           variant="ghost"
@@ -1187,7 +1214,7 @@ export function SecretGroupRequest({
         <UnlockRow
           value={unlockPass}
           wrong={wrong || wait > 0}
-          disabled={busy}
+          busy={busy}
           onChange={(next) => {
             setUnlockPass(next);
             setWrong(false);
@@ -1196,7 +1223,7 @@ export function SecretGroupRequest({
           {share()}
         </UnlockRow>
       ) : needsPassphrase ? (
-        <NewPassphraseRow value={newPass} onChange={setNewPass} disabled={busy}>
+        <NewPassphraseRow value={newPass} onChange={setNewPass} busy={busy}>
           {share()}
         </NewPassphraseRow>
       ) : (

@@ -1866,10 +1866,13 @@ impl SessionManager {
         // that picked it. A caller that read the index before a move (a relay,
         // the auto-continue timer) sends on what the task runs now instead of
         // moving it back.
-        let moved = match is_new_session {
+        let row = match is_new_session {
             true => None,
-            false => get_session_index_item(session_id).await?.filter(|i| i.harness != harness),
+            false => get_session_index_item(session_id).await?,
         };
+        // A bot being moved takes nothing: it would land on the copy left behind.
+        let _entered = crate::bots::moving::enter(row.as_ref().map_or(cwd, |r| &r.cwd))?;
+        let moved = row.filter(|i| i.harness != harness);
         let (harness, model, effort, permission_mode, fast) = match moved {
             Some(i) => (i.harness, i.model, i.effort, i.permission_mode, i.fast),
             None => (harness, model, effort, permission_mode, fast),
