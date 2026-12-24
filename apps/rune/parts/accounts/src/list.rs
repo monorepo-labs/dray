@@ -5,6 +5,7 @@ use rune::{Cursor, El, Side, Tx, icon, row, text};
 use ui_base::agents::{auto_update_agents, enabled_agents, set_agent_enabled, set_auto_update_agents};
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{At, Button, Item, Menu, Size, Variant, focus_ring, spinner, switch};
+use ui_base::store::place::server_of;
 use ui_base::{App, faces, type_};
 use ui_settings_rows::{
     CancelOrConfirm, CardRow, IconTile, Section, SettingRow, Status, card, command_chip, note, notes,
@@ -137,8 +138,8 @@ fn auto_merge(app: &App) -> Option<El> {
         );
         let face = faces::bot_face(look, &avatar, 16.0, faces::Mood::Idle);
         let on = bot.auto_merge == Some(true);
-        let id = bot.id.clone();
-        let flip = move |app: &mut App, _: &mut Tx| state::set_auto_merge(app, &id, !on);
+        let (id, server) = (bot.id.clone(), server_of(&bot.path).to_string());
+        let flip = move |app: &mut App, _: &mut Tx| state::set_auto_merge(app, &server, &id, !on);
         let key = format!("auto-merge/{}", bot.id);
         let row = SettingRow::new(format!("{key}/label"), &bot.name)
             .icon(face)

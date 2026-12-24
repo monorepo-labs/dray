@@ -1,10 +1,10 @@
 //! `./snap accounts`
 
 use dray_core::harness::Harness;
-use part_accounts::Machine;
 use part_accounts::state::{self, Form};
 use rune::{El, Side, TextEdit, Tx, col, el, row, text};
 use ui_base::kit::At;
+use ui_base::servers::fixture::server;
 use ui_base::{App, Place, Reply, Value, fixture, json, radius, snapshot, type_};
 use ui_settings_rows::with_heading;
 use ui_signin::Machines;
@@ -212,10 +212,7 @@ fn github(app: &mut App, answer: fn(&str) -> Option<Reply>) {
 /// A second machine, and the tab about it.
 fn on_box(app: &mut App, name: &str, asleep: bool, hold: Option<Hold>) {
     world(app, hold, |_, _, _| None);
-    state::state(app).machines = vec![Machine {
-        id: "box".into(),
-        cloud: asleep,
-    }];
+    app.machines.servers.list = vec![server("box", json!({ "cloud": asleep }))];
     let scene = app.part_mut::<Scene>();
     (scene.name, scene.asleep) = (name.into(), asleep);
     state::open(app, None);
@@ -254,7 +251,7 @@ fn main() {
         ("bots", bots),
         ("bots-refused", |app| {
             bots(app);
-            state::set_auto_merge(app, "reviewer", true);
+            state::set_auto_merge(app, "local", "reviewer", true);
         }),
         ("switched-off", |app| {
             setup(app);

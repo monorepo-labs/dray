@@ -2,10 +2,10 @@
 
 use dray_core::harness::Harness;
 use rune::{TextEdit, Tx};
+use ui_base::servers::fixture::server;
 use ui_base::{App, Reply, Value, json};
 use ui_signin::{LOCAL, Land, Machines};
 
-use crate::Machine;
 use crate::data::subtext;
 use crate::state::{self, CUSTOM_PROVIDER, Form, Gh, State, Tab};
 
@@ -34,6 +34,7 @@ fn hold(app: &mut App, server: &str, cmd: &str, args: Value, land: Land) {
 
 fn app() -> App {
     let mut app = App::bare();
+    app.use_parts(&[&crate::Accounts]);
     *app.part_mut::<Machines>() = Machines {
         name: |_, id| if id == "box" { "Box" } else { "This machine" }.into(),
         asleep: |app, id| id == "box" && app.part::<Wire>().is_some_and(|w| w.asleep),
@@ -138,11 +139,9 @@ fn with_form(auth: Option<&str>, reauth: bool) -> App {
     app
 }
 
-fn away(cloud: bool) -> Machine {
-    Machine {
-        id: "box".into(),
-        cloud,
-    }
+/// The box on the list, as one of Dray Cloud's or not.
+fn away(app: &mut App, cloud: bool) {
+    app.machines.servers.list = vec![server("box", json!({ "cloud": cloud }))];
 }
 
 #[test]
@@ -189,7 +188,7 @@ fn closing_the_install_dialog_leaves_the_settings_tab() {
 #[test]
 fn another_server_never_shows_this_ones_rows() {
     let mut app = with_agents(agents("mine"));
-    state::state(&mut app).machines = vec![away(false)];
+    away(&mut app, false);
     state::set_server(&mut app, "box");
     assert_eq!(shown(&mut app), None);
     let asked = take(&mut app, "agent_accounts");
@@ -203,7 +202,7 @@ fn another_server_never_shows_this_ones_rows() {
 #[test]
 fn a_sleeping_cloud_machine_is_woken_once_per_pick() {
     let mut app = with_agents(agents("mine"));
-    state::state(&mut app).machines = vec![away(true)];
+    away(&mut app, true);
     app.part_mut::<Wire>().asleep = true;
     state::set_server(&mut app, "box");
     assert!(tab(&mut app).wake.starting);
@@ -233,7 +232,7 @@ fn a_sleeping_cloud_machine_is_woken_once_per_pick() {
 #[test]
 fn a_wake_that_lands_after_moving_on_says_nothing() {
     let mut app = with_agents(agents("mine"));
-    state::state(&mut app).machines = vec![away(true)];
+    away(&mut app, true);
     app.part_mut::<Wire>().asleep = true;
     state::set_server(&mut app, "box");
     state::set_server(&mut app, LOCAL);
@@ -403,7 +402,7 @@ fn a_run_that_fails_late_says_nothing_on_the_next_form() {
 #[test]
 fn another_servers_sign_ins_are_this_machines_to_run() {
     let mut app = opened();
-    state::state(&mut app).machines = vec![away(false)];
+    away(&mut app, false);
     state::set_server(&mut app, "box");
     // This machine's rows first, then the box's.
     land(&mut app, "agent_accounts", Ok(json!([])));
@@ -488,10 +487,13 @@ fn agents_are_asked_in_the_tasks_folder_or_the_projects() {
     assert_eq!(take(&mut app, "agent_accounts").args["cwd"], "/new");
     state::state(&mut app).tab = None;
     // A folder on another machine is no place to ask this one in.
-    app.store
-        .land_projects(json!([project("dray://box/far", "2026-01-03T00:00:00Z")]));
+    app.store.project = Some("dray://box/far".into());
     state::open(&mut app, None);
     assert_eq!(take(&mut app, "agent_accounts").args["cwd"], "");
+    state::state(&mut app).tab = None;
+    app.store.project = Some("/picked".into());
+    state::open(&mut app, None);
+    assert_eq!(take(&mut app, "agent_accounts").args["cwd"], "/picked");
     state::state(&mut app).tab = None;
     // Another server is asked in its own home.
     state::open(&mut app, Some("box"));
@@ -609,11 +611,24 @@ fn a_failed_look_leaves_every_agent_as_it_was() {
 #[test]
 fn a_bot_that_may_not_merge_says_why_until_the_next_try() {
     let mut app = opened();
-    state::set_auto_merge(&mut app, "dev", true);
-    let args = land(&mut app, "set_bot_auto_merge", Err(json!("not this agent")));
-    assert_eq!(args, json!({ "id": "dev", "on": true }));
+    state::set_auto_merge(&mut app, "box", "dev", true);
+    let asked = take(&mut app, "set_bot_auto_merge");
+    assert_eq!(
+        (asked.server.as_str(), asked.args),
+        ("box", json!({ "id": "dev", "on": true }))
+    );
+    (asked.land)(&mut app, Err(json!("not this agent")), &mut Tx::default());
     let refused = |app: &mut App| app.part_mut::<State>().merge_refused.get("dev").cloned();
     assert_eq!(refused(&mut app).as_deref(), Some("not this agent"));
-    state::set_auto_merge(&mut app, "dev", true);
+    state::set_auto_merge(&mut app, "box", "dev", true);
     assert_eq!(refused(&mut app), None);
+}
+
+#[test]
+fn an_agent_added_elsewhere_is_read_from_there() {
+    let mut app = opened();
+    away(&mut app, false);
+    app.part_mut::<Wire>().held.clear();
+    app.heard_from("box", "acp_agents_changed", json!(null), &mut Tx::default());
+    assert_eq!(take(&mut app, "agent_availability").server, "box");
 }
