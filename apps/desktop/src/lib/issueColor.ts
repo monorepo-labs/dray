@@ -17,6 +17,12 @@
 /// a relative luminance of `1.05/3 - 0.05`.
 const MAX_LIGHT_LUMINANCE = 0.3;
 
+/// Under this a colour is as good as black on the dark surfaces, and is lifted
+/// to `MIN_DARK_LUMINANCE`, about 3:1 there. The gap keeps GitHub's own darkest
+/// labels, `#5319e7` and `#b60205`, as they are.
+const NEAR_BLACK = 0.07;
+const MIN_DARK_LUMINANCE = 0.14;
+
 /// One sRGB channel with gamma removed. What luminance is summed over.
 function linearize(channel: number): number {
   const c = channel / 255;
@@ -49,7 +55,20 @@ export function luminance(color: string): number | null {
 /// that somehow refuses to fall cannot spin.
 const MAX_PASSES = 8;
 
-/// The tracker's colour, dark enough to read on the mode's own background.
+/// A near-black mixed toward white until it reads on a dark surface. Mixed, not
+/// scaled as light mode does: black times anything is black.
+function lift(rgb: [number, number, number]): [number, number, number] {
+  let out = rgb;
+  for (let mix = 0.05; mix < 1 && luminanceOf(out) < MIN_DARK_LUMINANCE; mix += 0.05) {
+    out = rgb.map((channel) => Math.round(channel + (255 - channel) * mix)) as [number, number, number];
+  }
+  return out;
+}
+
+const toHex = (rgb: [number, number, number]) =>
+  `#${rgb.map((channel) => channel.toString(16).padStart(2, "0")).join("")}`;
+
+/// The tracker's colour, readable on the mode's own background.
 ///
 /// **The hue is kept and the lightness is spent.** A workspace that paints "In
 /// Review" green has to read green here — that is the whole reason these marks
@@ -63,13 +82,12 @@ const MAX_PASSES = 8;
 /// so. Each pass re-measures the *rounded* channels, which is what is returned,
 /// so the colour that was checked is the colour that is drawn.
 ///
-/// Dark mode is returned untouched: the palette was designed for it, and
-/// correcting a colour that already reads would only make the app disagree with
-/// the tracker beside it for nothing.
+/// Dark mode is returned untouched but for a near-black: the palette was
+/// designed for it, and correcting a colour that already reads would only make
+/// the app disagree with the tracker beside it for nothing.
 export function readableStateColor(color: string, light: boolean): string {
-  if (!light) return color;
-
   const rgb = parseHex(color);
+  if (!light) return rgb && luminanceOf(rgb) < NEAR_BLACK ? toHex(lift(rgb)) : color;
   if (!rgb || luminanceOf(rgb) <= MAX_LIGHT_LUMINANCE) return color;
 
   let scale = 1;
@@ -83,5 +101,5 @@ export function readableStateColor(color: string, light: boolean): string {
     out = rgb.map((channel) => Math.round(channel * scale)) as [number, number, number];
   }
 
-  return `#${out.map((channel) => channel.toString(16).padStart(2, "0")).join("")}`;
+  return toHex(out);
 }

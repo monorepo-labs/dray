@@ -20,6 +20,7 @@ import {
   prStatus,
   slugKey,
   slugOf,
+  readyToAnnounce,
   readyToMerge,
   sessionBranch,
   stripBotMarkers,
@@ -209,6 +210,25 @@ describe("mergeReadiness", () => {
   it("distinguishes behind-base from blocked", () => {
     expect(mergeReadiness(pr({ mergeStateStatus: "BEHIND" })).label).toBe("Behind main");
   });
+
+  // GitHub answers `UNSTABLE` for a check still going as for one that failed,
+  // and `CLEAN` over one it does not require.
+  it("says checks are running while they are, whatever GitHub calls it", () => {
+    for (const mergeStateStatus of ["UNSTABLE", "CLEAN"] as const) {
+      const running = mergeReadiness(pr({ mergeStateStatus, checks: [check("success"), check("pending")] }));
+      expect(running.label).toBe("Checks running");
+      expect(running.detail).not.toContain("red");
+    }
+    const both = mergeReadiness(pr({ mergeStateStatus: "UNSTABLE", checks: [check("failure"), check("pending")] }));
+    expect(both.label).toBe("Checks not passing");
+    expect(both.detail).toContain("still running");
+  });
+
+  it("keeps a real blocker over running checks", () => {
+    const checks = [check("pending")];
+    expect(mergeReadiness(pr({ mergeStateStatus: "BEHIND", checks })).label).toBe("Behind main");
+    expect(mergeReadiness(pr({ mergeable: "CONFLICTING", checks })).tone).toBe("conflict");
+  });
 });
 
 describe("readyToMerge", () => {
@@ -278,6 +298,17 @@ describe("readyToMerge", () => {
     expect(readyToMerge(mark({ state: "MERGED", mergeable: null, mergeStateStatus: null }))).toBe(
       false,
     );
+  });
+});
+
+describe("readyToAnnounce", () => {
+  const state = { state: "OPEN", isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: null } as const;
+
+  it("waits for checks GitHub does not", () => {
+    expect(readyToAnnounce({ ...state, checksState: "RUNNING" })).toBe(false);
+    expect(readyToAnnounce({ ...state, checksState: "CLEAR" })).toBe(true);
+    // Not knowing stays not knowing, or a recompute reads as a change.
+    expect(readyToAnnounce({ ...state, mergeable: "UNKNOWN", checksState: "RUNNING" })).toBe(null);
   });
 });
 

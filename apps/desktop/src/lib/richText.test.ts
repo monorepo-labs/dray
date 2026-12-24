@@ -320,8 +320,24 @@ describe("moveText", () => {
   const from = { start: 5, end: 5 + tag.length };
 
   it("moves a tag whole, either way", () => {
-    expect(moveText(value, from, 0)).toEqual({ value: `${tag}read  first`, caret: tag.length });
-    expect(moveText(value, from, value.length)).toEqual({ value: `read  first${tag}`, caret: value.length });
+    const spaced = `${value} `;
+    expect(moveText(spaced, from, 0, [from])).toEqual({ value: `${tag} read  first `, caret: tag.length });
+    expect(moveText(spaced, from, spaced.length, [from])).toEqual({ value: `read  first ${tag}`, caret: spaced.length });
+  });
+
+  it("keeps a tag off the word it lands against", () => {
+    expect(moveText(value, from, value.length, [from])).toEqual({
+      value: `read  first ${tag}`,
+      caret: value.length + 1,
+    });
+    expect(moveText(value, from, 2, [from])?.value).toBe(`re ${tag} ad  first`);
+    const word = { start: 0, end: 4 };
+    expect(moveText(value, word, from.end, [from])?.value).toBe(` ${tag} read first`);
+    expect(moveText(value, { start: from.end + 1, end: value.length }, from.start, [from])?.value).toBe(`read first ${tag} `);
+  });
+
+  it("moves plain words as they are", () => {
+    expect(moveText("ab cd", { start: 0, end: 2 }, 5)?.value).toBe(" cdab");
   });
 
   it("moves nothing dropped on itself", () => {

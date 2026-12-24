@@ -40,11 +40,11 @@ const lose = (sent: Unsent, held: string[] = [], queued: Queued[] = [], error = 
   messageOver("s", row, error);
 };
 /// Two sent before either came back.
-const loseBoth = (one: Unsent, two: Unsent) => {
+const loseBoth = (one: Unsent, two: Unsent, error = "s is not connected") => {
   const at = sendTick();
   sendingMessage("s", "one", one, at, []);
   sendingMessage("s", "two", two, at, []);
-  for (const row of ["one", "two"]) messageOver("s", row, "s is not connected");
+  for (const row of ["one", "two"]) messageOver("s", row, error);
 };
 /// What of `sent` goes out, by what the server holds.
 const rest = async (sent: Unsent, logged: AgentEvent[], queued: Queued[] = []) => {
@@ -153,6 +153,25 @@ describe("a message whose reply was lost", () => {
     const again = notLanded("s", words("gone"), sendTick(), async () => ({ queued: [], logged: [] }));
     await vi.advanceTimersByTimeAsync(11_000);
     expect((await again).text).toBe("gone");
+  });
+});
+
+describe("words the server is asked after in vain", () => {
+  it("are asked after again whole, the ones already found too", async () => {
+    vi.useFakeTimers();
+    loseBoth(words("one"), words("two"), LOST);
+    const both = words("one\ntwo");
+    let reads = 0;
+    const logged = [prompt("n", "one")];
+    const failed = notLanded("s", both, sendTick(), async () => {
+      if (reads++) throw new Error(LOST);
+      return { queued: [], logged };
+    }).catch((e) => String(e));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(await failed).toContain(LOST);
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(await rest(both, logged)).toBe("two");
+    expect(messageUnsure("s", words("one"), sendTick()), "forgotten once told").toBe(false);
   });
 });
 

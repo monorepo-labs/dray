@@ -7,11 +7,12 @@ import {
   indexAt,
   moveText,
   paintedAs,
-  selectedEnds,
   selectionRange,
+  heldSelection,
   placeCaret,
   readValue,
   renderInto,
+  selectBetween,
   revealCaret,
 } from "@/lib/richDom";
 import { chipSignature, placeSegments, pushEntry, type Entry, type Placed } from "@/lib/richText";
@@ -210,11 +211,11 @@ export default function RichInput({
     // none of those — the browser has already put the character in — so it
     // reaches nothing here and the tree is left exactly as the browser left it.
     if (arrived || next !== signature.current || !paintedAs(el, placed, classOf)) {
-      // Selecting closes the tag the caret was in, which redraws the text the
-      // selection is on.
-      const selected = focused.current && !arrived ? selectedEnds(el) : null;
+      // A selection reaching a chip opens it, and has to outlive that rebuild,
+      // or the Backspace after a select all deletes nothing.
+      const held = arrived || !focused.current ? null : heldSelection(el);
       renderInto(el, placed, classOf);
-      if (selected) placeCaret(el, selected.anchor, selected.focus);
+      if (held && Math.min(held.anchor, held.focus) === target) selectBetween(el, held);
       else if (focused.current) placeCaret(el, target);
     }
 
@@ -375,7 +376,10 @@ export default function RichInput({
         dragging.current = null;
         if (own && ref.current && readValue(ref.current) === own.text) {
           const to = indexAt(ref.current, event.clientX, event.clientY);
-          const moved = to === null ? null : moveText(own.text, own, to);
+          const tags = placeSegments(highlightSegments(own.text, inlineCommands), null)
+            .filter((run) => run.label !== null)
+            .map((run) => ({ start: run.start, end: run.start + run.segment.text.length }));
+          const moved = to === null ? null : moveText(own.text, own, to, tags);
           if (moved) onChange(moved.value, moved.caret);
           return;
         }

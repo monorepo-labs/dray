@@ -112,15 +112,22 @@ export async function notLanded(
   read: (held: ReadonlySet<string>[]) => Promise<{ queued: Queued[]; logged: AgentEvent[] }>,
 ): Promise<Unsent> {
   const claimed = new Set<string>();
+  // Forgotten only once all are known: a read that fails leaves the reader with
+  // every word, the landed ones too, and the next try has to find them again.
+  const there = new Set<string>();
+  const done = () => {
+    for (const row of there) messageOver(sessionId, row);
+    return rest;
+  };
   let rest = sent;
   for (;;) {
-    const unsure = (messages.get(sessionId) ?? []).filter(holds(rest, at));
-    if (!unsure.length) return rest;
+    const unsure = (messages.get(sessionId) ?? []).filter((m) => !there.has(m.row) && holds(rest, at)(m));
+    if (!unsure.length) return done();
     const { queued, logged } = await read(unsure.map((m) => m.held));
     let landing = 0;
     for (const m of unsure) {
       if (landed(m, queued, logged, claimed)) {
-        messageOver(sessionId, m.row);
+        there.add(m.row);
         rest = {
           ...rest,
           text: without(rest.text, m.text) ?? rest.text,
@@ -129,7 +136,7 @@ export async function notLanded(
         };
       } else if (m.left) landing = Math.max(landing, m.sentAt + LANDING_MS - Date.now());
     }
-    if (landing <= 0) return rest;
+    if (landing <= 0) return done();
     await new Promise((resolve) => setTimeout(resolve, Math.min(landing, 1000)));
   }
 }

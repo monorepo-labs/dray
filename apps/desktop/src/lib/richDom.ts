@@ -206,29 +206,43 @@ export function caretOf(root: HTMLElement): number | null {
   return offsetOf(root, range.startContainer, range.startOffset);
 }
 
-/// Puts the caret at an index, or selects up to `focus`, its moving end.
-export function placeCaret(root: HTMLElement, index: number, focus = index): void {
-  const from = locate(root, index);
-  const to = focus === index ? from : locate(root, focus);
-  window.getSelection()?.setBaseAndExtent(from.node, from.offset, to.node, to.offset);
-}
+/// Puts the caret at an index.
+export function placeCaret(root: HTMLElement, index: number): void {
+  const { node, offset } = locate(root, index);
 
-/// The two ends of a selection in this box as indexes, in the order the reader
-/// made it, or `null` for a caret.
-export function selectedEnds(root: HTMLElement): { anchor: number; focus: number } | null {
+  const range = document.createRange();
+  range.setStart(node, offset);
+  range.collapse(true);
+
   const selection = window.getSelection();
-  const { anchorNode, focusNode } = selection ?? {};
-  if (!selection || !anchorNode || !focusNode) return null;
-  if (!root.contains(anchorNode) || !root.contains(focusNode)) return null;
-  const anchor = offsetOf(root, anchorNode, selection.anchorOffset);
-  const focus = offsetOf(root, focusNode, selection.focusOffset);
-  return anchor === focus ? null : { anchor, focus };
+  selection?.removeAllRanges();
+  selection?.addRange(range);
 }
 
 /// The index under a point on screen, or `null` where it is not in this box.
 export function indexAt(root: HTMLElement, x: number, y: number): number | null {
   const range = document.caretRangeFromPoint?.(x, y);
   return range && root.contains(range.startContainer) ? offsetOf(root, range.startContainer, range.startOffset) : null;
+}
+
+/// The selection's two ends as indexes, or `null` for a caret or one elsewhere.
+/// Taken before a rebuild, which throws its nodes away, and put back after by
+/// [`selectBetween`].
+export function heldSelection(root: HTMLElement): { anchor: number; focus: number } | null {
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed) return null;
+
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+  if (!anchorNode || !focusNode || !root.contains(anchorNode) || !root.contains(focusNode)) return null;
+
+  return { anchor: offsetOf(root, anchorNode, anchorOffset), focus: offsetOf(root, focusNode, focusOffset) };
+}
+
+/// Selects between two indexes, the way round they were taken.
+export function selectBetween(root: HTMLElement, ends: { anchor: number; focus: number }): void {
+  const anchor = locate(root, ends.anchor);
+  const focus = locate(root, ends.focus);
+  window.getSelection()?.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
 }
 
 /// Scrolls the box, and only the box, so the selection's moving end is in view.
@@ -376,17 +390,24 @@ export function selectionRange(root: HTMLElement): { start: number; end: number 
 }
 
 /// `value` with the text in `from` moved to `to`, and the index it ends at.
-/// `null` where `to` is inside it, which moves nothing.
+/// `null` where `to` is inside it, which moves nothing. A tag of `tags` landing
+/// against a word gets a space, or the two would read as one path or as no tag.
 export function moveText(
   value: string,
   from: { start: number; end: number },
   to: number,
+  tags: { start: number; end: number }[] = [],
 ): { value: string; caret: number } | null {
   if (to >= from.start && to <= from.end) return null;
   const text = value.slice(from.start, from.end);
   const rest = value.slice(0, from.start) + value.slice(from.end);
   const at = to < from.start ? to : to - text.length;
-  return { value: rest.slice(0, at) + text + rest.slice(at), caret: at + text.length };
+  const starts = (i: number) => tags.some((tag) => tag.start === i);
+  const ends = (i: number) => tags.some((tag) => tag.end === i);
+  const [before, after] = [rest.slice(0, at), rest.slice(at)];
+  const lead = (starts(from.start) || ends(to)) && /\S$/.test(before) && /^\S/.test(text) ? " " : "";
+  const tail = (ends(from.end) || starts(to)) && /\S$/.test(text) && /^\S/.test(after) ? " " : "";
+  return { value: before + lead + text + tail + after, caret: at + lead.length + text.length };
 }
 
 /// The one range two strings differ over — common prefix and common suffix cut

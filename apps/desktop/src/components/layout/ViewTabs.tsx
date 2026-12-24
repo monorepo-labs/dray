@@ -49,6 +49,7 @@ import {
   addBlankTab,
   closeBlankTab,
   closeTab,
+  leaveBlankTab,
   openInBrowser,
   pageColour,
   setPendingTab,
@@ -1633,8 +1634,8 @@ export function NewTaskTabs({
     lightNewTaskBrowser(true);
     onChange?.();
   };
-  // The row draws the one blank being filled in. Any other left behind would
-  // turn up as a tab of the task sent from here.
+  // Gone from the store too, or it would turn up as a tab of the task sent
+  // from here.
   const dropBlank = () => {
     if (blank !== null) closeBlankTab(browser.id, blank, false);
   };
@@ -1677,7 +1678,7 @@ export function NewTaskTabs({
           active={browser.lit && page.active && !pending}
           strip
           onPick={() => {
-            dropBlank();
+            leaveBlankTab(browser.id);
             void activateTab(browser.id, page.id);
             showBrowser();
           }}

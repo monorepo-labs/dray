@@ -188,23 +188,23 @@ export default function ServersSettings() {
       .then((answer) => patchUpdate(id, { busy: false, said: answer === "current" ? "No newer release is out yet." : undefined }))
       .catch((e) => patchUpdate(id, { busy: false, said: String(e) }));
   };
-  // Why the last link, move or unlink from a row ended badly, per server.
-  const [linkErrors, setLinkErrors] = useState<Record<string, string>>({});
-  const linkAction = (id: string, act: () => Promise<unknown>) => {
-    setLinkErrors(({ [id]: _, ...rest }) => rest);
-    act().catch((e) => setLinkErrors((all) => ({ ...all, [id]: String(e) })));
+  // Why the last link, move, unlink or rename from a row ended badly, per server.
+  const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
+  const rowAction = (id: string, act: () => Promise<unknown>) => {
+    setRowErrors(({ [id]: _, ...rest }) => rest);
+    act().catch((e) => setRowErrors((all) => ({ ...all, [id]: String(e) })));
   };
   const orgMenu = (id: string): OrgMenu => ({
     orgs,
     current: links.orgOf(id),
-    onMove: (org) => linkAction(id, () => linkTo(id, org)),
+    onMove: (org) => rowAction(id, () => linkTo(id, org)),
     onUnlink: () => {
       setRenaming(null);
       setConfirming(`unlink:${id}`);
     },
   });
   const unlink = (id: string) =>
-    linkAction(id, async () => {
+    rowAction(id, async () => {
       const done = await invoke<{ warning: string | null }>("org_unlink", {}, id);
       if (done.warning) throw done.warning;
     });
@@ -224,7 +224,7 @@ export default function ServersSettings() {
 
   const row = (id: string) => {
     const link = links.links[id];
-    const error = linkErrors[id] ?? link?.error ?? null;
+    const error = rowErrors[id] ?? link?.error ?? null;
     if (id === LOCAL)
       return (
         <ThisMacRow
@@ -232,7 +232,7 @@ export default function ServersSettings() {
           link={link}
           linkError={error}
           menu={orgMenu(id)}
-          onCancelLink={() => linkAction(id, () => invoke("org_link_cancel", {}, id))}
+          onCancelLink={() => rowAction(id, () => invoke("org_link_cancel", {}, id))}
           confirming={confirming === `unlink:${id}`}
           onCancel={() => setConfirming(null)}
           onConfirm={() => {
@@ -260,7 +260,7 @@ export default function ServersSettings() {
               onCancel={() => setRenaming(null)}
               onCommit={(name) => {
                 setRenaming(null);
-                void invoke("rename_server", { id: server.id, name }, LOCAL).catch(console.error);
+                rowAction(server.id, () => invoke("rename_server", { id: server.id, name }, LOCAL));
               }}
             />
           </div>
@@ -271,7 +271,7 @@ export default function ServersSettings() {
           link={link}
           linkError={error}
           menu={orgMenu(server.id)}
-          onCancelLink={() => linkAction(id, () => invoke("org_link_cancel", {}, id))}
+          onCancelLink={() => rowAction(id, () => invoke("org_link_cancel", {}, id))}
           onTrust={(fix) => setTrusting({ server, fix })}
           update={state}
           onUpdate={() => update(server.id)}
@@ -638,9 +638,9 @@ function TurnOffInPlace({ cutsOff, onKeep, onTurnOff }: { cutsOff: boolean; onKe
     };
   }, [onKeep]);
   return (
-    <div ref={box}>
-      <CancelOrConfirm verb="Turn off Remote Access" autoFocus onCancel={onKeep} onConfirm={onTurnOff}>
-        {cutsOff && <span className="text-xs text-muted-foreground">This drops Dray's connection to it.</span>}
+    <div ref={box} data-question>
+      <CancelOrConfirm verb="Turn off Remote" className="flex-wrap justify-end" autoFocus onCancel={onKeep} onConfirm={onTurnOff}>
+        {cutsOff && <span className="text-xs text-muted-foreground">Disconnects Dray</span>}
       </CancelOrConfirm>
     </div>
   );
@@ -681,9 +681,10 @@ function SwitchConfirm({
 /// it is not answering.
 function RemoteLine({ server, connected }: { server: ServerId; connected: boolean }) {
   const [remote] = useRemoteAccess(server, connected);
-  if (!connected || !remote?.on) return null;
+  if (!connected || !remote) return null;
+  // Said while off too: a refused turn-on leaves it off.
   if (remote.error) return <span className="text-destructive">{remote.error}</span>;
-  if (remote.address) return null;
+  if (!remote.on || remote.address) return null;
   // What Tailscale still wants is drawn under the row, by `TailnetNeed`.
   if (remote.tailscale && remote.need) return null;
   return (
@@ -1500,9 +1501,9 @@ function OrgPicker({ orgs, value, onPick }: { orgs: LinkedOrg[]; value: LinkedOr
     value: org.id,
     label: org.name,
     content: (
-      <span className="flex items-center gap-1.5">
+      <span className="flex min-w-0 items-center gap-1.5">
         <OrgBadge org={org} />
-        {org.name}
+        <span className="truncate">{org.name}</span>
       </span>
     ),
   });

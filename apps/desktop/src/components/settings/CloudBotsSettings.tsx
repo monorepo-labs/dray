@@ -17,7 +17,7 @@ import {
   type CloudBots,
   harnessOfSignIn,
   manageBots,
-  refreshCloudBots,
+  retryCloudBots,
   SIGN_IN_AGENTS,
   keptSignIns,
   signedIn,
@@ -48,7 +48,7 @@ export default function CloudBotsSettings({ onOpenChat }: { onOpenChat: (chat: S
     return error ? (
       <div className="flex items-center gap-2 px-1">
         <p className="min-w-0 flex-1 text-ui break-words text-destructive">{error}</p>
-        <Button variant="outline" size="sm" onClick={() => void refreshCloudBots()}>
+        <Button variant="outline" size="sm" onClick={() => void retryCloudBots()}>
           Retry
         </Button>
       </div>
@@ -109,7 +109,14 @@ function PlanSection({ bots }: { bots: CloudBots }) {
           title={`${plan.name} · ${usd(bots.priceCents)} a month`}
           detail={`${plan.ends ? "Ends" : "Renews"} ${shortDate(plan.periodEnd)}`}
         >
-          <Button variant="outline" size="sm" onClick={() => void manageBots().catch((e) => setError(String(e)))}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setError(null);
+              void manageBots().catch((e) => setError(String(e)));
+            }}
+          >
             Manage
             <ArrowUpRight className="text-muted-foreground" />
           </Button>
@@ -153,7 +160,10 @@ function HoursSection({ bots }: { bots: CloudBots }) {
                 <DropdownMenuItem
                   key={dollars}
                   className="gap-3 text-ui"
-                  onSelect={() => void buyHours(dollars).catch((e) => setError(String(e)))}
+                  onSelect={() => {
+                    setError(null);
+                    void buyHours(dollars).catch((e) => setError(String(e)));
+                  }}
                 >
                   <span className="flex-1">{hoursOf((dollars * 100) / bots.centsPerHour)}</span>
                   <span className="text-muted-foreground">${dollars}</span>

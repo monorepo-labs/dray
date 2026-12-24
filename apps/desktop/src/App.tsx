@@ -325,6 +325,7 @@ function App() {
   const {
     selectedSessionId,
     selectedSession,
+    knownRow,
     sessions,
     sessionIndexItems,
     statusBySession,
@@ -2012,10 +2013,11 @@ function App() {
         const repo = failedReadRepo(slugOf(key) ?? knownSlug(key) ?? remote);
         return error?.kind === "other" ? [{ name, repo, error }] : [];
       });
+  const pullsAnswered = pullsSearch
+    ? !!prSearch.answer
+    : pullsKeys.some((key) => prMarks.marksIn(key) !== undefined);
   const pullsLoaded =
-    pullsSearch
-      ? !!prSearch.answer || !!prSearch.error
-      : pullsKeys.some((key) => prMarks.marksIn(key) !== undefined || prMarks.errorFor(key));
+    pullsAnswered || (pullsSearch ? !!prSearch.error : pullsKeys.some((key) => prMarks.errorFor(key)));
   const [pullsReading, setPullsReading] = useState(false);
   /// The checkout a PR's new session is made in: the one the PR was read
   /// through, else any attached checkout of its repo — never a `github:` key,
@@ -2076,9 +2078,9 @@ function App() {
   const openPrSession = (item: SessionIndexItem) => {
     const bot = botOfPrSession(item);
     goToSession(() => {
-      if (!bot) return void handleSelectSessionIndexItem(item.sessionId);
+      if (!bot) return void handleSelectSessionIndexItem(item.sessionId, item);
       setTaskTabs((prev) => openTaskTab(prev, bot.id, { sessionId: item.sessionId, title: item.title }));
-      pickTaskTab(bot.id, item.sessionId);
+      pickTaskTab(bot.id, item.sessionId, item);
     });
   };
   /// Makes the checkout `plan` names where it is not one already: attaches a
@@ -2659,10 +2661,10 @@ function App() {
     const prev = lastTurn.current;
     lastTurn.current = { sessionId: selectedSessionId, busy };
     if (prev.sessionId !== selectedSessionId || !prev.busy || busy) return;
-    pullRequests.refresh();
+    pullRequests.reread();
     void prMarks.refresh();
     setTurnsEnded((n) => n + 1);
-  }, [selectedSessionId, busy, pullRequests.refresh, prMarks.refresh]);
+  }, [selectedSessionId, busy, pullRequests.reread, prMarks.refresh]);
 
   // The same reads, mid-turn, where Claude Code says what moved: an agent that
   // opens a PR and then spends minutes on CI no longer hides it until the turn
@@ -2680,9 +2682,9 @@ function App() {
         }
         if (sessionId !== selectedSessionId) return;
         refreshWorkStatus();
-        if (pullRequest) pullRequests.refresh();
+        if (pullRequest) pullRequests.reread();
       }),
-    [selectedSessionId, prMarks.refreshRepo, prMarks.refreshAfterWrite, pullRequests.refresh, refreshWorkStatus],
+    [selectedSessionId, prMarks.refreshRepo, prMarks.refreshAfterWrite, pullRequests.reread, refreshWorkStatus],
   );
 
   // A doc arriving on screen is re-read, because the watcher behind `DocsPanel`
@@ -3997,7 +3999,9 @@ function App() {
   // it meanwhile. The transcript still waits on the snapshot, and draws an
   // empty pane until it lands rather than a different screen.
   const shownSession =
-    selectedSession ?? sessionIndexItems.find((i) => i.sessionId === selectedSessionId) ?? null;
+    selectedSession ??
+    sessionIndexItems.find((i) => i.sessionId === selectedSessionId) ??
+    (knownRow?.sessionId === selectedSessionId ? knownRow : null);
   // The session whose row the titlebar draws: the bot's chat over its lit task.
   const rowSession = stripOwner ?? shownSession;
   // The lit group's panes beside the main view. A task's transcript in one
@@ -4148,10 +4152,10 @@ function App() {
   // What every transcript on screen reports back through: the main column, a
   // split pane and a crew card alike.
   /// Steps into a task tab: its chat on screen, the bot's row kept above it.
-  const pickTaskTab = (bot: string, id: string) => {
+  const pickTaskTab = (bot: string, id: string, known?: SessionIndexItem) => {
     setTaskTabVia(bot);
     setViewTabs((prev) => ({ ...prev, [id]: "chat" }));
-    void handleSelectSessionIndexItem(id);
+    void handleSelectSessionIndexItem(id, known);
   };
 
   /// A task clicked in a bot's chat or its Tasks tab opens as a tab in the
@@ -4186,7 +4190,7 @@ function App() {
       return;
     }
     setTaskTabs((prev) => openTaskTab(prev, bot.id, { sessionId: id, title: task.title }));
-    pickTaskTab(bot.id, id);
+    pickTaskTab(bot.id, id, task);
   };
 
   /// A subtask picked from the card above a task's composer. Inside a bot's
@@ -5411,6 +5415,7 @@ function App() {
           <PullsView
             rows={pullRows}
             loaded={pullsLoaded}
+            answered={pullsAnswered}
             hasRepos={pullsSearch || pullsKeys.length > 0}
             missing={pullsMissing}
             errors={pullsErrors}

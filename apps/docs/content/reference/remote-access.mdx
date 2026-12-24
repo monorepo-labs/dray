@@ -103,7 +103,7 @@ What to know:
 
 - **The address stays the same.** It survives restarts of the server and of your Mac, so a Mac that added it once keeps working.
 - **Dray open or closed.** The background server answers, not the app, so other Macs can reach this one while it is awake even with Dray quit. Not while it sleeps.
-- **It stays on.** Dray remembers the setting and turns Remote access back on whenever the server starts. To turn it off, press **Remote**, then **Turn off Remote Access**. That drops every connected Mac.
+- **It stays on.** Dray remembers the setting and turns Remote access back on whenever the server starts. To turn it off, press **Remote**, then **Turn off Remote**. That drops every connected Mac.
 - **The token is the key.** Anyone with the address and the token can use your sessions, run agents and read your code. Share it only with machines you own. The token is kept in `~/.dray/serve-token`. To change it, delete that file and restart the server (Quit → **Quit completely**, then open Dray). Every Mac that used the old token then needs the new one.
 - **The relay cannot read your traffic.** The address is served through Dray's own relay, `relay.drayhq.com`. The encrypted connection ends on your Mac, with a key that never leaves it, so the relay passes bytes it cannot read.
 

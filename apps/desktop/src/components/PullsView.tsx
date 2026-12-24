@@ -102,6 +102,7 @@ function ScopeMenu({ scope, onScope }: { scope: PullsScope; onScope: (scope: Pul
 export default function PullsView({
   rows,
   loaded,
+  answered,
   hasRepos,
   missing,
   errors,
@@ -126,6 +127,9 @@ export default function PullsView({
   /// At least one repo has answered, or failed to. Until then there is nothing
   /// to say about an empty list.
   loaded: boolean;
+  /// At least one repo has answered. False with an error standing means
+  /// nothing here knows whether there are pull requests.
+  answered: boolean;
   /// Whether any project is in scope at all.
   hasRepos: boolean;
   /// `gh` missing or logged out, which no row can be drawn without, and the
@@ -247,7 +251,8 @@ export default function PullsView({
 
         <div className="flex-1" aria-hidden />
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        {/* Wraps where the pane leaves less than one line of it. */}
+        <div className="flex flex-wrap items-center justify-end gap-1.5">
           <ScopeMenu scope={scope} onScope={onScope} />
           {ownerList.length > 0 && (
             <RepoMenu
@@ -317,7 +322,7 @@ export default function PullsView({
           </p>
         ) : !loaded ? (
           <p className="px-3 py-2 text-ui text-muted-foreground">Reading…</p>
-        ) : sections.length === 0 ? (
+        ) : !answered && errors.length > 0 ? null : sections.length === 0 ? (
           <p className="px-3 py-4 text-ui text-muted-foreground">
             {query && rows.length > 0
               ? `No pull request matches “${query}”.`

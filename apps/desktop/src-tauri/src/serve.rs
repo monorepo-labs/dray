@@ -2623,6 +2623,16 @@ macro_rules! table {
     };
 }
 
+/// Runs a change to a sign-in every window draws, and has the others read theirs
+/// again once it lands.
+async fn telling<T, E>(sink: Sink, change: impl std::future::Future<Output = Result<T, E>>) -> Result<T, E> {
+    let done = change.await;
+    if done.is_ok() {
+        sink.emit(crate::byo_boat::PLUGINS_CHANGED, ()).ok();
+    }
+    done
+}
+
 /// Remote access, on every server: the Mac's, where it moved from the app,
 /// and a `dray-serve`'s, which Settings turns on from another machine as
 /// `dray server tunnel on` does on its own.
@@ -3046,9 +3056,9 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         plugin_listings(fresh: bool) => crate::byo_boat::plugin_listings(fresh).await;
         plugin_add(source: String) => crate::byo_boat::plugin_add(source).await;
         plugin_remove(id: String) => crate::byo_boat::plugin_remove(id).await;
-        boat_connect(key: String, provider: Option<String>) => crate::byo_boat::boat_connect(key, provider).await;
-        sandbox_add(key: String, provider: String) => crate::byo_boat::sandbox_add(key, provider).await;
-        boat_disconnect(provider: Option<String>) => crate::byo_boat::boat_disconnect(provider).await;
+        boat_connect(key: String, provider: Option<String>) => telling(sink, crate::byo_boat::boat_connect(key, provider)).await;
+        sandbox_add(key: String, provider: String) => telling(sink, crate::byo_boat::sandbox_add(key, provider)).await;
+        boat_disconnect(provider: Option<String>) => telling(sink, crate::byo_boat::boat_disconnect(provider)).await;
         boat_sign_ins(provider: Option<String>) => crate::byo_boat::boat_sign_ins(provider).await;
         boat_sign_in(agent: String, provider: Option<String>) => crate::byo_boat::boat_sign_in(agent, provider).await;
         boat_sign_in_code(code: String, provider: Option<String>) => crate::byo_boat::boat_sign_in_code(code, provider).await;
@@ -3103,21 +3113,21 @@ async fn dispatch(cmd: &str, args: Value, sink: Sink) -> Answer {
         merge_access(cwd: String) => ok(github::merge_access(cwd).await);
         get_integrations() => ok(issues::get_integrations().await);
         github_repo(cwd: String) => ok(issues::github_repo(cwd).await);
-        connect_linear(key: String) => issues::connect_linear(key).await;
-        disconnect_linear() => issues::disconnect_linear().await;
-        connect_tracker(id: String, fields: issues::plugin::Auth) => issues::connect_tracker(id, fields).await;
-        disconnect_tracker(id: String) => issues::disconnect_tracker(id).await;
+        connect_linear(key: String) => telling(sink, issues::connect_linear(key)).await;
+        disconnect_linear() => telling(sink, issues::disconnect_linear()).await;
+        connect_tracker(id: String, fields: issues::plugin::Auth) => telling(sink, issues::connect_tracker(id, fields)).await;
+        disconnect_tracker(id: String) => telling(sink, issues::disconnect_tracker(id)).await;
         list_issues(query: IssueQuery, limit: usize) => issues::list_issues(query, limit).await;
         list_issues_page(query: IssueQuery, after: Option<String>, limit: usize) => issues::list_issues_page(query, after, limit).await;
         create_issue(tracker: IssueTracker, issue: issues::NewIssue) => issues::create_issue(tracker, issue).await;
         comment_issue(identifier: String, id: Option<String>, body: String) => issues::comment_issue(identifier, id, body).await;
-        set_issue_tracker(tracker: IssueTracker, on: bool) => issues::set_issue_tracker(tracker, on).await;
+        set_issue_tracker(tracker: IssueTracker, on: bool) => telling(sink, issues::set_issue_tracker(tracker, on)).await;
         get_issue(identifier: String, id: Option<String>) => issues::get_issue(identifier, id).await;
         update_issue(identifier: String, id: String, state_id: Option<String>, priority: Option<IssuePriority>) =>
             issues::update_issue(identifier, id, state_id, priority).await;
         fetch_issue_asset(url: String) => issues::fetch_issue_asset(url).await;
         list_issue_filters(tracker: IssueTracker, repo: Option<String>) => issues::list_issue_filters(tracker, repo).await;
-        unlink_issue(session_id: String, key: String) => issues::unlink_issue(session_id, key).await;
+        unlink_issue(session_id: String, key: String) => issues::unlink_issue(session_id, key, sink).await;
     }
 }
 
