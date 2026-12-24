@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use ui_base::dray_core::stalls::{BotStalls, StallKind, StallRow};
 use ui_base::dray_core::store::SessionIndexItem;
+use ui_base::servers::flags::HeldFlag;
 use ui_base::store::crew::CrewRow;
 use ui_base::store::place::qualify;
 use ui_base::{App, Reply, Value, error_text, json};
@@ -119,14 +120,6 @@ pub fn ask(app: &mut App, server: &str) {
     });
 }
 
-/// A task this device set aside or settled while its machine was down.
-#[derive(Clone, Debug)]
-pub struct HeldFlag {
-    pub session: String,
-    pub aside: bool,
-    pub archived: bool,
-}
-
 /// A server's card as the rows the card draws. A task this app holds is drawn
 /// from its own row; one it has moved since the server judged it is left out,
 /// since the server is a pass behind and a row clears the moment its task
@@ -137,7 +130,11 @@ pub struct HeldFlag {
 pub fn server_card(card: Option<&BotStalls>, rows: &[CrewRow], server: &str, flags: &[HeldFlag]) -> Vec<Stall> {
     let Some(card) = card else { return Vec::new() };
     let held: HashMap<&str, &CrewRow> = rows.iter().map(|r| (r.item.session_id.as_str(), r)).collect();
-    let away = |id: &str| flags.iter().any(|f| f.session == id && (f.aside || f.archived));
+    let away = |id: &str| {
+        flags
+            .iter()
+            .any(|f| f.session_id == id && (f.aside == Some(true) || f.archived == Some(true)))
+    };
     // A subtask waits on its task, never on the reader: what a server from
     // before that rule still sends of one is left out.
     let judged = card.judged.iter().map(String::as_str);
