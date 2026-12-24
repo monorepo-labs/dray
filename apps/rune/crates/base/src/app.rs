@@ -15,6 +15,7 @@ use ui_turns::Transcript;
 use ui_wire::{Reply, Signal, Wire, error_text};
 
 use crate::appearance::Looks;
+use crate::listener::{Heard, Listener};
 use crate::reach::Reach;
 use crate::{Action, Cover, Page, PanelTab, Part, Place, Prefs, View};
 
@@ -65,6 +66,7 @@ pub struct App {
     pub cloud: Cloud,
     pub menu: Option<OpenMenu>,
     pub window: Cell<WindowFacts>,
+    pub listener: Option<Listener>,
     /// Now, in milliseconds. Fixed in a snapshot, so times read the same every run.
     pub now: i64,
     parts: &'static [&'static dyn Part],
@@ -99,6 +101,7 @@ impl App {
             prefs: Prefs::default(),
             menu: None,
             window: Cell::default(),
+            listener: None,
             now: crate::fixture::NOW,
             parts: &[],
             held: HashMap::new(),
@@ -492,6 +495,7 @@ impl App {
             }
             self.window.get_mut().focused = focused;
             self.parts.iter().for_each(|p| p.focus(focused, self, tx));
+            self.heard(Heard::Front(focused), tx);
         }
     }
 
