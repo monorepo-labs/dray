@@ -12,6 +12,10 @@ use crate::web::Web;
 
 const KEY: &str = "browser/page-menu";
 
+/// The group our engine adds for what the client has no command for: `menu` in
+/// `crates/pages/engine/src/dray.rs`.
+const DRAY: &str = "dray-menu";
+
 /// One a page asked for, which its engine holds open until it is answered.
 pub struct Asked {
     pub tab: i64,
@@ -58,6 +62,18 @@ fn rows(asked: &Asked) -> Vec<Vec<(String, bool, Pick)>> {
     let row = |label: &str, on, pick| (label.to_string(), on, pick);
     let of = &asked.of;
     let paste = of.can_paste || asked.ours;
+    let of_dray = |ids: &[(&str, &str)]| -> Vec<_> {
+        let ours = of.extensions.iter().filter(|g| g.ext_id == DRAY).flat_map(|g| &g.items);
+        let named = |(id, label): &(&str, &str)| {
+            let item = ours.clone().find(|i| i.id == *id)?;
+            let to = Command::ExtensionItem {
+                ext_id: DRAY.into(),
+                item_id: item.id.clone(),
+            };
+            Some(row(label, item.enabled, Pick::Do(to)))
+        };
+        ids.iter().filter_map(named).collect()
+    };
     let selected = !of.selection_text.is_empty();
     let mut groups = Vec::new();
     if of.link_url.is_some() {
@@ -70,6 +86,7 @@ fn rows(asked: &Asked) -> Vec<Vec<(String, bool, Pick)>> {
         groups.push(vec![row("Copy image", true, Pick::Do(Command::CopyImage))]);
     }
     if of.is_editable {
+        groups.push(of_dray(&[("undo", "Undo"), ("redo", "Redo")]));
         groups.push(vec![
             row("Cut", of.can_cut, Pick::Cut),
             row("Copy", of.can_copy, Pick::Copy),
@@ -93,14 +110,15 @@ fn rows(asked: &Asked) -> Vec<Vec<(String, bool, Pick)>> {
         }
     } else if selected {
         groups.push(vec![row("Copy", true, Pick::Copy)]);
-    }
-    if groups.is_empty() {
+    } else {
         groups.push(vec![
             row("Back", asked.back, Pick::Do(Command::Back)),
             row("Forward", asked.forward, Pick::Do(Command::Forward)),
             row("Reload", true, Pick::Do(Command::Reload)),
         ]);
+        groups.push(of_dray(&[("print", "Print…"), ("source", "View page source")]));
     }
+    groups.retain(|group| !group.is_empty());
     groups
 }
 
@@ -199,6 +217,8 @@ mod tests {
             m.selection_text = "words".into();
         });
         assert_eq!(link, ["Open link in new tab", "Copy link address", "Copy"]);
+        let image = said(|m| (m.is_image, m.has_image_contents) = (true, true));
+        assert_eq!(image, ["Copy image", "Back", "Reload"]);
         let field = said(|m| {
             m.is_editable = true;
             m.can_paste = true;
@@ -211,5 +231,34 @@ mod tests {
             m.suggestions = vec!["misspelling".into(), "dispelling".into()];
         });
         assert_eq!(misspelled, ["misspelling", "dispelling", "Add to dictionary"]);
+    }
+
+    #[test]
+    fn offers_what_only_our_engine_does() {
+        let ours = |m: &mut PageContextMenu| {
+            let item = |id: &str, on| json!({ "id": id, "title": "", "enabled": on });
+            let items = [
+                item("undo", true),
+                item("redo", false),
+                item("print", true),
+                item("source", true),
+            ];
+            let groups = json!([
+                { "ext_id": "another", "title": "Another", "items": [item("undo", true)] },
+                { "ext_id": DRAY, "title": "", "items": items },
+            ]);
+            m.extensions = serde_json::from_value(groups).unwrap();
+        };
+        assert_eq!(said(ours), ["Back", "Reload", "Print…", "View page source"]);
+        let field = said(|m| {
+            ours(m);
+            m.is_editable = true;
+        });
+        assert_eq!(field, ["Undo"]);
+        let words = said(|m| {
+            ours(m);
+            m.selection_text = "words".into();
+        });
+        assert_eq!(words, ["Copy"]);
     }
 }

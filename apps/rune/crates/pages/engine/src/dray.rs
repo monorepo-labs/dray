@@ -13,7 +13,7 @@ use cef::{
     AudioHandler, Browser, BrowserHost, Callback, CefString, Client, CommandHandler,
     ContextMenuHandler, DialogHandler, DisplayHandler, DownloadHandler, FindHandler, Frame,
     FrameHandler, ImplBrowser, ImplBrowserHost, ImplCallback, ImplClient, ImplDisplayHandler,
-    ImplFrameHandler, ImplLifeSpanHandler, ImplLoadHandler, ImplNavigationEntry,
+    ImplFrame, ImplFrameHandler, ImplLifeSpanHandler, ImplLoadHandler, ImplNavigationEntry,
     ImplRenderHandler, ImplRequestHandler, ImplResourceRequestHandler, JsdialogHandler,
     LifeSpanHandler, LoadHandler, PaintElementType, PermissionHandler, ProcessId, ProcessMessage,
     Rect, RenderHandler, Request, RequestContext, RequestHandler, ResourceRequestHandler, Response,
@@ -24,7 +24,7 @@ use cef::{
 use serde_json::Value;
 
 use crate::output::Output;
-use crate::wire::{ContextKind, EngineMsg};
+use crate::wire::{ContextKind, EngineMsg, ExtensionMenuGroup, ExtensionMenuItem, ExtensionMenuItemKind};
 
 /// `ContextKind::Preview { workspace }` of a lasting profile: this, then its folder's name.
 const PROFILE: &str = "dray-profile:";
@@ -112,6 +112,45 @@ pub fn show_dev_tools(host: &BrowserHost) {
     #[cfg(windows)]
     let info = info.set_as_popup(Default::default(), "DevTools");
     host.show_dev_tools(Some(&info), Some(&mut DevToolsClient::new()), None, None);
+}
+
+/// The group of a page's menu that holds what the client has no command for. It travels as an
+/// extension's, whose picked item comes back by its id.
+pub const MENU: &str = "dray-menu";
+
+/// What Chromium's own menu offers and [`run_menu`] does, as `edit` flags say it can be.
+pub fn menu(edit: u32) -> ExtensionMenuGroup {
+    use cef::sys::cef_context_menu_edit_state_flags_t as Can;
+    let item = |id: &str, enabled| ExtensionMenuItem {
+        id: id.into(),
+        title: String::new(),
+        kind: ExtensionMenuItemKind::Normal,
+        checked: false,
+        enabled,
+        children: Vec::new(),
+    };
+    ExtensionMenuGroup {
+        ext_id: MENU.into(),
+        title: String::new(),
+        items: vec![
+            item("undo", edit & Can::CM_EDITFLAG_CAN_UNDO.0 as u32 != 0),
+            item("redo", edit & Can::CM_EDITFLAG_CAN_REDO.0 as u32 != 0),
+            item("print", true),
+            item("source", true),
+        ],
+    }
+}
+
+/// Does what a picked item of [`menu`] says.
+pub fn run_menu(id: &str, browser: &Browser, host: &BrowserHost) {
+    let field = || browser.focused_frame().or_else(|| browser.main_frame());
+    match id {
+        "undo" => field().iter().for_each(ImplFrame::undo),
+        "redo" => field().iter().for_each(ImplFrame::redo),
+        "print" => host.print(),
+        "source" => browser.main_frame().iter().for_each(ImplFrame::view_source),
+        _ => {}
+    }
 }
 
 // Pop-ups. `window.open` has to answer the page at once, with the window that will be the tab, or
