@@ -16,7 +16,7 @@ use ui_base::dray_core::bots::Bot;
 use ui_base::store::Read;
 use ui_base::{Action, App, Page, Part, Place, error_text};
 
-pub use form::{Form, SignIn};
+pub use form::{Form, sign_in};
 pub use server::{CLOUD, said};
 
 pub struct Bots;
@@ -31,9 +31,6 @@ pub struct State {
     deleted: Option<String>,
     /// One that moved server, opened once its chat there is listed.
     moved: Option<Bot>,
-    /// Whether Cloud is offered. Nothing in the app turns it on until `machines`
-    /// is in: its checkout takes real money, and no bot could be made there yet.
-    pub cloud: bool,
     unsent: unsent::Texts,
 }
 
@@ -95,17 +92,17 @@ impl Part for Bots {
 }
 
 /// Deletes the bot being asked about. The server settles its open chat itself.
-fn delete(app: &mut App, tx: &mut Tx) {
+fn delete(app: &mut App) {
     let Some(bot) = app.part_mut::<State>().deleting.take() else {
         return;
     };
     let at = server_of_path(&bot.path).to_string();
     let args = json!({ "id": bot.id });
-    server::call(app, &at.clone(), "delete_bot", args, tx, move |app, reply, tx| {
+    server::call(app, &at.clone(), "delete_bot", args, move |app, reply, tx| {
         if let Err(e) = reply {
             app.act(Action::Notice(error_text(&e)), tx);
         }
-        server::refresh_bots(app, &at, tx, |app, tx| {
+        server::refresh_bots(app, &at, |app, tx| {
             app.part_mut::<State>().deleted = Some(bot.id);
             after_delete(app, tx);
         });

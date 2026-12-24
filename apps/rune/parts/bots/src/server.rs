@@ -1,11 +1,9 @@
 //! Asking one of the servers a bot can live on for something.
-//!
-//! The app is on one connection today, This Mac's. [`call`] is where
-//! `ui_machines` will send down the others (PARTS.md, "machines").
 
 use rune::Tx;
 use serde_json::{Value, json};
-use ui_base::cloud::{Error, LOCAL, Server};
+use ui_base::cloud::{Error, Server};
+use ui_base::store::LOCAL;
 use ui_base::{App, Reply, error_text};
 
 /// New bot's Cloud pick: no server yet, since the bot's machine is made on Create.
@@ -54,31 +52,23 @@ pub fn call(
     server: &str,
     cmd: &str,
     args: Value,
-    tx: &mut Tx,
     land: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static,
 ) {
-    // With no server at all, as in a snapshot, one set of answers stands for every one.
-    if server == LOCAL || app.handle().is_none() {
-        return app.call(cmd, args, land);
-    }
-    let said = format!("{} is not connected", name(app, server));
-    land(app, Err(Value::String(said)), tx);
+    app.call_to(Some(server), cmd, args, land);
 }
 
 /// Reads `server`'s bots again, after a write. A list that will not come is no
 /// failure of the write.
-pub fn refresh_bots(app: &mut App, server: &str, tx: &mut Tx, then: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
-    let local = server == LOCAL;
-    call(app, server, "list_bots", json!({}), tx, move |app, reply, tx| {
+pub fn refresh_bots(app: &mut App, server: &str, then: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
+    let of = server.to_string();
+    call(app, server, "list_bots", json!({}), move |app, reply, tx| {
+        // This machine's failing reads as none, as in React, or a delete would
+        // wait for ever on a list that will not come. So does one from a server
+        // with no bots yet.
         match reply {
-            // The store holds This Mac's alone until `machines` merges the lists.
-            Ok(list) if local => {
-                app.store.land_bots(list);
-                app.read(ui_base::store::Read::Previews);
-            }
-            // As React does, or a delete would wait for ever on a list that will not come.
-            Err(_) if local => app.store.land_bots(json!([])),
-            _ => {}
+            Ok(list) => app.land_bots(&of, list),
+            Err(e) if of == LOCAL || error_text(&e).contains("unknown command") => app.land_bots(&of, json!([])),
+            Err(_) => {}
         }
         then(app, tx);
     });
