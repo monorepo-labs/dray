@@ -152,7 +152,12 @@ impl Pane<'_> {
             .gap(6.0)
             .py(2.0)
             .child(chevron(12.0, self.faint(), open).opacity(if expandable { 1.0 } else { 0.0 }))
-            .child(faces::person(self.look, &comment.author, 16.0))
+            .child(faces::person_photo(
+                self.look,
+                &comment.author,
+                16.0,
+                comment.avatar.as_deref(),
+            ))
             .child(line(comment.author.clone()).color(self.look.var("--sidebar-foreground")))
             .children(verdict.map(|(word, ink)| line(word.into()).color(ink)))
             .children(comment.path.as_ref().map(|path| self.place(path, c.muted_foreground)))
@@ -239,7 +244,12 @@ impl Pane<'_> {
                 .gap(6.0)
                 .children(tick)
                 .children(thread.map(|path| self.place(path, ink).truncate()))
-                .child(faces::person(self.look, &comment.author, 14.0))
+                .child(faces::person_photo(
+                    self.look,
+                    &comment.author,
+                    14.0,
+                    comment.avatar.as_deref(),
+                ))
                 .child(line(comment.author.clone()).color(c.muted_foreground))
                 .children(comment.resolved.then(|| line("resolved".into()).color(self.faint())))
                 .child(self.age(comment).color(self.faint()));

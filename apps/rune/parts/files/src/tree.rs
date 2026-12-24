@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use rune::{Color, El, GrowthSpec, Icon, Key, KeyEvent, ScrollSpec, Tx, col, icon, row, text};
-use ui_base::icons::lucide;
+use ui_base::icons::{file_icon, lucide};
 use ui_base::store::files::DirEntry;
 use ui_base::{App, fade, json, type_};
 
@@ -345,7 +345,7 @@ fn tree_row(app: &App, key: &str, i: usize) -> El {
         };
         thin(chevron, look.c.muted_foreground)
     } else {
-        file_icon(app, &entry.path, false)
+        file_icon(&entry.path, false, 16.0)
     };
     let e = row()
         .role("treeitem")
@@ -401,15 +401,6 @@ pub const NATIVE_TITLE: f64 = 0.8;
 /// A 14px glyph at the 1.5 stroke this view draws every one of its own at.
 pub fn thin(glyph: &'static Icon, ink: Color) -> El {
     icon(glyph, 14.0).icon_stroke_scale(0.75).color(ink)
-}
-
-/// `FileIcon.tsx`'s 16px. The file-type set is the `icons` part's, so one
-/// glyph stands for every file until it lands.
-pub fn file_icon(app: &App, _path: &str, dir: bool) -> El {
-    let glyph = if dir { &lucide::FOLDER } else { &lucide::FILE };
-    icon(glyph, 16.0)
-        .icon_stroke_scale(0.75)
-        .color(app.look().c.muted_foreground)
 }
 
 #[cfg(test)]

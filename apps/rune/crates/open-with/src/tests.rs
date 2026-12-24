@@ -1,7 +1,7 @@
 use rune::{Cx, El, Env, Key, KeyEvent, Mods, Runtime, Tx, col};
 use ui_base::{App, json};
 
-use crate::apps::{OpenWith, picture};
+use crate::apps::OpenWith;
 use crate::button::{answered, retire};
 use crate::launch::{REVEALED, open_with};
 use crate::*;
@@ -13,7 +13,6 @@ fn app(name: &str, kind: Kind) -> ExternalApp {
         kind,
         icon: None,
         folders: true,
-        picture: None,
     }
 }
 
@@ -222,16 +221,6 @@ fn a_failure_goes_after_its_own_time_and_not_an_earlier_ones() {
     assert!(said(&mut app, "b"));
     answered(&mut app, "b".into(), Ok(()));
     assert!(!said(&mut app, "b"));
-}
-
-#[test]
-fn an_icon_is_read_from_its_data_url_and_a_bad_one_is_none() {
-    let svg = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA4IDgiPjxyZWN0IHdpZHRoPSI4IiBoZWlnaHQ9IjgiIGZpbGw9InJlZCIvPjwvc3ZnPg==";
-    assert_eq!(picture(svg).unwrap().size(), (64, 64));
-    let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
-    assert!(picture(png).is_some());
-    assert!(picture("data:image/png;base64,AAAA").is_none());
-    assert!(picture("https://example.com/a.png").is_none());
 }
 
 // The button and its menu, pressed and typed at.

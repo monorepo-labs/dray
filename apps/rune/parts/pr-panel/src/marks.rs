@@ -1,34 +1,15 @@
-//! Small marks this panel draws until the crates that own them do: `icons` for
-//! a pull request's and a check's state, `issue-data` for a label.
+//! This panel's own small marks: a check's state, and a label.
 
-use rune::{Color, El, Icon, LoopSpec, icon, row, text};
-use ui_base::icons::lucide;
+use rune::{Color, El, LoopSpec, icon, row, text};
+use ui_base::icons::{PrMark, lucide};
 use ui_base::theme::Theme;
 use ui_base::type_;
 
 use ui_prs::{CheckState, PullRequest};
 
-/// The state's glyph, its colour and its word, GitHub's own.
-fn state(look: &Theme, pr: &PullRequest) -> (&'static Icon, Color, &'static str) {
-    let c = &look.c;
-    match pr.state.as_str() {
-        "MERGED" => (&lucide::GIT_MERGE, c.accent_merged, "Merged"),
-        "CLOSED" => (&lucide::GIT_PULL_REQUEST_CLOSED, c.destructive, "Closed"),
-        _ if pr.is_draft => (&lucide::GIT_PULL_REQUEST_DRAFT, c.muted_foreground, "Draft"),
-        _ => (&lucide::GIT_PULL_REQUEST, c.accent_add, "Open"),
-    }
-}
-
-/// `PrStateIcon`, 14px.
-pub fn state_icon(look: &Theme, pr: &PullRequest) -> El {
-    let (glyph, ink, word) = state(look, pr);
-    icon(glyph, 14.0).color(ink).role("img").label(word)
-}
-
-/// `PrStateWord`.
-pub fn state_word(look: &Theme, pr: &PullRequest) -> El {
-    let (_, ink, word) = state(look, pr);
-    text(word).font(type_::medium(type_::UI)).color(ink)
+/// The panel's record of one, as the marks take it: its checks are a list of their own.
+pub fn mark(pr: &PullRequest) -> PrMark {
+    PrMark::new(&pr.state, pr.is_draft, None)
 }
 
 /// A check's state. One still running turns, slowly: it is the row that is

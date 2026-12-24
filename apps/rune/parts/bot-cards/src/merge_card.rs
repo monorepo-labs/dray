@@ -2,11 +2,11 @@
 //! is new and unmerged; one line once merged, or once the reader has moved on.
 //! It never goes away unmerged.
 
-use rune::{Color, Cursor, El, Icon, TextDecoration, TextStyle, Tx, col, icon, row, text};
+use rune::{Color, Cursor, El, TextDecoration, TextStyle, Tx, col, row, text};
 use ui_base::dray_core::bots::Bot;
 use ui_base::dray_core::events::BackgroundTask;
 use ui_base::faces::{self, Avatar, Mood};
-use ui_base::icons::lucide;
+use ui_base::icons::{self, checks_running};
 use ui_base::theme::{Palette, Theme};
 use ui_base::{Action, App, fade, kit, radius, type_};
 use ui_prs::{MergeVerdict, PrChecksState, PrMark, PrMarkState, merge_verdict};
@@ -174,7 +174,7 @@ impl Line<'_> {
             line = line.child(self.dot());
         }
         if running {
-            line = line.child(checks_running(look));
+            line = line.child(checks_running(look, 14.0));
         }
         if !said.is_empty() {
             let words = text(said).font(type_::UI).color(tone);
@@ -362,32 +362,8 @@ pub fn open_link(app: &mut App, url: &str, tx: &mut Tx) {
     }
 }
 
-/// `PrStateIcon`, 14px at the sidebar's lighter stroke. `None` is a pull request
-/// not read yet, drawn open.
+/// `None` is a pull request not read yet, drawn open.
 fn state_icon(look: &Theme, pr: Option<&PrMark>) -> El {
-    let c = &look.c;
-    let (glyph, tone, label): (&'static Icon, Color, &str) = match pr {
-        Some(pr) if pr.state == PrMarkState::Merged => (&lucide::GIT_MERGE, c.accent_merged, "Merged"),
-        Some(pr) if pr.is_draft => (&lucide::GIT_PULL_REQUEST_DRAFT, c.muted_foreground, "Draft"),
-        _ => (&lucide::GIT_PULL_REQUEST, c.accent_add, "Open"),
-    };
-    let failing = pr.is_some_and(|pr| pr.checks_state == PrChecksState::Failing && pr.state != PrMarkState::Merged);
-    let (tone, label) = match failing {
-        true => (c.destructive, format!("{label}, checks failing")),
-        false => (tone, label.to_string()),
-    };
-    icon(glyph, 14.0)
-        .icon_stroke_scale(0.75)
-        .color(tone)
-        .role("img")
-        .label(label)
-}
-
-/// Checks still going: a dashed ring, once round in 3s.
-fn checks_running(look: &Theme) -> El {
-    icon(&lucide::CIRCLE_DASHED, 14.0)
-        .color(look.c.accent_command)
-        .role("img")
-        .label("Checks running")
-        .looping(rune::LoopSpec::rotation(3.0))
+    let mark = pr.map_or_else(|| icons::PrMark::new("OPEN", false, None), icons::PrMark::of);
+    mark.icon(look, 14.0, 1.5)
 }
