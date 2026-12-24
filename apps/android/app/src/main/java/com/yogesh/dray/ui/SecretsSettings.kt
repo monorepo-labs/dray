@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -52,7 +51,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -258,13 +256,13 @@ private fun SecretSheet(server: String, secret: SecretSummary?, saved: List<Secr
                 RowGroup {
                     SheetField("Name") {
                         if (replacing) Text(name, style = Dray.Font.body.copy(color = Dray.secondary, fontFamily = FontFamily.Monospace), maxLines = 1)
-                        else SheetInput(newName, { newName = it }, "GITHUB_TOKEN", Modifier.focusRequester(focus), mono = true, enabled = !busy)
+                        else SheetInput(newName, { newName = it }, "GITHUB_TOKEN", Modifier.focusRequester(focus), mono = true, busy = busy)
                     }
                     RowDivider()
                     SheetField("Value") {
                         SheetInput(
                             value, { value = it }, "Paste the value",
-                            if (replacing) Modifier.focusRequester(focus) else Modifier, masked = true, enabled = !busy, done = ::submit,
+                            if (replacing) Modifier.focusRequester(focus) else Modifier, masked = true, busy = busy, done = ::submit,
                         )
                     }
                 }
@@ -288,16 +286,16 @@ private fun SecretSheet(server: String, secret: SecretSummary?, saved: List<Secr
                 GroupLabel("Vault passphrase")
                 RowGroup {
                     SheetField("New") {
-                        SheetInput(passphrase, { passphrase = it }, "New passphrase", Modifier.semantics { contentDescription = "New vault passphrase" }, masked = true, enabled = !busy, done = ::submit)
+                        SheetInput(passphrase, { passphrase = it }, "New passphrase", Modifier.semantics { contentDescription = "New vault passphrase" }, masked = true, busy = busy, done = ::submit)
                     }
                     RowDivider()
                     SheetField("Repeat") {
-                        SheetInput(repeat, { repeat = it }, "Repeat passphrase", Modifier.semantics { contentDescription = "Repeat passphrase" }, masked = true, enabled = !busy, done = ::submit)
+                        SheetInput(repeat, { repeat = it }, "Repeat passphrase", Modifier.semantics { contentDescription = "Repeat passphrase" }, masked = true, busy = busy, done = ::submit)
                     }
                 }
                 if (repeat.isNotEmpty() && problem != null) GroupLabel(problem)
             }
-            error?.let { Text(sentence(it), Modifier.padding(horizontal = 4.dp), style = Dray.Font.footnote.copy(color = Dray.destructive)) }
+            error?.let { CardError(it, Modifier.padding(horizontal = 4.dp)) }
             val ready = nameOk && value.isNotBlank() && !busy && problem == null
             Text(
                 if (busy) "Saving…" else if (replacing) "Replace" else "Save",
@@ -326,15 +324,13 @@ internal fun SheetField(label: String, field: @Composable () -> Unit) {
 @Composable
 private fun SheetInput(
     value: String, change: (String) -> Unit, prompt: String, modifier: Modifier = Modifier,
-    mono: Boolean = false, masked: Boolean = false, enabled: Boolean = true, done: () -> Unit = {},
+    mono: Boolean = false, masked: Boolean = false, busy: Boolean = false, done: () -> Unit = {},
 ) {
     if (value.isEmpty()) Text(prompt, style = Dray.Font.body.copy(color = Dray.tertiary), maxLines = 1)
-    BasicTextField(
+    HoldField(
         value, change, modifier.fillMaxWidth(),
-        enabled = enabled,
-        singleLine = true,
+        busy = busy,
         textStyle = Dray.Font.body.copy(fontFamily = if (mono || masked) FontFamily.Monospace else null),
-        cursorBrush = SolidColor(Dray.text),
         // A password keyboard learns nothing, and with no autofill hint no password manager offers to keep it.
         visualTransformation = if (masked) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
         keyboardOptions = KeyboardOptions(

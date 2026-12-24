@@ -288,13 +288,11 @@ fun SecretCard(key: SessionKey, request: SecretRequest, asker: SecretParty?, mod
                             contentAlignment = Alignment.CenterStart,
                         ) {
                             if (value.isEmpty()) Text("Paste the value", style = Dray.Font.subhead.copy(color = Dray.tertiary), maxLines = 1)
-                            BasicTextField(
+                            HoldField(
                                 value, { value = it; error = null },
                                 Modifier.fillMaxWidth().semantics { contentDescription = title },
-                                enabled = !busy,
-                                singleLine = true,
+                                busy = busy,
                                 textStyle = Dray.Font.subhead.copy(fontFamily = FontFamily.Monospace),
-                                cursorBrush = SolidColor(Dray.text),
                                 // A password keyboard learns nothing; no autofill hint, so no password manager offers to keep it.
                                 visualTransformation = PasswordVisualTransformation(),
                                 keyboardOptions = KeyboardOptions(
@@ -313,7 +311,7 @@ fun SecretCard(key: SessionKey, request: SecretRequest, asker: SecretParty?, mod
                         SavedPick(pick, many = saved.size > 1, enabled = !busy) { picking = true }
                     if (locked) PassphraseField(
                         passphrase, { passphrase = it; wrong = false; error = null }, "Passphrase", Modifier.fillMaxWidth(),
-                        label = "Vault passphrase", wrong = wrong, enabled = !busy, done = { send(Answer.Saved) },
+                        label = "Vault passphrase", wrong = wrong, busy = busy, done = { send(Answer.Saved) },
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (locked) FilledButton(
@@ -356,20 +354,20 @@ fun SecretCard(key: SessionKey, request: SecretRequest, asker: SecretParty?, mod
 
                 when {
                     need == VaultNeed.New -> NewPassphrase(
-                        passphrase, repeat, !busy, { p, r -> passphrase = p; repeat = r; error = null },
+                        passphrase, repeat, busy, { p, r -> passphrase = p; repeat = r; error = null },
                         done = { send(if (pasting) Answer.Paste else Answer.Saved) },
                         after = if (pasting) ({ share() }) else null,
                     )
                     need == VaultNeed.Unlock && pasting -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PassphraseField(
                             passphrase, { passphrase = it; wrong = false; error = null }, "Vault passphrase", Modifier.weight(1f),
-                            wrong = wrong, enabled = !busy, done = { send(Answer.Paste) },
+                            wrong = wrong, busy = busy, done = { send(Answer.Paste) },
                         )
                         share()
                     }
                 }
 
-                error?.let { Text(sentence(it), style = Dray.Font.footnote.copy(color = Dray.destructive)) }
+                error?.let { CardError(it) }
             }
         }
         if (pasting) Text(lifeLine(keeps, request.task), Modifier.padding(horizontal = 16.dp), style = Dray.Font.footnote.copy(color = Dray.tertiary))
@@ -488,10 +486,10 @@ fun SecretGroupCard(key: SessionKey, asks: List<SecretRequest>, asker: SecretPar
             }
 
             when (need) {
-                VaultNeed.New -> NewPassphrase(passphrase, repeat, !busy, { p, r -> passphrase = p; repeat = r; error = null }, done = { send(false) })
+                VaultNeed.New -> NewPassphrase(passphrase, repeat, busy, { p, r -> passphrase = p; repeat = r; error = null }, done = { send(false) })
                 VaultNeed.Unlock -> PassphraseField(
                     passphrase, { passphrase = it; wrong = false; error = null }, "Vault passphrase", Modifier.fillMaxWidth(),
-                    wrong = wrong, enabled = !busy, done = { send(false) },
+                    wrong = wrong, busy = busy, done = { send(false) },
                 )
                 VaultNeed.None -> {}
             }
@@ -505,7 +503,7 @@ fun SecretGroupCard(key: SessionKey, asks: List<SecretRequest>, asker: SecretPar
                 icon = { Icon(Icons.Filled.VerifiedUser, null, Modifier.size(18.dp), tint = Dray.onPrimary) },
             ) { send(false) }
 
-            error?.let { Text(sentence(it), style = Dray.Font.footnote.copy(color = Dray.destructive)) }
+            error?.let { CardError(it) }
         }
         if (pasted.isNotEmpty()) Text(
             lifeLine(if (kept == 0) false else kept == pasted.size, first.task, some = kept in 1 until pasted.size),
@@ -567,13 +565,11 @@ private fun GroupRow(
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     if (field.value.isEmpty()) Text("Paste the value", style = Dray.Font.subhead.copy(color = Dray.tertiary), maxLines = 1)
-                    BasicTextField(
+                    HoldField(
                         field.value, { v -> set { it.copy(value = v) } },
                         Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = ask.name },
-                        enabled = !busy,
-                        singleLine = true,
+                        busy = busy,
                         textStyle = Dray.Font.subhead.copy(fontFamily = FontFamily.Monospace),
-                        cursorBrush = SolidColor(Dray.text),
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(
                             capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false,

@@ -29,7 +29,7 @@ export default function AutoContinueNotice({
       <div className="mb-7 flex items-center px-3">
         {/* Pulled left by the button's own inset, so its glyph starts where
             the composer's text does. */}
-        <Button variant="ghost" size="sm" className="-ml-2.5" onClick={() => onToggle(true)}>
+        <Button type="button" variant="ghost" size="sm" className="-ml-2.5" onClick={() => onToggle(true)}>
           <Play />
           Continue when limit resets
         </Button>
@@ -45,7 +45,7 @@ export default function AutoContinueNotice({
           Continues automatically at {resetTime(at)}
         </p>
       </div>
-      <Button variant="ghost" size="sm" className="shrink-0" onClick={() => onToggle(false)}>
+      <Button type="button" variant="ghost" size="sm" className="shrink-0" onClick={() => onToggle(false)}>
         Cancel
       </Button>
     </div>

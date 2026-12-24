@@ -28,6 +28,22 @@ import type { AgentEvent } from "@/types/events";
 /// one React key. A map makes the second call a no-op.
 const earlyEvents = new Map<string, Map<string, AgentEvent>>();
 
+const expected = new Set<string>();
+
+/// Says a transcript is on its way into state: a read of it went out, or its
+/// commit is queued. From here until it lands, what arrives for it is held.
+export const expectTranscript = (sessionId: string) => void expected.add(sessionId);
+
+/// It landed, or never will.
+export const stopExpecting = (sessionId: string) => void expected.delete(sessionId);
+
+/// Whether an event for a session not loaded must be held for its transcript.
+/// The server logs an event before it sends it, so a read made later has it
+/// already; only a card and its answer are never logged. Held for every chat, 32
+/// busy ones nobody opened kept 200 events each, tool output and all.
+export const worthHolding = (event: AgentEvent) =>
+  isAsk(event) || event.payload.type === "permission_decided" || expected.has(event.sessionId);
+
 /// A session whose snapshot never arrives keeps whatever it held, so both
 /// dimensions are capped rather than trusted. Per session, well past any real
 /// burst before one lands; and across sessions, because a failed send leaves an

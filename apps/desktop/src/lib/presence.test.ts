@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { due, RENEW_MS, type Said } from "./presence";
+import { byServer, due, RENEW_MS, type Said } from "./presence";
 
 const serverOf = (id: string) => (id.startsWith("vps-") ? "vps" : "local");
 const said = (entries: [string, Said][]) => new Map(entries);
@@ -25,5 +25,12 @@ describe("due", () => {
 
   it("tells a server holding nothing nothing", () => {
     expect(due(["vps-a"], false, serverOf, said([]), 0).size).toBe(0);
+  });
+});
+
+describe("byServer", () => {
+  it("names each chat to the server that holds it", () => {
+    expect(byServer(["vps-a", "b", "vps-c"], serverOf)).toEqual({ vps: ["vps-a", "vps-c"], local: ["b"] });
+    expect(byServer([], serverOf)).toEqual({});
   });
 });

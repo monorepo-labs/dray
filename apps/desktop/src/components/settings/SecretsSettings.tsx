@@ -33,6 +33,7 @@ import {
   useVault,
   useVaultWait,
 } from "@/lib/serverVault";
+import { keepCaret } from "@/lib/secretKeys";
 import { serverName, useServers } from "@/lib/servers";
 import { invoke, LOCAL, type ServerId } from "@/lib/transport";
 import { cn } from "@/lib/utils";
@@ -340,9 +341,11 @@ function PassphraseForm({
 }) {
   const [values, setValues] = useState(() => fields.map(() => ""));
   const ok = ready(values);
-  const submit = (e: FormEvent) => {
+  const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (ok && !busy) void onSubmit(values);
+    if (!ok || busy) return;
+    keepCaret(e.currentTarget);
+    void onSubmit(values);
   };
   const set = (i: number, v: string) => setValues((old) => old.map((o, j) => (j === i ? v : o)));
   // The last two of a new passphrase must match; say so on the repeat alone.
@@ -355,7 +358,7 @@ function PassphraseForm({
           "aria-label": label,
           placeholder: label,
           value: values[i],
-          disabled: busy,
+          busy,
           autoFocus: i === 0,
           onChange: (e: React.ChangeEvent<HTMLInputElement>) => set(i, e.currentTarget.value),
         };
