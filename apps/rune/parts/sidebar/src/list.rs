@@ -119,7 +119,7 @@ pub fn groups(app: &App) -> Vec<Group<'_>> {
     items.retain(|i| matches(i));
     let live = Live {
         status: &|i| app.store.status(i),
-        asking: &|id| app.store.asking(id),
+        asking: &|id| app.store.asking_below(id),
         // The pull requests part's to answer, once it holds the marks.
         mark: &|_| None,
         now: app.now,

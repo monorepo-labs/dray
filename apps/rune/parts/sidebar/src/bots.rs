@@ -108,6 +108,7 @@ fn drag(app: &mut App, from: usize, drag: &mut Drag, tx: &mut Tx) {
     let ids: Vec<String> = app.store.bots.iter().map(|b| b.id.clone()).collect();
     let state = app.part_mut::<State>();
     match drag.phase {
+        Phase::Down => state.dropped = false,
         Phase::Move => {
             // Not while the last drop is still being written: a move measured
             // against an unconfirmed order lands wrong if that write fails.
@@ -122,6 +123,7 @@ fn drag(app: &mut App, from: usize, drag: &mut Drag, tx: &mut Tx) {
         }
         Phase::Up => {
             let Some(held) = state.held.take() else { return };
+            state.dropped = true;
             tx.instant();
             // A cancelled gesture is no drop, and a list that changed under the
             // drag no longer matches its places.
@@ -129,7 +131,6 @@ fn drag(app: &mut App, from: usize, drag: &mut Drag, tx: &mut Tx) {
                 move_bot(app, &ids[held.from], held.to);
             }
         }
-        _ => {}
     }
 }
 
@@ -270,7 +271,7 @@ fn bot_row(app: &App, bot: &Bot, i: usize) -> El {
     let id = chat.map(|s| s.session_id.as_str());
     let offline = app.store.offline.get(scope::server_of(&bot.path));
     let status = id.map(|id| app.store.status_of(id)).unwrap_or_default();
-    let asking = id.is_some_and(|id| app.store.asking(id));
+    let asking = id.is_some_and(|id| app.store.asking_below(id));
     let unread = id.is_some_and(|id| app.store.unread(id));
     let preview = id.and_then(|id| app.store.previews.get(id));
     let active = match nav.page {
@@ -349,7 +350,14 @@ fn bot_row(app: &App, bot: &Bot, i: usize) -> El {
     let warm = id.filter(|_| offline.is_none()).map(str::to_string);
     let (press, about) = (bot.id.clone(), bot.id.clone());
     pressable(app, e)
-        .on_press(move |app: &mut App, tx: &mut Tx| open(app, &press, tx))
+        .on_press(move |app: &mut App, tx: &mut Tx| {
+            let state = app.part_mut::<State>();
+            if !std::mem::take(&mut state.dropped) && state.held.is_none() {
+                open(app, &press, tx);
+            }
+        })
+        // A press that slips opens the bot all the same, unless it became a drag.
+        .click_slop(f32::MAX)
         .on_drag(move |app: &mut App, d: &mut Drag, tx: &mut Tx| drag(app, i, d, tx))
         .hover_delays(PREFETCH, Duration::ZERO)
         .on_hover_change(move |app: &mut App, on: bool, _: &mut Tx| {

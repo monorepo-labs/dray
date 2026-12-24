@@ -272,6 +272,7 @@ impl Scope {
         let newest = self
             .projects
             .iter()
+            .rev() // the first of equals, where `max_by` keeps the last
             .max_by(|a, b| a.last_selected.cmp(&b.last_selected));
         newest.map(|p| p.path.as_str())
     }
@@ -499,5 +500,17 @@ mod tests {
         assert_eq!(scope.at(&entries), 2);
         scope.filter = Some("/gone".into());
         assert_eq!(scope.at(&entries), 0);
+    }
+
+    #[test]
+    fn every_scratch_folder_is_the_one_no_project() {
+        let scope = scoped(filed(), None, &[]);
+        let (a, b) = (
+            "/home/ada/.dray/scratch/2026-12-07-a1b2c3",
+            "/home/ada/.dray/scratch/2026-12-08-d4e5f6",
+        );
+        assert!(scope.same_project(a, b));
+        assert!(!scope.same_project(a, "/me/blog"));
+        assert!(scoped(filed(), Some("Work"), &[]).in_space(a), "in every space");
     }
 }

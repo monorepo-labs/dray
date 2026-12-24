@@ -11,28 +11,48 @@ pub const HAS_SWIPE: bool = cfg!(target_os = "macos");
 /// 17–29 and the shortest deliberate flick at about 40.
 const DISTANCE: f32 = 30.0;
 
-/// Travel so far. `None` is a swipe that has stepped, or none at all.
+/// One gesture, whose first movement says which way it goes (`trackpad.rs`): a
+/// scroll down the list that drifts sideways is never a swipe.
 #[derive(Default)]
-pub struct Swipe(Option<f32>);
+pub enum Swipe {
+    /// None, or one that has stepped or is a scroll.
+    #[default]
+    Idle,
+    Undecided,
+    /// Sideways, and how far.
+    Across(f32),
+}
 
 impl Swipe {
     /// The step this scroll completes: `1` is fingers moving left, the way a
-    /// page moves forward. `dx` moves content right.
-    pub fn step(&mut self, phase: GesturePhase, dx: f32) -> Option<isize> {
-        match phase {
-            GesturePhase::Began => self.0 = Some(0.0),
-            GesturePhase::Moved => {}
-            _ => {
-                self.0 = None;
-                return None;
-            }
+    /// page moves forward. `dx` moves content right. Coasting after the fingers
+    /// lift starts a gesture of its own, and is nobody's.
+    pub fn step(&mut self, phase: GesturePhase, dx: f32, dy: f32, momentum: bool) -> Option<isize> {
+        if momentum {
+            return None;
         }
-        let travel = self.0? - dx;
-        self.0 = Some(travel);
+        match phase {
+            GesturePhase::Began => *self = Swipe::Undecided,
+            GesturePhase::Moved => {}
+            _ => *self = Swipe::Idle,
+        }
+        if phase != GesturePhase::Moved {
+            return None;
+        }
+        if matches!(self, Swipe::Undecided) && (dx != 0.0 || dy != 0.0) {
+            *self = if dx.abs() > dy.abs() {
+                Swipe::Across(0.0)
+            } else {
+                Swipe::Idle
+            };
+        }
+        let Swipe::Across(travel) = self else { return None };
+        *travel -= dx;
+        let travel = *travel;
         if travel.abs() < DISTANCE {
             return None;
         }
-        self.0 = None;
+        *self = Swipe::Idle;
         Some(if travel > 0.0 { 1 } else { -1 })
     }
 }
@@ -43,7 +63,10 @@ mod tests {
 
     fn run(moves: &[(GesturePhase, f32)]) -> Vec<isize> {
         let mut swipe = Swipe::default();
-        moves.iter().filter_map(|&(phase, dx)| swipe.step(phase, dx)).collect()
+        moves
+            .iter()
+            .filter_map(|&(phase, dx)| swipe.step(phase, dx, 0.0, false))
+            .collect()
     }
 
     use GesturePhase::{Began, Ended, Moved};
@@ -65,5 +88,23 @@ mod tests {
     fn travel_outside_a_swipe_is_nobodys() {
         assert!(run(&[(Moved, -80.0)]).is_empty());
         assert!(run(&[(Began, 0.0), (Ended, 0.0), (Moved, -80.0)]).is_empty());
+    }
+
+    #[test]
+    fn coasting_on_after_the_fingers_lift_is_no_second_swipe() {
+        let mut swipe = Swipe::default();
+        assert_eq!(swipe.step(Began, 0.0, 0.0, false), None);
+        assert_eq!(swipe.step(Moved, -40.0, 0.0, false), Some(1));
+        assert_eq!(swipe.step(Ended, 0.0, 0.0, false), None);
+        assert_eq!(swipe.step(Began, 0.0, 0.0, true), None);
+        assert_eq!(swipe.step(Moved, -40.0, 0.0, true), None);
+    }
+
+    #[test]
+    fn a_scroll_that_drifts_sideways_is_no_swipe() {
+        let mut swipe = Swipe::default();
+        swipe.step(Began, 0.0, 0.0, false);
+        assert_eq!(swipe.step(Moved, -1.0, 6.0, false), None);
+        assert_eq!(swipe.step(Moved, -80.0, 0.0, false), None);
     }
 }

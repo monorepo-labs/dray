@@ -20,6 +20,7 @@ use rune::{El, KeyEvent, Side, TextEdit, Tx, WheelEvent, col, icon, row as hrow,
 use serde_json::Value;
 use ui_base::icons::dray;
 use ui_base::kit::{focus_ring, grow, kbd, list_row};
+use ui_base::store::Read;
 use ui_base::{Action, App, Page, Part, Place, Shortcut, fade, keycaps, pressed, type_};
 
 use crate::scope::Scope;
@@ -39,6 +40,8 @@ struct State {
     armed: Option<String>,
     /// A bot's row being dragged.
     held: Option<bots::Held>,
+    /// That drag was let go, so the press it ends in opens nothing.
+    dropped: bool,
     /// The bots' order is on its way to their servers.
     placing: bool,
 }
@@ -100,10 +103,18 @@ impl Part for Sidebar {
         filter::keep_in_space(app, tx);
     }
 
+    fn landed(&self, _read: &Read, app: &mut App, tx: &mut Tx) {
+        filter::keep_in_space(app, tx);
+    }
+
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         match action {
             Action::Follow(path) => filter::follow(app, path),
             Action::Open(id) if !filter::may_show(app, id) => app.act(Action::Go(Page::NewTask), tx),
+            Action::Open(id) => {
+                tx.scroll_into_view(row::row_key(id));
+                return false;
+            }
             _ => return false,
         }
         true
@@ -156,7 +167,7 @@ fn sidebar(app: &App) -> El {
     }
     column.on_wheel(|app: &mut App, e: WheelEvent, tx: &mut Tx| {
         let swipe = &mut app.part_mut::<filter::Filter>().swipe;
-        if let Some(delta) = swipe.step(e.phase, e.dx) {
+        if let Some(delta) = swipe.step(e.phase, e.dx, e.dy, e.momentum) {
             filter::step(app, delta, tx);
         }
         false

@@ -49,8 +49,9 @@ pub struct Filter {
     moves: u64,
     /// A run of steps in progress, and where the reader was when it began.
     run: Option<Spot>,
-    /// Which menu's dots show for a moment, after a step made without the pointer.
-    flash: Option<&'static str>,
+    /// The menus whose dots show for a moment, after a step made without the
+    /// pointer, by the flash each is on.
+    flash: HashMap<&'static str, u64>,
     flashes: u64,
     pub swipe: Swipe,
     /// The chords' hint is up, under a filter with no menu to say them in.
@@ -62,10 +63,9 @@ fn spot(app: &App) -> Spot {
 }
 
 fn current_pick(app: &App) -> Option<Pick> {
-    if app.nav.page == Page::NewTask {
+    let Some(id) = app.nav.session.as_deref() else {
         return app.nav.new_bot.clone().map(Pick::Bot);
-    }
-    let id = app.nav.session.as_deref()?;
+    };
     let session = app.store.session(id);
     let bot = session.filter(|s| !s.archived).and_then(|s| app.store.bot_at(&s.cwd));
     Some(match bot {
@@ -76,13 +76,13 @@ fn current_pick(app: &App) -> Option<Pick> {
 
 fn flash(app: &mut App, menu: &'static str) {
     let filter = app.part_mut::<Filter>();
-    filter.flash = Some(menu);
     filter.flashes += 1;
     let turn = filter.flashes;
+    filter.flash.insert(menu, turn);
     app.after(FLASH, move |app, _| {
         let filter = app.part_mut::<Filter>();
-        if filter.flashes == turn {
-            filter.flash = None;
+        if filter.flash.get(menu) == Some(&turn) {
+            filter.flash.remove(menu);
         }
     });
 }
@@ -190,7 +190,7 @@ pub fn change_space(app: &mut App, next: Option<String>, tx: &mut Tx) {
     }
     leave(app, &scope, current_pick(app));
     scope::store_space(app, next.as_deref());
-    app.prefs.set(scope::FILTER, None::<String>);
+    store_filter(app, &scope, None);
     flash(app, SPACES);
     let scope = Scope::of(app);
     let outside = scope.current().is_some_and(|path| !scope.holds(path));
@@ -258,11 +258,11 @@ pub fn shown(app: &App, scope: &Scope) -> bool {
 }
 
 fn flashing(app: &App, menu: &str) -> bool {
-    app.part::<Filter>().is_some_and(|f| f.flash == Some(menu))
+    app.part::<Filter>().is_some_and(|f| f.flash.contains_key(menu))
 }
 
 /// Shows an element while its band is hovered, or for a moment after a step.
-fn reveal(e: El, showing: bool) -> El {
+pub fn reveal(e: El, showing: bool) -> El {
     e.group_opacity(if showing { 1.0 } else { 0.0 }, 1.0)
         .group_motion(REVEAL, REVEAL)
 }
@@ -272,10 +272,11 @@ pub fn band_keys(band: El, menu: Option<(&'static str, &'static str, Side)>, ste
     band.on_key(move |app: &mut App, key: &KeyEvent, tx: &mut Tx| {
         let press = key.key == Key::Enter || matches!(&key.key, Key::Text(t) if t == " ");
         match menu {
-            Some((id, trigger, side)) if press || key.key == Key::Down => {
+            // The space switchers answer a press themselves, so only Down opens theirs.
+            Some((id, trigger, side)) if key.key == Key::Down || (press && id == PROJECTS) => {
                 hover::open_by_key(app, id, hover::at(trigger, side), tx)
             }
-            None if press => step(app, tx),
+            _ if press => step(app, tx),
             _ => return false,
         }
         true
@@ -314,6 +315,10 @@ fn caps(app: &App) -> Option<El> {
 fn tap(app: &mut App, tx: &mut Tx) {
     app.part_mut::<Filter>().tip = false;
     hover::clicked(app, PROJECTS);
+    // A press is always heard, even with nowhere to step.
+    if Scope::of(app).first().is_none() {
+        app.act(Action::Tick, tx);
+    }
     step(app, 1, tx);
 }
 
@@ -344,7 +349,7 @@ pub fn band(app: &App, scope: &Scope) -> El {
         .key(BAND)
         .role("button")
         .label(entries[at].name.clone())
-        .hover_group()
+        .hover_group_pointer()
         .grow(1.0)
         .min_w(0.0)
         .items_start()
@@ -365,6 +370,9 @@ pub fn band(app: &App, scope: &Scope) -> El {
     }
     band.hover_delays(TIP, Duration::ZERO)
         .on_hover_change(|app: &mut App, on: bool, _: &mut Tx| app.part_mut::<Filter>().tip = on)
+        .on_focus_change(|app: &mut App, on: bool, tx: &mut Tx| {
+            app.part_mut::<Filter>().tip = on && tx.focus_visible();
+        })
 }
 
 /// The filter's own tooltip. Rune's says its words before its keys, and says
@@ -372,6 +380,9 @@ pub fn band(app: &App, scope: &Scope) -> El {
 fn tip(app: &App) {
     let up = app.part::<Filter>().is_some_and(|f| f.tip);
     let caps = caps(app);
+    // One more project may have made it a menu, with the pointer still there.
+    let entries = Scope::of(app).entries().len();
+    let up = up && (2..=PROJECT_MENU_FROM).contains(&entries);
     if !up || app.rail() || (caps.is_none() && !HAS_SWIPE) {
         return;
     }
@@ -450,7 +461,7 @@ impl RailBand<'_> {
             .key(key)
             .role("button")
             .label(format!("{}: {}", self.kind, self.label))
-            .hover_group()
+            .hover_group_pointer()
             .items_center()
             .gap(4.0)
             .pt(8.0)
@@ -532,12 +543,11 @@ pub fn float(app: &App) {
     let mut menu = Menu::new(id, open.at.clone(), entries)
         .width(band.max(208.0))
         .align(align)
-        .ui_text();
+        .ui_text()
+        .rested(hover::rested(app, id))
+        .on_hover(move |app: &mut App, on, _| hover::over_menu(app, id, on));
     if let Some(footer) = footer {
         menu = menu.footer(footer);
-    }
-    if hover::rested(app, id) {
-        menu = menu.hovered(move |app: &mut App, on, _| hover::over_menu(app, id, on));
     }
     app.float(|layer| menu.build(app.look(), layer, move |app: &mut App, _| hover::shut(app, id)));
 }
@@ -550,10 +560,13 @@ fn project_rows(app: &App) -> Vec<Entry<App>> {
     let row = |e: scope::Entry| {
         let on = e.path == stored;
         let to = e.path.clone();
-        Item::new(e.name)
-            .checked(on)
-            .on_select(move |app: &mut App, _| change(app, to.clone()))
-            .into()
+        let item = Item::new(e.name).checked(on);
+        let item = item.on_select(move |app: &mut App, _| change(app, to.clone()));
+        // Two projects can share a folder name.
+        match e.path {
+            Some(path) => item.title(path).into(),
+            None => item.into(),
+        }
     };
     entries.into_iter().map(row).collect()
 }
@@ -579,7 +592,7 @@ fn hint(app: &App) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ui_base::{Place, fixture};
+    use ui_base::{Part, Place, fixture};
 
     const DRAY: &str = fixture::DRAY;
     const SITE: &str = fixture::SITE;
@@ -740,6 +753,30 @@ mod tests {
         assert_eq!(at(&app), task("nobody-knows"), "left alone where it cannot be placed");
         crate::spaces::tap(&mut app, &mut tx);
         assert!(Scope::of(&app).space.is_none(), "a click wraps to All");
+    }
+
+    #[test]
+    fn a_project_filed_elsewhere_takes_its_open_task_with_it() {
+        let mut app = app();
+        app.store.land_projects(projects(Some("Work")));
+        app.prefs.set("ade.space", "Work");
+        app.open("idle");
+        crate::Sidebar.landed(&Read::Projects, &mut app, &mut Tx::default());
+        assert_eq!(at(&app), task("idle"));
+        app.prefs.set("ade.spaces", vec!["Work".to_string()]);
+        app.store.land_projects(projects(Some("Home")));
+        crate::Sidebar.landed(&Read::Projects, &mut app, &mut Tx::default());
+        assert_eq!(app.nav.page, Page::NewTask);
+    }
+
+    #[test]
+    fn a_page_over_a_new_task_remembers_no_task() {
+        let mut app = app();
+        let mut tx = Tx::default();
+        app.open("idle");
+        app.act(Action::Go(Page::NewTask), &mut tx);
+        app.act(Action::Go(Page::Issues), &mut tx);
+        assert_eq!(current_pick(&app), None);
     }
 
     #[test]

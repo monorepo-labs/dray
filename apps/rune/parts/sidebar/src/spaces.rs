@@ -6,7 +6,7 @@ use ui_base::kit::{Entry, Item};
 use ui_base::{App, type_};
 
 use crate::dots;
-use crate::filter::{SPACE_BAND, change_space};
+use crate::filter::{SPACE_BAND, change_space, reveal};
 use crate::hover::{self, SPACES};
 use crate::scope::Scope;
 
@@ -70,7 +70,7 @@ pub fn switcher(app: &App) -> Option<El> {
     });
     let grid = el().grid_columns(&[GridTrack::fr(1.0)]).max_w(112.0).children(names);
     // Out of flow, so the name lines up with what sits beside it.
-    let track = dots::track(look, scope.spaces.len() + 1, at, |e| e.group_opacity(0.0, 1.0));
+    let track = dots::track(look, scope.spaces.len() + 1, at, |e| reveal(e, false));
     let track = row()
         .justify_center()
         .inert()
@@ -81,7 +81,7 @@ pub fn switcher(app: &App) -> Option<El> {
         .key(SPACE_BAND)
         .role("button")
         .label(name(&scope).to_string())
-        .hover_group()
+        .hover_group_pointer()
         .items_center()
         .px(6.0)
         .cursor(rune::Cursor::Pointer)

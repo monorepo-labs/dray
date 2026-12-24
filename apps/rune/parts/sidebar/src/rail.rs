@@ -5,7 +5,7 @@ use rune::{El, LoopSpec, ScrollSpec, Side, Transition, Tx, col, el, row};
 use ui_base::dray_core::store::SessionStatus;
 use ui_base::icons::hero;
 use ui_base::kit::{At, Button, Size, Variant, kbd};
-use ui_base::store::order::Row;
+use ui_base::store::order::{Group, Row, Stage};
 use ui_base::store::time::same_day;
 use ui_base::theme::Theme;
 use ui_base::{Action, App, Page, Place, Shortcut, fade, keycaps, radius};
@@ -50,12 +50,13 @@ fn tasks(app: &App) -> El {
         if i > 0 {
             dots = dots.child(el().h(16.0));
         }
-        dots = dots.children(group.rows().iter().map(|r| task(app, r, settled)));
+        let aside = matches!(group, Group::Stage(Stage::Aside, _));
+        dots = dots.children(group.rows().iter().map(|r| task(app, r, settled, aside)));
     }
     dots
 }
 
-fn task(app: &App, r: &Row, settled: bool) -> El {
+fn task(app: &App, r: &Row, settled: bool, aside: bool) -> El {
     let look = app.look();
     let c = &look.c;
     let item = r.item;
@@ -66,7 +67,7 @@ fn task(app: &App, r: &Row, settled: bool) -> El {
         SessionStatus::InProgress if gone => SessionStatus::Idle,
         status => status,
     };
-    let asking = app.store.asking(&id);
+    let asking = app.store.asking_below(&id);
     let active = app.nav.page == Page::Task && app.nav.session.as_ref() == Some(&id);
     let open = app.menu(&menu::id(&id)).is_some();
     // An asking agent has stopped, so it keeps its yellow mark and no shimmer.
@@ -88,19 +89,22 @@ fn task(app: &App, r: &Row, settled: bool) -> El {
     if working {
         dot = dot.clip_rounded(DOT / 2.0).child(shimmer(look));
     }
-    let digit = app.jump_digit(&id);
-    let mark = match &digit {
-        Some(digit) => kbd(look, digit),
-        None => dot,
-    };
 
-    let dim = if !settled && item.aside {
+    let dim = if !settled && (aside || item.aside) {
         0.3
     } else if gone || (settled && !same_day(&item.modified, app.now)) {
         0.5
     } else {
         1.0
     };
+    let digit = app.jump_digit(&id);
+    let mut mark = match &digit {
+        Some(digit) => kbd(look, digit),
+        None => dot,
+    };
+    if dim < 1.0 && !active && !open {
+        mark = mark.group_opacity(dim, 1.0);
+    }
     let accent = look.sidebar_selected();
     let mut e = row()
         .key(row_key(&id))
@@ -125,9 +129,6 @@ fn task(app: &App, r: &Row, settled: bool) -> El {
         };
         e.fill(rest).hover_fill(fade(accent, 0.5))
     };
-    if dim < 1.0 && !active && !open {
-        e = e.group_opacity(dim, 1.0);
-    }
     let (press, warm) = (id.clone(), id.clone());
     pressable(app, e)
         .on_press(move |app: &mut App, tx: &mut Tx| app.act(Action::Open(press.clone()), tx))

@@ -57,17 +57,23 @@ pub fn over_trigger(app: &mut App, menu: &'static str, at: At, on: bool) {
     let turn = turned(app, menu);
     if !on {
         hover(app, menu).clicked = false;
-        return shut_later(app, menu, turn);
-    }
-    if hover(app, menu).clicked {
+        // One the keyboard opened takes the pointer off its trigger, by covering it.
+        if rested(app, menu) {
+            shut_later(app, menu, turn);
+        }
         return;
     }
-    app.after(OPEN, move |app, _| {
-        if hover(app, menu).turn == turn && app.menu(menu).is_none() {
-            hover(app, menu).rested = true;
-            app.open_menu(menu, at);
-        }
-    });
+    if !hover(app, menu).clicked {
+        app.after(OPEN, move |app, _| rest(app, menu, at, turn));
+    }
+}
+
+/// The pointer rested on the trigger, unless something came after `turn`.
+fn rest(app: &mut App, menu: &'static str, at: At, turn: u64) {
+    if hover(app, menu).turn == turn && app.menu(menu).is_none() {
+        hover(app, menu).rested = true;
+        app.open_menu(menu, at);
+    }
 }
 
 /// The pointer came onto the open menu, or left it.
@@ -79,12 +85,14 @@ pub fn over_menu(app: &mut App, menu: &'static str, on: bool) {
 }
 
 fn shut_later(app: &mut App, menu: &'static str, turn: u64) {
-    app.after(SHUT, move |app, _| {
-        // One the keyboard opened stays for the keyboard to shut.
-        if hover(app, menu).turn == turn && hover(app, menu).rested {
-            shut(app, menu);
-        }
-    });
+    app.after(SHUT, move |app, _| gone(app, menu, turn));
+}
+
+/// The pointer has been away long enough, unless something came after `turn`.
+fn gone(app: &mut App, menu: &'static str, turn: u64) {
+    if hover(app, menu).turn == turn {
+        shut(app, menu);
+    }
 }
 
 /// The trigger was clicked, which is the caller's to answer.
@@ -104,5 +112,63 @@ pub fn open_by_key(app: &mut App, menu: &'static str, at: At, _tx: &mut Tx) {
 pub fn shut(app: &mut App, menu: &str) {
     if app.menu(menu).is_some() {
         app.menu = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app() -> App {
+        App::with_parts(&[&crate::Sidebar])
+    }
+
+    /// The pointer comes on or goes off, and the turn its timer would carry.
+    fn point(app: &mut App, on: bool) -> u64 {
+        over_trigger(app, PROJECTS, at("band", Side::Bottom), on);
+        hover(app, PROJECTS).turn
+    }
+
+    fn waited(app: &mut App, turn: u64) -> bool {
+        rest(app, PROJECTS, at("band", Side::Bottom), turn);
+        app.menu(PROJECTS).is_some()
+    }
+
+    #[test]
+    fn resting_opens_it_and_a_pass_by_does_not() {
+        let mut app = app();
+        let passed = point(&mut app, true);
+        point(&mut app, false);
+        assert!(!waited(&mut app, passed));
+        let turn = point(&mut app, true);
+        assert!(waited(&mut app, turn));
+        assert!(rested(&app, PROJECTS));
+    }
+
+    #[test]
+    fn crossing_onto_the_menu_keeps_it() {
+        let mut app = app();
+        let turn = point(&mut app, true);
+        waited(&mut app, turn);
+        let left = point(&mut app, false);
+        over_menu(&mut app, PROJECTS, true);
+        gone(&mut app, PROJECTS, left);
+        assert!(app.menu(PROJECTS).is_some());
+        over_menu(&mut app, PROJECTS, false);
+        let left = hover(&mut app, PROJECTS).turn;
+        gone(&mut app, PROJECTS, left);
+        assert!(app.menu(PROJECTS).is_none());
+    }
+
+    #[test]
+    fn a_click_holds_it_shut_until_the_pointer_comes_back() {
+        let mut app = app();
+        let turn = point(&mut app, true);
+        clicked(&mut app, PROJECTS);
+        assert!(!waited(&mut app, turn));
+        assert!(hover(&mut app, PROJECTS).clicked, "resting on would not open it");
+        point(&mut app, false);
+        let turn = point(&mut app, true);
+        assert!(waited(&mut app, turn));
     }
 }
