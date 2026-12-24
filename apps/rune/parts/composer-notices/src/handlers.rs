@@ -6,7 +6,8 @@ use rune::Tx;
 use serde_json::{Value, json};
 use ui_base::dray_core::harness::Harness;
 use ui_base::store::Agent;
-use ui_base::{Action, App, Reply, error_text};
+use ui_base::store::terminals::NEW_TASK_ROW;
+use ui_base::{Action, App, Reply, TermAct, View, error_text};
 
 use crate::away::LOCAL;
 use crate::choose::signs_in_here;
@@ -15,8 +16,6 @@ use crate::{Notices, Shown};
 /// `useCopied`'s own.
 const COPIED: Duration = Duration::from_millis(1600);
 const FAILED: Duration = Duration::from_millis(4000);
-/// The terminal row of the new-task page.
-const NEW_TASK_ROW: &str = "new-task";
 
 /// Terminal.app on a Mac; elsewhere the reader's own, which has no one name.
 pub const TERMINAL: &str = if cfg!(target_os = "macos") {
@@ -46,7 +45,7 @@ pub fn copy_install(tx: &mut Tx, command: String) {
         held.shown.copied = true;
         held.copies += 1;
         let mine = held.copies;
-        app.later(COPIED, move |app, _| {
+        app.after(COPIED, move |app, _| {
             let held = self::held(app);
             held.shown.copied &= held.copies != mine;
         });
@@ -93,7 +92,7 @@ pub fn log_in(app: &mut App, harness: Harness, cwd: String, turn: String) {
         held.shown.login_error = Some(said.unwrap_or_else(|| format!("Could not open {TERMINAL}.")));
         held.failures += 1;
         let mine = held.failures;
-        app.later(FAILED, move |app, _| {
+        app.after(FAILED, move |app, _| {
             let held = self::held(app);
             if held.failures == mine {
                 held.shown.login_error = None;
@@ -149,14 +148,15 @@ pub fn acp_sign_in(app: &mut App, agent: &Agent, session: Option<String>, turn: 
     let (Harness::Acp(id), Some(method)) = (agent.harness, crate::view::method(agent)) else {
         return;
     };
+    let row = session.clone().unwrap_or_else(|| NEW_TASK_ROW.into());
+    let home = session.is_none();
+    let tab = (method.kind == "terminal").then(|| app.store.new_terminal(&row, LOCAL, home, None));
     let held = held(app);
     held.shown.acp_busy = true;
     held.shown.acp_error = None;
     let on_screen = held.gone;
-    // The lowest number free, and no part holds a row's terminals yet.
-    let n = (method.kind == "terminal").then_some(1);
-    let row = n.map(|_| session.clone().unwrap_or_else(|| NEW_TASK_ROW.into()));
-    let args = json!({ "id": id, "method": method.id, "row": row, "home": session.is_none(), "n": n });
+    let n = tab.as_ref().map(|t| t.n);
+    let args = json!({ "id": id, "method": method.id, "row": n.map(|_| &row), "home": home, "n": n });
     app.call("acp_agent_sign_in", args, move |app, reply, tx| {
         let held = self::held(app);
         let here = held.gone == on_screen;
@@ -167,8 +167,11 @@ pub fn acp_sign_in(app: &mut App, agent: &Agent, session: Option<String>, turn: 
             }
             return;
         }
-        if let Some(n) = n {
-            app.act(Action::OpenTerminal { session, n }, tx);
+        if let Some(tab) = tab {
+            app.act(Action::Terminal(TermAct::Open(row, tab)), tx);
+            if session.is_some() && app.nav.session == session {
+                app.act(Action::Show(View::Terminal), tx);
+            }
         }
         acp_handled(app, turn, key);
     });

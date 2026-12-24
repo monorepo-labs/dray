@@ -322,8 +322,9 @@ fn unbuilt(look: &Look, slug: String) -> El {
     let set_up = button("set-up", "Set up", Variant::Default)
         .build(look)
         .on_press(|app: &mut App, tx: &mut Tx| {
-            app.act(Action::OpenSettings("cloud"), tx);
+            // First, while the page it sends from is still up.
             on::submit(app, tx);
+            app.act(Action::OpenSettings("cloud"), tx);
         });
     bare(
         glyph(look, &MACHINE),

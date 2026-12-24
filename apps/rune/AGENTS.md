@@ -17,6 +17,7 @@ port/       what the React app does, screen by screen
 - **A part is a unit struct implementing `Part`.** It answers `draw(place, app)` for the places that are its own, and may take events, keys and actions.
 - **What it remembers** is a struct of its own, `Default`, held by `app.part_mut::<Mine>()` and read by `app.part::<Mine>()`.
 - **`draw` does no I/O and changes nothing.** It runs on every redraw. Ask the server from a handler with `app.call(cmd, args, |app, reply, tx| …)` and the same camelCase arguments as React's `invoke`.
+- **What the machine does** goes through three more methods: `window` (menus, focus, close), `tick` (something changed) and `answer` (a command the server never sees, as Tauri's own). `desktop` uses all three.
 - **Menus and dialogs** go up with `app.float(…)` while drawing. One menu is open at a time: `app.open_menu(id, at)`.
 
 ## Adding a part
@@ -81,6 +82,12 @@ cargo clippy -p part-<name>
 cargo fmt                          # never --all: it rewrites apps/desktop too
 node scripts/parts.mjs             # if you moved a file between jobs
 cargo build -p dray-rune           # the whole app still builds
+```
+
+Then search the other `rune` PRs' "Needs" for your job's name, and cover what they ask of you. Needs for a job already merged go to the integrators.
+
+```bash
+gh pr list --label rune --state all --limit 100 --json number,title,body
 ```
 
 Update your section of PARTS.md, then open the PR, with the label from the start:
