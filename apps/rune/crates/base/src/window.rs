@@ -57,12 +57,14 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
     });
     let look = app.look();
     cx.help_look(ui_kit::help_look(look));
+    // Enter presses a focused control, as it does any `<button>`.
+    cx.press_on_return();
     let over = app.draw_all(Place::Overlay);
     let (body, over) = match app.stage {
         Some(((w, h), draw)) => (el().key("stage").size(w, h).child(draw(app)).children(over), Vec::new()),
         None => (app.draw(Place::Frame).unwrap_or_else(el), over),
     };
-    col()
+    let window = col()
         .key("window")
         .w_full()
         .h_full()
@@ -71,4 +73,6 @@ fn view(app: &App, cx: &mut Cx<App>) -> El {
         .child(body)
         .children(over)
         .children(app.take_layer())
+        .child(ui_kit::confetti_layer(cx.is_reduced_motion()));
+    ui_kit::menus_close_on_blur::<App>(window)
 }
