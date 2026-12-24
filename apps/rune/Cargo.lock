@@ -3091,6 +3091,7 @@ dependencies = [
 name = "part-bot-tasks"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
  "serde_json",
  "ui-base",
@@ -3118,6 +3119,7 @@ dependencies = [
  "serde_json",
  "ui-attachments",
  "ui-base",
+ "ui-signin",
 ]
 
 [[package]]
@@ -3517,6 +3519,7 @@ dependencies = [
  "ui-base",
  "ui-plugins",
  "ui-settings-rows",
+ "ui-signin",
 ]
 
 [[package]]
@@ -3550,7 +3553,6 @@ dependencies = [
 name = "part-servers"
 version = "0.1.0"
 dependencies = [
- "icu_normalizer",
  "log",
  "rune",
  "serde",
@@ -6145,6 +6147,7 @@ dependencies = [
  "ui-faces",
  "ui-icons",
  "ui-kit",
+ "ui-machines",
  "ui-store",
  "ui-theme",
  "ui-turns",
@@ -6297,6 +6300,21 @@ dependencies = [
 [[package]]
 name = "ui-machines"
 version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dray",
+ "dray-proto",
+ "env_logger",
+ "futures",
+ "icu_normalizer",
+ "log",
+ "serde",
+ "serde_json",
+ "tokio",
+ "ui-wire",
+ "url",
+ "uuid",
+]
 
 [[package]]
 name = "ui-markdown"
@@ -6490,10 +6508,8 @@ name = "ui-wire"
 version = "0.1.0"
 dependencies = [
  "dray",
- "dray-relay",
  "env_logger",
  "futures",
- "libc",
  "log",
  "reqwest",
  "serde",
