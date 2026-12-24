@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use rune::{Key, KeyEvent, Mods, Runtime, col};
 use ui_base::dray_core::vault::{Keeper, VaultState};
-use ui_base::store::fixture::event_json;
+use ui_base::store::{Load, fixture::event_json};
 use ui_base::{App, Cover, Page, PanelTab, Part, Place, Reply, Value, View, fixture, json};
 use ui_vault::LOCAL;
 use ui_vault::fixture::{machine, status, vault_is};
@@ -73,7 +73,7 @@ fn stage(
         };
         answer(server, cmd).unwrap_or_else(|| Reply::Ok(yes()))
     });
-    app.store.open(CHAT);
+    app.store.open(CHAT).load = Load::Ready;
     app.nav.session = Some(CHAT.into());
     app.nav.page = Page::Task;
     for (i, payload) in payloads.into_iter().enumerate() {

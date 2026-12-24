@@ -9,7 +9,7 @@ use rune::{Side, col, el};
 use ui_base::dray_core::events::AgentEventPayload as P;
 use ui_base::dray_core::vault::{Keeper, VaultState};
 use ui_base::kit::At;
-use ui_base::store::fixture::event_json;
+use ui_base::store::{Load, fixture::event_json};
 use ui_base::{App, Place, Value, fixture, json, snapshot};
 use ui_vault::fixture::{machine, status, vault_is};
 use ui_vault::{LOCAL, Machines};
@@ -41,7 +41,7 @@ fn chat(app: &mut App, session: &'static str, height: f32, payloads: Vec<Value>)
     vault_is(app, LOCAL, Keeper::Keychain, VaultState::Open);
     vault(app, "remotebox", VaultState::Locked);
     vault(app, "boat-dray", VaultState::NoPassphrase);
-    app.store.open(session);
+    app.store.open(session).load = Load::Ready;
     for (i, payload) in payloads.into_iter().enumerate() {
         app.store.event(
             "agent_event",
@@ -535,7 +535,7 @@ fn main() {
                 ],
             );
             let mut asked = event_json(BOT, "b", 90, ask(token, json!({ "bot": true })));
-            app.store.open(BOT);
+            app.store.open(BOT).load = Load::Ready;
             app.store.event("agent_event", &asked);
             asked["id"] = json!("b2");
             asked["payload"]["signIn"] = json!({ "service": "GitHub" });
