@@ -3740,6 +3740,7 @@ dependencies = [
  "ui-issues",
  "ui-markdown",
  "ui-pictures",
+ "ui-talk",
  "ui-text",
  "ui-turns",
 ]

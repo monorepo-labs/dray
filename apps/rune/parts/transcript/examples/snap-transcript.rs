@@ -282,6 +282,33 @@ fn main() {
                     false,
                 );
             }),
+            ("replies", |app| {
+                let to = |text: &str, reply: Value| json!({ "type": "user_message", "text": text, "replyTo": reply });
+                let long = "The row changes group when it merges, so its place in the list moves. ".repeat(3);
+                open(
+                    app,
+                    vec![
+                        asked("Why does it jump?"),
+                        said(&long),
+                        done(),
+                        to("And then?", json!({ "eventId": "e1", "text": long })),
+                        said("It is drawn again from the top."),
+                        done(),
+                        to(
+                            "Yes",
+                            json!({ "eventId": "e4", "text": "It is drawn again from the top." }),
+                        ),
+                        to("Keep it", json!({ "questionId": "q", "text": "Drop the old list?" })),
+                        to(
+                            "Do that one first",
+                            json!({ "taskId": "working", "text": "Port the list" }),
+                        ),
+                        said("On it."),
+                        done(),
+                    ],
+                    false,
+                );
+            }),
             ("prompts", |app| open(app, prompts(), false)),
             ("lifted", |app| open(app, lifted(), false)),
             ("notes", |app| {
