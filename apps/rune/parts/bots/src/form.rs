@@ -17,8 +17,6 @@ pub struct Form {
     /// The bot being edited, as it was when the dialog opened.
     pub editing: Option<Bot>,
     pub name: TextEdit,
-    /// The name has had the focus the dialog opens with.
-    pub entered: bool,
     pub avatar: BotAvatar,
     /// Where a new bot is made.
     pub server: String,
@@ -51,7 +49,6 @@ impl Form {
         let saved = editing.as_ref().and_then(|b| b.avatar.clone());
         Form {
             name,
-            entered: false,
             avatar: saved.unwrap_or_else(|| faces::Avatar::default().into()),
             editing,
             server: LOCAL.into(),

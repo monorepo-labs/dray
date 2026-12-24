@@ -43,10 +43,7 @@ fn dialog(app: &App, form: &Form, layer: &mut Layer) {
             .align(rune::Align::Center)
             .label("Bot name")
             .autofocus()
-            // A Tab into it selects the name, as a browser does. Opening on it must not,
-            // or the first key would wipe the name.
-            .select_all_on_focus(form.entered)
-            .on_focus_change(|app: &mut App, _, _| change(app, |f| f.entered = true))
+            .select_all_on_focus(true)
             .on_edit_opt(|app: &mut App| Some(&mut app.part_mut::<State>().form.as_mut()?.name))
             .on_submit(submit)
     });

@@ -515,7 +515,7 @@ fn window(app: App) -> (Runtime<App>, impl Fn(&mut Runtime<App>, Key, Mods)) {
 }
 
 #[test]
-fn opening_on_the_name_keeps_it_and_a_tab_into_it_selects_it() {
+fn opening_on_the_name_or_a_tab_into_it_selects_it() {
     let (mut app, _) = app(&[]);
     edit(&mut app);
     let name = |rt: &Runtime<App>| {
@@ -530,9 +530,8 @@ fn opening_on_the_name_keeps_it_and_a_tab_into_it_selects_it() {
             .clone()
     };
     let (mut rt, key) = window(app);
-    let was = name(&rt);
     key(&mut rt, Key::Text("s".into()), Mods::default());
-    assert_eq!(name(&rt), format!("{was}s"));
+    assert_eq!(name(&rt), "s");
     key(&mut rt, Key::Tab, Mods::default());
     key(
         &mut rt,
