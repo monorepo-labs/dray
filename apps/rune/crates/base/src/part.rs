@@ -3,7 +3,7 @@ use std::sync::Arc;
 use dray_core::events::AgentEvent;
 use rune::{El, KeyEvent, Tx};
 use serde_json::Value;
-use ui_turns::{Item, Transcript};
+use ui_turns::{Event, Item, Run, Transcript};
 
 use crate::App;
 
@@ -30,7 +30,7 @@ pub enum View {
     Changes,
     Files,
     Terminal,
-    /// One subagent's or background task's transcript. Which one, `runs` holds.
+    /// One subagent's or background task's transcript. Which one, [`App::runs`] says.
     Run,
 }
 
@@ -73,6 +73,14 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// A session's subagents and background tasks, as the More tab lists them.
+    /// `None` where there are none, and in a bot's chat, whose Tasks tab lists its own.
+    Runs(&'a str),
+    /// One run's row, for a list of another part's: a bot's Tasks tab. With when
+    /// it ended, which a finished one shows.
+    RunRow(&'a str, &'a Run, Option<&'a str>),
+    /// A tool call drawn on its own and already open, never as a link to its run.
+    OpenCall(&'a str, &'a Transcript, &'a Event),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
@@ -102,6 +110,12 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// A run pressed in the chat, by its spawning call: its tab, or for a shell
+    /// its row in the panel.
+    OpenRun {
+        session: String,
+        run: String,
+    },
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.

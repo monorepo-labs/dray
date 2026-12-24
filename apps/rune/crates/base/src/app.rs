@@ -13,7 +13,7 @@ use ui_theme::{Palette, Theme, shell};
 use ui_turns::Transcript;
 use ui_wire::{Reply, Signal, Wire, error_text};
 
-use crate::{Action, Page, PanelTab, Part, Place, Prefs, Shortcut, View, pressed};
+use crate::{Action, OpenRuns, Page, PanelTab, Part, Place, Prefs, Shortcut, View, pressed};
 
 /// Where the reader is.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -52,6 +52,7 @@ pub struct App {
     pub nav: Nav,
     pub prefs: Prefs,
     pub menu: Option<OpenMenu>,
+    pub runs: OpenRuns,
     pub window: Cell<WindowFacts>,
     /// Now, in milliseconds. Fixed in a snapshot, so times read the same every run.
     pub now: i64,
@@ -83,6 +84,7 @@ impl App {
             nav: Nav::default(),
             prefs: Prefs::default(),
             menu: None,
+            runs: OpenRuns::default(),
             window: Cell::default(),
             now: crate::fixture::NOW,
             parts: &[],
@@ -236,7 +238,7 @@ impl App {
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::OpenFile { .. } => self.nav.view = View::Files,
-            Action::Insert(_) | Action::Notice(_) => log::debug!("nobody took {action:?}"),
+            Action::Insert(_) | Action::Notice(_) | Action::OpenRun { .. } => log::debug!("nobody took {action:?}"),
         }
     }
 
@@ -288,6 +290,17 @@ impl App {
         }
         if self.store.seen(id) {
             self.send("mark_session_read", json!({ "sessionId": id, "read": true }));
+        }
+    }
+
+    /// Closes a run's tab. One closed while on screen leaves its session on the chat.
+    pub fn close_run(&mut self, session: &str, run: &str) {
+        self.runs.close(session, run);
+        if self.nav.view == View::Run
+            && self.nav.session.as_deref() == Some(session)
+            && self.runs.lit(session).is_none()
+        {
+            self.nav.view = View::Chat;
         }
     }
 
