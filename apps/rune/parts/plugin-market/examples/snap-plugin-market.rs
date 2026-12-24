@@ -3,6 +3,7 @@
 use part_plugin_market::state::{self, Row, State};
 use ui_base::kit::At;
 use ui_base::rune::{self, El, Side};
+use ui_base::servers::fixture::server_json;
 use ui_base::{App, Place, Reply, Value, fixture, json, snapshot};
 use ui_plugins::{LOCAL, Market};
 
@@ -28,7 +29,7 @@ fn on(app: &mut App, listings: Reply) {
         { "id": "harbor", "listed": null },
     ]);
     let cmds = ["plugin_listings", "sandbox_accounts", "sandbox_plugins"];
-    app.answer_with(&cmds, move |cmd, _| match cmd {
+    app.answer_everywhere(&cmds, move |cmd, _| match cmd {
         "plugin_listings" => listings.clone(),
         "sandbox_accounts" => Ok(keyed.clone()),
         _ => Ok(installed.clone()),
@@ -66,6 +67,12 @@ fn asking(app: &mut App, name: &str) {
 
 fn dialog(app: &mut App) -> &mut state::Asking {
     app.part_mut::<State>().asking.as_mut().expect("asked")
+}
+
+fn servers(app: &mut App, names: &[(&str, &str)]) {
+    let list = names.iter().map(|(id, name)| server_json(id, json!({ "name": name })));
+    let list: Vec<_> = list.collect();
+    app.heard_from(LOCAL, "servers_changed", json!(list), &mut rune::Tx::default());
 }
 
 fn main() {
@@ -127,7 +134,7 @@ fn main() {
         }),
         ("servers", |app| {
             rows(app);
-            state::hold_servers(app, &[("vps", "vps"), ("mini", "Mac mini")]);
+            servers(app, &[("vps", "vps"), ("mini", "Mac mini")]);
             app.open_menu(
                 "plugin-market/server",
                 At::Key("plugin-market/server".into(), Side::Bottom),
@@ -135,7 +142,7 @@ fn main() {
         }),
         ("servers-long", |app| {
             rows(app);
-            state::hold_servers(app, &[("vps", "vps"), ("mini", "my-long-production-server-name")]);
+            servers(app, &[("vps", "vps"), ("mini", "my-long-production-server-name")]);
             app.open_menu(
                 "plugin-market/server",
                 At::Key("plugin-market/server".into(), Side::Bottom),
@@ -143,13 +150,13 @@ fn main() {
         }),
         ("other-server", |app| {
             rows(app);
-            state::hold_servers(app, &[("vps", "vps")]);
+            servers(app, &[("vps", "vps")]);
             app.part_mut::<State>().server = Some("vps".into());
         }),
         ("install", |app| asking(app, "quarry")),
         ("install-on-server", |app| {
             asking(app, "nimbus");
-            state::hold_servers(app, &[("vps", "vps")]);
+            servers(app, &[("vps", "vps")]);
             app.part_mut::<State>().server = Some("vps".into());
         }),
         ("installing", |app| {

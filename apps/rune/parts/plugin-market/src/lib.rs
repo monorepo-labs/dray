@@ -13,6 +13,7 @@ mod tests;
 
 use rune::{El, Tx};
 use serde_json::Value;
+use ui_base::servers::MACHINES_READ;
 use ui_base::{App, Part, Place};
 
 pub struct PluginMarket;
@@ -35,8 +36,10 @@ impl Part for PluginMarket {
 
     /// `dray plugin add` and `rm` change a server's plugins behind the app.
     fn event(&self, name: &str, _: &Value, app: &mut App, _: &mut Tx) {
-        if name == "plugins_changed" && state::shown(app) {
-            ui_plugins::refresh(app, |_, _| {});
+        match name {
+            "plugins_changed" if state::shown(app) => ui_plugins::refresh(app, |_, _| {}),
+            "servers_changed" | MACHINES_READ => state::servers_moved(app),
+            _ => {}
         }
     }
 }

@@ -4,6 +4,7 @@ use std::time::Duration;
 use dray_core::byo_boat::market::PluginListing;
 use rune::Tx;
 use ui_base::App;
+use ui_base::cloud::ServerStatus;
 use ui_plugins::{LOCAL, load};
 
 /// The server menu's id, and its trigger's key.
@@ -11,8 +12,8 @@ pub const PICK: &str = "plugin-market/server";
 const RETRY: Duration = Duration::from_secs(5);
 const COPIED: Duration = Duration::from_millis(1600);
 
-/// What the section remembers while it is on screen. All but the servers goes
-/// when it leaves, as a React component's state does.
+/// What the section remembers while it is on screen. It goes when the section
+/// leaves, as a React component's state does.
 #[derive(Default)]
 pub struct State {
     pub shown: bool,
@@ -25,7 +26,8 @@ pub struct State {
     pub copied: bool,
     copies: u64,
     retries: u64,
-    servers: Vec<(String, String)>,
+    /// The server the section was about when the list of them last moved.
+    at: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -43,19 +45,14 @@ pub struct Asking {
     pub error: Option<String>,
 }
 
-/// The servers beside this one that are on, connected and no task's own
-/// machine, by id and name. `machines` holds the list once it is done; until
-/// then it is empty in the app, and snapshots fill it.
-pub fn hold_servers(app: &mut App, servers: &[(&str, &str)]) {
-    let was = server(app);
-    app.part_mut::<State>().servers = servers
-        .iter()
-        .map(|(id, name)| (id.to_string(), name.to_string()))
-        .collect();
-    if servers.is_empty() {
+/// The servers moved: one the section was about may have gone, or come back.
+pub fn servers_moved(app: &mut App) {
+    if options(app).len() == 1 {
         shut_menu(app);
     }
-    if shown(app) && server(app) != was {
+    let now = server(app);
+    let was = app.part_mut::<State>().at.replace(now.clone());
+    if shown(app) && was.is_some_and(|was| was != now) {
         read(app);
     }
 }
@@ -67,23 +64,17 @@ fn shut_menu(app: &mut App) {
     }
 }
 
-/// Every server the section can be about, this one first.
+/// Every server the section can be about, this one first: those that are on,
+/// connected and no task's own machine.
 pub fn options(app: &App) -> Vec<String> {
-    let more = app.part::<State>().into_iter().flat_map(|s| &s.servers);
-    std::iter::once(LOCAL.to_string())
-        .chain(more.map(|(id, _)| id.clone()))
-        .collect()
+    let servers = app.cloud.servers().into_iter();
+    let more = servers.filter(|s| s.on && !s.cloud && s.via.is_none() && s.status == ServerStatus::Connected);
+    std::iter::once(LOCAL.to_string()).chain(more.map(|s| s.id)).collect()
 }
 
 /// `serverName`.
 pub fn server_name(app: &App, id: &str) -> String {
-    if id == LOCAL {
-        return format!("This {}", if cfg!(target_os = "macos") { "Mac" } else { "machine" });
-    }
-    let named = app
-        .part::<State>()
-        .and_then(|s| s.servers.iter().find(|(known, _)| known == id));
-    named.map_or_else(|| id.to_string(), |(_, name)| name.clone())
+    app.machines.servers.name(id)
 }
 
 /// The server the section is about: the pick, or this one where it has gone.
@@ -120,7 +111,6 @@ pub fn leave(app: &mut App) {
         visit: state.visit,
         copies: state.copies,
         retries: state.retries,
-        servers: std::mem::take(&mut state.servers),
         ..State::default()
     };
 }
@@ -142,6 +132,7 @@ fn read(app: &mut App) {
     let on = server(app);
     load(app, &on, false);
     let state = app.part_mut::<State>();
+    state.at = Some(on);
     state.retries += 1;
     retry(app, app.part::<State>().map_or(0, |s| s.retries));
 }
