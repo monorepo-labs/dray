@@ -1,10 +1,14 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use dray_core::events::AgentEvent;
-use rune::{El, KeyEvent, Tx};
+use dray_core::harness::Harness;
+use dray_core::models::{Effort, ModelId};
+use rune::{App as Host, El, KeyEvent, Tx};
 use serde_json::Value;
 use ui_store::TermTab;
-use ui_turns::{Item, Transcript};
+use ui_turns::{Event, Item, Run, Transcript};
+use ui_wire::Reply;
 
 use crate::App;
 
@@ -31,7 +35,7 @@ pub enum View {
     Changes,
     Files,
     Terminal,
-    /// One subagent's or background task's transcript. Which one, `runs` holds.
+    /// One subagent's or background task's transcript. Which one, [`App::runs`] says.
     Run,
 }
 
@@ -45,6 +49,40 @@ pub enum PanelTab {
     Issue,
     Docs,
     More,
+}
+
+/// What the panel has to know of a tab before it draws it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TabFacts {
+    /// Drawn after the tab's name.
+    pub count: Option<usize>,
+    /// The panel opens on it where the reader has picked none: an open pull request.
+    pub leads: bool,
+    /// Whether it is reading now. `None` where it has nothing to re-read, which
+    /// draws no Refresh.
+    pub refreshing: Option<bool>,
+}
+
+/// A section of the More tab that another part draws. The todo list and the
+/// attachments are the panel's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum More {
+    /// Subagents and background tasks.
+    Runs,
+    Library,
+    Routines,
+    /// Drawn in place of every section while it is there: a routine's details,
+    /// a library document.
+    Detail,
+}
+
+/// A picture or a recording, by its path on the session's machine, an
+/// `http(s)` address, or a `data:` URL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub src: String,
+    pub name: String,
+    pub video: bool,
 }
 
 /// A spot on screen some part fills. Whoever draws the frame asks for it by
@@ -74,6 +112,28 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// Settings, over the whole window. The frame stays mounted, hidden, behind it.
+    Settings,
+    /// Above Settings' list of tabs: who is signed in.
+    SettingsAccount,
+    /// The Issues page before any tracker is on it.
+    FirstTracker,
+    /// The Issues page's name, which is its tracker, and the menu of the others.
+    TrackerSwitch,
+    More(More, &'a str),
+    /// One run's row, for a list of another part's: a bot's Tasks tab. With when
+    /// it ended, which a finished one shows.
+    RunRow(&'a str, &'a Run, Option<&'a str>),
+    /// A tool call drawn on its own and already open, never as a link to its run.
+    OpenCall(&'a str, &'a Transcript, &'a Event),
+    /// A recording played where a message names it: which player, the pictures
+    /// and recordings of that message in page order, and this one's place there.
+    Player(&'a str, &'a [Shown], usize),
+    /// A picture's or a recording's thumbnail, cropped to fill its box.
+    Thumb(&'a Shown),
+    /// The full-window viewer over a set, at one of it. It asks for what comes
+    /// next with [`Action::Viewer`], which whoever drew it takes.
+    Viewer(&'a [Shown], usize),
     /// One terminal of a row on its own, where no session's browser sits beside
     /// it: a sign-in's, in a dialog. Its links leave for the system browser.
     Terminal(&'a str, &'a TermTab),
@@ -84,6 +144,11 @@ pub enum Place<'a> {
     /// What sits at the head of a list whose session the reader picks: a bot
     /// row's Files or Diff tab, by its key. `None` for any other.
     PickHead(&'a str),
+    /// One pull request drawn whole, for the pull requests page's pane.
+    PullBody(&'a PullBody<'a>),
+    /// A model picker over a pick that is no session's. It answers with
+    /// [`Action::PickStartModel`].
+    StartModel(&'a ModelPick),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
@@ -131,8 +196,71 @@ pub enum Action {
     OpenUrl(String),
     /// Put text at the composer's caret.
     Insert(String),
+    /// A tab's id, and after a slash what to open it on: `spaces/new`.
     OpenSettings(&'static str),
     Notice(String),
+    /// Looks for a newer Dray. One the reader asked for says what it found.
+    CheckUpdates {
+        by_hand: bool,
+    },
+    /// Restarts into the update already downloaded.
+    InstallUpdate,
+    /// Open the attach-project dialog on the server the picker shows. `None` is
+    /// this machine.
+    AttachProject(Option<String>),
+    /// Point the new task at the project at this path, as an attach ends.
+    PickProject(String),
+    /// Uncommitted files are in the way of `branch`: ask what becomes of them, in
+    /// a popover over the element keyed `over`. Open, it is `App::menu` "branch-switch".
+    AskSwitch {
+        branch: String,
+        dirty: u32,
+        over: String,
+    },
+    /// Check `branch` out, shelving the uncommitted files or bringing them along.
+    SwitchBranch {
+        branch: String,
+        stash: bool,
+    },
+    /// Delete a task's worktree and keep the task. `ask` says first what it
+    /// costs. `quiet` is the app's own pass on settling, whose refusal nobody hears.
+    DeleteWorktree {
+        session: String,
+        ask: bool,
+        quiet: bool,
+    },
+    /// Raise the dialog that signs in to a tracker, by its id.
+    ConnectTracker(String),
+    /// The Issues page is to read another tracker: `ade.issueTracker`, already set.
+    TrackerPicked(String),
+    /// What the trackers answer may have changed, so nothing read before stands.
+    /// `off` is one just taken off Issues.
+    TrackersMoved {
+        off: Option<String>,
+    },
+    /// A run pressed in the chat, by its spawning call: its tab, or for a shell
+    /// its row in the panel.
+    OpenRun {
+        session: String,
+        run: String,
+    },
+    /// Look at a message's pictures and recordings over the whole window, from
+    /// the one at `at`. Sent again while they are up, it changes the set and
+    /// stays on the one shown.
+    ViewMedia {
+        items: Vec<Shown>,
+        at: usize,
+    },
+    /// The open viewer moves to that [`Shown::src`], or `None` to shut.
+    Viewer(Option<String>),
+    /// Look at a composer's pictures full size, starting on the one at `at`.
+    /// Closing them gives the composer its caret back.
+    OpenPictures {
+        pictures: Vec<Picture>,
+        at: usize,
+    },
+    /// Put the caret back in the composer on screen.
+    FocusComposer,
     /// A merge the reader pressed went through.
     Merged,
     Terminal(TermAct),
@@ -167,6 +295,41 @@ pub enum Action {
         session: String,
         key: String,
     },
+    /// The comments now ticked in a [`Place::PullBody`], by key.
+    PickComments(Vec<String>),
+    PickStartModel(ModelPick),
+    /// Read again what that tab of the panel shows, for the session on screen or
+    /// the row a page has open.
+    RefreshPanel(PanelTab),
+    /// The reader asked to quit: the window's close button or ⌘Q. Whoever takes
+    /// it asks them, then calls `confirm_quit` or `dismiss_quit`; where nobody
+    /// does, the app quits.
+    Quit,
+    /// The Mac menu's Check for Updates….
+    CheckForUpdates,
+}
+
+/// Which pull request a [`Place::PullBody`] draws, and what is ticked in it.
+#[derive(Clone, Copy, Debug)]
+pub struct PullBody<'a> {
+    /// A checkout's path, or `github:owner/name`: where its reads are asked.
+    pub cwd: &'a str,
+    pub branch: &'a str,
+    pub number: u64,
+    /// Keys of the ticked comments: a comment's id, or its url and time with a
+    /// NUL between from a server older than ids.
+    pub picked: &'a HashSet<String>,
+    /// What "Select unresolved" ticks.
+    pub unresolved: &'a [String],
+}
+
+/// What a task started away from the composer runs on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModelPick {
+    pub harness: Harness,
+    pub model: ModelId,
+    pub effort: Option<Effort>,
+    pub fast: bool,
 }
 
 /// What a page's backdrop keeps clear of.
@@ -176,6 +339,21 @@ pub enum Landmark {
     Composer,
     /// The list open below the box: files, tasks or commands.
     ComposerList,
+}
+
+/// A picture as its viewer shows it.
+#[derive(Clone, PartialEq)]
+pub struct Picture {
+    /// A `data:` URL, or a path on This Mac's server.
+    pub src: Arc<str>,
+    pub name: String,
+}
+
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        // Not its source, which can be megabytes of base64.
+        write!(f, "Picture({})", self.name)
+    }
 }
 
 /// What the titlebar asks of a row's terminals. Each names the row first; the
@@ -205,6 +383,10 @@ pub enum FileAsk {
     Close,
 }
 
+/// The slow half of a command this machine answers itself. It runs on a thread
+/// of its own.
+pub type Work = Box<dyn FnOnce() -> Reply + Send>;
+
 /// One screen or behaviour, in a crate of its own under `parts/`.
 ///
 /// A part is a unit struct. What it remembers goes in a struct it keeps on the
@@ -216,9 +398,34 @@ pub trait Part: Sync {
     /// Once, at launch, before the first frame.
     fn init(&self, app: &mut App) {}
 
+    /// Sets the real window up before it opens: menus, what the OS tells it. A
+    /// snapshot never calls this. Rune keeps one of each hook, so say here only
+    /// what no other part does; `focus` is the app's own and reaches them all.
+    fn window(&self, host: Host<App>, app: &mut App) -> Host<App> {
+        host
+    }
+
+    /// Something changed, before the frame that shows it. Answer true to draw
+    /// what you changed. It runs often: compare, then act.
+    fn tick(&self, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
+
+    /// Answers a command that never reaches the server, as Tauri's own do in
+    /// the React app. `None` where it is not this part's.
+    fn answer(&self, cmd: &str, args: &Value, app: &mut App) -> Option<Work> {
+        None
+    }
+
     /// Draws `place`, or `None` where it is not this part's. Runs on every
     /// redraw: no I/O, and anything long goes behind `rune::memo`.
     fn draw(&self, place: Place, app: &App) -> Option<El> {
+        None
+    }
+
+    /// What the right panel needs to know of `tab` for `session`, or `None` where
+    /// this part has nothing in it. An empty `session` asks of a page's panel.
+    fn panel_tab(&self, tab: PanelTab, session: &str, app: &App) -> Option<TabFacts> {
         None
     }
 
@@ -238,7 +445,8 @@ pub trait Part: Sync {
     /// from them may have moved.
     fn pulls_read(&self, app: &mut App, tx: &mut Tx) {}
 
-    /// One event from the server, after the store has folded it in.
+    /// One event from the server, after the store has folded it in, or one this
+    /// machine raised with [`App::emit`].
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}
 
     /// A key no focused field took. Answer true to claim it.

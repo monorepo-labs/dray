@@ -9,6 +9,8 @@ use rune::{Cursor, El, ImageCache, Pixels, ScrollSpec, SurfaceFit, Tx, col, el, 
 use rune_kit_core::markdown::Markdown;
 use ui_base::store::files::{DirEntry, FileBody, FileState, OpenFile};
 use ui_base::{Action, App, Place, fade, shell, type_};
+use ui_text::file_path::normalize_path;
+use ui_text::marks::document_link;
 
 use crate::tree::file_icon;
 use crate::{State, state, view, view_mut};
@@ -398,105 +400,29 @@ fn document(app: &App, key: &str, path: &str, source: &str) -> El {
 }
 
 /// What pressing `url` in the document at `path` asks for. Nothing where it
-/// names a heading, or a place outside the file's own machine (`docAnchorToFile`).
+/// names a heading, or a place outside the file's own machine.
 fn follow(files: &str, path: &str, url: &str) -> Option<Action> {
-    let url = url.trim();
-    if has_scheme(url) || url.starts_with("//") {
-        return Some(Action::OpenUrl(url.into()));
-    }
-    let (head, hash) = match url.find('#') {
-        Some(at) => url.split_at(at),
-        None => (url, ""),
+    let Some(to) = document_link(url) else {
+        let url = url.trim();
+        let web = url.starts_with("//") || url.split_once(':').is_some_and(|(scheme, _)| is_scheme(scheme));
+        return web.then(|| Action::OpenUrl(url.into()));
     };
-    let head = head.split('?').next().unwrap_or(head);
-    let line = hash.strip_prefix("#L").and_then(|n| n.parse().ok());
-    let decoded = percent_decode(head);
-    let (target, line) = match line {
-        Some(line) => (decoded.as_str(), Some(line)),
-        None => split_line(&decoded),
-    };
-    if target.is_empty() || target.starts_with(['~', '$']) {
-        return None;
-    }
     let folder = path.rsplit_once('/').map_or("", |(dir, _)| dir);
-    let path = if target.starts_with('/') {
-        normalize(target)
-    } else {
-        normalize(&format!("{folder}/{target}"))
+    let path = match to.path.starts_with('/') {
+        true => normalize_path(&to.path),
+        false => normalize_path(&format!("{folder}/{}", to.path)),
     };
     let session = files.into();
-    Some(Action::OpenFile { session, path, line })
+    Some(Action::OpenFile {
+        session,
+        path,
+        line: to.line,
+    })
 }
 
-fn has_scheme(url: &str) -> bool {
-    let Some((scheme, _)) = url.split_once(':') else {
-        return false;
-    };
+fn is_scheme(scheme: &str) -> bool {
     let part = |c: char| c.is_ascii_alphanumeric() || "+.-".contains(c);
     scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.chars().all(part)
-}
-
-/// `a%20b` as `a b`, or unchanged where it does not decode.
-fn percent_decode(raw: &str) -> String {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] != b'%' {
-            out.push(bytes[i]);
-            i += 1;
-            continue;
-        }
-        let hex = raw.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok());
-        let Some(byte) = hex else { return raw.into() };
-        out.push(byte);
-        i += 3;
-    }
-    String::from_utf8(out).unwrap_or_else(|_| raw.into())
-}
-
-/// `src/a.ts:12`, `:12:4` and `:12-20` as the file and its line (`splitLocator`).
-fn split_line(raw: &str) -> (&str, Option<u32>) {
-    let number = |s: &str| s.trim_start_matches('L').parse::<u32>().ok();
-    let line = |tail: &str| match tail.split_once('-') {
-        Some((from, to)) => number(to).and(number(from)),
-        None => number(tail),
-    };
-    let Some((rest, last)) = raw.rsplit_once(':') else {
-        return (raw, None);
-    };
-    // The last number is a column where another one stands before it.
-    if last.parse::<u32>().is_ok()
-        && let Some((path, before)) = rest.rsplit_once(':')
-        && let Some(before) = line(before)
-    {
-        return (path, Some(before));
-    }
-    match line(last) {
-        Some(found) => (rest, Some(found)),
-        None => (raw, None),
-    }
-}
-
-/// A path without its `.` and `..`, never past the root.
-fn normalize(path: &str) -> String {
-    let mut out: Vec<&str> = Vec::new();
-    for part in path.split('/') {
-        match part {
-            "." => {}
-            ".." => {
-                if out.len() > 1 {
-                    out.pop();
-                }
-            }
-            part => out.push(part),
-        }
-    }
-    let path = out.join("/");
-    match path.trim_end_matches('/') {
-        "" => "/".into(),
-        path => path.into(),
-    }
 }
 
 #[cfg(test)]
@@ -539,12 +465,6 @@ mod tests {
         for url in ["#setup", "", "~/notes.md", "$HOME/x"] {
             assert_eq!(follow("s", "/repo/a.md", url), None);
         }
-    }
-
-    #[test]
-    fn normalize_stops_at_the_root() {
-        assert_eq!(normalize("/a/../../b/./c/"), "/b/c");
-        assert_eq!(normalize("/.."), "/");
     }
 
     #[test]

@@ -375,6 +375,9 @@ fn arrive(app: &mut App, key: &str, tx: &mut Tx) {
     if new || moved {
         list::warm(app, key);
     }
+    // What is held draws at once, ahead of the read behind it.
+    let held: Vec<String> = app.store.files.of(key).open.iter().map(|f| f.path.clone()).collect();
+    held.iter().for_each(|path| viewer::prepare(app, key, path));
     viewer::restore(app, key, tx);
     tree::relist(app, key);
     changed(app, key, tx);

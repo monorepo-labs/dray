@@ -1,0 +1,140 @@
+[
+ {
+  "number": 1340,
+  "url": "https://github.com/monorepo-labs/dray/pull/1340",
+  "headRefName": "worktree-pr-1340",
+  "isDraft": false,
+  "state": "OPEN",
+  "checksState": "FAILING",
+  "mergeable": "MERGEABLE",
+  "mergeStateStatus": "BLOCKED",
+  "reviewDecision": "REVIEW_REQUIRED",
+  "listing": {
+   "title": "Pull requests page: every PR in one place",
+   "author": "yogesharc",
+   "authorAvatar": null,
+   "updatedAt": "2026-01-01T11:56:00Z",
+   "additions": 812,
+   "deletions": 40,
+   "commentCount": 4,
+   "isCrossRepository": false,
+   "viewerDidAuthor": true,
+   "reviewRequested": false
+  }
+ },
+ {
+  "number": 1338,
+  "url": "https://github.com/monorepo-labs/dray/pull/1338",
+  "headRefName": "worktree-pr-1338",
+  "isDraft": false,
+  "state": "OPEN",
+  "checksState": "CLEAR",
+  "mergeable": "MERGEABLE",
+  "mergeStateStatus": "CLEAN",
+  "reviewDecision": "APPROVED",
+  "listing": {
+   "title": "Prefetch a bot chat's transcript on hover",
+   "author": "yogesharc",
+   "authorAvatar": null,
+   "updatedAt": "2026-01-01T11:35:00Z",
+   "additions": 40,
+   "deletions": 8,
+   "commentCount": 2,
+   "isCrossRepository": false,
+   "viewerDidAuthor": true,
+   "reviewRequested": false
+  }
+ },
+ {
+  "number": 1335,
+  "url": "https://github.com/monorepo-labs/dray/pull/1335",
+  "headRefName": "worktree-pr-1335",
+  "isDraft": false,
+  "state": "OPEN",
+  "checksState": "RUNNING",
+  "mergeable": "MERGEABLE",
+  "mergeStateStatus": "BLOCKED",
+  "reviewDecision": "REVIEW_REQUIRED",
+  "listing": {
+   "title": "Add dray session detach, so a bot can hand a task to the user",
+   "author": "yogesharc",
+   "authorAvatar": null,
+   "updatedAt": "2026-01-01T11:00:00Z",
+   "additions": 40,
+   "deletions": 8,
+   "commentCount": 0,
+   "isCrossRepository": false,
+   "viewerDidAuthor": true,
+   "reviewRequested": false
+  }
+ },
+ {
+  "number": 1324,
+  "url": "https://github.com/monorepo-labs/dray/pull/1324",
+  "headRefName": "fix/bot-panel",
+  "isDraft": false,
+  "state": "OPEN",
+  "checksState": "CLEAR",
+  "mergeable": "MERGEABLE",
+  "mergeStateStatus": "BLOCKED",
+  "reviewDecision": "REVIEW_REQUIRED",
+  "listing": {
+   "title": "Bot chat panel: icon switcher at the bottom",
+   "author": "ada",
+   "authorAvatar": null,
+   "updatedAt": "2026-01-01T09:00:00Z",
+   "additions": 40,
+   "deletions": 8,
+   "commentCount": 1,
+   "isCrossRepository": false,
+   "viewerDidAuthor": false,
+   "reviewRequested": true
+  }
+ },
+ {
+  "number": 1301,
+  "url": "https://github.com/monorepo-labs/dray/pull/1301",
+  "headRefName": "patch-1",
+  "isDraft": false,
+  "state": "OPEN",
+  "checksState": "CLEAR",
+  "mergeable": "MERGEABLE",
+  "mergeStateStatus": "BLOCKED",
+  "reviewDecision": "REVIEW_REQUIRED",
+  "listing": {
+   "title": "Fix a typo in the README",
+   "author": "drive-by",
+   "authorAvatar": null,
+   "updatedAt": "2025-12-31T10:00:00Z",
+   "additions": 40,
+   "deletions": 8,
+   "commentCount": 0,
+   "isCrossRepository": true,
+   "viewerDidAuthor": false,
+   "reviewRequested": false
+  }
+ },
+ {
+  "number": 1290,
+  "url": "https://github.com/monorepo-labs/dray/pull/1290",
+  "headRefName": "worktree-pr-1290",
+  "isDraft": true,
+  "state": "OPEN",
+  "checksState": "CLEAR",
+  "mergeable": "MERGEABLE",
+  "mergeStateStatus": "BLOCKED",
+  "reviewDecision": "REVIEW_REQUIRED",
+  "listing": {
+   "title": "Spike: island on Windows",
+   "author": "yogesharc",
+   "authorAvatar": null,
+   "updatedAt": "2025-12-30T10:00:00Z",
+   "additions": 40,
+   "deletions": 8,
+   "commentCount": 0,
+   "isCrossRepository": false,
+   "viewerDidAuthor": true,
+   "reviewRequested": false
+  }
+ }
+]

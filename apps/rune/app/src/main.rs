@@ -1,11 +1,15 @@
 //! Dray's desktop app on Rune: the window, over every part.
 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use ui_base::Part;
 
 /// Every part, one line each. Where two answer the same place the first wins,
 /// so what decides for a case (a bot's chat) sits above what draws the rest.
 /// Pages that take the whole window stack the other way: the last is on top.
 static PARTS: &[&dyn Part] = &[
+    // First at the keys: Escape shuts Settings before anything under it hears one.
+    &part_settings::Settings,
     &ui_prs::PrData,
     &ui_vault::Vaults,
     &part_shell::Shell,
@@ -45,7 +49,6 @@ static PARTS: &[&dyn Part] = &[
     &part_browser::Browser,
     &part_browser_control::BrowserControl,
     &part_bots::Bots,
-    &part_settings::Settings,
     &part_settings_spaces::SettingsSpaces,
     &part_settings_extras::SettingsExtras,
     &part_dictation_settings::DictationSettings,
@@ -76,6 +79,9 @@ fn main() {
     if cfg!(debug_assertions) && std::env::var_os("DRAY_HOME").is_none_or(|v| v.is_empty()) {
         eprintln!("a debug build needs DRAY_HOME: run ./scratch app");
         std::process::exit(1);
+    }
+    if !part_desktop::start() {
+        return;
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,ui_=info,part_=info")).init();
     ui_base::run(PARTS);
