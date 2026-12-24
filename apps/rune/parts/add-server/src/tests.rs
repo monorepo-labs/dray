@@ -205,21 +205,56 @@ fn an_add_goes_by_what_it_was_pressed_with() {
     assert_eq!(org.as_ref().map(|o| o.id.as_str()), Some("a"));
 }
 
+/// A host key's yes still saving, both dialogs cancelled since: what its answer needs.
+fn left_saving(app: &mut App) -> (u64, Then) {
+    scene::submit(app);
+    let trust = app.part_mut::<State>().trust.take().expect("a question");
+    add::leave(app);
+    (trust.run, trust.then)
+}
+
 #[test]
 fn a_key_saved_after_both_dialogs_were_cancelled_still_adds() {
     // React's bug, kept: the yes was pressed, and the add it stands for goes out.
     let mut app = adding(&[("add_ssh_server", trust_host())]);
-    scene::submit(&mut app);
-    let Then::Add(tried) = app.part_mut::<State>().trust.take().unwrap().then else {
-        panic!()
-    };
-    app.part_mut::<State>().add = None;
-    scene::replies(&mut app, &[("add_ssh_server", Err(json!("no")))]);
-    add::run(&mut app, tried);
+    let (run, then) = left_saving(&mut app);
+    let calls = scene::replies(&mut app, &[("add_ssh_server", Err(json!("no")))]);
+    host_key::answered(&mut app, run, then, Ok(Value::Null));
+    assert_eq!(sent(&calls, "add_ssh_server"), [json!({ "line": LINE, "name": "vps" })]);
     assert!(
         app.part_mut::<State>().add.is_none(),
         "and its failure has nowhere to show"
     );
+}
+
+#[test]
+fn a_key_saved_late_leaves_the_next_dialog_alone() {
+    let added = |id: &str| Ok(json!({ "id": id }));
+    for late in [added("old"), missing(), trust_host(), Err(json!("no"))] {
+        let linked = late.is_ok();
+        let mut app = adding(&[("add_ssh_server", trust_host())]);
+        ask(&mut app, ServerAsk::Orgs(vec![org("a")]));
+        let (run, then) = left_saving(&mut app);
+        scene::replies(&mut app, &[("add_ssh_server", late)]);
+        ask(&mut app, ServerAsk::Add(vec![org("b")]));
+        scene::type_ssh(&mut app, "ssh root@other", "other");
+        // The new dialog has an add of its own out.
+        scene::adding(&mut app, None);
+        let own = app.part_mut::<State>().add.as_ref().unwrap().attempt(None);
+
+        host_key::answered(&mut app, run, then, Ok(Value::Null));
+        let state = app.part_mut::<State>();
+        assert!(state.setup.is_none() && state.trust.is_none());
+        let add = state.add.as_ref().expect("the new dialog stays");
+        assert!(add.failure.is_none() && add.ticket.as_deref() == Some("scene"));
+
+        add::land(&mut app, "scene", own, added("new"), &mut Tx::default());
+        let mut want = vec![("new".to_string(), "b".to_string())];
+        if linked {
+            want.insert(0, ("old".into(), "a".into()));
+        }
+        assert_eq!(app.part_mut::<Linked>().0, want);
+    }
 }
 
 #[test]

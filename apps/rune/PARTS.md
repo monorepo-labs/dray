@@ -728,6 +728,8 @@ Files: `components/BreakOverlay.tsx` `components/breakScenes.tsx` `lib/breaks.ts
 
 Analytics and error reports. The survey pop-up is PostHog's own web widget: ask before writing one.
 
+`Wire::on_failure` hands over a failed call's arguments whole. `add_server`'s hold a token, so drop them before anything is reported.
+
 Files: `lib/analytics.ts` `lib/surveys.ts` `lib/scriptErrors.ts`
 
 ## Wave 3: on top of the screens

@@ -19,6 +19,8 @@ const TOKEN: &str = "add-server/token";
 const NAME: &str = "add-server/name";
 
 pub struct Add {
+    /// Which dialog this is, so an add from the last one never lands in the next.
+    pub run: u64,
     /// The orgs a new server can go in. None, and the dialog asks nothing.
     pub orgs: Vec<LinkedOrg>,
     pub via_ssh: bool,
@@ -40,6 +42,8 @@ pub struct Add {
 /// holds a token.
 #[derive(Clone)]
 pub struct Attempt {
+    /// The dialog it was pressed in.
+    from: u64,
     via_ssh: bool,
     pub line: String,
     url: String,
@@ -51,6 +55,7 @@ pub struct Attempt {
 impl Add {
     pub fn new(orgs: Vec<LinkedOrg>) -> Add {
         Add {
+            run: 0,
             orgs,
             via_ssh: true,
             line: TextEdit::new(""),
@@ -66,6 +71,7 @@ impl Add {
 
     pub fn attempt(&self, last: Option<&str>) -> Attempt {
         Attempt {
+            from: self.run,
             via_ssh: self.via_ssh,
             line: self.line.text.clone(),
             url: self.url.text.clone(),
@@ -110,10 +116,14 @@ fn split_connect_line(text: &str) -> (&str, Option<&str>) {
 
 /// Opens the dialog. Asked again while it is up, only the orgs it offers move.
 pub fn open(app: &mut App, orgs: Vec<LinkedOrg>) {
-    let add = &mut app.part_mut::<State>().add;
-    match add {
+    let state = app.part_mut::<State>();
+    match &mut state.add {
         Some(add) => add.orgs = orgs,
-        None => *add = Some(Add::new(orgs)),
+        None => {
+            state.runs += 1;
+            let run = state.runs;
+            state.add = Some(Add { run, ..Add::new(orgs) });
+        }
     }
 }
 
@@ -170,12 +180,12 @@ fn attempt(app: &mut App, when: fn(&Add) -> bool) -> Option<Attempt> {
     Some(add.attempt(last.as_deref()))
 }
 
-/// Sends an add. One whose dialog was cancelled while its host key was saving
-/// goes out all the same, with nothing on screen: React's does.
+/// Sends an add. One whose dialog went while its host key was saving goes out
+/// all the same, with nothing on screen, whatever dialog is open by then.
 pub fn run(app: &mut App, tried: Attempt) {
     let ticket = new_id();
     let state = app.part_mut::<State>();
-    if let Some(add) = &mut state.add {
+    if let Some(add) = state.add.as_mut().filter(|a| a.run == tried.from) {
         add.ticket = Some(ticket.clone());
         add.started = true;
         add.stage = None;
