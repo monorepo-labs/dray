@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use dray_core::store::SessionStatus;
-use rune::{ScrollPos, Tx};
+use rune::Tx;
 use ui_base::{Action, App, Page, PanelTab, json};
 use ui_prs::{PAGE_VIEW, PrAction, PrUnavailable, TASK_VIEW};
 
@@ -59,8 +59,6 @@ pub struct SeatState {
     drawn: u32,
     pub rows: HashMap<String, Row>,
     pub missing: Missing,
-    /// Whether its rows are too tall for it: then a bar takes its room from them.
-    pub overflows: bool,
 }
 
 #[derive(Default)]
@@ -73,16 +71,6 @@ pub struct Panel {
     /// The selected task and whether it was mid-turn, so a turn's end is told
     /// from a switch to an idle task.
     turn: Option<(String, bool)>,
-}
-
-/// The rows scrolled, or changed size.
-pub fn scrolled(app: &mut App, seat: Seat, at: ScrollPos, tx: &mut Tx) {
-    let held = app.part_mut::<Panel>().seat_mut(seat);
-    let over = at.max[1] > 0.5;
-    if held.overflows == over {
-        tx.live_only();
-    }
-    held.overflows = over;
 }
 
 impl Panel {

@@ -9,7 +9,6 @@ use rune::{El, GrowthSpec, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, c
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Folds, Size, Variant, divider, empty, group_header_marked, kbd, spinner};
 use ui_base::store::Read;
-use ui_base::theme::SCROLL_BAR;
 use ui_base::{Action, App, PanelTab, Place, Shortcut, dray_core, keycaps, type_};
 use ui_issues::{
     GROUPS, ISSUE_PAGE, IssueQuery, IssueUnavailable, Page, Row, data, is_plugin, is_settled, open_or_closed,
@@ -42,9 +41,7 @@ pub struct State {
     /// The row the keys act on: the open one, or the one last opened. Kept once
     /// the pane shuts, so ⌘E and Return have something to reopen.
     pub cursor: Option<IssueRef>,
-    list_width: f32,
-    /// Whether the list is too tall for its box: then a bar takes its room from the rows.
-    overflows: bool,
+    pub list_width: f32,
     pub header_width: f32,
     /// The row under the pointer, which gives its buttons room in a narrow list.
     pub hovered: Option<String>,
@@ -58,17 +55,6 @@ pub struct State {
     /// How far down the list is, and where it goes back to as the page returns.
     scrolled: Rc<Cell<f32>>,
     back_to: Option<f32>,
-}
-
-impl State {
-    /// The room a row has, which decides its columns.
-    pub fn rows_width(&self) -> f32 {
-        self.list_width - self.gutter()
-    }
-
-    fn gutter(&self) -> f32 {
-        if self.overflows { SCROLL_BAR } else { 0.0 }
-    }
 }
 
 pub fn state(app: &App) -> &State {
@@ -459,30 +445,20 @@ fn list(app: &App, page: &Page) -> El {
             move |app: &App, i| line(app, &query, &lines[i]),
         );
     let list = col()
-        .key("issues/list")
         .grow(1.0)
         .flex_basis(0.0)
         .min_h(0.0)
         .w_full()
-        .pr(state(app).gutter())
         .on_layout_tx(|app: &mut App, [_, _, w, _], _| app.part_mut::<State>().list_width = w)
         .scroll(ScrollSpec::default())
         .on_scroll_offset(move |at| scrolled.set(at.offset[1]))
-        .on_scroll_offset_state(|app: &mut App, at, tx| {
-            let held = &mut app.part_mut::<State>().overflows;
-            let over = at.max[1] > 0.5;
-            if *held == over {
-                tx.live_only();
-            }
-            *held = over;
-        })
         .on_mount(|app: &mut App, tx: &mut Tx| {
             if let Some(y) = app.part_mut::<State>().back_to.take() {
                 tx.scroll_to_y("issues/list", y);
             }
         })
         .child(rows);
-    app.look().scroll_bar().fill_viewport(list)
+    app.look().scroll_box("issues/list", list)
 }
 
 fn line(app: &App, query: &IssueQuery, line: &Line) -> El {

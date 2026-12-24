@@ -19,7 +19,7 @@ use crate::inbox::{
 use crate::lists::{self, FIGURES, counts, task_chip};
 use crate::missing::missing;
 use crate::prs::{Unavailable, merge_request_project};
-use crate::{State, overflowed, reads, state};
+use crate::{State, reads, state};
 use ui_prs::one_line;
 
 pub use crate::lists::select_search;
@@ -163,20 +163,16 @@ fn list(app: &App) -> El {
         .children(offline)
         .children(errors)
         .child(
-            look.scroll_bar().fill_viewport(
+            look.scroll_box(
+                LIST,
                 col()
-                    .key(LIST)
                     .w_full()
                     .grow(1.0)
                     .min_h(0.0)
                     .pb(8.0)
-                    .pr(state(app).gutter())
                     .scroll(ScrollSpec::default())
                     .on_layout(|app: &mut App, [_, _, w, _]| app.part_mut::<State>().width = Some(w))
                     .on_scroll_offset(move |at| scrolled.set(at.offset[1]))
-                    .on_scroll_offset_state(|app: &mut App, at, tx| {
-                        overflowed(&mut app.part_mut::<State>().overflows, at, tx)
-                    })
                     .on_mount(|app: &mut App, tx: &mut Tx| {
                         if let Some(y) = app.part_mut::<State>().back_to.take() {
                             tx.scroll_to_y(LIST, y);
@@ -247,7 +243,7 @@ fn pull_row(app: &App, row_: &InboxRow, tasks: &[&SessionIndexItem], show_repo: 
     let look = app.look();
     let c = &look.c;
     let accent = look.var("--sidebar-accent");
-    let width = state(app).width.map_or(f32::MAX, |w| w - state(app).gutter());
+    let width = state(app).width.unwrap_or(f32::MAX);
     let InboxRow { mark, listing, .. } = row_;
     let quiet = |words: String| text(words).font(FIGURES).color(c.muted_foreground);
 

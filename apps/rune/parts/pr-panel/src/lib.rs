@@ -12,7 +12,7 @@ use dray_core::store::{SessionIndexItem, SessionStatus};
 use dray_proto::is_scratch_path;
 use rune::{El, ScrollSpec, Tx, col, el, text};
 use serde_json::Value;
-use ui_base::theme::{SCROLL_BAR, Theme};
+use ui_base::theme::Theme;
 use ui_base::{Action, App, Page, PanelTab, Part, Place, PullBody, TabFacts, type_};
 use ui_prs::{PanelRead, Picked, PrUnavailable, one_line, session_branch};
 
@@ -243,17 +243,13 @@ impl Pane<'_> {
             .iter()
             .enumerate()
             .map(|(i, pr)| self.request(pr, prs.len() > 1, i + 1 == prs.len()));
-        let seat = self.seat;
         let rows = col()
-            .key("rows")
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .pr(if self.state.overflows { SCROLL_BAR } else { 0.0 })
             .scroll(ScrollSpec::default())
-            .on_scroll_offset_state(move |app: &mut App, at, tx| state::scrolled(app, seat, at, tx))
             .child(col().w_full().pt(2.0).children(error).children(rows));
-        self.look.scroll_bar().fill_viewport(rows)
+        self.look.scroll_box(format!("pr/{:?}/rows", self.seat), rows)
     }
 
     /// One quiet sentence in the middle.

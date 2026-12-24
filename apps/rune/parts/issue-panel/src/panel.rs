@@ -14,7 +14,7 @@ use ui_base::icons::lucide;
 use ui_base::kit::{Button, Size, Tip, Variant, divider};
 use ui_base::rune::{Cursor, El, LoopSpec, Mods, ScrollSpec, Side, TextStyle, Tx, col, el, icon, row, text};
 use ui_base::store::time::relative;
-use ui_base::theme::{SCROLL_BAR, Theme, motion::TRANSITION};
+use ui_base::theme::{Theme, motion::TRANSITION};
 use ui_base::{Action, App, Page, Shortcut, error_text, fade, hint, json, type_};
 use ui_issues::{
     IssueName, IssueUnavailable, Pane, Plugins, Spot, data, label_chip, label_dot, priority_icon, priority_menu,
@@ -32,8 +32,6 @@ pub struct Rows {
     /// The reader last put up, whose going away stops the reads.
     reader: String,
     shut: HashMap<String, bool>,
-    /// Whether they are too tall for the panel: then a bar takes its room from them.
-    overflows: bool,
 }
 
 /// One panel: a session's, or the Issues page's pick under none.
@@ -154,28 +152,17 @@ impl Panel<'_> {
             let row = self.row(&scope, i, link, detail, loading);
             [Some(row), (i < last).then(|| divider(look))]
         });
-        let overflows = self.app.part::<Rows>().is_some_and(|r| r.overflows);
         let rows = col()
-            .key(format!("issue-panel/{}", self.click))
             .w_full()
             .grow(1.0)
             .min_h(0.0)
             .pt(2.0)
-            .pr(if overflows { SCROLL_BAR } else { 0.0 })
             .scroll(ScrollSpec::default())
-            .on_scroll_offset_state(|app: &mut App, at, tx| {
-                let held = &mut app.part_mut::<Rows>().overflows;
-                let over = at.max[1] > 0.5;
-                if *held == over {
-                    tx.live_only();
-                }
-                *held = over;
-            })
             .instant_changes()
             .child(self.reader(&scope))
             .children(failed)
             .children(rows.flatten());
-        look.scroll_bar().fill_viewport(rows)
+        look.scroll_box(format!("issue-panel/{}", self.click), rows)
     }
 
     fn spot(&self) -> Spot {

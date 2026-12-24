@@ -11,13 +11,12 @@ use ui_base::kit::{At, Entry, Item, Menu, grow, pill_segmented, shadows};
 use ui_base::new_task::{last_task_picks, usable_pick};
 use ui_base::store::time::now_millis;
 use ui_base::store::{LOCAL, server_of_path, unreached};
-use ui_base::theme::ScrollBar;
 use ui_base::{App, ModelPick, Place, Value, error_text, faces, fade, json, new_id, radius, type_};
 
 use crate::inbox::{Checkout, InboxRow, pr_prompt};
 use crate::prs::{PullRequest, pr_repo_slug, slug_of};
 use crate::reads::{self, picked_pull};
-use crate::{Pane, State, data, gutter, overflowed, state};
+use crate::{Pane, State, data, state};
 
 /// How long a session with no prompt in its log may still be starting.
 const STARTING_MS: i64 = 60_000;
@@ -537,8 +536,7 @@ fn words(app: &App, url: &str) -> El {
         .key("pulls/start-text")
         .w_full()
         .min_h(56.0)
-        .pl(12.0)
-        .pr(12.0 + gutter(state(app).words_overflow))
+        .px(12.0)
         .pt(12.0)
         .pb(4.0)
         .color(c.foreground)
@@ -554,15 +552,14 @@ fn words(app: &App, url: &str) -> El {
             }
             go
         });
-    col()
-        .key("pulls/start-scroll")
+    let words = col()
         .w_full()
+        .shrink()
         .min_h(56.0)
         .max_h(192.0)
         .scroll(ScrollSpec::default())
-        .on_scroll_offset_state(|app: &mut App, at, tx| overflowed(&mut app.part_mut::<State>().words_overflow, at, tx))
-        .child(field)
-        .scroll_bar_styled(app.look().scroll_bar())
+        .child(field);
+    app.look().scroll_box("pulls/start-scroll", words)
 }
 
 /// The switch's bot, beside it where there are several.
