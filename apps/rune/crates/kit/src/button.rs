@@ -11,6 +11,8 @@ pub enum Variant {
     Secondary,
     Ghost,
     Destructive,
+    /// The solid red of a dialog's one confirming button.
+    DestructiveSolid,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -53,6 +55,7 @@ pub struct Button {
     variant: Variant,
     size: Size,
     icon_size: Option<f32>,
+    text_size: Option<f32>,
     muted: bool,
     ink: Option<Color>,
     icon_ink: Option<Color>,
@@ -71,6 +74,7 @@ impl Button {
             variant: Variant::Default,
             size: Size::Default,
             icon_size: None,
+            text_size: None,
             muted: false,
             ink: None,
             icon_ink: None,
@@ -97,6 +101,12 @@ impl Button {
     /// Where a caller writes `size-*` on the glyph itself.
     pub fn icon_size(mut self, size: f32) -> Self {
         self.icon_size = Some(size);
+        self
+    }
+
+    /// Where a caller writes `text-ui` or the like over the size's own.
+    pub fn text_size(mut self, size: f32) -> Self {
+        self.text_size = Some(size);
         self
     }
 
@@ -168,10 +178,16 @@ impl Button {
                 let (rest, over) = if look.dark { (0.2, 0.3) } else { (0.1, 0.2) };
                 (fade(c.destructive, rest), fade(c.destructive, over), c.destructive)
             }
+            Variant::DestructiveSolid => (c.destructive, fade(c.destructive, 0.9), rune::Color::WHITE),
         };
         let ink = self.ink.unwrap_or(ink);
         let rest_ink = if self.muted { c.muted_foreground } else { ink };
         let held = self.open == Some(true);
+        // `aria-expanded:` wins over `hover:`, and a secondary one keeps its rest fill.
+        let held_fill = match self.variant {
+            Variant::Secondary => fill,
+            _ => hover,
+        };
 
         let mut e = row()
             .key(self.key)
@@ -180,13 +196,13 @@ impl Button {
             .center()
             .gap(gap)
             .radius(corner)
-            .fill(if held { hover } else { fill })
-            .hover_fill(hover)
+            .fill(if held { held_fill } else { fill })
+            .hover_fill(if held { held_fill } else { hover })
             .hover_group()
             .cursor(Cursor::Pointer);
         e = if self.size.square() { e.w(height) } else { e.px(pad) };
         e = match self.variant {
-            Variant::Default => shadows(e, look.shadow("--shadow-button")),
+            Variant::Default | Variant::DestructiveSolid => shadows(e, look.shadow("--shadow-button")),
             Variant::Secondary => shadows(e, look.shadow("--shadow-surface")),
             Variant::Outline => e.border(1.0, if look.dark { c.input } else { c.border }),
             _ => e,
@@ -208,7 +224,7 @@ impl Button {
         let name = self.name.or_else(|| self.label.clone());
         if let Some(label) = self.label {
             let style = rune::TextStyle {
-                size: font,
+                size: self.text_size.unwrap_or(font),
                 line_height: 20.0,
                 ..type_::medium(type_::UI)
             };

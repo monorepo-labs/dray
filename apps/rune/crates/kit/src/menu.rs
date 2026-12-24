@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use rune::{Color, El, Icon, Key, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune::{Color, El, Icon, Key, ScrollSpec, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
 use ui_icons::lucide;
 use ui_theme::{fade, radius, type_};
 
@@ -21,6 +21,8 @@ pub enum At {
 pub enum Entry<S: 'static> {
     Item(Item<S>),
     Label(String),
+    /// A line of the caller's own that is not a choice, inset as a label is.
+    Note(El),
     Separator,
 }
 
@@ -29,7 +31,10 @@ pub struct Item<S: 'static> {
     detail: Option<String>,
     icon: Option<&'static Icon>,
     hint: Option<String>,
+    trailing: Option<&'static Icon>,
     checked: Option<bool>,
+    ticked: bool,
+    muted: bool,
     danger: bool,
     disabled: bool,
     act: Option<Act<S>>,
@@ -44,7 +49,10 @@ impl<S: 'static> Item<S> {
             detail: None,
             icon: None,
             hint: None,
+            trailing: None,
             checked: None,
+            ticked: false,
+            muted: false,
             danger: false,
             disabled: false,
             act: None,
@@ -70,8 +78,27 @@ impl<S: 'static> Item<S> {
         self
     }
 
+    /// A small glyph at the row's end: the arrow of a link that leaves the app.
+    pub fn trailing(mut self, icon: &'static Icon) -> Self {
+        self.trailing = Some(icon);
+        self
+    }
+
+    /// One of several where a single one is on.
     pub fn checked(mut self, on: bool) -> Self {
         self.checked = Some(on);
+        self
+    }
+
+    /// One of several where any number are on.
+    pub fn ticked(mut self, on: bool) -> Self {
+        self.ticked = true;
+        self.checked(on)
+    }
+
+    /// `text-muted-foreground`, taking the full ink while lit.
+    pub fn muted(mut self) -> Self {
+        self.muted = true;
         self
     }
 
@@ -117,6 +144,7 @@ pub struct Menu<S: 'static> {
     at: At,
     align: rune::Align,
     width: Option<f32>,
+    min_width: f32,
     font: TextStyle,
     entries: Vec<Entry<S>>,
     sub: Option<String>,
@@ -135,6 +163,7 @@ impl<S: 'static> Menu<S> {
             at,
             align: rune::Align::Start,
             width: None,
+            min_width: 128.0,
             font: TEXT,
             entries,
             sub: None,
@@ -144,6 +173,12 @@ impl<S: 'static> Menu<S> {
 
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
+        self
+    }
+
+    /// `w-auto` with a floor: as wide as its longest row, and at least this.
+    pub fn min_width(mut self, width: f32) -> Self {
+        self.min_width = width;
         self
     }
 
@@ -170,9 +205,13 @@ impl<S: 'static> Menu<S> {
         let rows = Rows {
             look,
             font: self.font,
+            min_width: self.min_width,
             close: close.clone(),
             on_sub: self.on_sub,
         };
+        let is_choice = |e: &Entry<S>| matches!(e, Entry::Item(item) if !item.disabled);
+        let first = self.entries.iter().position(is_choice);
+        let first = first.map(|i| format!("{}/{i}", self.key));
         let (surface, sub) = rows.surface(&self.key, self.entries, self.width, self.sub.as_deref());
 
         layer.push(
@@ -185,7 +224,14 @@ impl<S: 'static> Menu<S> {
         // One modal around the menu and its submenu, or a press in the submenu
         // counts as outside and closes both.
         let dismiss = close.clone();
-        let surface = surface.modal_tx(true, move |s: &mut S, tx: &mut Tx| dismiss(s, tx));
+        let surface = surface
+            .modal_tx(true, move |s: &mut S, tx: &mut Tx| dismiss(s, tx))
+            // Opened by a key it lights its first row; by the pointer, none.
+            .on_mount(move |_: &mut S, tx: &mut Tx| {
+                if let Some(first) = first.clone().filter(|_| tx.focus_visible()) {
+                    tx.focus(first, true);
+                }
+            });
         let surface = match self.at {
             At::Key(anchor, side) => surface
                 .focus_return(&anchor)
@@ -199,6 +245,7 @@ impl<S: 'static> Menu<S> {
 struct Rows<'a, S: 'static> {
     look: &'a Look,
     font: TextStyle,
+    min_width: f32,
     close: Act<S>,
     on_sub: Option<Rc<dyn Fn(&mut S, Option<String>)>>,
 }
@@ -207,20 +254,7 @@ impl<S: 'static> Rows<'_, S> {
     /// The menu, and the submenu open off one of its rows.
     fn surface(&self, key: &str, entries: Vec<Entry<S>>, width: Option<f32>, open: Option<&str>) -> (El, Option<El>) {
         let c = &self.look.c;
-        let mut list = col()
-            .key(key)
-            .role("menu")
-            .focus_group()
-            // Under `web_focus` an opening menu holds the focus itself, and only
-            // something focusable hears the arrows.
-            .focusable(true)
-            .tab_index(-1)
-            .no_focus_ring()
-            .min_w(width.unwrap_or(128.0))
-            .padding(4.0);
-        if let Some(width) = width {
-            list = list.w(width);
-        }
+        let mut list = col().padding(4.0);
         let mut sub = None;
         for (i, entry) in entries.into_iter().enumerate() {
             list = list.child(match entry {
@@ -236,6 +270,7 @@ impl<S: 'static> Rows<'_, S> {
                     .px(6.0)
                     .py(4.0)
                     .child(text(label).font(type_::medium(type_::XS)).color(c.muted_foreground)),
+                Entry::Note(note) => row().px(6.0).py(4.0).child(note.grow(1.0).shrink()),
                 Entry::Item(mut item) => {
                     let row_key = format!("{key}/{i}");
                     let entries = std::mem::take(&mut item.sub);
@@ -249,7 +284,23 @@ impl<S: 'static> Rows<'_, S> {
                 }
             });
         }
-        let surface = shadows(popover_surface(self.look, list), SHADOW_MD)
+        // A menu taller than the room beside its anchor scrolls inside it.
+        let rows = col().min_h(0.0).shrink().scroll(ScrollSpec::default()).child(list);
+        let mut menu = col()
+            .key(key)
+            .role("menu")
+            .focus_group()
+            // Under `web_focus` an opening menu holds the focus itself, and only
+            // something focusable hears the arrows.
+            .focusable(true)
+            .tab_index(-1)
+            .no_focus_ring()
+            .min_w(width.unwrap_or(self.min_width))
+            .child(rows);
+        if let Some(width) = width {
+            menu = menu.w(width);
+        }
+        let surface = shadows(popover_surface(self.look, menu), SHADOW_MD)
             .radius(radius::LG)
             .border(1.0, fade(c.foreground, 0.1))
             .transition(Transition::opacity());
@@ -263,6 +314,10 @@ impl<S: 'static> Rows<'_, S> {
         } else {
             self.look.var("--popover-foreground")
         };
+        let tint = |e: El| match item.muted {
+            true => e.color(c.muted_foreground).group_color(ink),
+            false => e.color(ink),
+        };
         let lit = match item.danger {
             true => fade(c.destructive, if self.look.dark { 0.2 } else { 0.1 }),
             false => self.look.var("--accent"),
@@ -271,15 +326,21 @@ impl<S: 'static> Rows<'_, S> {
         let mut e = row()
             .gap(6.0)
             .items_center()
-            .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
-            .child(text(item.label.clone()).font(self.font).color(ink).truncate())
+            .children(item.icon.map(|i| tint(icon(i, 16.0))))
+            .child(tint(text(item.label.clone()).font(self.font)).truncate())
             .child(crate::grow());
         if let Some(hint) = item.hint {
             e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
         }
-        if item.checked == Some(true) {
-            let size = if item.detail.is_some() { 14.0 } else { 16.0 };
-            e = e.child(icon(&lucide::CHECK, size).color(ink));
+        // A row with lines under its label ends its first with the check; any
+        // other holds a place for one at its end, on or off.
+        let ends = item.checked.is_some() && item.detail.is_none();
+        if item.checked == Some(true) && !ends {
+            e = e.child(icon(&lucide::CHECK, 14.0).color(ink));
+        }
+        e = e.children(item.trailing.map(|i| tint(icon(i, 14.0))));
+        if item.muted {
+            e = e.hover_group();
         }
         if has_sub {
             e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
@@ -292,18 +353,29 @@ impl<S: 'static> Rows<'_, S> {
                 .wrap();
             e = col().hover_group().child(e).child(detail);
         }
-        let e = e.px(6.0).py(4.0).radius(radius::MD).fill(rest);
+        let mut e = e.px(6.0).py(4.0).radius(radius::MD).fill(rest);
+        if ends {
+            let check = row()
+                .items_center()
+                .pin(None, Some(0.0), Some(8.0), Some(0.0))
+                .child(icon(&lucide::CHECK, 16.0).color(ink));
+            e = e.pr(32.0).children((item.checked == Some(true)).then_some(check));
+        }
         let mut wired = headless::MenuItem::new(&key, item.label.clone())
             .disabled(item.disabled)
             .visual(e);
         if let Some(on) = item.checked {
-            wired = wired.radio(on);
+            wired = if item.ticked {
+                wired.checked(on)
+            } else {
+                wired.radio(on)
+            };
         }
         if has_sub {
             wired = wired.expanded(open);
         }
         let mut e = wired
-            .build_menu_item(key, item.checked == Some(true))
+            .build_menu_item(key, item.checked == Some(true) && !item.ticked)
             .focus_highlight(lit);
         if item.disabled {
             return e.dim(0.5);
