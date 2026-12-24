@@ -59,9 +59,14 @@ pub fn attach_remote(path: &str) -> Option<&str> {
     split(path).1.strip_prefix(ATTACH)
 }
 
+/// The composer's No project pick, on whichever machine.
+pub fn is_no_project(path: &str) -> bool {
+    split(path).1 == NO_PROJECT
+}
+
 /// A pick that names no folder yet, so nothing may be read from it.
 pub fn is_stand_in(path: &str) -> bool {
-    attach_remote(path).is_some() || split(path).1 == NO_PROJECT
+    attach_remote(path).is_some() || is_no_project(path)
 }
 
 #[cfg(test)]

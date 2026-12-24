@@ -1,10 +1,11 @@
 //! One open transcript: its events, and what is live around them.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use dray_core::events::{AgentEvent, AgentEventPayload as P, BlockRef, BlockType, DeltaEvent};
 use dray_core::store::{SessionPage, SessionSnapshot};
+use ui_wire::resync::{is_provisional, provisional_of, retire_provisional};
 
 /// Where a transcript's read stands.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -41,7 +42,12 @@ pub struct Chat {
     pub moved_on: bool,
     pub version: u64,
     pub stream_version: u64,
+    /// Prompts drawn here ahead of the server's word, counted: the view goes to
+    /// its end as each arrives, and stays put as the real one replaces it.
+    pub sent: u64,
     ids: HashSet<String>,
+    /// A real prompt's id, and the row it took over.
+    took_over: HashMap<String, String>,
 }
 
 impl Chat {
@@ -78,8 +84,15 @@ impl Chat {
             for event in snapshot.events {
                 self.add(event);
             }
-            for event in held.into_iter().filter(|e| last.is_none_or(|last| e.seq > last)) {
-                if self.ids.insert(event.id.clone()) {
+            // A prompt the read has no answer to is still on its way out.
+            let answered =
+                |p: &AgentEvent, log: &[Arc<AgentEvent>]| log.iter().any(|e| e.seq >= p.seq && provisional_of(p, e));
+            for event in held {
+                let newer = match is_provisional(&event) {
+                    true => !answered(&event, &self.events),
+                    false => last.is_none_or(|last| event.seq > last),
+                };
+                if newer && self.ids.insert(event.id.clone()) {
                     self.events.push(event);
                 }
             }
@@ -141,6 +154,41 @@ impl Chat {
         }
     }
 
+    /// Draws a prompt before the server has said it back. Its id opens with
+    /// `ui_wire::resync::PROVISIONAL_PREFIX`; the real one takes its row over.
+    pub fn say(&mut self, prompt: AgentEvent) {
+        if self.ids.insert(prompt.id.clone()) {
+            self.moved_on = false;
+            self.events.push(Arc::new(prompt));
+            self.sent += 1;
+            self.version += 1;
+        }
+    }
+
+    /// Takes such a prompt back: it was queued, or never went. Whether it was here.
+    pub fn unsay(&mut self, id: &str) -> bool {
+        let held = self.events.len();
+        self.events.retain(|e| e.id != id);
+        let was = self.events.len() < held;
+        if was {
+            self.ids.remove(id);
+            self.version += 1;
+        }
+        was
+    }
+
+    /// The `seq` for a prompt said now, past the whole main thread. A subagent
+    /// counts its own from 0, so its events say nothing of it.
+    pub fn next_seq(&self) -> u64 {
+        let main = self.events.iter().filter(|e| e.subagent.is_none());
+        main.map(|e| e.seq + 1).max().unwrap_or(0)
+    }
+
+    /// The row a prompt is drawn under: the one it took over, else its own.
+    pub fn row_of<'a>(&'a self, id: &'a str) -> &'a str {
+        self.took_over.get(id).map_or(id, String::as_str)
+    }
+
     /// Nothing is being written any more, whether or not the turn said so.
     pub fn stopped(&mut self) {
         self.streaming = None;
@@ -182,6 +230,13 @@ impl Chat {
             return false;
         }
         self.moved_on = false;
+        let event = Arc::new(event);
+        if matches!(event.payload, P::UserMessage { .. })
+            && let Some(took) = retire_provisional(&mut self.events, &event)
+        {
+            self.ids.remove(&took.provisional.id);
+            self.took_over.insert(event.id.clone(), took.provisional.id.clone());
+        }
         // The server lets a reply overtake an event, so one can arrive a step late.
         let mut at = self.events.len();
         if event.subagent.is_none() {
@@ -189,7 +244,7 @@ impl Chat {
                 at -= 1;
             }
         }
-        self.events.insert(at, Arc::new(event));
+        self.events.insert(at, event);
         true
     }
 }
@@ -269,6 +324,43 @@ mod tests {
         chat.event(said("b", 2));
         chat.event(said("b", 2));
         assert_eq!(ids(&chat), ["a", "b", "c"]);
+    }
+
+    fn prompt(id: &str, seq: u64, text: &str) -> AgentEvent {
+        event(id, seq, json!({ "type": "user_message", "text": text }))
+    }
+
+    #[test]
+    fn a_prompt_said_here_gives_its_row_to_the_real_one() {
+        let mut chat = Chat::default();
+        chat.land(snapshot(vec![said("a", 41)], None));
+        assert_eq!(chat.next_seq(), 42);
+        chat.say(prompt("provisional:1", 42, "go on"));
+        chat.say(prompt("provisional:2", 43, "and then"));
+        assert_eq!(
+            (ids(&chat), chat.sent),
+            (vec!["a", "provisional:1", "provisional:2"], 2)
+        );
+        chat.event(prompt("real", 42, "go on"));
+        assert_eq!(ids(&chat), ["a", "real", "provisional:2"]);
+        assert_eq!((chat.row_of("real"), chat.row_of("a")), ("provisional:1", "a"));
+        assert!(chat.unsay("provisional:2") && !chat.unsay("provisional:2"));
+        assert_eq!((ids(&chat), chat.sent), (vec!["a", "real"], 2));
+    }
+
+    #[test]
+    fn a_read_keeps_a_prompt_still_on_its_way_out() {
+        let mut chat = Chat::default();
+        chat.say(prompt("provisional:1", 0, "hello"));
+        chat.land(snapshot(vec![said("a", 1)], None));
+        assert_eq!(ids(&chat), ["a", "provisional:1"]);
+        chat.land(snapshot(vec![said("a", 1), prompt("real", 2, "hello")], None));
+        assert_eq!(ids(&chat), ["a", "real"]);
+
+        let mut chat = Chat::default();
+        chat.say(prompt("provisional:1", 0, "hello"));
+        chat.land(snapshot(vec![prompt("real", 0, "hello")], None));
+        assert_eq!(ids(&chat), ["real"]);
     }
 
     #[test]

@@ -4,7 +4,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use rune::{
-    Color, El, Key, KeyEvent, PillStyle, Pixels, ScrollSpec, Span, TextHighlight, TextStyle, Tx, col, text, text_input,
+    ClipboardContent, Color, El, Key, KeyEvent, PillStyle, Pixels, ScrollSpec, Span, TextHighlight, TextStyle, Tx, col,
+    row, text, text_input,
 };
 use ui_theme::{Theme, fade, radius, type_};
 
@@ -13,12 +14,14 @@ use crate::{Editor, Paste};
 
 /// A chip is a wider, denser mark than the words beside it, so its text is set
 /// a notch under theirs to sit level.
-const CHIP_SCALE: f32 = 0.94;
+pub(crate) const CHIP_SCALE: f32 = 0.94;
+pub(crate) const CHIP_PAD: f32 = 4.0;
 
 type Access<S> = Rc<dyn for<'a> Fn(&'a mut S) -> Option<&'a mut Editor>>;
 type Hook<S> = Rc<dyn Fn(&mut S, &mut Tx)>;
 type OnKey<S> = Rc<dyn Fn(&mut S, &KeyEvent, &mut Tx) -> bool>;
 type OnPaste<S> = Rc<dyn Fn(&mut S, Paste, &mut Tx)>;
+type OnFiles<S> = Rc<dyn Fn(&mut S, &ClipboardContent, &mut Tx) -> bool>;
 type Icon = Rc<dyn Fn(&str) -> Option<Pixels>>;
 
 /// An [`Editor`] drawn: text that grows to `rows` and then scrolls.
@@ -29,6 +32,7 @@ pub struct Field<'a, S: 'static> {
     editor: &'a Editor,
     access: Access<S>,
     placeholder: String,
+    hint: Option<El>,
     font: TextStyle,
     rows: f32,
     padding: (f32, f32),
@@ -37,6 +41,7 @@ pub struct Field<'a, S: 'static> {
     on_caret: Option<Hook<S>>,
     on_key: Option<OnKey<S>>,
     on_paste: Option<OnPaste<S>>,
+    on_files: Option<OnFiles<S>>,
 }
 
 impl<'a, S: 'static> Field<'a, S> {
@@ -51,6 +56,7 @@ impl<'a, S: 'static> Field<'a, S> {
             editor,
             access: Rc::new(access),
             placeholder: String::new(),
+            hint: None,
             font: type_::PROMPT,
             rows: 10.0,
             padding: (0.0, 0.0),
@@ -59,12 +65,20 @@ impl<'a, S: 'static> Field<'a, S> {
             on_caret: None,
             on_key: None,
             on_paste: None,
+            on_files: None,
         }
     }
 
     /// Shown muted, cut to one line, while the draft is empty, and its name to a screen reader.
     pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self {
         self.placeholder = placeholder.into();
+        self
+    }
+
+    /// Drawn after the placeholder, which is then cut with an ellipsis before it:
+    /// the key that takes it in.
+    pub fn placeholder_key(mut self, key: Option<El>) -> Self {
+        self.hint = key;
         self
     }
 
@@ -119,7 +133,14 @@ impl<'a, S: 'static> Field<'a, S> {
         self
     }
 
-    pub fn build(self, look: &Theme) -> El {
+    /// What was pasted, before the draft sees it. Answer true to keep it, as
+    /// whoever holds attachments does and then says which text is to go in.
+    pub fn on_files(mut self, f: impl Fn(&mut S, &ClipboardContent, &mut Tx) -> bool + 'static) -> Self {
+        self.on_files = Some(Rc::new(f));
+        self
+    }
+
+    pub fn build(mut self, look: &Theme) -> El {
         let line = self.font.line_height;
         let (px, py) = self.padding;
         let input = self.wire(self.paint(look)).px(px).py(py);
@@ -131,6 +152,15 @@ impl<'a, S: 'static> Field<'a, S> {
                 .font(self.font)
                 .color(look.c.muted_foreground)
                 .nowrap();
+            let hint = match self.hint.take() {
+                Some(key) => row()
+                    .w_full()
+                    .items_center()
+                    .gap(8.0)
+                    .child(hint.min_w(0.0).shrink().truncate())
+                    .child(key.shrink_by(0.0)),
+                None => hint,
+            };
             col()
                 .absolute(0.0, py)
                 .w_full()
@@ -190,7 +220,7 @@ impl<'a, S: 'static> Field<'a, S> {
         let (dark, page) = (look.dark, look.c.background);
         let style = move |id: &str| {
             let accent: Color = chips.get(id).copied().unwrap_or(page);
-            let style = PillStyle::new().radius(radius::SM).pad_x(4.0).margin_x(0.0);
+            let style = PillStyle::new().radius(radius::SM).pad_x(CHIP_PAD).margin_x(0.0);
             if dark {
                 style.bg(accent).fg(page)
             } else {
@@ -229,7 +259,7 @@ impl<'a, S: 'static> Field<'a, S> {
         };
         let (typed, moved, keyed, pasted, dropped) =
             (tell.clone(), tell.clone(), tell.clone(), tell.clone(), tell.clone());
-        let (on_key, on_paste) = (self.on_key.clone(), self.on_paste.clone());
+        let (on_key, on_paste, on_files) = (self.on_key.clone(), self.on_paste.clone(), self.on_files.clone());
         let key = self.key.clone();
 
         field
@@ -254,6 +284,9 @@ impl<'a, S: 'static> Field<'a, S> {
                 false
             })
             .on_input_paste(move |s: &mut S, content, tx| {
+                if on_files.as_ref().is_some_and(|f| f(s, content, tx)) {
+                    return true;
+                }
                 let Some(editor) = (pasted.access)(s) else { return true };
                 match &on_paste {
                     Some(ask) => {

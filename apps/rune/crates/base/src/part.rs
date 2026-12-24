@@ -163,10 +163,28 @@ pub enum Place<'a> {
     StartModel(&'a ModelPick),
     /// A bot's subagents and background tasks, under its task list.
     BotRuns(&'a str),
+    /// The agent, model, effort and speed a composer sends on, right after its `+`.
+    ComposerModel(Option<&'a str>),
+    /// The stance it sends on, last of its pickers. Never drawn in a bot's chat.
+    ComposerStance(Option<&'a str>),
+    /// A bot's tasks at a glance, at the right end of its composer's toolbar.
+    TaskStatus(&'a str),
+    /// What the next message replies to, inside the composer's card and over
+    /// everything it will carry. `None` while nothing is.
+    Replying(&'a str),
+    /// The row tucked behind the top edge of a session's composer card, drawn
+    /// straight over it with nothing between.
+    Handoff(&'a str),
+    /// At the right end of the line under the new task's box: its agent has an update.
+    AgentUpdate,
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
     ComposerTools(Option<&'a str>),
+    /// Left of Send, on Send's side of the composer: the microphone.
+    ComposerSend(Option<&'a str>),
+    /// Laid over the composer's card, under what is in it, on a new task's too.
+    ComposerGlow(Option<&'a str>),
     /// The buttons at the foot of the icon rail, over the space and the gear.
     RailFoot,
     /// The menu open over a composer, `None` while none is. It places itself
@@ -411,6 +429,23 @@ pub enum Action {
     /// How that send ended: whether the task exists. Where none does, the page
     /// comes back by itself, with its text, for a reader who has not moved on.
     SendEnded(String, bool),
+    /// Add text to the end of a composer's draft, a space between, whether or
+    /// not it is on screen. `None` is the new task's.
+    AppendDraft {
+        composer: Option<String>,
+        text: String,
+    },
+    /// Put `new` where `old` last stands in the draft, or at its end if it is gone.
+    ReplaceInDraft {
+        composer: Option<String>,
+        old: String,
+        new: String,
+    },
+    /// The composer's own error line. `None` clears it.
+    ComposerError(Option<String>),
+    /// Send this to the session on screen as if it had been typed, leaving what
+    /// is in its box alone: a handoff button.
+    SendPrompt(String),
 }
 
 /// Which pull request a [`Place::PullBody`] draws, and what is ticked in it.
@@ -501,6 +536,16 @@ pub trait Part: Sync {
 
     /// Whether the composer for `session` may not send while things stand as they do.
     fn blocks_send(&self, session: Option<&str>, app: &App) -> bool {
+        false
+    }
+
+    /// Why sending waits though nothing is wrong, as Send's tooltip says it.
+    fn holds_send(&self, session: Option<&str>, app: &App) -> Option<String> {
+        None
+    }
+
+    /// The composer on screen is recording or transcribing, which hides Send.
+    fn dictating(&self, app: &App) -> bool {
         false
     }
 

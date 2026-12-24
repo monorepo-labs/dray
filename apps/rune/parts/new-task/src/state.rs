@@ -8,6 +8,7 @@ use ui_base::cloud::{BoatTarget, WarmAgent, join_draft};
 use ui_base::dray_core::events::ApprovalPolicy;
 use ui_base::dray_core::git::BranchList;
 use ui_base::dray_core::projects::Project;
+use ui_base::stance::stance_for;
 use ui_base::store::time::now_millis;
 use ui_base::{Action, App, Page, PanelTab, Picks, Reply, Start, Value, View, draft_key, error_text, json, new_id};
 
@@ -15,7 +16,6 @@ use crate::drafts::{Draft, Drafts, Job, Source};
 use crate::groups;
 use crate::paths::{attach_remote, is_projectless, is_stand_in, no_project, server_of};
 use crate::prewarm::{Ask, Prewarm, Warm};
-use crate::stance::stance_for;
 
 const PREFS: &str = "ade.composerPrefs";
 /// How long ⌘S inside a draft lights the "Changes auto-saved" hint.

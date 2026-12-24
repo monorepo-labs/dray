@@ -211,7 +211,12 @@ impl App {
         // apart. `build` puts them among the logged ones by `seq`.
         let open = self.store.asks_of(id).cloned().map(Arc::new);
         let log: Vec<_> = chat.events.iter().cloned().chain(open).collect();
-        let transcript = Rc::new(Transcript::build(&log, live, &tasks));
+        let mut transcript = Transcript::build(&log, live, &tasks);
+        // Under its own key the row of a prompt just answered for would be a new one.
+        for turn in &mut transcript.turns {
+            turn.key = chat.row_of(&turn.key).into();
+        }
+        let transcript = Rc::new(transcript);
         let kept = Built {
             version: chat.version,
             live,
@@ -495,6 +500,16 @@ impl App {
     /// Whether a part refuses sends from this composer for now.
     pub fn send_blocked(&self, session: Option<&str>) -> bool {
         self.parts.iter().any(|p| p.blocks_send(session, self))
+    }
+
+    /// Why a part has this composer's sends wait, or `None`.
+    pub fn send_held(&self, session: Option<&str>) -> Option<String> {
+        self.parts.iter().find_map(|p| p.holds_send(session, self))
+    }
+
+    /// Whether the composer on screen is being dictated into.
+    pub fn dictating(&self) -> bool {
+        self.parts.iter().any(|p| p.dictating(self))
     }
 
     /// The agent the composer's next message goes to: the one picked, else the

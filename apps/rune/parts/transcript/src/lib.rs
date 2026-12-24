@@ -131,6 +131,15 @@ impl Part for Transcript {
         hold_cards(app);
         count_waits(app);
     }
+
+    fn frame(&self, _: f64, app: &mut App, tx: &mut Tx) -> bool {
+        let Some(id) = app.nav.session.clone() else {
+            return false;
+        };
+        let sent = app.store.chats.get(&id).map_or(0, |c| c.sent);
+        scroll::sent(app, &id, sent, tx);
+        false
+    }
 }
 
 /// Counts the waits of the chat on screen as each ends, so the next draws a

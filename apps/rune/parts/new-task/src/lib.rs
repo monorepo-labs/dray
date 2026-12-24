@@ -9,7 +9,6 @@ mod groups;
 mod marks;
 mod paths;
 mod prewarm;
-mod stance;
 mod state;
 mod tools;
 
@@ -143,7 +142,6 @@ fn page(app: &App) -> El {
         .w_full()
         .shrink_by(0.0)
         .pt(app.window.get().size.1 * DROP)
-        .children(app.draw_all(Place::AboveComposer(None)))
         .children(app.draw(Place::Composer(None)));
     // As tall as the page, so what stands at its foot has the room the composer
     // leaves, and taller where the composer needs it.

@@ -1,9 +1,10 @@
 //! Which stances an agent can honour, and what it runs in place of one it
-//! can't: the part of `lib/permission.ts` a warm agent needs.
+//! can't: the part of `lib/permission.ts` a send and a warm agent need.
 
-use ui_base::App;
-use ui_base::dray_core::events::ApprovalPolicy::{self, Auto, BypassPermissions as Bypass, Manual, Plan};
-use ui_base::dray_core::harness::Harness;
+use dray_core::events::ApprovalPolicy::{self, Auto, BypassPermissions as Bypass, Manual, Plan};
+use dray_core::harness::Harness;
+
+use crate::App;
 
 /// `None` where it takes every one.
 fn honoured(app: &App, harness: Harness) -> Option<Vec<ApprovalPolicy>> {
@@ -40,11 +41,21 @@ pub fn stance_for(app: &App, harness: Harness, mode: ApprovalPolicy) -> Approval
     }
 }
 
+/// [`stance_for`] for a send to a task that already exists. A pi task recorded
+/// `plan` keeps it: pi runs it read-only, and it got there by moving from a
+/// `plan` task, which must not come out able to write.
+pub fn task_stance(app: &App, harness: Harness, mode: ApprovalPolicy) -> ApprovalPolicy {
+    match (harness, mode) {
+        (Harness::Pi, Plan) => Plan,
+        _ => stance_for(app, harness, mode),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ui_base::dray_core::events::ApprovalPolicy::DontAsk;
-    use ui_base::json;
+    use dray_core::events::ApprovalPolicy::DontAsk;
+    use serde_json::json;
 
     fn on(harness: Harness, mode: ApprovalPolicy) -> ApprovalPolicy {
         stance_for(&App::bare(), harness, mode)
@@ -91,5 +102,13 @@ mod tests {
         ]));
         assert_eq!(stance_for(&app, harness, Plan), Plan);
         assert_eq!(stance_for(&app, harness, Bypass), Manual);
+    }
+
+    #[test]
+    fn a_pi_task_already_on_plan_stays_there() {
+        let app = App::bare();
+        assert_eq!(task_stance(&app, Harness::Pi, Plan), Plan);
+        assert_eq!(task_stance(&app, Harness::Pi, Auto), Bypass);
+        assert_eq!(task_stance(&app, Harness::Codex, Plan), Manual);
     }
 }

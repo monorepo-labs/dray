@@ -93,6 +93,9 @@ pub struct Store {
     /// Chats a new turn began in while their last was unread, which takes the
     /// `completed` that marked them.
     unread_working: HashSet<String>,
+    /// Chats that read as working on our word alone: a prompt is on its way out
+    /// and the server has yet to say so.
+    ahead: HashSet<String>,
     /// Sessions waiting on a secret or the vault. Their cards are in the log,
     /// so only who is waiting is kept.
     secret_asks: HashMap<String, HashSet<String>>,
@@ -325,6 +328,7 @@ impl Store {
                 if status == SessionStatus::InProgress && self.status_of(id) == SessionStatus::Completed {
                     self.unread_working.insert(id.into());
                 }
+                self.ahead.remove(id);
                 self.statuses.insert(id.into(), status);
                 if let Some(modified) = payload["modified"].as_str() {
                     self.patch(id, |i| i.modified = modified.into());
@@ -362,6 +366,7 @@ impl Store {
                 self.chats.remove(id);
                 self.statuses.remove(id);
                 self.unread_working.remove(id);
+                self.ahead.remove(id);
                 self.tasks.remove(id);
                 self.working.remove(id);
                 self.queued.remove(id);
@@ -407,6 +412,53 @@ impl Store {
         let kept = self.unread_working.remove(id);
         self.list_version += (finished || kept) as u64;
         finished
+    }
+
+    /// A prompt is on its way out: its session reads as working at once, and its
+    /// row is drawn, ahead of the server's word on either. One whose transcript
+    /// was never read has nowhere to draw it.
+    pub fn sending(&mut self, id: &str, prompt: AgentEvent) {
+        if self.status_of(id) != SessionStatus::InProgress {
+            self.ahead.insert(id.into());
+            self.statuses.insert(id.into(), SessionStatus::InProgress);
+        }
+        self.working.insert(id.into(), 0);
+        if let Some(chat) = self.chats.get_mut(id) {
+            chat.say(prompt);
+        }
+        self.list_version += 1;
+    }
+
+    /// Lets the wait go that [`Store::sending`] put up: the prompt never went,
+    /// and nothing else would end it. A turn the server says is running goes on.
+    pub fn release(&mut self, id: &str) {
+        if !self.ahead.remove(id) {
+            return;
+        }
+        self.statuses.insert(id.into(), SessionStatus::Idle);
+        self.working.remove(id);
+        if let Some(chat) = self.chats.get_mut(id) {
+            chat.stopped();
+        }
+        self.list_version += 1;
+    }
+
+    /// Files an entry as if the server had just said it: a new task's own row,
+    /// drawn before the server has made one.
+    pub fn file(&mut self, item: SessionIndexItem) {
+        self.place(item);
+        self.list_version += 1;
+    }
+
+    /// Changes one entry ahead of the server saying so.
+    pub fn amend(&mut self, id: &str, change: impl Fn(&mut SessionIndexItem)) {
+        self.patch(id, change);
+        self.list_version += 1;
+    }
+
+    /// Drops a task that was never made, and everything held of it.
+    pub fn unfile(&mut self, id: &str) {
+        self.event("session_deleted", &serde_json::json!({ "sessionId": id }));
     }
 
     fn agent_event(&mut self, event: AgentEvent) {

@@ -14,6 +14,7 @@ log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sys-locale.workspace = true
+ui-wire.workspace = true
 writeable.workspace = true
 
 [lints]
