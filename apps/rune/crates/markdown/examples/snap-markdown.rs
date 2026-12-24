@@ -1,9 +1,9 @@
 //! `./snap markdown`
 
-use rune::{Pixels, col};
+use rune::col;
 use ui_base::{App, fixture, snapshot};
-use ui_markdown::picture::{Picture, supply};
 use ui_markdown::{Markdown, Menu, Paths, Reading, Whose, ask_link, link_dialog, markdown_doc};
+use ui_pictures::supply;
 
 const PROSE: &str = include_str!("../fixtures/scenes/prose.md");
 const FENCES: &str = include_str!("../fixtures/scenes/fences.md");
@@ -30,12 +30,10 @@ fn long_fence() -> String {
 }
 
 /// A flat picture `w` by `h` points in one colour.
-fn flat(w: u32, h: u32, rgb: [u8; 3]) -> Picture {
-    let pixels = (0..w * h).flat_map(|_| [rgb[0], rgb[1], rgb[2], 255]).collect();
-    Picture::Ready {
-        pixels: Pixels::from_rgba(w, h, pixels),
-        size: (w as f32, h as f32),
-    }
+fn flat(w: u32, h: u32, [r, g, b]: [u8; 3]) -> String {
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><rect width="{w}" height="{h}" fill="rgb({r},{g},{b})"/></svg>"#
+    )
 }
 
 fn pictures(app: &mut App) {
@@ -47,7 +45,8 @@ fn pictures(app: &mut App) {
         ("3.png", 320, 200, [120, 80, 180]),
         ("4.png", 900, 300, [70, 170, 170]),
     ] {
-        supply(app, format!("https://pics.example/{name}"), flat(w, h, rgb));
+        let url = format!("https://pics.example/{name}");
+        supply(app, &url, flat(w, h, rgb).as_bytes());
     }
 }
 
@@ -107,7 +106,7 @@ fn main() {
             reply!(app, 960.0, IMAGES, |md, a| md.session(a, "idle"))
         }),
         ("images-plain", |app| {
-            supply(app, "https://pics.example/gone.png", Picture::Failed);
+            supply(app, "https://pics.example/gone.png", b"");
             reply!(app, 420.0, PLAIN, |md, _a| md.paths(Paths::Off))
         }),
         ("edges", |app| reply!(app, 860.0, EDGES, |md, a| md.session(a, "idle"))),

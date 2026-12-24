@@ -6,11 +6,10 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use rune::Tx;
-use ui_base::App;
+use ui_base::{App, json};
 use ui_code::Fences;
 use ui_text::open_link::LinkQuestion;
 
-use crate::picture::Shelf;
 use crate::render::OpenFile;
 
 /// How long a copy shows its check.
@@ -51,7 +50,8 @@ pub struct Reading {
     pub question: LinkQuestion,
     /// How many sections of a document are drawn.
     pub sections: HashMap<String, usize>,
-    pub pictures: Shelf,
+    /// Files the server says are recordings.
+    films: HashSet<String>,
     /// How often each message's own part of this has changed, by its key.
     changes: HashMap<String, u64>,
 }
@@ -88,11 +88,13 @@ impl Reading {
     }
 
     /// Moves whenever anything the message `key` reads here does.
-    pub fn version(&self, key: &str) -> (u64, u64) {
-        (
-            self.pictures.version,
-            self.changes.get(key).copied().unwrap_or_default(),
-        )
+    pub fn version(&self, key: &str) -> u64 {
+        self.changes.get(key).copied().unwrap_or_default()
+    }
+
+    /// Whether the file at `path` is known to be a recording.
+    pub fn plays(&self, path: &str) -> bool {
+        self.films.contains(path)
     }
 
     /// The message `key` left the screen: only the folds the reader turned
@@ -117,6 +119,20 @@ impl Reading {
     pub fn is_copied(&self, id: &str) -> bool {
         self.copied.as_ref().is_some_and(|(copied, ..)| copied == id)
     }
+}
+
+/// A message naming a video at `path` came on screen. The server says whether
+/// it is one. A refusal is not kept, so a file written later still plays.
+pub fn admit(app: &mut App, path: &str) {
+    if app.part_mut::<Reading>().plays(path) {
+        return;
+    }
+    let asked = path.to_string();
+    app.call("read_file", json!({ "path": path }), move |app, reply, _| {
+        if reply.is_ok_and(|body| body["kind"] == "video") {
+            app.part_mut::<Reading>().films.insert(asked);
+        }
+    });
 }
 
 /// Copies `text` from the block `block`, and shows `id`'s check for two seconds.

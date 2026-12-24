@@ -1,12 +1,16 @@
 //! Whole messages, drawn and pressed as a reader would.
 
-use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{El, Runtime, Tx, col};
 use ui_base::{Action, App, Part, Shown, json, offscreen};
 
-use crate::picture::{self, Picture};
-use crate::{Markdown, Paths, Reading, Whose};
+use crate::{Markdown, Paths, Whose};
+
+/// A drawing 7 by 5.
+const DRAWING: &str = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI3IiBoZWlnaHQ9IjUiPjxyZWN0IHdpZHRoPSI3IiBoZWlnaHQ9IjUiLz48L3N2Zz4=";
+const WEB: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="7" height="5"/>"#;
 
 /// Stands in for what a message asks of the rest of the app.
 struct Hears;
@@ -16,6 +20,8 @@ struct Heard {
     /// What a message is given, for a scene that is only a `fn`.
     source: String,
     streaming: bool,
+    /// The late screenshot is on the disk.
+    taken: Arc<AtomicBool>,
     opener: &'static str,
     opened: Vec<String>,
     viewed: Vec<(Vec<Shown>, usize)>,
@@ -58,11 +64,17 @@ fn message(app: &App) -> El {
 fn window(source: String) -> Runtime<App> {
     let mut app = App::with_parts(&[]);
     app.use_parts(&[&Hears]);
-    app.answer_with(&["read_file"], |_, args| match args["path"].as_str() {
-        Some(path) if path.ends_with("run.mp4") => Ok(json!({ "kind": "video", "path": path })),
+    let taken = Arc::<AtomicBool>::default();
+    let late = taken.clone();
+    app.answer_with(&["read_file"], move |_, args| match args["path"].as_str() {
+        Some("/shots/run.mp4") => Ok(json!({ "kind": "video", "path": "/shots/run.mp4" })),
+        Some("/shots/a.svg" | "/shots/b.svg") => Ok(json!({ "kind": "image", "dataUrl": DRAWING })),
+        Some("/late/a.svg") if late.load(Ordering::Relaxed) => Ok(json!({ "kind": "image", "dataUrl": DRAWING })),
         _ => Err(json!("No such file.")),
     });
+    ui_pictures::supply(&mut app, "https://x.y/w.png", WEB);
     app.part_mut::<Heard>().source = source;
+    app.part_mut::<Heard>().taken = taken;
     app.part_mut::<Heard>().opener = "first";
     app.stage((700.0, 500.0), message);
     let mut window = offscreen(app);
@@ -77,67 +89,18 @@ fn wait(window: &mut Runtime<App>) {
     }
 }
 
-fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("dray-markdown-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-/// A drawing `w` by `h`, as a file.
-fn drawing(w: u32, h: u32) -> String {
-    format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}"><rect width="9" height="9"/></svg>"#)
-}
-
-fn size(app: &App, path: &str) -> Option<(f32, f32)> {
-    match app.part::<Reading>()?.pictures.get(path) {
-        Picture::Ready { size, .. } => Some(size),
-        _ => None,
-    }
-}
-
 #[test]
-fn a_picture_is_read_again_each_time_it_comes_on_screen() {
-    let dir = folder("again");
-    let file = dir.join("shot.svg");
-    let path = file.to_string_lossy().into_owned();
-    let mut app = App::with_parts(&[]);
-    app.answers(&[("read_file", json!(null))]);
-    let visit = |app: &mut App| {
-        picture::show(app, &path);
-        picture::hide(app, &path);
-        size(app, &path)
-    };
-    // Named before it is taken, taken, taken again, then gone.
-    assert_eq!(visit(&mut app), None);
-    assert!(matches!(
-        app.part::<Reading>().unwrap().pictures.get(&path),
-        Picture::Failed
-    ));
-    std::fs::write(&file, drawing(20, 10)).unwrap();
-    assert_eq!(visit(&mut app), Some((20.0, 10.0)));
-    std::fs::write(&file, drawing(30, 40)).unwrap();
-    assert_eq!(visit(&mut app), Some((30.0, 40.0)));
-    std::fs::remove_dir_all(&dir).unwrap();
-    assert_eq!(visit(&mut app), Some((30.0, 40.0)));
-}
-
-#[test]
-fn a_file_off_this_machine_comes_from_its_server() {
-    let mut app = App::with_parts(&[]);
-    let url = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI3IiBoZWlnaHQ9IjUiPjxyZWN0IHdpZHRoPSI3IiBoZWlnaHQ9IjUiLz48L3N2Zz4=";
-    app.answers(&[("read_file", json!({ "kind": "image", "dataUrl": url }))]);
-    picture::show(&mut app, "/far/away.svg");
-    assert_eq!(size(&app, "/far/away.svg"), Some((7.0, 5.0)));
-}
-
-#[test]
-fn only_a_plain_file_is_read() {
-    let mut app = App::with_parts(&[]);
-    app.answers(&[("read_file", json!(null))]);
-    for path in ["/dev/zero", "/"] {
-        picture::show(&mut app, path);
-        assert_eq!(size(&app, path), None, "{path}");
-    }
+fn a_picture_named_before_it_is_taken_shows_on_coming_back() {
+    let mut w = window("Taken: ![shot](/late/a.svg) here.".into());
+    assert!(w.find("m/picture/1").is_none(), "its words stand in for it");
+    w.state.part_mut::<Heard>().taken.store(true, Ordering::Relaxed);
+    let said = std::mem::take(&mut w.state.part_mut::<Heard>().source);
+    w.update(|_, _| {});
+    wait(&mut w);
+    w.state.part_mut::<Heard>().source = said;
+    w.update(|_, _| {});
+    wait(&mut w);
+    assert!(w.find("m/picture/1").is_some());
 }
 
 #[test]
@@ -157,19 +120,9 @@ fn a_link_opens_with_the_newest_opener() {
 
 #[test]
 fn a_picture_opens_the_viewer_on_all_the_message_shows() {
-    let dir = folder("view");
-    let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
-    std::fs::write(at("a.svg"), drawing(60, 40)).unwrap();
-    std::fs::write(at("b.svg"), drawing(60, 40)).unwrap();
-    let said = format!(
-        "![b first]({b})\n\nand {} then {}\n\n![gone]({}) ![web](https://x.y/w.png) ![one]({})\n\n![two]({b})",
-        at("run.mp4"),
-        at("missing.mp4"),
-        at("gone.svg"),
-        at("a.svg"),
-        b = at("b.svg"),
-    );
-    let mut w = window(said);
+    let said = "![b first](/shots/b.svg)\n\nand /shots/run.mp4 then /shots/missing.mp4\n\n\
+        ![gone](/shots/gone.svg) ![web](https://x.y/w.png) ![one](/shots/a.svg)\n\n![two](/shots/b.svg)";
+    let mut w = window(said.into());
     w.click("m/picture/7");
     wait(&mut w);
     let viewed = &w.state.part::<Heard>().unwrap().viewed;
@@ -187,7 +140,6 @@ fn a_picture_opens_the_viewer_on_all_the_message_shows() {
             ("b.svg", false)
         ]
     );
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

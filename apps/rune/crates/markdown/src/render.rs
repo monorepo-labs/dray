@@ -8,15 +8,31 @@ use rune::{
     Align, Color, Curve, Cycle, El, InlineAlign, Pixels, PointerButton, SpanBox, TextStyle, Tx, col, el, row, text,
 };
 use ui_base::{Action, App, Place as Spot, Shown};
+use ui_pictures::Picture;
 use ui_text::borrowed::{MediaKind, media_kind};
 use ui_text::file_path::absolute_path;
 use ui_text::highlight::Kind;
 use ui_theme::{Theme, fade, radius, type_};
 
-use crate::picture::{self, Picture};
 use crate::run::{Ink, Run, Underline};
-use crate::state::Reading;
+use crate::state::{self, Reading};
 use crate::tree::{Element, Face, Node, Paths};
+
+/// Something shown that has to be read first.
+#[derive(Clone, PartialEq)]
+pub enum Ask {
+    Picture(Picture),
+    /// The path of what may be a recording.
+    Film(String),
+}
+
+/// A picture, as far as it has come.
+enum Come {
+    Reading,
+    Failed,
+    /// Its size, and what to draw once that is in too.
+    In((f32, f32), Option<Pixels>),
+}
 
 /// Opens a file somewhere of the caller's choosing.
 pub type OpenFile = Rc<dyn Fn(&mut App, &str, Option<u32>, &mut Tx)>;
@@ -49,8 +65,8 @@ pub struct Draw<'a> {
     /// The widest line met on its way to a table's column.
     pub widest: Cell<f32>,
     pub place: Cell<Place>,
-    /// Every file shown as a picture or a recording here.
-    pub asks: RefCell<Vec<(String, MediaKind)>>,
+    /// Everything shown here that has to be read.
+    pub asks: RefCell<Vec<Ask>>,
     /// The message's pictures and recordings, which the viewer steps through.
     pub all: Vec<Shown>,
     /// How many of `all` are drawn so far.
@@ -181,17 +197,16 @@ impl<'a> Draw<'a> {
     pub fn root(&self, nodes: &[Node]) -> El {
         let ink = Ink::new(self.font, self.look.c.foreground);
         let stack = stack(self.flow(nodes, ink, In::Root, Copying::Paragraph));
-        let asks = self.asks.take().into_iter().map(|(path, kind)| {
-            let ask = el()
-                .key(format!("{}/ask/{path}", self.key))
-                .pin(Some(0.0), Some(0.0), None, None);
-            let shown = path.clone();
-            match kind {
-                MediaKind::Image => ask
-                    .on_mount(move |app: &mut App, _: &mut Tx| picture::show(app, &shown))
-                    .on_unmount(move |app: &mut App, _: &mut Tx| picture::hide(app, &path)),
-                MediaKind::Video => ask.on_mount(move |app: &mut App, _: &mut Tx| picture::admit(app, &shown)),
-            }
+        // Here and not where each is drawn: one that fails gives its place back
+        // to the words round it, and must go on being watched.
+        let asks = self.asks.take().into_iter().map(|ask| {
+            let ask = match ask {
+                Ask::Picture(picture) => ui_pictures::watch(self.key, None, &picture),
+                Ask::Film(path) => el()
+                    .key(format!("{}/film/{path}", self.key))
+                    .on_mount(move |app: &mut App, _: &mut Tx| state::admit(app, &path)),
+            };
+            ask.pin(Some(0.0), Some(0.0), None, None)
         });
         let (key, live) = (self.key.to_string(), self.streaming);
         let gone = move |app: &mut App, _: &mut Tx| app.part_mut::<Reading>().forget(&key, live);
@@ -303,7 +318,7 @@ impl<'a> Draw<'a> {
     fn beside(&self, src: &str, name: &str, video: bool) -> (Vec<Shown>, usize) {
         let there = |s: &Shown| match s.video {
             true => self.plays(&s.src),
-            false => !matches!(self.picture(&s.src), Picture::Failed),
+            false => !matches!(self.picture(&s.src), Come::Failed),
         };
         // One shown twice stands in two places. Drawn out of turn, it is found
         // by its address.
@@ -328,7 +343,7 @@ impl<'a> Draw<'a> {
 
     /// Whether the file at `path` turned out to be a recording.
     fn plays(&self, path: &str) -> bool {
-        self.reading.is_some_and(|r| r.pictures.plays(path))
+        self.reading.is_some_and(|r| r.plays(path))
     }
 
     /// `picture`, which opens the viewer on `items[at]`, itself.
@@ -349,15 +364,31 @@ impl<'a> Draw<'a> {
             })
     }
 
-    fn ask(&self, path: &str, kind: MediaKind) {
+    fn ask(&self, ask: Ask) {
         let mut asks = self.asks.borrow_mut();
-        if self.whose.local && !asks.iter().any(|(p, _)| p == path) {
-            asks.push((path.into(), kind));
+        if self.app.is_some() && !asks.contains(&ask) {
+            asks.push(ask);
         }
     }
 
-    fn picture(&self, src: &str) -> Picture {
-        self.reading.map(|r| r.pictures.get(src)).unwrap_or_default()
+    fn ask_file(&self, path: &str) {
+        if self.whose.local {
+            self.ask(Ask::Picture(Picture::file(path)));
+        }
+    }
+
+    /// The picture at `src`, a path or an address, which is its key too.
+    fn picture(&self, src: &str) -> Come {
+        let Some(app) = self.app else { return Come::Reading };
+        let drawn = ui_pictures::shown(app, src);
+        match drawn.size {
+            _ if drawn.failed => Come::Failed,
+            Some(size) => Come::In(
+                (size.w as f32, size.h as f32),
+                drawn.image.map(|image| image.pixels().clone()),
+            ),
+            None => Come::Reading,
+        }
     }
 
     fn absolute(&self, path: &str) -> Option<String> {
@@ -837,7 +868,9 @@ impl<'d, 'a> Flow<'d, 'a> {
         let draw = self.draw;
         let key = draw.next_picture();
         let (items, at) = draw.beside(path, name_of(path), true);
-        draw.ask(path, MediaKind::Video);
+        if draw.whose.local {
+            draw.ask(Ask::Film(path.into()));
+        }
         // The words that name one stay a line of their own till there is one.
         let app = draw.app.filter(|_| draw.plays(path));
         let player = app.and_then(|app| app.draw(Spot::Player(&key, &items, at)));
@@ -867,16 +900,16 @@ impl<'d, 'a> Flow<'d, 'a> {
         let draw = self.draw;
         let key = draw.next_picture();
         let set = draw.beside(path, name_of(path), false);
-        draw.ask(path, MediaKind::Image);
-        let (pixels, size) = match draw.picture(path) {
-            Picture::Ready { pixels, size } => (pixels, size),
-            Picture::Failed => return false,
-            Picture::Loading => return true,
+        draw.ask_file(path);
+        let (size, pixels) = match draw.picture(path) {
+            Come::In(size, pixels) => (size, pixels),
+            Come::Failed => return false,
+            Come::Reading => return true,
         };
         self.close(ink);
         let size = fit(size, (draw.room() - 2.0, 288.0));
         draw.widen(|| size.0 + 2.0);
-        let picture = framed(&pixels, size, radius::XL, draw.look).key(key);
+        let picture = framed(pixels.as_ref(), size, radius::XL, draw.look).key(key);
         let picture = draw.opens(picture, set, name_of(path), alt.into());
         self.blocks.push(Block::new(row().w_full().child(picture), 6.0, 0.0));
         true
@@ -911,8 +944,9 @@ impl<'d, 'a> Flow<'d, 'a> {
             if src == INCOMPLETE {
                 return Some(self.arriving().w(192.0).h(96.0).my(16.0).key(key));
             }
-            if file.is_some() {
-                draw.ask(&src, MediaKind::Image);
+            match file {
+                Some(_) => draw.ask_file(&src),
+                None => draw.ask(Ask::Picture(Picture::url(&src))),
             }
             let name = match file {
                 Some(path) => name_of(path),
@@ -921,15 +955,15 @@ impl<'d, 'a> Flow<'d, 'a> {
             };
             let set = draw.beside(&src, name, false);
             let tile = match draw.picture(&src) {
-                Picture::Ready { pixels, size } => {
+                Come::In(size, pixels) => {
                     let size = fit(size, (draw.room().min(576.0) - 2.0, 286.0));
                     wide += size.0 + 8.0;
-                    let picture = framed(&pixels, size, radius::LG, draw.look).group_opacity(1.0, 0.9);
+                    let picture = framed(pixels.as_ref(), size, radius::LG, draw.look).group_opacity(1.0, 0.9);
                     let picture = draw.opens(picture, set, name, alt.clone());
                     col().max_w_full().hover_group().child(picture)
                 }
-                Picture::Failed => missing(),
-                Picture::Loading => el(),
+                Come::Failed => missing(),
+                Come::Reading => el(),
             };
             Some(tile.key(key))
         });
@@ -947,8 +981,9 @@ impl<'d, 'a> Flow<'d, 'a> {
             let margin = self.picture_margin();
             return self.stand((192.0, 96.0), self.arriving(), margin);
         }
-        let Picture::Ready { pixels, size } = self.draw.picture(src) else {
-            if matches!(self.draw.picture(src), Picture::Failed) {
+        self.draw.ask(Ask::Picture(Picture::url(src)));
+        let Come::In(size, Some(pixels)) = self.draw.picture(src) else {
+            if matches!(self.draw.picture(src), Come::Failed) {
                 if self.spot != In::Line {
                     self.close(ink);
                     return self.blocks.push(Block::new(self.unavailable(), 0.0, 0.0));
@@ -1066,8 +1101,7 @@ impl<'d, 'a> Flow<'d, 'a> {
             .group_opacity(0.0, 1.0)
             .group_motion(Curve::ease_in_out(0.2), Curve::ease_in_out(0.2))
             .child(rune::icon(&ui_icons::lucide::DOWNLOAD, 14.0).color(c.foreground))
-            // React does this too where it can't fetch the bytes itself, which
-            // here only the `pictures` part can.
+            // React does this too where it can't save the bytes itself.
             .on_press(move |app: &mut App, tx: &mut Tx| open_url(app, &src, true, tx));
         picture.hover_group().child(shade).child(button)
     }
@@ -1102,13 +1136,13 @@ const DISC_ROOM: f32 = 1.367;
 const TRIANGLE: f32 = 0.667;
 const TRIANGLE_ROOM: f32 = 0.86;
 
-/// A picture `size` large with a line round it.
-fn framed(pixels: &Pixels, size: (f32, f32), radius: f32, look: &Theme) -> El {
-    let inner = el()
-        .w_full()
-        .aspect_ratio(size.0 / size.1)
-        .radius(radius - 1.0)
-        .pixels(pixels);
+/// A picture `size` large with a line round it, or its place until it is in.
+fn framed(pixels: Option<&Pixels>, size: (f32, f32), radius: f32, look: &Theme) -> El {
+    let inner = el().w_full().aspect_ratio(size.0 / size.1).radius(radius - 1.0);
+    let inner = match pixels {
+        Some(pixels) => inner.pixels(pixels),
+        None => inner.fill(look.c.muted),
+    };
     col()
         .w(size.0 + 2.0)
         .max_w_full()

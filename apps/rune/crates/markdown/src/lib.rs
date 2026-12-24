@@ -15,7 +15,6 @@ mod link_dialog;
 mod marks;
 #[cfg(test)]
 mod message_tests;
-pub mod picture;
 mod remend;
 mod render;
 mod run;
@@ -154,7 +153,8 @@ impl Markdown {
             return build();
         }
         let code_theme = app.and_then(|app| app.prefs.str(ui_code::CODE_THEME_KEY));
-        let version = (self.version(look, reading), code_theme, ui_code::version());
+        let pictures = app.map(ui_pictures::version);
+        let version = (self.version(look, reading), pictures, code_theme, ui_code::version());
         memo(self.key.as_str(), version, build)
     }
 
