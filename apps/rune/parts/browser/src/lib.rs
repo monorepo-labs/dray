@@ -19,9 +19,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use ui_base::icons::lucide;
 use ui_base::kit::{Item, Menu};
-use ui_base::{
-    Action, App, NewTaskBrowser, Page, ParkedPage, Part, Place, RowTab, Shortcut, TabAsk, View, pressed, type_,
-};
+use ui_base::{Action, App, NewTaskBrowser, Page, Part, Place, RowTab, Shortcut, TabAsk, View, pressed, type_};
 
 use crate::calls::web;
 use crate::web::{Pane, Web, tabs_from};
@@ -261,14 +259,10 @@ fn asked(app: &mut App, browser: &str, key: Key, ask: &TabAsk, tx: &mut Tx) {
                 app.open_menu(format!("{TAB_MENU}{id}/{browser}"), at.clone());
             }
         }
-        (TabAsk::Park(page), _) => park(app, browser, page.clone()),
+        (TabAsk::Reopen, Key::Page(id)) => calls::reopen(app, browser, &format!("page:{id}")),
+        (TabAsk::Reopen, Key::Blank(id)) => calls::reopen(app, browser, &format!("blank:{id}")),
         _ => {}
     }
-}
-
-fn park(app: &mut App, browser: &str, page: ParkedPage) {
-    marks::want_icons(app, [page.favicon.as_str()]);
-    web(app).add_blank(browser, Some(page));
 }
 
 /// A tab's right-click menu, by its page and session.
@@ -383,6 +377,7 @@ fn pane(app: &App, pane: &Pane) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::web::ParkedPage;
 
     #[test]
     fn reads_a_tab_key() {

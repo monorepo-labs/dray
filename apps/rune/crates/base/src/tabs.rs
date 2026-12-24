@@ -27,16 +27,9 @@ pub enum TabAsk {
     Move(usize),
     /// Its right-click menu.
     Menu(At),
-    /// Put a closed page back, unloaded until it is picked. The key is unused.
-    Park(ParkedPage),
-}
-
-/// A closed or reopened browser page.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ParkedPage {
-    pub url: String,
-    pub title: String,
-    pub favicon: String,
+    /// Put a closed one back, by the key it had. A page waits unloaded, under a
+    /// key of its own, until it is picked.
+    Reopen,
 }
 
 /// Where the new tab's Terminal card can open a shell.

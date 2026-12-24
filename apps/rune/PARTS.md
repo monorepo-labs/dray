@@ -313,6 +313,8 @@ Each needs only wave 1. Where a needed crate is still thin, use what is there an
 
 The window's frame. **Works.** Left: resizing by the handle, full screen, narrow windows, page sheets, the branch button.
 
+From `settings`: the gear should `act(Action::OpenSettings("servers"))` instead of setting `nav.page`, or closing Settings forgets the page under it. `ui_kit::tall_sheet` draws a page's sheet. `sheet()` clips itself, and a clip takes an element's own shadow: clip inside it, or its ring never shows.
+
 The pull requests page draws its pane beside its list, 512 wide by default, until the shell gives a page a sheet of its own and the titlebar its toggle.
 
 Files: `components/layout/AppShell.tsx` `components/layout/WindowControls.tsx` `components/layout/BranchButton.tsx` `components/ResizeHandle.tsx` `hooks/useFullscreen.ts` `lib/resize.ts`
@@ -489,7 +491,11 @@ Files: `components/ChangesPanel.tsx` `components/changes/ChangesView.tsx` `compo
 
 `parts/files` · needs `code` `open-with` · [cases](port/files.md) · 1,561 lines
 
-The Files view. Its viewer **wires `rune-kit-core`'s `CodeView`** (feature `code-editor`).
+The Files view. **Works**: list, filter, tree, resize, code, pictures, video, folders, rendered markdown, saved tabs, live re-reads. The viewer is `virtual_rows` over `rune-kit-core`'s highlighter, not its `CodeView`, which leaves windowing a long file to its caller. The open files are `store.files`: read them there, change them with `Action::File` and `Action::OpenFile`. Left to others: editing (`docs`, at `Place::FileDoc`), the tab row (`tabs`), a file in a split (`splits`), file icons (`icons`).
+
+Left here: a scrolled spot is kept per session and not per file, so a file opened over a scrolled page can start part way down; a new task does not end the view, so its video keeps playing; `watch_docs` is never sent an empty list; the panes scroll without `Theme::scroll_bar`; a markdown file is drawn whole, where React mounts a long one in sections.
+
+For `splits` and `bot-panel`: `scope()` gives every pick one name, so two on screen would drop each other's tree and watch, where React's split has `pick:<id>`. ⌘⇧←/→ reads only the session on screen.
 
 Files: `components/files/FilesView.tsx` `components/files/FileTree.tsx` `components/files/FileViewer.tsx` `hooks/useOpenFiles.ts` `lib/fileTree.ts`
 
@@ -582,6 +588,8 @@ Files: `components/IssuePanel.tsx` `components/IssueAsset.tsx` `components/track
 
 The Settings page's frame, and Appearance, Composer and About.
 
+**Done.** A tab's part answers `Place::SettingsTab(id)`, and puts controls beside the title with `ui_settings_rows::header_action`. Settings covers the window, so `Settings` is first in `PARTS` and only `APP_WIDE` chords work under it. It hears Escape before any other part does, so a tab that wants Escape (a chord being recorded, a name field) takes it on its own element, not in `Part::key`. The Browser row shows once `browser` answers `chromium_status`.
+
 Files: `components/SettingsPage.tsx` `components/ThemeSwatches.tsx`
 
 ### bots
@@ -597,6 +605,8 @@ Files: `components/NewBotDialog.tsx`
 `parts/updates` · needs `kit-controls` `markdown` · [cases](port/updates.md) · 1,560 lines
 
 The app's and servers' updates, What's New, the star card, the quit dialog. Installing an update has no answer in Rune yet: `rune-update` exists and is unread.
+
+From `settings`: About draws what `app.part::<Updater>()` holds. Fill it, and take `Action::CheckUpdates` and `Action::InstallUpdate`.
 
 Files: `components/UpdateRow.tsx` `components/ServerUpdateDialog.tsx` `components/ServerUpdateLine.tsx` `components/WhatsNewCard.tsx` `components/WhatsNewPage.tsx` `components/BotFacesArt.tsx` `components/Stripes.tsx` `components/QuitDialog.tsx` `components/StarCard.tsx` `components/changelogText.tsx` `hooks/useUpdater.ts` `hooks/useQuitAtOnce.ts` `hooks/useStarPrompt.ts` `lib/changelog.ts`
 
@@ -620,12 +630,11 @@ Files: `components/AccountGate.tsx` `components/SignInGate.tsx` `lib/signInGate.
 
 `parts/holiday` · needs `theme` · [cases](port/holiday.md) · 2,649 lines
 
-The Christmas scene. **Done, and drawn nowhere yet.** The days and the pref are `ui_base::holiday`; `Holiday mode` in Settings uses `days`, `mode` and `set_mode`, and calls `check` as it opens. It waits on four jobs:
+The Christmas scene. **Done, and drawn nowhere yet.** The days and the pref are `ui_base::holiday`, which `Holiday mode` in Settings sets. It waits on three jobs:
 
 - `shell`: draw `Place::Backdrop(Page::NewTask)` in the sheet, behind the page and clipped to it, and give the card `ui_base::over_backdrop`.
 - `new-task`: draw `Place::Foot(Page::NewTask)` under the composer, in the rest of the column's height.
 - `composer`: draw `Place::OnWordmark` over the 120×40 wordmark, and send `Action::Lies` with where the whole form (wordmark, toolbar and box) and its open list lie, `None` once gone.
-- `settings`: the row above.
 
 `examples/live-holiday.rs` runs it in a window of its own until then; `DRAY_HOLIDAY=moves` or `still` picks the version.
 
@@ -665,6 +674,8 @@ Files: `components/SplitView.tsx` `components/SplitPanes.tsx` `lib/splitPanes.ts
 
 The row of next steps above the composer, and its settings.
 
+From `settings`: answer `Place::SettingsTab("composer")`; it draws under Composer's own rows.
+
 Files: `components/composer/HandoffRow.tsx` `components/composer/handoffIcons.ts` `components/settings/HandoffSettings.tsx` `hooks/useHandoffConfig.ts` `hooks/useWorkStatus.ts` `lib/handoff.ts`
 
 ### bot-chat
@@ -695,7 +706,7 @@ Files: `components/chat/MergeCard.tsx` `components/chat/AutoMergeHint.tsx` `comp
 
 `parts/bot-tasks` · needs `prs` `faces` `store-index` · [cases](port/right-panel.md) · 830 lines
 
-A bot's Tasks tab and the crew beside a chat.
+A bot's Tasks tab and the crew beside a chat. **Done.** Rows and cards read `ui_prs` marks, so they stay bare until `pulls` watches the repos. What waits: `machines` fills `Elsewhere` (a task on another machine, and one that is down), `right-panel` counts the tab with `counts`, `tabs` takes `Action::OpenTask`, `bot-panel` draws at `Place::BotRuns`, and `store-index` and `notices` take over the settle, fork and delete calls in `row.rs`. See it with `./snap bot-tasks`.
 
 Files: `components/TasksPanel.tsx` `components/Crew.tsx`
 
@@ -745,6 +756,8 @@ Files: `components/settings/AccountsSettings.tsx` `components/settings/AcpAgents
 
 The Dray account card and the assistants connected to it.
 
+From `settings`: answer `Place::SettingsAccount`, above the list of tabs.
+
 Files: `components/settings/AccountCard.tsx` `components/settings/AssistantsSettings.tsx` `hooks/useAssistants.ts` `lib/assistants.ts`
 
 ### vault-settings
@@ -778,6 +791,8 @@ Files: `components/settings/ServerSetupDialog.tsx` `components/settings/Tailscal
 Connecting Linear, GitHub, GitLab and plugins. **Done.** It answers `SettingsTab("integrations")` with its two lists only: `settings` draws that tab's other cards above them. The dialog goes up from `Action::ConnectTracker(id)`, on any page.
 
 Four stand-ins to swap: `src/rows.rs` (the settings card and rows) for `settings-rows`; `src/data.rs` (`useIntegrations`, the trackers half of `issueTracker.ts` and `trackerPlugins.ts`, `refusedTrackers.ts`) for `issue-data`; `src/market.rs`'s listings, install and remove for `plugin-market`, which must share them through a crate; `src/mark.rs` (`TrackerIcon`) for `icons`.
+
+From `settings`: answer `Place::SettingsTab("integrations")`; it draws under "Open files with" and Browser.
 
 Files: `components/trackers/ConnectDialog.tsx` `components/trackers/FirstTracker.tsx` `components/trackers/TrackerOffers.tsx` `components/trackers/TrackerSettings.tsx` `components/trackers/TrackerSwitch.tsx` `lib/trackerOffers.ts`
 

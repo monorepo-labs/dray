@@ -11,7 +11,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use rune::{Pixels, TextEdit};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use ui_base::ParkedPage;
 
 use crate::address::{Visit, host_of, loopback, matching};
 
@@ -267,6 +266,17 @@ pub enum Icon {
     Broken(i64),
 }
 
+/// How many closed pages a session keeps to bring back.
+const CLOSED_CAP: usize = 25;
+
+/// A page with no tab of its own: closed, or back and not loaded yet.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ParkedPage {
+    pub url: String,
+    pub title: String,
+    pub favicon: String,
+}
+
 #[derive(Default)]
 pub struct Web {
     pub tabs: HashMap<String, Vec<Tab>>,
@@ -279,6 +289,8 @@ pub struct Web {
     opening: HashMap<String, Opening>,
     drafts: HashMap<String, String>,
     parked: HashMap<(String, u32), ParkedPage>,
+    /// Pages the reader closed, by the key their tab had, newest last.
+    closed: HashMap<String, Vec<(String, ParkedPage)>>,
     /// Why the last open in a session failed.
     pub errors: HashMap<String, String>,
     recording: HashMap<String, (i64, i64)>,
@@ -468,6 +480,24 @@ impl Web {
         }
         self.sync();
         self.parked.remove(&(session.into(), id))
+    }
+
+    /// Keeps a closed tab's page for [`Web::reopen`].
+    pub fn keep_closed(&mut self, session: &str, key: &str, page: Option<ParkedPage>) {
+        let Some(page) = page else { return };
+        let kept = self.closed.entry(session.into()).or_default();
+        kept.push((key.into(), page));
+        let over = kept.len().saturating_sub(CLOSED_CAP);
+        kept.drain(..over);
+    }
+
+    /// Puts a closed tab back as a new blank, holding the page it had, if any.
+    pub fn reopen(&mut self, session: &str, key: &str) -> Option<ParkedPage> {
+        let kept = self.closed.entry(session.into()).or_default();
+        let at = kept.iter().rposition(|(k, _)| k == key);
+        let page = at.map(|at| kept.remove(at).1);
+        self.add_blank(session, page.clone());
+        page
     }
 
     pub fn parked(&self, session: &str, id: u32) -> Option<&ParkedPage> {

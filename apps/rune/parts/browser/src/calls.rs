@@ -11,10 +11,11 @@ use rune::{El, Tx};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use ui_base::store::time::now_millis;
-use ui_base::{Action, App, NewTaskBrowser, Page, ParkedPage, View, error_text};
+use ui_base::{Action, App, NewTaskBrowser, Page, View, error_text};
 
 use crate::address::{self, Visit};
-use crate::web::{Ask, Device, LocalServer, Machine, Pane, Stopped, Tab, Viewport, Web, tabs_from};
+use crate::marks;
+use crate::web::{Ask, Device, LocalServer, Machine, Pane, ParkedPage, Stopped, Tab, Viewport, Web, tabs_from};
 
 /// Where the reader's own sizes are kept.
 const DEVICES: &str = "ade.browserDevices";
@@ -204,8 +205,21 @@ pub fn close_page(app: &mut App, session: &str, id: i64, tx: &mut Tx) {
     }
     let page = web(app).page(session, id).filter(|t| !t.url.is_empty()).map(parked);
     let key = format!("page:{id}");
-    app.act(Action::TabClosed(session.into(), key, page), tx);
+    closed(app, session, key, page, tx);
     app.call("browser_close", json!({ "sessionId": session, "id": id }), quiet);
+}
+
+fn closed(app: &mut App, session: &str, key: String, page: Option<ParkedPage>, tx: &mut Tx) {
+    web(app).keep_closed(session, &key, page);
+    let session = session.to_string();
+    app.act(Action::TabClosed { session, key }, tx);
+}
+
+/// Puts a tab the reader closed back in the row, without showing it.
+pub fn reopen(app: &mut App, session: &str, key: &str) {
+    if let Some(page) = web(app).reopen(session, key) {
+        marks::want_icons(app, [page.favicon.as_str()]);
+    }
 }
 
 fn parked(tab: &Tab) -> ParkedPage {
@@ -220,7 +234,7 @@ fn parked(tab: &Tab) -> ParkedPage {
 pub fn close_blank(app: &mut App, session: &str, id: u32, remember: bool, tx: &mut Tx) {
     let page = web(app).close_blank(session, id);
     if remember {
-        app.act(Action::TabClosed(session.into(), format!("blank:{id}"), page), tx);
+        closed(app, session, format!("blank:{id}"), page, tx);
     }
     leave_if_empty(app, session, tx);
 }

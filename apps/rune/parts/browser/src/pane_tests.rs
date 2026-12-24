@@ -2,12 +2,12 @@
 
 use rune::{El, Key, KeyEvent, Mods, Runtime, col};
 use serde_json::json;
-use ui_base::{App, NewTaskBrowser, Page, Part, Place, View, fixture, offscreen};
+use ui_base::{Action, App, NewTaskBrowser, Page, Part, Place, TabAsk, View, fixture, offscreen};
 
 use crate::Browser;
 use crate::calls::{self, web};
 use crate::settings::Naming;
-use crate::web::{Pane, Viewport};
+use crate::web::{Pane, Viewport, Web};
 
 const ID: &str = "working";
 static PARTS: &[&dyn Part] = &[&Browser];
@@ -210,6 +210,25 @@ fn a_page_gone_leaves_for_a_new_tab_before_the_chat() {
     tabs(&mut window, ID, json!([]));
     assert_eq!(window.state.nav.view, View::Browser);
     assert!(web(&mut window.state).blanks(ID).active.is_some());
+}
+
+#[test]
+fn a_closed_page_comes_back_by_its_key_and_waits() {
+    let mut window = browser();
+    window.update(|app, tx| {
+        calls::close_page(app, ID, 1, tx);
+        app.act(Action::Tab(ID.into(), "page:1".into(), TabAsk::Reopen), tx);
+        app.act(Action::Tab(ID.into(), "page:1".into(), TabAsk::Reopen), tx);
+    });
+    let blanks = web(&mut window.state).blanks(ID).clone();
+    assert_eq!((blanks.ids.len(), blanks.active), (2, None));
+    let kept: Vec<_> = blanks
+        .ids
+        .iter()
+        .map(|id| window.state.part::<Web>().and_then(|w| w.parked(ID, *id)))
+        .collect();
+    assert_eq!(kept[0].map(|p| p.url.as_str()), Some("http://localhost:3000/"));
+    assert_eq!(kept[1], None);
 }
 
 #[test]

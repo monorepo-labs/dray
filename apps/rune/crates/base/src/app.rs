@@ -26,6 +26,15 @@ pub struct Nav {
     pub session: Option<String>,
     pub view: View,
     pub panel: Option<PanelTab>,
+    /// Settings is up, on this tab. It covers the window and changes nothing
+    /// under it, so closing it goes back to what was there.
+    pub settings: Option<&'static str>,
+}
+
+impl Nav {
+    pub fn settings_open(&self) -> bool {
+        self.settings.is_some() || self.page == Page::Settings
+    }
 }
 
 /// The one menu or popover that is open, whoever drew it. Opening another shuts it.
@@ -260,7 +269,8 @@ impl App {
         build(&mut self.layer.borrow_mut());
     }
 
-    pub(crate) fn take_layer(&self) -> Layer {
+    /// What this draw floated: menus and dialogs, for whoever draws the window.
+    pub fn take_layer(&self) -> Layer {
         self.layer.take()
     }
 
@@ -306,8 +316,11 @@ impl App {
             return;
         }
         match action {
-            Action::Open(id) => self.open(&id),
-            Action::Go(page) => self.nav.page = page,
+            Action::Open(id) | Action::OpenTask { id, .. } => self.open(&id),
+            Action::Go(page) => {
+                self.nav.page = page;
+                self.nav.settings = None;
+            }
             Action::Show(view) => self.nav.view = view,
             Action::Panel(tab) => self.nav.panel = tab,
             Action::OpenUrl(url) => {
@@ -315,8 +328,10 @@ impl App {
                     log::warn!("could not open a link: {e:?}");
                 }
             }
-            Action::OpenSettings(_) => self.nav.page = Page::Settings,
+            Action::OpenSettings(tab) => self.nav.settings = Some(tab),
             Action::OpenFile { .. } => self.nav.view = View::Files,
+            // Told rather than asked: nobody has to care.
+            Action::FileRead { .. } | Action::TabClosed { .. } => {}
             Action::Lies(..) | Action::PagePointer(_) | Action::WindowShown(_) => {}
             Action::Quit => tx.quit(),
             action => log::debug!("nobody took {action:?}"),
@@ -400,6 +415,7 @@ impl App {
     /// Selects a session, reads its transcript if it is not held, and clears its unread mark.
     pub fn open(&mut self, id: &str) {
         self.nav.page = Page::Task;
+        self.nav.settings = None;
         if self.nav.session.as_deref() != Some(id) {
             self.nav.view = View::Chat;
             self.nav.session = Some(id.into());
@@ -472,7 +488,11 @@ impl App {
                 )
             }
         };
-        self.call(cmd, args, move |app, reply, _| app.land(read, reply));
+        self.call(cmd, args, move |app, reply, tx| {
+            app.land(read.clone(), reply);
+            let parts = app.parts;
+            parts.iter().for_each(|p| p.landed(&read, app, tx));
+        });
     }
 
     fn land(&mut self, read: Read, reply: Reply) {
