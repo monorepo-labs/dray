@@ -120,10 +120,11 @@ pub enum Action {
     Dictating(bool),
     /// [`Picks`](crate::Picks) moved.
     Picked,
-    /// The new-task composer handed its text over to be sent.
-    Sending,
+    /// The new-task composer handed its text over to be sent, under an id of
+    /// that send's own: another can start before it ends.
+    Sending(String),
     /// How that send ended: whether the task exists.
-    Sent(bool),
+    Sent(String, bool),
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.
