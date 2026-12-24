@@ -116,7 +116,11 @@ fn the_place_kept_is_a_message_never_the_label_over_it() {
     app.part_mut::<State>().unread = crate::chat::Unread::opened(Some("s".into()));
     let view = |app: &App, _: &mut rune::Cx<App>| crate::view::view(app, "s");
     let mut rt = Runtime::new(app, view, (600.0, 300.0), Env::new(true, 1.0));
-    let draw = |rt: &mut Runtime<App>| (0..4).for_each(|_| drop(rt.frame(1.0 / 60.0)));
+    let draw = |rt: &mut Runtime<App>| {
+        for _ in 0..4 {
+            rt.frame(1.0 / 60.0);
+        }
+    };
     draw(&mut rt);
     rt.wheel(300.0, 150.0, 9000.0);
     draw(&mut rt);
