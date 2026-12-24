@@ -7,7 +7,7 @@ use dray_core::issues::{Issue, IssueRef, IssueTracker};
 use dray_core::models::{Effort, ModelId};
 use rune::{App as Host, El, KeyEvent, Tx};
 use serde_json::Value;
-use ui_store::{Read, TermTab};
+use ui_store::{GiveBack, Prompt, Read, TermTab};
 use ui_turns::{Event, Item, Run, Transcript};
 use ui_wire::Reply;
 
@@ -25,6 +25,14 @@ pub enum Page {
     Pulls,
     NewBot,
     Settings,
+}
+
+impl Page {
+    /// Whether it stands where a task would, so none is open behind it. A new
+    /// bot's dialog lies over the new task's page.
+    pub fn is_new(self) -> bool {
+        matches!(self, Page::NewTask | Page::NewBot)
+    }
 }
 
 /// The tabs of a task, in the titlebar.
@@ -119,6 +127,8 @@ pub enum Place<'a> {
     /// One server's agents and their sign-ins, by its id: the last step of
     /// installing Dray there.
     ServerAgents(&'a str),
+    /// The panel beside the issues and pull requests pages: its frame.
+    PagePanel(Page),
     /// What the panel beside a page holds: the picked row's details, or `None` with none picked.
     Detail(Page),
     /// One issue's own text, people and comments, for the issues page's panel.
@@ -130,6 +140,8 @@ pub enum Place<'a> {
     SandboxBases(&'a str),
     /// The marketplace's section, at the foot of Settings' Sandboxes tab.
     PluginMarket,
+    /// The titlebar's button that opens and shuts the panel.
+    PanelToggle,
     /// The files pinned to a composer, over its text. Takes no room while there
     /// are none, but the composer draws it always: that is how it says where it sends.
     Attachments(Tray<'a>),
@@ -416,6 +428,10 @@ pub enum Action {
     PrMerged,
     /// A [`Cover`] came down, so what was under it is seen now.
     Uncovered,
+    /// Put a failed send's words back in the composer they came from.
+    GiveBack(GiveBack),
+    /// A prompt its server took, so a draft of it can go.
+    PromptSent(Prompt),
     /// Where something a [`Place::Backdrop`] keeps clear of now lies, in window
     /// points, or `None` once it is gone. Whoever draws it says so from `on_layout_tx`.
     Lies(Landmark, Option<[f32; 4]>),
