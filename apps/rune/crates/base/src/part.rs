@@ -69,6 +69,10 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// What that tab hangs beside its title, pushed to the row's far end.
+    SettingsHeader(&'a str),
+    /// One break card, by name, as Settings shows it to pick from.
+    BreakTile(&'a str),
 
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
@@ -98,6 +102,8 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// Put the break screen up now, without waiting the interval out.
+    ShowBreak,
 }
 
 /// One screen or behaviour, in a crate of its own under `parts/`.

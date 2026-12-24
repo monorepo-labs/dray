@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use rune::{Color, El, Icon, Key, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune::{Align, Color, El, Icon, Key, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
 use ui_icons::lucide;
 use ui_theme::{fade, radius, type_};
 
@@ -22,6 +22,8 @@ pub enum Entry<S: 'static> {
     Item(Item<S>),
     Label(String),
     Separator,
+    /// Anything else, drawn as it comes: a filter over the rows.
+    Custom(El),
 }
 
 pub struct Item<S: 'static> {
@@ -108,6 +110,7 @@ pub struct Menu<S: 'static> {
     key: String,
     at: At,
     width: Option<f32>,
+    align: Align,
     font: TextStyle,
     entries: Vec<Entry<S>>,
     sub: Option<String>,
@@ -125,6 +128,7 @@ impl<S: 'static> Menu<S> {
             key: key.into(),
             at,
             width: None,
+            align: Align::Start,
             font: TEXT,
             entries,
             sub: None,
@@ -134,6 +138,12 @@ impl<S: 'static> Menu<S> {
 
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
+        self
+    }
+
+    /// Its far edge on the trigger's: `align="end"`.
+    pub fn align_end(mut self) -> Self {
+        self.align = Align::End;
         self
     }
 
@@ -173,8 +183,8 @@ impl<S: 'static> Menu<S> {
         let surface = match self.at {
             At::Key(anchor, side) => surface
                 .focus_return(&anchor)
-                .anchored_fit(anchor, side, rune::Align::Start, 4.0),
-            At::Point(x, y) => surface.anchored_rect_fit([x, y, 0.0, 0.0], Side::Bottom, rune::Align::Start, 0.0),
+                .anchored_fit(anchor, side, self.align, 4.0),
+            At::Point(x, y) => surface.anchored_rect_fit([x, y, 0.0, 0.0], Side::Bottom, Align::Start, 0.0),
         };
         layer.push(surface.children(sub));
     }
@@ -203,6 +213,7 @@ impl<S: 'static> Rows<'_, S> {
         let mut sub = None;
         for (i, entry) in entries.into_iter().enumerate() {
             list = list.child(match entry {
+                Entry::Custom(e) => e,
                 Entry::Separator => el()
                     .h(1.0)
                     .ml(-4.0)
@@ -222,7 +233,7 @@ impl<S: 'static> Rows<'_, S> {
                     let is_open = has_sub && open == Some(item.label.as_str());
                     if is_open {
                         let (surface, _) = self.surface(&format!("{row_key}/sub"), entries, None, None);
-                        sub = Some(surface.anchored_fit(&row_key, Side::Right, rune::Align::Start, 0.0));
+                        sub = Some(surface.anchored_fit(&row_key, Side::Right, Align::Start, 0.0));
                     }
                     self.row(row_key, item, has_sub, is_open)
                 }

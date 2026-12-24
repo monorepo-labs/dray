@@ -38,6 +38,7 @@ pub struct WindowFacts {
     pub maximized: bool,
     pub full_screen: bool,
     pub system_dark: bool,
+    pub focused: bool,
 }
 
 type View_ = fn(&App) -> El;
@@ -188,7 +189,7 @@ impl App {
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::OpenFile { .. } => self.nav.view = View::Files,
-            Action::Insert(_) | Action::Notice(_) => log::debug!("nobody took {action:?}"),
+            Action::Insert(_) | Action::Notice(_) | Action::ShowBreak => log::debug!("nobody took {action:?}"),
         }
     }
 

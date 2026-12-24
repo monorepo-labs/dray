@@ -7,6 +7,7 @@
 
 mod app;
 pub mod fixture;
+pub mod island;
 mod keys;
 mod part;
 mod prefs;
