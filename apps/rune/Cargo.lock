@@ -3255,6 +3255,7 @@ dependencies = [
  "serde_json",
  "ui-base",
  "ui-settings-rows",
+ "ui-wire",
 ]
 
 [[package]]

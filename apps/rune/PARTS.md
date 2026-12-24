@@ -901,7 +901,7 @@ Files: `components/settings/ChangelogSettings.tsx` `components/settings/ImportSe
 
 Settings' Transcription tab: models, where they run, the microphone. **Done**, with `useTranscriptionSettings` from `hooks/useTranscription.ts` in `state.rs`.
 
-The microphone list, `select_transcription_device`, `set_transcription_mute` and `set_transcribe_on` are answered by `dictation` in the app, as Tauri's app does. A second server waits on `machines`.
+The microphone list, `select_transcription_device`, `set_transcription_mute` and `set_transcribe_on` are answered by `dictation` in the app, as Tauri's app does. Every call names its server, so for a second one `machines` has only to answer `list_servers` and say which server an event came from: `state::event` files a download under this machine until then.
 
 Files: `components/settings/TranscriptionSettings.tsx`
 
