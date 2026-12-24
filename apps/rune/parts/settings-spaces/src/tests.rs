@@ -1,6 +1,6 @@
 //! The three tabs driven as a reader drives them: by pointer and by key.
 
-use rune::{Code, Cx, El, Env, Key, KeyEvent, Mods, PhysicalInput, Runtime, col};
+use rune::{Cx, El, Env, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode as Code, Runtime, col};
 use ui_base::store::fixture::project;
 use ui_base::{App, Part, Place, Shortcut, chord, json, label};
 
@@ -142,7 +142,7 @@ fn a_digit_row_is_set_by_the_modifiers_held() {
         (Code::ShiftLeft, false, Mods::ALT),
         (Code::AltLeft, false, Mods::NONE),
     ] {
-        rt.physical(PhysicalInput::Key {
+        rt.physical_input(PhysicalInput::Key {
             key,
             mods,
             pressed,
