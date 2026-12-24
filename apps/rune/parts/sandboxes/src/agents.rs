@@ -2,8 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use base64::prelude::{BASE64_STANDARD, Engine};
-use rune::OwnedIcon;
 use serde::Deserialize;
 use ui_base::App;
 use ui_base::cloud::{SignInAgent, SignIns, SignedIn, since};
@@ -80,8 +78,6 @@ pub struct AcpAgent {
     /// The registry's icon, a `data:` URL.
     #[serde(default)]
     pub icon: Option<String>,
-    #[serde(skip)]
-    pub drawn: Option<OwnedIcon>,
     #[serde(default)]
     command: String,
     #[serde(default)]
@@ -93,16 +89,6 @@ pub struct AcpAgent {
 }
 
 impl AcpAgent {
-    /// Reads the icon once, so drawing never does.
-    pub fn with_icon(mut self) -> Self {
-        self.drawn = self.icon.as_deref().and_then(|url| {
-            let coded = url.strip_prefix("data:image/svg+xml;base64,")?;
-            let svg = String::from_utf8(BASE64_STANDARD.decode(coded).ok()?).ok()?;
-            rune::Icon::from_restricted_svg(format!("acp-{}", self.id), &svg).ok()
-        });
-        self
-    }
-
     /// One registry entry, or one command (by file name, its folder being the
     /// machine's) with the same arguments and env.
     pub fn same(&self, other: &AcpAgent) -> bool {

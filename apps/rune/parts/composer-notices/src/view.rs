@@ -1,18 +1,18 @@
 //! The seven notices, each off its own React component.
 
-use rune::{Cursor, El, Icon, Side, Span, Tx, col, el, icon, rich, row, text};
+use rune::{Cursor, El, Icon, Side, Span, Tx, col, icon, rich, row, text};
 use serde_json::json;
 use ui_base::dray_core::harness::Harness;
 use ui_base::dray_core::harness::acp_agent::auth::AuthMethod;
-use ui_base::icons::{hero, lucide};
+use ui_base::icons::{AgentIcon, hero, lucide};
 use ui_base::kit::{Button, Look, Size, Variant, focus_ring};
 use ui_base::store::{Agent, time};
 use ui_base::{Action, App, faces, fade, radius, shell::COLUMN, type_};
 
+use crate::Notices;
 use crate::away::{Server, Step};
 use crate::choose::{Notice, signs_in_here};
 use crate::handlers::{self as on, TERMINAL};
-use crate::{Notices, choose};
 
 /// `CloudSetupNotice` draws its own.
 static MACHINE: Icon = Icon::svg(
@@ -336,14 +336,13 @@ fn unbuilt(look: &Look, slug: String) -> El {
 
 fn moving(app: &App, harness: Harness) -> El {
     let look = app.look();
-    let agents = app.store.agents.iter().flatten();
-    let label = if choose::is_acp(harness) {
-        let named = agents.into_iter().find(|a| a.harness == harness);
-        let id = || harness.wire_name().trim_start_matches("acp:").to_string();
-        named.map_or_else(id, |a| a.label.clone())
-    } else {
-        harness.label().to_string()
+    let added = app.store.added_agent(harness);
+    let label = match harness.acp_id() {
+        Some(id) => added.and_then(|a| a.label.as_deref()).unwrap_or(id),
+        None => harness.label(),
     };
+    let picture = added.and_then(|a| a.icon.as_deref());
+    let mark = AgentIcon::new(harness).brand().added(Some(label), picture);
     let words = text(format!("Your next message goes to {label}"))
         .font(type_::medium(type_::UI))
         .color(look.c.foreground)
@@ -356,8 +355,7 @@ fn moving(app: &App, harness: Harness) -> El {
         .px(4.0)
         .gap(8.0)
         .items_center()
-        // The agent's own mark goes here once `ui_icons` has them.
-        .child(el().size(14.0, 14.0))
+        .child(mark.el(14.0, look.c.foreground))
         .child(words)
 }
 

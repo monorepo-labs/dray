@@ -5,7 +5,6 @@
 //! [`Action::ConnectTracker`].
 
 mod connect;
-mod mark;
 mod market;
 mod offers;
 mod rows;
@@ -79,7 +78,6 @@ impl Part for TrackerSettings {
                 true
             }
             Action::TrackersRead => {
-                mark::load(app);
                 offers::tidy_first(app);
                 false
             }

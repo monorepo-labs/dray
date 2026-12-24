@@ -7,7 +7,7 @@
 
 use rune::{Cursor, Curve, Easing, El, SurfaceFit, Tx, col, el, icon, row, text};
 use ui_attachments::{Attachment, Pinned, Upload, keep_uploading, pinned, stop_uploading, take_off, upload_of};
-use ui_base::icons::lucide;
+use ui_base::icons::{file_icon, lucide};
 use ui_base::store::place::LOCAL;
 use ui_base::{Action, App, Page, Picture, Tray, fade, radius, type_};
 
@@ -122,7 +122,7 @@ fn tile(app: &App, of: Tray, pin: &Pinned) -> El {
             .px(10.0)
             .items_center()
             .gap(8.0)
-            .child(icon(&lucide::FILE, 20.0).color(c.muted_foreground).shrink_by(0.0))
+            .child(file_icon(id, false, 20.0))
             .child(
                 text(file.name.clone())
                     .font(type_::UI)
