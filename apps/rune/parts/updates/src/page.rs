@@ -4,7 +4,7 @@
 //! out is the same answer.
 
 use rune::{Color, Cursor, Curve, Easing, El, Icon, ScrollSpec, TextStyle, Transition, Tx, col, el, icon, row, text};
-use ui_base::kit::{animate_in, headless};
+use ui_base::kit::{animate_in, brand_heading, headless};
 use ui_base::shell::TITLEBAR;
 use ui_base::{Action, App, Page, window_controls};
 use ui_updates::changelog::{Highlight, Media};
@@ -138,20 +138,6 @@ fn view(app: &App, highlights: &[Highlight]) -> El {
         0 | 1 => "New in Dray.".to_string(),
         n => format!("{n} new things in Dray."),
     };
-    let heading = text(words)
-        .role("heading")
-        .font(TextStyle {
-            weight: 300.0,
-            ..type_of(36.0, 40.0, -0.03)
-        })
-        .color(Color::WHITE)
-        .wrap();
-    let heading = row()
-        .mt(14.0)
-        .mb(40.0)
-        .pl(if wide { 102.0 } else { 0.0 })
-        .child(heading);
-
     let half = (column - GAP) / 2.0;
     let mut slots: Vec<El> = highlights
         .iter()
@@ -186,7 +172,7 @@ fn view(app: &App, highlights: &[Highlight]) -> El {
                 .px(40.0)
                 .pt(24.0)
                 .pb(48.0)
-                .child(col().w(column).child(heading).child(grid)),
+                .child(col().w(column).child(brand_heading(words, width)).child(grid)),
         );
     col()
         .w_full()

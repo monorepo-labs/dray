@@ -545,9 +545,9 @@ Files: `components/NewBotDialog.tsx`
 
 ### updates
 
-`parts/updates` `crates/updates` · needs `kit-controls` `markdown` · [cases](port/updates.md) · 1,560 lines
+`parts/updates` `crates/updates` · needs `kit-controls` `markdown` `cloud` · [cases](port/updates.md) · 1,560 lines
 
-The app's and servers' updates, What's New, the star card, the quit dialog. `crates/updates` holds what other screens read or drive: the updater's state and channel, the changelog, a server's update line, `quit::at_once`. A merge reaches the star card as `Action::Merged`. The part draws.
+The app's and servers' updates, What's New, the star card, the quit dialog. `crates/updates` holds what other screens read or drive: the updater's state and channel, the changelog, a server's update line, the quit question. A merge reaches the star card as `Action::Merged`. The part draws.
 
 Installing has no answer yet. `rune-update` reads its own signed feed (an Ed25519 manifest over `.tar.zst` bundles), not Tauri's, so it needs a release pipeline, a key and a feed of Dray's before `updater` can use it. Until then a check compares version numbers, and one that finds a newer release says "Couldn't check for updates".
 

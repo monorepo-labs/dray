@@ -58,7 +58,7 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 
 **Not done in Rune.**
 - Downloading and installing: no Rune release feed yet (see PARTS.md). Every state of the row is drawn and reached through `updater::report`.
-- The server list, names, `servers_behind` and `update_server` are the machines job's. `server_update::set_servers` takes the list, and the calls go out under React's names.
+- `servers_behind` and `update_server` have no answer until the machines job feeds `app.cloud` its server list. The calls go out under React's names.
 - `RailPop` and the row's rail form draw, and wait for the shell to have a rail (`in_rail`).
 - `BotFacesArt` stands still: live faces are the faces job's.
 - Pictures and videos load through a small loader of the part's own (`media.rs`), until the pictures job's takes over.
