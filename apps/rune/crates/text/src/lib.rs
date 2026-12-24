@@ -11,6 +11,7 @@ pub mod mention;
 pub mod open_link;
 pub mod pr_mention;
 pub mod session_tag;
+pub mod slash;
 pub mod space;
 pub mod table;
 

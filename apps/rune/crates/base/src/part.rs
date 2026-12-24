@@ -12,7 +12,7 @@ use ui_store::{GiveBack, Prompt, Read, TermTab};
 use ui_turns::{Event, Item, Run, Transcript};
 use ui_wire::Reply;
 
-use crate::{App, Notice, NoticeKind, Sound, Tab, TabAct, Turn};
+use crate::{App, HostCall, Notice, NoticeKind, Sound, Tab, TabAct, Turn};
 
 /// What the main column shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -204,6 +204,9 @@ pub enum Place<'a> {
     ComposerTools(Option<&'a str>),
     /// The buttons at the foot of the icon rail, over the space and the gear.
     RailFoot,
+    /// The menu open over a composer, `None` while none is. It places itself
+    /// against its parent, which is the card's own size, and is drawn after it.
+    ComposerMenu(Option<&'a str>),
     /// Over the whole window: notices, dialogs, a picker.
     Overlay,
     /// The full-window page of a part whose [`Part::cover`] says it is up.
@@ -702,6 +705,12 @@ pub trait Part: Sync {
     /// The pointer was let go, wherever it was, after what it pressed heard so.
     fn released(&self, app: &mut App, tx: &mut Tx) {}
 
+    /// A key typed in a composer, before its editor reads it. Answer true to
+    /// claim it, as an open menu does with the arrows and Enter.
+    fn typing_key(&self, session: Option<&str>, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
+
     /// A key no focused field took. Answer true to claim it.
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         false
@@ -710,5 +719,11 @@ pub trait Part: Sync {
     /// Answer true to take it.
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         false
+    }
+
+    /// The server asks this app something, having been told it may with
+    /// [`App::host`]. Hand back what is not this part's: a call nobody keeps is refused.
+    fn host(&self, call: HostCall, app: &mut App, tx: &mut Tx) -> Option<HostCall> {
+        Some(call)
     }
 }

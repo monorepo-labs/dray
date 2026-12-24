@@ -507,6 +507,13 @@ impl App {
         }
     }
 
+    /// Offers a key typed in `session`'s composer to every part, before its
+    /// editor reads it. True where one claimed it.
+    pub fn typing_key(&mut self, session: Option<&str>, key: &KeyEvent, tx: &mut Tx) -> bool {
+        let parts = self.parts;
+        parts.iter().any(|p| p.typing_key(session, key, self, tx))
+    }
+
     /// Sends `cmd` with camelCase `args`, as React's `invoke` does. `land` runs
     /// on the UI thread with the reply; a snapshot's runs before this returns.
     pub fn call(&mut self, cmd: &str, args: Value, land: impl FnOnce(&mut App, Reply, &mut Tx) + Send + 'static) {
