@@ -1,5 +1,6 @@
 //! Which agents this server can run, and what each says it still needs.
 
+use dray_core::events::ApprovalPolicy;
 use dray_core::harness::Harness;
 use dray_core::harness::acp_agent::auth::AuthMethod;
 use serde::Deserialize;
@@ -34,4 +35,6 @@ pub struct Acp {
     pub sign_in: Vec<AuthMethod>,
     #[serde(default)]
     pub signed_out: bool,
+    /// The stances it can honour, read off the modes it offers.
+    pub stances: Option<Vec<ApprovalPolicy>>,
 }
