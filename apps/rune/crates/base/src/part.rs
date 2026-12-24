@@ -137,6 +137,13 @@ pub enum Place<'a> {
     /// One terminal of a row on its own, where no session's browser sits beside
     /// it: a sign-in's, in a dialog. Its links leave for the system browser.
     Terminal(&'a str, &'a TermTab),
+    /// An open markdown file in the Files view, by its files key and path, as
+    /// its draft stands: rendered or in the editor, under what is stale about
+    /// it. `None` where it has no draft, and Files draws the text it read.
+    FileDoc(&'a str, &'a str),
+    /// What sits at the head of a list whose session the reader picks: a bot
+    /// row's Files or Diff tab, by its key. `None` for any other.
+    PickHead(&'a str),
     /// One pull request drawn whole, for the pull requests page's pane.
     PullBody(&'a PullBody<'a>),
     /// A model picker over a pick that is no session's. It answers with
@@ -280,6 +287,22 @@ pub enum Action {
     PagePointer(Option<[f32; 2]>),
     /// The window came on screen, or went off it: hidden, minimised, or covered whole.
     WindowShown(bool),
+    /// Something done to one of a session's open files, by its files key.
+    File {
+        files: String,
+        path: String,
+        ask: FileAsk,
+    },
+    /// A read of an open file landed; its state is in `store.files`.
+    FileRead {
+        files: String,
+        path: String,
+    },
+    /// A tab of a session's row went, by its key there: what ⌘⇧T brings back.
+    TabClosed {
+        session: String,
+        key: String,
+    },
     /// The comments now ticked in a [`Place::PullBody`], by key.
     PickComments(Vec<String>),
     PickStartModel(ModelPick),
@@ -357,6 +380,15 @@ pub enum TermAct {
     Close(String, String),
     /// Gives the row's lit terminal the keyboard, as a menu that opened it shuts.
     Focus(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileAsk {
+    Activate,
+    /// Back in the row, without switching to it.
+    Reopen,
+    /// A part above `files` that takes this holds the tab open: unsaved edits.
+    Close,
 }
 
 /// The slow half of a command this machine answers itself. It runs on a thread
