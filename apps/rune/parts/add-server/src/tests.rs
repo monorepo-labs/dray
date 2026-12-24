@@ -701,3 +701,17 @@ fn return_presses_done_as_it_appears() {
     wait(&mut rt);
     assert!(rt.state.part_mut::<State>().setup.is_none());
 }
+
+#[test]
+fn neither_the_key_question_nor_the_setup_has_a_cross() {
+    let mut app = adding(&[("add_ssh_server", trust_host())]);
+    scene::submit(&mut app);
+    let mut setting = self::app(&[("survey_server", survey(false, false, None))]);
+    ask(&mut setting, set_up());
+    for (app, dialog) in [(app, "host-key"), (setting, "server-setup")] {
+        let mut rt = ui_base::offscreen(app);
+        wait(&mut rt);
+        assert!(shows(&rt, &format!("{dialog}/cancel")), "{dialog} is up");
+        assert!(!shows(&rt, &format!("{dialog}/close")), "{dialog} has its own way out");
+    }
+}
