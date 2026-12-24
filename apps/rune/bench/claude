@@ -19,6 +19,8 @@ $id //= '00000000-0000-4000-8000-000000000000';
 $| = 1;
 my $json = JSON::PP->new->utf8;
 srand(unpack '%32C*', $id);
+# The words are the same every run. The ids are not, or one started again repeats its log's.
+my $born = int(time * 1000);
 my $MODEL = 'claude-haiku-5-5';
 
 sub uuid { sprintf '%08x-%04x-4%03x-8%03x-%012x', rand 2**32, rand 2**16, rand 2**12, rand 2**12, rand 2**47 }
@@ -34,7 +36,7 @@ my ($n, $msg, @queue) = (0);
 sub said { my $c = shift; out({ type => 'assistant', message => { model => $MODEL, id => $msg, type => 'message', role => 'assistant', content => [$c], stop_reason => undef, stop_sequence => undef, usage => usage(40) }, parent_tool_use_id => undef }) }
 
 sub opened {
-    $msg = sprintf 'msg_%012x', rand 2**47;
+    $msg = sprintf 'msg_%x_%012x', $born, rand 2**47;
     out({ type => 'system', subtype => 'status', status => 'requesting' });
     frame({ type => 'message_start', message => { model => $MODEL, id => $msg, type => 'message', role => 'assistant', content => [], stop_reason => undef, stop_sequence => undef, usage => usage(1) } });
 }
@@ -44,7 +46,7 @@ sub shut { my ($i, $why) = @_; frame({ type => 'content_block_stop', index => $i
 
 # One step of work: some prose, then a tool call and its answer.
 sub step {
-    my $call = sprintf 'toolu_%012x', rand 2**47;
+    my $call = sprintf 'toolu_%x_%012x', $born, rand 2**47;
     my @parts = map { words(4 + rand 8) . ' ' } 1 .. 9;
     my $text = join '', @parts;
     push @queue, sub { opened() }, sub { block(0, { type => 'text', text => '' }) };

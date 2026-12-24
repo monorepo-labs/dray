@@ -55,14 +55,16 @@ async function open() {
   const child = spawn(binary, [], { env: benchEnv(root), detached: true, stdio: ["ignore", log, log] });
   child.unref();
   await sleep(6000);
-  // The same frame for both, wherever each chose to open.
-  const frame = [120, 40, 1200, 800];
-  helper("frame", child.pid, ...frame);
-  await sleep(500);
-  const w = JSON.parse(helper("window", child.pid));
-  if (!w.shown || [w.x, w.y, w.width, w.height].some((n, i) => n !== frame[i])) {
+  try {
+    // The same frame for both, wherever each chose to open.
+    const frame = [120, 40, 1200, 800];
+    helper("frame", child.pid, ...frame);
+    await sleep(500);
+    const w = JSON.parse(helper("window", child.pid));
+    if (!w.shown || [w.x, w.y, w.width, w.height].some((n, i) => n !== frame[i])) throw new Error(`its window is ${JSON.stringify(w)}, not ${frame}`);
+  } catch (e) {
     child.kill();
-    throw new Error(`its window is ${JSON.stringify(w)}, not ${frame}`);
+    throw e;
   }
   const page = webkit().filter((pid) => !before.has(pid));
   fs.writeFileSync(stateFile, JSON.stringify({ pid: child.pid, page, name: path.basename(binary) }));
@@ -203,7 +205,9 @@ function drive([x, y], [px, py, w, h], steps) {
   if (front().idle + 2 < (Date.now() - acted) / 1000 && acted > began) throw new Error("somebody is using the Mac");
   const said = execFileSync(path.join(root, "macwin"), ["drive", x + px, y + py, w, h].map(String), { input: steps.join("\n") + "\n", encoding: "utf8", env: benchEnv(root), maxBuffer: 1 << 26 });
   acted = Date.now();
-  return said.split("\n").filter(Boolean).map((l) => l.split(" ")).map(([t, what, arg]) => ({ t: Number(t), what, arg }));
+  return said.split("\n").filter(Boolean).map((l) => l.split(" ")).map(([t, what, arg]) => ({ t: Number(t), what, arg }))
+    // A frame is heard of after it is shown, so a key may be printed before it.
+    .sort((a, b) => a.t - b.t);
 }
 const began = Date.now();
 
@@ -222,6 +226,9 @@ function settled(log) {
 
 const TEXT = "the order page reads each row from a list the server keeps and the total moves";
 
+/** Between two keys, in ms: longer than any takes to show, or a frame could be either's. */
+const APART = 150;
+
 /** One launch, one long chat it has not opened, and one line typed while a reply streams. */
 async function feel() {
   const binary = fs.realpathSync(arg);
@@ -236,6 +243,14 @@ async function feel() {
   const start = drive(at, P.sidebar, ["sleep 300", `launch ${binary} ${logFile}`, "sleep 6000"]);
   const pid = Number(start.find((e) => e.what === "pid").arg);
   fs.writeFileSync(stateFile, JSON.stringify({ pid, page: [], name }));
+  try {
+    await felt(pid, name, start, { at, known, corners, frame });
+  } finally {
+    await verbs.close();
+  }
+}
+
+async function felt(pid, name, start, { at, known, corners, frame }) {
   const own = JSON.parse(helper("window", pid));
   const row = { app: name, start: settled(start) };
   // Where it opens by itself, for the next launch to watch.
@@ -247,9 +262,9 @@ async function feel() {
   row.chat = settled(drive(frame, P.chat, ["sleep 300", `click ${pid} ${P.long.join(" ")}`, "sleep 3500"]));
   await go("stream", 2500);
   await go("composer", 500);
-  execFileSync("node", [new URL("./load.mjs", import.meta.url).pathname, "send", "stream", "stream 30 14"]);
+  execFileSync("node", [new URL("./load.mjs", import.meta.url).pathname, "--home", root, "send", "stream", "stream 30 18"]);
   await sleep(2500);
-  const typed = drive(frame, P.composer_text, ["sleep 300", `type ${pid} 70 ${TEXT}`, "sleep 500"]);
+  const typed = drive(frame, P.composer_text, ["sleep 300", `type ${pid} ${APART} ${TEXT}`, "sleep 500"]);
   const [waits, waiting] = [[], []];
   let shown;
   for (const e of typed) {
@@ -268,7 +283,6 @@ async function feel() {
   await sleep(8000);
   console.log(JSON.stringify(row));
   fs.appendFileSync(path.join(root, "feel.jsonl"), JSON.stringify(row) + "\n");
-  await verbs.close();
 }
 
 const verbs = {

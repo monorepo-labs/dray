@@ -15,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { checkBrowser, tree as treeOf } from "./procs.mjs";
+import { benchEnv, checkBrowser, tree as treeOf } from "./procs.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -80,9 +80,8 @@ function windowOf(pids) {
 }
 
 async function open() {
-  const env = { ...process.env, HOME: path.join(root, "home"), DRAY_HOME: path.join(root, "data"), DRAY_NO_ANALYTICS: "1" };
-  for (const name of ["DRAY_SESSION_ID", "DRAY_ENDPOINT", "WAYLAND_DISPLAY"]) delete env[name];
-  for (const name of Object.keys(env)) if (name.startsWith("XDG_") && name.endsWith("_HOME")) delete env[name];
+  const env = benchEnv(root);
+  delete env.WAYLAND_DISPLAY;
   const log = fs.openSync(path.join(root, `${path.basename(binary)}.log`), "a");
   const started = performance.now();
   const child = spawn(path.resolve(binary), [], { env, detached: true, stdio: ["ignore", log, log] });
@@ -219,8 +218,8 @@ async function launch(cold) {
   const log = text.split("\n").filter(Boolean).map((l) => l.split(" ")).map(([t, what, arg]) => ({ t: +t, what, arg }));
   const before = log.findLast((e) => e.what === "frame" && e.t < began)?.arg;
   const frames = log.filter((e) => e.what === "frame" && e.t >= began && e.arg !== before);
-  const last = frames.at(-1).arg;
-  const row = { first: Math.round(frames[0].t - began), usable: Math.round(frames.find((f) => f.arg === last).t - began), mb: Math.round(pss(tree(app.pid))) };
+  const stays = frames.findLastIndex((f) => f.arg !== frames.at(-1).arg) + 1;
+  const row = { first: Math.round(frames[0].t - began), usable: Math.round(frames[stays].t - began), mb: Math.round(pss(tree(app.pid))) };
   await close(app);
   return row;
 }
@@ -270,15 +269,15 @@ const scenes = {
     await close(app);
     return row;
   },
-  /** A key every 70 ms while a reply streams at thirty words a second. */
+  /** A key every 150 ms while a reply streams at thirty words a second. */
   async type() {
     const app = await ready("stream");
     drive(app, [click("composer"), "sleep 300"]);
-    load("send", "stream", "stream 30 14");
+    load("send", "stream", "stream 30 18");
     await sleep(2500);
     // Short of the composer's width, so no line wraps out of the watched part.
     const text = "the order page reads each row from a list the server keeps and the total moves";
-    const { log, cpu } = await spent(app, [watch("composer_text"), "sleep 200", `type 70 ${text}`, "sleep 500"]);
+    const { log, cpu } = await spent(app, [watch("composer_text"), "sleep 200", `type 150 ${text}`, "sleep 500"]);
     let shown;
     const waits = [];
     const waiting = [];

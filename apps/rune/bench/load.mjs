@@ -150,6 +150,8 @@ async function settle() {
   const { version } = JSON.parse(fs.readFileSync(path.join(HERE, "../../desktop/src-tauri/tauri.conf.json"), "utf8"));
   const flags = { "dray.signInSkipped": "1", "dray.onboarded": "1" };
   const mac = process.platform === "darwin";
+  // The server's own copy, which it goes by until an app connects.
+  json(path.join(data, "settings.json"), { auto_update_agents: false });
   // On a Mac either app's very first window is full screen. One frame for both, in physical pixels.
   const frame = { x: 240, y: 100, width: 2400, height: 1600, maximized: false, fullscreen: false };
   json(path.join(data, "rune-ui.json"), { ...flags, "ade.changelogSeen": version, "dray.holidayMode": false, "ade.autoUpdateAgents": false, ...(mac && { window: { ...frame, scale: 2 } }) });
@@ -248,7 +250,8 @@ async function rate() {
 async function stop() {
   const pid = serverPid(root);
   if (pid) process.kill(pid);
-  for (let n = 0; n < 50 && serverPid(root); n++) await sleep(100);
+  for (let n = 0; n < 300 && serverPid(root); n++) await sleep(100);
+  if (serverPid(root)) throw new Error(`the server (${pid}) has not stopped after 30 s`);
   for (const file of [pidFile, portFile]) fs.rmSync(file, { force: true });
 }
 

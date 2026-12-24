@@ -19,7 +19,7 @@ node bench/run.mjs $REACT load                # then the same for $RUNE
 node bench/load.mjs stop
 ```
 
-One app at a time, back to back, and nothing else running: `uptime` below 1 before you start.
+Quit your own Dray first: only one can run at a time, and the bench's would hand over to it. One app at a time, back to back, and nothing else running: `uptime` below 1 before you start.
 
 | Scene | Server | What it does |
 |---|---|---|
@@ -29,7 +29,7 @@ One app at a time, back to back, and nothing else running: `uptime` below 1 befo
 | `start`, `cold` | no busy | Launch to the sidebar's final pixels. `cold` empties the disk cache first (needs sudo) |
 | `chat` | no busy | A click on a chat of 3,960 events, to its final pixels |
 | `switch` | no busy | Ten chats of 216 events, each opened for the first time, then again |
-| `type` | no busy | A key every 70 ms while a reply streams at 30 pieces a second: key to its letter |
+| `type` | no busy | A key every 150 ms while a reply streams at 30 pieces a second: key to its letter |
 | `scroll`, `diff` | no busy | 250 wheel notches, 16 ms apart, over the long chat and a diff of 12 files of 700 lines |
 
 **What the numbers mean.** CPU is % of one core over every process the app started, the web page's too, never the server or the agents. `main` is the one thread that draws the page (React) or the window (Rune). Memory is PSS, so what processes share counts once. A frame is one X damage report, so frame times are what reached the screen, whichever engine drew it. `places.json` says where things are clicked; both apps are laid out alike, so one file does for both.
@@ -104,6 +104,6 @@ Then, once each: `open`, `place bot`, and `soak` (15 minutes). For idle: `node b
 
 - `cpu` is % of one core and `mb` is what Activity Monitor shows, over the app and, for React, its WebKit processes, which `open` picks out as the ones that came up with it. Drawing also costs `WindowServer`, given apart as `windowServer`, and `others` is what the rest of the Mac spent meanwhile.
 - Memory here is `phys_footprint`, not Linux's PSS: compare the two apps on one machine, never one app across two.
-- `feel <binary>` times what a hand feels, off the screen's own frames, five times each, turn about, with nothing busy: launch to the sidebar's last change, a click on the 3,960-event "Long chat" to its last change, and a key every 70 ms while a reply streams. Lands in `~/.dray-bench/feel.jsonl`. One 60 Hz frame (17 ms) is as fine as it gets. Changes of 2/255 in colour or less are ignored: Rune's last one was 1/255, half a second after the chat was readable.
+- `feel <binary>` times what a hand feels, off the screen's own frames, five times each, turn about, with nothing busy: launch to the sidebar's last change, a click on the 3,960-event "Long chat" to its last change, and a key every 150 ms while a reply streams. Lands in `~/.dray-bench/feel.jsonl`. One 60 Hz frame (17 ms) is as fine as it gets. Changes of 2/255 in colour or less are ignored: Rune's last one was 1/255, half a second after the chat was readable.
 - **Not measured on a Mac:** a launch with the disk cache emptied, which needs `sudo purge`, and frame times. `run.mjs` and `xbench` need X11.
 - Readings from an M1 MacBook Pro are in [results/](results/m1-2026-12-24).

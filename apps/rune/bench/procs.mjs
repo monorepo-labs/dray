@@ -10,17 +10,19 @@ import { fileURLToPath } from "node:url";
  * What the bench's server and apps run with. On a Mac both would reach past
  * their home: Dray Island is one process and one preferences domain for the
  * whole Mac, so the commands that write to it, stop it or ping it do nothing
- * here, and the real agents are off `PATH`. The vault stays out of the Keychain.
+ * here, and the real agents are off `PATH`. The vault stays out of the keychain on
+ * both, and out of the reader's own folders where `XDG_*` names them.
  */
 export function benchEnv(root) {
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const env = { ...process.env, HOME: path.join(root, "home"), DRAY_HOME: path.join(root, "data"), DRAY_NO_ANALYTICS: "1", PATH: `${here}:${process.env.PATH}` };
+  const env = { ...process.env, HOME: path.join(root, "home"), DRAY_HOME: path.join(root, "data"), DRAY_NO_ANALYTICS: "1", DRAY_VAULT_KEEPER: "passphrase", PATH: `${here}:${process.env.PATH}` };
   for (const name of ["DRAY_SESSION_ID", "DRAY_ENDPOINT", "CLAUDE_CODE_OAUTH_TOKEN"]) delete env[name];
+  for (const name of Object.keys(env)) if (/^XDG_.*_HOME$/.test(name)) delete env[name];
   if (process.platform !== "darwin") return env;
   const stubs = path.join(root, "stubs");
   fs.mkdirSync(stubs, { recursive: true });
   for (const name of ["defaults", "notifyutil", "pkill", "open"]) fs.writeFileSync(path.join(stubs, name), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-  return { ...env, DRAY_VAULT_KEEPER: "passphrase", PATH: `${stubs}:${here}:/usr/bin:/bin:/usr/sbin:/sbin` };
+  return { ...env, PATH: `${stubs}:${here}:/usr/bin:/bin:/usr/sbin:/sbin` };
 }
 
 /** Every process there is: `{ pid, ppid, args }`. */
