@@ -45,6 +45,8 @@ const PULL_OPEN_MS: i64 = 60_000;
 pub struct Marks {
     pub prs: Option<Vec<PrMark>>,
     pub error: Option<Unavailable>,
+    /// The error is new, and another checkout of the repo is still being asked.
+    hushed: bool,
     at: i64,
     failures: u32,
     failed_at: i64,
@@ -250,7 +252,7 @@ fn next_due(app: &App) -> Option<i64> {
 
 pub fn mark_due(app: &App, key: &str) -> Option<i64> {
     let read = crate::state(app).marks.get(key)?;
-    if read.reading.is_some() {
+    if reader(app, key).is_some() {
         return None;
     }
     let retry = (read.failures > 0).then(|| read.failed_at + marks_retry_delay(read.failures));
@@ -259,7 +261,30 @@ pub fn mark_due(app: &App, key: &str) -> Option<i64> {
     retry.into_iter().chain(poll).min()
 }
 
+/// The key now being read for `key`'s repo, itself or another holding it: its
+/// answer is for them all.
+fn reader(app: &App, key: &str) -> Option<String> {
+    let marks = &crate::state(app).marks;
+    if marks.get(key).is_some_and(|m| m.reading.is_some()) {
+        return Some(key.into());
+    }
+    let reading = marks.iter().filter(|(_, m)| m.reading.is_some());
+    let mut reading: Vec<_> = reading.collect();
+    if reading.is_empty() {
+        return None;
+    }
+    let repo = repo_of(app, key)?;
+    reading.retain(|(k, _)| repo_of(app, k).as_ref() == Some(&repo));
+    let last = reading.into_iter().max_by_key(|(_, m)| m.reading);
+    last.map(|(k, _)| k.clone())
+}
+
 impl Marks {
+    /// What the page says went wrong, once no other checkout can still answer.
+    pub fn failed(&self) -> Option<&Unavailable> {
+        self.error.as_ref().filter(|_| !self.hushed)
+    }
+
     /// Only a repo with an open pull request can change without a word.
     fn open(&self) -> bool {
         let open = |m: &PrMark| m.state == PrMarkState::Open;
@@ -397,10 +422,9 @@ fn marks(app: &mut App) {
 /// Reads `keys` whatever their age, and one being read again once it lands,
 /// since that was asked before whatever wants it now.
 fn force_marks(app: &mut App, keys: &[String], except: Option<&str>) {
-    let state = held(app);
     for key in keys {
-        if let Some(read) = state.marks.get_mut(key) {
-            read.again |= read.reading.is_some();
+        if let Some(reader) = reader(app, key) {
+            held(app).marks.get_mut(&reader).expect("being read").again = true;
         }
     }
     read_marks(app, keys, except);
@@ -408,11 +432,15 @@ fn force_marks(app: &mut App, keys: &[String], except: Option<&str>) {
 
 /// Reads each repo once however many keys hold it: the answer is GitHub's, so
 /// it is the same for them all. The key failing least is asked first, and the
-/// others only where it can't answer.
+/// others only where it can't answer, as is one whose repo is being read.
 fn read_marks(app: &mut App, keys: &[String], except: Option<&str>) {
     let mut repos: Vec<(String, Vec<String>)> = Vec::new();
     for key in keys {
-        if crate::state(app).marks.get(key).is_some_and(|m| m.reading.is_some()) {
+        if let Some(reader) = reader(app, key) {
+            let read = held(app).marks.get_mut(&reader).expect("being read");
+            if reader != *key && !read.rest.contains(key) {
+                read.rest.push(key.clone());
+            }
             continue;
         }
         let repo = repo_of(app, key).unwrap_or_else(|| key.clone());
@@ -433,7 +461,6 @@ fn read_mark(app: &mut App, mut keys: Vec<String>, except: Option<String>) {
         return;
     }
     let key = keys.remove(0);
-    let more = !keys.is_empty();
     let state = held(app);
     state.reads += 1;
     let turn = state.reads;
@@ -442,16 +469,14 @@ fn read_mark(app: &mut App, mut keys: Vec<String>, except: Option<String>) {
     read.again = false;
     read.except = except;
     read.rest = keys;
-    if more {
-        let slow = key.clone();
-        later(app, MARKS_ATTEMPT_MS, move |app, _| {
-            let read = held(app).marks.get_mut(&slow).filter(|m| m.reading == Some(turn));
-            let next = read.map(|m| (std::mem::take(&mut m.rest), m.except.clone()));
-            if let Some((rest, except)) = next {
-                read_mark(app, rest, except);
-            }
-        });
-    }
+    let slow = key.clone();
+    later(app, MARKS_ATTEMPT_MS, move |app, _| {
+        let read = held(app).marks.get_mut(&slow).filter(|m| m.reading == Some(turn));
+        let next = read.map(|m| (std::mem::take(&mut m.rest), m.except.clone()));
+        if let Some((rest, except)) = next {
+            read_mark(app, rest, except);
+        }
+    });
     let late = key.clone();
     later(app, MARKS_CALL_MS, move |app, _| {
         land_marks(app, &late, turn, Err(json!("Error: gh took too long to answer")));
@@ -478,6 +503,7 @@ fn land_marks(app: &mut App, key: &str, turn: u64, reply: Result<Value, Value>) 
     let known = crate::state(app).marks.keys().cloned();
     let mut keys: BTreeSet<_> = known.chain(data::plan(app).keys).filter(|k| shares(app, k)).collect();
     keys.insert(key.into());
+    let sharing = keys.clone();
     let state = held(app);
     let own = state.marks.get_mut(key).expect("being read");
     let (except, rest) = (own.except.take(), std::mem::take(&mut own.rest));
@@ -512,6 +538,8 @@ fn land_marks(app: &mut App, key: &str, turn: u64, reply: Result<Value, Value>) 
             Err(e) => {
                 read.failures = if e.gave_up() { 0 } else { read.failures + 1 };
                 read.failed_at = now;
+                // One already said stays said while it is tried again.
+                read.hushed |= read.error.is_none();
                 read.error = Some(e.clone());
             }
         }
@@ -528,6 +556,11 @@ fn land_marks(app: &mut App, key: &str, turn: u64, reply: Result<Value, Value>) 
             state.refreshing.insert(keys[0].clone());
         }
         read_mark(app, keys, except);
+    }
+    if reader(app, key).is_none() {
+        for (_, read) in held(app).marks.iter_mut().filter(|(k, _)| sharing.contains(*k)) {
+            read.hushed = false;
+        }
     }
     outdate_pulls(app, &moved);
     arm(app);
