@@ -55,6 +55,9 @@ use crate::browser_profiles as profiles;
 #[path = "libcef.rs"]
 mod libcef;
 #[cfg(target_os = "linux")]
+#[path = "pump_source.rs"]
+mod pump_source;
+#[cfg(target_os = "linux")]
 #[path = "x11.rs"]
 mod x11;
 #[cfg(windows)]
@@ -395,9 +398,15 @@ fn start() -> Option<bool> {
         ..Default::default()
     };
     let mut cef_app = DrayApp::new();
-    let ok = keeping_signals(|| {
-        initialize(Some(args.as_main_args()), Some(&settings), Some(&mut cef_app), std::ptr::null_mut()) == 1
-    });
+    let init = || {
+        keeping_signals(|| {
+            initialize(Some(args.as_main_args()), Some(&settings), Some(&mut cef_app), std::ptr::null_mut()) == 1
+        })
+    };
+    #[cfg(target_os = "linux")]
+    let ok = pump_source::without_busy_source(init);
+    #[cfg(not(target_os = "linux"))]
+    let ok = init();
     if !ok {
         eprintln!("cef: initialize failed");
         return Some(false);
