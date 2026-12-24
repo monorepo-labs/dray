@@ -28,7 +28,9 @@ pub struct Item<S: 'static> {
     label: String,
     detail: Option<String>,
     icon: Option<&'static Icon>,
+    leading: Option<Box<El>>,
     hint: Option<String>,
+    trailing: Option<Box<El>>,
     checked: Option<bool>,
     danger: bool,
     disabled: bool,
@@ -43,7 +45,9 @@ impl<S: 'static> Item<S> {
             label: label.into(),
             detail: None,
             icon: None,
+            leading: None,
             hint: None,
+            trailing: None,
             checked: None,
             danger: false,
             disabled: false,
@@ -67,6 +71,19 @@ impl<S: 'static> Item<S> {
     /// The shortcut, or any quiet word at the row's end.
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
+        self
+    }
+
+    /// Ahead of the label, in colours of its own, as an agent's mark is. A lit
+    /// row takes only what the caller gives a `group_color`.
+    pub fn leading(mut self, e: El) -> Self {
+        self.leading = Some(Box::new(e));
+        self
+    }
+
+    /// At the row's end, drawn by the caller: a price, a count. See [`Item::leading`].
+    pub fn trailing(mut self, e: El) -> Self {
+        self.trailing = Some(Box::new(e));
         self
     }
 
@@ -117,6 +134,7 @@ pub struct Menu<S: 'static> {
     at: At,
     align: rune::Align,
     width: Option<f32>,
+    gap: f32,
     font: TextStyle,
     entries: Vec<Entry<S>>,
     sub: Option<String>,
@@ -135,6 +153,7 @@ impl<S: 'static> Menu<S> {
             at,
             align: rune::Align::Start,
             width: None,
+            gap: 6.0,
             font: TEXT,
             entries,
             sub: None,
@@ -144,6 +163,12 @@ impl<S: 'static> Menu<S> {
 
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
+        self
+    }
+
+    /// Between a row's icon, label and end, where a caller writes `gap-*`.
+    pub fn gap(mut self, gap: f32) -> Self {
+        self.gap = gap;
         self
     }
 
@@ -170,6 +195,7 @@ impl<S: 'static> Menu<S> {
         let rows = Rows {
             look,
             font: self.font,
+            gap: self.gap,
             close: close.clone(),
             on_sub: self.on_sub,
         };
@@ -199,6 +225,7 @@ impl<S: 'static> Menu<S> {
 struct Rows<'a, S: 'static> {
     look: &'a Look,
     font: TextStyle,
+    gap: f32,
     close: Act<S>,
     on_sub: Option<Rc<dyn Fn(&mut S, Option<String>)>>,
 }
@@ -268,29 +295,48 @@ impl<S: 'static> Rows<'_, S> {
             false => self.look.var("--accent"),
         };
         let rest = if open { lit } else { Color::TRANSPARENT };
+        // `focus:**:text-accent-foreground`: every word and mark of a lit row, muted ones too.
+        let lit_ink = if item.danger {
+            ink
+        } else {
+            self.look.var("--accent-foreground")
+        };
         let mut e = row()
-            .gap(6.0)
+            .gap(self.gap)
             .items_center()
-            .children(item.icon.map(|i| icon(i, 16.0).color(ink)))
-            .child(text(item.label.clone()).font(self.font).color(ink).truncate())
+            .children(item.icon.map(|i| icon(i, 16.0).color(ink).group_color(lit_ink)))
+            .children(item.leading.map(|e| *e))
+            .child(
+                text(item.label.clone())
+                    .font(self.font)
+                    .color(ink)
+                    .group_color(lit_ink)
+                    .truncate(),
+            )
             .child(crate::grow());
         if let Some(hint) = item.hint {
-            e = e.child(text(hint).font(type_::XS).color(c.muted_foreground));
+            e = e.child(
+                text(hint)
+                    .font(type_::XS)
+                    .color(c.muted_foreground)
+                    .group_color(lit_ink),
+            );
         }
+        e = e.children(item.trailing.map(|e| *e));
         if item.checked == Some(true) {
             let size = if item.detail.is_some() { 14.0 } else { 16.0 };
-            e = e.child(icon(&lucide::CHECK, size).color(ink));
+            e = e.child(icon(&lucide::CHECK, size).color(ink).group_color(lit_ink));
         }
         if has_sub {
-            e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink));
+            e = e.child(icon(&lucide::CHEVRON_RIGHT, 16.0).color(ink).group_color(lit_ink));
         }
         if let Some(detail) = item.detail {
             let detail = text(detail)
                 .font(type_::UI)
                 .color(c.muted_foreground)
-                .group_color(self.look.var("--accent-foreground"))
+                .group_color(lit_ink)
                 .wrap();
-            e = col().hover_group().child(e).child(detail);
+            e = col().child(e).child(detail);
         }
         let e = e.px(6.0).py(4.0).radius(radius::MD).fill(rest);
         let mut wired = headless::MenuItem::new(&key, item.label.clone())
@@ -304,7 +350,8 @@ impl<S: 'static> Rows<'_, S> {
         }
         let mut e = wired
             .build_menu_item(key, item.checked == Some(true))
-            .focus_highlight(lit);
+            .focus_highlight(lit)
+            .hover_group();
         if item.disabled {
             return e.dim(0.5);
         }

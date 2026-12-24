@@ -49,6 +49,7 @@ pub struct Button {
     label: Option<String>,
     name: Option<String>,
     icon: Option<&'static Icon>,
+    leading: Option<El>,
     trailing: Option<El>,
     variant: Variant,
     size: Size,
@@ -67,6 +68,7 @@ impl Button {
             label: None,
             name: None,
             icon: None,
+            leading: None,
             trailing: None,
             variant: Variant::Default,
             size: Size::Default,
@@ -97,6 +99,12 @@ impl Button {
     /// Where a caller writes `size-*` on the glyph itself.
     pub fn icon_size(mut self, size: f32) -> Self {
         self.icon_size = Some(size);
+        self
+    }
+
+    /// Ahead of the label, in colours of its own: an agent's mark, a spinner.
+    pub fn leading(mut self, e: El) -> Self {
+        self.leading = Some(e);
         self
     }
 
@@ -138,7 +146,7 @@ impl Button {
         self
     }
 
-    /// A menu's trigger: holds the hover fill while open, and does not dip when pressed.
+    /// A menu's trigger: a flat one is filled while open, and none dips when pressed.
     pub fn menu_open(mut self, open: bool) -> Self {
         self.open = Some(open);
         self
@@ -171,7 +179,11 @@ impl Button {
         };
         let ink = self.ink.unwrap_or(ink);
         let rest_ink = if self.muted { c.muted_foreground } else { ink };
-        let held = self.open == Some(true);
+        let held = match self.variant {
+            Variant::Outline | Variant::Ghost => soft,
+            _ => fill,
+        };
+        let open = self.open == Some(true);
 
         let mut e = row()
             .key(self.key)
@@ -180,7 +192,7 @@ impl Button {
             .center()
             .gap(gap)
             .radius(corner)
-            .fill(if held { hover } else { fill })
+            .fill(if open { held } else { fill })
             .hover_fill(hover)
             .hover_group()
             .cursor(Cursor::Pointer);
@@ -205,6 +217,7 @@ impl Button {
                 None => tint(i),
             });
         }
+        e = e.children(self.leading);
         let name = self.name.or_else(|| self.label.clone());
         if let Some(label) = self.label {
             let style = rune::TextStyle {
