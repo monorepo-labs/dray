@@ -1,6 +1,7 @@
 //! Which runs are drawn as chips, and what each says (`lib/richText.ts`).
 
-use crate::run::{Kind, Run, issue_face, mention_name, mention_path};
+use ui_text::highlight::{Kind, Segment, issue_face, split_mention};
+use ui_text::mention::mention_path;
 
 /// An issue's title is somebody else's sentence, so it takes the tighter cap.
 /// The `#` is on top of it.
@@ -22,22 +23,22 @@ fn elide(text: &str, max: usize) -> String {
 ///
 /// A command is left out: `/caveman` is already its own short form, and a chip
 /// would stop the reader editing a name half typed.
-pub fn chip_label(run: &Run) -> Option<String> {
+pub fn chip_label(run: &Segment) -> Option<String> {
     match run.kind {
-        Kind::Text | Kind::Command => None,
-        Kind::Mention => Some(elide(&mention_name(&run.text), LABEL_MAX)),
+        Kind::Mention => Some(elide(&split_mention(&run.text).1, LABEL_MAX)),
         Kind::Session | Kind::Bot => {
             let tag = run.inner.as_deref().unwrap_or(&run.text);
             Some(elide(tag.get(1..).unwrap_or_default(), LABEL_MAX))
         }
         Kind::Issue => Some(elide(&issue_face(run), ISSUE_LABEL_MAX + 1)),
+        _ => None,
     }
 }
 
 /// One run, where it starts, and its chip's face where it is drawn as one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Placed {
-    pub run: Run,
+    pub run: Segment,
     pub start: usize,
     pub label: Option<String>,
 }
@@ -59,7 +60,7 @@ impl Placed {
 /// shape under the reader on every letter of a path. Either edge counts as in
 /// it: the end is where the caret sits while a tag is typed. A `caret` of
 /// `None` is a box without focus, where every tag is a chip.
-pub fn place(runs: Vec<Run>, caret: Option<usize>) -> Vec<Placed> {
+pub fn place(runs: Vec<Segment>, caret: Option<usize>) -> Vec<Placed> {
     let mut start = 0;
     runs.into_iter()
         .map(|run| {

@@ -7,17 +7,61 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use rune::{Mark, TextEdit, Tx};
 
+use ui_text::highlight::Segment;
+
 use crate::chip::{Placed, place};
 use crate::drawn;
 use crate::history::{Entry, diff_range, push_entry};
-use crate::run::Run;
 
-/// Cuts a prompt into its runs. They must be the prompt back exactly.
-pub type Parse = Rc<dyn Fn(&str) -> Vec<Run>>;
+/// Cuts a prompt into its runs: [`highlight_segments`], then [`with_issue_titles`]
+/// for the issues picked into it. They must be the prompt back exactly.
+///
+/// [`highlight_segments`]: ui_text::highlight::highlight_segments
+/// [`with_issue_titles`]: ui_text::highlight::with_issue_titles
+pub type Parse = Rc<dyn Fn(&str) -> Vec<Segment>>;
 
 /// A paste waiting to hear whether the clipboard held files. See [`Editor::answer_paste`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Paste(u64);
+
+/// How much room a draft takes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Drawn {
+    /// Its widest line, in points. A line that ends in a break is drawn a
+    /// little past its text.
+    pub width: f32,
+    /// Its lines, wrapped ones too. None for an empty draft.
+    pub lines: usize,
+}
+
+impl Drawn {
+    /// From the boxes of the runs on each line, and the carets at either end of
+    /// the draft. Those stand outside the room a chip keeps around its face, and
+    /// a run's box does not.
+    fn of(runs: &[[f32; 4]], start: [f32; 4], end: [f32; 4]) -> Drawn {
+        // The left, right and bottom of each.
+        let mut lines: Vec<[f32; 3]> = Vec::new();
+        for &[x, y, w, h] in runs {
+            match lines.last_mut() {
+                Some([left, right, bottom]) if y + h / 2.0 < *bottom => {
+                    (*left, *right) = (left.min(x), right.max(x + w));
+                }
+                _ => lines.push([x, x + w, y + h]),
+            }
+        }
+        let middle = |[x, _, w, _]: [f32; 4]| x + w / 2.0;
+        if let Some([left, ..]) = lines.first_mut() {
+            *left = left.min(middle(start));
+        }
+        if let Some([_, right, _]) = lines.last_mut() {
+            *right = right.max(middle(end));
+        }
+        Drawn {
+            width: lines.iter().map(|[left, right, _]| right - left).fold(0.0, f32::max),
+            lines: lines.len(),
+        }
+    }
+}
 
 /// A paste as it was asked for: where it goes, if the draft still reads as it did.
 struct Held {
@@ -30,7 +74,7 @@ struct Held {
 /// A draft being written: a plain string and a caret, drawn with its tags as chips.
 ///
 /// Every offset it takes or answers is a byte of [`Editor::value`]. One per
-/// draft: a new one starts a new undo stack.
+/// draft, each under a key of its own: a new one starts a new undo stack.
 pub struct Editor {
     pub(crate) edit: TextEdit,
     parse: Parse,
@@ -45,6 +89,11 @@ pub struct Editor {
     /// The frame an Escape came in. Rune blurs the field in that same frame,
     /// and React never does.
     pub(crate) escaped: Option<u64>,
+    /// Focus is on its way back from that, to a field that never lost it.
+    pub(crate) restoring: bool,
+    /// The frame a press landed on the field in, and where in the drawn text.
+    /// Its focus comes ahead of the caret it places.
+    pub(crate) pressed: Option<(u64, usize)>,
     /// Asks for the clipboard once focus is here: Rune drops a paste asked for
     /// before it moves.
     pub(crate) paste_on_focus: bool,
@@ -71,6 +120,8 @@ impl Editor {
             focused: false,
             held: false,
             escaped: None,
+            restoring: false,
+            pressed: None,
             paste_on_focus: false,
             history: vec![Entry {
                 text: value.clone(),
@@ -163,7 +214,7 @@ impl Editor {
     /// Before putting a draft in, not after: a tag the caret lands in is only
     /// open in a box that has focus.
     pub fn focus(&mut self, field: &str, tx: &mut Tx) {
-        self.focused = true;
+        (self.focused, self.held) = (true, true);
         tx.focus(field, false);
     }
 
@@ -171,6 +222,19 @@ impl Editor {
     /// was put in: what the reader types is followed without asking.
     pub fn reveal(&self, field: &str, tx: &mut Tx) {
         tx.scroll_into_view_in(format!("{field}/scroll"), format!("{field}/caret"));
+    }
+
+    /// Tells `then` how much room the draft takes in the editor drawn under
+    /// `field`, once the frame that draws it is laid out.
+    pub fn measure<S: 'static>(field: &str, tx: &mut Tx, then: impl FnOnce(&mut S, Drawn, &mut Tx) + 'static) {
+        let marks = ["text", "start", "end"].map(|mark| format!("{field}/{mark}"));
+        tx.read_highlights_after_layout(format!("{field}/scroll"), marks, move |s: &mut S, read, tx| {
+            let drawn = match &read.highlights[..] {
+                [Some(text), Some(start), Some(end)] => Drawn::of(&text.lines, start.viewport_rect, end.viewport_rect),
+                _ => Drawn::default(),
+            };
+            then(s, drawn, tx);
+        });
     }
 
     /// The window came to the front or left it. A browser blurs its box then,
@@ -239,12 +303,30 @@ impl Editor {
             self.settle(value, caret);
             self.record();
         }
+        // It holds what is drawn, and would put a chip's face back as text.
+        self.edit.clear_history();
         (wrote, moved)
     }
 
-    /// The field took or lost focus. Answers whether the caret moved.
-    pub(crate) fn focus_changed(&mut self, focused: bool) -> bool {
+    /// The field took or lost focus, by a press at `pressed` if by one. Answers
+    /// whether the caret moved.
+    ///
+    /// A press puts the caret there next, in the text as it is drawn now, so
+    /// nothing may be redrawn under it, and what it lands in is opened after.
+    pub(crate) fn focus_changed(&mut self, focused: bool, pressed: Option<usize>) -> bool {
         self.held = focused;
+        if focused && let Some(at) = pressed {
+            self.focused = true;
+            // Rune says nothing of a caret put where it was. A place inside a
+            // chip becomes one of its edges.
+            let mut after = self.edit.clone();
+            after.set_selection(at, at);
+            if after.range() == self.edit.range() {
+                let away = if after.range().0 == 0 { after.text.len() } else { 0 };
+                self.edit.set_caret(away);
+            }
+            return false;
+        }
         self.refocus(focused)
     }
 
@@ -330,7 +412,13 @@ impl Editor {
         });
         let right = text == self.edit.text && chips.eq(self.edit.pills());
         if !right {
-            self.edit.replace_text(text);
+            if self.composing() {
+                self.edit.replace_text(text);
+            } else {
+                // A drag goes on over this, from where it started.
+                self.edit.amend_text(text);
+                self.edit.clear_history();
+            }
             self.edit.set_marks(marks);
         }
         if !right || caret != drawn::value_at(&self.edit, self.edit.range().0) {
@@ -338,5 +426,27 @@ impl Editor {
         }
         self.value = value;
         self.caret = caret;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Edit menu asks the field, not the editor, and would undo a chip into
+    /// the text of its face.
+    #[test]
+    fn the_field_has_nothing_of_its_own_to_undo() {
+        let mut editor = Editor::new(Rc::new(|text: &str| {
+            ui_text::highlight::highlight_segments(text, &Default::default())
+        }));
+        editor.edit.insert("see @src/a.ts ");
+        editor.edited();
+        editor.edit.undo();
+        assert_eq!(editor.edit.text, "see a.ts ");
+        editor.edit.insert("now");
+        editor.edited();
+        editor.edit.undo();
+        assert_eq!(editor.edit.text, "see a.ts now");
     }
 }

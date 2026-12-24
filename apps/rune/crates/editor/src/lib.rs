@@ -19,12 +19,10 @@ mod editor;
 mod field;
 mod focus;
 mod history;
-mod run;
 
 pub use chip::{Placed, chip_label, place};
 pub use copy::{Chip, spell_chips, text_with_chips};
-pub use editor::{Editor, Parse, Paste};
+pub use editor::{Drawn, Editor, Parse, Paste};
 pub use field::Field;
 pub use focus::{hands_over, take_key};
 pub use history::{Entry, Span, Stroke, diff_range, push_entry};
-pub use run::{Kind, Run, issue_face, mention_name, mention_path};

@@ -6,9 +6,9 @@ use std::rc::Rc;
 use rune::{
     Color, El, Key, KeyEvent, PillStyle, Pixels, ScrollSpec, Span, TextHighlight, TextStyle, Tx, col, text, text_input,
 };
+use ui_text::highlight::split_mention;
 use ui_theme::{Theme, fade, radius, type_};
 
-use crate::run::{Kind, mention_name};
 use crate::{Editor, Paste};
 
 /// A chip is a wider, denser mark than the words beside it, so its text is set
@@ -40,7 +40,10 @@ pub struct Field<'a, S: 'static> {
 }
 
 impl<'a, S: 'static> Field<'a, S> {
-    /// `access` finds the same editor in the app's state, or `None` once it is gone.
+    /// `key` is this editor's own, as React's box has its session's: another
+    /// editor under it would take over its focus, and neither would hear.
+    /// `access` finds this same editor in the app's state, whichever is on
+    /// screen by then, or `None` once it is gone.
     pub fn new(
         key: impl Into<String>,
         editor: &'a Editor,
@@ -106,7 +109,8 @@ impl<'a, S: 'static> Field<'a, S> {
     /// A key before the editor sees it, undo aside. Answer true to keep it.
     ///
     /// Return is a line break and Escape nothing unless taken here. Escape goes
-    /// no further than this, so it is this one's to pass on.
+    /// no further than this, so it is this one's to pass on. One that moves the
+    /// focus must be kept, or the editor takes the focus back.
     pub fn on_key(mut self, f: impl Fn(&mut S, &KeyEvent, &mut Tx) -> bool + 'static) -> Self {
         self.on_key = Some(Rc::new(f));
         self
@@ -151,13 +155,6 @@ impl<'a, S: 'static> Field<'a, S> {
 
     /// The text, its colours and its chips.
     fn paint(&self, look: &Theme) -> El {
-        let ink = |kind| match kind {
-            Kind::Text => None,
-            Kind::Command => Some(look.var("--accent-command")),
-            Kind::Mention => Some(look.var("--accent-mention")),
-            Kind::Issue => Some(look.var("--accent-issue")),
-            Kind::Session | Kind::Bot => Some(look.var("--accent-session")),
-        };
         let edit = &self.editor.edit;
         let faces: Vec<_> = edit.pills().map(|(face, _)| face).collect();
 
@@ -167,7 +164,7 @@ impl<'a, S: 'static> Field<'a, S> {
         let mut at = 0;
         let mut face = faces.iter();
         for p in self.editor.placed() {
-            let color = ink(p.run.kind);
+            let color = p.run.kind.color().map(|name| look.var(name));
             if p.label.is_some() {
                 let Some(face) = face.next() else { break };
                 spans.push(Span::new(face.start, face.end).size(self.font.size * CHIP_SCALE));
@@ -197,11 +194,17 @@ impl<'a, S: 'static> Field<'a, S> {
                 style.bg(fade(accent, 0.12)).fg(accent)
             }
         };
-        // Marks the caret for `Editor::reveal`; Rune draws the one that is seen.
-        let caret = TextHighlight::caret(edit.range().0, Color::TRANSPARENT).key(format!("{}/caret", self.key));
+        // Unseen marks, for `Editor::reveal` and `Editor::measure` to find.
+        let end = edit.text.len();
+        let marks = [
+            TextHighlight::caret(edit.range().0, Color::TRANSPARENT).key(format!("{}/caret", self.key)),
+            TextHighlight::new(0..end, Color::TRANSPARENT).key(format!("{}/text", self.key)),
+            TextHighlight::caret(0, Color::TRANSPARENT).key(format!("{}/start", self.key)),
+            TextHighlight::caret(end, Color::TRANSPARENT).key(format!("{}/end", self.key)),
+        ];
         let field = text_input(edit, self.font)
             .key(self.key.clone())
-            .text_highlight(caret)
+            .text_highlights(marks)
             .reveal_caret_on_focus(true)
             .w_full()
             .color(look.c.foreground)
@@ -213,7 +216,7 @@ impl<'a, S: 'static> Field<'a, S> {
             .no_wrap_ranges(faces)
             .pill_style(style)
             // A folder's chip has no face, and what stands in for one is not text.
-            .pill_copy_text(|id| (id.starts_with('@') && mention_name(id).is_empty()).then(String::new));
+            .pill_copy_text(|id| (id.starts_with('@') && split_mention(id).1.is_empty()).then(String::new));
         match self.icon.clone() {
             Some(icon) => field.pill_image(move |id| icon(files.get(id)?)),
             None => field,
@@ -229,6 +232,7 @@ impl<'a, S: 'static> Field<'a, S> {
         };
         let (typed, moved, keyed, pasted, dropped) =
             (tell.clone(), tell.clone(), tell.clone(), tell.clone(), tell.clone());
+        let pressed = self.access.clone();
         let (on_key, on_paste) = (self.on_key.clone(), self.on_paste.clone());
         let key = self.key.clone();
 
@@ -265,19 +269,34 @@ impl<'a, S: 'static> Field<'a, S> {
                 }
                 true
             })
+            .on_input_press(move |s: &mut S, press, tx| {
+                if let Some(editor) = pressed(s) {
+                    editor.pressed = press.offset().map(|at| (tx.frame_id(), at));
+                }
+                false
+            })
             // React puts a drop where the caret is, not where it lands.
             .accepts_text_drop(false)
             .on_drop_text(move |s: &mut S, text, tx| dropped.after(s, tx, |e| told(e, |e| e.insert(text))))
             .on_focus_change(move |s: &mut S, on, tx| {
                 let Some(editor) = (tell.access)(s) else { return };
-                if !on && editor.escaped.take() == Some(tx.frame_id()) {
+                let now = tx.frame_id();
+                if !on && editor.escaped.take() == Some(now) {
+                    editor.restoring = true;
                     tx.focus(key.clone(), false);
                     return;
                 }
+                if std::mem::take(&mut editor.restoring) && on {
+                    return;
+                }
+                let pressed = editor
+                    .pressed
+                    .take()
+                    .and_then(|(frame, at)| (frame == now).then_some(at));
                 if std::mem::take(&mut editor.paste_on_focus) && on {
                     tx.request_paste();
                 }
-                tell.after(s, tx, |e| (false, e.focus_changed(on)));
+                tell.after(s, tx, |e| (false, e.focus_changed(on, pressed)));
             })
     }
 }

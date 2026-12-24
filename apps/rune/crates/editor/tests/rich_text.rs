@@ -1,10 +1,11 @@
 //! `lib/richText.test.ts`, case for case.
 
-#[path = "../fixtures/parse.rs"]
-mod parse;
+#[path = "../fixtures/draft.rs"]
+mod draft;
 
-use parse::parse;
-use ui_editor::{Entry, Kind, Placed, Run, chip_label, diff_range, push_entry};
+use draft::parse;
+use ui_editor::{Entry, Placed, chip_label, diff_range, push_entry};
+use ui_text::highlight::{Kind, Segment};
 
 const ID: &str = "0195f2a1-8c3d-7e4b-9f11-2ab7c0d3e5f6";
 
@@ -78,7 +79,10 @@ mod chip_labels {
     #[test]
     fn reads_a_quoted_path_and_a_bot() {
         assert_eq!(label("@\"docs/my file.ts\"").as_deref(), Some("my file.ts"));
-        let bot = Run::new(Kind::Bot, format!("@Scout ({ID})")).inner("@Scout");
+        let bot = Segment {
+            inner: Some("@Scout".into()),
+            ..Segment::new(Kind::Bot, format!("@Scout ({ID})"))
+        };
         assert_eq!(chip_label(&bot).as_deref(), Some("Scout"));
     }
 }
@@ -120,10 +124,9 @@ mod placing {
         let files: Vec<_> = placed.iter().filter_map(Placed::file).collect();
         assert_eq!(files, ["src/a.ts"]);
         // A bot's tag opens with `@` too.
-        let bot = Run {
-            kind: Kind::Bot,
-            text: format!("@Scout ({ID})"),
+        let bot = Segment {
             inner: Some("@Scout".into()),
+            ..Segment::new(Kind::Bot, format!("@Scout ({ID})"))
         };
         let placed = ui_editor::place(vec![bot], None);
         assert!(placed[0].label.is_some());

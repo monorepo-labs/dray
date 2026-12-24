@@ -1,7 +1,7 @@
 //! `./snap editor`. One editor in the composer's own column, in each state.
 
-#[path = "../fixtures/parse.rs"]
-mod parse;
+#[path = "../fixtures/draft.rs"]
+mod draft;
 
 use std::rc::Rc;
 
@@ -49,7 +49,7 @@ fn editor_of(app: &mut App) -> Option<&mut Editor> {
 }
 
 fn show(app: &mut App, size: (f32, f32), draft: &str) {
-    app.part_mut::<Held>().0 = Some(Editor::with(Rc::new(parse::parse), draft));
+    app.part_mut::<Held>().0 = Some(Editor::with(Rc::new(draft::parse), draft));
     app.stage(size, draw);
 }
 
