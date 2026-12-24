@@ -134,7 +134,7 @@ impl Part for Desktop {
         viewing::watch(place::restore(host, app), app)
     }
 
-    fn tick(&self, app: &mut App, _: &mut Tx) -> bool {
+    fn frame(&self, _: f64, app: &mut App, _: &mut Tx) -> bool {
         attention::count(app);
         viewing::show(app);
         false

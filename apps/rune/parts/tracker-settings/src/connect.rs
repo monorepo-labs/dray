@@ -4,16 +4,18 @@
 
 use std::collections::BTreeMap;
 
+use dray_core::byo_boat::plugin::{Field, Maker};
+use dray_core::issues::plugin::field_url;
 use rune::{El, TextDecoration, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input};
 use ui_base::icons::lucide;
 use ui_base::kit::{Button, Dialog, FieldState, Look, Size, Variant, input_box, spinner};
 use ui_base::{App, type_};
+use ui_issues::{open_or_closed, tracker_of_id};
 
-use crate::data::{self, Done, Field, Maker, Trackers, field_url, open_or_closed};
 use crate::market::{self, Offer, open_url, plugin_maker};
 use crate::offers::{Spot, error_line, listed_icon};
 use crate::rows::icon_tile;
-use crate::{State, mark, state};
+use crate::{Done, State, mark, state};
 
 /// The dialog that is up.
 pub struct Connect {
@@ -59,7 +61,7 @@ pub fn drop_dialog(app: &mut App) -> Option<Connect> {
 pub fn raise_for_page(app: &mut App, id: &str) {
     let offer = Offer {
         id: id.into(),
-        name: app.part_mut::<Trackers>().name(id),
+        name: ui_issues::data(app).plugins().name(tracker_of_id(id)).into(),
         ..Offer::default()
     };
     raise(app, offer, None);
@@ -79,13 +81,13 @@ fn linear() -> Field {
 fn fields(app: &App, id: &str) -> Option<Vec<Field>> {
     match id {
         "linear" => Some(vec![linear()]),
-        _ => Some(app.part::<Trackers>()?.plugin(id)?.fields.clone()),
+        _ => Some(ui_issues::data(app).plugins().get(tracker_of_id(id))?.fields.clone()),
     }
 }
 
 fn step(app: &App, id: &str) -> Step {
     match fields(app, id) {
-        _ if open_or_closed(id) => Step::Cli,
+        _ if open_or_closed(tracker_of_id(id)) => Step::Cli,
         Some(_) => Step::Form,
         None => Step::Add,
     }
@@ -96,7 +98,7 @@ fn dialog(app: &App) -> Option<&Connect> {
 }
 
 fn busy(app: &App) -> bool {
-    dialog(app).is_some_and(|d| d.adding) || app.part::<Trackers>().is_some_and(|t| t.busy)
+    dialog(app).is_some_and(|d| d.adding) || ui_issues::data(app).trackers().busy()
 }
 
 fn given(app: &App) -> BTreeMap<String, String> {
@@ -128,7 +130,7 @@ fn close(app: &mut App, _: &mut Tx) {
 /// page that asked wants next. The dialog can be gone by then, with its page.
 pub(crate) fn landed(app: &App, step: Step) -> Done {
     let asked = dialog(app).map(|d| (d.offer.id.clone(), d.from));
-    Box::new(move |app, refused, tx| {
+    Box::new(move |app, refused, _| {
         let Some((id, from)) = asked else { return };
         let up = state(app).dialog.as_mut().filter(|d| d.offer.id == id);
         match (refused, up) {
@@ -142,7 +144,7 @@ pub(crate) fn landed(app: &App, step: Step) -> Done {
                     drop_dialog(app);
                 }
                 if let Some(spot) = from {
-                    spot.connected(app, &id, tx);
+                    spot.connected(app, &id);
                 }
             }
         }
@@ -170,7 +172,7 @@ fn check(app: &mut App, _: &mut Tx) {
         return;
     };
     let landed = landed(app, Step::Cli);
-    data::recheck(app, &id, landed);
+    ui_issues::recheck(app, tracker_of_id(&id), landed);
 }
 
 fn submit(app: &mut App, _: &mut Tx) {
@@ -185,7 +187,7 @@ fn submit(app: &mut App, _: &mut Tx) {
         up.error = None;
     }
     let landed = landed(app, Step::Form);
-    data::connect(app, &id, given, landed);
+    ui_issues::connect(app, tracker_of_id(&id), given, landed);
 }
 
 fn field_key(id: &str) -> String {
@@ -293,7 +295,7 @@ fn main(look: &Look, busy: bool, doing: &str, label: &str, off: bool) -> El {
 fn heading(app: &App, up: &Connect) -> El {
     let look = app.look();
     let offer = &up.offer;
-    let plugin = app.part::<Trackers>().and_then(|t| t.plugin(&offer.id));
+    let plugin = ui_issues::data(app).plugins().get(tracker_of_id(&offer.id));
     let ink = look.var("--popover-foreground");
     let title = text(format!("Connect {}", offer.name))
         .font(type_::medium(type_::UI))
