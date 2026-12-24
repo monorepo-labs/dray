@@ -15,8 +15,8 @@ Every screen and behaviour of the React app (`apps/desktop/src`), cut into jobs 
 |---|---|---|
 | Wave 1 | 26 | 42,503 |
 | Wave 2 | 38 | 50,124 |
-| Wave 3 | 22 | 22,151 |
-| All | 86 | 115,228 in 536 files |
+| Wave 3 | 23 | 22,151 |
+| All | 87 | 115,228 in 536 files |
 
 <!-- /totals -->
 
@@ -522,7 +522,7 @@ Files: `components/composer/BotMentionMenu.tsx` `components/composer/FileMention
 
 `parts/new-task` · needs `composer` `pickers` · [cases](port/new-task.md) · 1,253 lines
 
-The page a task starts on, its project, branch, worktree and machine pickers, prewarming. **Done**: `./snap new-task`. Other parts read `ui_base::Start` and speak to it through `Action`. Machines and sandboxes come from `app.cloud`, the agent's picks from the store's `controls`. Left: removing the picked project lands on the space's first, where React takes the last selected; warming a worktree asks no server version, which matters with `machines`; any `Typed` with new text warms, where React warms on what the reader typed alone, not a restored draft.
+The page a task starts on, its project, branch, worktree and machine pickers, prewarming. **Done**: `./snap new-task`. Other parts read `ui_base::Start` and speak to it through `Action`. Machines and sandboxes come from `app.cloud`, the agent's picks from the store's `controls`. It draws the machine picker for the Pulls and Issues start boxes too, `Place::StartMachine`. Left: asking a machine whether it can clone the repo as the menu opens, rather than once it is up; removing the picked project lands on the space's first, where React takes the last selected; warming a worktree asks no server version, which matters with `machines`; any `Typed` with new text warms, where React warms on what the reader typed alone, not a restored draft.
 
 Files: `components/composer/ProjectSelector.tsx` `components/composer/BranchSelector.tsx` `components/composer/WorktreeBranchSelector.tsx` `components/composer/WorktreeToggle.tsx` `components/composer/MachineSelector.tsx` `lib/prewarm.ts` `lib/worktreeBranches.ts` `lib/scratch.ts` `hooks/useDrafts.ts`
 
@@ -707,7 +707,7 @@ The pull requests page. **Done**, over stand-ins:
 
 - `src/prs.rs` and the calls in `src/reads.rs` go once this page asks `prs`.
 - `Place::PullBody` draws the pull request itself, and sends `Action::PickComments` as its boxes are ticked.
-- `Place::StartModel` draws the start box's model picker. The machine picker is still to draw, from `app.machines.servers`: a task runs on this machine.
+- `Place::StartModel` draws the start box's model picker and `Place::StartMachine` its machine picker, whose pick comes back as `Action::PickStartMachine`. A task starts on the machine picked, in its checkout or cloning the repo there.
 - `src/lists.rs` (state icon, counts, task chip) and `src/missing.rs` (the missing `gh` card) belong in shared crates once a second part needs them. The issues page starts tasks from the same box, `src/start.rs`.
 
 From `pr-panel`: the pane's own Refresh is `Action::RefreshPanel(PanelTab::Pull)`, and what it read is `ui_prs::prs(app, PAGE_VIEW)`, so the pane needs no read of its own. Until it does, an open pull request is read and polled twice, the pane's Refresh leaves the body as it was, and a merge in the body reaches the list only at its next poll: take `Action::Merged` or `pulls_read` and read the list again.
@@ -732,7 +732,7 @@ Files: `components/PrPanel.tsx`
 
 `parts/issues` · needs `issue-data` · [cases](port/issues.md) · 1,604 lines
 
-The issues page, and starting a task from an issue. **Done.** It answers `Place::Detail(Page::Issues)` for the panel beside it, and draws `Place::TrackerSwitch`, `FirstTracker`, `Issue` and `StartModel` from the parts that own them. The box in `pane.rs` is the one `pulls` has in its `start.rs`: one of them should move to a crate, before a third. For later: a project row has no tooltip with its full path; `later()` in `start.rs` could be `App::after`; `server_of` and `is_pull` repeat `ui_store::place` and `ui_prs`. `pulls` still opens a bot's task on its own, where `start::opening` here opens it in its bot's row.
+The issues page, and starting a task from an issue. **Done.** It answers `Place::Detail(Page::Issues)` for the panel beside it, and draws `Place::TrackerSwitch`, `FirstTracker`, `Issue`, `StartModel` and `StartMachine` from the parts that own them. The box in `pane.rs` is the one `pulls` has in its `start.rs`: one of them should move to a crate, before a third. For later: a project row has no tooltip with its full path; `later()` in `start.rs` could be `App::after`; `server_of` and `is_pull` repeat `ui_store::place` and `ui_prs`. `pulls` still opens a bot's task on its own, where `start::opening` here opens it in its bot's row.
 
 Files: `components/IssuesView.tsx` `components/IssueStart.tsx` `lib/issueStart.ts`
 
@@ -1068,12 +1068,20 @@ Files: `components/onboarding/Onboarding.tsx` `components/onboarding/Welcome.tsx
 
 First launch, the second half: a bot, importing sessions, a first task. **Done.** `./snap first-run` draws every step. It is a `Place::Cover` while `onboarding::bot_due`, never while the sign-in gate stands instead of the app, and everything in it moves on the frame's own clock (`tween.rs`), so a scene can stop at any moment.
 
-Also here, both in a release build alone:
+Also here, in a release build alone:
 
 - `cli.rs` installs the bundled `dray` at launch. It is a copy of the Tauri app's `cli.rs`, which the core keeps behind its `desktop` feature. Packaging must put `dray-cli` beside the app's binary.
-- `carry.rs` reads React's "already onboarded" mark out of its web view's `localStorage`, so a reader of today's app is not welcomed again. No other setting is carried over.
 
 Files: `components/onboarding/BotSteps.tsx` `components/onboarding/FirstTask.tsx` `components/onboarding/ImportStep.tsx` `lib/readerName.ts`
+
+### carry-settings
+
+`crates/carry` · needs `first-run` · [cases](port/carry.md) · 0 lines
+
+A reader who moves from today's app finds their settings as they left them. **Done**, tried on Linux alone: macOS and Windows want one launch each before release. `ui_carry::over` runs once, before the app reads a preference, and [port/carry.md](port/carry.md) says what comes over, what stays and why.
+
+- The names are React's, so a setting added there needs one line in `forms.rs`. A test reads `apps/desktop/src` and fails until it has one.
+- Try it with a debug build: `DRAY_CARRY_FROM=<a home folder> ./scratch app`. A debug build carries nothing otherwise.
 
 ## Not needed
 

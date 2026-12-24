@@ -413,6 +413,11 @@ impl Store {
         }
         self.list_version += 1;
         self.sync_waits();
+        // The open task's models, where the link was down as they were read.
+        // `connected` asks for this machine's.
+        if server != LOCAL && self.active_server() == server {
+            self.sync_models();
+        }
 
         // Absent from a server older than `queue_changed`, which says nothing.
         let queue_known = state["queued"].is_array();

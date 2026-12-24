@@ -123,7 +123,8 @@ fn rests(app: &App, id: &str) -> bool {
 pub fn rest(app: &mut App) -> bool {
     let views = held(app).views.iter().filter(|(_, v)| v.mounted > 0);
     let moved: Vec<_> = views
-        .filter_map(|(id, v)| (rests(app, id) != v.resting).then(|| id.clone()))
+        .filter(|(id, v)| rests(app, id) != v.resting)
+        .map(|(id, _)| id.clone())
         .collect();
     for id in &moved {
         let view = mine(app, id);

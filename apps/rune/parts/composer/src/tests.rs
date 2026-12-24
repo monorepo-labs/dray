@@ -477,6 +477,24 @@ fn every_prompt_for_a_sleeping_machine_is_kept_from_enter_till_it_ends() {
     assert_eq!(kept(&app), ["two"]);
 }
 
+/// The Tauri app's file keeps its copy, so each app may offer the same words:
+/// neither may send them by itself.
+#[test]
+fn a_prompt_held_by_the_app_before_is_offered_once_and_never_sent() {
+    let (mut app, asked) = app(Some("idle"), sent);
+    asleep(&mut app);
+    app.cloud.hold_through_resume(Some("idle"), "one");
+    app.cloud.hold_through_resume(None, "two");
+    for _ in 0..2 {
+        state::hold_back(&mut app);
+        told(&mut app);
+    }
+    assert_eq!(state::text(&app, &Some("idle".into())), "one");
+    assert_eq!(state::text(&app, &None), "two");
+    assert!(kept(&app).is_empty());
+    assert!(asked.lock().unwrap().iter().all(|(cmd, _)| cmd != "send_msg"));
+}
+
 /// A bot that moves takes its half-written words along, by what it heard of them.
 #[test]
 fn words_that_land_in_a_box_off_screen_are_told() {

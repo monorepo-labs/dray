@@ -103,5 +103,5 @@ fn main() {
         return;
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,ui_=info,part_=info")).init();
-    ui_base::run(PARTS);
+    ui_base::run_with(PARTS, ui_carry::over);
 }
