@@ -96,8 +96,9 @@ impl Card<'_> {
             .child(self.picture)
             .child(head)
             .child(about.px(6.0).pt(4.0).pb(6.0))
-            .children(self.status)
-            .children(self.extra.map(|e| e.px(6.0).pb(6.0)))
+            // Keyed, so the bar coming and going leaves the controls the ones they were.
+            .children(self.status.map(|e| e.key("status")))
+            .children(self.extra.map(|e| e.key("extra").px(6.0).pb(6.0)))
     }
 }
 

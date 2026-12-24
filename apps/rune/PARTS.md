@@ -751,7 +751,7 @@ Files: `components/settings/ShortcutsSettings.tsx` `components/settings/SpacesSe
 
 `parts/settings-extras` · needs `settings-rows` `markdown` · [cases](port/settings.md) · 721 lines
 
-Import, Changelog, Island, Labs and Breaks. Island, Labs and Breaks live inside `SettingsPage.tsx`. **Built.** Left, each waiting on another job: the break cards' drawings and Preview (`ui_breaks`), other machines in Import (`Import.peers`), agent logos (`icons`), Labs' shaded faces, changelog videos (`media`), and the island's commands, which only the desktop part answers.
+Import, Changelog, Island, Labs and Breaks. Island, Labs and Breaks live inside `SettingsPage.tsx`. **Built.** Left, each waiting on another job: the break cards' drawings and Preview (`ui_breaks`), agent logos (`icons`), and other machines in Import, which lists whatever `machines` gives `app.cloud`. The Shortcut row shows the island's saved key once `island_prefs` answers `island.key`.
 
 Files: `components/settings/ChangelogSettings.tsx` `components/settings/ImportSettings.tsx` `lib/importSessions.ts` `lib/island.ts` `lib/islandCapture.ts`
 
