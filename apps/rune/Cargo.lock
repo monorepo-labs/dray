@@ -3201,9 +3201,15 @@ dependencies = [
 name = "part-settings-extras"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "log",
  "rune",
+ "serde",
  "serde_json",
+ "tokio",
  "ui-base",
+ "ui-breaks",
+ "ui-settings-rows",
 ]
 
 [[package]]
@@ -3326,9 +3332,13 @@ dependencies = [
 name = "part-updates"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "log",
  "rune",
  "serde_json",
  "ui-base",
+ "ui-pictures",
+ "ui-updates",
 ]
 
 [[package]]
@@ -3843,6 +3853,11 @@ version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=591bc516d500b169855c176a50eab40f38c11dec#591bc516d500b169855c176a50eab40f38c11dec"
 
 [[package]]
+name = "rune-audio"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=591bc516d500b169855c176a50eab40f38c11dec#591bc516d500b169855c176a50eab40f38c11dec"
+
+[[package]]
 name = "rune-codecs"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=591bc516d500b169855c176a50eab40f38c11dec#591bc516d500b169855c176a50eab40f38c11dec"
@@ -4132,6 +4147,7 @@ dependencies = [
  "bytemuck",
  "js-sys",
  "libc",
+ "rune-audio",
  "rune-core",
  "rune-dbus",
  "rune-gpu",
@@ -5866,6 +5882,19 @@ dependencies = [
  "regex",
  "serde_json",
  "ui-store",
+]
+
+[[package]]
+name = "ui-updates"
+version = "0.1.0"
+dependencies = [
+ "dray",
+ "log",
+ "rune",
+ "serde",
+ "serde_json",
+ "tokio",
+ "ui-base",
 ]
 
 [[package]]
