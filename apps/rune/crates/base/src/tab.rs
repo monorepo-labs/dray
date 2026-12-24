@@ -121,6 +121,12 @@ impl App {
         self.views.insert(row.into(), view);
     }
 
+    /// The files the main sheet is on, by their files key, and the folder they
+    /// are of: a task's Files view, or a Files tab lit in a bot's row.
+    pub fn files_shown(&self) -> Option<(String, String)> {
+        self.parts().iter().find_map(|p| p.files_shown(self))
+    }
+
     /// The radius of the main sheet's top-left corner: nothing where the row's
     /// first tab is lit and runs straight down into it.
     pub fn sheet_corner(&self) -> f32 {

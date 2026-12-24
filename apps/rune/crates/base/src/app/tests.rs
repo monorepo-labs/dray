@@ -18,7 +18,7 @@ struct Set {
     claims: bool,
     first: bool,
     cover: Option<Cover>,
-    /// The cover has a dialog of its own up.
+    /// The cover has a dialog of its own up, and the frame's holds the field.
     asks: bool,
     /// A server event breaks it.
     fails: bool,
@@ -64,6 +64,11 @@ impl Part for Probe {
             }
             return Some(el().key("covering").w_full().h_full());
         };
+        let mut field = set.field.as_ref().map(|edit| {
+            ui_kit::input(app.look(), "field", edit, "", |field| {
+                field.on_edit(|app: &mut App| app.part_mut::<Set>().field.as_mut().expect("drawn"))
+            })
+        });
         if app.menu("menu").is_some() {
             let entries = vec![ui_kit::Item::new("One").into()];
             app.float(|layer| {
@@ -76,16 +81,15 @@ impl Part for Probe {
         }
         if set.dialog {
             app.float(|layer| {
-                ui_kit::Dialog::new("dialog", "Sure?").build(app.look(), layer, |app: &mut App, _| {
+                let mut dialog = ui_kit::Dialog::new("dialog", "Sure?");
+                if set.asks {
+                    dialog = dialog.child(field.take().unwrap_or_else(el));
+                }
+                dialog.build(app.look(), layer, |app: &mut App, _| {
                     app.part_mut::<Set>().dialog = false
                 })
             });
         }
-        let field = set.field.as_ref().map(|edit| {
-            ui_kit::input(app.look(), "field", edit, "", |field| {
-                field.on_edit(|app: &mut App| app.part_mut::<Set>().field.as_mut().expect("drawn"))
-            })
-        });
         let bad = el()
             .key("bad")
             .size(20.0, 20.0)
@@ -222,6 +226,29 @@ fn click(rt: &mut Runtime<App>, key: &str) {
     rt.frame(0.01);
 }
 
+#[test]
+fn a_menu_goes_with_its_page_and_one_opened_on_the_way_stays() {
+    let mut rt = start(Set::default());
+    let up = |rt: &mut Runtime<App>, f: fn(&mut App, &mut Tx)| {
+        rt.update(f);
+        rt.frame(0.01);
+        rt.state.menu.is_some()
+    };
+    let open: fn(&mut App, &mut Tx) = |app, _| app.open_menu("menu", At::Point(50.0, 50.0));
+    assert!(up(&mut rt, open));
+    assert!(!up(&mut rt, |app, tx| app.act(Action::Go(Page::Issues), tx)));
+    assert!(up(&mut rt, open));
+    assert!(!up(&mut rt, |app, _| app.open("working")), "to a task");
+    assert!(up(&mut rt, open));
+    assert!(up(&mut rt, |app, _| app.open("working")), "already on it");
+    assert!(!up(&mut rt, |app, tx| app.act(Action::OpenSettings("general"), tx)));
+    let both: fn(&mut App, &mut Tx) = |app, tx| {
+        app.act(Action::Go(Page::NewTask), tx);
+        app.open_menu("menu", At::Point(50.0, 50.0));
+    };
+    assert!(up(&mut rt, both), "opened with the page, it is the page's");
+}
+
 mod keys {
     use super::*;
 
@@ -341,6 +368,93 @@ mod keys {
         press(&mut rt, "", "Escape", Code::Escape);
         press(&mut rt, "s", "Escape", Code::Escape);
         assert_eq!(said(&mut rt), ["key Escape", "last", "key Escape"]);
+    }
+}
+
+/// The menu a field has where the system shows none.
+#[cfg(target_os = "linux")]
+mod field_menu {
+    use super::*;
+
+    /// A field holding "two words", the second picked out, and its menu up.
+    fn open(set: Set) -> Runtime<App> {
+        let mut edit = TextEdit::new("two words");
+        edit.set_selection(4, 9);
+        let mut rt = start(Set {
+            field: Some(edit),
+            ..set
+        });
+        rt.frame(0.5);
+        rt.update(|_, tx| tx.focus("field", false));
+        rt.frame(0.1);
+        let (x, y) = rt.find("field/text").or_else(|| rt.find("field")).expect("drawn");
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(0.5);
+        rt.frame(0.5);
+        said(&mut rt);
+        rt
+    }
+
+    fn up(rt: &Runtime<App>) -> bool {
+        rt.state.field_menu.is_some()
+    }
+
+    fn text(rt: &mut Runtime<App>) -> String {
+        rt.state.part_mut::<Set>().field.as_ref().unwrap().text.to_string()
+    }
+
+    fn all_picked(rt: &mut Runtime<App>) -> bool {
+        rt.state.part_mut::<Set>().field.as_ref().unwrap().range() == (0, 9)
+    }
+
+    #[test]
+    fn a_pressed_row_acts_on_the_field_which_keeps_the_keyboard() {
+        let mut rt = open(Set::default());
+        assert!(up(&rt));
+        click(&mut rt, "field-menu/1");
+        let copied = rt.take_copy_request().expect("a copy");
+        assert!(!up(&rt) && "two words".contains(&copied.content().text()));
+        press(&mut rt, "c", "a", Code::KeyA);
+        assert!(all_picked(&mut rt));
+    }
+
+    #[test]
+    fn the_arrows_pick_and_no_key_reaches_the_field_under_it() {
+        let mut rt = open(Set::default());
+        press(&mut rt, "", "x", Code::KeyX);
+        press(&mut rt, "", "ArrowUp", Code::ArrowUp);
+        press(&mut rt, "", "Enter", Code::Enter);
+        assert!(!up(&rt) && all_picked(&mut rt));
+        assert_eq!(text(&mut rt), "two words");
+        assert_eq!(said(&mut rt), [""; 0]);
+    }
+
+    #[test]
+    fn escape_or_a_press_elsewhere_shuts_it_and_nothing_else() {
+        let mut rt = open(Set::default());
+        press(&mut rt, "", "Escape", Code::Escape);
+        assert!(!up(&rt) && said(&mut rt).is_empty());
+        let mut rt = open(Set::default());
+        rt.pointer_down(700.0, 500.0);
+        rt.pointer_up(700.0, 500.0);
+        rt.frame(0.1);
+        assert!(!up(&rt));
+        press(&mut rt, "c", "a", Code::KeyA);
+        assert!(all_picked(&mut rt));
+    }
+
+    #[test]
+    fn a_dialogs_field_has_one_that_leaves_the_dialog_up() {
+        let mut rt = open(Set {
+            dialog: true,
+            asks: true,
+            ..Set::default()
+        });
+        assert!(up(&rt));
+        click(&mut rt, "field-menu/3");
+        assert!(rt.state.part_mut::<Set>().dialog && !up(&rt));
+        assert!(all_picked(&mut rt));
     }
 }
 
