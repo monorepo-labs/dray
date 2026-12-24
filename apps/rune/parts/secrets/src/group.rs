@@ -349,7 +349,7 @@ pub fn draw(app: &App, asks: Asks) -> El {
 
     let asker = first.task.as_ref().map(Party::task).map(|p| {
         let face = p.face(look, 16.0);
-        row().child(bits::asker(look, format!("{key}/asker"), &p, face))
+        row().child(bits::asker(look, format!("{key}/asker"), &p, face).shrink())
     });
     let heading = first.label.clone().unwrap_or_else(|| format!("{} secrets", asks.len()));
     let of = asks.clone();

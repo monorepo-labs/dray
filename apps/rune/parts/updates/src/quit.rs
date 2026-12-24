@@ -1,7 +1,7 @@
 //! Confirms every quit (`QuitDialog.tsx`). It asks whatever is running: a
 //! question that comes only sometimes is one nobody builds a habit around.
 
-use rune::{Color, Tx, row};
+use rune::{Color, Tx};
 use ui_base::kit::{Button, Dialog, Size, Variant};
 use ui_base::{App, Cover, json, type_};
 
@@ -61,14 +61,10 @@ pub fn dialog(app: &App) {
         .build(look)
         .autofocus()
         .on_press(|app: &mut App| confirm(app, false));
-    let footer = row()
-        .w_full()
-        .justify_between()
-        .child(completely)
-        .child(row().gap(8.0).child(cancel).child(quit));
     let dialog = Dialog::alert("quit", "Quit Dray?")
         .description("Sessions keep running in the background. Quit completely stops them too.")
-        .footer([footer]);
+        .footer_start(completely)
+        .footer([cancel, quit]);
     app.float(|layer| dialog.build(look, layer, |app: &mut App, _: &mut Tx| dismiss(app)));
 }
 

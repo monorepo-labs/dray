@@ -843,6 +843,7 @@ mod going {
 }
 
 mod transcripts {
+    use crate::Work;
     use ui_store::Load;
     use ui_store::fixture::{event_json, session_json};
 
@@ -960,6 +961,50 @@ mod transcripts {
         app.answers(&[("get_session_by_id", snapshot)]);
         app.prefetch("s");
         assert_eq!(app.store.chats["s"].load, Load::Ready);
+    }
+
+    /// Hears every failed call.
+    struct Ear;
+
+    #[derive(Default)]
+    struct Heard(Vec<(String, Value, String)>);
+
+    impl Part for Ear {
+        fn id(&self) -> &'static str {
+            "ear"
+        }
+
+        fn call_failed(&self, call: &FailedCall, app: &mut App) {
+            let heard = (call.cmd.into(), call.args.clone(), error_text(call.error));
+            app.part_mut::<Heard>().0.push(heard);
+        }
+
+        fn answer(&self, cmd: &str, _: &Value, _: &mut App) -> Option<Work> {
+            let reply = match cmd {
+                "network_hint" => Ok(Value::Null),
+                "paste_attachments" => Err("the disk is full".into()),
+                _ => return None,
+            };
+            Some(Box::new(move || reply))
+        }
+    }
+
+    #[test]
+    fn every_part_hears_a_call_the_app_answers_fail_before_its_caller_does() {
+        let mut app = App::with_parts(&[&Ear]);
+        app.call("network_hint", json!({}), |_, _, _| {});
+        assert!(app.part::<Heard>().is_none());
+
+        app.call("paste_attachments", json!({ "paths": [] }), |app, reply, _| {
+            assert!(reply.is_err());
+            assert_eq!(app.part::<Heard>().unwrap().0.len(), 1);
+        });
+        let heard = (
+            "paste_attachments".into(),
+            json!({ "paths": [] }),
+            "the disk is full".into(),
+        );
+        assert_eq!(app.part::<Heard>().unwrap().0, [heard]);
     }
 
     /// The world with its first session finished and selected.

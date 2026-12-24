@@ -183,11 +183,11 @@ fn draw(look: &Look, f: Facts) -> El {
         .child(slot);
     if f.depth > 0 {
         let own = RAIL_X + (f.depth - 1) as f32 * RAIL_STEP;
-        body = body.child(el().w(own + ELBOW - SLOT));
+        body = body.child(el().key("elbow").w(own + ELBOW - SLOT));
     }
     body = body
-        .children(f.pull.as_ref().map(|pr| pull_mark(look, pr)))
-        .children(f.kids.then(|| subtasks(look)))
+        .children(f.pull.as_ref().map(|pr| pull_mark(look, pr).key("pull")))
+        .children(f.kids.then(|| subtasks(look).key("kids")))
         .child(title(&f.title, ink, lit, live))
         .child(trail(look, &f, lit, live))
         .child(buttons(look, &f, lit, live));

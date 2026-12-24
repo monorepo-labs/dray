@@ -26,7 +26,9 @@ use crate::hover::Hover;
 use crate::keys::Bound;
 use crate::listener::{Heard, Listener};
 use crate::reach::Reach;
-use crate::{Action, Cover, OpenRuns, Page, PanelTab, Panes, Part, Place, Prefs, Press, TabFacts, View};
+use crate::{
+    Action, Cover, FailedCall, OpenRuns, Page, PanelTab, Panes, Part, Place, Prefs, Press, Report, TabFacts, View,
+};
 
 /// Where the reader is.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -274,9 +276,13 @@ impl App {
         // What lies behind a window is only ever seen through on a Mac.
         app.looks = Looks::new(app.look().palette, cfg!(target_os = "macos"));
         app.restore_picks();
-        let (pictures, signals) = (handle.clone(), handle);
+        let (pictures, signals, failures) = (handle.clone(), handle.clone(), handle);
         app.wire =
             Wire::attach(move |signal| signals.update(move |app, tx| app.of(life, |app| app.signal(signal, tx))));
+        app.wire.on_failure(move |cmd, args, server, error| {
+            let (cmd, args, server, error) = (cmd.to_string(), args.clone(), server.to_string(), error.clone());
+            failures.update(move |app, _| app.of(life, |app| app.call_failed(&cmd, &args, &server, &error)));
+        });
         app.cloud = Reach::cloud(&app.wire, app.handle.clone(), Runner::live(), &app.prefs);
         ui_icons::on_picture(move || pictures.update(|_, _| {}));
         app.init_parts();
@@ -645,6 +651,14 @@ impl App {
         let (parts, life) = (self.parts, self.life);
         let here = server.is_none_or(|server| server == LOCAL);
         if here && let Some(work) = parts.iter().find_map(|p| p.answer(cmd, &args, self)) {
+            // The wire tells of its own failures, and never hears of this call.
+            let cmd = cmd.to_string();
+            let land = move |app: &mut App, reply: Reply, tx: &mut Tx| {
+                if let Err(error) = &reply {
+                    app.call_failed(&cmd, &args, LOCAL, error);
+                }
+                land(app, reply, tx);
+            };
             let Some(handle) = self.handle.clone() else {
                 land(self, work(), &mut Tx::default());
                 return cancellable(|_| {}).1;
@@ -682,6 +696,16 @@ impl App {
                 call
             }
         }
+    }
+
+    fn call_failed(&mut self, cmd: &str, args: &Value, server: &str, error: &Value) {
+        let call = FailedCall {
+            cmd,
+            args,
+            remote: server != LOCAL,
+            error,
+        };
+        self.parts.iter().for_each(|p| p.call_failed(&call, self));
     }
 
     /// The connection itself: files, the network, which server a session is on.
@@ -752,14 +776,23 @@ impl App {
         self.parts.iter().any(|p| p.blocks_send(session, self))
     }
 
+    /// Why a part has this composer's sends wait, or `None`.
+    pub fn send_held(&self, session: Option<&str>) -> Option<String> {
+        self.parts.iter().find_map(|p| p.holds_send(session, self))
+    }
+
+    /// Whether the composer on screen is being dictated into.
+    pub fn dictating(&self) -> bool {
+        self.parts.iter().any(|p| p.dictating(self))
+    }
+
     /// The agent the composer's next message goes to: the one picked, else the
     /// session's own, else what a new task starts on.
     pub fn harness(&self, session: Option<&str>) -> Harness {
         let own = |id| self.store.session(id).map(|i| i.harness);
-        let prefs = || serde_json::from_value(self.prefs.get("ade.composerPrefs")?["harness"].clone()).ok();
         match session {
             Some(id) => self.store.picked.get(id).copied().or_else(|| own(id)),
-            None => prefs(),
+            None => Some(self.store.controls.harness),
         }
         .unwrap_or(Harness::ClaudeCode)
     }
@@ -976,6 +1009,15 @@ impl App {
         let parts = self.parts;
         // Not `any`: every part's clock runs, whichever asks for a redraw.
         parts.iter().fold(false, |redraw, p| p.frame(clock, self, tx) | redraw)
+    }
+
+    pub(crate) fn opened(&mut self) {
+        self.parts.iter().for_each(|p| p.opened(self));
+    }
+
+    /// Has `what` counted, from anywhere: with no part to send it, it goes nowhere.
+    pub fn report(&mut self, what: Report) {
+        self.act(Action::Report(what), &mut Tx::default());
     }
 
     /// Tells every part that pull requests were read again.

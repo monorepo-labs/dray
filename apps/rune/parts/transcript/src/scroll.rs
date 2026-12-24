@@ -31,6 +31,8 @@ pub struct Scroll {
     range: [f32; 2],
     /// The pane's width, 0 before its first layout.
     pub width: f32,
+    /// The row drawn for the newest prompt sent from here.
+    sent: String,
 }
 
 impl Scroll {
@@ -132,6 +134,18 @@ pub fn to_end(app: &mut App, id: &str, tx: &mut Tx) {
         tx.scroll_to_bottom_instant(key(id));
     } else {
         tx.scroll_to_bottom(key(id));
+    }
+}
+
+/// A prompt sent from here brings the view to it, wherever the reader had left
+/// it. The real one replacing its row, or a refusal taking it back, does not.
+pub fn sent(app: &mut App, id: &str, row: String, tx: &mut Tx) {
+    let scroll = &mut app.part_mut::<State>().scroll;
+    if scroll.sent != row {
+        scroll.sent = row;
+        scroll.up = false;
+        scroll.spots.remove(id);
+        tx.scroll_to_bottom_instant(key(id));
     }
 }
 

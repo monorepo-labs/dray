@@ -126,7 +126,7 @@ fn failed(app: &mut App, message: &str) -> Option<&'static str> {
 }
 
 fn new_task(app: &mut App, harness: &str) -> Option<&'static str> {
-    app.prefs.set("ade.composerPrefs", json!({ "harness": harness }));
+    app.store.controls.harness = serde_json::from_value(json!(harness)).expect("an agent");
     None
 }
 

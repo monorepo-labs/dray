@@ -89,6 +89,7 @@ fn page(app: &App) -> El {
         .padding(16.0)
         .gap(12.0)
         .fill(app.look().c.background)
+        .scroll(rune::ScrollSpec::default())
 }
 
 fn press(_: &mut App, press: Press, _: &mut Tx) {

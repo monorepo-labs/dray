@@ -2,8 +2,8 @@
 //! (`lib/prewarm.ts`). A plain machine told the time: each call answers what to
 //! ask the server for, and [`Prewarm::due`] when to call [`Prewarm::tick`].
 
-use ui_base::Picks;
 use ui_base::cloud::BoatTarget;
+use ui_base::store::Pick;
 
 /// How long a warm agent outlives the last keystroke, or the end of dictation.
 /// Each costs about 200MB.
@@ -17,7 +17,7 @@ pub const REFRESH_MS: i64 = 30_000;
 /// What the next task would start on.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Warm {
-    pub picks: Picks,
+    pub picks: Pick,
     pub cwd: String,
     /// Set where the task gets a sandbox of its own: that is what warms, and
     /// the agent then warms on it.
@@ -212,7 +212,11 @@ fn release(held: Warm) -> Option<Ask> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ui_base::json;
+    use ui_base::dray_core::{
+        events::ApprovalPolicy,
+        harness::Harness,
+        models::{Effort, ModelId},
+    };
 
     /// A clock, and what was asked for as it ran.
     #[derive(Default)]
@@ -258,13 +262,17 @@ mod tests {
         }
     }
 
+    fn model_id(id: &str) -> ModelId {
+        serde_json::from_value(id.into()).unwrap()
+    }
     fn on(model: &str) -> Warm {
         Warm {
-            picks: Picks {
-                harness: json!("claude_code"),
-                model: model.into(),
-                effort: json!("low"),
-                ..Picks::default()
+            picks: Pick {
+                harness: Harness::ClaudeCode,
+                model: model_id(model),
+                effort: Some(Effort::Low),
+                permission_mode: ApprovalPolicy::Auto,
+                fast: false,
             },
             cwd: "/p".into(),
             machine: None,
@@ -422,7 +430,7 @@ mod tests {
         r.picks(Some(sandbox("large")));
         r.typed();
         let mut sonnet = sandbox("large");
-        sonnet.picks.model = "sonnet".into();
+        sonnet.picks.model = model_id("sonnet");
         r.picks(Some(sonnet));
         assert_eq!(r.log(), ["machine large haiku", "machine large sonnet"]);
         r.picks(Some(sandbox("xlarge")));

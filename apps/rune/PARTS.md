@@ -14,7 +14,7 @@ Every screen and behaviour of the React app (`apps/desktop/src`), cut into jobs 
 | | Jobs | React lines |
 |---|---|---|
 | Wave 1 | 26 | 42,413 |
-| Wave 2 | 38 | 50,022 |
+| Wave 2 | 38 | 49,925 |
 | Wave 3 | 22 | 22,120 |
 | All | 86 | 114,908 in 534 files |
 
@@ -101,6 +101,8 @@ The one door to every server. **Done**: attach, call and reconnect; routing by s
 What others plug in: `machines` gives it the other servers (`Wire::reach`, `Wire::deliver`); a part answers the app commands it owns (`Wire::answer`), and one takes the server's own calls, `dray browser` first (`Wire::host`); `telemetry` hears failed calls (`Wire::on_failure`). `store-chats` and `store-index` fold with `ui_wire::resync` and `ui_wire::keep`; until then the store has a shorter version of its own.
 
 On Windows nothing notices going offline mid-run yet: the watch there is a remote call failing, `network::suspect`, which nothing calls until `machines` does.
+
+For `machines`: another server also needs `counts: true` in its hello, its sends and starts counted here, and the errors it held while nobody listened. Count into a file of Rune's own: `turns-daily-remote.json` is the installed app's, on the same home.
 
 Files: `lib/transport.ts` `lib/network.ts` `lib/resync.ts` `lib/keep.ts`
 
@@ -201,7 +203,7 @@ Files: `components/chat/Markdown.tsx` `components/chat/MarkdownTable.tsx` `compo
 
 `crates/code` · needs `theme` · [cases](port/code.md) · 1,174 lines
 
-Highlighted code and diffs. `diff_view` for a file's diff (`.pane(split)` in the Diff view, `.bare()` in the panel's Changes tab), `code_view` for a ranged read, `file_edits` for a patch, `Fences` and `highlight_fence` for Markdown's code. The caller keeps an `Opened` per diff and hands it each `Press`. Anything memoised round one puts `ui_code::version()` in its version: long code is drawn plain and coloured on a worker. `syntax`, `plain` and `ground` give the code theme's colours to code drawn elsewhere. Left: a diff builds every row, so one column of 6,800 lines takes up to 65 ms a frame, where a virtual list would need the caller's scroll; `syntax`, `plain` and `ground` follow the palette and not a stored code theme (`ade.codeTheme`); `user.profile.component.html` is Angular here and HTML in React, which reads all after the first dot; `file_edits` keeps no `memo` of its own; `colours.txt` is read on first use, not warmed at idle.
+Highlighted code and diffs. `diff_view` for a file's diff (`.pane(split)` in the Diff view, `.bare()` in the panel's Changes tab), `code_view` for a ranged read, `file_edits` for a patch, `Fences` and `highlight_fence` for Markdown's code. The caller keeps an `Opened` per diff and hands it each `Press`. Anything memoised round one puts `ui_code::version()` in its version: long code is drawn plain and coloured on a worker. `syntax`, `plain` and `ground` give the code theme's colours to code drawn elsewhere. A diff builds only the rows near the screen, so put it inside a scroll; `cargo run --release -p ui-code --example frames` times it at 6,800 lines. Left: `code_view` still builds every line of its range; `syntax`, `plain` and `ground` follow the palette and not a stored code theme (`ade.codeTheme`); `user.profile.component.html` is Angular here and HTML in React, which reads all after the first dot; `file_edits` keeps no `memo` of its own; `colours.txt` is read on first use, not warmed at idle.
 
 Files: `components/chat/CodeView.tsx` `components/chat/DiffView.tsx` `components/chat/FileEdits.tsx` `components/DiffWorkerPool.tsx` `hooks/useCodeTheme.ts` `hooks/useHighlighter.ts` `lib/codePlugin.ts` `lib/codeTheme.ts` `lib/diff.ts`
 
@@ -370,6 +372,8 @@ What only the OS does: the native menu, single instance, deep links, dock badge,
 
 It never starts the server or loads it in `launchd`: this app attaches to one. It only stops it, for *Quit and stop sessions*. Left, each waiting on another job: `set_present` to other machines (the wire holds one server), and the server's calls back into the app (`show_session`, `app_selection`), which need the wire to say it is a host.
 
+To settle before Rune ships: a `dray-serve` built by `release-cli.yml` has no analytics key, so what `telemetry` sends through one is lost. The app's own server has it.
+
 Files: `hooks/useDockBadge.ts` `lib/attention.ts` `lib/presence.ts`
 
 ## Wave 2: the screens
@@ -467,13 +471,15 @@ Files: `components/chat/PermissionRequest.tsx` `components/chat/QuestionRequest.
 
 `parts/composer` · needs `editor` `store-chats` · [cases](port/composer.md) · 2,283 lines
 
-The composer: send, stop, drafts, the context ring, the toolbar. At launch it puts back the prompts `cloud` kept through a quit: `app.cloud.take_held()`, joined on with `join_draft` (`App.tsx`'s `takeHeld`).
+The composer: the box, its toolbar, send, stop, drafts, the context ring. **Done**: `./snap composer`. A prompt goes through `app.chats(|s| s.send(Prompt { … }))`, the one way to send. The store hands a failed or taken-back one over in `Action::GiveBack`, and says it went in `Action::PromptSent`; a new task's carry the `prompt.id` that `Action::Sending` named, in place of the old `SendEnded`. What a send needs of another machine first comes as `Action::Errand` (`errands.rs`): one made, one that reaches the repo, one woken, its files.
 
-From `base`: a prompt carries `device` and `sentAt`: `ui_base::platform::DEVICE` and `platform::local_now()`.
+Its neighbours draw into it: `Place::ComposerModel`, `ComposerTools`, `ComposerStance`, `AgentUpdate`, `Attachments`, `ComposerSend`, `ComposerGlow`, `ComposerMenu`, `Handoff`, `Replying`, `TaskStatus`, `AboveComposer`. A part takes a key ahead of the box with `Part::typing_key`, and stops a send with `blocks_send` or, with a reason to show, `holds_send`.
 
-From `new-task`: key its text by `Start::composer_key`, which is the `session` of its `Typed` and `Compose`. A new task's send acts `Sending(id)` with the session it makes, then clears, opens it, and acts `SendEnded(id, made)`; the page puts a failed one's text back. Start the task with what `Start` holds, `app.cloud.take_boat_warm` where it names a sandbox, and draw the draft hint (`Start::nudged`).
+Left:
 
-From `browser`: make a new task's session under `app.part_mut::<NewTaskBrowser>().id()`, unless it is one sent again, so it gets the tabs opened on the New task page. `browser` readies the next id on `Sending`.
+- `pickers`: whether the picked model takes pictures (`Tray::takes_images` is always true).
+- `splits`: a pane's title in the placeholder.
+- `machines`: until the store dials others, making, waking and cloning are only unit-tested; an ACP agent isn't carried onto a machine just made (`carryAgent`).
 
 Files: `components/ChatInput.tsx` `components/composer/SendButton.tsx` `components/composer/ComposerToolbar.tsx` `components/composer/AttachLine.tsx` `components/composer/ContextMeter.tsx` `components/composer/TaskStatus.tsx` `hooks/useDraft.ts` `hooks/useComposerPrefs.ts` `lib/sendLine.ts` `lib/promptSuggestions.ts`
 
@@ -495,7 +501,7 @@ The pull requests page's start box wants its picker through `Place::StartModel`,
 
 From `bots` and `pulls`: each repairs a saved pick its agent no longer lists, in `parts/bots/src/pick.rs` and in `repaired` of `parts/pulls/src/start.rs`. Fold them into one here; the one in `bots` does what React does. New bot wants its picker through `Place::ModelPicker`.
 
-From `new-task`: keep `ui_base::Picks` filled with what the reader picked, never narrowed, and act `Picked` on a change. An opened draft writes its own there. That holds for the stance alone: React narrows `fast` and `effort` to the model as it stores and warms, so do that here. `stance_for` and its tests, half of `lib/permission.ts`, wait in `parts/new-task/src/stance.rs`.
+The picks and their rules are the store's: `store.controls`, `set_model`, `set_harness`, `set_permission_mode`, `set_fast`, `locked`, `models` (`crates/store/src/picks.rs`). This job draws them and acts `Picked` on a change. The composer draws `Place::ComposerModel`, `ComposerStance` and `AgentUpdate`, and shows what `holds_send` says.
 
 Files: `components/composer/ModelSelector.tsx` `components/composer/ModelLibraryDialog.tsx` `components/composer/PermissionSelector.tsx` `components/composer/AgentUpdateLine.tsx` `hooks/useAgentAvailability.ts` `hooks/useAgentUpdates.ts` `hooks/useEnabledAgents.ts` `lib/acpAgents.ts` `lib/agentUpdates.ts` `lib/fastMode.ts` `lib/liveControls.ts` `lib/model.ts` `lib/permission.ts` `lib/starredModels.ts`
 
@@ -513,7 +519,7 @@ Files: `components/composer/BotMentionMenu.tsx` `components/composer/FileMention
 
 `parts/new-task` · needs `composer` `pickers` · [cases](port/new-task.md) · 1,054 lines
 
-The page a task starts on, its project, branch, worktree and machine pickers, prewarming. **Done**: `./snap new-task`. Other parts read `ui_base::Start` and `Picks` and speak to it through `Action`. Machines and sandboxes come from `app.cloud`. Agent picks fall back on the saved ones until `pickers` fills `Picks`. Left: removing the picked project lands on the space's first, where React takes the last selected; warming a worktree asks no server version, which matters with `machines`; any `Typed` with new text warms, where React warms on what the reader typed alone, not a restored draft; a `composer` waiting for a machine can't yet hear that the reader left.
+The page a task starts on, its project, branch, worktree and machine pickers, prewarming. **Done**: `./snap new-task`. Other parts read `ui_base::Start` and speak to it through `Action`. Machines and sandboxes come from `app.cloud`, the agent's picks from the store's `controls`. Left: removing the picked project lands on the space's first, where React takes the last selected; warming a worktree asks no server version, which matters with `machines`; any `Typed` with new text warms, where React warms on what the reader typed alone, not a restored draft.
 
 Files: `components/composer/ProjectSelector.tsx` `components/composer/BranchSelector.tsx` `components/composer/WorktreeBranchSelector.tsx` `components/composer/WorktreeToggle.tsx` `components/composer/MachineSelector.tsx` `lib/prewarm.ts` `lib/worktreeBranches.ts` `lib/scratch.ts`
 
@@ -649,8 +655,6 @@ Files: `components/DocsPanel.tsx` `components/DocEditing.tsx` `hooks/useDocs.ts`
 
 Terminal tabs over the server's PTYs: offsets, gaps, acks, sleep. **Done**, on the emulator `app/src/emulator.rs` hands it with `use_engine`. The tabs live in `store.terminals`; the titlebar reads them there and asks with `Action::Terminal`. Left: links forwarded from another machine, and terminals on one, once the app holds more than one connection.
 
-From `base`: `Part::key_first` gives a focused terminal its Ctrl keys, which the app's shortcuts would otherwise take off a Mac.
-
 Files: `components/TerminalPane.tsx` `lib/terminal.ts`
 
 ### browser
@@ -779,7 +783,7 @@ The microphone button, its beam, dictating into the composer. The engine is Rust
 
 The button and the shortcut are `parts/dictation`. What they do is `crates/dictation`, which the composer reads too: `recorder` is `useRecorder`, and `engine` compiles the desktop's own capture, live decode and model by path. The part answers the app's own transcription commands (`Part::answer`), so `dictation-settings` asks with a plain `app.call`. The beam is `ui_kit::{voice_beam, agent_beam}`; `tabs` and `pages` want the second. Left: transcribing on another server, which waits on `servers`.
 
-For `composer`: draw `Place::ComposerSend` and `Place::ComposerGlow`, take the draft actions (`useDraft.test.ts` holds their rules), call `recorder::draft_written` on every write, and hide Send while `recorder::dictating`. `Action::Dictating` is dictation's to act, so the composer need not. A focused field spends Esc before a part's `key` sees it, so its `on_input_key` must offer it to `recorder::escape` first.
+The composer hides Send while `Part::dictating` says so and offers Esc through `Part::typing_key`; the draft is followed by its `Typed` and `Compose`.
 
 Files: `components/composer/DictateControl.tsx` `components/browser/AgentBeam.tsx` `hooks/useTranscription.ts` `lib/voiceLevel.ts`
 
@@ -815,15 +819,15 @@ Files: `components/BreakOverlay.tsx` `components/breakScenes.tsx` `lib/breaks.ts
 
 ### telemetry
 
-`parts/telemetry` · needs `base` · [cases](port/desktop.md) · 424 lines
+`parts/telemetry` · needs `base` · [cases](port/desktop.md) · 327 lines
 
-Analytics and error reports. The survey pop-up is PostHog's own web widget: ask before writing one.
+Analytics and error reports. **Works**, and draws nothing. Count something with `App::report` (`crates/base/src/report.rs`), never by calling the server: that would go round `DRAY_NO_ANALYTICS`. It covers `trackFeature`, `trackSignInGate` and `trackOnboarding`; the part that owns the moment asks. Failed calls and a day of use are heard here on their own. `trackRenderError` and the script errors are one panic hook, the core's.
 
-From `base`: `Part::focus` is the window coming and going, `Part::crashed` a caught panic. A quit has no hook yet.
+A failed call comes with its arguments whole, and `add_server`'s hold a token. Only `cloud_api`'s method and path are read off them; keep it so.
 
-`Wire::on_failure` hands over a failed call's arguments whole. `add_server`'s hold a token, so drop them before anything is reported.
+Left: where another app refuses a Windows shutdown, this one runs on with its crash marker already gone, so a later crash in that run isn't reported.
 
-Files: `lib/analytics.ts` `lib/surveys.ts` `lib/scriptErrors.ts`
+Files: `lib/analytics.ts` `lib/scriptErrors.ts`
 
 ## Wave 3: on top of the screens
 
@@ -923,7 +927,7 @@ Files: `components/settings/ChangelogSettings.tsx` `components/settings/ImportSe
 
 Settings' Transcription tab: models, where they run, the microphone. **Done**, with `useTranscriptionSettings` from `hooks/useTranscription.ts` in `state.rs`.
 
-The microphone list, `select_transcription_device`, `set_transcription_mute` and `set_transcribe_on` are answered by `dictation` in the app, as Tauri's app does. A second server waits on `machines`.
+The microphone list, `select_transcription_device`, `set_transcription_mute` and `set_transcribe_on` are answered by `dictation` in the app, as Tauri's app does. Every call names its server, so for a second one `machines` has only to answer `list_servers` and say which server an event came from: `state::event` files a download under this machine until then.
 
 Files: `components/settings/TranscriptionSettings.tsx`
 
@@ -995,8 +999,6 @@ Files: `components/trackers/ConnectDialog.tsx` `components/trackers/FirstTracker
 
 Settings' Sandboxes tab: accounts, keys, sign-ins. **Done**: `./snap sandboxes`. `sandbox-bases` draws `Place::SandboxSize` and `Place::SandboxBases` in each account's block, `plugin-market` draws `Place::PluginMarket` at the foot, and both hear or send `Action::SandboxChanged` and `Action::ConnectSandbox`. Two stand-ins to swap out: `stand_in/` for `crates/signin`'s method form and update lines, and `marks.rs` for `icons`' marks.
 
-From `base`: a base fix is a prompt too, so it sends `device` and `sentAt` as the composer does (`ui_base::platform`).
-
 Files: `components/settings/SandboxesSettings.tsx`
 
 ### sandbox-bases
@@ -1057,6 +1059,7 @@ Files: `components/onboarding/BotSteps.tsx` `components/onboarding/FirstTask.tsx
 | `lib/liveChunks.ts` | Splits a live reply so WebKit lays out less of it. Rune draws only what moved. |
 | `lib/utils.ts` | `cn` joins class names. Its `MASKED_INPUT_TYPE` is `TextEdit`'s own password mode. |
 | `components/files/FileTabs.tsx` | Only a demo page imports it. The app's file tabs are drawn by `ViewTabs.tsx` (tabs). |
+| `lib/surveys.ts` | PostHog's web widget, dropped on purpose. |
 | `vite-env.d.ts` | Vite's types. |
 | `test/find.ts` | A React test helper. |
 | `test/renderHook.ts` | A React test helper. |

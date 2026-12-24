@@ -38,7 +38,7 @@ What the React app does here. Paths are under `apps/desktop/src` unless they say
 
 The account card above the tabs is drawn by accounts. `CloudSettings.tsx` is not reachable as a tab; SandboxesSettings imports helpers from it.
 
-**Needs.** theme (swatches, mode, zoom). kit (switch, button, dropdown, alert-dialog, input, kbd, ShortcutKeys, TabButton, useDragReorder). icons (DrayIcons, AppIcon, AgentIcon). shell (AppShell, WindowControls). base (shortcut registry and hotkeys, platform flags). holiday (`useHolidayMode`). desktop (BreakTile, breaks, island, analytics surveys). updates (useUpdater, changelog). faces (BotFace in Labs). markdown (`changelogText`). wire (servers). Every part in the table above.
+**Needs.** theme (swatches, mode, zoom). kit (switch, button, dropdown, alert-dialog, input, kbd, ShortcutKeys, TabButton, useDragReorder). icons (DrayIcons, AppIcon, AgentIcon). shell (AppShell, WindowControls). base (shortcut registry and hotkeys, platform flags). holiday (`useHolidayMode`). desktop (BreakTile, breaks, island, analytics). updates (useUpdater, changelog). faces (BotFace in Labs). markdown (`changelogText`). wire (servers). Every part in the table above.
 
 **Cases to match.**
 - Not a dialog. The app shell is hidden, not destroyed, so transcripts, scroll and drafts stay. Any session navigation closes Settings.

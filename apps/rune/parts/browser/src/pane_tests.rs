@@ -3,6 +3,7 @@
 use rune::{El, Key, KeyEvent, Mods, Runtime, Tx, col};
 use serde_json::json;
 use ui_base::store::place::attach_pick;
+use ui_base::store::{GiveBack, Prompt};
 use ui_base::{
     Action, App, Engine, NEW_TASK_ROW, NewTaskBrowser, Page, Part, Place, Start, TabAct, TerminalPlace, Turn, View,
     fixture, offscreen,
@@ -403,6 +404,21 @@ fn a_settled_task_is_filed_under_its_space_too() {
     });
 }
 
+fn prompt(id: &str) -> Prompt {
+    Prompt {
+        id: Some(id.into()),
+        ..Prompt::default()
+    }
+}
+
+fn back(id: &str) -> GiveBack {
+    GiveBack {
+        prompt: prompt(id),
+        to: None,
+        append: false,
+    }
+}
+
 #[test]
 fn a_task_sent_from_the_page_takes_its_tabs_and_a_failed_send_brings_them_back() {
     let mut window = browser();
@@ -426,13 +442,13 @@ fn a_task_sent_from_the_page_takes_its_tabs_and_a_failed_send_brings_them_back()
     say(&mut window, Action::Sending(id.clone()));
     assert!(own(&window).0 != id && !own(&window).1);
     assert_ne!(count(&window), Some(1));
-    say(&mut window, Action::SendEnded(id.clone(), true));
+    say(&mut window, Action::PromptSent(prompt(&id)));
     assert_ne!(own(&window).0, id, "the task has it now");
     window.update(|app, _| app.answers(&[("session_index_item", json!({ "sessionId": "made" }))]));
-    say(&mut window, Action::SendEnded(id.clone(), false));
+    say(&mut window, Action::GiveBack(back(&id)));
     assert_ne!(own(&window).0, id, "its row was written before it failed");
     window.update(|app, _| app.answers(&[("session_index_item", json!(null))]));
-    say(&mut window, Action::SendEnded(id.clone(), false));
+    say(&mut window, Action::GiveBack(back(&id)));
     assert_eq!(own(&window).0, id);
     assert_eq!(count(&window), Some(1));
 }

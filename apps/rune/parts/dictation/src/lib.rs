@@ -45,6 +45,25 @@ impl Part for Dictation {
         }
     }
 
+    fn dictating(&self, app: &App) -> bool {
+        recorder::dictating(app)
+    }
+
+    /// The composer's box spends Esc before [`Part::key`] could see it.
+    fn typing_key(&self, _: Option<&str>, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        escaped(app, key, tx)
+    }
+
+    /// Heard, never taken: a draft sent or cleared has used its words.
+    fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
+        match action {
+            Action::Typed(typing) => recorder::draft_written(app, &typing.session, &typing.text),
+            Action::Compose { session, text, .. } => recorder::draft_written(app, session, text),
+            _ => {}
+        }
+        false
+    }
+
     /// Dictating into a new task warms its agent, the way typing does.
     fn frame(&self, _: f64, app: &mut App, tx: &mut Tx) -> bool {
         let on = app.on_screen().is_none() && recorder::dictating(app);
@@ -66,10 +85,14 @@ impl Part for Dictation {
             recorder::toggle(app, tx);
             return true;
         }
-        let esc = Chord::parse("escape").is_ok_and(|esc| esc.matches_tx(key, tx));
-        // A menu over the composer spends the key first.
-        esc && app.menu.is_none() && composer_up(app) && recorder::escape(app, tx)
+        escaped(app, key, tx)
     }
+}
+
+fn escaped(app: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
+    let esc = Chord::parse("escape").is_ok_and(|esc| esc.matches_tx(key, tx));
+    // A menu over the composer spends the key first.
+    esc && app.menu.is_none() && composer_up(app) && recorder::escape(app, tx)
 }
 
 /// Esc is the composer's, so it answers only while there is one on screen, or

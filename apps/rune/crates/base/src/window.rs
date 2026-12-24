@@ -97,7 +97,14 @@ pub fn run(parts: &'static [&'static dyn Part]) {
         .on_quit(|app, _| app.quit());
     let prefs = Prefs::load(home().join("rune-ui.json"));
     let mut app = App::live(parts, prefs, host.handle(), 0);
-    let host = app.window_hooks(host);
+    let mut host = app.window_hooks(host);
+    // Rune keeps one of these, and a part may have hooked it already.
+    let mut ready = host.on_ready.take();
+    let opened = host.handle();
+    let host = host.on_ready(move |window| {
+        ready.iter_mut().for_each(|f| f(window));
+        opened.update(|app, _| app.opened());
+    });
     let pointer = host.handle();
     let host = host.on_window_pointer(move |e| {
         if e.kind() == WindowPointerKind::Up {
