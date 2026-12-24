@@ -72,6 +72,18 @@ impl Form {
         self.answers.iter_mut().for_each(|a| a.text.focused = false);
     }
 
+    /// What a visit to another chat keeps: what was picked, and words that are
+    /// an answer. A skip is asked again.
+    pub fn put_away(&mut self) {
+        self.blur();
+        for answer in &mut self.answers {
+            answer.skipped = false;
+            if !answer.typed && !answer.picked.is_empty() {
+                answer.text = TextEdit::default();
+            }
+        }
+    }
+
     pub fn last(&self) -> bool {
         self.at + 1 >= self.answers.len()
     }

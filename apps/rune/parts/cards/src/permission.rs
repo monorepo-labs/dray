@@ -43,6 +43,13 @@ fn cut(words: &str, max: usize) -> String {
     format!("{}…", kept.collect::<String>())
 }
 
+/// Words as HTML runs them, a new line being a space like any other.
+pub fn flowed(words: &str) -> String {
+    let space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}');
+    let words: Vec<_> = words.split(space).filter(|w| !w.is_empty()).collect();
+    words.join(" ")
+}
+
 /// A lone surface over the page, ringed only where another card is up too.
 fn shell(look: &Look, reach: keys::Reach) -> El {
     let c = &look.c;
@@ -131,8 +138,8 @@ pub fn draw(app: &App, ask: &AgentEvent, request: &str) -> Option<El> {
         ui_markdown::reply(look, format!("plan:{request}"), subject.to_string(), false)
     } else {
         // That column is narrow, and with no description this is often the whole command.
-        let subject = if beside { cut(subject, 140) } else { subject.into() };
-        text(subject)
+        let subject = if beside { cut(subject, 140) } else { subject.to_string() };
+        text(flowed(&subject))
             .font(rune::TextStyle {
                 line_height: type_::CHAT.size * 1.375,
                 ..type_::CHAT
@@ -201,7 +208,7 @@ fn answer(look: &Look, option: &PermissionOption, digit: Option<usize>, sent: bo
         _ => look.c.foreground,
     };
     let mut button = Button::new(format!("option:{}", option.id))
-        .label(option.label.clone())
+        .label(flowed(&option.label))
         .size(Size::Sm)
         .variant(variant)
         .disabled(sent)

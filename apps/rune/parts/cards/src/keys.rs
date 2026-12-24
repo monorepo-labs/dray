@@ -5,7 +5,7 @@
 use rune::{El, Key, KeyEvent, PointerButton, PointerEvent, Tx};
 use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P};
 use ui_base::store::request_of;
-use ui_base::{App, Page, View};
+use ui_base::{App, Page, View, kit};
 
 use crate::{State, beside, permission, question};
 
@@ -70,7 +70,9 @@ pub fn claims(app: &App, ask: &AgentEvent, request: &str, card: El) -> El {
         }
     })
     .on_unmount(move |app: &mut App, _: &mut Tx| {
-        app.part_mut::<State>().crew.retain(|r| *r != went);
+        let state = app.part_mut::<State>();
+        state.crew.retain(|r| *r != went);
+        state.preferred.take_if(|r| *r == went);
     })
 }
 
@@ -84,10 +86,10 @@ pub fn press(app: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
     if digit.is_none() && key.key != Key::Enter {
         return false;
     }
-    // A field keeps what it is typed, a form answers its own keys, and a menu
-    // or a page over the chat has them all.
+    // A field keeps what it is typed, a form answers its own keys, and a menu,
+    // a dialog or a page over the chat has them all.
     let elsewhere = app.nav.page != Page::Task || app.nav.settings_open() || app.menu.is_some();
-    if elsewhere || tx.text_focused() || tx.focus_within(question::FORM) {
+    if elsewhere || tx.text_focused() || tx.focus_within(question::FORM) || kit::in_dialog(tx) {
         return false;
     }
     let Some(ask) = owner(app, &waiting(app)).cloned() else {

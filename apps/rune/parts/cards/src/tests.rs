@@ -2,12 +2,16 @@
 
 use std::sync::{Arc, Mutex};
 
-use rune::{Key, KeyEvent, Mods, Runtime, col};
+use rune::{Key, KeyEvent, Mods, Runtime, Tx, col};
 use ui_base::dray_core::events::AgentEvent;
 use ui_base::store::fixture::event_json;
-use ui_base::{App, Page, Part, Place, Value, fixture, json, offscreen};
+use ui_base::{App, Page, Part, Place, Value, fixture, json, kit, offscreen};
 
 use crate::Cards;
+
+/// Whether a dialog is over the chat.
+#[derive(Default)]
+struct Over(bool);
 
 type Sent = Arc<Mutex<Vec<(String, Value)>>>;
 
@@ -70,10 +74,15 @@ impl Desk {
         );
         app.nav.page = Page::Task;
         app.open("asking");
+        app.part_mut::<Over>();
         app.stage((768.0, 760.0), |app| {
             let open = app.nav.session.as_ref();
             let here = |a: &&AgentEvent| a.session_id == "child" || Some(&a.session_id) == open;
             let cards = app.store.asks.iter().filter(here);
+            if app.part::<Over>().is_some_and(|o| o.0) {
+                let shut = |app: &mut App, _: &mut Tx| app.part_mut::<Over>().0 = false;
+                app.float(|layer| kit::Dialog::new("over", "Over").build(app.look(), layer, shut));
+            }
             col()
                 .padding(24.0)
                 .gap(24.0)
@@ -344,4 +353,40 @@ fn a_childs_question_leaves_the_caret_alone() {
     // The keys still reach it, with nothing else up.
     desk.press(digit(2));
     assert_eq!(desk.focused().as_deref(), Some("q:0:choice-1"));
+}
+
+#[test]
+fn a_dialog_over_the_chat_has_the_keys() {
+    let mut desk = Desk::new(&[("asking", permission("own"))]);
+    desk.window.update(|app, _| app.part_mut::<Over>().0 = true);
+    desk.wait();
+    desk.press(digit(2)).press(Key::Enter);
+    assert!(desk.sent().is_empty());
+    // It may be its own close button that Return pressed.
+    desk.window.update(|app, _| app.part_mut::<Over>().0 = false);
+    desk.wait();
+    desk.press(Key::Enter);
+    assert_eq!(desk.picked(), ("own".into(), "once".into()));
+}
+
+#[test]
+fn a_held_number_ticks_once() {
+    let mut desk = Desk::new(&[("asking", questions("q", &[question("Checks?", &["Types", "Tests"], true)]))]);
+    desk.press(digit(1));
+    let held = KeyEvent {
+        key: digit(1),
+        mods: Mods::default(),
+    };
+    desk.window.repeat_key(held);
+    desk.wait();
+    desk.press(Key::Enter);
+    assert_eq!(desk.answers(), json!({ "Checks?": "Types" }));
+}
+
+#[test]
+fn a_skip_is_asked_again_after_a_visit_elsewhere() {
+    let mut desk = Desk::new(&[("asking", two())]);
+    desk.click("skip").open("done").open("asking");
+    desk.press(digit(1)).press(Key::Enter);
+    assert!(desk.sent().is_empty());
 }

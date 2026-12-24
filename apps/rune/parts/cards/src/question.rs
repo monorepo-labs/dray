@@ -9,6 +9,7 @@ use ui_base::store::request_of;
 use ui_base::{App, fade, radius, type_};
 
 use crate::form::{Answer, Form, Spot, Step};
+use crate::permission::flowed;
 use crate::{State, beside, keys, respond};
 
 /// The key of every form, so the window's own keys can tell the caret is in one.
@@ -97,7 +98,12 @@ pub fn hand_in(app: &mut App, ask: &AgentEvent, questions: &[Question], key: &Ke
 fn press(app: &mut App, request: &str, spot: Option<Spot>, key: &KeyEvent, tx: &mut Tx) -> bool {
     let mods = key.mods;
     let enter = key.key == Key::Enter;
+    // Held down, only the arrows that walk a list go on.
+    let held = tx.key_repeat();
     if enter && (mods.cmd || mods.ctrl) && !mods.alt && !mods.shift {
+        if held {
+            return true;
+        }
         on_form(app, request, true, tx, |form, all| Some(form.forward(all)));
         return true;
     }
@@ -107,7 +113,7 @@ fn press(app: &mut App, request: &str, spot: Option<Spot>, key: &KeyEvent, tx: &
     let digit = keys::digit(key);
     // The box keeps what it is typed, and its arrows; Shift with Return is its newline.
     if spot == Some(Spot::Text) {
-        if enter && !mods.shift {
+        if enter && !mods.shift && !held {
             on_form(app, request, true, tx, |form, all| {
                 form.answered_at(Spot::Text).then(|| form.forward(all))
             });
@@ -115,6 +121,9 @@ fn press(app: &mut App, request: &str, spot: Option<Spot>, key: &KeyEvent, tx: &
         return enter && !mods.shift;
     }
     let on = |spot: Option<Spot>| spot.map(Step::Focus);
+    if held && (digit.is_some() || matches!(key.key, Key::Left | Key::Right)) {
+        return true;
+    }
     match key.key {
         Key::Up | Key::Down => {
             let Some(spot) = spot else { return false };
@@ -135,9 +144,11 @@ fn press(app: &mut App, request: &str, spot: Option<Spot>, key: &KeyEvent, tx: &
             let Some(spot @ Spot::Choice(_)) = spot else {
                 return false;
             };
-            on_form(app, request, true, tx, |form, all| {
-                form.answered_at(spot).then(|| form.forward(all))
-            });
+            if !held {
+                on_form(app, request, true, tx, |form, all| {
+                    form.answered_at(spot).then(|| form.forward(all))
+                });
+            }
         }
         _ => {
             let Some(digit) = digit else { return false };
@@ -283,7 +294,7 @@ fn choice(
     let described = option.description.as_ref().filter(|d| !d.is_empty());
     // What sits beside the first line is centred on it.
     let nudge = if described.is_some() { 2.0 } else { 1.8 };
-    let words = |s: &str, font, ink| text(s.to_string()).font(font).color(ink).wrap_anywhere();
+    let words = |s: &str, font, ink| text(flowed(s)).font(font).color(ink).wrap_anywhere();
     let preview = option.preview.as_ref().filter(|p| !p.is_empty()).map(|preview| {
         col()
             .w_full()

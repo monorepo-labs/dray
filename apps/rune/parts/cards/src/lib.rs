@@ -37,7 +37,7 @@ struct State {
     decided: Vec<String>,
     /// Cards on screen beside another session's chat, first to arrive first.
     crew: Vec<String>,
-    /// The card last clicked, which has the keys until it goes.
+    /// The card last clicked, which has the keys until it goes from the screen.
     preferred: Option<String>,
     /// How wide a card's command is, and the room it has.
     widths: HashMap<String, [f32; 2]>,
@@ -56,7 +56,8 @@ impl State {
         for request in std::mem::take(&mut self.decided) {
             self.forms.remove(&request);
         }
-        self.forms.values_mut().for_each(Form::blur);
+        self.preferred = None;
+        self.forms.values_mut().for_each(Form::put_away);
     }
 }
 
