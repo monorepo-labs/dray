@@ -2,12 +2,13 @@
 //! thought, a notice, a failure, and what the agent is doing now (`EventRow.tsx`).
 
 use chrono::{DateTime, Local};
-use rune::{Cursor, El, TextStyle, col, memo, row, text};
+use rune::{Cursor, El, TextStyle, col, row, text};
 use ui_base::dray_core::events::AgentEventPayload as P;
 use ui_base::faces::{Orb, OrbState};
 use ui_base::store::{Chat, time};
 use ui_base::theme::{Theme, fade};
 use ui_base::{Action, App, PanelTab, kit, type_};
+use ui_markdown::{Markdown, Paths};
 use ui_turns::Event;
 
 use crate::State;
@@ -237,12 +238,14 @@ pub fn failed(app: &App, completed: &Event) -> El {
         .selectable(true)
 }
 
-/// A reply. Once committed it never changes, so it is laid out once.
-pub fn reply(app: &App, key: String, said: &str) -> El {
-    let look = app.look();
-    memo(key.as_str(), look.version(), || {
-        ui_markdown::reply(look, key.clone(), said, false)
-    })
+/// What the agent said in `session`, `streaming` while it still arrives. It
+/// keeps its own drawing between frames.
+pub fn reply(app: &App, session: &str, key: String, said: &str, streaming: bool) -> El {
+    Markdown::new(key, said)
+        .paths(Paths::Found)
+        .session(app, session)
+        .streaming(streaming)
+        .render(app)
 }
 
 /// The turning mark beside a lit word.

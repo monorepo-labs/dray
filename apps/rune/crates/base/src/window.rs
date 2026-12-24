@@ -27,9 +27,12 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
 
 /// An app whose text is drawn as the page's is: `-webkit-font-smoothing: antialiased`,
 /// which means something on a Mac alone. Elsewhere Rune already draws as Chromium does.
+/// It hears keys ahead of whatever has focus.
 pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
-    // Recording a digit row listens for modifiers held on their own.
-    let host = hearing(Host::new(spec)).modifier_keys();
+    let host = hearing(Host::new(spec))
+        // Recording a digit row listens for modifiers held on their own.
+        .modifier_keys()
+        .on_key_capture(|app, key, tx| app.key_first(key, tx));
     if cfg!(target_os = "macos") {
         host.font_smoothing(FontSmoothing::Off)
     } else {
@@ -70,7 +73,8 @@ pub fn run(parts: &'static [&'static dyn Part]) {
                 .traffic_lights(9.0, 12.0)
                 .controls(cfg!(target_os = "macos"))
                 .own_frame(true),
-        );
+        )
+        .on_quit(|app, _| app.quit());
     let prefs = Prefs::load(home().join("rune-ui.json"));
     let mut app = App::live(parts, prefs, &host);
     holiday::check(&mut app);
@@ -407,6 +411,41 @@ mod tests {
         fn cover(&self, app: &App) -> Option<Cover> {
             (app.nav.page == Page::Settings).then_some(Cover::Over)
         }
+    }
+
+    static HEARD: std::sync::Mutex<Vec<&str>> = std::sync::Mutex::new(Vec::new());
+
+    struct Hears(&'static str, bool);
+    impl Part for Hears {
+        fn id(&self) -> &'static str {
+            self.0
+        }
+        fn cover(&self, app: &App) -> Option<Cover> {
+            (self.1 && app.nav.page == Page::Settings).then_some(Cover::Over)
+        }
+        fn key_first(&self, _: &rune::KeyEvent, _: &mut App, _: &mut rune::Tx) -> bool {
+            HEARD.lock().unwrap().push(self.0);
+            false
+        }
+    }
+
+    #[test]
+    fn only_a_cover_hears_keys_first() {
+        static PARTS: &[&dyn Part] = &[&Hears("app", false), &Hears("page", true)];
+        let mut rt = offscreen(App::with_parts(PARTS));
+        for page in [Page::NewTask, Page::Settings] {
+            rt.update(move |app, tx| {
+                app.nav.page = page;
+                app.key_first(
+                    &rune::KeyEvent {
+                        key: rune::Key::Escape,
+                        mods: Default::default(),
+                    },
+                    tx,
+                );
+            });
+        }
+        assert_eq!(*HEARD.lock().unwrap(), ["app", "page", "page"]);
     }
 
     #[test]

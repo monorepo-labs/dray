@@ -6,7 +6,7 @@ use dray_core::harness::Harness;
 use dray_core::issues::{Issue, IssueRef, IssueTracker};
 use dray_core::models::{Effort, ModelId};
 use dray_core::org_link::LinkedOrg;
-use rune::{App as Host, El, KeyEvent, Tx};
+use rune::{App as Host, El, KeyEvent, Mods, Tx};
 use serde_json::Value;
 use ui_store::{GiveBack, Prompt, Read, TermTab};
 use ui_turns::{Event, Item, Run, Transcript};
@@ -129,6 +129,10 @@ pub enum Place<'a> {
     Branch(&'a str),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// The web page itself: a session's browser and the tab's id. The engine draws it.
+    WebPage(&'a str, i64),
+    /// A split pane that is one browser tab: its session's browser, and the tab.
+    WebPane(&'a str, i64),
     /// One server's agents and their sign-ins, by its id: the last step of
     /// installing Dray there.
     ServerAgents(&'a str),
@@ -204,6 +208,10 @@ pub enum Place<'a> {
     /// Every part that answers these is drawn, in registry order.
     AboveComposer(Option<&'a str>),
     ComposerTools(Option<&'a str>),
+    /// Left of Send, on Send's side of the composer: the microphone.
+    ComposerSend(Option<&'a str>),
+    /// Laid over the composer's card, under what is in it, on a new task's too.
+    ComposerGlow(Option<&'a str>),
     /// The buttons at the foot of the icon rail, over the space and the gear.
     RailFoot,
     /// The menu open over a composer, `None` while none is. It places itself
@@ -324,6 +332,8 @@ pub enum Action {
     OpenSettings(&'static str),
     /// Something the reader asked for failed, in a sentence.
     Notice(String),
+    /// A split pane's own cross, by its session and the key of the tab it shows.
+    ClosePane(String, String),
     Server(ServerAsk),
     /// Put a card on the notice stack.
     Raise(Notice),
@@ -406,6 +416,20 @@ pub enum Action {
     },
     /// Put the caret back in the composer on screen.
     FocusComposer,
+    /// Add text to the end of a composer's draft, a space between, whether or
+    /// not it is on screen. `None` is the new task's.
+    AppendDraft {
+        composer: Option<String>,
+        text: String,
+    },
+    /// Put `new` where `old` last stands in the draft, or at its end if it is gone.
+    ReplaceInDraft {
+        composer: Option<String>,
+        old: String,
+        new: String,
+    },
+    /// The composer's own error line. `None` clears it.
+    ComposerError(Option<String>),
     /// A task from a bot's chat or its Tasks tab, which opens as a tab in the
     /// bot's row. `alone` (⌘-click) goes to it with a row of its own.
     OpenTask {
@@ -677,6 +701,21 @@ pub trait Part: Sync {
     /// machine raised with [`App::emit`].
     fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {}
 
+    /// A key before anything focused hears it, a text field included. Answer
+    /// true to claim it. For what has to beat typing; everything else is [`Part::key`].
+    fn key_first(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
+
+    /// The modifiers held have changed. None are, once the window loses focus.
+    fn modifiers(&self, held: Mods, app: &mut App) {}
+
+    /// A key nothing else took, every part and the app's own included: what a
+    /// bare Escape falls back to.
+    fn key_last(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        false
+    }
+
     /// Before each frame, with the window's clock in seconds, which a snapshot
     /// steps by hand. For what moves by itself: `tx.wake_after(Duration::ZERO)`
     /// asks for the next frame, a longer wait for a later one. Also where to act on
@@ -702,6 +741,10 @@ pub trait Part: Sync {
     fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
         false
     }
+
+    /// The app is about to end: put back what would outlive it. Blocks the quit.
+    /// Not `on_quit` in [`Part::window`], which would take every other part's away.
+    fn quit(&self, app: &mut App) {}
 
     /// Answer true to take it.
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {

@@ -112,12 +112,15 @@ impl Part for Desktop {
         "desktop"
     }
 
+    fn quit(&self, app: &mut App) {
+        place::save(app);
+    }
+
     fn window(&self, host: Host<App>, app: &mut App) -> Host<App> {
         let window = app.part_mut::<State>().window.clone();
         let host = host
             .on_ready(move |handle| drop(window.set(handle.clone())))
             .on_quit_request_with_reason(|app, reason: QuitReason, tx| quit::asked(app, reason, tx))
-            .on_quit(|app, _| place::save(app))
             .on_open_url(|app, _, _| linked(app));
         let host = if cfg!(target_os = "macos") { menus(host) } else { host };
         #[cfg(target_os = "linux")]

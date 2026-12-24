@@ -5,16 +5,15 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use rune::{El, ScrollPos, ScrollSpec, Tx, col, memo, text};
+use rune::{El, ScrollPos, ScrollSpec, Tx, col, text};
 use ui_base::store::files::{FileState, OpenFile};
 use ui_base::store::place::{qualify, server_of};
 use ui_base::theme::ScrollBar;
 use ui_base::{Action, App, Page, View, shell, type_};
 use ui_docs::{Doc, Mode, files_key};
-use ui_markdown::markdown::Markdown;
+use ui_markdown::{Paths, Whose, markdown_doc};
 use ui_text::file_path::normalize_path;
 use ui_text::markdown::is_markdown_path;
-use ui_text::marks::document_link;
 
 /// The most `read_doc` and `save_doc` take. Past it a file draws as source.
 const MAX_DOC: usize = 1 << 20;
@@ -96,22 +95,18 @@ fn failure(app: &App, file: &OpenFile) -> Option<El> {
 /// The draft rendered, its links read against the folder the file is in.
 fn page(app: &App, files: &str, doc: &Doc) -> Option<El> {
     let ready = doc.ready()?;
-    let look = app.look();
+    let folder = doc.path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let (of, path) = (files.to_string(), doc.path.clone());
+    let whose = Whose {
+        session: Some(files.into()),
+        cwd: Some(if folder.is_empty() { "/" } else { folder }.into()),
+        local: true,
+        open: Some(Rc::new(move |app: &mut App, to: &str, line, tx: &mut Tx| {
+            app.act(opened(&of, &path, to, line), tx);
+        })),
+    };
     let key = format!("doc/page/{files}/{}", doc.path);
-    let version = (look.version(), ready.edit.content_revision());
-    let page = memo(key.clone(), version, || {
-        let (of, path) = (files.to_string(), doc.path.clone());
-        Markdown::new(ready.draft())
-            .key(key.clone())
-            .selectable(true)
-            .on_link_key((files, &*doc.path))
-            .on_link_tx(move |app: &mut App, url, tx| {
-                if let Some(action) = follow(&of, &path, url) {
-                    app.act(action, tx);
-                }
-            })
-            .render(&ui_markdown::style(look))
-    });
+    let page = markdown_doc(app, &key, &ready.draft(), Paths::Written, &whose);
     let sheet = col()
         .key(format!("doc/read/{}", doc.path))
         .w_full()
@@ -119,33 +114,18 @@ fn page(app: &App, files: &str, doc: &Doc) -> Option<El> {
         .min_h(0.0)
         .scroll(ScrollSpec::default())
         .items_center()
-        .child(col().w_full().max_w(shell::COLUMN).px(32.0).py(24.0).child(page));
+        // On the document's own 12 by 8.
+        .child(col().w_full().max_w(shell::COLUMN).px(20.0).py(16.0).child(page));
     Some(sheet)
 }
 
-/// What pressing `url` in the document at `path` asks for. Nothing where it
-/// names a heading.
-pub fn follow(files: &str, path: &str, url: &str) -> Option<Action> {
-    let Some(to) = document_link(url) else {
-        let url = url.trim();
-        let web = url.starts_with("//") || url.split_once(':').is_some_and(|(scheme, _)| is_scheme(scheme));
-        return web.then(|| Action::OpenUrl(url.into()));
-    };
-    let folder = path.rsplit_once('/').map_or("", |(dir, _)| dir);
-    let path = match to.path.starts_with('/') {
-        true => qualify(&normalize_path(&to.path), server_of(path)),
-        false => normalize_path(&format!("{folder}/{}", to.path)),
-    };
-    Some(Action::OpenFile {
+/// A file named in the document at `path`, opened on that document's machine.
+pub fn opened(files: &str, path: &str, to: &str, line: Option<u32>) -> Action {
+    Action::OpenFile {
         session: files.into(),
-        path,
-        line: to.line,
-    })
-}
-
-fn is_scheme(scheme: &str) -> bool {
-    let part = |c: char| c.is_ascii_alphanumeric() || "+.-".contains(c);
-    scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.chars().all(part)
+        path: qualify(&normalize_path(to), server_of(path)),
+        line,
+    }
 }
 
 /// Has a scroller come back where the reader left it, and start at its top as

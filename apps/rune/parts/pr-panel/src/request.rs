@@ -424,15 +424,7 @@ impl Pane<'_> {
 
     /// Somebody else's words: their paths are another checkout's, so none is a link.
     pub(crate) fn markdown(&self, key: String, body: &str) -> El {
-        ui_markdown::markdown::Markdown::new(body)
-            .key(key)
-            .selectable(true)
-            .on_link_tx(|app: &mut App, url, tx| {
-                if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") {
-                    app.act(ui_base::Action::OpenUrl(url.into()), tx);
-                }
-            })
-            .render(&ui_markdown::style(self.look))
+        ui_markdown::Markdown::new(key, body).render(self.app)
     }
 }
 

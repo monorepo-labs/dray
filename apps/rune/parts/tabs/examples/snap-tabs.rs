@@ -7,7 +7,7 @@ use holder::{Holder, Kept};
 use part_tabs::{Pick, PickKind, Rename, Rows};
 use rune::{El, Side, col, el, row};
 use ui_base::kit::{At, shadows};
-use ui_base::{Action, App, Page, Place, View, fixture, snapshot};
+use ui_base::{Action, App, Chromium, Engine, Page, Place, View, fixture, snapshot};
 
 /// The strip as the shell sets it: the sidebar's column to its left and the
 /// sheet under it, so the first tab's join to the sheet shows.
@@ -66,6 +66,7 @@ fn mixed(app: &mut App) {
 }
 
 fn plus(app: &mut App, sub: Option<&str>) {
+    app.part_mut::<Engine>().chromium = Some(Chromium::Absent);
     app.stage((1200.0, 260.0), framed);
     app.open_menu("tabs/plus", At::Key("tabs/plus".into(), Side::Bottom));
     if let Some(open) = &mut app.menu {
@@ -173,6 +174,11 @@ fn main() {
         ("plus-menu", |app| {
             setup(app, "idle");
             plus(app, None);
+        }),
+        ("plus-menu-no-engine", |app| {
+            setup(app, "idle");
+            plus(app, None);
+            app.part_mut::<Engine>().chromium = None;
         }),
         ("plus-menu-machines", |app| {
             mixed(app);

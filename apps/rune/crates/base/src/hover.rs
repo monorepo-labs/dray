@@ -64,6 +64,15 @@ pub fn prefetches(row: El, session: &str, with_mod: bool) -> El {
 }
 
 impl App {
+    /// [`prefetches`] for an element with a hover handler of its own: says that
+    /// the pointer came onto it, or left.
+    pub fn hovers(&mut self, session: &str, inside: bool) {
+        match inside {
+            true => self.hover_in(session, false, false),
+            false => self.hover_out(session),
+        }
+    }
+
     fn hover_in(&mut self, session: &str, with_mod: bool, held: bool) {
         self.leave();
         self.hover.over = Some(Over {
