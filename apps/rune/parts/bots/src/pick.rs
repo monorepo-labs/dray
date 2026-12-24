@@ -57,18 +57,28 @@ pub fn usable_pick(
     tx: &mut Tx,
     then: impl FnOnce(&mut App, ModelPick, &mut Tx) + Send + 'static,
 ) {
-    let (pick, prefs) = (pick(app), prefs(app).clone());
+    let (mut pick, prefs) = (pick(app), prefs(app).clone());
     let args = json!({ "harness": pick.harness });
     let at = if server == CLOUD { LOCAL } else { server };
+    let at_home = at == LOCAL;
     call(app, at, "list_models", args, tx, move |app, reply, tx| {
         // One that will not say leaves the pick standing.
         let models: Option<Vec<Model>> = reply.ok().and_then(|list| serde_json::from_value(list).ok());
-        then(app, narrow(pick, &prefs, &models.unwrap_or_default()), tx);
+        let models = models.unwrap_or_default();
+        // Another server's fx has a provider of its own, which these say nothing of.
+        if pick.harness == Harness::Fx && at_home {
+            let saved = |key| app.prefs.get(key).unwrap_or(&Value::Null);
+            let (lists, picks) = (saved("ade.fxModels"), saved("ade.fxModelPick"));
+            pick.model = model_id(fx_model(&models, pick.model.as_str(), lists, picks));
+        } else {
+            pick.model = model_id(&usable_model(&models, pick.model.as_str(), pick.harness));
+        }
+        then(app, narrow(pick, &prefs, &models), tx);
     });
 }
 
+/// The effort and fast mode `pick`'s model can run at.
 fn narrow(mut pick: ModelPick, prefs: &Value, models: &[Model]) -> ModelPick {
-    pick.model = model_id(&usable_model(models, pick.model.as_str(), pick.harness));
     let model = models.iter().find(|m| m.id == pick.model);
     let remembered = effort_of(prefs, pick.model.as_str());
     pick.effort = match model {
@@ -89,14 +99,27 @@ fn narrow(mut pick: ModelPick, prefs: &Value, models: &[Model]) -> ModelPick {
 fn usable_model(models: &[Model], picked: &str, harness: Harness) -> String {
     let has = |id: &str| models.iter().any(|m| m.id.as_str() == id);
     let fallback = default_model(harness);
-    // fx lists one provider at a time, so a pick missing there says little.
-    if models.is_empty() || has(picked) || harness == Harness::Fx {
+    if models.is_empty() || has(picked) {
         picked.into()
     } else if fallback.is_empty() || has(fallback) {
         fallback.into()
     } else {
         models[0].id.as_str().into()
     }
+}
+
+/// `landedFxModel`: fx lists one provider at a time, so a pick missing from the
+/// list stands where another provider's saved list has it. Else it is the model
+/// this provider was last left on, or none, for fx to choose.
+fn fx_model<'a>(models: &[Model], picked: &'a str, lists: &Value, picks: &'a Value) -> &'a str {
+    let has = |id: &str| models.iter().any(|m| m.id.as_str() == id);
+    let lists = lists.as_object().into_iter().flat_map(|lists| lists.values());
+    let mut known = lists.filter_map(Value::as_array).flatten();
+    if models.is_empty() || has(picked) || (!picked.is_empty() && known.any(|m| m["id"] == picked)) {
+        return picked;
+    }
+    let last = picks[models[0].provider.as_str()].as_str();
+    last.filter(|id| has(id)).unwrap_or_default()
 }
 
 /// The first the model offers of the pick, its own default and the app's, else
@@ -139,6 +162,21 @@ mod tests {
         assert_eq!(usable_model(&claude, "", Harness::Pi), "");
         assert_eq!(usable_model(&[], "", Harness::Pi), "");
         assert_eq!(usable_model(&claude, "gpt55", Harness::Pi), "");
+    }
+
+    #[test]
+    fn fx_goes_back_to_the_model_its_provider_was_left_on() {
+        let mut codex = models(&["sol", "luna"]);
+        codex.iter_mut().for_each(|m| m.provider = "codex".into());
+        let lists = json!({ "gateway": [{ "id": "anthropic/fable" }], "codex": [{ "id": "sol" }] });
+        let picks = json!({ "codex": "luna" });
+        assert_eq!(fx_model(&codex, "sol", &lists, &picks), "sol");
+        assert_eq!(fx_model(&codex, "anthropic/fable", &lists, &picks), "anthropic/fable");
+        assert_eq!(fx_model(&codex, "gone", &lists, &picks), "luna");
+        assert_eq!(fx_model(&codex, "", &lists, &picks), "luna");
+        assert_eq!(fx_model(&codex, "gone", &Value::Null, &Value::Null), "");
+        assert_eq!(fx_model(&codex, "gone", &lists, &json!({ "codex": "gone too" })), "");
+        assert_eq!(fx_model(&[], "gone", &lists, &picks), "gone");
     }
 
     #[test]

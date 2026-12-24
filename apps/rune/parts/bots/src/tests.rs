@@ -526,8 +526,8 @@ fn opening_on_the_name_keeps_it_and_a_tab_into_it_selects_it() {
             .as_ref()
             .unwrap()
             .name
-            .text()
-            .to_string()
+            .text
+            .clone()
     };
     let (mut rt, key) = window(app);
     let was = name(&rt);
