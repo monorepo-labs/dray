@@ -1,0 +1,389 @@
+{
+ "agents": [
+  {
+   "harness": "claude_code",
+   "label": "Claude Code",
+   "installed": true,
+   "accounts": [
+    {
+     "provider": null,
+     "label": "Claude",
+     "state": "logged_in",
+     "detail": "ada@example.com · max",
+     "authType": "Claude subscription",
+     "canSignOut": true,
+     "canChangeMethod": true,
+     "signsInElsewhere": false
+    }
+   ],
+   "providers": [],
+   "providerFreeform": false,
+   "loginHint": null,
+   "error": null
+  },
+  {
+   "harness": "codex",
+   "label": "Codex",
+   "installed": true,
+   "accounts": [
+    {
+     "provider": null,
+     "label": "OpenAI",
+     "state": "logged_in",
+     "detail": "ada@example.com",
+     "authType": "ChatGPT subscription",
+     "canSignOut": true,
+     "canChangeMethod": true,
+     "signsInElsewhere": false
+    }
+   ],
+   "providers": [],
+   "providerFreeform": false,
+   "loginHint": null,
+   "error": null
+  },
+  {
+   "harness": "pi",
+   "label": "pi",
+   "installed": true,
+   "accounts": [
+    {
+     "provider": "openrouter",
+     "label": "OpenRouter",
+     "state": "logged_in",
+     "detail": null,
+     "authType": "API key",
+     "canSignOut": true,
+     "canChangeMethod": true,
+     "signsInElsewhere": false
+    },
+    {
+     "provider": "anthropic",
+     "label": "Anthropic",
+     "state": "logged_out",
+     "detail": "Token expired",
+     "authType": null,
+     "canSignOut": false,
+     "canChangeMethod": true,
+     "signsInElsewhere": false
+    },
+    {
+     "provider": "acme-gateway",
+     "label": "Acme gateway",
+     "state": "logged_in",
+     "detail": null,
+     "authType": "OAuth",
+     "canSignOut": false,
+     "canChangeMethod": false,
+     "signsInElsewhere": true
+    }
+   ],
+   "providers": [
+    {
+     "id": "anthropic",
+     "label": "Anthropic"
+    },
+    {
+     "id": "openai",
+     "label": "OpenAI"
+    },
+    {
+     "id": "openrouter",
+     "label": "OpenRouter"
+    },
+    {
+     "id": "google",
+     "label": "Google"
+    }
+   ],
+   "providerFreeform": true,
+   "loginHint": null,
+   "error": null
+  },
+  {
+   "harness": "omp",
+   "label": "omp",
+   "installed": true,
+   "accounts": [],
+   "providers": [],
+   "providerFreeform": true,
+   "loginHint": null,
+   "error": null
+  },
+  {
+   "harness": "fx",
+   "label": "fx",
+   "installed": true,
+   "accounts": [
+    {
+     "provider": "codex",
+     "label": "Codex",
+     "state": "logged_in",
+     "detail": null,
+     "authType": null,
+     "canSignOut": true,
+     "canChangeMethod": false,
+     "signsInElsewhere": false
+    },
+    {
+     "provider": "grok",
+     "label": "Grok",
+     "state": "unknown",
+     "detail": "Couldn't ask fx: timed out",
+     "authType": null,
+     "canSignOut": false,
+     "canChangeMethod": false,
+     "signsInElsewhere": false
+    },
+    {
+     "provider": "vercel-ai-gateway",
+     "label": "Vercel AI Gateway",
+     "state": "logged_out",
+     "detail": null,
+     "authType": null,
+     "canSignOut": false,
+     "canChangeMethod": false,
+     "signsInElsewhere": false
+    }
+   ],
+   "providers": [],
+   "providerFreeform": false,
+   "loginHint": null,
+   "error": null
+  },
+  {
+   "harness": "grok",
+   "label": "Grok Build",
+   "installed": false,
+   "accounts": [],
+   "providers": [],
+   "providerFreeform": false,
+   "loginHint": null,
+   "error": null
+  },
+  {
+   "harness": "opencode",
+   "label": "OpenCode",
+   "installed": true,
+   "accounts": [
+    {
+     "provider": "anthropic",
+     "label": "Anthropic",
+     "state": "logged_in",
+     "detail": null,
+     "authType": "API key",
+     "canSignOut": true,
+     "canChangeMethod": true,
+     "signsInElsewhere": false
+    }
+   ],
+   "providers": [
+    {
+     "id": "anthropic",
+     "label": "Anthropic"
+    },
+    {
+     "id": "openai",
+     "label": "OpenAI"
+    }
+   ],
+   "providerFreeform": false,
+   "loginHint": null,
+   "error": "OpenCode could not read one of its sign-ins."
+  },
+  {
+   "harness": "antigravity",
+   "label": "Antigravity",
+   "installed": true,
+   "accounts": [
+    {
+     "provider": null,
+     "label": "Google",
+     "state": "logged_in",
+     "detail": "ada@example.com",
+     "authType": null,
+     "canSignOut": true,
+     "canChangeMethod": false,
+     "signsInElsewhere": false
+    }
+   ],
+   "providers": [],
+   "providerFreeform": false,
+   "loginHint": null,
+   "error": null
+  }
+ ],
+ "availability": [
+  {
+   "harness": "claude_code",
+   "label": "Claude Code",
+   "available": true,
+   "reason": "",
+   "installCommand": null,
+   "docsUrl": null,
+   "acp": null
+  },
+  {
+   "harness": "codex",
+   "label": "Codex",
+   "available": true,
+   "reason": "",
+   "installCommand": null,
+   "docsUrl": null,
+   "acp": null
+  },
+  {
+   "harness": "pi",
+   "label": "pi",
+   "available": true,
+   "reason": "",
+   "installCommand": null,
+   "docsUrl": null,
+   "acp": null
+  },
+  {
+   "harness": "omp",
+   "label": "omp",
+   "available": true,
+   "reason": "",
+   "installCommand": null,
+   "docsUrl": null,
+   "acp": null
+  },
+  {
+   "harness": "fx",
+   "label": "fx",
+   "available": true,
+   "reason": "",
+   "installCommand": null,
+   "docsUrl": null,
+   "acp": null
+  },
+  {
+   "harness": "grok",
+   "label": "Grok Build",
+   "available": false,
+   "reason": "Grok Build isn't installed on this machine.",
+   "installCommand": "curl -fsSL https://x.ai/cli/install.sh | bash",
+   "docsUrl": "https://docs.x.ai",
+   "acp": null
+  },
+  {
+   "harness": "opencode",
+   "label": "OpenCode",
+   "available": true,
+   "reason": "",
+   "installCommand": null,
+   "docsUrl": null,
+   "acp": null
+  },
+  {
+   "harness": "antigravity",
+   "label": "Antigravity",
+   "available": true,
+   "reason": "",
+   "installCommand": null,
+   "docsUrl": null,
+   "acp": null
+  },
+  {
+   "harness": "acp:goose",
+   "label": "Goose",
+   "available": true,
+   "reason": "",
+   "installCommand": null,
+   "docsUrl": null,
+   "acp": {
+    "icon": "data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PSIwIDAgMTYgMTYiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHBhdGggZD0iTTggMWE3IDcgMCAxIDAgMCAxNEE3IDcgMCAwIDAgOCAxWm0wIDNhNCA0IDAgMSAxIDAgOCA0IDQgMCAwIDEgMC04WiIgZmlsbD0iY3VycmVudENvbG9yIi8+PC9zdmc+",
+    "command": null,
+    "version": "1.12.0",
+    "stances": [],
+    "signIn": [],
+    "signedOut": false
+   }
+  },
+  {
+   "harness": "acp:my-agent",
+   "label": "my-agent",
+   "available": false,
+   "reason": "",
+   "installCommand": null,
+   "docsUrl": null,
+   "acp": {
+    "icon": null,
+    "command": "my-agent acp",
+    "version": null,
+    "stances": [],
+    "signIn": [],
+    "signedOut": false
+   }
+  }
+ ],
+ "registry": [
+  {
+   "id": "goose",
+   "label": "Goose",
+   "version": "1.12.0",
+   "icon": "data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PSIwIDAgMTYgMTYiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHBhdGggZD0iTTggMWE3IDcgMCAxIDAgMCAxNEE3IDcgMCAwIDAgOCAxWm0wIDNhNCA0IDAgMSAxIDAgOCA0IDQgMCAwIDEgMC04WiIgZmlsbD0iY3VycmVudENvbG9yIi8+PC9zdmc+"
+  },
+  {
+   "id": "gemini",
+   "label": "Gemini CLI",
+   "version": "0.9.0",
+   "icon": "data:image/svg+xml;base64,PHN2ZyB2aWV3Qm94PSIwIDAgMTYgMTYiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PHBhdGggZD0iTTggMWE3IDcgMCAxIDAgMCAxNEE3IDcgMCAwIDAgOCAxWm0wIDNhNCA0IDAgMSAxIDAgOCA0IDQgMCAwIDEgMC04WiIgZmlsbD0iY3VycmVudENvbG9yIi8+PC9zdmc+"
+  },
+  {
+   "id": "kimi",
+   "label": "Kimi CLI",
+   "version": "0.4.0",
+   "icon": null
+  },
+  {
+   "id": "qwen",
+   "label": "Qwen Code",
+   "version": "0.4.0",
+   "icon": null
+  }
+ ],
+ "options": {
+  "claude": [
+   {
+    "id": "claudeai",
+    "label": "Claude subscription",
+    "needsKey": false,
+    "command": "claude auth login --claudeai",
+    "hint": "Uses your Pro, Max, Team or Enterprise plan."
+   },
+   {
+    "id": "console",
+    "label": "Anthropic Console",
+    "needsKey": false,
+    "command": "claude auth login --console",
+    "hint": "Billed per token to your Console account."
+   },
+   {
+    "id": "api_key",
+    "label": "API key",
+    "needsKey": true,
+    "command": null,
+    "hint": "Billed per token."
+   }
+  ],
+  "pi": [
+   {
+    "id": "oauth",
+    "label": "OAuth",
+    "needsKey": false,
+    "command": "pi auth login anthropic",
+    "hint": "Signs in with the provider in your browser."
+   },
+   {
+    "id": "api_key",
+    "label": "API key",
+    "needsKey": true,
+    "command": null,
+    "hint": "Billed per token by the provider."
+   }
+  ]
+ }
+}

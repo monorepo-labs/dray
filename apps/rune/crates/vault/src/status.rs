@@ -6,7 +6,7 @@ use ui_base::dray_core::vault::{Keeper, VaultState, VaultStatus};
 use ui_base::rune::Tx;
 use ui_base::{App, error_text};
 
-use crate::{State, machines};
+use crate::{State, machines, wait};
 
 /// The fewest characters a new passphrase takes, as the server checks it.
 pub const MIN_PASSPHRASE: usize = 8;
@@ -73,6 +73,7 @@ fn ask(app: &mut App, server: &str, cmd: &str, args: Value, land: impl Land) {
 
 pub(crate) fn set(app: &mut App, server: &str, status: Option<VaultStatus>) {
     app.part_mut::<State>().vaults.insert(server.into(), status);
+    wait::set(app, server, status.and_then(|s| s.retry_after_ms));
 }
 
 pub(crate) fn read(payload: &Value) -> Option<VaultStatus> {
@@ -82,5 +83,6 @@ pub(crate) fn read(payload: &Value) -> Option<VaultStatus> {
         // One a newer server added is some keystore's, like all but a passphrase.
         keeper: serde_json::from_value(field("keeper")).unwrap_or(Keeper::File),
         state: serde_json::from_value(field("state")).unwrap_or(VaultState::Open),
+        retry_after_ms: field("retryAfterMs").as_u64(),
     })
 }

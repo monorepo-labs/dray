@@ -503,21 +503,41 @@ pub async fn remove_bot(bot_id: &str) -> Result<()> {
     .await
 }
 
-/// A moved bot's routines, landing under its new id here. Each takes a new
-/// id and its next run from now, so a slot the move took is not run late; a
-/// run in flight on the old server stays there.
-pub(crate) async fn adopt(bot_id: &str, routines: Vec<Routine>) -> Result<()> {
+/// A moved bot's routines, landing here under ids of their own; any already
+/// here landed before. A run that came due while it moved is due here now, as
+/// the old server ran none; any other is counted from now.
+#[cfg(any(feature = "serve", feature = "desktop"))]
+pub(crate) async fn adopt(routines: Vec<Routine>) -> Result<()> {
     edit(|list| {
         for mut r in routines {
-            r.id = uuid::Uuid::now_v7().to_string();
-            r.bot_id = bot_id.to_string();
-            r.next_run = if r.paused { None } else { r.schedule.next_after(Local::now()).map(rfc3339) };
-            (r.run_session, r.run_is_retry, r.retry_due) = (None, false, false);
+            if list.iter().any(|l| l.id == r.id) {
+                continue;
+            }
+            let now = Local::now();
+            let came_due = r.next_run.as_deref().and_then(|n| DateTime::parse_from_rfc3339(n).ok()).is_some_and(|n| n <= now);
+            if r.paused {
+                r.next_run = None;
+            } else if !came_due {
+                r.next_run = r.schedule.next_after(now).map(rfc3339);
+            }
+            (r.run_session, r.run_is_retry) = (None, false);
             list.push(r);
         }
         Ok(())
     })
     .await
+}
+
+/// Whether a run of any of bot `bot_id`'s routines is going, or about to.
+#[cfg(any(feature = "serve", feature = "desktop"))]
+pub(crate) async fn running(bot_id: &str) -> Result<bool> {
+    let _guard = LOCK.lock().await;
+    let list = load().await?;
+    let (firing, forced) = (FIRING.lock().unwrap(), FORCED.lock().unwrap());
+    Ok(list
+        .iter()
+        .filter(|r| r.bot_id == bot_id)
+        .any(|r| r.run_session.is_some() || firing.contains(&r.id) || forced.contains(&r.id)))
 }
 
 /// Pauses every routine of a bot that moved and stayed behind for its tasks:
@@ -599,7 +619,6 @@ async fn tick(sink: &Sink) -> Result<()> {
     // rather than cutting them off between the next run being written and the
     // run existing.
     let _counted = crate::session::Sending::enter().await;
-    let forced = std::mem::take(&mut *FORCED.lock().unwrap());
     // Makes Dray Bot on a first run; the list itself is read again below.
     bots::list_bots().await?;
     let now = Local::now();
@@ -616,10 +635,20 @@ async fn tick(sink: &Sink) -> Result<()> {
         // its routines dropped here as a deleted bot's.
         let bots = bots::read_list().await?;
         let mut list = load().await?;
+        // Under the lock, so a run asked for is always either here or firing.
+        let forced = std::mem::take(&mut *FORCED.lock().unwrap());
         let before = list.len();
         list.retain(|r| bots.iter().any(|b| b.id == r.bot_id));
         changed |= list.len() != before;
         for r in list.iter_mut() {
+            // Its next run is the new server's once it lands there, and still
+            // due here if it doesn't.
+            if bots::moving::is_moving(&r.bot_id) {
+                if forced.contains(&r.id) {
+                    FORCED.lock().unwrap().insert(r.id.clone());
+                }
+                continue;
+            }
             let moved = r.schedule.at.as_deref().zip(r.next_run.as_deref()).and_then(|(at, slot)| re_aimed(at, slot));
             if let Some(slot) = moved {
                 r.next_run = Some(rfc3339(slot));
