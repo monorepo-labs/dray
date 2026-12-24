@@ -10,7 +10,7 @@ use dray_core::harness::Harness;
 use dray_core::store::SessionStatus;
 use rune::{App as Host, AppHandle, El, KeyEvent, Tx, el};
 use serde_json::{Value, json};
-use ui_cloud::{Cloud, Runner};
+use ui_cloud::{Cloud, Runner, Unsent};
 use ui_kit::{At, Copied, Layer, Tip, Tips, cancels_window};
 use ui_store::{Link, Looking, Read, Store, time};
 use ui_theme::{Palette, shell};
@@ -730,6 +730,20 @@ impl App {
             }
         }
         self.tell(tx);
+    }
+
+    /// What was half written to `session`, taken out of its composer.
+    pub fn take_unsent(&mut self, session: &str, tx: &mut Tx) -> Unsent {
+        let taken = self.parts.iter().find_map(|p| p.take_unsent(session, self, tx));
+        taken.unwrap_or_default()
+    }
+
+    /// Puts that in another chat's composer.
+    pub fn put_unsent(&mut self, session: &str, unsent: Unsent, tx: &mut Tx) {
+        let parts = self.parts;
+        if !parts.iter().any(|p| p.put_unsent(session, &unsent, self, tx)) {
+            log::warn!("nothing took what was half written to a moved bot");
+        }
     }
 
     /// The session the reader has in front of them, whatever window is in front.

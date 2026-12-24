@@ -6,9 +6,8 @@ use crate::{Cloud, Error, LOCAL, Server};
 /// welcome says its release, so the app can ask for an update before the reader
 /// meets `unknown command`.
 pub mod since {
-    /// Agent sign-ins run on the server, and moving a bot between servers.
+    /// Agent sign-ins run on the server.
     pub const SIGN_IN: &str = "0.23.0";
-    pub const MOVE_BOT: &str = "0.23.0";
     /// Boat keys, sign-ins and bases; and a project's bot tasks on a machine (#1861).
     pub const BOAT: &str = "0.24.0";
     pub const BOT_TASKS: &str = "0.24.0";

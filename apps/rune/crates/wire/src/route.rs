@@ -85,7 +85,7 @@ const QUALIFIED: &[&str] = &[
     "list_bots",
     "create_bot",
     "start_bot",
-    "import_bot",
+    "finish_bot_move",
     "import_scan",
     "import_sessions",
     "import_unpack",
