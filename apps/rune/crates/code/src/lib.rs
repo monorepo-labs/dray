@@ -4,9 +4,15 @@
 //! what each is painted. The diff view, the file view and the picker's other
 //! themes are the `code` part's (PARTS.md), over OpenCode's `opencode-code-view`.
 
-use rune::Color;
+mod lines;
+mod sides;
+
+pub use lines::Lines;
+pub use sides::{Changes, ReadRange, Sides, count_changes, count_unified, edit_sides, read_range};
+
+use rune::{Color, TextStyle};
 use rune_kit_core::syntax::{Syntax, SyntaxTheme};
-use ui_theme::Theme;
+use ui_theme::{Theme, type_};
 
 /// What each kind of token is painted: `@pierre/theme`'s light and dark, by the
 /// TextMate scope each kind stands for. Only the default pair; see the picker.
@@ -40,6 +46,18 @@ pub fn syntax(look: &Theme) -> SyntaxTheme {
         })
 }
 
+/// How `@pierre/diffs` sets a file. React hands a diff its own `text-code`.
+pub(crate) const FONT: TextStyle = TextStyle {
+    size: 13.0,
+    line_height: 20.0,
+    ..type_::CODE
+};
+
+/// What code is drawn on.
+pub fn ground(look: &Theme) -> Color {
+    Color::srgb(if look.dark { 0x0a0a0a } else { 0xffffff })
+}
+
 /// Code no token colours.
 pub fn plain(look: &Theme) -> Color {
     Color::srgb(if look.dark { 0xfafafa } else { 0x0a0a0a })
@@ -49,16 +67,27 @@ pub fn plain(look: &Theme) -> Color {
 /// wraps. Used directly because that crate fixes a line at 24px where Dray's is
 /// 20, and `Pal` carries colours but no sizes.
 pub mod diff {
-    use rune::{Color, TextStyle};
+    use std::cell::Cell;
+
+    use rune::{Color, El, col, memo};
     use rune_kit_core::Kit;
     use rune_kit_core::diff::{DiffLook, FoldRow};
-    use ui_theme::{Theme, type_};
+    use ui_theme::Theme;
 
     pub use rune_kit_core::diff::{DiffMode, DiffState, DiffView, FileDiff};
 
     /// Two texts of one file as a diff, wrapped and in one column as the transcript wants it.
     pub fn state(path: &str, old: &str, new: &str) -> DiffState {
-        let mut state = DiffState::new(vec![FileDiff::from_texts(path, old, new)]);
+        of(&super::Sides {
+            path,
+            old: Some(old.into()),
+            new: new.into(),
+        })
+    }
+
+    /// The same for what an edit compares.
+    pub fn of(sides: &super::Sides) -> DiffState {
+        let mut state = DiffState::new(vec![sides.diff()]);
         state.set_mode(DiffMode::Unified);
         state.set_wrap(true);
         state
@@ -70,11 +99,16 @@ pub mod diff {
         Color::from_oklab(std::array::from_fn(|i| a[i] * share + b[i] * (1.0 - share)))
     }
 
+    /// A line's number.
+    pub(crate) fn number(look: &Theme) -> Color {
+        mix(super::plain(look), 0.65, super::ground(look))
+    }
+
     /// `@pierre/diffs`' own colours for the Pierre theme pair, formula by formula from its style sheet.
     pub fn look(look: &Theme) -> DiffLook {
         let dark = look.dark;
         let pick = |light, dark_| Color::srgb(if dark { dark_ } else { light });
-        let (bg, fg) = (pick(0xffffff, 0x0a0a0a), super::plain(look));
+        let (bg, fg) = (super::ground(look), super::plain(look));
         let ink = pick(0x000000, 0xffffff);
         let (add, del, modified) = (
             pick(0x18a46c, 0x07c480),
@@ -84,7 +118,7 @@ pub mod diff {
         let line = |hue| mix(bg, if dark { 0.80 } else { 0.88 }, hue);
         let gutter = |hue| mix(bg, if dark { 0.85 } else { 0.91 }, hue);
         let word = |hue: Color| hue.alpha(if dark { 0.2 } else { 0.15 });
-        let number = mix(fg, 0.65, bg);
+        let number = number(look);
         DiffLook::neutral(dark)
             .bg(bg)
             .text(fg)
@@ -105,11 +139,7 @@ pub mod diff {
                 mix(bg, if dark { 0.75 } else { 0.85 }, modified),
             )
             .selection(look.c.primary.alpha(0.25))
-            .code_font(TextStyle {
-                size: 13.0,
-                line_height: 20.0,
-                ..type_::CODE
-            })
+            .code_font(ui_theme::type_::CODE)
     }
 
     /// Puts Dray's look on a diff view; the caller adds its key and handlers.
@@ -120,8 +150,60 @@ pub mod diff {
             .header_height(0.0)
     }
 
+    /// `view` drawn as `key`. Rune names a diff's rows by file and line alone, so
+    /// two in one row of a list would otherwise be handed each other's.
+    pub fn drawn<S: 'static>(view: DiffView<S>, key: &str, s: &S, theme: &Theme) -> El {
+        thread_local!(static BUILDS: Cell<u64> = const { Cell::new(0) });
+        // The rows know what they are made from; this only holds the name over them.
+        let never_the_same = BUILDS.replace(BUILDS.get() + 1);
+        memo(key, never_the_same, || col().w_full().child(view.build(s, &kit(theme))))
+    }
+
     /// What `DiffView::build` reads everything else from.
     pub fn kit(theme: &Theme) -> Kit {
         Kit::neutral(theme.dark)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Cx, Env, Runtime, col};
+    use ui_theme::Theme;
+
+    use super::diff::{self, DiffState, DiffView};
+
+    /// The words on screen when the diffs `shown` are.
+    fn words(rt: &mut Runtime<(Vec<DiffState>, Vec<usize>)>, shown: &[usize]) -> String {
+        rt.update(|s, _| s.1 = shown.to_vec());
+        for _ in 0..4 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.text)
+            .collect::<Vec<_>>()
+            .join("|")
+    }
+
+    #[test]
+    fn a_diff_never_draws_the_rows_of_one_that_closed() {
+        let diffs = ["one", "two"].map(|new| diff::state("a.txt", "", new));
+        let view = |s: &(Vec<DiffState>, Vec<usize>), _: &mut Cx<_>| {
+            let theme = Theme::new(ui_theme::Palette::default(), true, false);
+            let one = |i: usize| {
+                let view = DiffView::new(
+                    move |s: &(Vec<DiffState>, Vec<usize>)| &s.0[i],
+                    move |s: &mut (Vec<DiffState>, Vec<usize>)| &mut s.0[i],
+                );
+                let view = diff::dressed(view.key(format!("d{i}")).whole(true), &theme);
+                diff::drawn(view, &format!("diff-{i}"), s, &theme)
+            };
+            col().w_full().children(s.1.iter().map(|i| one(*i)))
+        };
+        let mut rt = Runtime::new((diffs.into(), vec![]), view, (400.0, 400.0), Env::default());
+        assert!(words(&mut rt, &[0, 1]).contains("one"));
+        let left = words(&mut rt, &[1]);
+        assert!(left.contains("two") && !left.contains("one"), "{left}");
     }
 }

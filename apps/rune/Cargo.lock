@@ -2810,6 +2810,8 @@ dependencies = [
  "rune",
  "serde_json",
  "ui-base",
+ "ui-code",
+ "ui-open-with",
 ]
 
 [[package]]
@@ -4895,8 +4897,10 @@ dependencies = [
 name = "ui-code"
 version = "0.1.0"
 dependencies = [
+ "regex",
  "rune",
  "rune-kit-core",
+ "serde_json",
  "ui-theme",
 ]
 
@@ -4934,6 +4938,7 @@ dependencies = [
  "ui-base",
  "ui-icons",
  "ui-theme",
+ "ui-turns",
 ]
 
 [[package]]
