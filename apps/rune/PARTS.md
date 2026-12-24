@@ -539,7 +539,7 @@ Files: `components/SettingsPage.tsx` `components/ThemeSwatches.tsx`
 
 `parts/bots` · needs `faces` `pickers` · [cases](port/bots.md) · 381 lines
 
-Making and editing a bot.
+Making, editing and deleting a bot. **Done.** Three things in it are stand-ins until their own jobs land: `server` holds the remotes and sends every call down the one connection there is (`machines`), `cloud` reads the plan and moves a bot (`cloud`), and the sign-in after a move to Cloud is an empty dialog (`signin`). The agent and model picker is whatever answers `Place::ModelPicker` (`pickers`), and nothing until something does; its pick is read from `ade.composerPrefs`, where React keeps it.
 
 Files: `components/NewBotDialog.tsx`
 
