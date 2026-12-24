@@ -45,7 +45,11 @@ export OPENCODE_BROWSER_ENGINE_SOURCE=file://$HOME/dray-engine/index.json
 export OPENCODE_BROWSER_ENGINE_APP="$HOME/dray-engine/dray-browser-engine/OpenCode Browser Engine.app"
 ```
 
-This has not been tried on a Mac. `OPENCODE_BROWSER_ENGINE_BIN` does the same with a program on any system.
+`OPENCODE_BROWSER_ENGINE_BIN` does the same with a program on any system.
+
+A release build reads neither. Build the app with any source and `OPENCODE_BROWSER_ENGINE_TRUST=sha256:<64 zeros>`, and put the engine's app in `<home>/pages/state/engine/browser-engine/<CFBundleVersion>/`.
+
+First tried on an M1 on 25 December 2026: ten minutes at low priority, 2 GB of disk. On its first start macOS asked to allow notifications twice, for "OpenCode Browser Engine" and for its Alerts helper. A page's go through the app, so neither should be needed: to be stopped before a release.
 
 **After a rebuild, stop the engine still running and delete the installed one**, or the old one runs on: the client goes by the version, and `<Chromium>.<revision>` stays the same. The example keeps its own in `~/.dray-rune/browser`.
 
