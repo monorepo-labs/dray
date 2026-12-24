@@ -1,0 +1,261 @@
+//! Settings › Cloud while Cloud is for bots alone (`CloudBotsSettings.tsx`):
+//! the plan, its hours and more of them, and who the bots' machine is signed
+//! in as. Paid with no bot on Cloud yet, the steps lead instead of the machine.
+
+use rune::{El, Side, col, el, icon, row, text};
+use ui_base::kit::{At, Item, Look, Menu, Variant, spinner};
+use ui_base::{Action, App, icons, type_};
+
+use crate::account::{Account, Hours, Plan, hours_of, refresh, short_date, usd};
+use crate::agents::{CLAUDE, CODEX, GITHUB, MORE, SignIn, more_on};
+use crate::machines::Machine;
+use crate::rows::{button, failure, sized};
+use crate::state::{self, Body, Cloud, Page, Signs};
+use crate::{glyphs, intro, rows, setup, signin};
+use icons::{dray, lucide};
+use ui_settings_rows::{CardRow, IconTile, Section, Words, card};
+
+/// What every machine sold is, said wherever one is named.
+pub const SPECS: &str = "2 vCPU · 4 GB · 20 GB";
+
+pub const HOURS_MENU: &str = "cloud/hours";
+pub const ADD_MENU: &str = "cloud/add-agent";
+
+/// The tab's body, one gap apart as the page lays its sections out.
+pub fn draw(app: &App) -> El {
+    let sections = app
+        .part::<Cloud>()
+        .and_then(|cloud| Some(sections(app, cloud, cloud.page.as_ref()?)))
+        .unwrap_or_default();
+    col()
+        .key("cloud-bots")
+        .w_full()
+        .gap(16.0)
+        .on_mount(|app: &mut App, _| state::opened(app))
+        .on_unmount(|app: &mut App, _| state::closed(app))
+        .children(sections)
+}
+
+fn sections(app: &App, cloud: &Cloud, page: &Page) -> Vec<El> {
+    let look = app.look();
+    if cloud.signed_out() {
+        return vec![signed_out(look)];
+    }
+    let Some(account) = &cloud.account else {
+        return cloud.error.iter().map(|e| failed(look, e)).collect();
+    };
+    let machine = cloud.machine();
+    let mut out = Vec::new();
+    if let Body::Setup(steps) = &page.body {
+        out.push(setup::draw(app, machine, steps));
+    }
+    match &account.plan {
+        None => {
+            out.extend(intro::draw(app, account, page.plan.busy));
+            out.extend(failure(look, page.plan.error.as_ref()));
+        }
+        Some(plan) => {
+            out.push(plan_section(look, account, plan, page.plan.error.as_ref()));
+            out.push(hours_section(app, account, page.hours_error.as_ref()));
+        }
+    }
+    if let (Body::Machine(signs), Some(machine)) = (&page.body, machine) {
+        out.push(machine_section(app, machine, signs));
+    }
+    signin::draw(app, machine, cloud.signs());
+    out
+}
+
+fn signed_out(look: &Look) -> El {
+    let ask = button("cloud/sign-in", "Sign in", Variant::Default)
+        .build(look)
+        .on_press(|app: &mut App, tx: &mut rune::Tx| app.act(Action::SignIn, tx));
+    let row = CardRow::new("Signed out")
+        .icon(IconTile::new(&dray::CLOUD).dim(true).build(look))
+        .dim(true)
+        .child(ask);
+    card(look, [row.build(look)])
+}
+
+fn failed(look: &Look, error: &str) -> El {
+    let retry = button("cloud/retry", "Retry", Variant::Outline)
+        .build(look)
+        .on_press(|app: &mut App| refresh(app, |_, _, _| {}));
+    row()
+        .w_full()
+        .px(4.0)
+        .gap(8.0)
+        .items_center()
+        .child(rows::failed(look, error).grow(1.0).min_w(0.0))
+        .child(retry)
+}
+
+fn plan_section(look: &Look, account: &Account, plan: &Plan, error: Option<&String>) -> El {
+    let c = &look.c;
+    let ends = if plan.ends { "Ends" } else { "Renews" };
+    let manage = button("cloud/manage", "Manage", Variant::Outline)
+        .trailing(icon(&lucide::ARROW_UP_RIGHT, 14.0).color(c.muted_foreground))
+        .build(look)
+        .on_press(|app: &mut App| state::manage(app));
+    let title = format!("{} · {} a month", plan.name, usd(account.price_cents));
+    let row = CardRow::new(title)
+        .icon(IconTile::new(&dray::CLOUD).build(look))
+        .detail(format!("{ends} {}", short_date(&plan.period_end)))
+        .child(manage)
+        .build(look);
+    let rows = [Some(row), account.hours.as_ref().map(|h| usage(look, h))];
+    let card = card(look, rows.into_iter().flatten());
+    Section::new("Plan")
+        .child(card)
+        .children(failure(look, error))
+        .build(look)
+}
+
+/// Hours used of the plan's, and a bar of the same.
+fn usage(look: &Look, hours: &Hours) -> El {
+    let c = &look.c;
+    let used = rune::TextStyle {
+        tracking: -0.02 * 24.0,
+        ..sized(24.0, 32.0, 600.0)
+    };
+    let share = (hours.used / hours.included.max(1.0)).clamp(0.0, 1.0) as f32;
+    let words = row()
+        .gap(4.0)
+        .items_baseline()
+        .child(text(hours_of(hours.used)).font(used).color(c.foreground))
+        .child(
+            text(format!("/ {}", hours_of(hours.included)))
+                .font(type_::UI)
+                .color(c.muted_foreground),
+        );
+    let bar = row()
+        .w_full()
+        .h(6.0)
+        .radius(3.0)
+        .fill(ui_base::fade(c.foreground, 0.1))
+        .child(el().w_frac(share).h(6.0).radius(3.0).fill(c.foreground));
+    col().w_full().padding(12.0).gap(8.0).child(words).child(bar)
+}
+
+/// Hours past the plan's, bought as credit and spent at the machine's rate.
+fn hours_section(app: &App, account: &Account, error: Option<&String>) -> El {
+    let look = app.look();
+    let c = &look.c;
+    let extra = account.hours.as_ref().map_or(0.0, |h| h.extra);
+    let buy = button("cloud/buy-hours", "Buy hours", Variant::Default)
+        .trailing(icon(&glyphs::CHEVRON_DOWN, 14.0).color(c.button_primary_foreground))
+        .disabled(!account.payments)
+        .menu_open(app.menu(HOURS_MENU).is_some())
+        .build(look)
+        .on_press(|app: &mut App| app.open_menu(HOURS_MENU, At::Key("cloud/buy-hours".into(), Side::Bottom)));
+    if let Some(open) = app.menu(HOURS_MENU) {
+        let item = |&dollars: &u64| {
+            let hours = hours_of((dollars * 100) as f64 / account.cents_per_hour);
+            Item::new(hours)
+                .trailing(
+                    text(format!("${dollars}"))
+                        .font(type_::UI)
+                        .color(c.muted_foreground)
+                        .group_color(look.var("--accent-foreground")),
+                )
+                .on_select(move |app: &mut App, _| state::buy_hours(app, dollars))
+                .into()
+        };
+        let entries = account.credit_dollars.iter().map(item).collect();
+        let menu = Menu::new(HOURS_MENU, open.at.clone(), entries).width(176.0).gap(12.0);
+        float(app, menu);
+    }
+    let row = CardRow::new(hours_of(extra))
+        .icon(IconTile::new(&dray::CLOUD).build(look))
+        .child(buy);
+    let card = card(look, [row.build(look)]);
+    Section::new("Extra hours")
+        .child(card)
+        .children(failure(look, error))
+        .build(look)
+}
+
+/// The page's menus: at the interface's size, hung off their button's right end.
+fn float(app: &App, menu: Menu<App>) {
+    app.float(|layer| {
+        menu.ui_text()
+            .align_end()
+            .build(app.look(), layer, |app: &mut App, _| app.menu = None);
+    });
+}
+
+/// The machine the bots share, and each agent's sign-in on it: Claude Code,
+/// Codex and GitHub always, any other agent once signed in there, and Add
+/// agent for the rest.
+fn machine_section(app: &App, machine: &Machine, signs: &Signs) -> El {
+    let look = app.look();
+    let on = |s: &SignIn| signs.who.as_ref().and_then(|w| w.who(s.id)).is_some();
+    let offered = more_on(Some(machine)).into_iter().filter(|a| !on(a)).collect();
+    let rows = [CLAUDE, CODEX, GITHUB].into_iter().chain(MORE.into_iter().filter(on));
+    let named = CardRow::new(machine.name.clone())
+        .icon(IconTile::new(&dray::SERVERS).build(look))
+        .detail(SPECS)
+        .build(look);
+    let reading = machine.connected();
+    let mut section = Section::new("Machine");
+    if let Some(add) = add_agent(app, offered, "Add agent", Variant::Ghost, false) {
+        section = section.action(add);
+    }
+    section
+        .child(card(look, [named]))
+        .child(card(look, rows.map(|s| sign_in_row(look, s, signs, reading))))
+        .build(look)
+}
+
+fn sign_in_row(look: &Look, agent: SignIn, signs: &Signs, reading: bool) -> El {
+    let c = &look.c;
+    let who = signs.who.as_ref().map(|w| w.who(agent.id));
+    let line: Option<Words> = match who {
+        // Asleep with nothing known, nothing is said: no read is coming.
+        None => reading.then(|| spinner(12.0, c.muted_foreground).into()),
+        Some(who) => Some(who.unwrap_or("Not signed in").into()),
+    };
+    let label = match who.flatten() {
+        Some(_) => "Sign in again",
+        None => "Sign in",
+    };
+    let sign_in = button(&format!("cloud/sign-in/{}", agent.id), label, Variant::Outline)
+        .build(look)
+        .on_press(move |app: &mut App| state::sign_in(app, agent));
+    let row = CardRow::new(agent.label)
+        .icon(IconTile::new(agent.mark(16.0, c.foreground)).build(look))
+        .child(sign_in);
+    match line {
+        Some(line) => row.detail(line),
+        None => row,
+    }
+    .build(look)
+}
+
+/// Add agent (`AddAgentMenu.tsx`): a menu of `agents`, each with its own mark,
+/// picked to sign that one in. Nothing where there are none to add.
+pub fn add_agent(app: &App, agents: Vec<SignIn>, label: &str, variant: Variant, disabled: bool) -> Option<El> {
+    if agents.is_empty() {
+        return None;
+    }
+    let look = app.look();
+    let ink = look.var("--popover-foreground");
+    if let Some(open) = app.menu(ADD_MENU) {
+        let item = |agent: SignIn| {
+            Item::new(agent.label)
+                .leading(agent.menu_mark(16.0, ink, look.var("--accent-foreground")))
+                .on_select(move |app: &mut App, _| state::sign_in(app, agent))
+                .into()
+        };
+        let entries = agents.into_iter().map(item).collect();
+        let menu = Menu::new(ADD_MENU, open.at.clone(), entries).width(200.0).gap(8.0);
+        float(app, menu);
+    }
+    let add = button("cloud/add-agent-button", label, variant)
+        .leading(icon(&lucide::PLUS, 14.0).color(look.c.foreground))
+        .disabled(disabled)
+        .menu_open(app.menu(ADD_MENU).is_some())
+        .build(look)
+        .on_press(|app: &mut App| app.open_menu(ADD_MENU, At::Key("cloud/add-agent-button".into(), Side::Bottom)));
+    Some(add)
+}

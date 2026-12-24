@@ -181,6 +181,8 @@ More than one server at once: remote over SSH, token, relay; qualified ids; offl
 
 From `vault`: replace its stand-in, `crates/vault/src/machines.rs`, and hand each remote server's events to `ui_vault::hear`, marking the server connected first.
 
+From `cloud-bots`: replace `parts/cloud-bots/src/machines.rs`. `start_cloud_machine`, `carry_bot`, `resume_boat`, `list_servers` and `server_invoke` are the Tauri app's own commands, so `dray-serve` refuses them until they move. Bring each server's kept bots with the list (`serverCache`), or a machine asleep at launch reads as having none and the page wakes it, and read a remote's bots again on its `bots_changed` and `account_changed`.
+
 Files: `lib/servers.ts` `lib/serverCache.ts` `lib/heldAnswers.ts` `lib/heldFlags.ts` `lib/serverOrgs.ts` `hooks/useServerOrgs.ts` `hooks/useOrgLink.ts`
 
 ### editor
@@ -229,6 +231,8 @@ Files: `components/settings/SettingRow.tsx` `components/settings/SettingsCard.ts
 
 Signing an agent in: the method picker, the terminal dialog, the account list behind it. Five screens open it.
 
+From `cloud-bots`: replace `parts/cloud-bots/src/signin.rs`, a dialog that only says signing in is not ported.
+
 Files: `components/AgentSignIn.tsx` `components/settings/SignInMethod.tsx` `hooks/useAgentAccounts.ts`
 
 ### vault
@@ -246,6 +250,8 @@ Files: `components/chat/VaultUnlock.tsx` `lib/serverSecrets.ts` `lib/serverVault
 Which machine a task runs on: Dray Cloud, Boat and the other providers. Data only.
 
 From `vault`: `seal_from` should wake a stopped sandbox first (`wakeIfAsleep`).
+
+From `cloud-bots`: `lib/cloudBots.ts` is ported in `parts/cloud-bots/src/account.rs`, with tests. Move it here.
 
 Files: `lib/boat.ts` `lib/byoBoat.ts` `lib/cloud.ts` `lib/cloudAccount.ts` `lib/cloudBots.ts` `lib/boatWarm.ts`
 
@@ -750,7 +756,7 @@ Files: `components/settings/CloudSettings.tsx`
 
 `parts/cloud-bots` · needs `settings-rows` `cloud` `signin` · [cases](port/sandboxes.md) · 780 lines
 
-Settings' Dray Cloud tab: bots that live there.
+Settings' Dray Cloud tab: bots that live there. **Done.** Its stand-ins, each a file to swap for the real crate: `account.rs` and `agents.rs` (`cloud`, `pickers`), `machines.rs` (`machines`), `marks.rs` (`icons`), `signin.rs` (`signin`).
 
 Files: `components/settings/CloudBotsIntro.tsx` `components/settings/CloudBotsSettings.tsx` `components/settings/CloudBotsSetup.tsx`
 

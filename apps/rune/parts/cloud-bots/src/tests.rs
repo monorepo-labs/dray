@@ -1,0 +1,483 @@
+//! What the page asks for and when, over a wire that answers from here. React
+//! has no tests of its own for this tab; each case is one of its effects or
+//! promise chains.
+
+use std::sync::{Arc, Mutex};
+
+use rune::{Side, Tx};
+use ui_base::kit::At;
+use ui_base::{App, Reply, Value, json};
+
+use crate::page::{ADD_MENU, HOURS_MENU};
+use crate::state::{self, Body, Cloud, Setup};
+use crate::{CloudBots, account};
+
+/// A server that can fail one command and answers the rest as a paid account
+/// with its machine up. Every call is kept, a remote's under `m1:`.
+struct World {
+    calls: Arc<Mutex<Vec<(String, Value)>>>,
+}
+
+type Over = &'static [(&'static str, fn() -> Reply)];
+
+fn machine(status: &str) -> Value {
+    json!([{ "id": "m1", "name": "Cloud", "on": true, "status": status, "cloudBot": true, "boat": null }])
+}
+
+fn account_json(plan: bool) -> Value {
+    json!({
+        "payments": true, "priceCents": 1200, "includedHours": 100, "centsPerHour": 12, "creditDollars": [10],
+        "org": { "id": "o" }, "machine": null,
+        "plan": plan.then(|| json!({ "name": "Cloud", "status": "active", "periodEnd": "2026-01-09T12:00:00Z", "ends": false })),
+        "hours": null,
+    })
+}
+
+fn bot(id: &str, path: &str) -> Value {
+    json!({ "id": id, "name": "Developer", "path": path, "created": "2025-12-01T09:00:00Z", "avatar": null })
+}
+
+fn chat(id: &str, cwd: &str, created: &str, more: Value) -> Value {
+    let item = json!({ "cwd": cwd, "projectPath": cwd, "created": created });
+    let mut item = ui_base::store::fixture::session_json(id, "Developer", created, item);
+    for (k, v) in more.as_object().into_iter().flatten() {
+        item[k] = v.clone();
+    }
+    item
+}
+
+/// A paid account's usual answers.
+fn usual(name: &str) -> Reply {
+    Ok(match name {
+        "cloud_api" => account_json(true),
+        "list_servers" => machine("connected"),
+        "start_cloud_machine" => json!("m1"),
+        "list_bots" => json!([]),
+        "m1:list_bots" | "m1:list_session_index_items" => json!([]),
+        "m1:agent_accounts" => json!([
+            { "harness": "codex", "accounts": [{ "label": "Codex", "state": "logged_in", "detail": null }] },
+            { "harness": "grok", "accounts": [{ "label": "Grok", "state": "logged_in", "detail": "ada@x.ai" }] },
+        ]),
+        "m1:get_integrations" => json!({ "github": { "userName": "ada" } }),
+        "m1:create_bot" => bot("new", "/cloud/new"),
+        "m1:import_bot" => bot("moved", "/cloud/moved"),
+        "m1:list_models" => json!([{ "id": "gpt-6.2-luna" }, { "id": "gpt-6.2-terra" }]),
+        "m1:start_bot" => chat("started", "/cloud/new", "2026-01-01T12:00:00Z", Value::Null),
+        "export_bot" => json!({ "path": "/tmp/packed", "bytes": 1 }),
+        "carry_bot" => json!("/cloud/landed"),
+        "leave_bot" => json!({ "kept": false, "tasks": 0 }),
+        "drop_bot_export" | "m1:drop_bot_export" | "resume_boat" => Value::Null,
+        other => return Err(format!("unexpected `{other}`").into()),
+    })
+}
+
+impl World {
+    fn open(over: Over) -> (App, World) {
+        World::with(over, |_| {})
+    }
+
+    fn with(over: Over, before: impl FnOnce(&mut App)) -> (App, World) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mut app = App::with_parts(&[&CloudBots]);
+        let kept = calls.clone();
+        let cmds = [
+            "cloud_api",
+            "list_servers",
+            "list_bots",
+            "server_invoke",
+            "start_cloud_machine",
+            "resume_boat",
+            "export_bot",
+            "carry_bot",
+            "leave_bot",
+            "drop_bot_export",
+        ];
+        app.answer_with(&cmds, move |cmd, args| {
+            let (name, args) = match cmd {
+                "server_invoke" => (
+                    format!("{}:{}", text(&args["server"]), text(&args["cmd"])),
+                    args["args"].clone(),
+                ),
+                cmd => (cmd.to_string(), args.clone()),
+            };
+            kept.lock().unwrap().push((name.clone(), args));
+            let own = over.iter().find(|(cmd, _)| *cmd == name);
+            own.map_or_else(|| usual(&name), |(_, answer)| answer())
+        });
+        before(&mut app);
+        state::opened(&mut app);
+        (app, World { calls })
+    }
+
+    /// The commands asked for since last looked.
+    fn asked(&self) -> Vec<String> {
+        let calls = std::mem::take(&mut *self.calls.lock().unwrap());
+        calls.into_iter().map(|(name, _)| name).collect()
+    }
+
+    fn args(&self, name: &str) -> Value {
+        let calls = self.calls.lock().unwrap();
+        let found = calls.iter().find(|(n, _)| n == name);
+        found.unwrap_or_else(|| panic!("`{name}` was not asked")).1.clone()
+    }
+
+    fn count(&self, name: &str) -> usize {
+        self.calls.lock().unwrap().iter().filter(|(n, _)| n == name).count()
+    }
+}
+
+fn text(v: &Value) -> &str {
+    v.as_str().unwrap_or_default()
+}
+
+fn setup(app: &App) -> &Setup {
+    let page = app.part::<Cloud>().and_then(|c| c.page.as_ref()).expect("a page");
+    match &page.body {
+        Body::Setup(setup) => setup,
+        _ => panic!("the steps are not up"),
+    }
+}
+
+fn on_machine(app: &App) -> bool {
+    let page = app.part::<Cloud>().and_then(|c| c.page.as_ref()).expect("a page");
+    matches!(page.body, Body::Machine(_))
+}
+
+fn down() -> Reply {
+    Ok(machine("disconnected"))
+}
+
+fn refused() -> Reply {
+    Err("refused".into())
+}
+
+fn has_a_bot() -> Reply {
+    Ok(json!([bot("moved", "/cloud/moved")]))
+}
+
+#[test]
+fn a_signed_out_reader_is_asked_to_sign_in_and_nothing_else() {
+    let (mut app, _) = World::open(&[("cloud_api", || Err("signed_out".into()))]);
+    let cloud = app.part_mut::<Cloud>();
+    assert!(cloud.signed_out());
+    assert!(matches!(cloud.page.as_ref().unwrap().body, Body::Unread));
+}
+
+#[test]
+fn a_failed_read_keeps_the_account_last_read() {
+    let (mut app, _) = World::open(&[]);
+    app.answer_with(&["cloud_api"], |_, _| refused());
+    account::refresh(&mut app, |_, bought, _| assert!(!bought));
+    let cloud = app.part_mut::<Cloud>();
+    assert_eq!(cloud.error.as_deref(), Some("refused"));
+    assert!(cloud.account.is_some());
+}
+
+#[test]
+fn a_plan_with_no_bot_shows_the_steps_and_reads_the_machine() {
+    let (app, world) = World::open(&[]);
+    assert_eq!(world.count("start_cloud_machine"), 0);
+    // Codex signed in with no name of its own goes by its label, and leads Grok.
+    assert_eq!(setup(&app).agent().unwrap().id, "codex");
+    let who = setup(&app).signs.who.as_ref().unwrap();
+    assert_eq!(who.who("codex"), Some("Codex"));
+    assert_eq!(who.who("gh"), Some("ada"));
+    assert_eq!(who.who("claude"), None);
+}
+
+#[test]
+fn no_plan_starts_no_machine() {
+    let (app, world) = World::open(&[("cloud_api", || Ok(account_json(false))), ("list_servers", down)]);
+    assert!(on_machine(&app));
+    assert_eq!(world.count("start_cloud_machine"), 0);
+}
+
+#[test]
+fn the_machine_is_made_once_and_a_failure_waits_for_retry() {
+    let (mut app, world) = World::open(&[("list_servers", || Ok(json!([]))), ("start_cloud_machine", refused)]);
+    assert_eq!(world.count("start_cloud_machine"), 1);
+    assert_eq!(setup(&app).start.error.as_deref(), Some("refused"));
+    state::land_machines(&mut app, machine("connecting"));
+    assert_eq!(world.count("start_cloud_machine"), 1);
+    state::start_machine(&mut app);
+    assert_eq!(world.count("start_cloud_machine"), 2);
+}
+
+#[test]
+fn a_machine_that_pauses_later_is_woken_again() {
+    let (mut app, world) = World::open(&[("list_servers", down)]);
+    assert_eq!(world.count("start_cloud_machine"), 1);
+    state::land_machines(&mut app, machine("connected"));
+    state::land_machines(&mut app, machine("disconnected"));
+    assert_eq!(world.count("start_cloud_machine"), 2);
+    // Still down says nothing new.
+    state::land_machines(&mut app, machine("disconnected"));
+    assert_eq!(world.count("start_cloud_machine"), 2);
+}
+
+#[test]
+fn a_bot_on_cloud_shows_the_machine_and_a_sleeping_one_is_left_asleep() {
+    let (mut app, world) = World::open(&[("m1:list_bots", has_a_bot)]);
+    assert!(on_machine(&app));
+    state::land_machines(&mut app, machine("disconnected"));
+    world.asked();
+    state::closed(&mut app);
+    state::opened(&mut app);
+    // `list_servers` answers up here, so the page is put to sleep by hand.
+    state::land_machines(&mut app, machine("disconnected"));
+    let signs = app.part::<Cloud>().unwrap().signs().unwrap();
+    assert_eq!(signs.who.as_ref().unwrap().who("grok"), Some("ada@x.ai"));
+    assert!(!world.asked().contains(&"start_cloud_machine".to_string()));
+}
+
+#[test]
+fn a_read_that_fails_answers_what_was_last_read_in_full() {
+    let (mut app, _) = World::with(&[("m1:get_integrations", refused)], |app| {
+        app.prefs.set(
+            "dray.cloudSignIns",
+            json!({ "m1": { "claude": "ada" }, "m2": { "gh": "bob" } }),
+        );
+    });
+    assert_eq!(setup(&app).signs.who.as_ref().unwrap().who("claude"), Some("ada"));
+    // A read in full takes its server's place and leaves the others.
+    app.answer_with(&["server_invoke"], |_, args| {
+        usual(&format!("m1:{}", text(&args["cmd"])))
+    });
+    state::signed_in(&mut app, true);
+    let kept = app.prefs.get("dray.cloudSignIns").unwrap();
+    assert_eq!(kept["m1"]["codex"], "Codex");
+    assert_eq!(kept["m2"]["gh"], "bob");
+}
+
+#[test]
+fn create_makes_the_bot_and_its_chat_on_the_agent_signed_in() {
+    let (mut app, world) = World::open(&[]);
+    world.asked();
+    state::add_bot(&mut app, &mut Tx::default());
+    assert_eq!(
+        world.args("m1:create_bot"),
+        json!({ "name": "Cloud Bot", "avatar": { "shape": "round", "hue": 250, "colour": "white" } })
+    );
+    // Codex on a ChatGPT login serves no `gpt-6.2-sol` here, so its first is taken.
+    assert_eq!(
+        world.args("m1:start_bot"),
+        json!({
+            "id": "new", "harness": "codex", "model": "gpt-6.2-luna",
+            "effort": null, "fast": false, "permissionMode": "auto",
+        })
+    );
+    assert_eq!(
+        world.asked(),
+        ["m1:create_bot", "m1:list_bots", "m1:list_models", "m1:start_bot"]
+    );
+    assert_eq!(app.nav.session.as_deref(), Some("started"));
+}
+
+#[test]
+fn models_that_wont_list_leave_the_agents_default() {
+    let (mut app, world) = World::open(&[("m1:list_models", refused)]);
+    state::add_bot(&mut app, &mut Tx::default());
+    assert_eq!(world.args("m1:start_bot")["model"], "gpt-6.2-sol");
+}
+
+#[test]
+fn a_failed_create_stays_on_the_steps_and_says_why() {
+    let (mut app, world) = World::open(&[("m1:create_bot", refused)]);
+    state::add_bot(&mut app, &mut Tx::default());
+    let add = &setup(&app).add;
+    assert!(!add.busy);
+    assert_eq!(add.error.as_deref(), Some("refused"));
+    assert_eq!(world.count("m1:start_bot"), 0);
+    assert_eq!(app.nav.session, None);
+}
+
+/// Opens the page with one bot on this machine, picked to move.
+fn moving(over: Over) -> (App, World) {
+    let (mut app, world) = World::with(over, |app| app.store.land_bots(json!([bot("a", "/bots/a")])));
+    state::pick(&mut app, Some("a".into()));
+    assert_eq!(state::add_label(&app), "Move Developer");
+    world.asked();
+    state::add_bot(&mut app, &mut Tx::default());
+    (app, world)
+}
+
+#[test]
+fn move_carries_the_bot_over_and_opens_the_chat_it_had() {
+    let (app, world) = moving(&[("m1:list_session_index_items", || {
+        Ok(json!([
+            chat("newest", "/cloud/moved/", "2026-01-03T00:00:00Z", Value::Null),
+            chat("older", "/cloud/moved", "2026-01-01T00:00:00Z", Value::Null),
+            chat(
+                "settled",
+                "/cloud/moved",
+                "2026-01-04T00:00:00Z",
+                json!({ "archived": true })
+            ),
+            chat("elsewhere", "/cloud/other", "2026-01-05T00:00:00Z", Value::Null),
+        ]))
+    })]);
+    assert_eq!(
+        world.args("carry_bot"),
+        json!({ "from": "local", "to": "m1", "path": "/tmp/packed" })
+    );
+    assert_eq!(world.args("m1:import_bot"), json!({ "path": "/cloud/landed" }));
+    assert_eq!(world.args("leave_bot"), json!({ "id": "a", "export": "/tmp/packed" }));
+    assert_eq!(world.count("m1:start_bot"), 0);
+    assert_eq!(app.nav.session.as_deref(), Some("newest"));
+}
+
+#[test]
+fn a_moved_bot_with_no_chat_starts_one() {
+    let (_, world) = moving(&[]);
+    assert_eq!(world.args("m1:start_bot")["id"], "moved");
+}
+
+#[test]
+fn a_move_that_cant_be_carried_drops_its_export() {
+    let (app, world) = moving(&[("carry_bot", refused)]);
+    assert_eq!(world.args("drop_bot_export"), json!({ "path": "/tmp/packed" }));
+    assert_eq!(world.count("m1:drop_bot_export"), 0);
+    assert_eq!(setup(&app).add.error.as_deref(), Some("refused"));
+}
+
+#[test]
+fn a_move_the_machine_wont_take_drops_both_ends() {
+    let (app, world) = moving(&[("m1:import_bot", || Err("unknown command import_bot".into()))]);
+    assert_eq!(world.args("drop_bot_export"), json!({ "path": "/tmp/packed" }));
+    assert_eq!(world.args("m1:drop_bot_export"), json!({ "path": "/cloud/landed" }));
+    assert_eq!(world.count("leave_bot"), 0);
+    assert_eq!(setup(&app).add.error.as_deref(), Some("Cloud needs an update"));
+}
+
+#[test]
+fn a_move_wakes_the_machine_first() {
+    // Read while up, then gone to sleep before the press.
+    let (mut app, world) = World::with(&[], |app| app.store.land_bots(json!([bot("a", "/bots/a")])));
+    state::pick(&mut app, Some("a".into()));
+    state::land_machines(&mut app, machine("disconnected"));
+    world.asked();
+    state::add_bot(&mut app, &mut Tx::default());
+    assert_eq!(&world.asked()[..2], ["resume_boat", "export_bot"]);
+}
+
+#[test]
+fn closing_the_page_keeps_only_the_account_and_the_skip() {
+    let (mut app, _) = World::open(&[("start_cloud_machine", refused), ("list_servers", down)]);
+    assert!(setup(&app).start.error.is_some());
+    state::closed(&mut app);
+    assert!(app.part::<Cloud>().unwrap().page.is_none());
+    assert!(app.part::<Cloud>().unwrap().account.is_some());
+    // Skipping GitHub is the one thing the steps remember.
+    state::skip_github(&mut app);
+    state::opened(&mut app);
+    assert!(state::github_skipped(&app));
+    assert!(!setup(&app).add.busy);
+}
+
+#[test]
+fn a_list_asked_for_never_overwrites_one_told_since() {
+    let (mut app, _) = World::open(&[]);
+    state::hear_machines(&mut app, machine("disconnected"));
+    state::read_machines(&mut app);
+    assert!(!app.part::<Cloud>().unwrap().machine().unwrap().connected());
+}
+
+#[test]
+fn a_machine_from_before_bots_has_none_and_one_out_of_reach_keeps_its_own() {
+    let (mut app, _) = World::open(&[("m1:list_bots", has_a_bot)]);
+    app.answer_with(&["server_invoke"], |_, _| refused());
+    state::read_bots(&mut app, "m1", |_, _| {});
+    assert!(on_machine(&app));
+    app.answer_with(&["server_invoke"], |_, _| Err("unknown command `list_bots`".into()));
+    state::read_bots(&mut app, "m1", |_, _| {});
+    assert!(!on_machine(&app));
+}
+
+#[test]
+fn a_menu_goes_with_the_page_and_with_its_button() {
+    let (mut app, _) = World::open(&[("m1:list_bots", has_a_bot)]);
+    let open = |app: &mut App, id: &str| app.open_menu(id, At::Key(id.into(), Side::Bottom));
+    open(&mut app, HOURS_MENU);
+    state::closed(&mut app);
+    assert!(app.menu.is_none());
+    state::opened(&mut app);
+    open(&mut app, ADD_MENU);
+    app.part_mut::<Cloud>().bots.clear();
+    state::settle(&mut app, false);
+    assert!(app.menu.is_none());
+    // Another part's is not this page's to close.
+    open(&mut app, "sidebar");
+    state::closed(&mut app);
+    assert!(app.menu.is_some());
+}
+
+#[test]
+fn step_3_starts_over_once_its_agent_signs_out() {
+    let (mut app, _) = World::with(&[("export_bot", refused)], |app| {
+        app.store.land_bots(json!([bot("a", "/bots/a")]))
+    });
+    state::pick(&mut app, Some("a".into()));
+    state::add_bot(&mut app, &mut Tx::default());
+    assert!(setup(&app).add.error.is_some());
+    app.answer_with(&["server_invoke"], |_, _| Ok(json!([])));
+    state::signed_in(&mut app, true);
+    assert!(setup(&app).agent().is_none());
+    assert_eq!(setup(&app).picked, None);
+    assert_eq!(setup(&app).add.error, None);
+}
+
+#[test]
+fn bots_to_move_stand_in_the_readers_order() {
+    let placed = |id: &str, order: Value| {
+        let mut b = bot(id, id);
+        b["order"] = order;
+        b
+    };
+    let list = json!([
+        placed("new", Value::Null),
+        placed("second", json!(1)),
+        placed("newer", Value::Null),
+        placed("first", json!(0)),
+    ]);
+    let (app, _) = World::with(&[], |app| app.store.land_bots(list));
+    let ids: Vec<_> = state::bots_here(&app).iter().map(|b| b.id.as_str()).collect();
+    assert_eq!(ids, ["first", "second", "new", "newer"]);
+}
+
+#[test]
+fn a_checkout_with_no_page_of_its_own_reads_the_plan_at_once() {
+    let (mut app, world) = World::open(&[("cloud_api", || Ok(account_json(false)))]);
+    world.asked();
+    let calls = world.calls.clone();
+    app.answer_with(&["cloud_api"], move |cmd, args| {
+        calls.lock().unwrap().push((cmd.into(), args.clone()));
+        Ok(match text(&args["method"]) {
+            "POST" => json!({ "url": null }),
+            _ => account_json(true),
+        })
+    });
+    state::subscribe(&mut app);
+    let calls = world.calls.lock().unwrap();
+    let paths: Vec<_> = calls.iter().map(|(_, a)| text(&a["path"])).collect();
+    assert_eq!(paths, ["bots/checkout", "bots"]);
+    let page = app.part::<Cloud>().unwrap().page.as_ref().unwrap();
+    assert!(!page.plan.busy);
+    assert!(matches!(page.body, Body::Setup(_)));
+}
+
+#[test]
+fn a_failed_payment_page_says_so_beside_its_own_button() {
+    let (mut app, _) = World::open(&[]);
+    app.answer_with(&["cloud_api"], |_, _| refused());
+    state::buy_hours(&mut app, 10);
+    let errors = |app: &App| {
+        let page = app.part::<Cloud>().unwrap().page.as_ref().unwrap();
+        (page.plan.error.clone(), page.hours_error.clone())
+    };
+    assert_eq!(errors(&app), (None, Some("refused".into())));
+    state::manage(&mut app);
+    assert_eq!(errors(&app).0.as_deref(), Some("refused"));
+    state::subscribe(&mut app);
+    let page = app.part::<Cloud>().unwrap().page.as_ref().unwrap();
+    assert!(!page.plan.busy);
+}
