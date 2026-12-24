@@ -193,7 +193,8 @@ pub fn grip(
 
 /// A menu's trigger that hugs its label, up to 160.
 pub fn pick_trigger(look: &Look, key: String, name: Option<String>, lead: Option<El>, label: &str, open: bool) -> El {
-    let ink = |e: El| e.color(look.c.muted_foreground).group_color(look.c.foreground);
+    let (rest, lit) = (look.c.muted_foreground, look.c.foreground);
+    let ink = |e: El| e.color(if open { lit } else { rest }).group_color(lit);
     let words = ink(text(label.to_string()).font(type_::medium(type_::UI))).truncate();
     let inside = row()
         .gap(4.0)
@@ -209,7 +210,7 @@ pub fn pick_trigger(look: &Look, key: String, name: Option<String>, lead: Option
         .trailing(inside)
         .menu_open(open)
         .build(look)
-        .px(8.0)
+        .px(9.0)
         .max_w(160.0)
 }
 

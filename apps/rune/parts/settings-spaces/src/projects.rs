@@ -1,7 +1,7 @@
 //! Settings › Projects (`ProjectsSettings.tsx`, #1861): where each project's
 //! bot tasks start. The composer and the phone keep their own last pick.
 
-use rune::{El, Icon, Side, TextStyle, Tx, col, icon, row, text};
+use rune::{El, Icon, Side, TextStyle, Tx, col, el, icon, row, text};
 use ui_base::dray_core::projects::Project;
 use ui_base::icons::{dray, lucide};
 use ui_base::kit::{At, Button, Entry, Item, Size, Variant, spinner};
@@ -10,12 +10,6 @@ use ui_base::{App, type_};
 use crate::servers::{self, Stage};
 use crate::space::github_slug;
 use crate::{ops, rows, spaces, state};
-
-/// Tailwind's `text-lg`, drawn in a 32px row of its own.
-const TITLE: TextStyle = TextStyle {
-    line_height: 28.0,
-    ..TextStyle::new(18.0, 500.0)
-};
 
 /// The tab's body, its title with it.
 pub fn tab(app: &App) -> El {
@@ -26,14 +20,7 @@ pub fn tab(app: &App) -> El {
     } else {
         projects.iter().map(|p| project_row(app, p)).collect()
     };
-    let title = text("Projects")
-        .role("heading")
-        .font(TITLE.tracking(-0.18))
-        .color(look.c.foreground);
-    rows::page(
-        "tab/projects",
-        vec![row().h(32.0).items_center().child(title), rows::card(look, rows)],
-    )
+    rows::page("tab/projects", vec![rows::card(look, rows)])
 }
 
 /// Somewhere a project's bot tasks can start.
@@ -47,6 +34,8 @@ struct Choice {
 #[derive(Clone)]
 enum Mark {
     Icon(&'static Icon),
+    /// A shape, and what is cut into it in the card's colour.
+    Cut(&'static Icon, &'static Icon),
     /// A plugin's: its name's first letter on the tile the others use.
     Letter(String),
 }
@@ -68,7 +57,7 @@ fn project_row(app: &App, project: &Project) -> El {
     let trigger = row()
         .gap(4.0)
         .items_center()
-        .child(mark(app, &shown, look.c.foreground))
+        .child(mark(app, &shown, 14.0, look.c.foreground))
         .child(text(label.clone()).font(BUTTON).color(look.c.foreground))
         .child(icon(&lucide::CHEVRON_DOWN, 12.0).color(look.c.foreground));
     let at = id.clone();
@@ -109,7 +98,7 @@ fn choice_row(app: &App, project: &Project, choice: Choice) -> Entry<App> {
     let inside = row()
         .gap(8.0)
         .items_center()
-        .child(mark(app, &choice.mark, look.c.muted_foreground))
+        .child(mark(app, &choice.mark, 16.0, look.c.muted_foreground))
         .child(words.grow(1.0).shrink())
         .children(old.then(|| rows::detail(look, "Needs update")))
         .children(on.then(|| icon(&lucide::CHECK, 14.0).color(ink)));
@@ -151,9 +140,9 @@ fn choices(app: &App, project: &Project) -> Vec<Choice> {
         Choice {
             mark: match id.as_str() {
                 "boat" => Mark::Icon(&dray::BOAT),
-                "instabox" => Mark::Icon(&dray::CUBE),
-                "agent37" => Mark::Icon(&dray::TERMINAL),
-                "e2b" => Mark::Icon(&BRACKETS),
+                "instabox" => Mark::Cut(&dray::CUBE, &CUBE_EDGES),
+                "agent37" => Mark::Cut(&TILE, &PROMPT),
+                "e2b" => Mark::Cut(&TILE, &BRACKETS),
                 _ => Mark::Letter(
                     label
                         .chars()
@@ -169,10 +158,22 @@ fn choices(app: &App, project: &Project) -> Vec<Choice> {
     choices
 }
 
-/// `SandboxIcon.tsx` keeps this one to itself, so the icon script misses it.
+// `SandboxIcon.tsx`'s own, and the two-colour ones apart: an icon here is one colour.
+static TILE: Icon = Icon::svg(
+    "sandbox-tile",
+    r##"<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="5" fill="currentColor"></rect></svg>"##,
+);
 static BRACKETS: Icon = Icon::svg(
-    "dray-brackets",
-    r##"<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="5" fill="currentColor"></rect><path d="M10 8H8.5v8H10M14 8h1.5v8H14" fill="none" stroke="var(--card)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>"##,
+    "sandbox-brackets",
+    r##"<svg viewBox="0 0 24 24"><path d="M10 8H8.5v8H10M14 8h1.5v8H14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>"##,
+);
+static PROMPT: Icon = Icon::svg(
+    "sandbox-prompt",
+    r##"<svg viewBox="0 0 24 24"><path d="m8 9 3 3-3 3M13 15h3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>"##,
+);
+static CUBE_EDGES: Icon = Icon::svg(
+    "sandbox-cube-edges",
+    r##"<svg viewBox="0 0 24 24"><path d="M3.5 7 12 11.3 20.5 7M12 11.3V21.5" fill="none" stroke="currentColor" stroke-width="1.6"></path></svg>"##,
 );
 
 /// A machine's icon by what it runs, or the rack for one that never said.
@@ -187,13 +188,19 @@ fn kind_icon(kind: &str) -> &'static Icon {
     }
 }
 
-/// 14px, as every icon in these menus.
-fn mark(app: &App, mark: &Mark, ink: rune::Color) -> El {
+fn mark(app: &App, mark: &Mark, size: f32, ink: rune::Color) -> El {
     let letter = match mark {
-        Mark::Icon(glyph) => return icon(glyph, 14.0).color(ink),
+        Mark::Icon(glyph) => return icon(glyph, size).color(ink),
+        Mark::Cut(shape, cut) => {
+            let cut = icon(cut, size).color(app.look().c.card);
+            return el()
+                .size(size, size)
+                .child(icon(shape, size).color(ink))
+                .child(cut.absolute(0.0, 0.0));
+        }
         Mark::Letter(letter) => letter,
     };
-    let unit = 14.0 / 24.0;
+    let unit = size / 24.0;
     let style = TextStyle {
         line_height: 18.0 * unit,
         ..TextStyle::new(14.0 * unit, 700.0)
@@ -204,7 +211,7 @@ fn mark(app: &App, mark: &Mark, ink: rune::Color) -> El {
         .radius(5.0 * unit)
         .fill(ink)
         .child(text(letter.clone()).font(style).color(app.look().c.card));
-    row().size(14.0, 14.0).center().child(tile)
+    row().size(size, size).center().child(tile)
 }
 
 /// `ServerUpdateLine`: "<Machine> needs an update", and the button for it.

@@ -655,7 +655,9 @@ Files: `components/BotRuns.tsx` `components/RoutinesSection.tsx` `components/Lib
 
 `parts/settings-spaces` · needs `settings-rows` `store-index` · [cases](port/settings.md) · 937 lines
 
-Shortcuts, Spaces and Projects.
+Shortcuts, Spaces and Projects. **Done.** "Reset all to defaults" answers `Place::SettingsHeader("shortcuts")`, and `OpenSettings("spaces/new")` opens Spaces with the name field up. Stand-ins until their jobs land: `src/rows.rs` and `src/reorder.rs` (`settings-rows`, `kit-lists`), the sandbox marks in `src/projects.rs` (`icons`), and the machine list in `src/servers.rs` (`machines`).
+
+From `settings-spaces`: the digit rows a reader can rebind (`ade.digitChords`) are read by `src/chords.rs` alone. `sidebar-bots`, `tabs` and `splits` need them, so `chords.rs` should move to `crates/base`.
 
 Files: `components/settings/ShortcutsSettings.tsx` `components/settings/SpacesSettings.tsx` `components/settings/ProjectsSettings.tsx`
 

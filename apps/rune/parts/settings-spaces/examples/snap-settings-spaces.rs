@@ -1,12 +1,18 @@
 //! `./snap settings-spaces`
 //!
 //! The tabs in the page's own column, in every state the notes name. Those that
-//! need a hand (a drag, a chord being recorded) are pressed through it by a
-//! script in `fixtures/`.
+//! need a hand (a drag, a chord being recorded, an open menu) are pressed by a
+//! script: `./snap settings-spaces spaces --script <this part>/fixtures/drag.json --at 0.6`.
 
 use part_settings_spaces::SettingsSpaces;
-use rune::{El, col, el, row};
-use ui_base::{App, Part, Place, fixture, json, snapshot};
+use rune::{El, TextStyle, col, el, row, text};
+use ui_base::{App, Part, Place, Value, fixture, json, snapshot};
+
+/// `text-lg/7 font-medium tracking-tight`, as the Settings page writes its titles.
+const TITLE: TextStyle = TextStyle {
+    line_height: 28.0,
+    ..TextStyle::new(18.0, 500.0).tracking(-0.18)
+};
 
 fn main() {
     snapshot::run(&[
@@ -48,6 +54,15 @@ fn main() {
             SettingsSpaces.connected(app);
             show(app, "spaces");
         }),
+        // The three `./scratch` seeds, to lay beside the React app.
+        ("spaces-live", |app| {
+            seeded(app);
+            show(app, "spaces");
+        }),
+        ("projects-live", |app| {
+            seeded(app);
+            show(app, "projects");
+        }),
         ("shortcuts", |app| {
             set_up(app);
             show(app, "shortcuts");
@@ -68,6 +83,14 @@ fn main() {
             set_up(app);
             app.store.projects[1].runs_on = Some("mini".into());
             app.store.projects[2].runs_on = Some("cubicle".into());
+            show(app, "projects");
+        }),
+        // With `update.json`: a machine with nothing newer to take.
+        ("projects-current", |app| {
+            set_up(app);
+            app.answers(&[("list_servers", servers()), ("update_server", json!("current"))]);
+            SettingsSpaces.connected(app);
+            app.store.projects[1].runs_on = Some("mini".into());
             show(app, "projects");
         }),
         ("projects-empty", |app| {
@@ -108,33 +131,54 @@ fn set_up(app: &mut App) {
     SettingsSpaces.connected(app);
 }
 
+fn servers() -> Value {
+    json!([
+        { "id": "mini", "name": "Mac mini", "kind": "mac", "status": "connected", "release": "0.20.0" },
+        { "id": "box", "name": "Studio box", "kind": "linux", "status": "connected", "release": "0.36.0" },
+    ])
+}
+
+fn seeded(app: &mut App) {
+    set_up(app);
+    app.store.projects = ["acme-web", "acme-api", "notes"]
+        .map(|name| ui_base::store::fixture::project(&format!("/home/user/.dray-rune/seed/projects/{name}")))
+        .into();
+}
+
 fn spaces(app: &mut App, then: fn(&mut App)) {
     set_up(app);
     then(app);
     show(app, "spaces");
 }
 
-/// The page's own column: 640 with 32 either side, the tab's action at the end
-/// of a title of its own. Shortcuts is taller than the window: `--size 1200x2360`.
+/// The page's own column: 640 with 32 either side, under the title the page
+/// draws. Shortcuts is taller than the window: `--size 1200x2400`.
 fn show(app: &mut App, tab: &'static str) {
     let view: fn(&App) -> El = match tab {
-        "spaces" => |app| page(app, "spaces"),
-        "shortcuts" => |app| page(app, "shortcuts"),
-        _ => |app| page(app, "projects"),
+        "spaces" => |app| page(app, "spaces", "Spaces"),
+        "shortcuts" => |app| page(app, "shortcuts", "Shortcuts"),
+        _ => |app| page(app, "projects", "Projects"),
     };
-    let height = if tab == "shortcuts" { 2320.0 } else { 700.0 };
+    let height = if tab == "shortcuts" { 2368.0 } else { 700.0 };
     app.stage((640.0, height), view);
 }
 
-fn page(app: &App, tab: &'static str) -> El {
-    let action = app.draw(Place::SettingsAction(tab));
+fn page(app: &App, tab: &'static str, title: &'static str) -> El {
+    let look = app.look();
+    let title = text(title).font(TITLE).color(look.c.foreground);
+    let head = row()
+        .h(32.0)
+        .items_center()
+        .child(title)
+        .child(el().grow(1.0))
+        .children(app.draw(Place::SettingsHeader(tab)));
     col()
         .w(640.0)
         .h_full()
         .px(32.0)
-        .py(16.0)
+        .py(8.0)
         .gap(16.0)
-        .fill(app.look().sheet())
-        .children(action.map(|a| row().h(32.0).items_center().child(el().grow(1.0)).child(a)))
+        .fill(look.sheet())
+        .child(head)
         .children(app.draw(Place::SettingsTab(tab)))
 }

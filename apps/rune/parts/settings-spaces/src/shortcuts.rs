@@ -26,6 +26,13 @@ pub struct Shortcuts {
     peak: Option<Held>,
 }
 
+#[cfg(test)]
+impl Shortcuts {
+    pub fn row(&self) -> Option<&'static str> {
+        self.recording
+    }
+}
+
 fn mine(app: &mut App) -> &mut Shortcuts {
     &mut app.part_mut::<State>().shortcuts
 }
@@ -155,13 +162,12 @@ fn recorder(
     id: &'static str,
     name: String,
     caps: El,
-    hear: impl Fn(&mut App, &KeyEvent, &mut Tx) + Clone + 'static,
+    hear: impl Fn(&mut App, &KeyEvent, &mut Tx) + 'static,
 ) -> El {
     let look = app.look();
     let on = state(app).shortcuts.recording == Some(id);
     let key = format!("shortcut/{id}");
     let focus = key.clone();
-    let up = hear.clone();
     let mut e = rows::bare_button(look, key, name)
         .h(24.0)
         .px(4.0)
@@ -188,12 +194,6 @@ fn recorder(
             .fill(look.c.muted)
             .on_key(move |app: &mut App, key: &KeyEvent, tx: &mut Tx| {
                 hear(app, key, tx);
-                true
-            })
-            .on_key_up(move |app: &mut App, key: &KeyEvent, tx: &mut Tx| {
-                if matches!(key.key, Key::Modifier { .. }) {
-                    up(app, key, tx);
-                }
                 true
             });
     }
@@ -334,6 +334,27 @@ fn refuse_digits(app: &mut App, id: &'static str, why: Option<String>) {
         Some(why) => drop(refused.insert(id, why)),
         None => drop(refused.remove(id)),
     }
+}
+
+/// A modifier going down or up. Rune gives the press to the app alone, never to
+/// the control with focus, so the part hands both on. True where a row took it.
+pub fn modifier(app: &mut App, key: &KeyEvent, tx: &Tx) -> bool {
+    let recording = state(app).shortcuts.recording;
+    let Some(digits) = DIGIT_ROWS.iter().find(|d| recording == Some(d.id)) else {
+        return false;
+    };
+    if !matches!(key.key, Key::Modifier { .. }) {
+        return false;
+    }
+    // The window went away with the key still down: nobody let go of it.
+    if tx.key_inferred() {
+        let s = mine(app);
+        s.peak = None;
+        s.recording = None;
+        return true;
+    }
+    hear_mods(app, digits, key);
+    true
 }
 
 fn hear_mods(app: &mut App, digits: &'static DigitRow, key: &KeyEvent) {

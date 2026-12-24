@@ -9,10 +9,12 @@ mod servers;
 mod shortcuts;
 mod space;
 mod spaces;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashMap;
 
-use rune::{El, Tx};
+use rune::{El, KeyEvent, Tx};
 use ui_base::{Action, App, Page, Part, Place, Value};
 
 pub struct SettingsSpaces;
@@ -45,7 +47,7 @@ impl Part for SettingsSpaces {
             Place::SettingsTab("shortcuts") => shortcuts::tab(app).on_unmount(|app: &mut App, _| {
                 app.part_mut::<State>().shortcuts = Default::default();
             }),
-            Place::SettingsAction("shortcuts") => return shortcuts::action(app),
+            Place::SettingsHeader("shortcuts") => return shortcuts::action(app),
             Place::SettingsTab("spaces") => spaces::tab(app)
                 .on_mount(|app: &mut App, tx| {
                     if state(app).start_naming {
@@ -70,6 +72,10 @@ impl Part for SettingsSpaces {
 
     fn event(&self, name: &str, payload: &Value, app: &mut App, _: &mut Tx) {
         servers::event(name, payload, app);
+    }
+
+    fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        shortcuts::modifier(app, key, tx)
     }
 
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
