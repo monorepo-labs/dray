@@ -16,7 +16,6 @@ rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500
 rune-markdown = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
 # The kit's own highlighter, for the token names it folds into seventeen kinds.
 rune-highlights = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
-rune-markdown = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
 
 # OpenCode's crates (MIT). A part adds the one it wires to its own Cargo.toml,
 # so nobody else's build pays for it.
