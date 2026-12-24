@@ -91,7 +91,8 @@ const ROW: Form = Form {
     font: 12.0,
 };
 
-/// The panel's: named after its method, dimmed but still pressable where the
+/// The panel's, which stays armed while its tab is behind another: whoever
+/// draws it says when its row is gone, with [`forget_merge`]. Named after its method, dimmed but still pressable where the
 /// pull request is not ready, since the verdict beside it is the answer.
 /// `on_merge` hears the confirmed method, for [`crate::act`].
 pub fn merge_button(
@@ -112,7 +113,7 @@ pub fn merge_button(
     };
     if confirming(app, key) {
         let label = format!("Confirm {}", method.label().to_lowercase());
-        return wrapper(key, 6.0, true).children(split.confirm(label, Rc::new(on_merge)));
+        return panel_wrapper(key).children(split.confirm(label, Rc::new(on_merge)));
     }
     let ready = merge_readiness(pr).tone == Tone::Ready;
     let merging = acting.is_some_and(|a| a.is(pr.number, PrAction::Merge(method)));
@@ -124,7 +125,7 @@ pub fn merge_button(
     let pair = split.pair(label, merging, help);
     // About the pull request, not a write in flight, so the two never fade it twice.
     let dimmed = !ready && acting.is_none();
-    wrapper(key, 6.0, true).child(if dimmed { pair.opacity(0.6) } else { pair })
+    panel_wrapper(key).child(if dimmed { pair.opacity(0.6) } else { pair })
 }
 
 /// The row's. A `kept` one finds its merge again by `key` after leaving the
@@ -214,6 +215,21 @@ fn wrapper(key: &str, gap: f32, kept: bool) -> El {
         .gap(gap)
         .on_background_press(|_: &mut App, _: &mut Tx| {})
         .on_unmount(move |app: &mut App, _: &mut Tx| left(app, &name, kept))
+}
+
+fn panel_wrapper(key: &str) -> El {
+    let name = key.to_string();
+    row()
+        .key(key)
+        .items_center()
+        .gap(6.0)
+        .on_background_press(|_: &mut App, _: &mut Tx| {})
+        .on_unmount(move |app: &mut App, _: &mut Tx| drop(app.menu.take_if(|m| m.id == name)))
+}
+
+/// Drops what a [`merge_button`] was armed with and the method picked on it.
+pub fn forget_merge(app: &mut App, key: &str) {
+    left(app, key, true);
 }
 
 fn left(app: &mut App, key: &str, kept: bool) {
