@@ -118,7 +118,11 @@ pub fn apply_command(text: &str, span: &SlashSpan, name: &str) -> (String, usize
     let tail = &text[span.end..];
     let space = if tail.starts_with(char::is_whitespace) { "" } else { " " };
     // Past whatever space is there, which need not be one byte long.
-    let past = tail.chars().next().filter(|_| space.is_empty()).map_or(1, char::len_utf8);
+    let past = tail
+        .chars()
+        .next()
+        .filter(|_| space.is_empty())
+        .map_or(1, char::len_utf8);
     let caret = head.len() + past;
     (format!("{head}{space}{tail}"), caret)
 }

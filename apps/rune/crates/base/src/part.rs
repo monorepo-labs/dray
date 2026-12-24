@@ -79,7 +79,7 @@ pub enum Place<'a> {
     AboveComposer(Option<&'a str>),
     ComposerTools(Option<&'a str>),
     /// The menu open over a composer, `None` while none is. It places itself
-    /// against its parent, which is the card's own size.
+    /// against its parent, which is the card's own size, and is drawn after it.
     ComposerMenu(Option<&'a str>),
     /// Over the whole window: notices, dialogs, a picker.
     Overlay,

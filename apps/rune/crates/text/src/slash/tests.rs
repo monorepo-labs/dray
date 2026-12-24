@@ -96,7 +96,10 @@ fn ignores_a_caret_sitting_before_the_slash() {
 fn counts_bytes_past_a_wide_letter() {
     assert_eq!(slash_span("é /rev", 7), span(3, 7, "rev"));
     assert_eq!(slash_span("/rev", 9), None);
-    assert_eq!(apply_command("é /rev", &span(3, 7, "rev").unwrap(), "review"), ("é /review ".into(), 11));
+    assert_eq!(
+        apply_command("é /rev", &span(3, 7, "rev").unwrap(), "review"),
+        ("é /review ".into(), 11)
+    );
 }
 
 fn mixed() -> Vec<SlashCommand> {
@@ -140,7 +143,10 @@ fn filters_best_first() {
     let commands = filterable();
     let found = |q| names(filter_commands(&commands, q, false));
     // The given order when nothing is typed.
-    assert_eq!(found(""), ["compact", "clear", "railway:deploy", "usage", "cost", "model"]);
+    assert_eq!(
+        found(""),
+        ["compact", "clear", "railway:deploy", "usage", "cost", "model"]
+    );
     // A name prefix ahead of a description mention.
     assert_eq!(found("usage"), ["usage", "cost"]);
     // By its alias.
@@ -158,12 +164,21 @@ fn reads_the_two_signals_the_payload_actually_carries() {
     let source = |name, description| command_source(&command(name, description));
     assert_eq!(source("railway:deploy", "Deploy to Railway"), CommandSource::Plugin);
     assert_eq!(source("supalytics", "Query web analytics. (user)"), CommandSource::User);
-    assert_eq!(source("review", "Pre-landing PR review. (gstack) (user)"), CommandSource::User);
-    assert_eq!(source("compact", "Free up context by summarizing"), CommandSource::Harness);
+    assert_eq!(
+        source("review", "Pre-landing PR review. (gstack) (user)"),
+        CommandSource::User
+    );
+    assert_eq!(
+        source("compact", "Free up context by summarizing"),
+        CommandSource::Harness
+    );
     // A bundled skill is filed with the built-ins.
     assert_eq!(source("dataviz", "Use this skill whenever..."), CommandSource::Harness);
     // Ending in parentheses is not a scope.
-    assert_eq!(source("clear", "Start a new session (resumable with /resume)"), CommandSource::Harness);
+    assert_eq!(
+        source("clear", "Start a new session (resumable with /resume)"),
+        CommandSource::Harness
+    );
     assert_eq!(source("fast", "Toggle fast mode (Opus 5)"), CommandSource::Harness);
 }
 
@@ -203,7 +218,10 @@ fn orders_recents_then_harness_then_everything_installed() {
 
 #[test]
 fn promotes_rather_than_duplicates() {
-    let all: Vec<_> = grouped(&browsable(), &["compact"]).into_iter().flat_map(|g| g.1).collect();
+    let all: Vec<_> = grouped(&browsable(), &["compact"])
+        .into_iter()
+        .flat_map(|g| g.1)
+        .collect();
     assert_eq!(all, ["compact", "model", "railway:deploy", "supalytics"]);
 }
 
@@ -279,7 +297,10 @@ fn lands_a_pick_mid_sentence_and_keeps_the_text_around_it() {
         apply("check this with /ki then ship", 19, "kiwi"),
         ("check this with /kiwi then ship".into(), 22)
     );
-    assert_eq!(apply("check this with /", 17, "kiwi"), ("check this with /kiwi ".into(), 22));
+    assert_eq!(
+        apply("check this with /", 17, "kiwi"),
+        ("check this with /kiwi ".into(), 22)
+    );
     assert_eq!(apply("one\n/ki", 7, "kiwi"), ("one\n/kiwi ".into(), 10));
 }
 
@@ -291,7 +312,10 @@ fn splits_a_command_from_its_arguments() {
     );
     assert_eq!(parse_slash_command("/usage"), Some(("usage", "")));
     assert_eq!(parse_slash_command("/usage  "), Some(("usage", "")));
-    assert_eq!(parse_slash_command("/railway:deploy now"), Some(("railway:deploy", "now")));
+    assert_eq!(
+        parse_slash_command("/railway:deploy now"),
+        Some(("railway:deploy", "now"))
+    );
     assert_eq!(
         parse_slash_command("/spec build\na login page"),
         Some(("spec", "build\na login page"))
