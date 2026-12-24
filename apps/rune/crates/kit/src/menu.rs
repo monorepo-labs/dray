@@ -404,15 +404,15 @@ fn on_blur<S: 'static>() -> Rc<RefCell<Vec<Act<S>>>> {
 }
 
 /// Closes whatever menus this view drew once the window loses focus. For the
-/// window's outermost element, the one thing told of that.
-pub fn menus_close_on_blur<S: 'static>(root: El) -> El {
+/// window's outermost element, the one thing told of that, whose own handler is
+/// `also`.
+pub fn menus_close_on_blur<S: 'static>(root: El, also: impl Fn(&mut S, bool, &mut Tx) + 'static) -> El {
     let menus = on_blur::<S>().take();
-    if menus.is_empty() {
-        return root;
-    }
-    root.on_window_focus(move |s: &mut S, focused, tx: &mut Tx| match focused {
-        true => tx.live_only(),
-        false => menus.iter().for_each(|close| close(s, tx)),
+    root.on_window_focus(move |s: &mut S, focused, tx: &mut Tx| {
+        if !focused {
+            menus.iter().for_each(|close| close(s, tx));
+        }
+        also(s, focused, tx);
     })
 }
 
@@ -623,6 +623,11 @@ impl<S: 'static> Rows<'_, S> {
             .key(key.clone())
             .role("menu")
             .focus_group()
+            // Under `web_focus` an opening menu holds the focus itself, and only
+            // something focusable hears the arrows.
+            .focusable(true)
+            .tab_index(-1)
+            .no_focus_ring()
             .min_w(min)
             .radius(radius::LG);
         if let Some(width) = size.width {

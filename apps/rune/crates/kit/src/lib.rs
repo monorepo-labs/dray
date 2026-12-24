@@ -6,6 +6,7 @@
 //! caller chains its own `.on_press(…)`. Anything floating is pushed onto the
 //! window's layer, so it is never clipped by what it hangs off.
 
+mod brand;
 mod bullets;
 mod button;
 mod chip;
@@ -22,6 +23,7 @@ mod search;
 mod tabs;
 mod typing;
 
+pub use brand::{brand_cards, brand_heading, brand_indent, brand_tiles};
 pub use bullets::continue_list;
 pub use button::{Button, Size, Variant};
 pub use chip::{ChipTask, opens_menu, task_chip, task_chip_menu};

@@ -16,7 +16,9 @@ fn pick(name: &'static str) -> Item<App> {
 
 /// The menu a row opens: Fork ▸ (New worktree, Here ▸ (Now, Later)), Pin, Model ▸ (Opus), and a
 /// few more to walk past.
-fn view(s: &App, _: &mut Cx<App>) -> El {
+fn view(s: &App, cx: &mut Cx<App>) -> El {
+    // As the app's own window has it.
+    cx.web_focus();
     let look = Look::new(ui_theme::Palette::ALL[0], true, false);
     let mut layer = Layer::new();
     if s.open {
@@ -48,7 +50,10 @@ fn view(s: &App, _: &mut Cx<App>) -> El {
         .absolute(600.0, 300.0)
         .size(80.0, 24.0)
         .on_press(|s: &mut App, _: &mut Tx| s.picked.push("under"));
-    menus_close_on_blur::<App>(col().w_full().h_full().child(more).child(under).children(layer))
+    menus_close_on_blur::<App>(
+        col().w_full().h_full().child(more).child(under).children(layer),
+        |_, _, _| {},
+    )
 }
 
 const FORK: &str = "m/0";
