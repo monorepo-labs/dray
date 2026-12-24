@@ -19,6 +19,8 @@ struct Around;
 #[derive(Default)]
 struct Heard {
     said: Vec<String>,
+    /// Texts put in a composer, and in whose.
+    wrote: Vec<(Option<String>, String)>,
     blocked: bool,
     covered: bool,
     held: Option<String>,
@@ -43,9 +45,9 @@ impl Part for Around {
 
     fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
         let typed = text(app, &None).to_string();
-        let said = &mut app.part_mut::<Heard>().said;
+        let Heard { said, wrote, .. } = app.part_mut::<Heard>();
         match action {
-            Action::Compose { session, text, .. } => said.push(format!("{session:?} holds {text:?}")),
+            Action::Compose { session, text, .. } => wrote.push((session.clone(), text.clone())),
             Action::Sending(_) => said.push(format!("sending, with {typed:?} in the box")),
             Action::PromptSent(Prompt { id: Some(_), .. }) => said.push("made".into()),
             Action::GiveBack(GiveBack { prompt, .. }) if prompt.id.is_some() => {
@@ -473,11 +475,8 @@ fn words_that_land_in_a_box_off_screen_are_told() {
     let key = Some("idle".to_string());
     state::pasted(&mut app, &key, "!".into(), &mut Tx::default());
     assert_eq!(text(&app, &key), "Go on!");
-    let said = &app.part::<Heard>().unwrap().said;
-    assert_eq!(
-        said[..],
-        [r#"Some("idle") holds "Go on""#, r#"Some("idle") holds "Go on!""#]
-    );
+    let wrote = &app.part::<Heard>().unwrap().wrote;
+    assert_eq!(wrote[..], [(key.clone(), "Go on".into()), (key, "Go on!".into())]);
 }
 
 #[test]
