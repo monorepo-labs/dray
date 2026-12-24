@@ -317,7 +317,9 @@ pub fn tab(app: &App, row_id: &str, item: Item, wiring: Wiring, pose: Pose) -> E
             hover: ink.text,
             muted: ink.muted,
         };
-        let close = |app: &mut App, key: &str, tx: &mut Tx| drop(acts::close_member(app, key, tx));
+        let close = |app: &mut App, key: &str, tx: &mut Tx| {
+            acts::close_member(app, key, tx);
+        };
         let e = e.child(ui_splits::tab::members(app, row_id, &key, members, look, close));
         return wire(reached(app.look(), e), row_id, key, item.active, wiring);
     }

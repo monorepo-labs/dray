@@ -399,7 +399,7 @@ fn a_list_comes_back_where_it_was() {
 #[test]
 fn a_file_in_a_card_is_read_and_watched_with_no_view_of_its_own() {
     let (mut app, calls) = app();
-    let mut frame = |app: &mut App| Files.frame(0.0, app, &mut Tx::default());
+    let frame = |app: &mut App| Files.frame(0.0, app, &mut Tx::default());
     app.store.files.open("working", &at("a.txt"), None);
     let panes = &mut app.part_mut::<ui_splits::Splits>().panes;
     let key = format!("file:{}", at("a.txt"));
@@ -446,6 +446,10 @@ fn two_picks_in_cards_each_keep_their_view_and_their_watch() {
     };
     let reads = count(&calls, "read_file");
     assert!(light(&mut app, None) && on_screen(&app).is_empty());
+    // Its row left and come back to, with another tab lit.
+    leave(&mut app, one);
+    arrive(&mut app, one, &mut tx);
+    assert!(on_screen(&app).is_empty());
     assert!(!light(&mut app, None));
     assert_eq!(count(&calls, "read_file"), reads);
     assert!(light(&mut app, Some("chat".into())));

@@ -150,6 +150,12 @@ fn row_on(app: &App) -> Option<&String> {
     app.nav.row.as_ref().or(app.nav.session.as_ref())
 }
 
+/// Whether a card's group is the one on screen.
+fn lit(app: &App, key: &str) -> bool {
+    let held = row_on(app).zip(ui_splits::of(app));
+    held.is_some_and(|(row, s)| s.panes.split_panes(row).iter().any(|k| k == key))
+}
+
 fn in_card(app: &App, key: &str) -> bool {
     let held = row_on(app).zip(ui_splits::of(app));
     held.is_some_and(|(row, s)| s.panes.is_split(row, key))
@@ -437,15 +443,11 @@ fn turn(app: &mut App, tx: &mut Tx) -> bool {
     if !state(app).views.keys().any(|k| k.starts_with("pick:")) {
         return false;
     }
-    let Some((row, splits)) = row_on(app).zip(ui_splits::of(app)) else {
-        return false;
-    };
-    let lit = splits.panes.split_panes(row);
     let views = state(app).views.iter().filter(|(_, v)| v.mounted);
     let turned = views.filter_map(|(key, v)| {
         let card = card(key)?;
-        let up = lit.iter().any(|k| k == card);
-        (splits.panes.is_split(row, card) && v.on_screen != up).then(|| (key.clone(), up))
+        let up = lit(app, card);
+        (in_card(app, card) && v.on_screen != up).then(|| (key.clone(), up))
     });
     let turned: Vec<(String, bool)> = turned.collect();
     for (key, up) in &turned {
@@ -491,6 +493,10 @@ fn arrive(app: &mut App, key: &str, tx: &mut Tx) {
     viewer::restore(app, key, tx);
     tree::relist(app, key);
     changed(app, key, tx);
+    // Drawn in a card at rest, it takes no keys and reads once it is lit.
+    if card(key).is_some_and(|c| in_card(app, c) && !lit(app, c)) {
+        return rest(app, key);
+    }
     refresh(app, key);
     list::focus(app, key, tx);
 }
