@@ -82,7 +82,7 @@ vi.stubGlobal("localStorage", {
   setItem: (k: string, v: string) => void store.set(k, v),
 });
 
-const { readDraft, writeDraft } = await import("@/hooks/useDraft");
+let { readDraft, writeDraft } = await import("@/hooks/useDraft");
 let { moveBot, watchBotMoves } = await import("./botMove");
 
 const open = () => JSON.parse(store.get("dray.botMoves") ?? "[]").length;
@@ -95,6 +95,7 @@ async function relaunch() {
   dies = null;
   live.clear();
   vi.resetModules();
+  ({ readDraft, writeDraft } = await import("@/hooks/useDraft"));
   ({ moveBot, watchBotMoves } = await import("./botMove"));
   watchBotMoves();
 }
@@ -152,6 +153,7 @@ describe("moving a bot", () => {
 
   it("finishes once the new server is back, and says so meanwhile", async () => {
     watchBotMoves();
+    writeDraft("old", "half a sent");
     cut = true;
     await expect(go()).rejects.toBe("Dev is still moving: b is not connected");
     expect([where(), open()]).toEqual([[], 1]);
@@ -159,5 +161,6 @@ describe("moving a bot", () => {
     connects("b");
     await settled();
     expect(where()).toEqual(["b"]);
+    expect([readDraft("old"), readDraft("there")]).toEqual(["", "half a sent"]);
   });
 });
