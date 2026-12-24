@@ -349,4 +349,19 @@ mod tests {
         let gaps: Vec<f32> = lines(&t, &HashMap::new()).iter().map(|l| l.gap).collect();
         assert_eq!(gaps, [0.0, GAP, TURN_GAP, GAP]);
     }
+
+    #[test]
+    fn a_card_draws_ahead_of_the_prompts_queued_after_it() {
+        let t = built(
+            vec![
+                asked("go"),
+                json!({ "type": "secret_requested", "requestId": "r", "name": "TOKEN", "reason": "to push" }),
+                json!({ "type": "secret_answered", "requestId": "r", "name": "TOKEN", "outcome": "saved" }),
+                json!({ "type": "user_message", "text": "and this", "queued": true }),
+                said("Done."),
+            ],
+            true,
+        );
+        assert_eq!(shape(&t, &[]), ["prompt", "card", "queued prompt", "live 1"]);
+    }
 }
