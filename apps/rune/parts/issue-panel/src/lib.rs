@@ -1,9 +1,27 @@
-//! One issue: body, comments, files, filing a new one.
+//! One issue: its body, its comments and its files, and the form that files a
+//! new one. `port/issues.md` lists what the React app does.
 //!
-//! A stand-in. PARTS.md, "issue-panel", says what goes here.
+//! | Module | React |
+//! |---|---|
+//! | `panel` | `IssuePanel.tsx` |
+//! | `asset`, `uploads` | `IssueAsset.tsx` |
+//! | `comment` | `trackers/CommentBox.tsx` |
+//! | `dialog`, `new_issue` | `trackers/NewIssueDialog.tsx`, `lib/newIssue.ts` |
+//! | `data`, `marks` | stand-ins for `ui-issues` |
 
-use rune::El;
-use ui_base::{App, PanelTab, Part, Place, stand_in};
+mod asset;
+mod comment;
+mod data;
+mod dialog;
+mod marks;
+mod new_issue;
+mod panel;
+#[doc(hidden)]
+pub mod scene;
+mod uploads;
+
+use ui_base::rune::{El, Tx};
+use ui_base::{Action, App, PanelTab, Part, Place, Value};
 
 pub struct IssuePanel;
 
@@ -13,6 +31,36 @@ impl Part for IssuePanel {
     }
 
     fn draw(&self, place: Place, app: &App) -> Option<El> {
-        matches!(place, Place::Panel(PanelTab::Issue, _)).then(|| stand_in(app.look(), "The issue"))
+        match place {
+            Place::Panel(PanelTab::Issue, session) => Some(panel::session(app, session)),
+            Place::Issue(issue) => Some(panel::alone(app, issue)),
+            Place::Overlay => {
+                dialog::draw(app);
+                asset::lightbox(app);
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn connected(&self, app: &mut App) {
+        data::read_trackers(app);
+    }
+
+    fn event(&self, name: &str, _: &Value, app: &mut App, _: &mut Tx) {
+        if name == "plugins_changed" {
+            data::read_trackers(app);
+        }
+    }
+
+    fn act(&self, action: &Action, app: &mut App, tx: &mut Tx) -> bool {
+        match action {
+            Action::OpenIssue { session, issue } => panel::show(app, session, issue, tx),
+            Action::NewIssue(Some((tracker, place))) => dialog::open(app, *tracker, place.clone()),
+            Action::NewIssue(None) => dialog::drop_form(app),
+            Action::Refresh(PanelTab::Issue) => data::refresh(app),
+            _ => return false,
+        }
+        true
     }
 }
