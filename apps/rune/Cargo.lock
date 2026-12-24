@@ -4760,6 +4760,7 @@ dependencies = [
  "log",
  "rune",
  "rune-kit-core",
+ "ui-base",
 ]
 
 [[package]]

@@ -45,6 +45,8 @@ pub fn swatches<S: 'static>(
     row()
         .role("radiogroup")
         .focus_group()
+        .focus_group_active(look.palette.id())
+        .focus_group_wrap(true)
         .items_start()
         .gap(if compact { 8.0 } else { 12.0 })
         .children(Palette::ALL.map(one))
@@ -55,16 +57,40 @@ fn square(own: &Theme, on: bool, size: f32) -> El {
     let (page, card) = (own.c.background, own.var("--surface-card"));
     // CSS's 135deg, whose hard stop sits at 52%.
     let fill = [(0.0, page), (0.52, page), (0.52, card), (1.0, card)];
-    let e = el()
-        .key("swatch")
+    let inside = size - 2.0;
+    // CSS sizes a background to the box inside the border and repeats it beneath,
+    // so the wedge's far side comes round to the left and top edges.
+    let repeat = |w, h| el().absolute(0.0, 0.0).size(w, h).fill(card);
+    let edge = el()
+        .key("edge")
+        .absolute(0.0, 0.0)
         .size(size, size)
         .radius(radius::MD)
-        .linear_gradient(PI * 0.75, fill)
         .group_motion(TRANSITION, TRANSITION);
-    if on {
-        e.border(1.0, Color::TRANSPARENT).outline(2.0, 2.0, own.c.ring)
+    let edge = if on {
+        edge.border(1.0, Color::TRANSPARENT)
     } else {
-        e.border(1.0, own.c.border)
+        edge.border(1.0, own.c.border)
             .group_border(fade(own.c.muted_foreground, 0.6))
+    };
+    let paint = el()
+        .key("paint")
+        .size(size, size)
+        .clip_rounded(radius::MD)
+        .fill(page)
+        .child(repeat(1.0, size - 1.0))
+        .child(repeat(size - 1.0, 1.0))
+        .child(
+            el().absolute(1.0, 1.0)
+                .size(inside, inside)
+                .linear_gradient(PI * 0.75, fill),
+        )
+        .child(edge);
+    // Apart from the paint, whose clip would take the outline too.
+    let swatch = el().key("swatch").size(size, size).radius(radius::MD).child(paint);
+    if on {
+        swatch.outline(2.0, 2.0, own.c.ring)
+    } else {
+        swatch
     }
 }
