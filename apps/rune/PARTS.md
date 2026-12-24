@@ -32,7 +32,7 @@ Both repos are pinned in [Cargo.toml](Cargo.toml) and move together: OpenCode's 
 
 | Library | Use | How it went |
 |---|---|---|
-| `rune-kit-core::markdown`, `rune-mermaid` | Replies, documents | Direct. Every measure and colour can be set. Streams without flicker. |
+| `rune-markdown`, the parser | Replies, documents | `ui-markdown` draws its tree itself: Rune's finished view has no raw HTML, no picture in a link and no cap on a column. |
 | `rune-highlights` | Code colours | Direct. Pierre's palette is on it. Tokens fall in 17 kinds, so a theme with more scopes loses some. |
 | `rune-kit-core::diff` | Diffs, one column or two | Direct. Already 20px lines and Pierre's fold rows, as Dray draws them. Marks one changed range a line where Dray's marks each word. |
 | `opencode-code-view` | **Not used** | Builds here, but it wraps the view above and fixes a line at 24px, a header at 33 and a fold at 24; `Pal` carries colours, not sizes. Copying it in would buy a change rail Dray does not have. Look again if Dray wants one. |
@@ -143,7 +143,9 @@ Files: `lib/filePath.ts` `lib/highlight.ts` `lib/markdown.ts` `lib/markdownPlugi
 
 `crates/markdown` · needs `text` `code` `pictures` · [cases](port/markdown.md) · 885 lines
 
-Replies and documents. **Wires `rune-kit-core::markdown`**, which already streams without flicker, and `rune-mermaid`. Left: file links, chips, the table's menu, raw HTML, pictures, the link dialog.
+Replies and documents. **Done.** `Markdown::new(key, source)` with `.streaming`, `.paths`, `.session` and `.width`, then `.render(app)`; `markdown_doc` for a document, `file_link` for a path in a row, `link_dialog` for the overlay. `reply` is for a caller with no app: nothing in it folds, copies or opens.
+
+It reads Rune's Markdown parser and builds the same tree of elements React's plugins do, raw HTML included, then draws that itself. `rune-kit-core::markdown` is not used: it has no HTML, no picture inside a link and no cap on a column. Goldens in `fixtures/` come from React's own plugins. `picture` stands in for `pictures`: it reads files on this machine, and `picture::supply` takes the rest. A recording waits for `media`.
 
 From `text`: over one run, `find_bare_urls` comes before `find_agent_paths`, as a URL wins a tie. `marks::mark` drops unsafe addresses, not unsafe tags, and its `Element` keeps only `href`, `src` and `alt`: the parser of raw HTML drops the tags and caps the nesting, since a stack overflow ends the app. A table cell is capped at 448px. `open_link::LinkOpen` says "system browser" and which machine printed a link; `Action::OpenUrl` needs both when links are wired.
 
