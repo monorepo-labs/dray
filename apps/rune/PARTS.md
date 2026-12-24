@@ -460,6 +460,8 @@ The composer: send, stop, drafts, the context ring, the toolbar. At launch it pu
 
 From `new-task`: key its text by `Start::composer_key`, which is the `session` of its `Typed` and `Compose`, and act `Dictating`. A new task's send acts `Sending(id)` with the session it makes, then clears, opens it, and acts `SendEnded(id, made)`; the page puts a failed one's text back. Start the task with what `Start` holds, `app.cloud.take_boat_warm` where it names a sandbox, and draw the draft hint (`Start::nudged`).
 
+From `browser`: make a new task's session under `app.part_mut::<NewTaskBrowser>().id()`, unless it is one sent again, so it gets the tabs opened on the New task page. `browser` readies the next id on `Sending`.
+
 Files: `components/ChatInput.tsx` `components/composer/SendButton.tsx` `components/composer/ComposerToolbar.tsx` `components/composer/AttachLine.tsx` `components/composer/ContextMeter.tsx` `components/composer/TaskStatus.tsx` `hooks/useDraft.ts` `hooks/useComposerPrefs.ts` `lib/sendLine.ts` `lib/promptSuggestions.ts`
 
 ### attachments
@@ -637,7 +639,18 @@ Files: `components/TerminalPane.tsx` `lib/terminal.ts`
 
 `parts/browser` · needs `pages` · [cases](port/browser.md) · 3,432 lines
 
-The browser's own chrome: tabs, address bar, start page, device bar, Settings' tab. Can start against a fake page.
+The browser's own chrome: tabs, address bar, start page, device bar, Settings' tab. **Drawn whole**, against the same `browser_*` calls and events as React. Nothing answers those yet, so ⌘T and Settings' tab stay hidden (`ui_base::Engine::here`, true once `chromium_status` is answered) and a link goes to the system browser.
+
+- `src/calls.rs` is every call and `src/web.rs` what is remembered: tabs, blanks, sizes, shares.
+- `src/icons.rs` loads a page's icon as it comes on screen, off the UI thread, and keeps 128.
+- Its tabs reach the titlebar through `Part::tabs` and `Part::tab`; the row owns their order, ⌘W, ⌘⇧T and the Duplicate menu. A new tab's cards are `app.turns()`, pressed as `Action::Turn`.
+- `Browser` sits above `Tabs` in `PARTS`, so it can keep ⌘T from the row while there is no engine. The + menus leave Browser out then too.
+- The engine draws at `Place::WebPage(browser, tab)`, laid out at the size that place is given. It is composited, so nothing hides or freezes a page under a menu as React must.
+- `NewTaskBrowser` (`crates/base`) is the New task page's browser. The task sent from there takes its id on `Sending`, and its tabs with it; a failed send gives it back.
+- Left, in a second PR: `pages` behind the calls, with page dialogs, permission and password prompts and `flush` before a profile is copied; `ui_base::pages::Pages` lent to `browser-control`, which sweeps idle tabs.
+- For that PR: refuse `chromium_status` where there is no engine to fetch, or Retry shows and does nothing; keep history (200, http and https only) and the saved tabs, which `Pages` does not; `Pages`' tab ids are `u64` and these are `i64`.
+- Later: `Action::OpenUrl` cannot ask for the system browser; `watchers` looks up a bot's chat every frame; a tab icon's whole address is hashed on each draw; visits are kept per session for good.
+- Stand-in: `Web.machines` is empty until `machines` fills it.
 
 Hide the page while `ui_breaks::is_due(app)`.
 

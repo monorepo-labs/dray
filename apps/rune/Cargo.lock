@@ -2852,9 +2852,15 @@ dependencies = [
 name = "part-browser"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "log",
  "rune",
+ "serde",
  "serde_json",
+ "tokio",
  "ui-base",
+ "ui-settings-rows",
+ "url",
 ]
 
 [[package]]

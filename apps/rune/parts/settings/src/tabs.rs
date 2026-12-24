@@ -1,5 +1,6 @@
 use rune::Icon;
 use ui_base::icons::dray;
+use ui_base::{App, Engine};
 use ui_settings_rows::{ALL_SETTINGS_TABS, is_settings_tab};
 
 pub struct Tab {
@@ -35,15 +36,19 @@ const fn tab(id: &'static str, label: &'static str, icon: &'static Icon) -> Tab 
     Tab { id, label, icon }
 }
 
-/// The ones this platform has, in the list's order.
-pub fn tabs() -> impl Iterator<Item = &'static Tab> {
-    TABS.iter().filter(|t| is_settings_tab(t.id))
+/// The ones this platform has, in the list's order. Browser waits for an engine:
+/// until then its page has nothing on it.
+pub fn tabs(app: &App) -> impl Iterator<Item = &'static Tab> {
+    let browser = Engine::here(app);
+    TABS.iter()
+        .filter(move |t| is_settings_tab(t.id) && (browser || t.id != "browser"))
 }
 
-/// The tab a route names, `spaces/new` naming `spaces`. The first for one nobody knows.
-pub fn tab_of(route: Option<&str>) -> &'static Tab {
+/// The tab on screen, `spaces/new` naming `spaces`. The first for one nobody knows.
+pub fn tab_of(app: &App) -> &'static Tab {
+    let route = app.nav.settings;
     let id = route.and_then(|r| r.split('/').next()).unwrap_or_default();
-    tabs().find(|t| t.id == id).unwrap_or(&TABS[0])
+    tabs(app).find(|t| t.id == id).unwrap_or(&TABS[0])
 }
 
 #[cfg(test)]
@@ -55,16 +60,32 @@ mod tests {
         assert_eq!(TABS.map(|t| t.id), ALL_SETTINGS_TABS);
     }
 
+    fn at(route: Option<&'static str>) -> App {
+        let mut app = App::bare();
+        app.nav.settings = route;
+        app
+    }
+
     #[test]
     fn a_route_names_its_tab() {
-        assert_eq!(tab_of(Some("about")).label, "About");
-        assert_eq!(tab_of(Some("spaces/new")).id, "spaces");
+        assert_eq!(tab_of(&at(Some("about"))).label, "About");
+        assert_eq!(tab_of(&at(Some("spaces/new"))).id, "spaces");
     }
 
     #[test]
     fn anything_else_opens_on_servers() {
         for route in [None, Some(""), Some("nope")] {
-            assert_eq!(tab_of(route).id, "servers");
+            assert_eq!(tab_of(&at(route)).id, "servers");
         }
+    }
+
+    #[test]
+    fn browser_is_there_once_an_engine_is() {
+        let mut app = at(Some("browser"));
+        assert_eq!(tab_of(&app).id, "servers");
+        assert!(tabs(&app).all(|t| t.id != "browser"));
+        app.part_mut::<Engine>().chromium = Some(ui_base::Chromium::Absent);
+        assert_eq!(tab_of(&app).id, "browser");
+        assert_eq!(tabs(&app).count(), ALL_SETTINGS_TABS.len());
     }
 }

@@ -129,6 +129,10 @@ pub enum Place<'a> {
     Branch(&'a str),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// The web page itself: a session's browser and the tab's id. The engine draws it.
+    WebPage(&'a str, i64),
+    /// A split pane that is one browser tab: its session's browser, and the tab.
+    WebPane(&'a str, i64),
     /// One server's agents and their sign-ins, by its id: the last step of
     /// installing Dray there.
     ServerAgents(&'a str),
@@ -324,6 +328,8 @@ pub enum Action {
     OpenSettings(&'static str),
     /// Something the reader asked for failed, in a sentence.
     Notice(String),
+    /// A split pane's own cross, by its session and the key of the tab it shows.
+    ClosePane(String, String),
     Server(ServerAsk),
     /// Put a card on the notice stack.
     Raise(Notice),

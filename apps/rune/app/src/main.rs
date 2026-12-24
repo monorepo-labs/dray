@@ -20,6 +20,8 @@ static PARTS: &[&dyn Part] = &[
     &ui_prs::PrData,
     &ui_vault::Vaults,
     &part_shell::Shell,
+    // Ahead of `Tabs`: it keeps ⌘T from the row while there is no engine.
+    &part_browser::Browser,
     &part_tabs::Tabs,
     &part_splits::Splits,
     &part_sidebar::Sidebar,
@@ -54,7 +56,6 @@ static PARTS: &[&dyn Part] = &[
     &part_pr_panel::PrPanel,
     &part_issues::Issues,
     &part_issue_panel::IssuePanel,
-    &part_browser::Browser,
     &part_browser_control::BrowserControl,
     &part_bots::Bots,
     &part_settings_spaces::SettingsSpaces,
