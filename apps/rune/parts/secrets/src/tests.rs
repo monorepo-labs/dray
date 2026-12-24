@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use rune::{Key, KeyEvent, Mods, Runtime, col};
 use ui_base::dray_core::vault::{Keeper, VaultState};
 use ui_base::store::fixture::event_json;
-use ui_base::{App, Page, PanelTab, Place, Reply, Value, View, fixture, json};
+use ui_base::{App, Cover, Page, PanelTab, Part, Place, Reply, Value, View, fixture, json};
 use ui_vault::LOCAL;
 use ui_vault::fixture::{machine, status, vault_is};
 
@@ -33,7 +33,7 @@ fn stage(
     set: impl FnOnce(&mut App),
     answer: impl Fn(&str, &str) -> Option<Reply> + Send + Sync + 'static,
 ) -> Stage {
-    let mut app = App::with_parts(&[&ui_vault::Vaults, &crate::Secrets]);
+    let mut app = App::with_parts(&[&ui_vault::Vaults, &crate::Secrets, &Gate]);
     fixture::world(&mut app);
     let sent = Sent::default();
     let cmds = [
@@ -818,6 +818,43 @@ fn a_value_scrolled_away_goes_with_its_chat() {
     s.go(|app| app.nav.panel = Some(PanelTab::Docs));
     s.go(|app| (app.nav.page, app.nav.session) = (Page::NewTask, None));
     assert!(s.state().singles.is_empty(), "New task leaves the chat");
+}
+
+/// Stands in for the sign-in page.
+struct Gate;
+
+#[derive(Default)]
+struct Covered(Option<Cover>);
+
+impl Part for Gate {
+    fn id(&self) -> &'static str {
+        "gate"
+    }
+    fn cover(&self, app: &App) -> Option<Cover> {
+        app.part::<Covered>().and_then(|c| c.0)
+    }
+}
+
+#[test]
+fn a_page_over_the_app_keeps_what_is_typed_and_one_in_its_place_wipes_it() {
+    let cover = |s: &mut Stage, cover| s.go(move |app| app.part_mut::<Covered>().0 = cover);
+    let mut s = stage(vec![ask(json!({}))], |_| {}, yes);
+    s.type_in("secret/q/value", "half a tok");
+    s.go(|app| app.nav.panel = Some(PanelTab::Docs));
+    cover(&mut s, Some(Cover::Over));
+    cover(&mut s, None);
+    assert_eq!(s.state().single("q").value.text, "half a tok");
+    // Gone on from under the page: the chat was left all the same.
+    cover(&mut s, Some(Cover::Over));
+    s.go(|app| (app.nav.page, app.nav.session) = (Page::NewTask, None));
+    cover(&mut s, None);
+    assert!(s.state().singles.is_empty());
+
+    let mut s = stage(vec![ask(json!({}))], |_| {}, yes);
+    s.type_in("secret/q/value", "half a tok");
+    s.go(|app| app.nav.panel = Some(PanelTab::Docs));
+    cover(&mut s, Some(Cover::Instead));
+    assert!(s.state().singles.is_empty());
 }
 
 #[test]

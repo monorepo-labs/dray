@@ -59,7 +59,7 @@ impl Part for Secrets {
                 P::SecretRequested { bot: false, .. } => Some(card(app, event)),
                 _ => None,
             },
-            Place::Overlay => state::watch(app),
+            Place::Overlay => Some(state::watch(app)),
             Place::Row(_, event) => rows::draw(app, event),
             _ => None,
         }

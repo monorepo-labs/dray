@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use rune::{El, SecretInput, TextEdit, Tx, el};
-use ui_base::{App, Page, View};
+use ui_base::{App, Cover, Page, View};
 use ui_vault::passphrase_problem;
 
 use crate::ask::{Ask, is_open};
@@ -20,6 +20,8 @@ pub struct State {
     pub in_search: bool,
     /// The cards on screen, by their frames' keys.
     mounted: HashSet<String>,
+    /// The chat last open, none being a new task.
+    open: Option<String>,
     /// How often the reader has left a chat. A paste field takes the caret
     /// again on each return, but not on a scroll back.
     pub visit: u32,
@@ -335,18 +337,34 @@ pub fn unmounted(app: &mut App, session: &str, id: &str, frame: &str) {
     }
 }
 
-/// Drawn while a chat is open, to hear the reader leave it, and in it while it
-/// is what they look at, to hear it come and go. A card scrolled away hears
-/// neither for itself.
-pub fn watch(app: &App) -> Option<El> {
-    let session = app.nav.session.clone()?;
+/// Drawn to hear the reader go on to another chat or a new task, and in it,
+/// while a chat is what they look at, to hear that come and go. A card scrolled
+/// away hears neither for itself. A page over the app takes this away too, so
+/// only coming up for another chat says the last one was left.
+pub fn watch(app: &App) -> El {
+    let session = app.nav.session.clone();
     let up = app.nav.page == Page::Task && app.nav.view == View::Chat;
     let unseen = |key: String| el().key(key).absolute(0.0, 0.0).size(0.0, 0.0);
-    let open = unseen(format!("secrets/{session}"))
-        .on_unmount(|app: &mut App, _: &mut Tx| app.part_mut::<State>().forget_unseen());
-    Some(open.children(up.then(|| {
+    let read = session.clone().filter(|_| up).map(|session| {
         unseen("read".into())
             .on_mount(move |app: &mut App, tx: &mut Tx| crate::read_again(app, &session, tx))
             .on_unmount(|app: &mut App, _: &mut Tx| app.part_mut::<State>().visit += 1)
-    })))
+    });
+    unseen(format!("secrets/{}", session.as_deref().unwrap_or_default()))
+        .on_mount(move |app: &mut App, _: &mut Tx| {
+            let st = app.part_mut::<State>();
+            if st.open != session {
+                st.open = session.clone();
+                st.forget_unseen();
+            }
+        })
+        .on_unmount(|app: &mut App, _: &mut Tx| {
+            // The sign-in page in the app's place: React unmounts the app.
+            if app.cover() == Some(Cover::Instead) {
+                let st = app.part_mut::<State>();
+                st.mounted.clear();
+                st.forget_unseen();
+            }
+        })
+        .children(read)
 }
