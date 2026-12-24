@@ -197,6 +197,12 @@ impl Store {
                 self.upsert(snapshot);
                 self.evict(None);
             }
+            // Left as failed, for whoever asked: with none there it would be asked for again.
+            Ok(None) if self.selected.as_deref() != Some(id) && !self.deleted.contains(id) => {
+                if let Some(chat) = self.chats.get_mut(id) {
+                    chat.fail(NOT_FOUND.into());
+                }
+            }
             Ok(None) => self.gone(id),
             Err(e) => {
                 log::warn!("could not read {id}: {e}");
@@ -208,8 +214,7 @@ impl Store {
                     self.say(e.clone());
                 }
                 if let Some(chat) = self.chats.get_mut(id) {
-                    chat.load = Load::Failed(e);
-                    chat.version += 1;
+                    chat.fail(e);
                 }
             }
         }
@@ -766,6 +771,34 @@ mod tests {
         read.answers(&mut store, tail("s", vec![said("s", "a", 1)], None));
         assert_eq!(ids(&store, "s"), "a live");
         assert_eq!(store.chats["s"].streaming.as_ref().unwrap().text, "wri");
+    }
+
+    #[test]
+    fn one_only_written_to_is_not_taken_for_opened() {
+        let mut store = Store::default();
+        let written = |kind: &str| {
+            let mut payload = json!({ "type": "delta", "delta": kind, "block": { "messageId": "m", "index": 0 } });
+            payload["blockType"] = json!({ "type": "text" });
+            payload["text"] = json!("wri");
+            event_json("s", "", 0, payload)
+        };
+        store.event("agent_event", &written("block_start"));
+        store.event("agent_event", &written("text_delta"));
+        assert!(!store.chats.contains_key("s"));
+        assert_eq!(store.open("s").streaming.as_ref().unwrap().text, "wri");
+
+        store.chats.clear();
+        store.event("agent_event", &written("block_start"));
+        store.event("agent_event", &written("block_stop"));
+        assert!(store.unopened.is_empty(), "nothing is kept once it is written");
+    }
+
+    #[test]
+    fn one_gone_with_nobody_on_it_reads_as_failed() {
+        let mut store = Store::default();
+        store.open("s");
+        store.land_transcript("s", Ok(Value::Null));
+        assert!(matches!(store.chats["s"].load, Load::Failed(_)));
     }
 
     #[test]

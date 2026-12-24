@@ -161,6 +161,7 @@ impl Store {
             if let Some(chat) = self.chats.get_mut(id) {
                 chat.stopped();
             }
+            self.unopened.remove(id);
         }
         // Finished in front of the reader, it is read the moment it is. A hidden
         // task's end is its parent's to tell: unread, it would hold the dock's

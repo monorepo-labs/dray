@@ -231,12 +231,16 @@ impl Chat {
         self.version += u64::from(self.streaming.take().is_some());
     }
 
+    pub(crate) fn fail(&mut self, why: String) {
+        self.load = Load::Failed(why);
+        self.version += 1;
+    }
+
     pub(crate) fn wait(&mut self, tokens: Option<u64>) {
         let now = (tokens.is_some(), tokens.unwrap_or(0));
-        if now != (self.waiting, self.thinking_tokens) {
-            (self.waiting, self.thinking_tokens) = now;
-            self.version += 1;
-        }
+        // The count draws from the store's own, and would rebuild a long chat at each step.
+        self.version += u64::from(now.0 != self.waiting);
+        (self.waiting, self.thinking_tokens) = now;
     }
 
     /// The key a row is drawn under, which a prompt keeps once the real one

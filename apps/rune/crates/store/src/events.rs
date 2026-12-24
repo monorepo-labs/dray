@@ -171,12 +171,20 @@ impl Store {
                 i.modified = now.clone();
             });
         }
-        if self.loaded(&id) || matches!(event.payload, P::Delta(_)) {
-            // One not read yet still follows what is being written, so opening it
-            // mid-block draws the block whole.
+        let delta = matches!(event.payload, P::Delta(_));
+        if self.loaded(&id) || delta && self.chats.contains_key(&id) {
             self.open(&id).event(event);
+        } else if delta {
+            // One not opened yet is still followed, so opening it mid-block draws
+            // the block whole.
+            let chat = self.unopened.entry(id.clone()).or_default();
+            chat.event(event);
+            if chat.streaming.is_none() {
+                self.unopened.remove(&id);
+            }
         } else if !matches!(event.payload, P::UsageUpdate(_)) {
-            if let Some(chat) = self.chats.get_mut(&id) {
+            let held = self.chats.get_mut(&id).or(self.unopened.get_mut(&id));
+            if let Some(chat) = held {
                 chat.supersede(&event);
             }
             self.early.hold(event);
@@ -330,6 +338,7 @@ impl Store {
         self.settled.iter_mut().for_each(|s| s.retain(|i| i.session_id != id));
         self.asks.retain(|a| a.session_id != id);
         self.chats.remove(id);
+        self.unopened.remove(id);
         self.statuses.remove(id);
         self.working.remove(id);
         self.tasks.remove(id);
@@ -389,6 +398,7 @@ impl Store {
         // The index is written on every change, so the list read after this is
         // the answer, and a live word from before the drop would outrank it.
         self.statuses.retain(|id, _| !ours(id));
+        self.unopened.retain(|id, _| !ours(id));
         self.server_statuses.retain(|id, _| !ours(id));
         for chat in self.chats.iter_mut().filter(|(id, _)| ours(id)).map(|(_, chat)| chat) {
             chat.version += 1;

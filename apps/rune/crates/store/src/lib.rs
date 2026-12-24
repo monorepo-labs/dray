@@ -94,7 +94,11 @@ pub struct Store {
     pub picked: HashMap<String, Harness>,
     /// Whether the first list has landed, so an empty one can say so.
     pub listed: bool,
+    /// The transcripts opened, or being read. One only written to is not here:
+    /// parts take its being here to mean somebody asked for it.
     pub chats: HashMap<String, Chat>,
+    /// What is being written in the ones not opened yet.
+    pub(crate) unopened: HashMap<String, Chat>,
     /// Open permission and question cards, oldest first.
     pub asks: Vec<AgentEvent>,
     pub tasks: HashMap<String, Vec<BackgroundTask>>,
@@ -501,7 +505,9 @@ impl Store {
             self.opened += 1;
             // High enough apart that a chat let go and opened again never comes
             // back to a version its last copy was drawn at.
-            Chat::at(self.opened << 32)
+            let mut chat = Chat::at(self.opened << 32);
+            chat.streaming = self.unopened.remove(id).and_then(|p| p.streaming);
+            chat
         })
     }
 
