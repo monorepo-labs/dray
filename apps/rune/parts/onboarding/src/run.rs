@@ -4,7 +4,7 @@
 use std::future::Future;
 
 use ui_base::dray_core::harness::Harness;
-use ui_base::dray_core::{accounts, agent_updates, github};
+use ui_base::dray_core::{accounts, agent_updates, github, servers};
 use ui_base::{App, Reply, Value, Work};
 
 /// The work behind `cmd`, where it is one of these.
@@ -21,6 +21,7 @@ pub fn answer(cmd: &str, args: &Value, app: &App) -> Option<Work> {
             Some(waited(accounts::run_agent_login(harness, provider, auth, cwd)))
         }
         "install_agent_in_terminal" => Some(waited(agent_updates::install_agent_in_terminal(harness()?))),
+        "run_gh_login" => Some(waited(servers::run_gh_login(None))),
         "install_gh_in_terminal" => Some(waited(github::install_gh_in_terminal())),
         _ => None,
     }
