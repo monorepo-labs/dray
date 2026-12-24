@@ -52,9 +52,16 @@ export function toNewIssue(draft: IssueDraft, place: string | null): NewIssue {
   };
 }
 
+/// Dray's own connection going down with a call still out, in the words of
+/// servers.rs and transport.ts. "is not connected" is one that never went.
+const DROPPED = /^(lost the connection to .+|the connection closed before the server answered|connection to dray-serve closed)$/;
+
 /// A write no answer came back for may have landed, so sending it again can
-/// make a second one.
+/// make a second one. `unmade` in the server's cli.rs says the same.
 export function unanswered(error: IssueUnavailable, tracker: IssueTracker, verb: "created" | "posted"): string | null {
+  if (error.kind === "other" && DROPPED.test(error.detail)) {
+    return `No answer came back, so this may have been ${verb}. Look in ${trackerName(tracker)} before you try again.`;
+  }
   if (error.kind !== "offline") return null;
   return `${trackerName(tracker)} didn't answer, so this may have been ${verb}. Look there before you try again.`;
 }

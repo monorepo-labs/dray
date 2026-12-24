@@ -642,6 +642,48 @@ describe("assistants", { skip: !DB && "set TEST_DATABASE_URL to a scratch Postgr
     assert.ok(!(await list()).assistants.some((a) => a.id === mine.id));
   });
 
+  test("a signed-out assistant connects again with the registration it kept, for 90 days", async () => {
+    const at = { redirect: "https://grok.example/cb" };
+    const added = async () => (await register({ redirect_uris: [at.redirect] })).body.client_id;
+    const [kept, spent, idle, never] = [await added(), await added(), await added(), await added()];
+    const left = async () => {
+      // Asking for a code is what clears.
+      await post("/api/mcp/device", form({ client_name: "Sweeper" }));
+      const { rows } = await db.query(`select "clientId" as id from "oauthClient" where "clientId" = any($1)`, [[kept, spent, idle, never]]);
+      return new Set(rows.map((r) => r.id));
+    };
+    const tokens = {};
+    for (const id of [kept, spent, idle]) tokens[id] = (await signIn({ clientId: id, ...at })).body;
+    const back = (days, ids, column) =>
+      db.query(`update "oauthClient" set ${column} = now() - make_interval(days => $1) where "clientId" = any($2)`, [days, ids]);
+    await back(200, [kept, spent, idle, never], `"createdAt"`);
+    await back(200, [kept, spent, idle, never], `"updatedAt"`);
+    for (const id of [kept, spent]) {
+      const { rows } = await db.query(`select id from "oauthConsent" where "clientId" = $1`, [id]);
+      assert.equal(await lib.signOutAssistant(USER, rows[0].id), true);
+      assert.equal((await ask(tokens[id].access_token)).status, 401);
+      assert.equal((await refresh(id, tokens[id].refresh_token)).status, 400);
+    }
+    // Last used 40 days ago, so its tokens have lapsed and its connection goes.
+    await db.query(`delete from "oauthRefreshToken" where "clientId" = $1`, [idle]);
+    await db.query(`delete from "oauthAccessToken" where "clientId" = $1`, [idle]);
+    await db.query(`update "oauthConsent" set "updatedAt" = now() - interval '40 days' where "clientId" = $1`, [idle]);
+    assert.deepEqual(await left(), new Set([kept, spent, idle]), "one nobody ever connected goes in a day");
+    assert.equal((await db.query(`select 1 from "oauthConsent" where "clientId" = $1`, [idle])).rowCount, 0);
+
+    await back(89, [kept], `"updatedAt"`);
+    await back(91, [spent], `"updatedAt"`);
+    await db.query(`update "oauthClient" set "updatedAt" = "updatedAt" - interval '51 days' where "clientId" = $1`, [idle]);
+    assert.deepEqual(await left(), new Set([kept]), "90 days from the sign-out, or from the last use");
+
+    const again = await signIn({ clientId: kept, ...at });
+    assert.equal((await ask(again.body.access_token)).status, 200);
+    assert.equal((await ask(tokens[kept].access_token)).status, 401);
+    // Connected, it stays however old.
+    await back(200, [kept], `"updatedAt"`);
+    assert.deepEqual(await left(), new Set([kept]));
+  });
+
   test("a code can only be answered by the account that opened it", async () => {
     const { body } = await post("/api/mcp/device", form({ client_name: "Borrowed" }));
     // One with no servers isn't tied to it: they may be about to switch.

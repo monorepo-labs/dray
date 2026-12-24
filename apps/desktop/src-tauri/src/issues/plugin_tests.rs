@@ -15,9 +15,13 @@ impl Drop for Fake {
 }
 
 fn fake(id: &'static str, mode: &str) -> Fake {
+    fake_from(id, mode, include_str!("fake_tracker/plugin.json"))
+}
+
+fn fake_from(id: &'static str, mode: &str, manifest: &str) -> Fake {
     let dir = std::env::temp_dir().join(format!("dray-tracker-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&dir).unwrap();
-    let manifest = include_str!("fake_tracker/plugin.json").replace("\"faketracker\"", &format!("{id:?}"));
+    let manifest = manifest.replace("\"faketracker\"", &format!("{id:?}"));
     std::fs::write(dir.join("plugin.py"), include_str!("fake_tracker/plugin.py")).unwrap();
     std::fs::write(dir.join(envelope::MANIFEST), &manifest).unwrap();
     pin(serde_json::from_str(&manifest).unwrap(), dir.clone());
@@ -84,6 +88,8 @@ async fn a_tracker_answers_everything_the_model_asks() {
     assert!(key.starts_with("WEB-"));
     let nowhere = create(f.id, NewIssue { title: "x".into(), project: Some("Nope".into()), ..Default::default() }).await.unwrap_err();
     assert!(nowhere.message.contains("Website, Backend"), "{}", nowhere.message);
+    let odd = create(f.id, NewIssue { title: "x".into(), priority: Some("soon".into()), ..Default::default() }).await.unwrap_err();
+    assert!(odd.message.contains("isn't urgent, high"), "{}", odd.message);
     comment(f.id, &key, None, "Looks right").await.unwrap();
     update(f.id, &key, &made.id, Some("s-done"), Some(IssuePriority::High)).await.unwrap();
     let read = get(f.id, &key, Some(&made.id)).await.unwrap();
@@ -141,6 +147,22 @@ async fn a_listed_issue_is_tagged_without_asking_again() {
     let before = f.calls();
     assert_eq!(resolve(f.id, "api-3000").await.unwrap().identifier, "fakeseen:API-3000");
     assert_eq!(f.calls(), before);
+}
+
+/// A plugin that dies mid-write may have sent it. One that failed before the
+/// write, reading its projects, has not, and never says it might.
+#[tokio::test]
+async fn a_write_says_it_may_have_landed_only_once_it_was_sent() {
+    let new = || NewIssue { title: "x".into(), project: Some("Website".into()), ..Default::default() };
+    let drops = fake("fakedrops", "drops");
+    let who = envelope::find_tracker(drops.id).unwrap().label;
+    let said = |done: &str| format!("The {who} plugin answered nothing Dray reads: ConnectionResetError: Connection reset by peer. This may have been {done}. Look in {who} before you try again.");
+    assert_eq!(create(drops.id, new()).await.unwrap_err().message, said("created"));
+    assert_eq!(comment(drops.id, "WEB-1", None, "Same here").await.unwrap_err().message, said("posted"));
+
+    let unreached = fake("fakeunreached", "unreached");
+    let fault: IssueUnavailable = create(unreached.id, new()).await.unwrap_err().into();
+    assert!(matches!(&fault, IssueUnavailable::Other(said) if said.contains("couldn't be reached")), "{fault:?}");
 }
 
 /// The whole point of a process per call: one that hangs costs its own list
@@ -248,6 +270,15 @@ async fn the_check_passes_a_good_plugin() {
     let bad: Vec<_> = report.lines.iter().filter(|l| l.verdict != Verdict::Pass).collect();
     assert!(bad.is_empty(), "{bad:#?}");
     assert!(report.lines.iter().any(|l| l.step == "update" && l.said.contains("Done")));
+}
+
+/// A tracker whose issues have no priority isn't sent one.
+#[tokio::test]
+async fn a_new_issue_names_a_priority_only_where_there_are_some() {
+    let f = fake_from("fakenopriority", "good", &include_str!("fake_tracker/plugin.json").replace(r#", "priority"]"#, "]"));
+    let new = |priority: &str| NewIssue { title: "x".into(), project: Some("website".into()), priority: Some(priority.into()), ..Default::default() };
+    assert_eq!(create(f.id, new("high")).await.unwrap_err().code, "unsupported");
+    create(f.id, new("none")).await.unwrap();
 }
 
 /// A tracker with no list of everything is never asked for one.

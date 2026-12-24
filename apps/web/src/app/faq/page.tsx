@@ -82,7 +82,7 @@ const GROUPS: { title: string; entries: FaqEntry[] }[] = [
       },
       {
         q: "Do I need a new subscription or API key?",
-        a: "No. Bring your own. Dray runs each agent's own CLI, signed in the way you already use it, so your work runs on the subscription or key that agent already has. Dray stores no agent login and charges nothing.",
+        a: "No. Bring your own. Dray runs each agent's own CLI, signed in the way you already use it, so your work runs on the subscription or key that agent already has. The only agent login Dray stores is a Claude key you give it, and it charges nothing.",
       },
       {
         q: "Is Dray safe to use with my Claude subscription?",

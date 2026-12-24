@@ -68,6 +68,7 @@ import { useDragReorder } from "@/hooks/useDragReorder";
 import { startSessionDrag, type DropTarget } from "@/lib/dragSession";
 import { basename, isToday, relativeTime } from "@/lib/format";
 import { groupName, members, type SplitGroup } from "@/lib/groups";
+import { forksIntoWorktree } from "@/lib/acpAgents";
 import { sessionBranch } from "@/lib/pr";
 import { checkoutsOf, groupProjects, keyOfPath, leadPath, soleServer } from "@/lib/projectGroups";
 import { NO_PROJECT_KEY, NO_PROJECT_LABEL } from "@/lib/scratch";
@@ -80,6 +81,7 @@ import { cn } from "@/lib/utils";
 import type {
   Bot,
   BotPreview,
+  Harness,
   PrMark,
   Project,
   SessionIndexItem,
@@ -2869,6 +2871,7 @@ const FORKS = [
 /// is no second copy of the flag to fall out of step with it. The row's ⋯
 /// button reaches it by dispatching a `contextmenu` event instead.
 export function RowMenu({
+  harness,
   onFork,
   forkDisabled,
   aside,
@@ -2884,6 +2887,8 @@ export function RowMenu({
   pin,
   children,
 }: {
+  /// Decides which forks are offered.
+  harness: Harness;
   onFork: (worktree: boolean) => void;
   /// The session's turn is in flight. The CLI forks by reading its transcript,
   /// which a live child is appending to mid-turn, so a fork taken now can
@@ -3004,7 +3009,7 @@ export function RowMenu({
               {/* Sized by its own rows. Nothing swaps in here, so there is
                   no second layout to hold a width for. */}
               <ContextMenuSubContent>
-                {FORKS.map((fork, i) => (
+                {FORKS.filter((fork) => !fork.worktree || forksIntoWorktree(harness)).map((fork, i) => (
                   <ContextMenuItem
                     key={fork.label}
                     ref={(el) => {
@@ -3258,6 +3263,7 @@ function SessionMenu({
 }) {
   return (
     <RowMenu
+      harness={item.harness}
       onFork={(worktree) => void onFork(item.sessionId, worktree)}
       forkDisabled={status === "in_progress"}
       onDelete={() => void onDelete(item.sessionId)}
