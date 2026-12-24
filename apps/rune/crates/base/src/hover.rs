@@ -15,7 +15,7 @@ const REST: Duration = Duration::from_millis(100);
 const PRESSED: Duration = Duration::from_secs(3);
 
 /// ⌘ held, or Ctrl off a Mac, as a click reads it (`isModClick`).
-pub(crate) fn is_mod(held: rune::Mods) -> bool {
+pub fn is_mod(held: rune::Mods) -> bool {
     held.cmd || held.logo || (cfg!(not(target_os = "macos")) && held.ctrl)
 }
 
