@@ -61,7 +61,9 @@ impl Formats {
             let dated = FixedCalendarDateTimeFormatter::<Gregorian, _>::try_new(prefs, length).ok()?;
             Some(dated.format(&any).pattern().to_string())
         };
-        let in_digits = IN_DIGITS.contains(&locale.id.language.as_str()) || locale.id.to_string() == "pt-PT";
+        let (language, region) = (locale.id.language.as_str(), locale.id.region);
+        // Every Portuguese but Brazil's, which a bare `pt` is.
+        let in_digits = IN_DIGITS.contains(&language) || language == "pt" && region.is_some_and(|r| r.as_str() != "BR");
         let medium = dated(YMD::medium()).filter(|p| in_digits || p.contains("MMM") || p.contains("LLL"));
         let dated = medium.or_else(|| dated(YMD::long()).map(short));
         Some(Formats {
@@ -245,6 +247,8 @@ mod tests {
             ("fi-FI", "20.11.2026"),
             ("lt-LT", "2026-11-20"),
             ("pt-PT", "20/11/2026"),
+            ("pt-AO", "20/11/2026"),
+            ("pt", "20 de nov. de 2026"),
             // The browser counts these years in the Persian calendar, which `day` doesn't either.
             ("fa-IR", "۲۰ نوامبر ۲۰۲۶"),
         ] {
