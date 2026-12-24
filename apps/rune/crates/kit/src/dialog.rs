@@ -163,6 +163,7 @@ impl Dialog {
             text(self.title.clone())
                 .font(type_::medium(type_::UI))
                 .color(look.var("--popover-foreground"))
+                .selectable(true)
                 .wrap()
         });
         let title = match self.title_end {
@@ -179,10 +180,11 @@ impl Dialog {
         let strong = strong.map(|r| Span::new(r.start, r.end).weight(500.0).color(c.foreground));
         let about = self.described.or_else(|| {
             let words = rich(self.description.clone()?, strong.collect());
-            Some(words.font(type_::UI).color(c.muted_foreground).wrap())
+            Some(words.font(type_::UI).color(c.muted_foreground).selectable(true).wrap())
         });
         let title = self.titled.then_some(title);
-        let head = (title.is_some() || about.is_some()).then(|| col().gap(6.0).children(title).children(about));
+        let head = (title.is_some() || about.is_some())
+            .then(|| col().gap(6.0).selection_group(true).children(title).children(about));
         let bare = self.body.is_empty();
         let mut card = shadows(col(), SHADOW_LG)
             .w_full()

@@ -60,10 +60,17 @@ impl Alert {
     /// Draws it.
     pub fn build(self, look: &Look) -> El {
         let ink = look.var("--popover-foreground");
-        let title = text(self.title).font(type_::medium(TEXT)).color(ink).wrap();
+        let title = text(self.title)
+            .font(type_::medium(TEXT))
+            .color(ink)
+            .selectable(true)
+            .wrap();
         let quiet = look.c.muted_foreground;
-        let about = self.description.map(|d| text(d).font(TEXT).color(quiet).wrap());
+        let about = self
+            .description
+            .map(|d| text(d).font(TEXT).color(quiet).selectable(true).wrap());
         let words = col()
+            .selection_group(true)
             .grow(1.0)
             .shrink()
             .gap(2.0)

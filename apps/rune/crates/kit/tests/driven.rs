@@ -58,7 +58,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         let dialog = match kind {
             Kind::Alert => Dialog::alert("ask", "Sure?"),
             Kind::Held => Dialog::new("ask", "Working").held().no_cross(),
-            _ => Dialog::new("ask", "Which?"),
+            _ => Dialog::new("ask", "Which?").description("One of the two."),
         };
         let dialog = match kind {
             Kind::Field => dialog.child(
@@ -309,6 +309,20 @@ mod dialog {
         let mut rt = open(Kind::Plain);
         let (x, y) = rt.find("ask/yes").unwrap();
         click_at(&mut rt, (x - 150.0, y));
+        assert!(rt.state.dialog.is_some());
+    }
+
+    #[test]
+    fn its_words_can_be_selected() {
+        let mut rt = open(Kind::Plain);
+        // From the title's start to past the end of the line under it.
+        let (_, y) = rt.find("ask/close").unwrap();
+        rt.pointer_move(222.0, y);
+        rt.pointer_down(222.0, y);
+        rt.pointer_move(500.0, y + 24.0);
+        rt.pointer_up(500.0, y + 24.0);
+        rest(&mut rt);
+        assert_eq!(rt.selected_text().as_deref(), Some("Which?\nOne of the two."));
         assert!(rt.state.dialog.is_some());
     }
 
