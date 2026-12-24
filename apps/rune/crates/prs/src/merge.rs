@@ -108,6 +108,7 @@ pub fn merge_button(
         form: PANEL,
         method,
         disabled: acting.is_some(),
+        quiet: false,
     };
     if confirming(app, key) {
         let label = format!("Confirm {}", method.label().to_lowercase());
@@ -147,6 +148,7 @@ pub fn merge_control(
         form: ROW,
         method,
         disabled: merging,
+        quiet: kept && !named,
     };
     let failed = match run {
         Some(Run::Failed(error)) => Some(
@@ -230,6 +232,8 @@ struct Split<'a> {
     form: Form,
     method: MergeMethod,
     disabled: bool,
+    /// On a card down to one line, whose muted ink Cancel takes.
+    quiet: bool,
 }
 
 impl Split<'_> {
@@ -327,7 +331,9 @@ impl Split<'_> {
         let cancel = Button::new(format!("{key}/cancel"))
             .label("Cancel")
             .variant(Variant::Ghost)
-            .size(self.form.size)
+            .size(self.form.size);
+        let cancel = if self.quiet { cancel.muted() } else { cancel };
+        let cancel = cancel
             .build(look)
             .px(self.form.pad)
             .on_press(move |app: &mut App, _: &mut Tx| {
