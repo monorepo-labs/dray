@@ -275,6 +275,7 @@ export const APP_COMMANDS = new Set([
   "configure_island",
   "island_running",
   "set_app_selection",
+  "set_shown_chats",
   "idle_seconds",
   "machine_name",
   "island_done",
@@ -389,8 +390,9 @@ export function fileSrc(path: string): string {
 // ── listen ────────────────────────────────────────────────────────────────────
 
 type Handler = (event: ServerEvent<unknown>) => void;
+type ServerFrame = { server: ServerId; event: string; payload: unknown };
 const handlers = new Map<string, Set<Handler>>();
-let remoteEvents: Promise<UnlistenFn> | null = null;
+let remoteEvents: Promise<UnlistenFn[]> | null = null;
 let terminalEvents: Promise<unknown> | null = null;
 
 /// Terminal events arrive on a channel of their own (servers.rs's
@@ -432,9 +434,21 @@ export async function listen<T>(event: string, handler: ServerEventCallback<T>):
     connect(browser).catch(() => {});
   } else {
     if (event.startsWith("terminal_")) terminalEvents ??= openTerminalEvents();
-    remoteEvents ??= tauriListen<{ server: ServerId; event: string; payload: unknown }>("server_event", ({ payload }) =>
-      deliver(payload.event, payload.payload, payload.server),
-    );
+    remoteEvents ??= Promise.all([
+      tauriListen<ServerFrame>("server_event", ({ payload }) => deliver(payload.event, payload.payload, payload.server)),
+      // What chats nobody has open said, sent together (`page_batch.rs`): one
+      // task, so React draws once for all of it.
+      tauriListen<ServerFrame[]>("server_events", ({ payload }) => {
+        for (const e of payload) {
+          // Apart, as they were sent: one that fails must not cost the rest.
+          try {
+            deliver(e.event, e.payload, e.server);
+          } catch (error) {
+            reportError(error);
+          }
+        }
+      }),
+    ]);
     await remoteEvents;
   }
   const local = browser ? null : await tauriListen(event, ({ payload }) => {

@@ -247,6 +247,18 @@ fn what_reads_on_mounting_goes_when_it_is_left() {
 }
 
 #[test]
+fn a_page_left_never_fades_over_the_next() {
+    let mut rt = window();
+    act(&mut rt, Action::Go(Page::NewTask));
+    rt.update(|app, tx| app.act(Action::Open("idle".into()), tx));
+    for _ in 0..2 {
+        rt.frame(1.0 / 60.0);
+    }
+    let left = rt.elements().into_iter().any(|e| e.key.as_deref() == Some("new-task"));
+    assert!(!left);
+}
+
+#[test]
 fn the_new_task_has_a_view_of_its_own() {
     let mut rt = window();
     act(&mut rt, Action::Show(View::Files));

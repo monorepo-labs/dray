@@ -44,7 +44,7 @@ export function CloudFailedNotice({
   return (
     <div className="mb-2 flex min-h-7 items-start gap-2 px-1">
       <p className="min-w-0 flex-1 py-1 text-ui break-words text-destructive">{message}</p>
-      <Button variant="secondary" size="sm" onClick={onRetry}>
+      <Button type="button" variant="secondary" size="sm" onClick={onRetry}>
         Retry
       </Button>
       <button
@@ -83,10 +83,10 @@ export function CloudSetupNotice({
         {project}
         <span className="text-muted-foreground"> · not set up for Cloud</span>
       </p>
-      <Button variant="ghost" size="sm" onClick={onStartAnyway}>
+      <Button type="button" variant="ghost" size="sm" onClick={onStartAnyway}>
         Start anyway
       </Button>
-      <Button size="sm" onClick={onSetUp}>
+      <Button type="button" size="sm" onClick={onSetUp}>
         Set up
       </Button>
     </div>

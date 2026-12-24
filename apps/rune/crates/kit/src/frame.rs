@@ -229,6 +229,7 @@ impl Sheet {
             .corners(corners)
             .clip_corners(corners)
             .fill(look.sheet())
+            .child_exit_motion(Anim::INSTANT)
             .children(self.backdrop.map(|b| {
                 el().key("backdrop")
                     .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))

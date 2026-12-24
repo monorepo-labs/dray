@@ -372,8 +372,8 @@ function App() {
     canAnnounce,
     handleSelectBranch,
     pendingBranch,
-    setPendingBranch,
-    runCheckout,
+    confirmBranchSwitch,
+    cancelBranchSwitch,
     setUseWorktree,
     handleSendMsg,
     handleInterrupt,
@@ -5367,10 +5367,8 @@ function App() {
               branch={branch}
               onSelectBranch={handleSelectBranch}
               pendingBranch={pendingBranch}
-              onConfirmBranchSwitch={(stash) =>
-                pendingBranch && runCheckout(pendingBranch, stash)
-              }
-              onCancelBranchSwitch={() => setPendingBranch(null)}
+              onConfirmBranchSwitch={confirmBranchSwitch}
+              onCancelBranchSwitch={cancelBranchSwitch}
               useWorktree={useWorktree}
               onToggleWorktree={() => setUseWorktree((v) => !v)}
               worktreeBranch={worktreeBranch}

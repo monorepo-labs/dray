@@ -61,13 +61,14 @@ export default function AcpSignInNotice({
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
         {!method ? (
-          <Button variant="ghost" size="sm" onClick={onHandled}>
+          <Button type="button" variant="ghost" size="sm" onClick={onHandled}>
             Dismiss
           </Button>
         ) : (
           <Tooltip key={error ? "failed" : "idle"} open={error ? true : undefined}>
             <TooltipTrigger asChild>
               <Button
+                type="button"
                 variant="secondary"
                 size="sm"
                 disabled={busy}
