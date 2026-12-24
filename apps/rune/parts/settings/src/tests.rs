@@ -38,7 +38,6 @@ fn it_closes_onto_what_was_there() {
     assert!(!escape(&mut app), "closed, Escape is anyone's");
 }
 
-/// Shell's gear sets the page itself, so there is no page under it to go back to.
 #[test]
 fn opened_as_a_page_it_closes_onto_the_task() {
     let mut app = app();

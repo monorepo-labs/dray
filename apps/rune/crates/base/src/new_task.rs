@@ -1,48 +1,132 @@
-/// The New task page's browser (`lib/newTaskBrowser.ts`), held with `part_mut`.
-/// Its id is the one the next task sent from that page takes, so the tabs opened
-/// here are the task's once it starts. Its row is [`NEW_TASK_ROW`](crate::NEW_TASK_ROW),
-/// whose view says whether it fills the page.
+//! A task started from a button, on the picks the last one had
+//! (`lib/issueStart.ts`: `lastTaskPicks`, `usablePicks`).
+
+use dray_core::harness::Harness;
+use dray_core::models::{Effort, Model, ModelId, default_model_for};
+use rune::Tx;
+use serde_json::{Value, json};
+use ui_wire::error_text;
+
+use crate::{App, ModelPick, new_id};
+
+/// What a task runs on: a new task's picks.
 #[derive(Clone, Debug, PartialEq)]
-pub struct NewTaskBrowser {
-    id: String,
+pub struct TaskPicks {
+    pub on: ModelPick,
+    pub permission_mode: String,
+    pub use_worktree: bool,
 }
 
-impl Default for NewTaskBrowser {
-    fn default() -> Self {
-        NewTaskBrowser { id: crate::new_id() }
-    }
-}
-
-impl NewTaskBrowser {
-    pub fn id(&self) -> &str {
-        &self.id
-    }
-
-    /// Hands the id to the task being sent and readies a fresh one, so the page
-    /// opens empty again behind it.
-    pub fn take(&mut self) -> String {
-        std::mem::take(self).id
-    }
-
-    /// Puts a taken id back after a send that made no task, so the tabs and the
-    /// profile picked under it come back for the retry.
-    pub fn give_back(&mut self, taken: String) {
-        self.id = taken;
+/// The picks a new task last started on, never the selected session's (`lastTaskPicks`).
+pub fn last_task_picks(app: &App) -> TaskPicks {
+    let stored = app.prefs.get("ade.composerPrefs").cloned().unwrap_or_default();
+    let harness = serde_json::from_value(stored["harness"].clone()).unwrap_or(Harness::ClaudeCode);
+    let model = stored["modelByHarness"][harness.wire_name()].as_str();
+    let model = model.map_or_else(|| default_model(harness), model_id);
+    let effort = model_name(&model).and_then(|m| serde_json::from_value(stored["effortByModel"][m].clone()).ok());
+    TaskPicks {
+        permission_mode: stance(harness, stored["permissionMode"].as_str().unwrap_or("auto")).into(),
+        use_worktree: stored["useWorktree"].as_bool().unwrap_or(false),
+        on: ModelPick {
+            harness,
+            model,
+            effort,
+            fast: stored["fast"].as_bool().unwrap_or(false),
+        },
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+fn model_id(id: &str) -> ModelId {
+    serde_json::from_value(json!(id)).expect("a model id is any string")
+}
 
-    #[test]
-    fn a_send_takes_the_id_and_a_failed_one_gives_it_back() {
-        let mut b = NewTaskBrowser::default();
-        let first = b.id().to_string();
-        let taken = b.take();
-        assert_eq!(taken, first);
-        assert_ne!(b.id(), first);
-        b.give_back(taken);
-        assert_eq!(b.id(), first);
+/// A model's id as text, or `None` where the agent's own settings pick one.
+pub fn model_name(id: &ModelId) -> Option<String> {
+    let id = serde_json::to_value(id).ok()?;
+    id.as_str().filter(|id| !id.is_empty()).map(str::to_string)
+}
+
+/// Empty where the agent's own settings say.
+fn default_model(harness: Harness) -> ModelId {
+    default_model_for(harness).unwrap_or_else(|| model_id(""))
+}
+
+/// The stance an agent runs when handed one it does not honour (`stanceFor`).
+fn stance(harness: Harness, mode: &str) -> &str {
+    match (harness.wire_name().as_str(), mode) {
+        ("codex" | "fx" | "grok", "plan") => "manual",
+        ("codex" | "fx" | "opencode" | "antigravity", "dontAsk") => "auto",
+        ("grok" | "omp", "dontAsk") | ("pi", _) => "bypassPermissions",
+        // An added agent asks for every card or for none, until its own are known.
+        (added, mode) if added.starts_with("acp:") && mode != "bypassPermissions" => "manual",
+        _ => mode,
+    }
+}
+
+/// `pick` mended against what the agent lists: a remembered model it has
+/// dropped would start nothing (`usablePicks`).
+pub fn usable_pick(pick: ModelPick, models: &[Model]) -> ModelPick {
+    let find = |id: &ModelId| models.iter().find(|m| m.id == *id);
+    let fallback = default_model(pick.harness);
+    let runs = find(&pick.model).or_else(|| {
+        model_name(&fallback)?;
+        find(&fallback).or(models.first())
+    });
+    let Some(runs) = runs else { return pick };
+    let wanted = [pick.effort, runs.default_effort, Some(Effort::High)];
+    let effort = wanted.into_iter().flatten().find(|e| runs.efforts.contains(e));
+    ModelPick {
+        model: runs.id.clone(),
+        effort: effort.or(runs.efforts.last().copied()),
+        ..pick
+    }
+}
+
+fn device() -> Option<&'static str> {
+    match std::env::consts::OS {
+        "macos" => Some("mac"),
+        os @ ("windows" | "linux") => Some(os),
+        _ => None,
+    }
+}
+
+/// The list `list_models` answered, empty where it could not.
+pub fn models_of(list: Option<Value>) -> Vec<Model> {
+    list.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+}
+
+/// What `send_msg` is told to start a task, all but its `sessionId`. `on` is the
+/// pick once it is mended.
+pub fn new_task_args(picks: &TaskPicks, on: &ModelPick, cwd: &str, prompt: String) -> Value {
+    json!({
+        "prompt": prompt,
+        "attachmentPaths": [],
+        "harness": on.harness, "model": on.model, "effort": on.effort,
+        "permissionMode": picks.permission_mode, "fast": on.fast,
+        "cwd": cwd, "branch": null, "useWorktree": picks.use_worktree,
+        "worktreeName": null, "baseRef": null, "isNewSession": true,
+        "device": device(), "sentAt": chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
+    })
+}
+
+impl App {
+    /// Starts a task in the project at `cwd` on the last one's picks. Lands on its id.
+    pub fn start_task(
+        &mut self,
+        cwd: String,
+        prompt: String,
+        land: impl FnOnce(&mut App, Result<String, String>, &mut Tx) + Send + 'static,
+    ) {
+        let picks = last_task_picks(self);
+        let harness = json!({ "harness": picks.on.harness });
+        self.call("list_models", harness, move |app, reply, _| {
+            let on = usable_pick(picks.on.clone(), &models_of(reply.ok()));
+            let mut args = new_task_args(&picks, &on, &cwd, prompt);
+            let session = new_id();
+            args["sessionId"] = json!(session);
+            app.call("send_msg", args, move |app, reply, tx| {
+                land(app, reply.map(|_| session).map_err(|e| error_text(&e)), tx);
+            });
+        });
     }
 }

@@ -121,7 +121,7 @@ fn close(app: &mut App, tx: &mut Tx) {
     // Or focus moves on to whatever row stands nearest under the page.
     tx.blur();
     app.menu = None;
-    // The gear still goes to a page of its own, which left no way back.
+    // On its own, with nothing under it to go back to.
     if app.nav.page == Page::Settings {
         app.nav.page = match app.nav.session {
             Some(_) => Page::Task,

@@ -16,7 +16,8 @@ mod host;
 mod hover;
 mod keys;
 mod listener;
-mod new_task;
+pub mod new_task;
+mod new_task_browser;
 mod notice;
 pub mod pages;
 mod part;
@@ -40,7 +41,7 @@ pub use host::HostCall;
 pub use hover::prefetches;
 pub use keys::{SHORTCUTS, Shortcut, chord, hint, keycaps, label, pressed};
 pub use listener::{Heard, Listener};
-pub use new_task::NewTaskBrowser;
+pub use new_task_browser::NewTaskBrowser;
 pub use notice::{Notice, NoticeKind, Sound};
 pub use part::{
     Action, Cover, FileAsk, Landmark, ModelPick, More, Page, PanelTab, Part, Picture, Place, PullBody, ServerAsk,
