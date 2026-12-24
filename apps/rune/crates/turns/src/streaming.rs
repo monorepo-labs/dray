@@ -278,4 +278,33 @@ mod tests {
             assert_eq!(target(&tool, &whole), expected);
         }
     }
+
+    /// The preview takes the first whole key it finds, so a `description` ahead
+    /// of its command would show and then swap.
+    #[test]
+    fn puts_command_before_description_on_every_captured_bash_call() {
+        let dir = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../desktop/src-tauri/src/harness/claude_code/fixtures"
+        );
+        let mut checked = 0;
+        for file in std::fs::read_dir(dir).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_none_or(|e| e != "jsonl") {
+                continue;
+            }
+            let log = std::fs::read_to_string(path).unwrap();
+            for line in log.lines().filter(|l| l.contains(r#""type":"assistant""#)) {
+                // The raw text, since a parsed object forgets the order.
+                for call in line.split(r#""name":"Bash","input":"#).skip(1) {
+                    let Some(described) = call.find(r#""description":"#) else {
+                        continue;
+                    };
+                    assert!(call.find(r#""command":"#).is_some_and(|at| at < described), "{call}");
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 0);
+    }
 }
