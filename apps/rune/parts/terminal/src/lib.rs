@@ -321,6 +321,7 @@ fn pane(app: &App, row: &str, tab: &TermTab, outside: bool) -> El {
         .color(colours.foreground)
         .clip_corners([0.0, 0.0, radius::SHEET, radius::SHEET])
         .focusable(true)
+        .focus_on_press()
         .no_focus_ring()
         .on_mount(show)
         .on_unmount(rest)

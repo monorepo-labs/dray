@@ -12,6 +12,7 @@ rune.workspace = true
 ui-base.workspace = true
 ui-issues.workspace = true
 ui-prs.workspace = true
+ui-term.workspace = true
 part-accounts.workspace = true
 part-add-server.workspace = true
 part-assistants.workspace = true
