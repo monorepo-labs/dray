@@ -6,6 +6,7 @@
 //! caller chains its own `.on_press(…)`. Anything floating is pushed onto the
 //! window's layer, so it is never clipped by what it hangs off.
 
+mod brand;
 mod button;
 mod dialog;
 mod field;
@@ -15,9 +16,10 @@ mod scroll;
 mod shimmer;
 mod tabs;
 
+pub use brand::{brand_cards, brand_heading, brand_indent, brand_tiles};
 pub use button::{Button, Size, Variant};
 pub use dialog::Dialog;
-pub use field::{input, kbd, spinner, switch};
+pub use field::{FieldState, input, input_box, kbd, spinner, switch};
 pub use list::{divider, empty, group_header, list_row};
 pub use menu::{At, Entry, Item, Menu};
 pub use scroll::{SCROLL_BAR, scroll_bar};
