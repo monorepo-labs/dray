@@ -2047,7 +2047,8 @@ wrap_load_handler! {
     }
 
     impl LoadHandler {
-        fn on_loading_state_change(&self, _browser: Option<&mut Browser>, is_loading: ::std::os::raw::c_int, can_go_back: ::std::os::raw::c_int, can_go_forward: ::std::os::raw::c_int) {
+        fn on_loading_state_change(&self, browser: Option<&mut Browser>, is_loading: ::std::os::raw::c_int, can_go_back: ::std::os::raw::c_int, can_go_forward: ::std::os::raw::c_int) {
+            let shown = browser.and_then(|b| b.main_frame()).map(|f| CefString::from(&f.url()).to_string());
             update_tab(self.tab, |t| {
                 if is_loading != 0 && !t.loading {
                     t.held_error = t.error.take();
@@ -2055,6 +2056,12 @@ wrap_load_handler! {
                 } else if is_loading == 0 && t.loading {
                     if !t.committed && t.error.is_none() {
                         t.error = t.held_error.take();
+                        // `load` drew the address before its page answered. One
+                        // that never came, as after "Leave site?" was cancelled,
+                        // leaves the page still there.
+                        if let Some(url) = shown.filter(|url| !url.is_empty()) {
+                            t.url = url;
+                        }
                     }
                     t.held_error = None;
                 }
@@ -2222,6 +2229,14 @@ wrap_keyboard_handler! {
             }
             let raw_down = sys::cef_key_event_type_t::from(event.type_)
                 == sys::cef_key_event_type_t::KEYEVENT_RAWKEYDOWN;
+            // Chrome's own window leaves fullscreen on Escape; an embedded one
+            // is told to. The view keeps its size, so nothing is resized.
+            if raw_down && event.windows_key_code == 0x1B {
+                if let Some(host) = browser.as_ref().and_then(|b| b.host()).filter(|h| h.is_fullscreen() != 0) {
+                    host.exit_fullscreen(0);
+                    return 1;
+                }
+            }
             // The app's accelerator is ⌘ on a Mac and Ctrl elsewhere, and
             // `useHotkey` takes either, so Linux and Windows read Ctrl as the
             // ⌘ here.

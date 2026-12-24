@@ -251,7 +251,7 @@ desktop = [
   "dep:tauri-plugin-deep-link",
   "dep:tauri-plugin-single-instance",
   "dep:notify-rust",
-  "dep:secret-service",
+  "keyring",
   "dep:cpal",
   "dep:rubato",
   "dep:earshot",
@@ -279,8 +279,13 @@ desktop = [
   "dep:zbus",
   # Windows' speaker mute while dictating. See transcription/audio.rs.
   "dep:windows",
+  "dray-bot",
 ]
 cef = ["desktop", "dep:cef", "dep:gtk", "dep:gdkx11", "dep:x11"]
+# The vault's key in the OS's own keystore, for a server that runs beside its
+# reader's desktop. On its own for an app drawn without Tauri; `dray-serve`
+# leaves it off and asks for a passphrase. See vault.rs.
+keyring = ["dep:secret-service"]
 # `connect` and TLS: a server reaches other machines too (machines.rs).
 serve = [
   "dep:tokio-tungstenite",
@@ -296,6 +301,9 @@ serve = [
   "dep:transcribe-serve",
   "dep:earshot",
 ]
+# A new home starts with Dray Bot. For an app's own server, Tauri or not;
+# `dray-serve` leaves it off, or each one added would bring another. See bots.rs.
+dray-bot = []
 
 [target.'cfg(any(target_os = "macos", target_os = "linux", windows))'.dependencies.cef]
 version = "158.0.0"
@@ -345,6 +353,7 @@ features = [
   "Win32_Storage_FileSystem",
   "Win32_System_Console",
   "Win32_System_Environment",
+  "Win32_System_JobObjects",
   "Win32_System_LibraryLoader",
   "Win32_System_Registry",
   "Win32_UI_WindowsAndMessaging",

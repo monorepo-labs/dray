@@ -164,10 +164,20 @@ export function offlineLine(id: ServerId): string | null {
 }
 
 /// `prev` with `server`'s share replaced by `next`, which is how a list merged
-/// from several servers takes one server's fresh answer. Local stays first.
-export function mergeFrom<T>(prev: T[], server: ServerId, next: T[], pathOf: (item: T) => string): T[] {
+/// from several servers takes one server's fresh answer. Local stays first and
+/// the rest keep the server list's order, never the order they answered in.
+export function mergeFrom<T>(
+  prev: T[],
+  server: ServerId,
+  next: T[],
+  pathOf: (item: T) => string,
+  order: ServerId[] = servers.map((s) => s.id),
+): T[] {
   const others = prev.filter((item) => serverOfPath(pathOf(item)) !== server);
-  return server === LOCAL ? [...next, ...others] : [...others, ...next];
+  const rank = (id: ServerId) => (id === LOCAL ? -1 : order.includes(id) ? order.indexOf(id) : order.length);
+  const own = rank(server);
+  const after = others.findIndex((item) => rank(serverOfPath(pathOf(item))) > own);
+  return after === -1 ? [...others, ...next] : [...others.slice(0, after), ...next, ...others.slice(after)];
 }
 
 const armed = new Map<string, Set<ServerId>>();

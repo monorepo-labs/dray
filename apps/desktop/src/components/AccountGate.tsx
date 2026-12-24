@@ -7,6 +7,7 @@ import { useQuitAtOnce } from "@/hooks/useQuitAtOnce";
 import { type GateReason, trackSignInGate } from "@/lib/analytics";
 import { useLocalServer } from "@/lib/servers";
 import { onFocusChange } from "@/lib/focus";
+import { gateKey } from "@/lib/gateKeys";
 import { blocksSignIn, ONBOARDED, SIGNED_IN } from "@/lib/signInGate";
 import { signInAsked, signInRequired, SKIPPED } from "@/lib/signInNudge";
 import { invoke, listen, LOCAL } from "@/lib/transport";
@@ -197,11 +198,7 @@ export default function AccountGate({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!covering) return;
     (document.activeElement as HTMLElement | null)?.blur?.();
-    const hold = (e: KeyboardEvent) => {
-      if ((e.target as Element | null)?.closest?.("[data-sign-in-gate]")) return;
-      e.stopPropagation();
-      e.preventDefault();
-    };
+    const hold = (e: KeyboardEvent) => gateKey(e, document.querySelector("[data-sign-in-gate]"));
     window.addEventListener("keydown", hold, true);
     return () => window.removeEventListener("keydown", hold, true);
   }, [covering]);
@@ -209,7 +206,8 @@ export default function AccountGate({ children }: { children: ReactNode }) {
   // Until the server answers, a machine signed in last time draws the app,
   // which is nearly always right; anyone else sees the gate's empty frame.
   const open = signedIn || (skipped && (!shut || bypassed)) || (!account && !failed && remembered);
-  useQuitAtOnce(!open);
+  // Over the app too, where the question opens behind the gate.
+  useQuitAtOnce(!open || covering);
 
   let view: GateView | null = null;
   if (account?.signingIn) view = { kind: "waiting", method: account.signingIn, finishing: account.finishing };

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { invoke } from "@/lib/transport";
+import { useReadAgain } from "@/hooks/useReadAgain";
+import { unreached } from "@/lib/heldAnswers";
+import { invoke, serverOfPath } from "@/lib/transport";
 
 import { reconcileLog } from "@/lib/commit";
 import type { Commit } from "@/types/events";
@@ -21,7 +23,7 @@ const LOG_PAGE = 50;
 /// `active` sits in the deps for [useChanges]' reason: events that landed while
 /// the view was hidden bumped `revision` with the effect off, so coming back on
 /// screen has to count as a reason to re-read.
-function usePolledRead(cwd: string, revision: string, active: boolean, read: () => void) {
+function usePolledRead(cwd: string, revision: string, active: boolean, read: () => void, again: number) {
   const started = useRef(false);
 
   // A new directory is a different repository, so whatever was read for the old
@@ -43,7 +45,7 @@ function usePolledRead(cwd: string, revision: string, active: boolean, read: () 
 
     const timer = setTimeout(read, REFRESH_DEBOUNCE);
     return () => clearTimeout(timer);
-  }, [cwd, active, revision, read]);
+  }, [cwd, active, revision, read, again]);
 }
 
 /// The tree HEAD points at — the baseline the uncommitted list diffs against.
@@ -65,6 +67,7 @@ export function useHeadTree(
   const [settled, setSettled] = useState(false);
 
   const issued = useRef(0);
+  const { again, missed } = useReadAgain(serverOfPath(cwd));
 
   const read = useCallback(() => {
     const token = ++issued.current;
@@ -75,11 +78,15 @@ export function useHeadTree(
         // string with the same characters would re-key it every read.
         setTree((prev) => (prev === next ? prev : next ?? null));
       })
-      // A directory that isn't a repository answers `null`, so there is no
-      // error here worth showing — the view draws its empty state either way.
-      .catch(() => issued.current === token && setTree(null))
-      .finally(() => issued.current === token && setSettled(true));
-  }, [cwd]);
+      .then(() => issued.current === token && setSettled(true))
+      .catch((e) => {
+        if (issued.current !== token) return;
+        // No answer is not the answer "no repository".
+        if (unreached(e)) return missed();
+        setTree(null);
+        setSettled(true);
+      });
+  }, [cwd, missed]);
 
   const [seeded, setSeeded] = useState(cwd);
   if (seeded !== cwd) {
@@ -88,7 +95,7 @@ export function useHeadTree(
     setSettled(false);
   }
 
-  usePolledRead(cwd, revision, active, read);
+  usePolledRead(cwd, revision, active, read, again);
 
   return { tree, settled, refresh: read };
 }
@@ -135,6 +142,7 @@ export function useCommitLog(
 
   const issued = useRef(0);
   const paging = useRef(false);
+  const { again, missed } = useReadAgain(serverOfPath(cwd));
 
   const read = useCallback(() => {
     const token = ++issued.current;
@@ -146,13 +154,17 @@ export function useCommitLog(
         setHasMore(page.length === LOG_PAGE);
         setError(null);
       })
-      .catch((e) => issued.current === token && setError(String(e)))
+      .catch((e) => {
+        if (issued.current !== token) return;
+        setError(String(e));
+        if (unreached(e)) missed();
+      })
       .finally(() => {
         if (issued.current !== token) return;
         setLoading(false);
         setSettled(true);
       });
-  }, [cwd, command]);
+  }, [cwd, command, missed]);
 
   const loadMore = useCallback(() => {
     if (paging.current) return;
@@ -191,7 +203,7 @@ export function useCommitLog(
     setHasMore(false);
   }
 
-  usePolledRead(cwd, revision, active, read);
+  usePolledRead(cwd, revision, active, read, again);
 
   return { commits, error, loading, settled, hasMore, loadMore, refresh: read };
 }

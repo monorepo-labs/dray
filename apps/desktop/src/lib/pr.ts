@@ -435,9 +435,29 @@ export function readyTransitions(
   return { next, became };
 }
 
+/// [readyToMerge] for the "Ready to merge" notice, which also waits for the
+/// checks: GitHub reads a PR as `CLEAN` while a check it does not require runs.
+export function readyToAnnounce(pr: MergeState & { checksState: PrChecksState }): boolean | null {
+  const ready = readyToMerge(pr);
+  return ready && pr.checksState === "RUNNING" ? false : ready;
+}
+
 /// Whether the PR can land, in the words the reader needs.
 export function mergeReadiness(pr: PullRequest): Readiness {
-  switch (mergeVerdict(pr)) {
+  const verdict = mergeVerdict(pr);
+  const checks = summarizeChecks(pr.checks);
+  // GitHub says `UNSTABLE` for a check still going as for one that failed, and
+  // `CLEAN` over one it does not require, so the checks themselves settle it.
+  if (checks.pending > 0 && (verdict === "unstable" || verdict === "ready")) {
+    return checks.failed > 0
+      ? {
+          tone: "pending",
+          label: "Checks not passing",
+          detail: "Merging is allowed, but something is red and checks are still running.",
+        }
+      : { tone: "pending", label: "Checks running", detail: "Merging is allowed, but checks are still running." };
+  }
+  switch (verdict) {
     case "merged":
       return { tone: "neutral", label: "Merged" };
     case "closed":
