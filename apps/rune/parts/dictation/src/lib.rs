@@ -1,13 +1,136 @@
-//! The microphone button and dictating into the composer.
+//! The microphone button, and the beam that shows it hears you.
 //!
-//! A stand-in. PARTS.md, "dictation", says what goes here.
+//! Draws the composer's [`Place::ComposerSend`] and [`Place::ComposerGlow`].
+//! What a press does, and where the words go, is `ui_dictation::recorder`.
 
-use ui_base::Part;
+mod control;
+
+use rune::{Chord, El, KeyEvent, Tx};
+use serde_json::Value;
+use ui_base::kit::voice_beam;
+use ui_base::{App, Page, Part, Place, Shortcut, View, pressed};
+use ui_dictation::recorder::{self, Recorder};
+use ui_dictation::settings;
 
 pub struct Dictation;
 
 impl Part for Dictation {
     fn id(&self) -> &'static str {
         "dictation"
+    }
+
+    fn init(&self, app: &mut App) {
+        ui_dictation::start(app);
+    }
+
+    fn draw(&self, place: Place, app: &App) -> Option<El> {
+        match place {
+            Place::ComposerSend(composer) => Some(control::draw(app, composer)),
+            Place::ComposerGlow(_) => {
+                let light = app.part::<Recorder>()?.beam()?;
+                Some(voice_beam(app.look(), "dictation/beam", light))
+            }
+            _ => None,
+        }
+    }
+
+    fn event(&self, name: &str, payload: &Value, app: &mut App, tx: &mut Tx) {
+        settings::event(app, name, payload, tx);
+    }
+
+    /// What the speakers were before a recording muted them is known here alone.
+    fn quit(&self, _: &mut App) {
+        ui_dictation::engine::audio::restore_other_audio();
+    }
+
+    fn key(&self, key: &KeyEvent, app: &mut App, tx: &mut Tx) -> bool {
+        // Settings covers the app, and a chord there would act on what nobody sees.
+        if pressed(app, Shortcut::Dictate, key, tx) && app.nav.page != Page::Settings {
+            recorder::toggle(app, tx);
+            return true;
+        }
+        let esc = Chord::parse("escape").is_ok_and(|esc| esc.matches_tx(key, tx));
+        esc && composer_up(app) && recorder::escape(app, tx)
+    }
+}
+
+/// Esc is the composer's, so it answers only while there is one on screen.
+fn composer_up(app: &App) -> bool {
+    match app.nav.page {
+        Page::NewTask => true,
+        Page::Task => app.nav.view == View::Chat,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Key, Mods};
+    use serde_json::json;
+    use ui_dictation::recorder::Phase;
+
+    use super::*;
+
+    fn press(app: &mut App, key: Key, shift: bool) -> bool {
+        let mods = Mods {
+            cmd: matches!(key, Key::Command(_)),
+            shift,
+            ..Mods::default()
+        };
+        Dictation.key(&KeyEvent { key, mods }, app, &mut Tx::default())
+    }
+
+    fn mod_d(app: &mut App) -> bool {
+        press(app, Key::Command('d'), false)
+    }
+
+    fn esc(app: &mut App) -> bool {
+        press(app, Key::Escape, false)
+    }
+
+    fn app() -> App {
+        let mut app = App::with_parts(&[&Dictation]);
+        app.answers(&[
+            ("start_transcription", Value::Null),
+            ("cancel_transcription", Value::Null),
+        ]);
+        app
+    }
+
+    fn phase(app: &App) -> Phase {
+        app.part::<Recorder>().map_or(Phase::Idle, |r| r.phase)
+    }
+
+    #[test]
+    fn the_chord_dictates_everywhere_but_over_settings() {
+        let mut app = app();
+        app.nav.page = Page::Settings;
+        assert!(!mod_d(&mut app));
+        app.nav.page = Page::Issues;
+        assert!(mod_d(&mut app));
+        assert_eq!(phase(&app), Phase::Recording);
+    }
+
+    #[test]
+    fn a_chord_the_reader_moved_is_the_one_that_works() {
+        let mut app = app();
+        app.prefs.set("ade.shortcuts", json!({ "dictate": "mod+shift+m" }));
+        assert!(!mod_d(&mut app));
+        assert!(press(&mut app, Key::Command('m'), true));
+    }
+
+    #[test]
+    fn esc_is_the_recorders_only_while_it_records_under_a_composer() {
+        let mut app = app();
+        assert!(!esc(&mut app));
+        mod_d(&mut app);
+        app.nav.page = Page::Issues;
+        assert!(!esc(&mut app));
+        app.nav.page = Page::Task;
+        app.nav.view = View::Files;
+        assert!(!esc(&mut app));
+        app.nav.view = View::Chat;
+        assert!(esc(&mut app) && phase(&app) == Phase::Recording);
+        assert!(esc(&mut app) && phase(&app) == Phase::Idle);
     }
 }

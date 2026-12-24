@@ -1,0 +1,51 @@
+[package]
+name = "ui-dictation"
+version.workspace = true
+# The desktop's own, since `engine` compiles its files.
+edition = "2021"
+publish.workspace = true
+
+[dependencies]
+anyhow = "1"
+dray_core.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["fs", "macros", "rt-multi-thread", "sync", "time"] }
+ui-base.workspace = true
+uuid.workspace = true
+
+# The versions the app's recorder builds with (apps/desktop/src-tauri/Cargo.toml).
+cpal = "0.18"
+earshot = "1.2"
+rubato = "5"
+transcribe-cpp = { version = "0.4", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = { version = "0.18", features = ["pulseaudio"] }
+futures.workspace = true
+zbus = { version = "5", default-features = false, features = ["async-io"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+  "Win32_Media_Audio",
+  "Win32_Media_Audio_Endpoints",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Variant",
+] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Power", "Win32_UI_WindowsAndMessaging"] }
+
+# The desktop's files bring their own tests.
+[dev-dependencies]
+futures-util = "0.3"
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

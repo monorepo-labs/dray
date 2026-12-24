@@ -50,6 +50,7 @@ ui-markdown = { path = "crates/markdown" }
 ui-turns = { path = "crates/turns" }
 ui-code = { path = "crates/code" }
 ui-cloud = { path = "crates/cloud" }
+ui-dictation = { path = "crates/dictation" }
 ui-editor = { path = "crates/editor" }
 ui-issues = { path = "crates/issues" }
 ui-machines = { path = "crates/machines" }

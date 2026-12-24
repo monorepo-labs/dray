@@ -545,6 +545,8 @@ Files: `components/UpdateRow.tsx` `components/ServerUpdateDialog.tsx` `component
 
 The microphone button, its beam, dictating into the composer. The engine is Rust in `src-tauri`, app-only.
 
+The button and the shortcut are `parts/dictation`. What they do is `crates/dictation`, which the composer and `dictation-settings` read too: `recorder` is `useRecorder`, `settings` is `useTranscriptionSettings`, and `engine` compiles the desktop's own capture, live decode and model by path. The beam is `ui_kit::{voice_beam, agent_beam}`; `tabs` and `pages` want the second. Left: transcribing on another server, which waits on `servers`.
+
 Files: `components/composer/DictateControl.tsx` `components/browser/AgentBeam.tsx` `hooks/useTranscription.ts` `lib/voiceLevel.ts`
 
 ### sign-in
