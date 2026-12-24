@@ -1,15 +1,14 @@
-//! What the next task will start with. Three parts meet here: `new-task`
-//! writes [`Start`], `pickers` writes [`Picks`], and the composer sends on both.
-//! Each is read with `app.part::<Start>()`, like any part's own state.
+//! Where the next task will start. `new-task` writes [`Start`] and the composer
+//! sends on it, with the picks in [`ui_store::Controls`]. It is read with
+//! `app.part::<Start>()`, like any part's own state.
 
-use dray_core::events::ApprovalPolicy;
 use dray_core::git::BranchList;
-use serde_json::Value;
 
 /// Where the next task runs, and which draft the composer is on.
 #[derive(Clone, Default)]
 pub struct Start {
     /// A checkout's path, or a stand-in for no project or a machine without one.
+    /// [`Store::project`](ui_store::Store) follows it, which is what a send goes by.
     pub project: Option<String>,
     /// Of `project`. `None` until read, and for a folder that is no repo.
     pub branches: Option<BranchList>,
@@ -51,20 +50,4 @@ impl Start {
 /// An open draft's composer key. Never a session's id, which is a bare uuid.
 pub fn draft_key(id: &str) -> String {
     format!("draft:{id}")
-}
-
-/// What the reader picked for the composer, as picked: a stance this agent can't
-/// honour is narrowed by whoever sends or warms, so a draft moved to another
-/// agent still holds the one chosen. Opening a draft writes its picks here and
-/// then says [`Action::Picked`](crate::Action::Picked). No model means nothing
-/// is picked yet.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Picks {
-    /// As the wire spells it.
-    pub harness: Value,
-    pub model: String,
-    /// As the wire spells it, `Null` for none.
-    pub effort: Value,
-    pub permission_mode: ApprovalPolicy,
-    pub fast: bool,
 }

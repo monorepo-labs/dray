@@ -23,7 +23,6 @@ mod reply;
 mod runs;
 pub mod sign_in;
 pub mod snapshot;
-pub mod stance;
 mod start;
 mod taggable;
 pub mod to_task;
@@ -44,7 +43,7 @@ pub use part::{
 pub use prefs::Prefs;
 pub use reply::{reply, set_reply, take_reply};
 pub use runs::{OpenRuns, RunTab};
-pub use start::{DraftRow, Picks, Start, draft_key};
+pub use start::{DraftRow, Start, draft_key};
 pub use taggable::taggable;
 pub use updater::{ManualCheck, UpdateStatus, Updater};
 pub use window::{offscreen, run};

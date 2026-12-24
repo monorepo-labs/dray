@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use ui_turns::queue::{self, Queued};
 
-use crate::effect::{Effect, GiveBack, Prompt};
+use crate::effect::{Effect, Errand, GiveBack, Prompt, Ran};
 use crate::lost::{Landed, Lost, StartFrom, words_of};
 use crate::provisional::{Events, next_main_seq, provisional_id};
 use crate::servers::{qualify, server_of, split_path};
@@ -37,7 +37,12 @@ pub(crate) struct Sends {
     queue_seen: HashMap<String, Vec<String>>,
     /// A later queue makes an earlier one's file read old news.
     queue_reads: HashMap<String, u64>,
+    /// What waits on each errand that is out.
+    errands: HashMap<u64, Errands>,
+    errand: u64,
 }
+
+type Errands = Box<dyn FnOnce(&mut Store, Result<Ran, Option<String>>) + Send>;
 
 /// One send on its way, on the picks it was made with.
 #[derive(Clone)]
@@ -64,6 +69,8 @@ struct Sending {
     here: u64,
     /// The row drawn for it.
     row: String,
+    /// Where its files are on the machine it goes to, once they are there.
+    uploaded: Option<Vec<String>>,
     edit: Option<u64>,
     model_moves: u64,
 }
@@ -143,6 +150,7 @@ impl Store {
             words,
             here: self.moves,
             row: provisional_id(),
+            uploaded: None,
             edit: self.unsent_edit(&session),
             model_moves: self.picks.moves.get(&session).copied().unwrap_or(0),
             start,
@@ -162,7 +170,7 @@ impl Store {
     /// The same words went out before and were never answered for.
     fn asked_after(&mut self, mut sending: Sending, landed: Result<Landed, String>) {
         match landed {
-            Err(e) => self.refused(sending, e),
+            Err(e) => self.refused(sending, Some(e)),
             Ok(Landed::Fresh) => self.place_task(sending),
             Ok(Landed::Again(id)) => {
                 sending.session = id;
@@ -189,6 +197,21 @@ impl Store {
         if !sending.starts {
             return self.begin(sending);
         }
+        if sending.prompt.own_machine {
+            let (project, prompt) = (sending.cwd.clone(), sending.prompt.clone());
+            return self.errand(Errand::Place { project, prompt }, move |store, ran| match ran {
+                Ok(Ran::Placed { path, projects }) => {
+                    store.projects_of(server_of(&path), projects);
+                    (sending.cwd, sending.project) = (path.clone(), path);
+                    (sending.placed, sending.worktree) = (true, true);
+                    // Of the checkout here, which this machine never saw.
+                    sending.prompt.base_ref = None;
+                    store.begin(sending);
+                }
+                Ok(_) => store.refused(sending, None),
+                Err(why) => store.refused(sending, why),
+            });
+        }
         if place::is_no_project(&sending.cwd) {
             let args = json!({ "hint": sending.prompt.text });
             return self.call_server(server.clone(), "new_scratch_dir", args, move |store, made| match made {
@@ -203,7 +226,7 @@ impl Store {
                         false => e,
                     };
                     // Said wherever the reader is: no task stands to show it.
-                    store.refused(sending, why.clone());
+                    store.refused(sending, Some(why.clone()));
                     store.say(why);
                 }
             });
@@ -212,17 +235,27 @@ impl Store {
             return self.begin(sending);
         }
         let Some(slug) = place::attach_slug(&sending.cwd).map(str::to_string) else {
-            return self.refused(sending, "Only a GitHub project can be added to another machine.".into());
+            let why = "Only a GitHub project can be added to another machine.";
+            return self.refused(sending, Some(why.into()));
         };
         self.cloning = Some(sending.cwd.clone());
+        let (pick, prompt) = (sending.cwd.clone(), sending.prompt.clone());
+        self.errand(Errand::Reach { pick, prompt }, move |store, ran| match ran {
+            Ok(_) => store.clone_for(sending, server, slug),
+            Err(why) => {
+                store.cloning = None;
+                store.refused(sending, why);
+            }
+        });
+    }
+
+    fn clone_for(&mut self, mut sending: Sending, server: String, slug: String) {
         let args = json!({ "slug": slug });
         self.call_server(server.clone(), "clone_github_repo", args, move |store, reply| {
             store.cloning = None;
             let list = reply.and_then(|r| serde_json::from_value::<Vec<Project>>(r).map_err(|e| e.to_string()));
             let made = list.and_then(|list| {
-                store.projects.retain(|p| server_of(&p.path) != server);
-                store.projects.extend(list);
-                store.list_version += 1;
+                store.projects_of(&server, list);
                 let is = |p: &&Project| {
                     p.remote
                         .as_deref()
@@ -243,9 +276,33 @@ impl Store {
                     (sending.cwd, sending.project, sending.placed) = (path.clone(), path, true);
                     store.begin(sending);
                 }
-                Err(e) => store.refused(sending, e),
+                Err(e) => {
+                    store.ask(Effect::NotPlaced(e));
+                    store.refused(sending, None);
+                }
             }
         });
+    }
+
+    /// One machine's projects as it just listed them, in place of what was held of it.
+    fn projects_of(&mut self, server: &str, list: Vec<Project>) {
+        self.projects.retain(|p| server_of(&p.path) != server);
+        self.projects.extend(list);
+        self.list_version += 1;
+    }
+
+    fn errand(&mut self, errand: Errand, then: impl FnOnce(&mut Store, Result<Ran, Option<String>>) + Send + 'static) {
+        self.sends.errand += 1;
+        let id = self.sends.errand;
+        self.sends.errands.insert(id, Box::new(then));
+        self.ask(Effect::Errand(id, errand));
+    }
+
+    /// An [`Effect::Errand`] is over. A failure with no words was said already.
+    pub fn ran(&mut self, errand: u64, how: Result<Ran, Option<String>>) {
+        if let Some(then) = self.sends.errands.remove(&errand) {
+            then(self, how);
+        }
     }
 
     /// The pick moves onto the clone its machine just made, as the newest one.
@@ -267,9 +324,11 @@ impl Store {
 
     /// Refused before there was a task: the words go back where they were typed,
     /// or under what a reader who moved on has in the new-task composer.
-    fn refused(&mut self, sending: Sending, why: String) {
+    fn refused(&mut self, sending: Sending, why: Option<String>) {
         let stayed = sending.here == self.moves;
-        self.fail(sending.here, why);
+        if let Some(why) = why {
+            self.fail(sending.here, why);
+        }
         let to = sending.prompt.session.clone().filter(|_| stayed);
         self.give_back(sending.prompt, to, !stayed);
     }
@@ -281,7 +340,8 @@ impl Store {
     /// Draws the send and takes its place in line.
     fn begin(&mut self, mut sending: Sending) {
         if sending.starts && sending.session.is_empty() {
-            sending.session = uuid::Uuid::new_v4().to_string();
+            let id = sending.prompt.id.clone();
+            sending.session = id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         }
         let id = sending.session.clone();
         if sending.starts {
@@ -312,9 +372,32 @@ impl Store {
             Some(line) => line.push_back(sending),
             None => {
                 self.sends.lines.insert(id, VecDeque::new());
-                self.dispatch(sending);
+                self.wake(sending);
             }
         }
+    }
+
+    /// Another machine may be asleep, and has none of the prompt's files.
+    fn wake(&mut self, mut sending: Sending) {
+        let server = server_of(&sending.cwd);
+        if server == crate::LOCAL {
+            return self.dispatch(sending);
+        }
+        let errand = Errand::Wake {
+            session: sending.session.clone(),
+            server: server.into(),
+            row: sending.row.clone(),
+            prompt: sending.prompt.clone(),
+        };
+        self.errand(errand, move |store, ran| match ran {
+            Ok(ran) => {
+                if let Ran::Uploaded(paths) = ran {
+                    sending.uploaded = Some(paths);
+                }
+                store.dispatch(sending);
+            }
+            Err(why) => store.failed(sending, why, false),
+        });
     }
 
     /// The send ahead has its answer. `has_task` is false where it was the one
@@ -325,7 +408,7 @@ impl Store {
         };
         match next {
             None => drop(self.sends.lines.remove(id)),
-            Some(next) if has_task => self.dispatch(next),
+            Some(next) if has_task => self.wake(next),
             // Behind the prompt that failed, which went to the same composer.
             Some(next) => {
                 self.give_back(next.prompt, None, true);
@@ -341,7 +424,7 @@ impl Store {
             return self.last_turns(&sending, FIRST_TURNS, move |store, sending, logged| {
                 let logged = match logged {
                     Ok(logged) => logged,
-                    Err(e) => return store.failed(sending, e, false),
+                    Err(e) => return store.failed(sending, Some(e), false),
                 };
                 let paths = sending.prompt.attachments.iter();
                 let files: Vec<&str> = paths
@@ -378,9 +461,9 @@ impl Store {
             Ok(_) => store.note_and_send(sending),
             Err(e) if e.contains("unknown command") => {
                 let name = store.server_name(store.servers.of(&sending.session));
-                store.failed(sending, format!("{name} needs an update"), false);
+                store.failed(sending, Some(format!("{name} needs an update")), false);
             }
-            Err(e) => store.failed(sending, e, false),
+            Err(e) => store.failed(sending, Some(e), false),
         });
     }
 
@@ -401,7 +484,7 @@ impl Store {
         // Not loaded here, its last turn tells this send from an older one.
         self.last_turns(&sending, 1, move |store, sending, logged| match logged {
             Ok(logged) => store.note_message(sending, logged.iter().map(|e| e.id.clone()).collect()),
-            Err(e) => store.failed(sending, e, false),
+            Err(e) => store.failed(sending, Some(e), false),
         });
     }
 
@@ -420,7 +503,7 @@ impl Store {
             let out = reply.and_then(|r| serde_json::from_value::<SendOutcome>(r).map_err(|e| e.to_string()));
             match out {
                 Ok(outcome) => store.answered(sending, outcome),
-                Err(e) => store.failed(sending, e, true),
+                Err(e) => store.failed(sending, Some(e), true),
             }
         });
     }
@@ -463,10 +546,10 @@ impl Store {
     }
 
     /// `out` says the prompt itself went, so its server may still hold it.
-    fn failed(&mut self, sending: Sending, why: String, out: bool) {
+    fn failed(&mut self, mut sending: Sending, why: Option<String>, out: bool) {
         let id = sending.session.clone();
         if out {
-            self.sends.lost.answered(&id, Some(&why));
+            self.sends.lost.answered(&id, why.as_deref());
         }
         self.release(&id);
         self.undraw(&sending);
@@ -480,10 +563,16 @@ impl Store {
             self.drop_unmade(&id);
         }
         let stayed = sending.here == self.moves;
-        self.fail(sending.here, why);
-        if stayed {
-            let to = sending.prompt.session.clone();
-            self.give_back(sending.prompt, to, false);
+        if let Some(why) = why {
+            self.fail(sending.here, why);
+        }
+        if stayed || sending.prompt.id.is_some() {
+            if !stayed {
+                // Only the page that sent it hears. Its composer has moved on.
+                sending.prompt.attachments.clear();
+            }
+            let to = sending.prompt.session.clone().filter(|_| stayed);
+            self.give_back(sending.prompt, to, !stayed);
         }
         self.leave(&id, !sending.starts);
     }
@@ -750,7 +839,8 @@ impl Sending {
 
     fn args(&self) -> Value {
         let mut args = self.picks();
-        let paths: Vec<&str> = self.prompt.attachments.iter().map(|a| a.path.as_str()).collect();
+        let picked = || self.prompt.attachments.iter().map(|a| a.path.clone()).collect();
+        let paths: Vec<String> = self.uploaded.clone().unwrap_or_else(picked);
         let more = json!({
             "sessionId": self.session,
             "prompt": self.prompt.text,
@@ -928,6 +1018,19 @@ mod tests {
         back.collect()
     }
 
+    /// The errand just asked for.
+    fn errand(store: &mut Store) -> Errand {
+        let mut asked = store.take_effects().into_iter().filter_map(|e| match e {
+            Effect::Errand(_, errand) => Some(errand),
+            _ => None,
+        });
+        asked.next_back().expect("an errand")
+    }
+
+    fn ran(store: &mut Store, how: Result<Ran, Option<String>>) {
+        store.ran(store.sends.errand, how);
+    }
+
     fn prompt_event(id: &str, seq: u64, text: &str, queued: bool) -> Value {
         event_json(
             "s",
@@ -1089,6 +1192,8 @@ mod tests {
             ..says(None, "go")
         });
         assert!(store.cloning.is_some());
+        assert!(matches!(errand(&mut store), Errand::Reach { pick, .. } if pick == "/:attach/github.com/a/b"));
+        ran(&mut store, Ok(Ran::Done));
         let made =
             json!([{ "path": "/src/b", "name": "b", "space": null, "remote": "github.com/A/b", "lastSelected": "" }]);
         the(&mut store, "clone_github_repo").answers(&mut store, made);
@@ -1107,6 +1212,99 @@ mod tests {
             (&send.args["cwd"], &send.args["useWorktree"]),
             (&json!("/src/b"), &json!(true))
         );
+
+        look(&mut store, None);
+        store.project = Some("/:attach/github.com/a/b".into());
+        store.take_effects();
+        store.send(says(None, "more"));
+        ran(&mut store, Ok(Ran::Done));
+        the(&mut store, "clone_github_repo").fails(&mut store, "no disk");
+        let said = store.take_effects();
+        assert!(
+            said.iter()
+                .any(|e| matches!(e, Effect::NotPlaced(why) if why == "no disk"))
+        );
+        assert_eq!((store.cloning.as_ref(), store.error.as_ref()), (None, None));
+    }
+
+    #[test]
+    fn a_task_on_a_machine_of_its_own_waits_for_it() {
+        let own = |id: &str| Prompt {
+            id: Some(id.into()),
+            own_machine: true,
+            base_ref: Some("next".into()),
+            ..says(None, "go")
+        };
+        let mut store = open();
+        look(&mut store, None);
+        store.project = Some("/repo".into());
+        store.send(own("new"));
+        assert!(matches!(errand(&mut store), Errand::Place { project, .. } if project == "/repo"));
+        assert_eq!(store.selected(), None, "no task to show yet");
+        ran(
+            &mut store,
+            Ok(Ran::Placed {
+                path: "dray://box/src/repo".into(),
+                projects: Vec::new(),
+            }),
+        );
+        assert_eq!(store.selected(), Some("new"));
+        ran(&mut store, Ok(Ran::Uploaded(Vec::new())));
+        let send = the(&mut store, "send_msg");
+        assert_eq!(
+            (&send.args["sessionId"], &send.args["cwd"]),
+            (&json!("new"), &json!("/src/repo"))
+        );
+        assert_eq!(
+            (&send.args["useWorktree"], &send.args["baseRef"]),
+            (&json!(true), &Value::Null)
+        );
+
+        // Refused with a notice of its own, so no line says it too.
+        look(&mut store, None);
+        store.send(own("other"));
+        store.take_effects();
+        ran(&mut store, Err(None));
+        assert_eq!(store.error, None);
+        assert_eq!(given_back(&mut store), [(None, "go".into(), false)]);
+    }
+
+    #[test]
+    fn another_machine_wakes_and_takes_the_files_ahead_of_each_prompt() {
+        let mut store = open();
+        look(&mut store, None);
+        store.sessions[0].cwd = "dray://box/repo".into();
+        look(&mut store, Some("s"));
+        store.take_effects();
+        store.send(says(Some("s"), "one"));
+        store.send(says(Some("s"), "two"));
+        assert!(matches!(errand(&mut store), Errand::Wake { prompt, .. } if prompt.text == "one"));
+        ran(&mut store, Ok(Ran::Uploaded(vec!["/there/a.png".into()])));
+        let send = the(&mut store, "send_msg");
+        assert_eq!(send.args["attachmentPaths"], json!(["/there/a.png"]));
+        send.answers(&mut store, outcome(Value::Null));
+        assert!(matches!(errand(&mut store), Errand::Wake { prompt, .. } if prompt.text == "two"));
+        ran(&mut store, Err(Some("It would not wake.".into())));
+        assert_eq!(store.error.as_deref(), Some("It would not wake."));
+        assert_eq!(given_back(&mut store), [(Some("s".into()), "two".into(), false)]);
+    }
+
+    /// Its draft goes back on the list whoever is looking.
+    #[test]
+    fn a_start_with_a_page_behind_it_reports_to_a_reader_who_left() {
+        let mut store = open();
+        look(&mut store, None);
+        store.project = Some("/repo".into());
+        store.send(Prompt {
+            id: Some("new".into()),
+            ..says(None, "go")
+        });
+        let send = the(&mut store, "send_msg");
+        look(&mut store, Some("s"));
+        store.take_effects();
+        send.fails(&mut store, "no");
+        assert_eq!((store.error.as_deref(), store.selected()), (None, Some("s")));
+        assert_eq!(given_back(&mut store), [(None, "go".into(), true)]);
     }
 
     #[test]

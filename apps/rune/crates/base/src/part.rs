@@ -7,7 +7,7 @@ use dray_core::issues::{Issue, IssueRef, IssueTracker};
 use dray_core::models::{Effort, ModelId};
 use rune::{App as Host, El, KeyEvent, Tx};
 use serde_json::Value;
-use ui_store::{GiveBack, Prompt, Read, TermTab};
+use ui_store::{Errand, GiveBack, Prompt, Read, TermTab};
 use ui_turns::{Event, Item, Run, Transcript};
 use ui_wire::Reply;
 
@@ -476,14 +476,16 @@ pub enum Action {
     DeleteDraft(String),
     /// Dictation into the new task started or ended.
     Dictating(bool),
-    /// [`Picks`](crate::Picks) moved.
+    /// The composer's controls moved ([`ui_store::Controls`]).
     Picked,
     /// The new-task composer hands its text over to be sent, as the session of
     /// this id. Said before the composer clears and before that session opens.
+    /// It ends in a [`Action::PromptSent`] or [`Action::GiveBack`] with this id.
     Sending(String),
-    /// How that send ended: whether the task exists. Where none does, the page
-    /// comes back by itself, with its text, for a reader who has not moved on.
-    SendEnded(String, bool),
+    /// Something a send waits on. Whoever does it answers `Store::ran`.
+    Errand(u64, Errand),
+    /// The machine picked for a new task could not take its project, and why.
+    NotPlaced(String),
     /// Add text to the end of a composer's draft, a space between, whether or
     /// not it is on screen. `None` is the new task's.
     AppendDraft {
