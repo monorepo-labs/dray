@@ -218,10 +218,15 @@ fn an_open_file_is_drawn_again_only_when_it_moved() {
     settle(&mut window);
     assert_eq!(BUILT.get(), built);
 
-    assert_eq!(says(&window, "50"), 19, "the edited file folds its own");
+    let folded = |window: &Runtime<App>| {
+        let line = format!("let line_50 = \"{EDITED}\"");
+        let all = window.elements();
+        !all.iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains(&line)))
+    };
+    assert!(folded(&window), "the edited file folds its own");
     press_fold(&mut window, 0);
     assert_eq!(BUILT.get(), built + 1, "the pressed one alone");
-    assert_eq!(says(&window, "50"), 20, "the fold's lines are out");
+    assert!(!folded(&window), "the fold's lines are out");
 }
 
 #[test]
