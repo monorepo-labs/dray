@@ -9,8 +9,6 @@ Every screen and behaviour of the React app (`apps/desktop/src`), cut into jobs 
 
 "Needs" means the job reads better once that one is merged, not that it must wait. Every part has a stand-in, so any of them builds and draws today.
 
-**Before this branch goes to main, delete `greptile.json` at the repo root.** It turns Greptile's reviews off for the port, and would turn them off for main too.
-
 <!-- totals -->
 
 | | Jobs | React lines |
