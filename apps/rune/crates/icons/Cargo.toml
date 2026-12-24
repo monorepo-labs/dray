@@ -5,8 +5,16 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64 = "0.23"
+dray_core.workspace = true
+log.workspace = true
 rune.workspace = true
+ui-text.workspace = true
 ui-theme.workspace = true
+
+[dev-dependencies]
+png = "0.18"
+ui-base.workspace = true
 
 [lints]
 workspace = true
