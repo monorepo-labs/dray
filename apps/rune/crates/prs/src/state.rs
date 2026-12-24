@@ -35,6 +35,8 @@ pub(crate) struct Prs {
     waiting: HashMap<(String, String), Vec<Then<RepoAccess>>>,
     pub controls: crate::merge::Controls,
     sleeper: Option<Sender<Option<i64>>>,
+    /// The list's version when the marks were last told what to read.
+    seen: Option<u64>,
     /// What the sleeper was last told.
     due: Option<i64>,
 }
@@ -50,6 +52,16 @@ impl Part for PrData {
 
     fn connected(&self, app: &mut App) {
         read_login(app, LOCAL);
+    }
+
+    fn frame(&self, _: f64, app: &mut App, _: &mut Tx) -> bool {
+        let seen = app.store.list_version;
+        if state(app).is_none_or(|prs| prs.seen != Some(seen)) {
+            app.part_mut::<Prs>().seen = Some(seen);
+            let listed = listed(app);
+            watch_as(app, "sidebar", listed);
+        }
+        false
     }
 
     fn focus(&self, on: bool, app: &mut App, _: &mut Tx) {
@@ -87,6 +99,21 @@ impl Part for PrData {
             }
             _ => {}
         }
+    }
+}
+
+/// The repos the sidebar's rows are in. A bot's cards and tasks are watched by
+/// the parts that draw them.
+fn listed(app: &App) -> Watch {
+    let paths: BTreeSet<_> = app
+        .store
+        .listed_sessions()
+        .iter()
+        .map(|i| i.project_path.clone())
+        .collect();
+    Watch {
+        paths: paths.into_iter().collect(),
+        ..Watch::default()
     }
 }
 
@@ -572,6 +599,8 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
+    use ui_base::store::fixture::session_json;
+
     use super::*;
 
     const REPO: &str = "/a/app";
@@ -617,6 +646,18 @@ mod tests {
             },
         );
         app
+    }
+
+    #[test]
+    fn the_tasks_listed_say_which_repos_are_read() {
+        let mut app = App::bare();
+        let row = |id, repo| {
+            let at = "2026-01-01T00:00:00Z";
+            session_json(id, "Row", at, json!({ "projectPath": repo }))
+        };
+        app.store
+            .land_sessions(json!([row("a", "/a/one"), row("b", "/a/one"), row("c", "/a/two")]));
+        assert_eq!(listed(&app).paths, ["/a/one", "/a/two"]);
     }
 
     #[test]

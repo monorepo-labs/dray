@@ -45,7 +45,7 @@ pub use issue::{
 };
 pub use lists::{List, Offered, Page};
 pub use marks::{PRIORITY_LABEL, priority_icon, priority_label, state_icon};
-pub use menus::{PRIORITIES, priority_menu, status_menu};
+pub use menus::{PRIORITIES, float_priority, float_status, priority_glyph, priority_menu, status_glyph, status_menu};
 pub use model::{
     IntegrationsView, IssueFilters, IssueGroup, IssueName, IssuePage, IssuePatch, IssueQuery, IssueUnavailable,
     NewIssue, Row, Tail, TrackerPlugin, as_unavailable, tracker_id, tracker_of_id,
@@ -184,9 +184,9 @@ pub fn data(app: &App) -> &Issues {
     app.part::<Issues>().unwrap_or_else(|| NOTHING.with(|n| *n))
 }
 
-/// Hears the server for the whole crate: what is connected is read once the
-/// link is up, and again when a plugin comes or goes. In the app's list of
-/// parts, though it draws nothing.
+/// Hears the server for the whole crate: what is connected is read each time
+/// the link comes up, since a plugin can have moved while it was down, and
+/// again when one does. In the app's list of parts, though it draws nothing.
 pub struct IssueData;
 
 impl Part for IssueData {
@@ -195,25 +195,13 @@ impl Part for IssueData {
     }
 
     fn connected(&self, app: &mut App) {
-        if data(app).trackers.view().is_none() {
-            read_trackers(app);
-        }
+        read_trackers(app);
     }
 
     fn event(&self, name: &str, _: &Value, app: &mut App, _: &mut Tx) {
         if name == "plugins_changed" {
-            trackers_moved(app);
+            trackers_moved(app, |_, _| {});
         }
-    }
-
-    /// What Settings' Issues tab changed, which it reads for itself.
-    fn act(&self, action: &Action, app: &mut App, _: &mut Tx) -> bool {
-        match action {
-            Action::TrackersMoved { .. } => trackers_moved(app),
-            Action::TrackerPicked(_) => drive(app, |_| {}),
-            _ => {}
-        }
-        false
     }
 }
 
@@ -294,12 +282,13 @@ pub fn update_issue(app: &mut App, issue: IssueName, patch: IssuePatch) {
     drive(app, |flow| flow.update_issue(issue, patch));
 }
 
-/// Files an issue on `tracker`.
+/// Files an issue on `tracker`. `None` is one filed whose answer this build
+/// can't read.
 pub fn create_issue(
     app: &mut App,
     tracker: IssueTracker,
     issue: &NewIssue,
-    done: impl FnOnce(&mut App, Result<Issue, IssueUnavailable>, &mut Tx) + Send + 'static,
+    done: impl FnOnce(&mut App, Result<Option<Issue>, IssueUnavailable>, &mut Tx) + Send + 'static,
 ) {
     drive(app, |flow| flow.create_issue(tracker, issue, told(done)));
 }
@@ -368,9 +357,10 @@ pub fn read_trackers(app: &mut App) {
     drive(app, |flow| flow.read_trackers());
 }
 
-/// The app has installed or removed a tracker plugin.
-pub fn trackers_moved(app: &mut App) {
-    drive(app, |flow| flow.trackers_moved());
+/// The app has installed or removed a tracker plugin. `done` runs once what is
+/// installed was read again, whether or not that worked.
+pub fn trackers_moved(app: &mut App, done: impl FnOnce(&mut App, &mut Tx) + Send + 'static) {
+    drive(app, |flow| flow.trackers_moved(told(move |app, (), tx| done(app, tx))));
 }
 
 /// Signs in to Linear or a plugin with what its fields ask for.
