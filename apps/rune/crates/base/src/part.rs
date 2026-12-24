@@ -143,6 +143,8 @@ pub enum Place<'a> {
     RunRow(&'a str, &'a Run, Option<&'a str>),
     /// A tool call drawn on its own and already open, never as a link to its run.
     OpenCall(&'a str, &'a Transcript, &'a Event),
+    /// The call being written now: the tool's name, and its arguments so far.
+    LiveCall(&'a str, &'a str),
     /// A recording played where a message names it: which player, the pictures
     /// and recordings of that message in page order, and this one's place there.
     Player(&'a str, &'a [Shown], usize),
@@ -210,6 +212,19 @@ pub struct Tray<'a> {
     pub takes_images: bool,
 }
 
+/// What a composer holds, for the menus over it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Typing {
+    /// The task it writes to, or the new one's for `None`.
+    pub session: Option<String>,
+    pub text: String,
+    /// In bytes, as Rune's editor counts.
+    pub caret: usize,
+    /// Where its agent runs. `None` with no project picked.
+    pub cwd: Option<String>,
+    pub harness: Option<Harness>,
+}
+
 /// Something one part asks of the rest. It is offered to each in registry
 /// order until one takes it; what no part takes, [`App`] does itself.
 #[derive(Clone, Debug, PartialEq)]
@@ -229,6 +244,19 @@ pub enum Action {
     OpenUrl(String),
     /// Put text at the composer's caret.
     Insert(String),
+    /// A composer's text or caret moved, or it came on screen.
+    Typed(Typing),
+    /// A menu's pick: put this whole text in `session`'s composer, and the caret there.
+    Compose {
+        session: Option<String>,
+        text: String,
+        caret: usize,
+    },
+    /// A composer sent this text.
+    Sent {
+        session: Option<String>,
+        text: String,
+    },
     /// A tab's id, and after a slash what to open it on: `spaces/new`.
     OpenSettings(&'static str),
     Notice(String),
@@ -249,8 +277,9 @@ pub enum Action {
     /// Open the attach-project dialog on the server the picker shows. `None` is
     /// this machine.
     AttachProject(Option<String>),
-    /// Point the new task at the project at this path, as an attach ends.
-    PickProject(String),
+    /// Point the new task at the project at this path, as an attach ends, or at
+    /// none where nothing is left.
+    PickProject(Option<String>),
     /// Uncommitted files are in the way of `branch`: ask what becomes of them, in
     /// a popover over the element keyed `over`. Open, it is `App::menu` "branch-switch".
     AskSwitch {
@@ -379,6 +408,21 @@ pub enum Action {
     CheckForUpdates,
     /// Send what the composer holds, as Enter would.
     Submit,
+    /// Start a task in the project at this path, on the machine it last ran on.
+    NewTaskIn(String),
+    /// Put a saved draft back in the new-task composer, by its id.
+    OpenDraft(String),
+    DeleteDraft(String),
+    /// Dictation into the new task started or ended.
+    Dictating(bool),
+    /// [`Picks`](crate::Picks) moved.
+    Picked,
+    /// The new-task composer hands its text over to be sent, as the session of
+    /// this id. Said before the composer clears and before that session opens.
+    Sending(String),
+    /// How that send ended: whether the task exists. Where none does, the page
+    /// comes back by itself, with its text, for a reader who has not moved on.
+    SendEnded(String, bool),
 }
 
 /// Which pull request a [`Place::PullBody`] draws, and what is ticked in it.
