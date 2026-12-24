@@ -62,10 +62,8 @@ fn wheel(app: &mut App, id: &str, scroller: &str, e: WheelEvent, tx: &mut Tx) ->
     if swiping.tracker.refused() {
         return (moved, false);
     }
-    if swiping.tracker.undecided() {
-        // Until it is a swipe it scrolls the chat, and we go on hearing it.
-        tx.forward_wheel_with(scroller, WheelForward::new().keep_handler(true));
-    }
+    // We only listen: the chat goes on scrolling under a swipe, and after one.
+    tx.forward_wheel_with(scroller, WheelForward::new().keep_handler(true));
     if !moved {
         tx.live_only();
     }
@@ -130,4 +128,46 @@ pub fn swipe_reply(app: &App, id: &str, scroller: &str, e: El, reply: OnSwipe) -
         .opacity_motion(fades)
         .child(icon(&lucide::REPLY, 16.0).color(look.c.muted_foreground));
     e.offset(s.x, 0.0).offset_motion(slide).child(glyph)
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Cx, Env, Runtime, ScrollSpec, col, el};
+
+    use super::*;
+
+    fn view(app: &App, _: &mut Cx<App>) -> El {
+        let message = el().key("message").w_full().h(100.0);
+        let message = swipe_reply(app, "m", "chat", message, Rc::new(|_, _| {}));
+        let rest = el().w_full().h(2000.0);
+        col().size(400.0, 300.0).child(
+            col()
+                .key("chat")
+                .size(400.0, 300.0)
+                .scroll(ScrollSpec::default())
+                .child(message)
+                .child(rest),
+        )
+    }
+
+    /// `wheels` a frame apart over the message, and where its top is after.
+    fn swept(wheels: &[(f32, f32)]) -> f32 {
+        let mut rt = Runtime::new(App::bare(), view, (400.0, 300.0), Env::new(true, 1.0));
+        rt.frame(1.0 / 60.0);
+        for (dx, dy) in wheels {
+            rt.wheel_xy(200.0, 20.0, *dx, *dy);
+            rt.frame(1.0 / 60.0);
+        }
+        rt.presented("message").expect("it is drawn").0[1]
+    }
+
+    #[test]
+    fn the_chat_scrolls_on_after_a_swipe_that_fired_or_turned_down() {
+        let down = [(0.0, -10.0); 5];
+        let after = |swipe: usize| swept(&[&vec![(10.0, 0.0); swipe][..], &down].concat());
+        let alone = after(0);
+        assert!(alone <= -40.0, "{alone}");
+        assert_eq!(after(12), alone, "fired");
+        assert_eq!(after(3), alone, "turned down partway");
+    }
 }

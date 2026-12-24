@@ -119,11 +119,6 @@ impl<T: Clone> Tracker<T> {
         self.0.as_ref().is_some_and(|g| g.moved && !g.done)
     }
 
-    /// Whether it may still turn out a swipe, so a scroll goes on being one meanwhile.
-    pub fn undecided(&self) -> bool {
-        self.0.as_ref().is_some_and(|g| !g.done && g.way == Way::Undecided)
-    }
-
     /// Whether the rest of it is a scroll's: it went down, or started on nothing.
     pub fn refused(&self) -> bool {
         self.0.as_ref().is_none_or(|g| g.done && g.way == Way::Undecided)
