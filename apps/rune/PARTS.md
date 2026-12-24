@@ -476,7 +476,6 @@ Its neighbours draw into it: `Place::ComposerModel`, `ComposerTools`, `ComposerS
 Left:
 
 - `splits`: a pane's title in the placeholder.
-- `bots`: a half-written message moves server with its bot by `Typed` and `Compose`. `pasted` off screen and `hold_back` say neither, so those words stay behind until that chat is next opened.
 - `machines`: until the store dials others, making, waking and cloning are only unit-tested; an ACP agent isn't carried onto a machine just made (`carryAgent`).
 
 Files: `components/ChatInput.tsx` `components/composer/SendButton.tsx` `components/composer/ComposerToolbar.tsx` `components/composer/AttachLine.tsx` `components/composer/ContextMeter.tsx` `components/composer/TaskStatus.tsx` `hooks/useDraft.ts` `hooks/useComposerPrefs.ts` `lib/sendLine.ts` `lib/promptSuggestions.ts`
