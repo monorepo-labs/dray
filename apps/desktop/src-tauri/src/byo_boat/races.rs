@@ -162,3 +162,27 @@ fn a_cancel_answering_late_leaves_the_next_build_alone() {
         assert!(build.await.unwrap_err().is_cancelled(), "a delete left the build to save the base again");
     });
 }
+
+#[test]
+fn a_sandbox_nothing_names_yet_holds_off_a_restart() {
+    alone("a_sandbox_nothing_names_yet_holds_off_a_restart", |fake| async move {
+        let c = on(Provider::Boat);
+        let base = fake.sandbox("boat", "stopped");
+        let (made, loose) = fork(&c, &base, "default").await.unwrap();
+        // Long enough for the ask's own task to end.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(busy(), "a restart now would leave {made} with nothing naming it");
+        let deletes = fake.hold(&format!("DELETE /boat/sandboxes/{made}"));
+        drop(loose);
+        assert!(busy(), "a restart now would come before the delete");
+        deletes.reached().await;
+        assert!(busy());
+        deletes.release();
+        soon("the delete ends", async || !busy()).await;
+        assert!(!fake.boxes().contains_key(&made));
+
+        let (_, loose) = fork(&c, &base, "default").await.unwrap();
+        loose.kept();
+        soon("one a file names lets go", async || !busy()).await;
+    });
+}

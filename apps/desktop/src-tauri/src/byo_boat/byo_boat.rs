@@ -384,9 +384,10 @@ const LOST_ASKS: u32 = 16;
 /// A sandbox or snapshot made on the reader's account that no file here names
 /// yet. Dropped before it is [`Loose::kept`], by a failure or a cancel, it is
 /// deleted, or it would bill the reader with nothing here that knows of it.
+/// [`Busy`] all along, so a restart can't land before either.
 #[derive(Debug)]
 #[must_use = "dropped, what it names is deleted"]
-struct Loose(Option<(Conn, Thing)>);
+struct Loose(Option<(Conn, Thing, Busy)>);
 
 #[derive(Debug)]
 enum Thing {
@@ -396,11 +397,11 @@ enum Thing {
 
 impl Loose {
     fn sandbox(c: &Conn, id: &str) -> Loose {
-        Loose(Some((c.clone(), Thing::Sandbox(id.to_string()))))
+        Loose(Some((c.clone(), Thing::Sandbox(id.to_string()), Busy::start())))
     }
 
     fn snapshot(c: &Conn, name: &str) -> Loose {
-        Loose(Some((c.clone(), Thing::Snapshot(name.to_string()))))
+        Loose(Some((c.clone(), Thing::Snapshot(name.to_string()), Busy::start())))
     }
 
     /// Something names it now.
@@ -411,12 +412,12 @@ impl Loose {
 
 impl Drop for Loose {
     fn drop(&mut self) {
-        let Some((c, thing)) = self.0.take() else { return };
+        let Some((c, thing, busy)) = self.0.take() else { return };
         // None as the process exits, when nothing could be sent anyway.
         let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
         runtime.spawn(async move {
             // A restart waits out the first round, never an outage.
-            let mut busy = Some(Busy::start());
+            let mut busy = Some(busy);
             // A day of trying every five minutes.
             for round in 0..288 {
                 let gone = match &thing {
@@ -446,6 +447,7 @@ static MAKING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::
 
 /// Held while the provider makes or deletes something no file here names, so
 /// a restart that can wait doesn't lose it.
+#[derive(Debug)]
 struct Busy;
 
 impl Busy {
