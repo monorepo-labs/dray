@@ -21,7 +21,7 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
         poll: Some(|app, clock, tx| {
             // What faces and orbs move on. It changes no state, so no view is rebuilt.
             ui_faces::tick(clock, tx);
-            app.tick(tx)
+            app.frame(clock, tx)
         }),
         ..AppSpec::new("Dray", (1200.0, 800.0), init, view)
     }
@@ -30,7 +30,8 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
 /// An app whose text is drawn as the page's is: `-webkit-font-smoothing: antialiased`,
 /// which means something on a Mac alone. Elsewhere Rune already draws as Chromium does.
 pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
-    let host = hearing(Host::new(spec));
+    // Recording a digit row listens for modifiers held on their own.
+    let host = hearing(Host::new(spec)).modifier_keys();
     if cfg!(target_os = "macos") {
         host.font_smoothing(FontSmoothing::Off)
     } else {
@@ -168,25 +169,27 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         cx.keyboard_focus_only();
     }
     let cover = app.cover();
-    // Under a page nothing that floats can be seen or pressed, so it is not drawn.
+    let body = match app.stage {
+        Some(((w, h), draw)) => Some(el().key("stage").size(w, h).child(draw(app))),
+        None if cover == Some(Cover::Instead) => None,
+        None => {
+            let frame = page(app);
+            // The same shape covered or not: a new parent would mount the app
+            // afresh, and every list in it would lose its place.
+            let frame = el().key("app").w_full().h_full().child(frame);
+            Some(if cover.is_some() { frame.inert() } else { frame })
+        }
+    };
+    // After the body, so what a part floats from here lands over what the screen
+    // floats. Under a page none of it can be seen or pressed, so it is not drawn.
     let over = if cover.is_none() {
         app.draw_all(Place::Overlay)
     } else {
         Vec::new()
     };
     let (body, over) = match app.stage {
-        Some(((w, h), draw)) => (
-            Some(el().key("stage").size(w, h).child(draw(app)).children(over)),
-            Vec::new(),
-        ),
-        None if cover == Some(Cover::Instead) => (None, over),
-        None => {
-            let frame = page(app);
-            // The same shape covered or not: a new parent would mount the app
-            // afresh, and every list in it would lose its place.
-            let frame = el().key("app").w_full().h_full().child(frame);
-            (Some(if cover.is_some() { frame.inert() } else { frame }), over)
-        }
+        Some(_) => (body.map(|stage| stage.children(over)), Vec::new()),
+        None => (body, over),
     };
     let layer = app.take_layer();
     let chrome = app.chrome();

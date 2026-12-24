@@ -12,6 +12,7 @@ rune.workspace = true
 ui-base.workspace = true
 ui-dictation.workspace = true
 ui-issues.workspace = true
+ui-pictures.workspace = true
 ui-prs.workspace = true
 ui-term.workspace = true
 part-accounts.workspace = true
