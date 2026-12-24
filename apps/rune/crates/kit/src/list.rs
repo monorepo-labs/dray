@@ -31,6 +31,12 @@ pub fn group_header(look: &Look, key: &str, name: &str, count: Option<usize>, op
     header(look, key, name, None, count, open)
 }
 
+/// [`group_header`] with the group's own mark before its name, for a virtual
+/// list, whose rows [`ListGroup`] can't hold.
+pub fn group_header_marked(look: &Look, key: &str, name: &str, mark: El, count: Option<usize>, open: bool) -> El {
+    header(look, key, name, Some(mark), count, open)
+}
+
 fn header(look: &Look, key: &str, name: &str, mark: Option<El>, count: Option<usize>, open: bool) -> El {
     let c = &look.c;
     let quiet = |e: El| {
