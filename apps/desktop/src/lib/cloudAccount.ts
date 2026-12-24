@@ -333,6 +333,39 @@ export function withDetected(
   };
 }
 
+/// What was typed on a setup page before its saved setup was read, over that
+/// setup: a save writes every field, so without the rest it would blank them
+/// and drop their secrets. The rows typed come first, since a row is keyed by
+/// its place and the caret must stay in the one being typed. No saved variable
+/// is dropped for a typed one of its name, which may be half of a longer name;
+/// `envToSave` settles the two.
+export function typedOverSaved(saved: ProjectSave, typed: ProjectSave): ProjectSave {
+  const paths = new Set(saved.apps.map((a) => a.path));
+  const apps = typed.apps.map((app) => {
+    let path = app.path;
+    // A blank page numbers its first app 1, which a saved one may be too.
+    for (let n = saved.apps.length + 1; paths.has(path); n += 1) path = `app-${n}`;
+    paths.add(path);
+    return { ...app, path };
+  });
+  return {
+    branch: typed.branch || saved.branch,
+    runtime: typed.runtime || saved.runtime,
+    install: typed.install || saved.install,
+    workspace: typed.workspace ?? saved.workspace,
+    apps: [...apps, ...saved.apps],
+    env: [...typed.env, ...saved.env],
+  };
+}
+
+/// The variables a save sends, unnamed rows left out. The server takes the
+/// first of a name, so a blank one ahead of a saved one would erase its value.
+export function envToSave(env: EnvEdit[]): EnvEdit[] {
+  const named = env.map((e) => ({ name: e.name.trim(), value: e.value })).filter((e) => e.name);
+  const kept = new Set(named.filter((e) => e.value === null).map((e) => e.name));
+  return named.filter((e) => e.value !== "" || !kept.has(e.name));
+}
+
 /// `m:ss` for a step's or a build's time, `h:mm:ss` past an hour.
 export function clock(ms: number): string {
   const total = Math.max(0, Math.floor(ms / 1000));
