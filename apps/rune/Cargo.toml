@@ -29,6 +29,7 @@ terminal = { git = "https://github.com/anomalyco/opencode", rev = "e60e25eddc521
 # so no Tauri; `serve` for `machines::admit_with` and the protocol constants.
 dray_core = { package = "dray", path = "../desktop/src-tauri", default-features = false, features = ["serve"] }
 
+# Same major as the core's.
 base64 = "0.23"
 chrono = "0.4"
 env_logger = "0.11"
@@ -71,6 +72,7 @@ ui-machines = { path = "crates/machines" }
 ui-open-with = { path = "crates/open-with" }
 ui-pages = { path = "crates/pages" }
 ui-pictures = { path = "crates/pictures" }
+ui-plugins = { path = "crates/plugins" }
 ui-prs = { path = "crates/prs" }
 ui-settings-rows = { path = "crates/settings-rows" }
 ui-signin = { path = "crates/signin" }
