@@ -1700,6 +1700,23 @@ fn is_managed_worktree(project_path: &Path, worktree_path: &Path) -> bool {
         && worktree_path.file_name().is_some()
 }
 
+/// How many commits `rev` holds that no remote, tag or branch but `branch` does.
+/// Zero where git cannot say. A detached HEAD has no branch to leave out.
+async fn commits_only_on(cwd: &str, rev: &str, branch: Option<&str>) -> u32 {
+    // `--exclude` applies to the *next* ref-enumerating option only, so this
+    // drops the one branch from `--branches` while `--remotes` and `--tags`
+    // stay whole — which is what lets a pushed branch read as safe. The glob is
+    // relative to `refs/heads`, and spelling it in full silently matches
+    // nothing, leaving every count at zero.
+    let exclude = branch.map(|b| format!("--exclude={b}"));
+    let mut args = vec!["rev-list", "--count", rev, "--not"];
+    args.extend(exclude.as_deref());
+    // `--` or a file named `HEAD` in the tree makes the rev ambiguous, git
+    // dies, and the count reads zero: nothing at risk.
+    args.extend(["--branches", "--remotes", "--tags", "--"]);
+    git_count(cwd, &args).await.unwrap_or(0)
+}
+
 /// Reads a worktree's state without changing anything.
 ///
 /// Infallible like [`work_status`]: every question here has an honest answer
@@ -1716,33 +1733,15 @@ pub async fn worktree_disposition(worktree_path: &str, project_path: &str) -> Wo
         tokio::join!(dirty_count(worktree_path), count_dirty(worktree_path, &["--untracked-files=normal"]));
     let changed_files = shown.max(normal);
 
+    let current = current_branch(worktree_path).await;
+    let mut unpushed_commits = commits_only_on(worktree_path, "HEAD", current.as_deref()).await;
     // The removal deletes the tree's own branch, which a switch to another one
     // or a rebase stopped partway leaves behind with the commits still on it.
-    let own = match Path::new(worktree_path).file_name().and_then(|n| n.to_str()).map(worktree_branch) {
-        Some(own) if resolve_commit(worktree_path, &format!("refs/heads/{own}")).await.is_some() => Some(own),
-        _ => None,
-    };
-    // A detached HEAD — a second task on a PR's branch — is on no branch of its
-    // own, and its commits may be on no ref at all: deleting the tree is what
-    // would lose them.
-    let mut leaving: Vec<String> = own.into_iter().chain(current_branch(worktree_path).await).collect();
-    leaving.dedup();
-
-    // `--exclude` applies to the *next* ref-enumerating option only, so this
-    // drops the worktree's own branch from `--branches` while `--remotes` and
-    // `--tags` stay whole — which is what lets a pushed branch read as safe.
-    // The glob is relative to `refs/heads`, and spelling it in full silently
-    // matches nothing, leaving every count at zero.
-    let refs: Vec<String> = leaving.iter().map(|b| format!("refs/heads/{b}")).collect();
-    let excludes: Vec<String> = leaving.iter().map(|b| format!("--exclude={b}")).collect();
-    let mut args = vec!["rev-list", "--count", "HEAD"];
-    args.extend(refs.iter().map(String::as_str));
-    args.push("--not");
-    args.extend(excludes.iter().map(String::as_str));
-    // `--` or a file named `HEAD` in the tree makes the rev ambiguous, git
-    // dies, and the count reads zero: nothing at risk.
-    args.extend(["--branches", "--remotes", "--tags", "--"]);
-    let unpushed_commits = git_count(worktree_path, &args).await.unwrap_or(0);
+    // Never counted twice: the count above leaves out whatever this branch holds.
+    let own = Path::new(worktree_path).file_name().and_then(|n| n.to_str()).map(worktree_branch);
+    if let Some(own) = own.filter(|own| current.as_ref() != Some(own)) {
+        unpushed_commits += commits_only_on(worktree_path, &format!("refs/heads/{own}"), Some(&own)).await;
+    }
 
     WorktreeDisposition {
         exists: true,
@@ -3420,6 +3419,11 @@ pub(crate) mod tests {
         assert_eq!(worktree_disposition(tree, at).await.unpushed_commits, 1, "on another branch");
         run(tree, &["switch", "-q", "--detach", "other"]).await.unwrap();
         assert_eq!(worktree_disposition(tree, at).await.unpushed_commits, 1, "detached");
+
+        run(tree, &["switch", "-qc", "renamed", "worktree-moved"]).await.unwrap();
+        assert_eq!(worktree_disposition(tree, at).await.unpushed_commits, 0, "the branch it moved to holds it");
+        run(tree, &["switch", "-q", "other"]).await.unwrap();
+        run(at, &["branch", "-qD", "renamed"]).await.unwrap();
 
         run(at, &["branch", "kept", "worktree-moved"]).await.unwrap();
         assert_eq!(worktree_disposition(tree, at).await.unpushed_commits, 0, "another branch holds it");
