@@ -82,6 +82,18 @@ impl Prefs {
         self.write(true)
     }
 
+    /// Fills in what is not held yet, written once. Whoever kept `values` has used
+    /// Dray before, so with any at all this is no longer a [`fresh`](Prefs::fresh) run.
+    pub fn take_in(&mut self, values: impl IntoIterator<Item = (String, Value)>) {
+        for (key, value) in values {
+            self.fresh = false;
+            self.held.entry(key).or_insert(value);
+        }
+        if let Err(e) = self.write(false) {
+            log::warn!("could not save what was taken in: {e}");
+        }
+    }
+
     fn hold(&mut self, key: &str, value: Value) {
         match value {
             Value::Null => drop(self.held.remove(key)),
@@ -133,6 +145,23 @@ mod tests {
         let prefs = Prefs::load(path);
         assert_eq!(prefs.read::<Vec<String>>("read.ok").unwrap(), ["a", "b"]);
         assert_eq!(prefs.get("gone"), None);
+    }
+
+    #[test]
+    fn takes_in_only_what_it_does_not_hold() {
+        let path = file("ui.json");
+        let mut prefs = Prefs::load(path.clone());
+        assert!(prefs.fresh());
+        prefs.take_in([]);
+        assert!(prefs.fresh(), "nothing came");
+        prefs.set("ade.theme", "gruvbox");
+        prefs.take_in([("ade.theme".into(), json!("cobalt2")), ("ade.zoom".into(), json!(1.5))]);
+        assert!(!prefs.fresh());
+        let prefs = Prefs::load(path);
+        assert_eq!(
+            (prefs.str("ade.theme"), prefs.f32("ade.zoom")),
+            (Some("gruvbox"), Some(1.5))
+        );
     }
 
     #[test]

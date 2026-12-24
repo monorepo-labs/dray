@@ -1,0 +1,21 @@
+[package]
+name = "ui-carry"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+leveldb-ro.workspace = true
+log.workspace = true
+# As the browser's engine takes it, so Cargo builds it once.
+rusqlite = { version = "0.41", default-features = false, features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+ui-base.workspace = true
+ui-theme.workspace = true
+
+[dev-dependencies]
+regex.workspace = true
+
+[lints]
+workspace = true
