@@ -11,7 +11,7 @@ pub mod mention;
 pub mod open_link;
 pub mod pr_mention;
 pub mod session_tag;
-mod space;
+pub mod space;
 pub mod table;
 
 pub use space::is_space;

@@ -1,7 +1,7 @@
 //! Whitespace as JavaScript's `\s` reads it, which React's rules were written
 //! against: Rust's own set adds U+0085 and leaves out U+FEFF.
 
-/// Whether JavaScript's `\s` takes `c`.
+/// JavaScript's `\s`.
 pub fn is_space(c: char) -> bool {
     match c {
         '\u{feff}' => true,

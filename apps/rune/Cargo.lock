@@ -808,6 +808,7 @@ dependencies = [
  "part-vault-settings",
  "rune",
  "ui-base",
+ "ui-issues",
  "ui-prs",
  "ui-vault",
 ]
@@ -2559,9 +2560,16 @@ dependencies = [
 name = "part-files"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "log",
  "rune",
+ "rune-kit-core",
+ "serde",
  "serde_json",
  "ui-base",
+ "ui-code",
+ "ui-markdown",
+ "ui-text",
 ]
 
 [[package]]
@@ -5053,6 +5061,15 @@ dependencies = [
 [[package]]
 name = "ui-issues"
 version = "0.1.0"
+dependencies = [
+ "dray",
+ "log",
+ "rune",
+ "serde",
+ "serde_json",
+ "ui-base",
+ "ui-text",
+]
 
 [[package]]
 name = "ui-kit"
