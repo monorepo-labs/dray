@@ -7,10 +7,10 @@ use std::collections::HashMap;
 
 pub type ServerId = String;
 
+pub use crate::place::{qualify, server_of, split as split_path};
+
 /// This machine's own server.
 pub const LOCAL: &str = "local";
-
-const SCHEME: &str = "dray://";
 
 /// A server that is not this machine's.
 #[derive(Clone, Debug, Default)]
@@ -51,38 +51,6 @@ impl Servers {
     pub fn reaches(&self, server: &str) -> bool {
         self.remotes.get(server).is_some_and(|r| r.connected)
     }
-}
-
-/// A path as its own machine spells it, and whose it is.
-pub fn split_path(path: &str) -> (&str, &str) {
-    let Some(rest) = path.strip_prefix(SCHEME) else {
-        return (LOCAL, path);
-    };
-    let Some(slash) = rest.find('/') else {
-        return (rest, "/");
-    };
-    let (server, path) = rest.split_at(slash);
-    let path = if windows_root(&path[1..]) { &path[1..] } else { path };
-    (server, path)
-}
-
-pub fn server_of(path: &str) -> &str {
-    split_path(path).0
-}
-
-/// `path` as this app keys it on `server`. A relative or already qualified one
-/// comes back untouched.
-pub fn qualify(path: &str, server: &str) -> String {
-    let slash = path.starts_with('/');
-    if server == LOCAL || !(slash || windows_root(path)) {
-        return path.into();
-    }
-    format!("{SCHEME}{server}{}{path}", if slash { "" } else { "/" })
-}
-
-fn windows_root(path: &str) -> bool {
-    let b = path.as_bytes();
-    path.starts_with(r"\\") || b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\')
 }
 
 #[cfg(test)]

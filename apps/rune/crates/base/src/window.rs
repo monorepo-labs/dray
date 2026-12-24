@@ -6,6 +6,7 @@ use rune::{App as Host, AppSpec, Cx, El, FontSmoothing, SystemMaterial, Titlebar
 use ui_store::Store;
 use ui_theme::{fade, shell};
 
+use crate::listener::hearing;
 use crate::{Action, App, Cover, Part, Place, Prefs, WindowFacts, holiday};
 
 pub(crate) const FONTS: &[&[u8]] = &[
@@ -27,7 +28,7 @@ pub(crate) fn spec(init: fn() -> App) -> AppSpec<App> {
 /// An app whose text is drawn as the page's is: `-webkit-font-smoothing: antialiased`,
 /// which means something on a Mac alone. Elsewhere Rune already draws as Chromium does.
 pub(crate) fn host(spec: AppSpec<App>) -> Host<App> {
-    let host = Host::new(spec);
+    let host = hearing(Host::new(spec));
     if cfg!(target_os = "macos") {
         host.font_smoothing(FontSmoothing::Off)
     } else {
@@ -62,7 +63,6 @@ pub fn run(parts: &'static [&'static dyn Part]) {
         .app_id("dray-rune")
         .transparent(cfg!(target_os = "macos"))
         .tab_visits_controls(true)
-        .on_modifiers(|app, held, _| app.hover_mods(crate::hover::is_mod(held)))
         .titlebar(
             // Dray draws its own three buttons off a Mac, as the React app does.
             Titlebar::new(shell::TITLEBAR)
@@ -96,6 +96,9 @@ pub fn run(parts: &'static [&'static dyn Part]) {
             });
         }
     });
+    // Long code is coloured off this thread, and nothing else would draw it once done.
+    let wake = host.handle();
+    ui_code::on_ready(move || wake.update(|_, _| {}));
     let chrome = app.chrome();
     host.color_scheme(chrome)
         .on_visibility(|app, shown, tx| {
@@ -232,7 +235,11 @@ pub(crate) fn view(app: &App, cx: &mut Cx<App>) -> El {
         .children(material)
         .child(dress)
         .child(page);
-    ui_kit::menus_close_on_blur(window, App::window_focus)
+    let window = ui_kit::menus_close_on_blur(window, App::window_focus);
+    if cover == Some(Cover::Instead) {
+        return window;
+    }
+    app.parts.iter().fold(window, |window, part| part.hears(window, app))
 }
 
 #[cfg(test)]
