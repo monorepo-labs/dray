@@ -203,7 +203,6 @@ fn button(look: &Look, key: &str, server: &str, asks: Asks, form: &Form) -> El {
         .icon_size(16.0)
         .size(Size::Sm)
         .build(look)
-        .px(11.0)
         .h(32.0);
     // Off the kit's own `disabled`, which dims: this one keeps its full ink.
     if form.sending.is_some() || !asks.ready(form) {
