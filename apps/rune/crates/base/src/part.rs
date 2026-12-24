@@ -74,6 +74,13 @@ pub enum Place<'a> {
     Ask(&'a AgentEvent),
     /// One of Settings' tabs, by its id.
     SettingsTab(&'a str),
+    /// The Default size row of a connected sandbox account's card, by account
+    /// id. `None` where its plan has no sizes.
+    SandboxSize(&'a str),
+    /// A connected sandbox account's project bases, under its sign-ins.
+    SandboxBases(&'a str),
+    /// The marketplace's section, at the foot of Settings' Sandboxes tab.
+    PluginMarket,
     /// One terminal of a row on its own, where no session's browser sits beside
     /// it: a sign-in's, in a dialog. Its links leave for the system browser.
     Terminal(&'a str, &'a TermTab),
@@ -126,6 +133,11 @@ pub enum Action {
     Insert(String),
     OpenSettings(&'static str),
     Notice(String),
+    /// Ask for a key to this sandbox provider, a built-in's id or a plugin's.
+    ConnectSandbox(String),
+    /// A sandbox account's sign-ins, key or upkeep moved: whoever shows it
+    /// reads it again. Offered to every part, so none may take it.
+    SandboxChanged(String),
     /// A merge the reader pressed went through.
     Merged,
     Terminal(TermAct),

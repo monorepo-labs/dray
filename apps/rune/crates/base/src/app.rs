@@ -293,7 +293,7 @@ impl App {
             }
             Action::OpenSettings(_) => self.nav.page = Page::Settings,
             Action::OpenFile { .. } => self.nav.view = View::Files,
-            Action::Lies(..) | Action::PagePointer(_) | Action::WindowShown(_) => {}
+            Action::Lies(..) | Action::PagePointer(_) | Action::WindowShown(_) | Action::SandboxChanged(_) => {}
             action => log::debug!("nobody took {action:?}"),
         }
     }
