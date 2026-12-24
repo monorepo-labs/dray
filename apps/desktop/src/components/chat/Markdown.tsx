@@ -250,6 +250,10 @@ function MarkdownImpl({
         "[&_h4]:wrap-anywhere [&_h5]:wrap-anywhere [&_h6]:wrap-anywhere",
         "[&_[data-streamdown=inline-code]]:wrap-anywhere",
 
+        // Streamdown draws an item's paragraphs inline, so the first sits by
+        // its marker, and the next ran straight on from it.
+        "[&_li>p~p]:mt-2 [&_li>p~p]:block",
+
         // Streamdown sets its own vertical rhythm; strip the leading and
         // trailing margin so a message sits flush in the transcript's gap.
         "[&>*:first-child]:mt-0 [&>*:last-child]:mb-0",

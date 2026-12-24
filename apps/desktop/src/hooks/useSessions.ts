@@ -5,8 +5,9 @@ import { botsOf, isBotPath, keepBots, keepPreviews, previewsOf, previewsSeen, re
 import { isNoProjectPick, isProjectless, noProjectPick } from "@/lib/scratch";
 import { isAttachPick, isStandInPick } from "@/lib/attachPick";
 import { attachSlug, blocksClone, repoAccess, setCloning } from "@/lib/repoAccess";
-import { mergeFrom, remoteServers, serverConnected, serverName, subscribeServers } from "@/lib/servers";
-import { networkOffline, offlineFailure, subscribeNetwork } from "@/lib/network";
+import { mergeFrom, remoteServers, savedName, serverConnected, serverName, subscribeServers } from "@/lib/servers";
+import { networkOffline, offlineFailure, subscribeNetwork, unreachableFailure } from "@/lib/network";
+import { worktreeClaims } from "@/lib/worktreeClaims";
 import { indexRow, keptRow, loadServerCaches, saveServerCache, unreachable, withKept } from "@/lib/serverCache";
 import { loginOf, seedLogin, useMergeAccess } from "@/lib/mergeAccess";
 import { keptPrMark, prMarksChanged } from "@/hooks/usePrMarks";
@@ -166,12 +167,10 @@ export type ApiRetryState = {
   message: string | null;
 };
 
-/// Sessions whose worktree removal has been asked for and not refused.
-///
 /// Module-level rather than a ref because it guards a write to disk, not a
 /// render: nothing draws from it, and the one thing it has to survive is the
 /// composer remounting under a session switch while git is still working.
-const removingWorktrees = new Set<string>();
+const worktreeRemovals = worktreeClaims<SessionIndexItem>();
 
 /// Where a harness's model list is filed: bare for this Mac, as it always was.
 const modelsKey = (server: ServerId, harness: Harness): string =>
@@ -514,6 +513,13 @@ export function useSessions() {
         }),
       [],
     );
+    // A server's `live_state` says it answers again, so a failure to reach it is over.
+    useEffect(() => {
+      const back = listen("live_state", ({ server }) =>
+        setShownError((now) => (now && unreachableFailure(now, server, serverName(server), savedName(server)) ? null : now)),
+      );
+      return () => void back.then((off) => off());
+    }, []);
     // Bumped by every navigation, so an action started before it and rejecting
     // after it can be told from one the reader is still standing next to.
     // Clearing the slot on the way in is only half of keeping it to its
@@ -2410,7 +2416,10 @@ const reportWorktreeFailure = (sessionId: string, title: string, reason: string)
 // nothing was drawn and nothing was promised, and the session was pointing at a
 // missing directory before this ran, so a card would raise a state the reader
 // has never seen and cannot act on.
-const removeWorktree = (sessionId: string, origin: "asked" | "tidy" = "asked") => {
+//
+// `named` is the task's title where the caller holds it: a settled row has left
+// the list on screen by the time its card is answered.
+const removeWorktree = (sessionId: string, origin: "asked" | "tidy" = "asked", named?: string) => {
   // A second press cannot be allowed through, and the window this opened is
   // why. The row keeps its "Delete worktree" button until the write lands, so
   // the same tree can be asked for twice — and the second call, arriving after
@@ -2419,19 +2428,17 @@ const removeWorktree = (sessionId: string, origin: "asked" | "tidy" = "asked") =
   // one that failed, which is the failure `merge_pr` re-reads the pull request
   // to avoid.
   //
-  // **Held for good on success, not until the promise settles.** Clearing it
-  // there looks equivalent and is a frame early: React schedules the re-render
-  // that retires the button, so the button outlives the guard by however long
-  // that takes to commit — which is the exact window above, still open. Nothing
-  // is leaked by keeping it, because `worktree_name` is written at creation and
-  // at fork and cleared in one place, so a session that has been relocated can
-  // never want this again.
-  if (removingWorktrees.has(sessionId)) return;
-  removingWorktrees.add(sessionId);
+  // **Held past success, not until the promise settles.** Clearing it there
+  // looks equivalent and is a frame early: React schedules the re-render that
+  // retires the button, so the button outlives the guard by however long that
+  // takes to commit — which is the exact window above, still open. A task
+  // restored from an archive has a worktree again, on a row of its own.
+  const row = () => sessionIndexItemsRef.current.find((i) => i.sessionId === sessionId);
+  if (!worktreeRemovals.claim(sessionId, row())) return;
 
   // Read now rather than on the way out: by the time a refusal lands the row
   // may have moved, and the title is what says which session the card is about.
-  const title = sessionIndexItems.find((i) => i.sessionId === sessionId)?.title ?? "";
+  const title = named ?? row()?.title ?? "";
 
   void invoke<SessionIndexItem>("remove_session_worktree", { sessionId })
     // Two callbacks rather than `.then(…).catch(…)`, so the failure card can
@@ -2439,12 +2446,12 @@ const removeWorktree = (sessionId: string, origin: "asked" | "tidy" = "asked") =
     // above would land in the same handler and be described as a cleanup that
     // failed, when it was the one thing here that succeeded.
     .then(
-      (updated) => applyWorktreeRemoval(sessionId, updated),
+      (updated) => {
+        worktreeRemovals.land(sessionId, row());
+        applyWorktreeRemoval(sessionId, updated);
+      },
       (e) => {
-        // Cleared only here. A failure is the one outcome that wants pressing
-        // again, and every other path leaves the entry claimed for good — see
-        // above for why that is the right length to hold it.
-        removingWorktrees.delete(sessionId);
+        worktreeRemovals.release(sessionId);
         if (origin === "asked") reportWorktreeFailure(sessionId, title, String(e));
       },
     );

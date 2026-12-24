@@ -13,6 +13,7 @@ import QuestionRequest from "@/components/chat/QuestionRequest";
 import { SecretCard } from "@/components/chat/SecretRequest";
 import VaultUnlockCard from "@/components/chat/VaultUnlock";
 import { ReactionsContext, type Reactions } from "@/components/chat/Reactions";
+import KeepSelection, { PREVIEW } from "@/components/chat/KeepSelection";
 import { JumpContext, jumpToMessage, ReplyContext } from "@/components/chat/Replies";
 import { focusComposer } from "@/lib/composerFocus";
 import { setReply } from "@/lib/replyTarget";
@@ -30,13 +31,14 @@ import {
 import { ChatSessionContext } from "@/hooks/useChatSession";
 import { useKnownSlashCommands } from "@/hooks/useSlashCommands";
 import { inlineNames } from "@/lib/slash";
-import { useHotkey } from "@/hooks/useHotkey";
+import { isTextField, useHotkey } from "@/hooks/useHotkey";
 import type { ApiRetryState, QueuedPrompt, Working } from "@/hooks/useSessions";
 import { useStreamingBlock, useStreamingKind } from "@/hooks/useStreamingBlock";
 import { RANK_OWN } from "@/lib/cardKeys";
 import { planAsked, setPlan } from "@/lib/plan";
+import { IS_MAC } from "@/lib/platform";
 import { toolArgument } from "@/lib/tools";
-import { buildTranscript, secretCard, type PendingAsk } from "@/lib/transcript";
+import { buildTranscript, drawsTurn, secretCard, type PendingAsk, type Turn } from "@/lib/transcript";
 import { drawnSegments, earlierTurns, hasText, lastTurns } from "@/lib/botTranscript";
 import { readerMessagesAfter } from "@/lib/mergeCard";
 import { isProvisional, rowId } from "@/lib/provisional";
@@ -496,6 +498,16 @@ export default function Chat({
 
   const sent = useMemo(() => session?.events.filter(isProvisional).length ?? 0, [session?.events]);
   const sentRef = useRef(sent);
+  const lastReply = useMemo(
+    () => {
+      const events = session?.events ?? [];
+      for (let i = events.length - 1; i >= 0; i--) {
+        if (events[i].payload.type === "assistant_text" && !events[i].subagent) return events[i].id;
+      }
+      return null;
+    },
+    [session?.events],
+  );
 
   // Puts the reader back on a spot. False where its rows are not drawn, as
   // when the transcript was evicted and read back on its tail alone.
@@ -564,10 +576,11 @@ export default function Chat({
   // The turns from the window's first event on. A cut is always a prompt, and
   // a prompt always opens a turn keyed on its row id.
   const shownTurns = useMemo(() => {
-    if (drawFrom === 0 || !session) return turns;
+    const drawn = (turn: Turn) => drawsTurn(turn) || (!!liveFooter && turn === lastTurn);
+    if (drawFrom === 0 || !session) return turns.filter(drawn);
     const first = rowId(session.events[drawFrom]);
-    return turns.slice(Math.max(0, turns.findIndex((turn) => turn.key === first)));
-  }, [turns, drawFrom, session?.events]);
+    return turns.slice(Math.max(0, turns.findIndex((turn) => turn.key === first))).filter(drawn);
+  }, [turns, drawFrom, session?.events, !liveFooter]);
 
   // A chat can grow for as long as it is used, and drawing all of it was the
   // whole cost of opening a long one: it opens on its tail and reads a page
@@ -691,7 +704,16 @@ export default function Chat({
     if (contentRef.current?.querySelector(`[data-event-id="${CSS.escape(jumping.eventId)}"]`)) {
       followRef.current = false;
       const frame = requestAnimationFrame(() => {
-        jumpToMessage(jumping.eventId, contentRef.current);
+        jumpToMessage(jumping.eventId, contentRef.current, (node) => {
+          const scroller = scrollRef.current;
+          if (!scroller) return;
+          const box = node.getBoundingClientRect();
+          const above = Math.max((scroller.clientHeight - box.height) / 2, JUMP_PAD_PX);
+          const to = Math.max(box.top - scroller.getBoundingClientRect().top + scroller.scrollTop - above, 0);
+          // Not smooth near the top, as a picked task's jump is above.
+          if (to < scroller.clientHeight) scroller.scrollTo({ top: to });
+          else glideTo(scroller, to);
+        });
         setJumping(null);
       });
       return () => cancelAnimationFrame(frame);
@@ -709,6 +731,22 @@ export default function Chat({
     }
     setJumping(null);
   }, [jumping, oldestKey, more]);
+
+  // Select all takes this chat alone, where the reader last clicked in it. The
+  // browser's own takes the whole window, the sidebar with it.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (!mod || e.shiftKey || e.altKey || e.key.toLowerCase() !== "a" || e.defaultPrevented) return;
+      const content = contentRef.current;
+      const selection = window.getSelection();
+      if (!content || !selection || isTextField(e.target) || !scrollRef.current?.contains(selection.anchorNode)) return;
+      e.preventDefault();
+      selection.selectAllChildren(content);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   // Heights change with no React commit involved — Shiki highlighting lands
   // async and grows the content, and the composer growing shrinks this pane from
@@ -769,10 +807,10 @@ export default function Chat({
     if (!el || el.clientHeight === 0 || hidden.current) return;
     const g = glide.current;
     if (g && (Math.abs(el.scrollTop - g.to) <= 1 || performance.now() > g.until)) glide.current = null;
-    // A card pick still reading back to its row is not the reader either: the
+    // A card pick or a quote still reading back to its row is not the reader either: the
     // rows it mounts above can leave a scroll event at the end before the
     // glide starts, and letting the window go there drops what it mounted.
-    const hunting = !!botFocus && focusedAt.current !== botFocus.at;
+    const hunting = !!jumping || (!!botFocus && focusedAt.current !== botFocus.at);
     const atEnd = !glide.current && !hunting && el.scrollHeight - el.scrollTop - el.clientHeight < AT_BOTTOM_PX;
     // **Only a scroll that moved the view can drop the pin.** A pin is a write
     // to `scrollTop`, and the browser answers that write with a scroll event a
@@ -918,14 +956,14 @@ export default function Chat({
   // so every write to `scrollTop` stays here; the restores above re-take the
   // pictures' heights after moving the view, so one change is never applied
   // twice ([pictureRoot]).
-  const shiftState = useRef({ botFocus, note: noteAnchor });
-  shiftState.current = { botFocus, note: noteAnchor };
+  const shiftState = useRef({ botFocus, jumping, note: noteAnchor });
+  shiftState.current = { botFocus, jumping, note: noteAnchor };
   const pictureRoot = useMemo<PictureRoot>(
     () => ({
       scroller: () => scrollRef.current,
       canShift: () => {
-        const focus = shiftState.current.botFocus;
-        const hunting = !!focus && focusedAt.current !== focus.at;
+        const { botFocus: focus, jumping } = shiftState.current;
+        const hunting = !!jumping || (!!focus && focusedAt.current !== focus.at);
         return !followRef.current && !glide.current && !hidden.current && !hunting;
       },
       shift: (delta) => {
@@ -984,6 +1022,7 @@ export default function Chat({
             // `[data-bot-chat]` in App.css.
             data-bot-chat={bot || undefined}
           >
+            <KeepSelection root={contentRef} landed={lastReply}>
             {bot ? (
               <>
                 <BotTranscript
@@ -1026,6 +1065,8 @@ export default function Chat({
                 />
               </div>
             ))}
+
+            </KeepSelection>
 
             {/* A task's "Waiting on you": its open questions, by the composer
                 that answers them, as a bot's sits in its chat. */}
@@ -1180,12 +1221,20 @@ export function StreamingPreview({ sessionId }: { sessionId: string }) {
     return block.name ? <StreamingToolCall name={block.name} partialJson={block.text} /> : null;
   }
 
-  if (!block.settled.length) return <AssistantMessage text={block.tail} streaming />;
+  return <ReplyPreview settled={block.settled} tail={block.tail} />;
+}
+
+function ReplyPreview({ settled, tail }: { settled: string[]; tail: string }) {
+  const root = useRef<HTMLDivElement>(null);
   return (
-    <div className="space-y-4">
-      <SettledBlocks blocks={block.settled} />
-      {hasText(block.tail) && <AssistantMessage text={block.tail} streaming />}
-    </div>
+    <KeepSelection root={root}>
+      <div ref={root} className="contents">
+        <div className="space-y-4" {...{ [PREVIEW]: "" }}>
+          <SettledBlocks blocks={settled} />
+          {(!settled.length || hasText(tail)) && <AssistantMessage text={tail} streaming />}
+        </div>
+      </div>
+    </KeepSelection>
   );
 }
 

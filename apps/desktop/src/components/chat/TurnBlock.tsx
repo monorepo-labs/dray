@@ -544,8 +544,10 @@ function LiveWork({
       )}
       {/* Clipped only while a window is up: a row's own overflow — a table's
           copy menu hangs below its box — must reach past the edge otherwise.
-          The fade is the design: the oldest row shown is the next to leave. */}
+          The fade is the design: the oldest row shown is the next to leave.
+          Hidden while empty, or it takes a gap the finished turn has not got. */}
       <div
+        hidden={rows.length === 0}
         className={cn(
           view.eases && "transition-[height] duration-300 ease-out",
           windowed && "overflow-hidden [mask-image:linear-gradient(to_bottom,transparent,black_3rem)]",
