@@ -1017,29 +1017,16 @@ impl App {
         self.parts.iter().for_each(|p| p.released(self, tx));
     }
 
-    /// Whether an event can show nowhere: one only a chat's own events draw, of a
-    /// chat not held, where no view can read them. Tasks at work in the background
-    /// send hundreds a second, and each would draw the whole window again.
-    fn unseen(&self, name: &str, payload: &Value) -> bool {
-        let of_a_chat = matches!(
-            payload["payload"]["type"].as_str(),
-            Some(
-                "delta"
-                    | "usage_update"
-                    | "model_request_started"
-                    | "assistant_text"
-                    | "reasoning"
-                    | "tool_call_started"
-                    | "tool_call_completed"
-            )
-        );
-        let Some(id) = payload["sessionId"]
-            .as_str()
-            .filter(|_| name == "agent_event" && of_a_chat)
-        else {
-            return false;
+    /// The chat of an event that only its own transcript draws, and whether the log
+    /// holds it too.
+    fn of_a_chat<'a>(name: &str, payload: &'a Value) -> Option<(&'a str, bool)> {
+        let logged = match payload["payload"]["type"].as_str()? {
+            "delta" | "usage_update" | "model_request_started" => false,
+            "assistant_text" | "reasoning" | "tool_call_started" | "tool_call_completed" => true,
+            _ => return None,
         };
-        !self.store.chats.contains_key(id)
+        let id = payload["sessionId"].as_str()?;
+        (name == "agent_event").then_some((id, logged))
     }
 
     /// Takes in what the wire said. Whether the window has to draw again.
@@ -1055,7 +1042,15 @@ impl App {
             }
             Signal::Down(reason) => self.chats(|store| store.dropped(reason)),
             Signal::Event(Event { server, name, payload }) => {
-                seen = !self.unseen(&name, &payload);
+                // Tasks at work in the background send hundreds of these a second. One
+                // for a chat not held can show nowhere, and would draw the whole window
+                // again. Where nothing waits for it either, the log has it.
+                if let Some((id, logged)) = Self::of_a_chat(&name, &payload) {
+                    if logged && self.store.passes_over(id) {
+                        return false;
+                    }
+                    seen = self.store.chats.contains_key(id);
+                }
                 self.heard_from(&server, &name, payload, tx);
             }
         }

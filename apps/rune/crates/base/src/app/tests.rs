@@ -958,6 +958,7 @@ mod transcripts {
             "a pane beside the chat in front may read it"
         );
         assert!(!said(&mut app, "never-opened", word()));
+        assert!(!app.store.chats.contains_key("never-opened"));
         assert!(said(&mut app, "never-opened", done()), "a row may say so");
     }
 
