@@ -694,7 +694,9 @@ Files: `components/settings/AccountsSettings.tsx` `components/settings/AcpAgents
 
 `parts/assistants` · needs `settings-rows` · [cases](port/accounts.md) · 528 lines
 
-The Dray account card and the assistants connected to it.
+The Dray account card and the assistants connected to it. **Done**, waiting on somewhere to be drawn: `settings` draws `Place::SettingsAccount` above its tabs, and `servers` draws `Place::Assistants` under its notes.
+
+Stand-ins to swap out as their jobs land: `marks.rs` (`icons`), the link read in `account.rs` (`machines`) and the picture (`faces`).
 
 Files: `components/settings/AccountCard.tsx` `components/settings/AssistantsSettings.tsx` `hooks/useAssistants.ts` `lib/assistants.ts`
 

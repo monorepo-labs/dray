@@ -2129,9 +2129,13 @@ dependencies = [
 name = "part-assistants"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rune",
+ "serde",
  "serde_json",
+ "tokio",
  "ui-base",
+ "ui-settings-rows",
 ]
 
 [[package]]
