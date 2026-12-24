@@ -1,5 +1,6 @@
 //! Cards on a screen, answered with keys and clicks as a reader does.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rune::{Key, KeyEvent, Mods, Runtime, Tx, col};
@@ -63,9 +64,13 @@ impl Desk {
         app.store.asks.clear();
         let sent = Sent::default();
         let all = sent.clone();
+        let lost = AtomicBool::new(true);
         app.answer_with(
             &["respond_permission", "answer_questions", "mark_session_read"],
             move |cmd, args| {
+                if args["requestId"] == "lost" && lost.swap(false, Ordering::Relaxed) {
+                    return Err("lost the connection to This Mac".into());
+                }
                 if cmd != "mark_session_read" {
                     all.lock().expect("one thread").push((cmd.into(), args.clone()));
                 }
@@ -371,7 +376,10 @@ fn a_dialog_over_the_chat_has_the_keys() {
 
 #[test]
 fn a_held_number_ticks_once() {
-    let mut desk = Desk::new(&[("asking", questions("q", &[question("Checks?", &["Types", "Tests"], true)]))]);
+    let mut desk = Desk::new(&[(
+        "asking",
+        questions("q", &[question("Checks?", &["Types", "Tests"], true)]),
+    )]);
     desk.press(digit(1));
     let held = KeyEvent {
         key: digit(1),
@@ -389,4 +397,33 @@ fn a_skip_is_asked_again_after_a_visit_elsewhere() {
     desk.click("skip").open("done").open("asking");
     desk.press(digit(1)).press(Key::Enter);
     assert!(desk.sent().is_empty());
+}
+
+#[test]
+fn an_answer_nobody_heard_can_be_given_again() {
+    let mut desk = Desk::new(&[("asking", permission("lost"))]);
+    desk.press(Key::Enter);
+    assert!(desk.sent().is_empty());
+    desk.press(Key::Enter);
+    assert_eq!(desk.picked(), ("lost".into(), "once".into()));
+}
+
+/// Its box runs on under the child's card, which the click is on.
+#[test]
+fn a_card_scrolled_behind_another_is_not_the_one_clicked() {
+    let mut own = permission("own");
+    own["description"] = "Delete it. ".repeat(900).into();
+    let mut desk = Desk::new(&[("asking", own), ("child", permission("crew"))]);
+    desk.window.update(|app, _| {
+        app.stage((768.0, 760.0), |app| {
+            let card = |i: usize| app.draw(Place::Ask(&app.store.asks[i])).expect("a card");
+            col()
+                .size(768.0, 760.0)
+                .child(col().key("page").w_full().h(300.0).scroll().child(card(0)))
+                .child(card(1))
+        });
+    });
+    desk.wait();
+    desk.click("ask:crew").press(Key::Enter);
+    assert_eq!(desk.picked().0, "crew");
 }

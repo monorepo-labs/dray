@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use rune::{El, KeyEvent, Tx};
 use ui_base::dray_core::events::{AgentEvent, AgentEventPayload as P};
 use ui_base::store::request_of;
-use ui_base::{App, Part, Place, Value};
+use ui_base::{Action, App, Part, Place, Value, error_text, unreached};
 
 use form::Form;
 
@@ -39,7 +39,7 @@ struct State {
     crew: Vec<String>,
     /// The card last clicked, which has the keys until it goes from the screen.
     preferred: Option<String>,
-    /// How wide a card's command is, and the room it has.
+    /// How wide a command or a preview is, and the room it has.
     widths: HashMap<String, [f32; 2]>,
     /// The chat all this was drawn in.
     chat: Option<String>,
@@ -68,7 +68,16 @@ fn respond(app: &mut App, session: &str, request: &str, cmd: &'static str, what:
     }
     let mut args = ui_base::json!({ "sessionId": session, "requestId": request });
     args[what.0] = what.1;
-    app.send(cmd, args);
+    let request = request.to_string();
+    app.call(cmd, args, move |app, reply, tx| {
+        let Err(e) = reply else { return };
+        let e = error_text(&e);
+        // Nobody heard it, so it can be given again: the agent still waits.
+        if unreached(&e) {
+            app.part_mut::<State>().sent.remove(&request);
+        }
+        app.act(Action::Notice(e), tx);
+    });
 }
 
 impl Part for Cards {

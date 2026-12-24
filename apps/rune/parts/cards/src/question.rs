@@ -9,7 +9,7 @@ use ui_base::store::request_of;
 use ui_base::{App, fade, radius, type_};
 
 use crate::form::{Answer, Form, Spot, Step};
-use crate::permission::flowed;
+use crate::permission::{flowed, sideways};
 use crate::{State, beside, keys, respond};
 
 /// The key of every form, so the window's own keys can tell the caret is in one.
@@ -186,7 +186,7 @@ pub fn draw(app: &App, ask: &AgentEvent, request: &str, questions: &[Question]) 
         .w_full()
         .gap(12.0)
         .children(progress)
-        .child(item(look, request, at, asked, answer))
+        .child(item(app, request, at, asked, answer))
         .child(actions(look, request, form, state.sent.contains(request)))
         .on_key_preview(move |app: &mut App, key: &KeyEvent, tx: &mut Tx| {
             let spot = tx.focused().and_then(|focused| spot_of(app, &on, focused));
@@ -227,7 +227,8 @@ fn spot_of(app: &App, request: &str, focused: &str) -> Option<Spot> {
 }
 
 /// One question: its words, its choices and the box.
-fn item(look: &Look, request: &str, at: usize, asked: &Question, answer: &Answer) -> El {
+fn item(app: &App, request: &str, at: usize, asked: &Question, answer: &Answer) -> El {
+    let look = app.look();
     let title = text(asked.question.clone())
         .key("title")
         .font(TITLE)
@@ -235,7 +236,7 @@ fn item(look: &Look, request: &str, at: usize, asked: &Question, answer: &Answer
         .wrap_anywhere()
         .mb(16.0);
     let choices = asked.options.iter().enumerate();
-    let choices = choices.map(|(i, option)| choice(look, request, at, i, option, asked.multi_select, answer));
+    let choices = choices.map(|(i, option)| choice(app, request, at, i, option, asked.multi_select, answer));
     let mut list = col()
         .key("choices")
         .role(if asked.multi_select { "group" } else { "radiogroup" })
@@ -266,7 +267,7 @@ fn item(look: &Look, request: &str, at: usize, asked: &Question, answer: &Answer
 }
 
 fn choice(
-    look: &Look,
+    app: &App,
     request: &str,
     at: usize,
     i: usize,
@@ -274,6 +275,7 @@ fn choice(
     multiple: bool,
     answer: &Answer,
 ) -> El {
+    let look = app.look();
     let c = &look.c;
     let on = answer.picked.contains(&i);
     let quiet = if look.dark {
@@ -296,15 +298,14 @@ fn choice(
     let nudge = if described.is_some() { 2.0 } else { 1.8 };
     let words = |s: &str, font, ink| text(flowed(s)).font(font).color(ink).wrap_anywhere();
     let preview = option.preview.as_ref().filter(|p| !p.is_empty()).map(|preview| {
-        col()
+        let frame = col()
             .w_full()
             .mt(6.0)
-            .px(11.0)
-            .py(9.0)
             .radius(radius::MD)
             .border(1.0, c.border)
-            .clip_rounded(radius::MD)
-            .child(text(preview.clone()).font(type_::XS.mono()).color(c.foreground))
+            .clip_rounded(radius::MD);
+        let words = text(preview.clone()).font(type_::XS.mono()).color(c.foreground);
+        sideways(app, &format!("{request}:{at}:{i}"), frame, words, 11.0, 9.0)
     });
     let label = col()
         .grow(1.0)

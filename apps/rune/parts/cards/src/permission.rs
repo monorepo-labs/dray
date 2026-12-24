@@ -73,43 +73,40 @@ fn shell(look: &Look, reach: keys::Reach) -> El {
 
 /// The command or the path, which nothing else on screen is sure to show.
 fn argument(app: &App, request: &str, words: String) -> El {
-    let look = app.look();
-    let c = &look.c;
+    let c = &app.look().c;
+    let frame = col()
+        .w_full()
+        .mb(12.0)
+        .radius(radius::LG)
+        .border(1.0, c.border)
+        .clip_rounded(radius::LG);
+    let words = text(words).font(type_::XS.mono()).color(c.foreground).selectable(true);
+    sideways(app, request, frame, words, 13.0, 11.0)
+}
+
+/// Lines that never wrap, in a box that scrolls to their ends.
+pub fn sideways(app: &App, id: &str, frame: El, words: El, px: f32, py: f32) -> El {
     let [line, room] = app
         .part::<State>()
-        .and_then(|s| s.widths.get(request))
+        .and_then(|s| s.widths.get(id))
         .copied()
         .unwrap_or_default();
     // The bar is under the words while there is one, as in CSS, and not over them.
     let bar = if line > room { SCROLL_BAR } else { 0.0 };
     let measured = |of: usize| {
-        let request = request.to_string();
+        let id = id.to_string();
         move |app: &mut App, [_, _, width, _]: [f32; 4]| {
-            app.part_mut::<State>().widths.entry(request.clone()).or_default()[of] = width;
+            app.part_mut::<State>().widths.entry(id.clone()).or_default()[of] = width;
         }
     };
-    let words = text(words).font(type_::XS.mono()).color(c.foreground).selectable(true);
+    let words = col().px(px).pt(py).pb(py + bar).on_layout(measured(0)).child(words);
     let scroller = row()
         .key("argument")
         .w_full()
         .scroll_x()
-        .child(
-            col()
-                .px(13.0)
-                .pt(11.0)
-                .pb(11.0 + bar)
-                .on_layout(measured(0))
-                .child(words),
-        )
-        .scroll_bar_styled(look.scroll_bar().horizontal());
-    col()
-        .w_full()
-        .mb(12.0)
-        .radius(radius::LG)
-        .border(1.0, c.border)
-        .clip_rounded(radius::LG)
-        .on_layout(measured(1))
-        .child(scroller)
+        .child(words)
+        .scroll_bar_styled(app.look().scroll_bar().horizontal());
+    frame.on_layout(measured(1)).child(scroller)
 }
 
 pub fn draw(app: &App, ask: &AgentEvent, request: &str) -> Option<El> {

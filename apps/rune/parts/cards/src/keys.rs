@@ -54,8 +54,9 @@ pub fn reach(app: &App, request: &str) -> Reach {
 /// known by being on screen.
 pub fn claims(app: &App, ask: &AgentEvent, request: &str, card: El) -> El {
     let clicked = request.to_string();
-    let card = card.on_any_press(move |app: &mut App, _: PointerButton, at: PointerEvent, _: &mut Tx| {
-        if (0.0..at.w).contains(&at.x) && (0.0..at.h).contains(&at.y) {
+    let card = card.on_any_press(move |app: &mut App, _: PointerButton, _: PointerEvent, tx: &mut Tx| {
+        // Not by its box, which runs on under the cards it is scrolled behind.
+        if tx.is_hovered(&format!("ask:{clicked}")) {
             app.part_mut::<State>().preferred = Some(clicked.clone());
         }
     });
