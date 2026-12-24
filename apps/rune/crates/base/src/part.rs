@@ -117,7 +117,8 @@ pub enum Action {
     OpenSettings(&'static str),
     Notice(String),
     /// Look at a message's pictures and recordings over the whole window, from
-    /// the one at `at`. Sent again while they are up, it replaces them.
+    /// the one at `at`. Sent again while they are up, it changes the set and
+    /// stays on the one shown.
     ViewMedia {
         items: Vec<MediaItem>,
         at: usize,
